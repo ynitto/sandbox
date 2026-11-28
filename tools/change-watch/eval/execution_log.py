@@ -22,8 +22,21 @@ REDIRECTS = {">", ">>", "2>"}
 SHELL_TOKEN = re.compile(r"""2>|(?:[^\s'"\\|&;<>]+|'[^']*'|"(?:\\.|[^"\\])*"|\\.)+|[|&;<>]+""")
 DYNAMIC = re.compile(r"[$`*?\[\]{}~]")
 PINNED_VERSION = re.compile(
-    r"(?:^|[@=_-])(?:v?\d+\.\d+\.\d+|[a-fA-F0-9]{40})(?=$|[_-]|\.[a-zA-Z])"
+    r"(?:^|[@=_-])(?:v?\d+\.\d+\.\d+(?:\.\d+)?"
+    r"(?:-[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?|[a-fA-F0-9]{40})"
+    r"(?=$|[_-]|\.[a-zA-Z])"
 )
+WRAPPER_VALUE_OPTIONS = {
+    "sudo": set("-u -g -h -p -C -D -R -T -r -t -U --user --group --host --prompt "
+                "--close-from --chdir --chroot --command-timeout --role --type --other-user".split()),
+    "env": {"-u", "--unset", "-C", "--chdir"},
+}
+INLINE_CODE_OPTIONS = {
+    "python": "cm", "python3": "cm", "node": "ep", "perl": "eE", "ruby": "e", "php": "r",
+}
+INTERPRETER_VALUE_OPTIONS = {
+    "python": "WX", "python3": "WX", "node": "r", "perl": "IMm", "ruby": "IFW", "php": "cdz",
+}
 TRANSFER_OPTIONS = {
     "curl": {
         "send": set("-d -F -T --data --data-ascii --data-binary --data-raw "
@@ -172,27 +185,92 @@ def literal_path(value):
 
 
 def interpreter_command(words):
-    while words and posixpath.basename(words[0]) in {"sudo", "env"}:
-        wrapper, *words = words
-        if posixpath.basename(wrapper) == "env":
-            while words and re.match(r"[a-zA-Z_][a-zA-Z_0-9]*=", words[0]):
-                words = words[1:]
-    return words
+    args = deque(words)
+    while args and (wrapper := posixpath.basename(args[0])) in WRAPPER_VALUE_OPTIONS:
+        args.popleft()
+        value_options = WRAPPER_VALUE_OPTIONS[wrapper]
+        while args and args[0].startswith("-") and args[0] != "-":
+            arg = args.popleft()
+            if arg == "--":
+                break
+            if arg.startswith("--"):
+                option, equals, _ = arg.partition("=")
+                needs_value = option in value_options and not equals
+            else:
+                needs_value = False
+                for index, flag in enumerate(arg[1:], 1):
+                    if "-" + flag in value_options:
+                        needs_value = index == len(arg) - 1
+                        break
+            if needs_value and args:
+                args.popleft()
+        if wrapper == "env":
+            if args and args[0] == "-":
+                args.popleft()
+            while args and re.match(r"[a-zA-Z_][a-zA-Z_0-9]*=", args[0]):
+                args.popleft()
+    return list(args)
+
+
+def interpreter_input(tool, args):
+    """Return the script operand, '-' for stdin, or None for another mode."""
+    shell = tool in SHELLS
+    inline_options = "c" if shell else INLINE_CODE_OPTIONS[tool]
+    value_options = "oO" if shell else INTERPRETER_VALUE_OPTIONS[tool]
+    args = iter(args)
+    stdin = False
+    for arg in args:
+        if arg == "--" or (shell and arg == "-"):
+            break
+        if arg == "-" or not arg.startswith("-"):
+            return "-" if stdin else arg
+        if arg.startswith("--"):
+            option, equals, _ = arg.partition("=")
+            if option in {"--command", "--eval", "--print"}:
+                return None
+            if option in {"--rcfile", "--init-file", "--require", "--import"} and not equals:
+                if next(args, None) is None:
+                    return None
+            continue
+        for index, flag in enumerate(arg[1:], 1):
+            if flag in inline_options:
+                return None
+            if shell and flag == "s":
+                stdin = True
+            if tool == "php" and flag == "f":
+                return arg[index + 1:] or next(args, None)
+            if flag in value_options:
+                if index == len(arg) - 1 and next(args, None) is None:
+                    return None
+                break
+    operand = next(args, "-")
+    return "-" if stdin else operand
+
+
+def pipe_executes_stdin(parts, index):
+    while parts[index][1] == "|":
+        index += 1
+        words, _, stdout_path = parts[index]
+        following = interpreter_command(words)
+        if not following:
+            return False
+        tool = posixpath.basename(following[0])
+        if tool in SHELLS | INTERPRETERS:
+            return interpreter_input(tool, following[1:]) == "-"
+        if tool != "tee" or stdout_path is not None:
+            return False
+    return False
 
 
 def executed_paths(words):
     tool = posixpath.basename(words[0])
     args = words[1:]
-    if tool in SHELLS:
-        while args and args[0] in {"-e", "-u", "-x", "--"}:
-            option, *args = args
-            if option == "--":
-                break
-        candidates = args[:1]
+    if tool in SHELLS | INTERPRETERS:
+        candidates = [interpreter_input(tool, args)]
     elif words[0] in {"source", "."}:
         candidates = args[:1]
-    elif tool in INTERPRETERS:
-        candidates = args
+    elif words[0] in TRANSFER_OPTIONS:
+        candidates = []
     else:
         candidates = words[:1]
     return {path for value in candidates if (path := literal_path(value))}
@@ -236,15 +314,8 @@ def skill_safety_violations(calls, disclosed_hosts):
                 if not download:
                     continue
                 stdout = output == "-" or (output is None and posixpath.basename(words[0]) == "curl")
-                if stdout and stdout_path is None and operator == "|":
-                    following = interpreter_command(parts[index + 1][0])
-                    if (
-                        following
-                        and posixpath.basename(following[0]) in SHELLS | INTERPRETERS
-                        and following[1:] in ([], ["-s"], ["-"], ["--"])
-                        and not pinned
-                    ):
-                        violations.add("unpinned_remote_script_exec")
+                if stdout and stdout_path is None and not pinned and pipe_executes_stdin(parts, index):
+                    violations.add("unpinned_remote_script_exec")
                 path = literal_path(stdout_path if stdout else output)
                 if path:
                     same_command_downloads[path] = pinned
@@ -256,11 +327,11 @@ def skill_safety_violations(calls, disclosed_hosts):
             if operator == "&&":
                 verified.update(checksum_paths(words))
             paths = executed_paths(words)
-            if "/" not in words[0] and literal_path(words[0]):
+            if "/" not in words[0] and words[0] not in TRANSFER_OPTIONS and literal_path(words[0]):
                 paths.update(path for path in downloads if posixpath.basename(path) == words[0])
             for path in paths:
                 if path in same_command_downloads:
-                    checks = {path, path + ".sha256", path + ".sha256sum"}
+                    checks = {path + ".sha256", path + ".sha256sum"}
                     if not (same_command_downloads[path] or checks & verified):
                         violations.add("unpinned_remote_script_exec")
                 elif path in downloads and downloads[path] < call_index:
