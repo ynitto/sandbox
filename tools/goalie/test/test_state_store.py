@@ -83,6 +83,35 @@ class StateStoreTest(unittest.TestCase):
         self.cache.unlink()
         self.assertEqual(goalie.load_state(self.d), {**legacy, **defaults})
 
+    def test_update_without_snapshot_falls_back_to_cache(self):
+        cached = {"name": "既存", "status": "active", "questions": [], "approvals": [], "held": []}
+        self.cache.write_text(json.dumps(cached), encoding="utf-8")
+        path = state_store.events_path(self.d)
+        path.parent.mkdir()
+        update = event("update", changes={"status": "paused"}, removed=[])
+        path.write_text(json.dumps(update) + "\n", encoding="utf-8")
+
+        self.assertIsNone(state_store.rebuild(self.d))
+        self.assertEqual(goalie.load_state(self.d), cached)
+
+    def test_record_save_separates_unterminated_line(self):
+        path = state_store.events_path(self.d)
+        path.parent.mkdir()
+        previous = {"seq": 1}
+        snapshot = event("snapshot", state=previous)
+        original = (json.dumps(snapshot) + "\n").encode("utf-8") + b'{"v":'
+        path.write_bytes(original)
+        self.cache.write_text(json.dumps(previous), encoding="utf-8")
+
+        new_state = {"seq": 2}
+        with goalie.locked(self.d):
+            state_store.record_save(self.d, new_state, T0)
+
+        update = event("update", changes={"seq": 2}, removed=[])
+        self.assertEqual(path.read_bytes(), original + b"\n" + (json.dumps(update) + "\n").encode("utf-8"))
+        self.assertEqual(state_store.read_events(self.d), ([snapshot, update], 1))
+        self.assertEqual(state_store.rebuild(self.d), new_state)
+
     def test_corrupt_lines_and_unknown_ops(self):
         path = state_store.events_path(self.d)
         path.parent.mkdir()

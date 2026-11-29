@@ -50,10 +50,8 @@ def reduce_events(events) -> dict | None:
     for event in events:
         op = _operation(event)
         if op == "snapshot":
-            state = event["state"].copy()
-        elif op == "update":
-            if state is None:
-                state = {}
+            state = copy.deepcopy(event["state"])
+        elif op == "update" and state is not None:
             state.update(event["changes"])
             for key in event["removed"]:
                 state.pop(key, None)
@@ -89,7 +87,9 @@ def rebuild(d: Path) -> dict | None:
 def _append(path: Path, event: dict) -> None:
     line = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
     with path.open("a+b") as f:
-        if f.tell():
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        if size > 0:
             f.seek(-1, os.SEEK_END)
             if f.read(1) != b"\n":
                 # 末尾の不完全な行と新しいイベントを分ける。
@@ -116,7 +116,9 @@ def record_save(d: Path, new_state: dict, ts: float) -> None:
     elif not isinstance(previous, dict):
         previous = replayed
     elif previous != replayed:
-        # キャッシュ書き込みが中断された場合も、次の保存結果を再生できるようにする。
+        # goalie.py は locked(d) の内側で load_state した直後の状態をもとに保存する。
+        # ここに来るのは state.json の書き込みが中断された場合に限られる。
+        # snapshot で修復し、今回の保存結果を再生できるようにする。
         _append(path, {**header, "op": "snapshot", "state": new_state})
         return
 
