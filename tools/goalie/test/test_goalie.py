@@ -223,7 +223,8 @@ class GoalieTest(unittest.TestCase):
             (self.d / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
             state = self.state()
             state["inflight"] = None
-            (self.d / "state.json").write_text(json.dumps(state), encoding="utf-8")
+            with goalie.locked(self.d):
+                goalie.save_state(self.d, state)
             self.propose({"kind": "done", "evidence": []})
             self.assertIn(word, Path(self.act()).read_text(encoding="utf-8"))
             self.assertEqual(self.state()["status"], status)

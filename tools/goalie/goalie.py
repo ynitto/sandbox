@@ -46,6 +46,7 @@ from pathlib import Path
 
 import discovery
 import routines
+import state_store
 from discovery import WORK, work_path
 
 EXIT_OK = 0
@@ -151,7 +152,9 @@ def append_journal(d: Path, entry: dict, ts: float) -> None:
 
 def load_state(d: Path) -> dict:
     work_path(d)
-    state = read_json(d / "state.json", None)
+    state = state_store.rebuild(d)
+    if state is None:
+        state = read_json(d / "state.json", None)
     if state is None:
         raise SystemExit(f"目標のフォルダではありません（state.json が無い）: {d}")
     state.setdefault("questions", [])
@@ -161,6 +164,7 @@ def load_state(d: Path) -> dict:
 
 
 def save_state(d: Path, state: dict) -> None:
+    state_store.record_save(d, state, now_ts())
     write_json(d / "state.json", state)
 
 

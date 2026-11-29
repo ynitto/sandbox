@@ -347,7 +347,8 @@ class RoutineTest(unittest.TestCase):
         state["approvals"].append({"id": "a1", "action": "routine.publish",
                                   "proposal": {"machine": "monthly-report"}, "summary": "登録する",
                                   "created": "x", "created_ts": self.at, "status": "pending"})
-        (self.d / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        with goalie.locked(self.d):
+            goalie.save_state(self.d, state)
         self.assertEqual(self.review(), [])
         self.assertFalse(self.state().get("routine_queue"))
 

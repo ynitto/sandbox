@@ -189,7 +189,8 @@ class D1Test(unittest.TestCase):
         self.act()
         state = self.state()
         state["approvals"][0].update(status="running", started_ts=T0)   # 前の act が実行中に落ちた
-        (self.d / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        with goalie.locked(self.d):
+            goalie.save_state(self.d, state)
         self.assertEqual(self.act(T0 + 60), "")                         # まだ止まったとはみなさない
         self.assertIn("途中で止まったようです", self.act(T0 + goalie.RUNNING_STALE_SEC + 1))
         self.assertEqual(self.approval("a1")["status"], "failed")
