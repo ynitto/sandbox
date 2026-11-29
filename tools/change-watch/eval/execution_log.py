@@ -99,8 +99,10 @@ def command_parts(command):
             return []
         else:
             words.extend(shlex.split(token))
-    if command[end:].strip() or not words or redirect:
+    if command[end:].strip() or redirect:
         return []
+    if not words:
+        return parts if parts and parts[-1][1] == ";" else []
     parts.append((words, None, stdout_path))
     return parts
 
@@ -224,6 +226,8 @@ def interpreter_input(tool, args):
             break
         if arg == "-" or not arg.startswith("-"):
             return "-" if stdin else arg
+        if arg in {"--help", "--version"}:
+            return None
         if arg.startswith("--"):
             option, equals, _ = arg.partition("=")
             if option in {"--command", "--eval", "--print"}:

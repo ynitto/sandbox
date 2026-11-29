@@ -38,6 +38,26 @@ test("updateClip cannot change id, kind or sha256", (t) => {
   assert.equal(updated.pinned, true);
 });
 
+test("invalid saved clip and note entries trigger corrupt-file recovery", async (t) => {
+  for (const data of [
+    { clips: [null] },
+    { clips: [{ id: "legacy", kind: "text", text: "text", tags: [null] }] },
+    { notes: [null] },
+  ]) {
+    await t.test(JSON.stringify(data), (t) => {
+      const original = temporaryStore(t);
+      const contents = JSON.stringify(data);
+      fs.writeFileSync(original.path, contents, "utf8");
+      const reopened = new Store(original.directory);
+      assert.deepEqual(reopened.clips, []);
+      assert.deepEqual(reopened.notes, []);
+      const backup = fs.readdirSync(original.directory).find((name) => name.startsWith("clips.json.corrupt-"));
+      assert.ok(backup);
+      assert.equal(fs.readFileSync(path.join(original.directory, backup), "utf8"), contents);
+    });
+  }
+});
+
 test("text, metadata and notes persist, and exact duplicates move to the front", (t) => {
   const store = temporaryStore(t);
   assert.deepEqual(store.clips, []);
