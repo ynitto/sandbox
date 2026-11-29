@@ -16,8 +16,15 @@ class Store {
     if (fs.existsSync(this.path)) {
       try {
         data = JSON.parse(fs.readFileSync(this.path, "utf8"));
-        if (data === null || typeof data !== "object" ||
-            !Array.isArray(data.clips ?? []) || !Array.isArray(data.notes ?? [])) {
+        const clips = data?.clips ?? [];
+        const notes = data?.notes ?? [];
+        if (data === null || typeof data !== "object" || Array.isArray(data) ||
+            !Array.isArray(clips) || !clips.every((clip) =>
+              typeof clip?.id === "string" &&
+              (clip.kind === "image" || (clip.kind === "text" && typeof clip.text === "string")) &&
+              Array.isArray(clip.tags) && clip.tags.every((tag) => typeof tag === "string")) ||
+            !Array.isArray(notes) || !notes.every((note) =>
+              typeof note?.text === "string" && typeof note.checked === "boolean")) {
           throw new Error("保存データの形式が不正です");
         }
       } catch {
