@@ -7,8 +7,8 @@
 | 分類 | 手がかり | 修正案 |
 | --- | --- | --- |
 | `env_missing` | `KeyError`、`environment variable X is not set`、`X: parameter not set` | `env` で参照するか dotenv に定義する。DAG に定義済みなら dotenv の定義と読み込みを確認する。プロファイルの `required_env` にも変数名を追加する。 |
-| `command_not_found` | `command not found`、終了コード 127 | コマンドのパスを実行環境に合わせ、インストール先を確認する。 |
-| `path_not_found` | パスを伴う `No such file or directory`、`FileNotFoundError` | プロファイルのパスを修正する。 |
+| `command_not_found` | `command not found`、コマンドが見つかりません、終了コード 127 | コマンドのパスを実行環境に合わせ、インストール先を確認する。 |
+| `path_not_found` | パスを伴う `No such file or directory`、`FileNotFoundError`、そのようなファイルやディレクトリはありません | 該当するパスの値をプロファイルで実行環境に合わせる。 |
 | `permission_denied` | `Permission denied`、`Operation not permitted`、終了コード 126 | 実行権限、所有者、実行アカウントを確認する。 |
 | `timeout` | `timed out`、`timeout`、`deadline exceeded` | ステップの `timeout_sec` を延長するか、処理を分割する。 |
 | `retryable_transient` | 終了コード 3 | `retry_policy` の `exit_code: [3]` を確認する。DAG の変更は原則不要。 |

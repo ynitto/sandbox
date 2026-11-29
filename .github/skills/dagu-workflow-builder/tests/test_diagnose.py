@@ -23,12 +23,16 @@ class DiagnoseTest(unittest.TestCase):
             ("environment variable TEST_TOKEN is not set", "env_missing", "TEST_TOKEN"),
             ("TEST_TOKEN: parameter not set", "env_missing", "TEST_TOKEN"),
             ("python3: command not found", "command_not_found", "python3"),
+            ("python3: コマンドが見つかりません", "command_not_found", "python3"),
             ("exit code: 127", "command_not_found", None),
+            ("exited with code 127", "command_not_found", None),
             ("cat: /home/you/report.json: No such file or directory", "path_not_found", "/home/you/report.json"),
             ("FileNotFoundError: 'report.json'", "path_not_found", "report.json"),
+            ("cat: /tmp/report.json: そのようなファイルやディレクトリはありません", "path_not_found", "/tmp/report.json"),
             ("Permission denied", "permission_denied", None),
             ("Operation not permitted", "permission_denied", None),
             ("exit status 126", "permission_denied", None),
+            ("Exit  Status: 126", "permission_denied", None),
             ("deadline exceeded", "timeout", None),
             ("timed out", "timeout", None),
             ("timeout", "timeout", None),
@@ -44,6 +48,12 @@ class DiagnoseTest(unittest.TestCase):
                 self.assertEqual(set(findings[0]), {"category", "detail", "evidence", "step", "suggestion"})
                 self.assertEqual(findings[0]["category"], category)
                 self.assertEqual(findings[0]["detail"], detail)
+
+    def test_missing_log_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = run_cli("", Path(temp) / "missing.log")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("ログまたは DAG を読み込めません", result.stderr)
 
     def test_order_and_duplicates(self):
         result = run_cli("exit status 3\nKeyError: 'TOKEN'\nTOKEN: parameter not set\n")

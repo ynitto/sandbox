@@ -13,10 +13,11 @@ ENV_PATTERNS = [
     re.compile(r"environment variable\s+['\"]?(" + ENV_NAME + r")['\"]?\s+is not set", re.I),
     re.compile(r"\b(" + ENV_NAME + r"):\s*parameter not set", re.I),
 ]
-EXIT_CODE = re.compile(r"(?:\bexit (?:code|status)|終了コード)\s*[:：]?\s*(\d+)\b", re.I)
+EXIT_CODE = re.compile(r"(?:\bexit(?:ed\s+with)?\s+(?:code|status)|終了コード)\s*[:：=]?\s*(\d+)\b", re.I)
 QUOTED_PATH = re.compile(r"""['"]([^'"]+)['"]""")
 BARE_PATH = re.compile(r"""(?<!\w)((?:[A-Za-z]:[\\/]|[~.]?[/\\]|[\w.-]+[/\\])[^\s'":;,]+)""")
-COMMAND = re.compile(r"(?:^|:\s+|\s)([^\s:]+):\s*command not found", re.I)
+COMMAND_NOT_FOUND = r"command not found|コマンドが見つかりません"
+COMMAND = re.compile(rf"(?:^|:\s+|\s)([^\s:]+)[:：]\s*(?:{COMMAND_NOT_FOUND})", re.I)
 SUGGESTIONS = {
     "command_not_found": "command のパスをプロファイルで実行環境に合わせ、インストール先を確認する。",
     "path_not_found": "該当するパスの値をプロファイルで実行環境に合わせる。",
@@ -41,12 +42,13 @@ def clues(line):
         for match in pattern.finditer(line):
             yield "env_missing", match[1]
     codes = set(EXIT_CODE.findall(line))
-    if "command not found" in line.lower() or "127" in codes:
+    if re.search(COMMAND_NOT_FOUND, line, re.I) or "127" in codes:
         command = COMMAND.search(line)
         yield "command_not_found", command[1].strip("'\"") if command else None
-    if re.search(r"No such file or directory|FileNotFoundError", line, re.I):
+    japanese_path_error = "そのようなファイルやディレクトリはありません" in line
+    if japanese_path_error or re.search(r"No such file or directory|FileNotFoundError", line, re.I):
         path = path_in(line)
-        if path or "filenotfounderror" in line.lower():
+        if path or japanese_path_error or "filenotfounderror" in line.lower():
             yield "path_not_found", path
     if "126" in codes or re.search(r"Permission denied|Operation not permitted", line, re.I):
         yield "permission_denied", path_in(line)

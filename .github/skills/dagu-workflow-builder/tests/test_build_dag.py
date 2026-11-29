@@ -56,13 +56,73 @@ class BuildDagTest(unittest.TestCase):
         self.assertIn('schedule: "10 7 * * *"', self.output.read_text(encoding="utf-8"))
 
     def test_missing_required(self):
-        self.values = {}
+        self.values = {"description": ""}
         self.output.write_text("既存の内容", encoding="utf-8")
         result = self.build()
         self.assertEqual(result.returncode, 1)
         for name in ("description", "python", "script_path"):
             self.assertIn(name, result.stderr)
         self.assertEqual(self.output.read_text(encoding="utf-8"), "既存の内容")
+
+    def test_empty_values_fall_back(self):
+        self.values["schedule"] = ""
+        result = self.build("--param", "description=")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source = self.output.read_text(encoding="utf-8")
+        self.assertIn('schedule: "0 7 * * *"', source)
+        self.assertIn('description: "集計"', source)
+
+    def test_build_other_templates(self):
+        examples = {
+            "watch-and-process": (
+                "description=処理", "change_watch=change-watch", "connections=connections.json",
+                "source=inbox", "consumer=worker", "process_command=python3", "process_script=process.py",
+            ),
+            "failure-notify": (
+                "description=通知", "python=python3", "digest_script=digest.py", "digest_config=config.json",
+            ),
+        }
+        for template, params in examples.items():
+            with self.subTest(template=template):
+                args = [arg for param in params for arg in ("--param", param)]
+                result = run_cli("build", "--template", template, "-o", self.output, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("{{", self.output.read_text(encoding="utf-8"))
+
+    def test_invalid_timeout(self):
+        for value in ("0", "-1", "invalid"):
+            with self.subTest(value=value):
+                result = self.build("--param", f"timeout_sec={value}")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("timeout_sec", result.stderr)
+                self.assertFalse(self.output.exists())
+
+    def test_invalid_profile_json(self):
+        self.profile.write_text("{", encoding="utf-8")
+        result = run_cli("build", "--template", "scheduled-script", "--profile", self.profile, "-o", self.output)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("プロファイルの JSON", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_unknown_param(self):
+        result = self.build("--param", "unknown=value")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("引数が正しくありません", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_validate_step_output_references(self):
+        self.output.write_text(
+            "steps:\n  - name: watch\n    output: CHANGE\n"
+            "  - name: process\n    command: echo ${CHANGE} ${CHANGE.kind} ${CHANGE_OTHER.kind}\n",
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        for name in ("CHANGE", "CHANGE_OTHER"):
+            env.pop(name, None)
+        result = run_cli("validate", self.output, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("環境変数 CHANGE ", result.stderr)
+        self.assertIn("環境変数 CHANGE_OTHER ", result.stderr)
 
     def test_validate_unresolved_and_missing_name(self):
         self.output.write_text('steps:\n  - action: "{{action}}"\n', encoding="utf-8")
@@ -111,3 +171,14 @@ class BuildDagTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertNotIn("NG", result.stdout)
         self.assertNotIn("ダミー", result.stdout)
+
+    def test_doctor_requires_profile_or_template(self):
+        result = run_cli("doctor")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("プロファイルかテンプレートを指定してください", result.stderr)
+
+    def test_doctor_template_only(self):
+        result = run_cli("doctor", "--template", "failure-notify",
+                         env=dict(os.environ, GITLAB_TOKEN="ダミー"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "OK 環境変数 GITLAB_TOKEN")

@@ -113,12 +113,12 @@ def read_dag(source):
         steps = []
         for line in lines:
             item = re.match(rf"^ {{{indent}}}-\s+(.*)", line)
-            field = re.match(rf"^ {{{indent + 2}}}name:\s*(.*)", line)
+            field = re.match(rf"^ {{{indent + 2}}}(name|output):\s*(.*)", line)
             if item:
                 steps.append({})
-                field = re.match(r"name:\s*(.*)", item[1])
+                field = re.match(r"(name|output):\s*(.*)", item[1])
             if field and steps:
-                steps[-1]["name"] = field[1].split(" #", 1)[0].strip(" \"'")
+                steps[-1][field[1]] = field[2].split(" #", 1)[0].strip(" \"'")
 
     _, lines = block_entries(source, "env")
     names = set()
@@ -143,6 +143,7 @@ def validate(source):
         location = f"（{mark.line + 1} 行目、{mark.column + 1} 列目）" if mark else ""
         errors.append(f"YAML の構文が正しくありません{location}。")
     else:
+        outputs = set()
         if not isinstance(steps, list) or not steps:
             errors.append("steps に少なくとも 1 件のステップを指定してください。")
         else:
@@ -150,8 +151,11 @@ def validate(source):
                 name = step.get("name") if isinstance(step, dict) else None
                 if not isinstance(name, str) or not name.strip():
                     errors.append(f"steps の {index} 件目に name がありません。")
-        referenced = set(re.findall(r"\$\{(" + ENV_NAME + r")\}", source))
-        for name in sorted(referenced - defined - os.environ.keys()):
+                output = step.get("output") if isinstance(step, dict) else None
+                if isinstance(output, str):
+                    outputs.add(output)
+        referenced = set(re.findall(r"\$\{(" + ENV_NAME + r")(?:\.[^}\n]+)?\}", source))
+        for name in sorted(referenced - outputs - defined - os.environ.keys()):
             print(f"警告: 環境変数 {name} の参照が未定義です。dotenv で設定する場合は実行環境を確認してください。", file=sys.stderr)
 
     for error in errors:
@@ -161,9 +165,15 @@ def validate(source):
 
 def render(template, profile, overrides):
     params = template["params"]
-    values = {name: profile.get("values", {}).get(name, spec.get("default", ""))
-              for name, spec in params.items()}
-    values.update(overrides)
+    profile_values = profile.get("values", {})
+    values = {}
+    for name, spec in params.items():
+        value = overrides.get(name, "")
+        if value == "":
+            value = profile_values.get(name, "")
+        if value == "":
+            value = spec.get("default", "")
+        values[name] = value
     missing = [name for name, spec in params.items() if spec.get("required") and values[name] == ""]
     if missing:
         raise ValueError("必須パラメータが不足しています: " + "、".join(missing))
@@ -226,7 +236,7 @@ def main(argv=None):
         if args.operation == "list":
             for name, template in templates.items():
                 required = "、".join(key for key, spec in template["params"].items() if spec.get("required"))
-                print(f"{name} — {template['summary']}（必須: {required}）")
+                print(f"{name} — {template['summary']}（必須: {required or 'なし'}）")
             return 0
         if args.operation == "validate":
             status = validate(args.dag.read_text(encoding="utf-8"))
@@ -236,6 +246,9 @@ def main(argv=None):
         template = templates.get(args.template, {})
         profile = read_profile(args.profile)
         if args.operation == "doctor":
+            if args.profile is None and args.template is None:
+                print("エラー: プロファイルかテンプレートを指定してください。", file=sys.stderr)
+                return 2
             return doctor(profile, template)
         overrides = {}
         for item in args.param:
