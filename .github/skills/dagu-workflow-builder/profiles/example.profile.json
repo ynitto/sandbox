@@ -1,0 +1,11 @@
+{
+  "values": {
+    "python": "python3",
+    "work_dir": "/home/you/work",
+    "script_path": "/home/you/work/daily-report.py",
+    "dotenv": "/home/you/.config/daily-report.env"
+  },
+  "paths": ["work_dir", "script_path", "dotenv"],
+  "commands": ["python"],
+  "required_env": ["GITLAB_TOKEN"]
+}

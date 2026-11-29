@@ -1,0 +1,21 @@
+# 定期実行するスクリプトのコマンドとパスをプロファイルで指定する。
+description: {{description}}
+schedule: {{schedule}}
+type: graph
+hist_retention_days: 14
+dotenv: # @if dotenv
+  - {{dotenv}} # @if dotenv
+steps:
+  - name: run-script
+    working_dir: {{work_dir}} # @if work_dir
+    action: exec
+    with:
+      command: {{python}}
+      args:
+        - {{script_path}}
+        - {{script_args}} # @if script_args
+    timeout_sec: {{timeout_sec}}
+    retry_policy:
+      limit: 3
+      interval_sec: 60
+      exit_code: [3]

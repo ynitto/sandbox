@@ -1,8 +1,8 @@
 ---
 name: dagu-workflow-builder
-description: この環境に入っているスキルのスクリプトをつなぎ、つなぎ方を LLM に頼らず Dagu のワークフロー（DAG）を組み立てる。スクリプトで埋まらないところだけエージェント CLI（既定 kiro-cli）を呼ぶステップを入れられる。「Dagu のワークフローを作って」「スキルのスクリプトをつないで定期実行にして」「この入力からこの成果物まで自動で流す DAG を作って」などで発動する。
+description: この環境に入っているスキルのスクリプトをつなぎ、つなぎ方を LLM に頼らず Dagu のワークフロー（DAG）を組み立てる。スクリプトで埋まらないところだけエージェント CLI（既定 kiro-cli）を呼ぶステップを入れられる。「Dagu のワークフローを作って」「スキルのスクリプトをつないで定期実行にして」「この入力からこの成果物まで自動で流す DAG を作って」などで発動する。テンプレートとプロファイルで環境に合わせた DAG を生成し、失敗ログを診断できる。
 metadata:
-  version: 0.1.0
+  version: 0.2.0
   tier: experimental
   category: orchestration
   tags:
@@ -25,6 +25,8 @@ metadata:
 
 ```bash
 CHAIN="python3 ${SKILL_DIR}/scripts/chain.py"
+BUILD="python3 ${SKILL_DIR}/scripts/build_dag.py"
+DIAGNOSE="python3 ${SKILL_DIR}/scripts/diagnose.py"
 ```
 
 ## 仕組み
@@ -103,7 +105,28 @@ CHAIN="python3 ${SKILL_DIR}/scripts/chain.py"
    型の名前は既存の宣言（`scan` の「作れる型」）にあるものを優先して使う。同じものに別の名前を付けると
    チェーンがつながらない。
 
+## 環境に合わせて作る（テンプレートとプロファイル）
+
+1. `$BUILD list` で定期実行、変化の取得と処理、失敗通知のテンプレートから選ぶ。
+2. 利用者が用意したプロファイルを使い、実行環境で
+   `$BUILD doctor --profile ./環境.profile.json --template scheduled-script` を実行する。NG の項目を確認する。
+3. `$BUILD build --template scheduled-script --profile ./環境.profile.json --param 'description=毎朝の集計' -o ./daily-report.yaml`
+   で生成する。生成した DAG は書き出す前に検査される。
+4. `$BUILD validate ./daily-report.yaml` で生成済みの DAG を再検査できる。
+
+実在の環境値は利用者のプロファイルで管理する。認証情報は環境変数か dotenv で渡す。
+形式は [references/environments.md](references/environments.md)、通しの使用例は [examples/README.md](examples/README.md)。
+
+## 失敗を診断する
+
+`$DIAGNOSE ./failure.log --dag ./daily-report.yaml` でログの分類、根拠、修正案を確認する。
+ログを標準入力から読むときはファイル引数を省く。機械で読むときは `--json` を付ける。
+修正案を人が確認・承認してから直す。診断では **DAG の自動書き換え・自動再実行はしない**。
+分類と修正案の方針は [references/diagnosis.md](references/diagnosis.md)。
+
 ## しないこと
 
 - DAG のステップを手で書き足して、宣言に無いスクリプトをつながない（他の環境で同じ DAG が作れなくなる）。
 - 宣言に無いエージェントのステップを DAG に手で足さない。エージェントに任せる変換も `"agent"` のアクションとして宣言し、入出力の型を決める。
+- 実在の環境値・認証情報を DAG やプロファイルのサンプルに書かない。
+- 診断結果だけで本番 DAG を自動で書き換えない。
