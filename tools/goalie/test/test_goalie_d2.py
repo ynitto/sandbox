@@ -96,7 +96,8 @@ class ProactiveTest(Base):
             run("event", "--dir", str(self.d), "--text", "もう一つ")
         state = self.state()
         state["last_event_ts"] = T0 + 3000
-        (self.d / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        with goalie.locked(self.d):
+            goalie.save_state(self.d, state)
         self.assertEqual(self.tick(T0 + 3100), "wake: events")  # 返事は返事として起こす
 
     def test_quiet_hours_and_upcoming_wait_block(self):
@@ -105,7 +106,8 @@ class ProactiveTest(Base):
         self.set_policy(quiet_hours="")
         state = self.state()
         state["next_wake"] = T0 + 3601 + 600                    # もうすぐ起きる予定
-        (self.d / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        with goalie.locked(self.d):
+            goalie.save_state(self.d, state)
         self.assertEqual(self.tick(T0 + 3601), "")
 
     def test_only_read_only_proposals(self):

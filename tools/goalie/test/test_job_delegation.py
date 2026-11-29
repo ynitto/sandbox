@@ -38,6 +38,7 @@ class JobDelegationTests(unittest.TestCase):
         report = legacy / "routines-review.json"
         body = json.dumps({"reviewed_at": 0, "findings": []})
         report.write_text(body, encoding="utf-8")
+        before = {path.name: path.read_bytes() for path in legacy.iterdir()}
 
         for command in (("init",), ("status",), ("event", "--text", "test"),
                         ("harvest",), ("proposals", "list")):
@@ -48,8 +49,7 @@ class JobDelegationTests(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertFalse(current.exists())
 
-        self.assertEqual(list(legacy.iterdir()), [report])
-        self.assertEqual(report.read_text(encoding="utf-8"), body)
+        self.assertEqual({path.name: path.read_bytes() for path in legacy.iterdir()}, before)
         legacy.rename(current)
         self.assert_ok(self.call(GOALIE, "status", *args))
         self.assert_ok(self.call(GOALIE, "event", *args, "--text", "test"))
