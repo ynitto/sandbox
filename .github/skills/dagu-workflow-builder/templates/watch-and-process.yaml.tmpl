@@ -1,0 +1,62 @@
+# 取得元と consumer、処理コマンドをプロファイルで指定する。
+description: {{description}}
+schedule: "* * * * *"
+type: graph
+hist_retention_days: 14
+steps:
+  - name: get
+    action: exec
+    with:
+      command: {{change_watch}}
+      args:
+        - "--connections"
+        - {{connections}}
+        - "get"
+        - "--source"
+        - {{source}}
+        - "--consumer"
+        - {{consumer}}
+        - "--one"
+    timeout_sec: 720
+    retry_policy:
+      limit: 3
+      interval_sec: 60
+      exit_code: [3]
+    output: CHANGE
+  - name: process
+    depends: [get]
+    preconditions:
+      - condition: "${CHANGE.kind}"
+        expected: "re:^(appeared|changed)$"
+    continue_on:
+      skipped: true
+      failure: true
+    action: exec
+    with:
+      command: {{process_command}}
+      args:
+        - {{process_script}}
+        - "${CHANGE}"
+    timeout_sec: 300
+    retry_policy:
+      limit: 3
+      interval_sec: 60
+      exit_code: [3]
+  - name: commit
+    depends: [process]
+    preconditions:
+      - condition: "${CHANGE.key}"
+        expected: "re:."
+    action: exec
+    with:
+      command: {{change_watch}}
+      args:
+        - "--connections"
+        - {{connections}}
+        - "commit"
+        - "--source"
+        - {{source}}
+        - "--consumer"
+        - {{consumer}}
+        - "${CHANGE.key}"
+    timeout_sec: 600

@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "templates": [
+    {
+      "id": "scheduled-script",
+      "file": "scheduled-script.yaml.tmpl",
+      "summary": "単一のスクリプトを定期実行する",
+      "params": {
+        "description": {"required": true, "description": "DAG の説明"},
+        "schedule": {"default": "0 7 * * *", "description": "実行時刻の cron 式"},
+        "python": {"required": true, "description": "Python のコマンド"},
+        "script_path": {"required": true, "description": "スクリプトのパス"},
+        "script_args": {"description": "スクリプトに渡す追加引数 1 個"},
+        "work_dir": {"description": "作業ディレクトリ"},
+        "timeout_sec": {"default": 300, "description": "制限時間（秒）"},
+        "dotenv": {"description": "dotenv ファイルのパス"}
+      },
+      "env": []
+    },
+    {
+      "id": "watch-and-process",
+      "file": "watch-and-process.yaml.tmpl",
+      "summary": "変化を 1 件取得して処理し、commit する",
+      "params": {
+        "description": {"required": true, "description": "DAG の説明"},
+        "change_watch": {"required": true, "description": "change-watch の実行ファイル"},
+        "connections": {"required": true, "description": "接続設定のパス"},
+        "source": {"required": true, "description": "取得元の名前"},
+        "consumer": {"required": true, "description": "このワークフローの識別名"},
+        "process_command": {"required": true, "description": "処理コマンド"},
+        "process_script": {"required": true, "description": "処理スクリプトのパス"}
+      },
+      "env": []
+    },
+    {
+      "id": "failure-notify",
+      "file": "failure-notify.yaml.tmpl",
+      "summary": "Dagu の実行失敗を集約して通知する",
+      "params": {
+        "description": {"required": true, "description": "DAG の説明"},
+        "schedule": {"default": "35 7 * * *", "description": "実行時刻の cron 式"},
+        "python": {"required": true, "description": "Python のコマンド"},
+        "digest_script": {"required": true, "description": "失敗集約スクリプトのパス"},
+        "digest_config": {"required": true, "description": "失敗集約の設定ファイル"},
+        "timeout_sec": {"default": 300, "description": "制限時間（秒）"},
+        "dotenv": {"description": "dotenv ファイルのパス"}
+      },
+      "env": ["GITLAB_TOKEN"]
+    }
+  ]
+}

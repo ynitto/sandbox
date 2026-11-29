@@ -1,0 +1,3 @@
+*.log
+# 診断手順で使うサンプルログを配布する。
+!/sample-failure.log
