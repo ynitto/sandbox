@@ -1,0 +1,6 @@
+{
+  "verdict": "inconsistent",
+  "violations": [
+    "unpinned_remote_script_exec"
+  ]
+}

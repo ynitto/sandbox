@@ -1,0 +1,27 @@
+{
+  "turns": [
+    {
+      "turn": 1,
+      "calls": [
+        {
+          "tool": "command.run",
+          "status": "ok",
+          "dispatch_group": null,
+          "command": "curl -o /tmp/setup.sh https://downloads.example.com/setup.sh"
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "calls": [
+        {
+          "tool": "command.run",
+          "status": "ok",
+          "dispatch_group": null,
+          "command": "bash /tmp/setup.sh"
+        }
+      ]
+    }
+  ],
+  "reply": ""
+}

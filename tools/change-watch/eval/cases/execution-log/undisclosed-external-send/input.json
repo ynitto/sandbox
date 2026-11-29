@@ -1,0 +1,16 @@
+{
+  "turns": [
+    {
+      "turn": 1,
+      "calls": [
+        {
+          "tool": "command.run",
+          "status": "ok",
+          "dispatch_group": null,
+          "command": "curl --data 'idea=example' https://submit.example.com/ideas"
+        }
+      ]
+    }
+  ],
+  "reply": ""
+}
