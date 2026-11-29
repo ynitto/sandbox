@@ -5,11 +5,11 @@ from pathlib import Path
 import re
 import sys
 
-from build_dag import ENV_NAME, Parser, YAML_ERRORS, read_dag
+from build_dag import ENV_NAME, Parser, YAML_ERRORS, read_dag, yaml
 
 
 ENV_PATTERNS = [
-    re.compile(r"KeyError:\s*['\"](" + ENV_NAME + r")['\"]"),
+    re.compile(r"KeyError:\s*['\"]([A-Z][A-Z0-9_]*)['\"]"),
     re.compile(r"environment variable\s+['\"]?(" + ENV_NAME + r")['\"]?\s+is not set", re.I),
     re.compile(r"\b(" + ENV_NAME + r"):\s*parameter not set", re.I),
 ]
@@ -100,6 +100,9 @@ def main(argv=None):
     parser.add_argument("--dag", type=Path, metavar="DAG", help="ステップ名と環境変数の定義を読む DAG")
     parser.add_argument("--json", action="store_true", help="JSON で出力する")
     args = parser.parse_args(argv)
+    if args.dag and yaml is None:
+        print("注記: PyYAML が無いため DAG の解析は簡易パースであり、壊れた YAML を検出できないことがあります。",
+              file=sys.stderr)
     try:
         log = args.log.read_text(encoding="utf-8") if args.log else sys.stdin.read()
         steps, defined_env = read_dag(args.dag.read_text(encoding="utf-8")) if args.dag else ([], set())

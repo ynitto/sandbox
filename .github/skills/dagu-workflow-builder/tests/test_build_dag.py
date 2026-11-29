@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,6 +64,26 @@ class BuildDagTest(unittest.TestCase):
         for name in ("description", "python", "script_path"):
             self.assertIn(name, result.stderr)
         self.assertEqual(self.output.read_text(encoding="utf-8"), "既存の内容")
+
+    def test_unknown_if_param(self):
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        shutil.copyfile(SCRIPT, scripts / SCRIPT.name)
+        templates = self.root / "templates"
+        templates.mkdir()
+        (templates / "manifest.json").write_text(json.dumps({"templates": [
+            {"id": "example", "file": "example.yaml", "params": {}},
+        ]}), encoding="utf-8")
+        (templates / "example.yaml").write_text("dotenv: [] # @if missing\n", encoding="utf-8")
+
+        result = subprocess.run(
+            [sys.executable, scripts / SCRIPT.name, "build", "--template", "example", "-o", self.output],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("@if が未知のパラメータ missing を参照", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_empty_values_fall_back(self):
         self.values["schedule"] = ""

@@ -98,7 +98,6 @@ def read_dag(source):
         return dag.get("steps"), env_names(dag.get("env"))
 
     # 標準ライブラリだけの場合も同梱テンプレートのブロック形式を検査する。
-    print("注記: PyYAML がないため、YAML の構文検査を省略し、ブロック形式を簡易検査します。", file=sys.stderr)
     try:
         dag = json.loads(source)
     except ValueError:
@@ -136,6 +135,8 @@ def validate(source):
     unresolved = sorted(set(re.findall(r"\{\{[^\n]*?\}\}", source)))
     if unresolved:
         errors.append("未解決のプレースホルダ: " + "、".join(unresolved))
+    if yaml is None:
+        print("注記: PyYAML がないため、YAML の構文検査を省略し、ブロック形式を簡易検査します。", file=sys.stderr)
     try:
         steps, defined = read_dag(source)
     except YAML_ERRORS as exc:
@@ -189,7 +190,10 @@ def render(template, profile, overrides):
     for line in (TEMPLATES / template["file"]).read_text(encoding="utf-8").splitlines():
         condition = CONDITION.search(line)
         if condition:
-            if values[condition[1]] == "":
+            name = condition[1]
+            if name not in values:
+                raise ValueError(f"@if が未知のパラメータ {name} を参照しています。")
+            if values[name] == "":
                 continue
             line = line[:condition.start()]
         lines.append(PLACEHOLDER.sub(lambda match: encoded.get(match[1], match[0]), line))

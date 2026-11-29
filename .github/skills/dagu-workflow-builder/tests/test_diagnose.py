@@ -19,7 +19,8 @@ def run_cli(log, *args):
 class DiagnoseTest(unittest.TestCase):
     def test_categories(self):
         examples = [
-            ("KeyError: 'TEST_TOKEN'", "env_missing", "TEST_TOKEN"),
+            ("KeyError: 'GITLAB_TOKEN'", "env_missing", "GITLAB_TOKEN"),
+            ("KeyError: 'items'", "unknown", None),
             ("environment variable TEST_TOKEN is not set", "env_missing", "TEST_TOKEN"),
             ("TEST_TOKEN: parameter not set", "env_missing", "TEST_TOKEN"),
             ("python3: command not found", "command_not_found", "python3"),
@@ -71,3 +72,15 @@ class DiagnoseTest(unittest.TestCase):
         self.assertEqual(findings[0]["step"], "collect")
         self.assertIn("定義済み", findings[0]["suggestion"])
         self.assertIn("dotenv", findings[0]["suggestion"])
+
+    def test_dag_without_pyyaml(self):
+        with tempfile.TemporaryDirectory() as temp:
+            dag = Path(temp) / "example.yaml"
+            dag.write_text("steps: [\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-S", SCRIPT, "--json", "--dag", dag],
+                input="KeyError: 'items'", text=True, capture_output=True,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("壊れた YAML を検出できない", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["findings"][0]["category"], "unknown")
