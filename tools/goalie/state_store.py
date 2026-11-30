@@ -97,6 +97,11 @@ def _append(path: Path, event: dict) -> None:
         f.write(line)
 
 
+def _same_json(left, right) -> bool:
+    # Python の等値比較では True と 1 などが同じ値として扱われる。
+    return left == right and json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
 def record_save(d: Path, new_state: dict, ts: float) -> None:
     """状態の保存を記録する。呼び出し元が既存の locked(d) を保持する前提。"""
     path = events_path(d)
@@ -115,7 +120,7 @@ def record_save(d: Path, new_state: dict, ts: float) -> None:
         _append(path, {**header, "op": "snapshot", "state": previous})
     elif not isinstance(previous, dict):
         previous = replayed
-    elif previous != replayed:
+    elif not _same_json(previous, replayed):
         # goalie.py は locked(d) の内側で load_state した直後の状態をもとに保存する。
         # ここに来るのは state.json の書き込みが中断された場合に限られる。
         # snapshot で修復し、今回の保存結果を再生できるようにする。
@@ -123,7 +128,7 @@ def record_save(d: Path, new_state: dict, ts: float) -> None:
         return
 
     changes = {key: value for key, value in new_state.items()
-               if key not in previous or previous[key] != value}
+               if key not in previous or not _same_json(previous[key], value)}
     removed = [key for key in previous if key not in new_state]
     if not (changes or removed):
         return

@@ -63,6 +63,13 @@ class StateStoreTest(unittest.TestCase):
             event("update", changes={"wakes": {"second": 2}}, removed=["inflight"]),
         ])
 
+    def test_record_save_preserves_json_type_changes(self):
+        with goalie.locked(self.d):
+            goalie.save_state(self.d, {"value": {"nested": [True]}})
+            goalie.save_state(self.d, {"value": {"nested": [1]}})
+
+        self.assertIs(type(goalie.load_state(self.d)["value"]["nested"][0]), int)
+
     def test_legacy_cache_seeds_first_save_and_events_take_priority(self):
         legacy = {"name": "既存", "status": "active"}
         self.cache.write_text(json.dumps(legacy), encoding="utf-8")
