@@ -19,6 +19,8 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from safe_outputs import EXIT_CODE as SAFE_OUTPUT_EXIT_CODE, PendingWrite, SafeOutputs
+
 
 HERE = Path(__file__).resolve().parent
 PROGRESS = (
@@ -149,6 +151,10 @@ class Config:
         self.change_watch = _change_watch_config(values.get("change_watch"), repos)
         # change-watch を使うときは、接続先は change-watch の接続設定が持つ。
         self.gitlab_url = None if self.change_watch is not None else _gitlab_url(values)
+        try:
+            self.safe_outputs = SafeOutputs(values.get("safe_outputs", {}), repos)
+        except ValueError as error:
+            raise ConfigError(str(error)) from error
         self.repositories = repos
         self.label = values["label"]
         self.work_root = Path(values["work_root"])
@@ -261,8 +267,9 @@ def render_diff(mr):
 
 
 class GitLabClient:
-    def __init__(self, transport):
+    def __init__(self, transport, safe_outputs=None):
         self.transport = transport
+        self.safe_outputs = safe_outputs
 
     def _project_path(self, repo):
         return "/projects/" + urllib.parse.quote(repo, safe="")
@@ -296,10 +303,14 @@ class GitLabClient:
             self.transport.request("PUT", path, json_body={"labels": ",".join(labels)})
 
     def comment_issue(self, repo, number, body):
+        if self.safe_outputs is not None:
+            self.safe_outputs.check("comment_issue", repo, number)
         self.transport.request("POST", f"{self._project_path(repo)}/issues/{number}/notes",
                                json_body={"body": body})
 
     def comment_mr(self, repo, number, body):
+        if self.safe_outputs is not None:
+            self.safe_outputs.check("comment_mr", repo, number)
         self.transport.request("POST", f"{self._project_path(repo)}/merge_requests/{number}/notes",
                                json_body={"body": body})
 
@@ -351,8 +362,9 @@ class ChangeWatchGitLabClient:
     同じ取得元を見るほかのワークフローと問い合わせを分け合う）。MR の CI は取得元の item（MR 1 件）を ci_max_age_sec の
     あいだ使い回す。書き込みは change-watch call で同じ接続・同じ要求の間隔で送り、応答を取得元の姿に入れる（--record）。"""
 
-    def __init__(self, runner, settings, label):
+    def __init__(self, runner, settings, label, safe_outputs=None):
         self.runner = runner
+        self.safe_outputs = safe_outputs
         self.base = [*settings["command"], "--config", settings["config"],
                      "--connections", settings["connections"]]
         self.sources = settings["sources"]
@@ -428,9 +440,13 @@ class ChangeWatchGitLabClient:
             self.labels[(repo, number)] = list(issue["labels"])
 
     def comment_issue(self, repo, number, body):
+        if self.safe_outputs is not None:
+            self.safe_outputs.check("comment_issue", repo, number)
         self._call("POST", repo, f"/issues/{number}/notes", body={"body": body})
 
     def comment_mr(self, repo, number, body):
+        if self.safe_outputs is not None:
+            self.safe_outputs.check("comment_mr", repo, number)
         self._call("POST", repo, f"/merge_requests/{number}/notes", body={"body": body}, kind="merge_requests")
 
     def _notes(self, repo, number):
@@ -573,8 +589,9 @@ class GoalieClient:
 
 
 class GitClient:
-    def __init__(self, runner: Runner):
+    def __init__(self, runner: Runner, safe_outputs=None):
         self.runner = runner
+        self.safe_outputs = safe_outputs
 
     def _run(self, work_dir, *args, allowed=(0,)):
         try:
@@ -601,8 +618,18 @@ class GitClient:
     def tracked_dirty(self, work_dir):
         return bool(self._run(work_dir, "status", "--porcelain", "--untracked-files=no")[1].strip())
 
-    def push(self, work_dir, branch):
-        self._run(work_dir, "push", "-u", "origin", branch)
+    def push(self, work_dir, branch, *, repository=None):
+        if self.safe_outputs is not None and self.safe_outputs.enabled:
+            try:
+                _, urls = self._run(work_dir, "remote", "get-url", "--push", "--all", "origin")
+            except GitError:
+                urls = ""
+            self.safe_outputs.check("push", repository, branch, push_urls=urls.removesuffix("\n").split("\n"))
+            ref = f"refs/heads/{branch}"
+            self._run(work_dir, "-c", "remote.origin.mirror=false", "-c", "push.pushOption=",
+                      "push", "-u", "--no-follow-tags", "--recurse-submodules=no", "origin", f"{ref}:{ref}")
+        else:
+            self._run(work_dir, "push", "-u", "origin", branch)
 
 
 def iso_time(now):
@@ -759,6 +786,8 @@ class Controller:
             self.journal.load()
             self.journal.record("cycle_started")
             code = 1
+            run = None
+            issue_context = {}
             try:
                 if self.journal.held(None) and not self.journal.held(self.config.fingerprint):
                     self.journal.record("hold_cleared", reason="config_changed")
@@ -766,11 +795,31 @@ class Controller:
                 for run in self.journal.unresolved():
                     if self._recover(run):
                         recovered.add((run["repository"], run["issue"]))
+                run = None
                 for repo in self.config.repositories:
                     for issue in self.gitlab.list_factory_issues(repo, self.config.label):
                         if (repo, issue["number"]) not in recovered:
+                            issue_context = {"repository": repo, "issue": issue["number"]}
                             self._advance(repo, issue)
+                            issue_context = {}
                 code = 0
+            except PendingWrite as error:
+                code = SAFE_OUTPUT_EXIT_CODE
+                fields = error.fields
+                context = ({key: run[key] for key in ("run_id", "job_name", "transition")}
+                           if run else {})
+                if run and "job_id" in run:
+                    context["job_id"] = run["job_id"]
+                key = ["safe_output", self.config.fingerprint, context.get("run_id"), *fields.values()]
+                if not self.journal.last_for_key(key, {"safe_output_pending"}):
+                    source = run or issue_context
+                    if source.get("issue") is not None:
+                        context["issue"] = source["issue"]
+                    if not fields["repository"] and source:
+                        fields = fields | {"repository": source.get("repository")}
+                    self.journal.record("safe_output_pending", **fields, **context, exit_code=code,
+                                        idempotency_key=key)
+                raise
             except Exception as error:
                 # 外部コマンドの出力、プロンプト、差分などはジャーナルに含めない。
                 reason = str(error) if isinstance(error, (GitLabError, GitError, GoalieError)) else type(error).__name__
@@ -807,6 +856,9 @@ class Controller:
         fix = run["transition"] == "fix"
         mr = run["mr"]
         work_dir = Path(run["work_dir"])
+        if self._milestone(run, "hold_set"):
+            self._report_goalie_usage(run)
+            return True
         if "job_id" not in run:
             if fix:
                 # 同じ MR の過去の修正ジョブも同名で受け箱に残り得る。
@@ -906,7 +958,7 @@ class Controller:
             if existing:
                 mr = existing["number"]
             else:
-                self.git.push(work_dir, branch)
+                self.git.push(work_dir, branch, repository=repo)
                 mr = self.gitlab.create_draft_mr(
                     repo, branch, f"Factory: #{issue}",
                     f"Closes #{issue}\n\n<!-- factory:issue={issue} -->\n", self.config.label,
@@ -943,7 +995,7 @@ class Controller:
             if failure:
                 self._fail(repo, issue, f"修正成果の検証に失敗しました。{failure}", run)
                 return "invalid_fix"
-            self.git.push(work_dir, branch)
+            self.git.push(work_dir, branch, repository=repo)
             self._run_event("fix_applied", run, input_revision=sha)
         self._label(repo, issue, "factory:mr-open", run)
         return "ok"
@@ -1139,10 +1191,21 @@ class Controller:
         except GoalieUsageError:
             self._run_event("hold_set", run, exit_code=2, reason="goalie_usage",
                             config_fingerprint=self.config.fingerprint)
-            self._run_event("job_finished", run, exit_code=2, reason="goalie_usage")
-            self.gitlab.comment_issue(repo, number, "goalie が終了コード 2 を返しました。設定が変わるまで新規依頼を保留します。")
+            self._report_goalie_usage(run)
         else:
             self._run_event("job_submitted", run, job_id=job_id, submitted_at=submitted_at)
+
+    def _report_goalie_usage(self, run):
+        if self._milestone(run, "goalie_usage_reported"):
+            self._run_event("job_finished", run, exit_code=2, reason="goalie_usage")
+            return
+        message = "goalie が終了コード 2 を返しました。設定が変わるまで新規依頼を保留します。"
+        if self.config.safe_outputs.enabled:
+            self.gitlab.comment_issue(run["repository"], run["issue"], message)
+            self._run_event("goalie_usage_reported", run)
+        self._run_event("job_finished", run, exit_code=2, reason="goalie_usage")
+        if not self.config.safe_outputs.enabled:
+            self.gitlab.comment_issue(run["repository"], run["issue"], message)
 
     def status(self):
         self.journal.load()
@@ -1198,18 +1261,21 @@ def main(argv=None):
             config = Config.load(args.config)
             runner = Runner()
             if config.change_watch is not None:
-                gitlab = ChangeWatchGitLabClient(runner, config.change_watch, config.label)
+                gitlab = ChangeWatchGitLabClient(runner, config.change_watch, config.label, config.safe_outputs)
             else:
                 token = os.environ.get("GITLAB_TOKEN") or os.environ.get("GL_TOKEN")
                 if not token:
                     raise ConfigError("環境変数 GITLAB_TOKEN または GL_TOKEN を設定してください")
-                gitlab = GitLabClient(UrllibTransport(config.gitlab_url, token))
+                gitlab = GitLabClient(UrllibTransport(config.gitlab_url, token), config.safe_outputs)
             controller = Controller(config, gitlab, GoalieClient(runner, config.goalie_py),
-                                    GitClient(runner))
+                                    GitClient(runner, config.safe_outputs))
             if args.command == "status":
                 controller.status()
             else:
                 controller.poll()
+    except PendingWrite as error:
+        print(error, file=sys.stderr)
+        return SAFE_OUTPUT_EXIT_CODE
     except ConfigError as error:
         print(error, file=sys.stderr)
         return 2

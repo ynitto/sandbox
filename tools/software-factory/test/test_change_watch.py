@@ -17,7 +17,8 @@ CHANGE_WATCH = Path(__file__).resolve().parents[2] / "change-watch" / "change_wa
 SPEC = importlib.util.spec_from_file_location("factory_cw", SOURCE)
 factory = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = factory
-SPEC.loader.exec_module(factory)
+with patch.object(sys, "path", [str(SOURCE.parent), *sys.path]):
+    SPEC.loader.exec_module(factory)
 
 PROJECT = "/api/v4/projects/group%2Fproject"
 TOKEN = "dummy-token-for-test"

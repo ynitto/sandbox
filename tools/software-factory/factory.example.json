@@ -9,5 +9,6 @@
   "job_timeout_sec": 7200,
   "review": {"enabled": true},
   "fix": {"enabled": false, "max_rounds": 3},
+  "safe_outputs": {"enabled": false, "allow": []},
   "journal": "C:/work/factory/journal.jsonl"
 }

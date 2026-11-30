@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 
@@ -16,7 +16,8 @@ SOURCE = Path(__file__).resolve().parents[1] / "factory.py"
 SPEC = importlib.util.spec_from_file_location("factory", SOURCE)
 factory = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = factory
-SPEC.loader.exec_module(factory)
+with patch.object(sys, "path", [str(SOURCE.parent), *sys.path]):
+    SPEC.loader.exec_module(factory)
 
 
 class FakeGitLab:
@@ -150,7 +151,7 @@ class FakeGit:
         self.verification_calls.append(("branch_head", work_dir, branch))
         return self.head
 
-    def push(self, work_dir, branch):
+    def push(self, work_dir, branch, *, repository=None):
         self.pushes.append(branch)
 
 
@@ -223,6 +224,45 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual([name for _, _, name in self.goalie.calls],
                          ["factory-impl-1", "factory-review-42"])
         self.assertEqual(self.gitlab.mr_comments, comments)
+
+    def test_pending_review_resumes_from_the_existing_job(self):
+        self.open_mr()
+        self.gitlab.checks = "success"
+        self.poll()
+        self.goalie.finish("job-2", "FACTORY-VERDICT: clear")
+        self.values["safe_outputs"] = {"enabled": True, "allow": []}
+        send = self.gitlab.comment_mr
+        repository = None
+
+        def gated_comment(repo, mr, body):
+            gate.check("comment_mr", repository, mr)
+            send(repo, mr, body)
+
+        with patch.object(self.gitlab, "comment_mr", side_effect=gated_comment):
+            controller = self.controller()
+            gate = controller.config.safe_outputs
+            for _ in range(2):
+                with self.assertRaises(factory.PendingWrite) as pending_write:
+                    controller.poll()
+                self.assertIsNone(pending_write.exception.fields["repository"])
+            self.assert_progress("factory:in-review")
+            self.assertFalse(self.gitlab.mr_comments)
+            run, = controller.journal.unresolved()
+            pending, = [event for event in controller.journal.events
+                        if event["event"] == "safe_output_pending"]
+            self.assertEqual((pending["run_id"], pending["job_id"]), (run["run_id"], "job-2"))
+            self.assertEqual((pending["repository"], pending["issue"]),
+                             (self.values["repositories"][0], 1))
+            repository = run["repository"]
+            self.values["safe_outputs"]["allow"].append(
+                {"operation": "comment_mr", "repository": self.values["repositories"][0], "target": "42"})
+            controller = self.controller()
+            gate = controller.config.safe_outputs
+            controller.poll()
+            self.assertFalse(controller.journal.unresolved())
+        self.assert_progress("factory:reviewed")
+        self.assertEqual(len(self.gitlab.mr_comments), 1)
+        self.assertEqual(len(self.goalie.calls), 2)
 
     def test_in_review_does_not_submit_another_review(self):
         self.open_mr()
@@ -739,6 +779,43 @@ class ControllerTests(unittest.TestCase):
         self.poll()
         self.assertEqual(len(self.goalie.calls), 2)
 
+    def test_goalie_usage_recovery_posts_only_until_reported(self):
+        self.values["safe_outputs"] = {"enabled": True, "allow": []}
+        self.goalie.usage_error = True
+        repo = self.values["repositories"][0]
+        controller = self.controller()
+        with patch.object(self.gitlab, "comment_issue", side_effect=lambda repo, issue, body:
+                          controller.config.safe_outputs.check("comment_issue", repo, issue)):
+            with self.assertRaises(factory.PendingWrite):
+                controller.poll()
+        run, = controller.journal.unresolved()
+        self.assertIsNone(controller._milestone(run, "goalie_usage_reported"))
+        self.assertFalse(self.gitlab.issue_comments)
+
+        self.values["safe_outputs"]["allow"].append(
+            {"operation": "comment_issue", "repository": repo, "target": "1"})
+        controller = self.controller()
+        record = controller._run_event
+
+        def interrupt_before_finish(event, run, **fields):
+            if event == "job_finished":
+                raise RuntimeError("interrupted before job_finished")
+            record(event, run, **fields)
+
+        with patch.object(controller, "_run_event", side_effect=interrupt_before_finish):
+            with self.assertRaisesRegex(RuntimeError, "interrupted before job_finished"):
+                controller.poll()
+        self.assertEqual(len(self.gitlab.issue_comments), 1)
+        self.assertIsNotNone(controller._milestone(run, "goalie_usage_reported"))
+
+        with patch.object(self.gitlab, "comment_issue") as comment:
+            journal = self.poll()
+            comment.assert_not_called()
+        self.assertFalse(journal.unresolved())
+        finished, = [event for event in journal.events if event["event"] == "job_finished"]
+        self.assertEqual((finished["run_id"], finished["exit_code"], finished["reason"]),
+                         (run["run_id"], 2, "goalie_usage"))
+
     def test_review_does_not_use_moving_diff_or_stale_result(self):
         mr = self.open_mr()
         self.gitlab.checks = "success"
@@ -1180,6 +1257,178 @@ class CliAndFormattingTests(unittest.TestCase):
             del values["goalie_py"]
             path.write_text(json.dumps(values), encoding="utf-8")
             self.assertEqual(factory.main(["run-once", *args]), 2)
+
+
+class SafeOutputsTests(unittest.TestCase):
+    repo = "group/project"
+    push_url = "ssh://git@gitlab.example.test/group/project.git"
+
+    def policy(self, *rules):
+        return factory.SafeOutputs({"enabled": True, "allow": list(rules)}, [self.repo])
+
+    def test_check_blocks_unknown_operation(self):
+        with self.assertRaises(factory.PendingWrite) as pending:
+            self.policy().check("unknown", self.repo, 7)
+        self.assertEqual(pending.exception.fields, dict(
+            operation="unknown", repository=self.repo, target=7, reason="unknown_operation"))
+
+    def test_check_blocks_invalid_target_even_with_wildcard(self):
+        gate = self.policy({"operation": "comment_issue", "repository": self.repo, "target": "*"})
+        with self.assertRaises(factory.PendingWrite) as pending:
+            gate.check("comment_issue", self.repo, "7/notes")
+        self.assertEqual(pending.exception.fields["reason"], "unknown_target")
+        self.assertIsNone(pending.exception.fields["target"])
+
+    def test_check_blocks_missing_repository(self):
+        gate = self.policy({"operation": "comment_issue", "repository": self.repo, "target": "*"})
+        with self.assertRaises(factory.PendingWrite) as pending:
+            gate.check("comment_issue", None, 7)
+        self.assertEqual(pending.exception.fields["reason"], "undeclared_write")
+        self.assertIsNone(pending.exception.fields["repository"])
+
+    def test_invalid_safe_outputs_config_raises_config_error(self):
+        values = json.loads((SOURCE.parent / "factory.example.json").read_text(encoding="utf-8"))
+        for section, message in (
+            ({"enabled": 1}, "safe_outputs.enabled"),
+            ({"allow": [{"operation": "comment_issue", "repository": self.repo}]}, "target が必要"),
+            ({"allow": [{"operation": "push", "repository": self.repo, "target": "*"}]}, "push_url が必要"),
+        ):
+            with self.subTest(section=section):
+                with self.assertRaisesRegex(factory.ConfigError, message):
+                    factory.Config({**values, "safe_outputs": section})
+
+    def test_both_gitlab_clients_check_operation_and_target_before_sending(self):
+        gate = self.policy({"operation": "comment_issue", "repository": self.repo, "target": "7"},
+                           {"operation": "comment_mr", "repository": self.repo, "target": "*"})
+        transport = Mock()
+        direct = factory.GitLabClient(transport, gate)
+        delegated = factory.ChangeWatchGitLabClient(
+            NoCommands(), {"command": ["change-watch"], "config": "config", "connections": "connections",
+                           "sources": {}, "ci_max_age_sec": 240}, "factory", gate)
+        with patch.object(delegated, "_call") as call:
+            for client, send in ((direct, transport.request), (delegated, call)):
+                with self.subTest(client=type(client).__name__):
+                    with self.assertRaises(factory.PendingWrite):
+                        client.comment_issue(self.repo, 8, "review")
+                    with self.assertRaises(factory.PendingWrite):
+                        client.comment_mr(self.repo, "7/notes", "review")
+                    send.assert_not_called()
+                    client.comment_issue(self.repo, 7, "review")
+                    client.comment_mr(self.repo, 42, "review")
+                    self.assertEqual(send.call_count, 2)
+
+    def test_push_checks_effective_destination_and_uses_single_ref(self):
+        gate = self.policy({"operation": "push", "repository": self.repo, "target": "*",
+                            "push_url": self.push_url})
+        runner = Mock()
+        git = factory.GitClient(runner, gate)
+        work_dir = Path(".")
+        branch = "factory/issue-7"
+        for result in ((1, "", ""), (0, "unexpected\n", ""), (0, f"{self.push_url}\nunexpected\n", "")):
+            with self.subTest(result=result):
+                runner.reset_mock()
+                runner.run.return_value = result
+                with self.assertRaises(factory.PendingWrite):
+                    git.push(work_dir, branch, repository=self.repo)
+                runner.run.assert_called_once_with(["git", "remote", "get-url", "--push", "--all", "origin"],
+                                                   work_dir)
+        runner.reset_mock()
+        runner.run.side_effect = [(0, self.push_url + "\n", ""), (0, "", "")]
+        git.push(work_dir, branch, repository=self.repo)
+        runner.run.assert_called_with(
+            ["git", "-c", "remote.origin.mirror=false", "-c", "push.pushOption=", "push", "-u",
+             "--no-follow-tags", "--recurse-submodules=no", "origin",
+             "refs/heads/factory/issue-7:refs/heads/factory/issue-7"], work_dir)
+
+    def test_default_keeps_the_original_push_command(self):
+        runner = Mock()
+        runner.run.return_value = (0, "", "")
+        git = factory.GitClient(runner, factory.SafeOutputs({}, [self.repo]))
+        git.push(Path("."), "factory/issue-7", repository=self.repo)
+        runner.run.assert_called_once_with(["git", "push", "-u", "origin", "factory/issue-7"], Path("."))
+
+    def test_cli_journals_pending_write_and_retries_after_declaration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "factory.json"
+            journal = root / "journal.jsonl"
+            values = json.loads((SOURCE.parent / "factory.example.json").read_text(encoding="utf-8"))
+            values.update(work_root=str(root), journal=str(journal),
+                          safe_outputs={"enabled": True, "allow": []})
+            path.write_text(json.dumps(values), encoding="utf-8")
+            args = ["poll", "--config", str(path)]
+            body = "review body stays in the source result"
+            issue = {"iid": 7, "labels": ["factory"], "title": "example",
+                     "description": "", "updated_at": "2026-11-30T00:00:00Z"}
+            with patch.dict(os.environ, {"GITLAB_TOKEN": "dummy"}), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(factory, "UrllibTransport") as transport, \
+                    patch.object(factory.Controller, "_advance", autospec=True) as advance:
+                transport.return_value.request.return_value = [issue]
+                advance.side_effect = lambda ctl, repo, item: ctl.gitlab.comment_issue(
+                    repo, item["number"], body)
+                self.assertEqual(factory.main(args), 5)
+                self.assertEqual(factory.main(args), 5)
+                self.assertTrue(all(call.args[0] == "GET"
+                                    for call in transport.return_value.request.call_args_list))
+                raw = journal.read_text(encoding="utf-8")
+                entries = [json.loads(line) for line in raw.splitlines()]
+                pending, = [entry for entry in entries if entry["event"] == "safe_output_pending"]
+                self.assertEqual((pending["operation"], pending["repository"], pending["issue"], pending["target"],
+                                  pending["exit_code"], entries[-1]["exit_code"]),
+                                 ("comment_issue", self.repo, 7, "7", 5, 5))
+                self.assertNotIn(body, raw)
+                values["safe_outputs"]["allow"].append(
+                    {"operation": "comment_issue", "repository": self.repo, "target": "7"})
+                path.write_text(json.dumps(values), encoding="utf-8")
+                self.assertEqual(factory.main(args), 0)
+                transport.return_value.request.assert_called_with(
+                    "POST", "/projects/group%2Fproject/issues/7/notes", json_body={"body": body})
+
+    def test_cli_journals_pending_push_and_retries_after_declaration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "factory.json"
+            journal = root / "journal.jsonl"
+            values = json.loads((SOURCE.parent / "factory.example.json").read_text(encoding="utf-8"))
+            values.update(work_root=str(root), journal=str(journal),
+                          safe_outputs={"enabled": True, "allow": []})
+            path.write_text(json.dumps(values), encoding="utf-8")
+            args = ["poll", "--config", str(path)]
+            branch = "factory/issue-7"
+            issue = {"iid": 7, "labels": ["factory"], "title": "example",
+                     "description": "", "updated_at": "2026-11-30T00:00:00Z"}
+            remote_command = ["git", "remote", "get-url", "--push", "--all", "origin"]
+            with patch.dict(os.environ, {"GITLAB_TOKEN": "dummy"}), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(factory, "UrllibTransport") as transport, \
+                    patch.object(factory.Controller, "_advance", autospec=True) as advance, \
+                    patch.object(factory.Runner, "run") as run:
+                transport.return_value.request.return_value = [issue]
+                advance.side_effect = lambda ctl, repo, item: ctl.git.push(
+                    root, factory.issue_branch(item["number"]), repository=repo)
+                run.return_value = (0, self.push_url + "\n", "")
+                self.assertEqual(factory.main(args), 5)
+                run.assert_called_once_with(remote_command, root)
+                raw = journal.read_text(encoding="utf-8")
+                entries = [json.loads(line) for line in raw.splitlines()]
+                pending, = [entry for entry in entries if entry["event"] == "safe_output_pending"]
+                self.assertEqual((pending["operation"], pending["repository"], pending["issue"],
+                                  pending["target"], pending["reason"], pending["exit_code"],
+                                  entries[-1]["exit_code"]),
+                                 ("push", self.repo, 7, branch, "undeclared_write", 5, 5))
+                self.assertNotIn(self.push_url, raw)
+
+                values["safe_outputs"]["allow"].append(
+                    {"operation": "push", "repository": self.repo, "target": branch,
+                     "push_url": self.push_url})
+                path.write_text(json.dumps(values), encoding="utf-8")
+                run.reset_mock()
+                run.side_effect = [(0, self.push_url + "\n", ""), (0, "", "")]
+                self.assertEqual(factory.main(args), 0)
+                self.assertEqual(run.call_count, 2)
+                ref = f"refs/heads/{branch}"
+                run.assert_called_with(
+                    ["git", "-c", "remote.origin.mirror=false", "-c", "push.pushOption=", "push", "-u",
+                     "--no-follow-tags", "--recurse-submodules=no", "origin", f"{ref}:{ref}"], root)
 
 
 if __name__ == "__main__":

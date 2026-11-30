@@ -9,6 +9,7 @@ Dagu から定期実行するコントローラーが、社内セルフホスト
 | ファイル | 役割 |
 | --- | --- |
 | `factory.py` | CLI、クライアント、状態遷移、ジャーナル |
+| `safe_outputs.py` | 送信直前の書き込み許可判定 |
 | `factory.example.json` | `init` が書き出す設定の雛形 |
 | `tasks/implement.md`、`tasks/review.md`、`tasks/fix.md` | Copilot アプリへの依頼文の雛形 |
 | `dags/factory-controller.example.yaml` | 5 分ごとにポーリングする Dagu の設定例 |
@@ -41,7 +42,40 @@ Dagu から定期実行するコントローラーが、社内セルフホスト
 | `review.enabled` | CI 成功後にレビューを依頼するか |
 | `fix.enabled` | レビューの重大な指摘に対する修正を自動で依頼するか。雛形では `false` |
 | `fix.max_rounds` | Issue ごとの修正ジョブ投入上限。1 以上の整数で、既定値は 3 |
+| `safe_outputs` | コメントと push の許可宣言。省略可、既定は無効 |
 | `journal` | 追記型の JSONL ジャーナルのパス |
+
+## safe-outputs ゲート
+
+対象プロジェクトの宣言を既存のリポジトリ設定と一緒に管理できるよう、許可リストは `factory.json` に置きます。`safe_outputs` の省略時、または `enabled: false` のときは、従来どおりコメントと push を実行します。`enabled: true` で有効になり、空の `allow` は対象操作をすべて保留します。
+
+```json
+"safe_outputs": {
+  "enabled": true,
+  "allow": [
+    {"operation": "comment_issue", "repository": "group/project", "target": "7"},
+    {"operation": "comment_mr", "repository": "group/project", "target": "*"},
+    {
+      "operation": "push",
+      "repository": "group/project",
+      "target": "factory/issue-7",
+      "push_url": "ssh://git@gitlab.example.internal/group/project.git"
+    }
+  ]
+}
+```
+
+`repository` は `repositories` にある完全なプロジェクトパスです。`target` は Issue・MR の番号を表す文字列、または `factory/issue-<番号>` 形式のブランチ名です。`*` は指定した操作とプロジェクト内で有効な全対象に一致します。push では `git remote get-url --push --all origin` が返す宛先が 1 件だけで、`push_url` と完全に一致することも必要です。URL に認証情報を埋め込まず、SSH 鍵や Git の認証ヘルパーを使います。
+
+`url.*.insteadOf` や `url.*.pushInsteadOf` を設定している環境でも、照合は `git remote get-url --push --all origin` の返り値との完全一致です。宣言に記載した実効 URL がこの返り値と異なる場合、push は保留されます。該当する環境では `push_url` に返り値をそのまま指定するか、URL の書き換え設定を使わないでください。
+
+未宣言の操作や宛先を確定できない push に達すると、`poll` はその操作を送信する前にサイクルを終了します。標準エラーに通知し、終了コード 5 を返します。ジャーナルの `safe_output_pending` には操作・プロジェクト・対象・理由に加え、処理中の Issue 番号や、復旧中のジョブの実行情報も記録します。コメント本文、コマンド出力、push URL は保留イベントに記録しません。同一設定・実行・宛先で繰り返し保留された場合、保留イベントは 1 件にまとめます。
+
+ジャーナルから対象を確認し、レビューや修正ジョブの場合は対応する `.copilot-jobs/results/` の報告や作業ブランチを確認します。許可する場合は必要な宣言を追加するか、`origin` の誤設定を修正し、再度 `poll` を実行してください。未完了の実行は既存の復旧経路から再評価されます。保留イベントは履歴として残り、再試行の結果は新しいサイクルの終了コードで確認できます。
+
+判定には送信直前にクライアントが持つ操作と宛先を使います。実行ログの `command` は通常のシェル操作や報告本文と区別して安全に再実行できる情報を持たず、Copilot アプリから goalie に返るジョブ結果も状態と報告本文です。ログの文字列や報告本文を推測で判定することによる誤検知を避け、照合する対象や push 先を確定できないときは保留します。change-watch/eval の実行ログ評価は、実行後の採点として引き続き使えます。
+
+適用範囲は factory の GitLab コメント（直接接続と change-watch 経由の両方）および push です。進捗ラベルの更新・ドラフト MR の作成、goalie のハブ通知、Copilot アプリが直接実行するコマンドは対象外です。ドラフト MR の作成は許可された push の後に行い、本文は定型の `Closes #N` とマーカーだけです。進捗ラベルが伝えるのは運用状態だけで、本文やブランチの流出経路にはなりません。goalie の受け箱はアプリへの投入と結果の受領を扱うため、アプリ側の送信前に介入できません。GitLab の接続設定とローカルの Git 設定・フックは信頼する前提です。
 
 ## GitLab への問い合わせを change-watch にまとめる
 
@@ -88,7 +122,7 @@ python tools/software-factory/factory.py run-once --config path/to/factory.json
 python tools/software-factory/factory.py status --config path/to/factory.json
 ```
 
-`init` で既存ファイルを上書きする場合は `--force` を指定します。`poll` は 1 サイクル実行し、別名の `run-once` も完全に同じ動作をします。DAG 例では `poll` を使用します。`status` は Issue のラベル、MR・CI、直近のイベント、未解決の実行、設定による保留を表示する読み取り専用のコマンドです。終了コードは正常時が 0、設定や使い方の誤りが 2、その他のエラーが 1 です。
+`init` で既存ファイルを上書きする場合は `--force` を指定します。`poll` は 1 サイクル実行し、別名の `run-once` も完全に同じ動作をします。DAG 例では `poll` を使用します。`status` は Issue のラベル、MR・CI、直近のイベント、未解決の実行、設定による保留を表示する読み取り専用のコマンドです。終了コードは正常時が 0、設定や使い方の誤りが 2、safe-outputs による保留が 5、その他のエラーが 1 です。
 
 ## 状態遷移
 
