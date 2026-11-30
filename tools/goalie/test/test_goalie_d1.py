@@ -114,7 +114,7 @@ class D1Test(unittest.TestCase):
         self.assertEqual(self.tick(T0 + 120), "wake: events")
 
     def test_reject(self):
-        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x"})
+        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x", "why": "共有のため"})
         self.act()
         self.assertEqual(self.reply("【見積り】却下 a1 まだ早い"), "受けました: rejected")
         self.assertEqual(self.act(T0 + 60), "")
@@ -123,7 +123,7 @@ class D1Test(unittest.TestCase):
         self.assertIn("却下されました。理由: まだ早い", self.inbox()[-1])
 
     def test_decision_twice_or_unknown_is_event(self):
-        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x"})
+        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x", "why": "共有のため"})
         self.act()
         self.reply("【見積り】承認 a1")
         self.assertEqual(self.reply("【見積り】却下 a1"), "受けました: unknown-approval")
@@ -132,7 +132,7 @@ class D1Test(unittest.TestCase):
 
     def test_approvers(self):
         self.set_policy(approvers=["boss"])
-        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x"})
+        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x", "why": "共有のため"})
         self.act()
         self.assertEqual(self.reply("【見積り】承認 a1", author="someone"), "受けました: not-approver")
         self.assertEqual(self.approval("a1")["status"], "pending")
@@ -157,7 +157,7 @@ class D1Test(unittest.TestCase):
 
     def test_hub_comment_can_require_approval(self):
         self.set_policy(actions={"hub.comment": "ask"})
-        self.propose({"kind": "act", "action": "hub.comment", "body": "先方に送る文案です"})
+        self.propose({"kind": "act", "action": "hub.comment", "body": "先方に送る文案です", "why": "文案を共有するため"})
         self.assertIn("承認待ち a1: ハブへの報告: 先方に送る文案です", self.act())
         self.reply("【見積り】承認 a1")
         text = self.act(T0 + 60)
@@ -166,7 +166,7 @@ class D1Test(unittest.TestCase):
 
     def test_expire(self):
         self.set_policy(approval_expire_days=1)
-        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x"})
+        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x", "why": "共有のため"})
         self.act()
         self.act(T0 + 86400 + 1)
         self.assertEqual(self.approval("a1")["status"], "expired")
@@ -174,7 +174,7 @@ class D1Test(unittest.TestCase):
         self.assertEqual(self.reply("【見積り】承認 a1"), "受けました: unknown-approval")
 
     def test_prompt_lists_commands_and_pending(self):
-        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x"})
+        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x", "why": "共有のため"})
         self.act()
         run("event", "--dir", str(self.d), "--text", "続けて")
         self.tick(T0 + 60)
@@ -185,7 +185,7 @@ class D1Test(unittest.TestCase):
         self.assertIn("a1 コマンド publish", prompt)
 
     def test_lost_run_is_reported_not_rerun(self):
-        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x"})
+        self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x", "why": "共有のため"})
         self.act()
         state = self.state()
         state["approvals"][0].update(status="running", started_ts=T0)   # 前の act が実行中に落ちた
@@ -199,7 +199,7 @@ class D1Test(unittest.TestCase):
     # -- 質問への返事
 
     def test_answer_is_tied_to_question(self):
-        self.propose({"kind": "ask", "question": "前提は A と B のどちらですか", "options": ["A", "B"]})
+        self.propose({"kind": "ask", "question": "前提は A と B のどちらですか", "options": ["A", "B"], "recommendation": "B", "reason": "作業時間が短いため"})
         self.assertIn("質問 q1", self.act())
         self.assertEqual(self.reply("【見積り】q1 B で"), "受けました: answer")
         self.assertIn("q1 への返事: B で（質問: 前提は A と B のどちらですか）", self.inbox()[-1])

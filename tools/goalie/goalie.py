@@ -42,6 +42,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 import discovery
@@ -328,6 +329,19 @@ def find_approval(state: dict, aid: str) -> "dict | None":
     return None
 
 
+def answer_matches(answer: str, recommendation: str) -> bool:
+    def normalize(text: str) -> str:
+        text = unicodedata.normalize("NFKC", text).casefold().strip()
+        return re.sub(r"[。．、，.!！?？,\s]+$", "", text)
+
+    answer = normalize(answer)
+    recommendation = normalize(recommendation)
+    if answer == recommendation or answer.split(maxsplit=1)[:1] == [recommendation]:
+        return True
+    return bool(recommendation and answer.startswith(recommendation)
+                and re.match(r"[\s。、,!?]", answer[len(recommendation):]))
+
+
 def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base: dict, ts: float) -> str:
     """ハブの issue の返事を、承認・却下・質問への返事・ふつうの出来事のどれかとして受け取る。"""
     m = DECISION_RE.match(text)
@@ -343,6 +357,8 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
             return "not-approver"
         entry["decided_by"] = author
         entry["decided_at"] = iso(ts)
+        if author != "policy":
+            entry["recommendation_hit"] = verb == "承認"
         if verb == "承認":
             entry["status"] = "approved"      # 次の act が実行する
             return "approved"
@@ -362,6 +378,9 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
             if q.get("id") == qid:
                 q["answer"] = answer
                 q["answered_at"] = iso(ts)
+                q["answered_by"] = author
+                if q.get("recommendation"):
+                    q["recommendation_hit"] = answer_matches(answer, q["recommendation"])
                 put_event(d, state, {**base, "question": qid, "text": f"{qid} への返事: {answer}（質問: {q.get('question', '')}）"}, ts)
                 return "answer"
     put_event(d, state, {**base, "text": text}, ts)
@@ -560,7 +579,7 @@ def build_prompt(d: Path, state: dict, policy: dict, events: "list[dict]", reaso
     hub = level_of(policy, "hub.comment", {})
     if hub != "deny":
         note = "" if hub == "auto" else "（利用者の承認のあとで書かれる）"
-        out.append('- 利用者への報告: {"kind": "act", "action": "hub.comment", "body": "下書きを drafts/plan.md に置きました"}' + note)
+        out.append('- 利用者への報告: {"kind": "act", "action": "hub.comment", "body": "下書きを drafts/plan.md に置きました", "why": "報告する理由"}' + note)
     commands = {k: v for k, v in (policy.get("commands") or {}).items()
                 if level_of(policy, "run", {"name": k}) != "deny"}
     if commands:
@@ -569,7 +588,9 @@ def build_prompt(d: Path, state: dict, policy: dict, events: "list[dict]", reaso
         for k, v in commands.items():
             when = "すぐ動く" if level_of(policy, "run", {"name": k}) == "auto" else "利用者が承認してから動く"
             out.append(f"  - {k}: {v.get('description', '')}（{when}。結果は次の出来事として届く）")
-    out.append('- 利用者への質問: {"kind": "ask", "question": "A と B のどちらで進めますか", "options": ["A", "B"]}')
+    out.append('- 利用者への質問: {"kind": "ask", "question": "A と B のどちらで進めますか", "options": ["A", "B"], "recommendation": "B", "reason": "作業時間が短いため"}')
+    out.append("  質問には必ず推奨する選択肢と理由1行を付けてください。")
+    out.append("  承認を頼む作用には理由（why）を付けてください。")
     out.append('- 次に起きる時刻: {"kind": "wait", "until": "2026-11-25T09:00", "why": "先方の返事待ち"}')
     out.append('- 完了の報告: {"kind": "done", "evidence": ["drafts/plan.md に完了の条件の 3 点を書いた"]}')
     out.append("")
@@ -736,8 +757,9 @@ def approval_comment(state: dict, entry: dict) -> str:
     detail = str(prop.get("input") or prop.get("body") or "").strip()
     if detail:
         lines.append(detail[:500])
-    if prop.get("why"):
-        lines.append(f"理由: {prop['why']}")
+    reason = entry.get("recommendation_reason") or prop.get("why")
+    if reason:
+        lines.append(f"推奨: 実行する。理由: {reason}")
     lines.append(f"（「【{state['name']}】承認 {entry['id']}」か「【{state['name']}】却下 {entry['id']}」で返信してください）")
     return "\n".join(lines)
 
@@ -768,6 +790,11 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         level = level_of(policy, action, prop)
         if level == "deny":
             return {"result": "denied", "why": f"境界で許していない: {summarize(action, prop, policy)}"}
+        reason = prop.get("why")
+        if isinstance(reason, str):
+            reason = reason.strip()
+        if level == "ask" and (not isinstance(reason, str) or not reason):
+            return {"result": "denied", "why": "承認を頼む提案には理由（why）を付けてください"}
         entry = {"id": next_id(state, "a"), "action": action, "proposal": prop,
                  "summary": summarize(action, prop, policy), "created": iso(ts), "created_ts": ts}
         if level == "auto" and action == "hub.comment":
@@ -780,6 +807,8 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
             to_run.append(entry)
             return {"result": "accepted", "id": entry["id"]}
         entry["status"] = "pending"
+        entry["recommendation"] = "実行する"
+        entry["recommendation_reason"] = reason
         state["approvals"].append(entry)
         comments.append(approval_comment(state, entry))
         return {"result": "asked", "id": entry["id"]}
@@ -788,14 +817,24 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         if not question:
             return {"result": "denied", "why": "question が空"}
         options = [str(o) for o in (prop.get("options") or []) if str(o).strip()]
+        recommendation, reason = prop.get("recommendation"), prop.get("reason")
+        if (not isinstance(recommendation, str) or not recommendation.strip()
+                or (options and recommendation not in options)
+                or not isinstance(reason, str) or len(reason.strip().splitlines()) != 1):
+            return {"result": "denied", "why": "質問には推奨する選択肢（recommendation）と理由1行（reason）を付けてください"}
+        if not options:
+            recommendation = recommendation.strip()
+        reason = reason.strip()
         qid = next_id(state, "q")
         lines = [f"質問 {qid}: " + question]
         lines.extend(f"- {o}" for o in options)
+        lines.append(f"推奨: {recommendation}（理由: {reason}）")
         example = options[0] if options else "…"
         lines.append(f"（「【{state['name']}】{qid} {example}」のように返信してください）")
         comments.append("\n".join(lines))
         qs = list(state.get("questions") or [])
-        qs.append({"id": qid, "at": iso(ts), "question": question, "options": options})
+        qs.append({"id": qid, "at": iso(ts), "question": question, "options": options,
+                   "recommendation": recommendation, "reason": reason})
         state["questions"] = qs[-QUESTION_KEEP * 2:]
         return {"result": "done", "id": qid}
     if kind == "routine":
@@ -2042,6 +2081,61 @@ def cmd_status(a) -> int:
     return EXIT_OK
 
 
+def print_hit_rate(label: str, total: int, hits: int) -> None:
+    rate = hits / total if total else 0
+    print(f"{label}: {total} 件、ヒット {hits} 件（{rate:.1%}）")
+
+
+def cmd_approval_report(a) -> int:
+    state = load_state(Path(a.dir))
+    approvals = [entry for entry in state["approvals"]
+                 if entry.get("decided_by") and entry["decided_by"] != "policy"
+                 and entry.get("status") in ("approved", "rejected")]
+    questions = [q for q in state["questions"] if q.get("recommendation") and "answer" in q]
+    if not approvals and not questions:
+        print("まだ承認・回答の記録がありません")
+        return EXIT_OK
+
+    by_action = {}
+    approval_hits = question_hits = 0
+    misses = []
+    for entry in approvals:
+        approved = entry["status"] == "approved"
+        hit = entry.get("recommendation_hit", approved)
+        approval_hits += hit
+        totals = by_action.setdefault(entry.get("action") or "不明", [0, 0])
+        totals[0] += 1
+        totals[1] += hit
+        if not hit:
+            summary = entry.get("summary", "")
+            recommendation = entry.get("recommendation") or summary or "実行する"
+            decision = "承認" if approved else "却下"
+            if entry.get("note"):
+                decision += f"（{entry['note']}）"
+            misses.append((entry["id"], summary, recommendation, decision,
+                           entry["decided_by"], entry.get("decided_at")))
+    for q in questions:
+        hit = q.get("recommendation_hit", answer_matches(q["answer"], q["recommendation"]))
+        question_hits += hit
+        if not hit:
+            misses.append((q["id"], q["question"], q["recommendation"], q["answer"],
+                           q.get("answered_by"), q.get("answered_at")))
+
+    print_hit_rate("承認", len(approvals), approval_hits)
+    print_hit_rate("質問", len(questions), question_hits)
+    if by_action:
+        print("作用ごとの承認ヒット率")
+        for action, totals in sorted(by_action.items()):
+            print_hit_rate(f"  {action}", *totals)
+    print("外れた決定")
+    for ident, summary, recommendation, decision, author, at in misses:
+        print(f"  {ident} {summary} / 推奨: {recommendation} / 決定: {decision}"
+              f" / 決定者: {author or '不明'} / 決定日時: {at or '不明'}")
+    if not misses:
+        print("  なし")
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------- main
 
 
@@ -2090,6 +2184,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("status", help="いまの状態を出す")
     p.add_argument("--dir", required=True, help="目標のフォルダ")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("approval-report", help="人の承認・回答と推奨を照らし合わせる")
+    p.add_argument("--dir", required=True, help="目標のフォルダ")
+    p.set_defaults(func=cmd_approval_report)
 
     p = sub.add_parser("proposals", help="Discovery の提案を見て採否を記録する")
     proposals = p.add_subparsers(dest="operation", required=True)

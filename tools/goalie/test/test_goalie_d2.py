@@ -113,7 +113,7 @@ class ProactiveTest(Base):
     def test_only_read_only_proposals(self):
         self.assertEqual(self.tick(T0 + 3601), "wake: proactive")
         self.propose({"kind": "note", "body": "読んだ"},
-                     {"kind": "ask", "question": "A ですか"},
+                     {"kind": "ask", "question": "A ですか", "recommendation": "A", "reason": "前提と一致するため"},
                      {"kind": "act", "action": "hub.comment", "body": "勝手な報告"},
                      {"kind": "done", "evidence": []})
         text = self.act(T0 + 3601)
