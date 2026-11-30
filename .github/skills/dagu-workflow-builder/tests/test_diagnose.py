@@ -28,6 +28,7 @@ class DiagnoseTest(unittest.TestCase):
             ("exit code: 127", "command_not_found", None),
             ("exited with code 127", "command_not_found", None),
             ("cat: /home/you/report.json: No such file or directory", "path_not_found", "/home/you/report.json"),
+            ("cat: report.json: No such file or directory", "path_not_found", "report.json"),
             ("FileNotFoundError: 'report.json'", "path_not_found", "report.json"),
             ("cat: /tmp/report.json: そのようなファイルやディレクトリはありません", "path_not_found", "/tmp/report.json"),
             ("Permission denied", "permission_denied", None),

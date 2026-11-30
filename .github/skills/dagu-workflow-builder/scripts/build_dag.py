@@ -18,7 +18,7 @@ YAML_ERRORS = (yaml.YAMLError,) if yaml is not None else ()
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 PARAM_NAME = r"[a-z][a-z0-9_]*"
-PLACEHOLDER = re.compile(r"\{\{(" + PARAM_NAME + r")\}\}")
+PLACEHOLDER = re.compile(r"\{\{([^\n]*?)\}\}")
 CONDITION = re.compile(r"\s+# @if (" + PARAM_NAME + r")\s*$")
 ENV_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 
@@ -130,9 +130,9 @@ def read_dag(source):
     return steps, names
 
 
-def validate(source):
+def validate(source, *, check_placeholders=True):
     errors = []
-    unresolved = sorted(set(re.findall(r"\{\{[^\n]*?\}\}", source)))
+    unresolved = sorted({match[0] for match in PLACEHOLDER.finditer(source)}) if check_placeholders else []
     if unresolved:
         errors.append("未解決のプレースホルダ: " + "、".join(unresolved))
     if yaml is None:
@@ -186,6 +186,14 @@ def render(template, profile, overrides):
             raise ValueError("timeout_sec には正の整数を指定してください。")
         encoded["timeout_sec"] = timeout
 
+    unresolved = set()
+
+    def substitute(match):
+        if match[1] in encoded:
+            return encoded[match[1]]
+        unresolved.add(match[0])
+        return match[0]
+
     lines = []
     for line in (TEMPLATES / template["file"]).read_text(encoding="utf-8").splitlines():
         condition = CONDITION.search(line)
@@ -196,7 +204,9 @@ def render(template, profile, overrides):
             if values[name] == "":
                 continue
             line = line[:condition.start()]
-        lines.append(PLACEHOLDER.sub(lambda match: encoded.get(match[1], match[0]), line))
+        lines.append(PLACEHOLDER.sub(substitute, line))
+    if unresolved:
+        raise ValueError("未解決のプレースホルダ: " + "、".join(sorted(unresolved)))
     return "\n".join(lines) + "\n"
 
 
@@ -261,7 +271,7 @@ def main(argv=None):
                 build.error("パラメータが正しくありません。")
             overrides[name] = value
         source = render(template, profile, overrides)
-        if validate(source):
+        if validate(source, check_placeholders=False):
             return 1
         args.o.write_text(source, encoding="utf-8", newline="\n")
         print(f"DAG を書き出しました: {args.o}")

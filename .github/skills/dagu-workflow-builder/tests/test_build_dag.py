@@ -56,6 +56,12 @@ class BuildDagTest(unittest.TestCase):
         self.assertEqual(self.build("--param", "schedule=10 7 * * *").returncode, 0)
         self.assertIn('schedule: "10 7 * * *"', self.output.read_text(encoding="utf-8"))
 
+    def test_build_preserves_literal_braces_in_parameters(self):
+        self.values["script_args"] = "{{literal}}"
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('- "{{literal}}"', self.output.read_text(encoding="utf-8"))
+
     def test_missing_required(self):
         self.values = {"description": ""}
         self.output.write_text("既存の内容", encoding="utf-8")

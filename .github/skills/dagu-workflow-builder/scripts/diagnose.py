@@ -18,6 +18,10 @@ QUOTED_PATH = re.compile(r"""['"]([^'"]+)['"]""")
 BARE_PATH = re.compile(r"""(?<!\w)((?:[A-Za-z]:[\\/]|[~.]?[/\\]|[\w.-]+[/\\])[^\s'":;,]+)""")
 COMMAND_NOT_FOUND = r"command not found|コマンドが見つかりません"
 COMMAND = re.compile(rf"(?:^|:\s+|\s)([^\s:]+)[:：]\s*(?:{COMMAND_NOT_FOUND})", re.I)
+MISSING_BASENAME = re.compile(
+    r":\s+([\w.-]+):\s*(?:No such file or directory|そのようなファイルやディレクトリはありません)",
+    re.I,
+)
 SUGGESTIONS = {
     "command_not_found": "command のパスをプロファイルで実行環境に合わせ、インストール先を確認する。",
     "path_not_found": "該当するパスの値をプロファイルで実行環境に合わせる。",
@@ -47,7 +51,8 @@ def clues(line):
         yield "command_not_found", command[1].strip("'\"") if command else None
     japanese_path_error = "そのようなファイルやディレクトリはありません" in line
     if japanese_path_error or re.search(r"No such file or directory|FileNotFoundError", line, re.I):
-        path = path_in(line)
+        basename = MISSING_BASENAME.search(line)
+        path = basename[1] if basename else path_in(line)
         if path or japanese_path_error or "filenotfounderror" in line.lower():
             yield "path_not_found", path
     if "126" in codes or re.search(r"Permission denied|Operation not permitted", line, re.I):
