@@ -214,7 +214,25 @@ obsidian パックは、「公式スキルの導入・更新」と「フック�
 
 - turn_stop の invoke では、指示文に公式スキル名を明記する。例：「`OBSIDIAN NOTE`：この回で残す価値のあることを、**obsidian-markdown スキル**の書式（wikilink・プロパティ）に従い、`vault.py memo` でボルトに書く」。エージェントは導入済みの公式スキルを読んで書式を揃える。
 - session_start の hint は、既存 obsidian フックと同じくボルトのフォルダを読むだけとし、Obsidian 本体（CLI）も呼ばない。公式スキルの obsidian-cli は「失敗しても終了コード0を返す」性質が記事で指摘されており、フック入口の決定的処理には使わない（§8）。
-- 既存 obsidian-use が持つ書式リファレンス（references/obsidian-markdown.md 等）と公式スキルの役割分担は未決事項とする（§11）。当面、パックの発動指示は公式スキルを正とし、obsidian-use 側はボルト操作（vault.py）と wiki 手順に寄せる方向で整理する。
+- obsidian-use の扱いは次項のとおり決定した（旧 §11 未決事項3は決定済み）。パックの発動指示は公式スキルを正とし、obsidian-use は実行コードと wiki 運用に特化した薄いスキルとして残す。
+
+**obsidian-use の扱い（決定）**
+
+Obsidian の書式は公式スキル（`obsidianmd/obsidian-skills`）を正本とし、obsidian-use は廃止せず痩せさせて残す。
+
+- **外すもの**：公式7本とほぼ1対1で重複する references は削除し、SKILL.md からは公式スキルへの参照に切り替える。
+  - `references/obsidian-markdown.md`（公式 obsidian-markdown と重複）
+  - `references/obsidian-bases.md`（公式 obsidian-bases と重複）
+  - `references/json-canvas.md`（公式 json-canvas と重複）
+  - `references/obsidian-cli.md`（公式 obsidian-cli と重複）
+  - `references/defuddle.md`（公式 defuddle と重複）
+  - 公式スキルが未導入の環境では、hookpack の doctor が未導入を検出・表示する（§6.3 の仕組みを使う）。
+- **残すもの**：公式スキルに無いものは obsidian-use に残す。
+  - `scripts/vault.py`：ボルト操作の実行コード（公式は instructions only でコードを持たないため、実行は引き続きこちらが担う）
+  - `references/wiki.md`：ボルトを知識 wiki として育てる手順（init / ingest / query / save / lint）
+  - `references/markitdown.md` と `references/ofm_formatter.py`：Office / PDF → Obsidian Markdown の変換パイプライン（公式 defuddle は Web 抽出用で、この変換経路はカバーしない）
+  - フック一式（`scripts/obsidian_hook.py` / `hook_install.py`、`references/memo_rules.json`）：hookpack の obsidian パックとして取り込む（Phase 1 はラップ。§9）
+- **役割分担のまとめ**：公式スキル＝書式の正本、obsidian-use＝実行コードと wiki 運用に特化した薄いスキル。obsidian-use の SKILL.md の description も「記法は公式を参照、操作と wiki はこちら」の方向で書き換える（実装フェーズの作業）。
 
 ## 6. 外部スキルの扱い
 
@@ -320,12 +338,13 @@ hint アクションのための軽い索引を、パックごとに作れる仕
 | agent-loop のフック | セッションローカル注入で利用者設定を変えないため、干渉しない。対象外として共存 |
 | common.instructions.md のターン終了手順 | **置き換えない**。指示ベースの手順は「何を残す価値があるか」という意味的な判断を担い、フックは「いつ・何が起きたか」の決定的な拾い方を担う。ltm パックを設計する際は、この手順との二重発動を避けることが前提になる |
 | 公式 obsidian-skills | 導入・更新の対象（§6）。本ツールは内容を改変しない。旧版の退避はスキルフォルダの外に置く（§6.2） |
+| obsidian-use（スキル本体） | **決定**（§5.3）：公式スキルを書式の正本とし、重複する references 5本は削除して公式スキルへの参照に切り替える。obsidian-use は実行コード（vault.py）と wiki 運用に特化した薄いスキルとして残す |
 
 ## 11. 未決事項
 
 1. **ツール名**：候補は §12。`tools/` 配下の名前と CLI 名を決める。
 2. **ディスパッチャへの吸収時期**：Phase 1 は既存フックのラップで始めるが、共通化したディスパッチャへいつ・どこまで吸収するか（出来事ファイルの形式統一を含む）。
-3. **obsidian-use の書式リファレンスと公式スキルの役割分担**：公式スキルを正とする方向は決めたが、obsidian-use 側の references の扱い（縮小・参照への切り替え）は未確定。
+3. ~~**obsidian-use の書式リファレンスと公式スキルの役割分担**~~：**決定済み**（§5.3）。公式スキルを書式の正本とし、重複する references 5本（obsidian-markdown / obsidian-bases / json-canvas / obsidian-cli / defuddle）は削除して SKILL.md から公式スキルへの参照に切り替える。obsidian-use には実行コード（vault.py）、wiki 手順、markitdown 変換パイプライン、フック一式を残す。
 4. **Kiro v3 の Stop の block 可否**、**Copilot アプリで agentStop の block が CLI と同じに動くか**：moltbook 設計でも確認項目として残っている未検証事項。本ツールでも実機確認が要る。
 5. **Codex / Cursor への対応**：フックの有無と注入方法が未確認（agent-loop 設計では Cursor は「セッションローカルな注入方法が確認できない」として対象外）。共通スキルフォルダ経由のスキル配置だけ先に対応し、フックは確認が取れてからとするか。
 6. **プロファイルの形式と置き場所の最終形**：JSON 前提だが、connections.yaml 等の既存の設定解決との統合は未検討。
