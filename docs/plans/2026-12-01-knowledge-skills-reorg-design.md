@@ -108,9 +108,9 @@ flowchart TB
 
 | スキル | 残す特性 | ストレージ層へ寄せるもの |
 |---|---|---|
-| persona-use | ユーザーモデルの3ファイル構成（profile / preferences / expertise）、セッション開始時の全文 load、観察ログ→batch-update の2段構え | （原則として寄せない。§8 の未決事項6） |
-| ltm-use | ライフサイクル全体：save の判断基準、rate による評価の蓄積、share_score、忘却曲線（retention）と cleanup、consolidate による固定化、regression-check、review（棚卸し）。検索の段構え（TF-IDF→埋め込み）という**検索方針** | 記憶ファイルの読み書き、索引（キーワード / TF-IDF）の実データ、埋め込み索引の置き場所、shared への git 操作 |
-| wiki-use | ingest の規律（ソース→atoms / topics への切り出し、重複確認、リンクのつなぎ込み）、query の3ステップ（検索→回答→保存）、lint の観点（機械で分かること／読んで分かること）、SCHEMA.md を育てる運用 | ページの読み書き、index.md / hot.md / queries.md の維持、検索の実行、グラフ（graphify）の置き場所 |
+| persona-use | ユーザーモデルの3ファイル構成（profile / preferences / expertise）、セッション開始時の全文 load、観察ログ→batch-update の2段構え | （寄せない。決定事項6により、persona はバックエンド化の対象外とし persona_home のままにする） |
+| ltm-use | ライフサイクル全体：save の判断基準、rate による評価の蓄積、share_score、忘却曲線（retention）と cleanup、consolidate による固定化、regression-check、review（棚卸し）。検索の段構え（TF-IDF→埋め込み）という**検索方針** | 記憶ファイルの読み書き、索引（キーワード / TF-IDF）の実データ、埋め込み索引の置き場所、shared への git 操作（shared スコープ自体は moltbook に一本化せず ltm 内に残す。決定事項4） |
+| wiki-use | ingest の規律（ソース→atoms / topics への切り出し、重複確認、リンクのつなぎ込み）、query の3ステップ（検索→回答→保存）、lint の観点（機械で分かること／読んで分かること）、SCHEMA.md を育てる運用。graph（graphify）はスキル側の任意機能として残す（決定事項8） | ページの読み書き、index.md / hot.md / queries.md の維持、検索の実行 |
 | obsidian-use | Vault 操作の実行コード（vault.py）、プロジェクト／環境メモの scope 概念、markitdown 変換パイプライン、公式スキルへの参照 | （ストレージ層の担い手そのもの。§5.2） |
 | moltbook-use | SNS の操作一式、governor 付き自律発信、privacy gate、retro | コールド化した知見の書き込み先の解決（書き込み自体は CI の harvest が担う現行方式を維持） |
 
@@ -128,7 +128,7 @@ flowchart TB
 | `links` | あるノートの出リンク・被リンク・リンクしていない言及・リンク切れ・孤立を返す | wiki（lint）、obsidian |
 | `log` | 操作ログへ1行追記する | wiki、obsidian |
 
-- 契約は「意味」を定めるもので、実装の置き場所（新スキルか共通ライブラリか）は未決事項1とする。
+- 契約は「意味」を定めるもので、その実体は CLI のコマンド仕様とし、各スキルは subprocess で呼ぶ（決定事項2）。実装と規約の置き場所はスキルフォルダの外の `.github/knowledge/` とする（決定事項1、§9）。
 - スキル側の操作名（save / recall / ingest / query / memo 等）は変えない。利用者とエージェントから見た操作の意味は、バックエンドがどちらでも同じにする。
 
 ### 5.2 Obsidian バックエンド（推奨）
@@ -136,9 +136,9 @@ flowchart TB
 Obsidian がある環境では、知識の置き場所を Vault に寄せる。
 
 - **実行コード**：obsidian-use の `vault.py` が契約の実装になる。既存のコマンド（search / note / links / lint / log）は契約の能力とほぼ対応しており、不足分（kind 横断の list 等）を足す。
-- **検索・タグ・一覧**：Obsidian 公式 CLI の `search` / `tags` と Bases（`index.base`）に委譲する現行方式を維持する。索引・スコアはバックエンド側に持たない。Obsidian が閉じているときは文字列一致にフォールバックし、その旨を1行で知らせる現行の振る舞いを契約の注記とする。
+- **検索・タグ・一覧**：Obsidian 公式 CLI の `search` / `tags` と Bases（`index.base`）に委譲する現行方式を維持する。**正本の索引・スコアはバックエンド側に持たない**（決定事項3でいう「索引を持たない」はこの意味）。ただし ltm の recall の段構えに使う埋め込み索引のような派生索引は、正本フォルダの外に置く条件で持ってよい（決定事項3）。Obsidian が閉じているときは文字列一致にフォールバックし、その旨を1行で知らせる現行の振る舞いを契約の注記とする。
 - **書式**：ノートの記法は公式スキル `obsidianmd/obsidian-skills` を正本とする（PR #1139 §5.3 の決定）。共通ノート規約（§6.1）の frontmatter は Obsidian のプロパティとしてそのまま読める形にする。
-- **フォルダ配置**：Vault 内の配置はスキル（知識の種類）ごとにサブフォルダを分ける。既存の obsidian-use wiki の配置（`<wiki_dir>/knowledge|projects|envs`）を土台に、ltm と wiki-use の置き場所を同じ Vault 内の別フォルダとして定義する（具体的なフォルダ名は Phase 1 の試行で決める。未決事項5）。
+- **フォルダ配置**：Vault 内の配置は **kind（知識の種類）ごとにトップレベルを分ける**（決定事項5）。既存の obsidian-use wiki の配置（`<wiki_dir>/knowledge|projects|envs`）を土台とし、ltm の memory は `<wiki_dir>/memory/` を新設して置く。wiki-use のページは新フォルダを作らず、既存の `knowledge/` 側へ寄せる。
 - **wiki の一本化**：Obsidian バックエンドでは、wiki の知識ベースは obsidian-use の wiki（vault.py）が受け持つ。wiki-use の ingest 規律・query 手順・lint 観点は手順として残し、実行はバックエンド経由にする（§7）。
 
 ### 5.3 プレーンフォルダバックエンド（Obsidian が無い環境）
@@ -146,7 +146,7 @@ Obsidian がある環境では、知識の置き場所を Vault に寄せる。
 Obsidian が無い環境でも、同じスキルが同じ意味で動くようにする。
 
 - **形式は Vault と同じ**：Markdown＋共通 frontmatter＋`[[wikilink]]` のプレーンなフォルダとする。Obsidian を後から導入したら、そのフォルダを Vault として開く（または Vault 内へ移す）だけで Obsidian バックエンドへ移行できることを移行条件とする。
-- **検索の代替**：Obsidian CLI の代わりに、バックエンドが索引ファイル（ノートのメタ情報一覧。moltbook の `knowledge/index.json` や hookpack の索引と同じ発想）を持ち、全文検索で引く。意味検索が要る操作（ltm の recall）は、索引に埋め込み（bge-m3）を持たせる現行 ltm の方式をバックエンド側の能力として取り込む（扱いは未決事項3）。
+- **検索の代替**：Obsidian CLI の代わりに、バックエンドが索引ファイル（ノートのメタ情報一覧。moltbook の `knowledge/index.json` や hookpack の索引と同じ発想）を持ち、全文検索で引く。索引は再生成可能な派生物であり、両バックエンドで持ってよい（決定事項3）。意味検索が要る操作（ltm の recall）は、索引に埋め込み（bge-m3）を持たせる現行 ltm の方式をバックエンド側の能力として取り込む。派生索引は正本フォルダの外に置く。
 - **一覧の代替**：Bases の代わりに、索引ファイルから生成する一覧ノート（wiki-use の `index.md` 形式が既にある）をバックエンドが維持する。
 - **リンク走査**：`vault.py links` / `lint` が既にファイル読みで実装している方式を、バックエンド共通の実装として使う。
 
@@ -181,7 +181,7 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 
 - ltm の管理フィールドは「ノートの内容」ではなく「ライフサイクルの状態」なので、共通部には入れず `ltm:` 名前空間に隔離する。これにより、memory 以外のノートが rating を持たず、memory のノートだけが忘却・評価の対象になる現行の意味を保つ。
 - wiki-use の `related`（パスの配列）は、Obsidian の流儀（本文の wikilink）に寄せて廃止方向とする。移行時は related の指すページへの `[[…]]` を本文へ移す。
-- persona の3ファイルは散文のまま frontmatter を持たない。共通スキーマの対象外とする（§8 の未決事項6）。
+- persona の3ファイルは散文のまま frontmatter を持たない。共通スキーマの対象外とする（決定事項6）。
 
 ### 6.2 昇格・連携パス
 
@@ -195,6 +195,8 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 | **moltbook → ltm / wiki（コールド化）** | harvest の条件（投稿からの経過時間と否定の手がかりの有無、質問は回答済み） | CI の harvest が管理リポジトリ内 `knowledge/` へファイル化する現行方式を維持しつつ、ファイル化した知見をローカルのバックエンドへ取り込む経路（kind: shared として ltm 側、参照知識は wiki 側）を定義する |
 | **連邦補完（検索の連携）** | recall / query の実行時 | 自層の検索の後に moltbook search を呼び、出典を「Moltbook（共有）」と明示する現行方式を、パス定義として共通化する（各 SKILL.md への直書きをやめる） |
 | **persona ↔ ltm（重複回避）** | 保存時のルーティング（common.instructions.md「記憶の3レイヤ」） | 移動パスは作らない。「ユーザーはどんな人か」は persona、「どう対処したか」は ltm とし、取り違えたら正しいレイヤへ保存し直す現行ルールを維持する。同じ観察を両方に書かない |
+
+- ltm の shared スコープ（git）は、上の表の共有パス（Moltbook）に一本化せず ltm 内に残す（決定事項4）。昇格は home → shared →（必要なら）moltbook へ publish の一方向に整理し、逆向きの書き戻しは作らない。
 
 ## 7. 再編の形
 
@@ -215,38 +217,43 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 ### 7.3 description（トリガー）の整理方針
 
 - **wiki 系**：「wikiに取り込んで／調べて／点検して」は wiki-use に一本化する。obsidian-use の description からは wiki 管理の文言を外し、「ボルトのノート操作・変換」と「フックの OBSIDIAN NOTE で発動するメモ」に絞る。Obsidian バックエンドの環境では、wiki-use の手順が vault.py 経由で実行されるため、利用者から見た入口は1つになる。
-- **記憶系**：「覚えておいて／メモして」は ltm-use の save を正とする。obsidian-use の memo はフック発動専用（利用者の発話トリガーにしない）と明記し、発話からの保存は ltm に寄せる。ただし obsidian-use のフックを入れた環境ではプロジェクト／環境固有の運用知を Obsidian に書く現行の取り決め（common.instructions.md の注記）があるため、この振り分けは hookpack 側のパック有効状態と連動させる必要があり、詳細は未決事項7とする。
+- **記憶系**：「覚えておいて／メモして」は ltm-use の save を正とする。obsidian-use の memo はフック発動専用（利用者の発話トリガーにしない）と明記し、発話からの保存は ltm に寄せる。フック経由のメモの行き先は、フック側が保存先を持たず解決済みのバックエンドへ put する方式で連動させる（決定事項7）。そのため obsidian-use のフックを入れた環境でプロジェクト／環境固有の運用知を Obsidian に書く現行の取り決め（common.instructions.md の注記）は、「バックエンドが Obsidian のときの行き先」として読み替え、バックエンドがフォルダの環境では inbox に落ちる。「OBSIDIAN NOTE」はバックエンドが Obsidian のときの通称とする。
 - **persona 系**：「好みを読み込んで」は persona-use のまま。ltm-use の description からは「ユーザーの好み」への言及を落とし、運用知に絞る（現行 SKILL.md 本文の役割分担と description のずれを直す）。
 - 整理後も判断に迷うケースの正典は common.instructions.md「記憶の3レイヤ」とし、各 description はその表と矛盾しない文言にする。
 
-## 8. 未決事項
+## 8. 決定事項
 
-1. **共通基盤の置き場所**：バックエンド契約と共通規約を、新スキル（例：knowledge-store のような基盤スキル）として置くか、各スキルが参照する共通ライブラリ＋規約ドキュメントとして置くか。フック基盤（hookpack）が「パック」を置く方式との整合も含めて決める。
-2. **バックエンド契約の実体**：契約を Python の共通モジュールとして実装し各スキルのスクリプトから import するか、CLI のコマンド仕様として定め subprocess で呼ぶか。現行スキルはスクリプト同士をファイルパスで呼び合っており、どちらにも寄せられる。
-3. **埋め込み索引のバックエンド別扱い**：ltm の埋め込み索引（bge-m3、ollama 依存）を、プレーンフォルダバックエンドの能力として取り込むか、Obsidian バックエンドでも recall の段構えのために索引を持つか（Obsidian バックエンドは「索引を持たない」が現行原則で、recall の意味検索と衝突する）。
-4. **ltm の shared スコープ（git）の扱い**：home→shared の昇格（promote）と git 管理を、再編後も ltm 内に残すか、moltbook への共有パスに一本化するか。チーム共有の経路が2つ（git の shared と Moltbook）ある現状の整理。
-5. **Vault 内のフォルダ配置**：ltm の memory と wiki のページを、同じ Vault のどのフォルダに置くか（obsidian-use の既存配置 knowledge / projects / envs との関係、kind ごとのフォルダ分けの粒度）。
-6. **persona の保存先**：persona の3ファイルを Vault に寄せるか、現行の persona_home のままにするか。persona は小さく常時ロードする性質上、バックエンド化の利益が小さく、秘匿性の観点（Vault の同期範囲に入るか）も関係する。
-7. **メモの振り分けと hookpack の連動**：フックが集めるプロジェクト／環境メモ（OBSIDIAN NOTE）の行き先を、バックエンド設定とどう連動させるか（Obsidian バックエンドでない環境でフックが動いた場合の保存先）。
-8. **graphify 等の周辺機能の置き場所**：wiki-use の graph（graphify-out）のような派生データの生成物を、バックエンドの責務とするか、スキル側の任意機能のままにするか。
+2026-12-01 に利用者が決定した。再編の前提として扱い、変える場合は本書を改訂する。
+
+1. **共通基盤の置き場所（決定）**：新スキルにはせず、各スキルが参照する共通ライブラリ＋規約ドキュメントとし、**スキルフォルダ（`.github/skills/`）の外**に置く。配置先は `.github/knowledge/` とする（`instructions` や `mcp` と並ぶ、スキル外の共有領域。配置は §9）。規約ドキュメント（共通ノート規約・昇格パス・バックエンド契約の CLI 仕様）を正典として置き、ライブラリはその実装とする。フック基盤（hookpack）のパックはスキル側に置かれるが、本基盤はパックの置き場所とは分ける（パックが参照する保存先の解決は、本基盤の CLI 経由で行う）。
+2. **バックエンド契約の実体（決定）**：**CLI のコマンド仕様**として契約を定め、各スキルは subprocess で呼ぶ。Python 共通モジュールの import は採らない（現行スキルがスクリプト同士をファイルパスで呼び合っている実態とも合う）。コマンド名・引数・入出力（JSON）の仕様は `.github/knowledge/` の契約ドキュメントを正典とする。
+3. **埋め込み索引の扱い（決定）**：索引は**再生成可能な派生物**と位置づけ、両バックエンドで持ってよい。Obsidian バックエンドの「索引を持たない」は「**正本の索引を持たない**（検索・タグ・一覧は Obsidian が担う）」の意味とし、ltm の recall の段構えに使う埋め込み索引（bge-m3）のような派生索引まで禁じない。派生索引はどちらのバックエンドでも**正本フォルダの外**に置く。
+4. **ltm の shared スコープ（git）の扱い（決定）**：moltbook への共有パスに**一本化せず、ltm 内に残す**。チーム共有の経路が2つ（git の shared と Moltbook）ある状態は維持し、代わりに昇格の流れを **home → shared →（必要なら）moltbook へ publish** の一方向に整理する（shared から home へ戻す操作、Moltbook から shared へ直接書く操作は作らない）。
+5. **Vault 内のフォルダ配置（決定）**：**kind（知識の種類）ごとにトップレベルを分ける**。既存の obsidian-use wiki の配置（`<wiki_dir>/knowledge | projects | envs`）を土台とし、ltm の memory は `<wiki_dir>/memory/` を新設して置く。wiki-use のページは新フォルダを作らず、既存の `knowledge/` 側へ寄せる。
+6. **persona の保存先（決定）**：Vault に寄せず、**現行の persona_home のまま**とする。persona は小さく常時ロードする性質上バックエンド化の利益が小さく、秘匿性の観点（Vault の同期範囲に入るか）からも分けておく。共通 frontmatter スキーマの対象外とする（§6.1）。
+7. **メモの振り分けと hookpack の連動（決定）**：フックは保存先を持たず、**解決済みのバックエンドへ put するだけ**とする。Obsidian バックエンドでない環境でフックが動いた場合は、フォルダバックエンドの inbox（受け口フォルダ）に落ちる。「OBSIDIAN NOTE」という呼び名は、バックエンドが Obsidian のときの通称として扱い、名前と実体のずれを残さない。
+8. **graphify 等の派生データの置き場所（決定）**：バックエンドの責務にはせず、**スキル側の任意機能のまま**とする。バックエンド契約は正本の操作（put / get / search / list / links / log）に絞る。派生データの置き場所だけは規約で「正本フォルダの外か、専用の派生フォルダ」と定める。
 
 ## 9. ファイル配置案
 
-実装フェーズの叩き台（基盤の置き場所は未決事項1に依存する）。
+実装フェーズの叩き台。共通基盤はスキルフォルダの外の `.github/knowledge/` に置く（決定事項1）。
 
 ```
-.github/skills/
-├── persona-use/          # 変更なし（description の微修正のみ）
-├── ltm-use/              # 手順・ライフサイクルに絞る。保存 I/O は基盤へ
-├── wiki-use/             # ingest / query / lint の手順に絞る
-├── obsidian-use/         # vault.py が Obsidian バックエンド実装を兼ねる
-├── moltbook-use/         # 変更はコールド化の行き先解決のみ
-└── （基盤の置き場所は未決事項1）
-docs/
-└── designs/ または plans/ # 共通ノート規約・バックエンド契約の正典ドキュメント
+.github/
+├── knowledge/            # 共通基盤（スキルフォルダの外）
+│   ├── conventions.md    # 共通ノート規約（§6.1）と昇格・連携パス（§6.2）の正典
+│   ├── backend.md        # バックエンド契約の CLI 仕様（§5.1。決定事項2）
+│   └── knowledge_store.py # CLI 実装（フォルダバックエンド＋Obsidian バックエンドへの委譲）
+└── skills/
+    ├── persona-use/      # 変更なし（description の微修正のみ。保存先も persona_home のまま）
+    ├── ltm-use/          # 手順・ライフサイクルに絞る。保存 I/O は基盤の CLI へ
+    ├── wiki-use/         # ingest / query / lint の手順に絞る
+    ├── obsidian-use/     # vault.py が Obsidian バックエンド実装を兼ねる
+    └── moltbook-use/     # 変更はコールド化の行き先解決のみ
 ```
 
-- 共通規約（§6）の正典はドキュメントとして1か所に置き、各 SKILL.md から参照する（common.instructions.md の「記憶の3レイヤ」と同じ運用）。
+- 共通規約（§6）の正典は `.github/knowledge/conventions.md` に置き、各 SKILL.md から参照する（common.instructions.md の「記憶の3レイヤ」と同じ運用）。
+- ライブラリの実体は CLI（`knowledge_store.py`）であり、各スキルは subprocess で呼ぶ（決定事項2）。スキル側に import 用モジュールを複製しない。
 
 ## 10. 段階導入
 
@@ -255,7 +262,7 @@ docs/
 | Phase 1 | 共通ノート規約（§6.1）とバックエンド契約（§5.1）を策定し、obsidian-use の wiki で試行する（vault.py を契約に合わせて拡張し、kind を導入）。wiki-use との description 整理（§7.3 の wiki 系）もここで行う | 既存の Vault 内ノートに kind を後付けする変換のみ。元の形式でも読める互換を保つ |
 | Phase 2 | プレーンフォルダバックエンドを実装し、wiki-use の置き場所をバックエンド経由に切り替える。Obsidian の無い環境で wiki が同じ意味で動くことを確認する | wiki_root のページを共通スキーマへ変換（コピー→検証→切替） |
 | Phase 3 | ltm-use の保存 I/O と索引をバックエンドへ寄せる。昇格・連携パス（§6.2）のうち ltm consolidate→wiki と連邦補完の共通化を行う | memory ファイルの frontmatter を共通スキーマへ変換。id と `ltm:` 名前空間の値はそのまま保持する |
-| Phase 4 | moltbook のコールド化の行き先をバックエンド解決に切り替え、kind: shared の取り込み経路を有効化する。persona の扱い（未決事項6）を決めて反映する | 管理リポジトリ側の harvest 方式は変えない。ローカル取り込みの追加のみ |
+| Phase 4 | moltbook のコールド化の行き先をバックエンド解決に切り替え、kind: shared の取り込み経路を有効化する（persona は決定事項6により対象外で、現行のまま変更しない） | 管理リポジトリ側の harvest 方式は変えない。ローカル取り込みの追加のみ |
 
 - 各 Phase はスキル単位で独立に進められ、途中状態でも既存の手順（common.instructions.md のターン終了手順）は動き続けることを条件とする。
 - どの Phase でも、移行の検証（件数・検索回帰）を通るまでは移行元のデータを消さない。
