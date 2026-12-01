@@ -14,11 +14,11 @@
 
 ## フォルダバックエンド
 
-ノートを `<root>/<kind>/<title>.md` に保存する。検索・一覧・リンク走査は kind ディレクトリ内の Markdown を毎回読む。Phase 1 では索引ファイルを作らない。将来の派生索引は正本フォルダの外に配置できる。ログは `<root>/meta/log.md` に置く。
+ノートを `<root>/<kind>/<title>.md` に保存する。検索・一覧・リンク走査は kind ディレクトリ直下の Markdown を毎回読む。Phase 1 では索引ファイルを作らない。将来の派生索引は正本フォルダの外に配置できる。ログは `<root>/meta/log.md` に置く。
 
 | コマンド | 引数と処理 | 成功出力 |
 |---|---|---|
-| `put` | 必須は `--title`・`--kind`（persona / memory / atom / topic / memo / shared）・`--summary`。memory では `--id`・`--status` も必須。`--type` とカンマ区切りの `--tags`・`--aliases`・`--sources`、繰り返し可能な `--meta key=value` を指定できる。`--meta ltm:share_score=85` は入れ子の管理値となる。本文は `--body-file PATH` または `--body TEXT`、両方省略で空。同じ kind と題の既存ノートは created と未指定のメタ情報を保持し、updated と本文を置き換える | `{"path": "...", "frontmatter": {...}}` |
+| `put` | 必須は `--title`・`--kind`（persona / memory / atom / topic / memo / shared）・`--summary`。memory では `--id`（`mem-YYYYMMDD-NNN` 形式）と `--status`（active / archived / deprecated）も必須。`--type` とカンマ区切りの `--tags`・`--aliases`・`--sources`、繰り返し可能な `--meta key=value` を指定できる。`--meta ltm:share_score=85` は入れ子の管理値となる。本文は `--body-file PATH` または `--body TEXT`、両方省略すると新規ノートの本文は空になり、既存ノートの本文は保持される。同じ kind と題の既存ノートは created と未指定のメタ情報を保持し、updated を更新する | `{"path": "...", "frontmatter": {...}}` |
 | `get` | `--title` または `--id` で1件取得する。folder で同じ値が複数ある場合や該当がない場合はエラー | `{"path": "...", "frontmatter": {...}, "body": "..."}` |
 | `search` | `--query` は必須。`--kind` で絞れる。`--limit` は正整数、既定10。大文字小文字を区別せず、最高一致点で降順に並べる。title 完全100、部分80、aliases 60、tags 40、summary 20、本文10 | `[{"title": "...", "kind": "...", "path": "...", "score": 100, "summary": "..."}]` |
 | `list` | `--kind`・`--tag` で絞れる。タグは完全一致 | title / kind / type / tags / summary / created / updated / id / status / path を持つオブジェクトの配列。未設定値は null |
@@ -27,6 +27,10 @@
 | `convert` | `--from ltm\|wiki\|obsidian` と `--file PATH` が必須。規約どおり変換し入力は読み取り専用。バックエンド選択と root は不要 | Markdown |
 
 `--meta` は専用引数があるフィールドと日付の上書きを受け付けない。スカラー、インラインリスト、ブロックリスト、1階層のマッピングを扱う。専用引数のない値も保持する。JSON のファイルパスは絶対パス。
+
+`put` で既存ノートを更新すると frontmatter を共通形式に正規化して書き直すため、frontmatter 内のコメントは保持されない。
+
+`search` の `score` はバックエンドに依存する。フォルダバックエンドは一致したフィールドに応じた重み付け整数を返す。Obsidian バックエンドは委譲先の `vault.py` がスコアを返さないため null を返す。
 
 ## Obsidian バックエンド
 
@@ -38,7 +42,9 @@
 
 ### Vault の試行コマンド
 
-`vault.py list [--kind KIND]` は wiki_dir 配下をファイルから読み、Vault 相対の path を含むメタ情報の JSON 配列を返す。kind が無いノートの値は null。 `vault.py migrate-kind [--dry-run]` は変更対象の Vault 相対パスを JSON 配列で返す。kind があるノート、meta 配下、SCHEMA.md は対象外。dry-run ではファイルへの書き込みを行わない。
+`vault.py list [--kind KIND]` は wiki_dir 配下をファイルから読み、Vault 相対の path を含むメタ情報の JSON 配列を返す。kind は各ノートの frontmatter の生値を返し、未設定の場合は null。フックメモの `kind: tip` などの旧来の分類値は Phase 1 の一覧で正規化しない。共通形式への正規化には `knowledge_store.py convert --from obsidian --file PATH` を使える。
+
+`vault.py migrate-kind [--dry-run]` は変更対象の Vault 相対パスを JSON 配列で返す。kind があるノート、meta 配下、SCHEMA.md は対象外。dry-run ではファイルへの書き込みを行わない。
 
 新規のフックメモは知識種別を kind に、`memo --kind` の細分類を memo_kind に保存する。旧フックメモの kind は移行対象から外れ、これまでどおり読み取れる。
 

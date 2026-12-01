@@ -1,4 +1,5 @@
 """一時 Vault で旧形式との互換性と共通 CLI からの委譲を確認する。"""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from test_knowledge_store import STORE
 
@@ -94,3 +96,31 @@ class VaultKindTest(unittest.TestCase):
                          {"outgoing": ["未作成"], "backlinks": [], "broken": ["未作成"]})
         self.assertEqual(self.store_json("log", "--message", "契約確認"), {"path": str(self.log)})
         self.assertIn("契約確認", self.log.read_text(encoding="utf-8"))
+
+    def test_store_search_uses_vault_selection(self):
+        # 委譲先の検索結果と読み取り時点の kind が異なっても、選択は委譲先に従う。
+        stub = self.root / "search_stub.py"
+        stub.write_text(
+            "import json, sys\n"
+            "assert sys.argv[1:] == "
+            "['search', '--json', '--paths', '--limit', '1', '--kind', 'atom', '--', '要約']\n"
+            f"print(json.dumps({{'paths': [{str(self.legacy)!r}]}}))\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(self.store_json("--vault-py", str(stub), "search", "--query", "要約",
+                                         "--kind", "atom", "--limit", "1"),
+                         [{"title": "旧ノート", "kind": None, "summary": "元の要約",
+                           "path": str(self.legacy), "score": None}])
+
+    def test_contract_links_fall_back_when_label_is_missing(self):
+        spec = importlib.util.spec_from_file_location("knowledge_test_vault", VAULT)
+        vault = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vault)
+        cfg = {"vault": self.vault, "wiki_dir": "wiki"}
+        # グラフ作成後に本文からリンクが消えた状態を再現する。
+        graph = {"names": {}, "out": {self.legacy: ["旧リンク"]}}
+        self.legacy.write_text("---\ntitle: 旧ノート\n---\n本文\n", encoding="utf-8")
+        with patch.object(vault, "link_graph", return_value=graph):
+            self.assertEqual(vault.links(cfg, "旧ノート", contract=True),
+                             {"outgoing": ["旧リンク"], "backlinks": [], "broken": ["旧リンク"]})
+            self.assertEqual(vault.links(cfg, "旧ノート")["outgoing"], ["旧リンク（ノートが無い）"])

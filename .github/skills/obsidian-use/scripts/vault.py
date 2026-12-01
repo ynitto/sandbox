@@ -745,9 +745,9 @@ def links(cfg: dict, title: str, *, contract: bool = False) -> dict:
             label = raw[:-3] if raw.lower().endswith(".md") else raw
             labels.setdefault(_link_name(match[1]), label)
         return {
-            "outgoing": [g["names"][n].stem if n in g["names"] else labels[n] for n in targets],
+            "outgoing": [g["names"][n].stem if n in g["names"] else labels.get(n, n) for n in targets],
             "backlinks": [p.stem for p, outs in g["out"].items() if p != path and key in outs],
-            "broken": [labels[n] for n in targets if n not in g["names"]],
+            "broken": [labels.get(n, n) for n in targets if n not in g["names"]],
         }
     outgoing = []
     for n in targets:

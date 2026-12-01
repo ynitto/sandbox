@@ -34,15 +34,20 @@ class KnowledgeStoreCopiesTest(unittest.TestCase):
         self.assertEqual(self.check()[0], 0)
 
     def test_reports_every_mismatched_or_missing_copy_without_writing(self):
-        changed, missing = self.copies["ltm-use"], self.copies["wiki-use"]
-        changed.write_bytes(b"# source\r\n")
-        missing.unlink()
+        changed = [self.copies[name] for name in ("ltm-use", "obsidian-use")]
+        missing = [self.copies[name] for name in ("wiki-use", "moltbook-use")]
+        for path in changed:
+            path.write_bytes(b"# source\r\n")
+        for path in missing:
+            path.unlink()
         status, output = self.check()
         self.assertEqual(status, 1)
-        self.assertIn(changed.relative_to(self.root).as_posix(), output)
-        self.assertIn(missing.relative_to(self.root).as_posix(), output)
-        self.assertEqual(changed.read_bytes(), b"# source\r\n")
-        self.assertFalse(missing.exists())
+        for path in changed + missing:
+            self.assertIn(path.relative_to(self.root).as_posix(), output)
+        for path in changed:
+            self.assertEqual(path.read_bytes(), b"# source\r\n")
+        for path in missing:
+            self.assertFalse(path.exists())
 
     def test_reports_missing_source(self):
         self.source.unlink()

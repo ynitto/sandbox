@@ -35,8 +35,15 @@ class Parser(argparse.ArgumentParser):
 
 
 def without_comment(value):
+    depth = 0
     for token in TOKEN.finditer(value):
-        if token[0] == "#" and (token.start() == 0 or value[token.start() - 1].isspace()):
+        # TOKEN は引用符で囲まれた値をまとめて読む。
+        if token[0] == "[":
+            depth += 1
+        elif token[0] == "]":
+            depth = max(0, depth - 1)
+        elif token[0] == "#" and depth == 0 and (
+                token.start() == 0 or value[token.start() - 1].isspace()):
             return value[:token.start()].rstrip()
     return value
 
@@ -83,6 +90,8 @@ def parse_fields(lines, nested=False):
     while pos < len(lines):
         line = lines[pos]
         pos += 1
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
         match = KEY.fullmatch(line)
         if not match:
             raise ValidationError(f"未対応の frontmatter 行: {line}")
@@ -91,10 +100,28 @@ def parse_fields(lines, nested=False):
             key = scalar(key)
         if key in fields:
             raise ValidationError(f"frontmatter のキーが重複しています: {key}")
-        value = without_comment(match[2] or "")
+        value = without_comment(match[2] or "").rstrip()
         children = []
-        while pos < len(lines) and (lines[pos][0].isspace() or lines[pos].startswith("- ")):
-            children.append(lines[pos])
+        if value in ("|", ">"):
+            while pos < len(lines) and (not lines[pos].strip() or lines[pos][0].isspace()):
+                children.append(lines[pos])
+                pos += 1
+            while children and not children[-1].strip():
+                children.pop()
+            if not children:
+                fields[key] = ""
+                continue
+            indent = min(len(child) - len(child.lstrip()) for child in children if child.strip())
+            content = [child[indent:] for child in children]
+            separator = "\n" if value == "|" else " "
+            fields[key] = separator.join(content) + "\n"
+            continue
+        while pos < len(lines):
+            child = lines[pos]
+            if child.strip() and not child.lstrip().startswith("#"):
+                if not (child[0].isspace() or child.startswith("- ")):
+                    break
+                children.append(child.rstrip())
             pos += 1
         if not children:
             fields[key] = yaml_value(value)
@@ -116,8 +143,7 @@ def parse_note(text):
         return {}, text
     for end, line in enumerate(lines[1:], 1):
         if line.rstrip() == "---":
-            header = [row.rstrip() for row in lines[1:end]
-                      if row.strip() and not row.lstrip().startswith("#")]
+            header = [row.rstrip("\r\n") for row in lines[1:end]]
             return parse_fields(header), "".join(lines[end + 1:])
     raise ValidationError("frontmatter の終端がありません")
 
@@ -127,6 +153,7 @@ def yaml_key(key):
 
 
 def render_note(meta, body):
+    # 文字列は JSON の引用符で囲み、先頭や空白直後の # も値として保持する。
     lines = ["---"]
     for key, value in meta.items():
         if isinstance(value, dict) and value:
@@ -191,12 +218,14 @@ def put(root, args):
         raise ValidationError("--title をファイル名として使用できません")
     require_text(args.summary, "--summary")
     if args.kind == "memory":
-        require_text(args.id, "--id")
-        require_text(args.status, "--status")
+        if not re.fullmatch(r"mem-\d{8}-\d{3}", args.id or ""):
+            raise ValidationError("--id は mem-YYYYMMDD-NNN 形式で指定してください")
+        if args.status not in {"active", "archived", "deprecated"}:
+            raise ValidationError("--status は active / archived / deprecated のいずれかを指定してください")
     path = root / args.kind / f"{title}.md"
     if not path.resolve().is_relative_to(root):
         raise ValidationError("保存先が --root の外を指しています")
-    meta = read_note(path)["frontmatter"] if path.exists() else {}
+    meta, body = parse_note(path.read_bytes().decode("utf-8-sig")) if path.exists() else ({}, "")
     today = datetime.now().date().isoformat()
     meta.setdefault("created", today)
     meta.update(title=title, kind=args.kind, summary=args.summary, updated=today)
@@ -205,14 +234,17 @@ def put(root, args):
         if value is not None:
             meta[key] = csv_values(value) if key in {"tags", "aliases", "sources"} else value
     apply_meta(meta, args.meta)
-    body = args.body_file.read_text(encoding="utf-8") if args.body_file else args.body or ""
+    if args.body_file:
+        body = args.body_file.read_text(encoding="utf-8")
+    elif args.body is not None:
+        body = args.body
     write_atomic(path, render_note(meta, body))
     return {"path": str(path), "frontmatter": meta}
 
 
 def folder_notes(root):
     for kind in KINDS:
-        for path in sorted((root / kind).rglob("*.md")):
+        for path in sorted((root / kind).glob("*.md")):
             if path.is_file() and path.resolve().is_relative_to(root):
                 yield read_note(path)
 
@@ -266,9 +298,11 @@ def outgoing(note):
 def folder_links(notes, title):
     note = select_note(notes, title=title)
     targets = outgoing(note)
-    names = {str(item["frontmatter"].get("title")).casefold() for item in notes}
+    titled = [(item, name) for item in notes
+              if (name := item["frontmatter"].get("title")) is not None and str(name).strip()]
+    names = {str(name).casefold() for _, name in titled}
     return {"outgoing": targets,
-            "backlinks": [item["frontmatter"]["title"] for item in notes if item != note
+            "backlinks": [name for item, name in titled if item != note
                           and title.casefold() in {target.casefold() for target in outgoing(item)}],
             "broken": [target for target in targets if target.casefold() not in names]}
 
@@ -375,11 +409,9 @@ def delegate(args):
             path = Path(name)
             if not path.is_file():
                 continue
-            note = read_note(path)
-            if not args.kind or note["frontmatter"].get("kind") == args.kind:
-                hit = summary_result(note, None)
-                hit["title"] = hit["title"] or path.stem
-                hits.append(hit)
+            hit = summary_result(read_note(path), None)
+            hit["title"] = hit["title"] or path.stem
+            hits.append(hit)
         return hits
     if args.command == "links":
         return {key: data[key] for key in ("outgoing", "backlinks", "broken")}

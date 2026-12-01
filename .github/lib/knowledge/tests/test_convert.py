@@ -93,6 +93,20 @@ extra: false
         })
         self.assertTrue(body.endswith("## 関連\n\n- [[Transformer]]\n- [[自己注意]]\n"))
 
+    def test_folded_summary_survives_conversion(self):
+        meta, body = self.convert("ltm", "home/tools/題.md", """---
+title: 題
+id: mem-20261201-001
+status: active
+summary: >
+  一行目
+  二行目
+---
+本文。
+""")
+        self.assertEqual(meta["summary"], "一行目 二行目\n")
+        self.assertEqual(body, "本文。\n")
+
     def test_obsidian_note(self):
         # obsidian-use/references/wiki.md の scope とプロジェクト固有プロパティ。
         meta, body = self.convert("obsidian", "llm-wiki/projects/demo/対処.md", """---
