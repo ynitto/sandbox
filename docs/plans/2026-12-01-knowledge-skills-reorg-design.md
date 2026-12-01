@@ -128,7 +128,7 @@ flowchart TB
 | `links` | あるノートの出リンク・被リンク・リンクしていない言及・リンク切れ・孤立を返す | wiki（lint）、obsidian |
 | `log` | 操作ログへ1行追記する | wiki、obsidian |
 
-- 契約は「意味」を定めるもので、その実体は CLI のコマンド仕様とし、各スキルは subprocess で呼ぶ（決定事項2）。実装と規約の置き場所はスキルフォルダの外の `.github/knowledge/` とする（決定事項1、§9）。
+- 契約は「意味」を定めるもので、その実体は CLI のコマンド仕様とし、各スキルは subprocess で呼ぶ（決定事項2）。実装と規約の置き場所はスキルフォルダの外の `.github/lib/knowledge/` とする（決定事項1、§9）。
 - スキル側の操作名（save / recall / ingest / query / memo 等）は変えない。利用者とエージェントから見た操作の意味は、バックエンドがどちらでも同じにする。
 
 ### 5.2 Obsidian バックエンド（推奨）
@@ -225,8 +225,8 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 
 2026-12-01 に利用者が決定した。再編の前提として扱い、変える場合は本書を改訂する。
 
-1. **共通基盤の置き場所（決定）**：新スキルにはせず、各スキルが参照する共通ライブラリ＋規約ドキュメントとし、**スキルフォルダ（`.github/skills/`）の外**に置く。配置先は `.github/knowledge/` とする（`instructions` や `mcp` と並ぶ、スキル外の共有領域。配置は §9）。規約ドキュメント（共通ノート規約・昇格パス・バックエンド契約の CLI 仕様）を正典として置き、ライブラリはその実装とする。フック基盤（hookpack）のパックはスキル側に置かれるが、本基盤はパックの置き場所とは分ける（パックが参照する保存先の解決は、本基盤の CLI 経由で行う）。
-2. **バックエンド契約の実体（決定）**：**CLI のコマンド仕様**として契約を定め、各スキルは subprocess で呼ぶ。Python 共通モジュールの import は採らない（現行スキルがスクリプト同士をファイルパスで呼び合っている実態とも合う）。コマンド名・引数・入出力（JSON）の仕様は `.github/knowledge/` の契約ドキュメントを正典とする。
+1. **共通基盤の置き場所と配布方式（決定）**：新スキルにはせず、各スキルが参照する共通ライブラリ＋規約ドキュメントとし、**スキルフォルダ（`.github/skills/`）の外**に置く。配置先は `.github/lib/knowledge/` とする（`.github/lib/` はリポジトリ内にまだ存在せず、どこからも参照されていないことを確認済み。配置は §9）。ファイル名は汎用名を避けて一意にする：規約ドキュメントは `knowledge-conventions.md`、契約ドキュメントは `knowledge-backend-contract.md`、CLI 実装は `knowledge_store.py` とする。規約ドキュメント（共通ノート規約・昇格パス・バックエンド契約の CLI 仕様）を正典として置き、ライブラリはその実装とする。**配布はインストーラを変更しない「同期コピー（ベンダリング）」方式とする**：スキルの実インストールは git-skill-manager の pull（`.github/skills/` 配下をスキル単位で `<AGENT_HOME>/skills/` へコピー）とリポジトリ直下の install.py が担っており、スキルフォルダの外のファイルは現行の仕組みでは配られないため、実行に要る CLI 本体（`knowledge_store.py`）だけを利用する4スキル（ltm-use / wiki-use / obsidian-use / moltbook-use）の `scripts/` へ同期コピーして配る。同期は lib を変更する PR の中で同期スクリプトを1回実行して行い、コピーも同じ PR に含める。CI で正本とコピーの一致を検証し、ずれたら落とす（同期し忘れのままマージされない）。インストール時・実行時の同期は不要（コピーはスキルフォルダの一部として配られる）。規約・契約ドキュメントはコピーせず、各 SKILL.md から正本を参照する。正本は1つで配布物は同期される点は、CHANGELOG フラグメント方式と同じ発想である。フック基盤（hookpack）のパックはスキル側に置かれるが、本基盤はパックの置き場所とは分ける（パックが参照する保存先の解決は、本基盤の CLI 経由で行う）。
+2. **バックエンド契約の実体（決定）**：**CLI のコマンド仕様**として契約を定め、各スキルは subprocess で呼ぶ。Python 共通モジュールの import は採らない（現行スキルがスクリプト同士をファイルパスで呼び合っている実態とも合う）。コマンド名・引数・入出力（JSON）の仕様は `.github/lib/knowledge/knowledge-backend-contract.md` を正典とする。
 3. **埋め込み索引の扱い（決定）**：索引は**再生成可能な派生物**と位置づけ、両バックエンドで持ってよい。Obsidian バックエンドの「索引を持たない」は「**正本の索引を持たない**（検索・タグ・一覧は Obsidian が担う）」の意味とし、ltm の recall の段構えに使う埋め込み索引（bge-m3）のような派生索引まで禁じない。派生索引はどちらのバックエンドでも**正本フォルダの外**に置く。
 4. **ltm の shared スコープ（git）の扱い（決定）**：moltbook への共有パスに**一本化せず、ltm 内に残す**。チーム共有の経路が2つ（git の shared と Moltbook）ある状態は維持し、代わりに昇格の流れを **home → shared →（必要なら）moltbook へ publish** の一方向に整理する（shared から home へ戻す操作、Moltbook から shared へ直接書く操作は作らない）。
 5. **Vault 内のフォルダ配置（決定）**：**kind（知識の種類）ごとにトップレベルを分ける**。既存の obsidian-use wiki の配置（`<wiki_dir>/knowledge | projects | envs`）を土台とし、ltm の memory は `<wiki_dir>/memory/` を新設して置く。wiki-use のページは新フォルダを作らず、既存の `knowledge/` 側へ寄せる。
@@ -236,30 +236,32 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 
 ## 9. ファイル配置案
 
-実装フェーズの叩き台。共通基盤はスキルフォルダの外の `.github/knowledge/` に置く（決定事項1）。
+実装フェーズの叩き台。共通基盤はスキルフォルダの外の `.github/lib/knowledge/` に置く（決定事項1）。
 
 ```
 .github/
-├── knowledge/            # 共通基盤（スキルフォルダの外）
-│   ├── conventions.md    # 共通ノート規約（§6.1）と昇格・連携パス（§6.2）の正典
-│   ├── backend.md        # バックエンド契約の CLI 仕様（§5.1。決定事項2）
-│   └── knowledge_store.py # CLI 実装（フォルダバックエンド＋Obsidian バックエンドへの委譲）
+├── lib/
+│   └── knowledge/                  # 共通基盤の正本（スキルフォルダの外）
+│       ├── knowledge-conventions.md    # 共通ノート規約（§6.1）と昇格・連携パス（§6.2）の正典
+│       ├── knowledge-backend-contract.md # バックエンド契約の CLI 仕様（§5.1。決定事項2）
+│       └── knowledge_store.py          # CLI 実装の正本（フォルダバックエンド＋Obsidian バックエンドへの委譲）
 └── skills/
     ├── persona-use/      # 変更なし（description の微修正のみ。保存先も persona_home のまま）
-    ├── ltm-use/          # 手順・ライフサイクルに絞る。保存 I/O は基盤の CLI へ
-    ├── wiki-use/         # ingest / query / lint の手順に絞る
-    ├── obsidian-use/     # vault.py が Obsidian バックエンド実装を兼ねる
-    └── moltbook-use/     # 変更はコールド化の行き先解決のみ
+    ├── ltm-use/          # 手順・ライフサイクルに絞る。保存 I/O は基盤の CLI へ。scripts/knowledge_store.py は正本からの同期コピー
+    ├── wiki-use/         # ingest / query / lint の手順に絞る。scripts/knowledge_store.py は正本からの同期コピー
+    ├── obsidian-use/     # vault.py が Obsidian バックエンド実装を兼ねる。scripts/knowledge_store.py は正本からの同期コピー
+    └── moltbook-use/     # 変更はコールド化の行き先解決のみ。scripts/knowledge_store.py は正本からの同期コピー
 ```
 
-- 共通規約（§6）の正典は `.github/knowledge/conventions.md` に置き、各 SKILL.md から参照する（common.instructions.md の「記憶の3レイヤ」と同じ運用）。
+- 共通規約（§6）の正典は `.github/lib/knowledge/knowledge-conventions.md` に置き、各 SKILL.md から参照する（common.instructions.md の「記憶の3レイヤ」と同じ運用）。規約・契約ドキュメントはコピーしない。
 - ライブラリの実体は CLI（`knowledge_store.py`）であり、各スキルは subprocess で呼ぶ（決定事項2）。スキル側に import 用モジュールを複製しない。
+- 配布は同期コピー（ベンダリング）とする（決定事項1）：`knowledge_store.py` の正本は `.github/lib/knowledge/` に置き、利用する4スキルの `scripts/` へ同期コピーする。lib を変更する PR の中で同期スクリプトを1回実行し、コピーも同じ PR に含める。CI で正本とコピーの一致を検証し、ずれたら落とす。インストーラ（git-skill-manager の pull、リポジトリ直下の install.py）は変更しない。
 
 ## 10. 段階導入
 
 | Phase | 内容 | データへの影響 |
 |---|---|---|
-| Phase 1 | 共通ノート規約（§6.1）とバックエンド契約（§5.1）を策定し、obsidian-use の wiki で試行する（vault.py を契約に合わせて拡張し、kind を導入）。wiki-use との description 整理（§7.3 の wiki 系）もここで行う | 既存の Vault 内ノートに kind を後付けする変換のみ。元の形式でも読める互換を保つ |
+| Phase 1 | 共通ノート規約（§6.1）とバックエンド契約（§5.1）を策定し、obsidian-use の wiki で試行する（vault.py を契約に合わせて拡張し、kind を導入）。共通基盤を `.github/lib/knowledge/` に新設し、`knowledge_store.py` を利用スキルへ配る同期スクリプトと、正本とコピーの一致を検証する CI チェックを整備する（決定事項1）。wiki-use との description 整理（§7.3 の wiki 系）もここで行う | 既存の Vault 内ノートに kind を後付けする変換のみ。元の形式でも読める互換を保つ |
 | Phase 2 | プレーンフォルダバックエンドを実装し、wiki-use の置き場所をバックエンド経由に切り替える。Obsidian の無い環境で wiki が同じ意味で動くことを確認する | wiki_root のページを共通スキーマへ変換（コピー→検証→切替） |
 | Phase 3 | ltm-use の保存 I/O と索引をバックエンドへ寄せる。昇格・連携パス（§6.2）のうち ltm consolidate→wiki と連邦補完の共通化を行う | memory ファイルの frontmatter を共通スキーマへ変換。id と `ltm:` 名前空間の値はそのまま保持する |
 | Phase 4 | moltbook のコールド化の行き先をバックエンド解決に切り替え、kind: shared の取り込み経路を有効化する（persona は決定事項6により対象外で、現行のまま変更しない） | 管理リポジトリ側の harvest 方式は変えない。ローカル取り込みの追加のみ |
