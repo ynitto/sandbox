@@ -19,6 +19,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from wiki_utils import (
     get_registry_path,
     load_config,
+    load_registry,
+    SKILL_NAME,
     save_config,
 )
 
@@ -253,7 +255,8 @@ def main() -> None:
             path = root / name
             if not path.exists():
                 path.write_text(content, encoding="utf-8")
-        save_config({"backend": "folder", "store_root": str(root), "wiki_root": str(root)})
+        existing = load_registry().get("skill_configs", {}).get(SKILL_NAME) or {}
+        save_config({**existing, "backend": "folder", "store_root": str(root), "wiki_root": str(root)})
         print(f"[OK] 初期化完了: {root}")
     elif args.non_interactive:
         if not args.wiki_root:

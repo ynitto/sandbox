@@ -110,12 +110,12 @@ def _write_json(path: Path, data) -> None:
 
 
 def load_config() -> dict:
-    """{"vault", "vault_name", "wiki_dir"}。未設定なら {}。"""
+    """保存済みの設定を読み、Vault があればパスと既定値を解決する。"""
     cfg = _read_json(agent_home() / REGISTRY, {}).get("skill_configs", {}).get(SKILL_NAME) or {}
     if not cfg.get("vault"):
-        return {}
+        return cfg
     vault = Path(os.path.expanduser(cfg["vault"]))
-    return {"vault": vault, "vault_name": cfg.get("vault_name") or vault.name,
+    return {**cfg, "vault": vault, "vault_name": cfg.get("vault_name") or vault.name,
             "wiki_dir": cfg.get("wiki_dir") or DEFAULT_WIKI_DIR}
 
 
@@ -129,7 +129,7 @@ def save_config(vault: str, vault_name: str, wiki_dir: str) -> Path:
 
 def config_or_exit() -> dict:
     cfg = load_config()
-    if not cfg:
+    if not cfg.get("vault"):
         print("[ERROR] ボルトが未設定です。python vault.py init --vault <ボルトのフォルダ> を実行してください",
               file=sys.stderr)
         sys.exit(1)
@@ -635,14 +635,15 @@ def placement_kind(cfg: dict, path: Path) -> str:
 
 def list_wiki_notes(cfg: dict, kind: str | None, *, absolute_paths: bool = False) -> list[dict]:
     items = []
+    index = (wiki_root(cfg) / "index.md").resolve()
     for path in _wiki_notes(cfg):
+        if path.resolve() == index:
+            continue
         meta, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig"))
         if kind and meta.get("kind") != kind:
             continue
         fields = "title kind type tags summary created updated id status".split()
         item = {key: meta.get(key) for key in fields}
-        if absolute_paths and path == wiki_root(cfg) / "index.md":
-            continue
         item.update(title=meta.get("title") or path.stem,
                     path=str(path.absolute()) if absolute_paths else rel(cfg, path))
         items.append(item)
@@ -922,8 +923,9 @@ def main(argv=None) -> int:
     elif a.wiki_root:
         root = a.wiki_root.expanduser().resolve()
         cfg = load_config()
-        if not cfg or not root.is_relative_to(cfg["vault"].resolve()):
-            cfg = {"vault": root, "vault_name": root.name, "wiki_dir": ""}
+        configured_vault = cfg.get("vault")
+        if not configured_vault or not root.is_relative_to(configured_vault.resolve()):
+            cfg.update(vault=root, vault_name=root.name, wiki_dir="")
         else:
             cfg["vault"] = cfg["vault"].resolve()
         cfg["wiki_root"] = root

@@ -20,6 +20,9 @@
 
 索引の `index.json` は正本フォルダの外に置く。置き場所は `--index-dir DIR`、環境変数 `KNOWLEDGE_STORE_INDEX_DIR`、`<root の親>/<root 名>.knowledge-index/` の順に解決する。索引にはノートのメタ情報（aliases・sources を含む）、本文、root 相対パス・更新時刻・サイズ等のマニフェストを格納する。`get`・`search`・`list`・`links` は、索引の欠落・破損や実ファイルとの差異を検出すると自動で再構築する。外部編集や `put` の変更は次の読み取りに反映される。索引の再利用・再構築にかかわらず、従来の走査と同じ検索順位と結果を返す。
 
+索引はマニフェストで鮮度を検証する派生キャッシュであり、索引ディレクトリは正本フォルダと同じ信頼境界に置く。
+配置を変更する場合は、各呼び出しで `--index-dir` または環境変数 `KNOWLEDGE_STORE_INDEX_DIR` を一貫して使う。
+
 | コマンド | 引数と処理 | 成功出力 |
 |---|---|---|
 | `put` | 必須は `--title`・`--kind`（persona / memory / atom / topic / memo / shared）・`--summary`。memory では `--id`（`mem-YYYYMMDD-NNN` 形式）と `--status`（active / archived / deprecated）も必須。`--type` とカンマ区切りの `--tags`・`--aliases`・`--sources`、繰り返し可能な `--meta key=value` を指定できる。`--meta ltm:share_score=85` は入れ子の管理値となる。本文は `--body-file PATH` または `--body TEXT`、両方省略すると新規ノートの本文は空になり、既存ノートの本文は保持される。同じ kind と題の既存ノートは created と未指定のメタ情報を保持し、updated を更新する | `{"path": "...", "frontmatter": {...}}` |

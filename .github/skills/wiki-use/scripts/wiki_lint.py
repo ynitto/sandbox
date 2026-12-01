@@ -14,8 +14,8 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from wiki_ingest import INDEX_TEMPLATE, _insert_into_section
-from wiki_utils import (WIKI_KINDS, load_config_or_exit, note_selector, require_store_root, resolve_wiki_root,
+from wiki_init import INDEX_TEMPLATE
+from wiki_utils import (WIKI_KINDS, insert_into_section, load_config_or_exit, note_selector, require_store_root, resolve_wiki_root,
                         store_call, store_mode, store_pages)
 
 EMPTY_PAGE_THRESHOLD = 100  # 本文がこれ以下の文字数は「空ページ」とみなす
@@ -63,7 +63,7 @@ def get_body_length(page_path: Path) -> int:
 
 def lint_store(config: dict, fix: bool) -> None:
     root = require_store_root(config)
-    pages = store_pages(config)
+    pages = store_pages(config, include_unknown=True)
     index_links = get_index_links(root)
     warnings = []
     unlisted = []
@@ -90,14 +90,12 @@ def lint_store(config: dict, fix: bool) -> None:
         text = index.read_text(encoding="utf-8") if index.exists() else INDEX_TEMPLATE.format(today=today)
         categories = {kind: category for category, kind in WIKI_KINDS.items()}
         for page in unlisted:
-            category = categories[page["kind"]]
+            category = categories.get(page["kind"], page["kind"])
             link = f"[[{page['title']}]]"
-            updated = _insert_into_section(text, category, f"- {link}\n")
-            if updated is None:
-                print(f"  [SKIP] セクション '{category}' が見つかりません")
-            else:
-                text = updated
-                print(f"  追加: {link} → {category}")
+            line = f"- {link}\n"
+            updated = insert_into_section(text, category, line)
+            text = updated if updated is not None else f"{text.rstrip()}\n\n## {category}\n\n{line}"
+            print(f"  追加: {link} → {category}")
         text = re.sub(r"最終更新: \d{4}-\d{2}-\d{2}", f"最終更新: {today}", text)
         index.write_text(text, encoding="utf-8")
         print(f"[OK] index.md を更新しました: {index}")

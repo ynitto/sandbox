@@ -181,6 +181,11 @@ class KnowledgeStoreTest(unittest.TestCase):
         with patch.dict(os.environ, {"KNOWLEDGE_STORE_INDEX_DIR": ""}):
             for args, expected in cases:
                 self.assertEqual(self.cli(*args), expected)
+            blocked = self.root.parent / "not-a-directory"
+            blocked.touch()
+            for args, expected in cases:
+                with self.subTest(command=args[0]):
+                    self.assertEqual(self.cli("--index-dir", str(blocked), *args), expected)
             self.assertTrue(path.is_file())
             self.assertEqual(list(self.root.rglob("index.json")), [])
             payload = json.loads(path.read_text(encoding="utf-8"))
@@ -211,3 +216,31 @@ class KnowledgeStoreTest(unittest.TestCase):
         listing = (self.root / "index.md").read_text(encoding="utf-8")
         self.assertTrue(listing.startswith("<!--"))
         self.assertIn("## atom\n- [[記事]] — 要約", listing)
+
+    def test_index_protects_handwritten_listing(self):
+        listing = self.root / "index.md"
+        listing.write_text("# 手書きの一覧\n", encoding="utf-8")
+        self.assertIn("生成マーカー", self.cli("index", code=2))
+        self.assertEqual(listing.read_text(encoding="utf-8"), "# 手書きの一覧\n")
+        listing.unlink()
+        self.cli("index")
+        self.cli("put", "--kind", "atom", "--title", "新規", "--summary", "要約")
+        self.cli("index")
+        self.assertIn("[[新規]]", listing.read_text(encoding="utf-8"))
+
+    def test_index_path_resolves_root_before_boundary_check(self):
+        spec = importlib.util.spec_from_file_location("path_store", STORE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        alias = self.root.parent / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(module.ValidationError):
+            module.index_path(alias, str(self.root / "inside"))
+
+    def test_obsidian_validation_exit_applies_to_reads(self):
+        fake = self.root / "fake_vault.py"
+        for code in (2, 3):
+            with self.subTest(code=code):
+                fake.write_text(f"raise SystemExit({code})\n", encoding="utf-8")
+                self.assertIn("vault.py list", self.cli("--backend", "obsidian", "--vault-py",
+                                                       str(fake), "list", code=2 if code == 2 else 1))

@@ -261,6 +261,7 @@ def folder_notes(root):
 
 
 def index_path(root, explicit):
+    root = root.resolve()
     configured = explicit or os.getenv("KNOWLEDGE_STORE_INDEX_DIR")
     if not root.name:
         raise ValidationError("ファイルシステムのルートの外に索引を配置できません")
@@ -296,12 +297,19 @@ def indexed_notes(root, path, *, rebuild=False):
             pass
     notes = [read_note(source) for source in paths]
     payload = {"version": 1, "root": str(root), "manifest": manifest, "notes": notes}
-    write_atomic(path, json.dumps(payload, ensure_ascii=False) + "\n")
+    try:
+        write_atomic(path, json.dumps(payload, ensure_ascii=False) + "\n")
+    except OSError:
+        pass  # 索引は読み取りを高速化するためのキャッシュ。
     return notes
 
 
 def write_listing(root, notes):
-    lines = ["<!-- knowledge_store.py index による生成物 -->", "# Wiki インデックス"]
+    path = root / "index.md"
+    marker = "<!-- knowledge_store.py index による生成物 -->"
+    if path.exists() and marker.encode("utf-8") not in path.read_bytes():
+        raise ValidationError(f"生成マーカーがない一覧は上書きできません: {path}")
+    lines = [marker, "# Wiki インデックス"]
     for kind in KINDS:
         lines.extend(["", f"## {kind}"])
         for note in notes:
@@ -311,7 +319,6 @@ def write_listing(root, notes):
             title = meta.get("title") or Path(note["path"]).stem
             summary = f" — {meta['summary']}" if meta.get("summary") else ""
             lines.append(f"- [[{title}]]{summary}")
-    path = root / "index.md"
     write_atomic(path, "\n".join(lines) + "\n")
     return path
 
@@ -445,7 +452,7 @@ def vault_call(command, operation, *, parse_json=True):
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     result = subprocess.run(command, capture_output=True, encoding="utf-8", env=env)
     if result.returncode:
-        error = ValidationError if result.returncode == 2 and operation == "put" else RuntimeError
+        error = ValidationError if result.returncode == 2 else RuntimeError
         raise error(f"vault.py {operation} が失敗しました: {(result.stderr or result.stdout).strip()}")
     if parse_json:
         try:

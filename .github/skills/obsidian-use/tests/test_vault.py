@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import vault  # noqa: E402
@@ -73,6 +74,31 @@ class VaultTestBase(unittest.TestCase):
 
 
 class InitTest(VaultTestBase):
+    def test_list_excludes_index_with_both_path_formats(self):
+        root = self.vault_dir / "llm-wiki"
+        (root / "index.md").write_text("# 一覧", encoding="utf-8")
+        (root / "knowledge/index.md").write_text("# 本文", encoding="utf-8")
+        (root / "alias.md").symlink_to(root / "index.md")
+        for args, expected in (((), "llm-wiki/knowledge/index.md"),
+                               (("--paths",), str(root / "knowledge/index.md"))):
+            code, output = self.run_main("list", *args)
+            self.assertEqual(code, 0)
+            self.assertEqual([note["path"] for note in json.loads(output)], [expected])
+
+    def test_wiki_root_override_keeps_other_vault_settings(self):
+        registry = self.home / vault.REGISTRY
+        root = self.vault_dir.parent / "standalone"
+        root.mkdir()
+        for configured in ({}, {"vault": str(self.vault_dir)}):
+            with self.subTest(configured=configured):
+                registry.write_text(json.dumps({"skill_configs": {
+                    "obsidian-use": {**configured, "custom": "preserved"}}}), encoding="utf-8")
+                with patch.object(vault, "list_wiki_notes", wraps=vault.list_wiki_notes) as listing:
+                    self.assertEqual(self.run_main("--wiki-root", str(root), "list"), (0, "[]\n"))
+                cfg = listing.call_args.args[0]
+                self.assertEqual(cfg, {"custom": "preserved", "vault": root,
+                                       "vault_name": root.name, "wiki_dir": "", "wiki_root": root})
+
     def test_init_creates_layout_and_config(self):
         root = self.vault_dir / "llm-wiki"
         for d in ("knowledge", "projects", "envs", "meta"):

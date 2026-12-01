@@ -10,10 +10,13 @@ wiki_utils.py — wiki-use スキル共通ユーティリティ
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+
+from knowledge_store import KINDS
 
 
 SKILL_NAME = "wiki-use"
@@ -108,12 +111,14 @@ def store_mode(config: dict) -> bool:
 
 
 def resolve_backend(config: dict, registry: dict) -> str:
-    """明示設定を優先し、未指定なら Vault 設定から選ぶ。"""
+    """明示設定と store_root を優先し、未指定なら Vault 設定から選ぶ。"""
     if "backend" in config:
         backend = config["backend"]
         if backend not in ("folder", "obsidian"):
             raise RuntimeError(f"未対応の backend: {backend}")
         return backend
+    if "store_root" in config:
+        return "folder"
     obsidian = registry.get("skill_configs", {}).get("obsidian-use") or {}
     return "obsidian" if any(cfg.get(key) for cfg in (config, obsidian)
                              for key in ("vault", "vault_name")) or config.get("wiki_dir") else "folder"
@@ -164,13 +169,28 @@ def store_call(config: dict, *store_args: str):
 WIKI_KINDS = {"atoms": "atom", "topics": "topic"}
 
 
-def store_pages(config: dict, category: str | None = None) -> list:
+def store_pages(config: dict, category: str | None = None, *, include_unknown=False) -> list:
     options = ["--kind", WIKI_KINDS[category]] if category else []
-    return [note for note in store_call(config, "list", *options) if note["kind"] in WIKI_KINDS.values()]
+    return [note for note in store_call(config, "list", *options) if note["kind"] in WIKI_KINDS.values()
+            or (include_unknown and note["kind"] and note["kind"] not in KINDS)]
 
 
 def note_selector(note: dict) -> str:
     return f"--title={note['title']}"
+
+
+def insert_into_section(index_text: str, section_name: str, new_line: str) -> str | None:
+    """セクション末尾に1行追加した新テキストを返す。セクションが見つからなければ None。"""
+    header_pat = re.compile(rf"^## {re.escape(section_name)}\n", re.MULTILINE)
+    m = header_pat.search(index_text)
+    if not m:
+        return None
+    section_start = m.end()
+    next_header = re.search(r"^## ", index_text[section_start:], re.MULTILINE)
+    insert_pos = section_start + next_header.start() if next_header else len(index_text)
+    prefix = index_text[:insert_pos].rstrip("\n") + "\n"
+    suffix = index_text[insert_pos:]
+    return prefix + new_line + suffix
 
 
 def cmd_config(_args) -> None:

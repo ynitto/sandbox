@@ -36,6 +36,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+from knowledge_store import render_note
 from wiki_utils import (WIKI_KINDS, load_config_or_exit, load_registry, note_selector,
                         require_store_root, resolve_store_root, resolve_wiki_root, store_call,
                         store_mode, store_pages)
@@ -344,25 +345,33 @@ def store_fields(config: dict, note: dict) -> dict:
             "body": data["body"]}
 
 
-def search_store(config, keyword, category, query_tokens):
-    """バックエンドの検索順を使い、本文は get から取得する。"""
+def search_store(config, category, query_tokens):
+    """トークン別のストア検索をページごとに集計する。"""
     categories = [category] if category else WIKI_KINDS
     pages = store_pages(config, category)
     fields_by_path = {}
     scored = []
     for cat in categories:
-        limit = max(1, sum(note["kind"] == WIKI_KINDS[cat] for note in pages))
-        hits = store_call(config, "search", "--query=" + keyword,
-                          "--kind", WIKI_KINDS[cat], "--limit", str(limit))
-        for note in hits:
-            path = Path(note["path"])
-            fields = store_fields(config, note)
-            fields_by_path[path] = fields
-            _, terms = score_page(fields, query_tokens)
-            coverage = len(terms) / len(query_tokens)
-            scored.append((note["score"], coverage, cat, path, terms))
-    if scored and all(row[0] is not None for row in scored):
-        scored.sort(key=lambda row: -row[0])
+        kind = WIKI_KINDS[cat]
+        limit = max(1, sum(note["kind"] == kind for note in pages))
+        matches = {}
+        for token in sorted(query_tokens):
+            hits = store_call(config, "search", "--query=" + token,
+                              "--kind", kind, "--limit", str(limit))
+            for note in hits:
+                score = note["score"]
+                if score is not None and score <= 0:
+                    continue
+                path = Path(note["path"])
+                scores = matches.setdefault(path, {})
+                # Obsidian はスコアを返さないが、ヒット自体は有効。
+                scores[token] = max(scores.get(token, 0), score or 0)
+                if path not in fields_by_path:
+                    fields_by_path[path] = store_fields(config, note)
+        for path, scores in matches.items():
+            coverage = len(scores) / len(query_tokens)
+            scored.append((sum(scores.values()), coverage, cat, path, set(scores)))
+    scored.sort(key=lambda row: (row[1], row[0]), reverse=True)
     categories_by_kind = {kind: category for category, kind in WIKI_KINDS.items()}
     neighbors = sorted((note["title"], categories_by_kind[note["kind"]], Path(note["path"])) for note in pages)
     return scored, fields_by_path, neighbors[:NEIGHBOR_LIMIT]
@@ -403,9 +412,9 @@ def cmd_search(args, wiki_root: Path, config=None) -> None:
     stored_fields = None
     if config is not None:
         scored, stored_fields, neighbors = search_store(
-            config, args.keyword, getattr(args, "category", None), query_tokens)
+            config, getattr(args, "category", None), query_tokens)
         full = [r for r in scored if r[1] >= 1.0]
-        partial = [r for r in scored if r[1] < 1.0]
+        partial = [r for r in scored if PARTIAL_COVERAGE_MIN <= r[1] < 1.0]
         primary = full if full else partial
     else:
         pages = collect_wiki_pages(wiki_root, getattr(args, "category", None))
@@ -445,7 +454,7 @@ def cmd_search(args, wiki_root: Path, config=None) -> None:
             out["graph"] = [_page_ref(p, wiki_root) for p in linked]
         if not primary and not linked:
             if weak:
-                out["neighbors"] = _normalize_search_results(weak, wiki_root)
+                out["neighbors"] = _normalize_search_results(weak, wiki_root, stored_fields)
             else:
                 out["neighbors"] = [
                     {"id": str(display_path(p, wiki_root).with_suffix("")), "title": t}
@@ -469,8 +478,9 @@ def cmd_search(args, wiki_root: Path, config=None) -> None:
         if weak:
             print(f"       近傍候補（弱一致 {len(weak)} 件。採用ラインには届いていません）:")
             for score, coverage, cat, page_path, _hit in weak:
-                title = get_page_title(page_path)
-                rel = page_path.relative_to(wiki_root)
+                fields = stored_fields[page_path] if stored_fields is not None else get_page_fields(page_path)
+                title = fields["title"]
+                rel = display_path(page_path, wiki_root)
                 print(f"         [{cat}] {title}  (一致={int(coverage * 100)}%)  {rel}")
         else:
             if neighbors:
@@ -679,7 +689,7 @@ def cmd_store_list(args, root: Path | None, config: dict) -> None:
         if group:
             print(f"\n## {category}")
         for note in group:
-            print(f"  [[{note['title']}]] {note['title']}")
+            print(f"  [[{note['title']}]]")
             snippet = _snippet(store_fields(config, note)["body"], 60)
             if snippet:
                 print(f"    {snippet}")
@@ -692,14 +702,8 @@ def cmd_store_show(args, root: Path | None, config: dict) -> None:
         path = display_path(Path(note["path"]), root)
         if requested in (path, path.with_suffix(""), Path(path.stem)) or args.path == note["title"]:
             data = store_call(config, "get", note_selector(note))
-            if data["frontmatter"]:
-                print("---")
-                for key, value in data["frontmatter"].items():
-                    print(f"{json.dumps(key, ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)}")
-                print("---")
-            print(data["body"], end="")
-            if not data["body"].endswith("\n"):
-                print()
+            markdown = render_note(data["frontmatter"], data["body"])
+            print(markdown, end="" if markdown.endswith("\n") else "\n")
             return
     raise RuntimeError(f"ページが見つかりません: {args.path}")
 
