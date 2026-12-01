@@ -118,6 +118,9 @@ jobs:
           # software-factory のコントローラーを検証する。gh・goalie・Dagu はフェイクに差し替える。
           - package: software-factory
             suites: tools/software-factory/test
+          # 共通ナレッジ CLI と Vault の kind 移行を一時フォルダで検証する。
+          - package: knowledge-lib
+            suites: .github/lib/knowledge/tests
           - package: webui-test
             suites: tools/webui-test/tests
           # dagu-workflow-builder スキル。スキル置き場は一時フォルダに作り、生成した DAG は Dagu の代わりに
@@ -392,6 +395,8 @@ jobs:
       # 生成し直した結果と突き合わせる。古ければ --write で生成し直してコミットする。
       - name: 生成済みスキルカタログが実体と一致すること
         run: python tools/ci/check_generated_skill_catalog.py
+      - name: ナレッジ共通 CLI の配布コピーが正本と一致すること
+        run: python tools/ci/check_knowledge_store_copies.py
       # skill-evaluator スキル同梱の検査器を、リポジトリ内のパスを直接叩いて回す
       # （install.py が ~/.agents/ へ配る写しには依存しない）。落ちるのはエラー
       # だけで、description の字数超過などの警告では落ちない設計——警告も落とす
