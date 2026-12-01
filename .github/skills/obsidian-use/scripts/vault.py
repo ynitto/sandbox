@@ -15,6 +15,8 @@
                                                  フックの指示（OBSIDIAN NOTE）で 1 件のメモを残す。同じ名前なら「起きた回」を足す
   python vault.py notes --scope project|env [--limit 5]
                                                  このプロジェクト・この環境のメモの一覧（新しい順）
+  python vault.py list [--kind KIND]             wiki のノートをファイルから一覧する
+  python vault.py migrate-kind [--dry-run]       配置から kind を追加する
   python vault.py ingested "URL か ファイル"     そのソースを sources に持つノート（取り込み済みか）
   python vault.py links "題"                     出ていくリンク・入ってくるリンク・リンクしていない言及
   python vault.py log "やったこと"               操作ログ（meta/log.md）に 1 行足す
@@ -36,6 +38,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -44,6 +47,7 @@ REGISTRY = "skill-registry.json"
 AGENT_DIRS = (".claude", ".copilot", ".kiro", ".codex")
 DEFAULT_WIKI_DIR = "llm-wiki"
 SCOPES = {"knowledge": "knowledge", "project": "projects", "env": "envs"}
+NOTE_KINDS = ("persona", "memory", "atom", "topic", "memo", "shared")
 KNOWLEDGE_TYPES = ("concept", "term", "person", "organization", "product", "topic")
 MEMO_KINDS = {  # 種別 → (reason の見出し, detail の見出し)
     "bug": ("原因", "回避"),
@@ -298,23 +302,41 @@ def frontmatter(meta: dict) -> str:
 
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:
-    """このスクリプトが書く平らな YAML だけを読む（入れ子は扱わない）。"""
+    """平らな YAML のスカラーとリストを読む。"""
     if not text.startswith("---"):
         return {}, text
     end = text.find("\n---", 3)
     if end < 0:
         return {}, text
     meta: dict = {}
+    key = None
     for line in text[3:end].splitlines():
-        m = re.match(r"^([A-Za-z_][\w-]*):\s*(.*)$", line)
+        m = re.match(r"""^([A-Za-z_][\w-]*|"[A-Za-z_][\w-]*"|'[A-Za-z_][\w-]*'):[ \t]*(.*)$""", line)
         if not m:
+            item = re.match(r"^\s*-\s+(.*)$", line)
+            if item and key and (meta[key] == "" or isinstance(meta[key], list)):
+                if meta[key] == "":
+                    meta[key] = []
+                meta[key].append(_unquote(_without_yaml_comment(item[1])))
+            elif line.strip() and not line.lstrip().startswith("#"):
+                key = None
             continue
-        key, val = m.group(1), m.group(2).strip()
+        key, val = _unquote(m[1]), _without_yaml_comment(m[2]).strip()
         if val.startswith("[") and val.endswith("]"):
             meta[key] = [_unquote(x) for x in _split_list(val[1:-1])]
+            key = None
         else:
             meta[key] = _unquote(val)
     return meta, text[end + 4:].lstrip("\n")
+
+
+def _without_yaml_comment(value: str) -> str:
+    tokens = re.finditer(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')|.""", value)
+    for token in tokens:
+        pos = token.start()
+        if token[0] == "#" and (pos == 0 or value[pos - 1].isspace()):
+            return value[:pos].rstrip()
+    return value
 
 
 def _split_list(s: str) -> list[str]:
@@ -376,12 +398,15 @@ def append_log(cfg: dict, what: str) -> None:
 
 
 def write_note(cfg: dict, scope: str, title: str, body: str, *, note_type: str = "", aliases=(), tags=(),
-               sources=(), summary: str = "", cwd: str = "") -> tuple[Path, bool]:
+               sources=(), summary: str = "", cwd: str = "", note_kind: str = "") -> tuple[Path, bool]:
     """ノートを作る。同じ題のノートがあれば、本文を日付つきの節として末尾に足す。(パス, 新規か)"""
     folder = scope_dir(cfg, scope, cwd)
     path = folder / f"{_safe(title, 100)}.md"
     if path.exists():
         meta, old = parse_frontmatter(path.read_text(encoding="utf-8"))
+        if note_kind:
+            meta["kind"] = note_kind
+        meta.setdefault("kind", placement_kind(cfg, path))
         meta["updated"] = today()
         for key, add in (("aliases", aliases), ("tags", tags), ("sources", sources)):
             merged = list(meta.get(key) or []) if isinstance(meta.get(key), list) else _csv(meta.get(key))
@@ -393,7 +418,8 @@ def write_note(cfg: dict, scope: str, title: str, body: str, *, note_type: str =
         path.write_text(frontmatter(meta) + old.rstrip() + f"\n\n## 追記 {today()}\n\n{add}\n",
                         encoding="utf-8")
         return path, False
-    meta = {"title": title, "type": note_type or ("topic" if scope == "knowledge" else "memo"), "scope": scope}
+    meta = {"title": title, "type": note_type or ("topic" if scope == "knowledge" else "memo"), "scope": scope,
+            "kind": note_kind or placement_kind(cfg, path)}
     if scope == "project":
         meta["project"] = project_name(cwd)
     elif scope == "env":
@@ -440,7 +466,7 @@ def list_notes(folder: Path, limit: int = 5) -> list[dict]:
         if not line:
             m = re.search(r"^- (?:回避|やること|内容|決めたこと): (.+)$", body, re.M)
             line = m.group(1) if m else ""
-        out.append({"title": meta.get("title") or p.stem, "path": p, "kind": meta.get("kind", ""),
+        out.append({"title": meta.get("title") or p.stem, "path": p, "kind": meta.get("memo_kind", meta.get("kind", "")),
                     "name": meta.get("memo", ""), "line": line})
     return out
 
@@ -487,6 +513,7 @@ def memo(cfg: dict, args) -> tuple[int, str]:
     if existing:
         text = existing.read_text(encoding="utf-8")
         meta, body = parse_frontmatter(text)
+        meta.setdefault("kind", placement_kind(cfg, existing))
         meta["updated"] = today()
         old_kw = meta.get("tags") if isinstance(meta.get("tags"), list) else []
         meta["tags"] = old_kw + [k for k in keywords if k not in old_kw]
@@ -505,7 +532,8 @@ def memo(cfg: dict, args) -> tuple[int, str]:
     if args.tools:
         lines.append(f"- 関連ツール: {', '.join(_csv(args.tools))}")
     lines.append(f"- 起きた回: {when}")
-    meta = {"title": args.title, "type": "memo", "kind": kind, "scope": args.scope, "memo": args.name}
+    meta = {"title": args.title, "type": "memo", "kind": "atom" if args.scope == "knowledge" else "memo",
+            "memo_kind": kind, "scope": args.scope, "memo": args.name}
     if args.scope == "project":
         meta["project"] = folder.name
     elif args.scope == "env":
@@ -595,8 +623,63 @@ def _vault_files(cfg: dict) -> list[Path]:
 def _wiki_notes(cfg: dict) -> list[Path]:
     """wiki のノート（meta/ と SCHEMA.md は除く）。"""
     root = wiki_root(cfg)
-    return [p for p in sorted(root.rglob("*.md")) if p.relative_to(root).parts[0] != "meta"
+    return [p for p in sorted(root.rglob("*.md")) if p.is_file() and p.relative_to(root).parts[0] != "meta"
             and p.name != "SCHEMA.md" and not any(part.startswith(".") for part in p.relative_to(root).parts)]
+
+
+def placement_kind(cfg: dict, path: Path) -> str:
+    return "atom" if path.relative_to(wiki_root(cfg)).parts[0] == "knowledge" else "memo"
+
+
+def list_wiki_notes(cfg: dict, kind: str | None) -> list[dict]:
+    items = []
+    for path in _wiki_notes(cfg):
+        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig"))
+        if kind and meta.get("kind") != kind:
+            continue
+        fields = "title kind type tags summary created updated id status".split()
+        item = {key: meta.get(key) for key in fields}
+        item.update(title=meta.get("title") or path.stem, path=rel(cfg, path))
+        items.append(item)
+    return items
+
+
+def migrate_kind(cfg: dict, dry_run: bool) -> list[str]:
+    """frontmatter を再生成せず、kind の行だけを追加する。"""
+    changed = []
+    root = wiki_root(cfg).resolve()
+    for path in _wiki_notes(cfg):
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            continue
+        raw = path.read_bytes()
+        bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+        data = raw[len(bom):]
+        opening = re.match(rb"---[ \t]*(\r?\n)", data)
+        newline = opening[1] if opening else (b"\r\n" if b"\r\n" in data else b"\n")
+        field = f"kind: {placement_kind(cfg, path)}".encode() + newline
+        if opening:
+            offset = opening.end()
+            header_end = re.search(rb"^---[ \t]*\r?$", data[offset:], re.M)
+            if not header_end:
+                continue
+            header = data[offset:offset + header_end.start()]
+            if re.search(rb"""^(?:kind|"kind"|'kind')[ \t]*:""", header, re.M):
+                continue
+            result = data[:offset] + field + data[offset:]
+        else:
+            result = b"---" + newline + field + b"---" + newline + data
+        changed.append(rel(cfg, path))
+        if not dry_run:
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                try:
+                    stream.write(bom + result)
+                    stream.close()
+                    temporary.chmod(path.stat().st_mode)
+                    temporary.replace(path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+    return changed
 
 
 def _read(p: Path) -> str:
@@ -644,7 +727,7 @@ def _mentions(text: str, term: str) -> bool:
     return term.lower() in text.lower()
 
 
-def links(cfg: dict, title: str) -> dict:
+def links(cfg: dict, title: str, *, contract: bool = False) -> dict:
     """そのノートの 出ていくリンク / 入ってくるリンク / リンクしていない言及（wiki の中）。"""
     path = _find_note(cfg, title)
     if not path:
@@ -653,8 +736,21 @@ def links(cfg: dict, title: str) -> dict:
     key = path.stem.lower()
     meta, _ = parse_frontmatter(_read(path))
     terms = _terms(meta, path)
+    targets = list(dict.fromkeys(g["out"].get(path, [])))
+    if contract:
+        _, body = parse_frontmatter(_read(path))
+        labels = {}
+        for match in _LINK.finditer(_CODE.sub("", body)):
+            raw = match[1].strip().rsplit("/", 1)[-1]
+            label = raw[:-3] if raw.lower().endswith(".md") else raw
+            labels.setdefault(_link_name(match[1]), label)
+        return {
+            "outgoing": [g["names"][n].stem if n in g["names"] else labels[n] for n in targets],
+            "backlinks": [p.stem for p, outs in g["out"].items() if p != path and key in outs],
+            "broken": [labels[n] for n in targets if n not in g["names"]],
+        }
     outgoing = []
-    for n in dict.fromkeys(g["out"].get(path, [])):
+    for n in targets:
         outgoing.append(rel(cfg, g["names"][n]) if n in g["names"] else f"{n}（ノートが無い）")
     backlinks = [rel(cfg, p) for p, outs in g["out"].items() if p != path and key in outs]
     unlinked = []
@@ -739,6 +835,7 @@ def _read_body(args) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Obsidian ボルトを知識 wiki として使う")
+    ap.add_argument("--vault-root", type=Path)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("config", help="設定を表示する")
     p = sub.add_parser("init", help="wiki の骨組みを作り、設定を書く")
@@ -750,9 +847,15 @@ def main(argv=None) -> int:
     p.add_argument("--scope", choices=sorted(SCOPES), default="")
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--paths", action="store_true", help="絶対パスを JSON に含める")
+    p.add_argument("--kind", choices=NOTE_KINDS)
     p = sub.add_parser("note", help="ノートを作る・追記する")
     p.add_argument("--scope", choices=sorted(SCOPES), default="knowledge")
-    p.add_argument("--title", required=True)
+    selector = p.add_mutually_exclusive_group(required=True)
+    selector.add_argument("--title")
+    selector.add_argument("--id")
+    p.add_argument("--read", action="store_true", help="ノートの絶対パスを JSON で返す")
+    p.add_argument("--kind", choices=NOTE_KINDS)
     p.add_argument("--type", default="", choices=["", *KNOWLEDGE_TYPES, "memo"])
     p.add_argument("--body", default="")
     p.add_argument("--body-file", default="")
@@ -776,13 +879,19 @@ def main(argv=None) -> int:
     p.add_argument("--scope", choices=sorted(SCOPES), default="project")
     p.add_argument("--limit", type=int, default=5)
     p.add_argument("--cwd", default="")
+    p = sub.add_parser("list", help="wiki のノート一覧を JSON で返す")
+    p.add_argument("--kind", choices=NOTE_KINDS)
+    p = sub.add_parser("migrate-kind", help="配置から kind を追加する")
+    p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("ingested", help="そのソースを取り込んだノート")
     p.add_argument("source")
     p = sub.add_parser("links", help="ノートのリンク・バックリンク・リンクしていない言及")
     p.add_argument("title")
     p.add_argument("--json", action="store_true")
+    p.add_argument("--contract", action="store_true")
     p = sub.add_parser("log", help="操作ログに 1 行足す")
     p.add_argument("text")
+    p.add_argument("--json", action="store_true")
     sub.add_parser("lint", help="wiki を点検する")
     a = ap.parse_args(argv)
 
@@ -797,9 +906,28 @@ def main(argv=None) -> int:
               f"\nproject    : {project_name()}\nenv        : {env_name()}"
               f"\nobsidian   : {out.splitlines()[0] if code == 0 and out else '使えない（' + out[:80] + '）'}")
         return 0
-    cfg = config_or_exit()
+    if a.vault_root:
+        vault = a.vault_root.expanduser().resolve()
+        cfg = load_config()
+        cfg.update(vault=vault, vault_name=cfg.get("vault_name") if cfg.get("vault") == vault else vault.name,
+                   wiki_dir=cfg.get("wiki_dir", DEFAULT_WIKI_DIR))
+    else:
+        cfg = config_or_exit()
+    if a.cmd == "list":
+        print(json.dumps(list_wiki_notes(cfg, a.kind), ensure_ascii=False))
+        return 0
+    if a.cmd == "migrate-kind":
+        print(json.dumps(migrate_kind(cfg, a.dry_run), ensure_ascii=False))
+        return 0
     if a.cmd == "search":
-        res = search(cfg, a.query, a.scope, a.limit)
+        limit = max(a.limit, len(_wiki_notes(cfg))) if a.kind else a.limit
+        res = search(cfg, a.query, a.scope, limit)
+        if a.kind:
+            res["paths"] = [path for path in res["paths"]
+                            if parse_frontmatter(_read(cfg["vault"] / path))[0].get("kind") == a.kind][:a.limit]
+        if a.paths:
+            res["paths"] = [str((cfg["vault"] / path).absolute()) for path in res["paths"]
+                            if (cfg["vault"] / path).resolve().is_relative_to(cfg["vault"].resolve())]
         if a.json:
             print(json.dumps(res, ensure_ascii=False, indent=1))
         else:
@@ -808,6 +936,20 @@ def main(argv=None) -> int:
             print("\n".join(f"- {p}" for p in res["paths"]) or "- 見つかりませんでした")
         return 0
     if a.cmd == "note":
+        if a.read:
+            if a.id is None:
+                path = _find_note(cfg, a.title)
+            else:
+                matches = [path for path in _wiki_notes(cfg)
+                           if parse_frontmatter(_read(path))[0].get("id") == a.id]
+                path = matches[0] if len(matches) == 1 else None
+            if path is None:
+                print("NG ノートを一意に取得できません", file=sys.stderr)
+                return 1
+            print(json.dumps({"path": str(path.absolute())}, ensure_ascii=False))
+            return 0
+        if a.title is None:
+            ap.error("--id には --read が必要です")
         body = _read_body(a)
         if not body.strip():
             print("NG 本文が空です（--body か --body-file か標準入力）", file=sys.stderr)
@@ -816,7 +958,7 @@ def main(argv=None) -> int:
             print("NG 秘密情報（トークン・鍵・パスワード）を含むので書きません", file=sys.stderr)
             return 2
         path, new = write_note(cfg, a.scope, a.title, body, note_type=a.type, aliases=_csv(a.aliases),
-                               tags=_tags(a.tags), sources=_csv(a.sources), summary=a.summary, cwd=a.cwd)
+                               tags=_tags(a.tags), sources=_csv(a.sources), summary=a.summary, cwd=a.cwd, note_kind=a.kind)
         src = _csv(a.sources)
         append_log(cfg, f"note {rel(cfg, path)}（{'新規' if new else '追記'}）" + (f" ← {', '.join(src)}" if src else ""))
         print(f"OK {rel(cfg, path)} を{'作りました' if new else '追記しました'}")
@@ -835,11 +977,11 @@ def main(argv=None) -> int:
         print("\n".join(f"- {h}" for h in hits) or "- まだ取り込んでいません")
         return 0
     if a.cmd == "links":
-        res = links(cfg, a.title)
+        res = links(cfg, a.title, contract=a.contract)
         if not res:
             print(f"NG 「{a.title}」というノートが wiki にありません", file=sys.stderr)
             return 1
-        if a.json:
+        if a.json or a.contract:
             print(json.dumps(res, ensure_ascii=False, indent=1))
             return 0
         print(f"{res['note']}")
@@ -849,7 +991,8 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "log":
         append_log(cfg, a.text)
-        print("OK")
+        print(json.dumps({"path": str((wiki_root(cfg) / "meta/log.md").absolute())},
+                         ensure_ascii=False) if a.json else "OK")
         return 0
     if a.cmd == "lint":
         problems = lint(cfg)

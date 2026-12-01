@@ -21,6 +21,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!/.github/lib/
 lib64/
 parts/
 sdist/

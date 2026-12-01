@@ -1,8 +1,8 @@
 ---
 name: obsidian-use
-description: "「Obsidianのノートを作って」「.baseでフィルターを設定して」「キャンバスを作って」「このURLを読んで」「PDFをMarkdownに変換して」などのノート操作と、「Obsidianのwikiに取り込んで」「Obsidianのwikiで調べて」「wikiを点検して」の知識wiki管理、フックの OBSIDIAN NOTE で発動する。"
+description: "「Obsidianのノートを作って」「.baseでフィルターを設定して」「キャンバスを作って」「このURLをObsidianのノートに変換して」「PDFをMarkdownに変換して」などのボルトのノート操作・変換と、フックの OBSIDIAN NOTE によるメモで発動する。"
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
   tier: domain
   category: knowledge-management
   tags:

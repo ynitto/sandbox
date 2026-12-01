@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+# 正本は .github/lib/knowledge/knowledge_store.py。スキル側のコピーは
+# sync_copies.py で同期するため、直接編集しないこと。
+"""共通ノートの保存・検索・変換 CLI。Phase 1 では索引を作らず、毎回走査する。"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+KINDS = ("persona", "memory", "atom", "topic", "memo", "shared")
+LIST_FIELDS = "title kind type tags summary created updated id status".split()
+LTM_FIELDS = """
+access_count last_accessed user_rating correction_count share_score promoted_from
+memory_type importance consolidated_from consolidated_to retention_score
+""".split()
+TOKEN = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')|.""")
+KEY = re.compile(r"""^([\w.-]+|"(?:\\.|[^"\\])*"|'(?:''|[^'])*'):(?:[ \t]+(.*)|$)""")
+LINK = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
+
+
+class ValidationError(ValueError):
+    pass
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValidationError(message)
+
+
+def without_comment(value):
+    for token in TOKEN.finditer(value):
+        if token[0] == "#" and (token.start() == 0 or value[token.start() - 1].isspace()):
+            return value[:token.start()].rstrip()
+    return value
+
+
+def scalar(value):
+    value = value.strip()
+    if value.startswith("'") and value.endswith("'"):
+        return value[1:-1].replace("''", "'")
+    if value.startswith('"'):
+        return json.loads(value)
+    if value.lower() in ("null", "~", ""):
+        return None
+    if value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    if re.fullmatch(r"[+-]?\d+", value):
+        return int(value)
+    if re.fullmatch(r"[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|[+-]?\d+[eE][+-]?\d+", value):
+        number = float(value)
+        if number not in (float("inf"), float("-inf")):
+            return number
+    if value == "{}":
+        return {}
+    return value
+
+
+def yaml_value(value):
+    if not (value.startswith("[") and value.endswith("]")):
+        return scalar(value)
+    inner = value[1:-1]
+    start = 0
+    items = []
+    for token in TOKEN.finditer(inner):
+        if token[0] == ",":
+            items.append(scalar(inner[start:token.start()]))
+            start = token.end()
+    if inner[start:].strip():
+        items.append(scalar(inner[start:]))
+    return items
+
+
+def parse_fields(lines, nested=False):
+    fields = {}
+    pos = 0
+    while pos < len(lines):
+        line = lines[pos]
+        pos += 1
+        match = KEY.fullmatch(line)
+        if not match:
+            raise ValidationError(f"未対応の frontmatter 行: {line}")
+        key = match[1]
+        if key.startswith(('"', "'")):
+            key = scalar(key)
+        if key in fields:
+            raise ValidationError(f"frontmatter のキーが重複しています: {key}")
+        value = without_comment(match[2] or "")
+        children = []
+        while pos < len(lines) and (lines[pos][0].isspace() or lines[pos].startswith("- ")):
+            children.append(lines[pos])
+            pos += 1
+        if not children:
+            fields[key] = yaml_value(value)
+        elif value:
+            raise ValidationError(f"未対応の frontmatter 値: {key}")
+        elif all(child.lstrip().startswith("- ") for child in children):
+            fields[key] = [scalar(without_comment(child.lstrip()[2:])) for child in children]
+        elif not nested:
+            indent = min(len(child) - len(child.lstrip()) for child in children)
+            fields[key] = parse_fields([child[indent:] for child in children], nested=True)
+        else:
+            raise ValidationError(f"未対応の frontmatter の入れ子: {key}")
+    return fields
+
+
+def parse_note(text):
+    lines = text.splitlines(keepends=True)
+    if not lines or lines[0].rstrip() != "---":
+        return {}, text
+    for end, line in enumerate(lines[1:], 1):
+        if line.rstrip() == "---":
+            header = [row.rstrip() for row in lines[1:end]
+                      if row.strip() and not row.lstrip().startswith("#")]
+            return parse_fields(header), "".join(lines[end + 1:])
+    raise ValidationError("frontmatter の終端がありません")
+
+
+def yaml_key(key):
+    return key if re.fullmatch(r"[\w.-]+", key) else json.dumps(key, ensure_ascii=False)
+
+
+def render_note(meta, body):
+    lines = ["---"]
+    for key, value in meta.items():
+        if isinstance(value, dict) and value:
+            lines.append(f"{yaml_key(key)}:")
+            lines.extend(f"  {yaml_key(k)}: {json.dumps(v, ensure_ascii=False)}" for k, v in value.items())
+        else:
+            lines.append(f"{yaml_key(key)}: {json.dumps(value, ensure_ascii=False)}")
+    return "\n".join([*lines, "---", ""]) + body
+
+
+def read_note(path):
+    meta, body = parse_note(path.read_text(encoding="utf-8-sig"))
+    return {"path": str(path), "frontmatter": meta, "body": body}
+
+
+def require_text(value, label):
+    if not value or not value.strip():
+        raise ValidationError(f"{label} は必須です")
+    return value
+
+
+def csv_values(value):
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def apply_meta(meta, entries):
+    reserved = set(LIST_FIELDS) | {"aliases", "sources"}
+    for entry in entries:
+        key, separator, value = entry.partition("=")
+        names = key.split(":")
+        if (not separator or len(names) > 2 or names[0] in reserved
+                or any(not re.fullmatch(r"[\w.-]+", name) for name in names)):
+            raise ValidationError(f"--meta のキーが不正です: {key}")
+        if names[0] == "ltm" and (meta["kind"] != "memory" or len(names) != 2):
+            raise ValidationError("ltm: の管理フィールドは memory にだけ指定できます")
+        if len(names) == 1:
+            meta[key] = yaml_value(value)
+        else:
+            namespace = meta.setdefault(names[0], {})
+            if not isinstance(namespace, dict):
+                raise ValidationError(f"名前空間が既存の値と衝突しました: {names[0]}")
+            namespace[names[1]] = yaml_value(value)
+
+
+def write_atomic(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                     dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def put(root, args):
+    title = require_text(args.title, "--title")
+    if (title.strip() != title or title in {".", ".."}
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', title)):
+        raise ValidationError("--title をファイル名として使用できません")
+    require_text(args.summary, "--summary")
+    if args.kind == "memory":
+        require_text(args.id, "--id")
+        require_text(args.status, "--status")
+    path = root / args.kind / f"{title}.md"
+    if not path.resolve().is_relative_to(root):
+        raise ValidationError("保存先が --root の外を指しています")
+    meta = read_note(path)["frontmatter"] if path.exists() else {}
+    today = datetime.now().date().isoformat()
+    meta.setdefault("created", today)
+    meta.update(title=title, kind=args.kind, summary=args.summary, updated=today)
+    for key in ("type", "id", "status", "tags", "aliases", "sources"):
+        value = getattr(args, key)
+        if value is not None:
+            meta[key] = csv_values(value) if key in {"tags", "aliases", "sources"} else value
+    apply_meta(meta, args.meta)
+    body = args.body_file.read_text(encoding="utf-8") if args.body_file else args.body or ""
+    write_atomic(path, render_note(meta, body))
+    return {"path": str(path), "frontmatter": meta}
+
+
+def folder_notes(root):
+    for kind in KINDS:
+        for path in sorted((root / kind).rglob("*.md")):
+            if path.is_file() and path.resolve().is_relative_to(root):
+                yield read_note(path)
+
+
+def select_note(notes, *, title=None, note_id=None):
+    key, value = ("id", note_id) if note_id is not None else ("title", title)
+    matches = [note for note in notes if note["frontmatter"].get(key) == value]
+    if len(matches) != 1:
+        reason = "複数あります" if matches else "見つかりません"
+        raise RuntimeError(f"ノートが{reason}: {value}")
+    return matches[0]
+
+
+def strings(value):
+    return value if isinstance(value, list) else [value]
+
+
+def summary_result(note, score):
+    meta = note["frontmatter"]
+    return {**{key: meta.get(key) for key in ("title", "kind", "summary")},
+            "path": note["path"], "score": score}
+
+
+def search(notes, query, kind, limit):
+    needle = query.casefold()
+    hits = []
+    for note in notes:
+        meta = note["frontmatter"]
+        if kind and meta.get("kind") != kind:
+            continue
+        fields = [(100, [meta.get("title")]), (80, [meta.get("title")]),
+                  (60, strings(meta.get("aliases"))), (40, strings(meta.get("tags"))),
+                  (20, [meta.get("summary")]), (10, [note["body"]])]
+        for weight, values in fields:
+            if any(isinstance(value, str) and
+                   (needle == value.casefold() if weight == 100 else needle in value.casefold())
+                   for value in values):
+                hits.append(summary_result(note, weight))
+                break
+    return sorted(hits, key=lambda hit: -hit["score"])[:limit]
+
+
+def link_title(value):
+    return re.sub(r"\.md$", "", value.strip().replace("\\", "/").rsplit("/", 1)[-1], flags=re.I)
+
+
+def outgoing(note):
+    return list(dict.fromkeys(filter(None, (link_title(match) for match in LINK.findall(note["body"])))))
+
+
+def folder_links(notes, title):
+    note = select_note(notes, title=title)
+    targets = outgoing(note)
+    names = {str(item["frontmatter"].get("title")).casefold() for item in notes}
+    return {"outgoing": targets,
+            "backlinks": [item["frontmatter"]["title"] for item in notes if item != note
+                          and title.casefold() in {target.casefold() for target in outgoing(item)}],
+            "broken": [target for target in targets if target.casefold() not in names]}
+
+
+def convert(path, source):
+    note = read_note(path)
+    meta, body = note["frontmatter"], note["body"]
+    folders = path.parent.parts
+    if source == "ltm":
+        meta["kind"] = "memory"
+        managed = {key: meta.pop(key) for key in LTM_FIELDS if key in meta}
+        if managed:
+            namespace = meta.setdefault("ltm", {})
+            if not isinstance(namespace, dict) or any(k in namespace and namespace[k] != v
+                                                     for k, v in managed.items()):
+                raise ValidationError("既存の ltm 名前空間と変換元の管理値が衝突しました")
+            namespace.update(managed)
+    elif source == "wiki":
+        collection = next((part for part in reversed(folders) if part in {"atoms", "topics"}), None)
+        meta["kind"] = "topic" if collection == "topics" or (
+            collection is None and meta.get("type") == "topic") else "atom"
+    else:
+        placement = next((part for part in reversed(folders)
+                          if part in {"knowledge", "projects", "envs"}), None)
+        scope = meta.get("scope")
+        kind = "atom" if placement == "knowledge" or (placement is None and scope == "knowledge") else "memo"
+        if meta.get("kind") in {"bug", "tip", "fact", "decision"}:
+            if "memo_kind" in meta and meta["memo_kind"] != meta["kind"]:
+                raise ValidationError("既存の memo_kind と旧 kind が衝突しました")
+            meta["memo_kind"] = meta["kind"]
+        elif meta.get("kind") in KINDS:
+            kind = meta["kind"]
+        meta["kind"] = kind
+
+    if source in {"ltm", "wiki"} and isinstance(meta.get("related"), list):
+        related = meta["related"]
+        if all(isinstance(value, str) and link_title(value) for value in related):
+            del meta["related"]
+            if related:
+                links = [f"- [[{link_title(value)}]]" for value in related]
+                body = body.rstrip() + "\n\n## 関連\n\n" + "\n".join(links) + "\n"
+
+    if not meta.get("title"):
+        meta["title"] = path.stem
+    if not meta.get("summary"):
+        meta["summary"] = next((line.strip() for line in body.splitlines()
+                                if line.strip() and not line.lstrip().startswith("#")), meta["title"])
+    if not meta.get("created"):
+        meta["created"] = meta.get("updated") or datetime.fromtimestamp(path.stat().st_mtime).date().isoformat()
+    if not meta.get("updated"):
+        meta["updated"] = meta["created"]
+    if source == "ltm" and (not meta.get("id") or not meta.get("status")):
+        raise ValidationError("ltm の変換には id と status が必要です")
+    return render_note(meta, body)
+
+
+def find_vault_py(explicit):
+    configured = explicit or os.getenv("KNOWLEDGE_STORE_VAULT_PY")
+    if configured:
+        candidates = [Path(configured).expanduser()]
+    else:
+        candidates = [parent / ".github/skills/obsidian-use/scripts/vault.py"
+                      for parent in Path(__file__).resolve().parents]
+        candidates.extend(parent / "obsidian-use/scripts/vault.py"
+                          for parent in Path(__file__).resolve().parents)
+    for path in candidates:
+        if path.is_file():
+            return path
+    raise RuntimeError("vault.py が見つかりません。--vault-py で指定してください")
+
+
+def delegate(args):
+    if args.command in {"put", "list"}:
+        raise ValidationError(f"Obsidian バックエンドの {args.command} は Phase 1 では未対応です")
+    command = [sys.executable, str(find_vault_py(args.vault_py))]
+    if args.root:
+        command += ["--vault-root", str(args.root)]
+    if args.command == "get":
+        command += ["note", "--read", "--id=" + args.id if args.id is not None else "--title=" + args.title]
+    elif args.command == "search":
+        command += ["search", "--json", "--paths", "--limit", str(args.limit)]
+        if args.kind:
+            command += ["--kind", args.kind]
+        command += ["--", args.query]
+    elif args.command == "links":
+        command += ["links", "--contract", "--", args.title]
+    else:
+        command += ["log", "--json", "--", args.message]
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run(command, capture_output=True, encoding="utf-8", env=env)
+    if result.returncode:
+        raise RuntimeError(f"vault.py {args.command} が失敗しました: {(result.stderr or result.stdout).strip()}")
+    try:
+        data = json.loads(result.stdout)
+    except ValueError as exc:
+        raise RuntimeError(f"vault.py {args.command} の応答が JSON ではありません") from exc
+    if args.command == "get":
+        return read_note(Path(data["path"]))
+    if args.command == "search":
+        if data.get("via") == "fallback":
+            print("Obsidian が使えないので文字列一致で探しました", file=sys.stderr)
+        hits = []
+        for name in data["paths"]:
+            path = Path(name)
+            if not path.is_file():
+                continue
+            note = read_note(path)
+            if not args.kind or note["frontmatter"].get("kind") == args.kind:
+                hit = summary_result(note, None)
+                hit["title"] = hit["title"] or path.stem
+                hits.append(hit)
+        return hits
+    if args.command == "links":
+        return {key: data[key] for key in ("outgoing", "backlinks", "broken")}
+    return data
+
+
+def build_parser():
+    parser = Parser(description=__doc__)
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--backend", choices=("folder", "obsidian"), default="folder")
+    parser.add_argument("--vault-py")
+    sub = parser.add_subparsers(dest="command", required=True)
+    put_parser = sub.add_parser("put")
+    put_parser.add_argument("--title", required=True)
+    put_parser.add_argument("--kind", choices=KINDS, required=True)
+    put_parser.add_argument("--summary", required=True)
+    for key in ("type", "tags", "aliases", "sources", "id", "status"):
+        put_parser.add_argument("--" + key)
+    put_parser.add_argument("--meta", action="append", default=[])
+    bodies = put_parser.add_mutually_exclusive_group()
+    bodies.add_argument("--body-file", type=Path)
+    bodies.add_argument("--body")
+    selector = sub.add_parser("get").add_mutually_exclusive_group(required=True)
+    selector.add_argument("--title")
+    selector.add_argument("--id")
+    search_parser = sub.add_parser("search")
+    search_parser.add_argument("--query", required=True)
+    search_parser.add_argument("--kind", choices=KINDS)
+    search_parser.add_argument("--limit", type=int, default=10)
+    list_parser = sub.add_parser("list")
+    list_parser.add_argument("--kind", choices=KINDS)
+    list_parser.add_argument("--tag")
+    sub.add_parser("links").add_argument("--title", required=True)
+    sub.add_parser("log").add_argument("--message", required=True)
+    conversion = sub.add_parser("convert")
+    conversion.add_argument("--from", dest="source", choices=("ltm", "wiki", "obsidian"), required=True)
+    conversion.add_argument("--file", type=Path, required=True)
+    return parser
+
+
+def run(args):
+    command = args.command
+    if command == "search":
+        require_text(args.query, "--query")
+        if args.limit < 1:
+            raise ValidationError("--limit は 1 以上にしてください")
+    if command == "log":
+        require_text(args.message, "--message")
+    if command in {"get", "links"}:
+        if args.title is not None:
+            require_text(args.title, "--title")
+        else:
+            require_text(args.id, "--id")
+    if args.backend == "obsidian":
+        return delegate(args)
+    if args.root is None:
+        raise ValidationError("フォルダバックエンドでは --root が必須です")
+    root = args.root.expanduser().resolve()
+    if command == "put":
+        return put(root, args)
+    if command == "log":
+        path = root / "meta/log.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(f"- {datetime.now():%Y-%m-%d %H:%M} {' '.join(args.message.split())}\n")
+        return {"path": str(path)}
+    notes = list(folder_notes(root))
+    if command == "get":
+        return select_note(notes, title=args.title, note_id=args.id)
+    if command == "search":
+        return search(notes, args.query, args.kind, args.limit)
+    if command == "links":
+        return folder_links(notes, args.title)
+    return [{**{key: note["frontmatter"].get(key) for key in LIST_FIELDS}, "path": note["path"]}
+            for note in notes if (not args.kind or note["frontmatter"].get("kind") == args.kind)
+            and (not args.tag or args.tag in strings(note["frontmatter"].get("tags")))]
+
+
+def main(argv=None):
+    try:
+        args = build_parser().parse_args(argv)
+        if args.command == "convert":
+            sys.stdout.write(convert(args.file, args.source))
+        else:
+            print(json.dumps(run(args), ensure_ascii=False))
+        return 0
+    except ValueError as exc:
+        code = 2
+        message = str(exc)
+    except (OSError, RuntimeError, KeyError, TypeError) as exc:
+        code = 1
+        message = str(exc)
+    print(json.dumps({"error": message}, ensure_ascii=False), file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
