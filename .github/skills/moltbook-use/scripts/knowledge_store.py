@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # 正本は .github/lib/knowledge/knowledge_store.py。スキル側のコピーは
 # sync_copies.py で同期するため、直接編集しないこと。
-"""共通ノートの保存・検索・変換 CLI。Phase 1 では索引を作らず、毎回走査する。"""
+"""共通ノートの保存・検索・変換 CLI。"""
 from __future__ import annotations
 
 import argparse
@@ -211,20 +211,26 @@ def write_atomic(path, content):
             temporary.unlink(missing_ok=True)
 
 
-def put(root, args):
-    title = require_text(args.title, "--title")
+def note_path(root, kind, title):
+    require_text(title, "--title")
     if (title.strip() != title or title in {".", ".."}
             or re.search(r'[<>:"/\\|?*\x00-\x1f]', title)):
         raise ValidationError("--title をファイル名として使用できません")
+    path = root / kind / f"{title}.md"
+    if not path.resolve().is_relative_to(root):
+        raise ValidationError("保存先が --root の外を指しています")
+    return path
+
+
+def put(root, args):
+    title = args.title
     require_text(args.summary, "--summary")
     if args.kind == "memory":
         if not re.fullmatch(r"mem-\d{8}-\d{3}", args.id or ""):
             raise ValidationError("--id は mem-YYYYMMDD-NNN 形式で指定してください")
         if args.status not in {"active", "archived", "deprecated"}:
             raise ValidationError("--status は active / archived / deprecated のいずれかを指定してください")
-    path = root / args.kind / f"{title}.md"
-    if not path.resolve().is_relative_to(root):
-        raise ValidationError("保存先が --root の外を指しています")
+    path = note_path(root, args.kind, title)
     meta, body = parse_note(path.read_bytes().decode("utf-8-sig")) if path.exists() else ({}, "")
     today = datetime.now().date().isoformat()
     meta.setdefault("created", today)
@@ -242,11 +248,79 @@ def put(root, args):
     return {"path": str(path), "frontmatter": meta}
 
 
-def folder_notes(root):
+def folder_paths(root):
     for kind in KINDS:
         for path in sorted((root / kind).glob("*.md")):
             if path.is_file() and path.resolve().is_relative_to(root):
-                yield read_note(path)
+                yield path
+
+
+def folder_notes(root):
+    for path in folder_paths(root):
+        yield read_note(path)
+
+
+def index_path(root, explicit):
+    root = root.resolve()
+    configured = explicit or os.getenv("KNOWLEDGE_STORE_INDEX_DIR")
+    if not root.name:
+        raise ValidationError("ファイルシステムのルートの外に索引を配置できません")
+    directory = Path(configured).expanduser() if configured else root.with_name(root.name + ".knowledge-index")
+    directory = directory.resolve()
+    path = directory / "index.json"
+    if directory.is_relative_to(root) or path.resolve().is_relative_to(root):
+        raise ValidationError("索引は --root の外に配置してください")
+    return path
+
+
+def indexed_notes(root, path, *, rebuild=False):
+    """ファイルの配置・更新時刻・サイズが同じ間だけ索引を使う。"""
+    paths = list(folder_paths(root))
+    manifest = []
+    for note_path in paths:
+        stat = note_path.stat()
+        # 置換前後で mtime とサイズが一致する場合も検出する。
+        manifest.append([note_path.relative_to(root).as_posix(), stat.st_mtime_ns, stat.st_size,
+                         stat.st_ctime_ns, stat.st_ino])
+    if not rebuild and not path.is_symlink():
+        try:
+            cache = json.loads(path.read_text(encoding="utf-8"))
+            if (cache["version"] == 1 and cache["root"] == str(root)
+                    and cache["manifest"] == manifest and isinstance(cache["notes"], list)
+                    and len(cache["notes"]) == len(paths)
+                    and all(isinstance(note, dict) and set(note) == {"path", "frontmatter", "body"}
+                            and note["path"] == str(source) and isinstance(note["frontmatter"], dict)
+                            and isinstance(note["body"], str)
+                            for note, source in zip(cache["notes"], paths))):
+                return cache["notes"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    notes = [read_note(source) for source in paths]
+    payload = {"version": 1, "root": str(root), "manifest": manifest, "notes": notes}
+    try:
+        write_atomic(path, json.dumps(payload, ensure_ascii=False) + "\n")
+    except OSError:
+        pass  # 索引は読み取りを高速化するためのキャッシュ。
+    return notes
+
+
+def write_listing(root, notes):
+    path = root / "index.md"
+    marker = "<!-- knowledge_store.py index による生成物 -->"
+    if path.exists() and marker.encode("utf-8") not in path.read_bytes():
+        raise ValidationError(f"生成マーカーがない一覧は上書きできません: {path}")
+    lines = [marker, "# Wiki インデックス"]
+    for kind in KINDS:
+        lines.extend(["", f"## {kind}"])
+        for note in notes:
+            meta = note["frontmatter"]
+            if meta.get("kind") != kind:
+                continue
+            title = meta.get("title") or Path(note["path"]).stem
+            summary = f" — {meta['summary']}" if meta.get("summary") else ""
+            lines.append(f"- [[{title}]]{summary}")
+    write_atomic(path, "\n".join(lines) + "\n")
+    return path
 
 
 def select_note(notes, *, title=None, note_id=None):
@@ -374,14 +448,42 @@ def find_vault_py(explicit):
     raise RuntimeError("vault.py が見つかりません。--vault-py で指定してください")
 
 
+def vault_call(command, operation, *, parse_json=True):
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run(command, capture_output=True, encoding="utf-8", env=env)
+    if result.returncode:
+        error = ValidationError if result.returncode == 2 else RuntimeError
+        raise error(f"vault.py {operation} が失敗しました: {(result.stderr or result.stdout).strip()}")
+    if parse_json:
+        try:
+            return json.loads(result.stdout)
+        except ValueError as exc:
+            raise RuntimeError(f"vault.py {operation} の応答が JSON ではありません") from exc
+
+
 def delegate(args):
-    if args.command in {"put", "list"}:
-        raise ValidationError(f"Obsidian バックエンドの {args.command} は Phase 1 では未対応です")
+    if args.command == "index":
+        raise ValidationError("index はフォルダバックエンド専用です")
+    if args.command == "put":
+        require_text(args.title, "--title")
+        require_text(args.summary, "--summary")
+        if args.kind == "memory" or args.id is not None or args.status is not None or args.meta:
+            raise ValidationError("Obsidian の put では memory、--id、--status、--meta は指定できません")
     command = [sys.executable, str(find_vault_py(args.vault_py))]
     if args.root:
-        command += ["--vault-root", str(args.root)]
-    if args.command == "get":
-        command += ["note", "--read", "--id=" + args.id if args.id is not None else "--title=" + args.title]
+        command += ["--wiki-root" if args.obsidian_wiki_root else "--vault-root", str(args.root)]
+    if args.command == "put":
+        keys = ("title", "kind", "type", "tags", "aliases", "sources", "summary", "body", "body_file")
+        options = [f"--{key.replace('_', '-')}={value}" for key in keys
+                   if (value := getattr(args, key)) is not None]
+        vault_call(command + ["note", *options], "put", parse_json=False)
+    if args.command in {"get", "put"}:
+        selector = "--id=" + args.id if args.command == "get" and args.id is not None else "--title=" + args.title
+        command += ["note", "--read", selector]
+    elif args.command == "list":
+        command += ["list", "--paths"]
+        if args.kind:
+            command += ["--kind", args.kind]
     elif args.command == "search":
         command += ["search", "--json", "--paths", "--limit", str(args.limit)]
         if args.kind:
@@ -391,16 +493,15 @@ def delegate(args):
         command += ["links", "--contract", "--", args.title]
     else:
         command += ["log", "--json", "--", args.message]
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-    result = subprocess.run(command, capture_output=True, encoding="utf-8", env=env)
-    if result.returncode:
-        raise RuntimeError(f"vault.py {args.command} が失敗しました: {(result.stderr or result.stdout).strip()}")
-    try:
-        data = json.loads(result.stdout)
-    except ValueError as exc:
-        raise RuntimeError(f"vault.py {args.command} の応答が JSON ではありません") from exc
-    if args.command == "get":
-        return read_note(Path(data["path"]))
+    data = vault_call(command, args.command)
+    if args.command in {"get", "put"}:
+        note = read_note(Path(data["path"]))
+        if args.command == "put":
+            del note["body"]
+        return note
+    if args.command == "list":
+        return [{**{key: item.get(key) for key in LIST_FIELDS}, "path": item["path"]}
+                for item in data if not args.tag or args.tag in strings(item.get("tags"))]
     if args.command == "search":
         if data.get("via") == "fallback":
             print("Obsidian が使えないので文字列一致で探しました", file=sys.stderr)
@@ -423,6 +524,8 @@ def build_parser():
     parser.add_argument("--root", type=Path)
     parser.add_argument("--backend", choices=("folder", "obsidian"), default="folder")
     parser.add_argument("--vault-py")
+    parser.add_argument("--index-dir", type=Path)
+    parser.add_argument("--obsidian-wiki-root", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
     put_parser = sub.add_parser("put")
     put_parser.add_argument("--title", required=True)
@@ -446,6 +549,7 @@ def build_parser():
     list_parser.add_argument("--tag")
     sub.add_parser("links").add_argument("--title", required=True)
     sub.add_parser("log").add_argument("--message", required=True)
+    sub.add_parser("index")
     conversion = sub.add_parser("convert")
     conversion.add_argument("--from", dest="source", choices=("ltm", "wiki", "obsidian"), required=True)
     conversion.add_argument("--file", type=Path, required=True)
@@ -478,7 +582,10 @@ def run(args):
         with path.open("a", encoding="utf-8") as stream:
             stream.write(f"- {datetime.now():%Y-%m-%d %H:%M} {' '.join(args.message.split())}\n")
         return {"path": str(path)}
-    notes = list(folder_notes(root))
+    path = index_path(root, args.index_dir)
+    notes = indexed_notes(root, path, rebuild=command == "index")
+    if command == "index":
+        return {"index": str(path), "notes": len(notes), "listing": str(write_listing(root, notes))}
     if command == "get":
         return select_note(notes, title=args.title, note_id=args.id)
     if command == "search":

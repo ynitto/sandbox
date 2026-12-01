@@ -32,7 +32,23 @@ wiki-use の設定は `skill-registry.json` の `skill_configs.wiki-use` セク�
 
 | フィールド | 必須 | デフォルト | 説明 |
 |-----------|------|-----------|------|
-| `wiki_root` | ✓ | なし | Wiki のルートディレクトリ。`~/` 形式のパスを使用可。 |
+| `wiki_root` | レガシーモードで必須 | なし | 既存 Wiki のルート。移行後も元の場所を残す。 |
+| `backend` | 任意 | Vault 設定に従う | `folder` または `obsidian`。 |
+| `store_root` | folder で必須 | なし | フォルダストアのルート。相対パスと `~/` は使用時に絶対パスへ解決する。 |
+
+`backend` または `store_root` が明示されている場合にストア経由モードになる。両方ない場合は既存の `wiki_root` を使う。ストア経由モードでは `backend` を優先し、省略時は wiki-use の Vault 関連設定、または同じレジストリの obsidian-use に `vault` / `vault_name` があれば `obsidian` を選ぶ。それ以外は `folder` を選ぶ。
+
+Obsidian の Wiki ルートは obsidian-use の `vault` と `wiki_dir`（既定は `llm-wiki`）から解決する。解決できない場合、ストア CLI は vault.py の既定設定を使う。index.md や hot.md などを維持する操作には、解決できる Wiki ルートが必要。
+
+フォルダストアを新設するには `python scripts/wiki_init.py --backend folder --store-root PATH` を使う。ノートは `atom/`・`topic/` 等の kind ディレクトリに置き、目録は直下の `index.md`、付随ファイルは `meta/` に置く。
+
+## 既存 Wiki の移行
+
+1. `python scripts/wiki_migrate.py --dry-run` で変換と検証を試す。検証は一時ディレクトリで行う。
+2. `python scripts/wiki_migrate.py` を実行する。既定の移行先は `<wiki_root>-store`。`--to DIR` で変更できる。
+3. 移行ツールはページを共通形式でコピーし、atom/topic の件数と全ページの題で検索できることを確認してから、設定を `backend: folder` と絶対パスの `store_root` に切り替える。
+
+元の Wiki と `wiki_root` の設定は保持する。検証に失敗した場合、設定は切り替わらない。既にストア経由の Wiki や、既存ノートがある移行先は拒否する。SCHEMA.md と hot.md、queries.md、log.md の内容もコピーする。
 
 ---
 

@@ -14,7 +14,9 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from wiki_utils import load_config_or_exit, resolve_wiki_root
+from wiki_init import INDEX_TEMPLATE
+from wiki_utils import (WIKI_KINDS, insert_into_section, load_config_or_exit, note_selector, require_store_root, resolve_wiki_root,
+                        store_call, store_mode, store_pages)
 
 EMPTY_PAGE_THRESHOLD = 100  # 本文がこれ以下の文字数は「空ページ」とみなす
 
@@ -59,6 +61,46 @@ def get_body_length(page_path: Path) -> int:
     return len(text.strip())
 
 
+def lint_store(config: dict, fix: bool) -> None:
+    root = require_store_root(config)
+    pages = store_pages(config, include_unknown=True)
+    index_links = get_index_links(root)
+    warnings = []
+    unlisted = []
+    for page in pages:
+        title = page["title"]
+        path = Path(page["path"]).relative_to(root)
+        selector = note_selector(page)
+        if title not in index_links:
+            warnings.append(f"[WARN] 孤立ページ: {path} (index.mdに未登録)")
+            unlisted.append(page)
+        for link in store_call(config, "links", selector)["broken"]:
+            warnings.append(f"[WARN] リンク切れ: {path} → [[{link}]] ({link}.md が存在しない)")
+        length = len(store_call(config, "get", selector)["body"].strip())
+        if length < EMPTY_PAGE_THRESHOLD:
+            warnings.append(f"[WARN] 短小ページ: {path} (本文 {length} 文字)")
+    if warnings:
+        print("\n".join(warnings))
+        print(f"\nエラー: 0, 警告: {len(warnings)}, 情報: 0")
+    else:
+        print("[OK] すべてのチェックをパスしました")
+    if fix and unlisted:
+        today = date.today().isoformat()
+        index = root / "index.md"
+        text = index.read_text(encoding="utf-8") if index.exists() else INDEX_TEMPLATE.format(today=today)
+        categories = {kind: category for category, kind in WIKI_KINDS.items()}
+        for page in unlisted:
+            category = categories.get(page["kind"], page["kind"])
+            link = f"[[{page['title']}]]"
+            line = f"- {link}\n"
+            updated = insert_into_section(text, category, line)
+            text = updated if updated is not None else f"{text.rstrip()}\n\n## {category}\n\n{line}"
+            print(f"  追加: {link} → {category}")
+        text = re.sub(r"最終更新: \d{4}-\d{2}-\d{2}", f"最終更新: {today}", text)
+        index.write_text(text, encoding="utf-8")
+        print(f"[OK] index.md を更新しました: {index}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Wiki の整合性チェック")
     parser.add_argument("--fix", action="store_true", help="修正可能な問題を自動修正する")
@@ -66,6 +108,13 @@ def main() -> None:
 
     # 設定は引数を解釈したあとに読む（未初期化でも --help は出せるように）
     config = load_config_or_exit()
+    if store_mode(config):
+        try:
+            lint_store(config, args.fix)
+        except RuntimeError as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            sys.exit(1)
+        return
     wiki_root = resolve_wiki_root(config)
 
     pages = collect_wiki_pages(wiki_root)

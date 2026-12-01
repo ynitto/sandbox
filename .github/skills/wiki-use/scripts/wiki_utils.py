@@ -10,8 +10,13 @@ wiki_utils.py — wiki-use スキル共通ユーティリティ
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from knowledge_store import KINDS
 
 
 SKILL_NAME = "wiki-use"
@@ -44,7 +49,7 @@ def get_registry_path() -> Path:
     return _get_agent_home() / REGISTRY_FILENAME
 
 
-def _load_registry_json() -> dict:
+def load_registry() -> dict:
     """skill-registry.json を読み込む。存在しなければ空辞書を返す。"""
     path = get_registry_path()
     if not path.exists():
@@ -53,18 +58,24 @@ def _load_registry_json() -> dict:
         return json.load(f)
 
 
-def _save_registry_json(reg: dict) -> None:
+def save_registry(reg: dict) -> None:
     """skill-registry.json に書き戻す。"""
     path = get_registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(reg, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+        temporary = Path(f.name)
+        try:
+            json.dump(reg, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def load_config() -> dict:
     """skill-registry.json の skill_configs["wiki-use"] を読み込む。存在しない場合は RuntimeError を送出する。"""
-    reg = _load_registry_json()
+    reg = load_registry()
     config = reg.get("skill_configs", {}).get(SKILL_NAME)
     if config is None:
         raise RuntimeError(
@@ -85,14 +96,101 @@ def load_config_or_exit() -> dict:
 
 def save_config(config: dict) -> None:
     """skill-registry.json の skill_configs["wiki-use"] に設定を書き込む。"""
-    reg = _load_registry_json()
+    reg = load_registry()
     reg.setdefault("skill_configs", {})[SKILL_NAME] = config
-    _save_registry_json(reg)
+    save_registry(reg)
 
 
 def resolve_wiki_root(config: dict) -> Path:
     """wiki_root を絶対パスに解決する。"""
     return Path(os.path.expanduser(config["wiki_root"]))
+
+
+def store_mode(config: dict) -> bool:
+    return "backend" in config or "store_root" in config
+
+
+def resolve_backend(config: dict, registry: dict) -> str:
+    """明示設定と store_root を優先し、未指定なら Vault 設定から選ぶ。"""
+    if "backend" in config:
+        backend = config["backend"]
+        if backend not in ("folder", "obsidian"):
+            raise RuntimeError(f"未対応の backend: {backend}")
+        return backend
+    if "store_root" in config:
+        return "folder"
+    obsidian = registry.get("skill_configs", {}).get("obsidian-use") or {}
+    return "obsidian" if any(cfg.get(key) for cfg in (config, obsidian)
+                             for key in ("vault", "vault_name")) or config.get("wiki_dir") else "folder"
+
+
+def resolve_store_root(config: dict, registry: dict) -> Path | None:
+    if resolve_backend(config, registry) == "folder":
+        if not config.get("store_root"):
+            raise RuntimeError("folder バックエンドには store_root が必要です")
+        return Path(config["store_root"]).expanduser().resolve()
+    obsidian = registry.get("skill_configs", {}).get("obsidian-use") or {}
+    if obsidian.get("vault"):
+        return (Path(obsidian["vault"]).expanduser() / (obsidian.get("wiki_dir") or "llm-wiki")).resolve()
+    return None
+
+
+def require_store_root(config: dict) -> Path:
+    root = resolve_store_root(config, load_registry())
+    if root is None:
+        raise RuntimeError("保存先の Wiki ディレクトリを解決できません。obsidian-use の vault を設定してください")
+    return root
+
+
+def store_process(config: dict, *store_args: str) -> str:
+    """共通 CLI を実行する。convert だけは Markdown を返す。"""
+    registry = load_registry()
+    backend = resolve_backend(config, registry)
+    command = [sys.executable, str(Path(__file__).with_name("knowledge_store.py")), "--backend", backend]
+    if not store_args or store_args[0] != "convert":
+        root = resolve_store_root(config, registry)
+        if root is not None:
+            command += ["--root", str(root)]
+            if backend == "obsidian":
+                command.append("--obsidian-wiki-root")
+    if index_dir := config.get("_index_dir"):
+        command += ["--index-dir", index_dir]
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run([*command, *store_args], capture_output=True, encoding="utf-8", env=env)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"knowledge_store.py: 終了コード {result.returncode}")
+    return result.stdout
+
+
+def store_call(config: dict, *store_args: str):
+    return json.loads(store_process(config, *store_args))
+
+
+WIKI_KINDS = {"atoms": "atom", "topics": "topic"}
+
+
+def store_pages(config: dict, category: str | None = None, *, include_unknown=False) -> list:
+    options = ["--kind", WIKI_KINDS[category]] if category else []
+    return [note for note in store_call(config, "list", *options) if note["kind"] in WIKI_KINDS.values()
+            or (include_unknown and note["kind"] and note["kind"] not in KINDS)]
+
+
+def note_selector(note: dict) -> str:
+    return f"--title={note['title']}"
+
+
+def insert_into_section(index_text: str, section_name: str, new_line: str) -> str | None:
+    """セクション末尾に1行追加した新テキストを返す。セクションが見つからなければ None。"""
+    header_pat = re.compile(rf"^## {re.escape(section_name)}\n", re.MULTILINE)
+    m = header_pat.search(index_text)
+    if not m:
+        return None
+    section_start = m.end()
+    next_header = re.search(r"^## ", index_text[section_start:], re.MULTILINE)
+    insert_pos = section_start + next_header.start() if next_header else len(index_text)
+    prefix = index_text[:insert_pos].rstrip("\n") + "\n"
+    suffix = index_text[insert_pos:]
+    return prefix + new_line + suffix
 
 
 def cmd_config(_args) -> None:
@@ -103,6 +201,14 @@ def cmd_config(_args) -> None:
     except RuntimeError as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         sys.exit(1)
+
+    if store_mode(config):
+        registry = load_registry()
+        root = resolve_store_root(config, registry)
+        print(f"registry_path : {registry_path}")
+        print(f"backend       : {resolve_backend(config, registry)}")
+        print(f"store_root    : {root or '(vault.py の設定)'}")
+        return
 
     wiki_root = resolve_wiki_root(config)
 

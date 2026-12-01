@@ -22,6 +22,11 @@ Karpathy LLM Wiki パターンを Claude Code で実装する知識ベース管�
 設定リファレンス: [`references/configuration.md`](references/configuration.md)
 ページ規約: [`references/page-conventions.md`](references/page-conventions.md)
 
+`backend` または `store_root` を設定すると、ページの読み書きは同梱の `scripts/knowledge_store.py` を経由する。
+ストア経由の ingest では `put` に `--kind atom` または `--kind topic` とページのメタ情報・本文を渡す。
+`wiki_utils.py config` が示す backend と store_root をグローバル引数で渡し、Obsidian の Wiki ルートを指定するときは `--obsidian-wiki-root` も付ける。
+既存 Wiki の切り替えには `scripts/wiki_migrate.py` を使う。手順は設定リファレンスを参照。
+
 ## 記憶レイヤの役割分担（persona-use / ltm-use / wiki-use）
 
 wiki-use は **意味的・参照的な知識**（概念・用語・人物・組織・製品の定義、外部ソースの要約、横断的な合成）を扱う。

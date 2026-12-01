@@ -36,7 +36,10 @@ from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from wiki_utils import load_config_or_exit, resolve_wiki_root
+from knowledge_store import render_note
+from wiki_utils import (WIKI_KINDS, load_config_or_exit, load_registry, note_selector,
+                        require_store_root, resolve_store_root, resolve_wiki_root, store_call,
+                        store_mode, store_pages)
 
 
 def _load_shared_hints():
@@ -203,6 +206,10 @@ def get_page_snippet(page_path: Path, max_chars: int = 100) -> str:
         end = text.find("---", 3)
         if end != -1:
             text = text[end + 3:]
+    return _snippet(text, max_chars)
+
+
+def _snippet(text: str, max_chars: int = 100) -> str:
     # 見出し行を除去して最初のテキスト
     lines = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("#")]
     snippet = " ".join(lines)
@@ -233,8 +240,12 @@ def collect_wiki_pages(wiki_root: Path, category: str = None) -> list:
 
 def _matched_lines(page_path: Path, query_tokens: set, max_lines: int = 3) -> list:
     """クエリトークンを最も多く含む本文行を抽出する。"""
+    return _matching_lines(page_path.read_text(encoding="utf-8"), query_tokens, max_lines)
+
+
+def _matching_lines(body: str, query_tokens: set, max_lines: int = 3) -> list:
     scored = []
-    for line in page_path.read_text(encoding="utf-8").splitlines():
+    for line in body.splitlines():
         s = line.strip()
         if not s or s.startswith("---"):
             continue
@@ -262,7 +273,7 @@ def score_page(fields: dict, query_tokens: set) -> tuple:
     return score, hit_tokens
 
 
-def _normalize_search_results(primary: list, wiki_root: Path) -> list[dict]:
+def _normalize_search_results(primary: list, wiki_root: Path, stored_fields=None) -> list[dict]:
     """検索結果を agentic-search の正規化済み結果契約へ変換する。
 
     score は被覆率（0..1）を用いる。related は本文の [[wikilink]] 参照（マルチホップの種）。
@@ -270,9 +281,9 @@ def _normalize_search_results(primary: list, wiki_root: Path) -> list[dict]:
     """
     norm = []
     for score, coverage, cat, page_path, hit_tokens in primary:
-        fields = get_page_fields(page_path)
-        rel = page_path.relative_to(wiki_root)
-        links = sorted({m.strip() for m in _WIKILINK_RE.findall(fields["raw"]) if m.strip()})
+        fields = stored_fields[page_path] if stored_fields is not None else get_page_fields(page_path)
+        rel = display_path(page_path, wiki_root)
+        links = sorted({m.strip() for m in _WIKILINK_RE.findall(fields.get("raw", fields["body"])) if m.strip()})
         norm.append({
             "id": str(rel.with_suffix("")),
             "title": fields["title"],
@@ -322,20 +333,65 @@ def graph_pages(wiki_root: Path, keyword: str) -> list:
     return pages
 
 
+def display_path(path: Path, root: Path | None) -> Path:
+    return path.relative_to(root) if root is not None and path.is_relative_to(root) else path
+
+
+def store_fields(config: dict, note: dict) -> dict:
+    data = store_call(config, "get", note_selector(note))
+    meta = data["frontmatter"]
+    return {"title": meta.get("title") or note["title"], "summary": meta.get("summary") or "",
+            "tags": _as_list(meta.get("tags")), "aliases": _as_list(meta.get("aliases")),
+            "body": data["body"]}
+
+
+def search_store(config, category, query_tokens):
+    """トークン別のストア検索をページごとに集計する。"""
+    categories = [category] if category else WIKI_KINDS
+    pages = store_pages(config, category)
+    fields_by_path = {}
+    scored = []
+    for cat in categories:
+        kind = WIKI_KINDS[cat]
+        limit = max(1, sum(note["kind"] == kind for note in pages))
+        matches = {}
+        for token in sorted(query_tokens):
+            hits = store_call(config, "search", "--query=" + token,
+                              "--kind", kind, "--limit", str(limit))
+            for note in hits:
+                score = note["score"]
+                if score is not None and score <= 0:
+                    continue
+                path = Path(note["path"])
+                scores = matches.setdefault(path, {})
+                # Obsidian はスコアを返さないが、ヒット自体は有効。
+                scores[token] = max(scores.get(token, 0), score or 0)
+                if path not in fields_by_path:
+                    fields_by_path[path] = store_fields(config, note)
+        for path, scores in matches.items():
+            coverage = len(scores) / len(query_tokens)
+            scored.append((sum(scores.values()), coverage, cat, path, set(scores)))
+    scored.sort(key=lambda row: (row[1], row[0]), reverse=True)
+    categories_by_kind = {kind: category for category, kind in WIKI_KINDS.items()}
+    neighbors = sorted((note["title"], categories_by_kind[note["kind"]], Path(note["path"])) for note in pages)
+    return scored, fields_by_path, neighbors[:NEIGHBOR_LIMIT]
+
+
 def _page_ref(page_path: Path, wiki_root: Path) -> dict:
     fields = get_page_fields(page_path)
     return {"id": str(page_path.relative_to(wiki_root).with_suffix("")),
             "title": fields["title"], "summary": fields["summary"]}
 
 
-def _print_linked(linked: list, wiki_root: Path) -> None:
+def _print_linked(linked: list, wiki_root: Path, *, store=False) -> None:
     print(f"グラフでつながるページ（graphify）: {len(linked)} 件")
     for page_path in linked:
         rel = page_path.relative_to(wiki_root)
-        print(f"  [{rel.parts[1]}] {get_page_title(page_path)}  {rel}")
+        category = rel.parts[0] if store and rel.parts[0] != "wiki" else rel.parts[1]
+        print(f"  [{category}] {get_page_title(page_path)}  {rel}")
 
 
-def cmd_search(args, wiki_root: Path) -> None:
+def cmd_search(args, wiki_root: Path, config=None) -> None:
     """キーワードで Wiki ページを検索する（トークン化＋フィールド重み付け）。
 
     --json / --suggest 指定時は agentic-search（反復探索）のヒントを併せて返す。
@@ -353,44 +409,56 @@ def cmd_search(args, wiki_root: Path) -> None:
             print(f"[INFO] 検索可能なトークンがありません: '{args.keyword}'")
         return
 
-    pages = collect_wiki_pages(wiki_root)
-    scored = []
-    for cat, page_path in pages:
-        fields = get_page_fields(page_path)
-        score, hit_tokens = score_page(fields, query_tokens)
-        if score > 0:
-            coverage = len(hit_tokens) / len(query_tokens)
-            scored.append((score, coverage, cat, page_path, hit_tokens))
+    stored_fields = None
+    if config is not None:
+        scored, stored_fields, neighbors = search_store(
+            config, getattr(args, "category", None), query_tokens)
+        full = [r for r in scored if r[1] >= 1.0]
+        partial = [r for r in scored if PARTIAL_COVERAGE_MIN <= r[1] < 1.0]
+        primary = full if full else partial
+    else:
+        pages = collect_wiki_pages(wiki_root, getattr(args, "category", None))
+        scored = []
+        for cat, page_path in pages:
+            fields = get_page_fields(page_path)
+            score, hit_tokens = score_page(fields, query_tokens)
+            if score > 0:
+                coverage = len(hit_tokens) / len(query_tokens)
+                scored.append((score, coverage, cat, page_path, hit_tokens))
 
-    # 全クエリトークンを含むものを優先し、次にスコア順
-    scored.sort(key=lambda x: (x[1] >= 1.0, x[0], x[1]), reverse=True)
+        # 全クエリトークンを含むものを優先し、次にスコア順
+        scored.sort(key=lambda x: (x[1] >= 1.0, x[0], x[1]), reverse=True)
 
-    # 完全一致（全トークンを被覆）と部分一致を分ける。
-    # 部分一致は被覆率がしきい値以上のものだけ採用し、bigram の偶発一致ノイズを落とす。
-    full = [r for r in scored if r[1] >= 1.0]
-    partial = [r for r in scored if PARTIAL_COVERAGE_MIN <= r[1] < 1.0]
-    primary = full if full else partial
+        # 完全一致（全トークンを被覆）と部分一致を分ける。
+        # 部分一致は被覆率がしきい値以上のものだけ採用し、bigram の偶発一致ノイズを落とす。
+        full = [r for r in scored if r[1] >= 1.0]
+        partial = [r for r in scored if PARTIAL_COVERAGE_MIN <= r[1] < 1.0]
+        primary = full if full else partial
+
+        neighbors = None
 
     # グラフでつながるページ（キーワードでは拾えなかったもの）
     found = {r[3] for r in primary}
-    linked = [p for p in graph_pages(wiki_root, args.keyword) if p not in found]
+    linked = [p for p in graph_pages(wiki_root, args.keyword) if p not in found] if wiki_root else []
 
     # 採用ラインに届かなかった弱一致（近傍候補。0 件時のみ使う。scored は既にスコア順）
     weak = scored[:NEIGHBOR_LIMIT] if not primary and not linked else []
+    if neighbors is None and not primary and not linked and not weak:
+        neighbors = _alphabetical_neighbors(pages)
 
     # ── JSON 出力（agentic search のループ駆動用） ──
     if as_json:
-        norm = _normalize_search_results(primary, wiki_root)
+        norm = _normalize_search_results(primary, wiki_root, stored_fields)
         out = {"query": args.keyword, "count": len(norm), "results": norm}
         if linked:
             out["graph"] = [_page_ref(p, wiki_root) for p in linked]
         if not primary and not linked:
             if weak:
-                out["neighbors"] = _normalize_search_results(weak, wiki_root)
+                out["neighbors"] = _normalize_search_results(weak, wiki_root, stored_fields)
             else:
                 out["neighbors"] = [
-                    {"id": str(p.relative_to(wiki_root).with_suffix("")), "title": t}
-                    for t, _cat, p in _alphabetical_neighbors(pages)
+                    {"id": str(display_path(p, wiki_root).with_suffix("")), "title": t}
+                    for t, _cat, p in neighbors
                 ]
         if _SHARED_HINTS is not None:
             out["hints"] = _SHARED_HINTS.compute_hints(norm, keywords)
@@ -399,7 +467,7 @@ def cmd_search(args, wiki_root: Path) -> None:
 
     if not primary and linked:
         print(f"[INFO] '{args.keyword}' を含むページはありません")
-        _print_linked(linked, wiki_root)
+        _print_linked(linked, wiki_root, store=config is not None)
         return
 
     if not primary:
@@ -410,15 +478,15 @@ def cmd_search(args, wiki_root: Path) -> None:
         if weak:
             print(f"       近傍候補（弱一致 {len(weak)} 件。採用ラインには届いていません）:")
             for score, coverage, cat, page_path, _hit in weak:
-                title = get_page_title(page_path)
-                rel = page_path.relative_to(wiki_root)
+                fields = stored_fields[page_path] if stored_fields is not None else get_page_fields(page_path)
+                title = fields["title"]
+                rel = display_path(page_path, wiki_root)
                 print(f"         [{cat}] {title}  (一致={int(coverage * 100)}%)  {rel}")
         else:
-            neighbors = _alphabetical_neighbors(pages)
             if neighbors:
                 print(f"       近傍候補（手がかり無し・タイトル順 {len(neighbors)} 件）:")
                 for title, cat, page_path in neighbors:
-                    rel = page_path.relative_to(wiki_root)
+                    rel = display_path(page_path, wiki_root)
                     print(f"         [{cat}] {title}  {rel}")
         print("       全体を確認するには: python scripts/wiki_query.py list-pages")
         if suggest and _SHARED_HINTS is not None:
@@ -430,11 +498,15 @@ def cmd_search(args, wiki_root: Path) -> None:
     print(f"検索結果: '{args.keyword}' — {len(primary)} 件（{label}）")
     print()
     for score, coverage, cat, page_path, hit_tokens in primary:
-        title = get_page_title(page_path)
-        rel = page_path.relative_to(wiki_root)
+        title = stored_fields[page_path]["title"] if stored_fields is not None else get_page_title(page_path)
+        rel = display_path(page_path, wiki_root)
         print(f"  [{cat}] {title}  (score={score}, 一致={int(coverage * 100)}%)")
         print(f"    パス: {rel}")
-        for line in _matched_lines(page_path, query_tokens):
+        lines = (_matching_lines(stored_fields[page_path]["body"], query_tokens)
+                 if stored_fields is not None else _matched_lines(page_path, query_tokens))
+        if stored_fields is not None and not lines:
+            lines = [_snippet(stored_fields[page_path]["body"])]
+        for line in filter(None, lines):
             print(f"    …{line}…")
         print()
 
@@ -442,14 +514,14 @@ def cmd_search(args, wiki_root: Path) -> None:
     if full and partial:
         print(f"  （ほか部分一致 {len(partial)} 件。list-pages で全体を確認できます）")
     if linked:
-        _print_linked(linked, wiki_root)
+        _print_linked(linked, wiki_root, store=config is not None)
 
     # ── agentic search ヒント（--suggest） ──
     if suggest:
         if _SHARED_HINTS is None:
             print("\n[INFO] agentic-search 未導入のためヒントは省略（検索結果のみ）")
         else:
-            norm = _normalize_search_results(primary, wiki_root)
+            norm = _normalize_search_results(primary, wiki_root, stored_fields)
             print()
             print(_SHARED_HINTS.format_hints(_SHARED_HINTS.compute_hints(norm, keywords)))
 
@@ -497,7 +569,7 @@ def cmd_show(args, wiki_root: Path) -> None:
 
 def cmd_hot(args, wiki_root: Path) -> None:
     """hot.md を表示する。"""
-    hot_path = wiki_root / "wiki" / "meta" / "hot.md"
+    hot_path = meta_path(args, wiki_root, "hot.md")
     if not hot_path.exists():
         print("[INFO] hot.md が見つかりません")
         return
@@ -509,7 +581,7 @@ QUERIES_MAX = 50
 
 def cmd_queries(args, wiki_root: Path) -> None:
     """queries.md（価値あるクエリの記録）を表示する。"""
-    queries_path = wiki_root / "wiki" / "meta" / "queries.md"
+    queries_path = meta_path(args, wiki_root, "queries.md")
     if not queries_path.exists():
         print("[INFO] queries.md が見つかりません")
         return
@@ -518,7 +590,7 @@ def cmd_queries(args, wiki_root: Path) -> None:
 
 def cmd_save_query(args, wiki_root: Path) -> None:
     """価値あるクエリを queries.md に保存する。"""
-    queries_path = wiki_root / "wiki" / "meta" / "queries.md"
+    queries_path = meta_path(args, wiki_root, "queries.md")
     if not queries_path.exists():
         print(f"[ERROR] queries.md が見つかりません: {queries_path}", file=sys.stderr)
         sys.exit(1)
@@ -575,6 +647,16 @@ def cmd_save_query(args, wiki_root: Path) -> None:
     queries_path.write_text(new_text, encoding="utf-8")
     print(f"[OK] クエリを保存しました: {query_text[:60]}")
 
+    if getattr(args, "store_config", None) is not None:
+        message = f"query クエリ: {query_text}"
+        if answer:
+            message += f" / 保存先: {answer}"
+        if keywords:
+            message += f" / キーワード: {', '.join(keywords)}"
+        store_call(args.store_config, "log", "--message", message)
+        print("[OK] log.md に記録しました")
+        return
+
     # log.md にも記録する（Karpathy: log.md は ingests・queries・lint passes の記録）
     log_path = wiki_root / "log.md"
     if log_path.exists():
@@ -592,6 +674,40 @@ def cmd_save_query(args, wiki_root: Path) -> None:
         print(f"[OK] log.md に記録しました: {now}")
 
 
+def meta_path(args, root: Path, filename: str) -> Path:
+    directory = root if getattr(args, "store_config", None) is not None else root / "wiki"
+    return directory / "meta" / filename
+
+
+def cmd_store_list(args, root: Path | None, config: dict) -> None:
+    pages = store_pages(config, args.category)
+    if not pages:
+        print("[INFO] ページが見つかりません")
+        return
+    for category, kind in WIKI_KINDS.items():
+        group = [note for note in pages if note["kind"] == kind]
+        if group:
+            print(f"\n## {category}")
+        for note in group:
+            print(f"  [[{note['title']}]]")
+            snippet = _snippet(store_fields(config, note)["body"], 60)
+            if snippet:
+                print(f"    {snippet}")
+    print(f"\n合計: {len(pages)} ページ")
+
+
+def cmd_store_show(args, root: Path | None, config: dict) -> None:
+    requested = Path(args.path)
+    for note in store_pages(config):
+        path = display_path(Path(note["path"]), root)
+        if requested in (path, path.with_suffix(""), Path(path.stem)) or args.path == note["title"]:
+            data = store_call(config, "get", note_selector(note))
+            markdown = render_note(data["frontmatter"], data["body"])
+            print(markdown, end="" if markdown.endswith("\n") else "\n")
+            return
+    raise RuntimeError(f"ページが見つかりません: {args.path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Wiki を検索・閲覧するスクリプト",
@@ -602,6 +718,7 @@ def main() -> None:
     # search
     p_search = subparsers.add_parser("search", help="キーワードで全文検索する")
     p_search.add_argument("keyword", help="検索キーワード")
+    p_search.add_argument("--category", choices=WIKI_KINDS, help="カテゴリを絞り込む")
     # agentic-search（反復探索）連携
     p_search.add_argument("--json", action="store_true",
                           help="機械可読な JSON で出力（agentic search のループ駆動用）")
@@ -645,8 +762,6 @@ def main() -> None:
 
     # 設定は引数を解釈したあとに読む（未初期化でも --help は出せるように）
     config = load_config_or_exit()
-    wiki_root = resolve_wiki_root(config)
-
     dispatch = {
         "search": cmd_search,
         "list-pages": cmd_list_pages,
@@ -655,7 +770,21 @@ def main() -> None:
         "queries": cmd_queries,
         "save-query": cmd_save_query,
     }
-    dispatch[args.command](args, wiki_root)
+    try:
+        if store_mode(config):
+            args.store_config = config
+            root = resolve_store_root(config, load_registry())
+            store_commands = {"search": cmd_search, "list-pages": cmd_store_list, "show": cmd_store_show}
+            if args.command in store_commands:
+                store_commands[args.command](args, root, config)
+                return
+            wiki_root = root if root is not None else require_store_root(config)
+        else:
+            wiki_root = resolve_wiki_root(config)
+        dispatch[args.command](args, wiki_root)
+    except RuntimeError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

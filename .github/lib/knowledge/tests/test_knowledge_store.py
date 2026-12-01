@@ -1,10 +1,13 @@
 """フォルダバックエンドの CLI 契約を検証する。"""
+import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 STORE = Path(__file__).resolve().parents[1] / "knowledge_store.py"
 
@@ -13,7 +16,8 @@ class KnowledgeStoreTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name) / "notes"
+        self.root.mkdir()
 
     def cli(self, *args, code=0):
         result = subprocess.run([sys.executable, str(STORE), "--root", str(self.root), *args],
@@ -155,4 +159,88 @@ class KnowledgeStoreTest(unittest.TestCase):
     def test_obsidian_reports_missing_script_and_unsupported_commands(self):
         self.assertIn("vault.py", self.cli("--backend", "obsidian", "--vault-py",
                                           str(self.root / "missing.py"), "get", "--title", "題", code=1))
-        self.assertIn("Phase 1", self.cli("--backend", "obsidian", "list", code=2))
+        self.assertIn("フォルダ", self.cli("--backend", "obsidian", "index", code=2))
+
+    def test_index_preserves_scan_results_and_recovers(self):
+        self.cli("put", "--kind", "atom", "--title", "検索", "--summary", "概要",
+                 "--aliases", "look", "--sources", "article", "--body", "[[参照]]")
+        self.cli("put", "--kind", "topic", "--title", "参照", "--summary", "概要",
+                 "--body", "look [[検索]]")
+        spec = importlib.util.spec_from_file_location("scan_store", STORE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        notes = list(module.folder_notes(self.root))
+        listed = [{**{key: note["frontmatter"].get(key) for key in module.LIST_FIELDS},
+                   "path": note["path"]} for note in notes]
+        cases = [(("get", "--title", "検索"), notes[0]),
+                 (("search", "--query", "look"), module.search(notes, "look", None, 10)),
+                 (("links", "--title", "検索"), module.folder_links(notes, "検索")),
+                 (("list",), listed)]
+        directory = self.root.with_name(self.root.name + ".knowledge-index")
+        path = directory / "index.json"
+        with patch.dict(os.environ, {"KNOWLEDGE_STORE_INDEX_DIR": ""}):
+            for args, expected in cases:
+                self.assertEqual(self.cli(*args), expected)
+            blocked = self.root.parent / "not-a-directory"
+            blocked.touch()
+            for args, expected in cases:
+                with self.subTest(command=args[0]):
+                    self.assertEqual(self.cli("--index-dir", str(blocked), *args), expected)
+            self.assertTrue(path.is_file())
+            self.assertEqual(list(self.root.rglob("index.json")), [])
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["notes"], notes)
+            self.assertEqual(payload["manifest"][0][0], "atom/検索.md")
+            for corrupted in ("{", json.dumps({**payload, "notes": [None, None]})):
+                path.write_text(corrupted, encoding="utf-8")
+                self.assertEqual(self.cli("list"), listed)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8")), payload)
+            self.cli("put", "--kind", "atom", "--title", "検索", "--summary", "新情報", "--body", "変更")
+            self.assertEqual(self.cli("search", "--query", "変更")[0]["title"], "検索")
+            (self.root / "topic/参照.md").unlink()
+            self.assertEqual(len(self.cli("list")), 1)
+
+    def test_index_command_and_directory_precedence(self):
+        self.cli("put", "--kind", "atom", "--title", "記事", "--summary", "要約")
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            with patch.dict(os.environ, {"KNOWLEDGE_STORE_INDEX_DIR": str(directory / "env")}):
+                result = self.cli("--index-dir", str(directory / "explicit"), "index")
+                self.assertEqual(result, {"index": str(directory / "explicit/index.json"),
+                                          "notes": 1, "listing": str(self.root / "index.md")})
+                self.assertTrue(Path(result["index"]).is_file())
+                self.assertFalse((directory / "env").exists())
+                self.cli("list")
+                self.assertTrue((directory / "env/index.json").is_file())
+                self.assertIn("外", self.cli("--index-dir", str(self.root / "bad"), "list", code=2))
+        listing = (self.root / "index.md").read_text(encoding="utf-8")
+        self.assertTrue(listing.startswith("<!--"))
+        self.assertIn("## atom\n- [[記事]] — 要約", listing)
+
+    def test_index_protects_handwritten_listing(self):
+        listing = self.root / "index.md"
+        listing.write_text("# 手書きの一覧\n", encoding="utf-8")
+        self.assertIn("生成マーカー", self.cli("index", code=2))
+        self.assertEqual(listing.read_text(encoding="utf-8"), "# 手書きの一覧\n")
+        listing.unlink()
+        self.cli("index")
+        self.cli("put", "--kind", "atom", "--title", "新規", "--summary", "要約")
+        self.cli("index")
+        self.assertIn("[[新規]]", listing.read_text(encoding="utf-8"))
+
+    def test_index_path_resolves_root_before_boundary_check(self):
+        spec = importlib.util.spec_from_file_location("path_store", STORE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        alias = self.root.parent / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(module.ValidationError):
+            module.index_path(alias, str(self.root / "inside"))
+
+    def test_obsidian_validation_exit_applies_to_reads(self):
+        fake = self.root / "fake_vault.py"
+        for code in (2, 3):
+            with self.subTest(code=code):
+                fake.write_text(f"raise SystemExit({code})\n", encoding="utf-8")
+                self.assertIn("vault.py list", self.cli("--backend", "obsidian", "--vault-py",
+                                                       str(fake), "list", code=2 if code == 2 else 1))

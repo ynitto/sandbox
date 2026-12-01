@@ -19,6 +19,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from wiki_utils import (
     get_registry_path,
     load_config,
+    load_registry,
+    SKILL_NAME,
     save_config,
 )
 
@@ -231,11 +233,32 @@ def main() -> None:
         action="store_true",
         help="非対話モード（--wiki-root が必須）",
     )
+    parser.add_argument("--backend", choices=["folder"], help="フォルダストアを初期化する")
+    parser.add_argument("--store-root", type=Path, help="フォルダストアの保存ルート")
     parser.add_argument("--wiki-root", help="wiki のルートディレクトリ")
 
     args = parser.parse_args()
 
-    if args.non_interactive:
+    if args.backend or args.store_root:
+        if not (args.backend and args.store_root) or args.wiki_root:
+            parser.error("--backend folder と --store-root を組み合わせて指定してください")
+        root = args.store_root.expanduser().resolve()
+        for kind in ("persona", "memory", "atom", "topic", "memo", "shared", "meta"):
+            (root / kind).mkdir(parents=True, exist_ok=True)
+        today = date.today().isoformat()
+        files = {
+            "index.md": INDEX_TEMPLATE.format(today=today),
+            "meta/hot.md": HOT_TEMPLATE.format(today=today),
+            "meta/queries.md": QUERIES_TEMPLATE.format(today=today),
+        }
+        for name, content in files.items():
+            path = root / name
+            if not path.exists():
+                path.write_text(content, encoding="utf-8")
+        existing = load_registry().get("skill_configs", {}).get(SKILL_NAME) or {}
+        save_config({**existing, "backend": "folder", "store_root": str(root), "wiki_root": str(root)})
+        print(f"[OK] 初期化完了: {root}")
+    elif args.non_interactive:
         if not args.wiki_root:
             parser.error("--non-interactive モードでは --wiki-root が必須です")
         cmd_init_non_interactive(args.wiki_root)

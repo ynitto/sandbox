@@ -34,7 +34,9 @@ from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from wiki_utils import load_config_or_exit, resolve_wiki_root
+from wiki_init import INDEX_TEMPLATE
+from wiki_utils import (WIKI_KINDS, insert_into_section, load_config_or_exit, note_selector, require_store_root,
+                        resolve_wiki_root, store_call, store_mode, store_pages)
 
 HOT_MAX = 20
 BATCH_STATE_FILE = ".wiki-batch-state.json"
@@ -230,22 +232,52 @@ def _read_page_meta(page_path: Path) -> dict:
     return result
 
 
-def _insert_into_section(index_text: str, section_name: str, new_line: str) -> str | None:
-    """セクション末尾に1行追加した新テキストを返す。セクションが見つからなければ None。"""
-    header_pat = re.compile(rf"^## {re.escape(section_name)}\n", re.MULTILINE)
-    m = header_pat.search(index_text)
-    if not m:
-        return None
-    section_start = m.end()
-    next_header = re.search(r"^## ", index_text[section_start:], re.MULTILINE)
-    insert_pos = section_start + next_header.start() if next_header else len(index_text)
-    prefix = index_text[:insert_pos].rstrip("\n") + "\n"
-    suffix = index_text[insert_pos:]
-    return prefix + new_line + suffix
+def selected_store_notes(root: Path, notes: list, pages: list[str]) -> list:
+    by_path = {Path(note["path"]).resolve(): note for note in notes}
+    selected = []
+    for page in pages:
+        note = by_path.get((root / page).resolve())
+        if note is None:
+            print(f"[WARN] ページが見つかりません（スキップ）: {page}")
+        else:
+            selected.append(note)
+    return selected
+
+
+def write_store_index(root: Path, config: dict, pages=None) -> Path:
+    """Wiki の目録にページを追加する。"""
+    today = date.today().isoformat()
+    path = root / "index.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else INDEX_TEMPLATE.format(today=today)
+    categories = {kind: category for category, kind in WIKI_KINDS.items()}
+    notes = store_pages(config, include_unknown=True)
+    for note in selected_store_notes(root, notes, pages) if pages else notes:
+        link = f"[[{note['title']}]]"
+        if link in text:
+            continue
+        # list に含まれない sources だけを get で補う。
+        meta = store_call(config, "get", note_selector(note))["frontmatter"]
+        sources = meta.get("sources")
+        count = len(sources) if isinstance(sources, list) else int(bool(sources))
+        label = f"{count} source{'s' if count != 1 else ''}"
+        if note["type"]:
+            label = f"{note['type']}, {label}"
+        summary = f" — {note['summary']}" if note["summary"] else ""
+        line = f"- {link}{summary}（{label}）\n"
+        category = categories.get(note["kind"], note["kind"])
+        updated = insert_into_section(text, category, line)
+        text = updated if updated is not None else f"{text.rstrip()}\n\n## {category}\n\n{line}"
+    text = re.sub(r"最終更新: \d{4}-\d{2}-\d{2}", f"最終更新: {today}", text, count=1)
+    path.write_text(text, encoding="utf-8")
+    return path
 
 
 def cmd_update_index(args, wiki_root: Path, _config: dict) -> None:
     """index.md に新規ページを追加する。"""
+    if store_mode(_config):
+        path = write_store_index(wiki_root, _config, args.pages)
+        print(f"[OK] index.md を更新しました: {path}")
+        return
     index_path = wiki_root / "index.md"
     if not index_path.exists():
         print(f"[ERROR] index.md が見つかりません: {index_path}", file=sys.stderr)
@@ -281,7 +313,7 @@ def cmd_update_index(args, wiki_root: Path, _config: dict) -> None:
         annotation = f"（{type_str}, {src_label}）" if type_str else f"（{src_label}）"
         new_line = f"- {link} — {summary}{annotation}\n" if summary else f"- {link}{annotation}\n"
 
-        updated = _insert_into_section(index_text, category, new_line)
+        updated = insert_into_section(index_text, category, new_line)
         if updated is not None:
             index_text = updated
             print(f"  追加: {link} → {category}")
@@ -299,6 +331,16 @@ def cmd_update_index(args, wiki_root: Path, _config: dict) -> None:
 
 def cmd_log(args, wiki_root: Path, _config: dict) -> None:
     """log.md に操作を記録する。"""
+    if store_mode(_config):
+        parts = [f"ingest ソース: {args.source}",
+                 f"作成: {args.pages_created}ページ", f"更新: {args.pages_updated}ページ"]
+        if args.published:
+            parts.append(f"発行日: {args.published}")
+        if args.notes:
+            parts.append(f"メモ: {args.notes}")
+        result = store_call(_config, "log", "--message", " / ".join(parts))
+        print(f"[OK] log.md に記録しました: {result['path']}")
+        return
     log_path = wiki_root / "log.md"
     if not log_path.exists():
         print(f"[ERROR] log.md が見つかりません: {log_path}", file=sys.stderr)
@@ -336,34 +378,39 @@ def cmd_log(args, wiki_root: Path, _config: dict) -> None:
 
 def cmd_update_hot(args, wiki_root: Path, _config: dict) -> None:
     """hot.md を更新する（直近 HOT_MAX 件を維持）。"""
-    hot_path = wiki_root / "wiki" / "meta" / "hot.md"
-    if not hot_path.exists():
-        print(f"[ERROR] hot.md が見つかりません: {hot_path}", file=sys.stderr)
-        sys.exit(1)
-
     today = date.today().isoformat()
-    existing = hot_path.read_text(encoding="utf-8")
+    if store_mode(_config):
+        hot_path = wiki_root / "meta" / "hot.md"
+        hot_path.parent.mkdir(parents=True, exist_ok=True)
+        notes = store_pages(_config)
+        if args.pages:
+            notes = selected_store_notes(wiki_root, notes, args.pages)
+        else:
+            notes.sort(key=lambda note: str(note["updated"] or ""), reverse=True)
+        new_stems = []
+        for note in notes:
+            created, updated = note["created"], note["updated"]
+            action = "更新" if created and updated and updated != created else "作成"
+            new_stems.append((note["title"], f"{updated or created or today} {action}"))
+    else:
+        hot_path = wiki_root / "wiki" / "meta" / "hot.md"
+        if not hot_path.exists():
+            print(f"[ERROR] hot.md が見つかりません: {hot_path}", file=sys.stderr)
+            sys.exit(1)
+        new_stems = []
+        for page_path_str in args.pages:
+            stem = Path(page_path_str).stem
+            action = "更新" if page_path_str in getattr(args, "updated_pages", []) else "作成"
+            new_stems.append((stem, f"{today} {action}"))
 
-    # 既存エントリを抽出
+    existing = hot_path.read_text(encoding="utf-8") if hot_path.exists() else ""
     entry_pattern = re.compile(r"^- \[\[(.+?)\]\] — (.+)$", re.MULTILINE)
-    existing_entries = entry_pattern.findall(existing)
-
-    # 新規エントリを先頭に追加
-    new_stems = []
-    for page_path_str in args.pages:
-        stem = Path(page_path_str).stem
-        action = "更新" if page_path_str in getattr(args, "updated_pages", []) else "作成"
-        new_stems.append((stem, f"{today} {action}"))
-
-    # 重複を除いてマージ（新しいものが先頭）
     seen = {stem for stem, _ in new_stems}
     merged = list(new_stems)
-    for stem, ts in existing_entries:
+    for stem, ts in entry_pattern.findall(existing):
         if stem not in seen:
             seen.add(stem)
             merged.append((stem, ts))
-
-    # 最大 HOT_MAX 件に制限
     merged = merged[:HOT_MAX]
 
     # hot.md を再生成
@@ -391,7 +438,7 @@ def main() -> None:
 
     # update-index
     p_idx = subparsers.add_parser("update-index", help="index.md に新規ページを登録する")
-    p_idx.add_argument("--pages", nargs="+", required=True, help="登録するページのパス（wiki_root からの相対パス）")
+    p_idx.add_argument("--pages", nargs="+", help="登録するページのパス（wiki_root からの相対パス）")
 
     # log
     p_log = subparsers.add_parser("log", help="log.md に操作を記録する")
@@ -403,7 +450,7 @@ def main() -> None:
 
     # update-hot
     p_hot = subparsers.add_parser("update-hot", help="hot.md を更新する")
-    p_hot.add_argument("--pages", nargs="+", required=True, help="作成・更新したページのパス")
+    p_hot.add_argument("--pages", nargs="+", help="作成・更新したページのパス")
 
     # verify-completion
     p_verify = subparsers.add_parser(
@@ -439,7 +486,9 @@ def main() -> None:
 
     # 設定は引数を解釈したあとに読む（未初期化でも --help は出せるように）
     config = load_config_or_exit()
-    wiki_root = resolve_wiki_root(config)
+    if not store_mode(config) and args.command in {"update-index", "update-hot"} and not args.pages:
+        {"update-index": p_idx, "update-hot": p_hot}[args.command].error(
+            "the following arguments are required: --pages")
 
     dispatch = {
         "update-index": cmd_update_index,
@@ -450,7 +499,15 @@ def main() -> None:
         "next-batch": cmd_next_batch,
         "complete-batch": cmd_complete_batch,
     }
-    dispatch[args.command](args, wiki_root, config)
+    try:
+        if store_mode(config):
+            wiki_root = None if args.command == "log" else require_store_root(config)
+        else:
+            wiki_root = resolve_wiki_root(config)
+        dispatch[args.command](args, wiki_root, config)
+    except RuntimeError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
