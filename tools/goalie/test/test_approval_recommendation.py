@@ -172,5 +172,21 @@ class ApprovalRecommendationTest(unittest.TestCase):
         self.assertIn("推奨: B / 決定: A で / 決定者: alice", out)
         self.assertIn(self.state()["questions"][0]["answered_at"], out)
 
+    def test_report_keeps_approvals_after_successful_and_failed_execution(self):
+        policy_path = self.d / "policy.json"
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        policy["commands"]["fail"] = {
+            "level": "ask", "run": [sys.executable, "-c", "raise SystemExit(1)"],
+        }
+        goalie.write_json(policy_path, policy)
+        self.propose(self.action(why="共有のため"),
+                     {"kind": "act", "action": "run", "name": "fail", "why": "確認のため"})
+        self.act()
+        self.assertEqual(self.reply("承認 a1"), "受けました: approved")
+        self.assertEqual(self.reply("承認 a2"), "受けました: approved")
+        self.act()
+        self.assertEqual([entry["status"] for entry in self.state()["approvals"]], ["done", "failed"])
+        self.assertIn("承認: 2 件、ヒット 2 件（100.0%）", self.command("approval-report"))
+
     def test_empty_report(self):
         self.assertEqual(self.command("approval-report"), "まだ承認・回答の記録がありません")

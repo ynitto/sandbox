@@ -2090,7 +2090,7 @@ def cmd_approval_report(a) -> int:
     state = load_state(Path(a.dir))
     approvals = [entry for entry in state["approvals"]
                  if entry.get("decided_by") and entry["decided_by"] != "policy"
-                 and entry.get("status") in ("approved", "rejected")]
+                 and entry.get("status") in ("approved", "running", "done", "failed", "rejected")]
     questions = [q for q in state["questions"] if q.get("recommendation") and "answer" in q]
     if not approvals and not questions:
         print("まだ承認・回答の記録がありません")
@@ -2100,7 +2100,7 @@ def cmd_approval_report(a) -> int:
     approval_hits = question_hits = 0
     misses = []
     for entry in approvals:
-        approved = entry["status"] == "approved"
+        approved = entry["status"] != "rejected"
         hit = entry.get("recommendation_hit", approved)
         approval_hits += hit
         totals = by_action.setdefault(entry.get("action") or "不明", [0, 0])

@@ -14,6 +14,7 @@ class PendingWrite(Exception):
     def __init__(self, operation, repository, target, reason):
         super().__init__("safe_outputs が書き込みを保留しました。ジャーナルの safe_output_pending を確認してください")
         self.fields = dict(operation=operation, repository=repository, target=target, reason=reason)
+        self.run = None
 
 
 class SafeOutputs:
