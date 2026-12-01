@@ -199,7 +199,7 @@ class GoalieTest(unittest.TestCase):
 
     def test_ask_posts_question(self):
         self.tick()
-        self.propose({"kind": "ask", "question": "A と B のどちらで進めますか", "options": ["A", "B"]})
+        self.propose({"kind": "ask", "question": "A と B のどちらで進めますか", "options": ["A", "B"], "recommendation": "B", "reason": "作業時間が短いため"})
         text = Path(self.act()).read_text(encoding="utf-8")
         self.assertIn("質問 q1: A と B のどちらで進めますか", text)
         self.assertIn("【見積り】q1 A", text)
