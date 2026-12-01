@@ -124,3 +124,59 @@ class VaultKindTest(unittest.TestCase):
             self.assertEqual(vault.links(cfg, "旧ノート", contract=True),
                              {"outgoing": ["旧リンク"], "backlinks": [], "broken": ["旧リンク"]})
             self.assertEqual(vault.links(cfg, "旧ノート")["outgoing"], ["旧リンク（ノートが無い）"])
+
+    def test_put_list_and_backend_contract_via_stub(self):
+        stub = self.root / "vault_stub.py"
+        trace = self.root / "calls.jsonl"
+        stub.write_text(
+            "import json, runpy, sys\n"
+            "from pathlib import Path\n"
+            f"with Path({str(trace)!r}).open('a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            f"sys.path.insert(0, {str(VAULT.parent)!r})\n"
+            f"runpy.run_path({str(VAULT)!r}, run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        body_file = self.root / "body.md"
+        body_file.write_text("[[両契約B]] と [[未作成]]", encoding="utf-8")
+        results = []
+        for backend in ("folder", "obsidian"):
+            options = ("--root", str(self.root / "folder")) if backend == "folder" else ("--vault-py", str(stub))
+            def call(*args):
+                return json.loads(self.run_cli(STORE, "--backend", backend, *options, *args))
+
+            first = call("put", "--kind", "atom", "--title", "両契約A", "--summary", "検証",
+                         "--type", "concept", "--tags", "比較,試験", "--aliases", "別名",
+                         "--sources", "文献", "--body-file", str(body_file))
+            self.assertEqual(set(first), {"path", "frontmatter"})
+            self.assertEqual(first["frontmatter"]["sources"], ["文献"])
+            self.assertEqual(first["frontmatter"]["aliases"], ["別名"])
+            self.assertEqual(first["frontmatter"]["type"], "concept")
+            call("put", "--kind", "topic", "--title", "両契約B", "--summary", "検証",
+                 "--tags", "比較", "--body", "[[両契約A]]")
+            hits = [hit for kind in ("atom", "topic")
+                    for hit in call("search", "--query", "両契約", "--kind", kind)]
+            notes = call("list", "--tag", "比較")
+            self.assertTrue(all(Path(note["path"]).is_absolute() for note in notes))
+            self.assertEqual(set(notes[0]), set("title kind type tags summary created updated id status path".split()))
+            self.assertEqual(call("list", "--kind", "atom", "--tag", "試験")[0]["path"], first["path"])
+            results.append(({hit["title"] for hit in hits}, {note["title"] for note in notes},
+                            call("links", "--title", "両契約A")))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0], ({"両契約A", "両契約B"}, {"両契約A", "両契約B"},
+                                      {"outgoing": ["両契約B", "未作成"], "backlinks": ["両契約B"],
+                                       "broken": ["未作成"]}))
+        calls = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls[0], ["note", "--title=両契約A", "--kind=atom", "--type=concept",
+                                    "--tags=比較,試験", "--aliases=別名", "--sources=文献",
+                                    "--summary=検証", f"--body-file={body_file}"])
+        self.assertEqual(calls[1], ["note", "--read", "--title=両契約A"])
+        self.assertIn(["list", "--paths", "--kind", "atom"], calls)
+        for kind, extra in (("memory", ("--id", "mem-20261201-001", "--status", "active")),
+                            ("atom", ("--meta", "custom=value"))):
+            proc = subprocess.run([sys.executable, str(STORE), "--backend", "obsidian",
+                                   "--vault-py", str(stub), "put", "--kind", kind, "--title", "無効",
+                                   "--summary", "検証", *extra], env=self.env, capture_output=True, encoding="utf-8")
+            self.assertEqual(proc.returncode, 2, proc.stderr)
+            self.assertIn("指定できません", json.loads(proc.stderr)["error"])
+        self.assertEqual(len(trace.read_text(encoding="utf-8").splitlines()), len(calls))

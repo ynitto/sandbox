@@ -137,7 +137,7 @@ def config_or_exit() -> dict:
 
 
 def wiki_root(cfg: dict) -> Path:
-    return cfg["vault"] / cfg["wiki_dir"]
+    return cfg.get("wiki_root") or cfg["vault"] / cfg["wiki_dir"]
 
 
 # --- このプロジェクト・この環境 --------------------------------------------------------
@@ -406,6 +406,8 @@ def write_note(cfg: dict, scope: str, title: str, body: str, *, note_type: str =
         meta, old = parse_frontmatter(path.read_text(encoding="utf-8"))
         if note_kind:
             meta["kind"] = note_kind
+        if note_type:
+            meta["type"] = note_type
         meta.setdefault("kind", placement_kind(cfg, path))
         meta["updated"] = today()
         for key, add in (("aliases", aliases), ("tags", tags), ("sources", sources)):
@@ -631,7 +633,7 @@ def placement_kind(cfg: dict, path: Path) -> str:
     return "atom" if path.relative_to(wiki_root(cfg)).parts[0] == "knowledge" else "memo"
 
 
-def list_wiki_notes(cfg: dict, kind: str | None) -> list[dict]:
+def list_wiki_notes(cfg: dict, kind: str | None, *, absolute_paths: bool = False) -> list[dict]:
     items = []
     for path in _wiki_notes(cfg):
         meta, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig"))
@@ -639,7 +641,10 @@ def list_wiki_notes(cfg: dict, kind: str | None) -> list[dict]:
             continue
         fields = "title kind type tags summary created updated id status".split()
         item = {key: meta.get(key) for key in fields}
-        item.update(title=meta.get("title") or path.stem, path=rel(cfg, path))
+        if absolute_paths and path == wiki_root(cfg) / "index.md":
+            continue
+        item.update(title=meta.get("title") or path.stem,
+                    path=str(path.absolute()) if absolute_paths else rel(cfg, path))
         items.append(item)
     return items
 
@@ -835,7 +840,9 @@ def _read_body(args) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Obsidian ボルトを知識 wiki として使う")
-    ap.add_argument("--vault-root", type=Path)
+    roots = ap.add_mutually_exclusive_group()
+    roots.add_argument("--vault-root", type=Path)
+    roots.add_argument("--wiki-root", type=Path)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("config", help="設定を表示する")
     p = sub.add_parser("init", help="wiki の骨組みを作り、設定を書く")
@@ -881,6 +888,7 @@ def main(argv=None) -> int:
     p.add_argument("--cwd", default="")
     p = sub.add_parser("list", help="wiki のノート一覧を JSON で返す")
     p.add_argument("--kind", choices=NOTE_KINDS)
+    p.add_argument("--paths", action="store_true", help="絶対パスを JSON に含める")
     p = sub.add_parser("migrate-kind", help="配置から kind を追加する")
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("ingested", help="そのソースを取り込んだノート")
@@ -911,10 +919,18 @@ def main(argv=None) -> int:
         cfg = load_config()
         cfg.update(vault=vault, vault_name=cfg.get("vault_name") if cfg.get("vault") == vault else vault.name,
                    wiki_dir=cfg.get("wiki_dir", DEFAULT_WIKI_DIR))
+    elif a.wiki_root:
+        root = a.wiki_root.expanduser().resolve()
+        cfg = load_config()
+        if not cfg or not root.is_relative_to(cfg["vault"].resolve()):
+            cfg = {"vault": root, "vault_name": root.name, "wiki_dir": ""}
+        else:
+            cfg["vault"] = cfg["vault"].resolve()
+        cfg["wiki_root"] = root
     else:
         cfg = config_or_exit()
     if a.cmd == "list":
-        print(json.dumps(list_wiki_notes(cfg, a.kind), ensure_ascii=False))
+        print(json.dumps(list_wiki_notes(cfg, a.kind, absolute_paths=a.paths), ensure_ascii=False))
         return 0
     if a.cmd == "migrate-kind":
         print(json.dumps(migrate_kind(cfg, a.dry_run), ensure_ascii=False))
