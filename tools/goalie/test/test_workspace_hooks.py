@@ -65,6 +65,13 @@ class WorkspaceHooksTest(unittest.TestCase):
         (self.running / "second-goalie-w2.md").touch()
         self.assert_denied(self.w1 / "outbox/result.md", reason="担当の仕事が特定できないため読み取りのみ")
 
+    def test_running_ignores_zero_work_id(self):
+        (self.running / "invalid-goalie-w0.md").touch()
+        self.assertIsNone(goalie.running_work(self.ws))
+        (self.running / "valid-goalie-w1.md").touch()
+        self.assertEqual(goalie.running_work(self.ws), self.w1)
+        self.assertIsNone(self.hook("edit", self.w1 / "outbox/result.md"))
+
     def test_running_work_can_write_shared_files_but_not_managed_paths(self):
         (self.running / "first-goalie-w1.md").touch()
         self.assertIsNone(self.hook("edit", "shared.txt"))

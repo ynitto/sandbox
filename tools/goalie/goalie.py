@@ -85,7 +85,9 @@ LEVELS = ("auto", "ask", "deny")
 PROACTIVE_KINDS = ("note", "ask", "wait")
 
 WORKSPACE_FORMAT = 1
-WORK_ID_RE = re.compile(r"^w[1-9][0-9]*$")
+WORK_ID_PATTERN = r"w[1-9][0-9]*"
+WORK_ID_RE = re.compile(rf"^{WORK_ID_PATTERN}$")
+WORK_SOURCES = ("command", "issue", "reservation", "discovery", "routine", "human")
 
 DEFAULT_POLICY = {
     "actions": {"hub.comment": "auto"},
@@ -118,7 +120,11 @@ GOAL_TEMPLATE = """# {name}
 
 NAME_RE = re.compile(r"^[^\s【】]{1,40}$")
 DECISION_RE = re.compile(r"^(承認|却下)[ \t　]*(a\d+)\b[ \t　]*(.*)$", re.S | re.I)
-REVIEW_DONE_PREFIXES = ("完了", "確認しました", "OK")
+# 「完了していません」等を誤って完了にしないため、部分一致では完了にしない。
+REVIEW_CONFIRMATIONS = (
+    "完了", "完了でよい", "完了でよいです", "完了です", "完了しました", "完了確認",
+    "確認", "確認しました", "OK", "ok",
+)
 SEEN_COMMENT_KEEP = 200
 ANSWER_RE = re.compile(r"^(q\d+)[ \t　:：]*(.*)$", re.S | re.I)
 QUIET_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
@@ -327,6 +333,8 @@ def next_id(state: dict, prefix: str) -> str:
 
 def cmd_init(a) -> int:
     d = Path(a.dir)
+    if is_workspace(d):
+        return usage_error(f"既にワークスペースです: {d}")
     work_path(d)
     name = a.name or d.name
     workspace = getattr(a, "workspace", False)
@@ -596,13 +604,13 @@ def update_work(ws: Path, work_id: str, operation: str, issue: dict | None) -> N
     with locked(ws):
         index = load_index(ws)
         entry = index["works"].get(work_id)
-        if not WORK_ID_RE.fullmatch(work_id) or entry is None:
+        if entry is None:
             raise ValueError(f"仕事が見つかりません: {work_id}")
         folder = indexed_work_folder(ws, entry)
         if not folder.is_dir():
             raise ValueError(f"仕事のフォルダが見つかりません: {work_id}")
         archived = ws / WORK / "archive" / work_id
-        with locked(folder) if folder != archived else contextlib.nullcontext():
+        with locked(folder):
             state = load_work_state(folder)
             if state is None:
                 raise ValueError(f"仕事の状態が見つかりません: {work_id}")
@@ -620,10 +628,16 @@ def update_work(ws: Path, work_id: str, operation: str, issue: dict | None) -> N
                 return
             elif state["status"] != "done":
                 raise ValueError(f"完了した仕事だけをアーカイブできます: {work_id}")
-            if folder != archived:
-                archived.parent.mkdir(exist_ok=True)
-                folder.rename(archived)
-                (archived / "lock").unlink()
+    # 仕事ロックが元の場所から消えてから、配送や bind を止めて移動する。
+    with locked(ws):
+        index = load_index(ws)
+        entry = index["works"][work_id]
+        if entry["storage"] != f"works/{work_id}":
+            return
+        folder = indexed_work_folder(ws, entry)
+        if folder != archived:
+            archived.parent.mkdir(exist_ok=True)
+            folder.rename(archived)
         entry.update(storage=f"archive/{work_id}", status="done")
         save_index(ws, index)
 
@@ -639,6 +653,10 @@ def cmd_work(a) -> int:
         elif a.operation == "add":
             issue = parse_issue_ref(a.issue) if a.issue is not None else None
             source, intake, pattern = a.source, a.intake, None
+            if source not in WORK_SOURCES:
+                return usage_error(f"--source は次のいずれかを指定してください: {', '.join(WORK_SOURCES)}")
+            if source == "reservation" and a.reservation_file is None:
+                return usage_error("--source reservation には --reservation-file が必要です")
             if a.reservation_file is not None:
                 if a.text is not None:
                     return usage_error("依頼文と --reservation-file は同時に指定できません")
@@ -661,6 +679,8 @@ def cmd_work(a) -> int:
                                               label=a.label, issue=issue, intake=intake, pattern=pattern)
             print(work_id if created else f"{work_id}（同じ issue の仕事が既にあります）")
         else:
+            if not WORK_ID_RE.fullmatch(a.id):
+                return usage_error(f"仕事 ID の形式が不正です: {a.id}")
             issue = parse_issue_ref(a.issue) if a.operation == "bind" else None
             update_work(ws, a.id, a.operation, issue)
     except ValueError as e:
@@ -821,9 +841,8 @@ def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
         d = indexed_work_folder(ws, entry)
         if not d.is_dir():
             raise ValueError(f"仕事のフォルダが見つかりません: {entry['id']}")
-        # アーカイブ済みの仕事はワークスペースのロックで保護する。
         live = is_work_unit(d)
-        with locked(d) if live else contextlib.nullcontext():
+        with locked(d):
             state = load_state(d) if live else load_work_state(d)
             if state is None:
                 raise ValueError(f"仕事の状態が見つかりません: {entry['id']}")
@@ -831,11 +850,8 @@ def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
             seen = state.get("seen_comment_ids", [])
             status = state["status"]
             if comment_id is not None and comment_id in seen:
-                if status == "done" and entry["status"] != "done":
-                    sync_work_done(ws, d, state, ts)
-                elif status == "active" and entry["status"] == "review":
-                    entry["status"] = "active"
-                    save_index(ws, index)
+                if status != entry["status"]:
+                    sync_work_index(ws, d, state, ts)
                 return None
             if status == "done":
                 result = "late"
@@ -851,7 +867,7 @@ def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
                     for row in json_lines(d / "journal.jsonl")
                 ):
                     append_journal(d, journal, ts)
-            elif status == "review" and text.startswith(REVIEW_DONE_PREFIXES):
+            elif status == "review" and text.strip().rstrip("。．！!") in REVIEW_CONFIRMATIONS:
                 result = "done"
                 state["status"] = "done"
                 append_journal(d, {"kind": "event", "result": result, **base, "text": text}, ts)
@@ -866,15 +882,15 @@ def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
             if comment_id is not None:
                 state["seen_comment_ids"] = (seen + [comment_id])[-SEEN_COMMENT_KEEP:]
             save_state(d, state, metadata=d)
-            if result == "done":
-                sync_work_done(ws, d, state, ts)
-            elif status == "review" and entry["status"] != "active":
-                entry["status"] = "active"
-                save_index(ws, index)
+            if status == "review":
+                sync_work_index(ws, d, state, ts)
             return result
 
 
 def cmd_work_event(workspace: str | None, text: str, base: dict, ts: float, **target) -> int:
+    work_id = target.get("work_id")
+    if work_id is not None and not WORK_ID_RE.fullmatch(work_id):
+        return usage_error(f"仕事 ID の形式が不正です: {work_id}")
     if not workspace or not is_workspace(Path(workspace)):
         return usage_error("仕事への配送には --dir または --workspace でワークスペースを指定してください")
     try:
@@ -1815,21 +1831,23 @@ def _act_work(d: Path, ts: float) -> int:
         if record_workspace_wake(workspace, state.get("inflight") or {}):
             write_json(workspace_file, workspace)
     result = _act(d, ts, ws=ws)
-    with locked(ws), locked(d):
-        state = load_state(d)
-        if state["status"] == "done":
-            sync_work_done(ws, d, state, ts)
+    with locked(ws):
+        if d.is_dir():  # _act の後でアーカイブされた仕事は移動済み。
+            with locked(d):
+                sync_work_index(ws, d, load_state(d), ts)
     return result
 
 
-def sync_work_done(ws: Path, d: Path, state: dict, ts: float) -> None:
+def sync_work_index(ws: Path, d: Path, state: dict, ts: float) -> None:
     index = load_index(ws)
     entry = index["works"][state["work_id"]]
     issue = state.get("issue") or entry.get("issue")
-    if entry["status"] == "done" and (not issue or entry.get("issue_state") == "close-requested"):
+    status = state["status"]
+    request_close = status == "done" and issue is not None and entry.get("issue_state") != "close-requested"
+    if entry["status"] == status and not request_close:
         return
-    entry["status"] = "done"
-    if issue and entry.get("issue_state") != "close-requested":
+    entry["status"] = status
+    if request_close:
         row = {"kind": "issue", "result": "close-requested", "issue": issue}
         # journal を書いた後で止まっても、索引だけを更新する。
         if not any(all(previous.get(key) == value for key, value in row.items())
@@ -2545,7 +2563,7 @@ def running_work(ws: Path) -> "Path | None":
     """実行中の依頼が同じ登録済みの仕事を指すとき、そのフォルダを返す。"""
     labels = set()
     for path in sorted_files(ws / JOB_BOX / "running", ".md"):
-        match = re.search(rf"-{JOB_LABEL}-(w[0-9]+)$", path.stem)
+        match = re.search(rf"-{JOB_LABEL}-({WORK_ID_PATTERN})\Z", path.stem)
         if match:
             labels.add(match[1])
     if len(labels) != 1:

@@ -190,6 +190,16 @@ class CycleTest(unittest.TestCase):
         run.assert_called_once_with(self.ws, ["check"], "", 600)
         self.assertEqual(goalie.load_state(d)["approvals"][0]["status"], "done")
 
+    def test_act_syncs_review_status_to_index(self):
+        d = self.add("--no-intake")
+        self.propose(d, "01", kind="done", evidence=["検査済み"])
+        self.assertEqual(self.cli("act", folder=d), 0)
+        self.assertEqual(goalie.load_state(d)["status"], "review")
+        self.assertEqual(goalie.load_index(self.ws)["works"][d.name]["status"], "review")
+        self.assertEqual(self.cli("status"), 0)
+        self.assertIn(f"{d.name}  [review]", self.out.getvalue())
+        self.assertNotIn("不整合", self.out.getvalue())
+
     def test_done_updates_index_and_requests_issue_close(self):
         d = self.add("--done", "検査が通る", "--issue", "https://gitlab.example/g/p/-/issues/3")
         self.propose(d, "01", kind="done", evidence=["検査済み"])

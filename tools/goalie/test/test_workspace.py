@@ -59,6 +59,20 @@ class WorkspaceTest(unittest.TestCase):
         self.assertTrue((self.ws / ".goalie/works").is_dir())
         self.assertEqual(self.run_cli("init", "--workspace")[0], 2)
 
+    def test_init_rejects_workspace_as_goal(self):
+        code, _, err = self.run_cli("init")
+        self.assertEqual(code, goalie.EXIT_USAGE)
+        self.assertIn("既にワークスペース", err)
+        self.assertFalse((self.ws / "state.json").exists())
+
+    def test_init_rejects_goal_as_workspace(self):
+        self.ws = self.ws.with_name("goal")
+        self.assertEqual(self.run_cli("init")[0], 0)
+        code, _, err = self.run_cli("init", "--workspace")
+        self.assertEqual(code, goalie.EXIT_USAGE)
+        self.assertIn("既に目標のフォルダ", err)
+        self.assertFalse(goalie.is_workspace(self.ws))
+
     def test_add_creates_numbered_records_and_uses_workspace_policy(self):
         self.assertEqual(self.add("  最初の依頼  "), "w1")
         self.assertEqual(self.add("次の依頼", "--done", "確認済み"), "w2")
@@ -86,11 +100,26 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(goalie.load_index(self.ws)["next"], 1)
 
     def test_intake_overrides(self):
-        self.add("予約", "--source", "reservation")
+        self.add("定型業務", "--source", "routine")
         self.add("確認する業務", "--source", "routine", "--intake")
         self.add("確認を省く依頼", "--no-intake")
         for work_id, status in (("w1", "skipped"), ("w2", "pending"), ("w3", "skipped")):
             self.assertEqual(goalie.load_state(self.folder(work_id))["intake"]["status"], status)
+
+    def test_invalid_sources(self):
+        for source, message in (("reservation", "--reservation-file"), ("other", "--source")):
+            with self.subTest(source=source):
+                code, _, err = self.run_cli("work", "add", "依頼", "--source", source)
+                self.assertEqual(code, goalie.EXIT_USAGE)
+                self.assertIn(message, err)
+        self.assertEqual(goalie.load_index(self.ws)["works"], {})
+
+    def test_bind_and_archive_reject_malformed_work_id(self):
+        for operation, options in (("bind", ("--issue", ISSUE_JSON)), ("archive", ())):
+            with self.subTest(operation=operation):
+                code, _, err = self.run_cli("work", operation, "--id", "w0", *options)
+                self.assertEqual(code, goalie.EXIT_USAGE)
+                self.assertIn("仕事 ID の形式が不正", err)
 
     def test_issue_deduplication(self):
         self.assertEqual(self.add("最初の依頼", "--issue", ISSUE_URL), "w1")
@@ -139,19 +168,56 @@ class WorkspaceTest(unittest.TestCase):
         self.add("保管する依頼")
         self.assertEqual(self.run_cli("work", "archive", "--id", "w1")[0], 2)
         self.change_state("w1", status="done")
-        self.assertEqual(self.run_cli("work", "archive", "--id", "w1")[0], 0)
+        rename = Path.rename
+
+        def check_rename(folder, destination):
+            self.assertTrue((self.ws / ".goalie/lock").is_file())
+            self.assertFalse((folder / "lock").exists())
+            return rename(folder, destination)
+
+        with patch.object(Path, "rename", check_rename):
+            self.assertEqual(self.run_cli("work", "archive", "--id", "w1")[0], 0)
         entry = goalie.load_index(self.ws)["works"]["w1"]
         self.assertEqual((entry["storage"], entry["status"]), ("archive/w1", "done"))
         self.assertFalse(self.folder("w1").exists())
         archive = self.ws / ".goalie/archive/w1"
         self.assertTrue((archive / "state-events.jsonl").is_file())
-        self.assertEqual(self.run_cli("work", "bind", "--id", "w1", "--issue", ISSUE_JSON)[0], 0)
-        self.assertEqual(goalie.load_work_state(archive)["issue_state"], "open")
+        load_work_state = goalie.load_work_state
+
+        def check_bind_lock(folder):
+            self.assertEqual(folder, archive)
+            self.assertTrue((folder / "lock").is_file())
+            self.assertTrue((self.ws / ".goalie/lock").is_file())
+            return load_work_state(folder)
+
+        with patch.object(goalie, "load_work_state", side_effect=check_bind_lock) as load:
+            self.assertEqual(self.run_cli("work", "bind", "--id", "w1", "--issue", ISSUE_JSON)[0], 0)
+        load.assert_called_once_with(archive)
+        state = goalie.load_state(archive)
+        self.assertEqual((state["status"], state["issue_state"]), ("done", "open"))
+        self.assertEqual(state["issue"], goalie.parse_issue_ref(ISSUE_JSON))
+        self.assertFalse((archive / "lock").exists())
         code, out, err = self.run_cli("status")
         self.assertEqual(code, 0, err)
         self.assertIn("w1  [done]", out)
         self.assertNotIn("不整合", out)
         self.assertEqual(self.add("次の依頼"), "w2")
+
+    def test_archive_retry_after_index_write_failure(self):
+        work_id = self.add("保管する依頼")
+        self.change_state(work_id, status="done")
+        args = ("work", "archive", "--id", work_id)
+        with patch.object(goalie, "save_index", side_effect=OSError("書き込み中断")):
+            with self.assertRaises(OSError):
+                self.run_cli(*args)
+        entry = goalie.load_index(self.ws)["works"][work_id]
+        self.assertEqual(entry["storage"], f"works/{work_id}")
+        archive = self.ws / ".goalie/archive" / work_id
+        self.assertEqual(goalie.load_state(archive)["status"], "done")
+        self.assertFalse((archive / "lock").exists())
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        self.assertEqual(goalie.load_index(self.ws)["works"][work_id]["storage"], f"archive/{work_id}")
 
     def test_registration_recovers_work_after_index_write_failure(self):
         save = goalie.save_index

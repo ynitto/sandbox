@@ -54,7 +54,7 @@ def work_path(d: Path) -> Path:
 
 def meta_path(d: Path) -> Path:
     """状態イベントやロックなど内部ファイルを置く場所。仕事フォルダでは仕事フォルダ自身、他は .goalie。"""
-    if d.parent.name == "works" and d.parent.parent.name == WORK:
+    if d.parent.name in ("works", "archive") and d.parent.parent.name == WORK:
         return d
     return work_path(d)
 

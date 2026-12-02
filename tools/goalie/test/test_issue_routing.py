@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -95,10 +96,21 @@ class IssueRoutingTest(unittest.TestCase):
     def test_late_comment_is_recorded_once_after_archive(self):
         self.change_state(status="done")
         self.cli("work", "archive", "--dir", str(self.ws), "--id", self.work)
-        self.assertEqual(self.change("あ" * 210), "受けました: late")
-        self.assertEqual(self.change("重複"), "")
         archived = goalie.indexed_work_folder(self.ws, self.entry())
-        state = goalie.load_work_state(archived)
+        load_work_state = goalie.load_work_state
+
+        def check_delivery_lock(folder):
+            self.assertEqual(folder, archived)
+            self.assertTrue((folder / "lock").is_file())
+            self.assertTrue((self.ws / ".goalie/lock").is_file())
+            return load_work_state(folder)
+
+        with patch.object(goalie, "load_work_state", side_effect=check_delivery_lock) as load:
+            self.assertEqual(self.change("あ" * 210), "受けました: late")
+            self.assertEqual(self.change("重複"), "")
+        self.assertEqual(load.call_count, 2)
+        self.assertFalse((archived / "lock").exists())
+        state = goalie.load_state(archived)
         self.assertEqual(state["status"], "done")
         self.assertEqual(state["seen_comment_ids"], [23])
         self.assertEqual(self.inbox(archived), [])
@@ -134,6 +146,35 @@ class IssueRoutingTest(unittest.TestCase):
         self.assertEqual(self.state()["status"], "active")
         self.assertEqual(self.state()["approvals"][0]["status"], "pending")
         self.assertEqual(self.inbox()[0]["text"], "承認 a1")
+
+    def test_review_rejects_confirmation_prefixes(self):
+        replies = ("完了していません", "OK、まだ直しが必要")
+        for comment_id, reply in enumerate(replies, start=1):
+            with self.subTest(reply=reply):
+                self.change_state(status="review")
+                index = goalie.load_index(self.ws)
+                index["works"][self.work]["status"] = "review"
+                goalie.save_index(self.ws, index)
+                self.assertEqual(self.change(reply, comment_id=comment_id), "受けました: event")
+                self.assertEqual(self.state()["status"], "active")
+                self.assertEqual(self.entry()["status"], "active")
+        self.assertEqual([event["text"] for event in self.inbox()], list(replies))
+        self.assertIsNone(self.entry()["issue_state"])
+
+    def test_review_confirmation_accepts_short_reply_with_optional_punctuation(self):
+        for reply in ("完了", " \t完了。．！!\n"):
+            with self.subTest(reply=reply):
+                self.change_state(status="review")
+                self.assertEqual(self.direct(reply), "受けました: done")
+                self.assertEqual(self.state()["status"], "done")
+                self.assertEqual(self.entry()["status"], "done")
+        self.assertEqual(self.inbox(), [])
+
+    def test_direct_event_rejects_malformed_work_id(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = goalie.main(["event", "--dir", str(self.ws), "--work", "w0", "--text", "依頼"])
+        self.assertEqual(code, goalie.EXIT_USAGE)
+        self.assertIn("仕事 ID の形式が不正", err.getvalue())
 
     def test_direct_replies_answer_and_approve(self):
         self.change_state(questions=[{"id": "q1", "question": "どちらですか"}],
