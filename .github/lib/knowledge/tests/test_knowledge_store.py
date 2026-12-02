@@ -57,6 +57,12 @@ class KnowledgeStoreTest(unittest.TestCase):
         self.assertRegex(Path(log["path"]).read_text(encoding="utf-8"),
                          r"^- \d{4}-\d{2}-\d{2} \d{2}:\d{2} 登録 完了\n$")
 
+    def test_log_appends_on_a_new_line_after_existing_entry(self):
+        path = self.fixture("meta/log.md", "# 操作ログ\n\n- 既存の記録")
+        self.cli("log", "--message", "新しい記録")
+        self.assertRegex(path.read_text(encoding="utf-8"),
+                         r"\A# 操作ログ\n\n- 既存の記録\n- \d{4}-\d{2}-\d{2} \d{2}:\d{2} 新しい記録\n\Z")
+
     def test_update_preserves_created_and_unspecified_metadata(self):
         path = self.root / "memory/手順.md"
         path.parent.mkdir()

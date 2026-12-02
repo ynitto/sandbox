@@ -579,8 +579,13 @@ def run(args):
     if command == "log":
         path = root / "meta/log.md"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as stream:
-            stream.write(f"- {datetime.now():%Y-%m-%d %H:%M} {' '.join(args.message.split())}\n")
+        entry = f"- {datetime.now():%Y-%m-%d %H:%M} {' '.join(args.message.split())}\n"
+        with path.open("a+b") as stream:
+            if stream.tell():
+                stream.seek(-1, os.SEEK_END)
+                if stream.read(1) not in (b"\n", b"\r"):
+                    entry = "\n" + entry
+            stream.write(entry.encode("utf-8"))
         return {"path": str(path)}
     path = index_path(root, args.index_dir)
     notes = indexed_notes(root, path, rebuild=command == "index")

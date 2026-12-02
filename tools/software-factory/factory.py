@@ -806,6 +806,7 @@ class Controller:
             except PendingWrite as error:
                 code = SAFE_OUTPUT_EXIT_CODE
                 fields = error.fields
+                run = error.run or run
                 context = ({key: run[key] for key in ("run_id", "job_name", "transition")}
                            if run else {})
                 if run and "job_id" in run:
@@ -1191,7 +1192,11 @@ class Controller:
         except GoalieUsageError:
             self._run_event("hold_set", run, exit_code=2, reason="goalie_usage",
                             config_fingerprint=self.config.fingerprint)
-            self._report_goalie_usage(run)
+            try:
+                self._report_goalie_usage(run)
+            except PendingWrite as error:
+                error.run = run
+                raise
         else:
             self._run_event("job_submitted", run, job_id=job_id, submitted_at=submitted_at)
 

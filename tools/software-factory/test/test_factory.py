@@ -788,7 +788,13 @@ class ControllerTests(unittest.TestCase):
                           controller.config.safe_outputs.check("comment_issue", repo, issue)):
             with self.assertRaises(factory.PendingWrite):
                 controller.poll()
+            with self.assertRaises(factory.PendingWrite):
+                controller.poll()
         run, = controller.journal.unresolved()
+        pending, = [entry for entry in controller.journal.events if entry["event"] == "safe_output_pending"]
+        self.assertEqual(pending["run_id"], run["run_id"])
+        self.assertEqual(pending["issue"], run["issue"])
+        self.assertEqual(pending["exit_code"], 5)
         self.assertIsNone(controller._milestone(run, "goalie_usage_reported"))
         self.assertFalse(self.gitlab.issue_comments)
 
