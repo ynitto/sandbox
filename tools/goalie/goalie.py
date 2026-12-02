@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """goalie は目標管理（上層）と依頼の受け箱 runner（下層）をまとめたツール。
 
-1 つの目標 = 1 つのフォルダ。tick と act が目標を管理し、job サブコマンドで runner に依頼を渡す。
-エージェントは outbox に提案を書く。利用者との対話チャネルは外部で設定する。
+ワークスペース内の仕事は、Copilot の自動実行、cycle による巡回、runner の受け箱、policy を共有する。
+各仕事は `.goalie/works/<id>/` に状態と提案を持つ。利用者との対話は仕事ごとの issue で行う。
+goalie 本体は対話チャネルを持たず、issue とのやりとりは外部連携が担う。
+
+単独の目標は 1 つのフォルダに置く。tick と act が目標を管理し、job サブコマンドで runner に依頼を渡す。
+エージェントは outbox に提案を書く。単独の目標で使う対話チャネルも外部で設定する。
 
     goal.md          目標と完了の条件（人が書く）
     policy.json      やってよいこと（作用ごとに auto / ask / deny）・登録したコマンド・起きる回数・完了の検査
@@ -14,9 +18,11 @@
     .goalie/            作業用（依頼文・送るコメント・取りかかり中の出来事・ロック）
 
 コマンド:
-    init    フォルダを作る
-    event   出来事を inbox に置く（ハブの issue の変化 JSON、または文）。承認・却下・質問への返事もここで受ける
+    init    目標のフォルダ、または --workspace でワークスペースを作る
+    work    ワークスペースの仕事を登録・一覧表示・issue に結び付け・保管する（add / list / bind / archive）
+    event   出来事を届ける（仕事の issue またはハブの issue の変化 JSON、または文）。承認・却下・質問への返事もここで受ける
     tick    起こすかを決め、起こすなら依頼文を .goalie/prompt.md に書いて理由を 1 行出す（起こさないなら何も出さない）
+    cycle   ワークスペースの仕事を順に tick・job run・act で進める
     act     outbox の提案を境界と照らして片付け、承認されたものを実行し、ハブに送るコメントがあればそのファイルのパスを出す
     harvest 許可されたソースから候補を集めて .goalie/discovery/ に保存する
     proposals Discovery の提案を見て採否を記録する（list / show / approve / reject）
@@ -35,20 +41,23 @@ import contextlib
 import datetime as dt
 import getpass
 import hashlib
-import uuid
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
+import uuid
+from collections import Counter
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import discovery
 import routines
 import state_store
-from discovery import WORK, work_path
+from discovery import WORK, meta_path, work_path
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -75,6 +84,9 @@ KNOWN_ACTIONS = {
 LEVELS = ("auto", "ask", "deny")
 PROACTIVE_KINDS = ("note", "ask", "wait")
 
+WORKSPACE_FORMAT = 1
+WORK_ID_RE = re.compile(r"^w[1-9][0-9]*$")
+
 DEFAULT_POLICY = {
     "actions": {"hub.comment": "auto"},
     "commands": {},
@@ -82,6 +94,8 @@ DEFAULT_POLICY = {
     "approval_expire_days": 7,
     "quiet_hours": "",
     "wake_per_day": 24,
+    "workspace_wake_per_day": 0,
+    "delegation": {"ask_auto_follow_hours": 0, "precedent_limit": 3},
     "done_check": [],
     "proactive_per_day": 0,
     "proactive_idle_min": 120,
@@ -104,6 +118,8 @@ GOAL_TEMPLATE = """# {name}
 
 NAME_RE = re.compile(r"^[^\s【】]{1,40}$")
 DECISION_RE = re.compile(r"^(承認|却下)[ \t　]*(a\d+)\b[ \t　]*(.*)$", re.S | re.I)
+REVIEW_DONE_PREFIXES = ("完了", "確認しました", "OK")
+SEEN_COMMENT_KEEP = 200
 ANSWER_RE = re.compile(r"^(q\d+)[ \t　:：]*(.*)$", re.S | re.I)
 QUIET_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
 
@@ -152,7 +168,7 @@ def append_journal(d: Path, entry: dict, ts: float) -> None:
 
 
 def load_state(d: Path) -> dict:
-    work_path(d)
+    meta_path(d)
     state = state_store.rebuild(d)
     if state is None:
         state = read_json(d / "state.json", None)
@@ -164,13 +180,52 @@ def load_state(d: Path) -> dict:
     return state
 
 
-def save_state(d: Path, state: dict) -> None:
-    state_store.record_save(d, state, now_ts())
+def save_state(d: Path, state: dict, *, metadata: Path | None = None) -> None:
+    state_store.record_save(d, state, now_ts(), metadata=metadata)
     write_json(d / "state.json", state)
 
 
+def is_workspace(d: Path) -> bool:
+    return (d / WORK / "workspace.json").is_file()
+
+
+def workspace_root(d: Path) -> Path | None:
+    if (WORK_ID_RE.fullmatch(d.name) and d.parent.name == "works"
+            and d.parent.parent.name == WORK and is_workspace(d.parent.parent.parent)):
+        return d.parent.parent.parent
+    return None
+
+
+def is_work_unit(d: Path) -> bool:
+    return workspace_root(d) is not None
+
+
+def work_dir(ws: Path, work_id: str) -> Path:
+    return ws / WORK / "works" / work_id
+
+
+def job_label_for(state_or_id: dict | str) -> str:
+    work_id = state_or_id.get("work_id") if isinstance(state_or_id, dict) else state_or_id
+    return f"{JOB_LABEL}-{work_id}" if work_id and WORK_ID_RE.fullmatch(work_id) else JOB_LABEL
+
+
+def addr(state: dict) -> str:
+    return "" if state.get("work_id") else f"【{state['name']}】"
+
+
+def question_reply(state: dict, qid: str, example: str) -> str:
+    address = addr(state)
+    if not address:
+        return f"（「{qid} {example}」と、この issue へのコメントで返信してください）"
+    return f"（「{address}{qid} {example}」のように返信してください）"
+
+
+def intake_unfinished(state: dict) -> bool:
+    return bool(state.get("work_id")) and (state.get("intake") or {}).get("status") in ("pending", "asked")
+
+
 def load_policy(d: Path) -> dict:
-    policy = read_json(d / "policy.json", {})
+    policy = read_json((workspace_root(d) or d) / "policy.json", {})
     merged = dict(DEFAULT_POLICY)
     merged.update(policy if isinstance(policy, dict) else {})
     return merged
@@ -183,12 +238,12 @@ def sorted_files(folder: Path, suffix: str) -> "list[Path]":
 
 
 @contextlib.contextmanager
-def locked(d: Path, wait: "float | None" = None):
+def locked(d: Path, wait: "float | None" = None, *, name: str = "lock"):
     """state.json を読み書きする間だけ持つロック。返事の受け取りと片付けが重なっても壊さない。"""
     deadline = time.monotonic() + (LOCK_WAIT_SEC if wait is None else wait)
-    folder = work_path(d)
+    folder = meta_path(d)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "lock"
+    path = folder / name
     while True:
         try:
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -233,10 +288,19 @@ def routine_api(d: Path) -> dict:
                  "created": iso(ts), "created_ts": ts, "status": "pending"}
         state["approvals"].append(entry)
         comments.append(f"承認待ち {entry['id']}: {summary}\n"
-                        f"（「【{state['name']}】承認 {entry['id']}」か「【{state['name']}】却下 {entry['id']} 理由」で返信してください）")
+                        f"（「{addr(state)}承認 {entry['id']}」か「{addr(state)}却下 {entry['id']} 理由」で返信してください）")
         return entry["id"]
 
     return {"event": event, "question": question, "approval": approval}
+
+
+def recent_questions(state: dict, questions: list[dict]) -> list[dict]:
+    recent = questions[-QUESTION_KEEP * 2:]
+    if (state.get("intake") or {}).get("status") == "asked":
+        qid = state["intake"]["question"]
+        recent = [q for q in questions[:-QUESTION_KEEP * 2] if q["id"] == qid] + recent
+    return [q for q in questions if q.get("tag") == "pattern" and not q.get("answered_at")
+            and q not in recent] + recent
 
 
 def add_question(state: dict, question: str, options: list, comments: list, ts: float) -> str:
@@ -244,11 +308,11 @@ def add_question(state: dict, question: str, options: list, comments: list, ts: 
     lines = [f"質問 {qid}: " + question]
     lines.extend(f"- {o}" for o in options)
     example = options[0] if options else "…"
-    lines.append(f"（「【{state['name']}】{qid} {example}」のように返信してください）")
+    lines.append(question_reply(state, qid, example))
     comments.append("\n".join(lines))
     qs = list(state.get("questions") or [])
     qs.append({"id": qid, "at": iso(ts), "question": question, "options": options})
-    state["questions"] = qs[-QUESTION_KEEP * 2:]
+    state["questions"] = recent_questions(state, qs)
     return qid
 
 
@@ -265,12 +329,22 @@ def cmd_init(a) -> int:
     d = Path(a.dir)
     work_path(d)
     name = a.name or d.name
-    if not NAME_RE.match(name):
+    workspace = getattr(a, "workspace", False)
+    valid_name = NAME_RE.fullmatch(name) if workspace else NAME_RE.match(name)
+    if not valid_name:
         print(f"名前に空白と【】は使えません（40 文字まで）: {name}", file=sys.stderr)
         return EXIT_USAGE
     if (d / "state.json").exists():
         print(f"既に目標のフォルダです: {d}", file=sys.stderr)
         return EXIT_USAGE
+    if workspace:
+        try:
+            init_workspace(d, name, now_ts())
+        except ValueError as e:
+            return usage_error(str(e))
+        print(f"ワークスペースを作りました: {d}")
+        print("work add で仕事を登録してください。")
+        return EXIT_OK
     init_goal(d, name, now_ts())
     print(f"作りました: {d}")
     print("goal.md に目標と完了の条件を書いてから、このフォルダを Copilot アプリのプロジェクトとして開いてください。")
@@ -299,6 +373,335 @@ def init_goal(d: Path, name: str, ts: float, **extra) -> None:
         "seq": 0,
         **extra,
     })
+
+
+# ---------------------------------------------------------------- ワークスペースと仕事
+
+
+def init_workspace(d: Path, name: str, ts: float) -> None:
+    with locked(d):
+        if is_workspace(d):
+            raise ValueError(f"既にワークスペースです: {d}")
+        if not (d / "policy.json").exists():
+            write_json(d / "policy.json", DEFAULT_POLICY)
+        for name_in_box in ("pending", "running", "dispatched", "done", "results", "tmp"):
+            (d / JOB_BOX / name_in_box).mkdir(parents=True, exist_ok=True)
+        work_dir(d, "").mkdir(parents=True, exist_ok=True)
+        save_index(d, {"next": 1, "works": {}})
+        write_json(d / WORK / "workspace.json",
+                   {"format": WORKSPACE_FORMAT, "name": name, "created": iso(ts), "wakes": {}})
+
+
+def load_index(ws: Path) -> dict:
+    index = read_json(ws / WORK / "works.json", None)
+    if index is None:
+        raise ValueError(f"仕事の索引がありません。ワークスペースの構成を確認してください: {ws}")
+    return index
+
+
+def save_index(ws: Path, index: dict) -> None:
+    write_json(ws / WORK / "works.json", index)
+
+
+def issue_key(issue: dict | None) -> tuple[str, int] | None:
+    return (issue["project"], issue["iid"]) if issue is not None else None
+
+
+def parse_issue_ref(value: str) -> dict:
+    value = value.strip()
+    try:
+        if value.startswith("{"):
+            ref = json.loads(value)
+            project, iid, url = ref["project"], ref["iid"], ref.get("url")
+        else:
+            link = urlsplit(value)
+            match = re.fullmatch(r"/(.+)/-/issues/([0-9]+)/?", link.path)
+            if link.scheme not in ("https", "http") or not link.hostname or not match:
+                raise ValueError
+            project, iid, url = unquote(match[1]), int(match[2]), value
+        if (not isinstance(project, str)
+                or not re.fullmatch(r"[^/\s]+(?:/[^/\s]+)*", project)
+                or type(iid) is not int or iid < 1
+                or (url is not None and (not isinstance(url, str) or not url.strip()))):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("issue は project と正の整数 iid を持つ JSON、または GitLab issue の URL で指定してください") from None
+    return {"project": project, "iid": iid, "url": url}
+
+
+def nonblank(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def validate_pattern(p) -> list[str]:
+    if not isinstance(p, dict):
+        return ["pattern は JSON オブジェクトで指定してください"]
+    errors = []
+    target = p.get("target")
+    if not isinstance(target, dict) or not nonblank(target.get("counterpart")):
+        errors.append("target.counterpart を指定してください")
+
+    branches = p.get("branches")
+    if not isinstance(branches, list) or not branches:
+        errors.append("branches は1件以上指定してください")
+    else:
+        keys = set()
+        for i, branch in enumerate(branches):
+            field = f"branches[{i}]"
+            if not isinstance(branch, dict):
+                errors.append(f"{field} はオブジェクトで指定してください")
+                continue
+            key = branch.get("key")
+            if not nonblank(key):
+                errors.append(f"{field}.key を指定してください")
+            elif key in keys:
+                errors.append(f"{field}.key が重複しています: {key}")
+            else:
+                keys.add(key)
+            if not nonblank(branch.get("condition")):
+                errors.append(f"{field}.condition を指定してください")
+            if not any(nonblank(branch.get(k)) for k in ("intent", "draft")):
+                errors.append(f"{field}.intent または draft を指定してください")
+
+    arrange = p.get("arrange", {})
+    if not isinstance(arrange, dict):
+        errors.append("arrange はオブジェクトで指定してください")
+    else:
+        for field in ("allowed", "forbidden"):
+            values = arrange.get(field, [])
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                errors.append(f"arrange.{field} は文字列の列で指定してください")
+
+    form = p.get("form", "free")
+    if form not in ("free", "state-machine", "hybrid"):
+        errors.append("form は free、state-machine、hybrid のいずれかを指定してください")
+    elif form != "free":
+        machine = p.get("machine")
+        if not isinstance(machine, str) or not re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*", machine):
+            errors.append("machine は ASCII のスラグで指定してください")
+    if p.get("send_permission", "confirm") not in ("confirm", "auto"):
+        errors.append("send_permission は confirm または auto を指定してください")
+    return errors
+
+
+def reservation_summary(pattern: dict) -> str:
+    return "返信予約: " + " ".join(pattern["target"]["counterpart"].split())
+
+
+def work_entry(state: dict) -> dict:
+    work_id = state["work_id"]
+    summary = state["request"]
+    if state["source"] == "reservation" and state.get("pattern"):
+        summary = reservation_summary(state["pattern"])
+    return {
+        "id": work_id, "source": state["source"], "label": state["label"],
+        "summary": summary, "created": state["created"], "status": state["status"],
+        "issue": state["issue"], "issue_state": None, "storage": f"works/{work_id}", "unhandled": [],
+    }
+
+
+def register_work(ws: Path, text: str, ts: float, *, source="command", done=None, label=None,
+                  issue=None, intake=None) -> str:
+    work_id, _ = _register_work(ws, text, ts, source=source, done=done, label=label,
+                                issue=issue, intake=intake)
+    return work_id
+
+
+def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue, intake, pattern=None) -> tuple[str, bool]:
+    with locked(ws):
+        workspace = read_json(ws / WORK / "workspace.json", None)
+        if workspace is None:
+            raise ValueError(f"ワークスペースではありません: {ws}")
+        index = load_index(ws)
+        works = index["works"]
+        # state の保存後、索引への追加前に中断した登録を拾い直す。
+        recovered = False
+        works_dir = work_dir(ws, "")
+        if not works_dir.is_dir():
+            raise ValueError(f"仕事の置き場がありません。ワークスペースの構成を確認してください: {ws}")
+        for folder in works_dir.iterdir():
+            if not folder.is_dir() or not WORK_ID_RE.fullmatch(folder.name) or folder.name in works:
+                continue
+            state = state_store.rebuild(folder)
+            if state and state.get("work_id") == folder.name:
+                works[folder.name] = work_entry(state)
+                recovered = True
+        if recovered:
+            save_index(ws, index)
+        if issue is not None:
+            for work_id, entry in works.items():
+                if issue_key(entry["issue"]) == issue_key(issue):
+                    return work_id, False
+        work_id = f"w{index['next']}"
+        if len(f"{JOB_LABEL}-{work_id}") > 40:
+            raise ValueError("仕事 ID をこれ以上採番できません")
+        index["next"] += 1
+        # 仕事の作成に失敗しても、採番済みの ID は再利用しない。
+        save_index(ws, index)
+        folder = work_dir(ws, work_id)
+        if intake is None:
+            skip = (done and source == "command") or source in ("reservation", "routine")
+            intake = "skipped" if skip else "pending"
+        state = {
+            "work_id": work_id, "name": workspace["name"], "workspace": workspace["name"],
+            "request": text, "done_condition": done, "source": source, "label": label, "issue": issue,
+            "status": "active", "created": iso(ts), "last_wake": None, "next_wake": None, "wakes": {},
+            "inflight": None, "questions": [], "approvals": [], "held": [], "seq": 0,
+            "intake": {"status": intake, "question": None}, "seen_comment_ids": [],
+        }
+        if pattern is not None:
+            state["pattern"] = pattern
+        with locked(folder):
+            for name in ("inbox", "outbox", "notes", "inflight"):
+                (folder / name).mkdir()
+            save_state(folder, state)
+        works[work_id] = work_entry(state)
+        save_index(ws, index)
+        return work_id, True
+
+
+def indexed_works(index: dict) -> list[dict]:
+    return sorted(index["works"].values(), key=lambda entry: int(entry["id"][1:]))
+
+
+def issue_display(issue: dict) -> str:
+    return issue["url"] or f"{issue['project']}#{issue['iid']}"
+
+
+def work_line(entry: dict) -> str:
+    details = [entry["source"], entry["label"]]
+    if entry["issue"]:
+        details.append(issue_display(entry["issue"]))
+    suffix = "・".join(detail for detail in details if detail)
+    return f"{entry['id']}  [{entry['status']}]  {entry['summary']}" + (f"（{suffix}）" if suffix else "")
+
+
+def usage_error(message: str) -> int:
+    print(message, file=sys.stderr)
+    return EXIT_USAGE
+
+
+def indexed_work_folder(ws: Path, entry: dict) -> Path:
+    folder = ws / WORK / entry["storage"]
+    archived = ws / WORK / "archive" / entry["id"]
+    # 移動後、索引の保存前に中断した場合も状態を参照できるようにする。
+    return archived if not folder.is_dir() and archived.is_dir() else folder
+
+
+def load_work_state(folder: Path) -> dict | None:
+    return state_store.rebuild(folder, metadata=folder) or read_json(folder / "state.json", None)
+
+
+def update_work(ws: Path, work_id: str, operation: str, issue: dict | None) -> None:
+    with locked(ws):
+        index = load_index(ws)
+        entry = index["works"].get(work_id)
+        if not WORK_ID_RE.fullmatch(work_id) or entry is None:
+            raise ValueError(f"仕事が見つかりません: {work_id}")
+        folder = indexed_work_folder(ws, entry)
+        if not folder.is_dir():
+            raise ValueError(f"仕事のフォルダが見つかりません: {work_id}")
+        archived = ws / WORK / "archive" / work_id
+        with locked(folder) if folder != archived else contextlib.nullcontext():
+            state = load_work_state(folder)
+            if state is None:
+                raise ValueError(f"仕事の状態が見つかりません: {work_id}")
+            if operation == "bind":
+                key = issue_key(issue)
+                if any(issue_key(ref) not in (None, key) for ref in (entry["issue"], state.get("issue"))):
+                    raise ValueError(f"既に別の issue が結び付いています: {work_id}")
+                for other_id, other in index["works"].items():
+                    if other_id != work_id and issue_key(other["issue"]) == key:
+                        raise ValueError(f"既に別の仕事に結び付いている issue です: {other_id}")
+                entry.update(issue=issue, issue_state="open")
+                save_index(ws, index)
+                state.update(issue=issue, issue_state="open")
+                save_state(folder, state, metadata=folder)
+                return
+            elif state["status"] != "done":
+                raise ValueError(f"完了した仕事だけをアーカイブできます: {work_id}")
+            if folder != archived:
+                archived.parent.mkdir(exist_ok=True)
+                folder.rename(archived)
+                (archived / "lock").unlink()
+        entry.update(storage=f"archive/{work_id}", status="done")
+        save_index(ws, index)
+
+
+def cmd_work(a) -> int:
+    ws = Path(a.dir)
+    if not is_workspace(ws):
+        return usage_error(f"ワークスペースではありません: {ws}")
+    try:
+        if a.operation == "list":
+            for entry in indexed_works(load_index(ws)):
+                print(work_line(entry))
+        elif a.operation == "add":
+            issue = parse_issue_ref(a.issue) if a.issue is not None else None
+            source, intake, pattern = a.source, a.intake, None
+            if a.reservation_file is not None:
+                if a.text is not None:
+                    return usage_error("依頼文と --reservation-file は同時に指定できません")
+                try:
+                    pattern = json.loads(Path(a.reservation_file).read_text(encoding="utf-8"))
+                except (OSError, ValueError) as e:
+                    return usage_error(f"予約ファイルを読めません: {e}")
+                errors = validate_pattern(pattern)
+                if errors:
+                    return usage_error("\n".join(errors))
+                pattern = {"form": "free", "send_permission": "confirm", **pattern, "status": "registered"}
+                conditions = " / ".join(" ".join(b["condition"].split()) for b in pattern["branches"])
+                text = f"{reservation_summary(pattern)}（想定分岐: {conditions}）"
+                source, intake = "reservation", "skipped"
+            else:
+                text = (a.text or "").strip()
+                if not text or a.text.splitlines() != [a.text]:
+                    return usage_error("依頼は空でない一行で指定してください")
+            work_id, created = _register_work(ws, text, now_ts(), source=source, done=a.done,
+                                              label=a.label, issue=issue, intake=intake, pattern=pattern)
+            print(work_id if created else f"{work_id}（同じ issue の仕事が既にあります）")
+        else:
+            issue = parse_issue_ref(a.issue) if a.operation == "bind" else None
+            update_work(ws, a.id, a.operation, issue)
+    except ValueError as e:
+        return usage_error(str(e))
+    return EXIT_OK
+
+
+def workspace_status(ws: Path) -> int:
+    try:
+        with locked(ws):
+            entries = indexed_works(load_index(ws))
+            print(f"ワークスペース: {read_json(ws / WORK / 'workspace.json', {})['name']}（仕事 {len(entries)} 件）")
+            labels = Counter()
+            statuses = Counter()
+            for entry in entries:
+                print(work_line(entry))
+                label = entry["label"] or "ラベルなし"
+                labels[label, entry["status"]] += 1
+                statuses[entry["status"]] += 1
+                folder = indexed_work_folder(ws, entry)
+                state = load_work_state(folder)
+                if (state is None or state.get("status") != entry["status"]
+                        or state.get("issue") != entry["issue"]
+                        or folder != ws / WORK / entry["storage"]):
+                    print(f"  不整合: {entry['id']}")
+                if state is None:
+                    continue
+                pending = sum(x.get("status") == "pending" for x in state.get("approvals") or [])
+                unanswered = sum(not q.get("answer") for q in state.get("questions") or [])
+                nxt = state.get("next_wake")
+                next_wake = iso(float(nxt)) if nxt is not None else "返事が来たとき"
+                inbox = len(sorted_files(folder / "inbox", ".json"))
+                running = "はい" if state.get("inflight") else "いいえ"
+                print(f"  返事待ちの質問: {unanswered} 件、承認待ち: {pending} 件、次に起きる: {next_wake}、"
+                      f"届いている出来事: {inbox} 件、取りかかり中: {running}")
+    except ValueError as e:
+        return usage_error(str(e))
+    print("ラベル別: " + ("、".join(f"{label} [{status}] {count} 件"
+                                    for (label, status), count in sorted(labels.items())) or "なし"))
+    print("状態別: " + ("、".join(f"{status} {count} 件" for status, count in sorted(statuses.items())) or "なし"))
+    return EXIT_OK
 
 
 # ---------------------------------------------------------------- event
@@ -376,19 +779,117 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
         qid, answer = m.group(1).lower(), m.group(2).strip()
         for q in state.get("questions") or []:
             if q.get("id") == qid:
+                intake = state.get("work_id") and q.get("tag") == "intake"
+                if intake and not answer:
+                    break
+                pending_pattern = (q.get("tag") == "pattern" and not q.get("answered_at")
+                                   and (state.get("pattern") or {}).get("status") == "draft")
                 q["answer"] = answer
                 q["answered_at"] = iso(ts)
                 q["answered_by"] = author
+                if intake:
+                    state["intake"]["status"] = "done"
                 if q.get("recommendation"):
                     q["recommendation_hit"] = answer_matches(answer, q["recommendation"])
+                if pending_pattern:
+                    if q.get("recommendation_hit"):
+                        state["pattern"]["status"] = "registered"
+                    else:
+                        del state["pattern"]
+                        append_journal(d, {"kind": "pattern", "result": "discarded",
+                                           "question": qid, "why": f"登録を確認できなかった回答: {answer}"}, ts)
                 put_event(d, state, {**base, "question": qid, "text": f"{qid} への返事: {answer}（質問: {q.get('question', '')}）"}, ts)
                 return "answer"
     put_event(d, state, {**base, "text": text}, ts)
     return "event"
 
 
+def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
+                       work_id: str | None = None, issue: dict | None = None) -> str | None:
+    with locked(ws):
+        index = load_index(ws)
+        works = index["works"]
+        if issue is not None:
+            key = issue_key(issue)
+            entry = next((entry for entry in works.values() if issue_key(entry["issue"]) == key), None)
+            if entry is None:
+                return None
+        else:
+            entry = works.get(work_id)
+            if entry is None:
+                raise ValueError(f"仕事が見つかりません: {work_id}")
+        d = indexed_work_folder(ws, entry)
+        if not d.is_dir():
+            raise ValueError(f"仕事のフォルダが見つかりません: {entry['id']}")
+        # アーカイブ済みの仕事はワークスペースのロックで保護する。
+        live = is_work_unit(d)
+        with locked(d) if live else contextlib.nullcontext():
+            state = load_state(d) if live else load_work_state(d)
+            if state is None:
+                raise ValueError(f"仕事の状態が見つかりません: {entry['id']}")
+            comment_id = base.get("id")
+            seen = state.get("seen_comment_ids", [])
+            status = state["status"]
+            if comment_id is not None and comment_id in seen:
+                if status == "done" and entry["status"] != "done":
+                    sync_work_done(ws, d, state, ts)
+                elif status == "active" and entry["status"] == "review":
+                    entry["status"] = "active"
+                    save_index(ws, index)
+                return None
+            if status == "done":
+                result = "late"
+                unhandled = entry.setdefault("unhandled", [])
+                late = {"at": iso(ts), "comment_id": comment_id, "author": base["author"], "text": text[:200]}
+                recorded = comment_id is not None and any(row["comment_id"] == comment_id for row in unhandled)
+                if not recorded:
+                    unhandled.append(late)
+                    save_index(ws, index)
+                journal = {"kind": "event", "result": result, **base, "text": late["text"]}
+                if not recorded or not any(
+                    row.get("kind") == "event" and row.get("result") == "late" and row.get("id") == comment_id
+                    for row in json_lines(d / "journal.jsonl")
+                ):
+                    append_journal(d, journal, ts)
+            elif status == "review" and text.startswith(REVIEW_DONE_PREFIXES):
+                result = "done"
+                state["status"] = "done"
+                append_journal(d, {"kind": "event", "result": result, **base, "text": text}, ts)
+            else:
+                if status == "review":
+                    state["status"] = "active"
+                    put_event(d, state, {**base, "text": text}, ts)
+                    result = "event"
+                else:
+                    result = take_reply(d, state, load_policy(d), base["author"], text, base, ts)
+                state["last_event_ts"] = ts
+            if comment_id is not None:
+                state["seen_comment_ids"] = (seen + [comment_id])[-SEEN_COMMENT_KEEP:]
+            save_state(d, state, metadata=d)
+            if result == "done":
+                sync_work_done(ws, d, state, ts)
+            elif status == "review" and entry["status"] != "active":
+                entry["status"] = "active"
+                save_index(ws, index)
+            return result
+
+
+def cmd_work_event(workspace: str | None, text: str, base: dict, ts: float, **target) -> int:
+    if not workspace or not is_workspace(Path(workspace)):
+        return usage_error("仕事への配送には --dir または --workspace でワークスペースを指定してください")
+    try:
+        result = deliver_work_event(Path(workspace), text, base, ts, **target)
+    except ValueError as e:
+        return usage_error(str(e))
+    if result is not None:
+        print(f"受けました: {result}")
+    return EXIT_OK
+
+
 def cmd_event(a) -> int:
     ts = now_ts()
+    if a.work is not None and a.change is not None:
+        return usage_error("--work は --text または --file とともに指定してください")
     if a.change is not None:
         raw = a.change.strip()
         if not raw:
@@ -401,16 +902,32 @@ def cmd_event(a) -> int:
         record = change.get("record") or {}
         if change.get("kind") != "appeared" or record.get("system"):
             return EXIT_OK
+        issue = record.get("issue")
+        if issue is None:
+            issue = change.get("issue")
+        if issue is not None:
+            try:
+                parsed_issue = parse_issue_ref(json.dumps(issue))
+            except ValueError as e:
+                return usage_error(str(e))
+            text = str(record.get("body") or "").strip()
+            if not text:
+                return EXIT_OK
+            author = (record.get("author") or {}).get("username") or ""
+            base = {"from": "gitlab", "author": author, "id": record.get("id"), "issue": issue}
+            return cmd_work_event(a.workspace or a.dir, text, base, ts, issue=parsed_issue)
         hit = addressed(str(record.get("body") or ""))
-        if not hit:
+        if not hit or not (a.dir or a.root):
             return EXIT_OK
         name, text = hit
         d = Path(a.dir) if a.dir else find_goal(Path(a.root), name)
-        if d is None:
+        if d is None or is_workspace(d):
             return EXIT_OK                       # 知らない名前（ほかの用途のコメント）
         author = (record.get("author") or {}).get("username") or ""
         with locked(d):
             state = load_state(d)
+            if state.get("work_id"):
+                return usage_error("仕事へのコメント配送には issue を指定してください")
             if state.get("name") != name:
                 return EXIT_OK
             if not text:
@@ -424,16 +941,21 @@ def cmd_event(a) -> int:
         print(f"受けました: {result}")
         return EXIT_OK
 
-    if not a.dir:
+    if not a.dir and not (a.work is not None and a.workspace):
         print("--text / --file では --dir を指定してください", file=sys.stderr)
         return EXIT_USAGE
-    d = Path(a.dir)
     text = Path(a.file).read_text(encoding="utf-8") if a.file else (a.text or "")
     if not text.strip():
         print("出来事の本文が空です", file=sys.stderr)
         return EXIT_USAGE
+    if a.work is not None:
+        base = {"from": a.source, "author": ""}
+        return cmd_work_event(a.workspace or a.dir, text.strip(), base, ts, work_id=a.work)
+    d = Path(a.dir)
     with locked(d):
         state = load_state(d)
+        if state.get("work_id"):
+            return usage_error("仕事への直接配送にはワークスペースと --work を指定してください")
         path = put_event(d, state, {"from": a.source, "text": text.strip()}, ts)
         state["last_event_ts"] = ts
         if state.get("status") in ("done", "review"):
@@ -448,16 +970,18 @@ def cmd_event(a) -> int:
 
 def job_busy(d: Path) -> bool:
     """この目標の依頼が受け箱で待っているか、取りかかられているか。"""
+    ws = workspace_root(d)
+    label = job_label_for(d.name) if ws is not None else JOB_LABEL
     for sub in ("pending", "running"):
-        folder = d / JOB_BOX / sub
-        if any(p.stem.endswith("-" + JOB_LABEL) for p in sorted_files(folder, ".md")):
+        folder = (ws or d) / JOB_BOX / sub
+        if any(p.stem.endswith("-" + label) for p in sorted_files(folder, ".md")):
             return True
     return False
 
 
 def restore_inflight(d: Path, state: dict) -> "list[Path]":
     """取りかかり中だった出来事を inbox に戻す。"""
-    held = d / WORK / "inflight"
+    held = meta_path(d) / "inflight"
     moved = []
     for p in sorted_files(held, ".json"):
         target = d / "inbox" / p.name
@@ -535,6 +1059,17 @@ def build_prompt(d: Path, state: dict, policy: dict, events: "list[dict]", reaso
     out.append("")
     out.append("## 目標（goal.md）")
     out.append(goal)
+    add_prompt_context(out, d, state, events)
+    out.extend(routines.prompt_section(d, state, policy, events))
+    add_proactive_prompt(out, reasons)
+    add_method_prompt(out, policy, "目標", "outbox/")
+    out.append("")
+    out.append(f"利用者は、ハブの issue に「【{name}】」で始まるコメントを書いて返事をします。返事は次の出来事として届きます。")
+    out.append("wait を書かなければ、次は返事が来るまで起きません。")
+    return "\n".join(out) + "\n"
+
+
+def add_prompt_context(out: list[str], d: Path, state: dict, events: list[dict]) -> None:
     out.append("")
     out.append("## 新しい出来事")
     if events:
@@ -560,19 +1095,24 @@ def build_prompt(d: Path, state: dict, policy: dict, events: "list[dict]", reaso
         out.append("")
         out.append("## 承認を待っている提案（同じものを出し直さない）")
         out.extend(f"- {x['id']} {x.get('summary', '')}（{x.get('status')}）" for x in pending)
-    out.extend(routines.prompt_section(d, state, policy, events))
+
+
+def add_proactive_prompt(out: list[str], reasons: list[str], *, subject="目標", notes="notes/", proposals="outbox/") -> None:
     out.append("")
     if reasons == ["proactive"]:
         out.append("## 今回は調べものの回")
-        out.append("利用者はいまこの目標に触れていません。手が空いた時間に、読むだけで進められることを調べます。")
-        out.append("- 読むのはこのフォルダと、許された資料だけ。ファイルを作ってよいのは notes/ と outbox/ だけ。")
+        out.append(f"利用者はいまこの{subject}に触れていません。手が空いた時間に、読むだけで進められることを調べます。")
+        out.append(f"- 読むのはこのフォルダと、許された資料だけ。ファイルを作ってよいのは {notes} と {proposals} だけ。")
         out.append("- 書ける提案は メモ（note）・質問（ask）・次に起きる時刻（wait）だけ。報告・コマンド・完了は書かない（書いても捨てられる）。")
         out.append("- 調べることが無ければ、メモを 1 件だけ書いて終える。")
         out.append("")
+
+
+def add_method_prompt(out: list[str], policy: dict, subject: str, proposals: str) -> None:
     out.append("## やり方")
-    out.append("1. 目標とメモと出来事を読み、今回進められることを進める。調べる・下書きを作るのはこのフォルダの中で行う。")
-    out.append("2. 外へは何も書かない（メール・チャット・issue・push などは直接しない）。外へ出したいことは提案として outbox/ に書く。")
-    out.append("3. 終える前に、outbox/ に JSON のファイルを 1 件以上書く（1 件 1 ファイル、名前は 01.json, 02.json …）。")
+    out.append(f"1. {subject}とメモと出来事を読み、今回進められることを進める。調べる・下書きを作るのはこのフォルダの中で行う。")
+    out.append(f"2. 外へは何も書かない（メール・チャット・issue・push などは直接しない）。外へ出したいことは提案として {proposals} に書く。")
+    out.append(f"3. 終える前に、{proposals} に JSON のファイルを 1 件以上書く（1 件 1 ファイル、名前は 01.json, 02.json …）。")
     out.append("")
     out.append("書ける提案:")
     out.append('- メモ: {"kind": "note", "body": "次に読むべきは仕様書の 3 章"}')
@@ -593,15 +1133,106 @@ def build_prompt(d: Path, state: dict, policy: dict, events: "list[dict]", reaso
     out.append("  承認を頼む作用には理由（why）を付けてください。")
     out.append('- 次に起きる時刻: {"kind": "wait", "until": "2026-11-25T09:00", "why": "先方の返事待ち"}')
     out.append('- 完了の報告: {"kind": "done", "evidence": ["drafts/plan.md に完了の条件の 3 点を書いた"]}')
-    out.append("")
-    out.append(f"利用者は、ハブの issue に「【{name}】」で始まるコメントを書いて返事をします。返事は次の出来事として届きます。")
-    out.append("wait を書かなければ、次は返事が来るまで起きません。")
+
+
+def add_reservation_prompt(out: list[str], ws: Path, pattern: dict, texts: list[str]) -> None:
+    branches = pattern["branches"]
+    out.extend(["", "## 返信予約",
+                "対象: " + json.dumps(pattern["target"], ensure_ascii=False),
+                "想定分岐: " + json.dumps(branches, ensure_ascii=False),
+                "アレンジ範囲: " + json.dumps(pattern.get("arrange", {}), ensure_ascii=False)])
+    form = pattern["form"]
+    if form == "free":
+        out.append("自由対応（free）: 分岐の意図・骨格に沿い、アレンジ範囲内で返信を整えてください。")
+    else:
+        definition = ws.resolve() / ".statemachine" / pattern["machine"] / "workflow.yaml"
+        out.append(f"ステートマシン定義: {definition}")
+        if form == "state-machine":
+            out.append("ステートマシン形式: 定義に従い、状態遷移と遷移条件どおり進めてください。")
+        else:
+            out.append("混成形式（hybrid）: 大きな流れは定義に従い、各状態の処理はアレンジ範囲と共通 policy の内側で判断してください。")
+
+    conditions = [b["condition"] for b in branches]
+    idf, _ = discovery.semantic_vectors(
+        {"kind": "", "summary": text, "locations": []} for text in conditions + texts
+    )
+    scores = [(b["key"], max(discovery.semantic_similarity(text, b["condition"], idf) for text in texts))
+              for b in branches]
+    candidates = sorted((item for item in scores if item[1] > 0), key=lambda item: -item[1])[:3]
+    out.append("分岐候補（類似度順）:")
+    out.extend(f"- {key}: {score:.3f}" for key, score in candidates)
+    if not candidates:
+        out.append("- 類似度で一致しそうな分岐はありません。")
+    out.extend([
+        "出来事を読み、どの分岐に合うか最終判定してください。範囲内で作った返信は次の形式で提案してください。",
+        '{"kind": "reply", "branch": "<key>", "body": "アレンジ済みの返信文"}',
+        "分岐に合わない、または範囲を外れる場合は、下書きと停止理由を提案してください。",
+        '{"kind": "reply", "branch": null, "body": "下書き", "why": "想定外である理由"}',
+    ])
+
+
+def build_work_prompt(d: Path, state: dict, policy: dict, events: list[dict], reasons: list[str], ts: float) -> str:
+    ws = workspace_root(d)
+    proposals = (d.relative_to(ws) / "outbox").as_posix() + "/"
+    notes = (d.relative_to(ws) / "notes").as_posix() + "/"
+    out = [
+        f"あなたは仕事 {state['work_id']} を進めるエージェントです。発生源: {state['source']}。",
+        f"今回起きた理由: {', '.join(reasons)}。いまは {iso(ts)} です。",
+        f"作業フォルダはワークスペース（{ws.resolve()}）です。",
+        "", "## 仕事の依頼", state["request"],
+    ]
+    if state.get("done_condition"):
+        out.extend(["", "### 完了の条件", state["done_condition"]])
+    if state.get("label"):
+        out.append(f"ラベル: {state['label']}")
+    if state.get("issue"):
+        out.append(f"issue: {issue_display(state['issue'])}")
+    add_prompt_context(out, d, state, events)
+    add_proactive_prompt(out, reasons, subject="仕事", notes=notes, proposals=proposals)
+    if "start" in reasons and (state.get("intake") or {}).get("status") == "pending":
+        out.extend([
+            "## 受け付け確認",
+            "理解した依頼・前提・完了条件を質問文に整理してください。",
+            f'{proposals} に次の形式の ask を 1 件だけ書き、それ以外の提案は書かないでください。',
+            '{"kind": "ask", "tag": "intake", "question": "…", "options": [...], "recommendation": "…", "reason": "…"}',
+            "", "## やり方",
+            "提案は JSON ファイル（01.json）に書き、外部へは直接書き込まないでください。",
+        ])
+    else:
+        add_method_prompt(out, policy, "仕事の依頼", proposals)
+        out.append("完了を報告するときは、完了の条件ごとに証拠を書いてください。")
+        pattern = state.get("pattern") or {}
+        if pattern.get("status") == "registered":
+            out.append("返信予約の処理は下書きの提示と確認までです。「送る」という回答が届いた場合も、相手への返信は送信しないでください。")
+            texts = [e["text"] for e in events if not e.get("question") and nonblank(e.get("text"))]
+            if texts:
+                add_reservation_prompt(out, ws, pattern, texts)
+        elif pattern.get("status") != "draft":
+            out.extend([
+                "", "## 会話例からのパターン登録",
+                "依頼や出来事で会話例を教えられたら、相手の反応、返信の意図や素案、アレンジ範囲を抽出し、登録案を outbox に書いてください。",
+                '{"kind": "pattern", "pattern": {"target": {"channel": "gitlab", "counterpart": "相手"}, '
+                '"branches": [{"key": "accept", "condition": "相手が了承した", "intent": "感謝を伝える"}], '
+                '"arrange": {"allowed": ["言い回し"], "forbidden": ["金額"]}, "form": "free"}, '
+                '"examples": ["会話例の参照や抜粋"]}',
+            ])
+    out.extend([
+        "", "報告・質問・承認の依頼は、この仕事の issue へのコメントとして届きます。",
+        "利用者は「承認 a1」や「q1 …」の形で返信します。宛名は不要です。返事は次の出来事として届きます。",
+        "wait を書かなければ、次は返事が来るまで起きません。",
+    ])
     return "\n".join(out) + "\n"
 
 
 def cmd_tick(a) -> int:
     d = Path(a.dir)
     ts = a.now if a.now is not None else now_ts()
+    if is_workspace(d):
+        return usage_error("ワークスペースには cycle を使ってください")
+    work = d.resolve()
+    if is_work_unit(work):
+        _tick_work(work, ts)
+        return EXIT_OK
     with locked(d):
         return _tick(d, ts)
 
@@ -658,7 +1289,7 @@ def _tick(d: Path, ts: float) -> int:
             save_state(d, state)
             return EXIT_OK
 
-    held = d / WORK / "inflight"
+    held = meta_path(d) / "inflight"
     held.mkdir(parents=True, exist_ok=True)
     events = []
     for p in sorted_files(d / "inbox", ".json"):
@@ -691,6 +1322,193 @@ def _tick(d: Path, ts: float) -> int:
     save_state(d, state)
     append_journal(d, {"kind": "tick", "result": "wake", "reasons": reasons, "events": len(events)}, ts)
     print("wake: " + ",".join(reasons))
+    return EXIT_OK
+
+
+def work_wake_reasons(d: Path, state: dict, policy: dict, ts: float) -> list[str]:
+    reasons = wake_reasons(d, state, ts)
+    if not reasons and not intake_unfinished(state):
+        return proactive_reason(state, policy, ts)
+    return reasons
+
+
+def record_workspace_wake(workspace: dict, inflight: dict) -> bool:
+    wake_id = inflight.get("wake_id")
+    if not wake_id:
+        return False
+    day = today(inflight["since"])
+    budget = workspace.setdefault("wakes", {}).setdefault(day, {"count": 0, "ids": []})
+    if wake_id in budget["ids"]:
+        return False
+    budget["ids"].append(wake_id)
+    budget["count"] += 1
+    return True
+
+
+def reconcile_workspace_wakes(ws: Path, workspace: dict) -> None:
+    # 仕事を保存した直後に止まった回も、次の仕事の上限を調べる前に合算する。
+    changed = False
+    for entry in load_index(ws)["works"].values():
+        if entry["storage"].startswith("works/"):
+            state = load_work_state(work_dir(ws, entry["id"])) or {}
+            if record_workspace_wake(workspace, state.get("inflight") or {}):
+                changed = True
+    if changed:
+        write_json(ws / WORK / "workspace.json", workspace)
+
+
+def stale_work_wake(state: dict, ts: float) -> bool:
+    inflight = state.get("inflight")
+    return bool(inflight) and ts - float(inflight.get("since") or 0) >= INFLIGHT_STALE_SEC
+
+
+def retry_work_wake(state: dict, ts: float) -> None:
+    reasons = (state.get("inflight") or {}).get("reasons", [])
+    if "start" in reasons:
+        state["last_wake"] = None
+    if "due" in reasons and state.get("next_wake") is None:
+        state["next_wake"] = ts
+
+
+def _tick_work(d: Path, ts: float, *, prefix: str = "") -> bool:
+    ws = workspace_root(d)
+    with locked(ws), locked(d):
+        state = load_state(d)
+        policy = load_policy(d)
+        if job_busy(d):
+            return False
+        if state.get("inflight") and not stale_work_wake(state, ts):
+            return False
+
+        workspace_file = ws / WORK / "workspace.json"
+        workspace = read_json(workspace_file, {})
+        reconcile_workspace_wakes(ws, workspace)
+        if state.get("inflight"):
+            retry_work_wake(state, ts)
+            restore_inflight(d, state)
+            append_journal(d, {"kind": "tick", "result": "stale", "why": "取りかかり中のまま古くなったので出来事を戻した"}, ts)
+            save_state(d, state)
+        else:
+            # 出来事を移した直後、state を保存する前に止まった回を拾い直す。
+            restore_inflight(d, state)
+
+        reasons = work_wake_reasons(d, state, policy, ts)
+        if not reasons:
+            return False
+
+        day = today(ts)
+        used = int((state.get("wakes") or {}).get(day) or 0)
+        limit = int(policy.get("wake_per_day") or 0)
+        if limit and used >= limit:
+            if state.get("budget_noted") != day:
+                state["budget_noted"] = day
+                append_journal(d, {"kind": "tick", "result": "budget", "why": f"今日は {limit} 回起きたので止める"}, ts)
+                save_state(d, state)
+            return False
+        total = workspace.get("wakes", {}).get(day, {}).get("count", 0)
+        workspace_limit = int(policy.get("workspace_wake_per_day") or 0)
+        if workspace_limit > 0 and total >= workspace_limit:
+            return False
+
+        files = sorted_files(d / "inbox", ".json")
+        events = [read_json(p, {}) for p in files]
+        folder = meta_path(d)
+        prompt = build_work_prompt(d, state, policy, events, reasons, ts)
+        (folder / "prompt.md").write_text(prompt, encoding="utf-8")
+        for p in files:
+            os.replace(p, folder / "inflight" / p.name)
+        state["wakes"] = {day: used + 1}
+        state["last_wake"] = iso(ts)
+        state["last_wake_ts"] = ts
+        if reasons == ["proactive"]:
+            state["proactive"] = {day: int((state.get("proactive") or {}).get(day) or 0) + 1}
+        if "due" in reasons:
+            state["next_wake"] = None
+        wake_id = uuid.uuid4().hex
+        state["inflight"] = {"since": ts, "reasons": reasons, "wake_id": wake_id,
+                             "tries": int(state.get("pending_tries") or 0)}
+        save_state(d, state)
+        record_workspace_wake(workspace, state["inflight"])
+        write_json(workspace_file, workspace)
+        append_journal(d, {"kind": "tick", "result": "wake", "wake_id": wake_id,
+                           "reasons": reasons, "events": len(events)}, ts)
+        print(prefix + "wake: " + ",".join(reasons), flush=True)
+        return True
+
+
+# ---------------------------------------------------------------- cycle
+
+
+@contextlib.contextmanager
+def cycle_lock(ws: Path):
+    path = ws / WORK / "cycle.lock"
+    with contextlib.ExitStack() as stack:
+        with locked(ws):
+            stack.enter_context(locked(ws, wait=0, name=path.name))
+        stop = threading.Event()
+
+        def refresh():
+            # 依頼の返事を待つ間も、巡回は生きている。
+            while not stop.wait(LOCK_STALE_SEC / 3):
+                os.utime(path, None)
+
+        heartbeat = threading.Thread(target=refresh, daemon=True)
+        heartbeat.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            heartbeat.join()
+
+
+def cycle_priority(d: Path, state: dict, policy: dict, ts: float) -> int:
+    if state.get("status") == "done":
+        return 4
+    stale = stale_work_wake(state, ts)
+    if stale:
+        state = state.copy()
+        retry_work_wake(state, ts)
+    reasons = work_wake_reasons(d, state, policy, ts)
+    if (stale or not state.get("inflight")) and sorted_files(meta_path(d) / "inflight", ".json"):
+        return 0
+    return min((rank for rank, reason in enumerate(("events", "due", "start", "proactive"))
+                if reason in reasons), default=4)
+
+
+def run_work_job(ws: Path, d: Path) -> None:
+    args = [sys.executable, str(Path(__file__).resolve()), "job", "run", "--dir", str(ws),
+            "--prompt-file", str(meta_path(d) / "prompt.md"), "--name", job_label_for(d.name), "--timeout", "5400"]
+    try:
+        result = subprocess.run(args, stdout=sys.stderr)
+    except OSError as e:
+        print(f"{d.name}: 依頼を動かせませんでした: {e}", file=sys.stderr)
+    else:
+        if result.returncode:
+            print(f"{d.name}: job run の終了コード {result.returncode}", file=sys.stderr)
+
+
+def cmd_cycle(a) -> int:
+    ws = Path(a.dir).resolve()
+    if not is_workspace(ws):
+        return usage_error(f"ワークスペースではありません: {ws}")
+    fixed_ts = a.now
+    ts = fixed_ts if fixed_ts is not None else now_ts()
+    with cycle_lock(ws):
+        policy = load_policy(ws)
+        queue = []
+        for entry in indexed_works(load_index(ws)):
+            d = indexed_work_folder(ws, entry)
+            if is_work_unit(d) and (state := load_work_state(d)) is not None:
+                queue.append((cycle_priority(d, state, policy, ts), int(d.name[1:]), d))
+
+        for _, _, d in sorted(queue):
+            ts = fixed_ts if fixed_ts is not None else now_ts()
+            prefix = f"{d.name}: "
+            if _tick_work(d, ts, prefix=prefix):
+                run_work_job(ws, d)
+            else:
+                print(prefix + "act", flush=True)
+            _act_work(d, fixed_ts if fixed_ts is not None else now_ts())
     return EXIT_OK
 
 
@@ -760,8 +1578,99 @@ def approval_comment(state: dict, entry: dict) -> str:
     reason = entry.get("recommendation_reason") or prop.get("why")
     if reason:
         lines.append(f"推奨: 実行する。理由: {reason}")
-    lines.append(f"（「【{state['name']}】承認 {entry['id']}」か「【{state['name']}】却下 {entry['id']}」で返信してください）")
+    lines.append(f"（「{addr(state)}承認 {entry['id']}」か「{addr(state)}却下 {entry['id']}」で返信してください）")
     return "\n".join(lines)
+
+
+def handle_ask(state: dict, prop: dict, ts: float, comments: list[str]) -> dict:
+    tag = prop.get("tag")
+    qs = list(state.get("questions") or [])
+    intake = state.get("work_id") and tag == "intake"
+    if intake and ((state.get("intake") or {}).get("status") in ("asked", "done")
+                   or any(q.get("tag") == "intake" and not q.get("answered_at") for q in qs)):
+        return {"result": "denied", "why": "受け付け確認は一度だけ"}
+    question = str(prop.get("question") or "").strip()
+    if not question:
+        return {"result": "denied", "why": "question が空"}
+    options = [str(o) for o in (prop.get("options") or []) if str(o).strip()]
+    recommendation, reason = prop.get("recommendation"), prop.get("reason")
+    if (not isinstance(recommendation, str) or not recommendation.strip()
+            or (options and recommendation not in options)
+            or not isinstance(reason, str) or len(reason.strip().splitlines()) != 1):
+        return {"result": "denied", "why": "質問には推奨する選択肢（recommendation）と理由1行（reason）を付けてください"}
+    if not options:
+        recommendation = recommendation.strip()
+    reason = reason.strip()
+    qid = next_id(state, "q")
+    lines = [f"質問 {qid}: " + question]
+    lines.extend(f"- {o}" for o in options)
+    lines.append(f"推奨: {recommendation}（理由: {reason}）")
+    example = options[0] if options else "…"
+    lines.append(question_reply(state, qid, example))
+    comments.append("\n".join(lines))
+    record = {"id": qid, "at": iso(ts), "question": question, "options": options,
+              "recommendation": recommendation, "reason": reason}
+    if "tag" in prop:
+        record["tag"] = tag
+    if prop.get("auto_follow") is False:
+        record["auto_follow"] = False
+    if intake:
+        state["intake"] = {"status": "asked", "question": qid}
+    qs.append(record)
+    state["questions"] = recent_questions(state, qs)
+    return {"result": "done", "id": qid}
+
+
+def handle_pattern(state: dict, prop: dict, ts: float, comments: list[str]) -> dict:
+    if not state.get("work_id"):
+        return {"result": "denied", "why": "パターンの登録案は仕事で提案してください"}
+    current = (state.get("pattern") or {}).get("status")
+    if current in ("draft", "registered"):
+        return {"result": "denied", "why": "確認待ちまたは登録済みのパターンがあります"}
+    pattern = prop.get("pattern")
+    errors = validate_pattern(pattern)
+    if errors:
+        return {"result": "denied", "why": " / ".join(errors)}
+    pattern = {"send_permission": "confirm", **pattern, "form": "free", "status": "draft"}
+    pattern.pop("machine", None)
+    if "examples" in prop:
+        pattern["examples"] = prop["examples"]
+    state["pattern"] = pattern
+    comments.append("登録するパターン案:\n" + json.dumps(pattern, ensure_ascii=False, indent=2))
+    return handle_ask(state, {
+        "tag": "pattern", "question": "このパターンを登録しますか",
+        "options": ["登録する", "登録しない"], "recommendation": "登録する",
+        "reason": "今後の返信で使う分岐とアレンジ範囲を確認するため",
+    }, ts, comments)
+
+
+def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: list[str]) -> dict:
+    pattern = state.get("pattern") or {}
+    if not state.get("work_id") or pattern.get("status") != "registered":
+        return {"result": "denied", "why": "登録済みのパターンがある仕事で返信を提案してください"}
+    branch, body = prop.get("branch"), prop.get("body")
+    if "branch" not in prop or (branch is not None and not any(b["key"] == branch for b in pattern["branches"])):
+        return {"result": "denied", "why": "branch は登録済みの分岐キーまたは null を指定してください"}
+    if not nonblank(body):
+        return {"result": "denied", "why": "body に返信の下書きを指定してください"}
+    forbidden = [value for value in pattern.get("arrange", {}).get("forbidden", []) if value in body]
+    stopped = branch is None or bool(forbidden)
+    state["reply_draft"] = {"branch": branch, "body": body, "at": iso(ts)}
+    ask = {
+        "tag": "reply-send", "question": "この返信を送りますか", "options": ["送る", "送らない"],
+        "recommendation": "送る", "reason": "アレンジ済みの返信文を確認するため",
+    }
+    row = {"kind": "reply", "result": "stopped" if stopped else "draft", "branch": branch}
+    if stopped:
+        why = "アレンジ禁止の要素を含みます: " + "、".join(forbidden) if forbidden else (
+            prop["why"] if nonblank(prop.get("why")) else "想定分岐に一致しません")
+        row["why"] = why
+        ask.update(auto_follow=False, recommendation="送らない", reason="想定外のため人の判断が必要です")
+        comments.append(f"想定外のため止めました。理由: {why}")
+    comments.append("返信の下書き:\n" + body)
+    question = handle_ask(state, ask, ts, comments)
+    append_journal(d, row, ts)
+    return {"result": row["result"], "branch": branch, "id": question["id"]}
 
 
 def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: "list[str]", to_run: "list[dict]",
@@ -813,30 +1722,13 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         comments.append(approval_comment(state, entry))
         return {"result": "asked", "id": entry["id"]}
     if kind == "ask":
-        question = str(prop.get("question") or "").strip()
-        if not question:
-            return {"result": "denied", "why": "question が空"}
-        options = [str(o) for o in (prop.get("options") or []) if str(o).strip()]
-        recommendation, reason = prop.get("recommendation"), prop.get("reason")
-        if (not isinstance(recommendation, str) or not recommendation.strip()
-                or (options and recommendation not in options)
-                or not isinstance(reason, str) or len(reason.strip().splitlines()) != 1):
-            return {"result": "denied", "why": "質問には推奨する選択肢（recommendation）と理由1行（reason）を付けてください"}
-        if not options:
-            recommendation = recommendation.strip()
-        reason = reason.strip()
-        qid = next_id(state, "q")
-        lines = [f"質問 {qid}: " + question]
-        lines.extend(f"- {o}" for o in options)
-        lines.append(f"推奨: {recommendation}（理由: {reason}）")
-        example = options[0] if options else "…"
-        lines.append(f"（「【{state['name']}】{qid} {example}」のように返信してください）")
-        comments.append("\n".join(lines))
-        qs = list(state.get("questions") or [])
-        qs.append({"id": qid, "at": iso(ts), "question": question, "options": options,
-                   "recommendation": recommendation, "reason": reason})
-        state["questions"] = qs[-QUESTION_KEEP * 2:]
-        return {"result": "done", "id": qid}
+        if prop.get("tag") in ("pattern", "reply-send"):
+            return {"result": "denied", "why": "pattern または reply の提案から確認を作成してください"}
+        return handle_ask(state, prop, ts, comments)
+    if kind == "pattern":
+        return handle_pattern(state, prop, ts, comments)
+    if kind == "reply":
+        return handle_reply_draft(d, state, prop, ts, comments)
     if kind == "routine":
         try:
             return routines.handle(d, state, policy, prop, ts, comments, routine_api(d))
@@ -850,10 +1742,12 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         state["next_wake"] = until
         return {"result": "done", "until": iso(until)}
     if kind == "done":
+        if intake_unfinished(state):
+            return {"result": "denied", "why": "受け付け確認が終わるまで完了にはできない"}
         evidence = [str(e) for e in (prop.get("evidence") or [])]
         check = policy.get("done_check") or []
         if check:
-            code, out = run_command(d, [str(c) for c in check])
+            code, out = run_command(workspace_root(d) or d, [str(c) for c in check])
             if code != 0:
                 comments.append("完了と報告しましたが、完了の検査が通りませんでした。続けます。\n" + out[-COMMENT_TAIL:])
                 return {"result": "denied", "why": "完了の検査が通らない", "check": out}
@@ -861,8 +1755,10 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
             comments.append("完了しました。\n" + "\n".join(f"- {e}" for e in evidence))
             return {"result": "done"}
         state["status"] = "review"
-        comments.append("完了したと報告しています。確かめてください（続けるなら「【"
-                        + state["name"] + "】」で始めて返信）。\n" + "\n".join(f"- {e}" for e in evidence))
+        address = addr(state)
+        reply = f"「{address}」で始めて返信" if address else "この issue へのコメントで返信"
+        comments.append(f"完了したと報告しています。確かめてください（続けるなら{reply}）。\n"
+                        + "\n".join(f"- {e}" for e in evidence))
         return {"result": "done", "status": "review"}
     return {"result": "denied", "why": f"知らない提案: {kind}"}
 
@@ -884,7 +1780,7 @@ def trim_approvals(state: dict) -> None:
     state["approvals"] = old[-APPROVAL_KEEP:] + live
 
 
-def execute(d: Path, policy: dict, entry: dict) -> dict:
+def execute(cwd: Path, policy: dict, entry: dict) -> dict:
     """承認された作用を 1 つ実行する（ロックの外）。"""
     prop = entry.get("proposal") or {}
     if str(entry.get("action") or "").startswith("routine."):
@@ -895,28 +1791,71 @@ def execute(d: Path, policy: dict, entry: dict) -> dict:
     command = [str(c) for c in (spec.get("run") or [])]
     if not command:
         return {"code": -1, "output": "コマンドが登録されていません（policy.json から消えた）"}
-    code, out = run_command(d, command, str(prop.get("input") or ""), float(spec.get("timeout") or 600))
+    code, out = run_command(cwd, command, str(prop.get("input") or ""), float(spec.get("timeout") or 600))
     return {"code": code, "output": out}
 
 
 def cmd_act(a) -> int:
     d = Path(a.dir)
     ts = a.now if a.now is not None else now_ts()
+    if is_workspace(d):
+        return usage_error("ワークスペースには cycle を使ってください")
+    work = d.resolve()
+    if is_work_unit(work):
+        return _act_work(work, ts)
+    return _act(d, ts)
+
+
+def _act_work(d: Path, ts: float) -> int:
+    ws = workspace_root(d)
+    with locked(ws), locked(d):
+        workspace_file = ws / WORK / "workspace.json"
+        workspace = read_json(workspace_file, {})
+        state = load_state(d)
+        if record_workspace_wake(workspace, state.get("inflight") or {}):
+            write_json(workspace_file, workspace)
+    result = _act(d, ts, ws=ws)
+    with locked(ws), locked(d):
+        state = load_state(d)
+        if state["status"] == "done":
+            sync_work_done(ws, d, state, ts)
+    return result
+
+
+def sync_work_done(ws: Path, d: Path, state: dict, ts: float) -> None:
+    index = load_index(ws)
+    entry = index["works"][state["work_id"]]
+    issue = state.get("issue") or entry.get("issue")
+    if entry["status"] == "done" and (not issue or entry.get("issue_state") == "close-requested"):
+        return
+    entry["status"] = "done"
+    if issue and entry.get("issue_state") != "close-requested":
+        row = {"kind": "issue", "result": "close-requested", "issue": issue}
+        # journal を書いた後で止まっても、索引だけを更新する。
+        if not any(all(previous.get(key) == value for key, value in row.items())
+                   for previous in json_lines(d / "journal.jsonl")):
+            append_journal(d, row, ts)
+        entry.update(issue=issue, issue_state="close-requested")
+    save_index(ws, index)
+
+
+def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
     comments: list[str] = []
     auto_approved: set[str] = set()
     with locked(d):
         state = load_state(d)
         policy = load_policy(d)
-        comment_file = d / WORK / "hub-comment.txt"
+        comment_file = meta_path(d) / "hub-comment.txt"
         if comment_file.exists():
             comment_file.unlink()
         to_run: list[dict] = []
         if not job_busy(d):                       # まだ終わっていない依頼の提案は、次の act で片付ける
             _take_proposals(d, state, policy, ts, comments, to_run, auto_approved)
-            try:
-                routines.advance(d, state, policy, ts, comments, routine_api(d))
-            except (routines.RoutineError, OSError) as e:
-                comments.append(f"業務を進められませんでした: {e}")
+            if ws is None:
+                try:
+                    routines.advance(d, state, policy, ts, comments, routine_api(d))
+                except (routines.RoutineError, OSError) as e:
+                    comments.append(f"業務を進められませんでした: {e}")
         expire_approvals(d, state, policy, ts)
         for entry in state["approvals"]:
             if entry.get("status") == "approved" and entry not in to_run:
@@ -933,7 +1872,7 @@ def cmd_act(a) -> int:
             entry["started_ts"] = ts
         save_state(d, state)
 
-    results = [(entry["id"], execute(d, policy, entry)) for entry in to_run]
+    results = [(entry["id"], execute(ws or d, policy, entry)) for entry in to_run]
 
     with locked(d):
         state = load_state(d)
@@ -973,11 +1912,14 @@ def cmd_act(a) -> int:
         save_state(d, state)
 
         if comments:
-            comment_file = d / WORK / "hub-comment.txt"
-            text = f"【{state['name']}より】\n\n" + "\n\n".join(comments) + "\n"
+            comment_file = meta_path(d) / "hub-comment.txt"
+            address = addr(state)
+            heading = f"{address[:-1]}より】\n\n" if address else ""
+            text = heading + "\n\n".join(comments) + "\n"
             comment_file.write_text(text, encoding="utf-8")
             print(str(comment_file))
-    reconcile_discovery(d, ts, auto_approved)
+    if ws is None:
+        reconcile_discovery(d, ts, auto_approved)
     return EXIT_OK
 
 
@@ -1000,7 +1942,7 @@ def _take_proposals(d: Path, state: dict, policy: dict, ts: float, comments: "li
                                    "result": result, "code": code}, ts)
             return
     if not proposals and state.pop("discovery_outbox", None):
-        for p in sorted_files(d / WORK / "inflight", ".json"):
+        for p in sorted_files(meta_path(d) / "inflight", ".json"):
             p.unlink()
         state["inflight"] = None
         state.pop("pending_tries", None)
@@ -1012,7 +1954,7 @@ def _take_proposals(d: Path, state: dict, policy: dict, ts: float, comments: "li
         tries = int(inflight.get("tries") or 0) + 1
         moved = restore_inflight(d, state)
         if tries > MAX_RETRIES:
-            dropped = d / WORK / "dropped"
+            dropped = meta_path(d) / "dropped"
             dropped.mkdir(parents=True, exist_ok=True)
             for p in moved:
                 os.replace(p, dropped / p.name)
@@ -1029,7 +1971,7 @@ def _take_proposals(d: Path, state: dict, policy: dict, ts: float, comments: "li
         return
 
     proactive = ((state.get("inflight") or {}).get("reasons") or []) == ["proactive"]
-    done_dir = d / WORK / "outbox-done"
+    done_dir = meta_path(d) / "outbox-done"
     done_dir.mkdir(parents=True, exist_ok=True)
     for p in proposals:
         if p.name in evaluated:
@@ -1078,7 +2020,7 @@ def _take_proposals(d: Path, state: dict, policy: dict, ts: float, comments: "li
             save_state(d, state)
         os.replace(p, done_dir / archive)
 
-    for p in sorted_files(d / WORK / "inflight", ".json"):
+    for p in sorted_files(meta_path(d) / "inflight", ".json"):
         p.unlink()
     state["inflight"] = None
     state.pop("pending_tries", None)
@@ -1589,6 +2531,34 @@ def find_goal_from(start: Path) -> "Path | None":
     return None
 
 
+def find_workspace_from(start: Path) -> "Path | None":
+    """start とその親から、ワークスペースを探す。"""
+    try:
+        here = start.resolve()
+    except (OSError, RuntimeError):
+        return None
+    return next((folder for folder in (here, *here.parents)
+                 if is_workspace(folder) and (folder / "policy.json").is_file()), None)
+
+
+def running_work(ws: Path) -> "Path | None":
+    """実行中の依頼が同じ登録済みの仕事を指すとき、そのフォルダを返す。"""
+    labels = set()
+    for path in sorted_files(ws / JOB_BOX / "running", ".md"):
+        match = re.search(rf"-{JOB_LABEL}-(w[0-9]+)$", path.stem)
+        if match:
+            labels.add(match[1])
+    if len(labels) != 1:
+        return None
+    work_id = labels.pop()
+    entry = (read_json(ws / WORK / "works.json", {}) or {}).get("works", {}).get(work_id)
+    folder = work_dir(ws, work_id)
+    if (entry and entry.get("storage") == f"works/{work_id}"
+            and folder.is_dir() and folder.resolve() == folder):
+        return folder
+    return None
+
+
 def tool_args(payload: dict) -> dict:
     raw = payload.get("toolArgs", payload.get("tool_input", payload.get("toolInput", {})))
     if isinstance(raw, str):
@@ -1742,17 +2712,62 @@ def check_path(d: Path, cwd: Path, raw: str, write: bool, proactive: bool, polic
 
 def decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict) -> "str | None":
     """ツールを止めるなら理由を返す。通すなら None。"""
+    return _decide(d, cwd, payload, state, policy)
+
+
+def check_workspace_path(ws: Path, work: "Path | None", cwd: Path, raw: str,
+                         write: bool, proactive: bool, policy: dict, scope: dict) -> "str | None":
+    target = cwd / raw
+    parts = inside(ws, target)
+    if not write:
+        if parts is not None or any(inside(Path(folder), target) is not None
+                                    for folder in (policy.get("tools") or {}).get("read_allow") or []):
+            return None
+        return f"ワークスペースの外は読めません: {raw}"
+    work_parts = work.relative_to(ws).parts
+    # リンクの実体に加え、削除や移動でリンク自体が変わる場合も調べる。
+    lexical = Path(os.path.abspath(target))
+    lexical_parts = lexical.relative_to(ws).parts if lexical.is_relative_to(ws) else parts
+    for candidate in (parts, lexical_parts):
+        if not candidate:
+            return f"ワークスペースの外やルートそのものには書けません: {raw}"
+        if candidate[:2] == JOB_TMP or (
+                candidate[:len(work_parts)] == work_parts
+                and candidate[len(work_parts):len(work_parts) + 1] in PROACTIVE_WRITABLE[:2]):
+            continue
+        if candidate[0] in ("policy.json", ".github", WORK, JOB_BOX):
+            return f"このファイルは変えられません（動かし方の記録）: {raw}"
+        if proactive:
+            return f"調べものの回では担当仕事の notes/・outbox/ と受け箱の tmp/ のほかには書けません: {raw}"
+        if scope.get("write_only") and inside(Path(scope["write_only"]), target) is None:
+            return f"業務を作る・直す回では、下書き（{scope['write_only']}）の外には書けません: {raw}"
+    return None
+
+
+def decide_workspace(ws: Path, cwd: Path, payload: dict, state: "dict | None", policy: dict,
+                     work: "Path | None") -> "str | None":
+    return _decide(ws, cwd, payload, state or {}, policy, workspace=True, work=work)
+
+
+def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
+            workspace: bool = False, work: "Path | None" = None) -> "str | None":
     tools = policy.get("tools") or {}
     name = str(payload.get("toolName") or payload.get("tool_name") or payload.get("toolname") or "")
     args = tool_args(payload)
     proactive = ((state.get("inflight") or {}).get("reasons") or []) == ["proactive"]
-    evaluating = (state.get("inflight") or {}).get("kind") == "discovery"
-    scope = {"evaluation": True} if evaluating else routines.hook_scope(d, state, policy)
+    evaluating = not workspace and (state.get("inflight") or {}).get("kind") == "discovery"
+    scope = ({"evaluation": True} if evaluating else
+             routines.hook_scope(work or d, state, policy))
     if name in (tools.get("deny") or []):
         return f"このツールは止めています: {name}"
-    if not evaluating and name in (tools.get("allow") or []):
+    if not workspace and not evaluating and name in (tools.get("allow") or []):
         return None
     kind = kind_of(name, args)
+    if workspace:
+        if work is None and kind in ("write", "shell", "other"):
+            return "担当の仕事が特定できないため読み取りのみ"
+        if kind in ("web", "other") and name in (tools.get("allow") or []):
+            return None
     if kind == "safe":
         return None
     if kind in ("read", "write"):
@@ -1763,7 +2778,10 @@ def decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict) -> "str
         if kind == "write" and not paths:
             return f"書き込み先が分からないので止めました: {name}"
         for raw in paths or ["."]:
-            why = check_path(d, cwd, raw, kind == "write", proactive, policy, scope)
+            if workspace:
+                why = check_workspace_path(d, work, cwd, raw, kind == "write", proactive, policy, scope)
+            else:
+                why = check_path(d, cwd, raw, kind == "write", proactive, policy, scope)
             if why:
                 return why
         return None
@@ -1811,18 +2829,29 @@ def cmd_hook(a) -> int:
     except json.JSONDecodeError:
         payload = {}
     cwd = Path(str(payload.get("cwd") or os.getcwd()))
-    d = Path(a.dir) if a.dir else find_goal_from(cwd)
+    start = Path(a.dir) if a.dir else cwd
+    ws = find_workspace_from(start)
+    d = ws or (Path(a.dir) if a.dir else find_goal_from(cwd))
     if d is None:
         return EXIT_OK                            # 目標のフォルダの外のセッションには何もしない
     ts = now_ts()
+    work = None
     try:
-        state = load_state(d)
-        why = decide(d, cwd, payload, state, load_policy(d))
+        if ws is not None:
+            work = running_work(ws)
+            state = load_work_state(work) if work else None
+            if state is None:
+                work = None
+            why = decide_workspace(ws, cwd, payload, state, load_policy(ws), work)
+        else:
+            state = load_state(d)
+            why = decide(d, cwd, payload, state, load_policy(d))
     except Exception as e:                        # 判定できないときは止める（通すほうが危ない）
         why = f"フックの判定に失敗したので止めました: {e}"
     name = str(payload.get("toolName") or payload.get("tool_name") or "")
     try:
-        with (work_path(d) / "hook.jsonl").open("a", encoding="utf-8") as f:
+        log_dir = (work or ws / WORK) if ws is not None else work_path(d)
+        with (log_dir / "hook.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps({"at": iso(ts), "tool": name, "decision": "deny" if why else "allow",
                                 "why": why or ""}, ensure_ascii=False) + "\n")
     except (OSError, discovery.WorkDirMigrationError):
@@ -1868,7 +2897,8 @@ def cmd_hooks(a) -> int:
         print("--dir か --plugin を指定してください", file=sys.stderr)
         return EXIT_USAGE
     d = Path(a.dir)
-    load_state(d)
+    if not (is_workspace(d) and (d / "policy.json").is_file()):
+        load_state(d)
     with locked(d):
         path = hook_path(d)
         write_json(path, data)
@@ -2058,6 +3088,8 @@ def cmd_review(a) -> int:
 
 def cmd_status(a) -> int:
     d = Path(a.dir)
+    if is_workspace(d):
+        return workspace_status(d)
     state = load_state(d)
     nxt = state.get("next_wake")
     print(f"名前: {state.get('name')}")
@@ -2145,22 +3177,52 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("job", help="受け箱 runner のコマンドを実行する（job --help）")
 
+    work = sub.add_parser("work", help="ワークスペースの仕事を扱う")
+    operations = work.add_subparsers(dest="operation", required=True)
+    for operation, description in (
+        ("add", "仕事を登録する"), ("list", "仕事を一覧にする"),
+        ("bind", "仕事に issue を結び付ける"), ("archive", "完了した仕事を保管する"),
+    ):
+        p = operations.add_parser(operation, help=description)
+        p.add_argument("--dir", required=True, help="ワークスペース")
+        p.set_defaults(func=cmd_work)
+        if operation in ("bind", "archive"):
+            p.add_argument("--id", required=True, help="仕事 ID")
+        if operation in ("add", "bind"):
+            p.add_argument("--issue", required=operation == "bind", help="GitLab issue の JSON または URL")
+        if operation == "add":
+            p.add_argument("text", nargs="?", help="一行の依頼")
+            p.add_argument("--reservation-file", help="返信予約の JSON ファイル")
+            p.add_argument("--done", help="完了の条件")
+            p.add_argument("--label", help="仕事のラベル")
+            p.add_argument("--source", default="command", help="仕事の発生源")
+            intake = p.add_mutually_exclusive_group()
+            intake.add_argument("--intake", dest="intake", action="store_const", const="pending",
+                                help="受け付け確認を行う")
+            intake.add_argument("--no-intake", dest="intake", action="store_const", const="skipped",
+                                help="受け付け確認を省く")
+
+
     p = sub.add_parser("init", help="目標のフォルダを作る")
     p.add_argument("--dir", required=True, help="目標のフォルダ")
     p.add_argument("--name", help="名前（ハブの issue で【名前】と呼ぶ。既定はフォルダ名）")
+    p.add_argument("--workspace", action="store_true", help="ワークスペースを作る")
     p.set_defaults(func=cmd_init)
 
     p = sub.add_parser("event", help="出来事を inbox に置く")
-    p.add_argument("--dir", help="目標のフォルダ")
+    p.add_argument("--dir", help="目標またはワークスペースのフォルダ")
+    p.add_argument("--workspace", help="仕事への配送先のワークスペース")
+    p.add_argument("--work", help="--text / --file で直接届ける仕事の ID")
     p.add_argument("--root", help="目標のフォルダを並べた親フォルダ（--change で【名前】から探す）")
     g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--change", help="ハブの issue のコメントの変化（JSON）")
+    g.add_argument("--change", help="issue のコメントの変化（JSON）")
     g.add_argument("--text", help="出来事の本文")
     g.add_argument("--file", help="出来事の本文のファイル（UTF-8）")
     p.add_argument("--source", default="manual", help="出来事の出どころ（--text / --file のとき）")
     p.set_defaults(func=cmd_event)
 
     for name, func, help_text in (
+        ("cycle", cmd_cycle, "ワークスペースの仕事を巡回する"),
         ("tick", cmd_tick, "起こすかを決め、起こすなら依頼文を書く"),
         ("act", cmd_act, "outbox の提案を片付け、承認されたものを実行する"),
         ("review", cmd_review, "業務の実行記録を見直す"),
@@ -2172,17 +3234,17 @@ def build_parser() -> argparse.ArgumentParser:
         p.set_defaults(func=func)
 
     p = sub.add_parser("hook", help="Copilot の preToolUse から呼ばれる（範囲の外のツールを止める）")
-    p.add_argument("--dir", help="目標のフォルダ（既定はフックの cwd から探す）")
+    p.add_argument("--dir", help="目標またはワークスペースのフォルダ（既定はフックの cwd から探す）")
     p.set_defaults(func=cmd_hook)
 
     p = sub.add_parser("hooks", help="フックの設定を置く")
-    p.add_argument("--dir", help="目標のフォルダ（.github/hooks/ に置く）")
+    p.add_argument("--dir", help="目標またはワークスペースのフォルダ（.github/hooks/ に置く）")
     p.add_argument("--plugin", help="Copilot アプリのプラグインとして置くフォルダ")
     p.add_argument("--python", help="フックを動かす Python（既定はこのコマンドを動かした Python）")
     p.set_defaults(func=cmd_hooks)
 
     p = sub.add_parser("status", help="いまの状態を出す")
-    p.add_argument("--dir", required=True, help="目標のフォルダ")
+    p.add_argument("--dir", required=True, help="目標のフォルダまたはワークスペース")
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("approval-report", help="人の承認・回答と推奨を照らし合わせる")
@@ -2216,8 +3278,8 @@ def main(argv: "list[str] | None" = None) -> int:
 
         return runner.main(argv[1:])
     args = build_parser().parse_args(argv)
-    if args.command == "event" and args.change is not None and not (args.dir or args.root):
-        print("--change では --dir か --root を指定してください", file=sys.stderr)
+    if args.command == "event" and args.change is not None and not (args.dir or args.root or args.workspace):
+        print("--change では --dir、--root、--workspace のいずれかを指定してください", file=sys.stderr)
         return EXIT_USAGE
     try:
         return args.func(args)

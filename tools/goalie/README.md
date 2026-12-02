@@ -3,8 +3,9 @@
 上層の `goalie.py` は目標・出来事・提案を管理します。下層の runner は受け箱を通して GitHub Copilot の
 デスクトップアプリに依頼を渡し、結果を受け取ります。下層は `goalie.py job` または `runner.py` で使えます。
 
-イシューは goalie の構成要素に含まれません。利用者との対話チャネルは goalie の外で設定します。
-以下は GitLab のハブの issue を報告・質問・承認に使う Dagu の構成例です。
+利用者との対話チャネルは goalie の外で設定します。[ワークスペース](#ワークスペースを作る)では実行基盤を共有し、
+仕事ごとの issue でやりとりします。以下は単独の目標を運用するときに、GitLab のハブの issue を報告・質問・承認に使う
+Dagu の構成例です。
 
 ```text
 Dagu（15 分おき）
@@ -27,8 +28,131 @@ Dagu（毎分）
 前提は Python 3.9 以上（標準ライブラリだけで動きます。業務係を使うときは PyYAML も）、GitHub Copilot のデスクトップアプリ、Dagu です。
 
 1. このフォルダを一式配置します（例: `C:\tools\goalie\`）。
-2. [gitlab-issue-hub-agent](../change-watch/agents/gitlab-issue-hub-agent/README.md) を入れて、ハブの issue を決めます
-   （その README の「入れ方」の 1〜5）。ハブの issue の通知をオンにしておくと、報告と質問がメールで届きます。
+2. 単独の目標を運用する場合は、[gitlab-issue-hub-agent](../change-watch/agents/gitlab-issue-hub-agent/README.md) を入れて、
+   ハブの issue を決めます（その README の「入れ方」の 1〜5）。ハブの issue の通知をオンにしておくと、報告と質問がメールで届きます。
+
+## ワークスペースを作る
+
+ワークスペース内の仕事は、Copilot の自動実行、Dagu の巡回、runner の受け箱、共通の `policy.json` を共有します。
+各仕事の状態は `.goalie/works/<id>/` に保存します。Copilot アプリでワークスペースをプロジェクトとして開き、
+`job prompt` が出すプロンプトで自動実行を 1 つ作ります。
+
+```powershell
+python goalie.py init --workspace --dir C:/work/estimate --name 見積り
+python goalie.py job prompt --dir C:/work/estimate --stay 50
+python goalie.py hooks --dir C:/work/estimate
+```
+
+```text
+<ワークスペース>/
+├─ policy.json                         共通の実行・権限設定
+├─ .github/hooks/goalie.json            hooks で配置
+├─ .copilot-jobs/                      共通の受け箱
+├─ .goalie/
+│  ├─ workspace.json                   名前・形式の版・起床記録
+│  ├─ works.json                        仕事索引・採番
+│  ├─ lock / cycle.lock                 操作中のロック
+│  ├─ discovery/ / routines/            共有領域（設計上の配置）
+│  └─ works/<id>/                       仕事別の状態と作業記録
+│     ├─ state.json / state-events.jsonl
+│     ├─ inbox/ / outbox/ / notes/ / journal.jsonl
+│     └─ inflight/ / prompt.md / hub-comment.txt / lock
+└─ 共有作業ファイル
+```
+
+共通 policy の設定項目は「やってよいことを決める」を参照してください。ワークスペースでは登録済みコマンドと
+完了検査はワークスペースを作業フォルダとして実行します。`wake_per_day` は仕事ごとの上限、
+`workspace_wake_per_day` はワークスペース全体の上限です（0 なら上限なし）。
+
+### 仕事を登録する
+
+`work add` に空でない 1 行の依頼を渡すと、ワークスペース内の連番 ID（`w1` など）が表示されます。
+`--done` で完了条件、`--label` で一覧用のラベルを指定できます。
+
+```powershell
+python goalie.py work add --dir C:/work/estimate "見積りの前提を整理してください"
+python goalie.py work add --dir C:/work/estimate "見積書を作ってください" --done "金額・内訳・前提が揃っている"
+python goalie.py work list --dir C:/work/estimate
+python goalie.py status --dir C:/work/estimate
+```
+
+通常の 1 行登録では、初回の起床で依頼・前提・完了条件を整理した受け付け確認（`intake`）の質問を 1 件作ります。
+仕事の issue で質問番号を添えて `q1 この条件で進めてください` や `q1 対象は A のみです` のように答えます。
+空でない回答が届くと受け付け確認が済み、次の起床でその回答を使って進めます。通常のコマンド登録で `--done` を
+指定した仕事と、定期業務・返信予約は既定で確認を省きます。1 行登録では `--intake` / `--no-intake` で明示できます。
+
+### 仕事を巡回する
+
+```powershell
+python goalie.py cycle --dir C:/work/estimate
+```
+
+`cycle` は二重起動を防ぎ、出来事・期限・初回・手の空いた時間の調査の順に仕事を優先します。同順位では ID の数値順です。
+仕事ごとに tick で起床を判定し、起床する場合は共有受け箱に `goalie-w1` のようなジョブラベルで依頼を渡します。
+起床しない仕事にも act を行い、遅着した提案や静穏時間明けの通知などを処理します。
+Dagu で定期実行する場合は [cycle の DAG 例](./dags/goalie-cycle.example.yaml) をワークスペースごとに 1 つ配置し、
+`WORKSPACE`、スクリプトのパス、巡回の間隔とタイムアウトを調整します。
+
+### 仕事を issue に結び付ける
+
+外部連携で用意した GitLab issue を `work bind` で仕事に結び付けます。`work add --issue` でも登録時に指定できます。
+issue は URL または `{"project":"g/p","iid":3}` 形式の JSON で指定します。
+
+```powershell
+python goalie.py work bind --dir C:/work/estimate --id w1 --issue https://gitlab.example/g/p/-/issues/3
+```
+
+受信側の連携は `event --workspace C:/work/estimate --change <コメントの変化のJSON>` を呼びます。
+`kind` が `appeared` の通知で、`record.issue` またはトップレベルの `issue` に `project` と `iid` を渡すと、
+結び付けた仕事に届きます。コメント本文は `record.body` に入れます。質問・承認への返事は仕事の issue に直接書けます。
+仕事 ID が分かっている連携は `event --dir C:/work/estimate --work w1 --text "<本文>"` で直接届けることもできます。
+
+送信側の連携は、`cycle` が標準出力に出すコメントファイルのパスから仕事を特定し、結び付いた issue へ投稿します。
+仕事が完了すると、結び付いた issue は索引で `close-requested` になり、実際のクローズは外部連携が行います。
+完了後の遅着コメントは仕事を再開せず、journal と索引の `unhandled` に記録します。
+`work archive --dir C:/work/estimate --id w1` で完了した仕事を保管した後も、結び付けと遅着コメントの記録は残ります。
+
+### 返信を予約する
+
+返信相手と想定分岐を UTF-8 の JSON ファイルに書き、`work add --dir C:/work/estimate --reservation-file reservation.json`
+で登録します。下の例を `reservation.json` として保存できます。各分岐には固有の `key`、条件の説明 `condition`、
+返信の意図 `intent` または素案 `draft` を書きます。`arrange` には変えてよい要素と触れてはいけない要素を列挙できます。
+
+```json
+{
+  "target": {"channel": "gitlab", "counterpart": "見積りの依頼元"},
+  "branches": [
+    {"key": "accept", "condition": "先方が了承した", "draft": "ありがとうございます。"},
+    {"key": "decline", "condition": "先方が見送った", "intent": "検討へのお礼を伝える"}
+  ],
+  "arrange": {"allowed": ["挨拶や言い回し"], "forbidden": ["金額変更"]},
+  "form": "free"
+}
+```
+
+| `form` | 依頼文でエージェントに指示する処理 |
+|---|---|
+| `free`（既定） | 分岐の意図や素案に沿って、許された範囲で返信を整える |
+| `state-machine` | 定義の状態遷移と遷移条件に従う |
+| `hybrid` | 流れは定義に従い、各状態の処理はアレンジ範囲と共通 policy の内側で判断する |
+
+`state-machine` と `hybrid` では `machine` に定義名を指定します。定義の参照先はワークスペースの
+`.statemachine/<名前>/workflow.yaml` です。
+
+会話の実例からも登録できます。仕事の依頼や出来事で会話例を示すと、エージェントが条件や返信の意図、アレンジ範囲を
+抽出して `kind: "pattern"` の提案を書きます。提示された案を確認し、質問番号を添えて `q1 登録する` のように答えると、
+自由対応形式で登録されます。
+
+返信が出来事として届くと、類似度順の分岐候補が依頼文に載り、エージェントが最終判定して下書きを提案します。
+Phase 1 は下書きの提示と確認までです。`send_permission` に `auto` を指定した場合や確認に「送る」と答えた場合も、
+予約した返信は送信されません。分岐に当てはまらない反応や、アレンジの範囲を超える内容は、理由を添えて下書きで止め、
+人の判断を待ちます。
+
+### Phase 2 以降の実装範囲
+
+- Phase 2 の委任、質問の推奨への自動追従、仕事をまたぐ前例の再利用、予約返信の自動送信、自動送信への卒業は未実装です。
+- Phase 3 の既存ゴールからワークスペースへの移行、Discovery とワークスペースの仕事登録・追記の接続、対応パターンの
+  自動発見、自由対応パターンのステートマシン化候補の提案（形態の卒業）は未実装です。
 
 ## 目標を作る
 
@@ -285,6 +409,12 @@ python goalie.py proposals reject --dir C:/work/goals/estimate p456 --reason "�
    journal に理由を残してファイルの直接読みに切り替えます。
 
 ## ツールを止める（フック）
+
+ワークスペースでは `goalie.py hooks --dir <ワークスペース>` で同じフックを配置します。フックは作業フォルダの
+祖先からワークスペースを探し、共有受け箱の `running/` にある `goalie-w1` などのジョブラベルと仕事索引を照合します。
+担当を一意に特定できないときは読み取りに制限します。担当が分かると、その仕事の `outbox/`・`notes/` と共有作業
+ファイルへの書き込みを policy と作業範囲に従って許可します。他の仕事の領域と状態・索引・policy などの管理ファイルへの
+書き込みは拒否します。
 
 `goalie.py hooks --dir <目標のフォルダ>` は、目標のフォルダの `.github/hooks/goalie.json` に、Copilot がツールを使う前に
 呼ぶフック（`preToolUse`）を置きます。フックは `policy.json` の `tools` と照らして、次のものを止めます。

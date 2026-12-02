@@ -8,14 +8,14 @@ import json
 import os
 from pathlib import Path
 
-from discovery import work_path
+from discovery import meta_path
 
 
 SNAPSHOT_EVERY = 200
 
 
-def events_path(d: Path) -> Path:
-    return work_path(d) / "state-events.jsonl"
+def events_path(d: Path, *, metadata: Path | None = None) -> Path:
+    return (metadata if metadata is not None else meta_path(d)) / "state-events.jsonl"
 
 
 def _iso(ts: float) -> str:
@@ -58,12 +58,12 @@ def reduce_events(events) -> dict | None:
     return copy.deepcopy(state)
 
 
-def read_events(d: Path) -> tuple[list, int]:
+def read_events(d: Path, *, metadata: Path | None = None) -> tuple[list, int]:
     """JSON オブジェクトの列と、読み飛ばした物理行の数を返す。"""
     events = []
     broken = 0
     try:
-        with events_path(d).open("rb") as f:
+        with events_path(d, metadata=metadata).open("rb") as f:
             for line in f:
                 try:
                     event = json.loads(line.decode("utf-8"))
@@ -79,8 +79,8 @@ def read_events(d: Path) -> tuple[list, int]:
     return events, broken
 
 
-def rebuild(d: Path) -> dict | None:
-    events, _ = read_events(d)
+def rebuild(d: Path, *, metadata: Path | None = None) -> dict | None:
+    events, _ = read_events(d, metadata=metadata)
     return reduce_events(events)
 
 
@@ -102,10 +102,10 @@ def _same_json(left, right) -> bool:
     return left == right and json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
 
 
-def record_save(d: Path, new_state: dict, ts: float) -> None:
+def record_save(d: Path, new_state: dict, ts: float, *, metadata: Path | None = None) -> None:
     """状態の保存を記録する。呼び出し元が既存の locked(d) を保持する前提。"""
-    path = events_path(d)
-    events, _ = read_events(d)
+    path = events_path(d, metadata=metadata)
+    events, _ = read_events(d, metadata=metadata)
     replayed = reduce_events(events)
     try:
         previous = json.loads((d / "state.json").read_text(encoding="utf-8"))
