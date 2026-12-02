@@ -49,6 +49,18 @@ class KnowledgeStoreCopiesTest(unittest.TestCase):
         for path in missing:
             self.assertFalse(path.exists())
 
+    def test_rejects_copy_symlink_to_source(self):
+        path = self.copies["ltm-use"]
+        path.unlink()
+        path.symlink_to(self.source)
+
+        status, output = self.check()
+
+        self.assertEqual(status, 1)
+        self.assertIn(path.relative_to(self.root).as_posix(), output)
+        self.assertIn("シンボリックリンク", output)
+        self.assertEqual(path.readlink(), self.source)
+
     def test_reports_missing_source(self):
         self.source.unlink()
         status, output = self.check()
