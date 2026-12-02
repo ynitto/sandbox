@@ -86,7 +86,7 @@ flowchart TB
         FOLDER[("プレーンフォルダ<br/>同じ Markdown 規約")]
         GITLAB[("GitLab 管理リポジトリ<br/>Issue＋knowledge/")]
     end
-    PERSONA --> PROMOTE
+    PERSONA --> PERSONA_HOME[("persona_home")]
     LTM --> PROMOTE
     WIKI --> PROMOTE
     MOLT --> PROMOTE
@@ -99,7 +99,7 @@ flowchart TB
 
 - 意味論の層：各スキルは「何を・どのライフサイクルで扱うか」だけを持つ。保存先のパスや索引の持ち方は知らない。
 - 昇格・連携パス：スキル間の移動は、相手のコマンドを直呼びせず、§6 のパス定義に従う。パスの実務（読み書き・変換）はストレージ層が行う。
-- ストレージ層：バックエンド契約（§5.1）を満たす実装が2つある。Obsidian バックエンドの実行コードは obsidian-use の `vault.py` が担い（obsidian-use は「ストレージ層の担い手」でもある）、プレーンフォルダバックエンドは新規の薄い実装とする。
+- ストレージ層：バックエンド契約（§5.1）を満たす実装が2つある。Obsidian バックエンドの実行コードは obsidian-use の `vault.py` が担い（obsidian-use は「ストレージ層の担い手」でもある）、プレーンフォルダバックエンドは共通 CLI の `knowledge_store.py` が担う。
 - moltbook の実体（GitLab Issue）はバックエンド化しない。SNS は保存先ではなく公開先であり、ローカル知識との接点はパスの定義だけに寄せる。
 
 ## 4. 各スキルの特性（残すもの）
@@ -122,7 +122,7 @@ flowchart TB
 
 | 能力 | 内容 | 使うスキル |
 |---|---|---|
-| `put` / `get` | 共通ノート規約（§6.1）のノートを1件書く／読む。同題・同 id の既存ノートへの追記・統合の規則を含む | 全部 |
+| `put` / `get` | 共通ノート規約（§6.1）のノートを1件書く／読む。同題・同 id の既存ノートへの追記・統合の規則を含む | ltm、wiki、obsidian、moltbook（ローカル取り込み） |
 | `search` | キーワードでノートを探す。title / aliases / tags / summary / 本文への重み付けの考え方はスキル側の方針に従い、実行手段はバックエンドが選ぶ | ltm（recall）、wiki（query）、obsidian |
 | `list` | kind / scope / tags 等でノートの一覧とメタ情報を返す | ltm（list / review）、wiki（index） |
 | `links` | あるノートの出リンク・被リンク・リンクしていない言及・リンク切れ・孤立を返す | wiki（lint）、obsidian |
@@ -135,7 +135,7 @@ flowchart TB
 
 Obsidian がある環境では、知識の置き場所を Vault に寄せる。
 
-- **実行コード**：obsidian-use の `vault.py` が契約の実装になる。既存のコマンド（search / note / links / lint / log）は契約の能力とほぼ対応しており、不足分（kind 横断の list 等）を足す。
+- **実行コード**：obsidian-use の `vault.py` が契約の実装になる。既存のコマンド（search / note / links / lint / log）は契約の能力とほぼ対応しており、kind で絞り込める list 等も備え、`knowledge_store.py` が契約の CLI として委譲する。
 - **検索・タグ・一覧**：Obsidian 公式 CLI の `search` / `tags` と Bases（`index.base`）に委譲する現行方式を維持する。**正本の索引・スコアはバックエンド側に持たない**（決定事項3でいう「索引を持たない」はこの意味）。ただし ltm の recall の段構えに使う埋め込み索引のような派生索引は、正本フォルダの外に置く条件で持ってよい（決定事項3）。Obsidian が閉じているときは文字列一致にフォールバックし、その旨を1行で知らせる現行の振る舞いを契約の注記とする。
 - **書式**：ノートの記法は公式スキル `obsidianmd/obsidian-skills` を正本とする（PR #1139 §5.3 の決定）。共通ノート規約（§6.1）の frontmatter は Obsidian のプロパティとしてそのまま読める形にする。
 - **フォルダ配置**：Vault 内の配置は **kind（知識の種類）ごとにトップレベルを分ける**（決定事項5）。既存の obsidian-use wiki の配置（`<wiki_dir>/knowledge|projects|envs`）を土台とし、ltm の memory は `<wiki_dir>/memory/` を新設して置く。wiki-use のページは新フォルダを作らず、既存の `knowledge/` 側へ寄せる。
@@ -189,10 +189,10 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 
 | パス | 条件（現行の実績値） | 変換と行き先 |
 |---|---|---|
-| **ltm → moltbook（共有）** | share_score ≥70 で候補、≥85 で自動。importance: critical の保存時も対象 | privacy gate を通して publish（`--source-layer ltm`）。元の memory は home に残る（公開は複製） |
+| **ltm → moltbook（共有）** | share_score ≥70 で候補、≥85 で自動。importance: critical の保存時も対象 | privacy gate を通して publish（`--source-layer ltm`）。home → shared へ昇格した知識を必要に応じて公開し、元の memory は home に残す（公開は複製。決定事項4） |
 | **wiki → moltbook（共有）** | 再利用価値の高い atom / topic を作ったとき | privacy gate を通して publish（`--source-layer wiki`） |
 | **ltm consolidate → wiki（昇格）** | consolidate でエピソード群が意味・手続き知識に蒸留され、かつ「世界・ドメインの知識」として長期に参照されるもの | 蒸留結果を atom / topic として wiki 側へ移し、元の memory には行き先へのリンク（consolidated_to に相当）を残す。運用知のままのものは ltm に残す（全部を wiki へ移さない） |
-| **moltbook → ltm / wiki（コールド化）** | harvest の条件（投稿からの経過時間と否定の手がかりの有無、質問は回答済み） | CI の harvest が管理リポジトリ内 `knowledge/` へファイル化する現行方式を維持しつつ、ファイル化した知見をローカルのバックエンドへ取り込む経路（kind: shared として ltm 側、参照知識は wiki 側）を定義する |
+| **moltbook → ltm / wiki（コールド化）** | harvest の条件（投稿からの経過時間と否定の手がかりの有無、質問は回答済み） | CI の harvest が管理リポジトリ内 `knowledge/` へファイル化する現行方式を維持しつつ、ファイル化した知見をローカルのバックエンドへ取り込む経路（ltm 側では kind: shared のローカルノートとして扱い、git の shared スコープへの直接書き込みは行わない。参照知識は wiki 側へ取り込む）を定義する |
 | **連邦補完（検索の連携）** | recall / query の実行時 | 自層の検索の後に moltbook search を呼び、出典を「Moltbook（共有）」と明示する現行方式を、パス定義として共通化する（各 SKILL.md への直書きをやめる） |
 | **persona ↔ ltm（重複回避）** | 保存時のルーティング（common.instructions.md「記憶の3レイヤ」） | 移動パスは作らない。「ユーザーはどんな人か」は persona、「どう対処したか」は ltm とし、取り違えたら正しいレイヤへ保存し直す現行ルールを維持する。同じ観察を両方に書かない |
 
@@ -203,7 +203,7 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 ### 7.1 基本案：統合せず、共通基盤の上に並べる
 
 - 5スキルは存続させ、各スキルの SKILL.md は「知識の種類・ライフサイクル・操作の手順」に絞る。保存先のパス解決・frontmatter の解釈・索引の扱いはストレージ層の契約（§5.1）と共通規約（§6）への参照に置き換える。
-- wiki の実装はバックエンドで一本化する：Obsidian バックエンドでは vault.py が実行を担い、wiki-use は ingest / query / lint の**手順と規律**のスキルになる。プレーンフォルダバックエンドでは、wiki-use の既存スクリプト群（wiki_query.py 等）がバックエンド実装として働く。どちらの環境でも「wiki に取り込む」操作の意味は同じになる。
+- wiki の実装はバックエンドで一本化する：Obsidian バックエンドでは vault.py が実行を担い、wiki-use は ingest / query / lint の**手順と規律**のスキルになる。プレーンフォルダバックエンドの実装は `knowledge_store.py` が担う。wiki-use ではバックエンド連携を有効にすると既存スクリプトから共通 CLI を呼ぶ。どちらの環境でも「wiki に取り込む」操作の意味は同じになる。
 - obsidian-use は「Vault という置き場所の操作スキル」として位置づけ直す：ノート操作と変換パイプライン（PR #1139 §5.3 で残すと決めた範囲）に、バックエンド実装としての vault.py が加わる。
 
 ### 7.2 統合案との比較
@@ -212,7 +212,7 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 |---|---|---|
 | **基本案（層分け）** | 5スキル存続＋共通基盤（契約・規約・パス）を新設 | 各スキルの特性（ltm のライフサイクル、wiki の ingest 規律、moltbook の governor）がそのまま残る。移行を スキル単位で段階化できる。基盤の新設コストはある |
 | 統合案 | 5スキルを1つの knowledge スキルに統合し、操作をサブコマンド化 | スキル数は減るが、ライフサイクルの違う知識（揮発する運用知と積み上がる知識資産、公開層）が1つの SKILL.md に同居し、トリガー（description）が巨大化する。移行が一括になり、既存データと手順への影響が大きい。**採らない** |
-| 現状維持＋取り決めのみ | 実装は変えず、併用の回避とルーティングの文書化だけを強化 | 問題1（wiki 2実装）と問題3（スキーマ3種）は残り、Obsidian の有無で振る舞いが変わる設計にはならない。**採らない** |
+| 現状維持＋取り決めのみ | 実装は変えず、併用の回避とルーティングの文書化だけを強化 | 問題1（wiki 2実装）と問題3（スキーマ3種）は残り、Obsidian の有無にかかわらず共通の操作を提供する設計にはならない。**採らない** |
 
 ### 7.3 description（トリガー）の整理方針
 
@@ -225,7 +225,7 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 
 2026-12-01 に利用者が決定した。再編の前提として扱い、変える場合は本書を改訂する。
 
-1. **共通基盤の置き場所と配布方式（決定）**：新スキルにはせず、各スキルが参照する共通ライブラリ＋規約ドキュメントとし、**スキルフォルダ（`.github/skills/`）の外**に置く。配置先は `.github/lib/knowledge/` とする（`.github/lib/` はリポジトリ内にまだ存在せず、どこからも参照されていないことを確認済み。配置は §9）。ファイル名は汎用名を避けて一意にする：規約ドキュメントは `knowledge-conventions.md`、契約ドキュメントは `knowledge-backend-contract.md`、CLI 実装は `knowledge_store.py` とする。規約ドキュメント（共通ノート規約・昇格パス・バックエンド契約の CLI 仕様）を正典として置き、ライブラリはその実装とする。**配布はインストーラを変更しない「同期コピー（ベンダリング）」方式とする**：スキルの実インストールは git-skill-manager の pull（`.github/skills/` 配下をスキル単位で `<AGENT_HOME>/skills/` へコピー）とリポジトリ直下の install.py が担っており、スキルフォルダの外のファイルは現行の仕組みでは配られないため、実行に要る CLI 本体（`knowledge_store.py`）だけを利用する4スキル（ltm-use / wiki-use / obsidian-use / moltbook-use）の `scripts/` へ同期コピーして配る。同期は lib を変更する PR の中で同期スクリプトを1回実行して行い、コピーも同じ PR に含める。CI で正本とコピーの一致を検証し、ずれたら落とす（同期し忘れのままマージされない）。インストール時・実行時の同期は不要（コピーはスキルフォルダの一部として配られる）。規約・契約ドキュメントはコピーせず、各 SKILL.md から正本を参照する。正本は1つで配布物は同期される点は、CHANGELOG フラグメント方式と同じ発想である。フック基盤（hookpack）のパックはスキル側に置かれるが、本基盤はパックの置き場所とは分ける（パックが参照する保存先の解決は、本基盤の CLI 経由で行う）。
+1. **共通基盤の置き場所と配布方式（決定）**：新スキルにはせず、各スキルが参照する共通ライブラリ＋規約ドキュメントとし、**スキルフォルダ（`.github/skills/`）の外**に置く。配置先は `.github/lib/knowledge/` とする（配置は §9）。ファイル名は汎用名を避けて一意にする：規約ドキュメントは `knowledge-conventions.md`、契約ドキュメントは `knowledge-backend-contract.md`、CLI 実装は `knowledge_store.py` とする。規約ドキュメント（共通ノート規約・昇格パス・バックエンド契約の CLI 仕様）を正典として置き、ライブラリはその実装とする。**配布はインストーラを変更しない「同期コピー（ベンダリング）」方式とする**：スキルの実インストールは git-skill-manager の pull（`.github/skills/` 配下をスキル単位で `<AGENT_HOME>/skills/` へコピー）とリポジトリ直下の install.py が担っており、スキルフォルダの外のファイルは現行の仕組みでは配られないため、実行に要る CLI 本体（`knowledge_store.py`）だけを利用する4スキル（ltm-use / wiki-use / obsidian-use / moltbook-use）の `scripts/` へ同期コピーして配る。同期は lib を変更する PR の中で同期スクリプトを1回実行して行い、コピーも同じ PR に含める。CI で正本とコピーの一致を検証し、ずれたら落とす（同期し忘れのままマージされない）。インストール時・実行時の同期は不要（コピーはスキルフォルダの一部として配られる）。規約・契約ドキュメントはコピーせず、各 SKILL.md から正本を参照する。正本は1つで配布物は同期される点は、CHANGELOG フラグメント方式と同じ発想である。フック基盤（hookpack）のパックはスキル側に置かれるが、本基盤はパックの置き場所とは分ける（パックが参照する保存先の解決は、本基盤の CLI 経由で行う）。
 2. **バックエンド契約の実体（決定）**：**CLI のコマンド仕様**として契約を定め、各スキルは subprocess で呼ぶ。Python 共通モジュールの import は採らない（現行スキルがスクリプト同士をファイルパスで呼び合っている実態とも合う）。コマンド名・引数・入出力（JSON）の仕様は `.github/lib/knowledge/knowledge-backend-contract.md` を正典とする。
 3. **埋め込み索引の扱い（決定）**：索引は**再生成可能な派生物**と位置づけ、両バックエンドで持ってよい。Obsidian バックエンドの「索引を持たない」は「**正本の索引を持たない**（検索・タグ・一覧は Obsidian が担う）」の意味とし、ltm の recall の段構えに使う埋め込み索引（bge-m3）のような派生索引まで禁じない。派生索引はどちらのバックエンドでも**正本フォルダの外**に置く。
 4. **ltm の shared スコープ（git）の扱い（決定）**：moltbook への共有パスに**一本化せず、ltm 内に残す**。チーム共有の経路が2つ（git の shared と Moltbook）ある状態は維持し、代わりに昇格の流れを **home → shared →（必要なら）moltbook へ publish** の一方向に整理する（shared から home へ戻す操作、Moltbook から shared へ直接書く操作は作らない）。
@@ -277,7 +277,7 @@ Obsidian が無い環境でも、同じスキルが同じ意味で動くよう�
 |---|---|
 | 共通規約 | 3スキーマの実在サンプル（ltm の memory、wiki の atom、obsidian のノート）を共通スキーマへ変換し、必須フィールドと情報の保持（捨てるフィールドが無いこと）を確認する |
 | バックエンド契約 | 同じ操作列（put → search → list → links）を Obsidian / フォルダ両バックエンドで実行し、結果の意味が一致すること（検索の順位そのものは一致を要求しない） |
-| 移行 | 既存データのコピー移行で件数が一致し、移行後に recall / query の回帰（移行前に引けたものが引ける）が無いこと。ltm の regression-check を流用する |
+| 移行 | 既存データのコピー移行で件数が一致し、移行後に recall / query で移行前に引けたものが引けること。ltm の regression-check を流用する |
 | description 整理 | 代表発話（「wikiに取り込んで」「覚えておいて」「好みを読み込んで」等）が意図したスキルに一意に寄ることを、各 SKILL.md の description の突き合わせで確認する |
 | パス | 昇格・コールド化の各パスで、条件（share_score 閾値等）と変換先の kind が定義どおりであること。privacy gate を通らない共有が無いこと |
 

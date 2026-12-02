@@ -17,8 +17,11 @@ def main(root=ROOT):
     errors = []
     for skill in SKILLS:
         relative = Path(".github/skills") / skill / "scripts" / CANONICAL.name
+        target = root / relative
         try:
-            if (root / relative).read_bytes() != canonical:
+            if target.is_symlink():
+                errors.append(f"シンボリックリンクを削除してから同期してください: {relative.as_posix()}")
+            elif target.read_bytes() != canonical:
                 errors.append(f"正本と不一致: {relative.as_posix()}")
         except OSError as exc:
             errors.append(f"{relative.as_posix()}: {exc.strerror}")

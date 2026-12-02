@@ -34,7 +34,7 @@ sandbox 内には、すでに4系統のフック実装と、フック以外の�
 |---|---|---|---|
 | moltbook-use retro フック | `.github/skills/moltbook-use/scripts/moltbook_hook.py` / `retro_install.py` / `references/retro_rules.json` | 入口5つ（start / prompt / tool / stop / end）＋裏送信（send）。出来事を控え、索引照合でヒント注入、agentStop の block で MOLTBOOK RETRO を発動 | Copilot、Kiro v2、Kiro v3 |
 | obsidian-use メモフック | `.github/skills/obsidian-use/scripts/obsidian_hook.py` / `hook_install.py` / `references/memo_rules.json` | 入口4つ（start / prompt / tool / stop）。moltbook フックと「同じ作り」で、開始時に既存メモの題を注入、終わりに OBSIDIAN NOTE を発動し `vault.py memo` で書く | Copilot、Kiro v2、Kiro v3、Claude Code |
-| goalie フック | `tools/goalie/goalie.py`（`cmd_hooks`、`hooks_json`） | `preToolUse` のみ。`.github/hooks/goalie.json` またはプラグイン（hooks.json＋marketplace.json）を生成。ツールの作業範囲を目標フォルダ内に制限する**ガード型** | Copilot |
+| goalie フック | `tools/goalie/goalie.py`（`cmd_hooks`、`hooks_json`） | `preToolUse` のみ。`.github/hooks/goalie.json` またはプラグイン（hooks.json＋plugin.json＋marketplace.json）を生成。ツールの作業範囲を目標フォルダ内に制限する**ガード型** | Copilot |
 | agent-loop ターン完了フック | `tools/agent-loop/agent-hooks/`（copilot / claude / kiro） | agent-loop が起動した pane にだけセッションローカルに注入し、native イベント（agentStop / errorOccurred 等）を完了検知に変換。利用者の設定は変更しない | Copilot、Claude、Kiro（Cursor は注入方法が確認できず対象外、Kiro v3 は初期対象外） |
 | ltm-use | `.github/skills/ltm-use/scripts/`（`save_memory.py` / `recall_memory.py` / `build_index.py` 等） | **フックを持たない**。発動は下記の指示ベース経路に依存 | — |
 | 指示ベースの発動経路 | `.github/instructions/common.instructions.md`「セッション中のターン終了時の手順」 | ターン終了ごとにモデルが振り返り、ltm-use へ save、wiki-use へ ingest、moltbook-use へ publish / reply --autonomous を行う手順を常駐指示として定義。moltbook-use の SKILL.md も、自律連携の発火タイミングはこの手順を正典としている | 全般 |
@@ -196,9 +196,9 @@ LLM --> LTM
 
 | パック | 対象スキル | 発動内容 | Phase 1 での扱い |
 |---|---|---|---|
-| obsidian | Obsidian 公式 `obsidianmd/obsidian-skills`（外部）＋ obsidian-use の `vault.py` | 終わりに OBSIDIAN NOTE（公式スキル版）を発動し、公式スキルの書式でメモを書く。開始時に既存メモの題を注入 | 既存 obsidian_hook.py をラップして取り込む（§9） |
-| moltbook | moltbook-use（リポジトリ内） | MOLTBOOK RETRO の発動、ヒント注入、印の送信 | 既存 moltbook_hook.py をラップして取り込む（§9） |
-| ltm | ltm-use（リポジトリ内） | 開始時に recall のヒント（索引照合で関連メモリを提示）、終わりに save の発動指示 | Phase 2。現行は common.instructions.md の手順が担っているため、重複を避ける設計が先に要る（§10） |
+| obsidian | Obsidian 公式 `obsidianmd/obsidian-skills`（外部）＋ obsidian-use の `vault.py` | 終わりに OBSIDIAN NOTE（公式スキル版）を発動し、公式スキルの書式でメモを書く。開始時に既存メモの題を注入 | 既存 obsidian_hook.py をラップして取り込む（§10） |
+| moltbook | moltbook-use（リポジトリ内） | MOLTBOOK RETRO の発動、ヒント注入、印の送信 | 既存 moltbook_hook.py をラップして取り込む（§10） |
+| ltm | ltm-use（リポジトリ内） | 開始時に recall のヒント（索引照合で関連メモリを提示）、save の発動指示は未決（§11 の未決事項7） | Phase 2。現行は common.instructions.md の手順が担っているため、重複を避ける設計が先に要る（§10） |
 
 ### 5.3 obsidian パックの設計（公式スキル前提）
 
@@ -212,7 +212,7 @@ obsidian パックは、「公式スキルの導入・更新」と「フック�
 
 **発動指示（フック側）**
 
-- turn_stop の invoke では、指示文に公式スキル名を明記する。例：「`OBSIDIAN NOTE`：この回で残す価値のあることを、**obsidian-markdown スキル**の書式（wikilink・プロパティ）に従い、`vault.py memo` でボルトに書く」。エージェントは導入済みの公式スキルを読んで書式を揃える。
+- turn_stop の invoke では、指示文に公式スキル名を明記する。例：「`OBSIDIAN NOTE`：この回で残す価値のあることを、**obsidian-markdown スキル**の書式（wikilink・プロパティ）に従い、`vault.py memo` でボルトに書く」。エージェントは導入済みの公式スキルを読んで書式を揃える。この書き込み例は既存フックをラップする段階のもの。ナレッジ共通基盤との連動後は、解決済みのバックエンドへ put し、フォルダバックエンドでは inbox に保存する。「OBSIDIAN NOTE」は Obsidian バックエンドでの通称とする（[ナレッジ系スキル再編の設計](./2026-12-01-knowledge-skills-reorg-design.md) §8 の決定事項7）。
 - session_start の hint は、既存 obsidian フックと同じくボルトのフォルダを読むだけとし、Obsidian 本体（CLI）も呼ばない。公式スキルの obsidian-cli は「失敗しても終了コード0を返す」性質が記事で指摘されており、フック入口の決定的処理には使わない（§8）。
 - obsidian-use の扱いは次項のとおり決定した（旧 §11 未決事項3は決定済み）。パックの発動指示は公式スキルを正とし、obsidian-use は実行コードと wiki 運用に特化した薄いスキルとして残す。
 
@@ -231,7 +231,7 @@ Obsidian の書式は公式スキル（`obsidianmd/obsidian-skills`）を正本�
   - `scripts/vault.py`：ボルト操作の実行コード（公式は instructions only でコードを持たないため、実行は引き続きこちらが担う）
   - `references/wiki.md`：ボルトを知識 wiki として育てる手順（init / ingest / query / save / lint）
   - `references/markitdown.md` と `references/ofm_formatter.py`：Office / PDF → Obsidian Markdown の変換パイプライン（公式 defuddle は Web 抽出用で、この変換経路はカバーしない）
-  - フック一式（`scripts/obsidian_hook.py` / `hook_install.py`、`references/memo_rules.json`）：hookpack の obsidian パックとして取り込む（Phase 1 はラップ。§9）
+  - フック一式（`scripts/obsidian_hook.py` / `hook_install.py`、`references/memo_rules.json`）：hookpack の obsidian パックとして取り込む（Phase 1 はラップ。§10）
 - **役割分担のまとめ**：公式スキル＝書式の正本、obsidian-use＝実行コードと wiki 運用に特化した薄いスキル。obsidian-use の SKILL.md の description も「記法は公式を参照、操作と wiki はこちら」の方向で書き換える（実装フェーズの作業）。
 
 ## 6. 外部スキルの扱い
@@ -332,7 +332,7 @@ hint アクションのための軽い索引を、パックごとに作れる仕
 
 | 対象 | 方針 |
 |---|---|
-| moltbook_hook.py / obsidian_hook.py | **Phase 1 はラップ**：ディスパッチャがイベントを受け、既存フックスクリプトを従来どおりの入口（start / prompt / tool / stop / end）で呼ぶ。既存の印（`moltbook_hook.py` / `obsidian_hook.py` を含むフック）は本ツールの印と別なので、移行期間中はどちらか一方だけを有効にするよう doctor が二重登録を警告する |
+| moltbook_hook.py / obsidian_hook.py | **Phase 1 はラップ**：ディスパッチャがイベントを受け、既存フックスクリプトを従来どおりの入口（両方に start / prompt / tool / stop、moltbook のみ end）で呼ぶ。既存の印（`moltbook_hook.py` / `obsidian_hook.py` を含むフック）は本ツールの印と別なので、移行期間中はどちらか一方だけを有効にするよう doctor が二重登録を警告する |
 | 既存インストーラ2本 | 本ツールの install に取り込み、長期的には本ツールへ寄せる。既存の install.json の記録形式は引き継ぐ |
 | goalie の preToolUse フック | ガード型として共存。本ツールのフック設定生成では触らない。将来、ガード型パックとして同じ定義形式で表せるかは未決事項 |
 | agent-loop のフック | セッションローカル注入で利用者設定を変えないため、干渉しない。対象外として共存 |
