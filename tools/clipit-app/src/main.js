@@ -11,6 +11,7 @@ const { evaluate } = require("./calc");
 const { translate } = require("./translate");
 const { resolveHelperCommand, createHelperClient } = require("./helper");
 const { loadDevkit } = require("./devkitClient");
+const { panelBounds } = require("./panel-layout");
 
 app.setName("ClipIt");
 
@@ -40,29 +41,40 @@ function start() {
   let notice = null;
   let pendingShow = false;
   let suppressBlurUntil = 0;
+  let panelReady = false;
+  let expanded = false;
+  let keepOpen = false;
+  let panelDisplayId;
 
   function notify() {
     if (panel && !panel.isDestroyed()) panel.webContents.send("clips:changed");
   }
 
+  function resizePanel() {
+    if (!panel || panel.isDestroyed()) return;
+    const display = screen.getAllDisplays().find(({ id }) => id === panelDisplayId) ??
+      screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    panelDisplayId = display.id;
+    panel.setBounds(panelBounds(display.workArea, expanded));
+  }
+
   function showPanel() {
-    if (!panel || panel.isDestroyed()) {
+    if (!panelReady || !panel || panel.isDestroyed()) {
       pendingShow = true;
       return;
     }
     if (pasting) return;
     visibilityVersion++;
-    const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
-    const panelHeight = Math.min(440, Math.floor(height / 2));
-    panel.setBounds({ x, y: y + height - panelHeight, width, height: panelHeight });
+    if (!panel.isVisible()) panelDisplayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
+    resizePanel();
     panel.show();
-    panel.focus();
+    panel.webContents.send("panel:shown");
     notify();
   }
 
   function togglePanel() {
     if (!panel || panel.isDestroyed() || pasting) return;
-    if (panel.isVisible()) panel.hide();
+    if (panel.isVisible() && (!keepOpen || panel.isFocused())) panel.hide();
     else showPanel();
   }
 
@@ -119,7 +131,7 @@ function start() {
   }
 
   async function rememberTarget() {
-    if (process.platform !== "win32" || !helper || panel.isVisible() || pasting || foregroundPending) return;
+    if (process.platform !== "win32" || !helper || panel.isFocused() || pasting || foregroundPending) return;
     foregroundPending = true;
     const version = visibilityVersion;
     try {
@@ -172,7 +184,7 @@ function start() {
 
   function registerHandlers() {
     handle("state:get", () => {
-      const state = { clips: store.clips, notes: store.notes, lastError, notice };
+      const state = { clips: store.clips, notes: store.notes, lastError, notice, keepOpen };
       if (panel.isVisible()) notice = null;
       return state;
     });
@@ -188,6 +200,16 @@ function start() {
       return clip;
     });
     handle("clips:image", ({ id }) => fs.readFileSync(imagePath(id)).toString("base64"));
+    handle("clips:thumbnail", ({ id }) => {
+      const image = nativeImage.createFromPath(imagePath(id));
+      if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
+      const { width, height } = image.getSize();
+      const scale = Math.min(1, 360 / width, 180 / height);
+      const thumbnail = scale === 1 ? image : image.resize({
+        width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)),
+      });
+      return thumbnail.toPNG().toString("base64");
+    });
     handle("clips:update", ({ id, changes }) => {
       clipById(id);
       const update = {};
@@ -258,7 +280,16 @@ function start() {
       return { code, stdout, stderr };
     });
     handle("panel:hide", () => panel.hide());
-    handle("app:quit", () => { setImmediate(() => app.quit()); });
+    handle("panel:expanded", ({ value }) => {
+      if (typeof value !== "boolean") throw new Error("表示形式が無効です。");
+      expanded = value;
+      if (panel.isVisible()) resizePanel();
+    });
+    handle("panel:keep-open", ({ value }) => {
+      if (typeof value !== "boolean") throw new Error("固定状態が無効です。");
+      keepOpen = value;
+      return keepOpen;
+    });
   }
 
   app.on("window-all-closed", () => {});
@@ -286,6 +317,10 @@ function start() {
       title: "ClipIt",
       show: false,
       frame: false,
+      resizable: false,
+      maximizable: false,
+      minimizable: false,
+      fullscreenable: false,
       alwaysOnTop: true,
       skipTaskbar: true,
       webPreferences: {
@@ -302,7 +337,7 @@ function start() {
         : String(handle.readUInt32LE());
     }
     panel.on("blur", () => {
-      if (!pasting && Date.now() >= suppressBlurUntil) panel.hide();
+      if (!keepOpen && !pasting && Date.now() >= suppressBlurUntil) panel.hide();
     });
     panel.on("close", (event) => {
       if (quitting) return;
@@ -313,6 +348,12 @@ function start() {
     panel.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     registerHandlers();
     await panel.loadFile(page);
+    panelReady = true;
+    for (const event of ["display-metrics-changed", "display-added", "display-removed"]) {
+      screen.on(event, () => {
+        if (panel.isVisible()) resizePanel();
+      });
+    }
     if (pendingShow) {
       pendingShow = false;
       showPanel();

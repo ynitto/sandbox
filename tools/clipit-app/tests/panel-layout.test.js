@@ -1,0 +1,30 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { panelBounds } = require("../src/panel-layout");
+
+test("compact shelf aligns to the work-area bottom with a limited width and height", () => {
+  assert.deepEqual(panelBounds({ x: 0, y: 0, width: 1920, height: 1040 }, false),
+    { x: 410, y: 804, width: 1100, height: 224 });
+});
+
+test("expanded shelf grows upwards on the same monitor", () => {
+  const workArea = { x: -1600, y: 120, width: 1600, height: 860 };
+  const compact = panelBounds(workArea, false);
+  const expanded = panelBounds(workArea, true);
+  assert.deepEqual(expanded, { x: -1350, y: 560, width: 1100, height: 408 });
+  assert.equal(expanded.x, compact.x);
+  assert.equal(expanded.y + expanded.height, compact.y + compact.height);
+});
+
+test("both modes stay inside a small offset work area", () => {
+  const workArea = { x: -300, y: -440, width: 300, height: 440 };
+  for (const expanded of [false, true]) {
+    const { x, y, width, height } = panelBounds(workArea, expanded);
+    assert(x >= workArea.x);
+    assert(y >= workArea.y);
+    assert(x + width <= workArea.x + workArea.width);
+    assert(y + height <= workArea.y + workArea.height);
+  }
+});

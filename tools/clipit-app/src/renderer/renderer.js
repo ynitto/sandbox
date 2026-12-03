@@ -4,6 +4,7 @@ const api = window.clipit;
 const byId = (id) => document.getElementById(id);
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const historyList = byId("clips");
+const details = byId("details");
 const preview = byId("preview");
 const tags = byId("tags");
 const tagForm = byId("tag-form");
@@ -54,6 +55,11 @@ function selectTab(id) {
     tab.tabIndex = selected ? 0 : -1;
     panel.hidden = !selected;
   }
+  updatePanelSize();
+}
+
+function updatePanelSize() {
+  void perform(() => request(api.setExpanded(activeTab !== "history" || !details.hidden)))();
 }
 
 for (const [index, tab] of tabs.entries()) {
@@ -69,9 +75,20 @@ for (const [index, tab] of tabs.entries()) {
 }
 
 byId("hide").onclick = perform(() => request(api.hide()));
-byId("quit").onclick = perform(() => request(api.quit()));
+const keepOpen = byId("keep-open");
+keepOpen.onclick = perform(async () => {
+  const value = await request(api.setKeepOpen(keepOpen.getAttribute("aria-pressed") !== "true"));
+  keepOpen.setAttribute("aria-pressed", value);
+});
+byId("toggle-details").onclick = () => {
+  details.hidden = !details.hidden;
+  byId("toggle-details").setAttribute("aria-expanded", !details.hidden);
+  if (details.hidden) closeTags();
+  else selectClip(selectedId);
+  updatePanelSize();
+};
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
+  if (event.key === "Escape" && !event.isComposing) {
     event.preventDefault();
     void perform(() => request(api.hide()))();
   }
@@ -86,8 +103,10 @@ const thumbnails = new IntersectionObserver((entries) => {
   for (const { target, isIntersecting } of entries) {
     if (!isIntersecting) continue;
     thumbnails.unobserve(target);
-    imageSource(target.dataset.clipId).then((source) => { target.src = source; }).catch(() => {
-      target.remove();
+    request(api.getThumbnail(target.dataset.clipId)).then((png) => {
+      target.src = "data:image/png;base64," + png;
+    }).catch(() => {
+      if (target.isConnected) target.replaceWith("画像を読み込めません。");
     });
   }
 }, { root: historyList });
@@ -98,7 +117,7 @@ function selectedClip() {
 
 function updateActions() {
   const clip = selectedClip();
-  byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
+  byId("paste-clip").disabled = byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
   byId("ocr").disabled = clip?.kind !== "image" || running.has("ocr");
@@ -116,14 +135,14 @@ function selectClip(id, scroll = false) {
   for (const row of historyList.children) {
     const selected = row.dataset.id === id;
     row.setAttribute("aria-selected", selected);
-    if (selected && scroll) row.scrollIntoView({ block: "nearest" });
+    if (selected && scroll) row.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   if (id) historyList.setAttribute("aria-activedescendant", "clip-" + id);
   else historyList.removeAttribute("aria-activedescendant");
 
   const clip = selectedClip();
   const previewKey = clip?.kind === "image" ? clip.id : null;
-  if (previewKey !== preview.dataset.image || !previewKey) {
+  if (!details.hidden && (previewKey !== preview.dataset.image || !previewKey)) {
     preview.textContent = clip?.kind === "text" ? clip.text : "";
     preview.dataset.image = previewKey ?? "";
     if (previewKey) {
@@ -152,24 +171,34 @@ function renderHistory(preferredId = selectedId) {
 
   thumbnails.disconnect();
   historyList.replaceChildren();
+  const empty = byId("empty-history");
+  empty.textContent = clips.length ? "条件に一致するクリップがありません。" : "コピーしたテキストや画像がここに並びます。";
+  empty.hidden = Boolean(visibleClips.length);
   for (const clip of visibleClips) {
     const row = document.createElement("div");
     row.className = "clip";
     row.id = "clip-" + clip.id;
     row.dataset.id = clip.id;
+    row.dataset.kind = clip.kind;
     row.setAttribute("role", "option");
+    const heading = document.createElement("span");
+    heading.className = "clip-heading";
+    heading.textContent = (clip.kind === "image" ? "画像" : "テキスト") + (clip.pinned ? " • ピン留め" : "");
+    const body = document.createElement("span");
+    body.className = "clip-body";
     if (clip.kind === "image") {
       const thumbnail = new Image();
-      thumbnail.alt = "";
+      thumbnail.alt = "クリップ画像";
       thumbnail.dataset.clipId = clip.id;
-      row.append(thumbnail);
+      body.append(thumbnail);
       thumbnails.observe(thumbnail);
+    } else {
+      body.textContent = clip.text.length > 220 ? clip.text.slice(0, 220) + "…" : clip.text;
     }
-    const label = document.createElement("span");
-    const summary = clip.kind === "image" ? "画像" : [...clip.text.replace(/\s+/g, " ").trim()].slice(0, 100).join("");
-    label.textContent = (clip.pinned ? "📌 " : "") + summary +
-      (clip.tags.length ? "\n" + clip.tags.join(", ") : "");
-    row.append(label);
+    const labels = document.createElement("span");
+    labels.className = "clip-tags";
+    labels.textContent = clip.tags.map((tag) => "#" + tag).join(" ");
+    row.append(heading, body, labels);
     row.onclick = () => {
       selectClip(clip.id);
       historyList.focus({ preventScroll: true });
@@ -183,13 +212,22 @@ function renderHistory(preferredId = selectedId) {
 
 byId("search").oninput = tags.onchange = byId("order").onchange = () => renderHistory();
 historyList.onkeydown = performHistoryKey;
+historyList.addEventListener("wheel", (event) => {
+  if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) ||
+      historyList.scrollWidth <= historyList.clientWidth) return;
+  if ((event.deltaY < 0 && historyList.scrollLeft <= 0) ||
+      (event.deltaY > 0 && historyList.scrollLeft + historyList.clientWidth >= historyList.scrollWidth - 1)) return;
+  event.preventDefault();
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? historyList.clientWidth : 1;
+  historyList.scrollLeft += event.deltaY * unit;
+}, { passive: false });
 
 function performHistoryKey(event) {
   if (event.isComposing) return;
   if (event.key === "Enter" && selectedId) {
     void perform(() => request(api.paste(selectedId)))(event);
   }
-  const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
   if (!step || !visibleClips.length) return;
   event.preventDefault();
   const current = visibleClips.findIndex((clip) => clip.id === selectedId);
@@ -217,6 +255,7 @@ byId("pin").onclick = perform(() => {
   return request(api.updateClip(clip.id, { pinned: !clip.pinned }));
 });
 byId("delete-clip").onclick = perform(() => request(api.deleteClip(selectedId)));
+byId("paste-clip").onclick = perform(() => request(api.paste(selectedId)));
 
 async function saveText(text, message, reveal = false) {
   const clip = await request(api.addText(text));
@@ -487,6 +526,7 @@ async function refresh(preferredId) {
     while (refreshPending) {
       refreshPending = false;
       const state = await request(api.getState());
+      keepOpen.setAttribute("aria-pressed", state.keepOpen === true);
       if (preferredClip || JSON.stringify(state.clips) !== JSON.stringify(clips) || !tags.options.length) {
         clips = state.clips;
         renderHistory(preferredClip);
@@ -509,5 +549,8 @@ async function refresh(preferredId) {
 
 updateActions();
 api.onClipsChanged(() => { void refresh(); });
+api.onPanelShown(() => {
+  if (activeTab === "history" && tagForm.hidden) historyList.focus({ preventScroll: true });
+});
 void refresh();
 void loadCommands();

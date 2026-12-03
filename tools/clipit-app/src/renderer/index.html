@@ -9,45 +9,50 @@
   <script defer src="renderer.js"></script>
 </head>
 <body>
-  <header class="row">
+  <header class="panel-bar">
     <strong>ClipIt</strong>
-    <button id="hide">隠す</button>
-    <button id="quit">終了</button>
+    <nav aria-label="機能" role="tablist">
+      <button id="tab-history" role="tab" aria-controls="history" aria-selected="true">履歴</button>
+      <button id="tab-paint" role="tab" aria-controls="paint" aria-selected="false" tabindex="-1">ペイント</button>
+      <button id="tab-notes" role="tab" aria-controls="notes" aria-selected="false" tabindex="-1">メモ</button>
+      <button id="tab-calc" role="tab" aria-controls="calc" aria-selected="false" tabindex="-1">電卓</button>
+      <button id="tab-tools" role="tab" aria-controls="tools" aria-selected="false" tabindex="-1">ツール</button>
+    </nav>
+    <button id="keep-open" aria-pressed="false" title="他のウィンドウを操作してもパネルを残す">表示を固定</button>
+    <button id="hide" aria-label="パネルを隠す" title="パネルを隠す（Esc）">隠す</button>
   </header>
-  <nav class="row" aria-label="機能" role="tablist">
-    <button id="tab-history" role="tab" aria-controls="history" aria-selected="true">履歴</button>
-    <button id="tab-paint" role="tab" aria-controls="paint" aria-selected="false" tabindex="-1">ペイント</button>
-    <button id="tab-notes" role="tab" aria-controls="notes" aria-selected="false" tabindex="-1">メモ</button>
-    <button id="tab-calc" role="tab" aria-controls="calc" aria-selected="false" tabindex="-1">電卓</button>
-    <button id="tab-tools" role="tab" aria-controls="tools" aria-selected="false" tabindex="-1">ツール</button>
-  </nav>
   <main>
     <section id="history" role="tabpanel" aria-labelledby="tab-history">
-      <div class="row">
-        <input id="search" class="grow" type="search" placeholder="キーワード検索" aria-label="キーワード検索">
+      <div class="row history-tools">
+        <input id="search" type="search" placeholder="履歴を検索" aria-label="キーワード検索">
         <select id="tags" aria-label="タグ絞り込み"></select>
         <select id="order" aria-label="並び順">
           <option value="newest">新しい順</option>
           <option value="oldest">古い順</option>
         </select>
+        <button id="toggle-details" aria-expanded="false" aria-controls="details">詳細</button>
       </div>
       <div class="history-content">
-        <div id="clips" role="listbox" tabindex="0" aria-label="クリップ履歴"></div>
+        <div id="clips" role="listbox" tabindex="0" aria-label="クリップ履歴" aria-orientation="horizontal"></div>
+        <p id="empty-history" hidden></p>
+      </div>
+      <div id="details" hidden>
         <div id="preview" tabindex="0" aria-label="プレビュー"></div>
+        <div class="row">
+          <button id="paste-clip">貼り直す</button>
+          <button id="edit-tags">タグ編集</button>
+          <button id="pin">ピン留め</button>
+          <button id="delete-clip">削除</button>
+          <button id="translate">翻訳</button>
+          <button id="ocr">文字読み取り</button>
+          <button id="open-paint">ペイントで開く</button>
+        </div>
+        <form id="tag-form" class="row" hidden>
+          <input id="tag-input" class="grow" placeholder="カンマ区切りで入力" aria-label="タグ">
+          <button>保存</button>
+          <button id="cancel-tags" type="button">キャンセル</button>
+        </form>
       </div>
-      <div class="row">
-        <button id="edit-tags">タグ編集</button>
-        <button id="pin">ピン留め</button>
-        <button id="delete-clip">削除</button>
-        <button id="translate">翻訳</button>
-        <button id="ocr">文字読み取り</button>
-        <button id="open-paint">ペイントで開く</button>
-      </div>
-      <form id="tag-form" class="row" hidden>
-        <input id="tag-input" class="grow" placeholder="カンマ区切りで入力" aria-label="タグ">
-        <button>保存</button>
-        <button id="cancel-tags" type="button">キャンセル</button>
-      </form>
     </section>
     <section id="paint" role="tabpanel" aria-labelledby="tab-paint" hidden>
       <div class="row">
