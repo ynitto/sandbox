@@ -102,6 +102,14 @@ class DistillTest(unittest.TestCase):
         self.assertEqual(self.cli("distill"), {"candidates": []})
         self.assertFalse((self.meta / "distill.md").exists())
 
+    def test_invalid_utf8_in_log_or_history_is_a_file_error(self):
+        log = "- 2026-12-01 09:00 learn\n- 2026-12-02 09:00 learn\n"
+        for filename in ("log.md", "distill.md"):
+            with self.subTest(filename=filename):
+                self.write_log(log)
+                (self.meta / filename).write_bytes(b"\xff")
+                self.cli("distill", code=1)
+
     def test_obsidian_requires_explicit_wiki_root(self):
         message = "obsidian バックエンドの distill には Wiki ルート（--obsidian-wiki-root 付きの --root）が必要です"
         self.assertEqual(self.cli("--backend", "obsidian", "distill", with_root=False, code=2), message)

@@ -664,7 +664,10 @@ def record_distill_proposals(path, candidates, include_proposed):
 def run(args):
     command = args.command
     if command == "distill":
-        return distill(args)
+        try:
+            return distill(args)
+        except UnicodeDecodeError as exc:
+            raise OSError(str(exc)) from exc
     if command == "search":
         require_text(args.query, "--query")
         if args.limit < 1:

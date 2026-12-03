@@ -547,7 +547,7 @@ def register_work(ws: Path, text: str, ts: float, *, source="command", done=None
 
 
 def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue, intake,
-                   pattern=None, pattern_candidate_id=None) -> tuple[str, bool]:
+                   pattern=None, pattern_candidate_id=None, discovery_origin=None) -> tuple[str, bool]:
     with locked(ws):
         workspace = read_json(ws / WORK / "workspace.json", None)
         if workspace is None:
@@ -600,6 +600,8 @@ def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue
             state["pattern_candidate_id"] = pattern_candidate_id
         if pattern is not None:
             state["pattern"] = pattern
+        if discovery_origin is not None:
+            state["discovery_origin"] = discovery_origin
         with locked(folder):
             for name in ("inbox", "outbox", "notes", "inflight"):
                 (folder / name).mkdir()
@@ -3068,19 +3070,20 @@ def reconcile_discovery(d: Path, ts: float, auto_approved: set[str]) -> None:
                     discovery_history(d, proposal, "result", status, reason, ts, result_ref, ident)
 
 
-def discovery_work_append_target(target_ws: Path, proposal: dict) -> str | None:
+def discovery_work_append_target(target_ws: Path, proposal: dict) -> Path | None:
     """出典が重なる、索引に登録済みの仕事を探す。"""
     signal_ids = set(proposal["signal_ids"])
     source_paths = {item["source_path"] for item in proposal["evidence"]}
-    for work_id, entry in load_index(target_ws)["works"].items():
+    for entry in load_index(target_ws)["works"].values():
         try:
-            state = load_work_state(indexed_work_folder(target_ws, entry))
+            folder = indexed_work_folder(target_ws, entry)
+            state = load_work_state(folder)
             origin = state.get("discovery_origin") if isinstance(state, dict) else None
             if isinstance(origin, dict) and (
                 signal_ids.intersection(origin.get("signal_ids", []))
                 or source_paths.intersection(origin.get("source_paths", []))
             ):
-                return work_id
+                return folder
         except discovery.SOURCE_ERRORS:
             continue
     return None
@@ -3097,10 +3100,10 @@ def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
     details = {"proposal_id": proposal["id"], "signal_ids": proposal["signal_ids"],
                "source_paths": [item["source_path"] for item in proposal["evidence"]],
                "from_workspace": str(source_ws)}
-    work_id = discovery_work_append_target(target_ws, proposal)
-    append = work_id is not None
-    if append:
-        d = work_dir(target_ws, work_id)
+    d = discovery_work_append_target(target_ws, proposal)
+    append = d is not None
+    if d is not None:
+        work_id = d.name
         reason = "登録先の仕事が使用中か、作業を受け付けられません"
         if not d.is_dir():
             raise ValueError(reason)
@@ -3109,25 +3112,23 @@ def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
                 state = load_state(d)
             except SystemExit as e:
                 raise ValueError(reason) from e
-            if (state["status"] not in ("active", "review") or job_busy(d)
-                    or state.get("inflight") or sorted_files(d / "outbox", ".json")):
-                raise ValueError(reason)
-            put_event(d, state, {"from": "discovery", "proposal_id": proposal["id"], "text": text}, ts)
             origin = state["discovery_origin"]
-            for key in ("signal_ids", "source_paths"):
-                origin[key] = sorted(set(origin.get(key, [])) | set(details[key]))
-            origin.setdefault("proposal_ids", []).append(proposal["id"])
-            save_state(d, state)
+            if origin.get("proposal_id") == proposal["id"]:
+                append = False
+            elif proposal["id"] not in origin.get("proposal_ids", []):
+                if (state["status"] not in ("active", "review") or job_busy(d)
+                        or state.get("inflight") or sorted_files(d / "outbox", ".json")):
+                    raise ValueError(reason)
+                put_event(d, state, {"from": "discovery", "proposal_id": proposal["id"], "text": text}, ts)
+                for key in ("signal_ids", "source_paths"):
+                    origin[key] = sorted(set(origin.get(key, [])) | set(details[key]))
+                origin.setdefault("proposal_ids", []).append(proposal["id"])
+                save_state(d, state)
     else:
         condition = ("1 回分の成果物または検証結果を示す" if proposal["suggested_route"] == "one-shot"
                      else "提案の目的を満たした成果物と、その確認結果を示す")
         work_id, _ = _register_work(target_ws, text, ts, source="discovery", done=condition,
-                                    label=None, issue=None, intake=None)
-        d = work_dir(target_ws, work_id)
-        with locked(d):
-            state = load_state(d)
-            state["discovery_origin"] = details
-            save_state(d, state)
+                                    label=None, issue=None, intake=None, discovery_origin=details)
     return {"kind": "work", "workspace": str(target_ws), "work_id": work_id, "append": append}
 
 
