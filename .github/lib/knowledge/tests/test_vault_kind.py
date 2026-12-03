@@ -48,6 +48,51 @@ class VaultKindTest(unittest.TestCase):
     def store_json(self, *args):
         return json.loads(self.run_cli(STORE, "--backend", "obsidian", *args))
 
+    def test_memory_contract_on_both_backends(self):
+        for backend, root in (("obsidian", self.wiki), ("folder", self.root / "folder")):
+            with self.subTest(backend=backend):
+                def call(*args):
+                    options = ("--obsidian-wiki-root",) if backend == "obsidian" else ()
+                    return json.loads(self.run_cli(STORE, "--backend", backend, "--root", str(root),
+                                                   *options, *args))
+
+                base = ("put", "--kind", "memory", "--title", "認証手順",
+                        "--id", "mem-20261202-001")
+                first = call(*base, "--summary", "手順", "--status", "active", "--tags", "認証",
+                             "--meta", "category=auth", "--meta", "ltm:access_count=3",
+                             "--body", "本文 [[未作成]]")
+                path = root / "memory/認証手順.md"
+                self.assertEqual(Path(first["path"]), path)
+                path.write_text(path.read_text(encoding="utf-8").replace(
+                    f'created: "{first["frontmatter"]["created"]}"', 'created: "2024-01-01"'),
+                    encoding="utf-8")
+                call(*base, "--summary", "更新後", "--status", "archived",
+                     "--meta", "ltm:importance=high")
+                note = call("get", "--id", "mem-20261202-001")
+                self.assertEqual(note["body"], "本文 [[未作成]]")
+                meta = note["frontmatter"]
+                self.assertEqual((meta["id"], meta["status"]), ("mem-20261202-001", "archived"))
+                self.assertEqual((meta["category"], meta["tags"]), ("auth", ["認証"]))
+                self.assertEqual(meta["ltm"], {"access_count": 3, "importance": "high"})
+                self.assertEqual(meta["created"], "2024-01-01")
+                self.assertNotEqual(meta["updated"], meta["created"])
+                self.assertEqual(Path(call("search", "--kind", "memory",
+                                           "--query", "認証手順")[0]["path"]), path)
+                self.assertEqual(call("list", "--kind", "memory")[0]["id"], meta["id"])
+                self.assertEqual(call("links", "--title", "認証手順")["broken"], ["未作成"])
+                call(*base, "--summary", "更新後", "--status", "active", "--body=")
+                self.assertEqual(call("get", "--id", meta["id"])["body"], "")
+
+    def test_memory_scope_and_secret_check(self):
+        args = ("note", "--scope", "project", "--kind", "memory", "--title", "検証",
+                "--id", "mem-20261202-002", "--status", "active", "--summary", "概要")
+        proc = subprocess.run([sys.executable, str(VAULT), *args, "--body", "password=example"],
+                              env=self.env, capture_output=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse((self.wiki / "memory/検証.md").exists())
+        self.run_cli(VAULT, *args)
+        self.assertTrue((self.wiki / "memory/検証.md").is_file())
+
     def test_legacy_search_and_list_before_migration(self):
         self.assertEqual(self.vault_json("search", "元の要約", "--json")["paths"],
                          ["wiki/knowledge/旧ノート.md"])
@@ -172,7 +217,7 @@ class VaultKindTest(unittest.TestCase):
                                     "--summary=検証", f"--body-file={body_file}"])
         self.assertEqual(calls[1], ["note", "--read", "--title=両契約A"])
         self.assertIn(["list", "--paths", "--kind", "atom"], calls)
-        for kind, extra in (("memory", ("--id", "mem-20261201-001", "--status", "active")),
+        for kind, extra in (("atom", ("--id", "mem-20261201-001")),
                             ("atom", ("--meta", "custom=value"))):
             proc = subprocess.run([sys.executable, str(STORE), "--backend", "obsidian",
                                    "--vault-py", str(stub), "put", "--kind", kind, "--title", "無効",

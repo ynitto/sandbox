@@ -2,7 +2,7 @@
 name: ltm-use
 description: セッションをまたいで知識・決定事項を継続させたいときのスキル。「覚えておいて」でsave、「思い出して」でrecall、「記憶一覧」でlist、「忘れて」でarchive、「共有して」でshare、「整理して」でcleanup、「役立った／間違ってた」でrate、「固定化して」でconsolidate。重要な知見を発見したら自律的にsaveを実行すること。
 metadata:
-  version: 5.5.0
+  version: 5.6.0
   tier: core
   category: meta
   tags:
@@ -32,13 +32,17 @@ MCPサーバーやClaude Code専用機能を使わず、**Markdownファイル�
 ## スコープ設計
 
 記憶は `home`（ローカル）に保存する。他者と共有すべき非個人的な知見は **moltbook-use の `publish`**
-で共有し、検索は home 検索後に **`moltbook search` で連邦補完**する（下記 recall）。
+で共有し、検索は home 検索後に **`recall_memory.py --federate` で連邦補完**する（下記 recall）。
 
 | スコープ | 保存先 | 用途 |
 |---------|--------|------|
-| `home` | `{agent_home}/memory/home/` | 全記憶の保存先（複数プロジェクト横断・個人管理） |
+| `home` | 設定済みストアの `memory/` または従来の `{agent_home}/memory/home/` | 全記憶の保存先（複数プロジェクト横断・個人管理） |
 
 `agent_home` はエージェント種別に応じて自動解決される（Windows では `USERPROFILE` 環境変数が使用される）。
+
+`skill_configs.ltm-use` に `backend` または `store_root` があるとストア経由になる。明示した `backend` を優先し、省略時は Vault の設定があれば Obsidian、無ければフォルダを選ぶ。両キーが未設定の環境では従来の保存先を使う。保存先と索引の詳細は [設定リファレンス](references/configuration.md) を参照。
+
+既存の home は `python scripts/ltm_migrate.py --dry-run` で変換を検証し、`python scripts/ltm_migrate.py` でコピー後に設定を切り替える。移行先は `--backend folder --to DIR` または `--backend obsidian` で選べる。旧ファイルは元の場所に残る。
 
 ---
 
@@ -123,11 +127,10 @@ recall すると `access_count` 加算 → `share_score` 再計算、`retention_
 `--full` / `--context` / `--auto-context` / `--memory-type` 等は operations.md を参照。
 ハイブリッドランキング（4軸）の詳細は [`references/algorithms.md`](references/algorithms.md)。
 
-**連邦検索**: home 検索の後に、共有知見を **`moltbook-use` の `search` で連邦補完**する。
-moltbook-use 有効時のみ。出典は「Moltbook（共有）」と明示する:
+共有知見も探す場合は `--federate` を付ける。ローカル結果の末尾に「Moltbook（共有）」を表示する。`--json` では `federated` に収める。Moltbook が利用できない場合もローカル結果は返る。
 
 ```bash
-python {skill_home}/moltbook-use/scripts/moltbook.py search --query "[キーワード]"
+python scripts/recall_memory.py "[キーワード]" --federate
 ```
 
 **recallのタイミング**: 関連タスクを始める前、同じ問題を調査し始めたとき（重複調査を避ける）。
@@ -229,7 +232,11 @@ python scripts/cleanup_memory.py --dry-run   # 削除対象を確認
 ```bash
 python scripts/consolidate_memory.py --dry-run        # 固定化候補を確認
 python scripts/consolidate_memory.py --category auth  # カテゴリ指定で固定化
+python scripts/consolidate_memory.py --category auth --to-wiki --wiki-kind atom
 ```
+
+概念・ドメイン知識として参照する蒸留結果は `--to-wiki` で Wiki へ保存できる。`--wiki-kind` は `atom`（既定）または `topic`。保存が成功すると元エピソードをアーカイブし、`consolidated_to` に Wiki ノートの題を残す。
+保存先は `skill_configs.wiki-use` の設定から解決する。`backend` が未指定の場合は `store_root` があれば folder、それも未指定なら Vault の設定があれば Obsidian を選び、保存先を解決できなければエラーになる。
 
 **自動提案トリガー**: 同一カテゴリに episodic 5件以上 / 類似度 0.5 以上のクラスタ 3件以上 /
 cleanup・review 実行時の検出。詳細は operations.md を参照。
@@ -347,7 +354,7 @@ save 時に 1 件ずつ足されるので、作るのは最初の 1 回でよい
 
 ユーザー: 「以前JWT認証について何か決めたっけ？」
 → recall_memory.py "JWT 認証"
-  → access_count 加算、retention リセット（🧠間隔反復）。home の後に moltbook search で連邦補完
+  → access_count 加算、retention リセット（🧠間隔反復）。`--federate` で共有知見を補完
 
 ユーザー: 「認証まわりの記憶を整理して知識にまとめて」
 → consolidate_memory.py --category auth

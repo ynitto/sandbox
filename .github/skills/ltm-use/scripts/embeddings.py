@@ -37,7 +37,7 @@ def ollama_host() -> str:
 
 
 def get_embeddings_path(memory_dir: str) -> str:
-    return os.path.join(memory_dir, EMBEDDINGS_FILENAME)
+    return os.path.join(memory_utils.get_index_dir(memory_dir), EMBEDDINGS_FILENAME)
 
 
 def load_embeddings(memory_dir: str) -> dict:
@@ -55,7 +55,7 @@ def load_embeddings(memory_dir: str) -> dict:
 
 
 def save_embeddings(memory_dir: str, store: dict) -> None:
-    os.makedirs(memory_dir, exist_ok=True)
+    os.makedirs(os.path.dirname(get_embeddings_path(memory_dir)) or ".", exist_ok=True)
     store["built_at"] = datetime.datetime.now().isoformat(timespec="seconds")
     with open(get_embeddings_path(memory_dir), "w", encoding="utf-8") as f:
         json.dump(store, f, ensure_ascii=False)

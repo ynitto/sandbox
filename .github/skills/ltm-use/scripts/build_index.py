@@ -31,7 +31,7 @@ def full_rebuild(memory_dir: str, rebuild_corpus: bool = True) -> dict:
     """
     entries = []
     skipped = 0
-    for fpath, _ in memory_utils.iter_memory_files(memory_dir):
+    for fpath, _ in memory_utils.iter_memory_files(memory_dir, resolve_categories=False):
         try:
             entry = memory_utils.build_index_entry(fpath, memory_dir)
             entries.append(entry)
@@ -121,6 +121,9 @@ def main():
         rel = (os.path.relpath(memory_dir, home_dir)
                if memory_dir.startswith(home_dir) else memory_dir)
         print(f"\n=== {rel} ===")
+        index_dir = memory_utils.get_index_dir(memory_dir)
+        if index_dir != memory_dir:
+            print(f"  索引の出力先 {index_dir}")
 
         if not os.path.isdir(memory_dir):
             print("  ディレクトリが存在しません。スキップ。")

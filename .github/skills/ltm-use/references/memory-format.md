@@ -10,6 +10,7 @@
 - [クリーンアップ基準](#クリーンアップ基準)
 - [良い summary の例](#良い-summary-の例)
 - [カテゴリ命名ガイドライン](#カテゴリ命名ガイドライン)
+- [ストア経由のノート形式](#ストア経由のノート形式)
 
 ---
 
@@ -196,3 +197,29 @@ summary: "JWTトークンの有効期限を15分に設定した理由と、リ�
 | アーキテクチャ決定 | `architecture`, `adr` |
 | 調査・リサーチ | `research`, `spike` |
 | 汎用 | `general` |
+
+
+## ストア経由のノート形式
+
+ストア経由の home は `memory/<題>.md` に保存する。共通 frontmatter に `kind: memory`、`id`、`status`、題・要約・日付・タグを置く。カテゴリは `category` に記録し、評価、参照回数、忘却曲線、蒸留の管理値を `ltm:` 配下に置く。
+
+```yaml
+---
+kind: memory
+id: mem-20261204-001
+title: 認証エラーの切り分け
+status: active
+category: auth
+summary: 期限切れと権限不足をログから判別する。
+created: 2026-12-04
+updated: 2026-12-04
+tags: [auth]
+ltm:
+  memory_type: procedural
+  importance: normal
+  access_count: 0
+  share_score: 0
+---
+```
+
+関連ノートは本文末尾の `## 関連` に `[[題]]` で記録する。移行時には従来の `related` 配列をこの節に変換する。

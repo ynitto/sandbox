@@ -62,11 +62,15 @@
 - `search` は `vault.py search --json --paths` に委譲し、返されたファイルから契約のメタ情報を組み立てる。kind を指定した場合は Vault 側で絞ってから limit を適用する。Vault の順序を保持し、score は null。Obsidian CLI が使えない場合は vault.py の文字列一致を使い、stderr に通知する。
 - `get` は `vault.py note --read` に委譲し、返されたファイルを共通規約で読む。
 - `links` は `vault.py links --contract`、`log` は `vault.py log --json` に委譲する。
-- `put` は `vault.py note` に渡し、`note --read` で取得したファイルのパスと frontmatter を返す。既存ノートへの本文の追記・タグ等の統合は Vault の規則に従う。kind=memory と `--id`・`--status`・`--meta` は入力の検証エラー（終了コード2）。
+- `put` は `vault.py note` に委譲する。memory は `note --json` の書き込み結果からパスと frontmatter を返す。他の kind は `note --read` で取得し、本文の追記やタグ等の統合は Vault の規則に従う。
+- memory は scope にかかわらず `<wiki_dir>/memory/<題>.md` に置く。`--id` は `mem-YYYYMMDD-NNN` 形式、`--status` は `active` / `archived` / `deprecated` が必須。`--meta` は繰り返し指定でき、`ltm:key=value` は `ltm:` 配下に保存する。予約キーはフォルダ版と同じく検証エラーとなる。memory 以外への `--id`・`--status`・`--meta` も検証エラー（終了コード2）。
+- memory の同題更新はフォルダ版と同様に `created` と未指定のメタ情報を保持し、`updated` を更新する。本文を指定したときは差し替え、省略したときは既存の本文を保持する。新規作成時は本文を省略できる。Vault の秘密情報チェックは memory の本文にも適用する。
 - `list` は `vault.py list --paths` に委譲し、絶対パスと契約のフィールドを返す。 `--tag` は取得後に完全一致で絞る。
 - `index` はフォルダバックエンド専用。Vault の一覧は Obsidian の Bases が担う。
 
 ### Vault の試行コマンド
+
+`vault.py note --kind memory --title TITLE --summary SUMMARY --id ID --status STATUS [--meta KEY=VALUE ...] [--body TEXT | --body-file PATH] [--json]` で memory を作成・更新できる。`note --read --id ID` で取得したノートの絶対パスを確認できる。
 
 `vault.py list [--kind KIND]` は wiki_dir 配下をファイルから読み、Vault 相対の path を含むメタ情報の JSON 配列を返す。kind は各ノートの frontmatter の生値を返し、未設定の場合は null。フックメモの `kind: tip` などの旧来の分類値は Phase 1 の一覧で正規化しない。共通形式への正規化には `knowledge_store.py convert --from obsidian --file PATH` を使える。
 
