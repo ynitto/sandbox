@@ -193,6 +193,58 @@ class DelegationPhase2Test(unittest.TestCase):
         self.assertNotIn("ありがとうございます。", (folder / "hub-comment.txt").read_text(encoding="utf-8"))
         self.assertIn("再送しないでください", goalie.build_work_prompt(folder, state, {}, [], ["event"], self.ts))
 
+    def test_in_flight_send_denies_new_reply_proposals(self):
+        folder = self.work(send_permission="confirm")
+        state = goalie.load_state(folder)
+        state["reply_send"] = {"status": "queued", "branch": "accept", "body": "先の返信",
+                               "comment": "先の返信", "at": goalie.iso(self.ts), "via": "confirmed"}
+        goalie.save_state(folder, state)
+        state = self.propose_reply(folder)
+        self.assertNotIn("reply_draft", state)
+        self.assertEqual(state["questions"], [])
+        proposals = [row for row in goalie.json_lines(folder / "journal.jsonl")
+                     if row["kind"] == "proposal"]
+        self.assertEqual(proposals[-1]["result"], "denied")
+
+    def test_confirmed_send_held_in_quiet_hours(self):
+        folder = self.work(send_permission="confirm")
+        hour = goalie.dt.datetime.fromtimestamp(self.ts).hour
+        goalie.write_json(self.ws / "policy.json",
+                          {"quiet_hours": f"{hour:02d}:00-{(hour + 1) % 24:02d}:00"})
+        question, = self.propose_reply(folder)["questions"]
+        self.answer(folder, f"{question['id']} 送る")
+        state = self.act(folder)
+        self.assertEqual(state["reply_send"]["status"], "sending")
+        self.assertIn("ありがとうございます。", state["held"])
+        self.assertFalse((folder / "hub-comment.txt").exists())
+        state = self.act(folder, self.ts + 3600)
+        self.assertEqual(state["reply_send"]["status"], "sent")
+
+    def test_resolve_send_recovers_unknown(self):
+        for result, expected in (("sent", "sent"), ("not-sent", None)):
+            with self.subTest(result=result):
+                folder = self.work(send_permission="auto")
+                state = goalie.load_state(folder)
+                state["reply_send"] = {"status": "unknown", "branch": "accept",
+                                       "body": "ありがとうございます。", "comment": "ありがとうございます。",
+                                       "at": goalie.iso(self.ts), "via": "auto"}
+                goalie.save_state(folder, state)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = goalie.main(["work", "resolve-send", "--dir", str(self.ws),
+                                        "--id", folder.name, "--result", result])
+                self.assertEqual(code, 0, out.getvalue())
+                state = goalie.load_state(folder)
+                if expected is None:
+                    self.assertNotIn("reply_send", state)
+                else:
+                    self.assertEqual(state["reply_send"]["status"], expected)
+                self.assertEqual(self.journal(folder, "reply")[-1]["result"], f"resolved-{result}")
+                event_file, = (folder / "inbox").glob("*.json")
+                self.assertIn("確認しました", goalie.read_json(event_file, {})["text"])
+                # 照合が済めば、新しい返信をまた作れる。
+                self.assertEqual(self.propose_reply(folder)["reply_send"]["status"], "sent")
+
     def test_quiet_hours_hold_send_until_output(self):
         folder = self.work(send_permission="auto")
         hour = goalie.dt.datetime.fromtimestamp(self.ts).hour

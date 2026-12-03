@@ -660,6 +660,33 @@ def update_work(ws: Path, work_id: str, operation: str, issue: dict | None) -> N
         save_index(ws, index)
 
 
+def resolve_send(ws: Path, work_id: str, result: str, ts: float) -> None:
+    """結果不明の返信送信について、人が確かめた結果を記録し、仕事を起こす。"""
+    with locked(ws):
+        index = load_index(ws)
+        entry = index["works"].get(work_id)
+        if entry is None:
+            raise ValueError(f"仕事が見つかりません: {work_id}")
+        folder = indexed_work_folder(ws, entry)
+        with locked(folder):
+            state = load_work_state(folder)
+            if state is None:
+                raise ValueError(f"仕事の状態が見つかりません: {work_id}")
+            send = state.get("reply_send") or {}
+            if send.get("status") != "unknown":
+                raise ValueError(f"結果不明の返信送信はありません: {work_id}")
+            if result == "sent":
+                send["status"] = "sent"
+                text = "前回の返信送信は届いていたことを確認しました"
+            else:
+                state.pop("reply_send", None)
+                text = "前回の返信送信は届いていなかったことを確認しました。必要なら返信を作り直してください"
+            append_journal(folder, {"kind": "reply", "result": f"resolved-{result}",
+                                    "branch": send.get("branch")}, ts)
+            put_event(folder, state, {"from": "goalie", "text": text}, ts)
+            save_state(folder, state, metadata=folder)
+
+
 def cmd_work(a) -> int:
     ws = Path(a.dir)
     if not is_workspace(ws):
@@ -696,6 +723,11 @@ def cmd_work(a) -> int:
             work_id, created = _register_work(ws, text, now_ts(), source=source, done=a.done,
                                               label=a.label, issue=issue, intake=intake, pattern=pattern)
             print(work_id if created else f"{work_id}（同じ issue の仕事が既にあります）")
+        elif a.operation == "resolve-send":
+            if not WORK_ID_RE.fullmatch(a.id):
+                return usage_error(f"仕事 ID の形式が不正です: {a.id}")
+            resolve_send(ws, a.id, a.result, now_ts())
+            print(f"{a.id}: 返信送信の照合を記録しました")
         else:
             if not WORK_ID_RE.fullmatch(a.id):
                 return usage_error(f"仕事 ID の形式が不正です: {a.id}")
@@ -871,14 +903,15 @@ def take_reply_send_answer(d: Path, state: dict, q: dict, answer: str, ts: float
         append_journal(d, {**row, "result": "stale", "answer": answer}, ts)
         return
     send = answer_matches(answer, "送る")
-    append_journal(d, {**row, "result": "confirmed" if send else "rejected"}, ts)
-    draft = state.pop("reply_draft", None) or {}
-    if not send or not draft.get("body"):
+    draft = state.get("reply_draft") or {}
+    if send and draft.get("body") and (state.get("reply_send") or {}).get("status") in (
+            "sending", "queued", "unknown"):
+        # 前回の送信の結果が確定するまで、新しい送信で上書きしない（下書きは残す）。
+        append_journal(d, {**row, "result": "blocked", "answer": answer}, ts)
         return
-    if (state.get("reply_send") or {}).get("status") in ("sending", "unknown"):
-        # 前回の送信の結果が確認できるまで、新しい送信で上書きしない。
-        append_journal(d, {**row, "result": "blocked"}, ts)
-        state["reply_draft"] = draft
+    append_journal(d, {**row, "result": "confirmed" if send else "rejected"}, ts)
+    state.pop("reply_draft", None)
+    if not send or not draft.get("body"):
         return
     body = draft["body"]
     state["reply_send"] = {"status": "queued", "branch": draft["branch"], "body": body,
@@ -1833,12 +1866,10 @@ def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: li
         return {"result": "denied", "why": "body に返信の下書きを指定してください"}
     forbidden = [value for value in pattern.get("arrange", {}).get("forbidden", []) if value in body]
     stopped = branch is None or bool(forbidden)
+    if (state.get("reply_send") or {}).get("status") in ("sending", "queued", "unknown"):
+        # 送信は仕事ごとに直列化する。前の送信の結果が確定するまで新しい返信は作らない。
+        return {"result": "denied", "why": "前回の返信送信が終わっていないため、新しい返信は作りません"}
     if not stopped and can_auto_send(pattern):
-        send_status = (state.get("reply_send") or {}).get("status")
-        if send_status in ("sending", "unknown"):
-            return {"result": "denied", "why": "前回の返信送信の結果が確認できていないため送りません"}
-        if send_status == "queued":
-            return {"result": "denied", "why": "確認済みの返信が送信待ちです"}
         comment = reply_send_comment(pattern, body)
         state["reply_send"] = {"status": "sending", "branch": branch, "body": body,
                                "comment": comment, "at": iso(ts), "via": "auto"}
@@ -2094,7 +2125,12 @@ def update_pattern_delegation(d: Path, state: dict, policy: dict, ts: float, com
                            "processed": processed, "rate": hits / processed}, ts)
         comments.append("返信予約を確認ありに戻しました。送信前に確認します。")
         return
-    processed, hits = reply_hit_counts(row for row in rows if row.get("kind") == "reply")
+    # 卒業も、最後の降格より後の実績だけで判定する（降格直後の即時再卒業を防ぐ）。
+    demoted_at = max((i for i, row in enumerate(rows)
+                      if row.get("kind") == "pattern" and row.get("result") == "demoted"),
+                     default=-1)
+    processed, hits = reply_hit_counts(row for row in rows[demoted_at + 1:]
+                                       if row.get("kind") == "reply")
     min_count = int(delegation.get("pattern_graduation_min_count", 5))
     min_rate = float(delegation.get("pattern_graduation_min_rate", 0.8))
     if not processed or processed < min_count or hits / processed < min_rate:
@@ -3493,12 +3529,16 @@ def build_parser() -> argparse.ArgumentParser:
     for operation, description in (
         ("add", "仕事を登録する"), ("list", "仕事を一覧にする"),
         ("bind", "仕事に issue を結び付ける"), ("archive", "完了した仕事を保管する"),
+        ("resolve-send", "結果不明の返信送信を照合する"),
     ):
         p = operations.add_parser(operation, help=description)
         p.add_argument("--dir", required=True, help="ワークスペース")
         p.set_defaults(func=cmd_work)
-        if operation in ("bind", "archive"):
+        if operation in ("bind", "archive", "resolve-send"):
             p.add_argument("--id", required=True, help="仕事 ID")
+        if operation == "resolve-send":
+            p.add_argument("--result", required=True, choices=("sent", "not-sent"),
+                           help="照合の結果（sent: 届いていた / not-sent: 届いていなかった）")
         if operation in ("add", "bind"):
             p.add_argument("--issue", required=operation == "bind", help="GitLab issue の JSON または URL")
         if operation == "add":
