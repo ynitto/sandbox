@@ -2,7 +2,7 @@
 name: wiki-use
 description: Karpathy LLM Wiki パターンに基づく知識ベース管理スキル。「wikiに取り込んで」「wikiに追加して」「このURLをwikiに追加して」「URLをwikiに保存して」でingest、「wikiを検索して」でquery、「wikiを初期化して」でinit、「wikiをチェックして」でlint。URLや論文・記事を「読んで」「まとめて」「説明して」と言われたときも自動ingest。
 metadata:
-  version: 1.7.0
+  version: 1.8.0
   tier: experimental
   category: knowledge
   config_script: scripts/wiki_init.py
@@ -41,26 +41,26 @@ wiki-use は **意味的・参照的な知識**（概念・用語・人物・組
 
 ```
 <wiki_root>/
-├── wiki/             ← LLM が管理する知識ページ
-│   ├── atoms/        ← 個別トピックのページ（概念・用語・人物・製品・組織）
-│   ├── topics/       ← 複数atomsを横断するまとめ・比較・分析ページ
-│   └── meta/
-│       ├── hot.md      ← 最近のコンテキスト（直近20件）
-│       └── queries.md  ← 価値あるクエリの記録（直近50件）
-├── SCHEMA.md         ← このWikiの構造・規約定義（LLMと共に育てる）
-├── index.md          ← 全ページの目録（1ページ1行の箇条書き）
-├── log.md            ← 操作ログ（追記専用）
-└── graphify-out/     ← graphify のグラフ（graphify があるとき。ingest のあとに更新）
+├── atom/                     ← 個別トピックページ（概念・用語・人物・製品・組織）
+├── topic/                    ← 複数の atom を横断するまとめ・比較・分析ページ
+├── sources/                  ← 取り込み元の原文
+│   └── assets/               ← ページが参照する画像など
+├── meta/
+│   ├── hot.md                ← 最近のコンテキストキャッシュ（直近20件）
+│   └── queries.md            ← 価値あるクエリの記録（直近50件）
+├── SCHEMA.md                 ← このWikiの構造・規約定義（LLMと共に育てる）
+├── index.md                  ← 全ページの目録（1ページ1行の箇条書き）
+├── log.md                    ← 操作ログ（追記専用）
+├── .graphifyignore           ← グラフに入れないファイル
+└── graphify-out/             ← graphify のグラフ（graphify があるとき。ingest のあとに更新）
 ```
 
-ソースデータは wiki_root 外で管理する（取り込み前に保全済みであることを前提とする）。
+ソースの原文は `wiki_root` 内の `sources/` に置き、変更しない。
 
-### atoms vs topics の使い分け
+### atom と topic の使い分け
 
-- **atoms**: 「〜とは何か」「〜は誰か」と1文で答えられる個別トピック。
-  typeフロントマターで `concept | term | person | organization | product` を指定する。
-- **topics**: 複数のatomsをつなぐ横断的なまとめ・比較・分析。
-  単一のatomに収まらない場合はtopicsに置く。
+- **atom** は「〜とは何か」「〜は誰か」と1文で答えられる個別トピック。`atom/` に置き、`kind: atom` と `type`（concept / term / person / organization / product）を指定する。
+- **topic** は複数の atom をつなぐ横断的なまとめ・比較・分析。`topic/` に置き、`kind: topic` を指定する。
 
 `wiki_root` は `<agent_home>/skill-registry.json` の `skill_configs.wiki-use` セクションで指定する（後述）。
 
@@ -68,7 +68,7 @@ wiki-use は **意味的・参照的な知識**（概念・用語・人物・組
 
 - wiki-use が生成・記録として扱うローカルパスは、**常に `wiki_root` 起点の相対パス**で記述する
 - 絶対パス（`/Users/...` や `/home/...`）は使わない
-- 例: `wiki/atoms/attention-mechanism.md`、`wiki/meta/hot.md`、`index.md`、`log.md`
+- 例: `atom/attention-mechanism.md`、`meta/hot.md`、`index.md`、`log.md`
 
 ---
 
@@ -105,7 +105,7 @@ wiki_root: /home/user/Documents/wiki
 query 操作は **3ステップ**で構成される:
 1. **コンテキスト確認（任意）** — hot.md・queries.md で補足情報を把握する
 2. **wiki 検索・回答** — ローカル wiki を検索し、**`moltbook-use` の `search` で連邦補完**してから回答する（**主役**）
-3. **保存** — 価値ある回答は topics ページに、クエリは `queries.md` と `log.md` に記録する
+3. **保存** — 価値ある回答は topic ページに、クエリは `meta/queries.md` と `log.md` に記録する
 
 > **共有（share）**: 再利用価値の高い概念・参照知識を `moltbook publish --source-layer wiki` で共有する
 

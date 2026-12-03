@@ -25,6 +25,71 @@ REGISTRY_FILENAME = "skill-registry.json"
 _AGENT_DIR_NAMES = {".copilot", ".claude", ".codex", ".kiro"}
 
 
+LAYOUT_V2 = "v2"
+LAYOUT_LEGACY = "legacy"
+
+
+def detect_layout(root: Path) -> str:
+    """ページの配置からレイアウトを判定する。新規または併存時は v2 を使う。"""
+    if (root / "atom").is_dir() or (root / "topic").is_dir():
+        return LAYOUT_V2
+    if (root / "wiki" / "atoms").is_dir() or (root / "wiki" / "topics").is_dir():
+        return LAYOUT_LEGACY
+    return LAYOUT_V2
+
+
+def page_dirs(root: Path) -> list:
+    """セクション名・kind・ページディレクトリの組を返す。
+
+    v2（atom/・topic/）と旧レイアウト（wiki/atoms・wiki/topics）は、存在する方をすべて返す。
+    併存していても既存ページがツールから見えなくならないようにするため。
+    どちらも無ければ v2 の組を返す（新規作成時の既定）。
+    """
+    v2 = [(section, kind, root / kind) for section, kind in WIKI_KINDS.items()]
+    legacy = [(section, kind, root / "wiki" / section) for section, kind in WIKI_KINDS.items()]
+    found = [entry for entry in v2 if entry[2].is_dir()]
+    found += [entry for entry in legacy if entry[2].is_dir()]
+    return found or v2
+
+
+def meta_dir(root: Path) -> Path:
+    """レイアウトに応じたメタ情報のディレクトリを返す。
+
+    ページだけ v2 に移った部分移行状態では、残っている旧 meta/ を見る。
+    """
+    if detect_layout(root) == LAYOUT_LEGACY:
+        return root / "wiki" / "meta"
+    if not (root / "meta").exists() and (root / "wiki" / "meta").exists():
+        return root / "wiki" / "meta"
+    return root / "meta"
+
+
+def sources_dir(root: Path) -> Path:
+    """ソースの保存先ディレクトリを返す。"""
+    return root / "sources"
+
+
+def upsert_frontmatter(text: str, updates: dict) -> str:
+    """フロントマターのスカラー項目を更新し、他の行と本文を保持する。"""
+    if not updates:
+        return text
+    lines = text.splitlines(keepends=True)
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    if lines and lines[0].rstrip() == "---":
+        end = next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
+        if end is not None:
+            pending = updates.copy()
+            for i in range(1, end):
+                key = lines[i].partition(":")[0]
+                if key in pending and lines[i].startswith(f"{key}:"):
+                    ending = lines[i][len(lines[i].rstrip("\r\n")):]
+                    lines[i] = f"{key}: {pending.pop(key)}{ending}"
+            lines[end:end] = [f"{key}: {value}{newline}" for key, value in pending.items()]
+            return "".join(lines)
+    fields = "".join(f"{key}: {value}{newline}" for key, value in updates.items())
+    return f"---{newline}{fields}---{newline}{text}"
+
+
 def _get_agent_home() -> Path:
     """エージェントホームを scripts/ から 3 階層上で探す。見つからなければ既存ファイルのある標準パスへフォールバック。"""
     scripts_dir = Path(__file__).resolve().parent

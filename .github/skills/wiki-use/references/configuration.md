@@ -42,10 +42,15 @@ Obsidian の Wiki ルートは obsidian-use の `vault` と `wiki_dir`（既定�
 
 フォルダストアを新設するには `python scripts/wiki_init.py --backend folder --store-root PATH` を使う。ノートは `atom/`・`topic/` 等の kind ディレクトリに置き、目録は直下の `index.md`、付随ファイルは `meta/` に置く。
 
+## 旧レイアウト（v1）について
+
+`wiki/atoms/`、`wiki/topics/`、`wiki/meta/` の旧配置も検出して読み書きできる。lint は旧配置を検出すると v2 への移行を促す警告を出す。
+移行には `wiki_migrate.py` を使う。コピー → 検証 → 切替の順に進め、移行元のデータは保持する。
+
 ## 既存 Wiki の移行
 
 1. `python scripts/wiki_migrate.py --dry-run` で変換と検証を試す。検証は一時ディレクトリで行う。
-2. `python scripts/wiki_migrate.py` を実行する。既定の移行先は `<wiki_root>-store`。`--to DIR` で変更できる。
+2. `python scripts/wiki_migrate.py` を実行する。移行先は v2 レイアウト（ストア形式）になり、既定のパスは `<wiki_root>-store`。`--to DIR` で変更できる。
 3. 移行ツールはページを共通形式でコピーし、atom/topic の件数と全ページの題で検索できることを確認してから、設定を `backend: folder` と絶対パスの `store_root` に切り替える。
 
 元の Wiki と `wiki_root` の設定は保持する。検証に失敗した場合、設定は切り替わらない。既にストア経由の Wiki や、既存ノートがある移行先は拒否する。SCHEMA.md と hot.md、queries.md、log.md の内容もコピーする。
@@ -94,14 +99,13 @@ wiki_root exists : True
 
 ```
 <wiki_root>/
-├── wiki/
-│   ├── atoms/                ← 個別トピックページ（概念・用語・人物・製品・組織）
-│   │   └── .gitkeep
-│   ├── topics/               ← テーマ別まとめページ
-│   │   └── .gitkeep
-│   └── meta/
-│       ├── hot.md            ← 最近のコンテキストキャッシュ（直近20件）
-│       └── queries.md        ← 価値あるクエリの記録（直近50件）
+├── atom/                     ← 個別トピックページ（概念・用語・人物・製品・組織）
+├── topic/                    ← 複数の atom を横断するまとめ・比較・分析ページ
+├── sources/                  ← 取り込み元の原文
+│   └── assets/               ← ページが参照する画像など
+├── meta/
+│   ├── hot.md                ← 最近のコンテキストキャッシュ（直近20件）
+│   └── queries.md            ← 価値あるクエリの記録（直近50件）
 ├── SCHEMA.md                 ← このWikiの構造・規約定義（LLMと共に育てる）
 ├── index.md                  ← 全ページの目録（1ページ1行の箇条書き）
 ├── log.md                    ← 操作ログ（追記専用）
@@ -111,4 +115,4 @@ wiki_root exists : True
 graphify を使うと、グラフが `graphify-out/` にできる（[ingest のグラフ更新](op-ingest.md#グラフを更新するgraphify-があるとき)）。
 Obsidian Vault に置くなら、Obsidian の除外ファイルに `graphify-out/` を足す。
 
-ソースデータは wiki_root 外で管理する（取り込み前に保全済みであることを前提とする）。
+ソースの原文は `wiki_root` 内の `sources/` に置き、変更しない。Markdown は取り込み時に `ingested` / `sha256` のフロントマターを付け、lint が本文の改変を検出する。

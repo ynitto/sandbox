@@ -10,30 +10,32 @@ wiki_lint.py — Wiki の整合性チェック
 import argparse
 import re
 import sys
+from collections import Counter, defaultdict
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+from knowledge_store import parse_note
 from wiki_init import INDEX_TEMPLATE
-from wiki_utils import (WIKI_KINDS, insert_into_section, load_config_or_exit, note_selector, require_store_root, resolve_wiki_root,
-                        store_call, store_mode, store_pages)
+from wiki_utils import (WIKI_KINDS, insert_into_section,
+                        load_config_or_exit, note_selector, page_dirs, require_store_root,
+                        resolve_wiki_root, sources_dir, store_call, store_mode, store_pages)
 
-EMPTY_PAGE_THRESHOLD = 100  # 本文がこれ以下の文字数は「空ページ」とみなす
+EMPTY_PAGE_THRESHOLD = 100  # 本文がこれ未満の文字数は「短小ページ」とみなす
+DEFAULT_STALE_DAYS = 180
+SOURCE_SUFFIXES = {".md", ".markdown", ".pdf", ".txt", ".rst", ".html", ".htm", ".docx"}
+SOURCE_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|mailto:)", re.IGNORECASE)
 
 
 def collect_wiki_pages(wiki_root: Path) -> list:
-    """wiki/ 以下の .md ページを収集する（meta/ を除く）。"""
-    wiki_dir = wiki_root / "wiki"
-    if not wiki_dir.exists():
-        return []
-    pages = []
-    for cat in ["atoms", "topics"]:
-        cat_dir = wiki_dir / cat
-        if cat_dir.exists():
-            for p in sorted(cat_dir.glob("*.md")):
-                if p.name != ".gitkeep":
-                    pages.append((cat, p))
-    return pages
+    """配置に応じてページを収集する。"""
+    return [
+        (section, kind, path)
+        for section, kind, directory in page_dirs(wiki_root)
+        for path in sorted(directory.glob("*.md"))
+        if path.is_file()
+    ]
 
 
 def get_index_links(wiki_root: Path) -> set:
@@ -45,28 +47,124 @@ def get_index_links(wiki_root: Path) -> set:
     return set(re.findall(r"\[\[([^\]]+)\]\]", text))
 
 
-def get_page_wikilinks(page_path: Path) -> set:
-    """ページ内の [[リンク]] を収集する。"""
-    text = page_path.read_text(encoding="utf-8")
-    return set(re.findall(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]", text))
+def registered_tags(schema: Path) -> set:
+    """SCHEMA.md のタグ分類から登録済みのタグを集める。"""
+    tags = set()
+    if not schema.is_file():
+        return tags
+    in_section = False
+    for line in schema.read_text(encoding="utf-8-sig").splitlines():
+        if line.startswith("## "):
+            if in_section:
+                break
+            in_section = line.rstrip() == "## タグ分類"
+        elif in_section:
+            stripped = line.strip()
+            if not stripped.startswith("- "):
+                continue
+            entry = stripped[2:].strip()
+            if not entry or entry.startswith("<!--"):
+                continue
+            quoted = re.search(r"`([^`]+)`", entry)
+            tags.add(quoted[1] if quoted else entry.split()[0])
+    return tags
 
 
-def get_body_length(page_path: Path) -> int:
-    """frontmatter を除いた本文の文字数を返す。"""
-    text = page_path.read_text(encoding="utf-8")
-    if text.startswith("---"):
-        end = text.find("---", 3)
-        if end != -1:
-            text = text[end + 3:]
-    return len(text.strip())
+def text_values(value) -> list:
+    """文字列またはリストから、空でない文字列を取り出す。"""
+    return [item for item in (value if isinstance(value, list) else [value])
+            if isinstance(item, str) and item]
 
 
-def lint_store(config: dict, fix: bool) -> None:
+def lint_records(records: list, root: Path, schema: Path, stale_days: int) -> list:
+    """ファイルとストアに共通するページの警告を返す。"""
+    warnings = []
+    tags = registered_tags(schema)
+    today = date.today()
+    titles_by_name = defaultdict(list)
+    aliases_by_name = defaultdict(list)
+
+    for path, meta in records:
+        for source in text_values(meta.get("sources")):
+            if SOURCE_URL.match(source):
+                continue
+            normalized = source.replace("\\", "/")
+            if ("/" in normalized or Path(normalized).suffix.lower() in SOURCE_SUFFIXES) \
+                    and not (root / normalized).exists():
+                warnings.append(f"[WARN] 出典が見つかりません: {path} → {source}")
+
+        verified = meta.get("last_verified")
+        if verified:
+            try:
+                age = (today - date.fromisoformat(str(verified))).days
+            except ValueError:
+                pass
+            else:
+                if age > stale_days:
+                    warnings.append(f"[WARN] 陳腐化の疑い: {path} (last_verified: {verified}、{age}日前)")
+
+        for tag in text_values(meta.get("tags")):
+            if tags and tag not in tags:
+                warnings.append(f"[WARN] 未登録タグ: {path} → {tag}（SCHEMA.md のタグ分類にありません）")
+
+        title = meta.get("title")
+        aliases = dict.fromkeys(text_values(meta.get("aliases")))
+        if isinstance(title, str) and title:
+            for other in titles_by_name[title]:
+                warnings.append(f"[WARN] タイトルの重複: {title} ({other}, {path})")
+            if title not in aliases:
+                for other in aliases_by_name[title]:
+                    warnings.append(f"[WARN] 別名の衝突: {title} ({other}, {path})")
+        for alias in aliases:
+            others = dict.fromkeys([*titles_by_name[alias], *aliases_by_name[alias]])
+            for other in others:
+                warnings.append(f"[WARN] 別名の衝突: {alias} ({other}, {path})")
+        if isinstance(title, str) and title:
+            titles_by_name[title].append(path)
+        for alias in aliases:
+            aliases_by_name[alias].append(path)
+    return warnings
+
+
+_WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
+
+
+def outgoing_titles(body: str) -> list:
+    """本文中の [[リンク]] からリンク先の題（末尾のファイル名部分）を重複なく返す。"""
+    titles = []
+    for match in _WIKILINK.findall(body):
+        title = re.sub(r"\.md$", "", match.strip().replace("\\", "/").rsplit("/", 1)[-1], flags=re.I)
+        if title and title not in titles:
+            titles.append(title)
+    return titles
+
+
+def lint_sources(root: Path) -> list:
+    """保存済み Markdown ソースの本文をハッシュと照合する。"""
+    warnings = []
+    for path in sorted(sources_dir(root).glob("*")):
+        if not path.is_file() or path.suffix.lower() not in (".md", ".markdown"):
+            continue
+        relative = path.relative_to(root)
+        try:
+            meta, body = parse_note(path.read_bytes().decode("utf-8-sig"))
+        except (ValueError, UnicodeError, OSError):
+            warnings.append(f"[WARN] フロントマターを解析できません: {relative}")
+            continue
+        if "sha256" in meta and str(meta["sha256"]) != sha256(body.encode("utf-8")).hexdigest():
+            warnings.append(f"[WARN] ソース改変の疑い: {relative} (sha256 が本文と一致しません)")
+    return warnings
+
+
+def lint_store(config: dict, fix: bool, stale_days: int = DEFAULT_STALE_DAYS) -> None:
     root = require_store_root(config)
     pages = store_pages(config, include_unknown=True)
     index_links = get_index_links(root)
     warnings = []
     unlisted = []
+    records = []
+    titles = Counter(page["title"] for page in pages)
+    known_titles = None
     for page in pages:
         title = page["title"]
         path = Path(page["path"]).relative_to(root)
@@ -74,11 +172,32 @@ def lint_store(config: dict, fix: bool) -> None:
         if title not in index_links:
             warnings.append(f"[WARN] 孤立ページ: {path} (index.mdに未登録)")
             unlisted.append(page)
-        for link in store_call(config, "links", selector)["broken"]:
+
+        if titles[title] > 1:
+            # タイトル指定で一意に取得できない場合は、一覧の実ファイルで識別する。
+            if page.get("id"):
+                note = store_call(config, "get", f"--id={page['id']}")
+            else:
+                try:
+                    meta, body = parse_note((root / path).read_text(encoding="utf-8-sig"))
+                except (ValueError, UnicodeError, OSError):
+                    warnings.append(f"[WARN] フロントマターを解析できません: {path}")
+                    continue
+                note = {"frontmatter": meta, "body": body}
+            if known_titles is None:
+                known_titles = {str(item["title"]).casefold() for item in store_call(config, "list") if item["title"]}
+            broken = [link for link in outgoing_titles(note["body"]) if link.casefold() not in known_titles]
+        else:
+            broken = store_call(config, "links", selector)["broken"]
+            note = store_call(config, "get", selector)
+        for link in broken:
             warnings.append(f"[WARN] リンク切れ: {path} → [[{link}]] ({link}.md が存在しない)")
-        length = len(store_call(config, "get", selector)["body"].strip())
+        length = len(note["body"].strip())
         if length < EMPTY_PAGE_THRESHOLD:
             warnings.append(f"[WARN] 短小ページ: {path} (本文 {length} 文字)")
+        records.append((path, note["frontmatter"]))
+    warnings.extend(lint_records(records, root, root / "SCHEMA.md", stale_days))
+    warnings.extend(lint_sources(root))
     if warnings:
         print("\n".join(warnings))
         print(f"\nエラー: 0, 警告: {len(warnings)}, 情報: 0")
@@ -104,13 +223,15 @@ def lint_store(config: dict, fix: bool) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Wiki の整合性チェック")
     parser.add_argument("--fix", action="store_true", help="修正可能な問題を自動修正する")
+    parser.add_argument("--stale-days", type=int, default=DEFAULT_STALE_DAYS,
+                        help="陳腐化を警告するまでの日数（既定: 180）")
     args = parser.parse_args()
 
     # 設定は引数を解釈したあとに読む（未初期化でも --help は出せるように）
     config = load_config_or_exit()
     if store_mode(config):
         try:
-            lint_store(config, args.fix)
+            lint_store(config, args.fix, args.stale_days)
         except RuntimeError as exc:
             print(f"[ERROR] {exc}", file=sys.stderr)
             sys.exit(1)
@@ -120,37 +241,44 @@ def main() -> None:
     pages = collect_wiki_pages(wiki_root)
     index_links = get_index_links(wiki_root)
 
-    # 全ページの stem セット（リンク解決用）
-    all_stems = {p.stem for _, p in pages}
+    # 解析に失敗したページもリンク先として扱う。
+    all_stems = {path.stem for _, _, path in pages}
 
     warnings = []
     infos = []
     errors = []
+    if any(path.relative_to(wiki_root).parts[0] == "wiki" for _, _, path in pages):
+        warnings.append(
+            "[WARN] 旧レイアウト: wiki/atoms・wiki/topics は v2 レイアウト（atom/・topic/）への移行が推奨されます"
+            "（python scripts/wiki_migrate.py で移行できます）"
+        )
 
-    # ---- チェック 1: 孤立ページ（index.md に未登録） ----
     orphan_pages = []
-    for cat, page_path in pages:
-        stem = page_path.stem
-        if stem not in index_links:
-            warnings.append(f"[WARN] 孤立ページ: wiki/{cat}/{page_path.name} (index.mdに未登録)")
+    records = []
+    for cat, kind, page_path in pages:
+        relative = page_path.relative_to(wiki_root)
+        try:
+            text = page_path.read_text(encoding="utf-8-sig")
+            meta, body = parse_note(text)
+        except (ValueError, UnicodeError, OSError):
+            warnings.append(f"[WARN] フロントマターを解析できません: {relative}")
+            continue
+        if page_path.stem not in index_links:
+            warnings.append(f"[WARN] 孤立ページ: {relative} (index.mdに未登録)")
             orphan_pages.append((cat, page_path))
-
-    # ---- チェック 2: リンク切れ ----
-    for cat, page_path in pages:
-        links = get_page_wikilinks(page_path)
-        for link in links:
-            if link not in all_stems:
-                warnings.append(
-                    f"[WARN] リンク切れ: wiki/{cat}/{page_path.name} → [[{link}]] ({link}.md が存在しない)"
-                )
-
-    # ---- チェック 3: 短小ページ ----
-    for cat, page_path in pages:
-        length = get_body_length(page_path)
+        for link in sorted(set(outgoing_titles(body)) - all_stems):
+            warnings.append(f"[WARN] リンク切れ: {relative} → [[{link}]] ({link}.md が存在しない)")
+        length = len(body.strip())
         if length < EMPTY_PAGE_THRESHOLD:
-            warnings.append(
-                f"[WARN] 短小ページ: wiki/{cat}/{page_path.name} (本文 {length} 文字)"
-            )
+            warnings.append(f"[WARN] 短小ページ: {relative} (本文 {length} 文字)")
+        if "kind" not in meta:
+            warnings.append(f"[WARN] kind がありません: {relative}")
+        elif meta["kind"] != kind:
+            warnings.append(f"[WARN] kind が配置と一致しません: {relative} (kind: {meta['kind']}, 配置: {kind})")
+        records.append((relative, meta))
+
+    warnings.extend(lint_records(records, wiki_root, wiki_root / "SCHEMA.md", args.stale_days))
+    warnings.extend(lint_sources(wiki_root))
 
     # ---- 結果表示 ----
     all_messages = errors + warnings + infos
@@ -166,21 +294,15 @@ def main() -> None:
     if args.fix and orphan_pages:
         print("\n--fix: 孤立ページを index.md に追加します...")
         index_path = wiki_root / "index.md"
-        index_text = index_path.read_text(encoding="utf-8")
         today = date.today().isoformat()
+        index_text = (index_path.read_text(encoding="utf-8") if index_path.exists()
+                      else INDEX_TEMPLATE.format(today=today))
 
         for cat, page_path in orphan_pages:
-            stem = page_path.stem
-            link = f"[[{stem}]]"
-            new_line = f"- {link}\n"
-            header_pat = re.compile(rf"^## {re.escape(cat)}\n", re.MULTILINE)
-            m = header_pat.search(index_text)
-            if m:
-                section_start = m.end()
-                next_h = re.search(r"^## ", index_text[section_start:], re.MULTILINE)
-                insert_pos = section_start + next_h.start() if next_h else len(index_text)
-                prefix = index_text[:insert_pos].rstrip("\n") + "\n"
-                index_text = prefix + new_line + index_text[insert_pos:]
+            link = f"[[{page_path.stem}]]"
+            updated = insert_into_section(index_text, cat, f"- {link}\n")
+            if updated is not None:
+                index_text = updated
                 print(f"  追加: {link} → {cat}")
             else:
                 print(f"  [SKIP] セクション '{cat}' が見つかりません")

@@ -37,7 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from knowledge_store import render_note
-from wiki_utils import (WIKI_KINDS, load_config_or_exit, load_registry, note_selector,
+from wiki_utils import (WIKI_KINDS, load_config_or_exit, load_registry, meta_dir, note_selector, page_dirs,
                         require_store_root, resolve_store_root, resolve_wiki_root, store_call,
                         store_mode, store_pages)
 
@@ -84,7 +84,7 @@ GRAPH_PATH = Path("graphify-out") / "graph.json"
 GRAPH_BUDGET = 1500
 GRAPH_TIMEOUT = 60
 # graphify query の出力からページを拾う（`NODE 自己注意 [src=wiki/atoms/transformer.md loc=L8 ...]`）
-_GRAPH_SRC_RE = re.compile(r"\[src=(wiki/(?:atoms|topics)/[^\s\]]+\.md)")
+_GRAPH_SRC_RE = re.compile(r"\[src=((?:wiki/(?:atoms|topics)|atom|topic)/[^\s\]]+\.md)")
 
 # 0 件ヒット時に近傍として提示する最大件数（採用ラインに届かなかった弱一致・
 # トークンが全く重ならなかった場合のアルファベット順フォールバックの両方に使う）
@@ -219,23 +219,14 @@ def _snippet(text: str, max_chars: int = 100) -> str:
 
 
 def collect_wiki_pages(wiki_root: Path, category: str = None) -> list:
-    """wiki/ 以下の .md ページを収集する。"""
-    wiki_dir = wiki_root / "wiki"
-    if not wiki_dir.exists():
-        return []
-
-    categories = ["atoms", "topics"]
-    if category:
-        categories = [c for c in categories if c == category]
-
-    pages = []
-    for cat in categories:
-        cat_dir = wiki_dir / cat
-        if cat_dir.exists():
-            for p in sorted(cat_dir.glob("*.md")):
-                if p.name != ".gitkeep":
-                    pages.append((cat, p))
-    return pages
+    """配置に応じて .md ページを収集する。"""
+    return [
+        (cat, path)
+        for cat, _, directory in page_dirs(wiki_root)
+        if not category or cat == category
+        for path in sorted(directory.glob("*.md"))
+        if path.is_file()
+    ]
 
 
 def _matched_lines(page_path: Path, query_tokens: set, max_lines: int = 3) -> list:
@@ -555,8 +546,8 @@ def cmd_show(args, wiki_root: Path) -> None:
     page_path = wiki_root / args.path
     if not page_path.exists():
         stem = Path(args.path).stem
-        for cat in ["atoms", "topics"]:
-            candidate = wiki_root / "wiki" / cat / f"{stem}.md"
+        for _, _, directory in page_dirs(wiki_root):
+            candidate = directory / f"{stem}.md"
             if candidate.exists():
                 page_path = candidate
                 break
@@ -675,8 +666,8 @@ def cmd_save_query(args, wiki_root: Path) -> None:
 
 
 def meta_path(args, root: Path, filename: str) -> Path:
-    directory = root if getattr(args, "store_config", None) is not None else root / "wiki"
-    return directory / "meta" / filename
+    directory = root / "meta" if getattr(args, "store_config", None) is not None else meta_dir(root)
+    return directory / filename
 
 
 def cmd_store_list(args, root: Path | None, config: dict) -> None:

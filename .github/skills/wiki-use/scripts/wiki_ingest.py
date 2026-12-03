@@ -3,6 +3,12 @@
 wiki_ingest.py — ソース取り込み支援スクリプト
 
 使い方:
+  python scripts/wiki_ingest.py copy --source <パス> [--url <URL>] [--name <ファイル名>]
+      ソースを sources/ に保存する
+
+  python scripts/wiki_ingest.py stamp --pages <ページパス...> [--verified]
+      ページの日付やフロントマターを更新する
+
   python scripts/wiki_ingest.py update-index --pages <page1.md> [<page2.md> ...]
       index.md に新規ページを登録する
 
@@ -30,13 +36,17 @@ import argparse
 import json
 import re
 import sys
+from hashlib import sha256
 from datetime import date, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 sys.path.insert(0, str(Path(__file__).parent))
+from knowledge_store import parse_note
 from wiki_init import INDEX_TEMPLATE
-from wiki_utils import (WIKI_KINDS, insert_into_section, load_config_or_exit, note_selector, require_store_root,
-                        resolve_wiki_root, store_call, store_mode, store_pages)
+from wiki_utils import (WIKI_KINDS, insert_into_section, load_config_or_exit, meta_dir, note_selector,
+                        require_store_root, resolve_wiki_root, sources_dir, store_call, store_mode,
+                        store_pages, upsert_frontmatter)
 
 HOT_MAX = 20
 BATCH_STATE_FILE = ".wiki-batch-state.json"
@@ -286,12 +296,13 @@ def cmd_update_index(args, wiki_root: Path, _config: dict) -> None:
     today = date.today().isoformat()
     index_text = index_path.read_text(encoding="utf-8")
 
+    categories = {"atom": "atoms", "atoms": "atoms", "topic": "topics", "topics": "topics"}
     for page_path_str in args.pages:
         page_path = Path(page_path_str)
         category = None
-        for part in page_path.parts:
-            if part in ("atoms", "topics"):
-                category = part
+        for part in page_path.parent.parts:
+            if part in categories:
+                category = categories[part]
                 break
 
         if category is None:
@@ -393,7 +404,7 @@ def cmd_update_hot(args, wiki_root: Path, _config: dict) -> None:
             action = "更新" if created and updated and updated != created else "作成"
             new_stems.append((note["title"], f"{updated or created or today} {action}"))
     else:
-        hot_path = wiki_root / "wiki" / "meta" / "hot.md"
+        hot_path = meta_dir(wiki_root) / "hot.md"
         if not hot_path.exists():
             print(f"[ERROR] hot.md が見つかりません: {hot_path}", file=sys.stderr)
             sys.exit(1)
@@ -429,12 +440,127 @@ def cmd_update_hot(args, wiki_root: Path, _config: dict) -> None:
     print(f"[OK] hot.md を更新しました（{len(merged)} 件）")
 
 
+def _write_atomic(path: Path, content: str) -> None:
+    """一時ファイル経由でファイルを置き換える（knowledge_store.write_atomic と同じ方式）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                            dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def source_header(text: str, body: str) -> list:
+    """取り込み時に付ける項目を除いたフロントマターの行を返す。"""
+    header = text[:len(text) - len(body)].splitlines(keepends=True)
+    return [line for line in header[1:-1] if not line.startswith(("ingested:", "sha256:", "source_url:"))]
+
+
+def cmd_copy(args, wiki_root: Path, _config: dict) -> None:
+    """ソースを保存し、Markdown には取り込み情報を付ける。"""
+    source = Path(args.source).expanduser()
+    name = source.name if args.name is None else args.name
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        raise RuntimeError(f"保存先にはファイル名を指定してください: {name}")
+    if args.url and args.url.splitlines() != [args.url]:
+        raise RuntimeError("ソース URL は1行で指定してください")
+
+    destination = sources_dir(wiki_root) / name
+    original = source.read_bytes()
+    existing = destination.read_bytes() if destination.exists() else None
+    content = original
+
+    if destination.suffix.lower() in (".md", ".markdown"):
+        text = original.decode("utf-8-sig")
+        _, body = parse_note(text)
+        if existing is not None:
+            stored_text = existing.decode("utf-8-sig")
+            _, stored_body = parse_note(stored_text)
+            if body != stored_body or source_header(text, body) != source_header(stored_text, stored_body):
+                raise RuntimeError(f"内容が異なるファイルが既にあります: sources/{name}")
+            text = stored_text
+        updates = {"ingested": date.today().isoformat(), "sha256": sha256(body.encode("utf-8")).hexdigest()}
+        if args.url is not None:
+            updates["source_url"] = args.url
+        saved_bytes = existing if existing is not None else original
+        encoding = "utf-8-sig" if saved_bytes.startswith(b"\xef\xbb\xbf") else "utf-8"
+        content = upsert_frontmatter(text, updates).encode(encoding)
+    elif existing is not None and existing != original:
+        raise RuntimeError(f"内容が異なるファイルが既にあります: sources/{name}")
+
+    if content != existing:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            try:
+                temporary.write(content)
+                temporary.close()
+                if existing is None:
+                    # 同名ファイルが並行して作られても上書きしない。
+                    destination.hardlink_to(temporary_path)
+                else:
+                    temporary_path.replace(destination)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+    print(f"[OK] sources/{name} に保存しました")
+
+
+def cmd_stamp(args, wiki_root: Path, _config: dict) -> None:
+    """実ファイルのフロントマターに日付などを記録する。"""
+    root = wiki_root.resolve()
+    today = date.today().isoformat()
+    kinds = {("atom",): "atom", ("topic",): "topic",
+             ("wiki", "atoms"): "atom", ("wiki", "topics"): "topic"}
+    for name in args.pages:
+        relative = Path(name)
+        path = (root / relative).resolve()
+        if relative.is_absolute() or not path.is_relative_to(root):
+            raise RuntimeError(f"Wiki ルートからの相対パスを指定してください: {name}")
+        raw = path.read_bytes()
+        text = raw.decode("utf-8-sig")
+        meta, _ = parse_note(text)
+        updates = {"updated": today}
+        if "created" not in meta:
+            updates.update(created=today, last_verified=today)
+        elif args.verified:
+            updates["last_verified"] = today
+        elif "last_verified" not in meta:
+            updates["last_verified"] = str(meta["created"])
+        if "confidence" not in meta:
+            sources = meta.get("sources")
+            count = len(sources) if isinstance(sources, list) else int(bool(sources))
+            updates["confidence"] = "medium" if count >= 2 else "low"
+        if "kind" not in meta:
+            parts = path.relative_to(root).parent.parts
+            for prefix, kind in kinds.items():
+                if parts[:len(prefix)] == prefix:
+                    updates["kind"] = kind
+                    break
+        bom = "\ufeff" if raw.startswith(b"\xef\xbb\xbf") else ""
+        _write_atomic(path, bom + upsert_frontmatter(text, updates))
+        print(f"  スタンプ: {name}")
+    print(f"[OK] {len(args.pages)} ページにスタンプしました")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="ソース取り込み支援スクリプト",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    p_copy = subparsers.add_parser("copy", help="ソースを保存する")
+    p_copy.add_argument("--source", required=True, help="元ファイルのパス")
+    p_copy.add_argument("--url", help="ソースの URL")
+    p_copy.add_argument("--name", help="保存先のファイル名")
+
+    p_stamp = subparsers.add_parser("stamp", help="ページの日付やフロントマターを更新する")
+    p_stamp.add_argument("--pages", nargs="+", required=True, help="Wiki ルートからの相対パス")
+    p_stamp.add_argument("--verified", action="store_true", help="出典と照合した日を更新する")
 
     # update-index
     p_idx = subparsers.add_parser("update-index", help="index.md に新規ページを登録する")
@@ -491,6 +617,8 @@ def main() -> None:
             "the following arguments are required: --pages")
 
     dispatch = {
+        "copy": cmd_copy,
+        "stamp": cmd_stamp,
         "update-index": cmd_update_index,
         "log": cmd_log,
         "update-hot": cmd_update_hot,
@@ -505,7 +633,7 @@ def main() -> None:
         else:
             wiki_root = resolve_wiki_root(config)
         dispatch[args.command](args, wiki_root, config)
-    except RuntimeError as exc:
+    except (RuntimeError, OSError, UnicodeError, ValueError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         sys.exit(1)
 

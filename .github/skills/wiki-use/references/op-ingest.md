@@ -1,7 +1,7 @@
 # ingest — ソースを取り込む
 
 ingest はこのスキルの中核操作。**エージェントが** ソースを読み込み、Wiki ページを生成・更新する。
-ソースデータは取り込み前に保全済みであることを前提とする（コピーは行わない）。
+ソースは `python scripts/wiki_ingest.py copy --source <パス> [--url <URL>]` で `wiki_root` 内の `sources/` に保全してから取り込む。すでに `sources/` にあるファイルはそのまま使う。原文は変更しない。
 
 > **自動 ingest（ユーザーへの確認不要）**
 > ユーザーが URL やドキュメントファイルを示して「読んで」「まとめて」「調べて」などと言ったとき、
@@ -79,6 +79,8 @@ python scripts/wiki_query.py list-pages
 既存ページの一覧と概要を確認し、重複・関連ページを把握する。
 （バッチの最初の 1 回のみ実行すればよい）
 
+ソースを読む前に、各ファイルを `copy` で `sources/` に保存する。URL の場合は取得した原文をファイルに保存し、そのパスと `--url <URL>` を渡す。以降は `sources/` の保存先を使う。
+
 ### ステップ 2: ソースを読み込み、Wiki ページを生成・更新（エージェントが実行）
 
 **2-1. ソースを精読する**
@@ -88,11 +90,13 @@ python scripts/wiki_query.py list-pages
 **2-2. トピックを抽出する**
 ソースから以下を列挙する:
 
-- **atoms** (`wiki/atoms/`): 「〜とは何か・誰か」と1文で答えられる個別トピック
+- **atom** (`atom/`): 「〜とは何か・誰か」と1文で答えられる個別トピック
   例: 概念・用語・人物・製品・組織など。フロントマターの `type:` で分類する
   `type` の値: `concept` | `term` | `person` | `organization` | `product`
-- **topics** (`wiki/topics/`): 複数のatomsを横断するまとめ・比較・分析
+- **topic** (`topic/`): 複数の atom を横断するまとめ・比較・分析
   例: ある技術の歴史、複数手法の比較、領域全体の概観など
+
+旧レイアウトの Wiki では、それぞれ `wiki/atoms/` と `wiki/topics/` に置く。
 
 **2-3. 既存ページとの照合**
 各概念について既存ページの有無を確認する（`wiki_query.py search` を使う）。
@@ -110,6 +114,14 @@ python scripts/wiki_query.py list-pages
 
 発行日不明の場合は注記不要。
 
+作成・更新後に、対象ページの Wiki 相対パスを渡してスタンプする。
+
+```bash
+python scripts/wiki_ingest.py stamp --pages <ページのパス...>
+```
+
+`updated` が当日の日付になり、未設定の `kind` は配置から補われる。新規ページの `created` と `last_verified` は作成日になり、既存ページで `last_verified` が未設定の場合は `created` の日付で補う。未設定の `confidence` はソース1件以下なら low、2件以上なら medium になる。主張を出典と照合した場合は `--verified` を付けて `last_verified` も当日の日付に進める。
+
 **2-5. クロスリファレンスを追加する**
 - 新規ページを参照するページがあれば `[[ページ名]]` リンクを追記する
 - 関連概念ページ同士を `## 関連` セクションでつなぐ
@@ -117,8 +129,8 @@ python scripts/wiki_query.py list-pages
 ### ステップ 3: index.md・log.md・hot.md を更新する
 
 ```bash
-# index.md に新規ページを登録（atoms/ または topics/ のパスを渡す）
-python scripts/wiki_ingest.py update-index --pages <作成したページのパスリスト>
+# index.md に新規ページを登録（atom/ または topic/ のパスを渡す）
+python scripts/wiki_ingest.py update-index --pages atom/attention-mechanism.md topic/transformer-introduction.md
 
 # log.md に操作を記録（バッチ内の各ソースごとに実行）
 python scripts/wiki_ingest.py log \
@@ -180,7 +192,7 @@ python scripts/wiki_ingest.py verify-completion --source <フォルダパス>
    index.md
    log.md
    SCHEMA.md
-   wiki/meta/
+   meta/
    ```
 
 2. `wiki_root` に移り、graphify スキルで `/graphify . --update`（グラフがまだ無ければ `/graphify . --no-viz`）を実行する。
@@ -194,12 +206,12 @@ python scripts/wiki_ingest.py verify-completion --source <フォルダパス>
 
 | 状況 | 判断 |
 |------|------|
-| ソースに固有の新しい概念・用語がある | `atoms/` に新規ページを作成する |
-| 人物・製品・組織名が登場する | `atoms/` に新規ページを作成する（type: person / product / organization） |
+| ソースに固有の新しい概念・用語がある | `atom/` に新規ページを作成する |
+| 人物・製品・組織名が登場する | `atom/` に新規ページを作成する（type: person / product / organization） |
 | 既存ページの概念にソースが新情報を提供 | 既存ページに追記・更新する |
 | 既存ページとほぼ同じ内容 | 既存ページに出典として追記するだけ |
 | 非常に小さな補足情報 | 関連ページの「関連」セクションに1行追記 |
-| 複数atomsを横断するまとめ・比較 | `topics/` に作成 |
+| 複数の atom を横断するまとめ・比較 | `topic/` に作成 |
 
 ## ページの長さの目安
 
