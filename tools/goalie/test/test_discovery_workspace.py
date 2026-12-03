@@ -76,7 +76,7 @@ class WorkspaceDiscoveryTests(unittest.TestCase):
         self.assertEqual(state["discovery_origin"], {
             "proposal_id": "p1", "from_workspace": str(self.ws),
             "signal_ids": [item["signal_id"] for item in self.evidence[self.label]],
-            "source_paths": [str(self.sources / "plan.md")],
+            "source_paths": [discovery.path_key(self.sources / "plan.md")],
         })
 
     def test_one_shot_done_condition(self):
