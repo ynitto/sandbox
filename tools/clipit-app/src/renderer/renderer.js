@@ -19,6 +19,9 @@ let savingNotes = false;
 let activeTab = "history";
 let commands = [];
 let toolResult;
+let formattedOutput;
+let formatRequest = 0;
+let toolBusy = false;
 let pointer = null;
 let refreshing = false;
 let refreshPending = false;
@@ -121,7 +124,7 @@ function updateActions() {
   byId("quick-text").hidden = clip?.kind !== "text";
   byId("quick-image").hidden = clip?.kind !== "image";
   byId("quick-note").disabled = savingNotes;
-  byId("quick-tools").disabled = !commands.length;
+  byId("quick-tools").disabled = !byId("output-format").options.length;
   byId("paste-clip").disabled = byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
@@ -281,10 +284,16 @@ byId("quick-note").onclick = perform(async () => {
 });
 byId("quick-tools").onclick = () => {
   const clip = selectedClip();
-  if (clip?.kind !== "text" || !commands.length) return;
+  if (clip?.kind !== "text" || toolBusy) return;
   byId("stdin").value = clip.text;
+  byId("command").value = "";
+  if (/^\s*(?:\[|\{)/.test(clip.text)) byId("output-format").value = "json";
+  else if (clip.text.includes("\t")) byId("output-format").value = "tsv";
+  else byId("output-format").value = "raw";
+  clearToolOutput();
+  updateUsage();
   selectTab("tools");
-  byId("command").focus();
+  byId("output-format").focus();
 };
 
 async function saveText(text, message, reveal = false) {
@@ -506,9 +515,21 @@ function updateUsage() {
   byId("usage").textContent = command?.usage ?? "";
   byId("tool-example").textContent = example;
   byId("tool-example-row").hidden = !example;
+  byId("tool-options").hidden = !command;
+  byId("stdin").placeholder = command ? "コマンドへの標準入力（必要な場合）" : "変換するデータを入力";
+  byId("run-tool").textContent = command ? "実行してコピー" : "変換してコピー";
 }
 
-byId("command").onchange = updateUsage;
+function clearToolOutput() {
+  formatRequest++;
+  toolResult = formattedOutput = undefined;
+  byId("tool-output").hidden = true;
+  byId("copy-tool").disabled = byId("save-tool").disabled = true;
+  status("");
+}
+
+byId("command").onchange = () => { clearToolOutput(); updateUsage(); };
+byId("stdin").oninput = byId("argv").oninput = clearToolOutput;
 byId("fill-example").onclick = () => {
   const select = byId("command");
   const command = commands.find(({ name }) => name === select.value);
@@ -520,36 +541,105 @@ byId("fill-example").onclick = () => {
 
   select.value = command.name;
   byId("argv").value = command.example.slice(prefix.length);
+  clearToolOutput();
 };
-byId("tool-form").onsubmit = perform(async () => {
-  if (byId("run-tool").disabled) return;
-  const argv = splitArguments(byId("argv").value);
-  byId("run-tool").disabled = true;
-  byId("save-tool").disabled = true;
-  toolResult = null;
-  byId("tool-output").hidden = true;
-  status("コマンドを実行しています…");
-  try {
-    toolResult = await request(api.runCommand(byId("command").value, argv, byId("stdin").value));
-    byId("exit-code").textContent = toolResult.code;
-    byId("stdout").textContent = toolResult.stdout;
-    byId("stderr").textContent = toolResult.stderr;
-    byId("tool-output").hidden = false;
-    byId("save-tool").disabled = !toolResult.stdout;
-    status("");
-  } finally {
-    byId("run-tool").disabled = false;
+
+async function renderOutput() {
+  const generation = ++formatRequest;
+  const result = toolResult;
+  formattedOutput = undefined;
+  byId("copy-tool").disabled = byId("save-tool").disabled = true;
+  if (!result) return;
+  const diagnostics = byId("tool-diagnostics");
+  byId("tool-output").hidden = false;
+  byId("stdout").textContent = "";
+  diagnostics.hidden = result.code === 0 && !result.stderr;
+  diagnostics.open = result.code !== 0;
+  byId("exit-code").textContent = result.code;
+  byId("stderr").textContent = result.stderr;
+  if (result.code !== 0) {
+    status("処理が失敗したため、クリップボードは変更していません。");
+    return;
   }
+  if (!result.stdout.trim()) {
+    status("コピーできる結果がありません。");
+    return;
+  }
+  try {
+    const text = await request(api.formatOutput(result.stdout, byId("output-format").value, result.command));
+    if (generation !== formatRequest) return;
+    formattedOutput = text;
+    byId("stdout").textContent = text;
+    byId("copy-tool").disabled = byId("save-tool").disabled = !text.trim();
+    status("");
+  } catch (error) {
+    if (generation === formatRequest) status(error.message + " クリップボードは変更していません。");
+  }
+}
+
+async function copyToolOutput() {
+  if (!formattedOutput?.trim()) return;
+  await request(api.copyOutput(formattedOutput));
+  status("貼り付け用にコピーしました。");
+  if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
+}
+
+async function runTool(copy) {
+  if (toolBusy) return;
+  clearToolOutput();
+  const name = byId("command").value;
+  const argv = name ? splitArguments(byId("argv").value) : [];
+  const stdin = byId("stdin").value;
+  toolBusy = true;
+  byId("tool-fields").disabled = true;
+  status(name ? "コマンドを実行しています…" : "データを変換しています…");
+  try {
+    toolResult = name ? { ...await request(api.runCommand(name, argv, stdin)), command: name } :
+      { code: 0, stdout: stdin, stderr: "" };
+    await renderOutput();
+    if (copy) await copyToolOutput();
+  } finally {
+    toolBusy = false;
+    byId("tool-fields").disabled = false;
+  }
+}
+byId("tool-form").onsubmit = perform(() => runTool(true));
+byId("tool-form").onkeydown = (event) => {
+  if (!event.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey) &&
+      !byId("tool-fields").disabled) {
+    void perform(() => runTool(true))(event);
+  }
+};
+byId("preview-tool").onclick = perform(() => runTool(false));
+byId("output-format").onchange = perform(renderOutput);
+byId("copy-tool").onclick = perform(copyToolOutput);
+byId("save-tool").onclick = perform(async () => {
+  if (formattedOutput?.trim()) await saveText(formattedOutput, "変換結果を履歴に追加しました。");
 });
-byId("save-tool").onclick = perform(() => saveText(toolResult.stdout, "標準出力を履歴に追加しました。"));
 
 async function loadCommands() {
   try {
     const result = await request(api.listCommands());
     commands = result.commands;
-    byId("tool-reason").textContent = result.reason ?? (commands.length ? "" : "実行できるコマンドがありません。");
-    byId("command").replaceChildren(...commands.map(({ name, help }) => new Option(name + " — " + help, name)));
-    byId("tool-fields").disabled = !commands.length;
+    byId("tool-reason").textContent = result.reason ?? "";
+    const convert = new Option("入力データの形式を変換", "");
+    const groups = [
+      { label: "データ生成", names: ["uuid", "ulid", "pw", "qr"] },
+      { label: "加工・変換", names: ["json", "yaml", "table", "case", "b64", "b32", "lines", "url"] },
+    ];
+    const items = [convert];
+    const appendGroup = (label, entries) => {
+      if (!entries.length) return;
+      const group = document.createElement("optgroup");
+      group.label = label;
+      group.append(...entries.map(({ name, help }) => new Option(name + " — " + help, name)));
+      items.push(group);
+    };
+    for (const { label, names } of groups) appendGroup(label, commands.filter(({ name }) => names.includes(name)));
+    appendGroup("その他のdevkitコマンド", commands.filter(({ name }) => !groups.some(({ names }) => names.includes(name))));
+    byId("command").replaceChildren(...items);
+    byId("output-format").replaceChildren(...result.formats.map(({ id, label }) => new Option(label, id)));
+    byId("tool-fields").disabled = false;
     updateUsage();
     updateActions();
   } catch (error) {

@@ -8,3 +8,4 @@ require("./helper.test");
 require("./devkitClient.test");
 require("./panel-layout.test");
 require("./annotation-geometry.test");
+require("./formats.test");

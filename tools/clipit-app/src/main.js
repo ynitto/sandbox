@@ -11,6 +11,7 @@ const { evaluate } = require("./calc");
 const { translate } = require("./translate");
 const { resolveHelperCommand, createHelperClient } = require("./helper");
 const { loadDevkit } = require("./devkitClient");
+const { FORMATS, formatOutput } = require("./formats");
 const { panelBounds, annotationBounds } = require("./panel-layout");
 
 app.setName("ClipIt");
@@ -115,7 +116,8 @@ function start() {
       clipboardKey = imageFingerprint(written.isEmpty() ? image : written);
     } else {
       clipboard.writeText(text);
-      clipboardKey = text ? "text:" + text : null;
+      const written = clipboard.readText();
+      clipboardKey = written ? "text:" + written : null;
     }
   }
 
@@ -341,11 +343,22 @@ function start() {
       return result.text;
     });
     handle("calc:evaluate", ({ expression }) => evaluate(expression));
-    handle("devkit:list", () => ({ commands: devkit?.listCommands() ?? [], reason: devkitError }));
+    handle("devkit:list", () => ({ commands: devkit?.listCommands() ?? [], reason: devkitError, formats: FORMATS }));
     handle("devkit:run", async ({ name, argv, stdin }) => {
       if (!devkit) throw new Error(devkitError);
-      const { code, stdout, stderr } = await devkit.runCommand(name, argv, { stdin });
+      const { code, stdout, stderr, stdoutBuffer } = await devkit.runCommand(name, argv, { stdin });
+      if (stdoutBuffer) {
+        try { new TextDecoder("utf-8", { fatal: true }).decode(stdoutBuffer); }
+        catch { throw new Error("コマンド結果がUTF-8テキストではないため、クリップボード用に変換できません。"); }
+      }
       return { code, stdout, stderr };
+    });
+    handle("tools:format", ({ text, format, command }) => formatOutput(text, format, command));
+    handle("tools:copy", ({ text }) => {
+      if (typeof text !== "string" || !text.trim() || text.includes("\0") || text.length > 8 * 1024 * 1024) {
+        throw new Error("コピーできるテキストの結果がありません。");
+      }
+      writeClipboard(text);
     });
     handle("panel:hide", () => panel.hide());
     handle("panel:expanded", ({ value }) => {

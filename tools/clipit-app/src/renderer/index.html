@@ -42,7 +42,7 @@
           <button id="quick-calc" title="選択中のコピーを式として計算">電卓で計算</button>
           <button id="translate" title="翻訳サービスに選択中のテキストを送信">翻訳</button>
           <button id="quick-note">メモに追加</button>
-          <button id="quick-tools">ツールの入力に使う</button>
+          <button id="quick-tools">貼り付け用に変換</button>
         </div>
         <div id="quick-image" class="row" hidden>
           <button id="annotate">注目点をつける</button>
@@ -93,24 +93,35 @@
       <form id="tool-form">
         <fieldset id="tool-fields" disabled>
           <div class="row">
-            <select id="command" aria-label="コマンド"></select>
+            <label>処理 <select id="command"></select></label>
+            <label>貼り付け形式 <select id="output-format"></select></label>
+          </div>
+          <details id="tool-options" hidden>
+            <summary>引数・使用例</summary>
             <input id="argv" class="grow" placeholder="引数" aria-label="引数">
-            <button id="run-tool">実行</button>
-            <button id="save-tool" type="button" disabled>結果をクリップに保存</button>
+            <pre id="usage"></pre>
+            <div id="tool-example-row" class="row" hidden>
+              <pre id="tool-example"></pre>
+              <button id="fill-example" type="button">例を入力</button>
+            </div>
+          </details>
+          <textarea id="stdin" rows="3" placeholder="変換するデータを入力" aria-label="入力データ"></textarea>
+          <div class="row tool-actions">
+            <button id="run-tool" title="Ctrl+Enter">変換してコピー</button>
+            <button id="preview-tool" type="button">プレビュー</button>
           </div>
-          <pre id="usage"></pre>
-          <div id="tool-example-row" class="row" hidden>
-            <pre id="tool-example"></pre>
-            <button id="fill-example" type="button">例を入力</button>
-          </div>
-          <textarea id="stdin" rows="2" placeholder="標準入力" aria-label="標準入力"></textarea>
         </fieldset>
       </form>
       <div id="tool-reason"></div>
       <div id="tool-output" class="scroll" hidden>
-        <div>終了コード <output id="exit-code"></output></div>
-        <div>標準出力</div><pre id="stdout" tabindex="0"></pre>
-        <div>標準エラー</div><pre id="stderr" tabindex="0"></pre>
+        <div class="row"><strong>貼り付け内容</strong>
+          <button id="copy-tool" type="button" disabled>結果をコピー</button>
+          <button id="save-tool" type="button" disabled>履歴にも追加</button>
+        </div>
+        <pre id="stdout" tabindex="0"></pre>
+        <details id="tool-diagnostics" hidden><summary>実行の詳細（終了コード <output id="exit-code"></output>）</summary>
+          <pre id="stderr" tabindex="0"></pre>
+        </details>
       </div>
     </section>
   </main>

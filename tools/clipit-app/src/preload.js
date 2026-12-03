@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld("clipit", {
   evaluate: (expression) => ipcRenderer.invoke("calc:evaluate", { expression }),
   listCommands: () => ipcRenderer.invoke("devkit:list"),
   runCommand: (name, argv, stdin) => ipcRenderer.invoke("devkit:run", { name, argv, stdin }),
+  formatOutput: (text, format, command) => ipcRenderer.invoke("tools:format", { text, format, command }),
+  copyOutput: (text) => ipcRenderer.invoke("tools:copy", { text }),
   hide: () => ipcRenderer.invoke("panel:hide"),
   setExpanded: (value) => ipcRenderer.invoke("panel:expanded", { value }),
   setKeepOpen: (value) => ipcRenderer.invoke("panel:keep-open", { value }),

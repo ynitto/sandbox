@@ -162,7 +162,11 @@ canvas {
 .note-row label { display: flex; align-items: center; gap: .35rem; flex: 1; }
 .note-row input:checked + span { text-decoration: line-through; }
 #tool-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
-#command { max-width: min(100%, 36rem); }
+#command { max-width: min(68vw, 34rem); }
+#tool-fields label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+#tool-options, #stdin, .tool-actions { margin-top: .4rem; }
+#run-tool { color: #fff; background: #075cad; border-color: #075cad; }
+#run-tool:not(:disabled):hover { background: #064f95; }
 #stdin { display: block; width: 100%; resize: vertical; }
 pre { margin: .25rem 0; }
 #tool-output pre { background: var(--surface); min-height: 1rem; }
