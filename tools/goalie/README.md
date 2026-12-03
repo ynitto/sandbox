@@ -150,8 +150,10 @@ GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経
 前回の送信結果が不明な場合は再送しません。分岐に当てはまらない反応や、アレンジの範囲を超える内容は、
 理由を添えて下書きで止め、人の判断を待ちます。
 
-卒業と降格は、返信の確認・送信をヒットとし、却下・停止・結果不明を外れとして集計します。
-既定では 5 件以上かつヒット率 80% 以上で卒業し、卒業後は 3 件以上かつ 50% 未満で確認ありに戻ります。
+卒業と降格は、送信の完了をヒットとし、却下・停止・結果不明を外れとして集計します
+（確認への了承は、送信が完了するまで数えません）。
+既定では 5 件以上かつヒット率 80% 以上で卒業し、卒業後は卒業してからの実績が
+3 件以上かつ 50% 未満で確認ありに戻ります。
 登録時に明示した自動送信は降格の対象外です。
 
 ### Phase 3 の実装範囲
@@ -249,6 +251,7 @@ GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経
     "precedent_limit": 3,
     "pattern_graduation_min_count": 5,
     "pattern_graduation_min_rate": 0.8,
+    "pattern_demotion_min_count": 3,
     "pattern_demotion_rate": 0.5
   },
   "done_check": ["python", "check.py"]
@@ -273,7 +276,8 @@ GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経
   前例に従うときは ID と理由を記録し、異なる判断をするときは通常どおり質問します。
   作用の承認段はこれまでどおり policy に従います。
 - `delegation.pattern_graduation_min_count` と `delegation.pattern_graduation_min_rate`：返信予約の卒業に必要な件数とヒット率。
-  `delegation.pattern_demotion_rate` は、卒業後に確認ありへ戻すヒット率の境目です。
+  `delegation.pattern_demotion_min_count` と `delegation.pattern_demotion_rate` は、卒業してからの実績で
+  確認ありへ戻す件数とヒット率の境目です。
   これらの閾値を省略すると、上の例に示した既定値が適用されます。
 - `done_check`：完了の検査。目標のフォルダで動かし、終了コード 0 で完了にします。空なら、完了は人が確かめます。
 - `proactive_per_day`・`proactive_idle_min`・`tools`：下の「手の空いた時間に調べる」と「ツールを止める」。

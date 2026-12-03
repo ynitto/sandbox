@@ -98,7 +98,8 @@ class DelegationPhase2Test(unittest.TestCase):
             self.assertEqual(goalie.main(["approval-report", "--dir", str(folder)]), 0)
         self.assertIn("質問: 1 件、ヒット 0 件", out.getvalue())
         self.assertIn("自動追従: 2 件（うち覆し 1 件）", out.getvalue())
-        self.assertIn("返信予約: 3 件、ヒット 2 件", out.getvalue())
+        # confirmed は数えず、終端の sent / unknown だけで集計する。
+        self.assertIn("返信予約: 2 件、ヒット 1 件", out.getvalue())
         self.assertIn("現在の段階: 確認あり", out.getvalue())
 
     def test_precedents_across_work_use_latest_judgment_and_prioritize_misses(self):
@@ -174,8 +175,10 @@ class DelegationPhase2Test(unittest.TestCase):
         stopped = self.act(folder)["questions"][-1]
         state = self.answer(folder, f"{question['id']} 送る")
         self.assertNotIn("reply_send", state)
+        self.assertEqual(self.journal(folder, "reply")[-1]["result"], "stale")
         state = self.answer(folder, f"{stopped['id']} 送る")
         self.assertNotIn("reply_send", state)
+        self.assertNotIn("reply_draft", state)
         self.assertEqual(self.journal(folder, "reply")[-1]["result"], "stopped-answered")
 
     def test_interrupted_send_is_unknown_and_is_not_repeated(self):
@@ -203,11 +206,32 @@ class DelegationPhase2Test(unittest.TestCase):
         self.assertEqual(state["reply_send"]["status"], "sent")
         self.assertEqual([row["result"] for row in self.journal(folder, "reply")], ["sending", "sent"])
 
+    def test_confirmed_send_counts_as_one_processed_reply(self):
+        folder = self.work(send_permission="confirm")
+        question, = self.propose_reply(folder)["questions"]
+        self.answer(folder, f"{question['id']} 送る")
+        self.act(folder)
+        rows = self.journal(folder, "reply")
+        self.assertEqual([row["result"] for row in rows], ["draft", "confirmed", "sent"])
+        self.assertEqual(goalie.reply_hit_counts(rows), (1, 1))
+
+    def test_unknown_send_blocks_confirmed_queueing(self):
+        folder = self.work(send_permission="confirm")
+        question, = self.propose_reply(folder)["questions"]
+        state = goalie.load_state(folder)
+        state["reply_send"] = {"status": "unknown", "branch": "accept", "body": "前の返信",
+                               "comment": "前の返信", "at": goalie.iso(self.ts), "via": "auto"}
+        goalie.save_state(folder, state)
+        state = self.answer(folder, f"{question['id']} 送る")
+        self.assertEqual(state["reply_send"]["status"], "unknown")
+        self.assertIn("reply_draft", state)
+        self.assertEqual(self.journal(folder, "reply")[-1]["result"], "blocked")
+
     def test_pattern_graduates_and_demotes_with_explicit_auto_exempt(self):
         folder = self.work(send_permission="confirm")
         goalie.write_json(self.ws / "policy.json", {"delegation": {"pattern_graduation_min_count": 3}})
         for _ in range(3):
-            goalie.append_journal(folder, {"kind": "reply", "result": "confirmed"}, self.ts)
+            goalie.append_journal(folder, {"kind": "reply", "result": "sent"}, self.ts)
         self.assertEqual(self.act(folder)["pattern"]["delegation"], "auto")
         self.assertEqual(self.propose_reply(folder)["reply_send"]["status"], "sent")
         for _ in range(5):
@@ -220,3 +244,14 @@ class DelegationPhase2Test(unittest.TestCase):
             goalie.append_journal(explicit, {"kind": "reply", "result": "rejected"}, self.ts)
         self.assertEqual(self.act(explicit)["pattern"]["delegation"], "auto")
         self.assertEqual(self.journal(explicit, "pattern"), [])
+
+    def test_demotion_uses_only_post_graduation_results(self):
+        folder = self.work(send_permission="confirm")
+        goalie.write_json(self.ws / "policy.json", {"delegation": {"pattern_graduation_min_count": 3}})
+        for _ in range(10):
+            goalie.append_journal(folder, {"kind": "reply", "result": "sent"}, self.ts)
+        self.assertEqual(self.act(folder)["pattern"]["delegation"], "auto")
+        for _ in range(3):
+            goalie.append_journal(folder, {"kind": "reply", "result": "rejected"}, self.ts)
+        # 全履歴では 10/13 で下回らないが、卒業後だけなら 0/3 で降格する。
+        self.assertEqual(self.act(folder)["pattern"]["delegation"], "confirm")

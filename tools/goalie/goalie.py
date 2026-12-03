@@ -108,6 +108,7 @@ DEFAULT_POLICY = {
         "precedent_limit": 3,
         "pattern_graduation_min_count": 5,
         "pattern_graduation_min_rate": 0.8,
+        "pattern_demotion_min_count": 3,
         "pattern_demotion_rate": 0.5,
     },
     "done_check": [],
@@ -857,21 +858,32 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
 
 def take_reply_send_answer(d: Path, state: dict, q: dict, answer: str, ts: float) -> None:
     row = {"kind": "reply", "branch": q.get("reply_branch")}
+    latest = next((item for item in reversed(state["questions"]) if item.get("reply_result")), None)
     if q.get("reply_result") == "stopped":
         append_journal(d, {**row, "result": "stopped-answered", "answer": answer}, ts)
-    elif q.get("reply_result") == "draft":
-        send = answer_matches(answer, "送る")
-        append_journal(d, {**row, "result": "confirmed" if send else "rejected"}, ts)
-        # 古い確認への回答で、後から作った下書きを消したり送ったりしない。
-        latest = next(item for item in reversed(state["questions"]) if item.get("reply_result"))
-        if latest is not q:
-            return
-        draft = state.pop("reply_draft", None) or {}
-        if send and draft.get("body"):
-            body = draft["body"]
-            state["reply_send"] = {"status": "queued", "branch": draft["branch"], "body": body,
-                                   "comment": reply_send_comment(state.get("pattern") or {}, body),
-                                   "at": iso(ts), "via": "confirmed"}
+        if latest is q:
+            state.pop("reply_draft", None)      # 止めた下書きは回答をもって片付ける
+        return
+    if q.get("reply_result") != "draft":
+        return
+    if latest is not q:
+        # 古い確認への回答は送信も集計もしない（新しい下書きが優先）。
+        append_journal(d, {**row, "result": "stale", "answer": answer}, ts)
+        return
+    send = answer_matches(answer, "送る")
+    append_journal(d, {**row, "result": "confirmed" if send else "rejected"}, ts)
+    draft = state.pop("reply_draft", None) or {}
+    if not send or not draft.get("body"):
+        return
+    if (state.get("reply_send") or {}).get("status") in ("sending", "unknown"):
+        # 前回の送信の結果が確認できるまで、新しい送信で上書きしない。
+        append_journal(d, {**row, "result": "blocked"}, ts)
+        state["reply_draft"] = draft
+        return
+    body = draft["body"]
+    state["reply_send"] = {"status": "queued", "branch": draft["branch"], "body": body,
+                           "comment": reply_send_comment(state.get("pattern") or {}, body),
+                           "at": iso(ts), "via": "confirmed"}
 
 
 def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
@@ -2047,10 +2059,11 @@ def auto_follow_questions(d: Path, state: dict, policy: dict, ts: float, comment
 
 
 def reply_hit_counts(replies) -> tuple[int, int]:
+    # 1 通の返信は終端の結果だけで数える（confirmed は送信完了まで数えない）。
     hits = misses = 0
     for row in replies:
         result = row.get("result")
-        if result in ("confirmed", "sent"):
+        if result == "sent":
             hits += 1
         elif result in ("rejected", "stopped", "unknown"):
             misses += 1
@@ -2061,26 +2074,35 @@ def update_pattern_delegation(d: Path, state: dict, policy: dict, ts: float, com
     pattern = state.get("pattern") or {}
     if not state.get("work_id") or pattern.get("status") != "registered":
         return
-    processed, hits = reply_hit_counts(row for row in json_lines(d / "journal.jsonl")
-                                       if row.get("kind") == "reply")
-    if not processed or pattern.get("send_permission") == "auto":
+    if pattern.get("send_permission") == "auto":
         return
+    rows = list(json_lines(d / "journal.jsonl"))
     delegation = policy.get("delegation") or {}
+    if pattern.get("delegation") == "auto":
+        # 降格は卒業後の実績だけで判定する（卒業前の古い実績に引きずられない）。
+        graduated_at = max((i for i, row in enumerate(rows)
+                              if row.get("kind") == "pattern" and row.get("result") == "graduated"),
+                             default=-1)
+        processed, hits = reply_hit_counts(row for row in rows[graduated_at + 1:]
+                                           if row.get("kind") == "reply")
+        demotion_min = int(delegation.get("pattern_demotion_min_count", 3))
+        demotion_rate = float(delegation.get("pattern_demotion_rate", 0.5))
+        if processed < demotion_min or hits / processed >= demotion_rate:
+            return
+        pattern["delegation"] = "confirm"
+        append_journal(d, {"kind": "pattern", "result": "demoted",
+                           "processed": processed, "rate": hits / processed}, ts)
+        comments.append("返信予約を確認ありに戻しました。送信前に確認します。")
+        return
+    processed, hits = reply_hit_counts(row for row in rows if row.get("kind") == "reply")
     min_count = int(delegation.get("pattern_graduation_min_count", 5))
     min_rate = float(delegation.get("pattern_graduation_min_rate", 0.8))
-    demotion_rate = float(delegation.get("pattern_demotion_rate", 0.5))
-    rate = hits / processed
-    if not can_auto_send(pattern) and processed >= min_count and rate >= min_rate:
-        pattern["delegation"] = "auto"
-        result = "graduated"
-        comments.append("返信予約が卒業しました。範囲内の返信は自動送信します。")
-    elif pattern.get("delegation") == "auto" and processed >= 3 and rate < demotion_rate:
-        pattern["delegation"] = "confirm"
-        result = "demoted"
-        comments.append("返信予約を確認ありに戻しました。送信前に確認します。")
-    else:
+    if not processed or processed < min_count or hits / processed < min_rate:
         return
-    append_journal(d, {"kind": "pattern", "result": result, "processed": processed, "rate": rate}, ts)
+    pattern["delegation"] = "auto"
+    append_journal(d, {"kind": "pattern", "result": "graduated",
+                       "processed": processed, "rate": hits / processed}, ts)
+    comments.append("返信予約が卒業しました。範囲内の返信は自動送信します。")
 
 
 def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
@@ -2089,7 +2111,8 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
     with locked(d):
         state = load_state(d)
         reply_send = state.get("reply_send") or {}
-        if reply_send.get("status") == "sending" and reply_send.get("comment") not in state["held"]:
+        if (reply_send.get("status") == "sending" and not reply_send.get("held")
+                and reply_send.get("comment") not in state["held"]):
             reply_send["status"] = "unknown"
             append_journal(d, {"kind": "reply", "result": "unknown", "branch": reply_send.get("branch")}, ts)
             message = "前回の返信送信の結果が確認できません。再送しません。"
@@ -2162,6 +2185,8 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
             reply_send["status"] = "sending"
 
         if comments and in_quiet(str(policy.get("quiet_hours") or ""), ts):
+            if reply_send.get("status") == "sending" and reply_send.get("comment") in comments:
+                reply_send["held"] = True         # 送信文が保留に回った印（次回の中断判定で使う）
             state["held"].extend(comments)        # 静かにする時間帯は溜めて、明けてから書く
             comments = []
         elif state["held"] and not in_quiet(str(policy.get("quiet_hours") or ""), ts):
