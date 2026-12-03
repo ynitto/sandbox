@@ -63,7 +63,7 @@ wiki-use（Karpathy LLM Wiki パターン）と同じく、エージェントが
 
 ## ノートの書き方
 
-- **題 = ファイル名**。リンクは `[[題]]`、見出しへは `[[題#見出し]]`。記法は [obsidian-markdown.md](obsidian-markdown.md)
+- **題 = ファイル名**。リンクは `[[題]]`、見出しへは `[[題#見出し]]`。記法は公式スキル `obsidian-markdown` に従う
 - プロパティ（`vault.py` が書く）:
 
 ```yaml
@@ -159,7 +159,7 @@ python scripts/vault.py lint
 
 ## Obsidian CLI で直接引くもの
 
-`vault.py` が Obsidian に渡すのは `search` だけ。ほかは Obsidian CLI を直接使う（[obsidian-cli.md](obsidian-cli.md)）。
+`vault.py` が Obsidian に渡すのは `search` だけ。ほかは Obsidian CLI を直接使う（公式スキル `obsidian-cli`）。
 どれも先頭に `vault="<vault_name>"` を付ける。
 
 ```bash

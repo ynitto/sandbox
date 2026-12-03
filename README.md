@@ -3,7 +3,7 @@
 AIエージェント（GitHub Copilot / Claude Code）の能力を拡張するスキル集。
 スキルは `.github/skills/` に配置された SKILL.md で定義され、エージェントが読み込むことで特定のタスクを高品質に実行できるようになる。
 
-## スキル一覧（全 94 スキル）
+## スキル一覧（全 101 スキル）
 
 ### 基盤スキル（常時ロード）— 11
 
@@ -141,7 +141,7 @@ AIエージェント（GitHub Copilot / Claude Code）の能力を拡張する�
 | **mermaid-diagrammer** | 説明・要件・コードから Mermaid 図（シーケンス・ER・フロー・状態遷移・ガント等）を生成する汎用作図スキル |
 | **show-me** | 会話中の話題を、擬似コード・呼び出しツリー・ファイルツリー・Mermaid・diff・HTML など最小の視覚表現で見せて理解を助ける |
 
-### 知識管理・リサーチ — 4
+### 知識管理・リサーチ — 11
 
 | スキル | 概要 |
 |--------|------|
@@ -149,6 +149,13 @@ AIエージェント（GitHub Copilot / Claude Code）の能力を拡張する�
 | **tech-harvester** | RSS フィードを取得して要約を Markdown にまとめる。「ニュースを取得して」「テックブログをまとめて」で発動。フィード・キーワードの自律進化にも対応する |
 | **wiki-use** | Karpathy LLM Wiki パターンに基づく知識ベース管理。URL・論文・記事の ingest、検索、初期化、lint に対応。「wiki に追加して」「wiki を検索して」などで発動する |
 | **obsidian-use** | Obsidian ノートの作成・編集・CLI 操作・Web 抽出・Office ファイル変換を統合。ボルトを知識 wiki にし（検索・一覧は Obsidian に任せる）、フックでプロジェクト・環境のメモも集める。「Obsidian のノートを作って」「Obsidian の wiki に取り込んで」などで発動する |
+| **obsidian-markdown** | Obsidian 公式スキル（公式スキル集から版を固定して導入）。ウィキリンク・埋め込み・コールアウト・プロパティなど Obsidian 拡張 Markdown の書式 |
+| **obsidian-bases** | Obsidian 公式スキル。.base ファイルのビュー・フィルター・フォーミュラ・集計の作成と編集 |
+| **json-canvas** | Obsidian 公式スキル。.canvas ファイル（ノード・エッジ・グループ・接続）の作成と編集 |
+| **obsidian-cli** | Obsidian 公式スキル。Obsidian CLI でボルトの読み書き・検索・タスクやプロパティの管理、プラグイン・テーマ開発を行う |
+| **obsidian-headless** | Obsidian 公式スキル。デスクトップアプリなしに、ボルトの同期と公開をコマンドラインで行う |
+| **defuddle** | Obsidian 公式スキル。Defuddle CLI で Web ページから本文だけのきれいな Markdown を抽出する |
+| **knap** | Obsidian 公式スキル。Knap CLI でテンプレートと構造化データから Markdown を生成する |
 
 ### 外部サービス連携 — 6
 
