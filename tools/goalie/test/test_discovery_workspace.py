@@ -118,6 +118,20 @@ class WorkspaceDiscoveryTests(unittest.TestCase):
         self.assertEqual(list(goalie.load_index(self.ws)["works"]), ["w1"])
         self.assertEqual(list((folder / "inbox").glob("*.json")), [])
 
+    def test_registration_retry_preserves_reference_without_redelivery(self):
+        for ident, append in (("p1", False), ("p2", True)):
+            with self.subTest(ident=ident):
+                path = self.queue(ident)
+                self.reconcile()
+                proposal = goalie.read_proposal(path)
+                ref = proposal.pop("execution_ref")
+                self.assertEqual(ref["append"], append)
+                goalie.write_json(path, proposal)
+                self.reconcile()
+                self.assertEqual(goalie.read_proposal(path)["execution_ref"], ref)
+        folder = goalie.work_dir(self.ws, "w1")
+        self.assertEqual(len(list((folder / "inbox").glob("*.json"))), 1)
+
     def test_target_workspace(self):
         target = self.root / "target"
         goalie.init_workspace(target, "target", self.ts)
