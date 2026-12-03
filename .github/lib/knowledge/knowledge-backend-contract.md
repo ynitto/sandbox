@@ -31,6 +31,7 @@
 | `list` | `--kind`・`--tag` で絞れる。タグは完全一致 | title / kind / type / tags / summary / created / updated / id / status / path を持つオブジェクトの配列。未設定値は null |
 | `links` | `--title` は必須。本文の wikilink を調べ、出リンク、被リンク、存在しない宛先を返す。宛先のパス、拡張子 .md、表示名、見出しを除いて題を比較する | `{"outgoing": [...], "backlinks": [...], "broken": [...]}`。各配列は題の文字列 |
 | `log` | `--message` は必須。空白を1文字ずつにまとめ、ローカル日時で `- YYYY-MM-DD HH:MM メッセージ` を追記する。meta は自動作成 | `{"path": "..."}` |
+| `distill` | [蒸留候補の棚卸し](#蒸留候補の棚卸し)を参照 | `{"candidates": [...]}` |
 | `index` | 索引を再構築し、`<root>/index.md` に生成コメントと kind ごとの一覧（`- [[題]] — summary`）を出す。summary が空の場合は題のみ | `{"index": ".../index.json", "notes": 1, "listing": ".../index.md"}` |
 | `convert` | `--from ltm\|wiki\|obsidian` と `--file PATH` が必須。規約どおり変換し入力は読み取り専用。バックエンド選択と root は不要 | Markdown |
 
@@ -39,6 +40,22 @@
 `put` で既存ノートを更新すると frontmatter を共通形式に正規化して書き直すため、frontmatter 内のコメントは保持されない。
 
 `search` の `score` はバックエンドに依存する。フォルダバックエンドは一致したフィールドに応じた重み付け整数を返す。Obsidian バックエンドは委譲先の `vault.py` がスコアを返さないため null を返す。
+
+## 蒸留候補の棚卸し
+
+`knowledge_store.py --root DIR distill [--since YYYY-MM-DD] [--skill-threshold N] [--hook-threshold N] [--include-proposed]`
+
+- `<root>/meta/log.md` の `- YYYY-MM-DD HH:MM メッセージ` 形式の行を読む。メッセージの前後空白を除去し、連続空白を1つにまとめて Unicode の casefold を適用する。正規化後の完全一致で集計する。LLM や意味的な類似判定は使わない。
+- `--since` は指定日を含む。それ以降の行だけで件数と日付範囲を集計する。
+- しきい値は正整数。既定値の `--skill-threshold 2` と `--hook-threshold 3` は元記事に由来し、実データに基づく値ではない。hook のしきい値以上なら `"hook"`、それ以外で skill のしきい値以上なら `"skill"` を提案する。
+- stdout に JSON オブジェクトを1件出力する。候補は `count` の降順、同率なら `first_seen` の昇順、それも同じならログ内の登場順。出典の `line` は1始まりの物理行番号で、`sources` はログ順。
+- 新規候補を `<root>/meta/distill.md` に Markdown の箇条書きとして記録する。各行の JSON に `observation`・`count`・提案日（`date`）・`suggestion` を保存する。同時実行時の記録更新は同じディレクトリの `distill.lock` で調停する。記録済みの観察は正規化文言の完全一致で除外し、`--include-proposed` で再掲できる。再掲分は履歴に追記しない。
+- 成功は終了コード0。ログが無い場合や空の場合も `{"candidates": []}` を返す。ファイル操作エラーは1、不正な日付や引数は2。
+- Obsidian では `--backend obsidian --root DIR --obsidian-wiki-root` をコマンド名の前に指定し、Wiki ルートのログを直接読む。Vault ルートや `--root` の省略は終了コード2。`vault.py` への委譲は行わない。
+
+```json
+{"candidates":[{"observation":"check the index","count":2,"suggestion":"skill","first_seen":"2026-12-01","last_seen":"2026-12-02","sources":[{"date":"2026-12-01","line":2},{"date":"2026-12-02","line":3}]}]}
+```
 
 ## Obsidian バックエンド
 

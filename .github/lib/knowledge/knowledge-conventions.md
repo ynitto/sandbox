@@ -36,6 +36,19 @@ persona-use の profile / preferences / expertise は散文のまま persona_hom
 
 - ltm の shared スコープ（git）は、上の表の共有パス（Moltbook）に一本化せず ltm 内に残す（決定事項4）。昇格は home → shared →（必要なら）moltbook へ publish の一方向に整理し、逆向きの書き戻しは作らない。
 
+## 蒸留・昇格
+
+1. **生の記録**に、作業で起きたことや観察を追記する。
+2. **整理された理解**に、記録から得た事実・概念・判断をまとめ、根拠を参照できるようにする。
+3. **規範の候補**に、繰り返し観測された学びから導いた行動ルール案を置く。
+4. **ナレッジベースの外**に、人が承認したルールを指示書・Skill・Hook / Lint として定着させる。
+
+同じ学びが2回なら指示書・Skill、3回以上なら Hook / Lint への昇格を提案する。既定値は[元記事](https://zenn.dev/luup_developers/articles/ai-agent-personal-knowledge-design)に由来する経験則で、実データに基づく値ではない。`distill` の引数で調整できる。
+
+[goalie の設計 §5.6](../../../docs/plans/2026-12-02-goalie-multigoal-design.md) に沿って、コマンドは候補を提案する。Discovery への引き渡しでは、人が候補 JSON と根拠を確認し、必要に応じて修正してから登録する。自動登録・自動昇格は行わない。
+
+昇格先をルールの正本とする。二重管理を防ぐため、ナレッジ側の規範候補からルール本文を除き、決定理由と昇格先へのリンクだけを残す。
+
 ## 既存ノートの変換
 
 | 変換元 | kind とフィールド | 関連ノート |
