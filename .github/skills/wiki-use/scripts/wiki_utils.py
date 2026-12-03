@@ -25,6 +25,57 @@ REGISTRY_FILENAME = "skill-registry.json"
 _AGENT_DIR_NAMES = {".copilot", ".claude", ".codex", ".kiro"}
 
 
+LAYOUT_V2 = "v2"
+LAYOUT_LEGACY = "legacy"
+
+
+def detect_layout(root: Path) -> str:
+    """ページの配置からレイアウトを判定する。新規または併存時は v2 を使う。"""
+    if (root / "atom").is_dir() or (root / "topic").is_dir():
+        return LAYOUT_V2
+    if (root / "wiki" / "atoms").is_dir() or (root / "wiki" / "topics").is_dir():
+        return LAYOUT_LEGACY
+    return LAYOUT_V2
+
+
+def page_dirs(root: Path) -> list:
+    """セクション名・kind・ページディレクトリの組を返す。"""
+    if detect_layout(root) == LAYOUT_LEGACY:
+        return [(section, kind, root / "wiki" / section) for section, kind in WIKI_KINDS.items()]
+    return [(section, kind, root / kind) for section, kind in WIKI_KINDS.items()]
+
+
+def meta_dir(root: Path) -> Path:
+    """レイアウトに応じたメタ情報のディレクトリを返す。"""
+    return root / "wiki" / "meta" if detect_layout(root) == LAYOUT_LEGACY else root / "meta"
+
+
+def sources_dir(root: Path) -> Path:
+    """ソースの保存先ディレクトリを返す。"""
+    return root / "sources"
+
+
+def upsert_frontmatter(text: str, updates: dict) -> str:
+    """フロントマターのスカラー項目を更新し、他の行と本文を保持する。"""
+    if not updates:
+        return text
+    lines = text.splitlines(keepends=True)
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    if lines and lines[0].rstrip() == "---":
+        end = next((i for i, line in enumerate(lines[1:], 1) if line.rstrip() == "---"), None)
+        if end is not None:
+            pending = updates.copy()
+            for i in range(1, end):
+                key = lines[i].partition(":")[0]
+                if key in pending and lines[i].startswith(f"{key}:"):
+                    ending = lines[i][len(lines[i].rstrip("\r\n")):]
+                    lines[i] = f"{key}: {pending.pop(key)}{ending}"
+            lines[end:end] = [f"{key}: {value}{newline}" for key, value in pending.items()]
+            return "".join(lines)
+    fields = "".join(f"{key}: {value}{newline}" for key, value in updates.items())
+    return f"---{newline}{fields}---{newline}{text}"
+
+
 def _get_agent_home() -> Path:
     """エージェントホームを scripts/ から 3 階層上で探す。見つからなければ既存ファイルのある標準パスへフォールバック。"""
     scripts_dir = Path(__file__).resolve().parent

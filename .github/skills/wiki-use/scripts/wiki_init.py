@@ -22,6 +22,7 @@ from wiki_utils import (
     load_registry,
     SKILL_NAME,
     save_config,
+    sources_dir,
 )
 
 
@@ -34,19 +35,39 @@ SCHEMA_TEMPLATE = """\
 
 ## ディレクトリ構造
 
-- `wiki/atoms/`  — 個別トピックのページ（概念・用語・人物・製品・組織など）
-- `wiki/topics/` — 複数 atom を横断するまとめ・比較・分析ページ
-- `wiki/meta/`   — hot.md（最近のコンテキスト）、queries.md（価値あるクエリ）
+- `atom/`    — 個別トピックのページ（概念・用語・人物・製品・組織など）
+- `topic/`   — 複数 atom を横断するまとめ・比較・分析ページ
+- `sources/` — 取り込み元の原文（変更しない）。`sources/assets/` はページが参照する画像など
+- `meta/`    — hot.md（最近のコンテキスト）、queries.md（価値あるクエリ）
 
 ## ページ規約
 
-- フロントマター必須（title, type, tags, created, updated, sources, summary）
-- `aliases` は任意。別名・表記ゆれ・訳語・略称を列挙すると検索ヒット率が上がる（search は title と同じ重みで参照）
-- `type` フィールド: concept | term | person | organization | product | topic
+- フロントマター必須: title, kind, created, updated, summary
+  - `kind`: atom | topic（配置と一致させる）
+  - `type`: atom のみ必須（concept | term | person | organization | product）。topic では省略する
+  - `aliases` は任意。別名・表記ゆれ・訳語・略称を列挙すると検索ヒット率が上がる（search は title と同じ重みで参照）。移行・変換で欠落させない
+  - `sources` には wiki 相対パスまたは URL など、解決可能な識別子だけを書く
+  - `summary` は query が最初に走査する TL;DR。1文・80文字以内
+  - `last_verified`（任意・推奨）: 主張を出典と照合した日。内容だけの更新では進めない
+  - `confidence`（任意）: high | medium | low。新規ページは単一ソースなら low、複数ソースなら medium から始める
+  - `contradicts`（任意）: 矛盾するページの slug。上書きせず両方残す
+  - `status`（任意）: draft | stable | deprecated（省略時は stable）。deprecated では `superseded_by` に後継ページの slug を書く
+- `tags` は「タグ分類」に登録済みのものだけを使う
 - ウィキリンク形式: [[ファイル名]]（拡張子なし）
 - ファイル名: 英小文字 + ハイフン（例: attention-mechanism.md）
 - 各ページに `## 関連` セクションを設け、関連ページをリンクする
-- `summary` は index.md 用の1文説明（80文字以内）
+
+## タグ分類
+
+（使うタグはここに先に登録する。未登録のタグは lint が警告する）
+<!-- 例: - `architecture` — 設計・構造に関するページ -->
+
+## 運用ルール
+
+- sources/ の原文は変更しない。取り込み時に `ingested` と `sha256` のフロントマターを付け、改変は lint が検出する
+- ページを更新したら `updated` を進める。出典と照合したら `last_verified` も進める
+- 複数のエージェントが並行して作業する場合は、hot.md を `meta/hot-<担当名>.md` に分けてよい（全員が全ファイルを読み、書くのは自分の分だけ）
+- この SCHEMA.md は短く保つ。エージェントが毎回読む前提の長さにする
 
 ## このWikiのドメイン
 
@@ -98,16 +119,17 @@ GRAPHIFYIGNORE_TEMPLATE = """\
 index.md
 log.md
 SCHEMA.md
-wiki/meta/
+meta/
 """
 
 
 def create_structure(wiki_root: Path) -> None:
     """Wiki のディレクトリ構造を作成する。"""
     dirs = [
-        wiki_root / "wiki" / "atoms",
-        wiki_root / "wiki" / "topics",
-        wiki_root / "wiki" / "meta",
+        wiki_root / "atom",
+        wiki_root / "topic",
+        sources_dir(wiki_root),
+        wiki_root / "meta",
     ]
     for d in dirs:
         d.mkdir(parents=True, exist_ok=True)
@@ -115,6 +137,7 @@ def create_structure(wiki_root: Path) -> None:
         if not gitkeep.exists():
             gitkeep.touch()
 
+    (sources_dir(wiki_root) / "assets").mkdir(exist_ok=True)
     today = date.today().isoformat()
 
     # SCHEMA.md
@@ -143,8 +166,8 @@ def create_structure(wiki_root: Path) -> None:
     else:
         print(f"  スキップ（既存）: {log_path}")
 
-    # wiki/meta/hot.md
-    hot_path = wiki_root / "wiki" / "meta" / "hot.md"
+    # meta/hot.md
+    hot_path = wiki_root / "meta" / "hot.md"
     if not hot_path.exists():
         hot_path.write_text(HOT_TEMPLATE.format(today=today), encoding="utf-8")
         print(f"  作成: {hot_path}")
@@ -159,13 +182,19 @@ def create_structure(wiki_root: Path) -> None:
     else:
         print(f"  スキップ（既存）: {ignore_path}")
 
-    # wiki/meta/queries.md
-    queries_path = wiki_root / "wiki" / "meta" / "queries.md"
+    # meta/queries.md
+    queries_path = wiki_root / "meta" / "queries.md"
     if not queries_path.exists():
         queries_path.write_text(QUERIES_TEMPLATE.format(today=today), encoding="utf-8")
         print(f"  作成: {queries_path}")
     else:
         print(f"  スキップ（既存）: {queries_path}")
+
+
+def print_directories(wiki_root: Path) -> None:
+    """初期化したディレクトリを表示する。"""
+    for name in ("atom", "topic", "sources", "meta"):
+        print(f"  {name + '/':12}: {wiki_root / name}")
 
 
 def cmd_init_interactive() -> None:
@@ -196,9 +225,7 @@ def cmd_init_interactive() -> None:
 
     print("\n=== 初期化完了 ===")
     print(f"  wiki_root   : {wiki_root}")
-    print(f"  sources     : {wiki_root / 'sources'}")
-    print(f"  wiki/atoms  : {wiki_root / 'wiki' / 'atoms'}")
-    print(f"  wiki/topics : {wiki_root / 'wiki' / 'topics'}")
+    print_directories(wiki_root)
     print(f"  SCHEMA.md   : {wiki_root / 'SCHEMA.md'}")
     print(f"  index.md    : {wiki_root / 'index.md'}")
     print(f"  log.md      : {wiki_root / 'log.md'}")
@@ -220,6 +247,7 @@ def cmd_init_non_interactive(wiki_root_str: str) -> None:
     wiki_root = Path(os.path.expanduser(wiki_root_str))
     print(f"ディレクトリ構造を作成します: {wiki_root}")
     create_structure(wiki_root)
+    print_directories(wiki_root)
     print("[OK] 初期化完了")
 
 
@@ -245,8 +273,10 @@ def main() -> None:
         root = args.store_root.expanduser().resolve()
         for kind in ("persona", "memory", "atom", "topic", "memo", "shared", "meta"):
             (root / kind).mkdir(parents=True, exist_ok=True)
+        (sources_dir(root) / "assets").mkdir(parents=True, exist_ok=True)
         today = date.today().isoformat()
         files = {
+            "SCHEMA.md": SCHEMA_TEMPLATE,
             "index.md": INDEX_TEMPLATE.format(today=today),
             "meta/hot.md": HOT_TEMPLATE.format(today=today),
             "meta/queries.md": QUERIES_TEMPLATE.format(today=today),

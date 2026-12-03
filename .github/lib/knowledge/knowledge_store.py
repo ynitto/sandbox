@@ -395,8 +395,9 @@ def convert(path, source):
                 raise ValidationError("既存の ltm 名前空間と変換元の管理値が衝突しました")
             namespace.update(managed)
     elif source == "wiki":
-        collection = next((part for part in reversed(folders) if part in {"atoms", "topics"}), None)
-        meta["kind"] = "topic" if collection == "topics" or (
+        collection = next((part for part in reversed(folders)
+                           if part in {"atoms", "topics", "atom", "topic"}), None)
+        meta["kind"] = "topic" if collection in {"topics", "topic"} or (
             collection is None and meta.get("type") == "topic") else "atom"
     else:
         placement = next((part for part in reversed(folders)

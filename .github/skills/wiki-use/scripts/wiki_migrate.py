@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""旧 Wiki をフォルダストアへコピーし、検証後に設定を切り替える。"""
+"""Wiki をフォルダストアへコピーし、検証後に設定を切り替える。"""
 
 import argparse
 import re
@@ -20,7 +20,10 @@ def copy_pages(source: Path, staging: Path) -> dict:
     targets = {}
     stems = {}
     for category, kind in WIKI_KINDS.items():
-        for path in sorted((source / "wiki" / category).glob("*.md")):
+        directory = source / "wiki" / category
+        if not directory.is_dir():
+            directory = source / kind
+        for path in sorted(directory.glob("*.md")):
             meta, body = parse_note(convert(path, "wiki"))
             title = meta.get("title")
             if (not isinstance(title, str) or not title or title.strip() != title
@@ -31,6 +34,7 @@ def copy_pages(source: Path, staging: Path) -> dict:
                 raise RuntimeError(f"変換先のファイル名が重複しています: {relative}")
             expected[kind][relative] = (meta, body)
             targets[f"{category}/{path.stem}"] = title
+            targets[f"{kind}/{path.stem}"] = title
             stems.setdefault(path.stem, set()).add(title)
 
     def migrate_link(match):
@@ -102,8 +106,9 @@ def migrate(config: dict, destination: Path, dry_run: bool) -> None:
     if store_mode(config):
         raise RuntimeError("wiki-use は既にストア経由モードです")
     source = resolve_wiki_root(config).resolve()
-    if not (source / "wiki").is_dir():
-        raise RuntimeError(f"移行元の wiki/ がありません: {source}")
+    if not any((source / "wiki" / category).is_dir() or (source / kind).is_dir()
+               for category, kind in WIKI_KINDS.items()):
+        raise RuntimeError(f"移行元のページ配置がありません: {source}")
     if destination.is_relative_to(source) or source.is_relative_to(destination):
         raise RuntimeError("移行元と移行先は重ならないディレクトリを指定してください")
     if destination.exists() and not destination.is_dir():
@@ -113,9 +118,15 @@ def migrate(config: dict, destination: Path, dry_run: bool) -> None:
         raise RuntimeError(f"移行先には既にノートがあります: {destination}")
 
     excluded = [path.relative_to(source) for path in source.iterdir()
-                if path.name not in {"wiki", "SCHEMA.md", "index.md", "log.md"}]
-    excluded.extend(path.relative_to(source) for path in (source / "wiki").iterdir()
-                    if path.name not in {*WIKI_KINDS, "meta"})
+                if path.name not in {"wiki", "SCHEMA.md", "index.md", "log.md",
+                                     "atom", "topic", "meta"}]
+    if (source / "wiki").is_dir():
+        excluded.extend(path.relative_to(source) for path in (source / "wiki").iterdir()
+                        if path.name not in {*WIKI_KINDS, "meta"})
+    meta_names = ("hot.md", "queries.md")
+    if (source / "meta").is_dir():
+        excluded.extend(path.relative_to(source) for path in (source / "meta").iterdir()
+                        if path.is_file() and path.name not in meta_names)
 
     with TemporaryDirectory() as temporary:
         staging = Path(temporary) / "store"
@@ -123,9 +134,10 @@ def migrate(config: dict, destination: Path, dry_run: bool) -> None:
         store = {"backend": "folder", "store_root": str(staging),
                  "_index_dir": str(Path(temporary) / "index")}
         expected = copy_pages(source, staging)
+        meta_files = [(f"wiki/meta/{name}" if (source / "wiki" / "meta" / name).is_file()
+                       else f"meta/{name}", f"meta/{name}") for name in meta_names]
         for original, target in (("SCHEMA.md", "SCHEMA.md"), ("log.md", "meta/log.md"),
-                                 ("wiki/meta/hot.md", "meta/hot.md"),
-                                 ("wiki/meta/queries.md", "meta/queries.md")):
+                                 *meta_files):
             if (source / original).is_file():
                 (staging / target).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source / original, staging / target)

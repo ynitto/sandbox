@@ -15,7 +15,11 @@
 | `summary` | ✓ | 1〜2文の要約。索引と関連性判断に使う | 共通 |
 | `created` / `updated` | ✓ | 作成日 / 更新日 | 共通 |
 | `id` | memory は ✓ | `mem-YYYYMMDD-NNN`。ライフサイクル管理（rate / consolidate の追跡）に使うため memory だけ必須とする | ltm-use |
-| `status` | memory は ✓ | `active` / `archived` / `deprecated` | ltm-use |
+| `status` | memory は ✓、atom / topic は任意 | memory は `active` / `archived` / `deprecated`。atom / topic は `draft` / `stable` / `deprecated`（省略時は `stable`） | ltm-use / wiki-use |
+| `last_verified` | 任意（atom / topic） | 主張を出典と照合した日（YYYY-MM-DD）。内容だけの更新では進めない | wiki-use |
+| `confidence` | 任意（atom / topic） | high / medium / low。単一ソースで作ったページは low から始める | wiki-use |
+| `contradicts` | 任意（atom / topic） | 矛盾するページの slug。上書きせず両方残す | wiki-use |
+| `superseded_by` | 任意（atom / topic） | 後継ページの slug。`status: deprecated` とセットで使う | wiki-use |
 | `ltm:` 名前空間 | - | access_count / user_rating / share_score / memory_type / importance / retention_score / consolidated_from 等のライフサイクル管理値。**他の kind のノートには付けない** | ltm-use |
 | `links`（本文） | - | 関連ノートは本文の `## 関連` に `[[題]]` で書く（frontmatter の related は使わない） | wiki-use / obsidian-use の方式に寄せる |
 
@@ -54,7 +58,7 @@ persona-use の profile / preferences / expertise は散文のまま persona_hom
 | 変換元 | kind とフィールド | 関連ノート |
 |---|---|---|
 | ltm memory | `kind: memory`。id / status / title / tags / summary / created / updated は共通部に保持。access_count / last_accessed / user_rating / correction_count / share_score / promoted_from / memory_type / importance / consolidated_from / consolidated_to / retention_score は `ltm:` に移す | `related` を本文末尾の `## 関連` に移す |
-| wiki | atoms 配下は `atom`、topics 配下は `topic`。配置で判定できない場合は `type: topic` を topic、それ以外を atom とする。type は保持する | パス配列 `related` を本文末尾の `## 関連` に移す |
+| wiki | atoms 配下は `atom`、topics 配下は `topic`。配置で判定できない場合は `type: topic` を topic、それ以外を atom とする。type は保持する。v2 フィールド（`last_verified` / `confidence` / `contradicts` / `superseded_by` / `status`）はそのまま保持する | パス配列 `related` を本文末尾の `## 関連` に移す |
 | Obsidian | `knowledge/` は atom、`projects/`・`envs/` は memo。配置で判定できない場合は `scope: knowledge` を atom、それ以外を memo とする。共通 kind が既にあれば保持し、旧フックメモの kind（bug / tip / fact / decision）は `memo_kind` へ移す。scope と type は保持する | 既存の本文リンクを保持する |
 
 - 移せる `related` 配列の各要素は、ファイル名の末尾の `.md` を除いた題で `- [[題]]` とする。空配列のリンク追加は省略する。変換できない値や未知フィールドは元の名前で保持する。移動先に異なる値がある場合は変換をエラーにする。
