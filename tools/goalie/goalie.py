@@ -155,11 +155,12 @@ def now_ts() -> float:
 
 
 def iso(ts: float) -> str:
-    return dt.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+    # Windows の localtime はエポック近辺の時刻で失敗するため、UTC で受けてから地方時へ変換する
+    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
 def today(ts: float) -> str:
-    return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+    return dt.datetime.fromtimestamp(ts, dt.timezone.utc).astimezone().strftime("%Y-%m-%d")
 
 
 def stamp(ts: float) -> str:
@@ -1338,7 +1339,7 @@ def add_reservation_prompt(out: list[str], ws: Path, pattern: dict, texts: list[
         out.append("自由対応（free）: 分岐の意図・骨格に沿い、アレンジ範囲内で返信を整えてください。")
     else:
         definition = ws.resolve() / ".statemachine" / pattern["machine"] / "workflow.yaml"
-        out.append(f"ステートマシン定義: {definition}")
+        out.append(f"ステートマシン定義: {definition.as_posix()}")
         if form == "state-machine":
             out.append("ステートマシン形式: 定義に従い、状態遷移と遷移条件どおり進めてください。")
         else:
@@ -1690,7 +1691,7 @@ def run_work_job(ws: Path, d: Path) -> None:
 
 
 def cmd_cycle(a) -> int:
-    ws = Path(a.dir).resolve()
+    ws = Path(a.dir)
     if not is_workspace(ws):
         return usage_error(f"ワークスペースではありません: {ws}")
     fixed_ts = a.now
@@ -2876,8 +2877,9 @@ def running_work(ws: Path) -> "Path | None":
     work_id = labels.pop()
     entry = (read_json(ws / WORK / "works.json", {}) or {}).get("works", {}).get(work_id)
     folder = work_dir(ws, work_id)
+    # 解決後の同士で比べる。Windows の 8.3 短い名前など、表記だけが違う経路を弾かないため
     if (entry and entry.get("storage") == f"works/{work_id}"
-            and folder.is_dir() and folder.resolve() == folder):
+            and folder.is_dir() and folder.resolve() == work_dir(ws.resolve(), work_id)):
         return folder
     return None
 
