@@ -549,6 +549,11 @@ def build_parser():
     list_parser.add_argument("--tag")
     sub.add_parser("links").add_argument("--title", required=True)
     sub.add_parser("log").add_argument("--message", required=True)
+    distill_parser = sub.add_parser("distill")
+    distill_parser.add_argument("--since", metavar="YYYY-MM-DD")
+    distill_parser.add_argument("--skill-threshold", type=int, default=2)
+    distill_parser.add_argument("--hook-threshold", type=int, default=3)
+    distill_parser.add_argument("--include-proposed", action="store_true")
     sub.add_parser("index")
     conversion = sub.add_parser("convert")
     conversion.add_argument("--from", dest="source", choices=("ltm", "wiki", "obsidian"), required=True)
@@ -556,8 +561,110 @@ def build_parser():
     return parser
 
 
+def distill(args):
+    if args.backend == "obsidian" and (args.root is None or not args.obsidian_wiki_root):
+        raise ValidationError(
+            "obsidian バックエンドの distill には Wiki ルート（--obsidian-wiki-root 付きの --root）が必要です"
+        )
+    if args.root is None:
+        raise ValidationError("フォルダバックエンドでは --root が必須です")
+    for option in ("skill_threshold", "hook_threshold"):
+        if getattr(args, option) < 1:
+            raise ValidationError(f"--{option.replace('_', '-')} は 1 以上にしてください")
+    if args.since is not None:
+        try:
+            if datetime.strptime(args.since, "%Y-%m-%d").date().isoformat() != args.since:
+                raise ValueError
+        except ValueError:
+            raise ValidationError("--since は有効な YYYY-MM-DD で指定してください") from None
+
+    meta = args.root.expanduser().resolve() / "meta"
+    try:
+        log = (meta / "log.md").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"candidates": []}
+
+    groups = {}
+    for line_number, line in enumerate(log.split("\n"), 1):
+        match = re.fullmatch(r"- ([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}:[0-9]{2}) (.+)", line.strip())
+        if not match:
+            continue
+        date, time, message = match.groups()
+        try:
+            datetime.fromisoformat(f"{date}T{time}")
+        except ValueError:
+            continue
+        if args.since is None or date >= args.since:
+            observation = " ".join(message.split()).casefold()
+            if not observation:
+                continue
+            groups.setdefault(observation, []).append({"date": date, "line": line_number})
+
+    candidates = []
+    for observation, sources in groups.items():
+        count = len(sources)
+        if count >= args.hook_threshold:
+            suggestion = "hook"
+        elif count >= args.skill_threshold:
+            suggestion = "skill"
+        else:
+            continue
+        dates = [source["date"] for source in sources]
+        candidates.append({"observation": observation, "count": count, "suggestion": suggestion,
+                           "first_seen": min(dates), "last_seen": max(dates), "sources": sources})
+    candidates.sort(key=lambda item: (-item["count"], item["first_seen"]))
+    if not candidates:
+        return {"candidates": []}
+    return {"candidates": record_distill_proposals(meta / "distill.md", candidates, args.include_proposed)}
+
+
+def record_distill_proposals(path, candidates, include_proposed):
+    def read_history():
+        try:
+            history = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            history = ""
+        proposed = set()
+        for line in history.split("\n"):
+            if line.startswith("- "):
+                try:
+                    proposed.add(json.loads(line[2:])["observation"])
+                except (ValueError, KeyError, TypeError):
+                    continue
+        return history, [item for item in candidates if item["observation"] not in proposed]
+
+    _, new = read_history()
+    if not new:
+        return candidates if include_proposed else new
+
+    # Keep the lock on a separate file so replacing the ledger preserves it.
+    with path.with_suffix(".lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            if lock.seek(0, os.SEEK_END) == 0:
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        history, new = read_history()
+        if new:
+            date = datetime.now().date().isoformat()
+            entries = [{"date": date, "observation": item["observation"], "count": item["count"],
+                        "suggestion": item["suggestion"]} for item in new]
+            if history and not history.endswith("\n"):
+                history += "\n"
+            write_atomic(path, history + "".join(f"- {json.dumps(entry, ensure_ascii=False)}\n"
+                                                 for entry in entries))
+        return candidates if include_proposed else new
+
+
 def run(args):
     command = args.command
+    if command == "distill":
+        return distill(args)
     if command == "search":
         require_text(args.query, "--query")
         if args.limit < 1:
