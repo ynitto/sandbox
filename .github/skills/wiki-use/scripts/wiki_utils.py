@@ -39,15 +39,29 @@ def detect_layout(root: Path) -> str:
 
 
 def page_dirs(root: Path) -> list:
-    """セクション名・kind・ページディレクトリの組を返す。"""
-    if detect_layout(root) == LAYOUT_LEGACY:
-        return [(section, kind, root / "wiki" / section) for section, kind in WIKI_KINDS.items()]
-    return [(section, kind, root / kind) for section, kind in WIKI_KINDS.items()]
+    """セクション名・kind・ページディレクトリの組を返す。
+
+    v2（atom/・topic/）と旧レイアウト（wiki/atoms・wiki/topics）は、存在する方をすべて返す。
+    併存していても既存ページがツールから見えなくならないようにするため。
+    どちらも無ければ v2 の組を返す（新規作成時の既定）。
+    """
+    v2 = [(section, kind, root / kind) for section, kind in WIKI_KINDS.items()]
+    legacy = [(section, kind, root / "wiki" / section) for section, kind in WIKI_KINDS.items()]
+    found = [entry for entry in v2 if entry[2].is_dir()]
+    found += [entry for entry in legacy if entry[2].is_dir()]
+    return found or v2
 
 
 def meta_dir(root: Path) -> Path:
-    """レイアウトに応じたメタ情報のディレクトリを返す。"""
-    return root / "wiki" / "meta" if detect_layout(root) == LAYOUT_LEGACY else root / "meta"
+    """レイアウトに応じたメタ情報のディレクトリを返す。
+
+    ページだけ v2 に移った部分移行状態では、残っている旧 meta/ を見る。
+    """
+    if detect_layout(root) == LAYOUT_LEGACY:
+        return root / "wiki" / "meta"
+    if not (root / "meta").exists() and (root / "wiki" / "meta").exists():
+        return root / "wiki" / "meta"
+    return root / "meta"
 
 
 def sources_dir(root: Path) -> Path:

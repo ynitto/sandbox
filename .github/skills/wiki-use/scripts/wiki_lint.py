@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from knowledge_store import parse_note
 from wiki_init import INDEX_TEMPLATE
-from wiki_utils import (LAYOUT_LEGACY, WIKI_KINDS, detect_layout, insert_into_section,
+from wiki_utils import (WIKI_KINDS, insert_into_section,
                         load_config_or_exit, note_selector, page_dirs, require_store_root,
                         resolve_wiki_root, sources_dir, store_call, store_mode, store_pages)
 
@@ -59,8 +59,11 @@ def registered_tags(schema: Path) -> set:
                 break
             in_section = line.rstrip() == "## タグ分類"
         elif in_section:
-            entry = line.strip().removeprefix("- ").strip()
-            if not entry or entry.startswith("<!--") or entry == "（使うタグはここに先に登録する。未登録のタグは lint が警告する）":
+            stripped = line.strip()
+            if not stripped.startswith("- "):
+                continue
+            entry = stripped[2:].strip()
+            if not entry or entry.startswith("<!--"):
                 continue
             quoted = re.search(r"`([^`]+)`", entry)
             tags.add(quoted[1] if quoted else entry.split()[0])
@@ -85,7 +88,9 @@ def lint_records(records: list, root: Path, schema: Path, stale_days: int) -> li
         for source in text_values(meta.get("sources")):
             if SOURCE_URL.match(source):
                 continue
-            if ("/" in source or Path(source).suffix.lower() in SOURCE_SUFFIXES) and not (root / source).exists():
+            normalized = source.replace("\\", "/")
+            if ("/" in normalized or Path(normalized).suffix.lower() in SOURCE_SUFFIXES) \
+                    and not (root / normalized).exists():
                 warnings.append(f"[WARN] 出典が見つかりません: {path} → {source}")
 
         verified = meta.get("last_verified")
@@ -242,7 +247,7 @@ def main() -> None:
     warnings = []
     infos = []
     errors = []
-    if detect_layout(wiki_root) == LAYOUT_LEGACY:
+    if any(path.relative_to(wiki_root).parts[0] == "wiki" for _, _, path in pages):
         warnings.append(
             "[WARN] 旧レイアウト: wiki/atoms・wiki/topics は v2 レイアウト（atom/・topic/）への移行が推奨されます"
             "（python scripts/wiki_migrate.py で移行できます）"
@@ -261,8 +266,7 @@ def main() -> None:
         if page_path.stem not in index_links:
             warnings.append(f"[WARN] 孤立ページ: {relative} (index.mdに未登録)")
             orphan_pages.append((cat, page_path))
-        links = set(re.findall(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]", text))
-        for link in sorted(links - all_stems):
+        for link in sorted(set(outgoing_titles(body)) - all_stems):
             warnings.append(f"[WARN] リンク切れ: {relative} → [[{link}]] ({link}.md が存在しない)")
         length = len(body.strip())
         if length < EMPTY_PAGE_THRESHOLD:

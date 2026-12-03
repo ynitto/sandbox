@@ -192,6 +192,8 @@ class WikiSchemaV2Test(unittest.TestCase):
         self.write("meta/queries.md", "# Queries\n")
         self.write("SCHEMA.md", "# 規約\n")
         self.write("log.md", "# Wiki 操作ログ\n")
+        self.write("sources/origin.md", "# 原文\n\n移行されるソース\n")
+        self.write("sources/assets/note.txt", "添付\n")
         before = {p.relative_to(self.wiki): p.read_bytes()
                   for p in self.wiki.rglob("*") if p.is_file()}
         self.configure()
@@ -201,11 +203,60 @@ class WikiSchemaV2Test(unittest.TestCase):
         self.assertTrue((destination / "atom/第一ページ.md").is_file())
         self.assertTrue((destination / "topic/第二ページ.md").is_file())
         self.assertEqual((destination / "meta/hot.md").read_text(encoding="utf-8"), "# Hot\n")
+        self.assertEqual((destination / "sources/origin.md").read_text(encoding="utf-8"),
+                         "# 原文\n\n移行されるソース\n")
+        self.assertTrue((destination / "sources/assets/note.txt").is_file())
         config = json.loads(self.registry.read_text(encoding="utf-8"))["skill_configs"]["wiki-use"]
         self.assertEqual(config["store_root"], str(destination))
         after = {p.relative_to(self.wiki): p.read_bytes()
                  for p in self.wiki.rglob("*") if p.is_file()}
         self.assertEqual(before, after)
+
+
+    def test_init_rerun_keeps_legacy_layout(self):
+        self.write("wiki/atoms/old.md", page("旧ページ", "atom", type="concept", summary="概要です",
+                                              created="2026-01-01", updated="2026-01-01"))
+        self.write("index.md", "# Wiki インデックス\n\n- [[old]]\n")
+        self.write("SCHEMA.md", "# Wiki スキーマ\n")
+        self.configure()
+        self.run_cli("wiki_init", "--non-interactive", "--wiki-root", str(self.wiki))
+        self.assertFalse((self.wiki / "atom").exists())
+        self.assertFalse((self.wiki / "topic").exists())
+        self.assertTrue((self.wiki / "wiki/meta/hot.md").is_file())
+        listing = self.run_cli("wiki_query", "list-pages").stdout
+        self.assertIn("旧ページ", listing)
+
+    def test_mixed_layout_pages_are_visible_and_links_resolve(self):
+        body = ("[[new#詳細]] と [[atom/new]] と [[new|表示名]] へのリンク。" + LONG_BODY)
+        self.write("atom/new.md", page("新規ページ", "atom", type="concept", summary="概要です",
+                                       created="2026-01-01", updated="2026-01-01"))
+        self.write("wiki/atoms/linker.md", page("旧側ページ", "atom", body=body, type="concept",
+                                                summary="概要です", created="2026-01-01",
+                                                updated="2026-01-01"))
+        self.write("index.md", "# Wiki インデックス\n\n- [[new]]\n- [[linker]]\n")
+        self.write("SCHEMA.md", "# Wiki スキーマ\n")
+        self.configure()
+        listing = self.run_cli("wiki_query", "list-pages").stdout
+        self.assertIn("新規ページ", listing)
+        self.assertIn("旧側ページ", listing)
+        output = self.run_cli("wiki_lint").stdout
+        self.assertIn("旧レイアウト", output)
+        self.assertNotIn("リンク切れ", output)
+
+    def test_copy_and_stamp_in_store_mode(self):
+        store = self.root / "store"
+        self.run_cli("wiki_init", "--backend", "folder", "--store-root", str(store))
+        external = self.root / "ext.md"
+        external.write_text("# 外部記事\n\nストアへ取り込む本文です。\n", encoding="utf-8")
+        self.run_cli("wiki_ingest", "copy", "--source", str(external))
+        self.assertTrue((store / "sources/ext.md").is_file())
+        note = store / "atom/ストアページ.md"
+        note.write_text("---\ntitle: ストアページ\nkind: atom\nsummary: 概要です\n---\n\n本文\n",
+                        encoding="utf-8")
+        self.run_cli("wiki_ingest", "stamp", "--pages", "atom/ストアページ.md")
+        text = note.read_text(encoding="utf-8")
+        self.assertIn(f"last_verified: {TODAY}", text)
+        self.assertIn("confidence: low", text)
 
 
 if __name__ == "__main__":

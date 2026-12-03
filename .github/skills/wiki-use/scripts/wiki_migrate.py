@@ -117,9 +117,14 @@ def migrate(config: dict, destination: Path, dry_run: bool) -> None:
            if path.relative_to(destination).parts[0] not in {"meta", "SCHEMA.md", "index.md"}):
         raise RuntimeError(f"移行先には既にノートがあります: {destination}")
 
+    # v2 レイアウトでは sources/ も Wiki の一部なので移行対象に含める
+    # （ページの sources 参照を移行先でも生かすため）。旧レイアウトでは従来どおり対象外。
+    copies_sources = ((source / "atom").is_dir() or (source / "topic").is_dir()) \
+        and (source / "sources").is_dir()
     excluded = [path.relative_to(source) for path in source.iterdir()
                 if path.name not in {"wiki", "SCHEMA.md", "index.md", "log.md",
-                                     "atom", "topic", "meta"}]
+                                     "atom", "topic", "meta"}
+                and not (copies_sources and path.name == "sources")]
     if (source / "wiki").is_dir():
         excluded.extend(path.relative_to(source) for path in (source / "wiki").iterdir()
                         if path.name not in {*WIKI_KINDS, "meta"})
@@ -141,6 +146,12 @@ def migrate(config: dict, destination: Path, dry_run: bool) -> None:
             if (source / original).is_file():
                 (staging / target).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source / original, staging / target)
+        if copies_sources:
+            for path in sorted((source / "sources").rglob("*")):
+                if path.is_file():
+                    target = staging / path.relative_to(source)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, target)
 
         verify(staging, store, expected)
         write_store_index(staging, store)

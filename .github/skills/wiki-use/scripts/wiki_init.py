@@ -20,6 +20,8 @@ from wiki_utils import (
     get_registry_path,
     load_config,
     load_registry,
+    meta_dir,
+    page_dirs,
     SKILL_NAME,
     save_config,
     sources_dir,
@@ -124,13 +126,14 @@ meta/
 
 
 def create_structure(wiki_root: Path) -> None:
-    """Wiki のディレクトリ構造を作成する。"""
-    dirs = [
-        wiki_root / "atom",
-        wiki_root / "topic",
-        sources_dir(wiki_root),
-        wiki_root / "meta",
-    ]
+    """Wiki のディレクトリ構造を作成する。
+
+    既存の Wiki に対して再実行した場合は、その Wiki のレイアウトに合わせる
+    （旧レイアウトの Wiki に v2 の空ディレクトリを作って配置判定を変えない）。
+    """
+    meta = meta_dir(wiki_root)
+    dirs = [directory for _, _, directory in page_dirs(wiki_root)]
+    dirs += [sources_dir(wiki_root), meta]
     for d in dirs:
         d.mkdir(parents=True, exist_ok=True)
         gitkeep = d / ".gitkeep"
@@ -167,23 +170,25 @@ def create_structure(wiki_root: Path) -> None:
         print(f"  スキップ（既存）: {log_path}")
 
     # meta/hot.md
-    hot_path = wiki_root / "meta" / "hot.md"
+    hot_path = meta / "hot.md"
     if not hot_path.exists():
         hot_path.write_text(HOT_TEMPLATE.format(today=today), encoding="utf-8")
         print(f"  作成: {hot_path}")
     else:
         print(f"  スキップ（既存）: {hot_path}")
 
-    # .graphifyignore
+    # .graphifyignore（meta の所在はレイアウトに合わせる）
     ignore_path = wiki_root / ".graphifyignore"
     if not ignore_path.exists():
-        ignore_path.write_text(GRAPHIFYIGNORE_TEMPLATE, encoding="utf-8")
+        meta_rel = meta.relative_to(wiki_root).as_posix()
+        ignore_path.write_text(
+            GRAPHIFYIGNORE_TEMPLATE.replace("meta/", f"{meta_rel}/"), encoding="utf-8")
         print(f"  作成: {ignore_path}")
     else:
         print(f"  スキップ（既存）: {ignore_path}")
 
     # meta/queries.md
-    queries_path = wiki_root / "meta" / "queries.md"
+    queries_path = meta / "queries.md"
     if not queries_path.exists():
         queries_path.write_text(QUERIES_TEMPLATE.format(today=today), encoding="utf-8")
         print(f"  作成: {queries_path}")
@@ -193,8 +198,11 @@ def create_structure(wiki_root: Path) -> None:
 
 def print_directories(wiki_root: Path) -> None:
     """初期化したディレクトリを表示する。"""
-    for name in ("atom", "topic", "sources", "meta"):
-        print(f"  {name + '/':12}: {wiki_root / name}")
+    directories = [directory for _, _, directory in page_dirs(wiki_root)]
+    directories += [sources_dir(wiki_root), meta_dir(wiki_root)]
+    for directory in directories:
+        label = directory.relative_to(wiki_root).as_posix() + "/"
+        print(f"  {label:12}: {directory}")
 
 
 def cmd_init_interactive() -> None:
