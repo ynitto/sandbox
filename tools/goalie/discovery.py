@@ -52,6 +52,13 @@ def work_path(d: Path) -> Path:
     return work
 
 
+def meta_path(d: Path) -> Path:
+    """状態イベントやロックなど内部ファイルを置く場所。仕事フォルダでは仕事フォルダ自身、他は .goalie。"""
+    if d.parent.name in ("works", "archive") and d.parent.parent.name == WORK:
+        return d
+    return work_path(d)
+
+
 def digest_module():
     # digest と同じレジストリ解決・集計を読み取り専用で再利用する。
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "skill-feedback-digest"))

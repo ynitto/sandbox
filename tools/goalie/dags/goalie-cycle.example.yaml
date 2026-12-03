@@ -1,0 +1,22 @@
+# ワークスペースごとに 1 つ置く例（Windows）。パスは自分の場所に直す。
+# cycle は配送するコメントファイルのパスを標準出力に出す。
+# 投稿先は仕事ごとの issue。投稿ステップは利用側のブリッジで設定する。
+description: "ワークスペースの仕事を巡回する"
+schedule: "*/15 * * * *"
+type: graph
+hist_retention_days: 14
+env:
+  - WORKSPACE: "C:/work/estimate"
+steps:
+  - name: cycle
+    action: exec
+    with:
+      command: python
+      args:
+        - "C:/tools/goalie/goalie.py"
+        - "cycle"
+        - "--dir"
+        - "${WORKSPACE}"
+    # 仕事の数と承認済みコマンドの実行時間に合わせて調整する。
+    timeout_sec: 18000
+    output: CYCLE
