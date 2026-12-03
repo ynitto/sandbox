@@ -111,7 +111,7 @@ def parse_policy(policy: dict, goal: Path) -> dict:
         if any(not isinstance(v, str) or v not in allowed for v in values):
             raise DiscoveryConfigError(f"discovery.{key} に未対応の値があります")
         result[key] = values[:]
-    for key in ("goal_root", "routine_dir"):
+    for key in ("goal_root", "routine_dir", "target_workspace"):
         if key in raw:
             try:
                 result[key] = _policy_path(goal, _field(raw, key, "", str, label), key).resolve()

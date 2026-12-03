@@ -25,6 +25,7 @@ goalie 本体は対話チャネルを持たず、issue とのやりとりは外�
     cycle   ワークスペースの仕事を順に tick・job run・act で進める
     act     outbox の提案を境界と照らして片付け、承認されたものを実行し、ハブに送るコメントがあればそのファイルのパスを出す
     harvest 許可されたソースから候補を集めて .goalie/discovery/ に保存する
+    patterns  パターン候補を見て採否を記録する（list / show / approve / reject）
     proposals Discovery の提案を見て採否を記録する（list / show / approve / reject）
     status  いまの状態を出す
     job     runner のコマンドを実行する（job --help で一覧を表示）
@@ -66,6 +67,8 @@ EXIT_BUSY = 3
 JOB_BOX = ".copilot-jobs"          # runner の受け箱（作業フォルダ直下）
 JOB_LABEL = "goalie"               # 受け箱に置く依頼の名前（job run --name）
 INFLIGHT_STALE_SEC = 3 * 3600      # 取りかかり中のまま、これより古ければ捨ててやり直す
+DISCOVERY_EVALUATION_INTERVAL_SEC = 3600
+PATTERN_DISCOVERY_MIN_COUNT = 3
 MAX_RETRIES = 2                    # 提案が 1 件も無かった回を、出来事を戻してやり直す回数
 NOTE_LINES = 20                    # 依頼文に載せるメモの行数
 QUESTION_KEEP = 5                  # 依頼文に載せる、最近の質問の数
@@ -207,6 +210,13 @@ def save_state(d: Path, state: dict, *, metadata: Path | None = None) -> None:
 
 def is_workspace(d: Path) -> bool:
     return (d / WORK / "workspace.json").is_file()
+
+
+def old_layout_hint(d: Path) -> str | None:
+    if (d / "state.json").is_file() and (d / "goal.md").is_file() and not is_workspace(d):
+        return ("このフォルダは旧形式の目標です。ワークスペースへの移行は README の"
+                "「旧形式の目標フォルダからワークスペースへの移行（手作業）」の手順で行ってください。")
+    return None
 
 
 def workspace_root(d: Path) -> Path | None:
@@ -358,6 +368,8 @@ def cmd_init(a) -> int:
         return EXIT_USAGE
     if (d / "state.json").exists():
         print(f"既に目標のフォルダです: {d}", file=sys.stderr)
+        if workspace and (hint := old_layout_hint(d)):
+            print(hint, file=sys.stderr)
         return EXIT_USAGE
     if workspace:
         try:
@@ -534,14 +546,15 @@ def register_work(ws: Path, text: str, ts: float, *, source="command", done=None
     return work_id
 
 
-def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue, intake, pattern=None) -> tuple[str, bool]:
+def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue, intake,
+                   pattern=None, pattern_candidate_id=None) -> tuple[str, bool]:
     with locked(ws):
         workspace = read_json(ws / WORK / "workspace.json", None)
         if workspace is None:
             raise ValueError(f"ワークスペースではありません: {ws}")
         index = load_index(ws)
         works = index["works"]
-        # state の保存後、索引への追加前に中断した登録を拾い直す。
+        # 索引への追加前に中断した登録や、旧形式から移した仕事を拾う。
         recovered = False
         works_dir = work_dir(ws, "")
         if not works_dir.is_dir():
@@ -549,9 +562,10 @@ def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue
         for folder in works_dir.iterdir():
             if not folder.is_dir() or not WORK_ID_RE.fullmatch(folder.name) or folder.name in works:
                 continue
-            state = state_store.rebuild(folder)
+            state = load_work_state(folder)
             if state and state.get("work_id") == folder.name:
                 works[folder.name] = work_entry(state)
+                index["next"] = max(index["next"], int(folder.name[1:]) + 1)
                 recovered = True
         if recovered:
             save_index(ws, index)
@@ -559,6 +573,12 @@ def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue
             for work_id, entry in works.items():
                 if issue_key(entry["issue"]) == issue_key(issue):
                     return work_id, False
+        if pattern_candidate_id is not None:
+            # 仕事の登録後、候補を保存する前に中断した場合は同じ仕事を使う。
+            for entry in works.values():
+                state = load_work_state(indexed_work_folder(ws, entry)) or {}
+                if state.get("pattern_candidate_id") == pattern_candidate_id:
+                    return entry["id"], False
         work_id = f"w{index['next']}"
         if len(f"{JOB_LABEL}-{work_id}") > 40:
             raise ValueError("仕事 ID をこれ以上採番できません")
@@ -576,6 +596,8 @@ def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue
             "inflight": None, "questions": [], "approvals": [], "held": [], "seq": 0,
             "intake": {"status": intake, "question": None}, "seen_comment_ids": [],
         }
+        if pattern_candidate_id is not None:
+            state["pattern_candidate_id"] = pattern_candidate_id
         if pattern is not None:
             state["pattern"] = pattern
         with locked(folder):
@@ -592,7 +614,7 @@ def indexed_works(index: dict) -> list[dict]:
 
 
 def issue_display(issue: dict) -> str:
-    return issue["url"] or f"{issue['project']}#{issue['iid']}"
+    return issue.get("url") or f"{issue['project']}#{issue['iid']}"
 
 
 def work_line(entry: dict) -> str:
@@ -691,7 +713,8 @@ def resolve_send(ws: Path, work_id: str, result: str, ts: float) -> None:
 def cmd_work(a) -> int:
     ws = Path(a.dir)
     if not is_workspace(ws):
-        return usage_error(f"ワークスペースではありません: {ws}")
+        hint = old_layout_hint(ws)
+        return usage_error(f"ワークスペースではありません: {ws}" + (f"\n{hint}" if hint else ""))
     try:
         if a.operation == "list":
             for entry in indexed_works(load_index(ws)):
@@ -742,7 +765,8 @@ def cmd_work(a) -> int:
 def workspace_status(ws: Path) -> int:
     try:
         with locked(ws):
-            entries = indexed_works(load_index(ws))
+            index = load_index(ws)
+            entries = indexed_works(index)
             print(f"ワークスペース: {read_json(ws / WORK / 'workspace.json', {})['name']}（仕事 {len(entries)} 件）")
             labels = Counter()
             statuses = Counter()
@@ -767,11 +791,20 @@ def workspace_status(ws: Path) -> int:
                 running = "はい" if state.get("inflight") else "いいえ"
                 print(f"  返事待ちの質問: {unanswered} 件、承認待ち: {pending} 件、次に起きる: {next_wake}、"
                       f"届いている出来事: {inbox} 件、取りかかり中: {running}")
+            works_dir = work_dir(ws, "")
+            if works_dir.is_dir():
+                for folder in sorted(works_dir.iterdir()):
+                    if (folder.is_dir() and WORK_ID_RE.fullmatch(folder.name)
+                            and folder.name not in index["works"]):
+                        print(f"索引に無い仕事フォルダ: {folder.name}（次の work add で索引へ復元されます）")
+        pending = sum(row["status"] == "pending" for row in load_pattern_candidates(ws))
     except ValueError as e:
         return usage_error(str(e))
     print("ラベル別: " + ("、".join(f"{label} [{status}] {count} 件"
                                     for (label, status), count in sorted(labels.items())) or "なし"))
     print("状態別: " + ("、".join(f"{status} {count} 件" for status, count in sorted(statuses.items())) or "なし"))
+    if pending:
+        print(f"パターン候補: {pending} 件（patterns コマンドで確認）")
     return EXIT_OK
 
 
@@ -922,11 +955,16 @@ def take_reply_send_answer(d: Path, state: dict, q: dict, answer: str, ts: float
 
 def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
                        work_id: str | None = None, issue: dict | None = None) -> str | None:
+    key = issue_key(issue)
+    if issue is not None and not any(
+        issue_key(entry["issue"]) == key for entry in load_index(ws)["works"].values()
+    ):
+        # 登録もワークスペースをロックするので、配送のロックを取る前に行う。
+        register_work(ws, text, ts, source="issue", issue=issue)
     with locked(ws):
         index = load_index(ws)
         works = index["works"]
         if issue is not None:
-            key = issue_key(issue)
             entry = next((entry for entry in works.values() if issue_key(entry["issue"]) == key), None)
             if entry is None:
                 return None
@@ -1221,6 +1259,102 @@ def find_precedents(d: Path, state: dict, policy: dict, events: list[dict]) -> l
             candidates.append((score, row))
     candidates.sort(key=lambda item: (item[1]["hit"] is not False, -item[0]))
     return [row for _, row in candidates[:limit]]
+
+
+def pattern_candidates_path(ws: Path) -> Path:
+    return discovery.index_dir(ws) / "pattern-candidates.json"
+
+
+def load_pattern_candidates(ws: Path) -> list[dict]:
+    path = pattern_candidates_path(ws)
+    if path.is_symlink():
+        raise ValueError("パターン候補ストアにシンボリックリンクは使えません")
+    return read_json(path, {"candidates": []})["candidates"]
+
+
+def save_pattern_candidates(ws: Path, rows: list[dict]) -> None:
+    path = pattern_candidates_path(ws)
+    if path.with_name(path.name + ".tmp").is_symlink():
+        raise ValueError("パターン候補の一時ファイルにシンボリックリンクは使えません")
+    write_json(path, {"candidates": rows})
+
+
+def add_pattern_candidates(ws: Path, candidates: list[dict]) -> list[dict]:
+    if not candidates:
+        return []
+    with locked(ws, name="pattern-candidates.lock"):
+        rows = load_pattern_candidates(ws)
+        fingerprints = {row["fingerprint"] for row in rows}
+        added = []
+        for row in candidates:
+            fingerprint = row["fingerprint"]
+            if fingerprint not in fingerprints:
+                added.append(row)
+                fingerprints.add(fingerprint)
+        if added:
+            save_pattern_candidates(ws, rows + added)
+        return added
+
+
+def detect_pattern_candidates(ws: Path, ts: float) -> list[dict]:
+    folders = [indexed_work_folder(ws, entry) for entry in load_index(ws)["works"].values()]
+    judgments = collect_judgments(folders)
+    idf, _ = discovery.semantic_vectors(
+        {"kind": "", "summary": row["text"] or "", "locations": []} for row in judgments
+    )
+    remaining = sorted(
+        (row for row in judgments if nonblank(row["text"]) and nonblank(row["decision"])),
+        key=lambda row: (row["work"], row["kind"], str(row["id"] or "")),
+    )
+    candidates = []
+    while remaining:
+        representative, *others = remaining
+        situation, response = representative["text"], representative["decision"]
+        cluster = [representative]
+        remaining = []
+        for row in others:
+            if (row["decision"] == response
+                    and discovery.semantic_similarity(row["text"], situation, idf)
+                    >= discovery.SEMANTIC_GROUP_THRESHOLD):
+                cluster.append(row)
+            else:
+                remaining.append(row)
+        if len(cluster) < PATTERN_DISCOVERY_MIN_COUNT:
+            continue
+        fingerprint = hashlib.sha256(f"{' '.join(situation.split())}\n{response}".encode()).hexdigest()
+        candidates.append({
+            "id": "pc" + fingerprint[:16], "kind": "pattern", "status": "pending",
+            "situation": situation, "response": response, "count": len(cluster),
+            "refs": [{key: row[key] for key in ("work", "kind", "id")} for row in cluster],
+            "fingerprint": fingerprint, "created_at": iso(ts), "decision": None, "work_id": None,
+        })
+    return add_pattern_candidates(ws, candidates)
+
+
+def detect_form_candidates(ws: Path, ts: float) -> list[dict]:
+    delegation = load_policy(ws).get("delegation") or {}
+    min_count = max(PATTERN_DISCOVERY_MIN_COUNT + 1, int(delegation.get("pattern_graduation_min_count", 5)))
+    min_rate = float(delegation.get("pattern_graduation_min_rate", 0.8))
+    candidates = []
+    for entry in indexed_works(load_index(ws)):
+        work_id = entry["id"]
+        folder = indexed_work_folder(ws, entry)
+        state = load_work_state(folder) or {}
+        pattern = state.get("pattern") or {}
+        if pattern.get("status") != "registered" or pattern.get("form", "free") != "free":
+            continue
+        processed, hits = pattern_graduation_counts(list(json_lines(folder / "journal.jsonl")))
+        if processed < min_count or hits / processed < min_rate:
+            continue
+        fingerprint = hashlib.sha256(f"form:{work_id}".encode()).hexdigest()
+        candidates.append({
+            "id": "pf" + fingerprint[:16], "kind": "form", "status": "pending",
+            "situation": reservation_summary(pattern), "response": "ステートマシン形式への変換",
+            "processed": processed, "rate": hits / processed,
+            "refs": [{"work": work_id, "kind": "pattern", "id": work_id}],
+            "fingerprint": fingerprint, "created_at": iso(ts), "decision": None, "work_id": work_id,
+        })
+    return add_pattern_candidates(ws, candidates)
 
 
 def add_precedent_prompt(out: list[str], precedents: list[dict]) -> None:
@@ -1690,10 +1824,129 @@ def run_work_job(ws: Path, d: Path) -> None:
             print(f"{d.name}: job run の終了コード {result.returncode}", file=sys.stderr)
 
 
+def run_discovery_job(ws: Path) -> None:
+    args = [sys.executable, str(Path(__file__).resolve()), "job", "run", "--dir", str(ws),
+            "--prompt-file", str(discovery.index_dir(ws) / "prompt.md"), "--name", JOB_LABEL, "--timeout", "5400"]
+    try:
+        result = subprocess.run(args, stdout=sys.stderr)
+    except OSError as e:
+        print(f"Discovery: 依頼を動かせませんでした: {e}", file=sys.stderr)
+    else:
+        if result.returncode:
+            print(f"Discovery: job run の終了コード {result.returncode}", file=sys.stderr)
+
+
+def finish_workspace_evaluation(ws: Path, policy: dict, inflight: dict, code: int | None, ts: float,
+                                auto_approved: set[str]) -> None:
+    folder = discovery.index_dir(ws)
+    ident = inflight["evaluation_id"]
+    with locked(ws):
+        recorded = [row for row in json_lines(folder / "journal.jsonl") if row.get("evaluation_id") == ident]
+        receipts = {row["file"]: row for row in recorded if row.get("kind") == "proposal"}
+        auto_approved.update(row["id"] for row in receipts.values() if "auto" in row)
+        proposals = sorted_files(ws / "outbox", ".json") if code is not None else []
+        if not proposals and not recorded:
+            folder.mkdir(parents=True, exist_ok=True)
+            result = "empty" if code == 0 else "evaluation-unknown" if code is None else "evaluation-failed"
+            append_journal(folder, {"kind": "act", "evaluation_id": ident, "result": result, "code": code}, ts)
+        if proposals:
+            done_dir = folder / "outbox-done"
+            done_dir.mkdir(parents=True, exist_ok=True)
+            for p in proposals:
+                row = receipts.get(p.name)
+                received = ts
+                if row is not None:
+                    received = dt.datetime.fromisoformat(row["at"]).timestamp()
+                else:
+                    try:
+                        prop = json.loads(p.read_text(encoding="utf-8"))
+                    except (OSError, ValueError) as e:
+                        entry, prop = {"result": "denied", "why": f"JSON が読めない: {e}"}, None
+                    else:
+                        if not isinstance(prop, dict):
+                            entry, prop = {"result": "denied", "why": "JSON がオブジェクトでない"}, None
+                        elif code != 0:
+                            entry = {"result": "denied", "why": "Discovery 評価が正常終了していません"}
+                        else:
+                            entry = receive_discovery(ws, policy, inflight, p.name, prop, ts, workspace_mode=True)
+                    append_journal(folder, {"kind": "proposal", "file": p.name, "proposal": prop,
+                                            **entry, "evaluation_id": ident}, ts)
+                    if "auto" in entry:
+                        auto_approved.add(entry["id"])
+                os.replace(p, done_dir / f"{stamp(received)}-{ident}-{p.name}")
+        path = ws / WORK / "workspace.json"
+        workspace = read_json(path, {})
+        workspace["discovery"]["inflight"] = None
+        write_json(path, workspace)
+    reconcile_workspace_discovery(ws, ts, auto_approved)
+
+
+def cycle_discovery(ws: Path, policy: dict, ts: float) -> None:
+    try:
+        reconcile_workspace_discovery(ws, ts)
+        config = discovery.parse_policy(policy, ws)
+        if not config["enabled"]:
+            return
+        path = ws / WORK / "workspace.json"
+        with locked(ws):
+            workspace = read_json(path, {})
+            record = workspace.setdefault("discovery", {})
+            if "inflight" not in record or "last_evaluation_ts" not in record:
+                record.setdefault("inflight", None)
+                record.setdefault("last_evaluation_ts", None)
+                write_json(path, workspace)
+        auto_approved = set()
+        if inflight := record["inflight"]:
+            code = evaluation_code(ws, inflight)
+            if code is None and (job_busy(ws) or ts - inflight["since"] < INFLIGHT_STALE_SEC):
+                return
+            finish_workspace_evaluation(ws, policy, inflight, code, ts, auto_approved)
+
+        last = record["last_evaluation_ts"]
+        if last is not None and ts - last < DISCOVERY_EVALUATION_INTERVAL_SEC:
+            return
+        rows = proposal_queue(ws)
+        remaining = proposal_remaining(config, rows, ts)
+        if not remaining:
+            return
+        excluded = {sid for row in rows for sid in row.get("signal_ids", [])}
+        material = discovery.evaluation_material(ws, config, excluded, remaining)
+        if material is None:
+            return
+
+        detect_pattern_candidates(ws, ts)
+        detect_form_candidates(ws, ts)
+
+        prompt, sources = material
+        ident = "e" + uuid.uuid4().hex
+        folder = discovery.index_dir(ws)
+        write_json(folder / "evaluation.json", {"id": ident, "sources": sources, "remaining": remaining})
+        works = "\n".join(" ".join(work_line(entry).splitlines())
+                          for entry in indexed_works(load_index(ws))) or "（なし）"
+        header = (f"ワークスペース「{workspace['name']}」の Discovery 評価です。\n\n"
+                  "既存の仕事の一覧です。出典が重なる仕事には追記として提案してください。\n"
+                  f"{works}\n\n"
+                  "提案 JSON はワークスペース直下の outbox/ に 1 件 1 ファイルで置いてください。\n\n")
+        (folder / "prompt.md").write_text(header + prompt, encoding="utf-8")
+        (ws / "outbox").mkdir(exist_ok=True)
+        inflight = {"evaluation_id": ident, "since": ts}
+        with locked(ws):
+            workspace = read_json(path, {})
+            workspace["discovery"].update(inflight=inflight, last_evaluation_ts=ts)
+            write_json(path, workspace)
+        run_discovery_job(ws)
+        code = evaluation_code(ws, {"since": ts})
+        if code is not None:
+            finish_workspace_evaluation(ws, policy, inflight, code, ts, auto_approved)
+    except (discovery.SOURCE_ERRORS + (Busy,)) as e:
+        print(f"Discovery: {discovery._error_reason(e)}", file=sys.stderr)
+
+
 def cmd_cycle(a) -> int:
     ws = Path(a.dir)
     if not is_workspace(ws):
-        return usage_error(f"ワークスペースではありません: {ws}")
+        hint = old_layout_hint(ws)
+        return usage_error(f"ワークスペースではありません: {ws}" + (f"\n{hint}" if hint else ""))
     fixed_ts = a.now
     ts = fixed_ts if fixed_ts is not None else now_ts()
     with cycle_lock(ws):
@@ -1712,6 +1965,7 @@ def cmd_cycle(a) -> int:
             else:
                 print(prefix + "act", flush=True)
             _act_work(d, fixed_ts if fixed_ts is not None else now_ts())
+        cycle_discovery(ws, policy, fixed_ts if fixed_ts is not None else now_ts())
     return EXIT_OK
 
 
@@ -2102,6 +2356,13 @@ def reply_hit_counts(replies) -> tuple[int, int]:
     return hits + misses, hits
 
 
+def pattern_graduation_counts(rows: list[dict]) -> tuple[int, int]:
+    demoted_at = max((i for i, row in enumerate(rows)
+                      if row.get("kind") == "pattern" and row.get("result") == "demoted"),
+                     default=-1)
+    return reply_hit_counts(row for row in rows[demoted_at + 1:] if row.get("kind") == "reply")
+
+
 def update_pattern_delegation(d: Path, state: dict, policy: dict, ts: float, comments: list[str]) -> None:
     pattern = state.get("pattern") or {}
     if not state.get("work_id") or pattern.get("status") != "registered":
@@ -2127,11 +2388,7 @@ def update_pattern_delegation(d: Path, state: dict, policy: dict, ts: float, com
         comments.append("返信予約を確認ありに戻しました。送信前に確認します。")
         return
     # 卒業も、最後の降格より後の実績だけで判定する（降格直後の即時再卒業を防ぐ）。
-    demoted_at = max((i for i, row in enumerate(rows)
-                      if row.get("kind") == "pattern" and row.get("result") == "demoted"),
-                     default=-1)
-    processed, hits = reply_hit_counts(row for row in rows[demoted_at + 1:]
-                                       if row.get("kind") == "reply")
+    processed, hits = pattern_graduation_counts(rows)
     min_count = int(delegation.get("pattern_graduation_min_count", 5))
     min_rate = float(delegation.get("pattern_graduation_min_rate", 0.8))
     if not processed or processed < min_count or hits / processed < min_rate:
@@ -2408,7 +2665,8 @@ def evaluation_code(d: Path, inflight: dict) -> int | None:
     return None
 
 
-def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop: dict, ts: float) -> dict:
+def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop: dict, ts: float,
+                      *, workspace_mode: bool = False) -> dict:
     def denied(reason):
         return {"result": "denied", "why": reason}
 
@@ -2462,7 +2720,8 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
         record = {key: prop[key] for key in ("title", "why", "sources", "size", "risk", "suggested_route")}
         record.update(id=pid, evaluation_id=ident, signal_ids=sorted(evidence), evidence=list(evidence.values()),
                       status="pending", received_at=iso(ts), decision=None, append_target=None)
-        record["append_target"] = discovery_append_target(config, record)
+        if not workspace_mode:
+            record["append_target"] = discovery_append_target(config, record)
         # 自動承認の効力は登録まで。実行は登録先の policy・フック・done_check に従う。
         if discovery.approval_requirement(config, record) is None:
             auto = discovery.auto_execute_match(config, record)
@@ -2807,6 +3066,175 @@ def reconcile_discovery(d: Path, ts: float, auto_approved: set[str]) -> None:
             with locked(d):
                 for ident, status, reason, result_ref in results:
                     discovery_history(d, proposal, "result", status, reason, ts, result_ref, ident)
+
+
+def discovery_work_append_target(target_ws: Path, proposal: dict) -> str | None:
+    """出典が重なる、索引に登録済みの仕事を探す。"""
+    signal_ids = set(proposal["signal_ids"])
+    source_paths = {item["source_path"] for item in proposal["evidence"]}
+    for work_id, entry in load_index(target_ws)["works"].items():
+        try:
+            state = load_work_state(indexed_work_folder(target_ws, entry))
+            origin = state.get("discovery_origin") if isinstance(state, dict) else None
+            if isinstance(origin, dict) and (
+                signal_ids.intersection(origin.get("signal_ids", []))
+                or source_paths.intersection(origin.get("source_paths", []))
+            ):
+                return work_id
+        except discovery.SOURCE_ERRORS:
+            continue
+    return None
+
+
+def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
+    """承認済みの提案を仕事に登録するか、同じ出典の仕事に届ける。"""
+    config = discovery.parse_policy(load_policy(source_ws), source_ws)
+    target_ws = config.get("target_workspace") or source_ws
+    if not is_workspace(target_ws):
+        raise ValueError(f"ワークスペースではありません: {target_ws}")
+
+    text = f'{proposal["title"]}\n\n{proposal["why"]}'
+    details = {"proposal_id": proposal["id"], "signal_ids": proposal["signal_ids"],
+               "source_paths": [item["source_path"] for item in proposal["evidence"]],
+               "from_workspace": str(source_ws)}
+    work_id = discovery_work_append_target(target_ws, proposal)
+    append = work_id is not None
+    if append:
+        d = work_dir(target_ws, work_id)
+        reason = "登録先の仕事が使用中か、作業を受け付けられません"
+        if not d.is_dir():
+            raise ValueError(reason)
+        with locked(d):
+            try:
+                state = load_state(d)
+            except SystemExit as e:
+                raise ValueError(reason) from e
+            if (state["status"] not in ("active", "review") or job_busy(d)
+                    or state.get("inflight") or sorted_files(d / "outbox", ".json")):
+                raise ValueError(reason)
+            put_event(d, state, {"from": "discovery", "proposal_id": proposal["id"], "text": text}, ts)
+            origin = state["discovery_origin"]
+            for key in ("signal_ids", "source_paths"):
+                origin[key] = sorted(set(origin.get(key, [])) | set(details[key]))
+            origin.setdefault("proposal_ids", []).append(proposal["id"])
+            save_state(d, state)
+    else:
+        condition = ("1 回分の成果物または検証結果を示す" if proposal["suggested_route"] == "one-shot"
+                     else "提案の目的を満たした成果物と、その確認結果を示す")
+        work_id, _ = _register_work(target_ws, text, ts, source="discovery", done=condition,
+                                    label=None, issue=None, intake=None)
+        d = work_dir(target_ws, work_id)
+        with locked(d):
+            state = load_state(d)
+            state["discovery_origin"] = details
+            save_state(d, state)
+    return {"kind": "work", "workspace": str(target_ws), "work_id": work_id, "append": append}
+
+
+def workspace_discovery_results(ws: Path, proposal: dict):
+    """登録先の仕事の完了または確認待ちを結果として返す。"""
+    ref = proposal.get("execution_ref") or {}
+    if ref.get("kind") != "work":
+        return
+    target_ws = Path(ref.get("workspace") or ws)
+    work_id = ref["work_id"]
+    if not is_workspace(target_ws):
+        return
+    entry = load_index(target_ws)["works"].get(work_id)
+    if entry is None:
+        return
+    state = load_work_state(indexed_work_folder(target_ws, entry))
+    status = (state or {}).get("status")
+    if status == "done":
+        yield f"{work_id}:{status}", "success", "仕事が完了した", ref
+    elif status == "review":
+        yield f"{work_id}:{status}", "pending", "人の確認待ち", ref
+
+
+def reconcile_workspace_discovery(ws: Path, ts: float, auto_approved=frozenset()) -> None:
+    """提案の判断、登録、登録先の結果をワークスペースの履歴に残す。"""
+    if not (ws / WORK / "discovery" / "proposals").is_dir():
+        return
+    with locked(ws):
+        rows = proposal_queue(ws)
+    for row in rows:
+        if row["id"] in auto_approved or row.get("status") not in ("rejected", "approved"):
+            continue
+        path = discovery.index_dir(ws) / "proposals" / f'{row["id"]}.json'
+        with locked(ws):
+            proposal = read_queued_proposal(path)
+            status = proposal.get("status")
+            decision = proposal.get("decision")
+            if status not in ("rejected", "approved") or not isinstance(decision, dict):
+                continue
+            if status == "approved" and proposal.get("auto") and not proposal.get("registration") and not proposal.get("execution_ref"):
+                try:
+                    config = discovery.parse_policy(load_policy(ws), ws)
+                except discovery.SOURCE_ERRORS:
+                    continue
+                if (discovery.approval_requirement(config, proposal) is not None
+                        or discovery.auto_execute_match(config, proposal) != proposal["auto"]):
+                    proposal["status"] = "pending"
+                    del proposal["decision"], proposal["auto"]
+                    write_json(path, proposal)
+                    continue
+            discovery_history(ws, proposal, "decision", status, decision.get("reason", ""), ts)
+            if status != "approved":
+                continue
+
+        plan = None
+        if not proposal.get("execution_ref"):
+            try:
+                config = discovery.parse_policy(load_policy(ws), ws)
+                if not config["enabled"]:
+                    raise ValueError("Discovery が無効です")
+                if not proposal.get("evidence") or not all(
+                    discovery.current_source(config, item, unchanged=False) for item in proposal["evidence"]
+                ):
+                    raise ValueError("現在の policy で読めない出典があります")
+                if proposal["suggested_route"] == "routine":
+                    plan = discovery_plan(config, dict(proposal, append_target=None))
+                else:
+                    plan = {"kind": "work", "dir": str(config.get("target_workspace") or ws)}
+                with locked(ws):
+                    proposal = read_queued_proposal(path)
+                    if (proposal.get("status") != "approved" or proposal.get("execution_ref")
+                            or not isinstance(proposal.get("decision"), dict)):
+                        continue
+                    if proposal.get("registration") and proposal["registration"] != plan:
+                        raise ValueError("登録先が予約後に変更されました")
+                    if not proposal.get("registration"):
+                        proposal["registration"] = plan
+                        write_json(path, proposal)
+
+                # 登録先が同じワークスペースでも、登録処理が自分でロックを取れるようにする。
+                if plan["kind"] == "routine":
+                    ref = register_discovery(plan, proposal, ts)
+                else:
+                    ref = register_discovery_work(ws, proposal, ts)
+                reason = ""
+            except (discovery.SOURCE_ERRORS + (Busy, routines.RoutineError)) as e:
+                ref, reason = None, str(e) or "登録先が使用中です"
+            with locked(ws):
+                proposal = read_queued_proposal(path)
+                if proposal.get("status") == "approved" and not proposal.get("execution_ref"):
+                    proposal["registration_reason"] = reason
+                    if ref:
+                        proposal["execution_ref"] = ref
+                    write_json(path, proposal)
+
+        ref = proposal.get("execution_ref")
+        if ref:
+            with locked(ws):
+                discovery_history(ws, proposal, "registered", "registered", "", ts, ref)
+            try:
+                results = list(workspace_discovery_results(ws, proposal) if ref["kind"] == "work"
+                               else discovery_results(proposal))
+            except (discovery.SOURCE_ERRORS + (Busy,)):
+                continue
+            with locked(ws):
+                for ident, status, reason, result_ref in results:
+                    discovery_history(ws, proposal, "result", status, reason, ts, result_ref, ident)
 
 
 # ---------------------------------------------------------------- hook（Copilot の preToolUse）
@@ -3342,7 +3770,8 @@ def cmd_proposals(a) -> int:
     try:
         d = Path(a.dir).resolve()
         work_path(d)
-        if not a.dir.strip() or not isinstance(read_json(d / "state.json", None), dict):
+        workspace = is_workspace(d)
+        if not a.dir.strip() or (not workspace and not isinstance(read_json(d / "state.json", None), dict)):
             raise ValueError(f"有効な state.json がありません: {d}")
         desired = {"approve": "approved", "reject": "rejected"}.get(a.operation)
         if desired and not a.reason.strip():
@@ -3380,11 +3809,115 @@ def cmd_proposals(a) -> int:
                 row.update(status=desired, decision={"at": iso(now_ts()), "by": getpass.getuser(),
                                                      "reason": a.reason.strip()})
                 write_json(path, row)
-                print(f"{a.id} {desired}（次の act で{'登録' if desired == 'approved' else '却下'}を確認）")
+                command = "cycle" if workspace else "act"
+                print(f"{a.id} {desired}（次の {command} で{'登録' if desired == 'approved' else '却下'}を確認）")
             else:
                 raise ValueError(f'{a.id} は {row["status"]} として記録済みです')
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
         print(f"proposals: {e}", file=sys.stderr)
+        return 1
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------- patterns
+
+
+def pattern_candidate_line(row: dict) -> str:
+    situation = " ".join(row["situation"].split())
+    if len(situation) > 80:
+        situation = situation[:79] + "…"
+    results = (f'{row["count"]} 件' if row["kind"] == "pattern"
+               else f'{row["processed"]} 件（想定どおり {row["rate"]:.1%}）')
+    return f'{row["id"]}  {row["kind"]}  [{row["status"]}]  {situation}  {results}'
+
+
+def show_pattern_candidate(row: dict) -> None:
+    print(pattern_candidate_line(row))
+    print(f'状況: {row["situation"]}')
+    print(f'対応: {row["response"]}')
+    print("根拠:")
+    for ref in row["refs"]:
+        print(f'  {ref["work"]} {ref["kind"]} {ref["id"]}')
+    if decision := row["decision"]:
+        print(f'判断: {decision["at"]}  {decision["by"]}  {decision["reason"]}')
+    if row["work_id"]:
+        print(f'仕事: {row["work_id"]}')
+    if row.get("conversion_work_id"):
+        print(f'変換の仕事: {row["conversion_work_id"]}')
+
+
+def approve_pattern_candidate(ws: Path, row: dict, ts: float, counterpart: str | None, form: str) -> None:
+    if row["kind"] == "pattern":
+        if not nonblank(counterpart):
+            raise ValueError("パターン候補の承認には --counterpart が必要です")
+        pattern = {
+            "target": {"counterpart": counterpart},
+            "branches": [{"key": "default", "condition": row["situation"], "draft": row["response"]}],
+            "arrange": {"allowed": [], "forbidden": []},
+            "form": "free", "send_permission": "confirm", "status": "registered",
+            "discovered": {"candidate": row["id"], "refs": row["refs"]},
+        }
+        if errors := validate_pattern(pattern):
+            raise ValueError("\n".join(errors))
+        condition = " ".join(row["situation"].split())
+        text = f"{reservation_summary(pattern)}（想定分岐: {condition}）"
+        work_id, _ = _register_work(ws, text, ts, source="reservation", done=None, label=None,
+                                    issue=None, intake="skipped", pattern=pattern,
+                                    pattern_candidate_id=row["id"])
+        row.update(status="registered", work_id=work_id)
+    else:
+        work_id = row["work_id"]
+        text = (f"パターンの形態卒業: 仕事 {work_id} の返信パターンを statemachine-use の作成モードで "
+                f"起草し、.statemachine/pattern-{work_id}/workflow.yaml に置く。試運転の結果を示し、"
+                f"承認を得たら元のパターンの実行形態を {form} に切り替える提案を出す")
+        done = "作成したステートマシン定義と試運転の結果を示し、元のパターンの実行形態が切り替わったことを示す"
+        conversion_id, _ = _register_work(ws, text, ts, source="command", done=done, label=None,
+                                          issue=None, intake=None, pattern_candidate_id=row["id"])
+        row.update(status="approved", conversion_work_id=conversion_id)
+
+
+def cmd_patterns(a) -> int:
+    ws = Path(a.dir).resolve()
+    if not a.dir.strip() or not is_workspace(ws):
+        return usage_error(f"ワークスペースではありません: {ws}")
+    deciding = a.operation in ("approve", "reject")
+    if deciding and not a.reason.strip():
+        return usage_error("--reason に空白以外の文字を指定してください")
+    try:
+        # 候補の更新を直列化する。仕事の登録は別のワークスペースロックを使う。
+        with locked(ws, name="pattern-candidates.lock") if deciding else contextlib.nullcontext():
+            rows = load_pattern_candidates(ws)
+            if a.operation == "list":
+                selected = [row for row in rows if a.status == "all" or row["status"] == a.status]
+                selected.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
+                if a.json:
+                    print(json.dumps(selected, ensure_ascii=False, indent=2))
+                else:
+                    for row in selected:
+                        print(pattern_candidate_line(row))
+                return EXIT_OK
+            row = next((row for row in rows if row["id"] == a.id), None)
+            if row is None:
+                raise ValueError(f"パターン候補 ID がありません: {a.id}")
+            if a.operation == "show":
+                if a.json:
+                    print(json.dumps(row, ensure_ascii=False, indent=2))
+                else:
+                    show_pattern_candidate(row)
+                return EXIT_OK
+            if row["status"] != "pending":
+                raise ValueError(f'{a.id} は {row["status"]} として記録済みです')
+            ts = now_ts()
+            decision = {"at": iso(ts), "by": getpass.getuser(), "reason": a.reason.strip()}
+            if a.operation == "approve":
+                approve_pattern_candidate(ws, row, ts, a.counterpart, a.form)
+            else:
+                row["status"] = "rejected"
+            row["decision"] = decision
+            save_pattern_candidates(ws, rows)
+            print(f'{a.id} {row["status"]}')
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, Busy) as e:
+        print(f"patterns: {e}", file=sys.stderr)
         return 1
     return EXIT_OK
 
@@ -3618,6 +4151,24 @@ def build_parser() -> argparse.ArgumentParser:
         if operation == "list":
             p.add_argument("--status", choices=(*PROPOSAL_STATUSES, "all"), default="pending")
         p.set_defaults(func=cmd_proposals)
+    p = sub.add_parser("patterns", help="パターン候補を見て採否を記録する")
+    patterns = p.add_subparsers(dest="operation", required=True)
+    for operation in ("list", "show", "approve", "reject"):
+        p = patterns.add_parser(operation)
+        p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
+        if operation != "list":
+            p.add_argument("id", help="パターン候補 ID")
+        if operation in ("list", "show"):
+            p.add_argument("--json", action="store_true")
+        else:
+            p.add_argument("--reason", required=True, help="判断の理由")
+        if operation == "list":
+            p.add_argument("--status", choices=(*PROPOSAL_STATUSES, "registered", "all"), default="pending")
+        if operation == "approve":
+            p.add_argument("--counterpart", help="返信予約の相手")
+            p.add_argument("--form", choices=("state-machine", "hybrid"), default="state-machine",
+                           help="形態卒業の変換先")
+        p.set_defaults(func=cmd_patterns)
     return parser
 
 

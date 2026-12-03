@@ -75,11 +75,14 @@ class IssueRoutingTest(unittest.TestCase):
         self.assertEqual(self.change("出来事", top_level=True), "受けました: event")
         self.assertEqual(self.inbox()[0]["text"], "出来事")
 
-    def test_unknown_issue_is_ignored(self):
-        self.assertEqual(self.change("【作業場】別用途", issue={"project": "g/p", "iid": 99}), "")
+    def test_unknown_issue_registers_work(self):
+        self.assertEqual(self.change("新しい依頼", issue={"project": "g/p", "iid": 99}), "受けました: event")
         self.assertEqual(self.state()["seen_comment_ids"], [])
         self.assertEqual(self.inbox(), [])
         self.assertEqual(self.inbox(goalie.work_dir(self.ws, self.other)), [])
+        new_work = goalie.work_dir(self.ws, "w3")
+        self.assertEqual(goalie.load_state(new_work)["source"], "issue")
+        self.assertEqual(self.inbox(new_work)[0]["text"], "新しい依頼")
 
     def test_hub_comment_without_issue_is_ignored_in_workspace(self):
         change = {"kind": "appeared", "record": {"body": "【作業場】共有ハブのコメント"}}
