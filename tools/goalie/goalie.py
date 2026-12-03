@@ -89,6 +89,12 @@ WORK_ID_PATTERN = r"w[1-9][0-9]*"
 WORK_ID_RE = re.compile(rf"^{WORK_ID_PATTERN}$")
 WORK_SOURCES = ("command", "issue", "reservation", "discovery", "routine", "human")
 
+# 前例の類似度の下限は実データを見て調整する。
+PRECEDENT_MIN_SIMILARITY = 0.1
+# intake は初期運用で対象外（§6.1）、pattern の登録には人の確認が必須（§4.6）。
+# reply-send の送信可否は段階的な委任で決める（§6.6）。
+AUTO_FOLLOW_EXCLUDED_TAGS = ("intake", "pattern", "reply-send")
+
 DEFAULT_POLICY = {
     "actions": {"hub.comment": "auto"},
     "commands": {},
@@ -97,7 +103,13 @@ DEFAULT_POLICY = {
     "quiet_hours": "",
     "wake_per_day": 24,
     "workspace_wake_per_day": 0,
-    "delegation": {"ask_auto_follow_hours": 0, "precedent_limit": 3},
+    "delegation": {
+        "ask_auto_follow_hours": 0,
+        "precedent_limit": 3,
+        "pattern_graduation_min_count": 5,
+        "pattern_graduation_min_rate": 0.8,
+        "pattern_demotion_rate": 0.5,
+    },
     "done_check": [],
     "proactive_per_day": 0,
     "proactive_idle_min": 120,
@@ -391,7 +403,12 @@ def init_workspace(d: Path, name: str, ts: float) -> None:
         if is_workspace(d):
             raise ValueError(f"既にワークスペースです: {d}")
         if not (d / "policy.json").exists():
-            write_json(d / "policy.json", DEFAULT_POLICY)
+            # 卒業・降格の閾値は省略できる設定として実行時に補う。
+            delegation = DEFAULT_POLICY["delegation"]
+            write_json(d / "policy.json", {**DEFAULT_POLICY, "delegation": {
+                "ask_auto_follow_hours": delegation["ask_auto_follow_hours"],
+                "precedent_limit": delegation["precedent_limit"],
+            }})
         for name_in_box in ("pending", "running", "dispatched", "done", "results", "tmp"):
             (d / JOB_BOX / name_in_box).mkdir(parents=True, exist_ok=True)
         work_dir(d, "").mkdir(parents=True, exist_ok=True)
@@ -782,6 +799,10 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
         entry["decided_at"] = iso(ts)
         if author != "policy":
             entry["recommendation_hit"] = verb == "承認"
+            append_journal(d, {"kind": "approval", "id": aid, "action": entry.get("action"),
+                               "summary": entry.get("summary"),
+                               "recommendation": entry.get("recommendation") or "実行する",
+                               "decision": verb, "hit": entry.get("recommendation_hit"), "by": author}, ts)
         if verb == "承認":
             entry["status"] = "approved"      # 次の act が実行する
             return "approved"
@@ -804,6 +825,12 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
                     break
                 pending_pattern = (q.get("tag") == "pattern" and not q.get("answered_at")
                                    and (state.get("pattern") or {}).get("status") == "draft")
+                judgment = {"kind": "question", "id": qid, "question": q.get("question"),
+                            "recommendation": q.get("recommendation"), "answer": answer, "by": author}
+                if q.get("answered_by") == "goalie-auto":
+                    q["auto_answer"] = q["answer"]
+                    q["overridden"] = True
+                    judgment.update(result="override", auto_answer=q["auto_answer"])
                 q["answer"] = answer
                 q["answered_at"] = iso(ts)
                 q["answered_by"] = author
@@ -811,6 +838,7 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
                     state["intake"]["status"] = "done"
                 if q.get("recommendation"):
                     q["recommendation_hit"] = answer_matches(answer, q["recommendation"])
+                    judgment["hit"] = q.get("recommendation_hit")
                 if pending_pattern:
                     if q.get("recommendation_hit"):
                         state["pattern"]["status"] = "registered"
@@ -818,10 +846,32 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
                         del state["pattern"]
                         append_journal(d, {"kind": "pattern", "result": "discarded",
                                            "question": qid, "why": f"登録を確認できなかった回答: {answer}"}, ts)
+                append_journal(d, judgment, ts)
+                if q.get("tag") == "reply-send":
+                    take_reply_send_answer(d, state, q, answer, ts)
                 put_event(d, state, {**base, "question": qid, "text": f"{qid} への返事: {answer}（質問: {q.get('question', '')}）"}, ts)
                 return "answer"
     put_event(d, state, {**base, "text": text}, ts)
     return "event"
+
+
+def take_reply_send_answer(d: Path, state: dict, q: dict, answer: str, ts: float) -> None:
+    row = {"kind": "reply", "branch": q.get("reply_branch")}
+    if q.get("reply_result") == "stopped":
+        append_journal(d, {**row, "result": "stopped-answered", "answer": answer}, ts)
+    elif q.get("reply_result") == "draft":
+        send = answer_matches(answer, "送る")
+        append_journal(d, {**row, "result": "confirmed" if send else "rejected"}, ts)
+        # 古い確認への回答で、後から作った下書きを消したり送ったりしない。
+        latest = next(item for item in reversed(state["questions"]) if item.get("reply_result"))
+        if latest is not q:
+            return
+        draft = state.pop("reply_draft", None) or {}
+        if send and draft.get("body"):
+            body = draft["body"]
+            state["reply_send"] = {"status": "queued", "branch": draft["branch"], "body": body,
+                                   "comment": reply_send_comment(state.get("pattern") or {}, body),
+                                   "at": iso(ts), "via": "confirmed"}
 
 
 def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
@@ -1066,6 +1116,82 @@ def level_of(policy: dict, action: str, prop: dict) -> str:
     return level if level in LEVELS else "deny"
 
 
+def collect_judgments(folders) -> list[dict]:
+    judgments = {}
+    for folder in folders:
+        state = (state_store.rebuild(folder) or read_json(folder / "state.json", None) or {})
+        work = state.get("work_id") or folder.name
+        for row in json_lines(folder / "journal.jsonl"):
+            kind = row.get("kind")
+            if kind == "question" and "answer" in row and row.get("by") != "goalie-auto":
+                text, decision = row.get("question"), row["answer"]
+            elif kind == "approval" and "decision" in row:
+                text, decision = row.get("summary"), row["decision"]
+            else:
+                continue
+            ident = row.get("id")
+            judgments[folder, kind, ident] = {
+                "work": work, "kind": kind, "id": ident, "text": text,
+                "recommendation": row.get("recommendation"), "decision": decision, "hit": row.get("hit"),
+            }
+        for q in state.get("questions") or []:
+            if "answer" in q and q.get("answered_by") != "goalie-auto":
+                ident = q["id"]
+                judgments.setdefault((folder, "question", ident), {
+                    "work": work, "kind": "question", "id": ident, "text": q.get("question"),
+                    "recommendation": q.get("recommendation"), "decision": q["answer"],
+                    "hit": q.get("recommendation_hit"),
+                })
+        for entry in state.get("approvals") or []:
+            if entry.get("decided_by") and entry["decided_by"] != "policy":
+                ident = entry["id"]
+                judgments.setdefault((folder, "approval", ident), {
+                    "work": work, "kind": "approval", "id": ident, "text": entry.get("summary"),
+                    "recommendation": entry.get("recommendation") or "実行する",
+                    "decision": "却下" if entry.get("status") == "rejected" else "承認",
+                    "hit": entry.get("recommendation_hit"),
+                })
+    return list(judgments.values())
+
+
+def find_precedents(d: Path, state: dict, policy: dict, events: list[dict]) -> list[dict]:
+    delegation = policy.get("delegation") or {}
+    limit = int(delegation.get("precedent_limit", 3) or 0)
+    if limit <= 0:
+        return []
+    ws = workspace_root(d)
+    folders = [indexed_work_folder(ws, entry) for entry in load_index(ws)["works"].values()] if ws else [d]
+    judgments = collect_judgments(folders)
+    query = "\n".join([state.get("request") or state.get("name") or "",
+                       *(event.get("text") or "" for event in events)])
+    idf, _ = discovery.semantic_vectors(
+        {"kind": "", "summary": text, "locations": []}
+        for text in [query, *(row["text"] or "" for row in judgments)]
+    )
+    candidates = []
+    for row in judgments:
+        score = discovery.semantic_similarity(row["text"] or "", query, idf)
+        if score >= PRECEDENT_MIN_SIMILARITY:
+            candidates.append((score, row))
+    candidates.sort(key=lambda item: (item[1]["hit"] is not False, -item[0]))
+    return [row for _, row in candidates[:limit]]
+
+
+def add_precedent_prompt(out: list[str], precedents: list[dict]) -> None:
+    if not precedents:
+        return
+    out.extend(["", "## 過去の判断（前例）"])
+    for row in precedents:
+        match = {False: "（推奨と相違）", True: "（推奨どおり）"}.get(row["hit"], "")
+        out.append(f"- [{row['work']} {row['id']}] {row['text']} / 推奨: {row['recommendation'] or 'なし'}"
+                   f" / 人の判断: {row['decision']}{match}")
+    out.extend([
+        "前例に従う場合は、前例の ID と理由を note か hub.comment に書いてください。",
+        "前例と違う判断をするときは、通常どおり ask を出してください。",
+        "前例は act の承認段（auto / ask / deny）を変えません。",
+    ])
+
+
 def build_prompt(d: Path, state: dict, policy: dict, events: "list[dict]", reasons: "list[str]", ts: float) -> str:
     goal = (d / "goal.md").read_text(encoding="utf-8").strip() if (d / "goal.md").exists() else "（goal.md がありません）"
     name = state["name"]
@@ -1076,6 +1202,7 @@ def build_prompt(d: Path, state: dict, policy: dict, events: "list[dict]", reaso
     out.append("## 目標（goal.md）")
     out.append(goal)
     add_prompt_context(out, d, state, events)
+    add_precedent_prompt(out, find_precedents(d, state, policy, events))
     out.extend(routines.prompt_section(d, state, policy, events))
     add_proactive_prompt(out, reasons)
     add_method_prompt(out, policy, "目標", "outbox/")
@@ -1157,6 +1284,10 @@ def add_reservation_prompt(out: list[str], ws: Path, pattern: dict, texts: list[
                 "対象: " + json.dumps(pattern["target"], ensure_ascii=False),
                 "想定分岐: " + json.dumps(branches, ensure_ascii=False),
                 "アレンジ範囲: " + json.dumps(pattern.get("arrange", {}), ensure_ascii=False)])
+    if can_auto_send(pattern):
+        out.append("このパターンは範囲内の返信を自動送信します")
+    else:
+        out.append("このパターンは送信前に人の確認が入ります")
     form = pattern["form"]
     if form == "free":
         out.append("自由対応（free）: 分岐の意図・骨格に沿い、アレンジ範囲内で返信を整えてください。")
@@ -1204,6 +1335,12 @@ def build_work_prompt(d: Path, state: dict, policy: dict, events: list[dict], re
     if state.get("issue"):
         out.append(f"issue: {issue_display(state['issue'])}")
     add_prompt_context(out, d, state, events)
+    add_precedent_prompt(out, find_precedents(d, state, policy, events))
+    send_status = (state.get("reply_send") or {}).get("status")
+    if send_status == "unknown":
+        out.append("前回の返信送信の結果が確認できません。再送しないでください。")
+    elif send_status in ("sending", "queued"):
+        out.append("未完了の返信送信があります。")
     add_proactive_prompt(out, reasons, subject="仕事", notes=notes, proposals=proposals)
     if "start" in reasons and (state.get("intake") or {}).get("status") == "pending":
         out.extend([
@@ -1219,7 +1356,11 @@ def build_work_prompt(d: Path, state: dict, policy: dict, events: list[dict], re
         out.append("完了を報告するときは、完了の条件ごとに証拠を書いてください。")
         pattern = state.get("pattern") or {}
         if pattern.get("status") == "registered":
-            out.append("返信予約の処理は下書きの提示と確認までです。「送る」という回答が届いた場合も、相手への返信は送信しないでください。")
+            out.extend([
+                "返信の送信は脚本が扱うので、自分では送信しないでください。",
+                "パターンの段階に応じて範囲内の返信は自動送信されるか、確認の質問が出ます。",
+                "「送る」と確認された下書きも脚本が送信します。",
+            ])
             texts = [e["text"] for e in events if not e.get("question") and nonblank(e.get("text"))]
             if texts:
                 add_reservation_prompt(out, ws, pattern, texts)
@@ -1660,6 +1801,15 @@ def handle_pattern(state: dict, prop: dict, ts: float, comments: list[str]) -> d
     }, ts, comments)
 
 
+def can_auto_send(pattern: dict) -> bool:
+    return pattern.get("send_permission") == "auto" or pattern.get("delegation") == "auto"
+
+
+def reply_send_comment(pattern: dict, body: str) -> str:
+    channel = (pattern.get("target") or {}).get("channel")
+    return body if not channel or channel == "gitlab" else f"返信を自動送信しました:\n{body}"
+
+
 def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: list[str]) -> dict:
     pattern = state.get("pattern") or {}
     if not state.get("work_id") or pattern.get("status") != "registered":
@@ -1671,6 +1821,18 @@ def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: li
         return {"result": "denied", "why": "body に返信の下書きを指定してください"}
     forbidden = [value for value in pattern.get("arrange", {}).get("forbidden", []) if value in body]
     stopped = branch is None or bool(forbidden)
+    if not stopped and can_auto_send(pattern):
+        send_status = (state.get("reply_send") or {}).get("status")
+        if send_status in ("sending", "unknown"):
+            return {"result": "denied", "why": "前回の返信送信の結果が確認できていないため送りません"}
+        if send_status == "queued":
+            return {"result": "denied", "why": "確認済みの返信が送信待ちです"}
+        comment = reply_send_comment(pattern, body)
+        state["reply_send"] = {"status": "sending", "branch": branch, "body": body,
+                               "comment": comment, "at": iso(ts), "via": "auto"}
+        comments.append(comment)
+        append_journal(d, {"kind": "reply", "result": "sending", "branch": branch}, ts)
+        return {"result": "sending", "branch": branch}
     state["reply_draft"] = {"branch": branch, "body": body, "at": iso(ts)}
     ask = {
         "tag": "reply-send", "question": "この返信を送りますか", "options": ["送る", "送らない"],
@@ -1685,6 +1847,7 @@ def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: li
         comments.append(f"想定外のため止めました。理由: {why}")
     comments.append("返信の下書き:\n" + body)
     question = handle_ask(state, ask, ts, comments)
+    state["questions"][-1].update(reply_result=row["result"], reply_branch=branch)
     append_journal(d, row, ts)
     return {"result": row["result"], "branch": branch, "id": question["id"]}
 
@@ -1857,11 +2020,81 @@ def sync_work_index(ws: Path, d: Path, state: dict, ts: float) -> None:
     save_index(ws, index)
 
 
+def auto_follow_questions(d: Path, state: dict, policy: dict, ts: float, comments: list[str]) -> None:
+    delegation = policy.get("delegation") or {}
+    hours = float(delegation.get("ask_auto_follow_hours") or 0)
+    if hours <= 0:
+        return
+    for q in state["questions"]:
+        if (q.get("answered_at") or not q.get("recommendation")
+                or q.get("auto_follow") is False or q.get("tag") in AUTO_FOLLOW_EXCLUDED_TAGS):
+            continue
+        try:
+            created = dt.datetime.fromisoformat(q["at"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if ts - created < hours * 3600:
+            continue
+        qid, question, answer = q["id"], q.get("question", ""), q["recommendation"]
+        q.update(answer=answer, answered_at=iso(ts), answered_by="goalie-auto",
+                 auto_follow=True, recommendation_hit=True)
+        put_event(d, state, {"from": "goalie", "question": qid,
+                             "text": f"{qid} への返事: {answer}（質問: {question}）"}, ts)
+        append_journal(d, {"kind": "question", "id": qid, "result": "auto-follow",
+                           "question": q.get("question"), "recommendation": answer,
+                           "answer": answer, "by": "goalie-auto"}, ts)
+        comments.append(f"{qid}（{question}）は推奨「{answer}」で進めます。違う場合は返信で上書きできます。")
+
+
+def reply_hit_counts(replies) -> tuple[int, int]:
+    hits = misses = 0
+    for row in replies:
+        result = row.get("result")
+        if result in ("confirmed", "sent"):
+            hits += 1
+        elif result in ("rejected", "stopped", "unknown"):
+            misses += 1
+    return hits + misses, hits
+
+
+def update_pattern_delegation(d: Path, state: dict, policy: dict, ts: float, comments: list[str]) -> None:
+    pattern = state.get("pattern") or {}
+    if not state.get("work_id") or pattern.get("status") != "registered":
+        return
+    processed, hits = reply_hit_counts(row for row in json_lines(d / "journal.jsonl")
+                                       if row.get("kind") == "reply")
+    if not processed or pattern.get("send_permission") == "auto":
+        return
+    delegation = policy.get("delegation") or {}
+    min_count = int(delegation.get("pattern_graduation_min_count", 5))
+    min_rate = float(delegation.get("pattern_graduation_min_rate", 0.8))
+    demotion_rate = float(delegation.get("pattern_demotion_rate", 0.5))
+    rate = hits / processed
+    if not can_auto_send(pattern) and processed >= min_count and rate >= min_rate:
+        pattern["delegation"] = "auto"
+        result = "graduated"
+        comments.append("返信予約が卒業しました。範囲内の返信は自動送信します。")
+    elif pattern.get("delegation") == "auto" and processed >= 3 and rate < demotion_rate:
+        pattern["delegation"] = "confirm"
+        result = "demoted"
+        comments.append("返信予約を確認ありに戻しました。送信前に確認します。")
+    else:
+        return
+    append_journal(d, {"kind": "pattern", "result": result, "processed": processed, "rate": rate}, ts)
+
+
 def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
     comments: list[str] = []
     auto_approved: set[str] = set()
     with locked(d):
         state = load_state(d)
+        reply_send = state.get("reply_send") or {}
+        if reply_send.get("status") == "sending" and reply_send.get("comment") not in state["held"]:
+            reply_send["status"] = "unknown"
+            append_journal(d, {"kind": "reply", "result": "unknown", "branch": reply_send.get("branch")}, ts)
+            message = "前回の返信送信の結果が確認できません。再送しません。"
+            put_event(d, state, {"from": "goalie", "text": message}, ts)
+            comments.append(message)
         policy = load_policy(d)
         comment_file = meta_path(d) / "hub-comment.txt"
         if comment_file.exists():
@@ -1875,6 +2108,8 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
                 except (routines.RoutineError, OSError) as e:
                     comments.append(f"業務を進められませんでした: {e}")
         expire_approvals(d, state, policy, ts)
+        auto_follow_questions(d, state, policy, ts, comments)
+        update_pattern_delegation(d, state, policy, ts, comments)
         for entry in state["approvals"]:
             if entry.get("status") == "approved" and entry not in to_run:
                 to_run.append(entry)              # 返事で承認されたもの
@@ -1921,6 +2156,11 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
                                 + (f"\n{tail[-COMMENT_TAIL:]}" if tail else ""))
         trim_approvals(state)
 
+        reply_send = state.get("reply_send") or {}
+        if reply_send.get("status") == "queued":
+            comments.append(reply_send["comment"])
+            reply_send["status"] = "sending"
+
         if comments and in_quiet(str(policy.get("quiet_hours") or ""), ts):
             state["held"].extend(comments)        # 静かにする時間帯は溜めて、明けてから書く
             comments = []
@@ -1935,6 +2175,10 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
             heading = f"{address[:-1]}より】\n\n" if address else ""
             text = heading + "\n\n".join(comments) + "\n"
             comment_file.write_text(text, encoding="utf-8")
+            if reply_send.get("status") == "sending" and reply_send.get("comment") in comments:
+                reply_send["status"] = "sent"
+                append_journal(d, {"kind": "reply", "result": "sent", "branch": reply_send.get("branch")}, ts)
+                save_state(d, state)
             print(str(comment_file))
     if ws is None:
         reconcile_discovery(d, ts, auto_approved)
@@ -3137,12 +3381,23 @@ def print_hit_rate(label: str, total: int, hits: int) -> None:
 
 
 def cmd_approval_report(a) -> int:
-    state = load_state(Path(a.dir))
+    d = Path(a.dir)
+    state = load_state(d)
     approvals = [entry for entry in state["approvals"]
                  if entry.get("decided_by") and entry["decided_by"] != "policy"
                  and entry.get("status") in ("approved", "running", "done", "failed", "rejected")]
-    questions = [q for q in state["questions"] if q.get("recommendation") and "answer" in q]
-    if not approvals and not questions:
+    questions = [q for q in state["questions"] if q.get("recommendation") and "answer" in q
+                 and q.get("answered_by") != "goalie-auto"]
+    journal = d / "journal.jsonl"
+    auto_follows = overrides = 0
+    replies = []
+    for row in json_lines(journal):
+        if row.get("kind") == "question":
+            auto_follows += row.get("result") == "auto-follow"
+            overrides += row.get("result") == "override"
+        elif row.get("kind") == "reply":
+            replies.append(row)
+    if not approvals and not questions and not auto_follows and not overrides and not replies:
         print("まだ承認・回答の記録がありません")
         return EXIT_OK
 
@@ -3183,6 +3438,19 @@ def cmd_approval_report(a) -> int:
               f" / 決定者: {author or '不明'} / 決定日時: {at or '不明'}")
     if not misses:
         print("  なし")
+    if auto_follows or overrides:
+        print(f"自動追従: {auto_follows} 件（うち覆し {overrides} 件）")
+    if replies:
+        print_hit_rate("返信予約", *reply_hit_counts(replies))
+        pattern = state.get("pattern")
+        if pattern:
+            if pattern.get("send_permission") == "auto":
+                stage = "自動送信（登録時の指定）"
+            elif pattern.get("delegation") == "auto":
+                stage = "自動送信（卒業）"
+            else:
+                stage = "確認あり"
+            print(f"  現在の段階: {stage}")
     return EXIT_OK
 
 

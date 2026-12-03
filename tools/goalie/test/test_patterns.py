@@ -139,9 +139,9 @@ class PatternTest(unittest.TestCase):
                                                      [{"text": "hello"}], ["event"], self.ts)
                 self.assertIn("一致しそうな分岐はありません", unrelated)
 
-    def test_reply_drafts_and_stops_without_sending(self):
+    def test_reply_sends_in_scope_and_stops_outside_scope(self):
         for branch, body, result in (
-            ("accept", "ありがとうございます。\n次の手順をお知らせします。", "draft"),
+            ("accept", "ありがとうございます。\n次の手順をお知らせします。", "sent"),
             ("accept", "金額を変更します。", "stopped"),
             (None, "確認します。", "stopped"),
         ):
@@ -152,23 +152,26 @@ class PatternTest(unittest.TestCase):
                 prop = {"kind": "reply", "branch": branch, "body": body, "why": "想定と異なる反応"}
                 with patch.object(goalie, "execute") as execute:
                     state = self.outbox(folder, prop)
-                    self.assertEqual(state["reply_draft"], {"branch": branch, "body": body, "at": goalie.iso(self.ts)})
-                    question = state["questions"][-1]
-                    self.assertEqual(question["tag"], "reply-send")
-                    self.assertEqual(question["options"], ["送る", "送らない"])
                     self.assertEqual(state["approvals"], [])
                     comment = (folder / "hub-comment.txt").read_text(encoding="utf-8")
                     self.assertIn(body, comment)
                     if result == "stopped":
+                        self.assertEqual(state["reply_draft"], {"branch": branch, "body": body, "at": goalie.iso(self.ts)})
+                        question = state["questions"][-1]
+                        self.assertEqual(question["tag"], "reply-send")
+                        self.assertEqual(question["options"], ["送る", "送らない"])
+                        self.assertEqual(question["recommendation"], "送らない")
                         self.assertIs(question["auto_follow"], False)
                         self.assertIn("想定外のため止めました", comment)
                     else:
-                        self.assertEqual(question["recommendation"], "送る")
-                        self.answer(folder, question, "送る")
-                        self.assertEqual(goalie._act_work(folder, self.ts), 0)
+                        self.assertEqual(state["questions"], [])
+                        self.assertEqual(state["reply_send"]["status"], "sent")
+                        self.assertEqual(comment, body + "\n")
                     execute.assert_not_called()
                 rows = [row for row in self.journal(folder) if row["kind"] == "reply"]
-                self.assertEqual([(row["result"], row["branch"]) for row in rows], [(result, branch)])
+                expected = ["sending", "sent"] if result == "sent" else ["stopped"]
+                self.assertEqual([(row["result"], row["branch"]) for row in rows],
+                                 [(outcome, branch) for outcome in expected])
 
     def test_reply_requires_registered_pattern_and_known_branch(self):
         ident = goalie.register_work(self.ws, "普通の仕事", self.ts, intake="skipped")
