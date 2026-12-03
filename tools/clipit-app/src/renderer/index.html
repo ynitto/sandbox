@@ -36,15 +36,25 @@
         <div id="clips" role="listbox" tabindex="0" aria-label="クリップ履歴" aria-orientation="horizontal"></div>
         <p id="empty-history" hidden></p>
       </div>
+      <div id="quick-actions" class="row" role="group" aria-label="選択中のクリップを処理" hidden>
+        <button id="paste-clip">貼り直す</button>
+        <div id="quick-text" class="row" hidden>
+          <button id="quick-calc" title="選択中のコピーを式として計算">電卓で計算</button>
+          <button id="translate" title="翻訳サービスに選択中のテキストを送信">翻訳</button>
+          <button id="quick-note">メモに追加</button>
+          <button id="quick-tools">ツールの入力に使う</button>
+        </div>
+        <div id="quick-image" class="row" hidden>
+          <button id="annotate">注目点をつける</button>
+          <button id="ocr">文字読み取り</button>
+        </div>
+      </div>
       <div id="details" hidden>
         <div id="preview" tabindex="0" aria-label="プレビュー"></div>
         <div class="row">
-          <button id="paste-clip">貼り直す</button>
           <button id="edit-tags">タグ編集</button>
           <button id="pin">ピン留め</button>
           <button id="delete-clip">削除</button>
-          <button id="translate">翻訳</button>
-          <button id="ocr">文字読み取り</button>
           <button id="open-paint">ペイントで開く</button>
         </div>
         <form id="tag-form" class="row" hidden>
@@ -74,6 +84,7 @@
       <form id="calc-form" class="row">
         <input id="expression" class="grow" placeholder="例  (12 + 8) × 50%" aria-label="式">
         <button>計算</button>
+        <button id="copy-answer" type="button">答えをコピー</button>
         <button id="save-calc" type="button">式と答えをクリップに追加</button>
       </form>
       <output id="answer"></output>

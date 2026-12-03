@@ -117,6 +117,11 @@ function selectedClip() {
 
 function updateActions() {
   const clip = selectedClip();
+  byId("quick-actions").hidden = !clip;
+  byId("quick-text").hidden = clip?.kind !== "text";
+  byId("quick-image").hidden = clip?.kind !== "image";
+  byId("quick-note").disabled = savingNotes;
+  byId("quick-tools").disabled = !commands.length;
   byId("paste-clip").disabled = byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
@@ -256,6 +261,31 @@ byId("pin").onclick = perform(() => {
 });
 byId("delete-clip").onclick = perform(() => request(api.deleteClip(selectedId)));
 byId("paste-clip").onclick = perform(() => request(api.paste(selectedId)));
+byId("annotate").onclick = perform(() => request(api.annotate(selectedId)));
+byId("quick-calc").onclick = perform(async () => {
+  const clip = selectedClip();
+  if (clip?.kind !== "text") return;
+  const field = byId("expression");
+  field.value = clip.text.trim().replace(/\s+/g, " ");
+  byId("answer").textContent = "";
+  selectTab("calc");
+  field.focus();
+  field.select();
+  await calculate(false);
+});
+byId("quick-note").onclick = perform(async () => {
+  const clip = selectedClip();
+  if (clip?.kind !== "text" || !clip.text.trim() || savingNotes) return;
+  await saveNotes([...notes, { text: clip.text.trim(), checked: false }]);
+  status("選択したテキストをメモに追加しました。");
+});
+byId("quick-tools").onclick = () => {
+  const clip = selectedClip();
+  if (clip?.kind !== "text" || !commands.length) return;
+  byId("stdin").value = clip.text;
+  selectTab("tools");
+  byId("command").focus();
+};
 
 async function saveText(text, message, reveal = false) {
   const clip = await request(api.addText(text));
@@ -389,6 +419,7 @@ async function saveNotes(next) {
   if (savingNotes) return;
   savingNotes = true;
   byId("note-form").querySelector("button").disabled = true;
+  updateActions();
   renderNotes();
   try {
     await request(api.saveNotes(next));
@@ -396,6 +427,7 @@ async function saveNotes(next) {
   } finally {
     savingNotes = false;
     byId("note-form").querySelector("button").disabled = false;
+    updateActions();
     renderNotes();
   }
 }
@@ -410,21 +442,29 @@ byId("note-form").onsubmit = perform(async () => {
 });
 
 byId("expression").oninput = () => { byId("answer").textContent = ""; };
-async function calculate(save) {
+async function calculate(action) {
   const expression = byId("expression").value.trim();
+  let answer;
   let equation;
   try {
     const result = await request(api.evaluate(expression));
-    equation = expression + " = " + Number(result.toPrecision(15));
+    answer = String(Number(result.toPrecision(15)));
+    equation = expression + " = " + answer;
   } catch (error) {
     if (byId("expression").value.trim() === expression) byId("answer").textContent = error.message;
     return;
   }
   if (byId("expression").value.trim() === expression) byId("answer").textContent = equation;
-  if (save) await saveText(equation, "計算結果を履歴に追加しました。");
+  if (action === "save") await saveText(equation, "計算結果を履歴に追加しました。");
+  if (action === "copy") {
+    const clip = await request(api.copyNote(answer));
+    await refresh(clip.id);
+    status("答えをクリップボードにコピーしました。");
+  }
 }
 byId("calc-form").onsubmit = perform(() => calculate(false));
-byId("save-calc").onclick = perform(() => calculate(true));
+byId("save-calc").onclick = perform(() => calculate("save"));
+byId("copy-answer").onclick = perform(() => calculate("copy"));
 
 function splitArguments(text) {
   const args = [];
@@ -511,14 +551,18 @@ async function loadCommands() {
     byId("command").replaceChildren(...commands.map(({ name, help }) => new Option(name + " — " + help, name)));
     byId("tool-fields").disabled = !commands.length;
     updateUsage();
+    updateActions();
   } catch (error) {
     byId("tool-reason").textContent = error.message;
   }
 }
 
 let preferredClip;
-async function refresh(preferredId) {
+let capturedClip;
+let lastCapturedClip;
+async function refresh(preferredId, capturedId) {
   if (preferredId) preferredClip = preferredId;
+  if (capturedId) capturedClip = lastCapturedClip = capturedId;
   refreshPending = true;
   if (refreshing) return;
   refreshing = true;
@@ -527,11 +571,13 @@ async function refresh(preferredId) {
       refreshPending = false;
       const state = await request(api.getState());
       keepOpen.setAttribute("aria-pressed", state.keepOpen === true);
-      if (preferredClip || JSON.stringify(state.clips) !== JSON.stringify(clips) || !tags.options.length) {
+      const nextCapture = activeTab === "history" && details.hidden ? capturedClip : null;
+      if (preferredClip || nextCapture || JSON.stringify(state.clips) !== JSON.stringify(clips) || !tags.options.length) {
         clips = state.clips;
-        renderHistory(preferredClip);
+        renderHistory(preferredClip ?? nextCapture ?? selectedId);
         preferredClip = null;
       }
+      capturedClip = null;
       if (!savingNotes && JSON.stringify(state.notes) !== JSON.stringify(notes)) {
         notes = state.notes;
         renderNotes();
@@ -548,8 +594,15 @@ async function refresh(preferredId) {
 }
 
 updateActions();
-api.onClipsChanged(() => { void refresh(); });
-api.onPanelShown(() => {
+api.onClipsChanged((capturedId) => { void refresh(undefined, capturedId); });
+api.onPanelShown((reopening) => {
+  if (reopening) {
+    details.hidden = true;
+    byId("toggle-details").setAttribute("aria-expanded", "false");
+    closeTags();
+    selectTab("history");
+    renderHistory(lastCapturedClip ?? clips[0]?.id);
+  }
   if (activeTab === "history" && tagForm.hidden) historyList.focus({ preventScroll: true });
 });
 void refresh();

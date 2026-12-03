@@ -11,7 +11,7 @@ const { evaluate } = require("./calc");
 const { translate } = require("./translate");
 const { resolveHelperCommand, createHelperClient } = require("./helper");
 const { loadDevkit } = require("./devkitClient");
-const { panelBounds } = require("./panel-layout");
+const { panelBounds, annotationBounds } = require("./panel-layout");
 
 app.setName("ClipIt");
 
@@ -24,6 +24,7 @@ if (!app.requestSingleInstanceLock()) {
 function start() {
   const page = path.join(__dirname, "renderer", "index.html");
   let panel;
+  let annotation;
   let tray;
   let store;
   let helper;
@@ -46,8 +47,8 @@ function start() {
   let keepOpen = false;
   let panelDisplayId;
 
-  function notify() {
-    if (panel && !panel.isDestroyed()) panel.webContents.send("clips:changed");
+  function notify(capturedId = null) {
+    if (panel && !panel.isDestroyed()) panel.webContents.send("clips:changed", capturedId);
   }
 
   function resizePanel() {
@@ -59,16 +60,24 @@ function start() {
   }
 
   function showPanel() {
+    if (annotation && !annotation.isDestroyed()) {
+      annotation.focus();
+      return;
+    }
     if (!panelReady || !panel || panel.isDestroyed()) {
       pendingShow = true;
       return;
     }
     if (pasting) return;
     visibilityVersion++;
-    if (!panel.isVisible()) panelDisplayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
+    const reopening = !panel.isVisible();
+    if (reopening) {
+      expanded = false;
+      panelDisplayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
+    }
     resizePanel();
     panel.show();
-    panel.webContents.send("panel:shown");
+    panel.webContents.send("panel:shown", reopening);
     notify();
   }
 
@@ -117,10 +126,9 @@ function start() {
       const hasImage = !image.isEmpty();
       const key = hasImage ? imageFingerprint(image) : text ? "text:" + text : null;
       if (key === clipboardKey) return;
-      if (hasImage) store.addImage(image.toPNG());
-      else if (text) store.addText(text);
+      const clip = hasImage ? store.addImage(image.toPNG()) : text ? store.addText(text) : null;
       clipboardKey = key;
-      if (key !== null) notify();
+      if (clip) notify(clip.id);
     } catch (error) {
       const message = `クリップボード履歴を保存できませんでした（${error.message}）`;
       if (lastError !== message) {
@@ -131,7 +139,7 @@ function start() {
   }
 
   async function rememberTarget() {
-    if (process.platform !== "win32" || !helper || panel.isFocused() || pasting || foregroundPending) return;
+    if (process.platform !== "win32" || !helper || annotation || panel.isFocused() || pasting || foregroundPending) return;
     foregroundPending = true;
     const version = visibilityVersion;
     try {
@@ -167,6 +175,51 @@ function start() {
     return clip;
   }
 
+  let annotationSource;
+  async function openAnnotation(id) {
+    // Validate the selected clip before opening or focusing the window.
+    const sourcePath = imagePath(id);
+    if (annotation && !annotation.isDestroyed()) {
+      annotation.focus();
+      return;
+    }
+    const png = fs.readFileSync(sourcePath);
+    const image = nativeImage.createFromBuffer(png);
+    if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
+    const dimensions = image.getSize();
+    if (dimensions.width * dimensions.height > 32_000_000) {
+      throw new Error("注釈を付けられる画像は3200万画素までです。");
+    }
+    const display = screen.getDisplayMatching(panel.getBounds());
+    const editor = new BrowserWindow({
+      title: "ClipIt | 注目点をつける",
+      ...annotationBounds(display.workArea),
+      show: false, autoHideMenuBar: true,
+      webPreferences: {
+        preload: path.join(__dirname, "annotation-preload.js"), contextIsolation: true,
+        nodeIntegration: false, sandbox: true,
+      },
+    });
+    annotation = editor;
+    annotationSource = { png, dimensions };
+    editor.on("closed", () => {
+      annotation = undefined;
+      annotationSource = undefined;
+    });
+    editor.webContents.on("will-navigate", (event) => event.preventDefault());
+    editor.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    try {
+      await editor.loadFile(path.join(__dirname, "renderer", "annotation.html"));
+    } catch (error) {
+      if (!editor.isDestroyed()) editor.destroy();
+      throw error;
+    }
+    if (!editor.isDestroyed()) {
+      editor.show();
+      panel.hide();
+    }
+  }
+
   function handle(channel, action) {
     ipcMain.handle(channel, async (event, input) => {
       // 呼び出し元は自前のパネルのメインフレームだけに限る。
@@ -176,6 +229,20 @@ function start() {
       }
       try {
         return await action(input);
+      } catch (error) {
+        return { ok: false, error: error.message };
+      }
+    });
+  }
+
+  function handleAnnotation(channel, action) {
+    ipcMain.handle(channel, (event, input) => {
+      if (!annotation || annotation.isDestroyed() || event.sender !== annotation.webContents ||
+          event.senderFrame !== annotation.webContents.mainFrame) {
+        return { ok: false, error: "IPC の呼び出し元が無効です。" };
+      }
+      try {
+        return action(input);
       } catch (error) {
         return { ok: false, error: error.message };
       }
@@ -200,6 +267,7 @@ function start() {
       return clip;
     });
     handle("clips:image", ({ id }) => fs.readFileSync(imagePath(id)).toString("base64"));
+    handle("clips:annotate", ({ id }) => openAnnotation(id));
     handle("clips:thumbnail", ({ id }) => {
       const image = nativeImage.createFromPath(imagePath(id));
       if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
@@ -289,6 +357,30 @@ function start() {
       if (typeof value !== "boolean") throw new Error("固定状態が無効です。");
       keepOpen = value;
       return keepOpen;
+    });
+    handleAnnotation("annotation:load", () => ({ png: annotationSource.png.toString("base64") }));
+    handleAnnotation("annotation:cancel", () => annotation.close());
+    handleAnnotation("annotation:copy", (encoded) => {
+      // A separate clip is saved; never overwrite the source image.
+      if (typeof encoded !== "string" || encoded.length > 96 * 1024 * 1024) {
+        throw new Error("注釈画像が大きすぎます。");
+      }
+      const png = Buffer.from(encoded, "base64");
+      if (!png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) {
+        throw new Error("注釈画像の形式が無効です。");
+      }
+      const image = nativeImage.createFromBuffer(png);
+      const { width, height } = image.getSize();
+      if (image.isEmpty() || width !== annotationSource.dimensions.width ||
+          height !== annotationSource.dimensions.height) {
+        throw new Error("注釈画像のサイズが元画像と一致しません。");
+      }
+      const clip = store.addImage(png);
+      writeClipboard(null, image);
+      notice = "注釈付き画像を履歴に追加し、クリップボードにコピーしました。";
+      notify(clip.id);
+      const editor = annotation;
+      setImmediate(() => { if (!editor.isDestroyed()) editor.close(); });
     });
   }
 

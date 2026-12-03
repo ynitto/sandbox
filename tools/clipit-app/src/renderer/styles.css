@@ -62,6 +62,7 @@ section {
 #tags { max-width: 12rem; }
 #toggle-details { margin-left: auto; }
 .history-content { position: relative; min-height: 4rem; flex: 1; }
+#quick-actions { flex: none; border-top: 1px solid var(--line); padding-top: .35rem; }
 #clips {
   display: flex;
   gap: .5rem;

@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { panelBounds } = require("../src/panel-layout");
+const { panelBounds, annotationBounds } = require("../src/panel-layout");
 
 test("compact shelf aligns to the work-area bottom with a limited width and height", () => {
   assert.deepEqual(panelBounds({ x: 0, y: 0, width: 1920, height: 1040 }, false),
@@ -27,4 +27,12 @@ test("both modes stay inside a small offset work area", () => {
     assert(x + width <= workArea.x + workArea.width);
     assert(y + height <= workArea.y + workArea.height);
   }
+});
+
+test("annotation window fits and centers on a secondary screen", () => {
+  assert.deepEqual(annotationBounds({ x: -1600, y: 120, width: 1600, height: 860 }),
+    { x: -1280, y: 210, width: 960, height: 680, minWidth: 440, minHeight: 320 });
+  const small = annotationBounds({ x: 100, y: 200, width: 320, height: 240 });
+  assert(small.width === small.minWidth && small.height === small.minHeight);
+  assert(small.x > 100 && small.y > 200);
 });

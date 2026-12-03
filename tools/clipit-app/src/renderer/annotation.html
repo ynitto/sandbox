@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
+  <title>ClipIt | 注目点をつける</title>
+  <link rel="stylesheet" href="annotation.css">
+  <script defer src="../annotation-geometry.js"></script>
+  <script defer src="annotation.js"></script>
+</head>
+<body>
+  <header>
+    <div class="heading"><h1>注目点をつける</h1><p id="hint">線を引くか、ラフに一周囲むと直線・四角に整います。</p></div>
+    <div class="tools" aria-label="注釈ツール">
+      <div class="modes" role="group" aria-label="形">
+        <button type="button" data-mode="auto" aria-pressed="true">自動</button>
+        <button type="button" data-mode="line" aria-pressed="false">直線</button>
+        <button type="button" data-mode="box" aria-pressed="false">四角</button>
+      </div>
+      <button id="undo" type="button" title="Ctrl+Z" disabled>元に戻す</button>
+    </div>
+  </header>
+  <main id="stage"><canvas id="image" aria-label="注釈画像" aria-describedby="hint"></canvas></main>
+  <footer>
+    <span id="status" role="status" aria-live="polite"></span>
+    <button id="cancel" type="button" title="Esc">キャンセル</button>
+    <button id="copy" type="button" disabled>注釈付き画像をコピー</button>
+  </footer>
+</body>
+</html>
