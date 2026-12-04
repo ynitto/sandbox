@@ -1,6 +1,6 @@
 {
   "generated_by": "generate_skill_catalog.py",
-  "total_skills": 94,
+  "total_skills": 101,
   "categories": {
     "integration": 8,
     "orchestration": 9,
@@ -17,7 +17,7 @@
     "documentation": 3,
     "document": 8,
     "git": 1,
-    "unknown": 1,
+    "unknown": 8,
     "research": 6,
     "data": 1,
     "analytics": 1,
@@ -36,7 +36,7 @@
     "experimental": 58,
     "stable": 21,
     "core": 11,
-    "unknown": 2,
+    "unknown": 9,
     "domain": 1,
     "deprecated": 1
   },
@@ -541,6 +541,17 @@
       "has_references": false
     },
     {
+      "name": "defuddle",
+      "description": "Extract clean Markdown from HTML pages with Defuddle CLI.",
+      "version": "unknown",
+      "tier": "unknown",
+      "category": "unknown",
+      "tags": [],
+      "triggers": [],
+      "has_scripts": false,
+      "has_references": false
+    },
+    {
       "name": "dependency-auditor",
       "description": "依存関係のセキュリティ脆弱性・ライセンス適合性・最新性を監査します。パッケージの脆弱性や CVE の確認、ライセンス違反やサプライチェーンリスクの調査、古いライブラリの棚卸しを頼まれた場合に使用してください。",
       "version": "1.0.0",
@@ -963,6 +974,17 @@
       "has_references": true
     },
     {
+      "name": "json-canvas",
+      "description": "Create and edit JSON Canvas files (.canvas) with nodes, edges, groups, and connections. Use when working with .canvas files, creating visual canvases, mind maps, flowcharts, or when the user mentions Canvas files in Obsidian.",
+      "version": "unknown",
+      "tier": "unknown",
+      "category": "unknown",
+      "tags": [],
+      "triggers": [],
+      "has_scripts": false,
+      "has_references": true
+    },
+    {
       "name": "karpathy-guidelines",
       "description": "LLMのコーディングミスを減らすための行動規範。Andrej Karpathyの観察に基づく4原則（コーディング前に考える・シンプルさを優先・外科的な変更・ゴール駆動の実行）を提供する。コーディングタスクを開始するとき、またはコードを変更するときに常時適用する。",
       "version": "1.0.2",
@@ -973,6 +995,17 @@
         "simplicity",
         "caution"
       ],
+      "triggers": [],
+      "has_scripts": false,
+      "has_references": false
+    },
+    {
+      "name": "knap",
+      "description": "Render Markdown from templates and structured data using Knap CLI. Use when the user asks to apply a Knap template, turn JSON or CSV data into notes, batch-generate Markdown files, or format Defuddle output into a note.",
+      "version": "unknown",
+      "tier": "unknown",
+      "category": "unknown",
+      "tags": [],
       "triggers": [],
       "has_scripts": false,
       "has_references": false
@@ -1166,9 +1199,53 @@
       "has_references": true
     },
     {
+      "name": "obsidian-bases",
+      "description": "Create and edit Obsidian Bases (.base files) with views, filters, formulas, and summaries. Use when working with .base files, creating database-like views of notes, or when the user mentions Bases, table views, card views, kanban boards, filters, or formulas in Obsidian.",
+      "version": "unknown",
+      "tier": "unknown",
+      "category": "unknown",
+      "tags": [],
+      "triggers": [],
+      "has_scripts": false,
+      "has_references": true
+    },
+    {
+      "name": "obsidian-cli",
+      "description": "Interact with Obsidian vaults using the Obsidian CLI to read, create, search, and manage notes, tasks, properties, and more. Also supports plugin and theme development with commands to reload plugins, run JavaScript, capture errors, take screenshots, and inspect the DOM. Use when the user asks to interact with their Obsidian vault, manage notes, search vault content, perform vault operations from the command line, or develop and debug Obsidian plugins and themes.",
+      "version": "unknown",
+      "tier": "unknown",
+      "category": "unknown",
+      "tags": [],
+      "triggers": [],
+      "has_scripts": false,
+      "has_references": false
+    },
+    {
+      "name": "obsidian-headless",
+      "description": "Sync and publish Obsidian vaults from the command line with Obsidian Headless (`ob`), without the desktop app. Use when the user wants to set up or run Obsidian Sync or Obsidian Publish on a server, in CI, or from a terminal, or change a vault's Sync or Publish settings.",
+      "version": "unknown",
+      "tier": "unknown",
+      "category": "unknown",
+      "tags": [],
+      "triggers": [],
+      "has_scripts": false,
+      "has_references": false
+    },
+    {
+      "name": "obsidian-markdown",
+      "description": "Create and edit Obsidian Flavored Markdown with wikilinks, embeds, callouts, properties, and other Obsidian-specific syntax. Use when working with .md files in Obsidian, or when the user mentions wikilinks, callouts, frontmatter, tags, embeds, or Obsidian notes.",
+      "version": "unknown",
+      "tier": "unknown",
+      "category": "unknown",
+      "tags": [],
+      "triggers": [],
+      "has_scripts": false,
+      "has_references": true
+    },
+    {
       "name": "obsidian-use",
       "description": "「Obsidianのノートを作って」「.baseでフィルターを設定して」「キャンバスを作って」「このURLをObsidianのノートに変換して」「PDFをMarkdownに変換して」などのボルトのノート操作・変換と、フックの OBSIDIAN NOTE によるメモで発動する。",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "tier": "domain",
       "category": "knowledge-management",
       "tags": [

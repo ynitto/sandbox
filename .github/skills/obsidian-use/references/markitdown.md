@@ -11,7 +11,7 @@
 
 markitdown CLIでOffice/PDFファイルをMarkdownに変換する。変換後は `ofm_formatter.py` で機械的後処理を行い、さらにLLMが意味的変換を加えてObsidian Flavored Markdownに整形する。
 
-> **HTMLファイルは対象外** — `.html` / `.htm` ファイルは defuddle を使うこと → `defuddle.md`
+> **HTMLファイルは対象外** — `.html` / `.htm` ファイルは defuddle を使うこと → 公式スキル `defuddle`
 
 未インストールの場合: `pip install markitdown`
 

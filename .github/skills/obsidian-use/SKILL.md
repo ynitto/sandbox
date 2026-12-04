@@ -2,7 +2,7 @@
 name: obsidian-use
 description: "「Obsidianのノートを作って」「.baseでフィルターを設定して」「キャンバスを作って」「このURLをObsidianのノートに変換して」「PDFをMarkdownに変換して」などのボルトのノート操作・変換と、フックの OBSIDIAN NOTE によるメモで発動する。"
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
   tier: domain
   category: knowledge-management
   tags:
@@ -16,8 +16,13 @@ metadata:
 
 # Obsidian Use
 
-Obsidian に関連するすべての操作をカバーする統合スキル。ノートの記法・CLI・取り込みに加え、ボルトを知識 wiki として育て、
+Obsidian のボルト操作の実行と運用を担うスキル。ボルトを知識 wiki として育て、
 セッションのフックでプロジェクト・環境のメモを集める。
+
+**書式の正本は公式スキル**（Obsidian 公式の `obsidianmd/obsidian-skills`。このリポジトリに版を固定して導入済み）。
+ノートの記法・Bases・Canvas・CLI の使い方は公式スキル（`obsidian-markdown` / `obsidian-bases` / `json-canvas` /
+`obsidian-cli` / `obsidian-headless` / `defuddle` / `knap`）に従い、このスキルは実行コード（`scripts/vault.py`）、
+wiki 運用、markitdown 変換パイプライン、フックに特化する（PR #1139 §5.3 の決定）。
 
 ## 前提条件（外部ツール）
 
@@ -35,8 +40,8 @@ Obsidian に関連するすべての操作をカバーする統合スキル。�
 
 | ファイル種別 | 使うツール | 参照 |
 |-------------|-----------|------|
-| `.html` / `.htm`（ローカルファイル） | **defuddle** | [references/defuddle.md](references/defuddle.md) |
-| URL（http/https） | **defuddle** | [references/defuddle.md](references/defuddle.md) |
+| `.html` / `.htm`（ローカルファイル） | **defuddle** | 公式スキル `defuddle` |
+| URL（http/https） | **defuddle** | 公式スキル `defuddle` |
 | `.docx` / `.xlsx` / `.pptx` | **markitdown → ofm_formatter.py → LLM** | [references/markitdown.md](references/markitdown.md) |
 | `.pdf` | **markitdown → ofm_formatter.py → LLM** | [references/markitdown.md](references/markitdown.md) |
 | `.md` ファイルのURL | WebFetch を直接使う | — |
@@ -45,11 +50,11 @@ Obsidian に関連するすべての操作をカバーする統合スキル。�
 
 | タスク | 参照 |
 |--------|------|
-| .md ファイルの作成・編集（ウィキリンク、コールアウト、埋め込み等） | [references/obsidian-markdown.md](references/obsidian-markdown.md) |
-| .base ファイルの作成・編集（Bases、フィルター、フォーミュラ、ビュー） | [references/obsidian-bases.md](references/obsidian-bases.md) |
-| .canvas ファイルの作成・編集（JSONキャンバス、ノード、エッジ） | [references/json-canvas.md](references/json-canvas.md) |
-| Obsidian CLIコマンド（ボルト操作、ノート管理、プラグイン開発） | [references/obsidian-cli.md](references/obsidian-cli.md) |
-| WebページからMarkdownを抽出（Defuddle） | [references/defuddle.md](references/defuddle.md) |
+| .md ファイルの作成・編集（ウィキリンク、コールアウト、埋め込み等） | 公式スキル `obsidian-markdown` |
+| .base ファイルの作成・編集（Bases、フィルター、フォーミュラ、ビュー） | 公式スキル `obsidian-bases` |
+| .canvas ファイルの作成・編集（JSONキャンバス、ノード、エッジ） | 公式スキル `json-canvas` |
+| Obsidian CLIコマンド（ボルト操作、ノート管理、プラグイン開発） | 公式スキル `obsidian-cli` |
+| WebページからMarkdownを抽出（Defuddle） | 公式スキル `defuddle` |
 | OfficeファイルをObsidian Markdownに変換（markitdown） | [references/markitdown.md](references/markitdown.md) |
 | ボルトを知識 wiki にする（init / ingest / query / save / lint） | [references/wiki.md](references/wiki.md) |
 | フックでメモを集める（OBSIDIAN NOTE・導入・調整） | [references/memo-hooks.md](references/memo-hooks.md) |
@@ -107,7 +112,7 @@ ObsidianはCommonMarkとGFMを独自記法で拡張している。主な機能:
 - **コールアウト** (`> [!type]`): 情報をハイライト表示するコンテナ
 - **プロパティ** (YAMLフロントマター): タグ・エイリアス・カスタムCSSクラスなど
 
-詳細: [references/obsidian-markdown.md](references/obsidian-markdown.md)
+詳細は公式スキル `obsidian-markdown` に従う。
 
 ### Obsidian Bases（.base ファイル）
 
@@ -116,7 +121,7 @@ ObsidianはCommonMarkとGFMを独自記法で拡張している。主な機能:
 - **フォーミュラ**: プロパティから計算値を生成
 - **ビュー**: table・cards・list・mapの4種類
 
-詳細: [references/obsidian-bases.md](references/obsidian-bases.md)
+詳細は公式スキル `obsidian-bases` に従う。
 
 ### JSON Canvas（.canvas ファイル）
 
@@ -125,7 +130,7 @@ ObsidianはCommonMarkとGFMを独自記法で拡張している。主な機能:
 - **エッジ**: ノード間の接続線（ラベル・矢印・色対応）
 - 16文字hexのユニークIDでノードとエッジを識別
 
-詳細: [references/json-canvas.md](references/json-canvas.md)
+詳細は公式スキル `json-canvas` に従う。
 
 ### Obsidian CLI
 
@@ -134,13 +139,13 @@ ObsidianはCommonMarkとGFMを独自記法で拡張している。主な機能:
 - タスク・デイリーノート・プロパティ管理
 - プラグイン・テーマ開発（リロード・デバッグ・スクリーンショット）
 
-詳細: [references/obsidian-cli.md](references/obsidian-cli.md)
+詳細は公式スキル `obsidian-cli` に従う。
 
 ### Defuddle（URL・HTMLファイルのコンテンツ抽出）
 
 `defuddle` CLIでWebページ・ローカルHTMLファイルから不要な要素（ナビゲーション・広告など）を除去し、クリーンなMarkdownを抽出する。URLやHTMLファイルを読む際はWebFetchよりもトークン効率が良い（.mdファイルには使わない）。
 
-詳細: [references/defuddle.md](references/defuddle.md)
+詳細は公式スキル `defuddle` に従う。
 
 ### markitdown（Office/PDFファイル変換）
 
