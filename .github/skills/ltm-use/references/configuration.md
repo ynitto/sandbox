@@ -4,6 +4,7 @@
 
 - [git リポジトリ設定](#git-リポジトリ設定copilotskill-registryjson)
 - [メモリー設定](#メモリー設定agent_homeskill-registryjson-の-skill_configsltm-use)
+- [home のバックエンドと索引](#home-のバックエンドと索引)
 - [デフォルト動作](#デフォルト動作設定ファイル未作成時)
 - [Windows 環境の注意事項](#windows-環境の注意事項)
 
@@ -142,6 +143,18 @@ git-skill-manager と共通のリポジトリ設定を使用する。
 ```
 
 ---
+
+## home のバックエンドと索引
+
+`skill_configs.ltm-use` に `backend` または `store_root` を設定すると、home の保存先を知識ストアから解決する。両方を省略した環境では従来どおり `{agent_home}/memory/home/` を使う。
+
+| キー | 設定 |
+|---|---|
+| `backend` | `folder` または `obsidian`。明示値を優先し、省略時は `skill_configs.obsidian-use.vault` があれば `obsidian`、無ければ `folder`。 |
+| `store_root` | フォルダストアのルート。ノートは `<store_root>/memory/` に置く。Obsidian のノートは `<vault>/<wiki_dir>/memory/` に置く。既定の `wiki_dir` は `llm-wiki`。 |
+| `index_dir` | ストア外の派生索引ディレクトリ。省略時は `LTM_USE_INDEX_DIR` を参照する。 |
+
+ストア経由の既定の索引ディレクトリは、フォルダ版では `<store_root の親>/<store_root 名>.ltm-index`、Obsidian 版では `{agent_home}/.ltm-use/index/<memory ディレクトリの絶対パスの SHA-1 先頭12桁>`。キーワード索引、TF-IDF コーパス、埋め込み索引をここへ置く。従来の保存モードでは記憶ディレクトリ内に置く。
 
 ## デフォルト動作（設定未作成時）
 

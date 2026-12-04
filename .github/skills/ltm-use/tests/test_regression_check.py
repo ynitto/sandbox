@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -50,6 +51,10 @@ def _write(memory_dir: Path, rel_path: str, text: str) -> Path:
 
 
 class RegressionCheckTests(unittest.TestCase):
+    def setUp(self):
+        registry = Path(self.enterContext(tempfile.TemporaryDirectory())) / "registry.json"
+        self.enterContext(patch.object(rc.memory_utils, "REGISTRY_PATH", str(registry)))
+
     def test_snapshot_ignores_never_accessed_memories(self):
         """access_count=0（一度も引かれていない＝退役候補）は回帰ゲートの対象にしない。"""
         with tempfile.TemporaryDirectory() as d:

@@ -19,6 +19,7 @@ Usage:
 import argparse
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -192,7 +193,7 @@ def search_with_index(memory_dir: str, keywords: list[str],
         if category:
             filepath_rel = entry.get("filepath", "")
             entry_cat = os.path.dirname(filepath_rel).replace("\\", "/")
-            if entry_cat != category:
+            if entry.get("category", entry_cat) != category:
                 continue
 
         kw_score = _score_index_entry(entry, keywords)
@@ -297,7 +298,7 @@ def search_all_scopes(scope: str, keywords: list[str], status_filter: str | None
 
 def fallback_search(keywords: list[str], limit: int,
                     memory_type_filter: str = "",
-                    use_hybrid: bool = True) -> tuple[list[dict], bool]:
+                    use_hybrid: bool = True, *, info=print) -> tuple[list[dict], bool]:
     """home で0件の場合の自動フォールバック（shared → git pull）"""
     # shared ローカルを検索
     results = search_all_scopes("shared", keywords, "active", limit, None,
@@ -309,7 +310,7 @@ def fallback_search(keywords: list[str], limit: int,
     # git pull して再検索
     repos = memory_utils.get_shared_repos()
     if repos:
-        print("  → shared を git pull して再検索します...")
+        info("  → shared を git pull して再検索します...")
         synced = False
         for repo in repos:
             ok, _ = memory_utils.git_pull_repo(repo)
@@ -538,6 +539,7 @@ def track_access(result: dict) -> None:
     # v5: アクセス直後の retention は最高値（忘却曲線リセット）
     new_retention = memory_utils.compute_retention_score(pseudo_meta)
 
+    # store put は updated を進め、鮮度に影響するので参照追跡には使わない。
     memory_utils.update_frontmatter_fields(filepath, {
         "access_count": new_count,
         "last_accessed": today,
@@ -642,6 +644,32 @@ def interactive_rate(results: list[dict]) -> None:
 
 # ─── メイン ──────────────────────────────────────────────────
 
+FEDERATED_SOURCE = "Moltbook（共有）"
+
+
+def federated_search(query: str) -> list[dict] | None:
+    script = Path(memory_utils.get_skill_dir()).parent / "moltbook-use" / "scripts" / "moltbook.py"
+    try:
+        if not script.is_file():
+            raise RuntimeError("moltbook.py が見つかりません")
+        result = subprocess.run(
+            [sys.executable, str(script), "search", "--query", query, "--json"],
+            capture_output=True, encoding="utf-8", timeout=15, check=True,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+        payload = json.loads(result.stdout)
+        hits = payload.get("results") if isinstance(payload, dict) else payload
+        if not isinstance(hits, list) or any(not isinstance(hit, dict) for hit in hits):
+            raise ValueError("検索結果の JSON 形式が不正です")
+        return hits
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        reason = (f"終了コード {exc.returncode}" if isinstance(exc, subprocess.CalledProcessError)
+                  else "タイムアウト" if isinstance(exc, subprocess.TimeoutExpired)
+                  else " ".join(str(exc).splitlines()))
+        print(f"[WARN] {FEDERATED_SOURCE} の検索を省略しました: {reason}", file=sys.stderr)
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description="記憶をキーワード検索する")
     parser.add_argument("query", nargs="?", default="",
@@ -676,6 +704,7 @@ def main():
                         help="検索後に次の一手のヒント（フォローアップ候補・関連ID・充足判定）を提示する")
     parser.add_argument("--ids", default="",
                         help="記憶IDをカンマ区切りで直接取得（マルチホップ展開用。クエリ不要）")
+    parser.add_argument("--federate", action="store_true", help="Moltbook（共有）で検索を補完する")
     args = parser.parse_args()
 
     ids = [i.strip() for i in args.ids.split(",") if i.strip()]
@@ -694,13 +723,9 @@ def main():
     if ids:
         results = fetch_by_ids(ids, args.scope if args.scope != "home" else "all")
         if not results:
-            if args.json:
-                print(json.dumps(build_json_output(args.ids, args.scope, [], keywords,
-                                                   args.suggest), ensure_ascii=False, indent=2))
-            else:
+            if not args.json:
                 info(f"指定ID {args.ids} に該当する記憶が見つかりませんでした。")
-            sys.exit(0)
-        _emit_results(args, args.ids, results, keywords, synced=False, info=info)
+        _emit_results(args, args.ids, results, keywords, synced=False)
         return
 
     # v5 コンテキスト収集
@@ -722,29 +747,22 @@ def main():
         info(f"「{query_label}」: home に記憶なし → shared を検索します...\n")
         results, synced = fallback_search(keywords, args.limit,
                                           memory_type_filter=args.memory_type or "",
-                                          use_hybrid=use_hybrid)
+                                          use_hybrid=use_hybrid, info=info)
 
-    if not results:
-        if args.json:
-            print(json.dumps(build_json_output(args.query, args.scope, [], keywords,
-                                               args.suggest), ensure_ascii=False, indent=2))
-            sys.exit(0)
-        print(f"「{args.query}」に関連する記憶が見つかりませんでした。")
-        if args.suggest:
-            print(format_hints(build_hints([], keywords)))
-        print("保存するには: python save_memory.py --title '...' --summary '...'")
-        sys.exit(0)
-
-    _emit_results(args, args.query, results, keywords, synced=synced, info=info)
+    _emit_results(args, args.query, results, keywords, synced=synced,
+                  context=context_text)
 
 
 def _emit_results(args, query: str, results: list[dict], keywords: list[str],
-                  synced: bool, info) -> None:
+                  synced: bool, context: str = "") -> None:
     """結果を出力し（人間可読 or JSON）、access_count を追跡する共通処理。"""
+    hits = federated_search(args.query or query or context) if args.federate and not args.ids else None
     if args.json:
         out = build_json_output(query, args.scope, results, keywords, args.suggest)
+        if hits is not None:
+            out["federated"] = {"source": FEDERATED_SOURCE, "results": hits}
         print(json.dumps(out, ensure_ascii=False, indent=2))
-    else:
+    elif results:
         note = "（git pull して取得）" if synced else ""
         print(f"「{query}」の検索結果: {len(results)}件{note}\n")
         for i, r in enumerate(results, 1):
@@ -753,6 +771,21 @@ def _emit_results(args, query: str, results: list[dict], keywords: list[str],
         if args.suggest:
             print(format_hints(build_hints(results, keywords)))
             print()
+
+    elif not args.ids:
+        print(f"「{query}」に関連する記憶が見つかりませんでした。")
+        if args.suggest:
+            print(format_hints(build_hints([], keywords)))
+        print("保存するには: python save_memory.py --title '...' --summary '...'")
+
+    if hits is not None and not args.json:
+        print(f"\n## {FEDERATED_SOURCE}")
+        for hit in hits:
+            print(f"- {hit.get('title') or hit.get('id') or '（題なし）'}")
+            if hit.get("summary"):
+                print(f"  {hit['summary']}")
+        if not hits:
+            print("該当する共有知見がありません。")
 
     # access_count を追跡
     if not args.no_track:
@@ -763,7 +796,7 @@ def _emit_results(args, query: str, results: list[dict], keywords: list[str],
                 pass
 
     # 結果に対してインタラクティブ評価（JSON モードでは無効）
-    if args.rate_after and not args.json:
+    if results and args.rate_after and not args.json:
         interactive_rate(results)
 
 

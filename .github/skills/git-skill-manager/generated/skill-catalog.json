@@ -1056,7 +1056,7 @@
     {
       "name": "ltm-use",
       "description": "セッションをまたいで知識・決定事項を継続させたいときのスキル。「覚えておいて」でsave、「思い出して」でrecall、「記憶一覧」でlist、「忘れて」でarchive、「共有して」でshare、「整理して」でcleanup、「役立った／間違ってた」でrate、「固定化して」でconsolidate。重要な知見を発見したら自律的にsaveを実行すること。",
-      "version": "5.5.0",
+      "version": "5.6.0",
       "tier": "core",
       "category": "meta",
       "tags": [

@@ -42,6 +42,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import knowledge_store
+
 SKILL_NAME = "obsidian-use"
 REGISTRY = "skill-registry.json"
 AGENT_DIRS = (".claude", ".copilot", ".kiro", ".codex")
@@ -294,6 +296,9 @@ def _yaml_list(items) -> str:
 def frontmatter(meta: dict) -> str:
     lines = ["---"]
     for k, v in meta.items():
+        if isinstance(v, dict):
+            lines.extend(knowledge_store.render_note({k: v}, "").splitlines()[1:-1])
+            continue
         if v is None or v == "" or v == []:
             continue
         lines.append(f"{k}: {_yaml_list(v) if isinstance(v, (list, tuple)) else _yaml_scalar(v)}")
@@ -302,7 +307,7 @@ def frontmatter(meta: dict) -> str:
 
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:
-    """平らな YAML のスカラーとリストを読む。"""
+    """YAML のスカラー、リスト、1階層の入れ子を読む。"""
     if not text.startswith("---"):
         return {}, text
     end = text.find("\n---", 3)
@@ -310,7 +315,14 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
         return {}, text
     meta: dict = {}
     key = None
-    for line in text[3:end].splitlines():
+    fields = text[3:end].splitlines()
+    try:
+        nested = knowledge_store.parse_fields(fields)
+    except ValueError:
+        nested = {}
+    if nested.get("kind") == "memory":
+        return nested, text[end + 4:].lstrip("\n")
+    for line in fields:
         m = re.match(r"""^([A-Za-z_][\w-]*|"[A-Za-z_][\w-]*"|'[A-Za-z_][\w-]*'):[ \t]*(.*)$""", line)
         if not m:
             item = re.match(r"^\s*-\s+(.*)$", line)
@@ -327,6 +339,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
             key = None
         else:
             meta[key] = _unquote(val)
+    meta.update({key: value for key, value in nested.items() if isinstance(value, dict)})
     return meta, text[end + 4:].lstrip("\n")
 
 
@@ -581,6 +594,7 @@ def index_base(wiki_dir: str) -> str:
 SCHEMA = """# このボルトの wiki の決まり
 
 - `knowledge/`: 世界・ドメインの知識（概念・用語・人物・組織・製品と、それらを横断するまとめ）。`type` で分ける
+- `memory/` — 長期記憶（kind: memory）
 - `projects/<プロジェクト>/`: そのプロジェクトだけで通じるメモ（ビルドの手順、置き場所、決めたこと、詰まりと回避）
 - `envs/<ホスト-OS>/`: その PC・OS・ツールの版だけで起きること
 - `meta/log.md`: 操作ログ（追記だけ）
@@ -594,7 +608,7 @@ SCHEMA = """# このボルトの wiki の決まり
 def init(vault: str, wiki_dir: str, vault_name: str) -> tuple[Path, Path]:
     vpath = Path(os.path.expanduser(vault)).resolve()
     root = vpath / wiki_dir
-    for d in ("knowledge", "projects", "envs", "meta"):
+    for d in ("knowledge", "projects", "envs", "memory", "meta"):
         (root / d).mkdir(parents=True, exist_ok=True)
     for name, text in (("SCHEMA.md", SCHEMA), ("index.base", index_base(wiki_dir)),
                        ("meta/log.md", "# 操作ログ\n\n")):
@@ -630,7 +644,8 @@ def _wiki_notes(cfg: dict) -> list[Path]:
 
 
 def placement_kind(cfg: dict, path: Path) -> str:
-    return "atom" if path.relative_to(wiki_root(cfg)).parts[0] == "knowledge" else "memo"
+    folder = path.relative_to(wiki_root(cfg)).parts[0]
+    return {"knowledge": "atom", "memory": "memory"}.get(folder, "memo")
 
 
 def list_wiki_notes(cfg: dict, kind: str | None, *, absolute_paths: bool = False) -> list[dict]:
@@ -859,18 +874,20 @@ def main(argv=None) -> int:
     p.add_argument("--kind", choices=NOTE_KINDS)
     p = sub.add_parser("note", help="ノートを作る・追記する")
     p.add_argument("--scope", choices=sorted(SCOPES), default="knowledge")
-    selector = p.add_mutually_exclusive_group(required=True)
-    selector.add_argument("--title")
-    selector.add_argument("--id")
+    p.add_argument("--title")
+    p.add_argument("--id")
+    p.add_argument("--status")
+    p.add_argument("--meta", action="append", default=[])
+    p.add_argument("--json", action="store_true", help="memory の書き込み結果を JSON で返す")
     p.add_argument("--read", action="store_true", help="ノートの絶対パスを JSON で返す")
     p.add_argument("--kind", choices=NOTE_KINDS)
-    p.add_argument("--type", default="", choices=["", *KNOWLEDGE_TYPES, "memo"])
-    p.add_argument("--body", default="")
-    p.add_argument("--body-file", default="")
-    p.add_argument("--aliases", default="")
-    p.add_argument("--tags", default="")
-    p.add_argument("--sources", default="")
-    p.add_argument("--summary", default="")
+    p.add_argument("--type")
+    p.add_argument("--body")
+    p.add_argument("--body-file")
+    p.add_argument("--aliases")
+    p.add_argument("--tags")
+    p.add_argument("--sources")
+    p.add_argument("--summary")
     p.add_argument("--cwd", default="")
     p = sub.add_parser("memo", help="フックの指示で 1 件のメモを残す")
     p.add_argument("--scope", choices=sorted(SCOPES), required=True)
@@ -903,6 +920,16 @@ def main(argv=None) -> int:
     p.add_argument("--json", action="store_true")
     sub.add_parser("lint", help="wiki を点検する")
     a = ap.parse_args(argv)
+
+    if a.cmd == "note":
+        if a.read and (a.title is None) == (a.id is None):
+            ap.error("--read には --title または --id の一方を指定してください")
+        if not a.read and a.title is None:
+            ap.error("--title が必要です")
+        if a.kind != "memory" and (a.status is not None or a.meta or (a.id is not None and not a.read)):
+            ap.error("--id、--status、--meta は memory の書き込み専用です")
+        if a.kind != "memory" and a.type not in (None, "", *KNOWLEDGE_TYPES, "memo"):
+            ap.error("--type が不正です")
 
     if a.cmd == "init":
         root, reg = init(a.vault, a.wiki_dir, a.vault_name)
@@ -966,8 +993,21 @@ def main(argv=None) -> int:
                 return 1
             print(json.dumps({"path": str(path.absolute())}, ensure_ascii=False))
             return 0
-        if a.title is None:
-            ap.error("--id には --read が必要です")
+        if a.kind == "memory":
+            if a.body_file:
+                a.body = Path(a.body_file).read_text(encoding="utf-8")
+            a.body_file = None
+            if secret_in(a.body or ""):
+                print("NG 秘密情報（トークン・鍵・パスワード）を含むので書きません", file=sys.stderr)
+                return 2
+            try:
+                result = knowledge_store.put(wiki_root(cfg).resolve(), a)
+            except knowledge_store.ValidationError as exc:
+                ap.error(str(exc))
+            path = Path(result["path"])
+            append_log(cfg, f"note {rel(cfg, path)}")
+            print(json.dumps(result, ensure_ascii=False) if a.json else f"OK {rel(cfg, path)} を保存しました")
+            return 0
         body = _read_body(a)
         if not body.strip():
             print("NG 本文が空です（--body か --body-file か標準入力）", file=sys.stderr)
@@ -975,8 +1015,8 @@ def main(argv=None) -> int:
         if secret_in(body):
             print("NG 秘密情報（トークン・鍵・パスワード）を含むので書きません", file=sys.stderr)
             return 2
-        path, new = write_note(cfg, a.scope, a.title, body, note_type=a.type, aliases=_csv(a.aliases),
-                               tags=_tags(a.tags), sources=_csv(a.sources), summary=a.summary, cwd=a.cwd, note_kind=a.kind)
+        path, new = write_note(cfg, a.scope, a.title, body, note_type=a.type or "", aliases=_csv(a.aliases),
+                               tags=_tags(a.tags), sources=_csv(a.sources), summary=a.summary or "", cwd=a.cwd, note_kind=a.kind)
         src = _csv(a.sources)
         append_log(cfg, f"note {rel(cfg, path)}（{'新規' if new else '追記'}）" + (f" ← {', '.join(src)}" if src else ""))
         print(f"OK {rel(cfg, path)} を{'作りました' if new else '追記しました'}")

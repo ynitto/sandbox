@@ -76,6 +76,8 @@ def _search(memory_dir: str, query: str) -> list[dict]:
 
 class EmbeddingCascadeTest(unittest.TestCase):
     def setUp(self):
+        registry = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(memory_utils, "REGISTRY_PATH", str(Path(registry) / "registry.json")))
         self.calls: list[list[str]] = []
         embeddings._warned = False
 

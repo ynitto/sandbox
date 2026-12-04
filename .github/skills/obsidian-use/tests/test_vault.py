@@ -142,6 +142,14 @@ class SearchTest(VaultTestBase):
 
 
 class NoteTest(VaultTestBase):
+    def test_note_creates_with_title_and_body_only(self):
+        code, output = self.run_main("note", "--title", "T", "--body", "B")
+        self.assertEqual(code, 0, output)
+        path = self.vault_dir / "llm-wiki/knowledge/T.md"
+        self.assertTrue(path.is_file())
+        _, body = vault.parse_frontmatter(path.read_text(encoding="utf-8"))
+        self.assertIn("B", body)
+
     def test_note_create_then_append_merges_aliases(self):
         p, new = vault.write_note(self.cfg, "knowledge", "注意機構", "本文", note_type="concept", aliases=["attention"])
         self.assertTrue(new)

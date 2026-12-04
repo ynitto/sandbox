@@ -86,7 +86,7 @@ def find_duplicate_targets(memory_dir: str, threshold: float = 0.85) -> list[dic
     """
     import json
 
-    corpus_path = os.path.join(memory_dir, memory_utils.CORPUS_FILENAME)
+    corpus_path = similarity.get_corpus_path(memory_dir)
     if not os.path.exists(corpus_path):
         print(f"[警告] コーパスファイルが存在しません: {corpus_path}")
         print("       build_index.py --force を実行してコーパスを構築してください。")

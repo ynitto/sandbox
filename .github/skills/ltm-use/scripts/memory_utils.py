@@ -10,9 +10,13 @@ import datetime
 import json
 import math
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
+
+import store_backend
+from knowledge_store import LTM_FIELDS, parse_note, render_note, write_atomic
 
 
 # ─── パス定数 ────────────────────────────────────────────────
@@ -87,8 +91,7 @@ def save_config(cfg: dict) -> None:
             pass
     reg.setdefault("skill_configs", {})["ltm-use"] = cfg
     os.makedirs(os.path.dirname(REGISTRY_PATH), exist_ok=True)
-    with open(REGISTRY_PATH, "w", encoding="utf-8") as f:
-        json.dump(reg, f, ensure_ascii=False, indent=2)
+    write_atomic(Path(REGISTRY_PATH), json.dumps(reg, ensure_ascii=False, indent=2))
 
 
 def _get_home_dir() -> str:
@@ -188,18 +191,21 @@ def get_memory_dir(scope: str) -> str:
     if scope == "shared":
         repo = get_primary_writable_repo()
         return repo["memory_dir"] if repo else SCOPE_DIRS["shared"]
-    return SCOPE_DIRS.get(scope, SCOPE_DIRS["home"])
+    config = load_config()
+    if store_backend.store_mode(config):
+        return str(store_backend.notes_dir(config, load_registry()))
+    return SCOPE_DIRS["home"]
 
 
 def get_memory_dirs(scope: str) -> list[str]:
     """scope='all' なら全スコープ、'shared' なら全リポジトリのディレクトリを返す"""
     if scope == "all":
         shared_dirs = [r["memory_dir"] for r in get_shared_repos()] or [SCOPE_DIRS["shared"]]
-        return [SCOPE_DIRS["home"]] + shared_dirs
+        return [get_memory_dir("home")] + shared_dirs
     if scope == "shared":
         repos = get_shared_repos()
         return [r["memory_dir"] for r in repos] if repos else [SCOPE_DIRS["shared"]]
-    return [SCOPE_DIRS.get(scope, SCOPE_DIRS["home"])]
+    return [get_memory_dir(scope)]
 
 
 # ─── フロントマター ──────────────────────────────────────────
@@ -214,9 +220,14 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
       key: [a, b, c]      # 文字列リスト（1行形式のみ）
       key: ""             # 空文字列
 
-    非対応: 複数行ブロックスカラー、ネストオブジェクト、YAML リスト（- item 形式）
+    共通形式の memory は ltm: の管理値をトップレベルにも展開する。
+    従来形式の非対応: 複数行ブロックスカラー、ネストオブジェクト、YAML リスト（- item 形式）
     → これらが必要な場合は手動で値を1行形式に記述すること
     """
+    if (common := parse_common_memory(text)) is not None:
+        meta, body = common
+        return {**meta["ltm"], **meta}, body.strip()
+
     meta: dict = {}
     body = text
     if text.startswith("---"):
@@ -254,11 +265,35 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
     return meta, body
 
 
-def update_frontmatter_fields(filepath: str, updates: dict) -> None:
+def parse_common_memory(text: str) -> tuple[dict, str] | None:
+    header = re.match(r"\A---[^\S\n]*\n(.*?)^---[^\S\n]*(?:\n|$)", text, re.M | re.S)
+    if header and re.search(r"^ltm:", header[1], re.M) and re.search(
+            r"""^kind:\s*(['"]?)memory\1\s*(?:#.*)?$""", header[1], re.M):
+        meta, body = parse_note(text)
+        if isinstance(meta.get("ltm"), dict):
+            return meta, body
+    return None
+
+
+def apply_memory_fields(meta: dict, updates: dict) -> None:
+    for field, value in updates.items():
+        target = meta["ltm"] if field in LTM_FIELDS else meta
+        target[field] = value
+
+
+def update_frontmatter_fields(filepath: str, updates: dict, *, add_missing: bool = False) -> None:
     """フロントマター内の特定フィールドを上書きする（型を保持）"""
     with open(filepath, "r", encoding="utf-8") as f:
         text = f.read()
 
+    if (common := parse_common_memory(text)) is not None:
+        meta, body = common
+        apply_memory_fields(meta, updates)
+        write_atomic(Path(filepath), render_note(meta, body))
+        return
+
+    header = re.match(r"\A---[^\S\n]*\n(.*?)^---[^\S\n]*(?:\n|$)", text, re.M | re.S) if add_missing else None
+    fields = header[1] if header else text
     for field, value in updates.items():
         escaped = re.escape(field)
         if isinstance(value, int):
@@ -268,13 +303,11 @@ def update_frontmatter_fields(filepath: str, updates: dict) -> None:
             replacement = f"{field}: [{inner}]"
         else:
             replacement = f'{field}: "{value}"'
-        text = re.sub(
-            rf"^{escaped}:.*",
-            replacement,
-            text,
-            flags=re.MULTILINE,
-        )
+        fields, count = re.subn(rf"^{escaped}:.*", lambda _: replacement, fields, flags=re.MULTILINE)
+        if header and not count:
+            fields += replacement + "\n"
 
+    text = text[:header.start(1)] + fields + text[header.end(1):] if header else fields
     with open(filepath, "w", encoding="utf-8") as f:
         f.write(text)
 
@@ -283,6 +316,12 @@ def update_file_with_body(filepath: str, meta_updates: dict, new_body: str) -> N
     """フロントマターと本文を同時に更新する（修正ログ追記などに使用）"""
     with open(filepath, "r", encoding="utf-8") as f:
         text = f.read()
+    if (common := parse_common_memory(text)) is not None:
+        meta, _ = common
+        apply_memory_fields(meta, meta_updates)
+        write_atomic(Path(filepath), render_note(meta, "\n" + new_body.lstrip("\n")))
+        return
+
     for field, value in meta_updates.items():
         escaped = re.escape(field)
         if isinstance(value, int):
@@ -415,24 +454,47 @@ def detect_importance(content: str, title: str = "", summary: str = "") -> str:
 
 # ─── ファイルスキャン ────────────────────────────────────────
 
-def iter_memory_files(memory_dir: str, category: str = None):
+def iter_memory_files(memory_dir: str, category: str = None, *, resolve_categories: bool = True):
     """memory_dir 以下の .md ファイルを (filepath, rel_category) で yield する"""
     if not os.path.isdir(memory_dir):
         return
     for root, dirs, files in os.walk(memory_dir):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         rel_cat = os.path.relpath(root, memory_dir)
-        if category and rel_cat != category:
-            continue
         for fname in sorted(files):
-            if fname.endswith(".md"):
-                yield os.path.join(root, fname), rel_cat
+            if not fname.endswith(".md"):
+                continue
+            filepath = os.path.join(root, fname)
+            note_category = rel_cat
+            if resolve_categories and rel_cat == ".":
+                try:
+                    common = parse_common_memory(Path(filepath).read_text(encoding="utf-8-sig"))
+                except (OSError, ValueError):
+                    common = None
+                if common is not None:
+                    note_category = common[0].get("category") or "."
+            if not category or note_category == category:
+                yield filepath, note_category
 
 
 # ─── インデックス ────────────────────────────────────────────
 
+def get_index_dir(memory_dir: str) -> str:
+    config = load_config()
+    if store_backend.store_mode(config):
+        registry = load_registry()
+        try:
+            notes = store_backend.notes_dir(config, registry)
+        except RuntimeError:
+            # home の設定にかかわらず shared の索引は従来の場所に置く。
+            return memory_dir
+        if Path(memory_dir).resolve() == notes.resolve():
+            return str(store_backend.index_dir(config, registry, notes))
+    return memory_dir
+
+
 def get_index_path(memory_dir: str) -> str:
-    return os.path.join(memory_dir, INDEX_FILENAME)
+    return os.path.join(get_index_dir(memory_dir), INDEX_FILENAME)
 
 
 def build_index_entry(filepath: str, memory_dir: str) -> dict:
@@ -444,8 +506,12 @@ def build_index_entry(filepath: str, memory_dir: str) -> dict:
     tags = meta.get("tags", [])
     if isinstance(tags, str):
         tags = [t.strip() for t in tags.split(",") if t.strip()]
+    category = os.path.dirname(rel_path).replace("\\", "/")
+    if isinstance(meta.get("ltm"), dict):
+        category = meta.get("category") or category
     return {
         "filepath": rel_path,
+        "category": category,
         "mtime": os.path.getmtime(filepath),
         "id": meta.get("id", ""),
         "title": meta.get("title", os.path.basename(filepath)),
@@ -480,8 +546,8 @@ def load_index(memory_dir: str) -> dict:
 
 def save_index(memory_dir: str, index: dict) -> None:
     """インデックスをファイルに書き込む"""
-    os.makedirs(memory_dir, exist_ok=True)
     path = get_index_path(memory_dir)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     index["built_at"] = datetime.datetime.now().isoformat(timespec="seconds")
     index["count"] = len(index.get("entries", []))
     with open(path, "w", encoding="utf-8") as f:
@@ -499,7 +565,7 @@ def refresh_index(memory_dir: str) -> dict:
     current_rels: set[str] = set()
     needs_save = False
 
-    for fpath, _ in iter_memory_files(memory_dir):
+    for fpath, _ in iter_memory_files(memory_dir, resolve_categories=False):
         rel = os.path.relpath(fpath, memory_dir)
         current_rels.add(rel)
         try:
@@ -546,7 +612,7 @@ def update_index_entry(memory_dir: str, filepath: str) -> None:
 def find_memory_dir(filepath: str) -> str | None:
     """ファイルパスからそのスコープのメモリーディレクトリを特定する"""
     abs_path = os.path.abspath(filepath)
-    candidates = [SCOPE_DIRS["home"]]
+    candidates = [get_memory_dir("home")]
     candidates += [r["memory_dir"] for r in get_shared_repos()]
     # 旧形式の shared ディレクトリも確認
     if SCOPE_DIRS["shared"] not in candidates:

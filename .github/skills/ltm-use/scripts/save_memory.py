@@ -19,6 +19,7 @@ Usage:
 """
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -27,6 +28,7 @@ import auto_tagger
 import memory_utils
 import similarity
 import embeddings
+import store_backend
 
 
 TEMPLATE = """\
@@ -52,6 +54,9 @@ consolidated_from: []
 consolidated_to: ""
 summary: "{summary}"
 ---
+"""
+
+BODY_TEMPLATE = """\
 
 # {title}
 
@@ -95,55 +100,97 @@ def generate_id(date_str: str, memory_dir: str) -> str:
     return f"{base}-{max_n + 1:03d}"
 
 
+def put_memory(config: dict, memory_dir: str, category: str, title: str, summary: str,
+               body: str, content: str, tags: list, memory_type: str, importance: str) -> str:
+    registry = memory_utils.load_registry()
+    derived_index = store_backend.index_dir(config, registry, memory_dir)
+    notes = store_backend.store_call(config, registry, "list", "--kind", "memory",
+                                     derived_index=derived_index)
+    existing = next((note for note in notes if note["title"] == title), None)
+    status = "active"
+    fields = {
+        "retention_score": 1.0, "access_count": 0, "last_accessed": "",
+        "user_rating": 0, "correction_count": 0, "promoted_from": "",
+        "consolidated_from": [], "consolidated_to": "",
+    }
+    if existing:
+        mem_id = existing["id"]
+        try:
+            previous = store_backend.store_call(config, registry, "get", f"--id={mem_id}",
+                                                derived_index=derived_index)
+        except Exception as exc:
+            raise RuntimeError(f"既存の記憶「{title}」を取得できないため保存を中止しました") from exc
+        frontmatter = previous.get("frontmatter") or {}
+        previous_status = frontmatter.get("status")
+        if previous_status in ("active", "archived", "deprecated"):
+            status = previous_status
+        score_fields = frontmatter.get("ltm") or {}
+        fields = {}
+    else:
+        prefix = f"mem-{memory_utils.today_str().replace('-', '')}-"
+        ids = [int(note["id"][len(prefix):]) for note in notes
+               if re.fullmatch(re.escape(prefix) + r"[0-9]{3}", note["id"] or "")]
+        mem_id = f"{prefix}{max(ids, default=0) + 1:03d}"
+        score_fields = fields
+    score_meta = dict(score_fields, tags=tags, status=status, importance=importance)
+    fields.update(memory_type=memory_type, importance=importance,
+                  share_score=memory_utils.compute_share_score(score_meta, content))
+    options = [f"--meta=ltm:{key}={json.dumps(value, ensure_ascii=False)}"
+               for key, value in fields.items()]
+    result = store_backend.store_call(
+        config, registry, "put", "--kind", "memory", f"--title={title}", f"--id={mem_id}",
+        f"--status={status}", f"--summary={summary}", f"--tags={','.join(tags)}",
+        f"--meta=category={json.dumps(category, ensure_ascii=False)}", f"--body={body}",
+        *options, derived_index=derived_index,
+    )
+    return result["path"]
+
+
 def save_memory(category: str, title: str, summary: str, content: str,
                 tags: list, scope: str = "home",
                 context: str = "", conclusion: str = "",
                 memory_type: str = "", importance: str = "") -> str:
     date_str = memory_utils.today_str()
-    slug = slugify(title)
     memory_dir = memory_utils.get_memory_dir(scope)
-    category_dir = os.path.join(memory_dir, category)
-    os.makedirs(category_dir, exist_ok=True)
-
-    mem_id = generate_id(date_str, memory_dir)
-    filepath = os.path.join(category_dir, f"{slug}.md")
-    if os.path.exists(filepath):
-        base, ext = os.path.splitext(filepath)
-        n = 1
-        while os.path.exists(f"{base}-{n:03d}{ext}"):
-            n += 1
-        filepath = f"{base}-{n:03d}{ext}"
-
     # v5: memory_type / importance を自動推定（未指定時）
     if not memory_type:
         memory_type = memory_utils.detect_memory_type(content, title, summary)
     if not importance:
         importance = memory_utils.detect_importance(content, title, summary)
 
-    # share_score を事前計算（保存直後は access_count=0 のため情報量とタグのみ）
-    pseudo_meta = {"tags": tags, "access_count": 0, "user_rating": 0,
-                   "correction_count": 0, "status": "active", "importance": importance}
-    share_score = memory_utils.compute_share_score(pseudo_meta, content)
-
-    tags_str = ", ".join(tags)
-    body = TEMPLATE.format(
-        id=mem_id,
+    body = BODY_TEMPLATE.format(
         title=title,
-        date=date_str,
-        scope=scope,
-        memory_type=memory_type,
-        importance=importance,
-        tags=tags_str,
-        summary=summary,
         context=context or "(作成時に記録なし)",
         content=content,
         conclusion=conclusion or "(作成時に記録なし)",
     )
-    # share_score を埋め込む（-? で負値にも対応）
-    body = re.sub(r"^share_score: -?\d+", f"share_score: {share_score}", body, count=1, flags=re.MULTILINE)
+    config = memory_utils.load_config()
+    if scope == "home" and store_backend.store_mode(config):
+        filepath = put_memory(config, memory_dir, category, title, summary, body, content,
+                              tags, memory_type, importance)
+    else:
+        slug = slugify(title)
+        category_dir = os.path.join(memory_dir, category)
+        os.makedirs(category_dir, exist_ok=True)
 
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write(body)
+        mem_id = generate_id(date_str, memory_dir)
+        filepath = os.path.join(category_dir, f"{slug}.md")
+        if os.path.exists(filepath):
+            base, ext = os.path.splitext(filepath)
+            n = 1
+            while os.path.exists(f"{base}-{n:03d}{ext}"):
+                n += 1
+            filepath = f"{base}-{n:03d}{ext}"
+
+        pseudo_meta = {"tags": tags, "access_count": 0, "user_rating": 0,
+                       "correction_count": 0, "status": "active", "importance": importance}
+        share_score = memory_utils.compute_share_score(pseudo_meta, content)
+        header = TEMPLATE.format(id=mem_id, title=title, date=date_str, scope=scope,
+                                 memory_type=memory_type, importance=importance,
+                                 tags=", ".join(tags), summary=summary)
+        header = header.replace("share_score: 0", f"share_score: {share_score}", 1)
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(header + body)
 
     # インデックスを更新
     memory_dir = memory_utils.get_memory_dir(scope)
@@ -159,31 +206,49 @@ def update_memory(filepath: str, summary: str = None, content: str = None,
     with open(filepath, "r", encoding="utf-8") as f:
         text = f.read()
 
-    date_str = memory_utils.today_str()
-    text = re.sub(r'^updated: ".*"', f'updated: "{date_str}"', text, flags=re.MULTILINE)
+    if (common := memory_utils.parse_common_memory(text)) is not None:
+        meta, body = common
+        updates = {key: value for key, value in (
+            ("summary", summary), ("status", status), ("memory_type", memory_type),
+            ("importance", importance),
+        ) if value}
+        updates["updated"] = memory_utils.today_str()
+        if content:
+            body = re.sub(r"(## 詳細\n).*?(## 学び・結論)",
+                          lambda match: f"{match[1]}{content}\n\n{match[2]}", body, flags=re.DOTALL)
+        if conclusion:
+            body = re.sub(r"(## 学び・結論\n).*?(\Z|## )",
+                          lambda match: f"{match[1]}{conclusion}\n\n{match[2]}", body, flags=re.DOTALL)
+        memory_utils.apply_memory_fields(meta, updates)
+        flattened = {**meta["ltm"], **meta}
+        updates["share_score"] = memory_utils.compute_share_score(flattened, body.strip())
+        memory_utils.update_file_with_body(filepath, updates, body)
+    else:
+        date_str = memory_utils.today_str()
+        text = re.sub(r'^updated: ".*"', f'updated: "{date_str}"', text, flags=re.MULTILINE)
 
-    if status:
-        text = re.sub(r"^status: \w+", f"status: {status}", text, flags=re.MULTILINE)
-    if memory_type:
-        text = re.sub(r"^memory_type: \w+", f"memory_type: {memory_type}", text, flags=re.MULTILINE)
-    if importance:
-        text = re.sub(r"^importance: \w+", f"importance: {importance}", text, flags=re.MULTILINE)
-    if summary:
-        text = re.sub(r'^summary: ".*"', f'summary: "{summary}"', text, flags=re.MULTILINE)
-    if content:
-        text = re.sub(r"(## 詳細\n).*?(## 学び・結論)",
-                      f"\\1{content}\n\n\\2", text, flags=re.DOTALL)
-    if conclusion:
-        text = re.sub(r"(## 学び・結論\n).*?(\Z|## )",
-                      f"\\1{conclusion}\n\n\\2", text, flags=re.DOTALL)
+        if status:
+            text = re.sub(r"^status: \w+", f"status: {status}", text, flags=re.MULTILINE)
+        if memory_type:
+            text = re.sub(r"^memory_type: \w+", f"memory_type: {memory_type}", text, flags=re.MULTILINE)
+        if importance:
+            text = re.sub(r"^importance: \w+", f"importance: {importance}", text, flags=re.MULTILINE)
+        if summary:
+            text = re.sub(r'^summary: ".*"', f'summary: "{summary}"', text, flags=re.MULTILINE)
+        if content:
+            text = re.sub(r"(## 詳細\n).*?(## 学び・結論)",
+                          f"\\1{content}\n\n\\2", text, flags=re.DOTALL)
+        if conclusion:
+            text = re.sub(r"(## 学び・結論\n).*?(\Z|## )",
+                          f"\\1{conclusion}\n\n\\2", text, flags=re.DOTALL)
 
-    # share_score を再計算
-    meta, body_text = memory_utils.parse_frontmatter(text)
-    new_score = memory_utils.compute_share_score(meta, body_text)
-    text = re.sub(r"^share_score: -?\d+", f"share_score: {new_score}", text, flags=re.MULTILINE)
+        # share_score を再計算
+        meta, body_text = memory_utils.parse_frontmatter(text)
+        new_score = memory_utils.compute_share_score(meta, body_text)
+        text = re.sub(r"^share_score: -?\d+", f"share_score: {new_score}", text, flags=re.MULTILINE)
 
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write(text)
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(text)
 
     # インデックスを更新
     memory_dir = memory_utils.find_memory_dir(filepath)

@@ -157,7 +157,7 @@ def cosine_similarity(vec_a: dict[str, float], vec_b: dict[str, float]) -> float
 
 def get_corpus_path(memory_dir: str) -> str:
     """コーパスファイルのパスを返す"""
-    return os.path.join(memory_dir, memory_utils.CORPUS_FILENAME)
+    return os.path.join(memory_utils.get_index_dir(memory_dir), memory_utils.CORPUS_FILENAME)
 
 
 def load_corpus(memory_dir: str) -> dict:
@@ -190,7 +190,7 @@ def load_corpus(memory_dir: str) -> dict:
 
 def save_corpus(memory_dir: str, corpus: dict) -> None:
     """コーパスをファイルに書き込む"""
-    os.makedirs(memory_dir, exist_ok=True)
+    os.makedirs(os.path.dirname(get_corpus_path(memory_dir)) or ".", exist_ok=True)
     path = get_corpus_path(memory_dir)
     corpus["built_at"] = datetime.datetime.now().isoformat(timespec="seconds")
     corpus["total_docs"] = len(corpus.get("doc_vectors", {}))

@@ -31,6 +31,7 @@ import sys
 from collections import Counter
 
 import memory_utils
+import store_backend
 import save_memory as sm
 import similarity
 
@@ -191,7 +192,19 @@ def main():
                         help="候補を表示して終了（実際には固定化しない）")
     parser.add_argument("--yes", "-y", action="store_true",
                         help="確認プロンプトをスキップ")
+    parser.add_argument("--to-wiki", action="store_true", help="蒸留結果を Wiki へ保存する")
+    parser.add_argument("--wiki-kind", choices=["atom", "topic"], default="atom")
     args = parser.parse_args()
+
+    if args.to_wiki:
+        registry = memory_utils.load_registry()
+        wiki_config = dict(registry.get("skill_configs", {}).get("wiki-use") or {})
+        if "store_root" in wiki_config:
+            wiki_config.setdefault("backend", "folder")
+        try:
+            store_backend.resolve_store_root(wiki_config, registry)
+        except RuntimeError as exc:
+            parser.exit(1, f"エラー: Wiki の保存先を解決できません: {exc}\n")
 
     memory_dir = memory_utils.get_memory_dir(args.scope)
     ids = [i.strip() for i in args.ids.split(",") if i.strip()] if args.ids else None
@@ -234,42 +247,56 @@ def main():
                 print("スキップしました。")
                 continue
 
-        # 蒸留記憶を保存
-        cat = cluster[0]["rel_cat"]
-        consolidated_filepath = sm.save_memory(
-            category=cat,
-            title=result["title"],
-            summary=result["summary"],
-            content=result["content"],
-            tags=result["tags"],
-            scope=args.scope,
-            memory_type=args.output_type,
-            importance=result["importance"],
-        )
-        # share_score と consolidated_from を追記
-        with open(consolidated_filepath, encoding="utf-8") as f:
-            c_meta, _ = memory_utils.parse_frontmatter(f.read())
-        consolidated_id = c_meta.get("id", "")
-        memory_utils.update_frontmatter_fields(consolidated_filepath, {
-            "share_score": result["share_score"],
-            "consolidated_from": result["source_ids"],
-        })
+        if args.to_wiki:
+            try:
+                note = store_backend.store_call(
+                    wiki_config, registry, "put", "--kind", args.wiki_kind,
+                    f"--title={result['title']}", f"--summary={result['summary']}",
+                    f"--tags={','.join(result['tags'])}", f"--body={result['content']}",
+                )
+            except (OSError, RuntimeError, ValueError) as exc:
+                parser.exit(1, f"エラー: Wiki への保存に失敗しました: {exc}\n")
+            consolidated_filepath = note["path"]
+            consolidated_id = result["title"]
+        else:
+            # 蒸留記憶を保存
+            cat = cluster[0]["rel_cat"]
+            consolidated_filepath = sm.save_memory(
+                category=cat,
+                title=result["title"],
+                summary=result["summary"],
+                content=result["content"],
+                tags=result["tags"],
+                scope=args.scope,
+                memory_type=args.output_type,
+                importance=result["importance"],
+            )
+            # share_score と consolidated_from を追記
+            with open(consolidated_filepath, encoding="utf-8") as f:
+                c_meta, _ = memory_utils.parse_frontmatter(f.read())
+            consolidated_id = c_meta.get("id", "")
+            memory_utils.update_frontmatter_fields(consolidated_filepath, {
+                "share_score": result["share_score"],
+                "consolidated_from": result["source_ids"],
+            })
 
         # 元エピソードをアーカイブ
         for ep in cluster:
             memory_utils.update_frontmatter_fields(ep["filepath"], {
                 "status": "archived",
                 "consolidated_to": consolidated_id,
-            })
+            }, add_missing=args.to_wiki)
             memory_utils.update_index_entry(memory_dir, ep["filepath"])
 
-        memory_utils.update_index_entry(memory_dir, consolidated_filepath)
+        if not args.to_wiki:
+            memory_utils.update_index_entry(memory_dir, consolidated_filepath)
         print(f"✅ 固定化完了: {consolidated_filepath}")
         consolidated += 1
 
     if consolidated:
         print(f"\n{consolidated}件のクラスタを固定化しました。")
-        print("昇格するには: python promote_memory.py --scope home --auto")
+        if not args.to_wiki:
+            print("昇格するには: python promote_memory.py --scope home --auto")
 
 
 if __name__ == "__main__":

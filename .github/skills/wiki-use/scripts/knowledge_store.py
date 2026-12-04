@@ -222,14 +222,19 @@ def note_path(root, kind, title):
     return path
 
 
-def put(root, args):
-    title = args.title
+def validate_put(args):
+    require_text(args.title, "--title")
     require_text(args.summary, "--summary")
     if args.kind == "memory":
         if not re.fullmatch(r"mem-\d{8}-\d{3}", args.id or ""):
             raise ValidationError("--id は mem-YYYYMMDD-NNN 形式で指定してください")
         if args.status not in {"active", "archived", "deprecated"}:
             raise ValidationError("--status は active / archived / deprecated のいずれかを指定してください")
+
+
+def put(root, args):
+    validate_put(args)
+    title = args.title
     path = note_path(root, args.kind, title)
     meta, body = parse_note(path.read_bytes().decode("utf-8-sig")) if path.exists() else ({}, "")
     today = datetime.now().date().isoformat()
@@ -466,17 +471,19 @@ def delegate(args):
     if args.command == "index":
         raise ValidationError("index はフォルダバックエンド専用です")
     if args.command == "put":
-        require_text(args.title, "--title")
-        require_text(args.summary, "--summary")
-        if args.kind == "memory" or args.id is not None or args.status is not None or args.meta:
-            raise ValidationError("Obsidian の put では memory、--id、--status、--meta は指定できません")
+        validate_put(args)
+        if args.kind != "memory" and (args.id is not None or args.status is not None or args.meta):
+            raise ValidationError("Obsidian では memory 以外に --id、--status、--meta を指定できません")
     command = [sys.executable, str(find_vault_py(args.vault_py))]
     if args.root:
         command += ["--wiki-root" if args.obsidian_wiki_root else "--vault-root", str(args.root)]
     if args.command == "put":
-        keys = ("title", "kind", "type", "tags", "aliases", "sources", "summary", "body", "body_file")
+        keys = ("title", "kind", "type", "tags", "aliases", "sources", "summary", "body", "body_file", "id", "status")
         options = [f"--{key.replace('_', '-')}={value}" for key in keys
                    if (value := getattr(args, key)) is not None]
+        options.extend(f"--meta={entry}" for entry in args.meta)
+        if args.kind == "memory":
+            return vault_call(command + ["note", "--json", *options], "put")
         vault_call(command + ["note", *options], "put", parse_json=False)
     if args.command in {"get", "put"}:
         selector = "--id=" + args.id if args.command == "get" and args.id is not None else "--title=" + args.title
