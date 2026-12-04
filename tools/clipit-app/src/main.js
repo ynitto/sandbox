@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const {
-  app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, Tray,
+  app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, Tray,
 } = require("electron");
 const { Store } = require("./store");
 const { analyzeClipboardMath, evaluateForDisplay } = require("./clip-math");
@@ -40,6 +40,7 @@ function start() {
   let target = null;
   let panelHandle;
   let clipboardCapture;
+  let capturePending;
   let clipboardError = null;
   let latestCapture = null;
   let captureVersion = 0;
@@ -65,7 +66,7 @@ function start() {
     panel.setBounds(panelBounds(display.workArea, expanded));
   }
 
-  function showPanel() {
+  async function showPanel() {
     if (annotation && !annotation.isDestroyed()) {
       annotation.focus();
       return;
@@ -75,14 +76,16 @@ function start() {
       return;
     }
     if (pasting) return;
-    visibilityVersion++;
+    const version = ++visibilityVersion;
     const reopening = !panel.isVisible();
     if (reopening) {
       expanded = false;
       panelDisplayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
     }
     // Pick up a just-copied item even when the global shortcut beats the poll.
-    captureClipboard();
+    await captureClipboard();
+    if (quitting || pasting || panel.isDestroyed() || version !== visibilityVersion ||
+        (!reopening && !panel.isVisible())) return;
     resizePanel();
     panel.show();
     panel.webContents.send("panel:shown", reopening);
@@ -96,22 +99,28 @@ function start() {
   }
 
   function writeClipboard(text, image) {
-    clipboardCapture.write(text, image);
+    return clipboardCapture.write(text, image);
   }
 
   function captureClipboard() {
-    try {
-      const clip = clipboardCapture.capture();
-      const recovered = clipboardError !== null;
-      clipboardError = null;
-      if (clip || recovered) notify(clip?.id);
-    } catch {
-      const message = "クリップボードを取り込めませんでした。開き直すか、元のアプリでコピーし直してください。";
-      if (clipboardError !== message) {
-        clipboardError = message;
-        notify();
+    if (capturePending) return capturePending;
+    capturePending = (async () => {
+      try {
+        const clip = await clipboardCapture.capture();
+        const recovered = clipboardError !== null;
+        clipboardError = null;
+        if (clip || recovered) notify(clip?.id);
+      } catch {
+        const message = "クリップボードを取り込めませんでした。開き直すか、元のアプリでコピーし直してください。";
+        if (clipboardError !== message) {
+          clipboardError = message;
+          notify();
+        }
+      } finally {
+        capturePending = undefined;
       }
-    }
+    })();
+    return capturePending;
   }
 
   async function rememberTarget() {
@@ -212,13 +221,13 @@ function start() {
   }
 
   function handleAnnotation(channel, action) {
-    ipcMain.handle(channel, (event, input) => {
+    ipcMain.handle(channel, async (event, input) => {
       if (!annotation || annotation.isDestroyed() || event.sender !== annotation.webContents ||
           event.senderFrame !== annotation.webContents.mainFrame) {
         return { ok: false, error: "IPC の呼び出し元が無効です。" };
       }
       try {
-        return action(input);
+        return await action(input);
       } catch (error) {
         return { ok: false, error: error.message };
       }
@@ -279,9 +288,9 @@ function start() {
       store.saveNotes(notes.map(({ text, checked }) => ({ text, checked })));
       notify();
     });
-    handle("notes:copy", ({ text }) => {
+    handle("notes:copy", async ({ text }) => {
       if (typeof text !== "string" || !text.trim()) throw new Error("メモが空です。");
-      writeClipboard(text);
+      await writeClipboard(text);
       return addText(text);
     });
     handle("clips:paste", async ({ id }) => {
@@ -292,9 +301,9 @@ function start() {
         if (clip.kind === "image") {
           const image = nativeImage.createFromPath(imagePath(id));
           if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
-          writeClipboard(null, image);
+          await writeClipboard(null, image);
         } else {
-          writeClipboard(clip.text);
+          await writeClipboard(clip.text);
         }
         panel.hide();
         if (helper && target !== null) {
@@ -336,7 +345,7 @@ function start() {
       if (typeof text !== "string" || !text.trim() || text.includes("\0") || text.length > 8 * 1024 * 1024) {
         throw new Error("コピーできるテキストの結果がありません。");
       }
-      writeClipboard(text);
+      return writeClipboard(text);
     });
     handle("calc:copy-chart", ({ pngBase64 }) => {
       if (typeof pngBase64 !== "string" || pngBase64.length > 4 * 1024 * 1024) {
@@ -349,7 +358,7 @@ function start() {
           image.isEmpty() || width !== 960 || height !== 440) {
         throw new Error("グラフのPNG画像を読み込めません。");
       }
-      writeClipboard(null, image);
+      return writeClipboard(null, image);
     });
     handle("panel:hide", () => panel.hide());
     handle("panel:expanded", ({ value }) => {
@@ -364,7 +373,7 @@ function start() {
     });
     handleAnnotation("annotation:load", () => ({ png: annotationSource.png.toString("base64") }));
     handleAnnotation("annotation:cancel", () => annotation.close());
-    handleAnnotation("annotation:copy", (encoded) => {
+    handleAnnotation("annotation:copy", async (encoded) => {
       // A separate clip is saved; never overwrite the source image.
       if (typeof encoded !== "string" || encoded.length > 96 * 1024 * 1024) {
         throw new Error("注釈画像が大きすぎます。");
@@ -379,8 +388,8 @@ function start() {
           height !== annotationSource.dimensions.height) {
         throw new Error("注釈画像のサイズが元画像と一致しません。");
       }
+      await writeClipboard(null, image);
       const clip = store.addImage(png);
-      writeClipboard(null, image);
       notice = "注釈付き画像を履歴に追加し、クリップボードにコピーしました。";
       notify(clip.id);
       const editor = annotation;
@@ -400,7 +409,7 @@ function start() {
 
   app.whenReady().then(async () => {
     store = new Store(path.join(app.getPath("userData"), "data"));
-    clipboardCapture = createClipboardCapture(clipboard, store);
+    clipboardCapture = createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem });
     const locations = { resourcesPath: app.isPackaged ? process.resourcesPath : undefined, appDir: app.getAppPath() };
     const resolved = resolveHelperCommand(locations);
     if (resolved) helper = createHelperClient(resolved);

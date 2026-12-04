@@ -122,3 +122,22 @@ test("images saved without a digest are deduplicated and get a digest", (t) => {
   assert.match(clip.sha256, /^[a-f0-9]{64}$/);
   assert.equal(reopened.clips.length, 1);
 });
+
+test("broken Promise placeholders do not discard valid saved clips or notes", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clipit-store-"));
+  try {
+    const valid = { id: "good", kind: "text", text: "keep me", tags: ["saved"], pinned: true };
+    const notes = [{ text: "keep this too", checked: false }];
+    const broken = { id: "bad", kind: "text", text: {}, tags: [], pinned: false };
+    fs.writeFileSync(path.join(dir, "clips.json"), JSON.stringify({ clips: [broken, valid], notes }));
+    const store = new Store(dir);
+    assert.deepEqual(store.clips, [valid]);
+    assert.deepEqual(store.notes, notes);
+    assert.throws(() => store.addText(Promise.resolve("not saved")), /文字列が無効/);
+    store.addText("new");
+    assert.deepEqual(new Store(dir).clips.map(({ text }) => text), ["new", "keep me"]);
+    assert.deepEqual(new Store(dir).notes, notes);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

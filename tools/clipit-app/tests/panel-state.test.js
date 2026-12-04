@@ -35,7 +35,9 @@ for (const withInternalMetadata of [false, true]) {
     let poll;
     let api;
     let text = "";
-    let copiedImage;
+    let png;
+    let visible = false;
+    let committedText;
     const register = (channel, fn) => handlers.set(channel, fn);
     const invoke = async (channel, arg) => {
       const response = await handlers.get(channel)({ sender, senderFrame: sender.mainFrame }, arg);
@@ -62,16 +64,31 @@ for (const withInternalMetadata of [false, true]) {
           webContents = sender;
           on() {}
           async loadFile() {}
-          isVisible() { return false; }
+          isVisible() { return visible; }
+          hide() { assert.equal(committedText, text); visible = false; }
           isDestroyed() { return false; }
         },
         screen: { on() {} },
         clipboard: {
-          readText: () => text,
-          readImage: () => copiedImage ?? { isEmpty: () => true },
+          readText: async () => text,
+          read: async () => png ? [{
+            types: ["image/png"],
+            getType: async () => new Blob([png], { type: "image/png" }),
+          }] : [],
+          writeText: async (value) => {
+            await new Promise(setImmediate);
+            assert.equal(typeof value, "string");
+            committedText = value;
+          },
         },
         ipcMain: { handle: register },
-        nativeImage: { createFromBitmap: () => ({}) },
+        nativeImage: {
+          createFromBitmap: () => ({}),
+          createFromBuffer: (bytes) => ({
+            isEmpty: () => false, getSize: () => ({ width: 4, height: 4 }),
+            toBitmap: () => bytes, toPNG: () => bytes,
+          }),
+        },
         Tray: class { setToolTip() {} setContextMenu() {} on() {} },
         Menu: { buildFromTemplate: () => ({}) },
         globalShortcut: { register: () => true },
@@ -89,6 +106,7 @@ for (const withInternalMetadata of [false, true]) {
 
     text = "売上\t金額\r\nA\t42 🎉";
     poll();
+    await new Promise(setImmediate);
     const textState = await api.getState();
     assert.equal(textState.clips[0].text, text);
     assert.equal(textState.clips[0].kind, "text");
@@ -96,13 +114,15 @@ for (const withInternalMetadata of [false, true]) {
     assert.equal("internal" in textState.clips[0], false);
     assert.deepEqual(events.at(-1), ["clips:changed"]);
 
-    const png = Buffer.from("image content");
-    copiedImage = {
-      isEmpty: () => false, getSize: () => ({ width: 4, height: 4 }),
-      toBitmap: () => png, toPNG: () => png,
-    };
+    visible = true;
+    await api.paste(textState.clips[0].id);
+    assert.equal(committedText, text);
+    assert.equal(visible, false);
+
+    png = Buffer.from("image content");
     text = "";
     poll();
+    await new Promise(setImmediate);
     const imageState = await api.getState();
     const [image, previousText] = imageState.clips;
     assert.equal(image.kind, "image");
