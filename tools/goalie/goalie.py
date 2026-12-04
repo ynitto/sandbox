@@ -969,7 +969,7 @@ def take_reply_send_answer(d: Path, state: dict, q: dict, answer: str, ts: float
         append_journal(d, {**row, "result": "blocked", "answer": answer}, ts)
         return
     append_journal(d, {**row, "result": "confirmed" if send else "rejected"}, ts)
-    if not send:
+    if answer_matches(answer, "送らない"):
         append_judgment_test(d, q, draft.get("body") or "", "stop", "rejected-draft", ts)
     state.pop("reply_draft", None)
     if not send or not draft.get("body"):

@@ -19,6 +19,10 @@ test("table metrics distinguish sample and population and exclude nonnumeric cel
   assert.deepEqual(col.sampleStd, { value: "1.290994448736", approximate: true });
   assert.equal(col.bins.reduce((a, b) => a + b, 0), 4);
 });
+test("one-column clipboard data keeps numeric rows around missing values", () => {
+  const [col] = cols("金額\n5\nN/A\n\n10");
+  assert.deepEqual([col.label, col.count, col.ignored, col.sum], ["金額", 2, 2, "15"]);
+});
 test("headers can be overridden and one-value samples cannot have a sample stddev", () => {
   assert.equal(cols("2\t10\n3\t20", false)[0].sum, "5");
   assert.equal(cols("2\t10\n3\t20", true)[0].sum, "3");

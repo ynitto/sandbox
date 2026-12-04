@@ -172,7 +172,10 @@ function analyzeClipboardMath(text, requestedHeader) {
   catch {
     // One copied column also arrives as newline-delimited plain text.
     const lines = trimmed.split(/\r\n|\r|\n/);
-    if (lines.length < 2 || !lines.every((line, i) => decimal(line) || (i === 0 && line.trim() && !/[,\t{[\]]/.test(line)))) return null;
+    if (lines.length < 2 || !lines.every((line, i) => {
+      const value = line.trim();
+      return !value || missing.test(value) || decimal(value) || (i === 0 && !/[,\t{[\]]/.test(value));
+    })) return null;
     rows = lines.map((line) => [line]);
   }
   if (!rows.length || rows[0].length > 128 || rows.length * rows[0].length > 100_000) return null;

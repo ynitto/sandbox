@@ -213,6 +213,19 @@ class WikiSchemaV2Test(unittest.TestCase):
         self.assertEqual(before, after)
 
 
+    def test_migrate_copies_both_layouts_and_preserves_qualified_links(self):
+        fields = dict(type="concept", summary="概要です", created="2026-01-01", updated="2026-01-01")
+        self.write("atom/shared.md", page("新ページ", "atom", **fields))
+        self.write("wiki/atoms/shared.md", page("旧ページ", "atom", **fields))
+        self.write("topic/links.md", page("リンク集", "topic", **fields)
+                   + "\n[[atom/shared]] と [[wiki/atoms/shared]]\n")
+        self.configure()
+        destination = self.root / "mixed-store"
+        output = self.run_cli("wiki_migrate", "--to", str(destination)).stdout
+        self.assertIn("atom: 2 件, topic: 1 件", output)
+        self.assertIn("[[新ページ]] と [[旧ページ]]",
+                      (destination / "topic/リンク集.md").read_text(encoding="utf-8"))
+
     def test_init_rerun_keeps_legacy_layout(self):
         self.write("wiki/atoms/old.md", page("旧ページ", "atom", type="concept", summary="概要です",
                                               created="2026-01-01", updated="2026-01-01"))
