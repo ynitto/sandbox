@@ -111,8 +111,12 @@ DEFAULT_POLICY = {
         "precedent_limit": 3,
         "pattern_graduation_min_count": 5,
         "pattern_graduation_min_rate": 0.8,
+        "pattern_graduation_judgment_min_count": 3,
+        "pattern_graduation_judgment_min_rate": 0.8,
         "pattern_demotion_min_count": 3,
         "pattern_demotion_rate": 0.5,
+        "pattern_demotion_judgment_min_count": 3,
+        "pattern_demotion_judgment_min_rate": 0.5,
     },
     "done_check": [],
     "proactive_per_day": 0,
@@ -924,11 +928,31 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
     return "event"
 
 
+def append_judgment_test(d: Path, q: dict, body: str, expected: str, source: str, ts: float) -> None:
+    if not body:
+        # 旧データの質問など本文が無い場合は再生できないため蓄積しない。
+        return
+    branch = q.get("reply_branch")
+    content = f"{branch or ''}\n{body}\n{expected}"
+    ident = "jt" + hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
+    path = d / "judgment-tests.jsonl"
+    if any(case.get("id") == ident for case in json_lines(path)):
+        return
+    case = {"id": ident, "at": iso(ts), "branch": branch, "body": body,
+            "expected": expected, "source": source, "question": q["id"]}
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(case, ensure_ascii=False) + "\n")
+
+
 def take_reply_send_answer(d: Path, state: dict, q: dict, answer: str, ts: float) -> None:
     row = {"kind": "reply", "branch": q.get("reply_branch")}
     latest = next((item for item in reversed(state["questions"]) if item.get("reply_result")), None)
+    draft = state.get("reply_draft") or {}
     if q.get("reply_result") == "stopped":
         append_journal(d, {**row, "result": "stopped-answered", "answer": answer}, ts)
+        if answer_matches(answer, "送る"):
+            body = (draft.get("body") if latest is q else None) or q.get("reply_body")
+            append_judgment_test(d, q, body or "", "send", "stopped-answered", ts)
         if latest is q:
             state.pop("reply_draft", None)      # 止めた下書きは回答をもって片付ける
         return
@@ -939,13 +963,14 @@ def take_reply_send_answer(d: Path, state: dict, q: dict, answer: str, ts: float
         append_journal(d, {**row, "result": "stale", "answer": answer}, ts)
         return
     send = answer_matches(answer, "送る")
-    draft = state.get("reply_draft") or {}
     if send and draft.get("body") and (state.get("reply_send") or {}).get("status") in (
             "sending", "queued", "unknown"):
         # 前回の送信の結果が確定するまで、新しい送信で上書きしない（下書きは残す）。
         append_journal(d, {**row, "result": "blocked", "answer": answer}, ts)
         return
     append_journal(d, {**row, "result": "confirmed" if send else "rejected"}, ts)
+    if not send:
+        append_judgment_test(d, q, draft.get("body") or "", "stop", "rejected-draft", ts)
     state.pop("reply_draft", None)
     if not send or not draft.get("body"):
         return
@@ -2112,16 +2137,24 @@ def reply_send_comment(pattern: dict, body: str) -> str:
     return body if not channel or channel == "gitlab" else f"返信を自動送信しました:\n{body}"
 
 
+def has_reply_branch(pattern: dict, branch: str | None) -> bool:
+    return branch is not None and any(b["key"] == branch for b in pattern.get("branches", []))
+
+
+def forbidden_reply_elements(pattern: dict, body: str) -> list[str]:
+    return [value for value in pattern.get("arrange", {}).get("forbidden", []) if value in body]
+
+
 def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: list[str]) -> dict:
     pattern = state.get("pattern") or {}
     if not state.get("work_id") or pattern.get("status") != "registered":
         return {"result": "denied", "why": "登録済みのパターンがある仕事で返信を提案してください"}
     branch, body = prop.get("branch"), prop.get("body")
-    if "branch" not in prop or (branch is not None and not any(b["key"] == branch for b in pattern["branches"])):
+    if "branch" not in prop or (branch is not None and not has_reply_branch(pattern, branch)):
         return {"result": "denied", "why": "branch は登録済みの分岐キーまたは null を指定してください"}
     if not nonblank(body):
         return {"result": "denied", "why": "body に返信の下書きを指定してください"}
-    forbidden = [value for value in pattern.get("arrange", {}).get("forbidden", []) if value in body]
+    forbidden = forbidden_reply_elements(pattern, body)
     stopped = branch is None or bool(forbidden)
     if (state.get("reply_send") or {}).get("status") in ("sending", "queued", "unknown"):
         # 送信は仕事ごとに直列化する。前の送信の結果が確定するまで新しい返信は作らない。
@@ -2148,6 +2181,9 @@ def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: li
     comments.append("返信の下書き:\n" + body)
     question = handle_ask(state, ask, ts, comments)
     state["questions"][-1].update(reply_result=row["result"], reply_branch=branch)
+    if stopped:
+        # 新しい下書きに置き換わった後も、止めたときの本文を回答と結び付ける。
+        state["questions"][-1]["reply_body"] = body
     append_journal(d, row, ts)
     return {"result": row["result"], "branch": branch, "id": question["id"]}
 
@@ -2365,6 +2401,32 @@ def pattern_graduation_counts(rows: list[dict]) -> tuple[int, int]:
     return reply_hit_counts(row for row in rows[demoted_at + 1:] if row.get("kind") == "reply")
 
 
+def replay_judgment_tests(d: Path, pattern: dict, rows: list[dict], *,
+                          since_graduation: bool = False):
+    boundaries = ("demoted", "graduated") if since_graduation else ("demoted",)
+    cutoff = next((dt.datetime.fromisoformat(row["at"]) for row in reversed(rows)
+                   if row.get("kind") == "pattern" and row.get("result") in boundaries), None)
+    for case in json_lines(d / "judgment-tests.jsonl"):
+        # 時刻は秒単位のため、境界と同時刻のケースは閉じた窓に属するものとして扱う。
+        # `<` にすると降格と同時刻のケースが新しい窓に残り、降格直後の再卒業を妨げる。
+        if cutoff is not None and dt.datetime.fromisoformat(case["at"]) <= cutoff:
+            continue
+        stopped = (not has_reply_branch(pattern, case["branch"])
+                   or bool(forbidden_reply_elements(pattern, case["body"])))
+        yield case, ("stop" if stopped else "send") == case["expected"]
+
+
+def judgment_test_pass_rate(d: Path, pattern: dict, rows: list[dict] | None = None, *,
+                            since_graduation: bool = False) -> tuple[int, int]:
+    if rows is None:
+        rows = list(json_lines(d / "journal.jsonl"))
+    total = passed = 0
+    for _, hit in replay_judgment_tests(d, pattern, rows, since_graduation=since_graduation):
+        total += 1
+        passed += hit
+    return total, passed
+
+
 def update_pattern_delegation(d: Path, state: dict, policy: dict, ts: float, comments: list[str]) -> None:
     pattern = state.get("pattern") or {}
     if not state.get("work_id") or pattern.get("status") != "registered":
@@ -2373,7 +2435,20 @@ def update_pattern_delegation(d: Path, state: dict, policy: dict, ts: float, com
         return
     rows = list(json_lines(d / "journal.jsonl"))
     delegation = policy.get("delegation") or {}
-    if pattern.get("delegation") == "auto":
+    graduated = pattern.get("delegation") == "auto"
+    total, passed = judgment_test_pass_rate(d, pattern, rows, since_graduation=graduated)
+    judgment_rate = passed / total if total else None
+    judgment = {"judgment_total": total, "judgment_passed": passed, "judgment_rate": judgment_rate}
+    phase = "demotion" if graduated else "graduation"
+    count_key = f"pattern_{phase}_judgment_min_count"
+    rate_key = f"pattern_{phase}_judgment_min_rate"
+    defaults = DEFAULT_POLICY["delegation"]
+    judgment_below_min = (
+        judgment_rate is not None
+        and total >= int(delegation.get(count_key, defaults[count_key]))
+        and judgment_rate < float(delegation.get(rate_key, defaults[rate_key]))
+    )
+    if graduated:
         # 降格は卒業後の実績だけで判定する（卒業前の古い実績に引きずられない）。
         graduated_at = max((i for i, row in enumerate(rows)
                               if row.get("kind") == "pattern" and row.get("result") == "graduated"),
@@ -2382,22 +2457,24 @@ def update_pattern_delegation(d: Path, state: dict, policy: dict, ts: float, com
                                            if row.get("kind") == "reply")
         demotion_min = int(delegation.get("pattern_demotion_min_count", 3))
         demotion_rate = float(delegation.get("pattern_demotion_rate", 0.5))
-        if processed < demotion_min or hits / processed >= demotion_rate:
+        rate = hits / processed if processed else None
+        reply_below_min = rate is not None and processed >= demotion_min and rate < demotion_rate
+        if not (reply_below_min or judgment_below_min):
             return
         pattern["delegation"] = "confirm"
         append_journal(d, {"kind": "pattern", "result": "demoted",
-                           "processed": processed, "rate": hits / processed}, ts)
+                           "processed": processed, "rate": rate, **judgment}, ts)
         comments.append("返信予約を確認ありに戻しました。送信前に確認します。")
         return
     # 卒業も、最後の降格より後の実績だけで判定する（降格直後の即時再卒業を防ぐ）。
     processed, hits = pattern_graduation_counts(rows)
     min_count = int(delegation.get("pattern_graduation_min_count", 5))
     min_rate = float(delegation.get("pattern_graduation_min_rate", 0.8))
-    if not processed or processed < min_count or hits / processed < min_rate:
+    if not processed or processed < min_count or hits / processed < min_rate or judgment_below_min:
         return
     pattern["delegation"] = "auto"
     append_journal(d, {"kind": "pattern", "result": "graduated",
-                       "processed": processed, "rate": hits / processed}, ts)
+                       "processed": processed, "rate": hits / processed, **judgment}, ts)
     comments.append("返信予約が卒業しました。範囲内の返信は自動送信します。")
 
 
@@ -4040,6 +4117,17 @@ def cmd_approval_report(a) -> int:
     if replies:
         print_hit_rate("返信予約", *reply_hit_counts(replies))
         pattern = state.get("pattern")
+        # 卒業済みパターンは降格判定と同じ卒業後の窓で表示し、レポートと判定を一致させる。
+        graduated = bool(pattern) and pattern.get("delegation") == "auto"
+        results = list(replay_judgment_tests(d, pattern or {}, list(json_lines(journal)),
+                                             since_graduation=graduated))
+        failed = [case for case, hit in results if not hit]
+        print_hit_rate("判定テスト", len(results), len(results) - len(failed))
+        if failed:
+            print("不合格の判定テスト")
+            for case in failed:
+                print(f"  {case['id']} / branch: {case['branch']} / expected: {case['expected']}"
+                      f" / source: {case['source']}")
         if pattern:
             if pattern.get("send_permission") == "auto":
                 stage = "自動送信（登録時の指定）"
