@@ -132,4 +132,4 @@ function formatOutput(text, format, command) {
   return rows.map((row) => row.map(quote).join(separator)).join("\r\n");
 }
 
-module.exports = { FORMATS, formatOutput };
+module.exports = { FORMATS, formatOutput, readTable };

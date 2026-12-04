@@ -170,6 +170,16 @@ canvas {
 #stdin { display: block; width: 100%; resize: vertical; }
 pre { margin: .25rem 0; }
 #tool-output pre { background: var(--surface); min-height: 1rem; }
+#calc-context { color: var(--subtle); font-size: .9rem; }
+#table-stats { flex: 1; min-height: 0; overflow: auto; padding-block: .25rem; }
+#stat-row-count { color: var(--subtle); margin: .4rem 0; }
+.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: .35rem; }
+.stat-cell { text-align: start; min-width: 0; }
+.stat-cell span, .stat-cell strong { display: block; }
+.stat-cell strong { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+#stat-chart { margin-top: .5rem; }
+.stat-chart-actions { margin: .35rem 0; }
+#stat-plot { width: min(100%, 800px); height: auto; border: 1px solid var(--line); cursor: default; touch-action: auto; }
 @media (max-width: 560px) {
   .panel-bar { gap: .3rem; }
   nav { order: 1; flex-basis: 100%; }

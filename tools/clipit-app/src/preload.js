@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld("clipit", {
   translate: (text) => ipcRenderer.invoke("text:translate", { text }),
   ocr: (id) => ipcRenderer.invoke("clips:ocr", { id }),
   evaluate: (expression) => ipcRenderer.invoke("calc:evaluate", { expression }),
+  analyzeMath: (text, hasHeader) => ipcRenderer.invoke("calc:clipboard", { text, hasHeader }),
+  copyChart: (pngBase64) => ipcRenderer.invoke("calc:copy-chart", { pngBase64 }),
   listCommands: () => ipcRenderer.invoke("devkit:list"),
   runCommand: (name, argv, stdin) => ipcRenderer.invoke("devkit:run", { name, argv, stdin }),
   formatOutput: (text, format, command) => ipcRenderer.invoke("tools:format", { text, format, command }),

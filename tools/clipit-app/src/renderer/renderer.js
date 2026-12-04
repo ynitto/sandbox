@@ -26,6 +26,11 @@ let pointer = null;
 let refreshing = false;
 let refreshPending = false;
 let lastError;
+let mathVersion = 0;
+let lastMathClip;
+let mathContext;
+let pendingMathContext;
+let mathEdited = false;
 const running = new Set();
 
 function status(message) {
@@ -125,6 +130,11 @@ function updateActions() {
   byId("quick-image").hidden = clip?.kind !== "image";
   byId("quick-note").disabled = savingNotes;
   byId("quick-tools").disabled = !byId("output-format").options.length;
+  const data = mathContext?.clip.id === clip?.id ? mathContext?.data : null;
+  byId("quick-calc").textContent = data?.kind === "table" ? "表を集計" : "電卓で計算";
+  const quickMath = byId("quick-math-copy");
+  quickMath.hidden = !(data?.kind === "expression" || data?.columns?.length === 1);
+  quickMath.textContent = data?.kind === "table" ? "合計をコピー" : "答えをコピー";
   byId("paste-clip").disabled = byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
@@ -137,7 +147,8 @@ function closeTags() {
   tagForm.hidden = true;
 }
 
-function selectClip(id, scroll = false) {
+function selectClip(id, scroll = false, explicit = false) {
+  const changed = id !== selectedId;
   selectedId = id;
   if (editingId && editingId !== id) closeTags();
   for (const row of historyList.children) {
@@ -163,6 +174,7 @@ function selectClip(id, scroll = false) {
     }
   }
   updateActions();
+  if (clip && (changed || explicit)) void offerMath(clip, "選択したコピー", explicit);
 }
 
 function renderHistory(preferredId = selectedId) {
@@ -209,7 +221,7 @@ function renderHistory(preferredId = selectedId) {
     labels.textContent = clip.tags.map((tag) => "#" + tag).join(" ");
     row.append(heading, body, labels);
     row.onclick = () => {
-      selectClip(clip.id);
+      selectClip(clip.id, false, true);
       historyList.focus({ preventScroll: true });
     };
     row.ondblclick = perform(() => request(api.paste(clip.id)));
@@ -241,7 +253,7 @@ function performHistoryKey(event) {
   event.preventDefault();
   const current = visibleClips.findIndex((clip) => clip.id === selectedId);
   const index = Math.max(0, Math.min(visibleClips.length - 1, current + step));
-  selectClip(visibleClips[index].id, true);
+  selectClip(visibleClips[index].id, true, true);
 }
 
 byId("edit-tags").onclick = () => {
@@ -269,13 +281,23 @@ byId("annotate").onclick = perform(() => request(api.annotate(selectedId)));
 byId("quick-calc").onclick = perform(async () => {
   const clip = selectedClip();
   if (clip?.kind !== "text") return;
+  selectTab("calc");
+  const version = mathVersion + 1;
+  const data = await offerMath(clip, "選択したコピー", true);
+  if (data || version !== mathVersion || activeTab !== "calc") return;
+  showExpression();
   const field = byId("expression");
   field.value = clip.text.trim().replace(/\s+/g, " ");
   byId("answer").textContent = "";
-  selectTab("calc");
   field.focus();
   field.select();
   await calculate(false);
+});
+byId("quick-math-copy").onclick = perform(async () => {
+  if (!mathContext || mathContext.clip.id !== selectedId) return;
+  const { data } = mathContext;
+  const value = data.kind === "expression" ? data.value : data.columns.length === 1 ? data.columns[0].sum : undefined;
+  if (value != null) await copyMathValue(value, true);
 });
 byId("quick-note").onclick = perform(async () => {
   const clip = selectedClip();
@@ -451,14 +473,154 @@ byId("note-form").onsubmit = perform(async () => {
   if (input.value === value) input.value = "";
 });
 
-byId("expression").oninput = () => { byId("answer").textContent = ""; };
+const METRICS = [
+  ["count", "件数"], ["sum", "合計"], ["mean", "平均"], ["median", "中央値"],
+  ["min", "最小"], ["max", "最大"], ["range", "範囲"], ["q1", "第1四分位"], ["q3", "第3四分位"],
+  ["sampleStd", "標本標準偏差"], ["populationStd", "母標準偏差"],
+  ["sampleVariance", "標本分散"], ["populationVariance", "母分散"],
+];
+const metricValue = (value) => typeof value === "object" ? value?.value : value;
+
+async function copyMathValue(value, collapse = false) {
+  await request(api.copyOutput(String(value)));
+  status("計算・集計結果をコピーしました。");
+  if (collapse && keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
+}
+
+function showExpression() {
+  byId("calc-form").hidden = false;
+  byId("answer").hidden = false;
+  byId("table-stats").hidden = true;
+  byId("manual-math").hidden = true;
+}
+
+function renderTableStats() {
+  const data = mathContext?.data;
+  const col = data?.columns?.find(({ id }) => id === byId("stat-column").value);
+  if (!col) return;
+  byId("stat-row-count").textContent = data.rows + "行中 " + col.count + "件の数値を集計" +
+    (col.ignored ? "（空欄・非数値 " + col.ignored + "件を除外）" : "");
+  const metrics = METRICS.map(([key, name]) => {
+    const value = metricValue(col[key]);
+    const approximate = col[key]?.approximate === true;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "stat-cell";
+    button.setAttribute("aria-label", value == null ? name + "：算出不可" : name + "をコピー");
+    button.title = value == null ? "2件以上必要です" : name + "をコピー：" + value;
+    button.disabled = value == null;
+    const label = document.createElement("span");
+    const number = document.createElement("strong");
+    label.textContent = name;
+    number.textContent = value == null ? "—" : (approximate ? "≈ " : "") + value;
+    button.append(label, number);
+    if (value != null) button.onclick = perform(() => copyMathValue(value));
+    return button;
+  });
+  byId("stat-values").replaceChildren(...metrics);
+  byId("chart-kind").options[0].textContent = "自動（" + clipitStatsChart.labels[col.chart.defaultKind] + "）";
+  if (byId("stat-chart").open) renderStatsChart();
+}
+
+function renderStatsChart() {
+  const col = mathContext?.data.columns?.find(({ id }) => id === byId("stat-column").value);
+  if (!col) return;
+  const selected = byId("chart-kind").value;
+  clipitStatsChart.drawChart(byId("stat-plot"), col, selected === "auto" ? col.chart.defaultKind : selected);
+}
+
+function applyMath(context) {
+  const newClip = mathContext?.clip.id !== context.clip.id;
+  mathContext = context;
+  pendingMathContext = null;
+  mathEdited = false;
+  byId("calc-context").hidden = false;
+  byId("calc-source").textContent = context.source;
+  byId("use-new-math").hidden = true;
+  const { data } = context;
+  if (data.kind === "expression") {
+    showExpression();
+    byId("expression").value = data.expression;
+    byId("answer").textContent = data.expression + " = " + data.value;
+  } else {
+    byId("calc-form").hidden = byId("answer").hidden = true;
+    byId("manual-math").hidden = byId("table-stats").hidden = false;
+    const picker = byId("stat-column");
+    const previous = newClip ? null : picker.value;
+    picker.replaceChildren(...data.columns.map(({ id, label }) => new Option(label, id)));
+    if (data.columns.some(({ id }) => id === previous)) picker.value = previous;
+    byId("stat-header-option").hidden = data.forceHeader;
+    byId("stat-header").checked = data.hasHeader;
+    if (newClip) byId("chart-kind").value = "auto";
+    renderTableStats();
+  }
+  updateActions();
+}
+
+async function offerMath(clip, source, explicit = false, hasHeader) {
+  if (clip?.kind !== "text" || (!explicit && lastMathClip === clip.id)) return;
+  lastMathClip = clip.id;
+  const version = ++mathVersion;
+  try {
+    const data = await request(api.analyzeMath(clip.text, hasHeader));
+    if (version !== mathVersion || !data) return;
+    const context = { clip, source, data };
+    if (!explicit && activeTab === "calc" && mathEdited && document.activeElement === byId("expression")) {
+      pendingMathContext = context;
+      byId("calc-context").hidden = byId("use-new-math").hidden = false;
+    } else applyMath(context);
+    return data;
+  } catch (error) {
+    if (explicit && version === mathVersion) status(error.message);
+  }
+}
+
+byId("use-new-math").onclick = () => { if (pendingMathContext) applyMath(pendingMathContext); };
+byId("manual-math").onclick = () => {
+  showExpression();
+  byId("calc-source").textContent = "手入力";
+  byId("expression").focus();
+};
+byId("stat-column").onchange = renderTableStats;
+byId("chart-kind").onchange = renderStatsChart;
+byId("stat-chart").ontoggle = () => {
+  if (byId("stat-chart").open) renderStatsChart();
+};
+byId("copy-chart").onclick = perform(async () => {
+  const plot = byId("stat-plot");
+  renderStatsChart();
+  const encoded = plot.toDataURL("image/png").split(",")[1];
+  if (!encoded) throw new Error("グラフを画像にできませんでした。");
+  await request(api.copyChart(encoded));
+  status("グラフ画像をコピーしました。");
+});
+byId("stat-header").onchange = perform(async () => {
+  if (!mathContext) return;
+  const { clip, source, data } = mathContext;
+  if (!await offerMath(clip, source, true, byId("stat-header").checked)) byId("stat-header").checked = data.hasHeader;
+});
+byId("copy-stats").onclick = perform(async () => {
+  if (mathContext?.data.kind !== "table") return;
+  const field = (value) => {
+    const text = String(value ?? "");
+    return /[\t\r\n"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+  };
+  const heading = ["列", ...METRICS.map(([, label]) => label)];
+  const rows = mathContext.data.columns.map((col) => [col.label, ...METRICS.map(([key]) => metricValue(col[key]))]);
+  await copyMathValue([heading, ...rows].map((row) => row.map(field).join("\t")).join("\r\n"));
+});
+
+byId("expression").oninput = () => {
+  mathEdited = true;
+  byId("answer").textContent = "";
+};
 async function calculate(action) {
   const expression = byId("expression").value.trim();
   let answer;
   let equation;
   try {
     const result = await request(api.evaluate(expression));
-    answer = String(Number(result.toPrecision(15)));
+    answer = String(result);
     equation = expression + " = " + answer;
   } catch (error) {
     if (byId("expression").value.trim() === expression) byId("answer").textContent = error.message;
@@ -673,6 +835,10 @@ async function refresh(preferredId, revealLatest = false) {
         clips = state.clips;
         renderHistory(revealId ?? preferredClip ?? nextCapture ?? selectedId);
         preferredClip = null;
+      }
+      if (isNewCapture && capture.id !== lastMathClip) {
+        const copied = state.clips.find(({ id }) => id === capture.id);
+        if (copied) void offerMath(copied, "新しいコピー");
       }
       if (!savingNotes && JSON.stringify(state.notes) !== JSON.stringify(notes)) {
         notes = state.notes;

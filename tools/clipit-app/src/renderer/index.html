@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
   <title>ClipIt</title>
   <link rel="stylesheet" href="styles.css">
+  <script defer src="stat-chart.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
@@ -41,6 +42,7 @@
         <button id="paste-clip">貼り直す</button>
         <div id="quick-text" class="row" hidden>
           <button id="quick-calc" title="選択中のコピーを式として計算">電卓で計算</button>
+          <button id="quick-math-copy" hidden>答えをコピー</button>
           <button id="translate" title="翻訳サービスに選択中のテキストを送信">翻訳</button>
           <button id="quick-note">メモに追加</button>
           <button id="quick-tools">貼り付け用に変換</button>
@@ -82,6 +84,11 @@
       <div id="note-list" class="scroll"></div>
     </section>
     <section id="calc" role="tabpanel" aria-labelledby="tab-calc" hidden>
+      <div class="row" id="calc-context" hidden>
+        <span id="calc-source"></span>
+        <button id="use-new-math" hidden>新しいコピーを使う</button>
+        <button id="manual-math" hidden>式を入力</button>
+      </div>
       <form id="calc-form" class="row">
         <input id="expression" class="grow" placeholder="例  (12 + 8) × 50%" aria-label="式">
         <button>計算</button>
@@ -89,6 +96,29 @@
         <button id="save-calc" type="button">式と答えをクリップに追加</button>
       </form>
       <output id="answer"></output>
+      <div id="table-stats" hidden>
+        <div class="row">
+          <label>集計する列 <select id="stat-column"></select></label>
+          <label id="stat-header-option"><input id="stat-header" type="checkbox"> 先頭行は見出し</label>
+          <button id="copy-stats">全列の統計をTSVでコピー</button>
+        </div>
+        <p id="stat-row-count"></p>
+        <div id="stat-values" class="stats-grid"></div>
+        <details id="stat-chart">
+          <summary>グラフを見る</summary>
+          <div class="row stat-chart-actions">
+            <label>種類 <select id="chart-kind">
+              <option value="auto">自動</option>
+              <option value="histogram">ヒストグラム</option>
+              <option value="bar">棒グラフ</option>
+              <option value="line">折れ線</option>
+              <option value="scatter">散布図</option>
+            </select></label>
+            <button id="copy-chart" type="button">グラフ画像をコピー</button>
+          </div>
+          <canvas id="stat-plot" width="960" height="440" role="img"></canvas>
+        </details>
+      </div>
     </section>
     <section id="tools" role="tabpanel" aria-labelledby="tab-tools" hidden>
       <form id="tool-form">

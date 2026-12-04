@@ -10,3 +10,4 @@ require("./panel-layout.test");
 require("./annotation-geometry.test");
 require("./formats.test");
 require("./clipboard-capture.test");
+require("./clip-math.test");
