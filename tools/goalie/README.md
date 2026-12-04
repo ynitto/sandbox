@@ -145,7 +145,7 @@ python goalie.py work bind --dir C:/work/estimate --id w1 --issue https://gitlab
 
 返信が出来事として届くと、類似度順の分岐候補が依頼文に載り、エージェントが最終判定して下書きを提案します。
 通常は送信前に下書きを確認し、質問番号を添えて `q1 送る` と答えると次の `act` が送信します。
-`send_permission: "auto"` を登録時に指定した場合や、実績により自動送信へ卒業した場合は、範囲内の返信を自動送信します。
+`send_permission: "auto"` を登録時に指定した場合や、実績により自動送信へ卒業した場合は、経路が承認ポリシーに含まれていれば範囲内の返信を自動送信します。
 GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経路に載せます。静穏時間中の送信は保留し、
 前回の送信結果が不明な場合は再送しません。送信は仕事ごとに直列化され、前の送信が終わるまで
 新しい返信は作りません。結果不明の送信は、届いたかどうかを人が確かめてから
@@ -259,6 +259,7 @@ GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経
   "commands": {
     "publish": {"run": ["python", "C:/tools/publish.py"], "level": "ask", "description": "下書きを共有フォルダに置く", "timeout": 600}
   },
+  "approvals": {"reply_auto_send_channels": ["gitlab"]},
   "approvers": [],
   "approval_expire_days": 7,
   "quiet_hours": "22:00-07:00",
@@ -280,6 +281,9 @@ GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経
 - `commands`：目標に動かしてよいコマンドを名前で登録します。`run` はコマンドと引数のリスト（シェルは通しません）、
   `level` は `auto`・`ask`（既定）・`deny`、`description` は承認を頼むときと依頼文に出す説明、`timeout` は秒です。
   コマンドは目標のフォルダで動き、提案の `input` を標準入力（UTF-8）で受け取ります。登録していないコマンドは動きません。
+- `approvals.reply_auto_send_channels`：卒業済みまたは `send_permission: "auto"` のパターンで、範囲内の返信を
+  自動送信できる `target.channel` の一覧。`approvals` を省略すると `["gitlab"]` が適用され、空の一覧なら全経路で人の確認が入ります。
+  一覧にない経路のために確認に回した返信は、`approval-report` に件数・分岐・経路を表示します。
 - `approvers`：承認・却下できる GitLab のユーザー名。空なら、人が書いたコメントならだれでも。
 - `approval_expire_days`：承認待ちを取り下げるまでの日数（0 なら取り下げない）。
 - `quiet_hours`：コメントを書かない時間帯（日をまたいでよい）。この間の報告・質問・承認の依頼は溜めておき、明けてから

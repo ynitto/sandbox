@@ -101,6 +101,7 @@ AUTO_FOLLOW_EXCLUDED_TAGS = ("intake", "pattern", "reply-send")
 DEFAULT_POLICY = {
     "actions": {"hub.comment": "auto"},
     "commands": {},
+    "approvals": {"reply_auto_send_channels": ["gitlab"]},
     "approvers": [],
     "approval_expire_days": 7,
     "quiet_hours": "",
@@ -1485,13 +1486,13 @@ def add_method_prompt(out: list[str], policy: dict, subject: str, proposals: str
     out.append('- 完了の報告: {"kind": "done", "evidence": ["drafts/plan.md に完了の条件の 3 点を書いた"]}')
 
 
-def add_reservation_prompt(out: list[str], ws: Path, pattern: dict, texts: list[str]) -> None:
+def add_reservation_prompt(out: list[str], ws: Path, pattern: dict, texts: list[str], policy: dict) -> None:
     branches = pattern["branches"]
     out.extend(["", "## 返信予約",
                 "対象: " + json.dumps(pattern["target"], ensure_ascii=False),
                 "想定分岐: " + json.dumps(branches, ensure_ascii=False),
                 "アレンジ範囲: " + json.dumps(pattern.get("arrange", {}), ensure_ascii=False)])
-    if can_auto_send(pattern):
+    if can_auto_send(pattern) and reply_channel_allowed(policy, pattern["target"].get("channel")):
         out.append("このパターンは範囲内の返信を自動送信します")
     else:
         out.append("このパターンは送信前に人の確認が入ります")
@@ -1565,12 +1566,12 @@ def build_work_prompt(d: Path, state: dict, policy: dict, events: list[dict], re
         if pattern.get("status") == "registered":
             out.extend([
                 "返信の送信は脚本が扱うので、自分では送信しないでください。",
-                "パターンの段階に応じて範囲内の返信は自動送信されるか、確認の質問が出ます。",
+                "パターンの送信権限と経路の承認ポリシーに応じて、範囲内の返信を自動送信するか、確認の質問を出します。",
                 "「送る」と確認された下書きも脚本が送信します。",
             ])
             texts = [e["text"] for e in events if not e.get("question") and nonblank(e.get("text"))]
             if texts:
-                add_reservation_prompt(out, ws, pattern, texts)
+                add_reservation_prompt(out, ws, pattern, texts, policy)
         elif pattern.get("status") != "draft":
             out.extend([
                 "", "## 会話例からのパターン登録",
@@ -2132,6 +2133,18 @@ def can_auto_send(pattern: dict) -> bool:
     return pattern.get("send_permission") == "auto" or pattern.get("delegation") == "auto"
 
 
+def reply_channel_allowed(policy: dict, channel) -> bool:
+    approvals = policy.get("approvals")
+    channels = approvals.get("reply_auto_send_channels") if isinstance(approvals, dict) else None
+    if not isinstance(channels, list) or not nonblank(channel):
+        # 設定が崩れている（文字列・オブジェクトなど）場合は確認必須に倒す。
+        # 検知は approval-report の「承認ポリシー外のため確認に回した返信」で行う。
+        return False
+    # target.channel は登録時に自由記述のため、表記ゆれ（GitLab / gitlab 等）を吸収する。
+    allowed = {str(item).strip().lower() for item in channels if nonblank(item)}
+    return channel.strip().lower() in allowed
+
+
 def reply_send_comment(pattern: dict, body: str) -> str:
     channel = (pattern.get("target") or {}).get("channel")
     return body if not channel or channel == "gitlab" else f"返信を自動送信しました:\n{body}"
@@ -2145,7 +2158,8 @@ def forbidden_reply_elements(pattern: dict, body: str) -> list[str]:
     return [value for value in pattern.get("arrange", {}).get("forbidden", []) if value in body]
 
 
-def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: list[str]) -> dict:
+def handle_reply_draft(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: list[str], *,
+                       previously_auto: bool = False) -> dict:
     pattern = state.get("pattern") or {}
     if not state.get("work_id") or pattern.get("status") != "registered":
         return {"result": "denied", "why": "登録済みのパターンがある仕事で返信を提案してください"}
@@ -2159,7 +2173,10 @@ def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: li
     if (state.get("reply_send") or {}).get("status") in ("sending", "queued", "unknown"):
         # 送信は仕事ごとに直列化する。前の送信の結果が確定するまで新しい返信は作らない。
         return {"result": "denied", "why": "前回の返信送信が終わっていないため、新しい返信は作りません"}
-    if not stopped and can_auto_send(pattern):
+    channel = (pattern.get("target") or {}).get("channel")
+    eligible = not stopped and (previously_auto or can_auto_send(pattern))
+    policy_blocked = eligible and not reply_channel_allowed(policy, channel)
+    if eligible and not policy_blocked:
         comment = reply_send_comment(pattern, body)
         state["reply_send"] = {"status": "sending", "branch": branch, "body": body,
                                "comment": comment, "at": iso(ts), "via": "auto"}
@@ -2178,6 +2195,9 @@ def handle_reply_draft(d: Path, state: dict, prop: dict, ts: float, comments: li
         row["why"] = why
         ask.update(auto_follow=False, recommendation="送らない", reason="想定外のため人の判断が必要です")
         comments.append(f"想定外のため止めました。理由: {why}")
+    elif policy_blocked:
+        row.update(policy_blocked=True, channel=channel)
+        ask.update(auto_follow=False, reason="経路が承認ポリシーの自動送信対象外のため")
     comments.append("返信の下書き:\n" + body)
     question = handle_ask(state, ask, ts, comments)
     state["questions"][-1].update(reply_result=row["result"], reply_branch=branch)
@@ -2243,7 +2263,7 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
     if kind == "pattern":
         return handle_pattern(state, prop, ts, comments)
     if kind == "reply":
-        return handle_reply_draft(d, state, prop, ts, comments)
+        return handle_reply_draft(d, state, policy, prop, ts, comments)
     if kind == "routine":
         try:
             return routines.handle(d, state, policy, prop, ts, comments, routine_api(d))
@@ -2475,7 +2495,11 @@ def update_pattern_delegation(d: Path, state: dict, policy: dict, ts: float, com
     pattern["delegation"] = "auto"
     append_journal(d, {"kind": "pattern", "result": "graduated",
                        "processed": processed, "rate": hits / processed, **judgment}, ts)
-    comments.append("返信予約が卒業しました。範囲内の返信は自動送信します。")
+    channel = (pattern.get("target") or {}).get("channel")
+    if reply_channel_allowed(policy, channel):
+        comments.append("返信予約が卒業しました。範囲内の返信は自動送信します。")
+    else:
+        comments.append("返信予約が卒業しました。この経路では送信前に人の確認が入ります。")
 
 
 def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
@@ -2484,6 +2508,7 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
     with locked(d):
         state = load_state(d)
         reply_send = state.get("reply_send") or {}
+        policy = load_policy(d)
         if (reply_send.get("status") == "sending" and not reply_send.get("held")
                 and reply_send.get("comment") not in state["held"]):
             reply_send["status"] = "unknown"
@@ -2491,7 +2516,15 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
             message = "前回の返信送信の結果が確認できません。再送しません。"
             put_event(d, state, {"from": "goalie", "text": message}, ts)
             comments.append(message)
-        policy = load_policy(d)
+        pattern = state.get("pattern") or {}
+        channel = (pattern.get("target") or {}).get("channel")
+        if (reply_send.get("status") == "sending" and reply_send.get("via") == "auto"
+                and reply_send.get("comment") in state["held"]
+                and not reply_channel_allowed(policy, channel)):
+            # 静かな時間帯に保留した返信にも、現在の経路の承認ポリシーを適用する。
+            state["held"].remove(reply_send["comment"])
+            state.pop("reply_send")
+            handle_reply_draft(d, state, policy, reply_send, ts, comments, previously_auto=True)
         comment_file = meta_path(d) / "hub-comment.txt"
         if comment_file.exists():
             comment_file.unlink()
@@ -4116,6 +4149,11 @@ def cmd_approval_report(a) -> int:
         print(f"自動追従: {auto_follows} 件（うち覆し {overrides} 件）")
     if replies:
         print_hit_rate("返信予約", *reply_hit_counts(replies))
+        blocked = [row for row in replies if row.get("policy_blocked")]
+        if blocked:
+            print(f"承認ポリシー外のため確認に回した返信: {len(blocked)} 件")
+            for row in blocked:
+                print(f"  branch: {row['branch']} / 経路: {row['channel'] or '未指定'}")
         pattern = state.get("pattern")
         # 卒業済みパターンは降格判定と同じ卒業後の窓で表示し、レポートと判定を一致させる。
         graduated = bool(pattern) and pattern.get("delegation") == "auto"
@@ -4135,6 +4173,9 @@ def cmd_approval_report(a) -> int:
                 stage = "自動送信（卒業）"
             else:
                 stage = "確認あり"
+            if can_auto_send(pattern) and not reply_channel_allowed(
+                    load_policy(d), (pattern.get("target") or {}).get("channel")):
+                stage = f"確認あり（経路が承認ポリシー外、パターンは{stage}）"
             print(f"  現在の段階: {stage}")
     return EXIT_OK
 
