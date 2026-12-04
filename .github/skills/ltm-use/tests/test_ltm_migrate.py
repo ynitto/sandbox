@@ -79,3 +79,32 @@ class LtmMigrationTests(IsolatedLtm):
         self.run_main(ltm_migrate, "--to", str(target.parent.parent), code=1)
         self.assertEqual(target.read_text(encoding="utf-8"), "既存")
         self.assertEqual(memory_utils.load_registry(), {})
+
+    def test_existing_id_under_a_different_title_blocks_migration(self):
+        source = self.legacy(1, "移行元")
+        source_before = source.read_bytes()
+        for backend in ("folder", "obsidian"):
+            with self.subTest(backend=backend):
+                if backend == "folder":
+                    root = self.root / "store"
+                    args = ("--to", str(root))
+                else:
+                    vault = self.root / "vault"
+                    root = vault / "wiki"
+                    self.configure(**{"obsidian-use": {"vault": str(vault), "wiki_dir": "wiki"}})
+                    args = ()
+                existing = root / "memory/別の題.md"
+                existing.parent.mkdir(parents=True)
+                contents = ("---\nkind: memory\ntitle: 別の題\nid: mem-20261201-001\n"
+                            "status: active\nsummary: 保存済み\n---\n\n既存の記憶\n")
+                existing.write_text(contents, encoding="utf-8")
+                registry_before = memory_utils.load_registry()
+                for invocation in (("--dry-run", *args), args):
+                    with self.subTest(invocation=invocation):
+                        _, errors = self.run_main(ltm_migrate, *invocation, code=1)
+                        self.assertIn("mem-20261201-001", errors)
+                        self.assertIn("別の題.md", errors)
+                        self.assertEqual(memory_utils.load_registry(), registry_before)
+                        self.assertEqual(list(existing.parent.iterdir()), [existing])
+                        self.assertEqual(existing.read_text(encoding="utf-8"), contents)
+                        self.assertEqual(source.read_bytes(), source_before)
