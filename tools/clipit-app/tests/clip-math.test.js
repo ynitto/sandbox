@@ -1,0 +1,48 @@
+"use strict";
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { analyzeClipboardMath } = require("../src/clip-math");
+const cols = (input, header) => analyzeClipboardMath(input, header).columns;
+
+test("copied formulas and numbers are recognized but dates, phones and prose are ignored", () => {
+  assert.deepEqual(analyzeClipboardMath("（12+8）×2"), { kind: "expression", expression: "(12+8)×2", value: "40" });
+  assert.equal(analyzeClipboardMath("18.5").value, "18.5");
+  assert.equal(analyzeClipboardMath("9007199254740993").value, "9007199254740993");
+  assert.equal(analyzeClipboardMath("2026-12-04"), null);
+  assert.equal(analyzeClipboardMath("090-1111-2222"), null);
+  assert.equal(analyzeClipboardMath("report title"), null);
+});
+test("table metrics distinguish sample and population and exclude nonnumeric cells", () => {
+  const [col] = cols("担当\t金額\nA\t1\nB\t2\nC\t3\nD\t4\nE\tN/A");
+  assert.deepEqual([col.label, col.count, col.ignored, col.sum, col.mean.value, col.median], ["金額", 4, 1, "10", "2.5", "2.5"]);
+  assert.deepEqual([col.q1, col.q3, col.populationVariance.value], ["1.75", "3.25", "1.25"]);
+  assert.deepEqual(col.sampleStd, { value: "1.290994448736", approximate: true });
+  assert.equal(col.bins.reduce((a, b) => a + b, 0), 4);
+});
+test("headers can be overridden and one-value samples cannot have a sample stddev", () => {
+  assert.equal(cols("2\t10\n3\t20", false)[0].sum, "5");
+  assert.equal(cols("2\t10\n3\t20", true)[0].sum, "3");
+  const [one] = cols('{"2019":6}');
+  assert.equal(one.label, "2019");
+  assert.equal(one.sampleStd, null);
+  assert.equal(one.populationStd.value, "0");
+});
+test("decimal sums and variance between large numbers stay exact", () => {
+  assert.equal(cols("値\n0.1\n0.2")[0].sum, "0.3");
+  const [col] = cols("[9007199254740993,9007199254740994]");
+  assert.equal(col.sum, "18014398509481987");
+  assert.equal(col.mean.value, "9007199254740993.5");
+  assert.equal(col.populationStd.value, "0.5");
+  assert.equal(cols('項目,金額\nA,"1,234.56"\nB,0.44')[0].sum, "1235");
+});
+test("recommends date, categorical, paired numeric and single-column graph types", () => {
+  const [dated] = cols("日付,売上\n2026-12-03,1\n2026-12-01,2\n2026-12-02,3");
+  assert.equal(dated.chart.defaultKind, "line");
+  assert.deepEqual(dated.chart.line.map((p) => p.label), ["2026-12-01", "2026-12-02", "2026-12-03"]);
+  assert.equal(dated.chart.line[1].x, 0.5);
+  const [category] = cols("区分,数値\nA,-2\nB,3");
+  assert.equal(category.chart.defaultKind, "bar");
+  assert.equal(category.chart.barBaseline, 0.4);
+  assert.equal(cols("横,縦\n-1,4\n2,3")[0].chart.defaultKind, "scatter");
+  assert.equal(cols("値\n-1\n0\n1")[0].chart.defaultKind, "histogram");
+});

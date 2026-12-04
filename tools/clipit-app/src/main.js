@@ -6,7 +6,7 @@ const {
   app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, Tray,
 } = require("electron");
 const { Store } = require("./store");
-const { evaluate } = require("./calc");
+const { analyzeClipboardMath, evaluateForDisplay } = require("./clip-math");
 const { translate } = require("./translate");
 const { resolveHelperCommand, createHelperClient } = require("./helper");
 const { loadDevkit } = require("./devkitClient");
@@ -318,7 +318,8 @@ function start() {
       const result = await helper.run("ocr", { path: imagePath(id) });
       return result.text;
     });
-    handle("calc:evaluate", ({ expression }) => evaluate(expression));
+    handle("calc:evaluate", ({ expression }) => evaluateForDisplay(expression));
+    handle("calc:clipboard", ({ text, hasHeader }) => analyzeClipboardMath(text, hasHeader));
     handle("devkit:list", () => ({ commands: devkit?.listCommands() ?? [], reason: devkitError, formats: FORMATS }));
     handle("devkit:run", async ({ name, argv, stdin }) => {
       if (!devkit) throw new Error(devkitError);
@@ -335,6 +336,19 @@ function start() {
         throw new Error("コピーできるテキストの結果がありません。");
       }
       writeClipboard(text);
+    });
+    handle("calc:copy-chart", ({ pngBase64 }) => {
+      if (typeof pngBase64 !== "string" || pngBase64.length > 4 * 1024 * 1024) {
+        throw new Error("グラフ画像が大きすぎます。");
+      }
+      const png = Buffer.from(pngBase64, "base64");
+      const image = nativeImage.createFromBuffer(png);
+      const { width, height } = image.getSize();
+      if (!png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")) ||
+          image.isEmpty() || width !== 960 || height !== 440) {
+        throw new Error("グラフのPNG画像を読み込めません。");
+      }
+      writeClipboard(null, image);
     });
     handle("panel:hide", () => panel.hide());
     handle("panel:expanded", ({ value }) => {
