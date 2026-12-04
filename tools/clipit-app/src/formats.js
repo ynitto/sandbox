@@ -1,0 +1,135 @@
+"use strict";
+
+const FORMATS = Object.freeze([
+  { id: "raw", label: "そのまま" },
+  { id: "json", label: "JSON（整形）" },
+  { id: "json-one-line", label: "JSON（1行）" },
+  { id: "tsv", label: "TSV（表計算向け）" },
+  { id: "csv", label: "CSV" },
+  { id: "markdown-table", label: "Markdown表" },
+]);
+
+const dataError = "表にするには、JSONの配列・オブジェクト、または列数がそろったCSV／TSVが必要です。";
+const isRawNumber = (item) => JSON.isRawJSON?.(item) === true;
+const isRecord = (item) => item !== null && typeof item === "object" && !Array.isArray(item) && !isRawNumber(item);
+const cell = (value) => value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+
+function parseJson(text) {
+  return JSON.parse(text.replace(/^\uFEFF/, ""), (_key, value, context) => {
+    if (typeof value !== "number") return value;
+    // Keep the original token, not the rounded double. IDs and decimals must
+    // survive formatting unchanged, including exponent notation and -0.
+    if (!context?.source || typeof JSON.rawJSON !== "function") {
+      throw new Error("この実行環境ではJSONの数値を正確に変換できません。「そのまま」を選択してください。");
+    }
+    return JSON.rawJSON(context.source);
+  });
+}
+
+function jsonRows(value) {
+  const array = isRecord(value) ? [value] : value;
+  if (!Array.isArray(array) || !array.length) throw new Error(dataError);
+  if (array.every(isRecord)) {
+    const keys = [...new Set(array.flatMap(Object.keys))];
+    if (!keys.length) throw new Error(dataError);
+    if (keys.length * (array.length + 1) > 250_000) throw new Error("表のセル数が多すぎます。");
+    return [keys, ...array.map((row) => keys.map((key) => Object.hasOwn(row, key) ? cell(row[key]) : ""))];
+  }
+  if (array.every(Array.isArray) && array[0].length && array.every((row) => row.length === array[0].length)) {
+    return array.map((row) => row.map(cell));
+  }
+  if (array.every((value) => !isRecord(value) && !Array.isArray(value))) {
+    return [["値"], ...array.map((value) => [cell(value)])];
+  }
+  throw new Error(dataError);
+}
+
+// Delimiter detection is based on a valid, rectangular parse, not commas inside quoted cells.
+function delimitedRows(text, separator) {
+  let row = [], value = "", quoted = false, afterQuote = false;
+  const rows = [];
+  function appendCell() {
+    row.push(value);
+    value = "";
+    afterQuote = false;
+  }
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { value += '"'; i++; }
+      else if (ch === '"') { quoted = false; afterQuote = true; }
+      else value += ch;
+    } else if (ch === separator) {
+      appendCell();
+    } else if (ch === "\r" || ch === "\n") {
+      appendCell();
+      rows.push(row);
+      row = [];
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+    } else if (ch === '"' && !value && !afterQuote) {
+      quoted = true;
+    } else {
+      if (afterQuote || ch === '"') return null;
+      value += ch;
+    }
+  }
+  if (quoted) return null;
+  if (row.length || value || afterQuote) { appendCell(); rows.push(row); }
+  if (!rows.length || rows[0].length < 2 || !rows.every((item) => item.length === rows[0].length)) return null;
+  return rows;
+}
+
+function readTable(input) {
+  const text = input.replace(/^\uFEFF/, "");
+  let value;
+  try { value = parseJson(text); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const rows = delimitedRows(text, "\t") ?? delimitedRows(text, ",");
+    if (rows) return rows;
+    throw new Error(dataError);
+  }
+  return jsonRows(value);
+}
+
+function generatedLines(text, command) {
+  if (!["uuid", "ulid", "pw"].includes(command)) return null;
+  const lines = text.replace(/\r?\n$/, "").split(/\r?\n/);
+  const pattern = {
+    uuid: /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i,
+    ulid: /^[0-9A-HJKMNP-TV-Z]{26}$/i,
+    pw: /^\S+$/,
+  }[command];
+  return lines.every((line) => pattern.test(line)) ? lines : null;
+}
+
+function formatOutput(text, format, command) {
+  if (typeof text !== "string" || text.includes("\0")) throw new Error("コピーできるテキストではありません。");
+  if (text.length > 4 * 1024 * 1024) throw new Error("変換するテキストが大きすぎます。");
+  const lines = generatedLines(text, command);
+  if (format === "raw") return lines ? lines.join("\n") : text;
+  if (lines) text = JSON.stringify(lines);
+  if (format === "json" || format === "json-one-line") {
+    let parsed;
+    try { parsed = parseJson(text); }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      throw new Error("有効なJSONが必要です。コマンド出力なら、対応するコマンドで --json を指定してください。");
+    }
+    return JSON.stringify(parsed, null, format === "json" ? 2 : 0);
+  }
+  if (!["tsv", "csv", "markdown-table"].includes(format)) throw new Error("出力形式が不明です。");
+  const rows = readTable(text);
+  if (format === "markdown-table") {
+    const escape = (value) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+      .replaceAll("\\", "\\\\").replaceAll("|", "\\|").replace(/\r\n|\r|\n/g, "<br>");
+    const line = (row) => "| " + row.map(escape).join(" | ") + " |";
+    return [line(rows[0]), line(rows[0].map(() => "---")), ...rows.slice(1).map(line)].join("\n");
+  }
+  const separator = format === "tsv" ? "\t" : ",";
+  const quote = (value) => value.includes(separator) || /["\r\n]/.test(value) ?
+    '"' + value.replaceAll('"', '""') + '"' : value;
+  return rows.map((row) => row.map(quote).join(separator)).join("\r\n");
+}
+
+module.exports = { FORMATS, formatOutput };

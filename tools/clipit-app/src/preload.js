@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld("clipit", {
   addText: (text) => ipcRenderer.invoke("clips:add-text", { text }),
   addImage: (pngBase64) => ipcRenderer.invoke("clips:add-image", { pngBase64 }),
   getImage: (id) => ipcRenderer.invoke("clips:image", { id }),
+  getThumbnail: (id) => ipcRenderer.invoke("clips:thumbnail", { id }),
+  annotate: (id) => ipcRenderer.invoke("clips:annotate", { id }),
   updateClip: (id, changes) => ipcRenderer.invoke("clips:update", { id, changes }),
   deleteClip: (id) => ipcRenderer.invoke("clips:delete", { id }),
   saveNotes: (notes) => ipcRenderer.invoke("notes:save", { notes }),
@@ -17,11 +19,15 @@ contextBridge.exposeInMainWorld("clipit", {
   evaluate: (expression) => ipcRenderer.invoke("calc:evaluate", { expression }),
   listCommands: () => ipcRenderer.invoke("devkit:list"),
   runCommand: (name, argv, stdin) => ipcRenderer.invoke("devkit:run", { name, argv, stdin }),
+  formatOutput: (text, format, command) => ipcRenderer.invoke("tools:format", { text, format, command }),
+  copyOutput: (text) => ipcRenderer.invoke("tools:copy", { text }),
   hide: () => ipcRenderer.invoke("panel:hide"),
-  quit: () => ipcRenderer.invoke("app:quit"),
+  setExpanded: (value) => ipcRenderer.invoke("panel:expanded", { value }),
+  setKeepOpen: (value) => ipcRenderer.invoke("panel:keep-open", { value }),
   onClipsChanged: (callback) => {
-    const listener = () => callback();
+    const listener = (_event, capturedId) => callback(capturedId);
     ipcRenderer.on("clips:changed", listener);
     return () => ipcRenderer.removeListener("clips:changed", listener);
   },
+  onPanelShown: (callback) => ipcRenderer.on("panel:shown", (_event, reopening) => callback(reopening)),
 });
