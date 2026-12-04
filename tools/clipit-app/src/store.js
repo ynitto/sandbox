@@ -6,6 +6,13 @@ const { createHash, randomUUID } = require("node:crypto");
 
 const HISTORY_LIMIT = 200;
 
+// Older builds could persist an unresolved clipboard Promise as an empty object.
+function isBrokenClipboardText(clip) {
+  const { text } = clip;
+  return clip.kind === "text" && text !== null && typeof text === "object" &&
+    !Array.isArray(text) && Object.keys(text).length === 0;
+}
+
 class Store {
   constructor(dir) {
     this.directory = dir;
@@ -21,7 +28,8 @@ class Store {
         if (data === null || typeof data !== "object" || Array.isArray(data) ||
             !Array.isArray(clips) || !clips.every((clip) =>
               typeof clip?.id === "string" &&
-              (clip.kind === "image" || (clip.kind === "text" && typeof clip.text === "string")) &&
+              (clip.kind === "image" || (clip.kind === "text" &&
+                (typeof clip.text === "string" || isBrokenClipboardText(clip)))) &&
               Array.isArray(clip.tags) && clip.tags.every((tag) => typeof tag === "string")) ||
             !Array.isArray(notes) || !notes.every((note) =>
               typeof note?.text === "string" && typeof note.checked === "boolean")) {
@@ -38,7 +46,7 @@ class Store {
         data = {};
       }
     }
-    this.clips = data.clips ?? [];
+    this.clips = (data.clips ?? []).filter((clip) => !isBrokenClipboardText(clip));
     this.notes = data.notes ?? [];
   }
 
@@ -72,6 +80,7 @@ class Store {
   }
 
   addText(text) {
+    if (typeof text !== "string") throw new TypeError("保存するクリップの文字列が無効です。");
     return this.#add("text", { text }, (clip) => clip.text === text);
   }
 
