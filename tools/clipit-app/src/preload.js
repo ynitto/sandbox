@@ -25,7 +25,7 @@ contextBridge.exposeInMainWorld("clipit", {
   setExpanded: (value) => ipcRenderer.invoke("panel:expanded", { value }),
   setKeepOpen: (value) => ipcRenderer.invoke("panel:keep-open", { value }),
   onClipsChanged: (callback) => {
-    const listener = (_event, capturedId) => callback(capturedId);
+    const listener = () => callback();
     ipcRenderer.on("clips:changed", listener);
     return () => ipcRenderer.removeListener("clips:changed", listener);
   },

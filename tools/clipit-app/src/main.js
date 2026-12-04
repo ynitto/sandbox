@@ -1,6 +1,5 @@
 "use strict";
 
-const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const {
@@ -12,6 +11,7 @@ const { translate } = require("./translate");
 const { resolveHelperCommand, createHelperClient } = require("./helper");
 const { loadDevkit } = require("./devkitClient");
 const { FORMATS, formatOutput } = require("./formats");
+const { createClipboardCapture } = require("./clipboard-capture");
 const { panelBounds, annotationBounds } = require("./panel-layout");
 
 app.setName("ClipIt");
@@ -38,7 +38,10 @@ function start() {
   let visibilityVersion = 0;
   let target = null;
   let panelHandle;
-  let clipboardKey;
+  let clipboardCapture;
+  let clipboardError = null;
+  let latestCapture = null;
+  let captureVersion = 0;
   let lastError = null;
   let notice = null;
   let pendingShow = false;
@@ -49,7 +52,8 @@ function start() {
   let panelDisplayId;
 
   function notify(capturedId = null) {
-    if (panel && !panel.isDestroyed()) panel.webContents.send("clips:changed", capturedId);
+    if (capturedId) latestCapture = { id: capturedId, version: ++captureVersion };
+    if (panel && !panel.isDestroyed()) panel.webContents.send("clips:changed");
   }
 
   function resizePanel() {
@@ -76,6 +80,8 @@ function start() {
       expanded = false;
       panelDisplayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
     }
+    // Pick up a just-copied item even when the global shortcut beats the poll.
+    captureClipboard();
     resizePanel();
     panel.show();
     panel.webContents.send("panel:shown", reopening);
@@ -88,53 +94,20 @@ function start() {
     else showPanel();
   }
 
-  // 画像の変化検知用の指紋。全体の PNG 化＋ハッシュは重いので、
-  // ビットマップの寸法と長さ＋等間隔に抜いた断片のハッシュで代用する。
-  // 保存時の重複判定は store 側で PNG 全体の sha256 を見るので、ここは粗くてよい。
-  function imageFingerprint(image) {
-    const { width, height } = image.getSize();
-    const bitmap = image.toBitmap();
-    const hash = createHash("sha256");
-    hash.update(`image:${width}x${height}:${bitmap.length}:`);
-    const SAMPLE = 32 * 1024;
-    const PARTS = 8;
-    if (bitmap.length <= SAMPLE * PARTS) {
-      hash.update(bitmap);
-    } else {
-      for (let i = 0; i < PARTS; i++) {
-        const start = Math.floor(((bitmap.length - SAMPLE) * i) / (PARTS - 1));
-        hash.update(bitmap.subarray(start, start + SAMPLE));
-      }
-    }
-    return "image:" + hash.digest("hex");
-  }
-
   function writeClipboard(text, image) {
-    if (image) {
-      clipboard.writeImage(image);
-      const written = clipboard.readImage();
-      clipboardKey = imageFingerprint(written.isEmpty() ? image : written);
-    } else {
-      clipboard.writeText(text);
-      const written = clipboard.readText();
-      clipboardKey = written ? "text:" + written : null;
-    }
+    clipboardCapture.write(text, image);
   }
 
   function captureClipboard() {
     try {
-      const text = clipboard.readText();
-      const image = clipboard.readImage();
-      const hasImage = !image.isEmpty();
-      const key = hasImage ? imageFingerprint(image) : text ? "text:" + text : null;
-      if (key === clipboardKey) return;
-      const clip = hasImage ? store.addImage(image.toPNG()) : text ? store.addText(text) : null;
-      clipboardKey = key;
-      if (clip) notify(clip.id);
-    } catch (error) {
-      const message = `クリップボード履歴を保存できませんでした（${error.message}）`;
-      if (lastError !== message) {
-        lastError = message;
+      const clip = clipboardCapture.capture();
+      const recovered = clipboardError !== null;
+      clipboardError = null;
+      if (clip || recovered) notify(clip?.id);
+    } catch {
+      const message = "クリップボードを取り込めませんでした。開き直すか、元のアプリでコピーし直してください。";
+      if (clipboardError !== message) {
+        clipboardError = message;
         notify();
       }
     }
@@ -253,7 +226,10 @@ function start() {
 
   function registerHandlers() {
     handle("state:get", () => {
-      const state = { clips: store.clips, notes: store.notes, lastError, notice, keepOpen };
+      const state = {
+        clips: store.clips, notes: store.notes, latestCapture, notice, keepOpen,
+        lastError: [lastError, clipboardError].filter(Boolean).join(" ") || null,
+      };
       if (panel.isVisible()) notice = null;
       return state;
     });
@@ -409,6 +385,7 @@ function start() {
 
   app.whenReady().then(async () => {
     store = new Store(path.join(app.getPath("userData"), "data"));
+    clipboardCapture = createClipboardCapture(clipboard, store);
     const locations = { resourcesPath: app.isPackaged ? process.resourcesPath : undefined, appDir: app.getAppPath() };
     const resolved = resolveHelperCommand(locations);
     if (resolved) helper = createHelperClient(resolved);
