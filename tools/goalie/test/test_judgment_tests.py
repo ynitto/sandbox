@@ -118,6 +118,11 @@ class JudgmentTests(unittest.TestCase):
         self.assertEqual([row["result"] for row in self.journal("reply")[-2:]], ["sending", "sent"])
         self.assertEqual(self.cases(), [])
 
+    def test_deferring_a_draft_does_not_record_a_stop_judgment(self):
+        state = self.answer(self.propose(), "確認してから決めます")
+        self.assertNotIn("reply_send", state)
+        self.assertEqual(self.cases(), [])
+
     def test_replay_passes_after_branch_is_restored(self):
         q = self.propose(body="金額のご案内")
         self.answer(q, "送る")

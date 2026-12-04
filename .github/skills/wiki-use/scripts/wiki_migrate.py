@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from knowledge_store import convert, parse_note, render_note
 from wiki_ingest import write_store_index
-from wiki_utils import (WIKI_KINDS, load_config, resolve_wiki_root, save_config,
+from wiki_utils import (WIKI_KINDS, load_config, page_dirs, resolve_wiki_root, save_config,
                         store_call, store_mode)
 
 
@@ -19,10 +19,7 @@ def copy_pages(source: Path, staging: Path) -> dict:
     expected = {kind: {} for kind in WIKI_KINDS.values()}
     targets = {}
     stems = {}
-    for category, kind in WIKI_KINDS.items():
-        directory = source / "wiki" / category
-        if not directory.is_dir():
-            directory = source / kind
+    for _, kind, directory in page_dirs(source):
         for path in sorted(directory.glob("*.md")):
             meta, body = parse_note(convert(path, "wiki"))
             title = meta.get("title")
@@ -33,8 +30,8 @@ def copy_pages(source: Path, staging: Path) -> dict:
             if relative in expected[kind]:
                 raise RuntimeError(f"変換先のファイル名が重複しています: {relative}")
             expected[kind][relative] = (meta, body)
-            targets[f"{category}/{path.stem}"] = title
-            targets[f"{kind}/{path.stem}"] = title
+            target = path.relative_to(source).with_suffix("").as_posix()
+            targets[target.removeprefix("wiki/")] = title
             stems.setdefault(path.stem, set()).add(title)
 
     def migrate_link(match):
