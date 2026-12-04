@@ -10,8 +10,21 @@ const FORMATS = Object.freeze([
 ]);
 
 const dataError = "表にするには、JSONの配列・オブジェクト、または列数がそろったCSV／TSVが必要です。";
-const isRecord = (item) => item !== null && typeof item === "object" && !Array.isArray(item);
+const isRawNumber = (item) => JSON.isRawJSON?.(item) === true;
+const isRecord = (item) => item !== null && typeof item === "object" && !Array.isArray(item) && !isRawNumber(item);
 const cell = (value) => value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+
+function parseJson(text) {
+  return JSON.parse(text.replace(/^\uFEFF/, ""), (_key, value, context) => {
+    if (typeof value !== "number") return value;
+    // Keep the original token, not the rounded double. IDs and decimals must
+    // survive formatting unchanged, including exponent notation and -0.
+    if (!context?.source || typeof JSON.rawJSON !== "function") {
+      throw new Error("この実行環境ではJSONの数値を正確に変換できません。「そのまま」を選択してください。");
+    }
+    return JSON.rawJSON(context.source);
+  });
+}
 
 function jsonRows(value) {
   const array = isRecord(value) ? [value] : value;
@@ -25,7 +38,7 @@ function jsonRows(value) {
   if (array.every(Array.isArray) && array[0].length && array.every((row) => row.length === array[0].length)) {
     return array.map((row) => row.map(cell));
   }
-  if (array.every((value) => value === null || typeof value !== "object")) {
+  if (array.every((value) => !isRecord(value) && !Array.isArray(value))) {
     return [["値"], ...array.map((value) => [cell(value)])];
   }
   throw new Error(dataError);
@@ -69,8 +82,9 @@ function delimitedRows(text, separator) {
 function readTable(input) {
   const text = input.replace(/^\uFEFF/, "");
   let value;
-  try { value = JSON.parse(text); }
-  catch {
+  try { value = parseJson(text); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     const rows = delimitedRows(text, "\t") ?? delimitedRows(text, ",");
     if (rows) return rows;
     throw new Error(dataError);
@@ -97,8 +111,11 @@ function formatOutput(text, format, command) {
   if (lines) text = JSON.stringify(lines);
   if (format === "json" || format === "json-one-line") {
     let parsed;
-    try { parsed = JSON.parse(text.replace(/^\uFEFF/, "")); }
-    catch { throw new Error("有効なJSONが必要です。コマンド出力なら、対応するコマンドで --json を指定してください。"); }
+    try { parsed = parseJson(text); }
+    catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      throw new Error("有効なJSONが必要です。コマンド出力なら、対応するコマンドで --json を指定してください。");
+    }
     return JSON.stringify(parsed, null, format === "json" ? 2 : 0);
   }
   if (!["tsv", "csv", "markdown-table"].includes(format)) throw new Error("出力形式が不明です。");

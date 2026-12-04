@@ -34,3 +34,16 @@ test("line-oriented generators provide clean values directly in structured forma
   assert.equal(formatOutput("Asia/Tokyo\n", "raw", "ts"), "Asia/Tokyo\n");
   assert.equal(new Set(FORMATS.map(({ id }) => id)).size, FORMATS.length);
 });
+
+test("JSON and tabular formats never round copied IDs, decimals, or exponents", () => {
+  const input = '[{"id":9007199254740993,"price":0.1234567890123456789,"exp":1e400,"nested":[-0,9007199254740993]}]';
+  assert.equal(formatOutput(input, "raw"), input);
+  assert.equal(formatOutput(input, "json-one-line"), input);
+  assert.match(formatOutput(input, "json"), /"id": 9007199254740993,\s+"price": 0\.1234567890123456789,\s+"exp": 1e400/);
+  assert.equal(formatOutput(input, "tsv"), "id\tprice\texp\tnested\r\n9007199254740993\t0.1234567890123456789\t1e400\t[-0,9007199254740993]");
+  assert.equal(formatOutput(input, "csv"), 'id,price,exp,nested\r\n9007199254740993,0.1234567890123456789,1e400,"[-0,9007199254740993]"');
+  assert.match(formatOutput(input, "markdown-table"), /9007199254740993 \| 0\.1234567890123456789 \| 1e400 \| \[-0,9007199254740993\]/);
+  assert.equal(formatOutput("[9007199254740993,-0,1.2000]", "tsv"), "値\r\n9007199254740993\r\n-0\r\n1.2000");
+  assert.equal(formatOutput("9007199254740993", "json"), "9007199254740993");
+  assert.throws(() => formatOutput("9007199254740993", "tsv"), /列数/);
+});
