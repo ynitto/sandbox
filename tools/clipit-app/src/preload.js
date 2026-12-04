@@ -3,7 +3,10 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("clipit", {
-  getState: () => ipcRenderer.invoke("state:get"),
+  getState: async () => {
+    const payload = await ipcRenderer.invoke("state:get");
+    return typeof payload === "string" ? JSON.parse(payload) : payload;
+  },
   addText: (text) => ipcRenderer.invoke("clips:add-text", { text }),
   addImage: (pngBase64) => ipcRenderer.invoke("clips:add-image", { pngBase64 }),
   getImage: (id) => ipcRenderer.invoke("clips:image", { id }),

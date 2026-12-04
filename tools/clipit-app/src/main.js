@@ -13,6 +13,7 @@ const { loadDevkit } = require("./devkitClient");
 const { FORMATS, formatOutput } = require("./formats");
 const { createClipboardCapture } = require("./clipboard-capture");
 const { panelBounds, annotationBounds } = require("./panel-layout");
+const { encodePanelState } = require("./panel-state");
 
 app.setName("ClipIt");
 
@@ -226,10 +227,10 @@ function start() {
 
   function registerHandlers() {
     handle("state:get", () => {
-      const state = {
+      const state = encodePanelState({
         clips: store.clips, notes: store.notes, latestCapture, notice, keepOpen,
         lastError: [lastError, clipboardError].filter(Boolean).join(" ") || null,
-      };
+      });
       if (panel.isVisible()) notice = null;
       return state;
     });
