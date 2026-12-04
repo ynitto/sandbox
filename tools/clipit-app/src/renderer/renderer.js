@@ -180,7 +180,8 @@ function renderHistory(preferredId = selectedId) {
   thumbnails.disconnect();
   historyList.replaceChildren();
   const empty = byId("empty-history");
-  empty.textContent = clips.length ? "条件に一致するクリップがありません。" : "コピーしたテキストや画像がここに並びます。";
+  empty.textContent = clips.length ? "条件に一致するコピーがありません。「最新へ」で絞り込みを解除できます。" :
+    "他のアプリでコピーしたテキストや画像がここに並びます。";
   empty.hidden = Boolean(visibleClips.length);
   for (const clip of visibleClips) {
     const row = document.createElement("div");
@@ -648,32 +649,38 @@ async function loadCommands() {
 }
 
 let preferredClip;
-let capturedClip;
-let lastCapturedClip;
-async function refresh(preferredId, capturedId) {
+let revealLatestPending = false;
+let seenCaptureVersion = 0;
+async function refresh(preferredId, revealLatest = false) {
   if (preferredId) preferredClip = preferredId;
-  if (capturedId) capturedClip = lastCapturedClip = capturedId;
+  if (revealLatest) revealLatestPending = true;
   refreshPending = true;
   if (refreshing) return;
   refreshing = true;
   try {
     while (refreshPending) {
       refreshPending = false;
+      const reveal = revealLatestPending;
+      revealLatestPending = false;
       const state = await request(api.getState());
       keepOpen.setAttribute("aria-pressed", state.keepOpen === true);
-      const nextCapture = activeTab === "history" && details.hidden ? capturedClip : null;
-      if (preferredClip || nextCapture || JSON.stringify(state.clips) !== JSON.stringify(clips) || !tags.options.length) {
+      const capture = state.latestCapture;
+      const isNewCapture = capture && capture.version > seenCaptureVersion;
+      if (isNewCapture) seenCaptureVersion = capture.version;
+      const nextCapture = activeTab === "history" && details.hidden && isNewCapture ? capture.id : null;
+      const revealId = reveal ? state.clips.find(({ id }) => id === capture?.id)?.id ?? state.clips[0]?.id : null;
+      if (reveal || preferredClip || nextCapture || JSON.stringify(state.clips) !== JSON.stringify(clips) || !tags.options.length) {
         clips = state.clips;
-        renderHistory(preferredClip ?? nextCapture ?? selectedId);
+        renderHistory(revealId ?? preferredClip ?? nextCapture ?? selectedId);
         preferredClip = null;
       }
-      capturedClip = null;
       if (!savingNotes && JSON.stringify(state.notes) !== JSON.stringify(notes)) {
         notes = state.notes;
         renderNotes();
       }
       if (state.notice) status(state.notice);
       else if (state.lastError && lastError !== state.lastError) status(state.lastError);
+      else if (!state.lastError && lastError && byId("status").textContent === lastError) status("");
       lastError = state.lastError;
     }
   } catch (error) {
@@ -683,15 +690,23 @@ async function refresh(preferredId, capturedId) {
   }
 }
 
+function revealLatestCopies() {
+  byId("search").value = "";
+  tags.value = "";
+  byId("order").value = "newest";
+  void refresh(undefined, true);
+}
+
+byId("latest-clips").onclick = revealLatestCopies;
 updateActions();
-api.onClipsChanged((capturedId) => { void refresh(undefined, capturedId); });
+api.onClipsChanged(() => { void refresh(); });
 api.onPanelShown((reopening) => {
   if (reopening) {
     details.hidden = true;
     byId("toggle-details").setAttribute("aria-expanded", "false");
     closeTags();
     selectTab("history");
-    renderHistory(lastCapturedClip ?? clips[0]?.id);
+    revealLatestCopies();
   }
   if (activeTab === "history" && tagForm.hidden) historyList.focus({ preventScroll: true });
 });

@@ -12,7 +12,7 @@
   <header class="panel-bar">
     <strong>ClipIt</strong>
     <nav aria-label="機能" role="tablist">
-      <button id="tab-history" role="tab" aria-controls="history" aria-selected="true">履歴</button>
+      <button id="tab-history" role="tab" aria-controls="history" aria-selected="true">クリップボード</button>
       <button id="tab-paint" role="tab" aria-controls="paint" aria-selected="false" tabindex="-1">ペイント</button>
       <button id="tab-notes" role="tab" aria-controls="notes" aria-selected="false" tabindex="-1">メモ</button>
       <button id="tab-calc" role="tab" aria-controls="calc" aria-selected="false" tabindex="-1">電卓</button>
@@ -24,16 +24,17 @@
   <main>
     <section id="history" role="tabpanel" aria-labelledby="tab-history">
       <div class="row history-tools">
-        <input id="search" type="search" placeholder="履歴を検索" aria-label="キーワード検索">
+        <input id="search" type="search" placeholder="コピーを検索" aria-label="コピーを検索">
         <select id="tags" aria-label="タグ絞り込み"></select>
         <select id="order" aria-label="並び順">
           <option value="newest">新しい順</option>
           <option value="oldest">古い順</option>
         </select>
+        <button id="latest-clips" title="絞り込みを解除して最新のコピーに戻る">最新へ</button>
         <button id="toggle-details" aria-expanded="false" aria-controls="details">詳細</button>
       </div>
       <div class="history-content">
-        <div id="clips" role="listbox" tabindex="0" aria-label="クリップ履歴" aria-orientation="horizontal"></div>
+        <div id="clips" role="listbox" tabindex="0" aria-label="コピーした項目" aria-orientation="horizontal"></div>
         <p id="empty-history" hidden></p>
       </div>
       <div id="quick-actions" class="row" role="group" aria-label="選択中のクリップを処理" hidden>
