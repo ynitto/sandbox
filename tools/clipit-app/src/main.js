@@ -15,6 +15,9 @@ const { createClipboardCapture } = require("./clipboard-capture");
 const { panelBounds, annotationBounds } = require("./panel-layout");
 const { encodePanelState } = require("./panel-state");
 
+// Leave the common paste-as-plain-text key to the foreground application.
+const PANEL_SHORTCUT = "Control+F7";
+
 app.setName("ClipIt");
 
 if (!app.requestSingleInstanceLock()) {
@@ -465,6 +468,15 @@ function start() {
       showPanel();
     }
 
+    let shortcutLabel;
+    try {
+      if (globalShortcut.register(PANEL_SHORTCUT, togglePanel)) {
+        shortcutLabel = PANEL_SHORTCUT.replace(/^Control/, "Ctrl");
+      }
+    } catch {
+      // The tray remains available if shortcut registration fails.
+    }
+
     let trayError;
     try {
       // A small BGRA clipboard icon keeps the tray visible without a separate asset.
@@ -476,9 +488,9 @@ function start() {
         }
       }
       tray = new Tray(nativeImage.createFromBitmap(bitmap, { width: 16, height: 16 }));
-      tray.setToolTip("ClipIt — Ctrl+Shift+V");
+      tray.setToolTip(shortcutLabel ? `ClipIt (${shortcutLabel})` : "ClipIt");
       tray.setContextMenu(Menu.buildFromTemplate([
-        { label: "表示", click: showPanel },
+        { label: shortcutLabel ? `表示 (${shortcutLabel})` : "表示", click: showPanel },
         { label: "終了", click: () => app.quit() },
       ]));
       tray.on("click", togglePanel);
@@ -486,17 +498,12 @@ function start() {
       trayError = `トレイを初期化できませんでした（${error.message}）`;
     }
 
-    let registered = false;
-    try {
-      registered = globalShortcut.register("Control+Shift+V", togglePanel);
-    } catch (error) {
-      lastError = error.message;
-    }
-    if (!registered) {
-      lastError = ["Ctrl+Shift+V を登録できませんでした。", lastError].filter(Boolean).join(" ");
+    if (!shortcutLabel) {
+      lastError = "表示ショートカットを登録できませんでした。";
+      if (!trayError) lastError += "トレイの「表示」から開けます。";
     }
     if (trayError) lastError = [lastError, trayError].filter(Boolean).join(" ");
-    if (!registered || trayError) showPanel();
+    if (!shortcutLabel || trayError) showPanel();
 
     const poll = () => {
       captureClipboard();

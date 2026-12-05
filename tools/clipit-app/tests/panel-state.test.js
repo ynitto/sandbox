@@ -20,8 +20,9 @@ function loadWithMocks(file, mocks, globals = {}) {
   run((name) => mocks[name] ?? localRequire(name), module, path.dirname(filename), globals.setInterval);
 }
 
-for (const withInternalMetadata of [false, true]) {
-  test(`external text and image reach state:get${withInternalMetadata ? " even with uncloneable internal metadata" : ""}`, async (t) => {
+for (const available of [true, false]) {
+  const label = available ? "Ctrl+F7" : null;
+  test(`panel starts with ${label ?? "tray only"}; external text and image reach state:get`, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clipit-state-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const handlers = new Map();
@@ -38,6 +39,11 @@ for (const withInternalMetadata of [false, true]) {
     let png;
     let visible = false;
     let committedText;
+    let tooltip;
+    let menu;
+    let hotkey;
+    const attempted = [];
+    const display = { id: 1, workArea: { x: 0, y: 0, width: 1200, height: 900 } };
     const register = (channel, fn) => handlers.set(channel, fn);
     const invoke = async (channel, arg) => {
       const response = await handlers.get(channel)({ sender, senderFrame: sender.mainFrame }, arg);
@@ -46,7 +52,7 @@ for (const withInternalMetadata of [false, true]) {
     class TestStore extends Store {
       addText(value) {
         const clip = super.addText(value);
-        if (withInternalMetadata) clip.internal = { callback: () => {} };
+        if (!available) clip.internal = { callback: () => {} };
         return clip;
       }
     }
@@ -65,10 +71,17 @@ for (const withInternalMetadata of [false, true]) {
           on() {}
           async loadFile() {}
           isVisible() { return visible; }
+          setBounds() {}
+          show() { visible = true; }
           hide() { assert.equal(committedText, text); visible = false; }
           isDestroyed() { return false; }
         },
-        screen: { on() {} },
+        screen: {
+          on() {},
+          getAllDisplays: () => [display],
+          getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+          getDisplayNearestPoint: () => display,
+        },
         clipboard: {
           readText: async () => text,
           read: async () => png ? [{
@@ -89,9 +102,19 @@ for (const withInternalMetadata of [false, true]) {
             toBitmap: () => bytes, toPNG: () => bytes,
           }),
         },
-        Tray: class { setToolTip() {} setContextMenu() {} on() {} },
-        Menu: { buildFromTemplate: () => ({}) },
-        globalShortcut: { register: () => true },
+        Tray: class {
+          setToolTip(value) { tooltip = value; }
+          setContextMenu(items) { menu = items; }
+          on() {}
+        },
+        Menu: { buildFromTemplate: (items) => items },
+        globalShortcut: { register: (key, callback) => {
+          assert.equal(typeof callback, "function");
+          attempted.push(key);
+          if (!available) return false;
+          hotkey = callback;
+          return true;
+        } },
         dialog: { showErrorBox: (_, message) => assert.fail(message) },
       },
     }, { setInterval: (fn) => { poll = fn; } });
@@ -102,7 +125,16 @@ for (const withInternalMetadata of [false, true]) {
       },
     });
     await new Promise(setImmediate);
-    assert.deepEqual((await api.getState()).clips, []);
+    const initial = await api.getState();
+    assert.deepEqual(initial.clips, []);
+    assert.deepEqual(attempted, ["Control+F7"]);
+    assert.equal(tooltip, label ? `ClipIt (${label})` : "ClipIt");
+    assert.equal(menu[0].label, label ? `表示 (${label})` : "表示");
+    if (label) assert.equal(initial.lastError, null);
+    else {
+      assert.match(initial.lastError, /トレイの「表示」/);
+      assert.equal(visible, true);
+    }
 
     text = "売上\t金額\r\nA\t42 🎉";
     poll();
@@ -114,7 +146,11 @@ for (const withInternalMetadata of [false, true]) {
     assert.equal("internal" in textState.clips[0], false);
     assert.deepEqual(events.at(-1), ["clips:changed"]);
 
-    visible = true;
+    if (hotkey) {
+      hotkey();
+      await new Promise(setImmediate);
+      assert.equal(visible, true);
+    }
     await api.paste(textState.clips[0].id);
     assert.equal(committedText, text);
     assert.equal(visible, false);
