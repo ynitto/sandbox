@@ -132,12 +132,14 @@ class ApprovalsPolicyTest(unittest.TestCase):
         self.assertTrue(rows[-1]["policy_blocked"])
 
     def test_malformed_approvals_and_missing_channel_fail_closed(self):
-        # approvals が dict でない / 一覧が list でない / channel が欠落・空文字の
-        # いずれも自動送信せず、確認フローに回る（fail-closed）。
-        for approvals in ("gitlab", {"reply_auto_send_channels": "gitlab"},
-                          {"reply_auto_send_channels": {"gitlab": True}}):
-            goalie.write_json(self.policy_path, {"approvals": approvals})
-            self.question(self.propose(self.work("gitlab", delegation="auto")))
+        for policy in ([], None, "gitlab", {"approvals": "gitlab"}, {"approvals": {}},
+                       {"approvals": {"reply_auto_send_channels": "gitlab"}},
+                       {"approvals": {"reply_auto_send_channels": {"gitlab": True}}},
+                       {"approvals": {"reply_auto_send_channels": ["gitlab", False]}},
+                       {"approvals": {"reply_auto_send_channels": ["gitlab", " "]}}):
+            with self.subTest(policy=policy):
+                goalie.write_json(self.policy_path, policy)
+                self.question(self.propose(self.work("gitlab", delegation="auto")))
         folder = self.work("gitlab", delegation="auto")
         state = goalie.load_state(folder)
         state["pattern"]["target"] = {"counterpart": "先方"}
@@ -153,6 +155,11 @@ class ApprovalsPolicyTest(unittest.TestCase):
         self.allow(" GitLab ")
         folder = self.work("gitlab", delegation="auto")
         self.assertEqual(self.propose(folder)["reply_send"]["via"], "auto")
+        self.allow("gitlab")
+        folder = self.work(" GitLab ", delegation="auto")
+        reply = self.propose(folder)["reply_send"]
+        self.assertEqual(reply["via"], "auto")
+        self.assertEqual(reply["comment"], "ありがとうございます。")
 
     def test_report_shows_policy_blocked_stage(self):
         folder = self.work("teams", delegation="auto")

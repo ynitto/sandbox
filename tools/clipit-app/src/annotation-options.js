@@ -37,10 +37,13 @@
     return winner;
   }
 
-  function strokeStyle(color, weight, width, height, outputScale) {
+  function strokeStyle(color, weight, width, height, outputScale, previewScale = 0) {
     const rgb = Object.hasOwn(colors, color) ? colors[color] : colors.red;
     const base = Math.max(2.5, Math.min(14, Math.min(width, height) * outputScale / 145));
-    const outerWidth = base * (Object.hasOwn(widths, weight) ? widths[weight] : 1) / outputScale;
+    const sourceWidth = base / outputScale;
+    // Keep the automatic width visible in the preview and preserve the relative weight of each option.
+    const visibleWidth = previewScale > 0 ? Math.max(sourceWidth, 2.5 / previewScale) : sourceWidth;
+    const outerWidth = visibleWidth * (Object.hasOwn(widths, weight) ? widths[weight] : 1);
     return {
       color: `rgb(${rgb.join(",")})`,
       outline: luminance(rgb) > 0.28 ? "#101820" : "#fff",

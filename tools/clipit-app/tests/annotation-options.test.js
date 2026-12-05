@@ -30,3 +30,12 @@ test("auto width scales with image size and explicit width overrides remain orde
   assert.ok(line("auto", 2400, 1600, 0.5) < line("thick", 2400, 1600, 0.5));
   assert.equal(line("auto", 2400, 1600, 0.5), line("auto", 1200, 800, 1));
 });
+
+test("reduced previews keep thin, auto, and thick strokes distinct", () => {
+  const previewScale = 0.1;
+  const previewWidth = (weight) => strokeStyle("red", weight, 1600, 900, 1, previewScale).outerWidth;
+  assert.equal(previewWidth("auto") * previewScale, 2.5);
+  assert.ok(previewWidth("thin") < previewWidth("auto"));
+  assert.ok(previewWidth("auto") < previewWidth("thick"));
+  assert.ok(strokeStyle("red", "auto", 1600, 900, 1).outerWidth < previewWidth("auto"));
+});

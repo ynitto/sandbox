@@ -282,7 +282,8 @@ GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経
   `level` は `auto`・`ask`（既定）・`deny`、`description` は承認を頼むときと依頼文に出す説明、`timeout` は秒です。
   コマンドは目標のフォルダで動き、提案の `input` を標準入力（UTF-8）で受け取ります。登録していないコマンドは動きません。
 - `approvals.reply_auto_send_channels`：卒業済みまたは `send_permission: "auto"` のパターンで、範囲内の返信を
-  自動送信できる `target.channel` の一覧。`approvals` を省略すると `["gitlab"]` が適用され、空の一覧なら全経路で人の確認が入ります。
+  自動送信できる `target.channel` の一覧。`approvals` を省略すると `["gitlab"]` が適用されます。
+  空の一覧や、空白だけの文字列・文字列以外を含む不正な一覧では全経路で人の確認が入ります。
   一覧にない経路のために確認に回した返信は、`approval-report` に件数・分岐・経路を表示します。
 - `approvers`：承認・却下できる GitLab のユーザー名。空なら、人が書いたコメントならだれでも。
 - `approval_expire_days`：承認待ちを取り下げるまでの日数（0 なら取り下げない）。
