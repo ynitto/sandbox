@@ -4,6 +4,7 @@ const FORMATS = Object.freeze([
   { id: "raw", label: "そのまま" },
   { id: "json", label: "JSON（整形）" },
   { id: "json-one-line", label: "JSON（1行）" },
+  { id: "jsonl", label: "JSON Lines（1件／行）" },
   { id: "tsv", label: "TSV（表計算向け）" },
   { id: "csv", label: "CSV" },
   { id: "markdown-table", label: "Markdown表" },
@@ -103,12 +104,36 @@ function generatedLines(text, command) {
   return lines.every((line) => pattern.test(line)) ? lines : null;
 }
 
+function jsonLines(text) {
+  let values;
+  try {
+    const parsed = parseJson(text);
+    values = Array.isArray(parsed) ? parsed : [parsed];
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const table = text.replace(/^\uFEFF/, "");
+    const rows = delimitedRows(table, "\t") ?? delimitedRows(table, ",");
+    if (!rows) throw new Error("JSON Linesには、有効なJSONか、ヘッダー付きのCSV／TSVが必要です。");
+    const [header, ...data] = rows;
+    const names = header.map((name) => name.trim());
+    if (names.some((name) => !name) || new Set(names).size !== names.length) {
+      throw new Error("JSON Linesにするには、列名を空欄にせず、それぞれ異なる名前にしてください。");
+    }
+    if (rows.length * names.length > 250_000) throw new Error("表のセル数が多すぎます。");
+    // CSV/TSV cells stay strings: preserve identifiers, leading zeros, and empty cells.
+    values = data.map((row) => Object.fromEntries(names.map((name, i) => [name, row[i]])));
+  }
+  if (!values.length) throw new Error("JSON Linesにするデータがありません。");
+  return values.map((value) => JSON.stringify(value)).join("\n") + "\n";
+}
+
 function formatOutput(text, format, command) {
   if (typeof text !== "string" || text.includes("\0")) throw new Error("コピーできるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("変換するテキストが大きすぎます。");
   const lines = generatedLines(text, command);
   if (format === "raw") return lines ? lines.join("\n") : text;
   if (lines) text = JSON.stringify(lines);
+  if (format === "jsonl") return jsonLines(text);
   if (format === "json" || format === "json-one-line") {
     let parsed;
     try { parsed = parseJson(text); }

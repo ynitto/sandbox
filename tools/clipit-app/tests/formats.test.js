@@ -47,3 +47,30 @@ test("JSON and tabular formats never round copied IDs, decimals, or exponents", 
   assert.equal(formatOutput("9007199254740993", "json"), "9007199254740993");
   assert.throws(() => formatOutput("9007199254740993", "tsv"), /列数/);
 });
+
+test("JSON Lines keeps each record on one physical line without rounding numbers", () => {
+  const source = '[{"id":9007199254740993,"body":"a\\nb","nested":{"price":12.300}},{"id":2e-9}]';
+  const records = formatOutput(source, "jsonl");
+  assert.equal(records, '{"id":9007199254740993,"body":"a\\nb","nested":{"price":12.300}}\n{"id":2e-9}\n');
+  assert.equal(formatOutput('{"x":false}', "jsonl"), '{"x":false}\n');
+  assert.equal(formatOutput('[null,["x",2],false]', "jsonl"), 'null\n["x",2]\nfalse\n');
+});
+
+test("JSON Lines gives copied CSV and TSV headers names and preserves original cell strings", () => {
+  const tsv = '\uFEFF ID \tメモ\t空欄\r\n00123\t"改行\r\nつき"\t\r\n';
+  assert.equal(formatOutput(tsv, "jsonl"), '{"ID":"00123","メモ":"改行\\r\\nつき","空欄":""}\n');
+  assert.equal(formatOutput('id,subject\n001,"A,B"\n002,B', "jsonl"),
+    '{"id":"001","subject":"A,B"}\n{"id":"002","subject":"B"}\n');
+  assert.equal(formatOutput('__proto__,a\ncell,x', "jsonl"), '{"__proto__":"cell","a":"x"}\n');
+});
+
+test("JSON Lines supports generated values and rejects ambiguous headers or empty input", () => {
+  const a = "b302bead-1e03-4c08-9297-1b99725ee853";
+  const b = "5dc87ff6-0d20-466a-8eae-4d34f6f4043b";
+  assert.equal(formatOutput(a + "\r\n" + b + "\r\n", "jsonl", "uuid"), `"${a}"\n"${b}"\n`);
+  assert.throws(() => formatOutput('a, a\nx,y', "jsonl"), /列名/);
+  assert.throws(() => formatOutput('a,\nx,y', "jsonl"), /列名/);
+  assert.throws(() => formatOutput('a,b', "jsonl"), /データがありません/);
+  assert.throws(() => formatOutput('[]', "jsonl"), /データがありません/);
+  assert.throws(() => formatOutput('a,b\nx,y,z', "jsonl"), /ヘッダー付き/);
+});
