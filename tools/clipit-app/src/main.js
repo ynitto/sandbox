@@ -13,6 +13,7 @@ const { loadDevkit } = require("./devkitClient");
 const { FORMATS, formatOutput } = require("./formats");
 const { createClipboardCapture } = require("./clipboard-capture");
 const { panelBounds, annotationBounds } = require("./panel-layout");
+const { outputSize } = require("./annotation-options");
 const { encodePanelState } = require("./panel-state");
 
 // Leave the common paste-as-plain-text key to the foreground application.
@@ -376,8 +377,11 @@ function start() {
     });
     handleAnnotation("annotation:load", () => ({ png: annotationSource.png.toString("base64") }));
     handleAnnotation("annotation:cancel", () => annotation.close());
-    handleAnnotation("annotation:copy", async (encoded) => {
+    handleAnnotation("annotation:copy", async ({ png: encoded, preset }) => {
       // A separate clip is saved; never overwrite the source image.
+      const { dimensions } = annotationSource;
+      const expected = outputSize(dimensions.width, dimensions.height, preset);
+      if (!expected) throw new Error("コピーサイズが無効です。");
       if (typeof encoded !== "string" || encoded.length > 96 * 1024 * 1024) {
         throw new Error("注釈画像が大きすぎます。");
       }
@@ -387,13 +391,12 @@ function start() {
       }
       const image = nativeImage.createFromBuffer(png);
       const { width, height } = image.getSize();
-      if (image.isEmpty() || width !== annotationSource.dimensions.width ||
-          height !== annotationSource.dimensions.height) {
-        throw new Error("注釈画像のサイズが元画像と一致しません。");
+      if (image.isEmpty() || width !== expected.width || height !== expected.height) {
+        throw new Error("コピー画像のサイズが指定と一致しません。");
       }
       await writeClipboard(null, image);
       const clip = store.addImage(png);
-      notice = "注釈付き画像を履歴に追加し、クリップボードにコピーしました。";
+      notice = "画像をクリップボードにコピーしました。";
       notify(clip.id);
       const editor = annotation;
       setImmediate(() => { if (!editor.isDestroyed()) editor.close(); });
