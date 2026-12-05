@@ -2146,6 +2146,35 @@ def reply_channel_allowed(policy: dict, channel) -> bool:
     return channel.strip().lower() in allowed
 
 
+def normalize_reply_body(body: str) -> str:
+    # 改行コードを LF に統一し、Unicode を NFC にそろえ、各行の末尾の空白と全体の前後の空白を取り除く。
+    text = unicodedata.normalize("NFC", body.replace("\r\n", "\n").replace("\r", "\n"))
+    return "\n".join(line.rstrip() for line in text.split("\n")).strip()
+
+
+def reply_body_hash(body: str) -> str:
+    return hashlib.sha256(normalize_reply_body(body).encode("utf-8")).hexdigest()
+
+
+def reply_hash_mismatch(record: dict, body) -> bool:
+    # ハッシュの無い移行前の送信記録は照合せず、従来どおり送る。
+    stored = record.get("body_hash")
+    return bool(stored) and reply_body_hash(body or "") != stored
+
+
+def reply_send_diverged(state: dict, record: dict) -> bool:
+    # 承認した文案から本文が変わったか、送る文字列が本文から作り直したものと食い違うか。
+    # ハッシュの無い移行前の送信記録は照合せず、従来どおり送る。
+    if not record.get("body_hash"):
+        return False
+    body = record.get("body") or ""
+    if reply_hash_mismatch(record, body):
+        return True
+    pattern = state.get("pattern") or {}
+    expected = reply_send_comment(pattern, body)
+    return normalize_reply_body(record.get("comment") or "") != normalize_reply_body(expected)
+
+
 def reply_send_comment(pattern: dict, body: str) -> str:
     channel = (pattern.get("target") or {}).get("channel")
     if not channel or (isinstance(channel, str) and channel.strip().lower() == "gitlab"):
@@ -2177,12 +2206,14 @@ def handle_reply_draft(d: Path, state: dict, policy: dict, prop: dict, ts: float
         # 送信は仕事ごとに直列化する。前の送信の結果が確定するまで新しい返信は作らない。
         return {"result": "denied", "why": "前回の返信送信が終わっていないため、新しい返信は作りません"}
     channel = (pattern.get("target") or {}).get("channel")
-    eligible = not stopped and (previously_auto or can_auto_send(pattern))
+    hash_mismatch = previously_auto and reply_hash_mismatch(prop, body)
+    eligible = not stopped and not hash_mismatch and (previously_auto or can_auto_send(pattern))
     policy_blocked = eligible and not reply_channel_allowed(policy, channel)
     if eligible and not policy_blocked:
         comment = reply_send_comment(pattern, body)
         state["reply_send"] = {"status": "sending", "branch": branch, "body": body,
-                               "comment": comment, "at": iso(ts), "via": "auto"}
+                               "comment": comment, "at": iso(ts), "via": "auto",
+                               "body_hash": reply_body_hash(body)}
         comments.append(comment)
         append_journal(d, {"kind": "reply", "result": "sending", "branch": branch}, ts)
         return {"result": "sending", "branch": branch}
@@ -2198,6 +2229,10 @@ def handle_reply_draft(d: Path, state: dict, policy: dict, prop: dict, ts: float
         row["why"] = why
         ask.update(auto_follow=False, recommendation="送らない", reason="想定外のため人の判断が必要です")
         comments.append(f"想定外のため止めました。理由: {why}")
+    elif hash_mismatch:
+        row.update(hash_mismatch=True)
+        ask.update(auto_follow=False, reason="承認した返信文案と現在の文案が一致しないため")
+        comments.append("承認後に返信文案が変わったため、自動送信を止めて確認に回します")
     elif policy_blocked:
         row.update(policy_blocked=True, channel=channel)
         ask.update(auto_follow=False, reason="経路が承認ポリシーの自動送信対象外のため")
@@ -2593,14 +2628,36 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
             comments.append(reply_send["comment"])
             reply_send["status"] = "sending"
 
-        if comments and in_quiet(str(policy.get("quiet_hours") or ""), ts):
+        quiet = in_quiet(str(policy.get("quiet_hours") or ""), ts)
+        if state["held"] and not quiet:
+            comments = list(state["held"]) + comments
+            state["held"] = []
+
+        if (reply_send.get("status") == "sending" and reply_send.get("via") == "auto"
+                and reply_send.get("comment") in comments
+                and reply_send_diverged(state, reply_send)):
+            # 承認後に文案が変わっている。送らずに下書きと確認の質問に回す。
+            comments.remove(reply_send["comment"])
+            body = reply_send.get("body") or ""
+            branch = reply_send.get("branch")
+            state.pop("reply_send")
+            state["reply_draft"] = {"branch": branch, "body": body, "at": iso(ts)}
+            comments.append("承認後に返信文案が変わったため、自動送信を止めて確認に回します")
+            comments.append("返信の下書き:\n" + body)
+            handle_ask(state, {
+                "tag": "reply-send", "question": "この返信を送りますか", "options": ["送る", "送らない"],
+                "recommendation": "送る", "reason": "承認した返信文案と現在の文案が一致しないため",
+            }, ts, comments)
+            state["questions"][-1].update(reply_result="draft", reply_branch=branch)
+            append_journal(d, {"kind": "reply", "result": "draft", "branch": branch,
+                               "hash_mismatch": True}, ts)
+            reply_send = {}
+
+        if comments and quiet:
             if reply_send.get("status") == "sending" and reply_send.get("comment") in comments:
                 reply_send["held"] = True         # 送信文が保留に回った印（次回の中断判定で使う）
             state["held"].extend(comments)        # 静かにする時間帯は溜めて、明けてから書く
             comments = []
-        elif state["held"] and not in_quiet(str(policy.get("quiet_hours") or ""), ts):
-            comments = list(state["held"]) + comments
-            state["held"] = []
         save_state(d, state)
 
         if comments:
@@ -4157,6 +4214,11 @@ def cmd_approval_report(a) -> int:
             print(f"承認ポリシー外のため確認に回した返信: {len(blocked)} 件")
             for row in blocked:
                 print(f"  branch: {row['branch']} / 経路: {row['channel'] or '未指定'}")
+        mismatched = [row for row in replies if row.get("hash_mismatch")]
+        if mismatched:
+            print(f"文案ハッシュ不一致のため確認に回した返信: {len(mismatched)} 件")
+            for row in mismatched:
+                print(f"  branch: {row['branch']}")
         pattern = state.get("pattern")
         # 卒業済みパターンは降格判定と同じ卒業後の窓で表示し、レポートと判定を一致させる。
         graduated = bool(pattern) and pattern.get("delegation") == "auto"
