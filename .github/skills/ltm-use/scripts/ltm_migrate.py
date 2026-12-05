@@ -17,6 +17,7 @@ import store_backend
 
 def stage(source: Path, staging: Path) -> dict:
     titles = defaultdict(list)
+    ids = defaultdict(list)
     expected = {}
     for filename, _ in memory_utils.iter_memory_files(str(source), resolve_categories=False):
         path = Path(filename)
@@ -30,11 +31,15 @@ def stage(source: Path, staging: Path) -> dict:
             raise RuntimeError(f"id または status が不正です: {path}")
         title = meta["title"]
         titles[title].append(str(relative))
+        ids[meta["id"]].append(str(relative))
         target = note_path(staging, "memory", title)
         expected[target] = (meta, body)
     duplicates = [f"{title}: {', '.join(paths)}" for title, paths in titles.items() if len(paths) > 1]
     if duplicates:
         raise RuntimeError("題が重複しています\n" + "\n".join(duplicates))
+    duplicates = [f"{note_id}: {', '.join(paths)}" for note_id, paths in ids.items() if len(paths) > 1]
+    if duplicates:
+        raise RuntimeError("移行元の記憶 ID が重複しています\n" + "\n".join(duplicates))
     for target, (meta, body) in expected.items():
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(render_note(meta, body), encoding="utf-8")
@@ -75,9 +80,12 @@ def check_destination(expected: dict, destination: Path, registry: dict,
     incoming = {meta["id"]: path.name for path, (meta, _) in expected.items()}
     for note in store_backend.store_call(config, registry, "list", derived_index=derived_index):
         note_id = note.get("id")
-        if isinstance(note_id, str) and note_id in incoming:
-            raise RuntimeError(f"移行先に同じ ID があります: {note_id} "
-                               f"({incoming[note_id]} / {note['path']})")
+        if not isinstance(note_id, str):
+            continue
+        normalized_id = note_id.strip().casefold()
+        if normalized_id in incoming:
+            raise RuntimeError(f"移行先に同じ記憶 ID があります: {normalized_id} "
+                               f"({incoming[normalized_id]} / {note['path']})")
 
 
 def publish(expected: dict, destination: Path, registry: dict, config: dict) -> None:

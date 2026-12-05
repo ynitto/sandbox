@@ -71,6 +71,20 @@ class LtmMigrationTests(IsolatedLtm):
         self.assertIn("network/entry-2.md", errors)
         self.assertEqual(memory_utils.load_registry(), {})
 
+    def test_duplicate_source_ids_identify_both_files(self):
+        self.legacy(1, "最初の記憶")
+        self.legacy(2, "別の記憶", "network", id="mem-20261201-001")
+        destination = self.root / "store"
+        for options in (("--dry-run",), ()):
+            with self.subTest(options=options):
+                _, errors = self.run_main(ltm_migrate, *options, "--to", str(destination), code=1)
+                self.assertIn("移行元の記憶 ID", errors)
+                self.assertIn("mem-20261201-001", errors)
+                self.assertIn("auth/entry-1.md", errors)
+                self.assertIn("network/entry-2.md", errors)
+                self.assertFalse(destination.exists())
+                self.assertEqual(memory_utils.load_registry(), {})
+
     def test_existing_destination_file_is_preserved(self):
         self.legacy(1, "競合")
         target = self.root / "store/memory/競合.md"
@@ -93,18 +107,19 @@ class LtmMigrationTests(IsolatedLtm):
                     root = vault / "wiki"
                     self.configure(**{"obsidian-use": {"vault": str(vault), "wiki_dir": "wiki"}})
                     args = ()
-                existing = root / "memory/別の題.md"
+                existing = root / "topic/別の題.md"
                 existing.parent.mkdir(parents=True)
-                contents = ("---\nkind: memory\ntitle: 別の題\nid: mem-20261201-001\n"
-                            "status: active\nsummary: 保存済み\n---\n\n既存の記憶\n")
-                existing.write_text(contents, encoding="utf-8")
                 registry_before = memory_utils.load_registry()
-                for invocation in (("--dry-run", *args), args):
-                    with self.subTest(invocation=invocation):
-                        _, errors = self.run_main(ltm_migrate, *invocation, code=1)
-                        self.assertIn("mem-20261201-001", errors)
-                        self.assertIn("別の題.md", errors)
-                        self.assertEqual(memory_utils.load_registry(), registry_before)
-                        self.assertEqual(list(existing.parent.iterdir()), [existing])
-                        self.assertEqual(existing.read_text(encoding="utf-8"), contents)
-                        self.assertEqual(source.read_bytes(), source_before)
+                for note_id in ("mem-20261201-001", "MEM-20261201-001", '" mem-20261201-001 "'):
+                    contents = (f"---\nkind: topic\ntitle: 別の題\nid: {note_id}\n"
+                                "summary: 保存済み\n---\n\n既存のノート\n")
+                    existing.write_text(contents, encoding="utf-8")
+                    for invocation in (("--dry-run", *args), args):
+                        with self.subTest(invocation=invocation, note_id=note_id):
+                            _, errors = self.run_main(ltm_migrate, *invocation, code=1)
+                            self.assertIn("mem-20261201-001", errors)
+                            self.assertIn("別の題.md", errors)
+                            self.assertEqual(memory_utils.load_registry(), registry_before)
+                            self.assertFalse((root / "memory").exists())
+                            self.assertEqual(existing.read_text(encoding="utf-8"), contents)
+                            self.assertEqual(source.read_bytes(), source_before)

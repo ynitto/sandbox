@@ -262,7 +262,7 @@ def intake_unfinished(state: dict) -> bool:
 def load_policy(d: Path) -> dict:
     policy = read_json((workspace_root(d) or d) / "policy.json", {})
     merged = dict(DEFAULT_POLICY)
-    merged.update(policy if isinstance(policy, dict) else {})
+    merged.update(policy if isinstance(policy, dict) else {"approvals": None})
     return merged
 
 
@@ -2136,18 +2136,21 @@ def can_auto_send(pattern: dict) -> bool:
 def reply_channel_allowed(policy: dict, channel) -> bool:
     approvals = policy.get("approvals")
     channels = approvals.get("reply_auto_send_channels") if isinstance(approvals, dict) else None
-    if not isinstance(channels, list) or not nonblank(channel):
+    if (not isinstance(channels, list) or not all(nonblank(item) for item in channels)
+            or not nonblank(channel)):
         # 設定が崩れている（文字列・オブジェクトなど）場合は確認必須に倒す。
         # 検知は approval-report の「承認ポリシー外のため確認に回した返信」で行う。
         return False
     # target.channel は登録時に自由記述のため、表記ゆれ（GitLab / gitlab 等）を吸収する。
-    allowed = {str(item).strip().lower() for item in channels if nonblank(item)}
+    allowed = {item.strip().lower() for item in channels}
     return channel.strip().lower() in allowed
 
 
 def reply_send_comment(pattern: dict, body: str) -> str:
     channel = (pattern.get("target") or {}).get("channel")
-    return body if not channel or channel == "gitlab" else f"返信を自動送信しました:\n{body}"
+    if not channel or (isinstance(channel, str) and channel.strip().lower() == "gitlab"):
+        return body
+    return f"返信を自動送信しました:\n{body}"
 
 
 def has_reply_branch(pattern: dict, branch: str | None) -> bool:

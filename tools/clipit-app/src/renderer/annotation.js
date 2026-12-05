@@ -52,9 +52,10 @@ function localColor(mark) {
 
 function strokePath(ctx, autoColor, previewScale) {
   const { naturalWidth: w, naturalHeight: h } = source;
-  const style = strokeStyle(color.value === "auto" ? autoColor : color.value, weight.value, w, h, sizeForCopy().scale);
-  // Keep outlines visible at reduced on-screen zoom without changing export pixels.
-  ctx.lineWidth = previewScale ? Math.max(style.outerWidth, 2.5 / previewScale) : style.outerWidth;
+  const style = strokeStyle(
+    color.value === "auto" ? autoColor : color.value, weight.value, w, h, sizeForCopy().scale, previewScale,
+  );
+  ctx.lineWidth = style.outerWidth;
   ctx.strokeStyle = style.outline;
   ctx.stroke();
   ctx.lineWidth *= 0.68;

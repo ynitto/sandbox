@@ -42,7 +42,7 @@ MCPサーバーやClaude Code専用機能を使わず、**Markdownファイル�
 
 `skill_configs.ltm-use` に `backend` または `store_root` があるとストア経由になる。明示した `backend` を優先し、省略時は Vault の設定があれば Obsidian、無ければフォルダを選ぶ。両キーが未設定の環境では従来の保存先を使う。保存先と索引の詳細は [設定リファレンス](references/configuration.md) を参照。
 
-既存の home は `python scripts/ltm_migrate.py --dry-run` で変換を検証し、`python scripts/ltm_migrate.py` でコピー後に設定を切り替える。移行先は `--backend folder --to DIR` または `--backend obsidian` で選べる。旧ファイルは元の場所に残る。移行先に同名ファイルや同じ記憶 ID のノートがある場合は、ドライランと本実行のどちらでも設定を切り替えず停止する。
+既存の home は `python scripts/ltm_migrate.py --dry-run` で変換を検証し、`python scripts/ltm_migrate.py` でコピー後に設定を切り替える。移行先は `--backend folder --to DIR` または `--backend obsidian` で選べる。旧ファイルは元の場所に残る。移行元で記憶 ID が重複するか、移行先に同名ファイルや同じ記憶 ID のノートがある場合は、ドライランと本実行のどちらでも設定を切り替えず停止する。移行先の記憶 ID は大文字小文字と前後の空白を無視して照合する。
 
 ---
 
