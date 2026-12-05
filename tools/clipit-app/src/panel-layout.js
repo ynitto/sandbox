@@ -17,8 +17,8 @@ function panelBounds(workArea, expanded) {
 
 function annotationBounds(workArea) {
   const { x, y, width, height } = workArea;
-  const w = Math.min(960, Math.max(1, Math.floor(width * 0.92)));
-  const h = Math.min(680, Math.max(1, Math.floor(height * 0.88)));
+  const w = Math.min(1180, Math.max(1, Math.floor(width * 0.92)));
+  const h = Math.min(820, Math.max(1, Math.floor(height * 0.88)));
   return {
     x: x + Math.floor((width - w) / 2), y: y + Math.floor((height - h) / 2),
     width: w, height: h, minWidth: Math.min(440, w), minHeight: Math.min(320, h),

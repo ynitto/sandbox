@@ -2,26 +2,75 @@
 
 const api = window.clipitAnnotation;
 const { fitMark } = window.annotationGeometry;
+const { outputSize, chooseColor, strokeStyle } = window.annotationOptions;
 const stage = document.getElementById("stage");
 const canvas = document.getElementById("image");
 const undo = document.getElementById("undo");
 const copy = document.getElementById("copy");
 const status = document.getElementById("status");
+const color = document.getElementById("stroke-color");
+const weight = document.getElementById("stroke-width");
+const size = document.getElementById("output-size");
+const sizeLabel = document.getElementById("output-dimensions");
 const modes = [...document.querySelectorAll("[data-mode]")];
 const marks = [];
 let source;
+let sourcePng;
+let background;
 let mode = "auto";
 let stroke;
 let saving = false;
 let pendingFrame = false;
 
+function sizeForCopy(preset = size.value) {
+  return outputSize(source.naturalWidth, source.naturalHeight, preset);
+}
+
+function localColor(mark) {
+  if (!background) return chooseColor([]);
+  const { data, width, height } = background;
+  const points = [];
+  const sampleLine = (x, y, toX, toY) => {
+    for (let i = 0; i <= 8; i++) points.push([x + (toX - x) * i / 8, y + (toY - y) * i / 8]);
+  };
+  if (mark.kind === "box") {
+    const { x, y, width: w, height: h } = mark;
+    sampleLine(x, y, x + w, y);
+    sampleLine(x + w, y, x + w, y + h);
+    sampleLine(x + w, y + h, x, y + h);
+    sampleLine(x, y + h, x, y);
+  } else sampleLine(mark.x, mark.y, mark.toX, mark.toY);
+  const pixels = points.map(([x, y]) => {
+    const cx = Math.max(0, Math.min(width - 1, Math.floor(x * width / source.naturalWidth)));
+    const cy = Math.max(0, Math.min(height - 1, Math.floor(y * height / source.naturalHeight)));
+    const index = (cy * width + cx) * 4;
+    const alpha = data[index + 3] / 255;
+    return [0, 1, 2].map((i) => Math.round(data[index + i] * alpha + 255 * (1 - alpha)));
+  });
+  return chooseColor(pixels);
+}
+
+function strokePath(ctx, autoColor, previewScale) {
+  const { naturalWidth: w, naturalHeight: h } = source;
+  const style = strokeStyle(color.value === "auto" ? autoColor : color.value, weight.value, w, h, sizeForCopy().scale);
+  // Keep outlines visible at reduced on-screen zoom without changing export pixels.
+  ctx.lineWidth = previewScale ? Math.max(style.outerWidth, 2.5 / previewScale) : style.outerWidth;
+  ctx.strokeStyle = style.outline;
+  ctx.stroke();
+  ctx.lineWidth *= 0.68;
+  ctx.strokeStyle = style.color;
+  ctx.stroke();
+}
+
 function paint(ctx, width, height, preview = false) {
   const { naturalWidth: w, naturalHeight: h } = source;
   ctx.setTransform(width / w, 0, 0, height / h, 0, 0);
   ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(source, 0, 0);
+  const previewScale = preview ? canvas.getBoundingClientRect().width / w : 0;
   ctx.lineCap = ctx.lineJoin = "round";
-  const fitted = preview && stroke?.mode !== "auto" && stroke && fitMark(stroke.points, stroke.mode, stroke.minimum);
+  const fitted = preview && stroke && stroke.mode !== "auto" && fitMark(stroke.points, stroke.mode, stroke.minimum);
   for (const mark of fitted ? [...marks, fitted] : marks) {
     ctx.beginPath();
     if (mark.kind === "box") ctx.rect(mark.x, mark.y, mark.width, mark.height);
@@ -29,20 +78,14 @@ function paint(ctx, width, height, preview = false) {
       ctx.moveTo(mark.x, mark.y);
       ctx.lineTo(mark.toX, mark.toY);
     }
-    ctx.lineWidth = mark.widthOnImage ?? stroke?.widthOnImage ?? 4;
-    ctx.strokeStyle = "#fff";
-    ctx.stroke();
-    ctx.lineWidth *= 0.66;
-    ctx.strokeStyle = "#ef3825";
-    ctx.stroke();
+    strokePath(ctx, mark.color ?? localColor(mark), previewScale);
   }
   if (preview && stroke?.mode === "auto" && stroke.points.length > 1) {
     ctx.beginPath();
     ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
     for (const p of stroke.points.slice(1)) ctx.lineTo(p.x, p.y);
-    ctx.lineWidth = stroke.widthOnImage * 0.66;
-    ctx.strokeStyle = "#ef3825";
-    ctx.stroke();
+    const first = stroke.points[0], last = stroke.points.at(-1);
+    strokePath(ctx, localColor({ ...first, toX: last.x, toY: last.y }), previewScale);
   }
 }
 
@@ -57,9 +100,9 @@ function drawSoon() {
 
 function sizePreview() {
   if (!source) return;
-  const w = Math.max(1, stage.clientWidth - 24);
-  const h = Math.max(1, stage.clientHeight - 24);
-  const scale = Math.min(w / source.naturalWidth, h / source.naturalHeight, 2);
+  const w = Math.max(1, stage.clientWidth - 16);
+  const h = Math.max(1, stage.clientHeight - 16);
+  const scale = Math.min(w / source.naturalWidth, h / source.naturalHeight, 3);
   const cssWidth = source.naturalWidth * scale;
   const cssHeight = source.naturalHeight * scale;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -80,7 +123,9 @@ function position(event) {
 
 function buttons() {
   undo.disabled = saving || !marks.length;
-  copy.disabled = saving || !marks.length;
+  copy.disabled = saving || !source;
+  copy.textContent = marks.length ? "注釈付き画像をコピー" : "画像をコピー";
+  for (const field of [color, weight, size]) field.disabled = saving || !source;
   for (const button of modes) button.disabled = saving;
 }
 
@@ -88,7 +133,7 @@ canvas.onpointerdown = (event) => {
   if (!source || stroke || saving || event.button !== 0) return;
   canvas.setPointerCapture(event.pointerId);
   const scale = source.naturalWidth / canvas.getBoundingClientRect().width;
-  stroke = { pointer: event.pointerId, mode, points: [position(event)], minimum: 7 * scale, widthOnImage: 6 * scale };
+  stroke = { pointer: event.pointerId, mode, points: [position(event)], minimum: 7 * scale };
 };
 canvas.onpointermove = (event) => {
   if (stroke?.pointer !== event.pointerId) return;
@@ -101,7 +146,7 @@ canvas.onpointerup = (event) => {
   if (stroke?.pointer !== event.pointerId) return;
   stroke.points.push(position(event));
   const fitted = fitMark(stroke.points, stroke.mode, stroke.minimum);
-  if (fitted) marks.push({ ...fitted, widthOnImage: stroke.widthOnImage });
+  if (fitted) marks.push({ ...fitted, color: localColor(fitted) });
   status.textContent = fitted ? (fitted.kind === "box" ? "四角を追加しました。" : "直線を追加しました。") : "";
   stroke = null;
   buttons();
@@ -136,21 +181,34 @@ document.addEventListener("keydown", (event) => {
     undo.onclick();
   }
 });
+function updateSizeLabel() {
+  const output = sizeForCopy();
+  sizeLabel.textContent = `${output.width} × ${output.height} px`;
+  drawSoon();
+}
+for (const field of [color, weight]) field.onchange = drawSoon;
+size.onchange = updateSizeLabel;
+
 copy.onclick = async () => {
-  if (!source || saving || !marks.length) return;
+  if (!source || saving) return;
   saving = true;
   buttons();
   status.textContent = "画像をコピーしています…";
   try {
-    const out = document.createElement("canvas");
-    out.width = source.naturalWidth;
-    out.height = source.naturalHeight;
-    paint(out.getContext("2d"), out.width, out.height);
-    const content = out.toDataURL("image/png").split(",")[1];
-    if (!content) throw new Error("注釈画像を生成できませんでした。");
-    const result = await api.copy(content);
+    const preset = size.value;
+    const { width, height, scale } = sizeForCopy(preset);
+    let content = sourcePng;
+    if (scale < 1 || marks.length) {
+      const out = document.createElement("canvas");
+      out.width = width;
+      out.height = height;
+      paint(out.getContext("2d"), width, height);
+      content = out.toDataURL("image/png").split(",")[1];
+    }
+    if (!content) throw new Error("コピーする画像を生成できませんでした。");
+    const result = await api.copy(content, preset);
     if (result?.ok === false) throw new Error(result.error);
-    status.textContent = "注釈付き画像をコピーしました。";
+    status.textContent = "画像をコピーしました。";
   } catch (error) {
     status.textContent = error.message;
   } finally {
@@ -168,6 +226,23 @@ void (async () => {
     image.src = "data:image/png;base64," + clip.png;
     await image.decode();
     source = image;
+    sourcePng = clip.png;
+    // A tiny read-only snapshot is enough for estimating local contrast.
+    const sample = document.createElement("canvas");
+    const { naturalWidth: width, naturalHeight: height } = image;
+    const scale = Math.min(1, 160 / Math.max(width, height));
+    sample.width = Math.max(1, Math.round(width * scale));
+    sample.height = Math.max(1, Math.round(height * scale));
+    const ctx = sample.getContext("2d");
+    ctx.drawImage(image, 0, 0, sample.width, sample.height);
+    background = ctx.getImageData(0, 0, sample.width, sample.height);
+    const longSide = Math.max(image.naturalWidth, image.naturalHeight);
+    for (const option of size.options) {
+      if ((option.value === "medium" && longSide <= 1200) || (option.value === "small" && longSide <= 800)) option.hidden = true;
+    }
+    size.options[0].textContent = longSide > 1600 ? "自動（長辺1600px）" : "自動（元サイズ）";
+    updateSizeLabel();
+    buttons();
     sizePreview();
   } catch (error) {
     status.textContent = error.message || "画像を読み込めませんでした。";

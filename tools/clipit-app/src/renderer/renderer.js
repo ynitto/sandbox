@@ -164,6 +164,7 @@ function selectClip(id, scroll = false, explicit = false) {
   if (!details.hidden && (previewKey !== preview.dataset.image || !previewKey)) {
     preview.textContent = clip?.kind === "text" ? clip.text : "";
     preview.dataset.image = previewKey ?? "";
+    details.classList.toggle("image-details", Boolean(previewKey));
     if (previewKey) {
       const image = new Image();
       image.alt = "クリップ画像";

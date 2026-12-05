@@ -7,6 +7,7 @@
   <title>ClipIt | 注目点をつける</title>
   <link rel="stylesheet" href="annotation.css">
   <script defer src="../annotation-geometry.js"></script>
+  <script defer src="../annotation-options.js"></script>
   <script defer src="annotation.js"></script>
 </head>
 <body>
@@ -18,14 +19,33 @@
         <button type="button" data-mode="line" aria-pressed="false">直線</button>
         <button type="button" data-mode="box" aria-pressed="false">四角</button>
       </div>
+      <label>線色 <select id="stroke-color">
+        <option value="auto">自動</option>
+        <option value="red">赤</option>
+        <option value="yellow">黄</option>
+        <option value="cyan">水色</option>
+        <option value="blue">青</option>
+      </select></label>
+      <label>太さ <select id="stroke-width">
+        <option value="auto">自動</option>
+        <option value="thin">細い</option>
+        <option value="thick">太い</option>
+      </select></label>
       <button id="undo" type="button" title="Ctrl+Z" disabled>元に戻す</button>
     </div>
   </header>
   <main id="stage"><canvas id="image" aria-label="注釈画像" aria-describedby="hint"></canvas></main>
   <footer>
     <span id="status" role="status" aria-live="polite"></span>
+    <label>コピーサイズ <select id="output-size" disabled>
+      <option value="auto">自動</option>
+      <option value="original">元サイズ</option>
+      <option value="medium">長辺1200px</option>
+      <option value="small">長辺800px</option>
+    </select></label>
+    <output id="output-dimensions" for="output-size"></output>
     <button id="cancel" type="button" title="Esc">キャンセル</button>
-    <button id="copy" type="button" disabled>注釈付き画像をコピー</button>
+    <button id="copy" type="button" disabled>画像をコピー</button>
   </footer>
 </body>
 </html>

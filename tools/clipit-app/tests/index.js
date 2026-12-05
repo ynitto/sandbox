@@ -8,6 +8,7 @@ require("./helper.test");
 require("./devkitClient.test");
 require("./panel-layout.test");
 require("./annotation-geometry.test");
+require("./annotation-options.test");
 require("./formats.test");
 require("./clipboard-capture.test");
 require("./clip-math.test");

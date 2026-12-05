@@ -31,7 +31,7 @@ test("both modes stay inside a small offset work area", () => {
 
 test("annotation window fits and centers on a secondary screen", () => {
   assert.deepEqual(annotationBounds({ x: -1600, y: 120, width: 1600, height: 860 }),
-    { x: -1280, y: 210, width: 960, height: 680, minWidth: 440, minHeight: 320 });
+    { x: -1390, y: 172, width: 1180, height: 756, minWidth: 440, minHeight: 320 });
   const small = annotationBounds({ x: 100, y: 200, width: 320, height: 240 });
   assert(small.width === small.minWidth && small.height === small.minHeight);
   assert(small.x > 100 && small.y > 200);

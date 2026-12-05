@@ -1,18 +1,20 @@
 :root { color-scheme: light dark; font: 14px system-ui, sans-serif; color: CanvasText; background: Canvas; --border: color-mix(in srgb, CanvasText 18%, Canvas); }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-header, footer { display: flex; align-items: center; gap: 12px; padding: 12px 16px; flex-wrap: wrap; }
+header, footer { display: flex; align-items: center; gap: 8px; padding: 8px 12px; flex-wrap: wrap; }
 header { border-bottom: 1px solid var(--border); }
 footer { border-top: 1px solid var(--border); }
 h1 { font-size: 1.1rem; margin: 0; }
 p { margin: .2rem 0 0; }
 .heading, #status { flex: 1; }
-.tools, .modes { display: flex; align-items: center; gap: 4px; }
-button { font: inherit; color: inherit; border: 1px solid var(--border); background: Canvas; padding: .4rem .7rem; border-radius: 6px; white-space: nowrap; }
+.tools, .modes { display: flex; align-items: center; gap: 6px; }
+.tools { flex-wrap: wrap; }
+label, #output-dimensions { white-space: nowrap; }
+button, select { font: inherit; color: inherit; border: 1px solid var(--border); background: Canvas; padding: .4rem .7rem; border-radius: 6px; white-space: nowrap; }
 button:not(:disabled) { cursor: pointer; }
 button:disabled { opacity: .55; }
 button[aria-pressed="true"] { background: color-mix(in srgb, #1375d7 20%, Canvas); border-color: #1375d7; }
-button:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+:is(button, select):focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 #copy { background: #075cad; color: #fff; border-color: #075cad; }
-#stage { min-height: 0; display: grid; place-items: center; overflow: hidden; padding: 12px; background: color-mix(in srgb, CanvasText 6%, Canvas); }
+#stage { min-height: 0; display: grid; place-items: center; overflow: hidden; padding: 8px; background: color-mix(in srgb, CanvasText 6%, Canvas); }
 canvas { display: block; cursor: crosshair; touch-action: none; box-shadow: 0 1px 8px #0004; background: Canvas; }
