@@ -50,3 +50,22 @@ test("recommends date, categorical, paired numeric and single-column graph types
   assert.equal(cols("横,縦\n-1,4\n2,3")[0].chart.defaultKind, "scatter");
   assert.equal(cols("値\n-1\n0\n1")[0].chart.defaultKind, "histogram");
 });
+
+test("long chronological line charts keep short spikes and dips within the point limit", () => {
+  const dates = Array.from({ length: 61 }, (_, i) =>
+    new Date(Date.UTC(2026, 0, i + 1)).toISOString().slice(0, 10));
+  // Feed newest first and verify sampling follows the chronological order.
+  const chartFor = (spike) => cols("日付\t金額\n" + dates.map((date, i) =>
+    date + "\t" + (i === 30 ? spike : 0)).reverse().join("\n"))[0].chart;
+
+  for (const [spike, expectedY] of [[100, 1], [-100, 0]]) {
+    const chart = chartFor(spike);
+    const [first, last] = [chart.line[0], chart.line.at(-1)];
+    assert.equal(chart.defaultKind, "line");
+    assert.ok(chart.line.length <= 60);
+    assert.deepEqual([first.label, first.x, last.label, last.x], [dates[0], 0, dates.at(-1), 1]);
+    const peak = chart.line.find(({ label }) => label === "2026-01-31");
+    assert.deepEqual(peak && [peak.x, peak.y], [0.5, expectedY]);
+    assert.ok(chart.line.every(({ x }, i) => !i || x > chart.line[i - 1].x));
+  }
+});
