@@ -119,6 +119,28 @@ function sample(items) {
   return Array.from({ length: limit }, (_, i) => items[Math.round(i * (items.length - 1) / (limit - 1))]);
 }
 
+// Uniform sampling can erase a short spike or dip in a line chart. Retain
+// both extrema of each interior bucket, in series order, plus both endpoints.
+function sampleLine(items) {
+  if (items.length <= 60) return items;
+  const buckets = 29; // 2 endpoints + up to 2 points per bucket
+  const interior = items.length - 2;
+  const points = [items[0]];
+  for (let i = 0; i < buckets; i++) {
+    const start = 1 + Math.floor(i * interior / buckets);
+    const end = 1 + Math.floor((i + 1) * interior / buckets);
+    let low = start, high = start;
+    for (let j = start + 1; j < end; j++) {
+      if (items[j].y < items[low].y) low = j;
+      if (items[j].y > items[high].y) high = j;
+    }
+    points.push(items[Math.min(low, high)]);
+    if (low !== high) points.push(items[Math.max(low, high)]);
+  }
+  points.push(items.at(-1));
+  return points;
+}
+
 function describeChart(data, parsed, index, headings, column, findDates, findCategory) {
   const rowIndices = data.flatMap((_, i) => parsed[index][i] === null ? [] : [i]);
   const y = axes(rowIndices.map((i) => parsed[index][i]));
@@ -144,7 +166,7 @@ function describeChart(data, parsed, index, headings, column, findDates, findCat
   return {
     defaultKind: dates && span ? "line" : category !== undefined && rows.length <= 24 ? "bar" :
       numeric ? "scatter" : "histogram",
-    bars: sample(rows), line: sample(line), scatter: sample(scatter),
+    bars: sample(rows), line: sampleLine(line), scatter: sample(scatter),
     lineBounds: [line[0].label, line.at(-1).label],
     scatterBounds: numeric?.bounds ?? [String(rowIndices[0] + 1), String(rowIndices.at(-1) + 1)],
     scatterLabel: numeric ? headings[xColumn] : "行",
