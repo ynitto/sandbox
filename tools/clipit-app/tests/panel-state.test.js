@@ -20,13 +20,8 @@ function loadWithMocks(file, mocks, globals = {}) {
   run((name) => mocks[name] ?? localRequire(name), module, path.dirname(filename), globals.setInterval);
 }
 
-const primary = "Control+Shift+F11";
-const fallback = "Control+Alt+Shift+F11";
-for (const { label, registrations, available, withInternalMetadata } of [
-  { label: "Ctrl+Shift+F11", registrations: [primary], available: primary },
-  { label: "Ctrl+Alt+Shift+F11", registrations: [primary, fallback], available: fallback, withInternalMetadata: true },
-  { label: null, registrations: [primary, fallback], available: null },
-]) {
+for (const available of [true, false]) {
+  const label = available ? "Ctrl+F7" : null;
   test(`panel starts with ${label ?? "tray only"}; external text and image reach state:get`, async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clipit-state-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -57,7 +52,7 @@ for (const { label, registrations, available, withInternalMetadata } of [
     class TestStore extends Store {
       addText(value) {
         const clip = super.addText(value);
-        if (withInternalMetadata) clip.internal = { callback: () => {} };
+        if (!available) clip.internal = { callback: () => {} };
         return clip;
       }
     }
@@ -116,7 +111,7 @@ for (const { label, registrations, available, withInternalMetadata } of [
         globalShortcut: { register: (key, callback) => {
           assert.equal(typeof callback, "function");
           attempted.push(key);
-          if (key !== available) return false;
+          if (!available) return false;
           hotkey = callback;
           return true;
         } },
@@ -132,7 +127,7 @@ for (const { label, registrations, available, withInternalMetadata } of [
     await new Promise(setImmediate);
     const initial = await api.getState();
     assert.deepEqual(initial.clips, []);
-    assert.deepEqual(attempted, registrations);
+    assert.deepEqual(attempted, ["Control+F7"]);
     assert.equal(tooltip, label ? `ClipIt (${label})` : "ClipIt");
     assert.equal(menu[0].label, label ? `表示 (${label})` : "表示");
     if (label) assert.equal(initial.lastError, null);

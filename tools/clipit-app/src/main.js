@@ -16,7 +16,7 @@ const { panelBounds, annotationBounds } = require("./panel-layout");
 const { encodePanelState } = require("./panel-state");
 
 // Leave the common paste-as-plain-text key to the foreground application.
-const PANEL_SHORTCUTS = ["Control+Shift+F11", "Control+Alt+Shift+F11"];
+const PANEL_SHORTCUT = "Control+F7";
 
 app.setName("ClipIt");
 
@@ -469,15 +469,12 @@ function start() {
     }
 
     let shortcutLabel;
-    for (const accelerator of PANEL_SHORTCUTS) {
-      try {
-        if (globalShortcut.register(accelerator, togglePanel)) {
-          shortcutLabel = accelerator.replace(/^Control/, "Ctrl");
-          break;
-        }
-      } catch {
-        // An unavailable accelerator must not make the tray inaccessible.
+    try {
+      if (globalShortcut.register(PANEL_SHORTCUT, togglePanel)) {
+        shortcutLabel = PANEL_SHORTCUT.replace(/^Control/, "Ctrl");
       }
+    } catch {
+      // The tray remains available if shortcut registration fails.
     }
 
     let trayError;
