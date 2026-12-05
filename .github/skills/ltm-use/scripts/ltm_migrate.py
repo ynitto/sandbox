@@ -60,14 +60,28 @@ def verify(staging: Path, expected: dict) -> None:
             raise RuntimeError(f"取得結果が変換結果と一致しません: {path.name}")
 
 
-def publish(expected: dict, destination: Path, registry: dict, config: dict) -> None:
-    targets = [(source, destination / source.name) for source in expected]
-    for _, target in targets:
-        if target.exists() or target.is_symlink():
-            raise RuntimeError(f"移行先に既存ファイルがあります: {target}")
+def check_destination(expected: dict, destination: Path, registry: dict,
+                      config: dict, derived_index: Path) -> None:
     if destination.is_symlink():
         raise RuntimeError(f"移行先がシンボリックリンクです: {destination}")
+    for source in expected:
+        target = destination / source.name
+        if target.exists() or target.is_symlink():
+            raise RuntimeError(f"移行先に既存ファイルがあります: {target}")
+    if not expected or not destination.parent.is_dir():
+        return
 
+    # get --id が引ける範囲は memory/ に限らない。実際のバックエンドの一覧で照合する。
+    incoming = {meta["id"]: path.name for path, (meta, _) in expected.items()}
+    for note in store_backend.store_call(config, registry, "list", derived_index=derived_index):
+        note_id = note.get("id")
+        if isinstance(note_id, str) and note_id in incoming:
+            raise RuntimeError(f"移行先に同じ ID があります: {note_id} "
+                               f"({incoming[note_id]} / {note['path']})")
+
+
+def publish(expected: dict, destination: Path, registry: dict, config: dict) -> None:
+    targets = [(source, destination / source.name) for source in expected]
     created = []
     try:
         for source, target in targets:
@@ -121,6 +135,7 @@ def main():
             staging = Path(temporary).resolve() / "store"
             expected = stage(source, staging)
             verify(staging, expected)
+            check_destination(expected, destination, registry, config, staging.with_name("destination-index"))
             if not args.dry_run:
                 if memory_utils.load_registry() != registry:
                     raise RuntimeError("検証中にレジストリの設定が変更されました")
