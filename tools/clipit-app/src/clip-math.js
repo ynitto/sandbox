@@ -108,7 +108,14 @@ function axes(values, includeZero = false) {
 
 function dateValue(text) {
   const s = text.trim();
-  if (!/^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:$|[T ])/i.test(s)) return null;
+  const parts = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|[T ])/i.exec(s);
+  if (!parts) return null;
+  // Date.parse rolls some impossible days into the next month. Validate the
+  // calendar prefix independently so time-of-day and offset parsing stay unchanged.
+  const [, year, month, day] = parts;
+  const prefix = `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+  const midnight = new Date(prefix + "T00:00:00Z");
+  if (!Number.isFinite(midnight.valueOf()) || !midnight.toISOString().startsWith(prefix)) return null;
   const number = Date.parse(s);
   return Number.isFinite(number) ? number : null;
 }

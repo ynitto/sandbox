@@ -70,6 +70,31 @@ test("long chronological line charts keep short spikes and dips within the point
   }
 });
 
+test("impossible calendar dates fall back to row order without losing numeric values", () => {
+  for (const [before, invalid, after] of [
+    ["2026-02-27", "2026-02-30", "2026-03-01"],
+    ["2026-02-27T09:00:00+09:00", "2026-02-30T09:00:00+09:00", "2026-03-01T09:00:00+09:00"],
+    ["2100/2/28", "2100/2/29", "2100/3/1"],
+  ]) {
+    const [col] = cols(`日付\t金額\n${before}\t1\n${invalid}\t2\n${after}\t3`);
+    assert.deepEqual([col.count, col.sum, col.chart.defaultKind], [3, "6", "histogram"]);
+    assert.deepEqual(col.chart.line.map(({ label, x }) => [label, x]), [["1", 0], ["2", 0.5], ["3", 1]]);
+  }
+});
+
+test("leap days, single-digit slash dates and timestamp offsets retain time-axis behavior", () => {
+  const slash = ["2024/2/28", "2024/2/29", "2024/3/1"];
+  const [leap] = cols("日付\t金額\n" + slash.map((date, i) => `${date}\t${i + 1}`).reverse().join("\n"));
+  assert.equal(leap.chart.defaultKind, "line");
+  assert.deepEqual(leap.chart.line.map(({ label }) => label), slash);
+
+  const late = "2024-03-01T03:00:00Z";
+  const early = "2024-03-01T04:00:00+09:00";
+  const [offsets] = cols(`日付\t金額\n${late}\t1\n${early}\t2`);
+  assert.equal(offsets.chart.defaultKind, "line");
+  assert.deepEqual(offsets.chart.line.map(({ label }) => label), [early, late]);
+});
+
 test("line sampling retains bucket extrema when distinct values round to the same y", () => {
   const values = Array(61).fill(50000);
   values[0] = 0;
