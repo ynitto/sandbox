@@ -1,0 +1,13 @@
+{
+  "source": "https://leanopstech.com/blog/github-copilot-model-deprecations/",
+  "updated": "2026-12-07",
+  "deprecations": [
+    {"model": "Claude Fable 5", "aliases": ["claude-fable-5"], "deprecation_date": "2026-12-14", "alternative": "Claude Fable 5.2"},
+    {"model": "Claude Haiku 4.5", "aliases": ["claude-haiku-4.5"], "deprecation_date": "2026-12-14", "alternative": "Claude Haiku 5.5"},
+    {"model": "Gemini 3.8 Flash", "aliases": ["gemini-3.8-flash"], "deprecation_date": "2026-12-14", "alternative": "Gemini 4 Hydrogen"},
+    {"model": "Gemini 4 Argon", "aliases": ["gemini-4-argon"], "deprecation_date": "2026-12-14", "alternative": "Gemini 4 Carbon"},
+    {"model": "Grok 4.6", "aliases": ["grok-4.6"], "deprecation_date": "2026-12-14", "alternative": "Grok 4.7"},
+    {"model": "Kimi K3", "aliases": ["kimi-k3"], "deprecation_date": "2026-12-14", "alternative": null},
+    {"model": "MAI-Code-1.1-Flash", "aliases": ["mai-code-1.1-flash"], "deprecation_date": "2026-12-18", "alternative": "MAI Code 2 Flash"}
+  ]
+}

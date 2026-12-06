@@ -297,7 +297,7 @@ class HubRoutingTest(Base):
         data["targets"]["sandbox"].update(routing_hint="アプリとログ", handoff_prompt="ローカルに結果を書く。")
         data["targets"]["other"].update(routing_hint="手順書とマニュアル",
                                         handoff_prompt="statemachine-use で文書用マシンを実行する。")
-        (self.box / job.TARGETS).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
         return data
 
     def enqueue(self, prompt="マニュアルの手順 3 を直して"):
@@ -356,13 +356,24 @@ class HubRoutingTest(Base):
         self.assertEqual(call("route", "--dir", str(self.hub), "--id", out.strip(), "--reject")[0],
                          job.EXIT_USAGE)
         for config in ({"default": "missing"}, {"targets": ["sandbox", "sandbox"]},
-                       {"targets": ["missing"]}, {"instructions": False}):
+                       {"targets": ["missing"]}, {"instructions": False}, {"instructions": "\ud800"}):
             with self.subTest(config=config):
                 self.write_config(**config)
                 code, out, err = self.enqueue()
                 self.assertEqual(code, job.EXIT_USAGE, err)
                 self.assertEqual(out, "")
         self.assertFalse(list((self.box / "pending").glob("*.md")))
+
+    def test_deleted_folder_is_rejected_after_classification(self):
+        self.write_config()
+        code, out, err = self.enqueue()
+        self.assertEqual(code, 0, err)
+        self.next()
+        self.b.rmdir()
+        code, output, err = call("route", "--dir", str(self.hub), "--id", out.strip(), "--to", "other")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(output, "なし\n")
+        self.assertIn("status: failed", self.result(out.strip()))
 
     def test_registration_is_rechecked_after_classification(self):
         self.write_config()

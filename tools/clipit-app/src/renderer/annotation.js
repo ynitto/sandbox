@@ -8,6 +8,9 @@ const canvas = document.getElementById("image");
 const undo = document.getElementById("undo");
 const copy = document.getElementById("copy");
 const status = document.getElementById("status");
+const hint = document.getElementById("hint");
+const defaultHint = hint.textContent;
+const maskHint = "黒塗りはコピー画像だけに適用され、元画像はクリップボード一覧に残ります。";
 const color = document.getElementById("stroke-color");
 const weight = document.getElementById("stroke-width");
 const size = document.getElementById("output-size");
@@ -63,16 +66,42 @@ function strokePath(ctx, autoColor, previewScale) {
   ctx.stroke();
 }
 
+function fillMasks(ctx, drawn, width, height, sourceWidth, sourceHeight) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#000";
+  for (const mark of drawn) {
+    if (mark.kind !== "mask") continue;
+    const left = Math.floor(mark.x * width / sourceWidth);
+    const top = Math.floor(mark.y * height / sourceHeight);
+    const right = Math.ceil((mark.x + mark.width) * width / sourceWidth);
+    const bottom = Math.ceil((mark.y + mark.height) * height / sourceHeight);
+    ctx.fillRect(left, top, right - left, bottom - top);
+  }
+}
+
 function paint(ctx, width, height, preview = false) {
   const { naturalWidth: w, naturalHeight: h } = source;
   ctx.setTransform(width / w, 0, 0, height / h, 0, 0);
   ctx.clearRect(0, 0, w, h);
   ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(source, 0, 0);
+  if (!preview && (width < w || height < h) && marks.some(({ kind }) => kind === "mask")) {
+    // Remove the covered source pixels before the resize filter can mix
+    // their colors into pixels just outside the selected rectangle.
+    const masked = document.createElement("canvas");
+    masked.width = w;
+    masked.height = h;
+    const maskCtx = masked.getContext("2d");
+    if (!maskCtx) throw new Error("黒塗り画像を作成できませんでした。");
+    maskCtx.drawImage(source, 0, 0);
+    fillMasks(maskCtx, marks, w, h, w, h);
+    ctx.drawImage(masked, 0, 0);
+  } else ctx.drawImage(source, 0, 0);
   const previewScale = preview ? canvas.getBoundingClientRect().width / w : 0;
   ctx.lineCap = ctx.lineJoin = "round";
   const fitted = preview && stroke && stroke.mode !== "auto" && fitMark(stroke.points, stroke.mode, stroke.minimum);
-  for (const mark of fitted ? [...marks, fitted] : marks) {
+  const drawn = fitted ? [...marks, fitted] : marks;
+  for (const mark of drawn) {
+    if (mark.kind === "mask") continue;
     ctx.beginPath();
     if (mark.kind === "box") ctx.rect(mark.x, mark.y, mark.width, mark.height);
     else {
@@ -88,6 +117,9 @@ function paint(ctx, width, height, preview = false) {
     const first = stroke.points[0], last = stroke.points.at(-1);
     strokePath(ctx, localColor({ ...first, toX: last.x, toY: last.y }), previewScale);
   }
+  // Cover the resized image and all annotation strokes. Paint on whole output
+  // pixels so resampling or an antialiased edge cannot show through the mask.
+  fillMasks(ctx, drawn, width, height, w, h);
 }
 
 function drawSoon() {
@@ -124,9 +156,12 @@ function position(event) {
 
 function buttons() {
   undo.disabled = saving || !marks.length;
-  copy.disabled = saving || !source;
-  copy.textContent = marks.length ? "注釈付き画像をコピー" : "画像をコピー";
-  for (const field of [color, weight, size]) field.disabled = saving || !source;
+  const masked = marks.some(({ kind }) => kind === "mask");
+  copy.disabled = saving || !source || !!stroke || (mode === "mask" && !masked);
+  copy.textContent = masked ? "黒塗り画像をコピー" : marks.length ? "注釈付き画像をコピー" : "画像をコピー";
+  hint.textContent = mode === "mask" ? "隠したい範囲をドラッグ。" + maskHint : masked ? maskHint : defaultHint;
+  size.disabled = saving || !source;
+  color.disabled = weight.disabled = saving || !source || mode === "mask";
   for (const button of modes) button.disabled = saving;
 }
 
@@ -135,6 +170,7 @@ canvas.onpointerdown = (event) => {
   canvas.setPointerCapture(event.pointerId);
   const scale = source.naturalWidth / canvas.getBoundingClientRect().width;
   stroke = { pointer: event.pointerId, mode, points: [position(event)], minimum: 7 * scale };
+  copy.disabled = true;
 };
 canvas.onpointermove = (event) => {
   if (stroke?.pointer !== event.pointerId) return;
@@ -147,21 +183,26 @@ canvas.onpointerup = (event) => {
   if (stroke?.pointer !== event.pointerId) return;
   stroke.points.push(position(event));
   const fitted = fitMark(stroke.points, stroke.mode, stroke.minimum);
-  if (fitted) marks.push({ ...fitted, color: localColor(fitted) });
-  status.textContent = fitted ? (fitted.kind === "box" ? "四角を追加しました。" : "直線を追加しました。") : "";
+  if (fitted) marks.push(fitted.kind === "mask" ? fitted : { ...fitted, color: localColor(fitted) });
+  status.textContent = stroke.mode === "mask" ?
+    (fitted ? "黒塗りを追加しました。" : "黒塗りなし。範囲を広めにドラッグしてください。") :
+    fitted ? (fitted.kind === "box" ? "四角を追加しました。" : "直線を追加しました。") : "";
   stroke = null;
   buttons();
   drawSoon();
 };
 canvas.onpointercancel = canvas.onlostpointercapture = (event) => {
   if (stroke?.pointer !== event.pointerId) return;
+  if (stroke.mode === "mask") status.textContent = "黒塗りを追加しませんでした。";
   stroke = null;
+  buttons();
   drawSoon();
 };
 
 for (const button of modes) button.onclick = () => {
   mode = button.dataset.mode;
   for (const item of modes) item.setAttribute("aria-pressed", item === button);
+  buttons();
 };
 undo.onclick = () => {
   if (saving || !marks.length) return;
@@ -191,7 +232,7 @@ for (const field of [color, weight]) field.onchange = drawSoon;
 size.onchange = updateSizeLabel;
 
 copy.onclick = async () => {
-  if (!source || saving) return;
+  if (copy.disabled || !source || saving || stroke) return;
   saving = true;
   buttons();
   status.textContent = "画像をコピーしています…";

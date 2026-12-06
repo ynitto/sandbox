@@ -2159,20 +2159,21 @@ def reply_body_hash(body: str) -> str:
 def reply_hash_mismatch(record: dict, body) -> bool:
     # ハッシュの無い移行前の送信記録は照合せず、従来どおり送る。
     stored = record.get("body_hash")
-    return bool(stored) and reply_body_hash(body or "") != stored
+    return "body_hash" in record and (not nonblank(body) or reply_body_hash(body) != stored)
 
 
 def reply_send_diverged(state: dict, record: dict) -> bool:
     # 承認した文案から本文が変わったか、送る文字列が本文から作り直したものと食い違うか。
     # ハッシュの無い移行前の送信記録は照合せず、従来どおり送る。
-    if not record.get("body_hash"):
+    if "body_hash" not in record:
         return False
     body = record.get("body") or ""
     if reply_hash_mismatch(record, body):
         return True
     pattern = state.get("pattern") or {}
     expected = reply_send_comment(pattern, body)
-    return normalize_reply_body(record.get("comment") or "") != normalize_reply_body(expected)
+    comment = record.get("comment")
+    return not isinstance(comment, str) or normalize_reply_body(comment) != normalize_reply_body(expected)
 
 
 def reply_send_comment(pattern: dict, body: str) -> str:
@@ -2560,7 +2561,11 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
                 and reply_send.get("comment") in state["held"]
                 and not reply_channel_allowed(policy, channel)):
             # 静かな時間帯に保留した返信にも、現在の経路の承認ポリシーを適用する。
-            state["held"].remove(reply_send["comment"])
+            index = reply_send.get("held_index")
+            if type(index) is int and 0 <= index < len(state["held"]):
+                state["held"].pop(index)
+            else:
+                state["held"].remove(reply_send["comment"])
             state.pop("reply_send")
             handle_reply_draft(d, state, policy, reply_send, ts, comments, previously_auto=True)
         comment_file = meta_path(d) / "hub-comment.txt"
@@ -2629,32 +2634,51 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
             reply_send["status"] = "sending"
 
         quiet = in_quiet(str(policy.get("quiet_hours") or ""), ts)
+        held_reply_changed = False
         if state["held"] and not quiet:
-            comments = list(state["held"]) + comments
+            held = state["held"]
+            if reply_send.get("status") == "sending" and reply_send.get("via") == "auto":
+                index = reply_send.get("held_index")
+                if type(index) is int and 0 <= index < len(held):
+                    if held[index] != reply_send.get("comment"):
+                        held.pop(index)
+                        held_reply_changed = True
+                elif reply_send.get("held") and reply_send.get("comment") not in held:
+                    # 古い保留記録では返信を特定できないため、保留分の配送を止める。
+                    held.clear()
+                    held_reply_changed = True
+            comments = held + comments
             state["held"] = []
 
         if (reply_send.get("status") == "sending" and reply_send.get("via") == "auto"
-                and reply_send.get("comment") in comments
-                and reply_send_diverged(state, reply_send)):
+                and (held_reply_changed or (reply_send.get("comment") in comments
+                                             and reply_send_diverged(state, reply_send)))):
             # 承認後に文案が変わっている。送らずに下書きと確認の質問に回す。
-            comments.remove(reply_send["comment"])
-            body = reply_send.get("body") or ""
+            if reply_send.get("comment") in comments:
+                comments.remove(reply_send["comment"])
+            body = reply_send.get("body")
             branch = reply_send.get("branch")
             state.pop("reply_send")
-            state["reply_draft"] = {"branch": branch, "body": body, "at": iso(ts)}
-            comments.append("承認後に返信文案が変わったため、自動送信を止めて確認に回します")
-            comments.append("返信の下書き:\n" + body)
-            handle_ask(state, {
-                "tag": "reply-send", "question": "この返信を送りますか", "options": ["送る", "送らない"],
-                "recommendation": "送る", "reason": "承認した返信文案と現在の文案が一致しないため",
-            }, ts, comments)
-            state["questions"][-1].update(reply_result="draft", reply_branch=branch)
-            append_journal(d, {"kind": "reply", "result": "draft", "branch": branch,
+            comments.append("承認後に返信文案が変わったため、自動送信を止めました")
+            result = "stopped"
+            if nonblank(body):
+                result = "draft"
+                state["reply_draft"] = {"branch": branch, "body": body, "at": iso(ts)}
+                comments.append("返信の下書き:\n" + body)
+                handle_ask(state, {
+                    "tag": "reply-send", "question": "この返信を送りますか", "options": ["送る", "送らない"],
+                    "recommendation": "送る", "reason": "承認した返信文案と現在の文案が一致しないため",
+                    "auto_follow": False,
+                }, ts, comments)
+                state["questions"][-1].update(reply_result=result, reply_branch=branch)
+            append_journal(d, {"kind": "reply", "result": result, "branch": branch,
                                "hash_mismatch": True}, ts)
             reply_send = {}
 
         if comments and quiet:
             if reply_send.get("status") == "sending" and reply_send.get("comment") in comments:
+                if reply_send.get("via") == "auto":
+                    reply_send["held_index"] = len(state["held"]) + comments.index(reply_send["comment"])
                 reply_send["held"] = True         # 送信文が保留に回った印（次回の中断判定で使う）
             state["held"].extend(comments)        # 静かにする時間帯は溜めて、明けてから書く
             comments = []

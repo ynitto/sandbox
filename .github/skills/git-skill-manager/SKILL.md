@@ -2,7 +2,7 @@
 name: git-skill-manager
 description: スキルのインストール（pull）・チーム公開（push）・品質評価・非推奨化・アーカイブなど、Gitリポジトリを介したエージェントスキルのライフサイクル管理を担う。「スキルをpullして」「スキルをpushして」「スキルをインストールして」「スキルを有効化して」「スキルを無効化して」「スキルを非推奨にして」「スキルをアーカイブして」「スキルを昇格して」などのリクエストで発動する。
 metadata:
-  version: 1.3.0
+  version: 1.4.0
   tier: core
   category: meta
   tags:
@@ -114,6 +114,7 @@ skill-creator がライセンス・セキュリティ・ネットワーク通信
 |**deps-graph** |「依存グラフを見せて」「スキルの依存関係を図示して」|
 |**deprecate**  |「スキルを非推奨にして」「○○を deprecated にして」「代替スキルを○○に変えて」|
 |**archive**    |「スキルをアーカイブして」「deprecated スキルを整理して」|
+|**model-pin-audit**|「Copilot のモデルピンを監査して」「廃止予定のモデルを確認して」|
 
 -----
 
@@ -449,6 +450,21 @@ SKILL.md フロントマターに `tier: deprecated` / `deprecated_by: <代替>`
 Deprecated 期間（2スプリント）終了後にスキルを `.github/skills/_archived/` へ移動し、レジストリの `archived_skills` へ移す。
 
 詳細 → [references/deprecation.md](references/deprecation.md)
+
+-----
+
+## model-pin-audit
+
+```bash
+python {SCRIPTS_DIR}/model_pin_audit.py .
+python {SCRIPTS_DIR}/model_pin_audit.py /path/to/repo --within-days 14 --json
+```
+
+Copilot のエージェント、プロンプト、設定、ワークフローを走査する。既定では廃止済みと今後30日以内に廃止されるモデル、およびフォールバックのない必須モデル指定を検出する。
+
+廃止表は [references/model-deprecations.json](references/model-deprecations.json) を手で更新する。`--deprecations PATH` で別のローカル廃止表を指定できる。監査はネットワーク取得を行わず、月次チェックや CI、Dagu に組み込める。
+
+終了コードは `0` が検出なし、`1` が検出あり、`2` が引数・入出力・廃止表の形式エラーを表す。
 
 -----
 

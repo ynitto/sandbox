@@ -94,3 +94,14 @@ test("leap days, single-digit slash dates and timestamp offsets retain time-axis
   assert.equal(offsets.chart.defaultKind, "line");
   assert.deepEqual(offsets.chart.line.map(({ label }) => label), [early, late]);
 });
+
+test("line sampling retains bucket extrema when distinct values round to the same y", () => {
+  const values = Array(61).fill(50000);
+  values[0] = 0;
+  values[60] = 100000;
+  values[29] = 50001;
+  values[30] = 50002;
+  const { line } = cols("値\n" + values.join("\n"))[0].chart;
+  assert.deepEqual(line.filter(({ i }) => i === 29 || i === 30).map(({ i, y }) => [i, y]),
+    [[29, 0.5], [30, 0.5]]);
+});

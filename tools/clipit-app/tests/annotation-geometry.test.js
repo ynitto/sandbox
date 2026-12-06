@@ -28,3 +28,11 @@ test("two-point box drag works in reverse; small gestures never produce marks", 
   assert.equal(fitMark(points([20, 20], [22, 23])), null);
   assert.equal(fitMark(points([20, 20], [22, 100]), "box"), null);
 });
+
+test("mask is a distinct rectangle defined by drag endpoints in either direction", () => {
+  const corners = points([90, 60], [19, 2], [20, 12]);
+  const expected = { kind: "mask", x: 20, y: 12, width: 70, height: 48 };
+  assert.deepEqual(fitMark(corners, "mask"), expected);
+  assert.deepEqual(fitMark(corners.reverse(), "mask"), expected);
+  assert.equal(fitMark(points([20, 20], [22, 100]), "mask"), null);
+});
