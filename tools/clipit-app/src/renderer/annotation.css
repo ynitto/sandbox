@@ -18,3 +18,21 @@ button[aria-pressed="true"] { background: color-mix(in srgb, #1375d7 20%, Canvas
 #copy { background: #075cad; color: #fff; border-color: #075cad; }
 #stage { min-height: 0; display: grid; place-items: center; overflow: hidden; padding: 8px; background: color-mix(in srgb, CanvasText 6%, Canvas); }
 canvas { display: block; cursor: crosshair; touch-action: none; box-shadow: 0 1px 8px #0004; background: Canvas; }
+#stroke-settings-button { anchor-name: --stroke-settings-button; }
+#stroke-settings {
+  position: fixed;
+  position-anchor: --stroke-settings-button;
+  position-area: bottom span-left;
+  position-try-fallbacks: flip-inline;
+  max-width: calc(100vw - 1rem);
+  inset: auto;
+  margin: .25rem 0 0;
+  padding: .55rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+  box-shadow: 0 4px 20px #0003;
+}
+#stroke-settings:popover-open { display: grid; gap: .4rem; }
+#stroke-settings label { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }

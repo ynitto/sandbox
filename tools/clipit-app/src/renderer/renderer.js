@@ -54,7 +54,19 @@ function perform(action) {
   };
 }
 
+function closePopover(id) {
+  const popover = byId(id);
+  if (popover.matches(":popover-open")) popover.hidePopover();
+}
+
+for (const id of ["filters", "quick-formats", "clip-more"]) {
+  byId(id).addEventListener("click", (event) => {
+    if (event.target.closest("button")) closePopover(id);
+  }, { capture: true });
+}
+
 function selectTab(id) {
+  if (id !== "history") for (const popover of ["filters", "quick-formats", "clip-more"]) closePopover(popover);
   activeTab = id;
   for (const tab of tabs) {
     const panel = byId(tab.getAttribute("aria-controls"));
@@ -88,15 +100,19 @@ keepOpen.onclick = perform(async () => {
   const value = await request(api.setKeepOpen(keepOpen.getAttribute("aria-pressed") !== "true"));
   keepOpen.setAttribute("aria-pressed", value);
 });
-byId("toggle-details").onclick = () => {
-  details.hidden = !details.hidden;
-  byId("toggle-details").setAttribute("aria-expanded", !details.hidden);
-  if (details.hidden) closeTags();
-  else selectClip(selectedId);
+function showDetails(show) {
+  details.hidden = !show;
+  byId("toggle-details").setAttribute("aria-expanded", show);
+  byId("toggle-details").textContent = show ? "詳細を閉じる" : "詳細を表示";
+  if (show) selectClip(selectedId);
+  else closeTags();
   updatePanelSize();
-};
+}
+
+byId("toggle-details").onclick = () => showDetails(details.hidden);
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !event.isComposing) {
+  if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229 &&
+      !document.querySelector(":popover-open")) {
     event.preventDefault();
     void perform(() => request(api.hide()))();
   }
@@ -126,15 +142,23 @@ function selectedClip() {
 function updateActions() {
   const clip = selectedClip();
   byId("quick-actions").hidden = !clip;
-  byId("quick-text").hidden = clip?.kind !== "text";
-  byId("quick-image").hidden = clip?.kind !== "image";
+  const isText = clip?.kind === "text";
+  const isImage = clip?.kind === "image";
+  for (const id of ["translate", "quick-note", "formats-button"]) byId(id).hidden = !isText;
+  for (const id of ["annotate", "ocr", "open-paint"]) byId(id).hidden = !isImage;
   byId("quick-note").disabled = savingNotes;
-  byId("quick-tools").disabled = !byId("output-format").options.length;
+  byId("formats-button").disabled = toolBusy || !byId("output-format").options.length;
+  byId("quick-tools").disabled = toolBusy;
   const data = mathContext?.clip.id === clip?.id ? mathContext?.data : null;
-  byId("quick-calc").textContent = data?.kind === "table" ? "表を集計" : "電卓で計算";
+  const quickCalc = byId("quick-calc");
+  quickCalc.hidden = !isText || !data;
+  quickCalc.textContent = data?.kind === "table" ? "表を集計" : "計算を見る";
+  byId("manual-clip-calc").hidden = !isText || Boolean(data);
   const quickMath = byId("quick-math-copy");
-  quickMath.hidden = !(data?.kind === "expression" || data?.columns?.length === 1);
-  quickMath.textContent = data?.kind === "table" ? "合計をコピー" : "答えをコピー";
+  const value = data?.kind === "expression" ? data.value : data?.columns?.length === 1 ? data.columns[0].sum : null;
+  quickMath.hidden = !isText || value == null;
+  quickMath.textContent = (data?.kind === "table" ? "合計" : "答え") + "をコピー";
+  quickMath.title = value == null ? "" : String(value);
   byId("paste-clip").disabled = byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
@@ -149,6 +173,10 @@ function closeTags() {
 
 function selectClip(id, scroll = false, explicit = false) {
   const changed = id !== selectedId;
+  if (changed) {
+    closePopover("quick-formats");
+    closePopover("clip-more");
+  }
   selectedId = id;
   if (editingId && editingId !== id) closeTags();
   for (const row of historyList.children) {
@@ -184,6 +212,9 @@ function renderHistory(preferredId = selectedId) {
   tags.replaceChildren(new Option("すべてのタグ", ""), ...labels.map((label) => new Option(label, label)));
   tags.value = labels.includes(tag) ? tag : "";
   const query = byId("search").value.trim().toLowerCase();
+  const isFiltered = tags.value !== "" || byId("order").value !== "newest";
+  byId("filters-button").classList.toggle("filter-active", isFiltered);
+  byId("filters-button").textContent = isFiltered ? "絞り込み中" : "絞り込み";
   const ordered = byId("order").value === "oldest" ? [...clips].reverse() : [...clips];
   visibleClips = ordered.filter((clip) =>
     (!tags.value || clip.tags.includes(tags.value)) &&
@@ -193,7 +224,7 @@ function renderHistory(preferredId = selectedId) {
   thumbnails.disconnect();
   historyList.replaceChildren();
   const empty = byId("empty-history");
-  empty.textContent = clips.length ? "条件に一致するコピーがありません。「最新へ」で絞り込みを解除できます。" :
+  empty.textContent = clips.length ? "条件に一致するコピーがありません。「絞り込み」の「最新へ」で条件を解除できます。" :
     "他のアプリでコピーしたテキストや画像がここに並びます。";
   empty.hidden = Boolean(visibleClips.length);
   for (const clip of visibleClips) {
@@ -233,7 +264,7 @@ function renderHistory(preferredId = selectedId) {
 }
 
 byId("search").oninput = tags.onchange = byId("order").onchange = () => renderHistory();
-historyList.onkeydown = performHistoryKey;
+historyList.onkeydown = byId("search").onkeydown = performHistoryKey;
 historyList.addEventListener("wheel", (event) => {
   if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) ||
       historyList.scrollWidth <= historyList.clientWidth) return;
@@ -245,11 +276,13 @@ historyList.addEventListener("wheel", (event) => {
 }, { passive: false });
 
 function performHistoryKey(event) {
-  if (event.isComposing) return;
+  if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.key === "Enter" && selectedId) {
     void perform(() => request(api.paste(selectedId)))(event);
   }
-  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
+  const steps = { ArrowUp: -1, ArrowDown: 1 };
+  if (event.currentTarget !== byId("search")) Object.assign(steps, { ArrowLeft: -1, ArrowRight: 1 });
+  const step = steps[event.key];
   if (!step || !visibleClips.length) return;
   event.preventDefault();
   const current = visibleClips.findIndex((clip) => clip.id === selectedId);
@@ -260,6 +293,7 @@ function performHistoryKey(event) {
 byId("edit-tags").onclick = () => {
   const clip = selectedClip();
   if (!clip) return;
+  if (details.hidden) showDetails(true);
   editingId = clip.id;
   byId("tag-input").value = clip.tags.join(", ");
   tagForm.hidden = false;
@@ -279,7 +313,7 @@ byId("pin").onclick = perform(() => {
 byId("delete-clip").onclick = perform(() => request(api.deleteClip(selectedId)));
 byId("paste-clip").onclick = perform(() => request(api.paste(selectedId)));
 byId("annotate").onclick = perform(() => request(api.annotate(selectedId)));
-byId("quick-calc").onclick = perform(async () => {
+byId("quick-calc").onclick = byId("manual-clip-calc").onclick = perform(async () => {
   const clip = selectedClip();
   if (clip?.kind !== "text") return;
   selectTab("calc");
@@ -306,16 +340,20 @@ byId("quick-note").onclick = perform(async () => {
   await saveNotes([...notes, { text: clip.text.trim(), checked: false }]);
   status("選択したテキストをメモに追加しました。");
 });
-byId("quick-tools").onclick = () => {
+function prepareClipConversion(format) {
   const clip = selectedClip();
-  if (clip?.kind !== "text" || toolBusy) return;
+  if (clip?.kind !== "text" || toolBusy) return false;
   byId("stdin").value = clip.text;
   byId("command").value = "";
-  if (/^\s*(?:\[|\{)/.test(clip.text)) byId("output-format").value = "json";
-  else if (clip.text.includes("\t")) byId("output-format").value = "tsv";
-  else byId("output-format").value = "raw";
+  byId("output-format").value = format ?? (/^\s*(?:\[|\{)/.test(clip.text) ? "json" :
+    clip.text.includes("\t") ? "tsv" : "raw");
   clearToolOutput();
   updateUsage();
+  return true;
+}
+
+byId("quick-tools").onclick = () => {
+  if (!prepareClipConversion()) return;
   selectTab("tools");
   byId("output-format").focus();
 };
@@ -755,6 +793,7 @@ async function runTool(copy) {
   const argv = name ? splitArguments(byId("argv").value) : [];
   const stdin = byId("stdin").value;
   toolBusy = true;
+  updateActions();
   byId("tool-fields").disabled = true;
   status(name ? "コマンドを実行しています…" : "データを変換しています…");
   try {
@@ -765,6 +804,7 @@ async function runTool(copy) {
   } finally {
     toolBusy = false;
     byId("tool-fields").disabled = false;
+    updateActions();
   }
 }
 byId("tool-form").onsubmit = perform(() => runTool(true));
@@ -803,6 +843,15 @@ async function loadCommands() {
     appendGroup("その他のdevkitコマンド", commands.filter(({ name }) => !groups.some(({ names }) => names.includes(name))));
     byId("command").replaceChildren(...items);
     byId("output-format").replaceChildren(...result.formats.map(({ id, label }) => new Option(label, id)));
+    byId("quick-format-options").replaceChildren(...result.formats.map(({ id, label }) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.onclick = perform(async () => {
+        if (prepareClipConversion(id)) await runTool(true);
+      });
+      return button;
+    }));
     byId("tool-fields").disabled = false;
     updateUsage();
     updateActions();
@@ -869,13 +918,12 @@ updateActions();
 api.onClipsChanged(() => { void refresh(); });
 api.onPanelShown((reopening) => {
   if (reopening) {
-    details.hidden = true;
-    byId("toggle-details").setAttribute("aria-expanded", "false");
-    closeTags();
+    for (const popover of ["filters", "quick-formats", "clip-more"]) closePopover(popover);
+    showDetails(false);
     selectTab("history");
     revealLatestCopies();
   }
-  if (activeTab === "history" && tagForm.hidden) historyList.focus({ preventScroll: true });
+  if (activeTab === "history" && tagForm.hidden) byId("search").focus({ preventScroll: true });
 });
 void refresh();
 void loadCommands();

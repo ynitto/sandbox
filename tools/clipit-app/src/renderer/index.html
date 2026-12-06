@@ -25,41 +25,47 @@
   <main>
     <section id="history" role="tabpanel" aria-labelledby="tab-history">
       <div class="row history-tools">
-        <input id="search" type="search" placeholder="コピーを検索" aria-label="コピーを検索">
-        <select id="tags" aria-label="タグ絞り込み"></select>
-        <select id="order" aria-label="並び順">
-          <option value="newest">新しい順</option>
-          <option value="oldest">古い順</option>
-        </select>
-        <button id="latest-clips" title="絞り込みを解除して最新のコピーに戻る">最新へ</button>
-        <button id="toggle-details" aria-expanded="false" aria-controls="details">詳細</button>
+        <input id="search" type="search" placeholder="コピーを検索" aria-label="コピーを検索" title="上下キーで選択、Enterで貼り付け">
+        <button id="filters-button" type="button" popovertarget="filters">絞り込み</button>
+        <div id="filters" class="popover" popover role="group" aria-label="絞り込みと並び順">
+          <label>タグ <select id="tags" aria-label="タグ絞り込み"></select></label>
+          <label>並び順 <select id="order" aria-label="並び順">
+            <option value="newest">新しい順</option>
+            <option value="oldest">古い順</option>
+          </select></label>
+          <button id="latest-clips" title="絞り込みを解除して最新のコピーに戻る">最新へ</button>
+        </div>
       </div>
       <div class="history-content">
         <div id="clips" role="listbox" tabindex="0" aria-label="コピーした項目" aria-orientation="horizontal"></div>
         <p id="empty-history" hidden></p>
       </div>
       <div id="quick-actions" class="row" role="group" aria-label="選択中のクリップを処理" hidden>
-        <button id="paste-clip">貼り直す</button>
-        <div id="quick-text" class="row" hidden>
-          <button id="quick-calc" title="選択中のコピーを式として計算">電卓で計算</button>
-          <button id="quick-math-copy" hidden>答えをコピー</button>
+        <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）">貼り付け</button>
+        <button id="quick-math-copy" hidden>答えをコピー</button>
+        <button id="quick-calc" hidden>計算</button>
+        <button id="formats-button" type="button" popovertarget="quick-formats" hidden>変換 ▾</button>
+        <button id="annotate" title="拡大表示・注釈・リサイズ" hidden>画像を開く</button>
+        <button id="clip-more-button" type="button" popovertarget="clip-more">その他 ▾</button>
+        <div id="quick-formats" class="popover" popover role="group" aria-label="形式を選んでコピー">
+          <strong>形式を選んでコピー</strong>
+          <div id="quick-format-options" class="format-options"></div>
+          <button id="quick-tools" type="button">設定・プレビュー…</button>
+        </div>
+        <div id="clip-more" class="popover" popover role="group" aria-label="選択中のコピーのその他の操作">
+          <button id="toggle-details" aria-expanded="false" aria-controls="details">詳細を表示</button>
+          <button id="manual-clip-calc" hidden>電卓で計算</button>
           <button id="translate" title="翻訳サービスに選択中のテキストを送信">翻訳</button>
           <button id="quick-note">メモに追加</button>
-          <button id="quick-tools">貼り付け用に変換</button>
-        </div>
-        <div id="quick-image" class="row" hidden>
-          <button id="annotate" title="拡大表示・注釈・リサイズ">画像を開く</button>
           <button id="ocr">文字読み取り</button>
+          <button id="open-paint">ペイントで開く</button>
+          <button id="edit-tags">タグ編集</button>
+          <button id="pin">ピン留め</button>
+          <button id="delete-clip" class="destructive">削除</button>
         </div>
       </div>
       <div id="details" hidden>
         <div id="preview" tabindex="0" aria-label="プレビュー"></div>
-        <div class="row">
-          <button id="edit-tags">タグ編集</button>
-          <button id="pin">ピン留め</button>
-          <button id="delete-clip">削除</button>
-          <button id="open-paint">ペイントで開く</button>
-        </div>
         <form id="tag-form" class="row" hidden>
           <input id="tag-input" class="grow" placeholder="カンマ区切りで入力" aria-label="タグ">
           <button>保存</button>
@@ -92,15 +98,16 @@
       <form id="calc-form" class="row">
         <input id="expression" class="grow" placeholder="例  (12 + 8) × 50%" aria-label="式">
         <button>計算</button>
-        <button id="copy-answer" type="button">答えをコピー</button>
-        <button id="save-calc" type="button">式と答えをクリップに追加</button>
+        <button id="copy-answer" type="button" class="primary">答えをコピー</button>
+        <button id="save-calc" type="button" title="式と答えをクリップボード一覧に追加">履歴に追加</button>
       </form>
       <output id="answer"></output>
       <div id="table-stats" hidden>
         <div class="row">
           <label>集計する列 <select id="stat-column"></select></label>
           <label id="stat-header-option"><input id="stat-header" type="checkbox"> 先頭行は見出し</label>
-          <button id="copy-stats">全列の統計をTSVでコピー</button>
+          <button id="copy-stats">統計をコピー（TSV）</button>
+          <button id="copy-chart" type="button" class="primary">グラフ画像をコピー</button>
         </div>
         <p id="stat-row-count"></p>
         <div id="stat-values" class="stats-grid"></div>
@@ -114,7 +121,6 @@
               <option value="line">折れ線</option>
               <option value="scatter">散布図</option>
             </select></label>
-            <button id="copy-chart" type="button">グラフ画像をコピー</button>
           </div>
           <canvas id="stat-plot" width="960" height="440" role="img"></canvas>
         </details>

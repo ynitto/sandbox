@@ -161,7 +161,10 @@ function buttons() {
   copy.textContent = masked ? "黒塗り画像をコピー" : marks.length ? "注釈付き画像をコピー" : "画像をコピー";
   hint.textContent = mode === "mask" ? "隠したい範囲をドラッグ。" + maskHint : masked ? maskHint : defaultHint;
   size.disabled = saving || !source;
-  color.disabled = weight.disabled = saving || !source || mode === "mask";
+  const settings = document.getElementById("stroke-settings");
+  const disabled = saving || !source || mode === "mask";
+  if (disabled && settings.matches(":popover-open")) settings.hidePopover();
+  document.getElementById("stroke-settings-button").disabled = color.disabled = weight.disabled = disabled;
   for (const button of modes) button.disabled = saving;
 }
 
@@ -216,8 +219,11 @@ function cancel() {
 }
 document.getElementById("cancel").onclick = cancel;
 document.addEventListener("keydown", (event) => {
-  if (event.isComposing) return;
-  if (event.key === "Escape") { event.preventDefault(); cancel(); }
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Escape" && !document.querySelector(":popover-open")) {
+    event.preventDefault();
+    cancel();
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
     event.preventDefault();
     undo.onclick();
