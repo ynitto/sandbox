@@ -814,6 +814,40 @@ sandbox フォルダのセッション
 
 ### 振り先をセッションに選ばせる（`--to auto`）
 
+ハブの振り分けを繰り返し使うなら、受け箱 `.copilot-jobs/targets.json` に判断の補助と引き渡す指示を置けます。以下は例です。
+
+```json
+{
+  "routing": {
+    "targets": ["app", "docs"],
+    "instructions": "本番設定の変更は担当に回さない。文書だけの変更は docs、実装・調査は app。"
+  },
+  "targets": {
+    "app": {
+      "dir": "C:/work/app",
+      "routing_hint": "業務アプリの実装、調査、テスト",
+      "handoff_prompt": "statemachine-use を使い、.statemachine/teams-intake/workflow.yaml を実行。結果はローカルに保存する。"
+    },
+    "docs": {
+      "dir": "C:/work/docs",
+      "routing_hint": "手順書やマニュアルの編集",
+      "handoff_prompt": "既存の文書を先に確認し、変更案と根拠をローカルに残す。"
+    }
+  }
+}
+```
+
+```powershell
+python C:/tools/goalie/goalie.py job run --dir C:/work/hub --to auto --no-wait --prompt-file request.md
+```
+
+- **選ぶ設定**: `routing.targets` に候補の登録名、`routing.instructions` に優先順位・対象外などを書く。ハブのエージェントが依頼本文と `routing_hint`（省略時は `description`）を参考に選ぶ。コードでキーワード判定したり、本文中のパスを宛先に使ったりしない。
+- **渡す設定**: 選ばれた宛先の `handoff_prompt` だけを、元の依頼と分けて渡す。ハブが選ぶときに他の宛先の実行指示は見せない。元の依頼は残し、宛先側からは `finish --note` でローカル成果物の場所も返せる。GitLab は不要。
+- **該当なし**: `routing.default` を候補名で指定すれば未該当時の振り先になる。省略時はハブが `route --reject` で止め、理由を結果に残す。設定を信頼できる管理者だけが変更できるようにすること。判断補助はアクセス制御ではない。
+- **適用範囲**: 設定は `--to auto` かつ `--choices-file` なしの依頼に適用。投入時の候補と指示を使い、選択時に登録先を再確認する。固定の `--to 名前` や下記の明示的な候補ファイルは従来どおり。既存の Teams ブリッジは従来どおり独自の依頼文と候補を作るので、この設定だけでは挙動を変更しない。
+
+#### 依頼ごとに候補を変える（`--choices-file`）
+
 振り先を決めずに置き、自動実行のセッションに候補から選ばせることもできます。候補は JSON で渡します。
 
 ```json
