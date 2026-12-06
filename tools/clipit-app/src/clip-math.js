@@ -102,7 +102,7 @@ function axes(values, includeZero = false) {
     if (number > max) max = number;
   }
   const place = (number) => max === min ? 0.5 : Number((number - min) * 10_000n / (max - min)) / 10_000;
-  return { positions: numbers.map(place), bounds: [stringify(min, scale), stringify(max, scale)],
+  return { numbers, positions: numbers.map(place), bounds: [stringify(min, scale), stringify(max, scale)],
     baseline: includeZero ? place(0n) : undefined };
 }
 
@@ -121,7 +121,7 @@ function sample(items) {
 
 // Uniform sampling can erase a short spike or dip in a line chart. Retain
 // both extrema of each interior bucket, in series order, plus both endpoints.
-function sampleLine(items) {
+function sampleLine(items, numbers) {
   if (items.length <= 60) return items;
   const buckets = 29; // 2 endpoints + up to 2 points per bucket
   const interior = items.length - 2;
@@ -131,8 +131,8 @@ function sampleLine(items) {
     const end = 1 + Math.floor((i + 1) * interior / buckets);
     let low = start, high = start;
     for (let j = start + 1; j < end; j++) {
-      if (items[j].y < items[low].y) low = j;
-      if (items[j].y > items[high].y) high = j;
+      if (numbers[items[j].j] < numbers[items[low].j]) low = j;
+      if (numbers[items[j].j] > numbers[items[high].j]) high = j;
     }
     points.push(items[Math.min(low, high)]);
     if (low !== high) points.push(items[Math.max(low, high)]);
@@ -166,7 +166,7 @@ function describeChart(data, parsed, index, headings, column, findDates, findCat
   return {
     defaultKind: dates && span ? "line" : category !== undefined && rows.length <= 24 ? "bar" :
       numeric ? "scatter" : "histogram",
-    bars: sample(rows), line: sampleLine(line), scatter: sample(scatter),
+    bars: sample(rows), line: sampleLine(line, y.numbers), scatter: sample(scatter),
     lineBounds: [line[0].label, line.at(-1).label],
     scatterBounds: numeric?.bounds ?? [String(rowIndices[0] + 1), String(rowIndices.at(-1) + 1)],
     scatterLabel: numeric ? headings[xColumn] : "行",
