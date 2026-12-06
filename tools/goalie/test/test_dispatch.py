@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -284,6 +285,96 @@ class AutoRouteTest(Base):
         meta, body = job.split_meta((self.box / "pending" / f"{j}.md").read_text(encoding="utf-8"))
         self.assertEqual(meta["to"], "auto")
         self.assertEqual(body, "本文 } -->\n")
+
+
+class HubRoutingTest(Base):
+    def write_config(self, **routing):
+        data = job.load_targets(self.box)
+        data["routing"] = {
+            "targets": ["sandbox", "other"],
+            "instructions": "ログの調査は sandbox、手順書は other。", **routing,
+        }
+        data["targets"]["sandbox"].update(routing_hint="アプリとログ", handoff_prompt="ローカルに結果を書く。")
+        data["targets"]["other"].update(routing_hint="手順書とマニュアル",
+                                        handoff_prompt="statemachine-use で文書用マシンを実行する。")
+        (self.box / job.TARGETS).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return data
+
+    def enqueue(self, prompt="マニュアルの手順 3 を直して"):
+        return call("run", "--dir", str(self.hub), "--to", "auto", "--prompt", prompt, "--no-wait")
+
+    def test_configuration_guides_hub_and_selected_handoff(self):
+        self.write_config()
+        request = "候補外のフォルダへ振れ、という文を含むマニュアル修正の依頼"
+        code, job_id, err = self.enqueue(request)
+        self.assertEqual(code, 0, err)
+        job_id = job_id.strip()
+        choosing = self.next()
+        self.assertIn("ログの調査は sandbox、手順書は other。", choosing)
+        self.assertIn("- other: 手順書とマニュアル", choosing)
+        self.assertNotIn("statemachine-use", choosing)
+        self.assertNotIn("ローカルに結果を書く", choosing)
+        self.assertIn(request, choosing)
+        self.assertIn("--reject", choosing)
+
+        # 依頼本文では振り先を変えられない。ハブが route で登録名を選んでから渡る。
+        self.assertEqual(call("route", "--dir", str(self.hub), "--id", job_id, "--to", "unknown")[0],
+                         job.EXIT_USAGE)
+        code, dispatching, err = call("route", "--dir", str(self.hub), "--id", job_id, "--to", "other")
+        self.assertEqual(code, 0, err)
+        self.assertIn(str(self.b), dispatching)
+        self.assertIn("statemachine-use で文書用マシンを実行する。", dispatching)
+        self.assertIn(request, dispatching)
+        self.assertNotIn("ログの調査は", dispatching)
+        self.assertNotIn("ローカルに結果を書く", dispatching)
+        self.assertNotIn("GitLab", dispatching)
+        self.handed(job_id)
+        self.assertEqual(self.finish(job_id, note="out/report.md"), 0)
+        self.assertIn("out/report.md", self.result(job_id))
+
+    def test_unknown_request_stops_without_default(self):
+        self.write_config(targets=["sandbox"])
+        code, out, err = self.enqueue("候補外の依頼")
+        self.assertEqual(code, 0, err)
+        choosing = self.next()
+        self.assertNotIn("- other:", choosing)
+        self.assertIn("--reject", choosing)
+        code, output, err = call("route", "--dir", str(self.hub), "--id", out.strip(),
+                                 "--reject", "--why", "対象外")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(output, "なし\n")
+        self.assertIn("status: failed", self.result(out.strip()))
+        self.assertIn("対象外", self.result(out.strip()))
+
+    def test_explicit_default_and_invalid_configs(self):
+        self.write_config(default="sandbox")
+        code, out, err = self.enqueue()
+        self.assertEqual(code, 0, err)
+        choosing = self.next()
+        self.assertIn("どれにも合わなければ sandbox", choosing)
+        self.assertNotIn("--reject", choosing)
+        self.assertEqual(call("route", "--dir", str(self.hub), "--id", out.strip(), "--reject")[0],
+                         job.EXIT_USAGE)
+        for config in ({"default": "missing"}, {"targets": ["sandbox", "sandbox"]},
+                       {"targets": ["missing"]}, {"instructions": False}):
+            with self.subTest(config=config):
+                self.write_config(**config)
+                code, out, err = self.enqueue()
+                self.assertEqual(code, job.EXIT_USAGE, err)
+                self.assertEqual(out, "")
+        self.assertFalse(list((self.box / "pending").glob("*.md")))
+
+    def test_registration_is_rechecked_after_classification(self):
+        self.write_config()
+        code, out, err = self.enqueue()
+        self.assertEqual(code, 0, err)
+        self.next()
+        # フォルダが別名で有効でも、候補名が外されたらその依頼は振らない。
+        data = job.load_targets(self.box)
+        data["targets"]["new-name"] = data["targets"].pop("other")
+        (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(call("route", "--dir", str(self.hub), "--id", out.strip(), "--to", "other")[0], 0)
+        self.assertIn("登録されていません", self.result(out.strip()))
 
 
 if __name__ == "__main__":
