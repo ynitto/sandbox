@@ -69,3 +69,14 @@ test("long chronological line charts keep short spikes and dips within the point
     assert.ok(chart.line.every(({ x }, i) => !i || x > chart.line[i - 1].x));
   }
 });
+
+test("line sampling retains bucket extrema when distinct values round to the same y", () => {
+  const values = Array(61).fill(50000);
+  values[0] = 0;
+  values[60] = 100000;
+  values[29] = 50001;
+  values[30] = 50002;
+  const { line } = cols("値\n" + values.join("\n"))[0].chart;
+  assert.deepEqual(line.filter(({ i }) => i === 29 || i === 30).map(({ i, y }) => [i, y]),
+    [[29, 0.5], [30, 0.5]]);
+});

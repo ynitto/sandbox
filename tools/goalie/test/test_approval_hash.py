@@ -105,6 +105,39 @@ class ApprovalHashTest(unittest.TestCase):
         rows = [row for row in goalie.json_lines(self.folder / "journal.jsonl") if row["kind"] == "reply"]
         self.assertTrue(rows[-1]["hash_mismatch"])
 
+    def test_held_reply_checks_both_copies_before_delivery(self):
+        for field in ("comment", "queue"):
+            with self.subTest(field=field):
+                state = self.hold_reply()
+                if field == "comment":
+                    state["reply_send"]["comment"] = self.changed_body
+                else:
+                    state["held"][0] = self.changed_body
+                state["held"].append("別のお知らせ")
+                goalie.save_state(self.folder, state)
+                state = self.act()
+                self.assertNotIn("reply_send", state)
+                self.assertEqual(state["reply_draft"]["body"], self.body)
+                self.assertNotIn(self.changed_body, self.comment_text())
+                self.assertIn("別のお知らせ", self.comment_text())
+                goalie.write_json(self.policy_path, {})
+                self.ts += 3600
+
+    def test_invalid_hash_is_not_treated_as_legacy(self):
+        state = self.hold_reply()
+        state["reply_send"].update(body=self.changed_body, body_hash=None)
+        goalie.save_state(self.folder, state)
+        self.assert_mismatch_draft(self.act())
+
+    def test_non_string_held_body_stops_without_creating_a_draft(self):
+        state = self.hold_reply()
+        state["reply_send"]["body"] = 123
+        goalie.save_state(self.folder, state)
+        state = self.act()
+        self.assertNotIn("reply_send", state)
+        self.assertFalse(state.get("reply_draft"))
+        self.assertNotIn(self.body, self.comment_text())
+
     def test_held_reply_with_only_formatting_changes_sends(self):
         state = self.hold_reply()
         state["reply_send"]["body"] = "ありがとうございます。  \r\n承知しました。\t"
@@ -115,6 +148,7 @@ class ApprovalHashTest(unittest.TestCase):
     def test_legacy_held_reply_without_hash_sends(self):
         state = self.hold_reply()
         del state["reply_send"]["body_hash"]
+        del state["reply_send"]["held_index"]
         state["reply_send"]["body"] = self.changed_body
         goalie.save_state(self.folder, state)
         reply = self.act()["reply_send"]

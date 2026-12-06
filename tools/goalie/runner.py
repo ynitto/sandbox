@@ -411,7 +411,8 @@ def route(box: Path, job_id: str, name: "str | None", why: str = "") -> str:
     try:
         if meta.get("configured_route"):
             registered = targets(box).get(name)
-            allowed = registered is not None and norm(registered) == norm(choice["dir"])
+            allowed = (registered is not None and Path(registered).is_absolute()
+                       and Path(registered).is_dir() and norm(registered) == norm(choice["dir"]))
         else:
             allowed = allowed_target(box, choice["dir"])
     except (OSError, ValueError) as error:
@@ -727,6 +728,7 @@ def config_text(data: dict, key: str, prefix: str, limit: int) -> str:
     value = data.get(key, "")
     if not isinstance(value, str) or len(value) > limit:
         raise ValueError(f"{prefix}.{key} は {limit} 文字以内の文字列にしてください")
+    value.encode("utf-8")
     return value.strip()
 
 
@@ -752,9 +754,11 @@ def load_hub_choices(box: Path) -> dict:
         if not isinstance(folder, str) or not Path(folder).is_absolute() or not Path(folder).is_dir():
             raise ValueError(f"候補 {name} の絶対パスを targets.json に登録してください（存在するフォルダのみ）")
         hint = config_text(spec, "routing_hint", f"targets.{name}", 2000)
+        description = hint or str(spec.get("description") or "")[:300]
+        description.encode("utf-8")
         choices[name] = {
             "dir": str(Path(folder).resolve()),
-            "description": hint or str(spec.get("description") or "")[:300],
+            "description": description,
             "handoff_prompt": config_text(spec, "handoff_prompt", f"targets.{name}", 8000),
         }
     return {"default": default, "choices": choices, "configured_route": True, "routing_instructions": instructions}
