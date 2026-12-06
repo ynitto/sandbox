@@ -11,19 +11,20 @@
 </head>
 <body>
   <header class="panel-bar">
-    <strong>ClipIt</strong>
-    <nav aria-label="機能" role="tablist">
-      <button id="tab-history" role="tab" aria-controls="history" aria-selected="true">クリップボード</button>
-      <button id="tab-paint" role="tab" aria-controls="paint" aria-selected="false" tabindex="-1">ペイント</button>
-      <button id="tab-notes" role="tab" aria-controls="notes" aria-selected="false" tabindex="-1">メモ</button>
-      <button id="tab-calc" role="tab" aria-controls="calc" aria-selected="false" tabindex="-1">電卓</button>
-      <button id="tab-tools" role="tab" aria-controls="tools" aria-selected="false" tabindex="-1">ツール</button>
-    </nav>
+    <button id="back" type="button" hidden>‹ 戻る</button>
+    <h1 id="view-title">クリップボード</h1>
+    <button id="workspaces-button" type="button" popovertarget="workspaces">ツール ▾</button>
+    <div id="workspaces" class="popover" popover role="group" aria-label="単独で使うツール">
+      <button data-view="notes">メモを開く</button>
+      <button data-view="calc">電卓を開く</button>
+      <button data-view="tools">データ生成・変換</button>
+      <button data-view="paint">ペイントを開く</button>
+    </div>
     <button id="keep-open" aria-pressed="false" title="他のウィンドウを操作してもパネルを残す">表示を固定</button>
     <button id="hide" aria-label="パネルを隠す" title="パネルを隠す（Esc）">隠す</button>
   </header>
-  <main>
-    <section id="history" role="tabpanel" aria-labelledby="tab-history">
+  <main id="main">
+    <section id="history">
       <div class="row history-tools">
         <input id="search" type="search" placeholder="コピーを検索" aria-label="コピーを検索" title="上下キーで選択、Enterで貼り付け">
         <button id="filters-button" type="button" popovertarget="filters">絞り込み</button>
@@ -37,7 +38,7 @@
         </div>
       </div>
       <div class="history-content">
-        <div id="clips" role="listbox" tabindex="0" aria-label="コピーした項目" aria-orientation="horizontal"></div>
+        <div id="clips" role="listbox" tabindex="0" aria-label="コピーした項目" aria-describedby="history-hint" aria-orientation="horizontal"></div>
         <p id="empty-history" hidden></p>
       </div>
       <div id="quick-actions" class="row" role="group" aria-label="選択中のクリップを処理" hidden>
@@ -45,7 +46,7 @@
         <button id="quick-math-copy" hidden>答えをコピー</button>
         <button id="quick-calc" hidden>計算</button>
         <button id="formats-button" type="button" popovertarget="quick-formats" hidden>変換 ▾</button>
-        <button id="annotate" title="拡大表示・注釈・リサイズ" hidden>画像を開く</button>
+        <button id="edit-clip" title="ダブルクリックまたはF2で編集">編集</button>
         <button id="clip-more-button" type="button" popovertarget="clip-more">その他 ▾</button>
         <div id="quick-formats" class="popover" popover role="group" aria-label="形式を選んでコピー">
           <strong>形式を選んでコピー</strong>
@@ -64,6 +65,7 @@
           <button id="delete-clip" class="destructive">削除</button>
         </div>
       </div>
+      <p id="history-hint" class="sr-only">Enterで貼り付け、F2で編集します。</p>
       <div id="details" hidden>
         <div id="preview" tabindex="0" aria-label="プレビュー"></div>
         <form id="tag-form" class="row" hidden>
@@ -73,7 +75,7 @@
         </form>
       </div>
     </section>
-    <section id="paint" role="tabpanel" aria-labelledby="tab-paint" hidden>
+    <section id="paint" hidden>
       <div class="row">
         <label>色 <input id="color" type="color" value="#24292f"></label>
         <label>太さ <input id="width" type="range" min="1" max="40" value="4"></label>
@@ -82,14 +84,14 @@
       </div>
       <div class="canvas-area"><canvas id="canvas" width="900" height="380" aria-label="描画領域"></canvas></div>
     </section>
-    <section id="notes" role="tabpanel" aria-labelledby="tab-notes" hidden>
+    <section id="notes" hidden>
       <form id="note-form" class="row">
         <input id="note-input" class="grow" placeholder="タスクを入力" aria-label="タスク">
         <button>追加</button>
       </form>
       <div id="note-list" class="scroll"></div>
     </section>
-    <section id="calc" role="tabpanel" aria-labelledby="tab-calc" hidden>
+    <section id="calc" hidden>
       <div class="row" id="calc-context" hidden>
         <span id="calc-source"></span>
         <button id="use-new-math" hidden>新しいコピーを使う</button>
@@ -126,11 +128,16 @@
         </details>
       </div>
     </section>
-    <section id="tools" role="tabpanel" aria-labelledby="tab-tools" hidden>
+    <section id="tools" hidden>
+      <div id="text-editor-actions" class="row" hidden>
+        <span>元のコピーは変更しません</span>
+        <button id="editor-calc" type="button">計算・集計</button>
+        <button id="editor-note" type="button">メモに追加</button>
+      </div>
       <form id="tool-form">
         <fieldset id="tool-fields" disabled>
           <div class="row">
-            <label>処理 <select id="command"></select></label>
+            <label id="command-option">処理 <select id="command"></select></label>
             <label>貼り付け形式 <select id="output-format"></select></label>
           </div>
           <details id="tool-options" hidden>

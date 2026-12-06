@@ -6,5 +6,6 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("clipitAnnotation", {
   load: () => ipcRenderer.invoke("annotation:load"),
   copy: (png, preset) => ipcRenderer.invoke("annotation:copy", { png, preset }),
+  openPaint: () => ipcRenderer.invoke("annotation:paint"),
   cancel: () => ipcRenderer.invoke("annotation:cancel"),
 });

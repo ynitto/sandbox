@@ -40,14 +40,12 @@ button.primary:not(:disabled):hover, #run-tool:not(:disabled):hover { background
 button[popovertarget] { white-space: nowrap; }
 :focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
 select { max-width: 100%; }
-.row, .panel-bar, nav { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.row, .panel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .panel-bar, footer { padding: .35rem .75rem; background: var(--surface); }
 .panel-bar { border-bottom: 1px solid var(--line); }
-.panel-bar strong { white-space: nowrap; }
-nav { flex: 1; gap: .18rem; }
-nav button { border-color: transparent; background: transparent; white-space: nowrap; }
-nav [aria-selected="true"], button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--accent) 16%, Canvas);
+#view-title { flex: 1; margin: 0; font-size: 1.05rem; font-weight: 650; }
+button[aria-pressed="true"] {
+  background: var(--selected);
   border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
 }
 footer {
@@ -68,6 +66,11 @@ section {
 }
 .history-tools { flex: none; }
 #search { flex: 1; min-width: 7rem; background: var(--surface); }
+#workspaces-button { anchor-name: --workspaces-button; }
+#workspaces {
+  position-anchor: --workspaces-button; position-area: bottom span-left;
+  position-try-fallbacks: flip-inline; margin-top: .22rem;
+}
 #filters-button { anchor-name: --filters-button; }
 #formats-button { anchor-name: --formats-button; }
 #clip-more-button { anchor-name: --clip-more-button; margin-left: auto; }
@@ -206,11 +209,19 @@ canvas {
 .note-row { padding: .25rem 0; }
 .note-row label { display: flex; align-items: center; gap: .35rem; flex: 1; }
 .note-row input:checked + span { text-decoration: line-through; }
+#text-editor-actions {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: .45rem;
+}
+#text-editor-actions span { flex: 1; color: var(--subtle); }
+#text-editor-actions button { white-space: nowrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #tool-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 #command { max-width: min(68vw, 34rem); }
 #tool-fields label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
 #tool-options, #stdin, .tool-actions { margin-top: .4rem; }
 #stdin { display: block; width: 100%; resize: vertical; }
+.text-editor #stdin { min-height: min(8rem, 34vh); padding: .5rem; line-height: 1.45; }
 pre { margin: .25rem 0; }
 #tool-output pre { background: var(--surface); min-height: 1rem; }
 #calc-context { color: var(--subtle); font-size: .9rem; }
@@ -225,15 +236,13 @@ pre { margin: .25rem 0; }
 #stat-plot { width: min(100%, 800px); height: auto; border: 1px solid var(--line); cursor: default; touch-action: auto; }
 @media (max-width: 560px) {
   .panel-bar { gap: .3rem; }
-  nav { order: 1; flex-basis: 100%; flex-wrap: nowrap; overflow-x: auto; padding: 2px; scrollbar-width: thin; }
-  nav button { padding-inline: .4rem; }
 
 }
 @media (min-width: 561px) {
   .format-options { grid-template-columns: repeat(3, max-content); }
 }
 @media (max-width: 375px) {
-  nav button { padding-inline: .28rem; }
+  .panel-bar button { padding-inline: .35rem; }
   .format-options { grid-template-columns: 1fr; }
   #quick-actions { gap: .22rem; }
   #quick-actions > button { padding-inline: .35rem; }

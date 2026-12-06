@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { EventEmitter } = require("node:events");
 const { createRequire } = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
@@ -33,6 +34,8 @@ for (const available of [true, false]) {
       setWindowOpenHandler() {},
       send: (...args) => events.push(args),
     };
+    let panel;
+    let editor;
     let poll;
     let api;
     let text = "";
@@ -45,10 +48,11 @@ for (const available of [true, false]) {
     const attempted = [];
     const display = { id: 1, workArea: { x: 0, y: 0, width: 1200, height: 900 } };
     const register = (channel, fn) => handlers.set(channel, fn);
-    const invoke = async (channel, arg) => {
-      const response = await handlers.get(channel)({ sender, senderFrame: sender.mainFrame }, arg);
+    const invokeFrom = async (sender, channel, arg, senderFrame = sender.mainFrame) => {
+      const response = await handlers.get(channel)({ sender, senderFrame }, arg);
       return structuredClone(response);
     };
+    const invoke = (channel, arg) => invokeFrom(sender, channel, arg);
     class TestStore extends Store {
       addText(value) {
         const clip = super.addText(value);
@@ -66,21 +70,40 @@ for (const available of [true, false]) {
           setName() {}, on() {}, quit() {}, getPath: () => dir,
           getAppPath: () => dir, whenReady: () => ready, requestSingleInstanceLock: () => true,
         },
-        BrowserWindow: class {
-          webContents = sender;
-          on() {}
+        BrowserWindow: class extends EventEmitter {
+          constructor(options) {
+            super();
+            if (options.frame === false) {
+              panel = this;
+              this.webContents = sender;
+            } else {
+              editor = this;
+              this.webContents = { mainFrame: {}, on() {}, setWindowOpenHandler() {} };
+            }
+          }
           async loadFile() {}
-          isVisible() { return visible; }
+          isVisible() { return panel === this ? visible : this.shown; }
           setBounds() {}
-          show() { visible = true; }
-          hide() { assert.equal(committedText, text); visible = false; }
-          isDestroyed() { return false; }
+          getBounds() { return display.workArea; }
+          show() {
+            if (panel === this) visible = true;
+            else this.shown = true;
+          }
+          hide() {
+            if (panel === this) {
+              if (!editor || editor.isDestroyed()) assert.equal(committedText, text);
+              visible = false;
+            } else this.shown = false;
+          }
+          isDestroyed() { return Boolean(this.destroyed); }
+          close() { this.destroyed = true; this.shown = false; this.emit("closed"); }
         },
         screen: {
           on() {},
           getAllDisplays: () => [display],
           getCursorScreenPoint: () => ({ x: 0, y: 0 }),
           getDisplayNearestPoint: () => display,
+          getDisplayMatching: () => display,
         },
         clipboard: {
           readText: async () => text,
@@ -166,5 +189,29 @@ for (const available of [true, false]) {
     assert.equal(await api.getImage(image.id), png.toString("base64"));
     assert.deepEqual(previousText, textState.clips[0]);
     assert.deepEqual(imageState.latestCapture, { id: image.id, version: textState.latestCapture.version + 1 });
+
+    if (available) await t.test("annotation returns safely to history or paints its own original", async () => {
+      await api.annotate(image.id);
+      assert.equal(editor.isVisible(), true);
+      assert.equal(visible, false);
+      const first = editor.webContents;
+      assert.deepEqual(await invokeFrom(first, "annotation:load"), { png: png.toString("base64") });
+      assert.equal((await invoke("annotation:paint", { id: image.id })).ok, false);
+      assert.equal((await invokeFrom(first, "annotation:paint", {}, {})).ok, false);
+      await invokeFrom(first, "annotation:paint", { id: previousText.id });
+      await new Promise(setImmediate);
+      assert.equal(visible, true);
+      assert.deepEqual(events.at(-2), ["panel:paint", image.id]);
+
+      await api.annotate(image.id);
+      const next = editor.webContents;
+      assert.notEqual(next, first);
+      assert.equal((await invokeFrom(first, "annotation:paint")).ok, false);
+      await invokeFrom(next, "annotation:cancel");
+      await new Promise(setImmediate);
+      assert.equal(visible, true);
+      assert.deepEqual(events.at(-2), ["panel:shown", false]);
+      assert.deepEqual((await api.getState()).clips, imageState.clips);
+    });
   });
 }

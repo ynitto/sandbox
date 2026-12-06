@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
-  <title>ClipIt | 注目点をつける</title>
+  <title>ClipIt | 画像を編集</title>
   <link rel="stylesheet" href="annotation.css">
   <script defer src="../annotation-geometry.js"></script>
   <script defer src="../annotation-options.js"></script>
@@ -12,7 +12,7 @@
 </head>
 <body>
   <header>
-    <div class="heading"><h1>注目点をつける</h1><p id="hint">線を引くか、ラフに一周囲むと直線・四角に整います。</p></div>
+    <div class="heading"><h1>画像を編集</h1><p id="hint">線を引くか、ラフに一周囲むと直線・四角に整います。</p></div>
     <div class="tools" aria-label="注釈ツール">
       <div class="modes" role="group" aria-label="形">
         <button type="button" data-mode="auto" aria-pressed="true">自動</button>
@@ -36,6 +36,7 @@
         </select></label>
       </div>
       <button id="undo" type="button" title="Ctrl+Z" disabled>元に戻す</button>
+      <button id="open-paint" type="button" title="注釈のない元画像をペイントで開く" disabled>ペイント…</button>
     </div>
   </header>
   <main id="stage"><canvas id="image" aria-label="注釈画像" aria-describedby="hint"></canvas></main>
@@ -48,7 +49,7 @@
       <option value="small">長辺800px</option>
     </select></label>
     <output id="output-dimensions" for="output-size"></output>
-    <button id="cancel" type="button" title="Esc">キャンセル</button>
+    <button id="cancel" type="button" title="Esc">一覧に戻る</button>
     <button id="copy" type="button" disabled>画像をコピー</button>
   </footer>
 </body>
