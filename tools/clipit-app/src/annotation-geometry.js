@@ -18,9 +18,9 @@
     }
     const width = right - left, height = bottom - top;
     const diagonal = Math.hypot(width, height);
-    if (mode === "box") {
+    if (mode === "box" || mode === "mask") {
       return Math.min(Math.abs(dx), Math.abs(dy)) < minimum ? null :
-        { kind: "box", x: Math.min(start.x, end.x), y: Math.min(start.y, end.y), width: Math.abs(dx), height: Math.abs(dy) };
+        { kind: mode, x: Math.min(start.x, end.x), y: Math.min(start.y, end.y), width: Math.abs(dx), height: Math.abs(dy) };
     }
     // A roughly closed outline with enough area/travel is treated as a box.
     if (mode === "auto" && Math.min(width, height) >= minimum * 1.2 &&
