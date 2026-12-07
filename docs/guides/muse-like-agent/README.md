@@ -1,0 +1,125 @@
+# Muse 型エージェント
+
+[構成図（draw.io）](muse-like-agent.drawio) · [Dagu 設定例](agent-cycle.example.yaml)
+
+Teams の依頼を Power Automate が SharePoint に保存し、同期フォルダを通じてローカル PC の goalie に渡す。GitHub Copilot の自動実行が依頼を取り出し、宛先のフォルダセッションを起動する。作業後に Dagu が結果を同期フォルダへ書き出し、Power Automate が Teams の元投稿へ返信する。MS365 と GitLab の間はローカル PC が橋になる。GitLab は作業に必要な場合にフォルダセッションや software-factory から使う。
+
+## ローカル PC と同期
+
+```text
+C:/work/
+  hub/.copilot-jobs/
+    targets.json
+    pending/  running/  dispatched/  done/  results/  tmp/
+    exported-results.json
+  docs/                         宛先の作業フォルダ
+  knowledge/                    ナレッジの正本
+  knowledge.knowledge-index/    再構築可能な索引
+C:/Users/you/Example Org/Muse/
+  inbox/                        <request_id>.json
+  outbox/                       <request_id>.result.json
+```
+
+1. SharePoint のドキュメントライブラリに `inbox` と `outbox` を作る。OneDrive 同期クライアントに登録して、ログインユーザーから両方のローカルパスを確認する。両フォルダを「このデバイス上で常に保持する」にし、ダウンロードとアップロードを各 1 件で確認する。
+2. 直結方式では、同じログインセッションで同期クライアント、Dagu、Copilot を動かす。change-watch は同期済み inbox を監視し、goalie は同期済み outbox に書く。
+3. Dagu を Windows サービスで動かす場合は、ログインユーザーのタスクスケジューラで `python session_fetcher.py fetch-once --source "<同期 inbox>" --dest "C:/TeamsBridge/inbox"` を 1 分ごとに実行する。Dagu はサービスアカウントから読める `C:/TeamsBridge/inbox` を監視する。結果側はサービスが書け、ログインユーザーの同期クライアントがアップロードできる outbox を使う。同期先にサービスから書けない場合は、共有できるローカル出力先と、ログインセッション側で同期 outbox へ原子的に転送する別処理が必要。既存の `session_fetcher.py` は依頼の取り込み用。
+
+## Teams と Power Automate の往路
+
+対象チーム・チャンネル・投稿者のユーザー ID をトリガー条件で許可リストと照合する。親投稿だけを対象にし、HTML 本文はプレーンテキストにする。フローの並列度を 1 にして、同名ファイルが無い場合だけ SharePoint の `inbox/<request_id>.json` を UTF-8 で作成する。チャンネル専用 inbox なら数値のメッセージ ID に `tm-` を付けてよい。複数チャンネルを収容する場合はチーム・チャンネル・投稿 ID の組から一意で再現可能な ID を作る。
+
+```json
+{
+  "request_id": "tm-12345",
+  "team_id": "team-id",
+  "channel_id": "channel-id",
+  "message_id": "12345",
+  "author": "表示名",
+  "posted_at": "2026-12-08T09:00:00Z",
+  "text": "手順書の手順を確認してください",
+  "target": "docs"
+}
+```
+
+`target` は任意。その他の値は必須の文字列で、本文は 2 万文字まで。承認を挟む場合は承認済みの依頼だけを inbox に進める。フィールドの取り方と式は既存の [往路レシピ](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/power-automate/request/flow.md) を参照。
+
+## change-watch、Teams ブリッジ、Dagu
+
+- ブリッジの [change-watch 設定例](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/change-watch.yaml.example) をコピーする。直結方式では `sources.teams-requests.folder.path` と DAG の各 `--inbox` を同期 inbox にそろえ、`settle_sec: 10` を初期値にする。フェッチャ方式はローカル受信フォルダと `settle_sec: 0` を使う。両方式とも `hash: true` と DAG の `--watch sha256` で再コピー時の同一内容を識別する。source は `teams-requests`、consumer は `bridge` にそろえる。
+- ハブの `.copilot-jobs/targets.json` をブリッジと goalie で共有する。Dagu の `TEAMS_BRIDGE_GOALIE_JOB` に `goalie.py` の絶対パス、`TEAMS_BRIDGE_LEDGER` に `submitted.json` の絶対パスを入れる。初回だけ台帳が存在しなければ `{}` を書く。提出後はブリッジが依頼 ID と job ID、受け箱のハブなどを記録する。無効な依頼は DAG の `--log` が指す `invalid.jsonl` で調べる。
+- [DAG 例](agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit`、`export-results` の `--ledger` は同じ `TEAMS_BRIDGE_LEDGER` を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の各 `--inbox` を同じ受信フォルダにそろえる。
+- Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`export-results` と `goalie-cycle` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。
+- 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。独立した `export-results` は受付結果にかかわらず確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。独立した `goalie-cycle` は初期化済みのワークスペース向けで、受け箱だけ使う場合はそのステップを外せる。
+
+## goalie と Copilot
+
+ハブで受け箱を共有し、宛先を登録する。
+
+```powershell
+python goalie.py job target add --dir C:/work/hub --to C:/work/docs --name docs --description "手順書"
+python goalie.py job prompt --dir C:/work/hub --stay 50
+```
+
+`targets.json` の `targets.docs` に `"mode": "result"` を足す。結果 JSON を返すこのモードは `gitlab_project` を省略できる。タグや設定で宛先が選ばれない場合の振り先はトップレベルの `"default": "docs"` で指定する。
+
+Copilot で宛先フォルダを一度プロジェクトとして開く。ハブを開き、上の `job prompt` の出力を自動実行 1 つに貼る。例では 1 時間間隔、`--stay 50` は次の依頼を待つ最大分数。自動実行は `job next` で取得する。宛先を自動選択する依頼は `job route` で選んで待ち行列に戻し、次の取得で宛先セッションを起動する。起動後にハブが `job dispatched` を記録し、作業を終えた宛先セッションが指示された job ID で報告する。
+
+```powershell
+python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report-file report.md
+```
+
+失敗時は `--status failed` と理由を報告に入れる。結果はハブの `.copilot-jobs/results/<job_id>.md` に残る。フォルダセッションは作業前にナレッジを検索し、再利用できる知見を記録してから finish する。GitLab Issue が必要なら既存の [gitlab-idd Skill](../../../.github/skills/gitlab-idd/SKILL.md) などを使う。本文に `request_id` または `work_id` を記録し、同じ識別子の Issue を検索してあれば更新する。トークンは環境変数や資格情報から取得する。
+
+ワークスペースを使う場合は `python goalie.py init --dir C:/work/hub --name Muse --workspace` で初期化する。`policy.json` の `actions` と `commands` で許可する操作、承認の要否、タイムアウトを決める。`quiet_hours` と `wake_per_day` は起動頻度、`done_check` は完了検査に使う。`work add` は継続管理する仕事を登録し、`cycle` が評価・巡回する。Teams の提出台帳と結び付いた受け箱の結果は `job export-results` が扱う。
+
+DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムアウトは 45 秒。Copilot の結果待ちや承認済みコマンドで巡回が長引く場合は、このステップを外し、[ワークスペース巡回用 DAG 例](../../../tools/goalie/dags/goalie-cycle.example.yaml) を別に置く。
+
+### CLI からの直接依頼
+
+agent-app 自体には goalie 統合がないため、直接依頼の手順は CLI を正とする。
+
+```powershell
+python goalie.py work add --dir C:/work/hub "継続調査する課題"
+python goalie.py job run --dir C:/work/hub --to docs --prompt "手順の記述を確認してください" --no-wait
+```
+
+`job run` は受け箱に単発で提出する。`--no-wait` を省くと CLI が結果を待つ。直接依頼には Teams 提出台帳の照合先がないため、結果の確認先は goalie の受け箱。
+
+## ナレッジと開発自動化
+
+knowledge Skills から共通の `knowledge_store.py` を使う。folder backend の `--root` は正本、`--index-dir` は正本の外に統一する。Skill の設定は `skill-registry.json` の `skill_configs.<スキル名>.backend` を `folder` にする。引数はサブコマンドより前に置く。
+
+```powershell
+python .github/lib/knowledge/knowledge_store.py --backend folder --root C:/work/knowledge --index-dir C:/work/knowledge.knowledge-index search --query "手順書"
+python .github/lib/knowledge/knowledge_store.py --backend folder --root C:/work/knowledge --index-dir C:/work/knowledge.knowledge-index put --kind memo --title "手順書の確認" --summary "更新日の確認手順" --body "更新日は履歴で照合する"
+```
+
+開発仕事は software-factory の `factory.json` に対象プロジェクト・作業フォルダ・`label`（例 `factory`）・`goalie_py` を設定し、`GITLAB_URL` と `GITLAB_TOKEN` を実行環境から渡す。対象ラベルと進捗ラベルを GitLab に用意し、[factory-controller DAG 例](../../../tools/software-factory/dags/factory-controller.example.yaml) のパスを置き換える。コントローラーがブランチ・MR・CI を扱い、人が MR を確認してマージする。
+
+## Power Automate の復路レシピ（実機未検証）
+
+1. SharePoint のファイル作成トリガーの対象を outbox に絞り、末尾が `.result.json` のファイルだけ処理する。ファイルの内容を読み、`request_id`、`job_id`、`status`、`report`、`exported_at` を解析する。
+2. ファイル名と `request_id` が一致することを確認し、SharePoint の `inbox/<request_id>.json` を取得する。依頼の `request_id` と許可されたチーム・チャンネルを照合し、元の `team_id`、`channel_id`、`message_id` を Teams のチャネル返信アクションに渡す。返信本文は状態と報告をテキストとして整形する。
+3. トリガーの並列度を 1 にする。返信前に一意列 `request_id` を持つ SharePoint リストで処理枠を確保し、成功後に `sent` と返信 ID を保存する。処理済み ID は再返信しない。枠確保後の中断や送信結果が不明な場合は保留にして、元スレッドを確認してから状態を修復する。依頼 JSON と返信記録は少なくとも再送や復旧があり得る期間保持する。
+
+`export-results` は指定ハブに対応する提出台帳の全依頼を対象にし、宛先の `mode: result` に限定しない。既存の `issue` / `commit` モードの Teams ブリッジへ追加すると、GitLab への公開に加え、確定した結果が outbox に書き出され、復路フローが Teams の元投稿へ返信することがある。
+
+## アクセス制御と疎通確認
+
+SharePoint inbox、同期先、ハブの受け箱に書ける主体を絞る。投稿本文がプロンプトに入るため、チーム・チャンネル・投稿者の許可リストを適用し、外部操作は作業に必要な権限と承認範囲に絞る。トークンを資料や `targets.json` に書かない。
+
+1. ダミーの依頼 JSON を同期 inbox に 1 件置き、ファイルが落ち着いてから Dagu を 1 回実行する。`submitted.json` とハブの `.copilot-jobs/pending/` を確認する。
+2. Copilot 自動実行を起動して宛先セッションで作業し、`job finish` 後の `.copilot-jobs/results/<job_id>.md` を確認する。
+3. 次の Dagu 実行または手動の `job export-results` で、stdout の `exported` に依頼 ID が入り、同期 outbox に `<request_id>.result.json` ができることを確認する。再実行は `skipped` となる。
+4. 実際の Teams 投稿で往路から通し、SharePoint outbox への同期、元スレッドへの返信、同じ結果での二重返信防止を確認する。
+
+stdout の `conflicts` に依頼 ID が出た場合は、同期 outbox の `<request_id>.result.json` と、提出台帳の job ID に対応する `.copilot-jobs/results/<job_id>.md` の内容を確認する。再出力する結果が正しいことを確認したら、衝突ファイルを同期 outbox の外へ退避するか削除し、同じ設定で `job export-results` を再実行する。依頼 ID が `exported` に入り、生成された JSON の依頼 ID・job ID・状態・報告が提出台帳と受け箱の結果に一致することを確認する。
+
+実 Teams・SharePoint・Power Automate・Copilot・Dagu・GitLab と Windows 上での通し動作は未検証。
+
+## 既存資料
+
+- Teams ブリッジの [README](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/README.md) と [ARCHITECTURE](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/ARCHITECTURE.md)
+- [goalie README](../../../tools/goalie/README.md)
+- [software-factory README](../../../tools/software-factory/README.md)
+- [knowledge backend contract](../../../.github/lib/knowledge/knowledge-backend-contract.md)

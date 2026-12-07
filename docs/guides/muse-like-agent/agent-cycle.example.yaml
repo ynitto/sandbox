@@ -1,0 +1,160 @@
+# agent-cycle.yaml として Dagu の DAG ディレクトリに配置する。
+# /home/you と C:/... の混在は置換前提の例。実行前に必ず、すべてのパスを
+# Dagu が動く同一 OS の実パスに統一する。
+# check、submit、export-results の --ledger は同じ TEAMS_BRIDGE_LEDGER を参照させる。
+# get と commit の --config は同じ change-watch.yaml を参照させ、
+# その sources.teams-requests.folder.path と各 --inbox を同じ受信フォルダにそろえる。
+# Windows では change-watch の各 command を Python の絶対パスにし、
+# 各 args の先頭に change-watch.pyz の絶対パスを挿入する。
+# Windows では export-results と goalie-cycle の command: python も
+# 必ず Python の絶対パスに置換する。他の OS でも Dagu から python を解決できなければ置換する。
+# 最初の実行前に TEAMS_BRIDGE_LEDGER の場所へ、存在しない場合だけ {} を置く。
+description: "Teams の依頼受付、結果の書き出し、ワークスペースの巡回"
+schedule: "* * * * *"
+type: graph
+hist_retention_days: 14
+env:
+  - TEAMS_BRIDGE_GOALIE_JOB: "C:/work/sandbox/tools/goalie/goalie.py"
+  - TEAMS_BRIDGE_LEDGER: "/home/you/.local/state/change-watch/teams-sharepoint-bridge-agent/submitted.json"
+steps:
+  - name: get
+    action: exec
+    with:
+      command: "/home/you/.local/bin/change-watch"
+      args:
+        - "--config"
+        - "/home/you/.config/change-watch/teams-sharepoint-bridge-agent/change-watch.yaml"
+        - "get"
+        - "--source"
+        - "teams-requests"
+        - "--consumer"
+        - "bridge"
+        - "--watch"
+        - "sha256"  # 再コピーで更新時刻だけが変わっても変更として扱わない
+        - "--one"
+        - "--initial"
+        - "emit"  # 初回から受信フォルダにある依頼を取り込む
+    timeout_sec: 45
+    retry_policy:  # 一時的な失敗（終了コード 3）だけ再試行する
+      limit: 1
+      interval_sec: 5
+      exit_code: [3]
+    output: CHANGE
+  - name: check
+    depends: [get]
+    preconditions:
+      - condition: "${CHANGE.kind}"
+        # 不完全な状態で届いた依頼を、内容の完成後に再検証する。
+        # 提出済みの依頼は台帳で done となり、二重提出されない。
+        expected: "re:(appeared|changed)"
+    continue_on:
+      skipped: true
+    action: exec
+    with:
+      command: "/home/you/.local/bin/change-watch"
+      args:
+        - "--plugin"
+        - "teams_bridge"
+        - "check-file"
+        - "--inbox"
+        - "C:/Users/you/Example Org/Muse/inbox"  # change-watch.yaml の folder.path と同じ
+        - "--name"
+        - "${CHANGE.record.rel}"  # 受信フォルダからの相対の名前。Windows の道（\\ を含む）を Dagu に展開させない
+        - "--targets"
+        - "C:/work/hub/.copilot-jobs/targets.json"  # 宛先表。ハブの受け箱に置く（振り先の表を兼ねる）
+        - "--ledger"
+        - "${TEAMS_BRIDGE_LEDGER}"
+    output: ROUTE
+  - name: submit
+    depends: [check]
+    preconditions:
+      - condition: "${ROUTE}"
+        expected: "submit"
+    continue_on:
+      skipped: true  # 提出に失敗したら commit せず、翌分に同じ依頼を再試行する
+    action: exec
+    with:
+      command: "/home/you/.local/bin/change-watch"
+      args:
+        - "--plugin"
+        - "teams_bridge"
+        - "submit"
+        - "--inbox"
+        - "C:/Users/you/Example Org/Muse/inbox"  # change-watch.yaml の folder.path と同じ
+        - "--name"
+        - "${CHANGE.record.rel}"  # 受信フォルダからの相対の名前。Windows の道（\\ を含む）を Dagu に展開させない
+        - "--targets"
+        - "C:/work/hub/.copilot-jobs/targets.json"  # 宛先表。ハブの受け箱に置く（振り先の表を兼ねる）
+        - "--ledger"
+        - "${TEAMS_BRIDGE_LEDGER}"
+    timeout_sec: 45
+  - name: record-invalid
+    depends: [check]
+    preconditions:
+      - condition: "${ROUTE}"
+        expected: "invalid"
+    continue_on:
+      skipped: true
+    action: exec
+    with:
+      command: "/home/you/.local/bin/change-watch"
+      args:
+        - "--plugin"
+        - "teams_bridge"
+        - "record-invalid"
+        - "--inbox"
+        - "C:/Users/you/Example Org/Muse/inbox"  # change-watch.yaml の folder.path と同じ
+        - "--name"
+        - "${CHANGE.record.rel}"  # 受信フォルダからの相対の名前。Windows の道（\\ を含む）を Dagu に展開させない
+        - "--targets"
+        - "C:/work/hub/.copilot-jobs/targets.json"  # 宛先表。ハブの受け箱に置く（振り先の表を兼ねる）
+        - "--log"
+        - "/home/you/.local/state/change-watch/teams-sharepoint-bridge-agent/invalid.jsonl"
+  - name: commit
+    depends: [submit, record-invalid]  # done / missing で両方を飛ばした場合も進む
+    preconditions:
+      - condition: "${CHANGE.key}"
+        expected: "re:."
+    action: exec
+    with:
+      command: "/home/you/.local/bin/change-watch"
+      args:
+        - "--config"
+        - "/home/you/.config/change-watch/teams-sharepoint-bridge-agent/change-watch.yaml"
+        - "commit"
+        - "--source"
+        - "teams-requests"
+        - "--consumer"
+        - "bridge"
+        - "--"
+        - "${CHANGE.key}"
+    timeout_sec: 45
+  # 独立したステップ。get に依頼が無い回も submit が失敗した回も実行する。
+  - name: export-results
+    action: exec
+    with:
+      command: python
+      args:
+        - "${TEAMS_BRIDGE_GOALIE_JOB}"
+        - "job"
+        - "export-results"
+        - "--dir"
+        - "C:/work/hub"
+        - "--ledger"
+        - "${TEAMS_BRIDGE_LEDGER}"
+        - "--outbox"
+        - "C:/Users/you/Example Org/Muse/outbox"
+    timeout_sec: 45
+  # ワークスペースを使う場合の独立ステップ。使わない場合はこのステップを削除する。
+  # cycle が Copilot の結果を長く待つ運用では、このステップを外して
+  # tools/goalie/dags/goalie-cycle.example.yaml を別の DAG として配置する。
+  - name: goalie-cycle
+    action: exec
+    with:
+      command: python
+      args:
+        - "${TEAMS_BRIDGE_GOALIE_JOB}"
+        - "cycle"
+        - "--dir"
+        - "C:/work/hub"
+    timeout_sec: 45
