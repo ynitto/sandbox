@@ -64,6 +64,17 @@ class IsolatedLtm(unittest.TestCase):
 
 
 class StoreBackendTests(IsolatedLtm):
+    def test_bom_memory_keeps_category_and_access_metadata(self):
+        root = self.root / "store"
+        self.configure(**{"ltm-use": {"store_root": str(root)}})
+        path = Path(save_memory.save_memory("auth", "認証手順", "認証の要点", "認証の記録", ["auth"]))
+        path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig")
+        self.run_main(build_index, "--force")
+        output, _ = self.run_main(recall_memory, "認証", "--category", "auth", "--json")
+        self.assertEqual(json.loads(output)["count"], 1)
+        meta, _ = parse_note(path.read_text(encoding="utf-8-sig"))
+        self.assertEqual(meta["ltm"]["access_count"], 1)
+
     def test_resolution(self):
         vault = self.root / "vault"
         self.configure(**{"obsidian-use": {"vault": str(vault)}})

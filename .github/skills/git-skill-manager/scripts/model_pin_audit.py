@@ -240,7 +240,7 @@ def audit(root: Path, deprecations: dict, today: date, within_days: int) -> list
                     path=relative, line=number, model=model, reason="deprecated",
                     deprecation_date=details[0].isoformat(), alternative=details[1],
                 ))
-        if required_line is not None and len(pins) <= 1:
+        if required_line is not None and len({normalize(model) for _, model in pins}) <= 1:
             number, model = pins[0] if pins else (required_line, None)
             findings.append(dict(
                 path=relative, line=number, model=model, reason="required_without_fallback",
