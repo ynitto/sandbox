@@ -74,17 +74,6 @@ python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report
 
 DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムアウトは 45 秒。Copilot の結果待ちや承認済みコマンドで巡回が長引く場合は、このステップを外し、[ワークスペース巡回用 DAG 例](../../../tools/goalie/dags/goalie-cycle.example.yaml) を別に置く。
 
-### CLI からの直接依頼
-
-agent-app 自体には goalie 統合がないため、直接依頼の手順は CLI を正とする。
-
-```powershell
-python goalie.py work add --dir C:/work/hub "継続調査する課題"
-python goalie.py job run --dir C:/work/hub --to docs --prompt "手順の記述を確認してください" --no-wait
-```
-
-`job run` は受け箱に単発で提出する。`--no-wait` を省くと CLI が結果を待つ。直接依頼には Teams 提出台帳の照合先がないため、結果の確認先は goalie の受け箱。
-
 ## ナレッジと開発自動化
 
 knowledge Skills から共通の `knowledge_store.py` を使う。folder backend の `--root` は正本、`--index-dir` は正本の外に統一する。Skill の設定は `skill-registry.json` の `skill_configs.<スキル名>.backend` を `folder` にする。引数はサブコマンドより前に置く。

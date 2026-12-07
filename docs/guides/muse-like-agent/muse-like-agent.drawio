@@ -26,9 +26,6 @@
         <mxCell id="sharepoint" value="&lt;b&gt;SharePoint&lt;/b&gt;&lt;br&gt;依頼・結果JSON" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="ms365">
           <mxGeometry as="geometry" x="830" y="62" width="220" height="66" />
         </mxCell>
-        <mxCell id="app" value="&lt;b&gt;agent-app・CLI&lt;/b&gt;&lt;br&gt;直接依頼" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry as="geometry" x="790" y="185" width="220" height="66" />
-        </mxCell>
         <mxCell id="dagu" value="&lt;b&gt;Dagu agent-cycle.yaml&lt;/b&gt;&lt;br&gt;毎分起動" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry as="geometry" x="790" y="65" width="220" height="66" />
         </mxCell>
@@ -109,14 +106,6 @@
             <Array as="points">
               <mxPoint x="385" y="568" />
               <mxPoint x="524" y="568" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e10" value="依頼" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0.8;entryY=0;" edge="1" parent="1" source="app" target="goalie">
-          <mxGeometry as="geometry" relative="1">
-            <Array as="points">
-              <mxPoint x="885" y="568" />
-              <mxPoint x="656" y="568" />
             </Array>
           </mxGeometry>
         </mxCell>
