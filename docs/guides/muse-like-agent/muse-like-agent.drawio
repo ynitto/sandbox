@@ -211,6 +211,15 @@
             </Array>
           </mxGeometry>
         </mxCell>
+        <mxCell id="e26-decision" value="採否JSON" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.68;entryX=0.5;entryY=1;dashed=1;jumpStyle=arc;" edge="1" parent="1" source="sync" target="goalie-proposals">
+          <mxGeometry as="geometry" relative="1" x="0.55">
+            <Array as="points">
+              <mxPoint x="190" y="399.88" />
+              <mxPoint x="190" y="933" />
+              <mxPoint x="980" y="933" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
         <mxCell id="e27" value="資料・レポート作成" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.27;exitY=1;entryX=1;entryY=0.5;" edge="1" parent="1" source="session" target="artifacts">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
