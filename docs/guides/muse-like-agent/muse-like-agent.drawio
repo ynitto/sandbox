@@ -133,13 +133,13 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e14" value="next" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="jobs" target="copilot">
+        <mxCell id="e14" value="goalie.py job next" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="jobs" target="copilot">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
         <mxCell id="e15" value="セッション起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="copilot" target="session">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e16" value="finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.25;entryX=0.75;entryY=1;" edge="1" parent="1" source="session" target="jobs">
+        <mxCell id="e16" value="goalie.py job finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.25;entryX=0.75;entryY=1;" edge="1" parent="1" source="session" target="jobs">
           <mxGeometry as="geometry" relative="1">
             <Array as="points">
               <mxPoint x="760" y="971.5" />
