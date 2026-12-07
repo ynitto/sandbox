@@ -781,11 +781,88 @@ def cmd_route(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# Reports kept by Dagu must not expose the user-provided --name suffix.
+REPORT_ID = re.compile(r"^(\d{8}-\d{12}-[a-f0-9]{6})(?:-[A-Za-z0-9_-]+)?$")
+
+
+def report_outcome(path: Path) -> str:
+    try:
+        with path.open("rb") as f:
+            raw = f.readline(80)
+            if len(raw) == 80 and not raw.endswith(b"\n"):
+                return "unknown"
+            first = raw.decode("ascii", errors="replace")
+    except OSError:
+        return "unknown"
+    match = STATUS_LINE.fullmatch(first)
+    return match.group(1).lower() if match else "unknown"
+
+
+def queue_snapshot(box: Path, limit: int) -> dict:
+    """Read directory entries and result status headers only. Never initialize the box."""
+    states = {}
+    for state in STATES:
+        folder = box / state
+        try:
+            with os.scandir(folder) as entries:
+                names = sorted((e.name for e in entries if e.name.endswith(".md") and
+                                e.is_file(follow_symlinks=False)), reverse=True)
+        except FileNotFoundError:
+            states[state] = {"available": False, "count": None, "recent": []}
+            continue
+        except OSError as error:
+            raise ValueError(f"{state}: 受け箱の一覧を取得できません。") from error
+        recent = []
+        for name in names[:limit]:
+            match = REPORT_ID.fullmatch(name[:-3])
+            row = {"ref": match.group(1) if match else None}
+            if state == "results":
+                row["outcome"] = report_outcome(folder / name)
+            recent.append(row)
+        states[state] = {"available": True, "count": len(names), "recent": recent}
+    return {"schema_version": 1, "states": states}
+
+
+def snapshot_markdown(report: dict) -> str:
+    lines = [
+        "# Goalie: 受け箱の状況", "",
+        "| 状態 | ファイル数 |", "| --- | ---: |",
+    ]
+    states = report["states"]
+    for state, info in states.items():
+        count = str(info["count"]) if info["available"] else "未作成"
+        lines.append(f"| `{state}` | {count} |")
+    if not all(info["available"] for info in states.values()):
+        lines.extend(["", "未作成のフォルダがあります。作業フォルダ・受け箱の指定を確認してください。"])
+    lines.extend(["", "`done` は完了した依頼の控え、`results` はその結果です。合算しません。"])
+    for state, info in states.items():
+        if not info["recent"]:
+            continue
+        lines.extend(["", f"## {state}（新しい順）", ""])
+        for row in info["recent"]:
+            ref = f"`{row['ref']}`" if row["ref"] else "ID非表示"
+            outcome = f" — {row['outcome']}" if state == "results" else ""
+            lines.append(f"- {ref}{outcome}")
+    return "\n".join(lines)
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     work_dir = work_dir_of(args)
     if work_dir is None:
         return EXIT_USAGE
     box = box_of(work_dir, args.box)
+    if args.format != "text":
+        if args.last < 0:
+            print("--last には 0 以上を指定してください。", file=sys.stderr)
+            return EXIT_USAGE
+        try:
+            report = queue_snapshot(box, args.last)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return EXIT_FAILED
+        print(snapshot_markdown(report) if args.format == "markdown" else json.dumps(report, indent=2))
+        return EXIT_OK
+
     for state in STATES:
         names = sorted(p.stem for p in (box / state).glob("*.md")) if (box / state).is_dir() else []
         print(f"{state}: {len(names)}")
@@ -882,6 +959,8 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="受け箱の中身を数える")
     common(status)
     status.add_argument("--last", type=int, default=5, help="それぞれ新しいほうから何件出すか")
+    status.add_argument("--format", choices=("text", "json", "markdown"), default="text",
+                        help="出力形式（既定: text。json / markdown では本文・ラベル・宛先を省く）")
     status.set_defaults(func=cmd_status)
     return parser
 

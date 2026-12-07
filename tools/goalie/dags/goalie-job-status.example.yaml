@@ -1,0 +1,20 @@
+# 使う Python・goalie.py・ハブフォルダの場所に command / args を合わせる。
+# 別の受け箱を使うときは args に --box とそのパスを追加する。
+description: "Goalie の受け箱を読み取り専用で集計し、Dagu の Artifacts に表示する"
+steps:
+  - name: snapshot
+    action: exec
+    with:
+      command: python
+      args:
+        - "C:/tools/goalie/goalie.py"
+        - job
+        - status
+        - "--dir"
+        - "C:/work/teams-hub"
+        - "--format"
+        - markdown
+        - "--last"
+        - "8"
+    stdout:
+      artifact: goalie-status.md
