@@ -2,7 +2,7 @@
 
 [構成図（draw.io）](muse-like-agent.drawio) · [Dagu 設定例](agent-cycle.example.yaml)
 
-Teams の依頼を Power Automate が SharePoint に保存し、同期フォルダを通じてローカル PC の goalie に渡す。GitHub Copilot の自動実行が依頼を取り出し、宛先のフォルダセッションを起動する。作業後に Dagu が結果を同期フォルダへ書き出し、Power Automate が Teams の元投稿へ返信する。MS365 と GitLab の間はローカル PC が橋になる。GitLab は作業に必要な場合にフォルダセッションや software-factory から使う。
+ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
 
 ## ローカル PC と同期
 
@@ -73,6 +73,14 @@ python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report
 ワークスペースを使う場合は `python goalie.py init --dir C:/work/hub --name Muse --workspace` で初期化する。`policy.json` の `actions` と `commands` で許可する操作、承認の要否、タイムアウトを決める。`quiet_hours` と `wake_per_day` は起動頻度、`done_check` は完了検査に使う。`work add` は継続管理する仕事を登録し、`cycle` が評価・巡回する。Teams の提出台帳と結び付いた受け箱の結果は `job export-results` が扱う。
 
 DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムアウトは 45 秒。Copilot の結果待ちや承認済みコマンドで巡回が長引く場合は、このステップを外し、[ワークスペース巡回用 DAG 例](../../../tools/goalie/dags/goalie-cycle.example.yaml) を別に置く。
+
+## 自律的な発見・提案と成果物
+
+既存の goalie Discovery を使い、Dagu から `harvest` を起動して、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。収集の定期実行には [harvest の DAG 例](../../../tools/goalie/dags/goalie-harvest.example.yaml) を使う。
+
+目標の `policy.json` の `discovery` で収集元と評価を有効にし、`proposals_per_day` で目標ごとの 1 日の提案受付数を制限する。`auto_execute` は `readonly` や `small/local-write` に自動承認を限定し、`require_approval` を優先する。人が確認する提案は `proposals list` / `show` で確認し、`proposals approve` / `reject` で理由とともに採否を記録する。承認済みの提案は goalie の仕事に登録し、実行先のポリシーと完了検査を適用する。採否と登録した仕事の実行結果は提案元の `.goalie/discovery/history.jsonl` に戻す。
+
+資料・レポートはフォルダセッションが成果物フォルダに作成し、`job finish` に渡す報告にパスまたはリンクを残す。Teams 由来の依頼では、既存の `job export-results` で報告のテキストを同期 outbox に出力し、復路フローで Teams の元投稿へ返す。成果物を Teams から参照できるようにするには、成果物ファイルを SharePoint へ同期し、参照可能なリンクを同期 outbox 経由で Teams に提示する経路の追加が必要。提案 JSON を同期 outbox へ書き出して Teams に提示する処理と、Teams 上の採否を Discovery に取り込む処理も現行実装にはなく、追加が必要。構成図では、追加が必要な同期フォルダへの経路を破線で示す。
 
 ## ナレッジと開発自動化
 
