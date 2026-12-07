@@ -34,5 +34,6 @@ contextBridge.exposeInMainWorld("clipit", {
     ipcRenderer.on("clips:changed", listener);
     return () => ipcRenderer.removeListener("clips:changed", listener);
   },
+  onPaintRequested: (callback) => ipcRenderer.on("panel:paint", (_event, id) => callback(id)),
   onPanelShown: (callback) => ipcRenderer.on("panel:shown", (_event, reopening) => callback(reopening)),
 });

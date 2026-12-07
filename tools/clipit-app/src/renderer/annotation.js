@@ -6,6 +6,7 @@ const { outputSize, chooseColor, strokeStyle } = window.annotationOptions;
 const stage = document.getElementById("stage");
 const canvas = document.getElementById("image");
 const undo = document.getElementById("undo");
+const openPaint = document.getElementById("open-paint");
 const copy = document.getElementById("copy");
 const status = document.getElementById("status");
 const hint = document.getElementById("hint");
@@ -156,12 +157,16 @@ function position(event) {
 
 function buttons() {
   undo.disabled = saving || !marks.length;
+  openPaint.disabled = saving || !source || Boolean(stroke) || marks.length > 0;
   const masked = marks.some(({ kind }) => kind === "mask");
   copy.disabled = saving || !source || !!stroke || (mode === "mask" && !masked);
   copy.textContent = masked ? "黒塗り画像をコピー" : marks.length ? "注釈付き画像をコピー" : "画像をコピー";
   hint.textContent = mode === "mask" ? "隠したい範囲をドラッグ。" + maskHint : masked ? maskHint : defaultHint;
   size.disabled = saving || !source;
-  color.disabled = weight.disabled = saving || !source || mode === "mask";
+  const settings = document.getElementById("stroke-settings");
+  const disabled = saving || !source || mode === "mask";
+  if (disabled && settings.matches(":popover-open")) settings.hidePopover();
+  document.getElementById("stroke-settings-button").disabled = color.disabled = weight.disabled = disabled;
   for (const button of modes) button.disabled = saving;
 }
 
@@ -170,7 +175,7 @@ canvas.onpointerdown = (event) => {
   canvas.setPointerCapture(event.pointerId);
   const scale = source.naturalWidth / canvas.getBoundingClientRect().width;
   stroke = { pointer: event.pointerId, mode, points: [position(event)], minimum: 7 * scale };
-  copy.disabled = true;
+  buttons();
 };
 canvas.onpointermove = (event) => {
   if (stroke?.pointer !== event.pointerId) return;
@@ -211,13 +216,30 @@ undo.onclick = () => {
   buttons();
   drawSoon();
 };
+openPaint.onclick = async () => {
+  if (openPaint.disabled) return;
+  saving = true;
+  buttons();
+  try {
+    const result = await api.openPaint();
+    if (result?.ok === false) throw new Error(result.error);
+  } catch (error) {
+    status.textContent = error.message || "ペイントを開けませんでした。";
+    saving = false;
+    buttons();
+  }
+};
+
 function cancel() {
   if (!saving) void api.cancel();
 }
 document.getElementById("cancel").onclick = cancel;
 document.addEventListener("keydown", (event) => {
-  if (event.isComposing) return;
-  if (event.key === "Escape") { event.preventDefault(); cancel(); }
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Escape" && !document.querySelector(":popover-open")) {
+    event.preventDefault();
+    cancel();
+  }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
     event.preventDefault();
     undo.onclick();

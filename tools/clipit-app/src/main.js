@@ -181,7 +181,7 @@ function start() {
     }
     const display = screen.getDisplayMatching(panel.getBounds());
     const editor = new BrowserWindow({
-      title: "ClipIt | 注目点をつける",
+      title: "ClipIt | 画像を編集",
       ...annotationBounds(display.workArea),
       show: false, autoHideMenuBar: true,
       webPreferences: {
@@ -190,7 +190,7 @@ function start() {
       },
     });
     annotation = editor;
-    annotationSource = { png, dimensions };
+    annotationSource = { id, png, dimensions };
     editor.on("closed", () => {
       annotation = undefined;
       annotationSource = undefined;
@@ -207,6 +207,25 @@ function start() {
       editor.show();
       panel.hide();
     }
+  }
+
+  function closeEditorToPanel(paintId = null) {
+    const editor = annotation;
+    // Let the IPC reply settle before destroying its sender.
+    setImmediate(() => {
+      if (editor.isDestroyed()) return;
+      editor.once("closed", () => {
+        if (quitting || panel.isDestroyed() || annotation) return;
+        ++visibilityVersion;
+        if (paintId) expanded = true;
+        resizePanel();
+        panel.show();
+        if (paintId) panel.webContents.send("panel:paint", paintId);
+        else panel.webContents.send("panel:shown", false);
+        notify();
+      });
+      editor.close();
+    });
   }
 
   function handle(channel, action) {
@@ -376,7 +395,13 @@ function start() {
       return keepOpen;
     });
     handleAnnotation("annotation:load", () => ({ png: annotationSource.png.toString("base64") }));
-    handleAnnotation("annotation:cancel", () => annotation.close());
+    handleAnnotation("annotation:cancel", () => closeEditorToPanel());
+    handleAnnotation("annotation:paint", () => {
+      // Only the image assigned to this editor may be handed back.
+      const { id } = annotationSource;
+      imagePath(id);
+      closeEditorToPanel(id);
+    });
     handleAnnotation("annotation:copy", async ({ png: encoded, preset }) => {
       // A separate clip is saved; never overwrite the source image.
       const { dimensions } = annotationSource;
