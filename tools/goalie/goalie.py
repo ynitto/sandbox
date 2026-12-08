@@ -45,8 +45,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -59,6 +61,7 @@ import discovery
 import routines
 import state_store
 from discovery import WORK, meta_path, work_path
+from runner import REQUEST_ID, safe_export_id
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -4016,6 +4019,266 @@ def show_proposal(row: dict) -> None:
         print(f'登録待ちの理由: {row["registration_reason"]}')
 
 
+PROPOSAL_PUBLIC_FIELDS = ("title", "why", "size", "risk", "suggested_route", "received_at")
+PROPOSAL_HASH_FIELDS = ("id", *PROPOSAL_PUBLIC_FIELDS, "evidence", "signal_ids")
+DECISION_SUFFIX = ".decision.json"
+DECISION_FIELDS = {"type", "version", "decision_id", "proposal_id", "proposal_hash",
+                   "decision", "reason", "decided_by", "decided_at"}
+DECISION_STATUSES = {"approve": "approved", "reject": "rejected"}
+
+
+def proposal_sync_bytes(value) -> bytes:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+                      allow_nan=False).encode("utf-8")
+
+
+def proposal_sync_hash(value) -> str:
+    return hashlib.sha256(proposal_sync_bytes(value)).hexdigest()
+
+
+def read_proposal_sync_json(path: Path):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"JSON キーの重複: {key}")
+            result[key] = value
+        return result
+
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError(f"通常ファイルを指定してください: {path}")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object)
+        # 非有限数と UTF-8 に変換できない文字列を、入れ子の値も含めて拒否する。
+        proposal_sync_bytes(value)
+    except RecursionError as e:
+        raise ValueError(f"JSON の入れ子が深すぎます: {path}") from e
+    return value
+
+
+def write_proposal_sync_json(path: Path, value, *, create: bool = False) -> None:
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".proposal-sync-", suffix=".tmp",
+                                         delete=False) as file:
+            temporary = Path(file.name)
+            file.write(proposal_sync_bytes(value) + b"\n")
+            file.flush()
+            os.fsync(file.fileno())
+        if create:
+            # 同期プロセスが同名ファイルを作っても上書きしない。
+            if os.name == "nt":
+                os.rename(temporary, path)  # Windows では宛先が既存なら失敗する。
+            else:
+                os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def zoned_iso(value: str) -> bool:
+    try:
+        return dt.datetime.fromisoformat(value.replace("Z", "+00:00")).utcoffset() is not None
+    except ValueError:
+        return False
+
+
+def read_sync_proposal(path: Path) -> tuple[dict, str]:
+    row = read_proposal_sync_json(path)
+    if not (
+        isinstance(row, dict) and row.get("id") == path.stem
+        and sync_proposal_id(path.stem)
+        and row.get("status") in PROPOSAL_STATUSES
+        and all(isinstance(row.get(key), str) and row[key].strip() for key in PROPOSAL_PUBLIC_FIELDS)
+        and zoned_iso(row["received_at"])
+        and isinstance(row.get("evidence"), list)
+        and isinstance(row.get("signal_ids"), list)
+        and all(isinstance(ident, str) for ident in row["signal_ids"])
+    ):
+        raise ValueError(f"提案レコードの形式が不正です: {path}")
+    return row, proposal_sync_hash({key: row[key] for key in PROPOSAL_HASH_FIELDS})
+
+
+def export_proposals(queue: Path, outbox: Path, report: dict) -> None:
+    outbox.mkdir(parents=True, exist_ok=True)
+    paths = sorted(queue.iterdir()) if queue.exists() else []
+    for path in paths:
+        if path.suffix != ".json":
+            continue
+        try:
+            row, digest = read_sync_proposal(path)
+        except ValueError:
+            report["invalid"].append(path.name)
+            continue
+        if row["status"] != "pending":
+            continue
+        ident = row["id"]
+        payload = {key: row[key] for key in PROPOSAL_PUBLIC_FIELDS}
+        payload.update(type="goalie-proposal", version=1, proposal_id=ident, proposal_hash=digest)
+        destination = outbox / f"{ident}.proposal.json"
+        try:
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError(destination)
+            exported_at = dt.datetime.fromtimestamp(now_ts(), dt.timezone.utc).isoformat(timespec="seconds")
+            write_proposal_sync_json(destination, {**payload, "exported_at": exported_at}, create=True)
+        except FileExistsError:
+            try:
+                previous = read_proposal_sync_json(destination)
+                if isinstance(previous, dict):
+                    previous.pop("exported_at", None)
+                same = proposal_sync_bytes(previous) == proposal_sync_bytes(payload)
+            except ValueError:
+                same = False
+            report["skipped" if same else "conflicts"].append(ident)
+        else:
+            report["exported"].append(ident)
+
+
+def safe_decision_id(value: str) -> bool:
+    return safe_export_id(value, REQUEST_ID)
+
+
+def sync_hex(value) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value))
+
+
+def sync_proposal_id(value) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"p[a-zA-Z0-9]{1,128}", value))
+
+
+def read_sync_decision(path: Path, ident: str) -> dict:
+    value = read_proposal_sync_json(path)
+    limits = {"reason": 4096, "decided_by": 256, "decided_at": 64}
+    if not (
+        isinstance(value, dict) and value.keys() == DECISION_FIELDS
+        and value["type"] == "goalie-proposal-decision"
+        and type(value["version"]) is int and value["version"] == 1
+        and value["decision_id"] == ident
+        and sync_proposal_id(value["proposal_id"]) and sync_hex(value["proposal_hash"])
+        and value["decision"] in ("approve", "reject")
+        and all(isinstance(value[k], str) and len(value[k]) <= limit and value[k].strip()
+                for k, limit in limits.items())
+        and zoned_iso(value["decided_at"])
+    ):
+        raise ValueError(f"採否 JSON の形式が不正です: {path}")
+    return value
+
+
+def read_decision_ledger(path: Path) -> dict:
+    try:
+        ledger = read_proposal_sync_json(path)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(ledger, dict) or len({key.casefold() for key in ledger}) != len(ledger):
+        raise ValueError(f"採否台帳の形式が不正です: {path}")
+    for ident, entry in ledger.items():
+        if not (
+            safe_decision_id(ident) and isinstance(entry, dict)
+            and entry.keys() == {"hash", "proposal_id", "decision", "result"}
+            and sync_hex(entry["hash"]) and sync_proposal_id(entry["proposal_id"])
+            and entry["decision"] in ("approve", "reject")
+            and entry["result"] in ("applying", "applied", "skipped", "conflicts")
+        ):
+            raise ValueError(f"採否台帳の形式が不正です: {path}")
+    return ledger
+
+
+def apply_sync_decision(queue: Path, ledger_path: Path, ledger: dict, value: dict) -> str:
+    ident = value["decision_id"]
+    entry = {"hash": proposal_sync_hash(value), "proposal_id": value["proposal_id"],
+             "decision": value["decision"]}
+    prior = ledger.get(ident)
+    if prior and any(prior[key] != field for key, field in entry.items()):
+        return "conflicts"
+
+    path = queue / f'{value["proposal_id"]}.json'
+    desired = DECISION_STATUSES[value["decision"]]
+    decision = {"at": value["decided_at"], "by": "teams:" + value["decided_by"],
+                "reason": value["reason"].strip()}
+    try:
+        row, digest = read_sync_proposal(path)
+    except (FileNotFoundError, ValueError):
+        row, digest = None, None
+    if digest != value["proposal_hash"]:
+        result = "conflicts"
+    elif row["status"] == desired:
+        # 提案へ記録した直後に中断した場合は、適用済みとして台帳を確定する。
+        result = "applied" if prior and prior["result"] == "applying" and row.get("decision") == decision else "skipped"
+    elif row["status"] != "pending":
+        result = "conflicts"
+    else:
+        # 先に ID と内容を確保し、中断後も同じ採否だけを再開できるようにする。
+        ledger[ident] = dict(entry, result="applying")
+        write_proposal_sync_json(ledger_path, ledger)
+        row.update(status=desired, decision=decision)
+        write_proposal_sync_json(path, row)
+        result = "applied"
+
+    if (not prior or prior["result"] == "applying" or result == "applied"
+            or (prior["result"] == "conflicts" and result != "conflicts")):
+        ledger[ident] = dict(entry, result=result)
+        write_proposal_sync_json(ledger_path, ledger)
+    return result
+
+
+def import_proposal_decisions(queue: Path, inbox: Path, report: dict) -> None:
+    ledger_path = queue.parent / "proposal-decisions.json"
+    ledger = read_decision_ledger(ledger_path)
+    known_ids = {key.casefold(): key for key in ledger}
+    paths = sorted(path for path in inbox.iterdir() if path.name.endswith(DECISION_SUFFIX))
+    ids = [path.name[:-len(DECISION_SUFFIX)] for path in paths]
+    counts = Counter(ident.casefold() for ident in ids)
+    for path, ident in zip(paths, ids):
+        folded = ident.casefold()
+        try:
+            if not safe_decision_id(ident) or counts[folded] > 1 or known_ids.get(folded, ident) != ident:
+                raise ValueError("採否 ID が不正または重複しています")
+            value = read_sync_decision(path, ident)
+        except ValueError:
+            report["invalid"].append(path.name)
+            continue
+        queue.parent.mkdir(parents=True, exist_ok=True)
+        result = apply_sync_decision(queue, ledger_path, ledger, value)
+        report[result].append(ident)
+
+
+def sync_proposals(d: Path, args) -> int:
+    exporting = args.operation == "export"
+    report = {key: [] for key in ("exported" if exporting else "applied", "skipped", "conflicts", "invalid")}
+    try:
+        raw = args.outbox if exporting else args.inbox
+        folder = Path(raw)
+        if not raw.strip() or (not exporting and not folder.is_dir()):
+            raise ValueError("同期フォルダを指定してください。inbox は既存のフォルダである必要があります")
+    except (OSError, ValueError) as e:
+        print(f"proposals: {e}", file=sys.stderr)
+        return EXIT_USAGE
+
+    code = EXIT_OK
+    try:
+        with locked(d):
+            index = discovery.index_dir(d)
+            queue = index / "proposals"
+            if index.is_symlink() or queue.is_symlink():
+                raise ValueError("Discovery の索引と提案キューにシンボリックリンクは使えません")
+            if queue.exists() and not queue.is_dir():
+                raise ValueError("提案キューにフォルダを指定してください")
+            if exporting:
+                export_proposals(queue, folder, report)
+            else:
+                import_proposal_decisions(queue, folder, report)
+    except Busy:
+        print("proposals: ほかの処理が state.json を使っています", file=sys.stderr)
+        code = EXIT_BUSY
+    except (OSError, ValueError) as e:
+        print(f"proposals: {e}", file=sys.stderr)
+        code = 1
+    print(json.dumps(report, ensure_ascii=True))
+    return code or int(bool(report["conflicts"] or report["invalid"]))
+
+
 def cmd_proposals(a) -> int:
     try:
         d = Path(a.dir).resolve()
@@ -4023,6 +4286,8 @@ def cmd_proposals(a) -> int:
         workspace = is_workspace(d)
         if not a.dir.strip() or (not workspace and not isinstance(read_json(d / "state.json", None), dict)):
             raise ValueError(f"有効な state.json がありません: {d}")
+        if a.operation in ("export", "import-decisions"):
+            return sync_proposals(d, a)
         desired = {"approve": "approved", "reject": "rejected"}.get(a.operation)
         if desired and not a.reason.strip():
             raise ValueError("--reason に空白以外の文字を指定してください")
@@ -4430,6 +4695,11 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--reason", required=True, help="判断の理由")
         if operation == "list":
             p.add_argument("--status", choices=(*PROPOSAL_STATUSES, "all"), default="pending")
+        p.set_defaults(func=cmd_proposals)
+    for operation, option in (("export", "--outbox"), ("import-decisions", "--inbox")):
+        p = proposals.add_parser(operation)
+        p.add_argument("--dir", required=True, help="目標またはワークスペースのフォルダ")
+        p.add_argument(option, required=True, help="同期フォルダ")
         p.set_defaults(func=cmd_proposals)
     p = sub.add_parser("patterns", help="パターン候補を見て採否を記録する")
     patterns = p.add_subparsers(dest="operation", required=True)

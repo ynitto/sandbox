@@ -50,13 +50,13 @@
         <mxCell id="goalie-job" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;依頼取得・結果記録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry as="geometry" x="685" y="705" width="165" height="66" />
         </mxCell>
-        <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot自動実行&lt;/b&gt;&lt;br&gt;定期起動・依頼取得" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="copilot" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;定期実行・依頼取得" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry as="geometry" x="900" y="705" width="195" height="66" />
         </mxCell>
-        <mxCell id="session" value="&lt;b&gt;フォルダセッション&lt;/b&gt;&lt;br&gt;作業実行" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="session" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;フォルダ作業" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry as="geometry" x="790" y="825" width="220" height="66" />
         </mxCell>
-        <mxCell id="knowledge" value="&lt;b&gt;knowledge_store.py・Skills&lt;/b&gt;&lt;br&gt;検索・記録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="knowledge" value="&lt;b&gt;ナレッジ系スキル&lt;/b&gt;&lt;br&gt;検索・記録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry as="geometry" x="180" y="825" width="220" height="66" />
         </mxCell>
         <mxCell id="memory" value="&lt;b&gt;ナレッジフォルダ&lt;/b&gt;&lt;br&gt;記憶" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
@@ -202,7 +202,7 @@
         <mxCell id="e25" value="候補" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="discovery" target="discovery-store">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e26" value="提案JSON" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0;entryY=0.53;dashed=1;jumpStyle=arc;" edge="1" parent="1" source="goalie-proposals" target="sync">
+        <mxCell id="e26" value="提案JSON" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;entryX=0;entryY=0.53;jumpStyle=arc;" edge="1" parent="1" source="goalie-proposals" target="sync">
           <mxGeometry as="geometry" relative="1" x="-0.64">
             <Array as="points">
               <mxPoint x="925" y="945" />
@@ -211,7 +211,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e26-decision" value="採否JSON" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.68;entryX=0.5;entryY=1;dashed=1;jumpStyle=arc;" edge="1" parent="1" source="sync" target="goalie-proposals">
+        <mxCell id="e26-decision" value="採否JSON" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.68;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="sync" target="goalie-proposals">
           <mxGeometry as="geometry" relative="1" x="0.55">
             <Array as="points">
               <mxPoint x="190" y="399.88" />

@@ -183,7 +183,7 @@ class BoxTest(unittest.TestCase):
         self.assertIn(f'next --dir "{self.work}"', text)
         self.assertNotIn("--stay", text)
         self.assertLess(len(text), 400)  # 依頼が無い回に毎回読ませるので、短いままにする
-        for word in ("pending", "results", "status:"):
+        for word in ("pending", "results", "status:", "persona-use", "ltm-use", "wiki-use"):
             self.assertNotIn(word, text)
         stay = job.automation_prompt(self.work, None, stay_min=50, chunk=600)
         self.assertIn("--stay 3000 --chunk 600", stay)

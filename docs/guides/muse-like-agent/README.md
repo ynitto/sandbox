@@ -17,10 +17,11 @@ C:/work/
   knowledge.knowledge-index/    再構築可能な索引
 C:/Users/you/Example Org/Muse/
   inbox/                        <request_id>.json
-  outbox/                       <request_id>.result.json
+  proposal-inbox/               <decision_id>.decision.json
+  outbox/                       <request_id>.result.json、<proposal_id>.proposal.json
 ```
 
-1. SharePoint のドキュメントライブラリに `inbox` と `outbox` を作る。OneDrive 同期クライアントに登録して、ログインユーザーから両方のローカルパスを確認する。両フォルダを「このデバイス上で常に保持する」にし、ダウンロードとアップロードを各 1 件で確認する。
+1. SharePoint のドキュメントライブラリに `inbox`、`proposal-inbox`、`outbox` を作る。OneDrive 同期クライアントに登録して、ログインユーザーから各ローカルパスを確認する。3 つのフォルダを「このデバイス上で常に保持する」にし、ダウンロードとアップロードを各 1 件で確認する。
 2. 直結方式では、同じログインセッションで同期クライアント、Dagu、Copilot を動かす。change-watch は同期済み inbox を監視し、goalie は同期済み outbox に書く。
 3. Dagu を Windows サービスで動かす場合は、ログインユーザーのタスクスケジューラで `python session_fetcher.py fetch-once --source "<同期 inbox>" --dest "C:/TeamsBridge/inbox"` を 1 分ごとに実行する。Dagu はサービスアカウントから読める `C:/TeamsBridge/inbox` を監視する。結果側はサービスが書け、ログインユーザーの同期クライアントがアップロードできる outbox を使う。同期先にサービスから書けない場合は、共有できるローカル出力先と、ログインセッション側で同期 outbox へ原子的に転送する別処理が必要。既存の `session_fetcher.py` は依頼の取り込み用。
 
@@ -45,10 +46,10 @@ C:/Users/you/Example Org/Muse/
 
 ## change-watch、Teams ブリッジ、Dagu
 
-- ブリッジの [change-watch 設定例](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/change-watch.yaml.example) をコピーする。直結方式では `sources.teams-requests.folder.path` と DAG の各 `--inbox` を同期 inbox にそろえ、`settle_sec: 10` を初期値にする。フェッチャ方式はローカル受信フォルダと `settle_sec: 0` を使う。両方式とも `hash: true` と DAG の `--watch sha256` で再コピー時の同一内容を識別する。source は `teams-requests`、consumer は `bridge` にそろえる。
+- ブリッジの [change-watch 設定例](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/change-watch.yaml.example) をコピーする。直結方式では `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同期 inbox にそろえ、`settle_sec: 10` を初期値にする。フェッチャ方式はローカル受信フォルダと `settle_sec: 0` を使う。両方式とも `hash: true` と DAG の `--watch sha256` で再コピー時の同一内容を識別する。source は `teams-requests`、consumer は `bridge` にそろえる。
 - ハブの `.copilot-jobs/targets.json` をブリッジと goalie で共有する。Dagu の `TEAMS_BRIDGE_GOALIE_JOB` に `goalie.py` の絶対パス、`TEAMS_BRIDGE_LEDGER` に `submitted.json` の絶対パスを入れる。初回だけ台帳が存在しなければ `{}` を書く。提出後はブリッジが依頼 ID と job ID、受け箱のハブなどを記録する。無効な依頼は DAG の `--log` が指す `invalid.jsonl` で調べる。
-- [DAG 例](agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit`、`export-results` の `--ledger` は同じ `TEAMS_BRIDGE_LEDGER` を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の各 `--inbox` を同じ受信フォルダにそろえる。
-- Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`export-results` と `goalie-cycle` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。
+- [DAG 例](agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit`、`export-results` の `--ledger` は同じ `TEAMS_BRIDGE_LEDGER` を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同じ受信フォルダにそろえる。
+- Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`export-results`、`export-proposals`、`import-proposal-decisions`、`goalie-cycle` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。
 - 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。独立した `export-results` は受付結果にかかわらず確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。独立した `goalie-cycle` は初期化済みのワークスペース向けで、受け箱だけ使う場合はそのステップを外せる。
 
 ## goalie と Copilot
@@ -80,16 +81,35 @@ DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムア�
 
 目標の `policy.json` の `discovery` で収集元と評価を有効にし、`proposals_per_day` で目標ごとの 1 日の提案受付数を制限する。`auto_execute` は `readonly` や `small/local-write` に自動承認を限定し、`require_approval` を優先する。人が確認する提案は `proposals list` / `show` で確認し、`proposals approve` / `reject` で理由とともに採否を記録する。承認済みの提案は goalie の仕事に登録し、実行先のポリシーと完了検査を適用する。採否と登録した仕事の実行結果は提案元の `.goalie/discovery/history.jsonl` に戻す。
 
-資料・レポートはフォルダセッションが成果物フォルダに作成し、`job finish` に渡す報告にパスまたはリンクを残す。Teams 由来の依頼では、既存の `job export-results` で報告のテキストを同期 outbox に出力し、復路フローで Teams の元投稿へ返す。成果物を Teams から参照できるようにするには、成果物ファイルを SharePoint へ同期し、参照可能なリンクを同期 outbox 経由で Teams に提示する経路の追加が必要。提案 JSON を同期 outbox へ書き出して Teams に提示する処理と、Teams 上の採否を Discovery に取り込む処理も現行実装にはなく、追加が必要。構成図では、追加が必要な同期フォルダへの経路を破線で示す。
+毎分の Dagu 例では `export-proposals` が承認待ちの提案を同期 outbox に出力し、`import-proposal-decisions` が実在する同期 inbox から採否を取り込む。採否用の同期 inbox は依頼用 inbox と分けて事前に作る。承認済み提案は、取り込み後に実行される `goalie cycle` で仕事に登録される。同じ分の DAG で巡回が先に終わっていた場合は翌分に登録される。取り込み済みの採否 JSON は削除されず、再実行時はスキップされるため、必要に応じて定期的に退避する。ファイル形式とエラー時の集計は [goalie の proposals の説明](../../../tools/goalie/README.md#収集と採否) を参照する。
+
+### Power Automate で提案の採否を返す
+
+1. SharePoint の同期 outbox に作成された `*.proposal.json` を読み取る。トリガーの並列度は 1 に設定する。
+2. 許可リストで指定した Teams のチーム・チャンネルに、許可された利用者が応答できるカードを出す。提案の題名と理由を表示し、承認または却下と、その理由を受け取る。応答者を投稿者の許可リストと照合する。
+3. 採否ごとに一意な `decision_id` を割り当て、採否用の同期 inbox（例では `proposal-inbox`）に `<decision_id>.decision.json` を作る。`type` を `goalie-proposal-decision`、`version` を数値の `1` とし、送信元の `proposal_id` と `proposal_hash` はそのまま返す。`decision` は `approve` または `reject`、`reason` は入力された理由、`decided_by` は応答者、`decided_at` はタイムゾーン付きの応答日時を使う。
+
+ローカルの goalie は採否 JSON の送信者を検証できない。Power Automate のチーム・チャンネル・投稿者の許可リストで応答元を確認し、SharePoint の inbox に書ける主体を制限する。
+
+資料・レポートはフォルダセッションが成果物フォルダに作成し、`job finish` に渡す報告にパスまたはリンクを残す。Teams 由来の依頼では、既存の `job export-results` で報告のテキストを同期 outbox に出力し、復路フローで Teams の元投稿へ返す。成果物ファイルの同期と Teams への参照リンクの提示は未実装で、構成図では破線で示す。
+
+実環境の Teams、SharePoint、Power Automate、Dagu、Windows を通した一連の動作は未検証。
 
 ## ナレッジと開発自動化
 
-knowledge Skills から共通の `knowledge_store.py` を使う。folder backend の `--root` は正本、`--index-dir` は正本の外に統一する。Skill の設定は `skill-registry.json` の `skill_configs.<スキル名>.backend` を `folder` にする。引数はサブコマンドより前に置く。
+フォルダセッションは、作業前に利用可能で設定済みのスキルで必要な情報を検索し、作業に反映する。
 
-```powershell
-python .github/lib/knowledge/knowledge_store.py --backend folder --root C:/work/knowledge --index-dir C:/work/knowledge.knowledge-index search --query "手順書"
-python .github/lib/knowledge/knowledge_store.py --backend folder --root C:/work/knowledge --index-dir C:/work/knowledge.knowledge-index put --kind memo --title "手順書の確認" --summary "更新日の確認手順" --body "更新日は履歴で照合する"
-```
+| スキル | 作業前に確認する情報 | 作業後に記録する情報 |
+| --- | --- | --- |
+| `persona-use` | ユーザー本人の嗜好、専門領域、出力形式 | ユーザー本人について確認できた嗜好、専門領域、出力形式 |
+| `ltm-use` | 関連する手順、過去の判断、エラー対処 | 再利用できる手順、設計判断、エラー原因と対処、運用知 |
+| `wiki-use` | 関連する概念、ドメイン知識、外部ソース由来の知識 | 概念や用語、人物・組織・製品、外部ソースの要約、複数の情報源を横断して整理した知識 |
+
+作業後は再利用できる学びの重複を検索し、未記録のものだけを 1 件につき 1 つのスキルに記録する。検索・記録に使ったスキルと要点を `finish` / `done` で短く報告し、記録しなかった場合は「記録なし」と記す。
+
+各スキルの `SKILL.md` と `skill-registry.json` の backend 設定に従う。未導入・未設定なら初期化せず作業を続ける。folder backend では正本の保存先を設定し、再構築できる索引のディレクトリは正本の外に置く。
+
+実際の GitHub Copilot 環境で各スキルが選択・実行されるかは未検証。
 
 開発仕事は software-factory の `factory.json` に対象プロジェクト・作業フォルダ・`label`（例 `factory`）・`goalie_py` を設定し、`GITLAB_URL` と `GITLAB_TOKEN` を実行環境から渡す。対象ラベルと進捗ラベルを GitLab に用意し、[factory-controller DAG 例](../../../tools/software-factory/dags/factory-controller.example.yaml) のパスを置き換える。コントローラーがブランチ・MR・CI を扱い、人が MR を確認してマージする。
 

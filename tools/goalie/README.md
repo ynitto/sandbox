@@ -457,6 +457,75 @@ python goalie.py proposals reject --dir C:/work/goals/estimate p456 --reason "�
 パスと時刻を合わせます。例は毎朝 8 時に動き、ロック競合（終了コード 3）だけを再試行します。
 既存の tick DAG が公開済みの索引を使い、依頼を起こさなかった回も `act` が採否を取り込みます。
 
+#### 提案と採否を同期する
+
+```sh
+python goalie.py proposals export --dir C:/work/hub --outbox "C:/Users/you/Example Org/Muse/outbox"
+python goalie.py proposals import-decisions --dir C:/work/hub --inbox "C:/Users/you/Example Org/Muse/proposal-inbox"
+```
+
+`--dir` はワークスペース、または有効な `state.json` のある目標です。
+outbox は必要に応じて作成します。inbox は既存のフォルダを指定してください。
+`export` は `.goalie/discovery/proposals/` の承認待ち提案を `<proposal_id>.proposal.json` に書き出します。
+
+```json
+{
+  "type": "goalie-proposal",
+  "version": 1,
+  "proposal_id": "p123",
+  "proposal_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "title": "計画を確認する",
+  "why": "完了条件を明確にする",
+  "size": "small",
+  "risk": "readonly",
+  "suggested_route": "goal",
+  "received_at": "2026-12-08T09:00:00+09:00",
+  "exported_at": "2026-12-08T00:01:00+00:00"
+}
+```
+
+`proposal_hash` は `id,title,why,size,risk,suggested_route,received_at,evidence,signal_ids` を
+キー順でソートし、空白を挟まない UTF-8 JSON にした SHA-256 です。
+`exported_at` は UTC の ISO 8601 です。`evidence`、`signal_ids`、`append_target`、`execution_ref` などの内部項目は出力しません。
+同名の既存ファイルは `exported_at` 以外が一致すればスキップし、内容が違う場合や壊れた JSON の場合は衝突として報告します。
+出力は一時ファイルから原子的に公開し、既存ファイルは上書きしません。
+
+`import-decisions` は `<decision_id>.decision.json` をファイル名順に読みます。
+次のキーをすべて指定し、余分なキーは入れないでください。
+
+```json
+{
+  "type": "goalie-proposal-decision",
+  "version": 1,
+  "decision_id": "tm-12345-approve",
+  "proposal_id": "p123",
+  "proposal_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "decision": "approve",
+  "reason": "計画を確認した",
+  "decided_by": "user-id",
+  "decided_at": "2026-12-08T09:05:00+09:00"
+}
+```
+
+- `decision_id` は名前と一致させ、先頭は ASCII 英数字、以降は ASCII 英数字・ハイフン・アンダースコア・ドットで最大 128 文字です。Windows の予約名、末尾のドット、大文字・小文字だけ違う重複は拒否します。
+- `proposal_id` は `p` と 1〜128 文字の ASCII 英数字です。提案から `proposal_id` と 64 桁の小文字 16 進数の `proposal_hash` をそのまま返します。
+- `decision` は `approve` または `reject` です。`reason`（最大 4096 文字）と `decided_by`（最大 256 文字）には空白以外の文字が必要です。`decided_at` は最大 64 文字のタイムゾーン付き ISO 8601 です。
+- 採否の記録には指定の日時、`teams:` を付けた応答者、前後の空白を除いた理由を使います。承認済み提案は次の `cycle`（ワークスペース）または `act`（目標）で登録します。
+- 提案ハッシュの不一致、すでに記録された逆の判断、同じ採否 ID で異なる内容は衝突です。同じ判断はスキップします。衝突した採否は、提案が現れるなど条件が変われば同じ内容のまま再評価されます。`.goalie/discovery/proposal-decisions.json` は採否 ID ごとに採否 JSON 全体のハッシュと処理結果を保持します。台帳の破損時は採否の適用を止めます。取り込み済みの採否 JSON は削除しないため、必要に応じて定期的に退避してください。
+- 両コマンドは目標またはワークスペースの既存ロックを使います。提案キュー、提案・出力先・採否・台帳の各ファイルにシンボリックリンクは使えません。JSON の重複キーと非有限数は拒否します。
+
+stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[],"conflicts":[],"invalid":[]}`、
+取り込み時は `{"applied":[],"skipped":[],"conflicts":[],"invalid":[]}` です。
+`invalid` はファイル名、それ以外は出力時に提案 ID、取り込み時に採否 ID を返します。
+個別の不正や衝突があっても他のファイルを処理します。
+
+| 終了コード | 同期コマンドの結果 |
+|---|---|
+| 0 | 成功（対象 0 件やスキップを含む） |
+| 1 | 衝突、不正ファイル、台帳の破損、入出力の失敗 |
+| 2 | 不正な引数・`--dir`、または存在しないかフォルダでない inbox |
+| 3 | ロック競合 |
+
 ### Obsidian Vault を読む
 
 1. Obsidian を **1.12.7+ のインストーラ**で更新し、設定 → 一般 →「コマンドラインインターフェイス」を
@@ -783,6 +852,10 @@ python nightly_menu.py submit --menu docs-followup --param target_dir=src --dir 
 アプリの自動実行は、ほかのローカルフォルダで新しいセッションを起こせます。依頼に振り先（`--to`）を付けると、
 自動実行はそのフォルダでセッションを起こして依頼を渡し、**終わりを待たずに**次の依頼へ進みます。振られたセッションは
 結果を MR や issue に書き、最後に受け箱へ「終わった」と知らせます。
+
+直接実行と振り先のフォルダでの実行には、`persona-use`、`ltm-use`、`wiki-use` を使い分ける指示が付きます。
+作業前に関連情報を検索し、作業後は再利用できる学びを重複確認してから 1 件につき 1 つのスキルに記録します。
+検索・記録の要点は `done` / `finish` で報告します。
 
 ```text
 Dagu などのステップ
