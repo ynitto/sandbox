@@ -4149,7 +4149,8 @@ def export_proposals(queue: Path, outbox: Path, report: dict) -> None:
 
 
 def safe_decision_id(value: str) -> bool:
-    return safe_export_id(value, REQUEST_ID)
+    # Decision IDs keep the stricter rule; result export accepts trailing dots in request IDs.
+    return safe_export_id(value, REQUEST_ID) and not value.endswith(".")
 
 
 def sync_hex(value) -> bool:

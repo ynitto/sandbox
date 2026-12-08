@@ -76,7 +76,9 @@ class AcceptanceChecksTest(unittest.TestCase):
     def test_record_and_replace_results(self):
         self.add("--check", "内訳を確認")
         expected_journal = []
-        for ts, result, note in ((1, "pass", "一致"), (2, "fail", "差額あり"), (3, "na", None)):
+        # Windows のローカル時刻変換にエポック直後の値を渡さない。
+        outcomes = (("pass", "一致"), ("fail", "差額あり"), ("na", None))
+        for ts, (result, note) in enumerate(outcomes, start=1_700_000_000):
             with self.subTest(result=result), patch.object(goalie, "now_ts", return_value=ts):
                 self.check("c1", result, *(("--note", note) if note is not None else ()))
                 expected = {"id": "c1", "text": "内訳を確認", "status": result,

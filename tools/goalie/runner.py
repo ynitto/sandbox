@@ -464,6 +464,10 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
         result = parse_result((box / "results" / f"{job_id}.md").read_text(encoding="utf-8"))
     except FileNotFoundError:
         result = None
+    except UnicodeDecodeError:
+        print(f"export-results: 報告が UTF-8 ではありません: {request_id}", file=sys.stderr)
+        summary["conflicts"].append(request_id)
+        return
     if result is None:
         summary["pending"].append(request_id)
         return

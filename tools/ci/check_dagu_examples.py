@@ -2,7 +2,8 @@
 """各ツールの `dags/*.example.yaml`（Dagu のワークフローの例）が、そのまま置ける形かを見る。
 
 利用者はコピーしてパスを直すだけで使うので、Dagu に読ませる前に分かる崩れをここで止める:
-YAML として読める・description と 5 項目の schedule がある・ステップ名が重ならない・depends が
+YAML として読める・description と 5 項目の schedule がある（指定した手動実行例を除く）・
+ステップ名が重ならない・depends が
 前に書いたステップを指す・exec のステップに command がある・exec が展開しない `~` を書いていない。
 """
 
@@ -14,20 +15,24 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+MANUAL_EXAMPLES = frozenset({"tools/goalie/dags/goalie-job-status.example.yaml"})
 
 
 def example_files(root: Path = ROOT) -> "list[Path]":
     return sorted(root.glob("tools/*/dags/*.example.yaml"))
 
 
-def check_doc(doc: object) -> "list[str]":
+def check_doc(doc: object, *, manual: bool = False) -> "list[str]":
     if not isinstance(doc, dict):
         return ["YAML の一番上がマップではない"]
     errors: list[str] = []
     if not str(doc.get("description") or "").strip():
         errors.append("description が無い")
     schedule = doc.get("schedule")
-    if not isinstance(schedule, str) or len(schedule.split()) != 5:
+    if manual:
+        if "schedule" in doc:
+            errors.append("手動実行の例には schedule を指定しない")
+    elif not isinstance(schedule, str) or len(schedule.split()) != 5:
         errors.append(f"schedule が 5 項目の cron ではない: {schedule!r}")
     steps = doc.get("steps")
     if not isinstance(steps, list) or not steps:
@@ -76,7 +81,8 @@ def main() -> int:
             print(f"{path.relative_to(ROOT)}: YAML として読めない: {exc}")
             failed += 1
             continue
-        for error in check_doc(doc):
+        manual = path.relative_to(ROOT).as_posix() in MANUAL_EXAMPLES
+        for error in check_doc(doc, manual=manual):
             print(f"{path.relative_to(ROOT)}: {error}")
             failed += 1
     print(f"{len(files)} 本の例を見た。崩れ {failed} 件")

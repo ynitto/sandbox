@@ -21,7 +21,7 @@ class SetupWizardTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.hub = self.root / "ハブ with space"
         self.box = self.hub / ".copilot-jobs"
         self.targets = self.box / "targets.json"
