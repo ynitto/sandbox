@@ -594,6 +594,8 @@ python C:\tools\goalie\goalie.py hooks --plugin C:\tools\goalie-plugin
 目標の 1 つを「業務係」にすると、ハブの issue に書いた依頼に合うステートマシン（statemachine-use の定義）を選んで
 回します。合うものが無ければ、スキルを組み合わせて新しく作り、試運転してから登録します。実行の記録から直して、版を上げていきます。
 
+Teams からの定型業務や Discovery の提案を業務係につなぐ設定は、[パーソナルエージェントの定型業務とステートマシン](../../docs/guides/personal-agent/README.md#定型業務とステートマシン)を参照してください。
+
 ```powershell
 python C:\tools\goalie\goalie.py init --dir C:\work\goals\work --name 業務
 ```
@@ -960,6 +962,18 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --to auto --cho
   受け箱の待ち行列に戻ります（置いた順はそのまま）。あとはふつうの振る依頼と同じです。
 - 候補のフォルダは、どれも振り先として登録しておきます。
 
+### 振り先とマシン索引を自動更新する
+
+```powershell
+python goalie.py job route-sync --dir C:/work/hub
+```
+
+ハブの `.copilot-jobs/targets.json` に設定した `auto_routing.roots` を探索し、振り先と `routing-index.json` を更新する。ルートが未設定または空ならファイルを作らず成功する。探索の深さは `max_depth`（既定 3、最大 10）で調整できる。`mode: "result"` を設定すると自動登録先が Teams の結果返却モードでも使える。マシン定義の索引化には PyYAML を使う。
+
+自動登録した振り先は目印の変更に追従する。手動エントリを優先し、手動の振り分け方針と既定値を維持する。索引にはマシン、スキル置き場、成果物・ナレッジフォルダ候補、競合を記録する。設定例と編集範囲はパーソナルエージェントのガイドを参照。 [ルーティングの自動メンテ](../../docs/guides/personal-agent/README.md#ルーティングの自動メンテ)
+
+標準出力は追加・更新・削除・競合件数などを含む 1 行の JSON。終了コードは成功が 0、I/O 失敗が 1、設定不正が 2。競合の内容は索引の `conflicts` で確認できる。
+
 ## 受け箱の中身
 
 受け箱は作業フォルダの `.copilot-jobs` です（`--box` で別の場所にできます）。
@@ -1074,7 +1088,7 @@ python -m unittest discover -s tools/goalie/test
 ## Teams の結果を outbox に書き出す
 
 ```powershell
-python goalie.py job export-results --dir C:/work/hub --ledger C:/TeamsBridge/state/submitted.json --outbox "C:/Users/you/Example Org/Muse/outbox"
+python goalie.py job export-results --dir C:/work/hub --ledger C:/TeamsBridge/state/submitted.json --artifact-root C:/work/artifacts --outbox "C:/Users/you/Example Org/Muse/outbox"
 ```
 
 `runner.py export-results` でも同じ引数を使えます。`--box` の既定は
@@ -1095,14 +1109,36 @@ python goalie.py job export-results --dir C:/work/hub --ledger C:/TeamsBridge/st
 }
 ```
 
+成果物を渡す場合は、成果物フォルダの配下にファイルを作成し、`job finish` または
+`job done` に `--artifact "<絶対パス>"` をファイルごとに指定します。相対パスの基準はコマンド実行時の
+カレントフォルダです。通常ファイルだけを受け付け、同じ解決済みパスは 1 件として扱います。
+宣言は `results/<job_id>.artifacts.json` に `version: 1`、`job_id`、絶対パスの配列 `artifacts`
+を持つ JSON として、結果 Markdown より先に原子的に保存します。宣言が無ければマニフェストは作りません。
+宣言が不正な場合は終了コード 2、完了処理のロックを取得できない場合は終了コード 1 です。どちらの場合も依頼は完了扱いになりません。
+
+`--artifact-root` には実在する通常ディレクトリを指定します。コピー対象はその配下にある宣言済みの
+通常ファイルで、リンクを経由するパスや Windows で使えない名前、大小文字だけが異なる相対パスは拒否します。
+ルート配下かどうかは出力時に検証し、ルート外の宣言は `conflicts` になります。
+ルートを広げる場合は、設定者が同期対象に含めてよい範囲を判断してください。
+POSIX では読取時にもパス各階層のリンクを拒否し、開いた通常ファイルが検証時と同じ実体かを確認します。
+Windows では開いたファイルの種類と実体を読取前に再確認しますが、POSIX と同等のパス各階層の
+リンク追跡防止は行えず、検証と読取の間にパスを差し替えられる場合の保護には限界があります。
+上限は依頼ごとに 20 件、1 ファイル 100 MiB、合計 500 MiB、宣言パスは 4,096 文字です。
+コピー先は `<request_id>.artifacts/<ルートからの相対パス>` です。すべてのコピーの確定後に
+結果 JSON を公開し、結果 JSON と出力台帳の `artifacts` に各ファイルの `name`
+（ルートからの相対パス）、`path`（outbox からの相対パス）、`size`（バイト）、`sha256` を記録します。
+成果物の宣言がある依頼でルート未指定、不正な宣言、容量超過、既存コピーとの衝突があれば
+`conflicts` となり、その依頼の結果 JSON を作成・更新しません。再試行で同じサイズ・SHA-256 のコピーは再利用します。
+一致する結果 JSON があり、欠けたコピーを補修した場合は `exported` です。
+
 `status` は `ok` または `failed`、`exported_at` は UTC の ISO 8601 です。
 stdout は `{"exported":[],"skipped":[],"pending":[],"conflicts":[]}` の JSON 1 件で、
 各配列の要素は依頼 ID です。結果が未着または状態行が未確定なら `pending`、
-既存ファイルの依頼 ID・job ID・状態・報告が一致すれば `skipped` です。
+既存の結果 JSON の依頼 ID・job ID・状態・報告・成果物一覧と、成果物のコピーがすべて一致すれば `skipped` です。
 出力台帳には依頼 ID ごとに `job_id`、`status`、`path`、`exported_at` を記録し、
 一致するファイルがあれば欠けた台帳を補います。ファイルが消えていれば再作成します。
 
 終了コードは成功が 0、競合・ロック取得失敗・入出力失敗が 1、
-台帳や ID の不正が 2 です。競合ファイルは保持されます。
+成果物ルートの設定や台帳、ID の不正が 2 です。競合ファイルは保持されます。
 受け箱の `tmp/export-results.lock` で同じ受け箱からの同時実行を防ぎます。
-毎分の実行例と Power Automate の手順は [Muse 型エージェント](../../docs/guides/muse-like-agent/) を参照してください。
+毎分の実行例と Power Automate の手順は [パーソナルエージェント](../../docs/guides/personal-agent/) を参照してください。

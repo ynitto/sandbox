@@ -6,10 +6,11 @@
 # その sources.teams-requests.folder.path と依頼受付の --inbox を同じ受信フォルダにそろえる。
 # Windows では change-watch の各 command を Python の絶対パスにし、
 # 各 args の先頭に change-watch.pyz の絶対パスを挿入する。
-# Windows では export-results、export-proposals、import-proposal-decisions、goalie-cycle の command: python も
+# Windows では route-sync、export-results、export-proposals、import-proposal-decisions、goalie-cycle の command: python も
 # 必ず Python の絶対パスに置換する。他の OS でも Dagu から python を解決できなければ置換する。
+# Windows では --artifact-root も事前に作成した成果物フォルダの絶対パスに置換する。
 # 最初の実行前に TEAMS_BRIDGE_LEDGER の場所へ、存在しない場合だけ {} を置く。
-description: "Teams の依頼受付、結果の書き出し、提案の同期、ワークスペースの巡回"
+description: "Teams の依頼受付、結果の書き出し、提案の同期、振り先の更新、ワークスペースの巡回"
 schedule: "* * * * *"
 type: graph
 hist_retention_days: 14
@@ -129,6 +130,21 @@ steps:
         - "--"
         - "${CHANGE.key}"
     timeout_sec: 45
+  # targets.json を読む受付ステップが終わってから振り先と索引を更新する。
+  - name: route-sync
+    depends: [submit, record-invalid]
+    continue_on:
+      failure: true
+    action: exec
+    with:
+      command: python
+      args:
+        - "${TEAMS_BRIDGE_GOALIE_JOB}"
+        - "job"
+        - "route-sync"
+        - "--dir"
+        - "C:/work/hub"
+    timeout_sec: 45
   # 独立したステップ。get に依頼が無い回も submit が失敗した回も実行する。
   - name: export-results
     action: exec
@@ -140,6 +156,8 @@ steps:
         - "export-results"
         - "--dir"
         - "C:/work/hub"
+        - "--artifact-root"
+        - "C:/work/artifacts"
         - "--ledger"
         - "${TEAMS_BRIDGE_LEDGER}"
         - "--outbox"

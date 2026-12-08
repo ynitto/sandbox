@@ -1,6 +1,6 @@
-# Muse 型エージェント
+# パーソナルエージェント
 
-[構成図（draw.io）](muse-like-agent.drawio) · [Dagu 設定例](agent-cycle.example.yaml)
+[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Dagu 設定例](agent-cycle.example.yaml)
 
 ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
 
@@ -18,7 +18,7 @@ C:/work/
 C:/Users/you/Example Org/Muse/
   inbox/                        <request_id>.json
   proposal-inbox/               <decision_id>.decision.json
-  outbox/                       <request_id>.result.json、<proposal_id>.proposal.json
+  outbox/                       <request_id>.result.json、<request_id>.artifacts/、<proposal_id>.proposal.json
 ```
 
 1. SharePoint のドキュメントライブラリに `inbox`、`proposal-inbox`、`outbox` を作る。OneDrive 同期クライアントに登録して、ログインユーザーから各ローカルパスを確認する。3 つのフォルダを「このデバイス上で常に保持する」にし、ダウンロードとアップロードを各 1 件で確認する。
@@ -49,7 +49,7 @@ C:/Users/you/Example Org/Muse/
 - ブリッジの [change-watch 設定例](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/change-watch.yaml.example) をコピーする。直結方式では `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同期 inbox にそろえ、`settle_sec: 10` を初期値にする。フェッチャ方式はローカル受信フォルダと `settle_sec: 0` を使う。両方式とも `hash: true` と DAG の `--watch sha256` で再コピー時の同一内容を識別する。source は `teams-requests`、consumer は `bridge` にそろえる。
 - ハブの `.copilot-jobs/targets.json` をブリッジと goalie で共有する。Dagu の `TEAMS_BRIDGE_GOALIE_JOB` に `goalie.py` の絶対パス、`TEAMS_BRIDGE_LEDGER` に `submitted.json` の絶対パスを入れる。初回だけ台帳が存在しなければ `{}` を書く。提出後はブリッジが依頼 ID と job ID、受け箱のハブなどを記録する。無効な依頼は DAG の `--log` が指す `invalid.jsonl` で調べる。
 - [DAG 例](agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit`、`export-results` の `--ledger` は同じ `TEAMS_BRIDGE_LEDGER` を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同じ受信フォルダにそろえる。
-- Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`export-results`、`export-proposals`、`import-proposal-decisions`、`goalie-cycle` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。
+- Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`export-results`、`export-proposals`、`import-proposal-decisions`、`goalie-cycle` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。Windows では `export-results` の `--artifact-root` も、事前に作成した成果物フォルダの絶対パスに置換する。
 - 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。独立した `export-results` は受付結果にかかわらず確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。独立した `goalie-cycle` は初期化済みのワークスペース向けで、受け箱だけ使う場合はそのステップを外せる。`agent-cycle.yaml` が毎分呼び出すのは change-watch、`goalie job export-results`、`goalie proposals export` / `import-decisions`、`goalie cycle` で、`goalie harvest` は含まない。
 
 ## goalie と Copilot
@@ -75,6 +75,30 @@ python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report
 
 DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムアウトは 45 秒。Copilot の結果待ちや承認済みコマンドで巡回が長引く場合は、このステップを外し、[ワークスペース巡回用 DAG 例](../../../tools/goalie/dags/goalie-cycle.example.yaml) を別に置く。
 
+## ルーティングの自動メンテ
+
+ハブの `.copilot-jobs/targets.json` に、探索を許可する絶対パスを `auto_routing.roots` として一度設定する。既存の設定があれば次の `auto_routing` を追加する。ルートの指定を省くか空にすると、同期コマンドはファイルを作らずに終了する。
+
+```json
+{
+  "auto_routing": {
+    "roots": ["C:/work"],
+    "max_depth": 3,
+    "mode": "result"
+  }
+}
+```
+
+`goalie.py job route-sync --dir C:/work/hub` は、`.goalie/state.json`、`.statemachine/*/workflow.yaml`、`goal.md` のいずれかがあるフォルダを振り先に登録する。ハブ自身は振り先から除く。深さの既定は 3、上限は 10。設定したルートは実パスに正規化し、重複を除く。ルート配下ではシンボリックリンク、隠しフォルダ、`node_modules`、`venv`、`dist`、`build` などを探索しない。`.statemachine` の定義と標準の `.github/skills` は参照する。`workflow.yaml` と見出し用 Markdown は各 1 MiB まで読み取り、上限超過は索引の `conflicts` に記録する。探索が 10,000 件の上限で打ち切られた回は、見つからなかった自動登録先を維持する。
+
+手動エントリが同じフォルダを指す場合は手動を優先する。自動登録した振り先の説明は `goal.md` または `README.md` の最初の見出しから更新し、見出しがない場合はマシン名を使う。フォルダや目印が消えた自動登録先は削除する。追加設定のあるエントリの削除は索引の `conflicts` に確認事項として出す。手動の `routing` と `default` は維持する。`routing.auto: true` にすると振り先候補一覧の同期を有効にできる。
+
+索引はハブの `.copilot-jobs/routing-index.json` に置く。マシンの所属フォルダ・タイトル・説明・入力、スキル置き場と `statemachine-use` の有無、`artifacts` / `knowledge` フォルダ候補、同名マシンなどの `conflicts` を記録する。マシン定義を読むには PyYAML が必要。Copilot は選択の依頼文で振り先ごとのマシン名を確認できる。作業時に他フォルダのマシンを選んだ場合は、そのフォルダか索引のパスを使って実行し、報告に `qualified_name` を残す。
+
+`routines.sources` / `routines.skills_dirs` は、必要に応じて人が索引から `policy.json` に写す。ルーティングの同期が更新する設定と索引は、ハブの振り先表とルーティング索引に限る。権限、スキルの書き込み先、承認・自動実行・公開設定、許可リスト、トークン、hooks、Discovery collectors、Dagu 引数や backend 設定は人が管理する。
+
+[毎分の Dagu 例](agent-cycle.example.yaml) では `route-sync` を `submit` と `record-invalid` の後に実行する。同期が失敗した回も、受付の `commit` と結果回収はそれぞれの依存関係に従って進む。同期の失敗は Dagu の履歴で確認できる。
+
 ## 自律的な発見・提案と成果物
 
 既存の goalie Discovery を使い、`agent-cycle.yaml` とは別の Dagu DAG から `harvest` を起動して、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。収集の定期実行には、例では毎朝実行する [harvest の DAG 例](../../../tools/goalie/dags/goalie-harvest.example.yaml) を使う。
@@ -91,9 +115,34 @@ DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムア�
 
 ローカルの goalie は採否 JSON の送信者を検証できない。Power Automate のチーム・チャンネル・投稿者の許可リストで応答元を確認し、SharePoint の inbox に書ける主体を制限する。
 
-資料・レポートはフォルダセッションが成果物フォルダに作成し、`job finish` に渡す報告にパスまたはリンクを残す。Teams 由来の依頼では、既存の `job export-results` で報告のテキストを同期 outbox に出力し、復路フローで Teams の元投稿へ返す。成果物ファイルの同期と Teams への参照リンクの提示は未実装で、構成図では破線で示す。
+成果物フォルダ（例 `C:/work/artifacts`）を事前に作成する。フォルダセッションはその配下に資料・レポートを作り、`job finish` または `job done` にファイルごとに `--artifact "<絶対パス>"` を追加して宣言する。成果物が無い場合は省略する。相対パスも指定できるが、解決の基準はコマンド実行時のカレントフォルダなので、絶対パスを基本とする。
 
-実環境の Teams、SharePoint、Power Automate、Dagu、Windows を通した一連の動作は未検証。
+Dagu が毎分起動する `goalie job export-results` が、宣言されたファイルを同期 outbox の `<request_id>.artifacts/` 配下にコピーする。コピーがすべて完了してから結果 JSON を書き出す。結果 JSON の `artifacts[].path` は outbox からの相対パスで、Power Automate は各パスから SharePoint ファイルを取得してリンクを Teams の元投稿への返信に付ける。
+
+成果物ファイルの同期処理は実装済み。実環境の Copilot、Teams、SharePoint、Power Automate、Dagu、Windows を通した一連の動作と、Power Automate による Teams 返信へのリンク追加は未検証。
+
+## 定型業務とステートマシン
+
+業務係ワークスペース（例 `C:/work/goals/routines`）の `policy.json` に次の設定を加える。
+
+```json
+{
+  "routines": {
+    "skills_dirs": ["C:/Users/you/.copilot/skills"],
+    "sources": ["C:/work/repo/.statemachine"],
+    "publish_to": "C:/work/goals/routines/.statemachine",
+    "write_skills": ["teams-use"]
+  }
+}
+```
+
+`skills_dirs` は `statemachine-use` と業務で使うスキルが入ったディレクトリ、`sources` は既存の定義を読む場所、`publish_to` は承認済みの定義の登録先を指定する。`write_skills` には外部システムに書き込むスキルを列挙する。これらのスキルは試運転では動かない。Discovery を実行する目標の `policy.json` では、`discovery.routine_dir` に同じ業務係ワークスペース `C:/work/goals/routines` を指定する。
+
+Teams から定型業務を受けたフォルダセッションは、作業フォルダの登録済み `.statemachine/*/workflow.yaml` と設定済みの `routines.sources` を確認し、合うマシンを `statemachine-use` の実行モードで使う。マシン名、入力、結果は `finish` / `done` で報告する。創造的な仕事や一回限りの仕事は通常どおり実行する。
+
+合うマシンが無い繰り返し仕事は、今回の仕事を終えてから、手順・入力・完了条件・例外を作成候補として報告する。既存マシンの失敗や要見直しは改善提案として扱う。Discovery / proposals で `routine` の提案が承認されると、`discovery.routine_dir` の業務係に仕事が渡る。作成・改善では作成モードで下書き・検証・試運転を行い、[既存の goalie の登録承認フロー](../../../tools/goalie/README.md#手持ちに無い業務)で承認された定義を `.statemachine/` に登録する。
+
+実際の GitHub Copilot が `statemachine-use` を選択・実行することと、Teams での提案承認からマシン登録までの通し動作は未検証。
 
 ## ナレッジと開発自動化
 
@@ -115,8 +164,8 @@ DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムア�
 
 ## Power Automate の復路レシピ（実機未検証）
 
-1. SharePoint のファイル作成トリガーの対象を outbox に絞り、末尾が `.result.json` のファイルだけ処理する。ファイルの内容を読み、`request_id`、`job_id`、`status`、`report`、`exported_at` を解析する。
-2. ファイル名と `request_id` が一致することを確認し、SharePoint の `inbox/<request_id>.json` を取得する。依頼の `request_id` と許可されたチーム・チャンネルを照合し、元の `team_id`、`channel_id`、`message_id` を Teams のチャネル返信アクションに渡す。返信本文は状態と報告をテキストとして整形する。
+1. SharePoint のファイル作成トリガーの対象を outbox に絞り、末尾が `.result.json` のファイルだけ処理する。ファイルの内容を読み、`request_id`、`job_id`、`status`、`report`、`exported_at`、省略可能な `artifacts` を解析する。
+2. ファイル名と `request_id` が一致することを確認し、SharePoint の `inbox/<request_id>.json` を取得する。依頼の `request_id` と許可されたチーム・チャンネルを照合し、元の `team_id`、`channel_id`、`message_id` を Teams のチャネル返信アクションに渡す。返信本文は状態と報告をテキストとして整形する。成果物がある場合は、各 `artifacts[].path` を SharePoint の outbox パスに連結し、「パスによるファイル メタデータの取得」などで対象ファイルを取得する。対象者がアクセスできる SharePoint リンクを取得し、各 `artifacts[].name` とリンクを同じ返信本文に追加する。ファイルがまだ同期されていない場合は取得を再試行し、取得できないときは保留にする。
 3. トリガーの並列度を 1 にする。返信前に一意列 `request_id` を持つ SharePoint リストで処理枠を確保し、成功後に `sent` と返信 ID を保存する。処理済み ID は再返信しない。枠確保後の中断や送信結果が不明な場合は保留にして、元スレッドを確認してから状態を修復する。依頼 JSON と返信記録は少なくとも再送や復旧があり得る期間保持する。
 
 `export-results` は指定ハブに対応する提出台帳の全依頼を対象にし、宛先の `mode: result` に限定しない。既存の `issue` / `commit` モードの Teams ブリッジへ追加すると、GitLab への公開に加え、確定した結果が outbox に書き出され、復路フローが Teams の元投稿へ返信することがある。
@@ -127,10 +176,10 @@ SharePoint inbox、同期先、ハブの受け箱に書ける主体を絞る。�
 
 1. ダミーの依頼 JSON を同期 inbox に 1 件置き、ファイルが落ち着いてから Dagu を 1 回実行する。`submitted.json` とハブの `.copilot-jobs/pending/` を確認する。
 2. Copilot 自動実行を起動して宛先セッションで作業し、`job finish` 後の `.copilot-jobs/results/<job_id>.md` を確認する。
-3. 次の Dagu 実行または手動の `job export-results` で、stdout の `exported` に依頼 ID が入り、同期 outbox に `<request_id>.result.json` ができることを確認する。再実行は `skipped` となる。
+3. 次の Dagu 実行または手動の `job export-results` で、stdout の `exported` に依頼 ID が入り、同期 outbox に `<request_id>.result.json` ができることを確認する。再実行時は、不足していた成果物コピーを補修した場合は `exported`、結果 JSON と成果物コピーがすべて揃って一致している場合は `skipped` となる。
 4. 実際の Teams 投稿で往路から通し、SharePoint outbox への同期、元スレッドへの返信、同じ結果での二重返信防止を確認する。
 
-stdout の `conflicts` に依頼 ID が出た場合は、同期 outbox の `<request_id>.result.json` と、提出台帳の job ID に対応する `.copilot-jobs/results/<job_id>.md` の内容を確認する。再出力する結果が正しいことを確認したら、衝突ファイルを同期 outbox の外へ退避するか削除し、同じ設定で `job export-results` を再実行する。依頼 ID が `exported` に入り、生成された JSON の依頼 ID・job ID・状態・報告が提出台帳と受け箱の結果に一致することを確認する。
+stdout の `conflicts` に依頼 ID が出た場合は、同期 outbox の `<request_id>.result.json` と、提出台帳の job ID に対応する `.copilot-jobs/results/<job_id>.md` の内容を確認する。成果物がある場合はマニフェスト、`--artifact-root`、`<request_id>.artifacts/` のコピー先も照合する。再出力する結果が正しいことを確認したら、衝突ファイルを同期 outbox の外へ退避するか削除し、同じ設定で `job export-results` を再実行する。依頼 ID が `exported` に入り、生成された JSON の依頼 ID・job ID・状態・報告が提出台帳と受け箱の結果に一致することを確認する。
 
 実 Teams・SharePoint・Power Automate・Copilot・Dagu・GitLab と Windows 上での通し動作は未検証。
 

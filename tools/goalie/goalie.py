@@ -3638,7 +3638,7 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict) -> 
         if tokens[2:3] != ["job"]:
             return False
         del tokens[2]
-    if len(tokens) < 5 or len(tokens) % 2 != 1:
+    if len(tokens) < 5:
         return False
     python, script, action, *options = tokens
     if python.lower() not in ("python", "python3", "py", "python.exe", "python3.exe", "py.exe") and (
@@ -3651,8 +3651,20 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict) -> 
     expected = Path(inflight.get("job_script") or default_script)
     if (cwd / script).resolve() != expected.resolve() or action not in ("next", "done", "finish"):
         return False
-    args = dict(zip(options[::2], options[1::2]))
-    if len(args) * 2 != len(options) or "--dir" not in args or (cwd / args.pop("--dir")).resolve() != d.resolve():
+    args = {}
+    if len(options) % 2:
+        return False
+    for key, value in zip(options[::2], options[1::2]):
+        if not key.startswith("--") or not value or value.startswith("--"):
+            return False
+        if key == "--artifact" and action in ("done", "finish"):
+            if not inside(d, cwd / value):
+                return False
+            continue
+        if key in args:
+            return False
+        args[key] = value
+    if "--dir" not in args or (cwd / args.pop("--dir")).resolve() != d.resolve():
         return False
     box = d.resolve() / JOB_BOX
     box_arg = args.pop("--box", str(box))
