@@ -53,13 +53,14 @@ _TAG = re.compile(r"^\s*(?:#([A-Za-z0-9_.-]{1,64})|【([^】\s]{1,64})】)")
 def _check_target(target):
     if not isinstance(target, dict):
         raise ValueError("指定された名前に対応する宛先がありません")
-    for field in ("dir", "gitlab_project"):
-        if not _nonempty(target.get(field)):
-            raise ValueError(f"宛先の {field} は空でない文字列で指定してください")
+    if not _nonempty(target.get("dir")):
+        raise ValueError("宛先の dir は空でない文字列で指定してください")
     if not Path(target["dir"]).is_absolute():
         raise ValueError("宛先の dir は絶対パスで指定してください")
-    if target.get("mode") not in ("issue", "commit"):
-        raise ValueError("宛先の mode は issue または commit にしてください")
+    if target.get("mode") not in ("issue", "commit", "result"):
+        raise ValueError("宛先の mode は issue、commit または result にしてください")
+    if target["mode"] != "result" and not _nonempty(target.get("gitlab_project")):
+        raise ValueError("宛先の gitlab_project は空でない文字列で指定してください")
     return target
 
 
@@ -245,6 +246,8 @@ def _escape_marker(value):
 
 
 def _publish(request, target, name, reason):
+    if target["mode"] == "result":
+        return "作業結果を受け箱に返してください。最後に finish の報告へ結果の要約を書いてください。\n"
     project = target["gitlab_project"]
     if target["mode"] == "issue":
         publish = f"結果を自分で GitLab のプロジェクト `{project}` に issue として上げてください"

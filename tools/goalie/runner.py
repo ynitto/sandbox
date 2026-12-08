@@ -38,7 +38,10 @@ import os
 import re
 import secrets
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 BOX_NAME = ".copilot-jobs"
@@ -49,6 +52,8 @@ TARGETS = "targets.json"
 NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 DISPATCH_STALE = 6 * 3600           # 振ったまま finish の来ない依頼を、止まったとみなすまで
 JOB_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+WINDOWS_DEVICE = re.compile(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", re.IGNORECASE)
 STATUS_LINE = re.compile(r"^\s*status\s*:\s*(ok|failed)\s*$", re.IGNORECASE)
 
 EXIT_OK = 0
@@ -180,6 +185,166 @@ def parse_result(text: str) -> "tuple[str, str] | None":
     if not match:
         return None
     return match.group(1).lower(), "\n".join(lines[1:]).strip()
+
+
+def safe_export_id(value, pattern: re.Pattern) -> bool:
+    return (isinstance(value, str) and len(value) <= 128 and bool(pattern.fullmatch(value))
+            and not value.endswith(".") and not WINDOWS_DEVICE.fullmatch(value.split(".", 1)[0]))
+
+
+def read_export_json(path: Path) -> dict:
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError(f"重複した JSON キー: {key!r}")
+            obj[key] = value
+        return obj
+
+    def invalid_constant(value):
+        raise ValueError(f"JSON に使えない値: {value}")
+
+    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object,
+                      parse_constant=invalid_constant)
+    if not isinstance(data, dict):
+        raise ValueError(f"JSON オブジェクトが必要です: {path}")
+    return data
+
+
+def export_jobs(submitted: dict, hub: Path, skipped: list[str]) -> dict[str, str]:
+    jobs = {}
+    seen = set()
+    hub_name = norm(hub)
+    for request_id, entry in submitted.items():
+        if not safe_export_id(request_id, REQUEST_ID) or request_id.lower() in seen:
+            raise ValueError(f"不正または重複した request_id: {request_id!r}")
+        seen.add(request_id.lower())
+        if not isinstance(entry, dict):
+            raise ValueError(f"不正な台帳の entry: {request_id!r}")
+        directory = entry.get("dir")
+        if "dir" in entry and (not isinstance(directory, str) or not directory.strip() or "\x00" in directory):
+            raise ValueError(f"不正な dir: {request_id!r}")
+        if "job" in entry and not safe_export_id(entry["job"], JOB_ID):
+            raise ValueError(f"不正な job: {request_id!r}")
+        if directory is not None and norm(directory) != hub_name:
+            skipped.append(request_id)
+            continue
+        if "job" not in entry:
+            raise ValueError(f"job がありません: {request_id!r}")
+        jobs[request_id] = entry["job"]
+    return jobs
+
+
+@contextmanager
+def result_export_lock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            if lock.seek(0, os.SEEK_END) == 0:
+                lock.write(b"\0")
+                lock.flush()
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # OS がファイルを閉じると解放される。ロックファイル自体は残す。
+        yield
+
+
+def write_export_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            json.dump(data, output, ensure_ascii=False, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
+                      ledger: dict, summary: dict[str, list[str]]) -> None:
+    try:
+        result = parse_result((box / "results" / f"{job_id}.md").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        result = None
+    if result is None:
+        summary["pending"].append(request_id)
+        return
+
+    status, report = result
+    path = outbox / f"{request_id}.result.json"
+    payload = {"request_id": request_id, "job_id": job_id, "status": status, "report": report}
+    exported_at = datetime.now(timezone.utc).isoformat()
+    try:
+        existing = read_export_json(path)
+    except FileNotFoundError:
+        if path.is_symlink():
+            summary["conflicts"].append(request_id)
+            return
+        write_export_json(path, {**payload, "exported_at": exported_at})
+        summary["exported"].append(request_id)
+    except (ValueError, IsADirectoryError):
+        summary["conflicts"].append(request_id)
+        return
+    else:
+        if any(existing.get(key) != value for key, value in payload.items()):
+            summary["conflicts"].append(request_id)
+            return
+        previous = ledger.get(request_id, {})
+        exported_at = existing.get("exported_at") or previous.get("exported_at") or exported_at
+        summary["skipped"].append(request_id)
+    ledger[request_id] = {"job_id": job_id, "status": status, "path": str(path), "exported_at": exported_at}
+
+
+def cmd_export_results(args: argparse.Namespace) -> int:
+    hub = Path(args.dir)
+    box = box_of(hub, args.box)
+    ledger_path = Path(args.export_ledger) if args.export_ledger else box / "exported-results.json"
+    summary = {key: [] for key in ("exported", "skipped", "pending", "conflicts")}
+    code = EXIT_OK
+    try:
+        outbox = Path(args.outbox).resolve()
+        with result_export_lock(box / "tmp" / "export-results.lock"):
+            try:
+                export_path = ledger_path.resolve()
+                if export_path == Path(args.ledger).resolve():
+                    raise ValueError("提出台帳と出力台帳は別のファイルにしてください")
+                jobs = export_jobs(read_export_json(Path(args.ledger)), hub, summary["skipped"])
+                if any(export_path == (outbox / f"{request_id}.result.json").resolve()
+                       for request_id in jobs):
+                    raise ValueError("結果 JSON と出力台帳は別のファイルにしてください")
+                try:
+                    ledger = read_export_json(ledger_path)
+                except FileNotFoundError:
+                    ledger = {}
+                if any(not isinstance(entry, dict) for entry in ledger.values()):
+                    raise ValueError(f"不正な出力台帳: {ledger_path}")
+            except ValueError as error:
+                print(f"export-results: 台帳を検証できません: {error}", file=sys.stderr)
+                code = EXIT_USAGE
+            else:
+                updated = ledger.copy()
+                for request_id, job_id in jobs.items():
+                    export_job_result(box, outbox, request_id, job_id, updated, summary)
+                if updated != ledger:
+                    write_export_json(ledger_path, updated)
+                if summary["conflicts"]:
+                    code = EXIT_FAILED
+    except (OSError, ValueError) as error:
+        print(f"export-results: ロックまたは入出力の処理に失敗しました: {error}", file=sys.stderr)
+        code = EXIT_FAILED
+    print(json.dumps(summary, ensure_ascii=False))
+    return code
 
 
 def wait_result(
@@ -870,6 +1035,13 @@ def build_parser() -> argparse.ArgumentParser:
     fin.add_argument("--note", help="報告（書いた MR や issue の URL など）")
     fin.add_argument("--report-file", help="報告を書いたファイル")
     fin.set_defaults(func=cmd_finish)
+
+    export = sub.add_parser("export-results", help="提出台帳に対応する結果を outbox に出力する")
+    common(export)
+    export.add_argument("--outbox", required=True, help="結果 JSON の出力先")
+    export.add_argument("--ledger", required=True, help="Teams ブリッジの提出台帳")
+    export.add_argument("--export-ledger", help="出力台帳（既定は受け箱の exported-results.json）")
+    export.set_defaults(func=cmd_export_results)
 
     target = sub.add_parser("target", help="振り先（受け箱の targets.json）を足す・外す・並べる")
     common(target)

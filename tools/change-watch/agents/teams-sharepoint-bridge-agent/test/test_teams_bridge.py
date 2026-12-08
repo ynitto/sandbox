@@ -107,6 +107,17 @@ class TeamsBridgeTests(unittest.TestCase):
     def test_check_valid_request(self):
         self.assert_route("submit")
 
+    def test_result_mode_without_gitlab_project(self):
+        self.write_job_script()
+        self.targets.write_text(json.dumps({
+            "default": "test", "targets": {"test": {"dir": str(self.path.parent), "mode": "result"}},
+        }), encoding="utf-8")
+        self.assert_route("submit")
+        result = self.assert_submission("dry-run", "--dry-run")
+        self.assertIn(BODY, result["prompt"])
+        self.assertIn("finish", result["prompt"])
+        self.assertNotIn("GitLab", result["prompt"])
+
     def test_check_missing_required_field(self):
         del self.request["text"]
         self.write_request()

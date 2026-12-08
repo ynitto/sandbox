@@ -962,3 +962,39 @@ python -m unittest discover -s tools/goalie/test
 ```
 
 アプリ役をテストが演じます。アプリ本体・GitLab・Dagu は呼びません。
+
+## Teams の結果を outbox に書き出す
+
+```powershell
+python goalie.py job export-results --dir C:/work/hub --ledger C:/TeamsBridge/state/submitted.json --outbox "C:/Users/you/Example Org/Muse/outbox"
+```
+
+`runner.py export-results` でも同じ引数を使えます。`--box` の既定は
+`<hub>/.copilot-jobs`、`--export-ledger` の既定は受け箱の `exported-results.json` です。
+`--ledger` は Teams ブリッジの提出台帳（依頼 ID をキーに `job` や `dir` を持つ JSON）です。
+初回の空台帳は `{}` で用意します。`dir` が指定ハブと異なる依頼はスキップし、`dir` を省略した依頼は対象にします。
+
+受け箱の `results/<job_id>.md` から状態と報告を読み、UTF-8 の
+`<request_id>.result.json` を原子的に作成します。
+
+```json
+{
+  "request_id": "tm-12345",
+  "job_id": "20261208-090000000000-abcdef",
+  "status": "ok",
+  "report": "手順書を確認しました。",
+  "exported_at": "2026-12-08T09:05:00+00:00"
+}
+```
+
+`status` は `ok` または `failed`、`exported_at` は UTC の ISO 8601 です。
+stdout は `{"exported":[],"skipped":[],"pending":[],"conflicts":[]}` の JSON 1 件で、
+各配列の要素は依頼 ID です。結果が未着または状態行が未確定なら `pending`、
+既存ファイルの依頼 ID・job ID・状態・報告が一致すれば `skipped` です。
+出力台帳には依頼 ID ごとに `job_id`、`status`、`path`、`exported_at` を記録し、
+一致するファイルがあれば欠けた台帳を補います。ファイルが消えていれば再作成します。
+
+終了コードは成功が 0、競合・ロック取得失敗・入出力失敗が 1、
+台帳や ID の不正が 2 です。競合ファイルは保持されます。
+受け箱の `tmp/export-results.lock` で同じ受け箱からの同時実行を防ぎます。
+毎分の実行例と Power Automate の手順は [Muse 型エージェント](../../docs/guides/muse-like-agent/) を参照してください。

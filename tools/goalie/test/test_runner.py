@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -314,6 +315,152 @@ class CliTest(unittest.TestCase):
         self.assertIn("pending: 1", out)
         self.assertIn("results: 0", out)
 
+
+class ExportResultsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.hub = Path(tmp.name)
+        self.box = job.box_of(self.hub)
+        job.ensure_box(self.box)
+        self.ledger = self.hub / "submitted.json"
+        self.outbox = self.hub / "outbox"
+        self.result = self.outbox / "request-1.result.json"
+        self.export_ledger = self.box / "exported-results.json"
+        self.write_ledger({"request-1": {"dir": str(self.hub), "job": "job-1"}})
+
+    def write_ledger(self, data):
+        self.ledger.write_text(json.dumps(data), encoding="utf-8")
+
+    def write_result(self):
+        (self.box / "results" / "job-1.md").write_text("status: ok\n\n報告\n", encoding="utf-8")
+
+    def run_export(self, *options):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = job.main(["export-results", "--dir", str(self.hub), "--outbox", str(self.outbox),
+                             "--ledger", str(self.ledger), *options])
+        return code, json.loads(out.getvalue()), err.getvalue()
+
+    def test_pending_then_export(self):
+        self.assertEqual(self.run_export(), (0, {"exported": [], "skipped": [],
+                                                 "pending": ["request-1"], "conflicts": []}, ""))
+        self.assertFalse(self.result.exists())
+        self.write_result()
+        code, summary, _ = self.run_export()
+        self.assertEqual((code, summary["exported"]), (0, ["request-1"]))
+        content = json.loads(self.result.read_text(encoding="utf-8"))
+        timestamp = content["exported_at"]
+        self.assertTrue(timestamp.endswith("+00:00"))
+        self.assertEqual(content, {"request_id": "request-1", "job_id": "job-1", "status": "ok",
+                                   "report": "報告", "exported_at": timestamp})
+        self.assertEqual(json.loads(self.export_ledger.read_text(encoding="utf-8")),
+                         {"request-1": {"job_id": "job-1", "status": "ok",
+                                        "path": str(self.result.resolve()), "exported_at": timestamp}})
+
+    def test_idempotence_and_ledger_repair(self):
+        self.write_result()
+        self.assertEqual(self.run_export()[0], 0)
+        original = self.result.read_bytes(), self.result.stat().st_mtime_ns
+        self.export_ledger.unlink()
+        code, summary, _ = self.run_export()
+        self.assertEqual((code, summary["skipped"]), (0, ["request-1"]))
+        self.assertEqual((self.result.read_bytes(), self.result.stat().st_mtime_ns), original)
+        self.assertTrue(self.export_ledger.exists())
+
+    def test_deleted_outbox_file_is_recreated(self):
+        self.write_result()
+        self.assertEqual(self.run_export()[0], 0)
+        self.result.unlink()
+        code, summary, _ = self.run_export()
+        self.assertEqual((code, summary["exported"]), (0, ["request-1"]))
+        self.assertTrue(self.result.exists())
+
+    def test_conflict_preserves_existing_file(self):
+        self.write_result()
+        self.outbox.mkdir()
+        for content in ("bad JSON", '{"request_id":"request-1","job_id":"job-1","status":"ok","report":"different"}'):
+            with self.subTest(content=content):
+                self.result.write_text(content, encoding="utf-8")
+                code, summary, _ = self.run_export()
+                self.assertEqual((code, summary["conflicts"]), (1, ["request-1"]))
+                self.assertEqual(self.result.read_text(encoding="utf-8"), content)
+                self.assertFalse(self.export_ledger.exists())
+
+    def test_invalid_ledger_is_rejected_before_export(self):
+        self.write_result()
+        first = {"request-1": {"job": "job-1"}}
+        for content in ("bad JSON", "[]", json.dumps({**first, "missing-job": {}}),
+                        json.dumps({**first, "../unsafe": {"job": "job-1"}}),
+                        json.dumps({**first, "CON.file": {"job": "job-1"}}),
+                        json.dumps({**first, "unsafe-job": {"job": "../job"}})):
+            with self.subTest(content=content):
+                self.ledger.write_text(content, encoding="utf-8")
+                code, summary, stderr = self.run_export()
+                self.assertEqual((code, summary["exported"]), (2, []))
+                self.assertTrue(stderr)
+                self.assertFalse(self.outbox.exists())
+                self.assertFalse(self.export_ledger.exists())
+
+    def test_ledger_read_errors_are_io_failures(self):
+        self.write_result()
+        for path in (self.ledger, self.export_ledger):
+            with self.subTest(path=path):
+                original = path.read_bytes() if path.exists() else None
+                path.unlink(missing_ok=True)
+                path.mkdir()
+                try:
+                    code, summary, stderr = self.run_export()
+                    self.assertEqual((code, summary["exported"]), (1, []))
+                    self.assertIn("入出力", stderr)
+                    self.assertFalse(self.outbox.exists())
+                finally:
+                    path.rmdir()
+                    if original is not None:
+                        path.write_bytes(original)
+
+    def test_invalid_export_ledger_is_rejected_before_export(self):
+        self.write_result()
+        for content in ("bad JSON", "[]", '{"request-1": []}'):
+            with self.subTest(content=content):
+                self.export_ledger.write_text(content, encoding="utf-8")
+                code, summary, stderr = self.run_export()
+                self.assertEqual((code, summary["exported"]), (2, []))
+                self.assertIn("台帳", stderr)
+                self.assertFalse(self.outbox.exists())
+                self.assertEqual(self.export_ledger.read_text(encoding="utf-8"), content)
+
+    def test_other_hub_is_skipped_and_missing_dir_is_eligible(self):
+        self.write_ledger({"request-1": {"job": "job-1"},
+                           "elsewhere": {"dir": str(self.hub / "other"), "job": "job-1"}})
+        self.write_result()
+        code, summary, _ = self.run_export()
+        self.assertEqual((code, summary["exported"], summary["skipped"]), (0, ["request-1"], ["elsewhere"]))
+
+    def test_custom_box_and_export_ledger(self):
+        custom_box = self.hub / "custom-box"
+        custom_ledger = self.hub / "state" / "exports.json"
+        job.ensure_box(custom_box)
+        (custom_box / "results" / "job-1.md").write_text("status: failed\n\n理由\n", encoding="utf-8")
+        code, summary, _ = self.run_export("--box", str(custom_box), "--export-ledger", str(custom_ledger))
+        self.assertEqual((code, summary["exported"]), (0, ["request-1"]))
+        entry = json.loads(custom_ledger.read_text(encoding="utf-8"))["request-1"]
+        self.assertEqual(entry["status"], "failed")
+        self.assertFalse(self.export_ledger.exists())
+        self.assertFalse((custom_box / "exported-results.json").exists())
+
+    def test_goalie_entry_point_reports_lock_contention(self):
+        self.write_result()
+        with job.result_export_lock(self.box / "tmp" / "export-results.lock"):
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT.with_name("goalie.py")), "job", "export-results",
+                 "--dir", str(self.hub), "--outbox", str(self.outbox), "--ledger", str(self.ledger)],
+                capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ロック", result.stderr)
+        self.assertEqual(json.loads(result.stdout)["exported"], [])
+        self.assertFalse(self.result.exists())
 
 if __name__ == "__main__":
     unittest.main()
