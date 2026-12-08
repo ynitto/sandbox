@@ -71,10 +71,10 @@ class JobReports(unittest.TestCase):
         self.assertEqual(states["pending"]["recent"], [{"ref": SECOND}])
         self.assertEqual(states["done"]["count"], 1)
         self.assertEqual(states["results"], {"available": True, "count": 4, "recent": [
-            {"ref": None, "outcome": "failed"},
             {"ref": THIRD, "outcome": "unknown"},
             {"ref": SECOND, "outcome": "failed"},
             {"ref": FIRST, "outcome": "ok"},
+            {"ref": None, "outcome": "failed"},
         ]})
         markdown = self.status("--format", "markdown", "--last", "10")
         self.assertEqual(markdown.returncode, 0, markdown.stderr)
@@ -91,11 +91,12 @@ class JobReports(unittest.TestCase):
         self.initialize()
         for ident in (FIRST, SECOND, THIRD):
             (self.box / "pending" / f"{ident}.md").touch()
+        (self.box / "pending" / "legacy.md").touch()
         for limit, expected in (("1", [{"ref": THIRD}]), ("0", [])):
             report = self.status("--format", "json", "--last", limit)
             self.assertEqual(report.returncode, 0, report.stderr)
             pending = json.loads(report.stdout)["states"]["pending"]
-            self.assertEqual(pending["count"], 3)
+            self.assertEqual(pending["count"], 4)
             self.assertEqual(pending["recent"], expected)
         self.assertEqual(self.status("--format", "json", "--last", "-1").returncode, 2)
 

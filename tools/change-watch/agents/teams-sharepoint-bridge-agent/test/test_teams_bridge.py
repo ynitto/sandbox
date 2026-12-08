@@ -118,6 +118,30 @@ class TeamsBridgeTests(unittest.TestCase):
         self.assertIn("finish", result["prompt"])
         self.assertNotIn("GitLab", result["prompt"])
 
+    def test_result_mode_recovers_queued_job_before_ledger_update(self):
+        self.write_job_script()
+        self.write_targets("result")
+        result = self.assert_submission("dry-run", "--dry-run")
+        pending = self.path.parent / ".copilot-jobs" / "pending"
+        pending.mkdir(parents=True)
+        existing_job = "already-queued"
+        (pending / f"{existing_job}.md").write_text(result["prompt"], encoding="utf-8")
+
+        recovered = self.assert_submission("submitted")
+        self.assertEqual(recovered["job"], existing_job)
+        self.assertFalse(self.calls.exists())
+
+    def test_auto_routing_prompt_contains_recovery_marker_before_dispatch(self):
+        self.write_job_script()
+        config = {"hub": str(self.path.parent), "default": "test", "targets": {
+            "test": {"dir": str(self.path.parent / "test"), "mode": "result"},
+            "other": {"dir": str(self.path.parent / "other"), "mode": "result"},
+        }}
+        self.targets.write_text(json.dumps(config), encoding="utf-8")
+        result = self.assert_submission("dry-run", "--dry-run")
+        self.assertEqual(result["route"]["target"], "auto")
+        self.assertIn(f"<!-- teams-bridge:request={REQUEST_ID} teams-message={MESSAGE_ID} -->", result["prompt"])
+
     def test_check_missing_required_field(self):
         del self.request["text"]
         self.write_request()

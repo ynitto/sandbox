@@ -275,10 +275,14 @@ def _body(request):
 
 
 def _prompt(request, resolved):
-    """宛先が決まっていれば依頼文の全体。ハブに選ばせるときは本文だけ（宛先ごとの続きは候補に持たせる）。"""
+    """ハブに選ばせるときは、宛先ごとの指示を候補に持たせる。"""
     if resolved.get("auto"):
-        return _body(request)
-    return _body(request) + "\n" + _publish(request, resolved["target"], resolved["name"], resolved["reason"])
+        return _body(request) + "\n" + _marker(request) + "\n"
+    target = resolved["target"]
+    prompt = _body(request) + "\n" + _publish(request, target, resolved["name"], resolved["reason"])
+    if target["mode"] == "result":
+        prompt += _marker(request) + "\n"
+    return prompt
 
 
 def _choices(request, resolved):

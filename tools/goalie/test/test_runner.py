@@ -368,6 +368,15 @@ class ExportResultsTest(unittest.TestCase):
         self.assertEqual((self.result.read_bytes(), self.result.stat().st_mtime_ns), original)
         self.assertTrue(self.export_ledger.exists())
 
+    def test_request_id_with_trailing_dot_can_be_exported(self):
+        request_id = "request-1."
+        self.write_ledger({request_id: {"job": "job-1"}})
+        self.write_result()
+        code, summary, _ = self.run_export()
+        self.assertEqual((code, summary["exported"]), (0, [request_id]))
+        result = self.outbox / f"{request_id}.result.json"
+        self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["request_id"], request_id)
+
     def test_deleted_outbox_file_is_recreated(self):
         self.write_result()
         self.assertEqual(self.run_export()[0], 0)
