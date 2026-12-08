@@ -903,6 +903,24 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --to auto --cho
 済んだものは自動では消えません。たまったら `done` と `results` を消してかまいません。作業フォルダを
 git で管理しているなら、`.copilot-jobs/` を無視の対象に入れておきます。
 
+## Dagu で受け箱を見る
+
+受け箱への書き込みや外部コネクタは不要です。[goalie-job-status.example.yaml](dags/goalie-job-status.example.yaml)
+の Python・スクリプト・ハブフォルダを合わせて Dagu に追加し、一度実行します。
+`stdout.artifact` 対応版では実行結果の **Artifacts → goalie-status.md** から確認できます。
+未対応版では例の `stdout` ブロックを外し、ステップの stdout ログを確認します。
+
+```powershell
+python C:/tools/goalie/goalie.py job status --dir C:/work/teams-hub --format markdown --last 8
+python C:/tools/goalie/goalie.py job status --dir C:/work/teams-hub --format json --last 0
+```
+
+- `--box` を使っている場合は同じパスを指定します。レポートは受け箱を変更しません。
+- Markdown と JSON はプロンプト・報告本文・宛先・ローカルパス・`--name` のラベル部分を出しません。
+  生成IDは接頭部だけ、旧形式のIDは非表示です。結果は先頭の `ok` / `failed` だけを識別し、不明なら `unknown` とします。
+- 各フォルダを個別に観測するため、移動中の依頼は一時的に重複・欠落して見える場合があります。
+  `done` と `results` は別種のファイル数です。全完了数として合算しません。既定のテキスト表示は従来どおりです。
+
 ## 受け箱で気をつけること
 
 - **受け箱に置かれた文はそのまま実行されます。** 受け箱に書き込めるのを、依頼を出す人と仕組みだけに
