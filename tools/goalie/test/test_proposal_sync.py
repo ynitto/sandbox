@@ -164,7 +164,7 @@ class ProposalSyncTests(Base):
         write = goalie.write_proposal_sync_json
 
         def interrupted(path, value, **kwargs):
-            if path == self.queue / "p1.json":
+            if path.resolve() == self.queue.resolve() / "p1.json":
                 raise OSError("interrupted")
             write(path, value, **kwargs)
 

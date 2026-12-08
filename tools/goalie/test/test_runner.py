@@ -303,7 +303,7 @@ class CliTest(unittest.TestCase):
                 with patch.object(job, "result_export_lock", side_effect=PermissionError("lock timeout")) as lock:
                     code, out, err = self.run_cli(command, "--dir", str(self.work), "--id", job_id,
                                                   "--status", "ok")
-                lock.assert_called_once_with(self.box / ".finish.lock", blocking=True)
+                lock.assert_called_once_with(self.box.resolve() / ".finish.lock", blocking=True)
                 self.assertEqual(code, 1)
                 self.assertEqual(out, "")
                 self.assertIn(f"{command}: 完了処理のロックを取得できません", err)
