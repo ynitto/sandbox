@@ -27,6 +27,10 @@ Dagu（毎分）
 
 前提は Python 3.9 以上（標準ライブラリだけで動きます。業務係を使うときは PyYAML も）、GitHub Copilot のデスクトップアプリ、Dagu です。
 
+パーソナルエージェントの初期設定はリポジトリのルートで `python tools/goalie/setup_wizard.py` を実行します。
+受け箱やローカル設定を用意し、外部サービスの設定手順を表示します。`--check` と `--dry-run` ではファイルを変更しません。
+詳しくは[初期設定ウィザード](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。
+
 1. このフォルダを一式配置します（例: `C:\tools\goalie\`）。
 2. 単独の目標を運用する場合は、[gitlab-issue-hub-agent](../change-watch/agents/gitlab-issue-hub-agent/README.md) を入れて、
    ハブの issue を決めます（その README の「入れ方」の 1〜5）。ハブの issue の通知をオンにしておくと、報告と質問がメールで届きます。
@@ -457,6 +461,75 @@ python goalie.py proposals reject --dir C:/work/goals/estimate p456 --reason "�
 パスと時刻を合わせます。例は毎朝 8 時に動き、ロック競合（終了コード 3）だけを再試行します。
 既存の tick DAG が公開済みの索引を使い、依頼を起こさなかった回も `act` が採否を取り込みます。
 
+#### 提案と採否を同期する
+
+```sh
+python goalie.py proposals export --dir C:/work/hub --outbox "C:/Users/you/Example Org/Muse/outbox"
+python goalie.py proposals import-decisions --dir C:/work/hub --inbox "C:/Users/you/Example Org/Muse/proposal-inbox"
+```
+
+`--dir` はワークスペース、または有効な `state.json` のある目標です。
+outbox は必要に応じて作成します。inbox は既存のフォルダを指定してください。
+`export` は `.goalie/discovery/proposals/` の承認待ち提案を `<proposal_id>.proposal.json` に書き出します。
+
+```json
+{
+  "type": "goalie-proposal",
+  "version": 1,
+  "proposal_id": "p123",
+  "proposal_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "title": "計画を確認する",
+  "why": "完了条件を明確にする",
+  "size": "small",
+  "risk": "readonly",
+  "suggested_route": "goal",
+  "received_at": "2026-12-08T09:00:00+09:00",
+  "exported_at": "2026-12-08T00:01:00+00:00"
+}
+```
+
+`proposal_hash` は `id,title,why,size,risk,suggested_route,received_at,evidence,signal_ids` を
+キー順でソートし、空白を挟まない UTF-8 JSON にした SHA-256 です。
+`exported_at` は UTC の ISO 8601 です。`evidence`、`signal_ids`、`append_target`、`execution_ref` などの内部項目は出力しません。
+同名の既存ファイルは `exported_at` 以外が一致すればスキップし、内容が違う場合や壊れた JSON の場合は衝突として報告します。
+出力は一時ファイルから原子的に公開し、既存ファイルは上書きしません。
+
+`import-decisions` は `<decision_id>.decision.json` をファイル名順に読みます。
+次のキーをすべて指定し、余分なキーは入れないでください。
+
+```json
+{
+  "type": "goalie-proposal-decision",
+  "version": 1,
+  "decision_id": "tm-12345-approve",
+  "proposal_id": "p123",
+  "proposal_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "decision": "approve",
+  "reason": "計画を確認した",
+  "decided_by": "user-id",
+  "decided_at": "2026-12-08T09:05:00+09:00"
+}
+```
+
+- `decision_id` は名前と一致させ、先頭は ASCII 英数字、以降は ASCII 英数字・ハイフン・アンダースコア・ドットで最大 128 文字です。Windows の予約名、末尾のドット、大文字・小文字だけ違う重複は拒否します。
+- `proposal_id` は `p` と 1〜128 文字の ASCII 英数字です。提案から `proposal_id` と 64 桁の小文字 16 進数の `proposal_hash` をそのまま返します。
+- `decision` は `approve` または `reject` です。`reason`（最大 4096 文字）と `decided_by`（最大 256 文字）には空白以外の文字が必要です。`decided_at` は最大 64 文字のタイムゾーン付き ISO 8601 です。
+- 採否の記録には指定の日時、`teams:` を付けた応答者、前後の空白を除いた理由を使います。承認済み提案は次の `cycle`（ワークスペース）または `act`（目標）で登録します。
+- 提案ハッシュの不一致、すでに記録された逆の判断、同じ採否 ID で異なる内容は衝突です。同じ判断はスキップします。衝突した採否は、提案が現れるなど条件が変われば同じ内容のまま再評価されます。`.goalie/discovery/proposal-decisions.json` は採否 ID ごとに採否 JSON 全体のハッシュと処理結果を保持します。台帳の破損時は採否の適用を止めます。取り込み済みの採否 JSON は削除しないため、必要に応じて定期的に退避してください。
+- 両コマンドは目標またはワークスペースの既存ロックを使います。提案キュー、提案・出力先・採否・台帳の各ファイルにシンボリックリンクは使えません。JSON の重複キーと非有限数は拒否します。
+
+stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[],"conflicts":[],"invalid":[]}`、
+取り込み時は `{"applied":[],"skipped":[],"conflicts":[],"invalid":[]}` です。
+`invalid` はファイル名、それ以外は出力時に提案 ID、取り込み時に採否 ID を返します。
+個別の不正や衝突があっても他のファイルを処理します。
+
+| 終了コード | 同期コマンドの結果 |
+|---|---|
+| 0 | 成功（対象 0 件やスキップを含む） |
+| 1 | 衝突、不正ファイル、台帳の破損、入出力の失敗 |
+| 2 | 不正な引数・`--dir`、または存在しないかフォルダでない inbox |
+| 3 | ロック競合 |
+
 ### Obsidian Vault を読む
 
 1. Obsidian を **1.12.7+ のインストーラ**で更新し、設定 → 一般 →「コマンドラインインターフェイス」を
@@ -524,6 +597,8 @@ python C:\tools\goalie\goalie.py hooks --plugin C:\tools\goalie-plugin
 
 目標の 1 つを「業務係」にすると、ハブの issue に書いた依頼に合うステートマシン（statemachine-use の定義）を選んで
 回します。合うものが無ければ、スキルを組み合わせて新しく作り、試運転してから登録します。実行の記録から直して、版を上げていきます。
+
+Teams からの定型業務や Discovery の提案を業務係につなぐ設定は、[パーソナルエージェントの定型業務とステートマシン](../../docs/guides/personal-agent/README.md#定型業務とステートマシン)を参照してください。
 
 ```powershell
 python C:\tools\goalie\goalie.py init --dir C:\work\goals\work --name 業務
@@ -784,6 +859,10 @@ python nightly_menu.py submit --menu docs-followup --param target_dir=src --dir 
 自動実行はそのフォルダでセッションを起こして依頼を渡し、**終わりを待たずに**次の依頼へ進みます。振られたセッションは
 結果を MR や issue に書き、最後に受け箱へ「終わった」と知らせます。
 
+直接実行と振り先のフォルダでの実行には、`persona-use`、`ltm-use`、`wiki-use` を使い分ける指示が付きます。
+作業前に関連情報を検索し、作業後は再利用できる学びを重複確認してから 1 件につき 1 つのスキルに記録します。
+検索・記録の要点は `done` / `finish` で報告します。
+
 ```text
 Dagu などのステップ
   └─ goalie.py job run --to C:\work\sandbox --no-wait …   依頼を置いてすぐ終わる
@@ -886,6 +965,18 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --to auto --cho
 - 選ぶと、依頼の頭に「この依頼の振り先: 名前（理由）」が、末尾にその候補の `append` が付き、振り先の決まった依頼として
   受け箱の待ち行列に戻ります（置いた順はそのまま）。あとはふつうの振る依頼と同じです。
 - 候補のフォルダは、どれも振り先として登録しておきます。
+
+### 振り先とマシン索引を自動更新する
+
+```powershell
+python goalie.py job route-sync --dir C:/work/hub
+```
+
+ハブの `.copilot-jobs/targets.json` に設定した `auto_routing.roots` を探索し、振り先と `routing-index.json` を更新する。ルートが未設定または空ならファイルを作らず成功する。探索の深さは `max_depth`（既定 3、最大 10）で調整できる。`mode: "result"` を設定すると自動登録先が Teams の結果返却モードでも使える。マシン定義の索引化には PyYAML を使う。
+
+自動登録した振り先は目印の変更に追従する。手動エントリを優先し、手動の振り分け方針と既定値を維持する。索引にはマシン、スキル置き場、成果物・ナレッジフォルダ候補、競合を記録する。設定例と編集範囲はパーソナルエージェントのガイドを参照。 [ルーティングの自動メンテ](../../docs/guides/personal-agent/README.md#ルーティングの自動メンテ)
+
+標準出力は追加・更新・削除・競合件数などを含む 1 行の JSON。終了コードは成功が 0、I/O 失敗が 1、設定不正が 2。競合の内容は索引の `conflicts` で確認できる。
 
 ## 受け箱の中身
 
@@ -1001,7 +1092,7 @@ python -m unittest discover -s tools/goalie/test
 ## Teams の結果を outbox に書き出す
 
 ```powershell
-python goalie.py job export-results --dir C:/work/hub --ledger C:/TeamsBridge/state/submitted.json --outbox "C:/Users/you/Example Org/Muse/outbox"
+python goalie.py job export-results --dir C:/work/hub --ledger C:/TeamsBridge/state/submitted.json --artifact-root C:/work/artifacts --outbox "C:/Users/you/Example Org/Muse/outbox"
 ```
 
 `runner.py export-results` でも同じ引数を使えます。`--box` の既定は
@@ -1022,14 +1113,36 @@ python goalie.py job export-results --dir C:/work/hub --ledger C:/TeamsBridge/st
 }
 ```
 
+成果物を渡す場合は、成果物フォルダの配下にファイルを作成し、`job finish` または
+`job done` に `--artifact "<絶対パス>"` をファイルごとに指定します。相対パスの基準はコマンド実行時の
+カレントフォルダです。通常ファイルだけを受け付け、同じ解決済みパスは 1 件として扱います。
+宣言は `results/<job_id>.artifacts.json` に `version: 1`、`job_id`、絶対パスの配列 `artifacts`
+を持つ JSON として、結果 Markdown より先に原子的に保存します。宣言が無ければマニフェストは作りません。
+宣言が不正な場合は終了コード 2、完了処理のロックを取得できない場合は終了コード 1 です。どちらの場合も依頼は完了扱いになりません。
+
+`--artifact-root` には実在する通常ディレクトリを指定します。コピー対象はその配下にある宣言済みの
+通常ファイルで、リンクを経由するパスや Windows で使えない名前、大小文字だけが異なる相対パスは拒否します。
+ルート配下かどうかは出力時に検証し、ルート外の宣言は `conflicts` になります。
+ルートを広げる場合は、設定者が同期対象に含めてよい範囲を判断してください。
+POSIX では読取時にもパス各階層のリンクを拒否し、開いた通常ファイルが検証時と同じ実体かを確認します。
+Windows では開いたファイルの種類と実体を読取前に再確認しますが、POSIX と同等のパス各階層の
+リンク追跡防止は行えず、検証と読取の間にパスを差し替えられる場合の保護には限界があります。
+上限は依頼ごとに 20 件、1 ファイル 100 MiB、合計 500 MiB、宣言パスは 4,096 文字です。
+コピー先は `<request_id>.artifacts/<ルートからの相対パス>` です。すべてのコピーの確定後に
+結果 JSON を公開し、結果 JSON と出力台帳の `artifacts` に各ファイルの `name`
+（ルートからの相対パス）、`path`（outbox からの相対パス）、`size`（バイト）、`sha256` を記録します。
+成果物の宣言がある依頼でルート未指定、不正な宣言、容量超過、既存コピーとの衝突があれば
+`conflicts` となり、その依頼の結果 JSON を作成・更新しません。再試行で同じサイズ・SHA-256 のコピーは再利用します。
+一致する結果 JSON があり、欠けたコピーを補修した場合は `exported` です。
+
 `status` は `ok` または `failed`、`exported_at` は UTC の ISO 8601 です。
 stdout は `{"exported":[],"skipped":[],"pending":[],"conflicts":[]}` の JSON 1 件で、
 各配列の要素は依頼 ID です。結果が未着または状態行が未確定なら `pending`、
-既存ファイルの依頼 ID・job ID・状態・報告が一致すれば `skipped` です。
+既存の結果 JSON の依頼 ID・job ID・状態・報告・成果物一覧と、成果物のコピーがすべて一致すれば `skipped` です。
 出力台帳には依頼 ID ごとに `job_id`、`status`、`path`、`exported_at` を記録し、
 一致するファイルがあれば欠けた台帳を補います。ファイルが消えていれば再作成します。
 
 終了コードは成功が 0、競合・ロック取得失敗・入出力失敗が 1、
-台帳や ID の不正が 2 です。競合ファイルは保持されます。
+成果物ルートの設定や台帳、ID の不正が 2 です。競合ファイルは保持されます。
 受け箱の `tmp/export-results.lock` で同じ受け箱からの同時実行を防ぎます。
-毎分の実行例と Power Automate の手順は [Muse 型エージェント](../../docs/guides/muse-like-agent/) を参照してください。
+毎分の実行例と Power Automate の手順は [パーソナルエージェント](../../docs/guides/personal-agent/) を参照してください。

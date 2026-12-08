@@ -1,0 +1,234 @@
+"""Exercise discovery, reconciliation and routing prompts through runner."""
+
+import contextlib
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import route_sync
+import runner
+
+
+class RouteSyncTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.hub = self.root / "hub"
+        self.hub.mkdir()
+        self.box = runner.box_of(self.hub)
+        self.targets = self.box / runner.TARGETS
+        self.index = self.box / route_sync.INDEX_NAME
+
+    def write(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def config(self, **values):
+        data = {"auto_routing": {"roots": [str(self.root)], "mode": "result"}, **values}
+        self.write(self.targets, json.dumps(data))
+
+    def machine(self, folder, name="monthly-report", text=None):
+        if text is None:
+            text = "name: 月次報告\ndescription: 集計\ninputs:\n  month: {type: text}\n"
+        self.write(folder / ".statemachine" / name / "workflow.yaml", text)
+
+    def sync(self, expected=0):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            code = runner.main(["route-sync", "--dir", str(self.hub)])
+        self.assertEqual(code, expected)
+        return json.loads(output.getvalue()) if code == 0 else None
+
+    def test_no_roots_through_goalie(self):
+        result = subprocess.run(
+            [sys.executable, str(Path(runner.__file__).with_name("goalie.py")),
+             "job", "route-sync", "--dir", str(self.hub)],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(json.loads(result.stdout)["added"], 0)
+        self.assertFalse(self.box.exists())
+        self.config(auto_routing={"roots": []})
+        before = self.targets.read_bytes()
+        self.assertEqual(self.sync()["scanned"], 0)
+        self.assertEqual(self.targets.read_bytes(), before)
+        self.assertEqual(list(self.box.iterdir()), [self.targets])
+
+    def test_distributed_index_and_prompts(self):
+        docs, ops = self.root / "docs", self.root / "ops"
+        self.machine(docs)
+        self.machine(ops)
+        self.machine(self.hub, "hub-machine")
+        self.machine(ops, "broken", "states: [")
+        self.write(self.root / ".github/skills/statemachine-use/SKILL.md", "")
+        self.write(self.root / "local-skills/other/SKILL.md", "")
+        (self.root / "artifacts").mkdir()
+        (ops / "knowledge").mkdir()
+        self.config()
+        self.assertEqual(self.sync()["conflicts"], 2)
+        index = json.loads(self.index.read_bytes())
+        machines = {item["qualified_name"]: item for item in index["machines"]}
+        self.assertEqual(set(machines), {"docs/monthly-report", "ops/monthly-report", "hub/hub-machine"})
+        self.assertEqual(machines["docs/monthly-report"]["title"], "月次報告")
+        self.assertEqual(machines["docs/monthly-report"]["inputs"], {"month": {"type": "text"}})
+        self.assertEqual(index["artifact_dirs"], [str(self.root / "artifacts")])
+        self.assertEqual(index["knowledge_dirs"], [str(ops / "knowledge")])
+        self.assertEqual(index["skills_dirs"], [
+            {"dir": str(self.root / ".github/skills"), "has_statemachine_use": True},
+            {"dir": str(self.root / "local-skills"), "has_statemachine_use": False},
+        ])
+        choices = runner.load_hub_choices(self.box)
+        self.assertEqual(set(choices["choices"]), {"docs", "ops"})
+        job = runner.submit(self.box, "依頼の本文", to="auto", choices=choices)
+        (self.box / "pending" / f"{job}.md").rename(self.box / "running" / f"{job}.md")
+        prompt = runner.job_text(self.box, job, "goalie.py job <CMD>", 0, 0, "python")
+        self.assertTrue(any(line.startswith("- docs:") and "ステートマシン: monthly-report" in line
+                            for line in prompt.splitlines()))
+        dispatch = runner.dispatch_text(self.box, job, "goalie.py job <CMD>", "", str(docs), 0, 0, "python", 0)
+        self.assertIn(str(self.index), dispatch)
+        self.assertIn("qualified_name", dispatch)
+
+    def test_updates_ownership_and_idempotence(self):
+        docs, ops = self.root / "docs", self.root / "ops"
+        self.config()
+        self.write(docs / "goal.md", "# 最初の説明\n")
+        self.assertEqual(self.sync()["added"], 1)
+        data = json.loads(self.targets.read_bytes())
+        self.assertEqual(data["targets"]["docs"], {
+            "auto": True, "dir": str(docs), "description": "最初の説明", "mode": "result",
+        })
+        self.assertEqual(data["default"], "docs")
+        self.assertEqual(data["routing"]["default"], "docs")
+        before = [p.stat().st_mtime_ns for p in (self.targets, self.index)]
+        self.sync()
+        self.assertEqual([p.stat().st_mtime_ns for p in (self.targets, self.index)], before)
+
+        self.write(docs / "goal.md", "# 更新した説明\n")
+        self.write(ops / ".goalie/state.json", "{}")
+        summary = self.sync()
+        self.assertEqual((summary["added"], summary["updated"]), (1, 1))
+        data = json.loads(self.targets.read_bytes())
+        self.assertEqual(data["targets"]["docs"]["description"], "更新した説明")
+        self.assertNotIn("default", data)
+        self.assertNotIn("default", data["routing"])
+
+        (docs / "goal.md").unlink()
+        self.assertEqual(self.sync()["deleted"], 1)
+        self.assertEqual(json.loads(self.targets.read_bytes())["default"], "ops")
+        shutil.rmtree(ops)
+        self.assertEqual(self.sync()["deleted"], 1)
+        self.assertNotIn("default", json.loads(self.targets.read_bytes()))
+
+    def test_manual_configuration_and_slug_collision(self):
+        self.write(self.root / "manual/goal.md", "# 別の説明")
+        self.write(self.root / "case A/goal.md", "")
+        self.write(self.root / "case-A/goal.md", "")
+        manual = {"dir": str(self.root / "manual"), "description": "手動", "publish_to": "keep"}
+        routing = {"targets": ["manual"], "instructions": "そのまま", "default": "manual"}
+        self.config(targets={"manual": manual}, default="manual", routing=routing)
+        self.assertEqual(self.sync()["added"], 2)
+        data = json.loads(self.targets.read_bytes())
+        self.assertEqual(data["targets"]["manual"], manual)
+        self.assertEqual(data["default"], "manual")
+        self.assertEqual(data["routing"], routing)
+        self.assertEqual(set(data["targets"]) - {"manual", "case-a"},
+                         {"case-a-" + route_sync.short_hash(self.root / "case-A")})
+
+    def test_depth_exclusions_links_and_limit(self):
+        target = self.root / "docs"
+        self.write(target / "goal.md", "")
+        for folder in (".hidden", "node_modules", ".git", ".goalie", ".copilot-jobs", "deep/a/b/c",
+                       ".venv", "venv", "dist", "build", ".tox"):
+            self.machine(self.root / folder)
+        try:
+            alias = self.root / "alias"
+            alias.symlink_to(target, target_is_directory=True)
+            (self.root / "linked-marker").mkdir()
+            (self.root / "linked-marker/goal.md").symlink_to(target / "goal.md")
+        except OSError as error:
+            self.skipTest(f"symlink unavailable: {error}")
+        self.config()
+        self.assertEqual(self.sync()["added"], 1)
+        self.assertEqual(json.loads(self.index.read_bytes())["machines"], [])
+        with patch.object(route_sync, "MAX_ENTRIES", 2):
+            summary = self.sync()
+        self.assertTrue(summary["truncated"])
+        self.assertGreater(summary["conflicts"], 0)
+        self.assertEqual(summary["deleted"], 0)
+        self.assertIn("docs", json.loads(self.targets.read_bytes())["targets"])
+
+    def test_description_read_error_falls_back_and_scan_continues(self):
+        self.config()
+        blocked = self.root / "docs/goal.md"
+        self.write(blocked, "# 見出し")
+        self.write(blocked.with_name("README.md"), "# 代替の見出し")
+        self.write(self.root / "ops/goal.md", "# 運用")
+        open_path = Path.open
+
+        for error in (PermissionError("denied"), OSError("read failed")):
+            with self.subTest(error=error):
+                def open_file(path, *args, **kwargs):
+                    if path == blocked:
+                        raise error
+                    return open_path(path, *args, **kwargs)
+
+                with patch.object(Path, "open", open_file):
+                    self.assertEqual(self.sync()["conflicts"], 1)
+                self.assertIn(str(blocked), json.loads(self.index.read_bytes())["conflicts"][0])
+                targets = json.loads(self.targets.read_bytes())["targets"]
+                self.assertEqual(targets["docs"]["description"], "代替の見出し")
+                self.assertEqual(targets["ops"]["description"], "運用")
+
+    def test_metadata_size_limit(self):
+        docs = self.root / "docs"
+        self.config()
+        self.machine(docs, "large", "name: " + "x" * 59)
+        self.machine(docs, "small", "name: " + "x" * 58)
+        self.write(docs / "goal.md", "# " + "x" * 63)
+        self.write(docs / "README.md", "# 代替の見出し")
+        with patch.object(route_sync, "MAX_METADATA_BYTES", 64):
+            self.assertEqual(self.sync()["conflicts"], 2)
+        index = json.loads(self.index.read_bytes())
+        self.assertEqual([item["name"] for item in index["machines"]], ["small"])
+        for filename in ("workflow.yaml", "goal.md"):
+            self.assertTrue(any(filename in item and "サイズ上限 64" in item for item in index["conflicts"]))
+        self.assertEqual(json.loads(self.targets.read_bytes())["targets"]["docs"]["description"], "代替の見出し")
+
+    def test_equivalent_roots_are_scanned_once(self):
+        docs = self.root / "docs"
+        self.machine(docs)
+        self.config(auto_routing={"roots": [str(docs)]})
+        scanned = self.sync()["scanned"]
+        alias = self.root / "alias"
+        try:
+            alias.symlink_to(docs, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"symlink unavailable: {error}")
+        self.config(auto_routing={"roots": [str(alias), str(self.hub / ".." / "docs"), str(docs)]})
+        summary = self.sync()
+        self.assertEqual(summary["scanned"], scanned)
+        self.assertEqual(summary["conflicts"], 0)
+        index = json.loads(self.index.read_bytes())
+        self.assertEqual(index["roots"], [str(docs)])
+        self.assertEqual(len(index["machines"]), 1)
+        self.assertEqual(set(json.loads(self.targets.read_bytes())["targets"]), {"docs"})
+
+    def test_configuration_and_io_exit_codes(self):
+        self.config(auto_routing={"roots": "invalid"})
+        self.sync(expected=2)
+        self.assertFalse(self.index.exists())
+        self.config()
+        with patch.object(route_sync.os, "scandir", side_effect=PermissionError("denied")):
+            self.sync(expected=1)
+        self.assertFalse(self.index.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
