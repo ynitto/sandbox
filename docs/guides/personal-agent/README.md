@@ -4,6 +4,23 @@
 
 ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
 
+## 初期設定ウィザード
+
+リポジトリのルートで `python tools/goalie/setup_wizard.py` を実行すると、対話形式で設定を進められます。
+`--check` は現在の設定を診断し、`--dry-run` は実行予定を表示します。どちらもファイルを変更しません。
+`--yes` は既定値でローカル設定を進めます。ハブ、探索ルート、同期先、成果物、DAG の保存先は
+`--hub`、`--root`（複数指定可）、`--sync-dir`、`--artifact-dir`、`--dagu-dir` で指定できます。
+新規設定では既定のハブは `~/work/hub`、探索ルートはハブの親、成果物は最初の探索ルートの `artifacts` です。
+
+ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
+Dagu YAML と Copilot 自動実行用のプロンプトを生成し、対話では業務係の雛形作成やダミー依頼の投入も選べます。
+既存の振り先の手動設定を保持し、DAG に差分があれば `agent-cycle.yaml.new` などの別ファイルへ保存します。
+同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
+
+SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Copilot 自動実行への貼り付け、
+Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
+同期先を指定しなかった場合は、実際の同期先を指定して YAML を作り直してから Dagu に登録します。
+
 ## ローカル PC と同期
 
 ```text
