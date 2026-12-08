@@ -189,7 +189,7 @@ def parse_result(text: str) -> "tuple[str, str] | None":
 
 def safe_export_id(value, pattern: re.Pattern) -> bool:
     return (isinstance(value, str) and len(value) <= 128 and bool(pattern.fullmatch(value))
-            and not value.endswith(".") and not WINDOWS_DEVICE.fullmatch(value.split(".", 1)[0]))
+            and not WINDOWS_DEVICE.fullmatch(value.split(".", 1)[0]))
 
 
 def read_export_json(path: Path) -> dict:
@@ -970,13 +970,15 @@ def queue_snapshot(box: Path, limit: int) -> dict:
         folder = box / state
         try:
             with os.scandir(folder) as entries:
-                names = sorted((e.name for e in entries if e.name.endswith(".md") and
-                                e.is_file(follow_symlinks=False)), reverse=True)
+                names = [e.name for e in entries if e.name.endswith(".md") and
+                         e.is_file(follow_symlinks=False)]
         except FileNotFoundError:
             states[state] = {"available": False, "count": None, "recent": []}
             continue
         except OSError as error:
             raise ValueError(f"{state}: 受け箱の一覧を取得できません。") from error
+        # Legacy names have no sortable timestamp. Keep them after generated IDs.
+        names.sort(key=lambda name: (REPORT_ID.fullmatch(name[:-3]) is not None, name), reverse=True)
         recent = []
         for name in names[:limit]:
             match = REPORT_ID.fullmatch(name[:-3])
