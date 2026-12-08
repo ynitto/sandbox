@@ -181,11 +181,12 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-proposals-statemachine" value="承認後に作成・改善" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.884615;entryX=0;entryY=0.371795;jumpStyle=arc;" edge="1" parent="1" source="goalie-proposals" target="statemachine-store">
-          <mxGeometry relative="1" x="0.096" as="geometry">
+        <mxCell id="e-proposals-session" value="承認後に作成・改善依頼" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.884615;entryX=0.833333;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="goalie-proposals" target="session">
+          <mxGeometry relative="1" x="-0.465" as="geometry">
             <Array as="points">
               <mxPoint x="1235" y="794" />
-              <mxPoint x="1235" y="934" />
+              <mxPoint x="1235" y="1060" />
+              <mxPoint x="1120" y="1060" />
             </Array>
           </mxGeometry>
         </mxCell>
