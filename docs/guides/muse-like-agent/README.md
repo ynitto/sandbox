@@ -50,7 +50,7 @@ C:/Users/you/Example Org/Muse/
 - ハブの `.copilot-jobs/targets.json` をブリッジと goalie で共有する。Dagu の `TEAMS_BRIDGE_GOALIE_JOB` に `goalie.py` の絶対パス、`TEAMS_BRIDGE_LEDGER` に `submitted.json` の絶対パスを入れる。初回だけ台帳が存在しなければ `{}` を書く。提出後はブリッジが依頼 ID と job ID、受け箱のハブなどを記録する。無効な依頼は DAG の `--log` が指す `invalid.jsonl` で調べる。
 - [DAG 例](agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit`、`export-results` の `--ledger` は同じ `TEAMS_BRIDGE_LEDGER` を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同じ受信フォルダにそろえる。
 - Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`export-results`、`export-proposals`、`import-proposal-decisions`、`goalie-cycle` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。
-- 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。独立した `export-results` は受付結果にかかわらず確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。独立した `goalie-cycle` は初期化済みのワークスペース向けで、受け箱だけ使う場合はそのステップを外せる。
+- 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。独立した `export-results` は受付結果にかかわらず確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。独立した `goalie-cycle` は初期化済みのワークスペース向けで、受け箱だけ使う場合はそのステップを外せる。`agent-cycle.yaml` が毎分呼び出すのは change-watch、`goalie job export-results`、`goalie proposals export` / `import-decisions`、`goalie cycle` で、`goalie harvest` は含まない。
 
 ## goalie と Copilot
 
@@ -77,7 +77,7 @@ DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムア�
 
 ## 自律的な発見・提案と成果物
 
-既存の goalie Discovery を使い、Dagu から `harvest` を起動して、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。収集の定期実行には [harvest の DAG 例](../../../tools/goalie/dags/goalie-harvest.example.yaml) を使う。
+既存の goalie Discovery を使い、`agent-cycle.yaml` とは別の Dagu DAG から `harvest` を起動して、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。収集の定期実行には、例では毎朝実行する [harvest の DAG 例](../../../tools/goalie/dags/goalie-harvest.example.yaml) を使う。
 
 目標の `policy.json` の `discovery` で収集元と評価を有効にし、`proposals_per_day` で目標ごとの 1 日の提案受付数を制限する。`auto_execute` は `readonly` や `small/local-write` に自動承認を限定し、`require_approval` を優先する。人が確認する提案は `proposals list` / `show` で確認し、`proposals approve` / `reject` で理由とともに採否を記録する。承認済みの提案は goalie の仕事に登録し、実行先のポリシーと完了検査を適用する。採否と登録した仕事の実行結果は提案元の `.goalie/discovery/history.jsonl` に戻す。
 

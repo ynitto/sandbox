@@ -185,7 +185,7 @@
         <mxCell id="e21" value="ブランチ・MR" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="factory" target="mr">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
-        <mxCell id="e22" value="起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.9;exitY=1;entryX=0.718182;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="discovery">
+        <mxCell id="e22" value="別DAGで起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.9;exitY=1;entryX=0.718182;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="discovery">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>
         <mxCell id="e22-proposals" value="起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.25;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="goalie-proposals">
@@ -193,6 +193,14 @@
             <Array as="points">
               <mxPoint x="1110" y="371.5" />
               <mxPoint x="1110" y="888" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e22-job" value="起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.75;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="goalie-job">
+          <mxGeometry as="geometry" relative="1" x="0.1">
+            <Array as="points">
+              <mxPoint x="710" y="404.5" />
+              <mxPoint x="710" y="1028" />
             </Array>
           </mxGeometry>
         </mxCell>
