@@ -8,6 +8,7 @@ const FORMATS = Object.freeze([
   { id: "tsv", label: "TSV（表計算向け）" },
   { id: "csv", label: "CSV" },
   { id: "markdown-table", label: "Markdown表" },
+  { id: "markdown-code", label: "Markdownコードブロック" },
 ]);
 
 const dataError = "表にするには、JSONの配列・オブジェクト、または列数がそろったCSV／TSVが必要です。";
@@ -127,9 +128,23 @@ function jsonLines(text) {
   return values.map((value) => JSON.stringify(value)).join("\n") + "\n";
 }
 
+function markdownCode(text) {
+  if (!text.trim()) throw new Error("コードブロックにするテキストがありません。");
+  // Only a line that could be a closing fence matters. Use the shorter safe marker.
+  let backticks = 3, tildes = 3;
+  for (const [, marker] of text.matchAll(/^ {0,3}(`{3,}|~{3,})[ \t]*$/gm)) {
+    if (marker[0] === "`") backticks = Math.max(backticks, marker.length + 1);
+    else tildes = Math.max(tildes, marker.length + 1);
+  }
+  const fence = backticks <= tildes ? "`".repeat(backticks) : "~".repeat(tildes);
+  const newline = /[\r\n]$/.test(text) ? "" : "\n";
+  return `${fence}\n${text}${newline}${fence}`;
+}
+
 function formatOutput(text, format, command) {
   if (typeof text !== "string" || text.includes("\0")) throw new Error("コピーできるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("変換するテキストが大きすぎます。");
+  if (format === "markdown-code") return markdownCode(text);
   const lines = generatedLines(text, command);
   if (format === "raw") return lines ? lines.join("\n") : text;
   if (lines) text = JSON.stringify(lines);

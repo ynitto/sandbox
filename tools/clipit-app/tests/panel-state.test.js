@@ -63,7 +63,7 @@ for (const available of [true, false]) {
     const ready = Promise.resolve();
     loadWithMocks("main.js", {
       "./helper": { resolveHelperCommand: () => null },
-      "./devkitClient": { loadDevkit: () => ({}) },
+      "./devkitClient": { loadDevkit: () => ({ listCommands: () => [] }) },
       "./store": { Store: TestStore },
       electron: {
         app: {
@@ -211,6 +211,19 @@ for (const available of [true, false]) {
       await new Promise(setImmediate);
       assert.equal(visible, true);
       assert.deepEqual(events.at(-2), ["panel:shown", false]);
+      assert.deepEqual((await api.getState()).clips, imageState.clips);
+    });
+
+    if (available) await t.test("Markdown code passes through format and clipboard IPC without modifying history", async () => {
+      const fence = "`".repeat(3);
+      const source = "  <sample>\n" + fence + "\n";
+      const expected = "~~~\n" + source + "~~~";
+      const { formats } = await api.listCommands();
+      assert.ok(formats.some(({ id }) => id === "markdown-code"));
+      const formatted = await api.formatOutput(source, "markdown-code");
+      assert.equal(formatted, expected);
+      await api.copyOutput(formatted);
+      assert.equal(committedText, expected);
       assert.deepEqual((await api.getState()).clips, imageState.clips);
     });
   });
