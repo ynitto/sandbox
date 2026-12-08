@@ -716,10 +716,42 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --prompt "docs 
 
 Dagu から呼ぶ例は [`dags/goalie-job.example.yaml`](./dags/goalie-job.example.yaml) にあります。
 
+### 依頼単位の短命トークン
+
+```powershell
+python goalie.py job run --dir C:/work/my-folder --prompt "手順書を確認して" --scoped --no-wait
+```
+
+`--scoped` は `goalie.py job run` と `runner.py run` で使えます。通常の依頼、登録済みの振り先を
+指定する依頼、`--to auto` のいずれにも指定できます。定型メニューや goalie の巡回からの自動提出は
+従来どおりです。フラグを付けていない依頼や既存依頼はトークンなしで完了・振り分けできます。
+
+通常の依頼と振り先を指定した依頼には `finish` 権限が付きます。自動振り分けでは、候補を選ぶ
+セッションに `route` 権限だけを渡します。候補が決まったら、作業先のセッションへ渡すために、
+同じ依頼 ID と有効期限で `finish` 専用の新しいトークンを発行します。自動振り分けで候補が
+見つからなかった場合の失敗記録は、認証済みの `route --reject` が行います。
+
+`next` が出す依頼文に `--token` 付きのコマンドが表示されます。指示に従い `done`、`finish`、
+`route`、または引き渡し結果を記録する `dispatched`（失敗時は `--failed` 付き）を実行します。
+scoped 依頼の `dispatched` は、引き渡しの成功・失敗どちらも `finish` 権限のトークンを検証します。平文は依頼文の
+コマンドにだけ表示されるので、報告やファイルへの保存は避けてください。受け箱のメタには
+ハッシュとローカルの受け渡し先を記録します。`export-results` の `scope` には依頼 ID、権限、
+振り先、有効期限だけを出力します。
+
+`submit()` の戻り値は従来と同じ依頼 ID です。提出と `next` が別プロセスでも動くよう、平文は
+期限付きのローカル補助プロセスのメモリに置き、依頼文を作るときに Unix 系ではユーザー専用の
+FIFO、Windows では名前付きパイプで取得します。受け箱と補助プロセスにアクセスするローカル
+ユーザーは信頼されている前提です。PC の再起動などで補助プロセスが止まると依頼文への
+トークンの再表示ができなくなります。
+
+有効期限は提出時刻 + `run --stale <秒>`（Python では `submit(stale_sec=...)`）です。既定値は
+`next --stale` と同じ 7200 秒です。`next --stale` は取りかかり中の依頼を出し直す間隔を
+指定します。出し直しや振り分けで有効期限は延長されません。
+
 ## 定型メニュー
 
 夜間の依頼文を `nightly_menu.py` で生成できます。別の場所に設置する場合は、`runner.py` と
-同じフォルダに `nightly_menu.py` と `menu/` を置きます。
+同じフォルダに `job_token.py`、`nightly_menu.py`、`menu/` を置きます。
 
 | メニュー | 目的 | 必須パラメータ |
 |---|---|---|
