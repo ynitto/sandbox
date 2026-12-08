@@ -266,6 +266,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 
 
 def parse_common_memory(text: str) -> tuple[dict, str] | None:
+    text = text.removeprefix("\ufeff")
     header = re.match(r"\A---[^\S\n]*\n(.*?)^---[^\S\n]*(?:\n|$)", text, re.M | re.S)
     if header and re.search(r"^ltm:", header[1], re.M) and re.search(
             r"""^kind:\s*(['"]?)memory\1\s*(?:#.*)?$""", header[1], re.M):

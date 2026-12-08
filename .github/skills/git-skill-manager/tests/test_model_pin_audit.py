@@ -81,6 +81,15 @@ def test_required_with_fallback(tmp_path):
     assert run_audit(tmp_path) == 0
 
 
+def test_required_with_duplicate_pins_has_no_fallback(tmp_path, capsys):
+    write_file(tmp_path, AGENT, "---\nmodel-policy: required\nmodels: [New Model, new_model]\n---\n")
+    assert run_audit(tmp_path, "--json") == 1
+    findings = json.loads(capsys.readouterr().out)["findings"]
+    assert [(item["line"], item["model"], item["reason"]) for item in findings] == [
+        (3, "New Model", "required_without_fallback"),
+    ]
+
+
 def test_required_and_deprecated_are_reported_in_order(tmp_path, capsys):
     write_file(tmp_path, AGENT, "---\nmodel-policy: required\nmodel: Grok 4.6\n---\n")
     assert run_audit(tmp_path, "--json") == 1
