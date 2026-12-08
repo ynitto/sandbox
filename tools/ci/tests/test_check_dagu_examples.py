@@ -29,6 +29,13 @@ class CheckDoc(unittest.TestCase):
         errors = checker.check_doc(doc)
         self.assertEqual(len(errors), 2, errors)
 
+    def test_only_manual_examples_can_omit_the_schedule(self):
+        manual = {key: value for key, value in GOOD.items() if key != "schedule"}
+        self.assertEqual(checker.check_doc(manual, manual=True), [])
+        self.assertTrue(any("schedule" in e for e in checker.check_doc(manual)))
+        self.assertTrue(any("schedule" in e for e in checker.check_doc(GOOD, manual=True)))
+        self.assertTrue(any("schedule" in e for e in checker.check_doc(dict(manual, schedule=None), manual=True)))
+
     def test_depends_must_point_to_an_earlier_step(self):
         doc = dict(GOOD, steps=[GOOD["steps"][1], GOOD["steps"][0]])
         self.assertTrue(any("depends" in e for e in checker.check_doc(doc)))
