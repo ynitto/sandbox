@@ -74,3 +74,24 @@ test("JSON Lines supports generated values and rejects ambiguous headers or empt
   assert.throws(() => formatOutput('[]', "jsonl"), /データがありません/);
   assert.throws(() => formatOutput('a,b\nx,y,z', "jsonl"), /ヘッダー付き/);
 });
+
+test("Markdown code wraps the original text without parsing or changing indentation", () => {
+  const fence = "`".repeat(3);
+  const source = "\n  日本語 <tag>\r\n\t001 # comment  \r\n\r\n";
+  assert.ok(FORMATS.some(({ id }) => id === "markdown-code"));
+  assert.equal(formatOutput(source, "markdown-code"), fence + "\n" + source + fence);
+  assert.equal(formatOutput("  echo hi  ", "markdown-code"), fence + "\n  echo hi  \n" + fence);
+  const uuid = "04bd1679-d483-4d59-9fc4-9f226abc8c2c";
+  assert.equal(formatOutput(uuid + "\r\n", "markdown-code", "uuid"), fence + "\n" + uuid + "\r\n" + fence);
+});
+
+test("Markdown code chooses a fence that cannot be closed by pasted text", () => {
+  const backticks = "`".repeat(3);
+  const tildes = "~".repeat(4);
+  const source = "  " + backticks + " \r\n\tconsole.log(1);\r\n";
+  assert.equal(formatOutput(source, "markdown-code"), "~~~\n" + source + "~~~");
+  const both = source + tildes + "\r" + "# stays inside";
+  assert.equal(formatOutput(both, "markdown-code"), backticks + "`\n" + both + "\n" + backticks + "`");
+  assert.throws(() => formatOutput(" \n\t", "markdown-code"), /テキストがありません/);
+  assert.throws(() => formatOutput("binary\0", "markdown-code"), /テキスト/);
+});

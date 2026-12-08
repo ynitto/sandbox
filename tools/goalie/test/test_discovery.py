@@ -765,6 +765,14 @@ class DiscoveryActTests(unittest.TestCase):
         prompt = (self.goal / ".goalie/prompt.md").read_text(encoding="utf-8")
         self.assertIn("unstarted_plan / plan.md", prompt)
         self.assertIn("5 件まで", prompt)
+        for instruction in (
+            "routine: 繰り返し発生し、手順・入力・完了条件・例外を定型化できる仕事",
+            "既存ステートマシンの再利用、作成、改善",
+            "goal: 継続的に進める仕事", "one-shot: 一回限りの仕事",
+            "title と why にマシンの目的、入力、完了条件、例外",
+            "その名前と改善理由", "既存マシンの失敗や要見直しは改善提案",
+        ):
+            self.assertIn(instruction, prompt)
         self.assertNotIn("evaluation_id", prompt)
         self.assertNotIn("SECRET ORIGINAL", prompt)
         self.assertNotIn(str(self.sources), prompt)
@@ -972,9 +980,17 @@ class DiscoveryActTests(unittest.TestCase):
         running.mkdir(parents=True)
         (running / f"{job_id}.md").touch()
         args = f'--dir "{self.goal}"'
+        done = f'python "{goalie_script}" job done {args} --id {job_id} --status ok'
         for command, allowed in (
             (f'python "{goalie_script}" job next {args}', True),
-            (f'python "{goalie_script}" job done {args} --id {job_id} --status ok', True),
+            (done, True),
+            (done + ' --artifact "outbox/final report.txt" --artifact notes/summary.md', True),
+            (done + ' --artifact ../outside.txt', False),
+            (done + ' --artifact', False),
+            (done + ' --artifact ""', False),
+            (done + ' --artifact --artifact', False),
+            (done + ' --status failed', False),
+            (f'python "{goalie_script}" job next {args} --artifact notes/summary.md', False),
             (f'python "{goalie_script}" next {args}', False),
             (f'python "{runner}" job next {args}', False),
         ):

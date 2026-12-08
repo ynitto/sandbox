@@ -106,13 +106,22 @@ def _save_json(path: Path, data: dict) -> None:
 # ---------------------------------------------------------------- 定義を読む
 
 
-def read_workflow(folder: Path) -> dict:
+def read_workflow(folder: Path, *, max_bytes: int | None = None) -> dict:
     try:
         import yaml  # statemachine-use と同じく PyYAML で読む
     except ImportError as e:                      # pragma: no cover - 環境の問題
         raise RoutineError("ステートマシンを読むには PyYAML が要ります（pip install pyyaml）") from e
     try:
-        data = yaml.safe_load((folder / "workflow.yaml").read_text(encoding="utf-8"))
+        path = folder / "workflow.yaml"
+        if max_bytes is None:
+            content = path.read_text(encoding="utf-8")
+        else:
+            with path.open("rb") as source:
+                raw = source.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise RoutineError(f"workflow.yaml がサイズ上限 {max_bytes} バイトを超えています: {path}")
+            content = raw.decode("utf-8")
+        data = yaml.safe_load(content)
     except (OSError, yaml.YAMLError) as e:
         raise RoutineError(f"workflow.yaml が読めません: {folder}: {e}") from e
     return data if isinstance(data, dict) else {}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -183,7 +184,7 @@ class BoxTest(unittest.TestCase):
         self.assertIn(f'next --dir "{self.work}"', text)
         self.assertNotIn("--stay", text)
         self.assertLess(len(text), 400)  # 依頼が無い回に毎回読ませるので、短いままにする
-        for word in ("pending", "results", "status:"):
+        for word in ("pending", "results", "status:", "persona-use", "ltm-use", "wiki-use"):
             self.assertNotIn(word, text)
         stay = job.automation_prompt(self.work, None, stay_min=50, chunk=600)
         self.assertIn("--stay 3000 --chunk 600", stay)
@@ -249,6 +250,128 @@ class CliTest(unittest.TestCase):
         code, _, err = self.run_cli("done", "--dir", str(self.work), "--id", "nope", "--status", "ok")
         self.assertEqual(code, job.EXIT_USAGE)
         self.assertIn("nope", err)
+
+    def test_finish_and_done_declare_artifacts_and_preserve_first_result(self):
+        artifact = self.work / "final report.docx"
+        artifact.write_bytes(b"report")
+        for command, state in (("done", "running"), ("finish", "dispatched")):
+            with self.subTest(command=command):
+                job_id = job.submit(self.box, "x")
+                self.assertEqual(job.claim_next(self.box), job_id)
+                if command == "finish":
+                    (self.box / "running" / f"{job_id}.md").rename(self.box / state / f"{job_id}.md")
+                argv = [sys.executable, str(SCRIPT.with_name("goalie.py")), "job", command,
+                        "--dir", str(self.work), "--id", job_id, "--status", "ok"]
+                run = subprocess.run([*argv, "--artifact", artifact.name, "--artifact", str(artifact)],
+                                     cwd=self.work, capture_output=True, check=False)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                manifest = job.artifact_manifest(self.box, job_id)
+                self.assertEqual(json.loads(manifest.read_text(encoding="utf-8")),
+                                 {"version": 1, "job_id": job_id, "artifacts": [artifact.resolve().as_posix()]})
+                result = self.box / "results" / f"{job_id}.md"
+                original = (manifest.read_bytes(), result.read_bytes())
+                replay = subprocess.run([*argv, "--artifact", "missing.docx", "--status", "failed"],
+                                        cwd=self.work, capture_output=True, check=False)
+                self.assertEqual(replay.returncode, 0, replay.stderr)
+                self.assertEqual((manifest.read_bytes(), result.read_bytes()), original)
+
+    def test_invalid_artifact_declaration_leaves_job_running(self):
+        job_id = job.submit(self.box, "x")
+        self.assertEqual(job.claim_next(self.box), job_id)
+        files = []
+        for index in range(job.ARTIFACT_COUNT + 1):
+            path = self.work / f"{index}.txt"
+            path.touch()
+            files.extend(("--artifact", str(path)))
+        for command, options in (("done", ["--artifact", str(self.work)]),
+                                 ("finish", ["--artifact", str(self.work / "missing")]),
+                                 ("finish", files)):
+            with self.subTest(command=command, options=options[:2]):
+                code, _, _ = self.run_cli(command, "--dir", str(self.work), "--id", job_id,
+                                          "--status", "ok", *options)
+                self.assertEqual(code, job.EXIT_USAGE)
+                self.assertTrue((self.box / "running" / f"{job_id}.md").exists())
+                self.assertFalse((self.box / "done" / f"{job_id}.md").exists())
+                self.assertEqual(list((self.box / "results").iterdir()), [])
+
+    def test_finish_lock_failure_leaves_job_active(self):
+        for command, state in (("done", "running"), ("finish", "dispatched")):
+            with self.subTest(command=command):
+                job_id = job.submit(self.box, "x")
+                active = self.box / state / f"{job_id}.md"
+                (self.box / "pending" / active.name).rename(active)
+                with patch.object(job, "result_export_lock", side_effect=PermissionError("lock timeout")) as lock:
+                    code, out, err = self.run_cli(command, "--dir", str(self.work), "--id", job_id,
+                                                  "--status", "ok")
+                lock.assert_called_once_with(self.box / ".finish.lock", blocking=True)
+                self.assertEqual(code, 1)
+                self.assertEqual(out, "")
+                self.assertIn(f"{command}: 完了処理のロックを取得できません", err)
+                self.assertTrue(active.exists())
+                self.assertFalse((self.box / "done" / active.name).exists())
+                self.assertEqual(list((self.box / "results").iterdir()), [])
+
+    def test_job_prompts_include_artifact_declaration(self):
+        job_id = job.submit(self.box, "x")
+        self.assertEqual(job.claim_next(self.box), job_id)
+        direct = job.job_text(self.box, job_id, "<CMD>", 0, 0, "python")
+        dispatched = job.dispatch_text(self.box, job_id, "<CMD>", "x", str(self.work), 0, 0, "python", 7200)
+        for prompt in (direct, dispatched.split("--- 渡す依頼 ---", 1)[1]):
+            self.assertIn('--artifact "<絶対パス>"', prompt)
+            self.assertIn("成果物ファイルが無い場合は付けません", prompt)
+            self.assertIn("コマンド実行時のカレントフォルダ", prompt)
+
+    def test_statemachine_guidance_is_only_given_to_execution_sessions(self):
+        for target in ("", str(self.work), job.AUTO):
+            with self.subTest(target=target):
+                job_id = job.submit(self.box, "定型業務の依頼", to=target)
+                (self.box / "pending" / f"{job_id}.md").rename(self.box / "running" / f"{job_id}.md")
+                prompt = job.job_text(self.box, job_id, "<CMD>", 0, 0, "python")
+                if target == job.AUTO:
+                    self.assertIn("依頼そのものは実行しません", prompt)
+                    self.assertNotIn("statemachine-use", prompt)
+                    continue
+                if target:
+                    routing, prompt = prompt.split("--- 渡す依頼 ---", 1)
+                    self.assertNotIn("statemachine-use", routing)
+                for instruction in (
+                    ".statemachine/*/workflow.yaml", "routines.sources",
+                    "statemachine-use の実行モード", "routing-index.json",
+                    "qualified_name（所属フォルダ名/マシン名）、入力、結果を finish/done",
+                    "手順、入力、完了条件、例外", "Discovery / proposals の承認後",
+                    "statemachine-use の作成モード", "下書き・検証・試運転・承認後登録",
+                    "創造的な仕事や一回限りの仕事は通常どおり実行", "初期化や推測で補わず",
+                ):
+                    self.assertIn(instruction, prompt)
+        self.assertNotIn("statemachine-use", job.automation_prompt(self.work, None))
+        self.assertEqual(job.next_text(self.box, "<CMD>", 0, 0, "python", 0, 7200), "なし\n")
+
+    def test_late_artifact_declaration_does_not_change_legacy_result(self):
+        job_id = job.submit(self.box, "x")
+        self.assertEqual(job.claim_next(self.box), job_id)
+        self.assertTrue(job.finish(self.box, job_id, "ok", "original"))
+        report = self.work / "report"
+        report.touch()
+        self.assertEqual(self.run_cli("finish", "--dir", str(self.work), "--id", job_id,
+                                      "--status", "failed", "--artifact", str(report))[0], job.EXIT_OK)
+        self.assertFalse(job.artifact_manifest(self.box, job_id).exists())
+        self.assertEqual(job.parse_result((self.box / "results" / f"{job_id}.md").read_text(encoding="utf-8")),
+                         ("ok", "original"))
+
+    def test_symbolic_link_is_rejected_at_declaration(self):
+        report = self.work / "report"
+        report.touch()
+        alias = self.work / "alias"
+        try:
+            alias.symlink_to(report)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(str(error))
+        job_id = job.submit(self.box, "x")
+        self.assertEqual(job.claim_next(self.box), job_id)
+        self.assertEqual(self.run_cli("finish", "--dir", str(self.work), "--id", job_id,
+                                      "--status", "ok", "--artifact", str(alias))[0], job.EXIT_USAGE)
+        self.assertEqual(list((self.box / "results").iterdir()), [])
+        self.assertTrue((self.box / "running" / f"{job_id}.md").exists())
 
     def test_done_twice_keeps_the_first_result_and_goes_on(self):
         self.run_cli("run", "--dir", str(self.work), "--prompt", "x", "--no-wait")
@@ -388,6 +511,15 @@ class ExportResultsTest(unittest.TestCase):
         self.assertEqual((self.result.read_bytes(), self.result.stat().st_mtime_ns), original)
         self.assertTrue(self.export_ledger.exists())
 
+    def test_request_id_with_trailing_dot_can_be_exported(self):
+        request_id = "request-1."
+        self.write_ledger({request_id: {"job": "job-1"}})
+        self.write_result()
+        code, summary, _ = self.run_export()
+        self.assertEqual((code, summary["exported"]), (0, [request_id]))
+        result = self.outbox / f"{request_id}.result.json"
+        self.assertEqual(json.loads(result.read_text(encoding="utf-8"))["request_id"], request_id)
+
     def test_deleted_outbox_file_is_recreated(self):
         self.write_result()
         self.assertEqual(self.run_export()[0], 0)
@@ -481,6 +613,234 @@ class ExportResultsTest(unittest.TestCase):
         self.assertIn("ロック", result.stderr)
         self.assertEqual(json.loads(result.stdout)["exported"], [])
         self.assertFalse(self.result.exists())
+
+
+class ExportArtifactsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.hub = Path(tmp.name).resolve()
+        self.box = job.box_of(self.hub)
+        job.ensure_box(self.box)
+        self.root = self.hub / "artifacts"
+        self.root.mkdir()
+        self.outbox = self.hub / "outbox"
+        self.result = self.outbox / "request-1.result.json"
+        self.destination = self.outbox / "request-1.artifacts"
+        self.ledger = self.hub / "submitted.json"
+        self.ledger.write_text('{"request-1": {"job": "job-1"}}', encoding="utf-8")
+        self.export_ledger = self.box / "exported-results.json"
+        self.manifest = job.artifact_manifest(self.box, "job-1")
+        (self.box / "results" / "job-1.md").write_text("status: ok\n\n報告\n", encoding="utf-8")
+
+    def artifact(self, name, content=b"report"):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def declare(self, *paths):
+        self.manifest.write_text(json.dumps({"version": 1, "job_id": "job-1",
+                                             "artifacts": [str(path) for path in paths]}), encoding="utf-8")
+
+    def export(self, expected, *root_args):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = job.main(["export-results", "--dir", str(self.hub), "--outbox", str(self.outbox),
+                             "--ledger", str(self.ledger), *root_args])
+        summary = json.loads(out.getvalue())
+        self.assertEqual(code, {"exported": 0, "skipped": 0, "conflicts": 1}.get(expected, 2), err.getvalue())
+        if expected is not None:
+            self.assertIn("request-1", summary[expected])
+        return summary
+
+    def export_with_root(self, expected):
+        return self.export(expected, "--artifact-root", str(self.root))
+
+    def test_export_metadata_skip_and_repair(self):
+        report = self.artifact("reports/final.docx")
+        self.declare(report)
+        self.export_with_root("exported")
+        copy = self.destination / "reports/final.docx"
+        self.assertEqual(copy.read_bytes(), b"report")
+        metadata = [{"name": "reports/final.docx", "path": "request-1.artifacts/reports/final.docx",
+                     "size": 6, "sha256": hashlib.sha256(b"report").hexdigest()}]
+        original = self.result.read_bytes()
+        self.assertEqual(json.loads(original)["artifacts"], metadata)
+        timestamp = copy.stat().st_mtime_ns
+        self.export_ledger.unlink()
+        self.export_with_root("skipped")
+        self.assertEqual(copy.stat().st_mtime_ns, timestamp)
+        self.assertEqual(json.loads(self.export_ledger.read_bytes())["request-1"]["artifacts"], metadata)
+        copy.unlink()
+        self.export_with_root("exported")
+        self.assertEqual(copy.read_bytes(), b"report")
+        self.assertEqual(self.result.read_bytes(), original)
+        copy.write_bytes(b"edited")
+        self.export_with_root("conflicts")
+        self.assertEqual(copy.read_bytes(), b"edited")
+        copy.unlink()
+        report.write_bytes(b"edited")
+        self.export_with_root("conflicts")
+        self.assertFalse(copy.exists())
+        self.assertEqual(self.result.read_bytes(), original)
+
+    def test_partial_copy_retried_after_conflict(self):
+        self.declare(self.artifact("first"), self.artifact("second"))
+        self.destination.mkdir(parents=True)
+        second = self.destination / "second"
+        second.mkdir()
+        self.export_with_root("conflicts")
+        first = self.destination / "first"
+        self.assertEqual(first.read_bytes(), b"report")
+        timestamp = first.stat().st_mtime_ns
+        self.assertFalse(self.result.exists())
+        self.assertFalse(self.export_ledger.exists())
+        second.rmdir()
+        self.export_with_root("exported")
+        self.assertEqual(first.stat().st_mtime_ns, timestamp)
+        self.assertEqual(second.read_bytes(), b"report")
+
+    def test_concurrent_destination_creation_preserves_the_other_file(self):
+        self.declare(self.artifact("report"))
+        publish = job.publish_new_file
+
+        def create_before_publish(temporary, destination):
+            destination.write_bytes(b"edited")
+            publish(temporary, destination)
+
+        with patch.object(job, "publish_new_file", side_effect=create_before_publish):
+            self.export_with_root("conflicts")
+        self.assertEqual(list(self.destination.iterdir()), [self.destination / "report"])
+        self.assertEqual((self.destination / "report").read_bytes(), b"edited")
+        self.assertFalse(self.result.exists())
+
+    def test_root_required_and_validated(self):
+        report = self.artifact("report")
+        self.declare(report)
+        self.export("conflicts")
+        for root in ("", str(report), str(self.root / "missing")):
+            self.export(None, "--artifact-root", root)
+        self.assertFalse(self.result.exists())
+        self.export_with_root("exported")
+        original = self.result.read_bytes()
+        self.export("conflicts")
+        self.assertEqual(self.result.read_bytes(), original)
+
+    def test_invalid_manifests_conflict_and_other_jobs_continue(self):
+        report = self.artifact("report")
+        self.ledger.write_text('{"request-1": {"job": "job-1"}, "other": {"job": "job-2"}}', encoding="utf-8")
+        (self.box / "results" / "job-2.md").write_text("status: ok\n", encoding="utf-8")
+        valid = {"version": 1, "job_id": "job-1", "artifacts": [str(report)]}
+        for manifest in ("[]", "{", '{"version":1,"version":1}', json.dumps({**valid, "version": True}),
+                         json.dumps({**valid, "version": 2}), json.dumps({**valid, "job_id": "job-2"}),
+                         json.dumps({**valid, "artifacts": str(report)}),
+                         json.dumps({**valid, "artifacts": [str(report)] * 2}),
+                         json.dumps({**valid, "artifacts": [str(report)] * 21}),
+                         json.dumps({**valid, "artifacts": ["/" + "a" * job.ARTIFACT_PATH_LENGTH]}),
+                         json.dumps({**valid, "artifacts": ["relative"]}),
+                         json.dumps({**valid, "artifacts": []}),
+                         json.dumps({**valid, "version": float("nan")}),
+                         json.dumps(valid).replace('"version": 1', '"version": 1e999')):
+            with self.subTest(manifest=manifest[:100]):
+                self.manifest.write_text(manifest, encoding="utf-8")
+                summary = self.export_with_root("conflicts")
+                self.assertTrue("other" in summary["exported"] or "other" in summary["skipped"])
+                self.assertFalse(self.result.exists())
+
+    def test_invalid_source_paths(self):
+        outside = self.hub / "outside"
+        outside.touch()
+        report = self.artifact("report")
+        for raw in (outside, self.root, self.root / "missing", f"{self.root}/./report",
+                    f"{self.root}/sub/../report", f"{self.root}//report", f"{self.root}/NUL.txt",
+                    f"{self.root}/report.", f"{self.root}/report "):
+            with self.subTest(raw=raw):
+                self.declare(raw)
+                self.export_with_root("conflicts")
+        self.declare(report, self.artifact("Report"))
+        self.export_with_root("conflicts")
+        self.assertFalse(self.result.exists())
+
+    def test_source_and_destination_links_are_rejected(self):
+        report = self.artifact("reports/final")
+        alias = self.root / "alias"
+        try:
+            alias.symlink_to(report.parent, target_is_directory=True)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(str(error))
+        leaf = self.root / "leaf"
+        leaf.symlink_to(report)
+        for path in (alias / report.name, leaf):
+            self.declare(path)
+            self.export_with_root("conflicts")
+        self.export(None, "--artifact-root", str(alias))
+        self.declare(report)
+        self.outbox.symlink_to(report.parent, target_is_directory=True)
+        self.export_with_root("conflicts")
+        self.assertFalse((report.parent / self.destination.name).exists())
+        self.outbox.unlink()
+        self.destination.parent.mkdir()
+        self.destination.symlink_to(report.parent, target_is_directory=True)
+        self.export_with_root("conflicts")
+        self.assertFalse((report.parent / "reports").exists())
+        self.destination.unlink()
+        self.destination.mkdir()
+        (self.destination / "reports").touch()
+        self.export_with_root("conflicts")
+        (self.destination / "reports").unlink()
+        (self.destination / "reports").mkdir()
+        (self.destination / "reports/final").symlink_to(report)
+        self.export_with_root("conflicts")
+        self.assertFalse(self.result.exists())
+        self.assertEqual(report.read_bytes(), b"report")
+
+    def test_source_replacement_after_validation_is_rejected(self):
+        report = self.artifact("report")
+        self.declare(report)
+        copy = job.copy_artifact
+
+        def replace_source(*args):
+            report.rename(self.hub / "original")
+            report.write_bytes(b"replacement")
+            return copy(*args)
+
+        with patch.object(job, "copy_artifact", side_effect=replace_source):
+            self.export_with_root("conflicts")
+        self.assertFalse(self.result.exists())
+        self.assertFalse((self.destination / "report").exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX のリンクを検証する")
+    def test_source_symlink_swap_after_validation_is_rejected(self):
+        copy = job.copy_artifact
+        for directory in (False, True):
+            with self.subTest(directory=directory):
+                report = self.artifact("nested/report" if directory else "report")
+                self.declare(report)
+                source = report.parent if directory else report
+                outside = self.hub / ("outside-dir" if directory else "outside-file")
+
+                def replace_source(*args):
+                    # 同じ inode へリンクしても、ルート外への経路は拒否する。
+                    source.rename(outside)
+                    source.symlink_to(outside, target_is_directory=directory)
+                    return copy(*args)
+
+                with patch.object(job, "copy_artifact", side_effect=replace_source):
+                    with patch.object(job, "artifact_digest", wraps=job.artifact_digest) as digest:
+                        self.export_with_root("conflicts")
+                digest.assert_not_called()
+                self.assertFalse(self.result.exists())
+                self.assertFalse((self.destination / report.relative_to(self.root)).exists())
+
+    def test_file_and_total_size_limits(self):
+        self.declare(self.artifact("one", b"x" * 6), self.artifact("two", b"x" * 6))
+        with patch.object(job, "ARTIFACT_FILE_BYTES", 5):
+            self.export_with_root("conflicts")
+        with patch.object(job, "ARTIFACT_FILE_BYTES", 6), patch.object(job, "ARTIFACT_TOTAL_BYTES", 11):
+            self.export_with_root("conflicts")
+        self.assertFalse(self.outbox.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
