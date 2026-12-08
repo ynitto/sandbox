@@ -1171,6 +1171,7 @@ Windows では開いたファイルの種類と実体を読取前に再確認し
 stdout は `{"exported":[],"skipped":[],"pending":[],"conflicts":[]}` の JSON 1 件で、
 各配列の要素は依頼 ID です。結果が未着または状態行が未確定なら `pending`、
 既存の結果 JSON の依頼 ID・job ID・状態・報告・成果物一覧と、成果物のコピーがすべて一致すれば `skipped` です。
+UTF-8 として読めない報告は `conflicts` に出し、ほかの依頼の書き出しは続けます。
 出力台帳には依頼 ID ごとに `job_id`、`status`、`path`、`exported_at` を記録し、
 一致するファイルがあれば欠けた台帳を補います。ファイルが消えていれば再作成します。
 

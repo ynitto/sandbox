@@ -303,7 +303,7 @@ class CliTest(unittest.TestCase):
                 with patch.object(job, "result_export_lock", side_effect=PermissionError("lock timeout")) as lock:
                     code, out, err = self.run_cli(command, "--dir", str(self.work), "--id", job_id,
                                                   "--status", "ok")
-                lock.assert_called_once_with(self.box / ".finish.lock", blocking=True)
+                lock.assert_called_once_with(self.box.resolve() / ".finish.lock", blocking=True)
                 self.assertEqual(code, 1)
                 self.assertEqual(out, "")
                 self.assertIn(f"{command}: 完了処理のロックを取得できません", err)
@@ -480,6 +480,26 @@ class ExportResultsTest(unittest.TestCase):
         self.assertEqual(json.loads(self.export_ledger.read_text(encoding="utf-8")),
                          {"request-1": {"job_id": "job-1", "status": "ok",
                                         "path": str(self.result.resolve()), "exported_at": timestamp}})
+
+    def test_non_utf8_result_does_not_block_the_next_request(self):
+        self.write_ledger({"broken": {"job": "job-broken"}, "request-1": {"job": "job-1"}})
+        source = self.box / "results" / "job-broken.md"
+        corrupt = "status: ok\n\n作業完了\n".encode("cp932")
+        source.write_bytes(corrupt)
+        self.write_result()
+
+        code, summary, _ = self.run_export()
+        self.assertEqual(code, job.EXIT_FAILED)
+        self.assertEqual(summary["conflicts"], ["broken"])
+        self.assertEqual(summary["exported"], ["request-1"])
+        self.assertFalse((self.outbox / "broken.result.json").exists())
+        self.assertEqual(source.read_bytes(), corrupt)
+        self.assertEqual(json.loads(self.result.read_text(encoding="utf-8"))["report"], "報告")
+        self.assertEqual(set(json.loads(self.export_ledger.read_text(encoding="utf-8"))), {"request-1"})
+
+        source.write_text("status: ok\n\n作業完了\n", encoding="utf-8")
+        code, summary, _ = self.run_export()
+        self.assertEqual((code, summary["exported"], summary["skipped"]), (0, ["broken"], ["request-1"]))
 
     def test_idempotence_and_ledger_repair(self):
         self.write_result()
