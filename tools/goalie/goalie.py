@@ -545,14 +545,21 @@ def work_entry(state: dict) -> dict:
 
 
 def register_work(ws: Path, text: str, ts: float, *, source="command", done=None, label=None,
-                  issue=None, intake=None) -> str:
+                  issue=None, intake=None, checks=None) -> str:
     work_id, _ = _register_work(ws, text, ts, source=source, done=done, label=label,
-                                issue=issue, intake=intake)
+                                issue=issue, intake=intake, checks=checks)
     return work_id
 
 
 def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue, intake,
-                   pattern=None, pattern_candidate_id=None, discovery_origin=None) -> tuple[str, bool]:
+                   pattern=None, pattern_candidate_id=None, discovery_origin=None,
+                   checks=None) -> tuple[str, bool]:
+    acceptance_checks = []
+    for number, check in enumerate(checks or [], start=1):
+        if not check.strip() or check.splitlines() != [check]:
+            raise ValueError("--check は空でない一行で指定してください")
+        acceptance_checks.append({"id": f"c{number}", "text": check.strip(), "status": "pending",
+                                  "note": None, "checked_at": None})
     with locked(ws):
         workspace = read_json(ws / WORK / "workspace.json", None)
         if workspace is None:
@@ -600,6 +607,7 @@ def _register_work(ws: Path, text: str, ts: float, *, source, done, label, issue
             "status": "active", "created": iso(ts), "last_wake": None, "next_wake": None, "wakes": {},
             "inflight": None, "questions": [], "approvals": [], "held": [], "seq": 0,
             "intake": {"status": intake, "question": None}, "seen_comment_ids": [],
+            "acceptance_checks": acceptance_checks,
         }
         if pattern_candidate_id is not None:
             state["pattern_candidate_id"] = pattern_candidate_id
@@ -717,6 +725,34 @@ def resolve_send(ws: Path, work_id: str, result: str, ts: float) -> None:
             save_state(folder, state, metadata=folder)
 
 
+def record_acceptance_check(ws: Path, work_id: str, check_id: str, result: str,
+                            note: str | None, ts: float) -> None:
+    if not WORK_ID_RE.fullmatch(work_id):
+        raise ValueError(f"仕事 ID の形式が不正です: {work_id}")
+    if not re.fullmatch(r"c[1-9][0-9]*", check_id):
+        raise ValueError(f"確認項目 ID の形式が不正です: {check_id}")
+    if result not in ("pass", "fail", "na"):
+        raise ValueError(f"判定は pass、fail、na のいずれかを指定してください: {result}")
+    if note is not None and (not note.strip() or note.splitlines() != [note]):
+        raise ValueError("--note は空でない一行で指定してください")
+    with locked(ws):
+        entry = load_index(ws)["works"].get(work_id)
+        if entry is None:
+            raise ValueError(f"仕事が見つかりません: {work_id}")
+        folder = indexed_work_folder(ws, entry)
+        with locked(folder):
+            state = load_work_state(folder)
+            if state is None:
+                raise ValueError(f"仕事の状態が見つかりません: {work_id}")
+            check = next((item for item in state.get("acceptance_checks", []) if item["id"] == check_id), None)
+            if check is None:
+                raise ValueError(f"確認項目が見つかりません: {work_id} {check_id}")
+            check.update(status=result, note=note, checked_at=iso(ts))
+            append_journal(folder, {"kind": "acceptance-check", "check_id": check_id,
+                                    "result": result, "note": note}, ts)
+            save_state(folder, state, metadata=folder)
+
+
 def cmd_work(a) -> int:
     ws = Path(a.dir)
     if not is_workspace(ws):
@@ -752,8 +788,12 @@ def cmd_work(a) -> int:
                 if not text or a.text.splitlines() != [a.text]:
                     return usage_error("依頼は空でない一行で指定してください")
             work_id, created = _register_work(ws, text, now_ts(), source=source, done=a.done,
-                                              label=a.label, issue=issue, intake=intake, pattern=pattern)
+                                              label=a.label, issue=issue, intake=intake, pattern=pattern,
+                                              checks=a.check)
             print(work_id if created else f"{work_id}（同じ issue の仕事が既にあります）")
+        elif a.operation == "check":
+            record_acceptance_check(ws, a.id, a.check_id, a.result, a.note, now_ts())
+            print(f"{a.id} {a.check_id}: {a.result} を記録しました")
         elif a.operation == "resolve-send":
             if not WORK_ID_RE.fullmatch(a.id):
                 return usage_error(f"仕事 ID の形式が不正です: {a.id}")
@@ -798,6 +838,11 @@ def workspace_status(ws: Path) -> int:
                 running = "はい" if state.get("inflight") else "いいえ"
                 print(f"  返事待ちの質問: {unanswered} 件、承認待ち: {pending} 件、次に起きる: {next_wake}、"
                       f"届いている出来事: {inbox} 件、取りかかり中: {running}")
+                checks = state.get("acceptance_checks", [])
+                if checks:
+                    counts = Counter(check["status"] for check in checks)
+                    print(f"  確認: {counts['pass']}/{len(checks)} 合格"
+                          f"（未判定{counts['pending']}、fail {counts['fail']}、na {counts['na']}）")
             works_dir = work_dir(ws, "")
             if works_dir.is_dir():
                 for folder in sorted(works_dir.iterdir()):
@@ -1542,6 +1587,16 @@ def build_work_prompt(d: Path, state: dict, policy: dict, events: list[dict], re
         out.append(f"ラベル: {state['label']}")
     if state.get("issue"):
         out.append(f"issue: {issue_display(state['issue'])}")
+    checks = [check for check in state.get("acceptance_checks", [])
+              if check["status"] in ("pending", "fail")]
+    if checks:
+        out.extend(["", "### 受け入れチェック（未判定・不合格）"])
+        for check in checks:
+            status = "未判定" if check["status"] == "pending" else "fail"
+            if check["status"] == "fail" and check.get("note"):
+                status += f": {check['note']}"
+            out.append(f"- [{check['id']}] {check['text']}（{status}）")
+        out.extend(["完了を報告する前に、これらの項目を自分で確認してください。", ""])
     add_prompt_context(out, d, state, events)
     add_precedent_prompt(out, find_precedents(d, state, policy, events))
     send_status = (state.get("reply_send") or {}).get("status")
@@ -4284,12 +4339,17 @@ def build_parser() -> argparse.ArgumentParser:
         ("add", "仕事を登録する"), ("list", "仕事を一覧にする"),
         ("bind", "仕事に issue を結び付ける"), ("archive", "完了した仕事を保管する"),
         ("resolve-send", "結果不明の返信送信を照合する"),
+        ("check", "受け入れチェックの判定を記録する"),
     ):
         p = operations.add_parser(operation, help=description)
         p.add_argument("--dir", required=True, help="ワークスペース")
         p.set_defaults(func=cmd_work)
-        if operation in ("bind", "archive", "resolve-send"):
+        if operation in ("bind", "archive", "resolve-send", "check"):
             p.add_argument("--id", required=True, help="仕事 ID")
+        if operation == "check":
+            p.add_argument("check_id", help="確認項目 ID")
+            p.add_argument("--result", required=True, choices=("pass", "fail", "na"), help="判定")
+            p.add_argument("--note", help="判定の補足")
         if operation == "resolve-send":
             p.add_argument("--result", required=True, choices=("sent", "not-sent"),
                            help="照合の結果（sent: 届いていた / not-sent: 届いていなかった）")
@@ -4299,6 +4359,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("text", nargs="?", help="一行の依頼")
             p.add_argument("--reservation-file", help="返信予約の JSON ファイル")
             p.add_argument("--done", help="完了の条件")
+            p.add_argument("--check", action="append", help="受け入れチェックの確認項目（繰り返し指定可）")
             p.add_argument("--label", help="仕事のラベル")
             p.add_argument("--source", default="command", help="仕事の発生源")
             intake = p.add_mutually_exclusive_group()

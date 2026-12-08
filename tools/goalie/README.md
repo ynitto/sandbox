@@ -81,6 +81,23 @@ python goalie.py status --dir C:/work/estimate
 空でない回答が届くと受け付け確認が済み、次の起床でその回答を使って進めます。通常のコマンド登録で `--done` を
 指定した仕事と、定期業務・返信予約は既定で確認を省きます。1 行登録では `--intake` / `--no-intake` で明示できます。
 
+### 受け入れチェックリスト
+
+仕事の登録時に `--check` を繰り返し指定すると、確認項目に指定順で `c1`、`c2` のような ID が付きます。
+各項目は空でない 1 行で指定します。次の例では登録時に表示された仕事 ID を `w1` としています。
+
+```powershell
+python goalie.py work add --dir C:/work/estimate "見積書を作ってください" --done "見積書が揃っている" --check "内訳と合計が一致する" --check "見積りの前提が書かれている"
+python goalie.py work check --dir C:/work/estimate --id w1 c1 --result pass --note "内訳を再計算した"
+python goalie.py status --dir C:/work/estimate
+```
+
+初期状態は未判定です。`work check` で `pass`（合格）、`fail`（不合格）、`na`（対象外）を記録します。
+再判定すると最新の判定で上書きされ、履歴は `journal.jsonl` に残ります。`--note` を省略すると補足は空になります。
+`status` には全項目に対する合格数と、未判定・不合格・対象外の件数が表示されます。
+仕事のプロンプトには未判定・不合格の項目だけが載り、完了報告前の自己確認を促します。
+チェックリストは判定の記録と可視化に使い、仕事の完了可否には影響しません。
+
 ### 仕事を巡回する
 
 ```powershell
