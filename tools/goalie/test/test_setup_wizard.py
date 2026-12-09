@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 
 WIZARD = Path(__file__).resolve().parents[1] / "setup_wizard.py"
 sys.path.insert(0, str(WIZARD.parent))
@@ -26,7 +28,7 @@ class SetupWizardTests(unittest.TestCase):
         self.box = self.hub / ".copilot-jobs"
         self.targets = self.box / "targets.json"
         self.sync = self.root / "同期"
-        self.dag = self.hub / "agent-cycle.yaml"
+        self.dag = self.root / "dagu/agent-cycle.yaml"
         self.prompt = self.hub / "copilot-automation-prompt.txt"
         self.report = self.hub / "setup-report.md"
         self.state = self.box / "setup-state.json"
@@ -36,7 +38,7 @@ class SetupWizardTests(unittest.TestCase):
 
     def run_wizard(self, *options, answers=""):
         return subprocess.run(
-            [sys.executable, str(WIZARD), "--hub", str(self.hub), *options],
+            [sys.executable, "-B", str(WIZARD), "--root-dir", str(self.root), "--hub", str(self.hub), *options],
             input=answers, capture_output=True, encoding="utf-8", check=True,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
@@ -47,33 +49,119 @@ class SetupWizardTests(unittest.TestCase):
             for path in self.root.rglob("*")
         }
 
-    def test_windows_change_watch_prefers_first_pyz_on_path(self):
-        first = self.root / "first with space"
-        second = self.root / "second"
-        local = self.root / "local"
-        fallback = local / "Programs/change-watch/change-watch.pyz"
-        fallback.parent.mkdir(parents=True)
-        fallback.touch()
-        for directory in (first, second):
-            directory.mkdir()
-            (directory / "change-watch.pyz").touch()
-        windows = SimpleNamespace(
-            name="nt", environ={"LOCALAPPDATA": str(local)},
-            get_exec_path=lambda: [f'"{first}"', str(second)],
+    def test_windows_recommendation_and_pyz_dag(self):
+        self.assertEqual(setup_wizard.recommended_root(True).as_posix(), "C:/work")
+        self.assertEqual(setup_wizard.recommended_root(False), Path.home() / "work")
+        pyz = self.root / "tools/change-watch/change-watch.pyz"
+        python = self.root / "Python with space/python.exe"
+        goalie = self.root / "tools/goalie/goalie.py"
+        template = setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, pyz, goalie, python)
+        dag = yaml.safe_load(template)
+        steps = {step["name"]: step["with"] for step in dag["steps"]}
+        for name in ("get", "check", "submit", "record-invalid", "commit"):
+            self.assertEqual(steps[name]["command"], python.as_posix())
+            self.assertEqual(steps[name]["args"][0], pyz.as_posix())
+        self.assertEqual(steps["route-sync"]["command"], python.as_posix())
+        self.assertEqual(dag["env"][0]["TEAMS_BRIDGE_GOALIE_JOB"], goalie.as_posix())
+
+    def test_root_defaults_install_a_working_binary_and_local_config(self):
+        root = self.root / "作業 with space"
+        output = subprocess.check_output(
+            [sys.executable, "-B", str(WIZARD), "--root-dir", str(root), "--yes"],
+            encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
-        with patch.object(setup_wizard, "os", windows):
-            self.assertEqual(setup_wizard.change_watch_path(), first / "change-watch.pyz")
-            (first / "change-watch.pyz").unlink()
-            self.assertEqual(setup_wizard.change_watch_path(), second / "change-watch.pyz")
-            (second / "change-watch.pyz").unlink()
-            self.assertEqual(setup_wizard.change_watch_path(), fallback)
+        self.assertIn("Windows 実機では未検証", output)
+        report = (root / "hub/setup-report.md").read_text(encoding="utf-8")
+        self.assertIn("推奨ルート", report)
+        watch_dir = root / "change-watch"
+        config = watch_dir / "change-watch.yaml"
+        settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+        self.assertEqual(settings["state_dir"], (watch_dir / "state").as_posix())
+        source = settings["sources"]["teams-requests"]
+        self.assertEqual(source["schedule"], "* * * * *")
+        self.assertEqual(source["folder"]["path"], (root / "sync/inbox").as_posix())
+        self.assertEqual(source["folder"]["settle_sec"], 10)
+        self.assertIs(source["folder"]["hash"], True)
+        self.assertTrue((watch_dir / "state").is_dir())
+        self.assertTrue((root / "artifacts").is_dir())
+        for folder in setup_wizard.SYNC_DIRS:
+            self.assertTrue((root / "sync" / folder).is_dir())
+            self.assertIn((root / "sync" / folder).as_posix(), report)
+        box = root / "hub/.copilot-jobs"
+        self.assertEqual(json.loads((box / "targets.json").read_text())["auto_routing"]["roots"], [str(root)])
+        for module in setup_wizard.GOALIE_MODULES:
+            self.assertTrue((root / "tools/goalie" / module).is_file())
+        dag = yaml.safe_load((root / "dagu/agent-cycle.yaml").read_text(encoding="utf-8"))
+        steps = {step["name"]: step["with"] for step in dag["steps"]}
+        get = steps["get"]
+        args = get["args"]
+        prefix = [get["command"]]
+        if os.name == "nt":
+            prefix.append(args[0])
+        expected_watch = "change-watch.pyz" if os.name == "nt" else "change-watch"
+        self.assertEqual(prefix[-1], (root / "tools/change-watch" / expected_watch).as_posix())
+        subprocess.run([*prefix, "--config", str(config), "check"], check=True, capture_output=True)
+        bridge = steps["check"]["args"]
+        plugin = bridge[bridge.index("--plugin") + 1]
+        self.assertEqual(plugin, (watch_dir / "teams_bridge.py").as_posix())
+        subprocess.run([*prefix, "--plugin", plugin, "check-file", "--help"], check=True, capture_output=True)
+
+    def test_replay_reuses_tools_and_keeps_config_and_report_drafts(self):
+        self.invoke("--yes")
+        binary = self.root / "tools/change-watch" / ("change-watch.pyz" if os.name == "nt" else "change-watch")
+        binary.write_bytes(b"already installed")
+        module = self.root / "tools/goalie/runner.py"
+        module.write_bytes(module.read_bytes() + b"\n# local edit\n")
+        original = module.read_bytes()
+        config = self.root / "change-watch/change-watch.yaml"
+        config.write_bytes(b"\xffcustom")
+        report = self.report.read_bytes()
+        self.invoke("--yes", "--sync-dir", str(self.sync))
+        self.assertEqual(binary.read_bytes(), b"already installed")
+        self.assertEqual(module.read_bytes(), original)
+        self.assertEqual(config.read_bytes(), b"\xffcustom")
+        self.assertEqual(self.report.read_bytes(), report)
+        draft = config.with_name(config.name + ".new")
+        self.assertIn((self.sync / "inbox").as_posix(), draft.read_text(encoding="utf-8"))
+        report_draft = self.report.with_name("setup-report.md.new")
+        self.assertIn(self.sync.as_posix(), report_draft.read_text(encoding="utf-8"))
+        self.invoke("--yes")
+        self.assertFalse(config.with_name(config.name + ".2.new").exists())
+
+    def test_existing_tool_paths_are_used_and_resumed(self):
+        root = self.root / "deployment"
+        custom = self.root / "custom tools"
+        custom.mkdir()
+        watch = custom / "watch.pyz"
+        watch.touch()
+        goalie = custom / "goalie.py"
+        for name in setup_wizard.GOALIE_MODULES:
+            (custom / name).write_bytes((WIZARD.parent / name).read_bytes())
+        runner = custom / "runner.py"
+        runner.write_bytes(runner.read_bytes() + b"""
+def ensure_box(box):
+    box.mkdir(parents=True, exist_ok=True)
+    (box / "used-selected-runner").touch()
+""")
+        output = self.invoke(
+            "--root-dir", str(root), "--change-watch-path", str(watch),
+            "--goalie-path", str(goalie), "--yes",
+        )
+        self.assertIn("change-watch はルート外", output)
+        self.assertIn("goalie はルート外", output)
+        self.assertTrue((self.box / "used-selected-runner").is_file())
+        self.assertIn(runner.as_posix(), self.prompt.read_text(encoding="utf-8"))
+        output = self.invoke("--root-dir", str(root), "--yes")
+        self.assertIn(watch.as_posix(), output)
+        self.assertIn(goalie.as_posix(), output)
+        self.assertFalse((root / "tools").exists())
 
     def test_crlf_dag_is_recognized_and_reused(self):
         self.invoke("--yes")
         crlf = self.dag.read_text(encoding="utf-8").replace("\n", "\r\n")
         self.dag.write_bytes(crlf.encode("utf-8"))
         self.assertIn("Dagu 設定（済）", self.invoke("--check"))
-        self.assertEqual(setup_wizard.write_dag(self.dag, crlf), self.dag)
+        self.assertEqual(setup_wizard.write_generated(self.dag, crlf), self.dag)
         self.assertIn("Dagu 設定（済）", self.invoke("--yes"))
         self.assertEqual(self.dag.read_bytes(), crlf.encode("utf-8"))
         self.assertFalse(self.dag.with_name("agent-cycle.yaml.new").exists())
@@ -178,7 +266,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertTrue((self.box / name).is_dir())
         for name in ("inbox", "proposal-inbox", "outbox"):
             self.assertTrue((self.sync / name).is_dir())
-        self.assertTrue((target_root / "artifacts").is_dir())
+        self.assertTrue((self.root / "artifacts").is_dir())
         self.assertFalse(any((self.sync / "inbox").iterdir()))
         targets = json.loads(self.targets.read_text(encoding="utf-8"))
         self.assertEqual(targets["targets"]["manual"], manual)
@@ -197,6 +285,7 @@ class SetupWizardTests(unittest.TestCase):
     def test_corrupt_state_and_custom_generated_files_are_preserved_or_repaired(self):
         self.box.mkdir(parents=True)
         self.state.write_bytes(b"\xffbroken")
+        self.dag.parent.mkdir()
         self.dag.write_text("custom DAG\n", encoding="utf-8")
         new = self.dag.with_name("agent-cycle.yaml.new")
         new.write_text("previous draft\n", encoding="utf-8")
@@ -232,8 +321,8 @@ class SetupWizardTests(unittest.TestCase):
         original_hub_policy = {"discovery": {"enabled": True, "auto_execute": []}, "custom": 42}
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
         options = ("--root", str(self.root), "--sync-dir", str(self.sync))
-        # 成果物、DAG、業務係を使うか、業務係の場所、ダミー依頼を置くか。
-        self.invoke(*options, answers="\n\ny\n\ny\n")
+        # ツールの選択 2 件、成果物、DAG、業務係を使うか、業務係の場所、ダミー依頼を置くか。
+        self.invoke(*options, answers="\n\n\n\ny\n\ny\n")
         routines = self.root / "routines"
         policy = routines / "policy.json"
         self.assertTrue((routines / ".goalie/workspace.json").is_file())

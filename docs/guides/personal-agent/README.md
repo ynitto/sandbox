@@ -6,24 +6,27 @@
 
 ## 初期設定ウィザード
 
-リポジトリのルートで `python tools/goalie/setup_wizard.py` を実行すると、対話形式で設定を進められます。
-`--check` は現在の設定を診断し、`--dry-run` は実行予定を表示します。どちらもファイルを変更しません。
-`--yes` は既定値でローカル設定を進めます。ハブ、探索ルート、同期先、成果物、DAG の保存先は
-`--hub`、`--root`（複数指定可）、`--sync-dir`、`--artifact-dir`、`--dagu-dir` で指定できます。
-新規設定では既定のハブは `~/work/hub`、探索ルートはハブの親、成果物は最初の探索ルートの `artifacts` です。
+リポジトリのルートで `python tools/goalie/setup_wizard.py` を実行すると、OS に合った推奨設定が表示され、最初にルートフォルダを選べます。Windows の既定は `C:/work`、Linux は `~/work` です。Windows では Python の絶対パスで `change-watch.pyz` を起動し、OneDrive が同期するユーザーのログインセッションで Dagu を実行します。Linux では change-watch の実行ファイルと POSIX 形式のパスを使います。Windows 実機では未検証です。
 
-ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
-Dagu YAML と Copilot 自動実行用のプロンプトを生成し、対話では業務係の雛形作成やダミー依頼の投入も選べます。
-提案同期のステップは、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に生成します。
-受け箱だけのハブで提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。
-業務係の新しいポリシーには、定型業務の公開先と、索引で見つかった関連スキル・ステートマシンの参照先が入ります。
-ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
-既存の振り先の手動設定を保持し、DAG に差分があれば `agent-cycle.yaml.new` などの別ファイルへ保存します。
-同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
+`--root-dir` でルートを指定できます。既定では次の構成を使い、振り先はルート自身から探索します。
 
-SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Copilot 自動実行への貼り付け、
-Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
-同期先を指定しなかった場合は、実際の同期先を指定して YAML を作り直してから Dagu に登録します。
+| 用途 | ルートからの相対パス |
+| --- | --- |
+| ハブ | `hub/` |
+| 成果物 | `artifacts/` |
+| Dagu YAML | `dagu/agent-cycle.yaml` |
+| 業務係（対話で選択） | `routines/` |
+| change-watch 設定と状態 | `change-watch/change-watch.yaml`、`change-watch/state/` |
+| ツールのインストール先 | `tools/change-watch/`、`tools/goalie/` |
+| 同期先未指定時の仮置き | `sync/` |
+
+`--hub`、`--root`（探索ルート、複数指定可）、`--sync-dir`、`--artifact-dir`、`--dagu-dir` でパスを指定できます。SharePoint には実際のローカル同期フォルダを `--sync-dir` で指定してください。ルート外の指定先はレポートに記録されます。
+
+対話では change-watch と goalie ごとにインストール先か既存パスを選びます。`--yes` は既定値で設定し、`--change-watch-path` と `--goalie-path` で既存のツールを指定できます。再実行では、同じルートを指定し、ハブの配置先を変更していた場合は同じハブも指定すると `.copilot-jobs/setup-state.json` から設定を再開し、保存したツールのパスを使います。インストール済みのツールやモジュールは再利用します。`--check` と `--dry-run` は診断と予定表示を行い、インストールやファイルの変更は行いません。
+
+Dagu YAML と Copilot 自動実行用プロンプトには選択したパスが入ります。提案同期のステップは、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に生成します。受け箱だけのハブで提案同期を使うには、ハブをワークスペース化して再実行します。業務係のポリシーの雛形には公開先と索引の参照先が入り、ワークスペースのハブに既存のポリシーがあれば未設定の業務係リンクを補います。
+
+DAG、change-watch 設定、プロンプト、ハブの `setup-report.md` に差分があれば `.new` などの別名で保存します。同期先を設定し直した場合は、DAG と change-watch 設定の差分を確認してから有効にしてください。レポートには、SharePoint の `inbox`、`proposal-inbox`、`outbox` とローカル同期パスの対応、および Power Automate の往路・提案採否・復路の設定手順が記録されます。
 
 ## ローカル PC と同期
 

@@ -19,6 +19,10 @@ REPO = HERE.parents[1]
 GUIDE = REPO / "docs/guides/personal-agent"
 CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
+GOALIE_MODULES = (
+    "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
+)
+BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
 REPORT_HEADING = "# パーソナルエージェント初期設定レポート\n"
@@ -56,34 +60,56 @@ def create_file(path: Path, content: str) -> bool:
     return True
 
 
-def write_dag(path: Path, content: str) -> Path:
+def write_generated(path: Path, content: str) -> Path:
     # .new も手編集されていることがあるので、同じ内容を再利用しつつ別名に退避する。
     candidate = path
     number = 0
     while True:
-        if create_file(candidate, content) or dag_matches(candidate, content):
+        if create_file(candidate, content) or generated_matches(candidate, content):
             return candidate
         number += 1
         suffix = ".new" if number == 1 else f".{number}.new"
         candidate = path.with_name(path.name + suffix)
 
 
-def dag_matches(path: Path, content: str) -> bool:
+def generated_matches(path: Path, content: str) -> bool:
     normalized = content.replace("\r\n", "\n").replace("\r", "\n")
-    return path.is_file() and path.read_text(encoding="utf-8-sig") == normalized
+    try:
+        return path.is_file() and path.read_text(encoding="utf-8-sig") == normalized
+    except UnicodeDecodeError:
+        return False
 
 
-def change_watch_path() -> Path:
-    if os.name == "nt":
-        # Python で開く zipapp なので、実行可能拡張子 (PATHEXT) に依存しない。
-        for directory in os.get_exec_path():
-            candidate = Path(directory.strip('"')) / "change-watch.pyz"
-            if candidate.is_file():
-                return candidate.absolute()
-        program_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
-        return program_dir / "Programs/change-watch/change-watch.pyz"
-    executable = shutil.which("change-watch")
-    return Path(executable) if executable else Path.home() / ".local/bin/change-watch"
+def copy_missing(source: Path, destination: Path) -> bool:
+    with source.open("rb") as original:
+        try:
+            output = destination.open("xb")
+        except FileExistsError:
+            if not destination.is_file():
+                raise
+            return False
+        with output:
+            shutil.copyfileobj(original, output)
+    return True
+
+
+def recommended_root(windows: bool) -> Path:
+    return Path("C:/work") if windows else Path.home() / "work"
+
+
+def render_change_watch(sync: Path, state: Path) -> str:
+    return f"""version: 1
+state_dir: {json.dumps(state.as_posix(), ensure_ascii=False)}
+sources:
+  teams-requests:
+    folder:
+      path: {json.dumps((sync / "inbox").as_posix(), ensure_ascii=False)}
+      include: ["*.json"]
+      content: json
+      settle_sec: 10
+      hash: true
+    schedule: "* * * * *"
+"""
 
 
 def is_workspace(folder: Path) -> bool:
@@ -103,7 +129,11 @@ def supports_proposal_sync(hub: Path) -> bool:
         return False
 
 
-def render_dag(hub: Path, sync: Path, artifacts: Path, config: Path, change_watch: Path) -> str:
+def render_dag(
+    hub: Path, sync: Path, artifacts: Path, config: Path, change_watch: Path,
+    goalie: Path = GOALIE, python: Path | None = None, bridge: Path | None = None,
+) -> str:
+    python = python or Path(sys.executable).absolute()
     template = (GUIDE / "agent-cycle.example.yaml").read_text(encoding="utf-8")
     # 配置前に実パスへ置き換える説明は、生成済み YAML には不要。
     template = template[template.index("description:"):]
@@ -116,7 +146,7 @@ def render_dag(hub: Path, sync: Path, artifacts: Path, config: Path, change_watc
         if not supports_proposal_sync(hub):
             template = template[:proposal_start]
     replacements = {
-        '"C:/work/sandbox/tools/goalie/goalie.py"': GOALIE,
+        '"C:/work/sandbox/tools/goalie/goalie.py"': goalie,
         '"/home/you/.local/state/change-watch/teams-sharepoint-bridge-agent/submitted.json"':
             hub / ".copilot-jobs/submitted.json",
         '"/home/you/.local/state/change-watch/teams-sharepoint-bridge-agent/invalid.jsonl"':
@@ -126,17 +156,20 @@ def render_dag(hub: Path, sync: Path, artifacts: Path, config: Path, change_watc
         '"C:/work/hub"': hub,
         '"C:/work/artifacts"': artifacts,
         **{f'"C:/Users/you/Example Org/Muse/{name}"': sync / name for name in SYNC_DIRS},
-        "command: python": Path(sys.executable).absolute(),
+        "command: python": python,
         'command: "/home/you/.local/bin/change-watch"': change_watch,
     }
+
+    if bridge is not None:
+        replacements['"teams_bridge"'] = bridge
 
     def replace(match: re.Match) -> str:
         key = match[0]
         if key.startswith("command:"):
             if key != "command: python" and change_watch.suffix.lower() == ".pyz":
-                python = json.dumps(Path(sys.executable).absolute().as_posix(), ensure_ascii=False)
+                python_arg = json.dumps(python.as_posix(), ensure_ascii=False)
                 pyz = json.dumps(change_watch.as_posix(), ensure_ascii=False)
-                return f"command: {python}\n      args:\n        - {pyz}"
+                return f"command: {python_arg}\n      args:\n        - {pyz}"
             return "command: " + json.dumps(replacements[key].as_posix(), ensure_ascii=False)
         return json.dumps(replacements[key].as_posix(), ensure_ascii=False)
 
@@ -153,9 +186,36 @@ class Wizard:
         self.interactive = not (self.read_only or args.yes)
         self.lines: list[str] = []
         self.failed = False
+        self.windows = os.name == "nt"
+        self.python = Path(sys.executable).absolute()
+        self.settings = {}
 
-    def select_hub(self) -> None:
-        self.hub = self.ask_path("ハブフォルダ", self.args.hub, Path.home() / "work/hub")
+    def select_folders(self) -> None:
+        default = recommended_root(self.windows)
+        platform = "Windows" if self.windows else "Linux" if sys.platform.startswith("linux") else sys.platform
+        self.note(f"OS {platform}。推奨ルート {default.as_posix()}。")
+        launcher = "change-watch.pyz" if self.windows else "change-watch"
+        self.note(f"推奨インストール先 tools/change-watch/{launcher} と tools/goalie/goalie.py（ルート配下）。")
+        if self.windows:
+            self.note(f"change-watch.pyz は Python の絶対パス {self.python.as_posix()} で起動します。")
+            self.note("OneDrive の同期フォルダを指定し、同期するユーザーのログインセッションで Dagu を実行します。")
+        else:
+            self.note("change-watch は実行ファイルを直接起動し、設定には POSIX 形式のパスを使います。")
+        self.note("Windows 実機では未検証です。")
+        if self.args.hub is not None:
+            self.set_hub(path_for(self.args.hub))
+        self.root = self.ask_path("ルートフォルダ", self.args.root_dir, default, "root_dir")
+        if self.args.hub is None:
+            self.set_hub(self.ask_path("ハブフォルダ", None, self.root / "hub"))
+        self.note(f"ルートフォルダ {self.root.as_posix()}。")
+        self.note_external("ハブ", self.hub)
+
+    def note_external(self, label: str, path: Path) -> None:
+        if not path.resolve().is_relative_to(self.root.resolve()):
+            self.note(f"{label} はルート外です ({path.as_posix()})。")
+
+    def set_hub(self, hub: Path) -> None:
+        self.hub = hub
         self.box = self.hub / ".copilot-jobs"
         self.state_path = self.box / "setup-state.json"
         try:
@@ -222,7 +282,7 @@ class Wizard:
 
     def goalie(self, *arguments: str) -> str:
         result = subprocess.run(
-            [sys.executable, "-B", str(GOALIE), *arguments],
+            [str(self.python), "-B", str(self.goalie_path), *arguments],
             capture_output=True, encoding="utf-8", errors="replace",
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
@@ -233,9 +293,7 @@ class Wizard:
 
     def prerequisites(self) -> str:
         self.note(f"Python {sys.version.split()[0]} ({sys.executable})")
-        modules = (GOALIE, *(HERE / name for name in (
-            "runner.py", "job_token.py", "route_sync.py", "discovery.py", "routines.py",
-        )))
+        modules = tuple(HERE / name for name in GOALIE_MODULES)
         missing = [path for path in modules if not path.is_file()]
         for path in modules:
             self.note(f"{path} ({'なし' if path in missing else 'あり'})")
@@ -248,10 +306,8 @@ class Wizard:
         return "済" if yaml and dagu and not self.failed else "要確認"
 
     def hub_setup(self) -> str:
-        self.select_hub()
-        self.root = self.hub.parent
-        self.roots = [str(self.root)]
-        self.artifacts = self.root / "artifacts"
+        if not self.read_only:
+            self.settings["root_dir"] = str(self.root)
         targets = self.box / "targets.json"
         self.note(f"{self.box} に {', '.join(QUEUE_DIRS)} と targets.json を用意します。")
         data = read_object(targets, {})
@@ -279,7 +335,7 @@ class Wizard:
         saved = self.settings.get("roots")
         roots = existing if isinstance(existing, list) else saved
         if not isinstance(roots, list) or not all(isinstance(value, str) for value in roots):
-            roots = [str(self.hub.parent)]
+            roots = [str(self.root)]
         if self.args.root:
             requested = self.args.root
         elif self.interactive:
@@ -294,6 +350,8 @@ class Wizard:
         ):
             self.roots = requested
             raise ValueError("auto_routing.roots は絶対パスの配列にしてください")
+        for root in dict.fromkeys([*requested, *self.roots]):
+            self.note_external("探索ルート", Path(root))
         if self.roots != requested:
             self.note("既存の auto_routing.roots を使います。変更する場合は targets.json を編集してください。")
         self.note(f"探索ルート {', '.join(self.roots) or 'なし'}。自動振り先のモード {config.get('mode', 'result')}。")
@@ -329,86 +387,221 @@ class Wizard:
     def route_sync(self) -> None:
         self.goalie("job", "route-sync", "--dir", str(self.hub))
 
+    def select_tool(self, label: str, explicit: str | None, default: Path, key: str) -> tuple[Path, bool]:
+        if explicit is not None:
+            return path_for(explicit), False
+        saved = self.settings.get(key)
+        saved_path = path_for(saved) if isinstance(saved, str) and saved else default
+        mode = self.settings.get(f"{key}_mode")
+        # ルートを変更した場合も、インストール先は選択したルートにそろえる。
+        if mode == "install":
+            saved_path = default
+        install = saved_path == default and mode != "existing"
+        choice = self.ask(f"{label} (1: インストール / 2: 既存パス)", "1" if install else "2")
+        if choice == "1":
+            return default, True
+        if choice == "2":
+            return self.ask_path(f"既存の {label} のパス", None, saved_path), False
+        raise ValueError(f"{label} は 1 または 2 を指定してください。")
+
+    def select_tools(self) -> None:
+        launcher = "change-watch.pyz" if self.windows else "change-watch"
+        self.change_watch, self.install_watch = self.select_tool(
+            "change-watch", self.args.change_watch_path, self.root / "tools/change-watch" / launcher,
+            "change_watch_path",
+        )
+        self.goalie_path, self.install_goalie = self.select_tool(
+            "goalie", self.args.goalie_path, self.root / "tools/goalie/goalie.py", "goalie_path",
+        )
+        if self.goalie_path.is_dir():
+            self.goalie_path /= "goalie.py"
+        self.note(f"change-watch {self.change_watch.as_posix()}。")
+        self.note(f"goalie {self.goalie_path.as_posix()}。")
+        self.note_external("change-watch", self.change_watch)
+        self.note_external("goalie", self.goalie_path)
+
+    def goalie_setup(self) -> str:
+        directory = self.goalie_path.parent
+        modules = [directory / name for name in GOALIE_MODULES if name != "goalie.py"]
+        modules.insert(0, self.goalie_path)
+        missing = [path for path in modules if not path.is_file()]
+        if missing and not self.install_goalie:
+            raise ValueError(f"goalie のモジュールが見つかりません ({', '.join(map(str, missing))})")
+        for module in modules:
+            if module.is_file():
+                self.note(f"既存のモジュールを再利用します ({module})。")
+            elif self.read_only:
+                self.note(f"モジュールをコピーします ({module})。")
+            else:
+                directory.mkdir(parents=True, exist_ok=True)
+                copied = copy_missing(HERE / module.name, module)
+                self.note(f"{'モジュールをコピーしました' if copied else '既存のモジュールを再利用します'} ({module})。")
+        if self.read_only:
+            return ("実行予定" if self.args.dry_run else "未設定") if missing else "済"
+        sys.path.insert(0, str(directory))
+        previous = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            import runner
+        except ImportError as error:
+            raise ValueError(f"goalie の runner を読み込めません ({directory}: {error})") from error
+        finally:
+            sys.dont_write_bytecode = previous
+            sys.path.pop(0)
+        self.runner = runner
+        return "済"
+
+    def change_watch_setup(self) -> str:
+        path = self.change_watch
+
+        def install_or_reuse():
+            if path.is_file():
+                self.note(f"既存の change-watch を再利用します ({path})。")
+                return "済"
+            if path.is_symlink() or path.exists() or not self.install_watch:
+                raise ValueError(f"change-watch のファイルを確認してください ({path})")
+            if self.windows:
+                wrapper = path.with_suffix(".cmd")
+                if wrapper.exists() or wrapper.is_symlink():
+                    raise ValueError(f"既存のランチャーを保持しました。change-watch.pyz の場所を指定してください ({wrapper})")
+            if self.read_only:
+                self.note(f"change-watch をインストールします ({path})。")
+                return "実行予定" if self.args.dry_run else "未設定"
+            result = subprocess.run(
+                [str(self.python), "-B", str(CHANGE_WATCH / "install.py"),
+                 "install", "--dir", str(path.parent), "--no-dags"],
+                capture_output=True, encoding="utf-8", errors="replace",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            )
+            if result.returncode or not path.is_file():
+                raise ValueError(f"change-watch のインストールに失敗しました ({result.stderr.strip() or result.stdout.strip()})")
+            self.note(f"change-watch をインストールしました ({path})。")
+            return "済"
+
+        if self.read_only or not self.install_watch:
+            return install_or_reuse()
+        with self.runner.result_export_lock(path.parent / ".setup.lock", blocking=True):
+            return install_or_reuse()
+
     def sync_setup(self) -> str:
         self.sync = self.ask_path("SharePoint の同期フォルダ（任意）", self.args.sync_dir, None, "sync")
-        status = "手動"
-        if self.sync:
-            folders = [self.sync / name for name in SYNC_DIRS]
-            self.note(f"{self.sync} に {', '.join(SYNC_DIRS)} を用意します。")
-
-            def create():
-                for folder in folders:
-                    folder.mkdir(parents=True, exist_ok=True)
-
-            status = self.configured("sync", str(self.sync), all(p.is_dir() for p in folders), create)
+        self.sync_path = self.sync or self.root / "sync"
+        self.note_external("SharePoint の同期フォルダ", self.sync_path)
+        if self.sync is None:
+            self.note(f"仮の同期先 {self.sync_path} を使います。実際の同期先を --sync-dir で指定してから DAG を登録します。")
+        folders = [self.sync_path / name for name in SYNC_DIRS]
+        self.note(f"{self.sync_path} に {', '.join(SYNC_DIRS)} を用意します。")
         self.note("SharePoint サイトでドキュメント ライブラリを作り、ライブラリの「同期」から OneDrive に登録します。")
-        self.note("エクスプローラーで同期フォルダを右クリックし、「このデバイス上で常に保持する」を選びます。同期先の実パスを --sync-dir に指定します。")
-        return status
+        self.note("同期する Windows ユーザーは、エクスプローラーで同期フォルダの「このデバイス上で常に保持する」を選びます。")
+
+        def create():
+            for folder in folders:
+                folder.mkdir(parents=True, exist_ok=True)
+
+        key = "sync" if self.sync is not None else "sync_placeholder"
+        status = self.configured(key, str(self.sync_path), all(p.is_dir() for p in folders), create)
+        return status if self.sync is not None else "手動"
 
     def artifact_setup(self) -> str:
         self.artifacts = self.ask_path(
             "成果物フォルダ", self.args.artifact_dir, self.root / "artifacts", "artifacts",
         )
+        self.note_external("成果物フォルダ", self.artifacts)
         self.note(f"成果物フォルダ {self.artifacts} を用意します。")
         return self.configured("artifacts", str(self.artifacts), self.artifacts.is_dir(),
                                lambda: self.artifacts.mkdir(parents=True, exist_ok=True))
 
+    def generated_file(self, path: Path, content: str) -> str:
+        if self.read_only:
+            if generated_matches(path, content):
+                return "済"
+            if path.exists() or path.is_symlink():
+                self.note(f"既存の {path} と差分があります。{path.name}.new などに保存します。")
+            return "実行予定" if self.args.dry_run else "未設定"
+        actual = write_generated(path, content)
+        if actual != path:
+            self.note(f"既存の {path} を保持し、差分のある生成物を {actual} に保存しました。")
+            return "差分確認"
+        return "済"
+
+    def watch_config_setup(self) -> str:
+        directory = self.root / "change-watch"
+        self.config = directory / "change-watch.yaml"
+        self.bridge = directory / BRIDGE.name
+        state = directory / "state"
+        self.note(f"change-watch 設定 {self.config}、状態 {state}、プラグイン {self.bridge}。")
+        if not self.read_only:
+            state.mkdir(parents=True, exist_ok=True)
+            copied = copy_missing(BRIDGE, self.bridge)
+            self.note(f"{'プラグインをコピーしました' if copied else '既存のプラグインを再利用します'} ({self.bridge})。")
+        status = self.generated_file(self.config, render_change_watch(self.sync_path, state))
+        if self.read_only and status == "済" and not (state.is_dir() and self.bridge.is_file()):
+            return "実行予定" if self.args.dry_run else "未設定"
+        return status
+
     def dag_setup(self) -> str:
-        directory = self.ask_path("Dagu YAML の配置先ディレクトリ", self.args.dagu_dir, self.hub, "dagu")
+        directory = self.ask_path("Dagu YAML の配置先ディレクトリ", self.args.dagu_dir, self.root / "dagu", "dagu")
+        self.note_external("Dagu YAML の配置先", directory)
         dag = directory / "agent-cycle.yaml"
-        config = Path.home() / ".config/change-watch/teams-sharepoint-bridge-agent/change-watch.yaml"
-        change_watch = change_watch_path()
-        sync = self.sync or self.hub / "sync"
-        if not self.sync:
-            self.note(f"仮の同期先 {sync} を使います。実際の同期先を --sync-dir で指定してから DAG を登録します。")
         self.note(f"Dagu YAML {dag}。")
         if not supports_proposal_sync(self.hub):
             self.note("提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。")
-        if not config.is_file():
-            example = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/change-watch.yaml.example"
-            self.note(f"{example} を {config} へコピーします。")
-        self.note(f"change-watch 設定の sources.teams-requests.folder.path を {sync / 'inbox'} に、settle_sec を 10 に設定します。")
-        if not change_watch.is_file():
-            installer = CHANGE_WATCH / "install.py"
-            self.note(f'python "{installer}" install --agent teams-sharepoint-bridge-agent --no-dags を実行し、{change_watch} を用意します。Windows は change-watch.pyz を使います。')
-        self.note("同期フォルダと設定を確認してから、生成した YAML を Dagu の DAG ディレクトリ（既定 ~/.config/dagu/dags）へ置きます。")
-        self.note("サービスで動かす場合は実行アカウントから Python と同期先へのアクセスを確認します。OneDrive がログイン中だけ同期する場合はログインセッションで動かします。")
-        content = render_dag(self.hub, sync, self.artifacts, config, change_watch)
+        self.note("同期フォルダと設定を確認してから、生成した YAML を Dagu の DAG ディレクトリへ登録します。")
+        self.note("Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。")
+        content = render_dag(
+            self.hub, self.sync_path, self.artifacts, self.config, self.change_watch,
+            self.goalie_path, self.python, self.bridge,
+        )
+        submitted = self.box / "submitted.json"
 
         def create():
             directory.mkdir(parents=True, exist_ok=True)
-            actual = write_dag(dag, content)
-            if actual != dag:
-                self.note(f"既存の DAG と差分があります。{actual} を生成しました。差分を確認してから登録します。")
-            create_file(self.box / "submitted.json", "{}\n")
-            return "差分確認" if actual != dag else "済"
+            status = self.generated_file(dag, content)
+            create_file(submitted, "{}\n")
+            return status
 
-        matches = dag_matches(dag, content)
-        ready = matches and (self.box / "submitted.json").is_file()
-        if self.read_only and dag.is_file() and not matches:
-            self.note(f"差分がある場合は {dag.name}.new に生成します。")
-        return self.configured("dagu", str(directory), ready, create)
+        matches = generated_matches(dag, content)
+        if self.read_only and not matches:
+            return self.generated_file(dag, content)
+        return self.configured("dagu", str(directory), matches and submitted.is_file(), create)
 
     def copilot(self) -> str:
         prompt = self.hub / "copilot-automation-prompt.txt"
-        self.note(f"job prompt --stay 50 の出力先 {prompt}。")
-        self.note("Copilot アプリでハブをプロジェクトとして開き、自動実行の設定にプロンプトを貼り付けます。各宛先フォルダも一度プロジェクトとして開きます。")
+        self.note(f"Copilot 1. アプリでハブフォルダ {self.hub.as_posix()} をプロジェクトとして開きます。")
+        self.note(f"Copilot 2. 自動実行を 1 つ作り、{prompt.as_posix()} の内容をプロンプトに貼り付けます。")
+        self.note(f"Copilot 3. 探索ルート {', '.join(self.roots)} 配下の宛先フォルダを、それぞれ一度プロジェクトとして開きます。")
+        self.note(f"Copilot 4. プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay 50 を実行し、出力で自動実行のプロンプトを置き換えます。")
+
+        content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", "50")
+                   if self.goalie_path.is_file() else None)
 
         def create():
-            if not prompt.is_file():
-                create_file(prompt, self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", "50"))
+            return self.generated_file(
+                prompt, content or self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", "50"))
 
-        return self.configured("copilot", str(prompt), prompt.is_file(), create)
+        ready = content is not None and generated_matches(prompt, content)
+        return self.configured("copilot", str(prompt), ready, create)
 
     def power_automate(self) -> str:
-        guide = GUIDE / "README.md"
-        self.note("Power Automate は手動で設定します。")
-        self.note(f"往路は Teams の親投稿を許可リストと照合し、並列度 1 で SharePoint inbox に依頼 JSON を作成します。{guide} の「Teams と Power Automate の往路」を参照。")
+        inbox, proposals, outbox = (self.sync_path / name for name in SYNC_DIRS)
+        self.note("SharePoint のドキュメント ライブラリで次のフォルダを同期します。")
+        for name, folder in zip(SYNC_DIRS, (inbox, proposals, outbox)):
+            self.note(f"SharePoint `{name}/` → ローカル `{folder.as_posix()}`。")
+        self.note("往路 1. Teams のチャンネル新規投稿をトリガーにし、並列度を 1 にします。")
+        self.note("往路 2. 親投稿を対象とし、チーム・チャンネル・投稿者 ID を許可リストと照合します。本文の HTML をプレーンテキストにし、承認を使う場合は承認済みの依頼だけを進めます。")
+        self.note(f"往路 3. 投稿から一意で再現可能な request_id を作り、同名が無ければ SharePoint `inbox/<request_id>.json`（ローカル `{inbox.as_posix()}`）に UTF-8 で作成します。")
+        self.note("往路 4. JSON に request_id、team_id、channel_id、message_id、author、posted_at（タイムゾーン付き）、text、任意の target を入れます。")
         if supports_proposal_sync(self.hub):
-            self.note(f"提案採否は承認者を確認し、採否用 JSON を proposal-inbox に保存します。{guide} の「Power Automate で提案の採否を返す」を参照。")
+            self.note(f"提案採否 1. SharePoint `outbox/*.proposal.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。proposal_id と proposal_hash を取得します。")
+            self.note("提案採否 2. 許可リストのチーム・チャンネルに題名と理由を表示するカードを投稿し、採否と理由を受け取ります。応答者 ID を許可リストと照合します。")
+            self.note(f"提案採否 3. 採否用 JSON を proposal-inbox に保存します。ファイル名は `<decision_id>.decision.json`、ローカル同期先は `{proposals.as_posix()}` です。書き込み権限はフローの実行主体に絞ります。")
+            self.note("提案採否 4. JSON に type（goalie-proposal-decision）、version（数値の 1）、一意な decision_id、元の proposal_id と proposal_hash、decision（approve / reject）、reason、decided_by、decided_at（タイムゾーン付き）を入れます。")
         else:
             self.note("提案採否のフローを使うには、ハブをワークスペース化してウィザードを再実行します。")
-        self.note(f"復路は outbox の result.json から元の Teams スレッドに返信し、成果物の SharePoint リンクを添えます。{guide} の「Power Automate の復路レシピ」を参照。")
+        self.note(f"復路 1. SharePoint `outbox/<request_id>.result.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。")
+        self.note("復路 2. JSON の request_id、job_id、status、report、exported_at、任意の artifacts（name、path）を解析し、ファイル名と request_id を照合します。")
+        self.note(f"復路 3. SharePoint `inbox/<request_id>.json`（ローカル `{inbox.as_posix()}`）の request_id を照合し、元のチーム・チャンネル・投稿者を許可リストで確認します。")
+        self.note("復路 4. SharePoint リストで一意な request_id の処理枠を作成します。元の team_id、channel_id、message_id を使って Teams に返信し、状態・報告と outbox の成果物リンクを添えます。成功後に sent と返信 ID を保存します。")
         return "手動"
 
     def routine_policy(self, folder: Path) -> dict:
@@ -465,6 +658,7 @@ class Wizard:
             self.note("業務係を使う場合は対話モードでワークスペースを指定します。")
             return "任意"
         folder = self.ask_path("業務係ワークスペース", None, self.root / "routines", "routines")
+        self.note_external("業務係ワークスペース", folder)
         policy = folder / "policy.json"
         meta = folder / ".goalie"
         self.note(f"業務係 {folder} に policy.json とワークスペースの雛形を用意します。")
@@ -555,36 +749,47 @@ class Wizard:
         return "要確認" if conflicts else ("済" if index else "未設定")
 
     def run(self) -> int:
-        self.sync = None
+        self.select_folders()
+        self.select_tools()
+        self.roots = [str(self.root)]
         self.step("1. 前提チェック", self.prerequisites)
-        if not self.read_only:
-            if self.failed:
-                return 1
-            import runner
-            self.runner = runner
-        self.step("2. ハブフォルダ", self.hub_setup)
-        if not hasattr(self, "hub"):
+        if self.failed and not self.read_only:
             return 1
-        self.step("3. 探索ルートと振り先", self.routes)
-        if self.roots:
-            self.root = Path(self.roots[0])
-        self.step("4. 同期フォルダ", self.sync_setup)
-        self.step("5. 成果物フォルダ", self.artifact_setup)
-        self.step("6. Dagu 設定", self.dag_setup)
-        self.step("7. Copilot 自動実行", self.copilot)
-        self.step("8. Power Automate", self.power_automate)
-        self.step("9. 業務係・Discovery", self.routines)
-        self.step("10. 疎通確認", self.connectivity)
+        self.step("2. goalie", self.goalie_setup)
+        if not self.read_only and not hasattr(self, "runner"):
+            return 1
+        self.step("3. change-watch", self.change_watch_setup)
+        if not self.read_only and self.failed:
+            return 1
+        if not self.read_only:
+            for key, path, install in (
+                ("goalie_path", self.goalie_path, self.install_goalie),
+                ("change_watch_path", self.change_watch, self.install_watch),
+            ):
+                self.settings[key] = str(path)
+                self.settings[f"{key}_mode"] = "install" if install else "existing"
+        self.step("4. ハブフォルダ", self.hub_setup)
+        self.step("5. 探索ルートと振り先", self.routes)
+        self.step("6. 同期フォルダ", self.sync_setup)
+        self.step("7. 成果物フォルダ", self.artifact_setup)
+        self.step("8. change-watch 設定", self.watch_config_setup)
+        self.step("9. Dagu 設定", self.dag_setup)
+        self.step("10. Copilot 自動実行", self.copilot)
+        self.step("11. Power Automate", self.power_automate)
+        self.step("12. 業務係・Discovery", self.routines)
+        self.step("13. 疎通確認", self.connectivity)
         report = REPORT_HEADING + "\n" + "\n".join(self.lines) + "\n"
         print("\n" + report, end="")
         if not self.read_only:
             path = self.hub / "setup-report.md"
-            if path.is_symlink():
-                raise ValueError(f"既存のレポートを保持しました ({path})")
-            if path.exists() and not path.read_text(encoding="utf-8").startswith(REPORT_HEADING):
+            keep = False
+            if path.is_file():
+                with path.open(encoding="utf-8-sig", errors="replace") as existing:
+                    keep = existing.readline() != REPORT_HEADING
+            if keep:
                 print(f"警告: 見出しが一致しないため、既存のレポートを保持しました ({path})", file=sys.stderr)
             else:
-                path.write_text(report, encoding="utf-8")
+                self.generated_file(path, report)
         return int(self.failed)
 
 
@@ -593,13 +798,16 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="診断のみ")
     parser.add_argument("--dry-run", action="store_true", help="実行予定の表示のみ")
     parser.add_argument("--yes", action="store_true", help="既定値で自動設定")
+    parser.add_argument("--root-dir", help="ローカル設定のルートフォルダ")
+    parser.add_argument("--change-watch-path", help="既存の change-watch 実行ファイルまたは .pyz")
+    parser.add_argument("--goalie-path", help="既存の goalie.py またはそのディレクトリ")
     for option in ("hub", "sync-dir", "artifact-dir", "dagu-dir"):
         parser.add_argument(f"--{option}")
     parser.add_argument("--root", action="append", help="探索ルート（複数指定可）")
     try:
         return Wizard(parser.parse_args()).run()
     except (EOFError, KeyboardInterrupt):
-        print("\n設定を中断しました。同じハブを指定して再開できます。", file=sys.stderr)
+        print("\n設定を中断しました。同じルートまたはハブを指定して再開できます。", file=sys.stderr)
         return 130
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
