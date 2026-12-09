@@ -69,6 +69,36 @@ class SetupWizardTests(unittest.TestCase):
         self.assertTrue(setup_wizard.copy_missing(source, destination))
         self.assertEqual(destination.read_bytes(), b"complete")
 
+    def test_failed_dag_write_can_be_retried_at_the_same_path(self):
+        destination = self.root / "agent-cycle.yaml"
+        content = "description: complete\nsteps: []\n"
+        real_open = Path.open
+
+        def interrupted(path, mode="r", **kwargs):
+            stream = real_open(path, mode, **kwargs)
+            if path != destination or mode != "x":
+                return stream
+
+            class PartialOutput:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    stream.close()
+
+                def write(self, text):
+                    stream.write(text[:5])
+                    raise OSError("write failed")
+
+            return PartialOutput()
+
+        with patch.object(Path, "open", interrupted):
+            with self.assertRaisesRegex(OSError, "write failed"):
+                setup_wizard.write_generated(destination, content)
+        self.assertEqual(setup_wizard.write_generated(destination, content), destination)
+        self.assertEqual(destination.read_text(encoding="utf-8"), content)
+        self.assertFalse(destination.with_name(destination.name + ".new").exists())
+
     def test_windows_recommendation_and_pyz_dag(self):
         self.assertEqual(setup_wizard.recommended_root(True).as_posix(), "C:/work")
         self.assertEqual(setup_wizard.recommended_root(False), Path.home() / "work")
