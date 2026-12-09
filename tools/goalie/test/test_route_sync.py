@@ -98,7 +98,7 @@ class RouteSyncTest(unittest.TestCase):
             for expected in (str(self.index), str(self.targets), "auto_routing.statemachines",
                              "qualified_name（マシン名）", "--context", "絶対パス", "必須引数は推測せず"):
                 self.assertIn(expected, prompt)
-            self.assertIn(".statemachine/ の親（業務係ワークスペース）でフォルダセッションを開き", prompt)
+            self.assertIn("auto_routing.statemachines の親（業務係ワークスペース）でフォルダセッションを開き", prompt)
 
     def test_common_store_without_roots_preserves_target_configuration(self):
         self.machine()
