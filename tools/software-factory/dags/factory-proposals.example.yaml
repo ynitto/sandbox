@@ -1,0 +1,17 @@
+# factory-controller と同じ factory.json、work_root、journal を使う。
+# proposals.approval_dir を goalie init で初期化し、max_per_day を 1 以上にする。
+# Dagu の環境に GITLAB_TOKEN または GL_TOKEN を渡す。
+description: "専門エージェントの改善提案を goalie の受け箱に投入する"
+schedule: "17 * * * *"
+type: graph
+hist_retention_days: 30
+steps:
+  - name: propose
+    action: exec
+    with:
+      command: python
+      args:
+        - "C:/tools/software-factory/factory.py"
+        - "propose"
+        - "--config"
+        - "C:/work/factory/factory.json"

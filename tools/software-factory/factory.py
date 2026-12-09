@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 import hashlib
 import json
 import math
@@ -19,10 +21,19 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from proposals import ProposalQueue, proposal_digest, proposal_from_result
 from safe_outputs import EXIT_CODE as SAFE_OUTPUT_EXIT_CODE, PendingWrite, SafeOutputs
 
 
 HERE = Path(__file__).resolve().parent
+SPECIALISTS = {
+    "design": "デザイン",
+    "enhancement": "機能改修",
+    "feature": "新機能",
+    "bugfix": "バグ・FIX",
+    "quality": "品質",
+}
+STAGES = {"implement", "review", "fix", "proposal"}
 PROGRESS = (
     "factory:implementing", "factory:mr-open", "factory:in-review",
     "factory:reviewed", "factory:failed",
@@ -140,8 +151,8 @@ class Config:
             if not isinstance(section, dict) or type(section.get("enabled")) is not bool:
                 raise ConfigError(f"{key}.enabled は真偽値が必要です")
         fix_max_rounds = values["fix"].get("max_rounds", 3)
-        if type(fix_max_rounds) is not int or fix_max_rounds < 1:
-            raise ConfigError("fix.max_rounds は 1 以上の整数が必要です")
+        if type(fix_max_rounds) is not int or not 1 <= fix_max_rounds <= 3:
+            raise ConfigError("fix.max_rounds は 1〜3 の整数が必要です")
         work_dirs = values.get("work_dirs", {})
         if not isinstance(work_dirs, dict) or any(
             key not in repos or not isinstance(path, str) or not path.strip()
@@ -160,7 +171,36 @@ class Config:
         self.work_root = Path(values["work_root"])
         self.goalie_py = Path(values["goalie_py"])
         self.journal = Path(values["journal"])
-        self.job_timeout_sec = values["job_timeout_sec"]
+        timeouts = values.get("stage_timeout_sec", {})
+        if not isinstance(timeouts, dict) or set(timeouts) - STAGES or any(
+            type(seconds) not in (int, float) or seconds <= 0
+            or (isinstance(seconds, float) and not math.isfinite(seconds))
+            for seconds in timeouts.values()
+        ):
+            raise ConfigError("stage_timeout_sec は工程ごとに正の秒数を指定してください")
+        self.stage_timeouts = dict.fromkeys(STAGES, values["job_timeout_sec"]) | timeouts
+        merge = values.get("merge", {})
+        if not isinstance(merge, dict) or merge.get("mode", "manual") not in ("auto", "manual"):
+            raise ConfigError('merge.mode は "auto" または "manual" が必要です')
+        self.merge_mode = merge.get("mode", "manual")
+        self.sensitive_paths = merge.get("sensitive_paths", [])
+        if not isinstance(self.sensitive_paths, list) or any(
+            not isinstance(pattern, str) or any(part in ("", ".", "..") for part in pattern.split("/"))
+            or "\\" in pattern for pattern in self.sensitive_paths
+        ):
+            raise ConfigError("merge.sensitive_paths はリポジトリ相対の glob 配列が必要です")
+        proposals = values.get("proposals", {})
+        if not isinstance(proposals, dict):
+            raise ConfigError("proposals はオブジェクトが必要です")
+        self.proposal_limit = proposals.get("max_per_day", 0)
+        directory = proposals.get("approval_dir")
+        if type(self.proposal_limit) is not int or self.proposal_limit < 0:
+            raise ConfigError("proposals.max_per_day は 0 以上の整数が必要です")
+        if ((directory is not None or self.proposal_limit)
+                and (not isinstance(directory, str) or not directory.strip())):
+            raise ConfigError("proposals.approval_dir に承認専用の goalie フォルダを指定してください")
+        self.proposal_queue = ProposalQueue(Path(directory).resolve()) if directory else None
+        self.poll_interval_sec = values["poll_interval_sec"]
         self.max_concurrent = values["max_concurrent"]
         self.review_enabled = values["review"]["enabled"]
         self.fix_enabled = values["fix"]["enabled"]
@@ -266,13 +306,114 @@ def render_diff(mr):
     )
 
 
-class GitLabClient:
+def matches_path(path, pattern):
+    def match(parts, globs):
+        if not globs:
+            return not parts
+        if globs[0] == "**":
+            return any(match(parts[index:], globs[1:]) for index in range(len(parts) + 1))
+        return bool(parts and fnmatchcase(parts[0], globs[0]) and match(parts[1:], globs[1:]))
+    return match(path.split("/"), pattern.split("/"))
+
+
+class GitLabWrites:
+    def create_proposal_issue(self, repo, proposal, label):
+        ident = proposal["id"]
+        if self.safe_outputs is not None:
+            self.safe_outputs.check("create_proposal_issue", repo, ident)
+        marker = f"<!-- factory:proposal={ident} -->"
+        for page in range(1, 51):
+            issues = self._factory_request("GET", repo, "/issues", query={
+                "search": ident, "in": "description", "per_page": 100, "page": page,
+            })
+            for issue in issues:
+                if marker in (issue.get("description") or "").splitlines():
+                    return issue["iid"]
+            if len(issues) < 100:
+                break
+        else:
+            raise GitLabError("提案 Issue の既存確認に失敗しました")
+        body = {"title": proposal["title"], "description": f'{proposal["why"]}\n\n{marker}',
+                "labels": label}
+        return self._factory_request("POST", repo, "/issues", body=body)["iid"]
+
+    def is_merged(self, repo, number, sha):
+        with suppress(GitLabError):
+            mr = self._factory_request("GET", repo, f"/merge_requests/{number}", kind="merge_requests")
+            return mr.get("state") == "merged" and mr.get("sha") == sha
+        return False
+
+    def merge_if_eligible(self, repo, number, sha, patterns):
+        path = f"/merge_requests/{number}"
+
+        def get_mr(endpoint):
+            return self._factory_request("GET", repo, path + endpoint, kind="merge_requests")
+
+        mr = get_mr("")
+        if mr.get("state") == "merged" and mr.get("sha") == sha:
+            return None
+        if mr.get("sha") != sha or mr.get("state") != "opened":
+            return "MR の状態または head が変わりました"
+        pipeline = mr.get("head_pipeline") or {}
+        if pipeline.get("sha") != sha or pipeline.get("status") != "success":
+            return "対象 head で CI の成功を確認できません"
+        if mr.get("draft", mr.get("work_in_progress")):
+            return "MR が Draft です"
+        project = self._factory_request("GET", repo, "")
+        if (project.get("merge_method") not in ("ff", "rebase_merge")
+                or project.get("automatic_rebase_enabled", False)
+                or project.get("allow_merge_on_skipped_pipeline", False)
+                or project.get("only_allow_merge_if_pipeline_succeeds") is not True):
+            return "GitLab 側で最新ブランチと CI 成功を強制できる設定を確認できません"
+        target = mr.get("target_branch")
+        if (not isinstance(target, str) or not target or not project.get("id")
+                or mr.get("source_project_id") != project["id"] or mr.get("target_project_id") != project["id"]):
+            return "同一プロジェクト内の対象ブランチを確認できません"
+        branch_path = "/repository/branches/" + urllib.parse.quote(target, safe="")
+        changes = get_mr("/changes") if patterns else mr
+        refs = changes.get("diff_refs") or {}
+        branch = self._factory_request("GET", repo, branch_path)
+        target_sha = (branch.get("commit") or {}).get("id")
+        if not target_sha or refs.get("head_sha") != sha or refs.get("base_sha") != target_sha:
+            return "対象ブランチの最新コミットを取り込んだ差分を確認できません"
+        if patterns:
+            paths = changes.get("changes")
+            if changes.get("overflow") is not False or not isinstance(paths, list) or any(
+                change.get("too_large") or not all(isinstance(change.get(key), str) and change[key]
+                                                  for key in ("old_path", "new_path"))
+                for change in paths
+            ):
+                return "変更ファイルをすべて確認できません"
+            if any(matches_path(change[key], pattern) for change in paths
+                   for key in ("old_path", "new_path") for pattern in patterns):
+                return "要確認ファイルが変更されています"
+        current = get_mr("")
+        pipeline = current.get("head_pipeline") or {}
+        if (current.get("state") != "opened" or current.get("sha") != sha
+                or current.get("target_branch") != target or pipeline.get("sha") != sha
+                or pipeline.get("status") != "success"):
+            return "マージ直前に MR または CI の状態が変わりました"
+        if self.safe_outputs is not None:
+            try:
+                self.safe_outputs.check("merge_mr", repo, number)
+            except PendingWrite:
+                return "safe_outputs で自動マージが許可されていません"
+        merged = self._factory_request("PUT", repo, path + "/merge",
+                                       body={"sha": sha}, kind="merge_requests")
+        return None if merged.get("state") == "merged" else "GitLab がマージ完了を返しませんでした"
+
+
+class GitLabClient(GitLabWrites):
     def __init__(self, transport, safe_outputs=None):
         self.transport = transport
         self.safe_outputs = safe_outputs
 
     def _project_path(self, repo):
         return "/projects/" + urllib.parse.quote(repo, safe="")
+
+    def _factory_request(self, method, repo, path, body=None, query=None, kind="issues"):
+        return self.transport.request(method, self._project_path(repo) + path,
+                                      params=query, json_body=body)
 
     def _get_all(self, path, params=None):
         per_page = 100
@@ -343,8 +484,8 @@ class GitLabClient:
         mr = self.transport.request("GET", f"{self._project_path(repo)}/merge_requests/{number}/changes")
         return render_diff(mr)
 
-    def create_draft_mr(self, repo, head, title, body, label):
-        if not title.startswith("Draft:"):
+    def create_draft_mr(self, repo, head, title, body, label, *, draft=True):
+        if draft and not title.startswith("Draft:"):
             title = f"Draft: {title}"
         mr = self.transport.request("POST", self._project_path(repo) + "/merge_requests",
                                     json_body={"source_branch": head, "target_branch": self.default_branch(repo),
@@ -355,7 +496,7 @@ class GitLabClient:
         return self.transport.request("GET", self._project_path(repo))["default_branch"]
 
 
-class ChangeWatchGitLabClient:
+class ChangeWatchGitLabClient(GitLabWrites):
     """GitLab の読み取りと書き込みを change-watch に任せる。
 
     Issue と MR の一覧は change-watch の取得元の姿（問い合わせの予定・間隔・失敗の待ちは change-watch の設定が決め、
@@ -412,6 +553,10 @@ class ChangeWatchGitLabClient:
         finally:
             with suppress(OSError):
                 os.unlink(name)
+
+    def _factory_request(self, method, repo, path, body=None, query=None, kind="issues"):
+        return self._call(method, repo, path, body=body, query=query, kind=kind,
+                          record=(method == "POST" and path == "/issues"))
 
     def list_factory_issues(self, repo, label):
         records = self._run("get", "--source", self._source(repo, "issues")) or []
@@ -493,8 +638,8 @@ class ChangeWatchGitLabClient:
     def mr_diff(self, repo, number):
         return render_diff(self._call("GET", repo, f"/merge_requests/{number}/changes", kind="merge_requests"))
 
-    def create_draft_mr(self, repo, head, title, body, label):
-        if not title.startswith("Draft:"):
+    def create_draft_mr(self, repo, head, title, body, label, *, draft=True):
+        if draft and not title.startswith("Draft:"):
             title = f"Draft: {title}"
         mr = self._call("POST", repo, "/merge_requests", kind="merge_requests", record=True,
                         body={"source_branch": head, "target_branch": self.default_branch(repo),
@@ -651,9 +796,14 @@ def issue_branch(number):
 
 def parse_verdict(body):
     for line in body.splitlines():
-        if line.strip() == "FACTORY-VERDICT: major" or line.lstrip().startswith("- [重大]"):
+        if (line.strip() == "FACTORY-VERDICT: major"
+                or re.match(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?\[(?:重要|重大)\]", line)):
             return "major"
     return "clear"
+
+
+def review_progress(verdict, specialists_complete):
+    return "factory:reviewed" if verdict == "clear" and specialists_complete else "factory:failed"
 
 
 def format_review_comment(run_id, sha, body):
@@ -776,7 +926,7 @@ class Controller:
         self.clock = clock
         self.journal = Journal(config.journal, clock)
 
-    def poll(self):
+    def poll(self, *, propose=False):
         self.config.work_root.mkdir(parents=True, exist_ok=True)
         with poll_lock(self.config.work_root / "factory.lock", self.clock) as acquired:
             if not acquired:
@@ -796,12 +946,15 @@ class Controller:
                     if self._recover(run):
                         recovered.add((run["repository"], run["issue"]))
                 run = None
+                self._apply_proposal_decisions()
                 for repo in self.config.repositories:
                     for issue in self.gitlab.list_factory_issues(repo, self.config.label):
                         if (repo, issue["number"]) not in recovered:
                             issue_context = {"repository": repo, "issue": issue["number"]}
                             self._advance(repo, issue)
                             issue_context = {}
+                if propose:
+                    self._start_proposal()
                 code = 0
             except PendingWrite as error:
                 code = SAFE_OUTPUT_EXIT_CODE
@@ -834,8 +987,9 @@ class Controller:
             "repository", "target_type", "target", "issue", "transition", "input_revision",
             "run_id", "job_name", "mr", "idempotency_key", "work_dir",
         )}
-        if "job_id" in run:
-            fields["job_id"] = run["job_id"]
+        for key in ("job_id", "specialist_review", "proposal_id", "role", "proposal_sequence"):
+            if key in run:
+                fields[key] = run[key]
         fields.update(extra)
         self.journal.record(event, **fields)
 
@@ -861,16 +1015,15 @@ class Controller:
             self._report_goalie_usage(run)
             return True
         if "job_id" not in run:
-            if fix:
-                # 同じ MR の過去の修正ジョブも同名で受け箱に残り得る。
-                excluded_job_ids = {
-                    entry["job_id"] for entry in self.journal.events
-                    if entry["event"] == "job_submitted" and entry["run_id"] != run["run_id"]
-                    and entry["job_name"] == run["job_name"] and entry["work_dir"] == run["work_dir"]
-                }
-                found = self.goalie.find_job_by_name(work_dir, run["job_name"], excluded_job_ids)
-            else:
-                found = self.goalie.find_job_by_name(work_dir, run["job_name"])
+            excluded_job_ids = {
+                entry["job_id"] for entry in self.journal.events
+                if entry["event"] == "job_submitted" and entry["run_id"] != run["run_id"]
+                and entry["job_name"] == run["job_name"] and entry["work_dir"] == run["work_dir"]
+            }
+            found = self.goalie.find_job_by_name(work_dir, run["job_name"], excluded_job_ids)
+            if found is None and run["transition"] == "proposal":
+                self._run_event("job_finished", run, exit_code=1, reason="interrupted_before_submit")
+                return True
             if found is None:
                 reason = "interrupted_before_submit"
                 self._fail(repo, issue, "ファクトリーの依頼投入が中断されました。受け箱を確認してください。", run)
@@ -881,17 +1034,24 @@ class Controller:
             self._run_event("job_submitted", run, submitted_at=submitted_at)
 
         outcome = self.goalie.poll_job(work_dir, run["job_id"],
-                                       run["submitted_at"], self.config.job_timeout_sec, self.clock())
+                                       run["submitted_at"], self.config.stage_timeouts[run["transition"]], self.clock())
         kind = outcome.kind
         if kind == "pending":
             return False
         code = {"ok": 0, "failed": 1, "not_picked": 3, "not_finished": 4, "missing": None}[kind]
         reason = kind
+        if run["transition"] == "proposal":
+            if kind == "ok":
+                reason = self._publish_proposal(run, outcome.body)
+                code = 1 if reason == "invalid_proposal" else 0
+            self._run_event("job_finished", run, exit_code=code, reason=reason)
+            return True
         if kind == "ok":
             if review:
                 saved = self._milestone(run, "review_posted")
                 if saved:
                     verdict = saved["verdict"]
+                    complete = saved.get("specialists_complete", False)
                 else:
                     sha = run["input_revision"]
                     # 投稿の直前は、使い回した姿ではなくいまの MR で確かめる。
@@ -906,7 +1066,11 @@ class Controller:
                         self._run_event("job_finished", run, exit_code=code, reason="stale_revision")
                         return True
                     if checks == "pending":
-                        return False
+                        if self.clock() - run["submitted_at"] < self.config.stage_timeouts["review"]:
+                            return False
+                        self._fail(repo, issue, "レビュー投稿前の CI 待ちが時間上限に達しました。", run)
+                        self._run_event("job_finished", run, exit_code=4, reason="ci_timeout")
+                        return True
                     if checks == "failure":
                         self._ci_failed(repo, issue, mr, sha)
                         self._run_event("job_finished", run, exit_code=code, reason="ci_failed")
@@ -916,8 +1080,12 @@ class Controller:
                     if not self.gitlab.mr_comment_exists(repo, mr, marker):
                         self.gitlab.comment_mr(repo, mr, comment)
                     verdict = parse_verdict(outcome.body)
-                    self._run_event("review_posted", run, verdict=verdict)
-                self._label(repo, issue, "factory:failed" if verdict == "major" else "factory:reviewed", run)
+                    sections = set(outcome.body.splitlines())
+                    complete = (run.get("specialist_review") is True
+                                and "FACTORY-VERDICT: clear" in sections
+                                and all(f"### {role}" in sections for role in SPECIALISTS.values()))
+                    self._run_event("review_posted", run, verdict=verdict, specialists_complete=complete)
+                self._label(repo, issue, review_progress(verdict, complete), run)
             elif fix:
                 reason = self._apply_fix(run)
             else:
@@ -963,6 +1131,7 @@ class Controller:
                 mr = self.gitlab.create_draft_mr(
                     repo, branch, f"Factory: #{issue}",
                     f"Closes #{issue}\n\n<!-- factory:issue={issue} -->\n", self.config.label,
+                    **({"draft": False} if self.config.merge_mode == "auto" else {}),
                 )
             sha = self.gitlab.mr_head_sha(repo, mr)
             self._run_event("mr_created", run, input_revision=sha, mr=mr)
@@ -972,7 +1141,13 @@ class Controller:
     def _ci_failed(self, repo, issue, mr, sha):
         key = [repo, mr, "ci", sha]
         if not self.journal.last_for_key(key, {"ci_failed"}):
-            self.gitlab.comment_mr(repo, mr, f"コミット `{sha}` の CI チェックに失敗しました。")
+            note = f"コミット `{sha}` の CI チェックに失敗しました。"
+            if self.config.merge_mode == "auto":
+                marker = f"<!-- factory:merge-manual sha={sha} -->"
+                if not self.gitlab.mr_comment_exists(repo, mr, marker):
+                    self.gitlab.comment_mr(repo, mr, f"{marker}\n手動マージに回しました。{note}")
+            else:
+                self.gitlab.comment_mr(repo, mr, note)
             self.journal.record("ci_failed", repository=repo, target_type="mr", target=mr,
                                 issue=issue, transition="ci", input_revision=sha, mr=mr,
                                 idempotency_key=key)
@@ -1032,18 +1207,142 @@ class Controller:
                             issue=issue, transition="fix", input_revision=sha, mr=mr,
                             idempotency_key=key)
 
-    def _remaining_jobs(self, repo=None, issue=None, work_dir=None):
+    def _orphan_jobs(self):
+        seen = set()
         for entry in self.journal.events:
             if entry["event"] != "job_finished" or entry["reason"] not in ("not_finished", "missing"):
                 continue
-            if repo is not None and (entry["repository"], entry["issue"]) != (repo, issue):
-                continue
             directory = Path(entry["work_dir"])
-            if work_dir is not None and directory != work_dir:
+            key = (directory, entry["job_id"])
+            if key not in seen and self.goalie.job_present(*key):
+                seen.add(key)
+                yield entry
+
+    def _remaining_jobs(self, repo, issue):
+        return any((entry["repository"], entry["issue"]) == (repo, issue)
+                   for entry in self._orphan_jobs())
+
+    def _can_submit(self, work_dir, unresolved):
+        if self.journal.held(self.config.fingerprint):
+            return False
+        active = [*unresolved, *self._orphan_jobs()]
+        return (len(active) < self.config.max_concurrent
+                and all(Path(run["work_dir"]) != work_dir for run in active))
+
+    def _specialist(self, role):
+        return (HERE / "tasks" / f"{role}.md").read_text(encoding="utf-8").strip()
+
+    def _start_proposal(self):
+        queue = self.config.proposal_queue
+        if not self.config.proposal_limit:
+            return
+        if not queue.initialized():
+            raise ConfigError("承認用 goalie フォルダを初期化してください")
+        starts = [entry for entry in self.journal.events
+                  if entry["event"] == "run_started" and entry["transition"] == "proposal"]
+        today = iso_time(self.clock())[:10]
+        if sum(entry["at"][:10] == today for entry in starts) >= self.config.proposal_limit:
+            return
+        repositories = self.config.repositories
+        roles = list(SPECIALISTS)
+        unresolved = self.journal.unresolved()
+        first = starts[-1]["proposal_sequence"] + 1 if starts else 0
+        for index in range(first, first + len(repositories)):
+            repo_index = index % len(repositories)
+            repo = repositories[repo_index]
+            work_dir = self.config.work_dir(repo)
+            if self._can_submit(work_dir, unresolved):
+                break
+        else:
+            return
+        role = roles[(index // len(repositories) + repo_index) % len(roles)]
+        run_id = uuid.uuid4().hex[:12]
+        ident = f"pfactory{run_id}"
+        requests = work_dir / ".factory" / "requests"
+        requests.mkdir(parents=True, exist_ok=True)
+        prompt = requests / f"{run_id}.md"
+        template = (HERE / "tasks" / "proposal.md").read_text(encoding="utf-8")
+        prompt.write_text(template.replace("{{REPO}}", repo).replace("{{SPECIALIST}}", self._specialist(role)),
+                          encoding="utf-8")
+        run = dict(repository=repo, target_type="proposal", target=ident, issue=None,
+                   transition="proposal", input_revision=None, run_id=run_id, job_name=f"factory-{ident}",
+                   mr=None, idempotency_key=[repo, ident], work_dir=str(work_dir), proposal_id=ident,
+                   role=role, proposal_sequence=index)
+        self._run_event("run_started", run)
+        self._submit(run, prompt)
+
+    def _publish_proposal(self, run, body):
+        if self._milestone(run, "proposal_queued"):
+            return "ok"
+        queue = self.config.proposal_queue
+        if queue is None:
+            return "proposal_queue_disabled"
+        try:
+            row = proposal_from_result(body, run["proposal_id"], run["at"])
+        except ValueError:
+            return "invalid_proposal"
+        if row is None:
+            return "no_proposal"
+        queue.publish(row)
+        self._run_event("proposal_queued", run, proposal_hash=proposal_digest(row),
+                        approval_dir=str(queue.directory))
+        return "ok"
+
+    def _proposal_records(self):
+        queue = self.config.proposal_queue
+        if queue is None:
+            return
+        completed = {entry["proposal_id"] for entry in self.journal.events
+                     if entry["event"] == "proposal_issue_created"}
+        for entry in self.journal.events:
+            if (entry["event"] == "proposal_queued" and entry["proposal_id"] not in completed
+                    and entry["approval_dir"] == str(queue.directory)):
+                try:
+                    row = queue.read(entry["proposal_id"])
+                except (OSError, ValueError):
+                    row = {}
+                yield entry, row
+
+    def _apply_proposal_decisions(self):
+        for entry, row in self._proposal_records():
+            repo = entry["repository"]
+            if repo not in self.config.repositories or not isinstance(row, dict):
                 continue
-            if self.goalie.job_present(directory, entry["job_id"]):
-                return True
-        return False
+            decision = row.get("decision")
+            if (row.get("status") != "approved" or row.get("auto") or not isinstance(decision, dict)
+                    or not all(isinstance(decision.get(key), str) and decision[key].strip()
+                               for key in ("at", "by", "reason"))
+                    or proposal_digest(row) != entry["proposal_hash"]):
+                continue
+            number = self.gitlab.create_proposal_issue(repo, row, self.config.label)
+            self._run_event("proposal_issue_created", entry, issue=number)
+
+    def _automatic_merge(self, repo, issue, mr, sha):
+        key = [repo, mr, "merge", sha]
+        if self.journal.last_for_key(key, {"merge_succeeded", "merge_manual"}):
+            return
+        marker = f"<!-- factory:merge-manual sha={sha} -->"
+        review = self.journal.last_for_key([repo, mr, "review", sha], {"review_posted"})
+        noted = self.gitlab.mr_comment_exists(repo, mr, marker)
+        if noted:
+            reason = "既に手動マージへ引き継ぎ済みです"
+        elif review and review["verdict"] == "major":
+            reason = "[重要] のレビュー指摘が残っています"
+        elif not (self.config.review_enabled and review and review.get("specialists_complete")):
+            reason = "この head に対する5役のレビュー完了を確認できません"
+        else:
+            try:
+                reason = self.gitlab.merge_if_eligible(repo, mr, sha, self.config.sensitive_paths)
+            except GitLabError:
+                if self.gitlab.is_merged(repo, mr, sha):
+                    reason = None
+                else:
+                    reason = "GitLab API が確認またはマージを完了できませんでした"
+        if reason and not noted:
+            self.gitlab.comment_mr(repo, mr, f"{marker}\n手動マージに回しました。{reason}。")
+        self.journal.record("merge_manual" if reason else "merge_succeeded", repository=repo,
+                            target_type="mr", target=mr, issue=issue, mr=mr, transition="merge",
+                            input_revision=sha, idempotency_key=key, reason=reason)
 
     def _advance(self, repo, issue):
         number = issue["number"]
@@ -1054,12 +1353,7 @@ class Controller:
             return
         progress = issue_progress(issue)
         work_dir = self.config.work_dir(repo)
-        can_submit = (
-            not self.journal.held(self.config.fingerprint)
-            and len(unresolved) < self.config.max_concurrent
-            and all(Path(run["work_dir"]) != work_dir for run in unresolved)
-            and not self._remaining_jobs(work_dir=work_dir)
-        )
+        can_submit = self._can_submit(work_dir, unresolved)
         if progress in (None, "factory:implementing"):
             mr = self.gitlab.find_mr_by_head(repo, issue_branch(number))
             if mr:
@@ -1108,6 +1402,11 @@ class Controller:
                     review = self.journal.last_for_key([repo, mr_number, "review", sha], {"review_posted"})
                     if review and review["verdict"] == "major" and review["run_id"] == latest["run_id"]:
                         self._advance_fix(repo, issue, mr_number, sha, work_dir, can_submit)
+            if sha == previous and self.config.merge_mode == "auto":
+                review_outcome = self.journal.last_for_key([repo, mr_number, "review", sha],
+                                                           {"review_posted", "job_finished"})
+                if progress == "factory:reviewed" or review_outcome:
+                    self._automatic_merge(repo, number, mr_number, sha)
             return
 
         sha = self.gitlab.mr_head_sha(repo, mr_number)
@@ -1134,7 +1433,7 @@ class Controller:
         if success:
             progress = "factory:mr-open"
             if review:
-                progress = "factory:failed" if success["verdict"] == "major" else "factory:reviewed"
+                progress = review_progress(success["verdict"], success.get("specialists_complete", False))
             self._label(repo, number, progress)
             return
         run_id = uuid.uuid4().hex[:12]
@@ -1142,6 +1441,7 @@ class Controller:
         requests.mkdir(parents=True, exist_ok=True)
         variables = {"REPO": repo}
         if review:
+            variables["SPECIALISTS"] = "\n\n".join(self._specialist(role) for role in SPECIALISTS)
             diff = requests / f"{run_id}-diff.patch"
             diff.write_text(self.gitlab.mr_diff(repo, mr), encoding="utf-8")
             if self.gitlab.mr_head_sha(repo, mr) != revision:
@@ -1183,12 +1483,17 @@ class Controller:
         run = dict(repository=repo, target_type="mr" if review or fix else "issue", target=target,
                    issue=number, transition=transition, input_revision=revision, run_id=run_id,
                    job_name=name, mr=mr, idempotency_key=key, work_dir=str(work_dir))
+        if review:
+            run["specialist_review"] = True
         if not fix:
             self._label(repo, number, progress, run)
         self._run_event("run_started", run)
+        self._submit(run, prompt)
+
+    def _submit(self, run, prompt):
         submitted_at = self.clock()
         try:
-            job_id = self.goalie.submit(work_dir, prompt, name)
+            job_id = self.goalie.submit(Path(run["work_dir"]), prompt, run["job_name"])
         except GoalieUsageError:
             self._run_event("hold_set", run, exit_code=2, reason="goalie_usage",
                             config_fingerprint=self.config.fingerprint)
@@ -1204,6 +1509,9 @@ class Controller:
         if self._milestone(run, "goalie_usage_reported"):
             self._run_event("job_finished", run, exit_code=2, reason="goalie_usage")
             return
+        if run["transition"] == "proposal":
+            self._run_event("job_finished", run, exit_code=2, reason="goalie_usage")
+            return
         message = "goalie が終了コード 2 を返しました。設定が変わるまで新規依頼を保留します。"
         if self.config.safe_outputs.enabled:
             self.gitlab.comment_issue(run["repository"], run["issue"], message)
@@ -1215,14 +1523,59 @@ class Controller:
     def status(self):
         self.journal.load()
         held = self.journal.held(self.config.fingerprint)
-        print(f"保留: {'あり' if held else 'なし'}")
+        print(f"保留: {'あり' if held else 'なし'} / マージ: {self.config.merge_mode}")
+        now = self.clock()
+        unresolved = self.journal.unresolved()
+        orphans = list(self._orphan_jobs())
+        print(f"未解決の実行: {len(unresolved)} / 同時実行上限: {self.config.max_concurrent}")
+        for run in unresolved:
+            started = run.get("submitted_at", datetime.fromisoformat(run["at"]).timestamp())
+            age = max(0, int(now - started))
+            limit = self.config.stage_timeouts[run["transition"]]
+            target = run.get("proposal_id") or f"#{run['issue']}"
+            warning = "（時間上限超過）" if age >= limit else ""
+            print(f"  {run['repository']} {target} {run['transition']} "
+                  f"run={run['run_id']} job={run.get('job_id', '未記録')} {age}秒{warning}")
+        for run in orphans:
+            print(f"  残存ジョブ: {run['repository']} {run['transition']} job={run['job_id']}")
+        last_cycle = next((entry for entry in reversed(self.journal.events)
+                           if entry["event"] in ("cycle_started", "cycle_finished")), None)
+        if last_cycle:
+            age = max(0, int(now - datetime.fromisoformat(last_cycle["at"]).timestamp()))
+            print(f"最終サイクル: {last_cycle['event']} / 終了コード {last_cycle['exit_code']} / {age}秒前")
+            if age >= 2 * self.config.poll_interval_sec:
+                print("  サイクルの進展がありません")
+        else:
+            print("最終サイクル: 実行記録なし")
+        if self.config.proposal_queue:
+            today = iso_time(now)[:10]
+            count = sum(entry["event"] == "run_started" and entry["transition"] == "proposal"
+                        and entry["at"][:10] == today for entry in self.journal.events)
+            print(f"本日の提案依頼（UTC）: {count}/{self.config.proposal_limit}")
+            records = Counter()
+            for entry, row in self._proposal_records():
+                if row is None:
+                    state = "欠落"
+                elif not isinstance(row, dict) or proposal_digest(row) != entry["proposal_hash"]:
+                    state = "内容不一致または読み取り異常"
+                else:
+                    state = row.get("status", "異常")
+                records[state] += 1
+                if state != "rejected":
+                    age = max(0, int(now - datetime.fromisoformat(entry["at"]).timestamp()))
+                    print(f"  {entry['proposal_id']} {entry['repository']} {state} / {age}秒経過")
+            print(f"  承認待ち: {records['pending']} / Issue 作成待ち: {records['approved']}")
         for repo in self.config.repositories:
             print(repo)
             for issue in self.gitlab.list_factory_issues(repo, self.config.label):
                 if self.config.label not in label_names(issue):
                     continue
                 number = issue["number"]
-                print(f"  #{number} {issue['title']} [{', '.join(sorted(label_names(issue)))}]")
+                age = ""
+                with suppress(ValueError, TypeError):
+                    updated = datetime.fromisoformat(issue["updatedAt"]).timestamp()
+                    age = f" / 更新から {max(0, int(now - updated))}秒"
+                print(f"  #{number} {issue['title']} [{', '.join(sorted(label_names(issue)))}]{age}")
                 mr = self.gitlab.find_mr_by_head(repo, issue_branch(number))
                 if mr:
                     mr_number = mr["number"]
@@ -1231,11 +1584,6 @@ class Controller:
                     print(f"    MR !{mr_number} ({draft}{mr['state']}) {mr['headRefOid']} / CI {checks}")
                 else:
                     print("    MR なし")
-        unresolved = self.journal.unresolved()
-        print(f"未解決の実行: {len(unresolved)}")
-        for run in unresolved:
-            print(f"  {run['repository']} #{run['issue']} {run['transition']} "
-                  f"run={run['run_id']} job={run.get('job_id', '未記録')}")
         print("直近のジャーナル:")
         for entry in self.journal.events[-10:]:
             details = " ".join(str(value) for value in (
@@ -1250,8 +1598,9 @@ def main(argv=None):
     init = commands.add_parser("init", help="設定の雛形を書く")
     init.add_argument("--force", action="store_true")
     poll = commands.add_parser("poll", aliases=["run-once"], help="1 サイクル実行する")
+    propose = commands.add_parser("propose", help="照合と改善提案の定期実行")
     status = commands.add_parser("status", help="現在の状態を表示する")
-    for command in (init, poll, status):
+    for command in (init, poll, propose, status):
         command.add_argument("--config", type=Path, default=HERE / "factory.json")
     args = parser.parse_args(argv)
     try:
@@ -1277,7 +1626,7 @@ def main(argv=None):
             if args.command == "status":
                 controller.status()
             else:
-                controller.poll()
+                controller.poll(propose=args.command == "propose")
     except PendingWrite as error:
         print(error, file=sys.stderr)
         return SAFE_OUTPUT_EXIT_CODE

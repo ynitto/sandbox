@@ -6,6 +6,8 @@ EXIT_CODE = 5
 TARGET_PATTERNS = {
     "comment_issue": r"[1-9][0-9]*",
     "comment_mr": r"[1-9][0-9]*",
+    "merge_mr": r"[1-9][0-9]*",
+    "create_proposal_issue": r"pfactory[a-f0-9]{12}",
     "push": r"factory/issue-[1-9][0-9]*",
 }
 
