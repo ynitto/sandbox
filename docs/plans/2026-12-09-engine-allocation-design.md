@@ -49,9 +49,9 @@ Kiro は「判断の質が結果を左右し、入力を小さく絞れる工程
   "engine_switch": {
     "force_copilot": false,
     "kiro": {
-      "daily_token_limit": 20000,
-      "remaining_token_threshold": 2000,
-      "max_tokens_per_run": 3000
+      "daily_credit_limit": 20000,
+      "remaining_credit_threshold": 2000,
+      "max_credits_per_run": 3000
     },
     "stage_engines": {
       "route_ambiguous": "kiro",
@@ -97,7 +97,7 @@ Kiro 対象は表の判断 4 工程に限定し、他の工程は Copilot に固
 
 1. goalie はモデルを起動する前に、依頼形式、対象の許可、必要な承認、工程 ID、絞り込んだ入力の有無を決定的なルールで確認する。不正な依頼は拒否し、承認・入力待ちは保留する。Kiro への引き渡しは、ゲートを通過した判断工程に限る。
 2. `job_id`、工程 ID、正規化した入力のハッシュを実行記録と照合する。処理中の同一入力の二重起動を防ぎ、完了済みなら保存した結果を再利用する。失敗済みの同一入力は Kiro に再送せず、記録済みのフォールバック判断を使う。
-3. ハブ全体で UTC 日付ごとに Kiro の入力・出力トークン使用量を合算する。残量は `daily_token_limit` から当日確定分と実行中の予約分を引いた値。残量が `remaining_token_threshold` 以下、または `max_tokens_per_run` の予約でしきい値を下回る場合は Copilot に自動切替する。日次上限に達した場合も同じ処理にする。
+3. ハブ全体で UTC 日付ごとに Kiro の入力・出力トークン使用量を合算する。残量は `daily_credit_limit` から当日確定分と実行中の予約分を引いた値。残量が `remaining_credit_threshold` 以下、または `max_credits_per_run` の予約でしきい値を下回る場合は Copilot に自動切替する。日次上限に達した場合も同じ処理にする。
 4. 予算確認と予約を排他的に行い、1 実行の入出力を合計した上限をアダプターで適用する。終了時は実測値で予約を精算する。実測値を取れない実行は予約額を消費として計上する。予算設定や台帳を検証できない場合、またはアダプターで上限を適用できない場合は Copilot に切り替える。使用量台帳はハブの `.copilot-jobs/` に永続化し、実行開始日の予約と精算を対応付ける。
 
 ### フォールバックと滞留
@@ -143,3 +143,17 @@ Hermes から:
   （PR #1197）。
 - 専門エージェント5役の定期提案は見送り。Luna 主戦力では提案の質が
   下がったまま量だけ増えるため。やるなら日次で1役交代、Kiro レビュー付き。
+
+## Kiro 残量の取得と Copilot への引き継ぎ（2026-12-10 確認）
+
+- 残量はトークンではなくクレジット。Kiro CLI の `/usage` が残量と
+  セッション使用量を表示し、非対話実行では内訳全体を印字する。
+  goalie はこれを定期実行して数値を読み取り、予算判定に使う。
+  公式の機械可読 API は確認できていないため、出力形式の変化に備え、
+  読めない場合は Copilot に切り替える。
+- Kiro から Copilot app への直接連携はない。Copilot app に起動 API が
+  ないため、引き継ぎは goalie の受け箱経由: Kiro の失敗・上限到達を
+  goalie が記録し、同じ依頼を待ち行列に戻して Copilot の定期実行が拾う。
+  図の破線はこの受け箱経由の引き継ぎを表す。
+- Kiro 自体の起動は headless mode（`kiro-cli chat --no-interactive`、
+  保存済みログインまたは API キー）で可能。
