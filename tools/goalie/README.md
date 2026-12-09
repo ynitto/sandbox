@@ -1004,7 +1004,7 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --to auto --cho
 python goalie.py job route-sync --dir C:/work/hub
 ```
 
-ハブの `.copilot-jobs/targets.json` に設定した `auto_routing.roots` を探索し、振り先と `routing-index.json` を更新する。ルートが未設定または空ならファイルを作らず成功する。探索の深さは `max_depth`（既定 3、最大 10）で調整できる。`mode: "result"` を設定すると自動登録先が Teams の結果返却モードでも使える。マシン定義の索引化には PyYAML を使う。
+ハブの `.copilot-jobs/targets.json` に設定した `auto_routing.roots` を探索し、振り先と `routing-index.json` を更新する。マシンは `auto_routing.statemachines` で指定した業務係ワークスペース直下の共通フォルダ `.statemachine/` から索引化する。定型業務を実行するときは共通フォルダの親でフォルダセッションを開き、作業対象のフォルダは絶対パスで `inputs` の該当する引数に渡す。探索ルートが空のときもマシン索引を更新できる。両方とも未指定で索引も無ければ、ファイルを作らず成功する。探索の深さは `max_depth`（既定 3、最大 10）で調整できる。`mode: "result"` を設定すると自動登録先が Teams の結果返却モードでも使える。マシン定義の索引化には PyYAML を使う。
 
 自動登録した振り先は目印の変更に追従する。手動エントリを優先し、手動の振り分け方針と既定値を維持する。索引にはマシン、スキル置き場、成果物・ナレッジフォルダ候補、競合を記録する。設定例と編集範囲はパーソナルエージェントのガイドを参照。 [ルーティングの自動メンテ](../../docs/guides/personal-agent/README.md#ルーティングの自動メンテ)
 

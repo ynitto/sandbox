@@ -21,6 +21,7 @@ class RouteSyncTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        self.store = self.root / "routines/.statemachine"
         self.hub = self.root / "hub"
         self.hub.mkdir()
         self.box = runner.box_of(self.hub)
@@ -32,13 +33,13 @@ class RouteSyncTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def config(self, **values):
-        data = {"auto_routing": {"roots": [str(self.root)], "mode": "result"}, **values}
+        data = {"auto_routing": {"roots": [str(self.root)], "mode": "result", "statemachines": str(self.store)}, **values}
         self.write(self.targets, json.dumps(data))
 
-    def machine(self, folder, name="monthly-report", text=None):
+    def machine(self, name="monthly-report", text=None, *, store=None):
         if text is None:
             text = "name: 月次報告\ndescription: 集計\ninputs:\n  month: {type: text}\n"
-        self.write(folder / ".statemachine" / name / "workflow.yaml", text)
+        self.write((store or self.store) / name / "workflow.yaml", text)
 
     def sync(self, expected=0):
         output = io.StringIO()
@@ -61,23 +62,26 @@ class RouteSyncTest(unittest.TestCase):
         self.assertEqual(self.targets.read_bytes(), before)
         self.assertEqual(list(self.box.iterdir()), [self.targets])
 
-    def test_distributed_index_and_prompts(self):
+    def test_common_index_and_prompts(self):
         docs, ops = self.root / "docs", self.root / "ops"
-        self.machine(docs)
-        self.machine(ops)
-        self.machine(self.hub, "hub-machine")
-        self.machine(ops, "broken", "states: [")
+        self.machine()
+        self.machine("broken", "states: [")
+        self.machine(store=docs / ".statemachine")
+        self.machine("local-only", store=ops / ".statemachine")
+        self.machine("hub-only", store=self.hub / ".statemachine")
+        self.write(docs / "goal.md", "# 資料作成")
         self.write(self.root / ".github/skills/statemachine-use/SKILL.md", "")
         self.write(self.root / "local-skills/other/SKILL.md", "")
         (self.root / "artifacts").mkdir()
         (ops / "knowledge").mkdir()
         self.config()
-        self.assertEqual(self.sync()["conflicts"], 2)
+        self.assertEqual(self.sync()["conflicts"], 1)
         index = json.loads(self.index.read_bytes())
-        machines = {item["qualified_name"]: item for item in index["machines"]}
-        self.assertEqual(set(machines), {"docs/monthly-report", "ops/monthly-report", "hub/hub-machine"})
-        self.assertEqual(machines["docs/monthly-report"]["title"], "月次報告")
-        self.assertEqual(machines["docs/monthly-report"]["inputs"], {"month": {"type": "text"}})
+        self.assertEqual(index["machines"], [{
+            "qualified_name": "monthly-report", "name": "monthly-report",
+            "folder": str(self.store), "path": str(self.store / "monthly-report"),
+            "title": "月次報告", "description": "集計", "inputs": {"month": {"type": "text"}},
+        }])
         self.assertEqual(index["artifact_dirs"], [str(self.root / "artifacts")])
         self.assertEqual(index["knowledge_dirs"], [str(ops / "knowledge")])
         self.assertEqual(index["skills_dirs"], [
@@ -85,15 +89,38 @@ class RouteSyncTest(unittest.TestCase):
             {"dir": str(self.root / "local-skills"), "has_statemachine_use": False},
         ])
         choices = runner.load_hub_choices(self.box)
-        self.assertEqual(set(choices["choices"]), {"docs", "ops"})
-        job = runner.submit(self.box, "依頼の本文", to="auto", choices=choices)
+        self.assertEqual(set(choices["choices"]), {"docs"})
+        job = runner.submit(self.box, "依頼の本文")
         (self.box / "pending" / f"{job}.md").rename(self.box / "running" / f"{job}.md")
-        prompt = runner.job_text(self.box, job, "goalie.py job <CMD>", 0, 0, "python")
-        self.assertTrue(any(line.startswith("- docs:") and "ステートマシン: monthly-report" in line
-                            for line in prompt.splitlines()))
+        direct = runner.job_text(self.box, job, "goalie.py job <CMD>", 0, 0, "python")
         dispatch = runner.dispatch_text(self.box, job, "goalie.py job <CMD>", "", str(docs), 0, 0, "python", 0)
-        self.assertIn(str(self.index), dispatch)
-        self.assertIn("qualified_name", dispatch)
+        for prompt in (direct, dispatch):
+            for expected in (str(self.index), str(self.targets), "auto_routing.statemachines",
+                             "qualified_name（マシン名）", "--context", "絶対パス", "必須引数は推測せず"):
+                self.assertIn(expected, prompt)
+            self.assertIn("auto_routing.statemachines の親（業務係ワークスペース）でフォルダセッションを開き", prompt)
+
+    def test_common_store_without_roots_preserves_target_configuration(self):
+        self.machine()
+        self.config(auto_routing={"roots": [], "statemachines": str(self.store)},
+                    targets={"manual": {"dir": str(self.hub)}}, default="manual")
+        before = self.targets.read_bytes()
+        self.assertEqual(self.sync()["added"], 0)
+        index = json.loads(self.index.read_bytes())
+        self.assertEqual([item["name"] for item in index["machines"]], ["monthly-report"])
+        self.assertEqual(self.targets.read_bytes(), before)
+
+    def test_unconfigured_store_clears_stale_machines(self):
+        self.machine()
+        self.machine(store=self.hub / ".statemachine")
+        for roots in ([str(self.root)], []):
+            with self.subTest(roots=roots):
+                self.config(auto_routing={"roots": roots, "statemachines": str(self.store)})
+                self.sync()
+                self.assertEqual(len(json.loads(self.index.read_bytes())["machines"]), 1)
+                self.config(auto_routing={"roots": roots})
+                self.sync()
+                self.assertEqual(json.loads(self.index.read_bytes())["machines"], [])
 
     def test_updates_ownership_and_idempotence(self):
         docs, ops = self.root / "docs", self.root / "ops"
@@ -146,7 +173,7 @@ class RouteSyncTest(unittest.TestCase):
         self.write(target / "goal.md", "")
         for folder in (".hidden", "node_modules", ".git", ".goalie", ".copilot-jobs", "deep/a/b/c",
                        ".venv", "venv", "dist", "build", ".tox"):
-            self.machine(self.root / folder)
+            self.write(self.root / folder / "goal.md", "")
         try:
             alias = self.root / "alias"
             alias.symlink_to(target, target_is_directory=True)
@@ -189,8 +216,8 @@ class RouteSyncTest(unittest.TestCase):
     def test_metadata_size_limit(self):
         docs = self.root / "docs"
         self.config()
-        self.machine(docs, "large", "name: " + "x" * 59)
-        self.machine(docs, "small", "name: " + "x" * 58)
+        self.machine("large", "name: " + "x" * 59)
+        self.machine("small", "name: " + "x" * 58)
         self.write(docs / "goal.md", "# " + "x" * 63)
         self.write(docs / "README.md", "# 代替の見出し")
         with patch.object(route_sync, "MAX_METADATA_BYTES", 64):
@@ -203,7 +230,7 @@ class RouteSyncTest(unittest.TestCase):
 
     def test_equivalent_roots_are_scanned_once(self):
         docs = self.root / "docs"
-        self.machine(docs)
+        self.write(docs / "goal.md", "")
         self.config(auto_routing={"roots": [str(docs)]})
         scanned = self.sync()["scanned"]
         alias = self.root / "alias"
@@ -217,13 +244,17 @@ class RouteSyncTest(unittest.TestCase):
         self.assertEqual(summary["conflicts"], 0)
         index = json.loads(self.index.read_bytes())
         self.assertEqual(index["roots"], [str(docs)])
-        self.assertEqual(len(index["machines"]), 1)
+        self.assertEqual(index["machines"], [])
         self.assertEqual(set(json.loads(self.targets.read_bytes())["targets"]), {"docs"})
 
     def test_configuration_and_io_exit_codes(self):
         self.config(auto_routing={"roots": "invalid"})
         self.sync(expected=2)
         self.assertFalse(self.index.exists())
+        for store in ("relative", 1, None):
+            self.config(auto_routing={"statemachines": store})
+            self.sync(expected=2)
+            self.assertFalse(self.index.exists())
         self.config()
         with patch.object(route_sync.os, "scandir", side_effect=PermissionError("denied")):
             self.sync(expected=1)

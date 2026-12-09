@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 
 WIZARD = Path(__file__).resolve().parents[1] / "setup_wizard.py"
 sys.path.insert(0, str(WIZARD.parent))
@@ -22,11 +24,16 @@ class SetupWizardTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        self.home = self.root / "agent home"
+        environment = patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(self.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.hub = self.root / "ハブ with space"
         self.box = self.hub / ".copilot-jobs"
         self.targets = self.box / "targets.json"
         self.sync = self.root / "同期"
-        self.dag = self.hub / "agent-cycle.yaml"
+        self.dag = self.root / "dagu/agent-cycle.yaml"
+        self.harvest = self.dag.with_name("goalie-harvest.yaml")
         self.prompt = self.hub / "copilot-automation-prompt.txt"
         self.report = self.hub / "setup-report.md"
         self.state = self.box / "setup-state.json"
@@ -36,7 +43,7 @@ class SetupWizardTests(unittest.TestCase):
 
     def run_wizard(self, *options, answers=""):
         return subprocess.run(
-            [sys.executable, str(WIZARD), "--hub", str(self.hub), *options],
+            [sys.executable, "-B", str(WIZARD), "--root-dir", str(self.root), "--hub", str(self.hub), *options],
             input=answers, capture_output=True, encoding="utf-8", check=True,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
@@ -47,33 +54,133 @@ class SetupWizardTests(unittest.TestCase):
             for path in self.root.rglob("*")
         }
 
-    def test_windows_change_watch_prefers_first_pyz_on_path(self):
-        first = self.root / "first with space"
-        second = self.root / "second"
-        local = self.root / "local"
-        fallback = local / "Programs/change-watch/change-watch.pyz"
-        fallback.parent.mkdir(parents=True)
-        fallback.touch()
-        for directory in (first, second):
-            directory.mkdir()
-            (directory / "change-watch.pyz").touch()
-        windows = SimpleNamespace(
-            name="nt", environ={"LOCALAPPDATA": str(local)},
-            get_exec_path=lambda: [f'"{first}"', str(second)],
+    def test_windows_recommendation_and_pyz_dag(self):
+        self.assertEqual(setup_wizard.recommended_root(True).as_posix(), "C:/work")
+        self.assertEqual(setup_wizard.recommended_root(False), Path.home() / "work")
+        pyz = self.root / "tools/change-watch/change-watch.pyz"
+        python = self.root / "Python with space/python.exe"
+        goalie = self.root / "tools/goalie/goalie.py"
+        template = setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, pyz, goalie, python)
+        dag = yaml.safe_load(template)
+        steps = {step["name"]: step["with"] for step in dag["steps"]}
+        for name in ("get", "check", "submit", "record-invalid", "commit"):
+            self.assertEqual(steps[name]["command"], python.as_posix())
+            self.assertEqual(steps[name]["args"][0], pyz.as_posix())
+        self.assertEqual(steps["route-sync"]["command"], python.as_posix())
+        self.assertEqual(dag["env"][0]["TEAMS_BRIDGE_GOALIE_JOB"], goalie.as_posix())
+
+    def test_root_defaults_install_a_working_binary_and_local_config(self):
+        root = self.root / "作業 with space"
+        output = subprocess.check_output(
+            [sys.executable, "-B", str(WIZARD), "--root-dir", str(root), "--yes"],
+            encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
-        with patch.object(setup_wizard, "os", windows):
-            self.assertEqual(setup_wizard.change_watch_path(), first / "change-watch.pyz")
-            (first / "change-watch.pyz").unlink()
-            self.assertEqual(setup_wizard.change_watch_path(), second / "change-watch.pyz")
-            (second / "change-watch.pyz").unlink()
-            self.assertEqual(setup_wizard.change_watch_path(), fallback)
+        self.assertIn("Windows 実機では未検証", output)
+        report = (root / "hub/setup-report.md").read_text(encoding="utf-8")
+        self.assertIn("推奨ルート", report)
+        watch_dir = root / "change-watch"
+        config = watch_dir / "change-watch.yaml"
+        settings = yaml.safe_load(config.read_text(encoding="utf-8"))
+        self.assertEqual(settings["state_dir"], (watch_dir / "state").as_posix())
+        source = settings["sources"]["teams-requests"]
+        self.assertEqual(source["schedule"], "* * * * *")
+        self.assertEqual(source["folder"]["path"], (root / "sync/inbox").as_posix())
+        self.assertEqual(source["folder"]["settle_sec"], 10)
+        self.assertIs(source["folder"]["hash"], True)
+        self.assertTrue((watch_dir / "state").is_dir())
+        self.assertTrue((root / "artifacts").is_dir())
+        self.assertTrue((root / "routines/.statemachine").is_dir())
+        self.assertFalse((root / "routines/.goalie").exists())
+        for folder in setup_wizard.SYNC_DIRS:
+            self.assertTrue((root / "sync" / folder).is_dir())
+            self.assertIn((root / "sync" / folder).as_posix(), report)
+        box = root / "hub/.copilot-jobs"
+        routing = json.loads((box / "targets.json").read_text(encoding="utf-8"))["auto_routing"]
+        self.assertEqual(routing["roots"], [str(root)])
+        self.assertEqual(routing["statemachines"], str(root / "routines/.statemachine"))
+        for module in setup_wizard.GOALIE_MODULES:
+            self.assertTrue((root / "tools/goalie" / module).is_file())
+        dag = yaml.safe_load((root / "dagu/agent-cycle.yaml").read_text(encoding="utf-8"))
+        steps = {step["name"]: step["with"] for step in dag["steps"]}
+        get = steps["get"]
+        args = get["args"]
+        prefix = [get["command"]]
+        if os.name == "nt":
+            prefix.append(args[0])
+        expected_watch = "change-watch.pyz" if os.name == "nt" else "change-watch"
+        self.assertEqual(prefix[-1], (root / "tools/change-watch" / expected_watch).as_posix())
+        subprocess.run([*prefix, "--config", str(config), "check"], check=True, capture_output=True)
+        bridge = steps["check"]["args"]
+        plugin = bridge[bridge.index("--plugin") + 1]
+        self.assertEqual(plugin, (watch_dir / "teams_bridge.py").as_posix())
+        subprocess.run([*prefix, "--plugin", plugin, "check-file", "--help"], check=True, capture_output=True)
+
+    def test_replay_reuses_tools_and_keeps_config_and_report_drafts(self):
+        self.invoke("--yes")
+        binary = self.root / "tools/change-watch" / ("change-watch.pyz" if os.name == "nt" else "change-watch")
+        binary.write_bytes(b"already installed")
+        module = self.root / "tools/goalie/runner.py"
+        module.write_bytes(module.read_bytes() + b"\n# local edit\n")
+        original = module.read_bytes()
+        config = self.root / "change-watch/change-watch.yaml"
+        config.write_bytes(b"\xffcustom")
+        report = self.report.read_bytes()
+        self.invoke("--yes", "--sync-dir", str(self.sync))
+        self.assertEqual(binary.read_bytes(), b"already installed")
+        self.assertEqual(module.read_bytes(), original)
+        self.assertEqual(config.read_bytes(), b"\xffcustom")
+        self.assertEqual(self.report.read_bytes(), report)
+        draft = config.with_name(config.name + ".new")
+        self.assertIn((self.sync / "inbox").as_posix(), draft.read_text(encoding="utf-8"))
+        report_draft = self.report.with_name("setup-report.md.new")
+        self.assertIn(self.sync.as_posix(), report_draft.read_text(encoding="utf-8"))
+        self.invoke("--yes")
+        self.assertFalse(config.with_name(config.name + ".2.new").exists())
+
+    def test_existing_tool_paths_are_used_and_resumed(self):
+        root = self.root / "deployment"
+        custom = self.root / "custom tools"
+        custom.mkdir()
+        self.hub.mkdir()
+        (self.hub / "state.json").write_text("{}", encoding="utf-8")
+        watch = custom / "watch.pyz"
+        watch.touch()
+        goalie = custom / "goalie.py"
+        for name in setup_wizard.GOALIE_MODULES:
+            (custom / name).write_bytes((WIZARD.parent / name).read_bytes())
+        runner = custom / "runner.py"
+        runner.write_bytes(runner.read_bytes() + b"""
+def ensure_box(box):
+    box.mkdir(parents=True, exist_ok=True)
+    (box / "used-selected-runner").touch()
+""")
+        output = self.invoke(
+            "--root-dir", str(root), "--change-watch-path", str(watch),
+            "--goalie-path", str(goalie), "--yes",
+        )
+        self.assertIn("change-watch はルート外", output)
+        self.assertIn("goalie はルート外", output)
+        self.assertTrue((self.box / "used-selected-runner").is_file())
+        harvest = yaml.safe_load((root / "dagu/goalie-harvest.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(harvest["schedule"], "0 8 * * *")
+        self.assertEqual(harvest["env"], [{"GOAL": self.hub.as_posix()}])
+        self.assertEqual(harvest["steps"][0]["with"], {
+            "command": Path(sys.executable).absolute().as_posix(),
+            "args": [goalie.as_posix(), "harvest", "--dir", "${GOAL}"],
+        })
+        prompt = self.prompt.read_text(encoding="utf-8").replace("\\", "/")
+        self.assertIn(runner.as_posix(), prompt)
+        output = self.invoke("--root-dir", str(root), "--yes")
+        self.assertIn(watch.as_posix(), output)
+        self.assertIn(goalie.as_posix(), output)
+        self.assertFalse((root / "tools").exists())
 
     def test_crlf_dag_is_recognized_and_reused(self):
         self.invoke("--yes")
         crlf = self.dag.read_text(encoding="utf-8").replace("\n", "\r\n")
         self.dag.write_bytes(crlf.encode("utf-8"))
         self.assertIn("Dagu 設定（済）", self.invoke("--check"))
-        self.assertEqual(setup_wizard.write_dag(self.dag, crlf), self.dag)
+        self.assertEqual(setup_wizard.write_generated(self.dag, crlf), self.dag)
         self.assertIn("Dagu 設定（済）", self.invoke("--yes"))
         self.assertEqual(self.dag.read_bytes(), crlf.encode("utf-8"))
         self.assertFalse(self.dag.with_name("agent-cycle.yaml.new").exists())
@@ -103,6 +210,50 @@ class SetupWizardTests(unittest.TestCase):
                 output = self.invoke("--dry-run")
                 self.assertEqual("ハブをワークスペース化してウィザードを再実行" in output, not proposals)
                 self.assertEqual("採否用 JSON を proposal-inbox に保存" in output, proposals)
+                self.assertEqual("毎朝 8 時" in output, proposals)
+                self.assertFalse(self.harvest.exists())
+
+    def test_harvest_generation_and_replay_preserve_manual_dag(self):
+        directory = self.root / "custom dags"
+        harvest = directory / self.harvest.name
+        draft = directory / (harvest.name + ".new")
+        options = ("--dagu-dir", str(directory))
+        self.assertIn("ハブがワークスペースまたは目標の場合に", self.invoke("--yes"))
+        self.assertTrue(self.dag.is_file())
+        self.assertFalse(self.harvest.exists())
+
+        goalie = self.root / "tools/goalie/goalie.py"
+        subprocess.run(
+            [sys.executable, "-B", str(goalie), "init", "--dir", str(self.hub), "--name", "hub", "--workspace"],
+            check=True, capture_output=True,
+        )
+        policy = self.hub / "policy.json"
+        settings = json.loads(policy.read_text(encoding="utf-8"))
+        settings["discovery"] = {"enabled": True}
+        policy.write_text(json.dumps(settings), encoding="utf-8")
+        self.invoke("--yes", *options)
+        self.assertTrue((directory / self.dag.name).is_file())
+        original = harvest.read_bytes()
+        dag = yaml.safe_load(original)
+        command = dag["steps"][0]["with"]
+        [goalie_path, action, directory_flag, _] = command["args"]
+        subprocess.run(
+            [command["command"], "-B", goalie_path, action, directory_flag, dag["env"][0]["GOAL"]],
+            check=True, capture_output=True,
+        )
+        self.assertTrue((self.hub / ".goalie/discovery/coverage.json").is_file())
+        self.assertIn("Dagu 設定（済）", self.invoke("--check", *options))
+        harvest.write_bytes(b"manual DAG\n")
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            output = self.invoke(mode, *options)
+            self.assertIn(f"{harvest.name}.new", output)
+            self.assertEqual(self.snapshot(), before)
+        self.assertIn("Dagu 設定（差分確認）", self.invoke("--yes", *options))
+        self.assertEqual(harvest.read_bytes(), b"manual DAG\n")
+        self.assertEqual(draft.read_bytes(), original)
+        self.invoke("--yes", *options)
+        self.assertEqual(set(directory.glob("goalie-harvest.yaml*")), {harvest, draft})
 
     def test_dag_rejects_missing_proposal_sync_marker(self):
         name = "agent-cycle.example.yaml"
@@ -124,20 +275,123 @@ class SetupWizardTests(unittest.TestCase):
         for name in names:
             note.assert_any_call(f"{self.root / name} (なし)")
 
-    def test_routine_policy_ignores_stale_index_paths(self):
+    def test_routine_policy_ignores_indexed_machine_paths(self):
         self.box.mkdir(parents=True)
         store = self.root / ".statemachine"
-        store.mkdir()
+        (store / "legacy-machine").mkdir(parents=True)
         index = {
             "skills_dirs": [{"dir": str(self.root / "missing-skills"), "has_statemachine_use": True}],
-            "machines": [{"path": str(store / "missing-machine")}],
+            "machines": [{"path": str(store / "legacy-machine")}],
         }
         (self.box / "routing-index.json").write_text(json.dumps(index), encoding="utf-8")
         wizard = setup_wizard.Wizard(SimpleNamespace(check=True, dry_run=False))
         wizard.box = self.box
+        wizard.root = self.root
         policy = wizard.routine_policy(self.root / "routines")
-        self.assertEqual(policy["routines"]["skills_dirs"], [])
-        self.assertEqual(policy["routines"]["sources"], [])
+        self.assertEqual(policy["routines"]["skills_dirs"], [str(self.home / ".copilot/skills")])
+        self.assertEqual(policy["routines"]["sources"], [str(self.root / "routines/.statemachine")])
+        self.assertEqual(policy["routines"]["publish_to"], str(self.root / "routines/.statemachine"))
+
+    def test_skills_install_and_replay_only_copies_missing_files(self):
+        names = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
+        knowledge = self.root / "knowledge"
+        defaults = {
+            "persona-use": {"persona_home": str(knowledge / "persona")},
+            "ltm-use": {"backend": "folder", "store_root": str(knowledge)},
+            "wiki-use": {"backend": "folder", "store_root": str(knowledge)},
+        }
+        self.invoke("--yes")
+        report = self.report.read_text(encoding="utf-8")
+        self.assertIn("スキルのインストール（済）", report)
+        self.assertEqual(
+            {path.name for path in knowledge.iterdir() if path.is_dir()},
+            {"persona", "memory", "atom", "topic", "memo", "shared", "meta"},
+        )
+        for agent in (".copilot", ".kiro"):
+            with self.subTest(agent=agent):
+                agent_home = self.home / agent
+                skills = agent_home / "skills"
+                self.assertIn(skills.as_posix(), report)
+                self.assertEqual({path.name for path in skills.iterdir()}, set(names))
+                for name in names:
+                    original = setup_wizard.REPO / ".github/skills" / name
+                    self.assertEqual((skills / name / "SKILL.md").read_bytes(), (original / "SKILL.md").read_bytes())
+                for name in ("ltm-use", "wiki-use"):
+                    self.assertTrue((skills / name / "scripts/knowledge_store.py").is_file())
+                registry = agent_home / "skill-registry.json"
+                self.assertEqual(json.loads(registry.read_text(encoding="utf-8")), {
+                    "skill_configs": defaults,
+                })
+                registry.write_bytes(b'{"custom": true, "skill_configs": {"persona-use": {"persona_home": "manual"},'
+                                     b' "ltm-use": {"backend": "custom"}, "wiki-use": {"store_root": "wiki"},'
+                                     b' "other": {"setting": 42}}}\n')
+                (skills / "persona-use/SKILL.md").write_bytes(b"local instructions")
+                (skills / "wiki-use/scripts/knowledge_store.py").unlink()
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            self.invoke(mode)
+            self.assertEqual(self.snapshot(), before)
+        self.invoke("--yes")
+        expected = {
+            "custom": True,
+            "skill_configs": {
+                "persona-use": {"persona_home": "manual"},
+                "ltm-use": {"backend": "custom", "store_root": str(knowledge)},
+                "wiki-use": {"backend": "folder", "store_root": "wiki"},
+                "other": {"setting": 42},
+            },
+        }
+        registries = []
+        for agent in (".copilot", ".kiro"):
+            agent_home = self.home / agent
+            registry = agent_home / "skill-registry.json"
+            self.assertEqual(json.loads(registry.read_text(encoding="utf-8")), expected)
+            registry.write_bytes(json.dumps(expected).encode("utf-8"))
+            registries.append((registry, registry.stat().st_mtime_ns))
+            self.assertEqual((agent_home / "skills/persona-use/SKILL.md").read_bytes(), b"local instructions")
+            self.assertTrue((agent_home / "skills/wiki-use/scripts/knowledge_store.py").is_file())
+        self.invoke("--yes")
+        for registry, modified in registries:
+            self.assertEqual(registry.read_bytes(), json.dumps(expected).encode("utf-8"))
+            self.assertEqual(registry.stat().st_mtime_ns, modified)
+
+    def test_unreadable_registries_are_preserved_and_reported(self):
+        for agent, content in ((".copilot", b"\xffbroken"), (".kiro", b'{"skill_configs": []}')):
+            registry = self.home / agent / "skill-registry.json"
+            registry.parent.mkdir(parents=True)
+            registry.write_bytes(content)
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run", "--yes"):
+            output = self.invoke(mode)
+            self.assertIn("スキルのインストール（要確認）", output)
+            for registry in self.home.glob("*/skill-registry.json"):
+                self.assertIn(f"{registry} を読み込めないため保持します", output)
+                self.assertEqual(registry.read_bytes(), before[registry.relative_to(self.root)])
+            if mode != "--yes":
+                self.assertEqual(self.snapshot(), before)
+
+    def test_skill_installation_does_not_write_through_symlinks(self):
+        skills = self.home / ".copilot/skills"
+        skills.mkdir(parents=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        installed = skills / "persona-use"
+        installed.mkdir()
+        try:
+            (installed / "SKILL.md").symlink_to(outside / "instructions")
+            (skills / "ltm-use").symlink_to(outside, target_is_directory=True)
+        except OSError as error:
+            if os.name == "nt" and error.winerror in (5, 1314):
+                self.skipTest("シンボリックリンクを作成する権限がありません")
+            raise
+        result = subprocess.run(
+            [sys.executable, "-B", str(WIZARD), "--root-dir", str(self.root), "--yes"],
+            capture_output=True, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("スキルのインストール（要確認）", result.stdout)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((installed / "SKILL.md").is_symlink())
 
     def test_report_with_different_heading_is_preserved_with_warning(self):
         self.hub.mkdir()
@@ -153,9 +407,13 @@ class SetupWizardTests(unittest.TestCase):
         for mode in ("--check", "--dry-run"):
             output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync))
             self.assertIn("初期設定レポート", output)
+            status = "未設定" if mode == "--check" else "実行予定"
+            self.assertIn(f"スキルのインストール（{status}）", output)
+            self.assertIn((self.home / ".copilot/skills").as_posix(), output)
             self.assertEqual(self.snapshot(), {})
         self.invoke("--yes")
         self.state.write_bytes(b"bad state")
+        (self.home / ".kiro/skills/wiki-use/SKILL.md").unlink()
         before = self.snapshot()
         for mode in ("--check", "--dry-run"):
             self.assertIn("状態ファイルを読めない", self.invoke(mode, "--sync-dir", str(self.sync)))
@@ -178,7 +436,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertTrue((self.box / name).is_dir())
         for name in ("inbox", "proposal-inbox", "outbox"):
             self.assertTrue((self.sync / name).is_dir())
-        self.assertTrue((target_root / "artifacts").is_dir())
+        self.assertTrue((self.root / "artifacts").is_dir())
         self.assertFalse(any((self.sync / "inbox").iterdir()))
         targets = json.loads(self.targets.read_text(encoding="utf-8"))
         self.assertEqual(targets["targets"]["manual"], manual)
@@ -194,9 +452,25 @@ class SetupWizardTests(unittest.TestCase):
         for path, content in before.items():
             self.assertEqual(path.read_bytes(), content)
 
+    def test_preserves_existing_machine_store_setting(self):
+        self.box.mkdir(parents=True)
+        configured_store = self.root / "existing-machines"
+        workflow = configured_store / "report/workflow.yaml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("title: report\n", encoding="utf-8")
+        routing = {"roots": [], "mode": "result", "statemachines": str(configured_store)}
+        self.targets.write_text(json.dumps({"targets": {}, "auto_routing": routing}), encoding="utf-8")
+        before = self.targets.read_bytes()
+        self.invoke("--yes")
+        self.assertEqual(self.targets.read_bytes(), before)
+        self.assertTrue((self.root / "routines/.statemachine").is_dir())
+        index = json.loads((self.box / "routing-index.json").read_text(encoding="utf-8"))
+        self.assertEqual([item["path"] for item in index["machines"]], [str(workflow.parent)])
+
     def test_corrupt_state_and_custom_generated_files_are_preserved_or_repaired(self):
         self.box.mkdir(parents=True)
         self.state.write_bytes(b"\xffbroken")
+        self.dag.parent.mkdir()
         self.dag.write_text("custom DAG\n", encoding="utf-8")
         new = self.dag.with_name("agent-cycle.yaml.new")
         new.write_text("previous draft\n", encoding="utf-8")
@@ -215,7 +489,8 @@ class SetupWizardTests(unittest.TestCase):
         project = self.root / "project"
         project.mkdir()
         (project / "goal.md").touch()
-        store = project / ".statemachine"
+        routines = self.root / "業務係 workspace"
+        store = routines / ".statemachine"
         for name in ("first", "second"):
             machine = store / name
             machine.mkdir(parents=True)
@@ -232,15 +507,20 @@ class SetupWizardTests(unittest.TestCase):
         original_hub_policy = {"discovery": {"enabled": True, "auto_execute": []}, "custom": 42}
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
         options = ("--root", str(self.root), "--sync-dir", str(self.sync))
-        # 成果物、DAG、業務係を使うか、業務係の場所、ダミー依頼を置くか。
-        self.invoke(*options, answers="\n\ny\n\ny\n")
-        routines = self.root / "routines"
+        # ツールの選択 2 件、業務係を使うか、業務係の場所、成果物、DAG、ダミー依頼を置くか。
+        self.invoke(*options, answers=f"\n\ny\n{routines}\n\n\ny\n")
+        routing = json.loads(self.targets.read_text(encoding="utf-8"))["auto_routing"]
+        self.assertEqual(routing["statemachines"], str(store))
+        self.assertFalse((self.root / "routines/.statemachine").exists())
+        index = json.loads((self.box / "routing-index.json").read_text(encoding="utf-8"))
+        self.assertEqual({item["path"] for item in index["machines"]}, {str(store / "first"), str(store / "second")})
         policy = routines / "policy.json"
         self.assertTrue((routines / ".goalie/workspace.json").is_file())
         data = json.loads(policy.read_text(encoding="utf-8"))
-        self.assertEqual(data["routines"]["skills_dirs"], [str(skills)])
+        self.assertEqual(data["routines"]["skills_dirs"], [str(skills), str(self.home / ".copilot/skills")])
+        self.assertTrue((self.home / ".kiro/skills/statemachine-use/SKILL.md").is_file())
         self.assertEqual(data["routines"]["sources"], [str(store)])
-        self.assertEqual(data["routines"]["publish_to"], str(routines / ".statemachine"))
+        self.assertEqual(data["routines"]["publish_to"], str(store))
         self.assertEqual(data["routines"]["write_skills"], [])
         self.assertEqual(data["discovery"]["routine_dir"], str(routines))
         self.assertEqual(data["discovery"]["auto_execute"], [])

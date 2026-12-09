@@ -39,7 +39,7 @@ BOXES = {
     "jobs": ("local", ".copilot-jobs", "依頼・結果・振り先索引", 90, 935, "storage"),
     "goalie-job": ("local", "goalie job", "依頼取得・結果記録", 560, 935, "program"),
     "copilot": ("local", "github copilot", "定期実行・依頼取得", 1030, 935, "program"),
-    "statemachine-store": ("local", ".statemachine", "定型業務の定義", 1500, 935, "storage"),
+    "statemachine-store": ("local", ".statemachine", "共通の定型業務定義", 1500, 935, "storage"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 90, 1125, "program"),
     "session": ("local", "github copilot", "フォルダ作業", 1030, 1125, "program"),
     "statemachine-use": ("local", "statemachine-useスキル", "選択・作成・実行", 1500, 1125, "program"),
