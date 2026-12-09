@@ -37,7 +37,7 @@ Kiro は「判断の質が結果を左右し、入力を小さく絞れる工程
 ## 設定の形
 
 - ファクトリー: `factory.json` の工程ごとに実行先
-  （`engines: {propose: "kiro", implement: "copilot", review: "kiro", fix: "copilot"}`）。
+  （`engines: {implement: "copilot", review: "kiro", fix: "copilot"}`）。
 - パーソナルエージェント: ハブ `targets.json` の対象フォルダごとに
   任意の `engine`（既定 `copilot`）。依頼の種類で上書きできる。
 - どちらも未設定なら全工程 Copilot（従来動作）。
@@ -58,7 +58,7 @@ Kiro 側の定期実行の有無で形が変わるため、実装前に確認す
 ## TAKT / Hermes の取り込み方
 
 TAKT 本体は provider に Kiro と GitHub Copilot CLI を持つが、
-Copilot app は対象外。Hermes はエージェント自体なので社内では使えない。
+Copilot app は対象外。Hermes は Kiro CLI を provider にできるプラグインがあるが、Hermes 自体が制約外のエージェントであり、トークン制限も Kiro 側のままなので社内では使えない。
 どちらも導入せず、型だけを取り込む。
 
 TAKT から:
@@ -77,3 +77,11 @@ Hermes から:
 - LLM 起動前の zero-token ゲート（決定的な事前判定）と
   1実行あたりの予算上限・コスト記録を取り込む。
   特に Kiro は、ゲートを通った依頼だけに使う。
+
+## 見送ったもの（2026-12-09 決定）
+
+- ソフトウェアファクトリーの全面置き換えは見送り。既存を土台に、
+  レビュー判定・自動/手動マージ設定・工程別上限・滞留表示だけを取り込む
+  （PR #1197）。
+- 専門エージェント5役の定期提案は見送り。Luna 主戦力では提案の質が
+  下がったまま量だけ増えるため。やるなら日次で1役交代、Kiro レビュー付き。
