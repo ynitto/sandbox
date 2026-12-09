@@ -20,6 +20,12 @@ with patch.object(sys, "path", [str(SOURCE.parent), *sys.path]):
     SPEC.loader.exec_module(factory)
 
 
+CLEAR_REVIEW = "\n".join([
+    "FACTORY-VERDICT: clear",
+    *(f"### {role}\n指摘はありません" for role in factory.REVIEW_ROLES),
+])
+
+
 class FakeGitLab:
     def __init__(self):
         self.issues = {}
@@ -82,9 +88,11 @@ class FakeGitLab:
             next(mr for mr in self.mrs.values() if mr["number"] == number)["headRefOid"] = "sha-two"
         return "diff --git a/example b/example\n"
 
-    def create_draft_mr(self, repo, head, title, body, label):
+    def create_draft_mr(self, repo, head, title, body, label, *, draft=True):
         self.create_calls.append((head, body, label))
-        return self.add_mr(head)["number"]
+        mr = self.add_mr(head)
+        mr["isDraft"] = draft
+        return mr["number"]
 
     def default_branch(self, repo):
         return "main"
@@ -210,7 +218,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(name, "factory-review-42")
         diff = prompt.with_name(prompt.stem + "-diff.patch")
         self.assertIn(diff.relative_to(work_dir).as_posix(), prompt.read_text(encoding="utf-8"))
-        self.goalie.finish("job-2", "FACTORY-VERDICT: clear\n指摘はありません")
+        self.goalie.finish("job-2", CLEAR_REVIEW)
         journal = self.poll()
         self.assert_progress("factory:reviewed")
         self.assertEqual(len(self.gitlab.mr_comments), 1)
@@ -229,7 +237,7 @@ class ControllerTests(unittest.TestCase):
         self.open_mr()
         self.gitlab.checks = "success"
         self.poll()
-        self.goalie.finish("job-2", "FACTORY-VERDICT: clear")
+        self.goalie.finish("job-2", CLEAR_REVIEW)
         self.values["safe_outputs"] = {"enabled": True, "allow": []}
         send = self.gitlab.comment_mr
         repository = None
@@ -409,7 +417,7 @@ class ControllerTests(unittest.TestCase):
         mr = self.open_mr()
         self.gitlab.checks = "success"
         run = self.poll().unresolved()[0]
-        body = "FACTORY-VERDICT: clear\n指摘はありません"
+        body = CLEAR_REVIEW
         comment = factory.format_review_comment(run["run_id"], run["input_revision"], body)
         self.gitlab.comment_mr(run["repository"], mr["number"], comment)
         self.goalie.finish("job-2", body)
@@ -425,7 +433,7 @@ class ControllerTests(unittest.TestCase):
         mr = self.open_mr()
         self.gitlab.checks = "success"
         self.poll()
-        self.goalie.finish("job-2", "FACTORY-VERDICT: major\n- [重大] 修正してください")
+        self.goalie.finish("job-2", "FACTORY-VERDICT: major\n- [重要] 修正してください")
         self.poll()
         self.assert_progress("factory:failed")
         return mr
@@ -497,7 +505,7 @@ class ControllerTests(unittest.TestCase):
         self.assert_progress("factory:in-review")
         self.assertEqual(self.goalie.calls[-1][2], "factory-review-42")
         self.assertEqual(journal.unresolved()[0]["input_revision"], "sha-two")
-        self.goalie.finish("job-4", "FACTORY-VERDICT: clear")
+        self.goalie.finish("job-4", CLEAR_REVIEW)
         self.poll()
         self.assert_progress("factory:reviewed")
 
@@ -850,6 +858,138 @@ class ControllerTests(unittest.TestCase):
         self.assert_progress("factory:failed")
         self.assertIn("重要な指摘", self.gitlab.mr_comments[0][1])
 
+    def test_five_roles_review_and_important_findings_prevent_merge(self):
+        self.values["merge"] = {"mode": "auto"}
+        mr = self.open_mr()
+        self.assertFalse(mr["isDraft"])
+        self.gitlab.checks = "success"
+        self.gitlab.merge_if_eligible = Mock()
+        self.poll()
+        self.assertEqual([name for _, _, name in self.goalie.calls],
+                         ["factory-impl-1", "factory-review-42"])
+        prompt = self.goalie.calls[-1][1].read_text(encoding="utf-8")
+        for role in factory.REVIEW_ROLES:
+            self.assertIn(f"### {role}", prompt)
+        self.goalie.finish("job-2", "FACTORY-VERDICT: clear\n- [重要] file:1 — 互換性破壊")
+        self.poll()
+        self.poll()
+        self.poll()
+        self.assert_progress("factory:failed")
+        self.gitlab.merge_if_eligible.assert_not_called()
+        notes = [body for _, body in self.gitlab.mr_comments if "手動マージに回しました" in body]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("[重要]", notes[0])
+
+    def test_failed_ci_hands_off_same_head_to_manual_even_if_ci_recovers(self):
+        self.values["merge"] = {"mode": "auto"}
+        self.open_mr()
+        self.gitlab.merge_if_eligible = Mock()
+        self.gitlab.checks = "failure"
+        self.poll()
+        self.assertIn("手動マージに回しました", self.gitlab.mr_comments[0][1])
+        self.assertIn("CI チェックに失敗", self.gitlab.mr_comments[0][1])
+        self.gitlab.checks = "success"
+        self.poll()
+        self.poll()
+        self.goalie.finish("job-2", CLEAR_REVIEW)
+        self.poll()
+        self.poll()
+        self.assert_progress("factory:reviewed")
+        self.gitlab.merge_if_eligible.assert_not_called()
+
+    def test_clear_review_requires_all_five_roles_for_auto_merge(self):
+        for complete in (False, True):
+            with self.subTest(complete=complete):
+                if complete:
+                    self.values["journal"] = str(self.root / "second.jsonl")
+                    self.gitlab = FakeGitLab()
+                    self.gitlab.add_issue(1)
+                    self.goalie = FakeGoalie()
+                self.values["merge"] = {"mode": "auto", "sensitive_paths": ["private/**"]}
+                mr = self.open_mr()
+                self.gitlab.checks = "success"
+                self.gitlab.merge_if_eligible = Mock(return_value=None)
+                self.poll()
+                body = CLEAR_REVIEW if complete else "FACTORY-VERDICT: clear\n- [軽微] style"
+                self.goalie.finish("job-2", body)
+                self.poll()
+                self.assert_progress("factory:reviewed" if complete else "factory:failed")
+                journal = self.poll()
+                self.poll()
+                if complete:
+                    self.gitlab.merge_if_eligible.assert_called_once_with(
+                        self.values["repositories"][0], mr["number"], mr["headRefOid"], ["private/**"])
+                    self.assertIn("merge_succeeded", [entry["event"] for entry in journal.events])
+                else:
+                    self.gitlab.merge_if_eligible.assert_not_called()
+                    self.assertIn("5役のレビュー完了", self.gitlab.mr_comments[-1][1])
+
+    def test_incomplete_review_stays_failed_when_recovering_posted_result(self):
+        self.open_mr()
+        self.gitlab.checks = "success"
+        run, = self.poll().unresolved()
+        self.goalie.finish("job-2", "FACTORY-VERDICT: clear")
+        with patch.object(self.gitlab, "set_progress_label", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.poll()
+        self.assert_progress("factory:in-review")
+        self.poll()
+        self.assert_progress("factory:failed")
+        self.gitlab.set_progress_label(run["repository"], 1, "factory:mr-open")
+        self.poll()
+        self.assert_progress("factory:failed")
+        self.assertEqual(len(self.gitlab.mr_comments), 1)
+        self.assertEqual(len(self.goalie.calls), 2)
+
+    def test_manual_merge_with_minor_findings_does_not_start_fix(self):
+        self.values["fix"]["enabled"] = True
+        mr = self.open_mr()
+        self.assertTrue(mr["isDraft"])
+        self.gitlab.checks = "success"
+        self.gitlab.merge_if_eligible = Mock()
+        self.poll()
+        report = CLEAR_REVIEW.replace("指摘はありません", "- [軽微] file:1 — 表記を統一", 1)
+        self.goalie.finish("job-2", report)
+        self.poll()
+        self.poll()
+        self.assert_progress("factory:reviewed")
+        self.assertIn("[軽微]", self.gitlab.mr_comments[0][1])
+        self.assertEqual(len(self.goalie.calls), 2)
+        self.gitlab.merge_if_eligible.assert_not_called()
+
+    def test_review_timeout_and_remaining_job_use_global_slot(self):
+        self.values["stage_timeout_sec"] = {"review": 10}
+        self.values["max_concurrent"] = 1
+        self.gitlab.add_issue(1, repository=self.values["repositories"][0])
+        other = "group/other"
+        self.values["repositories"].append(other)
+        self.open_mr()
+        self.gitlab.checks = "success"
+        self.poll()
+        self.goalie.path("job-2", "pending").unlink()
+        self.goalie.write("job-2", "running", "request")
+        self.gitlab.add_issue(2, repository=other)
+        self.now += 10
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.controller().status()
+        self.assertIn("review", output.getvalue())
+        self.assertIn("10秒（時間上限超過）", output.getvalue())
+
+        journal = self.poll()
+        self.assert_progress("factory:failed")
+        self.assertIn("not_finished", [entry["reason"] for entry in journal.events])
+        self.assertEqual(len(self.goalie.calls), 2)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.controller().status()
+        self.assertIn("残存ジョブ: group/project review job=job-2", output.getvalue())
+
+        self.goalie.path("job-2", "running").unlink()
+        self.poll()
+        self.assertEqual(self.goalie.calls[-1][2], "factory-impl-2")
+
     def test_status_is_read_only_and_reports_pending_run(self):
         journal = self.poll()
         before = journal.path.read_bytes()
@@ -933,6 +1073,72 @@ class FakeTransport:
 
 
 class ClientTests(unittest.TestCase):
+    def test_delegated_merge_selects_sources_for_mr_and_project_endpoints(self):
+        repo = "group/project"
+        mr = {"state": "opened", "sha": "head", "target_branch": "release/main",
+              "source_project_id": 1, "target_project_id": 1,
+              "head_pipeline": {"sha": "head", "status": "success"}}
+        project = {"id": 1, "merge_method": "ff", "only_allow_merge_if_pipeline_succeeds": True}
+        changes = {"diff_refs": {"head_sha": "head", "base_sha": "target"},
+                   "overflow": False, "changes": []}
+        runner = Mock()
+        runner.run.side_effect = [(0, json.dumps(response), "") for response in (
+            mr, project, changes, {"commit": {"id": "target"}}, mr, {"state": "merged"},
+        )]
+        client = factory.ChangeWatchGitLabClient(
+            runner, {"command": ["change-watch"], "config": "config", "connections": "connections",
+                     "sources": {repo: {"issues": "issue-source", "merge_requests": "mr-source"}},
+                     "ci_max_age_sec": 240}, "factory")
+        self.assertIsNone(client.merge_if_eligible(repo, 42, "head", ["private/**"]))
+        prefix = "/api/v4/projects/group%2Fproject"
+        self.assertEqual([call.args[0][6:10] for call in runner.run.call_args_list], [
+            ["GET", prefix + "/merge_requests/42", "--source", "mr-source"],
+            ["GET", prefix, "--source", "issue-source"],
+            ["GET", prefix + "/merge_requests/42/changes", "--source", "mr-source"],
+            ["GET", prefix + "/repository/branches/release%2Fmain", "--source", "issue-source"],
+            ["GET", prefix + "/merge_requests/42", "--source", "mr-source"],
+            ["PUT", prefix + "/merge_requests/42/merge", "--source", "mr-source"],
+        ])
+
+    def test_automatic_merge_uses_fresh_head_pipeline_and_target_ancestry(self):
+        mr = {"state": "opened", "sha": "head", "target_branch": "release/main",
+              "source_project_id": 1, "target_project_id": 1,
+              "head_pipeline": {"sha": "head", "status": "success"},
+              "diff_refs": {"head_sha": "head", "base_sha": "target"}}
+        project = {"id": 1, "merge_method": "ff", "only_allow_merge_if_pipeline_succeeds": True}
+        changes = {"diff_refs": mr["diff_refs"], "overflow": False,
+                   "changes": [{"old_path": "src/old.py", "new_path": "src/new.py"}]}
+        target = {"commit": {"id": "target"}}
+        with self.subTest(case="eligible"):
+            transport = FakeTransport(mr, project, changes, target, mr, {"state": "merged"})
+            client = factory.GitLabClient(transport)
+            self.assertIsNone(client.merge_if_eligible("group/project", 42, "head", ["private/**"]))
+            self.assertTrue(transport.calls[3][1].endswith("/repository/branches/release%2Fmain"))
+            self.assertEqual(transport.calls[-1], ("PUT", "/projects/group%2Fproject/merge_requests/42/merge",
+                                                   None, {"sha": "head"}))
+        cases = [
+            ([{**mr, "head_pipeline": {"sha": "other", "status": "success"}}], "CI"),
+            ([{**mr, "head_pipeline": {"sha": "head", "status": "skipped"}}], "CI"),
+            ([mr, project, changes, {"commit": {"id": "advanced"}}], "最新コミット"),
+            ([mr, project, {**changes, "overflow": True}, target], "すべて"),
+            ([mr, project, {**changes, "changes": [
+                {"old_path": "private/config.yml", "new_path": "src/config.yml"}]}, target], "要確認"),
+            ([mr, project, changes, target, {**mr, "sha": "another"}], "マージ直前"),
+            ([mr, {**project, "merge_method": "merge"}], "GitLab 側"),
+            ([mr, {**project, "automatic_rebase_enabled": True}], "GitLab 側"),
+        ]
+        for responses, reason in cases:
+            with self.subTest(reason=reason):
+                transport = FakeTransport(*responses)
+                client = factory.GitLabClient(transport)
+                self.assertIn(reason, client.merge_if_eligible("group/project", 42, "head", ["private/**"]))
+                self.assertTrue(all(call[0] == "GET" for call in transport.calls))
+        transport = FakeTransport(mr, project, changes, target, mr)
+        gate = factory.SafeOutputs({"enabled": True}, ["group/project"])
+        self.assertIn("safe_outputs", factory.GitLabClient(transport, gate).merge_if_eligible(
+            "group/project", 42, "head", ["private/**"]))
+        self.assertTrue(all(call[0] == "GET" for call in transport.calls))
+
     def test_find_review_comment_matches_marker_and_sha_across_pages(self):
         matching = "<!-- factory:review run=abc sha=target -->\nレビュー結果"
         earlier = [{"body": "<!-- factory:review run=old sha=target-extra -->"},
@@ -1133,13 +1339,22 @@ class ClientTests(unittest.TestCase):
 
 
 class CliAndFormattingTests(unittest.TestCase):
+    def test_stage_timeouts_override_only_the_configured_stages(self):
+        values = json.loads((SOURCE.parent / "factory.example.json").read_text(encoding="utf-8"))
+        values.update(job_timeout_sec=60, stage_timeout_sec={"review": 10, "fix": 20})
+        self.assertEqual(factory.Config(values).stage_timeouts,
+                         {"implement": 60, "review": 10, "fix": 20})
+        for timeouts in ({"unknown": 10}, {"review": 0}, {"fix": True}, {"implement": float("inf")}):
+            with self.subTest(timeouts=timeouts), self.assertRaisesRegex(factory.ConfigError, "stage_timeout_sec"):
+                factory.Config({**values, "stage_timeout_sec": timeouts})
+
     def test_fix_max_rounds_defaults_and_rejects_invalid_values(self):
         values = json.loads((SOURCE.parent / "factory.example.json").read_text(encoding="utf-8"))
         values["fix"] = {"enabled": False}
         config = factory.Config(values)
         self.assertFalse(config.fix_enabled)
         self.assertEqual(config.fix_max_rounds, 3)
-        for value in (0, -1, True, False, "3", 1.5, None):
+        for value in (0, -1, 4, True, False, "3", 1.5, None):
             with self.subTest(value=value), self.assertRaisesRegex(factory.ConfigError, "fix.max_rounds"):
                 factory.Config({**values, "fix": {"enabled": True, "max_rounds": value}})
 
