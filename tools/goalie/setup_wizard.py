@@ -91,8 +91,12 @@ def copy_missing(source: Path, destination: Path) -> bool:
             if not destination.is_file():
                 raise
             return False
-        with output:
-            shutil.copyfileobj(original, output)
+        try:
+            with output:
+                shutil.copyfileobj(original, output)
+        except (OSError, KeyboardInterrupt):
+            destination.unlink(missing_ok=True)
+            raise
     return True
 
 

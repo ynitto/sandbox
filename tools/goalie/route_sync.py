@@ -117,6 +117,7 @@ class Scan:
         self.max_depth = max_depth
         self.entries = 0
         self.truncated = False
+        self.missing_roots = False
         self.conflicts: list[str] = []
         self.targets: dict[Path, dict] = {}
         self.machines: list[dict] = []
@@ -210,6 +211,7 @@ class Scan:
             try:
                 resolved = root.resolve(strict=True)
             except (OSError, RuntimeError) as error:
+                self.missing_roots = True
                 self.conflicts.append(f"探索ルートを読めません: {root}: {error}")
                 continue
             normalized_roots.setdefault(os.path.normcase(resolved), resolved)
@@ -218,6 +220,7 @@ class Scan:
             if not self.count_entry():
                 break
             if not all(plain_path(part, stat.S_ISDIR) for part in (*reversed(root.parents), root)):
+                self.missing_roots = True
                 self.conflicts.append(f"探索ルートを読めません（通常のフォルダが必要です）: {root}")
                 continue
             self.visit(root, root)

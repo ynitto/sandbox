@@ -54,6 +54,21 @@ class SetupWizardTests(unittest.TestCase):
             for path in self.root.rglob("*")
         }
 
+    def test_failed_copy_can_be_retried(self):
+        source = self.root / "source"
+        destination = self.root / "destination"
+        source.write_bytes(b"complete")
+
+        def interrupted(original, output):
+            output.write(b"partial")
+            raise OSError("write failed")
+
+        with patch.object(setup_wizard.shutil, "copyfileobj", side_effect=interrupted):
+            with self.assertRaises(OSError):
+                setup_wizard.copy_missing(source, destination)
+        self.assertTrue(setup_wizard.copy_missing(source, destination))
+        self.assertEqual(destination.read_bytes(), b"complete")
+
     def test_windows_recommendation_and_pyz_dag(self):
         self.assertEqual(setup_wizard.recommended_root(True).as_posix(), "C:/work")
         self.assertEqual(setup_wizard.recommended_root(False), Path.home() / "work")

@@ -4205,6 +4205,8 @@ def apply_sync_decision(queue: Path, ledger_path: Path, ledger: dict, value: dic
     prior = ledger.get(ident)
     if prior and any(prior[key] != field for key, field in entry.items()):
         return "conflicts"
+    if prior and prior["result"] in ("applied", "skipped"):
+        return "skipped"
 
     path = queue / f'{value["proposal_id"]}.json'
     desired = DECISION_STATUSES[value["decision"]]
