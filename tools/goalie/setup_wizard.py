@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -25,6 +26,7 @@ GOALIE_MODULES = (
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
+PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use")
 REPORT_HEADING = "# パーソナルエージェント初期設定レポート\n"
 
 
@@ -90,6 +92,25 @@ def copy_missing(source: Path, destination: Path) -> bool:
             return False
         with output:
             shutil.copyfileobj(original, output)
+    return True
+
+
+def path_stat(path: Path) -> os.stat_result | None:
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def check_skill_directory(path: Path) -> bool:
+    info = path_stat(path)
+    if info is None:
+        return False
+    # OneDrive 等のクラウド再解析点は通常のフォルダとして扱い、
+    # シンボリックリンクとジャンクションだけを拒否する。
+    if (not stat.S_ISDIR(info.st_mode)
+            or getattr(info, "st_reparse_tag", 0) in (0xA0000003, 0xA000000C)):
+        raise ValueError(f"スキル設定先のディレクトリを確認してください ({path})")
     return True
 
 
@@ -188,6 +209,8 @@ class Wizard:
         self.failed = False
         self.windows = os.name == "nt"
         self.python = Path(sys.executable).absolute()
+        home = os.environ.get("GOALIE_SETUP_HOME")
+        self.home = Path(home).absolute() if home else Path.home()
         self.settings = {}
 
     def select_folders(self) -> None:
@@ -604,6 +627,55 @@ class Wizard:
         self.note("復路 4. SharePoint リストで一意な request_id の処理枠を作成します。元の team_id、channel_id、message_id を使って Teams に返信し、状態・報告と outbox の成果物リンクを添えます。成功後に sent と返信 ID を保存します。")
         return "手動"
 
+    def skill_directory(self, path: Path) -> bool:
+        ready = check_skill_directory(path)
+        if not ready and not self.read_only:
+            path.mkdir(parents=True, exist_ok=True)
+            check_skill_directory(path)
+        return ready
+
+    def copy_skill(self, source: Path, destination: Path) -> bool:
+        ready = self.skill_directory(destination)
+        for item in sorted(source.iterdir()):
+            if item.name == "__pycache__" or item.is_symlink():
+                continue
+            target = destination / item.name
+            if item.is_dir():
+                present = self.copy_skill(item, target)
+            else:
+                present = path_stat(target) is not None
+                if not present and not self.read_only:
+                    copy_missing(item, target)
+            ready = present and ready
+        return ready
+
+    def install_skills(self) -> str:
+        source = REPO / ".github/skills"
+        persona_home = self.root / "knowledge/persona"
+        agents = (self.home / ".copilot", self.home / ".kiro")
+        for agent in agents:
+            self.note(f"{', '.join(PERSONAL_SKILLS)} → {(agent / 'skills').as_posix()}。")
+            self.note(f"{(agent / 'skill-registry.json').as_posix()} が無い場合は persona_home を {persona_home.as_posix()} に設定します。")
+        ready = True
+        for agent in agents:
+            self.skill_directory(agent)
+            skills_dir = agent / "skills"
+            self.skill_directory(skills_dir)
+            for name in PERSONAL_SKILLS:
+                ready = self.copy_skill(source / name, skills_dir / name) and ready
+            registry = agent / "skill-registry.json"
+            if path_stat(registry) is None:
+                ready = False
+                self.skill_directory(persona_home.parent)
+                self.skill_directory(persona_home)
+                if not self.read_only:
+                    create_file(registry, json_text({
+                        "skill_configs": {"persona-use": {"persona_home": str(persona_home)}},
+                    }))
+        if self.read_only and not ready:
+            return "実行予定" if self.args.dry_run else "未設定"
+        return "済"
+
     def routine_policy(self, folder: Path) -> dict:
         index = read_object(self.box / "routing-index.json", {})
         skills = index.get("skills_dirs", [])
@@ -618,6 +690,7 @@ class Wizard:
                 directory = Path(entry["dir"])
                 if directory.is_absolute() and directory.is_dir():
                     skills_dirs[directory] = None
+        skills_dirs[self.home / ".copilot/skills"] = None
         for entry in machines:
             if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
                 continue
@@ -776,8 +849,9 @@ class Wizard:
         self.step("9. Dagu 設定", self.dag_setup)
         self.step("10. Copilot 自動実行", self.copilot)
         self.step("11. Power Automate", self.power_automate)
-        self.step("12. 業務係・Discovery", self.routines)
-        self.step("13. 疎通確認", self.connectivity)
+        self.step("12. スキルのインストール", self.install_skills)
+        self.step("13. 業務係・Discovery", self.routines)
+        self.step("14. 疎通確認", self.connectivity)
         report = REPORT_HEADING + "\n" + "\n".join(self.lines) + "\n"
         print("\n" + report, end="")
         if not self.read_only:

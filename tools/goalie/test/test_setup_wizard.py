@@ -24,6 +24,10 @@ class SetupWizardTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        self.home = self.root / "agent home"
+        environment = patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(self.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.hub = self.root / "ハブ with space"
         self.box = self.hub / ".copilot-jobs"
         self.targets = self.box / "targets.json"
@@ -88,7 +92,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertTrue((root / "sync" / folder).is_dir())
             self.assertIn((root / "sync" / folder).as_posix(), report)
         box = root / "hub/.copilot-jobs"
-        self.assertEqual(json.loads((box / "targets.json").read_text())["auto_routing"]["roots"], [str(root)])
+        self.assertEqual(json.loads((box / "targets.json").read_text(encoding="utf-8"))["auto_routing"]["roots"], [str(root)])
         for module in setup_wizard.GOALIE_MODULES:
             self.assertTrue((root / "tools/goalie" / module).is_file())
         dag = yaml.safe_load((root / "dagu/agent-cycle.yaml").read_text(encoding="utf-8"))
@@ -150,7 +154,8 @@ def ensure_box(box):
         self.assertIn("change-watch はルート外", output)
         self.assertIn("goalie はルート外", output)
         self.assertTrue((self.box / "used-selected-runner").is_file())
-        self.assertIn(runner.as_posix(), self.prompt.read_text(encoding="utf-8"))
+        prompt = self.prompt.read_text(encoding="utf-8").replace("\\", "/")
+        self.assertIn(runner.as_posix(), prompt)
         output = self.invoke("--root-dir", str(root), "--yes")
         self.assertIn(watch.as_posix(), output)
         self.assertIn(goalie.as_posix(), output)
@@ -224,8 +229,63 @@ def ensure_box(box):
         wizard = setup_wizard.Wizard(SimpleNamespace(check=True, dry_run=False))
         wizard.box = self.box
         policy = wizard.routine_policy(self.root / "routines")
-        self.assertEqual(policy["routines"]["skills_dirs"], [])
+        self.assertEqual(policy["routines"]["skills_dirs"], [str(self.home / ".copilot/skills")])
         self.assertEqual(policy["routines"]["sources"], [])
+
+    def test_skills_install_and_replay_only_copies_missing_files(self):
+        names = ("persona-use", "ltm-use", "wiki-use", "statemachine-use")
+        persona = self.root / "knowledge/persona"
+        self.invoke("--yes")
+        report = self.report.read_text(encoding="utf-8")
+        self.assertIn("スキルのインストール（済）", report)
+        self.assertTrue(persona.is_dir())
+        for agent in (".copilot", ".kiro"):
+            with self.subTest(agent=agent):
+                agent_home = self.home / agent
+                skills = agent_home / "skills"
+                self.assertIn(skills.as_posix(), report)
+                self.assertEqual({path.name for path in skills.iterdir()}, set(names))
+                for name in names:
+                    original = setup_wizard.REPO / ".github/skills" / name
+                    self.assertEqual((skills / name / "SKILL.md").read_bytes(), (original / "SKILL.md").read_bytes())
+                for name in ("ltm-use", "wiki-use"):
+                    self.assertTrue((skills / name / "scripts/knowledge_store.py").is_file())
+                registry = agent_home / "skill-registry.json"
+                self.assertEqual(json.loads(registry.read_text(encoding="utf-8")), {
+                    "skill_configs": {"persona-use": {"persona_home": str(persona)}},
+                })
+                registry.write_bytes(b'{"custom": true}\n')
+                (skills / "persona-use/SKILL.md").write_bytes(b"local instructions")
+                (skills / "wiki-use/scripts/knowledge_store.py").unlink()
+        self.invoke("--yes")
+        for agent in (".copilot", ".kiro"):
+            agent_home = self.home / agent
+            self.assertEqual((agent_home / "skill-registry.json").read_bytes(), b'{"custom": true}\n')
+            self.assertEqual((agent_home / "skills/persona-use/SKILL.md").read_bytes(), b"local instructions")
+            self.assertTrue((agent_home / "skills/wiki-use/scripts/knowledge_store.py").is_file())
+
+    def test_skill_installation_does_not_write_through_symlinks(self):
+        skills = self.home / ".copilot/skills"
+        skills.mkdir(parents=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        installed = skills / "persona-use"
+        installed.mkdir()
+        try:
+            (installed / "SKILL.md").symlink_to(outside / "instructions")
+            (skills / "ltm-use").symlink_to(outside, target_is_directory=True)
+        except OSError as error:
+            if os.name == "nt" and error.winerror in (5, 1314):
+                self.skipTest("シンボリックリンクを作成する権限がありません")
+            raise
+        result = subprocess.run(
+            [sys.executable, "-B", str(WIZARD), "--root-dir", str(self.root), "--yes"],
+            capture_output=True, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("スキルのインストール（要確認）", result.stdout)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((installed / "SKILL.md").is_symlink())
 
     def test_report_with_different_heading_is_preserved_with_warning(self):
         self.hub.mkdir()
@@ -241,9 +301,13 @@ def ensure_box(box):
         for mode in ("--check", "--dry-run"):
             output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync))
             self.assertIn("初期設定レポート", output)
+            status = "未設定" if mode == "--check" else "実行予定"
+            self.assertIn(f"スキルのインストール（{status}）", output)
+            self.assertIn((self.home / ".copilot/skills").as_posix(), output)
             self.assertEqual(self.snapshot(), {})
         self.invoke("--yes")
         self.state.write_bytes(b"bad state")
+        (self.home / ".kiro/skills/wiki-use/SKILL.md").unlink()
         before = self.snapshot()
         for mode in ("--check", "--dry-run"):
             self.assertIn("状態ファイルを読めない", self.invoke(mode, "--sync-dir", str(self.sync)))
@@ -327,7 +391,8 @@ def ensure_box(box):
         policy = routines / "policy.json"
         self.assertTrue((routines / ".goalie/workspace.json").is_file())
         data = json.loads(policy.read_text(encoding="utf-8"))
-        self.assertEqual(data["routines"]["skills_dirs"], [str(skills)])
+        self.assertEqual(data["routines"]["skills_dirs"], [str(skills), str(self.home / ".copilot/skills")])
+        self.assertTrue((self.home / ".kiro/skills/statemachine-use/SKILL.md").is_file())
         self.assertEqual(data["routines"]["sources"], [str(store)])
         self.assertEqual(data["routines"]["publish_to"], str(routines / ".statemachine"))
         self.assertEqual(data["routines"]["write_skills"], [])
