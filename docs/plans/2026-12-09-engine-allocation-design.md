@@ -30,35 +30,93 @@ Kiro は「判断の質が結果を左右し、入力を小さく絞れる工程
 - 入力は最小化する: レビューは差分のみ、評価は要約のみ、
   振り分けは候補一覧のみ。フォルダ全体を読ませない。
 - 専門エージェント5役のレビューは1セッションでまとめて見る。
-- 1日の Kiro 実行回数に上限を設定し、超えたら Copilot に落とすか
-  翌日に回す（工程ごとに設定）。
+- パーソナルエージェントでは日次クレジット予算で制御し、不足時はその場で Copilot に切り替える。
+  ファクトリーの工程別実行回数制限は別に扱う。
 - 同じ入力の再実行はしない（ハッシュで重複を弾く）。
 
 ## 設定の形
 
 - ファクトリー: `factory.json` の工程ごとに実行先
-  （`engines: {propose: "kiro", implement: "copilot", review: "kiro", fix: "copilot"}`）。
-- パーソナルエージェント: ハブ `targets.json` の対象フォルダごとに
-  任意の `engine`（既定 `copilot`）。依頼の種類で上書きできる。
-- どちらも未設定なら全工程 Copilot（従来動作）。
+  （`engines: {implement: "copilot", review: "kiro", fix: "copilot"}`）。
+### パーソナルエージェントの実行先
 
-## フォールバック
+ハブの `.copilot-jobs/targets.json` に設定する。既存の `default` は依頼の振り先名のまま使う。
+次のキーは実装時の契約。数値はクレジット単位の例であり、契約上の枠に合わせて設定する。
 
-- Kiro が上限・失敗のときは、判断工程でも Copilot で代替し、
-  その旨を結果報告に残す。自動マージの条件には
-  「レビューが Kiro で行われたこと」を含めるか設定できる。
-- Copilot が拾わない依頼は従来どおり滞留として見える化する。
+```json
+{
+  "default": "docs",
+  "engine_switch": {
+    "force_copilot": false,
+    "kiro": {
+      "daily_credit_limit": 100,
+      "remaining_credit_threshold": 20,
+      "max_credits_per_run": 10
+    },
+    "stage_engines": {
+      "route_ambiguous": "kiro",
+      "statemachine_design": "kiro",
+      "proposal_evaluation": "kiro",
+      "investigation": "kiro"
+    }
+  },
+  "targets": {
+    "docs": {
+      "dir": "C:/work/docs",
+      "mode": "result",
+      "engine": "copilot",
+      "stage_engines": {
+        "investigation": "copilot"
+      }
+    }
+  }
+}
+```
+
+| 工程 ID | 対応する工程 | 推奨実行先 |
+| --- | --- | --- |
+| `intake` | 定期実行・依頼取得 | Copilot |
+| `route_clear` | ルール・索引で確定する振り分け | Copilot |
+| `route_ambiguous` | 曖昧な振り分け | Kiro。確認済みの候補一覧を渡す |
+| `routine_execution` | 登録済みステートマシンの実行 | Copilot |
+| `statemachine_design` | ステートマシンの作成・改善設計 | Kiro。手順・入力・完了条件・例外の要約を渡す |
+| `reply_draft` | 返信案・資料の下書き | Copilot |
+| `candidate_generation` | 情報インテーク候補作成 | Copilot |
+| `proposal_evaluation` | Discovery 提案評価 | Kiro。候補要約を渡し、既存の採否・承認に戻す |
+| `investigation` | 難しい調査・原因分析 | Kiro。失敗ログの抜粋と判明事項を渡す |
+
+goalie が既存の依頼・承認状態から工程を決める。依頼本文で実行先を指定させない。
+最初に `force_copilot: true` を評価し、全工程を Copilot に固定する。
+通常時は宛先の `stage_engines` → ハブの `engine_switch.stage_engines` →
+宛先の `engine` → `copilot` の順で最初に指定された値を採用する。
+宛先確定前の曖昧な振り分けではハブ設定と既定値を使う。
+Kiro 対象は表の判断 4 工程に限定し、他の工程は Copilot に固定する。
+設定がなければ全工程を Copilot で実行する。振り先の自動同期では工程別設定を保持する。
+
+### zero-token ゲートと Kiro 予算
+
+1. goalie はモデルを起動する前に、依頼形式、対象の許可、必要な承認、工程 ID、絞り込んだ入力の有無を決定的なルールで確認する。不正な依頼は拒否し、承認・入力待ちは保留する。Kiro への引き渡しは、ゲートを通過した判断工程に限る。
+2. `job_id`、工程 ID、正規化した入力のハッシュを実行記録と照合する。処理中の同一入力の二重起動を防ぎ、完了済みなら保存した結果を再利用する。失敗済みの同一入力は Kiro に再送せず、記録済みのフォールバック判断を使う。
+3. ハブ全体で UTC 日付ごとに Kiro のクレジット使用量を台帳に合算する。判定は2つとも満たす場合だけ Kiro に回す: (a) `daily_credit_limit` から当日確定分と実行中の予約分を引いた値が `max_credits_per_run` の予約後も残る、(b) `/usage` の残量が `remaining_credit_threshold` を上回る。どちらか満たさない、または `/usage` を読めない場合は Copilot に自動切替する。
+4. 予算確認と `max_credits_per_run` の予約を排他的に行う。終了時は `/usage` の差分など実測クレジットで予約を精算する。実測値を取れない実行は予約額を消費として計上する。予算設定や台帳を検証できない場合は Copilot に切り替える。使用量台帳はハブの `.copilot-jobs/` に永続化し、実行開始日の予約と精算を対応付ける。
+
+### フォールバックと滞留
+
+- Kiro は候補・評価・設計案などの判断結果を返す。外部書き込みや最終採否には既存の実行・承認経路を使う。
+- Kiro の予算不足・起動失敗・タイムアウト・結果検証失敗では、Kiro から Copilot へ直接渡さず、同じ job ID と工程 ID の依頼を goalie の待ち行列に戻し、Copilot の定期実行が拾って引き継ぐ。試行結果を記録してから引き継ぎ、遅れて届いた Kiro の結果では確定済みの結果を上書きしない。
+- 結果報告に工程 ID、選択した実行先、実際の実行先、切替理由、Kiro の使用量（判明分）を記す。手動固定も理由を記録する。既存の `results/<job_id>.md` と outbox の `report` に残し、Teams の復路でも読めるようにする。
+- 承認・入力待ち、Copilot の未取得、セッションの無応答を区別する。既存キューと実行記録から、job ID、工程、状態、待ち開始時刻・経過時間、予定実行先、直近の切替・失敗理由を表示する。Copilot が拾わない依頼は待ち行列に残す。確定失敗は結果報告にも出す。
+- ファクトリーのレビューで Kiro が失敗・上限到達した場合も Copilot で代替し、結果報告に残す。自動マージの条件に Kiro レビューを含めるかはファクトリー側で設定する。
 
 ## 未検証
 
-実 Copilot app / Kiro CLI での起動方法・上限の実測は未検証。
-Kiro の起動は goalie の受け箱と同じ依頼ファイル方式を想定するが、
-Kiro 側の定期実行の有無で形が変わるため、実装前に確認する。
+実 Copilot app / Kiro CLI / Dagu での通し動作は未検証。Kiro は goalie の受け箱と同じ依頼ファイル方式を想定する。
+Kiro の起動方法、`/usage` の非対話出力形式とクレジット実測、Dagu からの起動・回収を実装時に確認する。
 
 ## TAKT / Hermes の取り込み方
 
 TAKT 本体は provider に Kiro と GitHub Copilot CLI を持つが、
-Copilot app は対象外。Hermes はエージェント自体なので社内では使えない。
+Copilot app は対象外。Hermes は Kiro CLI を provider にできるプラグインがあるが、Hermes 自体が制約外のエージェントであり、トークン制限も Kiro 側のままなので社内では使えない。
 どちらも導入せず、型だけを取り込む。
 
 TAKT から:
@@ -77,3 +135,25 @@ Hermes から:
 - LLM 起動前の zero-token ゲート（決定的な事前判定）と
   1実行あたりの予算上限・コスト記録を取り込む。
   特に Kiro は、ゲートを通った依頼だけに使う。
+
+## 見送ったもの（2026-12-09 決定）
+
+- ソフトウェアファクトリーの全面置き換えは見送り。既存を土台に、
+  レビュー判定・自動/手動マージ設定・工程別上限・滞留表示だけを取り込む
+  （PR #1197）。
+- 専門エージェント5役の定期提案は見送り。Luna 主戦力では提案の質が
+  下がったまま量だけ増えるため。やるなら日次で1役交代、Kiro レビュー付き。
+
+## Kiro 残量の取得と Copilot への引き継ぎ（2026-12-10 確認）
+
+- 残量はトークンではなくクレジット。Kiro CLI の `/usage` が残量と
+  セッション使用量を表示し、非対話実行では内訳全体を印字する。
+  goalie はこれを定期実行して数値を読み取り、予算判定に使う。
+  公式の機械可読 API は確認できていないため、出力形式の変化に備え、
+  読めない場合は Copilot に切り替える。
+- Kiro から Copilot app への直接連携はない。Copilot app に起動 API が
+  ないため、引き継ぎは goalie の受け箱経由: Kiro の失敗・上限到達を
+  goalie が記録し、同じ依頼を待ち行列に戻して Copilot の定期実行が拾う。
+  図の破線はこの受け箱経由の引き継ぎを表す。
+- Kiro 自体の起動は headless mode（`kiro-cli chat --no-interactive`、
+  保存済みログインまたは API キー）で可能。

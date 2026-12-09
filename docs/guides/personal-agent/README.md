@@ -6,34 +6,24 @@
 
 ## 初期設定ウィザード
 
-リポジトリのルートで `python tools/goalie/setup_wizard.py` を実行すると、OS に合った推奨設定が表示され、最初にルートフォルダを選べます。Windows の既定は `C:/work`、Linux は `~/work` です。Windows では Python の絶対パスで `change-watch.pyz` を起動し、OneDrive が同期するユーザーのログインセッションで Dagu を実行します。Linux では change-watch の実行ファイルと POSIX 形式のパスを使います。Windows 実機では未検証です。
+リポジトリのルートで `python tools/goalie/setup_wizard.py` を実行すると、対話形式で設定を進められます。
+`--check` は現在の設定を診断し、`--dry-run` は実行予定を表示します。どちらもファイルを変更しません。
+`--yes` は既定値でローカル設定を進めます。ハブ、探索ルート、同期先、成果物、DAG の保存先は
+`--hub`、`--root`（複数指定可）、`--sync-dir`、`--artifact-dir`、`--dagu-dir` で指定できます。
+新規設定では既定のハブは `~/work/hub`、探索ルートはハブの親、成果物は最初の探索ルートの `artifacts` です。
 
-`--root-dir` でルートを指定できます。既定では次の構成を使い、振り先はルート自身から探索します。
+ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
+Dagu YAML と Copilot 自動実行用のプロンプトを生成し、対話では業務係の雛形作成やダミー依頼の投入も選べます。
+提案同期のステップは、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に生成します。
+受け箱だけのハブで提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。
+業務係の新しいポリシーには、定型業務の公開先と、索引で見つかった関連スキル・ステートマシンの参照先が入ります。
+ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
+既存の振り先の手動設定を保持し、DAG に差分があれば `agent-cycle.yaml.new` などの別ファイルへ保存します。
+同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
 
-| 用途 | ルートからの相対パス |
-| --- | --- |
-| ハブ | `hub/` |
-| 成果物 | `artifacts/` |
-| Dagu YAML | `dagu/agent-cycle.yaml`、`dagu/goalie-harvest.yaml`（ハブがワークスペースまたは目標の場合） |
-| 業務係（対話で選択） | `routines/` |
-| 共通のステートマシン定義 | `routines/.statemachine/` |
-| change-watch 設定と状態 | `change-watch/change-watch.yaml`、`change-watch/state/` |
-| ツールのインストール先 | `tools/change-watch/`、`tools/goalie/` |
-| 同期先未指定時の仮置き | `sync/` |
-
-`--hub`、`--root`（探索ルート、複数指定可）、`--sync-dir`、`--artifact-dir`、`--dagu-dir` でパスを指定できます。SharePoint には実際のローカル同期フォルダを `--sync-dir` で指定してください。ルート外の指定先はレポートに記録されます。
-
-対話では change-watch と goalie ごとにインストール先か既存パスを選びます。`--yes` は既定値で設定し、`--change-watch-path` と `--goalie-path` で既存のツールを指定できます。再実行では、同じルートを指定し、ハブの配置先を変更していた場合は同じハブも指定すると `.copilot-jobs/setup-state.json` から設定を再開し、保存したツールのパスを使います。インストール済みのツールやモジュールは再利用します。`--check` と `--dry-run` は診断と予定表示を行い、インストールやファイルの変更は行いません。
-
-対話モードと `--yes` は、`persona-use`、`ltm-use`、`wiki-use`、`statemachine-use`、`gitlab-idd` を `~/.copilot/skills/` と `~/.kiro/skills/` にインストールし、両方のパスをレポートに記録します。再実行では既存ファイルを保持し、不足分だけをコピーします。スキルのインストール先のホームは `GOALIE_SETUP_HOME` で指定できます。
-
-ルートの `knowledge/` に `persona/`、`memory/`、`atom/`、`topic/`、`memo/`、`shared/`、`meta/` を用意します。各エージェントの `skill-registry.json` の `skill_configs` には、`persona-use` の `persona_home`（ルートの `knowledge/persona`）と、`ltm-use` および `wiki-use` の `backend`（`folder`）と `store_root`（ルートの `knowledge`）を補います。既存の値は保持し、不足するキーがある場合だけ書き戻します。読み込めないレジストリはそのまま保持し、レポートに記録します。
-
-Dagu YAML と Copilot 自動実行用プロンプトには選択したパスが入ります。ハブがワークスペースか、有効な `state.json` を持つ目標の場合は、`agent-cycle.yaml` に提案同期のステップを入れ、同じディレクトリに毎朝 8 時にハブを収集する `goalie-harvest.yaml` を生成します。受け箱だけのハブで提案同期や収集を使うには、ハブをワークスペース化して再実行します。業務係のポリシーの雛形には公開先、索引の参照先、および Copilot のスキルフォルダが入り、ワークスペースのハブに既存のポリシーがあれば未設定の業務係リンクを補います。
-
-DAG、change-watch 設定、プロンプト、ハブの `setup-report.md` に差分があれば `.new` などの別名で保存します。同期先を設定し直した場合は、DAG と change-watch 設定の差分を確認してから有効にしてください。レポートには、SharePoint の `inbox`、`proposal-inbox`、`outbox` とローカル同期パスの対応、および Power Automate の往路・提案採否・復路の設定手順が記録されます。
-
-ワークスペースで `goalie-harvest.yaml` を使うには、ワークスペースに対応した `goalie harvest` が必要です。以前にインストールした goalie を使う場合は、DAG を登録する前に goalie を更新するか、`--goalie-path` で対応版を指定してください。
+SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Copilot 自動実行への貼り付け、
+Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
+同期先を指定しなかった場合は、実際の同期先を指定して YAML を作り直してから Dagu に登録します。
 
 ## ローカル PC と同期
 
@@ -106,28 +96,39 @@ python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report
 
 DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムアウトは 45 秒。Copilot の結果待ちや承認済みコマンドで巡回が長引く場合は、このステップを外し、[ワークスペース巡回用 DAG 例](../../../tools/goalie/dags/goalie-cycle.example.yaml) を別に置く。
 
+## 工程ごとの実行先切替（設計）
+
+既定は Copilot app（GPT-6 Luna）。定期実行・依頼取得、確定できる振り分け、定型業務、返信案・資料の下書き、情報インテーク候補作成を担当する。Kiro CLI（Claude Opus 5.5）は、曖昧な振り分け、ステートマシンの作成・改善設計、Discovery 提案評価、難しい調査・原因分析に使う。入力は候補一覧、要約、ログの抜粋などに絞る。
+
+[実行先切替の設計と設定例](../../plans/2026-12-09-engine-allocation-design.md#パーソナルエージェントの実行先)では、ハブの `.copilot-jobs/targets.json` に `targets.<宛先>.engine` と工程別の `stage_engines` を定義する。工程別設定は宛先、ハブの順に優先し、該当する指定がなければ宛先の `engine`、それもなければ Copilot を使う。`engine_switch.force_copilot: true` で全工程を手動で Copilot に固定できる。
+
+Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲートで依頼形式・権限・承認・必要入力・重複を確認する。通過した依頼だけを予算判定に進める。`engine_switch.kiro` に日次トークン上限、残量しきい値、1 実行あたりの上限を設定する。日次上限到達、残量不足、Kiro の失敗時は同じ依頼を Copilot に切り替える。
+
+切替時は工程、予定・実際の実行先、理由を結果報告に残し、同期 outbox の `report` から Teams でも確認できるようにする。承認・入力待ち、Copilot 未取得、セッション無応答は、キューと実行記録で区別し、待ち時間と直近の理由を表示する。
+
+この節と構成図の実行先切替は設計段階。既存のセットアップウィザードと DAG 例は Copilot 経路を使う。実 Copilot app・Kiro CLI・Dagu を通した切替、トークン計測と上限適用は未検証。
+
 ## ルーティングの自動メンテ
 
-ハブの `.copilot-jobs/targets.json` に、探索を許可する絶対パスを `auto_routing.roots` として一度設定する。既存の設定があれば次の `auto_routing` を追加する。共通のステートマシン定義フォルダは `auto_routing.statemachines` に絶対パスで指定する。ウィザードは業務係ワークスペース直下に `.statemachine/` を作り、このキーが無ければ補う。業務係を使わない場合も既定の `routines/.statemachine/` を作る。探索ルートが空でも共通フォルダのマシンは索引化する。両方とも未指定で索引も無ければ、同期コマンドはファイルを作らず終了する。
+ハブの `.copilot-jobs/targets.json` に、探索を許可する絶対パスを `auto_routing.roots` として一度設定する。既存の設定があれば次の `auto_routing` を追加する。ルートの指定を省くか空にすると、同期コマンドはファイルを作らずに終了する。
 
 ```json
 {
   "auto_routing": {
     "roots": ["C:/work"],
-    "statemachines": "C:/work/routines/.statemachine",
     "max_depth": 3,
     "mode": "result"
   }
 }
 ```
 
-`goalie.py job route-sync --dir C:/work/hub` は、`.goalie/state.json` または `goal.md` があるフォルダを振り先に登録する。ハブ自身は振り先から除く。深さの既定は 3、上限は 10。設定したルートは実パスに正規化し、重複を除く。ルート配下ではシンボリックリンク、隠しフォルダ、`node_modules`、`venv`、`dist`、`build` などを探索しない。標準の `.github/skills` は参照する。`workflow.yaml` と見出し用 Markdown は各 1 MiB まで読み取り、上限超過は索引の `conflicts` に記録する。探索が 10,000 件の上限で打ち切られた回は、見つからなかった自動登録先を維持する。
+`goalie.py job route-sync --dir C:/work/hub` は、`.goalie/state.json`、`.statemachine/*/workflow.yaml`、`goal.md` のいずれかがあるフォルダを振り先に登録する。ハブ自身は振り先から除く。深さの既定は 3、上限は 10。設定したルートは実パスに正規化し、重複を除く。ルート配下ではシンボリックリンク、隠しフォルダ、`node_modules`、`venv`、`dist`、`build` などを探索しない。`.statemachine` の定義と標準の `.github/skills` は参照する。`workflow.yaml` と見出し用 Markdown は各 1 MiB まで読み取り、上限超過は索引の `conflicts` に記録する。探索が 10,000 件の上限で打ち切られた回は、見つからなかった自動登録先を維持する。
 
-手動エントリが同じフォルダを指す場合は手動を優先する。自動登録した振り先の説明は `goal.md` または `README.md` の最初の見出しから更新する。フォルダや目印が消えた自動登録先は削除する。追加設定のあるエントリの削除は索引の `conflicts` に確認事項として出す。手動の `routing` と `default` は維持する。`routing.auto: true` にすると振り先候補一覧の同期を有効にできる。
+手動エントリが同じフォルダを指す場合は手動を優先する。自動登録した振り先の説明は `goal.md` または `README.md` の最初の見出しから更新し、見出しがない場合はマシン名を使う。フォルダや目印が消えた自動登録先は削除する。追加設定のあるエントリの削除は索引の `conflicts` に確認事項として出す。手動の `routing` と `default` は維持する。`routing.auto: true` にすると振り先候補一覧の同期を有効にできる。
 
-索引はハブの `.copilot-jobs/routing-index.json` に置く。`machines` には `auto_routing.statemachines` 直下の `<名前>/workflow.yaml` から、パス・タイトル・説明・入力を記録する。`qualified_name` は定義フォルダ名（マシン名）。`auto_routing.statemachines` が未指定の場合、マシン一覧は空になる。マシン定義を読むには PyYAML が必要。索引にはスキル置き場と `statemachine-use` の有無、`artifacts` / `knowledge` フォルダ候補、読み取りや設定の問題を示す `conflicts` も記録する。
+索引はハブの `.copilot-jobs/routing-index.json` に置く。マシンの所属フォルダ・タイトル・説明・入力、スキル置き場と `statemachine-use` の有無、`artifacts` / `knowledge` フォルダ候補、同名マシンなどの `conflicts` を記録する。マシン定義を読むには PyYAML が必要。Copilot は選択の依頼文で振り先ごとのマシン名を確認できる。作業時に他フォルダのマシンを選んだ場合は、そのフォルダか索引のパスを使って実行し、報告に `qualified_name` を残す。
 
-ウィザードが新規作成する業務係の `policy.json` では、`routines.sources` と `routines.publish_to` に業務係ワークスペース直下の共通フォルダ `.statemachine/` だけを設定する。`routines.skills_dirs` には、索引にある `statemachine-use` を含むスキルフォルダと Copilot のスキルフォルダを設定する。既存の `policy.json` や `auto_routing.statemachines` の値は維持する。既存環境を共通フォルダに移行する場合は、定義を新しい場所に移し、この 3 項目を同じ場所にそろえてから同期する。ルーティングの同期が更新する設定と索引は、ハブの振り先表とルーティング索引に限る。権限、スキルの書き込み先、承認・自動実行・公開設定、許可リスト、トークン、hooks、Discovery collectors、Dagu 引数やウィザードで補った backend 設定は必要に応じて人が調整する。
+`routines.sources` / `routines.skills_dirs` は、必要に応じて人が索引から `policy.json` に写す。ルーティングの同期が更新する設定と索引は、ハブの振り先表とルーティング索引に限る。権限、スキルの書き込み先、承認・自動実行・公開設定、許可リスト、トークン、hooks、Discovery collectors、Dagu 引数や backend 設定は人が管理する。
 
 [毎分の Dagu 例](agent-cycle.example.yaml) では `route-sync` を `submit` と `record-invalid` の後に実行する。同期が失敗した回も、受付の `commit` と結果回収はそれぞれの依存関係に従って進む。同期の失敗は Dagu の履歴で確認できる。
 
@@ -155,24 +156,24 @@ Dagu が毎分起動する `goalie job export-results` が、宣言されたフ�
 
 ## 定型業務とステートマシン
 
-業務係ワークスペース（例 `C:/work/routines`）の `policy.json` に次の設定を加える。
+業務係ワークスペース（例 `C:/work/goals/routines`）の `policy.json` に次の設定を加える。
 
 ```json
 {
   "routines": {
     "skills_dirs": ["C:/Users/you/.copilot/skills"],
-    "sources": ["C:/work/routines/.statemachine"],
-    "publish_to": "C:/work/routines/.statemachine",
+    "sources": ["C:/work/repo/.statemachine"],
+    "publish_to": "C:/work/goals/routines/.statemachine",
     "write_skills": ["teams-use"]
   }
 }
 ```
 
-`skills_dirs` は `statemachine-use` と業務で使うスキルが入ったディレクトリ、`sources` は既存の定義を読む場所、`publish_to` は承認済みの定義の登録先を指定する。`write_skills` には外部システムに書き込むスキルを列挙する。これらのスキルは試運転では動かない。Discovery を実行する目標の `policy.json` では、`discovery.routine_dir` に同じ業務係ワークスペース `C:/work/routines` を指定する。
+`skills_dirs` は `statemachine-use` と業務で使うスキルが入ったディレクトリ、`sources` は既存の定義を読む場所、`publish_to` は承認済みの定義の登録先を指定する。`write_skills` には外部システムに書き込むスキルを列挙する。これらのスキルは試運転では動かない。Discovery を実行する目標の `policy.json` では、`discovery.routine_dir` に同じ業務係ワークスペース `C:/work/goals/routines` を指定する。
 
-Teams から定型業務を受けたフォルダセッションでは、Copilot がルーティング索引の `machines` と `targets.json` の `auto_routing.statemachines` から共通の定義を確認する。マシンを実行するときは、共通の `.statemachine/` の親（業務係ワークスペース）でフォルダセッションを開き、そこで `statemachine-use` の実行モードを使う。宣言された `inputs` の値は依頼内容と依頼を受けたフォルダから決め、`--context` に JSON で渡す。作業対象のフォルダは絶対パスで `inputs` の該当する引数に渡す。必須の値を決められないときは、推測せず不足を報告して利用者に確認する。業務係も同様に依頼と作業先に基づいて `inputs` を渡す。マシン名、入力、結果は `finish` / `done` で報告する。創造的な仕事や一回限りの仕事は通常どおり実行する。
+Teams から定型業務を受けたフォルダセッションは、作業フォルダの登録済み `.statemachine/*/workflow.yaml` と設定済みの `routines.sources` を確認し、合うマシンを `statemachine-use` の実行モードで使う。マシン名、入力、結果は `finish` / `done` で報告する。創造的な仕事や一回限りの仕事は通常どおり実行する。
 
-合うマシンが無い繰り返し仕事は、今回の仕事を終えてから、手順・入力・完了条件・例外を作成候補として報告する。既存マシンの失敗や要見直しは改善提案として扱う。Discovery / proposals で `routine` の提案が承認されると、`discovery.routine_dir` の業務係に仕事が渡る。作成・改善では作成モードで下書き・検証・試運転を行い、[既存の goalie の登録承認フロー](../../../tools/goalie/README.md#手持ちに無い業務)で承認された定義を業務係ワークスペース直下の共通の `.statemachine/` に登録する。
+合うマシンが無い繰り返し仕事は、今回の仕事を終えてから、手順・入力・完了条件・例外を作成候補として報告する。既存マシンの失敗や要見直しは改善提案として扱う。Discovery / proposals で `routine` の提案が承認されると、`discovery.routine_dir` の業務係に仕事が渡る。作成・改善では作成モードで下書き・検証・試運転を行い、[既存の goalie の登録承認フロー](../../../tools/goalie/README.md#手持ちに無い業務)で承認された定義を `.statemachine/` に登録する。
 
 実際の GitHub Copilot が `statemachine-use` を選択・実行することと、Teams での提案承認からマシン登録までの通し動作は未検証。
 
