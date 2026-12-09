@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -249,6 +250,37 @@ def audit(root: Path, deprecations: dict, today: date, within_days: int) -> list
     return findings
 
 
+def finding_message(finding: dict) -> str:
+    model = finding["model"] or "モデル指定なし"
+    if finding["reason"] == "deprecated":
+        alternative = finding["alternative"] or "なし"
+        reason = f"廃止日 {finding['deprecation_date']}、代替候補 {alternative}"
+    else:
+        reason = "required でフォールバックなし"
+    return f"{model} — {reason}"
+
+
+def gitlab_code_quality(findings: list[dict]) -> list[dict]:
+    counters = defaultdict(int)
+    report = []
+    for finding in findings:
+        path = finding["path"]
+        reason = finding["reason"]
+        key = (path, reason, normalize(finding["model"] or ""))
+        # Line numbers are display locations, not identity. Distinguish repeated
+        # occurrences of the same rule and model within a file.
+        counters[key] += 1
+        identity = json.dumps(["model-pin-audit/v1", *key, counters[key]], ensure_ascii=True)
+        report.append({
+            "description": finding_message(finding),
+            "check_name": f"model-pin-audit.{reason}",
+            "fingerprint": hashlib.sha256(identity.encode("ascii")).hexdigest(),
+            "severity": "major" if reason == "deprecated" else "minor",
+            "location": {"path": path, "lines": {"begin": finding["line"]}},
+        })
+    return report
+
+
 class AuditArgumentParser(argparse.ArgumentParser):
     def __init__(self, *, json_errors: bool, **kwargs):
         super().__init__(**kwargs)
@@ -271,7 +303,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--deprecations", type=Path, default=DEFAULT_DEPRECATIONS)
     parser.add_argument("--within-days", type=int, default=30)
     parser.add_argument("--today")
-    parser.add_argument("--json", action="store_true")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--json", action="store_true")
+    formats.add_argument("--gitlab-code-quality", action="store_true", help="GitLab Code Quality 形式で出力")
     try:
         args = parser.parse_args(argv)
     except SystemExit as error:
@@ -283,17 +317,13 @@ def main(argv: list[str] | None = None) -> int:
         findings = audit(args.root, load_deprecations(args.deprecations), today, args.within_days)
         if args.json:
             print(json.dumps({"findings": findings}, ensure_ascii=False))
+        elif args.gitlab_code_quality:
+            print(json.dumps(gitlab_code_quality(findings), ensure_ascii=True))
         elif not findings:
             print("モデルピン監査: 検出事項なし")
         else:
             for finding in findings:
-                if finding["reason"] == "deprecated":
-                    alternative = finding["alternative"] or "なし"
-                    reason = f"廃止日 {finding['deprecation_date']}、代替候補 {alternative}"
-                else:
-                    reason = "required でフォールバックなし"
-                model = finding["model"] or "モデル指定なし"
-                print(f"{finding['path']}:{finding['line']} {model} — {reason}")
+                print(f"{finding['path']}:{finding['line']} {finding_message(finding)}")
     except (OSError, ValueError) as error:
         if args.json:
             print(json.dumps({"error": str(error), "findings": []}, ensure_ascii=False))
