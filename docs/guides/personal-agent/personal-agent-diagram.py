@@ -69,7 +69,7 @@ EDGES = [
     ("e18", "knowledge", "memory", "", [(250,1205),(250,1315)], None, False, False),
     ("e-session-statemachine", "session", "statemachine-use", "定型業務", [(1350,1145),(1500,1145)], (1450,1115), False, False),
     ("e-statemachine-store", "statemachine-use", "statemachine-store", "選択・作成", [(1660,1125),(1660,1015)], (1660,1070), False, False),
-    ("e-proposals-statemachine", "goalie-proposals", "statemachine-store", "承認後に作成・改善", [(1350,805),(1425,805),(1425,975),(1500,975)], (1425,920), False, False),
+    ("e-proposals-session", "goalie-proposals", "session", "承認後に作成・改善依頼", [(1350,805),(1425,805),(1425,1095),(1120,1095),(1120,1125)], (1425,920), False, False),
     ("e19", "session", "factory", "実行結果", [(1350,1185),(1425,1185),(1425,1355),(1500,1355)], (1425,1270), False, False),
     ("e20", "session", "issue", "必要時に作成・更新", [(1120,1205),(1120,1545),(720,1545),(720,1650)], (920,1545), False, False),
     ("e21", "factory", "mr", "ブランチ・MR", [(1660,1395),(1660,1650)], (1720,1520), False, False),
