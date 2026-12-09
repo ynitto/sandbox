@@ -296,3 +296,38 @@ def test_json_errors(tmp_path, capsys, args):
     result = json.loads(capsys.readouterr().out)
     assert result == {"error": result["error"], "findings": []}
     assert isinstance(result["error"], str) and result["error"]
+
+
+def test_gitlab_code_quality_reports_valid_locations_and_stable_fingerprints(tmp_path, capsys):
+    body = "model-policy: required\nmodels:\n  - Claude Fable 5\n  - claude-fable-5\n"
+    path = write_file(tmp_path, AGENT, f"---\n{body}---\n")
+    assert run_audit(tmp_path, "--gitlab-code-quality") == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [item["check_name"] for item in report] == [
+        "model-pin-audit.deprecated", "model-pin-audit.deprecated", "model-pin-audit.required_without_fallback",
+    ]
+    assert [item["location"] for item in report] == [
+        {"path": AGENT, "lines": {"begin": line}} for line in (4, 5, 4)
+    ]
+    assert [item["severity"] for item in report] == ["major", "major", "minor"]
+    assert "2026-12-14" in report[0]["description"]
+    fingerprints = [item["fingerprint"] for item in report]
+    assert len(set(fingerprints)) == 3
+    assert all(len(bytes.fromhex(value)) == 32 for value in fingerprints)
+
+    path.write_text(f"---\n# 説明を追加\n\n{body}---\n", encoding="utf-8")
+    assert run_audit(tmp_path, "--gitlab-code-quality") == 1
+    shifted = json.loads(capsys.readouterr().out)
+    assert [item["location"]["lines"]["begin"] for item in shifted] == [6, 7, 6]
+    assert [item["fingerprint"] for item in shifted] == fingerprints
+
+
+def test_gitlab_code_quality_only_emits_array_on_successful_audit(tmp_path, capsys):
+    assert run_audit(tmp_path, "--gitlab-code-quality") == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert run_audit(tmp_path, "--gitlab-code-quality", "--deprecations", str(tmp_path / "missing")) == 2
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert result.err
+    assert run_audit(tmp_path, "--gitlab-code-quality", "--json") == 2
+    assert capsys.readouterr().err
