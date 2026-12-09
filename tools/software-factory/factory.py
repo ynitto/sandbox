@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
@@ -21,19 +20,12 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from proposals import ProposalQueue, proposal_digest, proposal_from_result
 from safe_outputs import EXIT_CODE as SAFE_OUTPUT_EXIT_CODE, PendingWrite, SafeOutputs
 
 
 HERE = Path(__file__).resolve().parent
-SPECIALISTS = {
-    "design": "デザイン",
-    "enhancement": "機能改修",
-    "feature": "新機能",
-    "bugfix": "バグ・FIX",
-    "quality": "品質",
-}
-STAGES = {"implement", "review", "fix", "proposal"}
+REVIEW_ROLES = ("デザイン", "機能改修", "新機能", "バグ・FIX", "品質")
+STAGES = {"implement", "review", "fix"}
 PROGRESS = (
     "factory:implementing", "factory:mr-open", "factory:in-review",
     "factory:reviewed", "factory:failed",
@@ -189,17 +181,6 @@ class Config:
             or "\\" in pattern for pattern in self.sensitive_paths
         ):
             raise ConfigError("merge.sensitive_paths はリポジトリ相対の glob 配列が必要です")
-        proposals = values.get("proposals", {})
-        if not isinstance(proposals, dict):
-            raise ConfigError("proposals はオブジェクトが必要です")
-        self.proposal_limit = proposals.get("max_per_day", 0)
-        directory = proposals.get("approval_dir")
-        if type(self.proposal_limit) is not int or self.proposal_limit < 0:
-            raise ConfigError("proposals.max_per_day は 0 以上の整数が必要です")
-        if ((directory is not None or self.proposal_limit)
-                and (not isinstance(directory, str) or not directory.strip())):
-            raise ConfigError("proposals.approval_dir に承認専用の goalie フォルダを指定してください")
-        self.proposal_queue = ProposalQueue(Path(directory).resolve()) if directory else None
         self.poll_interval_sec = values["poll_interval_sec"]
         self.max_concurrent = values["max_concurrent"]
         self.review_enabled = values["review"]["enabled"]
@@ -317,26 +298,6 @@ def matches_path(path, pattern):
 
 
 class GitLabWrites:
-    def create_proposal_issue(self, repo, proposal, label):
-        ident = proposal["id"]
-        if self.safe_outputs is not None:
-            self.safe_outputs.check("create_proposal_issue", repo, ident)
-        marker = f"<!-- factory:proposal={ident} -->"
-        for page in range(1, 51):
-            issues = self._factory_request("GET", repo, "/issues", query={
-                "search": ident, "in": "description", "per_page": 100, "page": page,
-            })
-            for issue in issues:
-                if marker in (issue.get("description") or "").splitlines():
-                    return issue["iid"]
-            if len(issues) < 100:
-                break
-        else:
-            raise GitLabError("提案 Issue の既存確認に失敗しました")
-        body = {"title": proposal["title"], "description": f'{proposal["why"]}\n\n{marker}',
-                "labels": label}
-        return self._factory_request("POST", repo, "/issues", body=body)["iid"]
-
     def is_merged(self, repo, number, sha):
         with suppress(GitLabError):
             mr = self._factory_request("GET", repo, f"/merge_requests/{number}", kind="merge_requests")
@@ -844,7 +805,7 @@ class Journal:
         runs = {}
         for event in self.events:
             run_id = event["run_id"]
-            if event["event"] == "run_started":
+            if event["event"] == "run_started" and event["transition"] in STAGES:
                 runs[run_id] = event.copy()
             elif event["event"] == "job_submitted" and run_id in runs:
                 runs[run_id].update(job_id=event["job_id"], submitted_at=event["submitted_at"])
@@ -926,7 +887,7 @@ class Controller:
         self.clock = clock
         self.journal = Journal(config.journal, clock)
 
-    def poll(self, *, propose=False):
+    def poll(self):
         self.config.work_root.mkdir(parents=True, exist_ok=True)
         with poll_lock(self.config.work_root / "factory.lock", self.clock) as acquired:
             if not acquired:
@@ -946,15 +907,12 @@ class Controller:
                     if self._recover(run):
                         recovered.add((run["repository"], run["issue"]))
                 run = None
-                self._apply_proposal_decisions()
                 for repo in self.config.repositories:
                     for issue in self.gitlab.list_factory_issues(repo, self.config.label):
                         if (repo, issue["number"]) not in recovered:
                             issue_context = {"repository": repo, "issue": issue["number"]}
                             self._advance(repo, issue)
                             issue_context = {}
-                if propose:
-                    self._start_proposal()
                 code = 0
             except PendingWrite as error:
                 code = SAFE_OUTPUT_EXIT_CODE
@@ -987,7 +945,7 @@ class Controller:
             "repository", "target_type", "target", "issue", "transition", "input_revision",
             "run_id", "job_name", "mr", "idempotency_key", "work_dir",
         )}
-        for key in ("job_id", "specialist_review", "proposal_id", "role", "proposal_sequence"):
+        for key in ("job_id", "specialist_review"):
             if key in run:
                 fields[key] = run[key]
         fields.update(extra)
@@ -1021,9 +979,6 @@ class Controller:
                 and entry["job_name"] == run["job_name"] and entry["work_dir"] == run["work_dir"]
             }
             found = self.goalie.find_job_by_name(work_dir, run["job_name"], excluded_job_ids)
-            if found is None and run["transition"] == "proposal":
-                self._run_event("job_finished", run, exit_code=1, reason="interrupted_before_submit")
-                return True
             if found is None:
                 reason = "interrupted_before_submit"
                 self._fail(repo, issue, "ファクトリーの依頼投入が中断されました。受け箱を確認してください。", run)
@@ -1040,12 +995,6 @@ class Controller:
             return False
         code = {"ok": 0, "failed": 1, "not_picked": 3, "not_finished": 4, "missing": None}[kind]
         reason = kind
-        if run["transition"] == "proposal":
-            if kind == "ok":
-                reason = self._publish_proposal(run, outcome.body)
-                code = 1 if reason == "invalid_proposal" else 0
-            self._run_event("job_finished", run, exit_code=code, reason=reason)
-            return True
         if kind == "ok":
             if review:
                 saved = self._milestone(run, "review_posted")
@@ -1083,7 +1032,7 @@ class Controller:
                     sections = set(outcome.body.splitlines())
                     complete = (run.get("specialist_review") is True
                                 and "FACTORY-VERDICT: clear" in sections
-                                and all(f"### {role}" in sections for role in SPECIALISTS.values()))
+                                and all(f"### {role}" in sections for role in REVIEW_ROLES))
                     self._run_event("review_posted", run, verdict=verdict, specialists_complete=complete)
                 self._label(repo, issue, review_progress(verdict, complete), run)
             elif fix:
@@ -1210,7 +1159,8 @@ class Controller:
     def _orphan_jobs(self):
         seen = set()
         for entry in self.journal.events:
-            if entry["event"] != "job_finished" or entry["reason"] not in ("not_finished", "missing"):
+            if (entry["event"] != "job_finished" or entry["transition"] not in STAGES
+                    or entry["reason"] not in ("not_finished", "missing")):
                 continue
             directory = Path(entry["work_dir"])
             key = (directory, entry["job_id"])
@@ -1228,94 +1178,6 @@ class Controller:
         active = [*unresolved, *self._orphan_jobs()]
         return (len(active) < self.config.max_concurrent
                 and all(Path(run["work_dir"]) != work_dir for run in active))
-
-    def _specialist(self, role):
-        return (HERE / "tasks" / f"{role}.md").read_text(encoding="utf-8").strip()
-
-    def _start_proposal(self):
-        queue = self.config.proposal_queue
-        if not self.config.proposal_limit:
-            return
-        if not queue.initialized():
-            raise ConfigError("承認用 goalie フォルダを初期化してください")
-        starts = [entry for entry in self.journal.events
-                  if entry["event"] == "run_started" and entry["transition"] == "proposal"]
-        today = iso_time(self.clock())[:10]
-        if sum(entry["at"][:10] == today for entry in starts) >= self.config.proposal_limit:
-            return
-        repositories = self.config.repositories
-        roles = list(SPECIALISTS)
-        unresolved = self.journal.unresolved()
-        first = starts[-1]["proposal_sequence"] + 1 if starts else 0
-        for index in range(first, first + len(repositories)):
-            repo_index = index % len(repositories)
-            repo = repositories[repo_index]
-            work_dir = self.config.work_dir(repo)
-            if self._can_submit(work_dir, unresolved):
-                break
-        else:
-            return
-        role = roles[(index // len(repositories) + repo_index) % len(roles)]
-        run_id = uuid.uuid4().hex[:12]
-        ident = f"pfactory{run_id}"
-        requests = work_dir / ".factory" / "requests"
-        requests.mkdir(parents=True, exist_ok=True)
-        prompt = requests / f"{run_id}.md"
-        template = (HERE / "tasks" / "proposal.md").read_text(encoding="utf-8")
-        prompt.write_text(template.replace("{{REPO}}", repo).replace("{{SPECIALIST}}", self._specialist(role)),
-                          encoding="utf-8")
-        run = dict(repository=repo, target_type="proposal", target=ident, issue=None,
-                   transition="proposal", input_revision=None, run_id=run_id, job_name=f"factory-{ident}",
-                   mr=None, idempotency_key=[repo, ident], work_dir=str(work_dir), proposal_id=ident,
-                   role=role, proposal_sequence=index)
-        self._run_event("run_started", run)
-        self._submit(run, prompt)
-
-    def _publish_proposal(self, run, body):
-        if self._milestone(run, "proposal_queued"):
-            return "ok"
-        queue = self.config.proposal_queue
-        if queue is None:
-            return "proposal_queue_disabled"
-        try:
-            row = proposal_from_result(body, run["proposal_id"], run["at"])
-        except ValueError:
-            return "invalid_proposal"
-        if row is None:
-            return "no_proposal"
-        queue.publish(row)
-        self._run_event("proposal_queued", run, proposal_hash=proposal_digest(row),
-                        approval_dir=str(queue.directory))
-        return "ok"
-
-    def _proposal_records(self):
-        queue = self.config.proposal_queue
-        if queue is None:
-            return
-        completed = {entry["proposal_id"] for entry in self.journal.events
-                     if entry["event"] == "proposal_issue_created"}
-        for entry in self.journal.events:
-            if (entry["event"] == "proposal_queued" and entry["proposal_id"] not in completed
-                    and entry["approval_dir"] == str(queue.directory)):
-                try:
-                    row = queue.read(entry["proposal_id"])
-                except (OSError, ValueError):
-                    row = {}
-                yield entry, row
-
-    def _apply_proposal_decisions(self):
-        for entry, row in self._proposal_records():
-            repo = entry["repository"]
-            if repo not in self.config.repositories or not isinstance(row, dict):
-                continue
-            decision = row.get("decision")
-            if (row.get("status") != "approved" or row.get("auto") or not isinstance(decision, dict)
-                    or not all(isinstance(decision.get(key), str) and decision[key].strip()
-                               for key in ("at", "by", "reason"))
-                    or proposal_digest(row) != entry["proposal_hash"]):
-                continue
-            number = self.gitlab.create_proposal_issue(repo, row, self.config.label)
-            self._run_event("proposal_issue_created", entry, issue=number)
 
     def _automatic_merge(self, repo, issue, mr, sha):
         key = [repo, mr, "merge", sha]
@@ -1441,7 +1303,6 @@ class Controller:
         requests.mkdir(parents=True, exist_ok=True)
         variables = {"REPO": repo}
         if review:
-            variables["SPECIALISTS"] = "\n\n".join(self._specialist(role) for role in SPECIALISTS)
             diff = requests / f"{run_id}-diff.patch"
             diff.write_text(self.gitlab.mr_diff(repo, mr), encoding="utf-8")
             if self.gitlab.mr_head_sha(repo, mr) != revision:
@@ -1509,9 +1370,6 @@ class Controller:
         if self._milestone(run, "goalie_usage_reported"):
             self._run_event("job_finished", run, exit_code=2, reason="goalie_usage")
             return
-        if run["transition"] == "proposal":
-            self._run_event("job_finished", run, exit_code=2, reason="goalie_usage")
-            return
         message = "goalie が終了コード 2 を返しました。設定が変わるまで新規依頼を保留します。"
         if self.config.safe_outputs.enabled:
             self.gitlab.comment_issue(run["repository"], run["issue"], message)
@@ -1532,7 +1390,7 @@ class Controller:
             started = run.get("submitted_at", datetime.fromisoformat(run["at"]).timestamp())
             age = max(0, int(now - started))
             limit = self.config.stage_timeouts[run["transition"]]
-            target = run.get("proposal_id") or f"#{run['issue']}"
+            target = f"#{run['issue']}"
             warning = "（時間上限超過）" if age >= limit else ""
             print(f"  {run['repository']} {target} {run['transition']} "
                   f"run={run['run_id']} job={run.get('job_id', '未記録')} {age}秒{warning}")
@@ -1547,24 +1405,6 @@ class Controller:
                 print("  サイクルの進展がありません")
         else:
             print("最終サイクル: 実行記録なし")
-        if self.config.proposal_queue:
-            today = iso_time(now)[:10]
-            count = sum(entry["event"] == "run_started" and entry["transition"] == "proposal"
-                        and entry["at"][:10] == today for entry in self.journal.events)
-            print(f"本日の提案依頼（UTC）: {count}/{self.config.proposal_limit}")
-            records = Counter()
-            for entry, row in self._proposal_records():
-                if row is None:
-                    state = "欠落"
-                elif not isinstance(row, dict) or proposal_digest(row) != entry["proposal_hash"]:
-                    state = "内容不一致または読み取り異常"
-                else:
-                    state = row.get("status", "異常")
-                records[state] += 1
-                if state != "rejected":
-                    age = max(0, int(now - datetime.fromisoformat(entry["at"]).timestamp()))
-                    print(f"  {entry['proposal_id']} {entry['repository']} {state} / {age}秒経過")
-            print(f"  承認待ち: {records['pending']} / Issue 作成待ち: {records['approved']}")
         for repo in self.config.repositories:
             print(repo)
             for issue in self.gitlab.list_factory_issues(repo, self.config.label):
@@ -1598,9 +1438,8 @@ def main(argv=None):
     init = commands.add_parser("init", help="設定の雛形を書く")
     init.add_argument("--force", action="store_true")
     poll = commands.add_parser("poll", aliases=["run-once"], help="1 サイクル実行する")
-    propose = commands.add_parser("propose", help="照合と改善提案の定期実行")
     status = commands.add_parser("status", help="現在の状態を表示する")
-    for command in (init, poll, propose, status):
+    for command in (init, poll, status):
         command.add_argument("--config", type=Path, default=HERE / "factory.json")
     args = parser.parse_args(argv)
     try:
@@ -1626,7 +1465,7 @@ def main(argv=None):
             if args.command == "status":
                 controller.status()
             else:
-                controller.poll(propose=args.command == "propose")
+                controller.poll()
     except PendingWrite as error:
         print(error, file=sys.stderr)
         return SAFE_OUTPUT_EXIT_CODE

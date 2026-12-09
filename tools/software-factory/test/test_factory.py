@@ -22,7 +22,7 @@ with patch.object(sys, "path", [str(SOURCE.parent), *sys.path]):
 
 CLEAR_REVIEW = "\n".join([
     "FACTORY-VERDICT: clear",
-    *(f"### {role}\n指摘はありません" for role in factory.SPECIALISTS.values()),
+    *(f"### {role}\n指摘はありません" for role in factory.REVIEW_ROLES),
 ])
 
 
@@ -433,7 +433,7 @@ class ControllerTests(unittest.TestCase):
         mr = self.open_mr()
         self.gitlab.checks = "success"
         self.poll()
-        self.goalie.finish("job-2", "FACTORY-VERDICT: major\n- [重大] 修正してください")
+        self.goalie.finish("job-2", "FACTORY-VERDICT: major\n- [重要] 修正してください")
         self.poll()
         self.assert_progress("factory:failed")
         return mr
@@ -865,8 +865,10 @@ class ControllerTests(unittest.TestCase):
         self.gitlab.checks = "success"
         self.gitlab.merge_if_eligible = Mock()
         self.poll()
+        self.assertEqual([name for _, _, name in self.goalie.calls],
+                         ["factory-impl-1", "factory-review-42"])
         prompt = self.goalie.calls[-1][1].read_text(encoding="utf-8")
-        for role in factory.SPECIALISTS.values():
+        for role in factory.REVIEW_ROLES:
             self.assertIn(f"### {role}", prompt)
         self.goalie.finish("job-2", "FACTORY-VERDICT: clear\n- [重要] file:1 — 互換性破壊")
         self.poll()
@@ -939,94 +941,52 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(len(self.gitlab.mr_comments), 1)
         self.assertEqual(len(self.goalie.calls), 2)
 
-    def enable_proposals(self, limit):
-        approval = self.root / "approvals"
-        goalie = SOURCE.parents[1] / "goalie" / "goalie.py"
-        command = [sys.executable, str(goalie)]
-        subprocess.run([*command, "init", "--dir", str(approval)], check=True, capture_output=True)
-        self.gitlab.issues.clear()
-        self.values["proposals"] = {"max_per_day": limit, "approval_dir": str(approval)}
-        return approval, command
-
-    def test_goalie_proposals_approval_is_required_for_existing_issue_path(self):
-        approval, command = self.enable_proposals(1)
-        created = []
-
-        def create(repo, proposal, label):
-            created.append((repo, proposal["id"], label))
-            self.gitlab.add_issue(7)
-            return 7
-
-        self.gitlab.create_proposal_issue = create
-        self.controller().poll(propose=True)
-        body = json.dumps({"title": "改善", "why": "現状と検証条件", "file": "README.md"})
-        self.goalie.finish("job-1", body)
+    def test_manual_merge_with_minor_findings_does_not_start_fix(self):
+        self.values["fix"]["enabled"] = True
+        mr = self.open_mr()
+        self.assertTrue(mr["isDraft"])
+        self.gitlab.checks = "success"
+        self.gitlab.merge_if_eligible = Mock()
         self.poll()
-        self.controller().poll(propose=True)
-        self.assertEqual(len(self.goalie.calls), 1)
-
-        def proposals(*args):
-            return subprocess.run([*command, "proposals", *args, "--dir", str(approval)],
-                                  check=True, capture_output=True, encoding="utf-8").stdout
-
-        row, = json.loads(proposals("list", "--json"))
-        self.assertEqual(row["status"], "pending")
-        self.assertFalse(created)
-        proposals("approve", row["id"], "--reason", "内容を確認")
+        report = CLEAR_REVIEW.replace("指摘はありません", "- [軽微] file:1 — 表記を統一", 1)
+        self.goalie.finish("job-2", report)
         self.poll()
         self.poll()
-        self.assertEqual(created, [(self.values["repositories"][0], row["id"], "factory")])
-        self.assertEqual(self.goalie.calls[-1][2], "factory-impl-7")
-        self.assertNotIn("現状と検証条件", (self.root / "journal.jsonl").read_text(encoding="utf-8"))
+        self.assert_progress("factory:reviewed")
+        self.assertIn("[軽微]", self.gitlab.mr_comments[0][1])
+        self.assertEqual(len(self.goalie.calls), 2)
+        self.gitlab.merge_if_eligible.assert_not_called()
 
-    def test_rejected_and_edited_proposals_do_not_create_issues(self):
-        approval, command = self.enable_proposals(3)
-        self.gitlab.create_proposal_issue = Mock()
-        roles = []
-        for index in range(1, 4):
-            controller = self.controller()
-            controller.poll(propose=True)
-            run, = controller.journal.unresolved()
-            roles.append(run["role"])
-            self.goalie.finish(f"job-{index}", json.dumps({
-                "title": f"改善 {index}", "why": "完了条件", "file": "README.md",
-            }))
-            self.poll()
-            operation = "reject" if index == 1 else "approve"
-            if index == 3:
-                continue
-            subprocess.run([*command, "proposals", operation, run["proposal_id"], "--reason", "確認済み",
-                            "--dir", str(approval)], check=True, capture_output=True)
-            if index == 2:
-                record = approval / ".goalie" / "discovery" / "proposals" / f'{run["proposal_id"]}.json'
-                row = json.loads(record.read_text(encoding="utf-8"))
-                row["why"] = "承認後に書き換えた本文"
-                record.write_text(json.dumps(row), encoding="utf-8")
-        self.poll()
-        self.assertEqual(roles, list(factory.SPECIALISTS)[:3])
-        self.gitlab.create_proposal_issue.assert_not_called()
-
-    def test_proposal_and_implementation_share_slots_and_use_stage_timeout(self):
-        self.enable_proposals(2)
-        self.values["stage_timeout_sec"] = {"proposal": 10}
+    def test_review_timeout_and_remaining_job_use_global_slot(self):
+        self.values["stage_timeout_sec"] = {"review": 10}
         self.values["max_concurrent"] = 1
+        self.gitlab.add_issue(1, repository=self.values["repositories"][0])
         other = "group/other"
         self.values["repositories"].append(other)
-        self.controller().poll(propose=True)
-        job_id = "job-1"
-        running = self.goalie.path(job_id, "running")
-        running.parent.mkdir(parents=True)
-        self.goalie.path(job_id, "pending").replace(running)
+        self.open_mr()
+        self.gitlab.checks = "success"
+        self.poll()
+        self.goalie.path("job-2", "pending").unlink()
+        self.goalie.write("job-2", "running", "request")
         self.gitlab.add_issue(2, repository=other)
-        self.now += 11
-        journal = self.poll()
-        self.assertIn("not_finished", [entry["reason"] for entry in journal.events])
-        self.assertEqual(len(self.goalie.calls), 1)
+        self.now += 10
+
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.controller().status()
-        self.assertIn("残存ジョブ", output.getvalue())
-        self.goalie.path(job_id, "running").unlink()
+        self.assertIn("review", output.getvalue())
+        self.assertIn("10秒（時間上限超過）", output.getvalue())
+
+        journal = self.poll()
+        self.assert_progress("factory:failed")
+        self.assertIn("not_finished", [entry["reason"] for entry in journal.events])
+        self.assertEqual(len(self.goalie.calls), 2)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.controller().status()
+        self.assertIn("残存ジョブ: group/project review job=job-2", output.getvalue())
+
+        self.goalie.path("job-2", "running").unlink()
         self.poll()
         self.assertEqual(self.goalie.calls[-1][2], "factory-impl-2")
 
@@ -1100,25 +1060,6 @@ class ControllerTests(unittest.TestCase):
         self.assert_progress("factory:failed")
         self.poll()
         self.assertEqual(len(self.goalie.calls), 1)
-
-
-class ProposalQueueTests(unittest.TestCase):
-    def test_publish_preserves_proposal_and_only_cleans_up_failed_replace(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "state.json").write_text("{}", encoding="utf-8")
-            queue = factory.ProposalQueue(root)
-            row = {"id": "proposal-1", "title": "改善"}
-
-            with patch.object(Path, "replace", side_effect=OSError("replace failed")):
-                with self.assertRaisesRegex(OSError, "replace failed"):
-                    queue.publish(row)
-            self.assertEqual(list(queue.folder.iterdir()), [])
-
-            with patch.object(Path, "unlink", side_effect=AssertionError("unexpected cleanup")):
-                queue.publish(row)
-            self.assertEqual(queue.read(row["id"]), row)
-            self.assertEqual(list(queue.folder.iterdir()), [queue.folder / "proposal-1.json"])
 
 
 class FakeTransport:
@@ -1197,17 +1138,6 @@ class ClientTests(unittest.TestCase):
         self.assertIn("safe_outputs", factory.GitLabClient(transport, gate).merge_if_eligible(
             "group/project", 42, "head", ["private/**"]))
         self.assertTrue(all(call[0] == "GET" for call in transport.calls))
-
-    def test_approved_proposal_issue_has_retry_marker_and_configured_label(self):
-        row = {"id": "pfactory123456789abc", "title": "改善", "why": "完了条件"}
-        transport = FakeTransport([], {"iid": 7},
-                                  [{"iid": 7, "description": "完了条件\n\n<!-- factory:proposal=pfactory123456789abc -->"}])
-        client = factory.GitLabClient(transport)
-        self.assertEqual(client.create_proposal_issue("group/project", row, "factory"), 7)
-        self.assertEqual(client.create_proposal_issue("group/project", row, "factory"), 7)
-        post, = [call for call in transport.calls if call[0] == "POST"]
-        self.assertEqual(post[3]["labels"], "factory")
-        self.assertIn(row["id"], post[3]["description"])
 
     def test_find_review_comment_matches_marker_and_sha_across_pages(self):
         matching = "<!-- factory:review run=abc sha=target -->\nレビュー結果"
@@ -1409,6 +1339,15 @@ class ClientTests(unittest.TestCase):
 
 
 class CliAndFormattingTests(unittest.TestCase):
+    def test_stage_timeouts_override_only_the_configured_stages(self):
+        values = json.loads((SOURCE.parent / "factory.example.json").read_text(encoding="utf-8"))
+        values.update(job_timeout_sec=60, stage_timeout_sec={"review": 10, "fix": 20})
+        self.assertEqual(factory.Config(values).stage_timeouts,
+                         {"implement": 60, "review": 10, "fix": 20})
+        for timeouts in ({"unknown": 10}, {"review": 0}, {"fix": True}, {"implement": float("inf")}):
+            with self.subTest(timeouts=timeouts), self.assertRaisesRegex(factory.ConfigError, "stage_timeout_sec"):
+                factory.Config({**values, "stage_timeout_sec": timeouts})
+
     def test_fix_max_rounds_defaults_and_rejects_invalid_values(self):
         values = json.loads((SOURCE.parent / "factory.example.json").read_text(encoding="utf-8"))
         values["fix"] = {"enabled": False}

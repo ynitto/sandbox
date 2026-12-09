@@ -1,6 +1,6 @@
 # ソフトウェアファクトリー Phase 2
 
-Dagu から定期実行するコントローラーが、社内セルフホスト GitLab の `factory` ラベル付き Issue を処理します。実装・レビュー・修正・改善提案は goalie の受け箱を通じてローカルの Copilot アプリに依頼します。コントローラーは Python 3.9 以上の標準ライブラリで動作します。GitLab REST API v4 への問い合わせは、change-watch に任せる（推奨）か、`urllib` で直接呼び出します。GitLab CI の結果を確認し、5役のレビュー結果を MR のノートに投稿します。マージは既定で手動です。条件を満たした MR の自動マージも選べます。
+Dagu から定期実行するコントローラーが、社内セルフホスト GitLab の `factory` ラベル付き Issue を処理します。実装・レビュー・修正は goalie の受け箱を通じてローカルの Copilot アプリに依頼します。コントローラーは Python 3.9 以上の標準ライブラリで動作します。GitLab REST API v4 への問い合わせは、change-watch に任せる（推奨）か、`urllib` で直接呼び出します。GitLab CI の結果を確認し、5役の観点を含むレビュー結果を MR のノートに投稿します。マージは既定で手動です。条件を満たした MR の自動マージも選べます。
 
 このツール自体の開発・単体テスト CI は sandbox（GitHub）で行います。
 
@@ -13,7 +13,6 @@ Dagu から定期実行するコントローラーが、社内セルフホスト
 | `factory.example.json` | `init` が書き出す設定の雛形 |
 | `tasks/implement.md`、`tasks/review.md`、`tasks/fix.md` | Copilot アプリへの依頼文の雛形 |
 | `dags/factory-controller.example.yaml` | 5 分ごとにポーリングする Dagu の設定例 |
-| `dags/factory-proposals.example.yaml` | 1 時間ごとに改善提案を依頼する Dagu の設定例 |
 | `change-watch.example.yaml` | GitLab の問い合わせを change-watch に任せるときの取得元の例 |
 | `test/test_factory.py` | 外部コマンドやネットワークを使わない単体テスト |
 | `test/test_change_watch.py` | 本物の change-watch を偽の GitLab につないで確かめる結合テスト |
@@ -35,20 +34,18 @@ Dagu から定期実行するコントローラーが、社内セルフホスト
 | `change_watch` | GitLab への問い合わせを change-watch に任せるときに書く。下の「GitLab への問い合わせを change-watch にまとめる」 |
 | `label` | 対象を示すラベル。雛形では `factory` |
 | `poll_interval_sec` | Dagu の poll 間隔（秒）。`status` ではその 2 倍を過ぎたサイクルを表示 |
-| `max_concurrent` | 全リポジトリにまたがる未解決の実行の上限。作業フォルダごとの上限は 1 件 |
+| `max_concurrent` | 実装・レビュー・修正で共有する全リポジトリの同時実行上限。作業フォルダごとの上限は 1 件。タイムアウト後に受け箱に残ったジョブも実行枠を使う |
 | `work_root` | 作業フォルダの親。既定の作業フォルダは `<work_root>/<リポジトリ名>`。ロックもこの配下に置く |
 | `work_dirs` | リポジトリごとの作業フォルダ上書き。省略可 |
 | `goalie_py` | `goalie.py` のパス |
 | `job_timeout_sec` | goalie のジョブごとの既定タイムアウト（秒） |
-| `stage_timeout_sec` | `implement`、`review`、`fix`、`proposal` の秒数を個別に上書き。例は `{"review": 900, "proposal": 600}` |
-| `proposals.max_per_day` | UTC の日付ごとの提案依頼上限。結果なし・失敗も依頼として数える。既定の `0` は新規依頼を停止 |
-| `proposals.approval_dir` | `goalie init` で作った承認専用フォルダ |
+| `stage_timeout_sec` | `implement`、`review`、`fix` の秒数を正の値で個別に上書き。例は `{"review": 900, "fix": 1800}`。未指定の工程は `job_timeout_sec` を使用 |
 | `merge.mode` | `"auto"` または `"manual"`（既定） |
 | `merge.sensitive_paths` | 自動マージを手動に回すファイルのリポジトリ相対 glob 配列 |
 | `review.enabled` | CI 成功後にレビューを依頼するか |
 | `fix.enabled` | レビューの `[重要]` 指摘に対する修正を自動で依頼するか。雛形では `false` |
-| `fix.max_rounds` | Issue ごとの修正ジョブ投入上限。1〜3 の整数で、既定値は 3 |
-| `safe_outputs` | コメント・push・提案 Issue 作成・自動マージの許可宣言。省略可、既定は無効 |
+| `fix.max_rounds` | Issue ごとの修正ループ上限。1〜3 の整数で、既定値は 3 |
+| `safe_outputs` | コメント・push・自動マージの許可宣言。省略可、既定は無効 |
 | `journal` | 追記型の JSONL ジャーナルのパス |
 
 ## safe-outputs ゲート
@@ -81,7 +78,7 @@ Dagu から定期実行するコントローラーが、社内セルフホスト
 
 判定には送信直前にクライアントが持つ操作と宛先を使います。実行ログの `command` は通常のシェル操作や報告本文と区別して安全に再実行できる情報を持たず、Copilot アプリから goalie に返るジョブ結果も状態と報告本文です。ログの文字列や報告本文を推測で判定することによる誤検知を避け、照合する対象や push 先を確定できないときは保留します。change-watch/eval の実行ログ評価は、実行後の採点として引き続き使えます。
 
-直接接続と change-watch 経由のどちらでも、GitLab コメント、push、提案 Issue 作成、自動マージに適用します。進捗ラベルの更新・ドラフト MR の作成、goalie のハブ通知、Copilot アプリが直接実行するコマンドは対象外です。ドラフト MR の作成は許可された push の後に行い、本文は定型の `Closes #N` とマーカーだけです。進捗ラベルが伝えるのは運用状態だけで、本文やブランチの流出経路にはなりません。goalie の受け箱はアプリへの投入と結果の受領を扱うため、アプリ側の送信前に介入できません。GitLab の接続設定とローカルの Git 設定・フックは信頼する前提です。
+直接接続と change-watch 経由のどちらでも、GitLab コメント、push、自動マージに適用します。進捗ラベルの更新・ドラフト MR の作成、goalie のハブ通知、Copilot アプリが直接実行するコマンドは対象外です。ドラフト MR の作成は許可された push の後に行い、本文は定型の `Closes #N` とマーカーだけです。進捗ラベルが伝えるのは運用状態だけで、本文やブランチの流出経路にはなりません。goalie の受け箱はアプリへの投入と結果の受領を扱うため、アプリ側の送信前に介入できません。GitLab の接続設定とローカルの Git 設定・フックは信頼する前提です。
 
 ## GitLab への問い合わせを change-watch にまとめる
 
@@ -162,32 +159,20 @@ python tools/software-factory/factory.py status --config path/to/factory.json
 | 4 相当 | `factory:failed` にし、Issue に受け箱の確認を依頼する。依頼ファイルが残る作業フォルダへの新規投入は待つ |
 | `missing` | 結果不明として `factory:failed` にし、Issue に受け箱の確認を依頼する |
 
-## 5役のレビューと改善提案
+## 5役の観点によるレビュー
 
-`tasks/` のデザイン、機能改修、新機能、バグ・FIX、品質のプロンプトを使います。レビューは Copilot アプリへの1件の依頼に5役の観点を含め、役ごとに `[重要]` または `[軽微]` の指摘を返します。`[重要]` がある場合だけ、設定に従って修正ループに進みます。従来の `[重大]` と `FACTORY-VERDICT: major` も同じ判定に含みます。
-
-改善提案ではリポジトリごとに担当を交代し、1回の依頼で最大1件を作ります。承認用フォルダを初期化し、例えば `"proposals": {"max_per_day": 3, "approval_dir": "C:/work/factory/approvals"}` を設定します。
-
-```sh
-python tools/goalie/goalie.py init --dir C:/work/factory/approvals
-python tools/software-factory/factory.py propose --config path/to/factory.json
-python tools/goalie/goalie.py proposals list --dir C:/work/factory/approvals
-python tools/goalie/goalie.py proposals show --dir C:/work/factory/approvals <ID>
-python tools/goalie/goalie.py proposals approve --dir C:/work/factory/approvals <ID> --reason "提案内容を確認"
-```
-
-却下には `proposals reject` を使います。承認用フォルダは `proposals` コマンド専用とし、goalie の `act` や `cycle` の巡回対象から外します。次の `poll` で承認時の内容を照合し、承認済み提案を `factory` ラベル（設定の `label`）付き Issue にします。以降は通常の Issue として処理します。生成を定期化するには提案用 DAG を通常の poll 用 DAG と同じ設定ファイルで登録します。実装・レビュー・修正・提案は `max_concurrent` を共有し、同じ作業フォルダでは一度に1件ずつ実行します。時間切れのジョブが受け箱に残っている間も実行枠を使います。
+Copilot アプリの1セッションでデザイン、機能改修、新機能、バグ・FIX、品質の観点を確認し、役ごとに `[重要]` または `[軽微]` の指摘を返します。`[重要]` がある場合は、修正を有効にしていれば修正ループに進みます。`[軽微]` の指摘は MR に記録します。従来の `[重大]` と `FACTORY-VERDICT: major` も重要判定として扱います。
 
 ## マージの設定
 
 - `manual` ではドラフト MR を作成し、人が確認してマージします。
-- `auto` では通常の MR を作成します。対象 head の CI が成功し、対象ブランチの現在の先端が head に含まれ、同じ head を5役が確認して `[重要]` が無く、要確認ファイルが変更されていない場合に GitLab API でマージします。GitLab には確認済みのソース SHA を渡します。
+- `auto` では通常の MR を作成します。対象 head の CI が成功し、対象ブランチの現在の先端が head に含まれ、同じ head のレビューで5役の観点を確認し、`[重要]` が無く、要確認ファイルが変更されていない場合に GitLab API でマージします。GitLab には確認済みのソース SHA を渡します。
 - 対象ブランチが API の照合後に進んだ場合も GitLab 側でマージを拒否できるよう、プロジェクトでは fast-forward または semi-linear を選び、自動 rebase を無効にし、パイプライン成功を必須にして skipped のマージ許可を無効にします。[GitLab のマージ方式](https://docs.gitlab.com/user/project/merge_requests/methods/)
 - 条件を満たさない場合は MR のノートに理由を残して手動に回します。ドラフトの解除は人が行います。`sensitive_paths` の `*` はパス区切りをまたがず、`**` は0段以上のディレクトリに一致します。リネームや削除では変更前のパスも照合します。
-- safe-outputs を有効にする場合は、提案 Issue 作成に `create_proposal_issue`（対象は提案 ID または `*`）、自動マージに `merge_mr`（対象は MR 番号または `*`）を宣言します。自動マージが未許可の場合は手動に回り、理由の投稿には `comment_mr` を使います。
+- safe-outputs を有効にする場合は、自動マージに `merge_mr`（対象は MR 番号または `*`）を宣言します。自動マージが未許可の場合は手動に回り、理由の投稿には `comment_mr` を使います。
 
 ## 監視と検証
 
-`status` は最終サイクルの経過時間と終了コード、タイムアウト超過、受け箱に残るジョブ、提案の承認待ち・Issue 作成待ち、Issue の更新からの経過秒数、MR・CI、直近のジャーナルを表示します。工程ごとのタイムアウトは `poll` または `propose` が受け箱を照合するときに判定します。
+`status` は最終サイクルの経過時間と終了コード、タイムアウト超過、受け箱に残るジョブ、Issue の更新からの経過秒数、MR・CI、直近のジャーナルを表示します。工程ごとのタイムアウトは `poll` が受け箱を照合するときに判定します。
 
 `python -m unittest discover -s tools/software-factory/test` で単体テストと change-watch との結合テストを実行できます。実 GitLab、実 Copilot アプリ、実 Dagu での連携は未検証です。
