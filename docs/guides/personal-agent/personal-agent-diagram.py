@@ -37,9 +37,8 @@ BOXES = {
     "goalie-proposals": ("local", "goalie proposals", "提案確認・採否", 1030, 745, "program"),
     "discovery-store": ("local", ".goalie/discovery", "候補・提案・履歴", 1500, 745, "storage"),
     "jobs": ("local", ".copilot-jobs", "依頼・結果・振り先索引", 90, 935, "storage"),
-    "goalie-job": ("local", "goalie job", "依頼取得・結果記録", 560, 935, "program"),
+    "goalie-job": ("local", "goalie job", "依頼取得・結果記録・実行先判定", 560, 935, "program"),
     "copilot": ("local", "github copilot", "定期実行・依頼取得", 1030, 935, "program"),
-    "engine-switch": ("local", "goalie 実行先切替", "zero-token ゲート・予算判定", 1030, 1125, "program"),
     "kiro": ("local", "Kiro CLI", "判断工程", 560, 1285, "program"),
     "statemachine-store": ("local", ".statemachine", "定型業務の定義", 1500, 935, "storage"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 90, 1465, "program"),
@@ -65,10 +64,8 @@ EDGES = [
     ("e13", "goalie-job", "sync", "結果JSON", [(640,1015),(640,1045),(55,1045),(55,425),(90,425)], (350,1045), False, False),
     ("e14", "jobs", "goalie-job", "next・結果記録", [(410,975),(560,975)], (485,950), False, True),
     ("e14-request", "goalie-job", "copilot", "依頼", [(880,975),(1030,975)], (955,950), False, False),
-    ("e-engine-switch", "goalie-job", "engine-switch", "工程別に判定", [(880,1005),(960,1005),(960,1165),(1030,1165)], (900,1105), False, False),
-    ("e15", "engine-switch", "copilot", "予算不足等→定期実行が取得", [(1120,1125),(1120,1015)], (1180,1070), True, False),
     ("e-copilot-session", "copilot", "session", "フォルダ作業を起動", [(1350,995),(1390,995),(1390,1505),(1350,1505)], (1390,1240), False, False),
-    ("e-engine-kiro", "engine-switch", "kiro", "ゲート通過・予算確保", [(1030,1165),(720,1165),(720,1285)], (845,1140), False, False),
+    ("e-engine-kiro", "goalie-job", "kiro", "ゲート通過・予算確保", [(720,1015),(720,1285)], (720,1150), False, False),
     ("e-kiro-fallback", "kiro", "goalie-job", "失敗・上限→待ち行列へ戻す", [(620,1365),(620,1420),(480,1420),(480,1005),(560,1005)], (480,1240), True, False),
     ("e-kiro-result", "kiro", "goalie-job", "判断結果・使用量", [(560,1325),(510,1325),(510,995),(560,995)], (440,1215), False, False),
     ("e16", "session", "goalie-job", "finish", [(1300,1465),(1300,1390),(1370,1390),(1370,1055),(760,1055),(760,1015)], (925,1055), False, False),
@@ -157,7 +154,8 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     fill = AUTONOMOUS_FILL if bid in AUTONOMOUS else PROGRAM if kind == "program" else STORAGE
     d.rounded_rectangle((x, y, x + BOX_W, y + BOX_H), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
-    text_center((x, y, x + BOX_W, y + BOX_H), f"{line1}\n{line2}", 23, False)
+    text_size = 20 if bid == "goalie-job" else 23
+    text_center((x, y, x + BOX_W, y + BOX_H), f"{line1}\n{line2}", text_size, False)
 
 for _, _, _, label, points, label_pos, dashed, bidirectional in EDGES:
     draw_arrow(points, label, label_pos, dashed, bidirectional)

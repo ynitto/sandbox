@@ -61,14 +61,11 @@
         <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs&lt;/b&gt;&lt;br&gt;依頼・結果・振り先索引" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="50" y="630" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="goalie-job" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;依頼取得・結果記録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="goalie-job" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;依頼取得・結果記録・実行先判定" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="520" y="630" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="copilot" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;定期実行・依頼取得" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="990" y="630" width="320" height="80" as="geometry" />
-        </mxCell>
-        <mxCell id="engine-switch" value="&lt;b&gt;goalie 実行先切替&lt;/b&gt;&lt;br&gt;zero-token ゲート・予算判定" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="990" y="820" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="kiro" value="&lt;b&gt;Kiro CLI&lt;/b&gt;&lt;br&gt;判断工程" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="520" y="980" width="320" height="80" as="geometry" />
@@ -165,18 +162,6 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-engine-switch" value="工程別に判定" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.875;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="goalie-job" target="engine-switch">
-          <mxGeometry relative="1" x="0.161" as="geometry">
-            <Array as="points">
-              <mxPoint x="960" y="1005" />
-              <mxPoint x="960" y="1165" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e15" value="予算不足等→定期実行が取得" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.28125;exitY=0;entryX=0.28125;entryY=1;jumpStyle=arc;dashed=1;" edge="1" parent="1" source="engine-switch" target="copilot">
-          <mxGeometry relative="1" x="0.0" as="geometry">
-          </mxGeometry>
-        </mxCell>
         <mxCell id="e-copilot-session" value="フォルダ作業を起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.75;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="session">
           <mxGeometry relative="1" x="-0.034" as="geometry">
             <Array as="points">
@@ -185,11 +170,8 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-engine-kiro" value="ゲート通過・予算確保" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="engine-switch" target="kiro">
-          <mxGeometry relative="1" x="-0.14" as="geometry">
-            <Array as="points">
-              <mxPoint x="720" y="1165" />
-            </Array>
+        <mxCell id="e-engine-kiro" value="ゲート通過・予算確保" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="goalie-job" target="kiro">
+          <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
         <mxCell id="e-kiro-fallback" value="失敗・上限→待ち行列へ戻す" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.1875;exitY=1;entryX=0;entryY=0.875;jumpStyle=arc;dashed=1;" edge="1" parent="1" source="kiro" target="goalie-job">

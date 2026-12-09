@@ -85,6 +85,7 @@ Kiro は「判断の質が結果を左右し、入力を小さく絞れる工程
 | `proposal_evaluation` | Discovery 提案評価 | Kiro。候補要約を渡し、既存の採否・承認に戻す |
 | `investigation` | 難しい調査・原因分析 | Kiro。失敗ログの抜粋と判明事項を渡す |
 
+工程ごとの実行先判定は既存の `goalie job` の振り分け処理に組み込む。独立したサブコマンドは設けない。
 goalie が既存の依頼・承認状態から工程を決める。依頼本文で実行先を指定させない。
 最初に `force_copilot: true` を評価し、全工程を Copilot に固定する。
 通常時は宛先の `stage_engines` → ハブの `engine_switch.stage_engines` →
