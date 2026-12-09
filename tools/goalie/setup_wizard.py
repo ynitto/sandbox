@@ -26,7 +26,8 @@ GOALIE_MODULES = (
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
-PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use")
+PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
+KNOWLEDGE_DIRS = ("persona", "memory", "atom", "topic", "memo", "shared", "meta")
 REPORT_HEADING = "# パーソナルエージェント初期設定レポート\n"
 
 
@@ -198,6 +199,19 @@ def render_dag(
         replacements['command: "/home/you/.local/bin/change-watch"\n      args:'] = change_watch
     pattern = "|".join(re.escape(key) for key in sorted(replacements, key=len, reverse=True))
     return re.sub(pattern, replace, template)
+
+
+def render_harvest_dag(hub: Path, goalie: Path, python: Path) -> str:
+    template = (HERE / "dags/goalie-harvest.example.yaml").read_text(encoding="utf-8")
+    template = template[template.index("description:"):]
+    replacements = {
+        '"目標「見積り」の発見候補を拾う"': '"ハブの発見候補を拾う"',
+        '"C:/work/goals/estimate"': json.dumps(hub.as_posix(), ensure_ascii=False),
+        '"C:/tools/goalie/goalie.py"': json.dumps(goalie.as_posix(), ensure_ascii=False),
+        "command: python": "command: " + json.dumps(python.as_posix(), ensure_ascii=False),
+    }
+    pattern = "|".join(map(re.escape, replacements))
+    return re.sub(pattern, lambda match: replacements[match[0]], template)
 
 
 class Wizard:
@@ -567,25 +581,34 @@ class Wizard:
         self.note_external("Dagu YAML の配置先", directory)
         dag = directory / "agent-cycle.yaml"
         self.note(f"Dagu YAML {dag}。")
-        if not supports_proposal_sync(self.hub):
-            self.note("提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。")
+        contents = {
+            dag: render_dag(
+                self.hub, self.sync_path, self.artifacts, self.config, self.change_watch,
+                self.goalie_path, self.python, self.bridge,
+            ),
+        }
+        if supports_proposal_sync(self.hub):
+            harvest = directory / "goalie-harvest.yaml"
+            self.note(f"Dagu YAML {harvest}（毎朝 8 時）。")
+            contents[harvest] = render_harvest_dag(self.hub, self.goalie_path, self.python)
+        else:
+            self.note("ハブがワークスペースまたは目標の場合に goalie-harvest.yaml を生成します。")
+            self.note("提案同期と harvest を使うには、ハブをワークスペース化してウィザードを再実行します。")
         self.note("同期フォルダと設定を確認してから、生成した YAML を Dagu の DAG ディレクトリへ登録します。")
         self.note("Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。")
-        content = render_dag(
-            self.hub, self.sync_path, self.artifacts, self.config, self.change_watch,
-            self.goalie_path, self.python, self.bridge,
-        )
         submitted = self.box / "submitted.json"
 
         def create():
             directory.mkdir(parents=True, exist_ok=True)
-            status = self.generated_file(dag, content)
+            statuses = [self.generated_file(path, content) for path, content in contents.items()]
             create_file(submitted, "{}\n")
-            return status
+            return "差分確認" if "差分確認" in statuses else "済"
 
-        matches = generated_matches(dag, content)
+        matches = all(generated_matches(path, content) for path, content in contents.items())
         if self.read_only and not matches:
-            return self.generated_file(dag, content)
+            for path, content in contents.items():
+                self.generated_file(path, content)
+            return "実行予定" if self.args.dry_run else "未設定"
         return self.configured("dagu", str(directory), matches and submitted.is_file(), create)
 
     def copilot(self) -> str:
@@ -649,30 +672,75 @@ class Wizard:
             ready = present and ready
         return ready
 
+    def skill_registry_update(self, path: Path, defaults: dict) -> dict | None:
+        info = path_stat(path)
+        if info is not None and not stat.S_ISREG(info.st_mode):
+            raise ValueError("通常のファイルが必要です")
+        data = read_object(path, {})
+        configs = data.setdefault("skill_configs", {})
+        if not isinstance(configs, dict):
+            raise ValueError("skill_configs はオブジェクトにしてください")
+        changed = False
+        for name, default in defaults.items():
+            config = configs.setdefault(name, {})
+            if not isinstance(config, dict):
+                raise ValueError(f"skill_configs.{name} はオブジェクトにしてください")
+            missing = {key: value for key, value in default.items() if key not in config}
+            if missing:
+                config.update(missing)
+                changed = True
+        return data if changed else None
+
+    def configure_skill_registry(self, path: Path, defaults: dict) -> str:
+        try:
+            update = self.skill_registry_update(path, defaults)
+        except (OSError, ValueError, RecursionError) as error:
+            self.note(f"{path} を読み込めないため保持します ({error})。")
+            return "要確認"
+        if update is None:
+            return "済"
+        if self.read_only:
+            return "実行予定" if self.args.dry_run else "未設定"
+        lock = path.with_name(path.name + ".lock")
+        if lock.is_symlink():
+            raise ValueError(f"ロックファイルにシンボリックリンクは使えません ({lock})")
+        with self.runner.result_export_lock(lock, blocking=True):
+            try:
+                update = self.skill_registry_update(path, defaults)
+            except (OSError, ValueError, RecursionError) as error:
+                self.note(f"{path} を読み込めないため保持します ({error})。")
+                return "要確認"
+            if update is not None:
+                self.runner.write_export_json(path, update)
+        return "済"
+
     def install_skills(self) -> str:
         source = REPO / ".github/skills"
-        persona_home = self.root / "knowledge/persona"
+        knowledge = self.root / "knowledge"
+        defaults = {
+            "persona-use": {"persona_home": str(knowledge / "persona")},
+            "ltm-use": {"backend": "folder", "store_root": str(knowledge)},
+            "wiki-use": {"backend": "folder", "store_root": str(knowledge)},
+        }
         agents = (self.home / ".copilot", self.home / ".kiro")
+        self.note(f"ナレッジ用フォルダ {knowledge.as_posix()} に {', '.join(KNOWLEDGE_DIRS)} を用意します。")
         for agent in agents:
             self.note(f"{', '.join(PERSONAL_SKILLS)} → {(agent / 'skills').as_posix()}。")
-            self.note(f"{(agent / 'skill-registry.json').as_posix()} が無い場合は persona_home を {persona_home.as_posix()} に設定します。")
-        ready = True
+            self.note(f"{(agent / 'skill-registry.json').as_posix()} に persona_home、ltm-use と wiki-use の backend と store_root の不足分を補います。")
+        ready = self.skill_directory(knowledge)
+        for name in KNOWLEDGE_DIRS:
+            ready = self.skill_directory(knowledge / name) and ready
+        registry_statuses = []
         for agent in agents:
             self.skill_directory(agent)
             skills_dir = agent / "skills"
             self.skill_directory(skills_dir)
             for name in PERSONAL_SKILLS:
                 ready = self.copy_skill(source / name, skills_dir / name) and ready
-            registry = agent / "skill-registry.json"
-            if path_stat(registry) is None:
-                ready = False
-                self.skill_directory(persona_home.parent)
-                self.skill_directory(persona_home)
-                if not self.read_only:
-                    create_file(registry, json_text({
-                        "skill_configs": {"persona-use": {"persona_home": str(persona_home)}},
-                    }))
-        if self.read_only and not ready:
+            registry_statuses.append(self.configure_skill_registry(agent / "skill-registry.json", defaults))
+        if "要確認" in registry_statuses:
+            return "要確認"
+        if self.read_only and (not ready or any(status != "済" for status in registry_statuses)):
             return "実行予定" if self.args.dry_run else "未設定"
         return "済"
 

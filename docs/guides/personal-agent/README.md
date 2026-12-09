@@ -14,7 +14,7 @@
 | --- | --- |
 | ハブ | `hub/` |
 | 成果物 | `artifacts/` |
-| Dagu YAML | `dagu/agent-cycle.yaml` |
+| Dagu YAML | `dagu/agent-cycle.yaml`、`dagu/goalie-harvest.yaml`（ハブがワークスペースまたは目標の場合） |
 | 業務係（対話で選択） | `routines/` |
 | change-watch 設定と状態 | `change-watch/change-watch.yaml`、`change-watch/state/` |
 | ツールのインストール先 | `tools/change-watch/`、`tools/goalie/` |
@@ -24,11 +24,15 @@
 
 対話では change-watch と goalie ごとにインストール先か既存パスを選びます。`--yes` は既定値で設定し、`--change-watch-path` と `--goalie-path` で既存のツールを指定できます。再実行では、同じルートを指定し、ハブの配置先を変更していた場合は同じハブも指定すると `.copilot-jobs/setup-state.json` から設定を再開し、保存したツールのパスを使います。インストール済みのツールやモジュールは再利用します。`--check` と `--dry-run` は診断と予定表示を行い、インストールやファイルの変更は行いません。
 
-対話モードと `--yes` は、`persona-use`、`ltm-use`、`wiki-use`、`statemachine-use` を `~/.copilot/skills/` と `~/.kiro/skills/` にインストールし、両方のパスをレポートに記録します。再実行では既存ファイルを保持し、不足分だけをコピーします。各エージェントの `skill-registry.json` が無い場合は、ルート配下に `knowledge/persona/` を作り、そのパスを `persona-use` の `persona_home` として登録します。既存のレジストリは保持します。スキルのインストール先のホームは `GOALIE_SETUP_HOME` で指定できます。
+対話モードと `--yes` は、`persona-use`、`ltm-use`、`wiki-use`、`statemachine-use`、`gitlab-idd` を `~/.copilot/skills/` と `~/.kiro/skills/` にインストールし、両方のパスをレポートに記録します。再実行では既存ファイルを保持し、不足分だけをコピーします。スキルのインストール先のホームは `GOALIE_SETUP_HOME` で指定できます。
 
-Dagu YAML と Copilot 自動実行用プロンプトには選択したパスが入ります。提案同期のステップは、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に生成します。受け箱だけのハブで提案同期を使うには、ハブをワークスペース化して再実行します。業務係のポリシーの雛形には公開先、索引の参照先、および Copilot のスキルフォルダが入り、ワークスペースのハブに既存のポリシーがあれば未設定の業務係リンクを補います。
+ルートの `knowledge/` に `persona/`、`memory/`、`atom/`、`topic/`、`memo/`、`shared/`、`meta/` を用意します。各エージェントの `skill-registry.json` の `skill_configs` には、`persona-use` の `persona_home`（ルートの `knowledge/persona`）と、`ltm-use` および `wiki-use` の `backend`（`folder`）と `store_root`（ルートの `knowledge`）を補います。既存の値は保持し、不足するキーがある場合だけ書き戻します。読み込めないレジストリはそのまま保持し、レポートに記録します。
+
+Dagu YAML と Copilot 自動実行用プロンプトには選択したパスが入ります。ハブがワークスペースか、有効な `state.json` を持つ目標の場合は、`agent-cycle.yaml` に提案同期のステップを入れ、同じディレクトリに毎朝 8 時にハブを収集する `goalie-harvest.yaml` を生成します。受け箱だけのハブで提案同期や収集を使うには、ハブをワークスペース化して再実行します。業務係のポリシーの雛形には公開先、索引の参照先、および Copilot のスキルフォルダが入り、ワークスペースのハブに既存のポリシーがあれば未設定の業務係リンクを補います。
 
 DAG、change-watch 設定、プロンプト、ハブの `setup-report.md` に差分があれば `.new` などの別名で保存します。同期先を設定し直した場合は、DAG と change-watch 設定の差分を確認してから有効にしてください。レポートには、SharePoint の `inbox`、`proposal-inbox`、`outbox` とローカル同期パスの対応、および Power Automate の往路・提案採否・復路の設定手順が記録されます。
+
+ワークスペースで `goalie-harvest.yaml` を使うには、ワークスペースに対応した `goalie harvest` が必要です。以前にインストールした goalie を使う場合は、DAG を登録する前に goalie を更新するか、`--goalie-path` で対応版を指定してください。
 
 ## ローカル PC と同期
 
@@ -121,7 +125,7 @@ DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムア�
 
 索引はハブの `.copilot-jobs/routing-index.json` に置く。マシンの所属フォルダ・タイトル・説明・入力、スキル置き場と `statemachine-use` の有無、`artifacts` / `knowledge` フォルダ候補、同名マシンなどの `conflicts` を記録する。マシン定義を読むには PyYAML が必要。Copilot は選択の依頼文で振り先ごとのマシン名を確認できる。作業時に他フォルダのマシンを選んだ場合は、そのフォルダか索引のパスを使って実行し、報告に `qualified_name` を残す。
 
-`routines.sources` / `routines.skills_dirs` は、必要に応じて人が索引から `policy.json` に写す。ルーティングの同期が更新する設定と索引は、ハブの振り先表とルーティング索引に限る。権限、スキルの書き込み先、承認・自動実行・公開設定、許可リスト、トークン、hooks、Discovery collectors、Dagu 引数や backend 設定は人が管理する。
+ウィザードは業務係の `policy.json` の雛形に、索引から取得したマシンの置き場を `routines.sources` として設定する。`routines.skills_dirs` には、索引にある `statemachine-use` を含むスキルフォルダと Copilot のスキルフォルダを設定する。ルーティングの同期が更新する設定と索引は、ハブの振り先表とルーティング索引に限る。権限、スキルの書き込み先、承認・自動実行・公開設定、許可リスト、トークン、hooks、Discovery collectors、Dagu 引数やウィザードで補った backend 設定は必要に応じて人が調整する。
 
 [毎分の Dagu 例](agent-cycle.example.yaml) では `route-sync` を `submit` と `record-invalid` の後に実行する。同期が失敗した回も、受付の `commit` と結果回収はそれぞれの依存関係に従って進む。同期の失敗は Dagu の履歴で確認できる。
 

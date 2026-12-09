@@ -3933,7 +3933,7 @@ def cmd_harvest(a) -> int:
         d = Path(a.dir).resolve()
         work_path(d)
         now = dt.datetime.fromtimestamp(ts).astimezone()
-        if not isinstance(read_json(d / "state.json", None), dict):
+        if not is_workspace(d) and not isinstance(read_json(d / "state.json", None), dict):
             raise discovery.DiscoveryConfigError(f"有効な state.json がありません: {d}")
         config = discovery.parse_policy(read_json(d / "policy.json", {}), d)
     except (OSError, ValueError, OverflowError, RuntimeError) as e:

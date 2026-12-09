@@ -33,6 +33,7 @@ class SetupWizardTests(unittest.TestCase):
         self.targets = self.box / "targets.json"
         self.sync = self.root / "同期"
         self.dag = self.root / "dagu/agent-cycle.yaml"
+        self.harvest = self.dag.with_name("goalie-harvest.yaml")
         self.prompt = self.hub / "copilot-automation-prompt.txt"
         self.report = self.hub / "setup-report.md"
         self.state = self.box / "setup-state.json"
@@ -136,6 +137,8 @@ class SetupWizardTests(unittest.TestCase):
         root = self.root / "deployment"
         custom = self.root / "custom tools"
         custom.mkdir()
+        self.hub.mkdir()
+        (self.hub / "state.json").write_text("{}", encoding="utf-8")
         watch = custom / "watch.pyz"
         watch.touch()
         goalie = custom / "goalie.py"
@@ -154,6 +157,13 @@ def ensure_box(box):
         self.assertIn("change-watch はルート外", output)
         self.assertIn("goalie はルート外", output)
         self.assertTrue((self.box / "used-selected-runner").is_file())
+        harvest = yaml.safe_load((root / "dagu/goalie-harvest.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(harvest["schedule"], "0 8 * * *")
+        self.assertEqual(harvest["env"], [{"GOAL": self.hub.as_posix()}])
+        self.assertEqual(harvest["steps"][0]["with"], {
+            "command": Path(sys.executable).absolute().as_posix(),
+            "args": [goalie.as_posix(), "harvest", "--dir", "${GOAL}"],
+        })
         prompt = self.prompt.read_text(encoding="utf-8").replace("\\", "/")
         self.assertIn(runner.as_posix(), prompt)
         output = self.invoke("--root-dir", str(root), "--yes")
@@ -196,6 +206,50 @@ def ensure_box(box):
                 output = self.invoke("--dry-run")
                 self.assertEqual("ハブをワークスペース化してウィザードを再実行" in output, not proposals)
                 self.assertEqual("採否用 JSON を proposal-inbox に保存" in output, proposals)
+                self.assertEqual("毎朝 8 時" in output, proposals)
+                self.assertFalse(self.harvest.exists())
+
+    def test_harvest_generation_and_replay_preserve_manual_dag(self):
+        directory = self.root / "custom dags"
+        harvest = directory / self.harvest.name
+        draft = directory / (harvest.name + ".new")
+        options = ("--dagu-dir", str(directory))
+        self.assertIn("ハブがワークスペースまたは目標の場合に", self.invoke("--yes"))
+        self.assertTrue(self.dag.is_file())
+        self.assertFalse(self.harvest.exists())
+
+        goalie = self.root / "tools/goalie/goalie.py"
+        subprocess.run(
+            [sys.executable, "-B", str(goalie), "init", "--dir", str(self.hub), "--name", "hub", "--workspace"],
+            check=True, capture_output=True,
+        )
+        policy = self.hub / "policy.json"
+        settings = json.loads(policy.read_text(encoding="utf-8"))
+        settings["discovery"] = {"enabled": True}
+        policy.write_text(json.dumps(settings), encoding="utf-8")
+        self.invoke("--yes", *options)
+        self.assertTrue((directory / self.dag.name).is_file())
+        original = harvest.read_bytes()
+        dag = yaml.safe_load(original)
+        command = dag["steps"][0]["with"]
+        [goalie_path, action, directory_flag, _] = command["args"]
+        subprocess.run(
+            [command["command"], "-B", goalie_path, action, directory_flag, dag["env"][0]["GOAL"]],
+            check=True, capture_output=True,
+        )
+        self.assertTrue((self.hub / ".goalie/discovery/coverage.json").is_file())
+        self.assertIn("Dagu 設定（済）", self.invoke("--check", *options))
+        harvest.write_bytes(b"manual DAG\n")
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            output = self.invoke(mode, *options)
+            self.assertIn(f"{harvest.name}.new", output)
+            self.assertEqual(self.snapshot(), before)
+        self.assertIn("Dagu 設定（差分確認）", self.invoke("--yes", *options))
+        self.assertEqual(harvest.read_bytes(), b"manual DAG\n")
+        self.assertEqual(draft.read_bytes(), original)
+        self.invoke("--yes", *options)
+        self.assertEqual(set(directory.glob("goalie-harvest.yaml*")), {harvest, draft})
 
     def test_dag_rejects_missing_proposal_sync_marker(self):
         name = "agent-cycle.example.yaml"
@@ -233,12 +287,20 @@ def ensure_box(box):
         self.assertEqual(policy["routines"]["sources"], [])
 
     def test_skills_install_and_replay_only_copies_missing_files(self):
-        names = ("persona-use", "ltm-use", "wiki-use", "statemachine-use")
-        persona = self.root / "knowledge/persona"
+        names = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
+        knowledge = self.root / "knowledge"
+        defaults = {
+            "persona-use": {"persona_home": str(knowledge / "persona")},
+            "ltm-use": {"backend": "folder", "store_root": str(knowledge)},
+            "wiki-use": {"backend": "folder", "store_root": str(knowledge)},
+        }
         self.invoke("--yes")
         report = self.report.read_text(encoding="utf-8")
         self.assertIn("スキルのインストール（済）", report)
-        self.assertTrue(persona.is_dir())
+        self.assertEqual(
+            {path.name for path in knowledge.iterdir() if path.is_dir()},
+            {"persona", "memory", "atom", "topic", "memo", "shared", "meta"},
+        )
         for agent in (".copilot", ".kiro"):
             with self.subTest(agent=agent):
                 agent_home = self.home / agent
@@ -252,17 +314,55 @@ def ensure_box(box):
                     self.assertTrue((skills / name / "scripts/knowledge_store.py").is_file())
                 registry = agent_home / "skill-registry.json"
                 self.assertEqual(json.loads(registry.read_text(encoding="utf-8")), {
-                    "skill_configs": {"persona-use": {"persona_home": str(persona)}},
+                    "skill_configs": defaults,
                 })
-                registry.write_bytes(b'{"custom": true}\n')
+                registry.write_bytes(b'{"custom": true, "skill_configs": {"persona-use": {"persona_home": "manual"},'
+                                     b' "ltm-use": {"backend": "custom"}, "wiki-use": {"store_root": "wiki"},'
+                                     b' "other": {"setting": 42}}}\n')
                 (skills / "persona-use/SKILL.md").write_bytes(b"local instructions")
                 (skills / "wiki-use/scripts/knowledge_store.py").unlink()
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            self.invoke(mode)
+            self.assertEqual(self.snapshot(), before)
         self.invoke("--yes")
+        expected = {
+            "custom": True,
+            "skill_configs": {
+                "persona-use": {"persona_home": "manual"},
+                "ltm-use": {"backend": "custom", "store_root": str(knowledge)},
+                "wiki-use": {"backend": "folder", "store_root": "wiki"},
+                "other": {"setting": 42},
+            },
+        }
+        registries = []
         for agent in (".copilot", ".kiro"):
             agent_home = self.home / agent
-            self.assertEqual((agent_home / "skill-registry.json").read_bytes(), b'{"custom": true}\n')
+            registry = agent_home / "skill-registry.json"
+            self.assertEqual(json.loads(registry.read_text(encoding="utf-8")), expected)
+            registry.write_bytes(json.dumps(expected).encode("utf-8"))
+            registries.append((registry, registry.stat().st_mtime_ns))
             self.assertEqual((agent_home / "skills/persona-use/SKILL.md").read_bytes(), b"local instructions")
             self.assertTrue((agent_home / "skills/wiki-use/scripts/knowledge_store.py").is_file())
+        self.invoke("--yes")
+        for registry, modified in registries:
+            self.assertEqual(registry.read_bytes(), json.dumps(expected).encode("utf-8"))
+            self.assertEqual(registry.stat().st_mtime_ns, modified)
+
+    def test_unreadable_registries_are_preserved_and_reported(self):
+        for agent, content in ((".copilot", b"\xffbroken"), (".kiro", b'{"skill_configs": []}')):
+            registry = self.home / agent / "skill-registry.json"
+            registry.parent.mkdir(parents=True)
+            registry.write_bytes(content)
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run", "--yes"):
+            output = self.invoke(mode)
+            self.assertIn("スキルのインストール（要確認）", output)
+            for registry in self.home.glob("*/skill-registry.json"):
+                self.assertIn(f"{registry} を読み込めないため保持します", output)
+                self.assertEqual(registry.read_bytes(), before[registry.relative_to(self.root)])
+            if mode != "--yes":
+                self.assertEqual(self.snapshot(), before)
 
     def test_skill_installation_does_not_write_through_symlinks(self):
         skills = self.home / ".copilot/skills"
