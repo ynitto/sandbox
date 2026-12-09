@@ -5,7 +5,7 @@ from pathlib import Path
 
 OUTPUT_DIR = Path(__file__).resolve().parent
 
-W, H = 2000, 1900
+W, H = 2000, 2240
 BOX_W, BOX_H = 320, 80
 REG = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
@@ -16,8 +16,8 @@ STORAGE = "#fff0db"
 
 GROUPS = {
     "ms365": ("MS365内", (40, 95, 1920, 180), "#eef6fc", "#7aa7c7"),
-    "local": ("ローカルPC", (40, 305, 1920, 1180), "#f7fbf8", "#7ac79a"),
-    "gitlab": ("GitLab", (40, 1580, 1920, 230), "#fdf0f0", "#c77a7a"),
+    "local": ("ローカルPC", (40, 305, 1920, 1520), "#f7fbf8", "#7ac79a"),
+    "gitlab": ("GitLab", (40, 1920, 1920, 230), "#fdf0f0", "#c77a7a"),
 }
 
 # id: (parent, line1, line2, x, y, kind)
@@ -37,17 +37,18 @@ BOXES = {
     "goalie-proposals": ("local", "goalie proposals", "提案確認・採否", 1030, 745, "program"),
     "discovery-store": ("local", ".goalie/discovery", "候補・提案・履歴", 1500, 745, "storage"),
     "jobs": ("local", ".copilot-jobs", "依頼・結果・振り先索引", 90, 935, "storage"),
-    "goalie-job": ("local", "goalie job", "依頼取得・結果記録", 560, 935, "program"),
+    "goalie-job": ("local", "goalie job", "依頼取得・結果記録・実行先判定", 560, 935, "program"),
     "copilot": ("local", "github copilot", "定期実行・依頼取得", 1030, 935, "program"),
-    "statemachine-store": ("local", ".statemachine", "共通の定型業務定義", 1500, 935, "storage"),
-    "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 90, 1125, "program"),
-    "session": ("local", "github copilot", "フォルダ作業", 1030, 1125, "program"),
-    "statemachine-use": ("local", "statemachine-useスキル", "選択・作成・実行", 1500, 1125, "program"),
-    "memory": ("local", "ナレッジフォルダ", "記憶", 90, 1315, "storage"),
-    "artifacts": ("local", "成果物フォルダ", "資料・レポート", 560, 1315, "storage"),
-    "factory": ("local", "software-factory", "開発自動化", 1500, 1315, "program"),
-    "issue": ("gitlab", "Issue（任意）", "Skills経由で作成・記録", 560, 1650, "storage"),
-    "mr": ("gitlab", "MR・CI", "開発成果", 1500, 1650, "storage"),
+    "kiro": ("local", "Kiro CLI", "判断工程", 560, 1285, "program"),
+    "statemachine-store": ("local", ".statemachine", "定型業務の定義", 1500, 935, "storage"),
+    "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 90, 1465, "program"),
+    "session": ("local", "github copilot", "フォルダ作業", 1030, 1465, "program"),
+    "statemachine-use": ("local", "statemachine-useスキル", "選択・作成・実行", 1500, 1465, "program"),
+    "memory": ("local", "ナレッジフォルダ", "記憶", 90, 1655, "storage"),
+    "artifacts": ("local", "成果物フォルダ", "資料・レポート", 560, 1655, "storage"),
+    "factory": ("local", "software-factory", "開発自動化", 1500, 1655, "program"),
+    "issue": ("gitlab", "Issue（任意）", "Skills経由で作成・記録", 560, 1990, "storage"),
+    "mr": ("gitlab", "MR・CI", "開発成果", 1500, 1990, "storage"),
 }
 
 # id, source, target, label, points, label_pos, dashed, bidirectional
@@ -55,38 +56,41 @@ EDGES = [
     ("e1", "teams", "automate", "投稿・返信", [(410,185),(560,185)], (485,160), False, True),
     ("e3", "automate", "sharepoint", "依頼・結果JSON", [(880,185),(1030,185)], (955,160), False, True),
     ("e5", "sharepoint", "sync", "同期(change-watch)", [(1190,225),(1190,290),(250,290),(250,365)], (720,290), False, False),
-    ("e6", "dagu", "change", "起動", [(560,385),(485,385),(485,575),(410,575)], (485,520), False, False),
+    ("e6", "dagu", "change", "起動", [(560,385),(455,385),(455,570),(410,570)], (455,520), False, False),
     ("e7", "dagu", "goalie-cycle", "起動", [(880,405),(955,405),(955,765),(880,765)], (990,620), False, False),
     ("e8", "sync", "change", "依頼JSON", [(250,445),(250,555)], (305,500), False, False),
-    ("e9", "change", "goalie", "提出", [(410,575),(560,575)], (485,550), False, False),
+    ("e9", "change", "goalie", "提出", [(410,615),(560,615)], (485,615), False, False),
     ("e11", "goalie-cycle", "jobs", "依頼文・結果回収", [(640,825),(640,885),(250,885),(250,935)], (445,885), False, True),
     ("e13", "goalie-job", "sync", "結果JSON", [(640,1015),(640,1045),(55,1045),(55,425),(90,425)], (350,1045), False, False),
     ("e14", "jobs", "goalie-job", "next・結果記録", [(410,975),(560,975)], (485,950), False, True),
-    ("e14-request", "goalie-job", "copilot", "依頼", [(880,975),(1030,975)], (955,950), False, False),
-    ("e15", "copilot", "session", "セッション起動", [(1190,1015),(1190,1125)], (1190,1070), False, False),
-    ("e16", "session", "goalie-job", "finish", [(1090,1125),(1090,1055),(760,1055),(760,1015)], (925,1055), False, False),
-    ("e17", "session", "knowledge", "", [(1030,1165),(410,1165)], None, False, False),
-    ("e18", "knowledge", "memory", "", [(250,1205),(250,1315)], None, False, False),
-    ("e-session-statemachine", "session", "statemachine-use", "定型業務", [(1350,1145),(1500,1145)], (1450,1115), False, False),
-    ("e-statemachine-store", "statemachine-use", "statemachine-store", "選択・作成", [(1660,1125),(1660,1015)], (1660,1070), False, False),
-    ("e-proposals-session", "goalie-proposals", "session", "承認後に作成・改善依頼", [(1350,805),(1425,805),(1425,1095),(1120,1095),(1120,1125)], (1425,920), False, False),
-    ("e19", "session", "factory", "実行結果", [(1350,1185),(1425,1185),(1425,1355),(1500,1355)], (1425,1270), False, False),
-    ("e20", "session", "issue", "必要時に作成・更新", [(1120,1205),(1120,1545),(720,1545),(720,1650)], (920,1545), False, False),
-    ("e21", "factory", "mr", "ブランチ・MR", [(1660,1395),(1660,1650)], (1720,1520), False, False),
+    ("e14-request", "goalie-job", "copilot", "依頼", [(880,975),(1030,975)], (990,975), False, False),
+    ("e-copilot-session", "copilot", "session", "フォルダ作業を起動", [(1150,1015),(1150,1465)], (1195,1220), False, False),
+    ("e-engine-kiro", "goalie-job", "kiro", "ゲート通過・予算確保", [(720,1015),(720,1285)], (720,1150), False, False),
+    ("e-kiro-fallback", "kiro", "goalie-job", "失敗・上限→待ち行列へ戻す", [(620,1365),(620,1420),(480,1420),(480,1005),(560,1005)], (480,1240), True, False),
+    ("e-kiro-result", "kiro", "goalie-job", "判断結果・使用量", [(560,1325),(510,1325),(510,995),(560,995)], (440,1215), False, False),
+    ("e16", "session", "goalie-job", "finish", [(1080,1465),(1080,1090),(760,1090),(760,1015)], (925,1090), False, False),
+    ("e17", "session", "knowledge", "", [(1030,1505),(410,1505)], None, False, False),
+    ("e18", "knowledge", "memory", "", [(250,1545),(250,1655)], None, False, False),
+    ("e-session-statemachine", "session", "statemachine-use", "定型業務", [(1350,1485),(1500,1485)], (1450,1455), False, False),
+    ("e-statemachine-store", "statemachine-use", "statemachine-store", "選択・作成", [(1660,1465),(1660,1015)], (1660,1410), False, False),
+    ("e-proposals-job", "goalie-proposals", "goalie-job", "承認後に作成・改善依頼を登録", [(1300,825),(1300,850),(785,850),(785,935)], (1120,850), False, False),
+    ("e19", "session", "factory", "実行結果", [(1350,1525),(1425,1525),(1425,1695),(1500,1695)], (1425,1610), False, False),
+    ("e20", "session", "issue", "必要時に作成・更新", [(1200,1545),(1200,1885),(720,1885),(720,1990)], (920,1885), False, False),
+    ("e21", "factory", "mr", "ブランチ・MR", [(1660,1735),(1660,1990)], (1720,1860), False, False),
     ("e22", "dagu-harvest", "discovery", "起動", [(1660,445),(1660,555)], (1705,500), False, False),
     ("e22-proposals", "dagu", "goalie-proposals", "", [(880,405),(955,405),(955,765),(1030,765)], None, False, False),
     ("e22-job", "dagu", "goalie-job", "", [(880,405),(955,405),(955,955),(880,955)], None, False, False),
     ("e23", "goalie", "discovery", "状態・放置・失敗", [(820,635),(820,660),(1500,660),(1500,635)], (1300,660), False, False),
     ("e24", "goalie-proposals", "goalie", "承認済み・限定自動実行", [(1120,745),(1120,700),(760,700),(760,635)], (1010,700), False, False),
-    ("e-info-intake", "change", "info-intake", "変化検出・取り込み", [(410,615),(485,615),(485,475),(1090,475),(1090,445)], (790,475), False, False),
+    ("e-info-intake", "change", "info-intake", "変化検出・取り込み", [(410,591),(515,591),(515,475),(1090,475),(1090,445)], (790,475), False, False),
     ("e-info-store", "info-intake", "info-store", "正規化", [(1190,445),(1190,555)], (1270,500), False, False),
     ("e-info-harvest", "info-store", "discovery", "新着・変化", [(1350,595),(1500,595)], (1425,570), False, False),
     ("e25", "discovery", "discovery-store", "候補作成バッチ", [(1660,635),(1660,745)], (1705,690), False, False),
-    ("e-candidate-job", "discovery-store", "goalie-job", "候補作成依頼", [(1660,825),(1660,885),(720,885),(720,935)], (1190,885), False, False),
-    ("e-candidate-json", "session", "discovery-store", "候補JSON", [(1350,1165),(1395,1165),(1395,855),(1660,855),(1660,825)], (1395,1070), False, False),
+    ("e-candidate-job", "discovery-store", "goalie-job", "候補作成依頼", [(1660,825),(1660,885),(835,885),(835,935)], (1190,885), False, False),
+    ("e-candidate-json", "session", "discovery-store", "候補JSON", [(1320,1465),(1320,1400),(1465,1400),(1465,850),(1690,850),(1690,825)], (1400,1400), False, False),
     ("e26", "goalie-proposals", "sync", "提案・採否JSON", [(1350,765),(1425,765),(1425,345),(300,345),(300,365)], (860,345), False, True),
-    ("e27", "session", "artifacts", "資料・レポート作成", [(1120,1205),(1120,1255),(720,1255),(720,1315)], (920,1255), False, False),
-    ("e28", "artifacts", "sync", "goalie jobがコピー", [(640,1395),(640,1435),(55,1435),(55,425),(90,425)], (350,1435), False, False),
+    ("e27", "session", "artifacts", "資料・レポート作成", [(1080,1545),(1080,1595),(720,1595),(720,1655)], (920,1595), False, False),
+    ("e28", "artifacts", "sync", "goalie jobがコピー", [(640,1735),(640,1775),(55,1775),(55,425),(90,425)], (350,1775), False, False),
     ("e-work-cycle", "goalie", "goalie-cycle", "タスク状態・評価", [(720,635),(720,745)], (800,690), False, True),
     ("e-store-proposals", "discovery-store", "goalie-proposals", "提案", [(1500,785),(1350,785)], (1425,760), False, False),
 ]
@@ -150,7 +154,8 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     fill = AUTONOMOUS_FILL if bid in AUTONOMOUS else PROGRAM if kind == "program" else STORAGE
     d.rounded_rectangle((x, y, x + BOX_W, y + BOX_H), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
-    text_center((x, y, x + BOX_W, y + BOX_H), f"{line1}\n{line2}", 23, False)
+    text_size = 20 if bid == "goalie-job" else 23
+    text_center((x, y, x + BOX_W, y + BOX_H), f"{line1}\n{line2}", text_size, False)
 
 for _, _, _, label, points, label_pos, dashed, bidirectional in EDGES:
     draw_arrow(points, label, label_pos, dashed, bidirectional)

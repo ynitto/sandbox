@@ -54,12 +54,17 @@ def json_text(data: dict) -> str:
 def create_file(path: Path, content: str) -> bool:
     """既存ファイルを保持する。"""
     try:
-        with path.open("x", encoding="utf-8", newline="\n") as output:
-            output.write(content)
+        output = path.open("x", encoding="utf-8", newline="\n")
     except FileExistsError:
         if not path.is_file():
             raise
         return False
+    try:
+        with output:
+            output.write(content)
+    except (OSError, UnicodeError, KeyboardInterrupt):
+        path.unlink(missing_ok=True)
+        raise
     return True
 
 
@@ -771,7 +776,7 @@ class Wizard:
                 if directory.is_absolute() and directory.is_dir():
                     skills_dirs[directory] = None
         skills_dirs[self.home / ".copilot/skills"] = None
-        return {
+        policy = {
             "routines": {
                 "skills_dirs": [str(path) for path in skills_dirs],
                 "sources": [str(folder / ".statemachine")],
@@ -780,6 +785,16 @@ class Wizard:
             },
             "discovery": {"enabled": False, "collectors": {}, "auto_execute": [], "routine_dir": str(folder)},
         }
+        try:
+            from goalie import git_remote_urls, git_url_host
+        except ImportError:
+            return policy
+        hosts = list(dict.fromkeys(
+            host for url in git_remote_urls(folder, "origin", push=True)
+            if (host := git_url_host(url))))
+        if hosts:
+            policy["tools"] = {"git_push_hosts": hosts}
+        return policy
 
     def hub_routine_policy(self) -> tuple[Path, dict] | None:
         policy = self.hub / "policy.json"

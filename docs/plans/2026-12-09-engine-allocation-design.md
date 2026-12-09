@@ -2,7 +2,7 @@
 
 対象: パーソナルエージェント全体（ソフトウェアファクトリー含む）。
 前提（2026-12-09 ユーザー情報）: Copilot app で使えるモデルは
-GPT-6 Luna。Kiro CLI では Claude Opus 5.5 が使えるがトークン量が限られる。
+GPT-6 Luna。Kiro CLI では Claude Opus 5.5 が使えるがクレジットに上限がある。
 
 ## 原則
 
@@ -25,19 +25,20 @@ Kiro は「判断の質が結果を左右し、入力を小さく絞れる工程
 | レビュー（ファクトリー） | Kiro | 差分だけ渡す。[重要] の見落としを減らす |
 | 難しい調査・原因分析 | Kiro | 失敗時の損失が大きい |
 
-## トークン節約の規則（Kiro 向け）
+## クレジット節約の規則（Kiro 向け）
 
 - 入力は最小化する: レビューは差分のみ、評価は要約のみ、
   振り分けは候補一覧のみ。フォルダ全体を読ませない。
 - 専門エージェント5役のレビューは1セッションでまとめて見る。
 - パーソナルエージェントでは日次クレジット予算で制御し、不足時はその場で Copilot に切り替える。
   ファクトリーの工程別実行回数制限は別に扱う。
-- 同じ入力の再実行はしない（ハッシュで重複を弾く）。
+- 入力のハッシュで二重起動を防ぎ、完了済みの結果を再利用する。
 
 ## 設定の形
 
 - ファクトリー: `factory.json` の工程ごとに実行先
   （`engines: {implement: "copilot", review: "kiro", fix: "copilot"}`）。
+
 ### パーソナルエージェントの実行先（実装済み）
 
 ハブの `.copilot-jobs/targets.json` に設定する。既存の `default` は依頼の振り先名のまま使う。
@@ -82,11 +83,11 @@ Kiro は「判断の質が結果を左右し、入力を小さく絞れる工程
 | `statemachine_design` | ステートマシンの作成・改善設計 | Kiro。手順・入力・完了条件・例外の要約を渡す |
 | `reply_draft` | 返信案・資料の下書き | Copilot |
 | `candidate_generation` | 情報インテーク候補作成 | Copilot |
-| `proposal_evaluation` | Discovery 提案評価 | Kiro。候補要約を渡し、既存の採否・承認に戻す |
+| `proposal_evaluation` | Discovery 提案評価 | Kiro。候補要約を渡し、評価結果を既存の proposals の採否・承認に戻す |
 | `investigation` | 難しい調査・原因分析 | Kiro。失敗ログの抜粋と判明事項を渡す |
 
 工程ごとの実行先判定は既存の `goalie job` の振り分け処理に組み込む。独立したサブコマンドは設けない。
-工程は信頼された提出経路で `goalie job run --stage <工程 ID>` と指定する。
+実行先は設定に従って Goalie が決める。工程は信頼された提出経路で `goalie job run --stage <工程 ID>` と指定する。
 省略時は `--to auto` の振り分けを Copilot が行う。それ以外の依頼の既定工程は `routine_execution`。
 Kiro に渡す判断工程は、入力を確認した提出者が `--stage-approved` を指定する。
 振り分けが終わると、同じ job ID で `routine_execution` に進む。
@@ -159,6 +160,6 @@ Hermes から:
 - Kiro から Copilot app への直接連携はない。Copilot app に起動 API が
   ないため、引き継ぎは goalie の受け箱経由: Kiro の失敗・上限到達を
   goalie が記録し、同じ依頼を待ち行列に戻して Copilot の定期実行が拾う。
-  図の破線はこの受け箱経由の引き継ぎを表す。
+  [パーソナルエージェントの構成図](../guides/personal-agent/personal-agent.png)の破線は、この受け箱経由の引き継ぎを表す。
 - Kiro 自体の起動は headless mode（`kiro-cli chat --no-interactive`、
   保存済みログインまたは API キー）で可能。

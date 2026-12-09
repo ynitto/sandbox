@@ -565,7 +565,8 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
 |---|---|---|
 | ファイルを読む | 目標のフォルダの中 | `tools.read_allow` にフォルダを足す |
 | ファイルを書く | 目標のフォルダの中。ただし `policy.json`・`state.json`・`journal.jsonl`・`.goalie/`・`.github/`・受け箱は変えられない（受け箱の `tmp/` に報告を書くのは通す） | 足せない |
-| コマンド | 受け箱とのやりとり（`goalie.py job next` / `done`）だけ。`;`・`&&`・パイプ・リダイレクトなどでつないだものは止める | `tools.shell_allow` に正規表現を足す。`tools.shell` を `allow` にすると全部通す、`deny` にすると全部止める |
+| コマンド | 受け箱とのやりとり（`goalie.py job next` / `done`）だけ。`;`・`&&`・パイプ・リダイレクトなどでつないだものは止める | `tools.shell_allow` に正規表現を足す。`tools.shell` を `allow` にすると通常のコマンド検査を省き、`deny` にすると止める |
+| Git の送信先 | `tools.git_push_hosts` が未設定なら無検査。設定すると `git push` と remote の追加・URL 変更の送信先を `tools.shell: "allow"` でも先に検査する | `tools.git_push_hosts` にホスト名を足す（サブドメインも許可、`*` で全ホストを許可、空配列で全送信先を拒否） |
 | Web | なし | `tools.web_allow` にホスト名を足す（`*` で全部） |
 | そのほか（MCP のツールなど） | なし | `tools.allow` にツールの名前を足す。`tools.deny` に書いたツールは必ず止める |
 
@@ -574,7 +575,8 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
   "tools": {
     "read_allow": ["C:/work/specs"],
     "shell_allow": ["^git (status|log|diff)\\b"],
-    "web_allow": ["docs.example.com"]
+    "web_allow": ["docs.example.com"],
+    "git_push_hosts": ["github.com", "gitlab.example.local"]
   }
 }
 ```
