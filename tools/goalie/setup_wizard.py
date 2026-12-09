@@ -771,7 +771,7 @@ class Wizard:
                 if directory.is_absolute() and directory.is_dir():
                     skills_dirs[directory] = None
         skills_dirs[self.home / ".copilot/skills"] = None
-        return {
+        policy = {
             "routines": {
                 "skills_dirs": [str(path) for path in skills_dirs],
                 "sources": [str(folder / ".statemachine")],
@@ -780,6 +780,16 @@ class Wizard:
             },
             "discovery": {"enabled": False, "collectors": {}, "auto_execute": [], "routine_dir": str(folder)},
         }
+        try:
+            from goalie import git_remote_urls, git_url_host
+        except ImportError:
+            return policy
+        hosts = list(dict.fromkeys(
+            host for url in git_remote_urls(folder, "origin", push=True)
+            if (host := git_url_host(url))))
+        if hosts:
+            policy["tools"] = {"git_push_hosts": hosts}
+        return policy
 
     def hub_routine_policy(self) -> tuple[Path, dict] | None:
         policy = self.hub / "policy.json"
