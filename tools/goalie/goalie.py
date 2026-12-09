@@ -3767,6 +3767,281 @@ def decide_workspace(ws: Path, cwd: Path, payload: dict, state: "dict | None", p
     return _decide(ws, cwd, payload, state or {}, policy, workspace=True, work=work)
 
 
+def git_url_host(url: str) -> str | None:
+    """Git のネットワーク URL または scp 形式からホストを取り出す。"""
+    if not url or re.search(r"[\x00-\x1f\x7f]", url) or re.match(r"^[a-zA-Z]:[/\\]", url):
+        return None
+    if "://" in url:
+        try:
+            parsed = urlsplit(url)
+            host = parsed.hostname if parsed.scheme in ("http", "https", "ssh", "git") else None
+        except ValueError:
+            return None
+    else:
+        match = re.fullmatch(r"(?:[^@:/\\\s]+@)?(?:\[([^\]]+)\]|([^@:/\\\s]+)):(?!:).+", url)
+        host = (match[1] or match[2]) if match else None
+    if host and not re.search(r"[\s/\\@%$\x60#?]", host):
+        return host.lower()
+    return None
+
+
+def git_remote_urls(cwd: Path, name: str, *, push: bool = False) -> list[str]:
+    options = ["--push", "--all"] if push else []
+    try:
+        result = subprocess.run(["git", "remote", "get-url", *options, "--", name], cwd=cwd,
+                                capture_output=True, encoding="utf-8", check=True, timeout=2)
+        return result.stdout.splitlines()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
+# 引用された区切り文字は引数の一部として扱う。
+_GIT_SHELL_OPERATORS = ";&|\n"
+_GIT_SHELL_PART = r""""(?:\\.|[^"\\])*"|'[^']*'|\\\n|\\[^\n]|[^\s;&|'"\\]+"""
+_GIT_SHELL_TOKEN = re.compile(r"\#[^\n]*|[;&|\n]|(?:" + _GIT_SHELL_PART + r")+")
+
+
+def _git_shell_segments(command: str):
+    words = []
+    for match in _GIT_SHELL_TOKEN.finditer(command):
+        token = match[0]
+        if token in _GIT_SHELL_OPERATORS:
+            if words:
+                yield words
+                words = []
+        elif not token.startswith("#") and token != "\\\n":
+            if re.match(r"""^["']?[a-zA-Z]:\\|^[^'"\\]+\\git(?:\.exe)?$""", token, re.I):
+                words.append(token.strip("\"'"))
+                continue
+            parts = re.findall(_GIT_SHELL_PART, token)
+            words.append("".join(
+                re.sub(r'\\(["\\$`])', r'\1', part[1:-1]) if part.startswith('"')
+                else part[1:-1] if part.startswith("'")
+                else "" if part == "\\\n" else part.removeprefix("\\")
+                for part in parts
+            ))
+    if words:
+        yield words
+
+
+def _git_positionals(args: list[str], value_options: set[str]) -> tuple[list[str], dict]:
+    positionals, options = [], {}
+    values = iter(args)
+    for arg in values:
+        if arg == "--":
+            positionals.extend(values)
+            break
+        if arg.startswith("--"):
+            flag, equals, value = arg.partition("=")
+            # Git は曖昧でない長いオプションの省略形を受け付ける。
+            if flag not in value_options:
+                matches = [name for name in value_options if name.startswith(flag)]
+                if len(matches) == 1:
+                    flag = matches[0]
+            options[flag] = next(values, "") if flag in value_options and not equals else value
+            if flag == "--no-repo":
+                options.pop("--repo", None)
+            if flag.startswith("--d") and "--delete".startswith(flag):
+                options["--delete"] = True
+            elif flag.startswith("--no-d") and "--no-delete".startswith(flag):
+                options["--delete"] = False
+        elif arg.startswith("-") and arg != "-":
+            for index, char in enumerate(arg[1:], 2):
+                flag = "-" + char
+                if flag in value_options:
+                    options[flag] = arg[index:] or next(values, "")
+                    break
+                options[flag] = ""
+        else:
+            positionals.append(arg)
+    return positionals, options
+
+
+# リポジトリ・設定・転送先を変える GIT_* 環境変数。GIT_PAGER 等の無害なものは含めない。
+_UNSAFE_GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_OBJECT",
+                   "GIT_ALTERNATE", "GIT_NAMESPACE", "GIT_INDEX", "GIT_CEILING", "GIT_SSH", "GIT_PROXY")
+_GIT_WRAPPERS = {"env", "command", "exec", "nohup", "nice", "sudo", "timeout", "stdbuf", "xargs"}
+_GIT_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "powershell", "pwsh", "cmd", "cmd.exe"}
+
+
+def _unsafe_git_env(name: str) -> bool:
+    return any(name.startswith(prefix) for prefix in _UNSAFE_GIT_ENV)
+
+
+def git_push_guard(command: str, cwd: Path, tools: dict, *, _unsafe: bool = False,
+                   _dir_unknown: bool = False) -> str | None:
+    if "git_push_hosts" not in tools:
+        return None
+    hosts = tools["git_push_hosts"]
+    hint = "policy.json の tools.git_push_hosts に足すと送れます"
+    current_dir = cwd
+    dir_unknown = _dir_unknown
+    exported_unsafe = _unsafe
+    for words in _git_shell_segments(command):
+        grouped = False
+        while words:
+            head = words[0]
+            if head in ("(", "{", "then", "do", "else", "!", "time"):
+                grouped = grouped or head in ("(", "{")
+                words.pop(0)
+            elif head[:1] in ("(", "{") and len(head) > 1:
+                grouped = True
+                words[0] = head.lstrip("({")
+            else:
+                break
+        while words and words[-1] in (")", "}"):
+            words.pop()
+        if words and words[-1][-1:] in (")", "}") and len(words[-1]) > 1 \
+                and "://" not in words[-1]:
+            words[-1] = words[-1][:-1]
+        unsafe = exported_unsafe
+        appended_unknown = False
+        while words and re.match(r"^[a-zA-Z_][a-zA-Z_0-9]*=", words[0]):
+            unsafe = unsafe or _unsafe_git_env(words.pop(0).split("=", 1)[0])
+        if not words:
+            continue
+        executable = re.split(r"[/\\]", words[0])[-1].lower()
+        if executable == "export":
+            for arg in words[1:]:
+                if _unsafe_git_env(arg.split("=", 1)[0]):
+                    exported_unsafe = True
+            continue
+        if executable in ("cd", "pushd", "set-location", "popd"):
+            target = ""
+            rest = iter(words[1:])
+            for arg in rest:
+                if arg.lower() in ("-path", "-literalpath"):
+                    target = next(rest, "")
+                    break
+                if not arg.startswith("-") or arg == "-":
+                    target = arg
+                    break
+            if executable != "popd" and target and target != "-" and not re.search(r"[$`~*?]", target):
+                current_dir = Path(target) if Path(target).is_absolute() else current_dir / target
+                dir_unknown = False
+            else:
+                dir_unknown = True
+            continue
+        if executable in _GIT_SHELLS:
+            inner = ""
+            for index, arg in enumerate(words[1:], 1):
+                if (executable in ("powershell", "pwsh") and arg.lower() in ("-command", "-c")) \
+                        or (executable in ("cmd", "cmd.exe") and arg.lower() in ("/c", "/k")):
+                    inner = " ".join(words[index + 1:])
+                    break
+                if executable not in ("powershell", "pwsh", "cmd", "cmd.exe") \
+                        and re.fullmatch(r"-[a-z]*c", arg):
+                    inner = words[index + 1] if index + 1 < len(words) else ""
+                    break
+            if inner:
+                why = git_push_guard(inner, current_dir, tools,
+                                     _unsafe=unsafe, _dir_unknown=dir_unknown)
+                if why:
+                    return why
+            continue
+        # env / command / timeout などのラッパーを外して、実行されるコマンドを見る。
+        while words:
+            executable = re.split(r"[/\\]", words[0])[-1].lower()
+            if executable not in _GIT_WRAPPERS:
+                break
+            if executable == "xargs":
+                appended_unknown = True
+            words.pop(0)
+            value_flags = {"env": ("-u", "--unset"), "nice": ("-n", "--adjustment"),
+                           "sudo": ("-u", "-g", "-h", "-p", "-C", "-T", "-D"),
+                           "timeout": ("-k", "--kill-after", "-s", "--signal"),
+                           "stdbuf": ("-i", "-o", "-e"),
+                           "exec": ("-a",), "xargs": ("-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "--arg-file")}
+            while words and (words[0].startswith("-") and words[0] != "-"
+                             or re.match(r"^[a-zA-Z_][a-zA-Z_0-9]*=", words[0])):
+                flag = words.pop(0)
+                if "=" in flag and not flag.startswith("-"):
+                    unsafe = unsafe or _unsafe_git_env(flag.split("=", 1)[0])
+                elif flag in value_flags.get(executable, ()) and words:
+                    words.pop(0)
+                elif executable == "env" and flag in ("-C", "--chdir") and words:
+                    target = words.pop(0)
+                    if not re.search(r"[$`~*?]", target):
+                        current_dir = Path(target) if Path(target).is_absolute() else current_dir / target
+                        dir_unknown = False
+                    else:
+                        dir_unknown = True
+                elif executable == "env" and flag.startswith("--chdir="):
+                    target = flag.split("=", 1)[1]
+                    if not re.search(r"[$`~*?]", target):
+                        current_dir = Path(target) if Path(target).is_absolute() else current_dir / target
+                        dir_unknown = False
+                    else:
+                        dir_unknown = True
+            if executable == "timeout" and words:
+                words.pop(0)          # 制限時間
+        if not words:
+            continue
+        executable = re.split(r"[/\\]", words[0])[-1].lower()
+        if executable not in ("git", "git.exe"):
+            continue
+
+        args = words[1:]
+        directory = current_dir
+        while args and args[0].startswith("-"):
+            option = args.pop(0)
+            flag, equals, _ = option.partition("=")
+            if option == "-C" and args:
+                directory /= args.pop(0)
+            elif option.startswith("-C") and len(option) > 2:
+                directory /= option[2:].lstrip("=")
+            elif option.startswith("-c") and len(option) > 2:
+                unsafe = True
+            elif flag in ("-c", "--config-env", "--git-dir", "--work-tree", "--exec-path", "--bare"):
+                unsafe = True
+                if not equals and args and flag != "--bare":
+                    args.pop(0)
+            elif flag in ("--namespace", "--super-prefix", "--attr-source") and not equals and args:
+                args.pop(0)
+
+        if args[:1] == ["push"]:
+            positionals, options = _git_positionals(
+                args[1:], {"--repo", "--receive-pack", "--exec", "--push-option", "-o", "--recurse-submodules"}
+            )
+            # Git は位置引数があれば --repo より優先する。残りは refspec。
+            target = positionals[0] if positionals else options.get("--repo", "origin")
+            if appended_unknown and not positionals and "--repo" not in options:
+                unsafe = True
+        elif args[:1] == ["remote"]:
+            subcommand = args[1:]
+            while subcommand and subcommand[0] in ("-v", "--verbose"):
+                subcommand = subcommand[1:]
+            if subcommand[:1] not in (["add"], ["set-url"]):
+                continue
+            positionals, options = _git_positionals(subcommand[1:], {"-t", "--track", "-m", "--master"})
+            if subcommand[0] == "set-url" and options.get("--delete"):
+                continue
+            target = positionals[1] if len(positionals) > 1 else ""
+        else:
+            continue
+
+        host = git_url_host(target)
+        suffix = f": {host}" if host else ""
+        if not isinstance(hosts, list) or any(not isinstance(h, str) or not h.strip() for h in hosts):
+            return f"Git の送信先設定はホスト名の配列にしてください（{hint}）{suffix}"
+        if unsafe:
+            return f"Git の設定や作業場所を変えるオプション・環境変数があるため送信先を特定できません（{hint}）{suffix}"
+        urls = [target]
+        if (args[0] == "push" and not host and re.fullmatch(r"[\w.@-]+(?:/[\w.@-]+)*", target)
+                and not target.startswith(("./", "../")) and target not in (".", "..")):
+            if dir_unknown:
+                return f"作業場所を変えるコマンドの後では Git の remote を解決できません（{hint}）"
+            urls = git_remote_urls(directory, target, push=True)
+            if not urls:
+                return f"Git の remote を解決できません（{hint}）: {target}"
+        allowed = [h.lower() for h in hosts]
+        for url in urls:
+            host = git_url_host(url)
+            if not host or not ("*" in allowed or any(host == h or host.endswith("." + h) for h in allowed)):
+                return f"この Git 送信先は許していません（{hint}）: {host or 'ホスト不明'}"
+    return None
+
+
 def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
             workspace: bool = False, work: "Path | None" = None) -> "str | None":
     tools = policy.get("tools") or {}
@@ -3778,9 +4053,10 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
              routines.hook_scope(work or d, state, policy))
     if name in (tools.get("deny") or []):
         return f"このツールは止めています: {name}"
-    if not workspace and not evaluating and name in (tools.get("allow") or []):
-        return None
+    explicit_allow = not workspace and not evaluating and name in (tools.get("allow") or [])
     kind = kind_of(name, args)
+    if explicit_allow and kind != "shell":
+        return None
     if workspace:
         if work is None and kind in ("write", "shell", "other"):
             return "担当の仕事が特定できないため読み取りのみ"
@@ -3810,7 +4086,10 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
             if mode != "deny" and evaluation_job_command(d, cwd, command, state["inflight"]):
                 return None
             return "評価の回では受け箱の処理だけ実行できます"
-        if mode == "allow" and not proactive:
+        why = git_push_guard(command, cwd, tools)
+        if why:
+            return why
+        if explicit_allow or (mode == "allow" and not proactive):
             return None
         body = command.strip()
         body = body[1:].lstrip() if body.startswith("&") else body      # PowerShell の呼び出し演算子
