@@ -1,0 +1,1 @@
+- パーソナルエージェント構成図で、goalie proposals から `.statemachine` へ直接向かっていた矢印を、承認後に作成・改善を依頼する GitHub Copilot フォルダ作業へ向け直した。
