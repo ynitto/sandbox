@@ -54,12 +54,17 @@ def json_text(data: dict) -> str:
 def create_file(path: Path, content: str) -> bool:
     """既存ファイルを保持する。"""
     try:
-        with path.open("x", encoding="utf-8", newline="\n") as output:
-            output.write(content)
+        output = path.open("x", encoding="utf-8", newline="\n")
     except FileExistsError:
         if not path.is_file():
             raise
         return False
+    try:
+        with output:
+            output.write(content)
+    except (OSError, UnicodeError, KeyboardInterrupt):
+        path.unlink(missing_ok=True)
+        raise
     return True
 
 
