@@ -9,7 +9,6 @@ import os
 import re
 import stat
 import unicodedata
-from collections import defaultdict
 from pathlib import Path
 
 from routines import RoutineError, read_workflow
@@ -22,7 +21,7 @@ SKIP_DIRS = {"node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".
 HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)\s*$")
 
 
-def settings(data: dict) -> tuple[list[Path], int, str | None]:
+def settings(data: dict) -> tuple[list[Path], int, str | None, Path | None]:
     config = data.get("auto_routing", {})
     if not isinstance(config, dict):
         raise ValueError("auto_routing はオブジェクトにしてください")
@@ -31,15 +30,21 @@ def settings(data: dict) -> tuple[list[Path], int, str | None]:
         not isinstance(root, str) or "\x00" in root or not Path(root).is_absolute() for root in roots
     ):
         raise ValueError("auto_routing.roots は絶対パスの配列にしてください")
+    store = config.get("statemachines")
+    if "statemachines" in config and (
+        not isinstance(store, str) or "\x00" in store or not Path(store).is_absolute()
+    ):
+        raise ValueError("auto_routing.statemachines は絶対パスにしてください")
+    store = Path(store) if store is not None else None
     if not roots:
-        return [], 3, None
+        return [], 3, None, store
     depth = config.get("max_depth", 3)
     if type(depth) is not int or not 0 <= depth <= MAX_DEPTH:
         raise ValueError(f"auto_routing.max_depth は 0〜{MAX_DEPTH} の整数にしてください")
     mode = config.get("mode")
     if "mode" in config and mode not in ("result", "issue", "commit"):
         raise ValueError("auto_routing.mode は result、issue、commit のいずれかにしてください")
-    return list(dict.fromkeys(Path(root) for root in roots)), depth, mode
+    return list(dict.fromkeys(Path(root) for root in roots)), depth, mode, store
 
 
 def read_index(box: Path) -> dict:
@@ -72,7 +77,7 @@ def target_slug(root: Path, folder: Path) -> str:
     return slug if slug and slug != "auto" else f"target-{short_hash(folder)}"
 
 
-def description(folder: Path, machine_names: list[str], conflicts: list[str]) -> str:
+def description(folder: Path, conflicts: list[str]) -> str:
     for filename in ("goal.md", "README.md"):
         path = folder / filename
         try:
@@ -103,7 +108,7 @@ def description(folder: Path, machine_names: list[str], conflicts: list[str]) ->
                         previous = line.strip()
         except (OSError, UnicodeError):
             conflicts.append(f"見出しを読めません: {path}")
-    return "、".join(machine_names)[:300]
+    return ""
 
 
 class Scan:
@@ -155,13 +160,12 @@ class Scan:
             self.knowledge.add(folder)
         if plain_path(folder / "SKILL.md", stat.S_ISREG):
             self.skills[folder.parent] = self.skills.get(folder.parent, False) or folder.name == "statemachine-use"
-        machine_names = self.scan_machines(folder)
         has_state = (plain_path(folder / ".goalie", stat.S_ISDIR)
                      and plain_path(folder / ".goalie" / "state.json", stat.S_ISREG))
-        if folder != self.hub and (machine_names or has_state or plain_path(folder / "goal.md", stat.S_ISREG)):
+        if folder != self.hub and (has_state or plain_path(folder / "goal.md", stat.S_ISREG)):
             self.targets[folder] = {
                 "slug": target_slug(root, folder),
-                "description": description(folder, machine_names, self.conflicts),
+                "description": description(folder, self.conflicts),
             }
         if depth == self.max_depth or self.truncated:
             return
@@ -169,26 +173,23 @@ class Scan:
             if child.name == ".github" or (not child.name.startswith(".") and child.name.lower() not in SKIP_DIRS):
                 self.visit(root, child, depth + 1)
 
-    def scan_machines(self, folder: Path) -> list[str]:
-        store = folder / ".statemachine"
-        if not plain_path(store, stat.S_ISDIR):
-            return []
-        names = []
+    def scan_machines(self, store: Path) -> None:
+        if not all(plain_path(path, stat.S_ISDIR) for path in (*reversed(store.parents), store)):
+            return
         for machine in self.subdirs(store):
             if machine.name.startswith(".") or machine.name.lower() in SKIP_DIRS:
                 continue
             if not plain_path(machine / "workflow.yaml", stat.S_ISREG):
                 continue
-            names.append(machine.name)
             try:
                 workflow = read_workflow(machine, max_bytes=MAX_METADATA_BYTES)
                 inputs = workflow.get("inputs")
                 if not workflow or (inputs is not None and not isinstance(inputs, dict)):
                     raise ValueError("workflow と inputs はマッピングにしてください")
                 metadata = {
-                    "qualified_name": f"{folder.name or 'root'}/{machine.name}",
+                    "qualified_name": machine.name,
                     "name": machine.name,
-                    "folder": str(folder),
+                    "folder": str(store),
                     "path": str(machine),
                     "title": str(workflow.get("title") or workflow.get("name") or machine.name),
                     "description": str(workflow.get("description") or ""),
@@ -200,9 +201,10 @@ class Scan:
                 self.conflicts.append(f"workflow を索引化できません: {machine}: {error}")
                 continue
             self.machines.append(metadata)
-        return names
 
-    def discover(self, roots: list[Path]) -> dict:
+    def discover(self, roots: list[Path], store: Path | None) -> dict:
+        if store is not None:
+            self.scan_machines(store)
         normalized_roots: dict[str, Path] = {}
         for root in roots:
             try:
@@ -221,24 +223,10 @@ class Scan:
             self.visit(root, root)
         if self.truncated:
             self.conflicts.append(f"探索件数の上限 {MAX_ENTRIES} に達したため打ち切りました")
-        by_name = defaultdict(list)
-        by_qualified_name = defaultdict(list)
-        for machine in self.machines:
-            by_name[machine["name"]].append(machine)
-            by_qualified_name[machine["qualified_name"]].append(machine)
-        for name, machines in by_name.items():
-            if len(machines) > 1:
-                folders = "、".join(sorted(machine["folder"] for machine in machines))
-                self.conflicts.append(f"同名のステートマシン {name}: {folders}")
-        for machines in by_qualified_name.values():
-            if len(machines) > 1:
-                for machine in machines:
-                    folder = Path(machine["folder"])
-                    machine["qualified_name"] = f"{folder.name}-{short_hash(folder)}/{machine['name']}"
         return {
             "version": 1,
             "roots": [str(root) for root in normalized_roots.values()],
-            "machines": sorted(self.machines, key=lambda item: (item["qualified_name"], item["folder"])),
+            "machines": sorted(self.machines, key=lambda item: item["name"]),
             "skills_dirs": [
                 {"dir": str(folder), "has_statemachine_use": self.skills[folder]} for folder in sorted(self.skills)
             ],

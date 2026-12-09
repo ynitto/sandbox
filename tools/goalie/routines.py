@@ -291,8 +291,8 @@ def prompt_section(d: Path, state: dict, policy: dict, events: "list[dict]") -> 
         out.append("- まだありません")
     out.append("")
     out.append("業務の依頼が届いていたら、次のどれかを提案する。")
-    out.append('- 合うマシンがある: {"kind": "routine", "action": "run", "machine": "<名前>", "inputs": {"<キー>": "依頼から読み取った値"}, "request": "依頼の要約"}')
-    out.append("  値は依頼に書かれていることだけを写し、推測で補わない。足りない入力は聞き返してもらえる。")
+    out.append('- 合うマシンがある: {"kind": "routine", "action": "run", "machine": "<名前>", "inputs": {"<キー>": "依頼内容と作業フォルダから決めた値"}, "request": "依頼の要約"}')
+    out.append("  workflow.yaml の inputs を読み、依頼内容と作業フォルダから値を決める。ローカルフォルダを求める引数には、明示された対象フォルダや作業フォルダの絶対パスを入れる。値が決められない必須引数は推測せず、inputs から省き、不足として報告して利用者に確認する。")
     out.append('- 合うマシンが無い: {"kind": "routine", "action": "create", "name": "<英小文字・数字・ハイフンの名前>", "purpose": "何を自動化するか", "inputs": {…}, "request": "依頼の要約"}')
     out.append("  作成中・確認待ちのものと同じ業務なら、作らずに利用者の返事を待つ。")
     return out
@@ -304,8 +304,11 @@ def job_prompt(d: Path, state: dict, policy: dict, job: dict, sm: Path) -> "list
     out = [f"## 今回は業務 {rid} の{MODE_WORDS.get(mode, mode)}"]
     if mode in ("run", "trial"):
         out.append(f"statemachine-use スキルの実行モードで、次のステートマシンを最後まで回す（1 ステートずつ。遷移は {next_state} で決める）。")
-        out.append(f"- 定義: {Path(job['path']) / 'workflow.yaml'}（next_state.py にはこのパスを渡す）")
-        out.append(f"- 入力: {json.dumps(job.get('inputs') or {}, ensure_ascii=False)}")
+        machine = Path(job["path"])
+        out.append(f"- 共通フォルダの親 {machine.parent.parent} でフォルダセッションを開いて実行する。")
+        out.append(f"- 定義: {machine / 'workflow.yaml'}（next_state.py にはこのパスを渡す）")
+        out.append(f"- 入力（--context に渡す JSON）: {json.dumps(job.get('inputs') or {}, ensure_ascii=False)}")
+        out.append("- workflow.yaml の inputs に従い、実行前に --inputs で入力を確認する。作業対象のフォルダは絶対パスで inputs の該当する引数に渡す。必須の値が決められなければ推測せず、不足を結果に報告して利用者の確認を待つ。")
         if job.get("request"):
             out.append(f"- 依頼: {job['request']}")
         out.append(f"- 使ってよいスキル: {skills_line(job.get('skills') or [])}。ほかのスクリプトはフックが止める。")

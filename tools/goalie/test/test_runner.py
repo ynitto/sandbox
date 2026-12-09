@@ -335,9 +335,12 @@ class CliTest(unittest.TestCase):
                     routing, prompt = prompt.split("--- 渡す依頼 ---", 1)
                     self.assertNotIn("statemachine-use", routing)
                 for instruction in (
-                    ".statemachine/*/workflow.yaml", "routines.sources",
+                    "auto_routing.statemachines", "の machines で共通フォルダ",
+                    "--context に JSON", "--inputs", "作業対象のフォルダは絶対パスで inputs",
+                    "auto_routing.statemachines の親（業務係ワークスペース）でフォルダセッションを開き",
+                    "不足している引数を報告して利用者に確認",
                     "statemachine-use の実行モード", "routing-index.json",
-                    "qualified_name（所属フォルダ名/マシン名）、入力、結果を finish/done",
+                    "qualified_name（マシン名）、入力、結果を finish/done",
                     "手順、入力、完了条件、例外", "Discovery / proposals の承認後",
                     "statemachine-use の作成モード", "下書き・検証・試運転・承認後登録",
                     "創造的な仕事や一回限りの仕事は通常どおり実行", "初期化や推測で補わず",

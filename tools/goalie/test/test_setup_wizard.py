@@ -89,11 +89,15 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIs(source["folder"]["hash"], True)
         self.assertTrue((watch_dir / "state").is_dir())
         self.assertTrue((root / "artifacts").is_dir())
+        self.assertTrue((root / "routines/.statemachine").is_dir())
+        self.assertFalse((root / "routines/.goalie").exists())
         for folder in setup_wizard.SYNC_DIRS:
             self.assertTrue((root / "sync" / folder).is_dir())
             self.assertIn((root / "sync" / folder).as_posix(), report)
         box = root / "hub/.copilot-jobs"
-        self.assertEqual(json.loads((box / "targets.json").read_text(encoding="utf-8"))["auto_routing"]["roots"], [str(root)])
+        routing = json.loads((box / "targets.json").read_text(encoding="utf-8"))["auto_routing"]
+        self.assertEqual(routing["roots"], [str(root)])
+        self.assertEqual(routing["statemachines"], str(root / "routines/.statemachine"))
         for module in setup_wizard.GOALIE_MODULES:
             self.assertTrue((root / "tools/goalie" / module).is_file())
         dag = yaml.safe_load((root / "dagu/agent-cycle.yaml").read_text(encoding="utf-8"))
@@ -271,20 +275,22 @@ def ensure_box(box):
         for name in names:
             note.assert_any_call(f"{self.root / name} (なし)")
 
-    def test_routine_policy_ignores_stale_index_paths(self):
+    def test_routine_policy_ignores_indexed_machine_paths(self):
         self.box.mkdir(parents=True)
         store = self.root / ".statemachine"
-        store.mkdir()
+        (store / "legacy-machine").mkdir(parents=True)
         index = {
             "skills_dirs": [{"dir": str(self.root / "missing-skills"), "has_statemachine_use": True}],
-            "machines": [{"path": str(store / "missing-machine")}],
+            "machines": [{"path": str(store / "legacy-machine")}],
         }
         (self.box / "routing-index.json").write_text(json.dumps(index), encoding="utf-8")
         wizard = setup_wizard.Wizard(SimpleNamespace(check=True, dry_run=False))
         wizard.box = self.box
+        wizard.root = self.root
         policy = wizard.routine_policy(self.root / "routines")
         self.assertEqual(policy["routines"]["skills_dirs"], [str(self.home / ".copilot/skills")])
-        self.assertEqual(policy["routines"]["sources"], [])
+        self.assertEqual(policy["routines"]["sources"], [str(self.root / "routines/.statemachine")])
+        self.assertEqual(policy["routines"]["publish_to"], str(self.root / "routines/.statemachine"))
 
     def test_skills_install_and_replay_only_copies_missing_files(self):
         names = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
@@ -446,6 +452,21 @@ def ensure_box(box):
         for path, content in before.items():
             self.assertEqual(path.read_bytes(), content)
 
+    def test_preserves_existing_machine_store_setting(self):
+        self.box.mkdir(parents=True)
+        configured_store = self.root / "existing-machines"
+        workflow = configured_store / "report/workflow.yaml"
+        workflow.parent.mkdir(parents=True)
+        workflow.write_text("title: report\n", encoding="utf-8")
+        routing = {"roots": [], "mode": "result", "statemachines": str(configured_store)}
+        self.targets.write_text(json.dumps({"targets": {}, "auto_routing": routing}), encoding="utf-8")
+        before = self.targets.read_bytes()
+        self.invoke("--yes")
+        self.assertEqual(self.targets.read_bytes(), before)
+        self.assertTrue((self.root / "routines/.statemachine").is_dir())
+        index = json.loads((self.box / "routing-index.json").read_text(encoding="utf-8"))
+        self.assertEqual([item["path"] for item in index["machines"]], [str(workflow.parent)])
+
     def test_corrupt_state_and_custom_generated_files_are_preserved_or_repaired(self):
         self.box.mkdir(parents=True)
         self.state.write_bytes(b"\xffbroken")
@@ -468,7 +489,8 @@ def ensure_box(box):
         project = self.root / "project"
         project.mkdir()
         (project / "goal.md").touch()
-        store = project / ".statemachine"
+        routines = self.root / "業務係 workspace"
+        store = routines / ".statemachine"
         for name in ("first", "second"):
             machine = store / name
             machine.mkdir(parents=True)
@@ -485,16 +507,20 @@ def ensure_box(box):
         original_hub_policy = {"discovery": {"enabled": True, "auto_execute": []}, "custom": 42}
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
         options = ("--root", str(self.root), "--sync-dir", str(self.sync))
-        # ツールの選択 2 件、成果物、DAG、業務係を使うか、業務係の場所、ダミー依頼を置くか。
-        self.invoke(*options, answers="\n\n\n\ny\n\ny\n")
-        routines = self.root / "routines"
+        # ツールの選択 2 件、業務係を使うか、業務係の場所、成果物、DAG、ダミー依頼を置くか。
+        self.invoke(*options, answers=f"\n\ny\n{routines}\n\n\ny\n")
+        routing = json.loads(self.targets.read_text(encoding="utf-8"))["auto_routing"]
+        self.assertEqual(routing["statemachines"], str(store))
+        self.assertFalse((self.root / "routines/.statemachine").exists())
+        index = json.loads((self.box / "routing-index.json").read_text(encoding="utf-8"))
+        self.assertEqual({item["path"] for item in index["machines"]}, {str(store / "first"), str(store / "second")})
         policy = routines / "policy.json"
         self.assertTrue((routines / ".goalie/workspace.json").is_file())
         data = json.loads(policy.read_text(encoding="utf-8"))
         self.assertEqual(data["routines"]["skills_dirs"], [str(skills), str(self.home / ".copilot/skills")])
         self.assertTrue((self.home / ".kiro/skills/statemachine-use/SKILL.md").is_file())
         self.assertEqual(data["routines"]["sources"], [str(store)])
-        self.assertEqual(data["routines"]["publish_to"], str(routines / ".statemachine"))
+        self.assertEqual(data["routines"]["publish_to"], str(store))
         self.assertEqual(data["routines"]["write_skills"], [])
         self.assertEqual(data["discovery"]["routine_dir"], str(routines))
         self.assertEqual(data["discovery"]["auto_execute"], [])

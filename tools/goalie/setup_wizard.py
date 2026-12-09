@@ -363,6 +363,10 @@ class Wizard:
         ready = "targets" in data and all((self.box / name).is_dir() for name in QUEUE_DIRS)
         return self.configured("hub", str(self.hub), ready, create)
 
+    @property
+    def statemachines(self) -> Path:
+        return (self.routine_folder or self.root / "routines") / ".statemachine"
+
     def routes(self) -> str:
         file = self.box / "targets.json"
         config = read_object(file, {}).get("auto_routing", {})
@@ -392,6 +396,9 @@ class Wizard:
         if self.roots != requested:
             self.note("既存の auto_routing.roots を使います。変更する場合は targets.json を編集してください。")
         self.note(f"探索ルート {', '.join(self.roots) or 'なし'}。自動振り先のモード {config.get('mode', 'result')}。")
+        self.note(f"共通のステートマシン定義フォルダ {self.statemachines}。")
+        if "statemachines" in config and config["statemachines"] != str(self.statemachines):
+            self.note("既存の auto_routing.statemachines を使います。共通フォルダに切り替える場合は targets.json を編集してください。")
         if self.args.dry_run:
             self.note("targets.json の不足キーを補い、goalie job route-sync で振り先とマシン索引を更新します。")
 
@@ -406,19 +413,22 @@ class Wizard:
                 previous = routing.copy()
                 routing.setdefault("roots", self.roots)
                 routing.setdefault("mode", "result")
+                routing.setdefault("statemachines", str(self.statemachines))
                 self.runner.route_sync.settings(data)
+                self.statemachines.mkdir(parents=True, exist_ok=True)
                 if routing != previous:
                     self.runner.save_targets(self.box, data)
             self.route_sync()
-            if self.roots:
-                index = read_object(self.box / "routing-index.json")
-                self.note(f"索引に振り先 {len(index['targets'])} 件、ステートマシン {len(index['machines'])} 件を登録しました。")
-            else:
+            index = read_object(self.box / "routing-index.json")
+            self.note(f"索引に振り先 {len(index['targets'])} 件、ステートマシン {len(index['machines'])} 件を登録しました。")
+            if not self.roots:
                 self.note("探索ルートが空です。targets.json の auto_routing.roots を設定してください。")
                 return "未設定"
 
         index = self.box / "routing-index.json"
-        ready = "roots" in config and "mode" in config and index.is_file()
+        store = config.get("statemachines")
+        ready = ({"roots", "mode", "statemachines"} <= config.keys()
+                 and isinstance(store, str) and Path(store).is_dir() and index.is_file())
         return self.configured("roots", self.roots, ready, sync)
 
     def route_sync(self) -> None:
@@ -747,11 +757,9 @@ class Wizard:
     def routine_policy(self, folder: Path) -> dict:
         index = read_object(self.box / "routing-index.json", {})
         skills = index.get("skills_dirs", [])
-        machines = index.get("machines", [])
-        if not isinstance(skills, list) or not isinstance(machines, list):
-            raise ValueError("ルーティング索引の skills_dirs と machines は配列にしてください")
+        if not isinstance(skills, list):
+            raise ValueError("ルーティング索引の skills_dirs は配列にしてください")
         skills_dirs = {}
-        sources = {}
         for entry in skills:
             if (isinstance(entry, dict) and entry.get("has_statemachine_use") is True
                     and isinstance(entry.get("dir"), str)):
@@ -759,16 +767,10 @@ class Wizard:
                 if directory.is_absolute() and directory.is_dir():
                     skills_dirs[directory] = None
         skills_dirs[self.home / ".copilot/skills"] = None
-        for entry in machines:
-            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                continue
-            machine = Path(entry["path"])
-            if machine.is_absolute() and machine.parent.name == ".statemachine" and machine.is_dir():
-                sources[machine.parent] = None
         return {
             "routines": {
                 "skills_dirs": [str(path) for path in skills_dirs],
-                "sources": [str(path) for path in sources],
+                "sources": [str(folder / ".statemachine")],
                 "publish_to": str(folder / ".statemachine"),
                 "write_skills": [],
             },
@@ -788,17 +790,22 @@ class Wizard:
             return None
         return policy, data
 
-    def routines(self) -> str:
+    def select_routine_folder(self) -> Path | None:
         saved = self.settings.get("routines")
         if self.interactive and self.ask("業務係・Discovery を使いますか (y/n)", "y" if saved else "n").lower() not in ("y", "yes"):
             if self.settings.pop("routines", None) is not None:
                 self.completed.pop("routines", None)
                 self.save_state()
-            return "任意"
+            return None
         if not self.interactive and not isinstance(saved, str):
             self.note("業務係を使う場合は対話モードでワークスペースを指定します。")
+            return None
+        return self.ask_path("業務係ワークスペース", None, self.root / "routines", "routines")
+
+    def routines(self) -> str:
+        folder = self.routine_folder
+        if folder is None:
             return "任意"
-        folder = self.ask_path("業務係ワークスペース", None, self.root / "routines", "routines")
         self.note_external("業務係ワークスペース", folder)
         policy = folder / "policy.json"
         meta = folder / ".goalie"
@@ -841,14 +848,14 @@ class Wizard:
 
     def connectivity(self) -> str:
         index_path = self.box / "routing-index.json"
-        if self.args.dry_run and self.roots:
+        if self.args.dry_run:
             self.note("route-sync を再実行し、索引の conflicts を確認します。")
-        if not self.read_only and self.roots:
+        if not self.read_only:
             if index_path.is_symlink() or (self.box / "targets.json").is_symlink():
                 raise ValueError("targets.json と routing-index.json は通常のファイルにしてください")
             self.note("route-sync を再実行します。")
             self.route_sync()
-        index = read_object(index_path, {}) if self.roots else {}
+        index = read_object(index_path, {})
         targets = index.get("targets", [])
         machines = index.get("machines", [])
         conflicts = index.get("conflicts", [])
@@ -864,7 +871,7 @@ class Wizard:
             automatic = 0
             self.note("ルーティング索引は未生成です。")
         if not automatic:
-            self.note("自動登録が 0 件の場合は、探索ルート内のハブ以外のフォルダに goalie init で .goalie/state.json を作るか、goal.md または .statemachine/<名前>/workflow.yaml を置きます。")
+            self.note("自動登録が 0 件の場合は、探索ルート内のハブ以外のフォルダに goalie init で .goalie/state.json を作るか、goal.md を置きます。")
         if self.sync and self.interactive:
             self.note("ダミー依頼を投入する場合は、テスト用のチーム・チャンネルへの返信を無効にしてから進めます。")
         if self.sync and self.interactive and self.ask("同期 inbox にダミー依頼を置きますか (y/n)", "n").lower() in ("y", "yes"):
@@ -910,6 +917,7 @@ class Wizard:
                 self.settings[key] = str(path)
                 self.settings[f"{key}_mode"] = "install" if install else "existing"
         self.step("4. ハブフォルダ", self.hub_setup)
+        self.routine_folder = self.select_routine_folder()
         self.step("5. 探索ルートと振り先", self.routes)
         self.step("6. 同期フォルダ", self.sync_setup)
         self.step("7. 成果物フォルダ", self.artifact_setup)

@@ -152,7 +152,10 @@ class RoutineTest(unittest.TestCase):
         """手持ちの monthly-report を初めて使う（承認 → 実行の開始）。回しているジョブの id を返す。"""
         self.reply("10 月の報告を作って送って")
         self.assertEqual(self.tick(), "wake: events")
-        self.assertIn("monthly-report: 月次の報告", self.prompt())
+        prompt = self.prompt()
+        self.assertIn("monthly-report: 月次の報告", prompt)
+        self.assertIn("作業フォルダの絶対パス", prompt)
+        self.assertIn("必須引数は推測せず", prompt)
         self.propose({"kind": "routine", "action": "run", "machine": "monthly-report", "inputs": {"month": "2026-10"},
                       "request": "10 月の報告"})
         text = self.act()
@@ -386,12 +389,25 @@ class RoutineTest(unittest.TestCase):
 
     # -- 手持ちのものを使う
 
+    def test_shared_machine_prompt_uses_workspace_and_target_input(self):
+        workspace = self.root / "業務係 workspace"
+        target = self.root / "作業対象"
+        machine = workspace / ".statemachine" / "report"
+        job = {"id": "r1", "mode": "run", "path": str(machine), "inputs": {"target": str(target)}}
+        prompt = "\n".join(routines.job_prompt(workspace, {}, {}, job, self.skills / "statemachine-use"))
+        self.assertIn(f"の親 {workspace} でフォルダセッションを開いて実行する", prompt)
+        self.assertIn(str(machine / "workflow.yaml"), prompt)
+        self.assertIn(json.dumps(job["inputs"], ensure_ascii=False), prompt)
+        self.assertIn("作業対象のフォルダは絶対パスで inputs の該当する引数に渡す", prompt)
+
     def test_existing_machine_needs_one_approval_then_runs(self):
         rid = self.run_existing()
         self.assertEqual(self.tick(), "wake: events")
         prompt = self.prompt()
         self.assertIn(f"今回は業務 {rid} の実行", prompt)
         self.assertIn('"month": "2026-10"', prompt)
+        self.assertIn("--context に渡す JSON", prompt)
+        self.assertIn("不足を結果に報告", prompt)
         self.assertIn(str(self.source / "monthly-report" / "workflow.yaml"), prompt)
         # 承認したスキルのスクリプトと statemachine-use は通し、ほかは止める
         self.assertIsNone(self.hook("powershell", {"command": self.script("report-maker")}))
