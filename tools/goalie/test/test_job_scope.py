@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -71,6 +72,36 @@ class JobScopeTest(unittest.TestCase):
         self.assertEqual(scope["token_sha256"], hashlib.sha256(token.encode()).hexdigest())
         self.assertTrue(job.finish(self.box, job_id, "ok", "報告", token=token))
         self.assertNotIn(token, (self.box / "done" / path.name).read_text(encoding="utf-8"))
+
+    def test_corrupt_job_header_fails_closed(self):
+        job_id, token = self.scoped_job()
+        path = self.box / "running" / f"{job_id}.md"
+        _, body = job.split_meta(path.read_text(encoding="utf-8"))
+        path.write_text("<!-- copilot-app-job: {broken} -->\n" + body, encoding="utf-8")
+        self.assert_finish_rejected(job_id, token, "scope の設定が不正")
+
+    def test_result_export_preserves_destination_created_during_export(self):
+        job_id = job.submit(self.box, "依頼本文")
+        self.assertEqual(job.claim_next(self.box), job_id)
+        artifact = self.work.resolve() / "artifact.txt"
+        artifact.write_text("artifact", encoding="utf-8")
+        self.assertTrue(job.finish(self.box, job_id, "ok", "報告", artifacts=[str(artifact)]))
+        outbox = self.work / "outbox"
+        path = outbox / "req.result.json"
+        publish = job.publish_new_file
+
+        def concurrent_write(temporary, destination):
+            if destination == path:
+                path.write_bytes(b"existing")
+            publish(temporary, destination)
+
+        summary = {key: [] for key in ("pending", "exported", "skipped", "conflicts")}
+        ledger = {}
+        with patch.object(job, "publish_new_file", side_effect=concurrent_write):
+            job.export_job_result(self.box, outbox, "req", job_id, ledger, summary, self.work.resolve(), outbox)
+        self.assertEqual(path.read_bytes(), b"existing")
+        self.assertEqual(summary["conflicts"], ["req"])
+        self.assertEqual(ledger, {})
 
     def test_incorrect_and_missing_tokens_are_rejected(self):
         job_id, _ = self.scoped_job()

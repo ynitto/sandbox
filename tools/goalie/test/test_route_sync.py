@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -152,6 +153,35 @@ class RouteSyncTest(unittest.TestCase):
         shutil.rmtree(ops)
         self.assertEqual(self.sync()["deleted"], 1)
         self.assertNotIn("default", json.loads(self.targets.read_bytes()))
+
+    def test_missing_root_preserves_automatic_routes_until_scan_recovers(self):
+        docs = self.root / "docs"
+        self.write(docs / "goal.md", "# Docs")
+        self.config(auto_routing={"roots": [str(docs)]})
+        self.assertEqual(self.sync()["added"], 1)
+        before = self.targets.read_bytes()
+
+        moved = docs.rename(self.root / "offline")
+        summary = self.sync()
+        self.assertEqual(summary["conflicts"], 1)
+        self.assertEqual(summary["deleted"], 0)
+        self.assertEqual(self.targets.read_bytes(), before)
+
+        moved.rename(docs)
+        self.assertEqual(self.sync()["added"], 0)
+        self.assertEqual(self.targets.read_bytes(), before)
+
+    @unittest.skipIf(os.name == "nt", "backslash is a path separator on Windows")
+    def test_posix_backslash_in_folder_name_is_not_a_separator(self):
+        nested = self.root / "team" / "docs"
+        literal = self.root / r"team\docs"
+        self.write(nested / "goal.md", "# Nested")
+        self.write(literal / "goal.md", "# Literal")
+        self.config()
+        self.assertEqual(self.sync()["added"], 2)
+        targets = json.loads(self.targets.read_bytes())["targets"]
+        self.assertEqual({entry["dir"] for entry in targets.values()}, {str(nested), str(literal)})
+        self.assertEqual(self.sync()["updated"], 0)
 
     def test_manual_configuration_and_slug_collision(self):
         self.write(self.root / "manual/goal.md", "# 別の説明")

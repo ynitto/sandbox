@@ -54,7 +54,8 @@ import route_sync
 
 BOX_NAME = ".copilot-jobs"
 STATES = ("pending", "running", "dispatched", "done", "results")
-META = re.compile(r"^<!-- copilot-app-job: (\{[^\n]*\}) -->\n")
+META_PREFIX = "<!-- copilot-app-job:"
+META = re.compile(r"^" + re.escape(META_PREFIX) + r" (\{[^\n]*\}) -->\n")
 AUTO = "auto"                       # 振り先をハブのセッションに選ばせる
 TARGETS = "targets.json"
 TARGETS_LOCK = ".targets.lock"
@@ -147,27 +148,27 @@ def resolve_to(box: Path, value: str) -> "str | None":
     return value if allowed_target(box, value) else None
 
 
-def split_meta(text: str) -> "tuple[dict, str]":
+def split_meta(text: str, *, strict: bool = False) -> "tuple[dict, str]":
     """依頼の先頭の印（振り先など）と本文。"""
     match = META.match(text)
-    if not match:
-        return {}, text
-    try:
-        meta = json.loads(match.group(1))
-    except json.JSONDecodeError:
-        return {}, text
-    return (meta if isinstance(meta, dict) else {}), text[match.end():]
+    if match:
+        try:
+            return json.loads(match.group(1)), text[match.end():]
+        except (json.JSONDecodeError, RecursionError):
+            pass
+    # 予約されたヘッダーが壊れている場合、無認証の依頼として処理しない。
+    return ({"scope": None} if strict and text.startswith(META_PREFIX) else {}), text
 
 
 def job_meta(box: Path, state: str, job_id: str) -> dict:
     try:
-        return split_meta((box / state / f"{job_id}.md").read_text(encoding="utf-8"))[0]
+        return split_meta((box / state / f"{job_id}.md").read_text(encoding="utf-8"), strict=True)[0]
     except FileNotFoundError:
         return {}
 
 
 def meta_line(meta: dict) -> str:
-    return f"<!-- copilot-app-job: {json.dumps(meta, ensure_ascii=False)} -->\n" if meta else ""
+    return f"{META_PREFIX} {json.dumps(meta, ensure_ascii=False)} -->\n" if meta else ""
 
 
 def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict | None" = None,
@@ -312,7 +313,7 @@ def result_export_lock(path: Path, *, blocking: bool = False):
         yield
 
 
-def write_export_json(path: Path, data: dict) -> None:
+def write_export_json(path: Path, data: dict, *, create: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -322,7 +323,10 @@ def write_export_json(path: Path, data: dict) -> None:
             output.write("\n")
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, path)
+        if create:
+            publish_new_file(temporary, path)
+        else:
+            os.replace(temporary, path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -570,7 +574,12 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
         return
 
     if existing is None:
-        write_export_json(path, {**payload, "exported_at": exported_at})
+        try:
+            write_export_json(path, {**payload, "exported_at": exported_at}, create=True)
+        except FileExistsError:
+            print(f"export-results: 出力中に結果 JSON が作られました: {path}", file=sys.stderr)
+            summary["conflicts"].append(request_id)
+            return
     else:
         previous = ledger.get(request_id, {})
         exported_at = existing.get("exported_at") or previous.get("exported_at") or exported_at
@@ -809,7 +818,7 @@ class FinishLockError(RuntimeError):
 def finish(box: Path, job_id: str, status: str, report: str, state: str = "running", token: str = "",
            *, artifacts: list[str] | None = None) -> bool:
     try:
-        meta, _ = split_meta((box / state / f"{job_id}.md").read_text(encoding="utf-8", errors="replace"))
+        meta, _ = split_meta((box / state / f"{job_id}.md").read_text(encoding="utf-8", errors="replace"), strict=True)
     except FileNotFoundError:
         return False
     error = scope_error(meta, job_id, "finish", token)
@@ -908,7 +917,7 @@ ARTIFACT_GUIDANCE = (
 
 def job_text(box: Path, job_id: str, base: str, until: float, chunk: float, python: str, stale_sec: float = JOB_STALE) -> str:
     """取った依頼と、終わったときに呼ぶコマンド。手順はここで初めて渡す（依頼が無い回には読ませない）。"""
-    meta, body = split_meta((box / "running" / f"{job_id}.md").read_text(encoding="utf-8"))
+    meta, body = split_meta((box / "running" / f"{job_id}.md").read_text(encoding="utf-8"), strict=True)
     body = body.strip()
     token_arg = ""
     if "scope" in meta:
@@ -972,7 +981,7 @@ def route(box: Path, job_id: str, name: "str | None", why: str = "", token: str 
     """選ばれた振り先に決め、依頼を待ち行列に戻す。だめなら理由を返す（依頼はそのまま）。"""
     running = box / "running" / f"{job_id}.md"
     try:
-        meta, body = split_meta(running.read_text(encoding="utf-8"))
+        meta, body = split_meta(running.read_text(encoding="utf-8"), strict=True)
     except FileNotFoundError:
         return f"取りかかり中の依頼に {job_id} はありません"
     error = scope_error(meta, job_id, "route", token)
@@ -1351,22 +1360,26 @@ def edit_targets(args: argparse.Namespace, box: Path, data: dict) -> int:
 
 
 def sync_target_table(data: dict, scan: route_sync.Scan, mode: "str | None") -> dict:
+    def configured_dir_key(folder) -> str | None:
+        if isinstance(folder, str) and "\x00" not in folder and Path(folder).is_absolute():
+            return os.path.normcase(Path(folder).resolve())
+        return None
+
     old = data["targets"]
     manual = {name: entry for name, entry in old.items()
               if not isinstance(entry, dict) or entry.get("auto") is not True}
     table = dict(manual)
-    manual_dirs = {norm(entry["dir"]) for entry in manual.values()
-                   if isinstance(entry, dict) and isinstance(entry.get("dir"), str) and entry["dir"]}
+    manual_dirs = {configured_dir_key(entry.get("dir")) for entry in manual.values()
+                   if isinstance(entry, dict)}
     auto = {name: entry for name, entry in old.items() if name not in manual}
     desired = {}
     for folder, info in scan.targets.items():
-        key = norm(folder)
+        key = os.path.normcase(folder)
         if key not in manual_dirs:
             desired[key] = (folder, info)
     names_by_dir = {}
     for name, entry in auto.items():
-        folder = entry.get("dir")
-        key = norm(folder) if isinstance(folder, str) and folder else None
+        key = configured_dir_key(entry.get("dir"))
         if key in desired and key not in names_by_dir:
             names_by_dir[key] = name
             table[name] = entry
@@ -1444,19 +1457,21 @@ def sync_routes(hub: Path, box: Path) -> dict:
         previous = {}
         scan.conflicts.append(f"以前の索引を読めません: {box / route_sync.INDEX_NAME}")
 
-    table = sync_target_table(original, scan, mode) if roots else original["targets"]
+    reconcile = bool(roots) and not scan.missing_roots
+    table = sync_target_table(original, scan, mode) if reconcile else original["targets"]
     data = {**original, "targets": table}
     candidates = {
         name: entry for name, entry in sorted(table.items())
         if NAME.fullmatch(name) and name != AUTO and isinstance(entry, dict)
         and isinstance(entry.get("dir"), str) and Path(entry["dir"]).is_absolute()
         and Path(entry["dir"]).is_dir()
-        and (not roots or entry.get("auto") is not True or scan.truncated or Path(entry["dir"]) in scan.targets)
+        and (not reconcile or entry.get("auto") is not True or scan.truncated
+             or Path(entry["dir"]) in scan.targets)
     }
     ownership = previous.get("auto_defaults")
     ownership = ownership if isinstance(ownership, dict) else {}
     defaults = ownership
-    if roots:
+    if reconcile:
         defaults = {}
         owned = sync_default(data, list(candidates), ownership.get("default"))
         if owned is not None:

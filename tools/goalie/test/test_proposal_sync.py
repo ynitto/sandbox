@@ -104,6 +104,15 @@ class ProposalSyncTests(Base):
         self.assertEqual(ledger["team-1"]["result"], "applied")
         self.assertEqual(ledger["team-2"]["decision"], "reject")
 
+    def test_applied_decision_is_not_replayed_after_proposal_is_reopened(self):
+        self.decision("team-1", self.proposal("p1"))
+        self.assertEqual(self.sync("import-decisions")[1]["applied"], ["team-1"])
+        self.proposal("p1")
+        before = self.ledger.read_bytes()
+        self.assertEqual(self.sync("import-decisions")[1]["skipped"], ["team-1"])
+        self.assertEqual(self.record("p1")["status"], "pending")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
     def test_import_reports_conflicts_without_changing_prior_decision(self):
         row = self.proposal("p1")
         self.decision("team-1", row)
