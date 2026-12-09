@@ -54,3 +54,26 @@ Kiro は「判断の質が結果を左右し、入力を小さく絞れる工程
 実 Copilot app / Kiro CLI での起動方法・上限の実測は未検証。
 Kiro の起動は goalie の受け箱と同じ依頼ファイル方式を想定するが、
 Kiro 側の定期実行の有無で形が変わるため、実装前に確認する。
+
+## TAKT / Hermes の取り込み方
+
+TAKT 本体は provider に Kiro と GitHub Copilot CLI を持つが、
+Copilot app は対象外。Hermes はエージェント自体なので社内では使えない。
+どちらも導入せず、型だけを取り込む。
+
+TAKT から:
+- YAML ワークフロー（工程・遷移・人の介入点・出力契約の宣言）は
+  既存の statemachine-use とファクトリーコントローラーで代替する。
+- 工程ごとに persona / policy / knowledge / instruction を分けて
+  プロンプトを合成する faceted prompting は、専門エージェント5役と
+  工程別プロンプトに適用する。工程ごとに渡す文脈を絞ることが
+  Kiro のトークン節約にも直結する。
+- 遷移条件は自己申告でなく証拠（CI 結果、差分、テスト）で判定する。
+
+Hermes から:
+- memory と skill の自動生成は、ナレッジ系スキルへの記録と
+  distill の昇格候補で代替する。自動で書き換えず、人の確認を通す。
+- cron 定期実行は Dagu、依頼受付は Teams 経由の既存経路で代替する。
+- LLM 起動前の zero-token ゲート（決定的な事前判定）と
+  1実行あたりの予算上限・コスト記録を取り込む。
+  特に Kiro は、ゲートを通った依頼だけに使う。
