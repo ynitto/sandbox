@@ -791,6 +791,61 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --prompt "docs 
 
 Dagu から呼ぶ例は [`dags/goalie-job.example.yaml`](./dags/goalie-job.example.yaml) にあります。
 
+### 判断工程の実行先を切り替える
+
+`job next` は、ハブの `.copilot-jobs/targets.json` に `engine_switch` を設定すると、判断工程を Kiro CLI で実行できます。
+設定を省略すると、すべて Copilot で実行します。対象の工程 ID は `route_ambiguous`、`statemachine_design`、
+`proposal_evaluation`、`investigation` の 4 つです。その他の工程は Copilot で実行します。
+
+```json
+{
+  "engine_switch": {
+    "force_copilot": false,
+    "stage_engines": {"investigation": "kiro"},
+    "kiro": {
+      "daily_credit_limit": 100,
+      "remaining_credit_threshold": 20,
+      "max_credits_per_run": 10,
+      "timeout_sec": 180
+    }
+  },
+  "targets": {}
+}
+```
+
+`force_copilot: true` で全工程を Copilot に固定できます。通常は宛先の `stage_engines`、ハブの
+`engine_switch.stage_engines`、宛先の `engine` の順で最初の指定を使います。`--to auto` の振り分け前はハブ設定を使います。
+`--stage` を省略した `--to auto` の振り分けは Copilot が行います。
+Kiro 非対応の工程で Kiro が選択された場合は、設定不正として Copilot で実行します。
+設定例と全工程 ID は [実行先の設計書](../../docs/plans/2026-12-09-engine-allocation-design.md) にあります。
+
+```powershell
+python goalie.py job run --dir C:/work/hub --stage investigation --stage-approved --prompt-file C:/work/summary.md --no-wait
+```
+
+Kiro への入力を確認した提出者が `--stage-approved` を指定します。本文には失敗ログの抜粋や候補の要約など、
+その判断に必要な情報を記載します。`route_ambiguous` は `--to auto` と組み合わせ、Kiro には登録済み候補の名前と説明を渡します。
+この工程が選んだ宛先には、既存の受け箱経由で Copilot が依頼を引き継ぎます。承認や入力を待つ依頼は
+`job status` で確認できます。保留を解消するときは、信頼された受け箱の管理者が保留中の依頼を更新します。
+
+Kiro は一時フォルダに生成したツール権限なしのエージェントで headless 起動します。
+`kiro.command` と `kiro.usage_command` は、必要に応じて実行ファイルと引数の配列で指定できます。
+`command` は標準入力でプロンプトを受け取り、標準出力の最終行に `{"report":"判断結果"}` を返します。
+振り分け時は `target` にも候補名を返します。`usage_command` の既定値は `command` に `/usage` を加えたものです。
+`timeout_sec` はコマンド呼び出しごとの上限です。上書きするコマンドにも判断に必要な最小限の権限を設定してください。
+
+クレジットは UTC 日付単位で `.copilot-jobs/kiro-credits.json` に記録します。実行前に最大見積もりを予約し、
+実行後は残量差分で精算します。差分を確認できない場合は予約額を計上します。
+中断した予約は `2 × timeout_sec + 60` 秒で期限切れになり、期限情報のない旧形式の予約は記録された UTC 日付の終了時に期限切れになります。
+期限切れや失敗の試行は、キュー回復時に予算の範囲で再試行できます。前回分の計上額も日次予算に含みます。
+予算不足、残量取得失敗、実行失敗などでは
+同じ依頼を待ち行列に戻し、次回の取得で Copilot に渡します。工程付きの依頼が待ち時間を超えた場合は、
+終了コード 4 を返して待ち行列に残します。工程と選択・実行先、切替理由、判明した使用量は
+結果 Markdown と outbox の `report` に含まれます。
+
+Goalie の切替と台帳はモックで検証済みです。実 Copilot app / Kiro CLI / Dagu での通し動作、
+実機の非対話 `/usage` 出力とクレジット計測は未検証です。
+
 ### 依頼単位の短命トークン
 
 ```powershell
