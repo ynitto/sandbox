@@ -74,7 +74,7 @@
           <mxGeometry x="1460" y="630" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="knowledge" value="&lt;b&gt;ナレッジ系スキル&lt;/b&gt;&lt;br&gt;検索・記録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="50" y="1185" width="320" height="80" as="geometry" />
+          <mxGeometry x="50" y="1160" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="session" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;フォルダ作業" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="990" y="1160" width="320" height="80" as="geometry" />
@@ -195,23 +195,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-knowledge-excerpts" value="goalie / Copilot が事前検索し抜粋のみ渡す" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.28125;exitY=0;entryX=0.375;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="knowledge" target="kiro">
-          <mxGeometry relative="1" x="-0.056" as="geometry">
-            <Array as="points">
-              <mxPoint x="180" y="1437" />
-              <mxPoint x="680" y="1437" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-kiro-knowledge-search" value="不足時のみ追加検索（上限あり）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.75;exitY=1;entryX=0.78125;entryY=0;jumpStyle=arc;dashed=1;" edge="1" parent="1" source="kiro" target="knowledge">
-          <mxGeometry relative="1" x="0.132" as="geometry">
-            <Array as="points">
-              <mxPoint x="800" y="1469" />
-              <mxPoint x="340" y="1469" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e17" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.75;entryX=1;entryY=0.4375;jumpStyle=arc;" edge="1" parent="1" source="session" target="knowledge">
+        <mxCell id="e17" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="session" target="knowledge">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
