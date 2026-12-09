@@ -1,0 +1,2 @@
+- パーソナルエージェントの工程別 Copilot / Kiro 配分、ハブ設定、zero-token ゲート、日次トークン予算と自動切替、結果報告と滞留表示を設計・ガイドに追加した。
+- Kiro CLI と Copilot への切替経路を構成図に加え、draw.io と PNG を再生成した。実 Copilot app・Kiro CLI・Dagu での通し動作は未検証。

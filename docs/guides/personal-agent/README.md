@@ -96,6 +96,18 @@ python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report
 
 DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムアウトは 45 秒。Copilot の結果待ちや承認済みコマンドで巡回が長引く場合は、このステップを外し、[ワークスペース巡回用 DAG 例](../../../tools/goalie/dags/goalie-cycle.example.yaml) を別に置く。
 
+## 工程ごとの実行先切替（設計）
+
+既定は Copilot app（GPT-6 Luna）。定期実行・依頼取得、確定できる振り分け、定型業務、返信案・資料の下書き、情報インテーク候補作成を担当する。Kiro CLI（Claude Opus 5.5）は、曖昧な振り分け、ステートマシンの作成・改善設計、Discovery 提案評価、難しい調査・原因分析に使う。入力は候補一覧、要約、ログの抜粋などに絞る。
+
+[実行先切替の設計と設定例](../../plans/2026-12-09-engine-allocation-design.md#パーソナルエージェントの実行先)では、ハブの `.copilot-jobs/targets.json` に `targets.<宛先>.engine` と工程別の `stage_engines` を定義する。工程別設定は宛先、ハブの順に優先し、該当する指定がなければ宛先の `engine`、それもなければ Copilot を使う。`engine_switch.force_copilot: true` で全工程を手動で Copilot に固定できる。
+
+Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲートで依頼形式・権限・承認・必要入力・重複を確認する。通過した依頼だけを予算判定に進める。`engine_switch.kiro` に日次トークン上限、残量しきい値、1 実行あたりの上限を設定する。日次上限到達、残量不足、Kiro の失敗時は同じ依頼を Copilot に切り替える。
+
+切替時は工程、予定・実際の実行先、理由を結果報告に残し、同期 outbox の `report` から Teams でも確認できるようにする。承認・入力待ち、Copilot 未取得、セッション無応答は、キューと実行記録で区別し、待ち時間と直近の理由を表示する。
+
+この節と構成図の実行先切替は設計段階。既存のセットアップウィザードと DAG 例は Copilot 経路を使う。実 Copilot app・Kiro CLI・Dagu を通した切替、トークン計測と上限適用は未検証。
+
 ## ルーティングの自動メンテ
 
 ハブの `.copilot-jobs/targets.json` に、探索を許可する絶対パスを `auto_routing.roots` として一度設定する。既存の設定があれば次の `auto_routing` を追加する。ルートの指定を省くか空にすると、同期コマンドはファイルを作らずに終了する。
