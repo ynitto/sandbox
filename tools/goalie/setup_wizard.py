@@ -86,12 +86,35 @@ def change_watch_path() -> Path:
     return Path(executable) if executable else Path.home() / ".local/bin/change-watch"
 
 
+def is_workspace(folder: Path) -> bool:
+    return (folder / ".goalie/workspace.json").is_file()
+
+
+def supports_proposal_sync(hub: Path) -> bool:
+    if is_workspace(hub):
+        return True
+    state = hub / "state.json"
+    if not state.is_file():
+        return False
+    try:
+        # goalie proposals と同じく、旧形式の目標は直下の JSON オブジェクトで判定する。
+        return isinstance(json.loads(state.read_text(encoding="utf-8")), dict)
+    except (OSError, ValueError, RecursionError):
+        return False
+
+
 def render_dag(hub: Path, sync: Path, artifacts: Path, config: Path, change_watch: Path) -> str:
     template = (GUIDE / "agent-cycle.example.yaml").read_text(encoding="utf-8")
     # 配置前に実パスへ置き換える説明は、生成済み YAML には不要。
     template = template[template.index("description:"):]
-    if not (hub / ".goalie/workspace.json").is_file():
+    proposal_marker = "  # 提案同期は独立ステップ"
+    proposal_start = template.find(proposal_marker)
+    if proposal_start == -1:
+        raise ValueError(f"DAG テンプレートに提案同期マーカーがありません ({proposal_marker.strip()})")
+    if not is_workspace(hub):
         template = template.split("  # ワークスペースを使う場合", 1)[0]
+        if not supports_proposal_sync(hub):
+            template = template[:proposal_start]
     replacements = {
         '"C:/work/sandbox/tools/goalie/goalie.py"': GOALIE,
         '"/home/you/.local/state/change-watch/teams-sharepoint-bridge-agent/submitted.json"':
@@ -210,8 +233,11 @@ class Wizard:
 
     def prerequisites(self) -> str:
         self.note(f"Python {sys.version.split()[0]} ({sys.executable})")
-        missing = [path for path in (GOALIE, HERE / "runner.py") if not path.is_file()]
-        for path in (GOALIE, HERE / "runner.py"):
+        modules = (GOALIE, *(HERE / name for name in (
+            "runner.py", "job_token.py", "route_sync.py", "discovery.py", "routines.py",
+        )))
+        missing = [path for path in modules if not path.is_file()]
+        for path in modules:
             self.note(f"{path} ({'なし' if path in missing else 'あり'})")
         yaml = importlib.util.find_spec("yaml") is not None
         dagu = shutil.which("dagu")
@@ -336,6 +362,8 @@ class Wizard:
         if not self.sync:
             self.note(f"仮の同期先 {sync} を使います。実際の同期先を --sync-dir で指定してから DAG を登録します。")
         self.note(f"Dagu YAML {dag}。")
+        if not supports_proposal_sync(self.hub):
+            self.note("提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。")
         if not config.is_file():
             example = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/change-watch.yaml.example"
             self.note(f"{example} を {config} へコピーします。")
@@ -376,9 +404,55 @@ class Wizard:
         guide = GUIDE / "README.md"
         self.note("Power Automate は手動で設定します。")
         self.note(f"往路は Teams の親投稿を許可リストと照合し、並列度 1 で SharePoint inbox に依頼 JSON を作成します。{guide} の「Teams と Power Automate の往路」を参照。")
-        self.note(f"提案採否は承認者を確認し、採否用 JSON を proposal-inbox に保存します。{guide} の「Power Automate で提案の採否を返す」を参照。")
+        if supports_proposal_sync(self.hub):
+            self.note(f"提案採否は承認者を確認し、採否用 JSON を proposal-inbox に保存します。{guide} の「Power Automate で提案の採否を返す」を参照。")
+        else:
+            self.note("提案採否のフローを使うには、ハブをワークスペース化してウィザードを再実行します。")
         self.note(f"復路は outbox の result.json から元の Teams スレッドに返信し、成果物の SharePoint リンクを添えます。{guide} の「Power Automate の復路レシピ」を参照。")
         return "手動"
+
+    def routine_policy(self, folder: Path) -> dict:
+        index = read_object(self.box / "routing-index.json", {})
+        skills = index.get("skills_dirs", [])
+        machines = index.get("machines", [])
+        if not isinstance(skills, list) or not isinstance(machines, list):
+            raise ValueError("ルーティング索引の skills_dirs と machines は配列にしてください")
+        skills_dirs = {}
+        sources = {}
+        for entry in skills:
+            if (isinstance(entry, dict) and entry.get("has_statemachine_use") is True
+                    and isinstance(entry.get("dir"), str)):
+                directory = Path(entry["dir"])
+                if directory.is_absolute() and directory.is_dir():
+                    skills_dirs[directory] = None
+        for entry in machines:
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                continue
+            machine = Path(entry["path"])
+            if machine.is_absolute() and machine.parent.name == ".statemachine" and machine.is_dir():
+                sources[machine.parent] = None
+        return {
+            "routines": {
+                "skills_dirs": [str(path) for path in skills_dirs],
+                "sources": [str(path) for path in sources],
+                "publish_to": str(folder / ".statemachine"),
+                "write_skills": [],
+            },
+            "discovery": {"enabled": False, "collectors": {}, "auto_execute": [], "routine_dir": str(folder)},
+        }
+
+    def hub_routine_policy(self) -> tuple[Path, dict] | None:
+        policy = self.hub / "policy.json"
+        if not is_workspace(self.hub) or not policy.is_file():
+            return None
+        data = read_object(policy)
+        discovery = data.setdefault("discovery", {})
+        if not isinstance(discovery, dict):
+            raise ValueError(f"{policy} の discovery はオブジェクトにしてください")
+        routine_dir = discovery.get("routine_dir")
+        if isinstance(routine_dir, str) and routine_dir.strip():
+            return None
+        return policy, data
 
     def routines(self) -> str:
         saved = self.settings.get("routines")
@@ -397,6 +471,10 @@ class Wizard:
         self.note(f"{GUIDE / 'README.md'} の「定型業務とステートマシン」「自律的な発見・提案と成果物」を参照し、write_skills、承認範囲、Discovery の収集元を人が決めます。")
 
         workspace = meta / "workspace.json"
+        hub_policy = self.hub / "policy.json"
+        link_unavailable = is_workspace(self.hub) and not hub_policy.is_file()
+        if link_unavailable:
+            self.note(f"{hub_policy} が無いため、業務係へのリンク (discovery.routine_dir) は未設定です。")
 
         def create():
             initialized = workspace.is_file()
@@ -405,14 +483,26 @@ class Wizard:
             )):
                 raise ValueError(f"既存のワークスペース構成を確認してください ({folder})")
             folder.mkdir(parents=True, exist_ok=True)
-            create_file(policy, json_text({
-                "routines": {"skills_dirs": [], "sources": [], "write_skills": []},
-                "discovery": {"enabled": False, "collectors": {}, "auto_execute": []},
-            }))
+            if not policy.is_file():
+                create_file(policy, json_text(self.routine_policy(folder)))
             if not initialized:
                 self.goalie("init", "--dir", str(folder), "--name", "routines", "--workspace")
+            with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
+                update = self.hub_routine_policy()
+                if update is not None:
+                    path, data = update
+                    if path.is_symlink():
+                        raise ValueError(f"policy.json は通常のファイルにしてください ({path})")
+                    data["discovery"]["routine_dir"] = str(folder)
+                    self.runner.write_export_json(path, data)
+                elif is_workspace(self.hub) and not hub_policy.is_file():
+                    return "未設定"
 
-        return self.configured("routines", str(folder), policy.is_file() and workspace.is_file(), create)
+        update = self.hub_routine_policy()
+        if update is not None:
+            self.note(f"{update[0]} の discovery.routine_dir に {folder} を設定します。")
+        ready = policy.is_file() and workspace.is_file() and not link_unavailable and update is None
+        return self.configured("routines", str(folder), ready, create)
 
     def connectivity(self) -> str:
         index_path = self.box / "routing-index.json"

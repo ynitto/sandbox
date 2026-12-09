@@ -78,6 +78,67 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(self.dag.read_bytes(), crlf.encode("utf-8"))
         self.assertFalse(self.dag.with_name("agent-cycle.yaml.new").exists())
 
+    def test_dag_proposal_steps_follow_hub_type(self):
+        self.hub.mkdir()
+        state = self.hub / "state.json"
+        workspace = self.hub / ".goalie/workspace.json"
+        workspace.parent.mkdir()
+        for content, is_workspace, proposals in (
+            (None, False, False),
+            ("broken", False, False),
+            ("[]", False, False),
+            ("{}", False, True),
+            ("broken", True, True),
+        ):
+            with self.subTest(content=content, workspace=is_workspace):
+                if content is not None:
+                    state.write_text(content, encoding="utf-8")
+                if is_workspace:
+                    workspace.touch()
+                dag = setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)
+                self.assertIn("name: export-results", dag)
+                self.assertEqual("name: export-proposals" in dag, proposals)
+                self.assertEqual("name: import-proposal-decisions" in dag, proposals)
+                self.assertEqual("name: goalie-cycle" in dag, is_workspace)
+                output = self.invoke("--dry-run")
+                self.assertEqual("ハブをワークスペース化してウィザードを再実行" in output, not proposals)
+                self.assertEqual("採否用 JSON を proposal-inbox に保存" in output, proposals)
+
+    def test_dag_rejects_missing_proposal_sync_marker(self):
+        name = "agent-cycle.example.yaml"
+        template = (setup_wizard.GUIDE / name).read_text(encoding="utf-8")
+        (self.root / name).write_text(
+            template.replace("提案同期は独立ステップ", "提案同期のステップ"), encoding="utf-8"
+        )
+        with patch.object(setup_wizard, "GUIDE", self.root):
+            with self.assertRaisesRegex(ValueError, "提案同期マーカーがありません"):
+                setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)
+
+    def test_prerequisites_report_missing_modules(self):
+        names = ("job_token.py", "route_sync.py", "discovery.py", "routines.py")
+        (self.root / "runner.py").touch()
+        wizard = setup_wizard.Wizard(SimpleNamespace(check=True, dry_run=False))
+        with patch.object(setup_wizard, "HERE", self.root), patch.object(wizard, "note") as note:
+            self.assertEqual(wizard.prerequisites(), "要確認")
+        self.assertTrue(wizard.failed)
+        for name in names:
+            note.assert_any_call(f"{self.root / name} (なし)")
+
+    def test_routine_policy_ignores_stale_index_paths(self):
+        self.box.mkdir(parents=True)
+        store = self.root / ".statemachine"
+        store.mkdir()
+        index = {
+            "skills_dirs": [{"dir": str(self.root / "missing-skills"), "has_statemachine_use": True}],
+            "machines": [{"path": str(store / "missing-machine")}],
+        }
+        (self.box / "routing-index.json").write_text(json.dumps(index), encoding="utf-8")
+        wizard = setup_wizard.Wizard(SimpleNamespace(check=True, dry_run=False))
+        wizard.box = self.box
+        policy = wizard.routine_policy(self.root / "routines")
+        self.assertEqual(policy["routines"]["skills_dirs"], [])
+        self.assertEqual(policy["routines"]["sources"], [])
+
     def test_report_with_different_heading_is_preserved_with_warning(self):
         self.hub.mkdir()
         original = "# 手動レポート\r\n記録\r\n".encode("utf-8")
@@ -154,6 +215,22 @@ class SetupWizardTests(unittest.TestCase):
         project = self.root / "project"
         project.mkdir()
         (project / "goal.md").touch()
+        store = project / ".statemachine"
+        for name in ("first", "second"):
+            machine = store / name
+            machine.mkdir(parents=True)
+            (machine / "workflow.yaml").write_text("title: test\n", encoding="utf-8")
+        skills = self.root / ".github/skills"
+        unrelated_skills = self.root / "local-skills"
+        for skill in (skills / "statemachine-use", unrelated_skills / "other"):
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").touch()
+        workspace = self.hub / ".goalie/workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.touch()
+        hub_policy = self.hub / "policy.json"
+        original_hub_policy = {"discovery": {"enabled": True, "auto_execute": []}, "custom": 42}
+        hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
         options = ("--root", str(self.root), "--sync-dir", str(self.sync))
         # 成果物、DAG、業務係を使うか、業務係の場所、ダミー依頼を置くか。
         self.invoke(*options, answers="\n\ny\n\ny\n")
@@ -161,19 +238,63 @@ class SetupWizardTests(unittest.TestCase):
         policy = routines / "policy.json"
         self.assertTrue((routines / ".goalie/workspace.json").is_file())
         data = json.loads(policy.read_text(encoding="utf-8"))
+        self.assertEqual(data["routines"]["skills_dirs"], [str(skills)])
+        self.assertEqual(data["routines"]["sources"], [str(store)])
+        self.assertEqual(data["routines"]["publish_to"], str(routines / ".statemachine"))
         self.assertEqual(data["routines"]["write_skills"], [])
+        self.assertEqual(data["discovery"]["routine_dir"], str(routines))
         self.assertEqual(data["discovery"]["auto_execute"], [])
         self.assertFalse(data["discovery"]["enabled"])
         request = self.sync / "inbox/setup-wizard-test.json"
         payload = json.loads(request.read_text(encoding="utf-8"))
         self.assertEqual(payload["request_id"], "setup-wizard-test")
         self.assertEqual(payload["target"], "project")
+        original_hub_policy["discovery"]["routine_dir"] = str(routines)
+        self.assertEqual(json.loads(hub_policy.read_text(encoding="utf-8")), original_hub_policy)
+        del original_hub_policy["discovery"]["routine_dir"]
+        hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            self.assertIn("discovery.routine_dir", self.invoke(mode))
+            self.assertEqual(self.snapshot(), before)
+        for invalid in (None, "", "  ", 42, False, [], {}):
+            with self.subTest(routine_dir=invalid):
+                original_hub_policy["discovery"]["routine_dir"] = invalid
+                hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
+                self.assertIn("discovery.routine_dir", self.invoke("--yes"))
+                original_hub_policy["discovery"]["routine_dir"] = str(routines)
+                self.assertEqual(json.loads(hub_policy.read_text(encoding="utf-8")), original_hub_policy)
+        original_hub_policy["discovery"]["routine_dir"] = str(self.root / "manual")
+        hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
+        manual_hub_policy = hub_policy.read_bytes()
         data["custom"] = "手動設定"
         policy.write_text(json.dumps(data), encoding="utf-8")
         previous = request.read_bytes()
         self.invoke("--yes")
+        self.assertEqual(hub_policy.read_bytes(), manual_hub_policy)
         self.assertEqual(json.loads(policy.read_text(encoding="utf-8")), data)
         self.assertEqual(request.read_bytes(), previous)
+
+    def test_workspace_without_hub_policy_leaves_routine_link_unconfigured(self):
+        routines = self.root / "routines"
+        for folder in (self.hub, routines):
+            workspace = folder / ".goalie/workspace.json"
+            workspace.parent.mkdir(parents=True)
+            workspace.touch()
+        (routines / "policy.json").write_text("{}", encoding="utf-8")
+        self.box.mkdir()
+        self.state.write_text(json.dumps({
+            "settings": {"routines": str(routines)},
+            "completed": {"routines": str(routines)},
+        }), encoding="utf-8")
+
+        for mode in ("--check", "--dry-run", "--yes"):
+            with self.subTest(mode=mode):
+                output = self.invoke(mode)
+                self.assertIn("業務係へのリンク (discovery.routine_dir) は未設定", output)
+                self.assertNotIn("業務係・Discovery（済）", output)
+                self.assertFalse((self.hub / "policy.json").exists())
+        self.assertNotIn("routines", json.loads(self.state.read_text(encoding="utf-8"))["completed"])
 
 
 if __name__ == "__main__":
