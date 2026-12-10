@@ -1,0 +1,22 @@
+{
+  "name": "discipline",
+  "kind": "guard",
+  "fail": "open",
+  "phase": 1,
+  "clients": ["copilot"],
+  "events": {
+    "copilot": {
+      "sessionStart": "start",
+      "preToolUse": "pre",
+      "postToolUse": "post"
+    }
+  },
+  "rules": {
+    "G0": {"event": "pre", "always": true},
+    "F1": {"event": "pre", "checks": ["E1", "E2", "E3", "E4", "E5"], "scope": "job"}
+  },
+  "default_mode": "quiet",
+  "max_denies_per_rule": 3,
+  "inject_max_bytes": 2048,
+  "ledger_ttl_days": 7
+}

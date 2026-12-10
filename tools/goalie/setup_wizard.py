@@ -24,6 +24,10 @@ GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
+HOOKPACK = REPO / "tools/hookpack"
+HOOKPACK_FILES = ("runtime/hook_dispatch.py", "packs/discipline.pack.json", "packs/discipline.rules.json")
+DISCIPLINE_PLUGIN = "hookpack-discipline"
+DISCIPLINE_EVENTS = {"sessionStart": "start", "preToolUse": "pre", "postToolUse": "post"}
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
 PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
@@ -221,6 +225,20 @@ def render_harvest_dag(hub: Path, goalie: Path, python: Path) -> str:
     }
     pattern = "|".join(map(re.escape, replacements))
     return re.sub(pattern, lambda match: replacements[match[0]], template)
+
+
+def discipline_hooks(python: Path, hook: Path, state: Path) -> dict:
+    """Copilot アプリのプラグインに置く hooks.json（作法フック）。"""
+    hooks = {}
+    for event, entry in DISCIPLINE_EVENTS.items():
+        args = f'"{hook}" {entry} --client copilot --state "{state}"'
+        hooks[event] = [{"type": "command", "bash": f'"{python}" {args}',
+                         "powershell": f'& "{python}" {args}', "timeoutSec": 5}]
+    return {"version": 1, "hooks": hooks}
+
+
+def discipline_profile(agent_home: Path) -> dict:
+    return {"packs": {"discipline": {"enabled": True, "mode": "quiet"}}, "env": {"agent_home": str(agent_home)}}
 
 
 def machine_store(routing: dict, default: Path) -> Path:
@@ -939,6 +957,84 @@ class Wizard:
         ready = policy.is_file() and workspace.is_file() and not link_unavailable and update is None
         return self.configured("routines", str(folder), ready, create)
 
+    @property
+    def discipline_state(self) -> Path:
+        if self.windows:
+            return self.home / "AppData/Local/hookpack"
+        return self.home / ".local/state/hookpack"
+
+    @property
+    def discipline_install(self) -> Path:
+        # goalie を既存パスで使うときはルート配下を作らず、goalie の隣に置く。
+        # リポジトリの tools/goalie を指すなら、隣の tools/hookpack をそのまま使う。
+        if self.install_goalie:
+            return self.root / "tools/hookpack"
+        sibling = self.goalie_path.parent.parent / "hookpack"
+        if all((sibling / relative).is_file() for relative in HOOKPACK_FILES):
+            return sibling
+        return self.goalie_path.parent / "hookpack"
+
+    def discipline(self) -> str:
+        install = self.discipline_install
+        hook = install / "runtime/hook_dispatch.py"
+        state = self.discipline_state
+        profile = state / "profile.json"
+        marketplace = state / "plugin-marketplace"
+        plugin = marketplace / "plugins" / DISCIPLINE_PLUGIN
+        targets = self.box / "targets.json"
+        self.note(f"作法フック（ナレッジの検索・記録とステートマシンの回し方を確かめる）を {install.as_posix()} に置きます。")
+        self.note(f"状態フォルダ {state.as_posix()}（台帳・job 印・プロファイル）。{targets.as_posix()} の discipline.state_dir に記録します。")
+        self.note("最初は quiet で動かし、止めずに台帳だけを残します。振った依頼の結果の末尾に「作業の記録」が付きます。")
+        self.note(f"1 週間ほど結果の「作業の記録」を見てから、{profile.as_posix()} の packs.discipline.mode を active にすると、足りない完了報告を止めます。")
+        self.note(f"Copilot アプリで Customize → Plugins → 歯車 → マーケットプレイスの追加から {marketplace.as_posix()} を足し、{DISCIPLINE_PLUGIN} を入れます。")
+        self.note("Copilot アプリでの開始時の注入、goalie のフックとの並び、セッションの識別は実機では未検証です。Kiro CLI には未対応です。")
+        files = {
+            plugin / "hooks.json": json_text(discipline_hooks(self.python, hook, state)),
+            plugin / "plugin.json": json_text({
+                "name": DISCIPLINE_PLUGIN, "version": "1.0.0", "hooks": "hooks.json",
+                "description": "ナレッジとステートマシンの作法を確かめるフック"}),
+            marketplace / ".github/plugin/marketplace.json": json_text({
+                "name": "hookpack", "owner": {"name": "hookpack"},
+                "plugins": [{"name": DISCIPLINE_PLUGIN, "source": f"./plugins/{DISCIPLINE_PLUGIN}", "strict": False}]}),
+        }
+
+        def state_dir_of(data: dict):
+            config = data.get("discipline", {})
+            if not isinstance(config, dict):
+                raise ValueError("targets.json の discipline はオブジェクトにしてください")
+            return config.get("state_dir")
+
+        def create():
+            for relative in HOOKPACK_FILES:
+                target = install / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                copy_missing(HOOKPACK / relative, target)
+            state.mkdir(parents=True, exist_ok=True)
+            if create_file(profile, json_text(discipline_profile(self.home / ".copilot"))):
+                self.note(f"プロファイルを作りました ({profile})。")
+            else:
+                self.note(f"既存のプロファイルを使います ({profile})。")
+            statuses = []
+            for path, content in files.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                statuses.append(self.generated_file(path, content))
+            if targets.is_symlink():
+                raise ValueError(f"targets.json は通常のファイルにしてください ({targets})")
+            with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
+                data = read_object(targets)
+                current = state_dir_of(data)
+                if current is None:
+                    data["discipline"] = {**data.get("discipline", {}), "state_dir": str(state)}
+                    self.runner.save_targets(self.box, data)
+                elif current != str(state):
+                    self.note(f"既存の discipline.state_dir ({current}) を保持しました。")
+            return "差分確認" if "差分確認" in statuses else "済"
+
+        current = state_dir_of(read_object(targets, {}))
+        ready = (all((install / relative).is_file() for relative in HOOKPACK_FILES) and profile.is_file()
+                 and current is not None and all(generated_matches(path, content) for path, content in files.items()))
+        return self.configured("discipline", str(state), ready, create)
+
     def connectivity(self) -> str:
         index_path = self.box / "routing-index.json"
         if self.args.dry_run:
@@ -1022,7 +1118,8 @@ class Wizard:
         self.step("13. 業務係・Discovery", self.routines)
         self.step("14. 実行先切替・Kiro 判断工程", self.engine_setup)
         self.step("15. 情報インテーク", self.information_intake)
-        self.step("16. 疎通確認", self.connectivity)
+        self.step("16. 作法フック", self.discipline)
+        self.step("17. 疎通確認", self.connectivity)
         report = REPORT_HEADING + "\n" + "\n".join(self.lines) + "\n"
         print("\n" + report, end="")
         if not self.read_only:

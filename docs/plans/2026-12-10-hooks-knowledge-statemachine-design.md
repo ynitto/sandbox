@@ -1,6 +1,7 @@
 # フックでナレッジ系スキルとステートマシンを確実に使わせる設計
 
-> 作成 2026-12-10 ／ 状態：設計案（実装は本書の範囲外）
+> 作成 2026-12-10 ／ 状態：Phase 1 実装済み（`tools/hookpack/`、goalie の job 印と「作業の記録」、初期設定ウィザード）。Phase 2 以降は設計案
+> Phase 1 の実装上の決定：hookpack の基盤（CLI・doctor・印付きインストーラ）は未実装のため、`tools/hookpack/runtime/hook_dispatch.py` を discipline パック単体の実行系として置いた。状態フォルダは goalie からは `targets.json` の `discipline.state_dir`、フックからは `--state` で明示する。ack は `hookpack ack` の代わりに `hook_dispatch.py ack` で打つ。G0 と ack の記録は Phase 1 に含めた（quiet では止めない）。指名マシンは `job run --machine` で依頼に持たせる。
 > 前提資料: [hookpack の設計](./2026-12-01-hooks-customizer-design.md)、[ナレッジ系スキル再編の設計](./2026-12-01-knowledge-skills-reorg-design.md)、[パーソナルエージェント](../guides/personal-agent/README.md)、[Copilot / Kiro 使い分け設計](./2026-12-09-engine-allocation-design.md)、[codd-agent の設計](../designs/codd-agent-design.md)、[goalie README「ツールを止める（フック）」](../../tools/goalie/README.md#ツールを止めるフック)
 
 ## TL;DR
@@ -95,7 +96,7 @@ sequenceDiagram
 ```
 
 - **台帳**：セッションごとに 1 ファイル。フックだけが書き、作業フォルダの外（hookpack の状態フォルダ）に置く。モデルがツールで台帳を書き換えようとしたら、ゲートが止める（§5.2 の G0）。
-- **job 印**：goalie が `job dispatched` を記録するときに、宛先フォルダのパスのハッシュをキーにして状態フォルダへ置く小さな JSON（job ID、ハブ、依頼が指名したマシン、ナレッジの作法を課すか）。フックはカレントフォルダから job 印を引き、どの仕事のセッションかを決定的に知る。作業フォルダには何も書かない。
+- **job 印**：goalie が `job dispatched` を記録するときに、宛先フォルダのパスのハッシュをキーにして状態フォルダへ置く小さな JSON（job ID、ハブ、依頼が指名したマシン、ナレッジの作法を課すか）。置き場所は `marks/<キー>/<job_id>.json` で、別のハブから同じフォルダへ振っても前の印を上書きしない。フックはカレントフォルダから job 印を引き、どの仕事のセッションかを決定的に知る。同じフォルダに印が複数あれば、finish / ack の `--id`、そのセッションの台帳が結び付いている job、ほかのセッションがまだ結び付いていないいちばん古い job の順に選ぶ（sessionStart で結び付けておく）。作業フォルダには何も書かない。
 - 3 層のどれも、判定に使うのは台帳・job 印・設定ファイル・報告ファイルの**ローカルの読み取りだけ**である。
 
 ## 4. ① 開始時注入
@@ -147,7 +148,7 @@ goalie の `preToolUse` と本パックは別の項目として並べる。ど�
 
 | ID | 止めるもの | 通す条件（台帳にあれば通す） | 課す範囲 |
 |---|---|---|---|
-| G0 | 台帳・job 印・本パックの設定への、ツールによる書き込み | なし（常に止める） | 常に |
+| G0 | 台帳・job 印・本パックの設定への、ツールによる書き込み（シェルは `~`・環境変数・相対パス・`cd` 先・`*`・`python -c` などのインラインも展開して見る。シェルからは読むだけでも止める） | なし（常に止める） | 常に |
 | K1 | 最初の**書き込み系ツール**（ファイルの作成・編集、書き込みを伴うコマンド、外部へ書くスキル） | 使えるナレッジ系スキルのどれかで検索した（`search` / `recall` / `query` / persona の `load` に当たるコマンドを postToolUse で観測した）、または `ack knowledge-skip` がある | job 内のセッションで、使えるナレッジ系スキルが 1 つ以上ある |
 | S1 | `next_state.py --state X` の遷移確定 | 同じマシンで `--initial-state` を確定済みで、X が台帳の「いまのステート」と一致する | マシンを回し始めたセッション |
 | S2 | 依頼が指名したマシンがあるのに、そのマシンを回さずに書き込む | 指名マシンで `--initial-state` を確定済み、または `ack sm-skip` がある | job 印に `machine` がある |
