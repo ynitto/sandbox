@@ -1,0 +1,1 @@
+- goalie: Windows短縮パスでもgit push先を解決

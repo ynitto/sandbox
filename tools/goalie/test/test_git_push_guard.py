@@ -1,6 +1,6 @@
 """シェルフックの Git 送信先検査と初期設定を検証する。"""
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
 import sys
@@ -136,6 +136,21 @@ class GitPushGuardTests(GuardAssertions, unittest.TestCase):
         for error in (FileNotFoundError(), subprocess.TimeoutExpired("git", 2)):
             with patch.object(goalie.subprocess, "run", side_effect=error):
                 self.assert_blocked("git push origin", "remote を解決できません")
+
+    def test_resolve_windows_directory(self):
+        cwd = PureWindowsPath(r"D:\workspace")
+        repo = PureWindowsPath(r"C:\Users\RUNNER~1\repo with space")
+        tools = {"git_push_hosts": ["github.com"]}
+        for command in (
+            f'cd "{repo}" && git push origin',
+            f'(cd "{repo}" && git push origin)',
+            f'git -C"{repo}" push origin',
+        ):
+            with (self.subTest(command=command),
+                  patch.object(goalie, "Path", PureWindowsPath),
+                  patch.object(goalie, "git_remote_urls", return_value=["https://github.com/x.git"]) as urls):
+                self.assertIsNone(goalie.git_push_guard(command, cwd, tools))
+                urls.assert_called_once_with(repo, "origin", push=True)
 
 
 @unittest.skipUnless(shutil.which("git"), "Git が必要")

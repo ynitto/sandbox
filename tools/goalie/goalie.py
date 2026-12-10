@@ -3810,7 +3810,11 @@ def _git_shell_segments(command: str):
                 yield words
                 words = []
         elif not token.startswith("#") and token != "\\\n":
-            if re.match(r"""^["']?[a-zA-Z]:\\|^[^'"\\]+\\git(?:\.exe)?$""", token, re.I):
+            windows_path = re.fullmatch(r"""(-C=?)?(["']?)([a-zA-Z]:\\.*?)\2""", token)
+            if windows_path:
+                words.append((windows_path[1] or "") + windows_path[3])
+                continue
+            if re.fullmatch(r"""[^'"\\]+\\git(?:\.exe)?""", token, re.I):
                 words.append(token.strip("\"'"))
                 continue
             parts = re.findall(_GIT_SHELL_PART, token)
@@ -3916,7 +3920,9 @@ def git_push_guard(command: str, cwd: Path, tools: dict, *, _unsafe: bool = Fals
                 if not arg.startswith("-") or arg == "-":
                     target = arg
                     break
-            if executable != "popd" and target and target != "-" and not re.search(r"[$`~*?]", target):
+            # Windows の 8.3 形式では、パスの途中にも ~ が現れる。
+            if (executable != "popd" and target and target != "-" and not target.startswith("~")
+                    and not re.search(r"[$`*?]", target)):
                 current_dir = Path(target) if Path(target).is_absolute() else current_dir / target
                 dir_unknown = False
             else:
