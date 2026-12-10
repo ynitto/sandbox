@@ -483,6 +483,8 @@ def ensure_box(box):
         options = ("--yes", "--root", str(target_root), "--root", str(extra_root), "--sync-dir", str(self.sync))
         output = self.invoke(*options)
         self.assertIn(self.report.read_text(encoding="utf-8"), output)
+        self.assertIn("最短の 1 時間間隔", output)
+        self.assertIn("異なる宛先は並列、同じ宛先は順番", output)
         for name in ("pending", "running", "dispatched", "done", "results", "tmp"):
             self.assertTrue((self.box / name).is_dir())
         for name in ("inbox", "proposal-inbox", "outbox"):

@@ -716,8 +716,9 @@ class Wizard:
     def copilot(self) -> str:
         prompt = self.hub / "copilot-automation-prompt.txt"
         self.note(f"Copilot 1. アプリでハブフォルダ {self.hub.as_posix()} をプロジェクトとして開きます。")
-        self.note(f"Copilot 2. 自動実行を 1 つ作り、{prompt.as_posix()} の内容をプロンプトに貼り付けます。")
-        self.note(f"Copilot 3. 探索ルート {', '.join(self.roots)} 配下の宛先フォルダを、それぞれ一度プロジェクトとして開きます。")
+        self.note(f"Copilot 2. 自動実行を 1 つ作って最短の 1 時間間隔に設定し、{prompt.as_posix()} の内容をプロンプトに貼り付けます。")
+        self.note(f"Copilot 3. 探索ルート {', '.join(self.roots)} 配下の宛先フォルダは、Git 管理外も含めてそれぞれ一度プロジェクトとして開きます。")
+        self.note("1 回の起動で待ち行列を連続処理します。異なる宛先は並列、同じ宛先は順番に実行し、次の依頼や宛先が空くのを起動から最大 50 分まで待ちます。")
         self.note(f"Copilot 4. プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay 50 を実行し、出力で自動実行のプロンプトを置き換えます。")
 
         content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", "50")

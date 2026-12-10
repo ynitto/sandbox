@@ -93,7 +93,11 @@ python goalie.py job prompt --dir C:/work/hub --stay 50
 
 `targets.json` の `targets.docs` に `"mode": "result"` を足す。結果 JSON を返すこのモードは `gitlab_project` を省略できる。タグや設定で宛先が選ばれない場合の振り先はトップレベルの `"default": "docs"` で指定する。
 
-Copilot で宛先フォルダを一度プロジェクトとして開く。ハブを開き、上の `job prompt` の出力を自動実行 1 つに貼る。例では 1 時間間隔、`--stay 50` は次の依頼を待つ最大分数。自動実行は `job next` で取得する。宛先を自動選択する依頼は `job route` で選んで待ち行列に戻し、次の取得で宛先セッションを起動する。起動後にハブが `job dispatched` を記録し、作業を終えた宛先セッションが指示された job ID で報告する。
+Copilot で宛先フォルダを一度プロジェクトとして開く。Git 管理外のフォルダも登録して使える。ハブを開き、上の `job prompt` の出力を自動実行 1 つに貼る。Copilot の定期起動は最短 1 時間間隔なので、1 回の起動で `job next` から待ち行列を続けて処理する。
+
+宛先を自動選択する依頼は `job route` で宛先を決めて待ち行列に戻す。ハブは空いている宛先のフォルダセッションを起動し、`job dispatched` を記録して、完了を待たずに次の宛先へ進む。異なる宛先は並列で動き、同じ宛先の依頼は前の `job finish` が記録されてから順番に進む。
+
+`--stay 50` は起動から 50 分まで、次の依頼の到着や宛先が空くのを待つ設定。期限後も取得できる依頼は続けて処理する。実行できる依頼がなくなり `なし` が出たら終了し、宛先の完了や承認などを待っている依頼は次回に持ち越す。作業を終えた宛先セッションは指示された job ID で報告する。
 
 ```powershell
 python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report-file report.md
