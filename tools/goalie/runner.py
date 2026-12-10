@@ -1088,10 +1088,11 @@ def route(box: Path, job_id: str, name: "str | None", why: str = "", token: str 
         header["machine"] = meta["machine"]
     if "stage" in meta or "engine_run" in meta:
         header.update(stage="routine_execution", target_name=name)
-        history = meta.get("engine_history", [])
+        history = meta.get("engine_history")
         entry = engine_entry or meta.get("engine_run")
         if entry:
-            header["engine_history"] = [*history, entry]
+            entries = history if isinstance(history, list) else []
+            header["engine_history"] = [*entries, entry]
     if "scope" in meta:
         # 振り分けと完了は別セッション。期限を引き継ぎ、完了用トークンを発行する。
         try:

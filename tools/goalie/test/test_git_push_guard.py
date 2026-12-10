@@ -1,6 +1,7 @@
 """シェルフックの Git 送信先検査と初期設定を検証する。"""
 
 from pathlib import Path, PureWindowsPath
+import os
 import shutil
 import subprocess
 import sys
@@ -190,6 +191,22 @@ class GitRemoteTests(GuardAssertions, unittest.TestCase):
         self.assertIsNone(self.decide("git push unknown", cwd=self.repo))
         self.git("remote", "set-url", "--push", "--add", "unknown", "https://evil.example/x.git")
         self.assert_blocked("git push unknown", "evil.example", cwd=self.repo)
+
+    def test_default_push_remote_follows_git_config_precedence(self):
+        self.git("symbolic-ref", "HEAD", "refs/heads/topic")
+        self.git("remote", "add", "publish", "https://git.example.com/x.git")
+        tools = {"shell": "allow", "git_push_hosts": ["git.example.com"]}
+        config = self.root / "gitconfig"
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            config.write_text('[branch "topic"]\n\tremote = publish\n', encoding="utf-8")
+            self.assertIsNone(self.decide("git push --tags", cwd=self.repo, tools=tools))
+            with config.open("a", encoding="utf-8") as stream:
+                stream.write("[remote]\n\tpushDefault = origin\n")
+            self.assert_blocked("git push --tags", "github.com", cwd=self.repo, tools=tools)
+            with config.open("a", encoding="utf-8") as stream:
+                stream.write('[branch "topic"]\n\tpushRemote = publish\n')
+            self.assertIsNone(self.decide("git push --tags", cwd=self.repo, tools=tools))
+            self.assert_blocked("git push origin --tags", "github.com", cwd=self.repo, tools=tools)
 
     def test_wizard_routine_policy(self):
         wizard = SimpleNamespace(box=self.root / "box", home=self.root / "home")

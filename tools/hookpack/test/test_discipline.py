@@ -180,6 +180,11 @@ class LedgerTest(Base):
         self.assertTrue(machines["a"]["terminal"])
         self.assertEqual((machines["b"]["via"], machines["b"]["terminal"]), ("harness", True))
 
+    def test_auto_eval_records_terminal_output(self):
+        self.mark()
+        self.shell("post", f"python {NEXT} monthly --state report --auto-eval", "TERMINAL\n")
+        self.assertTrue(self.ledger()["machines"]["monthly"]["terminal"])
+
     def test_no_ledger_outside_a_job(self):
         self.shell("post", "python recall_memory.py x")
         self.assertFalse((self.state / "discipline" / "ledgers").exists())
@@ -286,6 +291,12 @@ class FinishTest(Base):
         self.shell("post", "python skills/ltm-use/scripts/save_memory.py --title t")
         self.finish(None)
         self.assertEqual(self.violations(), [])
+
+    def test_empty_knowledge_line_does_not_read_the_next_line(self):
+        self.mark()
+        self.shell("post", "python skills/ltm-use/scripts/recall_memory.py x")
+        self.finish("ナレッジ: \n作成候補: 記録なし\n")
+        self.assertEqual([v.split()[0] for v in self.violations()], ["E2"])
 
     def test_designated_machine_must_reach_terminal_or_be_acked(self):
         workflow(self.dest, "monthly")

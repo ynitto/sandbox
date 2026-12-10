@@ -194,6 +194,19 @@ class EngineSwitchTest(unittest.TestCase):
         self.assertNotIn("実行先", self.result(job))
         self.assertFalse(self.calls.exists())
 
+    def test_kiro_route_handles_null_engine_history(self):
+        self.configure("route")
+        job = self.submit("--to", "auto", stage="route_ambiguous")
+        pending = self.box / "pending" / f"{job}.md"
+        header, body = pending.read_text(encoding="utf-8").split("\n", 1)
+        meta = json.loads(header.removeprefix("<!-- copilot-app-job: ").removesuffix(" -->"))
+        meta["engine_history"] = None
+        pending.write_text(f"<!-- copilot-app-job: {json.dumps(meta)} -->\n{body}", encoding="utf-8")
+        self.assertEqual(self.cli("next"), "なし")
+        self.assertIn("private handoff", self.cli("next"))
+        self.cli("done", "--id", job, "--status", "ok")
+        self.assertIn("route_ambiguous: 選択 kiro / 実行 kiro", self.result(job))
+
     def test_recovered_kiro_attempt_retries_and_keeps_previous_charge(self):
         for state in ("expired", "legacy", "failed"):
             with self.subTest(state=state):

@@ -3795,6 +3795,34 @@ def git_remote_urls(cwd: Path, name: str, *, push: bool = False) -> list[str]:
         return []
 
 
+def git_default_push_remote(cwd: Path) -> str | None:
+    def query(*args: str):
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", timeout=2)
+
+    try:
+        head = query("symbolic-ref", "--quiet", "HEAD")
+        if head.returncode not in (0, 1):
+            return None
+        branch = head.stdout.rstrip("\n").removeprefix("refs/heads/") if head.returncode == 0 else ""
+        keys = [f"branch.{branch}.pushRemote"] if branch else []
+        keys.append("remote.pushDefault")
+        if branch:
+            keys.append(f"branch.{branch}.remote")
+        for key in keys:
+            config = query("config", "--null", "--get", key)
+            if config.returncode == 0:
+                return config.stdout.removesuffix("\0")
+            if config.returncode != 1:
+                return None
+        remotes = query("remote")
+        if remotes.returncode == 0:
+            names = remotes.stdout.splitlines()
+            return names[0] if len(names) == 1 else "origin"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return None
+
+
 # 引用された区切り文字は引数の一部として扱う。
 _GIT_SHELL_OPERATORS = ";&|\n"
 _GIT_SHELL_PART = r""""(?:\\.|[^"\\])*"|'[^']*'|\\\n|\\[^\n]|[^\s;&|'"\\]+"""
@@ -4010,7 +4038,7 @@ def git_push_guard(command: str, cwd: Path, tools: dict, *, _unsafe: bool = Fals
                 args[1:], {"--repo", "--receive-pack", "--exec", "--push-option", "-o", "--recurse-submodules"}
             )
             # Git は位置引数があれば --repo より優先する。残りは refspec。
-            target = positionals[0] if positionals else options.get("--repo", "origin")
+            target = positionals[0] if positionals else options.get("--repo")
             if appended_unknown and not positionals and "--repo" not in options:
                 unsafe = True
         elif args[:1] == ["remote"]:
@@ -4026,12 +4054,19 @@ def git_push_guard(command: str, cwd: Path, tools: dict, *, _unsafe: bool = Fals
         else:
             continue
 
-        host = git_url_host(target)
+        host = git_url_host(target) if target is not None else None
         suffix = f": {host}" if host else ""
         if not isinstance(hosts, list) or any(not isinstance(h, str) or not h.strip() for h in hosts):
             return f"Git の送信先設定はホスト名の配列にしてください（{hint}）{suffix}"
         if unsafe:
             return f"Git の設定や作業場所を変えるオプション・環境変数があるため送信先を特定できません（{hint}）{suffix}"
+        if target is None:
+            if dir_unknown:
+                return f"作業場所を変えるコマンドの後では Git の remote を解決できません（{hint}）"
+            target = git_default_push_remote(directory)
+            if target is None:
+                return f"Git の既定の remote を解決できません（{hint}）"
+            host = git_url_host(target)
         urls = [target]
         if (args[0] == "push" and not host and re.fullmatch(r"[\w.@-]+(?:/[\w.@-]+)*", target)
                 and not target.startswith(("./", "../")) and target not in (".", "..")):

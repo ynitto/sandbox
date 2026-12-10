@@ -354,6 +354,8 @@ class GitLabWrites:
                 or current.get("target_branch") != target or pipeline.get("sha") != sha
                 or pipeline.get("status") != "success"):
             return "マージ直前に MR または CI の状態が変わりました"
+        if current.get("draft", current.get("work_in_progress")):
+            return "MR が Draft です"
         if self.safe_outputs is not None:
             try:
                 self.safe_outputs.check("merge_mr", repo, number)
@@ -767,6 +769,18 @@ def review_progress(verdict, specialists_complete):
     return "factory:reviewed" if verdict == "clear" and specialists_complete else "factory:failed"
 
 
+def complete_clear_review(body):
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if not lines or lines[0] != "FACTORY-VERDICT: clear":
+        return False
+    reported = {
+        heading for heading, result in zip(lines, lines[1:])
+        if result in ("指摘はありません", "指摘はありません。")
+        or re.match(r"^[-*+]\s+\[軽微\]\s+\S", result)
+    }
+    return all(f"### {role}" in reported for role in REVIEW_ROLES)
+
+
 def format_review_comment(run_id, sha, body):
     verdict = "重大な指摘あり" if parse_verdict(body) == "major" else "重大な指摘なし"
     report = "\n".join(line for line in body.splitlines()
@@ -1029,10 +1043,8 @@ class Controller:
                     if not self.gitlab.mr_comment_exists(repo, mr, marker):
                         self.gitlab.comment_mr(repo, mr, comment)
                     verdict = parse_verdict(outcome.body)
-                    sections = set(outcome.body.splitlines())
                     complete = (run.get("specialist_review") is True
-                                and "FACTORY-VERDICT: clear" in sections
-                                and all(f"### {role}" in sections for role in REVIEW_ROLES))
+                                and verdict == "clear" and complete_clear_review(outcome.body))
                     self._run_event("review_posted", run, verdict=verdict, specialists_complete=complete)
                 self._label(repo, issue, review_progress(verdict, complete), run)
             elif fix:

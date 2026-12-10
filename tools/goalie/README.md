@@ -570,6 +570,8 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
 | Web | なし | `tools.web_allow` にホスト名を足す（`*` で全部） |
 | そのほか（MCP のツールなど） | なし | `tools.allow` にツールの名前を足す。`tools.deny` に書いたツールは必ず止める |
 
+`git push` で送信先を省略した場合は、Git の設定から既定の remote を特定し、push URL を検査します。
+
 ```json
 {
   "tools": {
