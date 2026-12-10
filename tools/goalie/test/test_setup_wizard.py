@@ -252,6 +252,12 @@ def ensure_box(box):
                 self.assertEqual("name: export-proposals" in dag, proposals)
                 self.assertEqual("name: import-proposal-decisions" in dag, proposals)
                 self.assertEqual("name: goalie-cycle" in dag, is_workspace)
+                if proposals:
+                    steps = {step["name"]: step for step in yaml.safe_load(dag)["steps"]}
+                    for name, folder in (("export-proposals", "outbox"),
+                                         ("import-proposal-decisions", "proposal-inbox")):
+                        self.assertNotIn("depends", steps[name])
+                        self.assertEqual(steps[name]["with"]["args"][-1], (self.sync / folder).as_posix())
                 output = self.invoke("--dry-run")
                 self.assertEqual("ハブをワークスペース化してウィザードを再実行" in output, not proposals)
                 self.assertEqual("採否用 JSON を proposal-inbox に保存" in output, proposals)
@@ -504,13 +510,72 @@ def ensure_box(box):
         workflow.parent.mkdir(parents=True)
         workflow.write_text("title: report\n", encoding="utf-8")
         routing = {"roots": [], "mode": "result", "statemachines": str(configured_store)}
-        self.targets.write_text(json.dumps({"targets": {}, "auto_routing": routing}), encoding="utf-8")
+        self.targets.write_text(json.dumps({
+            "targets": {}, "auto_routing": routing,
+            "engine_switch": {"force_copilot": True, "stage_engines": {}},
+        }), encoding="utf-8")
+        before = self.targets.read_bytes()
+        routines = self.root / "new routines"
+        self.state.write_text(json.dumps({"settings": {"routines": str(routines)}}), encoding="utf-8")
+        output = self.invoke("--yes")
+        self.assertEqual(self.targets.read_bytes(), before)
+        self.assertIn(f"共通のステートマシン定義フォルダ {configured_store}", output)
+        self.assertFalse((routines / ".statemachine").exists())
+        policy = json.loads((routines / "policy.json").read_text(encoding="utf-8"))["routines"]
+        self.assertEqual(policy["sources"], [str(configured_store)])
+        self.assertEqual(policy["publish_to"], str(configured_store))
+        index = json.loads((self.box / "routing-index.json").read_text(encoding="utf-8"))
+        self.assertEqual([item["path"] for item in index["machines"]], [str(workflow.parent)])
+
+    def test_engine_defaults_and_existing_kiro_settings(self):
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            output = self.invoke(mode)
+            self.assertIn("--stage-approved", output)
+            self.assertIn("daily_credit_limit", output)
+            self.assertEqual(self.snapshot(), before)
+
+        self.invoke("--yes")
+        data = json.loads(self.targets.read_text(encoding="utf-8"))
+        self.assertEqual(data["engine_switch"], {"force_copilot": True, "stage_engines": {}})
+        switch = {"stage_engines": {"investigation": "kiro"}, "kiro": {
+            "daily_credit_limit": 25, "remaining_credit_threshold": 2, "max_credits_per_run": 5,
+        }}
+        data["engine_switch"] = switch
+        self.targets.write_text(json.dumps(data), encoding="utf-8")
+        self.invoke("--yes")
+        switch["force_copilot"] = False
+        self.assertEqual(json.loads(self.targets.read_text(encoding="utf-8"))["engine_switch"], switch)
         before = self.targets.read_bytes()
         self.invoke("--yes")
         self.assertEqual(self.targets.read_bytes(), before)
-        self.assertTrue((self.root / "routines/.statemachine").is_dir())
-        index = json.loads((self.box / "routing-index.json").read_text(encoding="utf-8"))
-        self.assertEqual([item["path"] for item in index["machines"]], [str(workflow.parent)])
+
+    def test_intake_creates_source_folders_without_registering_watchers(self):
+        output = self.invoke("--yes")
+        self.assertIn("情報インテーク（設計段階）", output)
+        for name in ("info-intake", "info-store"):
+            self.assertEqual({p.name for p in (self.root / name).iterdir()}, {"teams", "mail", "jira", "manual"})
+            self.assertNotIn(name, self.dag.read_text(encoding="utf-8"))
+        raw = self.root / "info-intake/mail/example.eml"
+        raw.write_text("Subject: test", encoding="utf-8")
+        self.invoke("--yes")
+        self.assertEqual(raw.read_text(encoding="utf-8"), "Subject: test")
+        config = yaml.safe_load((self.root / "change-watch/change-watch.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(set(config["sources"]), {"teams-requests"})
+
+    def test_knowledge_keeps_legacy_wiki_and_obsidian_backend(self):
+        self.invoke("--yes")
+        registry = self.home / ".copilot/skill-registry.json"
+        data = json.loads(registry.read_text(encoding="utf-8"))
+        configs = data["skill_configs"]
+        configs["wiki-use"] = {"wiki_root": str(self.root / "existing-wiki")}
+        configs["ltm-use"] = {"backend": "obsidian"}
+        configs["obsidian-use"] = {"vault": str(self.root / "vault")}
+        registry.write_text(json.dumps(data), encoding="utf-8")
+        output = self.invoke("--yes")
+        self.assertEqual(json.loads(registry.read_text(encoding="utf-8")), data)
+        self.assertIn("knowledge.ltm-index", output)
+        self.assertIn("knowledge.knowledge-index", output)
 
     def test_corrupt_state_and_custom_generated_files_are_preserved_or_repaired(self):
         self.box.mkdir(parents=True)

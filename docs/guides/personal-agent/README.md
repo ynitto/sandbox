@@ -8,15 +8,17 @@
 
 リポジトリのルートで `python tools/goalie/setup_wizard.py` を実行すると、対話形式で設定を進められます。
 `--check` は現在の設定を診断し、`--dry-run` は実行予定を表示します。どちらもファイルを変更しません。
-`--yes` は既定値でローカル設定を進めます。ハブ、探索ルート、同期先、成果物、DAG の保存先は
-`--hub`、`--root`（複数指定可）、`--sync-dir`、`--artifact-dir`、`--dagu-dir` で指定できます。
-新規設定では既定のハブは `~/work/hub`、探索ルートはハブの親、成果物は最初の探索ルートの `artifacts` です。
+`--yes` は既定値でローカル設定を進めます。設定ルート、ハブ、探索ルート、同期先、成果物、DAG の保存先は
+`--root-dir`、`--hub`、`--root`（複数指定可）、`--sync-dir`、`--artifact-dir`、`--dagu-dir` で指定できます。
+設定ルートの既定は Linux では `~/work`、Windows では `C:/work` です。新規設定では設定ルートを探索し、その配下の `hub` と `artifacts` を使います。
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成し、対話では業務係の雛形作成やダミー依頼の投入も選べます。
 提案同期のステップは、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に生成します。
 受け箱だけのハブで提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。
-業務係の新しいポリシーには、定型業務の公開先と、索引で見つかった関連スキル・ステートマシンの参照先が入ります。
+業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
+ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
+情報インテーク用の `info-intake/` と `info-store/` は設計段階の置き場です。ソース別のサブフォルダを作成します。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、DAG に差分があれば `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
@@ -24,6 +26,10 @@ Dagu YAML と Copilot 自動実行用のプロンプトを生成し、対話で�
 SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Copilot 自動実行への貼り付け、
 Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
 同期先を指定しなかった場合は、実際の同期先を指定して YAML を作り直してから Dagu に登録します。
+
+## 情報インテーク（設計段階）
+
+Teams・メールは Power Automate と SharePoint 同期経由、Jira はローカルで取得する構成を想定する。生データを正規化し、harvest が新着・期限などの事実を検出する。Copilot の候補作成と goalie の検証を経て proposals に入る。ウィザードで用意するのは置き場までで、アダプタや候補作成の運用は設計段階にある。 [情報インテークと Discovery の接続案](../../plans/2026-12-09-information-intake-discovery-design.md)
 
 ## ローカル PC と同期
 
@@ -35,7 +41,10 @@ C:/work/
     exported-results.json
   docs/                         宛先の作業フォルダ
   knowledge/                    ナレッジの正本
-  knowledge.knowledge-index/    再構築可能な索引
+  knowledge.knowledge-index/    知識ストア CLI の再構築可能な索引
+  knowledge.ltm-index/          ltm-use の再構築可能な索引
+  info-intake/                  生データの投入先（設計段階）
+  info-store/                   正規化データの保存先（設計段階）
 C:/Users/you/Example Org/Muse/
   inbox/                        <request_id>.json
   proposal-inbox/               <decision_id>.decision.json
@@ -100,15 +109,15 @@ DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムア�
 
 工程ごとの実行先判定は既存の `goalie job` の振り分け処理に組み込む。独立したサブコマンドは設けない。
 
-既定は Copilot app（GPT-6 Luna）。定期実行・依頼取得、確定できる振り分け、定型業務、返信案・資料の下書き、情報インテーク候補作成を担当する。Kiro CLI（Claude Opus 5.5）は、曖昧な振り分け、ステートマシンの作成・改善設計、Discovery 提案評価、難しい調査・原因分析に使う。入力は候補一覧、要約、ログの抜粋などに絞る。
+既定は Copilot app（GPT-6 Luna）。定期実行・依頼取得、確定できる振り分け、定型業務、返信案・資料の下書きを担当する。Kiro CLI（Claude Opus 5.5）は、曖昧な振り分け、ステートマシンの作成・改善設計、Discovery 提案評価、難しい調査・原因分析に使う。入力は候補一覧、要約、ログの抜粋などに絞る。
 
-[実行先切替の設計と設定例](../../plans/2026-12-09-engine-allocation-design.md#パーソナルエージェントの実行先)では、ハブの `.copilot-jobs/targets.json` に `targets.<宛先>.engine` と工程別の `stage_engines` を定義する。工程別設定は宛先、ハブの順に優先し、該当する指定がなければ宛先の `engine`、それもなければ Copilot を使う。`engine_switch.force_copilot: true` で全工程を手動で Copilot に固定できる。
+[実行先切替の設計と設定例](../../plans/2026-12-09-engine-allocation-design.md#パーソナルエージェントの実行先)では、ハブの `.copilot-jobs/targets.json` に `targets.<宛先>.engine` と、宛先の `stage_engines` またはハブの `engine_switch.stage_engines` を定義する。工程別設定は宛先、ハブの順に優先し、該当する指定がなければ宛先の `engine`、それもなければ Copilot を使う。`engine_switch.force_copilot: true` で全工程を手動で Copilot に固定できる。
 
-Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲートで依頼形式・権限・承認・必要入力・重複を確認する。通過した依頼だけを予算判定に進める。`engine_switch.kiro` に日次トークン上限、残量しきい値、1 実行あたりの上限を設定する。日次上限到達、残量不足、Kiro の失敗時は、同じ依頼を `goalie job` の待ち行列に戻し、Copilot の定期実行が取得する。
+Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲートで依頼形式・権限・承認・必要入力・重複を確認する。通過した依頼だけを予算判定に進める。`engine_switch.kiro` に日次クレジット上限、残量しきい値、1 実行あたりのクレジット上限を設定する。日次上限到達、残量不足、Kiro の失敗時は、同じ依頼を `goalie job` の待ち行列に戻し、Copilot の定期実行が取得する。
 
 切替時は工程、予定・実際の実行先、理由を結果報告に残し、同期 outbox の `report` から Teams でも確認できるようにする。承認・入力待ち、Copilot 未取得、セッション無応答は、キューと実行記録で区別し、待ち時間と直近の理由を表示する。
 
-この節と構成図の実行先切替は設計段階。既存のセットアップウィザードと DAG 例は Copilot 経路を使う。実 Copilot app・Kiro CLI・Dagu を通した切替、トークン計測と上限適用は未検証。
+実行先は `goalie job next` が判定する。Kiro を使うには `force_copilot` を `false` にし、対象工程を `kiro` に設定する。提出者は要約やログ抜粋を確認して `job run` に `--stage` と `--stage-approved` を指定する。Dagu の既存設定で運用できる。切替と UTC 日次のクレジット台帳はモックで検証済み。実 Copilot app・Kiro CLI・Dagu を通した切替と実機のクレジット計測は未検証。
 
 ## ルーティングの自動メンテ
 

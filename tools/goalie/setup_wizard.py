@@ -223,6 +223,15 @@ def render_harvest_dag(hub: Path, goalie: Path, python: Path) -> str:
     return re.sub(pattern, lambda match: replacements[match[0]], template)
 
 
+def machine_store(routing: dict, default: Path) -> Path:
+    if not isinstance(routing, dict):
+        raise ValueError("auto_routing はオブジェクトにしてください")
+    store = routing.get("statemachines", str(default))
+    if not isinstance(store, str) or "\x00" in store or not Path(store).is_absolute():
+        raise ValueError("auto_routing.statemachines は絶対パスにしてください")
+    return Path(store)
+
+
 class Wizard:
     def __init__(self, args: argparse.Namespace):
         self.args = args
@@ -372,6 +381,58 @@ class Wizard:
         ready = "targets" in data and all((self.box / name).is_dir() for name in QUEUE_DIRS)
         return self.configured("hub", str(self.hub), ready, create)
 
+    def engine_setup(self) -> str:
+        path = self.box / "targets.json"
+        self.note(f"{path} の engine_switch を設定します。新規追加時は force_copilot: true にします。")
+        self.note("優先順は宛先の stage_engines、engine_switch.stage_engines、宛先の engine、Copilot です。force_copilot: true で全工程を Copilot に固定します。")
+        self.note("Kiro CLI の判断工程は route_ambiguous、statemachine_design、proposal_evaluation、investigation です。")
+        self.note("Kiro を使う場合は実行ユーザーで CLI と /usage を確認し、force_copilot を false にして対象工程を kiro に設定します。engine_switch.kiro に daily_credit_limit、remaining_credit_threshold、max_credits_per_run を設定します。timeout_sec の既定値は 180 秒です。")
+        self.note("必要な要約やログ抜粋を確認し、goalie job run に --stage と --stage-approved を指定します。route_ambiguous は --to auto と組み合わせます。goalie job next が承認・入力・予算を確認してから Kiro を起動します。")
+        self.note("予算不足・残量取得失敗・実行失敗時は同じ依頼を待ち行列に戻し、Copilot に引き継ぎます。UTC 日次の使用量は kiro-credits.json に記録されます。")
+        self.note(f"設定例は {HERE / 'README.md'} の「判断工程の実行先を切り替える」を参照してください。実機のクレジット計測と通し動作は未検証です。")
+
+        def missing_settings(data):
+            config = data.get("engine_switch", {})
+            if (not isinstance(config, dict)
+                    or type(config.get("force_copilot", False)) is not bool
+                    or not isinstance(config.get("stage_engines", {}), dict)):
+                raise ValueError("targets.json の engine_switch、force_copilot、stage_engines の型を確認してください")
+            defaults = {"force_copilot": "engine_switch" not in data, "stage_engines": {}}
+            return {key: value for key, value in defaults.items() if key not in config}
+
+        def configure():
+            if path.is_symlink():
+                raise ValueError(f"targets.json は通常のファイルにしてください ({path})")
+            with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
+                data = read_object(path)
+                missing = missing_settings(data)
+                if missing:
+                    data.setdefault("engine_switch", {}).update(missing)
+                    self.runner.save_targets(self.box, data)
+
+        data = read_object(path, {})
+        ready = not missing_settings(data)
+        if "engine_switch" in data:
+            config = data["engine_switch"]
+            self.note(f"現在の force_copilot は {json.dumps(config.get('force_copilot', False))}、ハブの工程指定は {json.dumps(config.get('stage_engines', {}), ensure_ascii=False)} です。")
+        return self.configured("engine_switch", str(path), ready, configure)
+
+    def information_intake(self) -> str:
+        intake = self.root / "info-intake"
+        store = self.root / "info-store"
+        sources = ("teams", "mail", "jira", "manual")
+        self.note(f"情報インテーク（設計段階）の生データ置き場 {intake} と正規化データ置き場 {store} に {', '.join(sources)} を用意します。")
+        self.note("Teams・メールは Power Automate → SharePoint 同期、Jira はローカル取得、手動投入は manual/ を使う設計です。依頼受付の inbox/ とは別経路です。")
+        self.note("設計上は、取り込み・正規化 → harvest の事実検出 → Copilot の候補作成 → goalie の検証 → proposals の順です。インテーク用アダプタと候補作成は未実装で、生成する change-watch 設定や DAG には含まれません。")
+        self.note(f"詳細は {REPO / 'docs/plans/2026-12-09-information-intake-discovery-design.md'} を参照してください。")
+        folders = [base / source for base in (intake, store) for source in sources]
+
+        def create():
+            for folder in folders:
+                folder.mkdir(parents=True, exist_ok=True)
+
+        return self.configured("information_intake", str(intake), all(p.is_dir() for p in folders), create)
+
     @property
     def statemachines(self) -> Path:
         return (self.routine_folder or self.root / "routines") / ".statemachine"
@@ -405,9 +466,9 @@ class Wizard:
         if self.roots != requested:
             self.note("既存の auto_routing.roots を使います。変更する場合は targets.json を編集してください。")
         self.note(f"探索ルート {', '.join(self.roots) or 'なし'}。自動振り先のモード {config.get('mode', 'result')}。")
-        self.note(f"共通のステートマシン定義フォルダ {self.statemachines}。")
-        if "statemachines" in config and config["statemachines"] != str(self.statemachines):
-            self.note("既存の auto_routing.statemachines を使います。共通フォルダに切り替える場合は targets.json を編集してください。")
+        store = machine_store(config, self.statemachines)
+        self.note(f"共通のステートマシン定義フォルダ {store}。")
+        self.note(f"Copilot は共通フォルダの親 {store.parent} でフォルダセッションを開き、作業対象を絶対パスで入力に渡します。")
         if self.args.dry_run:
             self.note("targets.json の不足キーを補い、goalie job route-sync で振り先とマシン索引を更新します。")
 
@@ -424,7 +485,7 @@ class Wizard:
                 routing.setdefault("mode", "result")
                 routing.setdefault("statemachines", str(self.statemachines))
                 self.runner.route_sync.settings(data)
-                self.statemachines.mkdir(parents=True, exist_ok=True)
+                machine_store(routing, self.statemachines).mkdir(parents=True, exist_ok=True)
                 if routing != previous:
                     self.runner.save_targets(self.box, data)
             self.route_sync()
@@ -435,9 +496,8 @@ class Wizard:
                 return "未設定"
 
         index = self.box / "routing-index.json"
-        store = config.get("statemachines")
         ready = ({"roots", "mode", "statemachines"} <= config.keys()
-                 and isinstance(store, str) and Path(store).is_dir() and index.is_file())
+                 and store.is_dir() and index.is_file())
         return self.configured("roots", self.roots, ready, sync)
 
     def route_sync(self) -> None:
@@ -607,6 +667,11 @@ class Wizard:
             ),
         }
         if supports_proposal_sync(self.hub):
+            self.note("依頼受付とは独立して goalie proposals export が承認待ち提案を outbox に書き出し、goalie proposals import-decisions が proposal-inbox の採否を取り込みます。取り込み済み JSON は再実行時にスキップされます。")
+            if is_workspace(self.hub):
+                self.note("承認済み提案は取り込み後の goalie cycle が仕事に登録します。定型業務の作成・改善提案は discovery.routine_dir の業務係に渡ります。")
+            else:
+                self.note("目標形式のハブで承認済み提案を処理するには目標側の巡回を設定します。goalie cycle はワークスペース用です。")
             harvest = directory / "goalie-harvest.yaml"
             self.note(f"Dagu YAML {harvest}（毎朝 8 時）。")
             contents[harvest] = render_harvest_dag(self.hub, self.goalie_path, self.python)
@@ -657,10 +722,10 @@ class Wizard:
         self.note(f"往路 3. 投稿から一意で再現可能な request_id を作り、同名が無ければ SharePoint `inbox/<request_id>.json`（ローカル `{inbox.as_posix()}`）に UTF-8 で作成します。")
         self.note("往路 4. JSON に request_id、team_id、channel_id、message_id、author、posted_at（タイムゾーン付き）、text、任意の target を入れます。")
         if supports_proposal_sync(self.hub):
-            self.note(f"提案採否 1. SharePoint `outbox/*.proposal.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。proposal_id と proposal_hash を取得します。")
+            self.note(f"提案採否 1. SharePoint `outbox/*.proposal.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。type が goalie-proposal、version が数値の 1 であることを確認し、proposal_id と proposal_hash を取得します。")
             self.note("提案採否 2. 許可リストのチーム・チャンネルに題名と理由を表示するカードを投稿し、採否と理由を受け取ります。応答者 ID を許可リストと照合します。")
             self.note(f"提案採否 3. 採否用 JSON を proposal-inbox に保存します。ファイル名は `<decision_id>.decision.json`、ローカル同期先は `{proposals.as_posix()}` です。書き込み権限はフローの実行主体に絞ります。")
-            self.note("提案採否 4. JSON に type（goalie-proposal-decision）、version（数値の 1）、一意な decision_id、元の proposal_id と proposal_hash、decision（approve / reject）、reason、decided_by、decided_at（タイムゾーン付き）を入れます。")
+            self.note("提案採否 4. JSON に type（goalie-proposal-decision）、version（数値の 1）、一意な decision_id、元の proposal_id と proposal_hash、decision（approve / reject）、空白以外の理由 reason、decided_by、decided_at（タイムゾーン付き）を入れます。")
         else:
             self.note("提案採否のフローを使うには、ハブをワークスペース化してウィザードを再実行します。")
         self.note(f"復路 1. SharePoint `outbox/<request_id>.result.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。")
@@ -704,7 +769,12 @@ class Wizard:
             config = configs.setdefault(name, {})
             if not isinstance(config, dict):
                 raise ValueError(f"skill_configs.{name} はオブジェクトにしてください")
+            if (name == "wiki-use" and config.get("wiki_root")
+                    and "backend" not in config and "store_root" not in config):
+                continue  # 既存 Wiki の移行は wiki_migrate.py で行う。
             missing = {key: value for key, value in default.items() if key not in config}
+            if config.get("backend") == "obsidian":
+                missing.pop("store_root", None)
             if missing:
                 config.update(missing)
                 changed = True
@@ -743,9 +813,11 @@ class Wizard:
         }
         agents = (self.home / ".copilot", self.home / ".kiro")
         self.note(f"ナレッジ用フォルダ {knowledge.as_posix()} に {', '.join(KNOWLEDGE_DIRS)} を用意します。")
+        self.note(f"フォルダストアの既定索引は正本の外です。ltm-use は {knowledge.with_name('knowledge.ltm-index')}、知識ストア CLI は {knowledge.with_name('knowledge.knowledge-index')} を使います。")
+        self.note("フォルダセッションは persona-use で本人の嗜好、ltm-use で再利用できる手順・判断、wiki-use で概念や外部知識を検索・記録します。")
         for agent in agents:
             self.note(f"{', '.join(PERSONAL_SKILLS)} → {(agent / 'skills').as_posix()}。")
-            self.note(f"{(agent / 'skill-registry.json').as_posix()} に persona_home、ltm-use と wiki-use の backend と store_root の不足分を補います。")
+            self.note(f"{(agent / 'skill-registry.json').as_posix()} に persona_home、ltm-use と wiki-use の backend と store_root の不足分を補います。設定済みの Obsidian backend と旧形式 Wiki の保存先を尊重します。")
         ready = self.skill_directory(knowledge)
         for name in KNOWLEDGE_DIRS:
             ready = self.skill_directory(knowledge / name) and ready
@@ -776,11 +848,13 @@ class Wizard:
                 if directory.is_absolute() and directory.is_dir():
                     skills_dirs[directory] = None
         skills_dirs[self.home / ".copilot/skills"] = None
+        routing = read_object(self.box / "targets.json", {}).get("auto_routing", {})
+        store = machine_store(routing, folder / ".statemachine")
         policy = {
             "routines": {
                 "skills_dirs": [str(path) for path in skills_dirs],
-                "sources": [str(folder / ".statemachine")],
-                "publish_to": str(folder / ".statemachine"),
+                "sources": [str(store)],
+                "publish_to": str(store),
                 "write_skills": [],
             },
             "discovery": {"enabled": False, "collectors": {}, "auto_execute": [], "routine_dir": str(folder)},
@@ -910,7 +984,7 @@ class Wizard:
                 "text": "疎通確認です。外部操作を行わず、受信できたことだけを報告してください。",
             }))
             self.note(f"{request} {'を作成しました' if created else 'は既に存在します'}。")
-            self.note(f"テスト用 ID への返信を無効にし、Dagu を 1 回起動して submitted.json と pending を確認します。Copilot の完了後に outbox/{request_id}.result.json を確認します。")
+            self.note(f"テスト用 ID への返信を無効にし、Dagu を 1 回起動して submitted.json と pending を確認します。ジョブの完了後に outbox/{request_id}.result.json を確認します。")
         else:
             self.note("ダミー依頼の投入は対話モードで選択できます。")
         return "要確認" if conflicts else ("済" if index else "未設定")
@@ -946,7 +1020,9 @@ class Wizard:
         self.step("11. Power Automate", self.power_automate)
         self.step("12. スキルのインストール", self.install_skills)
         self.step("13. 業務係・Discovery", self.routines)
-        self.step("14. 疎通確認", self.connectivity)
+        self.step("14. 実行先切替・Kiro 判断工程", self.engine_setup)
+        self.step("15. 情報インテーク", self.information_intake)
+        self.step("16. 疎通確認", self.connectivity)
         report = REPORT_HEADING + "\n" + "\n".join(self.lines) + "\n"
         print("\n" + report, end="")
         if not self.read_only:
