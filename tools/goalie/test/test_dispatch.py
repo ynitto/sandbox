@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -174,6 +175,40 @@ class DispatchTest(Base):
         self.assertIn(f"依頼 {a2}", text)
         self.assertIn("起こせませんでした: フォルダを開けなかった", self.result(a1))
         self.assertTrue(self.result(a1).startswith("status: failed"))
+
+    def test_fast_session_finishes_before_dispatch_is_recorded(self):
+        first = self.submit(self.a, "一つ目")
+        second = self.submit(self.a, "二つ目")
+        self.assertIn(first, self.next())
+        self.assertEqual(self.finish(first), 0)
+        self.assertIn(second, self.handed(first))
+
+    def test_stay_drains_busy_folder_after_finish_in_same_activation(self):
+        a1 = self.submit(self.a, "一つ目")
+        a2 = self.submit(self.a, "二つ目")
+        b1 = self.submit(self.b, "別フォルダ")
+        self.assertIn("Git 管理外", self.next())
+        self.assertIn(b1, self.handed(a1))
+        real_wait_claim = job.wait_claim
+
+        def wait_claim(*args, **kwargs):
+            def finish_first(_seconds):
+                self.assertEqual(self.finish(a1), 0)
+
+            return real_wait_claim(*args, **kwargs, sleep=finish_first)
+
+        with patch.object(job, "wait_claim", side_effect=wait_claim):
+            self.assertIn(a2, self.handed(b1, "--stay", "1"))
+        self.assertTrue((self.box / "dispatched" / f"{b1}.md").exists())
+
+    def test_hub_job_waits_for_explicit_handoff_to_same_folder(self):
+        self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.hub))[0], 0)
+        first = self.submit(self.hub, "ハブに振る")
+        plain = self.submit_plain("ハブで処理する")
+        self.assertIn(first, self.next())
+        self.assertEqual(self.handed(first), "なし\n")
+        self.assertEqual(self.finish(first), 0)
+        self.assertIn(plain, self.next())
 
     def test_stale_dispatch_fails_and_frees_folder(self):
         a1 = self.submit(self.a, "一つ目")

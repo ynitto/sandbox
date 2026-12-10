@@ -182,6 +182,9 @@ class BoxTest(unittest.TestCase):
     def test_automation_prompt_is_one_command_and_no_procedure(self):
         text = job.automation_prompt(self.work, None)
         self.assertIn(f'next --dir "{self.work}"', text)
+        self.assertIn("「なし」が出るまで", text)
+        self.assertIn("Git 管理外も含め", text)
+        self.assertIn("同じ宛先の依頼は順番に処理", text)
         self.assertNotIn("--stay", text)
         self.assertLess(len(text), 400)  # 依頼が無い回に毎回読ませるので、短いままにする
         for word in ("pending", "results", "status:", "persona-use", "ltm-use", "wiki-use"):

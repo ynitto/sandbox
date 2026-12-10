@@ -95,9 +95,6 @@ class EngineSwitchTest(unittest.TestCase):
         return (self.box / "results" / f"{job}.md").read_text(encoding="utf-8")
 
     def fallback(self, job, reason):
-        self.assertEqual(self.cli("next"), "なし")
-        self.assertTrue((self.box / "pending" / f"{job}.md").exists())
-        self.assertFalse((self.box / "running" / f"{job}.md").exists())
         self.assertIn(job, self.cli("next"))
         self.cli("done", "--id", job, "--status", "ok")
         self.assertIn("選択 kiro / 実行 copilot", self.result(job))
@@ -175,12 +172,17 @@ class EngineSwitchTest(unittest.TestCase):
     def test_ambiguous_route_runs_only_the_candidate_decision(self):
         self.configure("route")
         job = self.submit("--to", "auto", stage="route_ambiguous")
-        self.assertEqual(self.cli("next"), "なし")
-        self.assertTrue((self.box / "pending" / f"{job}.md").exists())
         self.assertIn("private handoff", self.cli("next"))
         self.cli("done", "--id", job, "--status", "ok")
         self.assertIn("route_ambiguous: 選択 kiro / 実行 kiro", self.result(job))
         self.assertIn("routine_execution: 選択 copilot / 実行 copilot", self.result(job))
+
+    def test_kiro_completion_continues_to_next_queued_job(self):
+        self.configure()
+        first = self.submit()
+        second = self.submit(stage=None)
+        self.assertIn(second, self.cli("next"))
+        self.assertIn("Kiro report", self.result(first))
 
     def test_legacy_auto_routes_without_stage_approval(self):
         self.configure("route")
