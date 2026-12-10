@@ -924,6 +924,19 @@ class ControllerTests(unittest.TestCase):
                     self.gitlab.merge_if_eligible.assert_not_called()
                     self.assertIn("5役のレビュー完了", self.gitlab.mr_comments[-1][1])
 
+    def test_empty_review_role_prevents_auto_merge(self):
+        self.values["merge"] = {"mode": "auto"}
+        self.open_mr()
+        self.gitlab.checks = "success"
+        self.gitlab.merge_if_eligible = Mock(return_value=None)
+        self.poll()
+        report = CLEAR_REVIEW.replace("### 品質\n指摘はありません", "### 品質")
+        self.goalie.finish("job-2", report)
+        self.poll()
+        self.poll()
+        self.assert_progress("factory:failed")
+        self.gitlab.merge_if_eligible.assert_not_called()
+
     def test_incomplete_review_stays_failed_when_recovering_posted_result(self):
         self.open_mr()
         self.gitlab.checks = "success"
@@ -1124,6 +1137,7 @@ class ClientTests(unittest.TestCase):
             ([mr, project, {**changes, "changes": [
                 {"old_path": "private/config.yml", "new_path": "src/config.yml"}]}, target], "要確認"),
             ([mr, project, changes, target, {**mr, "sha": "another"}], "マージ直前"),
+            ([mr, project, changes, target, {**mr, "draft": True}, {"state": "merged"}], "Draft"),
             ([mr, {**project, "merge_method": "merge"}], "GitLab 側"),
             ([mr, {**project, "automatic_rebase_enabled": True}], "GitLab 側"),
         ]

@@ -704,7 +704,7 @@ def record_next_state(ledger: dict, command: str, output: str, failed: bool, cwd
     if "--initial-state" in command:
         nxt = first_token(output)
     elif re.search(r"--state(?:\s|=)", command):
-        if "--auto-eval" in command:
+        if "--auto-eval" in command and output.strip() != "TERMINAL":
             data = first_json(output)
             if isinstance(data, dict):
                 if data.get("auto_advance") and isinstance(data.get("next_state"), str):
@@ -783,8 +783,11 @@ def report_text(command: str, cwd: Path) -> str:
 
 
 def report_line(report: str, key: str) -> str | None:
-    m = re.search(rules()[key], report, re.M)
-    return m["text"].strip() if m else None
+    pattern = re.compile(rules()[key])
+    for line in report.splitlines():
+        if m := pattern.match(line):
+            return m["text"].strip()
+    return None
 
 
 def mentioned(line: str, names) -> set[str]:
