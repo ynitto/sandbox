@@ -202,8 +202,11 @@ class EngineSwitchTest(unittest.TestCase):
         meta = json.loads(header.removeprefix("<!-- copilot-app-job: ").removesuffix(" -->"))
         meta["engine_history"] = None
         pending.write_text(f"<!-- copilot-app-job: {json.dumps(meta)} -->\n{body}", encoding="utf-8")
-        self.assertEqual(self.cli("next"), "なし")
-        self.assertIn("private handoff", self.cli("next"))
+        # One activation drains the queue after Kiro writes the route.
+        next_job = self.cli("next")
+        self.assertIn(job, next_job)
+        self.assertIn("private handoff", next_job)
+        self.assertEqual(self.calls.read_text(), "usage\nchat\nusage\n")
         self.cli("done", "--id", job, "--status", "ok")
         self.assertIn("route_ambiguous: 選択 kiro / 実行 kiro", self.result(job))
 

@@ -176,6 +176,19 @@ class DispatchTest(Base):
         self.assertIn("起こせませんでした: フォルダを開けなかった", self.result(a1))
         self.assertTrue(self.result(a1).startswith("status: failed"))
 
+    def test_dispatch_requires_a_known_active_or_finished_job(self):
+        pending = self.submit(self.a, "まだ取り出していない依頼")
+        for job_id in ("missing-job", pending):
+            for extra in ((), ("--failed", "起動できなかった")):
+                with self.subTest(job_id=job_id, extra=extra):
+                    code, out, err = call("dispatched", "--dir", str(self.hub), "--id", job_id, *extra)
+                    self.assertEqual(code, job.EXIT_USAGE)
+                    self.assertEqual(out, "")
+                    self.assertIn(job_id, err)
+                    self.assertTrue((self.box / "pending" / f"{pending}.md").exists())
+                    self.assertFalse((self.box / "running" / f"{pending}.md").exists())
+        self.assertIn(pending, self.next())
+
     def test_fast_session_finishes_before_dispatch_is_recorded(self):
         first = self.submit(self.a, "一つ目")
         second = self.submit(self.a, "二つ目")

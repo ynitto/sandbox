@@ -1838,13 +1838,21 @@ def cmd_dispatched(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     box = box_of(work_dir, args.box)
     running = box / "running" / f"{args.id}.md"
+    target = box / "dispatched" / running.name
+    result = box / "results" / running.name
+
+    def missing() -> int:
+        print(f"取りかかり中の依頼に {args.id} はありません", file=sys.stderr)
+        return EXIT_USAGE
+
     if args.failed is not None:
-        if running.exists() and not finish(
-            box, args.id, "failed", f"振り先でセッションを起こせませんでした: {args.failed}", token=args.token,
-        ):
-            return EXIT_USAGE
+        if running.exists():
+            if not finish(box, args.id, "failed", f"振り先でセッションを起こせませんでした: {args.failed}",
+                          token=args.token):
+                return EXIT_USAGE
+        elif not target.exists() and not result.exists():
+            return missing()
     else:
-        target = box / "dispatched" / running.name
         try:
             with result_export_lock(box / ".finish.lock", blocking=True):
                 if running.exists():
@@ -1856,8 +1864,8 @@ def cmd_dispatched(args: argparse.Namespace) -> int:
                     os.utime(running, None)
                     os.replace(running, target)
                     write_job_mark(box, work_dir, args.id, meta)
-                elif not target.exists() and not (box / "results" / running.name).exists():
-                    print(f"取りかかり中の依頼に {args.id} はありません", file=sys.stderr)
+                elif not target.exists() and not result.exists():
+                    return missing()
         except OSError as error:
             print(f"dispatched: {error}", file=sys.stderr)
             return EXIT_FAILED
