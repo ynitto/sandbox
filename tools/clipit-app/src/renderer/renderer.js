@@ -683,16 +683,34 @@ byId("stat-header").onchange = perform(async () => {
   const { clip, source, data } = mathContext;
   if (!await offerMath(clip, source, true, byId("stat-header").checked)) byId("stat-header").checked = data.hasHeader;
 });
-byId("copy-stats").onclick = perform(async () => {
+async function copyTableStats(markdown = false) {
   if (mathContext?.data.kind !== "table") return;
+  const { columns } = mathContext.data;
   const field = (value) => {
     const text = String(value ?? "");
     return /[\t\r\n"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
   };
-  const heading = ["列", ...METRICS.map(([, label]) => label)];
-  const rows = mathContext.data.columns.map((col) => [col.label, ...METRICS.map(([key]) => metricValue(col[key]))]);
-  await copyMathValue([heading, ...rows].map((row) => row.map(field).join("\t")).join("\r\n"));
-});
+  let table;
+  if (markdown) {
+    const shown = (stat) => {
+      const value = metricValue(stat);
+      return value == null ? "—" : (stat?.approximate === true ? "≈ " : "") + value;
+    };
+    table = [
+      ["統計量", ...columns.map((col) => col.label)],
+      ...METRICS.map(([key, label]) => [label, ...columns.map((col) => shown(col[key]))]),
+    ];
+  } else {
+    table = [
+      ["列", ...METRICS.map(([, label]) => label)],
+      ...columns.map((col) => [col.label, ...METRICS.map(([key]) => metricValue(col[key]))]),
+    ];
+  }
+  const tsv = table.map((row) => row.map(field).join("\t")).join("\r\n");
+  await copyMathValue(markdown ? await request(api.formatOutput(tsv, "markdown-table")) : tsv);
+}
+byId("copy-stats").onclick = perform(() => copyTableStats());
+byId("copy-stats-markdown").onclick = perform(() => copyTableStats(true));
 
 byId("expression").oninput = () => {
   mathEdited = true;
