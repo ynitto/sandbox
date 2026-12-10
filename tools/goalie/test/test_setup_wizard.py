@@ -503,6 +503,41 @@ def ensure_box(box):
         for path, content in before.items():
             self.assertEqual(path.read_bytes(), content)
 
+    def test_discipline_hooks_are_placed_in_quiet_mode_and_kept_on_replay(self):
+        output = self.invoke("--yes")
+        state = self.home / ("AppData/Local/hookpack" if os.name == "nt" else ".local/state/hookpack")
+        install = self.root / "tools/hookpack"
+        for relative in setup_wizard.HOOKPACK_FILES:
+            self.assertEqual((install / relative).read_bytes(), (setup_wizard.HOOKPACK / relative).read_bytes())
+        profile = json.loads((state / "profile.json").read_text(encoding="utf-8"))
+        self.assertEqual(profile["packs"]["discipline"], {"enabled": True, "mode": "quiet"})
+        self.assertEqual(profile["env"]["agent_home"], str(self.home / ".copilot"))
+        targets = json.loads(self.targets.read_text(encoding="utf-8"))
+        self.assertEqual(targets["discipline"], {"state_dir": str(state)})
+        plugin = state / "plugin-marketplace/plugins" / setup_wizard.DISCIPLINE_PLUGIN
+        hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        self.assertEqual(set(hooks), {"sessionStart", "preToolUse", "postToolUse"})
+        command = hooks["preToolUse"][0]["bash"]
+        self.assertIn(str(install / "runtime/hook_dispatch.py"), command)
+        self.assertIn(f'pre --client copilot --state "{state}"', command)
+        self.assertTrue((state / "plugin-marketplace/.github/plugin/marketplace.json").is_file())
+        self.assertIn("16. 作法フック（済）", self.report.read_text(encoding="utf-8"))
+        self.assertIn("packs.discipline.mode を active", output)
+        self.assertIn("実機では未検証", output)
+        # 利用者が active に変えたプロファイルは、再実行でも保つ
+        profile["packs"]["discipline"]["mode"] = "active"
+        (state / "profile.json").write_text(json.dumps(profile), encoding="utf-8")
+        self.invoke("--yes")
+        self.assertIn("active", (state / "profile.json").read_text(encoding="utf-8"))
+        # 置いたフックは、ウィザードが入れたナレッジ系スキルを使えるものとして注入する
+        hook = subprocess.run(
+            [sys.executable, "-B", str(install / "runtime/hook_dispatch.py"), "start", "--state", str(state)],
+            input=json.dumps({"cwd": str(self.root)}), capture_output=True, encoding="utf-8", check=True,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        context = json.loads(hook.stdout)["additionalContext"]
+        self.assertIn("ltm-use（folder）", context)
+        self.assertIn("persona-use", context)
+
     def test_preserves_existing_machine_store_setting(self):
         self.box.mkdir(parents=True)
         configured_store = self.root / "existing-machines"
@@ -513,6 +548,7 @@ def ensure_box(box):
         self.targets.write_text(json.dumps({
             "targets": {}, "auto_routing": routing,
             "engine_switch": {"force_copilot": True, "stage_engines": {}},
+            "discipline": {"state_dir": str(self.root / "existing-hookpack")},
         }), encoding="utf-8")
         before = self.targets.read_bytes()
         routines = self.root / "new routines"

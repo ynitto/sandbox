@@ -194,10 +194,11 @@ def meta_line(meta: dict) -> str:
 
 def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict | None" = None,
            scoped: bool = False, stale_sec: float = JOB_STALE, *, stage: str | None = None,
-           stage_approved: bool = False, target_name: str | None = None) -> str:
+           stage_approved: bool = False, target_name: str | None = None, machine: str | None = None) -> str:
     """依頼を置く。書きかけを拾われないよう、別の場所に書いてから移す。to があれば、そのフォルダのセッションに振る。
 
     to が auto なら choices（{"default": 名前, "choices": {名前: {dir, description, append}}}）を一緒に置く。
+    machine は依頼が指名するステートマシン（作法フックが、回し切ったかを確かめる）。
     """
     ensure_box(box)
     job_id = new_job_id(label)
@@ -212,6 +213,10 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
         meta.update(stage=stage, stage_approved=stage_approved)
     if target_name:
         meta["target_name"] = target_name
+    if machine:
+        if not NAME.match(machine):
+            raise ValueError("マシン名が不正です")
+        meta["machine"] = machine
     if scoped:
         expiry = datetime.now(timezone.utc) + timedelta(seconds=stale_sec)
         set_scope(box, job_id, meta, "route" if meta.get("to") == AUTO else "finish", expiry)
@@ -758,9 +763,13 @@ def expire_dispatched(box: Path, now: float, stale: float) -> None:
                 continue
         except FileNotFoundError:
             continue
+        meta = job_meta(box, "dispatched", path.stem)
+        record = discipline_record(box, path.stem, meta)
         _write_result(box, path.stem, "failed",
                f"振り先のセッションから終わりの知らせが来ないまま {int(stale // 60)} 分たちました。"
-               "セッションの様子と、MR・issue を確かめてください。", state="dispatched")
+               "セッションの様子と、MR・issue を確かめてください。" + (f"\n\n{record}" if record else ""),
+               state="dispatched")
+        clear_job_mark(box, path.stem, meta)
 
 
 def claim_next(box: Path, stale_sec: float = JOB_STALE, wall=time.time, dispatch_stale: float = DISPATCH_STALE) -> "str | None":
@@ -1071,6 +1080,8 @@ def route(box: Path, job_id: str, name: "str | None", why: str = "", token: str 
         return ""
     note = f"この依頼の振り先: {name}（ハブのセッションが選んだ" + (f"。理由: {why}" if why else "") + "）\n\n"
     header = {"to": str(Path(choice["dir"]).resolve()), "routed": name, "why": why}
+    if meta.get("machine"):
+        header["machine"] = meta["machine"]
     if "stage" in meta or "engine_run" in meta:
         header.update(stage="routine_execution", target_name=name)
         history = meta.get("engine_history", [])
@@ -1607,9 +1618,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         print("--stage-approved には --stage が必要です", file=sys.stderr)
         return EXIT_USAGE
     target_name = args.to if args.stage and args.to and args.to != AUTO and args.to in targets(box) else None
+    if args.machine and not NAME.match(args.machine):
+        print(f"マシン名が不正です: {args.machine}", file=sys.stderr)
+        return EXIT_USAGE
     try:
         job_id = submit(box, prompt, args.name, to, choices, scoped=args.scoped, stale_sec=args.stale,
-                        stage=args.stage, stage_approved=args.stage_approved, target_name=target_name)
+                        stage=args.stage, stage_approved=args.stage_approved, target_name=target_name,
+                        machine=args.machine)
     except (OSError, ValueError, OverflowError) as error:
         if not args.scoped:
             raise
@@ -1680,6 +1695,120 @@ def cmd_done(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ---------------------------------------------------------------- 作法フック（hookpack の discipline パック）との受け渡し
+# 判定はフックだけが持つ。goalie は job 印を置き、台帳の要約を結果に写すだけにする。
+# 状態フォルダは targets.json の discipline.state_dir。無ければ（パック未導入）何もしない。
+
+DISCIPLINE = "discipline"
+
+
+def discipline_state(box: Path) -> "Path | None":
+    try:
+        data = json.loads((box / TARGETS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    config = data.get(DISCIPLINE) if isinstance(data, dict) else None
+    state = config.get("state_dir") if isinstance(config, dict) else None
+    if not isinstance(state, str) or "\x00" in state or not Path(state).is_absolute():
+        return None
+    state = Path(state)
+    return state if (state / "profile.json").is_file() else None
+
+
+def folder_key(folder: "str | Path") -> str:
+    """フックと同じキー（宛先フォルダの正規化したパスのハッシュ）。"""
+    return hashlib.sha256(norm(folder).encode("utf-8")).hexdigest()[:24]
+
+
+def job_mark_path(state: Path, folder: "str | Path", job_id: str) -> Path:
+    """job 印は宛先フォルダのキーの下に job ごとに 1 つ。同じフォルダへ続けて振っても前の印を上書きしない。"""
+    return state / DISCIPLINE / "marks" / folder_key(folder) / f"{job_id}.json"
+
+
+def ledger_dir(state: Path, folder: "str | Path") -> Path:
+    return state / DISCIPLINE / "ledgers" / folder_key(folder)
+
+
+def _mark_target(box: Path, job_id: str, meta: dict) -> "tuple[Path, str] | None":
+    state = discipline_state(box)
+    to = meta.get("to")
+    if state is None or not isinstance(to, str) or not to or to == AUTO or not JOB_ID.match(job_id):
+        return None
+    return state, to
+
+
+def write_job_mark(box: Path, work_dir: Path, job_id: str, meta: dict) -> None:
+    """振り先のセッションがどの依頼のものかを、フックが決定的に知るための印。作業フォルダには書かない。"""
+    target = _mark_target(box, job_id, meta)
+    if target is None:
+        return
+    state, to = target
+    mark = {"version": 1, "job_id": job_id, "hub": str(work_dir.resolve()), "box": str(box.resolve()),
+            "dir": to, "machine": meta.get("machine") or "", "knowledge": True,
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    path = job_mark_path(state, to, job_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(mark, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as error:
+        print(f"作法フックの印を置けませんでした（依頼はそのまま進めます）: {error}", file=sys.stderr)
+
+
+def own_mark(box: Path, job_id: str, meta: dict) -> "tuple[Path, Path] | None":
+    """（この job の印、同じ宛先の台帳フォルダ）。印が無ければ None。"""
+    target = _mark_target(box, job_id, meta)
+    if target is None:
+        return None
+    state, to = target
+    path = job_mark_path(state, to, job_id)
+    try:
+        mark = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(mark, dict) and mark.get("job_id") == job_id):
+        return None
+    return path, ledger_dir(state, to)
+
+
+def discipline_record(box: Path, job_id: str, meta: dict) -> str:
+    """結果の末尾に写す「作業の記録」。印が無ければ空。印があって台帳が無ければフック未稼働と書く。"""
+    found = own_mark(box, job_id, meta)
+    if found is None:
+        return ""
+    folder = found[1]
+    ledgers = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("job_id") == job_id and isinstance(data.get("summary"), list):
+            ledgers.append(data)
+    if not ledgers:
+        return "## 作業の記録\n- 作法の確認：フック未稼働"
+    ledgers.sort(key=lambda data: str(data.get("updated") or ""))
+    lines = ["## 作業の記録"]
+    for data in ledgers:
+        if len(ledgers) > 1:
+            lines.append(f"- セッション {data.get('session') or '不明'}")
+        lines.extend(("  " if len(ledgers) > 1 else "") + str(line) for line in data["summary"])
+    return "\n".join(lines)
+
+
+def clear_job_mark(box: Path, job_id: str, meta: dict) -> None:
+    """この job の印だけを消す。同じ宛先に残っているほかの job の印には触れない。"""
+    found = own_mark(box, job_id, meta)
+    if found is None:
+        return
+    found[0].unlink(missing_ok=True)
+    try:
+        found[0].parent.rmdir()   # ほかの job の印が無く、空になったときだけ消える
+    except OSError:
+        pass
+
+
 def cmd_dispatched(args: argparse.Namespace) -> int:
     """アプリの自動実行が呼ぶ: 振り先でセッションを起こした（--failed なら起こせなかった）。次の依頼を出す。"""
     work_dir = work_dir_of(args)
@@ -1705,6 +1834,7 @@ def cmd_dispatched(args: argparse.Namespace) -> int:
         os.replace(running, target)
         now = time.time()
         os.utime(target, (now, now))
+        write_job_mark(box, work_dir, args.id, job_meta(box, "dispatched", args.id))
     print_next(args, work_dir, box)
     return EXIT_OK
 
@@ -1721,6 +1851,10 @@ def cmd_finish(args: argparse.Namespace) -> int:
     report = args.note or ""
     if args.report_file:
         report = (report + "\n\n" + Path(args.report_file).read_text(encoding="utf-8-sig", errors="replace")).strip()
+    meta = job_meta(box, "dispatched", args.id) or job_meta(box, "running", args.id)
+    record = discipline_record(box, args.id, meta)
+    if record:
+        report = ((report or "（報告なし）") + "\n\n" + record).strip()
     for state in ("dispatched", "running"):
         try:
             completed = finish(box, args.id, args.status, report or "（報告なし）", state=state,
@@ -1732,6 +1866,7 @@ def cmd_finish(args: argparse.Namespace) -> int:
             print(f"finish: {error}", file=sys.stderr)
             return EXIT_USAGE
         if completed:
+            clear_job_mark(box, args.id, meta)
             print(f"{args.id} の終わりを記録しました。このセッションはここで終わります。")
             return EXIT_OK
         if "scope" in job_meta(box, state, args.id):
@@ -2190,6 +2325,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--stale", type=float, default=JOB_STALE, help="トークンが提出から有効な秒数（既定 7200）")
     run.add_argument("--stage", choices=STAGES, help="依頼の工程 ID")
     run.add_argument("--stage-approved", action="store_true", help="提出者が判断工程の Kiro への入力を承認済み")
+    run.add_argument("--machine", help="依頼が指名するステートマシンの名前（作法フックが回し切ったかを確かめる）")
     run.set_defaults(func=cmd_run)
 
     def waiting(p: argparse.ArgumentParser) -> None:

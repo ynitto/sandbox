@@ -115,6 +115,9 @@ jobs:
           # goalie の目標管理と受け箱を検証する。アプリ・GitLab・Dagu は呼ばない。
           - package: goalie
             suites: tools/goalie/test
+          # hookpack の作法フック。フックの入力 JSON を与えて、注入・台帳・finish の検証を見る（アプリは呼ばない）。
+          - package: hookpack
+            suites: tools/hookpack/test
           # software-factory のコントローラーを検証する。gh・goalie・Dagu はフェイクに差し替える。
           - package: software-factory
             suites: tools/software-factory/test
@@ -201,6 +204,9 @@ jobs:
           # goalie の目標管理と受け箱を Windows でも検証する。
           - package: goalie
             suites: tools/goalie/test
+          # hookpack の作法フックを Windows でも検証する（パスの正規化と、goalie と同じキー）。
+          - package: hookpack
+            suites: tools/hookpack/test
           # software-factory のコントローラーを Windows でも検証する。
           - package: software-factory
             suites: tools/software-factory/test

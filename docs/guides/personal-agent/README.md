@@ -204,6 +204,10 @@ Teams から定型業務を受けたフォルダセッションは、作業フ�
 
 実際の GitHub Copilot 環境で各スキルが選択・実行されるかは未検証。
 
+### 作法を確かめるフック
+
+ウィザードの「作法フック」は、振った依頼のフォルダセッションが、ナレッジを検索したか、記録したか「記録なし」と報告したか、指名されたマシンを終端まで回したかを確かめるフックを置く。最初は止めずに記録するだけで、結果の末尾に「作業の記録」が付く。報告には `ナレッジ:` と `マシン:` の行を書く。Copilot アプリへのプラグインの入れ方と、止めるようにする手順は [hookpack の README](../../../tools/hookpack/README.md) にある。依頼が使うマシンを指名するときは `goalie.py job run` に `--machine <名前>` を付ける。Copilot アプリでの動作は未検証。
+
 開発仕事は software-factory の `factory.json` に対象プロジェクト・作業フォルダ・`label`（例 `factory`）・`goalie_py` を設定し、`GITLAB_URL` と `GITLAB_TOKEN` を実行環境から渡す。対象ラベルと進捗ラベルを GitLab に用意し、[factory-controller DAG 例](../../../tools/software-factory/dags/factory-controller.example.yaml) のパスを置き換える。コントローラーがブランチ・MR・CI を扱い、人が MR を確認してマージする。
 
 ## Power Automate の復路レシピ（実機未検証）

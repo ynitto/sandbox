@@ -595,6 +595,15 @@ python C:\tools\goalie\goalie.py hooks --plugin C:\tools\goalie-plugin
 
 出てきたフォルダを、アプリの Customize → Plugins → 歯車 → マーケットプレイスの追加で足し、`goalie` を入れます。
 
+### 作法フックと並べる
+
+[hookpack の作法フック](../hookpack/README.md)を入れると、受け箱の `targets.json` に `discipline.state_dir` が入ります。
+このとき goalie は、`job dispatched` で振り先のフォルダの job 印を状態フォルダに置き（作業フォルダには書きません）、
+`job finish` で台帳の要約を結果の末尾に「作業の記録」として写して印を消します。判定は作法フックだけが行い、goalie は
+写すだけです。印があるのに台帳が無ければ「作法の確認：フック未稼働」と書き、finish は失敗させません。
+`job run --machine <名前>` で依頼が使うマシンを指名すると、作法フックが終端まで回したかを確かめます。
+goalie のフックは安全のために止め（判定に失敗したら止める）、作法フックは作法だけを確かめます（判定に失敗したら通す）。
+
 ## 定型業務を頼む（業務係）
 
 目標の 1 つを「業務係」にすると、ハブの issue に書いた依頼に合うステートマシン（statemachine-use の定義）を選んで
