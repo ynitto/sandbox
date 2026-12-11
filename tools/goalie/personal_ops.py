@@ -1165,6 +1165,12 @@ def job_ref(name):
     return match.group(1) if match else "ID非表示"
 
 
+ATTENTION_ACTIONS = {
+    "approval_pending": "Kiro に渡す内容を確認し、実行するか判断する。",
+    "input_pending": "依頼本文または振り先候補の不足を確認する。",
+}
+
+
 def status_data(box, now, last, days):
     """本文・ラベル・宛先を含めない、状態ページ用の集計。"""
     queue = []
@@ -1178,11 +1184,12 @@ def status_data(box, now, last, days):
                 details = runner.engine_queue_status(box, state, box / state / name, runner.job_meta(box, state, name[:-3]))
             except (OSError, ValueError, TypeError, RecursionError):
                 details = {}
+            phase_code = details.get("phase", "")
             if details:
-                phase = PHASE_LABELS.get(details["phase"], phase)
+                phase = PHASE_LABELS.get(phase_code, phase)
                 engine = "Kiro" if details["engine"] == "kiro" else "Copilot"
             queue.append({"ref": job_ref(name), "phase": phase, "engine": engine, "since": since,
-                          "elapsed": now - since})
+                          "elapsed": now - since, "attention": ATTENTION_ACTIONS.get(phase_code)})
     queue.sort(key=lambda row: row["since"])
     results = sorted(queue_files(box / "results"), key=lambda item: item[1], reverse=True)[:last]
     recent = [{"ref": job_ref(name), "outcome": runner.report_outcome(box / "results" / name), "at": at}
@@ -1246,7 +1253,14 @@ def status_html(data, now, threshold):
          for row in queue],
     ) if queue else '<p class="sub">待っている依頼はありません。</p>'
     oldest = f"いちばん古い依頼は {duration(queue[0]['elapsed'])}前から待っています。" if queue else "すべて処理済みです。"
-    sections = [card("待ち行列", oldest, queue_badge, queue_body)]
+    sections = []
+    action_rows = [(html.escape(row["ref"]), badge(row["phase"]), html.escape(row["attention"]))
+                   for row in queue if row["attention"]]
+    if action_rows:
+        action_body = table((("依頼", ""), ("状態", ""), ("次に確認すること", "")), action_rows)
+        sections.append(card("対応が必要", "承認や入力を待っている依頼だけを表示します。",
+                             badge(f"{len(action_rows)} 件", "warn"), action_body))
+    sections.append(card("待ち行列", oldest, queue_badge, queue_body))
 
     failed = sum(row["outcome"] == "failed" for row in recent)
     recent_body = table(
