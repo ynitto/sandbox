@@ -26,6 +26,13 @@ test("JSON records, jagged tables and Markdown escaping", () => {
   assert.throws(() => formatOutput('a,"unfinished', "markdown-table"), /列数/);
 });
 
+test("Markdown statistics preserve literal column names and display markers", () => {
+  assert.equal(
+    formatOutput("統計量\t**売上** [円]\t`原価`\r\n平均\t≈ 12\t—", "markdown-table"),
+    "| 統計量 | &#42;&#42;売上&#42;&#42; &#91;円&#93; | &#96;原価&#96; |\n| --- | --- | --- |\n| 平均 | ≈ 12 | — |",
+  );
+});
+
 test("line-oriented generators provide clean values directly in structured formats", () => {
   const uuid = "04bd1679-d483-4d59-9fc4-9f226abc8c2c";
   assert.equal(formatOutput(uuid + "\n", "raw", "uuid"), uuid);

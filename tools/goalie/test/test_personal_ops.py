@@ -150,6 +150,26 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertNotEqual(reissued, first)
         self.assertTrue(foreign.exists())
 
+    def test_stuck_cleanup_skips_malformed_notification_id(self):
+        job = runner.submit(self.box, "依頼")
+        path = self.box / "pending" / f"{job}.md"
+        now = int(time.time())
+        os.utime(path, (now - 3600, now - 3600))
+        options = ("job", "detect-stuck", "--dir", self.hub, "--outbox", self.outbox)
+        with patch.object(personal_ops.time, "time", return_value=now):
+            code, output = self.cli(*options)
+            self.assertEqual(code, 0, output)
+            notice_path, = self.outbox.glob("*.stuck.json")
+            notice = runner.read_export_json(notice_path)
+            malformed = self.outbox / "[].stuck.json"
+            runner.write_export_json(malformed, {**notice, "notification_id": []})
+            os.utime(path, (now, now))
+            code, output = self.cli(*options)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output), {"stuck": 0, "exported": 0, "cleared": 1})
+        self.assertFalse(notice_path.exists())
+        self.assertTrue(malformed.exists())
+
     def test_dag_check_normalizes_paths_and_does_not_write(self):
         deployment = self.root / "deployment"
         (deployment / "project").mkdir(parents=True)
@@ -178,6 +198,19 @@ class PersonalOpsTest(unittest.TestCase):
             runner.write_export_json(ledger, {})
             personal_ops.dag_check(dag, self.hub, self.box, deployment / "sync",
                                    deployment / "artifacts", (HERE / "goalie.py").resolve())
+            import yaml
+
+            document = yaml.safe_load(text)
+            document["env"].append({"WATCH_SCRIPT": str(deployment / "missing-watch.pyz")})
+            get = next(step for step in document["steps"] if step["name"] == "get")
+            action = get["with"]
+            action["command"] = sys.executable
+            args = action["args"]
+            action["args"] = ["${WATCH_SCRIPT}", *args[args.index("--config"):]]
+            dag.write_text(yaml.safe_dump(document), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing-watch.pyz"):
+                personal_ops.dag_check(dag, self.hub, self.box, deployment / "sync",
+                                       deployment / "artifacts", (HERE / "goalie.py").resolve())
         self.assertEqual(sorted(path for path in self.root.rglob("*") if "home" not in path.parts), before)
 
     def test_render_dag_requires_detect_stuck_step(self):

@@ -338,6 +338,13 @@ class DiscoveryTests(unittest.TestCase):
         })
         self.assertNotIn("申請", str(discovery.knowledge([doc], NOW)))
 
+    def test_knowledge_handles_long_lead_times(self):
+        doc = self.write("docs/plan.md",
+                         f"- 期限: 2026-12-02 | リード: {'9' * 5000}日\n"
+                         f"- 期限: 2026-12-02 | リード: {'０' * 5000}７日\n")
+        self.assertEqual([row["locations"] for row in discovery.knowledge([doc], NOW)],
+                         [["L1 / 2026-12-02 / あと8日"]])
+
     def test_git_thresholds_through_read_only_command_double(self):
         root = self.root / "repo"
         self.write("repo/change.md", "plain")

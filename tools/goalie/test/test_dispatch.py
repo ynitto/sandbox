@@ -189,6 +189,19 @@ class DispatchTest(Base):
                     self.assertFalse((self.box / "running" / f"{pending}.md").exists())
         self.assertIn(pending, self.next())
 
+    def test_failed_acknowledgment_for_dispatched_job_does_not_claim_next(self):
+        first = self.submit(self.a, "一つ目")
+        self.assertIn(first, self.next())
+        self.handed(first)
+        second = self.submit(self.b, "二つ目")
+
+        code, out, err = call("dispatched", "--dir", str(self.hub), "--id", first, "--failed", "起動失敗")
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertEqual(out, "")
+        self.assertIn(first, err)
+        self.assertTrue((self.box / "dispatched" / f"{first}.md").exists())
+        self.assertTrue((self.box / "pending" / f"{second}.md").exists())
+
     def test_fast_session_finishes_before_dispatch_is_recorded(self):
         first = self.submit(self.a, "一つ目")
         second = self.submit(self.a, "二つ目")
