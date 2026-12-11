@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""
+r"""
 kiro_log_exporter.py - Kiro CLI/IDE セッションログエクスポーター
 
 Kiro のセッション履歴を .log テキストファイルとして指定フォルダへ出力する。
@@ -93,7 +93,7 @@ def _kiro_cli_db_candidates() -> list[Path]:
 
 
 def _kiro_cli_windows_native_candidates() -> list[Path]:
-    """Windows ネイティブ kiro-cli DB の候補パスを返す。
+    r"""Windows ネイティブ kiro-cli DB の候補パスを返す。
 
     Windows で実行する場合の %USERPROFILE%\.kiro\ を参照する。
     """
@@ -107,7 +107,7 @@ def _kiro_cli_windows_native_candidates() -> list[Path]:
 
 
 def _kiro_cli_wsl_windows_candidates() -> list[Path]:
-    """WSL から Windows の kiro-cli DB を探す。
+    r"""WSL から Windows の kiro-cli DB を探す。
 
     /mnt/c/Users/*/.kiro/store.db を検索する。
     Windows ネイティブ kiro-cli は %USERPROFILE%\.kiro\ にデータを保存する。
@@ -139,7 +139,7 @@ def _kiro_cli_wsl_windows_candidates() -> list[Path]:
 
 
 def _kiro_cli_db_wsl_candidates() -> list[Path]:
-    """Windows ネイティブから WSL 内の kiro-cli DB へアクセスするためのパスを返す。
+    r"""Windows ネイティブから WSL 内の kiro-cli DB へアクセスするためのパスを返す。
 
     \\wsl$\<distro>\home\<user>\.kiro\store.db 形式の UNC パスを生成する。
     """

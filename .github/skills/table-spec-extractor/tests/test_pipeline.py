@@ -231,3 +231,22 @@ def test_run_dry_run_excel(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "Sheet1" in captured.out
     assert "Alice" in captured.out
+
+
+def test_run_cli_starts_without_optional_deps():
+    """`init` は依存を入れるコマンドなので、openpyxl も neo4j も無い状態で起動できること。"""
+    import subprocess
+    import sys
+
+    scripts = Path(__file__).resolve().parent.parent / "scripts"
+    code = (
+        "import sys, runpy\n"
+        "sys.modules['openpyxl'] = None\n"
+        "sys.modules['neo4j'] = None\n"
+        f"sys.path.insert(0, {str(scripts)!r})\n"
+        "sys.argv = ['run.py', 'init', '--help']\n"
+        f"runpy.run_path({str(scripts / 'run.py')!r}, run_name='__main__')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "--enable-pdf" in proc.stdout

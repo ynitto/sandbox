@@ -759,6 +759,7 @@ LEAD = re.compile(r"^\s*リード\s*[:：]\s*(\d+)\s*日?\s*$")
 STRIKE = re.compile(r"~~.*?~~")
 REVIEW_SOON_DAYS = 7
 DEFAULT_LEAD_DAYS = 7
+MAX_LEAD_DAYS = (dt.date.max - dt.date.min).days
 
 
 def _deadline(line: str) -> tuple[dt.date, int] | None:
@@ -768,7 +769,10 @@ def _deadline(line: str) -> tuple[dt.date, int] | None:
     lead = DEFAULT_LEAD_DAYS
     for field in re.split(r"[｜|]", match[2] or ""):
         if found := LEAD.match(field):
-            lead = int(found[1])
+            # Longer values already exceed the entire supported date range.
+            digits = found[1]
+            width = len(str(MAX_LEAD_DAYS))
+            lead = MAX_LEAD_DAYS if any(int(digit) for digit in digits[:-width]) else int(digits[-width:])
             break
     return deadline, lead
 

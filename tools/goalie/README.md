@@ -33,6 +33,10 @@ Dagu（毎分）
 
 初期設定後は `goalie.py doctor --dir <ハブ>` で設定を一括診断し、`goalie.py e2e --dir <ハブ>` で受付から結果回収までをローカルで確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
 
+`doctor` は同期先の `inbox` と `proposal-inbox` の直下にある `.md`、`.txt`、`.html`、`.json` を調べます。コードフェンスの外にある `display:none`、`visibility:hidden`、`gl-hidden`、`data-testid=ai-context` を検出すると、ファイル名・行番号・パターンを異常として報告します。
+
+走査の上限は各フォルダ 500 項目、各ファイルの先頭 256 KiB、全体で検出 50 件です。上限で走査を打ち切った場合も異常として報告します。診断は読み取り専用です。検出したファイルの出所を確認し、不審な指示は処理前に手動で隔離または修正してください。
+
 運用中は `goalie.py drift --dir <ハブ>` でウィザード生成物との違いを確認し（読み取りのみ）、`goalie.py backup` / `restore` で設定一式を控えて戻し、`goalie.py status-page` で待ち行列・直近の実行・クレジット消費を 1 枚の HTML に書き出せます。[設定のずれ](../../docs/guides/personal-agent/README.md#設定のずれを確かめる) · [控えと復元](../../docs/guides/personal-agent/README.md#設定の控えと復元) · [状態ページ](../../docs/guides/personal-agent/README.md#状態ページ)
 
 1. このフォルダを一式配置します（例: `C:\tools\goalie\`）。

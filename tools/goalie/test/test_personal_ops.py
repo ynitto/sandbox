@@ -59,6 +59,7 @@ class PersonalOpsTest(unittest.TestCase):
         with patch.object(personal_ops.shutil, "which", side_effect=lambda name: sys.executable if name == "dagu" else which(name)):
             code, output = self.cli("doctor", "--dir", self.hub)
             self.assertEqual(code, 0, output)
+            self.assertIn("正常 不可視指示", output)
             prompt = self.hub / "copilot-automation-prompt.txt"
             prompt.write_text("古いプロンプト", encoding="utf-8")
             (self.box / runner.ENGINE_LEDGER).write_text('{"invalid": {}}', encoding="utf-8")
@@ -73,6 +74,64 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("合成 E2E 合格", output)
         self.assertEqual(list((deployment / "sync/outbox").iterdir()), [])
         self.assertEqual(list((self.box / "pending").iterdir()), [])
+
+    def test_doctor_reports_hidden_content_outside_code_fences(self):
+        sync = self.root / "sync"
+        inbox = sync / "inbox"
+        proposals = sync / "proposal-inbox"
+        for folder in (inbox, proposals, sync / "outbox"):
+            folder.mkdir(parents=True)
+        ticks = chr(96)
+        sources = {
+            inbox / "request.MD": (
+                f" {ticks * 4}html\ndisplay:none\n{ticks * 3}\ngl-hidden\n{ticks * 4}  \n"
+                "~~~\nvisibility:hidden\n~~~~\n DiSpLaY \t: NoNe\n"
+            ),
+            inbox / "request.txt": "visible\n VISIBILITY : HIDDEN\n",
+            proposals / "proposal.html": "<div class='gl-hidden'>\n<div DATA-TESTID = 'AI-CONTEXT'>\n",
+            proposals / "proposal.json": json.dumps({"html": '<div data-testid="ai-context">'}),
+            proposals / "ignored.csv": "display:none",
+            sync / "outbox" / "ignored.md": "display:none",
+        }
+        for path, content in sources.items():
+            path.write_text(content, encoding="utf-8")
+
+        code, output = self.cli("doctor", "--dir", self.hub, "--sync-dir", sync)
+        self.assertEqual(code, 1)
+        self.assertIn("異常 不可視指示", output)
+        for finding in ("'request.MD':9 (display:none)", "'request.txt':2 (visibility:hidden)",
+                        "'proposal.html':1 (gl-hidden)", "'proposal.html':2 (data-testid=ai-context)",
+                        "'proposal.json':1 (data-testid=ai-context)"):
+            self.assertIn(finding, output)
+        for line in (2, 4, 7):
+            self.assertNotIn(f"'request.MD':{line}", output)
+        self.assertNotIn("ignored.", output)
+        self.assertIn("手動で隔離または修正", output)
+        for path, content in sources.items():
+            self.assertEqual(path.read_text(encoding="utf-8"), content)
+
+    def test_hidden_content_scan_limits_entries_bytes_and_findings(self):
+        sync = self.root / "sync"
+        inbox = sync / "inbox"
+        proposals = sync / "proposal-inbox"
+        inbox.mkdir(parents=True)
+        proposals.mkdir()
+        (inbox / "large.txt").write_text("gl-hidden\n" + "x" * 50 + "\ndisplay:none", encoding="utf-8")
+        (proposals / "first.md").touch()
+        (proposals / "second.md").touch()
+        with patch.object(personal_ops, "HIDDEN_SCAN_MAX_BYTES", 32), patch.object(
+            personal_ops, "HIDDEN_SCAN_MAX_ENTRIES", 1
+        ):
+            with self.assertRaises(ValueError) as raised:
+                personal_ops.hidden_content_check(sync)
+        output = str(raised.exception)
+        self.assertIn("'large.txt':1 (gl-hidden)", output)
+        self.assertIn("先頭 32 バイトのみ", output)
+        self.assertIn("proposal-inbox は走査上限", output)
+        self.assertNotIn("display:none", output)
+        with patch.object(personal_ops, "HIDDEN_SCAN_MAX_FINDINGS", 1):
+            with self.assertRaisesRegex(ValueError, "検出 1 件で走査を打ち切りました"):
+                personal_ops.hidden_content_check(sync)
 
     def test_e2e_cleans_up_when_intake_fails(self):
         watch = self.root / "broken-watch.py"
@@ -151,6 +210,26 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertNotEqual(reissued, first)
         self.assertTrue(foreign.exists())
 
+    def test_stuck_cleanup_skips_malformed_notification_id(self):
+        job = runner.submit(self.box, "依頼")
+        path = self.box / "pending" / f"{job}.md"
+        now = int(time.time())
+        os.utime(path, (now - 3600, now - 3600))
+        options = ("job", "detect-stuck", "--dir", self.hub, "--outbox", self.outbox)
+        with patch.object(personal_ops.time, "time", return_value=now):
+            code, output = self.cli(*options)
+            self.assertEqual(code, 0, output)
+            notice_path, = self.outbox.glob("*.stuck.json")
+            notice = runner.read_export_json(notice_path)
+            malformed = self.outbox / "[].stuck.json"
+            runner.write_export_json(malformed, {**notice, "notification_id": []})
+            os.utime(path, (now, now))
+            code, output = self.cli(*options)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(json.loads(output), {"stuck": 0, "exported": 0, "cleared": 1})
+        self.assertFalse(notice_path.exists())
+        self.assertTrue(malformed.exists())
+
     def test_dag_check_normalizes_paths_and_does_not_write(self):
         deployment = self.root / "deployment"
         (deployment / "project").mkdir(parents=True)
@@ -179,6 +258,19 @@ class PersonalOpsTest(unittest.TestCase):
             runner.write_export_json(ledger, {})
             personal_ops.dag_check(dag, self.hub, self.box, deployment / "sync",
                                    deployment / "artifacts", (HERE / "goalie.py").resolve())
+            import yaml
+
+            document = yaml.safe_load(text)
+            document["env"].append({"WATCH_SCRIPT": str(deployment / "missing-watch.pyz")})
+            get = next(step for step in document["steps"] if step["name"] == "get")
+            action = get["with"]
+            action["command"] = sys.executable
+            args = action["args"]
+            action["args"] = ["${WATCH_SCRIPT}", *args[args.index("--config"):]]
+            dag.write_text(yaml.safe_dump(document), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing-watch.pyz"):
+                personal_ops.dag_check(dag, self.hub, self.box, deployment / "sync",
+                                       deployment / "artifacts", (HERE / "goalie.py").resolve())
         self.assertEqual(sorted(path for path in self.root.rglob("*") if "home" not in path.parts), before)
 
     def test_render_dag_requires_detect_stuck_step(self):
@@ -384,6 +476,41 @@ class PersonalOpsTest(unittest.TestCase):
                 data = personal_ops.status_data(self.box, time.time(), 10, 7)
                 self.assertFalse(data["credits"]["available"])
                 self.assertTrue((self.box / "status.html").is_file())
+
+    def test_status_page_separates_explicit_holds_from_ordinary_queue(self):
+        runner.save_targets(self.box, {"targets": {}, "engine_switch": {
+            "stage_engines": {"investigation": "kiro"},
+        }})
+        approval = runner.submit(self.box, "非公開の判断依頼", label="private-label", stage="investigation")
+        missing = runner.submit(self.box, "", stage="investigation", stage_approved=True)
+        predecessor = runner.submit(self.box, "実行中", to=self.hub)
+        (self.box / "pending" / f"{predecessor}.md").rename(self.box / "running" / f"{predecessor}.md")
+        queued = runner.submit(self.box, "通常の同じ振り先待ち", to=self.hub)
+        queued_path = self.box / "pending" / f"{queued}.md"
+        old = time.time() - 7200
+        os.utime(queued_path, (old, old))
+
+        def page():
+            code, output = self.cli("status-page", "--dir", self.hub)
+            self.assertEqual(code, 0, output)
+            return (self.box / "status.html").read_text(encoding="utf-8")
+
+        rendered = page()
+        attention, remaining = rendered.split("<h3>待ち行列</h3>", 1)
+        self.assertIn("<h3>対応が必要</h3>", attention)
+        self.assertIn(personal_ops.job_ref(f"{approval}.md"), attention)
+        self.assertIn(personal_ops.job_ref(f"{missing}.md"), attention)
+        self.assertIn("Kiro に渡す内容を確認", attention)
+        self.assertIn("振り先候補", attention)
+        ref = personal_ops.job_ref(f"{queued}.md")
+        self.assertNotIn(ref, attention)
+        self.assertIn(ref, remaining)
+        for private in ("非公開の判断依頼", "private-label", "通常の同じ振り先待ち", "<form", "<button"):
+            self.assertNotIn(private, rendered)
+
+        for job in (approval, missing):
+            (self.box / "results" / f"{job}.md").write_text("status: ok\n", encoding="utf-8")
+        self.assertNotIn("<h3>対応が必要</h3>", page())
 
     def test_status_page_is_local_and_omits_private_text(self):
         runner.save_targets(self.box, {"targets": {}, "engine_switch": {"kiro": {"daily_credit_limit": 10}}})

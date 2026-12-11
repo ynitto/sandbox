@@ -3,7 +3,7 @@
 > 対象: [`agent-project-design.md`](../designs/agent-project-design.md)
 > 日付: 2026-07-29
 > 方針: 指摘のみ。修正案・実装変更は含まない。
-> 修正計画: [`2026-07-29-agent-project-design-revision-plan.md`](./2026-07-29-agent-project-design-revision-plan.md)
+> 修正計画: [`2026-07-29-agent-project-design-revision-plan.md`](../plans/2026-07-29-agent-project-design-revision-plan.md)
 >
 > 位置づけ: 本書は**レビュー結果**（計画の入力）。`docs/designs/` の設計正典からは参照しない
 > （設計書の独立性）。計画・履歴は `docs/plans/` 側に閉じる。

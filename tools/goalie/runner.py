@@ -1862,7 +1862,10 @@ def cmd_dispatched(args: argparse.Namespace) -> int:
             if not finish(box, args.id, "failed", f"振り先でセッションを起こせませんでした: {args.failed}",
                           token=args.token):
                 return EXIT_USAGE
-        elif not target.exists() and not result.exists():
+        elif target.exists():
+            print(f"{args.id} は既に振り先に引き渡されています", file=sys.stderr)
+            return EXIT_USAGE
+        elif not result.exists():
             return missing()
     else:
         try:

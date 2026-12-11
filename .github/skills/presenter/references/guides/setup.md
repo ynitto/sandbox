@@ -53,5 +53,6 @@ cp agents/design-reviewer.json ~/.kiro/agents/
 
 ### "Missing icons" error
 ```bash
-uv run python3 scripts/download_icons.py
+uv run python3 scripts/download_aws_icons.py
+uv run python3 scripts/download_material_icons.py
 ```

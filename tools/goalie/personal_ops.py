@@ -25,6 +25,20 @@ HERE = Path(__file__).resolve().parent
 WATCH = HERE.parent / "change-watch"
 STUCK_STATES = ("pending", "running", "dispatched")
 HOOK_EVENTS = {"sessionStart": "start", "preToolUse": "pre", "postToolUse": "post"}
+HIDDEN_SCAN_MAX_ENTRIES = 500
+HIDDEN_SCAN_MAX_BYTES = 256 * 1024
+HIDDEN_SCAN_MAX_FINDINGS = 50
+HIDDEN_SCAN_SUFFIXES = {".md", ".txt", ".html", ".json"}
+HIDDEN_PATTERNS = {
+    "display:none": re.compile(r"(?<![\w-])display\s*:\s*none(?![\w-])", re.IGNORECASE),
+    "visibility:hidden": re.compile(r"(?<![\w-])visibility\s*:\s*hidden(?![\w-])", re.IGNORECASE),
+    "gl-hidden": re.compile(r"(?<![\w-])gl-hidden(?![\w-])", re.IGNORECASE),
+    "data-testid=ai-context": re.compile(
+        r"""(?<![\w-])data-testid(?:\s*=\s*|\s*"\s*:\s*)\\?["']?ai-context(?![\w-])""",
+        re.IGNORECASE,
+    ),
+}
+CODE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 
 def require(condition, message):
@@ -199,8 +213,6 @@ def dag_args(step, name):
             and shutil.which(action["command"]), f"{name} の実行コマンドを確認してください")
     args = action.get("args")
     require(isinstance(args, list) and all(isinstance(arg, str) for arg in args), f"{name} の args が不正です")
-    if args and args[0].endswith((".py", ".pyz")):
-        access(Path(args[0]), os.R_OK)
     return args
 
 
@@ -243,6 +255,8 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
         values = [env.get(arg[2:-1], arg) if arg.startswith("${") and arg.endswith("}") else arg
                   for arg in dag_args(steps.get(name, {}), name)]
         require(all(isinstance(arg, str) for arg in values), f"{name} の環境変数が不正です")
+        if values and values[0].lower().endswith((".py", ".pyz")):
+            access(Path(values[0]), os.R_OK)
         return values
 
     def match(args, option, path):
@@ -295,6 +309,51 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
     folder_access(ledger.parent, write=True)
     access(ledger, os.R_OK | os.W_OK)
     ledger_check(ledger)
+
+
+def hidden_content_check(sync):
+    findings = []
+    issues = []
+    for name in ("inbox", "proposal-inbox"):
+        try:
+            with os.scandir(sync / name) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= HIDDEN_SCAN_MAX_ENTRIES:
+                        issues.append(f"{name} は走査上限の {HIDDEN_SCAN_MAX_ENTRIES} 項目を超えています")
+                        break
+                    if Path(entry.name).suffix.lower() not in HIDDEN_SCAN_SUFFIXES:
+                        continue
+                    label = f"{name}/{entry.name!r}"
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        with open(entry.path, "rb") as source:
+                            data = source.read(HIDDEN_SCAN_MAX_BYTES + 1)
+                    except OSError:
+                        issues.append(f"{label} を読み取れません")
+                        continue
+                    if len(data) > HIDDEN_SCAN_MAX_BYTES:
+                        issues.append(f"{label} は先頭 {HIDDEN_SCAN_MAX_BYTES} バイトのみ走査しました")
+                        data = data[:HIDDEN_SCAN_MAX_BYTES]
+                    fence = ""
+                    for number, line in enumerate(data.decode("utf-8-sig", errors="replace").splitlines(), 1):
+                        marker = CODE_FENCE.fullmatch(line)
+                        if fence:
+                            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                                fence = ""
+                            continue
+                        if marker and (marker[1][0] == "~" or marker[1][0] not in marker[2]):
+                            fence = marker[1]
+                            continue
+                        for pattern, regex in HIDDEN_PATTERNS.items():
+                            if regex.search(line):
+                                findings.append(f"{label}:{number} ({pattern})")
+                                if len(findings) >= HIDDEN_SCAN_MAX_FINDINGS:
+                                    findings.append(f"検出 {HIDDEN_SCAN_MAX_FINDINGS} 件で走査を打ち切りました")
+                                    raise ValueError("\n  " + "\n  ".join(findings + issues))
+        except OSError:
+            issues.append(f"{name} を走査できません")
+    require(not (findings or issues), "\n  " + "\n  ".join(findings + issues))
 
 
 def doctor(args):
@@ -356,6 +415,8 @@ def doctor(args):
     check("Dagu・change-watch 設定", "ウィザード生成物を確認し、実際の DAG と各パスをそろえてください。",
           lambda: dag_check(dag, hub, box, sync, artifacts, args.goalie))
     check("同期フォルダ", "--sync-dir と OneDrive のローカル保持・アクセス設定を確認してください。", sync_check)
+    check("不可視指示", "同期フォルダと該当ファイルの出所を確認し、不審な指示は処理前に手動で隔離または修正してください。",
+          lambda: hidden_content_check(sync))
     check("targets.json", "job route-sync または宛先表の編集で振り先と既定値を修正してください。",
           lambda: targets_check(box, hub))
     check("Copilot プロンプト鮮度",
@@ -506,10 +567,11 @@ def clear_resolved(outbox, source, active):
             notice = runner.read_export_json(path)
         except FileNotFoundError:
             continue
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
             continue  # 他の出し手や壊れたファイルには触れない
+        ident = notice.get("notification_id")
         if (notice.get("type") != "goalie-queue-stuck" or notice.get("source") != source
-                or notice.get("notification_id") in active or name != f'{notice.get("notification_id")}.stuck.json'):
+                or not isinstance(ident, str) or ident in active or name != f"{ident}.stuck.json"):
             continue
         path.unlink(missing_ok=True)
         cleared += 1
@@ -1165,6 +1227,12 @@ def job_ref(name):
     return match.group(1) if match else "ID非表示"
 
 
+ATTENTION_ACTIONS = {
+    "approval_pending": "Kiro に渡す内容を確認し、実行するか判断する。",
+    "input_pending": "依頼本文または振り先候補の不足を確認する。",
+}
+
+
 def status_data(box, now, last, days):
     """本文・ラベル・宛先を含めない、状態ページ用の集計。"""
     queue = []
@@ -1178,11 +1246,12 @@ def status_data(box, now, last, days):
                 details = runner.engine_queue_status(box, state, box / state / name, runner.job_meta(box, state, name[:-3]))
             except (OSError, ValueError, TypeError, RecursionError):
                 details = {}
+            phase_code = details.get("phase", "")
             if details:
-                phase = PHASE_LABELS.get(details["phase"], phase)
+                phase = PHASE_LABELS.get(phase_code, phase)
                 engine = "Kiro" if details["engine"] == "kiro" else "Copilot"
             queue.append({"ref": job_ref(name), "phase": phase, "engine": engine, "since": since,
-                          "elapsed": now - since})
+                          "elapsed": now - since, "attention": ATTENTION_ACTIONS.get(phase_code)})
     queue.sort(key=lambda row: row["since"])
     results = sorted(queue_files(box / "results"), key=lambda item: item[1], reverse=True)[:last]
     recent = [{"ref": job_ref(name), "outcome": runner.report_outcome(box / "results" / name), "at": at}
@@ -1246,7 +1315,14 @@ def status_html(data, now, threshold):
          for row in queue],
     ) if queue else '<p class="sub">待っている依頼はありません。</p>'
     oldest = f"いちばん古い依頼は {duration(queue[0]['elapsed'])}前から待っています。" if queue else "すべて処理済みです。"
-    sections = [card("待ち行列", oldest, queue_badge, queue_body)]
+    sections = []
+    action_rows = [(html.escape(row["ref"]), badge(row["phase"]), html.escape(row["attention"]))
+                   for row in queue if row["attention"]]
+    if action_rows:
+        action_body = table((("依頼", ""), ("状態", ""), ("次に確認すること", "")), action_rows)
+        sections.append(card("対応が必要", "承認や入力を待っている依頼だけを表示します。",
+                             badge(f"{len(action_rows)} 件", "warn"), action_body))
+    sections.append(card("待ち行列", oldest, queue_badge, queue_body))
 
     failed = sum(row["outcome"] == "failed" for row in recent)
     recent_body = table(

@@ -163,8 +163,10 @@ function formatOutput(text, format, command) {
   if (format === "markdown-table") {
     const escape = (value) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
       .replaceAll("\\", "\\\\").replaceAll("|", "\\|").replace(/\r\n|\r|\n/g, "<br>");
-    const line = (row) => "| " + row.map(escape).join(" | ") + " |";
-    return [line(rows[0]), line(rows[0].map(() => "---")), ...rows.slice(1).map(line)].join("\n");
+    const header = rows[0].map((value) => escape(value)
+      .replace(/[!*_~`\[\]]/g, (character) => `&#${character.charCodeAt(0)};`));
+    const line = (row) => "| " + row.join(" | ") + " |";
+    return [line(header), line(header.map(() => "---")), ...rows.slice(1).map((row) => line(row.map(escape)))].join("\n");
   }
   const separator = format === "tsv" ? "\t" : ",";
   const quote = (value) => value.includes(separator) || /["\r\n]/.test(value) ?

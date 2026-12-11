@@ -87,8 +87,9 @@ metadata:
 **過去の設計決定の recall（v2.1 拡張）：**
 - ブレインストーミング開始時に、まず同テーマの過去の決定を ltm-use から検索する：
   ```bash
-  python scripts/recall_memory.py "[トピックキーワード] 設計決定"
+  python ${SKILLS_DIR}/ltm-use/scripts/recall_memory.py "[トピックキーワード] 設計決定"
   ```
+  （`${SKILLS_DIR}` はこのスキルのフォルダの親ディレクトリ。下の save_memory.py も同じ）
 - 関連する過去の決定が見つかった場合、採用案・却下案・理由をユーザーに提示してから議論を開始する
 - 過去の決定を覆す場合は、その理由を明示して Decision Record に記録する
 
@@ -171,7 +172,7 @@ metadata:
 設計ドキュメントのコミット直後に、Decision Record を長期記憶として自動保存する：
 
 ```bash
-python scripts/save_memory.py --non-interactive --no-dedup \
+python ${SKILLS_DIR}/ltm-use/scripts/save_memory.py --non-interactive --no-dedup \
   --scope home \
   --category design \
   --title "[トピック名] の設計決定" \
