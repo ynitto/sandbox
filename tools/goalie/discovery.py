@@ -752,6 +752,25 @@ REFERENCE_LINK = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*(?:<([^>]+)>|([^\s]+))")
 WIKILINK = re.compile(r"\[\[([^\]\n]+)\]\]")
 REVIEW_DATE = re.compile(r"^\s*(?:[-*>]\s*)*(?:\*\*)?(?:見直し期限|review_due|review_date)"
                          r"(?:\*\*)?\s*[:：]\s*[\"']?(\d{4}-\d{2}-\d{2})[\"']?\s*$", re.I)
+# 「- 期限: YYYY-MM-DD ｜ リード: N日 ｜ 内容」。区切りは全角・半角の縦棒、リードは省略可。
+DEADLINE = re.compile(r"^\s*(?:[-*]\s+)(?:\[[ xX]\]\s+)?(?:\*\*)?期限(?:\*\*)?\s*[:：]\s*"
+                      r"(\d{4}-\d{2}-\d{2})\s*(?:[｜|](.*))?$")
+LEAD = re.compile(r"^\s*リード\s*[:：]\s*(\d+)\s*日?\s*$")
+STRIKE = re.compile(r"~~.*?~~")
+REVIEW_SOON_DAYS = 7
+DEFAULT_LEAD_DAYS = 7
+
+
+def _deadline(line: str) -> tuple[dt.date, int] | None:
+    match = DEADLINE.match(line)
+    if not match or not (deadline := _date(match[1])):
+        return None
+    lead = DEFAULT_LEAD_DAYS
+    for field in re.split(r"[｜|]", match[2] or ""):
+        if found := LEAD.match(field):
+            lead = int(found[1])
+            break
+    return deadline, lead
 
 
 def _date(value) -> dt.date | None:
@@ -786,8 +805,9 @@ def knowledge(paths: list[Path], now: dt.datetime) -> list[dict]:
     found = []
     for root in paths:
         for path in files(root, (".md", ".markdown")):
-            broken, due = [], []
+            broken, due, soon, deadline_soon, deadline_due = [], [], [], [], []
             boundary = root.resolve() if root.is_dir() else root.parent.resolve()
+            today = now.date()
             for number, line in markdown_lines(read_text(path) or ""):
                 for link in _md_links(line):
                     target = _relative_link(link)
@@ -795,14 +815,34 @@ def knowledge(paths: list[Path], now: dt.datetime) -> list[dict]:
                         resolved = (path.parent / target).resolve()
                         if resolved.is_relative_to(boundary) and not resolved.exists():
                             broken.append(_line(number))
+                # 取り消し線で消した期限は済んだものとして読まない。
+                line = STRIKE.sub("", line)
                 if match := REVIEW_DATE.match(line):
                     deadline = _date(match[1])
-                    if deadline and deadline < now.date():
+                    if deadline and deadline < today:
                         due.append(f"{_line(number)} / {deadline}")
+                    elif deadline and (left := (deadline - today).days) <= REVIEW_SOON_DAYS:
+                        soon.append(f"{_line(number)} / {deadline} / あと{left}日")
+                elif parsed := _deadline(line):
+                    deadline, lead = parsed
+                    left = (deadline - today).days
+                    if left < 0:
+                        deadline_due.append(f"{_line(number)} / {deadline} / {-left}日超過")
+                    elif left <= lead:
+                        deadline_soon.append(f"{_line(number)} / {deadline} / あと{left}日")
             if broken:
                 found.append(candidate("broken_doc_link", path, broken, f"参照先がない相対リンク {len(broken)} 件"))
             if due:
                 found.append(candidate("doc_review_due", path, due, "文書の見直し期限を経過"))
+            if soon:
+                found.append(candidate("doc_review_soon", path, soon,
+                                       f"文書の見直し期限が {REVIEW_SOON_DAYS} 日以内"))
+            if deadline_soon:
+                found.append(candidate("doc_deadline_soon", path, deadline_soon,
+                                       f"リード期間に入った期限 {len(deadline_soon)} 件"))
+            if deadline_due:
+                found.append(candidate("doc_deadline_due", path, deadline_due,
+                                       f"期限を過ぎた項目 {len(deadline_due)} 件"))
     return combine(found)
 
 

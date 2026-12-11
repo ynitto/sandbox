@@ -281,7 +281,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_knowledge_retro_memory_and_moltbook_thresholds(self):
         doc = self.write("docs/ref.md", "[ok](good.md#h)\n[external](https://example.com/404)\n"
-                         "[b](a%20b.md)\n見直し期限: 2026-11-24\n")
+                         "[b](a%20b.md)\n見直し期限: 2026-12-02\n")
         self.write("docs/good.md", "# h")
         self.assertEqual(self.kinds(discovery.knowledge, doc), {"broken_doc_link"})
         doc.write_text("[ok](good.md)\n見直し期限: 2026-11-23\n", encoding="utf-8")
@@ -308,6 +308,35 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(self.kinds(discovery.moltbook, page), set())
         self.write("moltbook/topic.md", "## 次の作業\n- [ ] open\n## 無関係\n- [ ] skip\n")
         self.assertEqual(discovery.moltbook([page], NOW)[0]["locations"], ["L2"])
+
+    def test_knowledge_deadlines_soon_and_due(self):
+        def rows(text):
+            doc.write_text(text, encoding="utf-8")
+            return {r["kind"]: r["locations"] for r in discovery.knowledge([doc], NOW)}
+
+        doc = self.write("docs/plan.md", "")
+        # 見直し期限: 当日と 7 日後は予告、8 日後は対象外、前日は経過。
+        self.assertEqual(rows("見直し期限: 2026-11-24\n- 見直し期限: 2026-12-01\n見直し期限: 2026-12-02\n"),
+                         {"doc_review_soon": ["L1 / 2026-11-24 / あと0日", "L2 / 2026-12-01 / あと7日"]})
+        self.assertEqual(rows("見直し期限: 2026-11-23\n"), {"doc_review_due": ["L1 / 2026-11-23"]})
+
+        found = rows(
+            "- 期限: 2026-11-30 ｜ リード: 10日 ｜ 申請を出す\n"   # リード内
+            "- 期限: 2026-12-01 | 提出\n"                          # 既定リード 7 日の境目
+            "- 期限: 2026-12-02 ｜ 半角も全角も\n"                 # 8 日後で対象外
+            "- 期限: 2026-12-10 | リード: 3日 | 遠い\n"
+            "- 期限: 2026-11-20 ｜ リード: 1日 ｜ 遅れ\n"          # 超過
+            "- ~~期限: 2026-11-20 ｜ 済み~~\n"                    # 取り消し線
+            "~~見直し期限: 2026-11-25~~\n"
+            "- 期限: 2026-02-30 ｜ 不正な日付\n"
+            "- 期限: 2026-11-25\n"                                # 内容とリードの省略
+            "```\n- 期限: 2026-11-25\n```\n")
+        self.assertEqual(found, {
+            "doc_deadline_soon": ["L1 / 2026-11-30 / あと6日", "L2 / 2026-12-01 / あと7日",
+                                  "L9 / 2026-11-25 / あと1日"],
+            "doc_deadline_due": ["L5 / 2026-11-20 / 4日超過"],
+        })
+        self.assertNotIn("申請", str(discovery.knowledge([doc], NOW)))
 
     def test_git_thresholds_through_read_only_command_double(self):
         root = self.root / "repo"
