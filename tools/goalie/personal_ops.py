@@ -199,8 +199,6 @@ def dag_args(step, name):
             and shutil.which(action["command"]), f"{name} の実行コマンドを確認してください")
     args = action.get("args")
     require(isinstance(args, list) and all(isinstance(arg, str) for arg in args), f"{name} の args が不正です")
-    if args and args[0].endswith((".py", ".pyz")):
-        access(Path(args[0]), os.R_OK)
     return args
 
 
@@ -243,6 +241,8 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
         values = [env.get(arg[2:-1], arg) if arg.startswith("${") and arg.endswith("}") else arg
                   for arg in dag_args(steps.get(name, {}), name)]
         require(all(isinstance(arg, str) for arg in values), f"{name} の環境変数が不正です")
+        if values and values[0].lower().endswith((".py", ".pyz")):
+            access(Path(values[0]), os.R_OK)
         return values
 
     def match(args, option, path):
@@ -506,10 +506,11 @@ def clear_resolved(outbox, source, active):
             notice = runner.read_export_json(path)
         except FileNotFoundError:
             continue
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
             continue  # 他の出し手や壊れたファイルには触れない
+        ident = notice.get("notification_id")
         if (notice.get("type") != "goalie-queue-stuck" or notice.get("source") != source
-                or notice.get("notification_id") in active or name != f'{notice.get("notification_id")}.stuck.json'):
+                or not isinstance(ident, str) or ident in active or name != f"{ident}.stuck.json"):
             continue
         path.unlink(missing_ok=True)
         cleared += 1
