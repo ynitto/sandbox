@@ -477,6 +477,41 @@ class PersonalOpsTest(unittest.TestCase):
                 self.assertFalse(data["credits"]["available"])
                 self.assertTrue((self.box / "status.html").is_file())
 
+    def test_status_page_separates_explicit_holds_from_ordinary_queue(self):
+        runner.save_targets(self.box, {"targets": {}, "engine_switch": {
+            "stage_engines": {"investigation": "kiro"},
+        }})
+        approval = runner.submit(self.box, "非公開の判断依頼", label="private-label", stage="investigation")
+        missing = runner.submit(self.box, "", stage="investigation", stage_approved=True)
+        predecessor = runner.submit(self.box, "実行中", to=self.hub)
+        (self.box / "pending" / f"{predecessor}.md").rename(self.box / "running" / f"{predecessor}.md")
+        queued = runner.submit(self.box, "通常の同じ振り先待ち", to=self.hub)
+        queued_path = self.box / "pending" / f"{queued}.md"
+        old = time.time() - 7200
+        os.utime(queued_path, (old, old))
+
+        def page():
+            code, output = self.cli("status-page", "--dir", self.hub)
+            self.assertEqual(code, 0, output)
+            return (self.box / "status.html").read_text(encoding="utf-8")
+
+        rendered = page()
+        attention, remaining = rendered.split("<h3>待ち行列</h3>", 1)
+        self.assertIn("<h3>対応が必要</h3>", attention)
+        self.assertIn(personal_ops.job_ref(f"{approval}.md"), attention)
+        self.assertIn(personal_ops.job_ref(f"{missing}.md"), attention)
+        self.assertIn("Kiro に渡す内容を確認", attention)
+        self.assertIn("振り先候補", attention)
+        ref = personal_ops.job_ref(f"{queued}.md")
+        self.assertNotIn(ref, attention)
+        self.assertIn(ref, remaining)
+        for private in ("非公開の判断依頼", "private-label", "通常の同じ振り先待ち", "<form", "<button"):
+            self.assertNotIn(private, rendered)
+
+        for job in (approval, missing):
+            (self.box / "results" / f"{job}.md").write_text("status: ok\n", encoding="utf-8")
+        self.assertNotIn("<h3>対応が必要</h3>", page())
+
     def test_status_page_is_local_and_omits_private_text(self):
         runner.save_targets(self.box, {"targets": {}, "engine_switch": {"kiro": {"daily_credit_limit": 10}}})
         waiting = runner.submit(self.box, "依頼本文", label="private-label")
