@@ -31,6 +31,8 @@ Dagu（毎分）
 受け箱やローカル設定を用意し、外部サービスの設定手順を表示します。`--check` と `--dry-run` ではファイルを変更しません。
 詳しくは[初期設定ウィザード](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。
 
+初期設定後は `goalie.py doctor --dir <ハブ>` で設定を一括診断し、`goalie.py e2e --dir <ハブ>` で受付から結果回収までをローカルで確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
+
 1. このフォルダを一式配置します（例: `C:\tools\goalie\`）。
 2. 単独の目標を運用する場合は、[gitlab-issue-hub-agent](../change-watch/agents/gitlab-issue-hub-agent/README.md) を入れて、
    ハブの issue を決めます（その README の「入れ方」の 1〜5）。ハブの issue の通知をオンにしておくと、報告と質問がメールで届きます。

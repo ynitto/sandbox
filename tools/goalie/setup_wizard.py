@@ -22,6 +22,7 @@ CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
+    "personal_ops.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 HOOKPACK = REPO / "tools/hookpack"
@@ -172,6 +173,10 @@ def render_dag(
     template = (GUIDE / "agent-cycle.example.yaml").read_text(encoding="utf-8")
     # 配置前に実パスへ置き換える説明は、生成済み YAML には不要。
     template = template[template.index("description:"):]
+    # goalie doctor の dag_check が必須とする独立ステップ。テンプレートから欠けたら生成を止める。
+    for step in ("export-results", "detect-stuck"):
+        if f"  - name: {step}\n" not in template:
+            raise ValueError(f"DAG テンプレートに {step} ステップがありません")
     proposal_marker = "  # 提案同期は独立ステップ"
     proposal_start = template.find(proposal_marker)
     if proposal_start == -1:
@@ -678,6 +683,8 @@ class Wizard:
         self.note_external("Dagu YAML の配置先", directory)
         dag = directory / "agent-cycle.yaml"
         self.note(f"Dagu YAML {dag}。")
+        self.note("detect-stuck が毎分、同じ状態に1時間以上残った依頼の通知 JSON を同期 outbox に書き出します。")
+        self.note("既存環境の更新時は goalie.py、runner.py、personal_ops.py を同じ版にそろえてから DAG の変更を反映します。")
         contents = {
             dag: render_dag(
                 self.hub, self.sync_path, self.artifacts, self.config, self.change_watch,
@@ -751,6 +758,7 @@ class Wizard:
         self.note("復路 2. JSON の request_id、job_id、status、report、exported_at、任意の artifacts（name、path）を解析し、ファイル名と request_id を照合します。")
         self.note(f"復路 3. SharePoint `inbox/<request_id>.json`（ローカル `{inbox.as_posix()}`）の request_id を照合し、元のチーム・チャンネル・投稿者を許可リストで確認します。")
         self.note("復路 4. SharePoint リストで一意な request_id の処理枠を作成します。元の team_id、channel_id、message_id を使って Teams に返信し、状態・報告と outbox の成果物リンクを添えます。成功後に sent と返信 ID を保存します。")
+        self.note("運用通知は outbox/*.stuck.json の新規作成をトリガーに、type が goalie-queue-stuck、version が 1 の通知を処理します。notification_id で重複を抑え、許可した運用チャンネルへ状態・滞留時間・原因候補を投稿します。")
         return "手動"
 
     def skill_directory(self, path: Path) -> bool:
@@ -1037,6 +1045,11 @@ class Wizard:
         return self.configured("discipline", str(state), ready, create)
 
     def connectivity(self) -> str:
+        command = f'"{self.python}" -B "{self.goalie_path}"'
+        if self.windows:
+            command = "& " + command
+        self.note(f'一括診断は {command} doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
+        self.note(f'ローカル合成 E2E は {command} e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
         index_path = self.box / "routing-index.json"
         if self.args.dry_run:
             self.note("route-sync を再実行し、索引の conflicts を確認します。")

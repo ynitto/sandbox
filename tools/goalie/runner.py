@@ -1321,10 +1321,9 @@ def kiro_result(output: str, candidates: dict | None) -> dict:
     return answer
 
 
-def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | None, config) -> tuple[dict | None, str, float | None]:
-    """使用量の読み取り、予約、実行、精算をハブ単位で直列化する。"""
+def kiro_commands(config) -> tuple[list[str], list[str]] | None:
     if not isinstance(config, dict):
-        return None, "kiro_config_invalid", None
+        return None
     limit, threshold, reserve = (config.get(key) for key in
                                 ("daily_credit_limit", "remaining_credit_threshold", "max_credits_per_run"))
     command = config.get("command", KIRO_COMMAND)
@@ -1333,7 +1332,20 @@ def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | Non
     if (not all(credit_number(value) for value in (limit, threshold, reserve, timeout))
             or not reserve or not timeout or timeout > 3600
             or not valid_command(command) or not valid_command(usage)):
+        return None
+    return command, usage
+
+
+def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | None, config) -> tuple[dict | None, str, float | None]:
+    """使用量の読み取り、予約、実行、精算をハブ単位で直列化する。"""
+    commands = kiro_commands(config)
+    if commands is None:
         return None, "kiro_config_invalid", None
+    command, usage = commands
+    limit = config["daily_credit_limit"]
+    threshold = config["remaining_credit_threshold"]
+    reserve = config["max_credits_per_run"]
+    timeout = config.get("timeout_sec", 180)
 
     normalized = normalized_payload([job_id, stage, payload])
     key = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
@@ -2337,6 +2349,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_detect_stuck(args: argparse.Namespace) -> int:
+    from personal_ops import detect_stuck
+
+    return detect_stuck(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Copilot のデスクトップアプリに、フォルダ越しで依頼を渡す")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2450,6 +2468,12 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--format", choices=("text", "json", "markdown"), default="text",
                         help="出力形式（既定: text。json / markdown では本文・ラベル・宛先を省く）")
     status.set_defaults(func=cmd_status)
+
+    stuck = sub.add_parser("detect-stuck", help="長時間残っている依頼の通知 JSON を同期 outbox に出す")
+    common(stuck)
+    stuck.add_argument("--outbox", required=True, help="同期 outbox")
+    stuck.add_argument("--threshold-sec", type=float, default=3600, help="同じ状態に留まる秒数（既定 3600）")
+    stuck.set_defaults(func=cmd_detect_stuck)
     return parser
 
 

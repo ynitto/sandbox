@@ -57,6 +57,9 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+if __name__ == "__main__" and sys.argv[1:2] in (["doctor"], ["e2e"]):
+    sys.dont_write_bytecode = True
+
 import discovery
 import routines
 import state_store
@@ -4933,6 +4936,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("job", help="受け箱 runner のコマンドを実行する（job --help）")
 
+    doctor = sub.add_parser("doctor", help="パーソナルエージェントのローカル設定を一括診断する")
+    doctor.add_argument("--dir", required=True, help="ハブフォルダ")
+    for option in ("dag", "sync-dir", "artifact-dir", "prompt"):
+        doctor.add_argument(f"--{option}")
+    doctor.add_argument("--stay", type=int, default=50, help="Copilot プロンプトの待機時間（分）")
+
+    e2e = sub.add_parser("e2e", help="合成依頼で受付・模擬実行・結果回収を確認する")
+    e2e.add_argument("--dir", help="ハブフォルダ（ウィザードのツールパスを参照する場合）")
+    e2e.add_argument("--change-watch", help="change-watch の実行ファイル、.pyz または .py")
+    e2e.add_argument("--bridge", help="teams_bridge.py のパス")
+
     work = sub.add_parser("work", help="ワークスペースの仕事を扱う")
     operations = work.add_subparsers(dest="operation", required=True)
     for operation, description in (
@@ -5067,6 +5081,11 @@ def main(argv: "list[str] | None" = None) -> int:
 
         return runner.main(argv[1:])
     args = build_parser().parse_args(argv)
+    if args.command in ("doctor", "e2e"):
+        import personal_ops
+
+        args.goalie = Path(__file__).resolve()
+        return personal_ops.doctor(args) if args.command == "doctor" else personal_ops.e2e(args)
     if args.command == "event" and args.change is not None and not (args.dir or args.root or args.workspace):
         print("--change では --dir、--root、--workspace のいずれかを指定してください", file=sys.stderr)
         return EXIT_USAGE
