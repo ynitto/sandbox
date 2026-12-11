@@ -25,6 +25,20 @@ HERE = Path(__file__).resolve().parent
 WATCH = HERE.parent / "change-watch"
 STUCK_STATES = ("pending", "running", "dispatched")
 HOOK_EVENTS = {"sessionStart": "start", "preToolUse": "pre", "postToolUse": "post"}
+HIDDEN_SCAN_MAX_ENTRIES = 500
+HIDDEN_SCAN_MAX_BYTES = 256 * 1024
+HIDDEN_SCAN_MAX_FINDINGS = 50
+HIDDEN_SCAN_SUFFIXES = {".md", ".txt", ".html", ".json"}
+HIDDEN_PATTERNS = {
+    "display:none": re.compile(r"(?<![\w-])display\s*:\s*none(?![\w-])", re.IGNORECASE),
+    "visibility:hidden": re.compile(r"(?<![\w-])visibility\s*:\s*hidden(?![\w-])", re.IGNORECASE),
+    "gl-hidden": re.compile(r"(?<![\w-])gl-hidden(?![\w-])", re.IGNORECASE),
+    "data-testid=ai-context": re.compile(
+        r"""(?<![\w-])data-testid(?:\s*=\s*|\s*"\s*:\s*)\\?["']?ai-context(?![\w-])""",
+        re.IGNORECASE,
+    ),
+}
+CODE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 
 def require(condition, message):
@@ -297,6 +311,51 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
     ledger_check(ledger)
 
 
+def hidden_content_check(sync):
+    findings = []
+    issues = []
+    for name in ("inbox", "proposal-inbox"):
+        try:
+            with os.scandir(sync / name) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= HIDDEN_SCAN_MAX_ENTRIES:
+                        issues.append(f"{name} は走査上限の {HIDDEN_SCAN_MAX_ENTRIES} 項目を超えています")
+                        break
+                    if Path(entry.name).suffix.lower() not in HIDDEN_SCAN_SUFFIXES:
+                        continue
+                    label = f"{name}/{entry.name!r}"
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        with open(entry.path, "rb") as source:
+                            data = source.read(HIDDEN_SCAN_MAX_BYTES + 1)
+                    except OSError:
+                        issues.append(f"{label} を読み取れません")
+                        continue
+                    if len(data) > HIDDEN_SCAN_MAX_BYTES:
+                        issues.append(f"{label} は先頭 {HIDDEN_SCAN_MAX_BYTES} バイトのみ走査しました")
+                        data = data[:HIDDEN_SCAN_MAX_BYTES]
+                    fence = ""
+                    for number, line in enumerate(data.decode("utf-8-sig", errors="replace").splitlines(), 1):
+                        marker = CODE_FENCE.fullmatch(line)
+                        if fence:
+                            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                                fence = ""
+                            continue
+                        if marker and (marker[1][0] == "~" or marker[1][0] not in marker[2]):
+                            fence = marker[1]
+                            continue
+                        for pattern, regex in HIDDEN_PATTERNS.items():
+                            if regex.search(line):
+                                findings.append(f"{label}:{number} ({pattern})")
+                                if len(findings) >= HIDDEN_SCAN_MAX_FINDINGS:
+                                    findings.append(f"検出 {HIDDEN_SCAN_MAX_FINDINGS} 件で走査を打ち切りました")
+                                    raise ValueError("\n  " + "\n  ".join(findings + issues))
+        except OSError:
+            issues.append(f"{name} を走査できません")
+    require(not (findings or issues), "\n  " + "\n  ".join(findings + issues))
+
+
 def doctor(args):
     hub = Path(args.dir).expanduser().resolve()
     box = hub / runner.BOX_NAME
@@ -356,6 +415,8 @@ def doctor(args):
     check("Dagu・change-watch 設定", "ウィザード生成物を確認し、実際の DAG と各パスをそろえてください。",
           lambda: dag_check(dag, hub, box, sync, artifacts, args.goalie))
     check("同期フォルダ", "--sync-dir と OneDrive のローカル保持・アクセス設定を確認してください。", sync_check)
+    check("不可視指示", "同期フォルダと該当ファイルの出所を確認し、不審な指示は処理前に手動で隔離または修正してください。",
+          lambda: hidden_content_check(sync))
     check("targets.json", "job route-sync または宛先表の編集で振り先と既定値を修正してください。",
           lambda: targets_check(box, hub))
     check("Copilot プロンプト鮮度",

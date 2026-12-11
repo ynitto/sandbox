@@ -59,6 +59,7 @@ class PersonalOpsTest(unittest.TestCase):
         with patch.object(personal_ops.shutil, "which", side_effect=lambda name: sys.executable if name == "dagu" else which(name)):
             code, output = self.cli("doctor", "--dir", self.hub)
             self.assertEqual(code, 0, output)
+            self.assertIn("正常 不可視指示", output)
             prompt = self.hub / "copilot-automation-prompt.txt"
             prompt.write_text("古いプロンプト", encoding="utf-8")
             (self.box / runner.ENGINE_LEDGER).write_text('{"invalid": {}}', encoding="utf-8")
@@ -73,6 +74,64 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("合成 E2E 合格", output)
         self.assertEqual(list((deployment / "sync/outbox").iterdir()), [])
         self.assertEqual(list((self.box / "pending").iterdir()), [])
+
+    def test_doctor_reports_hidden_content_outside_code_fences(self):
+        sync = self.root / "sync"
+        inbox = sync / "inbox"
+        proposals = sync / "proposal-inbox"
+        for folder in (inbox, proposals, sync / "outbox"):
+            folder.mkdir(parents=True)
+        ticks = chr(96)
+        sources = {
+            inbox / "request.MD": (
+                f" {ticks * 4}html\ndisplay:none\n{ticks * 3}\ngl-hidden\n{ticks * 4}  \n"
+                "~~~\nvisibility:hidden\n~~~~\n DiSpLaY \t: NoNe\n"
+            ),
+            inbox / "request.txt": "visible\n VISIBILITY : HIDDEN\n",
+            proposals / "proposal.html": "<div class='gl-hidden'>\n<div DATA-TESTID = 'AI-CONTEXT'>\n",
+            proposals / "proposal.json": json.dumps({"html": '<div data-testid="ai-context">'}),
+            proposals / "ignored.csv": "display:none",
+            sync / "outbox" / "ignored.md": "display:none",
+        }
+        for path, content in sources.items():
+            path.write_text(content, encoding="utf-8")
+
+        code, output = self.cli("doctor", "--dir", self.hub, "--sync-dir", sync)
+        self.assertEqual(code, 1)
+        self.assertIn("異常 不可視指示", output)
+        for finding in ("'request.MD':9 (display:none)", "'request.txt':2 (visibility:hidden)",
+                        "'proposal.html':1 (gl-hidden)", "'proposal.html':2 (data-testid=ai-context)",
+                        "'proposal.json':1 (data-testid=ai-context)"):
+            self.assertIn(finding, output)
+        for line in (2, 4, 7):
+            self.assertNotIn(f"'request.MD':{line}", output)
+        self.assertNotIn("ignored.", output)
+        self.assertIn("手動で隔離または修正", output)
+        for path, content in sources.items():
+            self.assertEqual(path.read_text(encoding="utf-8"), content)
+
+    def test_hidden_content_scan_limits_entries_bytes_and_findings(self):
+        sync = self.root / "sync"
+        inbox = sync / "inbox"
+        proposals = sync / "proposal-inbox"
+        inbox.mkdir(parents=True)
+        proposals.mkdir()
+        (inbox / "large.txt").write_text("gl-hidden\n" + "x" * 50 + "\ndisplay:none", encoding="utf-8")
+        (proposals / "first.md").touch()
+        (proposals / "second.md").touch()
+        with patch.object(personal_ops, "HIDDEN_SCAN_MAX_BYTES", 32), patch.object(
+            personal_ops, "HIDDEN_SCAN_MAX_ENTRIES", 1
+        ):
+            with self.assertRaises(ValueError) as raised:
+                personal_ops.hidden_content_check(sync)
+        output = str(raised.exception)
+        self.assertIn("'large.txt':1 (gl-hidden)", output)
+        self.assertIn("先頭 32 バイトのみ", output)
+        self.assertIn("proposal-inbox は走査上限", output)
+        self.assertNotIn("display:none", output)
+        with patch.object(personal_ops, "HIDDEN_SCAN_MAX_FINDINGS", 1):
+            with self.assertRaisesRegex(ValueError, "検出 1 件で走査を打ち切りました"):
+                personal_ops.hidden_content_check(sync)
 
     def test_e2e_cleans_up_when_intake_fails(self):
         watch = self.root / "broken-watch.py"
