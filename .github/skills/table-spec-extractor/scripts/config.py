@@ -59,7 +59,7 @@ def load_config() -> Config:
     path = _config_path()
     if not path.exists():
         return Config()
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         raw = json.load(f)
     profiles = {
         k: Profile(name=k, **{fk: fv for fk, fv in v.items() if fk != "name"})
@@ -75,7 +75,7 @@ def save_config(cfg: Config) -> Path:
         "default_profile": cfg.default_profile,
         "profiles": {k: asdict(v) for k, v in cfg.profiles.items()},
     }
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
     return path
 
