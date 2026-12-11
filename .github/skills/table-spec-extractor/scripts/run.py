@@ -23,11 +23,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 import argparse
 import json
 
-from ast_builder import build_document
 from config import Config, Profile, load_config, cmd_config, add_config_subparser
-from graph_loader import Neo4jLoader
-from markdown_serializer import document_to_markdown
-from search import GraphSearcher, format_results
+
+# openpyxl・neo4j に依存するモジュールは使うサブコマンドの中で読み込む。
+# ここで読むと、依存を入れる `init` も、Neo4j に繋がない `save --dry-run` も
+# ImportError で起動できなくなる。
 
 
 # ---------------------------------------------------------------------------
@@ -52,8 +52,7 @@ def _save_snapshot(doc, dest_dir: Path) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
     name = Path(doc.source).stem + ".json"
     out = dest_dir / name
-    from run import _ast_to_dict  # self-reference OK after sys.path is set
-    out.write_text(json.dumps(_ast_to_dict(doc), ensure_ascii=False, indent=2))
+    out.write_text(json.dumps(_ast_to_dict(doc), ensure_ascii=False, indent=2), encoding="utf-8")
     return out
 
 
@@ -133,6 +132,8 @@ def _ast_to_dict(doc) -> dict:
 
 
 def cmd_save(args: argparse.Namespace) -> None:
+    from ast_builder import build_document
+
     path = Path(args.file)
     if not path.exists():
         print(f"Error: ファイルが見つかりません: {path}", file=sys.stderr)
@@ -176,6 +177,8 @@ def cmd_save(args: argparse.Namespace) -> None:
     if doc_type and not db:
         db = doc_type
 
+    from graph_loader import Neo4jLoader
+
     print(f"[2/3] Neo4j 接続中: {uri} …")
     with Neo4jLoader(uri, user, pwd, db) as loader:
         loader.create_indexes()
@@ -196,6 +199,8 @@ def cmd_search(args: argparse.Namespace) -> None:
     if not uri:
         print("Error: Neo4j URI が必要です (--neo4j または --profile).", file=sys.stderr)
         sys.exit(1)
+
+    from search import GraphSearcher, format_results
 
     with GraphSearcher(uri, user, pwd, db) as searcher:
         result = searcher.search(args.query, limit=args.limit)

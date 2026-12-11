@@ -421,11 +421,11 @@ agent-project / agent-flow / agent-audit がレジストリとスキルを探す
 | ファイル | 内容 |
 |----------|------|
 | [docs/project-overview.md](docs/project-overview.md) | プロジェクト全体像・設計思想・アーキテクチャ |
-| [docs/guide-beginners.md](docs/guide-beginners.md) | 初心者ガイド — インストールから最初のスキル利用まで |
-| [docs/guide-intermediate.md](docs/guide-intermediate.md) | 中級者ガイド — チーム運用・カスタマイズ・スキル共有 |
-| [docs/guide-advanced.md](docs/guide-advanced.md) | 上級者ガイド — 高品質 SKILL.md 設計・マルチエージェント・セキュリティ |
+| [docs/guides/guide-beginners.md](docs/guides/guide-beginners.md) | 初心者ガイド — インストールから最初のスキル利用まで |
+| [docs/guides/guide-intermediate.md](docs/guides/guide-intermediate.md) | 中級者ガイド — チーム運用・カスタマイズ・スキル共有 |
+| [docs/guides/guide-advanced.md](docs/guides/guide-advanced.md) | 上級者ガイド — 高品質 SKILL.md 設計・マルチエージェント・セキュリティ |
 | [docs/designs/node-federation-design.md](docs/designs/node-federation-design.md) | ノードフェデレーション設計 — ローカル改善と中央集約の仕組み |
-| [docs/plans/feature-proposals.md](docs/plans/feature-proposals.md) | 機能追加案・ロードマップ |
+| [docs/plans/2026-04-04-feature-proposals.md](docs/plans/2026-04-04-feature-proposals.md) | 機能追加案・ロードマップ |
 
 ## 動作環境
 

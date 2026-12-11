@@ -1,7 +1,7 @@
 # agent-project 設計修正計画 — レビュー 24 件への対応
 
 > 日付: 2026-07-31（verify 統一計画を統合）
-> 入力: [`2026-07-29-agent-project-design-review.md`](./2026-07-29-agent-project-design-review.md)（指摘 24 件＋小項目 6 件）、
+> 入力: [`2026-07-29-agent-project-design-review.md`](../reviews/2026-07-29-agent-project-design-review.md)（指摘 24 件＋小項目 6 件）、
 > [`2026-07-30-unified-task-verify-design.md`](./2026-07-30-unified-task-verify-design.md)
 > 対象: [`agent-project-design.md`](../designs/agent-project-design.md)、
 > [`agent-flow-design.md`](../designs/agent-flow-design.md)、
