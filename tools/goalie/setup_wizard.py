@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import json
 import os
@@ -83,6 +84,12 @@ def write_generated(path: Path, content: str) -> Path:
         number += 1
         suffix = ".new" if number == 1 else f".{number}.new"
         candidate = path.with_name(path.name + suffix)
+
+
+def content_digest(content: str) -> str:
+    """改行の違いを無視した生成物の指紋。手編集の有無を drift で見分けるために記録する。"""
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def generated_matches(path: Path, content: str) -> bool:
@@ -242,6 +249,32 @@ def discipline_hooks(python: Path, hook: Path, state: Path) -> dict:
     return {"version": 1, "hooks": hooks}
 
 
+def discipline_files(python: Path, hook: Path, state: Path) -> dict[Path, str]:
+    """Copilot アプリのマーケットプレイスに置く作法フックのプラグイン一式。"""
+    marketplace = state / "plugin-marketplace"
+    plugin = marketplace / "plugins" / DISCIPLINE_PLUGIN
+    return {
+        plugin / "hooks.json": json_text(discipline_hooks(python, hook, state)),
+        plugin / "plugin.json": json_text({
+            "name": DISCIPLINE_PLUGIN, "version": "1.0.0", "hooks": "hooks.json",
+            "description": "ナレッジとステートマシンの作法を確かめるフック"}),
+        marketplace / ".github/plugin/marketplace.json": json_text({
+            "name": "hookpack", "owner": {"name": "hookpack"},
+            "plugins": [{"name": DISCIPLINE_PLUGIN, "source": f"./plugins/{DISCIPLINE_PLUGIN}", "strict": False}]}),
+    }
+
+
+def discipline_install_dir(root: Path, goalie_path: Path, install_goalie: bool) -> Path:
+    # goalie を既存パスで使うときはルート配下を作らず、goalie の隣に置く。
+    # リポジトリの tools/goalie を指すなら、隣の tools/hookpack をそのまま使う。
+    if install_goalie:
+        return root / "tools/hookpack"
+    sibling = goalie_path.parent.parent / "hookpack"
+    if all((sibling / relative).is_file() for relative in HOOKPACK_FILES):
+        return sibling
+    return goalie_path.parent / "hookpack"
+
+
 def discipline_profile(agent_home: Path) -> dict:
     return {"packs": {"discipline": {"enabled": True, "mode": "quiet"}}, "env": {"agent_home": str(agent_home)}}
 
@@ -307,6 +340,10 @@ class Wizard:
         self.completed = self.state.get("completed")
         if not isinstance(self.completed, dict):
             self.completed = {}
+        # 書き出した生成物の指紋。drift が「手編集」と「生成元の更新」を見分けるのに使う。
+        self.generated = self.state.get("generated")
+        if not isinstance(self.generated, dict):
+            self.generated = {}
 
     def ask(self, label: str, default: str) -> str:
         if self.interactive:
@@ -326,7 +363,7 @@ class Wizard:
 
     def save_state(self) -> None:
         self.runner.write_export_json(self.state_path, {
-            "settings": self.settings, "completed": self.completed,
+            "settings": self.settings, "completed": self.completed, "generated": self.generated,
         })
 
     def step(self, title, action) -> None:
@@ -650,7 +687,7 @@ class Wizard:
         return self.configured("artifacts", str(self.artifacts), self.artifacts.is_dir(),
                                lambda: self.artifacts.mkdir(parents=True, exist_ok=True))
 
-    def generated_file(self, path: Path, content: str) -> str:
+    def generated_file(self, path: Path, content: str, record: bool = True) -> str:
         if self.read_only:
             if generated_matches(path, content):
                 return "済"
@@ -658,6 +695,8 @@ class Wizard:
                 self.note(f"既存の {path} と差分があります。{path.name}.new などに保存します。")
             return "実行予定" if self.args.dry_run else "未設定"
         actual = write_generated(path, content)
+        if record and actual == path:
+            self.generated[str(path)] = content_digest(content)
         if actual != path:
             self.note(f"既存の {path} を保持し、差分のある生成物を {actual} に保存しました。")
             return "差分確認"
@@ -721,19 +760,24 @@ class Wizard:
         return self.configured("dagu", str(directory), matches and submitted.is_file(), create)
 
     def copilot(self) -> str:
+        stay = self.args.stay if self.args.stay is not None else self.settings.get("copilot_stay", 50)
+        if type(stay) is not int or stay < 0:
+            raise ValueError("Copilot プロンプトの待機時間が不正です")
         prompt = self.hub / "copilot-automation-prompt.txt"
         self.note(f"Copilot 1. アプリでハブフォルダ {self.hub.as_posix()} をプロジェクトとして開きます。")
         self.note(f"Copilot 2. 自動実行を 1 つ作って最短の 1 時間間隔に設定し、{prompt.as_posix()} の内容をプロンプトに貼り付けます。")
         self.note(f"Copilot 3. 探索ルート {', '.join(self.roots)} 配下の宛先フォルダは、Git 管理外も含めてそれぞれ一度プロジェクトとして開きます。")
-        self.note("1 回の起動で待ち行列を連続処理します。異なる宛先は並列、同じ宛先は順番に実行し、次の依頼や宛先が空くのを起動から最大 50 分まで待ちます。")
-        self.note(f"Copilot 4. プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay 50 を実行し、出力で自動実行のプロンプトを置き換えます。")
+        self.note(f"1 回の起動で待ち行列を連続処理します。異なる宛先は並列、同じ宛先は順番に実行し、次の依頼や宛先が空くのを起動から最大 {stay} 分まで待ちます。")
+        self.note(f"Copilot 4. プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay {stay} を実行し、出力で自動実行のプロンプトを置き換えます。")
 
-        content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", "50")
+        content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", str(stay))
                    if self.goalie_path.is_file() else None)
 
         def create():
-            return self.generated_file(
-                prompt, content or self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", "50"))
+            status = self.generated_file(
+                prompt, content or self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", str(stay)))
+            self.settings["copilot_stay"] = stay
+            return status
 
         ready = content is not None and generated_matches(prompt, content)
         return self.configured("copilot", str(prompt), ready, create)
@@ -974,14 +1018,7 @@ class Wizard:
 
     @property
     def discipline_install(self) -> Path:
-        # goalie を既存パスで使うときはルート配下を作らず、goalie の隣に置く。
-        # リポジトリの tools/goalie を指すなら、隣の tools/hookpack をそのまま使う。
-        if self.install_goalie:
-            return self.root / "tools/hookpack"
-        sibling = self.goalie_path.parent.parent / "hookpack"
-        if all((sibling / relative).is_file() for relative in HOOKPACK_FILES):
-            return sibling
-        return self.goalie_path.parent / "hookpack"
+        return discipline_install_dir(self.root, self.goalie_path, self.install_goalie)
 
     def discipline(self) -> str:
         install = self.discipline_install
@@ -989,7 +1026,6 @@ class Wizard:
         state = self.discipline_state
         profile = state / "profile.json"
         marketplace = state / "plugin-marketplace"
-        plugin = marketplace / "plugins" / DISCIPLINE_PLUGIN
         targets = self.box / "targets.json"
         self.note(f"作法フック（ナレッジの検索・記録とステートマシンの回し方を確かめる）を {install.as_posix()} に置きます。")
         self.note(f"状態フォルダ {state.as_posix()}（台帳・job 印・プロファイル）。{targets.as_posix()} の discipline.state_dir に記録します。")
@@ -997,15 +1033,7 @@ class Wizard:
         self.note(f"1 週間ほど結果の「作業の記録」を見てから、{profile.as_posix()} の packs.discipline.mode を active にすると、足りない完了報告を止めます。")
         self.note(f"Copilot アプリで Customize → Plugins → 歯車 → マーケットプレイスの追加から {marketplace.as_posix()} を足し、{DISCIPLINE_PLUGIN} を入れます。")
         self.note("Copilot アプリでの開始時の注入、goalie のフックとの並び、セッションの識別は実機では未検証です。Kiro CLI には未対応です。")
-        files = {
-            plugin / "hooks.json": json_text(discipline_hooks(self.python, hook, state)),
-            plugin / "plugin.json": json_text({
-                "name": DISCIPLINE_PLUGIN, "version": "1.0.0", "hooks": "hooks.json",
-                "description": "ナレッジとステートマシンの作法を確かめるフック"}),
-            marketplace / ".github/plugin/marketplace.json": json_text({
-                "name": "hookpack", "owner": {"name": "hookpack"},
-                "plugins": [{"name": DISCIPLINE_PLUGIN, "source": f"./plugins/{DISCIPLINE_PLUGIN}", "strict": False}]}),
-        }
+        files = discipline_files(self.python, hook, state)
 
         def state_dir_of(data: dict):
             config = data.get("discipline", {})
@@ -1050,6 +1078,7 @@ class Wizard:
             command = "& " + command
         self.note(f'一括診断は {command} doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note(f'ローカル合成 E2E は {command} e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
+        self.note(f'生成物との差分は {command} drift --dir "{self.hub}"、設定一式の控えは {command} backup --dir "{self.hub}" で確認・作成します。')
         index_path = self.box / "routing-index.json"
         if self.args.dry_run:
             self.note("route-sync を再実行し、索引の conflicts を確認します。")
@@ -1113,6 +1142,8 @@ class Wizard:
         if not self.read_only and self.failed:
             return 1
         if not self.read_only:
+            # DAG と作法フックに埋め込む Python。drift が同じ内容を再現するために記録する。
+            self.settings["python"] = str(self.python)
             for key, path, install in (
                 ("goalie_path", self.goalie_path, self.install_goalie),
                 ("change_watch_path", self.change_watch, self.install_watch),
@@ -1145,14 +1176,29 @@ class Wizard:
             if keep:
                 print(f"警告: 見出しが一致しないため、既存のレポートを保持しました ({path})", file=sys.stderr)
             else:
-                self.generated_file(path, report)
+                self.generated_file(path, report, record=False)
         return int(self.failed)
+
+
+def restore(args: argparse.Namespace) -> int:
+    """既存ファイルは 1 件ずつ確認してから退避付きで上書きする。--yes や端末以外では確認せず保持する。"""
+    if args.hub is None:
+        print("--restore には復元先の --hub を指定してください。", file=sys.stderr)
+        return 2
+    import personal_ops
+
+    return personal_ops.restore_backup(
+        path_for(args.restore), path_for(args.hub),
+        confirm=None if (args.yes or args.check or args.dry_run or not sys.stdin.isatty()) else input,
+        dry_run=args.check or args.dry_run,
+    )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="診断のみ")
     parser.add_argument("--dry-run", action="store_true", help="実行予定の表示のみ")
+    parser.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分）")
     parser.add_argument("--yes", action="store_true", help="既定値で自動設定")
     parser.add_argument("--root-dir", help="ローカル設定のルートフォルダ")
     parser.add_argument("--change-watch-path", help="既存の change-watch 実行ファイルまたは .pyz")
@@ -1160,8 +1206,12 @@ def main() -> int:
     for option in ("hub", "sync-dir", "artifact-dir", "dagu-dir"):
         parser.add_argument(f"--{option}")
     parser.add_argument("--root", action="append", help="探索ルート（複数指定可）")
+    parser.add_argument("--restore", help="goalie backup の zip から設定一式を復元する（--hub と併用）")
     try:
-        return Wizard(parser.parse_args()).run()
+        args = parser.parse_args()
+        if args.restore is not None:
+            return restore(args)
+        return Wizard(args).run()
     except (EOFError, KeyboardInterrupt):
         print("\n設定を中断しました。同じルートまたはハブを指定して再開できます。", file=sys.stderr)
         return 130
