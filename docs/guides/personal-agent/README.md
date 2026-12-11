@@ -226,6 +226,35 @@ Teams から定型業務を受けたフォルダセッションは、作業フ�
 
 SharePoint inbox、同期先、ハブの受け箱に書ける主体を絞る。投稿本文がプロンプトに入るため、チーム・チャンネル・投稿者の許可リストを適用し、外部操作は作業に必要な権限と承認範囲に絞る。トークンを資料や `targets.json` に書かない。
 
+### ローカル診断と合成 E2E
+
+Dagu と同じ実行ユーザーで一括診断する。ウィザードが生成した `setup-state.json` から設定を読み取る。`--dag` で Dagu に実際に登録した YAML を指定できる。手動構成では `--sync-dir`、`--artifact-dir`、`--prompt` も指定できる。プロンプトの待機時間を変えた場合は `--stay` に同じ分数を渡す。
+
+```sh
+python -B tools/goalie/goalie.py doctor --dir "<ハブ>"
+python -B tools/goalie/goalie.py e2e --dir "<ハブ>"
+```
+
+`doctor` は Dagu の PATH・DAG と change-watch 設定の参照先、同期フォルダ、宛先表、生成プロンプトとの差分、作法フック、実行ユーザーのアクセス権、エンジン設定と Kiro クレジット台帳を点検する。終了コードは合格が 0、指摘ありが 1。各指摘に対処を表示する。OneDrive の実同期、Copilot アプリ内のプロンプト貼り付けとプラグイン有効化、Kiro の実残量は実機で確認する。
+
+`e2e` は change-watch の検出・提出・確定、Goalie の取得・振り分け・模擬完了、結果 JSON と成果物の回収、再出力の抑止をローカルで確認する。ウィザードのハブを指定するとインストール済みツールを使用する。リポジトリで `--dir` を省略すると同梱のツールを使用する。ハブの代わりに専用の一時フォルダを使い、成功・失敗ともに終了時に削除する。終了コードは合格が 0、失敗が 1。
+
+既存のウィザード環境を更新する場合は `goalie.py`、`runner.py`、`personal_ops.py` を同じ版にそろえ、生成された `agent-cycle.yaml.new` の変更を稼働中の DAG に反映する。
+
+### 詰まり検知の運用通知
+
+[毎分の Dagu 例](agent-cycle.example.yaml) の `detect-stuck` は、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は DAG の `--threshold-sec` で変更できる。
+
+```sh
+python -B tools/goalie/goalie.py job detect-stuck --dir "<ハブ>" --outbox "<同期先>/outbox" --threshold-sec 3600
+```
+
+同期 outbox に `<notification_id>.stuck.json` を出力する。通知 JSON は `type: goalie-queue-stuck`、`version: 1`、`notification_id`、ラベルを除いた `job_ref`（旧形式の依頼では null）、`state`、`since`、`detected_at`、`elapsed_sec`、`threshold_sec`、`possible_causes` に加え、出力元のハブを区別する `source` を含む。同じ状態のまま続く詰まりは一度だけ出力する。依頼が進む・完了するなどで詰まりが解消すると、そのハブが出した通知ファイルを outbox から削除し、のちに再び詰まった場合は新しい `notification_id` で出力する。
+
+Power Automate では同期 outbox のファイル作成をトリガーに、末尾が `.stuck.json` で種別と版が一致するファイルを処理する。`notification_id` を一意キーに投稿済みを管理し、指定の運用チャンネルへ `job_ref`、滞留状態・時間、原因候補を投稿する。
+
+### 実環境での疎通確認
+
 1. ダミーの依頼 JSON を同期 inbox に 1 件置き、ファイルが落ち着いてから Dagu を 1 回実行する。`submitted.json` とハブの `.copilot-jobs/pending/` を確認する。
 2. Copilot 自動実行を起動して宛先セッションで作業し、`job finish` 後の `.copilot-jobs/results/<job_id>.md` を確認する。
 3. 次の Dagu 実行または手動の `job export-results` で、stdout の `exported` に依頼 ID が入り、同期 outbox に `<request_id>.result.json` ができることを確認する。再実行時は、不足していた成果物コピーを補修した場合は `exported`、結果 JSON と成果物コピーがすべて揃って一致している場合は `skipped` となる。

@@ -6,11 +6,11 @@
 # その sources.teams-requests.folder.path と依頼受付の --inbox を同じ受信フォルダにそろえる。
 # Windows では change-watch の各 command を Python の絶対パスにし、
 # 各 args の先頭に change-watch.pyz の絶対パスを挿入する。
-# Windows では route-sync、export-results、export-proposals、import-proposal-decisions、goalie-cycle の command: python も
+# Windows では route-sync、export-results、detect-stuck、export-proposals、import-proposal-decisions、goalie-cycle の command: python も
 # 必ず Python の絶対パスに置換する。他の OS でも Dagu から python を解決できなければ置換する。
 # Windows では --artifact-root も事前に作成した成果物フォルダの絶対パスに置換する。
 # 最初の実行前に TEAMS_BRIDGE_LEDGER の場所へ、存在しない場合だけ {} を置く。
-description: "Teams の依頼受付、結果の書き出し、提案の同期、振り先の更新、ワークスペースの巡回"
+description: "Teams の依頼受付、結果の書き出し、詰まり検知、提案の同期、振り先の更新、ワークスペースの巡回"
 schedule: "* * * * *"
 type: graph
 hist_retention_days: 14
@@ -162,6 +162,22 @@ steps:
         - "${TEAMS_BRIDGE_LEDGER}"
         - "--outbox"
         - "C:/Users/you/Example Org/Muse/outbox"
+    timeout_sec: 45
+  # 受付や結果回収とは独立して、受け箱に残る依頼を点検する。
+  - name: detect-stuck
+    action: exec
+    with:
+      command: python
+      args:
+        - "${TEAMS_BRIDGE_GOALIE_JOB}"
+        - "job"
+        - "detect-stuck"
+        - "--dir"
+        - "C:/work/hub"
+        - "--outbox"
+        - "C:/Users/you/Example Org/Muse/outbox"
+        - "--threshold-sec"
+        - "3600"
     timeout_sec: 45
   # 提案同期は独立ステップ。採否用の同期 inbox を依頼用 inbox と分けて事前に作成する。
   # 承認済み提案は取り込み後に実行される goalie-cycle で登録される（同じ分で巡回が先なら翌分）。
