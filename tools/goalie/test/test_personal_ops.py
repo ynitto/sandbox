@@ -1,6 +1,7 @@
 """パーソナルエージェントの運用コマンドの回帰テスト。"""
 
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -188,6 +189,231 @@ class PersonalOpsTest(unittest.TestCase):
         with patch.object(Path, "read_text", return_value=broken):
             with self.assertRaisesRegex(ValueError, "detect-stuck"):
                 setup_wizard.render_dag(self.hub, self.root, self.root, self.root, self.root)
+
+    def wizard(self, deployment, *options):
+        (deployment / "project").mkdir(parents=True, exist_ok=True)
+        (deployment / "project" / "goal.md").touch()
+        env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
+        result = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py"), "--yes",
+                                 "--root-dir", str(deployment), "--hub", str(self.hub),
+                                 "--goalie-path", str(HERE / "goalie.py"), *map(str, options)],
+                                env=env, capture_output=True, encoding="utf-8", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def snapshot(self):
+        return {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+
+    def test_drift_classifies_differences_without_writing(self):
+        deployment = self.root / "deployment"
+        self.wizard(deployment, "--stay", 17)
+        saved, _ = personal_ops.wizard_state(self.hub)
+        self.assertEqual(saved["copilot_stay"], 17)
+        code, output = self.cli("drift", "--dir", self.hub)
+        self.assertEqual(code, 0, output)
+        self.assertIn("一致 Dagu YAML（依頼の巡回）", output)
+        self.assertIn("一致 Copilot プロンプト", output)
+        self.assertIn("一致 作法フック hooks.json", output)
+        code, output = self.cli("drift", "--dir", self.hub, "--stay", "50")
+        self.assertEqual(code, 1, output)
+        self.assertIn("Copilot プロンプト", output)
+        self.assertNotIn("一致 Copilot プロンプト", output)
+
+        config = deployment / "change-watch/change-watch.yaml"
+        config.write_text(config.read_text(encoding="utf-8").replace("settle_sec: 10", "settle_sec: 30"), encoding="utf-8")
+        dag = deployment / "dagu/agent-cycle.yaml"
+        updated = dag.read_text(encoding="utf-8") + "# 旧版の生成物\n"
+        dag.write_text(updated, encoding="utf-8")
+        state_path = self.box / "setup-state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state["generated"][str(dag)] = personal_ops.text_digest(updated)  # 生成元が変わった扱い
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        (deployment / "dagu/agent-cycle.yaml.new").write_text("未反映", encoding="utf-8")
+        (self.hub / "copilot-automation-prompt.txt").unlink()
+        targets = json.loads((self.box / runner.TARGETS).read_text(encoding="utf-8"))
+        del targets["engine_switch"]
+        targets["discipline"]["state_dir"] = str(self.root / "elsewhere")
+        runner.save_targets(self.box, targets)
+
+        before = self.snapshot()
+        code, output = self.cli("drift", "--dir", self.hub)
+        self.assertEqual(code, 1, output)
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn("手編集 change-watch 設定", output)
+        self.assertIn("-      settle_sec: 30", output)
+        self.assertIn("+      settle_sec: 10", output)
+        self.assertIn("更新あり Dagu YAML（依頼の巡回）", output)
+        self.assertIn("未反映 Dagu YAML（依頼の巡回）", output)
+        self.assertIn("なし Copilot プロンプト", output)
+        self.assertIn("engine_switch.force_copilot", output)
+        self.assertIn("discipline.state_dir が", output)
+        self.assertEqual(output.count("  対処 "), 6)
+        self.assertIn("ファイルは変更していません", output)
+        code, output = self.cli("drift", "--dir", self.hub, "--max-lines", "0")
+        self.assertNotIn("+++ ウィザードの生成物", output)
+
+        code, output = self.cli("drift", "--dir", self.root / "missing")
+        self.assertEqual(code, 2)
+        self.assertIn("ウィザードの記録がありません", output)
+
+    def test_backup_omits_secrets_and_queue_and_restore_keeps_existing(self):
+        # 実際のホームのスキル設定を読み書きしない。restore は端末でないので確認を出さない。
+        self.enterContext(patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(self.root / "home")}))
+        self.enterContext(patch("sys.stdin", io.StringIO()))
+        registry = self.root / "home/.copilot/skill-registry.json"
+        runner.write_export_json(registry, {"skill_configs": {"ltm-use": {"store_root": "/k", "access_token": "s3cr3t-d",
+                                           "endpoint": "https://user:s3cr3t-e@example.invalid"}}})
+        dagu = self.root / "dagu"
+        dagu.mkdir()
+        runner.write_export_json(self.box / "setup-state.json", {"settings": {
+            "root_dir": str(self.root), "dagu": str(dagu)}})
+        runner.save_targets(self.box, {"targets": {"team": {"dir": str(self.root)}}, "gitlab_token": "s3cr3t-a",
+                                       "engine_switch": {"kiro": {"api_key": "s3cr3t-b", "daily_credit_limit": 5}}})
+        (dagu / "agent-cycle.yaml").write_text("env:\n  - GITLAB_TOKEN: s3cr3t-c\n", encoding="utf-8")
+        (dagu / "goalie-harvest.yaml").write_text("env:\n  - GITLAB_TOKEN: ${GITLAB_TOKEN}\n", encoding="utf-8")
+        (self.hub / "copilot-automation-prompt.txt").write_text(
+            "https://example.invalid/prompt?access_token=s3cr3t-f", encoding="utf-8")
+        runner.submit(self.box, "依頼本文")
+        runner.write_export_json(self.box / runner.ENGINE_LEDGER, {})
+        archive = self.root / "settings.zip"
+        code, output = self.cli("backup", "--dir", self.hub, "--output", archive)
+        self.assertEqual(code, 0, output)
+        self.assertIn("除外", output)
+        import zipfile
+
+        with zipfile.ZipFile(archive) as bundle:
+            payload = b"".join(bundle.read(name) for name in bundle.namelist())
+            names = bundle.namelist()
+        for secret in (b"s3cr3t", "依頼本文".encode()):
+            self.assertNotIn(secret, payload)
+        self.assertFalse(any(name.endswith((runner.ENGINE_LEDGER, "agent-cycle.yaml")) for name in names))
+        self.assertTrue(any(name.endswith("goalie-harvest.yaml") for name in names))
+        code, output = self.cli("backup", "--dir", self.hub, "--output", archive)
+        self.assertEqual(code, 1, output)
+
+        # 別のハブへ: 無いものだけ作り、除いた秘密情報は手で設定するよう案内する。
+        other = self.root / "other"
+        external = dagu / "goalie-harvest.yaml"
+        external.unlink()
+        new_home = self.root / "new-home"
+        with patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(new_home)}):
+            code, output = self.cli("restore", "--dir", other, "--input", archive, "--overwrite")
+        self.assertEqual(code, 0, output)
+        self.assertIn("ハブ外への書き込みには確認が必要", output)
+        self.assertFalse(external.exists())
+        restored_registry = runner.read_export_json(new_home / ".copilot/skill-registry.json")
+        self.assertIsNone(restored_registry["skill_configs"]["ltm-use"]["endpoint"])
+        self.assertIn("s3cr3t-d", registry.read_text(encoding="utf-8"))
+        restored = json.loads((other / runner.BOX_NAME / runner.TARGETS).read_text(encoding="utf-8"))
+        self.assertEqual(restored["engine_switch"]["kiro"], {"daily_credit_limit": 5})
+        self.assertIn("gitlab_token", output)
+        self.assertFalse((other / runner.BOX_NAME / "pending").exists())
+
+        # 元のハブ: 確認なしでは既存を保持し、了承したら退避してから上書きして秘密情報を引き継ぐ。
+        targets = self.box / runner.TARGETS
+        edited = {"targets": {}, "gitlab_token": "s3cr3t-a", "engine_switch": {"kiro": {"api_key": "s3cr3t-b"}}}
+        runner.write_export_json(targets, edited)
+        kept = targets.read_bytes()
+        for options in (("--dry-run",), ()):
+            code, output = self.cli("restore", "--dir", self.hub, "--input", archive, *options)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(targets.read_bytes(), kept)
+        self.assertIn("保持 宛先表", output)
+        code = personal_ops.restore_backup(archive, self.hub, confirm=lambda question: "y")
+        self.assertEqual(code, 0)
+        self.assertTrue(external.is_file())
+        restored = json.loads(targets.read_text(encoding="utf-8"))
+        self.assertEqual(restored["targets"], {"team": {"dir": str(self.root)}})
+        self.assertEqual((restored["gitlab_token"], restored["engine_switch"]["kiro"]["api_key"]),
+                         ("s3cr3t-a", "s3cr3t-b"))
+        backups = list(self.box.glob("targets.json.*.bak"))
+        self.assertEqual([path.read_bytes() for path in backups], [kept])
+
+        # ウィザードからの復元（--yes）は確認せず既存を保持する。
+        runner.write_export_json(targets, edited)
+        result = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py"), "--restore", str(archive),
+                                 "--hub", str(self.hub), "--yes"],
+                                env={**os.environ, "PYTHONIOENCODING": "utf-8"}, stdin=subprocess.DEVNULL,
+                                capture_output=True, encoding="utf-8", timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("保持 宛先表", result.stdout)
+        self.assertEqual(json.loads(targets.read_text(encoding="utf-8")), edited)
+
+    def test_restore_rejects_unknown_destinations(self):
+        import zipfile
+
+        archive = self.root / "evil.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("files/01", b"echo")
+            bundle.writestr("manifest.json", json.dumps({"type": personal_ops.BACKUP_TYPE, "version": 1, "files": [
+                {"archive": "files/01", "path": str(self.root / "evil.sh"), "hub_relative": None,
+                 "sha256": "0" * 64}]}))
+        code, output = self.cli("restore", "--dir", self.hub, "--input", archive)
+        self.assertEqual(code, 1)
+        self.assertIn("項目が不正", output)
+        self.assertFalse((self.root / "evil.sh").exists())
+
+    def test_restore_holds_hub_path_through_symlink(self):
+        self.enterContext(patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(self.root / "home")}))
+        runner.save_targets(self.box, {"targets": {}})
+        archive = self.root / "settings.zip"
+        self.assertEqual(self.cli("backup", "--dir", self.hub, "--output", archive)[0], 0)
+        other = self.root / "other"
+        other.mkdir()
+        outside = self.root / "outside"
+        outside.mkdir()
+        try:
+            (other / runner.BOX_NAME).symlink_to(outside, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"シンボリックリンクを作れません: {error}")
+        code, output = self.cli("restore", "--dir", other, "--input", archive, "--overwrite")
+        self.assertEqual(code, 0, output)
+        self.assertIn("保持 宛先表", output)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_status_page_handles_invalid_and_overflowing_credit_ledgers(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        ledger = self.box / runner.ENGINE_LEDGER
+        for content in ("[", json.dumps({"a" * 64: {"day": today, "charge": []}}),
+                        json.dumps({key * 64: {"day": today, "charge": 1e308, "state": "reserved"}
+                                    for key in ("a", "b")})):
+            with self.subTest(content=content):
+                ledger.write_text(content, encoding="utf-8")
+                code, output = self.cli("status-page", "--dir", self.hub)
+                self.assertEqual(code, 0, output)
+                data = personal_ops.status_data(self.box, time.time(), 10, 7)
+                self.assertFalse(data["credits"]["available"])
+                self.assertTrue((self.box / "status.html").is_file())
+
+    def test_status_page_is_local_and_omits_private_text(self):
+        runner.save_targets(self.box, {"targets": {}, "engine_switch": {"kiro": {"daily_credit_limit": 10}}})
+        waiting = runner.submit(self.box, "依頼本文", label="private-label")
+        now = time.time()
+        os.utime(self.box / "pending" / f"{waiting}.md", (now - 7200, now - 7200))
+        for status in ("ok", "failed"):
+            job = runner.submit(self.box, "完了した依頼本文", label="private-label")
+            (self.box / "pending" / f"{job}.md").unlink()
+            (self.box / "results" / f"{job}.md").write_text(f"status: {status}\n完了報告\n", encoding="utf-8")
+        today = datetime.now(timezone.utc).date().isoformat()
+        runner.write_export_json(self.box / runner.ENGINE_LEDGER, {
+            "a" * 64: {"day": today, "charge": 2.5, "credits": 2.5, "state": "ok", "output": "秘密の判断"},
+            "b" * 64: {"day": today, "charge": 1, "state": "failed", "reason": "kiro_failed"},
+        })
+        code, output = self.cli("status-page", "--dir", self.hub)
+        self.assertEqual(code, 0, output)
+        page = (self.box / "status.html").read_text(encoding="utf-8")
+        for text in ("待ち行列", "直近の実行", "クレジット消費", "本日 3.5 / 10", "失敗 1 件", "1 時間以上"):
+            self.assertIn(text, page)
+        for text in ("private-label", "依頼本文", "完了報告", "秘密の判断", "http://", "https://", "<script", "src="):
+            self.assertNotIn(text, page)
+        code, output = self.cli("status-page", "--dir", self.hub)
+        self.assertEqual(code, 0, output)
+
+        foreign = self.root / "page.html"
+        foreign.write_text("手で書いたページ", encoding="utf-8")
+        code, output = self.cli("status-page", "--dir", self.hub, "--output", foreign)
+        self.assertEqual(code, 1, output)
+        self.assertEqual(foreign.read_text(encoding="utf-8"), "手で書いたページ")
 
 
 if __name__ == "__main__":

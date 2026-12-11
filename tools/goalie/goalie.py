@@ -57,7 +57,10 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-if __name__ == "__main__" and sys.argv[1:2] in (["doctor"], ["e2e"]):
+PERSONAL_OPS = {"doctor": "doctor", "e2e": "e2e", "drift": "drift", "backup": "backup",
+                "restore": "restore", "status-page": "status_page"}
+
+if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in PERSONAL_OPS:
     sys.dont_write_bytecode = True
 
 import discovery
@@ -4940,12 +4943,36 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--dir", required=True, help="ハブフォルダ")
     for option in ("dag", "sync-dir", "artifact-dir", "prompt"):
         doctor.add_argument(f"--{option}")
-    doctor.add_argument("--stay", type=int, default=50, help="Copilot プロンプトの待機時間（分）")
+    doctor.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分。既定はウィザードの記録）")
 
     e2e = sub.add_parser("e2e", help="合成依頼で受付・模擬実行・結果回収を確認する")
     e2e.add_argument("--dir", help="ハブフォルダ（ウィザードのツールパスを参照する場合）")
     e2e.add_argument("--change-watch", help="change-watch の実行ファイル、.pyz または .py")
     e2e.add_argument("--bridge", help="teams_bridge.py のパス")
+
+    drift = sub.add_parser("drift", help="ウィザード生成物と現在の設定ファイルの差分を表示する（読み取りのみ）")
+    drift.add_argument("--dir", required=True, help="ハブフォルダ")
+    drift.add_argument("--dag", help="Dagu に登録した agent-cycle の YAML（既定はウィザードの出力先）")
+    drift.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分。既定はウィザードの記録）")
+    drift.add_argument("--max-lines", type=int, default=40, help="ファイルごとの差分の表示行数（0 で差分を省略）")
+
+    backup = sub.add_parser("backup", help="設定一式を zip に控える（秘密情報と待ち行列は含めない）")
+    backup.add_argument("--dir", required=True, help="ハブフォルダ")
+    backup.add_argument("--output", help="出力する zip（既定は <ルート>/backups/personal-agent-settings-<日時>.zip）")
+
+    restore = sub.add_parser("restore", help="backup の zip から設定一式を復元する")
+    restore.add_argument("--dir", required=True, help="復元先のハブフォルダ")
+    restore.add_argument("--input", required=True, help="backup で作った zip")
+    restore.add_argument("--overwrite", action="store_true", help="内容の違う既存ファイルを確認せずに退避して上書きする")
+    restore.add_argument("--dry-run", action="store_true", help="書き戻す予定だけを表示する")
+
+    page = sub.add_parser("status-page", help="待ち行列・直近の実行・クレジット消費の状態ページを HTML で書き出す")
+    page.add_argument("--dir", required=True, help="ハブフォルダ")
+    page.add_argument("--box", help="受け箱の場所（既定は ハブ/.copilot-jobs）")
+    page.add_argument("--output", help="出力する HTML（既定は 受け箱/status.html）")
+    page.add_argument("--last", type=int, default=10, help="直近の実行の表示件数")
+    page.add_argument("--days", type=int, default=7, help="クレジット消費を表示する日数")
+    page.add_argument("--threshold-sec", type=float, default=3600, help="長く待っている依頼として目立たせる秒数")
 
     work = sub.add_parser("work", help="ワークスペースの仕事を扱う")
     operations = work.add_subparsers(dest="operation", required=True)
@@ -5081,11 +5108,11 @@ def main(argv: "list[str] | None" = None) -> int:
 
         return runner.main(argv[1:])
     args = build_parser().parse_args(argv)
-    if args.command in ("doctor", "e2e"):
+    if args.command in PERSONAL_OPS:
         import personal_ops
 
         args.goalie = Path(__file__).resolve()
-        return personal_ops.doctor(args) if args.command == "doctor" else personal_ops.e2e(args)
+        return getattr(personal_ops, PERSONAL_OPS[args.command])(args)
     if args.command == "event" and args.change is not None and not (args.dir or args.root or args.workspace):
         print("--change では --dir、--root、--workspace のいずれかを指定してください", file=sys.stderr)
         return EXIT_USAGE

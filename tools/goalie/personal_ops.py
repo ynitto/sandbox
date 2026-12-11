@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import difflib
+import glob
 import hashlib
+import html
 import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 import runner
 
@@ -345,7 +350,7 @@ def doctor(args):
 
     def prompt_check():
         prompt = path(args.prompt, "copilot", hub / "copilot-automation-prompt.txt")
-        require(prompt.read_text(encoding="utf-8-sig") == runner.automation_prompt(hub, None, args.stay),
+        require(prompt.read_text(encoding="utf-8-sig") == runner.automation_prompt(hub, None, copilot_stay(settings, args.stay)),
                 f"現在の job prompt 出力と差分があります ({prompt})")
 
     check("Dagu・change-watch 設定", "ウィザード生成物を確認し、実際の DAG と各パスをそろえてください。",
@@ -354,7 +359,7 @@ def doctor(args):
     check("targets.json", "job route-sync または宛先表の編集で振り先と既定値を修正してください。",
           lambda: targets_check(box, hub))
     check("Copilot プロンプト鮮度",
-          f"job prompt --dir <ハブ> --stay {args.stay} で再生成し、ファイルとアプリの自動実行を更新してください。",
+          "記録した待機時間（または --stay の指定）で job prompt を再生成し、ファイルとアプリの自動実行を更新してください。",
           prompt_check)
     check("作法フック", "ウィザードの作法フック手順で生成物を更新し、Copilot プラグインを確認してください。",
           lambda: discipline_check(box))
@@ -571,4 +576,746 @@ def detect_stuck(args):
         print(f"詰まり検知に失敗しました — {error}。受け箱・振り先表・同期 outbox を確認してください。", file=sys.stderr)
         return 1
     print(json.dumps(summary, ensure_ascii=False))
+    return 0
+
+
+# ---------------------------------------------------------------- 設定ドリフト
+
+DRIFT_FIX = {
+    "なし": "ウィザードを再実行すると作成します。",
+    "更新あり": "手編集はありません。生成元が更新されています。差分を確認し、ファイルを削除してからウィザードを再実行すると置き換わります。",
+    "手編集": "ウィザードは手編集を保持します。生成側の変更（+ の行）のうち必要なものだけを手で取り込んでください。",
+    "差分": "手編集か生成元の更新かの記録がありません。差分を確認して必要な行を取り込むか、控えを取ってからファイルを削除しウィザードを再実行してください。",
+    "未反映": "ウィザードが既存ファイルを保持して別名で出力した生成物です。内容を確認して反映し、不要になったら削除してください。",
+}
+
+
+def normalized_text(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def text_digest(text):
+    return hashlib.sha256(normalized_text(text).encode("utf-8")).hexdigest()
+
+
+def wizard_state(hub):
+    path = hub / runner.BOX_NAME / "setup-state.json"
+    try:
+        state = runner.read_export_json(path)
+    except FileNotFoundError as error:
+        raise ValueError(f"ウィザードの記録がありません ({path})。setup_wizard.py を先に実行してください") from error
+    settings = state.get("settings")
+    require(isinstance(settings, dict), f"setup-state.json の settings が不正です ({path})")
+    generated = state.get("generated")
+    return settings, generated if isinstance(generated, dict) else {}
+
+
+def setting_path(settings, key, fallback):
+    value = settings.get(key)
+    if isinstance(value, str) and value and "\x00" not in value and Path(value).is_absolute():
+        return Path(value)
+    return fallback
+
+
+def load_wizard():
+    try:
+        import setup_wizard
+    except ImportError as error:
+        raise ValueError("setup_wizard.py が見つかりません。リポジトリの tools/goalie/goalie.py から実行してください") from error
+    return setup_wizard
+
+
+def copilot_stay(settings, override=None):
+    stay = settings.get("copilot_stay", 50) if override is None else override
+    require(type(stay) is int and stay >= 0, "Copilot プロンプトの待機時間が不正です")
+    return stay
+
+
+def expected_files(hub, settings, dag=None, stay=None):
+    """ウィザードが同じ設定で今つくる生成物の一覧（表示名, パス, 内容）。"""
+    wizard = load_wizard()
+    root = setting_path(settings, "root_dir", hub.parent)
+    sync = setting_path(settings, "sync", setting_path(settings, "sync_placeholder", root / "sync"))
+    artifacts = setting_path(settings, "artifacts", root / "artifacts")
+    python = setting_path(settings, "python", Path(sys.executable).absolute())
+    goalie = setting_path(settings, "goalie_path", HERE / "goalie.py")
+    launcher = "change-watch.pyz" if os.name == "nt" else "change-watch"
+    change_watch = setting_path(settings, "change_watch_path", root / "tools/change-watch" / launcher)
+    watch_dir = root / "change-watch"
+    config = watch_dir / "change-watch.yaml"
+    items = [("change-watch 設定", config, wizard.render_change_watch(sync, watch_dir / "state"))]
+    if "dagu" in settings or dag is not None:
+        dagu = setting_path(settings, "dagu", root / "dagu")
+        items.append(("Dagu YAML（依頼の巡回）", dag or dagu / "agent-cycle.yaml", wizard.render_dag(
+            hub, sync, artifacts, config, change_watch, goalie, python, watch_dir / wizard.BRIDGE.name)))
+        if wizard.supports_proposal_sync(hub):
+            items.append(("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml",
+                          wizard.render_harvest_dag(hub, goalie, python)))
+    if "copilot" in settings:
+        items.append(("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt"),
+                      runner.automation_prompt(hub, None, copilot_stay(settings, stay))))
+    state = setting_path(settings, "discipline", None)
+    if state is not None:
+        install = wizard.discipline_install_dir(root, goalie, settings.get("goalie_path_mode") == "install")
+        for path, content in wizard.discipline_files(python, install / "runtime/hook_dispatch.py", state).items():
+            items.append((f"作法フック {path.name}", path, content))
+    return items
+
+
+def file_drift(path, expected, recorded):
+    """(状態, 現在の内容)。状態は 一致 / なし / 更新あり / 手編集 / 差分。"""
+    if not path.exists() and not path.is_symlink():
+        return "なし", None
+    if path.is_symlink() or not path.is_file():
+        return "差分", None
+    try:
+        current = normalized_text(path.read_text(encoding="utf-8-sig"))
+    except UnicodeDecodeError:
+        return "差分", None
+    if current == normalized_text(expected):
+        return "一致", current
+    if not isinstance(recorded, str):
+        return "差分", current
+    return ("更新あり" if recorded == text_digest(current) else "手編集"), current
+
+
+def pending_outputs(path):
+    """ウィザードが既存ファイルを保持したときの別名出力（<名前>.new、<名前>.2.new …）。"""
+    pattern = glob.escape(str(path)) + ".*new"
+    return sorted(Path(name) for name in glob.glob(pattern)
+                  if re.fullmatch(re.escape(path.name) + r"\.(?:[0-9]+\.)?new", Path(name).name))
+
+
+def targets_drift(box, settings):
+    """targets.json はウィザードが不足キーを補うだけなので、不足と記録との食い違いを見る。"""
+    path = box / runner.TARGETS
+    try:
+        data = runner.read_export_json(path)
+    except FileNotFoundError:
+        return [("なし", DRIFT_FIX["なし"])]
+    findings = []
+    missing = [] if "targets" in data else ["targets"]
+    switch = data.get("engine_switch")
+    missing += [f"engine_switch.{key}" for key in ("force_copilot", "stage_engines")
+                if not isinstance(switch, dict) or key not in switch]
+    routing = data.get("auto_routing")
+    if "roots" in settings or isinstance(routing, dict):
+        missing += [f"auto_routing.{key}" for key in ("roots", "mode", "statemachines")
+                    if not isinstance(routing, dict) or key not in routing]
+    discipline = data.get("discipline")
+    state_dir = discipline.get("state_dir") if isinstance(discipline, dict) else None
+    if "discipline" in settings and state_dir is None:
+        missing.append("discipline.state_dir")
+    if missing:
+        findings.append(("不足", f"ウィザードが補う項目がありません（{', '.join(missing)}）。"
+                         "ウィザードを再実行すると不足分だけを補い、既存の値は変えません。"))
+    if "discipline" in settings and state_dir is not None and state_dir != settings["discipline"]:
+        findings.append(("手編集", f"discipline.state_dir が {state_dir} です（ウィザードの記録 {settings['discipline']}）。"
+                         "意図した変更なら対応は不要です。作法フックの生成物もこのフォルダに合わせてください。"))
+    roots = routing.get("roots") if isinstance(routing, dict) else None
+    if isinstance(settings.get("roots"), list) and isinstance(roots, list) and roots != settings["roots"]:
+        findings.append(("手編集", f"auto_routing.roots が {', '.join(map(str, roots)) or 'なし'} です"
+                         f"（ウィザードの記録 {', '.join(settings['roots']) or 'なし'}）。意図した変更なら対応は不要です。"))
+    return findings
+
+
+def drift(args):
+    hub = Path(args.dir).expanduser().resolve()
+    box = hub / runner.BOX_NAME
+    try:
+        settings, generated = wizard_state(hub)
+        items = expected_files(hub, settings, Path(args.dag).expanduser().resolve() if args.dag else None, args.stay)
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        print(f"設定ドリフトを確認できません — {error}", file=sys.stderr)
+        return 2
+    found = 0
+    for label, path, expected in items:
+        state, current = file_drift(path, expected, generated.get(str(path)))
+        print(f"{state} {label} ({path})")
+        if state == "一致":
+            pass
+        else:
+            found += 1
+            print(f"  対処 {DRIFT_FIX[state]}")
+            if current is not None and args.max_lines:
+                lines = list(difflib.unified_diff(
+                    current.splitlines(), normalized_text(expected).splitlines(),
+                    "現在のファイル", "ウィザードの生成物", lineterm="", n=1))
+                for line in lines[:args.max_lines]:
+                    print(f"  {line}")
+                if len(lines) > args.max_lines:
+                    print(f"  …（残り {len(lines) - args.max_lines} 行。--max-lines で表示行数を変えられます）")
+        for output in pending_outputs(path):
+            found += 1
+            print(f"未反映 {label} ({output})")
+            print(f"  対処 {DRIFT_FIX['未反映']}")
+    try:
+        findings = targets_drift(box, settings)
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        findings = [("差分", f"targets.json を読めません ({error})。doctor で形式を確認してください。")]
+    for state, message in findings:
+        found += 1
+        print(f"{state} targets.json ({box / runner.TARGETS})")
+        print(f"  対処 {message}")
+    if found:
+        print(f"ウィザード生成物との差分 {found} 件。ファイルは変更していません。")
+        return 1
+    print("ウィザード生成物との差分はありません。")
+    return 0
+
+
+# ---------------------------------------------------------------- バックアップと復元
+
+BACKUP_TYPE = "goalie-settings-backup"
+SECRET_WORDS = r"token|secret|passw(?:or)?d|api[_-]?key|credential|private[_-]?key|cookie|authorization|webhook"
+SECRET_KEY = re.compile(SECRET_WORDS, re.IGNORECASE)
+SECRET_LINE = re.compile(
+    r"^[ \t-]*[\w.\"'-]*(?:" + SECRET_WORDS + r")[\w.\"'-]*[ \t]*[:=][ \t]*(\S.*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+ENV_REFERENCE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
+SECRET_VALUE = re.compile(
+    r"https?://[^\s/@]+:[^\s/@]+@|https?://[^\s]+[?&](?:sig|[\w.-]*(?:"
+    + SECRET_WORDS + r")[\w.-]*)=[^\s&#]+"
+    r"|\b(?:Bearer\s+[A-Za-z0-9._~+/=-]+|gh[pousr]_[A-Za-z0-9_]{16,}"
+    r"|github_pat_[A-Za-z0-9_]{16,}|glpat-[\w-]{16,}|sk-[\w-]{16,}|xox[baprs]-[\w-]{10,})"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|https?://hooks\.slack\.com/services/",
+    re.IGNORECASE,
+)
+# 復元先に書いてよいファイル名。控えの manifest を書き換えても、任意の場所には書かせない。
+BACKUP_NAMES = {
+    "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml",
+    "goalie-harvest.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
+    "skill-registry.json",
+}
+BACKUP_EXCLUDED = ("待ち行列と結果、提出台帳、Kiro クレジット台帳、ルーティング索引、成果物、ログ、"
+                   "秘密情報らしき項目（トークン・パスワード・API キーなど）")
+
+
+SKILL_REGISTRIES = {f"{agent}/skill-registry.json" for agent in (".copilot", ".kiro")}
+
+
+def setup_home():
+    return Path(os.environ.get("GOALIE_SETUP_HOME") or Path.home()).expanduser().resolve()
+
+
+def backup_sources(hub, settings):
+    box = hub / runner.BOX_NAME
+    root = setting_path(settings, "root_dir", hub.parent)
+    dagu = setting_path(settings, "dagu", root / "dagu")
+    sources = [
+        ("宛先表", box / runner.TARGETS),
+        ("ウィザードの記録", box / "setup-state.json"),
+        ("ハブの方針", hub / "policy.json"),
+        ("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt")),
+        ("Dagu YAML（依頼の巡回）", dagu / "agent-cycle.yaml"),
+        ("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml"),
+        ("change-watch 設定", root / "change-watch/change-watch.yaml"),
+    ]
+    state = setting_path(settings, "discipline", None)
+    if state is not None:
+        marketplace = state / "plugin-marketplace"
+        plugin = marketplace / "plugins/hookpack-discipline"
+        sources += [("作法フックのプロファイル", state / "profile.json"),
+                    ("作法フック hooks.json", plugin / "hooks.json"),
+                    ("作法フック plugin.json", plugin / "plugin.json"),
+                    ("作法フックのマーケットプレイス", marketplace / ".github/plugin/marketplace.json")]
+    routines = setting_path(settings, "routines", None)
+    if routines is not None:
+        sources.append(("業務係の方針", routines / "policy.json"))
+    sources += [(f"スキル設定（{Path(path).parent}）", setup_home() / path) for path in sorted(SKILL_REGISTRIES)]
+    return sources
+
+
+def strip_secrets(value, prefix=()):
+    """秘密情報らしきキーを取り除いた値と、取り除いたキーの経路。"""
+    removed = []
+    if isinstance(value, dict):
+        kept = {}
+        for key, item in value.items():
+            require(not SECRET_VALUE.search(key), "秘密情報らしき JSON キーを含む")
+            if SECRET_KEY.search(key):
+                removed.append([*prefix, key])
+                continue
+            kept[key], inner = strip_secrets(item, (*prefix, key))
+            removed += inner
+        return kept, removed
+    if isinstance(value, list):
+        kept = []
+        for index, item in enumerate(value):
+            item, inner = strip_secrets(item, (*prefix, index))
+            kept.append(item)
+            removed += inner
+        return kept, removed
+    if isinstance(value, str) and SECRET_VALUE.search(value):
+        return None, [list(prefix)]
+    return value, removed
+
+
+def suspicious_text(text):
+    if SECRET_VALUE.search(text):
+        return True
+    for match in SECRET_LINE.finditer(text):
+        value = match[1].split(" #", 1)[0].strip()
+        if value and not value.startswith("#") and not ENV_REFERENCE.fullmatch(value.strip('"').strip("'")):
+            return True
+    return False
+
+
+def backup(args):
+    hub = Path(args.dir).expanduser().resolve()
+    try:
+        settings, _ = wizard_state(hub)
+    except ValueError:
+        settings = {}
+    except (OSError, TypeError) as error:
+        print(f"バックアップを作れません — {error}", file=sys.stderr)
+        return 1
+    root = setting_path(settings, "root_dir", hub.parent)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    output = (Path(args.output).expanduser() if args.output
+              else root / "backups" / f"personal-agent-settings-{stamp}.zip").absolute()
+    files, excluded = [], []
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("xb") as stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            for label, path in backup_sources(hub, settings):
+                if path.is_symlink():
+                    excluded.append({"path": str(path), "reason": "シンボリックリンク"})
+                    continue
+                if not path.is_file():
+                    continue
+                data = path.read_bytes()
+                redacted = []
+                if path.suffix == ".json":
+                    try:
+                        value = json.loads(data.decode("utf-8-sig"))
+                    except (UnicodeDecodeError, ValueError, RecursionError):
+                        excluded.append({"path": str(path), "reason": "JSON として読めない"})
+                        continue
+                    try:
+                        value, redacted = strip_secrets(value)
+                    except (ValueError, RecursionError):
+                        excluded.append({"path": str(path), "reason": "安全に秘密情報を除去できない"})
+                        continue
+                    if redacted:
+                        data = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                elif suspicious_text(data.decode("utf-8", errors="replace")):
+                    excluded.append({"path": str(path), "reason": "秘密情報らしき行を含む"})
+                    continue
+                name = f"files/{len(files) + 1:02d}-{path.name}"
+                archive.writestr(name, data)
+                relative = path.relative_to(hub).as_posix() if path.is_relative_to(hub) else None
+                files.append({"archive": name, "label": label, "path": str(path), "hub_relative": relative,
+                              "sha256": hashlib.sha256(data).hexdigest(), "redacted": redacted})
+            manifest = {"type": BACKUP_TYPE, "version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
+                        "hub": str(hub), "home": str(setup_home()), "files": files, "excluded": excluded}
+            archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+    except FileExistsError:
+        print(f"同じ名前のバックアップがあります ({output})。--output で別の名前を指定してください。", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, RecursionError) as error:
+        output.unlink(missing_ok=True)
+        print(f"バックアップを作れません — {error}", file=sys.stderr)
+        return 1
+    for entry in files:
+        note = f"（除いた項目 {', '.join('.'.join(map(str, keys)) for keys in entry['redacted'])}）" if entry["redacted"] else ""
+        print(f"控え {entry['label']} ({entry['path']}){note}")
+    for entry in excluded:
+        print(f"除外 {entry['path']} — {entry['reason']}。必要なら手で控えてください。")
+    print(f"設定一式を {output} に保存しました（{len(files)} 件）。含めないもの: {BACKUP_EXCLUDED}。")
+    return 0
+
+
+def json_path_get(value, keys):
+    for key in keys:
+        if isinstance(value, dict) and key in value:
+            value = value[key]
+        elif isinstance(value, list) and isinstance(key, int) and 0 <= key < len(value):
+            value = value[key]
+        else:
+            raise KeyError(key)
+    return value
+
+
+def json_path_set(value, keys, item):
+    for key in keys[:-1]:
+        value = value[key] if isinstance(value, list) else value.setdefault(key, {})
+    value[keys[-1]] = item
+
+
+def carry_secrets(data, current, redacted):
+    """控えで除いた秘密情報を、上書きする既存ファイルの値から引き継ぐ。引き継げなかった経路を返す。"""
+    try:
+        restored = json.loads(data.decode("utf-8-sig"))
+        existing = json.loads(current.decode("utf-8-sig")) if current is not None else None
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return data, redacted
+    lost = []
+    for keys in redacted:
+        try:
+            json_path_set(restored, keys, json_path_get(existing, keys))
+        except (KeyError, TypeError, IndexError):
+            lost.append(keys)
+    if len(lost) == len(redacted):
+        return data, lost
+    return (json.dumps(restored, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), lost
+
+
+def backup_manifest(archive):
+    try:
+        manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+    except (KeyError, UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise ValueError("goalie backup で作った zip ではありません") from error
+    require(isinstance(manifest, dict) and manifest.get("type") == BACKUP_TYPE and manifest.get("version") == 1,
+            "goalie backup で作った zip ではないか、対応していない版です")
+    files = manifest.get("files")
+    require(isinstance(files, list), "バックアップの一覧が不正です")
+    for entry in files:
+        require(isinstance(entry, dict) and isinstance(entry.get("archive"), str)
+                and isinstance(entry.get("path"), str) and Path(entry["path"]).is_absolute()
+                and "\x00" not in entry["path"] and Path(entry["path"]).name in BACKUP_NAMES
+                and isinstance(entry.get("redacted", []), list),
+                f"バックアップの項目が不正です ({entry!r:.80})")
+        relative = entry.get("hub_relative")
+        require(relative is None or (isinstance(relative, str) and not Path(relative).anchor and "\x00" not in relative
+                                     and ".." not in Path(relative).parts and Path(relative).name in BACKUP_NAMES),
+                f"バックアップの項目が不正です ({entry!r:.80})")
+    return files, manifest.get("home")
+
+
+def restore_destination(entry, hub, old_home, home):
+    relative = entry.get("hub_relative")
+    if relative:
+        return hub / relative, False
+    original = Path(entry["path"])
+    require(".." not in original.parts, f"復元先パスが不正です ({original})")
+    registry = original.parent.name + "/" + original.name
+    if registry in SKILL_REGISTRIES:
+        return home / registry, False
+    if isinstance(old_home, str) and Path(old_home).is_absolute() and original.is_relative_to(old_home):
+        return home / original.relative_to(old_home), True
+    return original, True
+
+
+def restore_backup(source, hub, confirm=None, overwrite=False, dry_run=False):
+    """控えを書き戻す。無いファイルは作り、内容の違う既存ファイルは確認できたときだけ退避してから上書きする。"""
+    counts = {"作成": 0, "一致": 0, "上書き": 0, "保持": 0}
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    try:
+        with zipfile.ZipFile(source) as archive:
+            files, old_home = backup_manifest(archive)
+            home = setup_home()
+            hub = hub.resolve()
+            for entry in files:
+                data = archive.read(entry["archive"])
+                require(hashlib.sha256(data).hexdigest() == entry.get("sha256"),
+                        f"バックアップの内容が壊れています ({entry['archive']})")
+                destination, external = restore_destination(entry, hub, old_home, home)
+                redacted = [keys for keys in entry.get("redacted", []) if isinstance(keys, list) and keys]
+                label = entry.get("label") or destination.name
+                exists = destination.exists() or destination.is_symlink()
+                if (destination.parent.resolve() != destination.parent or
+                        (exists and (destination.is_symlink() or not destination.is_file()))):
+                    counts["保持"] += 1
+                    print(f"保持 {label} ({destination}) — 通常のファイルではないため書き戻しません。")
+                    continue
+                current = destination.read_bytes() if exists else None
+                if redacted:
+                    data, lost = carry_secrets(data, current, redacted)
+                else:
+                    lost = []
+                if current == data:
+                    counts["一致"] += 1
+                    print(f"一致 {label} ({destination})")
+                    continue
+                approved = False
+                if external:
+                    question = f"ハブ外の {destination} に書き戻しますか (y/n) [n] "
+                    if dry_run:
+                        print(f"確認 {label} ({destination}) — ハブ外への書き込みには確認が必要です。")
+                        continue
+                    approved = confirm is not None and confirm(question).strip().lower() in ("y", "yes")
+                    if not approved:
+                        counts["保持"] += 1
+                        print(f"保持 {label} ({destination}) — ハブ外への書き込みには確認が必要です。")
+                        continue
+                if exists:
+                    question = f"{destination} は現在の内容と異なります。既存を退避して上書きしますか (y/n) [n] "
+                    if dry_run:
+                        print(f"確認 {label} ({destination}) — 内容が異なるため、上書きするか確認します。")
+                        continue
+                    if not (approved or overwrite or (confirm is not None and confirm(question).strip().lower() in ("y", "yes"))):
+                        counts["保持"] += 1
+                        print(f"保持 {label} ({destination}) — 既存のファイルを残しました。")
+                        continue
+                    saved = destination.with_name(f"{destination.name}.{stamp}.bak")
+                    require(destination.parent.resolve() == destination.parent and not destination.is_symlink(),
+                            f"復元先が確認中に変わりました ({destination})")
+                    with os.fdopen(os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as backup_file:
+                        backup_file.write(current)
+                    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
+                        temporary = Path(output.name)
+                    try:
+                        temporary.write_bytes(data)
+                        shutil.copymode(destination, temporary)
+                        os.replace(temporary, destination)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                    counts["上書き"] += 1
+                    print(f"上書き {label} ({destination}) — 既存は {saved.name} に退避しました。")
+                elif dry_run:
+                    print(f"作成 {label} ({destination}) — 実行すると作ります。")
+                    continue
+                else:
+                    require(destination.parent.resolve() == destination.parent,
+                            f"復元先が確認中に変わりました ({destination})")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    with destination.open("xb") as output:
+                        output.write(data)
+                    counts["作成"] += 1
+                    print(f"作成 {label} ({destination})")
+                if lost:
+                    print(f"  対処 控えに含めなかった {', '.join('.'.join(map(str, keys)) for keys in lost)} を手で設定してください。")
+    except (OSError, ValueError, zipfile.BadZipFile, KeyError, EOFError) as error:
+        print(f"復元できません — {error}", file=sys.stderr)
+        return 1
+    if dry_run:
+        print("確認のみ。ファイルは変更していません。")
+        return 0
+    print("復元 " + "、".join(f"{key} {value} 件" for key, value in counts.items()) + "。")
+    if counts["保持"]:
+        print("保持したファイルを置き換える場合は、対話で復元先を確認してください。")
+    print("復元後は goalie doctor で診断し、Dagu と Copilot アプリの設定を確認してください。")
+    return 0
+
+
+def restore(args):
+    hub = Path(args.dir).expanduser().resolve()
+    confirm = input if sys.stdin.isatty() else None
+    return restore_backup(Path(args.input).expanduser().resolve(), hub, confirm=confirm,
+                          overwrite=args.overwrite, dry_run=args.dry_run)
+
+
+# ---------------------------------------------------------------- 状態ページ
+
+STATUS_MARKER = '<meta name="generator" content="goalie status-page">'
+QUEUE_LABELS = {"pending": "取得待ち", "running": "実行中", "dispatched": "振り分け先で実行中"}
+PHASE_LABELS = {
+    "approval_pending": "承認待ち", "input_pending": "入力待ち", "awaiting_pickup": "取得待ち",
+    "session_running": "実行中", "session_unresponsive": "応答なし",
+}
+OUTCOME_LABELS = {"ok": ("成功", "ok"), "failed": ("失敗", "danger"), "unknown": ("不明", "")}
+STATUS_CSS = """
+:root { --bg: #f5f6f8; --panel: #fff; --line: #e1e4e8; --text: #20242b; --muted: #626b77;
+  --accent: #2563eb; --accent-bg: #eaf1ff; --danger: #c62835; --del: #ffebe9; --ok: #18794e; --add: #dafbe1;
+  --warn: #946200; --warn-bg: #fff8c5; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; background: var(--bg); color: var(--text);
+  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif; }
+main { max-width: 960px; margin: 0 auto; display: grid; gap: 16px; }
+h2 { margin: 0; font-size: 18px; }
+.sub { color: var(--muted); font-size: 11px; }
+.row { display: flex; align-items: baseline; gap: 8px; }
+.spacer { flex: 1; }
+.execution-card { min-width: 0; display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--panel); box-shadow: 0 1px 2px rgba(31, 35, 40, .04); }
+.execution-card-head { display: flex; align-items: start; justify-content: space-between; gap: 10px; }
+.execution-card-head h3 { margin: 0; font-size: 15px; }
+.execution-card-head p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+.status { display: inline-flex; flex: none; padding: 2px 8px; border-radius: 999px; color: var(--muted);
+  background: var(--bg); font-size: 11px; font-weight: 650; }
+.status.active { color: var(--accent); background: var(--accent-bg); }
+.status.ok { color: var(--ok); background: var(--add); }
+.status.warn { color: var(--warn); background: var(--warn-bg); }
+.status.danger { color: var(--danger); background: var(--del); }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 6px 8px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--muted); font-size: 11px; font-weight: 600; border-top: 0; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+"""
+
+
+def local_time(timestamp):
+    return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
+
+
+def duration(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 3600:
+        return f"{seconds // 60} 分"
+    if seconds < 86400:
+        hours, minutes = seconds // 3600, seconds % 3600 // 60
+        return f"{hours} 時間" + (f" {minutes} 分" if minutes else "")
+    days, hours = seconds // 86400, seconds % 86400 // 3600
+    return f"{days} 日" + (f" {hours} 時間" if hours else "")
+
+
+def queue_files(folder):
+    try:
+        with os.scandir(folder) as entries:
+            return [(entry.name, entry.stat().st_mtime) for entry in entries
+                    if entry.name.endswith(".md") and entry.is_file(follow_symlinks=False)]
+    except FileNotFoundError:
+        return []
+
+
+def job_ref(name):
+    match = runner.REPORT_ID.fullmatch(name[:-3])
+    return match.group(1) if match else "ID非表示"
+
+
+def status_data(box, now, last, days):
+    """本文・ラベル・宛先を含めない、状態ページ用の集計。"""
+    queue = []
+    for state in QUEUE_LABELS:
+        for name, since in queue_files(box / state):
+            if (box / "results" / name).exists():
+                continue
+            phase = QUEUE_LABELS[state]
+            engine = ""
+            try:
+                details = runner.engine_queue_status(box, state, box / state / name, runner.job_meta(box, state, name[:-3]))
+            except (OSError, ValueError, TypeError, RecursionError):
+                details = {}
+            if details:
+                phase = PHASE_LABELS.get(details["phase"], phase)
+                engine = "Kiro" if details["engine"] == "kiro" else "Copilot"
+            queue.append({"ref": job_ref(name), "phase": phase, "engine": engine, "since": since,
+                          "elapsed": now - since})
+    queue.sort(key=lambda row: row["since"])
+    results = sorted(queue_files(box / "results"), key=lambda item: item[1], reverse=True)[:last]
+    recent = [{"ref": job_ref(name), "outcome": runner.report_outcome(box / "results" / name), "at": at}
+              for name, at in results]
+    credits = {"available": True, "days": [], "limit": None}
+    try:
+        ledger = runner.read_credit_ledger(box / runner.ENGINE_LEDGER)
+    except (OSError, ValueError, RecursionError):
+        credits["available"] = False
+        ledger = {}
+    try:
+        config = runner.read_export_json(box / runner.TARGETS).get("engine_switch", {}).get("kiro", {})
+        limit = config.get("daily_credit_limit") if isinstance(config, dict) else None
+        credits["limit"] = float(limit) if runner.credit_number(limit) else None
+    except (OSError, ValueError, AttributeError, OverflowError, RecursionError):
+        pass
+    today = datetime.fromtimestamp(now, timezone.utc).date()
+    for offset in range(days):
+        day = (today - timedelta(days=offset)).isoformat()
+        records = [record for record in ledger.values() if record["day"] == day]
+        try:
+            charge = math.fsum(record["charge"] for record in records)
+        except OverflowError:
+            credits.update(available=False, days=[])
+            break
+        credits["days"].append({
+            "day": day, "runs": len(records), "ok": sum(record["state"] == "ok" for record in records),
+            "failed": sum(record["state"] == "failed" for record in records),
+            "charge": round(charge, 3),
+        })
+    return {"queue": queue, "recent": recent, "credits": credits}
+
+
+def card(title, summary, badge, body):
+    return (f'<section class="execution-card"><div class="execution-card-head"><div><h3>{html.escape(title)}</h3>'
+            f"<p>{html.escape(summary)}</p></div>{badge}</div>{body}</section>")
+
+
+def badge(text, tone=""):
+    return f'<span class="status {tone}">{html.escape(text)}</span>'
+
+
+def table(headers, rows):
+    head = "".join(f'<th class="{cls}">{html.escape(text)}</th>' for text, cls in headers)
+    body = "".join("<tr>" + "".join(f'<td class="{cls}">{cell}</td>' for cell, (_, cls) in zip(row, headers)) + "</tr>"
+                   for row in rows)
+    return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+
+
+def status_html(data, now, threshold):
+    queue, recent, credits = data["queue"], data["recent"], data["credits"]
+    stuck = sum(row["elapsed"] >= threshold for row in queue)
+    if stuck:
+        queue_badge = badge(f"{stuck} 件が {duration(threshold)}以上", "warn")
+    else:
+        queue_badge = badge(f"{len(queue)} 件", "active" if queue else "")
+    queue_body = table(
+        (("依頼", ""), ("状態", ""), ("実行先", ""), ("受け付け", ""), ("経過", "num")),
+        [(html.escape(row["ref"]), badge(row["phase"], "warn" if row["elapsed"] >= threshold else ""),
+          html.escape(row["engine"] or "—"), html.escape(local_time(row["since"])), html.escape(duration(row["elapsed"])))
+         for row in queue],
+    ) if queue else '<p class="sub">待っている依頼はありません。</p>'
+    oldest = f"いちばん古い依頼は {duration(queue[0]['elapsed'])}前から待っています。" if queue else "すべて処理済みです。"
+    sections = [card("待ち行列", oldest, queue_badge, queue_body)]
+
+    failed = sum(row["outcome"] == "failed" for row in recent)
+    recent_body = table(
+        (("依頼", ""), ("結果", ""), ("完了", "")),
+        [(html.escape(row["ref"]), badge(*OUTCOME_LABELS.get(row["outcome"], OUTCOME_LABELS["unknown"])),
+          html.escape(local_time(row["at"]))) for row in recent],
+    ) if recent else '<p class="sub">完了した依頼はまだありません。</p>'
+    sections.append(card("直近の実行", f"新しい順に {len(recent)} 件。",
+                         badge(f"失敗 {failed} 件", "danger") if failed else badge("失敗なし", "ok" if recent else ""),
+                         recent_body))
+
+    if not credits["available"]:
+        credit_body = '<p class="sub">Kiro クレジット台帳を読めません。goalie doctor で確認してください。</p>'
+        credit_badge, summary = badge("読めません", "danger"), "台帳の形式を確認してください。"
+    else:
+        today = credits["days"][0]
+        limit = credits["limit"]
+        if limit:
+            ratio = today["charge"] / limit
+            credit_badge = badge(f"本日 {today['charge']:g} / {limit:g}", "danger" if ratio >= 1 else "warn" if ratio >= .8 else "ok")
+        else:
+            credit_badge = badge(f"本日 {today['charge']:g}")
+        summary = "日付は UTC。Kiro を使った判断工程の消費量です。"
+        credit_body = table(
+            (("日付", ""), ("実行", "num"), ("成功", "num"), ("失敗", "num"), ("消費", "num")),
+            [(html.escape(row["day"]), str(row["runs"]), str(row["ok"]), str(row["failed"]), f"{row['charge']:g}")
+             for row in credits["days"]],
+        )
+    sections.append(card("クレジット消費", summary, credit_badge, credit_body))
+    generated = datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M:%S")
+    return f"""<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+{STATUS_MARKER}
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>パーソナルエージェントの状況</title>
+<style>{STATUS_CSS}</style>
+</head>
+<body>
+<main>
+<div class="row"><h2>パーソナルエージェントの状況</h2><span class="spacer"></span><span class="sub">{html.escape(generated)} 時点</span></div>
+{chr(10).join(sections)}
+</main>
+</body>
+</html>
+"""
+
+
+def status_page(args):
+    hub = Path(args.dir).expanduser().resolve()
+    box = runner.box_of(hub, args.box)
+    output = Path(args.output).expanduser().absolute() if args.output else box / "status.html"
+    if args.last < 0 or not 1 <= args.days <= 366:
+        print("--last は 0 以上、--days は 1〜366 にしてください。", file=sys.stderr)
+        return 2
+    try:
+        folder_access(box)
+        if output.is_symlink() or (output.exists() and STATUS_MARKER not in output.read_text(encoding="utf-8", errors="replace")):
+            raise ValueError(f"このコマンドで作ったものではないファイルがあります ({output})。--output で別の場所を指定してください")
+        now = time.time()
+        page = status_html(status_data(box, now, args.last, args.days), now, args.threshold_sec)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = output.with_name(f".{output.name}.{os.getpid()}.tmp")
+        temporary.write_text(page, encoding="utf-8", newline="\n")
+        os.replace(temporary, output)
+    except (OSError, ValueError) as error:
+        print(f"状態ページを作れません — {error}", file=sys.stderr)
+        return 1
+    print(f"状態ページを {output} に書き出しました（{output.as_uri()}）。")
     return 0
