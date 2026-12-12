@@ -753,7 +753,7 @@ WIKILINK = re.compile(r"\[\[([^\]\n]+)\]\]")
 REVIEW_DATE = re.compile(r"^\s*(?:[-*>]\s*)*(?:\*\*)?(?:見直し期限|review_due|review_date)"
                          r"(?:\*\*)?\s*[:：]\s*[\"']?(\d{4}-\d{2}-\d{2})[\"']?\s*$", re.I)
 # 「- 期限: YYYY-MM-DD ｜ リード: N日 ｜ 内容」。区切りは全角・半角の縦棒、リードは省略可。
-DEADLINE = re.compile(r"^\s*(?:[-*]\s+)(?:\[[ xX]\]\s+)?(?:\*\*)?期限(?:\*\*)?\s*[:：]\s*"
+DEADLINE = re.compile(r"^\s*(?:[-*]\s+)(?:\[ \]\s+)?(?:\*\*)?期限(?:\*\*)?\s*[:：]\s*"
                       r"(\d{4}-\d{2}-\d{2})\s*(?:[｜|](.*))?$")
 LEAD = re.compile(r"^\s*リード\s*[:：]\s*(\d+)\s*日?\s*$")
 STRIKE = re.compile(r"~~.*?~~")

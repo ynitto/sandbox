@@ -338,6 +338,18 @@ class DiscoveryTests(unittest.TestCase):
         })
         self.assertNotIn("申請", str(discovery.knowledge([doc], NOW)))
 
+    def test_knowledge_deadlines_skip_completed_checkboxes(self):
+        doc = self.write("docs/checklist.md",
+                         "- [x] 期限: 2026-11-23 | 完了\n"
+                         "* [X] **期限**：2026-11-25 ｜ 完了\n"
+                         "- [ ] 期限: 2026-11-23 | 未完了\n"
+                         "- 期限: 2026-11-25 | 未完了\n")
+        rows = {r["kind"]: r["locations"] for r in discovery.knowledge([doc], NOW)}
+        self.assertEqual(rows, {
+            "doc_deadline_due": ["L3 / 2026-11-23 / 1日超過"],
+            "doc_deadline_soon": ["L4 / 2026-11-25 / あと1日"],
+        })
+
     def test_knowledge_handles_long_lead_times(self):
         doc = self.write("docs/plan.md",
                          f"- 期限: 2026-12-02 | リード: {'9' * 5000}日\n"
