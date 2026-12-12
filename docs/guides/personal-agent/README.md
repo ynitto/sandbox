@@ -22,7 +22,7 @@ Dagu YAML と Copilot 自動実行用のプロンプトを生成し、対話で�
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、DAG に差分があれば `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
-生成物と手元のファイルの違いは `goalie.py drift`、設定一式の控えと復元は `goalie.py backup` と `--restore` で扱います（[設定のずれを確かめる](#設定のずれを確かめる)、[設定の控えと復元](#設定の控えと復元)）。
+生成物と手元のファイルの違いは `goalie.py drift`、設定一式の控えと復元は `goalie.py backup` と `--restore`、待ち行列と対応が必要な依頼は `goalie.py status-page` で扱います（[設定のずれを確かめる](#設定のずれを確かめる)、[設定の控えと復元](#設定の控えと復元)、[状態ページ](#状態ページ)）。
 
 SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Copilot 自動実行への貼り付け、
 Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
