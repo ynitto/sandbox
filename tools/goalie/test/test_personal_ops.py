@@ -60,6 +60,7 @@ class PersonalOpsTest(unittest.TestCase):
             code, output = self.cli("doctor", "--dir", self.hub)
             self.assertEqual(code, 0, output)
             self.assertIn("正常 不可視指示", output)
+            self.assertIn("正常 outbox秘密情報", output)
             prompt = self.hub / "copilot-automation-prompt.txt"
             prompt.write_text("古いプロンプト", encoding="utf-8")
             (self.box / runner.ENGINE_LEDGER).write_text('{"invalid": {}}', encoding="utf-8")
@@ -109,6 +110,83 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("手動で隔離または修正", output)
         for path, content in sources.items():
             self.assertEqual(path.read_text(encoding="utf-8"), content)
+
+    def test_doctor_reports_outbox_secrets_without_values_even_in_code_fences(self):
+        for name in ("inbox", "proposal-inbox"):
+            (self.root / name).mkdir()
+        samples = [
+            ("sk-proj-" + "z9" * 8, "sk-"),
+            ("ghp_" + "z9" * 18, "GitHub トークン"),
+            ("github_pat_" + "z9" * 20, "GitHub トークン"),
+            ("AKIA" + "Z9" * 8, "AWS アクセスキー"),
+            ("AIza" + "z9" * 17 + "z", "Google API キー"),
+            ("xoxb-" + "90" * 6, "Slack トークン"),
+            ("-----BEGIN RSA PRIVATE KEY-----", "秘密鍵ヘッダー"),
+            ("q7R9-not-a-real-credential", "秘密情報の代入"),
+        ]
+        lines = ["~~~log", *(value for value, _ in samples[:-1]), f"api_key = {samples[-1][0]}", "~~~"]
+        content = "\n".join(lines)
+        path = self.outbox / "trace.LOG"
+        path.write_text(content, encoding="utf-8")
+
+        code, output = self.cli("doctor", "--dir", self.hub, "--sync-dir", self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("異常 outbox秘密情報", output)
+        self.assertIn("失効・再発行", output)
+        for number, (value, kind) in enumerate(samples, 2):
+            self.assertIn(f"outbox/'trace.LOG':{number} ({kind})", output)
+            self.assertNotIn(value, output)
+        self.assertEqual(path.read_text(encoding="utf-8"), content)
+
+    def test_outbox_secret_check_counts_each_line_once(self):
+        token = "ghp_" + "z9" * 18
+        (self.outbox / "trace.log").write_text(f"api_key = {token} {token}\n", encoding="utf-8")
+        with self.assertRaises(ValueError) as raised:
+            personal_ops.outbox_secret_check(self.root)
+        output = str(raised.exception)
+        self.assertEqual(output.count("(GitHub トークン)"), 1)
+        self.assertNotIn("秘密情報の代入", output)
+        self.assertNotIn(token, output)
+
+    def test_outbox_secret_check_ignores_placeholders_and_non_target_entries(self):
+        (self.outbox / "notes.md").write_text(
+            "通常の出力\n"
+            "api_key = <your-api-key>\n"
+            "api_key = 'xxxx'\n"
+            "api_key = PLACEHOLDER\n"
+            "api_key = \"${API_KEY}\" # 環境変数\n"
+            "api_key = ''\n"
+            "api_key = # 未設定\n"
+            "sk-XXXXXXXXXXXXXXXX\n"
+            "ghp_dummy0123456789012345\n"
+            "AKIAIOSFODNN7EXAMPLE\n"
+            "<sk-z9z9z9z9z9z9z9z9>\n",
+            encoding="utf-8",
+        )
+        nested = self.outbox / "nested"
+        nested.mkdir()
+        for path in (nested / "trace.txt", self.outbox / "trace.csv"):
+            path.write_text("api_key = q7R9-not-a-real-credential", encoding="utf-8")
+        (self.outbox / "link.log").symlink_to(nested / "trace.txt")
+        personal_ops.outbox_secret_check(self.root)
+
+    def test_outbox_secret_scan_limits_entries_bytes_and_findings(self):
+        (self.outbox / "large.log").write_text(
+            "sk-z9z9z9z9z9z9z9z9\n" + "z" * 50 + "\napi_key = q7R9-private", encoding="utf-8"
+        )
+        with patch.object(personal_ops, "HIDDEN_SCAN_MAX_BYTES", 32):
+            with self.assertRaises(ValueError) as raised:
+                personal_ops.outbox_secret_check(self.root)
+        output = str(raised.exception)
+        self.assertIn("'large.log':1 (sk-)", output)
+        self.assertIn("先頭 32 バイトのみ", output)
+        self.assertNotIn("秘密情報の代入", output)
+        with patch.object(personal_ops, "HIDDEN_SCAN_MAX_ENTRIES", 0):
+            with self.assertRaisesRegex(ValueError, "outbox は走査上限"):
+                personal_ops.outbox_secret_check(self.root)
+        with patch.object(personal_ops, "HIDDEN_SCAN_MAX_FINDINGS", 1):
+            with self.assertRaisesRegex(ValueError, "検出 1 件で走査を打ち切りました"):
+                personal_ops.outbox_secret_check(self.root)
 
     def test_hidden_content_scan_limits_entries_bytes_and_findings(self):
         sync = self.root / "sync"
