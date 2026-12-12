@@ -934,9 +934,10 @@ def _write_result(box: Path, job_id: str, status: str | None, report: str, state
         return True
 
 
-def self_command(python: str, work_dir: Path, box_arg: "str | None") -> str:
+def self_command(python: str, work_dir: Path, box_arg: "str | None", *, runner_path: Path | None = None) -> str:
     box = f' --box "{box_arg}"' if box_arg else ""
-    return f'{python} "{Path(__file__).resolve()}" <CMD> --dir "{work_dir}"{box}'
+    script = (runner_path or Path(__file__)).resolve()
+    return f'{python} "{script}" <CMD> --dir "{work_dir}"{box}'
 
 
 KNOWLEDGE_GUIDANCE = (
@@ -1567,9 +1568,12 @@ def next_text(box: Path, base: str, until: float, chunk: float, python: str, pol
     return "なし\n"
 
 
-def automation_prompt(work_dir: Path, box_arg: "str | None", stay_min: int = 0, chunk: int = 0, python: str = "python") -> str:
+def automation_prompt(
+    work_dir: Path, box_arg: "str | None", stay_min: int = 0, chunk: int = 0, python: str = "python",
+    *, runner_path: Path | None = None,
+) -> str:
     """アプリの自動実行に貼るプロンプト。"""
-    command = self_command(python, work_dir, box_arg).replace("<CMD>", "next", 1)
+    command = self_command(python, work_dir, box_arg, runner_path=runner_path).replace("<CMD>", "next", 1)
     if stay_min > 0:
         command += f" --stay {stay_min * 60}"
         if chunk > 0:

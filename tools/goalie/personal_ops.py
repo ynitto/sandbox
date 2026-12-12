@@ -409,7 +409,7 @@ def doctor(args):
 
     def prompt_check():
         prompt = path(args.prompt, "copilot", hub / "copilot-automation-prompt.txt")
-        require(prompt.read_text(encoding="utf-8-sig") == runner.automation_prompt(hub, None, copilot_stay(settings, args.stay)),
+        require(prompt.read_text(encoding="utf-8-sig") == expected_prompt(hub, settings, args.stay),
                 f"現在の job prompt 出力と差分があります ({prompt})")
 
     check("Dagu・change-watch 設定", "ウィザード生成物を確認し、実際の DAG と各パスをそろえてください。",
@@ -693,6 +693,12 @@ def copilot_stay(settings, override=None):
     return stay
 
 
+def expected_prompt(hub, settings, stay):
+    goalie = setting_path(settings, "goalie_path", HERE / "goalie.py")
+    script = goalie.resolve().with_name("runner.py")
+    return runner.automation_prompt(hub, None, copilot_stay(settings, stay), runner_path=script)
+
+
 def expected_files(hub, settings, dag=None, stay=None):
     """ウィザードが同じ設定で今つくる生成物の一覧（表示名, パス, 内容）。"""
     wizard = load_wizard()
@@ -715,7 +721,7 @@ def expected_files(hub, settings, dag=None, stay=None):
                           wizard.render_harvest_dag(hub, goalie, python)))
     if "copilot" in settings:
         items.append(("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt"),
-                      runner.automation_prompt(hub, None, copilot_stay(settings, stay))))
+                      expected_prompt(hub, settings, stay)))
     state = setting_path(settings, "discipline", None)
     if state is not None:
         install = wizard.discipline_install_dir(root, goalie, settings.get("goalie_path_mode") == "install")
@@ -946,9 +952,12 @@ def backup(args):
     output = (Path(args.output).expanduser() if args.output
               else root / "backups" / f"personal-agent-settings-{stamp}.zip").absolute()
     files, excluded = [], []
+    created = False
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
-        with output.open("xb") as stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+        stream = output.open("xb")
+        created = True
+        with stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
             for label, path in backup_sources(hub, settings):
                 if path.is_symlink():
                     excluded.append({"path": str(path), "reason": "シンボリックリンク"})
@@ -985,7 +994,11 @@ def backup(args):
         print(f"同じ名前のバックアップがあります ({output})。--output で別の名前を指定してください。", file=sys.stderr)
         return 1
     except (OSError, ValueError, RecursionError) as error:
-        output.unlink(missing_ok=True)
+        if created:
+            try:
+                output.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                print(f"未完成のバックアップを削除できません — {cleanup_error}", file=sys.stderr)
         print(f"バックアップを作れません — {error}", file=sys.stderr)
         return 1
     for entry in files:
@@ -1077,11 +1090,14 @@ def restore_backup(source, hub, confirm=None, overwrite=False, dry_run=False):
             files, old_home = backup_manifest(archive)
             home = setup_home()
             hub = hub.resolve()
+            verified = []
             for entry in files:
                 data = archive.read(entry["archive"])
                 require(hashlib.sha256(data).hexdigest() == entry.get("sha256"),
                         f"バックアップの内容が壊れています ({entry['archive']})")
                 destination, external = restore_destination(entry, hub, old_home, home)
+                verified.append((entry, data, destination, external))
+            for entry, data, destination, external in verified:
                 redacted = [keys for keys in entry.get("redacted", []) if isinstance(keys, list) and keys]
                 label = entry.get("label") or destination.name
                 exists = destination.exists() or destination.is_symlink()
@@ -1224,8 +1240,15 @@ def duration(seconds):
 def queue_files(folder):
     try:
         with os.scandir(folder) as entries:
-            return [(entry.name, entry.stat().st_mtime) for entry in entries
-                    if entry.name.endswith(".md") and entry.is_file(follow_symlinks=False)]
+            files = []
+            for entry in entries:
+                if not entry.name.endswith(".md") or not entry.is_file(follow_symlinks=False):
+                    continue
+                try:
+                    files.append((entry.name, entry.stat(follow_symlinks=False).st_mtime))
+                except FileNotFoundError:
+                    continue
+            return files
     except FileNotFoundError:
         return []
 

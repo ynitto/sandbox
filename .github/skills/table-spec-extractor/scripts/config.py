@@ -7,6 +7,7 @@ Config file location (checked in order):
 """
 from __future__ import annotations
 import json
+import locale
 import os
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
@@ -59,8 +60,13 @@ def load_config() -> Config:
     path = _config_path()
     if not path.exists():
         return Config()
-    with open(path, encoding="utf-8") as f:
-        raw = json.load(f)
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        # Older versions wrote JSON using the system's default encoding.
+        text = data.decode(locale.getpreferredencoding(False))
+    raw = json.loads(text)
     profiles = {
         k: Profile(name=k, **{fk: fv for fk, fv in v.items() if fk != "name"})
         for k, v in raw.get("profiles", {}).items()

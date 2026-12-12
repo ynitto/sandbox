@@ -205,6 +205,26 @@ def test_config_get_default(tmp_path, monkeypatch):
     assert p.neo4j_uri == "bolt://localhost:7687"
 
 
+def test_config_migrates_legacy_locale_encoding(tmp_path, monkeypatch):
+    import json
+    import locale
+    from config import load_config, save_config
+
+    config_path = tmp_path / "config.json"
+    monkeypatch.setenv("TABLE_SPEC_EXTRACTOR_CONFIG", str(config_path))
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale: "cp932")
+    data = {"default_profile": "日本語", "profiles": {"日本語": {"data_path": "仕様書"}}}
+    config_path.write_text(json.dumps(data, ensure_ascii=False), encoding="cp932")
+
+    cfg = load_config()
+    assert cfg.get().data_path == "仕様書"
+
+    save_config(cfg)
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    assert saved["default_profile"] == "日本語"
+    assert load_config() == cfg
+
+
 # ---------------------------------------------------------------------------
 # run CLI - dry-run with Excel
 # ---------------------------------------------------------------------------

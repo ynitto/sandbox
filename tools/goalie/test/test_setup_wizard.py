@@ -657,6 +657,9 @@ def ensure_box(box):
         options = ("--root", str(self.root), "--sync-dir", str(self.sync))
         # ツールの選択 2 件、業務係を使うか、業務係の場所、成果物、DAG、ダミー依頼を置くか。
         self.invoke(*options, answers=f"\n\ny\n{routines}\n\n\ny\n")
+        report = self.report.read_text(encoding="utf-8")
+        self.assertIn("- [ ] 期限: YYYY-MM-DD", report)
+        self.assertIn("[x] または [X] にすると対象から外れます", report)
         routing = json.loads(self.targets.read_text(encoding="utf-8"))["auto_routing"]
         self.assertEqual(routing["statemachines"], str(store))
         self.assertFalse((self.root / "routines/.statemachine").exists())
