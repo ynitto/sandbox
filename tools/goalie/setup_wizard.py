@@ -975,6 +975,7 @@ class Wizard:
         meta = folder / ".goalie"
         self.note(f"業務係 {folder} に policy.json とワークスペースの雛形を用意します。")
         self.note(f"{GUIDE / 'README.md'} の「定型業務とステートマシン」「自律的な発見・提案と成果物」を参照し、write_skills、承認範囲、Discovery の収集元を人が決めます。")
+        self.note("Discovery は文書の「見直し期限: YYYY-MM-DD」と「- 期限: YYYY-MM-DD ｜ リード: N日 ｜ 内容」の行を読み、期限が近いものと過ぎたものを候補にします。済んだ期限は取り消し線で消します。")
 
         workspace = meta / "workspace.json"
         hub_policy = self.hub / "policy.json"
@@ -1077,8 +1078,10 @@ class Wizard:
         if self.windows:
             command = "& " + command
         self.note(f'一括診断は {command} doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
+        self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
         self.note(f'ローカル合成 E2E は {command} e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
         self.note(f'生成物との差分は {command} drift --dir "{self.hub}"、設定一式の控えは {command} backup --dir "{self.hub}" で確認・作成します。')
+        self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} status-page --dir "{self.hub}" で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
         index_path = self.box / "routing-index.json"
         if self.args.dry_run:
             self.note("route-sync を再実行し、索引の conflicts を確認します。")
