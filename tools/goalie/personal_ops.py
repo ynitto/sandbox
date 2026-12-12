@@ -790,9 +790,14 @@ def drift(args):
     except (OSError, ValueError, TypeError, RecursionError) as error:
         print(f"設定ドリフトを確認できません — {error}", file=sys.stderr)
         return 2
-    found = 0
+    found = incomplete = 0
     for label, path, expected in items:
-        state, current = file_drift(path, expected, generated.get(str(path)))
+        try:
+            state, current = file_drift(path, expected, generated.get(str(path)))
+        except OSError as error:
+            incomplete += 1
+            print(f"比較不可 {label} ({path}) — {error}", file=sys.stderr)
+            continue
         print(f"{state} {label} ({path})")
         if state == "一致":
             pass
@@ -819,6 +824,9 @@ def drift(args):
         found += 1
         print(f"{state} targets.json ({box / runner.TARGETS})")
         print(f"  対処 {message}")
+    if incomplete:
+        print(f"ウィザード生成物との差分 {found} 件、比較不可 {incomplete} 件。ファイルは変更していません。")
+        return 2
     if found:
         print(f"ウィザード生成物との差分 {found} 件。ファイルは変更していません。")
         return 1

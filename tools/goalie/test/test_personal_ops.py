@@ -542,6 +542,28 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assertEqual(foreign.read_text(encoding="utf-8"), "手で書いたページ")
 
+    def test_drift_reports_unreadable_dag_and_continues_comparison(self):
+        deployment = self.root / "deployment"
+        self.wizard(deployment)
+        dag = (deployment / "dagu" / "agent-cycle.yaml").resolve()
+        before = self.snapshot()
+        read_text = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if path == dag:
+                raise PermissionError("synthetic denied read")
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", read):
+            code, output = self.cli("drift", "--dir", self.hub, "--dag", dag, "--max-lines", 0)
+        self.assertEqual(code, 2, output)
+        self.assertIn("比較不可 Dagu YAML（依頼の巡回）", output)
+        self.assertIn(str(dag), output)
+        self.assertIn("synthetic denied read", output)
+        self.assertIn("一致 Copilot プロンプト", output)
+        self.assertNotIn("差分はありません", output)
+        self.assertEqual(self.snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
