@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -282,19 +282,30 @@ class PersonalOpsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "detect-stuck"):
                 setup_wizard.render_dag(self.hub, self.root, self.root, self.root, self.root)
 
-    def wizard(self, deployment, *options):
+    def wizard(self, deployment, *options, install_goalie=False):
         (deployment / "project").mkdir(parents=True, exist_ok=True)
         (deployment / "project" / "goal.md").touch()
         env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
+        goalie_options = [] if install_goalie else ["--goalie-path", str(HERE / "goalie.py")]
         result = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py"), "--yes",
                                  "--root-dir", str(deployment), "--hub", str(self.hub),
-                                 "--goalie-path", str(HERE / "goalie.py"), *map(str, options)],
+                                 *goalie_options, *map(str, options)],
                                 env=env, capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
     def snapshot(self):
         return {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+
+    def test_wizard_points_drift_at_repository_when_goalie_is_installed(self):
+        deployment = self.root / "deployment"
+        output = self.wizard(deployment, install_goalie=True)
+        self.assertIn(f'"{HERE / "goalie.py"}" drift --dir "{self.hub}"', output)
+        self.assertIn(f'"{deployment / "tools/goalie/goalie.py"}" backup --dir "{self.hub}"', output)
+        code, output = self.cli("drift", "--dir", self.hub)
+        self.assertEqual(code, 0, output)
+        _, output = self.cli("doctor", "--dir", self.hub)
+        self.assertIn("正常 Copilot プロンプト鮮度", output)
 
     def test_drift_classifies_differences_without_writing(self):
         deployment = self.root / "deployment"
@@ -431,6 +442,35 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("保持 宛先表", result.stdout)
         self.assertEqual(json.loads(targets.read_text(encoding="utf-8")), edited)
 
+    def test_backup_reports_invalid_output_parent(self):
+        blocked = self.root / "file"
+        blocked.write_text("keep", encoding="utf-8")
+        code, output = self.cli("backup", "--dir", self.hub, "--output", blocked / "dir" / "settings.zip")
+        self.assertEqual(code, 1)
+        self.assertIn("バックアップを作れません", output)
+        self.assertEqual(blocked.read_text(encoding="utf-8"), "keep")
+
+    def test_restore_checks_later_members_before_writing(self):
+        import zipfile
+
+        self.enterContext(patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(self.root / "home")}))
+        runner.save_targets(self.box, {"targets": {}})
+        runner.write_export_json(self.hub / "policy.json", {"policy": "new"})
+        archive = self.root / "settings.zip"
+        self.assertEqual(self.cli("backup", "--dir", self.hub, "--output", archive)[0], 0)
+        broken = self.root / "broken.zip"
+        with zipfile.ZipFile(archive) as original, zipfile.ZipFile(broken, "w") as bundle:
+            for name in original.namelist():
+                bundle.writestr(name, b"{}" if name.endswith("-policy.json") else original.read(name))
+
+        existing = {"targets": {"keep": {"dir": str(self.root)}}}
+        runner.save_targets(self.box, existing)
+        before = self.snapshot()
+        code, output = self.cli("restore", "--dir", self.hub, "--input", broken, "--overwrite")
+        self.assertEqual(code, 1, output)
+        self.assertIn("バックアップの内容が壊れています", output)
+        self.assertEqual(self.snapshot(), before)
+
     def test_restore_rejects_unknown_destinations(self):
         import zipfile
 
@@ -462,6 +502,17 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("保持 宛先表", output)
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_status_page_keeps_listing_when_a_queue_entry_disappears(self):
+        with patch.object(personal_ops.os, "scandir") as scandir:
+            gone = Mock()
+            gone.name = "gone.md"
+            gone.stat.side_effect = FileNotFoundError
+            remaining = Mock()
+            remaining.name = "remaining.md"
+            remaining.stat.return_value.st_mtime = 123
+            scandir.return_value.__enter__.return_value = [gone, remaining]
+            self.assertEqual(personal_ops.queue_files(self.box / "pending"), [("remaining.md", 123)])
 
     def test_status_page_handles_invalid_and_overflowing_credit_ledgers(self):
         today = datetime.now(timezone.utc).date().isoformat()
