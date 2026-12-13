@@ -1,6 +1,6 @@
 # パーソナルエージェント
 
-[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Dagu 設定例](agent-cycle.example.yaml)
+[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Dagu 設定例](../../../tools/goalie/dags/agent-cycle.example.yaml)
 
 ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
 
@@ -14,6 +14,12 @@
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成し、対話では業務係の雛形作成やダミー依頼の投入も選べます。
+Dagu YAML の雛形は `tools/goalie/dags/` の `agent-cycle.example.yaml` と `goalie-harvest.example.yaml` で、ウィザードはここから生成します。
+change-watch、作法フック（hookpack）、個人用スキルはリポジトリ内の各ツールからコピーします。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
+
+SharePoint の同期、Dagu への登録、Copilot アプリの自動実行、Power Automate のフロー、作法フックのプラグイン、業務係の権限決めなど人が行う作業は、番号付きの手順を表示し、対話では Enter で次へ進むまで待ちます。後で行う場合は `s` と Enter でスキップでき、スキップしたことはレポートに残ります。
+`--yes`、`--check`、`--dry-run` と、標準入力が端末でない場合は待たずに手順の表示だけを行います。
+
 提案同期のステップは、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に生成します。
 受け箱だけのハブで提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
@@ -79,7 +85,7 @@ C:/Users/you/Example Org/Muse/
 
 - ブリッジの [change-watch 設定例](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/change-watch.yaml.example) をコピーする。直結方式では `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同期 inbox にそろえ、`settle_sec: 10` を初期値にする。フェッチャ方式はローカル受信フォルダと `settle_sec: 0` を使う。両方式とも `hash: true` と DAG の `--watch sha256` で再コピー時の同一内容を識別する。source は `teams-requests`、consumer は `bridge` にそろえる。
 - ハブの `.copilot-jobs/targets.json` をブリッジと goalie で共有する。Dagu の `TEAMS_BRIDGE_GOALIE_JOB` に `goalie.py` の絶対パス、`TEAMS_BRIDGE_LEDGER` に `submitted.json` の絶対パスを入れる。初回だけ台帳が存在しなければ `{}` を書く。提出後はブリッジが依頼 ID と job ID、受け箱のハブなどを記録する。無効な依頼は DAG の `--log` が指す `invalid.jsonl` で調べる。
-- [DAG 例](agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit`、`export-results` の `--ledger` は同じ `TEAMS_BRIDGE_LEDGER` を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同じ受信フォルダにそろえる。
+- [DAG 例](../../../tools/goalie/dags/agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit`、`export-results` の `--ledger` は同じ `TEAMS_BRIDGE_LEDGER` を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同じ受信フォルダにそろえる。
 - Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`export-results`、`export-proposals`、`import-proposal-decisions`、`goalie-cycle` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。Windows では `export-results` の `--artifact-root` も、事前に作成した成果物フォルダの絶対パスに置換する。
 - 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。独立した `export-results` は受付結果にかかわらず確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。独立した `goalie-cycle` は初期化済みのワークスペース向けで、受け箱だけ使う場合はそのステップを外せる。`agent-cycle.yaml` が毎分呼び出すのは change-watch、`goalie job export-results`、`goalie proposals export` / `import-decisions`、`goalie cycle` で、`goalie harvest` は含まない。
 
@@ -146,7 +152,7 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 `routines.sources` / `routines.skills_dirs` は、必要に応じて人が索引から `policy.json` に写す。ルーティングの同期が更新する設定と索引は、ハブの振り先表とルーティング索引に限る。権限、スキルの書き込み先、承認・自動実行・公開設定、許可リスト、トークン、hooks、Discovery collectors、Dagu 引数や backend 設定は人が管理する。
 
-[毎分の Dagu 例](agent-cycle.example.yaml) では `route-sync` を `submit` と `record-invalid` の後に実行する。同期が失敗した回も、受付の `commit` と結果回収はそれぞれの依存関係に従って進む。同期の失敗は Dagu の履歴で確認できる。
+[毎分の Dagu 例](../../../tools/goalie/dags/agent-cycle.example.yaml) では `route-sync` を `submit` と `record-invalid` の後に実行する。同期が失敗した回も、受付の `commit` と結果回収はそれぞれの依存関係に従って進む。同期の失敗は Dagu の履歴で確認できる。
 
 ## 自律的な発見・提案と成果物
 
@@ -244,7 +250,7 @@ python -B tools/goalie/goalie.py e2e --dir "<ハブ>"
 
 ### 詰まり検知の運用通知
 
-[毎分の Dagu 例](agent-cycle.example.yaml) の `detect-stuck` は、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は DAG の `--threshold-sec` で変更できる。
+[毎分の Dagu 例](../../../tools/goalie/dags/agent-cycle.example.yaml) の `detect-stuck` は、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は DAG の `--threshold-sec` で変更できる。
 
 ```sh
 python -B tools/goalie/goalie.py job detect-stuck --dir "<ハブ>" --outbox "<同期先>/outbox" --threshold-sec 3600
