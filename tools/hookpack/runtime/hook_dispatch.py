@@ -10,6 +10,7 @@
 
 - ① 開始時注入（sessionStart）: このセッションに効く作法と、使えるナレッジ系スキル・マシンを 2KB 以内で渡す
 - 台帳（postToolUse）: ナレッジの検索・記録、next_state.py の遷移、ack を、セッションごとの台帳に残す
+- N1（postToolUse）: active では、探索で見つからなかったときに確認のヒントを返す
 - ③ 終了時検証（preToolUse の goalie job finish / done）: 台帳と報告を突き合わせる（E1〜E5）。
   quiet では止めずに台帳へ残すだけ、active では足りないものを deny で返す（同じ規則は 3 回まで）
 - G0: 台帳・job 印・本パックの設定へのツールによる書き込みは、モードにかかわらず止める
@@ -283,13 +284,14 @@ def new_ledger(mark: dict, sid: str, cwd: Path, client: str) -> dict:
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     return {"version": 1, "job_id": mark["job_id"], "session": sid, "client": client, "cwd": str(cwd),
             "started": now, "updated": now, "searches": [], "records": [], "writes": 0, "machines": {},
-            "acks": [], "denies": {}, "escalated": [], "finish": None, "summary": []}
+            "acks": [], "denies": {}, "escalated": [], "finish": None, "not_found_hints": [], "summary": []}
 
 
 def load_ledger(state: Path, key: str, sid: str, mark: dict, cwd: Path, client: str, adopt: bool = False) -> dict:
     """adopt なら、別の job に結び付いていた台帳をこの job に付け替える（finish の --id が正しい）。"""
     data = read_json(ledger_path(state, key, sid))
     if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("job_id"), str):
+        data.setdefault("not_found_hints", [])
         if data["job_id"] == mark["job_id"]:
             return data
         if adopt:
@@ -350,6 +352,9 @@ def summary_lines(ledger: dict) -> list[str]:
         lines.append("- 作法の確認: 問題なし")
     for rule in ledger["escalated"]:
         lines.append(f"- 作法違反（上限を超えたので止めずに通した）: {rule}")
+    if hints := ledger.get("not_found_hints"):
+        targets = "、".join(hint["target"] for hint in hints)
+        lines.append(f"- 「無い」早合点の注意（N1）: {targets}")
     return lines
 
 
@@ -737,11 +742,45 @@ def record_harness(ledger: dict, command: str, output: str, failed: bool) -> Non
         entry["terminal"] = True
 
 
-def on_post(ledger: dict, payload: dict, cwd: Path, mark: dict) -> None:
+def probe_target(command: str) -> str | None:
+    """単独の探索だけを拾う。ラッパーの中身も同じ規則で確かめる。"""
+    if len(command) > SHELL_MAX:
+        return None
+    wrapper = re.fullmatch(rules()["not_found_wrapper"], command)
+    if wrapper:
+        command = wrapper["script"] or wrapper["exec"]
+    probe = re.fullmatch(rules()["not_found_probe"], command)
+    if not probe:
+        return None
+    # cmd の type はファイル表示。拡張子のある対象は探索とみなさない（python3.12 や node.exe は除く）
+    if command.split(None, 1)[0].lower() == "type" and re.search(
+            rules()["not_found_type_file"], probe["target"], re.I):
+        return None
+    return probe["target"]
+
+
+def not_found_hint(ledger: dict, target: str, output: str, failed: bool) -> str | None:
+    rule = pack()["rules"].get("N1") or {}
+    if rule.get("event") != "post":
+        return None
+    if not failed and output.strip() and not re.search(rules()["not_found_output"], output, re.I):
+        return None
+    hints = ledger["not_found_hints"]
+    limit = int(rule.get("max_hints", 3))
+    if len(hints) >= limit or any(hint["target"].casefold() == target.casefold() for hint in hints):
+        return None
+    hints.append({"target": target, "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    return (f"[作法 N1] 「{target}」が見つからない結果だけで「無い／使えない」と決めず、"
+            "このシェルと普段のシェルの PATH の違い、既知の配置場所（例: ~/.local/bin）、"
+            "ナレッジ検索を確認してから判断してください。")
+
+
+def on_post(ledger: dict, payload: dict, cwd: Path, mark: dict, mode: str) -> str | None:
     name, args = tool_name(payload), tool_args(payload)
     output, failed = tool_output(payload)
     if is_shell(name, args):
         command = command_of(args)
+        target = probe_target(command)
         if not failed:
             for kind, bucket in (("search", "searches"), ("record", "records")):
                 skill = match_skill(command, kind)
@@ -749,12 +788,15 @@ def on_post(ledger: dict, payload: dict, cwd: Path, mark: dict) -> None:
                     ledger[bucket].append({"skill": skill, "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
         record_next_state(ledger, command, output, failed, cwd, mark)
         record_harness(ledger, command, output, failed)
-        if not (re.search(rules()["read_shell"], command) or match_skill(command, "search")
+        if not (target or re.search(rules()["read_shell"], command) or match_skill(command, "search")
                 or re.search(rules()["next_state"], command) or re.search(rules()["finish"], command)
                 or re.search(rules()["ack"], command)):
             ledger["writes"] += 1
+        if target and mode == "active":
+            return not_found_hint(ledger, target, output, failed)
     elif is_write(name, args):
         ledger["writes"] += 1
+    return None
 
 
 # ---------------------------------------------------------------- ③ 終了時検証（E1〜E5）
@@ -936,7 +978,9 @@ def run_hook(event: str, client: str, state: Path, payload: dict) -> str:
     ledger = load_ledger(state, key, sid, mark, cwd, client, adopt=named == mark["job_id"])
     out = ""
     if event == "post":
-        on_post(ledger, payload, cwd, mark)
+        hint = on_post(ledger, payload, cwd, mark, profile["mode"])
+        if hint:
+            out = json.dumps({"additionalContext": hint}, ensure_ascii=False)
     elif event == "pre" and command:
         if ack_hit:
             command = ack_hit[1]
