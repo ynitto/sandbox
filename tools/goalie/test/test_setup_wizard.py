@@ -27,7 +27,9 @@ class SetupWizardTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.home = self.root / "agent home"
-        environment = patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(self.home)})
+        environment = patch.dict(os.environ, {
+            "GOALIE_SETUP_HOME": str(self.home), "APPDATA": str(self.home / "AppData/Roaming"),
+        })
         environment.start()
         self.addCleanup(environment.stop)
         self.hub = self.root / "ハブ with space"
@@ -695,6 +697,133 @@ def ensure_box(box):
         self.assertEqual(raw.read_text(encoding="utf-8"), "Subject: test")
         config = yaml.safe_load((self.root / "change-watch/change-watch.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(config["sources"]), {"teams-requests"})
+
+    def write_obsidian_settings(self, vaults):
+        settings = setup_wizard.obsidian_settings_path(self.home)
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"vaults": vaults}), encoding="utf-8")
+        return settings
+
+    def test_detects_multiple_obsidian_vaults_and_defaults_to_open(self):
+        first, opened = self.root / "First", self.root / "Open Vault"
+        first.mkdir()
+        opened.mkdir()
+        settings = self.write_obsidian_settings({
+            "first": {"path": str(first)},
+            "missing": {"path": str(self.root / "missing"), "open": True},
+            "opened": {"path": str(opened), "open": True},
+        })
+        self.assertEqual(setup_wizard.detect_obsidian_vaults(settings), [(first, False), (opened, True)])
+        for mode in ("--check", "--dry-run"):
+            with self.subTest(mode=mode):
+                before = self.snapshot()
+                output = self.invoke(mode)
+                self.assertIn(f"検出した Obsidian vault 1. {first}", output)
+                self.assertIn(f"検出した Obsidian vault 2. {opened}", output)
+                self.assertIn(f"選んだ Obsidian 接続先（予定） {opened}", output)
+                self.assertEqual(self.snapshot(), before)
+
+        note = opened / "existing.md"
+        note.write_text("original", encoding="utf-8")
+        output = self.invoke("--yes")
+        self.assertIn(f"書き込み先フォルダ {opened / 'llm-wiki'}", output)
+        self.assertEqual(note.read_text(encoding="utf-8"), "original")
+        self.assertFalse((first / "llm-wiki").exists())
+        self.assertEqual({p.name for p in (opened / "llm-wiki").iterdir()}, set(setup_wizard.WIKI_DIRS))
+        self.assertTrue((self.root / "knowledge/persona").is_dir())
+        for agent in (".copilot", ".kiro"):
+            agent_home = self.home / agent
+            configs = json.loads((agent_home / "skill-registry.json").read_text(encoding="utf-8"))["skill_configs"]
+            self.assertEqual(configs["obsidian-use"], {
+                "vault": str(opened), "vault_name": opened.name, "wiki_dir": "llm-wiki",
+            })
+            self.assertEqual(configs["ltm-use"], {"backend": "obsidian"})
+            self.assertEqual(configs["wiki-use"], {"backend": "obsidian"})
+            self.assertTrue((agent_home / "skills/obsidian-use/scripts/vault.py").is_file())
+
+    def test_obsidian_preserves_folder_backend_and_existing_vault_settings(self):
+        vault, existing = self.root / "Explicit", self.root / "Configured"
+        vault.mkdir()
+        existing.mkdir()
+        registry = self.home / ".copilot/skill-registry.json"
+        registry.parent.mkdir(parents=True)
+        folder = {"backend": "folder", "store_root": str(self.root / "manual")}
+        registry.write_text(json.dumps({"skill_configs": {
+            "ltm-use": folder, "obsidian-use": {"vault": str(existing), "wiki_dir": "custom"},
+        }}), encoding="utf-8")
+        output = self.invoke("--obsidian-vault", str(vault), "--obsidian-wiki-dir", "notes/wiki")
+        self.assertIn("ltm-use は既存のフォルダストア設定を保持します", output)
+        configs = json.loads(registry.read_text(encoding="utf-8"))["skill_configs"]
+        self.assertEqual(configs["ltm-use"], folder)
+        self.assertEqual(configs["wiki-use"], {"backend": "obsidian"})
+        self.assertEqual(configs["obsidian-use"], {
+            "vault": str(existing), "vault_name": existing.name, "wiki_dir": "custom",
+        })
+        self.assertTrue((existing / "custom/memory").is_dir())
+        self.assertTrue((vault / "notes/wiki/memory").is_dir())
+        for agent in (".copilot", ".kiro"):
+            self.assertTrue((self.home / agent / "skills/obsidian-use/scripts/vault.py").is_file())
+
+    def test_no_obsidian_uses_folder_store_even_with_a_vault(self):
+        vault = self.root / "Vault"
+        vault.mkdir()
+        self.write_obsidian_settings({"vault": {"path": str(vault), "open": True}})
+        output = self.invoke("--yes", "--no-obsidian")
+        self.assertIn("Obsidian の自動検出は無効", output)
+        self.assertFalse((vault / "llm-wiki").exists())
+        self.assert_folder_store()
+
+    def test_missing_or_unreadable_obsidian_settings_use_folder_store(self):
+        settings = setup_wizard.obsidian_settings_path(self.home)
+        for content in (None, b"\xffbroken"):
+            with self.subTest(content=content):
+                if content is not None:
+                    settings.parent.mkdir(parents=True, exist_ok=True)
+                    settings.write_bytes(content)
+                output = self.invoke("--yes")
+                self.assertIn("Obsidian vault が見つかりませんでした", output)
+                self.assertIn("--obsidian-vault PATH", output)
+                self.assert_folder_store()
+
+    def assert_folder_store(self):
+        for agent in (".copilot", ".kiro"):
+            registry = self.home / agent / "skill-registry.json"
+            configs = json.loads(registry.read_text(encoding="utf-8"))["skill_configs"]
+            self.assertNotIn("obsidian-use", configs)
+            for name in ("ltm-use", "wiki-use"):
+                self.assertEqual(configs[name], {"backend": "folder", "store_root": str(self.root / "knowledge")})
+        self.assertTrue((self.root / "knowledge/memory").is_dir())
+
+    def test_obsidian_selection_accepts_numbers_and_folder_store(self):
+        vault = self.root / "Vault"
+        vault.mkdir()
+        self.write_obsidian_settings({"vault": {"path": str(vault)}})
+        wizard = self.human_wizard()
+        wizard.args.obsidian_vault = None
+        wizard.args.no_obsidian = False
+        with patch.object(sys.stdin, "isatty", return_value=True), redirect_stdout(io.StringIO()):
+            with patch("builtins.input", side_effect=["bad", "1"]):
+                self.assertEqual(wizard.select_obsidian_vault(), vault)
+            with patch("builtins.input", return_value="0"):
+                self.assertIsNone(wizard.select_obsidian_vault())
+        self.assertIn("  - 0. 使わない（フォルダストア）", wizard.lines)
+
+    def test_obsidian_noninteractive_without_yes_applies_folder_store_and_copies_skills(self):
+        vault = self.root / "Vault"
+        vault.mkdir()
+        self.write_obsidian_settings({"vault": {"path": str(vault)}})
+        output = self.invoke()
+        self.assertIn(f"検出した Obsidian vault 1. {vault}", output)
+        self.assertIn("自動検出した Obsidian vault への接続を見送ります", output)
+        self.assertIn("--yes または --obsidian-vault PATH", output)
+        self.assertNotIn("Obsidian の接続先を番号で選んでください", output)
+        self.assertFalse((vault / "llm-wiki").exists())
+        self.assert_folder_store()
+        for agent in (".copilot", ".kiro"):
+            skills_dir = self.home / agent / "skills"
+            for name in setup_wizard.PERSONAL_SKILLS:
+                self.assertTrue((skills_dir / name / "SKILL.md").is_file())
+            self.assertFalse((skills_dir / "obsidian-use").exists())
 
     def test_knowledge_keeps_legacy_wiki_and_obsidian_backend(self):
         self.invoke("--yes")

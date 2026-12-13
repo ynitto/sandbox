@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
@@ -36,7 +37,7 @@ DISCIPLINE_EVENTS = {"sessionStart": "start", "preToolUse": "pre", "postToolUse"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
 PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
-KNOWLEDGE_DIRS = ("persona", "memory", "atom", "topic", "memo", "shared", "meta")
+WIKI_DIRS = ("memory", "atom", "topic", "memo", "shared", "meta")
 REPORT_HEADING = "# パーソナルエージェント初期設定レポート\n"
 
 
@@ -54,6 +55,48 @@ def read_object(path: Path, default: dict | None = None) -> dict:
     if not isinstance(data, dict):
         raise ValueError(f"JSON オブジェクトが必要です ({path})")
     return data
+
+
+def obsidian_settings_path(home: Path) -> Path | None:
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        return Path(appdata) / "obsidian/obsidian.json" if appdata else None
+    base = home / "Library/Application Support" if sys.platform == "darwin" else home / ".config"
+    return base / "obsidian/obsidian.json"
+
+
+def detect_obsidian_vaults(settings: Path | None) -> list[tuple[Path, bool]]:
+    if settings is None:
+        return []
+    try:
+        vaults = read_object(settings).get("vaults")
+    except (OSError, ValueError, RecursionError):
+        return []
+    if not isinstance(vaults, dict):
+        return []
+    found = {}
+    for entry in vaults.values():
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) or not entry["path"].strip():
+            continue
+        try:
+            path = Path(entry["path"]).expanduser()
+            if not path.is_absolute() or not path.is_dir():
+                continue
+            path = path.resolve()
+        except (OSError, ValueError, RuntimeError):
+            continue
+        found[path] = found.get(path, False) or entry.get("open") is True
+    return list(found.items())
+
+
+def obsidian_wiki_path(vault: Path, wiki_dir: str) -> Path:
+    relative = Path(wiki_dir)
+    if not relative.parts or relative.anchor or ".." in relative.parts:
+        raise ValueError("wiki_dir には vault 内の相対フォルダを指定してください")
+    wiki = vault / relative
+    if wiki.resolve() != wiki:
+        raise ValueError(f"Wiki の書き込み先にリンクは使えません ({wiki})")
+    return wiki
 
 
 def json_text(data: dict) -> str:
@@ -359,9 +402,11 @@ class Wizard:
             self.generated = {}
 
     def ask(self, label: str, default: str) -> str:
-        if self.interactive:
-            return input(f"{label} [{default or '未指定'}] ").strip() or default
-        return default
+        if not self.interactive or sys.stdin is None:
+            return default
+        if not sys.stdin.isatty():
+            return sys.stdin.readline().strip() or default
+        return input(f"{label} [{default or '未指定'}] ").strip() or default
 
     def ask_path(self, label: str, explicit, default: Path | None, key: str = "") -> Path | None:
         if explicit is not None:
@@ -907,7 +952,41 @@ class Wizard:
             ready = present and ready
         return ready
 
-    def skill_registry_update(self, path: Path, defaults: dict) -> dict | None:
+    def select_obsidian_vault(self) -> Path | None:
+        if self.args.no_obsidian:
+            self.note("Obsidian の自動検出は無効です。")
+            return None
+        if self.args.obsidian_vault is not None:
+            vault = path_for(self.args.obsidian_vault)
+            if not vault.is_dir():
+                raise ValueError(f"指定された Obsidian vault が見つかりません ({vault})")
+            return vault
+        vaults = detect_obsidian_vaults(obsidian_settings_path(self.home))
+        if not vaults:
+            self.note("Obsidian vault が見つかりませんでした。未設定のスキルにはフォルダストアを使います。")
+            self.note("後から --obsidian-vault PATH を指定して再実行すると vault の設定を追加できます。"
+                      "既存の backend=folder は保持するため、切り替える場合は対象スキルの backend 設定を見直してください。")
+            return None
+        default = next((index for index, (_, opened) in enumerate(vaults, 1) if opened), 1)
+        for index, (vault, opened) in enumerate(vaults, 1):
+            self.note(f"検出した Obsidian vault {index}. {vault}{'（開いている）' if opened else ''}")
+        if not self.interactive or sys.stdin is None or not sys.stdin.isatty():
+            if not self.read_only and not self.args.yes:
+                self.note("標準入力が端末ではないため、自動検出した Obsidian vault への接続を見送ります。")
+                self.note("--yes または --obsidian-vault PATH を指定して再実行すると vault の接続設定を追加できます。"
+                          "既存の backend=folder は保持するため、切り替える場合は対象スキルの backend 設定を見直してください。")
+                return None
+            return vaults[default - 1][0]
+        self.note("0. 使わない（フォルダストア）")
+        choices = {str(index): vault for index, (vault, _) in enumerate(vaults, 1)}
+        choices["0"] = None
+        while True:
+            choice = self.ask("Obsidian の接続先を番号で選んでください", str(default))
+            if choice in choices:
+                return choices[choice]
+            self.note("表示された選択肢の番号を入力してください。")
+
+    def skill_registry_update(self, path: Path, defaults: dict) -> tuple[dict, bool]:
         info = path_stat(path)
         if info is not None and not stat.S_ISREG(info.st_mode):
             raise ValueError("通常のファイルが必要です")
@@ -924,66 +1003,109 @@ class Wizard:
                     and "backend" not in config and "store_root" not in config):
                 continue  # 既存 Wiki の移行は wiki_migrate.py で行う。
             missing = {key: value for key, value in default.items() if key not in config}
-            if config.get("backend") == "obsidian":
-                missing.pop("store_root", None)
+            if name == "obsidian-use" and "vault_name" in missing:
+                vault = config.get("vault", default["vault"])
+                if isinstance(vault, str) and vault.strip():
+                    missing["vault_name"] = path_for(vault).name
+            if name in ("ltm-use", "wiki-use"):
+                if "backend" not in config and "store_root" in config:
+                    missing["backend"] = "folder"
+                if config.get("backend", missing.get("backend")) == "obsidian":
+                    missing.pop("store_root", None)
             if missing:
                 config.update(missing)
                 changed = True
-        return data if changed else None
+        return data, changed
 
-    def configure_skill_registry(self, path: Path, defaults: dict) -> str:
-        try:
-            update = self.skill_registry_update(path, defaults)
-        except (OSError, ValueError, RecursionError) as error:
-            self.note(f"{path} を読み込めないため保持します ({error})。")
-            return "要確認"
-        if update is None:
-            return "済"
-        if self.read_only:
-            return "実行予定" if self.args.dry_run else "未設定"
+    def configure_skill_registry(self, path: Path, defaults: dict, preview: bool) -> str:
         lock = path.with_name(path.name + ".lock")
-        if lock.is_symlink():
+        if not preview and lock.is_symlink():
             raise ValueError(f"ロックファイルにシンボリックリンクは使えません ({lock})")
-        with self.runner.result_export_lock(lock, blocking=True):
+        guard = nullcontext() if preview else self.runner.result_export_lock(lock, blocking=True)
+        with guard:
             try:
-                update = self.skill_registry_update(path, defaults)
+                data, changed = self.skill_registry_update(path, defaults)
             except (OSError, ValueError, RecursionError) as error:
                 self.note(f"{path} を読み込めないため保持します ({error})。")
                 return "要確認"
-            if update is not None:
-                self.runner.write_export_json(path, update)
+            ready = True
+            if "obsidian-use" in defaults:
+                configs = data["skill_configs"]
+                obsidian = configs["obsidian-use"]
+                if not all(isinstance(obsidian[key], str) and obsidian[key].strip()
+                           for key in ("vault", "wiki_dir")):
+                    raise ValueError(f"{path} の obsidian-use.vault と wiki_dir を確認してください")
+                vault = path_for(obsidian["vault"])
+                if not vault.is_dir():
+                    raise ValueError(f"{path} の Obsidian vault が見つかりません ({vault})")
+                wiki = obsidian_wiki_path(vault, obsidian["wiki_dir"])
+                self.note(f"{path} の Obsidian 接続先 {vault}、書き込み先フォルダ {wiki}。")
+                folders = [wiki, *(wiki / name for name in WIKI_DIRS)]
+                use_local_store = False
+                for name in ("ltm-use", "wiki-use"):
+                    config = configs[name]
+                    if config.get("backend") == "folder":
+                        self.note(f"{path} の {name} は既存のフォルダストア設定を保持します"
+                                  f"（backend=folder、書き込み先フォルダ {config['store_root']}）。")
+                        use_local_store |= config["store_root"] == defaults[name]["store_root"]
+                if use_local_store:
+                    folders.extend(Path(defaults["ltm-use"]["store_root"]) / name for name in WIKI_DIRS)
+                for folder in folders:
+                    present = check_skill_directory(folder) if preview else self.skill_directory(folder)
+                    ready = present and ready
+            if preview and (changed or not ready):
+                return "未設定" if self.args.check else "実行予定"
+            if changed:
+                self.runner.write_export_json(path, data)
         return "済"
 
     def install_skills(self) -> str:
         source = REPO / ".github/skills"
         knowledge = self.root / "knowledge"
+        vault = self.select_obsidian_vault()
+        preview = self.read_only
+        skills = PERSONAL_SKILLS
         defaults = {
             "persona-use": {"persona_home": str(knowledge / "persona")},
             "ltm-use": {"backend": "folder", "store_root": str(knowledge)},
             "wiki-use": {"backend": "folder", "store_root": str(knowledge)},
         }
+        if vault is not None:
+            wiki_dir = self.args.obsidian_wiki_dir
+            wiki = obsidian_wiki_path(vault, wiki_dir)
+            self.note(f"選んだ Obsidian 接続先{'（予定）' if preview else ''} {vault}。"
+                      f"新規設定の書き込み先フォルダ {wiki}。")
+            defaults["obsidian-use"] = {"vault": str(vault), "vault_name": vault.name, "wiki_dir": wiki_dir}
+            for name in ("ltm-use", "wiki-use"):
+                defaults[name]["backend"] = "obsidian"
+            skills += ("obsidian-use",)
+        else:
+            self.note(f"フォルダストアの書き込み先フォルダ {knowledge.as_posix()}。")
+            self.note(f"フォルダストアの既定索引は正本の外です。ltm-use は {knowledge.with_name('knowledge.ltm-index')}、知識ストア CLI は {knowledge.with_name('knowledge.knowledge-index')} を使います。")
         agents = (self.home / ".copilot", self.home / ".kiro")
         require_sources(
-            "個人用スキルのコピー元", [source / name for name in PERSONAL_SKILLS],
-            f"リポジトリの .github/skills（{', '.join(PERSONAL_SKILLS)}）も含めて取得してから再実行してください。",
+            "個人用スキルのコピー元", [source / name for name in skills],
+            f"リポジトリの .github/skills（{', '.join(skills)}）も含めて取得してから再実行してください。",
         )
-        self.note(f"ナレッジ用フォルダ {knowledge.as_posix()} に {', '.join(KNOWLEDGE_DIRS)} を用意します。")
-        self.note(f"フォルダストアの既定索引は正本の外です。ltm-use は {knowledge.with_name('knowledge.ltm-index')}、知識ストア CLI は {knowledge.with_name('knowledge.knowledge-index')} を使います。")
+        persona = knowledge / "persona"
+        self.note(f"persona の書き込み先フォルダ {persona}。")
         self.note("フォルダセッションは persona-use で本人の嗜好、ltm-use で再利用できる手順・判断、wiki-use で概念や外部知識を検索・記録します。")
         for agent in agents:
-            self.note(f"{', '.join(PERSONAL_SKILLS)} → {(agent / 'skills').as_posix()}。")
-            self.note(f"{(agent / 'skill-registry.json').as_posix()} に persona_home、ltm-use と wiki-use の backend と store_root の不足分を補います。設定済みの Obsidian backend と旧形式 Wiki の保存先を尊重します。")
+            self.note(f"{', '.join(skills)} → {(agent / 'skills').as_posix()}。")
+            self.note(f"{agent / 'skill-registry.json'} にナレッジ設定の不足分を補います。")
         ready = self.skill_directory(knowledge)
-        for name in KNOWLEDGE_DIRS:
-            ready = self.skill_directory(knowledge / name) and ready
+        ready = self.skill_directory(persona) and ready
+        if vault is None:
+            for name in WIKI_DIRS:
+                ready = self.skill_directory(knowledge / name) and ready
         registry_statuses = []
         for agent in agents:
             self.skill_directory(agent)
             skills_dir = agent / "skills"
             self.skill_directory(skills_dir)
-            for name in PERSONAL_SKILLS:
+            for name in skills:
                 ready = self.copy_skill(source / name, skills_dir / name) and ready
-            registry_statuses.append(self.configure_skill_registry(agent / "skill-registry.json", defaults))
+            registry_statuses.append(self.configure_skill_registry(agent / "skill-registry.json", defaults, preview))
         if "要確認" in registry_statuses:
             return "要確認"
         if self.read_only and (not ready or any(status != "済" for status in registry_statuses)):
@@ -1312,6 +1434,10 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="実行予定の表示のみ")
     parser.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分）")
     parser.add_argument("--yes", action="store_true", help="既定値で自動設定")
+    obsidian = parser.add_mutually_exclusive_group()
+    obsidian.add_argument("--obsidian-vault", help="接続する Obsidian vault のパス")
+    obsidian.add_argument("--no-obsidian", action="store_true", help="Obsidian vault の自動検出を無効にする")
+    parser.add_argument("--obsidian-wiki-dir", default="llm-wiki", help="vault 内の Wiki フォルダ（既定 llm-wiki）")
     parser.add_argument("--root-dir", help="ローカル設定のルートフォルダ")
     parser.add_argument("--change-watch-path", help="既存の change-watch 実行ファイルまたは .pyz")
     parser.add_argument("--goalie-path", help="既存の goalie.py またはそのディレクトリ")
