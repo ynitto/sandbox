@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ import time
 import zipfile
 
 import runner
+from discovery import WORK
 
 HERE = Path(__file__).resolve().parent
 WATCH = HERE.parent / "change-watch"
@@ -1426,6 +1428,62 @@ def table(headers, rows):
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
+def plain_stat(info, check):
+    return check(info.st_mode) and not getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def work_mailboxes(workspace):
+    """稼働中の仕事フォルダ直下の JSON の件数・最古の更新時刻。本文や状態索引は読まない。"""
+    meta = workspace / WORK
+    if not (plain_stat(workspace.lstat(), stat.S_ISDIR) and plain_stat(meta.lstat(), stat.S_ISDIR)
+            and plain_stat((meta / "workspace.json").lstat(), stat.S_ISREG)):
+        raise ValueError("--workspace には Goalie のワークスペースを指定してください")
+    counts = {"inbox": (0, None), "outbox": (0, None)}
+    works = meta / "works"
+    try:
+        if not plain_stat(works.lstat(), stat.S_ISDIR):
+            return dict.fromkeys(counts)
+        with os.scandir(works) as entries:
+            folders = [Path(entry.path) for entry in entries
+                       if re.fullmatch(r"w[1-9][0-9]*", entry.name) and entry.is_dir(follow_symlinks=False)]
+    except OSError:
+        return dict.fromkeys(counts)
+    for folder in folders:
+        for name, value in counts.items():
+            if value is None:
+                continue
+            count, oldest = value
+            mailbox = folder / name
+            try:
+                if not (plain_stat(folder.lstat(), stat.S_ISDIR) and plain_stat(mailbox.lstat(), stat.S_ISDIR)):
+                    counts[name] = None
+                    continue
+                with os.scandir(mailbox) as entries:
+                    for entry in entries:
+                        if not entry.name.endswith(".json"):
+                            continue
+                        info = entry.stat(follow_symlinks=False)
+                        if plain_stat(info, stat.S_ISREG):
+                            count += 1
+                            oldest = info.st_mtime if oldest is None else min(oldest, info.st_mtime)
+                counts[name] = count, oldest
+            except OSError:
+                counts[name] = None
+    return counts
+
+
+def mailbox_card(mailboxes, now):
+    rows = []
+    for name, value in mailboxes.items():
+        if value is None:
+            rows.append((name, "未確認", "—"))
+        else:
+            count, oldest = value
+            rows.append((name, str(count), duration(now - oldest) if oldest is not None else "—"))
+    body = table((("フォルダ", ""), ("JSON件数", "num"), ("最古の更新から", "")), rows)
+    return card("仕事の inbox / outbox", "未アーカイブの仕事を集計。ファイル名と本文は表示しません。", "", body)
+
+
 def status_html(data, now, threshold):
     queue, recent, credits = data["queue"], data["recent"], data["credits"]
     stuck = sum(row["elapsed"] >= threshold for row in queue)
@@ -1448,6 +1506,8 @@ def status_html(data, now, threshold):
         sections.append(card("対応が必要", "承認や入力を待っている依頼だけを表示します。",
                              badge(f"{len(action_rows)} 件", "warn"), action_body))
     sections.append(card("待ち行列", oldest, queue_badge, queue_body))
+    if "work_mailboxes" in data:
+        sections.append(mailbox_card(data["work_mailboxes"], now))
 
     failed = sum(row["outcome"] == "failed" for row in recent)
     recent_body = table(
@@ -1510,7 +1570,10 @@ def status_page(args):
         if output.is_symlink() or (output.exists() and STATUS_MARKER not in output.read_text(encoding="utf-8", errors="replace")):
             raise ValueError(f"このコマンドで作ったものではないファイルがあります ({output})。--output で別の場所を指定してください")
         now = time.time()
-        page = status_html(status_data(box, now, args.last, args.days), now, args.threshold_sec)
+        data = status_data(box, now, args.last, args.days)
+        if args.workspace:
+            data["work_mailboxes"] = work_mailboxes(Path(args.workspace).expanduser().absolute())
+        page = status_html(data, now, args.threshold_sec)
         output.parent.mkdir(parents=True, exist_ok=True)
         temporary = output.with_name(f".{output.name}.{os.getpid()}.tmp")
         temporary.write_text(page, encoding="utf-8", newline="\n")

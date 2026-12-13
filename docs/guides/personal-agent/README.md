@@ -324,6 +324,8 @@ python -B tools/goalie/goalie.py status-page --dir "<ハブ>"
 
 成果物には依頼 ID、処理状況、クレジット消費が含まれる。運用者だけがアクセスできる Dagu で使い、成果物置き場を共有・同期しない。軽い受け箱一覧だけなら [Markdown の例](../../../tools/goalie/dags/goalie-job-status.example.yaml) を使う。
 
+**仕事側の inbox/outbox も見る:** 状態ページに `--workspace "<Goalie ワークスペース>"` を足す。Dagu の例では `args` に `--workspace` とパスを別々の行で追加する。未アーカイブの `.goalie/works/wN/` にある `inbox` と `outbox` の直下の JSON 件数と、最も古いファイルの更新からの経過をそれぞれ集計する。本文、ファイル名、仕事の名前は出さない。読めないフォルダがある場合は 0 件でなく「未確認」と表示する。Teams/SharePoint の同期 inbox/outbox やアーカイブは対象外。
+
 ### 実環境での疎通確認
 
 1. ダミーの依頼 JSON を同期 inbox に 1 件置き、ファイルが落ち着いてから Dagu を 1 回実行する。`submitted.json` とハブの `.copilot-jobs/pending/` を確認する。

@@ -4969,6 +4969,7 @@ def build_parser() -> argparse.ArgumentParser:
     page = sub.add_parser("status-page", help="待ち行列・直近の実行・クレジット消費の状態ページを HTML で書き出す")
     page.add_argument("--dir", required=True, help="ハブフォルダ")
     page.add_argument("--box", help="受け箱の場所（既定は ハブ/.copilot-jobs）")
+    page.add_argument("--workspace", help="仕事の inbox / outbox を併記する Goalie ワークスペース")
     page.add_argument("--output", help="出力する HTML（既定は 受け箱/status.html）")
     page.add_argument("--last", type=int, default=10, help="直近の実行の表示件数")
     page.add_argument("--days", type=int, default=7, help="クレジット消費を表示する日数")
