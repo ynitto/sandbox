@@ -1024,6 +1024,10 @@ def backup(args):
     created = False
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        print(f"バックアップを作れません — {error}", file=sys.stderr)
+        return 1
+    try:
         stream = output.open("xb")
         created = True
         with stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
