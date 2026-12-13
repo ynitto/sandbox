@@ -19,6 +19,7 @@ WIZARD = Path(__file__).resolve().parents[1] / "setup_wizard.py"
 sys.path.insert(0, str(WIZARD.parent))
 
 import setup_wizard  # noqa: E402
+import runner  # noqa: E402
 
 
 class SetupWizardTests(unittest.TestCase):
@@ -385,6 +386,25 @@ def ensure_box(box):
                     "  - テストの作業 1. 一つ目をします。",
                     "  - テストの作業 2. 二つ目をします。",
                 ])
+
+    def test_sync_setup_defers_missing_onedrive_folder_until_it_exists(self):
+        wizard = self.human_wizard()
+        wizard.root = self.root
+        wizard.args.sync_dir = str(self.sync)
+        wizard.set_hub(self.hub)
+        wizard.runner = runner
+        with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(io.StringIO()):
+            for answer, error in (("s", None), (None, EOFError), ("", None)):
+                with self.subTest(answer=answer, error=error), \
+                        patch("builtins.input", return_value=answer, side_effect=error):
+                    self.assertEqual(wizard.sync_setup(), "手動")
+                    self.assertFalse(self.sync.exists())
+                    self.assertIsNone(wizard.sync)
+                    self.assertNotIn("sync", wizard.completed)
+            self.sync.mkdir()
+            with patch("builtins.input", return_value=""):
+                self.assertEqual(wizard.sync_setup(), "済")
+                self.assertTrue(all((self.sync / name).is_dir() for name in setup_wizard.SYNC_DIRS))
 
     def test_power_automate_waits_once_and_stays_manual(self):
         wizard = self.human_wizard()
