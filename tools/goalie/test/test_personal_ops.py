@@ -641,6 +641,46 @@ class PersonalOpsTest(unittest.TestCase):
             (self.box / "results" / f"{job}.md").write_text("status: ok\n", encoding="utf-8")
         self.assertNotIn("<h3>対応が必要</h3>", page())
 
+    def test_status_page_optionally_counts_work_mailboxes_without_content(self):
+        ws = self.root / "PRIVATE_WORKSPACE"
+        ws.mkdir()
+        now = time.time()
+        goalie.init_workspace(ws, "PRIVATE_WORKSPACE_NAME", now)
+        for ident in ("w1", "w2"):
+            for name in ("inbox", "outbox"):
+                (goalie.work_dir(ws, ident) / name).mkdir(parents=True)
+        path = goalie.work_dir(ws, "w1") / "inbox" / "PRIVATE_FILE_NAME.json"
+        path.write_text("PRIVATE_BODY", encoding="utf-8")
+        os.utime(path, (now - 7200, now - 7200))
+        (goalie.work_dir(ws, "w2") / "outbox" / "proposal.json").write_text("not parsed", encoding="utf-8")
+        (goalie.work_dir(ws, "w1") / "inbox" / "ignored.tmp").touch()
+        (goalie.work_dir(ws, "w1") / "outbox" / "directory.json").mkdir()
+        archive = ws / goalie.WORK / "archive" / "w8" / "inbox"
+        archive.mkdir(parents=True)
+        (archive / "archived.json").touch()
+        before = self.snapshot()
+
+        output = self.root / "status.html"
+        with patch.object(personal_ops.time, "time", return_value=now):
+            code, message = self.cli("status-page", "--dir", self.hub, "--output", output, "--workspace", ws)
+        self.assertEqual(code, 0, message)
+        rendered = output.read_text(encoding="utf-8")
+        self.assertIn("仕事の inbox / outbox", rendered)
+        self.assertIn('<td class="">inbox</td><td class="num">1</td><td class="">2 時間</td>', rendered)
+        self.assertIn('<td class="">outbox</td><td class="num">1</td>', rendered)
+        for value in ("PRIVATE_WORKSPACE", "PRIVATE_BODY", "PRIVATE_FILE_NAME", "proposal.json"):
+            self.assertNotIn(value, rendered)
+        output.unlink()
+        self.assertEqual(before, self.snapshot())
+
+        (goalie.work_dir(ws, "w2") / "inbox").rmdir()
+        code, message = self.cli("status-page", "--dir", self.hub, "--output", output, "--workspace", ws)
+        self.assertEqual(code, 0, message)
+        self.assertIn('<td class="">inbox</td><td class="num">未確認</td>', output.read_text(encoding="utf-8"))
+        code, message = self.cli("status-page", "--dir", self.hub, "--output", output)
+        self.assertEqual(code, 0, message)
+        self.assertNotIn("仕事の inbox / outbox", output.read_text(encoding="utf-8"))
+
     def test_status_page_is_local_and_omits_private_text(self):
         runner.save_targets(self.box, {"targets": {}, "engine_switch": {"kiro": {"daily_credit_limit": 10}}})
         waiting = runner.submit(self.box, "依頼本文", label="private-label")
