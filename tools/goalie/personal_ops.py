@@ -41,14 +41,18 @@ HIDDEN_PATTERNS = {
 CODE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 OUTBOX_SECRET_SUFFIXES = HIDDEN_SCAN_SUFFIXES | {".log"}
 OUTBOX_SECRET_PATTERNS = {
-    "sk-": re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
-    "GitHub トークン": re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"),
-    "AWS アクセスキー": re.compile(r"\bAKIA[A-Z0-9]{16}\b"),
-    "Google API キー": re.compile(r"\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
-    "Slack トークン": re.compile(r"\bxox[baprs]-[A-Za-z0-9_-]{10,}"),
+    "sk-": re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}"),
+    "GitHub トークン": re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"),
+    "AWS アクセスキー": re.compile(r"(?<![A-Za-z0-9])AKIA[A-Z0-9]{16}\b"),
+    "Google API キー": re.compile(r"(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
+    "Slack トークン": re.compile(r"(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9_-]{10,}"),
     "秘密鍵ヘッダー": re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"),
 }
-OUTBOX_SECRET_DUMMY = re.compile(r"<[^<>]+>|x{4,}|example|dummy|placeholder|your-|changeme", re.IGNORECASE)
+OUTBOX_SECRET_DUMMY = re.compile(
+    r"<[^<>]+>|(?:sk-)?x{4,}|example|dummy|placeholder|your-[\w-]+|changeme|"
+    r"AKIAIOSFODNN7EXAMPLE|ghp_dummy0123456789012345",
+    re.IGNORECASE,
+)
 
 
 def require(condition, message):
@@ -370,7 +374,7 @@ def outbox_secret_types(line):
     found = False
     for kind, pattern in OUTBOX_SECRET_PATTERNS.items():
         for match in pattern.finditer(line):
-            if (OUTBOX_SECRET_DUMMY.search(match[0])
+            if (OUTBOX_SECRET_DUMMY.fullmatch(match[0])
                     or (line[match.start() - 1:match.start()] == "<"
                         and line[match.end():match.end() + 1] == ">")):
                 continue
@@ -385,22 +389,34 @@ def outbox_secret_types(line):
         if value.startswith("#"):
             return
         value = value.strip('"\'').strip()
-        if value and not ENV_REFERENCE.fullmatch(value) and not OUTBOX_SECRET_DUMMY.search(value):
+        if value and not ENV_REFERENCE.fullmatch(value) and not OUTBOX_SECRET_DUMMY.fullmatch(value):
             yield "秘密情報の代入"
 
 
 def outbox_secret_check(sync):
     findings = []
     issues = []
+
+    def record(finding):
+        findings.append(finding)
+        if len(findings) >= HIDDEN_SCAN_MAX_FINDINGS:
+            findings.append(f"検出 {HIDDEN_SCAN_MAX_FINDINGS} 件で走査を打ち切りました")
+            require(False, "\n  " + "\n  ".join(findings + issues))
+
     try:
         with os.scandir(sync / "outbox") as entries:
             for index, entry in enumerate(entries):
                 if index >= HIDDEN_SCAN_MAX_ENTRIES:
                     issues.append(f"outbox は走査上限の {HIDDEN_SCAN_MAX_ENTRIES} 項目を超えています")
                     break
+                name_kinds = list(outbox_secret_types(entry.name))
+                if name_kinds:
+                    label = f"outbox/（走査順 {index + 1}、ファイル名非表示）"
+                    record(f"{label} (ファイル名に {'、'.join(name_kinds)})")
+                else:
+                    label = f"outbox/{entry.name!r}"
                 if Path(entry.name).suffix.lower() not in OUTBOX_SECRET_SUFFIXES:
                     continue
-                label = f"outbox/{entry.name!r}"
                 try:
                     if not entry.is_file(follow_symlinks=False):
                         continue
@@ -412,12 +428,17 @@ def outbox_secret_check(sync):
                 if len(data) > HIDDEN_SCAN_MAX_BYTES:
                     issues.append(f"{label} は先頭 {HIDDEN_SCAN_MAX_BYTES} バイトのみ走査しました")
                     data = data[:HIDDEN_SCAN_MAX_BYTES]
-                for number, line in enumerate(data.decode("utf-8-sig", errors="replace").splitlines(), 1):
+                try:
+                    content = data.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    content = data.decode("utf-8-sig", errors="replace")
+                    issues.append(f"{label} はテキストとして全体を走査できません")
+                else:
+                    if "\x00" in content:
+                        issues.append(f"{label} はテキストとして全体を走査できません")
+                for number, line in enumerate(content.splitlines(), 1):
                     for kind in outbox_secret_types(line):
-                        findings.append(f"{label}:{number} ({kind})")
-                        if len(findings) >= HIDDEN_SCAN_MAX_FINDINGS:
-                            findings.append(f"検出 {HIDDEN_SCAN_MAX_FINDINGS} 件で走査を打ち切りました")
-                            require(False, "\n  " + "\n  ".join(findings + issues))
+                        record(f"{label}:{number} ({kind})")
     except OSError:
         issues.append("outbox を走査できません")
     require(not (findings or issues), "\n  " + "\n  ".join(findings + issues))
@@ -484,7 +505,8 @@ def doctor(args):
     check("同期フォルダ", "--sync-dir と OneDrive のローカル保持・アクセス設定を確認してください。", sync_check)
     check("不可視指示", "同期フォルダと該当ファイルの出所を確認し、不審な指示は処理前に手動で隔離または修正してください。",
           lambda: hidden_content_check(sync))
-    check("outbox秘密情報", "該当するキーを失効・再発行し、outbox から該当箇所を除去してから再投入してください。",
+    check("outbox秘密情報",
+          "検出したキーは失効・再発行し、outbox から除去してください。走査できない項目は形式やアクセスを確認してください。",
           lambda: outbox_secret_check(sync))
     check("targets.json", "job route-sync または宛先表の編集で振り先と既定値を修正してください。",
           lambda: targets_check(box, hub))
@@ -872,21 +894,19 @@ def drift(args):
         except OSError as error:
             incomplete += 1
             print(f"比較不可 {label} ({path}) — {error}", file=sys.stderr)
-            continue
-        print(f"{state} {label} ({path})")
-        if state == "一致":
-            pass
         else:
-            found += 1
-            print(f"  対処 {DRIFT_FIX[state]}")
-            if current is not None and args.max_lines:
-                lines = list(difflib.unified_diff(
-                    current.splitlines(), normalized_text(expected).splitlines(),
-                    "現在のファイル", "ウィザードの生成物", lineterm="", n=1))
-                for line in lines[:args.max_lines]:
-                    print(f"  {line}")
-                if len(lines) > args.max_lines:
-                    print(f"  …（残り {len(lines) - args.max_lines} 行。--max-lines で表示行数を変えられます）")
+            print(f"{state} {label} ({path})")
+            if state != "一致":
+                found += 1
+                print(f"  対処 {DRIFT_FIX[state]}")
+                if current is not None and args.max_lines:
+                    lines = list(difflib.unified_diff(
+                        current.splitlines(), normalized_text(expected).splitlines(),
+                        "現在のファイル", "ウィザードの生成物", lineterm="", n=1))
+                    for line in lines[:args.max_lines]:
+                        print(f"  {line}")
+                    if len(lines) > args.max_lines:
+                        print(f"  …（残り {len(lines) - args.max_lines} 行。--max-lines で表示行数を変えられます）")
         for output in pending_outputs(path):
             found += 1
             print(f"未反映 {label} ({output})")
@@ -1028,7 +1048,11 @@ def backup(args):
         print(f"バックアップを作れません — {error}", file=sys.stderr)
         return 1
     try:
-        stream = output.open("xb")
+        try:
+            stream = output.open("xb")
+        except FileExistsError:
+            print(f"同じ名前のバックアップがあります ({output})。--output で別の名前を指定してください。", file=sys.stderr)
+            return 1
         created = True
         with stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
             for label, path in backup_sources(hub, settings):
@@ -1063,9 +1087,6 @@ def backup(args):
             manifest = {"type": BACKUP_TYPE, "version": 1, "created_at": datetime.now(timezone.utc).isoformat(),
                         "hub": str(hub), "home": str(setup_home()), "files": files, "excluded": excluded}
             archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-    except FileExistsError:
-        print(f"同じ名前のバックアップがあります ({output})。--output で別の名前を指定してください。", file=sys.stderr)
-        return 1
     except (OSError, ValueError, RecursionError) as error:
         if created:
             try:

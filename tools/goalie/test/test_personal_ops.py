@@ -138,6 +138,27 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertNotIn(value, output)
         self.assertEqual(path.read_text(encoding="utf-8"), content)
 
+    def test_doctor_redacts_secret_filename(self):
+        token = "ghp_" + "z9" * 18
+        (self.outbox / f"report_{token}.csv").write_text("ordinary content", encoding="utf-8")
+        (self.outbox / f"report_{token}.log").write_text(f"api_key = {token}", encoding="utf-8")
+
+        code, output = self.cli("doctor", "--dir", self.hub, "--sync-dir", self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("異常 outbox秘密情報", output)
+        self.assertEqual(output.count("ファイル名に GitHub トークン"), 2)
+        self.assertIn(":1 (GitHub トークン)", output)
+        self.assertNotIn(token, output)
+
+    def test_outbox_secret_check_detects_placeholder_substring(self):
+        token = "ghp_" + "z9" * 10 + "dummy" + "z9" * 5
+        self.assertEqual(list(personal_ops.outbox_secret_types(token)), ["GitHub トークン"])
+
+    def test_outbox_secret_check_reports_unscannable_binary_log(self):
+        (self.outbox / "binary.log").write_bytes(bytes((0, 255, 0)))
+        with self.assertRaisesRegex(ValueError, "テキストとして全体を走査できません"):
+            personal_ops.outbox_secret_check(self.root)
+
     def test_outbox_secret_check_counts_each_line_once(self):
         token = "ghp_" + "z9" * 18
         (self.outbox / "trace.log").write_text(f"api_key = {token} {token}\n", encoding="utf-8")
@@ -528,6 +549,15 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("バックアップを作れません", output)
         self.assertEqual(blocked.read_text(encoding="utf-8"), "keep")
 
+    def test_backup_cleans_up_after_archive_creation_failure(self):
+        archive = self.root / "backup.zip"
+        with patch.object(personal_ops.zipfile, "ZipFile", side_effect=FileExistsError("archive failure")):
+            code, output = self.cli("backup", "--dir", self.hub, "--output", archive)
+        self.assertEqual(code, 1)
+        self.assertIn("バックアップを作れません", output)
+        self.assertNotIn("同じ名前のバックアップ", output)
+        self.assertFalse(archive.exists())
+
     def test_restore_checks_later_members_before_writing(self):
         import zipfile
 
@@ -675,6 +705,8 @@ class PersonalOpsTest(unittest.TestCase):
         deployment = self.root / "deployment"
         self.wizard(deployment)
         dag = (deployment / "dagu" / "agent-cycle.yaml").resolve()
+        pending = dag.with_suffix(".yaml.new")
+        pending.write_text("pending", encoding="utf-8")
         before = self.snapshot()
         read_text = Path.read_text
 
@@ -688,6 +720,8 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(code, 2, output)
         self.assertIn("比較不可 Dagu YAML（依頼の巡回）", output)
         self.assertIn(str(dag), output)
+        self.assertIn(f"未反映 Dagu YAML（依頼の巡回） ({pending})", output)
+        self.assertIn("差分 1 件、比較不可 1 件", output)
         self.assertIn("synthetic denied read", output)
         self.assertIn("一致 Copilot プロンプト", output)
         self.assertNotIn("差分はありません", output)

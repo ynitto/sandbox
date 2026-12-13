@@ -379,6 +379,9 @@ class Wizard:
         for number, text in enumerate(steps, 1):
             self.note(f"{label} {number}. {text}")
 
+    def waits_for_human(self) -> bool:
+        return self.interactive and sys.stdin is not None and sys.stdin.isatty()
+
     def wait_for_human(self, title: str, steps=(), label: str | None = None) -> bool:
         """人の手作業の手順を番号付きで示し、対話モードの端末では終わるまで待つ。
 
@@ -387,7 +390,7 @@ class Wizard:
         場合は手順を示すだけで待たない。ステップの状態は呼び出し側がこれまでどおり決める。
         """
         self.show_steps(label or title, steps)
-        if not self.interactive or sys.stdin is None or not sys.stdin.isatty():
+        if not self.waits_for_human():
             return False
         try:
             answer = input(f"{title}: 終わったら Enter、後でやる場合は s と Enter でスキップ > ")
@@ -725,6 +728,11 @@ class Wizard:
             "SharePoint サイトでドキュメント ライブラリを作り、ライブラリの「同期」から OneDrive に登録します。",
             "同期する Windows ユーザーは、エクスプローラーで同期フォルダの「このデバイス上で常に保持する」を選びます。",
         ), label="同期フォルダ")
+        if self.waits_for_human() and self.sync is not None and not self.sync.is_dir():
+            self.note(f"同期フォルダを確認できません ({self.sync_path})。OneDrive で同期してから、"
+                      "同じ同期先を --sync-dir で指定して再実行し、その後で DAG を登録します。")
+            self.sync = None
+            return "手動"
 
         def create():
             for folder in folders:
