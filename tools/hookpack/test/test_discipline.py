@@ -228,6 +228,70 @@ class LedgerTest(Base):
         self.assertEqual((ledger["machines"], ledger["acks"]), ({}, []))
 
 
+class NotFoundHintTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.mode("active")
+        self.mark()
+
+    def test_failed_probe_records_hint(self):
+        context = json.loads(self.shell("post", "which foo", failed=True))["additionalContext"]
+        self.assertIn("foo", context)
+        ledger = self.ledger()
+        self.assertEqual([hint["target"] for hint in ledger["not_found_hints"]], ["foo"])
+        self.assertTrue(ledger["not_found_hints"][0]["at"])
+        self.assertIn("- 「無い」早合点の注意（N1）: foo", ledger["summary"])
+        self.assertEqual(ledger["writes"], 0)
+
+    def test_success_and_unrelated_failure(self):
+        self.assertEqual(self.shell("post", "which foo", output="/usr/bin/foo"), "")
+        self.assertEqual(self.shell("post", "make build", output="not found", failed=True), "")
+        self.assertEqual(self.ledger()["not_found_hints"], [])
+
+    def test_one_hint_per_target_with_session_limit(self):
+        self.assertTrue(self.shell("post", "which foo", output=" \t"))
+        self.assertEqual(self.shell("post", "type Foo", failed=True), "")
+        self.assertTrue(self.shell("post", "command -V bar", output="bar: NOT FOUND"))
+        self.assertTrue(self.shell("post", "Get-Command -Name baz",
+                                   output="The term 'baz' is not recognized as the name of a cmdlet."))
+        self.assertEqual(self.shell("post", "where qux", failed=True), "")
+        ledger = self.ledger()
+        self.assertIn("- 「無い」早合点の注意（N1）: foo、bar、baz", ledger["summary"])
+        self.assertEqual(ledger["writes"], 0)
+        self.assertTrue(self.shell("post", "which foo", failed=True, session="other"))
+
+    def test_quiet_has_no_hint_or_summary_line(self):
+        self.mode("quiet")
+        self.shell("start", " ")
+        summary = self.ledger()["summary"]
+        self.assertEqual(self.shell("post", "which foo", failed=True), "")
+        ledger = self.ledger()
+        self.assertEqual(ledger["not_found_hints"], [])
+        self.assertEqual(ledger["summary"], summary)
+
+    def test_wrapped_probes(self):
+        for command in ("bash -lc 'which -a foo'", "wsl -e whereis bar", 'sh -c "command -v baz"'):
+            with self.subTest(command=command):
+                self.assertTrue(self.shell("post", command, failed=True))
+        self.assertEqual(self.ledger()["writes"], 0)
+
+    def test_whereis_empty_result_and_cmd_type_file(self):
+        # whereis は未発見でも終了コード 0 で "foo:" だけを出すことがある
+        self.assertTrue(self.shell("post", "whereis foo", output="foo:\n"))
+        # cmd の type はファイル表示なので、拡張子のある対象では出さない
+        self.assertEqual(self.shell("post", "type README.md", failed=True), "")
+        self.assertEqual(self.shell("post", "type empty.txt", output=""), "")
+        self.assertEqual([hint["target"] for hint in self.ledger()["not_found_hints"]], ["foo"])
+
+    def test_ambiguous_or_compound_commands(self):
+        for command in ("echo which foo", "which foo | head", "which foo && true", "which foo;",
+                        "bash -lc 'which foo; true'", "wsl --exec which foo bar", "which -a",
+                        "which foo bar", "which $target", "Get-Command -Name", "which foo > out"):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell("post", command, failed=True), "")
+        self.assertEqual(self.ledger()["not_found_hints"], [])
+
+
 class JobMarkTest(Base):
     """同じ宛先に複数の job が振られていても、印は job ごとに残り、セッションは自分の job に結び付く。"""
 

@@ -26,6 +26,10 @@
   "record_claim": "記録|保存|登録",
   "write_tools": ["edit", "create", "write", "write_file", "create_file", "str_replace", "insert", "delete", "rename", "move", "apply_patch", "edit_file", "multi_edit", "notebook_edit", "str_replace_editor"],
   "shell_tools": ["bash", "powershell", "pwsh", "shell", "sh", "cmd", "terminal", "run_in_terminal", "execute", "exec"],
-  "read_shell": "^\\s*(?:git\\s+(?:status|log|diff|show|branch)\\b|ls\\b|dir\\b|cat\\b|type\\b|head\\b|tail\\b|pwd\\b|echo\\b|rg\\b|grep\\b|find\\b|Get-Content\\b|Get-ChildItem\\b)",
+  "not_found_wrapper": "[ \\t]*(?:(?:bash[ \\t]+-l?c|sh[ \\t]+-c)[ \\t]+(?P<quote>['\"])(?P<script>[^\\r\\n]+)(?P=quote)|wsl[ \\t]+(?:-e|--exec)[ \\t]+(?P<exec>[^\\r\\n]+))[ \\t]*",
+  "not_found_probe": "[ \\t]*(?:(?:which|type|whereis|where)(?:[ \\t]+-a)*|(?i:Get-Command)(?:[ \\t]+(?i:-Name))?|command[ \\t]+-[vV])[ \\t]+(?P<quote>['\"]?)(?P<target>[\\w.+][\\w.+-]*)(?P=quote)[ \\t]*",
+  "not_found_output": "\\bnot found\\b|\\bno such\\b|見つかりません|\\bcould not find files for the given pattern|\\bis not recognized as the name of (?:a )?cmdlet\\b|^[ \\t]*[\\w.+-]+:[ \\t]*$",
+  "not_found_type_file": "\\.(?!(?:exe|bat|cmd|com|ps1|sh)$)[A-Za-z][A-Za-z0-9]{0,7}$",
+  "read_shell": "^\\s*(?:git\\s+(?:status|log|diff|show|branch)\\b|ls\\b|dir\\b|cat\\b|type\\b|which\\b|whereis\\b|where\\b|(?i:Get-Command)\\b|command[ \\t]+-[vV](?=[ \\t]|$)|head\\b|tail\\b|pwd\\b|echo\\b|rg\\b|grep\\b|find\\b|Get-Content\\b|Get-ChildItem\\b)",
   "machines_max": 5
 }

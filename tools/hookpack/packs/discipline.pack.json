@@ -13,7 +13,8 @@
   },
   "rules": {
     "G0": {"event": "pre", "always": true},
-    "F1": {"event": "pre", "checks": ["E1", "E2", "E3", "E4", "E5"], "scope": "job"}
+    "F1": {"event": "pre", "checks": ["E1", "E2", "E3", "E4", "E5"], "scope": "job"},
+    "N1": {"event": "post", "max_hints": 3}
   },
   "default_mode": "quiet",
   "max_denies_per_rule": 3,
