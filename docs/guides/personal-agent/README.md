@@ -313,6 +313,10 @@ python -B tools/goalie/goalie.py status-page --dir "<ハブ>"
 
 このコマンドで作ったものではないファイルは上書きしない。定期的に更新するには、Dagu などで同じコマンドを定期実行する。
 
+**Dagu の実行履歴から見る:** [goalie-status-page.example.yaml](../../../tools/goalie/dags/goalie-status-page.example.yaml) の Python・`goalie.py`・ハブのパスを合わせて登録し、手動で実行する。`${context.paths.artifacts_dir}` に対応した Dagu では、実行履歴の **Artifacts → goalie-status.html** からダウンロードして開ける。HTML は実行時点のスナップショットで、更新するときは再実行する。既存の巡回 DAG や受け箱は変更しない。
+
+成果物には依頼 ID、処理状況、クレジット消費が含まれる。運用者だけがアクセスできる Dagu で使い、成果物置き場を共有・同期しない。軽い受け箱一覧だけなら [Markdown の例](../../../tools/goalie/dags/goalie-job-status.example.yaml) を使う。
+
 ### 実環境での疎通確認
 
 1. ダミーの依頼 JSON を同期 inbox に 1 件置き、ファイルが落ち着いてから Dagu を 1 回実行する。`submitted.json` とハブの `.copilot-jobs/pending/` を確認する。

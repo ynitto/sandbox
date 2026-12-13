@@ -15,7 +15,10 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-MANUAL_EXAMPLES = frozenset({"tools/goalie/dags/goalie-job-status.example.yaml"})
+MANUAL_EXAMPLES = frozenset({
+    "tools/goalie/dags/goalie-job-status.example.yaml",
+    "tools/goalie/dags/goalie-status-page.example.yaml",
+})
 
 
 def example_files(root: Path = ROOT) -> "list[Path]":

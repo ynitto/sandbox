@@ -1,0 +1,16 @@
+# 手動実行。Dagu の実行アカウントから見える Python・goalie.py・ハブの場所に合わせる。
+# Dagu の成果物はアクセスを許可した運用者だけが見られる場所に保存する。
+description: "Goalie の状態ページを読み取り専用で作り、実行ごとの HTML 成果物にする"
+steps:
+  - name: status-page
+    action: exec
+    with:
+      command: python
+      args:
+        - "-B"
+        - "C:/tools/goalie/goalie.py"
+        - status-page
+        - "--dir"
+        - "C:/work/teams-hub"
+        - "--output"
+        - "${context.paths.artifacts_dir}/goalie-status.html"
