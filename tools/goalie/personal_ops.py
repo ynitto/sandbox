@@ -39,6 +39,16 @@ HIDDEN_PATTERNS = {
     ),
 }
 CODE_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+OUTBOX_SECRET_SUFFIXES = HIDDEN_SCAN_SUFFIXES | {".log"}
+OUTBOX_SECRET_PATTERNS = {
+    "sk-": re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
+    "GitHub トークン": re.compile(r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"),
+    "AWS アクセスキー": re.compile(r"\bAKIA[A-Z0-9]{16}\b"),
+    "Google API キー": re.compile(r"\bAIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
+    "Slack トークン": re.compile(r"\bxox[baprs]-[A-Za-z0-9_-]{10,}"),
+    "秘密鍵ヘッダー": re.compile(r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----"),
+}
+OUTBOX_SECRET_DUMMY = re.compile(r"<[^<>]+>|x{4,}|example|dummy|placeholder|your-|changeme", re.IGNORECASE)
 
 
 def require(condition, message):
@@ -356,6 +366,63 @@ def hidden_content_check(sync):
     require(not (findings or issues), "\n  " + "\n  ".join(findings + issues))
 
 
+def outbox_secret_types(line):
+    found = False
+    for kind, pattern in OUTBOX_SECRET_PATTERNS.items():
+        for match in pattern.finditer(line):
+            if (OUTBOX_SECRET_DUMMY.search(match[0])
+                    or (line[match.start() - 1:match.start()] == "<"
+                        and line[match.end():match.end() + 1] == ">")):
+                continue
+            found = True
+            yield kind
+            break
+    if found:
+        return
+    assignment = SECRET_LINE.fullmatch(line)
+    if assignment:
+        value = re.split(r"[ \t]+#", assignment[1], maxsplit=1)[0].strip()
+        if value.startswith("#"):
+            return
+        value = value.strip('"\'').strip()
+        if value and not ENV_REFERENCE.fullmatch(value) and not OUTBOX_SECRET_DUMMY.search(value):
+            yield "秘密情報の代入"
+
+
+def outbox_secret_check(sync):
+    findings = []
+    issues = []
+    try:
+        with os.scandir(sync / "outbox") as entries:
+            for index, entry in enumerate(entries):
+                if index >= HIDDEN_SCAN_MAX_ENTRIES:
+                    issues.append(f"outbox は走査上限の {HIDDEN_SCAN_MAX_ENTRIES} 項目を超えています")
+                    break
+                if Path(entry.name).suffix.lower() not in OUTBOX_SECRET_SUFFIXES:
+                    continue
+                label = f"outbox/{entry.name!r}"
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    with open(entry.path, "rb") as source:
+                        data = source.read(HIDDEN_SCAN_MAX_BYTES + 1)
+                except OSError:
+                    issues.append(f"{label} を読み取れません")
+                    continue
+                if len(data) > HIDDEN_SCAN_MAX_BYTES:
+                    issues.append(f"{label} は先頭 {HIDDEN_SCAN_MAX_BYTES} バイトのみ走査しました")
+                    data = data[:HIDDEN_SCAN_MAX_BYTES]
+                for number, line in enumerate(data.decode("utf-8-sig", errors="replace").splitlines(), 1):
+                    for kind in outbox_secret_types(line):
+                        findings.append(f"{label}:{number} ({kind})")
+                        if len(findings) >= HIDDEN_SCAN_MAX_FINDINGS:
+                            findings.append(f"検出 {HIDDEN_SCAN_MAX_FINDINGS} 件で走査を打ち切りました")
+                            require(False, "\n  " + "\n  ".join(findings + issues))
+    except OSError:
+        issues.append("outbox を走査できません")
+    require(not (findings or issues), "\n  " + "\n  ".join(findings + issues))
+
+
 def doctor(args):
     hub = Path(args.dir).expanduser().resolve()
     box = hub / runner.BOX_NAME
@@ -417,6 +484,8 @@ def doctor(args):
     check("同期フォルダ", "--sync-dir と OneDrive のローカル保持・アクセス設定を確認してください。", sync_check)
     check("不可視指示", "同期フォルダと該当ファイルの出所を確認し、不審な指示は処理前に手動で隔離または修正してください。",
           lambda: hidden_content_check(sync))
+    check("outbox秘密情報", "該当するキーを失効・再発行し、outbox から該当箇所を除去してから再投入してください。",
+          lambda: outbox_secret_check(sync))
     check("targets.json", "job route-sync または宛先表の編集で振り先と既定値を修正してください。",
           lambda: targets_check(box, hub))
     check("Copilot プロンプト鮮度",

@@ -35,6 +35,8 @@ Dagu（毎分）
 
 `doctor` は同期先の `inbox` と `proposal-inbox` の直下にある `.md`、`.txt`、`.html`、`.json` を調べます。コードフェンスの外にある `display:none`、`visibility:hidden`、`gl-hidden`、`data-testid=ai-context` を検出すると、ファイル名・行番号・パターンを異常として報告します。
 
+`doctor` の「outbox秘密情報」は、同期先の `outbox` 直下にある `.md`、`.txt`、`.html`、`.json`、`.log` を対象に、コードフェンス内も含めてキーやトークンなどを調べます。検出時はファイル名・行番号・種別だけを報告し、秘密の値は表示せず、ファイルの自動削除・書き換えも行いません。該当するキーを失効・再発行し、`outbox` から該当箇所を除去してから再投入してください。
+
 走査の上限は各フォルダ 500 項目、各ファイルの先頭 256 KiB、全体で検出 50 件です。上限で走査を打ち切った場合も異常として報告します。診断は読み取り専用です。検出したファイルの出所を確認し、不審な指示は処理前に手動で隔離または修正してください。
 
 運用中は `goalie.py drift --dir <ハブ>` でウィザード生成物との違いを確認し（読み取りのみ）、`goalie.py backup` / `restore` で設定一式を控えて戻し、`goalie.py status-page` で待ち行列・直近の実行・クレジット消費を 1 枚の HTML に書き出せます。[設定のずれ](../../docs/guides/personal-agent/README.md#設定のずれを確かめる) · [控えと復元](../../docs/guides/personal-agent/README.md#設定の控えと復元) · [状態ページ](../../docs/guides/personal-agent/README.md#状態ページ)
