@@ -66,6 +66,8 @@ class ProposalSyncTests(Base):
         original = path.read_bytes()
         value = json.loads(original)
         self.assertEqual(value.pop("proposal_hash"), self.digest(row))
+        self.assertEqual(value.pop("check_state"), "skipped")
+        self.assertEqual(value.pop("check_summary"), "")
         self.assertTrue(value.pop("exported_at").endswith("+00:00"))
         self.assertEqual(value, dict(type="goalie-proposal", version=1, proposal_id="p1",
                                      **{k: row[k] for k in ("title", "why", "size", "risk",
@@ -75,6 +77,17 @@ class ProposalSyncTests(Base):
         self.proposal("p1", evidence=[])
         self.assertEqual(self.sync("export")[1]["conflicts"], ["p1"])
         self.assertEqual(path.read_bytes(), original)
+
+    def test_export_marks_check_stale_after_content_changes(self):
+        row = self.proposal("p1")
+        check = goalie.check_record("passed", self.digest(row), 1800000000)
+        row = self.proposal("p1", why="更新済み", check=check)
+        self.assertEqual(self.sync("export")[0], 0)
+        value = json.loads((self.outbox / "p1.proposal.json").read_bytes())
+        self.assertEqual((value["check_state"], value["check_summary"]), ("stale", ""))
+        self.assertEqual(value["proposal_hash"], self.digest(row))
+        self.decision("team-1", row)
+        self.assertEqual(self.sync("import-decisions")[1]["applied"], ["team-1"])
 
     def test_export_invalid_queue_entries_and_existing_destinations(self):
         self.outbox.mkdir()

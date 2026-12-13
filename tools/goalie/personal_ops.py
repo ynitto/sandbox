@@ -701,6 +701,15 @@ def detect_stuck(args):
                     runner.write_export_json(destination, payload, create=True)
                 except FileExistsError:
                     continue
+                history = {key: payload[key] for key in ("notification_id", "state", "elapsed_sec", "detected_at")}
+                target = meta.get("target_name") or meta.get("to") or ""
+                history["target"] = hashlib.sha256(str(target).encode()).hexdigest()[:16]
+                try:
+                    with (box / "stuck-history.jsonl").open("a", encoding="utf-8") as stream:
+                        stream.write(json.dumps(history) + "\n")
+                except OSError:
+                    destination.unlink(missing_ok=True)
+                    raise
                 summary["exported"] += 1
         summary["cleared"] = clear_resolved(outbox, source, active)
     except (OSError, ValueError, TypeError) as error:
@@ -1385,6 +1394,8 @@ def status_data(box, now, last, days):
             "day": day, "runs": len(records), "ok": sum(record["state"] == "ok" for record in records),
             "failed": sum(record["state"] == "failed" for record in records),
             "charge": round(charge, 3),
+            "proposal_check_charge": round(sum(record["charge"] for record in records
+                                               if record.get("proposal_check") is True), 3),
         })
     return {"queue": queue, "recent": recent, "credits": credits}
 
@@ -1451,8 +1462,8 @@ def status_html(data, now, threshold):
             credit_badge = badge(f"本日 {today['charge']:g}")
         summary = "日付は UTC。Kiro を使った判断工程の消費量です。"
         credit_body = table(
-            (("日付", ""), ("実行", "num"), ("成功", "num"), ("失敗", "num"), ("消費", "num")),
-            [(html.escape(row["day"]), str(row["runs"]), str(row["ok"]), str(row["failed"]), f"{row['charge']:g}")
+            (("日付", ""), ("実行", "num"), ("成功", "num"), ("失敗", "num"), ("消費", "num"), ("提案チェック", "num")),
+            [(html.escape(row["day"]), str(row["runs"]), str(row["ok"]), str(row["failed"]), f"{row['charge']:g}", f"{row['proposal_check_charge']:g}")
              for row in credits["days"]],
         )
     sections.append(card("クレジット消費", summary, credit_badge, credit_body))

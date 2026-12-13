@@ -411,6 +411,10 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 | `proposals_per_day` | 0 以上の整数、`5` | 目標単位の 1 日の受付上限。0 で新規受付と評価を止める。提案を受け付けた日で数える |
 | `auto_execute` | 文字列配列、`[]` | Phase 2 で有効。許可条件は `readonly` と `small/local-write`。前者はリスク、後者は規模とリスクの組で照合する |
 | `require_approval` | 文字列配列、`["medium以上", "external"]` | `medium以上` は `medium` と `large`、`external` はリスク区分との一致。自動承認の条件より優先する |
+| `check.enabled` | boolean、`false` | 提案の題・理由・出典の要約を Kiro に渡して事前チェックする。受け箱の `targets.json` で `engine_switch.stage_engines.proposal_evaluation` を `kiro` にし、Kiro の予算も設定する |
+| `check.per_day` | 0 以上の整数、`2` | UTC 日ごとのチェック呼び出し上限。同じ評価の提案はまとめてチェックする |
+| `check.max_share` | 0〜1 の数値、`0.3` | チェックに割り当てる Kiro 日次予算の割合 |
+| `check.wait_min` | 正の整数、`60` | 提案受付からチェック結果を待つ最長時間（分） |
 | `collectors.<名前>.enabled` | boolean、下表 | ソースごとの有効化。省略したコレクタにも下表の既定を適用 |
 | `collectors.<名前>.paths` | パスの文字列配列、下表 | コレクタが読めるルートまたはファイル。相対パスは目標フォルダ基準。実体に解決して範囲を検査する |
 | `collectors.vault.vault` | 文字列、省略可 | CLI に渡す Vault 名または ID。CLI を使う場合は `paths` に Vault ルートを 1 つ指定し、そのルートと対応づける |
@@ -426,6 +430,7 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 | `knowledge` / `git_todo` | 無効 | 未指定。文書の置き場、またはローカルリポジトリのルートを指定 |
 | `codd_retro` / `ltm_use` / `moltbook` | 無効 | 未指定。振り返りの出力先、記憶のファイルやエクスポート、ナレッジの蓄積先をそれぞれ指定 |
 | `vault` | 無効 | 未指定。Vault のルートを指定 |
+| `operations` | 無効 | 未指定。`collectors.operations.paths` に受け箱を置いたハブ、または対象の目標・ワークスペースのルートを指定 |
 
 任意のパスが未指定なら、そのソースはスキップします。評価を起こす条件は既存の
 `proactive_per_day`、`proactive_idle_min`、`wake_per_day`、`quiet_hours` です。

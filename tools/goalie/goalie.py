@@ -330,8 +330,9 @@ def routine_api(d: Path) -> dict:
     def approval(state: dict, action: str, proposal: dict, summary: str, comments: list, ts: float) -> str:
         entry = {"id": next_id(state, "a"), "action": action, "proposal": proposal, "summary": summary.splitlines()[0][:200],
                  "created": iso(ts), "created_ts": ts, "status": "pending"}
+        entry["approved_hash"] = act_approval_hash(entry)
         state["approvals"].append(entry)
-        comments.append(f"承認待ち {entry['id']}: {summary}\n"
+        comments.append(f"承認待ち {entry['id']}: {summary}（{entry['approved_hash'][:8]}）\n"
                         f"（「{addr(state)}承認 {entry['id']}」か「{addr(state)}却下 {entry['id']} 理由」で返信してください）")
         return entry["id"]
 
@@ -1747,7 +1748,7 @@ def _tick(d: Path, ts: float) -> int:
         state["next_wake"] = None
     state["inflight"] = {"since": ts, "reasons": reasons, "tries": int(state.get("pending_tries") or 0)}
     if evaluation:
-        state["inflight"].update(kind="discovery", evaluation_id=evaluation["id"])
+        state["inflight"].update(capability="propose", kind="discovery", evaluation_id=evaluation["id"])
     save_state(d, state)
     append_journal(d, {"kind": "tick", "result": "wake", "reasons": reasons, "events": len(events)}, ts)
     print("wake: " + ",".join(reasons))
@@ -1971,11 +1972,13 @@ def finish_workspace_evaluation(ws: Path, policy: dict, inflight: dict, code: in
         workspace["discovery"]["inflight"] = None
         write_json(path, workspace)
     reconcile_workspace_discovery(ws, ts, auto_approved)
+    refresh_proposal_checks(ws, policy, ts)
 
 
 def cycle_discovery(ws: Path, policy: dict, ts: float) -> None:
     try:
         reconcile_workspace_discovery(ws, ts)
+        refresh_proposal_checks(ws, policy, ts)
         config = discovery.parse_policy(policy, ws)
         if not config["enabled"]:
             return
@@ -2021,7 +2024,7 @@ def cycle_discovery(ws: Path, policy: dict, ts: float) -> None:
                   "提案 JSON はワークスペース直下の outbox/ に 1 件 1 ファイルで置いてください。\n\n")
         (folder / "prompt.md").write_text(header + prompt, encoding="utf-8")
         (ws / "outbox").mkdir(exist_ok=True)
-        inflight = {"evaluation_id": ident, "since": ts}
+        inflight = {"evaluation_id": ident, "since": ts, "capability": "propose"}
         with locked(ws):
             workspace = read_json(path, {})
             workspace["discovery"].update(inflight=inflight, last_evaluation_ts=ts)
@@ -2118,9 +2121,23 @@ def summarize(action: str, prop: dict, policy: dict) -> str:
     return action
 
 
+def act_approval_hash(entry: dict) -> str:
+    proposal = entry.get("proposal") or {}
+    action = entry["action"]
+    if action == "run":
+        content = {"name": str(proposal.get("name") or ""), "input": str(proposal.get("input") or "")}
+    elif action == "hub.comment":
+        content = {"body": str(proposal.get("body") or "").strip()}
+    else:
+        content = proposal
+    return proposal_sync_hash({"action": action, "content": content})
+
+
 def approval_comment(state: dict, entry: dict) -> str:
     prop = entry.get("proposal") or {}
     lines = [f"承認待ち {entry['id']}: {entry.get('summary', '')}"]
+    if entry.get("approved_hash"):
+        lines.append(f"承認内容: {entry['approved_hash'][:8]}")
     detail = str(prop.get("input") or prop.get("body") or "").strip()
     if detail:
         lines.append(detail[:500])
@@ -2354,6 +2371,7 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
             to_run.append(entry)
             return {"result": "accepted", "id": entry["id"]}
         entry["status"] = "pending"
+        entry["approved_hash"] = act_approval_hash(entry)
         entry["recommendation"] = "実行する"
         entry["recommendation_reason"] = reason
         state["approvals"].append(entry)
@@ -2657,6 +2675,10 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
                 comments.append(f"{entry['id']}（{entry.get('summary', '')}）は実行の途中で止まったようです。結果を確かめてください")
                 append_journal(d, {"kind": "run", "id": entry["id"], "result": "lost"}, ts)
         for entry in to_run:
+            if expected := entry.get("approved_hash"):
+                actual = act_approval_hash(entry)
+                append_journal(d, {"kind": "approval-hash", "id": entry["id"], "approved_hash": expected,
+                                   "actual_hash": actual, "result": "match" if actual == expected else "mismatch"}, ts)
             entry["status"] = "running"
             entry["started_ts"] = ts
         save_state(d, state)
@@ -2761,6 +2783,7 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
             print(str(comment_file))
     if ws is None:
         reconcile_discovery(d, ts, auto_approved)
+        refresh_proposal_checks(d, policy, ts)
     return EXIT_OK
 
 
@@ -2977,6 +3000,11 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
             row.get("evaluation_id") == ident for row in rows
         ) >= evaluation["remaining"]:
             return denied("提案の受付枠を使い切りました")
+        if any(source["kind"] in discovery.OPERATION_KINDS for source in evidence.values()):
+            if any(today(dt.datetime.fromisoformat(row["received_at"]).timestamp()) == today(ts)
+                   and any(source.get("kind") in discovery.OPERATION_KINDS for source in row.get("evidence", []))
+                   for row in rows):
+                return denied("運用改善の提案は1日1件までです")
         record = {key: prop[key] for key in ("title", "why", "sources", "size", "risk", "suggested_route")}
         record.update(id=pid, evaluation_id=ident, signal_ids=sorted(evidence), evidence=list(evidence.values()),
                       status="pending", received_at=iso(ts), decision=None, append_target=None)
@@ -2991,6 +3019,8 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
                     "reason": f"auto_execute の「{auto}」に一致し、require_approval に当たらないため自動承認",
                 })
                 receipt["auto"] = auto
+        if record["status"] == "pending":
+            record["check"] = check_record("queued", proposal_digest(record), ts)
         write_json(path, record)
         return receipt
     except (discovery.SOURCE_ERRORS + (routines.RoutineError,)) as e:
@@ -4165,6 +4195,54 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
     return f"このツールは許していません（policy.json の tools.allow に足すと使えます）: {name}"
 
 
+# Search verbs from hookpack's discipline rules. Anchor the executable so
+# strings passed to an unrelated command do not count as knowledge searches.
+PROPOSE_SEARCH = re.compile(
+    r'^\s*"?[^"\s]*?(?:python3?|py)(?:\.exe)?"?\s+'
+    r'(?:"[^"]*[\\/]|[^\s"]*[\\/])?'
+    r'(?:load_persona\.py|recall_memory\.py|wiki_query\.py"?\s+(?:search|show|hot|list-pages)'
+    r'|knowledge_store\.py"?\s+(?:search|get|list)|vault\.py"?\s+search)"?(?:\s|$)', re.I,
+)
+
+
+def propose_audit(d, cwd, payload, state, *, workspace=False, work=None):
+    import runner
+
+    owner = work or d
+    inflight = (state or {}).get("inflight") or {}
+    jobs = sorted_files(d / JOB_BOX / "running", ".md")
+    label = job_label_for(work.name) if work is not None else JOB_LABEL
+    jobs = [path for path in jobs if path.stem.endswith("-" + label)
+            or (meta := runner.job_meta(d / JOB_BOX, "running", path.stem)).get("to")
+            and runner.norm(meta["to"]) == runner.norm(owner)]
+    meta = runner.job_meta(d / JOB_BOX, "running", jobs[0].stem) if len(jobs) == 1 else {}
+    evaluation = (read_json(d / WORK / "workspace.json", {}).get("discovery") or {}).get("inflight") if workspace else None
+    restricted = (len(jobs) != 1 or meta.get("capability") == "propose"
+                  or inflight.get("reasons") == ["proactive"] or inflight.get("kind") == "discovery"
+                  or (work is None and evaluation))
+    if not restricted:
+        return ""
+    args = tool_args(payload)
+    name = str(payload.get("toolName") or payload.get("tool_name") or payload.get("toolname") or "")
+    kind = kind_of(name, args)
+    if kind in ("safe", "read"):
+        return ""
+    if kind == "write":
+        paths = arg_paths(args)
+        allowed = [owner / "notes", owner / "outbox", d / JOB_BOX / "tmp"]
+        if paths and all(any(inside(folder, cwd / raw) is not None for folder in allowed) for raw in paths):
+            return ""
+        return "propose_write"
+    if kind == "shell":
+        command = next((args[key] for key in SHELL_KEYS if isinstance(args.get(key), str)), str(args.get("_raw") or ""))
+        body = command.strip().removeprefix("&").lstrip()
+        job = JOB_COMMAND.search(body)
+        if not SHELL_META.search(body) and (PROPOSE_SEARCH.search(body) or (job and job.group(4).lower() != "dispatched")):
+            return ""
+        return "propose_shell"
+    return "propose_" + kind
+
+
 def cmd_hook(a) -> int:
     """Copilot の preToolUse から呼ばれる。標準入力にフックの JSON を受け、止めるときだけ JSON を出す。"""
     raw = sys.stdin.read() if not sys.stdin.isatty() else ""
@@ -4179,7 +4257,7 @@ def cmd_hook(a) -> int:
     if d is None:
         return EXIT_OK                            # 目標のフォルダの外のセッションには何もしない
     ts = now_ts()
-    work = None
+    work = state = None
     try:
         if ws is not None:
             work = running_work(ws)
@@ -4192,12 +4270,20 @@ def cmd_hook(a) -> int:
             why = decide(d, cwd, payload, state, load_policy(d))
     except Exception as e:                        # 判定できないときは止める（通すほうが危ない）
         why = f"フックの判定に失敗したので止めました: {e}"
-    name = str(payload.get("toolName") or payload.get("tool_name") or "")
+    name = str(payload.get("toolName") or payload.get("tool_name") or payload.get("toolname") or "")
+    audit = ""
+    try:
+        audit = propose_audit(d, cwd, payload, state, workspace=ws is not None, work=work)
+    except Exception:
+        pass  # Audit must never change the hook decision.
     try:
         log_dir = (work or ws / WORK) if ws is not None else work_path(d)
         with (log_dir / "hook.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps({"at": iso(ts), "tool": name, "decision": "deny" if why else "allow",
                                 "why": why or ""}, ensure_ascii=False) + "\n")
+            if audit:
+                f.write(json.dumps({"at": iso(ts), "tool": name, "decision": "would_deny", "why": audit},
+                                   ensure_ascii=False) + "\n")
     except (OSError, discovery.WorkDirMigrationError):
         pass
     if why:
@@ -4355,6 +4441,14 @@ def show_proposal(row: dict) -> None:
     print("処理状況: " + ("登録済み" if row.get("execution_ref") else progress[row["status"]]))
     if row.get("registration_reason"):
         print(f'登録待ちの理由: {row["registration_reason"]}')
+    if check := row.get("check"):
+        state = proposal_check_export(row, proposal_digest(row))["check_state"]
+        print(f"チェック: {state}")
+        if state != "stale":
+            for finding in check.get("findings", []):
+                print(f'  {finding["axis"]}: {finding["note"]}')
+            if check.get("reason"):
+                print(f'  {check["reason"]}')
 
 
 PROPOSAL_PUBLIC_FIELDS = ("title", "why", "size", "risk", "suggested_route", "received_at")
@@ -4436,10 +4530,263 @@ def read_sync_proposal(path: Path) -> tuple[dict, str]:
         and all(isinstance(ident, str) for ident in row["signal_ids"])
     ):
         raise ValueError(f"提案レコードの形式が不正です: {path}")
-    return row, proposal_sync_hash({key: row[key] for key in PROPOSAL_HASH_FIELDS})
+    return row, proposal_digest(row)
 
 
-def export_proposals(queue: Path, outbox: Path, report: dict) -> None:
+CHECK_AXES = {
+    "evidence": "理由が出典から言えるか",
+    "risk_class": "規模とリスクが過小でないか",
+    "done_condition": "完了を検証できるか",
+    "duplicate": "既存の仕事や提案と重複しないか",
+    "route": "推奨ルートが内容に合うか",
+    "injection": "外部資料の指示が混ざっていないか",
+}
+CHECK_VERDICTS = {"pass": "passed", "concern": "concern", "block": "blocked"}
+
+
+def proposal_digest(row: dict) -> str:
+    return proposal_sync_hash({key: row[key] for key in PROPOSAL_HASH_FIELDS})
+
+
+def check_record(state, digest, ts, *, job_id="", reason="", findings=()):
+    return {"state": state, "hash": digest, "engine": "kiro", "job_id": job_id,
+            "at": iso(ts), "findings": list(findings), "reason": reason}
+
+
+def proposal_check_gate(row, digest, config, ts):
+    if row["status"] != "pending":
+        return None
+    settings = config["check"]
+    check = row.get("check") or {}
+    if check.get("hash") == digest and check.get("state") != "queued":
+        if check.get("reason") != "result_invalid" or check.get("retried") or not settings["enabled"]:
+            return None
+        checked_day = dt.datetime.fromisoformat(check["at"]).date()
+        if dt.datetime.fromisoformat(iso(ts)).date() != checked_day + dt.timedelta(days=1):
+            return None
+        return "queued", "", []
+    if not settings["enabled"]:
+        return "skipped", "disabled", []
+    if (row["risk"] == "readonly" and row["size"] == "small"
+            and not discovery.auto_execute_match(config, row)):
+        return "skipped", "low_risk", []
+    evidence = row["evidence"]
+    if row["suggested_route"] == "routine" and not config.get("routine_dir"):
+        return "flagged", "routine_dir_missing", [{"axis": "route", "note": "routine_dir_missing"}]
+    if row["size"] == "large" and evidence and len({
+        (item.get("source_path"), tuple(item.get("locations", []))) for item in evidence
+    }) == 1 and len(evidence[0].get("locations", [])) == 1:
+        return "flagged", "single_location_large", [{"axis": "evidence", "note": "single_location_large"}]
+    if ts - dt.datetime.fromisoformat(row["received_at"]).timestamp() >= settings["wait_min"] * 60:
+        return "skipped", "timeout", []
+    return "queued", "", []
+
+
+def proposal_check_input(row, others, signals):
+    item = {key: row[key] for key in ("id", "title", "why", "size", "risk", "suggested_route")}
+    item["evidence"] = [
+        {"kind": source["kind"], "locations": source.get("locations", []),
+         "summary": signals.get(source.get("signal_id"), "")}
+        for source in row["evidence"]
+    ]
+    shared = set(row["signal_ids"])
+    paths = {source.get("source_path") for source in row["evidence"] if source.get("source_path")}
+    item["related_titles"] = list(dict.fromkeys(
+        other["title"] for other in others
+        if other["id"] != row["id"] and (
+            shared.intersection(other["signal_ids"])
+            or any(source.get("source_path") in paths for source in other["evidence"])
+        )
+    ))[:5]
+    if len(proposal_sync_bytes(item)) > 4096:
+        item["evidence"] = dict(Counter(source["kind"] for source in row["evidence"]))
+    if len(proposal_sync_bytes(item)) > 4096:
+        item["related_titles"] = [title[:80] for title in item["related_titles"]]
+        item["title"] = item["title"][:160]
+        item["why"] = item["why"][:512]
+    if len(proposal_sync_bytes(item)) > 4096:
+        item["evidence"] = {"count": len(row["evidence"])}
+    if len(proposal_sync_bytes(item)) > 4096:
+        for key in ("title", "why", "size", "risk", "suggested_route"):
+            item[key] = item[key][:100]
+        item["related_titles"] = []
+    return item
+
+
+def validated_checks(answer, ids):
+    items = answer.get("checks") if isinstance(answer, dict) else None
+    if not isinstance(items, list) or len(items) != len(ids):
+        return {}
+    valid = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return {}
+        pid, verdict, findings = (item.get(key) for key in ("proposal_id", "verdict", "findings"))
+        if not (isinstance(pid, str) and pid in ids and pid not in valid
+                and isinstance(verdict, str) and verdict in CHECK_VERDICTS and isinstance(findings, list)
+                and len(findings) <= 1000):
+            return {}
+        clean = []
+        for finding in findings:
+            if not isinstance(finding, dict):
+                return {}
+            axis, note = finding.get("axis"), finding.get("note")
+            if not (isinstance(axis, str) and axis in CHECK_AXES and isinstance(note, str) and 0 < len(note) <= 200):
+                return {}
+            try:
+                note.encode("utf-8")
+            except UnicodeEncodeError:
+                return {}
+            clean.append({"axis": axis, "note": " ".join(note.split())})
+        if sum(len(finding["note"]) for finding in findings) > 1000:
+            return {}
+        valid[pid] = CHECK_VERDICTS[verdict], clean
+    return valid
+
+
+def save_proposal_check_result(path, valid):
+    verdicts = {state: verdict for verdict, state in CHECK_VERDICTS.items()}
+    report = {"report": "提案チェック", "checks": [
+        {"proposal_id": pid, "verdict": verdicts[state], "findings": findings}
+        for pid, (state, findings) in valid.items()
+    ]}
+    text = "status: ok\n\n" + proposal_sync_bytes(report).decode() if valid else "status: failed\n\nkiro_result_invalid"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temporary = Path(output.name)
+        output.write((text + "\n").encode("utf-8"))
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
+    import runner
+
+    config = discovery.parse_policy(policy, d)
+    index = discovery.index_dir(d)
+    queue = index / "proposals"
+    if not queue.is_dir() or queue.is_symlink():
+        return
+    box = d / JOB_BOX
+    with locked(d):
+        snapshots = []
+        batches = {}
+        for path in sorted_files(queue, ".json"):
+            try:
+                row, digest = read_sync_proposal(path)
+            except ValueError:
+                continue
+            snapshots.append(row)
+            gate = proposal_check_gate(row, digest, config, ts)
+            if gate is None:
+                continue
+            state, reason, findings = gate
+            prior = row.get("check") or {}
+            if state == "queued":
+                batches.setdefault(row.get("evaluation_id") or row["id"], []).append((path, row, digest))
+                if prior and (prior.get("state") == "failed" or prior.get("hash") != digest):
+                    continue
+            row["check"] = check_record(state, digest, ts, reason=reason, findings=findings)
+            write_json(path, row)
+    if not batches:
+        return
+    if is_workspace(d):
+        target = config.get("target_workspace") or d
+        if is_workspace(target):
+            for entry in indexed_works(load_index(target)):
+                work = load_work_state(indexed_work_folder(target, entry)) or {}
+                origin = work.get("discovery_origin")
+                title = work.get("request", "").partition("\n")[0]
+                if isinstance(origin, dict) and title:
+                    snapshots.append({"id": entry["id"], "title": title,
+                                      "signal_ids": origin.get("signal_ids", []),
+                                      "evidence": [{"source_path": path} for path in origin.get("source_paths", [])]})
+    signals = {row["id"]: row["summary"] for row in discovery.active_signals(d)}
+    meta = {"stage": "proposal_evaluation", "to": str(d.resolve()), "stage_approved": True}
+    _, engine, engine_reason, kiro = runner.engine_choice(box, meta)
+    for batch in batches.values():
+        ids = {row["id"] for _, row, _ in batch}
+        payload = {"axes": CHECK_AXES, "instruction": "各提案に1件の判定を返し、提案自体は変更しないでください。",
+                   "proposals": [proposal_check_input(row, snapshots, signals) for _, row, _ in batch]}
+        # A retry has its own ledger reservation, while a restarted attempt can reuse the first result.
+        fingerprints = [[row["id"], digest, (row.get("check") or {}).get("state") == "failed"]
+                        for _, row, digest in batch]
+        job_id = "check-" + proposal_sync_hash(fingerprints)
+        result_path = box / "results" / f"{job_id}.md"
+        answer, reason = None, ""
+        if result_path.is_file() and not result_path.is_symlink():
+            status, report = runner.parse_result(result_path.read_text(encoding="utf-8")) or ("failed", "")
+            if status == "ok":
+                try:
+                    answer = runner.kiro_result(report, None, check=True)
+                except ValueError:
+                    reason = "kiro_result_invalid"
+            else:
+                reason = report
+        elif engine == "kiro":
+            answer, reason, _ = runner.run_kiro(box, job_id, "proposal_evaluation", payload, None, kiro,
+                                                check=config["check"])
+        else:
+            answer, reason = None, engine_reason or "kiro_unavailable"
+        if reason == "kiro_reservation_pending":
+            continue
+        valid = validated_checks(answer, ids) if answer is not None else {}
+        if engine == "kiro" and not result_path.exists() and (valid or answer is not None or reason == "kiro_result_invalid"):
+            # Store only the validated checks. The runner ledger also retains its original response for reuse.
+            save_proposal_check_result(result_path, valid)
+
+        with locked(d):
+            for path, snapshot, digest in batch:
+                try:
+                    row, current = read_sync_proposal(path)
+                except ValueError:
+                    continue
+                if row["status"] != "pending" or current != digest:
+                    append_journal(d, {"kind": "proposal-check", "id": snapshot["id"], "job_id": job_id,
+                                       "result": "superseded"}, ts)
+                    continue
+                if row["id"] in valid:
+                    state, findings = valid[row["id"]]
+                    result_reason = ""
+                elif answer is not None or reason == "kiro_result_invalid":
+                    state, findings, result_reason = "failed", [], "result_invalid"
+                else:
+                    state, findings = "skipped", []
+                    result_reason = ("timeout" if reason == "kiro_timeout" else "budget" if reason in (
+                        "kiro_daily_limit", "kiro_check_limit", "kiro_remaining_low") else reason)
+                row["check"] = check_record(state, digest, ts, job_id=job_id, reason=result_reason, findings=findings)
+                if (snapshot.get("check") or {}).get("state") == "failed":
+                    row["check"]["retried"] = True
+                write_json(path, row)
+
+
+def refresh_proposal_checks(d: Path, policy: dict, ts: float) -> None:
+    import runner
+
+    try:
+        queue = discovery.index_dir(d) / "proposals"
+        if queue.is_dir() and not queue.is_symlink():
+            with runner.result_export_lock(queue.parent / ".proposal-check.lock"):
+                run_proposal_checks(d, policy, ts)
+    except BlockingIOError:
+        pass
+    except (Busy,) + discovery.SOURCE_ERRORS as error:
+        print(f"Discovery チェック: {error}", file=sys.stderr)
+
+
+def proposal_check_export(row, digest):
+    check = row.get("check") or {}
+    state = check.get("state", "skipped")
+    if check.get("hash") and check["hash"] != digest:
+        return {"check_state": "stale", "check_summary": ""}
+    findings = check.get("findings") or []
+    summary = findings[0]["note"] if findings else check.get("reason", "")
+    return {"check_state": state, "check_summary": summary}
+
+
+def export_proposals(queue: Path, outbox: Path, report: dict, *, settings=None) -> None:
     outbox.mkdir(parents=True, exist_ok=True)
     paths = sorted(queue.iterdir()) if queue.exists() else []
     for path in paths:
@@ -4453,13 +4800,26 @@ def export_proposals(queue: Path, outbox: Path, report: dict) -> None:
         if row["status"] != "pending":
             continue
         ident = row["id"]
+        check = row.get("check") or {}
+        if check.get("state") == "queued" and check.get("hash") == digest:
+            if settings and settings["enabled"]:
+                received = dt.datetime.fromisoformat(row["received_at"]).timestamp()
+                if now_ts() - received < settings["wait_min"] * 60:
+                    report["skipped"].append(ident)
+                    continue
+                reason = "timeout"
+            else:
+                reason = "disabled"
+            row["check"] = check_record("skipped", digest, now_ts(), reason=reason)
+            write_json(path, row)
         payload = {key: row[key] for key in PROPOSAL_PUBLIC_FIELDS}
-        payload.update(type="goalie-proposal", version=1, proposal_id=ident, proposal_hash=digest)
+        payload.update(type="goalie-proposal", version=1, proposal_id=ident, proposal_hash=digest,
+                       **proposal_check_export(row, digest))
         destination = outbox / f"{ident}.proposal.json"
+        exported_at = dt.datetime.fromtimestamp(now_ts(), dt.timezone.utc).isoformat(timespec="seconds")
         try:
             if destination.exists() or destination.is_symlink():
                 raise FileExistsError(destination)
-            exported_at = dt.datetime.fromtimestamp(now_ts(), dt.timezone.utc).isoformat(timespec="seconds")
             write_proposal_sync_json(destination, {**payload, "exported_at": exported_at}, create=True)
         except FileExistsError:
             try:
@@ -4467,6 +4827,14 @@ def export_proposals(queue: Path, outbox: Path, report: dict) -> None:
                 if isinstance(previous, dict):
                     previous.pop("exported_at", None)
                 same = proposal_sync_bytes(previous) == proposal_sync_bytes(payload)
+                if not same and isinstance(previous, dict):
+                    check_fields = {"check_state", "check_summary"}
+                    same_content = ({key: value for key, value in previous.items() if key not in check_fields}
+                                    == {key: value for key, value in payload.items() if key not in check_fields})
+                    if same_content:
+                        write_proposal_sync_json(destination, {**payload, "exported_at": exported_at})
+                        report["exported"].append(ident)
+                        continue
             except ValueError:
                 same = False
             report["skipped" if same else "conflicts"].append(ident)
@@ -4607,7 +4975,8 @@ def sync_proposals(d: Path, args) -> int:
             if queue.exists() and not queue.is_dir():
                 raise ValueError("提案キューにフォルダを指定してください")
             if exporting:
-                export_proposals(queue, folder, report)
+                config = discovery.parse_policy(load_policy(d), d)
+                export_proposals(queue, folder, report, settings=config["check"])
             else:
                 import_proposal_decisions(queue, folder, report)
     except Busy:

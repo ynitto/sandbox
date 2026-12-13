@@ -158,6 +158,8 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 既存の goalie Discovery を使い、`agent-cycle.yaml` とは別の Dagu DAG から `harvest` を起動して、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。収集の定期実行には、例では毎朝実行する [harvest の DAG 例](../../../tools/goalie/dags/goalie-harvest.example.yaml) を使う。
 
+運用記録も集める場合は、`policy.json` の `discovery.collectors.operations` を有効にし、`paths` にハブや対象ワークスペースを指定する。提案の事前チェックを使う場合は `discovery.check.enabled` を有効にし、受け箱のエンジン設定で提案評価に Kiro を割り当てる。回数・予算割合・待ち時間は goalie の設定表を参照。 [goalie の Discovery 設定](../../../tools/goalie/README.md)
+
 目標の `policy.json` の `discovery` で収集元と評価を有効にし、`proposals_per_day` で目標ごとの 1 日の提案受付数を制限する。`auto_execute` は `readonly` や `small/local-write` に自動承認を限定し、`require_approval` を優先する。人が確認する提案は `proposals list` / `show` で確認し、`proposals approve` / `reject` で理由とともに採否を記録する。承認済みの提案は goalie の仕事に登録し、実行先のポリシーと完了検査を適用する。採否と登録した仕事の実行結果は提案元の `.goalie/discovery/history.jsonl` に戻す。
 
 毎分の Dagu 例では `export-proposals` が承認待ちの提案を同期 outbox に出力し、`import-proposal-decisions` が実在する同期 inbox から採否を取り込む。採否用の同期 inbox は依頼用 inbox と分けて事前に作る。承認済み提案は、取り込み後に実行される `goalie cycle` で仕事に登録される。同じ分の DAG で巡回が先に終わっていた場合は翌分に登録される。取り込み済みの採否 JSON は削除されず、再実行時はスキップされるため、必要に応じて定期的に退避する。ファイル形式とエラー時の集計は [goalie の proposals の説明](../../../tools/goalie/README.md#収集と採否) を参照する。
