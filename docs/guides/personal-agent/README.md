@@ -21,6 +21,14 @@ SharePoint の同期、Dagu への登録、Copilot アプリの自動実行、Po
 対話で指定した同期先がまだ存在しない場合は、OneDrive で同期してから同じ同期先を指定して再実行し、その後で DAG を登録します。
 `--yes`、`--check`、`--dry-run` と、標準入力が端末でない場合は待たずに手順の表示だけを行います。
 
+ナレッジ設定では、Obsidian アプリの `obsidian.json` から存在する vault を自動検出します。設定ファイルの場所は Windows では `%APPDATA%/obsidian/obsidian.json`、macOS では `~/Library/Application Support/obsidian/obsidian.json`、Linux では `~/.config/obsidian/obsidian.json` です。
+対話では vault を番号で選ぶか、`0` でフォルダストアを選びます。既定は開いている vault、開いているものがなければ一覧の先頭です。`--yes` は既定の vault を採用します。`--check` と `--dry-run` は vault の検出結果と接続予定を表示します。標準入力が端末以外で `--yes` も `--obsidian-vault` も指定しない場合は、自動検出した vault への接続を見送り、スキルをコピーして未設定のスキルにフォルダストアを設定します。
+
+`--obsidian-vault PATH` で vault を直接指定すると、非対話でも接続設定を適用します。`--no-obsidian` で自動検出を無効にできます。Obsidian を選ぶと、Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定の `ltm-use` と `wiki-use` に Obsidian backend を設定します。
+書き込み先は既定で vault 内の `llm-wiki/` です。`--obsidian-wiki-dir` で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `<設定ルート>/knowledge/persona` です。
+
+vault が見つからない場合、未設定のスキルには `<設定ルート>/knowledge` のフォルダストアを使います。後から `--obsidian-vault PATH` を付けて再実行すると vault の接続設定を追加できます。既存の設定値は保持するため、`backend=folder` が設定済みのスキルを切り替える場合は、各レジストリの対象スキルで `backend` を `obsidian` に変更します。
+
 提案同期のステップは、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に生成します。
 受け箱だけのハブで提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
