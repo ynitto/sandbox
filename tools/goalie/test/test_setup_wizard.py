@@ -1,5 +1,7 @@
 """初期設定ウィザードの動作を検証する。"""
 
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -308,13 +310,106 @@ def ensure_box(box):
 
     def test_dag_rejects_missing_proposal_sync_marker(self):
         name = "agent-cycle.example.yaml"
-        template = (setup_wizard.GUIDE / name).read_text(encoding="utf-8")
+        template = (setup_wizard.DAG_TEMPLATES / name).read_text(encoding="utf-8")
         (self.root / name).write_text(
             template.replace("提案同期は独立ステップ", "提案同期のステップ"), encoding="utf-8"
         )
-        with patch.object(setup_wizard, "GUIDE", self.root):
+        with patch.object(setup_wizard, "DAG_TEMPLATES", self.root):
             with self.assertRaisesRegex(ValueError, "提案同期マーカーがありません"):
                 setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)
+
+    def test_dag_template_lives_in_goalie_folder(self):
+        template = setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml"
+        self.assertTrue(template.is_file())
+        self.assertTrue(template.resolve().is_relative_to(WIZARD.parent))
+        # docs のガイドが無くても生成できる（ウィザードは goalie フォルダ内の雛形だけを読む）。
+        with patch.object(setup_wizard, "GUIDE", self.root / "missing-guide"):
+            rendered = setup_wizard.render_dag(
+                self.hub, self.sync, self.root / "artifacts", self.root / "change-watch.yaml",
+                self.root / "change-watch", python=Path(sys.executable),
+            )
+        self.assertTrue(rendered.startswith("description:"))
+        self.assertNotIn("/home/you", rendered)
+        self.assertNotIn("C:/work", rendered)
+        names = [step["name"] for step in yaml.safe_load(rendered)["steps"]]
+        self.assertIn("export-results", names)
+        self.assertIn("detect-stuck", names)
+
+    def human_wizard(self, check=False, yes=False):
+        wizard = setup_wizard.Wizard(SimpleNamespace(check=check, dry_run=False, yes=yes))
+        wizard.hub = self.hub
+        wizard.sync_path = self.sync
+        return wizard
+
+    def wait(self, wizard, answer=None, tty=True, error=None):
+        stdin = SimpleNamespace(isatty=lambda: tty)
+        screen = io.StringIO()
+        with patch.object(sys, "stdin", stdin), patch("builtins.input", return_value=answer,
+                                                      side_effect=error) as prompt, \
+                redirect_stdout(screen):
+            done = wizard.wait_for_human("テストの作業", ("一つ目をします。", "二つ目をします。"))
+        return done, prompt, screen.getvalue()
+
+    def test_human_work_waits_for_enter_in_interactive_mode(self):
+        wizard = self.human_wizard()
+        done, prompt, screen = self.wait(wizard, "")
+        self.assertTrue(done)
+        prompt.assert_called_once()
+        self.assertIn("s と Enter でスキップ", prompt.call_args.args[0])
+        self.assertIn("テストの作業 1. 一つ目をします。", screen)
+        self.assertIn("テストの作業 2. 二つ目をします。", screen)
+        self.assertEqual(wizard.lines, [
+            "  - テストの作業 1. 一つ目をします。",
+            "  - テストの作業 2. 二つ目をします。",
+            "  - テストの作業を終えました。",
+        ])
+
+    def test_human_work_can_be_skipped(self):
+        for answer, error in (("s", None), (" S ", None), (None, EOFError)):
+            with self.subTest(answer=answer, error=error):
+                wizard = self.human_wizard()
+                done, prompt, _ = self.wait(wizard, answer, error=error)
+                self.assertFalse(done)
+                prompt.assert_called_once()
+                self.assertEqual(wizard.lines[-1], "  - テストの作業はスキップしました。上の手順を後で行います。")
+                self.assertIn("  - テストの作業 1. 一つ目をします。", wizard.lines)
+
+    def test_human_work_is_only_shown_without_interactive_terminal(self):
+        for wizard, tty in ((self.human_wizard(yes=True), True), (self.human_wizard(check=True), True),
+                            (self.human_wizard(), False)):
+            with self.subTest(interactive=wizard.interactive, tty=tty):
+                done, prompt, _ = self.wait(wizard, error=AssertionError("待ってはいけない"), tty=tty)
+                self.assertFalse(done)
+                prompt.assert_not_called()
+                self.assertEqual(wizard.lines, [
+                    "  - テストの作業 1. 一つ目をします。",
+                    "  - テストの作業 2. 二つ目をします。",
+                ])
+
+    def test_power_automate_waits_once_and_stays_manual(self):
+        wizard = self.human_wizard()
+        with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
+                patch("builtins.input", return_value="s") as prompt, redirect_stdout(io.StringIO()):
+            self.assertEqual(wizard.power_automate(), "手動")
+        prompt.assert_called_once()
+        self.assertIn("  - 往路 1. Teams のチャンネル新規投稿をトリガーにし、並列度を 1 にします。", wizard.lines)
+        self.assertIn("  - Power Automate のフロー作成はスキップしました。上の手順を後で行います。", wizard.lines)
+
+    def test_missing_tool_sources_are_reported_with_guidance(self):
+        missing = self.root / "missing/install.py"
+        with self.assertRaisesRegex(ValueError, "change-watch のインストーラーが見つかりません") as caught:
+            setup_wizard.require_sources(
+                "change-watch のインストーラー", (missing,), "--change-watch-path で指定してください。")
+        self.assertIn(missing.as_posix(), str(caught.exception))
+        self.assertIn("--change-watch-path", str(caught.exception))
+        setup_wizard.require_sources("ある", (WIZARD,), "")
+        wizard = self.human_wizard(yes=True)
+        wizard.root = self.root
+        bridge = self.root / "missing/teams_bridge.py"
+        with patch.object(setup_wizard, "BRIDGE", bridge), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "プラグイン（Teams 依頼の受付）が見つかりません"):
+                wizard.watch_config_setup()
+        self.assertFalse((self.root / "change-watch").exists())
 
     def test_prerequisites_report_missing_modules(self):
         names = ("job_token.py", "route_sync.py", "discovery.py", "routines.py")

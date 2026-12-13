@@ -354,7 +354,7 @@ class PersonalOpsTest(unittest.TestCase):
     def test_render_dag_requires_detect_stuck_step(self):
         import setup_wizard
 
-        template = (setup_wizard.GUIDE / "agent-cycle.example.yaml").read_text(encoding="utf-8")
+        template = (setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")
         broken = template.replace("  - name: detect-stuck\n", "  - name: something-else\n")
         with patch.object(Path, "read_text", return_value=broken):
             with self.assertRaisesRegex(ValueError, "detect-stuck"):

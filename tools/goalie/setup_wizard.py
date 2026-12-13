@@ -18,6 +18,9 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+# ウィザードが読み込む DAG の雛形は goalie フォルダ内に置く（docs には依存しない）。
+DAG_TEMPLATES = HERE / "dags"
+# 利用者向けガイドの場所を案内文に表示するためだけに使う。ウィザードはここから何も読み込まない。
 GUIDE = REPO / "docs/guides/personal-agent"
 CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
@@ -117,6 +120,16 @@ def copy_missing(source: Path, destination: Path) -> bool:
     return True
 
 
+def require_sources(label: str, paths, remedy: str) -> None:
+    """コピー元・実行元となる他ツールのファイルが揃っているかを事前に確かめる。"""
+    missing = [path for path in paths if not path.exists()]
+    if missing:
+        raise ValueError(
+            f"{label}が見つかりません（{', '.join(path.as_posix() for path in missing)}）。"
+            f"setup_wizard.py はリポジトリ一式を取得した状態で tools/goalie から実行します。{remedy}"
+        )
+
+
 def path_stat(path: Path) -> os.stat_result | None:
     try:
         return path.lstat()
@@ -177,7 +190,7 @@ def render_dag(
     goalie: Path = GOALIE, python: Path | None = None, bridge: Path | None = None,
 ) -> str:
     python = python or Path(sys.executable).absolute()
-    template = (GUIDE / "agent-cycle.example.yaml").read_text(encoding="utf-8")
+    template = (DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")
     # 配置前に実パスへ置き換える説明は、生成済み YAML には不要。
     template = template[template.index("description:"):]
     # goalie doctor の dag_check が必須とする独立ステップ。テンプレートから欠けたら生成を止める。
@@ -361,6 +374,32 @@ class Wizard:
         print(message)
         self.lines.append(f"  - {message}")
 
+    def show_steps(self, label: str, steps) -> None:
+        """人の手作業の手順を番号付きで画面とレポートに出す。"""
+        for number, text in enumerate(steps, 1):
+            self.note(f"{label} {number}. {text}")
+
+    def wait_for_human(self, title: str, steps=(), label: str | None = None) -> bool:
+        """人の手作業の手順を番号付きで示し、対話モードの端末では終わるまで待つ。
+
+        手順を先に show_steps で出しておき、生成物を書き出した後に steps なしで呼んで待つこともできる。
+        戻り値は「終えた」と答えたかどうか。--yes・--check・--dry-run と、標準入力が端末でない
+        場合は手順を示すだけで待たない。ステップの状態は呼び出し側がこれまでどおり決める。
+        """
+        self.show_steps(label or title, steps)
+        if not self.interactive or sys.stdin is None or not sys.stdin.isatty():
+            return False
+        try:
+            answer = input(f"{title}: 終わったら Enter、後でやる場合は s と Enter でスキップ > ")
+        except EOFError:
+            print()
+            answer = "s"
+        if answer.strip().lower() in ("s", "skip"):
+            self.note(f"{title}はスキップしました。上の手順を後で行います。")
+            return False
+        self.note(f"{title}を終えました。")
+        return True
+
     def save_state(self) -> None:
         self.runner.write_export_json(self.state_path, {
             "settings": self.settings, "completed": self.completed, "generated": self.generated,
@@ -415,7 +454,16 @@ class Wizard:
         yaml = importlib.util.find_spec("yaml") is not None
         dagu = shutil.which("dagu")
         self.note("PyYAML あり" if yaml else "PyYAML が必要な場合は python -m pip install pyyaml を実行します。")
-        self.note(f"Dagu {dagu}" if dagu else "Dagu が見つかりません。公式の配布元 https://github.com/dagu-org/dagu/releases から OS 用のバイナリを入手し、PATH に追加して dagu version を確認します。")
+        if dagu:
+            self.note(f"Dagu {dagu}")
+        else:
+            self.note("Dagu が見つかりません。")
+            if self.wait_for_human("Dagu の入手", (
+                "公式の配布元 https://github.com/dagu-org/dagu/releases から OS 用のバイナリを入手します。",
+                "PATH に追加し、新しい端末で dagu version を確認します。",
+            )):
+                dagu = shutil.which("dagu")
+                self.note(f"Dagu {dagu}" if dagu else "この端末からはまだ Dagu が見つかりません。PATH を反映した端末でウィザードを再実行します。")
         if missing or sys.version_info < (3, 9):
             self.failed = True
         return "済" if yaml and dagu and not self.failed else "要確認"
@@ -640,6 +688,11 @@ class Wizard:
                 wrapper = path.with_suffix(".cmd")
                 if wrapper.exists() or wrapper.is_symlink():
                     raise ValueError(f"既存のランチャーを保持しました。change-watch.pyz の場所を指定してください ({wrapper})")
+            require_sources(
+                "change-watch のインストーラー", (CHANGE_WATCH / "install.py",),
+                "tools/change-watch も含めて取得するか、インストール済みの change-watch があれば"
+                " --change-watch-path でその場所を指定してください。",
+            )
             if self.read_only:
                 self.note(f"change-watch をインストールします ({path})。")
                 return "実行予定" if self.args.dry_run else "未設定"
@@ -667,8 +720,11 @@ class Wizard:
             self.note(f"仮の同期先 {self.sync_path} を使います。実際の同期先を --sync-dir で指定してから DAG を登録します。")
         folders = [self.sync_path / name for name in SYNC_DIRS]
         self.note(f"{self.sync_path} に {', '.join(SYNC_DIRS)} を用意します。")
-        self.note("SharePoint サイトでドキュメント ライブラリを作り、ライブラリの「同期」から OneDrive に登録します。")
-        self.note("同期する Windows ユーザーは、エクスプローラーで同期フォルダの「このデバイス上で常に保持する」を選びます。")
+        # 同期の登録より先にフォルダを作ると OneDrive の同期先と食い違うため、作る前に待つ。
+        self.wait_for_human("同期フォルダの用意", (
+            "SharePoint サイトでドキュメント ライブラリを作り、ライブラリの「同期」から OneDrive に登録します。",
+            "同期する Windows ユーザーは、エクスプローラーで同期フォルダの「このデバイス上で常に保持する」を選びます。",
+        ), label="同期フォルダ")
 
         def create():
             for folder in folders:
@@ -708,9 +764,14 @@ class Wizard:
         self.bridge = directory / BRIDGE.name
         state = directory / "state"
         self.note(f"change-watch 設定 {self.config}、状態 {state}、プラグイン {self.bridge}。")
+        if not self.bridge.is_file():
+            require_sources(
+                "change-watch のプラグイン（Teams 依頼の受付）", (BRIDGE,),
+                f"tools/change-watch も含めて取得するか、同じファイルを {self.bridge.as_posix()} に置いてから再実行してください。",
+            )
         if not self.read_only:
             state.mkdir(parents=True, exist_ok=True)
-            copied = copy_missing(BRIDGE, self.bridge)
+            copied = not self.bridge.is_file() and copy_missing(BRIDGE, self.bridge)
             self.note(f"{'プラグインをコピーしました' if copied else '既存のプラグインを再利用します'} ({self.bridge})。")
         status = self.generated_file(self.config, render_change_watch(self.sync_path, state))
         if self.read_only and status == "済" and not (state.is_dir() and self.bridge.is_file()):
@@ -742,8 +803,10 @@ class Wizard:
         else:
             self.note("ハブがワークスペースまたは目標の場合に goalie-harvest.yaml を生成します。")
             self.note("提案同期と harvest を使うには、ハブをワークスペース化してウィザードを再実行します。")
-        self.note("同期フォルダと設定を確認してから、生成した YAML を Dagu の DAG ディレクトリへ登録します。")
-        self.note("Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。")
+        self.show_steps("Dagu", (
+            f"同期フォルダと設定を確認してから、生成した YAML（{'、'.join(path.name for path in contents)}）を Dagu の DAG ディレクトリへ登録します。",
+            "Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。",
+        ))
         submitted = self.box / "submitted.json"
 
         def create():
@@ -756,19 +819,25 @@ class Wizard:
         if self.read_only and not matches:
             for path, content in contents.items():
                 self.generated_file(path, content)
-            return "実行予定" if self.args.dry_run else "未設定"
-        return self.configured("dagu", str(directory), matches and submitted.is_file(), create)
+            status = "実行予定" if self.args.dry_run else "未設定"
+        else:
+            status = self.configured("dagu", str(directory), matches and submitted.is_file(), create)
+        # 登録する YAML を書き出してから待つ。
+        self.wait_for_human("Dagu への登録")
+        return status
 
     def copilot(self) -> str:
         stay = self.args.stay if self.args.stay is not None else self.settings.get("copilot_stay", 50)
         if type(stay) is not int or stay < 0:
             raise ValueError("Copilot プロンプトの待機時間が不正です")
         prompt = self.hub / "copilot-automation-prompt.txt"
-        self.note(f"Copilot 1. アプリでハブフォルダ {self.hub.as_posix()} をプロジェクトとして開きます。")
-        self.note(f"Copilot 2. 自動実行を 1 つ作って最短の 1 時間間隔に設定し、{prompt.as_posix()} の内容をプロンプトに貼り付けます。")
-        self.note(f"Copilot 3. 探索ルート {', '.join(self.roots)} 配下の宛先フォルダは、Git 管理外も含めてそれぞれ一度プロジェクトとして開きます。")
         self.note(f"1 回の起動で待ち行列を連続処理します。異なる宛先は並列、同じ宛先は順番に実行し、次の依頼や宛先が空くのを起動から最大 {stay} 分まで待ちます。")
-        self.note(f"Copilot 4. プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay {stay} を実行し、出力で自動実行のプロンプトを置き換えます。")
+        self.show_steps("Copilot", (
+            f"アプリでハブフォルダ {self.hub.as_posix()} をプロジェクトとして開きます。",
+            f"自動実行を 1 つ作って最短の 1 時間間隔に設定し、{prompt.as_posix()} の内容をプロンプトに貼り付けます。",
+            f"探索ルート {', '.join(self.roots)} 配下の宛先フォルダは、Git 管理外も含めてそれぞれ一度プロジェクトとして開きます。",
+            f"プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay {stay} を実行し、出力で自動実行のプロンプトを置き換えます。",
+        ))
 
         content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", str(stay))
                    if self.goalie_path.is_file() else None)
@@ -780,29 +849,40 @@ class Wizard:
             return status
 
         ready = content is not None and generated_matches(prompt, content)
-        return self.configured("copilot", str(prompt), ready, create)
+        status = self.configured("copilot", str(prompt), ready, create)
+        # 貼り付けるプロンプトを書き出してから待つ。
+        self.wait_for_human("Copilot アプリの自動実行")
+        return status
 
     def power_automate(self) -> str:
         inbox, proposals, outbox = (self.sync_path / name for name in SYNC_DIRS)
         self.note("SharePoint のドキュメント ライブラリで次のフォルダを同期します。")
         for name, folder in zip(SYNC_DIRS, (inbox, proposals, outbox)):
             self.note(f"SharePoint `{name}/` → ローカル `{folder.as_posix()}`。")
-        self.note("往路 1. Teams のチャンネル新規投稿をトリガーにし、並列度を 1 にします。")
-        self.note("往路 2. 親投稿を対象とし、チーム・チャンネル・投稿者 ID を許可リストと照合します。本文の HTML をプレーンテキストにし、承認を使う場合は承認済みの依頼だけを進めます。")
-        self.note(f"往路 3. 投稿から一意で再現可能な request_id を作り、同名が無ければ SharePoint `inbox/<request_id>.json`（ローカル `{inbox.as_posix()}`）に UTF-8 で作成します。")
-        self.note("往路 4. JSON に request_id、team_id、channel_id、message_id、author、posted_at（タイムゾーン付き）、text、任意の target を入れます。")
+        self.show_steps("往路", (
+            "Teams のチャンネル新規投稿をトリガーにし、並列度を 1 にします。",
+            "親投稿を対象とし、チーム・チャンネル・投稿者 ID を許可リストと照合します。本文の HTML をプレーンテキストにし、承認を使う場合は承認済みの依頼だけを進めます。",
+            f"投稿から一意で再現可能な request_id を作り、同名が無ければ SharePoint `inbox/<request_id>.json`（ローカル `{inbox.as_posix()}`）に UTF-8 で作成します。",
+            "JSON に request_id、team_id、channel_id、message_id、author、posted_at（タイムゾーン付き）、text、任意の target を入れます。",
+        ))
         if supports_proposal_sync(self.hub):
-            self.note(f"提案採否 1. SharePoint `outbox/*.proposal.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。type が goalie-proposal、version が数値の 1 であることを確認し、proposal_id と proposal_hash を取得します。")
-            self.note("提案採否 2. 許可リストのチーム・チャンネルに題名と理由を表示するカードを投稿し、採否と理由を受け取ります。応答者 ID を許可リストと照合します。")
-            self.note(f"提案採否 3. 採否用 JSON を proposal-inbox に保存します。ファイル名は `<decision_id>.decision.json`、ローカル同期先は `{proposals.as_posix()}` です。書き込み権限はフローの実行主体に絞ります。")
-            self.note("提案採否 4. JSON に type（goalie-proposal-decision）、version（数値の 1）、一意な decision_id、元の proposal_id と proposal_hash、decision（approve / reject）、空白以外の理由 reason、decided_by、decided_at（タイムゾーン付き）を入れます。")
+            self.show_steps("提案採否", (
+                f"SharePoint `outbox/*.proposal.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。type が goalie-proposal、version が数値の 1 であることを確認し、proposal_id と proposal_hash を取得します。",
+                "許可リストのチーム・チャンネルに題名と理由を表示するカードを投稿し、採否と理由を受け取ります。応答者 ID を許可リストと照合します。",
+                f"採否用 JSON を proposal-inbox に保存します。ファイル名は `<decision_id>.decision.json`、ローカル同期先は `{proposals.as_posix()}` です。書き込み権限はフローの実行主体に絞ります。",
+                "JSON に type（goalie-proposal-decision）、version（数値の 1）、一意な decision_id、元の proposal_id と proposal_hash、decision（approve / reject）、空白以外の理由 reason、decided_by、decided_at（タイムゾーン付き）を入れます。",
+            ))
         else:
             self.note("提案採否のフローを使うには、ハブをワークスペース化してウィザードを再実行します。")
-        self.note(f"復路 1. SharePoint `outbox/<request_id>.result.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。")
-        self.note("復路 2. JSON の request_id、job_id、status、report、exported_at、任意の artifacts（name、path）を解析し、ファイル名と request_id を照合します。")
-        self.note(f"復路 3. SharePoint `inbox/<request_id>.json`（ローカル `{inbox.as_posix()}`）の request_id を照合し、元のチーム・チャンネル・投稿者を許可リストで確認します。")
-        self.note("復路 4. SharePoint リストで一意な request_id の処理枠を作成します。元の team_id、channel_id、message_id を使って Teams に返信し、状態・報告と outbox の成果物リンクを添えます。成功後に sent と返信 ID を保存します。")
+        self.show_steps("復路", (
+            f"SharePoint `outbox/<request_id>.result.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。",
+            "JSON の request_id、job_id、status、report、exported_at、任意の artifacts（name、path）を解析し、ファイル名と request_id を照合します。",
+            f"SharePoint `inbox/<request_id>.json`（ローカル `{inbox.as_posix()}`）の request_id を照合し、元のチーム・チャンネル・投稿者を許可リストで確認します。",
+            "SharePoint リストで一意な request_id の処理枠を作成します。元の team_id、channel_id、message_id を使って Teams に返信し、状態・報告と outbox の成果物リンクを添えます。成功後に sent と返信 ID を保存します。",
+        ))
         self.note("運用通知は outbox/*.stuck.json の新規作成をトリガーに、type が goalie-queue-stuck、version が 1 の通知を処理します。notification_id で重複を抑え、許可した運用チャンネルへ状態・滞留時間・原因候補を投稿します。")
+        # フローは人が作るので、完了を申告されてもステップの状態は「手動」のまま。
+        self.wait_for_human("Power Automate のフロー作成")
         return "手動"
 
     def skill_directory(self, path: Path) -> bool:
@@ -883,6 +963,10 @@ class Wizard:
             "wiki-use": {"backend": "folder", "store_root": str(knowledge)},
         }
         agents = (self.home / ".copilot", self.home / ".kiro")
+        require_sources(
+            "個人用スキルのコピー元", [source / name for name in PERSONAL_SKILLS],
+            f"リポジトリの .github/skills（{', '.join(PERSONAL_SKILLS)}）も含めて取得してから再実行してください。",
+        )
         self.note(f"ナレッジ用フォルダ {knowledge.as_posix()} に {', '.join(KNOWLEDGE_DIRS)} を用意します。")
         self.note(f"フォルダストアの既定索引は正本の外です。ltm-use は {knowledge.with_name('knowledge.ltm-index')}、知識ストア CLI は {knowledge.with_name('knowledge.knowledge-index')} を使います。")
         self.note("フォルダセッションは persona-use で本人の嗜好、ltm-use で再利用できる手順・判断、wiki-use で概念や外部知識を検索・記録します。")
@@ -975,6 +1059,11 @@ class Wizard:
         meta = folder / ".goalie"
         self.note(f"業務係 {folder} に policy.json とワークスペースの雛形を用意します。")
         self.note(f"{GUIDE / 'README.md'} の「定型業務とステートマシン」「自律的な発見・提案と成果物」を参照し、write_skills、承認範囲、Discovery の収集元を人が決めます。")
+        self.show_steps("業務係", (
+            f"{policy.as_posix()} の routines.write_skills に、外部システムに書き込むスキル（試運転では動かさないもの）を決めて書きます（既定は空）。",
+            f"{policy.as_posix()} の discovery.auto_execute に、自動承認してよい提案の範囲（readonly、small/local-write）を決めて書きます（既定は空で、すべて人の承認待ち）。",
+            f"{policy.as_posix()} の discovery.collectors に Discovery の収集元を決めて書き、使う場合は discovery.enabled を true にします。",
+        ))
         self.note("Discovery は文書の「見直し期限: YYYY-MM-DD」と「- 期限: YYYY-MM-DD ｜ リード: N日 ｜ 内容」の行を読み、期限が近いものと過ぎたものを候補にします。「- [ ] 期限: YYYY-MM-DD」のように書いた項目は [x] または [X] にすると対象から外れます。済んだ期限は取り消し線でも除外できます。")
 
         workspace = meta / "workspace.json"
@@ -1009,7 +1098,10 @@ class Wizard:
         if update is not None:
             self.note(f"{update[0]} の discovery.routine_dir に {folder} を設定します。")
         ready = policy.is_file() and workspace.is_file() and not link_unavailable and update is None
-        return self.configured("routines", str(folder), ready, create)
+        status = self.configured("routines", str(folder), ready, create)
+        # 権限と承認範囲は書き出した policy.json を見ながら人が決める。
+        self.wait_for_human("業務係・Discovery の権限と承認範囲の決定")
+        return status
 
     @property
     def discipline_state(self) -> Path:
@@ -1032,8 +1124,17 @@ class Wizard:
         self.note(f"状態フォルダ {state.as_posix()}（台帳・job 印・プロファイル）。{targets.as_posix()} の discipline.state_dir に記録します。")
         self.note("最初は quiet で動かし、止めずに台帳だけを残します。振った依頼の結果の末尾に「作業の記録」が付きます。")
         self.note(f"1 週間ほど結果の「作業の記録」を見てから、{profile.as_posix()} の packs.discipline.mode を active にすると、足りない完了報告を止めます。")
-        self.note(f"Copilot アプリで Customize → Plugins → 歯車 → マーケットプレイスの追加から {marketplace.as_posix()} を足し、{DISCIPLINE_PLUGIN} を入れます。")
+        self.show_steps("作法フック", (
+            f"Copilot アプリで Customize → Plugins → 歯車 → マーケットプレイスの追加から {marketplace.as_posix()} を足します。",
+            f"同じ画面で {DISCIPLINE_PLUGIN} を入れます。",
+        ))
         self.note("Copilot アプリでの開始時の注入、goalie のフックとの並び、セッションの識別は実機では未検証です。Kiro CLI には未対応です。")
+        missing = [relative for relative in HOOKPACK_FILES if not (install / relative).is_file()]
+        if missing:
+            require_sources(
+                "作法フック（hookpack）のコピー元", [HOOKPACK / relative for relative in missing],
+                f"tools/hookpack も含めて取得するか、同じファイルを {install.as_posix()} の同じ相対位置に置いてから再実行してください。",
+            )
         files = discipline_files(self.python, hook, state)
 
         def state_dir_of(data: dict):
@@ -1043,7 +1144,7 @@ class Wizard:
             return config.get("state_dir")
 
         def create():
-            for relative in HOOKPACK_FILES:
+            for relative in missing:
                 target = install / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 copy_missing(HOOKPACK / relative, target)
@@ -1071,7 +1172,10 @@ class Wizard:
         current = state_dir_of(read_object(targets, {}))
         ready = (all((install / relative).is_file() for relative in HOOKPACK_FILES) and profile.is_file()
                  and current is not None and all(generated_matches(path, content) for path, content in files.items()))
-        return self.configured("discipline", str(state), ready, create)
+        status = self.configured("discipline", str(state), ready, create)
+        # マーケットプレイスを書き出してから、Copilot アプリへの導入を待つ。
+        self.wait_for_human("作法フックのプラグイン導入")
+        return status
 
     def connectivity(self) -> str:
         command = f'"{self.python}" -B "{self.goalie_path}"'
@@ -1128,7 +1232,10 @@ class Wizard:
                 "text": "疎通確認です。外部操作を行わず、受信できたことだけを報告してください。",
             }))
             self.note(f"{request} {'を作成しました' if created else 'は既に存在します'}。")
-            self.note(f"テスト用 ID への返信を無効にし、Dagu を 1 回起動して submitted.json と pending を確認します。ジョブの完了後に outbox/{request_id}.result.json を確認します。")
+            self.wait_for_human("ダミー依頼の確認", (
+                "テスト用 ID への返信を無効にし、Dagu を 1 回起動して submitted.json と pending を確認します。",
+                f"ジョブの完了後に outbox/{request_id}.result.json を確認します。",
+            ), label="疎通確認")
         else:
             self.note("ダミー依頼の投入は対話モードで選択できます。")
         return "要確認" if conflicts else ("済" if index else "未設定")
