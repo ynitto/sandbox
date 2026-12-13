@@ -374,6 +374,14 @@ def ensure_box(box):
                 self.assertEqual(wizard.lines[-1], "  - テストの作業はスキップしました。上の手順を後で行います。")
                 self.assertIn("  - テストの作業 1. 一つ目をします。", wizard.lines)
 
+    def test_human_work_does_not_confirm_unrecognized_input(self):
+        wizard = self.human_wizard()
+        done, prompt, screen = self.wait(wizard, error=["n", "s"])
+        self.assertFalse(done)
+        self.assertEqual(prompt.call_count, 2)
+        self.assertIn("Enter または s", screen)
+        self.assertNotIn("テストの作業を終えました。", screen)
+
     def test_human_work_is_only_shown_without_interactive_terminal(self):
         for wizard, tty in ((self.human_wizard(yes=True), True), (self.human_wizard(check=True), True),
                             (self.human_wizard(), False)):

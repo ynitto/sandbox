@@ -389,16 +389,19 @@ class Wizard:
         self.show_steps(label or title, steps)
         if not self.interactive or sys.stdin is None or not sys.stdin.isatty():
             return False
-        try:
-            answer = input(f"{title}: 終わったら Enter、後でやる場合は s と Enter でスキップ > ")
-        except EOFError:
-            print()
-            answer = "s"
-        if answer.strip().lower() in ("s", "skip"):
-            self.note(f"{title}はスキップしました。上の手順を後で行います。")
-            return False
-        self.note(f"{title}を終えました。")
-        return True
+        while True:
+            try:
+                answer = input(f"{title}: 終わったら Enter、後でやる場合は s と Enter でスキップ > ").strip().lower()
+            except EOFError:
+                print()
+                answer = "s"
+            if answer in ("s", "skip"):
+                self.note(f"{title}はスキップしました。上の手順を後で行います。")
+                return False
+            if not answer:
+                self.note(f"{title}を終えました。")
+                return True
+            print("Enter または s を入力してください（Enter: 完了、s: スキップ）。")
 
     def save_state(self) -> None:
         self.runner.write_export_json(self.state_path, {
