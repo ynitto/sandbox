@@ -12,7 +12,7 @@ const { resolveHelperCommand, createHelperClient } = require("./helper");
 const { loadDevkit } = require("./devkitClient");
 const { FORMATS, formatOutput } = require("./formats");
 const { createClipboardCapture } = require("./clipboard-capture");
-const { panelBounds, annotationBounds } = require("./panel-layout");
+const { panelBounds, annotationBounds, PANEL_SIZES } = require("./panel-layout");
 const { outputSize } = require("./annotation-options");
 const { encodePanelState } = require("./panel-state");
 
@@ -385,7 +385,7 @@ function start() {
     });
     handle("panel:hide", () => panel.hide());
     handle("panel:expanded", ({ value }) => {
-      if (typeof value !== "boolean") throw new Error("表示形式が無効です。");
+      if (typeof value !== "boolean" && !PANEL_SIZES.includes(value)) throw new Error("表示形式が無効です。");
       expanded = value;
       if (panel.isVisible()) resizePanel();
     });
