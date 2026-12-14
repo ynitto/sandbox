@@ -86,7 +86,7 @@ class JobScopeTest(unittest.TestCase):
         artifact = self.work.resolve() / "artifact.txt"
         artifact.write_text("artifact", encoding="utf-8")
         self.assertTrue(job.finish(self.box, job_id, "ok", "報告", artifacts=[str(artifact)]))
-        outbox = self.work / "outbox"
+        outbox = self.work.resolve() / "outbox"
         path = outbox / "req.result.json"
         publish = job.publish_new_file
 

@@ -197,7 +197,8 @@ class CliTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.work = Path(self.tmp.name)
+        # macOS の一時フォルダは /var のリンク経由なので、実体のパスでそろえる。
+        self.work = Path(self.tmp.name).resolve()
         self.box = job.box_of(self.work)
 
     def run_cli(self, *argv: str) -> "tuple[int, str, str]":

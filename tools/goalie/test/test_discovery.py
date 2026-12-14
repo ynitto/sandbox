@@ -232,7 +232,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def test_feedback_digest_threshold_pending_and_streak(self):
         def entry(day, verdict, **extra):
-            return {"timestamp": f"2026-11-{day:02d}T00:00:00Z", "verdict": verdict, "note": "private", **extra}
+            return {"timestamp": f"2026-11-{day:02d}T00:00:00Z", "verdict": verdict, "note": "secret-note", **extra}
 
         registry = self.json("skill-registry.json", {"installed_skills": [
             {"name": "below", "feedback_history": [entry(1, "broken"), entry(2, "ok")]},
@@ -244,7 +244,7 @@ class DiscoveryTests(unittest.TestCase):
         rows = discovery.skill_feedback([registry], NOW)
         self.assertEqual(len(rows), 1)
         self.assertEqual([loc.split(" / ")[0] for loc in rows[0]["locations"]], ["pending", "streak", "threshold"])
-        self.assertNotIn("private", str(rows))
+        self.assertNotIn("secret-note", str(rows))
         with patch.object(discovery.digest_module(), "default_registry_path", return_value=registry):
             sources = discovery.parse_policy({"discovery": {"enabled": True}}, self.goal)["collectors"]
         self.assertEqual(sources["skill_feedback"]["paths"], [registry])
@@ -509,14 +509,14 @@ class DiscoveryTests(unittest.TestCase):
 
         def restricted(path):
             if path.name == "two.md":
-                raise PermissionError("private")
+                raise PermissionError("secret-note")
             return read(path)
 
         with patch.object(discovery, "read_text", side_effect=restricted):
             code, err = self.harvest()
         self.assertEqual(code, 1)
         self.assertIn("bad", err)
-        self.assertNotIn("private", err)
+        self.assertNotIn("secret-note", err)
         active = discovery.active_signals(self.goal)
         self.assertEqual([row["id"] for row in active], [prior["one.md"]["id"]])
         self.assertEqual(active[0]["count"], 2)

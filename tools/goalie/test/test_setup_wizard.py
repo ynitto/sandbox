@@ -159,6 +159,10 @@ class SetupWizardTests(unittest.TestCase):
             prefix.append(args[0])
         expected_watch = "change-watch.pyz" if os.name == "nt" else "change-watch"
         self.assertEqual(prefix[-1], (root / "tools/change-watch" / expected_watch).as_posix())
+        python = str(Path(sys.executable).absolute())
+        if os.name != "nt" and " " not in python and len(python) < 120:
+            with Path(prefix[-1]).open("rb") as launcher:
+                self.assertEqual(launcher.readline().decode().strip(), f"#!{python}")
         subprocess.run([*prefix, "--config", str(config), "check"], check=True, capture_output=True)
         bridge = steps["check"]["args"]
         plugin = bridge[bridge.index("--plugin") + 1]

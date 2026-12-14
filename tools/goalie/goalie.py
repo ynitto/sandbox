@@ -3787,7 +3787,14 @@ def check_workspace_path(ws: Path, work: "Path | None", cwd: Path, raw: str,
     # リンクの実体に加え、削除や移動でリンク自体が変わる場合も調べる。
     lexical = Path(os.path.abspath(target))
     lexical_parts = lexical.relative_to(ws).parts if lexical.is_relative_to(ws) else parts
-    for candidate in (parts, lexical_parts):
+    # ws への経路が別名（/var と /private/var など）でも、リンク自体の置き場所を見落とさない。
+    entry_parts = parts
+    if target.name != "..":
+        entry = target.parent.resolve() / target.name
+        root = ws.resolve()
+        if entry.is_relative_to(root):
+            entry_parts = entry.relative_to(root).parts
+    for candidate in (parts, lexical_parts, entry_parts):
         if not candidate:
             return f"ワークスペースの外やルートそのものには書けません: {raw}"
         if candidate[:2] == JOB_TMP or (

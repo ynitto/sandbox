@@ -904,9 +904,13 @@ class Wizard:
             if self.read_only:
                 self.note(f"change-watch をインストールします ({path})。")
                 return "実行予定" if self.args.dry_run else "未設定"
+            command = [str(self.python), "-B", str(CHANGE_WATCH / "install.py"),
+                       "install", "--dir", str(path.parent), "--no-dags"]
+            # PATH の python3 は別の版のことがある。#! に書けない空白入りや長いパスは PATH に任せる。
+            if self.windows or (" " not in str(self.python) and len(str(self.python)) < 120):
+                command += ["--python", str(self.python)]
             result = subprocess.run(
-                [str(self.python), "-B", str(CHANGE_WATCH / "install.py"),
-                 "install", "--dir", str(path.parent), "--no-dags"],
+                command,
                 capture_output=True, encoding="utf-8", errors="replace",
                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             )
