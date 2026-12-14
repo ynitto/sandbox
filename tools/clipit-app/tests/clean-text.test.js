@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { CLEANERS, DEFAULT_PROMPTS, cleanText, addPrompt, isPrompt } = require("../src/clean-text");
+const { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt } = require("../src/clean-text");
 
 const check = (id, cases) => {
   for (const [input, expected] of cases) assert.equal(cleanText(input, id), expected, JSON.stringify(input));
@@ -82,6 +82,18 @@ test("long input with unmatched marks finishes quickly", () => {
     for (const { id } of CLEANERS) cleanText(text, id);
   }
   assert.ok(Date.now() - started < 10_000, String(Date.now() - started));
+});
+
+test("several texts are joined with blank lines and one text is left alone", () => {
+  assert.equal(joinTexts(["  a \n"]), "  a \n");
+  assert.equal(joinTexts(["\n  a\n    b\n\n", " ", "c"]), "  a\n    b\n\nc");
+  assert.equal(joinTexts(["a\r\nb", "c\nd"]), "a\r\nb\r\n\r\nc\r\nd");
+});
+
+test("JSON is indented without changing its numbers", () => {
+  assert.equal(cleanText('{"id":12345678901234567890,"a":[1.0,"1.0",null]}', "json"),
+    '{\n  "id": 12345678901234567890,\n  "a": [\n    1.0,\n    "1.0",\n    null\n  ]\n}');
+  assert.throws(() => cleanText("{a:1}", "json"), /JSON/);
 });
 
 test("a prompt goes before or after the untouched text", () => {

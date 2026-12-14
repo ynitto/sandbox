@@ -49,6 +49,7 @@ for (const available of [true, false]) {
     let helperError;
     let helperAvailable = false;
     const helperCalls = [];
+    const opened = [];
     const attempted = [];
     const display = { id: 1, workArea: { x: 0, y: 0, width: 1200, height: 900 } };
     const register = (channel, fn) => handlers.set(channel, fn);
@@ -154,6 +155,7 @@ for (const available of [true, false]) {
           else cleanPaste = callback;
           return true;
         } },
+        shell: { openExternal: async (url) => { opened.push(url); } },
         dialog: { showErrorBox: (_, message) => assert.fail(message) },
       },
     }, { setInterval: (fn) => { poll = fn; } });
@@ -252,6 +254,34 @@ for (const available of [true, false]) {
       assert.equal((await api.savePrompts([{ text: "", position: "before" }])).ok, false);
       visible = true;
       text = "";
+    });
+
+    if (available) await t.test("several texts are pasted together in the given order", async () => {
+      const first = await api.addText("## **一**");
+      const second = await api.addText("二");
+      const prompt = { text: "比べて", position: "before" };
+      for (const [options, expected] of [
+        [{}, "二\n\n## **一**"],
+        [{ cleaner: "auto", prompt }, "比べて\n\n二\n\n## 一"],
+      ]) {
+        visible = true;
+        text = expected;
+        const { id } = await api.paste(first.id, { ...options, ids: [second.id, first.id] });
+        assert.equal(committedText, expected);
+        assert.equal((await api.getState()).clips[0].id, id);
+      }
+      assert.match((await api.paste(first.id, { ids: [first.id, image.id] })).error, /テキストだけ/);
+    });
+
+    if (available) await t.test("only web links are opened", async () => {
+      const link = await api.addText(" https://example.com/a?b=1 ");
+      await api.openLink(link.id);
+      assert.deepEqual(opened, ["https://example.com/a?b=1"]);
+      for (const value of ["file:///etc/passwd", "javascript:alert(1)", "ただの文"]) {
+        const clip = await api.addText(value);
+        assert.equal((await api.openLink(clip.id)).ok, false);
+      }
+      assert.equal(opened.length, 1);
     });
 
     if (available) await t.test("Ctrl+F8 cleans and pastes the current copy without opening the panel", async () => {

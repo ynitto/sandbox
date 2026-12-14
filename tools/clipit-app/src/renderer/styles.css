@@ -108,8 +108,12 @@ button.filter-active { background: var(--selected); border-color: var(--accent);
 #workspaces:popover-open { gap: .15rem; padding: .3rem; }
 #prompt-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); column-gap: .5rem; min-height: 0; overflow: auto; }
 #clean-menu button, #prompt-list button { border-color: transparent; }
-#clean-menu button { display: flex; justify-content: space-between; gap: 1.5rem; }
-#clean-menu kbd, .prompt-position { font: inherit; font-size: .85rem; color: var(--subtle); }
+#clean-menu button { display: flex; gap: 1.5rem; }
+#clean-menu kbd, #prompt-menu kbd { margin-left: auto; }
+#prompt-menu kbd { padding-left: .6rem; }
+/* These keys work only in the list. */
+body[data-view="edit-text"] kbd { display: none; }
+#clean-menu kbd, #prompt-menu kbd, .prompt-position { font: inherit; font-size: .85rem; color: var(--subtle); }
 .prompt-row { display: flex; align-items: center; }
 .prompt-row button:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .prompt-position { margin-right: .6rem; }
@@ -160,6 +164,7 @@ button.filter-active { background: var(--selected); border-color: var(--accent);
   box-shadow: inset 0 0 0 1px var(--accent);
   background: var(--selected);
 }
+.clip-heading[data-pick]::before { content: attr(data-pick) ". "; }
 .clip-heading {
   display: block;
   padding: .25rem .55rem;

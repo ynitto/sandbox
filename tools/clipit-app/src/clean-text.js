@@ -149,6 +149,16 @@ function joinLines(text) {
   return result.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+// Numbers keep their written form; JSON.parse alone would round long ones.
+function formatJson(text) {
+  const keepNumber = (_key, value, { source }) => typeof value === "number" ? JSON.rawJSON(source) : value;
+  try {
+    return JSON.stringify(JSON.parse(text, keepNumber), null, 2);
+  } catch {
+    throw new Error("JSON として読み取れません。");
+  }
+}
+
 const ACTIONS = {
   auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text)))),
   // Dedent first: removing markers from an indented heading would hide the shared indentation.
@@ -156,6 +166,8 @@ const ACTIONS = {
   emphasis: removeEmphasis,
   indent: alignIndent,
   join: joinLines,
+  // Offered only for a copied JSON text, so it is not one of CLEANERS.
+  json: formatJson,
 };
 
 function cleanText(text, id) {
@@ -166,14 +178,23 @@ function cleanText(text, id) {
   return text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
 }
 
+const trimBlankEnds = (text) => text.replace(/^(?:[ \t]*\r?\n)+|\s+$/g, "");
+
+// One text stays exactly as it is; several are separated by a blank line.
+function joinTexts(texts) {
+  if (texts.length === 1) return texts[0];
+  const joined = texts.map(trimBlankEnds).filter(Boolean).join("\n\n").replaceAll("\r\n", "\n");
+  return texts.some((text) => text.includes("\r\n")) ? joined.replaceAll("\n", "\r\n") : joined;
+}
+
 const isPrompt = (prompt) => typeof prompt?.text === "string" && Boolean(prompt.text.trim()) &&
   ["before", "after"].includes(prompt.position);
 
 function addPrompt(text, prompt) {
   if (!isPrompt(prompt)) throw new Error("指示を入力してください。");
-  const body = text.replace(/^(?:[ \t]*\r?\n)+|\s+$/g, "");
+  const body = trimBlankEnds(text);
   const newline = text.includes("\r\n") ? "\r\n\r\n" : "\n\n";
   return (prompt.position === "before" ? [prompt.text.trim(), body] : [body, prompt.text.trim()]).join(newline);
 }
 
-module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, addPrompt, isPrompt };
+module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt };

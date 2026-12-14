@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const {
-  app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, Tray,
+  app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, shell, Tray,
 } = require("electron");
 const { Store } = require("./store");
 const { analyzeClipboardMath, evaluateForDisplay } = require("./clip-math");
@@ -16,7 +16,7 @@ const { createClipboardCapture } = require("./clipboard-capture");
 const { panelBounds, annotationBounds, PANEL_SIZES } = require("./panel-layout");
 const { outputSize } = require("./annotation-options");
 const { encodePanelState } = require("./panel-state");
-const { CLEANERS, cleanText, addPrompt, isPrompt } = require("./clean-text");
+const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -377,26 +377,36 @@ function start() {
       await writeClipboard(text);
       return addText(text);
     });
-    const editText = (text, { cleaner, prompt }) => {
-      let result = cleaner ? cleanText(text, cleaner) : text;
+    const editText = (texts, { cleaner, prompt }) => {
+      // Clean each text on its own: one without indentation would hide that of the others.
+      let result = joinTexts(cleaner ? texts.map((text) => cleanText(text, cleaner)) : texts);
       if (prompt) result = addPrompt(result, prompt);
-      if (!result.trim() && text.trim()) throw new Error("整えると空になるため、変更していません。");
+      if (!result.trim() && texts.some((text) => text.trim())) throw new Error("整えると空になるため、変更していません。");
       return result;
     };
     handle("text:edit", ({ text, cleaner, prompt }) => {
       if (typeof text !== "string" || !text.trim()) throw new Error("テキストを入力してください。");
-      return editText(text, { cleaner, prompt });
+      return editText([text], { cleaner, prompt });
     });
-    // cleaner and prompt add their result as a new clip; the original stays as copied.
-    handle("clips:paste", async ({ id, cleaner, prompt }) => {
+    handle("clips:open-link", ({ id }) => {
+      const link = new URL(clipById(id).text.trim());
+      if (!["http:", "https:"].includes(link.protocol)) throw new Error("開けるのは http と https のリンクだけです。");
+      return shell.openExternal(link.href);
+    });
+    // Joining, cleaning and prompts add their result as a new clip; the originals stay as copied.
+    handle("clips:paste", async ({ id, ids = [id], cleaner, prompt }) => {
       if (pasting || !panel.isVisible()) return;
-      const clip = clipById(id);
-      const edited = clip.kind === "text" && Boolean(cleaner || prompt);
-      const text = edited ? editText(clip.text, { cleaner, prompt }) : clip.text;
+      const sources = ids.map(clipById);
+      const [clip] = sources;
+      if (sources.length > 1 && sources.some(({ kind }) => kind !== "text")) {
+        throw new Error("まとめて貼り付けられるのはテキストだけです。");
+      }
+      const edited = clip.kind === "text" && Boolean(cleaner || prompt || sources.length > 1);
+      const text = edited ? editText(sources.map((source) => source.text), { cleaner, prompt }) : clip.text;
       pasting = true;
       try {
         if (clip.kind === "image") {
-          const image = nativeImage.createFromPath(imagePath(id));
+          const image = nativeImage.createFromPath(imagePath(clip.id));
           if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
           await writeClipboard(null, image);
         } else {

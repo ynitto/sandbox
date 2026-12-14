@@ -39,13 +39,16 @@
         </div>
       </div>
       <div class="history-content">
-        <div id="clips" role="listbox" tabindex="0" aria-label="コピーした項目" aria-describedby="history-hint" aria-orientation="horizontal"></div>
+        <div id="clips" role="listbox" tabindex="0" aria-multiselectable="true" aria-label="コピーした項目" aria-describedby="history-hint" aria-orientation="horizontal"></div>
         <p id="empty-history" hidden></p>
       </div>
       <div id="quick-actions" class="row" role="group" aria-label="選択中のコピーを処理" hidden>
-        <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）">貼り付け</button>
+        <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）。Ctrl+クリックで複数選択">貼り付け</button>
         <button id="quick-math-copy" hidden>答えをコピー</button>
         <button id="quick-calc" hidden>計算</button>
+        <button id="open-link" hidden>開く</button>
+        <button id="format-json" hidden>JSONを整形</button>
+        <button id="ocr" hidden>文字読み取り</button>
         <button id="clean-button" type="button" popovertarget="clean-menu" title="最新のコピーは、他のアプリでも Ctrl+F8 で整えて貼り付け" hidden>整える ▾</button>
         <button id="prompt-button" type="button" popovertarget="prompt-menu" hidden>指示を付ける ▾</button>
         <button id="formats-button" type="button" popovertarget="quick-formats" hidden>変換 ▾</button>
@@ -61,14 +64,13 @@
           <button id="manual-clip-calc" hidden>電卓で計算</button>
           <button id="translate" title="翻訳サービスに選択中のテキストを送信">翻訳</button>
           <button id="quick-note">メモに追加</button>
-          <button id="ocr">文字読み取り</button>
           <button id="open-paint">ペイントで開く</button>
           <button id="edit-tags">タグ編集</button>
           <button id="pin">ピン留め</button>
           <button id="delete-clip" class="destructive">削除</button>
         </div>
       </div>
-      <p id="history-hint" class="sr-only">Enterで貼り付け、F2で編集します。</p>
+      <p id="history-hint" class="sr-only">Enterで貼り付け、F2で編集します。Shift+上下キーで複数選べます。</p>
       <div id="details" hidden>
         <div id="preview" tabindex="0" aria-label="プレビュー"></div>
         <form id="tag-form" class="row" hidden>
