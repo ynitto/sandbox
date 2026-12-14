@@ -6,23 +6,40 @@
 
 ## 初期設定ウィザード
 
-リポジトリのルートで `python tools/goalie/setup_wizard.py` を実行すると、対話形式で設定を進められます。
+リポジトリのルートで `python tools/goalie/setup_wizard.py` を実行すると、使う設定を 1 画面に表示します。Enter で確定、番号で変更、`q` で中止します。確定するまでファイルは変更しません。
+
+```text
+設定内容
+  1. ルート: C:/work（既定）
+  2. ハブ: C:/work/hub（既定）
+  3. 同期先: C:/Users/you/Example Org/Muse（検出）
+  4. Dagu: C:/Users/you/.config/dagu/dags（検出）
+  5. Obsidian: C:/Users/you/MyVault
+  6. 業務係: 使わない
+  Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。
+Enter: この内容で設定 / 番号: 変更 / q: 中止 >
+```
+
+同期先は OneDrive に登録済みの SharePoint ライブラリから、Dagu の DAG フォルダは `dagu config` から検出します。同期先の候補が複数あって 1 つに決められない場合は、3 で選びます。
 `--check` は現在の設定を診断し、`--dry-run` は実行予定を表示します。どちらもファイルを変更しません。
 `--yes` は既定値でローカル設定を進めます。設定ルート、ハブ、探索ルート、同期先、成果物、DAG の保存先は
 `--root-dir`、`--hub`、`--root`（複数指定可）、`--sync-dir`、`--artifact-dir`、`--dagu-dir` で指定できます。
+導入済みの change-watch と goalie を使う場合は `--change-watch-path` と `--goalie-path` で指定します。
 設定ルートの既定は Linux では `~/work`、Windows では `C:/work` です。新規設定では設定ルートを探索し、その配下の `hub` と `artifacts` を使います。
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
-Dagu YAML と Copilot 自動実行用のプロンプトを生成し、対話では業務係の雛形作成やダミー依頼の投入も選べます。
+Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、同期先を指定して `--test-request` を付けると同期 inbox に置きます。
 Dagu YAML の雛形は `tools/goalie/dags/` の `agent-cycle.example.yaml` と `goalie-harvest.example.yaml` で、ウィザードはここから生成します。
 change-watch、作法フック（hookpack）、個人用スキルはリポジトリ内の各ツールからコピーします。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
-SharePoint の同期、Dagu への登録、Copilot アプリの自動実行、Power Automate のフロー、作法フックのプラグイン、業務係の権限決めなど人が行う作業は、番号付きの手順を表示し、対話では Enter で次へ進むまで待ちます。後で行う場合は `s` と Enter でスキップでき、スキップしたことはレポートに残ります。
-対話で指定した同期先がまだ存在しない場合は、OneDrive で同期してから同じ同期先を指定して再実行し、その後で DAG を登録します。
-`--yes`、`--check`、`--dry-run` と、標準入力が端末でない場合は待たずに手順の表示だけを行います。
+検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。
+確認画面で指定した同期先がまだ存在しない場合、フォルダは作りません。OneDrive で同期してから再実行します。
+
+画面にはステップごとの結果と、対処が必要なことだけを表示します。最後に `doctor` と `e2e` を実行し、人が行う作業を「残りの作業」に並べます。手順の全文は `setup-report.md` にあります。Windows と macOS の端末では、Copilot 自動実行のプロンプトをクリップボードにコピーします。
+`--yes`、`--check`、`--dry-run` と、標準入力が端末でない場合は確認画面を出さず、レポートの全文を表示します。このとき検出した同期先と DAG フォルダは使わないため、`--sync-dir` と `--dagu-dir` で指定します。`--check` と `--dry-run` では診断を実行しません。
 
 ナレッジ設定では、Obsidian アプリの `obsidian.json` から存在する vault を自動検出します。設定ファイルの場所は Windows では `%APPDATA%/obsidian/obsidian.json`、macOS では `~/Library/Application Support/obsidian/obsidian.json`、Linux では `~/.config/obsidian/obsidian.json` です。
-対話では vault を番号で選ぶか、`0` でフォルダストアを選びます。既定は開いている vault、開いているものがなければ一覧の先頭です。`--yes` は既定の vault を採用します。`--check` と `--dry-run` は vault の検出結果と接続予定を表示します。標準入力が端末以外で `--yes` も `--obsidian-vault` も指定しない場合は、自動検出した vault への接続を見送り、スキルをコピーして未設定のスキルにフォルダストアを設定します。
+確認画面の 5 で vault を番号かパスで選ぶか、`0` でフォルダストアを選びます。選んだ内容は次回も使います。既定は開いている vault、開いているものがなければ一覧の先頭です。`--yes` は既定の vault を採用します。`--check` と `--dry-run` は vault の検出結果と接続予定を表示します。標準入力が端末以外で `--yes` も `--obsidian-vault` も指定しない場合は、自動検出した vault への接続を見送り、スキルをコピーして未設定のスキルにフォルダストアを設定します。
 
 `--obsidian-vault PATH` で vault を直接指定すると、非対話でも接続設定を適用します。`--no-obsidian` で自動検出を無効にできます。Obsidian を選ぶと、Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定の `ltm-use` と `wiki-use` に Obsidian backend を設定します。
 書き込み先は既定で vault 内の `llm-wiki/` です。`--obsidian-wiki-dir` で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `<設定ルート>/knowledge/persona` です。
@@ -35,7 +52,7 @@ vault が見つからない場合、未設定のスキルには `<設定ルー�
 ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
 情報インテーク用の `info-intake/` と `info-store/` は設計段階の置き場です。ソース別のサブフォルダを作成します。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
-既存の振り先の手動設定を保持し、DAG に差分があれば `agent-cycle.yaml.new` などの別ファイルへ保存します。
+既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
 生成物と手元のファイルの違いは `goalie.py drift`、設定一式の控えと復元は `goalie.py backup` と `goalie.py restore`、待ち行列と対応が必要な依頼は `goalie.py status-page` で扱います（[設定のずれを確かめる](#設定のずれを確かめる)、[設定の控えと復元](#設定の控えと復元)、[状態ページ](#状態ページ)）。
 
@@ -277,7 +294,7 @@ Copilot アプリの自動実行の登録・有効化・実行履歴、Dagu の�
 
 `e2e` は change-watch の検出・提出・確定、Goalie の取得・振り分け・模擬完了、結果 JSON と成果物の回収、再出力の抑止をローカルで確認する。ウィザードのハブを指定するとインストール済みツールを使用する。リポジトリで `--dir` を省略すると同梱のツールを使用する。ハブの代わりに専用の一時フォルダを使い、成功・失敗ともに終了時に削除する。終了コードは合格が 0、失敗が 1。
 
-既存のウィザード環境を更新する場合は `goalie.py`、`runner.py`、`personal_ops.py` を同じ版にそろえ、生成された `agent-cycle.yaml.new` の変更を稼働中の DAG に反映する。
+既存のウィザード環境を更新する場合は `goalie.py`、`runner.py`、`personal_ops.py` を同じ版にそろえ、ウィザードを再実行する。`agent-cycle.yaml.new` が生成された場合は、その変更を稼働中の DAG に反映する。
 
 ### 詰まり検知の運用通知
 
@@ -305,7 +322,7 @@ python -B tools/goalie/goalie.py drift --dir "<ハブ>"
 | --- | --- |
 | 一致 | ウィザードの生成物と同じ。 |
 | 手編集 | ウィザードが書いた後に手で変えた。ウィザードは再実行しても上書きしない。 |
-| 更新あり | 手では変えていないが、ウィザードの雛形が新しくなった。 |
+| 更新あり | 手では変えていないが、ウィザードの雛形が新しくなった。再実行すると更新される。 |
 | 差分 | 違いはあるが、手編集か雛形の更新かの記録がない（この機能より前に作ったファイルなど）。 |
 | なし | ファイルがない。 |
 | 未反映 | ウィザードが既存ファイルを残して `.new` などの別名に出した生成物が残っている。 |
