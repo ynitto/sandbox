@@ -1,0 +1,19 @@
+# 開いた・入れただけでコマンドが走る設定と CI は、所有者のレビューを通す（AI Hulud 対策）。
+# 効かせるには GitHub のブランチ保護／ルールセットで「Code Owners のレビュー必須」を有効にする。
+# 詳細: docs/designs/agent-autorun-guard.md
+
+/.github/workflows/            @ynitto
+/.github/CODEOWNERS            @ynitto
+/.github/dependabot.yml        @ynitto
+/.claude-plugin/               @ynitto
+/hooks/                        @ynitto
+/tools/ci/                     @ynitto
+/install.py                    @ynitto
+/setup.sh                      @ynitto
+**/.claude/                    @ynitto
+**/.gemini/                    @ynitto
+**/.cursor/                    @ynitto
+**/.vscode/                    @ynitto
+**/.kiro/                      @ynitto
+**/.mcp.json                   @ynitto
+**/.claude-plugin/             @ynitto
