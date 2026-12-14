@@ -51,3 +51,7 @@ test("paths are converted in both directions, and other text is left alone", () 
   ]) assert.deepEqual(convertPaths(source), { target, text: expected });
   for (const text of ["", "/home/me", "C:\\a\nただの文", "https://a.com/b", "比率 C:/D", "\\\\server\\share"]) assert.equal(convertPaths(text), null);
 });
+
+test("text with an embedded line separator is not converted as a single path", () => {
+  assert.equal(convertPaths("C:\\a\u2028説明"), null);
+});

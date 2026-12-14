@@ -24,6 +24,11 @@ test("copies are found by the application they came from", () => {
   assert.equal(searchClips(clips, "teams").length, 1);
 });
 
+test("executable names matching inherited properties remain text", () => {
+  assert.equal(sourceName("constructor.exe"), "constructor");
+  assert.equal(sourceName("__proto__.exe"), "__proto__");
+});
+
 test("copies are found by every word, loose spelling, kind and day", () => {
   const now = new Date(2026, 2, 1, 0, 30).getTime();
   const clips = [

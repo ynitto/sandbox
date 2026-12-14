@@ -1006,8 +1006,11 @@ class Wizard:
 
     def dag_setup(self) -> str:
         directory = self.dagu
-        if self.sources["dagu"] in ("検出", "変更") and directory == self.dagu_dags and not self.watch_ready:
+        if directory == self.dagu_dags and not self.watch_ready:
             directory = self.root / "dagu"
+            if directory.resolve() == self.dagu_dags:
+                self.note("仮置き先も Dagu の DAG フォルダです。change-watch 設定の確認が済むまで配置を保留します。", alert=True)
+                return "要確認"
             self.note(f"change-watch 設定の確認が済むまで、DAG は Dagu に置かず {directory} に保存します。", alert=True)
         self.note_external("Dagu YAML の配置先", directory)
         dag = directory / "agent-cycle.yaml"
@@ -1530,7 +1533,8 @@ class Wizard:
             table = self.runner.load_targets(self.box)["targets"]
             target = next((name for name, entry in table.items()
                            if isinstance(entry, dict) and entry.get("mode") == "result"
-                           and isinstance(entry.get("dir"), str) and Path(entry["dir"]).is_dir()), None)
+                           and isinstance(entry.get("dir"), str)
+                           and Path(entry["dir"]).is_absolute() and Path(entry["dir"]).is_dir()), None)
             if not target:
                 self.note("利用できる result モードの宛先がないため、ダミー依頼は投入しませんでした。", alert=True)
                 self.note(f'宛先を登録するには {command} job target add --dir "{self.hub}" --to "<既存の宛先フォルダの絶対パス>" --name test-target を実行します。')

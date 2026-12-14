@@ -1354,6 +1354,11 @@ def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | Non
 
     normalized = normalized_payload([job_id, stage, payload])
     key = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    if check is not None:
+        legacy_key = key
+        # The check ID already covers the proposal digests and attempt. Related titles
+        # and signal summaries can change while an interrupted check is being recovered.
+        key = hashlib.sha256(normalized_payload([job_id, stage]).encode("utf-8")).hexdigest()
     path = box / ENGINE_LEDGER
 
     def budget(day, ledger):
@@ -1373,6 +1378,9 @@ def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | Non
             return None, "kiro_ledger_unavailable", None
         try:
             ledger = read_credit_ledger(path)
+            if check is not None and key not in ledger and legacy_key in ledger:
+                ledger[key] = ledger.pop(legacy_key)
+                write_export_json(path, ledger)
             now = datetime.now(timezone.utc)
             day = now.date().isoformat()
             expired = False

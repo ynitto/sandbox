@@ -152,3 +152,15 @@ test("Excel tables copy as AsciiDoc tables that read back unchanged", () => {
   assert.equal(formatOutput(written, "tsv"), '品名\t数量\r\nA|B\t1\r\n"1行目\n2行目"\t');
   assert.equal(formatOutput(written, "jsonl"), '{"品名":"A|B","数量":"1"}\n{"品名":"1行目\\n2行目","数量":""}\n');
 });
+
+test("AsciiDoc cell repetitions cannot expand a table beyond its size limit", () => {
+  assert.throws(() => formatOutput('[cols="1"]\n|===\n250001*| x\n|===', "tsv"), /AsciiDoc/);
+});
+
+test("AsciiDoc row spans cannot expand a table beyond its size limit", () => {
+  assert.throws(() => formatOutput('[cols="1"]\n|===\n.250001+| x\n|===', "tsv"), /AsciiDoc/);
+});
+
+test("AsciiDoc rejects zero-length cell spans", () => {
+  assert.throws(() => formatOutput('[cols="1"]\n|===\n.0+| x\n|===', "tsv"), /AsciiDoc/);
+});

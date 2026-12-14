@@ -973,6 +973,22 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(code, 1, output)
         self.assert_conclusion(output, "3. ハブ受け箱", "3 results → 4", "export-results")
 
+    def test_trace_rejects_unreadable_or_mismatched_outbox_results(self):
+        self.trace_setup()
+        job = self.submit_job()
+        self.move_job(job, "done")
+        (self.box / "results" / f"{job}.md").write_text("status: ok\n\nreport\n", encoding="utf-8")
+        result = self.sync / "outbox" / f"{self.TRACE_ID}.result.json"
+        for content in ("{", json.dumps({"request_id": "other", "status": "ok"}),
+                        json.dumps({"request_id": self.TRACE_ID, "status": "pending"})):
+            with self.subTest(content=content):
+                result.write_text(content, encoding="utf-8")
+                code, output = self.trace()
+                self.assertEqual(code, 1, output)
+                self.assertIn("異常 4. outbox", output)
+                self.assert_conclusion(output, "3. ハブ受け箱", "4（outbox の結果を確認できない）",
+                                       "結果ファイルを確認")
+
     def test_trace_passes_when_result_reaches_outbox(self):
         self.trace_setup()
         job = self.submit_job()

@@ -111,6 +111,25 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertIsNone(self.hook("edit", alias / "shared.txt"))
         self.assertIsNone(self.hook("edit", alias / self.w1.relative_to(self.ws) / "outbox/result.md"))
 
+    def test_write_checks_workspace_boundary_for_link_entry(self):
+        link = self.ws.parent / "external-link"
+        link.symlink_to(self.ws / "shared.txt")
+        self.assertIsNone(goalie.check_workspace_path(
+            self.ws, self.w1, self.ws, str(link), False, False, {}, {}))
+        self.assertIsNotNone(goalie.check_workspace_path(
+            self.ws, self.w1, self.ws, str(link), True, False, {}, {}))
+
+    def test_write_checks_draft_boundary_for_link_entry(self):
+        draft = self.ws / "draft"
+        draft.mkdir()
+        link = self.ws / "draft-link"
+        link.symlink_to(draft / "report.md")
+        scope = {"write_only": str(draft)}
+        self.assertIsNone(goalie.check_workspace_path(
+            self.ws, self.w1, self.ws, "draft/report.md", True, False, {}, scope))
+        self.assertIsNotNone(goalie.check_workspace_path(
+            self.ws, self.w1, self.ws, str(link), True, False, {}, scope))
+
     def test_external_read_requires_policy_permission(self):
         outside = self.ws.parent / "external"
         self.assertEqual(self.hook("view", outside / "file.txt")["permissionDecision"], "deny")

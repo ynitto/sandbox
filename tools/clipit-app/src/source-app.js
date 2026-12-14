@@ -10,7 +10,8 @@ const NAMES = {
 function sourceName(executable) {
   if (typeof executable !== "string") return null;
   const name = executable.replace(/^.*[\\/]/, "").replace(/\.exe$/i, "").trim().slice(0, 40);
-  return name ? NAMES[name.toLowerCase()] ?? name : null;
+  const key = name.toLowerCase();
+  return Object.hasOwn(NAMES, key) ? NAMES[key] : name || null;
 }
 
 module.exports = { sourceName };

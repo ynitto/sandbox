@@ -79,6 +79,18 @@ class JudgmentTests(unittest.TestCase):
         goalie.write_json(path, changes)
         return self.patterns("revise", "--reservation-file", str(path), "--reason", reason)
 
+    def test_revision_rejects_ambiguous_or_nonfinite_json(self):
+        path = self.ws / "revision.json"
+        before = goalie.load_state(self.folder)["pattern"]
+        for content in (
+            '{"send_permission": "confirm", "send_permission": "auto"}',
+            '{"examples": [NaN]}',
+        ):
+            with self.subTest(content=content):
+                path.write_text(content, encoding="utf-8")
+                self.patterns("revise", "--reservation-file", str(path), "--reason", "改訂", expected=1)
+                self.assertEqual(goalie.load_state(self.folder)["pattern"], before)
+
     def test_revision_replays_cases_at_graduation_threshold(self):
         for i in range(5):
             self.answer(self.propose(body=f"下書き {i}"), "送らない")
