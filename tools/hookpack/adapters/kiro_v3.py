@@ -153,6 +153,9 @@ def parse_permission_decision(payload: object) -> Literal["allow", "deny"] | Non
 
 def main(argv: list[str] | None = None) -> int:
     """入力ファイルを変換して JSON を標準出力へ書く。"""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("canonical", "legacy-v2"))
     parser.add_argument("input", type=Path, help="入力 JSON ファイル")
