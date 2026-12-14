@@ -122,6 +122,25 @@ class KiroV3Test(unittest.TestCase):
                     })
                     self.assertIn(warning, result.stderr)
 
+    def test_cli_rejects_invalid_command_without_emitting_a_hook_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.json"
+            for command in (None, 123, ["echo", "sample"], "", "  \t"):
+                for mode, payload in (
+                    ("canonical", [{"name": "sample", "event": "session_start", "command": command}]),
+                    ("legacy-v2", {"agentSpawn": [{"command": command}]}),
+                ):
+                    with self.subTest(mode=mode, command=command):
+                        source.write_text(json.dumps(payload), encoding="utf-8")
+                        result = subprocess.run(
+                            [sys.executable, kiro_v3.__file__, mode, str(source)],
+                            capture_output=True, encoding="utf-8",
+                        )
+                        self.assertEqual(result.returncode, 2)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("sample" if mode == "canonical" else "agentSpawn-0", result.stderr)
+                        self.assertIn("command", result.stderr)
+
     def test_cli_invalid_arguments(self) -> None:
         result = subprocess.run(
             [sys.executable, kiro_v3.__file__, "invalid", "input.json"],

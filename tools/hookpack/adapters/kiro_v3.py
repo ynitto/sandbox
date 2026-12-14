@@ -57,10 +57,13 @@ _LEGACY_MATCHERS = {"fs_read": "read", "execute_cmd": "shell"}
 
 
 def _command_hook(name: str, trigger: str, definition: dict[str, Any]) -> dict[str, Any]:
+    command = definition.get("command") if isinstance(definition, dict) else None
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError(f"{name}: command には空でない文字列が必要です。")
     hook = {
         "name": name,
         "trigger": trigger,
-        "action": {"type": "command", "command": definition["command"]},
+        "action": {"type": "command", "command": command},
     }
     for key in ("description", "matcher", "timeout", "enabled", "confirm"):
         if key in definition:
