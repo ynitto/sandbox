@@ -91,6 +91,11 @@ test("several texts are joined with blank lines and one text is left alone", () 
   assert.equal(joinTexts(["a\r\nb", "c\nd"]), "a\r\nb\r\n\r\nc\r\nd");
 });
 
+test("lists become one line and replies are quoted", () => {
+  assert.equal(cleanText("a\r\n b \r\n\r\nc\td\r\n", "comma"), "a, b, c, d");
+  assert.equal(cleanText("\na\n\n  b\n", "quote"), "> a\n>\n>   b");
+});
+
 test("JSON is indented without changing its numbers", () => {
   assert.equal(cleanText('{"id":12345678901234567890,"a":[1.0,"1.0",null]}', "json"),
     '{\n  "id": 12345678901234567890,\n  "a": [\n    1.0,\n    "1.0",\n    null\n  ]\n}');

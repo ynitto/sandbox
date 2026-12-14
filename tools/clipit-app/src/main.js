@@ -63,6 +63,9 @@ function start() {
   let keepOpen = false;
   let panelDisplayId;
   let nextExpiry = 0;
+  let cleanPasteReady = false;
+  // Texts still to be pasted one at a time. It stays, empty, after the last one so that a further press pastes nothing.
+  let queue = null;
 
   function notify(capturedId = null) {
     if (capturedId) latestCapture = { id: capturedId, version: ++captureVersion };
@@ -75,6 +78,10 @@ function start() {
       screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     panelDisplayId = display.id;
     panel.setBounds(panelBounds(display.workArea, expanded));
+  }
+
+  function queueNotice() {
+    return `順に貼り付け中です。次は ${queue.total - queue.texts.length + 1}/${queue.total}件目（Ctrl+F8）。別の内容をコピーすると中止します。`;
   }
 
   async function showPanel() {
@@ -97,6 +104,7 @@ function start() {
     await captureClipboard();
     if (quitting || pasting || panel.isDestroyed() || version !== visibilityVersion ||
         (!reopening && !panel.isVisible())) return;
+    if (queue?.texts.length) notice ??= queueNotice();
     resizePanel();
     panel.show();
     panel.webContents.send("panel:shown", reopening);
@@ -120,6 +128,10 @@ function start() {
         const clip = await clipboardCapture.capture();
         const recovered = clipboardError !== null;
         clipboardError = null;
+        if (clip && queue) {
+          if (queue.texts.length) notice = "別の内容がコピーされたため、順に貼り付けを中止しました。";
+          queue = null;
+        }
         if (clip || recovered) notify(clip?.id);
       } catch {
         const message = "クリップボードを取り込めませんでした。開き直すか、元のアプリでコピーし直してください。";
@@ -162,20 +174,31 @@ function start() {
     }
   }
 
-  // Clean whatever Ctrl+V would paste, without opening the panel.
-  async function cleanPaste() {
+  // Without opening the panel, paste the next queued text or else a cleaned version of what Ctrl+V would paste.
+  async function pasteByKey() {
     if (pasting || quitting || (annotation && !annotation.isDestroyed())) return;
     pasting = true;
     let failure;
+    let finished = false;
     try {
       // The original must be in the list before the clipboard is overwritten.
       await captureClipboard();
       if (clipboardError) throw new Error(clipboardError);
-      const text = await clipboardCapture.readText();
-      const cleaned = text && cleanText(text, "auto");
-      if (cleaned.trim() && cleaned !== text) {
-        await writeClipboard(cleaned);
-        addText(cleaned);
+      if (queue && !queue.texts.length) {
+        queue = null;
+        finished = true;
+        return;
+      }
+      if (queue) {
+        await writeClipboard(queue.texts[0]);
+        queue.texts.shift();
+      } else {
+        const text = await clipboardCapture.readText();
+        const cleaned = text && cleanText(text, "auto");
+        if (cleaned.trim() && cleaned !== text) {
+          await writeClipboard(cleaned);
+          addText(cleaned);
+        }
       }
       if (!helper) throw new Error("この環境では自動で貼り付けられません。");
       let window = target;
@@ -188,10 +211,13 @@ function start() {
     } finally {
       pasting = false;
       suppressBlurUntil = Date.now() + 500;
+      if (finished) notice = "順に貼り付けは終わっています。次の Ctrl+F8 からは整えて貼り付けます。";
+      if (failure) {
+        notice = `貼り付けできませんでした。Ctrl+V で貼り付けてください。（${failure.message}）`;
+        if (queue?.texts.length) notice += queueNotice();
+      }
+      if (finished || failure) await showPanel();
     }
-    if (!failure) return;
-    notice = `貼り付けできませんでした。Ctrl+V で貼り付けてください。（${failure.message}）`;
-    await showPanel();
   }
 
   function clipById(id) {
@@ -380,6 +406,8 @@ function start() {
     });
     const editText = (texts, { cleaner, prompt }) => {
       // Clean each text on its own: one without indentation would hide that of the others.
+      // Names given to hidden values must be unique across all of them, though.
+      if (cleaner === "mask") texts = [joinTexts(texts)];
       let result = joinTexts(cleaner ? texts.map((text) => cleanText(text, cleaner)) : texts);
       if (prompt) result = addPrompt(result, prompt);
       if (!result.trim() && texts.some((text) => text.trim())) throw new Error("整えると空になるため、変更していません。");
@@ -388,6 +416,21 @@ function start() {
     handle("text:edit", ({ text, cleaner, prompt }) => {
       if (typeof text !== "string" || !text.trim()) throw new Error("テキストを入力してください。");
       return editText([text], { cleaner, prompt });
+    });
+    handle("clips:image-path", ({ id }) => {
+      const file = imagePath(id);
+      return /\s/.test(file) ? `"${file}"` : file;
+    });
+    handle("clips:paste-in-order", ({ ids }) => {
+      if (!cleanPasteReady) throw new Error("Ctrl+F8 を登録できていないため、順に貼り付けられません。");
+      const sources = ids.map(clipById);
+      if (sources.some(({ kind }) => kind !== "text")) throw new Error("順に貼り付けられるのはテキストだけです。");
+      // One copy is a table or a list: paste its cells or lines.
+      const texts = sources.length > 1 ? sources.map(({ text }) => text) :
+        sources[0].text.split(/[\t\r\n]+/).map((item) => item.trim()).filter(Boolean);
+      if (texts.length < 2) throw new Error("順に貼り付けるには2件以上必要です。");
+      queue = { texts, total: texts.length };
+      return pasteByKey();
     });
     handle("clips:html", ({ id }) => clipById(id).html ?? "");
     handle("clips:open-link", ({ id }) => {
@@ -404,20 +447,24 @@ function start() {
         throw new Error("まとめて貼り付けられるのはテキストだけです。");
       }
       if (converted !== undefined && (typeof converted !== "string" || !converted.trim())) {
-        throw new Error("Markdown にできる内容がありません。");
+        throw new Error("変換できる内容がありません。");
       }
-      const edited = clip.kind === "text" && Boolean(cleaner || prompt || converted || sources.length > 1);
+      const edited = Boolean(converted) || (clip.kind === "text" && Boolean(cleaner || prompt || sources.length > 1));
       let text = edited ?
         editText(converted ? [converted] : sources.map((source) => source.text), { cleaner, prompt }) : clip.text;
+      if (cleaner === "mask" && text === joinTexts(sources.map((source) => source.text))) {
+        throw new Error("伏せる対象は見つかりませんでした。貼り付けていません。");
+      }
       let html;
       if (edited && cleaner === "rich") {
         html = markdownToHtml(text);
         // Applications without formatting get the text without Markdown marks.
         text = cleanText(text, "plain");
       }
+      queue = null;
       pasting = true;
       try {
-        if (clip.kind === "image") {
+        if (clip.kind === "image" && !edited) {
           const image = nativeImage.createFromPath(imagePath(clip.id));
           if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
           await writeClipboard(null, image);
@@ -427,7 +474,8 @@ function start() {
         // A list entry could not show the formatting, so the source stays selected instead.
         const result = html ? clip : edited ? addText(text) : null;
         // Without a window to paste into, stay open so that the result can be seen.
-        if (result && !(helper && target !== null)) return { id: result.id };
+        // Masking can miss something, so the result is shown before it is pasted.
+        if (result && (cleaner === "mask" || !(helper && target !== null))) return { id: result.id, text };
         panel.hide();
         if (helper && target !== null) {
           try {
@@ -626,9 +674,8 @@ function start() {
       lastError = "表示ショートカットを登録できませんでした。";
       if (!trayError) lastError += "トレイの「表示」から開けます。";
     }
-    let cleanPasteReady = false;
     try {
-      cleanPasteReady = globalShortcut.register(CLEAN_PASTE_SHORTCUT, cleanPaste);
+      cleanPasteReady = globalShortcut.register(CLEAN_PASTE_SHORTCUT, pasteByKey);
     } catch {
       // Cleaning remains available from the panel.
     }

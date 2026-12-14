@@ -307,6 +307,54 @@ for (const available of [true, false]) {
       helperAvailable = false;
     });
 
+    if (available) await t.test("Ctrl+F8 pastes queued texts one at a time, then stops", async () => {
+      const press = async () => { await cleanPaste(); await new Promise(setImmediate); };
+      helperAvailable = true;
+      helperError = undefined;
+      const row = await api.addText("山田\t東京\r\n090");
+      visible = false;
+      await api.pasteInOrder([row.id]);
+      assert.equal(committedText, "山田");
+      text = committedText; // The fake clipboard does not read back what was written.
+      await press();
+      assert.equal(committedText, "東京");
+      text = committedText;
+      await press();
+      assert.equal(committedText, "090");
+      text = committedText;
+      const calls = helperCalls.length;
+      await press();
+      assert.equal(helperCalls.length, calls);
+      assert.equal(visible, true);
+      assert.match((await api.getState()).notice, /終わっています/);
+
+      // Copying something else cancels the queue.
+      visible = false;
+      await api.pasteInOrder([row.id]);
+      text = "別の**内容**";
+      await press();
+      assert.equal(committedText, "別の内容");
+      const single = await api.addText("一つ");
+      assert.match((await api.pasteInOrder([single.id])).error, /2件以上/);
+      helperAvailable = false;
+    });
+
+    if (available) await t.test("masked text is shown, not pasted at once", async () => {
+      visible = true;
+      const a = await api.addText("a@example.com");
+      const b = await api.addText("b@example.com と a@example.com");
+      const { id } = await api.paste(a.id, { ids: [a.id, b.id], cleaner: "mask" });
+      assert.equal((await api.getState()).clips.find((clip) => clip.id === id).text, "[メール1]\n\n[メール2] と [メール1]");
+      assert.equal(visible, true);
+      const before = committedText;
+      const plain = await api.addText("何もない");
+      assert.match((await api.paste(plain.id, { cleaner: "mask" })).error, /見つかりません/);
+      assert.equal(committedText, before);
+      text = await api.getImagePath(image.id);
+      assert.equal((await api.paste(image.id, { converted: text })).ok, undefined);
+      assert.ok(committedText.includes(image.id + ".png"));
+    });
+
     if (available) await t.test("Markdown code passes through format and clipboard IPC and joins the history", async () => {
       const fence = "`".repeat(3);
       const source = "  <sample>\n" + fence + "\n";

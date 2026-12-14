@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="styles.css">
   <script defer src="stat-chart.js"></script>
   <script defer src="../html-markdown.js"></script>
+  <script defer src="../paths.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
@@ -45,12 +46,15 @@
       </div>
       <div id="quick-actions" class="row" role="group" aria-label="選択中のコピーを処理" hidden>
         <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）。Ctrl+クリックで複数選択">貼り付け</button>
+        <button id="paste-in-order" title="1件目を貼り付け、残りは Ctrl+F8 を押すたびに1件ずつ" hidden>順に貼り付け</button>
         <button id="quick-math-copy" hidden>答えをコピー</button>
         <button id="quick-calc" hidden>計算</button>
         <button id="to-markdown" title="見出し・リンク・表を残して貼り付け" hidden>Markdownにする</button>
+        <button id="convert-path" hidden></button>
         <button id="open-link" hidden>開く</button>
         <button id="format-json" hidden>JSONを整形</button>
         <button id="ocr" hidden>文字読み取り</button>
+        <button id="paste-path" title="画像ファイルの場所を文字で貼り付け" hidden>パスを貼り付け</button>
         <button id="clean-button" type="button" popovertarget="clean-menu" title="最新のコピーは、他のアプリでも Ctrl+F8 で整えて貼り付け" hidden>整える ▾</button>
         <button id="prompt-button" type="button" popovertarget="prompt-menu" hidden>指示を付ける ▾</button>
         <button id="formats-button" type="button" popovertarget="quick-formats" hidden>変換 ▾</button>
@@ -66,6 +70,7 @@
           <button id="manual-clip-calc" hidden>電卓で計算</button>
           <button id="translate" title="翻訳サービスに選択中のテキストを送信">翻訳</button>
           <button id="quick-note">メモに追加</button>
+          <button id="paste-items" title="改行やタブで区切り、Ctrl+F8 を押すたびに1項目ずつ貼り付け">1項目ずつ貼り付け</button>
           <button id="open-paint">ペイントで開く</button>
           <button id="edit-tags">タグ編集</button>
           <button id="pin">ピン留め</button>

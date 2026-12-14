@@ -218,9 +218,11 @@ function updateActions() {
   for (const id of ["edit-clip", "clip-more-button"]) byId(id).hidden = several;
   for (const id of ["clean-button", "prompt-button"]) byId(id).hidden = !isText && !several;
   for (const id of ["translate", "quick-note", "formats-button"]) byId(id).hidden = !isText;
-  for (const id of ["ocr", "open-paint"]) byId(id).hidden = !isImage;
+  for (const id of ["ocr", "paste-path", "open-paint"]) byId(id).hidden = !isImage;
   byId("quick-note").disabled = byId("editor-note").disabled = savingNotes;
   byId("formats-button").disabled = !byId("output-format").options.length;
+  byId("paste-in-order").hidden = !several;
+  byId("paste-items").hidden = !isText || !/\S[ ]*[\t\r\n]+[ ]*\S/.test(clip.text);
   const compactJson = isText && isCompactJson(clip.text);
   // A JSON object also reads as a one-row table, whose statistics are of no use.
   const data = mathContext?.clip.id === clip?.id && !(compactJson && clip.text.trim().startsWith("{")) ?
@@ -234,11 +236,14 @@ function updateActions() {
   quickMath.hidden = !isText || value == null;
   quickMath.textContent = (data?.kind === "table" ? "合計" : "答え") + "をコピー";
   quickMath.title = value == null ? "" : String(value);
-  // At most one of calculation, link, JSON, Markdown and OCR is offered.
+  // At most one of calculation, path, link, JSON and Markdown is offered.
+  const path = isText && !data ? convertPaths(clip.text) : null;
+  byId("convert-path").hidden = !path;
+  byId("convert-path").textContent = path ? path.target + "のパスにする" : "";
   byId("open-link").hidden = !isText || Boolean(data) || !isLink(clip.text);
   byId("open-link").title = byId("open-link").hidden ? "" : clip.text.trim();
   byId("format-json").hidden = !isText || Boolean(data) || !compactJson;
-  byId("to-markdown").hidden = !isText || !clip.hasHtml || Boolean(data) || !byId("open-link").hidden || !byId("format-json").hidden;
+  byId("to-markdown").hidden = !isText || !clip.hasHtml || Boolean(data) || Boolean(path) || !byId("open-link").hidden || !byId("format-json").hidden;
   byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
@@ -431,11 +436,24 @@ byId("pin").onclick = perform(() => {
 });
 byId("delete-clip").onclick = perform(() => request(api.deleteClip(selectedId)));
 byId("paste-clip").onclick = perform(pasteSelected);
+byId("convert-path").onclick = perform(() => {
+  const { target, text } = convertPaths(selectedClip().text);
+  return editOrPaste({ converted: text }, target + "のパスにしました。");
+});
+byId("paste-path").onclick = perform(async () =>
+  editOrPaste({ converted: await request(api.getImagePath(selectedId)) }, "画像のパスにしました。"));
+byId("paste-in-order").onclick = perform(async () => {
+  const ids = picked;
+  picked = [];
+  selectClip(selectedId);
+  await request(api.pasteInOrder(ids));
+});
+byId("paste-items").onclick = perform(() => request(api.pasteInOrder([selectedId])));
 byId("open-link").onclick = perform(() => request(api.openLink(selectedId)));
 byId("to-markdown").onclick = perform(async () => {
   const html = await request(api.getHtml(selectedId));
   // A document made by DOMParser runs no scripts and loads nothing.
-  await editOrPaste({ converted: htmlToMarkdown(new DOMParser().parseFromString(html, "text/html").body) });
+  await editOrPaste({ converted: htmlToMarkdown(new DOMParser().parseFromString(html, "text/html").body) }, "Markdownにしました。");
 });
 byId("format-json").onclick = perform(() => editOrPaste({ cleaner: "json" }));
 byId("edit-clip").onclick = perform(() => editClip(selectedClip()));
@@ -470,16 +488,21 @@ function rememberEdit(options) {
   markRepeat();
 }
 
+function maskedMessage(text) {
+  const count = text.match(/\[(?:キー|メール|カード|電話)\d+\]/g)?.length ?? 0;
+  return `${count}か所を伏せました。残りがないか確認してください。`;
+}
+
 // In the editor the text changes in place. In the list the result is pasted and becomes a new clip.
-async function editOrPaste(options) {
-  const done = options.prompt ? "指示を付けました。" : options.converted ? "Markdownにしました。" :
-    options.cleaner === "rich" ? "書式を付けました。" : options.cleaner ? "整えました。" : "まとめました。";
+async function editOrPaste(options, message) {
+  const done = message ? message : options.prompt ? "指示を付けました。" : options.cleaner === "rich" ? "書式を付けました。" : options.cleaner ? "整えました。" : "まとめました。";
   if (activeView === "edit-text") {
     const input = byId("stdin");
     const text = await request(api.editText(input.value, options));
     rememberEdit(options);
     input.focus();
-    if (text === input.value) return status("整えるところはありませんでした。");
+    if (text === input.value) return status(options.cleaner === "mask" ? "伏せる対象は見つかりませんでした。" : "整えるところはありませんでした。");
+    if (options.cleaner === "mask") message = maskedMessage(text);
     // Unlike assigning value, this keeps the change in the undo history.
     input.select();
     document.execCommand("insertText", false, text);
@@ -487,7 +510,7 @@ async function editOrPaste(options) {
     input.scrollTop = 0;
     if (toolStale) startTool();
     await toolDone;
-    return status(done + "Ctrl+Z で元に戻せます。");
+    return status((message ?? done) + "Ctrl+Z で元に戻せます。");
   }
   const result = await request(api.paste(selectedId, picked.length ? { ...options, ids: picked } : options));
   rememberEdit(options);
@@ -498,6 +521,10 @@ async function editOrPaste(options) {
   tags.value = "";
   await refresh(result.id);
   if (details.hidden) showDetails(true);
+  if (options.cleaner === "mask") {
+    historyList.focus({ preventScroll: true });
+    return status(maskedMessage(result.text) + "Enter で貼り付けます。");
+  }
   status(done + "コピー済みです。Ctrl+V で貼り付けてください。");
 }
 

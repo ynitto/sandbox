@@ -1,5 +1,7 @@
 "use strict";
 
+const { maskSecrets } = require("./mask");
+
 const CLEANERS = Object.freeze([
   { id: "auto", label: "おまかせ", key: "Shift+Enter" },
   { id: "plain", label: "プレーンテキスト" },
@@ -7,6 +9,9 @@ const CLEANERS = Object.freeze([
   { id: "emphasis", label: "強調だけ外す" },
   { id: "indent", label: "インデントをそろえる" },
   { id: "join", label: "改行をつなげる" },
+  { id: "comma", label: "カンマでつなげる" },
+  { id: "quote", label: "引用にする" },
+  { id: "mask", label: "機密を伏せる" },
 ]);
 
 const DEFAULT_PROMPTS = Object.freeze([
@@ -170,6 +175,9 @@ const ACTIONS = {
   emphasis: removeEmphasis,
   indent: alignIndent,
   join: joinLines,
+  comma: (text) => text.split(/[\t\n]/).map((item) => item.trim()).filter(Boolean).join(", "),
+  quote: (text) => text.replace(/^\n+|\s+$/g, "").split("\n").map((line) => line.trim() ? "> " + line : ">").join("\n"),
+  mask: maskSecrets,
   // Offered only for a copied JSON text, so it is not one of CLEANERS.
   json: formatJson,
 };

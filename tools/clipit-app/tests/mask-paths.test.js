@@ -1,0 +1,46 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { maskSecrets } = require("../src/mask");
+const { convertPaths } = require("../src/paths");
+
+// Joined here so that no scanner mistakes a sample for a real key.
+const key = (prefix, size) => prefix + "aB3".repeat(size).slice(0, size);
+
+test("known kinds of secrets are hidden and equal values share a name", () => {
+  for (const [source, expected] of [
+    ["a.b+c@example.co.jp と x@y.com、a.b+c@example.co.jp", "[メール1] と [メール2]、[メール1]"],
+    ["電話 03-1234-5678 / 090-1234-5678 / 09012345678 / +81-90-1234-5678 / (03) 1234-5678", "電話 [電話1] / [電話2] / [電話3] / [電話4] / [電話5]"],
+    ["4111 1111 1111 1111", "[カード1]"],
+    [`${key("sk-", 30)} ${key("ghp_", 36)}`, "[キー1] [キー2]"],
+    ["DB_PASSWORD=hunter22 \"api_key\": \"abcdef12\" パスワード：ひみつです1", "DB_PASSWORD=[キー1] \"api_key\": \"[キー2]\" パスワード：[キー3]"],
+    [`Authorization: Bearer ${key("", 24)}`, "Authorization: Bearer [キー1]"],
+    ["postgres://app:s3cret@db.example.com/x", "postgres://app:[キー1]@db.example.com/x"],
+    ["-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n後", "[キー1]\n後"],
+  ]) assert.equal(maskSecrets(source), expected, source);
+});
+
+test("ordinary numbers, dates and code are not hidden", () => {
+  for (const text of ["2026-12-14 10:20:30", "注文 1234567890123456", "v1.2.3", "03-12-2026", "0.12345", "token を渡す", "@types/node",
+    "550e8400-e29b-41d4-a716-446655440000", "password: "]) assert.equal(maskSecrets(text), text);
+});
+
+test("long input is masked quickly", () => {
+  const started = Date.now();
+  for (const text of ["a".repeat(300_000), "0".repeat(300_000), "a.".repeat(100_000), "1-".repeat(100_000), "a:".repeat(100_000),
+    "-----BEGIN PRIVATE KEY-----".repeat(3_000), "a://b:".repeat(50_000)]) maskSecrets(text);
+  assert.ok(Date.now() - started < 5_000, String(Date.now() - started));
+});
+
+test("paths are converted in both directions, and other text is left alone", () => {
+  for (const [source, target, expected] of [
+    ["C:\\work\\a b.txt", "WSL", "/mnt/c/work/a b.txt"],
+    ['"C:\\a\\b"\r\n"D:\\c"', "WSL", '"/mnt/c/a/b"\n"/mnt/d/c"'],
+    ["\\\\wsl.localhost\\Ubuntu\\home\\me", "WSL", "/home/me"],
+    ["\\\\wsl$\\Ubuntu\\tmp", "WSL", "/tmp"],
+    ["/mnt/c/work/a.txt", "Windows", "C:\\work\\a.txt"],
+    ["/mnt/d", "Windows", "D:\\"],
+  ]) assert.deepEqual(convertPaths(source), { target, text: expected });
+  for (const text of ["", "/home/me", "C:\\a\nただの文", "https://a.com/b", "比率 C:/D", "\\\\server\\share"]) assert.equal(convertPaths(text), null);
+});
