@@ -1582,7 +1582,7 @@ def next_text(box: Path, base: str, until: float, chunk: float, python: str, pol
         remaining = max(stop - time.time(), 0)
     if more:
         again = base.replace("<CMD>", "next", 1) + f" --until {until} --chunk {chunk} --python {python} --stale {stale_sec}"
-        return f"今すぐ実行できる依頼はありません。次を実行して待ちます。\n  {again}\n"
+        return f"今すぐ実行できる依頼はありませんが、まだ終わりではありません。返答せずに次を実行して待ちます。\n  {again}\n"
     return "なし\n"
 
 
@@ -1598,11 +1598,15 @@ def automation_prompt(
             command += f" --chunk {chunk}"
     if python != "python":
         command += f" --python {python}"
+    # シェルは長い待機の途中で制御を返すため、待ち続けることを書かないと、そこで終えるモデルがある。
+    waiting = (f"依頼を待つ間、コマンドは最大 {stay_min} 分何も出力しません。実行中と表示されたら返答せず、"
+               "終了するまで出力を読み直します。\n") if stay_min > 0 else ""
     return (
         "次のコマンドから始め、「なし」が出るまで出力の指示に従って待ち行列を連続処理します。\n"
         f"  {command}\n"
         "Git 管理外も含め、異なる宛先のフォルダセッションは完了を待たずに起動し、同じ宛先の依頼は順番に処理します。\n"
-        "出力が「なし」になったら「なし」と答えて終わります。\n"
+        f"{waiting}"
+        "コマンドの出力が「なし」になったときだけ終わります。最後の返答は「なし」の 2 文字だけにし、説明や要約は付けません。\n"
     )
 
 
