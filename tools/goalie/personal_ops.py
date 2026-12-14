@@ -447,6 +447,8 @@ def outbox_secret_check(sync):
 
 
 def doctor(args):
+    if getattr(args, "trace_test_event", None):
+        return trace_test_event(args)
     hub = Path(args.dir).expanduser().resolve()
     box = hub / runner.BOX_NAME
     failed = False
@@ -623,6 +625,405 @@ def e2e(args):
         return 1
     print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収を確認し、テストフォルダを削除しました。")
     return 0
+
+
+# ---------------------------------------------------------------- テストイベントの経路追跡
+
+TRACE_DEFAULT_ID = "setup-wizard-test"
+TRACE_STAGES = ("1. 同期 inbox", "2. 受付記録", "3. ハブ受け箱", "4. outbox")
+TRACE_JOB_STATES = ("pending", "running", "dispatched", "done")
+TRACE_PROMPT_COMMAND = re.compile(r'"(?P<script>[^"\n]+)" next --dir "(?P<dir>[^"\n]+)"')
+
+
+def stamp(path):
+    """ファイルの更新時刻（ローカル時刻）。無ければ None。"""
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+    except OSError:
+        return None
+
+
+def safe_text(value, limit=200):
+    """画面に出す文字列から秘密情報らしき値を伏せ、長さを抑える。"""
+    text = SECRET_VALUE.sub("（伏せ字）", str(value))
+    for pattern in OUTBOX_SECRET_PATTERNS.values():
+        text = pattern.sub("（伏せ字）", text)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def trace_paths(args, hub):
+    """doctor と同じ規則で、ウィザードの記録から運用パスを決める。記録が読めなくても既定値で進める。"""
+    settings = {}
+    try:
+        saved = runner.read_export_json(hub / runner.BOX_NAME / "setup-state.json").get("settings")
+        if isinstance(saved, dict):
+            settings = {key: value for key, value in saved.items()
+                        if not isinstance(value, str) or "\x00" not in value}
+    except (OSError, ValueError, RecursionError):
+        pass
+
+    def path(explicit, key, fallback):
+        saved = settings.get(key)
+        usable = isinstance(saved, str) and saved and Path(saved).is_absolute()
+        return Path(explicit or (saved if usable else fallback)).expanduser().resolve()
+
+    root = path(None, "root_dir", hub.parent)
+    return settings, {
+        "root": root,
+        "sync": path(args.sync_dir, "sync", path(None, "sync_placeholder", root / "sync")),
+        "dag": (Path(args.dag).expanduser().resolve() if args.dag
+                else path(None, "dagu", root / "dagu") / "agent-cycle.yaml"),
+        "artifacts": path(args.artifact_dir, "artifacts", root / "artifacts"),
+        "prompt": path(args.prompt, "copilot", hub / "copilot-automation-prompt.txt"),
+    }
+
+
+def dag_trace_info(dag):
+    """agent-cycle の YAML から、受付記録・違反ログ・change-watch 設定の場所を寛容に読む（検証は dag_check）。"""
+    info = {}
+    try:
+        import yaml
+        document = yaml.safe_load(dag.read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001 - 読めなければ既定の場所で追跡を続ける
+        return info
+    if not isinstance(document, dict):
+        return info
+    env = {}
+    raw_env = document.get("env", [])
+    for item in raw_env if isinstance(raw_env, list) else [raw_env]:
+        if isinstance(item, dict):
+            env.update({key: value for key, value in item.items() if isinstance(value, str)})
+    steps = document.get("steps")
+    for step in steps if isinstance(steps, list) else []:
+        action = step.get("with") if isinstance(step, dict) else None
+        args = action.get("args") if isinstance(action, dict) else None
+        if not isinstance(args, list):
+            continue
+        args = [env.get(arg[2:-1], arg) if isinstance(arg, str) and arg.startswith("${") and arg.endswith("}")
+                else arg for arg in args]
+        for option, key in (("--ledger", "ledger"), ("--log", "invalid"), ("--config", "config")):
+            if option in args and args.index(option) + 1 < len(args):
+                value = args[args.index(option) + 1]
+                if isinstance(value, str) and Path(value).is_absolute():
+                    info.setdefault(key, Path(value))
+    return info
+
+
+def watch_state_db(config):
+    """change-watch の状態ファイル。Dagu の get が動くたびに更新される。"""
+    try:
+        state = yaml_object(config).get("state_dir")
+    except (OSError, ValueError):
+        return None
+    return Path(state).expanduser() / "state.db" if isinstance(state, str) and Path(state).is_absolute() else None
+
+
+def find_job(box, request_id, job):
+    """受け箱の各状態から依頼を探す。台帳のジョブ ID が無ければ依頼文の相関マーカーで探す。"""
+    marker = f"<!-- teams-bridge:request={request_id} "
+    found = {}
+    for state in (*TRACE_JOB_STATES, "results"):
+        folder = box / state
+        if isinstance(job, str) and runner.safe_export_id(job, runner.JOB_ID):
+            path = folder / f"{job}.md"
+            if path.is_file():
+                found[state] = path
+            continue
+        if state == "results":
+            continue
+        try:
+            candidates = sorted(folder.glob("*.md"))
+        except OSError:
+            continue
+        for path in candidates:
+            try:
+                with path.open(encoding="utf-8", errors="replace") as stream:
+                    if marker in stream.read(HIDDEN_SCAN_MAX_BYTES):
+                        found[state] = path
+                        job = path.stem
+                        break
+            except OSError:
+                continue
+    if job and "results" not in found and (box / "results" / f"{job}.md").is_file():
+        found["results"] = box / "results" / f"{job}.md"
+    return job, found
+
+
+def trace_request_file(request, path, request_id, box):
+    """受付（teams_bridge の様式検査）で違反になる典型を、依頼本文を表示せずに調べる。"""
+    if not isinstance(request, dict):
+        return "依頼の JSON がオブジェクトではありません"
+    if request.get("request_id") != request_id or path.name != f"{request_id}.json":
+        return "request_id とファイル名が一致しません"
+    for field in ("team_id", "channel_id", "message_id", "author", "posted_at", "text"):
+        value = request.get(field)
+        if not (isinstance(value, str) and value.strip()):
+            return f"{field} が空です"
+    if "target" not in request:
+        return None
+    target = request["target"]
+    if not isinstance(target, str):
+        return "target が未設定（null）です。受付で様式違反になります"
+    try:
+        targets = runner.read_export_json(box / runner.TARGETS).get("targets")
+    except (OSError, ValueError, RecursionError):
+        return None  # targets.json の不備は doctor の targets.json 診断で扱う
+    entry = targets.get(target) if isinstance(targets, dict) else None
+    if not isinstance(entry, dict) or not ("mode" in entry or "gitlab_project" in entry):
+        return f"target「{safe_text(target, 60)}」が targets.json に Teams 用の宛先として登録されていません"
+    if not (isinstance(entry.get("dir"), str) and Path(entry["dir"]).is_dir()):
+        return f"宛先「{safe_text(target, 60)}」の dir がこの PC にありません"
+    return None
+
+
+def invalid_entries(log, request_id):
+    """違反ログのうち、この依頼の記録（新しい順）。"""
+    entries = []
+    try:
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and entry.get("request_id") == request_id:
+                    entries.append(entry)
+    except OSError:
+        return []
+    return entries[::-1]
+
+
+def trace_test_event(args):
+    """テストイベントが受付からハブ・outbox までどこまで進んだかを、ファイルだけを読んで追う。"""
+    request_id = args.trace_test_event
+    if not runner.safe_export_id(request_id, runner.REQUEST_ID):
+        print("request_id は英数字で始まる 1〜128 文字の英数字・ピリオド・下線・ハイフンにしてください。", file=sys.stderr)
+        return 2
+    hub = Path(args.dir).expanduser().resolve()
+    box = hub / runner.BOX_NAME
+    settings, paths = trace_paths(args, hub)
+    sync, dag, prompt = paths["sync"], paths["dag"], paths["prompt"]
+    info = dag_trace_info(dag)
+    ledger_path = info.get("ledger", box / "submitted.json")
+    invalid_path = info.get("invalid", box / "invalid.jsonl")
+    config = info.get("config", paths["root"] / "change-watch/change-watch.yaml")
+    rows = {}        # 段階 → (確認 / 未到達 / 異常, 根拠)
+    reached = 0      # 確認できた最後の段階（0 は何も確認できない）
+    blocker = None   # 止まった原因が分かった場合の「次に直すべき 1 点」
+
+    # 1. 同期 inbox
+    request_file = sync / "inbox" / f"{request_id}.json"
+    file_issue = None
+    if request_file.is_file():
+        try:
+            request = runner.read_export_json(request_file)
+        except (OSError, ValueError, RecursionError):
+            file_issue = "依頼ファイルを JSON として読めません（同期途中・オンライン専用の可能性）"
+        else:
+            file_issue = trace_request_file(request, request_file, request_id, box)
+        evidence = f"{request_file} あり（更新 {stamp(request_file)}）"
+        if file_issue:
+            rows[1] = ("異常", f"{evidence}。{file_issue}")
+        else:
+            rows[1] = ("確認", evidence)
+        reached = 1
+    elif not (sync / "inbox").is_dir():
+        rows[1] = ("未到達", f"同期 inbox {sync / 'inbox'} がありません")
+    else:
+        rows[1] = ("未到達", f"{request_file} がありません")
+
+    # 2. 受付記録
+    ledger_entry = None
+    try:
+        ledger = runner.read_export_json(ledger_path)
+    except FileNotFoundError:
+        ledger, ledger_note = None, f"{ledger_path} がありません"
+    except (OSError, ValueError, RecursionError) as error:
+        ledger, ledger_note = None, f"{ledger_path} を読めません（{safe_text(error, 80)}）"
+    else:
+        ledger_note = f"{ledger_path}（更新 {stamp(ledger_path)}）に記録なし"
+        ledger_entry = next((entry for key, entry in ledger.items()
+                             if key.lower() == request_id.lower() and isinstance(entry, dict)), None)
+    invalids = invalid_entries(invalid_path, request_id)
+    if ledger_entry is not None:
+        job = ledger_entry.get("job")
+        rows[2] = ("確認", f"{ledger_path} に記録あり（提出 {safe_text(ledger_entry.get('submitted_at', '不明'), 40)}、"
+                         f"ジョブ {safe_text(job or '不明', 80)}、宛先 {safe_text(ledger_entry.get('target', '不明'), 60)}）")
+        reached = 2
+    elif invalids:
+        errors = invalids[0].get("errors")
+        detail = "、".join(safe_text(error, 120) for error in errors) if isinstance(errors, list) else "内容不明"
+        rows[2] = ("異常", f"{invalid_path} に様式違反として記録（{safe_text(invalids[0].get('at', '時刻不明'), 40)}）: {detail}")
+        blocker = blocker or (f"様式違反を直す: {detail}。直した依頼ファイルを同期 inbox に置き直すと、"
+                              "内容が変わったものとして次の巡回で再検査されます。")
+        reached = max(reached, 1)
+    else:
+        rows[2] = ("未到達", ledger_note)
+
+    # 3. ハブ受け箱
+    job_box = box
+    if ledger_entry is not None and isinstance(ledger_entry.get("dir"), str):
+        job_box = Path(ledger_entry["dir"]).expanduser() / runner.BOX_NAME
+    job, found = find_job(job_box, request_id, ledger_entry.get("job") if ledger_entry else None)
+    elsewhere = not same_path(job_box, box)
+    if found:
+        state = next(state for state in ("results", "done", "dispatched", "running", "pending") if state in found)
+        evidence = "、".join(f"{name}/{found[name].name}（更新 {stamp(found[name])}）" for name in found)
+        rows[3] = ("確認", f"{job_box} の {evidence}")
+        reached = max(reached, 3)
+        if elsewhere:
+            rows[3] = ("異常", f"{rows[3][1]}。ハブ {hub} ではなく別の受け箱に置かれています")
+    else:
+        state = None
+        rows[3] = ("未到達", f"{job_box} の pending・running・dispatched・done・results に該当する依頼がありません")
+
+    # 4. outbox
+    result_path = sync / "outbox" / f"{request_id}.result.json"
+    if result_path.is_file():
+        try:
+            status = runner.read_export_json(result_path).get("status")
+        except (OSError, ValueError, RecursionError):
+            status = None
+        rows[4] = ("確認", f"{result_path} あり（更新 {stamp(result_path)}、status {safe_text(status or '不明', 20)}）")
+        reached = 4
+    else:
+        rows[4] = ("未到達", f"{result_path} がありません")
+
+    # 5. Dagu agent-cycle
+    dag_fix = None
+    try:
+        dag_check(dag, hub, box, sync, paths["artifacts"], args.goalie)
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        dag_state = ("異常", f"{dag}（更新 {stamp(dag) or 'ファイルなし'}）: {safe_text(error)}")
+        dag_fix = f"Dagu の agent-cycle を直す: {safe_text(error)}（{dag}）"
+    else:
+        dag_state = ("正常", f"{dag}（更新 {stamp(dag)}）の受付・回収のパスとコマンドが運用パスと一致")
+    state_db = watch_state_db(config)
+    watch_note = (f"change-watch の状態 {state_db} の最終更新 {stamp(state_db) or 'なし（get が一度も動いていない）'}"
+                  if state_db else f"change-watch 設定 {config} から状態の場所を読めません")
+
+    # 6. Copilot 自動実行プロンプト
+    def prompt_state():
+        try:
+            text = prompt.read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            return "異常", f"{prompt} がありません"
+        except (OSError, UnicodeDecodeError) as error:
+            return "異常", f"{prompt} を読めません（{safe_text(error, 80)}）"
+        command = TRACE_PROMPT_COMMAND.search(text)
+        if not command:
+            return "異常", f"{prompt} に受け箱を読むコマンド（next --dir）がありません"
+        script, directory = Path(command["script"]), command["dir"]
+        aim = f"向き先 ハブ {directory}、runner {script}"
+        if not same_path(directory, hub):
+            return "異常", f"{prompt}: {aim}。--dir がハブ {hub} と異なります"
+        if script.name != "runner.py" or not script.is_file():
+            return "異常", f"{prompt}: {aim}。runner.py がこのパスにありません"
+        try:
+            fresh = text == expected_prompt(hub, settings, args.stay)
+        except (OSError, ValueError, TypeError):
+            fresh = True  # 待機時間の記録が不正なときは向き先の確認だけで判断する
+        if not fresh:
+            return "異常", f"{prompt}（更新 {stamp(prompt)}）: {aim}。現在の job prompt 出力と差分があります"
+        return "正常", f"{prompt}（更新 {stamp(prompt)}）: {aim}"
+
+    copilot_state = prompt_state()
+
+    # 止まった場所と次に直すべき 1 点
+    if reached == 4:
+        stop = "なし（outbox まで届いています）"
+        blocker = "対応不要です。Teams への返信が届かない場合は Power Automate の outbox 監視フローを確認します。"
+    elif rows[2][0] == "異常" and reached < 3:
+        # invalid.jsonl に記録がある = Dagu は受け付けて検査し、様式違反として拒否した
+        stop = "1 → 2（受付で様式違反として拒否された）"
+    elif rows[1][0] == "異常" and rows[2][0] != "確認":
+        stop = "1 → 2（受付前）"
+        blocker = blocker or (f"依頼ファイルを直す: {file_issue}。"
+                              "ウィザードの疎通確認でダミー依頼を置く前に result モードの宛先を登録するか、"
+                              "JSON の target をその宛先名にします。")
+    elif reached == 0:
+        stop = "1 の手前（同期 inbox に届いていない）"
+        blocker = (f"{request_file} を置く: ウィザードの疎通確認でダミー依頼を置き直すか、"
+                   f"OneDrive がこの PC の {sync / 'inbox'} に同期しているか確かめます。")
+    elif reached == 1:
+        stop = "1 → 2（Dagu が受け付けていない）"
+        if blocker:
+            pass
+        elif dag_fix:
+            blocker = dag_fix
+        elif state_db and stamp(state_db) is None:
+            blocker = "Dagu のスケジューラと agent-cycle を起動する: change-watch の get が一度も動いた形跡がありません。"
+        elif state_db and request_file.is_file() and state_db.stat().st_mtime < request_file.stat().st_mtime:
+            blocker = ("Dagu のスケジューラと agent-cycle を確かめる: 依頼ファイルより後に change-watch の get が"
+                       "動いた形跡がありません（スケジューラ停止・DAG の一時停止・実行ユーザー違い）。")
+        else:
+            blocker = ("Dagu の画面で agent-cycle の最新の実行を開き、get・check・submit のログを確かめます"
+                       "（check が done を返していれば台帳の場所違い、submit の失敗なら goalie.py のパス）。")
+    elif reached == 2:
+        stop = "2 → 3（受付済みだがハブの受け箱に依頼がない）"
+        blocker = (f"台帳の受け箱 {job_box} にジョブ {safe_text(job or '不明', 80)} がありません。"
+                   "targets.json をハブの受け箱に置き、submit の --targets がそれを指しているか確かめます。")
+    elif elsewhere:
+        stop = "3（ハブ以外の受け箱に置かれた）"
+        blocker = (f"依頼が {job_box} に置かれ、ハブの自動実行からは見えません。"
+                   f"Dagu の submit の --targets をハブの受け箱 {box / runner.TARGETS} にそろえます。")
+    elif state == "pending":
+        stop = "3 pending → running（Copilot の自動実行が依頼を取っていない）"
+        meta = runner.job_meta(job_box, "pending", job) if job else {}
+        try:
+            causes = stuck_causes(box, hub, "pending", found["pending"], meta,
+                                  runner.busy_targets(box, runner.norm(hub)))
+        except (OSError, ValueError, TypeError):
+            causes = []
+        hold = next((cause for cause in causes if cause != "Copilot 自動実行の停止または取得待ち"), None)
+        if hold:
+            blocker = f"依頼が保留されています: {hold}。job status で状態を確かめます。"
+        elif copilot_state[0] == "異常":
+            blocker = f"Copilot 自動実行のプロンプトを直す: {copilot_state[1]}。直したらアプリの自動実行にも貼り直します。"
+        else:
+            blocker = (f"Copilot アプリの自動実行を確かめる: ハブ {hub} をプロジェクトとして開いた状態で自動実行が"
+                       f"有効になっていて、プロンプトが {prompt} と同じかを見ます（下の未確認項目）。")
+    elif state in ("running", "dispatched"):
+        stop = f"3 {state} → results（セッションが完了を記録していない）"
+        blocker = ("振り先のフォルダセッションが止まったか、job finish / done を実行していません。"
+                   "Copilot アプリで該当セッションの最後の出力を確かめます。")
+    elif state == "done":
+        stop = "3 done → results（完了済みだが結果ファイルがない）"
+        blocker = (f"{job_box / 'results' / found['done'].name} がありません。結果を書く前に中断したか、results から"
+                   "消された可能性があります。job status で状態を確かめ、ダミー依頼を置き直します。")
+    else:
+        stop = "3 results → 4（結果が outbox に書き出されていない）"
+        blocker = (dag_fix or
+                   "Dagu の画面で agent-cycle の export-results のログを確かめます（台帳・outbox のパス、ロック競合）。")
+
+    print(f"テストイベントの経路追跡 request_id={request_id}（読み取りのみ。ファイルは変更しません）")
+    print(f"ハブ {hub}")
+    print("経路")
+    for number, label in enumerate(TRACE_STAGES, 1):
+        mark, evidence = rows[number]
+        if mark == "未到達" and number <= reached:
+            mark, evidence = "確認", f"後段の記録から通過済みと判断（{evidence}）"
+        print(f"  {mark} {label} — {evidence}")
+    print("設定")
+    print(f"  {dag_state[0]} 5. Dagu agent-cycle — {dag_state[1]}")
+    print(f"       {watch_note}")
+    print(f"  {copilot_state[0]} 6. Copilot 自動実行プロンプト — {copilot_state[1]}")
+    print("未確認（この PC のファイルからは読めません。実機で確かめます）")
+    for item in (
+        f"Copilot アプリでハブ {hub} をプロジェクトとして開いているか",
+        "そのプロジェクトに自動実行が登録・有効化され、間隔が 1 時間で、最後の実行がテスト投入より後か",
+        f"自動実行のプロンプトが {prompt} の内容と同じか（特に --dir のハブと runner.py のパス）",
+        "自動実行の実行履歴に、エラーや「なし」以外の途中終了がないか",
+        "Dagu のスケジューラが Dagu の実行ユーザーで動き、agent-cycle が一時停止されていないか",
+        f"OneDrive の {sync / 'inbox'} と {sync / 'outbox'} が「常にこのデバイスに保持する」になっているか",
+    ):
+        print(f"  - {item}")
+    print("結論")
+    print(f"  確認できた最後の段階: {TRACE_STAGES[reached - 1] if reached else 'なし'}")
+    print(f"  止まった場所: {stop}")
+    print(f"  次に直すべき 1 点: {blocker}")
+    return 0 if reached == 4 else 1
 
 
 def stuck_causes(box, hub, state, path, meta, busy):

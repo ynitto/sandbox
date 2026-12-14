@@ -35,6 +35,8 @@ Obsidian の vault をアプリ設定から自動検出し、対話では番号�
 
 初期設定後は `goalie.py doctor --dir <ハブ>` で設定を一括診断し、`goalie.py e2e --dir <ハブ>` で受付から結果回収までをローカルで確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
 
+疎通確認のダミー依頼が返ってこない場合は、`goalie.py doctor --dir <ハブ> --trace-test-event [request_id]` で、同期 inbox・受付記録・ハブの受け箱・outbox のどこまで進んだかと、Dagu の DAG と Copilot 自動実行プロンプトの向き先を一度に確かめられます。止まった場所と次に直すべき 1 点を表示し、ファイルは変更しません。このとき通常の `doctor` 点検は行わないため、必要なら `--trace-test-event` を外して別に実行します。[テストイベントの経路追跡](../../docs/guides/personal-agent/README.md#テストイベントの経路追跡)
+
 `doctor` は同期先の `inbox` と `proposal-inbox` の直下にある `.md`、`.txt`、`.html`、`.json` を調べます。コードフェンスの外にある `display:none`、`visibility:hidden`、`gl-hidden`、`data-testid=ai-context` を検出すると、ファイル名・行番号・パターンを異常として報告します。
 
 `doctor` の「outbox秘密情報」は、同期先の `outbox` 直下の項目名と、シンボリックリンクを除く `.md`、`.txt`、`.html`、`.json`、`.log` ファイルの本文を調べます。本文はコードフェンス内も対象です。検出時はファイル名・行番号・種別を報告し、ファイル名から検出した場合は名前を伏せて走査順を表示します。読み取れないファイルや UTF-8 テキストとして走査できないファイルも異常として報告します。診断で異常があれば終了コードは 1 です。検出したキーは失効・再発行し、`outbox` から該当箇所を除去してから再投入してください。
