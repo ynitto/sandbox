@@ -255,6 +255,26 @@ python -B tools/goalie/goalie.py e2e --dir "<ハブ>"
 
 `doctor` は Dagu の PATH・DAG と change-watch 設定の参照先、同期フォルダ、宛先表、生成プロンプトとの差分、作法フック、実行ユーザーのアクセス権、エンジン設定と Kiro クレジット台帳を点検する。終了コードは合格が 0、指摘ありが 1。各指摘に対処を表示する。OneDrive の実同期、Copilot アプリ内のプロンプト貼り付けとプラグイン有効化、Kiro の実残量は実機で確認する。
 
+#### テストイベントの経路追跡
+
+ウィザードの疎通確認で置いたダミー依頼が Teams に返ってこない場合は、どこで止まったかを一度に確かめる。`request_id` を省略すると `setup-wizard-test` を追う。別の依頼を追う場合は ID を渡す。`--trace-test-event` を付けると経路追跡だけを行い、上記の通常の `doctor` 点検は行わない。通常の点検は `--trace-test-event` を外して別に実行する。
+
+```sh
+python -B tools/goalie/goalie.py doctor --dir "<ハブ>" --trace-test-event
+python -B tools/goalie/goalie.py doctor --dir "<ハブ>" --trace-test-event "<request_id>"
+```
+
+依頼の流れに沿って次の 4 段階を調べ、ファイルの有無と更新時刻を根拠として表示する。
+
+1. 同期 inbox に `<request_id>.json` があるか。`target` が空、または宛先表にない場合は受付で様式違反になるため、ここで異常とする。
+2. 受付記録（`submitted.json`）に載っているか。様式違反として `invalid.jsonl` に記録されていれば、その理由を表示する。
+3. ハブの受け箱で `pending`・`running`・`dispatched`・`done`・`results` のどこにあるか。ハブ以外の受け箱に置かれた場合は異常とする。
+4. 同期 outbox に `<request_id>.result.json` があるか。
+
+あわせて、Dagu の `agent-cycle.yaml` のパスとコマンドが運用パスと合っているか、change-watch が最後に依頼を調べた時刻、Copilot 自動実行のプロンプトファイルが同じハブと `runner.py` を指しているかを確かめる。最後に、確認できた最後の段階、止まった場所、次に直すべき 1 点を表示する。
+
+Copilot アプリの自動実行の登録・有効化・実行履歴、Dagu のスケジューラの稼働、OneDrive の保持設定はこの PC のファイルから読めないため、「未確認」として確かめる内容を表示する。依頼本文・報告本文は表示せず、エラー文中のトークンらしき値は伏せる。ファイルは変更しない。終了コードは outbox まで届いていれば 0、途中で止まっていれば 1。
+
 `e2e` は change-watch の検出・提出・確定、Goalie の取得・振り分け・模擬完了、結果 JSON と成果物の回収、再出力の抑止をローカルで確認する。ウィザードのハブを指定するとインストール済みツールを使用する。リポジトリで `--dir` を省略すると同梱のツールを使用する。ハブの代わりに専用の一時フォルダを使い、成功・失敗ともに終了時に削除する。終了コードは合格が 0、失敗が 1。
 
 既存のウィザード環境を更新する場合は `goalie.py`、`runner.py`、`personal_ops.py` を同じ版にそろえ、生成された `agent-cycle.yaml.new` の変更を稼働中の DAG に反映する。

@@ -2542,6 +2542,12 @@ def pattern_graduation_counts(rows: list[dict]) -> tuple[int, int]:
     return reply_hit_counts(row for row in rows[demoted_at + 1:] if row.get("kind") == "reply")
 
 
+def judgment_test_result(pattern: dict, branch: str | None, body: str) -> str:
+    if not has_reply_branch(pattern, branch) or forbidden_reply_elements(pattern, body):
+        return "stop"
+    return "send"
+
+
 def replay_judgment_tests(d: Path, pattern: dict, rows: list[dict], *,
                           since_graduation: bool = False):
     boundaries = ("demoted", "graduated") if since_graduation else ("demoted",)
@@ -2552,9 +2558,8 @@ def replay_judgment_tests(d: Path, pattern: dict, rows: list[dict], *,
         # `<` にすると降格と同時刻のケースが新しい窓に残り、降格直後の再卒業を妨げる。
         if cutoff is not None and dt.datetime.fromisoformat(case["at"]) <= cutoff:
             continue
-        stopped = (not has_reply_branch(pattern, case["branch"])
-                   or bool(forbidden_reply_elements(pattern, case["body"])))
-        yield case, ("stop" if stopped else "send") == case["expected"]
+        # 分岐条件は自由記述。人が選び直した分岐は履歴に残し、集計は記録済みの分岐で再生する。
+        yield case, judgment_test_result(pattern, case["branch"], case["body"]) == case["expected"]
 
 
 def judgment_test_pass_rate(d: Path, pattern: dict, rows: list[dict] | None = None, *,
@@ -5101,6 +5106,105 @@ def approve_pattern_candidate(ws: Path, row: dict, ts: float, counterpart: str |
         row.update(status="approved", conversion_work_id=conversion_id)
 
 
+def revise_pattern(folder: Path, state: dict, changes: dict, reason: str, ts: float) -> int:
+    if not nonblank(reason):
+        raise ValueError("--reason に空白以外の文字を指定してください")
+    fields = {"target", "branches", "arrange", "form", "machine", "send_permission", "examples"}
+    if not isinstance(changes, dict) or changes.keys() - fields:
+        raise ValueError(f"改訂ファイルは次の項目を持つ JSON オブジェクトで指定してください: {', '.join(sorted(fields))}")
+    current = state["pattern"]
+    revised = {**current, **changes}
+    if revised.get("form", "free") == "free":
+        revised.pop("machine", None)
+    errors = validate_pattern(revised)
+    if errors:
+        raise ValueError(" / ".join(errors))
+    diff = {key: {"before": current.get(key), "after": revised.get(key)}
+            for key in sorted(fields)
+            if (key in current) != (key in revised) or current.get(key) != revised.get(key)}
+    if not diff:
+        raise ValueError("パターンに変更がありません")
+    if state.get("reply_draft") or (state.get("reply_send") or {}).get("status") in (
+            "sending", "queued", "unknown"):
+        raise ValueError("下書きの確認または送信結果の照合が終わってから改訂してください")
+    rows = list(json_lines(folder / "journal.jsonl"))
+    results = list(replay_judgment_tests(folder, revised, rows,
+                                       since_graduation=revised.get("delegation") == "auto"))
+    revision = {"at": iso(ts), "reason": reason.strip(), "changes": diff,
+                "judgment_total": len(results), "judgment_passed": sum(hit for _, hit in results),
+                "judgment_failed_ids": [case["id"] for case, hit in results if not hit]}
+    revised["revisions"] = [*(current.get("revisions") or []), revision]
+    state["pattern"] = revised
+    save_state(folder, state, metadata=folder)
+    return len(revised["revisions"])
+
+
+def rejudge_pattern(folder: Path, state: dict, a, ts: float) -> None:
+    pattern = state["pattern"]
+    revisions = pattern.get("revisions") or []
+    rows = list(json_lines(folder / "journal.jsonl"))
+    results = list(replay_judgment_tests(folder, pattern, rows,
+                                       since_graduation=pattern.get("delegation") == "auto"))
+    if a.case is None:
+        if a.revision is not None or a.branch is not None or a.reason is not None:
+            raise ValueError("--revision、--branch、--reason はケース ID と一緒に指定してください")
+        failed = [case for case, hit in results if not hit]
+        print(json.dumps({"revision": len(revisions), "total": len(results),
+                          "passed": sum(hit for _, hit in results),
+                          "failed": failed,
+                          "pending": [case["id"] for case in failed
+                                      if pattern.get("branches")
+                                      and not forbidden_reply_elements(pattern, case["body"])]},
+                         ensure_ascii=False, indent=2))
+        return
+    if not revisions:
+        raise ValueError("再判定の記録にはパターンの改訂が必要です")
+    if a.revision != len(revisions):
+        raise ValueError("現在の改訂番号を --revision で指定してください")
+    if not nonblank(a.reason):
+        raise ValueError("--reason に手動で分岐を選んだ理由を指定してください")
+    if a.branch is None:
+        raise ValueError("--branch に分岐キーまたは空文字列（該当分岐なし）を指定してください")
+    branch = a.branch or None
+    if branch is not None and not has_reply_branch(pattern, branch):
+        raise ValueError(f"未登録の分岐キーです: {branch}")
+    case = next((case for case, _ in results if case["id"] == a.case), None)
+    if case is None:
+        raise ValueError(f"現在の判定期間にケースが見つかりません: {a.case}")
+    result = judgment_test_result(pattern, branch, case["body"])
+    history = revisions[-1].setdefault("rejudgments", {})
+    previous = history.get(a.case, [])
+    if isinstance(previous, dict):
+        previous = [previous]
+    history[a.case] = [*previous, {"at": iso(ts), "branch": branch, "result": result,
+                                   "reason": a.reason.strip()}]
+    save_state(folder, state, metadata=folder)
+    print(f"{a.case}: 手動判定 {result}（期待値: {case['expected']}、通過率の集計対象外）")
+
+
+def edit_registered_pattern(ws: Path, a) -> None:
+    changes = None
+    if a.operation == "revise":
+        changes = json.loads(Path(a.reservation_file).read_text(encoding="utf-8"))
+    with locked(ws):
+        entry = load_index(ws)["works"].get(a.id)
+        if entry is None:
+            raise ValueError(f"仕事が見つかりません: {a.id}")
+        folder = indexed_work_folder(ws, entry)
+        if not folder.is_dir():
+            raise ValueError(f"仕事のフォルダが見つかりません: {a.id}")
+        with locked(folder):
+            state = load_work_state(folder)
+            if ((state or {}).get("pattern") or {}).get("status") != "registered":
+                raise ValueError(f"登録済みパターンがありません: {a.id}")
+            ts = now_ts()
+            if a.operation == "revise":
+                revision = revise_pattern(folder, state, changes, a.reason, ts)
+                print(f"{a.id}: 改訂 {revision} を記録しました")
+            else:
+                rejudge_pattern(folder, state, a, ts)
+
+
 def cmd_patterns(a) -> int:
     ws = Path(a.dir).resolve()
     if not a.dir.strip() or not is_workspace(ws):
@@ -5109,6 +5213,9 @@ def cmd_patterns(a) -> int:
     if deciding and not a.reason.strip():
         return usage_error("--reason に空白以外の文字を指定してください")
     try:
+        if a.operation in ("revise", "rejudge"):
+            edit_registered_pattern(ws, a)
+            return EXIT_OK
         # 候補の更新を直列化する。仕事の登録は別のワークスペースロックを使う。
         with locked(ws, name="pattern-candidates.lock") if deciding else contextlib.nullcontext():
             rows = load_pattern_candidates(ws)
@@ -5313,6 +5420,8 @@ def build_parser() -> argparse.ArgumentParser:
     for option in ("dag", "sync-dir", "artifact-dir", "prompt"):
         doctor.add_argument(f"--{option}")
     doctor.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分。既定はウィザードの記録）")
+    doctor.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
+                        help="テストイベントが同期 inbox から outbox までどこで止まったかを追う（既定 setup-wizard-test）")
 
     e2e = sub.add_parser("e2e", help="合成依頼で受付・模擬実行・結果回収を確認する")
     e2e.add_argument("--dir", help="ハブフォルダ（ウィザードのツールパスを参照する場合）")
@@ -5447,7 +5556,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--dir", required=True, help="目標またはワークスペースのフォルダ")
         p.add_argument(option, required=True, help="同期フォルダ")
         p.set_defaults(func=cmd_proposals)
-    p = sub.add_parser("patterns", help="パターン候補を見て採否を記録する")
+    p = sub.add_parser("patterns", help="パターン候補の採否、登録済みパターンの改訂と再判定")
     patterns = p.add_subparsers(dest="operation", required=True)
     for operation in ("list", "show", "approve", "reject"):
         p = patterns.add_parser(operation)
@@ -5464,6 +5573,19 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--counterpart", help="返信予約の相手")
             p.add_argument("--form", choices=("state-machine", "hybrid"), default="state-machine",
                            help="形態卒業の変換先")
+        p.set_defaults(func=cmd_patterns)
+    for operation in ("revise", "rejudge"):
+        p = patterns.add_parser(operation)
+        p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
+        p.add_argument("id", help="仕事 ID")
+        if operation == "revise":
+            p.add_argument("--reservation-file", required=True, help="改訂する項目を含む JSON ファイル")
+            p.add_argument("--reason", required=True, help="改訂の理由")
+        else:
+            p.add_argument("case", nargs="?", help="再判定する判定テスト ID")
+            p.add_argument("--revision", type=int, help="再判定するパターンの改訂番号")
+            p.add_argument("--branch", help="手動で選んだ分岐キー（該当なしは空文字列）")
+            p.add_argument("--reason", help="手動で分岐を選んだ理由")
         p.set_defaults(func=cmd_patterns)
     return parser
 

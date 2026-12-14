@@ -885,6 +885,15 @@ def ensure_box(box):
         self.invoke("--yes")
         self.assertFalse(self.dag.with_name("agent-cycle.yaml.3.new").exists())
 
+    def test_interactive_dummy_request_without_result_target(self):
+        output = self.invoke("--root", str(self.root), "--sync-dir", str(self.sync),
+                             answers="\n\n\n\n\ny\n")
+
+        self.assertFalse((self.sync / "inbox/setup-wizard-test.json").exists())
+        self.assertIn("ダミー依頼は投入しませんでした", output)
+        self.assertIn("job target add", output)
+        self.assertIn('"mode": "result"', output)
+
     def test_interactive_optional_workspace_and_dummy_request(self):
         project = self.root / "project"
         project.mkdir()

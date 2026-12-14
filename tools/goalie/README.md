@@ -35,6 +35,8 @@ Obsidian の vault をアプリ設定から自動検出し、対話では番号�
 
 初期設定後は `goalie.py doctor --dir <ハブ>` で設定を一括診断し、`goalie.py e2e --dir <ハブ>` で受付から結果回収までをローカルで確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
 
+疎通確認のダミー依頼が返ってこない場合は、`goalie.py doctor --dir <ハブ> --trace-test-event [request_id]` で、同期 inbox・受付記録・ハブの受け箱・outbox のどこまで進んだかと、Dagu の DAG と Copilot 自動実行プロンプトの向き先を一度に確かめられます。止まった場所と次に直すべき 1 点を表示し、ファイルは変更しません。このとき通常の `doctor` 点検は行わないため、必要なら `--trace-test-event` を外して別に実行します。[テストイベントの経路追跡](../../docs/guides/personal-agent/README.md#テストイベントの経路追跡)
+
 `doctor` は同期先の `inbox` と `proposal-inbox` の直下にある `.md`、`.txt`、`.html`、`.json` を調べます。コードフェンスの外にある `display:none`、`visibility:hidden`、`gl-hidden`、`data-testid=ai-context` を検出すると、ファイル名・行番号・パターンを異常として報告します。
 
 `doctor` の「outbox秘密情報」は、同期先の `outbox` 直下の項目名と、シンボリックリンクを除く `.md`、`.txt`、`.html`、`.json`、`.log` ファイルの本文を調べます。本文はコードフェンス内も対象です。検出時はファイル名・行番号・種別を報告し、ファイル名から検出した場合は名前を伏せて走査順を表示します。読み取れないファイルや UTF-8 テキストとして走査できないファイルも異常として報告します。診断で異常があれば終了コードは 1 です。検出したキーは失効・再発行し、`outbox` から該当箇所を除去してから再投入してください。
@@ -192,6 +194,36 @@ GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経
 既定では 5 件以上かつヒット率 80% 以上で卒業し、卒業後は卒業してからの実績が
 3 件以上かつ 50% 未満で確認ありに戻ります。
 登録時に明示した自動送信は降格の対象外です。
+
+### 登録済みパターンを改訂して再判定する
+
+改訂する項目を返信予約と同じ形式の UTF-8 JSON に書き、仕事 ID を指定します。
+指定した項目は項目ごとに置き換わるため、たとえば `branches` には残す分岐も含めて全件を記載します。
+下書きの確認や送信結果の照合が残っている場合は、それらを済ませてから改訂します。
+
+```sh
+python3 tools/goalie/goalie.py patterns revise --dir ./workspace w1 --reservation-file revision.json --reason "了承の条件を明確にする"
+python3 tools/goalie/goalie.py patterns rejudge --dir ./workspace w1
+```
+
+改訂日時、変更前後の値、理由に加え、改訂直後の判定件数・通過件数・不合格ケース ID が
+仕事の `state.json` の `pattern.revisions` に残ります。集計には改訂時点の卒業・降格の対象期間を使います。
+人の判断と食い違った文案は `judgment-tests.jsonl` に残り、記録済みの分岐キーが現在も有効か、
+元の本文に現在の禁止要素が含まれるかを自動で判定します。
+`patterns rejudge` は現在の改訂番号、件数、通過件数、不合格ケースの ID・元の分岐・本文・期待値を JSON で表示します。
+分岐の選び直しで判定が変わり得る不合格ケースの ID は `pending` に表示します。
+
+本番ではエージェントが出来事を読んで分岐を選びます。過去の文案について人が選んだ分岐を記録するには、
+改訂後に現在の改訂番号と選択理由を指定します。該当する分岐がない場合は `--branch ""` を指定します。
+
+```sh
+python3 tools/goalie/goalie.py patterns rejudge --dir ./workspace w1 <ケースID> --revision 1 --branch accept --reason "口頭で了承を確認した"
+```
+
+手動で選んだ分岐、理由、送信可否の結果は、改訂ごと・ケースごとの履歴に追記します。
+卒業・降格のゲートには自動判定の結果だけを使います。`approval-report --dir <仕事フォルダ>` で通過率を確認でき、
+次の `act` が同じ集計で委任を評価します。判定テストは既定で卒業・降格それぞれの対象期間に 3 件以上ある場合にゲートに効き、
+通過率が 80% 未満なら卒業を見送り、卒業後に 50% 未満なら確認ありに戻します。
 
 ### 対応パターンの候補を見る
 
