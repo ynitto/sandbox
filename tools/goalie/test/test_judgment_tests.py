@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,6 +65,108 @@ class JudgmentTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(goalie.main(["approval-report", "--dir", str(self.folder)]), 0)
         return out.getvalue()
+
+    def patterns(self, operation, *args, expected=0):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            result = goalie.main(["patterns", operation, "--dir", str(self.ws),
+                                  self.folder.name, *args])
+        self.assertEqual(result, expected, out.getvalue())
+        return out.getvalue()
+
+    def revise(self, reason, **changes):
+        path = self.ws / "revision.json"
+        goalie.write_json(path, changes)
+        return self.patterns("revise", "--reservation-file", str(path), "--reason", reason)
+
+    def test_revision_replays_cases_at_graduation_threshold(self):
+        for i in range(5):
+            self.answer(self.propose(body=f"下書き {i}"), "送らない")
+        self.sent(20)
+        original = self.cases()
+        self.assertEqual(self.evaluate(), "confirm")
+        self.assertIn("改訂 1", self.revise("誤送信を防ぐ", arrange={"forbidden": ["下書き 0"]}))
+        self.assertEqual(self.evaluate(), "confirm")
+        arrange = {"forbidden": [f"下書き {i}" for i in range(4)]}
+        self.revise("禁止要素を追加", arrange=arrange)
+        replay = json.loads(self.patterns("rejudge"))
+        self.assertEqual(replay, {"revision": 2, "total": 5, "passed": 4, "failed": original[4:],
+                                  "pending": [original[4]["id"]]})
+        self.assertIn("判定テスト: 5 件、ヒット 4 件（80.0%）", self.report())
+        self.assertEqual(self.evaluate(), "auto")
+        row, = self.journal("pattern")
+        self.assertEqual((row["judgment_total"], row["judgment_passed"], row["judgment_rate"]), (5, 4, 0.8))
+        self.assertEqual(self.cases(), original)
+        first, second = goalie.load_state(self.folder)["pattern"]["revisions"]
+        self.assertTrue(first["at"])
+        self.assertEqual(first["reason"], "誤送信を防ぐ")
+        self.assertEqual(first["changes"]["arrange"]["before"], pattern()["arrange"])
+        self.assertEqual(second["changes"]["arrange"],
+                         {"before": {"forbidden": ["下書き 0"]}, "after": arrange})
+        self.assertEqual((first["judgment_total"], first["judgment_passed"]), (5, 1))
+        self.assertEqual(first["judgment_failed_ids"], [case["id"] for case in original[1:]])
+        self.assertEqual((second["judgment_total"], second["judgment_passed"]), (5, 4))
+        self.assertEqual(second["judgment_failed_ids"], [original[4]["id"]])
+
+    def test_manual_rejudgments_preserve_history_without_changing_the_gate(self):
+        self.answer(self.propose(branch=None, body="分岐を見落とした下書き"), "送る")
+        for i in range(2):
+            self.answer(self.propose(body=f"下書き {i}"), "送らない")
+        self.sent(12)
+        original = self.cases()
+        case = original[0]
+        self.assertEqual(self.evaluate(), "confirm")
+        manual = ("--reason", "口頭で了承を確認")
+        self.patterns("rejudge", case["id"], "--branch", "accept", "--revision", "0",
+                      *manual, expected=1)
+        branches = pattern()["branches"]
+        branches[1]["condition"] = "書面でも口頭でも了承した"
+        self.revise("了承の条件を明確にする", branches=branches)
+        args = (case["id"], "--revision", "1")
+        self.patterns("rejudge", *args, "--branch", "accept", expected=1)
+        self.patterns("rejudge", *args, "--branch", "missing", *manual, expected=1)
+        self.assertIn("手動判定 send", self.patterns("rejudge", *args, "--branch", "accept", *manual))
+        self.assertIn("手動判定 stop", self.patterns("rejudge", *args, "--branch", "",
+                                                    "--reason", "了承を再確認できず"))
+        for rejected in original[1:]:
+            self.patterns("rejudge", rejected["id"], "--revision", "1", "--branch", "",
+                          "--reason", "該当分岐なしと判断")
+        replay = json.loads(self.patterns("rejudge"))
+        self.assertEqual(replay["failed"], original)
+        self.assertEqual(replay["pending"], [item["id"] for item in original])
+        self.assertIn("判定テスト: 3 件、ヒット 0 件（0.0%）", self.report())
+        self.assertEqual(self.evaluate(), "confirm")
+        self.revise("禁止要素を追加", arrange={"forbidden": ["金額", "個人情報"]})
+        self.patterns("rejudge", *args, "--branch", "accept", *manual, expected=1)
+        first, second = goalie.load_state(self.folder)["pattern"]["revisions"]
+        history = first["rejudgments"][case["id"]]
+        self.assertEqual([(item["branch"], item["result"], item["reason"]) for item in history],
+                         [("accept", "send", "口頭で了承を確認"), (None, "stop", "了承を再確認できず")])
+        self.assertTrue(all(item["at"] for item in history))
+        self.assertEqual((first["judgment_total"], first["judgment_passed"]), (3, 0))
+        self.assertEqual(first["judgment_failed_ids"], [item["id"] for item in original])
+        self.assertNotIn("rejudgments", second)
+        self.assertEqual(self.cases(), original)
+
+    def test_revision_replay_demotes_an_auto_pattern(self):
+        self.sent(5)
+        self.assertEqual(self.evaluate(), "auto")
+        self.ts += 1
+        for i in range(3):
+            self.sent(2)
+            self.answer(self.propose(body=f"金額のご案内 {i}"), "送る")
+        self.revise("金額の案内を許可", arrange={"forbidden": []})
+        self.assertEqual(json.loads(self.patterns("rejudge"))["passed"], 3)
+        self.assertEqual(self.evaluate(), "auto")
+        self.revise("金額の案内を再び禁止", arrange={"forbidden": ["金額"]})
+        replay = json.loads(self.patterns("rejudge"))
+        self.assertEqual(replay, {"revision": 2, "total": 3, "passed": 0,
+                                  "failed": self.cases(), "pending": []})
+        self.assertEqual(self.evaluate(), "confirm")
+        _, row = self.journal("pattern")
+        self.assertEqual(row["result"], "demoted")
+        self.assertEqual((row["processed"], row["rate"]), (9, 6 / 9))
+        self.assertEqual((row["judgment_total"], row["judgment_passed"], row["judgment_rate"]), (3, 0, 0))
 
     def test_rejected_draft_records_stop(self):
         q = self.propose(body="下書き")
