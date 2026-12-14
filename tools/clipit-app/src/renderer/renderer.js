@@ -401,6 +401,9 @@ byId("quick-tools").onclick = () => {
 
 async function saveText(text, message, reveal = false) {
   const clip = await request(api.addText(text));
+  return showSavedText(clip, message, reveal);
+}
+async function showSavedText(clip, message, reveal) {
   if (reveal) {
     byId("search").value = "";
     tags.value = "";
@@ -649,9 +652,12 @@ async function offerMath(clip, source, explicit = false, hasHeader) {
     const data = await request(api.analyzeMath(clip.text, hasHeader));
     if (version !== mathVersion || !data) return;
     const context = { clip, source, data };
-    if (!explicit && activeView === "calc" && mathEdited && document.activeElement === byId("expression")) {
-      pendingMathContext = context;
+    // Only opening the calculator on a clip may replace an expression the user typed.
+    // Otherwise keep it, still offer the clip's quick actions, and let the user switch.
+    if (mathEdited && !(explicit && activeView === "calc")) {
+      mathContext = pendingMathContext = context;
       byId("calc-context").hidden = byId("use-new-math").hidden = false;
+      updateActions();
     } else applyMath(context);
     return data;
   } catch (error) {
@@ -729,9 +735,15 @@ async function calculate(action) {
     return;
   }
   if (byId("expression").value.trim() === expression) byId("answer").textContent = equation;
-  if (action === "save") await saveText(equation, "計算結果を履歴に追加しました。");
+  // The calculator's own results must not come back as a new expression.
+  if (action === "save") {
+    const clip = await request(api.addText(equation));
+    lastMathClip = clip.id;
+    await showSavedText(clip, "計算結果を履歴に追加しました。");
+  }
   if (action === "copy") {
     const clip = await request(api.copyNote(answer));
+    lastMathClip = clip.id;
     await refresh(clip.id);
     status("答えをクリップボードにコピーしました。");
   }
