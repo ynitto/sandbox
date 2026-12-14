@@ -71,6 +71,14 @@ PRIVATE_REPORT
         self.rows(".copilot-jobs/stuck-history.jsonl", events[:3])
         self.assertEqual(self.collect(), [])
 
+    def test_failed_jobs_are_counted_with_windows_newlines(self):
+        self.weekly_records(3)
+        for path in (self.d / ".copilot-jobs").glob("*/*.md"):
+            at = path.stat().st_mtime
+            path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            os.utime(path, (at, at))
+        self.assertIn("job_failure_repeated", {item["kind"] for item in self.collect()})
+
     def decision_rows(self, rejected, disagreements):
         for i in range(11):
             ident = f"p{i:x}"

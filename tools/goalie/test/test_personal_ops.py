@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -958,7 +959,8 @@ class PersonalOpsTest(unittest.TestCase):
         self.move_job(job, "done")
         code, output = self.trace()
         self.assertEqual(code, 1, output)
-        self.assert_conclusion(output, "3. ハブ受け箱", "3 done → results", f"results/{job}.md がありません")
+        self.assert_conclusion(output, "3. ハブ受け箱", "3 done → results",
+                               re.escape(str(Path("results") / f"{job}.md")) + " がありません")
         self.assertNotIn("3 results → 4", output)
 
     def test_trace_stops_before_outbox_export(self):
@@ -989,7 +991,7 @@ class PersonalOpsTest(unittest.TestCase):
         code, output = self.trace("my-test.1")
         self.assertEqual(code, 1, output)
         self.assertIn("request_id=my-test.1", output)
-        self.assertIn("inbox/my-test.1.json がありません", output)
+        self.assertIn(f"{Path('inbox') / 'my-test.1.json'} がありません", output)
         code, output = self.trace("../escape")
         self.assertEqual(code, 2, output)
 

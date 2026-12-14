@@ -55,7 +55,7 @@ import route_sync
 BOX_NAME = ".copilot-jobs"
 STATES = ("pending", "running", "dispatched", "done", "results")
 META_PREFIX = "<!-- copilot-app-job:"
-META = re.compile(r"^" + re.escape(META_PREFIX) + r" (\{[^\n]*\}) -->\n")
+META = re.compile(r"^" + re.escape(META_PREFIX) + r" (\{[^\n]*\}) -->\r?\n")
 AUTO = "auto"                       # 振り先をハブのセッションに選ばせる
 TARGETS = "targets.json"
 TARGETS_LOCK = ".targets.lock"
