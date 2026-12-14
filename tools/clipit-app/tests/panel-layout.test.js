@@ -18,9 +18,17 @@ test("expanded shelf grows upwards on the same monitor", () => {
   assert.equal(expanded.y + expanded.height, compact.y + compact.height);
 });
 
+test("calculator height sits between the shelf and the tools", () => {
+  const workArea = { x: 0, y: 0, width: 1920, height: 1040 };
+  assert.deepEqual(panelBounds(workArea, "medium"), { x: 410, y: 732, width: 1100, height: 296 });
+  assert.deepEqual(panelBounds(workArea, "expanded"), panelBounds(workArea, true));
+  assert.deepEqual(panelBounds(workArea, "compact"), panelBounds(workArea, false));
+  assert.equal(panelBounds({ x: 0, y: 0, width: 800, height: 400 }, "medium").height, 200);
+});
+
 test("both modes stay inside a small offset work area", () => {
   const workArea = { x: -300, y: -440, width: 300, height: 440 };
-  for (const expanded of [false, true]) {
+  for (const expanded of [false, true, "medium"]) {
     const { x, y, width, height } = panelBounds(workArea, expanded);
     assert(x >= workArea.x);
     assert(y >= workArea.y);
