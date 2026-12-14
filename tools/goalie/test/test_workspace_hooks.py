@@ -112,8 +112,10 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertIsNone(self.hook("edit", alias / self.w1.relative_to(self.ws) / "outbox/result.md"))
 
     def test_write_checks_workspace_boundary_for_link_entry(self):
+        target = self.ws / "shared.txt"
+        target.write_text("shared\n", encoding="utf-8")
         link = self.ws.parent / "external-link"
-        link.symlink_to(self.ws / "shared.txt")
+        link.symlink_to(target)
         self.assertIsNone(goalie.check_workspace_path(
             self.ws, self.w1, self.ws, str(link), False, False, {}, {}))
         self.assertIsNotNone(goalie.check_workspace_path(
@@ -122,8 +124,10 @@ class WorkspaceHooksTest(unittest.TestCase):
     def test_write_checks_draft_boundary_for_link_entry(self):
         draft = self.ws / "draft"
         draft.mkdir()
+        target = draft / "report.md"
+        target.write_text("report\n", encoding="utf-8")
         link = self.ws / "draft-link"
-        link.symlink_to(draft / "report.md")
+        link.symlink_to(target)
         scope = {"write_only": str(draft)}
         self.assertIsNone(goalie.check_workspace_path(
             self.ws, self.w1, self.ws, "draft/report.md", True, False, {}, scope))

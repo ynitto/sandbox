@@ -3619,23 +3619,7 @@ def tool_args(payload: dict) -> dict:
 def inside(base: Path, target: Path) -> "tuple[str, ...] | None":
     """target が base の中なら、base からの相対の部品。外なら None。"""
     try:
-        # Windows では存在しない対象への symlink を resolve() が辿らないことがある。
-        # readlink で実体側へ寄せてから resolve する（循環リンクでも止まるよう回数を限る）。
-        current = target
-        seen = set()
-        for _ in range(40):
-            try:
-                if not current.is_symlink():
-                    break
-            except OSError:
-                break
-            key = str(current)
-            if key in seen:
-                break
-            seen.add(key)
-            dest = current.readlink()
-            current = dest if dest.is_absolute() else current.parent / dest
-        return current.resolve().relative_to(base.resolve()).parts
+        return target.resolve().relative_to(base.resolve()).parts
     except (OSError, ValueError, RuntimeError):  # RuntimeError は循環リンク
         return None
 
