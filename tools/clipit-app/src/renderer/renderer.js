@@ -36,6 +36,9 @@ let lastMathClip;
 let mathContext;
 let pendingMathContext;
 let mathEdited = false;
+let calcRun = 0;
+let lastAnswer = null;
+const mathTape = [];
 const running = new Set();
 
 function status(message) {
@@ -80,7 +83,8 @@ function selectView(id, back = "history", focus = true) {
     lastMathClip = undefined;
     mathContext = pendingMathContext = undefined;
     showExpression();
-    byId("expression").value = byId("answer").textContent = "";
+    byId("expression").value = "";
+    showAnswer(null);
     byId("calc-context").hidden = true;
     updateActions();
     void offerMath(selectedClip(), "選択したコピー");
@@ -353,7 +357,7 @@ async function openClipMath(clip, source, back = "history") {
   showExpression();
   const field = byId("expression");
   field.value = clip.text.trim().replace(/\s+/g, " ");
-  byId("answer").textContent = "";
+  showAnswer(null);
   field.focus();
   field.select();
   await calculate(false);
@@ -572,7 +576,7 @@ async function copyMathValue(value, collapse = false) {
 
 function showExpression() {
   byId("calc-form").hidden = false;
-  byId("answer").hidden = false;
+  byId("calc-body").hidden = false;
   byId("table-stats").hidden = true;
   byId("manual-math").hidden = true;
 }
@@ -614,6 +618,8 @@ function renderStatsChart() {
 
 function applyMath(context) {
   const newClip = mathContext?.clip.id !== context.clip.id;
+  // Keep a typed expression reachable from the list before replacing it.
+  if (mathEdited && lastAnswer != null) remember(byId("expression").value.trim(), lastAnswer);
   mathContext = context;
   pendingMathContext = null;
   mathEdited = false;
@@ -624,9 +630,10 @@ function applyMath(context) {
   if (data.kind === "expression") {
     showExpression();
     byId("expression").value = data.expression;
-    byId("answer").textContent = data.expression + " = " + data.value;
+    ++calcRun;
+    showAnswer(data.value);
   } else {
-    byId("calc-form").hidden = byId("answer").hidden = true;
+    byId("calc-form").hidden = byId("calc-body").hidden = true;
     byId("manual-math").hidden = byId("table-stats").hidden = false;
     const picker = byId("stat-column");
     const previous = newClip ? null : picker.value;
@@ -649,9 +656,12 @@ async function offerMath(clip, source, explicit = false, hasHeader) {
     const data = await request(api.analyzeMath(clip.text, hasHeader));
     if (version !== mathVersion || !data) return;
     const context = { clip, source, data };
-    if (!explicit && activeView === "calc" && mathEdited && document.activeElement === byId("expression")) {
-      pendingMathContext = context;
+    // Only opening the calculator on a clip may replace an expression the user typed.
+    // Otherwise keep it, still offer the clip's quick actions, and let the user switch.
+    if (mathEdited && !(explicit && activeView === "calc")) {
+      mathContext = pendingMathContext = context;
       byId("calc-context").hidden = byId("use-new-math").hidden = false;
+      updateActions();
     } else applyMath(context);
     return data;
   } catch (error) {
@@ -664,6 +674,7 @@ byId("manual-math").onclick = () => {
   showExpression();
   byId("calc-source").textContent = "手入力";
   byId("expression").focus();
+  byId("expression").select();
 };
 byId("stat-column").onchange = renderTableStats;
 byId("chart-kind").onchange = renderStatsChart;
@@ -712,33 +723,76 @@ async function copyTableStats(markdown = false) {
 byId("copy-stats").onclick = perform(() => copyTableStats());
 byId("copy-stats-markdown").onclick = perform(() => copyTableStats(true));
 
-byId("expression").oninput = () => {
-  mathEdited = true;
-  byId("answer").textContent = "";
-};
+function showAnswer(value, message = "") {
+  const answer = byId("answer");
+  lastAnswer = value;
+  answer.classList.toggle("pending", value == null && Boolean(message));
+  answer.classList.toggle("empty", value == null && !message);
+  answer.textContent = value == null ? message || "0" : "= " + value;
+}
+
+function remember(expression, answer) {
+  if (!expression) return;
+  const index = mathTape.findIndex((entry) => entry.expression === expression);
+  if (index >= 0) mathTape.splice(index, 1);
+  mathTape.unshift({ expression, answer });
+  mathTape.length = Math.min(mathTape.length, 30);
+  byId("calc-tape").replaceChildren(...mathTape.map((entry) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "tape-entry";
+    button.title = "式を入力欄に戻す";
+    const text = document.createElement("span");
+    const value = document.createElement("strong");
+    text.textContent = entry.expression;
+    value.textContent = "= " + entry.answer;
+    button.append(text, value);
+    button.onclick = perform(() => {
+      const field = byId("expression");
+      field.value = entry.expression;
+      mathEdited = true;
+      field.focus();
+      return calculate(false);
+    });
+    return button;
+  }));
+  byId("calc-tape").hidden = false;
+}
+
+// The answer follows the input; Enter copies it, Shift+Enter copies the equation.
 async function calculate(action) {
   const expression = byId("expression").value.trim();
+  const run = ++calcRun;
   let answer;
-  let equation;
   try {
-    const result = await request(api.evaluate(expression));
-    answer = String(result);
-    equation = expression + " = " + answer;
+    if (!expression) throw new Error(action ? "式を入力してください。" : "");
+    answer = String(await request(api.evaluate(expression)));
   } catch (error) {
-    if (byId("expression").value.trim() === expression) byId("answer").textContent = error.message;
+    // A half-typed expression is not an error until the user asks for the answer.
+    if (run === calcRun) showAnswer(null, action ? error.message : "");
     return;
   }
-  if (byId("expression").value.trim() === expression) byId("answer").textContent = equation;
-  if (action === "save") await saveText(equation, "計算結果を履歴に追加しました。");
-  if (action === "copy") {
-    const clip = await request(api.copyNote(answer));
-    await refresh(clip.id);
-    status("答えをクリップボードにコピーしました。");
-  }
+  if (run !== calcRun) return;
+  showAnswer(answer);
+  if (!action) return;
+  remember(expression, answer);
+  // The calculator's own results must not come back as a new expression.
+  const clip = await request(api.copyNote(action === "equation" ? expression + " = " + answer : answer));
+  lastMathClip = clip.id;
+  await refresh(clip.id);
+  status((action === "equation" ? "式と答え" : "答え") + "をコピーしました。");
+  if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
 }
-byId("calc-form").onsubmit = perform(() => calculate(false));
-byId("save-calc").onclick = perform(() => calculate("save"));
-byId("copy-answer").onclick = perform(() => calculate("copy"));
+byId("expression").oninput = perform(() => {
+  mathEdited = true;
+  return calculate(false);
+});
+byId("expression").onkeydown = (event) => {
+  if (event.key !== "Enter" || !event.shiftKey || event.isComposing) return;
+  void perform(() => calculate("equation"))(event);
+};
+byId("calc-form").onsubmit = perform(() => calculate("copy"));
+byId("copy-equation").onclick = perform(() => calculate("equation"));
 
 function splitArguments(text) {
   const args = [];

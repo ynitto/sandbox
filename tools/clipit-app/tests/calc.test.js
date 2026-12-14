@@ -13,6 +13,9 @@ test("arithmetic precedence, percentages, decimals and unary signs", () => {
     [".25 + 1.5", 1.75],
     ["−(2 + 3) + +1", -4],
     ["1 - -2", 3],
+    ["1,500 x 1.1", 1650.0000000000002],
+    ["1,234,567 + 1", 1234568],
+    ["2X3 =", 6],
   ];
   for (const [input, expected] of cases) assert.equal(evaluate(input), expected, input);
 });
@@ -26,6 +29,8 @@ test("invalid expressions report the reason", () => {
     ["1+ ", /計算できない式/],
     ["1 2", /計算できない式/],
     ["2**3", /使用できない演算子/],
+    ["1,50 + 1", /使用できない文字/],
+    ["=", /1～500文字/],
     ["50%%", /% の前/],
     ["9".repeat(309), /計算できない式/],
     ["", /1～500文字/],

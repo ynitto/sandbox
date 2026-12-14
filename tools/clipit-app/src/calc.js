@@ -31,7 +31,9 @@ function tokenize(expression) {
 }
 
 function evaluate(expression) {
-  const input = expression.trim().replaceAll("×", "*").replaceAll("÷", "/").replaceAll("−", "-");
+  // Accept what people paste or type by habit: 1,500  2 x 3  1+2=
+  const input = expression.trim().replace(/=$/, "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1")
+    .replace(/[xX×]/g, "*").replaceAll("÷", "/").replaceAll("−", "-").trim();
   if (!input || input.length > 500) throw new Error("1～500文字の式を入力してください。");
   const tokens = tokenize(input);
   let index = 0;

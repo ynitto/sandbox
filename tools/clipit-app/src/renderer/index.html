@@ -98,12 +98,14 @@
         <button id="manual-math" hidden>式を入力</button>
       </div>
       <form id="calc-form" class="row">
-        <input id="expression" class="grow" placeholder="例  (12 + 8) × 50%" aria-label="式">
-        <button>計算</button>
-        <button id="copy-answer" type="button" class="primary">答えをコピー</button>
-        <button id="save-calc" type="button" title="式と答えをクリップボード一覧に追加">履歴に追加</button>
+        <input id="expression" class="grow" placeholder="例  1,500 × 1.1" aria-label="式" autocomplete="off">
+        <button id="copy-answer" class="primary" title="Enter">答えをコピー</button>
+        <button id="copy-equation" type="button" title="Shift+Enter">式ごとコピー</button>
       </form>
-      <output id="answer"></output>
+      <div id="calc-body">
+        <output id="answer" for="expression" aria-live="polite" class="empty">0</output>
+        <div id="calc-tape" role="group" aria-label="計算した式" hidden></div>
+      </div>
       <div id="table-stats" hidden>
         <div class="row">
           <label>集計する列 <select id="stat-column"></select></label>
