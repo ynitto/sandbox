@@ -271,6 +271,28 @@ class CheckTests(Base):
         self.assertEqual(self.check()["state"], "failed")
         self.assertTrue(self.check()["retried"])
 
+    def test_restart_reuses_check_after_related_title_changes(self):
+        self.proposal()
+        self.proposal("p2", title="関連提案", status="approved")
+        answer = json.dumps({"checks": [dict(proposal_id="p1", verdict="pass", findings=[])]})
+        with mock.patch.object(runner, "kiro_balance", return_value=100), \
+                mock.patch.object(runner, "kiro_call", return_value=answer) as start:
+            with mock.patch.object(goalie, "save_proposal_check_result", side_effect=OSError("interrupted")):
+                self.refresh()
+            self.assertEqual(self.check()["state"], "queued")
+            self.proposal("p2", title="変更した関連提案", status="approved")
+            self.refresh()
+            start.assert_called_once()
+        self.assertEqual(self.check()["state"], "passed")
+
+    def test_blank_finding_is_an_invalid_result(self):
+        self.proposal()
+        answer = {"checks": [dict(proposal_id="p1", verdict="pass",
+                                  findings=[dict(axis="evidence", note=" \t\n")])]}
+        with mock.patch.object(runner, "run_kiro", return_value=(answer, "", None)):
+            self.refresh()
+        self.assertEqual((self.check()["state"], self.check()["reason"]), ("failed", "result_invalid"))
+
     def test_actual_runner_timeout(self):
         self.proposal()
         with mock.patch.object(runner, "kiro_balance", return_value=100), \

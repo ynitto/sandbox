@@ -4,6 +4,7 @@
 // plain cell strings, or null when the whole text is not one such table.
 
 const MAX_COLUMNS = 1000;
+const MAX_CELLS = 250_000;
 
 function contentLines(text) {
   const lines = text.split(/\r\n|\r|\n/);
@@ -134,17 +135,19 @@ function asciidocRows(text) {
     const first = asciidocCells(body.find((line) => line.trim()));
     width = first?.reduce((sum, cell) => sum + cell.repeat * cell.colspan, 0) ?? 0;
   }
-  if (!width || width > MAX_COLUMNS || cells.length * width > 250_000) return null;
+  if (!width || width > MAX_COLUMNS || cells.length * width > MAX_CELLS) return null;
 
   const grid = [];
   const taken = new Set();
   let row = 0, column = 0;
   for (const cell of cells) {
+    if (!cell.repeat || !cell.colspan || !cell.rowspan) return null;
     for (let copy = 0; copy < cell.repeat; copy++) {
       while (column >= width || taken.has(row + ":" + column)) {
         if (column >= width) { row++; column = 0; } else column++;
       }
       const span = Math.min(cell.colspan, width - column);
+      if ((row + cell.rowspan) * width > MAX_CELLS) return null;
       for (let r = row; r < row + cell.rowspan; r++) {
         grid[r] ??= Array(width).fill("");
         for (let c = column; c < column + span; c++) taken.add(r + ":" + c);

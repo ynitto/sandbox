@@ -77,6 +77,17 @@ test("formatted text made from Markdown can be turned back", () => {
   assert.equal(markdown(markdownToHtml(source)), source);
 });
 
+test("inline code retains spaces beyond the Markdown padding", () => {
+  assert.equal(html("前 `  x  ` 後"), "<p>前 <code> x </code> 後</p>");
+  assert.equal(html("前 ` x` 後"), "<p>前 <code> x</code> 後</p>");
+  assert.equal(html("前 `   ` 後"), "<p>前 <code>   </code> 後</p>");
+});
+
+test("HTML table conversion accepts a fractional colspan as an integer", () => {
+  assert.equal(markdown('<table><tr><td colspan="2.5">a</td><td>b</td></tr></table>'),
+    "| a |  | b |\n| --- | --- | --- |");
+});
+
 test("long unmatched input is converted quickly", () => {
   const started = Date.now();
   for (const text of ["**a ".repeat(20_000), "- a\n".repeat(20_000), "[".repeat(20_000), "|a".repeat(20_000), "a|b\n".repeat(20_000),

@@ -880,13 +880,23 @@ def trace_test_event(args):
 
     # 4. outbox
     result_path = sync / "outbox" / f"{request_id}.result.json"
+    result_issue = None
     if result_path.is_file():
         try:
-            status = runner.read_export_json(result_path).get("status")
+            result = runner.read_export_json(result_path)
         except (OSError, ValueError, RecursionError):
-            status = None
-        rows[4] = ("確認", f"{result_path} あり（更新 {stamp(result_path)}、status {safe_text(status or '不明', 20)}）")
-        reached = 4
+            result_issue = "結果を JSON として読めません"
+        else:
+            if result.get("request_id") != request_id:
+                result_issue = "結果の request_id が一致しません"
+            elif result.get("status") not in ("ok", "failed"):
+                result_issue = "結果の status が不正です"
+        evidence = f"{result_path} あり（更新 {stamp(result_path)}）"
+        if result_issue:
+            rows[4] = ("異常", f"{evidence}。{result_issue}")
+        else:
+            rows[4] = ("確認", f"{evidence}。status {result['status']}")
+            reached = 4
     else:
         rows[4] = ("未到達", f"{result_path} がありません")
 
@@ -934,6 +944,9 @@ def trace_test_event(args):
     if reached == 4:
         stop = "なし（outbox まで届いています）"
         blocker = "対応不要です。Teams への返信が届かない場合は Power Automate の outbox 監視フローを確認します。"
+    elif result_issue:
+        stop = "4（outbox の結果を確認できない）"
+        blocker = f"結果ファイルを確認: {result_path}。{result_issue}。"
     elif rows[2][0] == "異常" and reached < 3:
         # invalid.jsonl に記録がある = Dagu は受け付けて検査し、様式違反として拒否した
         stop = "1 → 2（受付で様式違反として拒否された）"

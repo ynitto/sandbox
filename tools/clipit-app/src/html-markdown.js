@@ -104,7 +104,7 @@
     if (width < 2) return cells.flat().flatMap(blocks).join("\n\n");
     const rows = cells.filter((row) => row.length).map((row) => row.flatMap((cell) => {
       const text = blocks(cell, { bold: tagOf(cell) === "TH" }).join("\n").replaceAll("|", "\\|").replace(/\n+/g, "<br>");
-      const span = Math.min(100, Math.max(1, Number(cell.getAttribute("colspan")) || 1));
+      const span = Math.min(100, Math.max(1, Number.parseInt(cell.getAttribute("colspan"), 10) || 1));
       return [text, ...Array(span - 1).fill("")];
     }));
     const columns = Math.max(...rows.map((row) => row.length));

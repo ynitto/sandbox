@@ -3620,7 +3620,7 @@ def inside(base: Path, target: Path) -> "tuple[str, ...] | None":
     """target が base の中なら、base からの相対の部品。外なら None。"""
     try:
         return target.resolve().relative_to(base.resolve()).parts
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):  # RuntimeError は循環リンク
         return None
 
 
@@ -3788,12 +3788,13 @@ def check_workspace_path(ws: Path, work: "Path | None", cwd: Path, raw: str,
     lexical = Path(os.path.abspath(target))
     lexical_parts = lexical.relative_to(ws).parts if lexical.is_relative_to(ws) else parts
     # ws への経路が別名（/var と /private/var など）でも、リンク自体の置き場所を見落とさない。
+    root = ws.resolve()
     entry_parts = parts
     if target.name != "..":
         entry = target.parent.resolve() / target.name
-        root = ws.resolve()
-        if entry.is_relative_to(root):
-            entry_parts = entry.relative_to(root).parts
+        entry_parts = entry.relative_to(root).parts if entry.is_relative_to(root) else None
+    write_only = scope.get("write_only")
+    draft = Path(write_only).resolve() if write_only else None
     for candidate in (parts, lexical_parts, entry_parts):
         if not candidate:
             return f"ワークスペースの外やルートそのものには書けません: {raw}"
@@ -3805,8 +3806,8 @@ def check_workspace_path(ws: Path, work: "Path | None", cwd: Path, raw: str,
             return f"このファイルは変えられません（動かし方の記録）: {raw}"
         if proactive:
             return f"調べものの回では担当仕事の notes/・outbox/ と受け箱の tmp/ のほかには書けません: {raw}"
-        if scope.get("write_only") and inside(Path(scope["write_only"]), target) is None:
-            return f"業務を作る・直す回では、下書き（{scope['write_only']}）の外には書けません: {raw}"
+        if draft is not None and not root.joinpath(*candidate).is_relative_to(draft):
+            return f"業務を作る・直す回では、下書き（{write_only}）の外には書けません: {raw}"
     return None
 
 
@@ -4643,7 +4644,8 @@ def validated_checks(answer, ids):
             if not isinstance(finding, dict):
                 return {}
             axis, note = finding.get("axis"), finding.get("note")
-            if not (isinstance(axis, str) and axis in CHECK_AXES and isinstance(note, str) and 0 < len(note) <= 200):
+            if not (isinstance(axis, str) and axis in CHECK_AXES and isinstance(note, str)
+                    and len(note) <= 200 and note.strip()):
                 return {}
             try:
                 note.encode("utf-8")
@@ -5192,7 +5194,7 @@ def rejudge_pattern(folder: Path, state: dict, a, ts: float) -> None:
 def edit_registered_pattern(ws: Path, a) -> None:
     changes = None
     if a.operation == "revise":
-        changes = json.loads(Path(a.reservation_file).read_text(encoding="utf-8"))
+        changes = read_proposal_sync_json(Path(a.reservation_file).resolve())
     with locked(ws):
         entry = load_index(ws)["works"].get(a.id)
         if entry is None:

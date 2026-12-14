@@ -426,6 +426,33 @@ def ensure_box(box):
         self.assertEqual([path.name for path in config.parent.iterdir() if "change-watch.yaml" in path.name],
                          [config.name])
 
+    def test_saved_live_dagu_waits_for_change_watch_config(self):
+        first, second = self.library("First"), self.library("Second")
+        dags = self.root / "live"
+        self.converse([""], libraries=[first], dagu=dags)
+        live_dag = dags / "agent-cycle.yaml"
+        before = live_dag.read_bytes()
+        config = self.root / "change-watch/change-watch.yaml"
+        config.write_bytes(config.read_bytes() + b"# manual\n")
+
+        _, screen, _ = self.converse(["3", "1", ""], libraries=[second], dagu=dags)
+
+        self.assertIn("DAG は Dagu に置かず", screen)
+        self.assertEqual(live_dag.read_bytes(), before)
+        self.assertTrue(self.dag.is_file())
+
+    def test_dagu_waits_when_staging_directory_is_live(self):
+        first, second = self.library("First"), self.library("Second")
+        self.converse([""], libraries=[first])
+        before = self.dag.read_bytes()
+        config = self.root / "change-watch/change-watch.yaml"
+        config.write_bytes(config.read_bytes() + b"# manual\n")
+
+        _, screen, _ = self.converse(["3", "1", ""], libraries=[second], dagu=self.dag.parent)
+
+        self.assertIn("[要確認] 9. Dagu 設定", screen)
+        self.assertEqual(self.dag.read_bytes(), before)
+
     def test_files_without_a_record_are_kept(self):
         self.invoke("--yes")
         state = json.loads(self.state.read_text(encoding="utf-8"))
@@ -1021,6 +1048,17 @@ def ensure_box(box):
         self.assertIn("ダミー依頼は投入しませんでした", output)
         self.assertIn("job target add", output)
         self.assertIn('"mode": "result"', output)
+
+    def test_dummy_request_skips_relative_result_target(self):
+        self.invoke("--yes")
+        data = json.loads(self.targets.read_text(encoding="utf-8"))
+        data["targets"]["relative"] = {"dir": ".", "mode": "result"}
+        self.targets.write_text(json.dumps(data), encoding="utf-8")
+
+        output = self.invoke("--sync-dir", str(self.sync), "--test-request")
+
+        self.assertFalse((self.sync / "inbox/setup-wizard-test.json").exists())
+        self.assertIn("ダミー依頼は投入しませんでした", output)
 
     def test_interactive_optional_workspace_and_dummy_request(self):
         project = self.root / "project"

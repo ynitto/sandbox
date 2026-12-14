@@ -21,8 +21,10 @@ function inline(text) {
   const hide = (html) => `\0${kept.push(html) - 1}\0`;
   const link = (url) => hide(`<a href="${escapeHtml(url)}">`);
   let result = text
-    .replace(/(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g, (_, _ticks, code) =>
-      hide(`<code style="${CODE_FONT}">${escapeHtml(code.trim())}</code>`))
+    .replace(/(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g, (_, _ticks, code) => {
+      const body = code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code) ? code.slice(1, -1) : code;
+      return hide(`<code style="${CODE_FONT}">${escapeHtml(body)}</code>`);
+    })
     .replace(/\\([\\`*_{}[\]()#+.!|~>=-])/g, (_, character) => hide(escapeHtml(character)))
     .replace(/<br\s*\/?>/gi, () => hide("<br>"))
     .replace(/!\[([^[\]\n]*)\]\([^()\s]*\)/g, "$1")

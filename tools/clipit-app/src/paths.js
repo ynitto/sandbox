@@ -20,7 +20,9 @@
     const lines = text.trim().split(/\r?\n/);
     for (const [target, convert] of [["WSL", toWsl], ["Windows", toWindows]]) {
       const converted = lines.map((line) => {
-        const [, quote, path] = /^(["']?)(.*?)\1$/.exec(line.trim());
+        const match = /^(["']?)(.*?)\1$/.exec(line.trim());
+        if (!match) return null;
+        const [, quote, path] = match;
         const result = convert(path);
         return result && quote + result + quote;
       });
