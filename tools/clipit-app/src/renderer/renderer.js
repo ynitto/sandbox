@@ -4,7 +4,7 @@ const api = window.clipit;
 const byId = (id) => document.getElementById(id);
 const VIEW_NAMES = {
   history: "クリップボード", paint: "ペイント", notes: "メモ",
-  calc: "電卓・集計", tools: "データ生成・変換", "edit-text": "テキストを編集",
+  calc: "電卓・集計", tools: "データ生成・変換", "edit-text": "テキストを編集", settings: "設定",
 };
 const POPOVERS = ["workspaces", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
 const historyList = byId("clips");
@@ -114,7 +114,7 @@ function selectView(id, back = "history", focus = true) {
   byId("main").scrollTop = 0;
   updatePanelSize();
   if (focus) {
-    const target = { history: "search", notes: "note-input", tools: "tool-search", "edit-text": "stdin" }[id] ?? "back";
+    const target = { history: "search", notes: "note-input", tools: "tool-search", "edit-text": "stdin", settings: "expire-days" }[id] ?? "back";
     byId(target).focus({ preventScroll: true });
   }
 }
@@ -122,7 +122,7 @@ function selectView(id, back = "history", focus = true) {
 function updatePanelSize() {
   // The calculator needs less room than the table statistics and the other tools.
   const size = activeView === "history" ? (details.hidden ? "compact" : "expanded") :
-    activeView === "calc" && byId("table-stats").hidden ? "medium" : "expanded";
+    activeView === "settings" ? "compact" : activeView === "calc" && byId("table-stats").hidden ? "medium" : "expanded";
   void perform(() => request(api.setExpanded(size)))();
 }
 

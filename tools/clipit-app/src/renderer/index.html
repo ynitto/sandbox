@@ -14,11 +14,12 @@
     <button id="back" type="button" hidden>‹ 戻る</button>
     <h1 id="view-title">クリップボード</h1>
     <button id="workspaces-button" type="button" popovertarget="workspaces">ツール ▾</button>
-    <div id="workspaces" class="popover" popover role="group" aria-label="単独で使うツール">
+    <div id="workspaces" class="popover" popover role="group" aria-label="ツールと設定">
       <button data-view="notes">メモを開く</button>
       <button data-view="calc">電卓を開く</button>
       <button data-view="tools">データ生成・変換</button>
       <button data-view="paint">ペイントを開く</button>
+      <button data-view="settings">設定</button>
     </div>
     <button id="keep-open" aria-pressed="false" title="他のウィンドウを操作してもパネルを残す">表示を固定</button>
     <button id="hide" aria-label="パネルを隠す" title="パネルを隠す（Esc）">隠す</button>
@@ -28,18 +29,11 @@
       <div class="row history-tools">
         <input id="search" type="search" placeholder="コピーを検索" aria-label="コピーを検索" title="上下キーで選択、Enterで貼り付け">
         <button id="filters-button" type="button" popovertarget="filters">絞り込み</button>
-        <div id="filters" class="popover" popover role="group" aria-label="絞り込み・並び順・有効期限">
+        <div id="filters" class="popover" popover role="group" aria-label="絞り込みと並び順">
           <label>タグ <select id="tags" aria-label="タグ絞り込み"></select></label>
           <label>並び順 <select id="order" aria-label="並び順">
             <option value="newest">新しい順</option>
             <option value="oldest">古い順</option>
-          </select></label>
-          <label>有効期限 <select id="expire-days" title="過ぎたコピーを自動で削除（ピン留めは残す）">
-            <option value="1">1日</option>
-            <option value="7">7日</option>
-            <option value="30">30日</option>
-            <option value="90">90日</option>
-            <option value="0">削除しない</option>
           </select></label>
           <button id="latest-clips" title="絞り込みを解除して最新のコピーに戻る">最新へ</button>
         </div>
@@ -168,6 +162,18 @@
           <button id="run-tool" class="primary">結果をコピー</button>
         </div>
       </form>
+    </section>
+    <section id="settings" hidden>
+      <div class="row">
+        <label>コピーの有効期限 <select id="expire-days">
+          <option value="1">1日</option>
+          <option value="7">7日</option>
+          <option value="30">30日</option>
+          <option value="90">90日</option>
+          <option value="0">削除しない</option>
+        </select></label>
+        <span>ピン留めは残ります</span>
+      </div>
     </section>
   </main>
   <div id="clean-menu" class="popover" popover role="group" aria-label="整えて貼り付け"></div>

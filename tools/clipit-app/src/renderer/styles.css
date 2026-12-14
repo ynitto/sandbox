@@ -105,6 +105,7 @@ button.filter-active { background: var(--selected); border-color: var(--accent);
 #prompt-menu { width: min(40rem, calc(100vw - 1.5rem)); overflow: hidden; }
 #prompt-menu:popover-open { grid-template-rows: minmax(0, 1fr) auto; }
 #clean-menu:popover-open { gap: 0; padding: .3rem; }
+#workspaces:popover-open { gap: .15rem; padding: .3rem; }
 #prompt-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); column-gap: .5rem; min-height: 0; overflow: auto; }
 #clean-menu button, #prompt-list button { border-color: transparent; }
 #clean-menu button { display: flex; justify-content: space-between; gap: 1.5rem; }
@@ -231,7 +232,7 @@ canvas {
 #text-editor-actions button { white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #tool-form { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: .45rem; }
-#tool-form label { display: inline-flex; align-items: center; gap: .3rem; }
+#tool-form label, #settings label { display: inline-flex; align-items: center; gap: .3rem; }
 #tool-search { background: var(--surface); }
 #tool-fields input[type="number"] { width: 5rem; }
 #tool-fields:has(.wide) { flex: 1.5; }
@@ -265,7 +266,7 @@ canvas {
 #tool-output .result { background: var(--selected); }
 #run-tool { margin-left: auto; }
 pre { margin: .25rem 0; }
-#calc-context { color: var(--subtle); font-size: .9rem; }
+#settings span, #calc-context { color: var(--subtle); font-size: .9rem; }
 #calc-body {
   flex: 1;
   min-height: 0;
