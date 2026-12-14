@@ -4,7 +4,7 @@ const api = window.clipit;
 const byId = (id) => document.getElementById(id);
 const VIEW_NAMES = {
   history: "クリップボード", paint: "ペイント", notes: "メモ",
-  calc: "電卓・集計", tools: "データ生成・変換", "edit-text": "テキストを編集", settings: "設定",
+  calc: "電卓・集計", tools: "データ生成・変換", "edit-text": "テキストを編集", settings: "設定", compare: "2件を比べる",
 };
 const POPOVERS = ["workspaces", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
 const historyList = byId("clips");
@@ -116,7 +116,7 @@ function selectView(id, back = "history", focus = true) {
   byId("main").scrollTop = 0;
   updatePanelSize();
   if (focus) {
-    const target = { history: "search", notes: "note-input", tools: "tool-search", "edit-text": "stdin", settings: "expire-days" }[id] ?? "back";
+    const target = { history: "search", notes: "note-input", tools: "tool-search", "edit-text": "stdin", settings: "expire-days", compare: "compare-body" }[id] ?? "back";
     byId(target).focus({ preventScroll: true });
   }
 }
@@ -222,6 +222,7 @@ function updateActions() {
   byId("quick-note").disabled = byId("editor-note").disabled = savingNotes;
   byId("formats-button").disabled = !byId("output-format").options.length;
   byId("paste-in-order").hidden = !several;
+  byId("compare-clips").hidden = picked.length !== 2;
   byId("paste-items").hidden = !isText || !/\S[ ]*[\t\r\n]+[ ]*\S/.test(clip.text);
   const compactJson = isText && isCompactJson(clip.text);
   // A JSON object also reads as a one-row table, whose statistics are of no use.
@@ -311,14 +312,12 @@ function renderHistory(preferredId = selectedId) {
   const labels = [...new Set(clips.flatMap((clip) => clip.tags))].sort((a, b) => a.localeCompare(b, "ja"));
   tags.replaceChildren(new Option("すべてのタグ", ""), ...labels.map((label) => new Option(label, label)));
   tags.value = labels.includes(tag) ? tag : "";
-  const query = byId("search").value.trim().toLowerCase();
   const isFiltered = tags.value !== "" || byId("order").value !== "newest";
   byId("filters-button").classList.toggle("filter-active", isFiltered);
   byId("filters-button").textContent = isFiltered ? "絞り込み中" : "絞り込み";
   const ordered = byId("order").value === "oldest" ? [...clips].reverse() : [...clips];
-  visibleClips = ordered.filter((clip) =>
-    (!tags.value || clip.tags.includes(tags.value)) &&
-    [clip.text ?? "", ...clip.tags].join(" ").toLowerCase().includes(query),
+  visibleClips = searchClips(ordered, byId("search").value).filter((clip) =>
+    !tags.value || clip.tags.includes(tags.value),
   ).sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
 
   thumbnails.disconnect();
@@ -336,7 +335,14 @@ function renderHistory(preferredId = selectedId) {
     row.setAttribute("role", "option");
     const heading = document.createElement("span");
     heading.className = "clip-heading";
-    heading.textContent = (clip.kind === "image" ? "画像" : "テキスト") + (clip.pinned ? " • ピン留め" : "");
+    heading.textContent = (clip.source ?? (clip.kind === "image" ? "画像" : "テキスト")) + (clip.pinned ? " • ピン留め" : "");
+    if (clip.secret) {
+      const mark = document.createElement("span");
+      mark.className = "clip-secret";
+      mark.textContent = "機密かも";
+      mark.title = "キーやパスワードらしい文字があります。「整える」の「機密を伏せる」で置き換えられます。";
+      heading.append(" • ", mark);
+    }
     const body = document.createElement("span");
     body.className = "clip-body";
     if (clip.kind === "image") {
@@ -350,7 +356,7 @@ function renderHistory(preferredId = selectedId) {
     }
     const labels = document.createElement("span");
     labels.className = "clip-tags";
-    labels.textContent = clip.tags.map((tag) => "#" + tag).join(" ");
+    labels.textContent = clip.tags.map((tag) => tag.startsWith(";") ? tag : "#" + tag).join(" ");
     row.append(heading, body, labels);
     row.onclick = (event) => {
       if (event.ctrlKey || event.metaKey) togglePick(clip);
@@ -368,7 +374,9 @@ function renderHistory(preferredId = selectedId) {
   selectClip(id, Boolean(id && activeView === "history"));
 }
 
-byId("search").oninput = tags.onchange = byId("order").onchange = () => renderHistory();
+tags.onchange = byId("order").onchange = () => renderHistory();
+// A short name always selects its best match, so that Enter pastes it.
+byId("search").oninput = () => renderHistory(/^\s*[;；]/.test(byId("search").value) ? null : selectedId);
 historyList.onkeydown = byId("search").onkeydown = performHistoryKey;
 historyList.addEventListener("wheel", (event) => {
   if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) ||
@@ -448,6 +456,7 @@ byId("paste-in-order").onclick = perform(async () => {
   selectClip(selectedId);
   await request(api.pasteInOrder(ids));
 });
+byId("compare-clips").onclick = perform(compareClips);
 byId("paste-items").onclick = perform(() => request(api.pasteInOrder([selectedId])));
 byId("open-link").onclick = perform(() => request(api.openLink(selectedId)));
 byId("to-markdown").onclick = perform(async () => {
@@ -457,6 +466,66 @@ byId("to-markdown").onclick = perform(async () => {
 });
 byId("format-json").onclick = perform(() => editOrPaste({ cleaner: "json" }));
 byId("edit-clip").onclick = perform(() => editClip(selectedClip()));
+
+const CONTEXT_LINES = 3;
+const MAX_COMPARED_ROWS = 2000;
+
+function comparedRow(left, right, changed) {
+  const row = document.createElement("tr");
+  for (const [parts, mark, className] of [[left, "del", "removed"], [right, "ins", "added"]]) {
+    const cell = row.insertCell();
+    if (!parts) continue;
+    if (changed) cell.className = className;
+    cell.append(...parts.map((part) => {
+      if (!part.changed) return part.text;
+      const element = document.createElement(mark);
+      element.textContent = part.text;
+      return element;
+    }));
+  }
+  return row;
+}
+
+function sameRows(lines) {
+  return lines.map((line) => comparedRow([{ text: line }], [{ text: line }], false));
+}
+
+function foldedRow(lines) {
+  const row = document.createElement("tr");
+  const cell = row.insertCell();
+  cell.colSpan = 2;
+  const button = document.createElement("button");
+  button.textContent = `同じ ${lines.length} 行を表示`;
+  button.onclick = () => {
+    row.replaceWith(...sameRows(lines));
+    byId("compare-body").focus({ preventScroll: true });
+  };
+  cell.append(button);
+  return row;
+}
+
+function compareClips() {
+  // The list is in the order of copying, newest first.
+  const [newer, older] = clips.filter((clip) => picked.includes(clip.id));
+  const sections = compareTexts(older.text, newer.text);
+  const changes = sections.filter((section) => !section.same).length;
+  const rows = sections.flatMap((section, index) => {
+    if (!section.same) return section.rows.map(({ left, right }) => comparedRow(left, right, true));
+    const { lines } = section;
+    const before = index === 0 ? 0 : CONTEXT_LINES;
+    const after = index === sections.length - 1 ? 0 : CONTEXT_LINES;
+    // Folding one or two lines would not save any room.
+    if (!changes || lines.length - before - after < 3) return sameRows(lines);
+    const end = lines.length - after;
+    return [...sameRows(lines.slice(0, before)), foldedRow(lines.slice(before, end)), ...sameRows(lines.slice(end))];
+  });
+  byId("compare-rows").replaceChildren(...rows.slice(0, MAX_COMPARED_ROWS));
+  byId("compare-summary").textContent = (changes ? `違い ${changes}か所` : "違いはありません") +
+    (rows.length > MAX_COMPARED_ROWS ? `（先頭の ${MAX_COMPARED_ROWS} 行だけ表示）` : "");
+  byId("compare-body").scrollTop = 0;
+  status("");
+  selectView("compare");
+}
 
 function pasteSelected() {
   return picked.length ? editOrPaste({}) : request(api.paste(selectedId));
@@ -1017,10 +1086,6 @@ byId("copy-equation").onclick = perform(() => calculate("equation"));
 const SHOWN_ROWS = 200;
 const builtTable = () => tableSteps.at(-1) ?? null;
 const usage = JSON.parse(localStorage.getItem("tool-usage") ?? "{}");
-
-// Hiragana, full-width and upper-case spellings all find the same tool.
-const searchKey = (text) => text.normalize("NFKC").toLowerCase()
-  .replace(/[ぁ-ゖ]/g, (char) => String.fromCharCode(char.charCodeAt(0) + 0x60));
 
 function foundTools() {
   const terms = searchKey(byId("tool-search").value).split(/\s+/).filter(Boolean);

@@ -1,16 +1,27 @@
 "use strict";
 
+const { hasSecret } = require("./mask");
+
+const secrets = new WeakMap();
+function isSecret(clip) {
+  if (!secrets.has(clip)) secrets.set(clip, hasSecret(clip.text));
+  return secrets.get(clip);
+}
+
 // Keep the IPC payload independent of persisted records and Electron objects.
 // Image bytes are delivered only by the dedicated image/thumbnail endpoints.
 function encodePanelState({ clips, notes, prompts, expireDays, latestCapture, notice, keepOpen, lastError }) {
   return JSON.stringify({
-    clips: clips.map(({ id, kind, text, html, tags, pinned }) => ({
-      id,
-      kind,
-      ...(kind === "text" ? { text } : {}),
-      ...(html ? { hasHtml: true } : {}),
-      tags: [...tags],
-      pinned: Boolean(pinned),
+    clips: clips.map((clip) => ({
+      id: clip.id,
+      kind: clip.kind,
+      ...(clip.kind === "text" ? { text: clip.text } : {}),
+      ...(clip.html ? { hasHtml: true } : {}),
+      ...(clip.kind === "text" && isSecret(clip) ? { secret: true } : {}),
+      ...(clip.source ? { source: clip.source } : {}),
+      copiedAt: clip.copiedAt,
+      tags: [...clip.tags],
+      pinned: Boolean(clip.pinned),
     })),
     notes: notes.map(({ text, checked }) => ({ text, checked })),
     prompts: prompts.map(({ text, position }) => ({ text, position })),

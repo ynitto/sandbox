@@ -9,6 +9,8 @@
   <script defer src="stat-chart.js"></script>
   <script defer src="../html-markdown.js"></script>
   <script defer src="../paths.js"></script>
+  <script defer src="../search.js"></script>
+  <script defer src="../diff.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
@@ -47,6 +49,7 @@
       <div id="quick-actions" class="row" role="group" aria-label="選択中のコピーを処理" hidden>
         <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）。Ctrl+クリックで複数選択">貼り付け</button>
         <button id="paste-in-order" title="1件目を貼り付け、残りは Ctrl+F8 を押すたびに1件ずつ" hidden>順に貼り付け</button>
+        <button id="compare-clips" hidden>比べる</button>
         <button id="quick-math-copy" hidden>答えをコピー</button>
         <button id="quick-calc" hidden>計算</button>
         <button id="to-markdown" title="見出し・リンク・表を残して貼り付け" hidden>Markdownにする</button>
@@ -81,7 +84,7 @@
       <div id="details" hidden>
         <div id="preview" tabindex="0" aria-label="プレビュー"></div>
         <form id="tag-form" class="row" hidden>
-          <input id="tag-input" class="grow" placeholder="カンマ区切りで入力" aria-label="タグ">
+          <input id="tag-input" class="grow" placeholder="カンマ区切り（;addr なら検索欄から呼び出し）" aria-label="タグ">
           <button>保存</button>
           <button id="cancel-tags" type="button">キャンセル</button>
         </form>
@@ -171,6 +174,15 @@
           <button id="run-tool" class="primary">結果をコピー</button>
         </div>
       </form>
+    </section>
+    <section id="compare" hidden>
+      <div id="compare-summary"></div>
+      <div id="compare-body" class="scroll" tabindex="0" aria-labelledby="compare-summary">
+        <table>
+          <thead><tr><th scope="col">古いコピー</th><th scope="col">新しいコピー</th></tr></thead>
+          <tbody id="compare-rows"></tbody>
+        </table>
+      </div>
     </section>
     <section id="settings" hidden>
       <div class="row">

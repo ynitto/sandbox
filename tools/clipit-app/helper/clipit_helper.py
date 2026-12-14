@@ -42,6 +42,30 @@ def paste_target():
     return window
 
 
+def clipboard_source():
+    """Return the executable name of the program that last wrote the clipboard, never a window title."""
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.GetClipboardOwner.restype = wintypes.HWND
+    owner = user32.GetClipboardOwner()
+    if not owner:
+        return None
+    process_id = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(wintypes.HWND(owner), ctypes.byref(process_id))
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    process = kernel32.OpenProcess(0x1000, False, process_id)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        return None
+    try:
+        name = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(name))
+        if not kernel32.QueryFullProcessImageNameW(wintypes.HANDLE(process), 0, name, ctypes.byref(size)):
+            return None
+        return name.value.rsplit("\\", 1)[-1]
+    finally:
+        kernel32.CloseHandle(wintypes.HANDLE(process))
+
+
 def send_paste(window):
     if not window or foreground_window() != window or sys.platform != "win32":
         raise RuntimeError("貼り付け先を確認できません。Ctrl+V で貼り付けてください。")
@@ -133,6 +157,9 @@ def dispatch(command, request):
         handle = ctypes.cast(window, ctypes.c_void_p).value if window else None
         return {"window": str(handle) if handle else None}
 
+    if command == "clipboard-source":
+        return {"app": clipboard_source()}
+
     if command == "paste":
         raw = request.get("window")
         if isinstance(raw, bool):
@@ -161,7 +188,7 @@ def main():
         if len(sys.argv) != 2:
             raise ValueError("サブコマンドを1つ指定してください。")
         command = sys.argv[1]
-        if command not in ("get-foreground", "paste", "ocr"):
+        if command not in ("get-foreground", "clipboard-source", "paste", "ocr"):
             raise ValueError(f"未知のサブコマンドです: {command}")
 
         try:

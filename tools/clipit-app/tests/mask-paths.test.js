@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { maskSecrets } = require("../src/mask");
+const { maskSecrets, hasSecret } = require("../src/mask");
 const { convertPaths } = require("../src/paths");
 
 // Joined here so that no scanner mistakes a sample for a real key.
@@ -26,10 +26,17 @@ test("ordinary numbers, dates and code are not hidden", () => {
     "550e8400-e29b-41d4-a716-446655440000", "password: "]) assert.equal(maskSecrets(text), text);
 });
 
+test("only text that likely holds a key, password or card number is marked", () => {
+  for (const text of [key("sk-", 30), "DB_PASSWORD=hunter22", "4111 1111 1111 1111", "postgres://app:s3cret@db/x"]) assert.equal(hasSecret(text), true, text);
+  for (const text of ["", "a@example.com", "03-1234-5678", "password: string", "token = getToken2()", "password=[キー1]", "secret=${KEY1}"]) {
+    assert.equal(hasSecret(text), false, text);
+  }
+});
+
 test("long input is masked quickly", () => {
   const started = Date.now();
   for (const text of ["a".repeat(300_000), "0".repeat(300_000), "a.".repeat(100_000), "1-".repeat(100_000), "a:".repeat(100_000),
-    "-----BEGIN PRIVATE KEY-----".repeat(3_000), "a://b:".repeat(50_000)]) maskSecrets(text);
+    "-----BEGIN PRIVATE KEY-----".repeat(3_000), "a://b:".repeat(50_000)]) { maskSecrets(text); hasSecret(text); }
   assert.ok(Date.now() - started < 5_000, String(Date.now() - started));
 });
 

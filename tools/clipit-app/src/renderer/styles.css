@@ -9,6 +9,8 @@
   --accent: #1375d7;
   --selected: color-mix(in srgb, var(--accent) 10%, Canvas);
   --primary: #075cad;
+  --danger: light-dark(#a5222b, #ff9ca4);
+  --added: light-dark(#1a7f37, #56d364);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -124,7 +126,7 @@ body[data-view="edit-text"] kbd { display: none; }
 #clip-more { position-anchor: --clip-more-button; position-area: top span-left; margin-bottom: .22rem; }
 #clip-more:popover-open { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #clip-more button { border-color: transparent; }
-.destructive { color: light-dark(#a5222b, #ff9ca4); }
+.destructive, .clip-secret { color: var(--danger); }
 .history-content { position: relative; min-height: 4rem; flex: 1; }
 #quick-actions { flex: none; border-top: 1px solid var(--line); padding-top: .35rem; }
 #clips {
@@ -273,6 +275,17 @@ canvas {
 #tool-output .result { background: var(--selected); }
 #run-tool { margin-left: auto; }
 pre { margin: .25rem 0; }
+#compare-body { flex: 1; }
+#compare-body table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+#compare-body th { position: sticky; top: 0; background: var(--surface); text-align: start; font-size: .9rem; color: var(--subtle); }
+#compare-body th, #compare-body td { padding: .1rem .5rem; vertical-align: top; }
+#compare-body td { white-space: pre-wrap; overflow-wrap: anywhere; }
+#compare-body :is(th, td) + :is(th, td) { border-left: 1px solid var(--line); }
+#compare-body .removed { background: color-mix(in srgb, var(--danger) 14%, Canvas); }
+#compare-body .added { background: color-mix(in srgb, var(--added) 14%, Canvas); }
+#compare-body :is(del, ins) { text-decoration: none; border-radius: 3px; }
+#compare-body del { background: color-mix(in srgb, var(--danger) 40%, Canvas); }
+#compare-body ins { background: color-mix(in srgb, var(--added) 40%, Canvas); }
 #settings span, #calc-context { color: var(--subtle); font-size: .9rem; }
 #calc-body {
   flex: 1;

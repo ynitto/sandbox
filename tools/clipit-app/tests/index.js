@@ -17,3 +17,5 @@ require("./panel-state.test");
 require("./clean-text.test");
 require("./rich-text.test");
 require("./mask-paths.test");
+require("./search.test");
+require("./diff.test");

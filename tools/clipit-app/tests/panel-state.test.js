@@ -48,6 +48,7 @@ for (const available of [true, false]) {
     let cleanPaste;
     let helperError;
     let helperAvailable = false;
+    let foreground = "42";
     const helperCalls = [];
     const opened = [];
     const attempted = [];
@@ -74,7 +75,7 @@ for (const available of [true, false]) {
           if (!helperAvailable) throw new Error("no helper");
           helperCalls.push([command, request]);
           if (helperError) throw helperError;
-          return command === "get-foreground" ? { window: "42" } : {};
+          return { "get-foreground": { window: foreground }, "clipboard-source": { app: "ms-teams.exe" } }[command] ?? {};
         } }),
       },
       "./devkitClient": { loadDevkit: () => ({ listCommands: () => [] }) },
@@ -203,7 +204,7 @@ for (const available of [true, false]) {
     const imageState = await api.getState();
     const [image, previousText] = imageState.clips;
     assert.equal(image.kind, "image");
-    assert.deepEqual(Object.keys(image).sort(), ["id", "kind", "pinned", "tags"]);
+    assert.deepEqual(Object.keys(image).sort(), ["copiedAt", "id", "kind", "pinned", "tags"]);
     assert.equal(await api.getImage(image.id), png.toString("base64"));
     assert.deepEqual(previousText, textState.clips[0]);
     assert.deepEqual(imageState.latestCapture, { id: image.id, version: textState.latestCapture.version + 1 });
@@ -337,6 +338,35 @@ for (const available of [true, false]) {
       const single = await api.addText("一つ");
       assert.match((await api.pasteInOrder([single.id])).error, /2件以上/);
       helperAvailable = false;
+    });
+
+    if (available) await t.test("the source application is recorded, and a short name pins its copy", async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      helperAvailable = true;
+      foreground = null; // Leave the paste target of the other tests alone.
+      Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+      try {
+        text = "Teams でコピー";
+        poll();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      } finally {
+        Object.defineProperty(process, "platform", platform);
+        foreground = "42";
+        helperAvailable = false;
+      }
+      const [clip] = (await api.getState()).clips;
+      assert.equal(clip.text, text);
+      assert.equal(clip.source, "Teams");
+      const updated = async (changes) => {
+        await api.updateClip(clip.id, changes);
+        return (await api.getState()).clips.find(({ id }) => id === clip.id);
+      };
+      assert.equal((await updated({ tags: ["仕事"] })).pinned, false);
+      const named = await updated({ tags: ["仕事", " ；addr"] });
+      assert.deepEqual([named.tags, named.pinned], [["仕事", ";addr"], true]);
+      assert.equal((await updated({ pinned: false })).pinned, false);
+      assert.equal((await updated({ tags: [";addr"] })).pinned, false);
+      assert.equal("source" in await api.addText(clip.text), false);
     });
 
     if (available) await t.test("masked text is shown, not pasted at once", async () => {

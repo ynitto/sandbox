@@ -15,6 +15,7 @@ const { listTools, runTool, formatTable } = require("./tools");
 const { createClipboardCapture } = require("./clipboard-capture");
 const { panelBounds, annotationBounds, PANEL_SIZES } = require("./panel-layout");
 const { outputSize } = require("./annotation-options");
+const { sourceName } = require("./source-app");
 const { encodePanelState } = require("./panel-state");
 const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
 const { markdownToHtml } = require("./markdown-html");
@@ -133,6 +134,7 @@ function start() {
           queue = null;
         }
         if (clip || recovered) notify(clip?.id);
+        if (clip) void rememberSource(clip.id);
       } catch {
         const message = "クリップボードを取り込めませんでした。開き直すか、元のアプリでコピーし直してください。";
         if (clipboardError !== message) {
@@ -144,6 +146,19 @@ function start() {
       }
     })();
     return capturePending;
+  }
+
+  // ponytail: a second copy within the helper's start-up time can be credited to the first.
+  async function rememberSource(id) {
+    if (process.platform !== "win32" || !helper) return;
+    try {
+      const source = sourceName((await helper.run("clipboard-source", {}, { timeoutMs: 3000 })).app);
+      if (!source || latestCapture?.id !== id) return;
+      store.updateClip(id, { source });
+      notify();
+    } catch {
+      // The copy is complete without it, and an older helper does not know the command.
+    }
   }
 
   function expireClips() {
@@ -367,11 +382,13 @@ function start() {
       return thumbnail.toPNG().toString("base64");
     });
     handle("clips:update", ({ id, changes }) => {
-      clipById(id);
+      const clip = clipById(id);
       const update = {};
       if (typeof changes.pinned === "boolean") update.pinned = changes.pinned;
       if (Array.isArray(changes.tags) && changes.tags.every((tag) => typeof tag === "string")) {
-        update.tags = [...new Set(changes.tags.map((tag) => tag.trim()).filter(Boolean))];
+        update.tags = [...new Set(changes.tags.map((tag) => tag.trim().replace(/^；/, ";")).filter(Boolean))];
+        // A copy with a short name is meant to be kept.
+        if (update.tags.some((tag) => tag.startsWith(";") && !clip.tags.includes(tag))) update.pinned = true;
       }
       store.updateClip(id, update);
       notify();

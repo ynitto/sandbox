@@ -123,6 +123,8 @@ class Store {
       copiedAt: this.#now(),
     };
     if (!fields.html) delete clip.html;
+    // Looked up after each copy.
+    delete clip.source;
     const newImage = !existing && kind === "image";
     const remaining = this.clips.filter((item) => item !== existing);
     const ranked = [...remaining].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));

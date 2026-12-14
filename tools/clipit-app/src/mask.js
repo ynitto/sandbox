@@ -16,13 +16,15 @@ const isPhoneNumber = (text) => {
   return digits.length === 10 || digits.length === 11;
 };
 
+const ASSIGNMENT = /((?:(?<![a-z])(?:password|passwd|pwd|secret|token|(?:api|access|secret)[_-]?key)|パスワード|暗証番号)["']?[ \t]{0,5}[:=：][ \t]{0,5}["']?)([^\s"',;[][^\s"',;]{3,})/gi;
+
 // The last group, if any, is the part to hide. Order matters: an address inside a URL is not an e-mail address.
 const RULES = [
   ["キー", /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g],
   ["キー", /(\b[a-z][a-z\d+.-]{0,20}:\/\/[^\s:/@]{1,200}:)([^\s/@]{1,200})(?=@)/gi],
   ["キー", /(?<![\w-])(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abeprs]-[\w-]{10,}|A(?:KIA|SIA)[A-Z\d]{16}|AIza[\w-]{30,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)/g],
   ["キー", /(\bBearer[ ]+)([\w.~+/=-]{12,})/gi],
-  ["キー", /((?:(?<![a-z])(?:password|passwd|pwd|secret|token|(?:api|access|secret)[_-]?key)|パスワード|暗証番号)["']?[ \t]{0,5}[:=：][ \t]{0,5}["']?)([^\s"',;[][^\s"',;]{3,})/gi],
+  ["キー", ASSIGNMENT],
   ["メール", /(?<![\w.+-])[\w.+-]{1,64}@[A-Za-z\d-]{1,63}(?:\.[A-Za-z\d-]{1,63}){1,8}/g],
   ["カード", /(?<![\d-])\d(?:[ -]?\d){12,15}(?![\d-])/g, isCardNumber],
   ["電話", /(?<![\w-])(?:\+81[- ]?(?:\(0\))?\d{1,4}|\(?0\d{1,4}\)?)[- ]?\d{1,4}[- ]\d{3,4}(?![\w-])|(?<![\w-])0[789]0\d{8}(?![\w-])/g, isPhoneNumber],
@@ -46,4 +48,11 @@ function maskSecrets(text) {
   return text;
 }
 
-module.exports = { maskSecrets };
+// Stricter than masking: a mark on ordinary code such as "password: string" would soon be ignored.
+function hasSecret(text) {
+  return RULES.some(([label, pattern, accepts = () => true]) => (label === "キー" || label === "カード") &&
+    [...text.matchAll(pattern)].some(([match, , secret]) =>
+      pattern === ASSIGNMENT ? /\d/.test(secret) && !/[()[\]{}$]/.test(secret) : accepts(match)));
+}
+
+module.exports = { maskSecrets, hasSecret };
