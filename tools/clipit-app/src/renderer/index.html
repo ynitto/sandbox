@@ -50,6 +50,7 @@
         <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）。Ctrl+クリックで複数選択">貼り付け</button>
         <button id="paste-in-order" title="1件目を貼り付け、残りは Ctrl+F8 を押すたびに1件ずつ" hidden>順に貼り付け</button>
         <button id="compare-clips" hidden>比べる</button>
+        <button id="report-selected" type="button" hidden>報告にまとめる</button>
         <button id="quick-math-copy" hidden>答えをコピー</button>
         <button id="quick-calc" hidden>計算</button>
         <button id="to-markdown" title="見出し・リンク・表を残して貼り付け" hidden>Markdownにする</button>
@@ -73,6 +74,7 @@
           <button id="manual-clip-calc" hidden>電卓で計算</button>
           <button id="translate" title="翻訳サービスに選択中のテキストを送信">翻訳</button>
           <button id="quick-note">メモに追加</button>
+          <button id="report-clip" type="button" hidden>報告にまとめる</button>
           <button id="paste-items" title="改行やタブで区切り、Ctrl+F8 を押すたびに1項目ずつ貼り付け">1項目ずつ貼り付け</button>
           <button id="open-paint">ペイントで開く</button>
           <button id="edit-tags">タグ編集</button>
@@ -174,6 +176,13 @@
           <button id="run-tool" class="primary">結果をコピー</button>
         </div>
       </form>
+    </section>
+    <section id="bug-report" hidden>
+      <p id="report-hint">内容と機密情報を確認してからコピー。黒塗り済みの画像は、貼り付け先で別途追加します。</p>
+      <textarea id="report-body" spellcheck="false" aria-label="不具合報告の下書き" aria-describedby="report-hint"></textarea>
+      <div class="row">
+        <button id="copy-report" type="button" class="primary">報告本文をコピー</button>
+      </div>
     </section>
     <section id="compare" hidden>
       <div id="compare-summary"></div>

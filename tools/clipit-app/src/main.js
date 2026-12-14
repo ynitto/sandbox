@@ -19,6 +19,7 @@ const { sourceName } = require("./source-app");
 const { encodePanelState } = require("./panel-state");
 const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
 const { markdownToHtml } = require("./markdown-html");
+const { makeBugReport, validateBugReport } = require("./bug-report");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -416,6 +417,17 @@ function start() {
       store.savePrompts(prompts.map(({ text, position }) => ({ text: text.trim(), position })));
       notify();
     });
+    handle("report:draft", ({ ids }) => {
+      if (!Array.isArray(ids) || !ids.length || ids.length > 200 || !ids.every((id) => typeof id === "string")) {
+        throw new Error("ログやリンクを選んでください。");
+      }
+      return makeBugReport([...new Set(ids)].map((id) => {
+        const clip = clipById(id);
+        if (clip.kind !== "text") throw new Error("画像は準備した報告に別途貼り付けてください。");
+        return clip.text;
+      }));
+    });
+    handle("report:copy", ({ text }) => writeClipboard(validateBugReport(text)));
     handle("notes:copy", async ({ text }) => {
       if (typeof text !== "string" || !text.trim()) throw new Error("メモが空です。");
       await writeClipboard(text);

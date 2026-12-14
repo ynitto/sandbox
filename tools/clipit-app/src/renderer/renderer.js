@@ -5,6 +5,7 @@ const byId = (id) => document.getElementById(id);
 const VIEW_NAMES = {
   history: "クリップボード", paint: "ペイント", notes: "メモ",
   calc: "電卓・集計", tools: "データ生成・変換", "edit-text": "テキストを編集", settings: "設定", compare: "2件を比べる",
+  "bug-report": "不具合報告の下書き",
 };
 const POPOVERS = ["workspaces", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
 const historyList = byId("clips");
@@ -87,6 +88,7 @@ for (const id of POPOVERS) {
 
 function selectView(id, back = "history", focus = true) {
   for (const popover of POPOVERS) closePopover(popover);
+  if (activeView === "bug-report" && id !== "bug-report") byId("report-body").value = "";
   activeView = id;
   backView = back;
   const history = id === "history";
@@ -116,7 +118,7 @@ function selectView(id, back = "history", focus = true) {
   byId("main").scrollTop = 0;
   updatePanelSize();
   if (focus) {
-    const target = { history: "search", notes: "note-input", tools: "tool-search", "edit-text": "stdin", settings: "expire-days", compare: "compare-body" }[id] ?? "back";
+    const target = { history: "search", notes: "note-input", tools: "tool-search", "edit-text": "stdin", settings: "expire-days", compare: "compare-body", "bug-report": "report-body" }[id] ?? "back";
     byId(target).focus({ preventScroll: true });
   }
 }
@@ -223,6 +225,8 @@ function updateActions() {
   byId("formats-button").disabled = !byId("output-format").options.length;
   byId("paste-in-order").hidden = !several;
   byId("compare-clips").hidden = picked.length !== 2;
+  byId("report-selected").hidden = !several;
+  byId("report-clip").hidden = !isText;
   byId("paste-items").hidden = !isText || !/\S[ ]*[\t\r\n]+[ ]*\S/.test(clip.text);
   const compactJson = isText && isCompactJson(clip.text);
   // A JSON object also reads as a one-row table, whose statistics are of no use.
@@ -457,6 +461,33 @@ byId("paste-in-order").onclick = perform(async () => {
   await request(api.pasteInOrder(ids));
 });
 byId("compare-clips").onclick = perform(compareClips);
+const reportBody = byId("report-body");
+const copyReport = byId("copy-report");
+byId("report-selected").onclick = byId("report-clip").onclick = perform(async () => {
+  const ids = picked.length ? picked.slice() : [selectedClip()?.id];
+  const draft = await request(api.makeBugReport(ids));
+  if (activeView !== "history") return;
+  reportBody.value = draft;
+  selectView("bug-report");
+  const placeholder = "（ここに記入）";
+  const start = draft.indexOf(placeholder);
+  reportBody.setSelectionRange(start, start + placeholder.length);
+  reportBody.scrollTop = 0;
+  status("");
+});
+copyReport.onclick = perform(async () => {
+  if (copyReport.disabled) return;
+  copyReport.disabled = true;
+  try {
+    await request(api.copyBugReport(reportBody.value));
+    status("報告本文をコピーしました。貼り付け先で Ctrl+V を押してください。");
+    if (activeView === "bug-report" && keepOpen.getAttribute("aria-pressed") !== "true") {
+      await request(api.hide());
+    }
+  } finally {
+    copyReport.disabled = false;
+  }
+});
 byId("paste-items").onclick = perform(() => request(api.pasteInOrder([selectedId])));
 byId("open-link").onclick = perform(() => request(api.openLink(selectedId)));
 byId("to-markdown").onclick = perform(async () => {
@@ -1533,6 +1564,10 @@ byId("latest-clips").onclick = revealLatestCopies;
 updateActions();
 api.onClipsChanged(() => { void refresh(); });
 api.onPanelShown((reopening) => {
+  if (reopening && activeView === "bug-report") {
+    reportBody.focus({ preventScroll: true });
+    return;
+  }
   if (reopening) {
     picked = [];
     selectView("history", "history", false);
