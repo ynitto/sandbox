@@ -100,6 +100,17 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assert_denied("other-outbox/result.md")
         self.assert_denied(self.w2 / "shared-link")
 
+    def test_write_checks_symlink_through_an_aliased_workspace(self):
+        (self.running / "first-goalie-w1.md").touch()
+        link = self.w2 / "shared-link"
+        link.symlink_to(self.ws / "shared.txt")
+        alias = self.ws.parent / "alias"
+        alias.symlink_to(self.ws, target_is_directory=True)
+        self.assert_denied(alias / link.relative_to(self.ws))
+        self.assert_denied(alias / "notes/../.goalie/works/w2/shared-link")
+        self.assertIsNone(self.hook("edit", alias / "shared.txt"))
+        self.assertIsNone(self.hook("edit", alias / self.w1.relative_to(self.ws) / "outbox/result.md"))
+
     def test_external_read_requires_policy_permission(self):
         outside = self.ws.parent / "external"
         self.assertEqual(self.hook("view", outside / "file.txt")["permissionDecision"], "deny")

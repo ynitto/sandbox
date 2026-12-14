@@ -28,8 +28,8 @@ Dagu（毎分）
 前提は Python 3.9 以上（標準ライブラリだけで動きます。業務係を使うときは PyYAML も）、GitHub Copilot のデスクトップアプリ、Dagu です。
 
 パーソナルエージェントの初期設定はリポジトリのルートで `python tools/goalie/setup_wizard.py` を実行します。
-受け箱やローカル設定を用意し、外部サービスの設定手順を表示します。`--check` と `--dry-run` ではファイルを変更しません。
-Obsidian の vault をアプリ設定から自動検出し、対話では番号で選択できます。`--yes` は開いている vault を優先します（該当がなければ一覧の先頭）。vault が見つからない場合は、未設定のスキルにフォルダストアを使います。
+使う設定を 1 画面で確認し、Enter で受け箱やローカル設定を用意します。同期先と Dagu の DAG フォルダは自動検出し、人が行う作業は最後に一覧で表示します。`--check` と `--dry-run` ではファイルを変更しません。
+Obsidian の vault をアプリ設定から自動検出し、確認画面では番号で選択できます。`--yes` は開いている vault を優先します（該当がなければ一覧の先頭）。vault が見つからない場合は、未設定のスキルにフォルダストアを使います。
 `--obsidian-vault PATH` で接続先を指定でき、`--no-obsidian` で自動検出を無効にできます。新規設定での書き込み先は vault 内の `llm-wiki/` で、`--obsidian-wiki-dir` で変更できます。Copilot と Kiro のレジストリに不足分を補い、既存の `backend=folder` は保持します。
 詳しくは[初期設定ウィザード](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。
 

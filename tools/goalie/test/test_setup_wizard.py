@@ -159,6 +159,10 @@ class SetupWizardTests(unittest.TestCase):
             prefix.append(args[0])
         expected_watch = "change-watch.pyz" if os.name == "nt" else "change-watch"
         self.assertEqual(prefix[-1], (root / "tools/change-watch" / expected_watch).as_posix())
+        python = str(Path(sys.executable).absolute())
+        if os.name != "nt" and " " not in python and len(python) < 120:
+            with Path(prefix[-1]).open("rb") as launcher:
+                self.assertEqual(launcher.readline().decode().strip(), f"#!{python}")
         subprocess.run([*prefix, "--config", str(config), "check"], check=True, capture_output=True)
         bridge = steps["check"]["args"]
         plugin = bridge[bridge.index("--plugin") + 1]
@@ -338,92 +342,216 @@ def ensure_box(box):
         self.assertIn("export-results", names)
         self.assertIn("detect-stuck", names)
 
-    def human_wizard(self, check=False, yes=False):
-        wizard = setup_wizard.Wizard(SimpleNamespace(check=check, dry_run=False, yes=yes))
-        wizard.hub = self.hub
-        wizard.sync_path = self.sync
-        return wizard
+    def make_wizard(self, *options):
+        # 引数の解釈から通して組み立てる。端末の有無は呼び出し側で差し替える。
+        with patch.object(sys, "argv", ["setup_wizard.py", *map(str, options)]), \
+                patch.object(setup_wizard.Wizard, "run", autospec=True, return_value=0) as run:
+            self.assertEqual(setup_wizard.main(), 0)
+        return run.call_args.args[0]
 
-    def wait(self, wizard, answer=None, tty=True, error=None):
-        stdin = SimpleNamespace(isatty=lambda: tty)
+    def converse(self, answers, *options, libraries=(), dagu=None, clipboard=True):
+        # 端末での対話を再現し、(終了コード, 画面, ウィザード) を返す。
         screen = io.StringIO()
-        with patch.object(sys, "stdin", stdin), patch("builtins.input", return_value=answer,
-                                                      side_effect=error) as prompt, \
-                redirect_stdout(screen):
-            done = wizard.wait_for_human("テストの作業", ("一つ目をします。", "二つ目をします。"))
-        return done, prompt, screen.getvalue()
-
-    def test_human_work_waits_for_enter_in_interactive_mode(self):
-        wizard = self.human_wizard()
-        done, prompt, screen = self.wait(wizard, "")
-        self.assertTrue(done)
-        prompt.assert_called_once()
-        self.assertIn("s と Enter でスキップ", prompt.call_args.args[0])
-        self.assertIn("テストの作業 1. 一つ目をします。", screen)
-        self.assertIn("テストの作業 2. 二つ目をします。", screen)
-        self.assertEqual(wizard.lines, [
-            "  - テストの作業 1. 一つ目をします。",
-            "  - テストの作業 2. 二つ目をします。",
-            "  - テストの作業を終えました。",
-        ])
-
-    def test_human_work_can_be_skipped(self):
-        for answer, error in (("s", None), (" S ", None), (None, EOFError)):
-            with self.subTest(answer=answer, error=error):
-                wizard = self.human_wizard()
-                done, prompt, _ = self.wait(wizard, answer, error=error)
-                self.assertFalse(done)
-                prompt.assert_called_once()
-                self.assertEqual(wizard.lines[-1], "  - テストの作業はスキップしました。上の手順を後で行います。")
-                self.assertIn("  - テストの作業 1. 一つ目をします。", wizard.lines)
-
-    def test_human_work_does_not_confirm_unrecognized_input(self):
-        wizard = self.human_wizard()
-        done, prompt, screen = self.wait(wizard, error=["n", "s"])
-        self.assertFalse(done)
-        self.assertEqual(prompt.call_count, 2)
-        self.assertIn("Enter または s", screen)
-        self.assertNotIn("テストの作業を終えました。", screen)
-
-    def test_human_work_is_only_shown_without_interactive_terminal(self):
-        for wizard, tty in ((self.human_wizard(yes=True), True), (self.human_wizard(check=True), True),
-                            (self.human_wizard(), False)):
-            with self.subTest(interactive=wizard.interactive, tty=tty):
-                done, prompt, _ = self.wait(wizard, error=AssertionError("待ってはいけない"), tty=tty)
-                self.assertFalse(done)
-                prompt.assert_not_called()
-                self.assertEqual(wizard.lines, [
-                    "  - テストの作業 1. 一つ目をします。",
-                    "  - テストの作業 2. 二つ目をします。",
-                ])
-
-    def test_sync_setup_defers_missing_onedrive_folder_until_it_exists(self):
-        wizard = self.human_wizard()
-        wizard.root = self.root
-        wizard.args.sync_dir = str(self.sync)
-        wizard.set_hub(self.hub)
-        wizard.runner = runner
-        with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(io.StringIO()):
-            for answer, error in (("s", None), (None, EOFError), ("", None)):
-                with self.subTest(answer=answer, error=error), \
-                        patch("builtins.input", return_value=answer, side_effect=error):
-                    self.assertEqual(wizard.sync_setup(), "手動")
-                    self.assertFalse(self.sync.exists())
-                    self.assertIsNone(wizard.sync)
-                    self.assertNotIn("sync", wizard.completed)
-            self.sync.mkdir()
-            with patch("builtins.input", return_value=""):
-                self.assertEqual(wizard.sync_setup(), "済")
-                self.assertTrue(all((self.sync / name).is_dir() for name in setup_wizard.SYNC_DIRS))
-
-    def test_power_automate_waits_once_and_stays_manual(self):
-        wizard = self.human_wizard()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
-                patch("builtins.input", return_value="s") as prompt, redirect_stdout(io.StringIO()):
-            self.assertEqual(wizard.power_automate(), "手動")
-        prompt.assert_called_once()
-        self.assertIn("  - 往路 1. Teams のチャンネル新規投稿をトリガーにし、並列度を 1 にします。", wizard.lines)
-        self.assertIn("  - Power Automate のフロー作成はスキップしました。上の手順を後で行います。", wizard.lines)
+                patch("builtins.input", side_effect=answers) as prompt, \
+                patch.object(setup_wizard, "detect_sync_folders", return_value=list(libraries)), \
+                patch.object(setup_wizard, "detect_dagu_dags", return_value=dagu), \
+                patch.object(setup_wizard, "copy_to_clipboard", return_value=clipboard), redirect_stdout(screen):
+            wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, *options)
+            code = wizard.run()
+        self.assertEqual(prompt.call_count, len(answers))
+        return code, screen.getvalue(), wizard
+
+    def library(self, name="Muse", ready=True):
+        folder = self.root / "Example Org" / name
+        for child in ("inbox", "outbox") if ready else ("",):
+            (folder / child).mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def test_one_enter_configures_detected_folders(self):
+        library, dags = self.library(), self.root / "live dags"
+        code, screen, _ = self.converse([""], libraries=[library, self.library("Other", False)], dagu=dags)
+        self.assertEqual(code, 0)
+        self.assertIn(f"3. 同期先: {library.as_posix()}（検出", screen)
+        self.assertIn("すぐに定期実行されます", screen)
+        self.assertIn("プロンプトはコピー済み", screen)
+        self.assertNotIn("往路 1.", screen)
+        self.assertIn("往路 1.", self.report.read_text(encoding="utf-8"))
+        self.assertIn((library / "inbox").as_posix(), (dags / "agent-cycle.yaml").read_text(encoding="utf-8"))
+        self.assertFalse(self.dag.exists())
+        settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        self.assertEqual((settings["sync"], settings["dagu"]), (str(library), str(dags)))
+        _, screen, _ = self.converse([""], dagu=dags)
+        self.assertIn(f"3. 同期先: {library.as_posix()}（前回）", screen)
+
+    def test_quit_and_invalid_answers_change_nothing(self):
+        library = self.library()
+        before = self.snapshot()
+        code, screen, _ = self.converse(["9", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
+        self.assertEqual(code, 130)
+        self.assertIn("1 から 6 の番号", screen)
+        self.assertIn("表示された番号かパス", screen)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_ambiguous_sync_folder_is_left_to_the_user(self):
+        first, second = self.library("First"), self.library("Second")
+        dags = self.root / "live"
+        _, screen, _ = self.converse([""], libraries=[first, second], dagu=dags)
+        self.assertIn("未定（候補 2 件から選択）", screen)
+        self.assertFalse(dags.exists())
+        self.assertTrue(self.dag.is_file())
+        # 手編集があれば残し、差分を確かめるまで Dagu に置かない。
+        config = self.root / "change-watch/change-watch.yaml"
+        original = config.read_bytes()
+        config.write_bytes(original + b"# manual\n")
+        _, screen, _ = self.converse(["3", "2", ""], libraries=[first, second], dagu=dags)
+        self.assertIn(f"3. 同期先: {second.as_posix()}（変更", screen)
+        self.assertIn("change-watch.yaml.new", screen)
+        self.assertIn("DAG は Dagu に置かず", screen)
+        self.assertEqual(config.read_bytes(), original + b"# manual\n")
+        self.assertFalse(dags.exists())
+
+    def test_choosing_the_sync_folder_later_updates_unedited_files(self):
+        library, dags = self.library(), self.root / "live"
+        self.converse([""], dagu=dags)
+        config = self.root / "change-watch/change-watch.yaml"
+        config.write_bytes(config.read_bytes().replace(b"\n", b"\r\n"))
+        before = self.snapshot()
+        self.assertIn("手編集のない", self.invoke("--dry-run", "--sync-dir", str(library)))
+        self.assertEqual(self.snapshot(), before)
+        _, screen, _ = self.converse([""], libraries=[library], dagu=dags)
+        self.assertIn("[済] 8. change-watch 設定", screen)
+        for path in (config, dags / "agent-cycle.yaml"):
+            self.assertIn((library / "inbox").as_posix(), path.read_text(encoding="utf-8"))
+        self.assertEqual([path.name for path in config.parent.iterdir() if "change-watch.yaml" in path.name],
+                         [config.name])
+
+    def test_files_without_a_record_are_kept(self):
+        self.invoke("--yes")
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        del state["generated"]
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        config = self.root / "change-watch/change-watch.yaml"
+        original = config.read_bytes()
+        self.invoke("--yes", "--sync-dir", str(self.sync))
+        self.assertEqual(config.read_bytes(), original)
+        self.assertTrue(config.with_name(config.name + ".new").is_file())
+
+    def test_picked_dagu_folder_waits_for_a_sync_folder(self):
+        dags = self.root / "live"
+        self.converse(["4", "1", ""], dagu=dags)
+        self.assertFalse(dags.exists())
+        self.assertTrue(self.dag.is_file())
+
+    def test_missing_sync_folder_is_not_created(self):
+        dags = self.root / "live"
+        _, screen, _ = self.converse([""], "--sync-dir", self.sync, dagu=dags)
+        self.assertIn("見つかりません", screen)
+        self.assertFalse(self.sync.exists())
+        self.assertFalse(dags.exists())
+        self.assertNotIn("sync", json.loads(self.state.read_text(encoding="utf-8"))["settings"])
+
+    def test_picked_root_moves_the_default_hub(self):
+        other = self.root / "other root"
+        with patch.object(setup_wizard, "recommended_root", return_value=self.root / "default"):
+            screen = io.StringIO()
+            with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
+                    patch("builtins.input", side_effect=["1", f'"{other}"', ""]):
+                wizard = self.make_wizard()
+                self.assertTrue(wizard.confirm_settings())
+        self.assertEqual(wizard.root, other)
+        self.assertEqual(wizard.hub, other / "hub")
+        self.assertFalse(other.exists())
+
+    def test_unattended_runs_only_mention_detected_folders(self):
+        library, dags = self.library(ready=False), self.root / "live"
+        for options in (("--yes",), ()):
+            screen = io.StringIO()
+            with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: False)), redirect_stdout(screen), \
+                    patch("builtins.input", side_effect=AssertionError("待ってはいけない")), \
+                    patch.object(setup_wizard, "detect_sync_folders", return_value=[library]), \
+                    patch.object(setup_wizard, "detect_dagu_dags", return_value=dags):
+                wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, *options)
+                self.assertEqual(wizard.run(), 0)
+            self.assertIn(f"同期先の候補 {library.as_posix()}", screen.getvalue())
+            self.assertFalse(dags.exists())
+            self.assertEqual(list(library.iterdir()), [])
+
+    def test_sync_detection_prefers_a_single_prepared_library(self):
+        ready, plain = self.library(), self.library("Plain", False)
+        self.assertEqual(setup_wizard.default_sync_folder([plain, ready]), ready)
+        self.assertEqual(setup_wizard.default_sync_folder([plain]), plain)
+        self.assertIsNone(setup_wizard.default_sync_folder([]))
+        self.assertIsNone(setup_wizard.default_sync_folder([ready, self.library("Second")]))
+        shared = self.home / "Library/CloudStorage/OneDrive-SharedLibraries-Example/Muse"
+        shared.mkdir(parents=True)
+        (shared.parent / ".hidden").mkdir()
+        (shared.parents[1] / "OneDrive-Personal/Documents").mkdir(parents=True)
+        with patch.object(sys, "platform", "darwin"):
+            self.assertEqual(setup_wizard.detect_sync_folders(self.home), [shared])
+        with patch.object(sys, "platform", "linux"):
+            self.assertEqual(setup_wizard.detect_sync_folders(self.home), [])
+
+    def test_windows_libraries_skip_personal_onedrive(self):
+        entries = {
+            "team": {"LibraryType": "teamsite", "MountPoint": "C:/Users/you/Example Org/Muse"},
+            "mine": {"LibraryType": "mysite", "MountPoint": "C:/Users/you/OneDrive"},
+            "broken": {},
+        }
+
+        class Key:
+            def __init__(self, name):
+                self.name = name
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+        def query(key, name):
+            if name not in entries[key.name]:
+                raise FileNotFoundError(name)
+            return entries[key.name][name], 1
+
+        registry = SimpleNamespace(
+            HKEY_CURRENT_USER=None, OpenKey=lambda _, name: Key(name), QueryValueEx=query,
+            QueryInfoKey=lambda _: (len(entries), 0, 0), EnumKey=lambda _, index: list(entries)[index],
+        )
+        with patch.dict(sys.modules, {"winreg": registry}):
+            self.assertEqual(setup_wizard.onedrive_libraries(), ["C:/Users/you/Example Org/Muse"])
+            registry.OpenKey = lambda *_: (_ for _ in ()).throw(FileNotFoundError())
+            self.assertEqual(setup_wizard.onedrive_libraries(), [])
+
+    def test_dagu_reports_its_own_dag_folder(self):
+        dags = self.root / "my dags"
+        output = f"Config file:      {self.root}\nDAGs directory:   {dags}\nWiki directory:   {dags}/wiki\n"
+        for code, text, expected in ((0, output, dags), (1, output, None), (0, "unknown", None),
+                                     (0, "DAGs directory:   relative\n", None)):
+            with self.subTest(code=code, text=text), \
+                    patch.object(setup_wizard.shutil, "which", return_value="dagu"), \
+                    patch.object(setup_wizard.subprocess, "run",
+                                 return_value=SimpleNamespace(returncode=code, stdout=text)):
+                self.assertEqual(setup_wizard.detect_dagu_dags(), expected)
+        with patch.object(setup_wizard.shutil, "which", return_value=None):
+            self.assertIsNone(setup_wizard.detect_dagu_dags())
+
+    def test_diagnosis_shows_only_problems(self):
+        wizard = self.make_wizard("--yes")
+        wizard.hub = self.hub
+        doctor = SimpleNamespace(returncode=1, stdout="正常 A\n異常 B — 壊れています\n", stderr="")
+        passed = SimpleNamespace(returncode=0, stdout="合格", stderr="")
+        screen = io.StringIO()
+        with patch.object(wizard, "run_goalie", side_effect=[doctor, passed]), redirect_stdout(screen):
+            self.assertEqual(wizard.diagnose(), "要確認")
+        self.assertEqual(screen.getvalue(), "  ! 異常 B — 壊れています\n")
+        self.assertIn("  - doctor 正常 1 件、異常 1 件。", wizard.lines)
+        self.assertIn("  - e2e 合格。", wizard.lines)
+        failed = SimpleNamespace(returncode=1, stdout="不合格 Traceback\n  File x\nTypeError: y\n", stderr="")
+        screen = io.StringIO()
+        with patch.object(wizard, "run_goalie", side_effect=[passed, failed]), redirect_stdout(screen):
+            self.assertEqual(wizard.diagnose(), "要確認")
+        self.assertIn("不合格 Traceback … TypeError: y。", screen.getvalue())
 
     def test_missing_tool_sources_are_reported_with_guidance(self):
         missing = self.root / "missing/install.py"
@@ -433,7 +561,7 @@ def ensure_box(box):
         self.assertIn(missing.as_posix(), str(caught.exception))
         self.assertIn("--change-watch-path", str(caught.exception))
         setup_wizard.require_sources("ある", (WIZARD,), "")
-        wizard = self.human_wizard(yes=True)
+        wizard = self.make_wizard("--yes")
         wizard.root = self.root
         bridge = self.root / "missing/teams_bridge.py"
         with patch.object(setup_wizard, "BRIDGE", bridge), redirect_stdout(io.StringIO()):
@@ -822,19 +950,19 @@ def ensure_box(box):
                 self.assertEqual(configs[name], {"backend": "folder", "store_root": str(self.root / "knowledge")})
         self.assertTrue((self.root / "knowledge/memory").is_dir())
 
-    def test_obsidian_selection_accepts_numbers_and_folder_store(self):
+    def test_obsidian_choice_is_kept_for_the_next_run(self):
         vault = self.root / "Vault"
         vault.mkdir()
         self.write_obsidian_settings({"vault": {"path": str(vault)}})
-        wizard = self.human_wizard()
-        wizard.args.obsidian_vault = None
-        wizard.args.no_obsidian = False
-        with patch.object(sys.stdin, "isatty", return_value=True), redirect_stdout(io.StringIO()):
-            with patch("builtins.input", side_effect=["bad", "1"]):
-                self.assertEqual(wizard.select_obsidian_vault(), vault)
-            with patch("builtins.input", return_value="0"):
-                self.assertIsNone(wizard.select_obsidian_vault())
-        self.assertIn("  - 0. 使わない（フォルダストア）", wizard.lines)
+        _, screen, _ = self.converse(["5", "0", ""])
+        self.assertIn(f"5. Obsidian: {vault.as_posix()}", screen)
+        self.assertFalse((vault / "llm-wiki").exists())
+        self.assert_folder_store()
+        self.invoke("--yes")
+        self.assertFalse((vault / "llm-wiki").exists())
+        _, screen, _ = self.converse(["5", "1", ""])
+        self.assertIn("5. Obsidian: 使わない", screen)
+        self.assertTrue((vault / "llm-wiki").is_dir())
 
     def test_obsidian_noninteractive_without_yes_applies_folder_store_and_copies_skills(self):
         vault = self.root / "Vault"
@@ -885,9 +1013,9 @@ def ensure_box(box):
         self.invoke("--yes")
         self.assertFalse(self.dag.with_name("agent-cycle.yaml.3.new").exists())
 
-    def test_interactive_dummy_request_without_result_target(self):
+    def test_dummy_request_without_result_target(self):
         output = self.invoke("--root", str(self.root), "--sync-dir", str(self.sync),
-                             answers="\n\n\n\n\ny\n")
+                             "--test-request")
 
         self.assertFalse((self.sync / "inbox/setup-wizard-test.json").exists())
         self.assertIn("ダミー依頼は投入しませんでした", output)
@@ -916,8 +1044,8 @@ def ensure_box(box):
         original_hub_policy = {"discovery": {"enabled": True, "auto_execute": []}, "custom": 42}
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
         options = ("--root", str(self.root), "--sync-dir", str(self.sync))
-        # ツールの選択 2 件、業務係を使うか、業務係の場所、成果物、DAG、ダミー依頼を置くか。
-        self.invoke(*options, answers=f"\n\ny\n{routines}\n\n\ny\n")
+        self.sync.mkdir()
+        self.converse(["6", str(routines), ""], *options, "--test-request")
         report = self.report.read_text(encoding="utf-8")
         self.assertIn("- [ ] 期限: YYYY-MM-DD", report)
         self.assertIn("[x] または [X] にすると対象から外れます", report)

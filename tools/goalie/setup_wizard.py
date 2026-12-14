@@ -99,6 +99,79 @@ def obsidian_wiki_path(vault: Path, wiki_dir: str) -> Path:
     return wiki
 
 
+def onedrive_libraries() -> list[str]:
+    """Windows の OneDrive に登録された SharePoint ライブラリの同期先。"""
+    import winreg
+
+    def value(key, name):
+        try:
+            return winreg.QueryValueEx(key, name)[0]
+        except OSError:
+            return None
+
+    mounts = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\SyncEngines\Providers\OneDrive") as root:
+            for index in range(winreg.QueryInfoKey(root)[0]):
+                with winreg.OpenKey(root, winreg.EnumKey(root, index)) as entry:
+                    # 個人用の OneDrive は依頼の受け渡しに使わない。
+                    if value(entry, "LibraryType") not in ("mysite", "personal"):
+                        mounts.append(value(entry, "MountPoint"))
+    except OSError:
+        pass
+    return [mount for mount in mounts if isinstance(mount, str) and mount]
+
+
+def detect_sync_folders(home: Path) -> list[Path]:
+    if sys.platform == "win32":
+        found = map(Path, onedrive_libraries())
+    elif sys.platform == "darwin":
+        found = home.glob("Library/CloudStorage/OneDrive-SharedLibraries-*/*")
+    else:
+        return []
+    try:
+        return sorted({path.resolve() for path in found if not path.name.startswith(".") and path.is_dir()})
+    except OSError:
+        return []
+
+
+def default_sync_folder(candidates: list[Path]) -> Path | None:
+    """迷わず選べるときだけ返す。受け渡し用のフォルダがある候補を優先する。"""
+    ready = [path for path in candidates if (path / "inbox").is_dir() and (path / "outbox").is_dir()]
+    if ready:
+        candidates = ready
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def detect_dagu_dags() -> Path | None:
+    """環境変数や設定ファイルも反映した DAG フォルダを Dagu 自身に答えさせる。"""
+    dagu = shutil.which("dagu")
+    if not dagu:
+        return None
+    try:
+        result = subprocess.run([dagu, "config"], capture_output=True, encoding="utf-8", errors="replace", timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"^DAGs directory:[ \t]+(\S.*?)[ \t\r]*$", result.stdout, re.MULTILINE)
+    if result.returncode or not match or not Path(match[1]).is_absolute():
+        return None
+    return path_for(match[1])
+
+
+def copy_to_clipboard(text: str) -> bool:
+    if sys.platform == "win32":
+        command, data = "clip", text.encode("utf-16-le")
+    elif sys.platform == "darwin":
+        command, data = "pbcopy", text.encode("utf-8")
+    else:
+        return False
+    try:
+        subprocess.run([command], input=data, check=True, timeout=10, env={**os.environ, "LC_CTYPE": "UTF-8"})
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 def json_text(data: dict) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
@@ -130,6 +203,17 @@ def write_generated(path: Path, content: str) -> Path:
         number += 1
         suffix = ".new" if number == 1 else f".{number}.new"
         candidate = path.with_name(path.name + suffix)
+
+
+def replace_file(path: Path, content: str) -> None:
+    """稼働中の Dagu などが書きかけを読まないよう、別名で書き終えてから置き換える。"""
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(content)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def content_digest(content: str) -> str:
@@ -348,8 +432,15 @@ class Wizard:
     def __init__(self, args: argparse.Namespace):
         self.args = args
         self.read_only = args.check or args.dry_run
-        self.interactive = not (self.read_only or args.yes)
+        # 端末で対話できるときだけ確認画面を出す。ほかは引数・前回の値・既定値で進める。
+        self.confirming = not (self.read_only or args.yes) and sys.stdin is not None and sys.stdin.isatty()
         self.lines: list[str] = []
+        self.remaining: list[str] = []
+        self.picked: dict[str, str | None] = {}
+        self.sources: dict[str, str] = {}
+        self.sync_candidates: list[Path] = []
+        self.dagu_dags: Path | None = None
+        self.prompt_text = ""
         self.failed = False
         self.windows = os.name == "nt"
         self.python = Path(sys.executable).absolute()
@@ -357,7 +448,23 @@ class Wizard:
         self.home = Path(home).absolute() if home else Path.home()
         self.settings = {}
 
-    def select_folders(self) -> None:
+    def setting(self, key: str, explicit, default, detected=None, saved=None) -> Path | None:
+        """画面での変更、引数、前回の値、検出値、既定値の順に決める。"""
+        if key in self.picked and self.picked[key] is None:
+            self.sources[key] = "変更"
+            return None
+        for source, value in (("変更", self.picked.get(key)), ("引数", explicit), ("前回", saved),
+                              ("検出", detected), ("既定", default)):
+            if isinstance(value, (str, Path)) and str(value):
+                self.sources[key] = source
+                return path_for(value)
+        self.sources[key] = "未定"
+        return None
+
+    def resolve_settings(self) -> None:
+        """ファイルを変えずに、これから使う設定を決める。画面で変更するたびに呼び直す。"""
+        self.lines.clear()
+        self.settings = {}
         default = recommended_root(self.windows)
         platform = "Windows" if self.windows else "Linux" if sys.platform.startswith("linux") else sys.platform
         self.note(f"OS {platform}。推奨ルート {default.as_posix()}。")
@@ -369,13 +476,106 @@ class Wizard:
         else:
             self.note("change-watch は実行ファイルを直接起動し、設定には POSIX 形式のパスを使います。")
         self.note("Windows 実機では未検証です。")
-        if self.args.hub is not None:
-            self.set_hub(path_for(self.args.hub))
-        self.root = self.ask_path("ルートフォルダ", self.args.root_dir, default, "root_dir")
-        if self.args.hub is None:
-            self.set_hub(self.ask_path("ハブフォルダ", None, self.root / "hub"))
+        hub = self.setting("hub", self.args.hub, None)
+        if hub is not None:
+            self.set_hub(hub)
+        self.root = self.setting("root_dir", self.args.root_dir, default, saved=self.settings.get("root_dir"))
+        if hub is None:
+            self.set_hub(self.setting("hub", None, self.root / "hub"))
         self.note(f"ルートフォルダ {self.root.as_posix()}。")
         self.note_external("ハブ", self.hub)
+
+        self.sync = self.setting(
+            "sync", self.args.sync_dir, None, saved=self.settings.get("sync"),
+            detected=default_sync_folder(self.sync_candidates) if self.confirming else None,
+        )
+        self.sync_path = self.sync or self.root / "sync"
+        if self.confirming and self.sync is not None and not self.sync.is_dir():
+            self.sync = None
+        if self.sync is None and not self.confirming:
+            for folder in self.sync_candidates:
+                self.note(f"同期先の候補 {folder.as_posix()} を見つけました。使う場合は --sync-dir で指定します。")
+
+        # 稼働中の Dagu は DAG フォルダに置いた YAML をすぐ動かすため、確認画面で確定した場合だけ置く。
+        staging = self.root / "dagu"
+        live = self.dagu_dags if self.confirming and self.sync is not None else None
+        saved = self.settings.get("dagu")
+        if live is not None and saved == str(staging):
+            saved = None
+        self.dagu = self.setting("dagu", self.args.dagu_dir, staging, detected=live, saved=saved)
+        if self.sources["dagu"] == "変更" and self.sync is None and self.dagu == self.dagu_dags:
+            self.dagu = staging
+            self.sources["dagu"] = "同期先が決まるまでの仮置き"
+        self.artifacts = self.setting("artifacts", self.args.artifact_dir, self.root / "artifacts",
+                                      saved=self.settings.get("artifacts"))
+        self.routine_folder = self.setting("routines", None, None, saved=self.settings.get("routines"))
+
+    def confirm_settings(self) -> bool:
+        """設定を 1 画面で確認する。確定するまでファイルは変更しない。"""
+        while True:
+            self.resolve_settings()
+            vault = self.select_obsidian_vault()
+            if self.sync is not None:
+                sync = self.sync.as_posix()
+                missing = [name for name in SYNC_DIRS if not (self.sync / name).is_dir()]
+                if missing:
+                    self.sources["sync"] += f"。{', '.join(missing)} を作成"
+            elif self.sync_path != self.root / "sync":
+                sync, self.sources["sync"] = self.sync_path.as_posix(), "見つかりません。仮設定で進めます"
+            else:
+                sync = "未定"
+                self.sources["sync"] = (f"候補 {len(self.sync_candidates)} 件から選択"
+                                        if self.sync_candidates else "仮のフォルダで進めます")
+            rows = (
+                ("ルート", self.root.as_posix(), self.sources["root_dir"]),
+                ("ハブ", self.hub.as_posix(), self.sources["hub"]),
+                ("同期先", sync, self.sources["sync"]),
+                ("Dagu", self.dagu.as_posix(), self.sources["dagu"]),
+                ("Obsidian", vault.as_posix() if vault else "使わない", ""),
+                ("業務係", self.routine_folder.as_posix() if self.routine_folder else "使わない", ""),
+            )
+            print("\n設定内容")
+            for number, (label, value, source) in enumerate(rows, 1):
+                print(f"  {number}. {label}: {value}{f'（{source}）' if source else ''}")
+            if self.dagu == self.dagu_dags:
+                print("  Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。")
+            answer = input("Enter: この内容で設定 / 番号: 変更 / q: 中止 > ").strip().lower()
+            if not answer:
+                return True
+            if answer == "q":
+                return False
+            if answer == "1":
+                self.pick("root_dir", "ルートフォルダ")
+            elif answer == "2":
+                self.pick("hub", "ハブフォルダ")
+            elif answer == "3":
+                self.pick("sync", "SharePoint の同期先", self.sync_candidates, "未定にする")
+            elif answer == "4":
+                self.pick("dagu", "Dagu の DAG フォルダ", [self.dagu_dags] if self.dagu_dags else [])
+            elif answer == "5":
+                vaults = [path for path, _ in detect_obsidian_vaults(obsidian_settings_path(self.home))]
+                self.pick("obsidian", "Obsidian の vault", vaults, "使わない（フォルダストア）")
+            elif answer == "6":
+                self.pick("routines", "業務係ワークスペース", [self.root / "routines"], "使わない")
+            else:
+                print("Enter、1 から 6 の番号、q のいずれかを入力してください。")
+
+    def pick(self, key: str, label: str, candidates=(), none_label: str = "") -> None:
+        for number, path in enumerate(candidates, 1):
+            print(f"  {number}. {path.as_posix()}")
+        if none_label:
+            print(f"  0. {none_label}")
+        hint = "番号またはパス" if candidates or none_label else "パス"
+        # エクスプローラーの「パスのコピー」は引用符を付ける。
+        answer = input(f"{label}（{hint}、Enter: 変更しない） > ").strip().strip('"')
+        if answer == "0" and none_label:
+            self.picked[key] = None
+        elif answer.isdecimal() and 1 <= int(answer) <= len(candidates):
+            self.picked[key] = str(candidates[int(answer) - 1])
+        elif answer.isdecimal():
+            print("表示された番号かパスを入力してください。")
+        elif answer:
+            self.picked[key] = answer
 
     def note_external(self, label: str, path: Path) -> None:
         if not path.resolve().is_relative_to(self.root.resolve()):
@@ -388,7 +588,7 @@ class Wizard:
         try:
             self.state = read_object(self.state_path, {})
         except (ValueError, OSError):
-            self.note(f"状態ファイルを読めないため診断からやり直します ({self.state_path})")
+            self.note(f"状態ファイルを読めないため診断からやり直します ({self.state_path})", alert=True)
             self.state = {}
         self.settings = self.state.get("settings")
         if not isinstance(self.settings, dict):
@@ -401,55 +601,21 @@ class Wizard:
         if not isinstance(self.generated, dict):
             self.generated = {}
 
-    def ask(self, label: str, default: str) -> str:
-        if not self.interactive or sys.stdin is None:
-            return default
-        if not sys.stdin.isatty():
-            return sys.stdin.readline().strip() or default
-        return input(f"{label} [{default or '未指定'}] ").strip() or default
-
-    def ask_path(self, label: str, explicit, default: Path | None, key: str = "") -> Path | None:
-        if explicit is not None:
-            return path_for(explicit)
-        saved = self.settings.get(key) if key else None
-        value = self.ask(label, saved if isinstance(saved, str) and saved else str(default or ""))
-        return path_for(value) if value else None
-
-    def note(self, message: str) -> None:
-        print(message)
+    def note(self, message: str, alert: bool = False) -> None:
+        """詳細はレポートに残し、対処が要ることだけをその場で画面に出す。"""
+        if alert:
+            print(f"  ! {message}")
         self.lines.append(f"  - {message}")
 
     def show_steps(self, label: str, steps) -> None:
-        """人の手作業の手順を番号付きで画面とレポートに出す。"""
+        """人の手作業の手順を番号付きでレポートに残す。"""
         for number, text in enumerate(steps, 1):
             self.note(f"{label} {number}. {text}")
 
-    def waits_for_human(self) -> bool:
-        return self.interactive and sys.stdin is not None and sys.stdin.isatty()
-
-    def wait_for_human(self, title: str, steps=(), label: str | None = None) -> bool:
-        """人の手作業の手順を番号付きで示し、対話モードの端末では終わるまで待つ。
-
-        手順を先に show_steps で出しておき、生成物を書き出した後に steps なしで呼んで待つこともできる。
-        戻り値は「終えた」と答えたかどうか。--yes・--check・--dry-run と、標準入力が端末でない
-        場合は手順を示すだけで待たない。ステップの状態は呼び出し側がこれまでどおり決める。
-        """
-        self.show_steps(label or title, steps)
-        if not self.waits_for_human():
-            return False
-        while True:
-            try:
-                answer = input(f"{title}: 終わったら Enter、後でやる場合は s と Enter でスキップ > ").strip().lower()
-            except EOFError:
-                print()
-                answer = "s"
-            if answer in ("s", "skip"):
-                self.note(f"{title}はスキップしました。上の手順を後で行います。")
-                return False
-            if not answer:
-                self.note(f"{title}を終えました。")
-                return True
-            print("Enter または s を入力してください（Enter: 完了、s: スキップ）。")
+    def todo(self, title: str, label: str = "", steps=()) -> None:
+        """人の手作業を最後の「残りの作業」に並べる。途中では待たない。"""
+        self.show_steps(label, steps)
+        self.remaining.append(title)
 
     def save_state(self) -> None:
         self.runner.write_export_json(self.state_path, {
@@ -457,16 +623,15 @@ class Wizard:
         })
 
     def step(self, title, action) -> None:
-        print(f"\n{title}")
         offset = len(self.lines)
         try:
             status = action()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             self.failed = True
             status = "要確認"
-            self.note(str(error))
+            self.note(str(error), alert=True)
         self.lines.insert(offset, f"- [{'x' if status == '済' else ' '}] {title}（{status}）")
-        print(f"  {status}")
+        print(f"[{status}] {title}")
 
     def configured(self, key: str, value, ready: bool, action) -> str:
         if self.read_only:
@@ -485,12 +650,15 @@ class Wizard:
         self.save_state()
         return status
 
-    def goalie(self, *arguments: str) -> str:
-        result = subprocess.run(
+    def run_goalie(self, *arguments: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
             [str(self.python), "-B", str(self.goalie_path), *arguments],
             capture_output=True, encoding="utf-8", errors="replace",
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
+
+    def goalie(self, *arguments: str) -> str:
+        result = self.run_goalie(*arguments)
         if result.returncode:
             detail = result.stderr.strip() or result.stdout.strip()
             raise ValueError(f"goalie {' '.join(arguments[:2])} が終了コード {result.returncode} で失敗しました ({detail})")
@@ -509,12 +677,12 @@ class Wizard:
             self.note(f"Dagu {dagu}")
         else:
             self.note("Dagu が見つかりません。")
-            if self.wait_for_human("Dagu の入手", (
+            self.todo("Dagu を入れてウィザードを再実行する", "Dagu の入手", (
                 "公式の配布元 https://github.com/dagu-org/dagu/releases から OS 用のバイナリを入手します。",
-                "PATH に追加し、新しい端末で dagu version を確認します。",
-            )):
-                dagu = shutil.which("dagu")
-                self.note(f"Dagu {dagu}" if dagu else "この端末からはまだ Dagu が見つかりません。PATH を反映した端末でウィザードを再実行します。")
+                "PATH に追加し、新しい端末で dagu version を確認してから、ウィザードを再実行します。",
+            ))
+        if missing:
+            self.note(f"goalie のファイルが足りません ({', '.join(path.name for path in missing)})。", alert=True)
         if missing or sys.version_info < (3, 9):
             self.failed = True
         return "済" if yaml and dagu and not self.failed else "要確認"
@@ -606,13 +774,7 @@ class Wizard:
         roots = existing if isinstance(existing, list) else saved
         if not isinstance(roots, list) or not all(isinstance(value, str) for value in roots):
             roots = [str(self.root)]
-        if self.args.root:
-            requested = self.args.root
-        elif self.interactive:
-            value = self.ask("探索ルート（複数の場合は ; 区切り）", ";".join(roots))
-            requested = [item.strip() for item in value.split(";") if item.strip()]
-        else:
-            requested = roots
+        requested = self.args.root or roots
         requested = list(dict.fromkeys(str(path_for(item)) for item in requested))
         self.roots = config.get("roots", requested)
         if not isinstance(self.roots, list) or any(
@@ -662,7 +824,7 @@ class Wizard:
     def route_sync(self) -> None:
         self.goalie("job", "route-sync", "--dir", str(self.hub))
 
-    def select_tool(self, label: str, explicit: str | None, default: Path, key: str) -> tuple[Path, bool]:
+    def select_tool(self, explicit: str | None, default: Path, key: str) -> tuple[Path, bool]:
         if explicit is not None:
             return path_for(explicit), False
         saved = self.settings.get(key)
@@ -672,21 +834,16 @@ class Wizard:
         if mode == "install":
             saved_path = default
         install = saved_path == default and mode != "existing"
-        choice = self.ask(f"{label} (1: インストール / 2: 既存パス)", "1" if install else "2")
-        if choice == "1":
-            return default, True
-        if choice == "2":
-            return self.ask_path(f"既存の {label} のパス", None, saved_path), False
-        raise ValueError(f"{label} は 1 または 2 を指定してください。")
+        return (default, True) if install else (saved_path, False)
 
     def select_tools(self) -> None:
         launcher = "change-watch.pyz" if self.windows else "change-watch"
         self.change_watch, self.install_watch = self.select_tool(
-            "change-watch", self.args.change_watch_path, self.root / "tools/change-watch" / launcher,
+            self.args.change_watch_path, self.root / "tools/change-watch" / launcher,
             "change_watch_path",
         )
         self.goalie_path, self.install_goalie = self.select_tool(
-            "goalie", self.args.goalie_path, self.root / "tools/goalie/goalie.py", "goalie_path",
+            self.args.goalie_path, self.root / "tools/goalie/goalie.py", "goalie_path",
         )
         if self.goalie_path.is_dir():
             self.goalie_path /= "goalie.py"
@@ -747,9 +904,13 @@ class Wizard:
             if self.read_only:
                 self.note(f"change-watch をインストールします ({path})。")
                 return "実行予定" if self.args.dry_run else "未設定"
+            command = [str(self.python), "-B", str(CHANGE_WATCH / "install.py"),
+                       "install", "--dir", str(path.parent), "--no-dags"]
+            # PATH の python3 は別の版のことがある。#! に書けない空白入りや長いパスは PATH に任せる。
+            if self.windows or (" " not in str(self.python) and len(str(self.python)) < 120):
+                command += ["--python", str(self.python)]
             result = subprocess.run(
-                [str(self.python), "-B", str(CHANGE_WATCH / "install.py"),
-                 "install", "--dir", str(path.parent), "--no-dags"],
+                command,
                 capture_output=True, encoding="utf-8", errors="replace",
                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             )
@@ -764,23 +925,20 @@ class Wizard:
             return install_or_reuse()
 
     def sync_setup(self) -> str:
-        self.sync = self.ask_path("SharePoint の同期フォルダ（任意）", self.args.sync_dir, None, "sync")
-        self.sync_path = self.sync or self.root / "sync"
         self.note_external("SharePoint の同期フォルダ", self.sync_path)
-        if self.sync is None:
-            self.note(f"仮の同期先 {self.sync_path} を使います。実際の同期先を --sync-dir で指定してから DAG を登録します。")
         folders = [self.sync_path / name for name in SYNC_DIRS]
-        self.note(f"{self.sync_path} に {', '.join(SYNC_DIRS)} を用意します。")
-        # 同期の登録より先にフォルダを作ると OneDrive の同期先と食い違うため、作る前に待つ。
-        self.wait_for_human("同期フォルダの用意", (
+        self.show_steps("同期フォルダ", (
             "SharePoint サイトでドキュメント ライブラリを作り、ライブラリの「同期」から OneDrive に登録します。",
             "同期する Windows ユーザーは、エクスプローラーで同期フォルダの「このデバイス上で常に保持する」を選びます。",
-        ), label="同期フォルダ")
-        if self.waits_for_human() and self.sync is not None and not self.sync.is_dir():
-            self.note(f"同期フォルダを確認できません ({self.sync_path})。OneDrive で同期してから、"
-                      "同じ同期先を --sync-dir で指定して再実行し、その後で DAG を登録します。")
-            self.sync = None
-            return "手動"
+        ))
+        if self.sync is None:
+            self.todo("SharePoint のライブラリを OneDrive で同期し、ウィザードを再実行して同期先を選ぶ")
+            if self.sync_path != self.root / "sync":
+                # 同期の登録より先にフォルダを作ると OneDrive の同期先と食い違う。
+                self.note(f"同期フォルダを確認できません ({self.sync_path})。OneDrive で同期してから再実行します。", alert=True)
+                return "手動"
+            self.note(f"仮の同期先 {self.sync_path} を使います。実際の同期先を --sync-dir で指定してから DAG を登録します。")
+        self.note(f"{self.sync_path} に {', '.join(SYNC_DIRS)} を用意します。")
 
         def create():
             for folder in folders:
@@ -791,26 +949,38 @@ class Wizard:
         return status if self.sync is not None else "手動"
 
     def artifact_setup(self) -> str:
-        self.artifacts = self.ask_path(
-            "成果物フォルダ", self.args.artifact_dir, self.root / "artifacts", "artifacts",
-        )
         self.note_external("成果物フォルダ", self.artifacts)
         self.note(f"成果物フォルダ {self.artifacts} を用意します。")
         return self.configured("artifacts", str(self.artifacts), self.artifacts.is_dir(),
                                lambda: self.artifacts.mkdir(parents=True, exist_ok=True))
 
-    def generated_file(self, path: Path, content: str, record: bool = True) -> str:
+    def unedited(self, path: Path) -> bool:
+        """ウィザードが書いたままのファイルか。記録がないものは手編集として扱う。"""
+        recorded = self.generated.get(str(path))
+        if not isinstance(recorded, str) or path.is_symlink() or not path.is_file():
+            return False
+        try:
+            return content_digest(path.read_text(encoding="utf-8-sig")) == recorded
+        except UnicodeDecodeError:
+            return False
+
+    def generated_file(self, path: Path, content: str) -> str:
         if self.read_only:
             if generated_matches(path, content):
                 return "済"
-            if path.exists() or path.is_symlink():
+            if self.unedited(path):
+                self.note(f"手編集のない {path} を新しい内容に更新します。")
+            elif path.exists() or path.is_symlink():
                 self.note(f"既存の {path} と差分があります。{path.name}.new などに保存します。")
             return "実行予定" if self.args.dry_run else "未設定"
+        if not generated_matches(path, content) and self.unedited(path):
+            replace_file(path, content)
+            self.note(f"手編集のない {path} を新しい内容に更新しました。")
         actual = write_generated(path, content)
-        if record and actual == path:
+        if actual == path:
             self.generated[str(path)] = content_digest(content)
-        if actual != path:
-            self.note(f"既存の {path} を保持し、差分のある生成物を {actual} に保存しました。")
+        else:
+            self.note(f"既存の {path} を保持し、差分のある生成物を {actual} に保存しました。", alert=True)
             return "差分確認"
         return "済"
 
@@ -835,7 +1005,10 @@ class Wizard:
         return status
 
     def dag_setup(self) -> str:
-        directory = self.ask_path("Dagu YAML の配置先ディレクトリ", self.args.dagu_dir, self.root / "dagu", "dagu")
+        directory = self.dagu
+        if self.sources["dagu"] in ("検出", "変更") and directory == self.dagu_dags and not self.watch_ready:
+            directory = self.root / "dagu"
+            self.note(f"change-watch 設定の確認が済むまで、DAG は Dagu に置かず {directory} に保存します。", alert=True)
         self.note_external("Dagu YAML の配置先", directory)
         dag = directory / "agent-cycle.yaml"
         self.note(f"Dagu YAML {dag}。")
@@ -859,10 +1032,14 @@ class Wizard:
         else:
             self.note("ハブがワークスペースまたは目標の場合に goalie-harvest.yaml を生成します。")
             self.note("提案同期と harvest を使うには、ハブをワークスペース化してウィザードを再実行します。")
-        self.show_steps("Dagu", (
-            f"同期フォルダと設定を確認してから、生成した YAML（{'、'.join(path.name for path in contents)}）を Dagu の DAG ディレクトリへ登録します。",
-            "Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。",
-        ))
+        names = "、".join(path.name for path in contents)
+        self.note("Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。")
+        if directory == self.dagu_dags:
+            self.note(f"{names} を Dagu の DAG フォルダに置きます。")
+        else:
+            self.todo(f"{directory.as_posix()} の {names} を Dagu に登録する", "Dagu", (
+                f"同期フォルダと設定を確認してから、生成した YAML（{names}）を Dagu の DAG ディレクトリへ登録します。",
+            ))
         submitted = self.box / "submitted.json"
 
         def create():
@@ -878,8 +1055,6 @@ class Wizard:
             status = "実行予定" if self.args.dry_run else "未設定"
         else:
             status = self.configured("dagu", str(directory), matches and submitted.is_file(), create)
-        # 登録する YAML を書き出してから待つ。
-        self.wait_for_human("Dagu への登録")
         return status
 
     def copilot(self) -> str:
@@ -897,6 +1072,7 @@ class Wizard:
 
         content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", str(stay))
                    if self.goalie_path.is_file() else None)
+        self.prompt_text = content or ""
 
         def create():
             status = self.generated_file(
@@ -906,8 +1082,7 @@ class Wizard:
 
         ready = content is not None and generated_matches(prompt, content)
         status = self.configured("copilot", str(prompt), ready, create)
-        # 貼り付けるプロンプトを書き出してから待つ。
-        self.wait_for_human("Copilot アプリの自動実行")
+        self.todo(f"Copilot アプリでハブを開き、{prompt.as_posix()} の内容で自動実行を作る")
         return status
 
     def power_automate(self) -> str:
@@ -937,8 +1112,7 @@ class Wizard:
             "SharePoint リストで一意な request_id の処理枠を作成します。元の team_id、channel_id、message_id を使って Teams に返信し、状態・報告と outbox の成果物リンクを添えます。成功後に sent と返信 ID を保存します。",
         ))
         self.note("運用通知は outbox/*.stuck.json の新規作成をトリガーに、type が goalie-queue-stuck、version が 1 の通知を処理します。notification_id で重複を抑え、許可した運用チャンネルへ状態・滞留時間・原因候補を投稿します。")
-        # フローは人が作るので、完了を申告されてもステップの状態は「手動」のまま。
-        self.wait_for_human("Power Automate のフロー作成")
+        self.todo("Power Automate のフローを作る")
         return "手動"
 
     def skill_directory(self, path: Path) -> bool:
@@ -964,6 +1138,15 @@ class Wizard:
         return ready
 
     def select_obsidian_vault(self) -> Path | None:
+        if self.picked.get("obsidian"):
+            vault = path_for(self.picked["obsidian"])
+            if vault.is_dir():
+                return vault
+            self.note(f"Obsidian vault が見つかりません ({vault})。", alert=True)
+            del self.picked["obsidian"]
+        if "obsidian" in self.picked:
+            self.note("Obsidian を使わず、未設定のスキルにはフォルダストアを使います。")
+            return None
         if self.args.no_obsidian:
             self.note("Obsidian の自動検出は無効です。")
             return None
@@ -972,30 +1155,26 @@ class Wizard:
             if not vault.is_dir():
                 raise ValueError(f"指定された Obsidian vault が見つかりません ({vault})")
             return vault
+        saved = self.settings.get("obsidian")
+        if saved == "":
+            self.note("前回の選択に従い Obsidian を使いません。使う場合は --obsidian-vault PATH を指定します。")
+            return None
+        if isinstance(saved, str) and path_for(saved).is_dir():
+            return path_for(saved)
         vaults = detect_obsidian_vaults(obsidian_settings_path(self.home))
         if not vaults:
             self.note("Obsidian vault が見つかりませんでした。未設定のスキルにはフォルダストアを使います。")
             self.note("後から --obsidian-vault PATH を指定して再実行すると vault の設定を追加できます。"
                       "既存の backend=folder は保持するため、切り替える場合は対象スキルの backend 設定を見直してください。")
             return None
-        default = next((index for index, (_, opened) in enumerate(vaults, 1) if opened), 1)
         for index, (vault, opened) in enumerate(vaults, 1):
             self.note(f"検出した Obsidian vault {index}. {vault}{'（開いている）' if opened else ''}")
-        if not self.interactive or sys.stdin is None or not sys.stdin.isatty():
-            if not self.read_only and not self.args.yes:
-                self.note("標準入力が端末ではないため、自動検出した Obsidian vault への接続を見送ります。")
-                self.note("--yes または --obsidian-vault PATH を指定して再実行すると vault の接続設定を追加できます。"
-                          "既存の backend=folder は保持するため、切り替える場合は対象スキルの backend 設定を見直してください。")
-                return None
-            return vaults[default - 1][0]
-        self.note("0. 使わない（フォルダストア）")
-        choices = {str(index): vault for index, (vault, _) in enumerate(vaults, 1)}
-        choices["0"] = None
-        while True:
-            choice = self.ask("Obsidian の接続先を番号で選んでください", str(default))
-            if choice in choices:
-                return choices[choice]
-            self.note("表示された選択肢の番号を入力してください。")
+        if not (self.confirming or self.read_only or self.args.yes):
+            self.note("標準入力が端末ではないため、自動検出した Obsidian vault への接続を見送ります。")
+            self.note("--yes または --obsidian-vault PATH を指定して再実行すると vault の接続設定を追加できます。"
+                      "既存の backend=folder は保持するため、切り替える場合は対象スキルの backend 設定を見直してください。")
+            return None
+        return next((vault for vault, opened in vaults if opened), vaults[0][0])
 
     def skill_registry_update(self, path: Path, defaults: dict) -> tuple[dict, bool]:
         info = path_stat(path)
@@ -1037,7 +1216,7 @@ class Wizard:
             try:
                 data, changed = self.skill_registry_update(path, defaults)
             except (OSError, ValueError, RecursionError) as error:
-                self.note(f"{path} を読み込めないため保持します ({error})。")
+                self.note(f"{path} を読み込めないため保持します ({error})。", alert=True)
                 return "要確認"
             ready = True
             if "obsidian-use" in defaults:
@@ -1171,17 +1350,18 @@ class Wizard:
             return None
         return policy, data
 
-    def select_routine_folder(self) -> Path | None:
-        saved = self.settings.get("routines")
-        if self.interactive and self.ask("業務係・Discovery を使いますか (y/n)", "y" if saved else "n").lower() not in ("y", "yes"):
-            if self.settings.pop("routines", None) is not None:
-                self.completed.pop("routines", None)
-                self.save_state()
-            return None
-        if not self.interactive and not isinstance(saved, str):
-            self.note("業務係を使う場合は対話モードでワークスペースを指定します。")
-            return None
-        return self.ask_path("業務係ワークスペース", None, self.root / "routines", "routines")
+    def save_choices(self) -> None:
+        """確認画面で選んだ「使わない」も含めて、次回の既定値に残す。"""
+        if self.routine_folder is None:
+            self.note("業務係を使う場合は、端末で実行して確認画面の 6 で選びます。")
+        if "routines" in self.picked and self.picked["routines"] is None:
+            self.settings.pop("routines", None)
+            self.completed.pop("routines", None)
+        if "obsidian" in self.picked:
+            vault = self.picked["obsidian"]
+            self.settings["obsidian"] = str(path_for(vault)) if vault else ""
+        if self.picked:
+            self.save_state()
 
     def routines(self) -> str:
         folder = self.routine_folder
@@ -1233,7 +1413,7 @@ class Wizard:
         ready = policy.is_file() and workspace.is_file() and not link_unavailable and update is None
         status = self.configured("routines", str(folder), ready, create)
         # 権限と承認範囲は書き出した policy.json を見ながら人が決める。
-        self.wait_for_human("業務係・Discovery の権限と承認範囲の決定")
+        self.todo(f"{policy.as_posix()} で業務係の権限と承認範囲を決める")
         return status
 
     @property
@@ -1306,8 +1486,7 @@ class Wizard:
         ready = (all((install / relative).is_file() for relative in HOOKPACK_FILES) and profile.is_file()
                  and current is not None and all(generated_matches(path, content) for path, content in files.items()))
         status = self.configured("discipline", str(state), ready, create)
-        # マーケットプレイスを書き出してから、Copilot アプリへの導入を待つ。
-        self.wait_for_human("作法フックのプラグイン導入")
+        self.todo(f"Copilot アプリに {marketplace.as_posix()} を足し、{DISCIPLINE_PLUGIN} を入れる")
         return status
 
     def connectivity(self) -> str:
@@ -1347,17 +1526,15 @@ class Wizard:
         if not automatic:
             self.note("自動登録が 0 件の場合は、探索ルート内のハブ以外のフォルダに goalie init で .goalie/state.json を作るか、goal.md を置きます。")
         status = "要確認" if conflicts else ("済" if index else "未設定")
-        if self.sync and self.interactive:
-            self.note("ダミー依頼を投入する場合は、テスト用のチーム・チャンネルへの返信を無効にしてから進めます。")
-        if self.sync and self.interactive and self.ask("同期 inbox にダミー依頼を置きますか (y/n)", "n").lower() in ("y", "yes"):
+        if self.sync and self.args.test_request and not self.read_only:
             table = self.runner.load_targets(self.box)["targets"]
             target = next((name for name, entry in table.items()
                            if isinstance(entry, dict) and entry.get("mode") == "result"
                            and isinstance(entry.get("dir"), str) and Path(entry["dir"]).is_dir()), None)
             if not target:
-                self.note("利用できる result モードの宛先がないため、ダミー依頼は投入しませんでした。")
+                self.note("利用できる result モードの宛先がないため、ダミー依頼は投入しませんでした。", alert=True)
                 self.note(f'宛先を登録するには {command} job target add --dir "{self.hub}" --to "<既存の宛先フォルダの絶対パス>" --name test-target を実行します。')
-                self.note(f'{self.box / "targets.json"} の targets.test-target に "mode": "result" を追加し、ウィザードを対話モードで再実行します。')
+                self.note(f'{self.box / "targets.json"} の targets.test-target に "mode": "result" を追加し、--test-request を付けてウィザードを再実行します。')
                 return status
             request_id = "setup-wizard-test"
             request = self.sync / "inbox" / f"{request_id}.json"
@@ -1369,16 +1546,47 @@ class Wizard:
                 "text": "疎通確認です。外部操作を行わず、受信できたことだけを報告してください。",
             }))
             self.note(f"{request} {'を作成しました' if created else 'は既に存在します'}。")
-            self.wait_for_human("ダミー依頼の確認", (
+            self.todo(f"ダミー依頼の結果 outbox/{request_id}.result.json を確認する", "疎通確認", (
                 "テスト用 ID への返信を無効にし、Dagu を 1 回起動して submitted.json と pending を確認します。",
                 f"ジョブの完了後に outbox/{request_id}.result.json を確認します。",
-            ), label="疎通確認")
+            ))
         else:
-            self.note("ダミー依頼の投入は対話モードで選択できます。")
+            self.note("同期 inbox にダミー依頼を置く場合は、テスト用のチーム・チャンネルへの返信を無効にしてから、"
+                      "同期先を指定し --test-request を付けて再実行します。")
         return status
 
+    def diagnose(self) -> str:
+        if self.read_only:
+            self.note("設定後に goalie doctor と goalie e2e を実行します。")
+            return "実行予定" if self.args.dry_run else "未設定"
+        result = self.run_goalie("doctor", "--dir", str(self.hub))
+        lines = result.stdout.splitlines()
+        problems = [line for line in lines if line.startswith("異常 ")]
+        if result.returncode and not problems:
+            problems = (result.stderr.strip().splitlines() or ["doctor を実行できませんでした。"])[-1:]
+        self.note(f"doctor 正常 {sum(line.startswith('正常 ') for line in lines)} 件、異常 {len(problems)} 件。")
+        result = self.run_goalie("e2e", "--dir", str(self.hub))
+        if result.returncode:
+            output = (result.stdout.strip() or result.stderr.strip() or "e2e を実行できませんでした。").splitlines()
+            detail = output[0] if len(output) == 1 else f"{output[0]} … {output[-1]}"
+            problems.append(f"{detail}。change-watch を起動する Python が 3.10 以降かも確認してください。")
+        else:
+            self.note("e2e 合格。")
+        for problem in problems:
+            self.note(problem, alert=True)
+        return "要確認" if problems else "済"
+
     def run(self) -> int:
-        self.select_folders()
+        self.sync_candidates = detect_sync_folders(self.home)
+        if not self.read_only:
+            self.dagu_dags = detect_dagu_dags()
+        if self.confirming:
+            if not self.confirm_settings():
+                print("中止しました。ファイルは変更していません。")
+                return 130
+            print()
+        else:
+            self.resolve_settings()
         self.select_tools()
         self.roots = [str(self.root)]
         self.step("1. 前提チェック", self.prerequisites)
@@ -1400,11 +1608,18 @@ class Wizard:
                 self.settings[key] = str(path)
                 self.settings[f"{key}_mode"] = "install" if install else "existing"
         self.step("4. ハブフォルダ", self.hub_setup)
-        self.routine_folder = self.select_routine_folder()
+        self.save_choices()
         self.step("5. 探索ルートと振り先", self.routes)
         self.step("6. 同期フォルダ", self.sync_setup)
         self.step("7. 成果物フォルダ", self.artifact_setup)
-        self.step("8. change-watch 設定", self.watch_config_setup)
+        self.watch_ready = False
+
+        def watch_config():
+            status = self.watch_config_setup()
+            self.watch_ready = status == "済"
+            return status
+
+        self.step("8. change-watch 設定", watch_config)
         self.step("9. Dagu 設定", self.dag_setup)
         self.step("10. Copilot 自動実行", self.copilot)
         self.step("11. Power Automate", self.power_automate)
@@ -1414,8 +1629,15 @@ class Wizard:
         self.step("15. 情報インテーク", self.information_intake)
         self.step("16. 作法フック", self.discipline)
         self.step("17. 疎通確認", self.connectivity)
-        report = REPORT_HEADING + "\n" + "\n".join(self.lines) + "\n"
-        print("\n" + report, end="")
+        self.step("18. 診断", self.diagnose)
+        if self.confirming and self.prompt_text and copy_to_clipboard(self.prompt_text):
+            self.remaining = [f"{item}（プロンプトはコピー済み）" if item.startswith("Copilot アプリでハブを") else item
+                              for item in self.remaining]
+        remaining = "".join(f"{number}. {item}\n" for number, item in enumerate(self.remaining, 1))
+        report = REPORT_HEADING + "\n" + "\n".join(self.lines) + f"\n\n## 残りの作業\n\n{remaining}"
+        if not self.confirming:
+            print("\n" + report, end="")
+        saved = None
         if not self.read_only:
             path = self.hub / "setup-report.md"
             keep = False
@@ -1425,7 +1647,10 @@ class Wizard:
             if keep:
                 print(f"警告: 見出しが一致しないため、既存のレポートを保持しました ({path})", file=sys.stderr)
             else:
-                self.generated_file(path, report, record=False)
+                saved = write_generated(path, report)
+        if self.confirming:
+            print(f"\n残りの作業（{len(self.remaining)} 件）\n{remaining}", end="")
+            print(f"詳しい手順: {saved.as_posix()}" if saved else "\n" + report)
         return int(self.failed)
 
 
@@ -1449,6 +1674,7 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="実行予定の表示のみ")
     parser.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分）")
     parser.add_argument("--yes", action="store_true", help="既定値で自動設定")
+    parser.add_argument("--test-request", action="store_true", help="同期 inbox に疎通確認のダミー依頼を置く")
     obsidian = parser.add_mutually_exclusive_group()
     obsidian.add_argument("--obsidian-vault", help="接続する Obsidian vault のパス")
     obsidian.add_argument("--no-obsidian", action="store_true", help="Obsidian vault の自動検出を無効にする")

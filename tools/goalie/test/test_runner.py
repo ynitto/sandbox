@@ -178,6 +178,7 @@ class BoxTest(unittest.TestCase):
             self.assertIn("--until 100.75 --chunk 0.25", text)
             self.assertIn("--stale 60", text)
             self.assertIn("done --dir" if claimed else "next --dir", text)
+            self.assertEqual("まだ終わりではありません" in text, claimed is None)
 
     def test_automation_prompt_is_one_command_and_no_procedure(self):
         text = job.automation_prompt(self.work, None)
@@ -191,13 +192,18 @@ class BoxTest(unittest.TestCase):
             self.assertNotIn(word, text)
         stay = job.automation_prompt(self.work, None, stay_min=50, chunk=600)
         self.assertIn("--stay 3000 --chunk 600", stay)
+        self.assertIn("「なし」の 2 文字だけ", text)
+        self.assertNotIn("読み直します", text)
+        self.assertIn("最大 50 分何も出力しません", stay)
+        self.assertIn("終了するまで出力を読み直します", stay)
 
 
 class CliTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.work = Path(self.tmp.name)
+        # macOS の一時フォルダは /var のリンク経由なので、実体のパスでそろえる。
+        self.work = Path(self.tmp.name).resolve()
         self.box = job.box_of(self.work)
 
     def run_cli(self, *argv: str) -> "tuple[int, str, str]":
