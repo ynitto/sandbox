@@ -43,6 +43,7 @@ test("invalid saved clip and note entries trigger corrupt-file recovery", async 
     { clips: [null] },
     { clips: [{ id: "legacy", kind: "text", text: "text", tags: [null] }] },
     { notes: [null] },
+    { prompts: [{ text: "x", position: "middle" }] },
   ]) {
     await t.test(JSON.stringify(data), (t) => {
       const original = temporaryStore(t);
@@ -74,6 +75,17 @@ test("text, metadata and notes persist, and exact duplicates move to the front",
   const reopened = new Store(store.directory);
   assert.deepEqual(reopened.clips, [repeated, second]);
   assert.deepEqual(reopened.notes, notes);
+});
+
+test("prompts start with defaults, persist, and stay empty once all are removed", (t) => {
+  const store = temporaryStore(t);
+  assert.ok(store.prompts.length > 0);
+  store.savePrompts([{ text: "直して", position: "after" }]);
+  store.addText("本文");
+  store.saveNotes([]);
+  assert.deepEqual(new Store(store.directory).prompts, [{ text: "直して", position: "after" }]);
+  store.savePrompts([]);
+  assert.deepEqual(new Store(store.directory).prompts, []);
 });
 
 test("history keeps the newest clip and prefers pinned entries when trimming", (t) => {

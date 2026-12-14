@@ -214,6 +214,27 @@ for (const available of [true, false]) {
       assert.deepEqual((await api.getState()).clips, imageState.clips);
     });
 
+    if (available) await t.test("cleaning and prompts change the paste, not the history", async () => {
+      const prompt = { text: "以下を調べて", position: "before" };
+      for (const [options, expected] of [
+        [{ cleaner: "auto" }, "売上\t金額\r\nA\t42"],
+        [{ prompt }, "以下を調べて\r\n\r\n売上\t金額\r\nA\t42 🎉"],
+      ]) {
+        visible = true;
+        text = expected; // hide() checks that this reached the clipboard.
+        assert.equal(await api.paste(previousText.id, options), undefined);
+        assert.equal(committedText, expected);
+        assert.equal(visible, false);
+      }
+      await api.savePrompts([prompt]);
+      const state = await api.getState();
+      assert.deepEqual(state.prompts, [prompt]);
+      assert.deepEqual(state.clips, imageState.clips);
+      assert.equal((await api.savePrompts([{ text: "", position: "before" }])).ok, false);
+      visible = true;
+      text = "";
+    });
+
     if (available) await t.test("Markdown code passes through format and clipboard IPC without modifying history", async () => {
       const fence = "`".repeat(3);
       const source = "  <sample>\n" + fence + "\n";

@@ -1,0 +1,94 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { CLEANERS, DEFAULT_PROMPTS, cleanText, addPrompt, isPrompt } = require("../src/clean-text");
+
+const check = (id, cases) => {
+  for (const [input, expected] of cases) assert.equal(cleanText(input, id), expected, JSON.stringify(input));
+};
+
+test("every kind of emphasis is removed, not only bold", () => {
+  check("emphasis", [
+    ["これは**重要**です。", "これは重要です。"],
+    ["***強い*** **a *b* c** *斜体* __two words__ _it_", "強い a b c 斜体 two words it"],
+    ["==目立つ== <strong>x</strong> <em class=\"a\">y</em> <mark>z</mark>", "目立つ x y z"],
+    ["## 🚀 **特徴**\n- ✅ 速い\n- 💡 **簡単**: 使える ✨", "## 特徴\n- 速い\n- 簡単: 使える"],
+    ["1️⃣ 準備\n2️⃣ 実行", "1. 準備\n2. 実行"],
+    ["**https://example.com/a_b_c**", "https://example.com/a_b_c"],
+    ["⚠️ 注意", "注意"],
+  ]);
+});
+
+test("symbols that carry meaning are kept", () => {
+  for (const text of [
+    "2**3**4", "a*b*c", "a * b * c", "f(*args, **kwargs)", "__init__ と __name__", "*.js,*.ts", "src/**/*.js **/a/**",
+    "count(*) + sum(*)", "/** doc */ /* x */ /*y*/", "snake_case_name", "a == b == c", "a==b==c", "\\*literal\\*",
+    "`**code**` と ``a ` **b**``", "```js\nconst a = '**x**'; // 🚀\n```", "~~旧~~ 新", "ありがとう😊", "了解👍",
+    "✅ 合格\n❌ 不合格", "─ 「引用」 — ダッシュ", "char *a, *b;", "Claude™", "* 項目\n* 項目", "😊", "🚀",
+    "https://example.com/**a**/?x=_y_",
+  ]) assert.equal(cleanText(text, "emphasis"), text);
+});
+
+test("the default clean-up fixes spacing and leftovers but keeps the structure", () => {
+  check("auto", [
+    ["\n    def f():\n        return 1  \n\n\n\n    f()\n", "def f():\n    return 1\n\nf()"],
+    ["a​b c﻿", "ab c"],
+    ["# 見出し\n\n- **項目**\n  - 子", "# 見出し\n\n- 項目\n  - 子"],
+    ["結論です。:contentReference[oaicite:1]{index=1} 次【12†source】 citeturn0search0", "結論です。 次"],
+    ["https://a.com/?utm_source=chatgpt.com https://a.com/?utm_source=chatgpt.com&b=1 https://a.com/?b=1&utm_source=openai",
+      "https://a.com/ https://a.com/?b=1 https://a.com/?b=1"],
+    ["\ta\tb\t\n\tc\td\t", "\ta\tb\t\n\tc\td\t"],
+    ["  a  \r\n  b", "a\r\nb"],
+    ["　全角の字下げ", "　全角の字下げ"],
+  ]);
+});
+
+test("plain text drops Markdown without losing addresses, code or order", () => {
+  check("plain", [
+    ["## **概要** ##\n\n> 引用\n> > 深い\n\n---\n\n- a\n  * b\n- [x] c\n1. d", "概要\n\n引用\n深い\n\na\n  b\nc\n1. d"],
+    ["[資料](https://a.com/x_y_z) と [https://a.com](https://a.com) ![図](a.png)", "資料 (https://a.com/x_y_z) と https://a.com 図"],
+    ["`npm test` を実行\n```sh\n# comment\na **b**\n```\n終わり", "npm test を実行\n# comment\na **b**\n終わり"],
+    ["| a | b |\n|---|:-:|\n| 1 | **2** |", "a\tb\n1\t2"],
+    ["\\*そのまま\\* 1\\. x<br>y", "*そのまま* 1. x\ny"],
+  ]);
+});
+
+test("indentation is aligned and nested code keeps its steps", () => {
+  check("indent", [
+    ["\t\ta\n\t\t\tb", "a\n    b"],
+    ["\ta\n        b", "a\n    b"],
+    ["const a = 1;\n        const b = 2;\n          c();", "const a = 1;\nconst b = 2;\n  c();"],
+    ["def f():\n    return 1", "def f():\n    return 1"],
+    ["- a\n  - b", "- a\n  - b"],
+    ["one", "one"],
+  ]);
+});
+
+test("wrapped lines join into paragraphs and lists stay separate", () => {
+  check("join", [
+    ["これは長い\n文章です。\n\n次の段落", "これは長い文章です。\n\n次の段落"],
+    ["The quick\nbrown exam-\nple.", "The quick brown example."],
+    ["手順\n- 一つ目の\n  続き\n- 二つ目\n1. 番号", "手順\n- 一つ目の続き\n- 二つ目\n1. 番号"],
+    ["値は\n3.5 です", "値は3.5 です"],
+  ]);
+});
+
+test("long input with unmatched marks finishes quickly", () => {
+  const started = Date.now();
+  for (const text of ["**a ".repeat(50_000), "*".repeat(100_000), "`".repeat(50_000), "_a ".repeat(50_000), "🚀".repeat(20_000),
+    "==a".repeat(50_000), "```\n".repeat(20_001), "[".repeat(50_000), "`a ".repeat(30_000), "- ".repeat(50_000) + "x"]) {
+    for (const { id } of CLEANERS) cleanText(text, id);
+  }
+  assert.ok(Date.now() - started < 10_000, String(Date.now() - started));
+});
+
+test("a prompt goes before or after the untouched text", () => {
+  const body = "  **a**\n    b";
+  assert.equal(addPrompt("\n" + body + "\n\n", { text: "以下を調べて", position: "before" }), "以下を調べて\n\n" + body);
+  assert.equal(addPrompt(body, { text: " 以上は？ ", position: "after" }), body + "\n\n以上は？");
+  assert.equal(addPrompt("a\r\nb", { text: "x", position: "before" }), "x\r\n\r\na\r\nb");
+  assert.ok(DEFAULT_PROMPTS.every(isPrompt));
+  assert.throws(() => addPrompt("a", { text: " ", position: "before" }), /指示/);
+  assert.throws(() => cleanText("a", "toString"), /不明/);
+});

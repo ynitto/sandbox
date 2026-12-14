@@ -6,7 +6,7 @@ const VIEW_NAMES = {
   history: "クリップボード", paint: "ペイント", notes: "メモ",
   calc: "電卓・集計", tools: "データ生成・変換", "edit-text": "テキストを編集",
 };
-const POPOVERS = ["workspaces", "filters", "quick-formats", "clip-more"];
+const POPOVERS = ["workspaces", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
 const historyList = byId("clips");
 const details = byId("details");
 const preview = byId("preview");
@@ -16,6 +16,7 @@ const canvas = byId("canvas");
 const paint = canvas.getContext("2d");
 let clips = [];
 let notes = [];
+let prompts = [];
 let visibleClips = [];
 let selectedId = null;
 let editingId = null;
@@ -76,7 +77,8 @@ function closePopover(id) {
 
 for (const id of POPOVERS) {
   byId(id).addEventListener("click", (event) => {
-    if (event.target.closest("button")) closePopover(id);
+    // Removing a prompt leaves the menu open; every other button finishes the job.
+    if (event.target.closest("button:not(.remove-prompt)")) closePopover(id);
   }, { capture: true });
 }
 
@@ -178,7 +180,7 @@ function updateActions() {
   byId("quick-actions").hidden = !clip;
   const isText = clip?.kind === "text";
   const isImage = clip?.kind === "image";
-  for (const id of ["translate", "quick-note", "formats-button"]) byId(id).hidden = !isText;
+  for (const id of ["translate", "quick-note", "formats-button", "clean-button", "prompt-button"]) byId(id).hidden = !isText;
   for (const id of ["ocr", "open-paint"]) byId(id).hidden = !isImage;
   byId("quick-note").disabled = byId("editor-note").disabled = savingNotes;
   byId("formats-button").disabled = !byId("output-format").options.length;
@@ -207,8 +209,7 @@ function closeTags() {
 function selectClip(id, scroll = false, explicit = false) {
   const changed = id !== selectedId;
   if (changed) {
-    closePopover("quick-formats");
-    closePopover("clip-more");
+    for (const popover of ["clean-menu", "prompt-menu", "quick-formats", "clip-more"]) closePopover(popover);
   }
   selectedId = id;
   if (editingId && editingId !== id) closeTags();
@@ -310,7 +311,13 @@ historyList.addEventListener("wheel", (event) => {
 }, { passive: false });
 
 function performHistoryKey(event) {
-  if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.shiftKey) {
+    if (event.key === "Enter" && selectedClip()?.kind === "text") {
+      void perform(() => request(api.paste(selectedId, { cleaner: "auto" })))(event);
+    }
+    return;
+  }
   if (event.key === "F2" && selectedId) {
     void perform(() => editClip(selectedClip()))(event);
     return;
@@ -351,6 +358,44 @@ byId("pin").onclick = perform(() => {
 byId("delete-clip").onclick = perform(() => request(api.deleteClip(selectedId)));
 byId("paste-clip").onclick = perform(() => request(api.paste(selectedId)));
 byId("edit-clip").onclick = perform(() => editClip(selectedClip()));
+
+function renderPrompts() {
+  byId("prompt-list").replaceChildren(...prompts.map((prompt) => {
+    const row = document.createElement("div");
+    row.className = "prompt-row";
+    const use = document.createElement("button");
+    use.type = "button";
+    use.title = prompt.text;
+    const position = document.createElement("span");
+    position.className = "prompt-position";
+    position.textContent = prompt.position === "before" ? "前" : "後";
+    use.append(position, prompt.text);
+    use.onclick = perform(() => request(api.paste(selectedId, { prompt })));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "remove-prompt";
+    remove.textContent = "×";
+    remove.title = "定型文から削除";
+    remove.setAttribute("aria-label", `「${prompt.text}」を定型文から削除`);
+    remove.onclick = perform(() => request(api.savePrompts(prompts.filter((item) => item !== prompt))));
+    row.append(use, remove);
+    return row;
+  }));
+}
+
+// A new prompt is used at once and stays in the list for next time.
+byId("prompt-form").onsubmit = perform(async (event) => {
+  const input = byId("prompt-input");
+  const prompt = { text: input.value.trim(), position: event.submitter?.value ?? "before" };
+  if (!prompt.text) return input.focus();
+  const id = selectedId;
+  if (!prompts.some(({ text, position }) => text === prompt.text && position === prompt.position)) {
+    await request(api.savePrompts([...prompts, prompt]));
+  }
+  input.value = "";
+  closePopover("prompt-menu");
+  await request(api.paste(id, { prompt }));
+});
 
 async function editClip(clip) {
   if (clip?.kind === "image") return request(api.annotate(clip.id));
@@ -1155,6 +1200,18 @@ async function loadTools() {
   tools = result.tools;
   if (result.reason) status(result.reason);
   byId("output-format").replaceChildren(...result.formats.map(({ id, label }) => new Option(label, id)));
+  byId("clean-menu").replaceChildren(...result.cleaners.map(({ id, label, key }) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    if (key) {
+      const hint = document.createElement("kbd");
+      hint.textContent = key;
+      button.append(hint);
+    }
+    button.onclick = perform(() => request(api.paste(selectedId, { cleaner: id })));
+    return button;
+  }));
   byId("quick-format-options").replaceChildren(...result.formats.map(({ id, label }) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -1203,6 +1260,10 @@ async function refresh(preferredId, revealLatest = false) {
       if (!savingNotes && JSON.stringify(state.notes) !== JSON.stringify(notes)) {
         notes = state.notes;
         renderNotes();
+      }
+      if (JSON.stringify(state.prompts) !== JSON.stringify(prompts)) {
+        prompts = state.prompts;
+        renderPrompts();
       }
       if (state.notice) status(state.notice);
       else if (state.lastError && lastError !== state.lastError) status(state.lastError);

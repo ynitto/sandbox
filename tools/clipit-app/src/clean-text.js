@@ -1,0 +1,178 @@
+"use strict";
+
+const CLEANERS = Object.freeze([
+  { id: "auto", label: "おまかせ", key: "Shift+Enter" },
+  { id: "plain", label: "プレーンテキスト" },
+  { id: "emphasis", label: "強調だけ外す" },
+  { id: "indent", label: "インデントをそろえる" },
+  { id: "join", label: "改行をつなげる" },
+]);
+
+const DEFAULT_PROMPTS = Object.freeze([
+  { text: "以下を調べて", position: "before" },
+  { text: "以下を要約して", position: "before" },
+  { text: "以下をレビューして", position: "before" },
+  { text: "以上はどういう意味？", position: "after" },
+  { text: "以上の原因と直し方は？", position: "after" },
+]);
+
+const FENCE = /^([ \t]*)(`{3,}|~{3,})[^\n]*\n(?:([\s\S]*?)\n)??[ \t]*\2[`~]*[ \t]*$/gm;
+const INLINE_CODE = /(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g;
+const URL = /https?:\/\/[^\s<>"'|[\]）」】]+/g;
+
+// Symbols inside code and URLs are data, not decoration. NUL cannot occur in a clip that can be pasted.
+function outsideCode(text, action, restoreCode = (code) => code) {
+  const kept = [];
+  const indexes = new Map();
+  // Equal values share a number, so a link whose label is its own address can be recognised.
+  const hide = (value) => {
+    if (!indexes.has(value)) indexes.set(value, kept.push(value) - 1);
+    return `\0${indexes.get(value)}\0`;
+  };
+  let result = text
+    .replace(FENCE, (code, _indent, _fence, body = "") => hide(restoreCode(code, body)))
+    .replace(INLINE_CODE, (code, _ticks, body) => hide(restoreCode(code, body)))
+    .replace(URL, (url) => {
+      // Stop before Markdown closers that merely follow the address.
+      const end = /(?:\*+|_+|==|\)+)$/.exec(url)?.[0] ?? "";
+      const address = end && !(end.startsWith(")") && url.includes("(")) ? url.slice(0, -end.length) : url;
+      return hide(address) + url.slice(address.length);
+    });
+  result = action(result);
+  while (/\0\d+\0/.test(result)) result = result.replace(/\0(\d+)\0/g, (_, index) => kept[index]);
+  return result;
+}
+
+const PICTURE = String.raw`(?:\p{Extended_Pictographic}|\p{Regional_Indicator})(?:️|‍\p{Extended_Pictographic}|\p{Emoji_Modifier})*`;
+const LINE_PREFIX = String.raw`^((?:[ \t]*>)*[ \t]*(?:#{1,6}[ \t]+|[-*+•・][ \t]+|\d+[.)][ \t]+)?)`;
+const LEADING_PICTURES = new RegExp(`${LINE_PREFIX}((?:${PICTURE}[ \\t]*)+)(?=\\S)`, "gmu");
+const TRAILING_PICTURES = new RegExp(`(?<=\\S)[ \\t]*((?:${PICTURE}[ \\t]*)+)$`, "gmu");
+const KEYCAP = new RegExp(`${LINE_PREFIX}(\\d)\\uFE0F?\\u20E3[ \\t]*`, "gmu");
+// Faces and hands carry the writer's tone; crosses and circles carry a verdict; ©, ® and ™ are text.
+const MEANINGFUL = /[\u{1F600}-\u{1F64F}\u{1F446}-\u{1F450}\u{1F923}-\u{1F92F}\u{1F970}-\u{1F97A}\u{2764}❌✖⭕❎©®™]/u;
+
+function removePictures(text) {
+  // A check mark is decoration on its own, but a result when crosses appear too.
+  const verdicts = /[❌✖✗✘❎⭕]/u.test(text);
+  const decorative = (pictures) => !MEANINGFUL.test(pictures) && !(verdicts && /[✅✔☑]/u.test(pictures));
+  return text
+    .replace(KEYCAP, "$1$2. ")
+    .replace(LEADING_PICTURES, (all, prefix, pictures) => decorative(pictures) ? prefix : all)
+    .replace(TRAILING_PICTURES, (all, pictures) => decorative(pictures) ? "" : all);
+}
+
+// The guards keep 2**3**4, __init__, *.js, count(*) and /** comments */ as they are.
+function removeMarks(text) {
+  const inner = String.raw`(?![\s.,/)\]])((?:(?!\1)[^\n])*?[^\s\\/(\[])`;
+  const before = String.raw`(?<![A-Za-z0-9*/\\)\]])`;
+  let result = text.replace(/<\/?(?:b|strong|i|em|u|mark)(?:\s[^<>\n]*)?>/gi, "");
+  for (const size of [3, 2, 1]) {
+    result = result.replace(new RegExp(`${before}(\\*{${size}})(?!\\*)${inner}\\1(?![A-Za-z0-9*])`, "g"), "$2");
+  }
+  for (const size of [3, 2, 1]) {
+    result = result.replace(new RegExp(`(?<![\\p{L}\\p{N}_\\\\/])(_{${size}})(?!_)${inner}\\1(?![\\p{L}\\p{N}_])`, "gu"),
+      (all, _mark, body) => size > 1 && /^\w+$/.test(body) ? all : body);
+  }
+  return result.replace(/(?<![A-Za-z0-9=!<>])(==)(?!=)(?!\s)([^=\n]*[^\s=])==(?![A-Za-z0-9=])/g, "$2");
+}
+
+const removeEmphasis = (text) => outsideCode(text, (body) => removePictures(removeMarks(body)));
+
+// Citation tokens and tracking parameters that chat tools leave in copied answers.
+const removeLeftovers = (text) => text
+  .replace(/[ \t]?:?contentReference\[oaicite:\d+\](?:\{index=\d+\})?/g, "")
+  .replace(/[^\n]*/g, "")
+  .replace(/【\d+(?::\d+)?†[^】\n]*】/g, "")
+  .replace(/([?&])utm_source=(?:chatgpt\.com|openai|copilot\.com)(&?)/g, (_, start, more) => more ? start : "");
+
+const removeInvisible = (text) => text.replace(/[​⁠﻿­]/g, "").replace(/[   ]/g, " ");
+
+function dedent(lines) {
+  let common = null;
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const indent = /^[ \t]*/.exec(line)[0];
+    if (common === null) common = indent;
+    while (!indent.startsWith(common)) common = common.slice(0, -1);
+  }
+  return common ? lines.map((line) => line.startsWith(common) ? line.slice(common.length) : line.trimStart()) : lines;
+}
+
+// A regular expression anchored at the end rescans long runs of spaces inside a line.
+function trimRight(line, spaces) {
+  let end = line.length;
+  while (end && spaces.includes(line[end - 1])) end--;
+  return line.slice(0, end);
+}
+
+function tidySpace(text) {
+  // Tabs between cells make a table, where leading and trailing tabs are empty cells.
+  const table = /\S[ ]*\t/.test(text);
+  const lines = text.split("\n").map((line) => trimRight(line, table ? " " : " \t"));
+  return (table ? lines : dedent(lines)).join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+}
+
+function alignIndent(text) {
+  const lines = text.split("\n").map((line) => line.replace(/^[ \t]+/, (indent) => indent.replaceAll("\t", "    ")).trimEnd());
+  // A selection often starts after the indentation of its first line.
+  const [first, ...rest] = lines;
+  const opensBlock = /[:{([>,]$/.test(first) || /^(?:[-*+•・]|\d+[.)])\s/.test(first);
+  return (/^\S/.test(first) && !opensBlock ? [first, ...dedent(rest)] : dedent(lines)).join("\n");
+}
+
+function removeMarkdown(text) {
+  const cells = (line) => line.trim().slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.trim());
+  return outsideCode(text, (body) => removePictures(removeMarks(body))
+    .replace(/^[ \t]*\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|[ \t]*(?:\n|$)/gm, "")
+    .replace(/^[ \t]*\|.*\|[ \t]*$/gm, (line) => cells(line).join("\t"))
+    .replace(/^[ \t]*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|[─━]{3,})$/gm, "")
+    .replace(/^[ \t]*(?:>[ \t]?)+/gm, "")
+    .replace(/^[ \t]*#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, "$1")
+    .replace(/^([ \t]*)[-*+•][ \t]+(?:\[[ xX]\][ \t]+)?/gm, "$1")
+    .replace(/!\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
+    .replace(/\[([^\]\n]+)\]\(([^)\s]+)(?:[ \t]+"[^"\n]*")?\)/g, (_, label, url) => label === url ? url : `${label} (${url})`)
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/\\([\\`*_{}[\]()#+.!|~>-])/g, "$1"),
+  (_code, body) => body);
+}
+
+function joinLines(text) {
+  const wide = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}　-〿＀-￯]/u;
+  const result = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const previous = result.at(-1);
+    if (!line || !previous || /^(?:[-*+•・●○■]|\d+[.)]|[(（]\d+[)）]|#{1,6})\s*\S/.test(line) && !/^\d+\.\d/.test(line)) result.push(line);
+    else if (/[a-z]-$/.test(previous) && /^[a-z]/.test(line)) result[result.length - 1] = previous.slice(0, -1) + line;
+    else result[result.length - 1] = previous + (wide.test(previous.at(-1)) || wide.test(line[0]) ? "" : " ") + line;
+  }
+  return result.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+const ACTIONS = {
+  auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text)))),
+  plain: (text) => tidySpace(removeMarkdown(removeLeftovers(removeInvisible(text)))),
+  emphasis: removeEmphasis,
+  indent: alignIndent,
+  join: joinLines,
+};
+
+function cleanText(text, id) {
+  if (!Object.hasOwn(ACTIONS, id)) throw new Error("整え方が不明です。");
+  if (text.includes("\0")) throw new Error("整えられるテキストではありません。");
+  if (text.length > 4 * 1024 * 1024) throw new Error("テキストが大きすぎます。");
+  const result = ACTIONS[id](text.replaceAll("\r\n", "\n"));
+  return text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
+}
+
+const isPrompt = (prompt) => typeof prompt?.text === "string" && Boolean(prompt.text.trim()) &&
+  ["before", "after"].includes(prompt.position);
+
+function addPrompt(text, prompt) {
+  if (!isPrompt(prompt)) throw new Error("指示を入力してください。");
+  const body = text.replace(/^(?:[ \t]*\r?\n)+|\s+$/g, "");
+  const newline = text.includes("\r\n") ? "\r\n\r\n" : "\n\n";
+  return (prompt.position === "before" ? [prompt.text.trim(), body] : [body, prompt.text.trim()]).join(newline);
+}
+
+module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, addPrompt, isPrompt };

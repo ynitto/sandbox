@@ -16,6 +16,7 @@ const { createClipboardCapture } = require("./clipboard-capture");
 const { panelBounds, annotationBounds, PANEL_SIZES } = require("./panel-layout");
 const { outputSize } = require("./annotation-options");
 const { encodePanelState } = require("./panel-state");
+const { CLEANERS, cleanText, addPrompt, isPrompt } = require("./clean-text");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -261,7 +262,7 @@ function start() {
   function registerHandlers() {
     handle("state:get", () => {
       const state = encodePanelState({
-        clips: store.clips, notes: store.notes, latestCapture, notice, keepOpen,
+        clips: store.clips, notes: store.notes, prompts: store.prompts, latestCapture, notice, keepOpen,
         lastError: [lastError, clipboardError].filter(Boolean).join(" ") || null,
       });
       if (panel.isVisible()) notice = null;
@@ -312,14 +313,26 @@ function start() {
       store.saveNotes(notes.map(({ text, checked }) => ({ text, checked })));
       notify();
     });
+    handle("prompts:save", ({ prompts }) => {
+      if (!Array.isArray(prompts) || !prompts.every(isPrompt)) throw new Error("定型文の形式が無効です。");
+      store.savePrompts(prompts.map(({ text, position }) => ({ text: text.trim(), position })));
+      notify();
+    });
     handle("notes:copy", async ({ text }) => {
       if (typeof text !== "string" || !text.trim()) throw new Error("メモが空です。");
       await writeClipboard(text);
       return addText(text);
     });
-    handle("clips:paste", async ({ id }) => {
+    // cleaner and prompt change only what is pasted; the clip in the history stays as copied.
+    handle("clips:paste", async ({ id, cleaner, prompt }) => {
       if (pasting || !panel.isVisible()) return;
       const clip = clipById(id);
+      let { text } = clip;
+      if (clip.kind === "text") {
+        if (cleaner) text = cleanText(text, cleaner);
+        if (prompt) text = addPrompt(text, prompt);
+        if (!text.trim() && clip.text.trim()) throw new Error("整えると空になるため、貼り付けていません。");
+      }
       pasting = true;
       try {
         if (clip.kind === "image") {
@@ -327,7 +340,7 @@ function start() {
           if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
           await writeClipboard(null, image);
         } else {
-          await writeClipboard(clip.text);
+          await writeClipboard(text);
         }
         panel.hide();
         if (helper && target !== null) {
@@ -354,7 +367,7 @@ function start() {
     });
     handle("calc:evaluate", ({ expression }) => evaluateForDisplay(expression));
     handle("calc:clipboard", ({ text, hasHeader }) => analyzeClipboardMath(text, hasHeader));
-    handle("tools:list", () => ({ tools: listTools(devkit), reason: devkitError, formats: FORMATS }));
+    handle("tools:list", () => ({ tools: listTools(devkit), reason: devkitError, formats: FORMATS, cleaners: CLEANERS }));
     handle("tools:run", (input) => runTool(devkit, input));
     handle("tools:format-table", ({ table, format }) => formatTable(table, format));
     handle("tools:format", ({ text, format, command }) => formatOutput(text, format, command));

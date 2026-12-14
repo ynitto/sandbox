@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
+const { DEFAULT_PROMPTS, isPrompt } = require("./clean-text");
 
 const HISTORY_LIMIT = 200;
 
@@ -25,6 +26,7 @@ class Store {
         data = JSON.parse(fs.readFileSync(this.path, "utf8"));
         const clips = data?.clips ?? [];
         const notes = data?.notes ?? [];
+        const prompts = data?.prompts ?? [];
         if (data === null || typeof data !== "object" || Array.isArray(data) ||
             !Array.isArray(clips) || !clips.every((clip) =>
               typeof clip?.id === "string" &&
@@ -32,7 +34,8 @@ class Store {
                 (typeof clip.text === "string" || isBrokenClipboardText(clip)))) &&
               Array.isArray(clip.tags) && clip.tags.every((tag) => typeof tag === "string")) ||
             !Array.isArray(notes) || !notes.every((note) =>
-              typeof note?.text === "string" && typeof note.checked === "boolean")) {
+              typeof note?.text === "string" && typeof note.checked === "boolean") ||
+            !Array.isArray(prompts) || !prompts.every(isPrompt)) {
           throw new Error("保存データの形式が不正です");
         }
       } catch {
@@ -48,18 +51,21 @@ class Store {
     }
     this.clips = (data.clips ?? []).filter((clip) => !isBrokenClipboardText(clip));
     this.notes = data.notes ?? [];
+    // An empty list means the user removed every prompt, so only a missing one gets the defaults.
+    this.prompts = data.prompts ?? [...DEFAULT_PROMPTS];
   }
 
-  #save(clips, notes) {
+  #save(clips, notes, prompts = this.prompts) {
     const temporary = path.join(this.directory, `.${randomUUID()}.tmp`);
     try {
-      fs.writeFileSync(temporary, JSON.stringify({ clips, notes }, null, 2), "utf8");
+      fs.writeFileSync(temporary, JSON.stringify({ clips, notes, prompts }, null, 2), "utf8");
       this.#renameWithRetry(temporary, this.path);
     } finally {
       fs.rmSync(temporary, { force: true });
     }
     this.clips = clips;
     this.notes = notes;
+    this.prompts = prompts;
   }
 
   // Windows ではウイルス対策等のロックで置換が一時的に EPERM/EBUSY になることがある。
@@ -146,6 +152,10 @@ class Store {
 
   saveNotes(notes) {
     this.#save(this.clips, notes);
+  }
+
+  savePrompts(prompts) {
+    this.#save(this.clips, this.notes, prompts);
   }
 }
 

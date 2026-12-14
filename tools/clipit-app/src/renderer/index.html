@@ -45,9 +45,20 @@
         <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）">貼り付け</button>
         <button id="quick-math-copy" hidden>答えをコピー</button>
         <button id="quick-calc" hidden>計算</button>
+        <button id="clean-button" type="button" popovertarget="clean-menu" hidden>整える ▾</button>
+        <button id="prompt-button" type="button" popovertarget="prompt-menu" hidden>指示を付ける ▾</button>
         <button id="formats-button" type="button" popovertarget="quick-formats" hidden>変換 ▾</button>
         <button id="edit-clip" title="ダブルクリックまたはF2で編集">編集</button>
         <button id="clip-more-button" type="button" popovertarget="clip-more">その他 ▾</button>
+        <div id="clean-menu" class="popover" popover role="group" aria-label="整えて貼り付け"></div>
+        <div id="prompt-menu" class="popover" popover role="group" aria-label="指示を付けて貼り付け">
+          <div id="prompt-list"></div>
+          <form id="prompt-form" class="row">
+            <input id="prompt-input" class="grow" placeholder="指示を入力" aria-label="指示" autocomplete="off" autofocus>
+            <button value="before" title="本文の前に付けて貼り付け（Enter）">前に</button>
+            <button value="after" title="本文の後に付けて貼り付け">後に</button>
+          </form>
+        </div>
         <div id="quick-formats" class="popover" popover role="group" aria-label="形式を選んでコピー">
           <strong>形式を選んでコピー</strong>
           <div id="quick-format-options" class="format-options"></div>
