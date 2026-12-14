@@ -19,7 +19,7 @@ const { sourceName } = require("./source-app");
 const { encodePanelState } = require("./panel-state");
 const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
 const { markdownToHtml } = require("./markdown-html");
-const { makeBugReport, validateBugReport } = require("./bug-report");
+const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -427,7 +427,10 @@ function start() {
         return clip.text;
       }));
     });
-    handle("report:copy", ({ text }) => writeClipboard(validateBugReport(text)));
+    handle("report:copy", ({ text: input, formatted }) => {
+      const { text, html } = prepareBugReportCopy(input, formatted);
+      return writeClipboard(text, undefined, html);
+    });
     handle("notes:copy", async ({ text }) => {
       if (typeof text !== "string" || !text.trim()) throw new Error("メモが空です。");
       await writeClipboard(text);

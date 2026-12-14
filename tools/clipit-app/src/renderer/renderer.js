@@ -463,6 +463,7 @@ byId("paste-in-order").onclick = perform(async () => {
 byId("compare-clips").onclick = perform(compareClips);
 const reportBody = byId("report-body");
 const copyReport = byId("copy-report");
+const copyReportFormatted = byId("copy-report-formatted");
 byId("report-selected").onclick = byId("report-clip").onclick = perform(async () => {
   const ids = picked.length ? picked.slice() : [selectedClip()?.id];
   const draft = await request(api.makeBugReport(ids));
@@ -475,19 +476,23 @@ byId("report-selected").onclick = byId("report-clip").onclick = perform(async ()
   reportBody.scrollTop = 0;
   status("");
 });
-copyReport.onclick = perform(async () => {
-  if (copyReport.disabled) return;
-  copyReport.disabled = true;
-  try {
-    await request(api.copyBugReport(reportBody.value));
-    status("報告本文をコピーしました。貼り付け先で Ctrl+V を押してください。");
-    if (activeView === "bug-report" && keepOpen.getAttribute("aria-pressed") !== "true") {
-      await request(api.hide());
+function copyReportBody(formatted) {
+  return perform(async () => {
+    if (copyReport.disabled) return;
+    copyReport.disabled = copyReportFormatted.disabled = true;
+    try {
+      await request(api.copyBugReport(reportBody.value, formatted));
+      status("報告本文をコピーしました。貼り付け先で Ctrl+V を押してください。");
+      if (activeView === "bug-report" && keepOpen.getAttribute("aria-pressed") !== "true") {
+        await request(api.hide());
+      }
+    } finally {
+      copyReport.disabled = copyReportFormatted.disabled = false;
     }
-  } finally {
-    copyReport.disabled = false;
-  }
-});
+  });
+}
+copyReport.onclick = copyReportBody(false);
+copyReportFormatted.onclick = copyReportBody(true);
 byId("paste-items").onclick = perform(() => request(api.pasteInOrder([selectedId])));
 byId("open-link").onclick = perform(() => request(api.openLink(selectedId)));
 byId("to-markdown").onclick = perform(async () => {

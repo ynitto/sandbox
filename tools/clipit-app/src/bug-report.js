@@ -1,6 +1,7 @@
 "use strict";
 
 const { formatOutput } = require("./formats");
+const { markdownToHtml } = require("./markdown-html");
 
 const MAX_SOURCE_LENGTH = 1024 * 1024;
 const MAX_REPORT_LENGTH = 2 * MAX_SOURCE_LENGTH;
@@ -44,4 +45,9 @@ function validateBugReport(text) {
   return text;
 }
 
-module.exports = { makeBugReport, validateBugReport };
+function prepareBugReportCopy(input, formatted = false) {
+  const text = validateBugReport(input);
+  return { text, html: formatted === true ? markdownToHtml(text) : undefined };
+}
+
+module.exports = { makeBugReport, validateBugReport, prepareBugReportCopy };

@@ -2,7 +2,7 @@
 
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { makeBugReport, validateBugReport } = require("../src/bug-report");
+const { makeBugReport, validateBugReport, prepareBugReportCopy } = require("../src/bug-report");
 
 test("bug report groups chosen logs in order and deduplicates URL-only copies", () => {
   const url = "https://example.invalid/issue/13?a=1&b=2";
@@ -39,4 +39,15 @@ test("bug report rejects invalid or oversize input; copy preserves the reviewed 
     assert.throws(() => validateBugReport(input));
   }
   assert.equal(validateBugReport("  確認済み\n"), "  確認済み\n");
+});
+
+test("report copy keeps Markdown as the fallback and only adds HTML on request", () => {
+  const draft = makeBugReport(["    Error: <script>sample</script>\n    at test"]);
+  assert.deepEqual(prepareBugReportCopy(draft), { text: draft, html: undefined });
+  const result = prepareBugReportCopy(draft, true);
+  assert.equal(result.text, draft);
+  assert.match(result.html, /<h2>期待した結果<\/h2>/);
+  assert.match(result.html, /<pre[^>]*>    Error: &lt;script&gt;sample&lt;\/script&gt;\n    at test/);
+  assert.doesNotMatch(result.html, /<script>/);
+  assert.throws(() => prepareBugReportCopy("bad\0text", true));
 });
