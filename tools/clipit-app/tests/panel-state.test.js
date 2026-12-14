@@ -214,7 +214,7 @@ for (const available of [true, false]) {
       assert.deepEqual((await api.getState()).clips, imageState.clips);
     });
 
-    if (available) await t.test("cleaning and prompts change the paste, not the history", async () => {
+    if (available) await t.test("cleaning and prompts add their result and keep the original", async () => {
       const prompt = { text: "以下を調べて", position: "before" };
       for (const [options, expected] of [
         [{ cleaner: "auto" }, "売上\t金額\r\nA\t42"],
@@ -222,20 +222,23 @@ for (const available of [true, false]) {
       ]) {
         visible = true;
         text = expected; // hide() checks that this reached the clipboard.
-        assert.equal(await api.paste(previousText.id, options), undefined);
+        const { id } = await api.paste(previousText.id, options);
         assert.equal(committedText, expected);
-        assert.equal(visible, false);
+        assert.equal(visible, true); // There is no window to paste into, so show the result.
+        const [newest, ...others] = (await api.getState()).clips;
+        assert.deepEqual([newest.id, newest.text], [id, expected]);
+        assert.ok(others.some(({ text: kept }) => kept === previousText.text));
+        assert.equal(await api.editText(previousText.text, options), expected);
       }
       await api.savePrompts([prompt]);
       const state = await api.getState();
       assert.deepEqual(state.prompts, [prompt]);
-      assert.deepEqual(state.clips, imageState.clips);
       assert.equal((await api.savePrompts([{ text: "", position: "before" }])).ok, false);
       visible = true;
       text = "";
     });
 
-    if (available) await t.test("Markdown code passes through format and clipboard IPC without modifying history", async () => {
+    if (available) await t.test("Markdown code passes through format and clipboard IPC and joins the history", async () => {
       const fence = "`".repeat(3);
       const source = "  <sample>\n" + fence + "\n";
       const expected = "~~~\n" + source + "~~~";
@@ -245,7 +248,7 @@ for (const available of [true, false]) {
       assert.equal(formatted, expected);
       await api.copyOutput(formatted);
       assert.equal(committedText, expected);
-      assert.deepEqual((await api.getState()).clips, imageState.clips);
+      assert.equal((await api.getState()).clips[0].text, expected);
     });
   });
 }

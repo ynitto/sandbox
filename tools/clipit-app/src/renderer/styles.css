@@ -73,8 +73,6 @@ section {
 }
 #filters-button { anchor-name: --filters-button; }
 #formats-button { anchor-name: --formats-button; }
-#clean-button { anchor-name: --clean-button; }
-#prompt-button { anchor-name: --prompt-button; }
 #clip-more-button { anchor-name: --clip-more-button; margin-left: auto; }
 button.filter-active { background: var(--selected); border-color: var(--accent); }
 .popover {
@@ -102,9 +100,9 @@ button.filter-active { background: var(--selected); border-color: var(--accent);
 #quick-formats strong { font-size: .9rem; padding: .15rem .25rem; }
 .format-options { display: grid; grid-template-columns: repeat(2, max-content); gap: .3rem; }
 #quick-tools { margin-top: .15rem; }
-#clean-menu, #prompt-menu { position-area: top span-right; position-try-fallbacks: flip-inline; margin-bottom: .22rem; }
-#clean-menu { position-anchor: --clean-button; }
-#prompt-menu { position-anchor: --prompt-button; width: min(40rem, calc(100vw - 1.5rem)); overflow: hidden; }
+/* Shared by the list and the text editor: the button that opened the menu is its anchor. */
+#clean-menu, #prompt-menu { position-area: top span-right; position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline; margin-block: .22rem; }
+#prompt-menu { width: min(40rem, calc(100vw - 1.5rem)); overflow: hidden; }
 #prompt-menu:popover-open { grid-template-rows: minmax(0, 1fr) auto; }
 #clean-menu:popover-open { gap: 0; padding: .3rem; }
 #prompt-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); column-gap: .5rem; min-height: 0; overflow: auto; }
@@ -192,7 +190,7 @@ button.filter-active { background: var(--selected); border-color: var(--accent);
   min-height: min(12rem, 45%);
   grid-template-rows: minmax(2.5rem, 1fr) auto;
   gap: .4rem;
-  flex: 1.15 0 auto;
+  flex: 1.6 0 0;
   min-width: 0;
   padding-top: .4rem;
   border-top: 1px solid var(--line);
@@ -203,7 +201,7 @@ button.filter-active { background: var(--selected); border-color: var(--accent);
   border: 1px solid var(--line);
   border-radius: 6px;
 }
-#preview { max-height: 14vh; }
+#preview { max-height: 45vh; }
 #details.image-details { flex: 2.7 0 auto; }
 #details.image-details #preview { max-height: 62vh; }
 #preview, pre, #answer, .note-text {

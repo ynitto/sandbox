@@ -151,7 +151,8 @@ function joinLines(text) {
 
 const ACTIONS = {
   auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text)))),
-  plain: (text) => tidySpace(removeMarkdown(removeLeftovers(removeInvisible(text)))),
+  // Dedent first: removing markers from an indented heading would hide the shared indentation.
+  plain: (text) => tidySpace(removeMarkdown(tidySpace(removeLeftovers(removeInvisible(text))))),
   emphasis: removeEmphasis,
   indent: alignIndent,
   join: joinLines,

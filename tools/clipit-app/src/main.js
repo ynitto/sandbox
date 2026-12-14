@@ -323,16 +323,22 @@ function start() {
       await writeClipboard(text);
       return addText(text);
     });
-    // cleaner and prompt change only what is pasted; the clip in the history stays as copied.
+    const editText = (text, { cleaner, prompt }) => {
+      let result = cleaner ? cleanText(text, cleaner) : text;
+      if (prompt) result = addPrompt(result, prompt);
+      if (!result.trim() && text.trim()) throw new Error("整えると空になるため、変更していません。");
+      return result;
+    };
+    handle("text:edit", ({ text, cleaner, prompt }) => {
+      if (typeof text !== "string" || !text.trim()) throw new Error("テキストを入力してください。");
+      return editText(text, { cleaner, prompt });
+    });
+    // cleaner and prompt add their result as a new clip; the original stays as copied.
     handle("clips:paste", async ({ id, cleaner, prompt }) => {
       if (pasting || !panel.isVisible()) return;
       const clip = clipById(id);
-      let { text } = clip;
-      if (clip.kind === "text") {
-        if (cleaner) text = cleanText(text, cleaner);
-        if (prompt) text = addPrompt(text, prompt);
-        if (!text.trim() && clip.text.trim()) throw new Error("整えると空になるため、貼り付けていません。");
-      }
+      const edited = clip.kind === "text" && Boolean(cleaner || prompt);
+      const text = edited ? editText(clip.text, { cleaner, prompt }) : clip.text;
       pasting = true;
       try {
         if (clip.kind === "image") {
@@ -342,6 +348,9 @@ function start() {
         } else {
           await writeClipboard(text);
         }
+        const result = edited ? addText(text) : null;
+        // Without a window to paste into, stay open so that the result can be seen.
+        if (result && !(helper && target !== null)) return { id: result.id };
         panel.hide();
         if (helper && target !== null) {
           try {
@@ -371,11 +380,12 @@ function start() {
     handle("tools:run", (input) => runTool(devkit, input));
     handle("tools:format-table", ({ table, format }) => formatTable(table, format));
     handle("tools:format", ({ text, format, command }) => formatOutput(text, format, command));
-    handle("tools:copy", ({ text }) => {
+    handle("tools:copy", async ({ text }) => {
       if (typeof text !== "string" || !text.trim() || text.includes("\0") || text.length > 8 * 1024 * 1024) {
         throw new Error("コピーできるテキストの結果がありません。");
       }
-      return writeClipboard(text);
+      await writeClipboard(text);
+      return addText(text);
     });
     handle("calc:copy-chart", ({ pngBase64 }) => {
       if (typeof pngBase64 !== "string" || pngBase64.length > 4 * 1024 * 1024) {

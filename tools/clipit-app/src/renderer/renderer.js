@@ -108,6 +108,8 @@ function selectView(id, back = "history", focus = true) {
   byId("tools").classList.toggle("text-editor", editing);
   byId("tool-picker").hidden = byId("tool-list").hidden = editing;
   byId("text-editor-actions").hidden = !editing;
+  // Shift+Enter cleans up only in the list; in the editor it is a line break.
+  for (const hint of byId("clean-menu").querySelectorAll("kbd")) hint.hidden = editing;
   if (panel === "tools") scheduleTool(0);
   byId("main").scrollTop = 0;
   updatePanelSize();
@@ -314,7 +316,7 @@ function performHistoryKey(event) {
   if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.shiftKey) {
     if (event.key === "Enter" && selectedClip()?.kind === "text") {
-      void perform(() => request(api.paste(selectedId, { cleaner: "auto" })))(event);
+      void perform(() => editOrPaste({ cleaner: "auto" }))(event);
     }
     return;
   }
@@ -359,6 +361,40 @@ byId("delete-clip").onclick = perform(() => request(api.deleteClip(selectedId)))
 byId("paste-clip").onclick = perform(() => request(api.paste(selectedId)));
 byId("edit-clip").onclick = perform(() => editClip(selectedClip()));
 
+// In the editor the text changes in place. In the list the result is pasted and becomes a new clip.
+async function editOrPaste(options) {
+  const done = options.prompt ? "指示を付けました。" : "整えました。";
+  if (activeView === "edit-text") {
+    const input = byId("stdin");
+    const text = await request(api.editText(input.value, options));
+    input.focus();
+    if (text === input.value) return status("整えるところはありませんでした。");
+    // Unlike assigning value, this keeps the change in the undo history.
+    input.select();
+    document.execCommand("insertText", false, text);
+    input.setSelectionRange(0, 0);
+    input.scrollTop = 0;
+    if (toolStale) startTool();
+    await toolDone;
+    return status(done + "Ctrl+Z で元に戻せます。");
+  }
+  const result = await request(api.paste(selectedId, options));
+  if (!result) return;
+  byId("search").value = "";
+  tags.value = "";
+  await refresh(result.id);
+  if (details.hidden) showDetails(true);
+  status(done + "コピー済みです。Ctrl+V で貼り付けてください。");
+}
+
+// Every copied result also appears at the front of the list.
+async function copyResult(text) {
+  const clip = await request(api.copyOutput(text));
+  // A value copied in the calculator must not replace what the calculator shows.
+  if (activeView === "calc") lastMathClip = clip.id;
+  await refresh(clip.id);
+}
+
 function renderPrompts() {
   byId("prompt-list").replaceChildren(...prompts.map((prompt) => {
     const row = document.createElement("div");
@@ -370,7 +406,7 @@ function renderPrompts() {
     position.className = "prompt-position";
     position.textContent = prompt.position === "before" ? "前" : "後";
     use.append(position, prompt.text);
-    use.onclick = perform(() => request(api.paste(selectedId, { prompt })));
+    use.onclick = perform(() => editOrPaste({ prompt }));
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "remove-prompt";
@@ -388,13 +424,12 @@ byId("prompt-form").onsubmit = perform(async (event) => {
   const input = byId("prompt-input");
   const prompt = { text: input.value.trim(), position: event.submitter?.value ?? "before" };
   if (!prompt.text) return input.focus();
-  const id = selectedId;
   if (!prompts.some(({ text, position }) => text === prompt.text && position === prompt.position)) {
     await request(api.savePrompts([...prompts, prompt]));
   }
   input.value = "";
   closePopover("prompt-menu");
-  await request(api.paste(id, { prompt }));
+  await editOrPaste({ prompt });
 });
 
 async function editClip(clip) {
@@ -610,7 +645,7 @@ const METRICS = [
 const metricValue = (value) => typeof value === "object" ? value?.value : value;
 
 async function copyMathValue(value, collapse = false) {
-  await request(api.copyOutput(String(value)));
+  await copyResult(String(value));
   status("計算・集計結果をコピーしました。");
   if (collapse && keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
 }
@@ -1109,7 +1144,7 @@ byId("tool-form").onsubmit = perform(async () => {
   if (showFirst) return;
   const text = await toolOutput();
   if (!text?.trim()) return;
-  await request(api.copyOutput(text));
+  await copyResult(text);
   countUsage();
   status("貼り付け用にコピーしました。");
   if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
@@ -1209,7 +1244,7 @@ async function loadTools() {
       hint.textContent = key;
       button.append(hint);
     }
-    button.onclick = perform(() => request(api.paste(selectedId, { cleaner: id })));
+    button.onclick = perform(() => editOrPaste({ cleaner: id }));
     return button;
   }));
   byId("quick-format-options").replaceChildren(...result.formats.map(({ id, label }) => {
@@ -1218,7 +1253,7 @@ async function loadTools() {
     button.textContent = label;
     button.onclick = perform(async () => {
       const text = await request(api.formatOutput(selectedClip().text, id));
-      await request(api.copyOutput(text));
+      await copyResult(text);
       status("貼り付け用にコピーしました。");
       if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
     });
@@ -1247,7 +1282,7 @@ async function refresh(preferredId, revealLatest = false) {
       const isNewCapture = capture && capture.version > seenCaptureVersion;
       if (isNewCapture) seenCaptureVersion = capture.version;
       const nextCapture = activeView === "history" && details.hidden && isNewCapture ? capture.id : null;
-      const revealId = reveal ? state.clips.find(({ id }) => id === capture?.id)?.id ?? state.clips[0]?.id : null;
+      const revealId = reveal ? state.clips[0]?.id : null;
       if (reveal || preferredClip || nextCapture || JSON.stringify(state.clips) !== JSON.stringify(clips) || !tags.options.length) {
         clips = state.clips;
         renderHistory(revealId ?? preferredClip ?? nextCapture ?? selectedId);
