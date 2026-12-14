@@ -109,7 +109,10 @@ function selectView(id, back = "history", focus = true) {
 }
 
 function updatePanelSize() {
-  void perform(() => request(api.setExpanded(activeView !== "history" || !details.hidden)))();
+  // The calculator needs less room than the table statistics and the other tools.
+  const size = activeView === "history" ? (details.hidden ? "compact" : "expanded") :
+    activeView === "calc" && byId("table-stats").hidden ? "medium" : "expanded";
+  void perform(() => request(api.setExpanded(size)))();
 }
 
 byId("back").onclick = () => selectView(backView);
@@ -579,6 +582,7 @@ function showExpression() {
   byId("calc-body").hidden = false;
   byId("table-stats").hidden = true;
   byId("manual-math").hidden = true;
+  updatePanelSize();
 }
 
 function renderTableStats() {
@@ -635,6 +639,7 @@ function applyMath(context) {
   } else {
     byId("calc-form").hidden = byId("calc-body").hidden = true;
     byId("manual-math").hidden = byId("table-stats").hidden = false;
+    updatePanelSize();
     const picker = byId("stat-column");
     const previous = newClip ? null : picker.value;
     picker.replaceChildren(...data.columns.map(({ id, label }) => new Option(label, id)));
