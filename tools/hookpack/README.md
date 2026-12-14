@@ -69,6 +69,7 @@ python <設定ルート>/tools/hookpack/runtime/hook_dispatch.py ack knowledge-s
 - 判定に失敗したら止めずに通します（goalie のフックとは逆）。ネットワークには出ず、LLM も呼びません。
 - 実機では未検証です（Copilot アプリでの開始時の注入、goalie のフックと並べたときの止まり方、セッションの識別）。
   Kiro CLI には未対応です。
+- ランタイムは未対応ですが、Kiro V3 の定義変換と対応状況は [Kiro V3 互換](docs/kiro-v3-compat.md) を参照してください。
 
 ## テスト
 

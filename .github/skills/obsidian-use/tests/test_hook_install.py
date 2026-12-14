@@ -39,6 +39,18 @@ class KiroHooksTest(unittest.TestCase):
         self.assertEqual(inst.add_kiro_hooks(json.loads(json.dumps(added)), inst.KIRO_V2_HOOKS, "kiro-v2"), added)
         self.assertEqual(inst.remove_marked(added["hooks"]), {"stop": [other]})
 
+    def test_v3_hook_files_use_v1_schema(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            rec = {}
+            with mock.patch.object(inst, "agent_home", return_value=home), \
+                    mock.patch.object(inst, "kiro_setting", return_value=""), \
+                    mock.patch.object(inst, "_run", return_value=(0, "")), \
+                    mock.patch.object(inst, "builtin_agent", return_value={"name": inst.PLUGIN}):
+                inst.install_kiro(rec, v3=True)
+            stop = json.loads((home / "hooks" / f"{inst.PLUGIN}-Stop.json").read_text(encoding="utf-8"))
+            self.assertEqual(stop["version"], "v1")
+
 
 class InstallFlowTest(unittest.TestCase):
     def setUp(self):

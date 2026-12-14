@@ -95,6 +95,7 @@ class KiroTest(_Home):
         files = sorted(Path(f).name for f in rec["v3_hooks"])
         self.assertEqual(files, sorted(f"moltbook-retro-{t}.json" for t in ri.KIRO_V3_HOOKS))
         stop = json.loads((self.root / "agent" / "hooks" / "moltbook-retro-Stop.json").read_text(encoding="utf-8"))
+        self.assertEqual(stop["version"], "v1")
         self.assertIn("stop --client kiro-v3", stop["hooks"][0]["action"]["command"])
         ri.uninstall_kiro(rec)
         self.assertEqual(list((self.root / "agent" / "hooks").iterdir()), [])

@@ -231,7 +231,7 @@ def install_kiro(rec: dict, v3: bool) -> list[str]:
         files = []
         for trigger, entry in KIRO_V3_HOOKS.items():
             f = agent_home("kiro") / "hooks" / f"{PLUGIN}-{trigger}.json"
-            _save(f, {"version": "1", "hooks": [{
+            _save(f, {"version": "v1", "hooks": [{
                 "name": f"{PLUGIN}-{trigger}", "trigger": trigger, "enabled": True, "timeout": 10,
                 "action": {"type": "command", "command": hook_command("kiro", entry, "kiro-v3")}}]})
             files.append(str(f))
