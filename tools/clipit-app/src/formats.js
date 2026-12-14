@@ -1,5 +1,7 @@
 "use strict";
 
+const { markdownRows, asciidocRows } = require("./markup-tables");
+
 const FORMATS = Object.freeze([
   { id: "raw", label: "そのまま" },
   { id: "json", label: "JSON（整形）" },
@@ -8,10 +10,11 @@ const FORMATS = Object.freeze([
   { id: "tsv", label: "TSV（表計算向け）" },
   { id: "csv", label: "CSV" },
   { id: "markdown-table", label: "Markdown表" },
+  { id: "asciidoc-table", label: "AsciiDoc表" },
   { id: "markdown-code", label: "Markdownコードブロック" },
 ]);
 
-const dataError = "表にするには、JSONの配列・オブジェクト、または列数がそろったCSV／TSVが必要です。";
+const dataError = "表にするには、JSONの配列・オブジェクト、Markdown／AsciiDocの表、または列数がそろったCSV／TSVが必要です。";
 const isRawNumber = (item) => JSON.isRawJSON?.(item) === true;
 const isRecord = (item) => item !== null && typeof item === "object" && !Array.isArray(item) && !isRawNumber(item);
 const cell = (value) => value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -81,13 +84,18 @@ function delimitedRows(text, separator) {
   return rows;
 }
 
+// Markup tables have explicit structure, so try them before guessing a delimiter.
+function textRows(text) {
+  return markdownRows(text) ?? asciidocRows(text) ?? delimitedRows(text, "\t") ?? delimitedRows(text, ",");
+}
+
 function readTable(input) {
   const text = input.replace(/^\uFEFF/, "");
   let value;
   try { value = parseJson(text); }
   catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    const rows = delimitedRows(text, "\t") ?? delimitedRows(text, ",");
+    const rows = textRows(text);
     if (rows) return rows;
     throw new Error(dataError);
   }
@@ -113,8 +121,8 @@ function jsonLines(text) {
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     const table = text.replace(/^\uFEFF/, "");
-    const rows = delimitedRows(table, "\t") ?? delimitedRows(table, ",");
-    if (!rows) throw new Error("JSON Linesには、有効なJSONか、ヘッダー付きのCSV／TSVが必要です。");
+    const rows = textRows(table);
+    if (!rows) throw new Error("JSON Linesには、有効なJSONか、ヘッダー付きの表（CSV／TSV／Markdown／AsciiDoc）が必要です。");
     const [header, ...data] = rows;
     const names = header.map((name) => name.trim());
     if (names.some((name) => !name) || new Set(names).size !== names.length) {
@@ -141,6 +149,13 @@ function markdownCode(text) {
   return `${fence}\n${text}${newline}${fence}`;
 }
 
+// cols and header are explicit, so a cell with line breaks cannot change the column count.
+function asciidocTable(rows) {
+  const escape = (value) => value.replaceAll("|", "\\|").replace(/[ \t]*(\r\n|\r|\n)/g, " +\n");
+  const line = (row) => row.map((value) => value ? "| " + escape(value) : "|").join(" ");
+  return [`[cols="${rows[0].length}*",options="header"]`, "|===", ...rows.map(line), "|==="].join("\n");
+}
+
 function formatOutput(text, format, command) {
   if (typeof text !== "string" || text.includes("\0")) throw new Error("コピーできるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("変換するテキストが大きすぎます。");
@@ -158,8 +173,9 @@ function formatOutput(text, format, command) {
     }
     return JSON.stringify(parsed, null, format === "json" ? 2 : 0);
   }
-  if (!["tsv", "csv", "markdown-table"].includes(format)) throw new Error("出力形式が不明です。");
+  if (!["tsv", "csv", "markdown-table", "asciidoc-table"].includes(format)) throw new Error("出力形式が不明です。");
   const rows = readTable(text);
+  if (format === "asciidoc-table") return asciidocTable(rows);
   if (format === "markdown-table") {
     const escape = (value) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
       .replaceAll("\\", "\\\\").replaceAll("|", "\\|").replace(/\r\n|\r|\n/g, "<br>");

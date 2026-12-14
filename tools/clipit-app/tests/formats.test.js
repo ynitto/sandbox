@@ -102,3 +102,53 @@ test("Markdown code chooses a fence that cannot be closed by pasted text", () =>
   assert.throws(() => formatOutput(" \n\t", "markdown-code"), /テキストがありません/);
   assert.throws(() => formatOutput("binary\0", "markdown-code"), /テキスト/);
 });
+
+test("Markdown tables become TSV for Excel, decoding escapes ClipIt writes", () => {
+  const source = "\n| 品名 | 説明 |  数量 |\n|:---|---|--:|\n| A\\|B | 1行目<br>2行目 | 1,500 |\n| &lt;x&gt; &amp; \\*y\\* | | 3 |\n\n";
+  assert.equal(formatOutput(source, "tsv"), '品名\t説明\t数量\r\nA|B\t"1行目\n2行目"\t1,500\r\n<x> & *y*\t\t3');
+  const written = formatOutput('a\tb\r\nx|y\t"p\nq"', "markdown-table");
+  assert.equal(formatOutput(written, "tsv"), 'a\tb\r\nx|y\t"p\nq"');
+  // GFM: optional outer pipes, missing cells are empty and extra cells are dropped.
+  assert.equal(formatOutput("a | b\n--- | ---\n1 |\n2 | 3 | 4", "csv"), "a,b\r\n1,\r\n2,3");
+  assert.equal(formatOutput("| 1列 |\n|---|\n| x |", "tsv"), "1列\r\nx");
+  assert.throws(() => formatOutput("見出し\n---\n本文", "tsv"), /Markdown/);
+  assert.throws(() => formatOutput("| a | b |\n| --- |\n| 1 | 2 |", "tsv"), /列数/);
+});
+
+test("Markdown tables keep commas inside cells instead of being read as CSV", () => {
+  assert.equal(formatOutput("| 住所 | 金額 |\n|---|---|\n| 東京, 港区 | 1,000 |", "tsv"), "住所\t金額\r\n東京, 港区\t1,000");
+});
+
+test("AsciiDoc tables become TSV, including specs, spans and multi-line cells", () => {
+  const source = [
+    ".売上",
+    '[cols="1,2,1",options="header"]',
+    "|===",
+    "|地域 |担当 |金額",
+    "",
+    "|東 |山田 +",
+    "佐藤",
+    "|100",
+    "2+^|小計 |300",
+    "|西 a|`a\\|b`",
+    "|200",
+    "|===",
+  ].join("\n");
+  assert.equal(formatOutput(source, "tsv"),
+    '地域\t担当\t金額\r\n東\t"山田\n佐藤"\t100\r\n小計\t\t300\r\n西\t`a|b`\t200');
+  // Without cols, the first line sets the width; one cell per line still works.
+  assert.equal(formatOutput("|===\n| a | b\n\n| 1\n| 2\n| 3 | 4\n|===", "tsv"), "a\tb\r\n1\t2\r\n3\t4");
+  assert.equal(formatOutput("|===\n| a | b\n.2+| x | y\n| z\n|===", "tsv"), "a\tb\r\nx\ty\r\n\tz");
+  assert.equal(formatOutput("|===\n| a | b | c\n3*| -\n|===", "csv"), "a,b,c\r\n-,-,-");
+  assert.equal(formatOutput('[%header,format=csv]\n,===\n名前,"メモ"\nA,B\n,===', "tsv"), "名前\tメモ\r\nA\tB");
+  assert.equal(formatOutput(":===\na:b\nc:d\n:===", "tsv"), "a\tb\r\nc\td");
+  assert.throws(() => formatOutput("|===\n| a | b\n", "tsv"), /AsciiDoc/);
+});
+
+test("Excel tables copy as AsciiDoc tables that read back unchanged", () => {
+  const excel = '品名\t数量\r\nA|B\t1\r\n"1行目\n2行目"\t\r\n';
+  const written = formatOutput(excel, "asciidoc-table");
+  assert.equal(written, '[cols="2*",options="header"]\n|===\n| 品名 | 数量\n| A\\|B | 1\n| 1行目 +\n2行目 |\n|===');
+  assert.equal(formatOutput(written, "tsv"), '品名\t数量\r\nA|B\t1\r\n"1行目\n2行目"\t');
+  assert.equal(formatOutput(written, "jsonl"), '{"品名":"A|B","数量":"1"}\n{"品名":"1行目\\n2行目","数量":""}\n');
+});
