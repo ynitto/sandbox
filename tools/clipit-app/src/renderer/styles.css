@@ -275,6 +275,17 @@ canvas {
 #tool-output .result { background: var(--selected); }
 #run-tool { margin-left: auto; }
 pre { margin: .25rem 0; }
+#report-hint { margin: 0; color: var(--subtle); font-size: .9rem; }
+#report-body {
+  flex: 1;
+  min-height: 4rem;
+  padding: .5rem;
+  resize: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: Canvas;
+  line-height: 1.45;
+}
 #compare-body { flex: 1; }
 #compare-body table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 #compare-body th { position: sticky; top: 0; background: var(--surface); text-align: start; font-size: .9rem; color: var(--subtle); }

@@ -19,3 +19,4 @@ require("./rich-text.test");
 require("./mask-paths.test");
 require("./search.test");
 require("./diff.test");
+require("./bug-report.test");
