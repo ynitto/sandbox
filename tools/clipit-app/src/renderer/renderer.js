@@ -22,11 +22,18 @@ let editingId = null;
 let savingNotes = false;
 let activeView = "history";
 let backView = "history";
-let commands = [];
-let toolResult;
-let formattedOutput;
-let formatRequest = 0;
-let toolBusy = false;
+let tools = [];
+let tool = null;
+let toolClip;
+let toolView = null;
+let toolStale = false;
+let toolVersion = 0;
+let toolTimer;
+let toolDone = Promise.resolve();
+let toolSource = 0;
+let inputFirst = false;
+// Each entry is the whole table after one "add column", so undo simply drops the last one.
+let tableSteps = [];
 let pointer = null;
 let refreshing = false;
 let refreshPending = false;
@@ -97,13 +104,13 @@ function selectView(id, back = "history", focus = true) {
   byId("workspaces-button").hidden = !history;
   byId("back").title = VIEW_NAMES[back] + "に戻る（Esc）";
   byId("tools").classList.toggle("text-editor", editing);
-  byId("command-option").hidden = editing;
+  byId("tool-picker").hidden = byId("tool-list").hidden = editing;
   byId("text-editor-actions").hidden = !editing;
-  if (panel === "tools") updateUsage();
+  if (panel === "tools") scheduleTool(0);
   byId("main").scrollTop = 0;
   updatePanelSize();
   if (focus) {
-    const target = { history: "search", notes: "note-input", tools: "command", "edit-text": "stdin" }[id] ?? "back";
+    const target = { history: "search", notes: "note-input", tools: "tool-search", "edit-text": "stdin" }[id] ?? "back";
     byId(target).focus({ preventScroll: true });
   }
 }
@@ -117,7 +124,7 @@ function updatePanelSize() {
 
 byId("back").onclick = () => selectView(backView);
 for (const button of byId("workspaces").querySelectorAll("button[data-view]")) {
-  button.onclick = () => selectView(button.dataset.view);
+  button.onclick = () => button.dataset.view === "tools" ? openTools() : selectView(button.dataset.view);
 }
 
 byId("hide").onclick = perform(() => request(api.hide()));
@@ -174,9 +181,7 @@ function updateActions() {
   for (const id of ["translate", "quick-note", "formats-button"]) byId(id).hidden = !isText;
   for (const id of ["ocr", "open-paint"]) byId(id).hidden = !isImage;
   byId("quick-note").disabled = byId("editor-note").disabled = savingNotes;
-  byId("editor-calc").disabled = toolBusy;
-  byId("formats-button").disabled = toolBusy || !byId("output-format").options.length;
-  byId("quick-tools").disabled = toolBusy;
+  byId("formats-button").disabled = !byId("output-format").options.length;
   const data = mathContext?.clip.id === clip?.id ? mathContext?.data : null;
   const quickCalc = byId("quick-calc");
   quickCalc.hidden = !isText || !data;
@@ -349,7 +354,11 @@ byId("edit-clip").onclick = perform(() => editClip(selectedClip()));
 
 async function editClip(clip) {
   if (clip?.kind === "image") return request(api.annotate(clip.id));
-  if (clip?.kind === "text" && prepareClipConversion("raw", clip)) selectView("edit-text");
+  if (clip?.kind !== "text") return;
+  byId("stdin").value = clip.text;
+  byId("output-format").value = "raw";
+  toolClip = undefined;
+  selectView("edit-text");
 }
 async function openClipMath(clip, source, back = "history") {
   if (clip?.kind !== "text" || !clip.text.trim()) return;
@@ -388,23 +397,7 @@ byId("quick-note").onclick = perform(() =>
 byId("editor-note").onclick = perform(() =>
   addToNotes(byId("stdin").value, "編集中のテキストをメモに追加しました。"));
 
-function prepareClipConversion(format, clip = selectedClip()) {
-  if (clip?.kind !== "text" || toolBusy) return false;
-  if (!byId("output-format").options.length) return false;
-  byId("stdin").value = clip.text;
-  byId("command").value = "";
-  byId("output-format").value = format ?? (/^\s*(?:\[|\{)/.test(clip.text) ? "json" :
-    clip.text.includes("\t") ? "tsv" : "raw");
-  clearToolOutput();
-  updateUsage();
-  return true;
-}
-
-byId("quick-tools").onclick = () => {
-  if (!prepareClipConversion()) return;
-  selectView("edit-text");
-  byId("output-format").focus();
-};
+byId("quick-tools").onclick = () => openTools(true);
 
 async function saveText(text, message, reveal = false) {
   const clip = await request(api.addText(text));
@@ -654,7 +647,7 @@ function applyMath(context) {
 
 async function offerMath(clip, source, explicit = false, hasHeader) {
   if (clip?.kind !== "text" || (!explicit && (lastMathClip === clip.id ||
-      (activeView === "calc" && backView === "edit-text")))) return;
+      (activeView === "calc" && backView !== "history")))) return;
   lastMathClip = clip.id;
   const version = ++mathVersion;
   try {
@@ -799,193 +792,382 @@ byId("expression").onkeydown = (event) => {
 byId("calc-form").onsubmit = perform(() => calculate("copy"));
 byId("copy-equation").onclick = perform(() => calculate("equation"));
 
-function splitArguments(text) {
-  const args = [];
-  let token = "";
-  let quote = "";
-  let started = false;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    const next = text[i + 1];
-    if (char === "\\" && quote !== "'" && next &&
-        (next === quote || (!quote && (/\s/.test(next) || next === '"' || next === "'")))) {
-      token += next;
-      i++;
-      started = true;
-    } else if (quote) {
-      if (char === quote) quote = "";
-      else token += char;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-      started = true;
-    } else if (/\s/.test(char)) {
-      if (started) args.push(token);
-      token = "";
-      started = false;
-    } else {
-      token += char;
-      started = true;
-    }
-  }
-  if (quote) throw new Error("引数のクォートが閉じていません。");
-  if (started) args.push(token);
-  return args;
-}
+const SHOWN_ROWS = 200;
+const builtTable = () => tableSteps.at(-1) ?? null;
+const usage = JSON.parse(localStorage.getItem("tool-usage") ?? "{}");
 
-function updateUsage() {
-  const name = byId("command").value;
-  const command = commands.find((command) => command.name === name);
-  const example = command?.example ?? "";
-  byId("usage").textContent = command?.usage ?? "";
-  byId("tool-example").textContent = example;
-  byId("tool-example-row").hidden = !example;
-  byId("tool-options").hidden = !command;
-  const editing = activeView === "edit-text";
-  byId("stdin").placeholder = editing ? "選んだテキストを編集" :
-    command ? "コマンドへの標準入力（必要な場合）" : "変換するデータを入力";
-  byId("run-tool").textContent = command ? "実行してコピー" :
-    editing && byId("output-format").value === "raw" ? "コピー" : "変換してコピー";
-}
+// Hiragana, full-width and upper-case spellings all find the same tool.
+const searchKey = (text) => text.normalize("NFKC").toLowerCase()
+  .replace(/[ぁ-ゖ]/g, (char) => String.fromCharCode(char.charCodeAt(0) + 0x60));
 
-function clearToolOutput() {
-  formatRequest++;
-  toolResult = formattedOutput = undefined;
-  byId("tool-output").hidden = true;
-  byId("copy-tool").disabled = byId("save-tool").disabled = true;
-  status("");
-}
-
-byId("command").onchange = () => { clearToolOutput(); updateUsage(); };
-byId("stdin").oninput = byId("argv").oninput = clearToolOutput;
-byId("fill-example").onclick = () => {
-  const select = byId("command");
-  const command = commands.find(({ name }) => name === select.value);
-  if (!command?.example) return;
-
-  const invocation = `devkit ${command.name}`;
-  const prefix = invocation + " ";
-  if (command.example !== invocation && !command.example.startsWith(prefix)) return;
-
-  select.value = command.name;
-  byId("argv").value = command.example.slice(prefix.length);
-  clearToolOutput();
-};
-
-async function renderOutput() {
-  const generation = ++formatRequest;
-  const result = toolResult;
-  formattedOutput = undefined;
-  byId("copy-tool").disabled = byId("save-tool").disabled = true;
-  if (!result) return;
-  const diagnostics = byId("tool-diagnostics");
-  byId("tool-output").hidden = false;
-  byId("stdout").textContent = "";
-  diagnostics.hidden = result.code === 0 && !result.stderr;
-  diagnostics.open = result.code !== 0;
-  byId("exit-code").textContent = result.code;
-  byId("stderr").textContent = result.stderr;
-  if (result.code !== 0) {
-    status("処理が失敗したため、クリップボードは変更していません。");
-    return;
-  }
-  if (!result.stdout.trim()) {
-    status("コピーできる結果がありません。");
-    return;
-  }
-  try {
-    const text = await request(api.formatOutput(result.stdout, byId("output-format").value, result.command));
-    if (generation !== formatRequest) return;
-    formattedOutput = text;
-    byId("stdout").textContent = text;
-    byId("copy-tool").disabled = byId("save-tool").disabled = !text.trim();
-    status("");
-  } catch (error) {
-    if (generation === formatRequest) status(error.message + " クリップボードは変更していません。");
-  }
-}
-
-async function copyToolOutput() {
-  if (!formattedOutput?.trim()) return;
-  await request(api.copyOutput(formattedOutput));
-  status("貼り付け用にコピーしました。");
-  if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
-}
-
-async function runTool(copy) {
-  if (toolBusy) return;
-  clearToolOutput();
-  const name = byId("command").value;
-  const argv = name ? splitArguments(byId("argv").value) : [];
-  const stdin = byId("stdin").value;
-  toolBusy = true;
-  updateActions();
-  byId("tool-fields").disabled = true;
-  status(name ? "コマンドを実行しています…" : "データを変換しています…");
-  try {
-    toolResult = name ? { ...await request(api.runCommand(name, argv, stdin)), command: name } :
-      { code: 0, stdout: stdin, stderr: "" };
-    await renderOutput();
-    if (copy) await copyToolOutput();
-  } finally {
-    toolBusy = false;
-    byId("tool-fields").disabled = false;
-    updateActions();
-  }
-}
-byId("tool-form").onsubmit = perform(() => runTool(true));
-byId("tool-form").onkeydown = (event) => {
-  if (!event.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey) &&
-      !byId("tool-fields").disabled) {
-    void perform(() => runTool(true))(event);
-  }
-};
-byId("preview-tool").onclick = perform(() => runTool(false));
-byId("output-format").onchange = perform(async () => {
-  updateUsage();
-  await renderOutput();
-});
-byId("copy-tool").onclick = perform(copyToolOutput);
-byId("save-tool").onclick = perform(async () => {
-  if (formattedOutput?.trim()) await saveText(formattedOutput, "変換結果を履歴に追加しました。");
-});
-
-async function loadCommands() {
-  try {
-    const result = await request(api.listCommands());
-    commands = result.commands;
-    byId("tool-reason").textContent = result.reason ?? "";
-    const convert = new Option("入力データの形式を変換", "");
-    const groups = [
-      { label: "データ生成", names: ["uuid", "ulid", "pw", "qr"] },
-      { label: "加工・変換", names: ["json", "yaml", "table", "case", "b64", "b32", "lines", "url"] },
+function foundTools() {
+  const terms = searchKey(byId("tool-search").value).split(/\s+/).filter(Boolean);
+  const rank = (item) => {
+    const label = searchKey(item.label);
+    return [
+      terms.length && item.kind === "command" ? 1 : 0,
+      terms.length && label.startsWith(terms[0]) ? 0 : terms.every((term) => label.includes(term)) ? 1 : 2,
+      !terms.length && inputFirst && item.kind === "generate" ? 1 : 0,
+      -(usage[item.id] ?? 0),
     ];
-    const items = [convert];
-    const appendGroup = (label, entries) => {
-      if (!entries.length) return;
-      const group = document.createElement("optgroup");
-      group.label = label;
-      group.append(...entries.map(({ name, help }) => new Option(name + " — " + help, name)));
-      items.push(group);
+  };
+  return tools.filter((item) => {
+    const text = searchKey(item.label + " " + item.words);
+    return terms.every((term) => text.includes(term));
+  }).map((item) => ({ item, rank: rank(item) })).sort((a, b) => {
+    const index = a.rank.findIndex((value, i) => value !== b.rank[i]);
+    return index < 0 ? 0 : a.rank[index] - b.rank[index];
+  }).map(({ item }) => item);
+}
+
+function renderToolList(next) {
+  const found = foundTools();
+  const rows = found.map((item) => {
+    const row = document.createElement("div");
+    row.className = "tool-item";
+    row.id = "tool-" + item.id;
+    row.setAttribute("role", "option");
+    row.textContent = item.label;
+    row.title = item.title ?? item.label;
+    row.onclick = () => {
+      selectTool(item);
+      (byId("tool-fields").querySelector("input") ?? byId("tool-search")).focus();
     };
-    for (const { label, names } of groups) appendGroup(label, commands.filter(({ name }) => names.includes(name)));
-    appendGroup("その他のdevkitコマンド", commands.filter(({ name }) => !groups.some(({ names }) => names.includes(name))));
-    byId("command").replaceChildren(...items);
-    byId("output-format").replaceChildren(...result.formats.map(({ id, label }) => new Option(label, id)));
-    byId("quick-format-options").replaceChildren(...result.formats.map(({ id, label }) => {
+    return row;
+  });
+  if (!rows.length) {
+    const empty = document.createElement("p");
+    empty.textContent = "一致するツールがありません。";
+    rows.push(empty);
+  }
+  byId("tool-list").replaceChildren(...rows);
+  byId("tool-list").scrollTop = 0;
+  selectTool(next === undefined ? found[0] ?? null : next);
+}
+
+function selectTool(next) {
+  const changed = tool?.id !== next?.id;
+  tool = next;
+  for (const row of byId("tool-list").children) {
+    const selected = Boolean(tool) && row.id === "tool-" + tool.id;
+    row.setAttribute("aria-selected", selected);
+    if (selected) row.scrollIntoView({ block: "nearest" });
+  }
+  for (const id of ["tool-search", "tool-list"]) {
+    if (tool) byId(id).setAttribute("aria-activedescendant", "tool-" + tool.id);
+    else byId(id).removeAttribute("aria-activedescendant");
+  }
+  if (changed) renderToolFields();
+  scheduleTool(0);
+}
+
+function renderToolFields() {
+  byId("tool-fields").replaceChildren(...(tool?.fields ?? []).map((field) => {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.name = field.id;
+    input.type = field.type ?? "text";
+    if (field.type === "number") Object.assign(input, { min: field.min, max: field.max, step: 1 });
+    input.value = field.value ?? "";
+    input.placeholder = field.placeholder ?? "";
+    input.autocomplete = "off";
+    input.classList.toggle("wide", Boolean(field.wide));
+    input.oninput = () => scheduleTool();
+    label.append(field.label, input);
+    return label;
+  }));
+}
+
+function toolFormat() {
+  return activeView === "tools" && tool?.kind === "format" ? "raw" : byId("output-format").value;
+}
+
+// What the copy button hands over: the table being built, the new column, or plain text.
+function toolResultTable() {
+  const table = activeView === "tools" ? builtTable() : null;
+  if (!toolView?.cells) return toolView ? null : table;
+  return [...(table ?? []), toolView];
+}
+
+function updateTools() {
+  const editing = activeView === "edit-text";
+  const table = editing ? null : builtTable();
+  const takesText = editing || !tool || tool.kind !== "generate";
+  const result = toolResultTable();
+  const lines = !editing && !table && toolView?.cells && toolView.base.length && toolView.cells.length > 1;
+  const typing = document.activeElement === byId("stdin");
+  byId("stdin").hidden = Boolean(table) || !takesText || Boolean(lines && !typing);
+  byId("stdin").placeholder = tool?.kind === "command" && !editing ? "標準入力（必要な場合）" : "変換するデータを入力";
+  byId("format-option").hidden = !editing && tool?.kind === "format";
+  byId("by-line-option").hidden = editing || Boolean(table) || tool?.kind !== "each" || tool.id === "input" ||
+    !byId("stdin").value.trim().includes("\n") || toolView?.base?.length > 1;
+  const countField = byId("tool-fields").querySelector('input[name="count"]');
+  if (countField) countField.parentElement.hidden = Boolean(table);
+  byId("add-column").hidden = editing;
+  byId("add-column").disabled = !toolView?.cells;
+  byId("undo-column").hidden = byId("tool-stats").hidden = !table;
+  const waiting = !editing && tool?.live === false && toolStale;
+  const copyable = result || (toolView?.text?.trim() && !toolView.code);
+  byId("save-tool").disabled = !copyable || waiting;
+  byId("run-tool").disabled = !copyable && !waiting;
+  byId("run-tool").textContent = waiting ? "実行" : editing ? toolFormat() === "raw" ? "コピー" : "変換してコピー" :
+    table && result ? "表をコピー" : "結果をコピー";
+
+  const output = byId("tool-output");
+  if (editing && toolFormat() === "raw") output.hidden = true;
+  else if (result && (table || result.length > 1 || lines || result[0].cells.length > 1)) {
+    const base = table ?? (lines ? toolView.base : []);
+    output.replaceChildren(resultTable(base, toolView?.cells ? toolView : null, Boolean(lines) && base.length === 1));
+    output.hidden = false;
+  } else {
+    const text = document.createElement("pre");
+    // A devkit command is the one case where the user has to know the arguments.
+    const help = !toolView && !editing && tool?.kind === "command" ? tool.title : "";
+    text.textContent = result ? result[0].cells[0] : toolView?.text ?? help;
+    output.replaceChildren(text);
+    output.hidden = !toolView && !result && !help;
+  }
+}
+
+function resultTable(base, added, editable) {
+  const columns = added ? [...base, added] : base;
+  const size = columns[0].cells.length;
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const [index, { label }] of columns.entries()) {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    if (index < base.length) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
-      button.onclick = perform(async () => {
-        if (prepareClipConversion(id)) await runTool(true);
-      });
-      return button;
-    }));
-    byId("tool-fields").disabled = false;
-    updateUsage();
-    updateActions();
-  } catch (error) {
-    byId("tool-reason").textContent = error.message;
+      if (editable) {
+        button.title = "入力を編集";
+        button.onclick = editInput;
+      } else {
+        button.title = "この列を次の入力にする";
+        button.setAttribute("aria-pressed", index === toolSource);
+        button.onclick = () => { toolSource = index; scheduleTool(0); };
+      }
+      cell.append(button);
+    } else {
+      cell.className = "result";
+      cell.textContent = label;
+    }
+    head.append(cell);
   }
+  const body = table.createTBody();
+  for (let i = 0; i < Math.min(size, SHOWN_ROWS); i++) {
+    const row = body.insertRow();
+    for (const [index, { cells }] of columns.entries()) {
+      const cell = row.insertCell();
+      cell.textContent = cells[i];
+      if (index >= base.length) cell.className = "result";
+      else if (editable) cell.onclick = editInput;
+    }
+  }
+  if (size > SHOWN_ROWS) {
+    const cell = body.insertRow().insertCell();
+    cell.colSpan = columns.length;
+    cell.textContent = `ほか ${size - SHOWN_ROWS}行`;
+  }
+  return table;
+}
+
+function editInput() {
+  byId("stdin").hidden = false;
+  byId("stdin").focus();
+  updateTools();
+}
+
+// Local tools answer while the user types. The others wait for Enter.
+function scheduleTool(delay = 120) {
+  clearTimeout(toolTimer);
+  toolVersion++;
+  toolStale = true;
+  if (activeView === "tools" && (!tool || tool.live === false)) {
+    toolView = null;
+    status("");
+    updateTools();
+  } else if (delay) toolTimer = setTimeout(startTool, delay);
+  else startTool();
+}
+
+function startTool() {
+  clearTimeout(toolTimer);
+  toolStale = false;
+  toolDone = runTool();
+}
+
+async function runTool() {
+  const version = ++toolVersion;
+  const editing = activeView === "edit-text";
+  const table = editing ? null : builtTable();
+  const current = tool;
+  const text = table && current?.kind !== "each" && current?.kind !== "format" ?
+    (table[toolSource] ?? table[0]).cells.join("\n") : byId("stdin").value;
+  let view = null;
+  let message = "";
+  if (!editing && current?.live === false) status("実行しています…");
+  try {
+    if (editing) view = text.trim() ? { text } : null;
+    else if (current) {
+      const values = Object.fromEntries([...byId("tool-fields").querySelectorAll("input")].map(({ name, value }) => [name, value]));
+      const input = { id: current.id, text, table, source: toolSource, byLine: byId("by-line").checked, values };
+      view = await request(api.runTool(input));
+      if (view.empty) view = null;
+      else if (view.cells) {
+        view.label ??= current.column;
+        if (view.failed) message = `${view.cells.length}行中 ${view.failed}行は変換できませんでした。`;
+      } else if (view.code) message = `終了コード ${view.code} で終わりました。`;
+      else if (view.note) message = view.note.trim();
+    }
+    if (view?.text !== undefined && !view.code && toolFormat() !== "raw") {
+      view = { text: await request(api.formatOutput(view.text, toolFormat(), view.command)) };
+    }
+  } catch (error) {
+    view = null;
+    message = error.message;
+  }
+  if (version !== toolVersion) return;
+  toolView = view;
+  // Enter tries a failed command again instead of copying its error.
+  if (!editing && current?.live === false && (!view || view.code)) toolStale = true;
+  status(message);
+  updateTools();
+}
+
+async function toolOutput() {
+  const table = toolResultTable();
+  if (table) return request(api.formatTable(table.map(({ label, cells }) => ({ label, cells })), toolFormat()));
+  return toolView && !toolView.code ? toolView.text : "";
+}
+
+function countUsage() {
+  if (!tool || activeView !== "tools") return;
+  usage[tool.id] = (usage[tool.id] ?? 0) + 1;
+  localStorage.setItem("tool-usage", JSON.stringify(usage));
+}
+
+byId("tool-form").onsubmit = perform(async () => {
+  if (activeView === "tools") {
+    const blank = tool?.live === false && [...byId("tool-fields").querySelectorAll("input")].find(({ name, value }) =>
+      !value && (name === "argv" || name === "pattern"));
+    if (blank && document.activeElement !== blank && toolStale) return blank.focus();
+    if (tool && tool.kind !== "generate" && tool.kind !== "command" && !builtTable() && !byId("stdin").value.trim()) {
+      return byId("stdin").focus();
+    }
+  }
+  const showFirst = toolStale && activeView === "tools" && tool?.live === false;
+  if (toolStale && (tool || activeView === "edit-text")) startTool();
+  await toolDone;
+  if (showFirst) return;
+  const text = await toolOutput();
+  if (!text?.trim()) return;
+  await request(api.copyOutput(text));
+  countUsage();
+  status("貼り付け用にコピーしました。");
+  if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
+});
+byId("tool-form").onkeydown = (event) => {
+  if (!event.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    byId("tool-form").requestSubmit();
+  }
+};
+byId("tool-search").oninput = () => renderToolList(byId("tool-search").value.trim() ? undefined : null);
+byId("tool-search").onkeydown = byId("tool-list").onkeydown = (event) => {
+  if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (event.key === "Enter" && event.currentTarget === byId("tool-list")) {
+    event.preventDefault();
+    byId("tool-form").requestSubmit();
+    return;
+  }
+  const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const found = foundTools();
+  if (!found.length) return;
+  const index = found.findIndex(({ id }) => id === tool?.id);
+  selectTool(found[Math.max(0, Math.min(found.length - 1, index + step))]);
+};
+byId("stdin").oninput = () => scheduleTool();
+byId("stdin").onblur = () => { if (activeView === "tools") updateTools(); };
+byId("by-line").onchange = () => scheduleTool(0);
+// A generator must not draw new values just because the format changed.
+byId("output-format").onchange = () => { if (!toolView?.cells) scheduleTool(0); };
+
+byId("add-column").onclick = perform(async () => {
+  if (toolStale) startTool();
+  await toolDone;
+  if (!toolView?.cells) return;
+  const { base, cells, label } = toolView;
+  const used = new Set(base.map((column) => column.label));
+  let name = label;
+  for (let i = 2; used.has(name); i++) name = `${label} ${i}`;
+  countUsage();
+  tableSteps.push([...base, { label: name, cells }]);
+  toolSource = Math.min(toolSource, tableSteps.at(-1).length - 1);
+  nextTool();
+});
+byId("undo-column").onclick = () => {
+  tableSteps.pop();
+  toolSource = 0;
+  nextTool();
+};
+function nextTool() {
+  byId("tool-search").value = "";
+  renderToolList(null);
+  byId("tool-search").focus();
+}
+byId("tool-stats").onclick = perform(async () => {
+  const text = await request(api.formatTable(toolResultTable().map(({ label, cells }) => ({ label, cells })), "raw"));
+  const data = await request(api.analyzeMath(text));
+  if (data?.kind !== "table") throw new Error("集計できる数値の列がありません。");
+  await openClipMath({ id: Symbol("table"), kind: "text", text }, "作成した表", "tools");
+});
+byId("save-tool").onclick = perform(async () => {
+  const text = await toolOutput();
+  if (text?.trim()) await saveText(text, "結果を履歴に追加しました。");
+});
+
+// Opening from a copied item starts over with it. Opening from the menu keeps a table in progress.
+function openTools(fromClip = false) {
+  const clip = selectedClip();
+  if (fromClip) tableSteps = [];
+  if (clip?.kind === "text" && (fromClip || (clip.id !== toolClip && !builtTable()))) {
+    byId("stdin").value = clip.text;
+    toolClip = clip.id;
+    toolSource = 0;
+  }
+  inputFirst = fromClip;
+  byId("output-format").value = "raw";
+  byId("by-line").checked = true;
+  byId("tool-search").value = "";
+  selectView("tools");
+  // A generator can show its result at once; a converter might not suit the input.
+  const [first] = foundTools();
+  renderToolList(!builtTable() && first?.kind === "generate" ? first : null);
+}
+
+async function loadTools() {
+  const result = await request(api.listTools());
+  tools = result.tools;
+  if (result.reason) status(result.reason);
+  byId("output-format").replaceChildren(...result.formats.map(({ id, label }) => new Option(label, id)));
+  byId("quick-format-options").replaceChildren(...result.formats.map(({ id, label }) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.onclick = perform(async () => {
+      const text = await request(api.formatOutput(selectedClip().text, id));
+      await request(api.copyOutput(text));
+      status("貼り付け用にコピーしました。");
+      if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
+    });
+    return button;
+  }));
+  updateActions();
 }
 
 let preferredClip;
@@ -1053,4 +1235,4 @@ api.onPanelShown((reopening) => {
   if (activeView === "history" && tagForm.hidden) byId("search").focus({ preventScroll: true });
 });
 void refresh();
-void loadCommands();
+void perform(loadTools)();

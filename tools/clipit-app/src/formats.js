@@ -85,9 +85,11 @@ function delimitedRows(text, separator) {
 }
 
 // Markup tables have explicit structure, so try them before guessing a delimiter.
-function textRows(text) {
-  return markdownRows(text) ?? asciidocRows(text) ?? delimitedRows(text, "\t") ?? delimitedRows(text, ",");
+function markedTable(text) {
+  return markdownRows(text) ?? asciidocRows(text) ?? delimitedRows(text, "\t");
 }
+
+const textRows = (text) => markedTable(text) ?? delimitedRows(text, ",");
 
 function readTable(input) {
   const text = input.replace(/^\uFEFF/, "");
@@ -190,4 +192,4 @@ function formatOutput(text, format, command) {
   return rows.map((row) => row.map(quote).join(separator)).join("\r\n");
 }
 
-module.exports = { FORMATS, formatOutput, readTable };
+module.exports = { FORMATS, formatOutput, readTable, markedTable };

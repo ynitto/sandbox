@@ -218,7 +218,7 @@ for (const available of [true, false]) {
       const fence = "`".repeat(3);
       const source = "  <sample>\n" + fence + "\n";
       const expected = "~~~\n" + source + "~~~";
-      const { formats } = await api.listCommands();
+      const { formats } = await api.listTools();
       assert.ok(formats.some(({ id }) => id === "markdown-code"));
       const formatted = await api.formatOutput(source, "markdown-code");
       assert.equal(formatted, expected);

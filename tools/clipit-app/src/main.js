@@ -11,6 +11,7 @@ const { translate } = require("./translate");
 const { resolveHelperCommand, createHelperClient } = require("./helper");
 const { loadDevkit } = require("./devkitClient");
 const { FORMATS, formatOutput } = require("./formats");
+const { listTools, runTool, formatTable } = require("./tools");
 const { createClipboardCapture } = require("./clipboard-capture");
 const { panelBounds, annotationBounds, PANEL_SIZES } = require("./panel-layout");
 const { outputSize } = require("./annotation-options");
@@ -353,16 +354,9 @@ function start() {
     });
     handle("calc:evaluate", ({ expression }) => evaluateForDisplay(expression));
     handle("calc:clipboard", ({ text, hasHeader }) => analyzeClipboardMath(text, hasHeader));
-    handle("devkit:list", () => ({ commands: devkit?.listCommands() ?? [], reason: devkitError, formats: FORMATS }));
-    handle("devkit:run", async ({ name, argv, stdin }) => {
-      if (!devkit) throw new Error(devkitError);
-      const { code, stdout, stderr, stdoutBuffer } = await devkit.runCommand(name, argv, { stdin });
-      if (stdoutBuffer) {
-        try { new TextDecoder("utf-8", { fatal: true }).decode(stdoutBuffer); }
-        catch { throw new Error("コマンド結果がUTF-8テキストではないため、クリップボード用に変換できません。"); }
-      }
-      return { code, stdout, stderr };
-    });
+    handle("tools:list", () => ({ tools: listTools(devkit), reason: devkitError, formats: FORMATS }));
+    handle("tools:run", (input) => runTool(devkit, input));
+    handle("tools:format-table", ({ table, format }) => formatTable(table, format));
     handle("tools:format", ({ text, format, command }) => formatOutput(text, format, command));
     handle("tools:copy", ({ text }) => {
       if (typeof text !== "string" || !text.trim() || text.includes("\0") || text.length > 8 * 1024 * 1024) {

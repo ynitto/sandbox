@@ -51,7 +51,7 @@
         <div id="quick-formats" class="popover" popover role="group" aria-label="形式を選んでコピー">
           <strong>形式を選んでコピー</strong>
           <div id="quick-format-options" class="format-options"></div>
-          <button id="quick-tools" type="button">設定・プレビュー…</button>
+          <button id="quick-tools" type="button">ツールで変換…</button>
         </div>
         <div id="clip-more" class="popover" popover role="group" aria-label="選択中のコピーのその他の操作">
           <button id="toggle-details" aria-expanded="false" aria-controls="details">詳細を表示</button>
@@ -138,38 +138,25 @@
         <button id="editor-note" type="button">メモに追加</button>
       </div>
       <form id="tool-form">
-        <fieldset id="tool-fields" disabled>
-          <div class="row">
-            <label id="command-option">処理 <select id="command"></select></label>
-            <label>貼り付け形式 <select id="output-format"></select></label>
-          </div>
-          <details id="tool-options" hidden>
-            <summary>引数・使用例</summary>
-            <input id="argv" class="grow" placeholder="引数" aria-label="引数">
-            <pre id="usage"></pre>
-            <div id="tool-example-row" class="row" hidden>
-              <pre id="tool-example"></pre>
-              <button id="fill-example" type="button">例を入力</button>
-            </div>
-          </details>
-          <textarea id="stdin" rows="3" placeholder="変換するデータを入力" aria-label="入力データ"></textarea>
-          <div class="row tool-actions">
-            <button id="run-tool" title="Ctrl+Enter">変換してコピー</button>
-            <button id="preview-tool" type="button">プレビュー</button>
-          </div>
-        </fieldset>
-      </form>
-      <div id="tool-reason"></div>
-      <div id="tool-output" class="scroll" hidden>
-        <div class="row"><strong>貼り付け内容</strong>
-          <button id="copy-tool" type="button" disabled>結果をコピー</button>
-          <button id="save-tool" type="button" disabled>履歴にも追加</button>
+        <div id="tool-picker" class="row">
+          <input id="tool-search" type="search" class="grow" placeholder="ツールを検索" aria-label="ツールを検索" aria-controls="tool-list" title="上下キーで選択、Enterで結果をコピー" autocomplete="off">
+          <div id="tool-fields" class="row"></div>
         </div>
-        <pre id="stdout" tabindex="0"></pre>
-        <details id="tool-diagnostics" hidden><summary>実行の詳細（終了コード <output id="exit-code"></output>）</summary>
-          <pre id="stderr" tabindex="0"></pre>
-        </details>
-      </div>
+        <div id="tool-body">
+          <div id="tool-list" role="listbox" tabindex="0" aria-label="ツール"></div>
+          <textarea id="stdin" placeholder="変換するデータを入力" aria-label="入力データ"></textarea>
+          <div id="tool-output" class="scroll" tabindex="0" aria-label="結果" hidden></div>
+        </div>
+        <div class="row tool-actions">
+          <label id="format-option">貼り付け形式 <select id="output-format"></select></label>
+          <label id="by-line-option" hidden><input id="by-line" type="checkbox" checked> 1行ずつ</label>
+          <button id="add-column" type="button" title="結果を残して、次のツールの結果を隣に並べる">列に追加</button>
+          <button id="undo-column" type="button" hidden>列を戻す</button>
+          <button id="tool-stats" type="button" hidden>表を集計</button>
+          <button id="save-tool" type="button">履歴に追加</button>
+          <button id="run-tool" class="primary">結果をコピー</button>
+        </div>
+      </form>
     </section>
   </main>
   <footer id="status" role="status"></footer>

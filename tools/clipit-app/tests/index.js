@@ -10,6 +10,7 @@ require("./panel-layout.test");
 require("./annotation-geometry.test");
 require("./annotation-options.test");
 require("./formats.test");
+require("./tools.test");
 require("./clipboard-capture.test");
 require("./clip-math.test");
 require("./panel-state.test");

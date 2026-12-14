@@ -30,13 +30,13 @@ button, input:not([type="color"], [type="range"], [type="checkbox"]), select {
 button:disabled { opacity: .55; }
 button:not(:disabled) { cursor: pointer; }
 button:not(:disabled):hover { background: var(--surface); }
-button.primary, #run-tool {
+button.primary {
   color: white;
   background: var(--primary);
   border-color: var(--primary);
   font-weight: 650;
 }
-button.primary:not(:disabled):hover, #run-tool:not(:disabled):hover { background: #064f95; }
+button.primary:not(:disabled):hover { background: #064f95; }
 button[popovertarget] { white-space: nowrap; }
 :focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
 select { max-width: 100%; }
@@ -216,14 +216,41 @@ canvas {
 #text-editor-actions span { flex: 1; color: var(--subtle); }
 #text-editor-actions button { white-space: nowrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#tool-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
-#command { max-width: min(68vw, 34rem); }
-#tool-fields label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
-#tool-options, #stdin, .tool-actions { margin-top: .4rem; }
-#stdin { display: block; width: 100%; resize: vertical; }
-.text-editor #stdin { min-height: min(8rem, 34vh); padding: .5rem; line-height: 1.45; }
+#tool-form { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: .45rem; }
+#tool-form label { display: inline-flex; align-items: center; gap: .3rem; }
+#tool-search { background: var(--surface); }
+#tool-fields input[type="number"] { width: 5rem; }
+#tool-fields:has(.wide) { flex: 1.5; }
+#tool-fields label:has(.wide) { flex: 1; }
+#tool-fields .wide { flex: 1; min-width: 6rem; }
+#tool-body { flex: 1; min-height: 0; display: flex; gap: .5rem; }
+#tool-list {
+  flex: 0 0 clamp(10rem, 24%, 16rem);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.tool-item {
+  padding: .27rem .55rem;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-item:hover { background: var(--surface); }
+.tool-item[aria-selected="true"] { background: var(--selected); box-shadow: inset 0 0 0 1px var(--accent); }
+#tool-list p { margin: 0; padding: .27rem .55rem; color: var(--subtle); }
+#stdin { flex: 1; min-width: 0; padding: .5rem; resize: none; line-height: 1.45; border: 1px solid var(--line); border-radius: 6px; background: Canvas; }
+#tool-output { flex: 1; min-width: 0; }
+#tool-output table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#tool-output th, #tool-output td { padding: .2rem .55rem; border: 1px solid var(--line); text-align: start; vertical-align: top; }
+#tool-output td { max-width: 24rem; white-space: pre-wrap; overflow-wrap: break-word; }
+#tool-output th { position: sticky; top: -.35rem; background: var(--surface); white-space: nowrap; }
+#tool-output th button { margin-left: -.35rem; padding: 0 .3rem; border-color: transparent; background: transparent; font-weight: inherit; }
+#tool-output th button[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); }
+#tool-output .result { background: var(--selected); }
+#run-tool { margin-left: auto; }
 pre { margin: .25rem 0; }
-#tool-output pre { background: var(--surface); min-height: 1rem; }
 #calc-context { color: var(--subtle); font-size: .9rem; }
 #calc-body {
   flex: 1;
