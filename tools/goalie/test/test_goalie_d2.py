@@ -231,7 +231,8 @@ class HookTest(Base):
         code, out = run("hook", stdin=json.dumps(payload))
         self.assertIn("deny", out)
         log = [json.loads(x) for x in (self.d / ".goalie" / "hook.jsonl").read_text(encoding="utf-8").splitlines()]
-        self.assertEqual((log[-1]["tool"], log[-1]["decision"]), ("bash", "deny"))
+        self.assertEqual([(row["tool"], row["decision"]) for row in log[-2:]],
+                         [("bash", "deny"), ("bash", "would_deny")])
 
     def test_broken_state_denies(self):
         with mock.patch.object(goalie, "decide", side_effect=RuntimeError("壊れた")):

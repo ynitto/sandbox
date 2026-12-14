@@ -275,6 +275,14 @@ class PersonalOpsTest(unittest.TestCase):
             notice = json.loads(content)
             notices[notice["state"]] = notice
             self.assertEqual(file.name, f'{notice["notification_id"]}.stuck.json')
+        history = (self.box / "stuck-history.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn("依頼本文", history)
+        self.assertNotIn("private-label", history)
+        rows = [json.loads(line) for line in history.splitlines()]
+        self.assertEqual([row["notification_id"] for row in rows],
+                         [notices[state]["notification_id"] for state in ("pending", "running", "dispatched")])
+        for row in rows:
+            self.assertEqual(set(row), {"notification_id", "state", "elapsed_sec", "detected_at", "target"})
         self.assertEqual(notices["pending"]["elapsed_sec"], 3600)
         self.assertIn("承認待ち", notices["pending"]["possible_causes"][0])
         self.assertIn("無応答", notices["running"]["possible_causes"][0])

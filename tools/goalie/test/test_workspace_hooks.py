@@ -48,7 +48,7 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertIsNone(self.hook("edit", "result.md", cwd=self.w1 / "outbox"))
         self.assert_denied(self.w2 / "outbox/result.md")
         log = (self.w1 / "hook.jsonl").read_text(encoding="utf-8").splitlines()
-        self.assertEqual([json.loads(line)["decision"] for line in log], ["allow", "deny"])
+        self.assertEqual([json.loads(line)["decision"] for line in log], ["allow", "deny", "would_deny"])
         self.assertFalse((self.ws / ".goalie/hook.jsonl").exists())
 
     def test_no_running_job_is_read_only_even_with_tool_allow(self):
@@ -58,7 +58,7 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assert_denied(self.w1 / "outbox/result.md", reason="担当の仕事が特定できないため読み取りのみ")
         self.assertIsNone(self.hook("view", "policy.json"))
         log = (self.ws / ".goalie/hook.jsonl").read_text(encoding="utf-8").splitlines()
-        self.assertEqual([json.loads(line)["decision"] for line in log], ["deny", "allow"])
+        self.assertEqual([json.loads(line)["decision"] for line in log], ["deny", "would_deny", "allow"])
 
     def test_multiple_running_labels_are_read_only(self):
         (self.running / "first-goalie-w1.md").touch()

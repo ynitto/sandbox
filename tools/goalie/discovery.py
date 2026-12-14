@@ -28,7 +28,7 @@ class VaultCLIError(ValueError):
 DEFAULT_ENABLED = {"goalie", "plans", "skill_feedback"}
 COLLECTOR_NAMES = (
     "goalie", "plans", "skill_feedback", "prompt_assets", "session_logs",
-    "knowledge", "git_todo", "codd_retro", "ltm_use", "moltbook", "vault",
+    "knowledge", "git_todo", "codd_retro", "ltm_use", "moltbook", "vault", "operations",
 )
 CHECKBOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*?)\s*$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
@@ -118,6 +118,19 @@ def parse_policy(policy: dict, goal: Path) -> dict:
             except (OSError, RuntimeError) as exc:
                 raise DiscoveryConfigError(f"{label}.{key} を解決できません") from exc
 
+    check = _object(raw.get("check", {}), "discovery.check")
+    share = check.get("max_share", 0.3)
+    if type(share) not in (int, float) or not 0 <= share <= 1:
+        raise DiscoveryConfigError("discovery.check.max_share は 0〜1 で指定してください")
+    result["check"] = {
+        "enabled": _field(check, "enabled", False, bool, "discovery.check"),
+        "per_day": _field(check, "per_day", 2, int, "discovery.check"),
+        "wait_min": _field(check, "wait_min", 60, int, "discovery.check"),
+        "max_share": share,
+    }
+    if result["check"]["per_day"] < 0 or result["check"]["wait_min"] <= 0:
+        raise DiscoveryConfigError("discovery.check の回数は 0 以上、待ち時間は正の整数にしてください")
+
     settings = _object(raw.get("collectors", {}), "discovery.collectors")
     unknown = settings.keys() - set(COLLECTOR_NAMES)
     if unknown:
@@ -161,6 +174,9 @@ def parse_policy(policy: dict, goal: Path) -> dict:
 
 
 def approval_requirement(config: dict, prop: dict) -> str | None:
+    # An operations proposal can request changes to operational policy in free text.
+    if any(item.get("kind") in OPERATION_KINDS for item in prop.get("evidence", [])):
+        return "operations"
     for rule in config["require_approval"]:
         if rule == "medium以上" and prop["size"] in ("medium", "large"):
             return rule
@@ -1234,9 +1250,167 @@ def vault(paths: list[Path], now: dt.datetime, *, mode: str = "auto", vault_name
 # ---------------------------------------------------------------- 収集・索引
 
 
+OPERATION_KINDS = {
+    "job_failure_repeated", "queue_stuck_repeated", "engine_fallback_frequent",
+    "hook_deny_frequent", "discipline_escalated", "proposal_reject_streak",
+    "approved_then_failed", "check_disagreement", "approval_policy_candidate",
+}
+OPERATIONS_PATH = re.compile(
+    r"(?:state\.json|\.goalie/works/[^/]+/hook\.jsonl|\.goalie/(?:hook\.jsonl|discovery/(?:history\.jsonl|proposals/p[0-9a-f]+\.json))"
+    r"|(?:\.copilot-jobs/)?(?:stuck-history\.jsonl|(?:results|done)/[^/]+\.md))\Z"
+)
+
+
+def operation_file(root: Path, path: Path) -> Path | None:
+    if (not path.is_relative_to(root) or not OPERATIONS_PATH.fullmatch(path.relative_to(root).as_posix())
+            or path.resolve() != path or not path.is_file()):
+        return None
+    return path
+
+
+def operations(paths: list[Path], now: dt.datetime) -> list[dict]:
+    import runner
+
+    signals = []
+    end = now.timestamp()
+    start = end - 7 * 86400
+
+    for root in paths:
+        root = root.resolve(strict=True)
+        groups = defaultdict(dict)
+
+        def read(path):
+            return read_text(path) if operation_file(root, path) else None
+
+        def rows(path):
+            raw = read(path)
+            return [(number, row) for number, row in json_rows(raw, True) if isinstance(row, dict)] if raw else []
+
+        def tally(kind, key, path, location, at):
+            if start <= at <= end:
+                groups[kind, repr(key)][path, location] = at
+
+        for box in (root / ".copilot-jobs", root):
+            stuck = box / "stuck-history.jsonl"
+            seen = set()
+            for number, row in rows(stuck):
+                ident = row.get("notification_id")
+                if isinstance(ident, str) and ident not in seen:
+                    seen.add(ident)
+                    tally("queue_stuck_repeated", row.get("target", ""), stuck, f"L{number}",
+                          _timestamp(row.get("detected_at")))
+            for path in sorted((box / "results").glob("*.md")):
+                raw = read(path)
+                if not raw:
+                    continue
+                at = path.stat().st_mtime
+                meta_path = box / "done" / path.name
+                meta = runner.split_meta(read(meta_path) or "")[0]
+                parsed = runner.parse_result(raw)
+                if not parsed:
+                    continue
+                if meta and parsed[0] == "failed":
+                    tally("job_failure_repeated", (meta.get("target_name") or meta.get("to"),
+                                                    meta.get("stage", "routine_execution")), path, "L1", at)
+                section = ""
+                for number, line in markdown_lines(raw):
+                    if line.startswith("## "):
+                        section = line[3:]
+                    if section == "実行先":
+                        match = re.fullmatch(r"- ([a-z_]+): 選択 kiro / 実行 copilot / 理由 ([a-z_]+)(?: / Kiro [\d.e+-]+ クレジット)?", line)
+                        if match:
+                            tally("engine_fallback_frequent", match[2], path, _line(number), at)
+                    if section == "作業の記録":
+                        match = re.match(r"\s*- 省いた理由（(knowledge-skip|sm-skip|sm-none|record-none)）:", line)
+                        escalation = re.fullmatch(r"\s*- 作法違反（上限を超えたので止めずに通した）: ([A-Z][0-9]+)", line)
+                        if match or escalation:
+                            tally("discipline_escalated", match[1] if match else "escalated",
+                                  path, _line(number), at)
+
+        for path in (root / WORK / "hook.jsonl", *sorted(root.glob(".goalie/works/*/hook.jsonl"))):
+            for number, row in rows(path):
+                if row.get("decision") == "deny":
+                    # Older hooks only recorded prose. Group by the fixed prefix before tool arguments.
+                    reason = row.get("reason_code") or str(row.get("why", "")).partition(":")[0]
+                    tally("hook_deny_frequent", (row.get("tool"), reason), path, _line(number), _timestamp(row.get("at")))
+
+        thresholds = {
+            "job_failure_repeated": 3, "queue_stuck_repeated": 3, "engine_fallback_frequent": 5,
+            "hook_deny_frequent": 10, "discipline_escalated": 5,
+        }
+        for (kind, _), events in groups.items():
+            if len(events) >= thresholds[kind]:
+                path, location = min(events, key=lambda event: (events[event], event))
+                signals.append(candidate(kind, path, [location], f"直近7日で {len(events)} 件 ({kind})"))
+
+        folder = root / WORK / "discovery"
+        decisions_by_kind = defaultdict(list)
+        checked = []
+        for path in sorted((folder / "proposals").glob("*.json")):
+            if not (raw := read(path)):
+                continue
+            row = json.loads(raw)
+            if not isinstance(row, dict):
+                continue
+            decision = row.get("decision") or {}
+            status = row.get("status")
+            if not decision or status not in ("approved", "rejected"):
+                continue
+            at = _timestamp(decision.get("at"))
+            for kind in {e.get("kind") for e in row.get("evidence", []) if isinstance(e, dict)}:
+                decisions_by_kind[kind].append((at, path, status))
+            check = row.get("check") or {}
+            from_hash = check.get("hash")
+            fields = ("id", "title", "why", "size", "risk", "suggested_route", "received_at",
+                      "evidence", "signal_ids")
+            if (decision.get("by") != "policy" and check.get("state") in ("passed", "concern", "blocked")
+                    and all(key in row for key in fields)
+                    and from_hash == _hash(json.dumps({key: row[key] for key in fields}, ensure_ascii=False,
+                                                       sort_keys=True, separators=(",", ":"), allow_nan=False).encode())):
+                checked.append((at, path, (check["state"], status) in (("passed", "rejected"), ("blocked", "approved"))))
+
+        for decisions in decisions_by_kind.values():
+            recent = sorted(decisions, reverse=True)[:5]
+            rejected = [path for _, path, status in recent if status == "rejected"]
+            if len(recent) == 5 and len(rejected) >= 4:
+                signals.append(candidate("proposal_reject_streak", rejected[0], ["status"], f"直近5件中 {len(rejected)} 件却下"))
+        disagreements = [path for _, path, disagreed in sorted(checked, reverse=True)[:10] if disagreed]
+        if len(disagreements) >= 3:
+            signals.append(candidate("check_disagreement", disagreements[0], ["check"], f"直近10件以内で {len(disagreements)} 件不一致"))
+
+        history = folder / "history.jsonl"
+        for number, row in rows(history):
+            if (row.get("event") == "result" and row.get("execution_ref")
+                    and row.get("status") in ("failed", "withdrawn")):
+                signals.append(candidate("approved_then_failed", history, [_line(number)], "承認後に失敗または取り下げ"))
+
+        state = root / "state.json"
+        if raw := read(state):
+            totals = defaultdict(list)
+            for entry in json.loads(raw).get("approvals", []):
+                if (entry.get("decided_by") not in (None, "", "policy")
+                        and entry.get("status") in ("approved", "running", "done", "failed", "rejected")):
+                    totals[entry.get("action")].append(entry)
+            policy_path = root / "policy.json"
+            policy = {}
+            if policy_path.resolve() == policy_path and policy_path.is_file():
+                policy = json.loads(policy_path.read_text(encoding="utf-8"))
+            for action, entries in totals.items():
+                hits = sum(bool(entry.get("recommendation_hit", entry["status"] != "rejected")) for entry in entries)
+                auto = (policy.get("actions") or {}).get(action) == "auto"
+                if action == "run":
+                    commands = policy.get("commands") or {}
+                    auto = any((commands.get(str((entry.get("proposal") or {}).get("name"))) or {}).get("level") == "auto"
+                               for entry in entries)
+                if (len(entries) >= 10 and hits * 10 >= len(entries) * 9) or (auto and hits * 2 < len(entries)):
+                    signals.append(candidate("approval_policy_candidate", state, ["approvals"],
+                                             f"推奨との一致 {hits}/{len(entries)} 件"))
+    return signals
+
+
 COLLECTORS = dict(zip(COLLECTOR_NAMES, (
     goalie, plans, skill_feedback, prompt_assets, session_logs, knowledge,
-    git_todo, codd_retro, ltm_use, moltbook, vault,
+    git_todo, codd_retro, ltm_use, moltbook, vault, operations,
 )))
 
 
@@ -1263,6 +1437,8 @@ def _root_key(root: Path) -> str:
 
 def _inside_source(path: Path, root: Path, name: str) -> bool:
     resolved = root.resolve()
+    if name == "operations":
+        return operation_file(resolved, path) is not None
     return path.is_relative_to(resolved) and safe_file(
         resolved, path, special=name == "goalie", skills=name == "prompt_assets"
     ) is not None
