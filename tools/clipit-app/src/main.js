@@ -20,6 +20,7 @@ const { CLEANERS, cleanText, addPrompt, isPrompt } = require("./clean-text");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
+const EXPIRE_INTERVAL = 60 * 60 * 1000;
 
 app.setName("ClipIt");
 
@@ -58,6 +59,7 @@ function start() {
   let expanded = false;
   let keepOpen = false;
   let panelDisplayId;
+  let nextExpiry = 0;
 
   function notify(capturedId = null) {
     if (capturedId) latestCapture = { id: capturedId, version: ++captureVersion };
@@ -129,6 +131,18 @@ function start() {
     return capturePending;
   }
 
+  function expireClips() {
+    // The image editor still refers to its source copy.
+    if (annotation || pasting || Date.now() < nextExpiry) return;
+    nextExpiry = Date.now() + EXPIRE_INTERVAL;
+    try {
+      if (store.expire()) notify();
+    } catch (error) {
+      notice = `期限を過ぎたコピーを削除できませんでした。（${error.message}）`;
+      notify();
+    }
+  }
+
   async function rememberTarget() {
     if (process.platform !== "win32" || !helper || annotation || panel.isFocused() || pasting || foregroundPending) return;
     foregroundPending = true;
@@ -147,14 +161,14 @@ function start() {
 
   function clipById(id) {
     const clip = store.clips.find((item) => item.id === id);
-    if (!clip) throw new Error("クリップが見つかりません。");
+    if (!clip) throw new Error("コピーが見つかりません。");
     return clip;
   }
 
   function imagePath(id) {
     const clip = clipById(id);
     if (clip.kind !== "image" || !/^[a-f0-9]{32}$/i.test(clip.id)) {
-      throw new Error("画像クリップが見つかりません。");
+      throw new Error("画像のコピーが見つかりません。");
     }
     return store.imagePath(clip);
   }
@@ -262,7 +276,7 @@ function start() {
   function registerHandlers() {
     handle("state:get", () => {
       const state = encodePanelState({
-        clips: store.clips, notes: store.notes, prompts: store.prompts, latestCapture, notice, keepOpen,
+        clips: store.clips, notes: store.notes, prompts: store.prompts, expireDays: store.expireDays, latestCapture, notice, keepOpen,
         lastError: [lastError, clipboardError].filter(Boolean).join(" ") || null,
       });
       if (panel.isVisible()) notice = null;
@@ -311,6 +325,12 @@ function start() {
         throw new Error("メモの形式が無効です。");
       }
       store.saveNotes(notes.map(({ text, checked }) => ({ text, checked })));
+      notify();
+    });
+    handle("clips:expire-days", ({ days }) => {
+      store.saveExpireDays(days);
+      // Leave time to correct a mistaken choice before anything is deleted.
+      nextExpiry = Date.now() + EXPIRE_INTERVAL;
       notify();
     });
     handle("prompts:save", ({ prompts }) => {
@@ -387,7 +407,7 @@ function start() {
       await writeClipboard(text);
       return addText(text);
     });
-    handle("calc:copy-chart", ({ pngBase64 }) => {
+    handle("calc:copy-chart", async ({ pngBase64 }) => {
       if (typeof pngBase64 !== "string" || pngBase64.length > 4 * 1024 * 1024) {
         throw new Error("グラフ画像が大きすぎます。");
       }
@@ -398,7 +418,9 @@ function start() {
           image.isEmpty() || width !== 960 || height !== 440) {
         throw new Error("グラフのPNG画像を読み込めません。");
       }
-      return writeClipboard(null, image);
+      await writeClipboard(null, image);
+      store.addImage(png);
+      notify();
     });
     handle("panel:hide", () => panel.hide());
     handle("panel:expanded", ({ value }) => {
@@ -551,6 +573,7 @@ function start() {
     if (!shortcutLabel || trayError) showPanel();
 
     const poll = () => {
+      expireClips();
       captureClipboard();
       void rememberTarget();
     };

@@ -28,11 +28,18 @@
       <div class="row history-tools">
         <input id="search" type="search" placeholder="コピーを検索" aria-label="コピーを検索" title="上下キーで選択、Enterで貼り付け">
         <button id="filters-button" type="button" popovertarget="filters">絞り込み</button>
-        <div id="filters" class="popover" popover role="group" aria-label="絞り込みと並び順">
+        <div id="filters" class="popover" popover role="group" aria-label="絞り込み・並び順・有効期限">
           <label>タグ <select id="tags" aria-label="タグ絞り込み"></select></label>
           <label>並び順 <select id="order" aria-label="並び順">
             <option value="newest">新しい順</option>
             <option value="oldest">古い順</option>
+          </select></label>
+          <label>有効期限 <select id="expire-days" title="過ぎたコピーを自動で削除（ピン留めは残す）">
+            <option value="1">1日</option>
+            <option value="7">7日</option>
+            <option value="30">30日</option>
+            <option value="90">90日</option>
+            <option value="0">削除しない</option>
           </select></label>
           <button id="latest-clips" title="絞り込みを解除して最新のコピーに戻る">最新へ</button>
         </div>
@@ -41,7 +48,7 @@
         <div id="clips" role="listbox" tabindex="0" aria-label="コピーした項目" aria-describedby="history-hint" aria-orientation="horizontal"></div>
         <p id="empty-history" hidden></p>
       </div>
-      <div id="quick-actions" class="row" role="group" aria-label="選択中のクリップを処理" hidden>
+      <div id="quick-actions" class="row" role="group" aria-label="選択中のコピーを処理" hidden>
         <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）">貼り付け</button>
         <button id="quick-math-copy" hidden>答えをコピー</button>
         <button id="quick-calc" hidden>計算</button>
@@ -157,7 +164,7 @@
           <button id="add-column" type="button" title="結果を残して、次のツールの結果を隣に並べる">列に追加</button>
           <button id="undo-column" type="button" hidden>列を戻す</button>
           <button id="tool-stats" type="button" hidden>表を集計</button>
-          <button id="save-tool" type="button">履歴に追加</button>
+          <button id="save-tool" type="button">クリップボードに追加</button>
           <button id="run-tool" class="primary">結果をコピー</button>
         </div>
       </form>

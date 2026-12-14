@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld("clipit", {
   deleteClip: (id) => ipcRenderer.invoke("clips:delete", { id }),
   saveNotes: (notes) => ipcRenderer.invoke("notes:save", { notes }),
   copyNote: (text) => ipcRenderer.invoke("notes:copy", { text }),
+  saveExpireDays: (days) => ipcRenderer.invoke("clips:expire-days", { days }),
   savePrompts: (prompts) => ipcRenderer.invoke("prompts:save", { prompts }),
   editText: (text, options) => ipcRenderer.invoke("text:edit", { text, ...options }),
   paste: (id, options) => ipcRenderer.invoke("clips:paste", { id, ...options }),

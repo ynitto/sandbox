@@ -6,6 +6,10 @@ const { createHash, randomUUID } = require("node:crypto");
 const { DEFAULT_PROMPTS, isPrompt } = require("./clean-text");
 
 const HISTORY_LIMIT = 200;
+const DAY = 24 * 60 * 60 * 1000;
+// 0 keeps copies until the user deletes them.
+const EXPIRE_DAYS = Object.freeze([1, 7, 30, 90, 0]);
+const DEFAULT_EXPIRE_DAYS = 30;
 
 // Older builds could persist an unresolved clipboard Promise as an empty object.
 function isBrokenClipboardText(clip) {
@@ -15,7 +19,10 @@ function isBrokenClipboardText(clip) {
 }
 
 class Store {
-  constructor(dir) {
+  #now;
+
+  constructor(dir, now = Date.now) {
+    this.#now = now;
     this.directory = dir;
     this.images = path.join(dir, "images");
     this.path = path.join(dir, "clips.json");
@@ -53,12 +60,15 @@ class Store {
     this.notes = data.notes ?? [];
     // An empty list means the user removed every prompt, so only a missing one gets the defaults.
     this.prompts = data.prompts ?? [...DEFAULT_PROMPTS];
+    // Never delete copies because of a setting that cannot be read.
+    this.expireDays = data.expireDays === undefined ? DEFAULT_EXPIRE_DAYS :
+      EXPIRE_DAYS.includes(data.expireDays) ? data.expireDays : 0;
   }
 
-  #save(clips, notes, prompts = this.prompts) {
+  #save(clips, notes = this.notes, prompts = this.prompts, expireDays = this.expireDays) {
     const temporary = path.join(this.directory, `.${randomUUID()}.tmp`);
     try {
-      fs.writeFileSync(temporary, JSON.stringify({ clips, notes, prompts }, null, 2), "utf8");
+      fs.writeFileSync(temporary, JSON.stringify({ clips, notes, prompts, expireDays }, null, 2), "utf8");
       this.#renameWithRetry(temporary, this.path);
     } finally {
       fs.rmSync(temporary, { force: true });
@@ -66,6 +76,7 @@ class Store {
     this.clips = clips;
     this.notes = notes;
     this.prompts = prompts;
+    this.expireDays = expireDays;
   }
 
   // Windows ではウイルス対策等のロックで置換が一時的に EPERM/EBUSY になることがある。
@@ -86,7 +97,7 @@ class Store {
   }
 
   addText(text) {
-    if (typeof text !== "string") throw new TypeError("保存するクリップの文字列が無効です。");
+    if (typeof text !== "string") throw new TypeError("保存するコピーの文字列が無効です。");
     return this.#add("text", { text }, (clip) => clip.text === text);
   }
 
@@ -108,6 +119,7 @@ class Store {
     const clip = {
       ...(existing ?? { id: randomUUID().replaceAll("-", ""), kind, tags: [], pinned: false }),
       ...fields,
+      copiedAt: this.#now(),
     };
     const newImage = !existing && kind === "image";
     const remaining = this.clips.filter((item) => item !== existing);
@@ -139,6 +151,8 @@ class Store {
   updateClip(id, changes) {
     // id / kind / sha256 は画像ファイルや重複判定と結びつくため変更させない。
     const { id: _id, kind: _kind, sha256: _sha256, ...safe } = changes;
+    // An old copy must not expire the moment it is unpinned.
+    if (safe.pinned === false) safe.copiedAt = this.#now();
     this.#save(this.clips.map((clip) => clip.id === id ? { ...clip, ...safe } : clip), this.notes);
   }
 
@@ -150,6 +164,25 @@ class Store {
     }
   }
 
+  saveExpireDays(days) {
+    if (!EXPIRE_DAYS.includes(days)) throw new Error("有効期限が無効です。");
+    this.#save(this.clips, this.notes, this.prompts, days);
+  }
+
+  // Returns whether anything was deleted. Pinned copies never expire.
+  expire() {
+    const now = this.#now();
+    const undated = this.clips.some(({ copiedAt }) => !Number.isFinite(copiedAt));
+    // Copies saved before dates were recorded start counting from now.
+    const dated = this.clips.map((clip) => Number.isFinite(clip.copiedAt) ? clip : { ...clip, copiedAt: now });
+    const expired = new Set(this.expireDays === 0 ? [] :
+      dated.filter((clip) => !clip.pinned && now - clip.copiedAt >= this.expireDays * DAY));
+    if (!undated && !expired.size) return false;
+    this.#save(dated.filter((clip) => !expired.has(clip)));
+    for (const clip of expired) this.#removeImage(clip);
+    return expired.size > 0;
+  }
+
   saveNotes(notes) {
     this.#save(this.clips, notes);
   }
@@ -159,4 +192,4 @@ class Store {
   }
 }
 
-module.exports = { Store, HISTORY_LIMIT };
+module.exports = { Store, HISTORY_LIMIT, EXPIRE_DAYS };

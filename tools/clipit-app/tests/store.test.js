@@ -5,12 +5,15 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
-const { Store, HISTORY_LIMIT } = require("../src/store");
+const { Store, HISTORY_LIMIT, EXPIRE_DAYS } = require("../src/store");
 
-function temporaryStore(t) {
+const NOW = Date.UTC(2026, 0, 31);
+const DAY = 24 * 60 * 60 * 1000;
+
+function temporaryStore(t, now = () => NOW) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clipit-store-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return new Store(dir);
+  return new Store(dir, now);
 }
 
 test("a corrupt clips.json is backed up and the store starts empty", (t) => {
@@ -63,7 +66,7 @@ test("text, metadata and notes persist, and exact duplicates move to the front",
   const store = temporaryStore(t);
   assert.deepEqual(store.clips, []);
   const first = store.addText("日本語");
-  assert.deepEqual(first, { id: first.id, kind: "text", text: "日本語", tags: [], pinned: false });
+  assert.deepEqual(first, { id: first.id, kind: "text", text: "日本語", tags: [], pinned: false, copiedAt: NOW });
   const second = store.addText("日本語 ");
   store.updateClip(first.id, { tags: ["タグ"], pinned: true });
   const repeated = store.addText("日本語");
@@ -86,6 +89,51 @@ test("prompts start with defaults, persist, and stay empty once all are removed"
   assert.deepEqual(new Store(store.directory).prompts, [{ text: "直して", position: "after" }]);
   store.savePrompts([]);
   assert.deepEqual(new Store(store.directory).prompts, []);
+});
+
+test("copies expire after the chosen number of days, except pinned ones", (t) => {
+  let now = NOW;
+  const store = temporaryStore(t, () => now);
+  assert.equal(store.expireDays, 30);
+  const image = store.addImage(Buffer.from("old"));
+  const pinned = store.addText("pinned");
+  store.updateClip(pinned.id, { pinned: true });
+  store.addText("copied again");
+  now += 30 * DAY - 1;
+  assert.equal(store.expire(), false);
+  store.addText("copied again");
+  now += 1;
+  assert.equal(store.expire(), true);
+  assert.deepEqual(store.clips.map(({ text }) => text), ["copied again", "pinned"]);
+  assert.equal(fs.existsSync(store.imagePath(image)), false);
+
+  store.updateClip(pinned.id, { pinned: false });
+  assert.equal(store.expire(), false);
+  store.saveExpireDays(0);
+  now += 1000 * DAY;
+  assert.equal(store.expire(), false);
+  assert.equal(new Store(store.directory).expireDays, 0);
+  store.saveExpireDays(1);
+  assert.equal(store.expire(), true);
+  assert.deepEqual(new Store(store.directory).clips, []);
+  assert.throws(() => store.saveExpireDays(2), /有効期限/);
+});
+
+test("copies saved without a date count from the first check, and a bad setting deletes nothing", (t) => {
+  const original = temporaryStore(t);
+  const legacy = { id: "legacy", kind: "text", text: "old", tags: [], pinned: false };
+  fs.writeFileSync(original.path, JSON.stringify({ clips: [legacy] }));
+  assert.equal(new Store(original.directory, () => NOW).expire(), false);
+  assert.equal(new Store(original.directory, () => NOW + 29 * DAY).expire(), false);
+  assert.equal(new Store(original.directory, () => NOW + 30 * DAY).expire(), true);
+  fs.writeFileSync(original.path, JSON.stringify({ clips: [{ ...legacy, copiedAt: 0 }], expireDays: "30" }));
+  assert.equal(new Store(original.directory).expire(), false);
+});
+
+test("the panel offers exactly the supported expiry choices", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../src/renderer/index.html"), "utf8");
+  const select = /<select id="expire-days"[\s\S]*?<\/select>/.exec(html)[0];
+  assert.deepEqual([...select.matchAll(/value="(\d+)"/g)].map(([, days]) => Number(days)), [...EXPIRE_DAYS]);
 });
 
 test("history keeps the newest clip and prefers pinned entries when trimming", (t) => {

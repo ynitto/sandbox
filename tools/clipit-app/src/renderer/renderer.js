@@ -132,6 +132,12 @@ for (const button of byId("workspaces").querySelectorAll("button[data-view]")) {
 }
 
 byId("hide").onclick = perform(() => request(api.hide()));
+byId("expire-days").onchange = perform(async () => {
+  const days = Number(byId("expire-days").value);
+  await request(api.saveExpireDays(days));
+  status(days ? `コピーから${days}日で自動削除します。` : "コピーを自動削除しません。");
+});
+
 const keepOpen = byId("keep-open");
 keepOpen.onclick = perform(async () => {
   const value = await request(api.setKeepOpen(keepOpen.getAttribute("aria-pressed") !== "true"));
@@ -231,7 +237,7 @@ function selectClip(id, scroll = false, explicit = false) {
     details.classList.toggle("image-details", Boolean(previewKey));
     if (previewKey) {
       const image = new Image();
-      image.alt = "クリップ画像";
+      image.alt = "コピーした画像";
       preview.append(image);
       imageSource(id).then((source) => { image.src = source; }).catch(() => {
         if (image.isConnected) preview.textContent = "画像ファイルを読み込めません。";
@@ -277,7 +283,7 @@ function renderHistory(preferredId = selectedId) {
     body.className = "clip-body";
     if (clip.kind === "image") {
       const thumbnail = new Image();
-      thumbnail.alt = "クリップ画像";
+      thumbnail.alt = "コピーした画像";
       thumbnail.dataset.clipId = clip.id;
       body.append(thumbnail);
       thumbnails.observe(thumbnail);
@@ -498,7 +504,7 @@ for (const [id, label] of [["translate", "翻訳"], ["ocr", "文字読み取り"
     status(label + "を実行しています…");
     try {
       const text = await request(id === "translate" ? api.translate(clip.text) : api.ocr(clip.id));
-      await saveText(text, label + "の結果を履歴に追加しました。", true);
+      await saveText(text, label + "の結果をクリップボードに追加しました。", true);
       historyList.focus();
     } finally {
       running.delete(id);
@@ -558,7 +564,7 @@ byId("save-paint").onclick = perform(async () => {
   const png = canvas.toDataURL("image/png").split(",")[1];
   const clip = await request(api.addImage(png));
   await refresh(clip.id);
-  status("画像を履歴に追加しました。");
+  status("画像をクリップボードに追加しました。");
 });
 async function openImageInPaint(id) {
   const source = await imageSource(id);
@@ -1208,7 +1214,7 @@ byId("tool-stats").onclick = perform(async () => {
 });
 byId("save-tool").onclick = perform(async () => {
   const text = await toolOutput();
-  if (text?.trim()) await saveText(text, "結果を履歴に追加しました。");
+  if (text?.trim()) await saveText(text, "結果をクリップボードに追加しました。");
 });
 
 // Opening from a copied item starts over with it. Opening from the menu keeps a table in progress.
@@ -1278,6 +1284,7 @@ async function refresh(preferredId, revealLatest = false) {
       revealLatestPending = false;
       const state = await request(api.getState());
       keepOpen.setAttribute("aria-pressed", state.keepOpen === true);
+      byId("expire-days").value = state.expireDays;
       const capture = state.latestCapture;
       const isNewCapture = capture && capture.version > seenCaptureVersion;
       if (isNewCapture) seenCaptureVersion = capture.version;
