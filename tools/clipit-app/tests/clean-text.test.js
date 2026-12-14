@@ -48,6 +48,7 @@ test("plain text drops Markdown without losing addresses, code or order", () => 
   check("plain", [
     ["## **概要** ##\n\n> 引用\n> > 深い\n\n---\n\n- a\n  * b\n- [x] c\n1. d", "概要\n\n引用\n深い\n\na\n  b\nc\n1. d"],
     ["[資料](https://a.com/x_y_z) と [https://a.com](https://a.com) ![図](a.png)", "資料 (https://a.com/x_y_z) と https://a.com 図"],
+    ["詳細は[資料](https://a.com/x)。次は（https://a.com/y）。", "詳細は資料 (https://a.com/x)。次は（https://a.com/y）。"],
     ["`npm test` を実行\n```sh\n# comment\na **b**\n```\n終わり", "npm test を実行\n# comment\na **b**\n終わり"],
     ["| a | b |\n|---|:-:|\n| 1 | **2** |", "a\tb\n1\t2"],
     ["    ## 概要\n\n    - 速い", "概要\n\n速い"],

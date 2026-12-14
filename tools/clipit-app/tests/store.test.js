@@ -80,6 +80,13 @@ test("text, metadata and notes persist, and exact duplicates move to the front",
   assert.deepEqual(reopened.notes, notes);
 });
 
+test("the formatted version follows the latest copy of the same text", (t) => {
+  const store = temporaryStore(t);
+  assert.equal(store.addText("a", "<b>a</b>").html, "<b>a</b>");
+  assert.equal(new Store(store.directory).clips[0].html, "<b>a</b>");
+  assert.equal("html" in store.addText("a"), false);
+});
+
 test("prompts start with defaults, persist, and stay empty once all are removed", (t) => {
   const store = temporaryStore(t);
   assert.ok(store.prompts.length > 0);

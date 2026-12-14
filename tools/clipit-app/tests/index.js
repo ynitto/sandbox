@@ -15,3 +15,4 @@ require("./clipboard-capture.test");
 require("./clip-math.test");
 require("./panel-state.test");
 require("./clean-text.test");
+require("./rich-text.test");

@@ -234,10 +234,11 @@ function updateActions() {
   quickMath.hidden = !isText || value == null;
   quickMath.textContent = (data?.kind === "table" ? "合計" : "答え") + "をコピー";
   quickMath.title = value == null ? "" : String(value);
-  // At most one of calculation, link, JSON and OCR is offered.
+  // At most one of calculation, link, JSON, Markdown and OCR is offered.
   byId("open-link").hidden = !isText || Boolean(data) || !isLink(clip.text);
   byId("open-link").title = byId("open-link").hidden ? "" : clip.text.trim();
   byId("format-json").hidden = !isText || Boolean(data) || !compactJson;
+  byId("to-markdown").hidden = !isText || !clip.hasHtml || Boolean(data) || !byId("open-link").hidden || !byId("format-json").hidden;
   byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
@@ -431,6 +432,11 @@ byId("pin").onclick = perform(() => {
 byId("delete-clip").onclick = perform(() => request(api.deleteClip(selectedId)));
 byId("paste-clip").onclick = perform(pasteSelected);
 byId("open-link").onclick = perform(() => request(api.openLink(selectedId)));
+byId("to-markdown").onclick = perform(async () => {
+  const html = await request(api.getHtml(selectedId));
+  // A document made by DOMParser runs no scripts and loads nothing.
+  await editOrPaste({ converted: htmlToMarkdown(new DOMParser().parseFromString(html, "text/html").body) });
+});
 byId("format-json").onclick = perform(() => editOrPaste({ cleaner: "json" }));
 byId("edit-clip").onclick = perform(() => editClip(selectedClip()));
 
@@ -466,7 +472,8 @@ function rememberEdit(options) {
 
 // In the editor the text changes in place. In the list the result is pasted and becomes a new clip.
 async function editOrPaste(options) {
-  const done = options.prompt ? "指示を付けました。" : options.cleaner ? "整えました。" : "まとめました。";
+  const done = options.prompt ? "指示を付けました。" : options.converted ? "Markdownにしました。" :
+    options.cleaner === "rich" ? "書式を付けました。" : options.cleaner ? "整えました。" : "まとめました。";
   if (activeView === "edit-text") {
     const input = byId("stdin");
     const text = await request(api.editText(input.value, options));

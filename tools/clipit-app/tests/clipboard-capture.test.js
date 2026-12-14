@@ -21,7 +21,7 @@ function imageItem(data, type = "image/png") {
 function fixture() {
   const clips = [];
   const store = {
-    addText: (data) => { const clip = { kind: "text", data }; clips.unshift(clip); return clip; },
+    addText: (data, html) => { const clip = { kind: "text", data, ...(html && { html }) }; clips.unshift(clip); return clip; },
     addImage: (data) => { const clip = { kind: "image", data }; clips.unshift(clip); return clip; },
   };
   const clipboard = { readText: async () => "", read: async () => [], has: async () => false };
@@ -102,6 +102,30 @@ test("copies marked as private are never saved, and the next ordinary copy is", 
     assert.equal((await capture.capture()).data, "password");
     assert.equal(await capture.readText(), "password");
   }
+});
+
+test("formatting is kept only when it carries structure, and is written with its plain text", async () => {
+  const { capture, clipboard, clips } = fixture();
+  let page = "<style>b{}</style><!--StartFragment--><h1>題</h1><img src=\"data:image/png;base64,AAAA\" onerror=\"x()\">";
+  clipboard.has = async (type) => type === "text/html";
+  clipboard.read = async () => [imageItem(page, "text/html")];
+  clipboard.readText = async () => "題";
+  assert.equal((await capture.capture()).html, "<h1>題</h1><img>");
+  page = "<span style=\"color:red\">色</span>";
+  clipboard.readText = async () => "色";
+  assert.equal("html" in await capture.capture(), false);
+  clipboard.read = async () => { throw new Error("busy"); };
+  clipboard.readText = async () => "読めない書式";
+  assert.equal((await capture.capture()).data, "読めない書式");
+
+  clipboard.write = async ([item]) => {
+    assert.equal(await (await item.getType("text/html")).text(), "<b>太</b>");
+    const plain = await (await item.getType("text/plain")).text();
+    clipboard.readText = async () => plain;
+  };
+  await capture.write("太", null, "<b>太</b>");
+  assert.equal(await capture.capture(), null);
+  assert.equal(clips.length, 3);
 });
 
 test("text replaced while its marks are checked is not saved", async () => {

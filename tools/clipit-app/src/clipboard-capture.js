@@ -24,6 +24,28 @@ async function isPrivate(clipboard) {
   return (await Promise.all(PRIVATE_FORMATS.map((format) => clipboard.has(format)))).includes(true);
 }
 
+const MAX_HTML = 300_000;
+const STRUCTURE = /<(?:a\s[^>]*href|h[1-6]|li|table|strong|b|em|i|s|del|pre|code|blockquote)\b|mso-list:/i;
+
+// Keep HTML only when it says more than the plain text does. Colours and fonts alone do not.
+async function readHtml(clipboard) {
+  try {
+    if (!await clipboard.has("text/html")) return null;
+    for (const item of await clipboard.read()) {
+      if (!item.types.includes("text/html")) continue;
+      const html = await (await item.getType("text/html")).text();
+      if (html.length > 10 * MAX_HTML) return null;
+      const body = html.replace(/<!--[\s\S]*?-->|<(style|script|xml)\b[\s\S]*?<\/\1>/gi, "")
+        // Embedded images are large, and event handlers have no use in a copy.
+        .replace(/<[^>]*>/g, (tag) => tag.replace(/\s(?:src=(["'])data:[^"']*\1|on\w+=(?:"[^"]*"|'[^']*'|[^\s>]+))/gi, ""));
+      return body.length <= MAX_HTML && STRUCTURE.test(body) ? body : null;
+    }
+  } catch {
+    // The plain text is still worth keeping.
+  }
+  return null;
+}
+
 async function readImage(clipboard, nativeImage) {
   let failure;
   const items = await clipboard.read();
@@ -77,9 +99,10 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }
           key = null;
           return null;
         }
-        // The marks checked above belong to this text only if it is still there.
+        const html = await readHtml(clipboard);
+        // The marks and HTML read above belong to this text only if it is still there.
         if (textKey(await clipboard.readText()) !== next) return null;
-        const clip = store.addText(text);
+        const clip = html ? store.addText(text, html) : store.addText(text);
         key = next;
         return clip;
       }
@@ -98,7 +121,7 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }
       key = next;
       return clip;
     }),
-    write: (text, image) => enqueue(async () => {
+    write: (text, image, html) => enqueue(async () => {
       if (image) {
         const next = imageKey(image);
         const png = new Blob([image.toPNG()], { type: "image/png" });
@@ -106,7 +129,11 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }
         key = next;
       } else {
         if (typeof text !== "string") throw new TypeError("コピーする文字列が無効です。");
-        await clipboard.writeText(text);
+        if (html) {
+          await clipboard.write([new ClipboardItem({
+            "text/plain": new Blob([text], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }),
+          })]);
+        } else await clipboard.writeText(text);
         key = textKey(text);
       }
     }),

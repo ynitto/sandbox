@@ -1,0 +1,166 @@
+"use strict";
+
+// Runs in the panel, where DOMParser reads copied HTML without loading or executing anything.
+(() => {
+  const SKIPPED = new Set(["STYLE", "SCRIPT", "HEAD", "TITLE", "NOSCRIPT", "TEMPLATE", "SVG", "BUTTON"]);
+  const BLOCKS = new Set(["P", "DIV", "SECTION", "ARTICLE", "MAIN", "HEADER", "FOOTER", "ASIDE", "NAV", "FIGURE", "FIGCAPTION",
+    "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "LI", "PRE", "BLOCKQUOTE", "TABLE", "HR", "DL", "DT", "DD", "DETAILS", "SUMMARY", "BODY", "HTML"]);
+  const tagOf = (node) => node.nodeType === 1 ? node.tagName.toUpperCase() : "";
+  const styleOf = (node) => (node.getAttribute("style") ?? "").toLowerCase();
+  const children = (node) => [...node.childNodes];
+
+  // Put the marks inside the surrounding spaces, where Markdown recognises them.
+  function wrap(text, mark) {
+    const [, before, body, after] = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
+    return body ? before + mark + body + mark + after : text;
+  }
+
+  function emphasis(node, tag) {
+    const style = styleOf(node);
+    const weight = /font-weight:\s*(\w+)/.exec(style)?.[1];
+    return {
+      // Google Docs wraps everything in <b style="font-weight:normal">.
+      bold: weight ? weight === "bold" || weight === "bolder" || Number(weight) >= 600 : tag === "B" || tag === "STRONG",
+      italic: /font-style:\s*(?:italic|oblique)/.test(style) || ((tag === "I" || tag === "EM") && !/font-style:\s*normal/.test(style)),
+      strike: ["S", "DEL", "STRIKE"].includes(tag) || /text-decoration[^;]*line-through/.test(style),
+    };
+  }
+
+  // ponytail: symbols in ordinary text are not escaped; readable text matters more here than an exact round trip.
+  function inline(node, active = {}) {
+    if (node.nodeType === 3) return node.textContent.replace(/[\s ]+/g, " ");
+    const tag = tagOf(node);
+    if (!tag || SKIPPED.has(tag) || /mso-list:\s*ignore|display:\s*none/.test(styleOf(node))) return "";
+    if (tag === "BR") return "\n";
+    if (tag === "IMG") return node.getAttribute("alt") ?? "";
+    if (tag === "INPUT") return node.getAttribute("type") === "checkbox" ? (node.getAttribute("checked") === null ? "[ ] " : "[x] ") : "";
+    if (tag === "CODE" || tag === "KBD" || tag === "SAMP") {
+      const code = node.textContent;
+      const ticks = "`".repeat(Math.max(0, ...[...code.matchAll(/`+/g)].map(([run]) => run.length)) + 1);
+      const space = ticks.length > 1 ? " " : "";
+      return code.trim() ? ticks + space + code + space + ticks : code;
+    }
+    const own = emphasis(node, tag);
+    const next = { bold: active.bold || own.bold, italic: active.italic || own.italic, strike: active.strike || own.strike };
+    let text = children(node).map((child) => inline(child, next)).join("");
+    if (tag === "A") {
+      const url = node.getAttribute("href") ?? "";
+      const label = text.trim();
+      if (label && /^(?:https?:|mailto:)/i.test(url)) {
+        const address = url.replaceAll("(", "%28").replaceAll(")", "%29").replace(/\s/g, "%20");
+        text = label === url ? url : text.replace(label, () => `[${label.replace(/\n+/g, " ")}](${address})`);
+      }
+    }
+    if (own.bold && !active.bold) text = wrap(text, "**");
+    if (own.italic && !active.italic) text = wrap(text, "*");
+    if (own.strike && !active.strike) text = wrap(text, "~~");
+    return text;
+  }
+
+  const tidy = (text) => text.replace(/ *\n */g, "\n").replace(/ {2,}/g, " ").trim();
+  const heading = (node, level) => {
+    const text = tidy(inline(node, { bold: true })).replace(/\n+/g, " ");
+    return text && "#".repeat(level) + " " + text;
+  };
+  const indent = (text, size) => text.replace(/\n(?=[^\n])/g, "\n" + " ".repeat(size));
+
+  function pre(node) {
+    const code = node.textContent.replace(/\n$/, "");
+    const inner = children(node).find((child) => tagOf(child) === "CODE") ?? node;
+    const language = /(?:language|lang)-([\w+#-]+)/.exec(inner.getAttribute("class") ?? "")?.[1] ?? "";
+    const longest = Math.max(2, ...[...code.matchAll(/`+/g)].map(([run]) => run.length));
+    const fence = "`".repeat(longest + 1);
+    return code.trim() && `${fence}${language}\n${code}\n${fence}`;
+  }
+
+  function list(node) {
+    const width = tagOf(node) === "OL" ? 3 : 2;
+    let number = Number(node.getAttribute("start") ?? 1) || 1;
+    const items = [];
+    for (const child of children(node)) {
+      const tag = tagOf(child);
+      // Word and Google Docs put a nested list beside its item instead of inside it.
+      if ((tag === "UL" || tag === "OL") && items.length) items.push(" ".repeat(width) + indent(list(child), width));
+      else if (tag) {
+        const marker = tagOf(node) === "OL" ? `${number++}. ` : "- ";
+        const text = blocks(child).join("\n");
+        if (text) items.push(marker + indent(text, marker.length));
+      }
+    }
+    return items.join("\n");
+  }
+
+  function rowsOf(node) {
+    return children(node).flatMap((child) => {
+      const tag = tagOf(child);
+      return tag === "TR" ? [child] : ["THEAD", "TBODY", "TFOOT"].includes(tag) ? rowsOf(child) : [];
+    });
+  }
+
+  function table(node) {
+    const cells = rowsOf(node).map((row) => children(row).filter((cell) => ["TD", "TH"].includes(tagOf(cell))));
+    const width = Math.max(0, ...cells.map((row) => row.length));
+    // A single column is page layout, not data.
+    if (width < 2) return cells.flat().flatMap(blocks).join("\n\n");
+    const rows = cells.filter((row) => row.length).map((row) => row.flatMap((cell) => {
+      const text = blocks(cell, { bold: tagOf(cell) === "TH" }).join("\n").replaceAll("|", "\\|").replace(/\n+/g, "<br>");
+      const span = Math.min(100, Math.max(1, Number(cell.getAttribute("colspan")) || 1));
+      return [text, ...Array(span - 1).fill("")];
+    }));
+    const columns = Math.max(...rows.map((row) => row.length));
+    const line = (row) => "| " + Array.from({ length: columns }, (_, index) => row[index] ?? "").join(" | ") + " |";
+    return [line(rows[0]), line(Array(columns).fill("---")), ...rows.slice(1).map(line)].join("\n");
+  }
+
+  // Word writes list items as paragraphs whose bullet is ordinary, specially marked text.
+  function wordItem(node) {
+    const level = /mso-list:\s*l\d+\s+level(\d+)/.exec(styleOf(node))?.[1];
+    if (!level) return "";
+    const marker = /^[\s ]*(\d+)[.)]/.exec(node.textContent)?.[1];
+    return "  ".repeat(Number(level) - 1) + (marker ? `${marker}. ` : "- ") + tidy(inline(node));
+  }
+
+  function block(node, active) {
+    const tag = tagOf(node);
+    if (/^H[1-6]$/.test(tag)) return [heading(node, Number(tag[1]))];
+    if (tag === "PRE") return [pre(node)];
+    if (tag === "UL" || tag === "OL") return [list(node)];
+    if (tag === "TABLE") return [table(node)];
+    if (tag === "HR") return ["---"];
+    if (tag === "BLOCKQUOTE") return [blocks(node, active).join("\n\n").replace(/^/gm, "> ").replace(/^> $/gm, ">")];
+    const item = tag === "P" && wordItem(node);
+    return item ? [{ item }] : blocks(node, active);
+  }
+
+  const hasBlock = (node) => children(node).some((child) => BLOCKS.has(tagOf(child)) || (tagOf(child) && hasBlock(child)));
+
+  function blocks(node, active = {}) {
+    const result = [];
+    let text = "";
+    const flush = () => {
+      if (tidy(text)) result.push(tidy(text));
+      text = "";
+    };
+    for (const child of children(node)) {
+      const tag = tagOf(child);
+      if (SKIPPED.has(tag)) continue;
+      // Page fragments often wrap whole blocks in a <span>, <b> or <a>.
+      if (BLOCKS.has(tag) || (tag && hasBlock(child))) {
+        flush();
+        result.push(...block(child, active));
+      } else text += inline(child, active);
+    }
+    flush();
+    const joined = [];
+    for (const part of result.filter(Boolean)) {
+      if (typeof part === "string") joined.push(part);
+      else if (typeof joined.at(-1) === "object") joined.at(-1).item += "\n" + part.item;
+      else joined.push({ ...part });
+    }
+    return joined.map((part) => part.item ?? part);
+  }
+
+  const htmlToMarkdown = (root) => blocks(root).join("\n\n");
+  if (typeof module === "undefined") globalThis.htmlToMarkdown = htmlToMarkdown;
+  else module.exports = { htmlToMarkdown };
+})();

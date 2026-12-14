@@ -104,7 +104,9 @@ button.filter-active { background: var(--selected); border-color: var(--accent);
 #clean-menu, #prompt-menu { position-area: top span-right; position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline; margin-block: .22rem; }
 #prompt-menu { width: min(40rem, calc(100vw - 1.5rem)); overflow: hidden; }
 #prompt-menu:popover-open { grid-template-rows: minmax(0, 1fr) auto; }
-#clean-menu:popover-open { gap: 0; padding: .3rem; }
+#clean-menu:popover-open { gap: 0; padding: .3rem; grid-template-columns: repeat(2, max-content); }
+/* The text editor holds plain text only. */
+body[data-view="edit-text"] #clean-menu [data-cleaner="rich"] { display: none; }
 #workspaces:popover-open { gap: .15rem; padding: .3rem; }
 #prompt-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); column-gap: .5rem; min-height: 0; overflow: auto; }
 #clean-menu button, #prompt-list button { border-color: transparent; }

@@ -3,6 +3,7 @@
 const CLEANERS = Object.freeze([
   { id: "auto", label: "おまかせ", key: "Shift+Enter" },
   { id: "plain", label: "プレーンテキスト" },
+  { id: "rich", label: "書式付きにする" },
   { id: "emphasis", label: "強調だけ外す" },
   { id: "indent", label: "インデントをそろえる" },
   { id: "join", label: "改行をつなげる" },
@@ -18,7 +19,7 @@ const DEFAULT_PROMPTS = Object.freeze([
 
 const FENCE = /^([ \t]*)(`{3,}|~{3,})[^\n]*\n(?:([\s\S]*?)\n)??[ \t]*\2[`~]*[ \t]*$/gm;
 const INLINE_CODE = /(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g;
-const URL = /https?:\/\/[^\s<>"'|[\]）」】]+/g;
+const URL = /https?:\/\/[^\s<>"'|[\]（）「」『』【】。、！？]+/g;
 
 // Symbols inside code and URLs are data, not decoration. NUL cannot occur in a clip that can be pasted.
 function outsideCode(text, action, restoreCode = (code) => code) {
@@ -62,18 +63,19 @@ function removePictures(text) {
 }
 
 // The guards keep 2**3**4, __init__, *.js, count(*) and /** comments */ as they are.
-function removeMarks(text) {
+// wrap receives 1-3 for the number of * or _, or "=" for a highlight.
+function removeMarks(text, wrap = (_size, body) => body) {
   const inner = String.raw`(?![\s.,/)\]])((?:(?!\1)[^\n])*?[^\s\\/(\[])`;
   const before = String.raw`(?<![A-Za-z0-9*/\\)\]])`;
   let result = text.replace(/<\/?(?:b|strong|i|em|u|mark)(?:\s[^<>\n]*)?>/gi, "");
   for (const size of [3, 2, 1]) {
-    result = result.replace(new RegExp(`${before}(\\*{${size}})(?!\\*)${inner}\\1(?![A-Za-z0-9*])`, "g"), "$2");
+    result = result.replace(new RegExp(`${before}(\\*{${size}})(?!\\*)${inner}\\1(?![A-Za-z0-9*])`, "g"), (_, _mark, body) => wrap(size, body));
   }
   for (const size of [3, 2, 1]) {
     result = result.replace(new RegExp(`(?<![\\p{L}\\p{N}_\\\\/])(_{${size}})(?!_)${inner}\\1(?![\\p{L}\\p{N}_])`, "gu"),
-      (all, _mark, body) => size > 1 && /^\w+$/.test(body) ? all : body);
+      (all, _mark, body) => size > 1 && /^\w+$/.test(body) ? all : wrap(size, body));
   }
-  return result.replace(/(?<![A-Za-z0-9=!<>])(==)(?!=)(?!\s)([^=\n]*[^\s=])==(?![A-Za-z0-9=])/g, "$2");
+  return result.replace(/(?<![A-Za-z0-9=!<>])(==)(?!=)(?!\s)([^=\n]*[^\s=])==(?![A-Za-z0-9=])/g, (_, _mark, body) => wrap("=", body));
 }
 
 const removeEmphasis = (text) => outsideCode(text, (body) => removePictures(removeMarks(body)));
@@ -163,6 +165,8 @@ const ACTIONS = {
   auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text)))),
   // Dedent first: removing markers from an indented heading would hide the shared indentation.
   plain: (text) => tidySpace(removeMarkdown(tidySpace(removeLeftovers(removeInvisible(text))))),
+  // Still Markdown: the caller turns it into formatted text.
+  rich: (text) => tidySpace(removeLeftovers(removeInvisible(text))),
   emphasis: removeEmphasis,
   indent: alignIndent,
   join: joinLines,
@@ -197,4 +201,4 @@ function addPrompt(text, prompt) {
   return (prompt.position === "before" ? [prompt.text.trim(), body] : [body, prompt.text.trim()]).join(newline);
 }
 
-module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt };
+module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt, removeMarks };

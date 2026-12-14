@@ -17,6 +17,7 @@ const { panelBounds, annotationBounds, PANEL_SIZES } = require("./panel-layout")
 const { outputSize } = require("./annotation-options");
 const { encodePanelState } = require("./panel-state");
 const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
+const { markdownToHtml } = require("./markdown-html");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -108,8 +109,8 @@ function start() {
     else showPanel();
   }
 
-  function writeClipboard(text, image) {
-    return clipboardCapture.write(text, image);
+  function writeClipboard(text, image, html) {
+    return clipboardCapture.write(text, image, html);
   }
 
   function captureClipboard() {
@@ -388,21 +389,32 @@ function start() {
       if (typeof text !== "string" || !text.trim()) throw new Error("テキストを入力してください。");
       return editText([text], { cleaner, prompt });
     });
+    handle("clips:html", ({ id }) => clipById(id).html ?? "");
     handle("clips:open-link", ({ id }) => {
       const link = new URL(clipById(id).text.trim());
       if (!["http:", "https:"].includes(link.protocol)) throw new Error("開けるのは http と https のリンクだけです。");
       return shell.openExternal(link.href);
     });
     // Joining, cleaning and prompts add their result as a new clip; the originals stay as copied.
-    handle("clips:paste", async ({ id, ids = [id], cleaner, prompt }) => {
+    handle("clips:paste", async ({ id, ids = [id], cleaner, prompt, converted }) => {
       if (pasting || !panel.isVisible()) return;
       const sources = ids.map(clipById);
       const [clip] = sources;
       if (sources.length > 1 && sources.some(({ kind }) => kind !== "text")) {
         throw new Error("まとめて貼り付けられるのはテキストだけです。");
       }
-      const edited = clip.kind === "text" && Boolean(cleaner || prompt || sources.length > 1);
-      const text = edited ? editText(sources.map((source) => source.text), { cleaner, prompt }) : clip.text;
+      if (converted !== undefined && (typeof converted !== "string" || !converted.trim())) {
+        throw new Error("Markdown にできる内容がありません。");
+      }
+      const edited = clip.kind === "text" && Boolean(cleaner || prompt || converted || sources.length > 1);
+      let text = edited ?
+        editText(converted ? [converted] : sources.map((source) => source.text), { cleaner, prompt }) : clip.text;
+      let html;
+      if (edited && cleaner === "rich") {
+        html = markdownToHtml(text);
+        // Applications without formatting get the text without Markdown marks.
+        text = cleanText(text, "plain");
+      }
       pasting = true;
       try {
         if (clip.kind === "image") {
@@ -410,9 +422,10 @@ function start() {
           if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
           await writeClipboard(null, image);
         } else {
-          await writeClipboard(text);
+          await writeClipboard(text, null, html);
         }
-        const result = edited ? addText(text) : null;
+        // A list entry could not show the formatting, so the source stays selected instead.
+        const result = html ? clip : edited ? addText(text) : null;
         // Without a window to paste into, stay open so that the result can be seen.
         if (result && !(helper && target !== null)) return { id: result.id };
         panel.hide();

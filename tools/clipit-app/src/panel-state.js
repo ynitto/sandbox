@@ -4,10 +4,11 @@
 // Image bytes are delivered only by the dedicated image/thumbnail endpoints.
 function encodePanelState({ clips, notes, prompts, expireDays, latestCapture, notice, keepOpen, lastError }) {
   return JSON.stringify({
-    clips: clips.map(({ id, kind, text, tags, pinned }) => ({
+    clips: clips.map(({ id, kind, text, html, tags, pinned }) => ({
       id,
       kind,
       ...(kind === "text" ? { text } : {}),
+      ...(html ? { hasHtml: true } : {}),
       tags: [...tags],
       pinned: Boolean(pinned),
     })),

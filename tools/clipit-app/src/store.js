@@ -96,9 +96,10 @@ class Store {
     return path.join(this.images, `${clip.id}.png`);
   }
 
-  addText(text) {
+  // html is the formatted version of the same copy, if there is one.
+  addText(text, html) {
     if (typeof text !== "string") throw new TypeError("保存するコピーの文字列が無効です。");
-    return this.#add("text", { text }, (clip) => clip.text === text);
+    return this.#add("text", html ? { text, html } : { text }, (clip) => clip.text === text);
   }
 
   addImage(pngBuffer) {
@@ -121,6 +122,7 @@ class Store {
       ...fields,
       copiedAt: this.#now(),
     };
+    if (!fields.html) delete clip.html;
     const newImage = !existing && kind === "image";
     const remaining = this.clips.filter((item) => item !== existing);
     const ranked = [...remaining].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
