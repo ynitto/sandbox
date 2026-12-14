@@ -5313,6 +5313,8 @@ def build_parser() -> argparse.ArgumentParser:
     for option in ("dag", "sync-dir", "artifact-dir", "prompt"):
         doctor.add_argument(f"--{option}")
     doctor.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分。既定はウィザードの記録）")
+    doctor.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
+                        help="テストイベントが同期 inbox から outbox までどこで止まったかを追う（既定 setup-wizard-test）")
 
     e2e = sub.add_parser("e2e", help="合成依頼で受付・模擬実行・結果回収を確認する")
     e2e.add_argument("--dir", help="ハブフォルダ（ウィザードのツールパスを参照する場合）")

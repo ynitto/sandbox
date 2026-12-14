@@ -775,6 +775,224 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertNotIn("差分はありません", output)
         self.assertEqual(self.snapshot(), before)
 
+    # ------------------------------------------------------------ テストイベントの経路追跡
+
+    TRACE_ID = "setup-wizard-test"
+
+    def trace_setup(self):
+        self.deployment = self.root / "deployment"
+        self.wizard(self.deployment)
+        self.sync = self.deployment / "sync"
+        self.target = self.root / "target"
+        self.target.mkdir()
+        data = runner.load_targets(self.box)
+        data["targets"]["test"] = {"dir": str(self.target), "mode": "result"}
+        runner.save_targets(self.box, data)
+        self.ledger = self.box / "submitted.json"
+
+    def trace(self, *options):
+        which = shutil.which
+        fake = lambda name: sys.executable if name == "dagu" else which(name)  # noqa: E731
+        with patch.object(personal_ops.shutil, "which", side_effect=fake):
+            return self.cli("doctor", "--dir", self.hub, "--trace-test-event", *options)
+
+    def place_request(self, **overrides):
+        request = {"request_id": self.TRACE_ID, "team_id": "t", "channel_id": "c", "message_id": "m",
+                   "author": "setup-wizard", "posted_at": datetime.now(timezone.utc).isoformat(),
+                   "target": "test", "text": "疎通確認です。", **overrides}
+        path = self.sync / "inbox" / f"{self.TRACE_ID}.json"
+        path.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def submit_job(self, box=None):
+        box = box or self.box
+        runner.ensure_box(box)
+        prompt = f"疎通確認です。\n<!-- teams-bridge:request={self.TRACE_ID} teams-message=m -->\n"
+        job = runner.submit(box, prompt, f"teams-{self.TRACE_ID}")
+        runner.write_export_json(self.ledger, {self.TRACE_ID: {
+            "message_id": "m", "submitted_at": "2026-12-14T00:00:00+00:00", "dir": str(box.parent),
+            "job": job, "target": "test", "reason": "フローで指定"}})
+        return job
+
+    def move_job(self, job, state):
+        source = next(self.box / name / f"{job}.md" for name in ("pending", "running")
+                      if (self.box / name / f"{job}.md").exists())
+        source.rename(self.box / state / f"{job}.md")
+
+    def assert_conclusion(self, output, last, stop, fix):
+        self.assertIn(f"確認できた最後の段階: {last}", output)
+        self.assertIn(f"止まった場所: {stop}", output)
+        self.assertRegex(output, f"次に直すべき 1 点: .*{fix}")
+
+    def test_trace_stops_before_inbox_and_lists_unconfirmed_copilot_items(self):
+        self.trace_setup()
+        before = self.snapshot()
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn("request_id=setup-wizard-test", output)
+        self.assertIn("未到達 1. 同期 inbox", output)
+        self.assert_conclusion(output, "なし", "1 の手前", "ダミー依頼を置き直す")
+        self.assertIn("正常 5. Dagu agent-cycle", output)
+        self.assertIn(f"正常 6. Copilot 自動実行プロンプト — {self.hub / 'copilot-automation-prompt.txt'}", output)
+        self.assertIn(f"向き先 ハブ {self.hub}", output)
+        self.assertIn("未確認（", output)
+        self.assertIn("自動実行が登録・有効化され、間隔が 1 時間", output)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_trace_flags_request_without_target(self):
+        self.trace_setup()
+        self.place_request(target=None)
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn("異常 1. 同期 inbox", output)
+        self.assert_conclusion(output, "1. 同期 inbox", "1 → 2", "target が未設定")
+
+    def test_trace_reports_invalid_log_without_secrets(self):
+        self.trace_setup()
+        token = "ghp_" + "z9" * 18
+        self.place_request(text=f"本文に {token} を含む")
+        with (self.box / "invalid.jsonl").open("w", encoding="utf-8") as log:
+            log.write(json.dumps({"at": "2026-12-14T00:00:00+00:00", "request_id": self.TRACE_ID,
+                                  "errors": [f"宛先を解決できません（{token}）"]}) + "\n")
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn("異常 2. 受付記録", output)
+        self.assert_conclusion(output, "1. 同期 inbox", "1 → 2（受付で様式違反として拒否された）",
+                               "様式違反を直す: 宛先を解決できません")
+        self.assertNotIn("Dagu が受け付けていない", output)
+        self.assertNotIn(token, output)
+        self.assertNotIn("本文に", output)
+
+    def test_trace_points_at_broken_dag_when_not_received(self):
+        self.trace_setup()
+        self.place_request()
+        dag = self.deployment / "dagu/agent-cycle.yaml"
+        dag.write_text(dag.read_text(encoding="utf-8").replace("/sync/inbox", "/wrong/inbox"), encoding="utf-8")
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn("異常 5. Dagu agent-cycle", output)
+        self.assert_conclusion(output, "1. 同期 inbox", "1 → 2", "Dagu の agent-cycle を直す: --inbox を運用パスにそろえて")
+
+    def test_trace_points_at_scheduler_when_change_watch_never_ran(self):
+        self.trace_setup()
+        self.place_request()
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn("get が一度も動いていない", output)
+        self.assert_conclusion(output, "1. 同期 inbox", "1 → 2", "Dagu のスケジューラと agent-cycle を起動する")
+
+    def test_trace_stops_when_ledger_job_is_missing_from_hub(self):
+        self.trace_setup()
+        self.place_request()
+        job = self.submit_job()
+        (self.box / "pending" / f"{job}.md").unlink()
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn("確認 2. 受付記録", output)
+        self.assert_conclusion(output, "2. 受付記録", "2 → 3", f"ジョブ {job} がありません")
+
+    def test_trace_flags_job_placed_outside_hub(self):
+        self.trace_setup()
+        self.place_request()
+        self.submit_job(self.target / runner.BOX_NAME)
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn("異常 3. ハブ受け箱", output)
+        self.assert_conclusion(output, "3. ハブ受け箱", "3（ハブ以外", "submit の --targets")
+
+    def test_trace_points_at_copilot_app_when_pending(self):
+        self.trace_setup()
+        self.place_request()
+        job = self.submit_job()
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"pending/{job}.md", output)
+        self.assert_conclusion(output, "3. ハブ受け箱", "3 pending → running", "Copilot アプリの自動実行を確かめる")
+
+    def test_trace_points_at_prompt_when_pending_and_prompt_targets_other_hub(self):
+        self.trace_setup()
+        self.place_request()
+        self.submit_job()
+        prompt = self.hub / "copilot-automation-prompt.txt"
+        prompt.write_text(prompt.read_text(encoding="utf-8").replace(str(self.hub), str(self.root / "other")),
+                          encoding="utf-8")
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn("異常 6. Copilot 自動実行プロンプト", output)
+        self.assert_conclusion(output, "3. ハブ受け箱", "3 pending", "プロンプトを直す: .*--dir がハブ")
+
+    def test_trace_finds_job_by_marker_without_ledger(self):
+        self.trace_setup()
+        self.place_request()
+        job = self.submit_job()
+        self.ledger.write_text("{}", encoding="utf-8")
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assertIn(f"pending/{job}.md", output)
+        self.assertIn("確認 2. 受付記録 — 後段の記録から通過済み", output)
+
+    def test_trace_stops_while_running(self):
+        self.trace_setup()
+        self.place_request()
+        job = self.submit_job()
+        self.move_job(job, "running")
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assert_conclusion(output, "3. ハブ受け箱", "3 running → results", "job finish")
+
+    def test_trace_reports_invalid_with_bad_request_file_as_rejected(self):
+        self.trace_setup()
+        self.place_request(target=None)
+        with (self.box / "invalid.jsonl").open("w", encoding="utf-8") as log:
+            log.write(json.dumps({"at": "2026-12-14T00:00:00+00:00", "request_id": self.TRACE_ID,
+                                  "errors": ["target が未設定です"]}) + "\n")
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assert_conclusion(output, "1. 同期 inbox", "1 → 2（受付で様式違反として拒否された）",
+                               "様式違反を直す: target が未設定です")
+
+    def test_trace_stops_when_done_has_no_result(self):
+        self.trace_setup()
+        self.place_request()
+        job = self.submit_job()
+        self.move_job(job, "done")
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assert_conclusion(output, "3. ハブ受け箱", "3 done → results", f"results/{job}.md がありません")
+        self.assertNotIn("3 results → 4", output)
+
+    def test_trace_stops_before_outbox_export(self):
+        self.trace_setup()
+        self.place_request()
+        job = self.submit_job()
+        self.move_job(job, "done")
+        (self.box / "results" / f"{job}.md").write_text("ok\n", encoding="utf-8")
+        code, output = self.trace()
+        self.assertEqual(code, 1, output)
+        self.assert_conclusion(output, "3. ハブ受け箱", "3 results → 4", "export-results")
+
+    def test_trace_passes_when_result_reaches_outbox(self):
+        self.trace_setup()
+        job = self.submit_job()
+        self.move_job(job, "done")
+        runner.write_export_json(self.sync / "outbox" / f"{self.TRACE_ID}.result.json",
+                                 {"request_id": self.TRACE_ID, "job_id": job, "status": "ok", "report": "秘密の報告"})
+        code, output = self.trace()
+        self.assertEqual(code, 0, output)
+        self.assertIn("確認 1. 同期 inbox — 後段の記録から通過済み", output)
+        self.assertIn("status ok", output)
+        self.assertNotIn("秘密の報告", output)
+        self.assert_conclusion(output, "4. outbox", "なし", "対応不要")
+
+    def test_trace_accepts_request_id_and_rejects_unsafe_one(self):
+        self.trace_setup()
+        code, output = self.trace("my-test.1")
+        self.assertEqual(code, 1, output)
+        self.assertIn("request_id=my-test.1", output)
+        self.assertIn("inbox/my-test.1.json がありません", output)
+        code, output = self.trace("../escape")
+        self.assertEqual(code, 2, output)
+
 
 if __name__ == "__main__":
     unittest.main()

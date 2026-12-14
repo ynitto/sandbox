@@ -1346,17 +1346,21 @@ class Wizard:
             self.note("ルーティング索引は未生成です。")
         if not automatic:
             self.note("自動登録が 0 件の場合は、探索ルート内のハブ以外のフォルダに goalie init で .goalie/state.json を作るか、goal.md を置きます。")
+        status = "要確認" if conflicts else ("済" if index else "未設定")
         if self.sync and self.interactive:
             self.note("ダミー依頼を投入する場合は、テスト用のチーム・チャンネルへの返信を無効にしてから進めます。")
         if self.sync and self.interactive and self.ask("同期 inbox にダミー依頼を置きますか (y/n)", "n").lower() in ("y", "yes"):
-            request_id = "setup-wizard-test"
-            request = self.sync / "inbox" / f"{request_id}.json"
             table = self.runner.load_targets(self.box)["targets"]
             target = next((name for name, entry in table.items()
                            if isinstance(entry, dict) and entry.get("mode") == "result"
                            and isinstance(entry.get("dir"), str) and Path(entry["dir"]).is_dir()), None)
             if not target:
-                self.note("result モードの宛先を登録し、投入する JSON の target をその宛先名に変更してから Dagu を実行します。")
+                self.note("利用できる result モードの宛先がないため、ダミー依頼は投入しませんでした。")
+                self.note(f'宛先を登録するには {command} job target add --dir "{self.hub}" --to "<既存の宛先フォルダの絶対パス>" --name test-target を実行します。')
+                self.note(f'{self.box / "targets.json"} の targets.test-target に "mode": "result" を追加し、ウィザードを対話モードで再実行します。')
+                return status
+            request_id = "setup-wizard-test"
+            request = self.sync / "inbox" / f"{request_id}.json"
             created = create_file(request, json_text({
                 "request_id": request_id, "team_id": "setup-test-team",
                 "channel_id": "setup-test-channel", "message_id": "setup-test-message",
@@ -1371,7 +1375,7 @@ class Wizard:
             ), label="疎通確認")
         else:
             self.note("ダミー依頼の投入は対話モードで選択できます。")
-        return "要確認" if conflicts else ("済" if index else "未設定")
+        return status
 
     def run(self) -> int:
         self.select_folders()
