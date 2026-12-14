@@ -45,6 +45,10 @@ for (const available of [true, false]) {
     let tooltip;
     let menu;
     let hotkey;
+    let cleanPaste;
+    let helperError;
+    let helperAvailable = false;
+    const helperCalls = [];
     const attempted = [];
     const display = { id: 1, workArea: { x: 0, y: 0, width: 1200, height: 900 } };
     const register = (channel, fn) => handlers.set(channel, fn);
@@ -62,7 +66,16 @@ for (const available of [true, false]) {
     }
     const ready = Promise.resolve();
     loadWithMocks("main.js", {
-      "./helper": { resolveHelperCommand: () => null },
+      "./helper": {
+        // The helper exists only for the shortcut test, which switches it on.
+        resolveHelperCommand: () => available ? {} : null,
+        createHelperClient: () => ({ run: async (command, request) => {
+          if (!helperAvailable) throw new Error("no helper");
+          helperCalls.push([command, request]);
+          if (helperError) throw helperError;
+          return command === "get-foreground" ? { window: "42" } : {};
+        } }),
+      },
       "./devkitClient": { loadDevkit: () => ({ listCommands: () => [] }) },
       "./store": { Store: TestStore },
       electron: {
@@ -82,6 +95,7 @@ for (const available of [true, false]) {
             }
           }
           async loadFile() {}
+          isFocused() { return false; }
           isVisible() { return panel === this ? visible : this.shown; }
           setBounds() {}
           getBounds() { return display.workArea; }
@@ -106,6 +120,7 @@ for (const available of [true, false]) {
           getDisplayMatching: () => display,
         },
         clipboard: {
+          has: async () => false,
           readText: async () => text,
           read: async () => png ? [{
             types: ["image/png"],
@@ -135,7 +150,8 @@ for (const available of [true, false]) {
           assert.equal(typeof callback, "function");
           attempted.push(key);
           if (!available) return false;
-          hotkey = callback;
+          if (key === "Control+F7") hotkey = callback;
+          else cleanPaste = callback;
           return true;
         } },
         dialog: { showErrorBox: (_, message) => assert.fail(message) },
@@ -150,7 +166,7 @@ for (const available of [true, false]) {
     await new Promise(setImmediate);
     const initial = await api.getState();
     assert.deepEqual(initial.clips, []);
-    assert.deepEqual(attempted, ["Control+F7"]);
+    assert.deepEqual(attempted, ["Control+F7", "Control+F8"]);
     assert.equal(tooltip, label ? `ClipIt (${label})` : "ClipIt");
     assert.equal(menu[0].label, label ? `表示 (${label})` : "表示");
     if (label) assert.equal(initial.lastError, null);
@@ -236,6 +252,29 @@ for (const available of [true, false]) {
       assert.equal((await api.savePrompts([{ text: "", position: "before" }])).ok, false);
       visible = true;
       text = "";
+    });
+
+    if (available) await t.test("Ctrl+F8 cleans and pastes the current copy without opening the panel", async () => {
+      visible = false;
+      helperAvailable = true;
+      text = "## **概要**";
+      await cleanPaste();
+      assert.equal(committedText, "## 概要");
+      assert.deepEqual(helperCalls, [["get-foreground", {}], ["paste", { window: "42" }]]);
+      assert.equal(visible, false);
+      assert.deepEqual((await api.getState()).clips.slice(0, 2).map((clip) => clip.text), ["## 概要", "## **概要**"]);
+
+      // Text that needs no cleaning is pasted without being written again.
+      text = "そのまま";
+      await cleanPaste();
+      assert.equal(committedText, "## 概要");
+      assert.equal(helperCalls.length, 4);
+
+      helperError = new Error("失敗");
+      await cleanPaste();
+      assert.equal(visible, true);
+      assert.match((await api.getState()).notice, /Ctrl\+V .*失敗/);
+      helperAvailable = false;
     });
 
     if (available) await t.test("Markdown code passes through format and clipboard IPC and joins the history", async () => {

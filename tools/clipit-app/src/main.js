@@ -20,6 +20,8 @@ const { CLEANERS, cleanText, addPrompt, isPrompt } = require("./clean-text");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
+// Ctrl is the only modifier: the helper sends Ctrl+V while the user may still hold the key.
+const CLEAN_PASTE_SHORTCUT = "Control+F8";
 const EXPIRE_INTERVAL = 60 * 60 * 1000;
 
 app.setName("ClipIt");
@@ -157,6 +159,38 @@ function start() {
     } finally {
       foregroundPending = false;
     }
+  }
+
+  // Clean whatever Ctrl+V would paste, without opening the panel.
+  async function cleanPaste() {
+    if (pasting || quitting || (annotation && !annotation.isDestroyed())) return;
+    pasting = true;
+    let failure;
+    try {
+      // The original must be in the list before the clipboard is overwritten.
+      await captureClipboard();
+      if (clipboardError) throw new Error(clipboardError);
+      const text = await clipboardCapture.readText();
+      const cleaned = text && cleanText(text, "auto");
+      if (cleaned.trim() && cleaned !== text) {
+        await writeClipboard(cleaned);
+        addText(cleaned);
+      }
+      if (!helper) throw new Error("この環境では自動で貼り付けられません。");
+      let window = target;
+      if (panel.isFocused()) panel.hide();
+      else ({ window } = await helper.run("get-foreground", {}, { timeoutMs: 3000 }));
+      if (!window) throw new Error("貼り付け先を確認できません。");
+      await helper.run("paste", { window });
+    } catch (error) {
+      failure = error;
+    } finally {
+      pasting = false;
+      suppressBlurUntil = Date.now() + 500;
+    }
+    if (!failure) return;
+    notice = `貼り付けできませんでした。Ctrl+V で貼り付けてください。（${failure.message}）`;
+    await showPanel();
   }
 
   function clipById(id) {
@@ -568,6 +602,15 @@ function start() {
     if (!shortcutLabel) {
       lastError = "表示ショートカットを登録できませんでした。";
       if (!trayError) lastError += "トレイの「表示」から開けます。";
+    }
+    let cleanPasteReady = false;
+    try {
+      cleanPasteReady = globalShortcut.register(CLEAN_PASTE_SHORTCUT, cleanPaste);
+    } catch {
+      // Cleaning remains available from the panel.
+    }
+    if (!cleanPasteReady) {
+      lastError = [lastError, "整えて貼り付けるキー（Ctrl+F8）を登録できませんでした。"].filter(Boolean).join(" ");
     }
     if (trayError) lastError = [lastError, trayError].filter(Boolean).join(" ");
     if (!shortcutLabel || trayError) showPanel();

@@ -24,7 +24,7 @@ function fixture() {
     addText: (data) => { const clip = { kind: "text", data }; clips.unshift(clip); return clip; },
     addImage: (data) => { const clip = { kind: "image", data }; clips.unshift(clip); return clip; },
   };
-  const clipboard = { readText: async () => "", read: async () => [] };
+  const clipboard = { readText: async () => "", read: async () => [], has: async () => false };
   const nativeImage = { createFromBuffer: bitmap };
   return { clipboard, clips, capture: createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }), store };
 }
@@ -82,6 +82,40 @@ test("pending async writes and normalized CRLF results do not enter history agai
   assert.equal(await capture.capture(), null);
   await imageWrite;
   assert.deepEqual(clips, []);
+});
+
+test("copies marked as private are never saved, and the next ordinary copy is", async () => {
+  for (const format of ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory",
+    "Clipboard Viewer Ignore", "org.nspasteboard.ConcealedType"]) {
+    const { capture, clipboard, clips } = fixture();
+    let secret = true;
+    clipboard.has = async (type) => secret && type.includes(`"${format}"`);
+    clipboard.readText = async () => "password";
+    assert.equal(await capture.capture(), null);
+    assert.equal(await capture.readText(), "");
+    clipboard.readText = async () => "";
+    clipboard.read = async () => [imageItem("secret image")];
+    assert.equal(await capture.capture(), null);
+    assert.deepEqual(clips, []);
+    secret = false;
+    clipboard.readText = async () => "password";
+    assert.equal((await capture.capture()).data, "password");
+    assert.equal(await capture.readText(), "password");
+  }
+});
+
+test("text replaced while its marks are checked is not saved", async () => {
+  const { capture, clipboard, clips } = fixture();
+  let text = "password";
+  clipboard.readText = async () => text;
+  clipboard.has = async () => { text = "ordinary"; return false; };
+  assert.equal(await capture.capture(), null);
+  assert.deepEqual(clips, []);
+  assert.equal((await capture.capture()).data, "ordinary");
+  clipboard.has = async () => { throw new Error("busy"); };
+  text = "unknown";
+  await assert.rejects(capture.capture(), /busy/);
+  assert.equal(clips.length, 1);
 });
 
 test("temporary async read, save and write failures can be retried", async () => {

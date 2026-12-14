@@ -13,6 +13,17 @@ function imageKey(image) {
   return createHash("sha256").update(`image:${width}x${height}:`).update(image.toBitmap()).digest("hex");
 }
 
+// Password managers and browsers add these to copies that must not be recorded.
+// ponytail: "CanIncludeInClipboardHistory" may also hold 1 (allowed); read its value if an app turns out to do that.
+const PRIVATE_FORMATS = [
+  "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "Clipboard Viewer Ignore",
+  "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
+].map((format) => `electron application/osclipboard;format="${format}"`);
+
+async function isPrivate(clipboard) {
+  return (await Promise.all(PRIVATE_FORMATS.map((format) => clipboard.has(format)))).includes(true);
+}
+
 async function readImage(clipboard, nativeImage) {
   let failure;
   const items = await clipboard.read();
@@ -44,6 +55,11 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }
   }
 
   return {
+    // The text now on the clipboard, or "" for images and copies that must not be recorded.
+    readText: () => enqueue(async () => {
+      const text = await clipboard.readText();
+      return typeof text === "string" && !await isPrivate(clipboard) ? text : "";
+    }),
     capture: () => enqueue(async () => {
       let text;
       let textError;
@@ -57,6 +73,12 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }
       if (!textError && text) {
         const next = textKey(text);
         if (next === key) return null;
+        if (await isPrivate(clipboard)) {
+          key = null;
+          return null;
+        }
+        // The marks checked above belong to this text only if it is still there.
+        if (textKey(await clipboard.readText()) !== next) return null;
         const clip = store.addText(text);
         key = next;
         return clip;
@@ -68,6 +90,10 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }
       }
       const next = imageKey(image);
       if (next === key) return null;
+      if (await isPrivate(clipboard)) {
+        key = null;
+        return null;
+      }
       const clip = store.addImage(image.toPNG());
       key = next;
       return clip;
