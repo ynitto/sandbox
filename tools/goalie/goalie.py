@@ -5400,16 +5400,37 @@ def cmd_policy_simulate(a) -> int:
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         return usage_error("現行ポリシーまたは履歴を読み取れません")
 
-    for transition in sorted(examples):
-        print(f"{transition}: {counts[transition]} 件")
-        for ident, name in examples[transition]:
-            print(f"  {json.dumps(ident, ensure_ascii=False)} {json.dumps(name, ensure_ascii=False)}")
-    for label in ("変化なし", "評価不能"):
-        print(f"{label}: {counts[label]} 件")
-    for before, after in ((False, True), (True, False)):
-        old, new = ("許可" if allowed else "不許可" for allowed in (before, after))
-        print(f"返信経路 {old}→{new}: {reply_counts[before, after]} 件")
-    print(f"返信経路 変化なし: {reply_counts[False, False] + reply_counts[True, True]} 件")
+    def summary(route, evaluated, changed):
+        # 評価した記録が無い経路は「影響なし」と読めないよう未確認と出し、
+        # 判定差なしは評価した件数の範囲に絞って言う。
+        if not evaluated:
+            return f"{route}: 未確認（評価した記録が0件）"
+        if not changed:
+            return f"{route}: 評価した{evaluated}件で判定差なし"
+        return f"{route}: 評価した{evaluated}件中 判定差あり {changed} 件"
+
+    # 評価不能は評価した件数に含めない。
+    approval_unchanged = counts["変化なし"]
+    approval_changed = sum(counts[transition] for transition in examples)
+    approval_evaluated = approval_unchanged + approval_changed
+    print(summary("承認経路", approval_evaluated, approval_changed))
+    if approval_changed:
+        for transition in sorted(examples):
+            print(f"{transition}: {counts[transition]} 件")
+            for ident, name in examples[transition]:
+                print(f"  {json.dumps(ident, ensure_ascii=False)} {json.dumps(name, ensure_ascii=False)}")
+        print(f"変化なし: {approval_unchanged} 件（評価した{approval_evaluated}件中）")
+    print(f"評価不能: {counts['評価不能']} 件（評価した件数に含めない）")
+
+    reply_unchanged = reply_counts[False, False] + reply_counts[True, True]
+    reply_changed = reply_counts[False, True] + reply_counts[True, False]
+    reply_evaluated = reply_unchanged + reply_changed
+    print(summary("返信経路", reply_evaluated, reply_changed))
+    if reply_changed:
+        for before, after in ((False, True), (True, False)):
+            old, new = ("許可" if allowed else "不許可" for allowed in (before, after))
+            print(f"返信経路 {old}→{new}: {reply_counts[before, after]} 件")
+        print(f"返信経路 変化なし: {reply_unchanged} 件（評価した{reply_evaluated}件中）")
     return EXIT_OK
 
 
