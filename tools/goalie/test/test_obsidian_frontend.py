@@ -1,0 +1,403 @@
+"""No Obsidian installation, plugin, network or real agent is needed."""
+import hashlib
+import json
+import contextlib
+import io
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+import test_discovery_workspace as workspace
+import goalie
+import runner
+import obsidian_frontend as ob
+import tool_directives as tools
+
+
+class VaultTests(unittest.TestCase):
+    setUp = workspace.WorkspaceDiscoveryTests.setUp
+    save_policy = workspace.WorkspaceDiscoveryTests.save_policy
+    queue = workspace.WorkspaceDiscoveryTests.queue
+    reconcile = workspace.WorkspaceDiscoveryTests.reconcile
+
+    def install(self):
+        vault = self.root / "日本語 Vault"
+        vault.mkdir()
+        self.base = vault / "agent"
+        ob.install(self.ws, vault)
+        ob.doctor(self.ws)
+        self.box = self.ws / runner.BOX_NAME
+        runner.save_targets(self.box, dict(default="dev", targets={"dev": {"dir": str(self.sources)}}))
+
+    def sync(self):
+        ob.sync(self.ws, goalie, 0)
+
+    def test_restart_and_replay(self):
+        self.install()
+        path = self.queue(status="pending")
+        self.sync()
+        note, = (self.base / "ideas").glob("*.md")
+        raw = note.read_text(encoding="utf-8").replace('decision: ""', 'decision: "承認"')
+        raw = raw.replace("## メモ", "## メモ\n自分だけのメモ")
+        note.write_bytes(raw.replace("\n", "\r\n").encode("utf-8-sig"))
+        self.sync()
+        self.assertEqual(ob.read(path)["status"], "approved")
+        for _ in range(2):
+            subprocess.run([sys.executable, str(Path(goalie.__file__)), "obsidian", "--dir", str(self.ws),
+                            "--settle-sec", "0"], check=True)
+            self.reconcile()
+        self.assertEqual(list(goalie.load_index(self.ws)["works"]), ["w1"])
+        self.assertEqual(list(ob.read(self.folder / "proposal-decisions.json")), ["ob-p1-r1-approve"])
+        self.sync()
+        self.assertEqual(ob.Note(note).fields["status"], "実行中")
+        folder = goalie.work_dir(self.ws, "w1")
+        state = goalie.load_state(folder)
+        goalie.save_state(folder, dict(state, intake={"status": "done"}))
+        self.policy["done_check"] = [sys.executable, "-c", "open('checked', 'a').write('1')"]
+        self.save_policy()
+        goalie.write_json(folder / "outbox/01.json", dict(kind="done", evidence=["検査済み"]))
+        with contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                self.assertEqual(goalie._act_work(folder, self.ts), 0)
+        self.assertEqual((self.ws / "checked").read_bytes(), b"1")
+        self.reconcile()
+        self.sync()
+        self.assertEqual(ob.Note(note).fields["status"], "完了")
+        self.assertIn('decision: "承認"\r\n', note.read_bytes().decode())
+        self.assertIn("自分だけのメモ", ob.Note(note).body)
+        before = note.read_bytes()
+        self.sync()
+        self.assertEqual(before, note.read_bytes())
+
+    def test_revision_and_teams(self):
+        self.install()
+        path = self.queue(status="pending")
+        self.sync()
+        old, = (self.base / "ideas").glob("*.md")
+        old.write_text(old.read_text(encoding="utf-8").replace('decision: ""', "decision: 承認"), encoding="utf-8")
+        ob.save(path, dict(ob.read(path), title="改訂"))
+        self.sync()
+        row = ob.read(path)
+        self.assertEqual((row["status"], row["revision"]), ("pending", 2))
+        ledger = self.folder / "proposal-decisions.json"
+        value = dict(proposal_id="p1", decision_id="team", proposal_hash=goalie.proposal_digest(row),
+                     decision="approve", decided_by="user", decided_at=ob.now(), reason="OK", revision=1)
+        self.assertEqual(goalie.apply_sync_decision(path.parent, ledger, {}, value), "conflicts")
+        value.update(revision=2, decision_id="new")
+        self.assertEqual(goalie.apply_sync_decision(path.parent, ledger, ob.read(ledger), value), "applied")
+        self.sync()
+        new, = (self.base / "ideas").glob("*r2.md")
+        self.assertEqual(ob.Note(new).fields["decided_via"], "Teams")
+        self.assertEqual(ob.Note(old).fields["revision"], "1")
+
+    def test_chat(self):
+        self.install()
+        path = self.base / "threads/質問.md"
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-test", submit_seq=1,
+                             lane="通常"), "### 人\n質問です")
+        self.sync()
+        self.sync()
+        job, = (self.box / "pending").glob("*.md")
+        self.assertEqual(job.stem, "th-test-t1")
+        record = ob.read(self.ws / ".goalie/threads/th-test.json")
+        self.assertEqual(record["hashes"]["1"], hashlib.sha256("質問です".encode()).hexdigest())
+        job.rename(self.box / "running" / job.name)
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["status"], "実行中")
+        self.assertTrue(runner.finish(self.box, job.stem, "ok", "返答です"))
+        self.sync()
+        self.sync()
+        self.assertEqual(ob.Note(path).body.count("返答です"), 1)
+        path.write_text(path.read_text(encoding="utf-8").replace("submit_seq: 1", "submit_seq: 2"), encoding="utf-8")
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["progress"], "新しい発言がありません")
+
+    def test_request_and_evidence(self):
+        self.install()
+        ob.save(self.sources / "policy.json", dict(commands=dict(check=dict(level="auto", run=["check"]))))
+        tools.catalog(self.box, runner.load_targets(self.box)["targets"], {})
+        self.assertTrue(tools.resolve(self.box, "dev", "use: missing")[1])
+        items, _ = tools.resolve(self.box, "dev", "check を使って")
+        self.assertEqual(items[0]["source"], "natural")
+        path = self.base / "requests/依頼.md"
+        ob.create(path, dict(note_type="goalie-request", request_id="ob-test", submit=True),
+                  "## 依頼\nuse: check\n## 結果\n## 経過")
+        self.sync()
+        for attempt in range(2):
+            job, = (self.box / "pending").glob("*.md")
+            self.assertIn("必須: check", job.read_text(encoding="utf-8"))
+            self.assertEqual(runner.claim_next(self.box), job.stem)
+            runner.finish(self.box, job.stem, "ok", "ツール: check")
+            self.assertEqual((self.box / "results" / job.name).exists(), bool(attempt))
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["status"], "失敗")
+        self.assertEqual([r["outcome"] for r in tools.history(self.box)], ["証拠なし"] * 2)
+        self.assertTrue((self.box / "escalations/ob-test.json").exists())
+        job = runner.submit(self.box, "確認", directives=items)
+        (self.box / f"pending/{job}.md").rename(self.box / f"running/{job}.md")
+        ob.save(self.root / "proof.json", dict(job_id=job, tool_evidence=[dict(name="check", ok=True)]))
+        with patch.object(runner, "own_mark", return_value=(None, self.root)):
+            runner.finish(self.box, job, "ok", "ツール: check")
+        self.assertEqual(list(tools.history(self.box))[-1]["outcome"], "成功")
+
+    def test_decline_reason_conflict_and_deleted_note(self):
+        self.install()
+        path = self.queue(status="pending")
+        self.sync()
+        note, = (self.base / "ideas").glob("*.md")
+        note.write_text(note.read_text(encoding="utf-8").replace('decision: ""', "decision: 却下"), encoding="utf-8")
+        self.sync()
+        self.sync()
+        self.assertEqual(ob.Note(note).body.count("却下の理由を書いてください"), 1)
+        self.assertEqual(ob.read(path)["status"], "pending")
+        note.write_text(note.read_text(encoding="utf-8").replace('decision_reason: ""', "decision_reason: 延期"), encoding="utf-8")
+        self.sync()
+        self.assertEqual(ob.read(path)["status"], "rejected")
+        note.write_text(note.read_text(encoding="utf-8").replace("decision: 却下", "decision: 承認"), encoding="utf-8")
+        self.sync()
+        self.assertEqual(ob.Note(note).fields["status"], "衝突")
+        self.assertEqual(ob.read(path)["status"], "rejected")
+        self.queue(ident="p2", status="pending")
+        self.sync()
+        deleted, = (self.base / "ideas").glob("p2*.md")
+        deleted.unlink()
+        self.sync()
+        self.assertFalse(deleted.exists())
+
+    def test_queued_turn_and_concurrent_save(self):
+        self.install()
+        note = self.base / "threads/chat.md"
+        ob.create(note, dict(note_type="goalie-thread", thread_id="th-chat", submit_seq=1, lane="通常"),
+                  "### 人\n一\n### 人\n二")
+        self.sync()
+        before = ob.Note(note)
+        raw = note.read_text(encoding="utf-8").replace("submit_seq: 1", "submit_seq: 2")
+        note.write_text(raw + "\n### 人\n三", encoding="utf-8")
+        self.assertFalse(before.update({"status": "完了"}))
+        self.sync()
+        self.assertIn("返信の後", ob.Note(note).fields["progress"])
+        job, = (self.box / "pending").glob("*.md")
+        job.rename(self.box / "running" / job.name)
+        runner.finish(self.box, job.stem, "ok", "一と二")
+        self.sync()
+        self.sync()
+        job, = (self.box / "pending").glob("*.md")
+        self.assertEqual(job.stem, "th-chat-t2")
+        self.assertIn("今回の発言 #3", job.read_text(encoding="utf-8"))
+
+    def test_answer_and_approval(self):
+        self.install()
+        ob.save(self.sources / "policy.json", dict(commands=dict(check=dict(level="ask", run=["check"]))))
+        tools.catalog(self.box, runner.load_targets(self.box)["targets"], {})
+        note = self.base / "requests/check.md"
+        ob.create(note, dict(note_type="goalie-request", request_id="ob-fix", submit=True),
+                  "## 依頼\nuse: chek\n## 結果\n## 経過\n")
+        self.sync()
+        self.assertEqual(ob.Note(note).fields["status"], "確認待ち")
+        self.assertFalse(list((self.box / "pending").iterdir()))
+        ob.create(self.base / "requests/answer.md", dict(note_type="goalie-answer", parent="ob-fix",
+                  request_id="ob-answer", submit=True), "## 回答\nuse: check")
+        self.sync()
+        self.sync()
+        idea, = (self.base / "ideas").glob("*.md")
+        self.assertFalse(list((self.box / "pending").iterdir()))
+        idea.write_text(idea.read_text(encoding="utf-8").replace('decision: ""', "decision: 承認"), encoding="utf-8")
+        self.sync()
+        self.assertTrue((self.box / "pending/ob-fix.md").exists())
+        self.reconcile()
+        self.assertFalse(goalie.load_index(self.ws)["works"])
+
+    def test_hook_observation(self):
+        self.install()
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("discipline_test",
+            Path(goalie.__file__).resolve().parents[1] / "hookpack/runtime/hook_dispatch.py")
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        home = self.root / "hook"
+        ob.save(home / "profile.json", dict(packs={"discipline": {"mode": "active"}}))
+        data = runner.load_targets(self.box)
+        runner.save_targets(self.box, dict(data, discipline=dict(state_dir=str(home))))
+        ob.save(self.sources / "policy.json", dict(commands=dict(check=dict(level="auto", run=["check"]))))
+        tools.catalog(self.box, data["targets"], {})
+        items, _ = tools.resolve(self.box, "dev", "use: check")
+        job = runner.submit(self.box, "確認", to=str(self.sources), directives=items)
+        (self.box / f"pending/{job}.md").rename(self.box / f"running/{job}.md")
+        meta = runner.job_meta(self.box, "running", job)
+        runner.write_job_mark(self.box, self.ws, job, meta)
+        def event(name, **kwargs):
+            return hook.run_hook(name, "copilot", home, dict(cwd=str(self.sources), **kwargs))
+        self.assertIn("必須: check", event("start"))
+        self.assertIn("deny", event("pre", toolName="write"))
+        event("post", toolName="bash", toolArgs={"command": "check"}, toolResult={"resultType": "success"})
+        self.assertFalse(event("pre", toolName="write"))
+        runner.finish(self.box, job, "ok", "ツール: check")
+        self.assertEqual(list(tools.history(self.box))[-1]["outcome"], "成功")
+
+    def test_feed_and_learning(self):
+        self.install()
+        for _ in range(2):
+            ob.feed(self.ws, "notice", "期限", "期限が近づいています\nsecret=private")
+        path, = (self.base / "feed").rglob("*.md")
+        self.assertNotIn("private", path.read_text(encoding="utf-8"))
+        with (self.ws / tools.LOG).open("w", encoding="utf-8") as stream:
+            for i in range(10):
+                stream.write(json.dumps(dict(job=f"t{i}", name="tool", correction="別名", trigger="用途",
+                                             outcome="成功" if i < 3 else "失敗")) + "\n")
+        config = goalie.discovery.parse_policy({"discovery": {"enabled": True, "collectors": {
+            "tool_directives": {"enabled": True}}}}, self.ws)
+        coverage, candidates, _ = goalie.discovery.harvest_sources(config, workspace.NOW)
+        self.assertEqual(len([c for c in candidates if c["kind"].startswith("tool_directive_")]), 4)
+
+    def test_kiro_once(self):
+        self.install()
+        data = runner.load_targets(self.box)
+        runner.save_targets(self.box, dict(data, engine_switch=dict(stage_engines={"chat": "kiro"})))
+        path = self.base / "threads/短い質問.md"
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-fast", submit_seq=1), "### 人\n質問")
+        with patch.object(runner, "run_kiro", return_value=({"report": "返事"}, "", 1)) as kiro:
+            for _ in range(3):
+                self.sync()
+            kiro.assert_called_once()
+        self.assertIn("Kiro（dev）", ob.Note(path).body)
+
+    def test_request_resume_then_followup(self):
+        self.install()
+        path = self.base / "requests/依頼.md"
+        ob.create(path, dict(note_type="goalie-request", request_id="ob-q", submit=True, followup=True),
+                  "## 依頼\n集計\n## 結果\n## 経過\n")
+        self.sync()
+        for job, report in (("ob-q", "確認事項: 対象月は？"), ("ob-q-answer", "確認済み")):
+            pending, = (self.box / "pending").glob("*.md")
+            self.assertEqual(pending.stem, job)
+            pending.rename(self.box / "running" / pending.name)
+            runner.finish(self.box, job, "ok", report)
+            self.sync()
+            if job == "ob-q":
+                self.assertEqual(ob.Note(path).fields["status"], "確認待ち")
+                ob.create(self.base / "requests/a.md", dict(note_type="goalie-answer", request_id="ob-a",
+                          parent=job, submit=True), "## 回答\n先月")
+            self.sync()
+        self.sync()
+        child, = (self.base / "requests").glob("*続き.md")
+        self.assertEqual(ob.Note(child).fields["parent"], "ob-q")
+        self.assertIn("確認済み", ob.section(ob.Note(path).body, "結果"))
+
+    def test_learning_requires_approval(self):
+        self.install()
+        self.policy["discovery"]["collectors"]["tool_directives"] = {"enabled": True}
+        self.save_policy()
+        with (self.ws / tools.LOG).open("w", encoding="utf-8") as stream:
+            for i in range(3):
+                stream.write(json.dumps(dict(job=str(i), name="check", correction="照合", outcome="成功")) + "\n")
+        self.assertEqual(goalie.main(["harvest", "--dir", str(self.ws)]), 0)
+        self.sync()
+        idea, = (self.base / "ideas").glob("*別名*.md")
+        self.assertFalse((self.box / tools.LOCAL).exists())
+        idea.write_text(idea.read_text(encoding="utf-8").replace('decision: ""', "decision: 承認"), encoding="utf-8")
+        self.sync()
+        self.reconcile()
+        self.reconcile()
+        self.assertEqual(ob.read(self.box / tools.LOCAL)["items"], [dict(name="check", aliases=["照合"])])
+
+    def test_tool_permissions_and_trial(self):
+        self.install()
+        commands = dict(save=dict(level="deny", run=["save"]), check=dict(level="auto", run=["check"],
+                        dry_run_args=["--dry-run"]))
+        ob.save(self.sources / "policy.json", dict(commands=commands))
+        tools.catalog(self.box, runner.load_targets(self.box)["targets"], {})
+        ob.save(self.box / tools.LOCAL, dict(items=[dict(name="save", permission="auto"),
+                dict(name="check", aliases=["MR 一覧"])]))
+        self.assertIn("禁止", tools.resolve(self.box, "dev", "use: save")[1])
+        items, hint = tools.resolve(self.box, "dev", "prefer: MR 一覧 （試運転）")
+        self.assertFalse(hint)
+        self.assertFalse(items[0]["required"])
+        self.assertIn("--dry-run", tools.injection(items))
+        self.assertIn("振り先", tools.resolve(self.box, "elsewhere", "use: check")[1])
+
+    def test_revocation_before_claim(self):
+        self.install()
+        policy = self.sources / "policy.json"
+        ob.save(policy, dict(commands=dict(check=dict(level="auto", run=["check"]))))
+        tools.catalog(self.box, runner.load_targets(self.box)["targets"], {})
+        note = self.base / "threads/revoked.md"
+        ob.create(note, dict(note_type="goalie-thread", thread_id="th-revoke", submit_seq=1),
+                  "### 人\nuse: check")
+        self.sync()
+        ob.save(policy, dict(commands=dict(check=dict(level="deny", run=["check"]))))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.sync()
+        self.assertEqual(ob.Note(note).fields["status"], "失敗")
+
+    def test_unknown_natural_phrase_blocks_only_vault(self):
+        # Teams・CLI の依頼は送り直しの手段がないので、目録に無い自然文で止めない。
+        self.install()
+        self.assertEqual(tools.resolve(self.box, "dev", "ステートマシンで調べて\nExcelを使って表に"), ([], ""))
+        self.assertIn("見つかりません", tools.resolve(self.box, "dev", "Excelを使って", strict=True)[1])
+        self.assertIn("見つかりません", tools.resolve(self.box, "dev", "use: Excel")[1])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = runner.main(["run", "--dir", str(self.ws), "--to", "dev", "--no-wait",
+                                "--prompt", "Excelを使って表にして"])
+        self.assertEqual(code, runner.EXIT_OK)
+        self.assertEqual(len(list((self.box / "pending").glob("*.md"))), 1)
+
+    def test_broken_vault_does_not_stop_teams(self):
+        self.install()
+        self.queue(status="pending")
+        for path in sorted(self.base.rglob("*"), reverse=True):
+            path.rmdir() if path.is_dir() else path.unlink()
+        self.base.rmdir()
+        self.base.parent.rmdir()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(ob.feed_link(self.ws, "r1", "結果", "完了"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = goalie.main(["proposals", "export", "--dir", str(self.ws),
+                                    "--outbox", str(self.root / "outbox")])
+        self.assertEqual(code, 0)
+        self.assertTrue((self.root / "outbox/p1.proposal.json").exists())
+
+    def test_torn_outcome_line_is_skipped(self):
+        self.install()
+        with (self.ws / tools.LOG).open("w", encoding="utf-8") as stream:
+            stream.write(json.dumps(dict(job="a", name="check", outcome="成功")) + "\n" + '{"job": "b", "na')
+        self.assertEqual([r["job"] for r in tools.history(self.box)], ["a"])
+        self.assertEqual(list(tools.signals(self.ws / tools.LOG)), [])
+
+    def test_revision_keeps_started_registration(self):
+        self.install()
+        path = self.queue(status="pending")
+        self.sync()
+        ob.save(path, dict(ob.read(path), status="approved", registration={"work_id": "w1"}, title="改訂"))
+        self.sync()
+        row = ob.read(path)
+        self.assertEqual((row["status"], row["registration"]), ("approved", {"work_id": "w1"}))
+
+    def test_teams_export_and_conflicting_decision(self):
+        self.install()
+        path = self.queue(status="pending")
+        outbox = self.root / "outbox"
+        inbox = self.root / "inbox"
+        inbox.mkdir()
+        def cli(operation, *args):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return goalie.main(["proposals", operation, "--dir", str(self.ws), *args])
+        self.assertEqual(cli("export", "--outbox", str(outbox)), 0)
+        exported = ob.read(outbox / "p1.proposal.json")
+        self.assertIn("obsidian://open?", exported["note"]["uri"])
+        value = dict(type="goalie-proposal-decision", version=1, proposal_id="p1", decision_id="teams-1",
+                     proposal_hash=exported["proposal_hash"], revision=exported["revision"], decision="approve",
+                     decided_by="test", reason="OK", decided_at=ob.now())
+        ob.save(inbox / "teams-1.decision.json", value)
+        self.assertEqual(cli("import-decisions", "--inbox", str(inbox)), 0)
+        self.sync()
+        note, = (self.base / "ideas").glob("*.md")
+        self.assertEqual(ob.Note(note).fields["decided_via"], "Teams")
+        ob.save(inbox / "teams-2.decision.json", dict(value, decision_id="teams-2", decision="reject"))
+        self.assertEqual(cli("import-decisions", "--inbox", str(inbox)), 1)
+        self.sync()
+        self.reconcile()
+        self.assertEqual(ob.read(path)["status"], "approved")
+        self.assertEqual(ob.Note(note).fields["status"], "衝突")
+        self.assertFalse(goalie.load_index(self.ws)["works"])

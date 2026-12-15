@@ -3276,6 +3276,21 @@ def discovery_results(proposal: dict):
             yield ident, status, reason, dict(ref, result_id=ident)
 
 
+def reconcile_tool_change(hub, path, proposal, ts):
+    if not proposal.get("tool_change"):
+        return False
+    if not proposal.get("execution_ref") and not proposal.get("decision_conflict") and not proposal.get("auto"):
+        import tool_directives
+        tool_directives.apply_change(hub, proposal)
+        ref = {"kind": "tool-catalog"}
+        proposal.update(execution_ref=ref)
+        write_json(path, proposal)
+    if proposal.get("execution_ref"):
+        discovery_history(hub, proposal, "result", "success", "目録に追加した", ts,
+                          proposal["execution_ref"], "catalog")
+    return True
+
+
 def reconcile_discovery(d: Path, ts: float, auto_approved: set[str]) -> None:
     if not (work_path(d) / "discovery" / "proposals").is_dir():
         return
@@ -3284,6 +3299,8 @@ def reconcile_discovery(d: Path, ts: float, auto_approved: set[str]) -> None:
             return
         rows = proposal_queue(d)
     for row in rows:
+        if row.get("decision_conflict") or row.get("tool_approval"):
+            continue
         if row["id"] in auto_approved or row.get("status") not in ("rejected", "approved"):
             continue
         path = discovery.index_dir(d) / "proposals" / f'{row["id"]}.json'
@@ -3309,7 +3326,8 @@ def reconcile_discovery(d: Path, ts: float, auto_approved: set[str]) -> None:
                     write_json(path, proposal)
                     continue
             discovery_history(d, proposal, "decision", status, decision.get("reason", ""), ts)
-            if status != "approved":
+            if (status != "approved" or proposal.get("decision_conflict")
+                    or reconcile_tool_change(d, path, proposal, ts)):
                 continue
             plan = None
             if not proposal.get("execution_ref"):
@@ -3453,6 +3471,8 @@ def reconcile_workspace_discovery(ws: Path, ts: float, auto_approved=frozenset()
     with locked(ws):
         rows = proposal_queue(ws)
     for row in rows:
+        if row.get("decision_conflict") or row.get("tool_approval"):
+            continue
         if row["id"] in auto_approved or row.get("status") not in ("rejected", "approved"):
             continue
         path = discovery.index_dir(ws) / "proposals" / f'{row["id"]}.json'
@@ -3474,7 +3494,8 @@ def reconcile_workspace_discovery(ws: Path, ts: float, auto_approved=frozenset()
                     write_json(path, proposal)
                     continue
             discovery_history(ws, proposal, "decision", status, decision.get("reason", ""), ts)
-            if status != "approved":
+            if (status != "approved" or proposal.get("decision_conflict")
+                    or reconcile_tool_change(ws, path, proposal, ts)):
                 continue
 
         plan = None
@@ -4146,6 +4167,9 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
         return f"このツールは止めています: {name}"
     explicit_allow = not workspace and not evaluating and name in (tools.get("allow") or [])
     kind = kind_of(name, args)
+    if kind in ("write", "shell") and re.search(r"\.copilot-jobs[\\/]+evidence\b",
+                                                    str(args).replace("\\\\", "/"), re.I):
+        return "ツールの証拠は goalie が記録します"
     if explicit_allow and kind != "shell":
         return None
     if workspace:
@@ -4394,6 +4418,10 @@ def cmd_harvest(a) -> int:
                     failed = True
             try:
                 discovery.merge_index(d, observed, candidates, now)
+                if config["collectors"]["tool_directives"]["enabled"]:
+                    import tool_directives
+                    tool_directives.propose_changes(d, config, candidates, iso(ts),
+                                                    proposal_remaining(config, proposal_queue(d), ts))
             except (OSError, ValueError, TypeError, RuntimeError) as e:
                 print(f"harvest: 索引を保存できません: {e}", file=sys.stderr)
                 failed = True
@@ -4536,6 +4564,7 @@ def read_sync_proposal(path: Path) -> tuple[dict, str]:
     if not (
         isinstance(row, dict) and row.get("id") == path.stem
         and sync_proposal_id(path.stem)
+        and type(row.get("revision", 1)) is int and row.get("revision", 1) > 0
         and row.get("status") in PROPOSAL_STATUSES
         and all(isinstance(row.get(key), str) and row[key].strip() for key in PROPOSAL_PUBLIC_FIELDS)
         and zoned_iso(row["received_at"])
@@ -4568,7 +4597,7 @@ def check_record(state, digest, ts, *, job_id="", reason="", findings=()):
 
 
 def proposal_check_gate(row, digest, config, ts):
-    if row["status"] != "pending":
+    if row["status"] != "pending" or row.get("tool_approval") or row.get("tool_change"):
         return None
     settings = config["check"]
     check = row.get("check") or {}
@@ -4830,6 +4859,12 @@ def export_proposals(queue: Path, outbox: Path, report: dict, *, settings=None) 
         payload = {key: row[key] for key in PROPOSAL_PUBLIC_FIELDS}
         payload.update(type="goalie-proposal", version=1, proposal_id=ident, proposal_hash=digest,
                        **proposal_check_export(row, digest))
+        if "revision" in row:
+            payload["revision"] = row["revision"]
+        import obsidian_frontend
+        link = obsidian_frontend.lookup(queue.parents[2], ident, digest)
+        if link:
+            payload["note"] = link
         destination = outbox / f"{ident}.proposal.json"
         exported_at = dt.datetime.fromtimestamp(now_ts(), dt.timezone.utc).isoformat(timespec="seconds")
         try:
@@ -4843,10 +4878,14 @@ def export_proposals(queue: Path, outbox: Path, report: dict, *, settings=None) 
                     previous.pop("exported_at", None)
                 same = proposal_sync_bytes(previous) == proposal_sync_bytes(payload)
                 if not same and isinstance(previous, dict):
-                    check_fields = {"check_state", "check_summary"}
+                    check_fields = {"check_state", "check_summary", "note"}
+                    if "revision" in payload and "revision" not in previous and payload["revision"] == 1:
+                        check_fields.add("revision")
                     same_content = ({key: value for key, value in previous.items() if key not in check_fields}
                                     == {key: value for key, value in payload.items() if key not in check_fields})
-                    if same_content:
+                    newer = (previous.get("proposal_id") == ident and type(previous.get("revision")) is int
+                             and payload.get("revision", 0) > previous["revision"])
+                    if same_content or newer:
                         write_proposal_sync_json(destination, {**payload, "exported_at": exported_at})
                         report["exported"].append(ident)
                         continue
@@ -4874,7 +4913,8 @@ def read_sync_decision(path: Path, ident: str) -> dict:
     value = read_proposal_sync_json(path)
     limits = {"reason": 4096, "decided_by": 256, "decided_at": 64}
     if not (
-        isinstance(value, dict) and value.keys() == DECISION_FIELDS
+        isinstance(value, dict) and value.keys() in (DECISION_FIELDS, DECISION_FIELDS | {"revision"})
+        and type(value.get("revision", 1)) is int and value.get("revision", 1) > 0
         and value["type"] == "goalie-proposal-decision"
         and type(value["version"]) is int and value["version"] == 1
         and value["decision_id"] == ident
@@ -4898,7 +4938,10 @@ def read_decision_ledger(path: Path) -> dict:
     for ident, entry in ledger.items():
         if not (
             safe_decision_id(ident) and isinstance(entry, dict)
-            and entry.keys() == {"hash", "proposal_id", "decision", "result"}
+            and entry.keys() - {"revision", "source"} == {"hash", "proposal_id", "decision", "result"}
+            and ("revision" in entry) == ("source" in entry)
+            and entry.get("source", "teams") in ("teams", "obsidian")
+            and type(entry.get("revision", 1)) is int and entry.get("revision", 1) > 0
             and sync_hex(entry["hash"]) and sync_proposal_id(entry["proposal_id"])
             and entry["decision"] in ("approve", "reject")
             and entry["result"] in ("applying", "applied", "skipped", "conflicts")
@@ -4907,30 +4950,50 @@ def read_decision_ledger(path: Path) -> dict:
     return ledger
 
 
-def apply_sync_decision(queue: Path, ledger_path: Path, ledger: dict, value: dict) -> str:
+def apply_sync_decision(queue: Path, ledger_path: Path, ledger: dict, value: dict, source="teams") -> str:
     ident = value["decision_id"]
     entry = {"hash": proposal_sync_hash(value), "proposal_id": value["proposal_id"],
              "decision": value["decision"]}
+    if "revision" in value:
+        entry.update(revision=value["revision"], source=source)
     prior = ledger.get(ident)
-    if prior and any(prior[key] != field for key, field in entry.items()):
+    if prior and any(prior.get(key) != field for key, field in entry.items()):
+        if "revision" in prior:
+            original = queue / f'{prior["proposal_id"]}.json'
+            if original.is_file():
+                row, _ = read_sync_proposal(original)
+                if row.get("revision") == prior["revision"] and not row.get("decision_conflict"):
+                    row["decision_conflict"] = ident
+                    write_proposal_sync_json(original, row)
         return "conflicts"
     if prior and prior["result"] in ("applied", "skipped"):
         return "skipped"
 
     path = queue / f'{value["proposal_id"]}.json'
     desired = DECISION_STATUSES[value["decision"]]
-    decision = {"at": value["decided_at"], "by": "teams:" + value["decided_by"],
+    decision = {"at": value["decided_at"], "by": source + ":" + value["decided_by"].removeprefix(source + ":"),
                 "reason": value["reason"].strip()}
     try:
         row, digest = read_sync_proposal(path)
     except (FileNotFoundError, ValueError):
         row, digest = None, None
-    if digest != value["proposal_hash"]:
+    if (digest != value["proposal_hash"] or not row
+            or row.get("revision", 1) != value.get("revision", 1)
+            or ("revision" in row and "revision" not in value)):
+        result = "conflicts"
+    elif row.get("decision_conflict"):
         result = "conflicts"
     elif row["status"] == desired:
         # 提案へ記録した直後に中断した場合は、適用済みとして台帳を確定する。
         result = "applied" if prior and prior["result"] == "applying" and row.get("decision") == decision else "skipped"
     elif row["status"] != "pending":
+        if "revision" in row and not row.get("decision_conflict"):
+            row["decision_conflict"] = ident
+            write_proposal_sync_json(path, row)
+        result = "conflicts"
+    elif "revision" in row and any(other != ident and item.get("revision") == row["revision"]
+            and item["proposal_id"] == row["id"] and item["result"] in ("applying", "applied")
+            for other, item in ledger.items()):
         result = "conflicts"
     else:
         # 先に ID と内容を確保し、中断後も同じ採否だけを再開できるようにする。
@@ -4947,7 +5010,7 @@ def apply_sync_decision(queue: Path, ledger_path: Path, ledger: dict, value: dic
     return result
 
 
-def import_proposal_decisions(queue: Path, inbox: Path, report: dict) -> None:
+def import_proposal_decisions(queue: Path, inbox: Path, report: dict, source="teams") -> None:
     ledger_path = queue.parent / "proposal-decisions.json"
     ledger = read_decision_ledger(ledger_path)
     known_ids = {key.casefold(): key for key in ledger}
@@ -4964,7 +5027,7 @@ def import_proposal_decisions(queue: Path, inbox: Path, report: dict) -> None:
             report["invalid"].append(path.name)
             continue
         queue.parent.mkdir(parents=True, exist_ok=True)
-        result = apply_sync_decision(queue, ledger_path, ledger, value)
+        result = apply_sync_decision(queue, ledger_path, ledger, value, source)
         report[result].append(ident)
 
 
@@ -4989,11 +5052,20 @@ def sync_proposals(d: Path, args) -> int:
                 raise ValueError("Discovery の索引と提案キューにシンボリックリンクは使えません")
             if queue.exists() and not queue.is_dir():
                 raise ValueError("提案キューにフォルダを指定してください")
+            if (d / ".goalie/obsidian.json").is_file():
+                import obsidian_frontend
+                try:
+                    config = obsidian_frontend.read(d / obsidian_frontend.CONFIG)
+                    obsidian_frontend.ideas(d, sys.modules[__name__], obsidian_frontend.root(config),
+                                            config.get("settle_sec", 10), export_only=True)
+                except (OSError, ValueError) as e:
+                    # Teams の同期は Vault に依存させない。版と提案ハッシュの照合は queue の値で続ける。
+                    print(f"proposals: Vault のノートを更新できません: {e}", file=sys.stderr)
             if exporting:
                 config = discovery.parse_policy(load_policy(d), d)
                 export_proposals(queue, folder, report, settings=config["check"])
             else:
-                import_proposal_decisions(queue, folder, report)
+                import_proposal_decisions(queue, folder, report, args.source)
     except Busy:
         print("proposals: ほかの処理が state.json を使っています", file=sys.stderr)
         code = EXIT_BUSY
@@ -5002,6 +5074,19 @@ def sync_proposals(d: Path, args) -> int:
         code = 1
     print(json.dumps(report, ensure_ascii=True))
     return code or int(bool(report["conflicts"] or report["invalid"]))
+
+
+def cmd_obsidian(args):
+    import obsidian_frontend
+    hub = Path(args.dir).expanduser().resolve()
+    try:
+        if args.vault:
+            obsidian_frontend.install(hub, Path(args.vault).expanduser().resolve())
+        obsidian_frontend.sync(hub, sys.modules[__name__], args.settle_sec)
+        return 0
+    except (ValueError, OSError) as error:
+        print(f"obsidian: {error}", file=sys.stderr)
+        return 1
 
 
 def cmd_proposals(a) -> int:
@@ -5539,6 +5624,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="goalie.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p = sub.add_parser("obsidian", help="Vault の運用ノートを同期する")
+    p.add_argument("--dir", required=True)
+    p.add_argument("--vault", help="初期設定するローカル Vault")
+    p.add_argument("--settle-sec", type=int)
+    p.set_defaults(func=cmd_obsidian)
     sub.add_parser("job", help="受け箱 runner のコマンドを実行する（job --help）")
 
     doctor = sub.add_parser("doctor", help="パーソナルエージェントのローカル設定を一括診断する")
@@ -5680,6 +5770,8 @@ def build_parser() -> argparse.ArgumentParser:
     for operation, option in (("export", "--outbox"), ("import-decisions", "--inbox")):
         p = proposals.add_parser(operation)
         p.add_argument("--dir", required=True, help="目標またはワークスペースのフォルダ")
+        if operation == "import-decisions":
+            p.add_argument("--source", choices=("teams", "obsidian"), default="teams")
         p.add_argument(option, required=True, help="同期フォルダ")
         p.set_defaults(func=cmd_proposals)
     p = sub.add_parser("policy", help="承認履歴で候補ポリシーを比較する")

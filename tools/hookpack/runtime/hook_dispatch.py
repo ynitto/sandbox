@@ -282,7 +282,7 @@ def ledger_path(state: Path, key: str, sid: str) -> Path:
 
 def new_ledger(mark: dict, sid: str, cwd: Path, client: str) -> dict:
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
-    return {"version": 1, "job_id": mark["job_id"], "session": sid, "client": client, "cwd": str(cwd),
+    return {"version": 1, "attempt": mark.get("attempt", 1), "job_id": mark["job_id"], "session": sid, "client": client, "cwd": str(cwd),
             "started": now, "updated": now, "searches": [], "records": [], "writes": 0, "machines": {},
             "acks": [], "denies": {}, "escalated": [], "finish": None, "not_found_hints": [], "summary": []}
 
@@ -292,6 +292,9 @@ def load_ledger(state: Path, key: str, sid: str, mark: dict, cwd: Path, client: 
     data = read_json(ledger_path(state, key, sid))
     if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("job_id"), str):
         data.setdefault("not_found_hints", [])
+        if mark.get("tool_directives") and (data["job_id"] != mark["job_id"] or
+                                            data.get("attempt", 1) != mark.get("attempt", 1)):
+            return new_ledger(mark, sid, cwd, client)
         if data["job_id"] == mark["job_id"]:
             return data
         if adopt:
@@ -387,7 +390,8 @@ def tool_output(payload: dict) -> tuple[str, bool]:
     resp = payload.get("toolResult", payload.get("tool_response", payload.get("toolResponse", "")))
     failed = False
     if isinstance(resp, dict):
-        failed = resp.get("resultType") in ("failure", "denied") or resp.get("success") is False
+        failed = (resp.get("resultType") in ("failure", "denied") or resp.get("success") is False
+                  or resp.get("exitCode", resp.get("exit_code", 0)) not in (None, 0, "0"))
         text = resp.get("textResultForLlm") or resp.get("output") or resp.get("stdout") or resp.get("result") or ""
         if not isinstance(text, str):
             text = json.dumps(text, ensure_ascii=False)
@@ -540,7 +544,7 @@ def invoked(command: str, pattern: str) -> tuple[re.Match, str] | None:
 # python -c などのインライン）はふさぐ。シェルのコマンドがこれらに触れるなら、読むだけでも止める。
 
 DENY_G0 = "作法の台帳・job 印・設定は、ツールで変えられません（読むだけならファイルを開くツールを使う）。"
-G0_MARKERS = re.compile(r"HOOKPACK_HOME|discipline[\\/]+(?:marks|ledgers)\b|discipline\.(?:rules|pack)\.json", re.I)
+G0_MARKERS = re.compile(r"HOOKPACK_HOME|\.copilot-jobs[\\/]+evidence\b|discipline[\\/]+(?:marks|ledgers)\b|discipline\.(?:rules|pack)\.json", re.I)
 VARIABLE = re.compile(r"\$\{(?:env:)?(\w+)\}|\$(?:env:)?(\w+)|%(\w+)%", re.I)
 PIECE_SPLIT = re.compile(r"[\s'\"=,()<>;|&`+\[\]{}]+")
 CD = {"cd", "pushd", "chdir", "set-location", "sl"}
@@ -612,7 +616,7 @@ def g0(state: Path, cwd: Path, name: str, args: dict) -> str | None:
     for raw in path_args(args):
         raw = expand(raw)
         target = Path(raw) if Path(raw).is_absolute() else cwd / raw
-        if inside(target, roots):
+        if G0_MARKERS.search(str(target)) or inside(target, roots):
             return DENY_G0
     return None
 
@@ -780,6 +784,15 @@ def on_post(ledger: dict, payload: dict, cwd: Path, mark: dict, mode: str) -> st
     output, failed = tool_output(payload)
     if is_shell(name, args):
         command = command_of(args)
+        for item in mark.get("tool_directives", []):
+            hit = next((hit for pattern in item.get("detect", []) if (hit := invoked(command, pattern))), None)
+            if hit:
+                if item.get("dry_run") and not all(arg in hit[1].split() for arg in item.get("dry_run_args") or []):
+                    continue
+                ledger.setdefault("tool_evidence", []).append(dict(
+                    name=item["name"], ok=not failed, at=time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    command_sha256=hashlib.sha256(hit[1].encode()).hexdigest(),
+                    output_lines=len(output.splitlines())))
         target = probe_target(command)
         if not failed:
             for kind, bucket in (("search", "searches"), ("record", "records")):
@@ -840,6 +853,13 @@ def mentioned(line: str, names) -> set[str]:
     return out
 
 
+def observed(ledger, item, terminal=False):
+    if item["kind"] == "statemachine":
+        machine = ledger["machines"].get(item["name"], {})
+        return machine.get("terminal") if terminal else bool(machine.get("history"))
+    return any(row["name"] == item["name"] and row["ok"] for row in ledger.get("tool_evidence", []))
+
+
 def check_finish(ledger: dict, command: str, cwd: Path, mark: dict, profile: dict) -> list[str]:
     """足りないもの（規則 ID と、通る方法を 1 行で）。"""
     if mark.get("steps"):
@@ -850,6 +870,12 @@ def check_finish(ledger: dict, command: str, cwd: Path, mark: dict, profile: dic
     acks = {a["kind"] for a in ledger["acks"]}
     status = option(command, "--status") or "ok"
     missing = []
+    if status == "ok":
+        for item in mark.get("tool_directives", []):
+            name = item["name"]
+            if item["required"] and (not observed(ledger, item, True) or "tool-unusable" in acks or
+                                     not re.search(r"^ツール[:：][ \t]*" + re.escape(name) + r"(?=[\s（(]|$)", report, re.M)):
+                missing.append(f"T2 {name} の証拠と報告のツール行が必要です")
     if mark.get("knowledge", True) and usable_names:
         if not ledger["searches"] and "knowledge-skip" not in acks:
             missing.append("E1 ナレッジを検索していません（" + "・".join(usable_names)
@@ -914,6 +940,8 @@ def start_text(state: Path, profile: dict, cwd: Path, found, sid: str) -> str:
         lines.append(f"[作業の作法] job {mark['job_id']}（宛先 {cwd.name}）")
     elif usable:
         lines.append("[作業の作法]")
+    if mark and mark.get("injection"):
+        lines.append(mark["injection"])
     if usable and (not mark or mark.get("knowledge", True)):
         names = "、".join(f"{n}（{b}）" if b else n for n, b in usable)
         tail = f"。{'・'.join(unset)} は未設定なので省く" if unset else ""
@@ -986,6 +1014,13 @@ def run_hook(event: str, client: str, state: Path, payload: dict) -> str:
         hint = on_post(ledger, payload, cwd, mark, profile["mode"])
         if hint:
             out = json.dumps({"additionalContext": hint}, ensure_ascii=False)
+    elif (event == "pre" and not ack_hit and not finish_hit and is_write(name, args)
+          and any(i["required"] and not observed(ledger, i) for i in mark.get("tool_directives", []))
+          and not any(a["kind"] == "tool-unusable" for a in ledger["acks"])):
+        ledger["T1"] = "必須ツールを先に使ってください"
+        if profile["mode"] == "active" and ledger["denies"].get("T1", 0) < int(pack().get("max_denies_per_rule", 3)):
+            ledger["denies"]["T1"] = ledger["denies"].get("T1", 0) + 1
+            out = deny(ledger["T1"])
     elif event == "pre" and command:
         if ack_hit:
             command = ack_hit[1]

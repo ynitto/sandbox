@@ -1,0 +1,402 @@
+"""Resolve explicit tool requests against existing permissions and verify observations."""
+from collections import defaultdict
+import datetime as dt
+import difflib
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+import routines
+
+LEVELS = ("auto", "ask", "deny")
+CATALOG = "tool-catalog.json"
+LOCAL = "tool-catalog.local.json"
+LOG = ".goalie/tool-directives.jsonl"
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+
+
+def catalog(box, targets, index):
+    import runner
+    items = []
+    rules = load(Path(__file__).resolve().parents[1] / "hookpack/packs/discipline.rules.json")
+    for target, spec in targets.items():
+        if not isinstance(spec, dict) or not spec.get("dir"):
+            continue
+        folder = Path(spec["dir"])
+        if not folder.is_absolute() or not folder.is_dir():
+            continue
+        policy = load(folder / "policy.json")
+
+        def add(kind, name, ref, permission, detect=(), **extra):
+            if permission not in LEVELS or not re.fullmatch(r"[\w.-]+", name):
+                return
+            items.append(dict(kind=kind, name=name, qualified_name=f"{target}/{name}",
+                              targets=[target], permission=permission, usage_ref=str(ref),
+                              detect=list(detect), aliases=[], triggers=[], **extra))
+
+        for name, command in policy.get("commands", {}).items():
+            run = command.get("run", []) if isinstance(command, dict) else []
+            if not isinstance(run, list) or not run or not all(isinstance(arg, str) for arg in run):
+                continue
+            exe = next((Path(arg).name for arg in run if arg.endswith((".py", ".ps1", ".sh"))), Path(run[0]).name)
+            args = command.get("dry_run_args")
+            if not isinstance(args, list) or not all(isinstance(arg, str) and arg for arg in args):
+                args = []
+            # Bind approval to the registered command without copying its arguments into the job.
+            signature = hashlib.sha256(json.dumps(run).encode()).hexdigest()
+            add("cli", name, f"policy.json#commands.{name}", command.get("level", "ask"),
+                command.get("detect", [r"(?<![\w.-])" + re.escape(exe) + r"(?=[\s\"']|$)"]),
+                dry_run="args" if args else None, dry_run_args=args, signature=signature)
+        machines = {m["name"]: m for m in index.get("machines", [])
+                    if target in m.get("targets", [target]) and m.get("folder") in
+                    [str(p) for p in routines.sources(folder, policy)]}
+        machines.update({m["name"]: m for m in routines.catalog(folder, policy)})
+        for name, machine in machines.items():
+            add("statemachine", name, Path(machine["path"]) / "workflow.yaml",
+                "auto" if machine.get("status") == "ready" else "ask",
+                dry_run="trial", title=machine.get("title", ""))
+        dirs = set(routines.skills_dirs(policy))
+        dirs.update(Path(s["dir"]) for s in index.get("skills_dirs", [])
+                    if Path(s["dir"]).is_relative_to(folder))
+        dirs.add(folder / ".github/skills")
+        home = Path.home() / ".copilot"
+        if (home / "skill-registry.json").is_file():
+            registry = load(home / "skill-registry.json")
+            if isinstance(registry.get("skill_configs", {}), dict):
+                dirs.add(home / "skills")
+        seen = set()
+        for directory in sorted(dirs):
+            for path in sorted(directory.glob("*/SKILL.md")):
+                header = path.read_text(encoding="utf-8-sig")[:4096]
+                match = re.search(r"^name:\s*([\w.-]+)", header, re.M)
+                name = match[1] if match else path.parent.name
+                if name in seen:
+                    continue
+                seen.add(name)
+                patterns = rules.get("knowledge", {}).get(name, {})
+                add("skill", name, path, "ask" if name in routines.settings(policy).get("write_skills", []) else "auto",
+                    patterns.get("search", []) + patterns.get("record", []))
+    for machine in index.get("machines", []):
+        name = machine["name"]
+        if not any(i["kind"] == "statemachine" and i["name"] == name for i in items):
+            items.append(dict(kind="statemachine", name=name, qualified_name=machine["qualified_name"],
+                              targets=list(targets), usage_ref=str(Path(machine["path"]) / "workflow.yaml"),
+                              permission="ask", detect=[], dry_run="trial", title=machine.get("title", "")))
+    if not items and not (box / CATALOG).exists():
+        return
+    rev = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[:16]
+    data = dict(rev=rev, items=items)
+    if load(box / CATALOG) != data:
+        runner.write_export_json(box / CATALOG, data)
+
+
+def entries(box):
+    data = load(box / CATALOG)
+    overrides = load(box / LOCAL).get("items", [])
+    for item in data.get("items", []):
+        for change in overrides:
+            if change.get("name") != item["name"] or change.get("kind", item["kind"]) != item["kind"]:
+                continue
+            if change.get("remove"):
+                item["permission"] = "deny"
+            level = change.get("permission", "auto")
+            if LEVELS.index(level) > LEVELS.index(item["permission"]):
+                item["permission"] = level
+            for key in ("aliases", "triggers", "detect"):
+                if key in change:
+                    item[key] = change[key]
+        if not isinstance(item.get("detect", []), list):
+            raise ValueError("detect は正規表現の配列です")
+        for pattern in item.get("detect", []):
+            try:
+                re.compile(pattern)
+            except (re.error, TypeError) as error:
+                raise ValueError("ツールの観測条件が不正です") from error
+        yield dict(item, catalog_rev=data["rev"])
+
+
+def extract(text, items):
+    names = sorted({name for item in items for name in [item["name"], *item.get("aliases", [])]},
+                   key=len, reverse=True)
+    verb = r"\s*(?:を使って|を回して|(?:スキル|マシン)で|で(?:やって|作って|調べて|[^。\n]{0,30}引いて))"
+    known = "|".join(map(re.escape, names))
+    pattern = re.compile(r"(?<![a-zA-Z0-9_.-])(" + (known + "|" if known else "") +
+                         r"[a-zA-Z0-9_.-]+|[一-龥ァ-ヶー]+)" + verb)
+    for line in text.splitlines():
+        line = line.strip()
+        explicit = re.match(r"^(use|prefer):\s*(\S+)", line)
+        dry = line.endswith(("（試運転）", "(試運転)"))
+        if explicit:
+            name = explicit[2].removesuffix("（試運転）").removesuffix("(試運転)")
+            for alias in names:
+                if explicit[2] != alias and line.partition(":")[2].strip().startswith(alias + " "):
+                    name = alias
+                    break
+            yield name, explicit[1] == "use", dry, "explicit", line
+        else:
+            for match in pattern.finditer(line):
+                yield match[1], True, dry, "natural", match[0]
+
+
+def rows(path):
+    """Skip a torn line left by an interrupted append; later records must stay readable."""
+    for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("name"), str) and isinstance(row.get("outcome"), str):
+            yield number, row
+
+
+def history(box):
+    path = box.parent / LOG
+    if path.is_file():
+        for _, row in rows(path):
+            yield row
+
+
+def resolve(box, target, text, *, approved=None, strict=False):
+    """strict: an unknown natural-language name waits for the person (Vault notes can be resent).
+
+    Teams, CLI and routed jobs have no resend step, so an unknown natural phrase there is not a directive.
+    """
+    envelope = re.search(r"^--- 依頼本文（request_id: [^\n]+?） ---\n(.*)^--- 依頼本文ここまで（request_id:", text, re.M | re.S)
+    if envelope:
+        text = envelope[1]
+    items = list(entries(box))
+    directives = []
+    for name, required, dry, source, phrase in extract(text, items):
+        matches = [i for i in items if name in (i["name"], i.get("qualified_name"),
+                   i["kind"] + "/" + i["name"], *i.get("aliases", []))]
+        available = [i for i in matches if target in i["targets"]]
+        if not matches and source == "natural" and not strict:
+            continue
+        if not matches:
+            near = difflib.get_close_matches(name, [i["name"] for i in items])
+            return [], f"{name} は見つかりません。候補 " + "、".join(near)
+        if not available:
+            return [], f"{name} の振り先 " + "、".join(t for i in matches for t in i["targets"])
+        if len(available) != 1:
+            return [], "種類を指定してください " + "、".join(i["kind"] + "/" + i["name"] for i in available)
+        item = available[0]
+        if item["permission"] == "deny":
+            return [], name + " は禁止されています"
+        if dry and not item.get("dry_run"):
+            return [], name + " は試運転できません"
+        if item["permission"] == "ask" and not (approved and approved(item)):
+            return [], name + " は既存の承認手続きが必要です"
+        directives.append(dict(item, required=required, dry_run=dry, source=source, text=phrase))
+    if directives:
+        if len(injection(directives).encode()) > 2048:
+            return [], "ツール指示を分けて送ってください"
+        return directives, ""
+    for item in items:
+        if target in item["targets"] and item["permission"] != "deny" and any(t in text for t in item.get("triggers", [])):
+            past = [r["outcome"] for r in history(box) if r["name"] == item["name"]
+                    and r["outcome"] not in ("不明", "試運転")][-10:]
+            rate = f"（直近 {past.count('成功')}/{len(past)}）" if past else ""
+            return [], f"候補 use: {item['name']}{rate}"
+    return [], ""
+
+
+def injection(items):
+    lines = ["[指示されたツール] 代替禁止。使えない場合は --status failed と理由を報告。",
+             "報告に指示ごとに「ツール: 名前」を1行記載。推奨を省く場合は理由も記載。"]
+    for item in items:
+        action = {"statemachine": "statemachine-use で終端まで", "skill": "SKILL.md を参照",
+                  "cli": "policy の commands 経由"}[item["kind"]]
+        if item["dry_run"] and item["kind"] == "statemachine":
+            action = "業務係の試運転モードのみ。外部書き込みスキル禁止"
+        elif item["dry_run"]:
+            action += " 試運転のみ・外部書き込み禁止 " + " ".join(item.get("dry_run_args") or [])
+        lines.append(f"- {'必須' if item['required'] else '推奨'}: {item['name']}（{item['kind']}）{action} {item.get('usage_ref','')}")
+    return "\n".join(lines)
+
+
+def diff(folder):
+    if folder and (Path(folder) / ".git").exists():
+        try:
+            return subprocess.run(["git", "diff", "--stat"], cwd=folder, capture_output=True, timeout=5,
+                                  encoding="utf-8", errors="replace").stdout[:4096]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return ""
+
+
+def verify(box, job, meta, status, report, artifacts):
+    import runner
+    mark = runner.own_mark(box, job, meta)
+    attempt = meta.get("attempt", 1)
+    ledgers = []
+    if mark:
+        for path in mark[1].glob("*.json"):
+            row = load(path)
+            if row.get("job_id") == job and row.get("attempt", 1) == attempt:
+                ledgers.append(row)
+    files = {}
+    for name in artifacts:
+        path = Path(name)
+        if path.is_absolute() and path.is_file() and path.stat().st_size <= runner.ARTIFACT_FILE_BYTES:
+            files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    missing, summary = [], []
+    stamp = dt.datetime.now().astimezone().isoformat()
+    log = box.parent / LOG
+    log.parent.mkdir(exist_ok=True)
+    existing = {(r.get("job"), r.get("attempt"), r.get("index")) for r in history(box)}
+    for n, item in enumerate(meta["tool_directives"], 1):
+        name = item["name"]
+        proof = []
+        for ledger in ledgers:
+            if item["kind"] == "statemachine":
+                machine = ledger.get("machines", {}).get(name, {})
+                if machine.get("terminal"):
+                    proof.append(machine)
+            else:
+                proof.extend(e for e in ledger.get("tool_evidence", []) if e["name"] == name and e["ok"])
+        stated = re.search(r"^ツール[:：][ \t]*" + re.escape(name) + r"(?=[\s（(]|$)", report, re.M)
+        outcome = "失敗" if status != "ok" else "成功" if proof and stated else "証拠なし"
+        if status == "ok" and any(a["kind"] == "tool-unusable" for ledger in ledgers for a in ledger.get("acks", [])):
+            outcome = "証拠なし"
+        if outcome == "証拠なし" and item["required"]:
+            missing.append(name)
+        elif not item["required"] and not proof:
+            outcome = "不明"
+        dest = Path("evidence") / job / f"{attempt}-{n}.json"
+        runner.write_export_json(box / dest, dict(name=name, proof=proof, artifacts=files,
+                                 before=meta.get("before"), after=diff(meta.get("to")), at=stamp))
+        summary.append(f"- ツール: {name} {outcome} · {dest.as_posix()}")
+        if (job, attempt, n) not in existing:
+            record = dict(job=job, attempt=attempt, index=n, name=name, kind=item["kind"], text=item["text"],
+                          correction=item.get("correction"), trigger=item.get("trigger"),
+                          shape=item.get("shape", ""), source=item["source"], target=meta.get("target_name"), lane="通常", at=stamp,
+                          outcome="試運転" if item["dry_run"] else outcome)
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+            config = load(box.parent / ".goalie/obsidian.json")
+            if config.get("knowledge_log") and record["outcome"] == "成功":
+                target_log = Path(config["knowledge_log"])
+                if target_log.name == "log.md" and target_log.parent.name == "meta" and target_log.is_file():
+                    with target_log.open("a", encoding="utf-8") as stream:
+                        stream.write(f"- {stamp} tool-directive: {name} 成功\n")
+    if missing:
+        report = "指示されたツールを使った証拠がありません " + "、".join(missing)
+        status = "failed"
+    return status, report + "\n\n## 作業の記録\n" + "\n".join(summary), missing
+
+
+def signals(path):
+    recent, repeats, changes = defaultdict(list), defaultdict(list), defaultdict(list)
+    jobs = defaultdict(list)
+    for number, row in rows(path):
+        if "job" not in row:
+            continue
+        if row["outcome"] in ("試運転", "不明"):
+            continue
+        name = row["name"]
+        recent[name].append((number, row["outcome"] == "成功"))
+        jobs[row["job"], row.get("attempt", 1)].append((number, row))
+        if row["outcome"] == "成功":
+            for key in ("correction", "trigger"):
+                phrase = row.get(key)
+                if phrase and re.fullmatch(r"[\w .-]{1,40}", phrase) and phrase != name:
+                    changes[key, name, phrase].append(number)
+    for group in jobs.values():
+        if all(r["outcome"] == "成功" for _, r in group):
+            names = "、".join(sorted(r["name"] for _, r in group))
+            repeats[names, group[0][1].get("shape", "")].append(group[0][0])
+    for (names, shape), lines in repeats.items():
+        if len(lines) >= 3:
+            yield "routine", names + shape, f"{names} の同じ形式での成功が {len(lines)} 回。業務化を検討", lines
+    for (kind, name, phrase), lines in changes.items():
+        if len(lines) >= 3:
+            label = "別名" if kind == "correction" else "トリガー語句"
+            yield kind, name + phrase, f"「{phrase}」を {name} の{label}にする", lines
+    for name, entries in recent.items():
+        if len(entries) >= 10 and sum(ok for _, ok in entries[-10:]) < 5:
+            yield "improve", name, f"{name} の直近10回の成功率が50%未満。改善を検討", [n for n, _ in entries[-10:]]
+
+
+def propose_changes(hub, config, candidates, stamp, remaining):
+    """A deterministic proposal owns only one literal alias or trigger, never a permission."""
+    import runner
+    if not config["collectors"]["tool_directives"]["enabled"]:
+        return
+    queue = hub / ".goalie/discovery/proposals"
+    for signal in candidates:
+        match = re.fullmatch(r"tool_directive_(correction|trigger)_[a-f0-9]{12}", signal["kind"])
+        if not match or remaining <= 0 or Path(signal["source_path"]) != hub / LOG:
+            continue
+        title = signal["summary"]
+        parsed = re.fullmatch(r"「([\w .-]{1,40})」を ([\w.-]+) の(別名|トリガー語句)にする", title)
+        if not parsed:
+            continue
+        field = "aliases" if match[1] == "correction" else "triggers"
+        change = dict(name=parsed[2], field=field, phrase=parsed[1])
+        pid = "p" + hashlib.sha256(title.encode()).hexdigest()[:32]
+        path = queue / f"{pid}.json"
+        if not path.exists():
+            import discovery
+            sid = discovery.signal_id(signal["source_path"], signal["kind"])
+            runner.write_export_json(path, dict(id=pid, title=title, status="pending", revision=1, size="small",
+                                     suggested_route="one-shot", risk="local-write", received_at=stamp,
+                                     why="同じツールで3回以上成功。承認すると目録のローカル設定に追加します。",
+                                     signal_ids=[sid], evidence=[dict(signal, change=change)], tool_change=True),
+                                     create=True)
+            remaining -= 1
+
+
+def apply_change(hub, row):
+    import runner
+    change = row["evidence"][0]["change"]
+    field, name, phrase = change["field"], change["name"], change["phrase"]
+    label = {"aliases": "別名", "triggers": "トリガー語句"}[field]
+    if row["title"] != f"「{phrase}」を {name} の{label}にする" or not re.fullmatch(r"[\w .-]{1,40}", phrase):
+        raise ValueError("目録変更の承認内容が一致しません")
+    box = hub / runner.BOX_NAME
+    path = box / LOCAL
+    data = load(path)
+    items = data.setdefault("items", [])
+    item = next((i for i in items if i["name"] == name), None)
+    if item is None:
+        item = {"name": name}
+        items.append(item)
+    values = item.setdefault(field, [])
+    if phrase not in values:
+        values.append(phrase)
+        runner.write_export_json(path, data)
+
+
+def still_permitted(box, meta):
+    """A queued job must not retain revoked access or a replaced machine definition."""
+    current = list(entries(box))
+    folder = Path(meta.get("to") or box.parent)
+    policy = load(folder / "policy.json")
+    for directive in meta["tool_directives"]:
+        name, kind = directive["name"], directive["kind"]
+        matching = [i for i in current if i["kind"] == kind and i["name"] == name
+                    and meta.get("target_name") in i["targets"]]
+        if len(matching) != 1 or matching[0]["permission"] != directive["permission"]:
+            return False
+        if kind == "cli" and directive.get("signature"):
+            spec = policy.get("commands", {}).get(name, {})
+            signature = hashlib.sha256(json.dumps(spec.get("run")).encode()).hexdigest()
+            level = spec.get("level", "ask")
+            if (signature != directive["signature"] or level not in LEVELS
+                    or LEVELS.index(level) > LEVELS.index(directive["permission"])):
+                return False
+            if directive["dry_run"] and spec.get("dry_run_args") != directive["dry_run_args"]:
+                return False
+        if kind == "statemachine":
+            machine = routines.find_entry(folder, policy, name)
+            if not machine or machine.get("status") != "ready":
+                return False
+        if (kind == "skill" and directive["permission"] == "auto"
+                and name in routines.settings(policy).get("write_skills", [])):
+            return False
+    return True

@@ -72,6 +72,7 @@ ARTIFACT_PATH_LENGTH = 4096
 ARTIFACT_FILE_BYTES = 100 * 1024**2
 ARTIFACT_TOTAL_BYTES = 500 * 1024**2
 KIRO_STAGES = {
+    "chat": "直近の会話から最後の質問に読み取り専用で回答してください。",
     "route_ambiguous": "候補一覧から振り先を選び、候補名を target に入れてください。",
     "statemachine_design": "入力の要約からステートマシンの設計案を作ってください。",
     "proposal_evaluation": "候補の要約を評価してください。採否は既存の承認経路に委ねます。",
@@ -194,14 +195,17 @@ def meta_line(meta: dict) -> str:
 
 def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict | None" = None,
            scoped: bool = False, stale_sec: float = JOB_STALE, *, stage: str | None = None,
-           stage_approved: bool = False, target_name: str | None = None, machine: str | None = None) -> str:
+           stage_approved: bool = False, target_name: str | None = None, machine: str | None = None,
+           job_id=None, directives=None) -> str:
     """依頼を置く。書きかけを拾われないよう、別の場所に書いてから移す。to があれば、そのフォルダのセッションに振る。
 
     to が auto なら choices（{"default": 名前, "choices": {名前: {dir, description, append}}}）を一緒に置く。
     machine は依頼が指名するステートマシン（作法フックが、回し切ったかを確かめる）。
     """
     ensure_box(box)
-    job_id = new_job_id(label)
+    job_id = job_id or new_job_id(label)
+    if not JOB_ID.fullmatch(job_id):
+        raise ValueError("依頼 ID が不正です")
     tmp = box / "tmp" / f"{job_id}.md"
     if to == AUTO:
         meta = {"to": AUTO, **(choices or {})}
@@ -219,12 +223,24 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
         if not NAME.match(machine):
             raise ValueError("マシン名が不正です")
         meta["machine"] = machine
+    if directives:
+        prompt = attach_directives(meta, directives, prompt)
     if scoped:
         expiry = datetime.now(timezone.utc) + timedelta(seconds=stale_sec)
         set_scope(box, job_id, meta, "route" if meta.get("to") == AUTO else "finish", expiry)
     tmp.write_text(meta_line(meta) + prompt.rstrip() + "\n", encoding="utf-8")
     os.replace(tmp, box / "pending" / f"{job_id}.md")
     return job_id
+
+
+def attach_directives(meta, directives, prompt):
+    import tool_directives
+    meta.update(tool_directives=directives, before=tool_directives.diff(meta.get("to")))
+    for item in directives:
+        if item["required"] and item["kind"] == "statemachine":
+            meta["machine"] = item["name"]
+            break
+    return tool_directives.injection(directives) + "\n\n" + prompt
 
 
 def set_scope(box: Path, job_id: str, meta: dict, action: str, expiry: datetime) -> None:
@@ -555,6 +571,12 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
     status, report = result
     path = outbox / f"{request_id}.result.json"
     payload = {"request_id": request_id, "job_id": job_id, "status": status, "report": report}
+    if (box.parent / ".goalie/obsidian.json").is_file():
+        import obsidian_frontend
+        note = obsidian_frontend.feed_link(box.parent, request_id, "結果", report,
+                                           str(box / "results" / f"{job_id}.md"))
+        if note:
+            payload["note"] = note
     if any("scope" in job_meta(box, state, job_id) for state in ("running", "dispatched")):
         # 結果を書いてから依頼が done に移るまでの間は、次回の出力に回す。
         summary["pending"].append(request_id)
@@ -829,6 +851,11 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
         if not allowed:
             reject(box, path, f"振り先のフォルダが登録されていません: {to}（target add で足します）")
             continue
+        if meta.get("tool_directives"):
+            import tool_directives
+            if not tool_directives.still_permitted(box, meta):
+                reject(box, path, "指示ツールの定義または許可が変更されました。再確認してください")
+                continue
         if engine_hold(meta, box, path):
             continue
         target = box / "running" / path.name
@@ -929,6 +956,20 @@ def _write_result(box: Path, job_id: str, status: str | None, report: str, state
         tmp = box / "tmp" / f"{job_id}.result.md"
         try:
             meta = job_meta(box, state, job_id)
+            if meta.get("tool_directives"):
+                import tool_directives
+                status, report, missing = tool_directives.verify(box, job_id, meta, status, report, paths)
+                if missing and not meta.get("attempt"):
+                    _, body = split_meta(running.read_text(encoding="utf-8"))
+                    meta["attempt"] = 2
+                    body = "前回は使用の証拠がありませんでした " + "、".join(missing) + "\n" + body
+                    clear_job_mark(box, job_id, meta)
+                    store_engine_job(box, running, meta, body, requeue=True)
+                    return True
+                if missing:
+                    write_export_json(box / "escalations" / f"{job_id}.json",
+                                      dict(job_id=job_id, reason="証拠なし", tools=missing))
+                    paths = []
             if engine_entry:
                 meta["engine_run"] = engine_entry
             report = engine_report(meta, report)
@@ -1016,6 +1057,9 @@ def job_text(box: Path, job_id: str, base: str, until: float, chunk: float, pyth
     if meta.get("to") == AUTO:
         return choose_text(job_id, base, body, meta, until, chunk, python, stale_sec, token_arg)
     if meta.get("to"):
+        if meta.get("tool_directives"):
+            # The destination session can start before the hub confirms handoff.
+            write_job_mark(box, box.parent, job_id, meta)
         return dispatch_text(box, job_id, base, body, meta["to"], until, chunk, python, stale_sec, token_arg)
     report = box / "tmp" / f"{job_id}.report.md"
     done = base.replace("<CMD>", "done", 1) + f' --id {job_id} --status ok --until {until} --chunk {chunk} --python {python} --stale {stale_sec}{token_arg}'
@@ -1102,6 +1146,13 @@ def route(box: Path, job_id: str, name: "str | None", why: str = "", token: str 
         return ""
     note = f"この依頼の振り先: {name}（ハブのセッションが選んだ" + (f"。理由: {why}" if why else "") + "）\n\n"
     header = {"to": str(Path(choice["dir"]).resolve()), "routed": name, "why": why}
+    import tool_directives
+    directives, problem = tool_directives.resolve(box, name, body)
+    if problem and not problem.startswith("候補 "):
+        return "確認待ち " + problem
+    if directives:
+        header["target_name"] = name
+        body = attach_directives(header, directives, body)
     if meta.get("machine"):
         header["machine"] = meta["machine"]
     if "stage" in meta or "engine_run" in meta:
@@ -1146,6 +1197,8 @@ def dispatch_text(box: Path, job_id: str, base: str, body: str, to: str, until: 
         failure = ('渡せなかったときは次を実行します。その出力が次の指示です。\n'
                    f'  {handed} --failed "理由"\n')
     finish_cmd = base.replace("<CMD>", "finish", 1) + f' --id {job_id} --status ok --note "<成果物の場所や短い結果>"{token_arg}'
+    if job_id.startswith(("ob-", "th-")):
+        finish_cmd = finish_cmd.replace('--note "<成果物の場所や短い結果>"', '--report-file "<返信のファイル>"')
     steps = start_steps(box, job_id, to)
     if steps:
         handed_body = (
@@ -1247,7 +1300,8 @@ def start_steps(box: Path, job_id: str, to: str) -> "dict | None":
     if current:
         return current
     meta = job_meta(box, "running", job_id) or job_meta(box, "dispatched", job_id)
-    if meta.get("machine") or meta.get("capability") == "propose" or "scope" in meta and not isinstance(meta["scope"], dict):
+    if (meta.get("machine") or meta.get("tool_directives") or meta.get("capability") == "propose"
+            or "scope" in meta and not isinstance(meta["scope"], dict)):
         return None
     config = steps_config(box, to)
     if config is None:
@@ -1535,6 +1589,9 @@ def cmd_step(args: argparse.Namespace) -> int:
             print(f"完了を記録できませんでした: {error}", file=sys.stderr)
             return EXIT_FAILED
         if completed:
+            if not (box / "results" / f"{args.id}.md").exists():
+                print(f"{args.id} は証拠が不足したため再試行待ちです。")
+                return EXIT_OK
             clear_job_mark(box, args.id, meta)
         for kind in ("work", "record"):
             (box / "tmp" / f"{args.id}.{kind}.md").unlink(missing_ok=True)
@@ -2076,10 +2133,25 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.machine and not NAME.match(args.machine):
         print(f"マシン名が不正です: {args.machine}", file=sys.stderr)
         return EXIT_USAGE
+    directives = []
+    if args.to != AUTO and (args.to or (args.name and args.name.startswith("teams-"))):
+        import tool_directives
+        registered = targets(box)
+        target_name = args.to
+        if args.to not in registered:
+            matches = [name for name, folder in registered.items() if norm(folder) == norm(to or work_dir)]
+            target_name = matches[0] if len(matches) == 1 else None
+        directives, problem = tool_directives.resolve(box, target_name, prompt)
+        if directives and args.stage and args.stage in KIRO_STAGES:
+            print("ツール指示には通常レーンを指定してください", file=sys.stderr)
+            return EXIT_USAGE
+        if problem and not problem.startswith("候補 "):
+            print("確認待ち " + problem, file=sys.stderr)
+            return EXIT_USAGE
     try:
         job_id = submit(box, prompt, args.name, to, choices, scoped=args.scoped, stale_sec=args.stale,
                         stage=args.stage, stage_approved=args.stage_approved, target_name=target_name,
-                        machine=args.machine)
+                        machine=args.machine, directives=directives)
     except (OSError, ValueError, OverflowError) as error:
         if not args.scoped:
             raise
@@ -2202,6 +2274,10 @@ def write_job_mark(box: Path, work_dir: Path, job_id: str, meta: dict) -> None:
     mark = {"version": 1, "job_id": job_id, "hub": str(work_dir.resolve()), "box": str(box.resolve()),
             "dir": to, "machine": meta.get("machine") or "", "knowledge": True,
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if meta.get("tool_directives"):
+        import tool_directives
+        mark.update(tool_directives=meta["tool_directives"], attempt=meta.get("attempt", 1),
+                    injection=tool_directives.injection(meta["tool_directives"]))
     if meta.get("capability") == "propose":
         mark["capability"] = "propose"
     if load_steps(box, job_id):
@@ -2496,6 +2572,8 @@ def cmd_route_sync(args: argparse.Namespace) -> int:
         if roots or store is not None or (box / route_sync.INDEX_NAME).is_file():
             with result_export_lock(box / TARGETS_LOCK, blocking=True):
                 summary.update(sync_routes(work_dir, box))
+        import tool_directives
+        tool_directives.catalog(box, load_targets(box)["targets"], tool_directives.load(box / route_sync.INDEX_NAME))
     except ValueError as error:
         print(f"route-sync: {error}", file=sys.stderr)
         return EXIT_USAGE

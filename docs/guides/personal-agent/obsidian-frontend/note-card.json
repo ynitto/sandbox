@@ -1,0 +1,18 @@
+{
+  "type": "AdaptiveCard",
+  "version": "1.4",
+  "body": [
+    {
+      "type": "TextBlock",
+      "text": "@{body('Parse_JSON')?['note']?['path']}",
+      "wrap": true
+    }
+  ],
+  "actions": [
+    {
+      "type": "Action.OpenUrl",
+      "title": "Obsidian で開く",
+      "url": "@{body('Parse_JSON')?['note']?['uri']}"
+    }
+  ]
+}
