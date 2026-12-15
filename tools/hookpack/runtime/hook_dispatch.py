@@ -842,6 +842,8 @@ def mentioned(line: str, names) -> set[str]:
 
 def check_finish(ledger: dict, command: str, cwd: Path, mark: dict, profile: dict) -> list[str]:
     """足りないもの（規則 ID と、通る方法を 1 行で）。"""
+    if mark.get("steps"):
+        return []   # 1 手ずつ渡す依頼は goalie の job step が手順を確かめる。判定を二重に持たない
     usable, _ = knowledge_skills(profile)
     usable_names = [n for n, _ in usable]
     report = report_text(command, cwd)
@@ -905,6 +907,9 @@ def start_text(state: Path, profile: dict, cwd: Path, found, sid: str) -> str:
     usable, unset = knowledge_skills(profile)
     key, mark = found if found else (None, None)
     lines = []
+    if mark and mark.get("steps"):
+        return (f"[作業の作法] job {mark['job_id']}（宛先 {cwd.name}）\n"
+                "- この依頼は goalie が 1 手ずつ渡す。job step の出力に従い、「この依頼は終わりました」と出るまで続ける")
     if mark:
         lines.append(f"[作業の作法] job {mark['job_id']}（宛先 {cwd.name}）")
     elif usable:
