@@ -630,6 +630,13 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
    同じルートを指定して `"mode": "files"` で動かします。`auto` で CLI が使えなかった回は、
    journal に理由を残してファイルの直接読みに切り替えます。
 
+### Obsidian で提案を判定する（設計段階）
+
+提案をノートとして Vault の `agent/ideas/` に書き出し、人が frontmatter の `decision` に書いた判定を
+`proposals import-decisions` と同じ採否台帳に取り込む設計です。Teams の採否と同じ規則で二重判定を防ぎます。
+フィードと依頼ノートも同じ設計書で扱います。未実装です。
+[Obsidian フロントエンドの設計](../../docs/guides/personal-agent/obsidian-frontend.md)
+
 ## ツールを止める（フック）
 
 ワークスペースでは `goalie.py hooks --dir <ワークスペース>` で同じフックを配置します。フックは作業フォルダの

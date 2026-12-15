@@ -1,0 +1,55 @@
+filters:
+  and:
+    - 'file.inFolder("agent/ideas")'
+    - 'note_type == "goalie-proposal"'
+properties:
+  note.updated_at:
+    displayName: "最終更新"
+  note.title:
+    displayName: "題"
+  note.status:
+    displayName: "状態"
+  note.why:
+    displayName: "理由"
+  note.size:
+    displayName: "規模"
+  note.risk:
+    displayName: "リスク"
+  note.received_at:
+    displayName: "受付"
+  note.status_at:
+    displayName: "状態変更"
+  note.decided_via:
+    displayName: "判定の経路"
+views:
+  - type: table
+    name: "判定待ち"
+    filters:
+      or:
+        - 'status == "判定待ち"'
+        - 'status == "理由待ち"'
+        - 'status == "衝突"'
+    sort:
+      - property: received_at
+        direction: ASC
+    order:
+      - file.name
+      - status
+      - updated_at
+      - why
+      - risk
+      - received_at
+  - type: table
+    name: "状態別"
+    groupBy:
+      property: status
+      direction: ASC
+    sort:
+      - property: status_at
+        direction: DESC
+    order:
+      - file.name
+      - status
+      - updated_at
+      - decided_via
+      - status_at

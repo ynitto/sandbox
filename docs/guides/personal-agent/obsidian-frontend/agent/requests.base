@@ -1,0 +1,28 @@
+filters:
+  and:
+    - 'file.inFolder("agent/requests")'
+    - 'note_type == "goalie-request"'
+properties:
+  note.updated_at:
+    displayName: "最終更新"
+  note.status:
+    displayName: "状態"
+  note.target:
+    displayName: "振り先"
+  note.created:
+    displayName: "作成"
+views:
+  - type: table
+    name: "依頼"
+    groupBy:
+      property: status
+      direction: ASC
+    sort:
+      - property: created
+        direction: DESC
+    order:
+      - file.name
+      - status
+      - updated_at
+      - target
+      - created
