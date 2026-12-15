@@ -36,6 +36,21 @@ register は新規作成の真偽値 `created` も返す。cleanup は削除件�
 | その他の操作が成功（既存キーの register、observe を含む） | 0 |
 | 未登録キーの check・mark、確定結果の競合、引数や DB のエラー（`error` を返す） | 2 |
 
+## 未解決の件数を確認する
+
+```sh
+python notify_ledger.py --db ledger.db --retention-days 14 status
+```
+
+既存の台帳から、`pending`（期限切れを含む）、`unknown`、`expired_pending`、
+`needs_reconciliation`（unknown と期限切れ pending の合計）を JSON で返す。
+`oldest_unresolved_age_seconds` は未解決の最古の登録からの秒数で、対象がなければ null。
+期限の判定をそろえるため、`check` と同じ `--retention-days` を指定する。
+
+通知先・対象ID・投稿IDは出力せず、通知送信・再送・台帳の更新は行わない。
+読み取り成功は件数にかかわらず終了コード 0。DB がない場合は新規作成せず 2 を返す。
+この集計は送信の可否や投稿先への到達を確認するものではない。
+
 ## キーと状態遷移
 
 通知先 destination、対象 ID target_id、ルール rule、変化の版 version の組を一意にする。
