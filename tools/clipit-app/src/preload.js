@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld("clipit", {
   saveNotes: (notes) => ipcRenderer.invoke("notes:save", { notes }),
   copyNote: (text) => ipcRenderer.invoke("notes:copy", { text }),
   makeBugReport: (ids) => ipcRenderer.invoke("report:draft", { ids }),
-  copyBugReport: (text) => ipcRenderer.invoke("report:copy", { text }),
+  copyBugReport: (text, formatted) => ipcRenderer.invoke("report:copy", { text, formatted }),
   getHtml: (id) => ipcRenderer.invoke("clips:html", { id }),
   getImagePath: (id) => ipcRenderer.invoke("clips:image-path", { id }),
   pasteInOrder: (ids) => ipcRenderer.invoke("clips:paste-in-order", { ids }),
