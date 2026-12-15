@@ -50,7 +50,7 @@ class PolicySimulateTest(unittest.TestCase):
                                             "decision": "却下", "summary": "非公開の要約"}, self.ts)
         out = self.simulate({"actions": {"hub.comment": "deny"},
                              "commands": {"publish": {"run": ["program"], "level": "auto"}}})
-        self.assertIn("承認経路: 評価した8件中 判定差あり 8 件", out)
+        self.assertIn("承認経路: 評価した8件中 承認区分の判定差あり 8 件", out)
         self.assertIn("ask→auto: 6 件", out)
         self.assertIn("auto→deny: 2 件", out)
         self.assertIn("変化なし: 0 件（評価した8件中）", out)
@@ -66,7 +66,7 @@ class PolicySimulateTest(unittest.TestCase):
         self.approval("run", name="removed")
         self.assertEqual(goalie.level_of(goalie.load_policy(self.folder), "run", {"name": "removed"}), "deny")
         out = self.simulate({})
-        self.assertIn("承認経路: 評価した2件で判定差なし", out)
+        self.assertIn("承認経路: 評価した2件で承認区分（auto / ask / deny）の差なし", out)
         self.assertNotIn("変化なし", out)
         self.assertNotIn("→", out)
         self.assertNotIn("removed", out)
@@ -81,7 +81,7 @@ class PolicySimulateTest(unittest.TestCase):
         out = self.simulate({})
         self.assertIn("評価不能: 3 件", out)
         # 評価不能は評価した件数に含めない。
-        self.assertIn("承認経路: 評価した1件で判定差なし", out)
+        self.assertIn("承認経路: 評価した1件で承認区分（auto / ask / deny）の差なし", out)
         self.assertNotIn("publish", out)
 
     def test_invalid_candidate_exits_nonzero(self):
@@ -122,7 +122,7 @@ class PolicySimulateTest(unittest.TestCase):
         self.assertEqual(result["result"], "draft")
         goalie.handle_reply_draft(work, state, goalie.load_policy(work), {**reply, "branch": None}, self.ts, [])
         out = self.simulate({"approvals": {"reply_auto_send_channels": ["teams"]}})
-        self.assertIn("返信経路: 評価した1件中 判定差あり 1 件", out)
+        self.assertIn("返信経路: 評価した1件中 送信可否の判定差あり 1 件", out)
         self.assertIn("返信経路 不許可→許可: 1 件", out)
         self.assertIn("返信経路 許可→不許可: 0 件", out)
         self.assertIn("返信経路 変化なし: 0 件（評価した1件中）", out)
@@ -137,7 +137,8 @@ class PolicySimulateTest(unittest.TestCase):
         self.assertIn("承認経路: 未確認（評価した記録が0件）", out)
         self.assertIn("返信経路: 未確認（評価した記録が0件）", out)
         self.assertNotIn("変化なし", out)
-        self.assertNotIn("判定差なし", out)
+        self.assertNotIn("の差なし", out)
+        self.assertNotIn("判定差あり", out)
         self.assertNotIn("→", out)
 
     def test_unevaluable_only_is_still_unconfirmed(self):
@@ -150,7 +151,7 @@ class PolicySimulateTest(unittest.TestCase):
     def test_approval_history_only_leaves_reply_route_unconfirmed(self):
         self.approval("hub.comment", body="報告")
         out = self.simulate({"approvals": {"reply_auto_send_channels": ["teams"]}})
-        self.assertIn("承認経路: 評価した1件で判定差なし", out)
+        self.assertIn("承認経路: 評価した1件で承認区分（auto / ask / deny）の差なし", out)
         self.assertIn("返信経路: 未確認（評価した記録が0件）", out)
         self.assertNotIn("返信経路 変化なし", out)
 
@@ -159,7 +160,7 @@ class PolicySimulateTest(unittest.TestCase):
         self.reply_journal("gitlab")
         out = self.simulate({"actions": {"hub.comment": "deny"}})
         self.assertIn("承認経路: 未確認（評価した記録が0件）", out)
-        self.assertIn("返信経路: 評価した2件で判定差なし", out)
+        self.assertIn("返信経路: 評価した2件で送信可否の差なし", out)
         self.assertNotIn("変化なし", out)
 
     def test_reply_route_shows_denominator_when_changed(self):
@@ -168,6 +169,6 @@ class PolicySimulateTest(unittest.TestCase):
         self.reply_journal("slack")
         # 既定の許可経路は gitlab。teams だけが不許可→許可に変わる。
         out = self.simulate({"approvals": {"reply_auto_send_channels": ["gitlab", "teams"]}})
-        self.assertIn("返信経路: 評価した3件中 判定差あり 1 件", out)
+        self.assertIn("返信経路: 評価した3件中 送信可否の判定差あり 1 件", out)
         self.assertIn("返信経路 不許可→許可: 1 件", out)
         self.assertIn("返信経路 変化なし: 2 件（評価した3件中）", out)
