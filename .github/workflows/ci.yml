@@ -124,6 +124,9 @@ jobs:
           # hookpack の作法フック。フックの入力 JSON を与えて、注入・台帳・finish の検証を見る（アプリは呼ばない）。
           - package: hookpack
             suites: tools/hookpack/test
+          # 通知台帳の並列登録と状態遷移・保持期限を一時 DB で検証する。
+          - package: notify-ledger
+            suites: tools/notify-ledger/test
           # software-factory のコントローラーを検証する。gh・goalie・Dagu はフェイクに差し替える。
           - package: software-factory
             suites: tools/software-factory/test
@@ -213,6 +216,9 @@ jobs:
           # hookpack の作法フックを Windows でも検証する（パスの正規化と、goalie と同じキー）。
           - package: hookpack
             suites: tools/hookpack/test
+          # 通知台帳の並列登録と状態遷移・保持期限を一時 DB で検証する。
+          - package: notify-ledger
+            suites: tools/notify-ledger/test
           # software-factory のコントローラーを Windows でも検証する。
           - package: software-factory
             suites: tools/software-factory/test
