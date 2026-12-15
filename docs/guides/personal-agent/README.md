@@ -70,7 +70,7 @@ Teams・メールは Power Automate と SharePoint 同期経由、Jira はロー
 
 ## Canvas で定型業務を設計する（設計段階）
 
-Copilot App のセッションで、人・AI・システムのスイムレーンと工程ごとの AI の設計を Canvas で人と Copilot が一緒に詰め、人がレビューした設計を同じセッションの Chat に渡して、業務係の `routines/<名前>/` に statemachine の下書きを作らせる設計。公開されている Canvas 拡張を fork し、外部との通信を行う機能は削除する。レビューは設計の合意の記録で、登録には従来どおり goalie の検証・試運転と別の承認が要る。未実装。 [routine 作成 Canvas の設計](routine-canvas-design.md)
+Copilot App のセッションで、人・AI・システムのスイムレーンと工程ごとの AI の設計を Canvas で人と Copilot が一緒に詰め、人がレビューした設計を同じセッションの Chat に渡して、業務係の `routines/<名前>/` に statemachine の下書きを作らせる設計。公開されている Canvas 拡張を fork し、外部との通信を行う機能は削除する。レビューは設計の合意の記録で、登録には従来どおり goalie の検証・試運転と別の承認が要る。Canvas が Obsidian と重ねて持つのは PC で腰を据えたときの設計・承認・状態確認だけで、待ちの一覧と状態は Obsidian の提案ノートに集め、見る場所を増やさない。PC 作業中は Canvas でも登録を承認でき、結果は Obsidian にも写る。Obsidian と Chat だけで設計する場合より明確に良いと試行で確かめられなければ採用しない。未実装。 [routine 作成 Canvas の設計](routine-canvas-design.md)
 
 ## ローカル PC と同期
 
