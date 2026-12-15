@@ -1,0 +1,8 @@
+# ワークフローの Action はコミット SHA に固定している（tools/ci/check_agent_autorun.py）。
+# 固定したままだと更新が止まるので、Dependabot に SHA とコメントの版を上げる PR を出させる。
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

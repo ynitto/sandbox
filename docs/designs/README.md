@@ -36,6 +36,7 @@
 
 | ファイル | 要旨 |
 |---|---|
+| [`agent-autorun-guard.md`](./agent-autorun-guard.md) | AI Hulud（エージェント設定に起動時実行の仕掛けを置くワーム）への備え。開いただけで走る設定・既知の痕跡・未固定の Action を CI で落とす検査と、内容ハッシュつき許可リスト、CI 権限の最小化と CODEOWNERS。 |
 | [`gitlab-ci-triage-agent-design.md`](./gitlab-ci-triage-agent-design.md) | GitLab の失敗したパイプラインを change-watch と Dagu で拾い、マスク済みログを決まったパターンで分類する設計。MR・コミット・ハブの issue の順に投稿先を選び、診断の指紋で二重投稿を防ぐ。 |
 | [`gitlab-issue-agent-design.md`](./gitlab-issue-agent-design.md) | GitLab の issue の変化を拾い、エージェント CLI を同時に 1 セッションだけ流す仕組みの設計。GitLab への問い合わせと前回処理してからの変化は change-watch の `get` / `commit`、条件の分岐・エージェント CLI の実行（`harness.run`）・再試行・排他は Dagu が受け持ち、プログラムは持たない。gitlab-idd スキルとは、ロールごとに受け手を分け、ラベルの条件で選ぶ形で繋ぐ。 |
 | [`gitlab-issue-hub-agent-design.md`](./gitlab-issue-hub-agent-design.md) | URL で決めた 1 つの GitLab の issue を、メールと Power Automate をつなぐハブにする仕組みの設計。エージェントは issue の変化（新しく付いたコメント・issue そのもの）を返すことと、issue を変える（コメント・更新）ことだけを受け持ち、どの変化に反応するか・何を書くかは Dagu のワークフローに、変化を受けて何をするかは Power Automate に置く。メールは GitLab の通知メールに任せる。 |

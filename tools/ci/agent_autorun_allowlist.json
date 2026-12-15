@@ -1,0 +1,9 @@
+{
+  "_comment": "開いた・入れただけでコマンドが走る設定のうち、レビュー済みのもの。中身が変わると check_agent_autorun.py が再び落とす。sha256 は `python tools/ci/check_agent_autorun.py --hash <file>` で出す。",
+  "files": {
+    "tools/agent-loop/agent-hooks/claude/hooks/hooks.json": {
+      "sha256": "c940cb7ca4d1212ce1cc5137c15b257b61a791ac8e4f8d9d1f4cc7d15a647525",
+      "reason": "agent-loop のターン完了通知。$AGENT_LOOP_EXECUTABLE hook-event を呼ぶだけ"
+    }
+  }
+}
