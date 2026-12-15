@@ -68,6 +68,10 @@ Teams・メールは Power Automate と SharePoint 同期経由、Jira はロー
 
 フィード（起きたことの時系列）とアイデア（提案の一覧と採否）、依頼の投入を Obsidian アプリで行う設計。提案 1 件をノート 1 枚にし、状態は frontmatter、人の判定は決まった欄に書く。Teams は通知とクイック承認の口になり、どちらで判定しても同じ採否台帳に記録する。ノートは vault 内の `agent/` に置き、ナレッジの `llm-wiki/` とは分ける。未実装。 [Obsidian フロントエンドの設計](obsidian-frontend.md)
 
+## Canvas で定型業務を設計する（設計段階）
+
+Copilot App のセッションで、人・AI・システムのスイムレーンと工程ごとの AI の設計を Canvas で人と Copilot が一緒に詰め、人がレビューした設計を同じセッションの Chat に渡して、業務係の `routines/<名前>/` に statemachine の下書きを作らせる設計。公開されている Canvas 拡張を fork し、外部との通信を行う機能は削除する。レビューは設計の合意の記録で、登録には従来どおり goalie の検証・試運転と別の承認が要る。Canvas が Obsidian と重ねて持つのは PC で腰を据えたときの設計・承認・状態確認だけで、待ちの一覧と状態は Obsidian の提案ノートに集め、見る場所を増やさない。PC 作業中は Canvas でも登録を承認でき、結果は Obsidian にも写る。Obsidian と Chat だけで設計する場合より明確に良いと試行で確かめられなければ採用しない。未実装。 [routine 作成 Canvas の設計](routine-canvas-design.md)
+
 ## ローカル PC と同期
 
 ```text
