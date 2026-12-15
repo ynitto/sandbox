@@ -56,11 +56,11 @@ Electron renderer（クリップボード・ペイント・メモ・電卓・ツ
         │ contextBridge / IPC
 Electron main（トレイ・ホットキー・クリップボード監視・保存）
         ├─ devkit API（JavaScript モジュール）
-        └─ Python ヘルパー（子プロセス、標準入出力で JSON）
-                 └─ Windows の前面ウィンドウ取得・貼り戻し・OCR
+        └─ ヘルパー（子プロセス、標準入出力で JSON）
+                 └─ 前面のアプリ取得・貼り戻し・OCR（Windows は Python、macOS は Swift）
 ```
 
-Electron が UI とデータ保存を担当します。ツールタブでは devkit の `listCommands()` と `runCommand()` を使います。画面に並ぶツールは `src/tools.js` で定義します。Windows のウィンドウ操作と OCR は Python ヘルパーが担当します。翻訳にはネットワーク接続が必要です。
+Electron が UI とデータ保存を担当します。ツールタブでは devkit の `listCommands()` と `runCommand()` を使います。画面に並ぶツールは `src/tools.js` で定義します。前面のアプリの取得、貼り戻し、OCR はヘルパーが担当します。Windows 版は Python、macOS 版は Swift で書いています。OCR はどちらも OS に内蔵された機能を使い、画像を外部へ送りません。翻訳にはネットワーク接続が必要です。
 
 ## 開発
 
@@ -78,10 +78,10 @@ npm test
 ### ヘルパーの探索順
 
 1. `CLIPIT_HELPER_PATH` が設定されている場合はそのパスを使用します。`.py` なら Python で起動し、それ以外は実行ファイルとして起動します。
-2. パッケージ版では `resources/helper/clipit-helper.exe` を使用します。
-3. 開発時はアプリディレクトリ内の `helper/clipit_helper.py` を Python で直接起動します。
+2. パッケージ版では `resources/helper/clipit-helper.exe`（macOS は `resources/helper/clipit-helper`）を使用します。
+3. 開発時、Windows ではアプリディレクトリ内の `helper/clipit_helper.py` を Python で直接起動します。macOS では `helper/build_helper.sh` で作った `helper/clipit-helper` を使います。
 
-Python コマンドは `CLIPIT_HELPER_PYTHON` で指定できます。既定は Windows では `python`、その他では `python3` です。貼り付け先の追跡は Windows で行います。ヘルパーとのやり取りは標準入出力の JSON で、ウィンドウハンドル（HWND）は桁落ちを避けるため10進文字列で受け渡します。OCR を使う場合は Windows の日本語または英語の OCR 対応言語パックと、Python の `helper/requirements-ocr.txt` に記載された依存関係が必要です。
+Python コマンドは `CLIPIT_HELPER_PYTHON` で指定できます。既定は Windows では `python`、その他では `python3` です。貼り付け先の追跡は Windows と macOS で行います。ヘルパーとのやり取りは標準入出力の JSON で、貼り付け先は Windows ではウィンドウハンドル（HWND）、macOS ではアプリのプロセス ID を、桁落ちを避けるため10進文字列で受け渡します。OCR を使う場合は Windows の日本語または英語の OCR 対応言語パックと、Python の `helper/requirements-ocr.txt` に記載された依存関係が必要です。
 
 ### devkit の探索順
 
@@ -104,6 +104,24 @@ npm run dist
 ```
 
 `build_helper.bat` は PyInstaller で `helper/dist/clipit-helper.exe` を作成します。Electron のビルドは `helper/clipit-helper.exe` を同梱するため、先に上記のコピーを実行してください。`npm run dist` は `dist/` に NSIS インストーラーとポータブル版を生成します。NSIS インストーラーはウィザード形式で、ユーザー単位のインストールが既定です。
+
+## macOS 向けビルド
+
+Xcode または Command Line Tools が入った mac で実行します。
+
+```bash
+npm install
+helper/build_helper.sh
+npm run dist:mac
+```
+
+`build_helper.sh` は Swift でヘルパーを `helper/clipit-helper` に作ります。`npm run dist:mac` はそれを同梱した dmg を `dist/` に生成します。署名していないため、初回は Finder で右クリックして「開く」を選びます。
+
+選んだコピーを元のアプリへ自動で貼り付けるには、システム設定の「プライバシーとセキュリティ」>「アクセシビリティ」で ClipIt を許可します。初めて貼り付けるときに許可を求める画面が出ます。許可するまでは元のアプリを前面に戻すところまで行うので、⌘V で貼り付けます。コピー元のアプリ名は、コピーした時点で前面にあったアプリの名前です。
+
+## アイコン
+
+アイコンの元は `assets/icon.svg` です。直したら `npx electron scripts/make-icons.js` で配布用と画面用の PNG を作り直し、生成物もコミットします。
 
 ## 未検証事項
 

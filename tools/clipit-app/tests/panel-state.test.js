@@ -10,6 +10,10 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { Store } = require("../src/store");
 
+// The helper runs only on Windows and macOS. Pin a platform without it so that the
+// expected helper calls are the same on every machine; single tests switch to win32.
+Object.defineProperty(process, "platform", { value: "linux" });
+
 function loadWithMocks(file, mocks, globals = {}) {
   const filename = require.resolve(`../src/${file}`);
   const localRequire = createRequire(filename);
@@ -136,7 +140,7 @@ for (const available of [true, false]) {
         },
         ipcMain: { handle: register },
         nativeImage: {
-          createFromBitmap: () => ({}),
+          createFromPath: () => ({}),
           createFromBuffer: (bytes) => ({
             isEmpty: () => false, getSize: () => ({ width: 4, height: 4 }),
             toBitmap: () => bytes, toPNG: () => bytes,

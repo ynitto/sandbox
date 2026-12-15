@@ -151,7 +151,7 @@ function start() {
 
   // ponytail: a second copy within the helper's start-up time can be credited to the first.
   async function rememberSource(id) {
-    if (process.platform !== "win32" || !helper) return;
+    if (!["win32", "darwin"].includes(process.platform) || !helper) return;
     try {
       const source = sourceName((await helper.run("clipboard-source", {}, { timeoutMs: 3000 })).app);
       if (!source || latestCapture?.id !== id) return;
@@ -175,7 +175,7 @@ function start() {
   }
 
   async function rememberTarget() {
-    if (process.platform !== "win32" || !helper || annotation || panel.isFocused() || pasting || foregroundPending) return;
+    if (!["win32", "darwin"].includes(process.platform) || !helper || annotation || panel.isFocused() || pasting || foregroundPending) return;
     foregroundPending = true;
     const version = visibilityVersion;
     try {
@@ -275,6 +275,7 @@ function start() {
     const display = screen.getDisplayMatching(panel.getBounds());
     const editor = new BrowserWindow({
       title: "ClipIt | 画像を編集",
+      icon: path.join(__dirname, "icon.png"),
       ...annotationBounds(display.workArea),
       show: false, autoHideMenuBar: true,
       webPreferences: {
@@ -628,6 +629,7 @@ function start() {
 
     panel = new BrowserWindow({
       title: "ClipIt",
+      icon: path.join(__dirname, "icon.png"),
       show: false,
       frame: false,
       resizable: false,
@@ -648,6 +650,9 @@ function start() {
       panelHandle = handle.length === 8
         ? handle.readBigUInt64LE().toString()
         : String(handle.readUInt32LE());
+    } else if (process.platform === "darwin") {
+      // The macOS helper names the paste target by process ID, so ClipIt itself is this one.
+      panelHandle = String(process.pid);
     }
     panel.on("blur", () => {
       if (!keepOpen && !pasting && Date.now() >= suppressBlurUntil) panel.hide();
@@ -683,15 +688,7 @@ function start() {
 
     let trayError;
     try {
-      // A small BGRA clipboard icon keeps the tray visible without a separate asset.
-      const bitmap = Buffer.alloc(16 * 16 * 4);
-      for (let y = 1; y < 15; y++) {
-        for (let x = 2; x < 14; x++) {
-          const border = x < 4 || x > 11 || y < 4 || y > 12 || (y % 3 === 0 && x < 10);
-          bitmap.set(border ? [145, 87, 35, 255] : [255, 249, 236, 255], (y * 16 + x) * 4);
-        }
-      }
-      tray = new Tray(nativeImage.createFromBitmap(bitmap, { width: 16, height: 16 }));
+      tray = new Tray(nativeImage.createFromPath(path.join(__dirname, "tray.png")));
       tray.setToolTip(shortcutLabel ? `ClipIt (${shortcutLabel})` : "ClipIt");
       tray.setContextMenu(Menu.buildFromTemplate([
         { label: shortcutLabel ? `表示 (${shortcutLabel})` : "表示", click: showPanel },

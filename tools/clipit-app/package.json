@@ -1,14 +1,16 @@
 {
   "name": "clipit-app",
   "private": true,
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "クリップボード、メモ、計算、翻訳をまとめたデスクトップツール ClipIt",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/",
     "predist": "node ./scripts/check-dist.js",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "dist:mac": "electron-builder --mac",
+    "predist:mac": "node ./scripts/check-dist.js mac"
   },
   "devDependencies": {
     "electron": "^45.0.0",
@@ -23,10 +25,6 @@
     ],
     "extraResources": [
       {
-        "from": "helper/clipit-helper.exe",
-        "to": "helper/clipit-helper.exe"
-      },
-      {
         "from": "../devkit",
         "to": "devkit",
         "filter": [
@@ -38,14 +36,34 @@
       }
     ],
     "win": {
+      "icon": "assets/icon.png",
       "target": [
         "nsis",
         "portable"
+      ],
+      "extraResources": [
+        {
+          "from": "helper/clipit-helper.exe",
+          "to": "helper/clipit-helper.exe"
+        }
       ]
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false
+    },
+    "mac": {
+      "icon": "assets/icon-mac.png",
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.productivity",
+      "extraResources": [
+        {
+          "from": "helper/clipit-helper",
+          "to": "helper/clipit-helper"
+        }
+      ]
     }
   }
 }

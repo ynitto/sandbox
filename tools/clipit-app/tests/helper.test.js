@@ -25,6 +25,13 @@ test("helper resolution prefers overrides, packaged executable, then local scrip
   assert.deepEqual(resolveHelperCommand(local), { command: "python", args: [script] });
   assert.deepEqual(resolveHelperCommand({ ...local, platform: "linux" }), { command: "python3", args: [script] });
   assert.equal(resolveHelperCommand({ ...options, exists: () => false }), null);
+
+  const mac = { ...options, platform: "darwin" };
+  assert.deepEqual(resolveHelperCommand(mac), { command: path.join(resourcesPath, "helper", "clipit-helper"), args: [] });
+  const swiftBuild = path.join(appDir, "helper", "clipit-helper");
+  assert.deepEqual(resolveHelperCommand({ ...mac, exists: (candidate) => candidate === swiftBuild }),
+    { command: swiftBuild, args: [] });
+  assert.equal(resolveHelperCommand({ ...mac, exists: (candidate) => candidate === script }), null);
 });
 
 test("helper exchanges UTF-8 JSON and reports protocol failures", async (t) => {

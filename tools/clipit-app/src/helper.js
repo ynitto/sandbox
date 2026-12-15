@@ -12,9 +12,15 @@ function resolveHelperCommand({ env = process.env, platform = process.platform, 
       ? { command: python, args: [override] }
       : { command: override, args: [] };
   }
+  const name = platform === "win32" ? "clipit-helper.exe" : "clipit-helper";
   if (resourcesPath) {
-    const executable = path.join(resourcesPath, "helper", "clipit-helper.exe");
+    const executable = path.join(resourcesPath, "helper", name);
     if (exists(executable)) return { command: executable, args: [] };
+  }
+  // The Python helper only works on Windows; on macOS run the Swift build from helper/build_helper.sh.
+  if (appDir && platform === "darwin") {
+    const executable = path.join(appDir, "helper", name);
+    return exists(executable) ? { command: executable, args: [] } : null;
   }
   if (appDir) {
     const script = path.join(appDir, "helper", "clipit_helper.py");
