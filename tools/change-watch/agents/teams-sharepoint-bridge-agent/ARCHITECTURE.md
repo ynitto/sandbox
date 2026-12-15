@@ -64,7 +64,7 @@ flowchart LR
 | 4c | 〃 `submit` | `change-watch --plugin teams_bridge submit` → `goalie.py job run --dir <hub> --to <宛先の dir か auto> --no-wait` | `targets.json`・台帳・環境変数 `TEAMS_BRIDGE_GOALIE_JOB` | 宛先を決め（[§4](#4-宛先の決め方)）、依頼文を作ってハブの受け箱に置き、台帳に記録する。待たない |
 | 4d | 〃 `record-invalid` | `change-watch --plugin teams_bridge record-invalid` | `invalid.jsonl` | 様式違反の理由を記録する（直すのは投稿する側） |
 | 4e | 〃 `commit` | `change-watch commit --source teams-requests --consumer bridge` | change-watch の状態 | この依頼を見終えたと記録する（提出に失敗したときは記録せず、翌分にやり直す） |
-| 5 | Copilot アプリの**ハブの自動実行**（1 時間おき、居座って待つ） | `runner.py next`（`goalie.py job prompt` が出力したプロンプトから呼ぶ） | ハブの受け箱（`pending`・`running`・`dispatched`・`targets.txt`） | 依頼を 1 件取り出し、出力の指示に従う。宛先がふさがっている依頼は取り出さない |
+| 5 | Copilot アプリの**ハブの自動実行**（ローカル Automation のカスタム CRON でまず 15 分おき） | `runner.py next`（`goalie.py job prompt` が出力したプロンプトから呼ぶ） | ハブの受け箱（`pending`・`running`・`dispatched`・`targets.txt`） | 依頼を 1 件取り出し、出力の指示に従う。宛先がふさがっている依頼は取り出さない |
 | 5a | 〃（宛先が `auto` の依頼） | `goalie.py job route --id <ID> --to <名前> --why <理由>` | 依頼に付いた候補（名前・説明・選んだときに足す文） | 候補から宛先を 1 つ選び、「issue かコミットか」の指示と相関マーカーを足して、待ち行列に戻す |
 | 5b | 〃（宛先の決まった依頼） | アプリの機能で宛先のフォルダのセッションを起動 → `goalie.py job dispatched --id <ID>` | `targets.txt`（振ってよいフォルダ） | 宛先のフォルダでセッションを起こして依頼を渡し、終わりを待たずに次の依頼へ進む |
 | 6 | Copilot アプリの**宛先フォルダのセッション** | 依頼に書かれた作業 → GitLab（issue を作る／コミットして push）→ `goalie.py job finish --id <ID> --status ok --note <URL>` | 宛先のフォルダ（`targets.json` の `dir`）と GitLab のプロジェクト | 作業し、結果を GitLab に上げる。説明やコミットメッセージの最後に「宛先: 名前（理由）」と相関マーカーを書く。最後に `finish` で宛先を空ける |
@@ -130,7 +130,7 @@ sequenceDiagram
 | `change-watch-teams-bridge.yaml` | `~/.config/dagu/dags/` | Dagu | 毎分のワークフロー（get → check → submit / record-invalid → commit）。コマンドとファイルのパス |
 | `change-watch.yaml` | `~/.config/change-watch/teams-sharepoint-bridge-agent/` | change-watch | 受信フォルダ（`folder.path`）・`settle_sec`・`hash`・状態の置き場 |
 | `targets.json` | `<hub>/.copilot-jobs/`（置いた受け箱のフォルダがハブになる） | teams_bridge.py・goalie.py | `default`・宛先ごとの `dir`・`gitlab_project`・`mode`（`issue`／`commit`）・`description`・`keywords`・`channels`。goalie.py は各宛先の `dir` を「振ってよいフォルダ」として読む |
-| 自動実行のプロンプト | Copilot アプリの自動実行（ハブのフォルダ） | Copilot アプリ | `goalie.py job prompt --dir <hub> --stay 50` が出す 3 行。間隔は 1 時間 |
+| 自動実行のプロンプト | Copilot アプリの自動実行（ハブのフォルダ） | Copilot アプリ | `goalie.py job prompt --dir <hub>` の出力。分単位の CRON 指定は実機未確認。通らなければ 1 時間間隔で `--stay 50` を付ける |
 | 環境変数 `TEAMS_BRIDGE_GOALIE_JOB` | Dagu を動かす環境 | teams_bridge.py | `goalie.py` の絶対パス |
 
 ### 状態（プログラムが書く）

@@ -121,9 +121,10 @@ python C:/sandbox/tools/goalie/goalie.py job run --dir C:/work/teams-hub --to au
 - `routing.targets` は許可する候補の登録名。各 `dir` は実在する絶対パス。該当なしを止めるなら、例のように `routing.default` を省略します。
 - 選択後、選ばれた宛先の `handoff_prompt` だけが元の依頼と分けて渡されます。設定は信頼できる管理者だけが編集し、外部書き込みを防ぐ必要があるなら作業アカウントにも本番の書き込み権限を持たせません。
 - Copilot App でハブと各作業先を一度ずつローカルプロジェクトとして開きます。ハブにだけ自動実行を1つ作り、以下の出力をそのプロンプトに貼ります。初回は手動で1回起動します。
+- ローカル Automation のカスタム CRON で、まず 15 分間隔（`*/15 * * * *`）を試します。分単位の指定が通るかは実機未確認です。通らない場合は 1 時間間隔にし、下のコマンドに `--stay 50` を付けてプロンプトを作り直します。
 
 ```powershell
-python C:/sandbox/tools/goalie/goalie.py job prompt --dir C:/work/teams-hub --stay 50
+python C:/sandbox/tools/goalie/goalie.py job prompt --dir C:/work/teams-hub
 ```
 
 ### Goalieだけを先に試す

@@ -1069,9 +1069,10 @@ class Wizard:
         self.note(f"1 回の起動で待ち行列を連続処理します。異なる宛先は並列、同じ宛先は順番に実行し、次の依頼や宛先が空くのを起動から最大 {stay} 分まで待ちます。")
         self.show_steps("Copilot", (
             f"アプリでハブフォルダ {self.hub.as_posix()} をプロジェクトとして開きます。",
-            f"自動実行を 1 つ作って最短の 1 時間間隔に設定し、{prompt.as_posix()} の内容をプロンプトに貼り付けます。",
+            "ローカル Automation を 1 つ作り、カスタム CRON でまず 15 分間隔（*/15 * * * *）を試します。分単位の指定が通るかは実機未確認です。",
+            f"15 分間隔では待機なし（--stay 0）、分単位の指定が通らなければ最短の 1 時間間隔で居座り（--stay 50）にします。今回の設定は --stay {stay} です。設定が違う場合は上記の間隔に合う --stay の値でウィザードを再実行します。生成された {prompt.as_posix()} の内容をプロンプトに貼り付けます。",
             f"探索ルート {', '.join(self.roots)} 配下の宛先フォルダは、Git 管理外も含めてそれぞれ一度プロジェクトとして開きます。",
-            f"プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay {stay} を実行し、出力で自動実行のプロンプトを置き換えます。",
+            f"プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay 0 を実行し、出力で自動実行のプロンプトを置き換えます。1 時間間隔なら --stay 0 を --stay 50 に変更します。",
         ))
 
         content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", str(stay))
