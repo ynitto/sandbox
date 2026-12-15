@@ -91,6 +91,17 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(ledger.check(*BASE, "recent"), "sent")
         self.assertEqual(self.count(), 3)
 
+    def test_nonfinite_times(self):
+        self.ledger.register(*KEY, now=0)
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    self.ledger.check(*KEY, now=value)
+                with self.assertRaises(ValueError):
+                    NotifyLedger(self.path, retention_days=value)
+                with self.assertRaises(ValueError):
+                    self.ledger.cleanup(now=value)
+
     def test_expiry(self):
         with closing(NotifyLedger(self.path, retention_days=1)) as ledger:
             ledger.register(*KEY, now=0)

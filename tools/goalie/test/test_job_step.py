@@ -210,6 +210,23 @@ class StepTest(unittest.TestCase):
         self.step(job_id, 3)
         self.assertIn("検査: なし", self.result(job_id))
 
+    def test_corrupt_steps_block_success_but_allow_failure(self):
+        job_id, _ = self.hand()
+        job.steps_path(self.box, job_id).write_text("{", encoding="utf-8")
+        args = ("finish", "--dir", str(self.hub), "--id", job_id, "--note", "x")
+        self.assertEqual(call(*args, "--status", "ok")[0], job.EXIT_USAGE)
+        self.assertEqual(call(*args, "--status", "failed")[0], 0)
+
+    def test_interrupted_report_can_resume_without_repeating_record(self):
+        job_id, _ = self.hand()
+        data = self.state(job_id)
+        data.update(at=4, outcome="ok", record="なし", work="完了")
+        job.save_steps(self.box, job_id, data)
+        self.assertIn("--at 4", self.step(job_id, 3)[1])
+        self.assertEqual(self.state(job_id)["at"], 4)
+        self.assertEqual(self.step(job_id, 4)[0], 0)
+        self.assertTrue(self.result(job_id).startswith("status: ok"))
+
     def test_finish_ok_is_refused_until_the_last_step(self):
         job_id, _ = self.hand()
         code, _, err = call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "ok", "--note", "x")

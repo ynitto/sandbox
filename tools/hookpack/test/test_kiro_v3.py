@@ -47,6 +47,18 @@ class KiroV3Test(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "未知の正規イベント: unknown"):
             kiro_v3.convert_canonical([{"name": "x", "event": "unknown", "command": "echo x"}])
 
+    def test_invalid_hook_name(self) -> None:
+        for name in (None, 123, "", "  "):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "name"):
+                kiro_v3.convert_canonical([{"name": name, "event": "session_start", "command": "echo"}])
+
+    def test_confirm_only_for_stop(self) -> None:
+        definition = {"command": "echo", "confirm": True}
+        with self.assertRaisesRegex(ValueError, "confirm"):
+            kiro_v3.convert_legacy_v2({"preToolUse": [definition]})
+        standalone, _ = kiro_v3.convert_legacy_v2({"stop": [definition]})
+        self.assertIs(standalone["hooks"][0]["confirm"], True)
+
     def test_legacy_v2(self) -> None:
         standalone, warnings = kiro_v3.convert_legacy_v2({
             "agentSpawn": [{"command": "echo start"}],
@@ -125,7 +137,7 @@ class KiroV3Test(unittest.TestCase):
     def test_cli_rejects_invalid_command_without_emitting_a_hook_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "input.json"
-            for command in (None, 123, ["echo", "sample"], "", "  \t"):
+            for command in (None, 123, ["echo", "sample"], "", "  \t", "echo\x00test"):
                 for mode, payload in (
                     ("canonical", [{"name": "sample", "event": "session_start", "command": command}]),
                     ("legacy-v2", {"agentSpawn": [{"command": command}]}),

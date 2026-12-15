@@ -896,8 +896,8 @@ def finish(box: Path, job_id: str, status: str, report: str, state: str = "runni
         return False
     if "scope" in meta:
         report = redact_scope_secrets(report, token, meta["scope"]["token_sha256"])
-    steps = load_steps(box, job_id)
-    if status == "ok" and not from_steps and steps and steps.get("at", 0) <= len(STEP_NAMES):
+    steps = load_steps(box, job_id, strict=True) if status == "ok" and not from_steps else None
+    if steps:
         raise ValueError(f"{job_id} は 1 手ずつ渡す依頼です。いまは {steps['at']}/{len(STEP_NAMES)} 手目です。"
                          f"step --id {job_id} --at {steps['at']} を実行して続けます（やめるときは --status failed）")
     return _write_result(box, job_id, status, report, state, artifacts=artifacts)
@@ -1200,14 +1200,20 @@ def steps_path(box: Path, job_id: str) -> Path:
     return box / STEPS_DIR / f"{job_id}.json"
 
 
-def load_steps(box: Path, job_id: str) -> "dict | None":
+def load_steps(box: Path, job_id: str, *, strict: bool = False) -> "dict | None":
     if not JOB_ID.match(job_id):
         return None
     try:
         data = json.loads(steps_path(box, job_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    return data if isinstance(data, dict) and isinstance(data.get("at"), int) else None
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict) and type(data.get("at")) is int and 1 <= data["at"] <= len(STEP_NAMES) + 1:
+        return data
+    if strict:
+        raise ValueError(f"{job_id} の step の状態を読み取れません")
+    return None
 
 
 def save_steps(box: Path, job_id: str, data: dict) -> None:
@@ -1364,6 +1370,8 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
                   "  なし以外は 2 行目に題、3 行目に要約、4 行目から本文",
                   "秘密情報、個人情報の細部、作業の経過そのものは書きません。",
                   "書いたら次を実行します。", f"  {command}{token_arg}"]
+    elif at == 4:
+        lines += [f"{head}完了を記録します。次を実行します。", f"  {command}{token_arg}"]
     else:
         lines.append(f"この依頼は終わりました（{job_id}）。このセッションはここで終わります。")
     return "\n".join(lines) + "\n"
@@ -1520,9 +1528,10 @@ def cmd_step(args: argparse.Namespace) -> int:
             save_steps(box, args.id, data)
             print(step_text(box, data, base, token_arg, note, python=args.python), end="")
             return EXIT_OK
-        data["at"] += 1
-        data["times"][str(data["at"])] = _now_iso()
-        save_steps(box, args.id, data)
+        if data["at"] < len(STEP_NAMES):
+            data["at"] += 1
+            data["times"][str(data["at"])] = _now_iso()
+            save_steps(box, args.id, data)
         if data["at"] <= len(STEP_NAMES) - 1:
             print(step_text(box, data, base, token_arg, python=args.python), end="")
             return EXIT_OK

@@ -511,6 +511,8 @@ def fetch_repo_path(repo: str, branch: str, path: str, ctx: Ctx, commit: str | N
     if not data:
         raise OSError(f"{repo} を取得できません（git も codeload も失敗）")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if not archive.infolist():
+            raise ValueError("空のアーカイブです")
         top = archive.namelist()[0].split("/", 1)[0]
         safe_extract(archive, f"{top}/", base)
     ctx._repo_cache[key] = (base, commit)
@@ -527,7 +529,10 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
     todo = []
     for agent in targets:
         installed = (skill_dir(agent, name) / "SKILL.md").is_file()
-        recorded = load_lock(agent).get(name, {}).get("commit")
+        entry = load_lock(agent).get(name)
+        recorded = entry.get("commit") if isinstance(entry, dict) else None
+        if not isinstance(recorded, str):
+            recorded = None
         if not installed or ctx.force:
             todo.append(agent)
         elif latest is None:
@@ -545,9 +550,16 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
         return True
     try:
         src = fetch_repo_path(spec["repo"], spec["branch"], spec["path"], ctx, latest)
+        depth = len(PurePosixPath(spec["path"]).parts)
+        root = src.parents[depth - 1]
+        license_src = root / "LICENSE"
+        # コピー時にリンク先を読み込んだり、LICENSE の補完で外部へ書き込んだりしない。
+        if (src.is_symlink() or any(p.is_symlink() for p in src.parents[:depth - 1])
+                or license_src.is_symlink()
+                or any(p.is_symlink() for p in src.rglob("*"))):
+            raise ValueError(f"{src} の配布元にシンボリックリンクがあります")
         if not (src / "SKILL.md").is_file():
             raise ValueError(f"{spec['repo']} の {spec['path']}/SKILL.md が見つかりません")
-        license_src = src.parents[len(PurePosixPath(spec["path"]).parts) - 1] / "LICENSE"
         if license_src.is_file() and not (src / "LICENSE").exists():
             shutil.copy2(license_src, src / "LICENSE")
         for agent in todo:

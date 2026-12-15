@@ -57,9 +57,15 @@ _LEGACY_MATCHERS = {"fs_read": "read", "execute_cmd": "shell"}
 
 
 def _command_hook(name: str, trigger: str, definition: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("name には空でない文字列が必要です。")
     command = definition.get("command") if isinstance(definition, dict) else None
     if not isinstance(command, str) or not command.strip():
         raise ValueError(f"{name}: command には空でない文字列が必要です。")
+    if "\x00" in command:
+        raise ValueError(f"{name}: command に NUL 文字は使用できません。")
+    if "confirm" in definition and trigger != "Stop":
+        raise ValueError(f"{name}: confirm は Stop 専用です。")
     hook = {
         "name": name,
         "trigger": trigger,

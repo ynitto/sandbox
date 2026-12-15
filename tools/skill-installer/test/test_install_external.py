@@ -142,6 +142,17 @@ class HelpersTest(unittest.TestCase):
             self.assertEqual(ie.safe_extract(z, "repo-main/", Path(d)), 2)
             self.assertTrue((Path(d) / "skills/a/scripts/x.py").is_file())
 
+    def test_empty_archive(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w"):
+            pass
+        ctx = ie.Ctx(agents=["kiro"])
+        self.addCleanup(ctx.close)
+        with mock.patch.object(ie, "which", return_value=None), \
+                mock.patch.object(ie, "http_get", return_value=data.getvalue()), \
+                self.assertRaises(ValueError):
+            ie.fetch_repo_path("o/r", "main", "skills/demo", ctx, None)
+
     def test_obsidian_group(self):
         names = ie.expand_names(["obsidian", "drawio", "defuddle"])
         self.assertEqual(names[0], "obsidian-markdown")
@@ -193,6 +204,28 @@ class RepoSkillIdempotencyTest(unittest.TestCase):
             ok = ie.install_repo_skill(self.spec, ctx)
         ctx.close()
         return ok
+
+    def test_invalid_lock_entry(self):
+        head = "a" * 40
+        self.assertTrue(self._install(head))
+        lock = self.home / ".kiro" / ie.LOCK_NAME
+        for entry in (None, {"commit": 123}):
+            with self.subTest(entry=entry):
+                lock.write_text(json.dumps({"demo": entry}))
+                self.assertTrue(self._install(head))
+                self.assertEqual(json.loads(lock.read_text())["demo"]["commit"], head)
+
+    def test_reject_source_links(self):
+        self.assertTrue(self._install("a" * 40))
+        target = self.home / "external"
+        target.write_text("original")
+        try:
+            (self.src / "LICENSE").symlink_to(target)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        self.assertFalse(self._install("b" * 40))
+        self.assertFalse((self.home / ".kiro/skills/demo/LICENSE").exists())
+        self.assertEqual(target.read_text(), "original")
 
     def test_install_then_skip_then_update(self):
         self.assertTrue(self._install("a" * 40))
