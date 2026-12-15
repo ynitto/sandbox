@@ -502,6 +502,12 @@ def fetch_repo_path(repo: str, branch: str, path: str, ctx: Ctx, commit: str | N
             shutil.rmtree(base, ignore_errors=True)
             rc, _ = run(["git", "clone", "-q", "--depth", "1", "-b", branch, url, str(base)],
                         timeout=600)
+        if rc == 0 and commit:
+            # The branch can move between remote_head() and either clone.
+            # Fall back to the exact commit archive rather than mislabeling its contents.
+            rc, head = run(["git", "-C", str(base), "rev-parse", "HEAD"], timeout=30)
+            if rc != 0 or head.strip() != commit:
+                rc = 1
         if rc == 0:
             ctx._repo_cache[key] = (base, commit)
             return base / path

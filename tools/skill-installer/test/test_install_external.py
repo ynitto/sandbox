@@ -157,6 +157,49 @@ class HelpersTest(unittest.TestCase):
             ie.parse_args(["--agent", "aider"])
 
 
+class RepoSkillRevisionTest(unittest.TestCase):
+    def test_branch_move_installs_the_revision_written_to_lock(self):
+        requested, moved = "a" * 40, "b" * 40
+        repo, path = "o/r", "skills/demo"
+        spec = {"name": "demo", "repo": repo, "branch": "main", "path": path}
+
+        def skill_text(body):
+            return f"---\nname: demo\ndescription: demo\n---\n{body}\n"
+
+        def git(cmd, **kwargs):
+            if cmd[1] == "clone":
+                dest = Path(cmd[-1]) / path
+                dest.mkdir(parents=True)
+                (dest / "SKILL.md").write_text(skill_text("moved branch"), encoding="utf-8")
+                return 0, ""
+            if cmd[3:] == ["rev-parse", "HEAD"]:
+                return 0, moved + "\n"
+            self.assertEqual(cmd[3], "sparse-checkout")
+            return 0, ""
+
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr(f"repo-{requested}/{path}/SKILL.md", skill_text("requested revision"))
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            ctx = ie.Ctx(agents=["copilot"])
+            self.addCleanup(ctx.close)
+            with mock.patch.object(ie, "user_home", return_value=home), \
+                    mock.patch.object(ie, "remote_head", return_value=requested), \
+                    mock.patch.object(ie, "which", return_value="git"), \
+                    mock.patch.object(ie, "run", side_effect=git), \
+                    mock.patch("sys.stdout", io.StringIO()), \
+                    mock.patch.object(ie, "http_get", return_value=archive.getvalue()) as download:
+                self.assertTrue(ie.install_repo_skill(spec, ctx))
+            installed = home / ".copilot" / "skills" / "demo" / "SKILL.md"
+            self.assertIn("requested revision", installed.read_text(encoding="utf-8"))
+            download.assert_called_once_with(
+                f"https://codeload.github.com/{repo}/zip/{requested}", timeout=120
+            )
+            lock = json.loads((home / ".copilot" / ie.LOCK_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(lock["demo"]["commit"], requested)
+
+
 class RepoSkillIdempotencyTest(unittest.TestCase):
     """配布元の先頭が変わったときだけ入れ直すこと。"""
 
