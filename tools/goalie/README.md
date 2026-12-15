@@ -656,6 +656,7 @@ python tools/goalie/goalie.py obsidian --dir C:/work/hub
   テンプレート式は手動なら日時と ID に置き換え、カーソル式を消します。振り先は targets.json の登録名か既定値です。
   高速レーンは予算設定に加え `engine_switch.stage_engines.chat` を `kiro` にし、`force_copilot` を無効にした場合に利用できます。
 - 通知・期限の連携元は `.goalie/feed-inbox/*.json` に `notification_id`、`category`（通知・期限・結果）、`summary` を置けます。
+  読めない・形式の違うファイルは標準エラーに名前を出して飛ばし、ほかの同期は続けます。
 - `use: 名前` は必須、`prefer: 名前` は推奨です。目録は `.copilot-jobs/tool-catalog.json`、
   人の追記は同階層の `tool-catalog.local.json` の `items` 配列です。未登録・曖昧な指示は確認待ちになります。
   必須の指示は hookpack の観測と報告の「ツール: 名前」の両方が必要です。未観測なら一度再試行し、失敗は

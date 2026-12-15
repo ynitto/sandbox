@@ -358,6 +358,32 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue((self.root / "outbox/p1.proposal.json").exists())
 
+    def test_broken_feed_inbox_event_does_not_stop_sync(self):
+        self.install()
+        inbox = self.ws / ".goalie/feed-inbox"
+        inbox.mkdir(parents=True)
+        (inbox / "a-torn.json").write_text('{"notification_id": "n', encoding="utf-8")
+        (inbox / "b-missing.json").write_text(json.dumps({"category": "通知"}), encoding="utf-8")
+        (inbox / "c-list.json").write_text("[]", encoding="utf-8")
+        (inbox / "d-number.json").write_text(json.dumps(
+            {"notification_id": "n2", "category": "通知", "summary": 3}), encoding="utf-8")
+        (inbox / "e-ok.json").write_text(json.dumps(
+            {"notification_id": "n1", "category": "通知", "summary": "届いた"}), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.sync()
+        path, = (self.base / "feed").rglob("*.md")
+        self.assertIn("届いた", path.read_text(encoding="utf-8"))
+        self.assertEqual(err.getvalue().count("obsidian: feed-inbox"), 4)
+
+    def test_invalid_local_permission_is_reported(self):
+        self.install()
+        runner.write_export_json(self.box / tools.CATALOG, dict(rev="r", items=[dict(
+            kind="cli", name="check", targets=["dev"], permission="auto", detect=[])]))
+        runner.write_export_json(self.box / tools.LOCAL, dict(items=[dict(name="check", permission="never")]))
+        with self.assertRaisesRegex(ValueError, "auto・ask・deny"):
+            list(tools.entries(self.box))
+
     def test_torn_outcome_line_is_skipped(self):
         self.install()
         with (self.ws / tools.LOG).open("w", encoding="utf-8") as stream:

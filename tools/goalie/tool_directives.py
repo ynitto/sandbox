@@ -105,6 +105,8 @@ def entries(box):
             if change.get("remove"):
                 item["permission"] = "deny"
             level = change.get("permission", "auto")
+            if level not in LEVELS:
+                raise ValueError(f"{LOCAL} の permission は auto・ask・deny のいずれかです（{item['name']}）")
             if LEVELS.index(level) > LEVELS.index(item["permission"]):
                 item["permission"] = level
             for key in ("aliases", "triggers", "detect"):
