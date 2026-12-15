@@ -751,6 +751,9 @@ class PersonalOpsTest(unittest.TestCase):
         page = (self.box / "status.html").read_text(encoding="utf-8")
         for text in ("待ち行列", "直近の実行", "クレジット消費", "本日 3.5 / 10", "失敗 1 件", "1 時間以上"):
             self.assertIn(text, page)
+        start = datetime.fromisoformat(today).replace(tzinfo=timezone.utc).timestamp()
+        self.assertIn(f">{personal_ops.local_time(start)}〜</td>", page)
+        self.assertNotIn("UTC", page)
         for text in ("private-label", "依頼本文", "完了報告", "秘密の判断", "http://", "https://", "<script", "src="):
             self.assertNotIn(text, page)
         code, output = self.cli("status-page", "--dir", self.hub)

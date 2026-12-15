@@ -1745,6 +1745,11 @@ def local_time(timestamp):
     return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M")
 
 
+def credit_day_start(day):
+    """台帳の日（UTC の日付）を、その日が始まるローカル時刻で表す。区切りは日次上限と同じ UTC のまま。"""
+    return local_time(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp()) + "〜"
+
+
 def duration(seconds):
     seconds = max(0, int(seconds))
     if seconds < 3600:
@@ -1955,10 +1960,10 @@ def status_html(data, now, threshold):
             credit_badge = badge(f"本日 {today['charge']:g} / {limit:g}", "danger" if ratio >= 1 else "warn" if ratio >= .8 else "ok")
         else:
             credit_badge = badge(f"本日 {today['charge']:g}")
-        summary = "日付は UTC。Kiro を使った判断工程の消費量です。"
+        summary = "Kiro を使った判断工程の消費量です。"
         credit_body = table(
             (("日付", ""), ("実行", "num"), ("成功", "num"), ("失敗", "num"), ("消費", "num"), ("提案チェック", "num")),
-            [(html.escape(row["day"]), str(row["runs"]), str(row["ok"]), str(row["failed"]), f"{row['charge']:g}", f"{row['proposal_check_charge']:g}")
+            [(html.escape(credit_day_start(row["day"])), str(row["runs"]), str(row["ok"]), str(row["failed"]), f"{row['charge']:g}", f"{row['proposal_check_charge']:g}")
              for row in credits["days"]],
         )
     sections.append(card("クレジット消費", summary, credit_badge, credit_body))

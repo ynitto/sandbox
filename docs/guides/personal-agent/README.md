@@ -361,7 +361,7 @@ python tools/goalie/setup_wizard.py --restore "<zip>" --hub "<ハブ>"
 python -B tools/goalie/goalie.py status-page --dir "<ハブ>"
 ```
 
-依頼本文、ラベル、振り先、完了報告は載せない。依頼はラベルを除いた ID で表示する。`--threshold-sec`（既定 3600）以上待っている依頼を目立たせる。直近の実行の件数は `--last`（既定 10）、クレジット消費の日数は `--days`（既定 7、日付は UTC）で変えられる。クレジットの上限は `targets.json` の `engine_switch.kiro.daily_credit_limit` を使う。
+依頼本文、ラベル、振り先、完了報告は載せない。依頼はラベルを除いた ID で表示する。`--threshold-sec`（既定 3600）以上待っている依頼を目立たせる。直近の実行の件数は `--last`（既定 10）、クレジット消費の日数は `--days`（既定 7）で変えられる。クレジットは日次上限と同じ UTC の日で区切り、各日の始まりをローカル時刻で表示する（日本時間なら 9:00〜）。クレジットの上限は `targets.json` の `engine_switch.kiro.daily_credit_limit` を使う。
 
 承認待ち・入力待ちの依頼があると、先頭の「対応が必要」に次の確認事項を表示する。単に長く待っている依頼は従来どおり待ち行列で確認する。このページから承認・実行・外部通知は行わない。
 
