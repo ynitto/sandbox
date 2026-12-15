@@ -131,6 +131,17 @@ class NotifyLedger:
             """, (timestamp(now) - self.period,)).rowcount
 
 
+def parse_fields(text):
+    """Parse the CLI --fields value; observe expects a JSON object."""
+    try:
+        fields = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"--fields is not valid JSON: {exc}") from None
+    if not isinstance(fields, dict):
+        raise ValueError("--fields must be a JSON object")
+    return fields
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise ValueError(message)
@@ -148,12 +159,20 @@ def main():
             command.add_argument("--" + field.replace("_", "-"), required=True)
         if name == "mark-sent":
             command.add_argument("--post-id", required=True)
+    command = commands.add_parser("observe")
+    for field in KEY_FIELDS[:3]:
+        command.add_argument("--" + field.replace("_", "-"), required=True)
+    command.add_argument("--fields", required=True,
+                         help="JSON object of the meaningful fields to fingerprint")
 
     try:
         args = parser.parse_args()
         with closing(NotifyLedger(args.db, args.retention_days)) as ledger:
             if args.command == "cleanup":
                 result = {"deleted": ledger.cleanup()}
+            elif args.command == "observe":
+                key = tuple(getattr(args, field) for field in KEY_FIELDS[:3])
+                result = {"version": ledger.observe(*key, parse_fields(args.fields))}
             else:
                 key = tuple(getattr(args, field) for field in KEY_FIELDS)
                 if args.command == "check":

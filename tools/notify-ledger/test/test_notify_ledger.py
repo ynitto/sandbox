@@ -147,3 +147,24 @@ class LedgerTest(unittest.TestCase):
         run("mark-sent", 0, "--post-id", "投稿")
         self.assertEqual(run("check", 1)["decision"], "sent")
         self.assertEqual(run("cleanup", 0)["deleted"], 0)
+
+    def test_cli_observe(self):
+        self.ledger.close()
+
+        def observe(fields, code=0):
+            args = [sys.executable, str(ROOT / "notify_ledger.py"), "--db", str(self.path),
+                    "observe", "--destination", BASE[0], "--target-id", "42",
+                    "--rule", BASE[2], "--fields", fields]
+            result = subprocess.run(args, capture_output=True, encoding="utf-8",
+                                    env=dict(os.environ, PYTHONIOENCODING="ascii"))
+            self.assertEqual(result.returncode, code, result.stderr)
+            return json.loads(result.stdout)
+
+        self.assertEqual(observe('{"level": "A"}')["version"], "seq:1")
+        self.assertEqual(observe('{"level":"A"}')["version"], "seq:1")
+        self.assertEqual(observe('{"level": "B"}')["version"], "seq:2")
+        for bad in ("[1, 2]", "not json", '{"x": NaN}'):
+            with self.subTest(fields=bad):
+                self.assertIn("error", observe(bad, 2))
+        with closing(NotifyLedger(self.path)) as ledger:
+            self.assertEqual(ledger.observe(*BASE, {"level": "B"}), "seq:2")

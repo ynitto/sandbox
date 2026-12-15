@@ -33,7 +33,7 @@ register は新規作成の真偽値 `created` も返す。cleanup は削除件�
 | --- | --- |
 | check が `{"decision": "send"}` | 0 |
 | check が sent / needs_reconciliation / discarded | 1 |
-| その他の操作が成功（既存キーの register を含む） | 0 |
+| その他の操作が成功（既存キーの register、observe を含む） | 0 |
 | 未登録キーの check・mark、確定結果の競合、引数や DB のエラー（`error` を返す） | 2 |
 
 ## キーと状態遷移
@@ -66,6 +66,15 @@ with closing(NotifyLedger("ledger.db", retention_days=14)) as ledger:
             print("送信対象", version)  # seq:1, seq:2, seq:3
             # 実際の送信成功を確認したら ledger.mark_sent(*event, post_id)
             # 応答消失なら ledger.mark_unknown(*event)
+```
+
+CLI からは observe サブコマンドで同じ版を得られる。`--fields` には意味のある項目だけを
+JSON オブジェクトで渡し、出力の `version` を register 以降の `--version` に使う。
+JSON として読めない値やオブジェクト以外はエラー（終了コード 2）になる。
+
+```sh
+python notify_ledger.py --db ledger.db observe --destination ops --target-id 42 --rule severity --fields '{"severity": "A"}'
+# {"version": "seq:1"}
 ```
 
 observe は通知先・対象 ID・ルールごとに直近の指紋と連番を DB に残す。
