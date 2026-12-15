@@ -680,6 +680,18 @@ class PersonalOpsTest(unittest.TestCase):
             (self.box / "results" / f"{job}.md").write_text("status: ok\n", encoding="utf-8")
         self.assertNotIn("<h3>対応が必要</h3>", page())
 
+    def test_status_page_rejects_bad_threshold_and_leaves_no_temporary_file(self):
+        output = self.root / "status.html"
+        for value in ("0", "-1", "nan", "inf"):
+            code, message = self.cli("status-page", "--dir", self.hub, "--output", output, "--threshold-sec", value)
+            self.assertEqual(code, 2, message)
+            self.assertIn("--threshold-sec", message)
+            self.assertFalse(output.exists())
+        with patch.object(personal_ops.os, "replace", side_effect=OSError("disk full")):
+            code, message = self.cli("status-page", "--dir", self.hub, "--output", output)
+        self.assertEqual(code, 1, message)
+        self.assertEqual([path.name for path in self.root.iterdir() if path.name.endswith(".tmp")], [])
+
     def test_status_page_optionally_counts_work_mailboxes_without_content(self):
         ws = self.root / "PRIVATE_WORKSPACE"
         ws.mkdir()

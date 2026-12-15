@@ -1990,6 +1990,9 @@ def status_page(args):
     if args.last < 0 or not 1 <= args.days <= 366:
         print("--last は 0 以上、--days は 1〜366 にしてください。", file=sys.stderr)
         return 2
+    if not math.isfinite(args.threshold_sec) or args.threshold_sec <= 0:
+        print("状態ページの --threshold-sec は正の有限値にしてください。", file=sys.stderr)
+        return 2
     try:
         folder_access(box)
         if output.is_symlink() or (output.exists() and STATUS_MARKER not in output.read_text(encoding="utf-8", errors="replace")):
@@ -2001,8 +2004,11 @@ def status_page(args):
         page = status_html(data, now, args.threshold_sec)
         output.parent.mkdir(parents=True, exist_ok=True)
         temporary = output.with_name(f".{output.name}.{os.getpid()}.tmp")
-        temporary.write_text(page, encoding="utf-8", newline="\n")
-        os.replace(temporary, output)
+        try:
+            temporary.write_text(page, encoding="utf-8", newline="\n")
+            os.replace(temporary, output)
+        finally:
+            temporary.unlink(missing_ok=True)
     except (OSError, ValueError) as error:
         print(f"状態ページを作れません — {error}", file=sys.stderr)
         return 1
