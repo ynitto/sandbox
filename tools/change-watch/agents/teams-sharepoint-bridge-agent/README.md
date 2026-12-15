@@ -59,10 +59,10 @@ C:\work\ops      ← 宛先 ops
    - `gitlab_project` も `mode` も無い宛先（Teams を通さずに振るために `target add` で足したもの）は、Teams の振り分けには使わない。
 5. ハブを用意する（[goalie](../../../goalie/README.md) の「ほかのフォルダのセッションに振る」）。
    1. ハブのフォルダと、各宛先のフォルダを、Copilot アプリでそれぞれ一度プロジェクトとして開く。
-   2. ハブのフォルダに、Copilot アプリの自動実行を 1 つ作る。貼るプロンプトは次のコマンドが出す（間隔は 1 時間）。
+   2. ハブのフォルダに、Copilot アプリの自動実行を 1 つ作る。貼るプロンプトは次のコマンドが出す。ローカル Automation のカスタム CRON でまず 15 分間隔（`*/15 * * * *`）を試す。分単位の指定は実機未確認。通らなければ 1 時間間隔にし、下のコマンドに `--stay 50` を付ける。
 
       ```powershell
-      python C:\tools\goalie\goalie.py job prompt --dir C:\work\hub --stay 50
+      python C:\tools\goalie\goalie.py job prompt --dir C:\work\hub
       ```
 
    宛先を足すときは、`targets.json` に 1 つ書き足すだけでよい。自動実行は増やさない。
