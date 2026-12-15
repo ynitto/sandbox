@@ -115,6 +115,9 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(self.ledger.observe("other", *BASE[1:], a), "seq:1")
 
     def test_cli(self):
+        # Windows で同一 DB への subprocess アクセスと競合しないよう、先に閉じる。
+        self.ledger.close()
+
         def run(command, code, *extra):
             args = [sys.executable, str(ROOT / "notify_ledger.py"), "--db", str(self.path), command]
             if command != "cleanup":
