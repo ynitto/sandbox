@@ -1,0 +1,217 @@
+"""install_external.py の単体テスト（標準ライブラリだけ）。
+
+    python -m unittest test_install_external.py -v
+
+Windows / Mac のパス処理は platform・環境変数を差し替えて確かめる。ネットワークは使わない。
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path, PureWindowsPath
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import install_external as ie  # noqa: E402
+
+
+class AdaptSkillMdTest(unittest.TestCase):
+    def test_name_follows_folder(self):
+        text = "---\nname: Draw IO\ndescription: x\n---\nbody\n"
+        out, notes = ie.adapt_skill_md(text, "drawio", Path("/h/.kiro/skills/drawio"), "kiro")
+        self.assertIn("name: drawio\n", out)
+        self.assertTrue(any("name" in n for n in notes))
+
+    def test_long_description_is_cut_to_limit(self):
+        desc = "あ" * 600 + "。" + "い" * 600
+        text = f"---\nname: s\ndescription: {desc}\n---\n"
+        out, _ = ie.adapt_skill_md(text, "s", Path("/x"), "copilot")
+        line = next(ln for ln in out.splitlines() if ln.startswith("description:"))
+        value = json.loads(line.split(":", 1)[1])
+        self.assertLessEqual(len(value), ie.MAX_DESCRIPTION)
+        self.assertTrue(value.endswith("。…"))
+
+    def test_folded_description_is_read_as_text(self):
+        lines = ["description: >", "  first line", "  second line"]
+        self.assertEqual(ie._scalar_text(lines), "first line second line")
+
+    def test_kiro_moves_unknown_keys_into_existing_metadata(self):
+        text = ("---\nname: s\ndescription: d\nallowed-tools: Bash(x *)\n"
+                "metadata:\n  version: \"1\"\nargument-hint: \"[file]\"\n---\nbody\n")
+        out, notes = ie.adapt_skill_md(text, "s", Path("/x"), "kiro")
+        fm = out.split("---")[1]
+        self.assertIn("metadata:\n  version: \"1\"\n  allowed-tools: Bash(x *)\n  argument-hint: \"[file]\"", fm)
+        self.assertNotIn("\nallowed-tools:", fm)
+        self.assertEqual(len(notes), 2)
+
+    def test_kiro_creates_metadata_for_block_values(self):
+        text = "---\nname: s\ndescription: d\ntools:\n  - Read\n  - Grep\n---\n"
+        out, _ = ie.adapt_skill_md(text, "s", Path("/x"), "kiro")
+        self.assertIn("metadata:\n  tools:\n    - Read\n    - Grep", out)
+
+    def test_copilot_keeps_unknown_keys(self):
+        text = "---\nname: s\ndescription: d\nallowed-tools: Bash(x *)\n---\n"
+        out, notes = ie.adapt_skill_md(text, "s", Path("/x"), "copilot")
+        self.assertEqual(out, text)
+        self.assertEqual(notes, [])
+
+    def test_claude_skill_dir_becomes_real_path_on_windows(self):
+        text = "---\nname: s\ndescription: d\n---\nrun python ${CLAUDE_SKILL_DIR}/scripts/a.py\n"
+        win = PureWindowsPath(r"C:\Users\nitto\.kiro\skills\s")
+        out, _ = ie.adapt_skill_md(text, "s", win, "kiro")
+        self.assertIn("run python C:/Users/nitto/.kiro/skills/s/scripts/a.py", out)
+
+    def test_missing_frontmatter_gets_one(self):
+        out, _ = ie.adapt_skill_md("# hello\n", "hello", Path("/x"), "kiro")
+        self.assertTrue(out.startswith("---\nname: hello\ndescription: "))
+
+    def test_crlf_frontmatter(self):
+        text = "---\r\nname: s\r\ndescription: d\r\n---\r\nbody\r\n"
+        out, _ = ie.adapt_skill_md(text, "s", Path("/x"), "kiro")
+        self.assertIn("name: s", out)
+        self.assertTrue(out.endswith("body\r\n"))
+
+
+class PathsTest(unittest.TestCase):
+    def test_detect_os(self):
+        with mock.patch("platform.system", return_value="Windows"):
+            self.assertEqual(ie.detect_os(), "windows")
+        with mock.patch("platform.system", return_value="Darwin"):
+            self.assertEqual(ie.detect_os(), "mac")
+        with mock.patch("platform.system", return_value="Linux"), \
+                mock.patch("builtins.open", mock.mock_open(read_data="Linux 5.15 microsoft-standard-WSL2")):
+            self.assertEqual(ie.detect_os(), "wsl")
+        with mock.patch("platform.system", return_value="Linux"), \
+                mock.patch("builtins.open", mock.mock_open(read_data="Linux 6.1 generic")):
+            self.assertEqual(ie.detect_os(), "linux")
+
+    def test_agent_homes(self):
+        with mock.patch.object(ie, "user_home", return_value=Path("/home/n")), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("KIRO_HOME", None)
+            self.assertEqual(ie.skill_dir("copilot", "drawio"), Path("/home/n/.copilot/skills/drawio"))
+            self.assertEqual(ie.skill_dir("kiro", "drawio"), Path("/home/n/.kiro/skills/drawio"))
+            self.assertEqual(ie.steering_file("rtk"), Path("/home/n/.kiro/steering/rtk.md"))
+            with mock.patch.dict(os.environ, {"KIRO_HOME": "/opt/kiro"}):
+                self.assertEqual(ie.skill_dir("kiro", "x"), Path("/opt/kiro/skills/x"))
+
+    def test_drawio_candidates(self):
+        with mock.patch.dict(os.environ, {"ProgramFiles": r"C:\Program Files",
+                                          "LOCALAPPDATA": r"C:\Users\n\AppData\Local"}):
+            win = [str(p) for p in ie.drawio_desktop_candidates("windows")]
+        self.assertTrue(any("draw.io.exe" in p for p in win))
+        self.assertEqual(ie.drawio_desktop_candidates("wsl"),
+                         [Path("/mnt/c/Program Files/draw.io/draw.io.exe")])
+        self.assertIn("draw.io.app", str(ie.drawio_desktop_candidates("mac")[0]))
+
+    def test_drawio_install_command(self):
+        with mock.patch.object(ie, "which", side_effect=lambda c: c in ("winget", "brew")):
+            self.assertEqual(ie.drawio_install_command("windows")[:4], ["winget", "install", "--id", "JGraph.Draw"])
+            self.assertEqual(ie.drawio_install_command("mac"), ["brew", "install", "--cask", "drawio"])
+            self.assertIsNone(ie.drawio_install_command("linux"))
+        with mock.patch.object(ie, "which", side_effect=lambda c: c == "winget.exe"):
+            self.assertEqual(ie.drawio_install_command("wsl")[0], "winget.exe")
+
+
+class HelpersTest(unittest.TestCase):
+    def test_is_outdated(self):
+        self.assertTrue(ie.is_outdated("1.2.3", "1.10.0"))
+        self.assertFalse(ie.is_outdated("v1.3.0", "1.3.0"))
+        self.assertIsNone(ie.is_outdated(None, "1.0.0"))
+
+    def test_safe_extract_rejects_traversal(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("repo-main/skills/a/SKILL.md", "ok")
+            z.writestr("repo-main/../evil.txt", "bad")
+        with zipfile.ZipFile(buf) as z, tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(ValueError):
+                ie.safe_extract(z, "repo-main/", Path(d))
+
+    def test_safe_extract_ok(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("repo-main/skills/a/SKILL.md", "ok")
+            z.writestr("repo-main/skills/a/scripts/x.py", "print(1)")
+        with zipfile.ZipFile(buf) as z, tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ie.safe_extract(z, "repo-main/", Path(d)), 2)
+            self.assertTrue((Path(d) / "skills/a/scripts/x.py").is_file())
+
+    def test_obsidian_group(self):
+        names = ie.expand_names(["obsidian", "drawio", "defuddle"])
+        self.assertEqual(names[0], "obsidian-markdown")
+        self.assertEqual(len(names), len(ie.OBSIDIAN_SKILLS) + 1)
+        self.assertEqual(ie.parse_args(["--only", "obsidian"]).only, ["obsidian"])
+
+    def test_args(self):
+        a = ie.parse_args(["--agent", "kiro", "--only", "drawio", "rtk"])
+        self.assertEqual((a.agent, a.only), ("kiro", ["drawio", "rtk"]))
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
+            ie.parse_args(["--only", "headroom"])
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
+            ie.parse_args(["--agent", "aider"])
+
+
+class RepoSkillIdempotencyTest(unittest.TestCase):
+    """配布元の先頭が変わったときだけ入れ直すこと。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.home = root / "home"
+        self.src = root / "src" / "skills" / "demo"
+        self.src.mkdir(parents=True)
+        (self.src / "SKILL.md").write_text("---\nname: demo\ndescription: d\nx-extra: 1\n---\nhi\n")
+        self.spec = {"name": "demo", "repo": "o/r", "branch": "main", "path": "skills/demo"}
+        self.patches = [
+            mock.patch.object(ie, "user_home", return_value=self.home),
+            mock.patch.object(ie, "fetch_repo_path", side_effect=self._fetch),
+            mock.patch("sys.stdout", io.StringIO()),
+        ]
+        for p in self.patches:
+            p.start()
+        os.environ.pop("KIRO_HOME", None)
+        self.fetches = 0
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def _fetch(self, *a, **k):
+        self.fetches += 1
+        return self.src
+
+    def _install(self, head):
+        ctx = ie.Ctx(agents=["copilot", "kiro"])
+        with mock.patch.object(ie, "remote_head", return_value=head):
+            ok = ie.install_repo_skill(self.spec, ctx)
+        ctx.close()
+        return ok
+
+    def test_install_then_skip_then_update(self):
+        self.assertTrue(self._install("a" * 40))
+        self.assertEqual(self.fetches, 1)
+        kiro_md = (self.home / ".kiro/skills/demo/SKILL.md").read_text()
+        self.assertIn("metadata:\n  x-extra: 1", kiro_md)
+        self.assertIn("x-extra: 1\n", (self.home / ".copilot/skills/demo/SKILL.md").read_text())
+        self.assertTrue(self._install("a" * 40))
+        self.assertEqual(self.fetches, 1)  # 最新なので取りに行かない
+        self.assertTrue(self._install("b" * 40))
+        self.assertEqual(self.fetches, 2)
+        lock = json.loads((self.home / ".kiro" / ie.LOCK_NAME).read_text())
+        self.assertEqual(lock["demo"]["commit"], "b" * 40)
+
+    def test_unknown_head_keeps_installed(self):
+        self._install("a" * 40)
+        self.assertTrue(self._install(None))
+        self.assertEqual(self.fetches, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
