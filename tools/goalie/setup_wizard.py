@@ -27,7 +27,7 @@ CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
-    "toolkit.py",
+    "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
     "personal_ops.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
@@ -1269,6 +1269,10 @@ class Wizard:
             wiki = obsidian_wiki_path(vault, wiki_dir)
             self.note(f"選んだ Obsidian 接続先{'（予定）' if preview else ''} {vault}。"
                       f"新規設定の書き込み先フォルダ {wiki}。")
+            self.note("agent/ にフィード、提案、依頼、スレッドを用意します。同期対象外のローカル Vault を選び、機密は書かないでください。")
+            if not preview:
+                import obsidian_frontend
+                obsidian_frontend.install(self.hub, vault)
             defaults["obsidian-use"] = {"vault": str(vault), "vault_name": vault.name, "wiki_dir": wiki_dir}
             for name in ("ltm-use", "wiki-use"):
                 defaults[name]["backend"] = "obsidian"

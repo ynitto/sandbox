@@ -2,7 +2,7 @@
 
 [設計書の本体 §12](../obsidian-frontend.md#12-obsidian-でチャットする非同期) · [ツール指示の詳細](tool-directives.md) · [サンプル](agent/threads/)
 
-状態: 設計段階（2026-12-15）。**未実装**。本体の [§4.1 持ち主の規約](../obsidian-frontend.md#41-持ち主の規約競合しないための決まり)、[§5.4 状態の追従](../obsidian-frontend.md#54-状態の追従)、[§5.5 依頼を出す](../obsidian-frontend.md#55-依頼を出す)を前提にする。
+設定は [goalie の手順](../../../../tools/goalie/README.md#ローカル-vault-で判定依頼相談する) を参照。本体の [§4.1 持ち主の規約](../obsidian-frontend.md#41-持ち主の規約競合しないための決まり)、[§5.4 状態の追従](../obsidian-frontend.md#54-状態の追従)、[§5.5 依頼を出す](../obsidian-frontend.md#55-依頼を出す)を前提にする。
 
 返事は**数分〜数十分後に返ってくる**ものとして設計する。即時応答は狙わない（本体 §1）。狙うのは「話の流れを 1 か所に残したまま、何往復でも頼める」ことである。
 

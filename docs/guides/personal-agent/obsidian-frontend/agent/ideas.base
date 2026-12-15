@@ -2,7 +2,11 @@ filters:
   and:
     - 'file.inFolder("agent/ideas")'
     - 'note_type == "goalie-proposal"'
+formulas:
+  shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "状況未確認", status)'
 properties:
+  formula.shown_status:
+    displayName: "表示"
   note.updated_at:
     displayName: "最終更新"
   note.title:
@@ -34,7 +38,7 @@ views:
         direction: ASC
     order:
       - file.name
-      - status
+      - formula.shown_status
       - updated_at
       - why
       - risk
@@ -49,7 +53,7 @@ views:
         direction: DESC
     order:
       - file.name
-      - status
+      - formula.shown_status
       - updated_at
       - decided_via
       - status_at

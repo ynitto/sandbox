@@ -630,12 +630,40 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
    同じルートを指定して `"mode": "files"` で動かします。`auto` で CLI が使えなかった回は、
    journal に理由を残してファイルの直接読みに切り替えます。
 
-### Obsidian で提案を判定する（設計段階）
+### ローカル Vault で判定・依頼・相談する
 
-提案をノートとして Vault の `agent/ideas/` に書き出し、人が frontmatter の `decision` に書いた判定を
-`proposals import-decisions` と同じ採否台帳に取り込む設計です。Teams の採否と同じ規則で二重判定を防ぎます。
-フィードと依頼ノートも同じ設計書で扱います。未実装です。
-[Obsidian フロントエンドの設計](../../docs/guides/personal-agent/obsidian-frontend.md)
+wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault に `agent/` を用意します。
+雛形はリポジトリの [サンプル](../../docs/guides/personal-agent/obsidian-frontend/agent/) から不足分だけをコピーします。
+初期配置コマンドはリポジトリ側で実行してください。同期や Obsidian CLI は不要です。
+
+```text
+python tools/goalie/goalie.py obsidian --dir C:/work/hub --vault C:/work/Vault
+python tools/goalie/goalie.py job route-sync --dir C:/work/hub
+python tools/goalie/goalie.py obsidian --dir C:/work/hub
+```
+
+毎分の Dagu 例は最後の巡回を実行します。`.goalie/obsidian.json` がなければ何もしません。
+設定は `vault`（絶対パス）、`folder`（既定 agent）、`settle_sec`（既定10秒）です。
+任意の `outbox` を設定すると返信と確認待ちの通知 JSON を出します。Vault は同期対象外に置き、
+機密や資格情報は依頼・題・報告に含めないでください。既知の資格情報の文字列を伏せても機密の自動判定はできません。
+
+- `ideas/` の `decision` に「承認」か「却下」を入力します。却下には `decision_reason` が必要です。
+  Teams の採否には通知の `revision` も整数で返します。承認者本人の確認は Teams 側で行います。
+  判定の取り込みは `proposals import-decisions` と台帳を共有します。登録は既存の cycle または act が行います。
+- `requests/` に「依頼」を複製し、固有の `ob-` から始まる ID と本文を記入して `submit: true` にします。
+  「確認事項:」で始まる報告には「回答」を複製し、`parent` に元の ID を指定します。続きの下書きは `followup: true` で作ります。
+- `threads/` に「スレッド」を複製し、固有の `th-` から始まる ID を付けます。`### 人` に続けて書き、`submit_seq` を1増やします。
+  テンプレート式は手動なら日時と ID に置き換え、カーソル式を消します。振り先は targets.json の登録名か既定値です。
+  高速レーンは予算設定に加え `engine_switch.stage_engines.chat` を `kiro` にし、`force_copilot` を無効にした場合に利用できます。
+- 通知・期限の連携元は `.goalie/feed-inbox/*.json` に `notification_id`、`category`（通知・期限・結果）、`summary` を置けます。
+- `use: 名前` は必須、`prefer: 名前` は推奨です。目録は `.copilot-jobs/tool-catalog.json`、
+  人の追記は同階層の `tool-catalog.local.json` の `items` 配列です。未登録・曖昧な指示は確認待ちになります。
+  必須の指示は hookpack の観測と報告の「ツール: 名前」の両方が必要です。未観測なら一度再試行し、失敗は
+  `.copilot-jobs/escalations/` に残します。試運転用 CLI 引数は policy の `dry_run_args` に配列で設定します。
+- `discovery.collectors.tool_directives.enabled` を有効にすると harvest が成否を集計します。
+  別名・トリガーの追加は承認後に反映します。任意の `knowledge_log` に既存の `meta/log.md` の絶対パスを指定すると成功の観察を追記します。
+
+[詳細設計と検証手順](../../docs/guides/personal-agent/obsidian-frontend.md)
 
 ## ツールを止める（フック）
 

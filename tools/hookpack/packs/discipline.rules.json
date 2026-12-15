@@ -17,7 +17,7 @@
   "harness": "agent-herd[\"']?\\s+harness\\s+statemachine\\b.*?--workflow[\\s=]+[\"']?(?P<machine>[^\\s\"']+)",
   "finish": "(?:goalie\\.py[\"']?\\s+job\\s+|runner\\.py[\"']?\\s+)(?P<action>finish|done)\\b",
   "ack": "hook_dispatch\\.py[\"']?\\s+ack\\b",
-  "ack_kinds": ["knowledge-skip", "sm-skip", "sm-none", "record-none"],
+  "ack_kinds": ["knowledge-skip", "sm-skip", "sm-none", "record-none", "tool-unusable", "tool-skip"],
   "ack_min_reason": 10,
   "report_knowledge": "^[\\s>*-]*ナレッジ\\s*[:：]\\s*(?P<text>.*)$",
   "report_machine": "^[\\s>*-]*マシン\\s*[:：]\\s*(?P<text>.*)$",

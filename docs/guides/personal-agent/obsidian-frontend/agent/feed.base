@@ -2,12 +2,15 @@ filters:
   or:
     - 'note_type == "goalie-feed"'
     - 'note_type == "goalie-proposal"'
-    - 'note_type == "goalie-request"'
-    - 'note_type == "goalie-thread"'
+    - 'note_type == "goalie-request" && file.inFolder("agent/requests")'
+    - 'note_type == "goalie-thread" && file.inFolder("agent/threads")'
 formulas:
+  shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "状況未確認", status)'
   when: 'if(status_at, date(status_at), if(created, date(created), file.mtime))'
   kind_label: 'if(note_type == "goalie-proposal", "提案", if(note_type == "goalie-request", "依頼", if(note_type == "goalie-thread", "スレッド", category)))'
 properties:
+  formula.shown_status:
+    displayName: "表示"
   note.updated_at:
     displayName: "最終更新"
   note.title:
@@ -25,7 +28,7 @@ views:
     name: "新着"
     filters:
       and:
-        - 'seen != true'
+        - 'if(note_type == "goalie-thread", if(replied_at, if(seen_at, date(replied_at) > date(seen_at), true), false), seen != true)'
         - '(now() - formula.when).days <= 14'
     sort:
       - property: formula.when
@@ -33,7 +36,7 @@ views:
     order:
       - file.name
       - formula.kind_label
-      - status
+      - formula.shown_status
       - updated_at
       - formula.when
   - type: cards
@@ -47,6 +50,6 @@ views:
     order:
       - file.name
       - summary
-      - status
+      - formula.shown_status
       - updated_at
       - formula.when

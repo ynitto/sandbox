@@ -28,7 +28,7 @@ class VaultCLIError(ValueError):
 DEFAULT_ENABLED = {"goalie", "plans", "skill_feedback"}
 COLLECTOR_NAMES = (
     "goalie", "plans", "skill_feedback", "prompt_assets", "session_logs",
-    "knowledge", "git_todo", "codd_retro", "ltm_use", "moltbook", "vault", "operations",
+    "knowledge", "git_todo", "codd_retro", "ltm_use", "moltbook", "vault", "operations", "tool_directives",
 )
 CHECKBOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*?)\s*$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
@@ -140,7 +140,7 @@ def parse_policy(policy: dict, goal: Path) -> dict:
         label = f"discovery.collectors.{name}"
         raw_source = _object(settings.get(name, {}), label)
         on = _field(raw_source, "enabled", name in DEFAULT_ENABLED, bool, label)
-        defaults = [str(goal)] if name == "goalie" else []
+        defaults = [str(goal)] if name in ("goalie", "tool_directives") else []
         if name == "skill_feedback" and enabled and on and "paths" not in raw_source:
             try:
                 registry = Path(digest_module().default_registry_path())
@@ -175,6 +175,8 @@ def parse_policy(policy: dict, goal: Path) -> dict:
 
 def approval_requirement(config: dict, prop: dict) -> str | None:
     # An operations proposal can request changes to operational policy in free text.
+    if any(str(item.get("kind", "")).startswith("tool_directive_") for item in prop.get("evidence", [])):
+        return "tool_directives"
     if any(item.get("kind") in OPERATION_KINDS for item in prop.get("evidence", [])):
         return "operations"
     for rule in config["require_approval"]:
@@ -1071,6 +1073,8 @@ def _vault_notes(root: Path) -> dict:
         raise ValueError("Vault のフォルダが必要です")
     notes = {}
     for path in files(root, (".md",)):
+        if path.relative_to(root).parts[0].casefold() == "agent":
+            continue
         raw = read_text(path)
         if raw is None:
             continue
@@ -1408,9 +1412,23 @@ def operations(paths: list[Path], now: dt.datetime) -> list[dict]:
     return signals
 
 
+def tool_directives(paths: list[Path], now: dt.datetime) -> list[dict]:
+    """Read only the local outcomes ledger. Never send command output or prompts to Discovery."""
+    import tool_directives as directives
+    signals = []
+    for root in paths:
+        path = root / directives.LOG
+        if not path.is_file() or path.resolve() != path:
+            continue
+        for kind, key, summary, lines in directives.signals(path):
+            signals.append(candidate("tool_directive_" + kind + "_" + _hash(key.encode())[:12],
+                                     path, [f"L{n}" for n in lines], summary))
+    return signals
+
+
 COLLECTORS = dict(zip(COLLECTOR_NAMES, (
     goalie, plans, skill_feedback, prompt_assets, session_logs, knowledge,
-    git_todo, codd_retro, ltm_use, moltbook, vault, operations,
+    git_todo, codd_retro, ltm_use, moltbook, vault, operations, tool_directives,
 )))
 
 
@@ -1437,6 +1455,8 @@ def _root_key(root: Path) -> str:
 
 def _inside_source(path: Path, root: Path, name: str) -> bool:
     resolved = root.resolve()
+    if name == "tool_directives":
+        return path == resolved / ".goalie/tool-directives.jsonl" and path.resolve() == path and path.is_file()
     if name == "operations":
         return operation_file(resolved, path) is not None
     return path.is_relative_to(resolved) and safe_file(

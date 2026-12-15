@@ -2,7 +2,7 @@
 
 [パーソナルエージェント](README.md) · [goalie README](../../../tools/goalie/README.md) · [サンプル Vault](obsidian-frontend/)
 
-状態: 設計段階（2026-12-15 決定）。この文書のコマンド・項目・ノート形式は**未実装**。実装は[段階](#10-実装の段階)に沿って進める。
+実装の設定と手動操作は [goalie の手順](../../../tools/goalie/README.md#ローカル-vault-で判定依頼相談する) を参照。Vault 未設定時の互換性のため、版のない従来の Teams 採否は版管理開始前の提案だけで受け付ける。
 
 ## 1. 決めたこと
 
@@ -283,7 +283,7 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 
 - 提案と結果の通知 JSON に、任意の項目 `note` を足す: `{"vault": "<Vault 名>", "path": "agent/ideas/p123 計画を確認する.md", "uri": "obsidian://open?vault=<URL エンコード>&file=<URL エンコードした Vault 相対パス>"}`。
   - 既存の `proposal_hash` の計算対象には入れない。追加の項目なので `version` は 1 のまま。Power Automate の JSON 解析のスキーマには任意項目として足す。
-- Power Automate のカードには「Obsidian で開く」（`uri`）と、開けない環境向けに**ノートのパスを文字で**併記する。
+- [Power Automate のカード例](obsidian-frontend/note-card.json)は、JSON 解析ステップ名が `Parse_JSON` で、`note.uri` が `obsidian://open?` から始まる場合だけ使う。カードには「Obsidian で開く」（`uri`）と、開けない環境向けに**ノートのパスを文字で**併記する。
 - ノートの名前を人が変えた場合、通知の `path` は書き出し時点のものになる。開けなければ Obsidian の検索で `proposal_id` を探す、と案内に書く。
 
 ### 7.5 依頼を出す
@@ -307,7 +307,7 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 
 ## 8. サンプル
 
-[obsidian-frontend/agent/](obsidian-frontend/agent/) に最小のサンプルを置く。Vault の `agent/` にそのままコピーすれば見た目を試せる（goalie の実装前なので、判定は取り込まれない）。
+[obsidian-frontend/agent/](obsidian-frontend/agent/) に最小のサンプルを置く。Vault の `agent/` にそのままコピーすれば見た目を試せる。例のスレッドは送信済みなので動作中の Vault にコピーしないこと。wizard は例のデータを除き、一覧と雛形だけを配置する。
 
 | ファイル | 内容 |
 |---|---|
@@ -318,6 +318,8 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 | [`ideas/p123 計画を確認する.md`](obsidian-frontend/agent/ideas/p123%20計画を確認する.md) | goalie が作る提案ノートの例（Meta Bind のボタン付き） |
 | [`feed/2026-12/20261215-0905 手順書の確認.md`](obsidian-frontend/agent/feed/2026-12/20261215-0905%20手順書の確認.md) | 結果のフィードノートの例 |
 | [`templates/依頼.md`](obsidian-frontend/agent/templates/依頼.md) | 依頼ノートの Templater テンプレート |
+| [`templates/回答.md`](obsidian-frontend/agent/templates/回答.md) | 確認事項への回答。親の request_id を指定し、requests/ に置く |
+| [`templates/判定.md`](obsidian-frontend/agent/templates/判定.md) | 提案作成時だけ挿入するパネル |
 | [`threads.base`](obsidian-frontend/agent/threads.base) | スレッドの一覧（未読・動いているもの・すべて）（§12） |
 | [`templates/スレッド.md`](obsidian-frontend/agent/templates/スレッド.md) | スレッドノートの Templater テンプレート（§12） |
 | [`threads/20261215-1000 売上報告の数字を確かめる.md`](obsidian-frontend/agent/threads/20261215-1000%20売上報告の数字を確かめる.md) | 1 往復目の返信と 2 往復目の実行中を含むスレッドノートの例。`use:` の指示を含む（§12・§13） |
@@ -362,7 +364,9 @@ Phase 1 の受け入れ条件には、§11 の事前検証を実装後にも再�
 
 ## 11. 未確認のこと
 
-**実装前の事前検証（未実施）**
+**合成 Vault での自動検証**
+
+[プラグインを使わないテスト](../../../tools/goalie/test/test_obsidian_frontend.py) で、別プロセスによる再読込とダミーの完了検査を含めて以下を再現する。実機の編集競合は別途確認する。
 
 同期を無効にした専用テスト Vault とテスト用のローカル台帳を使い、プラグインなしで次の手順を手動で試す。
 
