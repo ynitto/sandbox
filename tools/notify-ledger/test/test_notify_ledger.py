@@ -12,7 +12,7 @@ from threading import Barrier
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from notify_ledger import NotifyLedger, fingerprint
+from notify_ledger import NotifyLedger, backlog_status, fingerprint
 
 BASE = ("通知先", "42", "重要度")
 KEY = (*BASE, "v1")
@@ -124,6 +124,54 @@ class LedgerTest(unittest.TestCase):
                 self.assertEqual(ledger.register(*BASE, version)["created"], created)
         self.assertEqual(self.count(), 3)
         self.assertEqual(self.ledger.observe("other", *BASE[1:], a), "seq:1")
+
+    def test_backlog_status_counts_and_expiry_boundary(self):
+        ledger = self.ledger
+        for version, at in (("old", 10), ("new", DAY), ("unknown", 0), ("sent", 0), ("discarded", 0)):
+            ledger.register(*BASE, version, now=at)
+        ledger.mark_unknown(*BASE, "unknown")
+        ledger.mark_sent(*BASE, "sent", "private-id", now=15)
+        ledger.mark_discarded(*BASE, "discarded", now=20)
+
+        self.assertEqual(backlog_status(self.path, retention_days=1, now=DAY + 9)["expired_pending"], 0)
+        self.assertEqual(backlog_status(self.path, retention_days=1, now=DAY + 10), {
+            "pending": 2, "unknown": 1, "expired_pending": 1,
+            "needs_reconciliation": 2, "oldest_unresolved_age_seconds": DAY + 10,
+        })
+        self.assertEqual(ledger.register(*BASE, "old")["state"], "pending")
+        self.assertEqual(ledger.register(*BASE, "unknown")["state"], "unknown")
+        self.assertEqual(self.count(), 5)
+
+    def test_cli_status_does_not_create_db_or_return_identifiers(self):
+        self.ledger.close()
+
+        def status(path):
+            return subprocess.run(
+                [sys.executable, str(ROOT / "notify_ledger.py"), "--db", str(path), "status"],
+                capture_output=True, encoding="utf-8",
+            )
+
+        empty = status(self.path)
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertEqual(json.loads(empty.stdout), {
+            "pending": 0, "unknown": 0, "expired_pending": 0,
+            "needs_reconciliation": 0, "oldest_unresolved_age_seconds": None,
+        })
+        missing_path = self.path.with_name("missing.sqlite")
+        missing = status(missing_path)
+        self.assertEqual(missing.returncode, 2, missing.stderr)
+        self.assertIn("error", json.loads(missing.stdout))
+        self.assertFalse(missing_path.exists())
+
+        with closing(NotifyLedger(self.path)) as ledger:
+            ledger.register(*KEY, now=0)
+            ledger.mark_unknown(*KEY)
+        result = status(self.path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertEqual(summary["needs_reconciliation"], 1)
+        self.assertEqual(summary.keys(), json.loads(empty.stdout).keys())
+        self.assertFalse(any(isinstance(value, str) for value in summary.values()))
 
     def test_cli(self):
         # Windows で同一 DB への subprocess アクセスと競合しないよう、先に閉じる。

@@ -7,6 +7,7 @@ import math
 import sqlite3
 import time
 from contextlib import closing
+from pathlib import Path
 
 
 DEFAULT_DAYS = 14
@@ -21,6 +22,34 @@ def timestamp(now):
     return value
 
 
+def retention_seconds(days):
+    if not math.isfinite(days) or days <= 0:
+        raise ValueError("retention_days must be finite and positive")
+    return days * 86400
+
+
+def backlog_status(db, retention_days=DEFAULT_DAYS, *, now=None):
+    """Inspect unresolved records without initializing or changing the database."""
+    period = retention_seconds(retention_days)
+    current = timestamp(now)
+    uri = Path(db).absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as conn:
+        pending, unknown, expired, oldest = conn.execute("""
+            SELECT COUNT(CASE WHEN state = 'pending' THEN 1 END),
+                   COUNT(CASE WHEN state = 'unknown' THEN 1 END),
+                   COUNT(CASE WHEN state = 'pending' AND registered_at + ? <= ? THEN 1 END),
+                   MIN(registered_at)
+            FROM notifications WHERE state IN ('pending', 'unknown')
+        """, (period, current)).fetchone()
+    return {
+        "pending": pending,
+        "unknown": unknown,
+        "expired_pending": expired,
+        "needs_reconciliation": unknown + expired,
+        "oldest_unresolved_age_seconds": None if oldest is None else max(0, current - oldest),
+    }
+
+
 def fingerprint(fields):
     """Hash only the meaningful JSON fields selected by the caller."""
     data = json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -29,9 +58,7 @@ def fingerprint(fields):
 
 class NotifyLedger:
     def __init__(self, db, retention_days=DEFAULT_DAYS):
-        if not math.isfinite(retention_days) or retention_days <= 0:
-            raise ValueError("retention_days must be finite and positive")
-        self.period = retention_days * 86400
+        self.period = retention_seconds(retention_days)
         self.db = sqlite3.connect(db, timeout=30)
         self.db.row_factory = sqlite3.Row
         try:
@@ -153,6 +180,7 @@ def main():
     parser.add_argument("--retention-days", type=int, default=DEFAULT_DAYS)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("cleanup")
+    commands.add_parser("status", help="summarize unresolved notifications (read-only)")
     for name in ("register", "check", "mark-sent", "mark-unknown", "mark-discarded"):
         command = commands.add_parser(name)
         for field in KEY_FIELDS:
@@ -167,6 +195,9 @@ def main():
 
     try:
         args = parser.parse_args()
+        if args.command == "status":
+            print(json.dumps(backlog_status(args.db, args.retention_days)))
+            return 0
         with closing(NotifyLedger(args.db, args.retention_days)) as ledger:
             if args.command == "cleanup":
                 result = {"deleted": ledger.cleanup()}
