@@ -87,7 +87,8 @@ class PolicySimulateTest(unittest.TestCase):
     def test_invalid_candidate_exits_nonzero(self):
         for value in ("{", "[]", '{"actions":[]}', '{"actions":{"hub.comment":"always"}}',
                       '{"commands":{"publish":{"run":"program"}}}',
-                      '{"approvals":{"reply_auto_send_channels":"gitlab"}}', '{"wake_per_day":NaN}'):
+                      '{"approvals":{"reply_auto_send_channels":"gitlab"}}', '{"wake_per_day":NaN}',
+                      '{"approval_expire_days":1e999}'):
             with self.subTest(value=value):
                 self.candidate.write_text(value, encoding="utf-8")
                 result = subprocess.run([sys.executable, goalie.__file__, *self.args()], capture_output=True)

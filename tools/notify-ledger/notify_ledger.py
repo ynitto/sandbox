@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import sqlite3
 import time
 from contextlib import closing
@@ -14,7 +15,10 @@ KEY_FIELDS = ("destination", "target_id", "rule", "version")
 
 
 def timestamp(now):
-    return time.time() if now is None else now
+    value = time.time() if now is None else now
+    if not math.isfinite(value):
+        raise ValueError("timestamp must be finite")
+    return value
 
 
 def fingerprint(fields):
@@ -25,8 +29,8 @@ def fingerprint(fields):
 
 class NotifyLedger:
     def __init__(self, db, retention_days=DEFAULT_DAYS):
-        if retention_days <= 0:
-            raise ValueError("retention_days must be positive")
+        if not math.isfinite(retention_days) or retention_days <= 0:
+            raise ValueError("retention_days must be finite and positive")
         self.period = retention_days * 86400
         self.db = sqlite3.connect(db, timeout=30)
         self.db.row_factory = sqlite3.Row

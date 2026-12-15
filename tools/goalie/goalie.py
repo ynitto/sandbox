@@ -44,6 +44,7 @@ import datetime as dt
 import getpass
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -5407,8 +5408,15 @@ def load_policy_candidate(path: Path) -> dict:
     def reject_constant(_):
         raise ValueError("JSON の数値が不正です")
 
+    def finite_float(raw):
+        value = float(raw)
+        if not math.isfinite(value):
+            raise ValueError("JSON の数値が不正です")
+        return value
+
     try:
-        candidate = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant)
+        candidate = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant,
+                               parse_float=finite_float)
     except (OSError, ValueError):
         raise ValueError("候補ポリシーを JSON として読み込めません") from None
     if not isinstance(candidate, dict):
