@@ -1043,6 +1043,26 @@ python nightly_menu.py submit --menu docs-followup --param target_dir=src --dir 
 作業前に関連情報を検索し、作業後は再利用できる学びを重複確認してから 1 件につき 1 つのスキルに記録します。
 検索・記録の要点は `done` / `finish` で報告します。
 
+[外部スキル・ツールのインストーラー](../skill-installer/README.md)で入れたものがあれば、その一覧と使う場面も指示に付きます。
+エージェントは場面に合えば指示を待たずに使い、使ったものを報告に含めます。並べるのは、このマシンに入っているものだけです。
+
+| 場面 | 使うもの |
+|---|---|
+| 構成図・フロー図 | `drawio` |
+| Web 画面の確認・操作・スクリーンショット | `playwright-cli` |
+| Web ページの本文の取り込み | `defuddle` |
+| 初めてのコードや資料の全体像 | `graphify` |
+| Obsidian のノート・一覧・キャンバス・vault の操作 | `obsidian-markdown`、`obsidian-bases`、`json-canvas`、`obsidian-cli`、`obsidian-headless`、`knap` |
+| 報告・質問・文書を出す前の日本語の推敲 | `yomiyasu` |
+| 作業メモを短く書く（利用者向けの文には使わない） | `caveman` |
+| 出力の長いコマンド | `rtk` |
+| コードの変更を最小限にする | `ponytail` |
+
+- スキルは作法フックの `profile.json` の `agent_home`（無ければ `~/.copilot`）の `skills` に `SKILL.md` があれば入っているとみなします。
+  `rtk` は PATH、`ponytail` は `installed-plugins` か `steering` で確かめます。
+- 外へ書く操作（送信・投稿・公開・push など）は、依頼とこの手順の決まりに従い、決まりが無ければしません。
+- 1 手ずつ渡す振り先では、2 手目（実行）に同じ一覧を渡します。何も入っていなければ、指示は今までと同じです。
+
 ```text
 Dagu などのステップ
   └─ goalie.py job run --to C:\work\sandbox --no-wait …   依頼を置いてすぐ終わる
