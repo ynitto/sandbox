@@ -70,7 +70,10 @@ class Base(unittest.TestCase):
             configs[name] = {"backend": "folder", "store_root": "/k"} if name != "persona-use" else {"persona_home": "/p"}
         (self.home / "skill-registry.json").write_text(json.dumps({"skill_configs": configs}), encoding="utf-8")
 
-    def mark(self, machine: str = "", job: str | None = None) -> None:
+    def mark(self, machine: str = "", job: str | None = None, steps: bool = False) -> None:
+        if steps:
+            (self.box / "steps").mkdir(exist_ok=True)
+            (self.box / "steps" / f"{job or self.job}.json").write_text(json.dumps({"at": 1}), encoding="utf-8")
         runner.write_job_mark(self.box, self.hub, job or self.job, {"to": str(self.dest), "machine": machine})
 
     def hook(self, event: str, payload: dict | None = None, cwd: Path | None = None) -> str:
@@ -132,6 +135,13 @@ class InjectionTest(Base):
         self.assertIn("ack <種類> --reason", text)
         self.assertIn("報告に「ナレッジ:」「マシン:」の行を入れる", text)
         self.assertLessEqual(len(text.encode("utf-8")), 2048)
+
+    def test_step_job_only_points_to_job_step(self):
+        workflow(self.dest, "monthly")
+        self.mark(steps=True)
+        self.assertEqual(self.start().splitlines(), [
+            f"[作業の作法] job {self.job}（宛先 docs）",
+            "- この依頼は goalie が 1 手ずつ渡す。job step の出力に従い、「この依頼は終わりました」と出るまで続ける"])
 
     def test_job_without_skills_has_no_knowledge_line_and_previous_progress(self):
         self.skills()
@@ -345,6 +355,12 @@ class FinishTest(Base):
         self.shell("post", "python skills/ltm-use/scripts/recall_memory.py x")
         self.shell("pre", f'python "{HOOK}" ack sm-none --reason "一回限りの文書の誤字修正で繰り返さない"')
         self.assertEqual(self.finish("ナレッジ: ltm-use で検索、記録なし\n"), "")
+        self.assertEqual(self.violations(), [])
+
+    def test_step_job_is_judged_by_goalie_not_by_the_hook(self):
+        self.mode("active")
+        self.mark(steps=True)
+        self.assertEqual(self.finish("やめた", status="failed"), "")
         self.assertEqual(self.violations(), [])
 
     def test_record_claim_needs_a_record_command(self):
