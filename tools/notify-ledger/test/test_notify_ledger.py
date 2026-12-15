@@ -1,0 +1,138 @@
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from threading import Barrier
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from notify_ledger import NotifyLedger, fingerprint
+
+BASE = ("通知先", "42", "重要度")
+KEY = (*BASE, "v1")
+DAY = 86400
+
+
+class LedgerTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "送信 台帳.sqlite"
+        self.ledger = NotifyLedger(self.path)
+        self.addCleanup(self.ledger.close)
+
+    def count(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT count(*) FROM notifications").fetchone()[0]
+
+    def test_register(self):
+        self.assertTrue(self.ledger.register(*KEY, now=0)["created"])
+        existing = self.ledger.register(*KEY, now=100)
+        self.assertFalse(existing["created"])
+        self.assertEqual(existing["state"], "pending")
+        self.assertEqual(existing["registered_at"], 0)
+        self.assertEqual(self.count(), 1)
+
+    def test_new_version(self):
+        self.ledger.register(*KEY)
+        self.assertTrue(self.ledger.register(*BASE, "v2")["created"])
+        self.assertEqual(self.count(), 2)
+
+    def test_parallel_and_reopen(self):
+        self.ledger.close()
+        barrier = Barrier(8)
+
+        def register(_):
+            with closing(NotifyLedger(self.path)) as ledger:
+                barrier.wait(timeout=10)
+                return ledger.register(*KEY)["created"]
+
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(sum(pool.map(register, range(8))), 1)
+        with closing(NotifyLedger(self.path)) as ledger:
+            self.assertFalse(ledger.register(*KEY)["created"])
+        self.assertEqual(self.count(), 1)
+
+    def test_unknown_then_confirmed(self):
+        ledger = self.ledger
+        ledger.register(*KEY, now=0)
+        ledger.mark_unknown(*KEY)
+        self.assertEqual(ledger.check(*KEY, now=1), "needs_reconciliation")
+        existing = ledger.register(*KEY)
+        self.assertFalse(existing["created"])
+        self.assertEqual(existing["state"], "unknown")
+        ledger.mark_sent(*KEY, "投稿1", now=2)
+        with closing(NotifyLedger(self.path)) as reopened:
+            self.assertEqual(reopened.check(*KEY), "sent")
+            self.assertEqual(reopened.register(*KEY)["post_id"], "投稿1")
+            self.assertEqual(reopened.mark_sent(*KEY, "投稿1")["confirmed_at"], 2)
+            with self.assertRaises(ValueError):
+                reopened.mark_discarded(*KEY)
+
+    def test_cleanup(self):
+        ledger = self.ledger
+        for version in ("p", "u", "s", "d", "recent"):
+            ledger.register(*BASE, version, now=0)
+        ledger.mark_unknown(*BASE, "u")
+        ledger.mark_sent(*BASE, "s", "1", now=10)
+        ledger.mark_discarded(*BASE, "d", now=10)
+        ledger.mark_sent(*BASE, "recent", "2", now=11)
+        self.assertEqual(ledger.cleanup(now=14 * DAY + 9), 0)
+        self.assertEqual(ledger.check(*BASE, "d"), "discarded")
+        self.assertEqual(ledger.cleanup(now=14 * DAY + 10), 2)
+        for version in ("p", "u"):
+            self.assertEqual(ledger.check(*BASE, version, now=15 * DAY), "needs_reconciliation")
+        self.assertEqual(ledger.check(*BASE, "recent"), "sent")
+        self.assertEqual(self.count(), 3)
+
+    def test_expiry(self):
+        with closing(NotifyLedger(self.path, retention_days=1)) as ledger:
+            ledger.register(*KEY, now=0)
+            self.assertEqual(ledger.check(*KEY, now=DAY - 1), "send")
+            ledger.register(*KEY, now=DAY)
+            self.assertEqual(ledger.check(*KEY, now=DAY), "needs_reconciliation")
+
+    def test_observations(self):
+        def select(data):
+            return {k: v for k, v in data.items() if k != "fetched_at"}
+
+        a = select(dict(level="A", id=42, fetched_at=1))
+        again = select(dict(id=42, fetched_at=2, level="A"))
+        self.assertEqual(fingerprint(a), fingerprint(again))
+        for fields, expected, created in [(a, 1, True), (again, 1, False),
+                                          (dict(a, level="B"), 2, True), (a, 3, True)]:
+            with closing(NotifyLedger(self.path)) as ledger:
+                version = ledger.observe(*BASE, fields)
+                self.assertEqual(version, f"seq:{expected}")
+                self.assertEqual(ledger.register(*BASE, version)["created"], created)
+        self.assertEqual(self.count(), 3)
+        self.assertEqual(self.ledger.observe("other", *BASE[1:], a), "seq:1")
+
+    def test_cli(self):
+        # Windows で同一 DB への subprocess アクセスと競合しないよう、先に閉じる。
+        self.ledger.close()
+
+        def run(command, code, *extra):
+            args = [sys.executable, str(ROOT / "notify_ledger.py"), "--db", str(self.path), command]
+            if command != "cleanup":
+                args.extend(["--destination", BASE[0], "--target-id", "42",
+                             "--rule", BASE[2], "--version", "v1"])
+            result = subprocess.run([*args, *extra], capture_output=True, encoding="utf-8",
+                                    env=dict(os.environ, PYTHONIOENCODING="ascii"))
+            self.assertEqual(result.returncode, code, result.stderr)
+            return json.loads(result.stdout)
+
+        self.assertIn("error", run("check", 2))
+        self.assertEqual(run("register", 0)["destination"], BASE[0])
+        self.assertEqual(run("check", 0)["decision"], "send")
+        run("mark-unknown", 0)
+        self.assertEqual(run("check", 1)["decision"], "needs_reconciliation")
+        run("mark-sent", 0, "--post-id", "投稿")
+        self.assertEqual(run("check", 1)["decision"], "sent")
+        self.assertEqual(run("cleanup", 0)["deleted"], 0)
