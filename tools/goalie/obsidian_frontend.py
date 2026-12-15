@@ -1,0 +1,672 @@
+"""Local Vault projection. Only hub ledgers decide what has already run."""
+import datetime as dt
+import getpass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+from urllib.parse import urlencode
+
+import runner
+import tool_directives as tools
+
+CONFIG = Path(".goalie/obsidian.json")
+SAMPLES = Path(__file__).resolve().parents[2] / "docs/guides/personal-agent/obsidian-frontend/agent"
+FOLDERS = ("ideas", "feed", "requests", "threads", "templates")
+FILES = ("ideas.base", "feed.base", "requests.base", "threads.base", "今日.md",
+         "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md")
+save = runner.write_export_json
+
+
+def read(path):
+    return runner.read_export_json(path) if path.exists() else {}
+
+
+def now():
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def root(config):
+    vault = Path(config["vault"])
+    folder = config.get("folder", "agent")
+    if not vault.is_absolute() or not vault.is_dir() or not re.fullmatch(r"[\w-]+", folder):
+        raise ValueError("ローカル Vault と直下のフォルダを指定してください")
+    base = vault / folder
+    for name in ("", *FOLDERS, *FILES):
+        if (base / name).resolve() != base / name:
+            raise ValueError("agent 配下にリンクは使えません")
+    return base
+
+
+def install(hub, vault):
+    config = {**read(hub / CONFIG), "vault": str(vault.resolve())}
+    base = root(config)
+    for name in FOLDERS:
+        (base / name).mkdir(parents=True, exist_ok=True)
+    for name in FILES:
+        path = base / name
+        if not path.exists():
+            content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
+            with path.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(content)
+    save(hub / CONFIG, config)
+
+
+def doctor(hub):
+    base = root(read(hub / CONFIG))
+    for name in FILES:
+        if not (base / name).is_file():
+            raise ValueError(f"雛形がありません {name}")
+    for name in FOLDERS:
+        with tempfile.NamedTemporaryFile(dir=base / name):
+            pass
+
+
+def link(base, path):
+    data = dict(vault=base.parent.name, path=path.relative_to(base.parent).as_posix())
+    query = urlencode(dict(vault=data["vault"], file=data["path"])).replace("+", "%20")
+    return {**data, "uri": "obsidian://open?" + query}
+
+
+def lookup(hub, ident, digest):
+    if (hub / CONFIG).exists():
+        entry = read(hub / ".goalie/discovery/vault-export.json").get(ident, {})
+        if entry.get("hash") == digest:
+            return entry.get("note")
+
+
+def safe(text):
+    # Mask common credential formats and active markup. Prompts must also exclude confidential data.
+    return "\n".join("（非表示）" if re.search(
+        r"(?i)password|secret|token|authorization|bearer |api[_-]?key|gh[pousr]_|sk-[\w-]{12}|<|!\[|\x00"
+        r"|private key|パスワード|機密|認証情報|https?://[^/\s]*@|\x60{3}(meta-bind|dataview|js)", line)
+        else line for line in text.splitlines())
+
+
+def scalar(value):
+    if isinstance(value, str) and (not value or re.search(r'[:#\n"\[\]{}]|^[!&*|>%@\x60\' -]', value)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
+def publish(path, raw, previous=None):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        tmp = Path(stream.name)
+        stream.write(raw)
+    try:
+        if previous is None:
+            runner.publish_new_file(tmp, path)
+        elif path.read_bytes() == previous:
+            os.replace(tmp, path)
+        else:
+            return False
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def create(path, fields, body):
+    header = "".join(f"{k}: {scalar(v)}\n" for k, v in fields.items())
+    publish(path, f"---\n{header}---\n{body}\n".encode())
+
+
+class Note:
+    def __init__(self, path):
+        self.path = path
+        self.raw = path.read_bytes()
+        self.nl = "\r\n" if b"\r\n" in self.raw else "\n"
+        text = self.raw.decode("utf-8-sig").replace("\r\n", "\n")
+        match = re.match(r"---\n(.*?)^---[ \t]*(?:\n|$)", text, re.S | re.M)
+        if not match:
+            raise ValueError("frontmatter")
+        self.head, self.body = match[1], text[match.end():]
+        self.fields = {}
+        for key, value in re.findall(r"^([\w-]+):[ \t]*(.*)$", self.head, re.M):
+            if key in self.fields:
+                raise ValueError("duplicate property")
+            value = value.strip()
+            if value.startswith('"'):
+                value = json.loads(value)
+            elif value.startswith("'") and value.endswith("'"):
+                value = value[1:-1].replace("''", "'")
+            else:
+                value = re.sub(r"\s+#.*", "", value)
+            if value in ("|", ">", "|-", ">-", "|+", ">+"):
+                block = re.search(rf"^{key}:.*\n((?:[ \t]+.*(?:\n|$))*)", self.head, re.M)
+                value = block[1].strip() if block else ""
+            self.fields[key] = value
+
+    def update(self, fields, log="", append="", result=""):
+        head, body = self.head, self.body
+        stamp = now()
+        if fields.get("status") != self.fields.get("status") or not self.fields.get("status_at"):
+            fields["status_at"] = stamp
+        if log:
+            line = f"[goalie] {log}"
+            if line not in body.split("## 経過\n")[-1]:
+                if "\n## 経過\n" not in "\n" + body:
+                    body += "\n## 経過\n"
+                body += f"\n- {stamp} {line}\n"
+        if result and result not in body:
+            if "## 結果\n" not in body:
+                body += "\n## 結果\n"
+            body = body.replace("## 結果\n", "## 結果\n\n" + result + "\n", 1)
+        body += append
+        if body == self.body and self.fields.get("updated_at") and all(
+                self.fields.get(k) == str(v) for k, v in fields.items()):
+            return True
+        for key, value in {**fields, "updated_at": stamp}.items():
+            if self.fields.get(key) == str(value):
+                continue
+            line = f"{key}: {scalar(value)}\n"
+            head, count = re.subn(rf"^{key}:.*\n", lambda _: line, head, flags=re.M)
+            if not count:
+                head += line
+        encoding = "utf-8-sig" if self.raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+        raw = f"---\n{head}---\n{body}".replace("\n", self.nl).encode(encoding)
+        return publish(self.path, raw, self.raw)
+
+
+def notes(base, folder, settle):
+    for path in sorted((base / folder).rglob("*.md")):
+        if path.resolve() != path or time.time() - path.stat().st_mtime < settle:
+            continue
+        try:
+            yield Note(path)
+        except (ValueError, FileNotFoundError):
+            continue
+
+
+LABELS = dict(small="小", medium="中", large="大", readonly="読むだけ", local="ローカル",
+              goal="目標", routine="業務", work="仕事", append="追記", external="外部操作")
+
+
+def idea_fields(row):
+    data = {key: safe(LABELS.get(row[key], row[key])).replace("\n", " ")
+            for key in ("title", "why", "size", "risk", "suggested_route", "received_at")}
+    data["route"] = data.pop("suggested_route")
+    return data
+
+
+def idea_create(base, row, digest, rev):
+    fields = idea_fields(row)
+    title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", fields["title"])[:48]
+    suffix = f" r{rev}" if rev > 1 else ""
+    path = base / "ideas" / f"{row['id']} {title}{suffix}.md"
+    panel = (base / "templates/判定.md").read_text(encoding="utf-8")
+    stamp = now()
+    create(path, dict(note_type="goalie-proposal", proposal_id=row["id"], revision=rev,
+                      proposal_hash=digest, **fields, status="判定待ち", status_at=stamp, updated_at=stamp,
+                      decided_via="", work="", decision="", decision_reason="", seen=False),
+           f"{panel}\n## 理由\n\n{fields['why']}\n\n## 出典\n\nハブの提案 {row['id']}\n"
+           f"\n## メモ\n\n## 次にやること\n\n## 経過\n\n- {stamp} [goalie] 提案を受け付けた")
+    return path
+
+
+def decide(hub, g, queue, row, digest, note):
+    f = note.fields
+    choice = {"承認": "approve", "却下": "reject"}.get(f.get("decision"))
+    reason = f.get("decision_reason", "").strip()
+    if row.get("decision_conflict"):
+        return True
+    if row["status"] == "approved" and choice == "reject" and not reason:
+        # An empty rejection must never become a valid inbox decision.
+        row["decision_conflict"] = "obsidian"
+        save(queue / f'{row["id"]}.json', row)
+        return True
+    if not choice or len(reason) > 4096 or (choice == "reject" and not reason):
+        return False
+    pid, rev = row["id"], row["revision"]
+    ident = f"ob-{pid}-r{rev}-{choice}"
+    if len(ident) > 128:
+        ident = f"ob-{sha(pid)}-r{rev}-{choice}"
+    inbox = hub / ".goalie/vault-decisions"
+    inbox.mkdir(exist_ok=True)
+    path = inbox / (ident + g.DECISION_SUFFIX)
+    if not path.exists():
+        save(path, dict(type="goalie-proposal-decision", version=1, proposal_id=pid, revision=rev,
+                        decision_id=ident, decision=choice, proposal_hash=digest,
+                        decided_by="obsidian:" + getpass.getuser(), decided_at=now(),
+                        reason=reason or "Obsidian で承認"), create=True)
+    value = g.read_sync_decision(path, ident)
+    ledger = queue.parent / "proposal-decisions.json"
+    if value["proposal_hash"] != digest or value.get("revision") != rev or value["proposal_id"] != pid:
+        return True
+    entries = g.read_decision_ledger(ledger)
+    if any(k != ident and k.casefold() == ident.casefold() for k in entries):
+        return True
+    return g.apply_sync_decision(queue, ledger, entries, value, "obsidian") == "conflicts"
+
+
+def ideas(hub, g, base, settle, *, export_only=False):
+    index = g.discovery.index_dir(hub)
+    queue = index / "proposals"
+    if queue.is_symlink():
+        raise ValueError("提案キューのリンクは使えません")
+    registry = index / "vault-export.json"
+    exports = read(registry)
+    found = {}
+    for note in notes(base, "ideas", settle):
+        f = note.fields
+        if f.get("note_type") == "goalie-proposal":
+            key = (f.get("proposal_id"), f.get("revision"))
+            found[key] = None if key in found else note
+    outcomes = {r.get("proposal_id"): r for r in g.json_lines(index / "history.jsonl")
+                if r.get("event") == "result"}
+    for path in sorted(queue.glob("*.json")):
+        try:
+            row, digest = g.read_sync_proposal(path)
+        except ValueError:
+            # Other queue formats are reported by proposals export and must not block chat.
+            continue
+        pid = row["id"]
+        if export_only and row["status"] != "pending":
+            # Leave decided revisions intact for reconciliation during a full sync.
+            continue
+        prev = exports.get(pid, {})
+        rev = max(row.get("revision", 1), prev.get("revision", 1) + int(bool(prev) and prev["hash"] != digest))
+        if (prev and (prev["hash"] != digest or prev["revision"] != rev)
+                and row["status"] != "pending" and not row.get("execution_ref")
+                and not row.get("registration")):
+            # A started registration resumes by its marker; dropping it could register the work twice.
+            row.update(status="pending", decision=None)
+            for key in ("registration", "auto", "decision_conflict"):
+                row.pop(key, None)
+            save(path, row)
+        if row.get("revision") != rev:
+            row["revision"] = rev
+            save(path, row)
+        key = pid, str(rev)
+        note = found.get(key)
+        if key not in found and prev.get("revision") != rev and row["status"] == "pending":
+            dest = idea_create(base, row, digest, rev)
+            exports[pid] = dict(hash=digest, revision=rev, note=link(base, dest))
+            save(registry, exports)
+            continue
+        if not note:
+            continue
+        if note.fields.get("proposal_hash") != digest:
+            note.update(dict(status="衝突"), "提案ハッシュが一致しないため判定を保留")
+            continue
+        entry = dict(hash=digest, revision=rev, note=link(base, note.path))
+        if prev != entry:
+            exports[pid] = entry
+            save(registry, exports)
+        if export_only:
+            continue
+        conflict = decide(hub, g, queue, row, digest, note)
+        row = read(path)
+        source = (row.get("decision") or {}).get("by", "").split(":")[0]
+        via = {"teams": "Teams", "obsidian": "Obsidian"}.get(source, "自動" if row.get("auto") else "コマンド")
+        status = {"approved": "承認", "rejected": "却下", "pending": "判定待ち"}[row["status"]]
+        ref = row.get("execution_ref") or {}
+        work = str(ref.get("work_id") or ref.get("job_id") or ref.get("kind") or "")
+        log = ""
+        if row.get("decision_conflict") or conflict:
+            log, status = f"衝突（台帳 {status}・{via}）", "衝突"
+        elif status == "判定待ち":
+            via = ""
+            if len(note.fields.get("decision_reason", "").strip()) > 4096:
+                status, log = "理由待ち", "理由を4096文字以内で書いてください"
+            elif note.fields.get("decision") == "却下" and not note.fields.get("decision_reason", "").strip():
+                status, log = "理由待ち", "却下の理由を書いてください"
+        elif ref:
+            outcome = outcomes.get(pid, {})
+            status = {"success": "完了", "failed": "失敗", "pending": "確認待ち"}.get(outcome.get("status"), "実行中")
+            log = f"{status} {work} {safe(outcome.get('reason', ''))[:120]}".strip()
+        else:
+            log = f"{via} で{status}"
+        note.update(dict(status=status, decided_via=via, work=work, **idea_fields(row)), log)
+
+
+def blocks(body):
+    parts = re.split(r"(?m)(?=^### )", body)
+    messages = []
+    for part in parts:
+        if re.match(r"### 人(?:\s|$)", part):
+            message = re.sub(r"%%.*?%%", "", part.partition("\n")[2], flags=re.S).strip()
+            messages.append(message)
+    return parts[1:], messages
+
+
+def section(body, title):
+    match = re.search(rf"^## {title}[ \t]*\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+    return match[1].strip() if match else ""
+
+
+def notify(config, base, note, event, status):
+    if config.get("outbox"):
+        path = Path(config["outbox"]) / f"{sha(event)}.notification.json"
+        if not path.exists():
+            save(path, dict(type="goalie-note", version=1, notification_id=sha(event),
+                            status=status, note=link(base, note.path)), create=True)
+
+
+def enqueue(box, state, path):
+    job = state["job"]
+    if state.get("submitted") == job:
+        return
+    # Recover an interrupted submission without publishing the same job a second time.
+    if any((box / s / f"{job}.md").exists() for s in runner.STATES):
+        state["submitted"] = job
+        save(path, state)
+        return
+    if state.get("fast") and not state.get("attempted"):
+        state["attempted"] = True
+        save(path, state)
+        stage, selected, _, config = runner.engine_choice(box, dict(
+            stage="chat", to=state["folder"], target_name=state["target"]))
+        if selected == "kiro" and state["fast"].strip() and runner.allowed_target(box, state["folder"]):
+            answer, reason, cost = runner.run_kiro(box, job, stage, state["fast"], None, config)
+            if answer:
+                state.update(engine="Kiro", answer=answer["report"], credits=cost)
+                save(path, state)
+                return
+        state["progress"] = "高速レーンが使えないため通常レーンで受けた"
+        save(path, state)
+    if "answer" not in state:
+        if runner.targets(box).get(state["target"]) != state["folder"]:
+            raise ValueError("受付後に振り先が変更されました")
+        runner.submit(box, state["prompt"], to=state["folder"], target_name=state["target"],
+                      job_id=job, directives=state["directives"])
+        state["submitted"] = job
+        save(path, state)
+
+
+def project(note, state, chat, append="", result=""):
+    fields = dict(status=state["status"], job=state.get("job", ""), progress=state["progress"])
+    if chat:
+        fields.update(handled_seq=state.get("seq", 0), turn=state.get("turn", 0),
+                      replied_at=state.get("replied_at", ""))
+    return note.update(fields, "" if chat else state["progress"], append, result)
+
+
+def validated_tools(hub, note, state, seq, target, folder, text, ident):
+    """Bind one-off authorization to the submitted text, destination and catalog revision."""
+    state.pop("approval", None)
+    context = [ident, seq, target, folder, text, note.body.split("## 経過")[0], note.fields.get("parent")]
+
+    def approved(item):
+        if item["kind"] == "statemachine":
+            return False  # Approval of machine versions belongs to the routines registry.
+        key = sha(json.dumps([context, item], sort_keys=True))
+        pid = "p" + key[:32]
+        record = hub / ".goalie/discovery/proposals" / (pid + ".json")
+        if not record.exists():
+            save(record, dict(id=pid, status="pending", revision=1, received_at=now(), tool_approval=key,
+                              title=f"{target} で {item['name']} を今回だけ使用する",
+                              why=f"{ident} 送信 {seq} のツール指示を確認してください（{key[:12]}）",
+                              size="small", risk="external", suggested_route="one-shot",
+                              evidence=[{"kind": "tool_approval", "digest": key}], signal_ids=[]), create=True)
+        row = read(record)
+        if (row.get("tool_approval") == key and row.get("status") == "approved"
+                and not row.get("decision_conflict") and not row.get("auto")):
+            return True
+        state["approval"] = pid
+        return False
+
+    return tools.resolve(hub / runner.BOX_NAME, target, text, approved=approved, strict=True)
+
+
+def receive(box, config, base, note, state, path, seq, chat, changed):
+    job = state["job"]
+    enqueue(box, state, path)
+    result_path = box / "results" / f"{job}.md"
+    result = ("ok", state["answer"]) if "answer" in state else (
+        runner.parse_result(result_path.read_text(encoding="utf-8")) if result_path.is_file() else None)
+    if not result:
+        if any((box / s / f"{job}.md").exists() for s in ("running", "dispatched")):
+            state.update(status="実行中", progress="作業を始めた")
+        if state.get("directives") and state.get("milestones", 0) < 5:
+            mark = runner.own_mark(box, job, {"to": state["folder"]})
+            if mark:
+                for entry in mark[1].glob("*.json"):
+                    ledger = read(entry)
+                    if ledger.get("job_id") != job:
+                        continue
+                    for name, machine in ledger.get("machines", {}).items():
+                        current = machine.get("state")
+                        if current and state.get("last_state") != current:
+                            state.update(last_state=current, milestones=state.get("milestones", 0) + 1)
+                if state.get("last_state"):
+                    state.update(progress="作業中 " + safe(str(state["last_state"]))[:80])
+        if runner.job_meta(box, "pending", job).get("attempt") == 2:
+            state.update(status="送信待ち" if chat else "受付", progress="証拠なし。再試行待ち")
+        if seq > state["seq"]:
+            state["progress"] = "次の発言は返信の後に送ります"
+        if read(path) != state:
+            save(path, state)
+        project(note, state, chat)
+        return
+    status, report = result
+    stamp = state.setdefault("reply_stamp", now())
+    save(path, state)
+    text = safe(report.split("\n## 作業の記録")[0].strip())
+    if not chat and not state.get("question") and text.startswith(("確認事項:", "確認事項：")):
+        state.update(status="確認待ち", progress=text.splitlines()[0][:180], question=text[:500], active=False)
+        state.pop("reply_stamp", None)
+        if project(note, state, False):
+            notify(config, base, note, job + "-question", "確認待ち")
+            save(path, state)
+        return
+    status = "完了" if status == "ok" else "失敗"
+    state.update(status=status, progress="返信した" if chat and status == "完了" else status,
+                 active=False, replied_at=stamp)
+    append = summary = ""
+    if chat:
+        state["turn"] = state.get("turn", 0) + 1
+        state["followup"] = state["engine"] == "Copilot" and text.endswith(("?", "？"))
+        warning = "".join(f"> - 送信済みの発言 #{k} が書き換えられています（再送は新しい発言で）\n" for k in changed)
+        if f"· job {job} ·" not in note.body:
+            text = re.sub(r"(?m)^### ", "#### ", text)
+            append = (f"\n\n### エージェント {stamp[:16].replace('T',' ')} [goalie]\n{text}\n\n"
+                      f"> [!info]- 経過\n> - {state['accepted']}\n{warning}"
+                      f"> - {status} · job {job} · {state['engine']}（{state['target']}）\n")
+    else:
+        summary = f"{text[:180]}\n\n結果 `{result_path}`"
+        for artifact in read(runner.artifact_manifest(box, job)).get("artifacts", []):
+            summary += f"\n- 成果物 `{artifact}`"
+    if project(note, state, chat, append, summary):
+        if state["engine"] != "Kiro":
+            notify(config, base, note, job, status)
+        for key in ("answer", "prompt", "fast", "attempted", "reply_stamp"):
+            state.pop(key, None)
+        save(path, state)
+
+
+def process(hub, config, base, note, answers, chat):
+    box = hub / runner.BOX_NAME
+    f = note.fields
+    ident = f.get("thread_id" if chat else "request_id", "")
+    if not re.fullmatch(r"th-[A-Za-z0-9_-]{1,96}" if chat else r"ob-[A-Za-z0-9_-]{1,96}", ident):
+        return
+    path = hub / ".goalie" / ("threads" if chat else "requests") / f"{ident}.json"
+    state = read(path)
+    seq = f.get("submit_seq", "0") if chat else str(int(f.get("submit") == "true"))
+    if not re.fullmatch(r"[0-9]{1,12}", seq):
+        return
+    seq = int(seq)
+    parts, messages = blocks(note.body)
+    hashes = state.get("hashes", {})
+    changed = [k for k, h in hashes.items() if int(k) > len(messages) or sha(messages[int(k)-1]) != h]
+    if state.get("active"):
+        receive(box, config, base, note, state, path, seq, chat, changed)
+        return
+    answer = answers.get(ident) if not chat and state.get("status") == "確認待ち" else None
+    if state.get("approval") and seq == state.get("seq"):
+        proposal = read(hub / ".goalie/discovery/proposals" / (state["approval"] + ".json"))
+        if proposal.get("status") == "approved" and not proposal.get("decision_conflict"):
+            state["seq"] -= 1
+        elif proposal.get("status") == "rejected":
+            state.update(status="失敗", progress="ツールの使用が却下されました")
+            state.pop("approval")
+            save(path, state)
+    if seq <= state.get("seq", 0) and not (answer and state.get("status") == "確認待ち"
+                                            and answer.fields["request_id"] != state.get("answer_id")):
+        if state:
+            project(note, state, chat)
+            if not chat and state["status"] == "完了" and f.get("followup") == "true" and not state.get("child"):
+                child = "ob-" + sha(ident + "-followup")[:20]
+                dest = base / "requests" / f"{child} 続き.md"
+                if not dest.exists():
+                    create(dest, dict(note_type="goalie-request", request_id=child, parent=ident,
+                                      submit=False, target=f.get("target", ""), created=now(), updated_at=now(),
+                                      status="下書き"), "## 依頼\n\n\n## 結果\n\n## 経過\n")
+                state["child"] = child
+                save(path, state)
+        return
+    new = {str(i): msg for i, msg in enumerate(messages, 1) if msg and str(i) not in hashes}
+    if not state and chat:
+        # Imported threads may already contain replies.
+        previous = re.split(r"(?m)^### エージェント .*?\[goalie\]", note.body)
+        if len(previous) > 1:
+            old = len(messages) - len(blocks(previous[-1])[1])
+            hashes.update({k: sha(new.pop(k)) for k in list(new) if int(k) <= old})
+            state["turn"] = len(previous) - 1
+    text = "\n".join(new.values()) if chat else section(note.body, "依頼")
+    if answer:
+        text = section(answer.body, "回答")
+        if state.get("question"):
+            text = section(note.body, "依頼") + "\n" + text
+        state["answer_id"] = answer.fields["request_id"]
+    state.update(seq=seq, hashes=hashes)
+    if not text:
+        state.update(status=state.get("status", "下書き"), progress="新しい発言がありません")
+    else:
+        target = f.get("target") or runner.load_targets(box).get("default")
+        folder = runner.targets(box).get(target)
+        items, hint = validated_tools(hub, note, state, seq, target, folder, text, ident)
+        if not folder or not Path(folder).is_dir():
+            hint = "登録済みの振り先を指定してください"
+        if not state.get("approval"):
+            hashes.update({k: sha(v) for k, v in new.items()})
+        if hint and not hint.startswith("候補 "):
+            if "は見つかりません" in hint:
+                state["correction"] = safe(hint).split()[0]
+            if state.get("approval"):
+                hint += " " + state["approval"]
+            state.update(status="確認待ち", progress=safe(hint))
+            notify(config, base, note, ident + str(seq) + hint, "確認待ち")
+        else:
+            job = f"{ident}-t{state.get('turn', 0)+1}" if chat else ident
+            if not chat and state.get("question"):
+                job += "-answer"
+            snapshot = note.body
+            if len(snapshot.encode()) > 32768 and chat:
+                snapshot = "".join("\n".join(p.splitlines()[:2]) + "\n" for p in parts[:-6]) + "".join(parts[-6:])
+            if chat:
+                snapshot = f"今回の発言 #{', #'.join(new)}\n{snapshot}"
+            elif answer:
+                snapshot += "\n## 確認事項\n" + state.get("question", state.get("progress", ""))
+                snapshot += "\n## 回答\n" + section(answer.body, "回答")
+            if f.get("parent"):
+                snapshot += "\n親の参照 " + f["parent"]
+            progress = f"受け付けた（振り先 {target}）"
+            if items:
+                for item in items:
+                    item["text"] = safe(item["text"])
+                    item["shape"] = sha(re.sub(r"\d+", "#", text))[:16]
+                if len(items) == 1:
+                    for key in ("correction", "trigger"):
+                        if key in state:
+                            items[0][key] = state.pop(key)
+                progress += " ツール指示 " + "、".join(i["name"] + ("（必須）" if i["required"] else "（推奨）") for i in items)
+            elif hint:
+                state["trigger"] = safe(text)[:40]
+                progress += " " + hint
+            guidance = "Vault は編集せず、機密を含めない返信を job finish --report-file で報告。"
+            if not chat and not state.get("question"):
+                guidance += "確認が必要なら報告の先頭に「確認事項: 質問」を書く。"
+            state.update(milestones=0, last_state="", active=True, status="送信待ち" if chat else "受付", engine="Copilot",
+                         target=target, folder=folder, job=job, directives=items, accepted=progress, progress=progress,
+                         prompt=guidance + "\n" + safe(snapshot))
+            if (chat and not items and f.get("lane") != "通常" and len(text) <= 400 and not state.get("followup")
+                    and not re.search(r"\[\[|\]\(|添付|https?://|書き込|作成|編集|更新", text)
+                    and not any(i["kind"] == "statemachine" and target in i["targets"]
+                                and i.get("title") and i["title"] in text for i in tools.entries(box))):
+                fast = "".join(parts[-3:])
+                if len(fast.encode()) <= 8192:
+                    state["fast"] = safe(fast)
+    save(path, state)
+    if state.get("active"):
+        enqueue(box, state, path)
+    project(note, state, chat)
+
+
+def feed(hub, ident, category, summary, ref=""):
+    config = read(hub / CONFIG)
+    if not config:
+        return None
+    base = root(config)
+    stamp = now()
+    folder = base / "feed" / stamp[:7]
+    if folder.resolve() != folder:
+        raise ValueError("feed にリンクは使えません")
+    folder.mkdir(exist_ok=True)
+    ledger = hub / ".goalie/feed" / (sha(ident) + ".json")
+    if ledger.exists():
+        return read(ledger)["note"]
+    name = dt.datetime.now().strftime("%Y%m%d-%H%M")
+    path = folder / f"{name} {category} {sha(ident)[:12]}.md"
+    summary = safe(summary).split("\n")[0][:140]
+    if not path.exists():
+        create(path, dict(note_type="goalie-feed", feed_id=ident, category=category, title=category,
+                          summary=summary, created=stamp, updated_at=stamp, ref=ref, seen=False, pinned=False),
+               f"`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す\n\n## 要約\n\n{summary}\n\n## 参照\n\n{ref}")
+    info = link(base, path)
+    save(ledger, dict(note=info))
+    return info
+
+
+def feed_link(hub, ident, category, summary, ref=""):
+    """For Teams exports: a missing or unwritable Vault must not stop the existing outbox."""
+    try:
+        return feed(hub, ident, category, summary, ref)
+    except (OSError, ValueError, KeyError) as error:
+        print(f"obsidian: フィードを書けません: {error}", file=sys.stderr)
+        return None
+
+
+def unique_notes(base, folder, key, settle):
+    grouped = {}
+    for note in notes(base, folder, settle):
+        ident = note.fields.get(key, "").casefold()
+        grouped[ident] = None if ident in grouped else note
+    return [note for note in grouped.values() if note]
+
+
+def sync(hub, g, settle=None):
+    config = read(hub / CONFIG)
+    if not config:
+        return
+    base = root(config)
+    settle = config.get("settle_sec", 10) if settle is None else settle
+    if not isinstance(settle, int) or settle < 0:
+        raise ValueError("settle_sec は非負整数です")
+    with g.locked(hub):
+        ideas(hub, g, base, settle)
+    runner.ensure_box(hub / runner.BOX_NAME)
+    with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
+        requests = list(unique_notes(base, "requests", "request_id", settle))
+        answers = {n.fields.get("parent"): n for n in requests if n.fields.get("note_type") == "goalie-answer"
+                   and n.fields.get("submit") == "true" and n.fields.get("request_id")}
+        for note in requests:
+            if note.fields.get("note_type") == "goalie-request":
+                process(hub, config, base, note, answers, False)
+        for note in unique_notes(base, "threads", "thread_id", settle):
+            if note.fields.get("note_type") == "goalie-thread":
+                process(hub, config, base, note, {}, True)
+        for event in (hub / ".goalie/feed-inbox").glob("*.json"):
+            if event.is_symlink():
+                continue
+            row = read(event)
+            if row.get("category") in ("期限", "通知", "結果"):
+                feed(hub, row["notification_id"], row["category"], row["summary"])

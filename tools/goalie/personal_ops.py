@@ -463,6 +463,9 @@ def doctor(args):
         else:
             print(f"正常 {label}")
 
+    import obsidian_frontend
+    if (hub / obsidian_frontend.CONFIG).exists():
+        check("Obsidian agent", "Vault の権限を確認し wizard を再実行", lambda: obsidian_frontend.doctor(hub))
     settings = {}
 
     def read_settings():
@@ -1133,6 +1136,11 @@ def detect_stuck(args):
                     "detected_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
                     "elapsed_sec": int(age), "threshold_sec": args.threshold_sec, "possible_causes": causes,
                 }
+                if (hub / ".goalie/obsidian.json").is_file():
+                    import obsidian_frontend
+                    note = obsidian_frontend.feed_link(hub, ident, "通知", "受け箱で依頼が滞留しています")
+                    if note:
+                        payload["note"] = note
                 if destination.exists():
                     continue
                 try:

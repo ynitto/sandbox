@@ -179,6 +179,20 @@ steps:
         - "--threshold-sec"
         - "3600"
     timeout_sec: 45
+  - name: obsidian
+    action: exec
+    with:
+      command: python
+      args:
+        - "${TEAMS_BRIDGE_GOALIE_JOB}"
+        - "obsidian"
+        - "--dir"
+        - "C:/work/hub"
+    timeout_sec: 300
+    retry_policy:
+      limit: 1
+      interval_sec: 5
+      exit_code: [3]
   # 提案同期は独立ステップ。採否用の同期 inbox を依頼用 inbox と分けて事前に作成する。
   # 承認済み提案は取り込み後に実行される goalie-cycle で登録される（同じ分で巡回が先なら翌分）。
   - name: export-proposals
