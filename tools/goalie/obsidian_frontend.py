@@ -268,6 +268,9 @@ def ideas(hub, g, base, settle, *, export_only=False):
             # Other queue formats are reported by proposals export and must not block chat.
             continue
         pid = row["id"]
+        if export_only and row["status"] != "pending":
+            # Leave decided revisions intact for reconciliation during a full sync.
+            continue
         prev = exports.get(pid, {})
         rev = max(row.get("revision", 1), prev.get("revision", 1) + int(bool(prev) and prev["hash"] != digest))
         if (prev and (prev["hash"] != digest or prev["revision"] != rev)
@@ -547,7 +550,7 @@ def process(hub, config, base, note, answers, chat):
             hashes.update({k: sha(v) for k, v in new.items()})
         if hint and not hint.startswith("候補 "):
             if "は見つかりません" in hint:
-                state["correction"] = hint.split()[0]
+                state["correction"] = safe(hint).split()[0]
             if state.get("approval"):
                 hint += " " + state["approval"]
             state.update(status="確認待ち", progress=safe(hint))
@@ -569,6 +572,7 @@ def process(hub, config, base, note, answers, chat):
             progress = f"受け付けた（振り先 {target}）"
             if items:
                 for item in items:
+                    item["text"] = safe(item["text"])
                     item["shape"] = sha(re.sub(r"\d+", "#", text))[:16]
                 if len(items) == 1:
                     for key in ("correction", "trigger"):
@@ -576,21 +580,21 @@ def process(hub, config, base, note, answers, chat):
                             items[0][key] = state.pop(key)
                 progress += " ツール指示 " + "、".join(i["name"] + ("（必須）" if i["required"] else "（推奨）") for i in items)
             elif hint:
-                state["trigger"] = text[:40]
+                state["trigger"] = safe(text)[:40]
                 progress += " " + hint
             guidance = "Vault は編集せず、機密を含めない返信を job finish --report-file で報告。"
             if not chat and not state.get("question"):
                 guidance += "確認が必要なら報告の先頭に「確認事項: 質問」を書く。"
             state.update(milestones=0, last_state="", active=True, status="送信待ち" if chat else "受付", engine="Copilot",
                          target=target, folder=folder, job=job, directives=items, accepted=progress, progress=progress,
-                         prompt=guidance + "\n" + snapshot)
+                         prompt=guidance + "\n" + safe(snapshot))
             if (chat and not items and f.get("lane") != "通常" and len(text) <= 400 and not state.get("followup")
                     and not re.search(r"\[\[|\]\(|添付|https?://|書き込|作成|編集|更新", text)
                     and not any(i["kind"] == "statemachine" and target in i["targets"]
                                 and i.get("title") and i["title"] in text for i in tools.entries(box))):
                 fast = "".join(parts[-3:])
                 if len(fast.encode()) <= 8192:
-                    state["fast"] = fast
+                    state["fast"] = safe(fast)
     save(path, state)
     if state.get("active"):
         enqueue(box, state, path)

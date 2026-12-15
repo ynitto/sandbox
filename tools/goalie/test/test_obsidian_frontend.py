@@ -401,3 +401,55 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(ob.read(path)["status"], "approved")
         self.assertEqual(ob.Note(note).fields["status"], "衝突")
         self.assertFalse(goalie.load_index(self.ws)["works"])
+
+    def test_export_preserves_decided_proposals_on_revision_drift(self):
+        self.install()
+        approved = self.queue(status="pending")
+        rejected = self.queue("p2", status="pending")
+        self.sync()
+        rows = {approved: dict(ob.read(approved), status="approved", title="改訂"),
+                rejected: dict(ob.read(rejected), status="rejected", revision=2)}
+        for path, row in rows.items():
+            ob.save(path, row)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(goalie.main(["proposals", "export", "--dir", str(self.ws),
+                                          "--outbox", str(self.root / "outbox")]), 0)
+        for path, row in rows.items():
+            with self.subTest(path=path):
+                self.assertEqual(ob.read(path), row)
+
+    def test_natural_ask_does_not_block_or_grant_access(self):
+        self.install()
+        ob.save(self.sources / "policy.json", dict(commands=dict(check=dict(level="ask", run=["check"]))))
+        tools.catalog(self.box, runner.load_targets(self.box)["targets"], {})
+        prompt = "check を使っていた理由を教えて"
+        self.assertIn("承認", tools.resolve(self.box, "dev", "use: check")[1])
+        self.assertIn("承認", tools.resolve(self.box, "dev", prompt, strict=True)[1])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = runner.main(["run", "--dir", str(self.ws), "--to", "dev", "--no-wait", "--prompt", prompt])
+        self.assertEqual(code, runner.EXIT_OK)
+        job = runner.submit(self.box, prompt, to=runner.AUTO, choices={"choices": {"dev": {"dir": str(self.sources)}}})
+        (self.box / "pending" / f"{job}.md").rename(self.box / "running" / f"{job}.md")
+        self.assertEqual(runner.route(self.box, job, "dev"), "")
+        jobs = list((self.box / "pending").glob("*.md"))
+        self.assertEqual(len(jobs), 2)
+        for path in jobs:
+            meta, body = runner.split_meta(path.read_text(encoding="utf-8"))
+            self.assertNotIn("tool_directives", meta)
+            self.assertIn(prompt, body)
+
+    def test_masks_vault_snapshots_in_state_and_jobs(self):
+        self.install()
+        body = "要約して\npassword=private-value"
+        ob.create(self.base / "threads/chat.md", dict(note_type="goalie-thread", thread_id="th-mask",
+                  submit_seq=1), "### 人\n" + body)
+        ob.create(self.base / "requests/request.md", dict(note_type="goalie-request", request_id="ob-mask",
+                  submit=True), "## 依頼\n" + body + "\n## 結果\n## 経過")
+        self.sync()
+        for record, job in (("threads/th-mask", "th-mask-t1"), ("requests/ob-mask", "ob-mask")):
+            state = ob.read(self.ws / f".goalie/{record}.json")
+            for value in (json.dumps(state, ensure_ascii=False),
+                          (self.box / f"pending/{job}.md").read_text(encoding="utf-8")):
+                self.assertNotIn("private-value", value)
+                self.assertIn("要約して", value)
+                self.assertIn("（非表示）", value)

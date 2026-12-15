@@ -187,6 +187,9 @@ def resolve(box, target, text, *, approved=None, strict=False):
         item = available[0]
         if item["permission"] == "deny":
             return [], name + " は禁止されています"
+        if item["permission"] == "ask" and source == "natural" and approved is None and not strict:
+            # Keep ordinary Teams/CLI prose without injecting an unapproved tool.
+            continue
         if dry and not item.get("dry_run"):
             return [], name + " は試運転できません"
         if item["permission"] == "ask" and not (approved and approved(item)):
