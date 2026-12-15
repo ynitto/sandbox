@@ -27,6 +27,7 @@ goalie 本体は対話チャネルを持たず、issue とのやりとりは外�
     harvest 許可されたソースから候補を集めて .goalie/discovery/ に保存する
     patterns  パターン候補を見て採否を記録する（list / show / approve / reject）
     proposals Discovery の提案を見て採否を記録する（list / show / approve / reject）
+    policy  承認履歴に候補ポリシーを当てはめる（simulate）
     status  いまの状態を出す
     job     runner のコマンドを実行する（job --help で一覧を表示）
 
@@ -60,7 +61,7 @@ from urllib.parse import unquote, urlsplit
 PERSONAL_OPS = {"doctor": "doctor", "e2e": "e2e", "drift": "drift", "backup": "backup",
                 "restore": "restore", "status-page": "status_page"}
 
-if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in PERSONAL_OPS:
+if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in (*PERSONAL_OPS, "policy"):
     sys.dont_write_bytecode = True
 
 import discovery
@@ -5317,6 +5318,101 @@ def print_hit_rate(label: str, total: int, hits: int) -> None:
     print(f"{label}: {total} 件、ヒット {hits} 件（{rate:.1%}）")
 
 
+def load_policy_candidate(path: Path) -> dict:
+    def reject_constant(_):
+        raise ValueError("JSON の数値が不正です")
+
+    try:
+        candidate = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant)
+    except (OSError, ValueError):
+        raise ValueError("候補ポリシーを JSON として読み込めません") from None
+    if not isinstance(candidate, dict):
+        raise ValueError("候補ポリシーは JSON オブジェクトで指定してください")
+    for key, default in DEFAULT_POLICY.items():
+        if key not in candidate:
+            continue
+        expected = (int, float) if key in ("approval_expire_days", "proactive_idle_min") else (type(default),)
+        if type(candidate[key]) not in expected:
+            raise ValueError(f"候補ポリシーの {key} が不正です")
+    policy = {**DEFAULT_POLICY, **candidate}
+    actions = policy["actions"]
+    if any(level not in LEVELS for level in actions.values()):
+        raise ValueError("候補ポリシーの actions が不正です")
+    for name, spec in policy["commands"].items():
+        if not nonblank(name) or not isinstance(spec, dict) or spec.get("level", "ask") not in LEVELS:
+            raise ValueError("候補ポリシーのコマンド定義が不正です")
+        argv = spec.get("run")
+        if (not isinstance(argv, list) or not argv or not nonblank(argv[0])
+                or not all(isinstance(arg, str) for arg in argv)):
+            raise ValueError("候補ポリシーのコマンド定義の run が不正です")
+    channels = policy["approvals"].get("reply_auto_send_channels")
+    if not isinstance(channels, list) or not all(nonblank(channel) for channel in channels):
+        raise ValueError("候補ポリシーの approvals.reply_auto_send_channels が不正です")
+    return policy
+
+
+def cmd_policy_simulate(a) -> int:
+    d = Path(a.dir).resolve()
+    try:
+        candidate = load_policy_candidate(Path(a.candidate))
+    except ValueError as e:
+        return usage_error(str(e))
+    if not d.is_dir():
+        return usage_error("ハブまたは目標のフォルダを指定してください")
+
+    counts = Counter()
+    examples = {}
+    reply_counts = Counter()
+    folders = [d]
+    try:
+        current = load_policy(d)
+        if is_workspace(d):
+            folders.extend(indexed_work_folder(d, entry) for entry in load_index(d)["works"].values())
+        for folder in folders:
+            # スナップショットをそのまま読み、状態の再構築やロック取得は行わない。
+            state = read_json(folder / "state.json", {})
+            rows = list(state.get("approvals") or [])
+            for row in json_lines(folder / "journal.jsonl"):
+                if row.get("kind") == "approval":
+                    rows.append(row)
+                elif row.get("kind") == "reply" and nonblank(row.get("channel")):
+                    # ポリシー外で確認に回した返信に経路が残る。送信済み行には経路が無く、
+                    # 経路付きの行には返信 ID が無いため、遷移の件数だけを集計する。
+                    channel = row["channel"]
+                    reply_counts[reply_channel_allowed(current, channel),
+                                 reply_channel_allowed(candidate, channel)] += 1
+            for row in rows:
+                action = row.get("action")
+                prop = row.get("proposal")
+                prop = prop if isinstance(prop, dict) else {}
+                if not nonblank(action) or (action == "run" and not nonblank(prop.get("name"))):
+                    counts["評価不能"] += 1
+                    continue
+                before, after = level_of(current, action, prop), level_of(candidate, action, prop)
+                if before == after:
+                    counts["変化なし"] += 1
+                    continue
+                transition = f"{before}→{after}"
+                counts[transition] += 1
+                sample = examples.setdefault(transition, [])
+                if len(sample) < 5 and nonblank(row.get("id")):
+                    sample.append((row["id"], prop["name"] if action == "run" else action))
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return usage_error("現行ポリシーまたは履歴を読み取れません")
+
+    for transition in sorted(examples):
+        print(f"{transition}: {counts[transition]} 件")
+        for ident, name in examples[transition]:
+            print(f"  {json.dumps(ident, ensure_ascii=False)} {json.dumps(name, ensure_ascii=False)}")
+    for label in ("変化なし", "評価不能"):
+        print(f"{label}: {counts[label]} 件")
+    for before, after in ((False, True), (True, False)):
+        old, new = ("許可" if allowed else "不許可" for allowed in (before, after))
+        print(f"返信経路 {old}→{new}: {reply_counts[before, after]} 件")
+    print(f"返信経路 変化なし: {reply_counts[False, False] + reply_counts[True, True]} 件")
+    return EXIT_OK
+
+
 def cmd_approval_report(a) -> int:
     d = Path(a.dir)
     state = load_state(d)
@@ -5565,6 +5661,12 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--dir", required=True, help="目標またはワークスペースのフォルダ")
         p.add_argument(option, required=True, help="同期フォルダ")
         p.set_defaults(func=cmd_proposals)
+    p = sub.add_parser("policy", help="承認履歴で候補ポリシーを比較する")
+    policy = p.add_subparsers(dest="operation", required=True)
+    p = policy.add_parser("simulate", help="現行と候補の判定を読み取り専用で比較する")
+    p.add_argument("--dir", required=True, help="ハブまたは目標のフォルダ")
+    p.add_argument("--candidate", required=True, help="候補ポリシーの JSON ファイル")
+    p.set_defaults(func=cmd_policy_simulate)
     p = sub.add_parser("patterns", help="パターン候補の採否、登録済みパターンの改訂と再判定")
     patterns = p.add_subparsers(dest="operation", required=True)
     for operation in ("list", "show", "approve", "reject"):
