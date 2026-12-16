@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
-const { pathToFileURL } = require("node:url");
+const { pathToFileURL, fileURLToPath } = require("node:url");
 const { Store } = require("../src/store");
 
 // The helper runs only on Windows and macOS. Pin a platform without it so that the
@@ -141,7 +141,8 @@ for (const available of [true, false]) {
           }] : [],
           write: async (items) => {
             written = items;
-            committedText = await (await items[0].getType("text/plain")).text();
+            const plain = await items[0].getType("text/plain");
+            committedText = plain ? await plain.text() : null;
           },
           writeText: async (value) => {
             await new Promise(setImmediate);
@@ -155,7 +156,9 @@ for (const available of [true, false]) {
         },
         ipcMain: { handle: register },
         nativeImage: {
-          createFromPath: () => ({}),
+          createFromPath: (file) => ({
+            isEmpty: () => false, toPNG: () => fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0),
+          }),
           createFromBuffer: (bytes) => ({
             isEmpty: () => false, getSize: () => ({ width: 4, height: 4 }),
             toBitmap: () => bytes, toPNG: () => bytes,
@@ -308,7 +311,7 @@ for (const available of [true, false]) {
       assert.equal(opened.length, 1);
     });
 
-    if (available) await t.test("copied files are listed, pasted back as files and never run", async () => {
+    if (available) await t.test("copied files are listed, pasted in the form the target takes and never run", async () => {
       const report = path.join(dir, "報告.json");
       const program = path.join(dir, "setup.exe");
       fs.writeFileSync(report, "{\"件数\":3}\n");
@@ -324,8 +327,9 @@ for (const available of [true, false]) {
       await api.openFile(copied.id);
       assert.equal(await api.getImagePath(copied.id), report.includes(" ") ? `"${report}"` : report);
 
+      // A folder takes the file and a text field its contents.
       visible = true;
-      text = report; // hide() checks that this reached the clipboard.
+      text = "{\"件数\":3}\n"; // hide() checks that this reached the clipboard.
       await api.paste(copied.id);
       assert.deepEqual(written[0].types, ["text/uri-list", "text/plain"]);
       assert.equal(await (await written[0].getType("text/uri-list")).text(), pathToFileURL(report).href + "\r\n");
@@ -348,7 +352,55 @@ for (const available of [true, false]) {
       await new Promise(setImmediate);
       const [list] = (await api.getState()).clips;
       assert.deepEqual([list.kind, list.text], ["text", `${report}\n${program}`]);
+      // The list pastes as the same text, or as the files themselves into a folder.
       files = [];
+      visible = true;
+      text = list.text;
+      await api.paste(list.id);
+      assert.equal(await (await written[0].getType("text/uri-list")).text(),
+        [report, program].map((file) => pathToFileURL(file).href).join("\r\n") + "\r\n");
+      const missing = await api.addText(`${report}\n${path.join(dir, "消えた.txt")}`);
+      written = undefined;
+      visible = true;
+      text = missing.text;
+      await api.paste(missing.id);
+      assert.equal(written, undefined);
+      assert.equal(committedText, missing.text);
+      visible = true;
+      text = "";
+    });
+
+    if (available) await t.test("images, links and tables also go on the clipboard in the form documents read", async () => {
+      const form = async (type) => written[0].types.includes(type) ? (await written[0].getType(type)).text() : null;
+      // An image pastes as the image, or into a folder as a PNG file named for when it was copied.
+      visible = true;
+      text = null;
+      await api.paste(image.id);
+      assert.deepEqual(written[0].types, ["text/uri-list", "image/png"]);
+      const [file] = (await form("text/uri-list")).trim().split("\r\n").map((uri) => fileURLToPath(uri));
+      assert.match(path.basename(file), /^clipit-\d{8}-\d{6}\.png$/);
+      assert.equal(fs.readFileSync(file).toString(), "image content");
+
+      const link = await api.addText("https://example.com/a?b=1&c=2");
+      visible = true;
+      text = link.text;
+      await api.paste(link.id);
+      assert.equal(await form("text/html"), '<a href="https://example.com/a?b=1&amp;c=2">https://example.com/a?b=1&amp;c=2</a>');
+
+      const csv = await api.addText("名前,点\n山田,90\n");
+      visible = true;
+      text = csv.text;
+      await api.paste(csv.id);
+      assert.equal(await form("text/html"), "<table><tr><td>名前</td><td>点</td></tr><tr><td>山田</td><td>90</td></tr></table>");
+      assert.equal(committedText, csv.text);
+
+      // Ordinary prose stays plain text.
+      const prose = await api.addText("はい, そうです\nまた, 明日");
+      written = undefined;
+      visible = true;
+      text = prose.text;
+      await api.paste(prose.id);
+      assert.equal(written, undefined);
       visible = true;
       text = "";
     });

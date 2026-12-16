@@ -231,3 +231,23 @@ test("a file pasted back is written as files and its path, and is not recorded a
   assert.equal(clips.length, 0);
   await assert.rejects(capture.writeFiles([]), /ファイルが無効/);
 });
+
+test("a file goes on the clipboard with its image and text forms for the target to choose", async () => {
+  const { capture, clipboard, clips } = withFiles(fixture());
+  const file = require("node:path").join(require("node:os").tmpdir(), "shot.png");
+  let written;
+  clipboard.write = async (items) => {
+    written = items[0];
+    clipboard.has = async (type) => type === "text/uri-list";
+    clipboard.read = async () => items;
+  };
+  await capture.writeFiles([file], { image: bitmap(Buffer.from("png")), text: "中身" });
+  assert.deepEqual(written.types, ["text/uri-list", "text/plain", "image/png"]);
+  assert.equal(await (await written.getType("text/plain")).text(), "中身");
+  assert.equal(await (await written.getType("image/png")).text(), "png");
+  assert.equal(await capture.capture(), null);
+  assert.equal(clips.length, 0);
+  // A stored image gives text fields nothing, not the path of ClipIt's own copy.
+  await capture.writeFiles([file], { image: bitmap(Buffer.from("png")), text: null });
+  assert.deepEqual(written.types, ["text/uri-list", "image/png"]);
+});
