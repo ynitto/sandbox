@@ -358,6 +358,16 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue((self.root / "outbox/p1.proposal.json").exists())
 
+    def test_feed_inbox_directory_link_is_ignored(self):
+        self.install()
+        outside = self.root / "external"
+        outside.mkdir()
+        (outside / "event.json").write_text(json.dumps(
+            {"notification_id": "outside", "category": "通知", "summary": "external"}), encoding="utf-8")
+        (self.ws / ".goalie/feed-inbox").symlink_to(outside, target_is_directory=True)
+        self.sync()
+        self.assertFalse(list((self.base / "feed").rglob("*.md")))
+
     def test_broken_feed_inbox_event_does_not_stop_sync(self):
         self.install()
         inbox = self.ws / ".goalie/feed-inbox"
@@ -367,6 +377,9 @@ class VaultTests(unittest.TestCase):
         (inbox / "c-list.json").write_text("[]", encoding="utf-8")
         (inbox / "d-number.json").write_text(json.dumps(
             {"notification_id": "n2", "category": "通知", "summary": 3}), encoding="utf-8")
+        (inbox / "d-unicode.json").write_text(json.dumps(
+            {"notification_id": "\ud800", "category": "通知", "summary": "bad"}), encoding="utf-8")
+        (inbox / "d-deep.json").write_text("[" * 20000 + "]" * 20000, encoding="utf-8")
         (inbox / "e-ok.json").write_text(json.dumps(
             {"notification_id": "n1", "category": "通知", "summary": "届いた"}), encoding="utf-8")
         err = io.StringIO()
@@ -374,7 +387,7 @@ class VaultTests(unittest.TestCase):
             self.sync()
         path, = (self.base / "feed").rglob("*.md")
         self.assertIn("届いた", path.read_text(encoding="utf-8"))
-        self.assertEqual(err.getvalue().count("obsidian: feed-inbox"), 4)
+        self.assertEqual(err.getvalue().count("obsidian: feed-inbox"), 6)
 
     def test_invalid_local_permission_is_reported(self):
         self.install()

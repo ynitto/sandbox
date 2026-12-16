@@ -65,3 +65,12 @@ test("a copied file reaches the panel with its path and type and is found by nam
   assert.deepEqual(searchClips(clips, "画像").map(({ id }) => id), ["g"]);
   assert.equal(pathToFileURL(file).protocol, "file:");
 });
+
+test("macOS application bundles are programs even though they are directories", () => {
+  assert.equal(fileType(local("Example.app"), () => ({ isDirectory: () => true })), "program");
+});
+
+test("a NUL in a file URI does not spoil the remaining files", () => {
+  const file = local("ok.txt");
+  assert.deepEqual(parseUriList(pathToFileURL(file).href + "%00bad\n" + toUriList([file])), [file]);
+});

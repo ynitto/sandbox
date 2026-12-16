@@ -34,13 +34,18 @@ def backlog_status(db, retention_days=DEFAULT_DAYS, *, now=None):
     current = timestamp(now)
     uri = Path(db).absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=30)) as conn:
-        pending, unknown, expired, oldest = conn.execute("""
+        pending, unknown, expired, oldest, newest = conn.execute("""
             SELECT COUNT(CASE WHEN state = 'pending' THEN 1 END),
                    COUNT(CASE WHEN state = 'unknown' THEN 1 END),
                    COUNT(CASE WHEN state = 'pending' AND registered_at + ? <= ? THEN 1 END),
-                   MIN(registered_at)
+                   MIN(registered_at), MAX(registered_at)
             FROM notifications WHERE state IN ('pending', 'unknown')
         """, (period, current)).fetchone()
+    # SQLite sorts nonnumeric text and blobs after numbers, even in a REAL column.
+    if pending or unknown:
+        for value in (oldest, newest):
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError("invalid registered_at in unresolved notifications")
     return {
         "pending": pending,
         "unknown": unknown,

@@ -664,13 +664,20 @@ def sync(hub, g, settle=None):
         for note in unique_notes(base, "threads", "thread_id", settle):
             if note.fields.get("note_type") == "goalie-thread":
                 process(hub, config, base, note, {}, True)
-        for event in sorted((hub / ".goalie/feed-inbox").glob("*.json")):
+        inbox = hub / ".goalie/feed-inbox"
+        if inbox.is_symlink():
+            return
+        for event in sorted(inbox.glob("*.json")):
             if event.is_symlink():
                 continue
             # Files come from outside integrations; one torn or malformed file must not stop every sync.
             try:
                 row = read(event)
-            except (OSError, ValueError) as error:
+                # JSON escapes can represent lone surrogates that cannot be written to a note.
+                for field in ("notification_id", "summary"):
+                    if isinstance(row.get(field), str):
+                        row[field].encode("utf-8")
+            except (OSError, ValueError, RecursionError) as error:
                 print(f"obsidian: feed-inbox を読めません {event.name}: {error}", file=sys.stderr)
                 continue
             if not (isinstance(row, dict) and row.get("category") in ("期限", "通知", "結果")
