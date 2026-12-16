@@ -210,17 +210,30 @@ function isCompactJson(text) {
   }
 }
 
+const FILE_LABELS = { folder: "フォルダ", image: "画像ファイル", text: "テキストファイル", program: "プログラム", other: "ファイル" };
+
+function fileName(path) {
+  return path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || path;
+}
+
 function updateActions() {
   const clip = selectedClip();
   const several = picked.length > 0;
   byId("quick-actions").hidden = !clip && !several;
   const isText = clip?.kind === "text" && !several;
-  const isImage = clip?.kind === "image" && !several;
+  const isFile = clip?.kind === "file" && !several;
+  // A copied image file offers what a copied image does.
+  const isImage = (clip?.kind === "image" || (isFile && clip.fileType === "image")) && !several;
   byId("paste-clip").textContent = several ? `${picked.length}件を貼り付け` : "貼り付け";
-  for (const id of ["edit-clip", "clip-more-button"]) byId(id).hidden = several;
+  byId("edit-clip").hidden = several || (isFile && !isImage);
+  byId("clip-more-button").hidden = several;
   for (const id of ["clean-button", "prompt-button"]) byId(id).hidden = !isText && !several;
   for (const id of ["translate", "quick-note", "formats-button"]) byId(id).hidden = !isText;
-  for (const id of ["ocr", "paste-path", "open-paint"]) byId(id).hidden = !isImage;
+  for (const id of ["ocr", "open-paint"]) byId(id).hidden = !isImage;
+  byId("paste-path").hidden = !isImage && !isFile;
+  byId("open-file").hidden = !isFile || clip.fileType === "program";
+  byId("read-file").hidden = !isFile || clip.fileType !== "text";
+  byId("show-file").hidden = !isFile;
   byId("quick-note").disabled = byId("editor-note").disabled = savingNotes;
   byId("formats-button").disabled = !byId("output-format").options.length;
   byId("paste-in-order").hidden = !several;
@@ -242,7 +255,7 @@ function updateActions() {
   quickMath.textContent = (data?.kind === "table" ? "合計" : "答え") + "をコピー";
   quickMath.title = value == null ? "" : String(value);
   // At most one of calculation, path, link, JSON and Markdown is offered.
-  const path = isText && !data ? convertPaths(clip.text) : null;
+  const path = isText && !data ? convertPaths(clip.text) : isFile ? convertPaths(clip.path) : null;
   byId("convert-path").hidden = !path;
   byId("convert-path").textContent = path ? path.target + "のパスにする" : "";
   byId("open-link").hidden = !isText || Boolean(data) || !isLink(clip.text);
@@ -252,8 +265,8 @@ function updateActions() {
   byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
-  byId("ocr").disabled = clip?.kind !== "image" || running.has("ocr");
-  byId("open-paint").disabled = clip?.kind !== "image";
+  byId("ocr").disabled = !isImage || running.has("ocr");
+  byId("open-paint").disabled = !isImage;
 }
 
 function closeTags() {
@@ -281,9 +294,10 @@ function selectClip(id, scroll = false, explicit = false) {
   else historyList.removeAttribute("aria-activedescendant");
 
   const clip = selectedClip();
-  const previewKey = clip?.kind === "image" && !picked.length ? clip.id : null;
+  const previewKey = (clip?.kind === "image" || clip?.fileType === "image") && !picked.length ? clip.id : null;
   if (!details.hidden && (previewKey !== preview.dataset.image || !previewKey)) {
-    preview.textContent = picked.length ? pickedTexts().join("\n\n") : clip?.kind === "text" ? clip.text : "";
+    preview.textContent = picked.length ? pickedTexts().join("\n\n") : clip?.kind === "text" ? clip.text :
+      clip?.kind === "file" && !previewKey ? clip.path : "";
     preview.dataset.image = previewKey ?? "";
     details.classList.toggle("image-details", Boolean(previewKey));
     if (previewKey) {
@@ -328,18 +342,19 @@ function renderHistory(preferredId = selectedId) {
   historyList.replaceChildren();
   const empty = byId("empty-history");
   empty.textContent = clips.length ? "条件に一致するコピーがありません。「絞り込み」の「最新へ」で条件を解除できます。" :
-    "他のアプリでコピーしたテキストや画像がここに並びます。";
+    "他のアプリでコピーしたテキストや画像、ファイルがここに並びます。";
   empty.hidden = Boolean(visibleClips.length);
   for (const clip of visibleClips) {
     const row = document.createElement("div");
     row.className = "clip";
     row.id = "clip-" + clip.id;
     row.dataset.id = clip.id;
-    row.dataset.kind = clip.kind;
+    row.dataset.kind = clip.fileType === "image" ? "image" : clip.kind;
     row.setAttribute("role", "option");
     const heading = document.createElement("span");
     heading.className = "clip-heading";
-    heading.textContent = (clip.source ?? (clip.kind === "image" ? "画像" : "テキスト")) + (clip.pinned ? " • ピン留め" : "");
+    heading.textContent = (clip.source ?? (clip.kind === "image" ? "画像" : clip.kind === "file" ?
+      FILE_LABELS[clip.fileType] ?? "ファイル" : "テキスト")) + (clip.pinned ? " • ピン留め" : "");
     if (clip.secret) {
       const mark = document.createElement("span");
       mark.className = "clip-secret";
@@ -349,12 +364,14 @@ function renderHistory(preferredId = selectedId) {
     }
     const body = document.createElement("span");
     body.className = "clip-body";
-    if (clip.kind === "image") {
+    if (clip.kind === "image" || clip.fileType === "image") {
       const thumbnail = new Image();
-      thumbnail.alt = "コピーした画像";
+      thumbnail.alt = clip.kind === "file" ? fileName(clip.path) : "コピーした画像";
       thumbnail.dataset.clipId = clip.id;
       body.append(thumbnail);
       thumbnails.observe(thumbnail);
+    } else if (clip.kind === "file") {
+      body.textContent = fileName(clip.path);
     } else {
       body.textContent = clip.text.length > 220 ? clip.text.slice(0, 220) + "…" : clip.text;
     }
@@ -370,7 +387,7 @@ function renderHistory(preferredId = selectedId) {
       }
       historyList.focus({ preventScroll: true });
     };
-    row.title = "ダブルクリックで編集";
+    row.title = clip.kind === "file" ? clip.path : "ダブルクリックで編集";
     row.ondblclick = perform((event) => event.ctrlKey || event.metaKey ? undefined : editClip(clip));
     historyList.append(row);
   }
@@ -449,11 +466,19 @@ byId("pin").onclick = perform(() => {
 byId("delete-clip").onclick = perform(() => request(api.deleteClip(selectedId)));
 byId("paste-clip").onclick = perform(pasteSelected);
 byId("convert-path").onclick = perform(() => {
-  const { target, text } = convertPaths(selectedClip().text);
+  const clip = selectedClip();
+  const { target, text } = convertPaths(clip.kind === "file" ? clip.path : clip.text);
   return editOrPaste({ converted: text }, target + "のパスにしました。");
 });
 byId("paste-path").onclick = perform(async () =>
-  editOrPaste({ converted: await request(api.getImagePath(selectedId)) }, "画像のパスにしました。"));
+  editOrPaste({ converted: await request(api.getImagePath(selectedId)) }, "パスにしました。"));
+byId("open-file").onclick = perform(() => request(api.openFile(selectedId)));
+byId("show-file").onclick = perform(() => request(api.showFile(selectedId)));
+byId("read-file").onclick = perform(async () => {
+  const clip = await request(api.readFile(selectedId));
+  await refresh(clip.id);
+  status("ファイルの中身を一覧に追加しました。");
+});
 byId("paste-in-order").onclick = perform(async () => {
   const ids = picked;
   picked = [];
@@ -680,7 +705,7 @@ byId("prompt-form").onsubmit = perform(async (event) => {
 });
 
 async function editClip(clip) {
-  if (clip?.kind === "image") return request(api.annotate(clip.id));
+  if (clip?.kind === "image" || clip?.fileType === "image") return request(api.annotate(clip.id));
   if (clip?.kind !== "text") return;
   byId("stdin").value = clip.text;
   byId("output-format").value = "raw";

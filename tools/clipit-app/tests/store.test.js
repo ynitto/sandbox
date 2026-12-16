@@ -208,3 +208,20 @@ test("broken Promise placeholders do not discard valid saved clips or notes", ()
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a copied file persists with its path and type, and copying it again moves it to the front", (t) => {
+  const store = temporaryStore(t);
+  const file = path.join(os.tmpdir(), "見積.pdf");
+  const first = store.addFile(file, "other");
+  store.addText("間のコピー");
+  const again = store.addFile(file, "other");
+  assert.equal(again.id, first.id);
+  assert.equal(store.clips.length, 2);
+  store.updateClip(first.id, { path: "/elsewhere", fileType: "program", pinned: true });
+  const [saved] = new Store(store.directory).clips;
+  assert.equal(saved.kind, "file");
+  assert.equal(saved.path, file);
+  assert.equal(saved.fileType, "other");
+  assert.equal(saved.pinned, true);
+  assert.throws(() => store.addFile("", "other"), /パスが無効/);
+});
