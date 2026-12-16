@@ -20,7 +20,7 @@ const { encodePanelState } = require("./panel-state");
 const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
 const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
-const { existingPaths, readTextFile } = require("./file-clip");
+const { existingPaths, fileType, readTextFile } = require("./file-clip");
 const { textHtml, imageFileName } = require("./paste-forms");
 
 // Leave the common paste-as-plain-text key to the foreground application.
@@ -519,7 +519,7 @@ function start() {
     handle("clips:open-file", async ({ id }) => {
       const clip = fileClip(id);
       // Opening a program runs it, which a click in a clipboard list should never do.
-      if (clip.fileType === "program") throw new Error("プログラムは開きません。「フォルダで表示」から開いてください。");
+      if (clip.fileType === "program" || fileType(clip.path) === "program") throw new Error("プログラムは開きません。「フォルダで表示」から開いてください。");
       if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
       const failure = await shell.openPath(clip.path);
       if (failure) throw new Error(failure);

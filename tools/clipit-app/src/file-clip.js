@@ -16,7 +16,7 @@ const TEXT = new Set([
 // Opening these runs them, so ClipIt only shows them in their folder.
 const PROGRAM = new Set([
   ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".wsf", ".wsh", ".msi", ".msp", ".scr",
-  ".lnk", ".url", ".hta", ".cpl", ".jar", ".reg", ".app", ".command", ".sh", ".pkg",
+  ".lnk", ".url", ".hta", ".cpl", ".jar", ".reg", ".command", ".sh", ".pkg",
 ]);
 // Larger text files are opened in their own application instead.
 const MAX_TEXT_BYTES = 1024 * 1024;
@@ -28,7 +28,8 @@ function parseUriList(text) {
     const uri = line.trim();
     if (!uri || uri.startsWith("#") || !/^file:/i.test(uri)) continue;
     try {
-      paths.push(fileURLToPath(uri));
+      const file = fileURLToPath(uri);
+      if (!file.includes("\0")) paths.push(file);
     } catch {
       // A malformed entry is skipped; the others are still files.
     }
@@ -42,12 +43,14 @@ function toUriList(paths) {
 
 // "folder", "image", "text", "program" or "other". A file that cannot be read is typed by its name.
 function fileType(file, stat = fs.statSync) {
+  const extension = path.extname(file).toLowerCase();
+  // macOS application bundles are directories that launch on open.
+  if (extension === ".app") return "program";
   try {
     if (stat(file).isDirectory()) return "folder";
   } catch {
     // Gone or unreadable: the name still tells what it was.
   }
-  const extension = path.extname(file).toLowerCase();
   if (PROGRAM.has(extension)) return "program";
   if (IMAGE.has(extension)) return "image";
   if (TEXT.has(extension)) return "text";
