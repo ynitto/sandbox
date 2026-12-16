@@ -636,6 +636,11 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
 
 wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault に `agent/` を用意します。
 雛形はリポジトリの [サンプル](../../docs/guides/personal-agent/obsidian-frontend/agent/) から不足分だけをコピーします。
+`.obsidian/` がある場合は既存設定を優先し、プロパティ型と「今日」「判定待ち」のブックマークを補います。
+導入済みのプラグインに限り、QuickAdd の「依頼を書く」「スレッドを始める」と空いているホットキー
+（順に Mod+Alt+R、Mod+Alt+T）、Templater のテンプレートフォルダと依頼・スレッドの割当を追加します。
+Templater のファイル作成時の自動実行は有効化しません。プラグインなしでも frontmatter を直接編集できます。
+
 初期配置コマンドはリポジトリ側で実行してください。同期や Obsidian CLI は不要です。
 
 ```text

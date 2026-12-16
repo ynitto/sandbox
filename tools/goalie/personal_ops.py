@@ -465,7 +465,11 @@ def doctor(args):
 
     import obsidian_frontend
     if (hub / obsidian_frontend.CONFIG).exists():
-        check("Obsidian agent", "Vault の権限を確認し wizard を再実行", lambda: obsidian_frontend.doctor(hub))
+        def check_obsidian():
+            for warning in obsidian_frontend.doctor(hub):
+                print(f"警告 Obsidian — {warning}")
+
+        check("Obsidian agent", "Vault の権限を確認し wizard を再実行", check_obsidian)
     settings = {}
 
     def read_settings():

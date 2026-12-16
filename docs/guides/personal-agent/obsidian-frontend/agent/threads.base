@@ -5,7 +5,7 @@ filters:
 formulas:
   unread: 'if(replied_at, if(seen_at, date(replied_at) > date(seen_at), true), false)'
   stale: 'if(status == "送信待ち" || status == "実行中", date(updated_at) < now() - "1h", false)'
-  shown_status: 'if(formula.stale, "状況未確認", status)'
+  shown_status: 'if(formula.stale, "⚠ 状況未確認", status)'
 properties:
   note.updated_at:
     displayName: "最終更新"
