@@ -233,7 +233,7 @@ function updateActions() {
   byId("paste-path").hidden = !isImage && !isFile;
   byId("open-file").hidden = !isFile || clip.fileType === "program";
   byId("read-file").hidden = !isFile || clip.fileType !== "text";
-  byId("show-file").hidden = !isFile;
+  byId("show-file").hidden = byId("copy-file-name").hidden = !isFile;
   byId("quick-note").disabled = byId("editor-note").disabled = savingNotes;
   byId("formats-button").disabled = !byId("output-format").options.length;
   byId("paste-in-order").hidden = !several;
@@ -473,6 +473,13 @@ byId("convert-path").onclick = perform(() => {
 byId("paste-path").onclick = perform(async () =>
   editOrPaste({ converted: await request(api.getImagePath(selectedId)) }, "パスにしました。"));
 byId("open-file").onclick = perform(() => request(api.openFile(selectedId)));
+byId("copy-file-name").onclick = perform(async () => {
+  const clip = selectedClip();
+  if (!clip || clip.kind !== "file" || picked.length) return;
+  await request(api.copyFileName(clip.id));
+  closePopover("clip-more");
+  status("名前をコピーしました。");
+});
 byId("show-file").onclick = perform(() => request(api.showFile(selectedId)));
 byId("read-file").onclick = perform(async () => {
   const clip = await request(api.readFile(selectedId));
