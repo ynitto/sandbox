@@ -16,6 +16,7 @@ function encodePanelState({ clips, notes, prompts, expireDays, latestCapture, no
       id: clip.id,
       kind: clip.kind,
       ...(clip.kind === "text" ? { text: clip.text } : {}),
+      ...(clip.kind === "file" ? { path: clip.path, fileType: clip.fileType } : {}),
       ...(clip.html ? { hasHtml: true } : {}),
       ...(clip.kind === "text" && isSecret(clip) ? { secret: true } : {}),
       ...(clip.source ? { source: clip.source } : {}),

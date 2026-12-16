@@ -20,3 +20,4 @@ require("./mask-paths.test");
 require("./search.test");
 require("./diff.test");
 require("./bug-report.test");
+require("./file-clip.test");

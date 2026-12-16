@@ -1,10 +1,15 @@
 "use strict";
 
 const { createHash } = require("node:crypto");
+const { FILE_LIST_TYPE, parseUriList, toUriList, fileType: typeOfFile } = require("./file-clip");
 
 function textKey(text) {
   // Windows can normalize LF to CRLF when the clipboard is written.
   return "text:" + text.replaceAll("\r\n", "\n");
+}
+
+function filesKey(paths) {
+  return "files:" + paths.join("\n");
 }
 
 function imageKey(image) {
@@ -46,6 +51,17 @@ async function readHtml(clipboard) {
   return null;
 }
 
+// The paths of copied files, or null when no file is on the clipboard.
+async function readFiles(clipboard) {
+  if (!await clipboard.has(FILE_LIST_TYPE)) return null;
+  for (const item of await clipboard.read()) {
+    if (!item.types.includes(FILE_LIST_TYPE)) continue;
+    const paths = parseUriList(await (await item.getType(FILE_LIST_TYPE)).text());
+    return paths.length ? paths : null;
+  }
+  return null;
+}
+
 async function readImage(clipboard, nativeImage) {
   let failure;
   const items = await clipboard.read();
@@ -65,7 +81,7 @@ async function readImage(clipboard, nativeImage) {
   return null;
 }
 
-function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }) {
+function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, fileType = typeOfFile }) {
   let key = null;
   let tail = Promise.resolve();
 
@@ -83,6 +99,25 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }
       return typeof text === "string" && !await isPrivate(clipboard) ? text : "";
     }),
     capture: () => enqueue(async () => {
+      // Explorer and Finder also put the file names or icons on the clipboard, so files are read first.
+      let paths = null;
+      try {
+        paths = await readFiles(clipboard);
+      } catch {
+        // The text or image below may still be readable.
+      }
+      if (paths) {
+        const next = filesKey(paths);
+        if (next === key) return null;
+        if (await isPrivate(clipboard)) {
+          key = null;
+          return null;
+        }
+        // Several files are kept as the list of their paths, like a copied list of paths.
+        const clip = paths.length === 1 ? store.addFile(paths[0], fileType(paths[0])) : store.addText(paths.join("\n"));
+        key = next;
+        return clip;
+      }
       let text;
       let textError;
       try {
@@ -120,6 +155,17 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem }
       const clip = store.addImage(image.toPNG());
       key = next;
       return clip;
+    }),
+    // Pasted into a folder this is the file itself; into a text field, its path.
+    writeFiles: (paths) => enqueue(async () => {
+      if (!Array.isArray(paths) || !paths.length || !paths.every((file) => typeof file === "string" && file)) {
+        throw new TypeError("コピーするファイルが無効です。");
+      }
+      await clipboard.write([new ClipboardItem({
+        [FILE_LIST_TYPE]: new Blob([toUriList(paths)], { type: FILE_LIST_TYPE }),
+        "text/plain": new Blob([paths.join("\n")], { type: "text/plain" }),
+      })]);
+      key = filesKey(paths);
     }),
     write: (text, image, html) => enqueue(async () => {
       if (image) {

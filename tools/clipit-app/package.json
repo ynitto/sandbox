@@ -1,7 +1,7 @@
 {
   "name": "clipit-app",
   "private": true,
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "クリップボード、メモ、計算、翻訳をまとめたデスクトップツール ClipIt",
   "main": "src/main.js",
   "scripts": {

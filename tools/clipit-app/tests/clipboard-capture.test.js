@@ -132,7 +132,11 @@ test("text replaced while its marks are checked is not saved", async () => {
   const { capture, clipboard, clips } = fixture();
   let text = "password";
   clipboard.readText = async () => text;
-  clipboard.has = async () => { text = "ordinary"; return false; };
+  // The check for copied files comes before the text is read.
+  clipboard.has = async (type) => {
+    if (type !== "text/uri-list") text = "ordinary";
+    return false;
+  };
   assert.equal(await capture.capture(), null);
   assert.deepEqual(clips, []);
   assert.equal((await capture.capture()).data, "ordinary");
@@ -164,4 +168,66 @@ test("an unexpected object does not become a text clip or a clipboard write", as
   await assert.rejects(capture.capture(), /形式が不正/);
   await assert.rejects(capture.write({}), /文字列が無効/);
   assert.deepEqual(clips, []);
+});
+
+function filesItem(paths) {
+  const list = paths.map((file) => require("node:url").pathToFileURL(file).href).join("\r\n") + "\r\n";
+  return new ClipboardItem({ "text/uri-list": new Blob([list], { type: "text/uri-list" }) });
+}
+
+function withFiles(fixtureResult) {
+  fixtureResult.store.addFile = (data, fileType) => {
+    const clip = { kind: "file", path: data, fileType };
+    fixtureResult.clips.unshift(clip);
+    return clip;
+  };
+  return fixtureResult;
+}
+
+test("one copied file becomes a file entry even when the file name is also offered as text", async () => {
+  const { capture, clipboard, clips } = withFiles(fixture());
+  const file = require("node:path").join(require("node:os").tmpdir(), "報告.json");
+  clipboard.has = async (type) => type === "text/uri-list";
+  clipboard.read = async () => [filesItem([file])];
+  clipboard.readText = async () => "報告.json";
+  const clip = await capture.capture();
+  assert.equal(clip.kind, "file");
+  assert.equal(clip.path, file);
+  assert.equal(clip.fileType, "text");
+  assert.equal(await capture.capture(), null);
+  assert.equal(clips.length, 1);
+});
+
+test("several copied files become the list of their paths", async () => {
+  const { capture, clipboard, clips } = withFiles(fixture());
+  const { join } = require("node:path");
+  const files = [join(require("node:os").tmpdir(), "a.txt"), join(require("node:os").tmpdir(), "b c.png")];
+  clipboard.has = async (type) => type === "text/uri-list";
+  clipboard.read = async () => [filesItem(files)];
+  assert.deepEqual(await capture.capture(), { kind: "text", data: files.join("\n") });
+  assert.equal(await capture.capture(), null);
+  assert.equal(clips.length, 1);
+});
+
+test("copied files marked private are not recorded", async () => {
+  const { capture, clipboard, clips } = withFiles(fixture());
+  clipboard.has = async () => true;
+  clipboard.read = async () => [filesItem([require("node:os").tmpdir() + "/secret.txt"])];
+  assert.equal(await capture.capture(), null);
+  assert.equal(clips.length, 0);
+});
+
+test("a file pasted back is written as files and its path, and is not recorded again", async () => {
+  const { capture, clipboard, clips } = withFiles(fixture());
+  const file = require("node:path").join(require("node:os").tmpdir(), "見積 1.pdf");
+  clipboard.write = async (items) => {
+    assert.deepEqual(items[0].types, ["text/uri-list", "text/plain"]);
+    assert.equal(await (await items[0].getType("text/plain")).text(), file);
+    clipboard.has = async (type) => type === "text/uri-list";
+    clipboard.read = async () => items;
+  };
+  await capture.writeFiles([file]);
+  assert.equal(await capture.capture(), null);
+  assert.equal(clips.length, 0);
+  await assert.rejects(capture.writeFiles([]), /ファイルが無効/);
 });

@@ -38,7 +38,8 @@ class Store {
             !Array.isArray(clips) || !clips.every((clip) =>
               typeof clip?.id === "string" &&
               (clip.kind === "image" || (clip.kind === "text" &&
-                (typeof clip.text === "string" || isBrokenClipboardText(clip)))) &&
+                (typeof clip.text === "string" || isBrokenClipboardText(clip))) ||
+                (clip.kind === "file" && typeof clip.path === "string" && typeof clip.fileType === "string")) &&
               Array.isArray(clip.tags) && clip.tags.every((tag) => typeof tag === "string")) ||
             !Array.isArray(notes) || !notes.every((note) =>
               typeof note?.text === "string" && typeof note.checked === "boolean") ||
@@ -102,6 +103,12 @@ class Store {
     return this.#add("text", html ? { text, html } : { text }, (clip) => clip.text === text);
   }
 
+  // fileType is what file-clip.js#fileType made of it when it was copied.
+  addFile(filePath, fileType) {
+    if (typeof filePath !== "string" || !filePath) throw new TypeError("保存するファイルのパスが無効です。");
+    return this.#add("file", { path: filePath, fileType }, (clip) => clip.path === filePath);
+  }
+
   addImage(pngBuffer) {
     const sha256 = createHash("sha256").update(pngBuffer).digest("hex");
     return this.#add("image", { sha256 }, (clip) => {
@@ -153,8 +160,8 @@ class Store {
   }
 
   updateClip(id, changes) {
-    // id / kind / sha256 は画像ファイルや重複判定と結びつくため変更させない。
-    const { id: _id, kind: _kind, sha256: _sha256, ...safe } = changes;
+    // id / kind / sha256 / path は画像ファイルや重複判定と結びつくため変更させない。
+    const { id: _id, kind: _kind, sha256: _sha256, path: _path, fileType: _fileType, ...safe } = changes;
     // An old copy must not expire the moment it is unpinned.
     if (safe.pinned === false) safe.copiedAt = this.#now();
     this.#save(this.clips.map((clip) => clip.id === id ? { ...clip, ...safe } : clip), this.notes);

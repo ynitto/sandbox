@@ -20,6 +20,7 @@ const { encodePanelState } = require("./panel-state");
 const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
 const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
+const { readTextFile } = require("./file-clip");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -119,8 +120,8 @@ function start() {
     else showPanel();
   }
 
-  function writeClipboard(text, image, html) {
-    return clipboardCapture.write(text, image, html);
+  function writeClipboard(text, image, html, files) {
+    return files ? clipboardCapture.writeFiles(files) : clipboardCapture.write(text, image, html);
   }
 
   function captureClipboard() {
@@ -242,8 +243,10 @@ function start() {
     return clip;
   }
 
+  // A copied image file is read where it is; it is not copied into ClipIt.
   function imagePath(id) {
     const clip = clipById(id);
+    if (clip.kind === "file" && clip.fileType === "image") return clip.path;
     if (clip.kind !== "image" || !/^[a-f0-9]{32}$/i.test(clip.id)) {
       throw new Error("画像のコピーが見つかりません。");
     }
@@ -265,9 +268,11 @@ function start() {
       annotation.focus();
       return;
     }
-    const png = fs.readFileSync(sourcePath);
-    const image = nativeImage.createFromBuffer(png);
+    // A copied image file can be a JPEG or another format; the editor works on PNG.
+    let png = clipById(id).kind === "file" ? null : fs.readFileSync(sourcePath);
+    const image = png ? nativeImage.createFromBuffer(png) : nativeImage.createFromPath(sourcePath);
     if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
+    png ??= image.toPNG();
     const dimensions = image.getSize();
     if (dimensions.width * dimensions.height > 32_000_000) {
       throw new Error("注釈を付けられる画像は3200万画素までです。");
@@ -371,7 +376,13 @@ function start() {
       notify();
       return clip;
     });
-    handle("clips:image", ({ id }) => fs.readFileSync(imagePath(id)).toString("base64"));
+    handle("clips:image", ({ id }) => {
+      const file = imagePath(id);
+      if (clipById(id).kind !== "file") return fs.readFileSync(file).toString("base64");
+      const image = nativeImage.createFromPath(file);
+      if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
+      return image.toPNG().toString("base64");
+    });
     handle("clips:annotate", ({ id }) => openAnnotation(id));
     handle("clips:thumbnail", ({ id }) => {
       const image = nativeImage.createFromPath(imagePath(id));
@@ -424,6 +435,7 @@ function start() {
       }
       return makeBugReport([...new Set(ids)].map((id) => {
         const clip = clipById(id);
+        if (clip.kind === "file") return clip.path;
         if (clip.kind !== "text") throw new Error("画像は準備した報告に別途貼り付けてください。");
         return clip.text;
       }));
@@ -451,7 +463,8 @@ function start() {
       return editText([text], { cleaner, prompt });
     });
     handle("clips:image-path", ({ id }) => {
-      const file = imagePath(id);
+      const clip = clipById(id);
+      const file = clip.kind === "file" ? clip.path : imagePath(id);
       return /\s/.test(file) ? `"${file}"` : file;
     });
     handle("clips:paste-in-order", ({ ids }) => {
@@ -466,6 +479,30 @@ function start() {
       return pasteByKey();
     });
     handle("clips:html", ({ id }) => clipById(id).html ?? "");
+    const fileClip = (id) => {
+      const clip = clipById(id);
+      if (clip.kind !== "file") throw new Error("ファイルのコピーが見つかりません。");
+      return clip;
+    };
+    handle("clips:open-file", async ({ id }) => {
+      const clip = fileClip(id);
+      // Opening a program runs it, which a click in a clipboard list should never do.
+      if (clip.fileType === "program") throw new Error("プログラムは開きません。「フォルダで表示」から開いてください。");
+      if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
+      const failure = await shell.openPath(clip.path);
+      if (failure) throw new Error(failure);
+    });
+    handle("clips:show-file", ({ id }) => {
+      const clip = fileClip(id);
+      if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
+      shell.showItemInFolder(clip.path);
+    });
+    // The contents become a text copy of their own, which offers what any copied text does.
+    handle("clips:read-file", ({ id }) => {
+      const clip = fileClip(id);
+      if (clip.fileType !== "text") throw new Error("中身を取り込めるのはテキストファイルだけです。");
+      return addText(readTextFile(clip.path));
+    });
     handle("clips:open-link", ({ id }) => {
       const link = new URL(clipById(id).text.trim());
       if (!["http:", "https:"].includes(link.protocol)) throw new Error("開けるのは http と https のリンクだけです。");
@@ -497,7 +534,10 @@ function start() {
       queue = null;
       pasting = true;
       try {
-        if (clip.kind === "image" && !edited) {
+        if (clip.kind === "file" && !edited) {
+          if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
+          await writeClipboard(null, null, null, [clip.path]);
+        } else if (clip.kind === "image" && !edited) {
           const image = nativeImage.createFromPath(imagePath(clip.id));
           if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
           await writeClipboard(null, image);

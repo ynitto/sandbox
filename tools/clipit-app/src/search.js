@@ -13,7 +13,8 @@
 
   // These words also find copies by what they are, besides copies that contain the word.
   const KINDS = new Map([
-    ["画像", (clip) => clip.kind === "image"],
+    ["画像", (clip) => clip.kind === "image" || clip.fileType === "image"],
+    ["ファイル", (clip) => clip.kind === "file"],
     ["リンク", (clip) => /https?:\/\//i.test(clip.text ?? "")],
     ["今日", (clip, now) => isOnDay(clip.copiedAt, now, 0)],
     ["昨日", (clip, now) => isOnDay(clip.copiedAt, now, 1)],
@@ -21,7 +22,7 @@
 
   const keys = new WeakMap();
   function keyOf(clip) {
-    if (!keys.has(clip)) keys.set(clip, searchKey([clip.text ?? "", clip.source ?? "", ...clip.tags].join(" ")));
+    if (!keys.has(clip)) keys.set(clip, searchKey([clip.text ?? clip.path ?? "", clip.source ?? "", ...clip.tags].join(" ")));
     return keys.get(clip);
   }
 

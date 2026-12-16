@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
+const { pathToFileURL } = require("node:url");
 const { Store } = require("../src/store");
 
 // The helper runs only on Windows and macOS. Pin a platform without it so that the
@@ -44,6 +45,9 @@ for (const available of [true, false]) {
     let api;
     let text = "";
     let png;
+    let files = [];
+    let written;
+    const openedFiles = [];
     let visible = false;
     let committedText;
     let tooltip;
@@ -126,17 +130,28 @@ for (const available of [true, false]) {
           getDisplayMatching: () => display,
         },
         clipboard: {
-          has: async () => false,
+          has: async (type) => type === "text/uri-list" && files.length > 0,
           readText: async () => text,
-          read: async () => png ? [{
+          read: async () => files.length ? [{
+            types: ["text/uri-list"],
+            getType: async () => new Blob([files.map((file) => pathToFileURL(file).href).join("\r\n")]),
+          }] : png ? [{
             types: ["image/png"],
             getType: async () => new Blob([png], { type: "image/png" }),
           }] : [],
+          write: async (items) => {
+            written = items;
+            committedText = await (await items[0].getType("text/plain")).text();
+          },
           writeText: async (value) => {
             await new Promise(setImmediate);
             assert.equal(typeof value, "string");
             committedText = value;
           },
+        },
+        ClipboardItem: class {
+          constructor(items) { this.items = items; this.types = Object.keys(items); }
+          async getType(type) { return this.items[type]; }
         },
         ipcMain: { handle: register },
         nativeImage: {
@@ -160,7 +175,11 @@ for (const available of [true, false]) {
           else cleanPaste = callback;
           return true;
         } },
-        shell: { openExternal: async (url) => { opened.push(url); } },
+        shell: {
+          openExternal: async (url) => { opened.push(url); },
+          openPath: async (file) => { openedFiles.push(["open", file]); return ""; },
+          showItemInFolder: (file) => { openedFiles.push(["show", file]); },
+        },
         dialog: { showErrorBox: (_, message) => assert.fail(message) },
       },
     }, { setInterval: (fn) => { poll = fn; } });
@@ -287,6 +306,51 @@ for (const available of [true, false]) {
         assert.equal((await api.openLink(clip.id)).ok, false);
       }
       assert.equal(opened.length, 1);
+    });
+
+    if (available) await t.test("copied files are listed, pasted back as files and never run", async () => {
+      const report = path.join(dir, "報告.json");
+      const program = path.join(dir, "setup.exe");
+      fs.writeFileSync(report, "{\"件数\":3}\n");
+      fs.writeFileSync(program, "MZ");
+      files = [report];
+      poll();
+      await new Promise(setImmediate);
+      const [copied] = (await api.getState()).clips;
+      assert.deepEqual([copied.kind, copied.path, copied.fileType], ["file", report, "text"]);
+
+      const contents = await api.readFile(copied.id);
+      assert.equal(contents.text, "{\"件数\":3}\n");
+      await api.openFile(copied.id);
+      assert.equal(await api.getImagePath(copied.id), report.includes(" ") ? `"${report}"` : report);
+
+      visible = true;
+      text = report; // hide() checks that this reached the clipboard.
+      await api.paste(copied.id);
+      assert.deepEqual(written[0].types, ["text/uri-list", "text/plain"]);
+      assert.equal(await (await written[0].getType("text/uri-list")).text(), pathToFileURL(report).href + "\r\n");
+      poll();
+      await new Promise(setImmediate);
+      assert.equal((await api.getState()).clips[0].id, contents.id);
+
+      files = [program];
+      poll();
+      await new Promise(setImmediate);
+      const [exe] = (await api.getState()).clips;
+      assert.equal(exe.fileType, "program");
+      assert.match((await api.openFile(exe.id)).error, /プログラムは開きません/);
+      await api.showFile(exe.id);
+      assert.deepEqual(openedFiles, [["open", report], ["show", program]]);
+      assert.match((await api.readFile(exe.id)).error, /テキストファイルだけ/);
+
+      files = [report, program];
+      poll();
+      await new Promise(setImmediate);
+      const [list] = (await api.getState()).clips;
+      assert.deepEqual([list.kind, list.text], ["text", `${report}\n${program}`]);
+      files = [];
+      visible = true;
+      text = "";
     });
 
     if (available) await t.test("Ctrl+F8 cleans and pastes the current copy without opening the panel", async () => {
