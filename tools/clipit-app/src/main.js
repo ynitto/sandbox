@@ -21,6 +21,7 @@ const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean
 const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
 const { existingPaths, readTextFile } = require("./file-clip");
+const { textHtml, imageFileName } = require("./paste-forms");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -122,6 +123,20 @@ function start() {
 
   function writeClipboard(text, image, html) {
     return clipboardCapture.write(text, image, html);
+  }
+
+  // A copy of a stored image under a readable name, for pasting into a folder; the stored file keeps its id.
+  function imageCopyFile(clip) {
+    const folder = path.join(app.getPath("temp"), "clipit-images");
+    fs.mkdirSync(folder, { recursive: true });
+    const name = imageFileName(clip.copiedAt);
+    // Only the latest copy is on the clipboard, so earlier ones are no longer needed.
+    for (const old of fs.readdirSync(folder)) {
+      if (old !== name) fs.rmSync(path.join(folder, old), { force: true });
+    }
+    const file = path.join(folder, name);
+    fs.copyFileSync(imagePath(clip.id), file);
+    return file;
   }
 
   // What a copied file is pasted as besides the file itself: an image file also as its image,
@@ -561,9 +576,11 @@ function start() {
         } else if (clip.kind === "image" && !edited) {
           const image = nativeImage.createFromPath(imagePath(clip.id));
           if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
-          await writeClipboard(null, image);
+          // A folder takes the image as a PNG file named for when it was copied, anything else the image.
+          await clipboardCapture.writeFiles([imageCopyFile(clip)], { image, text: null });
         } else {
-          await writeClipboard(text, null, html);
+          // A lone address pastes as a link and a table's text as a table wherever formatting is read.
+          await writeClipboard(text, null, html ?? (edited ? undefined : textHtml(text)));
         }
         // A list entry could not show the formatting, so the source stays selected instead.
         const result = html ? clip : edited ? addText(text) : null;

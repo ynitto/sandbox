@@ -247,4 +247,7 @@ test("a file goes on the clipboard with its image and text forms for the target 
   assert.equal(await (await written.getType("image/png")).text(), "png");
   assert.equal(await capture.capture(), null);
   assert.equal(clips.length, 0);
+  // A stored image gives text fields nothing, not the path of ClipIt's own copy.
+  await capture.writeFiles([file], { image: bitmap(Buffer.from("png")), text: null });
+  assert.deepEqual(written.types, ["text/uri-list", "image/png"]);
 });
