@@ -3027,6 +3027,9 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
                 })
                 receipt["auto"] = auto
         if record["status"] == "pending":
+            max_pending = config.get("max_pending", 0)
+            if max_pending > 0 and sum(row.get("status") == "pending" for row in rows) >= max_pending:
+                return denied(f"承認待ちの提案が上限（{max_pending}件）に達しています")
             record["check"] = check_record("queued", proposal_digest(record), ts)
         write_json(path, record)
         return receipt

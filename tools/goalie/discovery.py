@@ -102,7 +102,10 @@ def parse_policy(policy: dict, goal: Path) -> dict:
     limit = _field(raw, "proposals_per_day", 5, int, label)
     if limit < 0:
         raise DiscoveryConfigError("discovery.proposals_per_day は 0 以上にしてください")
-    result = {"enabled": enabled, "proposals_per_day": limit}
+    max_pending = _field(raw, "max_pending", 0, int, label)
+    if max_pending < 0:
+        raise DiscoveryConfigError("discovery.max_pending は 0 以上にしてください")
+    result = {"enabled": enabled, "proposals_per_day": limit, "max_pending": max_pending}
     for key, default, allowed in (
         ("auto_execute", [], {"readonly", "small/local-write"}),
         ("require_approval", ["medium以上", "external"], {"medium以上", "external"}),

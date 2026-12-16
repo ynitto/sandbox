@@ -437,6 +437,7 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
     "enabled": true,
     "auto_execute": [],
     "proposals_per_day": 5,
+    "max_pending": 0,
     "require_approval": ["medium以上", "external"],
     "collectors": {
       "goalie": {"enabled": true, "paths": ["C:/work/goals/estimate"]},
@@ -455,6 +456,7 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 | `enabled` | boolean、`false` | 収集、評価、新規提案の受付、承認済み提案の新規登録を有効にする。停止中もキューの表示と登録済みの仕事の結果照合はできる |
 | `target_workspace` | パス、省略時は提案元ワークスペース | ワークスペースからの提案を仕事として登録・追記する先 |
 | `proposals_per_day` | 0 以上の整数、`5` | 目標単位の 1 日の受付上限。0 で新規受付と評価を止める。提案を受け付けた日で数える |
+| `max_pending` | 0 以上の整数、`0`（無制限） | 日次の受付上限とは別に、日をまたいで承認待ち（`pending`）の件数を制限する。上限に達すると承認待ちになる提案は受け付けず、ファイルも書かないため、空きができれば再評価で再提案できる。自動承認される提案は対象外 |
 | `auto_execute` | 文字列配列、`[]` | Phase 2 で有効。許可条件は `readonly` と `small/local-write`。前者はリスク、後者は規模とリスクの組で照合する |
 | `require_approval` | 文字列配列、`["medium以上", "external"]` | `medium以上` は `medium` と `large`、`external` はリスク区分との一致。自動承認の条件より優先する |
 | `check.enabled` | boolean、`false` | 提案の題・理由・出典の要約を Kiro に渡して事前チェックする。受け箱の `targets.json` で `engine_switch.stage_engines.proposal_evaluation` を `kiro` にし、Kiro の予算も設定する |

@@ -159,6 +159,7 @@ class DiscoveryTests(unittest.TestCase):
         config = discovery.parse_policy({}, self.goal)
         self.assertFalse(config["enabled"])
         self.assertEqual(config["proposals_per_day"], 5)
+        self.assertEqual(config["max_pending"], 0)
         self.assertEqual(config["auto_execute"], [])
         self.assertEqual(config["require_approval"], ["medium以上", "external"])
         self.assertEqual({name for name, source in config["collectors"].items() if source["enabled"]},
@@ -167,6 +168,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(self.harvest()[0], 0)
         self.assertFalse((self.goal / ".goalie").exists())
         for change in (None, {"enabled": 1}, {"proposals_per_day": True}, {"proposals_per_day": -1},
+                       {"max_pending": -1}, {"max_pending": True}, {"max_pending": 1.5},
                        {"auto_execute": ["unknown"]}, {"require_approval": [False]},
                        {"collectors": {"unknown": {}}}, {"collectors": {"plans": {"paths": "./"}}},
                        {"collectors": {"vault": {"mode": "wrong"}}}, {"routine_dir": []}):
@@ -1356,6 +1358,34 @@ class DiscoveryPhase2Tests(unittest.TestCase):
     def test_medium_readonly_is_approved_without_approval_rules(self):
         proposal = self.receive(size="medium", auto_execute=["readonly"], require_approval=[])
         self.assertEqual(proposal["status"], "approved")
+
+    def test_max_pending_allows_auto_approval_at_capacity(self):
+        self.policy["discovery"].update(max_pending=1, auto_execute=["readonly"])
+        self.save_policy()
+        self.harvest("a.md", "b.md", "c.md")
+        evaluation = self.evaluate()
+        self.finish_evaluation()
+        for i, label in enumerate(("a.md", "b.md", "c.md")):
+            self.outbox(evaluation, f"{i:02}.json", sources=[label], why=f"{label} の候補",
+                        size="medium" if i < 2 else "small")
+        self.call("act")
+
+        first, second, third = self.receipts()
+        self.assertEqual(first["result"], "accepted")
+        self.assertEqual((second["result"], second["why"]), ("denied", "承認待ちの提案が上限（1件）に達しています"))
+        self.assertEqual((third["result"], third["auto"]), ("accepted", "readonly"))
+        self.assertEqual({row["sources"][0]: row["status"] for row in goalie.proposal_queue(self.goal)},
+                         {"a.md": "pending", "c.md": "approved"})
+        self.assertEqual(len(list((self.folder / "proposals").glob("*.json"))), 2)
+
+    def test_pending_is_unlimited_by_default(self):
+        self.harvest("a.md", "b.md", "c.md")
+        evaluation = self.evaluate()
+        self.finish_evaluation()
+        for i, label in enumerate(evaluation["sources"]):
+            self.outbox(evaluation, f"{i:02}.json", sources=[label], why=f"{label} の候補")
+        self.call("act")
+        self.assertEqual([row["status"] for row in goalie.proposal_queue(self.goal)], ["pending"] * 3)
 
     def test_auto_approval_consumes_daily_quota(self):
         self.policy["discovery"].update(auto_execute=["readonly"], proposals_per_day=2)
