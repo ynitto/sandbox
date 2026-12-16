@@ -20,7 +20,7 @@ const { encodePanelState } = require("./panel-state");
 const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
 const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
-const { readTextFile } = require("./file-clip");
+const { existingPaths, readTextFile } = require("./file-clip");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -120,8 +120,25 @@ function start() {
     else showPanel();
   }
 
-  function writeClipboard(text, image, html, files) {
-    return files ? clipboardCapture.writeFiles(files) : clipboardCapture.write(text, image, html);
+  function writeClipboard(text, image, html) {
+    return clipboardCapture.write(text, image, html);
+  }
+
+  // What a copied file is pasted as besides the file itself: an image file also as its image,
+  // a text file's text field paste as its contents. Anything unreadable leaves only the file and its path.
+  function fileForms(clip) {
+    if (clip.fileType === "image") {
+      const image = nativeImage.createFromPath(clip.path);
+      return image.isEmpty() ? {} : { image };
+    }
+    if (clip.fileType === "text") {
+      try {
+        return { text: readTextFile(clip.path) };
+      } catch {
+        return {};
+      }
+    }
+    return {};
   }
 
   function captureClipboard() {
@@ -534,9 +551,13 @@ function start() {
       queue = null;
       pasting = true;
       try {
+        const listed = clip.kind === "text" && !edited ? existingPaths(clip.text) : null;
         if (clip.kind === "file" && !edited) {
           if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
-          await writeClipboard(null, null, null, [clip.path]);
+          await clipboardCapture.writeFiles([clip.path], fileForms(clip));
+        } else if (listed) {
+          // A list of paths pastes as the files into a folder, and as the same text anywhere else.
+          await clipboardCapture.writeFiles(listed, { text });
         } else if (clip.kind === "image" && !edited) {
           const image = nativeImage.createFromPath(imagePath(clip.id));
           if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");

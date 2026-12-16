@@ -54,6 +54,14 @@ function fileType(file, stat = fs.statSync) {
   return "other";
 }
 
+// The files a copied text names, one per line (quoted as Explorer does), when every one of them exists.
+function existingPaths(text, exists = fs.existsSync) {
+  if (text.length > 100_000) return null;
+  const lines = text.trim().split(/\r?\n/).map((line) => line.trim().replace(/^(["'])(.*)\1$/, "$2"));
+  if (lines.length > 1000) return null;
+  return lines.every((line) => line && path.isAbsolute(line) && exists(line)) ? lines : null;
+}
+
 function readTextFile(file, { readFile = fs.readFileSync, stat = fs.statSync } = {}) {
   if (stat(file).size > MAX_TEXT_BYTES) throw new Error("1MB を超えるファイルは取り込めません。「開く」で開いてください。");
   const data = readFile(file);
@@ -64,4 +72,4 @@ function readTextFile(file, { readFile = fs.readFileSync, stat = fs.statSync } =
   return text;
 }
 
-module.exports = { FILE_LIST_TYPE, MAX_TEXT_BYTES, parseUriList, toUriList, fileType, readTextFile };
+module.exports = { FILE_LIST_TYPE, MAX_TEXT_BYTES, parseUriList, toUriList, fileType, existingPaths, readTextFile };

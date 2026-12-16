@@ -308,7 +308,7 @@ for (const available of [true, false]) {
       assert.equal(opened.length, 1);
     });
 
-    if (available) await t.test("copied files are listed, pasted back as files and never run", async () => {
+    if (available) await t.test("copied files are listed, pasted in the form the target takes and never run", async () => {
       const report = path.join(dir, "報告.json");
       const program = path.join(dir, "setup.exe");
       fs.writeFileSync(report, "{\"件数\":3}\n");
@@ -324,8 +324,9 @@ for (const available of [true, false]) {
       await api.openFile(copied.id);
       assert.equal(await api.getImagePath(copied.id), report.includes(" ") ? `"${report}"` : report);
 
+      // A folder takes the file and a text field its contents.
       visible = true;
-      text = report; // hide() checks that this reached the clipboard.
+      text = "{\"件数\":3}\n"; // hide() checks that this reached the clipboard.
       await api.paste(copied.id);
       assert.deepEqual(written[0].types, ["text/uri-list", "text/plain"]);
       assert.equal(await (await written[0].getType("text/uri-list")).text(), pathToFileURL(report).href + "\r\n");
@@ -348,7 +349,20 @@ for (const available of [true, false]) {
       await new Promise(setImmediate);
       const [list] = (await api.getState()).clips;
       assert.deepEqual([list.kind, list.text], ["text", `${report}\n${program}`]);
+      // The list pastes as the same text, or as the files themselves into a folder.
       files = [];
+      visible = true;
+      text = list.text;
+      await api.paste(list.id);
+      assert.equal(await (await written[0].getType("text/uri-list")).text(),
+        [report, program].map((file) => pathToFileURL(file).href).join("\r\n") + "\r\n");
+      const missing = await api.addText(`${report}\n${path.join(dir, "消えた.txt")}`);
+      written = undefined;
+      visible = true;
+      text = missing.text;
+      await api.paste(missing.id);
+      assert.equal(written, undefined);
+      assert.equal(committedText, missing.text);
       visible = true;
       text = "";
     });

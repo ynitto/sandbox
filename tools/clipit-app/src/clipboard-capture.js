@@ -156,14 +156,16 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
       key = next;
       return clip;
     }),
-    // Pasted into a folder this is the file itself; into a text field, its path.
-    writeFiles: (paths) => enqueue(async () => {
+    // Every form goes on the clipboard at once, and the application pasted into takes the one it reads:
+    // a folder the files, an image editor the image, a text field the text (the paths unless given).
+    writeFiles: (paths, { text, image } = {}) => enqueue(async () => {
       if (!Array.isArray(paths) || !paths.length || !paths.every((file) => typeof file === "string" && file)) {
         throw new TypeError("コピーするファイルが無効です。");
       }
       await clipboard.write([new ClipboardItem({
         [FILE_LIST_TYPE]: new Blob([toUriList(paths)], { type: FILE_LIST_TYPE }),
-        "text/plain": new Blob([paths.join("\n")], { type: "text/plain" }),
+        "text/plain": new Blob([text ?? paths.join("\n")], { type: "text/plain" }),
+        ...(image && { "image/png": new Blob([image.toPNG()], { type: "image/png" }) }),
       })]);
       key = filesKey(paths);
     }),

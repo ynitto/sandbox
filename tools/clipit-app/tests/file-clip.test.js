@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { pathToFileURL } = require("node:url");
-const { parseUriList, toUriList, fileType, readTextFile } = require("../src/file-clip");
+const { parseUriList, toUriList, fileType, existingPaths, readTextFile } = require("../src/file-clip");
 const { encodePanelState } = require("../src/panel-state");
 const { searchClips } = require("../src/search");
 
@@ -26,6 +26,18 @@ test("files are typed by folder and extension, programs included", () => {
     ["shot.PNG", "image"], ["photo.jpeg", "image"], ["data.json", "text"], ["表.csv", "text"], ["README.md", "text"],
     ["setup.exe", "program"], ["run.bat", "program"], ["script.ps1", "program"], ["report.pdf", "other"], ["noext", "other"],
   ]) assert.equal(fileType(local(name), notFound), type, name);
+});
+
+test("a copied text is a list of files only when every line names one that exists", () => {
+  const a = local("a b.txt");
+  const b = local("c.png");
+  const exists = (file) => [a, b].includes(file);
+  assert.deepEqual(existingPaths(`${a}\r\n"${b}"\n`, exists), [a, b]);
+  assert.deepEqual(existingPaths(a, exists), [a]);
+  assert.equal(existingPaths(`${a}\n${local("gone.txt")}`, exists), null);
+  assert.equal(existingPaths(`${a}\n\n${b}`, exists), null);
+  assert.equal(existingPaths("a b.txt", () => true), null);
+  assert.equal(existingPaths("ただの文", () => true), null);
 });
 
 test("a text file's contents are read without its BOM, and other files are refused", (t) => {
