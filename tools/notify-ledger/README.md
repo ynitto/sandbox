@@ -40,6 +40,8 @@ register は新規作成の真偽値 `created` も返す。cleanup は削除件�
 
 ```sh
 python notify_ledger.py --db ledger.db --retention-days 14 status
+python notify_ledger.py --db ledger.db --retention-days 14 status --group-by destination
+python notify_ledger.py --db ledger.db --retention-days 14 status --group-by rule
 ```
 
 既存の台帳から、`pending`（期限切れを含む）、`unknown`、`expired_pending`、
@@ -47,7 +49,15 @@ python notify_ledger.py --db ledger.db --retention-days 14 status
 `oldest_unresolved_age_seconds` は未解決の最古の登録からの秒数で、対象がなければ null。
 期限の判定をそろえるため、`check` と同じ `--retention-days` を指定する。
 
-通知先・対象ID・投稿IDは出力せず、通知送信・再送・台帳の更新は行わない。
+`--group-by destination`（通知先別）または `--group-by rule`（ルール別）を指定すると、
+全体の集計に加えて `groups` 配列を返す。各要素には `destination` または `rule` と、
+グループごとの同じ件数・最古の未解決通知の経過秒数が入る。
+未解決の通知があるグループだけを名前の昇順で並べ、該当がなければ空配列を返す。
+
+対象 ID（`target_id`）、投稿 ID（`post_id`）、版（`version`）、本文（`body`）は出力しない。
+ただし `--group-by` 指定時はグループ名として通知先名・ルール名そのものが出力されるため、
+通知先名に URL やトークンのような秘密を含めないこと。グループ化した JSON は従来の合計だけの出力より共有範囲に注意する。
+通知送信・再送・台帳の更新は行わない。
 読み取り成功は件数にかかわらず終了コード 0。DB がない場合は新規作成せず 2 を返す。
 この集計は送信の可否や投稿先への到達を確認するものではない。
 
