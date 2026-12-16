@@ -124,6 +124,28 @@ class HelpersTest(unittest.TestCase):
         self.assertFalse(ie.is_outdated("v1.3.0", "1.3.0"))
         self.assertIsNone(ie.is_outdated(None, "1.0.0"))
 
+    def test_is_outdated_treats_missing_patch_as_zero(self):
+        self.assertFalse(ie.is_outdated("1.2", "1.2.0"))
+        self.assertFalse(ie.is_outdated("1.2.0", "1.2"))
+        self.assertTrue(ie.is_outdated("1.2", "1.2.1"))
+        self.assertFalse(ie.is_outdated("1.3", "1.2.9"))
+
+    def test_save_lock_entry_keeps_old_lock_when_write_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            ctx = ie.Ctx(agents=["kiro"])
+            self.addCleanup(ctx.close)
+            with mock.patch.object(ie, "agent_home", return_value=home):
+                ie.save_lock_entry("kiro", "a", {"version": "1.0.0"}, ctx)
+                before = (home / ie.LOCK_NAME).read_text(encoding="utf-8")
+                with mock.patch.object(ie.json, "dump", side_effect=OSError("disk full")), \
+                        self.assertRaises(OSError):
+                    ie.save_lock_entry("kiro", "b", {"version": "2.0.0"}, ctx)
+                self.assertEqual((home / ie.LOCK_NAME).read_text(encoding="utf-8"), before)
+                self.assertEqual(sorted(p.name for p in home.iterdir()), [ie.LOCK_NAME])
+                ie.save_lock_entry("kiro", "b", {"version": "2.0.0"}, ctx)
+                self.assertEqual(set(ie.load_lock("kiro")), {"a", "b"})
+
     def test_safe_extract_rejects_traversal(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
