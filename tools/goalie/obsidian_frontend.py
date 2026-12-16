@@ -46,6 +46,190 @@ def root(config):
     return base
 
 
+# Missing settings are calculated in memory for both install and doctor.
+ACTIONS = (
+    ("goalie-request", "依頼を書く", "依頼", "requests", "R"),
+    ("goalie-thread", "スレッドを始める", "スレッド", "threads", "T"),
+)
+
+
+def records(items, *fields):
+    if not isinstance(items, list):
+        raise ValueError("配列が必要です")
+    for item in items:
+        if not isinstance(item, dict) or any(not isinstance(item.get(k), str) for k in fields):
+            raise ValueError("項目の形式が不正です")
+    return items
+
+
+def nested_records(items, children, *fields):
+    for item in records(items, *fields):
+        yield item
+        if children in item:
+            yield from nested_records(item[children], children, *fields)
+
+
+def quickadd_settings(data, folder, conflicts=()):
+    choices = data.setdefault("choices", [])
+    existing = list(nested_records(choices, "choices", "id", "name"))
+    added = []
+    for ident, name, template, target, _ in ACTIONS:
+        same = [c for c in existing if c["id"] == ident or c["name"] == name]
+        if same:
+            # 今日.md のボタンは固定IDのコマンドを呼ぶため、名前だけ一致する
+            # 手設定のchoiceやcommand無効ではボタンが効かない。警告に出す。
+            if not any(c["id"] == ident and c.get("command", True) is True for c in same):
+                conflicts.append(f"{name}（同名の既存choiceを優先。今日.mdのボタンが効かない）")
+            continue
+        choices.append(dict(
+            id=ident, name=name, type="Template", command=True,
+            templatePath=f"{folder}/templates/{template}.md",
+            folder=dict(enabled=True, folders=[f"{folder}/{target}"], chooseWhenCreatingNote=False,
+                        createInSameFolderAsActiveFile=False, chooseFromSubfolders=False),
+            fileNameFormat=dict(enabled=True, format="{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}"),
+            appendLink=False, openFile=True,
+            fileOpening=dict(location="tab", direction="vertical", mode="default", focus=True),
+            fileExistsBehavior=dict(kind="prompt"),
+        ))
+        added.append(name)
+    return added
+
+
+def templater_settings(data, folder):
+    # Keep trigger_on_file_creation_mode opt-in.
+    assignments = records(data.setdefault("folder_templates", []), "folder", "template")
+    if not isinstance(data.get("templates_folder", ""), str):
+        raise ValueError("templates_folder")
+    added = []
+    if not data.get("templates_folder"):
+        data["templates_folder"] = f"{folder}/templates"
+        added.append("templates_folder")
+    for _, _, template, target, _ in ACTIONS:
+        path = f"{folder}/{target}"
+        if not any(a["folder"] == path for a in assignments):
+            assignments.append(dict(folder=path, template=f"{folder}/templates/{template}.md"))
+            added.append(target)
+    return added
+
+
+def property_settings(data, folder):
+    types = data.setdefault("types", {})
+    if not isinstance(types, dict) or not all(isinstance(v, str) for v in types.values()):
+        raise ValueError("types")
+    added = []
+    for kind, names in (
+        ("datetime", "updated_at status_at received_at replied_at seen_at created"),
+        ("checkbox", "seen pinned submit followup"),
+        ("number", "revision submit_seq handled_seq turn"),
+    ):
+        for name in names.split():
+            if name not in types:
+                types[name] = kind
+                added.append(name)
+    return added
+
+
+def bookmark_settings(data, folder):
+    items = data.setdefault("items", [])
+    existing = list(nested_records(items, "items"))
+    if any(not isinstance(i.get("path", ""), str) or not isinstance(i.get("ctime", 0), (int, float))
+           for i in existing):
+        raise ValueError("items")
+    used = {i.get("ctime") for i in existing}
+    stamp = time.time_ns() // 1_000_000
+    added = []
+    for filename, title in (("今日.md", "今日（goalie）"), ("ideas.base", "判定待ち（goalie）")):
+        path = f"{folder}/{filename}"
+        if not any(i.get("path") == path for i in existing):
+            while stamp in used:
+                stamp += 1
+            items.append(dict(type="file", ctime=stamp, path=path, title=title))
+            stamp += 1
+            added.append(filename)
+    return added
+
+
+def hotkey_settings(data, commands, conflicts):
+    occupied = set()
+    for bindings in data.values():
+        for binding in records(bindings, "key"):
+            mods = binding.get("modifiers")
+            if not isinstance(mods, list) or not all(isinstance(m, str) for m in mods):
+                raise ValueError("modifiers")
+            if set(mods) == {"Mod", "Alt"}:
+                occupied.add(binding["key"].upper())
+    added = []
+    for ident, name, _, _, key in ACTIONS:
+        command = f"quickadd:choice:{ident}"
+        if command in data:
+            continue
+        if ident not in commands:
+            conflicts.append(f"{name}（コマンドなし）")
+        elif key in occupied:
+            conflicts.append(f"Mod+Alt+{key}（使用中）")
+        else:
+            data[command] = [dict(modifiers=["Mod", "Alt"], key=key)]
+            occupied.add(key)
+            added.append(f"Mod+Alt+{key}")
+    return added
+
+
+def vault_settings(base, *, write):
+    directory = base.parent / ".obsidian"
+    result = {"written": [], "skipped": [], "warnings": []}
+    if not directory.is_dir():
+        result["skipped"].append(".obsidian/ なし")
+        result["warnings"].append(".obsidian/ がないため設定未配置")
+        return result
+
+    def apply(label, relative, merge):
+        path = directory / relative
+        try:
+            if path.resolve() != path:
+                raise ValueError("リンク")
+            data = read(path)
+            if not isinstance(data, dict):
+                raise ValueError("オブジェクトが必要です")
+            missing = merge(data, base.name)
+            if not missing:
+                result["skipped"].append(f"{label}（既存または追加対象なし）")
+            elif write:
+                save(path, data)
+                result["written"].append(f"{label}（{'、'.join(missing)}）")
+            else:
+                result["warnings"].append(f"{label} 未設定（{'、'.join(missing)}）")
+            return data
+        except (ValueError, OSError, RecursionError, RuntimeError, TypeError, AttributeError):
+            message = f"{label}（{relative} の形式・権限・リンクを確認）"
+            result["skipped"].append(message)
+            result["warnings"].append(message)
+            return {}
+
+    if (directory / "plugins/quickadd").is_dir():
+        choice_conflicts = []
+        quickadd = apply("QuickAdd", "plugins/quickadd/data.json",
+                         lambda data, folder: quickadd_settings(data, folder, choice_conflicts))
+        for conflict in choice_conflicts:
+            result["skipped"].append(conflict)
+            result["warnings"].append(f"QuickAdd {conflict}")
+        commands = {c["id"] for c in nested_records(quickadd.get("choices", []), "choices")
+                    if c.get("command", True) is True}
+        conflicts = []
+        apply("ホットキー", "hotkeys.json", lambda data, _: hotkey_settings(data, commands, conflicts))
+        for conflict in conflicts:
+            result["skipped"].append(conflict)
+            result["warnings"].append(f"ホットキー未設定 {conflict}")
+    else:
+        result["skipped"].append("QuickAdd・ホットキー（未導入）")
+    if (directory / "plugins/templater-obsidian").is_dir():
+        apply("Templater", "plugins/templater-obsidian/data.json", templater_settings)
+    else:
+        result["skipped"].append("Templater（未導入）")
+    apply("プロパティ型", "types.json", property_settings)
+    apply("ブックマーク", "bookmarks.json", bookmark_settings)
+    return result
+
+
 def install(hub, vault):
     config = {**read(hub / CONFIG), "vault": str(vault.resolve())}
     base = root(config)
@@ -58,6 +242,7 @@ def install(hub, vault):
             with path.open("x", encoding="utf-8", newline="\n") as stream:
                 stream.write(content)
     save(hub / CONFIG, config)
+    return vault_settings(base, write=True)
 
 
 def doctor(hub):
@@ -68,6 +253,10 @@ def doctor(hub):
     for name in FOLDERS:
         with tempfile.NamedTemporaryFile(dir=base / name):
             pass
+    warnings = vault_settings(base, write=False)["warnings"]
+    if "feed.base#新着" not in (base / "今日.md").read_text(encoding="utf-8"):
+        warnings.append("今日.md が旧形式です（ホーム画面化は新規配置分のみ。手編集が無ければ削除して再実行）")
+    return warnings
 
 
 def link(base, path):

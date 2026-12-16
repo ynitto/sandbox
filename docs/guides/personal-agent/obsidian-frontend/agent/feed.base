@@ -5,7 +5,7 @@ filters:
     - 'note_type == "goalie-request" && file.inFolder("agent/requests")'
     - 'note_type == "goalie-thread" && file.inFolder("agent/threads")'
 formulas:
-  shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "状況未確認", status)'
+  shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "⚠ 状況未確認", status)'
   when: 'if(status_at, date(status_at), if(created, date(created), file.mtime))'
   kind_label: 'if(note_type == "goalie-proposal", "提案", if(note_type == "goalie-request", "依頼", if(note_type == "goalie-thread", "スレッド", category)))'
 properties:
@@ -36,8 +36,8 @@ views:
     order:
       - file.name
       - formula.kind_label
+      - summary
       - formula.shown_status
-      - updated_at
       - formula.when
   - type: cards
     name: "すべて"
