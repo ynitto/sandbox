@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -366,11 +367,15 @@ class Note:
 
 def notes(base, folder, settle):
     for path in sorted((base / folder).rglob("*.md")):
-        if path.resolve() != path or time.time() - path.stat().st_mtime < settle:
-            continue
         try:
+            if path.resolve() != path:
+                continue
+            entry = path.stat()
+            if not stat.S_ISREG(entry.st_mode) or time.time() - entry.st_mtime < settle:
+                continue
             yield Note(path)
-        except (ValueError, FileNotFoundError):
+        except (ValueError, FileNotFoundError, IsADirectoryError):
+            # A sync client may remove or replace the note while it is being scanned.
             continue
 
 
