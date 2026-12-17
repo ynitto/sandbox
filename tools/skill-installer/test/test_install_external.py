@@ -130,6 +130,31 @@ class HelpersTest(unittest.TestCase):
         self.assertTrue(ie.is_outdated("1.2", "1.2.1"))
         self.assertFalse(ie.is_outdated("1.3", "1.2.9"))
 
+    def test_version_boundaries(self):
+        self.assertTrue(ie.is_outdated("1.2.0-rc.2", "1.2.0-rc.10"))
+        self.assertTrue(ie.is_outdated("1.2.0-rc.1", "1.2"))
+        self.assertFalse(ie.is_outdated("1.2.0", "1.2.0-beta"))
+        self.assertFalse(ie.is_outdated("1.2+build.1", "1.2.0+build.2"))
+        self.assertTrue(ie.is_outdated("1.2.0.1", "1.2.0.2"))
+        for invalid in ("unknown", "1.2.x", "1.2..3", "x1.2", 123):
+            self.assertIsNone(ie.is_outdated(invalid, "2.0"))
+
+    def test_cli_preserves_prerelease(self):
+        with mock.patch.object(ie, "which", return_value=True), \
+                mock.patch.object(ie, "run", return_value=(0, "tool v1.2.0rc1\n")):
+            current = ie.cli_version(["tool", "--version"])
+        self.assertEqual(current, "1.2.0rc1")
+        self.assertTrue(ie.is_outdated(current, "1.2.0"))
+
+    def test_corrupt_lock_is_rebuilt(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(ie, "agent_home", return_value=Path(d)):
+            ctx = ie.Ctx(agents=["kiro"])
+            self.addCleanup(ctx.close)
+            for raw in (b"\xff", b"{", b"[]"):
+                (Path(d) / ie.LOCK_NAME).write_bytes(raw)
+                ie.save_lock_entry("kiro", "a", {"version": "1.0"}, ctx)
+                self.assertTrue(ie.lock_matches("kiro", "a", version="1.0"))
+
     def test_save_lock_entry_keeps_old_lock_when_write_fails(self):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d)
@@ -138,11 +163,12 @@ class HelpersTest(unittest.TestCase):
             with mock.patch.object(ie, "agent_home", return_value=home):
                 ie.save_lock_entry("kiro", "a", {"version": "1.0.0"}, ctx)
                 before = (home / ie.LOCK_NAME).read_text(encoding="utf-8")
-                with mock.patch.object(ie.json, "dump", side_effect=OSError("disk full")), \
-                        self.assertRaises(OSError):
-                    ie.save_lock_entry("kiro", "b", {"version": "2.0.0"}, ctx)
-                self.assertEqual((home / ie.LOCK_NAME).read_text(encoding="utf-8"), before)
-                self.assertEqual(sorted(p.name for p in home.iterdir()), [ie.LOCK_NAME])
+                for target, method in ((ie.json, "load"), (ie.json, "dump"), (ie.os, "replace")):
+                    with self.subTest(method=method), mock.patch.object(target, method, side_effect=OSError), \
+                            self.assertRaises(OSError):
+                        ie.save_lock_entry("kiro", "b", {"version": "2.0.0"}, ctx)
+                    self.assertEqual((home / ie.LOCK_NAME).read_text(encoding="utf-8"), before)
+                    self.assertEqual(sorted(p.name for p in home.iterdir()), [ie.LOCK_NAME])
                 ie.save_lock_entry("kiro", "b", {"version": "2.0.0"}, ctx)
                 self.assertEqual(set(ie.load_lock("kiro")), {"a", "b"})
 

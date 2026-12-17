@@ -188,14 +188,20 @@ def vault_settings(base, *, write):
         try:
             if path.resolve() != path:
                 raise ValueError("リンク")
-            data = read(path)
-            if not isinstance(data, dict):
-                raise ValueError("オブジェクトが必要です")
+            try:
+                entry = path.lstat()
+            except FileNotFoundError:
+                entry = None
+                data = {}
+            else:
+                if not stat.S_ISREG(entry.st_mode):
+                    raise ValueError("通常ファイルが必要です")
+                data = runner.read_export_json(path)
             missing = merge(data, base.name)
             if not missing:
                 result["skipped"].append(f"{label}（既存または追加対象なし）")
             elif write:
-                save(path, data)
+                save(path, data, create=entry is None)
                 result["written"].append(f"{label}（{'、'.join(missing)}）")
             else:
                 result["warnings"].append(f"{label} 未設定（{'、'.join(missing)}）")
@@ -234,6 +240,10 @@ def vault_settings(base, *, write):
 def install(hub, vault):
     config = {**read(hub / CONFIG), "vault": str(vault.resolve())}
     base = root(config)
+    for name in FILES:
+        path = base / name
+        if path.exists() and not path.is_file():
+            raise ValueError(f"雛形と同名の通常ファイル以外の項目があります {name}")
     for name in FOLDERS:
         (base / name).mkdir(parents=True, exist_ok=True)
     for name in FILES:
@@ -368,10 +378,10 @@ class Note:
 def notes(base, folder, settle):
     for path in sorted((base / folder).rglob("*.md")):
         try:
-            if path.resolve() != path:
+            entry = path.lstat()
+            if not stat.S_ISREG(entry.st_mode) or path.resolve() != path:
                 continue
-            entry = path.stat()
-            if not stat.S_ISREG(entry.st_mode) or time.time() - entry.st_mtime < settle:
+            if time.time() - entry.st_mtime < settle:
                 continue
             yield Note(path)
         except (ValueError, FileNotFoundError, IsADirectoryError):
