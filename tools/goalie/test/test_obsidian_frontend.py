@@ -3,6 +3,7 @@ import hashlib
 import json
 import contextlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -68,6 +69,59 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(ob.doctor(self.ws), [])
         self.assertEqual(ob.install(self.ws, vault)["written"], [])
         self.assertEqual(snapshot(), before)
+
+    def test_home_directory_collision_and_edited_home(self):
+        vault, settings = self.settings_vault()
+        home = vault / "agent/今日.md"
+        home.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "今日.md"):
+            ob.install(self.ws, vault)
+        self.assertFalse((settings / "bookmarks.json").exists())
+        home.rmdir()
+        ob.install(self.ws, vault)
+        edited = home.read_bytes() + b"\nmy notes"
+        home.write_bytes(edited)
+        ob.install(self.ws, vault)
+        self.assertEqual(home.read_bytes(), edited)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires FIFO support")
+    def test_special_settings_are_skipped(self):
+        vault, settings = self.settings_vault()
+        quick = settings / "plugins/quickadd/data.json"
+        os.mkfifo(quick)
+        target = vault / "outside.json"
+        target.write_bytes(b"{}")
+        types = settings / "types.json"
+        types.symlink_to(target)
+        original = runner.read_export_json
+
+        def guarded(path):
+            self.assertNotEqual(path, quick)
+            return original(path)
+
+        with patch.object(runner, "read_export_json", side_effect=guarded):
+            result = ob.install(self.ws, vault)
+            self.assertTrue(any("QuickAdd" in w for w in result["warnings"]))
+            self.assertTrue(any("プロパティ型" in w for w in ob.doctor(self.ws)))
+        self.assertTrue(quick.is_fifo())
+        self.assertTrue(types.is_symlink())
+        self.assertEqual(target.read_bytes(), b"{}")
+        self.assertTrue((settings / "bookmarks.json").is_file())
+
+    def test_settings_created_during_install_are_preserved(self):
+        vault, settings = self.settings_vault()
+        quick = settings / "plugins/quickadd/data.json"
+
+        def concurrent_save(path, data, **kwargs):
+            if path == quick:
+                quick.write_bytes(b'{"choices":[]}')
+            runner.write_export_json(path, data, **kwargs)
+
+        with patch.object(ob, "save", side_effect=concurrent_save):
+            result = ob.install(self.ws, vault)
+        self.assertEqual(quick.read_bytes(), b'{"choices":[]}')
+        self.assertTrue(any("QuickAdd" in w for w in result["warnings"]))
+        self.assertFalse((settings / "hotkeys.json").exists())
 
     def test_existing_settings(self):
         vault, settings = self.settings_vault()
@@ -478,6 +532,14 @@ class VaultTests(unittest.TestCase):
         path, = (self.base / "feed").rglob("*.md")
         self.assertIn("届いた", path.read_text(encoding="utf-8"))
         self.assertEqual(err.getvalue().count("obsidian: feed-inbox"), 4)
+
+    @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
+    def test_markdown_symlink_loop_does_not_stop_sync(self):
+        self.install()
+        loop = self.base / "requests/loop.md"
+        loop.symlink_to(loop.name)
+        self.sync()
+        self.assertTrue(loop.is_symlink())
 
     def test_markdown_named_directory_does_not_stop_sync(self):
         self.install()

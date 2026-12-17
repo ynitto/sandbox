@@ -71,7 +71,7 @@ function blockLines(text) {
 }
 
 const BULLET = /^(?:[-*+][ \t]+|[•・●][ \t]*)(\S.*)$/;
-const NUMBERED = /^\d{1,3}[.)][ \t]+(\S.*)$/;
+const NUMBERED = /^(\d{1,3})[.)][ \t]+(\S.*)$/;
 
 // Two lines or more that are all "- " (or "・") items, or all "1. " items, paste as a list where
 // formatting is read: Teams, Outlook and Word keep the ">", "-" and "1." of pasted text as plain characters.
@@ -79,8 +79,16 @@ function listHtml(text) {
   const lines = blockLines(text);
   if (!lines) return null;
   for (const [pattern, tag] of [[BULLET, "ul"], [NUMBERED, "ol"]]) {
-    const items = lines.map((line) => pattern.exec(line)?.[1]);
-    if (items.every(Boolean)) return `<${tag}>${items.map((item) => `<li>${escapeHtml(item.trim())}</li>`).join("")}</${tag}>`;
+    const matches = lines.map((line) => pattern.exec(line));
+    if (!matches.every(Boolean)) continue;
+    let expected = 1;
+    const items = matches.map((match) => {
+      const number = tag === "ol" ? Number(match[1]) : expected;
+      const value = number === expected ? "" : ` value="${number}"`;
+      expected = number + 1;
+      return `<li${value}>${escapeHtml(match.at(-1).trim())}</li>`;
+    });
+    return `<${tag}>${items.join("")}</${tag}>`;
   }
   return null;
 }

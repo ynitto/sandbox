@@ -29,6 +29,7 @@ test("a 32-bit bitmap whose fourth byte is always 0 is opaque, and a real alpha 
   const v5 = header({ size: 124, width: 1, compression: 3 });
   [0xff0000, 0xff00, 0xff, 0xff000000].forEach((mask, index) => v5.writeUInt32LE(mask >>> 0, 40 + index * 4));
   assert.deepEqual([...decodeDib(Buffer.concat([v5, Buffer.from([200, 100, 50, 128])])).pixels], [100, 50, 25, 128]);
+  assert.deepEqual([...decodeDib(Buffer.concat([v5, Buffer.from([200, 100, 50, 0])])).pixels], [0, 0, 0, 0]);
 });
 
 test("a .bmp file decodes after its file header, and what cannot be read gives null", () => {
