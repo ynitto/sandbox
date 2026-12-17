@@ -11,6 +11,8 @@ const CLEANERS = Object.freeze([
   { id: "join", label: "改行をつなげる" },
   { id: "comma", label: "カンマでつなげる" },
   { id: "quote", label: "引用にする" },
+  { id: "number", label: "番号を振る" },
+  { id: "unprefix", label: "行頭の記号を外す" },
   { id: "mask", label: "機密を伏せる" },
 ]);
 
@@ -166,6 +168,38 @@ function formatJson(text) {
   }
 }
 
+const LIST_MARK = /^[ \t]*(?:[-*+][ \t]+|[•・●][ \t]*|\d{1,3}[.)][ \t]+)/;
+
+// "1. " before every line with text, replacing a list mark it already has.
+function numberLines(text) {
+  let count = 0;
+  return text.replace(/^\n+|\s+$/g, "").split("\n")
+    .map((line) => line.trim() ? `${++count}. ${line.replace(LIST_MARK, "")}` : "").join("\n");
+}
+
+const PREFIX_SYMBOLS = /^[ \t>/#;%*\-+•・●]*/;
+
+// The mark every line starts with ("> ", "// ", "- ", "# "), or a number on each line, taken off.
+function removeLinePrefix(text) {
+  const lines = text.replace(/^\n+|\s+$/g, "").split("\n");
+  if (lines.filter((line) => line.trim()).every((line) => /^[ \t]*\d{1,3}[.)][ \t]+\S/.test(line))) {
+    return lines.map((line) => line.replace(/^[ \t]*\d{1,3}[.)][ \t]+/, "")).join("\n");
+  }
+  // A blank line inside a quote or comment keeps only the mark, as ">" or "//".
+  const filled = lines.filter((line) => line.trim() && !/^[ \t]*(?:>+|\/{2,}|#+)[ \t]*$/.test(line));
+  if (!filled.length) return text;
+  let prefix = filled.reduce((common, line) => {
+    let index = 0;
+    while (index < common.length && common[index] === line[index]) index++;
+    return common.slice(0, index);
+  }).match(PREFIX_SYMBOLS)[0];
+  // "**bold**" lines share "**", which is emphasis, not a mark; a mark ends with a space unless it is ">".
+  if (!/[ \t]$/.test(prefix) && !/^>+$/.test(prefix)) prefix = prefix.replace(/[^ \t]+$/, "");
+  if (!prefix) return text;
+  const bare = prefix.trimEnd();
+  return lines.map((line) => line.startsWith(prefix) ? line.slice(prefix.length) : line.trim() === bare ? "" : line).join("\n");
+}
+
 const ACTIONS = {
   auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text)))),
   // Dedent first: removing markers from an indented heading would hide the shared indentation.
@@ -177,6 +211,8 @@ const ACTIONS = {
   join: joinLines,
   comma: (text) => text.split(/[\t\n]/).map((item) => item.trim()).filter(Boolean).join(", "),
   quote: (text) => text.replace(/^\n+|\s+$/g, "").split("\n").map((line) => line.trim() ? "> " + line : ">").join("\n"),
+  number: numberLines,
+  unprefix: removeLinePrefix,
   mask: maskSecrets,
   // Offered only for a copied JSON text, so it is not one of CLEANERS.
   json: formatJson,
@@ -199,12 +235,15 @@ function joinTexts(texts) {
   return texts.some((text) => text.includes("\r\n")) ? joined.replaceAll("\n", "\r\n") : joined;
 }
 
-// "lines" puts the text at the start of every line, keeping its spaces, as in "> " or "// ".
+// "lines" puts the text at the start of every line, keeping its spaces, as in "> " or "// ";
+// "line-ends" at the end of every line, as in "," or " \\".
+const LINE_POSITIONS = ["lines", "line-ends"];
 const isPrompt = (prompt) => typeof prompt?.text === "string" && Boolean(prompt.text.trim()) &&
-  ["before", "after", "lines"].includes(prompt.position) && !(prompt.position === "lines" && /[\r\n]/.test(prompt.text));
+  ["before", "after", ...LINE_POSITIONS].includes(prompt.position) &&
+  !(LINE_POSITIONS.includes(prompt.position) && /[\r\n]/.test(prompt.text));
 
-// The text a prompt is saved with: a line start keeps its spaces, an instruction does not.
-const promptText = ({ text, position }) => position === "lines" ? text : text.trim();
+// The text a prompt is saved with: a line start or end keeps its spaces, an instruction does not.
+const promptText = ({ text, position }) => LINE_POSITIONS.includes(position) ? text : text.trim();
 
 function prefixLines(text, prefix) {
   const newline = text.includes("\r\n") ? "\r\n" : "\n";
@@ -215,6 +254,10 @@ function prefixLines(text, prefix) {
 function addPrompt(text, prompt) {
   if (!isPrompt(prompt)) throw new Error("指示を入力してください。");
   if (prompt.position === "lines") return prefixLines(text, prompt.text);
+  if (prompt.position === "line-ends") {
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
+    return trimBlankEnds(text).split(/\r?\n/).map((line) => line.trim() ? line + prompt.text : line).join(newline);
+  }
   const body = trimBlankEnds(text);
   const newline = text.includes("\r\n") ? "\r\n\r\n" : "\n\n";
   return (prompt.position === "before" ? [prompt.text.trim(), body] : [body, prompt.text.trim()]).join(newline);

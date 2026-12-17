@@ -581,9 +581,9 @@ function start() {
         } else {
           // A lone address pastes as a link, a table's text as a table and "> " lines as a quote
           // wherever formatting is read.
-          // Marks put at every line's start ("> ", "- ") read as a quote or a list there too.
+          // Marks put at every line's start ("> ", "- ", "1. ") read as a quote or a list there too.
           const formatted = cleaner === "quote" ? quoteHtml(text) :
-            !edited || prompt?.position === "lines" ? textHtml(text) : undefined;
+            !edited || cleaner === "number" || prompt?.position === "lines" ? textHtml(text) : undefined;
           await writeClipboard(text, null, html ?? formatted ?? undefined);
         }
         // A list entry could not show the formatting, so the source stays selected instead.

@@ -121,3 +121,14 @@ test("a line start goes before every line and keeps its spaces", () => {
   assert.equal(isPrompt({ text: "a\nb", position: "lines" }), false);
   assert.equal(isPrompt({ text: "  ", position: "lines" }), false);
 });
+
+test("lines can be numbered, have their shared mark taken off, or take a text at their end", () => {
+  assert.equal(cleanText("a\n\n- b\n・c\n3) d\n", "number"), "1. a\n\n2. b\n3. c\n4. d");
+  assert.equal(cleanText("// a\r\n//   b\r\n//\r\n// c", "unprefix"), "a\r\n  b\r\n\r\nc");
+  assert.equal(cleanText("> a\n>\n> b", "unprefix"), "a\n\nb");
+  assert.equal(cleanText("1. a\n2. b\n10) c", "unprefix"), "a\nb\nc");
+  assert.equal(cleanText("- a\n- b", "unprefix"), "a\nb");
+  for (const text of ["**a**\n**b**", "plain\ntext", "| a |\n| b |"]) assert.equal(cleanText(text, "unprefix"), text, text);
+  assert.equal(addPrompt("a\r\n\r\nb\r\n", { text: " \\", position: "line-ends" }), "a \\\r\n\r\nb \\");
+  assert.equal(isPrompt({ text: ",", position: "line-ends" }), true);
+});
