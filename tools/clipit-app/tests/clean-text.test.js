@@ -132,3 +132,14 @@ test("lines can be numbered, have their shared mark taken off, or take a text at
   assert.equal(addPrompt("a\r\n\r\nb\r\n", { text: " \\", position: "line-ends" }), "a \\\r\n\r\nb \\");
   assert.equal(isPrompt({ text: ",", position: "line-ends" }), true);
 });
+
+test("a single slash is not a line mark, so block comments keep their opening", () => {
+  for (const text of ["/* a */\n/* b */", "/ a\n/ b"]) assert.equal(cleanText(text, "unprefix"), text, text);
+  assert.equal(cleanText("/// a\n/// b", "unprefix"), "a\nb");
+  assert.equal(cleanText(" * a\n * b", "unprefix"), "a\nb");
+});
+
+test("a text put at line ends follows the last visible character", () => {
+  assert.equal(addPrompt("a  \n\nb\t\nc", { text: ",", position: "line-ends" }), "a,\n\nb,\nc,");
+  assert.equal(addPrompt("  a  \r\n  b", { text: " \\", position: "line-ends" }), "  a \\\r\n  b \\");
+});
