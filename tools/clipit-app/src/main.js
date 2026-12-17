@@ -516,6 +516,11 @@ function start() {
       if (clip.kind !== "file") throw new Error("ファイルのコピーが見つかりません。");
       return clip;
     };
+    handle("clips:copy-file-name", ({ id }) => {
+      const name = path.basename(fileClip(id).path);
+      if (!name) throw new Error("名前をコピーできるファイルかフォルダを選んでください。");
+      return writeClipboard(name);
+    });
     handle("clips:open-file", async ({ id }) => {
       const clip = fileClip(id);
       // Opening a program runs it, which a click in a clipboard list should never do.

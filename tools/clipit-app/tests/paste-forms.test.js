@@ -23,6 +23,13 @@ test("tab, comma and Markdown tables of two rows or more also paste as a table",
   assert.equal(textHtml("ただの文"), null);
 });
 
+test("a column of amounts with thousands separators stays text, not a comma table", () => {
+  for (const text of ["1,200\n3,400", "¥1,200\n¥3,400", "1,200円\n800,000円", "-1,234.5\n2,000", "1,000,000\n2,500,000"]) {
+    assert.equal(tableHtml(text), null, text);
+  }
+  assert.equal(tableHtml("1,200\n3,40"), "<table><tr><td>1</td><td>200</td></tr><tr><td>3</td><td>40</td></tr></table>");
+});
+
 test("a stored image pastes into a folder under the time it was copied", () => {
   assert.equal(imageFileName(new Date(2026, 11, 16, 9, 5, 7).toISOString()), "clipit-20261216-090507.png");
   assert.match(imageFileName("not a date"), /^clipit-\d{8}-\d{6}\.png$/);

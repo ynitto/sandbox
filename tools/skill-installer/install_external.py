@@ -262,7 +262,9 @@ def is_outdated(current: str | None, latest: str | None) -> bool | None:
     cur, lat = parse_version(current), parse_version(latest)
     if cur is None or lat is None:
         return None
-    return cur < lat
+    # "1.2" と "1.2.0" を同じ版として比べる（足りない桁は 0 とみなす）
+    width = max(len(cur), len(lat))
+    return cur + (0,) * (width - len(cur)) < lat + (0,) * (width - len(lat))
 
 
 # ---------------------------------------------------------------------------
@@ -292,9 +294,19 @@ def save_lock_entry(agent: str, name: str, entry: dict, ctx: Ctx) -> None:
     data[name] = {**entry, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     path = agent_home(agent) / LOCK_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+    # 途中で止まっても既存の lock を壊さないよう、一時ファイルに書いてから置き換える
+    fd, tmp = tempfile.mkstemp(prefix=f".{LOCK_NAME}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 # ---------------------------------------------------------------------------
