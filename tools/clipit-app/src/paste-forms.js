@@ -37,8 +37,28 @@ function tableHtml(text) {
   return `<table>${body}</table>`;
 }
 
+// Lines that all start with "> " (or are a lone ">") paste as a quote where formatting is read, as in
+// Teams or Outlook, which show the ">" of pasted text as it is. Text fields still get the ">" lines.
+function quoteHtml(text) {
+  const lines = text.replace(/^(?:[ \t]*\r?\n)+|\s+$/g, "").split(/\r?\n/);
+  if (!lines[0] || text.length > MAX_TABLE_TEXT || !lines.every((line) => /^>(?: |$)/.test(line))) return null;
+  const paragraphs = [];
+  let current = [];
+  for (const line of lines.map((item) => item.slice(2))) {
+    if (line.trim()) {
+      current.push(escapeHtml(line).replace(/^ +/, (spaces) => "&nbsp;".repeat(spaces.length)));
+      continue;
+    }
+    if (current.length) paragraphs.push(current);
+    current = [];
+  }
+  if (current.length) paragraphs.push(current);
+  if (!paragraphs.length) return null;
+  return `<blockquote>${paragraphs.map((paragraph) => `<p>${paragraph.join("<br>")}</p>`).join("")}</blockquote>`;
+}
+
 function textHtml(text) {
-  return linkHtml(text) ?? tableHtml(text);
+  return linkHtml(text) ?? tableHtml(text) ?? quoteHtml(text);
 }
 
 // The name a stored image takes when pasted into a folder: when it was copied, not its id.
@@ -50,4 +70,4 @@ function imageFileName(copiedAt) {
     `${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}.png`;
 }
 
-module.exports = { linkHtml, tableHtml, textHtml, imageFileName };
+module.exports = { linkHtml, tableHtml, quoteHtml, textHtml, imageFileName };

@@ -21,7 +21,7 @@ const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean
 const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
 const { existingPaths, readTextFile } = require("./file-clip");
-const { textHtml, imageFileName } = require("./paste-forms");
+const { textHtml, quoteHtml, imageFileName } = require("./paste-forms");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -579,8 +579,10 @@ function start() {
           // A folder takes the image as a PNG file named for when it was copied, anything else the image.
           await clipboardCapture.writeFiles([imageCopyFile(clip)], { image, text: null });
         } else {
-          // A lone address pastes as a link and a table's text as a table wherever formatting is read.
-          await writeClipboard(text, null, html ?? (edited ? undefined : textHtml(text)));
+          // A lone address pastes as a link, a table's text as a table and "> " lines as a quote
+          // wherever formatting is read.
+          const formatted = cleaner === "quote" ? quoteHtml(text) : edited ? undefined : textHtml(text);
+          await writeClipboard(text, null, html ?? formatted ?? undefined);
         }
         // A list entry could not show the formatting, so the source stays selected instead.
         const result = html ? clip : edited ? addText(text) : null;

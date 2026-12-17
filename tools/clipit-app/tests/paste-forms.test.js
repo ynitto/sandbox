@@ -27,3 +27,11 @@ test("a stored image pastes into a folder under the time it was copied", () => {
   assert.equal(imageFileName(new Date(2026, 11, 16, 9, 5, 7).toISOString()), "clipit-20261216-090507.png");
   assert.match(imageFileName("not a date"), /^clipit-\d{8}-\d{6}\.png$/);
 });
+
+test('lines that all start with "> " also paste as a quote, kept line by line', () => {
+  const { quoteHtml } = require("../src/paste-forms");
+  assert.equal(quoteHtml("> 一行目 <a>\r\n>   二行目\r\n>\r\n> 三行目\r\n"),
+    "<blockquote><p>一行目 &lt;a&gt;<br>&nbsp;&nbsp;二行目</p><p>三行目</p></blockquote>");
+  assert.equal(textHtml("> 引用"), "<blockquote><p>引用</p></blockquote>");
+  for (const text of ["> a\nb", ">> a", ">a", "a > b", ">", ""]) assert.equal(quoteHtml(text), null, text);
+});
