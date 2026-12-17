@@ -17,7 +17,7 @@ const { panelBounds, annotationBounds, PANEL_SIZES } = require("./panel-layout")
 const { outputSize } = require("./annotation-options");
 const { sourceName } = require("./source-app");
 const { encodePanelState } = require("./panel-state");
-const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
+const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt, promptText } = require("./clean-text");
 const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
 const { existingPaths, readTextFile } = require("./file-clip");
@@ -458,7 +458,7 @@ function start() {
     });
     handle("prompts:save", ({ prompts }) => {
       if (!Array.isArray(prompts) || !prompts.every(isPrompt)) throw new Error("定型文の形式が無効です。");
-      store.savePrompts(prompts.map(({ text, position }) => ({ text: text.trim(), position })));
+      store.savePrompts(prompts.map((prompt) => ({ text: promptText(prompt), position: prompt.position })));
       notify();
     });
     handle("report:draft", ({ ids }) => {
@@ -581,7 +581,9 @@ function start() {
         } else {
           // A lone address pastes as a link, a table's text as a table and "> " lines as a quote
           // wherever formatting is read.
-          const formatted = cleaner === "quote" ? quoteHtml(text) : edited ? undefined : textHtml(text);
+          // Marks put at every line's start ("> ", "- ") read as a quote or a list there too.
+          const formatted = cleaner === "quote" ? quoteHtml(text) :
+            !edited || prompt?.position === "lines" ? textHtml(text) : undefined;
           await writeClipboard(text, null, html ?? formatted ?? undefined);
         }
         // A list entry could not show the formatting, so the source stays selected instead.

@@ -199,14 +199,25 @@ function joinTexts(texts) {
   return texts.some((text) => text.includes("\r\n")) ? joined.replaceAll("\n", "\r\n") : joined;
 }
 
+// "lines" puts the text at the start of every line, keeping its spaces, as in "> " or "// ".
 const isPrompt = (prompt) => typeof prompt?.text === "string" && Boolean(prompt.text.trim()) &&
-  ["before", "after"].includes(prompt.position);
+  ["before", "after", "lines"].includes(prompt.position) && !(prompt.position === "lines" && /[\r\n]/.test(prompt.text));
+
+// The text a prompt is saved with: a line start keeps its spaces, an instruction does not.
+const promptText = ({ text, position }) => position === "lines" ? text : text.trim();
+
+function prefixLines(text, prefix) {
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  // A blank line inside takes the mark without its trailing spaces, as a quote's ">" does.
+  return trimBlankEnds(text).split(/\r?\n/).map((line) => line.trim() ? prefix + line : prefix.trimEnd()).join(newline);
+}
 
 function addPrompt(text, prompt) {
   if (!isPrompt(prompt)) throw new Error("指示を入力してください。");
+  if (prompt.position === "lines") return prefixLines(text, prompt.text);
   const body = trimBlankEnds(text);
   const newline = text.includes("\r\n") ? "\r\n\r\n" : "\n\n";
   return (prompt.position === "before" ? [prompt.text.trim(), body] : [body, prompt.text.trim()]).join(newline);
 }
 
-module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt, removeMarks };
+module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt, promptText, removeMarks };

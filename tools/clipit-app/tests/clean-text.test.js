@@ -111,3 +111,13 @@ test("a prompt goes before or after the untouched text", () => {
   assert.throws(() => addPrompt("a", { text: " ", position: "before" }), /指示/);
   assert.throws(() => cleanText("a", "toString"), /不明/);
 });
+
+test("a line start goes before every line and keeps its spaces", () => {
+  const { promptText } = require("../src/clean-text");
+  assert.equal(addPrompt("\nconst a = 1;\n\n  b();\n\n", { text: "// ", position: "lines" }), "// const a = 1;\n//\n//   b();");
+  assert.equal(addPrompt("a\r\nb", { text: "- ", position: "lines" }), "- a\r\n- b");
+  assert.equal(promptText({ text: "> ", position: "lines" }), "> ");
+  assert.equal(promptText({ text: " 以上は？ ", position: "after" }), "以上は？");
+  assert.equal(isPrompt({ text: "a\nb", position: "lines" }), false);
+  assert.equal(isPrompt({ text: "  ", position: "lines" }), false);
+});

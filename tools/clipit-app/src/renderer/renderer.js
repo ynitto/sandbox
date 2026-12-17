@@ -675,7 +675,7 @@ function renderPrompts() {
     use.title = prompt.text;
     const position = document.createElement("span");
     position.className = "prompt-position";
-    position.textContent = prompt.position === "before" ? "前" : "後";
+    position.textContent = { before: "前", after: "後", lines: "行" }[prompt.position];
     use.append(position, prompt.text);
     use.onclick = perform(() => editOrPaste({ prompt }));
     const remove = document.createElement("button");
@@ -694,8 +694,10 @@ function renderPrompts() {
 // A new prompt is used at once and stays in the list for next time.
 byId("prompt-form").onsubmit = perform(async (event) => {
   const input = byId("prompt-input");
-  const prompt = { text: input.value.trim(), position: event.submitter?.value ?? "before" };
-  if (!prompt.text) return input.focus();
+  const position = event.submitter?.value ?? "before";
+  // A line start such as "> " keeps its space.
+  const prompt = { text: position === "lines" ? input.value : input.value.trim(), position };
+  if (!prompt.text.trim()) return input.focus();
   if (!prompts.some(({ text, position }) => text === prompt.text && position === prompt.position)) {
     await request(api.savePrompts([...prompts, prompt]));
   }
