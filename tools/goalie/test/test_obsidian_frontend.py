@@ -479,6 +479,18 @@ class VaultTests(unittest.TestCase):
         self.assertIn("届いた", path.read_text(encoding="utf-8"))
         self.assertEqual(err.getvalue().count("obsidian: feed-inbox"), 4)
 
+    def test_markdown_named_directory_does_not_stop_sync(self):
+        self.install()
+        folder = self.base / "requests" / "01 archive.md"
+        folder.mkdir()
+        request = folder / "調査.md"
+        ob.create(request, dict(note_type="goalie-request", request_id="ob-nested", submit=True),
+                  "## 依頼\n目次を確認してください")
+        self.sync()
+        job, = (self.box / "pending").glob("*.md")
+        self.assertEqual(job.stem, "ob-nested")
+        self.assertTrue(folder.is_dir())
+
     def test_invalid_local_permission_is_reported(self):
         self.install()
         runner.write_export_json(self.box / tools.CATALOG, dict(rev="r", items=[dict(
