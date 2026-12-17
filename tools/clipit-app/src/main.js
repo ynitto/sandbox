@@ -156,6 +156,26 @@ function start() {
     return {};
   }
 
+  // Puts a copy on the clipboard as it was copied, in every form the application pasted into may take.
+  async function putClip(clip) {
+    if (clip.kind === "file") {
+      if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
+      return clipboardCapture.writeFiles([clip.path], { ...fileForms(clip), id: clip.id });
+    }
+    if (clip.kind === "image") {
+      const image = nativeImage.createFromPath(imagePath(clip.id));
+      if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
+      // A folder takes the image as a PNG file named for when it was copied, anything else the image.
+      return clipboardCapture.writeFiles([imageCopyFile(clip)], { image, text: null, id: clip.id });
+    }
+    // A list of paths pastes as the files into a folder, and as the same text anywhere else.
+    const listed = existingPaths(clip.text);
+    if (listed) return clipboardCapture.writeFiles(listed, { text: clip.text, id: clip.id });
+    // A lone address pastes as a link, a table's text as a table and "> " lines as a quote
+    // wherever formatting is read.
+    return clipboardCapture.write(clip.text, null, textHtml(clip.text) ?? undefined, clip.id);
+  }
+
   function captureClipboard() {
     if (capturePending) return capturePending;
     capturePending = (async () => {
@@ -545,6 +565,23 @@ function start() {
       if (!["http:", "https:"].includes(link.protocol)) throw new Error("開けるのは http と https のリンクだけです。");
       return shell.openExternal(link.href);
     });
+    // A card picked in the list goes on the clipboard, so that Ctrl+V pastes it anywhere.
+    // The list order stays as it is, and the copy is not recorded again.
+    handle("clips:copy", async ({ id }) => {
+      const clip = clipById(id);
+      if (pasting) return { copied: false };
+      // A copy made in another app since the last poll is listed before it is replaced.
+      await captureClipboard();
+      if (pasting) return { copied: false };
+      // The newest copy is left alone, so that it keeps the formats its app put on it (Excel's cells and the like).
+      if (!await clipboardCapture.holds(clip.id)) await putClip(clip);
+      if (queue?.texts.length) {
+        notice = "別の内容をコピーしたため、順に貼り付けを中止しました。";
+        notify();
+      }
+      queue = null;
+      return { copied: true };
+    });
     // Joining, cleaning and prompts add their result as a new clip; the originals stay as copied.
     handle("clips:paste", async ({ id, ids = [id], cleaner, prompt, converted }) => {
       if (pasting || !panel.isVisible()) return;
@@ -571,24 +608,11 @@ function start() {
       queue = null;
       pasting = true;
       try {
-        const listed = clip.kind === "text" && !edited ? existingPaths(clip.text) : null;
-        if (clip.kind === "file" && !edited) {
-          if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
-          await clipboardCapture.writeFiles([clip.path], fileForms(clip));
-        } else if (listed) {
-          // A list of paths pastes as the files into a folder, and as the same text anywhere else.
-          await clipboardCapture.writeFiles(listed, { text });
-        } else if (clip.kind === "image" && !edited) {
-          const image = nativeImage.createFromPath(imagePath(clip.id));
-          if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
-          // A folder takes the image as a PNG file named for when it was copied, anything else the image.
-          await clipboardCapture.writeFiles([imageCopyFile(clip)], { image, text: null });
-        } else {
-          // A lone address pastes as a link, a table's text as a table and "> " lines as a quote
-          // wherever formatting is read.
-          // Marks put at every line's start ("> ", "- ", "1. ") read as a quote or a list there too.
+        if (!edited) await putClip(clip);
+        else {
+          // Marks put at every line's start ("> ", "- ", "1. ") read as a quote or a list where formatting is read.
           const formatted = cleaner === "quote" ? quoteHtml(text) :
-            !edited || cleaner === "number" || prompt?.position === "lines" ? textHtml(text) : undefined;
+            cleaner === "number" || prompt?.position === "lines" ? textHtml(text) : undefined;
           await writeClipboard(text, null, html ?? formatted ?? undefined);
         }
         // A list entry could not show the formatting, so the source stays selected instead.

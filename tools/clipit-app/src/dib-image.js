@@ -59,7 +59,7 @@ function decodeDib(input) {
   if (!red || !green || !blue) return null;
   const pixels = Buffer.alloc(width * height * 4);
   // 32-bit DIBs without an alpha mask often leave the fourth byte 0 for every pixel; that means opaque.
-  let hasAlpha = false;
+  let hasAlpha = Boolean(alpha);
   const bottomUp = rawHeight > 0;
   for (let y = 0; y < height; y++) {
     const row = offset + (bottomUp ? height - 1 - y : y) * stride;

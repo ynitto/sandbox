@@ -23,3 +23,4 @@ require("./bug-report.test");
 require("./file-clip.test");
 require("./paste-forms.test");
 require("./dib-image.test");
+require("./select-copy.test");
