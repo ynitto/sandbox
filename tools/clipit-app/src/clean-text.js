@@ -13,6 +13,7 @@ const CLEANERS = Object.freeze([
   { id: "quote", label: "引用にする" },
   { id: "number", label: "番号を振る" },
   { id: "unprefix", label: "行頭の記号を外す" },
+  { id: "checklist", label: "Markdownチェックリストにする" },
   { id: "mask", label: "機密を伏せる" },
 ]);
 
@@ -200,6 +201,18 @@ function removeLinePrefix(text) {
   return lines.map((line) => line.startsWith(prefix) ? line.slice(prefix.length) : line.trim() === bare ? "" : line).join("\n");
 }
 
+function markdownChecklist(text) {
+  const lines = dedent(trimBlankEnds(text).split("\n"));
+  return lines.map((line) => {
+    if (!line.trim()) return "";
+    const indent = /^[ \t]*/.exec(line)[0];
+    const mark = LIST_MARK.exec(line);
+    const body = mark ? line.slice(mark[0].length) : line.slice(indent.length);
+    const task = mark && /^\[([ xX])\][ \t]+(?=\S)/.exec(body);
+    return task ? `${indent}- [${task[1].toLowerCase()}] ${body.slice(task[0].length)}` : `${indent}- [ ] ${body}`;
+  }).join("\n");
+}
+
 const ACTIONS = {
   auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text)))),
   // Dedent first: removing markers from an indented heading would hide the shared indentation.
@@ -213,6 +226,7 @@ const ACTIONS = {
   quote: (text) => text.replace(/^\n+|\s+$/g, "").split("\n").map((line) => line.trim() ? "> " + line : ">").join("\n"),
   number: numberLines,
   unprefix: removeLinePrefix,
+  checklist: markdownChecklist,
   mask: maskSecrets,
   // Offered only for a copied JSON text, so it is not one of CLEANERS.
   json: formatJson,

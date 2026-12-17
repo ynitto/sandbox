@@ -263,6 +263,7 @@ for (const available of [true, false]) {
       const prompt = { text: "以下を調べて", position: "before" };
       for (const [options, expected] of [
         [{ cleaner: "auto" }, "売上\t金額\r\nA\t42"],
+        [{ cleaner: "checklist" }, "- [ ] 売上\t金額\r\n- [ ] A\t42 🎉"],
         [{ prompt }, "以下を調べて\r\n\r\n売上\t金額\r\nA\t42 🎉"],
       ]) {
         visible = true;
