@@ -20,8 +20,14 @@ function linkHtml(text) {
   return `<a href="${escapeHtml(url.href)}">${escapeHtml(value)}</a>`;
 }
 
-// Prose with one comma per line would read as CSV, so a comma table takes no space beside a comma.
+// An amount written with thousands separators, with a currency sign or unit around it: "¥1,200", "800,000円".
+const GROUPED_NUMBER = /^[^\d,]*[-+]?\d{1,3}(,\d{3})+(\.\d+)?[^\d,]*$/;
+
+// Prose with one comma per line would read as CSV, so a comma table takes no space beside a comma,
+// and a column of amounts like "1,200" stays text: a spreadsheet would otherwise split each into two cells.
 function commaRows(text) {
+  const lines = text.split(/\r\n|\r|\n/);
+  if (lines.every((line) => GROUPED_NUMBER.test(line.trim()))) return null;
   const rows = delimitedRows(text, ",");
   if (!rows || rows.some((row) => row.some((cell) => /^[ \t]|[ \t]$/.test(cell)))) return null;
   return rows;
