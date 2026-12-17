@@ -251,3 +251,73 @@ test("a file goes on the clipboard with its image and text forms for the target 
   await capture.writeFiles([file], { image: bitmap(Buffer.from("png")), text: null });
   assert.deepEqual(written.types, ["text/uri-list", "image/png"]);
 });
+
+const os = (name) => `electron application/osclipboard;format="${name}"`;
+
+// A 2x1 bottom-up 24-bit DIB: blue then red.
+function dib() {
+  const header = Buffer.alloc(40);
+  header.writeUInt32LE(40, 0);
+  header.writeInt32LE(2, 4);
+  header.writeInt32LE(1, 8);
+  header.writeUInt16LE(1, 12);
+  header.writeUInt16LE(24, 14);
+  return Buffer.concat([header, Buffer.from([255, 0, 0, 0, 0, 255, 0, 0])]);
+}
+
+function historyMark(value) {
+  const mark = Buffer.alloc(4);
+  mark.writeUInt32LE(value);
+  return new Blob([mark]);
+}
+
+test("a Windows screenshot offered only as a bitmap is captured, and its history mark of 1 allows it", async () => {
+  for (const name of ["CF_DIB", "CF_DIBV5", "image/bmp"]) {
+    const { clipboard, store } = fixture();
+    const type = name.startsWith("image/") ? name : os(name);
+    const item = new ClipboardItem({
+      [os("CanIncludeInClipboardHistory")]: historyMark(1), [os("CanUploadToCloudClipboard")]: historyMark(1),
+      [type]: new Blob([dib()]),
+    });
+    clipboard.read = async () => [item];
+    clipboard.has = async (format) => item.types.includes(format);
+    let made;
+    const nativeImage = {
+      createFromBuffer: () => assert.fail("a bitmap is not an encoded image"),
+      createFromBitmap: (pixels, size) => { made = { pixels: [...pixels], size }; return bitmap(pixels); },
+    };
+    const windows = createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem });
+    assert.equal((await windows.capture()).kind, "image", name);
+    assert.deepEqual(made, { pixels: [255, 0, 0, 255, 0, 0, 255, 255], size: { width: 2, height: 1 } });
+    assert.equal(await windows.capture(), null);
+  }
+});
+
+test("a copy whose history mark is 0, or cannot be read, is not recorded", async () => {
+  for (const mark of [historyMark(0), new Blob([])]) {
+    const { capture, clipboard, clips } = fixture();
+    const item = new ClipboardItem({ [os("CanIncludeInClipboardHistory")]: mark, "image/png": new Blob(["png"]) });
+    clipboard.read = async () => [item];
+    clipboard.has = async (format) => item.types.includes(format);
+    assert.equal(await capture.capture(), null);
+    clipboard.readText = async () => "secret";
+    assert.equal(await capture.readText(), "");
+    assert.deepEqual(clips, []);
+  }
+});
+
+test("an encoded image is preferred to the bitmap beside it", async () => {
+  const { capture, clipboard } = fixture();
+  clipboard.read = async () => [new ClipboardItem({ [os("CF_DIB")]: new Blob([dib()]), [os("PNG")]: new Blob(["png"]) })];
+  assert.deepEqual(await capture.capture(), { kind: "image", data: Buffer.from("png") });
+});
+
+test("a picture copied with only blank text beside it is kept as the picture", async () => {
+  const { capture, clipboard } = fixture();
+  clipboard.readText = async () => "\r\n";
+  clipboard.read = async () => [imageItem("picture")];
+  assert.deepEqual(await capture.capture(), { kind: "image", data: Buffer.from("picture") });
+  clipboard.read = async () => [];
+  clipboard.readText = async () => " ";
+  assert.equal((await capture.capture()).data, " ");
+});

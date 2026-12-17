@@ -215,9 +215,11 @@
   <div id="prompt-menu" class="popover" popover role="group" aria-label="指示を付けて貼り付け">
     <div id="prompt-list"></div>
     <form id="prompt-form" class="row">
-      <input id="prompt-input" class="grow" placeholder="指示を入力" aria-label="指示" autocomplete="off" autofocus>
+      <input id="prompt-input" class="grow" placeholder="指示や行頭の文字を入力" aria-label="指示や行頭の文字" autocomplete="off" autofocus>
       <button value="before" title="本文の前に付けて貼り付け（Enter）">前に</button>
       <button value="after" title="本文の後に付けて貼り付け">後に</button>
+      <button value="lines" title="各行の先頭に付けて貼り付け（「> 」「// 」など）">各行に</button>
+      <button value="line-ends" title="各行の末尾に付けて貼り付け（「,」「;」など）">行末に</button>
     </form>
   </div>
   <footer id="status" role="status"></footer>

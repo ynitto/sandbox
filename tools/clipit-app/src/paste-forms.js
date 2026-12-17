@@ -43,8 +43,61 @@ function tableHtml(text) {
   return `<table>${body}</table>`;
 }
 
+// Lines that all start with "> " (or are a lone ">") paste as a quote where formatting is read, as in
+// Teams or Outlook, which show the ">" of pasted text as it is. Text fields still get the ">" lines.
+function quoteHtml(text) {
+  const lines = text.replace(/^(?:[ \t]*\r?\n)+|\s+$/g, "").split(/\r?\n/);
+  if (!lines[0] || text.length > MAX_TABLE_TEXT || !lines.every((line) => /^>(?: |$)/.test(line))) return null;
+  const paragraphs = [];
+  let current = [];
+  for (const line of lines.map((item) => item.slice(2))) {
+    if (line.trim()) {
+      current.push(escapeHtml(line).replace(/^ +/, (spaces) => "&nbsp;".repeat(spaces.length)));
+      continue;
+    }
+    if (current.length) paragraphs.push(current);
+    current = [];
+  }
+  if (current.length) paragraphs.push(current);
+  if (!paragraphs.length) return null;
+  return `<blockquote>${paragraphs.map((paragraph) => `<p>${paragraph.join("<br>")}</p>`).join("")}</blockquote>`;
+}
+
+// Lines of the text without blank lines at its ends, or null when it is too large or a single line.
+function blockLines(text) {
+  if (text.length > MAX_TABLE_TEXT) return null;
+  const lines = text.replace(/^(?:[ \t]*\r?\n)+|\s+$/g, "").split(/\r?\n/);
+  return lines.length >= 2 ? lines : null;
+}
+
+const BULLET = /^(?:[-*+][ \t]+|[•・●][ \t]*)(\S.*)$/;
+const NUMBERED = /^\d{1,3}[.)][ \t]+(\S.*)$/;
+
+// Two lines or more that are all "- " (or "・") items, or all "1. " items, paste as a list where
+// formatting is read: Teams, Outlook and Word keep the ">", "-" and "1." of pasted text as plain characters.
+function listHtml(text) {
+  const lines = blockLines(text);
+  if (!lines) return null;
+  for (const [pattern, tag] of [[BULLET, "ul"], [NUMBERED, "ol"]]) {
+    const items = lines.map((line) => pattern.exec(line)?.[1]);
+    if (items.every(Boolean)) return `<${tag}>${items.map((item) => `<li>${escapeHtml(item.trim())}</li>`).join("")}</${tag}>`;
+  }
+  return null;
+}
+
+// One fenced code block (```) and nothing else pastes as code, keeping its spaces, where formatting is read.
+function codeHtml(text) {
+  const lines = blockLines(text);
+  if (!lines || lines.length < 3) return null;
+  const open = /^(`{3,}|~{3,})[^`]*$/.exec(lines[0]);
+  if (!open || lines.at(-1).trim() !== open[1]) return null;
+  const body = lines.slice(1, -1);
+  if (body.some((line) => line.trim().startsWith(open[1]))) return null;
+  return `<pre><code>${escapeHtml(body.join("\n"))}</code></pre>`;
+}
+
 function textHtml(text) {
-  return linkHtml(text) ?? tableHtml(text);
+  return linkHtml(text) ?? codeHtml(text) ?? tableHtml(text) ?? quoteHtml(text) ?? listHtml(text);
 }
 
 // The name a stored image takes when pasted into a folder: when it was copied, not its id.
@@ -56,4 +109,4 @@ function imageFileName(copiedAt) {
     `${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}.png`;
 }
 
-module.exports = { linkHtml, tableHtml, textHtml, imageFileName };
+module.exports = { linkHtml, tableHtml, quoteHtml, listHtml, codeHtml, textHtml, imageFileName };

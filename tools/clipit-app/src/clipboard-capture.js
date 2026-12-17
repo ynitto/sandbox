@@ -2,6 +2,7 @@
 
 const { createHash } = require("node:crypto");
 const { FILE_LIST_TYPE, parseUriList, toUriList, fileType: typeOfFile } = require("./file-clip");
+const { decodeDib } = require("./dib-image");
 
 function textKey(text) {
   // Windows can normalize LF to CRLF when the clipboard is written.
@@ -18,15 +19,34 @@ function imageKey(image) {
   return createHash("sha256").update(`image:${width}x${height}:`).update(image.toBitmap()).digest("hex");
 }
 
+const osFormat = (name) => `electron application/osclipboard;format="${name}"`;
+const OS_FORMAT = /^electron application\/osclipboard;format="(.*)"$/;
+
 // Password managers and browsers add these to copies that must not be recorded.
-// ponytail: "CanIncludeInClipboardHistory" may also hold 1 (allowed); read its value if an app turns out to do that.
 const PRIVATE_FORMATS = [
-  "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "Clipboard Viewer Ignore",
+  "ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore",
   "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
-].map((format) => `electron application/osclipboard;format="${format}"`);
+].map(osFormat);
+// Windows apps that copy through the system's own clipboard API (Snipping Tool among them) add
+// this one, with 1 for a copy that may be kept and 0 for one that may not.
+const HISTORY_FORMAT = osFormat("CanIncludeInClipboardHistory");
+
+async function allowedInHistory(clipboard) {
+  try {
+    for (const item of await clipboard.read()) {
+      if (!item.types.includes(HISTORY_FORMAT)) continue;
+      const value = Buffer.from(await (await item.getType(HISTORY_FORMAT)).arrayBuffer());
+      return value.length >= 4 && value.readUInt32LE(0) !== 0;
+    }
+  } catch {
+    // An unreadable mark is treated as a "no".
+  }
+  return false;
+}
 
 async function isPrivate(clipboard) {
-  return (await Promise.all(PRIVATE_FORMATS.map((format) => clipboard.has(format)))).includes(true);
+  if ((await Promise.all(PRIVATE_FORMATS.map((format) => clipboard.has(format)))).includes(true)) return true;
+  return await clipboard.has(HISTORY_FORMAT) && !await allowedInHistory(clipboard);
 }
 
 const MAX_HTML = 300_000;
@@ -62,15 +82,31 @@ async function readFiles(clipboard) {
   return null;
 }
 
+// Encoded images first; then the bitmap that Windows screenshots and Paint copy, which the
+// clipboard offers under its Windows format name rather than as image/png.
+const ENCODED = ["image/png", "image/jpeg", osFormat("PNG"), osFormat("JFIF"), "image/gif", "image/webp"];
+const BITMAP = /^(?:image\/(?:x-)?bmp|(?:CF_)?DIB(?:V5)?|DeviceIndependentBitmap|Format(?:8|17)|8|17)$/i;
+
+function imageTypes(types) {
+  const bitmaps = types.filter((type) => BITMAP.test(OS_FORMAT.exec(type)?.[1] ?? type))
+    // CF_DIB is the simpler form; Windows makes either one from the other.
+    .sort((a, b) => /V5|17/i.test(a) - /V5|17/i.test(b));
+  return [...ENCODED.filter((type) => types.includes(type)).map((type) => ({ type, bitmap: false })),
+    ...bitmaps.map((type) => ({ type, bitmap: true }))];
+}
+
 async function readImage(clipboard, nativeImage) {
   let failure;
-  const items = await clipboard.read();
-  for (const type of ["image/png", "image/jpeg"]) {
-    for (const item of items) {
-      if (!item.types.includes(type)) continue;
+  for (const item of await clipboard.read()) {
+    for (const { type, bitmap } of imageTypes(item.types)) {
       try {
-        const blob = await item.getType(type);
-        const image = nativeImage.createFromBuffer(Buffer.from(await blob.arrayBuffer()));
+        const data = Buffer.from(await (await item.getType(type)).arrayBuffer());
+        let image;
+        if (bitmap) {
+          const dib = decodeDib(data);
+          if (!dib) continue;
+          image = nativeImage.createFromBitmap(dib.pixels, { width: dib.width, height: dib.height });
+        } else image = nativeImage.createFromBuffer(data);
         if (!image.isEmpty()) return image;
       } catch (error) {
         failure = error;
@@ -126,8 +162,10 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
       } catch (error) {
         textError = error;
       }
+      // Some apps put only blank text beside a copied picture; then the picture is the copy.
+      let image = !textError && text && !text.trim() ? await readImage(clipboard, nativeImage).catch(() => null) : undefined;
       // A spreadsheet/browser may advertise an image as well as copied text.
-      if (!textError && text) {
+      if (!textError && text && !image) {
         const next = textKey(text);
         if (next === key) return null;
         if (await isPrivate(clipboard)) {
@@ -141,7 +179,7 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
         key = next;
         return clip;
       }
-      const image = await readImage(clipboard, nativeImage);
+      image ??= await readImage(clipboard, nativeImage);
       if (!image) {
         if (textError) throw textError;
         return null;

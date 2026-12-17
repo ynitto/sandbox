@@ -34,3 +34,22 @@ test("a stored image pastes into a folder under the time it was copied", () => {
   assert.equal(imageFileName(new Date(2026, 11, 16, 9, 5, 7).toISOString()), "clipit-20261216-090507.png");
   assert.match(imageFileName("not a date"), /^clipit-\d{8}-\d{6}\.png$/);
 });
+
+test('lines that all start with "> " also paste as a quote, kept line by line', () => {
+  const { quoteHtml } = require("../src/paste-forms");
+  assert.equal(quoteHtml("> 一行目 <a>\r\n>   二行目\r\n>\r\n> 三行目\r\n"),
+    "<blockquote><p>一行目 &lt;a&gt;<br>&nbsp;&nbsp;二行目</p><p>三行目</p></blockquote>");
+  assert.equal(textHtml("> 引用"), "<blockquote><p>引用</p></blockquote>");
+  for (const text of ["> a\nb", ">> a", ">a", "a > b", ">", ""]) assert.equal(quoteHtml(text), null, text);
+});
+
+test('"- " or "1. " items paste as a list, and one fenced block as code', () => {
+  const { listHtml, codeHtml } = require("../src/paste-forms");
+  assert.equal(listHtml("- a <b>\r\n* c\n"), "<ul><li>a &lt;b&gt;</li><li>c</li></ul>");
+  assert.equal(listHtml("・項目\n• 次"), "<ul><li>項目</li><li>次</li></ul>");
+  assert.equal(textHtml("1. one\n2) two"), "<ol><li>one</li><li>two</li></ol>");
+  for (const text of ["- a", "- a\nb", "-a\n-b", "*強調*\n*x*", "- a\n1. b", "  - a\n  - b"]) assert.equal(listHtml(text), null, text);
+  assert.equal(codeHtml("```js\n  x < 1\n\ny\n```\n"), "<pre><code>  x &lt; 1\n\ny</code></pre>");
+  for (const text of ["```\na\n```\n```\nb\n```", "```\na", "前置き\n```\na\n```", "```\n```"]) assert.equal(codeHtml(text), null, text);
+  assert.equal(textHtml("```\na\tb\nc\td\n```"), "<pre><code>a\tb\nc\td</code></pre>");
+});
