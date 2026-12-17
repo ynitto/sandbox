@@ -136,3 +136,10 @@ test("lines can be numbered, have their shared mark taken off, or take a text at
   assert.equal(addPrompt("a\r\n\r\nb\r\n", { text: " \\", position: "line-ends" }), "a \\\r\n\r\nb \\");
   assert.equal(isPrompt({ text: ",", position: "line-ends" }), true);
 });
+
+test("removing an indented quote or comment turns bare markers into blank lines", () => {
+  check("unprefix", [
+    ["  > 始め\n  >\n  >   続き", "始め\n\n  続き"],
+    ["\t// first\r\n\t//\r\n\t//   next", "first\r\n\r\n  next"],
+  ]);
+});

@@ -200,7 +200,7 @@ function removeLinePrefix(text) {
   if (!/[ \t]$/.test(prefix) && !/^>+$/.test(prefix)) prefix = prefix.replace(/[^ \t]+$/, "");
   if (!prefix) return text;
   const bare = prefix.trimEnd();
-  return lines.map((line) => line.startsWith(prefix) ? line.slice(prefix.length) : line.trim() === bare ? "" : line).join("\n");
+  return lines.map((line) => line.startsWith(prefix) ? line.slice(prefix.length) : line.trim() === bare.trimStart() ? "" : line).join("\n");
 }
 
 const ACTIONS = {
