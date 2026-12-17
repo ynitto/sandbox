@@ -162,8 +162,10 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
       } catch (error) {
         textError = error;
       }
+      // Some apps put only blank text beside a copied picture; then the picture is the copy.
+      let image = !textError && text && !text.trim() ? await readImage(clipboard, nativeImage).catch(() => null) : undefined;
       // A spreadsheet/browser may advertise an image as well as copied text.
-      if (!textError && text) {
+      if (!textError && text && !image) {
         const next = textKey(text);
         if (next === key) return null;
         if (await isPrivate(clipboard)) {
@@ -177,7 +179,7 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
         key = next;
         return clip;
       }
-      const image = await readImage(clipboard, nativeImage);
+      image ??= await readImage(clipboard, nativeImage);
       if (!image) {
         if (textError) throw textError;
         return null;

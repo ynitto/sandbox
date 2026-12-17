@@ -57,8 +57,41 @@ function quoteHtml(text) {
   return `<blockquote>${paragraphs.map((paragraph) => `<p>${paragraph.join("<br>")}</p>`).join("")}</blockquote>`;
 }
 
+// Lines of the text without blank lines at its ends, or null when it is too large or a single line.
+function blockLines(text) {
+  if (text.length > MAX_TABLE_TEXT) return null;
+  const lines = text.replace(/^(?:[ \t]*\r?\n)+|\s+$/g, "").split(/\r?\n/);
+  return lines.length >= 2 ? lines : null;
+}
+
+const BULLET = /^(?:[-*+][ \t]+|[•・●][ \t]*)(\S.*)$/;
+const NUMBERED = /^\d{1,3}[.)][ \t]+(\S.*)$/;
+
+// Two lines or more that are all "- " (or "・") items, or all "1. " items, paste as a list where
+// formatting is read: Teams, Outlook and Word keep the ">", "-" and "1." of pasted text as plain characters.
+function listHtml(text) {
+  const lines = blockLines(text);
+  if (!lines) return null;
+  for (const [pattern, tag] of [[BULLET, "ul"], [NUMBERED, "ol"]]) {
+    const items = lines.map((line) => pattern.exec(line)?.[1]);
+    if (items.every(Boolean)) return `<${tag}>${items.map((item) => `<li>${escapeHtml(item.trim())}</li>`).join("")}</${tag}>`;
+  }
+  return null;
+}
+
+// One fenced code block (```) and nothing else pastes as code, keeping its spaces, where formatting is read.
+function codeHtml(text) {
+  const lines = blockLines(text);
+  if (!lines || lines.length < 3) return null;
+  const open = /^(`{3,}|~{3,})[^`]*$/.exec(lines[0]);
+  if (!open || lines.at(-1).trim() !== open[1]) return null;
+  const body = lines.slice(1, -1);
+  if (body.some((line) => line.trim().startsWith(open[1]))) return null;
+  return `<pre><code>${escapeHtml(body.join("\n"))}</code></pre>`;
+}
+
 function textHtml(text) {
-  return linkHtml(text) ?? tableHtml(text) ?? quoteHtml(text);
+  return linkHtml(text) ?? codeHtml(text) ?? tableHtml(text) ?? quoteHtml(text) ?? listHtml(text);
 }
 
 // The name a stored image takes when pasted into a folder: when it was copied, not its id.
@@ -70,4 +103,4 @@ function imageFileName(copiedAt) {
     `${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}.png`;
 }
 
-module.exports = { linkHtml, tableHtml, quoteHtml, textHtml, imageFileName };
+module.exports = { linkHtml, tableHtml, quoteHtml, listHtml, codeHtml, textHtml, imageFileName };

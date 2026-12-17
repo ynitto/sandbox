@@ -311,3 +311,13 @@ test("an encoded image is preferred to the bitmap beside it", async () => {
   clipboard.read = async () => [new ClipboardItem({ [os("CF_DIB")]: new Blob([dib()]), [os("PNG")]: new Blob(["png"]) })];
   assert.deepEqual(await capture.capture(), { kind: "image", data: Buffer.from("png") });
 });
+
+test("a picture copied with only blank text beside it is kept as the picture", async () => {
+  const { capture, clipboard } = fixture();
+  clipboard.readText = async () => "\r\n";
+  clipboard.read = async () => [imageItem("picture")];
+  assert.deepEqual(await capture.capture(), { kind: "image", data: Buffer.from("picture") });
+  clipboard.read = async () => [];
+  clipboard.readText = async () => " ";
+  assert.equal((await capture.capture()).data, " ");
+});
