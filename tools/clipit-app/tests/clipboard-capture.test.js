@@ -321,3 +321,57 @@ test("a picture copied with only blank text beside it is kept as the picture", a
   clipboard.readText = async () => " ";
   assert.equal((await capture.capture()).data, " ");
 });
+
+test("a card put back on the clipboard is held until something else is copied or written", async () => {
+  const { capture, clipboard, clips, store } = fixture();
+  let next = 0;
+  for (const add of ["addText", "addImage"]) {
+    const original = store[add];
+    store[add] = (...args) => Object.assign(original(...args), { id: `clip-${++next}` });
+  }
+  clipboard.writeText = async (text) => { clipboard.readText = async () => text; };
+  clipboard.write = async (items) => {
+    clipboard.readText = async () => await (await items[0].getType("text/plain")).text();
+  };
+
+  clipboard.readText = async () => "外部アプリでコピー";
+  const copied = await capture.capture();
+  assert.equal(await capture.holds(copied.id), true, "the newest copy is still on the clipboard as copied");
+  assert.equal(await capture.holds(undefined), false);
+
+  // A card picked in the list goes on the clipboard and is not recorded again.
+  await capture.write("前のコピー", null, "<b>前のコピー</b>", "clip-older");
+  assert.equal(await capture.capture(), null);
+  assert.equal(await capture.holds("clip-older"), true);
+  assert.equal(await capture.holds(copied.id), false);
+
+  // Any other write by ClipIt, and a new copy in another app, end the hold.
+  await capture.write("ツールの結果");
+  assert.equal(await capture.holds("clip-older"), false);
+  await capture.write("前のコピー", null, undefined, "clip-older");
+  clipboard.readText = async () => "別のアプリで新しくコピー";
+  const newer = await capture.capture();
+  assert.equal(await capture.holds("clip-older"), false);
+  assert.equal(await capture.holds(newer.id), true);
+  assert.equal(clips.length, 2);
+
+  // A copy that must not be recorded leaves nothing held.
+  clipboard.has = async (type) => type.includes("ExcludeClipboardContentFromMonitorProcessing");
+  clipboard.readText = async () => "password";
+  assert.equal(await capture.capture(), null);
+  assert.equal(await capture.holds(newer.id), false);
+});
+
+test("a file card put back on the clipboard is held under its own id", async () => {
+  const { capture, clipboard } = withFiles(fixture());
+  const file = require("node:path").join(require("node:os").tmpdir(), "報告.pdf");
+  clipboard.write = async (items) => {
+    clipboard.has = async (type) => type === "text/uri-list";
+    clipboard.read = async () => items;
+  };
+  await capture.writeFiles([file], { id: "clip-file" });
+  assert.equal(await capture.capture(), null);
+  assert.equal(await capture.holds("clip-file"), true);
+  await capture.writeFiles([file]);
+  assert.equal(await capture.holds("clip-file"), false);
+});
