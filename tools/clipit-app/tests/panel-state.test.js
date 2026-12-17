@@ -322,7 +322,21 @@ for (const available of [true, false]) {
       const [copied] = (await api.getState()).clips;
       assert.deepEqual([copied.kind, copied.path, copied.fileType], ["file", report, "text"]);
 
+      const originalIds = (await api.getState()).clips.map((clip) => clip.id);
+      visible = true;
+      await api.copyFileName(copied.id);
+      assert.equal(committedText, "報告.json");
+      assert.equal(visible, true);
+      assert.deepEqual(openedFiles, []);
+      files = [];
+      text = committedText;
+      poll();
+      await new Promise(setImmediate);
+      assert.deepEqual((await api.getState()).clips.map((clip) => clip.id), originalIds);
+
       const contents = await api.readFile(copied.id);
+      assert.match((await api.copyFileName(contents.id)).error, /ファイルのコピーが見つかりません/);
+      assert.equal(committedText, "報告.json");
       assert.equal(contents.text, "{\"件数\":3}\n");
       await api.openFile(copied.id);
       assert.equal(await api.getImagePath(copied.id), report.includes(" ") ? `"${report}"` : report);

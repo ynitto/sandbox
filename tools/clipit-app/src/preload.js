@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("clipit", {
   pasteInOrder: (ids) => ipcRenderer.invoke("clips:paste-in-order", { ids }),
   openLink: (id) => ipcRenderer.invoke("clips:open-link", { id }),
   openFile: (id) => ipcRenderer.invoke("clips:open-file", { id }),
+  copyFileName: (id) => ipcRenderer.invoke("clips:copy-file-name", { id }),
   showFile: (id) => ipcRenderer.invoke("clips:show-file", { id }),
   readFile: (id) => ipcRenderer.invoke("clips:read-file", { id }),
   saveExpireDays: (days) => ipcRenderer.invoke("clips:expire-days", { days }),
