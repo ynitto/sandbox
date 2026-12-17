@@ -128,6 +128,10 @@ test("lines can be numbered, have their shared mark taken off, or take a text at
   assert.equal(cleanText("> a\n>\n> b", "unprefix"), "a\n\nb");
   assert.equal(cleanText("1. a\n2. b\n10) c", "unprefix"), "a\nb\nc");
   assert.equal(cleanText("- a\n- b", "unprefix"), "a\nb");
+  assert.equal(cleanText("- a\n  - b\n- c", "unprefix"), "a\n  b\nc");
+  assert.equal(cleanText("  1. a\r\n    - b\r\n\r\n  2. c", "unprefix"), "a\r\n  b\r\n\r\nc");
+  assert.equal(cleanText("・りんご\n・みかん", "unprefix"), "りんご\nみかん");
+  for (const text of ["- a\n  continued", "1.5 kg\n2 kg"]) assert.equal(cleanText(text, "unprefix"), text, text);
   for (const text of ["**a**\n**b**", "plain\ntext", "| a |\n| b |"]) assert.equal(cleanText(text, "unprefix"), text, text);
   assert.equal(addPrompt("a\r\n\r\nb\r\n", { text: " \\", position: "line-ends" }), "a \\\r\n\r\nb \\");
   assert.equal(isPrompt({ text: ",", position: "line-ends" }), true);

@@ -169,6 +169,8 @@ function formatJson(text) {
 }
 
 const LIST_MARK = /^[ \t]*(?:[-*+][ \t]+|[•・●][ \t]*|\d{1,3}[.)][ \t]+)/;
+// The same mark followed by text, keeping the indentation before it.
+const LIST_ITEM = /^([ \t]*)(?:[-*+][ \t]+|[•・●][ \t]*|\d{1,3}[.)][ \t]+)(?=\S)/;
 
 // "1. " before every line with text, replacing a list mark it already has.
 function numberLines(text) {
@@ -182,8 +184,9 @@ const PREFIX_SYMBOLS = /^[ \t>/#;%*\-+•・●]*/;
 // The mark every line starts with ("> ", "// ", "- ", "# "), or a number on each line, taken off.
 function removeLinePrefix(text) {
   const lines = text.replace(/^\n+|\s+$/g, "").split("\n");
-  if (lines.filter((line) => line.trim()).every((line) => /^[ \t]*\d{1,3}[.)][ \t]+\S/.test(line))) {
-    return lines.map((line) => line.replace(/^[ \t]*\d{1,3}[.)][ \t]+/, "")).join("\n");
+  // A list, nested or not, with bullets or numbers: each item's mark comes off and its nesting stays.
+  if (lines.filter((line) => line.trim()).every((line) => LIST_ITEM.test(line))) {
+    return dedent(lines.map((line) => line.replace(LIST_ITEM, "$1"))).join("\n");
   }
   // A blank line inside a quote or comment keeps only the mark, as ">" or "//".
   const filled = lines.filter((line) => line.trim() && !/^[ \t]*(?:>+|\/{2,}|#+)[ \t]*$/.test(line));
