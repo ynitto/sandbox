@@ -29,7 +29,7 @@
 
 ## 2. 全体の流れ
 
-構成図（[draw.io](personal-agent.drawio)）は今回更新しない。Obsidian 側の流れは次の mermaid 図で代わりに示す。矢印は「ファイルを読み書きする」か「人が操作する」だけで、Obsidian と goalie が互いを呼び出す矢印は存在しない。
+構成図（[draw.io](personal-agent.drawio)・[PNG](personal-agent.png)）にも Obsidian アプリ・Vault・`goalie obsidian` と、その読み書きを反映した。Obsidian 側の流れの詳細は次の mermaid 図で示す。矢印は「ファイルを読み書きする」か「人が操作する」だけで、Obsidian と goalie が互いを呼び出す矢印は存在しない。
 
 ```mermaid
 flowchart LR

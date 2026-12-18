@@ -1,8 +1,8 @@
 # パーソナルエージェント
 
-[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Dagu 設定例](../../../tools/goalie/dags/agent-cycle.example.yaml) · [Obsidian フロントエンド（設計）](obsidian-frontend.md)
+[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Dagu 設定例](../../../tools/goalie/dags/agent-cycle.example.yaml) · [Obsidian フロントエンド](obsidian-frontend.md)
 
-ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
+ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼と、Obsidian の Vault に書かれた依頼・相談を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
 
 ## 初期設定ウィザード
 
@@ -64,9 +64,9 @@ Power Automate のフロー作成と許可リスト、Discovery の権限と収�
 
 Teams・メールは Power Automate と SharePoint 同期経由、Jira はローカルで取得する構成を想定する。生データを正規化し、harvest が新着・期限などの事実を検出する。Copilot の候補作成と goalie の検証を経て proposals に入る。ウィザードで用意するのは置き場までで、アダプタや候補作成の運用は設計段階にある。 [情報インテークと Discovery の接続案](../../plans/2026-12-09-information-intake-discovery-design.md)
 
-## Obsidian で見る・決める（設計段階）
+## Obsidian で見る・決める
 
-フィード（起きたことの時系列）とアイデア（提案の一覧と採否）、依頼の投入を Obsidian アプリで行う設計。提案 1 件をノート 1 枚にし、状態は frontmatter、人の判定は決まった欄に書く。Teams は通知とクイック承認の口になり、どちらで判定しても同じ採否台帳に記録する。ノートは vault 内の `agent/` に置き、ナレッジの `llm-wiki/` とは分ける。未実装。 [Obsidian フロントエンドの設計](obsidian-frontend.md)
+フィード（起きたことの時系列）とアイデア（提案の一覧と採否）、依頼・相談の投入を Obsidian アプリで行う。提案 1 件をノート 1 枚にし、状態は frontmatter、人の判定は決まった欄に書く。毎分の Dagu から goalie が Vault を読み書きし、判定を取り込む。Teams は通知とクイック承認の口になり、どちらで判定しても同じ採否台帳に記録する。ノートは vault 内の `agent/` に置き、ナレッジの `llm-wiki/` とは分ける。実機の Obsidian での表示と操作は未検証。 [手順](../../../tools/goalie/README.md#ローカル-vault-で判定依頼相談する) · [Obsidian フロントエンドの設計](obsidian-frontend.md)
 
 ## Canvas で定型業務を設計する（設計段階）
 
