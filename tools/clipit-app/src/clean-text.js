@@ -4,6 +4,7 @@ const { maskSecrets } = require("./mask");
 
 const CLEANERS = Object.freeze([
   { id: "auto", label: "おまかせ", key: "Shift+Enter" },
+  { id: "outer", label: "前後を切る" },
   { id: "plain", label: "プレーンテキスト" },
   { id: "rich", label: "書式付きにする" },
   { id: "emphasis", label: "強調だけ外す" },
@@ -14,6 +15,7 @@ const CLEANERS = Object.freeze([
   { id: "number", label: "番号を振る" },
   { id: "unprefix", label: "行頭の記号を外す" },
   { id: "checklist", label: "Markdownチェックリストにする" },
+  { id: "halfwidth", label: "英数字を半角にする" },
   { id: "mask", label: "機密を伏せる" },
 ]);
 
@@ -115,11 +117,75 @@ function trimRight(line, spaces) {
   return line.slice(0, end);
 }
 
-function tidySpace(text) {
+const OPEN = "\"'`“‘「『([{<（【";
+const CLOSE = "\"'`”’」』)]}>）】";
+
+function trimOuter(text, table) {
+  const spaces = table ? " 　" : " \t　";
+  // After dedenting, what is left at the start of several lines is their relative indentation.
+  const multiline = text.includes("\n");
+  let start = 0, end = text.length;
+  for (;;) {
+    while (!multiline && start < end && spaces.includes(text[start])) start++;
+    while (end > start && spaces.includes(text[end - 1])) end--;
+    // Bound checks for a matching mark in the body, even on huge pasted logs.
+    if (end - start < 2 || end - start > 4096) break;
+    const first = text[start], last = text[end - 1];
+    const left = OPEN.indexOf(first), right = CLOSE.indexOf(last);
+    if (left < 0 && right < 0) break;
+    const value = text.slice(start, end);
+    if (value.startsWith("```") || value.endsWith("```")) break;
+    const paired = left >= 0 && left === right;
+    if (value.includes("\n") && (!paired || "([{<（`".includes(first))) break;
+    if (paired) {
+      if (first === "[" || first === "{") {
+        try {
+          JSON.parse(value);
+          break;
+        } catch { /* A non-JSON wrapper can still be removed. */ }
+      }
+      const inner = value.slice(1, -1);
+      if (first === "`" && /[(){}=;*\\]/.test(inner)) break;
+      if (inner.includes(first) || inner.includes(last)) break;
+      start++;
+      end--;
+    } else {
+      // A stray mark is only plausible on a single token.
+      if ((left >= 0 && right >= 0) || /\s|:\/\/|[=;\\]/.test(value)) break;
+      if (/^['‘’](?:tis|twas|twere|twill|em|cause|til|round|bout)\b|s['’]$/i.test(value)) break;
+      if (left >= 0) {
+        if (value.slice(1).includes(CLOSE[left])) break;
+        start++;
+      } else {
+        if (value.slice(0, -1).includes(OPEN[right])) break;
+        end--;
+      }
+    }
+  }
+  return text.slice(start, end);
+}
+
+function trimOuterOnly(text) {
+  const table = text.includes("\n") && /\S[ ]*\t/.test(text);
+  for (;;) {
+    const lines = text.split("\n");
+    let start = 0, end = lines.length;
+    while (start < end && /^[ \t　]*$/.test(lines[start])) start++;
+    while (end > start && /^[ \t　]*$/.test(lines[end - 1])) end--;
+    const body = start === 0 && end === lines.length ? text : lines.slice(start, end).join("\n");
+    const trimmed = trimOuter(body, table);
+    // Only removing a wrapper can expose more blank lines.
+    if (trimmed.length === body.length) return trimmed;
+    text = trimmed;
+  }
+}
+
+function tidySpace(text, auto = false) {
   // Tabs between cells make a table, where leading and trailing tabs are empty cells.
   const table = /\S[ ]*\t/.test(text);
   const lines = text.split("\n").map((line) => trimRight(line, table ? " " : " \t"));
-  return (table ? lines : dedent(lines)).join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+  const result = (table ? lines : dedent(lines)).join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+  return auto ? trimOuter(result, table && lines.length > 1) : result;
 }
 
 function alignIndent(text) {
@@ -217,8 +283,14 @@ function markdownChecklist(text) {
   }).join("\n");
 }
 
+// Full-width letters, digits and ASCII symbols, and the ideographic space; kana and "。、" stay.
+const toHalfwidth = (text) => text
+  .replace(/[！-～]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+  .replaceAll("　", " ");
+
 const ACTIONS = {
-  auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text)))),
+  auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text))), true),
+  outer: trimOuterOnly,
   // Dedent first: removing markers from an indented heading would hide the shared indentation.
   plain: (text) => tidySpace(removeMarkdown(tidySpace(removeLeftovers(removeInvisible(text))))),
   // Still Markdown: the caller turns it into formatted text.
@@ -231,6 +303,7 @@ const ACTIONS = {
   number: numberLines,
   unprefix: removeLinePrefix,
   checklist: markdownChecklist,
+  halfwidth: toHalfwidth,
   mask: maskSecrets,
   // Offered only for a copied JSON text, so it is not one of CLEANERS.
   json: formatJson,

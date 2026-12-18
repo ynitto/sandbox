@@ -136,6 +136,14 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
       const text = await clipboard.readText();
       return typeof text === "string" && !await isPrivate(clipboard) ? text : "";
     }),
+    clearIfText: (text) => enqueue(async () => {
+      if (!text || typeof text !== "string") return false;
+      const current = await clipboard.readText();
+      if (typeof current !== "string" || textKey(current) !== textKey(text)) return false;
+      await clipboard.clear();
+      key = holding = null;
+      return true;
+    }),
     capture: () => enqueue(async () => {
       // Explorer and Finder also put the file names or icons on the clipboard, so files are read first.
       let paths = null;
@@ -218,7 +226,7 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
       key = filesKey(paths);
       holding = id;
     }),
-    write: (text, image, html, id = null) => enqueue(async () => {
+    write: (text, image, html, id = null, { private: isPrivateText = false } = {}) => enqueue(async () => {
       holding = null;
       if (image) {
         const next = imageKey(image);
@@ -227,7 +235,16 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
         key = next;
       } else {
         if (typeof text !== "string") throw new TypeError("コピーする文字列が無効です。");
-        if (html) {
+        if (isPrivateText) {
+          const formats = { "text/plain": new Blob([text], { type: "text/plain" }) };
+          for (const format of PRIVATE_FORMATS) {
+            const data = format === osFormat("ExcludeClipboardContentFromMonitorProcessing")
+              ? [Uint8Array.of(1, 0, 0, 0)] : [];
+            formats[format] = new Blob(data, { type: format });
+          }
+          formats[HISTORY_FORMAT] = new Blob([new Uint8Array(4)], { type: HISTORY_FORMAT });
+          await clipboard.write([new ClipboardItem(formats)]);
+        } else if (html) {
           await clipboard.write([new ClipboardItem({
             "text/plain": new Blob([text], { type: "text/plain" }), "text/html": new Blob([html], { type: "text/html" }),
           })]);

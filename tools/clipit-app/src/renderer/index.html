@@ -9,6 +9,7 @@
   <script defer src="stat-chart.js"></script>
   <script defer src="../html-markdown.js"></script>
   <script defer src="../paths.js"></script>
+  <script defer src="../one-step-text.js"></script>
   <script defer src="../search.js"></script>
   <script defer src="../diff.js"></script>
   <script defer src="../select-copy.js"></script>
@@ -33,7 +34,7 @@
   <main id="main">
     <section id="history">
       <div class="row history-tools">
-        <input id="search" type="search" placeholder="コピーを検索" aria-label="コピーを検索" title="上下キーで選択、Enterで貼り付け">
+        <input id="search" type="search" placeholder="コピーを検索" aria-label="コピーを検索" title="上下キーで選択、Enterで貼り付け。;today・;now・;uuid・;pw で生成して貼り付け">
         <button id="filters-button" type="button" popovertarget="filters">絞り込み</button>
         <div id="filters" class="popover" popover role="group" aria-label="絞り込みと並び順">
           <label>タグ <select id="tags" aria-label="タグ絞り込み"></select></label>
@@ -50,6 +51,10 @@
       </div>
       <div id="quick-actions" class="row" role="group" aria-label="選択中のコピーを処理" hidden>
         <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）。Ctrl+クリックで複数選択">貼り付け</button>
+        <button id="forget" hidden>貼って消す</button>
+        <button id="trim" hidden>余白を切って貼る</button>
+        <button id="qr" hidden>QRを読む</button>
+        <button id="quick-text" hidden></button>
         <button id="paste-in-order" title="1件目を貼り付け、残りは Ctrl+F8 を押すたびに1件ずつ" hidden>順に貼り付け</button>
         <button id="compare-clips" hidden>比べる</button>
         <button id="report-selected" type="button" hidden>報告にまとめる</button>

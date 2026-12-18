@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld("clipit", {
   savePrompts: (prompts) => ipcRenderer.invoke("prompts:save", { prompts }),
   editText: (text, options) => ipcRenderer.invoke("text:edit", { text, ...options }),
   copyClip: (id) => ipcRenderer.invoke("clips:copy", { id }),
+  pasteOnce: (action, id, command) => ipcRenderer.invoke("clips:paste-once", { action, id, command }),
   paste: (id, options) => ipcRenderer.invoke("clips:paste", { id, ...options }),
   translate: (text) => ipcRenderer.invoke("text:translate", { text }),
   ocr: (id) => ipcRenderer.invoke("clips:ocr", { id }),

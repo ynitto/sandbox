@@ -40,7 +40,7 @@ test("the default clean-up fixes spacing and leftovers but keeps the structure",
       "https://a.com/ https://a.com/?b=1 https://a.com/?b=1"],
     ["\ta\tb\t\n\tc\td\t", "\ta\tb\t\n\tc\td\t"],
     ["  a  \r\n  b", "a\r\nb"],
-    ["　全角の字下げ", "　全角の字下げ"],
+    ["　全角の字下げ", "全角の字下げ"],
   ]);
 });
 
@@ -153,4 +153,66 @@ test("a single slash is not a line mark, so block comments keep their opening", 
 test("a text put at line ends follows the last visible character", () => {
   assert.equal(addPrompt("a  \n\nb\t\nc", { text: ",", position: "line-ends" }), "a,\n\nb,\nc,");
   assert.equal(addPrompt("  a  \r\n  b", { text: " \\", position: "line-ends" }), "  a \\\r\n  b \\");
+});
+
+test("full-width letters, digits, symbols and spaces become half-width, and kana stay", () => {
+  check("halfwidth", [
+    ["ＡＢＣ　ｘｙｚ　０１２３", "ABC xyz 0123"],
+    ["（ｉｄ）＝＃４２！？＠～［］｛｝", "(id)=#42!?@~[]{}"],
+    ["カタカナとひらがな。読点、そのまま", "カタカナとひらがな。読点、そのまま"],
+    ["ﾊﾝｶｸ　ＯＫ\r\n２行目", "ﾊﾝｶｸ OK\r\n2行目"],
+  ]);
+  assert.ok(CLEANERS.some(({ id, label }) => id === "halfwidth" && label === "英数字を半角にする"));
+});
+
+test("auto unwraps isolated values and preserves prose, syntax and tables", () => {
+  check("auto", [
+    ['　\t " abc "　', "abc"], ["abc\t", "abc"], ["\tabc", "abc"],
+    ['"Hello world"', "Hello world"], ['"abc', "abc"], ['abc"', "abc"],
+    ['"\'abc\'"', "abc"], ["「『abc』」", "abc"], ["“a\nb”", "a\nb"],
+    ["【abc】", "abc"], ["（abc）", "abc"], ["(abc", "abc"], ["abc]", "abc"], ["`abc`", "abc"],
+  ]);
+  for (const text of ["users'", "'tis", "`f(x)`", "`**code**`", "彼は「行く」と言った", 'He said "hello"', '"Hello," she said.',
+    "(1+2)*3", "f(x)", "https://a.org/f(x)", '{"a":1}', '["a"]', "```js\nf(x)\n```",
+    'const a = "abc"', "a\nb」", "\ta\tb\t\n\tc\td\t"]) assert.equal(cleanText(text, "auto"), text);
+});
+
+test("auto keeps the relative indentation of the first of several lines", () => {
+  check("auto", [
+    ["        return a;\n    }\n", "    return a;\n}"],
+    ["　段落1\n　段落2", "　段落1\n　段落2"],
+    ["  a\tb\n1\t2", "  a\tb\n1\t2"],
+  ]);
+});
+
+test("outer follows auto in the clean menu", () => {
+  const auto = CLEANERS.findIndex(({ id }) => id === "auto");
+  assert.ok(auto >= 0);
+  assert.deepEqual(CLEANERS[auto + 1], { id: "outer", label: "前後を切る" });
+});
+
+test("outer removes only surrounding marks, spaces and blank lines", () => {
+  check("outer", [
+    ['"abc"', "abc"], ['"abc', "abc"], ['abc"', "abc"], ["(abc", "abc"], ["abc]", "abc"],
+    ['　\t "  abc　"\t ', "abc"], ["「『（abc）』」", "abc"], ["【abc】", "abc"],
+    ["\n \t　\nabc\n　\n", "abc"], ["\t\n　 ", ""],
+    ['"**abc**"', "**abc**"], ['"🚀 a\u200bb【12†source】"', "🚀 a\u200bb【12†source】"],
+    ["  a  \n  b  ", "  a  \n  b"], ["\n  a  \n\n\n    b\n ", "  a  \n\n\n    b"],
+    ["\r\n\r\nabc\r\n\r\n", "abc"], ["“a\r\nb”", "a\r\nb"],
+    ["\ta\tb\t", "a\tb"],
+  ]);
+});
+
+test("outer removes blank lines exposed by wrappers and keeps internal blank lines", () => {
+  check("outer", [
+    ['"\nabc\n"', "abc"], ['" \nabc\n "', "abc"], ['"\n\'abc\'\n"', "abc"],
+    ["「\nabc\n」", "abc"], ['"a\n\nb"', "a\n\nb"],
+  ]);
+});
+
+test("outer preserves apostrophes, code, JSON, tables, URLs and prose", () => {
+  for (const text of [
+    "users'", "'tis", "```js\nf(x)\n```", '{"a":1}', '["a"]', "\ta\tb\t\n\tc\td\t",
+    "https://a.org/f(x)", "彼は「行く」と言った", 'He said "hello"', "a\nb」",
+  ]) assert.equal(cleanText(text, "outer"), text);
 });

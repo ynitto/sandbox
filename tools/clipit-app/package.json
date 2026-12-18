@@ -1,7 +1,7 @@
 {
   "name": "clipit-app",
   "private": true,
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "クリップボード、メモ、計算、翻訳をまとめたデスクトップツール ClipIt",
   "main": "src/main.js",
   "scripts": {
@@ -12,6 +12,9 @@
     "dist:mac": "electron-builder --mac",
     "predist:mac": "node ./scripts/check-dist.js mac"
   },
+  "dependencies": {
+    "jsqr": "^1.4.0"
+  },
   "devDependencies": {
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0"
@@ -21,6 +24,7 @@
     "productName": "ClipIt",
     "files": [
       "src/**/*",
+      "node_modules/jsqr/**/*",
       "package.json"
     ],
     "extraResources": [
