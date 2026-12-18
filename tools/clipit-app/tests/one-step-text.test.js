@@ -74,13 +74,14 @@ test("only the error and warning lines of a log are kept, as they were and in or
 
 test("a level counts where a log puts it", () => {
   const counted = [
+    '{"level":"警告","msg":"容量不足"}', "severity=エラー 接続失敗",
     "[error] disk full", "(Warn) low memory", "<FATAL> crash", "【警告】容量不足", "[エラー] 失敗しました",
     "Error: Cannot find module 'x'", "src/a.c:3:5: warning: unused variable", "エラー：ファイルがありません", "警告: 古い設定です",
     "12:00:01.234 [main] ERROR c.e.App - failed", "npm WARN deprecated foo@1", "time=10:00 level=error msg=x", "{\"level\":\"warn\",\"msg\":\"x\"}",
     "2024-05-01T10:00:00Z app error failed", "[2024-05-01 10:00:00] fatal: out of memory", "10:00:00 エラー 接続できません",
   ];
   const ignored = [
-    "Error handling is important.", "We fixed an error in the docs.", "エラーが出たので再起動しました", "警告されたけど無視した",
+    "level=エラーなし", "severity=警告文", "Error handling is important.", "We fixed an error in the docs.", "エラーが出たので再起動しました", "警告されたけど無視した",
     "the errorCode field", "ERROR_CODE is 3", "warnings are shown later", "terror: 恐怖", "INFO done",
   ];
   for (const line of counted) {

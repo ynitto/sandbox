@@ -89,7 +89,7 @@ const LEVEL_LINES = [
   // In brackets anywhere: "[error]", "(Warn)", "【警告】".
   new RegExp(String.raw`[[(<【［（]\s*${LEVEL}\s*[\])>】］）]`, "i"),
   // Structured logs: level=error, "level":"warn", severity: fatal.
-  new RegExp(String.raw`\b(?:level|severity|lvl)["']?\s*[=:]\s*["']?${LEVEL}\b`, "i"),
+  new RegExp(String.raw`\b(?:level|severity|lvl)["']?\s*[=:]\s*["']?${LEVEL}(?![\p{L}\p{N}_])`, "iu"),
   // At the start, after what a log writes first, and followed by a colon: "Error: x", "a.c:3: warning: x", "エラー：x".
   new RegExp(String.raw`^\s*(?:${PREFIX}\s*)*${LEVEL}\s*[:：!]`, "i"),
   // Right after a time, with at most one name between: "2024-05-01 10:00:00 app error failed".

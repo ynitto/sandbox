@@ -12,7 +12,9 @@ function trimBounds(bitmap, width, height) {
   const step = Math.min(8, Math.ceil(Math.sqrt(width * height / 4_000_000)));
   function blank(offset, stride, count) {
     for (let i = offset * 4; count > 0; count -= step, i += stride * step * 4) {
-      if (bitmap[i + 3] > 12 && (bitmap[i] < 243 || bitmap[i + 1] < 243 || bitmap[i + 2] < 243)) return false;
+      // In premultiplied BGRA, white has each channel equal to alpha.
+      const threshold = bitmap[i + 3] - 12;
+      if (bitmap[i] < threshold || bitmap[i + 1] < threshold || bitmap[i + 2] < threshold) return false;
     }
     return true;
   }
