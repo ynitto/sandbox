@@ -1,6 +1,6 @@
 # パーソナルエージェント
 
-[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Dagu 設定例](../../../tools/goalie/dags/agent-cycle.example.yaml) · [Obsidian フロントエンド](obsidian-frontend.md)
+[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Obsidian 配線図（draw.io）](obsidian-wiring.drawio) · [Obsidian 配線図（PNG）](obsidian-wiring.png) · [Obsidian 時系列図（draw.io）](obsidian-swimlane.drawio) · [Obsidian 時系列図（PNG）](obsidian-swimlane.png) · [Dagu 設定例](../../../tools/goalie/dags/agent-cycle.example.yaml) · [Obsidian フロントエンド](obsidian-frontend.md)
 
 ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼と、Obsidian の Vault に書かれた依頼・相談を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
 
