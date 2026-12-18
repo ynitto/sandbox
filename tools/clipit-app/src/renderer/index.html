@@ -12,6 +12,7 @@
   <script defer src="../search.js"></script>
   <script defer src="../diff.js"></script>
   <script defer src="../select-copy.js"></script>
+  <script defer src="../shortcuts.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
@@ -210,6 +211,21 @@
         </select></label>
         <span>ピン留めは残ります</span>
       </div>
+      <div class="row">
+        <label>コピーしたとき <select id="on-copy">
+          <option value="none">何もしない</option>
+          <option value="show">パネルを前面に表示</option>
+          <option value="edit">編集画面まで開く</option>
+        </select></label>
+      </div>
+      <details id="shortcut-settings">
+        <summary>ショートカット</summary>
+        <div id="shortcut-keys" class="row" role="group" aria-label="ショートカット">
+          <label>変換 <input class="shortcut" data-action="convert" readonly placeholder="未設定" title="どのアプリからでも、最新のコピーの「変換」メニューを開きます。欄を選んでキーを押すと登録、Backspace で解除"></label>
+          <label>生成 <input class="shortcut" data-action="generate" readonly placeholder="未設定" title="どのアプリからでも「データ生成・変換」を開きます。欄を選んでキーを押すと登録、Backspace で解除"></label>
+          <label>編集 <input class="shortcut" data-action="edit" readonly placeholder="未設定" title="どのアプリからでも、最新のコピーを編集画面で開きます。欄を選んでキーを押すと登録、Backspace で解除"></label>
+        </div>
+      </details>
     </section>
   </main>
   <div id="clean-menu" class="popover" popover role="group" aria-label="整えて貼り付け"></div>

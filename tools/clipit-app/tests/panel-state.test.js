@@ -54,6 +54,10 @@ for (const available of [true, false]) {
     let menu;
     let hotkey;
     let cleanPaste;
+    // Keys assigned in the settings, and keys another app holds.
+    const actionKeys = new Map();
+    const takenKeys = new Set();
+    let inactiveShows = 0;
     let helperError;
     let helperAvailable = false;
     let foreground = "42";
@@ -113,6 +117,10 @@ for (const available of [true, false]) {
             if (panel === this) visible = true;
             else this.shown = true;
           }
+          showInactive() {
+            inactiveShows++;
+            visible = true;
+          }
           hide() {
             if (panel === this) {
               if (!editor || editor.isDestroyed()) assert.equal(committedText, text);
@@ -170,14 +178,18 @@ for (const available of [true, false]) {
           on() {}
         },
         Menu: { buildFromTemplate: (items) => items },
-        globalShortcut: { register: (key, callback) => {
-          assert.equal(typeof callback, "function");
-          attempted.push(key);
-          if (!available) return false;
-          if (key === "Control+F7") hotkey = callback;
-          else cleanPaste = callback;
-          return true;
-        } },
+        globalShortcut: {
+          register: (key, callback) => {
+            assert.equal(typeof callback, "function");
+            attempted.push(key);
+            if (!available || takenKeys.has(key)) return false;
+            if (key === "Control+F7") hotkey = callback;
+            else if (key === "Control+F8") cleanPaste = callback;
+            else actionKeys.set(key, callback);
+            return true;
+          },
+          unregister: (key) => { actionKeys.delete(key); },
+        },
         shell: {
           openExternal: async (url) => { opened.push(url); },
           openPath: async (file) => { openedFiles.push(["open", file]); return ""; },
@@ -530,6 +542,78 @@ for (const available of [true, false]) {
       await api.copyOutput(formatted);
       assert.equal(committedText, expected);
       assert.equal((await api.getState()).clips[0].text, expected);
+    });
+
+    if (available) await t.test("a copy can bring the panel forward or open its edit screen", async () => {
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+      const before = await api.getState();
+      assert.equal(before.onCopy, "none");
+      assert.deepEqual(before.shortcuts, {});
+      visible = false;
+      text = "そのまま";
+      poll();
+      await settle();
+      assert.equal(visible, false);
+
+      await api.saveOnCopy("show");
+      text = "前面に";
+      poll();
+      await settle();
+      assert.equal(visible, true);
+      assert.equal(inactiveShows, 1);
+      // A copy made while the panel is out lists it without showing it again.
+      text = "もう一つ";
+      poll();
+      await settle();
+      assert.equal(inactiveShows, 1);
+
+      await api.saveOnCopy("edit");
+      visible = false;
+      text = "編集する";
+      poll();
+      await settle();
+      assert.equal(visible, true);
+      assert.deepEqual(events.at(-1), ["panel:action", { action: "edit", fromCopy: true }]);
+      assert.equal((await api.getState()).onCopy, "edit");
+      assert.match((await api.saveOnCopy("always")).error, /無効/);
+      // ClipIt's own copies never count as copies made in another app.
+      const actions = events.filter(([channel]) => channel === "panel:action").length;
+      await api.copyOutput("ClipIt の結果");
+      text = "ClipIt の結果";
+      poll();
+      await settle();
+      assert.equal(events.filter(([channel]) => channel === "panel:action").length, actions);
+      await api.saveOnCopy("none");
+    });
+
+    if (available) await t.test("keys assigned to convert, generate and edit work from any app", async () => {
+      await api.saveShortcut("edit", "Control+Shift+E");
+      assert.deepEqual((await api.getState()).shortcuts, { edit: "Control+Shift+E" });
+      visible = false;
+      actionKeys.get("Control+Shift+E")();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(visible, true);
+      assert.deepEqual(events.at(-1), ["panel:action", { action: "edit", fromCopy: false }]);
+
+      assert.match((await api.saveShortcut("convert", "Control+Shift+E")).error, /割り当て済み/);
+      assert.match((await api.saveShortcut("convert", "Control+F7")).error, /使えません/);
+      assert.match((await api.saveShortcut("print", "F9")).error, /操作/);
+      takenKeys.add("Alt+G");
+      assert.match((await api.saveShortcut("generate", "Alt+G")).error, /ほかのアプリ/);
+      assert.deepEqual((await api.getState()).shortcuts, { edit: "Control+Shift+E" });
+      assert.deepEqual([...actionKeys.keys()], ["Control+Shift+E"]);
+
+      // While a key is being recorded, the assigned keys reach the settings screen instead.
+      await api.pauseShortcuts(true);
+      assert.equal(actionKeys.size, 0);
+      await api.saveShortcut("generate", "F9");
+      assert.equal(actionKeys.size, 0);
+      await api.pauseShortcuts(false);
+      assert.deepEqual([...actionKeys.keys()].sort(), ["Control+Shift+E", "F9"]);
+
+      await api.saveShortcut("edit", null);
+      assert.deepEqual((await api.getState()).shortcuts, { generate: "F9" });
+      assert.deepEqual([...actionKeys.keys()], ["F9"]);
     });
   });
 }

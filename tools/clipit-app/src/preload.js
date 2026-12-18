@@ -27,6 +27,9 @@ contextBridge.exposeInMainWorld("clipit", {
   showFile: (id) => ipcRenderer.invoke("clips:show-file", { id }),
   readFile: (id) => ipcRenderer.invoke("clips:read-file", { id }),
   saveExpireDays: (days) => ipcRenderer.invoke("clips:expire-days", { days }),
+  saveOnCopy: (value) => ipcRenderer.invoke("settings:on-copy", { value }),
+  saveShortcut: (action, accelerator) => ipcRenderer.invoke("settings:shortcut", { action, accelerator }),
+  pauseShortcuts: (paused) => ipcRenderer.invoke("settings:pause-shortcuts", { paused }),
   savePrompts: (prompts) => ipcRenderer.invoke("prompts:save", { prompts }),
   editText: (text, options) => ipcRenderer.invoke("text:edit", { text, ...options }),
   copyClip: (id) => ipcRenderer.invoke("clips:copy", { id }),
@@ -51,4 +54,5 @@ contextBridge.exposeInMainWorld("clipit", {
   },
   onPaintRequested: (callback) => ipcRenderer.on("panel:paint", (_event, id) => callback(id)),
   onPanelShown: (callback) => ipcRenderer.on("panel:shown", (_event, reopening) => callback(reopening)),
+  onAction: (callback) => ipcRenderer.on("panel:action", (_event, request) => callback(request)),
 });

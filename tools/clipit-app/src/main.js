@@ -22,6 +22,7 @@ const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
 const { existingPaths, readTextFile } = require("./file-clip");
 const { textHtml, quoteHtml, imageFileName } = require("./paste-forms");
+const { SHORTCUT_ACTIONS, isValidAccelerator, shortcutLabel } = require("./shortcuts");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -68,6 +69,11 @@ function start() {
   let panelDisplayId;
   let nextExpiry = 0;
   let cleanPasteReady = false;
+  // Copies made before the first poll were not made just now, so they do not open the panel.
+  let watchingCopies = false;
+  // The keys registered for the panel's actions, by action.
+  let actionKeys = {};
+  let shortcutsPaused = false;
   // Texts still to be pasted one at a time. It stays, empty, after the last one so that a further press pastes nothing.
   let queue = null;
 
@@ -88,7 +94,8 @@ function start() {
     return `順に貼り付け中です。次は ${queue.total - queue.texts.length + 1}/${queue.total}件目（Ctrl+F8）。別の内容をコピーすると中止します。`;
   }
 
-  async function showPanel() {
+  // focus false brings the panel to the front without taking the keyboard from the app in use.
+  async function showPanel({ focus = true } = {}) {
     if (annotation && !annotation.isDestroyed()) {
       annotation.focus();
       return;
@@ -110,9 +117,56 @@ function start() {
         (!reopening && !panel.isVisible())) return;
     if (queue?.texts.length) notice ??= queueNotice();
     resizePanel();
-    panel.show();
+    if (focus) panel.show();
+    else panel.showInactive();
     panel.webContents.send("panel:shown", reopening);
     notify();
+  }
+
+  // A key assigned in the settings works from any app: it opens the panel on the latest copy, or on the
+  // selected one when the panel is already in use, and asks the panel to run the action.
+  async function runAction(action, fromCopy = false) {
+    if (pasting || quitting || (annotation && !annotation.isDestroyed())) return;
+    const version = visibilityVersion + 1;
+    await showPanel();
+    if (version !== visibilityVersion || !panel.isVisible()) return;
+    panel.webContents.send("panel:action", { action, fromCopy });
+  }
+
+  // Called after a copy made in another app has been listed.
+  function reactToCopy(clip) {
+    if (!watchingCopies || pasting || quitting || !panelReady || (annotation && !annotation.isDestroyed())) return;
+    if (store.onCopy === "show") {
+      if (!panel.isVisible()) void showPanel({ focus: false });
+    } else if (store.onCopy === "edit") {
+      const editable = clip.kind === "text" || clip.kind === "image" || clip.fileType === "image";
+      if (editable) void runAction("edit", true);
+      else if (!panel.isVisible()) void showPanel({ focus: false });
+    }
+  }
+
+  function unregisterActionKeys() {
+    for (const accelerator of Object.values(actionKeys)) globalShortcut.unregister(accelerator);
+    actionKeys = {};
+  }
+
+  // Returns the actions whose key another app already uses.
+  function registerActionKeys(shortcuts) {
+    unregisterActionKeys();
+    const failed = [];
+    for (const action of SHORTCUT_ACTIONS) {
+      const accelerator = shortcuts[action];
+      if (!accelerator) continue;
+      let registered = false;
+      try {
+        registered = globalShortcut.register(accelerator, () => { void runAction(action); });
+      } catch {
+        // An accelerator Electron does not take counts as unavailable.
+      }
+      if (registered) actionKeys[action] = accelerator;
+      else failed.push(action);
+    }
+    return failed;
   }
 
   function togglePanel() {
@@ -176,7 +230,9 @@ function start() {
     return clipboardCapture.write(clip.text, null, textHtml(clip.text) ?? undefined, clip.id);
   }
 
-  function captureClipboard() {
+  // fromPoll marks the regular check for new copies, the only one that may react to a copy;
+  // the others run while ClipIt is already in use.
+  function captureClipboard(fromPoll = false) {
     if (capturePending) return capturePending;
     capturePending = (async () => {
       try {
@@ -189,6 +245,7 @@ function start() {
         }
         if (clip || recovered) notify(clip?.id);
         if (clip) void rememberSource(clip.id);
+        if (clip && fromPoll) reactToCopy(clip);
       } catch {
         const message = "クリップボードを取り込めませんでした。開き直すか、元のアプリでコピーし直してください。";
         if (clipboardError !== message) {
@@ -411,7 +468,8 @@ function start() {
   function registerHandlers() {
     handle("state:get", () => {
       const state = encodePanelState({
-        clips: store.clips, notes: store.notes, prompts: store.prompts, expireDays: store.expireDays, latestCapture, notice, keepOpen,
+        clips: store.clips, notes: store.notes, prompts: store.prompts, expireDays: store.expireDays,
+        onCopy: store.onCopy, shortcuts: store.shortcuts, latestCapture, notice, keepOpen,
         lastError: [lastError, clipboardError].filter(Boolean).join(" ") || null,
       });
       if (panel.isVisible()) notice = null;
@@ -475,6 +533,42 @@ function start() {
       // Leave time to correct a mistaken choice before anything is deleted.
       nextExpiry = Date.now() + EXPIRE_INTERVAL;
       notify();
+    });
+    handle("settings:on-copy", ({ value }) => {
+      store.saveOnCopy(value);
+      notify();
+    });
+    // Saves one action's key, or removes it when accelerator is null. A key another app holds is not saved.
+    handle("settings:shortcut", ({ action, accelerator }) => {
+      if (!SHORTCUT_ACTIONS.includes(action)) throw new Error("操作が無効です。");
+      if (accelerator !== null && !isValidAccelerator(accelerator)) {
+        throw new Error("このキーは使えません。Ctrl か Alt と一緒に押してください（F1〜F12 は単独でも使えます）。");
+      }
+      const shortcuts = { ...store.shortcuts, [action]: accelerator ?? undefined };
+      const other = SHORTCUT_ACTIONS.find((name) => name !== action && shortcuts[name] === accelerator);
+      if (accelerator && other) throw new Error(`${shortcutLabel(accelerator)} はほかの操作に割り当て済みです。`);
+      for (const name of SHORTCUT_ACTIONS) if (!shortcuts[name]) delete shortcuts[name];
+      try {
+        if (registerActionKeys(shortcuts).includes(action)) {
+          registerActionKeys(store.shortcuts);
+          throw new Error(`${shortcutLabel(accelerator)} はほかのアプリが使っているため登録できません。`);
+        }
+        try {
+          store.saveShortcuts(shortcuts);
+        } catch (error) {
+          registerActionKeys(store.shortcuts);
+          throw error;
+        }
+      } finally {
+        if (shortcutsPaused) unregisterActionKeys();
+      }
+      notify();
+    });
+    // While a key is being recorded, the assigned keys are let through to the settings screen.
+    handle("settings:pause-shortcuts", ({ paused }) => {
+      shortcutsPaused = paused === true;
+      if (shortcutsPaused) unregisterActionKeys();
+      else registerActionKeys(store.shortcuts);
     });
     handle("prompts:save", ({ prompts }) => {
       if (!Array.isArray(prompts) || !prompts.every(isPrompt)) throw new Error("定型文の形式が無効です。");
@@ -822,15 +916,21 @@ function start() {
     if (!cleanPasteReady) {
       lastError = [lastError, "整えて貼り付けるキー（Ctrl+F8）を登録できませんでした。"].filter(Boolean).join(" ");
     }
+    const unavailable = registerActionKeys(store.shortcuts);
+    if (unavailable.length) {
+      lastError = [lastError, `設定したキー（${unavailable.map((action) => shortcutLabel(store.shortcuts[action])).join("、")}）をほかのアプリが使っているため登録できませんでした。`].filter(Boolean).join(" ");
+    }
     if (trayError) lastError = [lastError, trayError].filter(Boolean).join(" ");
     if (!shortcutLabel || trayError) showPanel();
 
     const poll = () => {
       expireClips();
-      captureClipboard();
+      captureClipboard(true);
       void rememberTarget();
     };
     poll();
+    void capturePending?.finally(() => { watchingCopies = true; });
+    if (!capturePending) watchingCopies = true;
     timer = setInterval(poll, 500);
   }).catch((error) => {
     dialog.showErrorBox("ClipIt", `ClipIt を起動できませんでした。\n${error.message}`);
