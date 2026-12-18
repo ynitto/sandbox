@@ -16,7 +16,7 @@ test("white, transparent and near-white margins preserve a one-pixel stroke touc
   }
 });
 
-test("large sampled crops include the entire off-grid rectangle and remove margins", () => {
+test("large crops include the entire rectangle and remove margins", () => {
   const size = 2600;
   const bitmap = Buffer.alloc(size * size * 4);
   for (let y = 701; y < 1502; y++) {
@@ -26,6 +26,19 @@ test("large sampled crops include the entire off-grid rectangle and remove margi
   assert.ok(bounds && bounds.width < size && bounds.height < size);
   assert.ok(bounds.x <= 501 && bounds.y <= 701);
   assert.ok(bounds.x + bounds.width >= 1802 && bounds.y + bounds.height >= 1502);
+});
+
+test("large crops retain strokes between sample points and alongside other content", () => {
+  const size = 2048;
+  const pixels = Buffer.alloc(size * size * 4);
+  const ink = (x, y) => { pixels[(size * y + x) * 4 + 3] = 255; };
+  for (let x = 101; x <= 501; x++) ink(x, 101);
+  const image = { getSize: () => ({ width: size, height: size }), toBitmap: () => pixels, crop: (rect) => rect };
+  assert.deepEqual(processImage(image, "trim").image, { x: 101, y: 101, width: 401, height: 1 });
+
+  for (let y = 800; y <= 810; y++) ink(900, y);
+  ink(1601, 401);
+  assert.deepEqual(processImage(image, "trim").image, { x: 101, y: 101, width: 1501, height: 710 });
 });
 
 test("blank and invalid images do not crop", () => {
