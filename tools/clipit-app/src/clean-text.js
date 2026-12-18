@@ -179,7 +179,8 @@ function numberLines(text) {
     .map((line) => line.trim() ? `${++count}. ${line.replace(LIST_MARK, "")}` : "").join("\n");
 }
 
-const PREFIX_SYMBOLS = /^[ \t>/#;%*\-+•・●]*/;
+// A slash marks a line only as "//"; one alone opens "/* … */" or a path.
+const PREFIX_SYMBOLS = /^(?:[ \t>#;%*\-+•・●]|\/{2,})*/;
 
 // The mark every line starts with ("> ", "// ", "- ", "# "), or a number on each line, taken off.
 function removeLinePrefix(text) {
@@ -259,7 +260,8 @@ function addPrompt(text, prompt) {
   if (prompt.position === "lines") return prefixLines(text, prompt.text);
   if (prompt.position === "line-ends") {
     const newline = text.includes("\r\n") ? "\r\n" : "\n";
-    return trimBlankEnds(text).split(/\r?\n/).map((line) => line.trim() ? line + prompt.text : line).join(newline);
+    // Spaces left at a line's end would sit between it and the added text, as in "a  ,".
+    return trimBlankEnds(text).split(/\r?\n/).map((line) => line.trim() ? line.trimEnd() + prompt.text : line).join(newline);
   }
   const body = trimBlankEnds(text);
   const newline = text.includes("\r\n") ? "\r\n\r\n" : "\n\n";

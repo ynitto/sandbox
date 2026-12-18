@@ -143,3 +143,14 @@ test("removing an indented quote or comment turns bare markers into blank lines"
     ["\t// first\r\n\t//\r\n\t//   next", "first\r\n\r\n  next"],
   ]);
 });
+
+test("a single slash is not a line mark, so block comments keep their opening", () => {
+  for (const text of ["/* a */\n/* b */", "/ a\n/ b"]) assert.equal(cleanText(text, "unprefix"), text, text);
+  assert.equal(cleanText("/// a\n/// b", "unprefix"), "a\nb");
+  assert.equal(cleanText(" * a\n * b", "unprefix"), "a\nb");
+});
+
+test("a text put at line ends follows the last visible character", () => {
+  assert.equal(addPrompt("a  \n\nb\t\nc", { text: ",", position: "line-ends" }), "a,\n\nb,\nc,");
+  assert.equal(addPrompt("  a  \r\n  b", { text: " \\", position: "line-ends" }), "  a \\\r\n  b \\");
+});
