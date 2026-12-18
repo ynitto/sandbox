@@ -73,6 +73,8 @@ python <設定ルート>/tools/hookpack/runtime/hook_dispatch.py ack knowledge-s
 - 実機では未検証です（Copilot アプリでの開始時の注入、goalie のフックと並べたときの止まり方、セッションの識別）。
   Kiro CLI には未対応です。
 - ランタイムは未対応ですが、Kiro V3 の定義変換と対応状況は [Kiro V3 互換](docs/kiro-v3-compat.md) を参照してください。
+- [Agent Plugins 1.1 向け定義変換アダプタ](docs/agent-plugins-compat.md) があります。ランタイム入出力は未対応で、実機未検証です。
+  Claude Code は発表時点の対応クライアント一覧外です。
 
 ## テスト
 
