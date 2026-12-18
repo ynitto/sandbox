@@ -48,6 +48,7 @@ test('"- " or "1. " items paste as a list, and one fenced block as code', () => 
   assert.equal(listHtml("- a <b>\r\n* c\n"), "<ul><li>a &lt;b&gt;</li><li>c</li></ul>");
   assert.equal(listHtml("・項目\n• 次"), "<ul><li>項目</li><li>次</li></ul>");
   assert.equal(textHtml("1. one\n2) two"), "<ol><li>one</li><li>two</li></ol>");
+  assert.equal(textHtml("3. one\n5) two\n6. three"), '<ol><li value="3">one</li><li value="5">two</li><li>three</li></ol>');
   for (const text of ["- a", "- a\nb", "-a\n-b", "*強調*\n*x*", "- a\n1. b", "  - a\n  - b"]) assert.equal(listHtml(text), null, text);
   assert.equal(codeHtml("```js\n  x < 1\n\ny\n```\n"), "<pre><code>  x &lt; 1\n\ny</code></pre>");
   for (const text of ["```\na\n```\n```\nb\n```", "```\na", "前置き\n```\na\n```", "```\n```"]) assert.equal(codeHtml(text), null, text);

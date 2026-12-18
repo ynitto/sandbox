@@ -248,13 +248,29 @@ def http_get(url: str, timeout: int = 60) -> bytes | None:
         return None
 
 
-def parse_version(text: str | None) -> tuple[int, ...] | None:
-    if not text:
-        return None
-    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text)
+_VERSION = re.compile(
+    r"(?<![\w.])[vV]?(?P<version>(?P<release>[0-9]+(?:\.[0-9]+)+)"
+    r"(?:-(?P<pre>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)|(?P<stage>a|b|rc)(?P<num>[0-9]+))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![\w.+-])"
+)
+
+
+def parse_version(text: str | None) -> tuple | None:
+    m = _VERSION.fullmatch(text.strip()) if isinstance(text, str) else None
     if not m:
         return None
-    return tuple(int(p) for p in m.groups() if p is not None)
+    try:
+        release = tuple(map(int, m["release"].split(".")))
+        # 正式版はプレリリースより後。SemVer の数値識別子は文字列より先。
+        if m["pre"]:
+            pre = tuple((0, int(x)) if x.isdigit() else (1, x) for x in m["pre"].split("."))
+        elif m["stage"]:
+            pre = ((1, m["stage"]), (0, int(m["num"])))
+        else:
+            pre = ()
+        return release, (not pre, pre)
+    except ValueError:
+        return None
 
 
 def is_outdated(current: str | None, latest: str | None) -> bool | None:
@@ -262,22 +278,28 @@ def is_outdated(current: str | None, latest: str | None) -> bool | None:
     cur, lat = parse_version(current), parse_version(latest)
     if cur is None or lat is None:
         return None
+    cur, cur_pre = cur
+    lat, lat_pre = lat
     # "1.2" と "1.2.0" を同じ版として比べる（足りない桁は 0 とみなす）
     width = max(len(cur), len(lat))
-    return cur + (0,) * (width - len(cur)) < lat + (0,) * (width - len(lat))
+    return (cur + (0,) * (width - len(cur)), cur_pre) < (lat + (0,) * (width - len(lat)), lat_pre)
 
 
 # ---------------------------------------------------------------------------
 # lock ファイル（取り込んだ版の記録）
 # ---------------------------------------------------------------------------
 
-def load_lock(agent: str) -> dict:
+def load_lock(agent: str, *, for_update: bool = False) -> dict:
     path = agent_home(agent) / LOCK_NAME
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
+    except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    except OSError:
+        if for_update:
+            raise  # 読み取れない既存の記録を空のデータで上書きしない
         return {}
 
 
@@ -290,20 +312,23 @@ def lock_matches(agent: str, name: str, **expected) -> bool:
 def save_lock_entry(agent: str, name: str, entry: dict, ctx: Ctx) -> None:
     if ctx.dry_run:
         return
-    data = load_lock(agent)
+    data = load_lock(agent, for_update=True)
     data[name] = {**entry, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     path = agent_home(agent) / LOCK_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
     # 途中で止まっても既存の lock を壊さないよう、一時ファイルに書いてから置き換える
-    fd, tmp = tempfile.mkstemp(prefix=f".{LOCK_NAME}.", suffix=".tmp", dir=path.parent)
+    tmp = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", prefix=f".{LOCK_NAME}.", suffix=".tmp",
+        dir=path.parent, delete=False,
+    )
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with tmp as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
             f.write("\n")
-        os.replace(tmp, path)
+        os.replace(tmp.name, path)
     except BaseException:
         try:
-            os.unlink(tmp)
+            os.unlink(tmp.name)
         except OSError:
             pass
         raise
@@ -642,8 +667,8 @@ def cli_version(cmd: list[str]) -> str | None:
     if not which(cmd[0]):
         return None
     rc, out = run(cmd, timeout=60)
-    ver = parse_version(out)
-    return ".".join(map(str, ver)) if ver else None
+    match = _VERSION.search(out)
+    return match["version"] if match else None
 
 
 def ensure_python_tool(pkg: str, command: str, ctx: Ctx) -> tuple[bool, bool]:

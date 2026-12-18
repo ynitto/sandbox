@@ -52,6 +52,18 @@ let calcRun = 0;
 let lastAnswer = null;
 const mathTape = [];
 const running = new Set();
+// A card picked with a click or the arrow keys goes on the clipboard, so that Ctrl+V pastes it in any app.
+const selectionCopy = createSelectionCopy(async (id) => {
+  // Only the card still selected, and not while several are picked.
+  if (id !== selectedId || picked.length) return;
+  try {
+    if ((await request(api.copyClip(id)))?.copied) status(`コピーしました。${/Mac/.test(navigator.platform) ? "⌘V" : "Ctrl+V"} で貼り付けられます。`);
+  } catch (error) {
+    status(error.message);
+  }
+});
+// Switching to another app right after the arrow keys still takes the card along.
+window.addEventListener("blur", () => { void selectionCopy.flush(); });
 
 function status(message) {
   byId("status").textContent = message;
@@ -66,6 +78,8 @@ async function request(response) {
 function perform(action) {
   return async (event) => {
     event?.preventDefault();
+    // A paste or an edit puts its own result on the clipboard; a card copied later would replace it.
+    selectionCopy.cancel();
     try {
       await action(event);
     } catch (error) {
@@ -135,7 +149,15 @@ for (const button of byId("workspaces").querySelectorAll("button[data-view]")) {
   button.onclick = () => button.dataset.view === "tools" ? openTools() : selectView(button.dataset.view);
 }
 
-byId("hide").onclick = perform(() => request(api.hide()));
+// Closing the panel right after the arrow keys still copies the card they reached.
+const hidePanel = (event) => {
+  const copied = selectionCopy.flush();
+  return perform(async () => {
+    await copied;
+    await request(api.hide());
+  })(event);
+};
+byId("hide").onclick = hidePanel;
 byId("expire-days").onchange = perform(async () => {
   const days = Number(byId("expire-days").value);
   await request(api.saveExpireDays(days));
@@ -165,7 +187,7 @@ document.addEventListener("keydown", (event) => {
     else if (picked.length) {
       picked = [];
       selectClip(selectedId);
-    } else void perform(() => request(api.hide()))();
+    } else void hidePanel();
   }
 });
 
@@ -384,6 +406,7 @@ function renderHistory(preferredId = selectedId) {
       else {
         picked = [];
         selectClip(clip.id, false, true);
+        void selectionCopy.now(clip.id);
       }
       historyList.focus({ preventScroll: true });
     };
@@ -441,6 +464,7 @@ function performHistoryKey(event) {
   const current = visibleClips.findIndex((clip) => clip.id === selectedId);
   const index = Math.max(0, Math.min(visibleClips.length - 1, current + step));
   selectClip(visibleClips[index].id, true, true);
+  selectionCopy.later(selectedId);
 }
 
 byId("edit-tags").onclick = () => {
@@ -1603,6 +1627,7 @@ byId("latest-clips").onclick = revealLatestCopies;
 updateActions();
 api.onClipsChanged(() => { void refresh(); });
 api.onPanelShown((reopening) => {
+  selectionCopy.cancel();
   if (reopening && activeView === "bug-report") {
     reportBody.focus({ preventScroll: true });
     return;

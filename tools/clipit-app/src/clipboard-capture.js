@@ -119,6 +119,8 @@ async function readImage(clipboard, nativeImage) {
 
 function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, fileType = typeOfFile }) {
   let key = null;
+  // The id of the clip whose content is on the clipboard now, when ClipIt knows it.
+  let holding = null;
   let tail = Promise.resolve();
 
   // An async poll must not capture a ClipIt write before its fingerprint is set.
@@ -146,12 +148,13 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
         const next = filesKey(paths);
         if (next === key) return null;
         if (await isPrivate(clipboard)) {
-          key = null;
+          key = holding = null;
           return null;
         }
         // Several files are kept as the list of their paths, like a copied list of paths.
         const clip = paths.length === 1 ? store.addFile(paths[0], fileType(paths[0])) : store.addText(paths.join("\n"));
         key = next;
+        holding = clip.id;
         return clip;
       }
       let text;
@@ -169,7 +172,7 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
         const next = textKey(text);
         if (next === key) return null;
         if (await isPrivate(clipboard)) {
-          key = null;
+          key = holding = null;
           return null;
         }
         const html = await readHtml(clipboard);
@@ -177,6 +180,7 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
         if (textKey(await clipboard.readText()) !== next) return null;
         const clip = html ? store.addText(text, html) : store.addText(text);
         key = next;
+        holding = clip.id;
         return clip;
       }
       image ??= await readImage(clipboard, nativeImage);
@@ -187,19 +191,24 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
       const next = imageKey(image);
       if (next === key) return null;
       if (await isPrivate(clipboard)) {
-        key = null;
+        key = holding = null;
         return null;
       }
       const clip = store.addImage(image.toPNG());
       key = next;
+      holding = clip.id;
       return clip;
     }),
+    // Whether the clipboard still holds what was copied as this clip, with every form the source app put on it.
+    holds: (id) => enqueue(() => id != null && holding === id),
     // Every form goes on the clipboard at once, and the application pasted into takes the one it reads:
     // a folder the files, an image editor the image, a text field the text (the paths unless given or null).
-    writeFiles: (paths, { text, image } = {}) => enqueue(async () => {
+    // id names the clip written, for holds().
+    writeFiles: (paths, { text, image, id = null } = {}) => enqueue(async () => {
       if (!Array.isArray(paths) || !paths.length || !paths.every((file) => typeof file === "string" && file)) {
         throw new TypeError("コピーするファイルが無効です。");
       }
+      holding = null;
       await clipboard.write([new ClipboardItem({
         [FILE_LIST_TYPE]: new Blob([toUriList(paths)], { type: FILE_LIST_TYPE }),
         // null leaves text fields nothing to paste, for a file that is only an image ClipIt stored.
@@ -207,8 +216,10 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
         ...(image && { "image/png": new Blob([image.toPNG()], { type: "image/png" }) }),
       })]);
       key = filesKey(paths);
+      holding = id;
     }),
-    write: (text, image, html) => enqueue(async () => {
+    write: (text, image, html, id = null) => enqueue(async () => {
+      holding = null;
       if (image) {
         const next = imageKey(image);
         const png = new Blob([image.toPNG()], { type: "image/png" });
@@ -223,6 +234,7 @@ function createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem, 
         } else await clipboard.writeText(text);
         key = textKey(text);
       }
+      holding = id;
     }),
   };
 }
