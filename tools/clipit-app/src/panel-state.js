@@ -10,7 +10,9 @@ function isSecret(clip) {
 
 // Keep the IPC payload independent of persisted records and Electron objects.
 // Image bytes are delivered only by the dedicated image/thumbnail endpoints.
-function encodePanelState({ clips, notes, prompts, expireDays, latestCapture, notice, keepOpen, lastError }) {
+function encodePanelState({
+  clips, notes, prompts, expireDays, onCopy = "none", shortcuts = {}, latestCapture, notice, keepOpen, lastError,
+}) {
   return JSON.stringify({
     clips: clips.map((clip) => ({
       id: clip.id,
@@ -27,6 +29,8 @@ function encodePanelState({ clips, notes, prompts, expireDays, latestCapture, no
     notes: notes.map(({ text, checked }) => ({ text, checked })),
     prompts: prompts.map(({ text, position }) => ({ text, position })),
     expireDays,
+    onCopy,
+    shortcuts: { ...shortcuts },
     latestCapture: latestCapture && { id: latestCapture.id, version: latestCapture.version },
     notice,
     keepOpen,

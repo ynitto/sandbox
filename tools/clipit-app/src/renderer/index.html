@@ -11,6 +11,8 @@
   <script defer src="../paths.js"></script>
   <script defer src="../search.js"></script>
   <script defer src="../diff.js"></script>
+  <script defer src="../select-copy.js"></script>
+  <script defer src="../shortcuts.js"></script>
   <script defer src="renderer.js"></script>
 </head>
 <body>
@@ -79,6 +81,7 @@
           <button id="report-clip" type="button" hidden>報告にまとめる</button>
           <button id="paste-items" title="改行やタブで区切り、Ctrl+F8 を押すたびに1項目ずつ貼り付け">1項目ずつ貼り付け</button>
           <button id="open-paint">ペイントで開く</button>
+          <button id="copy-file-name" type="button" title="パスを含めず、名前だけをコピー" hidden>名前をコピー</button>
           <button id="show-file" hidden>フォルダで表示</button>
           <button id="edit-tags">タグ編集</button>
           <button id="pin">ピン留め</button>
@@ -208,15 +211,32 @@
         </select></label>
         <span>ピン留めは残ります</span>
       </div>
+      <div class="row">
+        <label>コピーしたとき <select id="on-copy">
+          <option value="none">何もしない</option>
+          <option value="show">パネルを前面に表示</option>
+          <option value="edit">編集画面まで開く</option>
+        </select></label>
+      </div>
+      <details id="shortcut-settings">
+        <summary>ショートカット</summary>
+        <div id="shortcut-keys" class="row" role="group" aria-label="ショートカット">
+          <label>変換 <input class="shortcut" data-action="convert" readonly placeholder="未設定" title="どのアプリからでも、最新のコピーの「変換」メニューを開きます。欄を選んでキーを押すと登録、Backspace で解除、Esc で取り消し"></label> <button type="button" class="clear-shortcut" data-action="convert" hidden aria-label="変換のキーを解除">解除</button>
+          <label>生成 <input class="shortcut" data-action="generate" readonly placeholder="未設定" title="どのアプリからでも「データ生成・変換」を開きます。欄を選んでキーを押すと登録、Backspace で解除、Esc で取り消し"></label> <button type="button" class="clear-shortcut" data-action="generate" hidden aria-label="生成のキーを解除">解除</button>
+          <label>編集 <input class="shortcut" data-action="edit" readonly placeholder="未設定" title="どのアプリからでも、最新のコピーを編集画面で開きます。欄を選んでキーを押すと登録、Backspace で解除、Esc で取り消し"></label> <button type="button" class="clear-shortcut" data-action="edit" hidden aria-label="編集のキーを解除">解除</button>
+        </div>
+      </details>
     </section>
   </main>
   <div id="clean-menu" class="popover" popover role="group" aria-label="整えて貼り付け"></div>
   <div id="prompt-menu" class="popover" popover role="group" aria-label="指示を付けて貼り付け">
     <div id="prompt-list"></div>
     <form id="prompt-form" class="row">
-      <input id="prompt-input" class="grow" placeholder="指示を入力" aria-label="指示" autocomplete="off" autofocus>
+      <input id="prompt-input" class="grow" placeholder="指示や行頭の文字を入力" aria-label="指示や行頭の文字" autocomplete="off" autofocus>
       <button value="before" title="本文の前に付けて貼り付け（Enter）">前に</button>
       <button value="after" title="本文の後に付けて貼り付け">後に</button>
+      <button value="lines" title="各行の先頭に付けて貼り付け（「> 」「// 」など）">各行に</button>
+      <button value="line-ends" title="各行の末尾に付けて貼り付け（「,」「;」など）">行末に</button>
     </form>
   </div>
   <footer id="status" role="status"></footer>

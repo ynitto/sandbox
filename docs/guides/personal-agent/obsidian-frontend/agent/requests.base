@@ -3,14 +3,19 @@ filters:
     - 'file.inFolder("agent/requests")'
     - 'note_type == "goalie-request"'
 formulas:
-  shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "状況未確認", status)'
+  shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "⚠ 状況未確認", status)'
+  since: 'if(status_at, date(status_at).relative(), "")'
 properties:
   formula.shown_status:
     displayName: "表示"
+  formula.since:
+    displayName: "状態変更から"
   note.updated_at:
     displayName: "最終更新"
   note.status:
     displayName: "状態"
+  note.progress:
+    displayName: "進捗"
   note.target:
     displayName: "振り先"
   note.created:
@@ -27,6 +32,6 @@ views:
     order:
       - file.name
       - formula.shown_status
-      - updated_at
+      - progress
+      - formula.since
       - target
-      - created

@@ -3,10 +3,13 @@ filters:
     - 'file.inFolder("agent/ideas")'
     - 'note_type == "goalie-proposal"'
 formulas:
-  shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "状況未確認", status)'
+  shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "⚠ 状況未確認", status)'
+  waiting: 'if(received_at, date(received_at).relative(), "")'
 properties:
   formula.shown_status:
     displayName: "表示"
+  formula.waiting:
+    displayName: "受付から"
   note.updated_at:
     displayName: "最終更新"
   note.title:
@@ -39,10 +42,9 @@ views:
     order:
       - file.name
       - formula.shown_status
-      - updated_at
-      - why
+      - formula.waiting
       - risk
-      - received_at
+      - updated_at
   - type: table
     name: "状態別"
     groupBy:

@@ -111,3 +111,46 @@ test("a prompt goes before or after the untouched text", () => {
   assert.throws(() => addPrompt("a", { text: " ", position: "before" }), /指示/);
   assert.throws(() => cleanText("a", "toString"), /不明/);
 });
+
+test("a line start goes before every line and keeps its spaces", () => {
+  const { promptText } = require("../src/clean-text");
+  assert.equal(addPrompt("\nconst a = 1;\n\n  b();\n\n", { text: "// ", position: "lines" }), "// const a = 1;\n//\n//   b();");
+  assert.equal(addPrompt("a\r\nb", { text: "- ", position: "lines" }), "- a\r\n- b");
+  assert.equal(promptText({ text: "> ", position: "lines" }), "> ");
+  assert.equal(promptText({ text: " 以上は？ ", position: "after" }), "以上は？");
+  assert.equal(isPrompt({ text: "a\nb", position: "lines" }), false);
+  assert.equal(isPrompt({ text: "  ", position: "lines" }), false);
+});
+
+test("lines can be numbered, have their shared mark taken off, or take a text at their end", () => {
+  assert.equal(cleanText("a\n\n- b\n・c\n3) d\n", "number"), "1. a\n\n2. b\n3. c\n4. d");
+  assert.equal(cleanText("// a\r\n//   b\r\n//\r\n// c", "unprefix"), "a\r\n  b\r\n\r\nc");
+  assert.equal(cleanText("> a\n>\n> b", "unprefix"), "a\n\nb");
+  assert.equal(cleanText("1. a\n2. b\n10) c", "unprefix"), "a\nb\nc");
+  assert.equal(cleanText("- a\n- b", "unprefix"), "a\nb");
+  assert.equal(cleanText("- a\n  - b\n- c", "unprefix"), "a\n  b\nc");
+  assert.equal(cleanText("  1. a\r\n    - b\r\n\r\n  2. c", "unprefix"), "a\r\n  b\r\n\r\nc");
+  assert.equal(cleanText("・りんご\n・みかん", "unprefix"), "りんご\nみかん");
+  for (const text of ["- a\n  continued", "1.5 kg\n2 kg"]) assert.equal(cleanText(text, "unprefix"), text, text);
+  for (const text of ["**a**\n**b**", "plain\ntext", "| a |\n| b |"]) assert.equal(cleanText(text, "unprefix"), text, text);
+  assert.equal(addPrompt("a\r\n\r\nb\r\n", { text: " \\", position: "line-ends" }), "a \\\r\n\r\nb \\");
+  assert.equal(isPrompt({ text: ",", position: "line-ends" }), true);
+});
+
+test("removing an indented quote or comment turns bare markers into blank lines", () => {
+  check("unprefix", [
+    ["  > 始め\n  >\n  >   続き", "始め\n\n  続き"],
+    ["\t// first\r\n\t//\r\n\t//   next", "first\r\n\r\n  next"],
+  ]);
+});
+
+test("a single slash is not a line mark, so block comments keep their opening", () => {
+  for (const text of ["/* a */\n/* b */", "/ a\n/ b"]) assert.equal(cleanText(text, "unprefix"), text, text);
+  assert.equal(cleanText("/// a\n/// b", "unprefix"), "a\nb");
+  assert.equal(cleanText(" * a\n * b", "unprefix"), "a\nb");
+});
+
+test("a text put at line ends follows the last visible character", () => {
+  assert.equal(addPrompt("a  \n\nb\t\nc", { text: ",", position: "line-ends" }), "a,\n\nb,\nc,");
+  assert.equal(addPrompt("  a  \r\n  b", { text: " \\", position: "line-ends" }), "  a \\\r\n  b \\");
+});

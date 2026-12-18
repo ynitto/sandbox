@@ -3,6 +3,7 @@ import hashlib
 import json
 import contextlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -30,6 +31,162 @@ class VaultTests(unittest.TestCase):
         ob.doctor(self.ws)
         self.box = self.ws / runner.BOX_NAME
         runner.save_targets(self.box, dict(default="dev", targets={"dev": {"dir": str(self.sources)}}))
+
+    def settings_vault(self, plugins=True):
+        vault = self.root / "Vault"
+        settings = vault / ".obsidian"
+        settings.mkdir(parents=True)
+        if plugins:
+            for plugin in ("quickadd", "templater-obsidian"):
+                (settings / "plugins" / plugin).mkdir(parents=True)
+        return vault, settings
+
+    def test_settings_idempotent(self):
+        vault, settings = self.settings_vault()
+        ob.save(self.ws / ob.CONFIG, {"folder": "仕事"})
+        result = ob.install(self.ws, vault)
+        self.assertEqual(len(result["written"]), 5)
+        choices = ob.read(settings / "plugins/quickadd/data.json")["choices"]
+        self.assertEqual([c["id"] for c in choices], ["goalie-request", "goalie-thread"])
+        self.assertEqual(choices[0]["templatePath"], "仕事/templates/依頼.md")
+        self.assertEqual(choices[1]["folder"]["folders"], ["仕事/threads"])
+        self.assertEqual(choices[0]["fileNameFormat"]["format"], "{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}")
+        templater = ob.read(settings / "plugins/templater-obsidian/data.json")
+        self.assertEqual(templater["templates_folder"], "仕事/templates")
+        self.assertEqual(templater["folder_templates"][1]["template"], "仕事/templates/スレッド.md")
+        self.assertNotIn("trigger_on_file_creation_mode", templater)
+        keys = ob.read(settings / "hotkeys.json")
+        self.assertEqual(keys["quickadd:choice:goalie-thread"], [dict(modifiers=["Mod", "Alt"], key="T")])
+        items = ob.read(settings / "bookmarks.json")["items"]
+        self.assertEqual([i["path"] for i in items], ["仕事/今日.md", "仕事/ideas.base"])
+        self.assertLess(items[0]["ctime"], items[1]["ctime"])
+        self.assertEqual(len(ob.read(settings / "types.json")["types"]), 14)
+
+        def snapshot():
+            return {p: p.read_bytes() for p in settings.rglob("*.json")}
+
+        before = snapshot()
+        self.assertEqual(ob.doctor(self.ws), [])
+        self.assertEqual(ob.install(self.ws, vault)["written"], [])
+        self.assertEqual(snapshot(), before)
+
+    def test_home_directory_collision_and_edited_home(self):
+        vault, settings = self.settings_vault()
+        home = vault / "agent/今日.md"
+        home.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "今日.md"):
+            ob.install(self.ws, vault)
+        self.assertFalse((settings / "bookmarks.json").exists())
+        home.rmdir()
+        ob.install(self.ws, vault)
+        edited = home.read_bytes() + b"\nmy notes"
+        home.write_bytes(edited)
+        ob.install(self.ws, vault)
+        self.assertEqual(home.read_bytes(), edited)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires FIFO support")
+    def test_special_settings_are_skipped(self):
+        vault, settings = self.settings_vault()
+        quick = settings / "plugins/quickadd/data.json"
+        os.mkfifo(quick)
+        target = vault / "outside.json"
+        target.write_bytes(b"{}")
+        types = settings / "types.json"
+        types.symlink_to(target)
+        original = runner.read_export_json
+
+        def guarded(path):
+            self.assertNotEqual(path, quick)
+            return original(path)
+
+        with patch.object(runner, "read_export_json", side_effect=guarded):
+            result = ob.install(self.ws, vault)
+            self.assertTrue(any("QuickAdd" in w for w in result["warnings"]))
+            self.assertTrue(any("プロパティ型" in w for w in ob.doctor(self.ws)))
+        self.assertTrue(quick.is_fifo())
+        self.assertTrue(types.is_symlink())
+        self.assertEqual(target.read_bytes(), b"{}")
+        self.assertTrue((settings / "bookmarks.json").is_file())
+
+    def test_settings_created_during_install_are_preserved(self):
+        vault, settings = self.settings_vault()
+        quick = settings / "plugins/quickadd/data.json"
+
+        def concurrent_save(path, data, **kwargs):
+            if path == quick:
+                quick.write_bytes(b'{"choices":[]}')
+            runner.write_export_json(path, data, **kwargs)
+
+        with patch.object(ob, "save", side_effect=concurrent_save):
+            result = ob.install(self.ws, vault)
+        self.assertEqual(quick.read_bytes(), b'{"choices":[]}')
+        self.assertTrue(any("QuickAdd" in w for w in result["warnings"]))
+        self.assertFalse((settings / "hotkeys.json").exists())
+
+    def test_existing_settings(self):
+        vault, settings = self.settings_vault()
+        quick = settings / "plugins/quickadd/data.json"
+        choices = [dict(id="goalie-request", name="自分用"), dict(id="other", name="スレッドを始める")]
+        ob.save(quick, dict(choices=choices))
+        templater = settings / "plugins/templater-obsidian/data.json"
+        assignment = dict(folder="agent/requests", template="other.md")
+        ob.save(templater, dict(templates_folder="mine", folder_templates=[assignment],
+                                trigger_on_file_creation_mode=False))
+        ob.save(settings / "types.json", dict(types=dict(seen="text")))
+        keys = {"other": [dict(modifiers=["Alt", "Mod"], key="r")],
+                "quickadd:choice:goalie-thread": [dict(modifiers=[], key="X")]}
+        ob.save(settings / "hotkeys.json", keys)
+        bookmark = dict(type="file", path="agent/今日.md", title="mine")
+        ob.save(settings / "bookmarks.json", dict(items=[dict(type="group", items=[bookmark])]))
+        ob.install(self.ws, vault)
+        self.assertEqual(ob.read(quick)["choices"], choices)
+        self.assertEqual(ob.read(settings / "hotkeys.json"), keys)
+        self.assertEqual(ob.read(settings / "types.json")["types"]["seen"], "text")
+        self.assertEqual(len(ob.read(settings / "bookmarks.json")["items"]), 2)
+        data = ob.read(templater)
+        self.assertEqual(data["templates_folder"], "mine")
+        self.assertFalse(data["trigger_on_file_creation_mode"])
+        self.assertEqual(data["folder_templates"], [assignment, dict(
+            folder="agent/threads", template="agent/templates/スレッド.md")])
+        self.assertTrue(any("使用中" in w for w in ob.doctor(self.ws)))
+
+    def test_optional_plugins_and_read_only_doctor(self):
+        vault, settings = self.settings_vault(plugins=False)
+        ob.install(self.ws, vault)
+        self.assertEqual({p.name for p in settings.iterdir()}, {"types.json", "bookmarks.json"})
+        self.assertEqual(ob.doctor(self.ws), [])
+        (settings / "types.json").unlink()
+        self.assertTrue(any("プロパティ型" in w for w in ob.doctor(self.ws)))
+        self.assertFalse((settings / "types.json").exists())
+
+    def test_unopened_vault(self):
+        self.install()
+        self.assertFalse((self.base.parent / ".obsidian").exists())
+
+    def test_broken_settings_are_isolated(self):
+        vault, settings = self.settings_vault()
+        invalid = {"plugins/quickadd/data.json": "{", "types.json": '{"types":[]}',
+                   "plugins/templater-obsidian/data.json": '{"folder_templates":[null]}',
+                   "hotkeys.json": '{"other":[{"key":"R","modifiers":false}]}'}
+        for name, raw in invalid.items():
+            (settings / name).write_bytes(raw.encode())
+        result = ob.install(self.ws, vault)
+        self.assertEqual(len(result["written"]), 1)
+        self.assertTrue((settings / "bookmarks.json").is_file())
+        self.assertTrue((vault / "agent/今日.md").is_file())
+        self.assertGreaterEqual(len(ob.doctor(self.ws)), 4)
+        for name, raw in invalid.items():
+            self.assertEqual((settings / name).read_bytes(), raw.encode())
+
+    def test_non_object_settings_are_isolated(self):
+        vault, settings = self.settings_vault()
+        (settings / "types.json").write_text("[]", encoding="utf-8")
+        (settings / "bookmarks.json").write_text("null", encoding="utf-8")
+        result = ob.install(self.ws, vault)
+        self.assertEqual((settings / "types.json").read_text(encoding="utf-8"), "[]")
+        self.assertEqual((settings / "bookmarks.json").read_text(encoding="utf-8"), "null")
+        self.assertTrue(any("プロパティ型" in w for w in result["warnings"]))
+        self.assertTrue(any("ブックマーク" in w for w in ob.doctor(self.ws)))
 
     def sync(self):
         ob.sync(self.ws, goalie, 0)
@@ -394,6 +551,26 @@ class VaultTests(unittest.TestCase):
         path, = (self.base / "feed").rglob("*.md")
         self.assertIn("届いた", path.read_text(encoding="utf-8"))
         self.assertEqual(err.getvalue().count("obsidian: feed-inbox"), 4)
+
+    @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
+    def test_markdown_symlink_loop_does_not_stop_sync(self):
+        self.install()
+        loop = self.base / "requests/loop.md"
+        loop.symlink_to(loop.name)
+        self.sync()
+        self.assertTrue(loop.is_symlink())
+
+    def test_markdown_named_directory_does_not_stop_sync(self):
+        self.install()
+        folder = self.base / "requests" / "01 archive.md"
+        folder.mkdir()
+        request = folder / "調査.md"
+        ob.create(request, dict(note_type="goalie-request", request_id="ob-nested", submit=True),
+                  "## 依頼\n目次を確認してください")
+        self.sync()
+        job, = (self.box / "pending").glob("*.md")
+        self.assertEqual(job.stem, "ob-nested")
+        self.assertTrue(folder.is_dir())
 
     def test_invalid_local_permission_is_reported(self):
         self.install()

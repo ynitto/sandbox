@@ -1271,9 +1271,13 @@ class Wizard:
             self.note(f"選んだ Obsidian 接続先{'（予定）' if preview else ''} {vault}。"
                       f"新規設定の書き込み先フォルダ {wiki}。")
             self.note("agent/ にフィード、提案、依頼、スレッドを用意します。同期対象外のローカル Vault を選び、機密は書かないでください。")
+            self.note(".obsidian/ 配下に QuickAdd・Templater・ホットキー・プロパティ型・ブックマークの設定を"
+                      "既存設定を優先して補います。未導入のプラグイン分はスキップします。")
             if not preview:
                 import obsidian_frontend
-                obsidian_frontend.install(self.hub, vault)
+                result = obsidian_frontend.install(self.hub, vault)
+                self.note("Obsidian 設定の追加 " + ("、".join(result["written"]) or "なし"))
+                self.note("Obsidian 設定のスキップ " + ("、".join(result["skipped"]) or "なし"))
             defaults["obsidian-use"] = {"vault": str(vault), "vault_name": vault.name, "wiki_dir": wiki_dir}
             for name in ("ltm-use", "wiki-use"):
                 defaults[name]["backend"] = "obsidian"

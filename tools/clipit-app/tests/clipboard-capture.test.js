@@ -231,3 +231,147 @@ test("a file pasted back is written as files and its path, and is not recorded a
   assert.equal(clips.length, 0);
   await assert.rejects(capture.writeFiles([]), /ファイルが無効/);
 });
+
+test("a file goes on the clipboard with its image and text forms for the target to choose", async () => {
+  const { capture, clipboard, clips } = withFiles(fixture());
+  const file = require("node:path").join(require("node:os").tmpdir(), "shot.png");
+  let written;
+  clipboard.write = async (items) => {
+    written = items[0];
+    clipboard.has = async (type) => type === "text/uri-list";
+    clipboard.read = async () => items;
+  };
+  await capture.writeFiles([file], { image: bitmap(Buffer.from("png")), text: "中身" });
+  assert.deepEqual(written.types, ["text/uri-list", "text/plain", "image/png"]);
+  assert.equal(await (await written.getType("text/plain")).text(), "中身");
+  assert.equal(await (await written.getType("image/png")).text(), "png");
+  assert.equal(await capture.capture(), null);
+  assert.equal(clips.length, 0);
+  // A stored image gives text fields nothing, not the path of ClipIt's own copy.
+  await capture.writeFiles([file], { image: bitmap(Buffer.from("png")), text: null });
+  assert.deepEqual(written.types, ["text/uri-list", "image/png"]);
+});
+
+const os = (name) => `electron application/osclipboard;format="${name}"`;
+
+// A 2x1 bottom-up 24-bit DIB: blue then red.
+function dib() {
+  const header = Buffer.alloc(40);
+  header.writeUInt32LE(40, 0);
+  header.writeInt32LE(2, 4);
+  header.writeInt32LE(1, 8);
+  header.writeUInt16LE(1, 12);
+  header.writeUInt16LE(24, 14);
+  return Buffer.concat([header, Buffer.from([255, 0, 0, 0, 0, 255, 0, 0])]);
+}
+
+function historyMark(value) {
+  const mark = Buffer.alloc(4);
+  mark.writeUInt32LE(value);
+  return new Blob([mark]);
+}
+
+test("a Windows screenshot offered only as a bitmap is captured, and its history mark of 1 allows it", async () => {
+  for (const name of ["CF_DIB", "CF_DIBV5", "image/bmp"]) {
+    const { clipboard, store } = fixture();
+    const type = name.startsWith("image/") ? name : os(name);
+    const item = new ClipboardItem({
+      [os("CanIncludeInClipboardHistory")]: historyMark(1), [os("CanUploadToCloudClipboard")]: historyMark(1),
+      [type]: new Blob([dib()]),
+    });
+    clipboard.read = async () => [item];
+    clipboard.has = async (format) => item.types.includes(format);
+    let made;
+    const nativeImage = {
+      createFromBuffer: () => assert.fail("a bitmap is not an encoded image"),
+      createFromBitmap: (pixels, size) => { made = { pixels: [...pixels], size }; return bitmap(pixels); },
+    };
+    const windows = createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem });
+    assert.equal((await windows.capture()).kind, "image", name);
+    assert.deepEqual(made, { pixels: [255, 0, 0, 255, 0, 0, 255, 255], size: { width: 2, height: 1 } });
+    assert.equal(await windows.capture(), null);
+  }
+});
+
+test("a copy whose history mark is 0, or cannot be read, is not recorded", async () => {
+  for (const mark of [historyMark(0), new Blob([])]) {
+    const { capture, clipboard, clips } = fixture();
+    const item = new ClipboardItem({ [os("CanIncludeInClipboardHistory")]: mark, "image/png": new Blob(["png"]) });
+    clipboard.read = async () => [item];
+    clipboard.has = async (format) => item.types.includes(format);
+    assert.equal(await capture.capture(), null);
+    clipboard.readText = async () => "secret";
+    assert.equal(await capture.readText(), "");
+    assert.deepEqual(clips, []);
+  }
+});
+
+test("an encoded image is preferred to the bitmap beside it", async () => {
+  const { capture, clipboard } = fixture();
+  clipboard.read = async () => [new ClipboardItem({ [os("CF_DIB")]: new Blob([dib()]), [os("PNG")]: new Blob(["png"]) })];
+  assert.deepEqual(await capture.capture(), { kind: "image", data: Buffer.from("png") });
+});
+
+test("a picture copied with only blank text beside it is kept as the picture", async () => {
+  const { capture, clipboard } = fixture();
+  clipboard.readText = async () => "\r\n";
+  clipboard.read = async () => [imageItem("picture")];
+  assert.deepEqual(await capture.capture(), { kind: "image", data: Buffer.from("picture") });
+  clipboard.read = async () => [];
+  clipboard.readText = async () => " ";
+  assert.equal((await capture.capture()).data, " ");
+});
+
+test("a card put back on the clipboard is held until something else is copied or written", async () => {
+  const { capture, clipboard, clips, store } = fixture();
+  let next = 0;
+  for (const add of ["addText", "addImage"]) {
+    const original = store[add];
+    store[add] = (...args) => Object.assign(original(...args), { id: `clip-${++next}` });
+  }
+  clipboard.writeText = async (text) => { clipboard.readText = async () => text; };
+  clipboard.write = async (items) => {
+    clipboard.readText = async () => await (await items[0].getType("text/plain")).text();
+  };
+
+  clipboard.readText = async () => "外部アプリでコピー";
+  const copied = await capture.capture();
+  assert.equal(await capture.holds(copied.id), true, "the newest copy is still on the clipboard as copied");
+  assert.equal(await capture.holds(undefined), false);
+
+  // A card picked in the list goes on the clipboard and is not recorded again.
+  await capture.write("前のコピー", null, "<b>前のコピー</b>", "clip-older");
+  assert.equal(await capture.capture(), null);
+  assert.equal(await capture.holds("clip-older"), true);
+  assert.equal(await capture.holds(copied.id), false);
+
+  // Any other write by ClipIt, and a new copy in another app, end the hold.
+  await capture.write("ツールの結果");
+  assert.equal(await capture.holds("clip-older"), false);
+  await capture.write("前のコピー", null, undefined, "clip-older");
+  clipboard.readText = async () => "別のアプリで新しくコピー";
+  const newer = await capture.capture();
+  assert.equal(await capture.holds("clip-older"), false);
+  assert.equal(await capture.holds(newer.id), true);
+  assert.equal(clips.length, 2);
+
+  // A copy that must not be recorded leaves nothing held.
+  clipboard.has = async (type) => type.includes("ExcludeClipboardContentFromMonitorProcessing");
+  clipboard.readText = async () => "password";
+  assert.equal(await capture.capture(), null);
+  assert.equal(await capture.holds(newer.id), false);
+});
+
+test("a file card put back on the clipboard is held under its own id", async () => {
+  const { capture, clipboard } = withFiles(fixture());
+  const file = require("node:path").join(require("node:os").tmpdir(), "報告.pdf");
+  clipboard.write = async (items) => {
+    clipboard.has = async (type) => type === "text/uri-list";
+    clipboard.read = async () => items;
+  };
+  await capture.writeFiles([file], { id: "clip-file" });
+  assert.equal(await capture.capture(), null);
+  assert.equal(await capture.holds("clip-file"), true);
+  await capture.writeFiles([file]);
+  assert.equal(await capture.holds("clip-file"), false);
+});

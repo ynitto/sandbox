@@ -17,10 +17,12 @@ const { panelBounds, annotationBounds, PANEL_SIZES } = require("./panel-layout")
 const { outputSize } = require("./annotation-options");
 const { sourceName } = require("./source-app");
 const { encodePanelState } = require("./panel-state");
-const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt } = require("./clean-text");
+const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt, promptText } = require("./clean-text");
 const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
-const { readTextFile } = require("./file-clip");
+const { existingPaths, readTextFile } = require("./file-clip");
+const { textHtml, quoteHtml, imageFileName } = require("./paste-forms");
+const { SHORTCUT_ACTIONS, isValidAccelerator, shortcutLabel } = require("./shortcuts");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -67,6 +69,11 @@ function start() {
   let panelDisplayId;
   let nextExpiry = 0;
   let cleanPasteReady = false;
+  // Copies made before the first poll were not made just now, so they do not open the panel.
+  let watchingCopies = false;
+  // The keys registered for the panel's actions, by action.
+  let actionKeys = {};
+  let shortcutsPaused = false;
   // Texts still to be pasted one at a time. It stays, empty, after the last one so that a further press pastes nothing.
   let queue = null;
 
@@ -87,7 +94,8 @@ function start() {
     return `順に貼り付け中です。次は ${queue.total - queue.texts.length + 1}/${queue.total}件目（Ctrl+F8）。別の内容をコピーすると中止します。`;
   }
 
-  async function showPanel() {
+  // focus false brings the panel to the front without taking the keyboard from the app in use.
+  async function showPanel({ focus = true } = {}) {
     if (annotation && !annotation.isDestroyed()) {
       annotation.focus();
       return;
@@ -109,9 +117,56 @@ function start() {
         (!reopening && !panel.isVisible())) return;
     if (queue?.texts.length) notice ??= queueNotice();
     resizePanel();
-    panel.show();
+    if (focus) panel.show();
+    else panel.showInactive();
     panel.webContents.send("panel:shown", reopening);
     notify();
+  }
+
+  // A key assigned in the settings works from any app: it opens the panel on the latest copy, or on the
+  // selected one when the panel is already in use, and asks the panel to run the action.
+  async function runAction(action, fromCopy = false) {
+    if (pasting || quitting || (annotation && !annotation.isDestroyed())) return;
+    const version = visibilityVersion + 1;
+    await showPanel();
+    if (version !== visibilityVersion || !panel.isVisible()) return;
+    panel.webContents.send("panel:action", { action, fromCopy });
+  }
+
+  // Called after a copy made in another app has been listed.
+  function reactToCopy(clip) {
+    if (!watchingCopies || pasting || quitting || !panelReady || (annotation && !annotation.isDestroyed())) return;
+    if (store.onCopy === "show") {
+      if (!panel.isVisible()) void showPanel({ focus: false });
+    } else if (store.onCopy === "edit") {
+      const editable = clip.kind === "text" || clip.kind === "image" || clip.fileType === "image";
+      if (editable) void runAction("edit", true);
+      else if (!panel.isVisible()) void showPanel({ focus: false });
+    }
+  }
+
+  function unregisterActionKeys() {
+    for (const accelerator of Object.values(actionKeys)) globalShortcut.unregister(accelerator);
+    actionKeys = {};
+  }
+
+  // Returns the actions whose key another app already uses.
+  function registerActionKeys(shortcuts) {
+    unregisterActionKeys();
+    const failed = [];
+    for (const action of SHORTCUT_ACTIONS) {
+      const accelerator = shortcuts[action];
+      if (!accelerator) continue;
+      let registered = false;
+      try {
+        registered = globalShortcut.register(accelerator, () => { void runAction(action); });
+      } catch {
+        // An accelerator Electron does not take counts as unavailable.
+      }
+      if (registered) actionKeys[action] = accelerator;
+      else failed.push(action);
+    }
+    return failed;
   }
 
   function togglePanel() {
@@ -120,11 +175,64 @@ function start() {
     else showPanel();
   }
 
-  function writeClipboard(text, image, html, files) {
-    return files ? clipboardCapture.writeFiles(files) : clipboardCapture.write(text, image, html);
+  function writeClipboard(text, image, html) {
+    return clipboardCapture.write(text, image, html);
   }
 
-  function captureClipboard() {
+  // A copy of a stored image under a readable name, for pasting into a folder; the stored file keeps its id.
+  function imageCopyFile(clip) {
+    const folder = path.join(app.getPath("temp"), "clipit-images");
+    fs.mkdirSync(folder, { recursive: true });
+    const name = imageFileName(clip.copiedAt);
+    // Only the latest copy is on the clipboard, so earlier ones are no longer needed.
+    for (const old of fs.readdirSync(folder)) {
+      if (old !== name) fs.rmSync(path.join(folder, old), { force: true });
+    }
+    const file = path.join(folder, name);
+    fs.copyFileSync(imagePath(clip.id), file);
+    return file;
+  }
+
+  // What a copied file is pasted as besides the file itself: an image file also as its image,
+  // a text file's text field paste as its contents. Anything unreadable leaves only the file and its path.
+  function fileForms(clip) {
+    if (clip.fileType === "image") {
+      const image = nativeImage.createFromPath(clip.path);
+      return image.isEmpty() ? {} : { image };
+    }
+    if (clip.fileType === "text") {
+      try {
+        return { text: readTextFile(clip.path) };
+      } catch {
+        return {};
+      }
+    }
+    return {};
+  }
+
+  // Puts a copy on the clipboard as it was copied, in every form the application pasted into may take.
+  async function putClip(clip) {
+    if (clip.kind === "file") {
+      if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
+      return clipboardCapture.writeFiles([clip.path], { ...fileForms(clip), id: clip.id });
+    }
+    if (clip.kind === "image") {
+      const image = nativeImage.createFromPath(imagePath(clip.id));
+      if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
+      // A folder takes the image as a PNG file named for when it was copied, anything else the image.
+      return clipboardCapture.writeFiles([imageCopyFile(clip)], { image, text: null, id: clip.id });
+    }
+    // A list of paths pastes as the files into a folder, and as the same text anywhere else.
+    const listed = existingPaths(clip.text);
+    if (listed) return clipboardCapture.writeFiles(listed, { text: clip.text, id: clip.id });
+    // A lone address pastes as a link, a table's text as a table and "> " lines as a quote
+    // wherever formatting is read.
+    return clipboardCapture.write(clip.text, null, textHtml(clip.text) ?? undefined, clip.id);
+  }
+
+  // fromPoll marks the regular check for new copies, the only one that may react to a copy;
+  // the others run while ClipIt is already in use.
+  function captureClipboard(fromPoll = false) {
     if (capturePending) return capturePending;
     capturePending = (async () => {
       try {
@@ -137,6 +245,7 @@ function start() {
         }
         if (clip || recovered) notify(clip?.id);
         if (clip) void rememberSource(clip.id);
+        if (clip && fromPoll) reactToCopy(clip);
       } catch {
         const message = "クリップボードを取り込めませんでした。開き直すか、元のアプリでコピーし直してください。";
         if (clipboardError !== message) {
@@ -359,7 +468,8 @@ function start() {
   function registerHandlers() {
     handle("state:get", () => {
       const state = encodePanelState({
-        clips: store.clips, notes: store.notes, prompts: store.prompts, expireDays: store.expireDays, latestCapture, notice, keepOpen,
+        clips: store.clips, notes: store.notes, prompts: store.prompts, expireDays: store.expireDays,
+        onCopy: store.onCopy, shortcuts: store.shortcuts, latestCapture, notice, keepOpen,
         lastError: [lastError, clipboardError].filter(Boolean).join(" ") || null,
       });
       if (panel.isVisible()) notice = null;
@@ -424,9 +534,45 @@ function start() {
       nextExpiry = Date.now() + EXPIRE_INTERVAL;
       notify();
     });
+    handle("settings:on-copy", ({ value }) => {
+      store.saveOnCopy(value);
+      notify();
+    });
+    // Saves one action's key, or removes it when accelerator is null. A key another app holds is not saved.
+    handle("settings:shortcut", ({ action, accelerator }) => {
+      if (!SHORTCUT_ACTIONS.includes(action)) throw new Error("操作が無効です。");
+      if (accelerator !== null && !isValidAccelerator(accelerator)) {
+        throw new Error("このキーは使えません。Ctrl か Alt と一緒に押してください（F1〜F12 は単独でも使えます）。");
+      }
+      const shortcuts = { ...store.shortcuts, [action]: accelerator ?? undefined };
+      const other = SHORTCUT_ACTIONS.find((name) => name !== action && shortcuts[name] === accelerator);
+      if (accelerator && other) throw new Error(`${shortcutLabel(accelerator)} はほかの操作に割り当て済みです。`);
+      for (const name of SHORTCUT_ACTIONS) if (!shortcuts[name]) delete shortcuts[name];
+      try {
+        if (registerActionKeys(shortcuts).includes(action)) {
+          registerActionKeys(store.shortcuts);
+          throw new Error(`${shortcutLabel(accelerator)} はほかのアプリが使っているため登録できません。`);
+        }
+        try {
+          store.saveShortcuts(shortcuts);
+        } catch (error) {
+          registerActionKeys(store.shortcuts);
+          throw error;
+        }
+      } finally {
+        if (shortcutsPaused) unregisterActionKeys();
+      }
+      notify();
+    });
+    // While a key is being recorded, the assigned keys are let through to the settings screen.
+    handle("settings:pause-shortcuts", ({ paused }) => {
+      shortcutsPaused = paused === true;
+      if (shortcutsPaused) unregisterActionKeys();
+      else registerActionKeys(store.shortcuts);
+    });
     handle("prompts:save", ({ prompts }) => {
       if (!Array.isArray(prompts) || !prompts.every(isPrompt)) throw new Error("定型文の形式が無効です。");
-      store.savePrompts(prompts.map(({ text, position }) => ({ text: text.trim(), position })));
+      store.savePrompts(prompts.map((prompt) => ({ text: promptText(prompt), position: prompt.position })));
       notify();
     });
     handle("report:draft", ({ ids }) => {
@@ -484,6 +630,11 @@ function start() {
       if (clip.kind !== "file") throw new Error("ファイルのコピーが見つかりません。");
       return clip;
     };
+    handle("clips:copy-file-name", ({ id }) => {
+      const name = path.basename(fileClip(id).path);
+      if (!name) throw new Error("名前をコピーできるファイルかフォルダを選んでください。");
+      return writeClipboard(name);
+    });
     handle("clips:open-file", async ({ id }) => {
       const clip = fileClip(id);
       // Opening a program runs it, which a click in a clipboard list should never do.
@@ -507,6 +658,23 @@ function start() {
       const link = new URL(clipById(id).text.trim());
       if (!["http:", "https:"].includes(link.protocol)) throw new Error("開けるのは http と https のリンクだけです。");
       return shell.openExternal(link.href);
+    });
+    // A card picked in the list goes on the clipboard, so that Ctrl+V pastes it anywhere.
+    // The list order stays as it is, and the copy is not recorded again.
+    handle("clips:copy", async ({ id }) => {
+      const clip = clipById(id);
+      if (pasting) return { copied: false };
+      // A copy made in another app since the last poll is listed before it is replaced.
+      await captureClipboard();
+      if (pasting) return { copied: false };
+      // The newest copy is left alone, so that it keeps the formats its app put on it (Excel's cells and the like).
+      if (!await clipboardCapture.holds(clip.id)) await putClip(clip);
+      if (queue?.texts.length) {
+        notice = "別の内容をコピーしたため、順に貼り付けを中止しました。";
+        notify();
+      }
+      queue = null;
+      return { copied: true };
     });
     // Joining, cleaning and prompts add their result as a new clip; the originals stay as copied.
     handle("clips:paste", async ({ id, ids = [id], cleaner, prompt, converted }) => {
@@ -534,15 +702,12 @@ function start() {
       queue = null;
       pasting = true;
       try {
-        if (clip.kind === "file" && !edited) {
-          if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
-          await writeClipboard(null, null, null, [clip.path]);
-        } else if (clip.kind === "image" && !edited) {
-          const image = nativeImage.createFromPath(imagePath(clip.id));
-          if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
-          await writeClipboard(null, image);
-        } else {
-          await writeClipboard(text, null, html);
+        if (!edited) await putClip(clip);
+        else {
+          // Marks put at every line's start ("> ", "- ", "1. ") read as a quote or a list where formatting is read.
+          const formatted = cleaner === "quote" ? quoteHtml(text) :
+            cleaner === "number" || prompt?.position === "lines" ? textHtml(text) : undefined;
+          await writeClipboard(text, null, html ?? formatted ?? undefined);
         }
         // A list entry could not show the formatting, so the source stays selected instead.
         const result = html ? clip : edited ? addText(text) : null;
@@ -751,15 +916,21 @@ function start() {
     if (!cleanPasteReady) {
       lastError = [lastError, "整えて貼り付けるキー（Ctrl+F8）を登録できませんでした。"].filter(Boolean).join(" ");
     }
+    const unavailable = registerActionKeys(store.shortcuts);
+    if (unavailable.length) {
+      lastError = [lastError, `設定したキー（${unavailable.map((action) => shortcutLabel(store.shortcuts[action])).join("、")}）をほかのアプリが使っているため登録できませんでした。`].filter(Boolean).join(" ");
+    }
     if (trayError) lastError = [lastError, trayError].filter(Boolean).join(" ");
     if (!shortcutLabel || trayError) showPanel();
 
     const poll = () => {
       expireClips();
-      captureClipboard();
+      captureClipboard(true);
       void rememberTarget();
     };
     poll();
+    void capturePending?.finally(() => { watchingCopies = true; });
+    if (!capturePending) watchingCopies = true;
     timer = setInterval(poll, 500);
   }).catch((error) => {
     dialog.showErrorBox("ClipIt", `ClipIt を起動できませんでした。\n${error.message}`);

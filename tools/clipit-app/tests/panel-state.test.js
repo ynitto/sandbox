@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
-const { pathToFileURL } = require("node:url");
+const { pathToFileURL, fileURLToPath } = require("node:url");
 const { Store } = require("../src/store");
 
 // The helper runs only on Windows and macOS. Pin a platform without it so that the
@@ -54,6 +54,10 @@ for (const available of [true, false]) {
     let menu;
     let hotkey;
     let cleanPaste;
+    // Keys assigned in the settings, and keys another app holds.
+    const actionKeys = new Map();
+    const takenKeys = new Set();
+    let inactiveShows = 0;
     let helperError;
     let helperAvailable = false;
     let foreground = "42";
@@ -113,6 +117,10 @@ for (const available of [true, false]) {
             if (panel === this) visible = true;
             else this.shown = true;
           }
+          showInactive() {
+            inactiveShows++;
+            visible = true;
+          }
           hide() {
             if (panel === this) {
               if (!editor || editor.isDestroyed()) assert.equal(committedText, text);
@@ -141,7 +149,8 @@ for (const available of [true, false]) {
           }] : [],
           write: async (items) => {
             written = items;
-            committedText = await (await items[0].getType("text/plain")).text();
+            const plain = await items[0].getType("text/plain");
+            committedText = plain ? await plain.text() : null;
           },
           writeText: async (value) => {
             await new Promise(setImmediate);
@@ -155,7 +164,9 @@ for (const available of [true, false]) {
         },
         ipcMain: { handle: register },
         nativeImage: {
-          createFromPath: () => ({}),
+          createFromPath: (file) => ({
+            isEmpty: () => false, toPNG: () => fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0),
+          }),
           createFromBuffer: (bytes) => ({
             isEmpty: () => false, getSize: () => ({ width: 4, height: 4 }),
             toBitmap: () => bytes, toPNG: () => bytes,
@@ -167,14 +178,18 @@ for (const available of [true, false]) {
           on() {}
         },
         Menu: { buildFromTemplate: (items) => items },
-        globalShortcut: { register: (key, callback) => {
-          assert.equal(typeof callback, "function");
-          attempted.push(key);
-          if (!available) return false;
-          if (key === "Control+F7") hotkey = callback;
-          else cleanPaste = callback;
-          return true;
-        } },
+        globalShortcut: {
+          register: (key, callback) => {
+            assert.equal(typeof callback, "function");
+            attempted.push(key);
+            if (!available || takenKeys.has(key)) return false;
+            if (key === "Control+F7") hotkey = callback;
+            else if (key === "Control+F8") cleanPaste = callback;
+            else actionKeys.set(key, callback);
+            return true;
+          },
+          unregister: (key) => { actionKeys.delete(key); },
+        },
         shell: {
           openExternal: async (url) => { opened.push(url); },
           openPath: async (file) => { openedFiles.push(["open", file]); return ""; },
@@ -260,6 +275,7 @@ for (const available of [true, false]) {
       const prompt = { text: "以下を調べて", position: "before" };
       for (const [options, expected] of [
         [{ cleaner: "auto" }, "売上\t金額\r\nA\t42"],
+        [{ cleaner: "checklist" }, "- [ ] 売上\t金額\r\n- [ ] A\t42 🎉"],
         [{ prompt }, "以下を調べて\r\n\r\n売上\t金額\r\nA\t42 🎉"],
       ]) {
         visible = true;
@@ -308,7 +324,7 @@ for (const available of [true, false]) {
       assert.equal(opened.length, 1);
     });
 
-    if (available) await t.test("copied files are listed, pasted back as files and never run", async () => {
+    if (available) await t.test("copied files are listed, pasted in the form the target takes and never run", async () => {
       const report = path.join(dir, "報告.json");
       const program = path.join(dir, "setup.exe");
       fs.writeFileSync(report, "{\"件数\":3}\n");
@@ -319,13 +335,28 @@ for (const available of [true, false]) {
       const [copied] = (await api.getState()).clips;
       assert.deepEqual([copied.kind, copied.path, copied.fileType], ["file", report, "text"]);
 
+      const originalIds = (await api.getState()).clips.map((clip) => clip.id);
+      visible = true;
+      await api.copyFileName(copied.id);
+      assert.equal(committedText, "報告.json");
+      assert.equal(visible, true);
+      assert.deepEqual(openedFiles, []);
+      files = [];
+      text = committedText;
+      poll();
+      await new Promise(setImmediate);
+      assert.deepEqual((await api.getState()).clips.map((clip) => clip.id), originalIds);
+
       const contents = await api.readFile(copied.id);
+      assert.match((await api.copyFileName(contents.id)).error, /ファイルのコピーが見つかりません/);
+      assert.equal(committedText, "報告.json");
       assert.equal(contents.text, "{\"件数\":3}\n");
       await api.openFile(copied.id);
       assert.equal(await api.getImagePath(copied.id), report.includes(" ") ? `"${report}"` : report);
 
+      // A folder takes the file and a text field its contents.
       visible = true;
-      text = report; // hide() checks that this reached the clipboard.
+      text = "{\"件数\":3}\n"; // hide() checks that this reached the clipboard.
       await api.paste(copied.id);
       assert.deepEqual(written[0].types, ["text/uri-list", "text/plain"]);
       assert.equal(await (await written[0].getType("text/uri-list")).text(), pathToFileURL(report).href + "\r\n");
@@ -348,7 +379,55 @@ for (const available of [true, false]) {
       await new Promise(setImmediate);
       const [list] = (await api.getState()).clips;
       assert.deepEqual([list.kind, list.text], ["text", `${report}\n${program}`]);
+      // The list pastes as the same text, or as the files themselves into a folder.
       files = [];
+      visible = true;
+      text = list.text;
+      await api.paste(list.id);
+      assert.equal(await (await written[0].getType("text/uri-list")).text(),
+        [report, program].map((file) => pathToFileURL(file).href).join("\r\n") + "\r\n");
+      const missing = await api.addText(`${report}\n${path.join(dir, "消えた.txt")}`);
+      written = undefined;
+      visible = true;
+      text = missing.text;
+      await api.paste(missing.id);
+      assert.equal(written, undefined);
+      assert.equal(committedText, missing.text);
+      visible = true;
+      text = "";
+    });
+
+    if (available) await t.test("images, links and tables also go on the clipboard in the form documents read", async () => {
+      const form = async (type) => written[0].types.includes(type) ? (await written[0].getType(type)).text() : null;
+      // An image pastes as the image, or into a folder as a PNG file named for when it was copied.
+      visible = true;
+      text = null;
+      await api.paste(image.id);
+      assert.deepEqual(written[0].types, ["text/uri-list", "image/png"]);
+      const [file] = (await form("text/uri-list")).trim().split("\r\n").map((uri) => fileURLToPath(uri));
+      assert.match(path.basename(file), /^clipit-\d{8}-\d{6}\.png$/);
+      assert.equal(fs.readFileSync(file).toString(), "image content");
+
+      const link = await api.addText("https://example.com/a?b=1&c=2");
+      visible = true;
+      text = link.text;
+      await api.paste(link.id);
+      assert.equal(await form("text/html"), '<a href="https://example.com/a?b=1&amp;c=2">https://example.com/a?b=1&amp;c=2</a>');
+
+      const csv = await api.addText("名前,点\n山田,90\n");
+      visible = true;
+      text = csv.text;
+      await api.paste(csv.id);
+      assert.equal(await form("text/html"), "<table><tr><td>名前</td><td>点</td></tr><tr><td>山田</td><td>90</td></tr></table>");
+      assert.equal(committedText, csv.text);
+
+      // Ordinary prose stays plain text.
+      const prose = await api.addText("はい, そうです\nまた, 明日");
+      written = undefined;
+      visible = true;
+      text = prose.text;
+      await api.paste(prose.id);
+      assert.equal(written, undefined);
       visible = true;
       text = "";
     });
@@ -464,6 +543,78 @@ for (const available of [true, false]) {
       await api.copyOutput(formatted);
       assert.equal(committedText, expected);
       assert.equal((await api.getState()).clips[0].text, expected);
+    });
+
+    if (available) await t.test("a copy can bring the panel forward or open its edit screen", async () => {
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+      const before = await api.getState();
+      assert.equal(before.onCopy, "none");
+      assert.deepEqual(before.shortcuts, {});
+      visible = false;
+      text = "そのまま";
+      poll();
+      await settle();
+      assert.equal(visible, false);
+
+      await api.saveOnCopy("show");
+      text = "前面に";
+      poll();
+      await settle();
+      assert.equal(visible, true);
+      assert.equal(inactiveShows, 1);
+      // A copy made while the panel is out lists it without showing it again.
+      text = "もう一つ";
+      poll();
+      await settle();
+      assert.equal(inactiveShows, 1);
+
+      await api.saveOnCopy("edit");
+      visible = false;
+      text = "編集する";
+      poll();
+      await settle();
+      assert.equal(visible, true);
+      assert.deepEqual(events.at(-1), ["panel:action", { action: "edit", fromCopy: true }]);
+      assert.equal((await api.getState()).onCopy, "edit");
+      assert.match((await api.saveOnCopy("always")).error, /無効/);
+      // ClipIt's own copies never count as copies made in another app.
+      const actions = events.filter(([channel]) => channel === "panel:action").length;
+      await api.copyOutput("ClipIt の結果");
+      text = "ClipIt の結果";
+      poll();
+      await settle();
+      assert.equal(events.filter(([channel]) => channel === "panel:action").length, actions);
+      await api.saveOnCopy("none");
+    });
+
+    if (available) await t.test("keys assigned to convert, generate and edit work from any app", async () => {
+      await api.saveShortcut("edit", "Control+Shift+E");
+      assert.deepEqual((await api.getState()).shortcuts, { edit: "Control+Shift+E" });
+      visible = false;
+      actionKeys.get("Control+Shift+E")();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(visible, true);
+      assert.deepEqual(events.at(-1), ["panel:action", { action: "edit", fromCopy: false }]);
+
+      assert.match((await api.saveShortcut("convert", "Control+Shift+E")).error, /割り当て済み/);
+      assert.match((await api.saveShortcut("convert", "Control+F7")).error, /使えません/);
+      assert.match((await api.saveShortcut("print", "F9")).error, /操作/);
+      takenKeys.add("Alt+G");
+      assert.match((await api.saveShortcut("generate", "Alt+G")).error, /ほかのアプリ/);
+      assert.deepEqual((await api.getState()).shortcuts, { edit: "Control+Shift+E" });
+      assert.deepEqual([...actionKeys.keys()], ["Control+Shift+E"]);
+
+      // While a key is being recorded, the assigned keys reach the settings screen instead.
+      await api.pauseShortcuts(true);
+      assert.equal(actionKeys.size, 0);
+      await api.saveShortcut("generate", "F9");
+      assert.equal(actionKeys.size, 0);
+      await api.pauseShortcuts(false);
+      assert.deepEqual([...actionKeys.keys()].sort(), ["Control+Shift+E", "F9"]);
+
+      await api.saveShortcut("edit", null);
+      assert.deepEqual((await api.getState()).shortcuts, { generate: "F9" });
+      assert.deepEqual([...actionKeys.keys()], ["F9"]);
     });
   });
 }
