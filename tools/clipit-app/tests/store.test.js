@@ -137,6 +137,26 @@ test("copies saved without a date count from the first check, and a bad setting 
   assert.equal(new Store(original.directory).expire(), false);
 });
 
+test("what a copy does and the assigned keys are kept, and unreadable ones change nothing", (t) => {
+  const store = temporaryStore(t);
+  assert.equal(store.onCopy, "none");
+  assert.deepEqual(store.shortcuts, {});
+  store.saveOnCopy("edit");
+  store.saveShortcuts({ convert: "Control+Shift+C", edit: "F9" });
+  const reopened = new Store(store.directory);
+  assert.equal(reopened.onCopy, "edit");
+  assert.deepEqual(reopened.shortcuts, { convert: "Control+Shift+C", edit: "F9" });
+  assert.throws(() => store.saveOnCopy("always"), /無効/);
+  assert.throws(() => store.saveShortcuts({ convert: "F9", edit: "F9" }), /使えません/);
+  assert.throws(() => store.saveShortcuts({ edit: "Control+F7" }), /使えません/);
+  assert.equal(new Store(store.directory).onCopy, "edit");
+
+  fs.writeFileSync(store.path, JSON.stringify({ clips: [], onCopy: "always", shortcuts: { edit: "A" } }));
+  const unreadable = new Store(store.directory);
+  assert.equal(unreadable.onCopy, "none");
+  assert.deepEqual(unreadable.shortcuts, {});
+});
+
 test("the panel offers exactly the supported expiry choices", () => {
   const html = fs.readFileSync(path.join(__dirname, "../src/renderer/index.html"), "utf8");
   const select = /<select id="expire-days"[\s\S]*?<\/select>/.exec(html)[0];

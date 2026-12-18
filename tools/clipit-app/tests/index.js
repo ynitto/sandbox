@@ -25,3 +25,4 @@ require("./file-clip.test");
 require("./paste-forms.test");
 require("./dib-image.test");
 require("./select-copy.test");
+require("./shortcuts.test");

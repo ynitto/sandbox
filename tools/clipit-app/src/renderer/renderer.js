@@ -163,6 +163,84 @@ byId("expire-days").onchange = perform(async () => {
   await request(api.saveExpireDays(days));
   status(days ? `コピーから${days}日で自動削除します。` : "コピーを自動削除しません。");
 });
+byId("on-copy").onchange = perform(async () => {
+  const value = byId("on-copy").value;
+  await request(api.saveOnCopy(value));
+  status({
+    none: "コピーしてもパネルは開きません。",
+    show: "コピーするとパネルを前面に表示します。",
+    edit: "コピーすると編集画面まで開きます。",
+  }[value]);
+});
+
+const MAC = /Mac/.test(navigator.platform);
+const shortcutFields = [...document.querySelectorAll("#shortcut-keys .shortcut")];
+let shortcuts = {};
+function showShortcuts() {
+  for (const field of shortcutFields) field.value = shortcutLabel(shortcuts[field.dataset.action], MAC);
+  for (const button of document.querySelectorAll("#shortcut-keys .clear-shortcut")) {
+    button.hidden = !shortcuts[button.dataset.action];
+  }
+  // Folded away until a key is assigned.
+  if (Object.keys(shortcuts).length) byId("shortcut-settings").open = true;
+}
+for (const field of shortcutFields) {
+  // The assigned keys would otherwise run their actions instead of reaching this field.
+  field.onfocus = () => { void perform(() => request(api.pauseShortcuts(true)))(); };
+  field.onblur = () => { void perform(() => request(api.pauseShortcuts(false)))(); };
+  field.onkeydown = (event) => {
+    if (event.key === "Tab" || event.isComposing) return;
+    if (event.key === "Escape") {
+      // Stops waiting for a key and stays on the settings, instead of leaving them.
+      event.preventDefault();
+      event.stopPropagation();
+      field.blur();
+      return;
+    }
+    event.preventDefault();
+    if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return;
+    const clearing = ["Backspace", "Delete"].includes(event.key) &&
+      !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+    const accelerator = clearing ? null : keyToAccelerator(event);
+    if (!clearing && !accelerator) {
+      status("Ctrl か Alt と一緒に押してください（F1〜F12 は単独でも使えます）。");
+      return;
+    }
+    void saveShortcut(field.dataset.action, accelerator);
+  };
+}
+for (const button of document.querySelectorAll("#shortcut-keys .clear-shortcut")) {
+  button.onclick = () => void saveShortcut(button.dataset.action, null);
+}
+function saveShortcut(action, accelerator) {
+  return perform(async () => {
+    await request(api.saveShortcut(action, accelerator));
+    shortcuts = { ...shortcuts, [action]: accelerator ?? undefined };
+    if (!accelerator) delete shortcuts[action];
+    showShortcuts();
+    status(accelerator ? `${shortcutLabel(accelerator, MAC)} を登録しました。` : "キーを解除しました。");
+  })();
+}
+
+// A key assigned in the settings, or a copy when the settings say to open its edit screen.
+async function runPanelAction({ action, fromCopy }) {
+  await refreshed();
+  // A copy never takes over a screen in use, such as text being edited.
+  if (fromCopy && activeView !== "history") return;
+  if (action === "generate") return openTools();
+  if (activeView !== "history") selectView("history");
+  const clip = selectedClip();
+  if (action === "edit") {
+    if (clip?.kind === "text" || clip?.kind === "image" || clip?.fileType === "image") return editClip(clip);
+    if (!fromCopy) status("編集できるのはテキストと画像のコピーです。");
+    return;
+  }
+  if (action === "convert") {
+    const button = byId("formats-button");
+    if (clip?.kind !== "text" || button.hidden || button.disabled) return status("変換できるのはテキストのコピーです。");
+    button.click();
+  }
+}
 
 const keepOpen = byId("keep-open");
 keepOpen.onclick = perform(async () => {
@@ -1568,12 +1646,21 @@ async function loadTools() {
 let preferredClip;
 let revealLatestPending = false;
 let seenCaptureVersion = 0;
-async function refresh(preferredId, revealLatest = false) {
+let refreshRun = Promise.resolve();
+// Settles once the list shows the latest state, including refreshes asked for meanwhile.
+function refreshed() {
+  return refreshRun;
+}
+function refresh(preferredId, revealLatest = false) {
   if (preferredId) preferredClip = preferredId;
   if (revealLatest) revealLatestPending = true;
   refreshPending = true;
-  if (refreshing) return;
+  if (refreshing) return refreshRun;
   refreshing = true;
+  refreshRun = runRefresh();
+  return refreshRun;
+}
+async function runRefresh() {
   try {
     while (refreshPending) {
       refreshPending = false;
@@ -1582,6 +1669,11 @@ async function refresh(preferredId, revealLatest = false) {
       const state = await request(api.getState());
       keepOpen.setAttribute("aria-pressed", state.keepOpen === true);
       byId("expire-days").value = state.expireDays;
+      byId("on-copy").value = state.onCopy;
+      if (JSON.stringify(state.shortcuts) !== JSON.stringify(shortcuts)) {
+        shortcuts = state.shortcuts;
+        showShortcuts();
+      }
       const capture = state.latestCapture;
       const isNewCapture = capture && capture.version > seenCaptureVersion;
       if (isNewCapture) seenCaptureVersion = capture.version;
@@ -1640,5 +1732,6 @@ api.onPanelShown((reopening) => {
   }
   if (activeView === "history" && tagForm.hidden) byId("search").focus({ preventScroll: true });
 });
+api.onAction((request) => { void perform(() => runPanelAction(request))(); });
 void refresh();
 void perform(loadTools)();
