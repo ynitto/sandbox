@@ -6,7 +6,7 @@ const { encodeQr } = require("../../devkit/core/qr");
 const { trimBounds, decodeQr, processImage } = require("../src/one-step-image");
 
 test("white, transparent and near-white margins preserve a one-pixel stroke touching the edge", () => {
-  for (const color of [[255, 255, 255, 255], [0, 0, 0, 4], [245, 248, 250, 255]]) {
+  for (const color of [[255, 255, 255, 255], [0, 0, 0, 4], [245, 248, 250, 255], [128, 128, 128, 128]]) {
     const bitmap = Buffer.alloc(8 * 6 * 4, Buffer.from(color));
     for (let y = 2; y < 5; y++) bitmap.set([0, 0, 0, 255], (8 * y + 7) * 4);
     assert.deepEqual(trimBounds(bitmap, 8, 6), { x: 7, y: 2, width: 1, height: 3 });

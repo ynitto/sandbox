@@ -115,8 +115,9 @@ def targets_check(box, hub, teams_required=True):
                         f"宛先 {name} の {key} は文字列の配列にしてください")
     require(teams or not teams_required, "Teams 用の宛先を登録してください")
     default = data.get("default")
-    require(default is None or (isinstance(default, str) and default in teams),
-            "default は Teams 用の宛先名にしてください")
+    valid_defaults = teams if teams_required else targets
+    require(default is None or (isinstance(default, str) and default in valid_defaults),
+            "default は Teams 用の宛先名にしてください" if teams_required else "default は登録済みの宛先名にしてください")
 
 
 def teams_targets(box):

@@ -1,11 +1,13 @@
 """Agent Plugins 1.1 のフック定義変換を検証する。"""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.hookpack.adapters import agent_plugins
 
@@ -148,6 +150,14 @@ class AgentPluginsTest(unittest.TestCase):
             [sys.executable, agent_plugins.__file__, *args], input=data,
             capture_output=True, encoding="utf-8",
         )
+
+    def test_cli_utf8_stdin(self) -> None:
+        data = json.dumps([dict(BASE, args=["開始.js"], timeout=0)], ensure_ascii=False)
+        with patch.dict(os.environ, PYTHONIOENCODING="latin-1"):
+            result = self.run_cli("-", data=data)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["hooks"]["SessionStart"][0]["args"], ["開始.js"])
+        self.assertIn("開始", result.stderr)
 
     def test_cli(self) -> None:
         data = json.dumps([dict(BASE, args=["開始.js"], timeout=0)])

@@ -77,6 +77,22 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(list((deployment / "sync/outbox").iterdir()), [])
         self.assertEqual(list((self.box / "pending").iterdir()), [])
 
+    def test_doctor_accepts_local_default_only_when_teams_unused(self):
+        targets = {"dev": {"dir": str(self.hub)}}
+        runner.save_targets(self.box, {"default": "dev", "targets": targets})
+        _, output = self.cli("doctor", "--dir", self.hub)
+        self.assertIn("正常 targets.json", output)
+        self.assertIn("未使用 Teams 宛先", output)
+
+        runner.save_targets(self.box, {"default": "missing", "targets": targets})
+        _, output = self.cli("doctor", "--dir", self.hub)
+        self.assertIn("異常 targets.json — default", output)
+
+        targets["teams"] = {"dir": str(self.outbox), "mode": "result"}
+        runner.save_targets(self.box, {"default": "dev", "targets": targets})
+        _, output = self.cli("doctor", "--dir", self.hub)
+        self.assertIn("異常 targets.json — default は Teams 用の宛先名", output)
+
     def test_doctor_skips_teams_targets_and_names_dagu_install_when_unused(self):
         deployment = self.root / "deployment"
         deployment.mkdir()
