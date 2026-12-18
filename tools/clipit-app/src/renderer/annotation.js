@@ -86,6 +86,14 @@ function fillMasks(ctx, drawn, width, height, sourceWidth, sourceHeight) {
   }
 }
 
+function calloutDraft(gesture) {
+  if (!gesture || !isLabel(gesture.mode)) return null;
+  const target = gesture.points[0];
+  const last = gesture.points.at(-1);
+  if (Math.hypot(target.x - last.x, target.y - last.y) < gesture.minimum) return null;
+  return { kind: "callout", ...last, target };
+}
+
 function paint(ctx, width, height, preview = false) {
   const { naturalWidth: w, naturalHeight: h } = source;
   ctx.setTransform(width / w, 0, 0, height / h, 0, 0);
@@ -122,11 +130,8 @@ function paint(ctx, width, height, preview = false) {
     strokePath(ctx, mark.color ?? localColor(mark), previewScale);
   }
   if (preview && previewScale > 0) {
-    if (stroke?.mode === "callout") {
-      paintArrow(ctx, stroke.points.at(-1), stroke.points[0], 22 / previewScale);
-    } else if (pendingLabel?.target) {
-      paintArrow(ctx, pendingLabel, pendingLabel.target, 22 / previewScale);
-    }
+    const callout = calloutDraft(stroke) ?? (pendingLabel?.target ? pendingLabel : null);
+    if (callout) paintArrow(ctx, callout, callout.target, 22 / previewScale);
   }
   if (preview && stroke?.mode === "auto" && stroke.points.length > 1) {
     ctx.beginPath();
@@ -181,7 +186,7 @@ function buttons() {
   copy.textContent = masked ? "黒塗り画像をコピー" : marks.length ? "注釈付き画像をコピー" : "画像をコピー";
   const instruction = {
     mask: "隠したい範囲をドラッグ。",
-    text: "文字を置きたい場所をクリック。",
+    text: "クリックで文字。指したい点から文字の位置へドラッグで吹き出し。",
     callout: "指したい点から、文字を置く場所までドラッグ。",
   }[mode] ?? defaultHint;
   hint.textContent = (pendingLabel ? "Enterで追加、Escで入力を取り消し。" : instruction) + (mode === "mask" || masked ? " " + maskHint : "");
@@ -211,17 +216,16 @@ canvas.onpointerup = (event) => {
   if (stroke?.pointer !== event.pointerId) return;
   stroke.points.push(position(event));
   if (isLabel(stroke.mode)) {
-    const first = stroke.points[0], last = stroke.points.at(-1);
-    const kind = stroke.mode;
-    const minimum = stroke.minimum;
+    const callout = calloutDraft(stroke);
+    const textDraft = stroke.mode === "text" ? { kind: "text", ...stroke.points[0] } : null;
     stroke = null;
+    pendingLabel = callout ?? textDraft;
     buttons();
     drawSoon();
-    if (kind === "callout" && Math.hypot(first.x - last.x, first.y - last.y) < minimum) {
+    if (!pendingLabel) {
       status.textContent = "指したい点から文字の位置までドラッグしてください。";
       return;
     }
-    pendingLabel = kind === "text" ? { kind, ...first } : { kind, ...last, target: first };
     labelForm.reset();
     labelText.setCustomValidity("");
     composingLabel = false;

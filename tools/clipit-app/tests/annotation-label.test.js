@@ -103,7 +103,7 @@ test("the editor places words and callouts, exports a resized PNG, and undoes ju
   const key = (key, extra = {}) => handlers.keydown({ key, target: input, preventDefault() {}, ...extra });
   modes[1].onclick();
   canvas.onpointerdown(point(100, 80));
-  canvas.onpointerup(point(100, 80));
+  canvas.onpointerup(point(102, 81)); // A small hand movement still places plain text.
   assert.equal(form.hidden, false);
   assert.equal(focused, input);
   assert.equal(form.style.left, "100px");
@@ -128,7 +128,8 @@ test("the editor places words and callouts, exports a resized PNG, and undoes ju
   assert.equal(cancellations, 0);
   assert.equal(form.hidden, true);
 
-  modes[2].onclick();
+  // Dragging in the same Text mode makes a callout without switching tools.
+  assert.equal(focused, modes[1]);
   canvas.onpointerdown(point(60, 50));
   canvas.onpointermove(point(200, 250));
   frame();
@@ -147,4 +148,16 @@ test("the editor places words and callouts, exports a resized PNG, and undoes ju
   byId("undo").onclick();
   await byId("copy").onclick();
   assert.deepEqual(encoded[1].commands.filter(([name]) => name === "fillText").map(([, word]) => word), ["通常の文字"]);
+
+  modes[2].onclick(); // The explicit callout button is still available.
+  canvas.onpointerdown(point(90, 100));
+  canvas.onpointerup(point(92, 101));
+  assert.equal(form.hidden, true, "clicking in the dedicated mode does not accidentally add plain text");
+  canvas.onpointerdown(point(90, 100));
+  canvas.onpointerup(point(200, 250));
+  assert.equal(form.hidden, false);
+  input.value = "専用ボタン";
+  key("Enter");
+  await byId("copy").onclick();
+  assert.ok(encoded[2].commands.some(([name, x, y]) => name === "lineTo" && x === 270 && y === 300));
 });
