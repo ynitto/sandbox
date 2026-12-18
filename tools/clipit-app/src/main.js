@@ -21,6 +21,9 @@ const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt, promptText } = requ
 const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
 const { existingPaths, readTextFile } = require("./file-clip");
+const { hasSecret } = require("./mask");
+const { generateCommandValue } = require("./one-step-text");
+const { processImage } = require("./one-step-image");
 const { textHtml, quoteHtml, imageFileName } = require("./paste-forms");
 const { SHORTCUT_ACTIONS, isValidAccelerator, shortcutLabel } = require("./shortcuts");
 
@@ -465,7 +468,78 @@ function start() {
     });
   }
 
+  // Returns null once pasted, or the reason it was not.
+  async function pasteToTarget() {
+    if (!helper || target === null) return "";
+    panel.hide();
+    try {
+      await helper.run("paste", { window: target });
+      return null;
+    } catch (error) {
+      return error.message;
+    }
+  }
+
+  function readImageAction(id, action) {
+    const image = nativeImage.createFromPath(imagePath(id));
+    if (image.isEmpty()) throw new Error("画像を読み込めませんでした。");
+    return processImage(image, action);
+  }
+
+  async function pasteOnce({ action, id, command }) {
+    if (pasting || !panel.isVisible()) return;
+    let text, image;
+    if (action === "generate") text = generateCommandValue(command);
+    else if (action === "forget") {
+      const clip = clipById(id);
+      if (clip.kind !== "text" || !hasSecret(clip.text)) throw new Error("対象のコピーがありません。");
+      text = clip.text;
+    } else if (action === "trim" || action === "qr") {
+      ({ text, image } = readImageAction(id, action));
+      if (!image && !text) return { message: "QRコードが見つかりませんでした。" };
+    } else throw new Error("操作が無効です。");
+    if (text?.includes("\0")) throw new Error("貼り付けられない文字が含まれています。");
+    pasting = true;
+    try {
+      const isPrivate = action === "forget" || (action === "generate" && command === "pw");
+      try {
+        await clipboardCapture.write(text, image, undefined, null, { private: isPrivate });
+      } catch (error) {
+        if (!isPrivate) throw error;
+        return { pasted: false, message: "履歴に残さない形でコピーできなかったため中止しました。" };
+      }
+      queue = null;
+      const failure = await pasteToTarget();
+      if (failure !== null) {
+        const message = (action === "forget" ? "コピーのみ。履歴とクリップボードに残しました。" :
+          "コピーのみ。Ctrl+V で貼り付けてください。") + (failure ? `（${failure}）` : "");
+        if (!panel.isVisible()) notice = message;
+        return { pasted: false, message };
+      }
+      if (action === "forget") {
+        // The helper sends keystrokes. Give the receiving app one second to read the clipboard.
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        try {
+          await clipboardCapture.clearIfText(text);
+        } catch {
+          notice = "クリップボードを消去できませんでした。";
+        }
+        try {
+          store.deleteClip(id);
+          notify();
+        } catch {
+          notice = "履歴から削除できませんでした。";
+        }
+      }
+      return { pasted: true };
+    } finally {
+      pasting = false;
+      suppressBlurUntil = Date.now() + 500;
+    }
+  }
+
   function registerHandlers() {
+    handle("clips:paste-once", pasteOnce);
     handle("state:get", () => {
       const state = encodePanelState({
         clips: store.clips, notes: store.notes, prompts: store.prompts, expireDays: store.expireDays,
@@ -714,17 +788,11 @@ function start() {
         // Without a window to paste into, stay open so that the result can be seen.
         // Masking can miss something, so the result is shown before it is pasted.
         if (result && (cleaner === "mask" || !(helper && target !== null))) return { id: result.id, text };
-        panel.hide();
-        if (helper && target !== null) {
-          try {
-            await helper.run("paste", { window: target });
-            return;
-          } catch (error) {
-            notice = `クリップボードにコピーしました。Ctrl+V で貼り付けてください。（${error.message}）`;
-            return;
-          }
-        }
-        notice = "クリップボードにコピーしました。Ctrl+V で貼り付けてください。";
+        if (!helper || target === null) panel.hide();
+        const failure = await pasteToTarget();
+        if (failure === null) return;
+        notice = "クリップボードにコピーしました。Ctrl+V で貼り付けてください。" + (failure ? `（${failure}）` : "");
+        return { copiedOnly: true, message: notice };
       } finally {
         pasting = false;
         // 貼り戻し直後に遅れて届く blur で、開き直したパネルが消えるのを防ぐ。

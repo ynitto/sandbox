@@ -375,3 +375,59 @@ test("a file card put back on the clipboard is held under its own id", async () 
   await capture.writeFiles([file]);
   assert.equal(await capture.holds("clip-file"), false);
 });
+
+test("clearIfText follows queued writes and forgets a cleared copy", async () => {
+  const { capture, clipboard } = fixture();
+  let value;
+  clipboard.writeText = async (text) => { value = text.replaceAll("\n", "\r\n"); };
+  clipboard.readText = async () => value;
+  clipboard.clear = async () => { value = ""; };
+  const write = capture.write("a\nb", null, null, "id");
+  assert.equal(await capture.clearIfText("a\nb"), true);
+  await write;
+  assert.equal(value, "");
+  assert.equal(await capture.holds("id"), false);
+  value = "a\nb";
+  assert.equal((await capture.capture()).data, value);
+});
+
+test("clearIfText leaves a later copy for the next poll", async () => {
+  const { capture, clipboard } = fixture();
+  clipboard.readText = async () => "new";
+  clipboard.clear = () => assert.fail("cleared a later copy");
+  assert.equal(await capture.clearIfText("old"), false);
+  assert.equal((await capture.capture()).data, "new");
+});
+
+test("private text carries OS exclusion markers and is ignored by a fresh capture", async () => {
+  const { capture, clipboard, store, clips } = fixture();
+  let item;
+  clipboard.write = async (items) => { [item] = items; };
+  await capture.write("secret", null, undefined, null, { private: true });
+  assert.equal(await (await item.getType("text/plain")).text(), "secret");
+  for (const [name, bytes] of [
+    ["ExcludeClipboardContentFromMonitorProcessing", [1, 0, 0, 0]],
+    ["CanIncludeInClipboardHistory", [0, 0, 0, 0]],
+    ["Clipboard Viewer Ignore", []], ["org.nspasteboard.ConcealedType", []],
+    ["org.nspasteboard.TransientType", []],
+  ]) {
+    assert.deepEqual([...new Uint8Array(await (await item.getType(os(name))).arrayBuffer())], bytes);
+  }
+  clipboard.has = async (format) => item.types.includes(format);
+  clipboard.readText = async () => "secret";
+  clipboard.read = async () => [item];
+  const reader = createClipboardCapture(clipboard, store, { ClipboardItem });
+  assert.equal(await reader.capture(), null);
+  assert.deepEqual(clips, []);
+});
+
+test("failed private writes reject without calling writeText or setting the capture key", async () => {
+  const { capture, clipboard } = fixture();
+  const calls = [];
+  clipboard.write = async () => { calls.push("marked"); throw new Error("unsupported"); };
+  clipboard.writeText = async (text) => calls.push(text);
+  await assert.rejects(capture.write("secret", null, undefined, null, { private: true }), /unsupported/);
+  assert.deepEqual(calls, ["marked"]);
+  clipboard.readText = async () => "secret";
+  assert.equal((await capture.capture()).data, "secret");
+});

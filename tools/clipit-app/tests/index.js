@@ -26,3 +26,5 @@ require("./paste-forms.test");
 require("./dib-image.test");
 require("./select-copy.test");
 require("./shortcuts.test");
+require("./one-step-text.test");
+require("./one-step-image.test");

@@ -316,6 +316,15 @@ function fileName(path) {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || path;
 }
 
+const STEP_DONE = { link: "追跡用のパラメーターを外しました。", links: "リンクを抜き出しました。", errors: "エラー行を抜き出しました。" };
+let lastStep = { text: null, step: null };
+
+// Looking through a long log on every redraw would slow the list, so the last answer is kept.
+function extractedStep(text) {
+  if (lastStep.text !== text) lastStep = { text, step: extractOneStep(text) };
+  return lastStep.step;
+}
+
 function updateActions() {
   const clip = selectedClip();
   const several = picked.length > 0;
@@ -329,7 +338,9 @@ function updateActions() {
   byId("clip-more-button").hidden = several;
   for (const id of ["clean-button", "prompt-button"]) byId(id).hidden = !isText && !several;
   for (const id of ["translate", "quick-note", "formats-button"]) byId(id).hidden = !isText;
-  for (const id of ["ocr", "open-paint"]) byId(id).hidden = !isImage;
+  byId("forget").hidden = !isText || !clip.secret;
+  for (const id of ["forget", "qr", "trim"]) byId(id).disabled = running.has(id);
+  for (const id of ["qr", "trim", "ocr", "open-paint"]) byId(id).hidden = !isImage;
   byId("paste-path").hidden = !isImage && !isFile;
   byId("open-file").hidden = !isFile || clip.fileType === "program";
   byId("read-file").hidden = !isFile || clip.fileType !== "text";
@@ -341,9 +352,10 @@ function updateActions() {
   byId("report-selected").hidden = !several;
   byId("report-clip").hidden = !isText;
   byId("paste-items").hidden = !isText || !/\S[ ]*[\t\r\n]+[ ]*\S/.test(clip.text);
+  const link = isText && cleanLink(clip.text);
   const compactJson = isText && isCompactJson(clip.text);
   // A JSON object also reads as a one-row table, whose statistics are of no use.
-  const data = mathContext?.clip.id === clip?.id && !(compactJson && clip.text.trim().startsWith("{")) ?
+  const data = !link && mathContext?.clip.id === clip?.id && !(compactJson && clip.text.trim().startsWith("{")) ?
     mathContext?.data : null;
   const quickCalc = byId("quick-calc");
   quickCalc.hidden = !isText || !data;
@@ -355,13 +367,21 @@ function updateActions() {
   quickMath.textContent = (data?.kind === "table" ? "合計" : "答え") + "をコピー";
   quickMath.title = value == null ? "" : String(value);
   // At most one of calculation, path, link, JSON and Markdown is offered.
-  const path = isText && !data ? convertPaths(clip.text) : isFile ? convertPaths(clip.path) : null;
+  const path = isText && !data && !link ? convertPaths(clip.text) : isFile ? convertPaths(clip.path) : null;
+  // Lines picked out of a log or a page come only where none of the actions above fits, so a table
+  // with a status column keeps its statistics and a JSON or formatted copy keeps its own button.
+  const step = link ? { kind: "link", text: link, label: "きれいなリンクを貼る" } :
+    isText && !data && !path && !compactJson && !clip.hasHtml ? extractedStep(clip.text) : null;
+  const quick = byId("quick-text");
+  quick.hidden = !step;
+  quick.textContent = step ? step.label : "";
+  quick.onclick = step ? perform(() => editOrPaste({ converted: step.text }, STEP_DONE[step.kind])) : null;
   byId("convert-path").hidden = !path;
   byId("convert-path").textContent = path ? path.target + "のパスにする" : "";
-  byId("open-link").hidden = !isText || Boolean(data) || !isLink(clip.text);
+  byId("open-link").hidden = !isText || Boolean(step) || Boolean(data) || !isLink(clip.text);
   byId("open-link").title = byId("open-link").hidden ? "" : clip.text.trim();
-  byId("format-json").hidden = !isText || Boolean(data) || !compactJson;
-  byId("to-markdown").hidden = !isText || !clip.hasHtml || Boolean(data) || Boolean(path) || !byId("open-link").hidden || !byId("format-json").hidden;
+  byId("format-json").hidden = !isText || Boolean(step) || Boolean(data) || !compactJson;
+  byId("to-markdown").hidden = !isText || Boolean(step) || !clip.hasHtml || Boolean(data) || Boolean(path) || !byId("open-link").hidden || !byId("format-json").hidden;
   byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
@@ -524,6 +544,13 @@ function performHistoryKey(event) {
     if (step) event.preventDefault();
     if (step && next) togglePick(next, true);
     return;
+  }
+  if (event.key === "Enter" && event.currentTarget === byId("search")) {
+    const command = parseGenerateCommand(event.currentTarget.value);
+    if (command) {
+      void perform(() => pasteOnce("generate", command))(event);
+      return;
+    }
   }
   if (event.key === "F2" && selectedId && !picked.length) {
     void perform(() => editClip(selectedClip()))(event);
@@ -697,8 +724,10 @@ function compareClips() {
   selectView("compare");
 }
 
-function pasteSelected() {
-  return picked.length ? editOrPaste({}) : request(api.paste(selectedId));
+async function pasteSelected() {
+  if (picked.length) return editOrPaste({});
+  const result = await request(api.paste(selectedId));
+  if (result?.copiedOnly) status(result.message);
 }
 
 function repeatEdit() {
@@ -756,6 +785,7 @@ async function editOrPaste(options, message) {
   picked = [];
   selectClip(selectedId);
   if (!result) return;
+  if (result.copiedOnly) return status(result.message);
   byId("search").value = "";
   tags.value = "";
   await refresh(result.id);
@@ -871,6 +901,23 @@ async function saveText(text, message, reveal = false) {
   }
   await refresh(clip.id);
   status(message);
+}
+
+async function pasteOnce(action, command) {
+  if (running.has(action)) return;
+  running.add(action);
+  updateActions();
+  try {
+    const result = await request(api.pasteOnce(action, selectedId, command));
+    if (result?.message) status(result.message);
+  } finally {
+    running.delete(action);
+    updateActions();
+  }
+}
+
+for (const action of ["forget", "qr", "trim"]) {
+  byId(action).onclick = perform(() => pasteOnce(action));
 }
 
 for (const [id, label] of [["translate", "翻訳"], ["ocr", "文字読み取り"]]) {
