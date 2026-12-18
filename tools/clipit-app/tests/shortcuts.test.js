@@ -53,3 +53,11 @@ test("keys are shown with the names on the keyboard", () => {
   assert.equal(shortcutLabel("Super+Alt+G", true), "⌘+Option+G");
   assert.equal(shortcutLabel(undefined), "");
 });
+
+test("each shortcut field has its own clear button, hidden until a key is set", () => {
+  const html = require("node:fs").readFileSync(require("node:path").join(__dirname, "../src/renderer/index.html"), "utf8");
+  const fields = [...html.matchAll(/class="shortcut" data-action="(\w+)"/g)].map((m) => m[1]);
+  const buttons = [...html.matchAll(/class="clear-shortcut" data-action="(\w+)" hidden/g)].map((m) => m[1]);
+  assert.deepEqual(fields, ["convert", "generate", "edit"]);
+  assert.deepEqual(buttons, fields);
+});

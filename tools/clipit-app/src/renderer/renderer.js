@@ -178,6 +178,9 @@ const shortcutFields = [...document.querySelectorAll("#shortcut-keys .shortcut")
 let shortcuts = {};
 function showShortcuts() {
   for (const field of shortcutFields) field.value = shortcutLabel(shortcuts[field.dataset.action], MAC);
+  for (const button of document.querySelectorAll("#shortcut-keys .clear-shortcut")) {
+    button.hidden = !shortcuts[button.dataset.action];
+  }
   // Folded away until a key is assigned.
   if (Object.keys(shortcuts).length) byId("shortcut-settings").open = true;
 }
@@ -186,7 +189,14 @@ for (const field of shortcutFields) {
   field.onfocus = () => { void perform(() => request(api.pauseShortcuts(true)))(); };
   field.onblur = () => { void perform(() => request(api.pauseShortcuts(false)))(); };
   field.onkeydown = (event) => {
-    if (["Tab", "Escape"].includes(event.key) || event.isComposing) return;
+    if (event.key === "Tab" || event.isComposing) return;
+    if (event.key === "Escape") {
+      // Stops waiting for a key and stays on the settings, instead of leaving them.
+      event.preventDefault();
+      event.stopPropagation();
+      field.blur();
+      return;
+    }
     event.preventDefault();
     if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return;
     const clearing = ["Backspace", "Delete"].includes(event.key) &&
@@ -196,13 +206,20 @@ for (const field of shortcutFields) {
       status("Ctrl か Alt と一緒に押してください（F1〜F12 は単独でも使えます）。");
       return;
     }
-    void perform(async () => {
-      await request(api.saveShortcut(field.dataset.action, accelerator));
-      shortcuts = { ...shortcuts, [field.dataset.action]: accelerator ?? undefined };
-      showShortcuts();
-      status(accelerator ? `${shortcutLabel(accelerator, MAC)} を登録しました。` : "キーを解除しました。");
-    })();
+    void saveShortcut(field.dataset.action, accelerator);
   };
+}
+for (const button of document.querySelectorAll("#shortcut-keys .clear-shortcut")) {
+  button.onclick = () => void saveShortcut(button.dataset.action, null);
+}
+function saveShortcut(action, accelerator) {
+  return perform(async () => {
+    await request(api.saveShortcut(action, accelerator));
+    shortcuts = { ...shortcuts, [action]: accelerator ?? undefined };
+    if (!accelerator) delete shortcuts[action];
+    showShortcuts();
+    status(accelerator ? `${shortcutLabel(accelerator, MAC)} を登録しました。` : "キーを解除しました。");
+  })();
 }
 
 // A key assigned in the settings, or a copy when the settings say to open its edit screen.
