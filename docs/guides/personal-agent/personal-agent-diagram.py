@@ -21,11 +21,6 @@ GROUPS = {
     "gitlab": ("GitLab", (40, 1960, 2540, 230), "#fdf0f0", "#c77a7a"),
 }
 
-# 設計段階の候補と取得アダプタ未実装の雛形は破線の枠で描く。
-DASHED = {"canvas", "canvas-decisions", "crawler"}
-# 既定の幅（BOX_W）と違う箱だけ書く。
-BOX_WIDTHS = {"canvas": 300, "canvas-decisions": 300}
-
 # id: (parent, line1, line2, x, y, kind)  line2 の \n は役割の折り返し
 BOXES = {
     "teams": ("ms365", "Teams", "通知・クイック承認", 650, 145, "program"),
@@ -33,12 +28,11 @@ BOXES = {
     "sharepoint": ("ms365", "SharePoint", "依頼・結果・成果物", 1590, 145, "storage"),
     "sync": ("local", "同期フォルダ inbox/outbox", "依頼・結果・成果物", 650, 365, "storage"),
     "dagu": ("local", "Dagu agent-cycle.yaml", "毎分起動", 1120, 365, "program"),
-    "crawler": ("local", "取り込み DAG", "チャネル別の雛形・取得は未実装", 1590, 365, "program"),
     "dagu-harvest": ("local", "Dagu harvest DAG", "毎朝起動", 2120, 365, "program"),
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィード・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
     "goalie": ("local", "goalie work", "タスク管理", 1120, 555, "program"),
-    "info-intake": ("local", "情報インテークのルート", "変更可・Vault 設定時は inbox が既定", 1590, 555, "storage"),
+    "info-intake": ("local", "情報インテークのルート", "変更可・既定はVaultのinbox", 1590, 555, "storage"),
     "discovery": ("local", "goalie harvest", "未回答・期限・滞留を検出", 2120, 555, "program"),
     "vault": ("local", "Vault agent/ ノート", "提案・フィード・依頼・相談", 90, 785, "storage"),
     "goalie-obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み", 650, 785, "program"),
@@ -49,9 +43,7 @@ BOXES = {
     "goalie-job": ("local", "goalie job", "依頼取得・結果記録・実行先判定\nツール指示の検証・証拠", 1120, 975, "program"),
     "copilot": ("local", "github copilot", "定期実行・依頼取得（15分CRON）", 1590, 975, "program"),
     "statemachine-store": ("local", ".statemachine", "定型業務の定義", 2120, 975, "storage"),
-    "canvas-decisions": ("local", ".goalie/canvas-decisions", "判定依頼（案）", 1700, 1180, "storage"),
     "kiro": ("local", "Kiro CLI", "判断工程", 1120, 1325, "program"),
-    "canvas": ("local", "routine作成Canvas", "設計段階・Phase 0で勝てば採用", 1700, 1340, "program"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 650, 1505, "program"),
     "session": ("local", "github copilot", "フォルダ作業", 1590, 1505, "program"),
     "statemachine-use": ("local", "statemachine-useスキル", "選択・作成・実行", 2120, 1505, "program"),
@@ -62,58 +54,52 @@ BOXES = {
     "mr": ("gitlab", "MR・CI", "開発成果", 2120, 2030, "storage"),
 }
 
-# id, source, target, label, points, label_pos, dashed, bidirectional
+# id, source, target, label, points, label_pos, bidirectional
 # label の \n は改行。
 EDGES = [
-    ("e1", "teams", "automate", "投稿・返信", [(970,185),(1120,185)], (1045,160), False, True),
-    ("e3", "automate", "sharepoint", "依頼・結果JSON", [(1440,185),(1590,185)], (1515,160), False, True),
-    ("e5", "sharepoint", "sync", "同期(change-watch)", [(1750,225),(1750,290),(810,290),(810,365)], (1280,290), False, False),
-    ("e6", "dagu", "change", "起動", [(1120,385),(995,385),(995,590),(970,590)], (995,520), False, False),
-    ("e-dagu-obsidian", "dagu", "goalie-obsidian", "毎分起動", [(1120,385),(995,385),(995,720),(760,720),(760,785)], (870,720), False, False),
-    ("e7", "dagu", "goalie-cycle", "起動", [(1440,405),(1515,405),(1515,805),(1440,805)], (1550,620), False, False),
-    ("e8", "sync", "change", "依頼JSON", [(810,445),(810,555)], (865,500), False, False),
-    ("e9", "change", "goalie", "提出", [(970,615),(1120,615)], (1060,615), False, False),
-    ("e11", "goalie-cycle", "jobs", "依頼文・結果回収", [(1200,865),(1200,925),(810,925),(810,975)], (1005,925), False, True),
-    ("e13", "goalie-job", "sync", "結果JSON", [(1200,1055),(1200,1085),(55,1085),(55,425),(650,425)], (910,1085), False, False),
-    ("e14", "jobs", "goalie-job", "next・結果記録", [(970,1015),(1120,1015)], (1045,990), False, True),
-    ("e14-request", "goalie-job", "copilot", "依頼", [(1440,1015),(1590,1015)], (1550,1015), False, False),
-    ("e-copilot-session", "copilot", "session", "フォルダ作業\nを起動", [(1620,1055),(1620,1505)], (1620,1300), False, False),
-    ("e-engine-kiro", "goalie-job", "kiro", "ゲート通過・予算確保", [(1280,1055),(1280,1325)], (1280,1190), False, False),
-    ("e-kiro-fallback", "kiro", "goalie-job", "失敗・上限→待ち行列へ戻す", [(1180,1405),(1180,1440),(1040,1440),(1040,1045),(1120,1045)], (1040,1280), True, False),
-    ("e-kiro-result", "kiro", "goalie-job", "判断結果・使用量", [(1120,1365),(1070,1365),(1070,1035),(1120,1035)], (1000,1245), False, False),
-    ("e16", "session", "goalie-job", "finish", [(1590,1525),(1540,1525),(1540,1130),(1320,1130),(1320,1055)], (1430,1130), False, False),
-    ("e17", "session", "knowledge", "", [(1590,1545),(970,1545)], None, False, False),
-    ("e18", "knowledge", "memory", "", [(810,1585),(810,1695)], None, False, False),
-    ("e-session-statemachine", "session", "statemachine-use", "定型業務", [(1910,1545),(2120,1545)], (2050,1545), False, False),
-    ("e-statemachine-store", "statemachine-use", "statemachine-store", "選択・作成", [(2280,1505),(2280,1055)], (2280,1450), False, False),
-    ("e-proposals-job", "goalie-proposals", "goalie-job", "承認後に作成・改善依頼を登録", [(1860,865),(1860,890),(1345,890),(1345,975)], (1680,890), False, False),
-    ("e19", "session", "factory", "実行結果", [(1910,1575),(2015,1575),(2015,1735),(2120,1735)], (2015,1650), False, False),
-    ("e20", "session", "issue", "必要時に作成・更新", [(1760,1585),(1760,1925),(1280,1925),(1280,2030)], (1480,1925), False, False),
-    ("e21", "factory", "mr", "ブランチ・MR", [(2280,1775),(2280,2030)], (2340,1900), False, False),
-    ("e22", "dagu-harvest", "discovery", "起動", [(2280,445),(2280,555)], (2325,500), False, False),
-    ("e22-proposals", "dagu", "goalie-proposals", "", [(1440,405),(1515,405),(1515,805),(1590,805)], None, False, False),
-    ("e22-job", "dagu", "goalie-job", "", [(1440,405),(1515,405),(1515,995),(1440,995)], None, False, False),
-    ("e23", "goalie", "discovery", "状態・放置・失敗", [(1380,635),(1380,660),(2120,660),(2120,635)], (1860,660), False, False),
-    ("e24", "goalie-proposals", "goalie", "承認済み・限定自動実行", [(1680,785),(1680,700),(1320,700),(1320,635)], (1570,700), False, False),
-    ("e-info-write", "crawler", "info-intake", "intake.py write", [(1750,445),(1750,555)], (1840,500), True, False),
-    ("e-info-harvest", "info-intake", "discovery", "有効時に再帰走査", [(1910,595),(2120,595)], (2015,570), False, False),
-    ("e25", "discovery", "discovery-store", "候補を保存", [(2280,635),(2280,785)], (2325,710), False, False),
-    ("e26", "goalie-proposals", "sync", "提案・採否JSON（同じ採否台帳）", [(1910,805),(2015,805),(2015,345),(860,345),(860,365)], (1420,345), False, True),
-    ("e27", "session", "artifacts", "資料・レポート作成", [(1640,1585),(1640,1635),(1280,1635),(1280,1695)], (1480,1635), False, False),
-    ("e28", "artifacts", "sync", "goalie jobがコピー", [(1200,1775),(1200,1815),(55,1815),(55,425),(650,425)], (910,1815), False, False),
-    ("e-work-cycle", "goalie", "goalie-cycle", "タスク状態・評価", [(1280,635),(1280,785)], (1200,690), False, True),
-    ("e-store-proposals", "discovery-store", "goalie-proposals", "提案", [(2120,825),(1910,825)], (2065,825), False, False),
+    ("e1", "teams", "automate", "投稿・返信", [(970,185),(1120,185)], (1045,160), True),
+    ("e3", "automate", "sharepoint", "依頼・結果JSON", [(1440,185),(1590,185)], (1515,160), True),
+    ("e5", "sharepoint", "sync", "同期(change-watch)", [(1750,225),(1750,290),(810,290),(810,365)], (1280,290), False),
+    ("e6", "dagu", "change", "起動", [(1120,385),(995,385),(995,590),(970,590)], (995,520), False),
+    ("e-dagu-obsidian", "dagu", "goalie-obsidian", "毎分起動", [(1120,385),(995,385),(995,720),(760,720),(760,785)], (870,720), False),
+    ("e7", "dagu", "goalie-cycle", "起動", [(1440,405),(1515,405),(1515,805),(1440,805)], (1550,620), False),
+    ("e8", "sync", "change", "依頼JSON", [(810,445),(810,555)], (865,500), False),
+    ("e9", "change", "goalie", "提出", [(970,615),(1120,615)], (1060,615), False),
+    ("e11", "goalie-cycle", "jobs", "依頼文・結果回収", [(1200,865),(1200,925),(810,925),(810,975)], (1005,925), True),
+    ("e13", "goalie-job", "sync", "結果JSON", [(1200,1055),(1200,1085),(55,1085),(55,425),(650,425)], (910,1085), False),
+    ("e14", "jobs", "goalie-job", "next・結果記録", [(970,1015),(1120,1015)], (1045,990), True),
+    ("e14-request", "goalie-job", "copilot", "依頼", [(1440,1015),(1590,1015)], (1550,1015), False),
+    ("e-copilot-session", "copilot", "session", "フォルダ作業\nを起動", [(1620,1055),(1620,1505)], (1620,1300), False),
+    ("e-engine-kiro", "goalie-job", "kiro", "ゲート通過・予算確保", [(1280,1055),(1280,1325)], (1280,1190), False),
+    ("e-kiro-fallback", "kiro", "goalie-job", "失敗・上限時は待ち行列へ戻す", [(1180,1405),(1180,1440),(1040,1440),(1040,1045),(1120,1045)], (1040,1280), False),
+    ("e-kiro-result", "kiro", "goalie-job", "判断結果・使用量", [(1120,1365),(1070,1365),(1070,1035),(1120,1035)], (1000,1245), False),
+    ("e16", "session", "goalie-job", "finish", [(1590,1525),(1540,1525),(1540,1130),(1320,1130),(1320,1055)], (1430,1130), False),
+    ("e17", "session", "knowledge", "", [(1590,1545),(970,1545)], None, False),
+    ("e18", "knowledge", "memory", "", [(810,1585),(810,1695)], None, False),
+    ("e-session-statemachine", "session", "statemachine-use", "定型業務", [(1910,1545),(2120,1545)], (2050,1545), False),
+    ("e-statemachine-store", "statemachine-use", "statemachine-store", "選択・作成", [(2280,1505),(2280,1055)], (2280,1450), False),
+    ("e-proposals-job", "goalie-proposals", "goalie-job", "承認後に作成・改善依頼を登録", [(1860,865),(1860,890),(1345,890),(1345,975)], (1680,890), False),
+    ("e19", "session", "factory", "実行結果", [(1910,1575),(2015,1575),(2015,1735),(2120,1735)], (2015,1650), False),
+    ("e20", "session", "issue", "必要時に作成・更新", [(1760,1585),(1760,1925),(1280,1925),(1280,2030)], (1480,1925), False),
+    ("e21", "factory", "mr", "ブランチ・MR", [(2280,1775),(2280,2030)], (2340,1900), False),
+    ("e22", "dagu-harvest", "discovery", "起動", [(2280,445),(2280,555)], (2325,500), False),
+    ("e22-proposals", "dagu", "goalie-proposals", "", [(1440,405),(1515,405),(1515,805),(1590,805)], None, False),
+    ("e22-job", "dagu", "goalie-job", "", [(1440,405),(1515,405),(1515,995),(1440,995)], None, False),
+    ("e23", "goalie", "discovery", "状態・放置・失敗", [(1380,635),(1380,660),(2120,660),(2120,635)], (1860,660), False),
+    ("e24", "goalie-proposals", "goalie", "承認済み・限定自動実行", [(1680,785),(1680,700),(1320,700),(1320,635)], (1570,700), False),
+    ("e-info-harvest", "info-intake", "discovery", "有効時に再帰走査", [(1910,595),(2120,595)], (2015,570), False),
+    ("e25", "discovery", "discovery-store", "候補を保存", [(2280,635),(2280,785)], (2325,710), False),
+    ("e26", "goalie-proposals", "sync", "提案・採否JSON（同じ採否台帳）", [(1910,805),(2015,805),(2015,345),(860,345),(860,365)], (1420,345), True),
+    ("e27", "session", "artifacts", "資料・レポート作成", [(1640,1585),(1640,1635),(1280,1635),(1280,1695)], (1480,1635), False),
+    ("e28", "artifacts", "sync", "goalie jobがコピー", [(1200,1775),(1200,1815),(55,1815),(55,425),(650,425)], (910,1815), False),
+    ("e-work-cycle", "goalie", "goalie-cycle", "タスク状態・評価", [(1280,635),(1280,785)], (1200,690), True),
+    ("e-store-proposals", "discovery-store", "goalie-proposals", "提案", [(2120,825),(1910,825)], (2065,825), False),
     # Obsidian フロントエンド。Vault に書くのは goalie obsidian だけ（フォルダセッションは書かない）。
-    ("e-obsidian-vault", "obsidian-app", "vault", "人が閲覧・判定・依頼・相談\nファイル保存", [(250,635),(250,785)], (250,710), False, True),
-    ("e-vault-obsidian", "vault", "goalie-obsidian", "人の欄を読む\n自分の欄と\n追記だけ書く", [(410,825),(650,825)], (530,825), False, True),
-    ("e-obsidian-jobs", "goalie-obsidian", "jobs", "依頼・相談の登録\n返信の追記", [(720,865),(720,975)], (705,920), False, True),
-    ("e-obsidian-proposals", "goalie-obsidian", "goalie-proposals", "判定の取り込み／提案ノートへ写す", [(930,785),(930,750),(1640,750),(1640,785)], (1100,750), False, True),
-    ("e-obsidian-sync", "goalie-obsidian", "sync", "返信・確認待ちの\n通知JSON（任意）", [(670,785),(670,760),(560,760),(560,470),(700,470),(700,445)], (560,700), False, False),
-    # routine 作成 Canvas（設計段階・未実装）。
-    ("e-vault-canvas", "vault", "canvas", "提案ノートから開く（導線未確認）\n待ち一覧はObsidianに集める", [(300,865),(300,1470),(1670,1470),(1670,1390),(1700,1390)], (300,1200), True, False),
-    ("e-canvas-session", "canvas", "session", "設計合意をChatへ渡す\n外部通信ゼロ", [(1850,1420),(1850,1505)], (1850,1462), True, False),
-    ("e-canvas-decisions", "canvas", "canvas-decisions", "判定依頼を書くだけ\n（台帳は書かない）", [(1850,1340),(1850,1260)], (1850,1300), True, False),
-    ("e-decisions-proposals", "canvas-decisions", "goalie-proposals", "取り込み・\n照合（案）", [(1960,1180),(1960,845),(1910,845)], (1960,1115), True, False),
+    ("e-obsidian-vault", "obsidian-app", "vault", "人が閲覧・判定・依頼・相談\nファイル保存", [(250,635),(250,785)], (250,710), True),
+    ("e-vault-obsidian", "vault", "goalie-obsidian", "人の欄を読む\n自分の欄と\n追記だけ書く", [(410,825),(650,825)], (530,825), True),
+    ("e-obsidian-jobs", "goalie-obsidian", "jobs", "依頼・相談の登録\n返信の追記", [(720,865),(720,975)], (705,920), True),
+    ("e-obsidian-proposals", "goalie-obsidian", "goalie-proposals", "判定の取り込み／提案ノートへ写す", [(930,785),(930,750),(1640,750),(1640,785)], (1100,750), True),
+    ("e-obsidian-sync", "goalie-obsidian", "sync", "返信・確認待ちの\n通知JSON（任意）", [(670,785),(670,760),(560,760),(560,470),(700,470),(700,445)], (560,700), False),
 ]
 
 img = Image.new("RGB", (W, H), "white")
@@ -121,9 +107,6 @@ d = ImageDraw.Draw(img)
 
 def font(size, bold=False):
     return ImageFont.truetype(BOLD if bold else REG, size)
-
-def box_w(bid):
-    return BOX_WIDTHS.get(bid, BOX_W)
 
 def text_size(lines, size, spacing, bold=False):
     f = font(size, bold)
@@ -153,39 +136,15 @@ def text_center(box, text, size=24, bold=False, fill="#222222", spacing=7):
         d.text(((x1 + x2 - w) / 2, y - top), line, font=f, fill=fill)
         y += h + spacing
 
-def dashed_segments(points, color, width=3, dash=11, gap=8):
-    for (x1, y1), (x2, y2) in zip(points, points[1:]):
-        length = math.hypot(x2 - x1, y2 - y1)
-        if not length:
-            continue
-        dx, dy = (x2 - x1) / length, (y2 - y1) / length
-        for start in range(0, math.ceil(length), dash + gap):
-            end = min(start + dash, length)
-            d.line([(x1 + dx * start, y1 + dy * start),
-                    (x1 + dx * end, y1 + dy * end)], fill=color, width=width)
-
-def dashed_box(x1, y1, x2, y2, radius, fill, outline, width):
-    d.rounded_rectangle((x1, y1, x2, y2), radius=radius, fill=fill)
-    r = radius
-    for seg in ([(x1 + r, y1), (x2 - r, y1)], [(x2, y1 + r), (x2, y2 - r)],
-                [(x2 - r, y2), (x1 + r, y2)], [(x1, y2 - r), (x1, y1 + r)]):
-        dashed_segments(seg, outline, width, dash=12, gap=8)
-    for (cx, cy), (start, end) in (((x1 + r, y1 + r), (180, 270)), ((x2 - r, y1 + r), (270, 360)),
-                                   ((x2 - r, y2 - r), (0, 90)), ((x1 + r, y2 - r), (90, 180))):
-        d.arc((cx - r, cy - r, cx + r, cy + r), start, end, fill=outline, width=width)
-
 def arrowhead(start, end, color="#555555"):
     angle = math.atan2(end[1] - start[1], end[0] - start[0])
     for offset in (2.65, -2.65):
         tip = (end[0] + 16 * math.cos(angle + offset), end[1] + 16 * math.sin(angle + offset))
         d.line([end, tip], fill=color, width=3)
 
-def draw_arrow(points, label, label_pos, dashed=False, bidirectional=False):
+def draw_arrow(points, bidirectional=False):
     color = "#555555"
-    if dashed:
-        dashed_segments(points, color)
-    else:
-        d.line(points, fill=color, width=3, joint="curve")
+    d.line(points, fill=color, width=3, joint="curve")
     arrowhead(points[-2], points[-1], color)
     if bidirectional:
         arrowhead(points[1], points[0], color)
@@ -207,23 +166,19 @@ for label, (x, y, w, h), fill, outline in GROUPS.values():
 
 box_font = {}
 for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
-    bw = box_w(bid)
     fill = AUTONOMOUS_FILL if bid in AUTONOMOUS else PROGRAM if kind == "program" else STORAGE
-    if bid in DASHED:
-        dashed_box(x, y, x + bw, y + BOX_H, 18, fill, "#666666", 3)
-    else:
-        d.rounded_rectangle((x, y, x + bw, y + BOX_H), radius=18, fill=fill, outline="#666666",
-                            width=6 if bid in AUTONOMOUS else 2)
+    d.rounded_rectangle((x, y, x + BOX_W, y + BOX_H), radius=18, fill=fill, outline="#666666",
+                        width=6 if bid in AUTONOMOUS else 2)
     lines = [line1] + line2.split("\n")
     spacing = 7 if len(lines) == 2 else 3
-    size = fit_size(lines, bw, BOX_H, spacing=spacing)
+    size = fit_size(lines, BOX_W, BOX_H, spacing=spacing)
     box_font[bid] = size
-    text_center((x, y, x + bw, y + BOX_H), "\n".join(lines), size, spacing=spacing)
+    text_center((x, y, x + BOX_W, y + BOX_H), "\n".join(lines), size, spacing=spacing)
 
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
-for _, _, _, label, points, label_pos, dashed, bidirectional in EDGES:
-    draw_arrow(points, label, label_pos, dashed, bidirectional)
-for _, _, _, label, points, label_pos, dashed, bidirectional in EDGES:
+for _, _, _, label, points, label_pos, bidirectional in EDGES:
+    draw_arrow(points, bidirectional)
+for _, _, _, label, points, label_pos, bidirectional in EDGES:
     if label and label_pos:
         draw_label(label, label_pos)
 
@@ -233,7 +188,7 @@ img.save(png_path)
 # draw.io, using the same absolute layout.
 def frac(point, box_id):
     _, _, _, x, y, _ = BOXES[box_id]
-    return (point[0] - x) / box_w(box_id), (point[1] - y) / BOX_H
+    return (point[0] - x) / BOX_W, (point[1] - y) / BOX_H
 
 def label_fraction(points, label_pos):
     if not label_pos:
@@ -281,15 +236,13 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
         style = f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize={font_size};spacing=7;"
     if bid in AUTONOMOUS:
         style = style.replace("fillColor=#e5f0ff", "fillColor=#a9c8f5") + "strokeWidth=3;"
-    if bid in DASHED:
-        style += "dashed=1;strokeWidth=2;"
     value = escape(f"<b>{line1}</b><br>{line2}".replace("\n", "<br>"))
     lines += [
         f'        <mxCell id="{bid}" value="{value}" style="{style}" vertex="1" parent="{parent}">',
-        f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{box_w(bid)}" height="{BOX_H}" as="geometry" />',
+        f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{BOX_W}" height="{BOX_H}" as="geometry" />',
         '        </mxCell>',
     ]
-for eid, source, target, label, points, label_pos, dashed, bidirectional in EDGES:
+for eid, source, target, label, points, label_pos, bidirectional in EDGES:
     ex, ey = frac(points[0], source)
     nx, ny = frac(points[-1], target)
     style = (
@@ -297,8 +250,6 @@ for eid, source, target, label, points, label_pos, dashed, bidirectional in EDGE
         "strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;"
         f"labelBackgroundColor=#ffffff;exitX={ex:.6g};exitY={ey:.6g};entryX={nx:.6g};entryY={ny:.6g};jumpStyle=arc;"
     )
-    if dashed:
-        style += "dashed=1;"
     if bidirectional:
         style += "startArrow=block;startFill=1;"
     lines.append(
