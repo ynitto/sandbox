@@ -77,6 +77,27 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(list((deployment / "sync/outbox").iterdir()), [])
         self.assertEqual(list((self.box / "pending").iterdir()), [])
 
+    def test_doctor_skips_teams_targets_and_names_dagu_install_when_unused(self):
+        deployment = self.root / "deployment"
+        deployment.mkdir()
+        env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
+        setup = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py"), "--yes",
+                                "--root-dir", str(deployment), "--hub", str(self.hub),
+                                "--goalie-path", str(HERE / "goalie.py")],
+                               env=env, capture_output=True, encoding="utf-8", timeout=60)
+        self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
+        self.assertEqual(runner.load_targets(self.box)["targets"], {})
+        which = shutil.which
+        with patch.object(personal_ops.shutil, "which", side_effect=lambda name: None if name == "dagu" else which(name)):
+            code, output = self.cli("doctor", "--dir", self.hub)
+        self.assertEqual(code, 1)
+        self.assertIn("正常 targets.json", output)
+        self.assertIn("未使用 Teams 宛先", output)
+        self.assertIn("異常 Dagu — Dagu が PATH にありません。対処 Dagu を入れて PATH に通してください", output)
+        self.assertIn("正常 Dagu・change-watch 設定", output)
+        code, output = self.cli("doctor", "--dir", self.hub, "--sync-dir", deployment / "sync")
+        self.assertIn("異常 targets.json — Teams 用の宛先を登録してください", output)
+
     def test_doctor_reports_hidden_content_outside_code_fences(self):
         sync = self.root / "sync"
         inbox = sync / "inbox"

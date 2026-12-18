@@ -655,7 +655,7 @@ python tools/goalie/goalie.py obsidian --dir C:/work/hub
 - `requests/` に「依頼」を複製し、固有の `ob-` から始まる ID と本文を記入して `submit: true` にします。
   「確認事項:」で始まる報告には「回答」を複製し、`parent` に元の ID を指定します。続きの下書きは `followup: true` で作ります。
 - `threads/` に「スレッド」を複製し、固有の `th-` から始まる ID を付けます。`### 人` に続けて書き、`submit_seq` を1増やします。
-  テンプレート式は手動なら日時と ID に置き換え、カーソル式を消します。振り先は targets.json の登録名か既定値です。
+  テンプレート式は手動なら日時と ID に置き換え、カーソル式を消します。振り先は targets.json の登録名か既定値で、どちらも無ければハブのフォルダでセッションを起こします。
   高速レーンは予算設定に加え `engine_switch.stage_engines.chat` を `kiro` にし、`force_copilot` を無効にした場合に利用できます。
 - 通知・期限の連携元は `.goalie/feed-inbox/*.json` に `notification_id`、`category`（通知・期限・結果）、`summary` を置けます。
   読めない・形式の違うファイルは標準エラーに名前を出して飛ばし、ほかの同期は続けます。

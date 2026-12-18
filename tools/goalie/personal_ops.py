@@ -86,7 +86,7 @@ def yaml_object(path):
     return value
 
 
-def targets_check(box, hub):
+def targets_check(box, hub, teams_required=True):
     path = box / runner.TARGETS
     data = runner.read_export_json(path)
     runner.route_sync.settings(data)
@@ -113,10 +113,18 @@ def targets_check(box, hub):
                 entries = target.get(key)
                 require(entries is None or (isinstance(entries, list) and all(isinstance(x, str) for x in entries)),
                         f"宛先 {name} の {key} は文字列の配列にしてください")
-    require(teams, "Teams 用の宛先を登録してください")
+    require(teams or not teams_required, "Teams 用の宛先を登録してください")
     default = data.get("default")
     require(default is None or (isinstance(default, str) and default in teams),
             "default は Teams 用の宛先名にしてください")
+
+
+def teams_targets(box):
+    try:
+        targets = runner.load_targets(box)["targets"]
+    except (OSError, ValueError):
+        return False  # targets_check reports the broken file.
+    return any(isinstance(t, dict) and ("mode" in t or "gitlab_project" in t) for t in targets.values())
 
 
 def stages_check(config, label):
@@ -212,7 +220,6 @@ def discipline_check(box):
 
 
 def dag_steps(document):
-    require(shutil.which("dagu"), "Dagu が PATH にありません")
     require(document.get("schedule"), "DAG の schedule がありません")
     require(document.get("type") == "graph", "DAG の type を graph にしてください")
     steps = document.get("steps")
@@ -507,6 +514,9 @@ def doctor(args):
         require(prompt.read_text(encoding="utf-8-sig") == expected_prompt(hub, settings, args.stay),
                 f"現在の job prompt 出力と差分があります ({prompt})")
 
+    dagu_source = "brew install dagu" if sys.platform == "darwin" else "https://github.com/dagu-org/dagu/releases"
+    check("Dagu", f"Dagu を入れて PATH に通してください（{dagu_source}）。新しい端末で dagu version を確かめます。",
+          lambda: require(shutil.which("dagu"), "Dagu が PATH にありません"))
     check("Dagu・change-watch 設定", "ウィザード生成物を確認し、実際の DAG と各パスをそろえてください。",
           lambda: dag_check(dag, hub, box, sync, artifacts, args.goalie))
     check("同期フォルダ", "--sync-dir と OneDrive のローカル保持・アクセス設定を確認してください。", sync_check)
@@ -515,8 +525,12 @@ def doctor(args):
     check("outbox秘密情報",
           "検出したキーは失効・再発行し、outbox から除去してください。走査できない項目は形式やアクセスを確認してください。",
           lambda: outbox_secret_check(sync))
+    # Teams is in use once a real sync folder is set or a target carries Teams fields (mode / gitlab_project).
+    teams_used = bool(args.sync_dir or settings.get("sync") or teams_targets(box))
     check("targets.json", "job route-sync または宛先表の編集で振り先と既定値を修正してください。",
-          lambda: targets_check(box, hub))
+          lambda: targets_check(box, hub, teams_used))
+    if not teams_used:
+        print("未使用 Teams 宛先 — 同期先が仮の場所で、Teams 用の宛先もないため点検しません")
     check("Copilot プロンプト鮮度",
           "記録した待機時間（または --stay の指定）で job prompt を再生成し、ファイルとアプリの自動実行を更新してください。",
           prompt_check)

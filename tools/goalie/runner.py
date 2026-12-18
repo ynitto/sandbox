@@ -156,8 +156,9 @@ def targets(box: Path) -> "dict[str, str]":
 
 
 def allowed_target(box: Path, folder: "str | Path") -> bool:
+    """登録した振り先か、ハブ（受け箱の親。定期実行のフォルダで、アプリに必ず登録されている）なら真。"""
     want = norm(folder)
-    return any(norm(t) == want for t in targets(box).values())
+    return want == norm(box.parent) or any(norm(t) == want for t in targets(box).values())
 
 
 def resolve_to(box: Path, value: str) -> "str | None":

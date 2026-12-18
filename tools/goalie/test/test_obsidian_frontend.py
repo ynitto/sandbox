@@ -114,6 +114,25 @@ class VaultTests(unittest.TestCase):
         self.sync()
         self.assertEqual(ob.Note(path).fields["progress"], "新しい発言がありません")
 
+    def test_without_targets_runs_in_hub(self):
+        self.install()
+        runner.save_targets(self.box, {"targets": {}})
+        path = self.base / "threads/振り先なし.md"
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-hub", submit_seq=1), "### 人\n質問です")
+        self.sync()
+        job, = (self.box / "pending").glob("*.md")
+        meta, _ = runner.split_meta(job.read_text(encoding="utf-8"), strict=True)
+        self.assertEqual(meta["to"], str(self.ws.resolve()))
+        self.assertEqual(runner.claim_next(self.box), job.stem)  # the hub is never rejected as unregistered
+        self.assertTrue(runner.finish(self.box, job.stem, "ok", "返答です"))
+        self.sync()
+        self.assertIn("返答です", ob.Note(path).body)
+        named = self.base / "threads/未登録.md"
+        ob.create(named, dict(note_type="goalie-thread", thread_id="th-named", submit_seq=1, target="nope"),
+                  "### 人\n質問です")
+        self.sync()
+        self.assertEqual(ob.Note(named).fields["progress"], "登録済みの振り先を指定してください")
+
     def test_request_and_evidence(self):
         self.install()
         ob.save(self.sources / "policy.json", dict(commands=dict(check=dict(level="auto", run=["check"]))))

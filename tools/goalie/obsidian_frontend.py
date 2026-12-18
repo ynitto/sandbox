@@ -373,7 +373,7 @@ def enqueue(box, state, path):
         state["progress"] = "高速レーンが使えないため通常レーンで受けた"
         save(path, state)
     if "answer" not in state:
-        if runner.targets(box).get(state["target"]) != state["folder"]:
+        if state["target"] and runner.targets(box).get(state["target"]) != state["folder"]:
             raise ValueError("受付後に振り先が変更されました")
         runner.submit(box, state["prompt"], to=state["folder"], target_name=state["target"],
                       job_id=job, directives=state["directives"])
@@ -541,10 +541,11 @@ def process(hub, config, base, note, answers, chat):
     if not text:
         state.update(status=state.get("status", "下書き"), progress="新しい発言がありません")
     else:
-        target = f.get("target") or runner.load_targets(box).get("default")
-        folder = runner.targets(box).get(target)
+        # No target and no default: a folder session in the hub (always registered in the app) runs it.
+        target = f.get("target") or runner.load_targets(box).get("default") or ""
+        folder = runner.targets(box).get(target) if target else str(hub.resolve())
         items, hint = validated_tools(hub, note, state, seq, target, folder, text, ident)
-        if not folder or not Path(folder).is_dir():
+        if target and (not folder or not Path(folder).is_dir()):
             hint = "登録済みの振り先を指定してください"
         if not state.get("approval"):
             hashes.update({k: sha(v) for k, v in new.items()})
@@ -569,7 +570,7 @@ def process(hub, config, base, note, answers, chat):
                 snapshot += "\n## 回答\n" + section(answer.body, "回答")
             if f.get("parent"):
                 snapshot += "\n親の参照 " + f["parent"]
-            progress = f"受け付けた（振り先 {target}）"
+            progress = f"受け付けた（振り先 {target or 'ハブ'}）"
             if items:
                 for item in items:
                     item["text"] = safe(item["text"])
