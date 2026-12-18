@@ -273,7 +273,9 @@ function formatTable(table, format) {
     return formatOutput(JSON.stringify(value), format);
   }
   const data = JSON.stringify([table.map(({ label }) => label), ...rows]);
-  if (format === "markdown-code") return formatOutput(formatOutput(data, "tsv"), format);
+  if (format === "markdown-code" || format === "markdown-collapsible-code") {
+    return formatOutput(formatOutput(data, "tsv"), format);
+  }
   return formatOutput(data, format === "raw" ? "tsv" : format);
 }
 

@@ -121,6 +121,8 @@ test("a finished table is copied in every format without losing columns", () => 
   assert.equal(formatTable(table, "csv"), "id,id\r\n001,a\tb\r\n002,c");
   assert.deepEqual(JSON.parse(formatTable(table, "json")), [{ id: "001", "id 2": "a\tb" }, { id: "002", "id 2": "c" }]);
   assert.match(formatTable(table, "markdown-table"), /^\| id \| id \|\n/);
+  assert.equal(formatTable(table, "markdown-collapsible-code"),
+    '<details>\n\n<summary>ログ・コード</summary>\n\n```\nid\tid\r\n001\t"a\tb"\r\n002\tc\n```\n\n</details>');
   const list = [{ label: "UUID", cells: ["x", "y"] }];
   assert.equal(formatTable(list, "raw"), "x\ny");
   assert.deepEqual(JSON.parse(formatTable(list, "json")), ["x", "y"]);

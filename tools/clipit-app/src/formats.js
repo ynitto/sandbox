@@ -12,6 +12,7 @@ const FORMATS = Object.freeze([
   { id: "markdown-table", label: "Markdown表" },
   { id: "asciidoc-table", label: "AsciiDoc表" },
   { id: "markdown-code", label: "Markdownコードブロック" },
+  { id: "markdown-collapsible-code", label: "折りたたみログ（GitHub）" },
 ]);
 
 const dataError = "表にするには、JSONの配列・オブジェクト、Markdown／AsciiDocの表、または列数がそろったCSV／TSVが必要です。";
@@ -162,6 +163,9 @@ function formatOutput(text, format, command) {
   if (typeof text !== "string" || text.includes("\0")) throw new Error("コピーできるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("変換するテキストが大きすぎます。");
   if (format === "markdown-code") return markdownCode(text);
+  if (format === "markdown-collapsible-code") {
+    return `<details>\n\n<summary>ログ・コード</summary>\n\n${markdownCode(text)}\n\n</details>`;
+  }
   const lines = generatedLines(text, command);
   if (format === "raw") return lines ? lines.join("\n") : text;
   if (lines) text = JSON.stringify(lines);

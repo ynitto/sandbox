@@ -543,6 +543,16 @@ for (const available of [true, false]) {
       await api.copyOutput(formatted);
       assert.equal(committedText, expected);
       assert.equal((await api.getState()).clips[0].text, expected);
+
+      // Clip card conversion uses the same public format and copy entry points.
+      const format = "markdown-collapsible-code";
+      assert.ok(formats.some(({ id }) => id === format));
+      const folded = await api.formatOutput(source, format);
+      const expectedFolded = "<details>\n\n<summary>ログ・コード</summary>\n\n" + expected + "\n\n</details>";
+      assert.equal(folded, expectedFolded);
+      await api.copyOutput(folded);
+      assert.equal(committedText, expectedFolded);
+      assert.ok((await api.getState()).clips.some((clip) => clip.text === expected));
     });
 
     if (available) await t.test("a copy can bring the panel forward or open its edit screen", async () => {
