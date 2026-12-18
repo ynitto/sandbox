@@ -21,8 +21,8 @@ GROUPS = {
     "gitlab": ("GitLab", (40, 1960, 2540, 230), "#fdf0f0", "#c77a7a"),
 }
 
-# 設計段階の候補（未実装）は破線の枠で描く。
-DASHED = {"canvas", "canvas-decisions", "info-intake", "info-store"}
+# 設計段階の候補と取得アダプタ未実装の雛形は破線の枠で描く。
+DASHED = {"canvas", "canvas-decisions", "crawler"}
 # 既定の幅（BOX_W）と違う箱だけ書く。
 BOX_WIDTHS = {"canvas": 300, "canvas-decisions": 300}
 
@@ -33,18 +33,18 @@ BOXES = {
     "sharepoint": ("ms365", "SharePoint", "依頼・結果・成果物", 1590, 145, "storage"),
     "sync": ("local", "同期フォルダ inbox/outbox", "依頼・結果・成果物", 650, 365, "storage"),
     "dagu": ("local", "Dagu agent-cycle.yaml", "毎分起動", 1120, 365, "program"),
-    "info-intake": ("local", "情報インテーク", "設計段階・Teams・メール・Jira", 1590, 365, "storage"),
+    "crawler": ("local", "取り込み DAG", "チャネル別の雛形・取得は未実装", 1590, 365, "program"),
     "dagu-harvest": ("local", "Dagu harvest DAG", "毎朝起動", 2120, 365, "program"),
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィード・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
     "goalie": ("local", "goalie work", "タスク管理", 1120, 555, "program"),
-    "info-store": ("local", "情報ストア", "設計段階・正規化済み", 1590, 555, "storage"),
+    "info-intake": ("local", "情報インテークのルート", "変更可・Vault 設定時は inbox が既定", 1590, 555, "storage"),
     "discovery": ("local", "goalie harvest", "未回答・期限・滞留を検出", 2120, 555, "program"),
     "vault": ("local", "Vault agent/ ノート", "提案・フィード・依頼・相談", 90, 785, "storage"),
     "goalie-obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み", 650, 785, "program"),
     "goalie-cycle": ("local", "goalie cycle", "巡回・評価", 1120, 785, "program"),
     "goalie-proposals": ("local", "goalie proposals", "提案確認・採否（台帳が正本）", 1590, 785, "program"),
-    "discovery-store": ("local", ".goalie/discovery", "候補・提案・履歴", 2120, 785, "storage"),
+    "discovery-store": ("local", ".goalie/discovery", "索引・処理履歴・提案", 2120, 785, "storage"),
     "jobs": ("local", ".copilot-jobs", "依頼・結果・振り先索引", 650, 975, "storage"),
     "goalie-job": ("local", "goalie job", "依頼取得・結果記録・実行先判定\nツール指示の検証・証拠", 1120, 975, "program"),
     "copilot": ("local", "github copilot", "定期実行・依頼取得（15分CRON）", 1590, 975, "program"),
@@ -95,12 +95,9 @@ EDGES = [
     ("e22-job", "dagu", "goalie-job", "", [(1440,405),(1515,405),(1515,995),(1440,995)], None, False, False),
     ("e23", "goalie", "discovery", "状態・放置・失敗", [(1380,635),(1380,660),(2120,660),(2120,635)], (1860,660), False, False),
     ("e24", "goalie-proposals", "goalie", "承認済み・限定自動実行", [(1680,785),(1680,700),(1320,700),(1320,635)], (1570,700), False, False),
-    ("e-info-intake", "change", "info-intake", "変化検出・取り込み", [(970,565),(1075,565),(1075,475),(1650,475),(1650,445)], (1350,475), True, False),
-    ("e-info-store", "info-intake", "info-store", "正規化", [(1750,445),(1750,555)], (1830,500), True, False),
-    ("e-info-harvest", "info-store", "discovery", "新着・変化", [(1910,595),(2120,595)], (2015,570), True, False),
-    ("e25", "discovery", "discovery-store", "候補作成バッチ", [(2280,635),(2280,785)], (2325,710), False, False),
-    ("e-candidate-job", "discovery-store", "goalie-job", "候補作成依頼", [(2280,865),(2280,925),(1395,925),(1395,975)], (1750,925), False, False),
-    ("e-candidate-json", "session", "discovery-store", "候補JSON", [(1910,1515),(2090,1515),(2090,890),(2310,890),(2310,865)], (2090,1300), False, False),
+    ("e-info-write", "crawler", "info-intake", "intake.py write", [(1750,445),(1750,555)], (1840,500), True, False),
+    ("e-info-harvest", "info-intake", "discovery", "有効時に再帰走査", [(1910,595),(2120,595)], (2015,570), False, False),
+    ("e25", "discovery", "discovery-store", "候補を保存", [(2280,635),(2280,785)], (2325,710), False, False),
     ("e26", "goalie-proposals", "sync", "提案・採否JSON（同じ採否台帳）", [(1910,805),(2015,805),(2015,345),(860,345),(860,365)], (1420,345), False, True),
     ("e27", "session", "artifacts", "資料・レポート作成", [(1640,1585),(1640,1635),(1280,1635),(1280,1695)], (1480,1635), False, False),
     ("e28", "artifacts", "sync", "goalie jobがコピー", [(1200,1775),(1200,1815),(55,1815),(55,425),(650,425)], (910,1815), False, False),
