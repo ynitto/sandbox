@@ -8,7 +8,7 @@ h1 { font-size: 1.1rem; margin: 0; }
 p { margin: .2rem 0 0; }
 .heading, #status { flex: 1; }
 .tools, .modes { display: flex; align-items: center; gap: 6px; }
-.tools { flex-wrap: wrap; }
+.tools, .modes { flex-wrap: wrap; }
 label, #output-dimensions { white-space: nowrap; }
 button, select { font: inherit; color: inherit; border: 1px solid var(--border); background: Canvas; padding: .4rem .7rem; border-radius: 6px; white-space: nowrap; }
 button:not(:disabled) { cursor: pointer; }
@@ -36,3 +36,8 @@ canvas { display: block; cursor: crosshair; touch-action: none; box-shadow: 0 1p
 }
 #stroke-settings:popover-open { display: grid; gap: .4rem; }
 #stroke-settings label { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+#label-dialog { width: min(24rem, calc(100vw - 2rem)); border: 1px solid var(--border); border-radius: 10px; background: Canvas; color: CanvasText; }
+#label-dialog::backdrop { background: #0004; }
+#label-form { display: grid; gap: .7rem; }
+#label-text { min-width: 0; width: 100%; padding: .45rem; font: inherit; color: inherit; background: Canvas; border: 1px solid var(--border); border-radius: 5px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; }

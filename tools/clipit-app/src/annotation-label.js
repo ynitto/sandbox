@@ -1,0 +1,89 @@
+"use strict";
+
+(() => {
+  const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+
+  function labelLayout({ x, y, target }, width, height, fontSize, measuredWidth) {
+    const margin = Math.min(fontSize * .16, width / 8, height / 8);
+    const padding = fontSize * (target ? .35 : .10);
+    const w = Math.min(width - margin * 2, measuredWidth + padding * 2);
+    const h = fontSize * 1.37;
+    const left = (v) => clamp(v, margin, width - margin - w);
+    const top = (v) => clamp(v, margin, height - margin - h);
+    let box = { x: left(x), y: top(y), w, h };
+    if (target) {
+      const contains = ({ x, y }) => target.x >= x && target.x <= x + w && target.y >= y && target.y <= y + h;
+      if (contains(box)) {
+        const gap = fontSize * .5;
+        const options = [
+          { ...box, x: left(target.x + gap) },
+          { ...box, x: left(target.x - gap - w) },
+          { ...box, y: top(target.y + gap) },
+          { ...box, y: top(target.y - gap - h) },
+        ].filter((b) => !contains(b));
+        options.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+        if (options.length) box = options[0];
+      }
+    }
+    return {
+      ...box, padding, textWidth: Math.max(1, w - padding * 2),
+      arrow: target && {
+        x: clamp(target.x, box.x, box.x + w),
+        y: clamp(target.y, box.y, box.y + h),
+      },
+    };
+  }
+
+  function paintLabel(ctx, mark, width, height) {
+    const shortSide = Math.min(width, height);
+    const fontSize = Math.min(shortSide * .35, clamp(Math.max(width, height) * .025, 14, 96));
+    ctx.save();
+    ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
+    ctx.textBaseline = "middle";
+    const box = labelLayout(mark, width, height, fontSize, ctx.measureText(mark.text).width);
+    const ink = "#101820";
+    const paper = "#fff";
+    if (box.arrow) {
+      const { x: tx, y: ty } = mark.target;
+      const dx = tx - box.arrow.x;
+      const dy = ty - box.arrow.y;
+      const length = Math.hypot(dx, dy);
+      if (length > 0) {
+        const a = Math.atan2(dy, dx);
+        const tip = Math.min(fontSize * .48, length);
+        ctx.beginPath();
+        ctx.moveTo(box.arrow.x, box.arrow.y);
+        ctx.lineTo(tx, ty);
+        ctx.moveTo(tx - tip * Math.cos(a - .52), ty - tip * Math.sin(a - .52));
+        ctx.lineTo(tx, ty);
+        ctx.lineTo(tx - tip * Math.cos(a + .52), ty - tip * Math.sin(a + .52));
+        ctx.lineJoin = ctx.lineCap = "round";
+        ctx.lineWidth = fontSize * .2;
+        ctx.strokeStyle = paper;
+        ctx.stroke();
+        ctx.lineWidth = fontSize * .1;
+        ctx.strokeStyle = ink;
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.roundRect(box.x, box.y, box.w, box.h, fontSize * .23);
+      ctx.fillStyle = ink;
+      ctx.fill();
+      ctx.lineWidth = fontSize * .08;
+      ctx.strokeStyle = paper;
+      ctx.stroke();
+    } else {
+      ctx.lineJoin = "round";
+      ctx.lineWidth = fontSize * .14;
+      ctx.strokeStyle = ink;
+      ctx.strokeText(mark.text, box.x + box.padding, box.y + box.h / 2, box.textWidth);
+    }
+    ctx.fillStyle = paper;
+    ctx.fillText(mark.text, box.x + box.padding, box.y + box.h / 2, box.textWidth);
+    ctx.restore();
+  }
+
+  const api = { labelLayout, paintLabel };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else globalThis.annotationLabel = api;
+})();

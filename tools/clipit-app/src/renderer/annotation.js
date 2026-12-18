@@ -1,6 +1,7 @@
 "use strict";
 
 const api = window.clipitAnnotation;
+const { paintLabel } = window.annotationLabel;
 const { fitMark } = window.annotationGeometry;
 const { outputSize, chooseColor, strokeStyle } = window.annotationOptions;
 const stage = document.getElementById("stage");
@@ -18,6 +19,11 @@ const size = document.getElementById("output-size");
 const sizeLabel = document.getElementById("output-dimensions");
 const modes = [...document.querySelectorAll("[data-mode]")];
 const marks = [];
+const labelDialog = document.getElementById("label-dialog");
+const labelForm = document.getElementById("label-form");
+const labelText = document.getElementById("label-text");
+const isLabel = (mode) => mode === "text" || mode === "callout";
+let pendingLabel;
 let source;
 let sourcePng;
 let background;
@@ -99,10 +105,14 @@ function paint(ctx, width, height, preview = false) {
   } else ctx.drawImage(source, 0, 0);
   const previewScale = preview ? canvas.getBoundingClientRect().width / w : 0;
   ctx.lineCap = ctx.lineJoin = "round";
-  const fitted = preview && stroke && stroke.mode !== "auto" && fitMark(stroke.points, stroke.mode, stroke.minimum);
+  const fitted = preview && stroke && stroke.mode !== "auto" && !isLabel(stroke.mode) && fitMark(stroke.points, stroke.mode, stroke.minimum);
   const drawn = fitted ? [...marks, fitted] : marks;
   for (const mark of drawn) {
     if (mark.kind === "mask") continue;
+    if (isLabel(mark.kind)) {
+      paintLabel(ctx, mark, w, h);
+      continue;
+    }
     ctx.beginPath();
     if (mark.kind === "box") ctx.rect(mark.x, mark.y, mark.width, mark.height);
     else {
@@ -110,6 +120,14 @@ function paint(ctx, width, height, preview = false) {
       ctx.lineTo(mark.toX, mark.toY);
     }
     strokePath(ctx, mark.color ?? localColor(mark), previewScale);
+  }
+  if (preview && stroke?.mode === "callout") {
+    const [target] = stroke.points;
+    const label = stroke.points.at(-1);
+    ctx.beginPath();
+    ctx.moveTo(label.x, label.y);
+    ctx.lineTo(target.x, target.y);
+    strokePath(ctx, localColor({ ...label, toX: target.x, toY: target.y }), previewScale);
   }
   if (preview && stroke?.mode === "auto" && stroke.points.length > 1) {
     ctx.beginPath();
@@ -161,17 +179,22 @@ function buttons() {
   const masked = marks.some(({ kind }) => kind === "mask");
   copy.disabled = saving || !source || !!stroke || (mode === "mask" && !masked);
   copy.textContent = masked ? "黒塗り画像をコピー" : marks.length ? "注釈付き画像をコピー" : "画像をコピー";
-  hint.textContent = mode === "mask" ? "隠したい範囲をドラッグ。" + maskHint : masked ? maskHint : defaultHint;
+  const instruction = {
+    mask: "隠したい範囲をドラッグ。",
+    text: "文字を置きたい場所をクリック。",
+    callout: "指したい点から、文字を置く場所までドラッグ。",
+  }[mode] ?? defaultHint;
+  hint.textContent = instruction + (mode === "mask" || masked ? " " + maskHint : "");
   size.disabled = saving || !source;
   const settings = document.getElementById("stroke-settings");
-  const disabled = saving || !source || mode === "mask";
+  const disabled = saving || !source || mode === "mask" || isLabel(mode);
   if (disabled && settings.matches(":popover-open")) settings.hidePopover();
   document.getElementById("stroke-settings-button").disabled = color.disabled = weight.disabled = disabled;
   for (const button of modes) button.disabled = saving;
 }
 
 canvas.onpointerdown = (event) => {
-  if (!source || stroke || saving || event.button !== 0) return;
+  if (!source || stroke || saving || labelDialog.open || event.button !== 0) return;
   canvas.setPointerCapture(event.pointerId);
   const scale = source.naturalWidth / canvas.getBoundingClientRect().width;
   stroke = { pointer: event.pointerId, mode, points: [position(event)], minimum: 7 * scale };
@@ -187,6 +210,23 @@ canvas.onpointermove = (event) => {
 canvas.onpointerup = (event) => {
   if (stroke?.pointer !== event.pointerId) return;
   stroke.points.push(position(event));
+  if (isLabel(stroke.mode)) {
+    const first = stroke.points[0], last = stroke.points.at(-1);
+    const kind = stroke.mode;
+    const minimum = stroke.minimum;
+    stroke = null;
+    buttons();
+    drawSoon();
+    if (kind === "callout" && Math.hypot(first.x - last.x, first.y - last.y) < minimum) {
+      status.textContent = "指したい点から文字の位置までドラッグしてください。";
+      return;
+    }
+    pendingLabel = kind === "text" ? { kind, ...first } : { kind, ...last, target: first };
+    labelForm.reset();
+    labelText.setCustomValidity("");
+    labelDialog.showModal();
+    return;
+  }
   const fitted = fitMark(stroke.points, stroke.mode, stroke.minimum);
   if (fitted) marks.push(fitted.kind === "mask" ? fitted : { ...fitted, color: localColor(fitted) });
   status.textContent = stroke.mode === "mask" ?
@@ -203,6 +243,25 @@ canvas.onpointercancel = canvas.onlostpointercapture = (event) => {
   buttons();
   drawSoon();
 };
+
+labelForm.onsubmit = (event) => {
+  event.preventDefault();
+  const text = labelText.value.trim();
+  if (!text) {
+    labelText.setCustomValidity("文字を入力してください。");
+    labelText.reportValidity();
+    return;
+  }
+  if (!pendingLabel) return;
+  marks.push({ ...pendingLabel, text });
+  status.textContent = pendingLabel.kind === "callout" ? "吹き出しを追加しました。" : "文字を追加しました。";
+  labelDialog.close();
+  buttons();
+  drawSoon();
+};
+labelText.oninput = () => labelText.setCustomValidity("");
+labelDialog.onclose = () => { pendingLabel = null; };
+document.getElementById("label-cancel").onclick = () => labelDialog.close();
 
 for (const button of modes) button.onclick = () => {
   mode = button.dataset.mode;
@@ -235,7 +294,7 @@ function cancel() {
 }
 document.getElementById("cancel").onclick = cancel;
 document.addEventListener("keydown", (event) => {
-  if (event.isComposing || event.keyCode === 229) return;
+  if (event.isComposing || event.keyCode === 229 || labelDialog.open) return;
   if (event.key === "Escape" && !document.querySelector(":popover-open")) {
     event.preventDefault();
     cancel();
