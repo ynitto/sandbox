@@ -16,7 +16,7 @@ button:disabled { opacity: .55; }
 button[aria-pressed="true"] { background: color-mix(in srgb, #1375d7 20%, Canvas); border-color: #1375d7; }
 :is(button, select):focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 #copy { background: #075cad; color: #fff; border-color: #075cad; }
-#stage { min-height: 0; display: grid; place-items: center; overflow: hidden; padding: 8px; background: color-mix(in srgb, CanvasText 6%, Canvas); }
+#stage { position: relative; min-height: 0; display: grid; place-items: center; overflow: hidden; padding: 8px; background: color-mix(in srgb, CanvasText 6%, Canvas); }
 canvas { display: block; cursor: crosshair; touch-action: none; box-shadow: 0 1px 8px #0004; background: Canvas; }
 #stroke-settings-button { anchor-name: --stroke-settings-button; }
 #stroke-settings {
@@ -36,8 +36,7 @@ canvas { display: block; cursor: crosshair; touch-action: none; box-shadow: 0 1p
 }
 #stroke-settings:popover-open { display: grid; gap: .4rem; }
 #stroke-settings label { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
-#label-dialog { width: min(24rem, calc(100vw - 2rem)); border: 1px solid var(--border); border-radius: 10px; background: Canvas; color: CanvasText; }
-#label-dialog::backdrop { background: #0004; }
-#label-form { display: grid; gap: .7rem; }
-#label-text { min-width: 0; width: 100%; padding: .45rem; font: inherit; color: inherit; background: Canvas; border: 1px solid var(--border); border-radius: 5px; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; }
+#label-form { position: absolute; display: flex; align-items: center; gap: 4px; width: min(17rem, calc(100% - 16px)); padding: 3px; border: 1px solid #1375d7; border-radius: 6px; background: Canvas; color: CanvasText; box-shadow: 0 2px 10px #0005; }
+#label-form[hidden] { display: none; }
+#label-text { flex: 1; min-width: 0; padding: .34rem; font: inherit; color: inherit; background: Canvas; border: 0; }
+#label-add { padding: .25rem .55rem; }

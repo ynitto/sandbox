@@ -34,6 +34,31 @@
     };
   }
 
+  function paintArrow(ctx, from, target, size) {
+    const { x: tx, y: ty } = target;
+    const dx = tx - from.x;
+    const dy = ty - from.y;
+    const length = Math.hypot(dx, dy);
+    if (!length) return;
+    ctx.save();
+    const a = Math.atan2(dy, dx);
+    const tip = Math.min(size * .48, length);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(tx, ty);
+    ctx.moveTo(tx - tip * Math.cos(a - .52), ty - tip * Math.sin(a - .52));
+    ctx.lineTo(tx, ty);
+    ctx.lineTo(tx - tip * Math.cos(a + .52), ty - tip * Math.sin(a + .52));
+    ctx.lineJoin = ctx.lineCap = "round";
+    ctx.lineWidth = size * .2;
+    ctx.strokeStyle = "#fff";
+    ctx.stroke();
+    ctx.lineWidth = size * .1;
+    ctx.strokeStyle = "#101820";
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function paintLabel(ctx, mark, width, height) {
     const shortSide = Math.min(width, height);
     const fontSize = Math.min(shortSide * .35, clamp(Math.max(width, height) * .025, 14, 96));
@@ -44,27 +69,7 @@
     const ink = "#101820";
     const paper = "#fff";
     if (box.arrow) {
-      const { x: tx, y: ty } = mark.target;
-      const dx = tx - box.arrow.x;
-      const dy = ty - box.arrow.y;
-      const length = Math.hypot(dx, dy);
-      if (length > 0) {
-        const a = Math.atan2(dy, dx);
-        const tip = Math.min(fontSize * .48, length);
-        ctx.beginPath();
-        ctx.moveTo(box.arrow.x, box.arrow.y);
-        ctx.lineTo(tx, ty);
-        ctx.moveTo(tx - tip * Math.cos(a - .52), ty - tip * Math.sin(a - .52));
-        ctx.lineTo(tx, ty);
-        ctx.lineTo(tx - tip * Math.cos(a + .52), ty - tip * Math.sin(a + .52));
-        ctx.lineJoin = ctx.lineCap = "round";
-        ctx.lineWidth = fontSize * .2;
-        ctx.strokeStyle = paper;
-        ctx.stroke();
-        ctx.lineWidth = fontSize * .1;
-        ctx.strokeStyle = ink;
-        ctx.stroke();
-      }
+      paintArrow(ctx, box.arrow, mark.target, fontSize);
       ctx.beginPath();
       ctx.roundRect(box.x, box.y, box.w, box.h, fontSize * .23);
       ctx.fillStyle = ink;
@@ -83,7 +88,7 @@
     ctx.restore();
   }
 
-  const api = { labelLayout, paintLabel };
+  const api = { labelLayout, paintLabel, paintArrow };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else globalThis.annotationLabel = api;
 })();

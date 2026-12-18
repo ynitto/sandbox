@@ -1,7 +1,7 @@
 "use strict";
 
 const api = window.clipitAnnotation;
-const { paintLabel } = window.annotationLabel;
+const { paintLabel, paintArrow } = window.annotationLabel;
 const { fitMark } = window.annotationGeometry;
 const { outputSize, chooseColor, strokeStyle } = window.annotationOptions;
 const stage = document.getElementById("stage");
@@ -19,11 +19,11 @@ const size = document.getElementById("output-size");
 const sizeLabel = document.getElementById("output-dimensions");
 const modes = [...document.querySelectorAll("[data-mode]")];
 const marks = [];
-const labelDialog = document.getElementById("label-dialog");
 const labelForm = document.getElementById("label-form");
 const labelText = document.getElementById("label-text");
 const isLabel = (mode) => mode === "text" || mode === "callout";
 let pendingLabel;
+let composingLabel = false;
 let source;
 let sourcePng;
 let background;
@@ -121,13 +121,12 @@ function paint(ctx, width, height, preview = false) {
     }
     strokePath(ctx, mark.color ?? localColor(mark), previewScale);
   }
-  if (preview && stroke?.mode === "callout") {
-    const [target] = stroke.points;
-    const label = stroke.points.at(-1);
-    ctx.beginPath();
-    ctx.moveTo(label.x, label.y);
-    ctx.lineTo(target.x, target.y);
-    strokePath(ctx, localColor({ ...label, toX: target.x, toY: target.y }), previewScale);
+  if (preview && previewScale > 0) {
+    if (stroke?.mode === "callout") {
+      paintArrow(ctx, stroke.points.at(-1), stroke.points[0], 22 / previewScale);
+    } else if (pendingLabel?.target) {
+      paintArrow(ctx, pendingLabel, pendingLabel.target, 22 / previewScale);
+    }
   }
   if (preview && stroke?.mode === "auto" && stroke.points.length > 1) {
     ctx.beginPath();
@@ -162,6 +161,7 @@ function sizePreview() {
   canvas.style.height = cssHeight + "px";
   canvas.width = Math.max(1, Math.round(cssWidth * dpr));
   canvas.height = Math.max(1, Math.round(cssHeight * dpr));
+  placeLabelInput();
   drawSoon();
 }
 
@@ -174,27 +174,27 @@ function position(event) {
 }
 
 function buttons() {
-  undo.disabled = saving || !marks.length;
-  openPaint.disabled = saving || !source || Boolean(stroke) || marks.length > 0;
+  undo.disabled = saving || !!pendingLabel || !marks.length;
+  openPaint.disabled = saving || !source || Boolean(stroke) || !!pendingLabel || marks.length > 0;
   const masked = marks.some(({ kind }) => kind === "mask");
-  copy.disabled = saving || !source || !!stroke || (mode === "mask" && !masked);
+  copy.disabled = saving || !source || !!stroke || !!pendingLabel || (mode === "mask" && !masked);
   copy.textContent = masked ? "黒塗り画像をコピー" : marks.length ? "注釈付き画像をコピー" : "画像をコピー";
   const instruction = {
     mask: "隠したい範囲をドラッグ。",
     text: "文字を置きたい場所をクリック。",
     callout: "指したい点から、文字を置く場所までドラッグ。",
   }[mode] ?? defaultHint;
-  hint.textContent = instruction + (mode === "mask" || masked ? " " + maskHint : "");
-  size.disabled = saving || !source;
+  hint.textContent = (pendingLabel ? "Enterで追加、Escで入力を取り消し。" : instruction) + (mode === "mask" || masked ? " " + maskHint : "");
+  size.disabled = saving || !source || !!pendingLabel;
   const settings = document.getElementById("stroke-settings");
   const disabled = saving || !source || mode === "mask" || isLabel(mode);
   if (disabled && settings.matches(":popover-open")) settings.hidePopover();
   document.getElementById("stroke-settings-button").disabled = color.disabled = weight.disabled = disabled;
-  for (const button of modes) button.disabled = saving;
+  for (const button of modes) button.disabled = saving || !!pendingLabel;
 }
 
 canvas.onpointerdown = (event) => {
-  if (!source || stroke || saving || labelDialog.open || event.button !== 0) return;
+  if (!source || stroke || saving || pendingLabel || event.button !== 0) return;
   canvas.setPointerCapture(event.pointerId);
   const scale = source.naturalWidth / canvas.getBoundingClientRect().width;
   stroke = { pointer: event.pointerId, mode, points: [position(event)], minimum: 7 * scale };
@@ -224,7 +224,11 @@ canvas.onpointerup = (event) => {
     pendingLabel = kind === "text" ? { kind, ...first } : { kind, ...last, target: first };
     labelForm.reset();
     labelText.setCustomValidity("");
-    labelDialog.showModal();
+    composingLabel = false;
+    labelForm.hidden = false;
+    placeLabelInput();
+    labelText.focus({ preventScroll: true });
+    buttons();
     return;
   }
   const fitted = fitMark(stroke.points, stroke.mode, stroke.minimum);
@@ -244,24 +248,48 @@ canvas.onpointercancel = canvas.onlostpointercapture = (event) => {
   drawSoon();
 };
 
-labelForm.onsubmit = (event) => {
-  event.preventDefault();
+function placeLabelInput() {
+  if (!pendingLabel || !source) return;
+  const rect = canvas.getBoundingClientRect();
+  const bounds = stage.getBoundingClientRect();
+  const w = labelForm.offsetWidth, h = labelForm.offsetHeight;
+  const x = rect.left - bounds.left + pendingLabel.x * rect.width / source.naturalWidth;
+  const y = rect.top - bounds.top + pendingLabel.y * rect.height / source.naturalHeight;
+  const minX = Math.min(rect.left - bounds.left, bounds.width - w - 8);
+  const minY = Math.min(rect.top - bounds.top, bounds.height - h - 8);
+  const maxX = Math.min(rect.right - bounds.left - w, bounds.width - w - 8);
+  const maxY = Math.min(rect.bottom - bounds.top - h, bounds.height - h - 8);
+  labelForm.style.left = Math.max(8, minX, Math.min(x, maxX)) + "px";
+  labelForm.style.top = Math.max(8, minY, Math.min(y, maxY)) + "px";
+}
+
+function dismissLabel() {
+  pendingLabel = null;
+  composingLabel = false;
+  labelForm.hidden = true;
+  buttons();
+  modes.find((button) => button.dataset.mode === mode)?.focus({ preventScroll: true });
+  drawSoon();
+}
+
+function addLabel() {
+  if (!pendingLabel || composingLabel) return;
   const text = labelText.value.trim();
   if (!text) {
     labelText.setCustomValidity("文字を入力してください。");
     labelText.reportValidity();
     return;
   }
-  if (!pendingLabel) return;
   marks.push({ ...pendingLabel, text });
   status.textContent = pendingLabel.kind === "callout" ? "吹き出しを追加しました。" : "文字を追加しました。";
-  labelDialog.close();
-  buttons();
-  drawSoon();
-};
+  dismissLabel();
+}
+
+labelForm.onsubmit = (event) => event.preventDefault();
+document.getElementById("label-add").onclick = addLabel;
 labelText.oninput = () => labelText.setCustomValidity("");
-labelDialog.onclose = () => { pendingLabel = null; };
-document.getElementById("label-cancel").onclick = () => labelDialog.close();
+labelText.oncompositionstart = () => { composingLabel = true; };
+labelText.oncompositionend = () => { composingLabel = false; };
 
 for (const button of modes) button.onclick = () => {
   mode = button.dataset.mode;
@@ -294,7 +322,15 @@ function cancel() {
 }
 document.getElementById("cancel").onclick = cancel;
 document.addEventListener("keydown", (event) => {
-  if (event.isComposing || event.keyCode === 229 || labelDialog.open) return;
+  if (event.isComposing || event.keyCode === 229 || composingLabel) return;
+  if (pendingLabel) {
+    if (event.key === "Escape" || (event.key === "Enter" && event.target === labelText)) {
+      event.preventDefault();
+      if (event.key === "Escape") dismissLabel();
+      else addLabel();
+    }
+    return; // Text undo belongs to the input, not the canvas.
+  }
   if (event.key === "Escape" && !document.querySelector(":popover-open")) {
     event.preventDefault();
     cancel();

@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { labelLayout, paintLabel } = require("../src/annotation-label");
+const { labelLayout, paintLabel, paintArrow } = require("../src/annotation-label");
 
 test("labels stay inside the image even on the lower-right edge", () => {
   const box = labelLayout({ x: 490, y: 290 }, 500, 300, 24, 600);
@@ -40,24 +40,24 @@ test("the editor places words and callouts, exports a resized PNG, and undoes ju
   const handlers = {};
   const copies = [];
   let cancellations = 0;
-  let dialog;
   let input;
+  let focused;
+  let frame;
+  const preview = [];
   const element = () => ({
     style: {}, options: [{}, {}, {}, {}], value: "auto",
-    clientWidth: 650, clientHeight: 500,
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }),
+    clientWidth: 650, clientHeight: 500, offsetWidth: 190, offsetHeight: 34,
+    focus() { focused = this; },
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 640, bottom: 480, width: 640, height: 480 }),
     setPointerCapture() {}, setAttribute() {}, matches: () => false,
     setCustomValidity() {},
     reset() { if (input) input.value = ""; },
-    showModal() { this.open = true; },
-    close() { this.open = false; this.onclose?.(); },
   });
   const elements = new Map();
   const byId = (id) => {
     if (!elements.has(id)) elements.set(id, element());
     return elements.get(id);
   };
-  dialog = byId("label-dialog");
   input = byId("label-text");
   const getContext = (calls = []) => new Proxy({
     measureText: () => ({ width: 85 }),
@@ -66,13 +66,14 @@ test("the editor places words and callouts, exports a resized PNG, and undoes ju
     get: (obj, key) => obj[key] ?? ((...args) => calls.push([key, ...args])),
   });
   const canvas = byId("image");
-  canvas.getContext = () => getContext();
+  canvas.getContext = () => getContext(preview);
   const modes = ["auto", "text", "callout"].map(mode => ({ ...element(), dataset: { mode } }));
   const form = byId("label-form");
+  form.hidden = true;
   const encoded = [];
   const context = {
     window: {
-      annotationLabel: { paintLabel },
+      annotationLabel: { paintLabel, paintArrow },
       annotationGeometry: require("../src/annotation-geometry"),
       annotationOptions: require("../src/annotation-options"),
       clipitAnnotation: {
@@ -94,27 +95,48 @@ test("the editor places words and callouts, exports a resized PNG, and undoes ju
     },
     Image: class { naturalWidth = 1920; naturalHeight = 1440; async decode() {} },
     ResizeObserver: class { observe() {} },
-    requestAnimationFrame: () => {},
+    requestAnimationFrame: (fn) => { frame = fn; },
   };
   vm.runInNewContext(fs.readFileSync(require.resolve("../src/renderer/annotation.js"), "utf8"), context);
   await new Promise(resolve => setImmediate(resolve));
   const point = (clientX, clientY) => ({ clientX, clientY, pointerId: 1, button: 0 });
-  const submit = (text) => {
-    input.value = text;
-    form.onsubmit({ preventDefault() {} });
-  };
+  const key = (key, extra = {}) => handlers.keydown({ key, target: input, preventDefault() {}, ...extra });
   modes[1].onclick();
   canvas.onpointerdown(point(100, 80));
   canvas.onpointerup(point(100, 80));
-  assert.equal(dialog.open, true);
-  submit("通常の文字");
+  assert.equal(form.hidden, false);
+  assert.equal(focused, input);
+  assert.equal(form.style.left, "100px");
+  assert.equal(form.style.top, "80px");
+  input.value = "通常の文字";
+  input.oncompositionstart();
+  key("Enter");
+  key("Escape");
+  assert.equal(form.hidden, false, "composition keys leave the inline input open");
+  input.oncompositionend();
+  key("Enter", { keyCode: 229 });
+  assert.equal(form.hidden, false, "legacy IME event does not add a mark");
+  key("Enter");
+  assert.equal(form.hidden, true);
+  assert.equal(focused, modes[1]);
+
+  // Escape only cancels the draft, then the same mode is ready again.
+  canvas.onpointerdown(point(120, 80));
+  canvas.onpointerup(point(120, 80));
+  input.value = "取り消す文字";
+  key("Escape");
+  assert.equal(cancellations, 0);
+  assert.equal(form.hidden, true);
+
   modes[2].onclick();
   canvas.onpointerdown(point(60, 50));
+  canvas.onpointermove(point(200, 250));
+  frame();
+  assert.ok(preview.some(([name, x, y]) => name === "lineTo" && x === 180 && y === 150));
   canvas.onpointerup(point(200, 250));
-  assert.equal(dialog.open, true);
-  handlers.keydown({ key: "Escape" }); // Native dialog handles Esc, not the editor.
-  assert.equal(cancellations, 0);
-  submit("指示印付き");
+  assert.equal(form.hidden, false);
+  input.value = "指示印付き";
+  byId("label-add").onclick();
   byId("output-size").value = "small";
   await byId("copy").onclick();
   assert.deepEqual(copies, [["rendered", "small"]]);

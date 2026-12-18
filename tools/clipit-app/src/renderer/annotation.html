@@ -42,17 +42,13 @@
       <button id="open-paint" type="button" title="注釈のない元画像をペイントで開く" disabled>ペイント…</button>
     </div>
   </header>
-  <main id="stage"><canvas id="image" aria-label="注釈画像" aria-describedby="hint"></canvas></main>
-  <dialog id="label-dialog" aria-labelledby="label-title">
-    <form id="label-form">
-      <label id="label-title" for="label-text">注釈の文字</label>
-      <input id="label-text" type="text" maxlength="80" required autofocus>
-      <div class="dialog-actions">
-        <button type="button" id="label-cancel">キャンセル</button>
-        <button type="submit">追加</button>
-      </div>
+  <main id="stage">
+    <canvas id="image" aria-label="注釈画像" aria-describedby="hint"></canvas>
+    <form id="label-form" hidden>
+      <input id="label-text" aria-label="注釈の文字" type="text" maxlength="80" placeholder="文字を入力…">
+      <button type="button" id="label-add" aria-label="追加" title="追加 (Enter)">✓</button>
     </form>
-  </dialog>
+  </main>
   <footer>
     <span id="status" role="status" aria-live="polite"></span>
     <label>コピーサイズ <select id="output-size" disabled>
