@@ -184,3 +184,35 @@ test("auto keeps the relative indentation of the first of several lines", () => 
     ["  a\tb\n1\t2", "  a\tb\n1\t2"],
   ]);
 });
+
+test("outer follows auto in the clean menu", () => {
+  const auto = CLEANERS.findIndex(({ id }) => id === "auto");
+  assert.ok(auto >= 0);
+  assert.deepEqual(CLEANERS[auto + 1], { id: "outer", label: "前後を切る" });
+});
+
+test("outer removes only surrounding marks, spaces and blank lines", () => {
+  check("outer", [
+    ['"abc"', "abc"], ['"abc', "abc"], ['abc"', "abc"], ["(abc", "abc"], ["abc]", "abc"],
+    ['　\t "  abc　"\t ', "abc"], ["「『（abc）』」", "abc"], ["【abc】", "abc"],
+    ["\n \t　\nabc\n　\n", "abc"], ["\t\n　 ", ""],
+    ['"**abc**"', "**abc**"], ['"🚀 a\u200bb【12†source】"', "🚀 a\u200bb【12†source】"],
+    ["  a  \n  b  ", "  a  \n  b"], ["\n  a  \n\n\n    b\n ", "  a  \n\n\n    b"],
+    ["\r\n\r\nabc\r\n\r\n", "abc"], ["“a\r\nb”", "a\r\nb"],
+    ["\ta\tb\t", "a\tb"],
+  ]);
+});
+
+test("outer removes blank lines exposed by wrappers and keeps internal blank lines", () => {
+  check("outer", [
+    ['"\nabc\n"', "abc"], ['" \nabc\n "', "abc"], ['"\n\'abc\'\n"', "abc"],
+    ["「\nabc\n」", "abc"], ['"a\n\nb"', "a\n\nb"],
+  ]);
+});
+
+test("outer preserves apostrophes, code, JSON, tables, URLs and prose", () => {
+  for (const text of [
+    "users'", "'tis", "```js\nf(x)\n```", '{"a":1}', '["a"]', "\ta\tb\t\n\tc\td\t",
+    "https://a.org/f(x)", "彼は「行く」と言った", 'He said "hello"', "a\nb」",
+  ]) assert.equal(cleanText(text, "outer"), text);
+});

@@ -4,6 +4,7 @@ const { maskSecrets } = require("./mask");
 
 const CLEANERS = Object.freeze([
   { id: "auto", label: "おまかせ", key: "Shift+Enter" },
+  { id: "outer", label: "前後を切る" },
   { id: "plain", label: "プレーンテキスト" },
   { id: "rich", label: "書式付きにする" },
   { id: "emphasis", label: "強調だけ外す" },
@@ -164,6 +165,21 @@ function trimOuter(text, table) {
   return text.slice(start, end);
 }
 
+function trimOuterOnly(text) {
+  const table = text.includes("\n") && /\S[ ]*\t/.test(text);
+  for (;;) {
+    const lines = text.split("\n");
+    let start = 0, end = lines.length;
+    while (start < end && /^[ \t　]*$/.test(lines[start])) start++;
+    while (end > start && /^[ \t　]*$/.test(lines[end - 1])) end--;
+    const body = start === 0 && end === lines.length ? text : lines.slice(start, end).join("\n");
+    const trimmed = trimOuter(body, table);
+    // Only removing a wrapper can expose more blank lines.
+    if (trimmed.length === body.length) return trimmed;
+    text = trimmed;
+  }
+}
+
 function tidySpace(text, auto = false) {
   // Tabs between cells make a table, where leading and trailing tabs are empty cells.
   const table = /\S[ ]*\t/.test(text);
@@ -274,6 +290,7 @@ const toHalfwidth = (text) => text
 
 const ACTIONS = {
   auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text))), true),
+  outer: trimOuterOnly,
   // Dedent first: removing markers from an indented heading would hide the shared indentation.
   plain: (text) => tidySpace(removeMarkdown(tidySpace(removeLeftovers(removeInvisible(text))))),
   // Still Markdown: the caller turns it into formatted text.
