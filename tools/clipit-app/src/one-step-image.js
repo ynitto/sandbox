@@ -8,30 +8,28 @@ function valid(data, width, height) {
 
 function trimBounds(bitmap, width, height) {
   if (!valid(bitmap, width, height)) return null;
-  // Scan every pixel on small images to preserve thin strokes and punctuation.
-  const step = Math.min(8, Math.ceil(Math.sqrt(width * height / 4_000_000)));
+  // Check every pixel along the scanned edges. A fixed sampling grid can
+  // miss a thin stroke entirely, even when it sits far from the main content.
   function blank(offset, stride, count) {
-    for (let i = offset * 4; count > 0; count -= step, i += stride * step * 4) {
+    const end = (offset + stride * count) * 4;
+    const increment = stride * 4;
+    for (let i = offset * 4; i < end; i += increment) {
       // In premultiplied BGRA, white has each channel equal to alpha.
       const threshold = bitmap[i + 3] - 12;
       if (bitmap[i] < threshold || bitmap[i + 1] < threshold || bitmap[i + 2] < threshold) return false;
     }
     return true;
   }
-  // Align both ends to the same sampling grid so every scan sees the same ink.
   let x = 0, y = 0;
-  let right = width - 1 - (width - 1) % step;
-  let bottom = height - 1 - (height - 1) % step;
-  while (y <= bottom && blank(y * width, 1, width)) y += step;
+  let right = width - 1;
+  let bottom = height - 1;
+  while (y <= bottom && blank(y * width, 1, width)) y++;
   if (y > bottom) return null;
-  while (blank(bottom * width, 1, width)) bottom -= step;
-  while (blank(y * width + x, width, bottom - y + 1)) x += step;
-  while (blank(y * width + right, width, bottom - y + 1)) right -= step;
-  const padding = step === 1 ? 0 : step;
-  x = Math.max(0, x - padding);
-  y = Math.max(0, y - padding);
-  right = Math.min(width, right + 1 + padding);
-  bottom = Math.min(height, bottom + 1 + padding);
+  while (blank(bottom * width, 1, width)) bottom--;
+  while (blank(y * width + x, width, bottom - y + 1)) x++;
+  while (blank(y * width + right, width, bottom - y + 1)) right--;
+  right++;
+  bottom++;
   if (!x && !y && right === width && bottom === height) return null;
   return { x, y, width: right - x, height: bottom - y };
 }
