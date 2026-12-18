@@ -164,3 +164,14 @@ test("AsciiDoc row spans cannot expand a table beyond its size limit", () => {
 test("AsciiDoc rejects zero-length cell spans", () => {
   assert.throws(() => formatOutput('[cols="1"]\n|===\n.0+| x\n|===', "tsv"), /AsciiDoc/);
 });
+
+test("collapsible Markdown keeps logs literal even with closing tags and fences", () => {
+  const ticks = "`".repeat(3);
+  const source = "  日本語ログ  \r\n" + ticks + "\r\n</details>\r\n~~~";
+  const fence = ticks + "`";
+  const expected = "<details>\n\n<summary>ログ・コード</summary>\n\n" +
+    fence + "\n" + source + "\n" + fence + "\n\n</details>";
+  assert.ok(FORMATS.some(({ id }) => id === "markdown-collapsible-code"));
+  assert.equal(formatOutput(source, "markdown-collapsible-code"), expected);
+  assert.throws(() => formatOutput(" \n", "markdown-collapsible-code"), /テキストがありません/);
+});
