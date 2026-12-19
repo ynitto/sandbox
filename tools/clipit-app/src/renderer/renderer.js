@@ -15,6 +15,7 @@ const tags = byId("tags");
 const tagForm = byId("tag-form");
 const canvas = byId("canvas");
 const paint = canvas.getContext("2d");
+POPOVERS.push("calc-functions");
 let clips = [];
 let notes = [];
 let prompts = [];
@@ -1291,6 +1292,26 @@ async function calculate(action) {
   status((action === "equation" ? "式と答え" : "答え") + "をコピーしました。");
   if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
 }
+// The same catalog supplies the examples and the evaluator.
+for (const example of calcExamples) {
+  const button = document.createElement("button");
+  button.type = "button";
+  const code = document.createElement("code");
+  code.textContent = example.before + example.argument + example.after;
+  button.append(example.label + " ", code);
+  button.title = example.constant ? "式に挿入" : "選択部分（選択がなければ式全体）に適用。空欄なら例を入力";
+  button.onclick = perform(() => {
+    const field = byId("expression");
+    const result = applyCalcExample(example, field.value, field.selectionStart, field.selectionEnd);
+    if (result.expression.length > 500) return status("式は500文字以内にしてください。");
+    field.value = result.expression;
+    field.focus();
+    field.setSelectionRange(result.start, result.end);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  byId("calc-function-list").append(button);
+}
+
 byId("expression").oninput = perform(() => {
   mathEdited = true;
   return calculate(false);

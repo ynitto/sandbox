@@ -1,7 +1,9 @@
 "use strict";
 
+const { calcFunctions } = require("./calc-functions");
+
 const CALC_ERROR = "計算できない式です。";
-const TOKEN = /[0-9]+(?:\.[0-9]*)?|\.[0-9]+|[+*/()%\-]|\s+/y;
+const TOKEN = /(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:e[+-]?\d+)?|[a-z][a-z0-9]*|[π+*/()%^\-]|\s+/y;
 
 function tokenize(expression) {
   const tokens = [];
@@ -15,10 +17,13 @@ function tokenize(expression) {
     const [token] = match;
     if (!token.trim()) continue;
 
+    if (/^[a-z]/.test(token) && token !== "pi" && !calcFunctions.has(token)) {
+      throw new Error("使用できない文字があります。");
+    }
     const previous = tokens.at(-1);
     if (token === "(") depth++;
     if (token === ")" && --depth < 0) throw new Error("括弧が対応していません。");
-    if (token === "%" && !(previous === ")" || /^[.0-9]/.test(previous ?? ""))) {
+    if (token === "%" && !(previous === ")" || previous === "pi" || previous === "π" || /^[.0-9]/.test(previous ?? ""))) {
       throw new Error("% の前に数値または括弧が必要です。");
     }
     if ((token === "*" || token === "/") && previous === token) {
@@ -33,7 +38,7 @@ function tokenize(expression) {
 function evaluate(expression) {
   // Accept what people paste or type by habit: 1,500  2 x 3  1+2=
   const input = expression.trim().replace(/=$/, "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1")
-    .replace(/[xX×]/g, "*").replaceAll("÷", "/").replaceAll("−", "-").trim();
+    .replace(/[xX×]/g, "*").replaceAll("÷", "/").replaceAll("−", "-").trim().toLowerCase();
   if (!input || input.length > 500) throw new Error("1～500文字の式を入力してください。");
   const tokens = tokenize(input);
   let index = 0;
@@ -43,15 +48,19 @@ function evaluate(expression) {
     return value;
   }
 
-  function operand() {
+  function atom() {
     const token = tokens[index++];
-    if (token === "+") return operand();
-    if (token === "-") return -operand();
-
     let value;
     if (token === "(") {
       value = sum();
       if (tokens[index++] !== ")") throw new Error(CALC_ERROR);
+    } else if (token === "pi" || token === "π") {
+      value = Math.PI;
+    } else if (calcFunctions.has(token)) {
+      if (tokens[index++] !== "(") throw new Error(CALC_ERROR);
+      const argument = sum();
+      if (tokens[index++] !== ")") throw new Error(CALC_ERROR);
+      value = finite(calcFunctions.get(token)(argument));
     } else {
       if (token === undefined || !/^[.0-9]/.test(token) || /^0+[1-9][0-9]*$/.test(token)) {
         throw new Error(CALC_ERROR);
@@ -61,6 +70,18 @@ function evaluate(expression) {
     if (tokens[index] === "%") {
       index++;
       value /= 100;
+    }
+    return value;
+  }
+
+  function operand() {
+    if (tokens[index] === "+") { index++; return operand(); }
+    if (tokens[index] === "-") { index++; return -operand(); }
+    let value = atom();
+    // Right-associative, and higher precedence than unary signs: -2^2 is -(2^2).
+    if (tokens[index] === "^") {
+      index++;
+      value = finite(value ** operand());
     }
     return value;
   }

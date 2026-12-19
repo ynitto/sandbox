@@ -300,6 +300,14 @@ pre { margin: .25rem 0; }
 #settings span, #calc-context { color: var(--subtle); font-size: .9rem; }
 #settings .shortcut { width: 9rem; }
 #shortcut-keys { margin-top: .4rem; }
+#calc-functions-button { anchor-name: --calc-functions-button; }
+#calc-functions { position-anchor: --calc-functions-button; position-area: bottom span-left; margin-top: .22rem; }
+#calc-function-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; }
+#calc-function-list button { display: flex; justify-content: space-between; align-items: center; gap: .7rem; }
+#calc-functions small { color: var(--subtle); }
+@media (max-width: 375px) {
+  #calc-function-list { grid-template-columns: 1fr; }
+}
 #calc-body {
   flex: 1;
   min-height: 0;
