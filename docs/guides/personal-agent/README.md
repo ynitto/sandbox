@@ -1,8 +1,8 @@
 # パーソナルエージェント
 
-[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Dagu 設定例](../../../tools/goalie/dags/agent-cycle.example.yaml) · [Obsidian フロントエンド（設計）](obsidian-frontend.md)
+[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Obsidian 配線図（draw.io）](obsidian-wiring.drawio) · [Obsidian 配線図（PNG）](obsidian-wiring.png) · [Obsidian 時系列図（draw.io）](obsidian-swimlane.drawio) · [Obsidian 時系列図（PNG）](obsidian-swimlane.png) · [Dagu 設定例](../../../tools/goalie/dags/agent-cycle.example.yaml) · [Obsidian フロントエンド](obsidian-frontend.md)
 
-ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
+ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼と、Obsidian の Vault に書かれた依頼・相談を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
 
 ## 初期設定ウィザード
 
@@ -50,7 +50,7 @@ vault が見つからない場合、未設定のスキルには `<設定ルー�
 受け箱だけのハブで提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
 ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
-情報インテーク用の `info-intake/` と `info-store/` は設計段階の置き場です。ソース別のサブフォルダを作成します。
+情報インテークの保存先は確認画面の 7 または `--intake-dir` で指定できます。ウィザードはルートだけを作成します。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
@@ -60,13 +60,19 @@ SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Cop
 Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
 同期先を指定しなかった場合は、実際の同期先を指定して YAML を作り直してから Dagu に登録します。
 
-## 情報インテーク（設計段階）
+## 情報インテーク（一部実装）
 
-Teams・メールは Power Automate と SharePoint 同期経由、Jira はローカルで取得する構成を想定する。生データを正規化し、harvest が新着・期限などの事実を検出する。Copilot の候補作成と goalie の検証を経て proposals に入る。ウィザードで用意するのは置き場までで、アダプタや候補作成の運用は設計段階にある。 [情報インテークと Discovery の接続案](../../plans/2026-12-09-information-intake-discovery-design.md)
+外部の情報を Markdown で受け取るフォルダです。依頼 JSON の同期先とは別です。既定は Vault を設定した場合は `<Vault>/inbox`、それ以外は `<設定ルート>/info-intake` です。Obsidian は不要で、`hub/.goalie/intake.json` の `root` に任意の絶対パスを指定できます。
 
-## Obsidian で見る・決める（設計段階）
+配下のフォルダ名と深さは自由です。goalie は Markdown を再帰的に読み、frontmatter の `source`（チャネル）と `external_id`（元の ID）で同じ項目を見分けるため、移動・改名しても重複しません。既存の `info-store/` は変更せず、新規作成もしません。
 
-フィード（起きたことの時系列）とアイデア（提案の一覧と採否）、依頼の投入を Obsidian アプリで行う設計。提案 1 件をノート 1 枚にし、状態は frontmatter、人の判定は決まった欄に書く。Teams は通知とクイック承認の口になり、どちらで判定しても同じ採否台帳に記録する。ノートは vault 内の `agent/` に置き、ナレッジの `llm-wiki/` とは分ける。未実装。 [Obsidian フロントエンドの設計](obsidian-frontend.md)
+[Discovery の情報インテーク](../../../tools/goalie/README.md#情報インテーク)を有効にすると、未完了の項目から期限が 3 日以内のもの（超過を含む）、自分の担当、返信待ちを拾います。既定では無効です。
+
+チャネル別の取り込み DAG は雛形のみです。Teams・メール・Jira の取得アダプタと Copilot の候補作成バッチは未実装です。Microsoft 365 の情報は Power Automate と SharePoint を経由し、PC に同期したファイルだけを読む設計です。[実装範囲と今後の設計](../../plans/2026-12-09-information-intake-discovery-design.md)
+
+## Obsidian で見る・決める
+
+フィード（起きたことの時系列）とアイデア（提案の一覧と採否）、依頼・相談の投入を Obsidian アプリで行う。提案 1 件をノート 1 枚にし、状態は frontmatter、人の判定は決まった欄に書く。毎分の Dagu から goalie が Vault を読み書きし、判定を取り込む。Teams は通知とクイック承認の口になり、どちらで判定しても同じ採否台帳に記録する。ノートは vault 内の `agent/` に置き、ナレッジの `llm-wiki/` とは分ける。実機の Obsidian での表示と操作は未検証。 [手順](../../../tools/goalie/README.md#ローカル-vault-で判定依頼相談する) · [Obsidian フロントエンドの設計](obsidian-frontend.md)
 
 ## Canvas で定型業務を設計する（設計段階）
 
@@ -84,8 +90,9 @@ C:/work/
   knowledge/                    ナレッジの正本
   knowledge.knowledge-index/    知識ストア CLI の再構築可能な索引
   knowledge.ltm-index/          ltm-use の再構築可能な索引
-  info-intake/                  生データの投入先（設計段階）
-  info-store/                   正規化データの保存先（設計段階）
+  hub/.goalie/intake.json       情報インテークのルート設定
+  hub/.goalie/discovery/        索引・処理済みの状態
+  info-intake/                  Markdown の保存先（Vault 未設定時の既定）
 C:/Users/you/Example Org/Muse/
   inbox/                        <request_id>.json
   proposal-inbox/               <decision_id>.decision.json

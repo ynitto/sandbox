@@ -29,6 +29,7 @@ DEFAULT_ENABLED = {"goalie", "plans", "skill_feedback"}
 COLLECTOR_NAMES = (
     "goalie", "plans", "skill_feedback", "prompt_assets", "session_logs",
     "knowledge", "git_todo", "codd_retro", "ltm_use", "moltbook", "vault", "operations", "tool_directives",
+    "info_intake",
 )
 CHECKBOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*?)\s*$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
@@ -154,7 +155,9 @@ def parse_policy(policy: dict, goal: Path) -> dict:
         values = _field(raw_source, "paths", defaults, list, label)
         if any(not isinstance(v, str) for v in values):
             raise DiscoveryConfigError(f"{label}.paths は文字列配列で指定してください")
-        paths = [_policy_path(goal, v, label) for v in values]
+        if name == "info_intake":
+            values = _intake_paths(goal, values, on, label)
+        paths =[_policy_path(goal, v, label) for v in values]
         # 解決できない明示ルートは走査の失敗として個別に扱う。
         resolved = []
         for path in paths:
@@ -174,6 +177,20 @@ def parse_policy(policy: dict, goal: Path) -> dict:
         collectors[name] = source
     result["collectors"] = collectors
     return result
+
+
+def _intake_paths(goal: Path, values: list, on: bool, label: str) -> list[str]:
+    """情報インテークのルートは .goalie/intake.json だけで決める。"""
+    if values:
+        raise DiscoveryConfigError(f"{label}.paths は使えません。ルートは .goalie/intake.json に指定してください")
+    if not on:
+        return []
+    import intake
+    try:
+        root = intake.read_root(goal)
+    except ValueError as exc:
+        raise DiscoveryConfigError(str(exc)) from exc
+    return [str(root)] if root else []
 
 
 def approval_requirement(config: dict, prop: dict) -> str | None:
@@ -205,6 +222,13 @@ def _hash(value: bytes) -> str:
 
 def signal_id(source_path: Path | str, kind: str) -> str:
     return _hash((path_key(Path(source_path)) + "\0" + kind).encode("utf-8"))
+
+
+def item_signal_id(item: dict) -> str:
+    """identity_key を持つ候補は、ファイルを移動しても同じ ID になる。"""
+    if item.get("identity_key"):
+        return _hash(("identity\0" + item["identity_key"] + "\0" + item["kind"]).encode("utf-8"))
+    return signal_id(item["source_path"], item["kind"])
 
 
 def _allowed(parts: tuple[str, ...], special: bool, skills: bool) -> bool:
@@ -315,14 +339,17 @@ def json_rows(text: str, lines: bool) -> list:
     return list(enumerate(value, 1)) if isinstance(value, list) else [(1, value)]
 
 
-def candidate(kind: str, path: Path, locations: list[str], summary: str) -> dict:
-    return {"kind": kind, "source_path": path_key(path), "locations": locations, "summary": summary}
+def candidate(kind: str, path: Path, locations: list[str], summary: str, identity_key: str | None = None) -> dict:
+    item = {"kind": kind, "source_path": path_key(path), "locations": locations, "summary": summary}
+    if identity_key:
+        item["identity_key"] = identity_key
+    return item
 
 
 def combine(items: list[dict]) -> list[dict]:
     by_source, locations = {}, defaultdict(dict)
     for item in items:
-        key = item["source_path"], item["kind"]
+        key = item.get("identity_key") or item["source_path"], item["kind"]
         by_source.setdefault(key, item)
         locations[key].update(dict.fromkeys(item["locations"]))
     result = []
@@ -1429,10 +1456,39 @@ def tool_directives(paths: list[Path], now: dt.datetime) -> list[dict]:
     return signals
 
 
+INTAKE_CLOSED = {"done", "closed", "removed"}
+INTAKE_DUE_DAYS = 3
+
+
+def info_intake(paths: list[Path], now: dt.datetime) -> list[dict]:
+    """情報インテークの未完了項目から、期限・担当・未返信の事実を拾う。"""
+    import intake
+    signals = []
+    today = now.astimezone().date()
+    for root in paths:
+        for item in intake.scan(root):
+            if item["status"].strip().lower() in INTAKE_CLOSED:
+                continue
+            label = f'{item["source"]}:{item["external_id"]}' if item["source"] else item["identity"]
+            kinds = []
+            due = _date(item["due_at"][:10])
+            if due is not None and (due - today).days <= INTAKE_DUE_DAYS:
+                kinds.append(("info_due_soon", f"期限 {due.isoformat()}"))
+            if item["assignee"].strip().lower() == "self":
+                kinds.append(("info_assigned", "自分の担当"))
+            if item["needs_reply"]:
+                kinds.append(("info_unanswered", "返信待ち"))
+            for kind, why in kinds:
+                signals.append(candidate(kind, Path(item["path"]), [item["identity"]],
+                                         f'{why}: {item["title"]}（{label}）', identity_key=item["identity"]))
+    return signals
+
+
 COLLECTORS = dict(zip(COLLECTOR_NAMES, (
     goalie, plans, skill_feedback, prompt_assets, session_logs, knowledge,
     git_todo, codd_retro, ltm_use, moltbook, vault, operations, tool_directives,
-)))
+    info_intake,
+), strict=True))
 
 
 def _error_reason(exc: Exception) -> str:
@@ -1535,7 +1591,7 @@ def harvest_sources(config: dict, now: dt.datetime, *, runner=None) -> tuple[dic
                     # 読取後に消えた出典は今回の評価から外す。
                     continue
             if matched:
-                ident = signal_id(path, item["kind"])
+                ident = item_signal_id(item)
                 for root, record in matched:
                     record[_root_key(root)].add(ident)
                 candidates.append(item)
@@ -1620,7 +1676,7 @@ def merge_index(goal: Path, observed: dict, candidates: list[dict], now: dt.date
                 active.update(ids)
     timestamp = now.isoformat(timespec="seconds")
     for item in combine(candidates):
-        ident = signal_id(item["source_path"], item["kind"])
+        ident = item_signal_id(item)
         if ident not in active:
             continue
         prior = signals.get(ident, {})

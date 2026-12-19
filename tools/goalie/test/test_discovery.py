@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import discovery
 import goalie
+import intake
 
 
 NOW = dt.datetime(2026, 11, 24, 12, tzinfo=dt.timezone.utc)
@@ -585,6 +586,62 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(self.harvest(later)[0], 0)
         self.assertEqual(discovery.active_signals(self.goal), [])
         self.assertEqual(len((index / "signals.jsonl").read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_info_intake_root_comes_only_from_intake_json(self):
+        source = discovery.parse_policy({}, self.goal)["collectors"]["info_intake"]
+        self.assertEqual((source["enabled"], source["paths"]), (False, []))
+        on = {"discovery": {"collectors": {"info_intake": {"enabled": True}}}}
+        self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["info_intake"]["paths"], [])
+        with self.assertRaisesRegex(discovery.DiscoveryConfigError, "intake.json"):
+            discovery.parse_policy({"discovery": {"collectors": {"info_intake": {"paths": ["../inbox"]}}}}, self.goal)
+        root = self.root / "inbox"
+        intake.write_root(self.goal, root)
+        self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["info_intake"]["paths"], [root])
+        self.write("goal/.goalie/intake.json", "[]")
+        with self.assertRaises(discovery.DiscoveryConfigError):
+            discovery.parse_policy(on, self.goal)
+        # 無効のときは壊れた設定を読まない。
+        self.assertEqual(discovery.parse_policy({}, self.goal)["collectors"]["info_intake"]["paths"], [])
+
+    def test_info_intake_due_assigned_and_unanswered(self):
+        root = self.root / "inbox"
+        for name, external_id, extra in (
+            ("teams/a.md", "soon", "due_at: 2026-11-26\n"),
+            ("mail/x/b.md", "late", "due_at: 2026-11-01T09:00:00+09:00\n"),
+            ("c.md", "later", "due_at: 2026-12-10\n"),
+            ("d.md", "mine", "assignee: self\nneeds_reply: true\n"),
+            ("e.md", "closed", "assignee: self\nstatus: done\n"),
+        ):
+            self.write(f"inbox/{name}", f"---\nsource: teams\nexternal_id: {external_id}\ntitle: 件名{external_id}\n"
+                                        f"{extra}---\n本文\n")
+        rows = discovery.info_intake([root], NOW)
+        self.assertEqual(sorted((row["identity_key"], row["kind"]) for row in rows), [
+            ("teams:late", "info_due_soon"), ("teams:mine", "info_assigned"),
+            ("teams:mine", "info_unanswered"), ("teams:soon", "info_due_soon"),
+        ])
+        soon = next(row for row in rows if row["identity_key"] == "teams:soon")
+        self.assertIn("件名soon", soon["summary"])
+        self.assertIn("teams:soon", soon["summary"])
+        self.assertEqual(soon["locations"], ["teams:soon"])
+
+    def test_info_intake_signal_survives_moving_the_file(self):
+        root = self.root / "inbox"
+        intake.write_root(self.goal, root)
+        path = self.write("inbox/teams/a.md", "---\nsource: teams\nexternal_id: m1\nassignee: self\n---\n")
+        self.policy({"info_intake": {"enabled": True}, "skill_feedback": {"enabled": False}})
+        self.assertEqual(self.harvest()[0], 0)
+        [first] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "info_assigned"]
+        moved = root / "archive/2026/renamed.md"
+        moved.parent.mkdir(parents=True)
+        path.rename(moved)
+        self.assertEqual(self.harvest(NOW + dt.timedelta(days=1))[0], 0)
+        [second] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "info_assigned"]
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(second["count"], 2)
+        self.assertEqual(second["source_path"], discovery.path_key(moved))
+        # identity_key を持たない既存の候補は従来どおりパスで決まる。
+        legacy = discovery.candidate("open_note", path, ["L1"], "x")
+        self.assertEqual(discovery.item_signal_id(legacy), discovery.signal_id(path, "open_note"))
 
     def test_root_escape_hidden_credentials_and_binary_are_excluded(self):
         outside = self.write("outside.md", "- [ ] outside")

@@ -337,5 +337,156 @@ class RepoSkillIdempotencyTest(unittest.TestCase):
         self.assertEqual(self.fetches, 1)
 
 
+class AuditRefsTest(unittest.TestCase):
+    def refs(self, line):
+        return [(status, target) for _, status, _, target in ie.extract_refs(f"~~~sh\n{line}\n~~~")]
+
+    def test_fences_and_shell(self):
+        text = ("npm install outside\n`npm i inline`\n```sh\n"
+                "$ sudo FOO=bar npm i -g --prefix x --registry=https://example.org "
+                "'@scope/name@1.2.3' \\\n"
+                '  "@scope/name" a@latest && npm add b; npm install c # npm i ignored\n'
+                "```\npip install outside\n")
+        self.assertEqual(list(ie.extract_refs(text)), [
+            (4, "pinned", "npm i", "@scope/name@1.2.3"),
+            (4, "unpinned", "npm i", "@scope/name"),
+            (4, "unpinned", "npm i", "a@latest"),
+            (4, "unpinned", "npm add", "b"),
+            (4, "unpinned", "npm install", "c"),
+        ])
+
+    def test_runners(self):
+        self.assertEqual(self.refs("npx -y -p a --package=b@1.2.3 cmd arg"),
+                         [("unpinned", "a"), ("pinned", "b@1.2.3")])
+        self.assertEqual(self.refs("npx --yes @s/x@latest init"), [("unpinned", "@s/x@latest")])
+        for cmd in ("uvx", "pipx run"):
+            self.assertEqual(self.refs(cmd + " tool==1.2.3 arg"), [("pinned", "tool==1.2.3")])
+
+    def test_python(self):
+        sha = "a" * 40
+        for cmd in ("pip install", "pip3 install", "python -m pip install", "python3 -m pip install",
+                    "uv tool install", "uv pip install", "pipx install"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.refs(cmd + " a==1.2.3 'b>=2'"), [("pinned", "a==1.2.3"), ("unpinned", "b>=2")])
+        direct = "pkg @ git+https://example.org/repo@" + sha
+        self.assertEqual(self.refs("pip install " + direct), [("pinned", direct)])
+        self.assertEqual(self.refs('pip install "pkg @ https://example.org/x"'),
+                         [("url", "pkg @ https://example.org/x")])
+        self.assertEqual(self.refs("pip install ./a ../b /c file:d -r req.txt"), [])
+
+    def test_cargo_and_brew(self):
+        self.assertEqual(self.refs("cargo install x --version 1.2.3"), [("pinned", "x")])
+        self.assertEqual(self.refs("cargo install x@1.2.3; brew install y@1.2 z"),
+                         [("pinned", "x@1.2.3"), ("pinned", "y@1.2"), ("unpinned", "z")])
+
+    def test_docker_and_git(self):
+        digest = "img@sha256:" + "b" * 64
+        for image, status in (("img:latest", "unpinned"), ("host:5000/img", "unpinned"),
+                              ("img:v1", "pinned"), (digest, "pinned")):
+            self.assertEqual(self.refs(f"docker run --rm -e KEY=VAL -p 80:80 {image} echo x"), [(status, image)])
+        self.assertEqual(self.refs("docker pull img"), [("unpinned", "img")])
+        url = "https://example.org/x.git"
+        for flag in ("", "-b main", "--branch=main"):
+            self.assertEqual(self.refs(f"git clone --depth 1 {flag} {url} dest"), [("url", url)])
+        for flag in ("-b ", "--branch="):
+            self.assertEqual(self.refs("git clone " + flag + "a" * 40 + " " + url), [("pinned", url)])
+
+    def test_pipes(self):
+        url = "https://example.org/install"
+        self.assertEqual(self.refs(f"curl -fsSL {url}|sudo sh; wget -qO- {url} | bash"),
+                         [("url", url), ("url", url)])
+        self.assertEqual(self.refs(f"curl {url} | cat"), [])
+
+    def test_python_versions(self):
+        for cmd in ("uvx", "uv tool install", "pipx run", "pipx install"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.refs(cmd + " ruff@0.6.0"), [("pinned", "ruff@0.6.0")])
+                self.assertEqual(self.refs(cmd + " ruff@latest"), [("unpinned", "ruff@latest")])
+        for version in ("1.2.3.post1", "1!2.0", "1.2.3+local", "1.*"):
+            pkg = "pkg==" + version
+            self.assertEqual(self.refs("pip install " + pkg),
+                             [("unpinned" if version == "1.*" else "pinned", pkg)])
+
+    def test_cargo_git(self):
+        url = "https://example.org/repo"
+        sha = "b" * 40
+        for flag in ("", "--rev main", "--tag v1", "--branch main", "--tag " + sha):
+            with self.subTest(flag=flag):
+                self.assertEqual(self.refs(f"cargo install --git {url} {flag}"), [("url", url)])
+        self.assertEqual(self.refs(f"cargo install --rev={sha} --git={url}"), [("pinned", url)])
+        self.assertEqual(self.refs("cargo install x --version ^1.2"), [("unpinned", "x")])
+
+    def test_shell_operators_and_prefixes(self):
+        for prefix in ("false ||", "sudo -E", "sudo -u root", "env FOO=1", "env"):
+            self.assertEqual(self.refs(prefix + " npm install x"), [("unpinned", "x")])
+        for redirect in ("> log", ">> log", "2>&1", "2> err", '> "log file" 2>&1'):
+            with self.subTest(redirect=redirect):
+                self.assertEqual(self.refs(f"npm i x {redirect} & npm i y &"),
+                                 [("unpinned", "x"), ("unpinned", "y")])
+        self.assertEqual(self.refs('pip install "pkg>=1"'), [("unpinned", "pkg>=1")])
+        self.assertEqual(self.refs('npm i "https://example.org/a?x=1&y=2#main" # ignored'),
+                         [("url", "https://example.org/a?x=1&y=2#main")])
+        url = "https://example.org/script"
+        for shell in ("/bin/sh", "/usr/bin/bash", "env bash"):
+            for cmd in ("curl", "wget"):
+                self.assertEqual(self.refs(f"{cmd} {url} | {shell}"), [("url", url)])
+                self.assertEqual(self.refs(f"{cmd} {url} || {shell}"), [])
+
+    def test_npx_package_and_git_shortcuts(self):
+        for option in ("-p", "--package"):
+            self.assertEqual(self.refs(f"npx {option} pkg cmd"), [("unpinned", "pkg")])
+        self.assertEqual(self.refs("npx pkg args"), [("unpinned", "pkg")])
+        for prefix in ("github:", "gitlab:", "bitbucket:", ""):
+            repo = prefix + "user/repo"
+            pinned = repo + "#" + "a" * 40
+            self.assertEqual(self.refs(f"npm i {repo} {repo}#main {pinned} @scope/pkg"),
+                             [("url", repo), ("url", repo + "#main"), ("pinned", pinned),
+                              ("unpinned", "@scope/pkg")])
+
+    def test_no_abbreviated_audit_flag(self):
+        with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit) as err:
+            ie.parse_args(["--audit-r"])
+        self.assertEqual(err.exception.code, 2)
+
+    def test_audit_read_error(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(ie, "agent_home", return_value=Path(tmp)):
+            skill = Path(tmp) / "skills" / "demo"
+            skill.mkdir(parents=True)
+            (skill / "bad.md").touch()
+            (skill / "good.md").touch()
+            with mock.patch.object(Path, "read_text", side_effect=[OSError("denied"), "~~~\nnpm i x\n~~~"]), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(ie.audit_refs(["kiro"], [], []), 1)
+            self.assertIn("警告", err.getvalue())
+            self.assertIn("bad.md", err.getvalue())
+            self.assertIn("good.md:2", out.getvalue())
+
+    def test_audit_cli(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+                ie, "agent_home", side_effect=lambda agent: Path(tmp) / agent), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(ie.main(["--audit-refs"]), 0)
+            self.assertIn("スキル置き場がありません", output.getvalue())
+            root = Path(tmp) / "kiro" / "skills"
+            docs = root / "custom" / "docs"
+            docs.mkdir(parents=True)
+            (docs / "guide.md").write_bytes(b"\xff\n~~~\nnpm install x\n~~~")
+            skill = root / ie.GROUPS["obsidian"][0]
+            skill.mkdir()
+            (skill / "SKILL.md").write_text("```\npip install y==1.2.3\n```", encoding="utf-8")
+            self.assertEqual(ie.main(["--audit-refs"]), 1)
+            self.assertIn(str(Path("custom/docs/guide.md")) + ":3", output.getvalue())
+            self.assertIn("総数 2  pinned 1  unpinned 1  url 0", output.getvalue())
+            self.assertEqual(ie.main(["--audit-refs", "--only", "obsidian"]), 0)
+            self.assertTrue(output.getvalue().endswith("総数 1  pinned 1  unpinned 0  url 0\n"))
+            self.assertEqual(ie.main(["--audit-refs", "--skip", "custom"]), 0)
+            self.assertEqual(ie.main(["--audit-refs", "--agent", "copilot"]), 0)
+            self.assertEqual(ie.main(["--audit-refs", "--agent", "kiro", "--only", "custom"]), 1)
+            (docs / "guide.md").write_text("~~~sh\ncurl https://example.org/install | sh\n~~~", encoding="utf-8")
+            self.assertEqual(ie.main(["--audit-refs", "--skip", "obsidian"]), 1)
+            self.assertTrue(output.getvalue().endswith("総数 1  pinned 0  unpinned 0  url 1\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

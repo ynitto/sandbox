@@ -16,6 +16,8 @@ import stat
 import subprocess
 import sys
 
+import intake
+
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -26,7 +28,7 @@ GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
-    "personal_ops.py",
+    "personal_ops.py", "intake.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 HOOKPACK = REPO / "tools/hookpack"
@@ -508,6 +510,32 @@ class Wizard:
         self.artifacts = self.setting("artifacts", self.args.artifact_dir, self.root / "artifacts",
                                       saved=self.settings.get("artifacts"))
         self.routine_folder = self.setting("routines", None, None, saved=self.settings.get("routines"))
+        vault = self.known_vault()
+        saved = self.settings.get("information_intake")
+        if not saved:
+            try:
+                saved = intake.read_root(self.hub)
+            except ValueError:
+                saved = None
+        self.intake_candidates = [*([vault / "inbox"] if vault else []), self.root / "info-intake"]
+        self.intake_root = self.setting("intake", self.args.intake_dir, self.intake_candidates[0], saved=saved)
+
+    def known_vault(self) -> Path | None:
+        """自動検出は使わず、選択・引数・前回・ハブの Obsidian 設定から vault を知る。"""
+        if "obsidian" in self.picked:
+            return path_for(self.picked["obsidian"]) if self.picked["obsidian"] else None
+        if self.args.no_obsidian:
+            return None
+        if self.args.obsidian_vault:
+            return path_for(self.args.obsidian_vault)
+        saved = self.settings.get("obsidian")
+        if isinstance(saved, str):
+            return path_for(saved) if saved else None
+        try:
+            vault = read_object(self.hub / ".goalie/obsidian.json", {}).get("vault")
+        except (OSError, ValueError):
+            return None
+        return path_for(vault) if isinstance(vault, str) and vault else None
 
     def confirm_settings(self) -> bool:
         """設定を 1 画面で確認する。確定するまでファイルは変更しない。"""
@@ -532,6 +560,7 @@ class Wizard:
                 ("Dagu", self.dagu.as_posix(), self.sources["dagu"]),
                 ("Obsidian", vault.as_posix() if vault else "使わない", ""),
                 ("業務係", self.routine_folder.as_posix() if self.routine_folder else "使わない", ""),
+                ("情報インテーク", self.intake_root.as_posix(), self.sources["intake"]),
             )
             print("\n設定内容")
             for number, (label, value, source) in enumerate(rows, 1):
@@ -556,8 +585,10 @@ class Wizard:
                 self.pick("obsidian", "Obsidian の vault", vaults, "使わない（フォルダストア）")
             elif answer == "6":
                 self.pick("routines", "業務係ワークスペース", [self.root / "routines"], "使わない")
+            elif answer == "7":
+                self.pick("intake", "情報インテークのルート", self.intake_candidates)
             else:
-                print("Enter、1 から 6 の番号、q のいずれかを入力してください。")
+                print("Enter、1 から 7 の番号、q のいずれかを入力してください。")
 
     def pick(self, key: str, label: str, candidates=(), none_label: str = "") -> None:
         for number, path in enumerate(candidates, 1):
@@ -744,19 +775,22 @@ class Wizard:
         return self.configured("engine_switch", str(path), ready, configure)
 
     def information_intake(self) -> str:
-        intake = self.root / "info-intake"
-        store = self.root / "info-store"
-        sources = ("teams", "mail", "jira", "manual")
-        self.note(f"情報インテーク（設計段階）の生データ置き場 {intake} と正規化データ置き場 {store} に {', '.join(sources)} を用意します。")
-        self.note("Teams・メールは Power Automate → SharePoint 同期、Jira はローカル取得、手動投入は manual/ を使う設計です。依頼受付の inbox/ とは別経路です。")
-        self.note("設計上は、取り込み・正規化 → harvest の事実検出 → Copilot の候補作成 → goalie の検証 → proposals の順です。インテーク用アダプタと候補作成は未実装で、生成する change-watch 設定や DAG には含まれません。")
-        folders = [base / source for base in (intake, store) for source in sources]
+        root = self.intake_root
+        self.note(f"情報インテークのルート {root}（{self.sources['intake']}）を {intake.CONFIG.as_posix()} に記録します。")
+        self.note("ルート配下のフォルダ名と深さは自由で、取り込み DAG が自分のフォルダを作ります。依頼受付の inbox/ とは別経路です。")
+        self.note("索引と処理済みの状態は goalie の内部に持ちます。既存の info-store フォルダは触りません。")
+        self.note(f"取り込み DAG の雛形は {DAG_TEMPLATES / 'intake-crawler.example.yaml'} です（未検証）。")
+        try:
+            current = intake.read_root(self.hub)
+        except ValueError:
+            current = None
 
         def create():
-            for folder in folders:
-                folder.mkdir(parents=True, exist_ok=True)
+            root.mkdir(parents=True, exist_ok=True)
+            if current != root:
+                intake.write_root(self.hub, root)
 
-        return self.configured("information_intake", str(intake), all(p.is_dir() for p in folders), create)
+        return self.configured("information_intake", str(root), root.is_dir() and current == root, create)
 
     @property
     def statemachines(self) -> Path:
@@ -1711,6 +1745,7 @@ def main() -> int:
     obsidian.add_argument("--no-obsidian", action="store_true", help="Obsidian vault の自動検出を無効にする")
     parser.add_argument("--obsidian-wiki-dir", default="llm-wiki", help="vault 内の Wiki フォルダ（既定 llm-wiki）")
     parser.add_argument("--root-dir", help="ローカル設定のルートフォルダ")
+    parser.add_argument("--intake-dir", help="情報インテークのルートフォルダ（既定 <vault>/inbox、vault がなければ <ルート>/info-intake）")
     parser.add_argument("--change-watch-path", help="既存の change-watch 実行ファイルまたは .pyz")
     parser.add_argument("--goalie-path", help="既存の goalie.py またはそのディレクトリ")
     for option in ("hub", "sync-dir", "artifact-dir", "dagu-dir"):

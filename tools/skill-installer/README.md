@@ -26,6 +26,33 @@ python install_external.py --agent kiro --only drawio obsidian   # 絞り込み�
 - Obsidian 公式スキルは Kiro でも `kiro-cli powers install obsidian` ではなくスキルとして入れる（Copilot と同じ中身を `~/.kiro/skills/` へ）。obsidian-cli は Obsidian デスクトップの CLI、defuddle・knap・obsidian-headless はそれぞれの CLI を使う（このスクリプトでは入れない）。
 - 必要なもの: git（無ければ zip で取得）、Node.js（playwright-cli）、uv / pipx / pip のどれか（graphify）。
 
+## 導入済みスキルの外部参照を点検する
+
+```bash
+python install_external.py --audit-refs
+python install_external.py --audit-refs --agent kiro --only obsidian drawio --skip defuddle
+```
+
+既定では Copilot と Kiro の両方で、各ホームの `skills/<スキル名>/` 以下の `*.md` を再帰的に読み取る。
+手動で置いたスキルも対象。`--only` と `--skip` にはスキル名やグループ名を指定できる。
+ファイルの変更、コマンドの実行、ネットワーク通信は行わない。
+
+バッククォートまたはチルダを3個以上並べたフェンス付きコードブロック内だけを調べる。
+誤検知を避けるため、文章とインラインコードは対象外。シェルの簡易解析なので、変数展開や複雑なオプションを含む例では見落としや誤検知があり得る。
+
+監査の限界
+
+- Docker は `latest` 以外のタグを `pinned` と判定する。`stable` や `edge` など、参照先が変わるタグも含む。
+- `yarn`、`pnpm`、`bun`、`go install`、`uv add`、`pip install -r` で指定したファイルの中身、シェルにパイプしない `curl` / `wget` は対象外。
+
+参照ごとに分類、コマンド、対象、スキル名、`skills/` からの相対パスと行番号（継続行は先頭行）を表示し、最後に件数を集計する。
+
+- 終了コード `0` はすべて版固定（`pinned`）、または参照なし。スキル置き場がない場合もその旨を表示して次へ進む。
+- 終了コード `1` は版未固定（`unpinned`）または固定されていない URL 直指定（`url`）が1件以上。
+
+分類は記述形式に基づく。レジストリ上の実在や所有者は確認しないため、未登録の名前かどうか、所有者が替わったかどうかは分からない。
+版固定でも安全性を保証するものではない。
+
 ## Kiro への流用
 
 Kiro は Copilot / Claude Code と同じ Agent Skills 形式（`SKILL.md`）を `~/.kiro/skills/` から読む（[Kiro docs](https://kiro.dev/docs/skills/)）。

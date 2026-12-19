@@ -22,7 +22,7 @@
 - Canvas の出口は「同じセッションの Chat への依頼」と「登録承認の判定依頼」の 2 つまで。Chat が書くのは業務係の `routines/<名前>/`（下書き）だけで、`.statemachine/` への**その場登録はしない**（既存のルール）。
 - 保存先は拡張フォルダの中から、goalie が管理する業務係ワークスペースの下へ移す（[§6.3](#63-保存先を-goalie-の管理下へ移す)）。
 - 正本の置き場所は `tools/goalie/` 配下（案）。wizard が `~/.copilot/extensions/` へ導入する（[§7](#7-配布)）。
-- 構成図（[draw.io](personal-agent.drawio)・[PNG](personal-agent.png)）は、実装が決まるまで更新しない。この設計の流れは [§2](#2-利用の流れ) の mermaid 図で代わりに示す。
+- 構成図（[draw.io](personal-agent.drawio)・[PNG](personal-agent.png)）には、未実装・設計段階の要素は載せていない。この設計の流れは [§2](#2-利用の流れ) の mermaid 図で示す。
 
 ### 1.1 役割の分担
 
