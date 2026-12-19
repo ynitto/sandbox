@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-19T18:30:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-19T20:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-swimlane" name="Obsidian 周りの時系列">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3490" pageHeight="6636" math="0" shadow="0">
       <root>
@@ -319,10 +319,10 @@
         <mxCell id="b60" value="&lt;b&gt;inbox/ 出来事&lt;/b&gt;&lt;br&gt;Teamsなどの Markdown" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="4401" width="250" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b61" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;direction: 返信案" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b61" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;direction: 返信案&lt;br&gt;7日選ばれなければ外す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="4491" width="250" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b62" value="&lt;b&gt;フィードで選び&lt;/b&gt;&lt;br&gt;「提案を作る」" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+        <mxCell id="b62" value="&lt;b&gt;フィードで選び「提案を作る」&lt;/b&gt;&lt;br&gt;要らなければ「見送る」" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=10;spacing=6;" vertex="1" parent="lane-P">
           <mxGeometry x="50" y="4581" width="220" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b63" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;propose: true" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">

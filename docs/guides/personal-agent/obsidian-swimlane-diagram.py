@@ -19,7 +19,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-19T18:30:00+09:00"
+MODIFIED = "2026-12-19T20:00:00+09:00"
 TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
@@ -156,8 +156,8 @@ SCENARIOS = [
         ("毎分", [DAGU(), CALL(), B("G", "goalie obsidian", "出来事をフィードへ\n方向性は規則で（空欄可）", span=3)]),
         ("", [A("V", "G", "file", "ファイル: inbox の\n新着・変化を読む"), B("V", "inbox/ 出来事", "Teamsなどの Markdown")]),
         ("", [A("G", "V", "file", "ファイル: 出来事ノートを作る\n要約・元へのリンク・方向性"),
-              B("V", "feed/ 出来事ノート", "direction: 返信案")]),
-        ("人の都合で", [B("P", "フィードで選び", "「提案を作る」"), A("P", "V", "person", "人:\n保存"),
+              B("V", "feed/ 出来事ノート", "direction: 返信案\n7日選ばれなければ外す")]),
+        ("人の都合で", [B("P", "フィードで選び「提案を作る」", "要らなければ「見送る」"), A("P", "V", "person", "人:\n保存"),
                     B("V", "feed/ 出来事ノート", "propose: true", span=3)]),
         ("次の毎分", [DAGU(), CALL(), B("G", "goalie obsidian", "元の版を固定し\nハブ宛の提案依頼を置く", span=3)]),
         ("", [A("V", "G", "file", "ファイル: propose を読む")]),
