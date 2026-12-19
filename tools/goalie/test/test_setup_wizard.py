@@ -156,6 +156,20 @@ class SetupWizardTests(unittest.TestCase):
             "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
         ):
             self.assertTrue((assets / name).is_file(), name)
+        feed = yaml.safe_load((assets / "feed.base").read_text(encoding="utf-8"))
+        views = {view["name"]: view for view in feed["views"]}
+        for turn in ("あなたの番", "エージェントの番"):
+            self.assertIn(f'"{turn}"', feed["formulas"]["turn"])
+            self.assertEqual(views[turn]["type"], "table")
+            self.assertEqual(views[turn]["filters"]["and"], [f'formula.turn == "{turn}"'])
+            self.assertEqual(views[turn]["sort"], [{"property": "formula.when", "direction": "ASC"}])
+        for fragment in ('category != "出来事"', 'status == "判定待ち"', 'status == "理由待ち"',
+                         'status == "衝突"', 'status == "確認待ち"', 'seen != true',
+                         "replied_at", "seen_at", 'propose_status == "作成中"',
+                         'status == "受付"', 'status == "送信待ち"', 'status == "実行中"'):
+            self.assertIn(fragment, feed["formulas"]["turn"], fragment)
+        self.assertLess(feed["formulas"]["turn"].index('"あなたの番"'),
+                        feed["formulas"]["turn"].index('"エージェントの番"'))
         dag = yaml.safe_load((root / "dagu/agent-cycle.yaml").read_text(encoding="utf-8"))
         steps = {step["name"]: step["with"] for step in dag["steps"]}
         get = steps["get"]

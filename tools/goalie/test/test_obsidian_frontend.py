@@ -41,6 +41,15 @@ class VaultTests(unittest.TestCase):
                 (settings / "plugins" / plugin).mkdir(parents=True)
         return vault, settings
 
+    def test_home_turn_views(self):
+        self.install()
+        home = (self.base / "今日.md").read_text(encoding="utf-8")
+        self.assertIn("![[agent/feed.base#あなたの番]]", home)
+        self.assertIn("![[agent/feed.base#エージェントの番]]", home)
+        self.assertNotIn("![[agent/ideas.base#判定待ち]]", home)
+        self.assertNotIn("![[agent/threads.base#未読]]", home)
+        self.assertNotIn("![[agent/threads.base#動いているもの]]", home)
+
     def test_settings_idempotent(self):
         vault, settings = self.settings_vault()
         ob.save(self.ws / ob.CONFIG, {"folder": "仕事"})
