@@ -358,7 +358,7 @@ Homepage と Commander は、`今日.md` のホーム画面化（[§7.7](#77-今
 
 | ファイル | 内容 |
 |---|---|
-| [`feed.base`](obsidian-frontend/agent/feed.base) | フィード（新着・方向性あり・提案を作っている・提案ができた・出来事・すべて） |
+| [`feed.base`](obsidian-frontend/agent/feed.base) | フィード（新着・方向性あり・提案を作っている・提案ができた・出来事・計測・すべて） |
 | [`ideas.base`](obsidian-frontend/agent/ideas.base) | アイデア（判定待ち・状態別） |
 | [`requests.base`](obsidian-frontend/agent/requests.base) | 依頼の一覧 |
 | [`今日.md`](obsidian-frontend/agent/今日.md) | ホーム画面。依頼・スレッドを始めるボタン、判定待ち・未読・新着・動いているものの埋め込み、期限（Tasks）（§7.7） |

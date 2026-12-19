@@ -291,6 +291,56 @@ class FeedTests(unittest.TestCase):
         rows.append({"received_at": goalie.iso(self.ts)})
         self.assertEqual(goalie.proposal_remaining(config, rows, self.ts), 0)
 
+    def test_stats_for_stage_two_and_three(self):
+        self.prepare()
+        self.item("reply", "秘密の本文", needs_reply=True, title="社外秘の件名")
+        self.item("plain", "ふつうの本文")
+        self.item("copy", "ふつうの本文")   # 同じ内容が別の出来事になった（重複）
+        self.post("t1", "th", "スレッドの本文")
+        self.sync()
+        notes = {ob.Note(p).fields["title"]: p for p in self.events()}
+        self.press(notes["社外秘の件名"], propose=True)
+        self.press(notes["t1"], dismiss=True)
+        self.sync()
+        [job] = self.jobs()
+        self.answer(job)
+        self.sync()
+        [idea] = (self.base / "ideas").glob("*.md")
+        idea.write_text(idea.read_text(encoding="utf-8").replace('decision: ""', "decision: 承認"), encoding="utf-8")
+        self.sync()
+
+        data = fe.stats(self.ws, NOW)
+        self.assertEqual(data["events"], 4)
+        self.assertEqual(data["selection"]["with_direction"], {"events": 1, "picked": 1, "dismissed": 0, "ignored": 0})
+        self.assertEqual(data["selection"]["without_direction"], {"events": 3, "picked": 0, "dismissed": 1, "ignored": 2})
+        self.assertEqual(data["duplicates"], 1)
+        self.assertEqual(data["proposals"], {"approved": 1, "rejected": 0, "pending": 0})
+        self.assertIsNotNone(data["latency_median_sec"])
+        text = fe.describe_stats(data)
+        self.assertIn("方向性あり: 1 件。提案を作る 100%（1/1）", text)
+        self.assertIn("承認率 100%（1/1）", text)
+
+        # 今日.md に埋め込む 1 行の要約。本文や題は出さない。
+        note = ob.Note(self.base / fe.STATS_NOTE)
+        self.assertEqual(note.fields["note_type"], "goalie-feed-stats")
+        self.assertIn("選択率 方向性あり 100%（1/1） / なし 0%（0/3）", note.fields["summary"])
+        for secret in ("秘密", "社外秘", "スレッドの本文", "返信案"):
+            self.assertNotIn(secret, (self.base / fe.STATS_NOTE).read_text(encoding="utf-8"))
+            self.assertNotIn(secret, json.dumps(data, ensure_ascii=False))
+
+        # 期間の外の出来事は数えない。
+        self.assertEqual(fe.stats(self.ws, NOW + dt.timedelta(days=8))["events"], 0)
+
+    def test_stats_command(self):
+        self.prepare()
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(fe.main(["--dir", str(self.ws), "stats", "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["events"], 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(fe.main(["--dir", str(self.ws), "stats", "--days", "0"]), 1)
+
     def test_bad_feed_setting_does_not_stop_requests(self):
         self.prepare()
         config = ob.read(self.ws / ob.CONFIG)
