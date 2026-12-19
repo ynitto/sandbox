@@ -216,3 +216,14 @@ test("outer preserves apostrophes, code, JSON, tables, URLs and prose", () => {
     "https://a.org/f(x)", "彼は「行く」と言った", 'He said "hello"', "a\nb」",
   ]) assert.equal(cleanText(text, "outer"), text);
 });
+
+test("auto and outer keep tags, placeholders and arrows, and unwrap autolinks", () => {
+  for (const action of ["auto", "outer"]) {
+    for (const text of ["<div>", "</div>", "<br/>", "<T>", "<!-- x -->", "{id}", "{foo", "foo}", "->", "<-"]) {
+      assert.equal(cleanText(text, action), text, `${action}: ${text}`);
+    }
+    assert.equal(cleanText("<https://example.com/a>", action), "https://example.com/a");
+    assert.equal(cleanText("<user@example.com>", action), "user@example.com");
+    assert.equal(cleanText('"<div>"', action), "<div>");
+  }
+});

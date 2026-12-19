@@ -119,6 +119,8 @@ function trimRight(line, spaces) {
 
 const OPEN = "\"'`“‘「『([{<（【";
 const CLOSE = "\"'`”’」』)]}>）】";
+// "<https://…>" and "<name@host>" as in Markdown and mail headers.
+const AUTOLINK = /^(?:[a-z][\w+.-]*:[^\s<>]+|[^\s@<>]+@[^\s@<>]+)$/i;
 
 function trimOuter(text, table) {
   const spaces = table ? " 　" : " \t　";
@@ -137,8 +139,12 @@ function trimOuter(text, table) {
     if (value.startsWith("```") || value.endsWith("```")) break;
     const paired = left >= 0 && left === right;
     if (value.includes("\n") && (!paired || "([{<（`".includes(first))) break;
+    // Braces and angle brackets are code, a template or a tag rather than quoting, except around an autolink.
+    if ("{}<>".includes(first) || "{}<>".includes(last)) {
+      if (!paired || first === "{" || !AUTOLINK.test(value.slice(1, -1))) break;
+    }
     if (paired) {
-      if (first === "[" || first === "{") {
+      if (first === "[") {
         try {
           JSON.parse(value);
           break;
