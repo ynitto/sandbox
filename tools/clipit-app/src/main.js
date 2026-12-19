@@ -23,6 +23,7 @@ const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
 const { existingPaths, readTextFile } = require("./file-clip");
 const { hasSecret } = require("./mask");
 const { generateCommandValue } = require("./one-step-text");
+const { MAX_IMAGE_PAIR_SIDE, MAX_IMAGE_PAIR_BASE64, pickKind } = require("./image-pair");
 const { processImage } = require("./one-step-image");
 const { textHtml, quoteHtml, imageFileName } = require("./paste-forms");
 const { SHORTCUT_ACTIONS, isValidAccelerator, shortcutLabel } = require("./shortcuts");
@@ -566,6 +567,27 @@ function start() {
       const image = nativeImage.createFromPath(file);
       if (image.isEmpty()) throw new Error("画像ファイルを読み込めません。");
       return image.toPNG().toString("base64");
+    });
+    handle("clips:copy-image-pair", async ({ ids, pngBase64 }) => {
+      if (!Array.isArray(ids) || ids.length !== 2 || ids[0] === ids[1] ||
+          !ids.every((id) => typeof id === "string" && pickKind(clipById(id)) === "image")) {
+        throw new Error("画像を2枚選んでください。");
+      }
+      if (typeof pngBase64 !== "string" || pngBase64.length > MAX_IMAGE_PAIR_BASE64) {
+        throw new Error("合成した画像が大きすぎます。");
+      }
+      const png = Buffer.from(pngBase64, "base64");
+      const header = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+      if (png.length < 33 || !png.subarray(0, 16).equals(header)) throw new Error("PNG 画像を読み込めません。");
+      const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
+      if (!width || !height || width > MAX_IMAGE_PAIR_SIDE || height > MAX_IMAGE_PAIR_SIDE) {
+        throw new Error("合成した画像のサイズが無効です。");
+      }
+      const image = nativeImage.createFromBuffer(png);
+      const size = image.getSize();
+      if (image.isEmpty() || size.width !== width || size.height !== height) throw new Error("PNG 画像を読み込めません。");
+      // Copy only. The monitor recognizes this write; neither source nor history is modified.
+      await writeClipboard(null, image);
     });
     handle("clips:annotate", ({ id }) => openAnnotation(id));
     handle("clips:thumbnail", ({ id }) => {

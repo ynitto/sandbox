@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("clipit", {
   },
   addText: (text) => ipcRenderer.invoke("clips:add-text", { text }),
   addImage: (pngBase64) => ipcRenderer.invoke("clips:add-image", { pngBase64 }),
+  copyImagePair: (ids, pngBase64) => ipcRenderer.invoke("clips:copy-image-pair", { ids, pngBase64 }),
   getImage: (id) => ipcRenderer.invoke("clips:image", { id }),
   getThumbnail: (id) => ipcRenderer.invoke("clips:thumbnail", { id }),
   annotate: (id) => ipcRenderer.invoke("clips:annotate", { id }),

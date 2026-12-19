@@ -13,6 +13,7 @@
   <script defer src="../search.js"></script>
   <script defer src="../diff.js"></script>
   <script defer src="../select-copy.js"></script>
+  <script defer src="../image-pair.js"></script>
   <script defer src="../shortcuts.js"></script>
   <script defer src="renderer.js"></script>
 </head>
@@ -93,7 +94,7 @@
           <button id="delete-clip" class="destructive">削除</button>
         </div>
       </div>
-      <p id="history-hint" class="sr-only">Enterで貼り付け、F2で編集します。Shift+上下キーで複数選べます。</p>
+      <p id="history-hint" class="sr-only">Enterで貼り付け、F2で編集します。Shift+上下キーで複数選べます。画像2枚を選んだ場合はEnterで並べてコピーします。</p>
       <div id="details" hidden>
         <div id="preview" tabindex="0" aria-label="プレビュー"></div>
         <form id="tag-form" class="row" hidden>

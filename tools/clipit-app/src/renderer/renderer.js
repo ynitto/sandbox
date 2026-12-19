@@ -290,6 +290,10 @@ function selectedClip() {
   return visibleClips.find((clip) => clip.id === selectedId);
 }
 
+function pickedImages() {
+  return picked.length === 2 && pickKind(clips.find((clip) => clip.id === picked[0])) === "image";
+}
+
 function pickedTexts() {
   return picked.map((id) => clips.find((clip) => clip.id === id).text);
 }
@@ -328,15 +332,20 @@ function extractedStep(text) {
 function updateActions() {
   const clip = selectedClip();
   const several = picked.length > 0;
+  const pair = pickedImages();
   byId("quick-actions").hidden = !clip && !several;
   const isText = clip?.kind === "text" && !several;
   const isFile = clip?.kind === "file" && !several;
   // A copied image file offers what a copied image does.
   const isImage = (clip?.kind === "image" || (isFile && clip.fileType === "image")) && !several;
-  byId("paste-clip").textContent = several ? `${picked.length}件を貼り付け` : "貼り付け";
+  const primary = byId("paste-clip");
+  primary.textContent = pair ? "並べてコピー" : several ? `${picked.length}件を貼り付け` : "貼り付け";
+  primary.title = pair ? "1枚目を左（前）、2枚目を右（後）に並べてコピー（Enter）" :
+    "選択中のコピーを貼り付け（Enter）。Ctrl/⌘+クリックで複数選択";
+  primary.disabled = pair && running.has("image-pair");
   byId("edit-clip").hidden = several || (isFile && !isImage);
   byId("clip-more-button").hidden = several;
-  for (const id of ["clean-button", "prompt-button"]) byId(id).hidden = !isText && !several;
+  for (const id of ["clean-button", "prompt-button"]) byId(id).hidden = !isText && (!several || pair);
   for (const id of ["translate", "quick-note", "formats-button"]) byId(id).hidden = !isText;
   byId("forget").hidden = !isText || !clip.secret;
   for (const id of ["forget", "qr", "trim"]) byId(id).disabled = running.has(id);
@@ -347,9 +356,9 @@ function updateActions() {
   byId("show-file").hidden = byId("copy-file-name").hidden = !isFile;
   byId("quick-note").disabled = byId("editor-note").disabled = savingNotes;
   byId("formats-button").disabled = !byId("output-format").options.length;
-  byId("paste-in-order").hidden = !several;
-  byId("compare-clips").hidden = picked.length !== 2;
-  byId("report-selected").hidden = !several;
+  byId("paste-in-order").hidden = !several || pair;
+  byId("compare-clips").hidden = picked.length !== 2 || pair;
+  byId("report-selected").hidden = !several || pair;
   byId("report-clip").hidden = !isText;
   byId("paste-items").hidden = !isText || !/\S[ ]*[\t\r\n]+[ ]*\S/.test(clip.text);
   const link = isText && cleanLink(clip.text);
@@ -405,7 +414,7 @@ function selectClip(id, scroll = false, explicit = false) {
     const order = picked.indexOf(row.dataset.id) + 1;
     const selected = picked.length ? order > 0 : row.dataset.id === id;
     const heading = row.firstElementChild;
-    if (order) heading.dataset.pick = order;
+    if (order) heading.dataset.pick = pickedImages() ? (order === 1 ? "1 前" : "2 後") : order;
     else delete heading.dataset.pick;
     row.setAttribute("aria-selected", selected);
     if (row.dataset.id === id && scroll) row.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -416,7 +425,7 @@ function selectClip(id, scroll = false, explicit = false) {
   const clip = selectedClip();
   const previewKey = (clip?.kind === "image" || clip?.fileType === "image") && !picked.length ? clip.id : null;
   if (!details.hidden && (previewKey !== preview.dataset.image || !previewKey)) {
-    preview.textContent = picked.length ? pickedTexts().join("\n\n") : clip?.kind === "text" ? clip.text :
+    preview.textContent = picked.length ? (pickedImages() ? "1 前（左）・2 後（右）" : pickedTexts().join("\n\n")) : clip?.kind === "text" ? clip.text :
       clip?.kind === "file" && !previewKey ? clip.path : "";
     preview.dataset.image = previewKey ?? "";
     details.classList.toggle("image-details", Boolean(previewKey));
@@ -433,14 +442,23 @@ function selectClip(id, scroll = false, explicit = false) {
   if (clip && (changed || explicit)) void offerMath(clip, "選択したコピー", explicit);
 }
 
-// Ctrl+click starts from the selected text and adds or removes one at a time.
+// Ctrl/⌘+click starts from the selected card of the same kind.
 function togglePick(clip, scroll = false) {
-  if (clip.kind !== "text") return status("まとめて貼り付けられるのはテキストだけです。");
+  const kind = pickKind(clip);
+  if (!kind) return status("複数選べるのはテキストか画像です。");
   const current = selectedClip();
-  const ids = picked.length ? picked : current?.kind === "text" ? [current.id] : [];
+  if (picked.length && pickKind(clips.find(({ id }) => id === picked[0])) !== kind) {
+    return status("テキストと画像は別々に選んでください。");
+  }
+  const ids = picked.length ? picked : pickKind(current) === kind ? [current.id] : [];
+  if (kind === "image" && ids.length === 2 && !ids.includes(clip.id)) {
+    return status("並べる画像は2枚までです。入れ替えるには1枚を選択解除してください。");
+  }
+  selectionCopy.cancel();
   const next = ids.includes(clip.id) && ids.length > 1 ? ids.filter((id) => id !== clip.id) : [...new Set([...ids, clip.id])];
   picked = next.length > 1 ? next : [];
   selectClip(next.includes(clip.id) ? clip.id : next.at(-1), scroll);
+  if (kind === "image" && picked.length) status("1枚目が左（前）、2枚目が右（後）です。");
 }
 
 function renderHistory(preferredId = selectedId) {
@@ -457,6 +475,9 @@ function renderHistory(preferredId = selectedId) {
   visibleClips = searchClips(ordered, byId("search").value).filter((clip) =>
     !tags.value || clip.tags.includes(tags.value),
   ).sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+
+  // Both images must remain visible so the before/after badges match what will be copied.
+  if (pickedImages() && !picked.every((id) => visibleClips.some((clip) => clip.id === id))) picked = [];
 
   thumbnails.disconnect();
   historyList.replaceChildren();
@@ -532,7 +553,7 @@ historyList.addEventListener("wheel", (event) => {
 
 function performHistoryKey(event) {
   if (event.isComposing || event.keyCode === 229 || event.altKey) return;
-  const hasText = picked.length > 0 || selectedClip()?.kind === "text";
+  const hasText = !pickedImages() && (picked.length > 0 || selectedClip()?.kind === "text");
   if (event.ctrlKey || event.metaKey) {
     if (event.key === "Enter" && !event.shiftKey && hasText) void perform(repeatEdit)(event);
     return;
@@ -725,6 +746,31 @@ function compareClips() {
 }
 
 async function pasteSelected() {
+  if (pickedImages()) {
+    if (running.has("image-pair")) return;
+    const ids = picked.slice();
+    running.add("image-pair");
+    updateActions();
+    try {
+      const images = await Promise.all(ids.map(async (id) => {
+        const image = new Image();
+        image.src = await imageSource(id);
+        try { await image.decode(); }
+        catch { throw new Error("画像を読み込めませんでした。"); }
+        return image;
+      }));
+      // Do not copy a stale pair if the selection changed while the images were loading.
+      if (!ids.every((id, index) => picked[index] === id)) return;
+      const output = document.createElement("canvas");
+      drawImagePair(output, images);
+      await request(api.copyImagePair(ids, output.toDataURL("image/png").split(",")[1]));
+      status(`画像を並べてコピーしました。${/Mac/.test(navigator.platform) ? "⌘V" : "Ctrl+V"} で貼り付けられます。`);
+    } finally {
+      running.delete("image-pair");
+      updateActions();
+    }
+    return;
+  }
   if (picked.length) return editOrPaste({});
   const result = await request(api.paste(selectedId));
   if (result?.copiedOnly) status(result.message);
