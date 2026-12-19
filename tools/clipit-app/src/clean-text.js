@@ -9,6 +9,7 @@ const CLEANERS = Object.freeze([
   { id: "rich", label: "書式付きにする" },
   { id: "emphasis", label: "強調だけ外す" },
   { id: "indent", label: "インデントをそろえる" },
+  { id: "blank-lines", label: "空行を取り除く" },
   { id: "join", label: "改行をつなげる" },
   { id: "comma", label: "カンマでつなげる" },
   { id: "quote", label: "引用にする" },
@@ -186,11 +187,34 @@ function trimOuterOnly(text) {
   }
 }
 
+// Keep the first line ending in a run; never join adjacent lines of actual content.
+function removeBlankLines(text, table = /\S[ ]*\t/.test(text)) {
+  const parts = text.split(/(\r\n|\n|\r)/);
+  const blank = table ? /^[ \u3000]*$/ : /^[ \t\u3000]*$/;
+  const result = [];
+  let fence = null;
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i], ending = parts[i + 1];
+    const mark = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
+    } else if (mark && !(mark[1][0] === "`" && mark[2].includes("`"))) {
+      fence = mark[1];
+    } else if (i && ending && blank.test(line)) {
+      continue;
+    }
+    result.push(line, ending ?? "");
+  }
+  return result.join("");
+}
+
 function tidySpace(text, auto = false) {
   // Tabs between cells make a table, where leading and trailing tabs are empty cells.
   const table = /\S[ ]*\t/.test(text);
   const lines = text.split("\n").map((line) => trimRight(line, table ? " " : " \t"));
-  const result = (table ? lines : dedent(lines)).join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+  const joined = (table ? lines : dedent(lines)).join("\n");
+  const result = (auto ? removeBlankLines(joined, table) : joined.replace(/\n{3,}/g, "\n\n"))
+    .replace(/^\n+|\n+$/g, "");
   return auto ? trimOuter(result, table && lines.length > 1) : result;
 }
 
@@ -303,6 +327,7 @@ const ACTIONS = {
   rich: (text) => tidySpace(removeLeftovers(removeInvisible(text))),
   emphasis: removeEmphasis,
   indent: alignIndent,
+  "blank-lines": removeBlankLines,
   join: joinLines,
   comma: (text) => text.split(/[\t\n]/).map((item) => item.trim()).filter(Boolean).join(", "),
   quote: (text) => text.replace(/^\n+|\s+$/g, "").split("\n").map((line) => line.trim() ? "> " + line : ">").join("\n"),
@@ -319,6 +344,8 @@ function cleanText(text, id) {
   if (!Object.hasOwn(ACTIONS, id)) throw new Error("整え方が不明です。");
   if (text.includes("\0")) throw new Error("整えられるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("テキストが大きすぎます。");
+  // This action changes only the empty lines, including in text with mixed line endings.
+  if (id === "blank-lines") return ACTIONS[id](text);
   const result = ACTIONS[id](text.replaceAll("\r\n", "\n"));
   return text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
 }

@@ -32,9 +32,9 @@ test("symbols that carry meaning are kept", () => {
 
 test("the default clean-up fixes spacing and leftovers but keeps the structure", () => {
   check("auto", [
-    ["\n    def f():\n        return 1  \n\n\n\n    f()\n", "def f():\n    return 1\n\nf()"],
+    ["\n    def f():\n        return 1  \n\n\n\n    f()\n", "def f():\n    return 1\nf()"],
     ["a​b c﻿", "ab c"],
-    ["# 見出し\n\n- **項目**\n  - 子", "# 見出し\n\n- 項目\n  - 子"],
+    ["# 見出し\n\n- **項目**\n  - 子", "# 見出し\n- 項目\n  - 子"],
     ["結論です。:contentReference[oaicite:1]{index=1} 次【12†source】 citeturn0search0", "結論です。 次"],
     ["https://a.com/?utm_source=chatgpt.com https://a.com/?utm_source=chatgpt.com&b=1 https://a.com/?b=1&utm_source=openai",
       "https://a.com/ https://a.com/?b=1 https://a.com/?b=1"],
@@ -226,4 +226,37 @@ test("auto and outer keep tags, placeholders and arrows, and unwrap autolinks", 
     assert.equal(cleanText("<user@example.com>", action), "user@example.com");
     assert.equal(cleanText('"<div>"', action), "<div>");
   }
+});
+
+test("blank-line button compresses runs but keeps content and exact line endings", () => {
+  assert.ok(CLEANERS.some(({ id, label }) => id === "blank-lines" && label === "空行を取り除く"));
+  check("blank-lines", [
+    ["行1\n\n\n行2", "行1\n行2"],
+    ["\r\n\r\n  行1  \r\n \t　\r\n行2\r\n\r\n", "\r\n  行1  \r\n行2\r\n"],
+    ["x\r\ry\r", "x\ry\r"],
+    ["x\r\n\ny\nz", "x\r\ny\nz"],
+    ["x\r\ny\r\n", "x\r\ny\r\n"],
+    ["alpha  \n  beta\n", "alpha  \n  beta\n"],
+    ["左\t右\n\t\n\n1\t2", "左\t右\n\t\n1\t2"],
+    ["", ""],
+  ]);
+});
+
+test("manual and automatic blank-line removal keep fenced code and empty TSV rows", () => {
+  for (const action of ["auto", "blank-lines"]) {
+    check(action, [
+      ["前\n\n````js\na();\n\n\n```\n\nb();\n````\n\n後", "前\n````js\na();\n\n\n```\n\nb();\n````\n後"],
+      ["前\n\n~~~\na\n\nb", "前\n~~~\na\n\nb"],
+      ["前\n\n```py\n````\n\n後", "前\n```py\n````\n後"],
+      ["左\t右\r\n\t\r\n\r\n1\t2", "左\t右\r\n\t\r\n1\t2"],
+    ]);
+  }
+});
+
+test("auto detects blank spaces without requiring other cleanup", () => {
+  check("auto", [
+    ["一行目\r\n\r\n二行目", "一行目\r\n二行目"],
+    ["A\n \t　\nB\nC", "A\nB\nC"],
+    ["A\nB", "A\nB"],
+  ]);
 });
