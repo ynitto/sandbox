@@ -43,13 +43,13 @@ class SetupWizardTests(unittest.TestCase):
         self.report = self.hub / "setup-report.md"
         self.state = self.box / "setup-state.json"
 
-    def invoke(self, *options, answers=""):
-        return self.run_wizard(*options, answers=answers).stdout
+    def invoke(self, *options, answers="", check=True):
+        return self.run_wizard(*options, answers=answers, check=check).stdout
 
-    def run_wizard(self, *options, answers=""):
+    def run_wizard(self, *options, answers="", check=True):
         return subprocess.run(
             [sys.executable, "-B", str(WIZARD), "--root-dir", str(self.root), "--hub", str(self.hub), *options],
-            input=answers, capture_output=True, encoding="utf-8", check=True,
+            input=answers, capture_output=True, encoding="utf-8", check=check,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
 
@@ -179,15 +179,14 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         binary = self.root / "tools/change-watch" / ("change-watch.pyz" if os.name == "nt" else "change-watch")
         binary.write_bytes(b"already installed")
-        module = self.root / "tools/goalie/runner.py"
-        module.write_bytes(module.read_bytes() + b"\n# local edit\n")
-        original = module.read_bytes()
         config = self.root / "change-watch/change-watch.yaml"
         config.write_bytes(b"\xffcustom")
         report = self.report.read_bytes()
-        self.invoke("--yes", "--sync-dir", str(self.sync))
+        output = self.invoke("--yes", "--sync-dir", str(self.sync))
         self.assertEqual(binary.read_bytes(), b"already installed")
-        self.assertEqual(module.read_bytes(), original)
+        self.assertIn("既存のモジュールを再利用します", output)
+        self.assertNotIn("モジュールを新しい内容に更新", output)
+        self.assertNotIn("初期設定用ファイルを新しい内容に更新", output)
         self.assertEqual(config.read_bytes(), b"\xffcustom")
         self.assertEqual(self.report.read_bytes(), report)
         draft = config.with_name(config.name + ".new")
@@ -196,6 +195,40 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn(self.sync.as_posix(), report_draft.read_text(encoding="utf-8"))
         self.invoke("--yes")
         self.assertFalse(config.with_name(config.name + ".2.new").exists())
+
+    def test_replay_refreshes_stale_goalie_modules_and_assets(self):
+        self.invoke("--yes")
+        installed = self.root / "tools/goalie"
+        module = installed / "runner.py"
+        asset = installed / "setup_assets/obsidian-agent/templates/スレッド.md"
+        # リンク越しには書き込まない（リンク先は利用者の持ち物として、古くてもそのまま使う）。
+        linked = installed / "job_token.py"
+        link_target = self.root / "outside.py"
+        outside = linked.read_bytes() + b"\n# outside\n"
+        link_target.write_bytes(outside)
+        linked.unlink()
+        linked.symlink_to(link_target)
+        module.write_bytes(b"# old runner\n")
+        asset.write_bytes(b"old thread template\n")
+        before = self.snapshot()
+        for mode, status in (("--check", "未設定"), ("--dry-run", "実行予定")):
+            # --check は未設定があると終了コード 1 になる。
+            output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync), check=False)
+            self.assertIn(f"2. goalie（{status}）", output)
+            self.assertIn(f"モジュールを新しい内容に更新します ({module})", output)
+            self.assertIn(f"初期設定用ファイルを新しい内容に更新します ({asset})", output)
+            self.assertNotIn(f"更新します ({linked})", output)
+            self.assertEqual(self.snapshot(), before)
+        output = self.invoke("--yes", "--sync-dir", str(self.sync))
+        self.assertIn(f"モジュールを新しい内容に更新しました ({module})", output)
+        self.assertIn(f"初期設定用ファイルを新しい内容に更新しました ({asset})", output)
+        self.assertEqual(module.read_bytes(), (WIZARD.parent / "runner.py").read_bytes())
+        self.assertEqual(asset.read_bytes(), (WIZARD.parent / asset.relative_to(installed)).read_bytes())
+        self.assertNotIn(f"更新しました ({linked})", output)
+        self.assertTrue(linked.is_symlink())
+        self.assertEqual(link_target.read_bytes(), outside)
+        self.assertEqual(list(installed.glob("*.tmp")), [])
+        self.assertIn("2. goalie（済）", self.invoke("--check", "--yes", "--sync-dir", str(self.sync)))
 
     def test_existing_tool_paths_are_used_and_resumed(self):
         root = self.root / "deployment"
@@ -754,7 +787,8 @@ def ensure_box(box):
 
     def test_read_only_modes_leave_new_and_existing_installations_untouched(self):
         for mode in ("--check", "--dry-run"):
-            output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync))
+            # --check は未設定があると終了コード 1 になる。
+            output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync), check=False)
             self.assertIn("初期設定レポート", output)
             status = "未設定" if mode == "--check" else "実行予定"
             self.assertIn(f"スキルのインストール（{status}）", output)
