@@ -753,5 +753,25 @@ for (const available of [true, false]) {
       assert.deepEqual((await api.getState()).shortcuts, { generate: "F9" });
       assert.deepEqual([...actionKeys.keys()], ["F9"]);
     });
+
+    if (available) await t.test("blank-line cleanup is offered for manual use and works through auto paste", async () => {
+      helperAvailable = true;
+      helperError = undefined;
+      const original = "先頭\r\n\r\n  末尾";
+      const clip = await api.addText(original);
+      const { cleaners } = await api.listTools();
+      assert.ok(cleaners.some(({ id, label }) => id === "blank-lines" && label === "空行を取り除く"));
+      assert.equal(await api.editText(original, { cleaner: "blank-lines" }), "先頭\r\n  末尾");
+      await api.paste(clip.id, { cleaner: "blank-lines" });
+      assert.equal(committedText, "先頭\r\n  末尾");
+      assert.ok((await api.getState()).clips.some(({ id, text }) => id === clip.id && text === original));
+
+      visible = false;
+      text = "行A\n \n\n行B";
+      await cleanPaste();
+      assert.equal(committedText, "行A\n行B");
+      assert.equal(visible, false);
+      helperAvailable = false;
+    });
   });
 }
