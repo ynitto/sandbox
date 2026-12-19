@@ -421,7 +421,7 @@
         <mxCell id="b85" value="&lt;b&gt;Dagu 取り込みDAG&lt;/b&gt;&lt;br&gt;アダプタは各自" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
           <mxGeometry x="45" y="6463" width="210" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b86" value="&lt;b&gt;intake.py write&lt;/b&gt;&lt;br&gt;同じ入力なら書かない&lt;br&gt;変わったら上書き" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+        <mxCell id="b86" value="&lt;b&gt;intake.py write&lt;/b&gt;&lt;br&gt;同じ入力なら書かない&lt;br&gt;本文が同じなら印を残す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="6463" width="290" height="162" as="geometry" />
         </mxCell>
         <mxCell id="b87" value="&lt;b&gt;inbox/ 投稿.md&lt;/b&gt;&lt;br&gt;status: open" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">

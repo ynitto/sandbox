@@ -193,7 +193,7 @@ SCENARIOS = [
     ]),
     ("（7）inbox のファイルの一生 — goalie は inbox・出来事ノート・原文の写しを消さない。期限で消えるのはハブの台帳の行と方向性だけ", [
         ("取り込みごと", [B("D", "Dagu 取り込みDAG", "アダプタは各自", kind="autonomous"), CALL(),
-                     B("G", "intake.py write", "同じ入力なら書かない\n変わったら上書き", span=2)]),
+                     B("G", "intake.py write", "同じ入力なら書かない\n本文が同じなら印を残す", span=2)]),
         ("", [A("G", "V", "file", "ファイル: 1件1ファイルを\n作る・上書きする"),
               B("V", "inbox/ 投稿.md", "status: open")]),
         ("15分ごと", [B("D", "Dagu 印付け", "15分ごと", kind="autonomous"), CALL(),

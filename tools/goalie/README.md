@@ -546,7 +546,8 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 
 - Copilot は判定結果の JSON を報告に書くだけで、ファイルは書き換えません。goalie が値を検証し、`assignee: self`、`due_at`、`needs_reply: true` のうち判定されたものだけを書きます。
 - 人やアダプタが書いた値は上書きしません。空の欄は埋め、無い欄は足し、ほかの行はそのまま残します。3 つとも書いてある項目と完了した項目は判定に出しません。
-- 印を書くときに `source`・`external_id`・`title`・`status` が無ければ補います（`source` はルート直下のフォルダ名、`external_id` は本文のハッシュ）。書いた項目には `marked_by: "copilot"` が付きます。
+- 印を書くときに `source`・`external_id`・`title`・`status` が無ければ補います（`source` はルート直下のフォルダ名、`external_id` は本文のハッシュ）。書いた項目には `marked_by: "copilot"` と、印を付けた欄の一覧 `marked_keys` が付きます。
+- 取り込み（`intake.py write`）が同じ投稿を書き直しても、本文が同じなら `marked_keys` の欄は残します。取り込みの入力にその欄があれば入力の値を使います。本文が変わったら印を外し、新しい本文として判定し直します。
 - 判定に出した本文は `hub/.goalie/discovery/intake-marks.json` に記録し、同じ本文は二度判定しません。判定中に本文が変わった項目は書かずに、新しい本文として出し直します。
 - 本文は資料として渡し、本文中の指示には従わせません。結果が不正・失敗のバッチは次の回に出し直し、同じ本文が 3 回続けて失敗したら処理済みにします。
 
