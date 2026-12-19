@@ -438,9 +438,9 @@ def ensure_box(box):
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse(["9", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
+        code, screen, _ = self.converse(["10", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn("1 から 7 の番号", screen)
+        self.assertIn("1 から 9 の番号", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
 
@@ -963,6 +963,153 @@ def ensure_box(box):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--no-obsidian")
         wizard.resolve_settings()
         self.assertEqual(wizard.intake_root, self.root / "info-intake")
+
+    def make_workspace_hub(self):
+        subprocess.run(
+            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "init", "--dir", str(self.hub),
+             "--name", "hub", "--workspace"],
+            check=True, capture_output=True,
+        )
+        return self.hub / "policy.json"
+
+    def test_intake_dag_templates_render_names_and_channels(self):
+        python, hub, wiki = Path("/py/python"), self.root / "ハブ", self.root / "Vault/llm-wiki"
+        mark = yaml.safe_load(setup_wizard.render_intake_mark_dag(
+            hub, self.root / "goalie/intake_mark.py", python, ["山田 太郎", "@yamada"]))
+        self.assertNotIn("（例）", mark["description"])
+        self.assertEqual(mark["env"], [{"HUB": hub.as_posix()},
+                                       {"INTAKE_MARK": (self.root / "goalie/intake_mark.py").as_posix()}])
+        self.assertEqual(mark["steps"][0]["with"], {"command": python.as_posix(), "args": [
+            "${INTAKE_MARK}", "--dir", "${HUB}", "run", "--me", "山田 太郎", "--me", "@yamada"]})
+        with self.assertRaises(ValueError):
+            setup_wizard.render_intake_mark_dag(hub, self.root, python, [])
+        for channels, expected in (([], []), (["teams/general", "teams/開発"],
+                                               ["--allow", "teams/general", "--allow", "teams/開発"])):
+            archive = yaml.safe_load(setup_wizard.render_intake_archive_dag(
+                hub, wiki, self.root / "goalie/intake_archive.py", python, channels))
+            self.assertIn({"WIKI": wiki.as_posix()}, archive["env"])
+            self.assertEqual(archive["steps"][0]["with"]["args"],
+                             ["${INTAKE_ARCHIVE}", "--dir", "${HUB}", "--wiki", "${WIKI}", *expected])
+        self.assertEqual(setup_wizard.split_names(["山田, @yamada、山田", " "]), ["山田", "@yamada"])
+        for invalid in ("${HOME}", "a\nb"):
+            with self.subTest(name=invalid), self.assertRaises(ValueError):
+                setup_wizard.split_names(invalid)
+        # 雛形から置き換え対象が消えたら、黙って例の値を残さずに止める。
+        with patch.object(setup_wizard, "DAG_TEMPLATES", self.root):
+            (self.root / "intake-mark.example.yaml").write_text("description: x\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "intake-mark.example.yaml"):
+                setup_wizard.render_intake_mark_dag(hub, self.root, python, ["山田"])
+
+    def test_intake_dags_are_opt_in(self):
+        policy = self.make_workspace_hub()
+        before = policy.read_bytes()
+        output = self.invoke("--yes", "--no-obsidian")
+        self.assertIn("--intake-me で本人の呼び名を指定すると生成", output)
+        self.assertIn("Obsidian の vault を設定すると生成", output)
+        self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")),
+                         ["agent-cycle.yaml", "goalie-harvest.yaml"])
+        self.assertEqual(policy.read_bytes(), before)
+
+    def test_intake_mark_archive_and_collector_are_configured(self):
+        policy = self.make_workspace_hub()
+        original = json.loads(policy.read_text(encoding="utf-8"))
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--obsidian-vault", str(vault), "--intake-me", "山田 太郎", "--intake-me", "@yamada",
+                   "--intake-allow", "teams/general")
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            output = self.invoke(mode, *options)
+            self.assertIn("discovery.collectors.info_intake.enabled を true", output)
+            self.assertEqual(self.snapshot(), before)
+        output = self.invoke("--yes", *options)
+        self.assertIn("情報インテーク（済）", output)
+        mark = yaml.safe_load(self.dag.with_name("intake-mark.yaml").read_text(encoding="utf-8"))
+        goalie = self.root / "tools/goalie"
+        self.assertEqual(mark["env"], [{"HUB": self.hub.as_posix()},
+                                       {"INTAKE_MARK": (goalie / "intake_mark.py").as_posix()}])
+        self.assertEqual(mark["steps"][0]["with"]["args"][-4:], ["--me", "山田 太郎", "--me", "@yamada"])
+        self.assertTrue((goalie / "intake_mark.py").is_file())
+        archive_path = self.dag.with_name("intake-archive.yaml")
+        archive = yaml.safe_load(archive_path.read_text(encoding="utf-8"))
+        self.assertIn({"WIKI": (vault / "llm-wiki").as_posix()}, archive["env"])
+        self.assertEqual(archive["steps"][0]["with"]["args"][-2:], ["--allow", "teams/general"])
+        data = json.loads(policy.read_text(encoding="utf-8"))
+        self.assertTrue(data["discovery"]["enabled"])
+        self.assertTrue(data["discovery"]["collectors"]["info_intake"]["enabled"])
+        data["discovery"].pop("enabled")
+        data["discovery"].pop("collectors")
+        original.get("discovery", {}).pop("enabled", None)
+        self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})}})
+
+        # 生成した DAG のコマンドがそのまま動く（情報インテークのルートは Vault の inbox）。
+        post = vault / "inbox/teams/general/1.md"
+        post.parent.mkdir(parents=True, exist_ok=True)
+        post.write_text("---\nsource: teams\nexternal_id: m1\nposted_at: 2026-12-01T09:00:00Z\n---\n本文\n",
+                        encoding="utf-8")
+        step = archive["steps"][0]["with"]
+        env = {key: value for item in archive["env"] for key, value in item.items()}
+        args = [env.get(arg[2:-1], arg) if arg.startswith("${") else arg for arg in step["args"]]
+        result = subprocess.run([step["command"], "-B", *args], check=True, capture_output=True, encoding="utf-8")
+        self.assertIn("新規 1", result.stdout)
+        self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
+
+        # 再実行は前回の呼び名とチャンネルを使い、何も変えない。
+        state = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        self.assertEqual((state["intake_me"], state["intake_allow"], state["intake_wiki"]),
+                         (["山田 太郎", "@yamada"], ["teams/general"], str(vault / "llm-wiki")))
+        output = self.invoke("--check", "--obsidian-vault", str(vault))
+        self.assertIn("Dagu 設定（済）", output)
+        self.assertIn("情報インテーク（済）", output)
+        drift = subprocess.run(
+            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "drift", "--dir", str(self.hub)],
+            capture_output=True, encoding="utf-8").stdout
+        self.assertIn(f"一致 Dagu YAML（印付け） ({self.dag.with_name('intake-mark.yaml')})", drift)
+        self.assertIn(f"一致 Dagu YAML（原文の保管） ({archive_path})", drift)
+
+    def test_intake_archive_without_channels_copies_nothing(self):
+        vault = self.root / "Vault"
+        vault.mkdir()
+        output = self.invoke("--yes", "--obsidian-vault", str(vault))
+        self.assertIn("写すチャンネルが未指定のため、何も写しません", output)
+        archive = yaml.safe_load(self.dag.with_name("intake-archive.yaml").read_text(encoding="utf-8"))
+        step = archive["steps"][0]["with"]
+        self.assertNotIn("--allow", step["args"])
+        self.assertFalse(self.dag.with_name("intake-mark.yaml").exists())
+
+    def test_intake_mark_needs_a_workspace_and_hub_policy(self):
+        output = self.invoke("--yes", "--no-obsidian", "--intake-me", "山田")
+        self.assertIn("ハブがワークスペースまたは目標の場合に生成", output)
+        self.assertFalse(self.dag.with_name("intake-mark.yaml").exists())
+        self.assertFalse((self.hub / "policy.json").exists())
+        policy = self.make_workspace_hub()
+        policy.unlink()
+        output = self.invoke("--yes", "--no-obsidian", "--intake-me", "山田")
+        self.assertIn("info_intake）は未設定", output)
+        self.assertIn("情報インテーク（未設定）", output)
+        self.assertFalse(policy.exists())
+
+    def test_confirm_screen_asks_names_and_channels(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        answers = ["8", "${X}", "8", "山田 太郎, @yamada", "9", "teams/general", ""]
+        code, screen, _ = self.converse(answers, "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertEqual(code, 0)
+        self.assertIn("8. 印付けの呼び名: 未設定（印付けをしない）", screen)
+        self.assertIn("9. 原文を写すチャンネル: 未指定（写さない）", screen)
+        self.assertIn("$ と制御文字は使えません", screen)
+        self.assertIn("8. 印付けの呼び名: 山田 太郎, @yamada（変更）", screen)
+        self.assertIn("9. 原文を写すチャンネル: teams/general（変更）", screen)
+        mark = yaml.safe_load(self.dag.with_name("intake-mark.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(mark["steps"][0]["with"]["args"][-4:], ["--me", "山田 太郎", "--me", "@yamada"])
+        _, screen, _ = self.converse(["8", "0", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertIn("8. 印付けの呼び名: 山田 太郎, @yamada（前回）", screen)
+        self.assertIn("8. 印付けの呼び名: 未設定（印付けをしない）", screen)
+        settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        self.assertEqual(settings["intake_me"], [])
+        _, screen, _ = self.converse(["", ], "--no-obsidian", "--sync-dir", str(self.sync))
+        self.assertIn("9. 原文を写すチャンネル: Obsidian を使わないため写さない", screen)
 
     def write_obsidian_settings(self, vaults):
         settings = setup_wizard.obsidian_settings_path(self.home)

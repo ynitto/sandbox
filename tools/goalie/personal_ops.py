@@ -1262,6 +1262,16 @@ def expected_files(hub, settings, dag=None, stay=None):
         if wizard.supports_proposal_sync(hub):
             items.append(("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml",
                           wizard.render_harvest_dag(hub, goalie, python)))
+            names = settings.get("intake_me")
+            if isinstance(names, list) and names:
+                items.append(("Dagu YAML（印付け）", dagu / "intake-mark.yaml", wizard.render_intake_mark_dag(
+                    hub, goalie.with_name("intake_mark.py"), python, wizard.split_names(names))))
+        wiki = settings.get("intake_wiki")
+        if isinstance(wiki, str) and wiki:
+            channels = settings.get("intake_allow")
+            channels = wizard.split_names(channels) if isinstance(channels, list) else []
+            items.append(("Dagu YAML（原文の保管）", dagu / "intake-archive.yaml", wizard.render_intake_archive_dag(
+                hub, Path(wiki), goalie.with_name("intake_archive.py"), python, channels)))
     if "copilot" in settings:
         items.append(("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt"),
                       expected_prompt(hub, settings, stay)))
@@ -1402,7 +1412,7 @@ SECRET_VALUE = re.compile(
 # 復元先に書いてよいファイル名。控えの manifest を書き換えても、任意の場所には書かせない。
 BACKUP_NAMES = {
     "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml",
-    "goalie-harvest.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
+    "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
     "skill-registry.json",
 }
 BACKUP_EXCLUDED = ("待ち行列と結果、提出台帳、Kiro クレジット台帳、ルーティング索引、成果物、ログ、"
@@ -1427,6 +1437,8 @@ def backup_sources(hub, settings):
         ("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt")),
         ("Dagu YAML（依頼の巡回）", dagu / "agent-cycle.yaml"),
         ("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml"),
+        ("Dagu YAML（印付け）", dagu / "intake-mark.yaml"),
+        ("Dagu YAML（原文の保管）", dagu / "intake-archive.yaml"),
         ("change-watch 設定", root / "change-watch/change-watch.yaml"),
     ]
     state = setting_path(settings, "discipline", None)

@@ -541,6 +541,7 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 `run` は 1 回ごとに、前のバッチの結果を取り込んで印を書き戻し、未処理があれば次のバッチ（既定 10 件、`--max-items` で 1〜50）をハブの受け箱に置いて終わります。
 依頼の工程は `candidate_generation` で、[実行先の設定](#判断工程の実行先を切り替える)により Copilot が判定します。結果は次の `run` で取り込むため、[DAG の例](dags/intake-mark.example.yaml)（未検証）で Copilot の定期実行と同じくらいの間隔で回します。
 `--me` には本人の呼び名（表示名・メンション名など）を渡します。省略すると「あなた」「自分」宛てを本人とみなします。
+初期設定ウィザードで呼び名（確認画面の 8 または `--intake-me`）を指定すると、この DAG を生成し、`info_intake` を有効にします。
 
 - Copilot は判定結果の JSON を報告に書くだけで、ファイルは書き換えません。goalie が値を検証し、`assignee: self`、`due_at`、`needs_reply: true` のうち判定されたものだけを書きます。
 - 人やアダプタが書いた値は上書きしません。空の欄は埋め、無い欄は足し、ほかの行はそのまま残します。3 つとも書いてある項目と完了した項目は判定に出しません。
@@ -570,7 +571,7 @@ python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki 
 - 題と要約は原文から作らず、チャンネル・日付・件数だけにします。添付は写しません。出典の URL は frontmatter の `sources` に入れます。
 - Wiki が情報インテークのルートと重なる場所や、OneDrive の中にある場合は止めます。
 
-[DAG の例](dags/intake-archive.example.yaml)（未検証）
+[DAG の例](dags/intake-archive.example.yaml)（未検証）。初期設定ウィザードは Obsidian の vault を設定するとこの DAG を生成し、写すチャンネルは確認画面の 9 または `--intake-allow` で指定します。指定しなければ何も写しません。
 
 ### 収集と採否
 
