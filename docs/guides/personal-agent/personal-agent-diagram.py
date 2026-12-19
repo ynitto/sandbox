@@ -13,7 +13,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 AUTONOMOUS = {"dagu", "dagu-harvest", "copilot"}
 STORAGE = "#fff0db"
-MODIFIED = "2026-12-19T16:40:00+09:00"
+MODIFIED = "2026-12-19T18:30:00+09:00"
 
 GROUPS = {
     "ms365": ("MS365内", (40, 95, 2540, 180), "#eef6fc", "#7aa7c7"),
@@ -30,19 +30,19 @@ BOXES = {
     "dagu": ("local", "Dagu agent-cycle.yaml", "毎分起動", 1120, 365, "program"),
     "intake-mark": ("local", "候補作成バッチ（Dagu 15分）", "Copilotの判定で\n担当・期限・返信待ちの印", 1590, 365, "program"),
     "dagu-harvest": ("local", "Dagu harvest DAG", "毎朝起動", 2120, 365, "program"),
-    "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィード・判定\n依頼・相談", 90, 555, "program"),
+    "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィードで選ぶ・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
     "goalie": ("local", "goalie work", "タスク管理", 1120, 555, "program"),
     "info-intake": ("local", "情報インテークのルート", "TeamsなどのMarkdown\n既定はVaultのinbox", 1590, 555, "storage"),
-    "discovery": ("local", "goalie harvest", "未回答・期限・滞留を検出", 2120, 555, "program"),
-    "vault": ("local", "Vault agent/ ノート", "提案(ideas)・フィード・依頼・相談", 90, 785, "storage"),
-    "goalie-obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み", 650, 785, "program"),
+    "discovery": ("local", "goalie harvest", "仕事の放置・失敗・期限を検出", 2120, 555, "program"),
+    "vault": ("local", "Vault agent/ ノート", "フィード(出来事)・提案(ideas)\n依頼・相談", 90, 785, "storage"),
+    "goalie-obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み\n出来事をフィードへ", 650, 785, "program"),
     "goalie-cycle": ("local", "goalie cycle", "巡回・評価", 1120, 785, "program"),
     "goalie-proposals": ("local", "goalie proposals", "提案確認・採否（台帳が正本）", 1590, 785, "program"),
     "discovery-store": ("local", ".goalie/discovery", "索引・処理履歴・提案", 2120, 785, "storage"),
     "jobs": ("local", ".copilot-jobs", "依頼・結果・振り先索引", 650, 975, "storage"),
     "goalie-job": ("local", "goalie job", "依頼取得・結果記録・実行先判定\nツール指示の検証・証拠", 1120, 975, "program"),
-    "copilot": ("local", "github copilot", "定期実行・依頼取得（15分CRON）", 1590, 975, "program"),
+    "copilot": ("local", "github copilot", "ハブの定期実行（15分CRON）\njob next・提案の下書き", 1590, 975, "program"),
     "statemachine-store": ("local", ".statemachine", "定型業務の定義", 2120, 975, "storage"),
     "kiro": ("local", "Kiro CLI", "判断工程", 1120, 1325, "program"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 650, 1505, "program"),
@@ -69,7 +69,7 @@ EDGES = [
     ("e11", "goalie-cycle", "jobs", "依頼文・結果回収", [(1200,865),(1200,925),(810,925),(810,975)], (1005,925), True),
     ("e13", "goalie-job", "sync", "結果JSON", [(1200,1055),(1200,1085),(55,1085),(55,425),(650,425)], (910,1085), False),
     ("e14", "jobs", "goalie-job", "next・結果記録", [(970,1015),(1120,1015)], (1045,990), True),
-    ("e14-request", "goalie-job", "copilot", "依頼", [(1440,1015),(1590,1015)], (1550,1015), False),
+    ("e14-request", "goalie-job", "copilot", "依頼・報告", [(1440,1015),(1590,1015)], (1530,990), True),
     ("e-copilot-session", "copilot", "session", "フォルダ作業\nを起動", [(1620,1055),(1620,1505)], (1620,1300), False),
     ("e-engine-kiro", "goalie-job", "kiro", "ゲート通過・予算確保", [(1280,1055),(1280,1325)], (1280,1190), False),
     ("e-kiro-fallback", "kiro", "goalie-job", "失敗・上限時は待ち行列へ戻す", [(1180,1405),(1180,1440),(1040,1440),(1040,1045),(1120,1045)], (1040,1280), False),
@@ -88,10 +88,12 @@ EDGES = [
     ("e22-job", "dagu", "goalie-job", "", [(1440,405),(1515,405),(1515,995),(1440,995)], None, False),
     ("e23", "goalie", "discovery", "状態・放置・失敗", [(1380,635),(1380,660),(2120,660),(2120,635)], (1860,660), False),
     ("e24", "goalie-proposals", "goalie", "承認済み・限定自動実行", [(1680,785),(1680,700),(1320,700),(1320,635)], (1570,700), False),
-    ("e-info-harvest", "info-intake", "discovery", "印のある項目を拾う", [(1910,595),(2120,595)], (2015,570), False),
+    ("e-info-harvest", "info-intake", "discovery", "印のある項目を拾う\n（フィード方式で停止）", [(1910,595),(2120,595)], (2015,548), False),
     # 候補作成バッチ。Copilot は判定 JSON を返すだけで、印を書き戻すのはバッチ（goalie 側）。
     ("e-mark-intake", "intake-mark", "info-intake", "未処理を読む\n印を書き戻す", [(1820,445),(1820,555)], (1820,500), True),
     ("e-mark-job", "intake-mark", "goalie-job", "候補作成の依頼\n結果の取り込み", [(1590,425),(1560,425),(1560,945),(1410,945),(1410,975)], (1642,500), True),
+    # フィード起点（設計）。goalie obsidian が毎分 inbox を読み、出来事ノートを作る。
+    ("e-intake-feed", "info-intake", "goalie-obsidian", "新着を出来事ノートへ（方向性付き）", [(1600,555),(1600,525),(1060,525),(1060,815),(970,815)], (1290,525), False),
     ("e25", "discovery", "discovery-store", "候補を保存", [(2280,635),(2280,785)], (2325,710), False),
     ("e26", "goalie-proposals", "sync", "提案・採否JSON（同じ採否台帳）", [(1910,805),(2015,805),(2015,345),(860,345),(860,365)], (1420,345), True),
     ("e27", "session", "artifacts", "資料・レポート作成", [(1640,1585),(1640,1635),(1280,1635),(1280,1695)], (1480,1635), False),
@@ -101,8 +103,8 @@ EDGES = [
     # Obsidian フロントエンド。Vault に書くのは goalie obsidian だけ（フォルダセッションは書かない）。
     ("e-obsidian-vault", "obsidian-app", "vault", "人が閲覧・判定・依頼・相談\nファイル保存", [(250,635),(250,785)], (250,710), True),
     ("e-vault-obsidian", "vault", "goalie-obsidian", "人の欄を読む\n自分の欄と\n追記だけ書く", [(410,825),(650,825)], (530,825), True),
-    ("e-obsidian-jobs", "goalie-obsidian", "jobs", "依頼・相談の登録\n返信の追記", [(720,865),(720,975)], (705,920), True),
-    ("e-obsidian-proposals", "goalie-obsidian", "goalie-proposals", "判定の取り込み／提案ノートへ写す", [(930,785),(930,750),(1640,750),(1640,785)], (1100,750), True),
+    ("e-obsidian-jobs", "goalie-obsidian", "jobs", "依頼・相談・選んだ出来事の\n提案依頼の登録／返信の追記", [(720,865),(720,975)], (705,920), True),
+    ("e-obsidian-proposals", "goalie-obsidian", "goalie-proposals", "判定の取り込み／提案ノートへ写す／出来事の提案を登録", [(930,785),(930,750),(1640,750),(1640,785)], (1100,750), True),
     ("e-obsidian-sync", "goalie-obsidian", "sync", "返信・確認待ちの\n通知JSON（任意）", [(670,785),(670,760),(560,760),(560,470),(700,470),(700,445)], (560,700), False),
 ]
 

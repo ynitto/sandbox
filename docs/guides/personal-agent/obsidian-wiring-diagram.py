@@ -20,7 +20,7 @@ AUTONOMOUS_FILL = "#a9c8f5"
 AUTONOMOUS = {"dagu", "copilot"}
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-19T06:00:00+09:00"
+MODIFIED = "2026-12-19T18:30:00+09:00"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ）。
 EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
@@ -53,18 +53,18 @@ BOXES = {
     "ideas": ("vault", "ideas/ 提案ノート", "人: decision・decision_reason\ngoalie: status・decided_via・経過", 70, 675, "storage"),
     "requests": ("vault", "requests/ 依頼ノート", "人: 依頼の本文・submit・followup\ngoalie: status・progress・結果・経過", 70, 790, "storage"),
     "threads": ("vault", "threads/ スレッドノート", "人: ### 人 の発言・submit_seq\ngoalie: status・handled_seq・返信の追記", 70, 905, "storage"),
-    "feed": ("vault", "feed/ フィードノート", "goalie: 結果・通知・期限を作る\n人: seen・pinned", 70, 1020, "storage"),
+    "feed": ("vault", "feed/ フィードノート", "goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る", 70, 1020, "storage"),
     "proposals": ("local", "goalie proposals", "export・import-decisions\n提案の書き出し・採否の取り込み", C2, R1, "program"),
     "cycle": ("local", "goalie cycle", "承認済み提案の登録・巡回", C3, R1, "program"),
     "job-export": ("local", "goalie job", "export-results・route-sync\ndetect-stuck（結果・振り先・滞留）", C4, R1, "program"),
     "change-watch": ("local", "change-watch", "Teamsの依頼を受け付ける", C5, R1, "program"),
-    "obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み\n依頼・相談の登録・返信の転記", C1, R2, "program"),
+    "obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み・出来事\n依頼・相談の登録・返信の転記", C1, R2, "program"),
     "ledger": ("local", "採否台帳", "提案キュー・採否の正本\n（Obsidian・Teams共通）", C2, R2, "storage"),
     "jobs": ("local", ".copilot-jobs 受け箱", "依頼・結果・振り先索引", 1930, R2, "storage"),
     "sync": ("local", "同期フォルダ", "inbox・outbox・proposal-inbox", C5, R2, "storage"),
     "kiro": ("local", "Kiro CLI", "判断工程", C1, R3, "program"),
     "job-next": ("local", "goalie job", "next・finish\n依頼取得・報告の記録", C4, R3, "program"),
-    "copilot": ("local", "github copilot", "定期実行・依頼取得（15分CRON）", C5, R3, "program"),
+    "copilot": ("local", "github copilot", "ハブの定期実行（15分CRON）\njob next・提案の下書き", C5, R3, "program"),
     "session": ("local", "github copilot", "フォルダ作業", C5, R4, "program"),
 }
 
@@ -95,7 +95,7 @@ EDGES = [
      [(C1, 763), (510, 763)], (645, 763), True),
     ("o-ledger", "obsidian", "ledger", "file", "ファイル:\n判定を記録\n状態を読む",
      [(1100, 763), (C2, 763)], (1170, 763), True),
-    ("o-jobs", "obsidian", "jobs", "file", "ファイル: 依頼・相談を登録／結果を読む\n（返信は数分〜数十分後）",
+    ("o-jobs", "obsidian", "jobs", "file", "ファイル: 依頼・相談・選んだ出来事の提案依頼を登録／結果を読む\n（返信は数分〜数十分後）",
      [(1000, 806), (1000, 845), (2010, 845), (2010, 806)], (1400, 845), True),
     ("o-sync", "obsidian", "sync", "file", "ファイル: 返信・確認待ちの通知JSON（任意・高速レーン除く）",
      [(900, 806), (900, 905), (2780, 905), (2780, 806)], (1500, 905), False),

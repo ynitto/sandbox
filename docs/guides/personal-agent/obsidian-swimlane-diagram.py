@@ -1,7 +1,7 @@
 """Obsidian 周りの時系列スイムレーン図（obsidian-swimlane.png / obsidian-swimlane.drawio）を生成する。
 
 配線図（obsidian-wiring-diagram.py）と同じ箱・矢印を、時間の流れに沿って並べ直したもの。
-列（レーン）は役割、縦は時間（上から下）。代表の 4 つのシナリオを帯で区切る。
+列（レーン）は役割、縦は時間（上から下）。代表の 5 つのシナリオを帯で区切る（（5）は設計段階）。
 青=プログラム、オレンジ=ストレージ/ファイル。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
 矢印の文字の先頭で種類を分ける: 「呼ぶ」=プログラムの起動、「ファイル」「同期」=ファイルの受け渡し、「人」=人の操作。
 破線の矢印は、条件を満たさないときの戻り先。
@@ -19,7 +19,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-19T06:00:00+09:00"
+MODIFIED = "2026-12-19T18:30:00+09:00"
 TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
@@ -36,7 +36,7 @@ LABEL_FONT = 18
 # id: (見出し, 役割, 列の幅, 箱の幅, 種類)
 LANES = {
     "P": ("人・Obsidianアプリ", "読む・判定する・書く", 320, 220, "person"),
-    "V": ("Vault agent/", "ideas・requests・threads", 360, 250, "storage"),
+    "V": ("Vault agent/", "feed・ideas・requests・threads", 360, 250, "storage"),
     "D": ("Dagu agent-cycle", "毎分起動するだけ", 300, 210, "program"),
     "G": ("goalie", "obsidian・proposals\njob・cycle", 400, 290, "program"),
     "K": ("Kiro CLI", "高速レーン", 380, 200, "program"),
@@ -151,6 +151,36 @@ SCENARIOS = [
         ("翌分〜\n（1）と同じ", [DAGU(), CALL(), B("G", "goalie obsidian", "状態をノートへ写す\n（登録は（1）と同じ）", span=2)]),
         ("", [A("G", "V", "file", "ファイル: status\ndecided_via を写す"),
               B("V", "ideas/ 提案ノート", "status: 承認・Teams")]),
+    ]),
+    ("（5）出来事から提案（設計） — 出来事を毎分フィードへ → 人が選ぶ → ハブの Copilot が job next で受け取り下書き → goalie が検証して提案ノートへ", [
+        ("毎分", [DAGU(), CALL(), B("G", "goalie obsidian", "出来事をフィードへ\n方向性は規則で（空欄可）", span=3)]),
+        ("", [A("V", "G", "file", "ファイル: inbox の\n新着・変化を読む"), B("V", "inbox/ 出来事", "Teamsなどの Markdown")]),
+        ("", [A("G", "V", "file", "ファイル: 出来事ノートを作る\n要約・元へのリンク・方向性"),
+              B("V", "feed/ 出来事ノート", "direction: 返信案")]),
+        ("人の都合で", [B("P", "フィードで選び", "「提案を作る」"), A("P", "V", "person", "人:\n保存"),
+                    B("V", "feed/ 出来事ノート", "propose: true", span=3)]),
+        ("次の毎分", [DAGU(), CALL(), B("G", "goalie obsidian", "元の版を固定し\nハブ宛の提案依頼を置く", span=3)]),
+        ("", [A("V", "G", "file", "ファイル: propose を読む")]),
+        ("", [A("G", "H", "file", "ファイル: 工程 proposal_draft\n（二度押しは同じ依頼）"),
+              B("H", ".copilot-jobs 受け箱", "pending に job")]),
+        ("15分間隔\n（CRON）", [B("C", "github copilot", "ハブの定期実行\n（15分CRON）", span=2, kind="autonomous"),
+                            A("C", "G", "call", "呼ぶ: goalie job next"),
+                            B("G", "goalie job", "next（振り分け・確認）\n無ければ「なし」で終了", span=2)]),
+        ("", [A("G", "H", "file", "ファイル: 依頼を取得", bidir=True),
+              B("H", ".copilot-jobs 受け箱", "dispatched に移す")]),
+        ("", [VA("C", "call", "同じセッションで続ける")]),
+        ("作業中", [B("C", "github copilot", "ハブのフォルダで\n提案を下書き（実行しない）", span=2)]),
+        ("", [A("C", "G", "call", "呼ぶ: job finish（提案JSON）"),
+              B("G", "goalie job", "finish（報告を記録）", span=2)]),
+        ("", [A("G", "H", "file", "ファイル: 報告を記録"), B("H", ".copilot-jobs 受け箱", "results/ に報告", span=3)]),
+        ("次の毎分", [DAGU(), CALL(), B("G", "goalie obsidian", "提案JSONを検証\n元が同じ版なら提案キューへ", span=3)]),
+        ("", [A("H", "G", "file", "ファイル: 報告を読む")]),
+        ("", [A("G", "H", "file", "ファイル: 提案キューに入れる\n（cycle・harvest を通らない）"),
+              B("H", "採否台帳", "判定待ち（出来事から）")]),
+        ("同じ分か翌分", [DAGU(), CALL(), B("G", "goalie proposals", "export", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: 提案ノートを作る\n出来事ノートにリンクを書く"),
+              B("V", "ideas/ 提案ノート", "feed/ から開ける"),
+              A("V", "P", "person", "人:\n判定"), B("P", "提案ノートで", "採否を決める")]),
     ]),
 ]
 
