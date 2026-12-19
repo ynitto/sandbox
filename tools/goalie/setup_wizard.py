@@ -28,7 +28,7 @@ GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
-    "personal_ops.py", "intake.py",
+    "personal_ops.py", "intake.py", "intake_mark.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 HOOKPACK = REPO / "tools/hookpack"

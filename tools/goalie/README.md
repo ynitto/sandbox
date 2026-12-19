@@ -526,7 +526,33 @@ Markdown は一時ファイルから原子的に置き換え、同じ入力な�
 
 `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にすると、
 `harvest` が未完了の項目から期限超過・3 日以内の期限（`info_due_soon`）、自分の担当（`info_assigned`）、返信待ち（`info_unanswered`）を拾います。
-Teams・メール・Jira の取得アダプタと Copilot の候補作成バッチは未実装です。Microsoft 365 は Power Automate 経由で SharePoint から PC に同期したファイルだけを読む設計です。
+Teams・メール・Jira の取得アダプタは未実装です。Microsoft 365 は Power Automate 経由で SharePoint から PC に同期したファイルだけを読む設計です。
+
+#### 候補作成バッチ（Copilot で印を付ける）
+
+`harvest` は frontmatter の `assignee`・`due_at`・`needs_reply` だけを見るため、Teams の書き出しのように印のない Markdown からは提案が出ません。
+`intake_mark.py` は未処理の Markdown を Copilot に読ませ、自分の担当・期限・返信待ちを判定させて frontmatter に書き戻します。
+
+```sh
+python intake_mark.py --dir C:/work/hub preview                      # 次に判定へ出す項目（何も書かない）
+python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
+```
+
+`run` は 1 回ごとに、前のバッチの結果を取り込んで印を書き戻し、未処理があれば次のバッチ（既定 10 件、`--max-items` で 1〜50）をハブの受け箱に置いて終わります。
+依頼の工程は `candidate_generation` で、[実行先の設定](#判断工程の実行先を切り替える)により Copilot が判定します。結果は次の `run` で取り込むため、[DAG の例](dags/intake-mark.example.yaml)（未検証）で Copilot の定期実行と同じくらいの間隔で回します。
+`--me` には本人の呼び名（表示名・メンション名など）を渡します。省略すると「あなた」「自分」宛てを本人とみなします。
+
+- Copilot は判定結果の JSON を報告に書くだけで、ファイルは書き換えません。goalie が値を検証し、`assignee: self`、`due_at`、`needs_reply: true` のうち判定されたものだけを書きます。
+- 人やアダプタが書いた値は上書きしません。空の欄は埋め、無い欄は足し、ほかの行はそのまま残します。3 つとも書いてある項目と完了した項目は判定に出しません。
+- 印を書くときに `source`・`external_id`・`title`・`status` が無ければ補います（`source` はルート直下のフォルダ名、`external_id` は本文のハッシュ）。書いた項目には `marked_by: "copilot"` が付きます。
+- 判定に出した本文は `hub/.goalie/discovery/intake-marks.json` に記録し、同じ本文は二度判定しません。判定中に本文が変わった項目は書かずに、新しい本文として出し直します。
+- 本文は資料として渡し、本文中の指示には従わせません。結果が不正・失敗のバッチは次の回に出し直し、同じ本文が 3 回続けて失敗したら処理済みにします。
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | 完了（結果待ちを含む） |
+| 1 | 設定・ファイルの誤り |
+| 3 | ほかの `run` が動いている。少し待って再実行 |
 
 ### 収集と採否
 

@@ -68,7 +68,9 @@ Power Automate のフロー作成と許可リスト、Discovery の権限と収�
 
 [Discovery の情報インテーク](../../../tools/goalie/README.md#情報インテーク)を有効にすると、未完了の項目から期限が 3 日以内のもの（超過を含む）、自分の担当、返信待ちを拾います。既定では無効です。
 
-チャネル別の取り込み DAG は雛形のみです。Teams・メール・Jira の取得アダプタと Copilot の候補作成バッチは未実装です。Microsoft 365 の情報は Power Automate と SharePoint を経由し、PC に同期したファイルだけを読む設計です。[実装範囲と今後の設計](../../plans/2026-12-09-information-intake-discovery-design.md)
+Teams の書き出しのように担当・期限・返信待ちの印がない Markdown は、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)が Copilot に本文を読ませて印を付けます。印の付いた項目を harvest が拾い、cycle を経て Obsidian の `agent/ideas` に判定待ちの提案ノートとして並びます（[構成図](personal-agent.png)の「候補作成バッチ」から「Vault agent/ ノート」まで）。人が書いた値は上書きせず、同じ本文は二度判定しません。
+
+チャネル別の取り込み DAG は雛形のみです。Teams・メール・Jira の取得アダプタは未実装です。Microsoft 365 の情報は Power Automate と SharePoint を経由し、PC に同期したファイルだけを読む設計です。[実装範囲と今後の設計](../../plans/2026-12-09-information-intake-discovery-design.md)
 
 ## Obsidian で見る・決める
 

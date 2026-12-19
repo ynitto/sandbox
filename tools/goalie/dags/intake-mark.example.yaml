@@ -1,0 +1,37 @@
+# 情報インテークの候補作成バッチの例（未検証）。ハブに 1 つ置き、パス・呼び名・時刻を合わせる。
+#
+# 1 回の実行で、前のバッチの結果を取り込んで印を書き戻し、未処理の Markdown があれば次のバッチを
+# ハブの受け箱に 1 件置く（工程 candidate_generation）。判定するのは Copilot の定期実行で、
+# このステップは結果を待たずに終わる。結果は次の回に取り込まれる。
+#
+# - 印（assignee: self / due_at / needs_reply: true）が付いた項目を、harvest が提案の材料として拾う。
+#   harvest は goalie-harvest.example.yaml などで別に回す。policy.json の discovery.enabled と
+#   discovery.collectors.info_intake.enabled を true にしておくこと。
+# - 人やアダプタが書いた値は上書きしない。処理済みの本文は hub/.goalie/discovery/intake-marks.json に
+#   記録し、同じ本文は二度判定しない。
+# - ME は本人の呼び名（Teams の表示名・メンション名など）。複数あれば --me を足す。
+description: "情報インテーク: Copilot で担当・期限・返信待ちの印を付ける（例）"
+schedule: "*/15 * * * *"          # 例。Copilot の定期実行と同じくらいの間隔にする
+type: graph
+hist_retention_days: 14
+env:
+  - HUB: "C:/work/hub"
+  - ME: "山田 太郎"
+  - INTAKE_MARK: "C:/tools/goalie/intake_mark.py"
+steps:
+  - name: mark
+    action: exec
+    with:
+      command: python
+      args:
+        - "${INTAKE_MARK}"
+        - "--dir"
+        - "${HUB}"
+        - "run"
+        - "--me"
+        - "${ME}"
+    timeout_sec: 300
+    retry_policy:              # 前の実行がまだ動いている（終了コード 3）ときだけ再試行する
+      limit: 3
+      interval_sec: 20
+      exit_code: [3]
