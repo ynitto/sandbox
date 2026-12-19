@@ -438,9 +438,10 @@ def ensure_box(box):
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse(["10", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
+        code, screen, _ = self.converse(["11", "10", "5", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn("1 から 9 の番号", screen)
+        self.assertIn("1 から 10 の番号", screen)
+        self.assertIn("1、2、0 のいずれか", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
 
@@ -1112,6 +1113,113 @@ def ensure_box(box):
         self.assertEqual(settings["intake_me"], [])
         _, screen, _ = self.converse(["", ], "--no-obsidian", "--sync-dir", str(self.sync))
         self.assertIn("9. 原文を写すチャンネル: Obsidian を使わないため写さない", screen)
+
+    def feed_files(self):
+        obsidian = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
+        policy = json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))
+        return obsidian.get("feed"), policy["discovery"]["collectors"]["info_intake"]
+
+    def test_feed_is_configured_and_switched(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--obsidian-vault", str(vault), "--feed", "on")
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            output = self.invoke(mode, *options)
+            self.assertIn("出来事のフィードを使います", output)
+            self.assertIn("harvest を false にし", output)
+            self.assertEqual(self.snapshot(), before)
+        output = self.invoke("--yes", *options)
+        self.assertIn("情報インテーク（済）", output)
+        feed, collector = self.feed_files()
+        self.assertEqual(feed, {"intake": True})
+        self.assertEqual(collector, {"enabled": True, "harvest": False})
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "on")
+
+        # ウィザードの設定のまま、情報インテークの新着が出来事ノートになる。
+        goalie = WIZARD.with_name("goalie.py")
+        subprocess.run([sys.executable, "-B", str(WIZARD.with_name("intake.py")), "--dir", str(self.hub), "write",
+                        "--subfolder", "teams/general", "--source", "teams", "--external-id", "m1",
+                        "--title", "見積りの件", "--needs-reply", "--body-file", "-"],
+                       input="返事をください\n", check=True, capture_output=True, encoding="utf-8")
+        subprocess.run([sys.executable, "-B", str(goalie), "obsidian", "--dir", str(self.hub), "--settle-sec", "0"],
+                       check=True, capture_output=True, encoding="utf-8")
+        notes = list((vault / "agent/feed").rglob("*出来事*.md"))
+        self.assertEqual(len(notes), 1)
+        self.assertIn("direction: 返信案", notes[0].read_text(encoding="utf-8"))
+
+        # 再実行は前回の選択を使い、何も変えない。手で足した feed の項目は残す。
+        obsidian = self.hub / ".goalie/obsidian.json"
+        config = json.loads(obsidian.read_text(encoding="utf-8"))
+        config["feed"]["max_drafts_per_day"] = 3
+        obsidian.write_text(json.dumps(config), encoding="utf-8")
+        self.assertIn("情報インテーク（済）", self.invoke("--check", "--obsidian-vault", str(vault)))
+        drift = [sys.executable, "-B", str(goalie), "drift", "--dir", str(self.hub)]
+        self.assertNotIn("出来事のフィード", subprocess.run(drift, capture_output=True, encoding="utf-8").stdout)
+
+        self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "compare")
+        self.assertEqual(self.feed_files(), ({"intake": True, "max_drafts_per_day": 3}, {"enabled": True}))
+        output = self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "off")
+        self.assertIn("出来事のフィードは使いません（obsidian.json", output)
+        self.assertEqual(self.feed_files(), ({"intake": False, "max_drafts_per_day": 3}, {"enabled": True}))
+
+        # 手で戻したら drift が知らせる。
+        config["feed"]["intake"] = True
+        obsidian.write_text(json.dumps(config), encoding="utf-8")
+        output = subprocess.run(drift, capture_output=True, encoding="utf-8").stdout
+        self.assertIn(f"手編集 出来事のフィード ({obsidian})", output)
+        archive = self.root / "settings.zip"
+        output = subprocess.run([sys.executable, "-B", str(goalie), "backup", "--dir", str(self.hub),
+                                 "--output", str(archive)], capture_output=True, encoding="utf-8").stdout
+        self.assertIn(f"控え Obsidian の接続設定 ({obsidian})", output)
+
+    def test_feed_left_alone_unless_chosen(self):
+        policy = self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        self.invoke("--yes", "--obsidian-vault", str(vault))
+        obsidian = self.hub / ".goalie/obsidian.json"
+        config = json.loads(obsidian.read_text(encoding="utf-8"))
+        self.assertNotIn("feed", config)
+        config["feed"] = {"intake": True}
+        obsidian.write_text(json.dumps(config), encoding="utf-8")
+        before = policy.read_bytes()
+        output = self.invoke("--yes", "--obsidian-vault", str(vault))
+        self.assertIn("出来事のフィードは手で有効にされています", output)
+        self.assertEqual(json.loads(obsidian.read_text(encoding="utf-8")), config)
+        self.assertEqual(policy.read_bytes(), before)
+        self.assertNotIn("feed", json.loads(self.state.read_text(encoding="utf-8"))["settings"])
+
+    def test_feed_needs_a_vault_and_a_workspace(self):
+        output = self.invoke("--yes", "--no-obsidian", "--feed", "on")
+        self.assertIn("Obsidian を使わないため、出来事のフィードは使えません", output)
+        self.assertFalse((self.hub / ".goalie/obsidian.json").exists())
+        vault = self.root / "Vault"
+        vault.mkdir()
+        output = self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "on")
+        self.assertIn("出来事のフィードは、ハブがワークスペースまたは目標の場合に使えます", output)
+        self.assertNotIn("feed", json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8")))
+        self.assertFalse((self.hub / "policy.json").exists())
+        # 選択は残し、ハブを目標にしてからの再実行で反映する。
+        self.make_workspace_hub()
+        self.invoke("--yes", "--obsidian-vault", str(vault))
+        self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True, "harvest": False}))
+
+    def test_confirm_screen_asks_feed(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        code, screen, _ = self.converse(["10", "1", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertEqual(code, 0)
+        self.assertIn("10. 出来事のフィード: 未設定（今の設定のまま）", screen)
+        self.assertIn("10. 出来事のフィード: 使う（朝の候補収集は情報インテークを拾わない）（変更）", screen)
+        self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True, "harvest": False}))
+        _, screen, _ = self.converse(["10", "2", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertIn("10. 出来事のフィード: 使う（朝の候補収集は情報インテークを拾わない）（前回）", screen)
+        self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True}))
+        _, screen, _ = self.converse([""], "--no-obsidian", "--sync-dir", str(self.sync))
+        self.assertIn("10. 出来事のフィード: Obsidian を使わないため使えない", screen)
 
     def write_obsidian_settings(self, vaults):
         settings = setup_wizard.obsidian_settings_path(self.home)

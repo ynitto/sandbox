@@ -172,7 +172,7 @@ inbox の Markdown
 - 提案ノートは同じ `goalie obsidian` の回で作り、出来事ノートの `proposal` にリンクを書く。
 - 計測は `feed_events.py stats`。ハブの状態（出来事ごとの表示までの秒数・方向性を出したか・選ばれた日時・見送った日時、項目の本文ハッシュ）と提案キューの `origin: feed` だけから集計し、本文・題・方向性の文面は使わない。直近 7 日の 1 行要約を `feed/計測.md`（`note_type: goalie-feed-stats`）に書き、`feed.base` の「計測」として `今日.md` に埋め込む。重複は本文が同じ項目が別々の出来事になった数で数える。
 - harvest を残す場合の「取りこぼしを拾う安全網として出来事ノートだけを作る」は段階 1 では作っていない（`harvest: false` で止めるだけ）。
-- ウィザードはまだ設定しない（ウィザード改修 PR #1303 との衝突を避けるため）。配置するモジュールの一覧には `feed_events.py` を足した。
+- ウィザードの確認画面の 10・`--feed on|compare|off` で `feed.intake` と `info_intake.harvest` を書く（`compare` は harvest も残して比べる）。選ばなければ手で書いた設定を変えない。選択は `setup-state.json` の `feed` に残し、`goalie drift` が食い違いを「手編集」として知らせ、`goalie backup` が `obsidian.json` を控える。配置するモジュールの一覧には `feed_events.py` を足した。
 
 ## Teams の原文をナレッジに写す（実装済み）
 

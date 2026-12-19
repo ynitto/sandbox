@@ -562,7 +562,15 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 毎分の `goalie obsidian` が情報インテークの新着を Vault の `feed/` に出来事ノートとして出し、人が「提案を作る」を押した出来事にだけ、ハブの Copilot が具体的な提案を下書きします。
 提案は毎朝の `harvest` を待たず、押してから次の自動実行（15 分間隔なら最長 15 分）と作業時間でできます。設計は [フィード起点の提案](../../docs/plans/2026-12-19-goalie-feed-first-proposal-design.md) の段階 1 です。
 
-設定は 2 か所です。どちらも既定では無効で、ウィザードはまだ設定しません。
+設定は 2 か所です。どちらも既定では無効です。初期設定ウィザードの確認画面の 10 か `--feed` で選ぶと、ウィザードが両方を書きます。
+
+| `--feed` | `obsidian.json` の `feed.intake` | `policy.json` の `info_intake.harvest` |
+|---|---|---|
+| `on` | `true` | `false`（朝の `harvest` は情報インテークを拾わない） |
+| `compare` | `true` | 外す（朝の `harvest` も拾う。両方を比べるとき） |
+| `off` | `false` | 外す |
+
+どれも選ばなければ、ウィザードはどちらも変えません（手で書いた設定を残します）。`feed` のほかの項目（`max_drafts_per_day` など）は変えません。`on` と `compare` では `discovery.enabled` と `info_intake.enabled` も `true` にします。Obsidian の vault があり、ハブがワークスペースまたは目標の場合に限ります。手で書く場合は次のとおりです。
 
 ```jsonc
 // hub/.goalie/obsidian.json に足す
