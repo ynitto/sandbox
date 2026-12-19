@@ -2,12 +2,13 @@
 
 書き込みは intake.write_item に任せる（新しい投稿と同じ形式・同じ置き換え・同じ印の扱い）。モデルは使わない。
 
-- 1 ファイル = 1 スレッド（チャットは 1 ファイル = 1 出来事）。投稿の見出し行（日時か時刻と書き手）があれば投稿ごとに分ける。
+- Teams の書き出しは 1 スレッド 1 日 1 ファイル。--- の区切り行があれば区切りごとに 1 投稿とし、先頭の行から時刻と書き手を読む。
+  区切り行が無ければ投稿の見出し行（日時か時刻と書き手）で分ける。どちらも無ければ 1 ファイル 1 投稿。
   見出し行の形は自動で試し、--message-pattern で正規表現（名前付きグループ at・author・rest・id・reply_to）を指定できる。
 - Teams の書き出し（frontmatter の type が teams-channel / teams-chat）は team・channel・date・team_id・channel_id・message_id を使う。
 - 投稿の ID は、見出し行の id → 投稿の中の ID の行（--id-pattern）→「arc-」とファイルの ID・見出し行の短いハッシュ。
-  ファイルの ID は Teams の書き出しなら type・team_id・channel_id・date、それ以外はアーカイブからの相対パス。
-- スレッドは 見出し行の reply_to → チャンネルの書き出しの frontmatter の message_id → ファイルの先頭の投稿。
+  ファイルの ID は Teams の書き出しなら type・team_id・channel_id・message_id・date、それ以外はアーカイブからの相対パス。
+- スレッドは 見出し行の reply_to → Teams の書き出しの frontmatter の message_id（親投稿）→ ファイルの先頭の投稿。
 - 日時（posted_at）は見出し行（時刻だけならファイルの日付で補う）→ frontmatter → ファイル名の日付 → ファイルの更新日時。
 - チャンネルは --channel → Teams の書き出しの team・channel → frontmatter の channel → "<source>/<アーカイブからのフォルダ>"。
 - 題は本文から作らない（ファイルの見出しか名前・日付・書き手だけ）。添付の埋め込みは「（添付: 名前）」に置き換え、添付ファイルは写さない。
@@ -127,6 +128,82 @@ def choose_pattern(lines: list[str], custom: str | None, split: str) -> re.Patte
     return best
 
 
+# 投稿の区切り。--- のほか、変換で —- や —— になったものも区切りとみなす。
+RULE = re.compile(r"^\s*(?:-{3,}|-*[—–][—–-]*|\*{3,}|_{3,})\s*$")
+ANY_TIME = re.compile(rf"{DATE}{TIME}|(?:午前|午後|AM|PM|am|pm)?\s*\d{{1,2}}:\d{{2}}(?::\d{{2}})?(?:\s*(?:AM|PM|am|pm))?")
+
+
+def has_rules(body: str) -> bool:
+    return any(RULE.match(line) for line in body.replace("\r\n", "\n").split("\n"))
+
+
+def parse_header(line: str, pattern: re.Pattern | None) -> dict | None:
+    """区切りの直後の 1 行から時刻と書き手を読む。読めなければ None（その行は本文に残す）。
+
+    見出し行の形（--message-pattern か既定の形）に合えばそれを使い、合わなければ行の中の日時か時刻を探して、
+    残りを書き手とみなす（「山田 太郎 10:03」「10:03 山田」「**山田** 2026/11/05 10:03」など）。
+    """
+    candidates = [pattern] if pattern else [re.compile(source) for source in PATTERNS.values()]
+    for candidate in candidates:
+        match = candidate.match(line)
+        if match:
+            groups = match.groupdict()
+            return {"at": (groups.get("at") or "").strip(),
+                    "author": (groups.get("author") or "").strip().strip("*").strip(),
+                    "id": (groups.get("id") or "").strip(), "reply_to": (groups.get("reply_to") or "").strip(),
+                    "rest": groups.get("rest") or ""}
+    if pattern:
+        return None
+    found = ANY_TIME.search(line)
+    if not found or len(line) > 120:
+        return None
+    author = (line[:found.start()] + " " + line[found.end():])
+    author = re.sub(r"[#*_`>\[\]()（）:：·・|｜,，]+", " ", author)
+    author = re.sub(r"\s+", " ", author).strip(" -–—")
+    return {"at": found.group(0).strip(), "author": author[:60], "id": "", "reply_to": "", "rest": ""}
+
+
+def split_rules(body: str, pattern: re.Pattern | None,
+                id_pattern: re.Pattern | None = None) -> tuple[str, list[dict]]:
+    """--- などの区切り行で投稿に分ける（1 日 1 ファイルの Teams の書き出し）。各投稿の先頭の行から時刻と書き手を読む。"""
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    sections, current = [], []
+    for line in lines:
+        if RULE.match(line):
+            sections.append(current)
+            current = []
+        else:
+            current.append(line)
+    sections.append(current)
+    title, messages = "", []
+    for section in sections:
+        content = [line for line in section if line.strip()]
+        if not content:
+            continue
+        first = next(index for index, line in enumerate(section) if line.strip())
+        header = parse_header(section[first].strip(), pattern)
+        if header is None and not messages and all(HEADING.match(line) for line in content):
+            title = title or HEADING.match(content[0])[1].strip()   # 区切りの前の題だけの節
+            continue
+        rest = section[first + 1:] if header else section[first:]
+        message = {"header": section[first].strip() if header else "", "at": "", "author": "", "id": "",
+                   "reply_to": "", "lines": []}
+        if header:
+            message.update({key: header[key] for key in ("at", "author", "id", "reply_to")})
+            if header["rest"]:
+                message["lines"].append(header["rest"])
+        for line in rest:
+            found = id_pattern.match(line) if id_pattern else None
+            if found and not message["id"]:
+                message["id"] = found["id"].strip()
+                continue
+            message["lines"].append(line)
+        messages.append(message)
+    for message in messages:
+        message["body"] = strip_embeds("\n".join(message.pop("lines")).strip("\n"))
+    return title, messages
+
+
 def split_messages(body: str, pattern: re.Pattern | None,
                    id_pattern: re.Pattern | None = None) -> tuple[str, list[dict]]:
     """ファイルの見出し（題の候補）と投稿の並びを返す。投稿は header・at・author・id・reply_to・body を持つ。
@@ -197,13 +274,15 @@ def file_moment(path: Path, fields: dict, use_mtime: bool) -> dt.datetime | None
 def file_key(fields: dict, relative: str) -> str:
     """ファイルの同一性。Teams の書き出し（type・channel_id・date）なら ID と日付、無ければ相対パス。
 
+    書き出しは 1 スレッド 1 日 1 ファイルなので、親投稿の message_id も含める。
     ID と日付で決めると、アーカイブのフォルダを移したり名前を変えたりしても同じ項目になる。
     """
     kind = fields.get("type", "").strip()
     place = (fields.get("channel_id") or fields.get("chat_id") or "").strip()
     day = fields.get("date", "").strip()[:10]
     if kind in TEAMS_TYPES and place and day:
-        return "\0".join((kind, fields.get("team_id", "").strip(), place, day))
+        return "\0".join((kind, fields.get("team_id", "").strip(), place,
+                           fields.get("message_id", "").strip(), day))
     return relative
 
 
@@ -233,9 +312,15 @@ def convert_file(src: Path, path: Path, options: dict) -> list[dict]:
     source = options["source"]
     channel = channel_of(fields, options, source, folder, src)
     identity = file_key(fields, relative)
-    pattern = choose_pattern(body.split("\n"), options.get("message_pattern"), options.get("split", "auto"))
+    split = options.get("split", "auto")
     id_source = options.get("id_pattern", ID_LINE)
-    heading, messages = split_messages(body, pattern, re.compile(id_source) if id_source else None)
+    id_pattern = re.compile(id_source) if id_source else None
+    if split == "rule" or (split == "auto" and has_rules(body)):
+        custom = options.get("message_pattern")
+        heading, messages = split_rules(body, re.compile(custom) if custom else None, id_pattern)
+    else:
+        pattern = choose_pattern(body.split("\n"), options.get("message_pattern"), split)
+        heading, messages = split_messages(body, pattern, id_pattern)
     base_title = (fields.get("title") or heading or path.stem).replace("\n", " ").strip()[:80]
     fallback = file_moment(path, fields, options.get("use_mtime", True))
     day = file_day(path, fields)
@@ -255,8 +340,9 @@ def convert_file(src: Path, path: Path, options: dict) -> list[dict]:
                       "body": message["body"].strip("\n") + "\n", "file": relative, "title": base_title})
     if not items:
         return []
-    # スレッド: 見出しの reply_to → チャンネルの書き出しの frontmatter の message_id（親投稿）→ ファイルの先頭の投稿。
-    root = fields.get("message_id", "").strip() if fields.get("type") == "teams-channel" else ""
+    # スレッド: 見出しの reply_to → Teams の書き出しの frontmatter の message_id（親投稿）→ ファイルの先頭の投稿。
+    # 書き出しは 1 スレッド 1 日 1 ファイルなので、日をまたぐスレッドも同じ message_id で 1 つにまとまる。
+    root = fields.get("message_id", "").strip() if fields.get("type", "").strip() in TEAMS_TYPES else ""
     parent = root or items[0]["external_id"]
     for index, item in enumerate(items):
         if options.get("thread", "file") == "file":
@@ -345,8 +431,9 @@ def main(argv=None) -> int:
     parser.add_argument("--channel", default="", help="チャンネル名を固定する（既定 <source>/<アーカイブからのフォルダ>）")
     parser.add_argument("--status", default="open", choices=["open", "done"],
                         help="open はフィードに出る。done は記録だけ（フィードに出さず、原文の保管には写る）")
-    parser.add_argument("--split", default="auto", choices=["auto", "file"],
-                        help="auto は投稿の見出し行で分ける。file は 1 ファイル 1 投稿")
+    parser.add_argument("--split", default="auto", choices=["auto", "rule", "heading", "file"],
+                        help="rule は --- の区切り行、heading は投稿の見出し行で分ける。auto は区切り行があれば rule。"
+                             "file は 1 ファイル 1 投稿")
     parser.add_argument("--message-pattern", default="",
                         help="投稿の見出し行の正規表現。名前付きグループ at（日時）・author・rest（同じ行の本文）を使える")
     parser.add_argument("--id-pattern", default=ID_LINE,

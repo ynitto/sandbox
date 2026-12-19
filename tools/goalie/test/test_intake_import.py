@@ -157,6 +157,38 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(metas[1][1], "返信です\n")   # ID の行は本文から外す
         self.assertEqual(self.run_import()[0]["変更なし"], 2)
 
+    def test_teams_thread_day_files_split_on_rules(self):
+        head = ('---\ntype: "teams-channel"\nteam: "開発"\nchannel: "general"\nteam_id: "T1"\nchannel_id: "C1"\n'
+                'message_id: "1700000000000"\ndate: "{day}"\nupdated: "{day}T18:00:00+09:00"\n---\n')
+        self.archive("general/2026-11-05_a.md", head.format(day="2026-11-05")
+                     + "**山田 太郎** 10:03\n親の投稿\n\n---\n田中 15:04\n返信です\n---\n山田 太郎 15:10\n了解\n")
+        self.archive("general/2026-11-06_a.md", head.format(day="2026-11-06") + "—-\n佐藤 · 09:00\n翌日の返信\n")
+        _, rows = self.run_import()
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({r["thread_id"] for r in rows}, {"1700000000000"})   # 日をまたいでも 1 スレッド
+        by_author = {r["author"]: self.fields(r["path"]) for r in rows}
+        self.assertEqual(set(by_author), {"山田 太郎", "田中", "佐藤"})
+        self.assertEqual(by_author["田中"][0]["posted_at"][:16], "2026-11-05T15:04")
+        self.assertEqual(by_author["佐藤"][0]["posted_at"][:16], "2026-11-06T09:00")
+        self.assertEqual(by_author["田中"][1], "返信です\n")
+        self.assertEqual(len({r["external_id"] for r in rows}), 4)
+        self.assertEqual(self.run_import()[0]["変更なし"], 4)
+        scanned = {item["identity"]: item for item in intake.scan(self.root)}
+        state = {"items": {}, "keys": {}, "events": {}, "drafts": {}, "pruned": {}}
+        self.assertEqual(len(fe.assign(state, scanned, [], dt.datetime.now().astimezone(), 24)), 1)
+
+    def test_teams_chat_day_file_uses_same_layout(self):
+        self.archive("chat/2026-11-07.md", '---\ntype: "teams-chat"\nchannel: "田中さん"\nchannel_id: "X"\n'
+                     'message_id: "m1"\ndate: "2026-11-07"\n---\n田中 10:00\nおはよう\n---\n山田 10:01\nはい\n')
+        _, rows = self.run_import()
+        self.assertEqual([(r["author"], r["thread_id"], r["channel"]) for r in rows],
+                         [("田中", "m1", "teams/chat/田中さん"), ("山田", "m1", "teams/chat/田中さん")])
+
+    def test_rule_section_without_time_stays_in_body(self):
+        self.archive("x.md", "冒頭のメモ\n---\nただの段落\n")
+        _, rows = self.run_import(split="rule")
+        self.assertEqual([self.fields(r["path"])[1] for r in rows], ["冒頭のメモ\n", "ただの段落\n"])
+
     def test_header_groups_for_id_and_reply(self):
         self.archive("d.md", "[1] 10:00 A > -\nx\n[2] 10:05 B > 1\ny\n")
         _, rows = self.run_import(message_pattern=r"^\[(?P<id>\d+)\] (?P<at>\S+) (?P<author>\w+) > (?:-|(?P<reply_to>\d+))$",
