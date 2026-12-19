@@ -84,8 +84,9 @@ class ImportTests(unittest.TestCase):
         _, rows = self.run_import()
         path = Path(rows[1]["path"])
         text = path.read_text(encoding="utf-8")
-        path.write_text(text.replace('status: "open"\n', 'status: "open"\nneeds_reply: "true"\n'
-                                     'marked_by: "copilot"\nmarked_keys: "needs_reply"\n', 1), encoding="utf-8")
+        # 印付けと同じくバイト列で LF のまま書く（Windows の write_text は CRLF にしてしまう）。
+        path.write_bytes(text.replace('status: "open"\n', 'status: "open"\nneeds_reply: "true"\n'
+                                      'marked_by: "copilot"\nmarked_keys: "needs_reply"\n', 1).encode("utf-8"))
         marked = path.read_bytes()
         counts, _ = self.run_import()
         self.assertEqual(counts, {"新規": 0, "更新": 0, "変更なし": 3})
