@@ -299,6 +299,10 @@ def safe_export_id(value, pattern: re.Pattern) -> bool:
 
 
 def read_export_json(path: Path) -> dict:
+    return parse_json_object(path.read_text(encoding="utf-8-sig"), str(path))
+
+
+def parse_json_object(text: str, label: str = "JSON") -> dict:
     def unique_object(pairs):
         obj = {}
         for key, value in pairs:
@@ -316,10 +320,10 @@ def read_export_json(path: Path) -> dict:
             return invalid_constant(value)
         return number
 
-    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object,
+    data = json.loads(text, object_pairs_hook=unique_object,
                       parse_constant=invalid_constant, parse_float=finite_float)
     if not isinstance(data, dict):
-        raise ValueError(f"JSON オブジェクトが必要です: {path}")
+        raise ValueError(f"JSON オブジェクトが必要です: {label}")
     return data
 
 

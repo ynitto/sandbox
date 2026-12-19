@@ -342,6 +342,28 @@ class VaultTests(unittest.TestCase):
         ob.create(path, dict(status="下書き", updated_at="2026-01-01T00:00:00+09:00", **fields), body)
         return path
 
+    def test_prefixed_template_id_reports_unexpanded_template(self):
+        self.install()
+        for folder, kind, key, prefix in (("requests", "request", "request_id", "ob-"),
+                                          ("threads", "thread", "thread_id", "th-")):
+            path = self.stuck(folder, kind, "", note_type="goalie-" + kind, submit=True,
+                              **{key: prefix + "<% tp.date.now() %>"})
+            self.sync()
+            self.assert_stuck(path, f"{key} に未展開の Templater 式が含まれています")
+
+    def test_duplicate_preserves_accepted_progress(self):
+        self.install()
+        path = self.stuck("requests", "元", "## 依頼\n調べて", note_type="goalie-request",
+                          submit=True, request_id="ob-original")
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["status"], "受付")
+        before = path.read_bytes()
+        duplicate = self.stuck("requests", "複製", "", note_type="goalie-request",
+                               submit=True, request_id="ob-ORIGINAL")
+        self.sync()
+        self.assert_stuck(duplicate, "同じ request_id のノートが複数あります")
+        self.assertEqual(path.read_bytes(), before)
+
     def assert_stuck(self, path, reason):
         fields = ob.Note(path).fields
         self.assertEqual((fields.get("progress"), fields["status"], fields["submit"]), (reason, "下書き", "true"))

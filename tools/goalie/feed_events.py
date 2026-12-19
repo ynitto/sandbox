@@ -102,7 +102,7 @@ def load(hub: Path) -> dict:
     data = ob.read(hub / STATE)
     if not isinstance(data, dict):
         raise ValueError(f"{STATE} の形式が不正です")
-    for key in ("items", "keys", "events", "drafts"):
+    for key in ("items", "keys", "events", "drafts", "pruned"):
         if not isinstance(data.setdefault(key, {}), dict):
             raise ValueError(f"{STATE} の {key} の形式が不正です")
     data.setdefault("version", 1)
@@ -244,7 +244,8 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
             continue
         if len(created) >= MAX_NEW_PER_RUN:
             continue   # 記録しないので次の回に出す
-        number = sum(1 for event in events.values() if event["key"] == key) + 1
+        # 台帳から外した後もノートは残るため、過去の番号を再利用しない。
+        number = state["pruned"].get(key, 0) + sum(1 for event in events.values() if event["key"] == key) + 1
         event_id = "fe-" + sha(f"{key}\0{number}")[:24]
         events[event_id] = {"key": key, "kind": KIND, "identities": [ident], "status": OPEN,
                             "created": stamp(now), "note": "", "direction": "", "direction_at": "",
@@ -361,7 +362,7 @@ def parse_answer(report: str, draft_id: str) -> dict:
     if not lines:
         raise ValueError("報告に JSON がありません")
     try:
-        answer = json.loads(lines[-1])
+        answer = runner.parse_json_object(lines[-1])
     except ValueError as exc:
         raise ValueError("最後の行が JSON ではありません") from exc
     if not isinstance(answer, dict) or answer.get("draft_id") != draft_id:
@@ -518,7 +519,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     state = load(hub)
     recurrence = load_recurrence(hub, now)
     scanned = {item["identity"]: item for item in intake.scan(root)}
-    created = assign(state, scanned, recurrence, now, options["backfill_hours"])
+    assign(state, scanned, recurrence, now, options["backfill_hours"])
     events = state["events"]
     logs: dict[str, list[str]] = {}
 
@@ -532,8 +533,9 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         line = refresh(event, members(event), state["items"], now, options["direction_days"])
         if line:
             logs.setdefault(event_id, []).append(line)
-    for event_id in created:
-        event = events[event_id]
+    for event_id, event in events.items():
+        if event["note"]:
+            continue
         try:
             event["note"] = create_note(base, event_id, event, members(event), now)
         except (OSError, ValueError) as exc:
@@ -611,6 +613,8 @@ def prune(state: dict, now: dt.datetime) -> None:
     for event_id in [k for k, e in state["events"].items()
                      if e["status"] == DONE and (t := parse_time(e.get("ended_at", ""))) and t < limit]:
         event = state["events"].pop(event_id)
+        key = event["key"]
+        state["pruned"][key] = state["pruned"].get(key, 0) + 1
         for ident in event["identities"]:
             if state["items"].get(ident, {}).get("event") == event_id:
                 state["items"][ident]["event"] = ""
@@ -632,7 +636,8 @@ def link(hub: Path, g, base: Path, config: dict) -> None:
         entry = exports.get(p.get("proposal_id", ""), {})
         target = (entry.get("note") or {}).get("path", "")
         note_path = base.parent / event["note"]
-        if not target or not note_path.is_file():
+        if (not target or not note_path.is_file() or not note_path.is_relative_to(base / "feed")
+                or note_path.resolve() != note_path):
             continue
         try:
             note = ob.Note(note_path)

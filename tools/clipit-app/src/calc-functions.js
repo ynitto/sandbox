@@ -9,7 +9,11 @@
     ["ln", ["自然対数", "1", Math.log]],
     ["sin", ["サイン", "pi/2", Math.sin]],
     ["cos", ["コサイン", "pi", Math.cos]],
-    ["tan", ["タンジェント", "pi/4", (x) => Math.abs(x % Math.PI) === Math.PI / 2 ? NaN : Math.tan(x)]],
+    ["tan", ["タンジェント", "pi/4", (x) => {
+      // Reconstruct the pole because x % Math.PI can lose precision at 11π/2 and beyond.
+      const multiple = Math.round(x / (Math.PI / 2));
+      return Math.abs(multiple % 2) === 1 && x === multiple * (Math.PI / 2) ? NaN : Math.tan(x);
+    }]],
   ]);
   // Shared so the help menu lists only syntax the calculator actually evaluates.
   const calcExamples = [

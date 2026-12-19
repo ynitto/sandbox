@@ -908,6 +908,8 @@ def blocked(note, chat, duplicate):
     if not ident:
         return f"{key} が空です"
     if "<%" in ident:
+        if ident.startswith(prefix):
+            return f"{key} に未展開の Templater 式が含まれています"
         return f"{key} が {prefix} で始まっていません（Templater未展開の可能性）"
     if not ident.startswith(prefix):
         return f"{key} が {prefix} で始まっていません"
@@ -926,6 +928,9 @@ def accept(hub, config, base, group, answers, chat):
         if not reason:
             process(hub, config, base, note, answers, chat)
         elif note.fields.get("submit") == "true":
+            # 受付後も依頼の submit は残るため、既存の進捗は保護する。
+            if note.fields.get("status") not in (None, "", "下書き") and note.fields.get("progress"):
+                continue
             # 送ったのに動かない理由を見えるようにする。下書きのまま、submit も残す。
             # 同じ理由なら Note.update が書き直さない（updated_at も進めない）。
             note.update(dict(status=note.fields.get("status") or "下書き", progress=reason))

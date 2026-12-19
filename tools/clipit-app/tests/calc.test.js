@@ -78,3 +78,10 @@ test("examples select a sample number, wrap a selection or edit the power", () =
   assert.equal(squared.expression.slice(squared.start, squared.end), "3");
   assert.equal(applyCalcExample(calcExamples.at(-1), "2*", 2, 2).expression, "2*pi");
 });
+
+test("tangent rejects odd multiples of π/2 but accepts nearby angles", () => {
+  for (const expression of ["tan(11*pi/2)", "tan(-13*π/2)"]) {
+    assert.throws(() => evaluate(expression), /計算できない/, expression);
+  }
+  assert.equal(evaluate("tan(11*pi/2 + 1e-12)"), Math.tan(11 * Math.PI / 2 + 1e-12));
+});

@@ -74,6 +74,51 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(runner.finish(self.box, job_id, status, f"下書きしました。\n{line}"))
         return draft_id
 
+    def test_followup_after_prune_has_distinct_id(self):
+        self.prepare()
+        path = self.post("a", "thread", "最初")
+        self.sync()
+        path.write_text(path.read_text().replace('status: "open"', 'status: "done"'))
+        self.sync()
+        later = NOW + dt.timedelta(days=31)
+        self.sync(later)
+        self.post("b", "thread", "続報")
+        self.sync(later)
+        self.assertEqual(len({ob.Note(p).fields["feed_id"] for p in self.events()}), 2)
+
+    def test_failed_note_creation_retries_once(self):
+        self.prepare()
+        self.post("a", "thread", "本文")
+        folder = self.base / "feed" / "2026-12"
+        folder.touch()
+        self.sync()
+        folder.unlink()
+        self.sync()
+        self.sync()
+        self.assertEqual(len(self.events()), 1)
+
+    def test_link_skips_replaced_note(self):
+        self.prepare()
+        self.item("a")
+        self.sync()
+        [path] = self.events()
+        self.press(path, propose=True)
+        self.sync()
+        self.answer(self.jobs()[0])
+        other = self.base.parent / "other.md"
+        path.rename(other)
+        path.symlink_to(other)
+        before = other.read_bytes()
+        self.sync()
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(other.read_bytes(), before)
+
+    def test_nonfinite_report(self):
+        with self.assertRaises(ValueError):
+            fe.parse_answer(json.dumps(dict(draft_id="d", extra=float("nan"), proposal=dict(
+                title="題", why="理由", steps=["確認"], done_when="完了", size="small",
+                risk="readonly", route="goal"))), "d")
+
     def test_disabled_without_feed_setting(self):
         self.prepare()
         config = ob.read(self.ws / ob.CONFIG)

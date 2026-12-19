@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 import intake
+import runner
 
 LEDGER = Path(".goalie/discovery/intake-marks.json")
 LOCK = Path(".goalie/discovery/intake-marks.lock")
@@ -58,16 +59,25 @@ def _now() -> dt.datetime:
 def load_ledger(hub: Path) -> dict:
     path = Path(hub) / LEDGER
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = runner.read_export_json(path)
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path} を読めません ({type(exc).__name__})") from exc
-    if not isinstance(data, dict):
+    if any(not isinstance(data.get(key, {}), dict) for key in ("processed", "attempts")):
         raise ValueError(f"{path} の形式が不正です")
-    processed = data.get("processed") if isinstance(data.get("processed"), dict) else {}
-    attempts = data.get("attempts") if isinstance(data.get("attempts"), dict) else {}
-    pending = data.get("pending") if isinstance(data.get("pending"), dict) else None
+    processed, attempts, pending = data.get("processed", {}), data.get("attempts", {}), data.get("pending")
+    if any(type(count) is not int or count < 0 for count in attempts.values()):
+        raise ValueError(f"{path} の attempts が不正です")
+    if pending is not None:
+        items = pending.get("items") if isinstance(pending, dict) else None
+        if (not isinstance(items, list) or not items
+                or not isinstance(pending.get("job_id"), str) or not runner.JOB_ID.fullmatch(pending["job_id"])
+                or not isinstance(pending.get("batch_id"), str) or not isinstance(pending.get("submitted_at"), str)
+                or any(not isinstance(item, dict) or not isinstance(item.get(key), str)
+                       for item in items for key in ("id", "path", "body_hash"))
+                or len({item["id"] for item in items}) != len(items)):
+            raise ValueError(f"{path} の pending が不正です")
     return {"version": 1, "processed": processed, "attempts": attempts, "pending": pending}
 
 
@@ -149,12 +159,14 @@ def candidates(root: Path, ledger: dict, limit: int = MAX_ITEMS) -> list[dict]:
     if not root.is_dir():
         return items
     for path in intake._files(root):
+        if path.is_symlink():
+            continue
         loaded = intake._read(path)
         if loaded is None:
             continue
         text = loaded[0]
         lines, close, body = _split(text)
-        if not body.strip():
+        if not body.strip() or (close is None and lines[0].strip() == "---"):
             continue
         keys = _keys(lines, close)
         meta, _ = intake.parse_frontmatter(text)
@@ -235,7 +247,7 @@ def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
     if not lines:
         raise ValueError("報告に JSON がありません")
     try:
-        answer = json.loads(lines[-1])
+        answer = runner.parse_json_object(lines[-1])
     except ValueError as exc:
         raise ValueError("最後の行が JSON ではありません") from exc
     if not isinstance(answer, dict) or answer.get("batch_id") != batch_id:
@@ -245,7 +257,7 @@ def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
         raise ValueError("items の形式が不正です")
     marks = {}
     for row in rows:
-        if not isinstance(row, dict) or row.get("id") not in ids or row["id"] in marks:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] not in ids or row["id"] in marks:
             raise ValueError("items に不明・重複した id があります")
         assignee, due, reply = row.get("assignee", ""), row.get("due_at", ""), row.get("needs_reply", False)
         if assignee not in ("self", "") or not isinstance(reply, bool) or not isinstance(due, str):
@@ -273,12 +285,17 @@ def _line(key: str, value: str, newline: str) -> str:
 
 def apply_marks(path: Path, root: Path, expected_hash: str, mark: dict) -> str:
     """印を書き戻す。戻り値は marked / none / changed（本文が変わっていて書かなかった）/ gone。"""
+    try:
+        if not path.is_relative_to(root) or path.resolve() != root.resolve() / path.relative_to(root):
+            return "gone"
+    except (OSError, RuntimeError):
+        return "gone"
     loaded = intake._read(path)
     if loaded is None:
         return "gone"
     text, raw = loaded
     lines, close, body = _split(text)
-    if body_hash(body) != expected_hash:
+    if (close is None and lines and lines[0].strip() == "---") or body_hash(body) != expected_hash:
         return "changed"
     wanted = {}
     if mark["assignee"] == "self":
@@ -334,7 +351,6 @@ def apply_marks(path: Path, root: Path, expected_hash: str, mark: dict) -> str:
 # ---------------------------------------------------------------- 1 回の実行
 
 def _result(box: Path, job_id: str):
-    import runner
     path = box / "results" / f"{job_id}.md"
     if not path.is_file() or path.is_symlink():
         return None
@@ -363,7 +379,6 @@ def _fail(ledger: dict, pending: dict, reason: str, stamp: str) -> int:
 
 def collect(hub: Path, root: Path, ledger: dict, now: dt.datetime) -> dict:
     """置いたバッチの結果を取り込む。まだなら何もしない。"""
-    import runner
     pending = ledger.get("pending")
     summary = {"state": "none"}
     if not pending:
@@ -414,7 +429,6 @@ def collect(hub: Path, root: Path, ledger: dict, now: dt.datetime) -> dict:
 
 
 def submit(hub: Path, root: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int) -> dict:
-    import runner
     if ledger.get("pending"):
         return {"state": "busy"}
     items = candidates(root, ledger, limit)
