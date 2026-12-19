@@ -156,6 +156,40 @@ class SetupWizardTests(unittest.TestCase):
             "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
         ):
             self.assertTrue((assets / name).is_file(), name)
+        feed = yaml.safe_load((assets / "feed.base").read_text(encoding="utf-8"))
+        views = {view["name"]: view for view in feed["views"]}
+        # 優先（pinned）を先頭に、その後は待ちが長い順。pinned の無いノートも 1 として並ぶ。
+        pinned_first = [{"property": "formula.pinned_rank", "direction": "ASC"},
+                        {"property": "formula.when", "direction": "ASC"}]
+        self.assertEqual(feed["formulas"]["pinned_rank"], "if(pinned == true, 0, 1)")
+        board = views["番ボード"]
+        self.assertEqual(board["type"], "kanban")
+        self.assertEqual(board["groupBy"], {"property": "formula.turn", "direction": "ASC"})
+        self.assertEqual(board["groupOrder"], ["あなたの番", "エージェントの番", "その他"])
+        self.assertEqual(board["sort"], pinned_first)
+        self.assertEqual(board["order"], ["file.name", "formula.kind_label", "formula.shown_status",
+                                          "formula.gist", "formula.when", "formula.pin_mark"])
+        for name in ("kind_label", "shown_status", "gist", "when", "pin_mark"):
+            self.assertIn(name, feed["formulas"])
+        # 番の 2 列は絞らず、その他の列だけ計測・出来事・15 日以上前を外す。
+        keep, other = board["filters"]["or"]
+        self.assertEqual(keep, 'formula.turn != "その他"')
+        for fragment in ('note_type != "goalie-feed-stats"', 'category != "出来事"',
+                         "(now() - formula.when).days <= 14"):
+            self.assertIn(fragment, other)
+        self.assertIn('formula.turn == "その他"', views["新着"]["filters"]["and"])
+        for turn in ("あなたの番", "エージェントの番"):
+            self.assertIn(f'"{turn}"', feed["formulas"]["turn"])
+            self.assertEqual(views[turn]["type"], "table")
+            self.assertEqual(views[turn]["filters"]["and"], [f'formula.turn == "{turn}"'])
+            self.assertEqual(views[turn]["sort"], pinned_first)
+        for fragment in ('category != "出来事"', 'status == "判定待ち"', 'status == "理由待ち"',
+                         'status == "衝突"', 'status == "確認待ち"', 'seen != true',
+                         "replied_at", "seen_at", 'propose_status == "作成中"',
+                         'status == "受付"', 'status == "送信待ち"', 'status == "実行中"'):
+            self.assertIn(fragment, feed["formulas"]["turn"], fragment)
+        self.assertLess(feed["formulas"]["turn"].index('"あなたの番"'),
+                        feed["formulas"]["turn"].index('"エージェントの番"'))
         dag = yaml.safe_load((root / "dagu/agent-cycle.yaml").read_text(encoding="utf-8"))
         steps = {step["name"]: step["with"] for step in dag["steps"]}
         get = steps["get"]

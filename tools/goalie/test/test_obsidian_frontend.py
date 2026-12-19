@@ -41,6 +41,38 @@ class VaultTests(unittest.TestCase):
                 (settings / "plugins" / plugin).mkdir(parents=True)
         return vault, settings
 
+    def test_home_turn_views(self):
+        self.install()
+        home = (self.base / "今日.md").read_text(encoding="utf-8")
+        self.assertIn("![[agent/feed.base#あなたの番]]", home)
+        self.assertIn("![[agent/feed.base#エージェントの番]]", home)
+        self.assertNotIn("![[agent/ideas.base#判定待ち]]", home)
+        self.assertNotIn("![[agent/threads.base#未読]]", home)
+        self.assertNotIn("![[agent/threads.base#動いているもの]]", home)
+        # 番の表と重なる埋め込みは外し、一覧へのリンクだけ残す。番ボードもリンクだけ。
+        for view in ("提案を作っている", "提案ができた", "番ボード"):
+            self.assertNotIn(f"![[agent/feed.base#{view}]]", home)
+            self.assertIn(f"[[agent/feed.base#{view}|{view}]]", home)
+        self.assertIn("## その他の新着", home)
+        self.assertIn("![[agent/feed.base#新着]]", home)
+        # 番に入らないものは残す。
+        for view in ("方向性あり", "計測"):
+            self.assertIn(f"![[agent/feed.base#{view}]]", home)
+        self.assertIn("```tasks", home)
+        self.assertLess(home.index("![[agent/feed.base#あなたの番]]"), home.index("![[agent/feed.base#新着]]"))
+
+    def test_pinned_templates(self):
+        self.install()
+        for name in ("依頼.md", "スレッド.md"):
+            fields = ob.Note(self.base / "templates" / name).fields
+            self.assertEqual(fields["pinned"], "false", name)
+        panel = (self.base / "templates/判定.md").read_text(encoding="utf-8")
+        self.assertIn("`INPUT[toggle:pinned]` 優先", panel)
+        # 既存のチェックボックス型をそのまま使う（新しい欄の型を足さない）。
+        types = {}
+        ob.property_settings(types, "agent")
+        self.assertEqual(types["types"]["pinned"], "checkbox")
+
     def test_settings_idempotent(self):
         vault, settings = self.settings_vault()
         ob.save(self.ws / ob.CONFIG, {"folder": "仕事"})
@@ -288,12 +320,11 @@ class VaultTests(unittest.TestCase):
 
     def test_templates_without_js_engine(self):
         root = Path(ob.__file__).resolve().parents[2]
-        folders = [root / "tools/goalie/setup_assets/obsidian-agent/templates",
-                   root / "docs/guides/personal-agent/obsidian-frontend/agent/templates"]
-        self.assertEqual(*[(folder / "スレッド.md").read_bytes() for folder in folders])
-        for folder in folders:
-            for template in folder.rglob("*.md"):
-                self.assertNotRegex(template.read_text(encoding="utf-8"), r"evaluate:\s*true", str(template))
+        folder = root / "tools/goalie/setup_assets/obsidian-agent/templates"
+        templates = list(folder.rglob("*.md"))
+        self.assertTrue(templates)
+        for template in templates:
+            self.assertNotRegex(template.read_text(encoding="utf-8"), r"evaluate:\s*true", str(template))
 
     def test_seen_before_first_submission(self):
         self.install()
@@ -832,11 +863,21 @@ class BundledSampleTests(unittest.TestCase):
         for name in ob.FILES:
             self.assertTrue((ob.SAMPLES / name).is_file(), name)
 
-    def test_bundled_samples_match_docs(self):
-        # 正本は利用者向けガイドのサンプル。goalie フォルダだけを持ち出した環境では比べない。
-        source = Path(ob.__file__).resolve().parents[2] / "docs/guides/personal-agent/obsidian-frontend/agent"
-        if not source.is_dir():
-            self.skipTest("正本のサンプルがありません")
+    def test_docs_hold_examples_only(self):
+        # 雛形の正本は setup_assets だけ。docs には例のノートだけを置き、雛形を複製しない。
+        # goalie フォルダだけを持ち出した環境では調べない。
+        examples = Path(ob.__file__).resolve().parents[2] / "docs/guides/personal-agent/obsidian-frontend/agent"
+        if not examples.is_dir():
+            self.skipTest("例のノートがありません")
         for name in ob.FILES:
-            self.assertEqual((ob.SAMPLES / name).read_bytes(), (source / name).read_bytes(),
-                             f"{name} が正本と違います。正本からコピーし直してください")
+            self.assertFalse((examples / name).exists(),
+                             f"{name} の複製が docs にあります。雛形は setup_assets/obsidian-agent/ だけに置いてください")
+        for example in ("ideas/p123 計画を確認する.md",
+                        "feed/2026-12/20261215-0905 手順書の確認.md",
+                        "feed/2026-12/20261219-1005 出来事 3f2a9c1d0b7e.md",
+                        "threads/20261215-1000 売上報告の数字を確かめる.md"):
+            self.assertTrue((examples / example).is_file(), example)
+        # 提案ノートの例は、goalie が作るときと同じ判定パネルを持つ。
+        panel = (ob.SAMPLES / "templates/判定.md").read_text(encoding="utf-8")
+        sample = (examples / "ideas/p123 計画を確認する.md").read_text(encoding="utf-8")
+        self.assertIn(panel, sample)
