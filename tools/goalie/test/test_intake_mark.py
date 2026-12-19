@@ -67,7 +67,7 @@ class IntakeMarkTests(unittest.TestCase):
         path.parent.symlink_to(outside, target_is_directory=True)
         self.answer(self.pending(), [{"id": "i1", "assignee": "self"}])
         self.run_batch()
-        self.assertEqual(path.read_text(), "本文")
+        self.assertEqual(path.read_text(encoding="utf-8"), "本文")
 
     def test_duplicate_pending_ids_are_rejected(self):
         self.write("a.md", "本文1")

@@ -78,7 +78,7 @@ class FeedTests(unittest.TestCase):
         self.prepare()
         path = self.post("a", "thread", "最初")
         self.sync()
-        path.write_text(path.read_text().replace('status: "open"', 'status: "done"'))
+        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
         self.sync()
         later = NOW + dt.timedelta(days=31)
         self.sync(later)
