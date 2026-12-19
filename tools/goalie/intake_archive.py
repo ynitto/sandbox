@@ -72,7 +72,7 @@ def read_items(root: Path, sources: set, allow: set) -> list[dict]:
         item = {"source": source, "id": external_id, "thread": fields.get("thread_id", "").strip() or external_id,
                 "channel": channel, "at": moment(fields), "url": fields.get("url", "").strip(),
                 "author": fields.get("author", "").strip(), "removed": fields.get("status", "") == "removed",
-                "body": body.strip("\n")}
+                "body": body.replace("\r\n", "\n").replace("\r", "\n").strip("\n")}
         key = (source, external_id)
         rank = intake._timestamp(fields.get("updated_at", ""))
         if key not in best or rank >= best[key][0]:
@@ -169,7 +169,10 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False) -
         path = notes.get((source, thread))
         old_fields, old_sections = {}, {}
         if path is not None:
-            old_fields, old_sections = parse_note(path.read_text(encoding="utf-8-sig"))
+            loaded = intake._read(path)
+            if loaded is None:
+                raise ValueError(f"写しのノートを読めません: {path}")
+            old_fields, old_sections = parse_note(loaded[0])
         sections = dict(old_sections)
         for item in items:
             key = sha(source + "\0" + item["id"])[:16]

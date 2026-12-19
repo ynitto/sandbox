@@ -31,7 +31,8 @@ class ArchiveTests(unittest.TestCase):
         values.update(fields)
         path = self.root / folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(note(body, **values), encoding="utf-8")
+        # Windows の write_text と同じく CRLF で書き、改行の違いで書き直しが起きないことも確かめる。
+        path.write_bytes(note(body, **values).replace("\n", "\r\n").encode("utf-8"))
         return path
 
     def run_archive(self, allow=("teams/general",), **kwargs):
