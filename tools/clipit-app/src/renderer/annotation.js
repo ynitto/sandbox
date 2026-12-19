@@ -1,7 +1,7 @@
 "use strict";
 
 const api = window.clipitAnnotation;
-const { paintLabel, paintArrow } = window.annotationLabel;
+const { paintLabel, paintArrow, measureLabel, hitLabel, moveLabel } = window.annotationLabel;
 const { fitMark } = window.annotationGeometry;
 const { outputSize, chooseColor, strokeStyle } = window.annotationOptions;
 const stage = document.getElementById("stage");
@@ -19,6 +19,16 @@ const size = document.getElementById("output-size");
 const sizeLabel = document.getElementById("output-dimensions");
 const modes = [...document.querySelectorAll("[data-mode]")];
 const marks = [];
+const changes = [];
+let selected = -1;
+let drag;
+let editing = false;
+const handleRadius = 7;
+
+function setMark(mark, index = marks.length) {
+  changes.push({ index, previous: marks[index] });
+  marks[index] = mark;
+}
 const labelForm = document.getElementById("label-form");
 const labelText = document.getElementById("label-text");
 const isLabel = (mode) => mode === "text" || mode === "callout";
@@ -130,7 +140,7 @@ function paint(ctx, width, height, preview = false) {
     strokePath(ctx, mark.color ?? localColor(mark), previewScale);
   }
   if (preview && previewScale > 0) {
-    const callout = calloutDraft(stroke) ?? (pendingLabel?.target ? pendingLabel : null);
+    const callout = calloutDraft(stroke) ?? (!editing && pendingLabel?.target ? pendingLabel : null);
     if (callout) paintArrow(ctx, callout, callout.target, 22 / previewScale);
   }
   if (preview && stroke?.mode === "auto" && stroke.points.length > 1) {
@@ -139,6 +149,26 @@ function paint(ctx, width, height, preview = false) {
     for (const p of stroke.points.slice(1)) ctx.lineTo(p.x, p.y);
     const first = stroke.points[0], last = stroke.points.at(-1);
     strokePath(ctx, localColor({ ...first, toX: last.x, toY: last.y }), previewScale);
+  }
+  if (preview && previewScale > 0 && selected >= 0 && !editing) {
+    const mark = marks[selected];
+    const box = measureLabel(ctx, mark, w, h);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(box.x, box.y, box.w, box.h);
+    if (mark.target) {
+      const { x, y } = mark.target;
+      const radius = handleRadius / previewScale;
+      ctx.moveTo(x + radius, y);
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+    }
+    ctx.strokeStyle = "#fff";
+    ctx.lineWidth = 4 / previewScale;
+    ctx.stroke();
+    ctx.strokeStyle = "#0066cc";
+    ctx.lineWidth = 2 / previewScale;
+    ctx.stroke();
+    ctx.restore();
   }
   // Cover the resized image and all annotation strokes. Paint on whole output
   // pixels so resampling or an antialiased edge cannot show through the mask.
@@ -179,17 +209,20 @@ function position(event) {
 }
 
 function buttons() {
-  undo.disabled = saving || !!pendingLabel || !marks.length;
+  undo.disabled = saving || !!drag || !!stroke || !!pendingLabel || !marks.length;
   openPaint.disabled = saving || !source || Boolean(stroke) || !!pendingLabel || marks.length > 0;
   const masked = marks.some(({ kind }) => kind === "mask");
-  copy.disabled = saving || !source || !!stroke || !!pendingLabel || (mode === "mask" && !masked);
+  copy.disabled = saving || !source || !!drag || !!stroke || !!pendingLabel || (mode === "mask" && !masked);
   copy.textContent = masked ? "黒塗り画像をコピー" : marks.length ? "注釈付き画像をコピー" : "画像をコピー";
   const instruction = {
     mask: "隠したい範囲をドラッグ。",
     text: "クリックで文字。指したい点から文字の位置へドラッグで吹き出し。",
     callout: "指したい点から、文字を置く場所までドラッグ。",
   }[mode] ?? defaultHint;
-  hint.textContent = (pendingLabel ? "Enterで追加、Escで入力を取り消し。" : instruction) + (mode === "mask" || masked ? " " + maskHint : "");
+  const editHint = mode !== "mask" && marks.some(mark => isLabel(mark.kind))
+    ? " 文字・吹き出しはドラッグで移動、ダブルクリックで編集。" : "";
+  const inputHint = editing ? "Enterで更新、Escで取り消し。" : "Enterで追加、Escで入力を取り消し。";
+  hint.textContent = (pendingLabel ? inputHint : instruction + editHint) + (mode === "mask" || masked ? " " + maskHint : "");
   size.disabled = saving || !source || !!pendingLabel;
   const settings = document.getElementById("stroke-settings");
   const disabled = saving || !source || mode === "mask" || isLabel(mode);
@@ -198,14 +231,34 @@ function buttons() {
   for (const button of modes) button.disabled = saving || !!pendingLabel;
 }
 
+function labelAt(point, scale) {
+  if (mode === "mask") return null;
+  if (marks.some(m => m.kind === "mask" && point.x >= m.x && point.x <= m.x + m.width &&
+      point.y >= m.y && point.y <= m.y + m.height)) return null;
+  return hitLabel(canvas.getContext("2d"), marks, point, source.naturalWidth, source.naturalHeight,
+    handleRadius * scale, selected);
+}
+
+function updateDrag(event) {
+  const { original, hit, start } = drag;
+  marks[hit.index] = moveLabel(original, hit, start, position(event), source.naturalWidth, source.naturalHeight);
+  drawSoon();
+}
+
 canvas.onpointerdown = (event) => {
-  if (!source || stroke || saving || pendingLabel || event.button !== 0) return;
+  if (!source || stroke || drag || saving || pendingLabel || event.button !== 0) return;
   canvas.setPointerCapture(event.pointerId);
   const scale = source.naturalWidth / canvas.getBoundingClientRect().width;
-  stroke = { pointer: event.pointerId, mode, points: [position(event)], minimum: 7 * scale };
+  const start = position(event);
+  const hit = labelAt(start, scale);
+  selected = hit?.index ?? -1;
+  if (hit) drag = { pointer: event.pointerId, original: marks[selected], hit, start };
+  else stroke = { pointer: event.pointerId, mode, points: [start], minimum: 7 * scale };
+  drawSoon();
   buttons();
 };
 canvas.onpointermove = (event) => {
+  if (drag?.pointer === event.pointerId) return updateDrag(event);
   if (stroke?.pointer !== event.pointerId) return;
   const p = position(event);
   if (stroke.points.length < 2048) stroke.points.push(p);
@@ -213,6 +266,13 @@ canvas.onpointermove = (event) => {
   drawSoon();
 };
 canvas.onpointerup = (event) => {
+  if (drag?.pointer === event.pointerId) {
+    updateDrag(event);
+    if (marks[selected] !== drag.original) changes.push({ index: selected, previous: drag.original });
+    drag = null;
+    buttons();
+    return;
+  }
   if (stroke?.pointer !== event.pointerId) return;
   stroke.points.push(position(event));
   if (isLabel(stroke.mode)) {
@@ -226,17 +286,11 @@ canvas.onpointerup = (event) => {
       status.textContent = "指したい点から文字の位置までドラッグしてください。";
       return;
     }
-    labelForm.reset();
-    labelText.setCustomValidity("");
-    composingLabel = false;
-    labelForm.hidden = false;
-    placeLabelInput();
-    labelText.focus({ preventScroll: true });
-    buttons();
+    showLabelInput();
     return;
   }
   const fitted = fitMark(stroke.points, stroke.mode, stroke.minimum);
-  if (fitted) marks.push(fitted.kind === "mask" ? fitted : { ...fitted, color: localColor(fitted) });
+  if (fitted) setMark(fitted.kind === "mask" ? fitted : { ...fitted, color: localColor(fitted) });
   status.textContent = stroke.mode === "mask" ?
     (fitted ? "黒塗りを追加しました。" : "黒塗りなし。範囲を広めにドラッグしてください。") :
     fitted ? (fitted.kind === "box" ? "四角を追加しました。" : "直線を追加しました。") : "";
@@ -245,12 +299,44 @@ canvas.onpointerup = (event) => {
   drawSoon();
 };
 canvas.onpointercancel = canvas.onlostpointercapture = (event) => {
+  if (drag?.pointer === event.pointerId) {
+    marks[selected] = drag.original;
+    drag = null;
+    buttons();
+    drawSoon();
+    return;
+  }
   if (stroke?.pointer !== event.pointerId) return;
   if (stroke.mode === "mask") status.textContent = "黒塗りを追加しませんでした。";
   stroke = null;
   buttons();
   drawSoon();
 };
+
+canvas.ondblclick = (event) => {
+  if (selected < 0 || saving || stroke || drag || pendingLabel) return;
+  const hit = labelAt(position(event), source.naturalWidth / canvas.getBoundingClientRect().width);
+  if (hit?.index !== selected) return;
+  pendingLabel = marks[selected];
+  editing = true;
+  showLabelInput();
+};
+
+function showLabelInput() {
+  labelForm.reset();
+  labelText.value = pendingLabel.text ?? "";
+  labelText.setCustomValidity("");
+  const action = editing ? "更新" : "追加";
+  const confirm = document.getElementById("label-add");
+  confirm.setAttribute("aria-label", action);
+  confirm.title = action + " (Enter)";
+  composingLabel = false;
+  labelForm.hidden = false;
+  placeLabelInput();
+  labelText.focus({ preventScroll: true });
+  buttons();
+  drawSoon();
+}
 
 function placeLabelInput() {
   if (!pendingLabel || !source) return;
@@ -268,6 +354,7 @@ function placeLabelInput() {
 }
 
 function dismissLabel() {
+  editing = false;
   pendingLabel = null;
   composingLabel = false;
   labelForm.hidden = true;
@@ -279,12 +366,20 @@ function dismissLabel() {
 function addLabel() {
   if (!pendingLabel || composingLabel) return;
   const text = labelText.value.trim();
+  if (editing) {
+    if (text && text !== pendingLabel.text) {
+      setMark({ ...pendingLabel, text }, selected);
+      status.textContent = "文字を更新しました。";
+    }
+    dismissLabel();
+    return;
+  }
   if (!text) {
     labelText.setCustomValidity("文字を入力してください。");
     labelText.reportValidity();
     return;
   }
-  marks.push({ ...pendingLabel, text });
+  setMark({ ...pendingLabel, text });
   status.textContent = pendingLabel.kind === "callout" ? "吹き出しを追加しました。" : "文字を追加しました。";
   dismissLabel();
 }
@@ -296,13 +391,19 @@ labelText.oncompositionstart = () => { composingLabel = true; };
 labelText.oncompositionend = () => { composingLabel = false; };
 
 for (const button of modes) button.onclick = () => {
+  if (drag || stroke) return;
+  selected = -1;
+  drawSoon();
   mode = button.dataset.mode;
   for (const item of modes) item.setAttribute("aria-pressed", item === button);
   buttons();
 };
 undo.onclick = () => {
-  if (saving || !marks.length) return;
-  marks.pop();
+  if (undo.disabled) return;
+  selected = -1;
+  const { index, previous } = changes.pop();
+  if (previous) marks[index] = previous;
+  else marks.pop();
   status.textContent = "直前の注釈を取り消しました。";
   buttons();
   drawSoon();

@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { labelLayout, paintLabel, paintArrow } = require("../src/annotation-label");
+const { labelLayout, paintLabel, hitLabel, moveLabel } = require("../src/annotation-label");
 
 test("labels stay inside the image even on the lower-right edge", () => {
   const box = labelLayout({ x: 490, y: 290 }, 500, 300, 24, 600);
@@ -73,7 +73,7 @@ test("the editor places words and callouts, exports a resized PNG, and undoes ju
   const encoded = [];
   const context = {
     window: {
-      annotationLabel: { paintLabel, paintArrow },
+      annotationLabel: require("../src/annotation-label"),
       annotationGeometry: require("../src/annotation-geometry"),
       annotationOptions: require("../src/annotation-options"),
       clipitAnnotation: {
@@ -121,8 +121,8 @@ test("the editor places words and callouts, exports a resized PNG, and undoes ju
   assert.equal(focused, modes[1]);
 
   // Escape only cancels the draft, then the same mode is ready again.
-  canvas.onpointerdown(point(120, 80));
-  canvas.onpointerup(point(120, 80));
+  canvas.onpointerdown(point(150, 80));
+  canvas.onpointerup(point(150, 80));
   input.value = "取り消す文字";
   key("Escape");
   assert.equal(cancellations, 0);
@@ -160,4 +160,59 @@ test("the editor places words and callouts, exports a resized PNG, and undoes ju
   key("Enter");
   await byId("copy").onclick();
   assert.ok(encoded[2].commands.some(([name, x, y]) => name === "lineTo" && x === 270 && y === 300));
+
+  const drag = (from, to) => {
+    canvas.onpointerdown(from);
+    canvas.onpointermove(to);
+    canvas.onpointerup(to);
+  };
+  drag(point(205, 255), point(235, 275));
+  frame();
+  assert.ok(preview.some(([name, x, y]) => name === "arc" && x === 270 && y === 300));
+  drag(point(90, 100), point(70, 60));
+  const body = point(235, 275);
+  drag(body, body);
+  canvas.ondblclick(body);
+  assert.equal(input.value, "専用ボタン");
+  input.value = " 修正後 ";
+  key("Enter");
+  await byId("copy").onclick();
+  const edited = encoded.at(-1).commands;
+  assert.ok(edited.some(([name, x, y]) => name === "roundRect" && x === 690 && y === 810));
+  assert.ok(edited.some(([name, x, y]) => name === "lineTo" && x === 210 && y === 180));
+  assert.ok(edited.some(([name, word]) => name === "fillText" && word === "修正後"));
+  assert.ok(!edited.some(([name]) => name === "arc" || name === "rect"));
+  key("z", { ctrlKey: true });
+  key("z", { ctrlKey: true });
+  key("z", { ctrlKey: true });
+  await byId("copy").onclick();
+  assert.deepEqual(encoded.at(-1), encoded[2]);
+
+  const plain = point(105, 85);
+  drag(plain, plain);
+  canvas.ondblclick(plain);
+  assert.equal(input.value, "通常の文字");
+  input.value = "  ";
+  key("Enter");
+  assert.equal(form.hidden, true);
+  await byId("copy").onclick();
+  assert.deepEqual(encoded.at(-1), encoded[2]);
+});
+
+test("hit testing uses visible bounds, stacking order and a separate target handle", () => {
+  const ctx = { save() {}, restore() {}, measureText: () => ({ width: 80 }) };
+  const text = { kind: "text", text: "abc", x: 499, y: 100 };
+  const callout = { ...text, kind: "callout", target: { x: 20, y: 30 } };
+  const at = (x, y) => hitLabel(ctx, [text, callout, { kind: "box" }], { x, y }, 500, 300, 7);
+  assert.equal(at(200, 70), null);
+  assert.equal(at(28, 30), null);
+  const handle = at(25, 30);
+  assert.equal(handle.part, "target");
+  const moved = moveLabel(callout, handle, { x: 25, y: 30 }, { x: 35, y: 50 }, 500, 300);
+  assert.deepEqual(moved, { ...callout, target: { x: 30, y: 50 } });
+  assert.equal(at(450, 105).index, 1);
+  const start = { x: 450, y: 105 };
+  const hit = hitLabel(ctx, [text], start, 500, 300, 7);
+  assert.deepEqual(moveLabel(text, hit, start, { x: 430, y: 115 }, 500, 300),
+    { ...text, x: hit.box.x - 20, y: 110 });
 });
