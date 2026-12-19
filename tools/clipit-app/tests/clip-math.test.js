@@ -113,3 +113,10 @@ test("pasted scientific expressions go directly to the calculator", () => {
   assert.equal(analyzeClipboardMath("pi"), null);
   assert.equal(analyzeClipboardMath("sqrt(-9)"), null);
 });
+
+test("trigonometric expressions at multiples of π/2 display exact values", () => {
+  const { evaluateForDisplay } = require("../src/clip-math");
+  assert.equal(evaluateForDisplay("sin(pi)"), "0");
+  assert.equal(evaluateForDisplay("cos(pi/2)"), "0");
+  assert.equal(evaluateForDisplay("tan(pi)"), "0");
+});

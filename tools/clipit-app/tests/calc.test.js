@@ -85,3 +85,14 @@ test("tangent rejects odd multiples of π/2 but accepts nearby angles", () => {
   }
   assert.equal(evaluate("tan(11*pi/2 + 1e-12)"), Math.tan(11 * Math.PI / 2 + 1e-12));
 });
+
+test("sine, cosine and tangent are exact at multiples of π/2", () => {
+  for (const [input, expected] of [
+    ["sin(pi)", 0], ["sin(2*pi)", 0], ["sin(-pi)", 0], ["sin(3*pi/2)", -1], ["sin(5*pi/2)", 1],
+    ["cos(pi/2)", 0], ["cos(3*pi/2)", 0], ["cos(-pi/2)", 0], ["cos(2*pi)", 1], ["cos(pi)", -1],
+    ["tan(pi)", 0], ["tan(-2*pi)", 0], ["sin(pi)+1", 1],
+  ]) assert.equal(evaluate(input), expected, input);
+  // Angles that are not exact multiples keep the ordinary result.
+  assert.equal(evaluate("sin(pi + 1e-9)"), Math.sin(Math.PI + 1e-9));
+  assert.equal(evaluate("cos(1)"), Math.cos(1));
+});

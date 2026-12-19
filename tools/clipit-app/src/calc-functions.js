@@ -1,19 +1,22 @@
 "use strict";
 
 (() => {
+  // pi itself is rounded, so sin(pi) would show 1.2e-16 instead of 0. An angle written as an exact
+  // multiple of π/2 takes its value from the table, indexed by the multiple modulo 4.
+  function quarterTurn(x, values) {
+    const multiple = Math.round(x / (Math.PI / 2));
+    return x === multiple * (Math.PI / 2) ? values[((multiple % 4) + 4) % 4] : undefined;
+  }
   const functions = new Map([
     ["sqrt", ["平方根", "81", Math.sqrt]],
     ["cbrt", ["立方根", "27", Math.cbrt]],
     ["abs", ["絶対値", "-12", Math.abs]],
     ["log10", ["常用対数", "1000", Math.log10]],
     ["ln", ["自然対数", "1", Math.log]],
-    ["sin", ["サイン", "pi/2", Math.sin]],
-    ["cos", ["コサイン", "pi", Math.cos]],
-    ["tan", ["タンジェント", "pi/4", (x) => {
-      // Reconstruct the pole because x % Math.PI can lose precision at 11π/2 and beyond.
-      const multiple = Math.round(x / (Math.PI / 2));
-      return Math.abs(multiple % 2) === 1 && x === multiple * (Math.PI / 2) ? NaN : Math.tan(x);
-    }]],
+    ["sin", ["サイン", "pi/2", (x) => quarterTurn(x, [0, 1, 0, -1]) ?? Math.sin(x)]],
+    ["cos", ["コサイン", "pi", (x) => quarterTurn(x, [1, 0, -1, 0]) ?? Math.cos(x)]],
+    // Reconstruct the pole because x % Math.PI can lose precision at 11π/2 and beyond.
+    ["tan", ["タンジェント", "pi/4", (x) => quarterTurn(x, [0, NaN, 0, NaN]) ?? Math.tan(x)]],
   ]);
   // Shared so the help menu lists only syntax the calculator actually evaluates.
   const calcExamples = [
