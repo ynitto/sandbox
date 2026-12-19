@@ -60,7 +60,11 @@ class VaultTests(unittest.TestCase):
         items = ob.read(settings / "bookmarks.json")["items"]
         self.assertEqual([i["path"] for i in items], ["仕事/今日.md", "仕事/ideas.base"])
         self.assertLess(items[0]["ctime"], items[1]["ctime"])
-        self.assertEqual(len(ob.read(settings / "types.json")["types"]), 14)
+        types = ob.read(settings / "types.json")["types"]
+        self.assertEqual(len(types), 14)
+        self.assertEqual(types["submit"], "checkbox")
+        self.assertEqual(types["seen"], "checkbox")
+        self.assertEqual(types["submit_seq"], "number")
 
         def snapshot():
             return {p: p.read_bytes() for p in settings.rglob("*.json")}
@@ -249,12 +253,38 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(ob.Note(new).fields["decided_via"], "Teams")
         self.assertEqual(ob.Note(old).fields["revision"], "1")
 
+    def test_templates_without_js_engine(self):
+        root = Path(ob.__file__).resolve().parents[2]
+        folders = [root / "tools/goalie/setup_assets/obsidian-agent/templates",
+                   root / "docs/guides/personal-agent/obsidian-frontend/agent/templates"]
+        self.assertEqual(*[(folder / "スレッド.md").read_bytes() for folder in folders])
+        for folder in folders:
+            for template in folder.rglob("*.md"):
+                self.assertNotRegex(template.read_text(encoding="utf-8"), r"evaluate:\s*true", str(template))
+
+    def test_seen_before_first_submission(self):
+        self.install()
+        path = self.base / "threads/既読.md"
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-seen", seen=True,
+                             submit=False, status="完了", replied_at="2026-01-01T00:00:00+09:00"), "### 人")
+        self.sync()
+        fields = ob.Note(path).fields
+        self.assertEqual(fields["seen"], "false")
+        self.assertTrue(fields["seen_at"])
+        self.assertEqual(fields["status"], "完了")
+        self.assertEqual(fields["replied_at"], "2026-01-01T00:00:00+09:00")
+
     def test_chat(self):
         self.install()
         path = self.base / "threads/質問.md"
-        ob.create(path, dict(note_type="goalie-thread", thread_id="th-test", submit_seq=1,
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-test", submit=False,
                              lane="通常"), "### 人\n質問です")
         self.sync()
+        self.assertFalse(list((self.box / "pending").glob("*.md")))
+        ob.Note(path).update(dict(submit=True))
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["submit"], "false")
+        self.assertEqual(ob.Note(path).fields["handled_seq"], "1")
         self.sync()
         job, = (self.box / "pending").glob("*.md")
         self.assertEqual(job.stem, "th-test-t1")
@@ -267,8 +297,11 @@ class VaultTests(unittest.TestCase):
         self.sync()
         self.sync()
         self.assertEqual(ob.Note(path).body.count("返答です"), 1)
-        path.write_text(path.read_text(encoding="utf-8").replace("submit_seq: 1", "submit_seq: 2"), encoding="utf-8")
+        ob.Note(path).update(dict(submit=True))
         self.sync()
+        self.assertFalse(list((self.box / "pending").glob("*.md")))
+        self.assertEqual(ob.Note(path).fields["submit"], "false")
+        self.assertEqual(ob.Note(path).fields["handled_seq"], "1")
         self.assertEqual(ob.Note(path).fields["progress"], "新しい発言がありません")
 
     def test_without_targets_runs_in_hub(self):
@@ -277,6 +310,8 @@ class VaultTests(unittest.TestCase):
         path = self.base / "threads/振り先なし.md"
         ob.create(path, dict(note_type="goalie-thread", thread_id="th-hub", submit_seq=1), "### 人\n質問です")
         self.sync()
+        self.assertEqual(ob.Note(path).fields["submit"], "false")
+        self.assertEqual(ob.Note(path).fields["handled_seq"], "1")
         job, = (self.box / "pending").glob("*.md")
         meta, _ = runner.split_meta(job.read_text(encoding="utf-8"), strict=True)
         self.assertEqual(meta["to"], str(self.ws.resolve()))
@@ -345,14 +380,17 @@ class VaultTests(unittest.TestCase):
     def test_queued_turn_and_concurrent_save(self):
         self.install()
         note = self.base / "threads/chat.md"
-        ob.create(note, dict(note_type="goalie-thread", thread_id="th-chat", submit_seq=1, lane="通常"),
+        ob.create(note, dict(note_type="goalie-thread", thread_id="th-chat", submit=True, lane="通常"),
                   "### 人\n一\n### 人\n二")
         self.sync()
         before = ob.Note(note)
-        raw = note.read_text(encoding="utf-8").replace("submit_seq: 1", "submit_seq: 2")
+        raw = note.read_text(encoding="utf-8").replace("submit: false", "submit: true\nseen: true")
         note.write_text(raw + "\n### 人\n三", encoding="utf-8")
         self.assertFalse(before.update({"status": "完了"}))
         self.sync()
+        self.assertEqual(ob.Note(note).fields["submit"], "true")
+        self.assertEqual(ob.Note(note).fields["seen"], "false")
+        self.assertTrue(ob.Note(note).fields["seen_at"])
         self.assertIn("返信の後", ob.Note(note).fields["progress"])
         job, = (self.box / "pending").glob("*.md")
         job.rename(self.box / "running" / job.name)
@@ -360,6 +398,8 @@ class VaultTests(unittest.TestCase):
         self.sync()
         self.sync()
         job, = (self.box / "pending").glob("*.md")
+        self.assertEqual(ob.Note(note).fields["submit"], "false")
+        self.assertEqual(ob.Note(note).fields["handled_seq"], "2")
         self.assertEqual(job.stem, "th-chat-t2")
         self.assertIn("今回の発言 #3", job.read_text(encoding="utf-8"))
 

@@ -663,7 +663,7 @@ wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault
 導入済みのプラグインに限り、QuickAdd の「依頼を書く」「スレッドを始める」と空いているホットキー
 （順に Mod+Alt+R、Mod+Alt+T）、Templater のテンプレートフォルダと依頼・スレッドの割当を追加します。
 Templater のファイル作成時の自動実行は有効化しません。プラグインなしでも frontmatter を直接編集できます。
-ボタンを使う場合は Meta Bind に加えて JS Engine も入れて有効化し、Meta Bind 設定の JavaScript を有効にしてください（スレッドの「送る」「既読にする」が JavaScript 式を評価します。無いと `plugin js-engine is required` で失敗します）。
+スレッドはプロパティの `submit` にチェックを入れて送信し、`seen` で既読にできます。Meta Bind は任意です。「送る」「既読にする」ボタンは固定値を書くだけなので JS Engine は不要です。
 
 初期配置コマンドはリポジトリ側で実行してください。同期や Obsidian CLI は不要です。
 
@@ -683,7 +683,7 @@ python tools/goalie/goalie.py obsidian --dir C:/work/hub
   判定の取り込みは `proposals import-decisions` と台帳を共有します。登録は既存の cycle または act が行います。
 - `requests/` に「依頼」を複製し、固有の `ob-` から始まる ID と本文を記入して `submit: true` にします。
   「確認事項:」で始まる報告には「回答」を複製し、`parent` に元の ID を指定します。続きの下書きは `followup: true` で作ります。
-- `threads/` に「スレッド」を複製し、固有の `th-` から始まる ID を付けます。`### 人` に続けて書き、`submit_seq` を1増やします。
+- `threads/` に「スレッド」を複製し、固有の `th-` から始まる ID を付けます。`### 人` に続けて書き、`submit` にチェックを入れます。goalie が受付番号を付けてチェックを外します。
   テンプレート式は手動なら日時と ID に置き換え、カーソル式を消します。振り先は targets.json の登録名か既定値で、どちらも無ければハブのフォルダでセッションを起こします。
   高速レーンは予算設定に加え `engine_switch.stage_engines.chat` を `kiro` にし、`force_copilot` を無効にした場合に利用できます。
 - 通知・期限の連携元は `.goalie/feed-inbox/*.json` に `notification_id`、`category`（通知・期限・結果）、`summary` を置けます。

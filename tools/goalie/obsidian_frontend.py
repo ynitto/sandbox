@@ -586,9 +586,13 @@ def enqueue(box, state, path):
         save(path, state)
 
 
-def project(note, state, chat, append="", result=""):
+def project(note, state, chat, append="", result="", *, reset_submit=False):
     fields = dict(status=state["status"], job=state.get("job", ""), progress=state["progress"])
     if chat:
+        if reset_submit:
+            fields["submit"] = False
+        if note.fields.get("seen") == "true":
+            fields.update(seen_at=now(), seen=False)
         fields.update(handled_seq=state.get("seq", 0), turn=state.get("turn", 0),
                       replied_at=state.get("replied_at", ""))
     return note.update(fields, "" if chat else state["progress"], append, result)
@@ -699,6 +703,11 @@ def process(hub, config, base, note, answers, chat):
     if not re.fullmatch(r"[0-9]{1,12}", seq):
         return
     seq = int(seq)
+    if chat:
+        # Resume pending approvals with the same sequence after the checkbox resets.
+        handled = state.get("seq", 0)
+        legacy = seq
+        seq = max(legacy, handled + int(f.get("submit") == "true"))
     parts, messages = blocks(note.body)
     hashes = state.get("hashes", {})
     changed = [k for k, h in hashes.items() if int(k) > len(messages) or sha(messages[int(k)-1]) != h]
@@ -716,6 +725,8 @@ def process(hub, config, base, note, answers, chat):
             save(path, state)
     if seq <= state.get("seq", 0) and not (answer and state.get("status") == "確認待ち"
                                             and answer.fields["request_id"] != state.get("answer_id")):
+        if chat and not state and f.get("seen") == "true":
+            note.update(dict(seen_at=now(), seen=False, status=f.get("status", "下書き")))
         if state:
             project(note, state, chat)
             if not chat and state["status"] == "完了" and f.get("followup") == "true" and not state.get("child"):
@@ -742,6 +753,8 @@ def process(hub, config, base, note, answers, chat):
         if state.get("question"):
             text = section(note.body, "依頼") + "\n" + text
         state["answer_id"] = answer.fields["request_id"]
+    if chat and not text:
+        seq = max(handled, legacy)
     state.update(seq=seq, hashes=hashes)
     if not text:
         state.update(status=state.get("status", "下書き"), progress="新しい発言がありません")
@@ -804,7 +817,7 @@ def process(hub, config, base, note, answers, chat):
     save(path, state)
     if state.get("active"):
         enqueue(box, state, path)
-    project(note, state, chat)
+    project(note, state, chat, reset_submit=chat)
 
 
 def feed(hub, ident, category, summary, ref=""):
