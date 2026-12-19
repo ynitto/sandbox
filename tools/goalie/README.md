@@ -554,6 +554,24 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 | 1 | 設定・ファイルの誤り |
 | 3 | ほかの `run` が動いている。少し待って再実行 |
 
+#### 原文をナレッジに写す
+
+`intake_archive.py` は、許可したチャンネルの原文を Vault の Wiki の `sources/` にスレッドごとに写します。モデルは使いません。
+要点の抽出や概念ページ化は、必要なときに wiki-use の取り込みで `sources/` から行います。
+
+```sh
+python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow teams/general --dry-run
+python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow teams/general
+```
+
+- `--allow` に挙げたチャンネル（frontmatter の `channel`、無ければ情報インテークのルートからのフォルダ）だけを写します。指定が無ければ何もしません。対象外の項目は本文もログも残しません。`--source` の既定は `teams` です。
+- 1 スレッド 1 ノートで、置き場所は `sources/<source>/<チャンネル>/<親投稿の年月>/` です。スレッドは frontmatter の `thread_id`（無ければ投稿 1 件ごと）でまとめ、翌月の返信も同じノートを更新します。
+- 同じ内容なら書き換えません。本文が変わった投稿は差し替え、`status: removed` の投稿は本文を除いて「削除された投稿」とだけ残します。入力に無いだけの投稿は消しません。削除した投稿は `hub/.goalie/knowledge-archive.json` に記録し、古い写しが戻っても本文を戻しません。
+- 題と要約は原文から作らず、チャンネル・日付・件数だけにします。添付は写しません。出典の URL は frontmatter の `sources` に入れます。
+- Wiki が情報インテークのルートと重なる場所や、OneDrive の中にある場合は止めます。
+
+[DAG の例](dags/intake-archive.example.yaml)（未検証）
+
 ### 収集と採否
 
 `require_approval` に該当せず `auto_execute` に一致する提案は、受付時に自動承認します。

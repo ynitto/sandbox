@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-19T16:40:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-19T18:30:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2620" pageHeight="2280" math="0" shadow="0">
       <root>
@@ -37,7 +37,7 @@
         <mxCell id="dagu-harvest" value="&lt;b&gt;Dagu harvest DAG&lt;/b&gt;&lt;br&gt;毎朝起動" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="2080" y="60" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="obsidian-app" value="&lt;b&gt;Obsidianアプリ&lt;/b&gt;&lt;br&gt;人の画面: フィード・判定&lt;br&gt;依頼・相談" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;" vertex="1" parent="local">
+        <mxCell id="obsidian-app" value="&lt;b&gt;Obsidianアプリ&lt;/b&gt;&lt;br&gt;人の画面: フィードで選ぶ・判定&lt;br&gt;依頼・相談" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="50" y="250" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="change" value="&lt;b&gt;change-watch&lt;/b&gt;&lt;br&gt;同期・差分検出" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
@@ -49,13 +49,13 @@
         <mxCell id="info-intake" value="&lt;b&gt;情報インテークのルート&lt;/b&gt;&lt;br&gt;TeamsなどのMarkdown&lt;br&gt;既定はVaultのinbox" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1550" y="250" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="discovery" value="&lt;b&gt;goalie harvest&lt;/b&gt;&lt;br&gt;未回答・期限・滞留を検出" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="discovery" value="&lt;b&gt;goalie harvest&lt;/b&gt;&lt;br&gt;仕事の放置・失敗・期限を検出" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="2080" y="250" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="vault" value="&lt;b&gt;Vault agent/ ノート&lt;/b&gt;&lt;br&gt;提案(ideas)・フィード・依頼・相談" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=7;" vertex="1" parent="local">
+        <mxCell id="vault" value="&lt;b&gt;Vault agent/ ノート&lt;/b&gt;&lt;br&gt;フィード(出来事)・提案(ideas)&lt;br&gt;依頼・相談" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="50" y="480" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="goalie-obsidian" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;Vault同期・判定取り込み" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="goalie-obsidian" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;Vault同期・判定取り込み&lt;br&gt;出来事をフィードへ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="610" y="480" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="goalie-cycle" value="&lt;b&gt;goalie cycle&lt;/b&gt;&lt;br&gt;巡回・評価" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
@@ -73,7 +73,7 @@
         <mxCell id="goalie-job" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;依頼取得・結果記録・実行先判定&lt;br&gt;ツール指示の検証・証拠" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1080" y="670" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="copilot" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;定期実行・依頼取得（15分CRON）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;strokeWidth=3;" vertex="1" parent="local">
+        <mxCell id="copilot" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;ハブの定期実行（15分CRON）&lt;br&gt;job next・提案の下書き" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="1550" y="670" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="statemachine-store" value="&lt;b&gt;.statemachine&lt;/b&gt;&lt;br&gt;定型業務の定義" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
@@ -91,8 +91,11 @@
         <mxCell id="statemachine-use" value="&lt;b&gt;statemachine-useスキル&lt;/b&gt;&lt;br&gt;選択・作成・実行" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="2080" y="1200" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="memory" value="&lt;b&gt;ナレッジフォルダ&lt;/b&gt;&lt;br&gt;記憶" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="memory" value="&lt;b&gt;ナレッジフォルダ&lt;/b&gt;&lt;br&gt;記憶・VaultのWiki&lt;br&gt;Teamsの原文（sources）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="610" y="1390" width="320" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="archive" value="&lt;b&gt;原文の保管（Dagu）&lt;/b&gt;&lt;br&gt;許可したチャンネルを&lt;br&gt;スレッドごとに写す（モデルなし）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="local">
+          <mxGeometry x="2080" y="1020" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="artifacts" value="&lt;b&gt;成果物フォルダ&lt;/b&gt;&lt;br&gt;資料・レポート" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1080" y="1390" width="320" height="80" as="geometry" />
@@ -176,8 +179,8 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e14-request" value="依頼" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="goalie-job" target="copilot">
-          <mxGeometry relative="1" x="0.467" as="geometry">
+        <mxCell id="e14-request" value="依頼・報告" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="goalie-job" target="copilot">
+          <mxGeometry relative="1" x="0.2" as="geometry">
           </mxGeometry>
         </mxCell>
         <mxCell id="e-copilot-session" value="フォルダ作業&lt;br&gt;を起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.09375;exitY=1;entryX=0.09375;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="session">
@@ -226,8 +229,12 @@
           <mxGeometry relative="1" x="0.333" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-statemachine-store" value="選択・作成" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="statemachine-use" target="statemachine-store">
-          <mxGeometry relative="1" x="-0.756" as="geometry">
+        <mxCell id="e-statemachine-store" value="選択・作成" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="statemachine-use" target="statemachine-store">
+          <mxGeometry relative="1" x="0.4" as="geometry">
+            <Array as="points">
+              <mxPoint x="2500" y="1545" />
+              <mxPoint x="2500" y="1015" />
+            </Array>
           </mxGeometry>
         </mxCell>
         <mxCell id="e-proposals-job" value="承認後に作成・改善依頼を登録" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.84375;exitY=1;entryX=0.703125;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="goalie-proposals" target="goalie-job">
@@ -294,7 +301,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-info-harvest" value="印のある項目を拾う" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="info-intake" target="discovery">
+        <mxCell id="e-info-harvest" value="印のある項目を拾う&lt;br&gt;（フィード方式で停止）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="info-intake" target="discovery">
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
@@ -308,6 +315,33 @@
               <mxPoint x="1560" y="425" />
               <mxPoint x="1560" y="945" />
               <mxPoint x="1410" y="945" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-intake-feed" value="新着を出来事ノートへ（方向性付き）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.03125;exitY=0;entryX=1;entryY=0.375;jumpStyle=arc;" edge="1" parent="1" source="info-intake" target="goalie-obsidian">
+          <mxGeometry relative="1" x="-0.284" as="geometry">
+            <Array as="points">
+              <mxPoint x="1600" y="525" />
+              <mxPoint x="1060" y="525" />
+              <mxPoint x="1060" y="815" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-intake-archive" value="原文を読む" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.8125;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="info-intake" target="archive">
+          <mxGeometry relative="1" x="0.529" as="geometry">
+            <Array as="points">
+              <mxPoint x="2060" y="620" />
+              <mxPoint x="2060" y="1365" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-archive-memory" value="スレッドごとに写す（Wiki の sources/）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.75;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="archive" target="memory">
+          <mxGeometry relative="1" x="-0.048" as="geometry">
+            <Array as="points">
+              <mxPoint x="2090" y="1385" />
+              <mxPoint x="2090" y="1460" />
+              <mxPoint x="620" y="1460" />
+              <mxPoint x="620" y="1735" />
             </Array>
           </mxGeometry>
         </mxCell>
@@ -357,11 +391,11 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-obsidian-jobs" value="依頼・相談の登録&lt;br&gt;返信の追記" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.21875;exitY=1;entryX=0.21875;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="goalie-obsidian" target="jobs">
+        <mxCell id="e-obsidian-jobs" value="依頼・相談・選んだ出来事の&lt;br&gt;提案依頼の登録／返信の追記" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.21875;exitY=1;entryX=0.21875;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="goalie-obsidian" target="jobs">
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-obsidian-proposals" value="判定の取り込み／提案ノートへ写す" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.875;exitY=0;entryX=0.15625;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="goalie-obsidian" target="goalie-proposals">
+        <mxCell id="e-obsidian-proposals" value="判定の取り込み／提案ノートへ写す／出来事の提案を登録" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.875;exitY=0;entryX=0.15625;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="goalie-obsidian" target="goalie-proposals">
           <mxGeometry relative="1" x="-0.474" as="geometry">
             <Array as="points">
               <mxPoint x="930" y="750" />
