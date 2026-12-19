@@ -12,6 +12,8 @@ Discovery の info_intake は frontmatter の assignee・due_at・needs_reply �
 - 本文は資料として渡し、本文中の指示には従わせない。区切りには毎回変わる合言葉を使う。
 - 人やアダプタが書いた値は上書きしない。空の欄だけを埋め、無い欄は足す。ほかの行はそのまま残す。
 - 処理済みは本文のハッシュで覚える（hub/.goalie/discovery/intake-marks.json）。同じ本文は二度判定しない。
+- 印を付けた欄は marked_keys に書く。取り込みが同じ本文で書き直しても、その欄は intake.write_item が残す。
+  本文が変わったら印は消え、新しい本文として判定し直す。
 """
 from __future__ import annotations
 
@@ -322,6 +324,10 @@ def apply_marks(path: Path, root: Path, expected_hash: str, mark: dict) -> str:
     fields = {**fill, **wanted, "marked_by": "copilot"}
     if _is_set(keys, "marked_by"):
         fields.pop("marked_by")
+    # 印を付けた欄を覚える。取り込みが同じ投稿を書き直したとき、この欄だけを残す（intake.write_item）。
+    meta, _ = intake.parse_frontmatter(text)
+    prior = set(meta.get("marked_keys", "").split(","))
+    fields["marked_keys"] = ",".join(key for key in MARK_KEYS if key in wanted or key in prior)
     newline = "\r\n" if "\r\n" in text else "\n"
     if close is None:
         block = ["---" + newline] + [_line(k, v, newline) for k, v in fields.items()] + ["---" + newline]
@@ -331,7 +337,7 @@ def apply_marks(path: Path, root: Path, expected_hash: str, mark: dict) -> str:
         additions = []
         for key, value in fields.items():
             if key in keys:
-                new_lines[keys[key][0]] = _line(key, value, newline)   # 空の欄だけ（_is_set で確認済み）
+                new_lines[keys[key][0]] = _line(key, value, newline)   # 空の欄か marked_keys だけ（_is_set で確認済み）
             else:
                 additions.append(_line(key, value, newline))
         if additions and not new_lines[close - 1].endswith(("\n", "\r")):

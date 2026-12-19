@@ -148,6 +148,75 @@ class IntakeMarkTests(unittest.TestCase):
         again = self.run_batch(now=NOW + dt.timedelta(hours=1))
         self.assertEqual(again["submitted"]["state"], "empty")
 
+    def _crawl(self, body="山田さん、21日までに見積りをお願いします。\n", **fields):
+        return intake.write_item(self.root, "teams/general", source="teams", external_id="m-1",
+                                 title="見積り", body=body, fields=fields or None)
+
+    def _mark_all(self, assignee="self", due_at="2026-12-21", needs_reply=True):
+        self.run_batch()
+        pending = self.pending()
+        self.answer(pending, [{"id": item["id"], "assignee": assignee, "due_at": due_at,
+                               "needs_reply": needs_reply} for item in pending["items"]])
+        self.run_batch()
+
+    def test_marks_survive_when_crawler_rewrites_the_same_post(self):
+        path = self._crawl()
+        self._mark_all()
+        marked = path.read_bytes()
+        meta, _ = intake.parse_frontmatter(marked.decode("utf-8"))
+        self.assertEqual(meta["marked_keys"], "assignee,due_at,needs_reply")
+
+        # 次の取り込みが同じ投稿を書き直しても、印は残り、ファイルも書き換えない。
+        self.assertEqual(self._crawl(), path)
+        self.assertEqual(path.read_bytes(), marked)
+        # 状態だけ変わったとき（完了など）も印は残す。
+        self._crawl(status="done")
+        meta, _ = intake.parse_frontmatter(path.read_text(encoding="utf-8"))
+        self.assertEqual((meta["status"], meta["assignee"], meta["due_at"], meta["needs_reply"]),
+                         ("done", "self", "2026-12-21", "true"))
+        self._crawl()
+        kinds = sorted(signal["kind"] for signal in discovery.info_intake([self.root], NOW))
+        self.assertEqual(kinds, ["info_assigned", "info_due_soon", "info_unanswered"])
+
+    def test_source_values_win_over_kept_marks(self):
+        path = self._crawl()
+        self._mark_all()
+        # 元に担当者が書かれたら、そちらを使う。元に無い欄だけ印を残す。
+        self._crawl(assignee="suzuki")
+        meta, _ = intake.parse_frontmatter(path.read_text(encoding="utf-8"))
+        self.assertEqual((meta["assignee"], meta["due_at"], meta["needs_reply"]), ("suzuki", "2026-12-21", "true"))
+        self.assertEqual(meta["marked_keys"], "due_at,needs_reply")
+
+    def test_only_copilot_marks_are_kept_not_values_the_source_dropped(self):
+        path = self._crawl(due_at="2026-12-25")
+        self._mark_all(due_at="")   # 期限は元の値。印付けは担当と返信待ちだけを書く
+        meta, _ = intake.parse_frontmatter(path.read_text(encoding="utf-8"))
+        self.assertEqual(meta["marked_keys"], "assignee,needs_reply")
+        self._crawl()   # 元から期限が消えた
+        meta, _ = intake.parse_frontmatter(path.read_text(encoding="utf-8"))
+        self.assertNotIn("due_at", meta)
+        self.assertEqual((meta["assignee"], meta["needs_reply"]), ("self", "true"))
+
+    def test_edited_post_drops_old_marks_and_is_judged_again(self):
+        path = self._crawl()
+        self._mark_all()
+        self._crawl(body="山田さん、見積りは不要になりました。\n")
+        meta, _ = intake.parse_frontmatter(path.read_text(encoding="utf-8"))
+        for key in ("assignee", "due_at", "needs_reply", "marked_by", "marked_keys"):
+            self.assertNotIn(key, meta)
+        result = self.run_batch(now=NOW + dt.timedelta(hours=1))
+        self.assertEqual(result["submitted"]["state"], "submitted")
+        self.assertEqual([item["path"] for item in self.pending()["items"]], [str(path)])
+
+    def test_marks_written_before_marked_keys_existed_are_kept(self):
+        path = self._crawl()
+        text = path.read_text(encoding="utf-8").replace(
+            "---\n", '---\nassignee: "self"\nneeds_reply: "true"\nmarked_by: "copilot"\n', 1)
+        path.write_text(text, encoding="utf-8")
+        self._crawl()
+        meta, _ = intake.parse_frontmatter(path.read_text(encoding="utf-8"))
+        self.assertEqual((meta["assignee"], meta["needs_reply"], meta["marked_by"]), ("self", "true", "copilot"))
+
     def test_human_values_win_and_only_empty_fields_are_filled(self):
         path = self.write("mail/a.md", '---\nsource: "mail"\nexternal_id: "m-1"\nassignee: "suzuki"\n'
                                        'due_at: ""\ntitle: "確認"\n---\n本文\n')
@@ -160,7 +229,8 @@ class IntakeMarkTests(unittest.TestCase):
         self.assertEqual(meta["due_at"], "2026-12-20")
         self.assertEqual((meta["source"], meta["external_id"], meta["needs_reply"]), ("mail", "m-1", "true"))
         self.assertEqual(meta["status"], "open")
-        self.assertEqual(path.read_text(encoding="utf-8").count("due_at"), 1)
+        self.assertEqual(path.read_text(encoding="utf-8").count("\ndue_at:"), 1)
+        self.assertEqual(meta["marked_keys"], "due_at,needs_reply")   # 人が書いた担当は印に数えない
 
     def test_skips_closed_fully_marked_and_nested_values(self):
         self.write("done.md", "---\nstatus: done\n---\n終わった件\n")

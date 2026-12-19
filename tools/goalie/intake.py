@@ -18,6 +18,7 @@ from pathlib import Path
 
 CONFIG = Path(".goalie/intake.json")
 FIELDS = ("status", "assignee", "due_at", "url", "needs_reply")
+MARKS = ("assignee", "due_at", "needs_reply")   # 印付け（intake_mark.py）が書く欄
 TRUE = {"true", "yes"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
 PRIVATE_NAME = re.compile(
@@ -192,9 +193,35 @@ def _render(fields: dict) -> str:
     return "---\n" + "\n".join(lines) + "\n---\n"
 
 
+def _kept_marks(old: dict, meta: dict) -> dict:
+    """印付け（intake_mark.py）が足した印のうち、今回の入力に無い欄を書き直し後も残す。
+
+    本文が同じときだけ呼ぶ。本文が変わったら印は捨て、新しい本文として判定し直させる。
+    残すのは marked_keys に記録された欄だけ（元の値が消えたのを印と取り違えない）。
+    marked_keys の無い古いファイルは、marked_by: copilot なら 3 つの欄を印とみなす。
+    """
+    if "marked_keys" in old:
+        keys = [key for key in old["marked_keys"].split(",") if key in MARKS]
+    elif old.get("marked_by") == "copilot":
+        keys = [key for key in MARKS if key in old]
+    else:
+        return {}
+    kept = {key: old[key] for key in keys if old.get(key) and key not in meta}
+    if not kept:
+        return {}
+    if "marked_by" in old:
+        kept["marked_by"] = old["marked_by"]
+    if "marked_keys" in old:
+        kept["marked_keys"] = ",".join(kept_key for kept_key in MARKS if kept_key in kept)
+    return kept
+
+
 def write_item(root: Path, subfolder: str, *, source: str, external_id: str, title: str, body: str,
                fields: dict | None = None) -> Path:
-    """1 項目を書き出す。同じ入力なら同じパスに置き、内容が同じなら書き換えない。"""
+    """1 項目を書き出す。同じ入力なら同じパスに置き、内容が同じなら書き換えない。
+
+    本文が同じなら、印付けが足した印は今回の入力に無い欄だけ残す（_kept_marks）。
+    """
     if not source.strip():
         raise ValueError("source を指定してください")
     folder = _subfolder(Path(root), subfolder)
@@ -208,11 +235,13 @@ def write_item(root: Path, subfolder: str, *, source: str, external_id: str, tit
                 meta[key] = "true"
         elif value:
             meta[key] = str(value)
-    meta["body_hash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
     meta = {key: " ".join(str(value).splitlines()) for key, value in meta.items()}
     existing = _read(path) if path.is_file() else None
+    old, old_body = parse_frontmatter(existing[0]) if existing is not None else ({}, None)
+    if old_body == body:
+        meta.update(_kept_marks(old, meta))
+    meta["body_hash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
     if existing is not None:
-        old, old_body = parse_frontmatter(existing[0])
         old.pop("updated_at", None)
         if old == meta and old_body == body:
             return path
