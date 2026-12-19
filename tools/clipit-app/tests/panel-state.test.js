@@ -635,6 +635,21 @@ for (const available of [true, false]) {
       assert.ok((await api.getState()).clips.some((clip) => clip.text === expected));
     });
 
+    if (available) await t.test("selected table transpose uses the format and clipboard IPC", async () => {
+      const original = "id\tname\r\n00123\t山田";
+      const selected = await api.addText(original);
+      const { formats } = await api.listTools();
+      assert.ok(formats.some(({ id }) => id === "transpose-tsv"));
+      const expected = "id\t00123\r\nname\t山田";
+      const output = await api.formatOutput(selected.text, "transpose-tsv");
+      assert.equal(output, expected);
+      await api.copyOutput(output);
+      assert.equal(committedText, expected);
+      const { clips } = await api.getState();
+      assert.equal(clips[0].text, expected);
+      assert.equal(clips.find(({ id }) => id === selected.id).text, original);
+    });
+
     if (available) await t.test("a copy can bring the panel forward or open its edit screen", async () => {
       const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
       const before = await api.getState();
