@@ -20,7 +20,7 @@ AUTONOMOUS_FILL = "#a9c8f5"
 AUTONOMOUS = {"dagu", "copilot"}
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-19T18:30:00+09:00"
+MODIFIED = "2026-12-19T22:00:00+09:00"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ）。
 EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
@@ -53,7 +53,7 @@ BOXES = {
     "ideas": ("vault", "ideas/ 提案ノート", "人: decision・decision_reason\ngoalie: status・decided_via・経過", 70, 675, "storage"),
     "requests": ("vault", "requests/ 依頼ノート", "人: 依頼の本文・submit・followup\ngoalie: status・progress・結果・経過", 70, 790, "storage"),
     "threads": ("vault", "threads/ スレッドノート", "人: ### 人 の発言・submit_seq\ngoalie: status・handled_seq・返信の追記", 70, 905, "storage"),
-    "feed": ("vault", "feed/ フィードノート", "goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る", 70, 1020, "storage"),
+    "feed": ("vault", "feed/ フィードノート", "goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る・見送る", 70, 1020, "storage"),
     "proposals": ("local", "goalie proposals", "export・import-decisions\n提案の書き出し・採否の取り込み", C2, R1, "program"),
     "cycle": ("local", "goalie cycle", "承認済み提案の登録・巡回", C3, R1, "program"),
     "job-export": ("local", "goalie job", "export-results・route-sync\ndetect-stuck（結果・振り先・滞留）", C4, R1, "program"),

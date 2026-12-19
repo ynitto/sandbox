@@ -157,6 +157,8 @@ def parse_policy(policy: dict, goal: Path) -> dict:
             raise DiscoveryConfigError(f"{label}.paths は文字列配列で指定してください")
         if name == "info_intake":
             values = _intake_paths(goal, values, on, label)
+            # フィード方式では harvest だけを止める。出典の照合（承認後の登録）には有効なルートを使い続ける。
+            harvest = _field(raw_source, "harvest", True, bool, label)
         paths =[_policy_path(goal, v, label) for v in values]
         # 解決できない明示ルートは走査の失敗として個別に扱う。
         resolved = []
@@ -166,6 +168,8 @@ def parse_policy(policy: dict, goal: Path) -> dict:
             except (OSError, RuntimeError):
                 resolved.append(None)
         source = {"enabled": on, "paths": list(dict.fromkeys(paths)), "resolved": resolved}
+        if name == "info_intake":
+            source["harvest"] = harvest
         if name == "vault":
             mode = _field(raw_source, "mode", "auto", str, label)
             if mode not in ("auto", "files"):
@@ -1544,7 +1548,7 @@ def harvest_sources(config: dict, now: dt.datetime, *, runner=None) -> tuple[dic
     cross_root = {"session_logs", "prompt_assets", "codd_retro", "ltm_use"}
     for name in order:
         source = sources[name]
-        if not source["enabled"] or not source["paths"]:
+        if not source["enabled"] or not source["paths"] or source.get("harvest") is False:
             continue
         roots = source["paths"]
         observed = coverage[name] = {_root_key(root): None for root in roots}

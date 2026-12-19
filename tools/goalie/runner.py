@@ -78,7 +78,9 @@ KIRO_STAGES = {
     "proposal_evaluation": "候補の要約を評価してください。採否は既存の承認経路に委ねます。",
     "investigation": "失敗ログの抜粋と判明事項から原因と根拠を整理してください。",
 }
-STAGES = (*KIRO_STAGES, "intake", "route_clear", "routine_execution", "reply_draft", "candidate_generation")
+STAGES = (*KIRO_STAGES, "intake", "route_clear", "routine_execution", "reply_draft", "candidate_generation",
+          "proposal_draft")
+PROPOSE_STAGES = ("candidate_generation", "proposal_draft")   # 提案だけを作る工程（書き込みを notes/outbox に絞る）
 ENGINE_LEDGER = "kiro-credits.json"
 KIRO_COMMAND = ["kiro-cli", "chat", "--v2", "--no-interactive", "--agent", "goalie-judgment"]
 ANSI_SEQUENCE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -216,7 +218,7 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
         if stage not in STAGES:
             raise ValueError("工程 ID が不正です")
         meta.update(stage=stage, stage_approved=stage_approved)
-        if stage == "candidate_generation":
+        if stage in PROPOSE_STAGES:
             meta["capability"] = "propose"
     if target_name:
         meta["target_name"] = target_name

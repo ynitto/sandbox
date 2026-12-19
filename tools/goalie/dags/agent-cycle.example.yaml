@@ -179,6 +179,9 @@ steps:
         - "--threshold-sec"
         - "3600"
     timeout_sec: 45
+  # Vault の巡回。obsidian.json の feed.intake が true なら、情報インテークの新着を出来事ノートにし、
+  # 「提案を作る」が押された出来事の下書き依頼をハブの受け箱に置き、結果を提案キューに入れる。
+  # 下書きはハブの Copilot 自動実行（job next）が受ける。モデルを使うのは押された出来事だけ。
   - name: obsidian
     action: exec
     with:

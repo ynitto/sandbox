@@ -2930,8 +2930,9 @@ def proposal_queue(d: Path) -> list[dict]:
 
 
 def proposal_remaining(config: dict, rows: list[dict], ts: float) -> int:
+    # フィードで人が選んだ出来事の提案は、フィード側の上限（feed.max_drafts_per_day）で数える。
     used = sum(today(dt.datetime.fromisoformat(received).timestamp()) == today(ts)
-               for row in rows if (received := row.get("received_at")))
+               for row in rows if (received := row.get("received_at")) and row.get("origin") != "feed")
     return max(0, config["proposals_per_day"] - used)
 
 

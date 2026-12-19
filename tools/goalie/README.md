@@ -526,6 +526,7 @@ Markdown は一時ファイルから原子的に置き換え、同じ入力な�
 
 `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にすると、
 `harvest` が未完了の項目から期限超過・3 日以内の期限（`info_due_soon`）、自分の担当（`info_assigned`）、返信待ち（`info_unanswered`）を拾います。
+[フィード方式](#フィードで出来事を選んで提案を作る)では `info_intake.harvest` を `false` にして、`harvest` で拾うのをやめられます。
 Teams・メール・Jira の取得アダプタは未実装です。Microsoft 365 は Power Automate 経由で SharePoint から PC に同期したファイルだけを読む設計です。
 
 #### 候補作成バッチ（Copilot で印を付ける）
@@ -554,6 +555,39 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 | 0 | 完了（結果待ちを含む） |
 | 1 | 設定・ファイルの誤り |
 | 3 | ほかの `run` が動いている。少し待って再実行 |
+
+#### フィードで出来事を選んで提案を作る
+
+毎分の `goalie obsidian` が情報インテークの新着を Vault の `feed/` に出来事ノートとして出し、人が「提案を作る」を押した出来事にだけ、ハブの Copilot が具体的な提案を下書きします。
+提案は毎朝の `harvest` を待たず、押してから次の自動実行（15 分間隔なら最長 15 分）と作業時間でできます。設計は [フィード起点の提案](../../docs/plans/2026-12-19-goalie-feed-first-proposal-design.md) の段階 1 です。
+
+設定は 2 か所です。どちらも既定では無効で、ウィザードはまだ設定しません。
+
+```jsonc
+// hub/.goalie/obsidian.json に足す
+"feed": {"intake": true, "max_drafts_per_day": 10, "direction_days": 7, "backfill_hours": 24}
+
+// hub/policy.json の discovery（提案を承認後に登録するとき、元のメモを出典として照合するため）
+"discovery": {"enabled": true, "collectors": {"info_intake": {"enabled": true, "harvest": false}}}
+```
+
+- `harvest: false` は朝の `harvest` で情報インテークを拾わないための切替です。同じ出来事が朝にもう一度提案になるのを防ぎます。出典の照合には使うので `enabled` は `true` のままにします。
+- 出来事ノートは 1 出来事 1 枚です。同じスレッド（frontmatter の `thread_id`）の続報は同じノートにまとめます。本文は写さず、題と元のメモへのリンクだけを書きます。完了した項目は出さず、元が完了したらノートの状態を「完了」にします。
+- 初回は直近 `backfill_hours` 時間より古い項目を出しません（後で変化したら出します）。1 回に新しく作るノートは 30 枚までです。
+- 方向性の一言は規則で付け、次の行動が変わる出来事だけに付けます。30 日以内の再発は「再発防止を検討」、期限が 3 日以内（超過を含む）は「予定に入れる」、返信待ちは「返信案」です。自分の担当というだけ、新着や完了報告には付けません。方向性が無くても「提案を作る」は押せます。
+- 選ばれなかった方向性は `direction_days` 日で静かに外します。ノートは消しません。
+- 「見送る」はその回の出来事にだけ効きます。同じ出来事の再取り込みでは何も出しません。同じスレッドに 30 日以内に別の発生があれば、新しいノートに「30 日で 2 回・前回は見送り」と事実だけ添えます。再発の判定には、出来事の種類・鍵のハッシュ・日時だけを `hub/.goalie/feed-recurrence.json` に 30 日残します。
+- 「提案を作る」を押すと、押した時点の元のメモを固定して、ハブの受け箱に工程 `proposal_draft` の依頼を置きます（`job run` と同じ置き方で、`capability: propose`）。ハブの自動実行が起動直後の `job next` で受け取ります。二度押しは同じ依頼に戻ります。工程は Copilot で実行します。
+- Copilot は報告の最後の行に提案 JSON を書くだけです。goalie が値（題・理由・手順・完了の目安・規模・リスク・推奨）と、元のメモが固定した版のままかを確かめてから提案キューに入れます。提案ノート・採否・Teams の承認・承認後の登録はこれまでどおりです。
+- ノートの「提案」の欄は 作成中 → できた（提案ノートへのリンクが付く）と進みます。元のメモが変わっていれば「元が更新された」、結果が不正・失敗・24 時間出ないときは「失敗」と理由を経過に書きます。どれももう一度押すと出し直します。1 日の上限 `max_drafts_per_day` を超えた分は「上限」にして翌日に自動で出します。フィードの提案は Discovery の `proposals_per_day` を消費しません。
+- 状態はハブの `.goalie/feed-events.json` にあります。フィードの処理に失敗しても、判定・依頼・スレッドの同期は止めません。
+
+動作確認の手順（実機の Copilot app・Dagu では未検証）:
+
+1. 上の 2 つの設定を足し、`intake.py write --needs-reply` などで返信待ちの項目を 1 件書く。
+2. `goalie.py obsidian --dir <hub>` を実行する（毎分の DAG に任せてもよい）。`今日.md` の「未読の出来事（方向性あり）」に「返信案」の出来事が出る。
+3. 出来事ノートで「提案を作る」を押し、もう一度 `obsidian` を実行する。`.copilot-jobs/pending/` に依頼が置かれ、ノートの提案が「作成中」になる。
+4. ハブの Copilot 自動実行が動いた後（手で試すなら `job next`）に `obsidian` を実行すると、ノートが「できた」になり `ideas/` に提案ノートができる。採否はその提案ノートで行う。
 
 #### 原文をナレッジに写す
 
@@ -736,6 +770,7 @@ python tools/goalie/goalie.py obsidian --dir C:/work/hub
 - `threads/` に「スレッド」を複製し、固有の `th-` から始まる ID を付けます。`### 人` に続けて書き、`submit` にチェックを入れます。goalie が受付番号を付けてチェックを外します。
   テンプレート式は手動なら日時と ID に置き換え、カーソル式を消します。振り先は targets.json の登録名か既定値で、どちらも無ければハブのフォルダでセッションを起こします。
   高速レーンは予算設定に加え `engine_switch.stage_engines.chat` を `kiro` にし、`force_copilot` を無効にした場合に利用できます。
+- `feed/` の出来事ノート（`category: 出来事`）は「提案を作る」「見送る」で選びます。設定と流れは [フィードで出来事を選んで提案を作る](#フィードで出来事を選んで提案を作る) を見てください。
 - 通知・期限の連携元は `.goalie/feed-inbox/*.json` に `notification_id`、`category`（通知・期限・結果）、`summary` を置けます。
   読めない・形式の違うファイルは標準エラーに名前を出して飛ばし、ほかの同期は続けます。
 - `use: 名前` は必須、`prefer: 名前` は推奨です。目録は `.copilot-jobs/tool-catalog.json`、
@@ -1006,7 +1041,8 @@ Dagu から呼ぶ例は [`dags/goalie-job.example.yaml`](./dags/goalie-job.examp
 
 `job next` は、ハブの `.copilot-jobs/targets.json` に `engine_switch` を設定すると、判断工程を Kiro CLI で実行できます。
 設定を省略すると、すべて Copilot で実行します。対象の工程 ID は `route_ambiguous`、`statemachine_design`、
-`proposal_evaluation`、`investigation` の 4 つです。その他の工程は Copilot で実行します。
+`proposal_evaluation`、`investigation` の 4 つです。その他の工程（候補作成 `candidate_generation`、フィードの提案の下書き
+`proposal_draft` など）は Copilot で実行します。
 
 ```json
 {

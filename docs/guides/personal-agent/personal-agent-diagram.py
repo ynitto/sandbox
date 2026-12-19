@@ -13,7 +13,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 AUTONOMOUS = {"dagu", "dagu-harvest", "copilot"}
 STORAGE = "#fff0db"
-MODIFIED = "2026-12-19T18:30:00+09:00"
+MODIFIED = "2026-12-19T22:00:00+09:00"
 
 GROUPS = {
     "ms365": ("MS365内", (40, 95, 2540, 180), "#eef6fc", "#7aa7c7"),
@@ -89,11 +89,11 @@ EDGES = [
     ("e22-job", "dagu", "goalie-job", "", [(1440,405),(1515,405),(1515,995),(1440,995)], None, False),
     ("e23", "goalie", "discovery", "状態・放置・失敗", [(1380,635),(1380,660),(2120,660),(2120,635)], (1860,660), False),
     ("e24", "goalie-proposals", "goalie", "承認済み・限定自動実行", [(1680,785),(1680,700),(1320,700),(1320,635)], (1570,700), False),
-    ("e-info-harvest", "info-intake", "discovery", "印のある項目を拾う\n（フィード方式で停止）", [(1910,595),(2120,595)], (2015,548), False),
+    ("e-info-harvest", "info-intake", "discovery", "印のある項目を拾う\n（フィード方式では止める）", [(1910,595),(2120,595)], (2015,548), False),
     # 候補作成バッチ。Copilot は判定 JSON を返すだけで、印を書き戻すのはバッチ（goalie 側）。
     ("e-mark-intake", "intake-mark", "info-intake", "未処理を読む\n印を書き戻す", [(1820,445),(1820,555)], (1820,500), True),
     ("e-mark-job", "intake-mark", "goalie-job", "候補作成の依頼\n結果の取り込み", [(1590,425),(1560,425),(1560,945),(1410,945),(1410,975)], (1642,500), True),
-    # フィード起点（設計）。goalie obsidian が毎分 inbox を読み、出来事ノートを作る。
+    # フィード起点（段階 1 実装済み）。goalie obsidian が毎分 inbox を読み、出来事ノートを作る。
     ("e-intake-feed", "info-intake", "goalie-obsidian", "新着を出来事ノートへ（方向性付き）", [(1600,555),(1600,525),(1060,525),(1060,815),(970,815)], (1290,525), False),
     # 原文の保管（intake_archive）。inbox の Markdown を Vault の Wiki の sources/ に写す。
     ("e-intake-archive", "info-intake", "archive", "原文を読む", [(1910,620),(2060,620),(2060,1365),(2120,1365)], (2060,1200), False),
