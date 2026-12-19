@@ -9,7 +9,21 @@ formulas:
   shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "⚠ 状況未確認", status)'
   when: 'if(status_at, date(status_at), if(created, date(created), file.mtime))'
   kind_label: 'if(note_type == "goalie-proposal", "提案", if(note_type == "goalie-request", "依頼", if(note_type == "goalie-thread", "スレッド", category)))'
+  turn: >-
+    if(category != "出来事" && (
+    (note_type == "goalie-proposal" && (status == "判定待ち" || status == "理由待ち" || status == "衝突")) ||
+    ((note_type == "goalie-request" || note_type == "goalie-thread") &&
+    (status == "確認待ち" || ((status == "完了" || status == "失敗") && seen != true))) ||
+    (note_type == "goalie-thread" && if(replied_at, if(seen_at, date(replied_at) > date(seen_at), true), false))),
+    "あなたの番",
+    if(status == "受付" || status == "送信待ち" || status == "実行中" ||
+    (category == "出来事" && propose_status == "作成中"), "エージェントの番", "その他"))
+  pinned_rank: 'if(pinned == true, 0, 1)'
+  pin_mark: 'if(pinned == true, "優先", "")'
+  gist: 'if(progress, progress, summary)'
 properties:
+  formula.turn:
+    displayName: "番"
   formula.shown_status:
     displayName: "表示"
   note.updated_at:
@@ -30,7 +44,68 @@ properties:
     displayName: "日時"
   formula.kind_label:
     displayName: "分類"
+  formula.pin_mark:
+    displayName: "優先"
+  formula.gist:
+    displayName: "要約・進捗"
 views:
+  - type: table
+    name: "あなたの番"
+    filters:
+      and:
+        - 'formula.turn == "あなたの番"'
+    sort:
+      - property: formula.pinned_rank
+        direction: ASC
+      - property: formula.when
+        direction: ASC
+    order:
+      - file.name
+      - formula.kind_label
+      - formula.shown_status
+      - summary
+      - formula.when
+  - type: table
+    name: "エージェントの番"
+    filters:
+      and:
+        - 'formula.turn == "エージェントの番"'
+    sort:
+      - property: formula.pinned_rank
+        direction: ASC
+      - property: formula.when
+        direction: ASC
+    order:
+      - file.name
+      - formula.kind_label
+      - formula.shown_status
+      - summary
+      - formula.when
+  - type: kanban
+    name: "番ボード"
+    filters:
+      or:
+        - 'formula.turn != "その他"'
+        - 'note_type != "goalie-feed-stats" && category != "出来事" && (now() - formula.when).days <= 14'
+    groupBy:
+      property: formula.turn
+      direction: ASC
+    groupOrder:
+      - あなたの番
+      - エージェントの番
+      - その他
+    sort:
+      - property: formula.pinned_rank
+        direction: ASC
+      - property: formula.when
+        direction: ASC
+    order:
+      - file.name
+      - formula.kind_label
+      - formula.shown_status
+      - formula.gist
+      - formula.when
+      - formula.pin_mark
   - type: table
     name: "新着"
     filters:
@@ -38,6 +113,7 @@ views:
         - 'if(note_type == "goalie-thread", if(replied_at, if(seen_at, date(replied_at) > date(seen_at), true), false), seen != true)'
         - '(now() - formula.when).days <= 14'
         - 'category != "出来事" && note_type != "goalie-feed-stats"'
+        - 'formula.turn == "その他"'
     sort:
       - property: formula.when
         direction: DESC

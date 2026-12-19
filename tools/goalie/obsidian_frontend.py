@@ -16,7 +16,7 @@ import runner
 import tool_directives as tools
 
 CONFIG = Path(".goalie/obsidian.json")
-# Vault に配る雛形は goalie 内に同梱する（正本のサンプルとの一致はテストで確かめる）。
+# Vault に配る雛形は goalie 内に同梱する。雛形の正本はここだけ（docs には例のノートだけを置く）。
 SAMPLES = Path(__file__).resolve().parent / "setup_assets/obsidian-agent"
 FOLDERS = ("ideas", "feed", "requests", "threads", "templates")
 FILES = ("ideas.base", "feed.base", "requests.base", "threads.base", "今日.md",
