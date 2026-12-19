@@ -1,7 +1,7 @@
 "use strict";
 
 const api = window.clipitAnnotation;
-const { paintLabel, paintArrow, measureLabel, hitLabel, moveLabel } = window.annotationLabel;
+const { paintLabel, paintArrow, measureLabel, hitLabel, moveLabel, labelInputPosition } = window.annotationLabel;
 const { fitMark } = window.annotationGeometry;
 const { outputSize, chooseColor, strokeStyle } = window.annotationOptions;
 const stage = document.getElementById("stage");
@@ -342,15 +342,19 @@ function placeLabelInput() {
   if (!pendingLabel || !source) return;
   const rect = canvas.getBoundingClientRect();
   const bounds = stage.getBoundingClientRect();
-  const w = labelForm.offsetWidth, h = labelForm.offsetHeight;
-  const x = rect.left - bounds.left + pendingLabel.x * rect.width / source.naturalWidth;
-  const y = rect.top - bounds.top + pendingLabel.y * rect.height / source.naturalHeight;
-  const minX = Math.min(rect.left - bounds.left, bounds.width - w - 8);
-  const minY = Math.min(rect.top - bounds.top, bounds.height - h - 8);
-  const maxX = Math.min(rect.right - bounds.left - w, bounds.width - w - 8);
-  const maxY = Math.min(rect.bottom - bounds.top - h, bounds.height - h - 8);
-  labelForm.style.left = Math.max(8, minX, Math.min(x, maxX)) + "px";
-  labelForm.style.top = Math.max(8, minY, Math.min(y, maxY)) + "px";
+  const image = {
+    left: rect.left - bounds.left, top: rect.top - bounds.top,
+    right: rect.right - bounds.left, bottom: rect.bottom - bounds.top,
+  };
+  const toStage = ({ x, y }) => ({
+    x: image.left + x * rect.width / source.naturalWidth,
+    y: image.top + y * rect.height / source.naturalHeight,
+  });
+  const { x, y } = labelInputPosition(toStage(pendingLabel),
+    pendingLabel.target && toStage(pendingLabel.target), image, bounds,
+    { width: labelForm.offsetWidth, height: labelForm.offsetHeight });
+  labelForm.style.left = x + "px";
+  labelForm.style.top = y + "px";
 }
 
 function dismissLabel() {

@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { labelLayout, paintLabel, hitLabel, moveLabel } = require("../src/annotation-label");
+const { labelLayout, labelInputPosition, paintLabel, hitLabel, moveLabel } = require("../src/annotation-label");
 
 test("labels stay inside the image even on the lower-right edge", () => {
   const box = labelLayout({ x: 490, y: 290 }, 500, 300, 24, 600);
@@ -215,4 +215,24 @@ test("hit testing uses visible bounds, stacking order and a separate target hand
   const hit = hitLabel(ctx, [text], start, 500, 300, 7);
   assert.deepEqual(moveLabel(text, hit, start, { x: 430, y: 115 }, 500, 300),
     { ...text, x: hit.box.x - 20, y: 110 });
+});
+
+test("the callout editor leaves the arrow tip visible after clamping to the lower-right edge", () => {
+  const image = { left: 8, top: 8, right: 648, bottom: 388 };
+  const stage = { width: 656, height: 396 };
+  const form = { width: 272, height: 38 };
+  const anchor = { x: 618, y: 368 };
+  const tip = { x: 598, y: 353 };
+  assert.deepEqual(labelInputPosition(anchor, null, image, stage, form), { x: 376, y: 350 });
+  assert.deepEqual(labelInputPosition(anchor, { x: 330, y: 260 }, image, stage, form), { x: 376, y: 350 });
+  assert.deepEqual(labelInputPosition(anchor, tip, image, stage, form), { x: 376, y: 303 });
+  assert.deepEqual(tip, { x: 598, y: 353 });
+});
+
+test("the input can move outside a short image without leaving the stage", () => {
+  const image = { left: 8, top: 90, right: 288, bottom: 135 };
+  const stage = { width: 296, height: 225 };
+  const form = { width: 272, height: 38 };
+  assert.deepEqual(labelInputPosition({ x: 115, y: 100 }, { x: 145, y: 115 }, image, stage, form),
+    { x: 16, y: 127 });
 });

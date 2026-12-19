@@ -34,6 +34,35 @@
     };
   }
 
+  // The HTML input is wider than the drawn label. Keep its own rectangle
+  // clear of the tip without moving the annotation that will be copied.
+  function labelInputPosition(anchor, target, image, stage, form) {
+    const { width: w, height: h } = form;
+    const minX = Math.max(8, Math.min(image.left, stage.width - w - 8));
+    const minY = Math.max(8, Math.min(image.top, stage.height - h - 8));
+    const maxX = Math.max(minX, Math.min(image.right - w, stage.width - w - 8));
+    const maxY = Math.max(minY, Math.min(image.bottom - h, stage.height - h - 8));
+    const x = clamp(anchor.x, minX, maxX);
+    const y = clamp(anchor.y, minY, maxY);
+    const initial = { x, y };
+    if (!target) return initial;
+
+    const clear = (p, gap) => target.x < p.x - gap || target.x > p.x + w + gap ||
+      target.y < p.y - gap || target.y > p.y + h + gap;
+    if (clear(initial, 12)) return initial;
+    function nearest(left, top, right, bottom, offset) {
+      const options = [
+        { x: target.x - w - offset, y }, { x: target.x + offset, y },
+        { x, y: target.y - h - offset }, { x, y: target.y + offset },
+      ].filter(p => p.x >= left && p.x <= right && p.y >= top && p.y <= bottom && clear(p, 0));
+      options.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
+      return options[0];
+    }
+    return nearest(minX, minY, maxX, maxY, 12) ??
+      nearest(8, 8, stage.width - w - 8, stage.height - h - 8, 12) ??
+      nearest(8, 8, stage.width - w - 8, stage.height - h - 8, 1) ?? initial;
+  }
+
   function paintArrow(ctx, from, target, size) {
     const { x: tx, y: ty } = target;
     const dx = tx - from.x;
@@ -123,7 +152,7 @@
     ctx.restore();
   }
 
-  const api = { labelLayout, measureLabel, hitLabel, moveLabel, paintLabel, paintArrow };
+  const api = { labelLayout, labelInputPosition, measureLabel, hitLabel, moveLabel, paintLabel, paintArrow };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else globalThis.annotationLabel = api;
 })();
