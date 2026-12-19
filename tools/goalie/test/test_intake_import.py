@@ -32,7 +32,7 @@ THREAD = """# 週次定例の件
 def options(**extra):
     return {"source": "teams", "subfolder": "", "channel": "", "status": "open", "split": "auto",
             "message_pattern": None, "thread": "file", "since": None, "until": None, "limit": 0,
-            "use_mtime": True, **extra}
+            "use_mtime": True, "id_pattern": imp.ID_LINE, **extra}
 
 
 class ImportTests(unittest.TestCase):
@@ -128,6 +128,40 @@ class ImportTests(unittest.TestCase):
         self.assertEqual((meta["title"], meta["channel"], meta["posted_at"][:10]),
                          ("移行の相談", "teams/移行", "2026-09-01"))
         self.assertEqual(body, "本文だけ\n")
+
+    def test_teams_export_frontmatter_gives_channel_and_stable_id(self):
+        head = ('---\ntype: "teams-channel"\nteam: "開発"\nchannel: "general"\nteam_id: "T1"\n'
+                'channel_id: "C1"\ndate: "2026-11-05"\nupdated: "2026-11-05T18:00:00+09:00"\n---\n')
+        self.archive("a/2026-11-05.md", head + "その日のやり取り\n")
+        _, [row] = self.run_import()
+        meta, _ = self.fields(row["path"])
+        self.assertEqual((meta["channel"], meta["posted_at"][:10]), ("teams/開発/general", "2026-11-05"))
+        # ID はチャンネルの ID と日付で決まるので、ファイルを移しても同じ項目になる。
+        (self.src / "a/2026-11-05.md").rename(self.src / "moved.md")
+        _, [moved] = self.run_import(dry_run=True)
+        self.assertEqual(moved["external_id"], row["external_id"])
+        self.archive("chat.md", '---\ntype: "teams-chat"\nchannel: "田中さん"\nchannel_id: "X"\n'
+                                'date: "2026-11-06"\n---\n雑談\n')
+        channels = {r["channel"] for r in self.run_import(dry_run=True)[1]}
+        self.assertIn("teams/chat/田中さん", channels)
+
+    def test_day_file_with_time_headers_and_post_ids(self):
+        self.archive("2026-11-05.md", '---\ntype: "teams-channel"\nteam: "開発"\nchannel: "general"\n'
+                     'channel_id: "C1"\nmessage_id: "100"\ndate: "2026-11-05"\n---\n'
+                     "## 10:03 · 山田\n<!-- message_id: 100 -->\n親の投稿\n\n"
+                     "## 午後3:04 · 田中\nmessage_id: 101\n返信です\n")
+        _, rows = self.run_import()
+        self.assertEqual([(r["external_id"], r["thread_id"]) for r in rows], [("100", "100"), ("101", "100")])
+        metas = [self.fields(r["path"]) for r in rows]
+        self.assertEqual([m["posted_at"][:16] for m, _ in metas], ["2026-11-05T10:03", "2026-11-05T15:04"])
+        self.assertEqual(metas[1][1], "返信です\n")   # ID の行は本文から外す
+        self.assertEqual(self.run_import()[0]["変更なし"], 2)
+
+    def test_header_groups_for_id_and_reply(self):
+        self.archive("d.md", "[1] 10:00 A > -\nx\n[2] 10:05 B > 1\ny\n")
+        _, rows = self.run_import(message_pattern=r"^\[(?P<id>\d+)\] (?P<at>\S+) (?P<author>\w+) > (?:-|(?P<reply_to>\d+))$",
+                                  id_pattern="")
+        self.assertEqual([(r["external_id"], r["thread_id"]) for r in rows], [("1", "1"), ("2", "1")])
 
     def test_custom_pattern_split_file_and_thread_per_message(self):
         self.archive("c.md", "From: A @ 2026-08-01 10:00\nx\nFrom: B @ 2026-08-01 11:00\ny\n")

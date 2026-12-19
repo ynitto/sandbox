@@ -1,13 +1,15 @@
-"""過去にアーカイブした Teams などの Markdown（frontmatter なし）を、情報インテークの項目に変換して書き込む。
+"""過去にアーカイブした Teams などの Markdown を、情報インテークの項目に変換して書き込む。
 
 書き込みは intake.write_item に任せる（新しい投稿と同じ形式・同じ置き換え・同じ印の扱い）。モデルは使わない。
 
-- 1 ファイル = 1 スレッド。ファイルの中に投稿の見出し行（日時と書き手）があれば投稿ごとに分け、先頭の投稿を親にする。
-  見出し行の形は既定でいくつかを自動で試し、--message-pattern で正規表現（名前付きグループ at・author・rest）を指定できる。
-- external_id は「arc-」とアーカイブからの相対パス・見出し行の短いハッシュ。同じファイルを何度変換しても同じ ID になる。
-  ファイル名や見出し行を変えると別の項目になる。
-- 日時（posted_at）は見出し行 → ファイル内の frontmatter → ファイル名の日付 → ファイルの更新日時 の順に探す。
-- チャンネルは frontmatter の channel → --channel → "<source>/<アーカイブからのフォルダ>" の順。
+- 1 ファイル = 1 スレッド（チャットは 1 ファイル = 1 出来事）。投稿の見出し行（日時か時刻と書き手）があれば投稿ごとに分ける。
+  見出し行の形は自動で試し、--message-pattern で正規表現（名前付きグループ at・author・rest・id・reply_to）を指定できる。
+- Teams の書き出し（frontmatter の type が teams-channel / teams-chat）は team・channel・date・team_id・channel_id・message_id を使う。
+- 投稿の ID は、見出し行の id → 投稿の中の ID の行（--id-pattern）→「arc-」とファイルの ID・見出し行の短いハッシュ。
+  ファイルの ID は Teams の書き出しなら type・team_id・channel_id・date、それ以外はアーカイブからの相対パス。
+- スレッドは 見出し行の reply_to → チャンネルの書き出しの frontmatter の message_id → ファイルの先頭の投稿。
+- 日時（posted_at）は見出し行（時刻だけならファイルの日付で補う）→ frontmatter → ファイル名の日付 → ファイルの更新日時。
+- チャンネルは --channel → Teams の書き出しの team・channel → frontmatter の channel → "<source>/<アーカイブからのフォルダ>"。
 - 題は本文から作らない（ファイルの見出しか名前・日付・書き手だけ）。添付の埋め込みは「（添付: 名前）」に置き換え、添付ファイルは写さない。
 - 書き込みは intake.write_item が updated_at を書き込んだ時刻にするため、フィードには新着として出る。
 """
@@ -27,6 +29,7 @@ import intake  # noqa: E402
 DATE = r"\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*日?(?:\s*[(（][^)）]{1,3}[)）])?"
 TIME = r"(?:(?:\s+|T|\s*,\s*)(?:午前|午後|AM|PM|am|pm)?\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM|am|pm))?)?"
 AT = rf"(?P<at>{DATE}{TIME})"
+CLOCK = r"(?P<at>(?:午前|午後|AM|PM|am|pm)?\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM|am|pm))?)"
 SEP = r"\s*(?:[·・|｜,，]|\s-\s|\s–\s|\s—\s)\s*"
 # 見出し行の形（自動判定の候補）。一番多く当たった形でファイルを投稿に分ける。
 PATTERNS = {
@@ -35,11 +38,18 @@ PATTERNS = {
     "bold-author-at": rf"^\*\*(?P<author>[^*\n]+?)\*\*(?:{SEP}|\s+)[(（\[]?{AT}[)）\]]?\s*$",
     "bracket-at-author": rf"^\[{AT}\]\s*(?P<author>[^:：\n]{{1,60}}?)\s*[:：]\s*(?P<rest>.*)$",
     "author-paren-at": rf"^(?P<author>[^:：\[\]()（）#*\n]{{1,60}}?)\s*[(（\[]{AT}[)）\]]\s*[:：]?\s*(?P<rest>.*)$",
+    # 1 日 1 ファイルの書き出し向け: 時刻だけの見出し行。日付はファイルの date（無ければファイル名）で補う。
+    "heading-time-author": rf"^#{{1,6}}\s+{CLOCK}(?:{SEP}(?P<author>.+?))?\s*$",
+    "heading-author-time": rf"^#{{1,6}}\s+(?P<author>[^#\n]+?){SEP}{CLOCK}\s*$",
+    "bold-author-time": rf"^\*\*(?P<author>[^*\n]+?)\*\*(?:{SEP}|\s+)[(（\[]?{CLOCK}[)）\]]?\s*$",
 }
+# 投稿の中の ID の行（既定）。名前付きグループ id。合った行は本文から外す。
+ID_LINE = r"^\s*(?:<!--\s*)?(?:message[_-]?id|msg[_-]?id|id)\s*[:=]\s*`?(?P<id>[\w.:@/+=-]+)`?\s*(?:-->)?\s*$"
 EMBED = re.compile(r"!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]|!\[[^\]]*\]\(([^)\s]+)[^)]*\)")
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
 FILE_DATE = re.compile(r"(?<!\d)(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)")
 ENCODINGS = ("utf-8-sig", "cp932")
+TEAMS_TYPES = ("teams-channel", "teams-chat")   # 過去の書き出しの frontmatter の type
 
 
 def sha(text: str) -> str:
@@ -117,8 +127,12 @@ def choose_pattern(lines: list[str], custom: str | None, split: str) -> re.Patte
     return best
 
 
-def split_messages(body: str, pattern: re.Pattern | None) -> tuple[str, list[dict]]:
-    """ファイルの見出し（題の候補）と投稿の並びを返す。投稿は header・at・author・body を持つ。"""
+def split_messages(body: str, pattern: re.Pattern | None,
+                   id_pattern: re.Pattern | None = None) -> tuple[str, list[dict]]:
+    """ファイルの見出し（題の候補）と投稿の並びを返す。投稿は header・at・author・id・reply_to・body を持つ。
+
+    見出し行の名前付きグループ id・reply_to か、投稿の中の ID の行（id_pattern）で投稿の ID を取る。
+    """
     lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     title = ""
     messages, current, preamble = [], None, []
@@ -127,10 +141,16 @@ def split_messages(body: str, pattern: re.Pattern | None) -> tuple[str, list[dic
         if match:
             groups = match.groupdict()
             current = {"header": line.strip(), "at": (groups.get("at") or "").strip(),
-                       "author": (groups.get("author") or "").strip().strip("*").strip(), "lines": []}
+                       "author": (groups.get("author") or "").strip().strip("*").strip(),
+                       "id": (groups.get("id") or "").strip(), "reply_to": (groups.get("reply_to") or "").strip(),
+                       "lines": []}
             if groups.get("rest"):
                 current["lines"].append(groups["rest"])
             messages.append(current)
+            continue
+        found = id_pattern.match(line) if id_pattern and current else None
+        if found and not current["id"]:
+            current["id"] = found["id"].strip()
             continue
         (current["lines"] if current else preamble).append(line)
     for line in preamble:
@@ -140,14 +160,24 @@ def split_messages(body: str, pattern: re.Pattern | None) -> tuple[str, list[dic
     leftover = [line for line in preamble if line.strip() and not HEADING.match(line)]
     if leftover or not messages:
         text = "\n".join(preamble if not messages else leftover)
-        messages.insert(0, {"header": "", "at": "", "author": "", "lines": text.split("\n")})
+        messages.insert(0, {"header": "", "at": "", "author": "", "id": "", "reply_to": "",
+                            "lines": text.split("\n")})
     for message in messages:
         message["body"] = strip_embeds("\n".join(message.pop("lines")).strip("\n"))
     return title, messages
 
 
+def file_day(path: Path, fields: dict) -> str:
+    """時刻だけの見出しを補う日付。frontmatter の date、無ければファイル名の日付。"""
+    moment = parse_moment(fields.get("date", "")[:10])
+    if moment is None:
+        match = FILE_DATE.search(path.stem)
+        moment = parse_moment("-".join(match.groups())) if match else None
+    return moment.date().isoformat() if moment else ""
+
+
 def file_moment(path: Path, fields: dict, use_mtime: bool) -> dt.datetime | None:
-    for key in ("posted_at", "date", "created", "updated_at"):
+    for key in ("posted_at", "date", "created", "updated_at", "updated"):
         moment = parse_moment(fields.get(key, ""))
         if moment:
             return moment
@@ -164,6 +194,33 @@ def file_moment(path: Path, fields: dict, use_mtime: bool) -> dt.datetime | None
     return None
 
 
+def file_key(fields: dict, relative: str) -> str:
+    """ファイルの同一性。Teams の書き出し（type・channel_id・date）なら ID と日付、無ければ相対パス。
+
+    ID と日付で決めると、アーカイブのフォルダを移したり名前を変えたりしても同じ項目になる。
+    """
+    kind = fields.get("type", "").strip()
+    place = (fields.get("channel_id") or fields.get("chat_id") or "").strip()
+    day = fields.get("date", "").strip()[:10]
+    if kind in TEAMS_TYPES and place and day:
+        return "\0".join((kind, fields.get("team_id", "").strip(), place, day))
+    return relative
+
+
+def channel_of(fields: dict, options: dict, source: str, folder: str, src: Path) -> str:
+    """チャンネル名。--channel → Teams の書き出しの team・channel → frontmatter の channel → フォルダ。"""
+    if options.get("channel"):
+        return options["channel"]
+    kind, team, name = (fields.get(key, "").strip() for key in ("type", "team", "channel"))
+    if kind == "teams-channel" and name:
+        return f"{source}/{team}/{name}" if team else f"{source}/{name}"
+    if kind == "teams-chat":
+        return f"{source}/chat/{name or fields.get('chat_id', '').strip() or 'unknown'}"
+    if name:
+        return name
+    return f"{source}/{folder}" if folder else f"{source}/{src.name}"
+
+
 def convert_file(src: Path, path: Path, options: dict) -> list[dict]:
     """1 ファイルを投稿の並び（書き込む項目）にする。読めないファイルは空。"""
     text = read_text(path, options.get("encodings", ENCODINGS))
@@ -174,32 +231,38 @@ def convert_file(src: Path, path: Path, options: dict) -> list[dict]:
     folder = path.parent.relative_to(src).as_posix()
     folder = "" if folder == "." else folder
     source = options["source"]
-    channel = (fields.get("channel") or options.get("channel")
-               or (f"{source}/{folder}" if folder else f"{source}/{src.name}")).strip()
+    channel = channel_of(fields, options, source, folder, src)
+    identity = file_key(fields, relative)
     pattern = choose_pattern(body.split("\n"), options.get("message_pattern"), options.get("split", "auto"))
-    heading, messages = split_messages(body, pattern)
+    id_source = options.get("id_pattern", ID_LINE)
+    heading, messages = split_messages(body, pattern, re.compile(id_source) if id_source else None)
     base_title = (fields.get("title") or heading or path.stem).replace("\n", " ").strip()[:80]
     fallback = file_moment(path, fields, options.get("use_mtime", True))
+    day = file_day(path, fields)
     items, seen = [], {}
     for message in messages:
         if not message["body"].strip() and not message["header"]:
             continue
         seen[message["header"]] = seen.get(message["header"], 0) + 1
-        key = f"{relative}\0{message['header']}\0{seen[message['header']]}"
-        external_id = "arc-" + sha(key)[:16]
-        moment = parse_moment(message["at"]) or fallback
+        key = f"{identity}\0{message['header']}\0{seen[message['header']]}"
+        # 投稿に元の ID があればそれを使う（後で取り込みのアダプタが同じ投稿を書いても重ならない）。
+        external_id = message["id"] or "arc-" + sha(key)[:16]
+        moment = parse_moment(message["at"]) or (parse_moment(f"{day} {message['at']}")
+                                                 if day and message["at"] else None) or fallback
         author = message["author"] or fields.get("author", "")
         items.append({"external_id": external_id, "posted_at": iso(moment), "author": author,
-                      "channel": channel, "body": message["body"].strip("\n") + "\n", "file": relative,
-                      "title": base_title})
+                      "reply_to": message["reply_to"], "channel": channel,
+                      "body": message["body"].strip("\n") + "\n", "file": relative, "title": base_title})
     if not items:
         return []
-    parent = items[0]["external_id"]
+    # スレッド: 見出しの reply_to → チャンネルの書き出しの frontmatter の message_id（親投稿）→ ファイルの先頭の投稿。
+    root = fields.get("message_id", "").strip() if fields.get("type") == "teams-channel" else ""
+    parent = root or items[0]["external_id"]
     for index, item in enumerate(items):
         if options.get("thread", "file") == "file":
-            item["thread_id"] = parent
+            item["thread_id"] = item.pop("reply_to") or parent
         else:
-            item["thread_id"] = ""
+            item["thread_id"] = item.pop("reply_to")
         if len(items) > 1:
             when = item["posted_at"][:16].replace("T", " ")
             suffix = " · ".join(part for part in (when, item["author"]) if part)
@@ -286,6 +349,8 @@ def main(argv=None) -> int:
                         help="auto は投稿の見出し行で分ける。file は 1 ファイル 1 投稿")
     parser.add_argument("--message-pattern", default="",
                         help="投稿の見出し行の正規表現。名前付きグループ at（日時）・author・rest（同じ行の本文）を使える")
+    parser.add_argument("--id-pattern", default=ID_LINE,
+                        help="投稿の中の ID の行の正規表現（名前付きグループ id）。空にすると読まない")
     parser.add_argument("--thread", default="file", choices=["file", "message"],
                         help="file は 1 ファイル 1 スレッド、message は投稿ごとに別の出来事")
     parser.add_argument("--since", default="", help="この日以降の投稿だけ（YYYY-MM-DD）")
@@ -297,12 +362,14 @@ def main(argv=None) -> int:
     parser.add_argument("--json", action="store_true", help="一覧を JSON で表示する")
     args = parser.parse_args(argv)
     try:
-        if args.message_pattern:
-            re.compile(args.message_pattern)
+        for given in (args.message_pattern, args.id_pattern):
+            if given:
+                re.compile(given)
         options = {
             "source": args.source.strip() or "teams", "subfolder": args.subfolder.strip().strip("/"),
             "channel": args.channel.strip(), "status": args.status, "split": args.split,
             "message_pattern": args.message_pattern or None, "thread": args.thread,
+            "id_pattern": args.id_pattern,
             "since": dt.date.fromisoformat(args.since) if args.since else None,
             "until": dt.date.fromisoformat(args.until) if args.until else None,
             "limit": max(args.limit, 0), "use_mtime": not args.no_mtime,
