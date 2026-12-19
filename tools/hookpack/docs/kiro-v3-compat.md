@@ -83,7 +83,7 @@ moltbook-use と obsidian-use のインストーラが `~/.kiro/hooks/<name>-<tr
 }
 ```
 
-`prompt_transformed` は stderr に警告が出る。正規イベントの `description`、`matcher`、`timeout`、`enabled`、`confirm` は指定値を引き継ぐ。`tool_success` と `tool_failure` の両方がある場合は、どちらも `PostToolUse` になり成否にかかわらず両方実行される旨を警告する。変換コマンドはフックファイルの JSON を stdout に出力する。
+`prompt_transformed` は stderr に警告が出る。正規イベントの `description`、`matcher`、`timeout`、`enabled`、`confirm` は指定値を引き継ぐ。`tool_success` と `tool_failure` の両方がある場合は、どちらも `PostToolUse` になり成否にかかわらず両方実行される旨を警告する。`name` や `event` が欠けた定義と、Kiro では区別できない `name` の重複はエラーにし、何番目の定義かを示す。変換コマンドはフックファイルの JSON を stdout に出力する。
 
 ```sh
 python tools/hookpack/adapters/kiro_v3.py canonical canonical.json > kiro-hooks.json
