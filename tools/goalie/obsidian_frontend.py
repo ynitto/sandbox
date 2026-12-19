@@ -890,12 +890,45 @@ def feed_link(hub, ident, category, summary, ref=""):
         return None
 
 
-def unique_notes(base, folder, key, settle):
+def grouped_notes(base, folder, key, settle):
+    """id ごとにノートをまとめる。同じ id が 2 つ以上あるまとまりは受け付けない。"""
     grouped = {}
     for note in notes(base, folder, settle):
-        ident = note.fields.get(key, "").casefold()
-        grouped[ident] = None if ident in grouped else note
-    return [note for note in grouped.values() if note]
+        grouped.setdefault(note.fields.get(key, "").casefold(), []).append(note)
+    return list(grouped.values())
+
+
+def blocked(note, chat, duplicate):
+    """受け付けられない理由を 1 行で返す。受け付けられるなら空文字。"""
+    f = note.fields
+    kind, key, prefix = ("goalie-thread", "thread_id", "th-") if chat else ("goalie-request", "request_id", "ob-")
+    ident = f.get(key, "")
+    if f.get("note_type") != kind:
+        return f"note_type が {kind} ではありません"
+    if not ident:
+        return f"{key} が空です"
+    if "<%" in ident:
+        return f"{key} が {prefix} で始まっていません（Templater未展開の可能性）"
+    if not ident.startswith(prefix):
+        return f"{key} が {prefix} で始まっていません"
+    if not re.fullmatch(re.escape(prefix) + r"[A-Za-z0-9_-]{1,96}", ident):
+        return f"{key} は {prefix} の後を英数字・-・_ の96文字以内にしてください"
+    if duplicate:
+        return f"同じ {key} のノートが複数あります"
+    return ""
+
+
+def accept(hub, config, base, group, answers, chat):
+    for note in group:
+        if not chat and note.fields.get("note_type") == "goalie-answer":
+            continue  # 回答は元の依頼の受付で読む。
+        reason = blocked(note, chat, len(group) > 1)
+        if not reason:
+            process(hub, config, base, note, answers, chat)
+        elif note.fields.get("submit") == "true":
+            # 送ったのに動かない理由を見えるようにする。下書きのまま、submit も残す。
+            # 同じ理由なら Note.update が書き直さない（updated_at も進めない）。
+            note.update(dict(status=note.fields.get("status") or "下書き", progress=reason))
 
 
 def sync(hub, g, settle=None):
@@ -910,15 +943,14 @@ def sync(hub, g, settle=None):
         ideas(hub, g, base, settle)
     runner.ensure_box(hub / runner.BOX_NAME)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
-        requests = list(unique_notes(base, "requests", "request_id", settle))
-        answers = {n.fields.get("parent"): n for n in requests if n.fields.get("note_type") == "goalie-answer"
+        requests = grouped_notes(base, "requests", "request_id", settle)
+        answers = {n.fields.get("parent"): n for n, *rest in requests if not rest
+                   and n.fields.get("note_type") == "goalie-answer"
                    and n.fields.get("submit") == "true" and n.fields.get("request_id")}
-        for note in requests:
-            if note.fields.get("note_type") == "goalie-request":
-                process(hub, config, base, note, answers, False)
-        for note in unique_notes(base, "threads", "thread_id", settle):
-            if note.fields.get("note_type") == "goalie-thread":
-                process(hub, config, base, note, {}, True)
+        for group in requests:
+            accept(hub, config, base, group, answers, False)
+        for group in grouped_notes(base, "threads", "thread_id", settle):
+            accept(hub, config, base, group, {}, True)
         for event in sorted((hub / ".goalie/feed-inbox").glob("*.json")):
             if event.is_symlink():
                 continue

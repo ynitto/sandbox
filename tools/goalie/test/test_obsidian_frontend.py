@@ -337,6 +337,59 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(ob.Note(path).fields["handled_seq"], "1")
         self.assertEqual(ob.Note(path).fields["progress"], "新しい発言がありません")
 
+    def stuck(self, folder, name, body, **fields):
+        path = self.base / folder / f"{name}.md"
+        ob.create(path, dict(status="下書き", updated_at="2026-01-01T00:00:00+09:00", **fields), body)
+        return path
+
+    def assert_stuck(self, path, reason):
+        fields = ob.Note(path).fields
+        self.assertEqual((fields.get("progress"), fields["status"], fields["submit"]), (reason, "下書き", "true"))
+
+    def test_submitted_but_rejected_notes_show_reason(self):
+        self.install()
+        request, thread = "## 依頼\n調べて\n## 結果\n## 経過", "### 人\n質問です"
+        unexpanded = self.stuck("requests", "未展開", request, note_type="goalie-request", submit=True,
+                                request_id='<% "ob-" + tp.date.now("YYYYMMDDHHmmss") %>')
+        custom = self.stuck("threads", "独自", thread, note_type="goalie-thread", submit=True, thread_id="my-1")
+        twins = [self.stuck("requests", f"重複{i}", request, note_type="goalie-request", submit=True,
+                            request_id="ob-twin") for i in (1, 2)]
+        empty = [self.stuck("threads", f"空{i}", thread, note_type="goalie-thread", submit=True, thread_id="")
+                 for i in (1, 2)]
+        kind = self.stuck("requests", "種別違い", request, note_type="goalie-reqest", submit=True,
+                          request_id="ob-kind")
+        draft = self.stuck("requests", "下書き", request, note_type="goalie-request", submit=False,
+                           request_id="ob-twin")
+        self.sync()
+        self.assert_stuck(unexpanded, "request_id が ob- で始まっていません（Templater未展開の可能性）")
+        self.assert_stuck(custom, "thread_id が th- で始まっていません")
+        for path in twins:
+            self.assert_stuck(path, "同じ request_id のノートが複数あります")
+        for path in empty:
+            self.assert_stuck(path, "thread_id が空です")
+        self.assert_stuck(kind, "note_type が goalie-request ではありません")
+        self.assertNotIn("progress", ob.Note(draft).fields)  # 下書き編集中は邪魔しない
+        self.assertFalse(list((self.box / "pending").glob("*.md")))
+        before = {p: p.read_bytes() for p in (unexpanded, custom, kind, *twins, *empty)}
+        self.sync()  # 毎分の巡回で同じ理由を書き直さない
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+        # 理由が解消したら通常どおり受け付け、progress は受付文で上書きされる。
+        ob.Note(unexpanded).update(dict(request_id="ob-fixed"))
+        ob.Note(custom).update(dict(thread_id="th-fixed"))
+        ob.Note(kind).update(dict(note_type="goalie-request"))
+        twins[1].unlink()
+        draft.unlink()
+        self.sync()
+        for path in (unexpanded, kind, twins[0]):
+            fields = ob.Note(path).fields
+            self.assertEqual((fields["status"], fields["progress"]), ("受付", "受け付けた（振り先 dev）"))
+        fields = ob.Note(custom).fields
+        self.assertEqual((fields["status"], fields["progress"], fields["submit"]),
+                         ("送信待ち", "高速レーンが使えないため通常レーンで受けた", "false"))
+        self.assertEqual(sorted(p.stem for p in (self.box / "pending").glob("*.md")),
+                         ["ob-fixed", "ob-kind", "ob-twin", "th-fixed-t1"])
+
     def test_without_targets_runs_in_hub(self):
         self.install()
         runner.save_targets(self.box, {"targets": {}})
