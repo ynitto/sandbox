@@ -56,6 +56,12 @@ function start() {
   let pasting = false;
   let foregroundPending = false;
   let visibilityVersion = 0;
+  let autoHideTimer = null;
+
+  function cancelAutoHide() {
+    if (autoHideTimer !== null) clearTimeout(autoHideTimer);
+    autoHideTimer = null;
+  }
   let target = null;
   let panelHandle;
   let clipboardCapture;
@@ -109,6 +115,7 @@ function start() {
       return;
     }
     if (pasting) return;
+    if (focus) cancelAutoHide();
     const version = ++visibilityVersion;
     const reopening = !panel.isVisible();
     if (reopening) {
@@ -122,7 +129,18 @@ function start() {
     if (queue?.texts.length) notice ??= queueNotice();
     resizePanel();
     if (focus) panel.show();
-    else panel.showInactive();
+    else {
+      panel.showInactive();
+      // One timer per automatic reveal. Later copies while visible do not extend it.
+      if (reopening && store.autoHideSeconds) {
+        cancelAutoHide();
+        autoHideTimer = setTimeout(() => {
+          autoHideTimer = null;
+          if (!quitting && !pasting && version === visibilityVersion && !panel.isDestroyed() &&
+              panel.isVisible() && !panel.isFocused() && !annotation) panel.hide();
+        }, store.autoHideSeconds * 1000);
+      }
+    }
     panel.webContents.send("panel:shown", reopening);
     notify();
   }
@@ -175,6 +193,7 @@ function start() {
 
   function togglePanel() {
     if (!panel || panel.isDestroyed() || pasting) return;
+    cancelAutoHide();
     if (panel.isVisible() && (!keepOpen || panel.isFocused())) panel.hide();
     else showPanel();
   }
@@ -375,6 +394,7 @@ function start() {
 
   let annotationSource;
   async function openAnnotation(id) {
+    cancelAutoHide();
     // Validate the selected clip before opening or focusing the window.
     const sourcePath = imagePath(id);
     if (annotation && !annotation.isDestroyed()) {
@@ -544,7 +564,7 @@ function start() {
     handle("state:get", () => {
       const state = encodePanelState({
         clips: store.clips, notes: store.notes, prompts: store.prompts, expireDays: store.expireDays,
-        onCopy: store.onCopy, shortcuts: store.shortcuts, latestCapture, notice, keepOpen,
+        onCopy: store.onCopy, autoHideSeconds: store.autoHideSeconds, shortcuts: store.shortcuts, latestCapture, notice, keepOpen,
         lastError: [lastError, clipboardError].filter(Boolean).join(" ") || null,
       });
       if (panel.isVisible()) notice = null;
@@ -634,6 +654,12 @@ function start() {
       store.saveOnCopy(value);
       notify();
     });
+    handle("settings:auto-hide", ({ seconds }) => {
+      store.saveAutoHideSeconds(seconds);
+      cancelAutoHide();
+      notify();
+    });
+    handle("panel:cancel-auto-hide", () => cancelAutoHide());
     // Saves one action's key, or removes it when accelerator is null. A key another app holds is not saved.
     handle("settings:shortcut", ({ action, accelerator }) => {
       if (!SHORTCUT_ACTIONS.includes(action)) throw new Error("操作が無効です。");
@@ -905,6 +931,7 @@ function start() {
   app.on("activate", showPanel);
   app.on("before-quit", () => {
     quitting = true;
+    cancelAutoHide();
     clearInterval(timer);
     globalShortcut.unregisterAll();
     if (tray && !tray.isDestroyed()) tray.destroy();
@@ -949,6 +976,8 @@ function start() {
       // The macOS helper names the paste target by process ID, so ClipIt itself is this one.
       panelHandle = String(process.pid);
     }
+    panel.on("hide", cancelAutoHide);
+    panel.on("focus", cancelAutoHide);
     panel.on("blur", () => {
       if (!keepOpen && !pasting && Date.now() >= suppressBlurUntil) panel.hide();
     });

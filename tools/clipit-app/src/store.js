@@ -13,6 +13,7 @@ const EXPIRE_DAYS = Object.freeze([1, 7, 30, 90, 0]);
 const DEFAULT_EXPIRE_DAYS = 30;
 // What happens when something is copied in another app: nothing, the panel comes to the front, or the
 // panel opens the copy's edit screen.
+const AUTO_HIDE_SECONDS = Object.freeze([0, 3, 5, 10, 15, 30, 60]);
 const ON_COPY = Object.freeze(["none", "show", "edit"]);
 
 // Older builds could persist an unresolved clipboard Promise as an empty object.
@@ -70,14 +71,15 @@ class Store {
       EXPIRE_DAYS.includes(data.expireDays) ? data.expireDays : 0;
     // A setting that cannot be read leaves things as they were before these settings existed.
     this.onCopy = ON_COPY.includes(data.onCopy) ? data.onCopy : "none";
+    this.autoHideSeconds = AUTO_HIDE_SECONDS.includes(data.autoHideSeconds) ? data.autoHideSeconds : 0;
     this.shortcuts = normalizeShortcuts(data.shortcuts);
   }
 
   #save(clips, notes = this.notes, prompts = this.prompts, expireDays = this.expireDays,
-    { onCopy = this.onCopy, shortcuts = this.shortcuts } = {}) {
+    { onCopy = this.onCopy, autoHideSeconds = this.autoHideSeconds, shortcuts = this.shortcuts } = {}) {
     const temporary = path.join(this.directory, `.${randomUUID()}.tmp`);
     try {
-      fs.writeFileSync(temporary, JSON.stringify({ clips, notes, prompts, expireDays, onCopy, shortcuts }, null, 2), "utf8");
+      fs.writeFileSync(temporary, JSON.stringify({ clips, notes, prompts, expireDays, onCopy, autoHideSeconds, shortcuts }, null, 2), "utf8");
       this.#renameWithRetry(temporary, this.path);
     } finally {
       fs.rmSync(temporary, { force: true });
@@ -87,6 +89,7 @@ class Store {
     this.prompts = prompts;
     this.expireDays = expireDays;
     this.onCopy = onCopy;
+    this.autoHideSeconds = autoHideSeconds;
     this.shortcuts = shortcuts;
   }
 
@@ -193,6 +196,11 @@ class Store {
   saveOnCopy(onCopy) {
     if (!ON_COPY.includes(onCopy)) throw new Error("コピーしたときの動きが無効です。");
     this.#save(this.clips, this.notes, this.prompts, this.expireDays, { onCopy });
+  }
+
+  saveAutoHideSeconds(autoHideSeconds) {
+    if (!AUTO_HIDE_SECONDS.includes(autoHideSeconds)) throw new Error("自動で隠す時間が無効です。");
+    this.#save(this.clips, this.notes, this.prompts, this.expireDays, { autoHideSeconds });
   }
 
   // shortcuts maps an action to its key; an action left out has none.
