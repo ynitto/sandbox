@@ -256,6 +256,24 @@ class WikiSchemaV2Test(unittest.TestCase):
         self.assertIn("旧レイアウト", output)
         self.assertNotIn("リンク切れ", output)
 
+    def test_index_links_with_alias_heading_or_folder_count_as_registered(self):
+        common = dict(type="concept", summary="概要です", created="2026-01-01", updated="2026-01-01")
+        for stem in ("aliased", "headed", "foldered", "orphan"):
+            self.write(f"atom/{stem}.md", page(stem, "atom", **common))
+        index = self.write("index.md", "# Wiki インデックス\n\n## atoms\n\n"
+                                       "- [[aliased|表示名]]\n- [[headed#見出し]]\n- [[atom/foldered]]\n")
+        self.write("SCHEMA.md", "# Wiki スキーマ\n")
+        self.configure()
+        output = self.run_cli("wiki_lint", "--fix").stdout
+        self.assertIn("孤立ページ: atom/orphan.md", output)
+        for stem in ("aliased", "headed", "foldered"):
+            self.assertNotIn(f"孤立ページ: atom/{stem}.md", output)
+        text = index.read_text(encoding="utf-8")
+        self.assertIn("- [[orphan]]", text)
+        for stem in ("aliased", "headed", "foldered"):
+            self.assertNotIn(f"[[{stem}]]", text)
+        self.assertNotIn("孤立ページ", self.run_cli("wiki_lint").stdout)
+
     def test_copy_and_stamp_in_store_mode(self):
         store = self.root / "store"
         self.run_cli("wiki_init", "--backend", "folder", "--store-root", str(store))
