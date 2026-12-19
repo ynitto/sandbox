@@ -11,6 +11,7 @@ sandbox リポジトリの install.py の「外部ツール」部分（手順 7�
     python install_external.py --only drawio rtk   # 指定したものだけ
     python install_external.py --dry-run           # 何をするかだけ表示
     python install_external.py --list              # 対象一覧
+    python install_external.py --audit-refs       # 導入済みスキルの外部参照を点検
 
 入れる先（ホーム配下）:
     Copilot  ~/.copilot/skills/<name>/       （Copilot CLI と VS Code が個人スキルとして読む）
@@ -28,6 +29,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -956,13 +958,245 @@ TOOL_SETUP = {
 }
 
 
+# ---------------------------------------------------------------------------
+# 導入済みスキルの外部参照（読み取り専用）
+# ---------------------------------------------------------------------------
+
+# コマンドの先頭と分類に使う系統。実行コマンドの引数は対象に含めない。
+_AUDIT_COMMANDS = {
+    "npm": ("npm install", "npm i", "npm add", "npx"),
+    "pip": ("pip install", "pip3 install", "python -m pip install", "python3 -m pip install",
+            "uv tool install", "uv pip install", "uvx", "pipx install", "pipx run"),
+    "cargo": ("cargo install",),
+    "brew": ("brew install",),
+    "docker": ("docker pull", "docker run"),
+    "git": ("git clone",),
+    "download": ("curl", "wget"),
+}
+_VALUE_FLAGS = {
+    "npm": "--prefix --registry --cache --userconfig --workspace -w --loglevel --tag --omit --include",
+    "pip": ("-i --index-url --extra-index-url --index --default-index --trusted-host -r --requirement "
+            "-c --constraint -t --target --prefix --root -f --find-links --python --pip-args --cache-dir"),
+    "cargo": "--git --version --root --target --features --registry --index --bin -j --jobs --rev --branch --tag",
+    "brew": "--formula-path --language --appdir",
+    "docker": ("-e --env --env-file -p --publish -v --volume --mount --name --network --platform "
+               "-u --user -w --workdir --entrypoint --restart -h --hostname --label -l --device "
+               "--add-host --cap-add --cap-drop --pull --runtime --gpus --cpus -m --memory"),
+    "git": "-b --branch --depth --filter --origin -o --config -c --reference --shallow-since --jobs -j",
+    "download": "-H --header -A --user-agent --output-document --retry --timeout",
+}
+_SHA = re.compile(r"\b[0-9a-fA-F]{40}\b")
+_URL = re.compile(r"[a-zA-Z][\w+.-]*://")
+_AUDIT_VERSION = r"\d+(?:\.\d+){2}(?:-[\w.-]+)?(?:\+[\w.-]+)?"
+
+
+def classify_ref(kind: str, target: str, version: str = "") -> str:
+    """version は cargo の --version または git のブランチ指定。"""
+    if kind == "git":
+        return "pinned" if _SHA.fullmatch(version) else "url"
+    if _URL.search(target):
+        return "pinned" if _SHA.search(target) else "url"
+    if kind == "npm" and (target.startswith(("github:", "gitlab:", "bitbucket:"))
+                          or ("/" in target and not target.startswith("@"))):
+        return "pinned" if _SHA.fullmatch(target.partition("#")[2]) else "url"
+    if kind == "docker":
+        image, _, digest = target.partition("@")
+        tag = image.rsplit("/", 1)[-1].partition(":")[2]
+        pinned = bool(re.fullmatch(r"sha256:[0-9a-fA-F]+", digest) or (tag and tag != "latest"))
+    elif kind == "pip":
+        pinned = re.fullmatch(
+            r"[^=<>!~@\s]+(?:==|@)(?:\d+!)?\d+(?:\.\d+)*(?:[a-zA-Z]+\d+)?"
+            r"(?:\.post\d+)?(?:\+[\w.-]+)?", target, re.IGNORECASE)
+    elif kind == "brew":
+        pinned = re.search(r"@\d+(?:\.\d+)*$", target)
+    else:
+        pinned = re.search(r".@v?" + _AUDIT_VERSION + "$", target)
+        if kind == "cargo" and version:
+            pinned = re.fullmatch(r"=?" + _AUDIT_VERSION, version)
+    return "pinned" if pinned else "unpinned"
+
+
+def _audit_args(kind: str, command: str, args: list[str]) -> tuple[list[str], str, str, str]:
+    flags = _VALUE_FLAGS[kind].split()
+    packages = {"npx": ("-p", "--package"), "uvx": ("--from",),
+                "pipx run": ("--spec",)}.get(command, ())
+    if command == "curl":
+        flags.extend(["-o", "--output", "-u", "--user"])
+    elif command == "wget":
+        flags.extend(["-O", "-o"])
+    targets = []
+    version = git_url = rev = ""
+    options = True
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if options and arg == "--":
+            options = False
+            continue
+        if options and arg.startswith("-"):
+            key, equal, value = arg.partition("=")
+            if key in flags or key in packages:
+                if not equal:
+                    if i == len(args):
+                        break
+                    value = args[i]
+                    i += 1
+                if key in packages:
+                    targets.append(value)
+                elif key == "--git":
+                    git_url = value
+                elif key == "--rev":
+                    rev = value
+                elif key == "--version" or (kind == "git" and key in ("-b", "--branch")):
+                    version = value
+            continue
+        if kind == "pip" and args[i:i + 1] == ["@"] and i + 1 < len(args):
+            arg += " @ " + args[i + 1]
+            i += 2
+        if kind in ("docker", "git") or command in ("npx", "uvx", "pipx run"):
+            if not targets:
+                targets.append(arg)
+            break
+        targets.append(arg)
+    return targets, version, git_url, rev
+
+
+def _command_refs(words: list[str], shell_pipe: bool):
+    for kind, commands in _AUDIT_COMMANDS.items():
+        if kind == "download" and not shell_pipe:
+            continue
+        for command in commands:
+            prefix = command.split()
+            if words[:len(prefix)] != prefix:
+                continue
+            targets, version, git_url, rev = _audit_args(kind, command, words[len(prefix):])
+            if git_url:
+                yield classify_ref("git", git_url, rev), command, git_url
+            for target in targets:
+                source = re.split(r"\s+@\s+", target, maxsplit=1)[-1]
+                if not source or source.startswith(("./", "../", "/", "file:", "~/")) or source in (".", ".."):
+                    continue
+                if kind == "download" and not _URL.match(source):
+                    continue
+                yield classify_ref(kind, target, version), command, target
+            return
+
+
+# 引用符・エスケープの外にある区切りだけをコマンド境界にする。
+_SHELL_PART = re.compile(
+    r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?P<sep>&&|\|\||;|\||&|(?<!\S)\#)"""
+    r"""|(?P<redirect>(?:(?<!\S)\d+)?(?:>&\d+|>>?\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|[^\s;&|>])+))"""
+)
+
+
+def _commands(line: str):
+    start = 0
+    chunks = []
+    for match in _SHELL_PART.finditer(line):
+        sep = match["sep"]
+        if not sep and not match["redirect"]:
+            continue
+        chunks.append(line[start:match.start()])
+        start = match.end()
+        if sep:
+            yield " ".join(chunks), sep
+            if sep == "#":
+                return
+            chunks.clear()
+    yield " ".join([*chunks, line[start:]]), ""
+
+
+def _words(command: str) -> list[str]:
+    try:
+        words = shlex.split(command)
+    except ValueError:  # 閉じていない引用符
+        return []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word in ("$", "env") or re.match(r"[A-Za-z_]\w*=", word):
+            i += 1
+        elif word == "sudo":
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                flag = words[i]
+                i += 1
+                if flag == "--":
+                    break
+                if flag in ("-u", "--user", "-g", "--group", "-h", "--host"):
+                    i += 1
+        else:
+            break
+    return words[i:]
+
+
+def extract_refs(text: str):
+    """フェンス内の論理行ごとに (開始行, 分類, コマンド, 対象) を返す。"""
+    fence = pending = ""
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not fence:
+            opening = re.match(r"`{3,}|~{3,}", stripped)
+            if opening and not (stripped.startswith("`") and "`" in stripped[opening.end():]):
+                fence = opening.group()
+            continue
+        if stripped.startswith(fence) and not stripped.strip(fence[0]):
+            fence = pending = ""
+            continue
+        if not pending:
+            first = number
+        line = pending + line
+        if line.endswith("\\"):
+            pending = line[:-1]
+            continue
+        pending = ""
+        parts = [(_words(cmd), sep) for cmd, sep in _commands(line)]
+        for i, (words, sep) in enumerate(parts):
+            downstream = parts[i + 1][0] if sep == "|" else []
+            shell_pipe = bool(downstream and downstream[0].rsplit("/", 1)[-1] in ("sh", "bash"))
+            for ref in _command_refs(words, shell_pipe):
+                yield (first, *ref)
+
+
+def audit_refs(agents: list[str], only: list[str], skip: list[str]) -> int:
+    counts = {"pinned": 0, "unpinned": 0, "url": 0}
+    print("外部参照の点検（読み取り専用）")
+    for agent in agents:
+        root = agent_home(agent) / "skills"
+        print(f"[{agent}] {root}")
+        if not root.is_dir():
+            print("  スキル置き場がありません")
+            continue
+        for skill in sorted(root.iterdir()):
+            if (only and skill.name not in only) or skill.name in skip or not skill.is_dir():
+                continue
+            for path in sorted(skill.rglob("*.md")):
+                try:
+                    if not path.is_file():
+                        continue
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError as exc:
+                    print(f"警告: {path} を読み取れません: {exc}", file=sys.stderr)
+                    continue
+                for line, status, command, target in extract_refs(text):
+                    counts[status] += 1
+                    print(f"  {status:<8} / {command} / {target} / {skill.name} / {path.relative_to(root)}:{line}")
+    print(f"総数 {sum(counts.values())}  " + "  ".join(f"{k} {v}" for k, v in counts.items()))
+    return int(bool(counts["unpinned"] or counts["url"]))
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="外部スキル・ツールを Kiro / GitHub Copilot 向けに入れる・更新する")
+    p = argparse.ArgumentParser(
+        allow_abbrev=False, description="外部スキル・ツールを Kiro / GitHub Copilot 向けに入れる・更新する")
     p.add_argument("--agent", choices=[*AGENTS, "all"], default="all",
                    help="対象エージェント (default: all = copilot と kiro)")
-    p.add_argument("--only", nargs="+", metavar="NAME", choices=[*ALL_NAMES, *GROUPS],
+    # 点検時は一覧にない手動導入のスキルも指定できる。
+    choices = None if "--audit-refs" in (sys.argv[1:] if argv is None else argv) else [*ALL_NAMES, *GROUPS]
+    p.add_argument("--audit-refs", action="store_true", help="導入済みスキルの外部参照を点検（読み取り専用）")
+    p.add_argument("--only", nargs="+", metavar="NAME", choices=choices,
                    help="指定したものだけ（obsidian で Obsidian 公式スキル一式）")
-    p.add_argument("--skip", nargs="+", metavar="NAME", choices=[*ALL_NAMES, *GROUPS], default=[],
+    p.add_argument("--skip", nargs="+", metavar="NAME", choices=choices, default=[],
                    help="指定したものを除く")
     p.add_argument("--force", action="store_true", help="最新でも入れ直す")
     p.add_argument("--dry-run", action="store_true", help="何をするかだけ表示する")
@@ -980,13 +1214,15 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     args = parse_args(argv)
+    agents = list(AGENTS) if args.agent == "all" else [args.agent]
+    if args.audit_refs:
+        return audit_refs(agents, expand_names(args.only or []), expand_names(args.skip))
     if args.list:
         for s in REPO_SKILLS:
             print(f"  {s['name']:<16} スキル  {s['description']}（{s['repo']}）")
         for name, desc in TOOLS:
             print(f"  {name:<16} ツール  {desc}")
         return 0
-    agents = list(AGENTS) if args.agent == "all" else [args.agent]
     skip = expand_names(args.skip)
     names = [n for n in expand_names(args.only or ALL_NAMES) if n not in skip]
     ctx = Ctx(agents=agents, force=args.force, dry_run=args.dry_run)
