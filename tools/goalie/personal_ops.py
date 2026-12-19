@@ -1340,6 +1340,34 @@ def targets_drift(box, settings):
     return findings
 
 
+def feed_drift(hub, settings):
+    """出来事のフィードの選択（ウィザードの記録）と、obsidian.json・policy.json の今の値の食い違い。"""
+    mode = settings.get("feed")
+    if mode not in ("on", "compare", "off"):
+        return []
+    findings = []
+    obsidian = hub / ".goalie/obsidian.json"
+    if obsidian.is_file():
+        config = runner.read_export_json(obsidian)
+        feed = config.get("feed", {})
+        enabled = isinstance(feed, dict) and feed.get("intake") is True
+        if enabled != (mode != "off"):
+            findings.append((obsidian, f"feed.intake が {json.dumps(enabled)} です（ウィザードの記録は「{mode}」）。"
+                             "意図した変更なら、ウィザードを --feed で選び直すと記録も合います。"))
+    policy = hub / "policy.json"
+    if mode != "off" and policy.is_file():
+        data = runner.read_export_json(policy)
+        discovery = data.get("discovery", {}) if isinstance(data.get("discovery", {}), dict) else {}
+        collectors = discovery.get("collectors", {}) if isinstance(discovery.get("collectors", {}), dict) else {}
+        collector = collectors.get("info_intake", {}) if isinstance(collectors.get("info_intake", {}), dict) else {}
+        stopped = collector.get("harvest") is False
+        if stopped != (mode == "on"):
+            findings.append((policy, f"朝の候補収集（harvest）の情報インテークが{'止まっています' if stopped else '動いています'}"
+                             f"（ウィザードの記録は「{mode}」）。"
+                             "意図した変更なら、ウィザードを --feed で選び直すと記録も合います。"))
+    return findings
+
+
 def drift(args):
     hub = Path(args.dir).expanduser().resolve()
     box = hub / runner.BOX_NAME
@@ -1381,6 +1409,14 @@ def drift(args):
         found += 1
         print(f"{state} targets.json ({box / runner.TARGETS})")
         print(f"  対処 {message}")
+    try:
+        feed = feed_drift(hub, settings)
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        feed = [(hub / ".goalie/obsidian.json", f"出来事のフィードの設定を読めません ({error})。")]
+    for path, message in feed:
+        found += 1
+        print(f"手編集 出来事のフィード ({path})")
+        print(f"  対処 {message}")
     if incomplete:
         print(f"ウィザード生成物との差分 {found} 件、比較不可 {incomplete} 件。ファイルは変更していません。")
         return 2
@@ -1413,6 +1449,7 @@ SECRET_VALUE = re.compile(
 BACKUP_NAMES = {
     "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml",
     "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
+    "obsidian.json",
     "skill-registry.json",
 }
 BACKUP_EXCLUDED = ("待ち行列と結果、提出台帳、Kiro クレジット台帳、ルーティング索引、成果物、ログ、"
@@ -1434,6 +1471,7 @@ def backup_sources(hub, settings):
         ("宛先表", box / runner.TARGETS),
         ("ウィザードの記録", box / "setup-state.json"),
         ("ハブの方針", hub / "policy.json"),
+        ("Obsidian の接続設定", hub / ".goalie/obsidian.json"),
         ("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt")),
         ("Dagu YAML（依頼の巡回）", dagu / "agent-cycle.yaml"),
         ("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml"),

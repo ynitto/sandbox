@@ -57,6 +57,7 @@ vault が見つからない場合、未設定のスキルには `<設定ルー�
 確認画面の 8 または `--intake-me`（複数指定可）で本人の呼び名（Teams の表示名・メンション名など）を指定すると、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)の `intake-mark.yaml`（15 分ごと）を生成し、ハブの `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にします。呼び名を指定しなければ、どちらも行いません。ハブがワークスペースまたは目標で、`policy.json` がある場合に限ります。
 Obsidian の vault を設定すると、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)の `intake-archive.yaml`（30 分ごと）を生成します。写し先は vault 内の Wiki フォルダ（既定 `llm-wiki/`、`--obsidian-wiki-dir` で変更）です。写すチャンネルは確認画面の 9 または `--intake-allow`（複数指定可）で指定し、指定しなければ何も写しません。
 確認画面の 8 と 9 はカンマ区切りで入力し、`0` で空にします。入力した値は次回も使います。
+確認画面の 10 または `--feed` で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1`（`--feed on`）は使い、朝の候補収集から情報インテークを外します。`2`（`--feed compare`）は使い、朝の候補収集も残して両方を比べます。`0`（`--feed off`）は使いません。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` と `compare` では `discovery.enabled` と `info_intake.enabled` も `true` にします。選ばなければどちらも変えません。Obsidian の vault があり、ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の依頼の巡回（`agent-cycle.yaml` の obsidian ステップ）が作り、選んだ出来事の下書きはハブの Copilot 自動実行が書くため、ほかに足す DAG はありません。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
@@ -361,7 +362,7 @@ Power Automate では同期 outbox のファイル作成をトリガーに、末
 python -B tools/goalie/goalie.py drift --dir "<ハブ>"
 ```
 
-対象は change-watch 設定、Dagu YAML（依頼の巡回・候補の収集）、Copilot 自動実行のプロンプト、作法フックのプラグイン一式、`targets.json`。ファイルごとに状態と対処を表示し、内容に違いがあれば差分（`-` が現在、`+` がウィザードの生成物）を添える。
+対象は change-watch 設定、Dagu YAML（依頼の巡回・候補の収集・印付け・原文の保管）、Copilot 自動実行のプロンプト、作法フックのプラグイン一式、`targets.json`、出来事のフィードの設定（ウィザードで選んだ場合。`obsidian.json` の `feed.intake` と `policy.json` の `info_intake.harvest` が選択と違えば「手編集」）。ファイルごとに状態と対処を表示し、内容に違いがあれば差分（`-` が現在、`+` がウィザードの生成物）を添える。
 
 | 状態 | 意味 |
 | --- | --- |
@@ -384,7 +385,7 @@ python -B tools/goalie/goalie.py backup --dir "<ハブ>"
 python -B tools/goalie/goalie.py restore --dir "<ハブ>" --input "<zip>"
 ```
 
-控えるもの: `targets.json`、ウィザードの記録、ハブと業務係の `policy.json`、Copilot 自動実行のプロンプト、Dagu YAML、change-watch 設定、作法フックのプロファイルとプラグイン一式、Copilot と Kiro のスキル設定。
+控えるもの: `targets.json`、ウィザードの記録、ハブと業務係の `policy.json`、ハブの `.goalie/obsidian.json`（Obsidian の接続とフィードの設定）、Copilot 自動実行のプロンプト、Dagu YAML、change-watch 設定、作法フックのプロファイルとプラグイン一式、Copilot と Kiro のスキル設定。
 
 含めないもの: 待ち行列と結果、提出台帳、Kiro クレジット台帳、ルーティング索引、成果物、ログ、秘密情報。JSON ではトークン・パスワード・API キーなどの名前の項目を取り除いて控える。認証情報付き URL や既知の形式のトークンなど、値から検出できる秘密情報も除去し、該当項目名を表示する。YAML とテキストでは、そうした項目に値が直接書かれていればファイルごと控えから外す（`${GITLAB_TOKEN}` のような環境変数の参照は控える）。
 

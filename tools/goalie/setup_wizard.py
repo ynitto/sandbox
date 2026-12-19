@@ -510,6 +510,15 @@ def machine_store(routing: dict, default: Path) -> Path:
     return Path(store)
 
 
+# 出来事のフィード（obsidian.json の feed.intake）と、朝の候補収集（harvest）の情報インテークの扱い。
+FEED_MODES = {
+    "on": "使う（朝の候補収集は情報インテークを拾わない）",
+    "compare": "使う（朝の候補収集も残して比べる）",
+    "off": "使わない",
+}
+FEED_ANSWERS = {"1": "on", "2": "compare", "0": "off"}
+
+
 class Wizard:
     def __init__(self, args: argparse.Namespace):
         self.args = args
@@ -520,7 +529,9 @@ class Wizard:
         self.remaining: list[str] = []
         self.picked: dict[str, str | None] = {}
         self.picked_names: dict[str, list[str]] = {}
+        self.picked_feed: str | None = None
         self.knowledge_wiki: Path | None = None
+        self.vault: Path | None = None
         self.sources: dict[str, str] = {}
         self.sync_candidates: list[Path] = []
         self.dagu_dags: Path | None = None
@@ -604,6 +615,17 @@ class Wizard:
         self.intake_root = self.setting("intake", self.args.intake_dir, self.intake_candidates[0], saved=saved)
         self.intake_me = self.names("intake_me", self.args.intake_me)
         self.intake_allow = self.names("intake_allow", self.args.intake_allow)
+        self.feed = self.feed_mode()
+
+    def feed_mode(self) -> str:
+        """出来事のフィードを、画面での変更、引数、前回の値の順に決める。どれもなければ空（今の設定のまま）。"""
+        for source, value in (("変更", self.picked_feed), ("引数", self.args.feed),
+                              ("前回", self.settings.get("feed"))):
+            if value in FEED_MODES:
+                self.sources["feed"] = source
+                return value
+        self.sources["feed"] = ""
+        return ""
 
     def names(self, key: str, explicit) -> list[str]:
         """呼び名・チャンネルの一覧を、画面での変更、引数、前回の値の順に決める。既定は空。"""
@@ -665,6 +687,8 @@ class Wizard:
                  self.sources["intake_me"]),
                 ("原文を写すチャンネル", ", ".join(self.intake_allow) or "未指定（写さない）"
                  if vault else "Obsidian を使わないため写さない", self.sources["intake_allow"] if vault else ""),
+                ("出来事のフィード", FEED_MODES.get(self.feed, "未設定（今の設定のまま）")
+                 if vault else "Obsidian を使わないため使えない", self.sources["feed"] if vault else ""),
             )
             print("\n設定内容")
             for number, (label, value, source) in enumerate(rows, 1):
@@ -695,8 +719,10 @@ class Wizard:
                 self.pick_names("intake_me", "本人の呼び名（Teams の表示名・メンション名など）")
             elif answer == "9":
                 self.pick_names("intake_allow", "原文を写すチャンネル（例 teams/general）")
+            elif answer == "10":
+                self.pick_feed()
             else:
-                print("Enter、1 から 9 の番号、q のいずれかを入力してください。")
+                print("Enter、1 から 10 の番号、q のいずれかを入力してください。")
 
     def pick(self, key: str, label: str, candidates=(), none_label: str = "") -> None:
         for number, path in enumerate(candidates, 1):
@@ -724,6 +750,14 @@ class Wizard:
                 self.picked_names[key] = split_names(answer)
             except ValueError as error:
                 print(error)
+
+    def pick_feed(self) -> None:
+        answer = input("出来事のフィード（1: 使う・朝の候補収集は情報インテークを拾わない、"
+                       "2: 使う・朝の候補収集も残して比べる、0: 使わない、Enter: 変更しない） > ").strip()
+        if answer in FEED_ANSWERS:
+            self.picked_feed = FEED_ANSWERS[answer]
+        elif answer:
+            print("1、2、0 のいずれかを入力してください。")
 
     def note_external(self, label: str, path: Path) -> None:
         if not path.resolve().is_relative_to(self.root.resolve()):
@@ -904,38 +938,125 @@ class Wizard:
             current = None
 
         policy = self.hub / "policy.json"
-        enable = bool(self.intake_me) and supports_proposal_sync(self.hub)
+        sync = supports_proposal_sync(self.hub)
+        feed = self.feed_plan(sync)
+        feeding = feed in ("on", "compare")
+        enable = (bool(self.intake_me) or feeding) and sync
         missing = enable and (policy.is_symlink() or not policy.is_file())
-        pending = False
+        pending = harvest = False
         if missing:
             self.note(f"{policy} が無いため、harvest の情報インテーク（info_intake）は未設定です。", alert=True)
-        elif enable:
-            pending = not self.intake_collector_enabled(read_object(policy))
-            if pending:
-                self.note(f"{policy} の discovery.enabled と discovery.collectors.info_intake.enabled を true にします。"
-                          "印の付いた項目を harvest が提案の材料として拾います。")
-                self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
-        elif self.intake_me:
-            self.note("harvest の情報インテーク（info_intake）は、ハブがワークスペースまたは目標の場合に有効にします。")
+        else:
+            data = read_object(policy) if (enable or feed) and policy.is_file() and not policy.is_symlink() else {}
+            if enable:
+                pending = not self.intake_collector_enabled(data)
+                if pending:
+                    self.note(f"{policy} の discovery.enabled と discovery.collectors.info_intake.enabled を true にします。"
+                              + ("印の付いた項目を harvest が提案の材料として拾います。" if feed != "on"
+                                 else "出来事ノートから作った提案の出典を照合するのに使います。"))
+                    self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
+            elif self.intake_me:
+                self.note("harvest の情報インテーク（info_intake）は、ハブがワークスペースまたは目標の場合に有効にします。")
+            if feed:
+                harvest = self.harvest_stopped(data) != (feed == "on")
+                if harvest and feed == "on":
+                    self.note(f"{policy} の discovery.collectors.info_intake.harvest を false にし、"
+                              "朝の候補収集（harvest）が情報インテークを拾わないようにします。同じ出来事が朝にもう一度提案になるのを防ぎます。")
+                elif harvest:
+                    self.note(f"{policy} の discovery.collectors.info_intake.harvest を外し、朝の候補収集（harvest）が"
+                              "情報インテークをまた拾うようにします。")
+        obsidian = self.hub / ".goalie/obsidian.json"
+        switch = bool(feed) and self.feed_enabled(obsidian) != feeding
 
         def create():
+            if self.feed:
+                # 再実行と goalie drift が同じ選択を使えるように残す（使える条件が揃う前の選択も残す）。
+                self.settings["feed"] = self.feed
             root.mkdir(parents=True, exist_ok=True)
             if current != root:
                 intake.write_root(self.hub, root)
             if missing:
                 return "未設定"
-            if pending:
+            if pending or harvest:
                 with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                     data = read_object(policy)
-                    discovery = data.setdefault("discovery", {})
-                    discovery["enabled"] = True
-                    discovery.setdefault("collectors", {}).setdefault("info_intake", {})["enabled"] = True
+                    if pending:
+                        discovery = data.setdefault("discovery", {})
+                        discovery["enabled"] = True
+                        discovery.setdefault("collectors", {}).setdefault("info_intake", {})["enabled"] = True
                     self.intake_collector_enabled(data)
+                    if harvest:
+                        collector = data.setdefault("discovery", {}).setdefault("collectors", {}).setdefault(
+                            "info_intake", {})
+                        if feed == "on":
+                            collector["harvest"] = False
+                        else:
+                            collector.pop("harvest", None)
                     self.runner.write_export_json(policy, data)
+            if switch:
+                if not obsidian.is_file() or obsidian.is_symlink():
+                    self.note(f"{obsidian} が無いため、出来事のフィードは未設定です。Obsidian の vault を設定して再実行します。",
+                              alert=True)
+                    return "未設定"
+                config = read_object(obsidian)
+                section = config.setdefault("feed", {})
+                if not isinstance(section, dict):
+                    raise ValueError("obsidian.json の feed はオブジェクトにしてください")
+                section["intake"] = feeding
+                self.runner.write_export_json(obsidian, config)
             return None
 
-        ready = root.is_dir() and current == root and not missing and not pending
+        ready = root.is_dir() and current == root and not missing and not pending and not harvest and not switch
         return self.configured("information_intake", str(root), ready, create)
+
+    def feed_plan(self, sync: bool) -> str:
+        """出来事のフィードの選択を、使える条件と今の設定に照らして説明し、反映する値を返す。"""
+        obsidian = self.hub / ".goalie/obsidian.json"
+        if not self.feed:
+            try:
+                enabled = self.feed_enabled(obsidian)
+            except ValueError:
+                enabled = False
+            if enabled:
+                self.note("出来事のフィードは手で有効にされています。ウィザードは変えません（確認画面の 10 か --feed で選べます）。")
+            else:
+                self.note("出来事のフィードは使いません。使う場合は確認画面の 10 か --feed on を指定します。")
+            return ""
+        if self.vault is None:
+            if self.feed != "off":
+                self.note("Obsidian を使わないため、出来事のフィードは使えません。", alert=True)
+            return ""
+        if not sync:
+            if self.feed != "off":
+                self.note("出来事のフィードは、ハブがワークスペースまたは目標の場合に使えます。", alert=True)
+            return ""
+        if self.feed == "off":
+            self.note("出来事のフィードは使いません（obsidian.json の feed.intake を false にします）。")
+            return "off"
+        self.note("出来事のフィードを使います。毎分の Dagu（依頼の巡回）の obsidian ステップが、情報インテークの新着を"
+                  " Obsidian の feed/ に出来事ノートとして出し、「提案を作る」を押した出来事だけを提案の下書きに回します。")
+        self.note("下書きはハブの Copilot 自動実行（job next）が書き、ideas/ に提案ノートとして出ます。"
+                  "1 日の下書きの上限などは obsidian.json の feed で変えられます。")
+        if self.feed == "compare":
+            self.note("朝の候補収集（harvest）も情報インテークを拾うため、同じ出来事が両方から提案になることがあります。")
+        if not self.intake_me:
+            self.note("本人の呼び名（確認画面の 8 か --intake-me）が無いと印付けをしないため、出来事の方向性は"
+                      "期限と再発だけから付きます。")
+        return self.feed
+
+    @staticmethod
+    def feed_enabled(path: Path) -> bool:
+        config = read_object(path, {}) if path.is_file() and not path.is_symlink() else {}
+        section = config.get("feed", {})
+        if not isinstance(section, dict):
+            raise ValueError("obsidian.json の feed はオブジェクトにしてください")
+        return section.get("intake") is True
+
+    @staticmethod
+    def harvest_stopped(data: dict) -> bool:
+        """朝の候補収集（harvest）が情報インテークを拾わない設定か。"""
+        Wizard.intake_collector_enabled(data)
+        return data.get("discovery", {}).get("collectors", {}).get("info_intake", {}).get("harvest") is False
 
     @staticmethod
     def intake_collector_enabled(data: dict) -> bool:
@@ -1335,7 +1456,9 @@ class Wizard:
             vault = self.select_obsidian_vault()
             wiki = obsidian_wiki_path(vault, self.args.obsidian_wiki_dir) if vault else None
         except ValueError:
-            wiki = None
+            vault = wiki = None
+        # 出来事のフィードは Obsidian の vault がある場合だけ使う。
+        self.vault = vault
         # vault の検出結果はスキルのインストールで記録する。
         del self.lines[offset:]
         if wiki is not None:
@@ -1985,6 +2108,9 @@ def main() -> int:
                         help="本人の呼び名（Teams の表示名・メンション名など。複数可）。指定すると印付けの DAG を生成する")
     parser.add_argument("--intake-allow", action="append",
                         help="原文を Wiki に写すチャンネル（例 teams/general。複数可）。既定は写さない")
+    parser.add_argument("--feed", choices=tuple(FEED_MODES),
+                        help="出来事のフィード（Obsidian の vault が必要）。on: 使い、朝の候補収集は情報インテークを拾わない"
+                             "／compare: 使い、朝の候補収集も残す／off: 使わない。既定は今の設定のまま")
     parser.add_argument("--change-watch-path", help="既存の change-watch 実行ファイルまたは .pyz")
     parser.add_argument("--goalie-path", help="既存の goalie.py またはそのディレクトリ")
     for option in ("hub", "sync-dir", "artifact-dir", "dagu-dir"):

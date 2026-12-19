@@ -238,7 +238,8 @@ def write_item(root: Path, subfolder: str, *, source: str, external_id: str, tit
     meta = {key: " ".join(str(value).splitlines()) for key, value in meta.items()}
     existing = _read(path) if path.is_file() else None
     old, old_body = parse_frontmatter(existing[0]) if existing is not None else ({}, None)
-    if old_body == body:
+    # Windows のエディタが改行を CRLF にしても同じ本文とみなす（書き直すと LF に戻る）。
+    if old_body is not None and old_body.replace("\r\n", "\n") == body.replace("\r\n", "\n"):
         meta.update(_kept_marks(old, meta))
     meta["body_hash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
     if existing is not None:
