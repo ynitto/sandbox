@@ -741,7 +741,7 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
 ### ローカル Vault で判定・依頼・相談する
 
 wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault に `agent/` を用意します。
-雛形は `tools/goalie/setup_assets/obsidian-agent/` に同梱したもの（[サンプル](../../docs/guides/personal-agent/obsidian-frontend/agent/) と同じ内容）から、不足分をコピーします。
+雛形は [`tools/goalie/setup_assets/obsidian-agent/`](setup_assets/obsidian-agent/) に同梱したもの（雛形の正本はここだけ。設計書の [例のノート](../../docs/guides/personal-agent/obsidian-frontend/agent/) は配りません）から、不足分をコピーします。
 同梱版と内容が違う雛形（`agent/` 直下の `.base`・`今日.md` と `agent/templates/` の 4 つ）は、古い内容を同じフォルダの `<名前>.bak` に退避してから新しい雛形に差し替えます。
 `.bak` が既にあるときは退避先を上書きせず、その雛形も差し替えずに結果へ表示します。`.bak` を確かめて片付けてから再実行してください。
 `requests/` や `threads/` などに書いたノートは変更しません。

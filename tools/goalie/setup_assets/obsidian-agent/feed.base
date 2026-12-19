@@ -18,6 +18,9 @@ formulas:
     "あなたの番",
     if(status == "受付" || status == "送信待ち" || status == "実行中" ||
     (category == "出来事" && propose_status == "作成中"), "エージェントの番", "その他"))
+  pinned_rank: 'if(pinned == true, 0, 1)'
+  pin_mark: 'if(pinned == true, "優先", "")'
+  gist: 'if(progress, progress, summary)'
 properties:
   formula.turn:
     displayName: "番"
@@ -41,6 +44,10 @@ properties:
     displayName: "日時"
   formula.kind_label:
     displayName: "分類"
+  formula.pin_mark:
+    displayName: "優先"
+  formula.gist:
+    displayName: "要約・進捗"
 views:
   - type: table
     name: "あなたの番"
@@ -48,6 +55,8 @@ views:
       and:
         - 'formula.turn == "あなたの番"'
     sort:
+      - property: formula.pinned_rank
+        direction: ASC
       - property: formula.when
         direction: ASC
     order:
@@ -62,6 +71,8 @@ views:
       and:
         - 'formula.turn == "エージェントの番"'
     sort:
+      - property: formula.pinned_rank
+        direction: ASC
       - property: formula.when
         direction: ASC
     order:
@@ -70,6 +81,31 @@ views:
       - formula.shown_status
       - summary
       - formula.when
+  - type: kanban
+    name: "番ボード"
+    filters:
+      or:
+        - 'formula.turn != "その他"'
+        - 'note_type != "goalie-feed-stats" && category != "出来事" && (now() - formula.when).days <= 14'
+    groupBy:
+      property: formula.turn
+      direction: ASC
+    groupOrder:
+      - あなたの番
+      - エージェントの番
+      - その他
+    sort:
+      - property: formula.pinned_rank
+        direction: ASC
+      - property: formula.when
+        direction: ASC
+    order:
+      - file.name
+      - formula.kind_label
+      - formula.shown_status
+      - formula.gist
+      - formula.when
+      - formula.pin_mark
   - type: table
     name: "新着"
     filters:
@@ -77,6 +113,7 @@ views:
         - 'if(note_type == "goalie-thread", if(replied_at, if(seen_at, date(replied_at) > date(seen_at), true), false), seen != true)'
         - '(now() - formula.when).days <= 14'
         - 'category != "出来事" && note_type != "goalie-feed-stats"'
+        - 'formula.turn == "その他"'
     sort:
       - property: formula.when
         direction: DESC

@@ -1,6 +1,6 @@
 # Obsidian でチャットする（非同期）— 詳細設計
 
-[設計書の本体 §12](../obsidian-frontend.md#12-obsidian-でチャットする非同期) · [ツール指示の詳細](tool-directives.md) · [サンプル](agent/threads/)
+[設計書の本体 §12](../obsidian-frontend.md#12-obsidian-でチャットする非同期) · [ツール指示の詳細](tool-directives.md) · [雛形](../../../../tools/goalie/setup_assets/obsidian-agent/) · [例のノート](agent/threads/)
 
 設定は [goalie の手順](../../../../tools/goalie/README.md#ローカル-vault-で判定依頼相談する) を参照。本体の [§4.1 持ち主の規約](../obsidian-frontend.md#41-持ち主の規約競合しないための決まり)、[§5.4 状態の追従](../obsidian-frontend.md#54-状態の追従)、[§5.5 依頼を出す](../obsidian-frontend.md#55-依頼を出す)を前提にする。
 
@@ -39,6 +39,7 @@ E（依頼ノート）は残す。**結果を 1 回受け取れば終わる仕�
 | `submit` | 人・goalie | 送信時にチェック。受付後に goalie が外す |
 | `seen` | 人・goalie | 既読にするときにチェック。記録後に goalie が外す |
 | `seen_at` | goalie | 最後に既読操作を処理した日時 |
+| `pinned` | 人 | 優先。チェックすると番の表と番ボードで先頭に出る（本体 [§4.3](../obsidian-frontend.md#43-フィードノート)） |
 | `status` | goalie | `下書き` / `送信待ち` / `実行中` / `確認待ち` / `完了` / `失敗` |
 | `status_at` | goalie | `status` が変わった日時 |
 | `updated_at` | goalie | 最終更新時刻（作成時はテンプレート、以後は goalie） |
@@ -73,7 +74,7 @@ use: monthly-report
 - **発言ブロック**は `### 人` で始まる見出しから、次の `### ` 見出しまで。日時は QuickAdd の「発言を足す」が入れる。手で書くときは `### 人` だけでもよい（goalie は受け付けた時刻を記録に使う）。
 - **返信ブロック**は `### エージェント <日時> [goalie]` で始まる。goalie だけが**ノートの末尾に追記**する。署名 `[goalie]` と日時、返信の最後に `job` と実行先（Copilot / Kiro と振り先）を付ける。
 - 返信ブロックと人の発言ブロック、どちらも書かれた後は書き換えない。goalie は人の発言を直さない、要約で置き換えない、並べ替えない。
-- 本文の先頭（frontmatter の直後）にボタンと状態の表示を置く（[サンプル](agent/templates/スレッド.md)）。依頼ノートのような `## 経過` は持たない。各往復の経過は返信ブロックの中の折りたたみ（`> [!info]-`）に入れる。
+- 本文の先頭（frontmatter の直後）にボタンと状態の表示を置く（[雛形](../../../../tools/goalie/setup_assets/obsidian-agent/templates/スレッド.md)）。依頼ノートのような `## 経過` は持たない。各往復の経過は返信ブロックの中の折りたたみ（`> [!info]-`）に入れる。
 
 持ち主の規約（本体 §4.1 の表への追加）:
 
@@ -205,9 +206,9 @@ Copilot for Obsidian、Smart Connections、Text Generator など、Obsidian か�
 - 表ビュー「未読」: `replied_at` が `seen_at` より新しい（または `seen_at` が空で `replied_at` がある）スレッドを、`replied_at` の新しい順に出す。
 - 表ビュー「動いているもの」: `status` が `送信待ち` / `実行中` / `確認待ち` のスレッドを、`status_at` の古い順（待たせている順）に出す。最終更新が古いものは「状況未確認」と表示する式を持つ。
 - 表ビュー「すべて」: `status` でグループにする。
-- フィードの一覧（`feed.base`）にもスレッドを入れ、分類「スレッド」として `status_at` の時系列に並べる（返信が付くと上がってくる）。スレッドは `seen` を持たないので、フィードの「新着」には直近 14 日のあいだ出続ける。未読かどうかは `threads.base` の「未読」で見る。
+- フィードの一覧（`feed.base`）にもスレッドを入れ、分類「スレッド」として `status_at` の時系列に並べる（返信が付くと上がってくる）。未読の返信や確認待ちのスレッドはフィードの「あなたの番」に、送信待ち・実行中のスレッドは「エージェントの番」に出る（番に入るものはフィードの「新着」には出さない）。人が `pinned` を付けたスレッドは、番の表と番ボードで先頭に出る。
 
-定義のサンプルは [agent/threads.base](agent/threads.base)。サンプルでは「状況未確認」の境目を 1 時間に固定している。レーンごとに変える場合は、goalie が受け付けたときに想定の期限を goalie 欄（例 `expect_by`）に書き、式はそれと比べる形にする。
+定義は雛形の [threads.base](../../../../tools/goalie/setup_assets/obsidian-agent/threads.base)。雛形では「状況未確認」の境目を 1 時間に固定している。レーンごとに変える場合は、goalie が受け付けたときに想定の期限を goalie 欄（例 `expect_by`）に書き、式はそれと比べる形にする。
 
 ### 6.2 新しいスレッドを作る（QuickAdd・Templater）
 
@@ -251,6 +252,6 @@ Copilot for Obsidian、Smart Connections、Text Generator など、Obsidian か�
 
 - Meta Bind のボタンで固定値 `true` が実機のチェックボックスに反映されるか。
 - QuickAdd の Capture で「開いているノートの末尾に挿入」が、スマホ版でも同じように動くか。
-- Bases の式で、空の日時を含む比較（`seen_at` が空）が意図どおりに評価されるか。サンプルの `.base` は実機で開いていない。
+- Bases の式で、空の日時を含む比較（`seen_at` が空）が意図どおりに評価されるか。雛形の `.base` は実機で開いていない。
 - 高速レーンで Kiro CLI を非対話で起動したときの 1 回あたりのクレジットと所要時間。既存の実行先切替は Kiro の実機計測が未検証。
 - 返信の追記と人の次の発言の入力が重なったとき、楽観的な書き込みで見送った返信が、人の入力が止まった後に確実に書かれるか（毎分の再試行で足りるか）。
