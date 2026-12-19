@@ -1,0 +1,65 @@
+filters:
+  and:
+    - 'file.inFolder("agent/threads")'
+    - 'note_type == "goalie-thread"'
+formulas:
+  unread: 'if(replied_at, if(seen_at, date(replied_at) > date(seen_at), true), false)'
+  stale: 'if(status == "送信待ち" || status == "実行中", date(updated_at) < now() - "1h", false)'
+  shown_status: 'if(formula.stale, "⚠ 状況未確認", status)'
+properties:
+  note.updated_at:
+    displayName: "最終更新"
+  note.status:
+    displayName: "状態"
+  note.progress:
+    displayName: "進捗"
+  note.target:
+    displayName: "振り先"
+  note.replied_at:
+    displayName: "返信"
+  note.status_at:
+    displayName: "状態変更"
+  formula.shown_status:
+    displayName: "表示"
+views:
+  - type: table
+    name: "未読"
+    filters:
+      and:
+        - 'formula.unread == true'
+    sort:
+      - property: replied_at
+        direction: DESC
+    order:
+      - file.name
+      - formula.shown_status
+      - replied_at
+      - target
+  - type: table
+    name: "動いているもの"
+    filters:
+      or:
+        - 'status == "送信待ち"'
+        - 'status == "実行中"'
+        - 'status == "確認待ち"'
+    sort:
+      - property: status_at
+        direction: ASC
+    order:
+      - file.name
+      - formula.shown_status
+      - progress
+      - updated_at
+  - type: table
+    name: "すべて"
+    groupBy:
+      property: status
+      direction: ASC
+    sort:
+      - property: status_at
+        direction: DESC
+    order:
+      - file.name
+      - status
+      - updated_at
+      - target
