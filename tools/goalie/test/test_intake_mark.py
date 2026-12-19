@@ -50,6 +50,51 @@ class IntakeMarkTests(unittest.TestCase):
     def pending(self):
         return intake_mark.load_ledger(self.hub)["pending"]
 
+    def test_invalid_answer_values(self):
+        for row in ({"id": []}, {"id": "i1", "why": float("nan")}):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                intake_mark.parse_answer(json.dumps(dict(batch_id="b", items=[row])), "b", {"i1"})
+
+    def test_unclosed_frontmatter_is_skipped(self):
+        self.write("broken.md", "---\ntitle: unfinished\n")
+        self.assertEqual(self.run_batch()["submitted"]["state"], "empty")
+
+    def test_replaced_parent_link_is_skipped(self):
+        path = self.write("folder/a.md", "本文")
+        self.run_batch()
+        outside = self.base / "outside"
+        path.parent.rename(outside)
+        path.parent.symlink_to(outside, target_is_directory=True)
+        self.answer(self.pending(), [{"id": "i1", "assignee": "self"}])
+        self.run_batch()
+        self.assertEqual(path.read_text(encoding="utf-8"), "本文")
+
+    def test_duplicate_pending_ids_are_rejected(self):
+        self.write("a.md", "本文1")
+        self.write("b.md", "本文2")
+        self.run_batch()
+        ledger = intake_mark.load_ledger(self.hub)
+        ledger["pending"]["items"][1]["id"] = "i1"
+        intake_mark.save_ledger(self.hub, ledger)
+        with self.assertRaises(ValueError):
+            self.run_batch()
+
+    def test_incomplete_pending_is_rejected(self):
+        self.write("a.md", "本文")
+        self.run_batch()
+        ledger = intake_mark.load_ledger(self.hub)
+        del ledger["pending"]["job_id"]
+        intake_mark.save_ledger(self.hub, ledger)
+        with self.assertRaises(ValueError):
+            self.run_batch()
+
+    def test_invalid_counter_is_rejected(self):
+        path = self.hub / intake_mark.LEDGER
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"attempts":{"abc":NaN}}')
+        with self.assertRaises(ValueError):
+            intake_mark.load_ledger(self.hub)
+
     def test_unmarked_teams_note_becomes_discovery_signals(self):
         note = self.write("teams/general/msg1.md",
                           "---\ntags:\n  - teams\nauthor: \"佐藤\"\n---\n# 見積りの件\n山田さん、21日までに見積りを送ってもらえますか？\n")
