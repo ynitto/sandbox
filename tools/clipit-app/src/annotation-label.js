@@ -59,13 +59,48 @@
     ctx.restore();
   }
 
-  function paintLabel(ctx, mark, width, height) {
+  function measureLabel(ctx, mark, width, height) {
     const shortSide = Math.min(width, height);
     const fontSize = Math.min(shortSide * .35, clamp(Math.max(width, height) * .025, 14, 96));
     ctx.save();
-    ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
-    ctx.textBaseline = "middle";
+    const font = `600 ${fontSize}px system-ui, sans-serif`;
+    ctx.font = font;
     const box = labelLayout(mark, width, height, fontSize, ctx.measureText(mark.text).width);
+    ctx.restore();
+    return { ...box, font, fontSize };
+  }
+
+  function hitLabel(ctx, marks, point, width, height, radius, selected) {
+    const nearTarget = (mark) => mark?.target &&
+      Math.hypot(point.x - mark.target.x, point.y - mark.target.y) <= radius;
+    if (nearTarget(marks[selected])) return { index: selected, part: "target" };
+    for (let index = marks.length - 1; index >= 0; index--) {
+      const mark = marks[index];
+      if (mark.kind !== "text" && mark.kind !== "callout") continue;
+      const box = measureLabel(ctx, mark, width, height);
+      if (point.x >= box.x && point.x <= box.x + box.w &&
+          point.y >= box.y && point.y <= box.y + box.h) {
+        return { index, part: "body", box };
+      }
+      if (nearTarget(mark)) return { index, part: "target" };
+    }
+    return null;
+  }
+
+  function moveLabel(mark, hit, start, point, width, height) {
+    const origin = hit.part === "target" ? mark.target : hit.box;
+    const x = clamp(origin.x + (point.x - start.x), 0, width);
+    const y = clamp(origin.y + (point.y - start.y), 0, height);
+    if (x === origin.x && y === origin.y) return mark;
+    return hit.part === "target" ? { ...mark, target: { x, y } } : { ...mark, x, y };
+  }
+
+  function paintLabel(ctx, mark, width, height) {
+    const box = measureLabel(ctx, mark, width, height);
+    const { fontSize } = box;
+    ctx.save();
+    ctx.font = box.font;
+    ctx.textBaseline = "middle";
     const ink = "#101820";
     const paper = "#fff";
     if (box.arrow) {
@@ -88,7 +123,7 @@
     ctx.restore();
   }
 
-  const api = { labelLayout, paintLabel, paintArrow };
+  const api = { labelLayout, measureLabel, hitLabel, moveLabel, paintLabel, paintArrow };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else globalThis.annotationLabel = api;
 })();
