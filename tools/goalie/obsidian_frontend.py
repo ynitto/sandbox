@@ -583,6 +583,67 @@ def section(body, title):
     return match[1].strip() if match else ""
 
 
+def question_parts(report):
+    question, choices = [], []
+    for line in report.splitlines():
+        option = re.fullmatch(r"- 選択肢[:：][ \t]*(.*)", line)
+        # Keep report text inert even when a line contains a heading or inline plugin code.
+        plain = safe(option[1] if option else line).translate(str.maketrans("`[]#%~", "｀［］＃％～"))
+        if option:
+            if plain.strip() and len(choices) < 6:
+                choices.append(plain.strip()[:160])
+        else:
+            question.append(plain)
+    text = "\n".join(question).strip()[:2000]
+    return text or "確認事項", choices
+
+
+def hint_choices(hint, text):
+    missing, marker, candidates = hint.partition(" は見つかりません。候補 ")
+    if not marker:
+        return []
+    for name, required, dry, source, _ in tools.extract(text, []):
+        if source == "explicit" and name == missing:
+            prefix = "use: " if required else "prefer: "
+            suffix = "（試運転）" if dry else ""
+            names = [c.strip() for c in candidates.split("、")]
+            return [prefix + candidate + suffix for candidate in names
+                    if re.fullmatch(r"[\w./-]{1,145}", candidate) and safe(candidate) == candidate][:6]
+    return []
+
+
+def draft_answer(base, note, state, question, choices):
+    parent = note.fields["request_id"]
+    key = [parent, state.get("job"), state.get("answer_id"), question, choices]
+    ident = "ob-answer-" + sha(json.dumps(key))[:32]
+    dest = base / "requests" / f"{ident} 回答.md"
+    state.update(draft_id=ident, draft_question=question, draft_choices=choices)
+    source = note.path.relative_to(base.parent).with_suffix("").as_posix()
+    template = Note(SAMPLES / "templates/回答.md").body
+    controls = template.split("## 選択肢")[0]
+    boxes = "\n".join("- [ ] " + choice for choice in choices)
+    body = (f"[[{source}|元の依頼]]\n\n## 確認事項\n\n{question}\n\n{controls}"
+            f"## 選択肢\n\n{boxes}\n\n## 回答\n")
+    stamp = now()
+    try:
+        create(dest, dict(note_type="goalie-answer", request_id=ident, parent=parent, submit=False,
+                          status="下書き", progress="", created=stamp, updated_at=stamp), body)
+    except FileExistsError:
+        pass  # A previous attempt may have published the draft before projecting the request.
+
+
+def answer_text(answer):
+    choices = [c.strip() for c in re.findall(
+        r"^- \[[xX]\][ \t]+(.+)$", section(answer.body, "選択肢"), re.M) if c.strip()]
+    text = "\n".join([*choices, section(answer.body, "回答")]).strip()
+    if len(choices) > 1 or not text:
+        reason = "選択肢は1つまでにしてください" if len(choices) > 1 else "選択肢を選ぶか回答を記入してください"
+        if answer.fields.get("progress") != reason:
+            answer.update(dict(status=answer.fields.get("status", "下書き"), progress=reason))
+        return ""
+    return text
+
+
 def notify(config, base, note, event, status):
     if config.get("outbox"):
         path = Path(config["outbox"]) / f"{sha(event)}.notification.json"
@@ -631,7 +692,10 @@ def project(note, state, chat, append="", result="", *, reset_submit=False):
             fields.update(seen_at=now(), seen=False)
         fields.update(handled_seq=state.get("seq", 0), turn=state.get("turn", 0),
                       replied_at=state.get("replied_at", ""))
-    return note.update(fields, "" if chat else state["progress"], append, result)
+    log = "" if chat else state["progress"]
+    if not chat and state["status"] == "確認待ち" and state.get("draft_id"):
+        log += f" [[{state['draft_id']} 回答|回答を開く]]"
+    return note.update(fields, log, append, result)
 
 
 def validated_tools(hub, note, state, seq, target, folder, text, ident):
@@ -665,6 +729,10 @@ def receive(box, config, base, note, state, path, seq, chat, changed):
     job = state["job"]
     enqueue(box, state, path)
     result_path = box / "results" / f"{job}.md"
+    if "answer" not in state and not result_path.is_file() and not any(
+            (box / s / f"{job}.md").exists() for s in runner.STATES):
+        state.pop("submitted", None)
+        enqueue(box, state, path)  # Recover a crash between saving state and enqueueing.
     result = ("ok", state["answer"]) if "answer" in state else (
         runner.parse_result(result_path.read_text(encoding="utf-8")) if result_path.is_file() else None)
     if not result:
@@ -694,14 +762,17 @@ def receive(box, config, base, note, state, path, seq, chat, changed):
     status, report = result
     stamp = state.setdefault("reply_stamp", now())
     save(path, state)
-    text = safe(report.split("\n## 作業の記録")[0].strip())
-    if not chat and not state.get("question") and text.startswith(("確認事項:", "確認事項：")):
-        state.update(status="確認待ち", progress=text.splitlines()[0][:180], question=text[:500], active=False)
+    report = report.split("\n## 作業の記録")[0].strip()
+    if not chat and report.startswith(("確認事項:", "確認事項：")):
+        question, choices = question_parts(report)
+        state.update(status="確認待ち", progress=question.splitlines()[0][:180], question=question, active=False)
+        draft_answer(base, note, state, question, choices)
         state.pop("reply_stamp", None)
         if project(note, state, False):
             notify(config, base, note, job + "-question", "確認待ち")
             save(path, state)
         return
+    text = safe(report)
     status = "完了" if status == "ok" else "失敗"
     state.update(status=status, progress="返信した" if chat and status == "完了" else status,
                  active=False, replied_at=stamp)
@@ -750,20 +821,41 @@ def process(hub, config, base, note, answers, chat):
     if state.get("active"):
         receive(box, config, base, note, state, path, seq, chat, changed)
         return
-    answer = answers.get(ident) if not chat and state.get("status") == "確認待ち" else None
+    answer = None
+    response = ""
+    if not chat and state.get("status") == "確認待ち":
+        used = set(state.get("answer_ids", []))
+        if state.get("answer_id"):
+            used.add(state["answer_id"])
+        candidates = sorted(answers.get(ident, []), key=lambda n: (
+            n.fields["request_id"] != state.get("draft_id"), n.fields["request_id"]))
+        for candidate in candidates:
+            aid = candidate.fields["request_id"]
+            if aid in used or (re.fullmatch(r"ob-answer-[0-9a-f]{32}", aid) and aid != state.get("draft_id")):
+                continue
+            response = answer_text(candidate)
+            if response:
+                answer = candidate
+                break
     if state.get("approval") and seq == state.get("seq"):
         proposal = read(hub / ".goalie/discovery/proposals" / (state["approval"] + ".json"))
         if proposal.get("status") == "approved" and not proposal.get("decision_conflict"):
             state["seq"] -= 1
+            if not answer:
+                response = state.pop("approval_response", "")
         elif proposal.get("status") == "rejected":
             state.update(status="失敗", progress="ツールの使用が却下されました")
-            state.pop("approval")
+            state.pop("approval", None)
+            state.pop("approval_response", None)
             save(path, state)
-    if seq <= state.get("seq", 0) and not (answer and state.get("status") == "確認待ち"
-                                            and answer.fields["request_id"] != state.get("answer_id")):
+    if seq <= state.get("seq", 0) and not (answer and state.get("status") == "確認待ち"):
         if chat and not state and f.get("seen") == "true":
             note.update(dict(seen_at=now(), seen=False, status=f.get("status", "下書き")))
         if state:
+            if not chat and state.get("status") == "確認待ち" and not answer:
+                draft_answer(base, note, state, state.get("draft_question") or state.get("question")
+                             or state.get("progress") or "確認事項", state.get("draft_choices", []))
+                save(path, state)
             project(note, state, chat)
             if not chat and state["status"] == "完了" and f.get("followup") == "true" and not state.get("child"):
                 child = "ob-" + sha(ident + "-followup")[:20]
@@ -785,10 +877,12 @@ def process(hub, config, base, note, answers, chat):
             state["turn"] = len(previous) - 1
     text = "\n".join(new.values()) if chat else section(note.body, "依頼")
     if answer:
-        text = section(answer.body, "回答")
+        state["answer_ids"] = sorted(used | {answer.fields["request_id"]})
+        state["answer_id"] = answer.fields["request_id"]
+    if response:
+        text = response
         if state.get("question"):
             text = section(note.body, "依頼") + "\n" + text
-        state["answer_id"] = answer.fields["request_id"]
     if chat and not text:
         seq = max(handled, legacy)
     state.update(seq=seq, hashes=hashes)
@@ -809,19 +903,25 @@ def process(hub, config, base, note, answers, chat):
             if state.get("approval"):
                 hint += " " + state["approval"]
             state.update(status="確認待ち", progress=safe(hint))
+            if not chat:
+                state["approval_response"] = safe(response) if state.get("approval") else ""
+                question, _ = question_parts(hint)
+                draft_answer(base, note, state, question, hint_choices(hint, text))
             notify(config, base, note, ident + str(seq) + hint, "確認待ち")
         else:
             job = f"{ident}-t{state.get('turn', 0)+1}" if chat else ident
             if not chat and state.get("question"):
-                job += "-answer"
+                turn = state.get("resume_count", int(state.get("job") == ident + "-answer")) + 1
+                state["resume_count"] = turn
+                job += "-answer" if turn == 1 else f"-answer-{turn}"
             snapshot = note.body
             if len(snapshot.encode()) > 32768 and chat:
                 snapshot = "".join("\n".join(p.splitlines()[:2]) + "\n" for p in parts[:-6]) + "".join(parts[-6:])
             if chat:
                 snapshot = f"今回の発言 #{', #'.join(new)}\n{snapshot}"
-            elif answer:
+            elif response:
                 snapshot += "\n## 確認事項\n" + state.get("question", state.get("progress", ""))
-                snapshot += "\n## 回答\n" + section(answer.body, "回答")
+                snapshot += "\n## 回答\n" + response
             if f.get("parent"):
                 snapshot += "\n親の参照 " + f["parent"]
             progress = f"受け付けた（振り先 {target or 'ハブ'}）"
@@ -838,8 +938,8 @@ def process(hub, config, base, note, answers, chat):
                 state["trigger"] = safe(text)[:40]
                 progress += " " + hint
             guidance = "Vault は編集せず、機密を含めない返信を job finish --report-file で報告。"
-            if not chat and not state.get("question"):
-                guidance += "確認が必要なら報告の先頭に「確認事項: 質問」を書く。"
+            if not chat:
+                guidance += "確認が必要なら報告の先頭に「確認事項: 質問」を書く。続けて任意で「- 選択肢: ...」を1行1件、最大6件まで書ける。"
             state.update(milestones=0, last_state="", active=True, status="送信待ち" if chat else "受付", engine="Copilot",
                          target=target, folder=folder, job=job, directives=items, accepted=progress, progress=progress,
                          prompt=guidance + "\n" + safe(snapshot))
@@ -851,6 +951,8 @@ def process(hub, config, base, note, answers, chat):
                 if len(fast.encode()) <= 8192:
                     state["fast"] = safe(fast)
     save(path, state)
+    if answer:
+        answer.update(dict(status="受付", progress="回答を受け付けました"))
     if state.get("active"):
         enqueue(box, state, path)
     project(note, state, chat, reset_submit=chat)
@@ -960,9 +1062,11 @@ def sync(hub, g, settle=None):
     runner.ensure_box(hub / runner.BOX_NAME)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
         requests = grouped_notes(base, "requests", "request_id", settle)
-        answers = {n.fields.get("parent"): n for n, *rest in requests if not rest
-                   and n.fields.get("note_type") == "goalie-answer"
-                   and n.fields.get("submit") == "true" and n.fields.get("request_id")}
+        answers = {}
+        for n, *rest in requests:
+            if (not rest and n.fields.get("note_type") == "goalie-answer"
+                    and n.fields.get("submit") == "true" and n.fields.get("request_id")):
+                answers.setdefault(n.fields.get("parent"), []).append(n)
         for group in requests:
             accept(hub, config, base, group, answers, False)
         for group in grouped_notes(base, "threads", "thread_id", settle):
