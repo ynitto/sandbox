@@ -52,6 +52,26 @@ class KiroV3Test(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "name"):
                 kiro_v3.convert_canonical([{"name": name, "event": "session_start", "command": "echo"}])
 
+    def test_canonical_rejects_incomplete_definition(self) -> None:
+        valid = {"name": "開始", "event": "session_start", "command": "echo"}
+        cases = [
+            ({"name": "x", "command": "echo"}, "2 番目の定義 \\(x\\): event"),
+            ({"name": "x", "event": 1, "command": "echo"}, "2 番目の定義 \\(x\\): event"),
+            ({"event": "prompt_transformed", "command": "echo"}, "2 番目の定義: name"),
+            ("session_start", "2 番目の定義: オブジェクト"),
+        ]
+        for definition, message in cases:
+            with self.subTest(definition=definition), self.assertRaisesRegex(ValueError, message):
+                kiro_v3.convert_canonical([valid, definition])
+
+    def test_canonical_rejects_duplicate_names(self) -> None:
+        definitions = [
+            {"name": "案内", "event": "session_start", "command": "echo start"},
+            {"name": "案内", "event": "turn_stop", "command": "echo stop"},
+        ]
+        with self.assertRaisesRegex(ValueError, "2 番目の定義 \\(案内\\): name が 1 番目の定義と重複"):
+            kiro_v3.convert_canonical(definitions)
+
     def test_confirm_only_for_stop(self) -> None:
         definition = {"command": "echo", "confirm": True}
         with self.assertRaisesRegex(ValueError, "confirm"):
@@ -152,6 +172,21 @@ class KiroV3Test(unittest.TestCase):
                         self.assertEqual(result.stdout, "")
                         self.assertIn("sample" if mode == "canonical" else "agentSpawn-0", result.stderr)
                         self.assertIn("command", result.stderr)
+
+    def test_cli_names_the_definition_missing_event(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.json"
+            source.write_text(json.dumps([
+                {"name": "開始", "event": "session_start", "command": "echo start"},
+                {"name": "終了", "command": "echo end"},
+            ], ensure_ascii=False), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, kiro_v3.__file__, "canonical", str(source)],
+                capture_output=True, encoding="utf-8",
+            )
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("2 番目の定義 (終了): event", result.stderr)
 
     def test_cli_invalid_arguments(self) -> None:
         result = subprocess.run(
