@@ -1050,7 +1050,9 @@ def ensure_box(box):
         step = archive["steps"][0]["with"]
         env = {key: value for item in archive["env"] for key, value in item.items()}
         args = [env.get(arg[2:-1], arg) if arg.startswith("${") else arg for arg in step["args"]]
-        result = subprocess.run([step["command"], "-B", *args], check=True, capture_output=True, encoding="utf-8")
+        result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8",
+                                env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("新規 1", result.stdout)
         self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
 
