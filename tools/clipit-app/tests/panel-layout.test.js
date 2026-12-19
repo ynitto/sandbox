@@ -44,3 +44,16 @@ test("annotation window fits and centers on a secondary screen", () => {
   assert(small.width === small.minWidth && small.height === small.minHeight);
   assert(small.x > 100 && small.y > 200);
 });
+
+
+test("minimal clipboard is shorter and narrower without moving its bottom edge", () => {
+  const screen = { x: -1440, y: 50, width: 1440, height: 900 };
+  const minimal = panelBounds(screen, "minimal");
+  const normal = panelBounds(screen, "compact");
+  assert.equal(minimal.width, 520);
+  assert.equal(minimal.height, 188);
+  assert.ok(normal.width > minimal.width && normal.height > minimal.height);
+  assert.equal(minimal.y + minimal.height, normal.y + normal.height);
+  assert.equal(minimal.x + minimal.width / 2, normal.x + normal.width / 2);
+  assert.ok(panelBounds({ ...screen, width: 300, height: 250 }, "minimal").width <= 300);
+});

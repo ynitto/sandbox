@@ -366,3 +366,25 @@ pre { margin: .25rem 0; }
   #quick-actions { gap: .22rem; }
   #quick-actions > button { padding-inline: .35rem; }
 }
+
+/* Minimal clipboard: two direct card actions and one menu; the tools menu stays in the header. */
+body[data-view="history"][data-history-mode="minimal"] .panel-bar,
+body[data-view="history"][data-history-mode="minimal"] #history { padding-inline: .45rem; }
+body[data-view="history"][data-history-mode="minimal"] #history { padding-block: .25rem; gap: .25rem; }
+body[data-view="history"][data-history-mode="minimal"] #history .history-content { min-height: 3.2rem; }
+body[data-view="history"][data-history-mode="minimal"] #history #quick-actions { padding-top: .2rem; }
+body[data-view="history"][data-history-mode="minimal"] #history #clips { gap: .35rem; }
+body[data-view="history"][data-history-mode="minimal"] #history .clip { flex-basis: clamp(100px, 24vw, 135px); }
+body[data-view="history"][data-history-mode="minimal"] #history .clip-body:not(:has(img)) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+body[data-view="history"][data-history-mode="minimal"] #history .clip-tags { display: none; }
+#minimal-actions-button { anchor-name: --minimal-actions-button; }
+#minimal-actions { position-anchor: --minimal-actions-button; position-area: top span-right; margin-bottom: .22rem; }
+#minimal-actions [data-minimal-unavailable] { display: none; }
+body[data-view="history"][data-history-mode="minimal"] #history #quick-formats { position-anchor: --minimal-actions-button; }
+body[data-view="history"][data-history-mode="minimal"] #clean-menu:popover-open { grid-template-columns: 1fr; }
+body[data-view="history"][data-history-mode="minimal"] footer { max-height: 2.1rem; }
+body[data-view="history"][data-history-mode="minimal"] #clip-more-button { display: none; }
