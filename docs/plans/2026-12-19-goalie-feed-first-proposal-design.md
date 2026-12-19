@@ -1,6 +1,6 @@
 # goalie の提案をフィード起点にする
 
-状態: フィード起点の提案は設計（未実装）。Teams の原文の保管は実装済み（[§原文をナレッジに写す](#teams-の原文をナレッジに写す実装済み)）。2026-12-19。[候補作成バッチ（PR #1299）](2026-12-09-information-intake-discovery-design.md#copilot-による候補作成バッチ実装済み2026-12-19)の上に積む。
+状態: フィード起点の提案は段階 1 を実装済み（既定は無効、実機未検証。[§段階 1 の実装](#段階-1-の実装)）。Teams の原文の保管は実装済み（[§原文をナレッジに写す](#teams-の原文をナレッジに写す実装済み)）。2026-12-19。[候補作成バッチ（PR #1299）](2026-12-09-information-intake-discovery-design.md#copilot-による候補作成バッチ実装済み2026-12-19)の上に積む。
 
 構成図: [構成図（PNG）](../guides/personal-agent/personal-agent.png)・[Obsidian 配線図（PNG）](../guides/personal-agent/obsidian-wiring.png)・[Obsidian 時系列図（PNG）](../guides/personal-agent/obsidian-swimlane.png) の（5）（6）。どれも `*-diagram.py` から生成する。
 
@@ -155,6 +155,23 @@ inbox の Markdown
 1. 出来事ノート・規則の方向性・「提案を作る」・ハブでの下書きと検証。harvest の `info_intake` を切る設定。
 2. 選択率を見て、候補作成バッチの判定に方向性（決まった種類から 1 つ）を足すか決める。
 3. 1 週間の計測で問題が無ければ、フィード方式を既定にする。
+
+### 段階 1 の実装
+
+`tools/goalie/feed_events.py`。毎分の `goalie obsidian` が、判定の取り込み（`ideas`）の前に呼ぶ。設定は `hub/.goalie/obsidian.json` の `feed`（`intake: true` で有効）と、`policy.json` の `discovery.collectors.info_intake.harvest: false`（harvest だけを止め、承認後の登録で元のメモを出典として照合するため `enabled` は残す）。
+
+実装で決めたこと（設計から分かれる点を含む）:
+
+- 出来事の鍵は `thread_id` があればスレッド、無ければ項目（`source` と `external_id`）。出来事が開いている間の続報は同じノートにまとめ、完了・見送りの後の新しい項目を別の発生とする。再発の判定はこの鍵で行う。
+- 初回は直近 24 時間（`feed.backfill_hours`）より古い項目を出さない。既存の山をフィードに流さないため。1 回に作るノートは 30 枚まで。
+- 方向性は ① の表の 3 行（再発・期限が近い・返信待ち）。`info_changed` の行は信号が未実装なので使わない。選ばれなかった方向性は `feed.direction_days`（既定 7）日で外し、同じ発生には付け直さない。
+- 「見送る」は作成中・作成済みの出来事では受け付けない。見送った発生は台帳から消さない（再取り込みで出し直さないため）。完了した発生は 30 日後に台帳から外す。
+- 下書きの依頼は工程 `proposal_draft`（`capability: propose`）で、Copilot だけで動く。Kiro に回す経路（`engine_switch`）は段階 1 では作っていない。
+- 下書きの手順と完了の目安は、提案の `why` に「手順: …。完了の目安: …」として入れる（提案ノート・Teams の表示と承認後の仕事の本文にそのまま載るため）。元の値は提案レコードの `steps`・`done_when` にも残す。
+- フィードの提案は Discovery の `proposals_per_day` を消費しない。上限は `feed.max_drafts_per_day`。自動承認（`auto_execute`）は掛けず、必ず提案ノートで判定する。
+- 提案ノートは同じ `goalie obsidian` の回で作り、出来事ノートの `proposal` にリンクを書く。
+- harvest を残す場合の「取りこぼしを拾う安全網として出来事ノートだけを作る」は段階 1 では作っていない（`harvest: false` で止めるだけ）。
+- ウィザードはまだ設定しない（ウィザード改修 PR #1303 との衝突を避けるため）。配置するモジュールの一覧には `feed_events.py` を足した。
 
 ## Teams の原文をナレッジに写す（実装済み）
 

@@ -61,7 +61,7 @@ class VaultTests(unittest.TestCase):
         self.assertEqual([i["path"] for i in items], ["仕事/今日.md", "仕事/ideas.base"])
         self.assertLess(items[0]["ctime"], items[1]["ctime"])
         types = ob.read(settings / "types.json")["types"]
-        self.assertEqual(len(types), 14)
+        self.assertEqual(len(types), 16)
         self.assertEqual(types["submit"], "checkbox")
         self.assertEqual(types["seen"], "checkbox")
         self.assertEqual(types["submit_seq"], "number")

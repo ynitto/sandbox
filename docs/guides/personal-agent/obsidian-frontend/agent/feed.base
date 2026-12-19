@@ -19,6 +19,12 @@ properties:
     displayName: "要約"
   note.status:
     displayName: "状態"
+  note.direction:
+    displayName: "方向性"
+  note.recurrence:
+    displayName: "再発"
+  note.propose_status:
+    displayName: "提案"
   formula.when:
     displayName: "日時"
   formula.kind_label:
@@ -30,6 +36,7 @@ views:
       and:
         - 'if(note_type == "goalie-thread", if(replied_at, if(seen_at, date(replied_at) > date(seen_at), true), false), seen != true)'
         - '(now() - formula.when).days <= 14'
+        - 'category != "出来事"'
     sort:
       - property: formula.when
         direction: DESC
@@ -38,6 +45,64 @@ views:
       - formula.kind_label
       - summary
       - formula.shown_status
+      - formula.when
+  - type: table
+    name: "方向性あり"
+    filters:
+      and:
+        - 'category == "出来事" && status == "未完了" && direction && seen != true'
+        - 'if(propose_status, false, true)'
+    sort:
+      - property: formula.when
+        direction: DESC
+    order:
+      - file.name
+      - direction
+      - recurrence
+      - summary
+      - formula.when
+  - type: table
+    name: "提案を作っている"
+    filters:
+      and:
+        - 'category == "出来事" && (propose_status == "作成中" || propose_status == "上限")'
+    sort:
+      - property: formula.when
+        direction: DESC
+    order:
+      - file.name
+      - propose_status
+      - summary
+      - updated_at
+  - type: table
+    name: "提案ができた"
+    filters:
+      and:
+        - 'category == "出来事" && propose_status == "できた"'
+        - '(now() - date(updated_at)).days <= 14'
+    sort:
+      - property: updated_at
+        direction: DESC
+    order:
+      - file.name
+      - proposal
+      - summary
+      - updated_at
+  - type: table
+    name: "出来事"
+    filters:
+      and:
+        - 'category == "出来事"'
+        - '(now() - formula.when).days <= 14'
+    sort:
+      - property: formula.when
+        direction: DESC
+    order:
+      - file.name
+      - direction
+      - propose_status
+      - summary
+      - status
       - formula.when
   - type: cards
     name: "すべて"

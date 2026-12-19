@@ -1,4 +1,6 @@
 # 目標 1 つの発見候補を毎朝拾う例（Windows）。目標ごとに 1 つ置き、パスと時刻を合わせる。
+# フィード方式（出来事ノートから提案を作る）では、policy.json の discovery.collectors.info_intake.harvest を
+# false にして、情報インテークをここでは拾わない（同じ出来事が朝にもう一度提案になるのを防ぐ）。
 description: "目標「見積り」の発見候補を拾う"
 schedule: "0 8 * * *"
 type: graph

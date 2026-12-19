@@ -121,7 +121,7 @@ def property_settings(data, folder):
     added = []
     for kind, names in (
         ("datetime", "updated_at status_at received_at replied_at seen_at created"),
-        ("checkbox", "seen pinned submit followup"),
+        ("checkbox", "seen pinned submit followup propose dismiss"),
         ("number", "revision submit_seq handled_seq turn"),
     ):
         for name in names.split():
@@ -939,8 +939,19 @@ def sync(hub, g, settle=None):
     settle = config.get("settle_sec", 10) if settle is None else settle
     if not isinstance(settle, int) or settle < 0:
         raise ValueError("settle_sec は非負整数です")
+    import feed_events
     with g.locked(hub):
+        # 出来事のフィードで選ばれた下書きを先に提案キューへ入れ、同じ回で提案ノートまで作る。
+        # 失敗しても判定・依頼・スレッドの同期は止めない。
+        try:
+            feed_events.sync(hub, g, base, config, settle)
+        except (OSError, ValueError) as error:
+            print(f"obsidian: 出来事のフィードを更新できません: {error}", file=sys.stderr)
         ideas(hub, g, base, settle)
+        try:
+            feed_events.link(hub, g, base, config)
+        except (OSError, ValueError) as error:
+            print(f"obsidian: 出来事ノートに提案のリンクを書けません: {error}", file=sys.stderr)
     runner.ensure_box(hub / runner.BOX_NAME)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
         requests = grouped_notes(base, "requests", "request_id", settle)
