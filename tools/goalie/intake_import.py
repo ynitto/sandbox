@@ -1,0 +1,329 @@
+"""過去にアーカイブした Teams などの Markdown（frontmatter なし）を、情報インテークの項目に変換して書き込む。
+
+書き込みは intake.write_item に任せる（新しい投稿と同じ形式・同じ置き換え・同じ印の扱い）。モデルは使わない。
+
+- 1 ファイル = 1 スレッド。ファイルの中に投稿の見出し行（日時と書き手）があれば投稿ごとに分け、先頭の投稿を親にする。
+  見出し行の形は既定でいくつかを自動で試し、--message-pattern で正規表現（名前付きグループ at・author・rest）を指定できる。
+- external_id は「arc-」とアーカイブからの相対パス・見出し行の短いハッシュ。同じファイルを何度変換しても同じ ID になる。
+  ファイル名や見出し行を変えると別の項目になる。
+- 日時（posted_at）は見出し行 → ファイル内の frontmatter → ファイル名の日付 → ファイルの更新日時 の順に探す。
+- チャンネルは frontmatter の channel → --channel → "<source>/<アーカイブからのフォルダ>" の順。
+- 題は本文から作らない（ファイルの見出しか名前・日付・書き手だけ）。添付の埋め込みは「（添付: 名前）」に置き換え、添付ファイルは写さない。
+- 書き込みは intake.write_item が updated_at を書き込んだ時刻にするため、フィードには新着として出る。
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import intake  # noqa: E402
+
+DATE = r"\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}\s*日?(?:\s*[(（][^)）]{1,3}[)）])?"
+TIME = r"(?:(?:\s+|T|\s*,\s*)(?:午前|午後|AM|PM|am|pm)?\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM|am|pm))?)?"
+AT = rf"(?P<at>{DATE}{TIME})"
+SEP = r"\s*(?:[·・|｜,，]|\s-\s|\s–\s|\s—\s)\s*"
+# 見出し行の形（自動判定の候補）。一番多く当たった形でファイルを投稿に分ける。
+PATTERNS = {
+    "heading-at-author": rf"^#{{1,6}}\s+{AT}(?:{SEP}(?P<author>.+?))?\s*$",
+    "heading-author-at": rf"^#{{1,6}}\s+(?P<author>[^#\n]+?){SEP}{AT}\s*$",
+    "bold-author-at": rf"^\*\*(?P<author>[^*\n]+?)\*\*(?:{SEP}|\s+)[(（\[]?{AT}[)）\]]?\s*$",
+    "bracket-at-author": rf"^\[{AT}\]\s*(?P<author>[^:：\n]{{1,60}}?)\s*[:：]\s*(?P<rest>.*)$",
+    "author-paren-at": rf"^(?P<author>[^:：\[\]()（）#*\n]{{1,60}}?)\s*[(（\[]{AT}[)）\]]\s*[:：]?\s*(?P<rest>.*)$",
+}
+EMBED = re.compile(r"!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]|!\[[^\]]*\]\(([^)\s]+)[^)]*\)")
+HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
+FILE_DATE = re.compile(r"(?<!\d)(\d{4})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)")
+ENCODINGS = ("utf-8-sig", "cp932")
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def read_text(path: Path, encodings=ENCODINGS) -> str | None:
+    """UTF-8 を先に、だめなら Shift_JIS（cp932）で読む。バイナリは読まない。"""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in raw:
+        return None
+    for encoding in encodings:
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return None
+
+
+def parse_moment(value: str) -> dt.datetime | None:
+    """2026-01-02 10:03 / 2026/1/2 午後3:04 / 2026年1月2日(金) 10:03 / ISO 8601。タイムゾーンが無ければ手元の時刻。"""
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return moment if moment.tzinfo else moment.astimezone()
+    except ValueError:
+        pass
+    match = re.match(r"^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?(?:\s*[(（][^)）]{1,3}[)）])?"
+                     r"(?:(?:\s+|T|\s*,\s*)(午前|午後|AM|PM|am|pm)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?"
+                     r"(?:\s*(AM|PM|am|pm))?)?\s*$", text)
+    if not match:
+        return None
+    year, month, day, pre, hour, minute, second, post = match.groups()
+    hour_value = int(hour or 0)
+    half = (pre or post or "").lower()
+    if half in ("午後", "pm") and hour_value < 12:
+        hour_value += 12
+    elif half in ("午前", "am") and hour_value == 12:
+        hour_value = 0
+    try:
+        moment = dt.datetime(int(year), int(month), int(day), hour_value, int(minute or 0), int(second or 0))
+    except ValueError:
+        return None
+    return moment.astimezone()
+
+
+def iso(moment: dt.datetime | None) -> str:
+    return moment.isoformat(timespec="seconds") if moment else ""
+
+
+def strip_embeds(text: str) -> str:
+    """添付の埋め込みを名前だけにする（添付ファイルは写さない）。"""
+    def name(match: re.Match) -> str:
+        target = (match[1] or match[2] or "").strip()
+        return f"（添付: {Path(target.replace(chr(92), '/')).name or '名前なし'}）"
+    return EMBED.sub(name, text)
+
+
+def choose_pattern(lines: list[str], custom: str | None, split: str) -> re.Pattern | None:
+    if split == "file":
+        return None
+    if custom:
+        return re.compile(custom)
+    best, best_count = None, 0
+    for source in PATTERNS.values():
+        pattern = re.compile(source)
+        count = sum(1 for line in lines if pattern.match(line))
+        if count > best_count:
+            best, best_count = pattern, count
+    return best
+
+
+def split_messages(body: str, pattern: re.Pattern | None) -> tuple[str, list[dict]]:
+    """ファイルの見出し（題の候補）と投稿の並びを返す。投稿は header・at・author・body を持つ。"""
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    title = ""
+    messages, current, preamble = [], None, []
+    for line in lines:
+        match = pattern.match(line) if pattern else None
+        if match:
+            groups = match.groupdict()
+            current = {"header": line.strip(), "at": (groups.get("at") or "").strip(),
+                       "author": (groups.get("author") or "").strip().strip("*").strip(), "lines": []}
+            if groups.get("rest"):
+                current["lines"].append(groups["rest"])
+            messages.append(current)
+            continue
+        (current["lines"] if current else preamble).append(line)
+    for line in preamble:
+        heading = HEADING.match(line)
+        if heading and not title:
+            title = heading[1].strip()
+    leftover = [line for line in preamble if line.strip() and not HEADING.match(line)]
+    if leftover or not messages:
+        text = "\n".join(preamble if not messages else leftover)
+        messages.insert(0, {"header": "", "at": "", "author": "", "lines": text.split("\n")})
+    for message in messages:
+        message["body"] = strip_embeds("\n".join(message.pop("lines")).strip("\n"))
+    return title, messages
+
+
+def file_moment(path: Path, fields: dict, use_mtime: bool) -> dt.datetime | None:
+    for key in ("posted_at", "date", "created", "updated_at"):
+        moment = parse_moment(fields.get(key, ""))
+        if moment:
+            return moment
+    match = FILE_DATE.search(path.stem)
+    if match:
+        moment = parse_moment("-".join(match.groups()))
+        if moment:
+            return moment
+    if use_mtime:
+        try:
+            return dt.datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+        except OSError:
+            return None
+    return None
+
+
+def convert_file(src: Path, path: Path, options: dict) -> list[dict]:
+    """1 ファイルを投稿の並び（書き込む項目）にする。読めないファイルは空。"""
+    text = read_text(path, options.get("encodings", ENCODINGS))
+    if text is None:
+        return []
+    fields, body = intake.parse_frontmatter(text)
+    relative = path.relative_to(src).as_posix()
+    folder = path.parent.relative_to(src).as_posix()
+    folder = "" if folder == "." else folder
+    source = options["source"]
+    channel = (fields.get("channel") or options.get("channel")
+               or (f"{source}/{folder}" if folder else f"{source}/{src.name}")).strip()
+    pattern = choose_pattern(body.split("\n"), options.get("message_pattern"), options.get("split", "auto"))
+    heading, messages = split_messages(body, pattern)
+    base_title = (fields.get("title") or heading or path.stem).replace("\n", " ").strip()[:80]
+    fallback = file_moment(path, fields, options.get("use_mtime", True))
+    items, seen = [], {}
+    for message in messages:
+        if not message["body"].strip() and not message["header"]:
+            continue
+        seen[message["header"]] = seen.get(message["header"], 0) + 1
+        key = f"{relative}\0{message['header']}\0{seen[message['header']]}"
+        external_id = "arc-" + sha(key)[:16]
+        moment = parse_moment(message["at"]) or fallback
+        author = message["author"] or fields.get("author", "")
+        items.append({"external_id": external_id, "posted_at": iso(moment), "author": author,
+                      "channel": channel, "body": message["body"].strip("\n") + "\n", "file": relative,
+                      "title": base_title})
+    if not items:
+        return []
+    parent = items[0]["external_id"]
+    for index, item in enumerate(items):
+        if options.get("thread", "file") == "file":
+            item["thread_id"] = parent
+        else:
+            item["thread_id"] = ""
+        if len(items) > 1:
+            when = item["posted_at"][:16].replace("T", " ")
+            suffix = " · ".join(part for part in (when, item["author"]) if part)
+            item["title"] = f"{base_title}（{suffix}）" if suffix else f"{base_title}（{index + 1}）"
+    return items
+
+
+def check_places(src: Path, root: Path) -> None:
+    real_src, real_root = src.resolve(), root.resolve()
+    if real_src.is_relative_to(real_root) or real_root.is_relative_to(real_src):
+        raise ValueError("アーカイブのフォルダと情報インテークのルートは、片方がもう片方の中に入らないようにしてください")
+
+
+def in_range(item: dict, since: dt.date | None, until: dt.date | None) -> bool:
+    moment = parse_moment(item["posted_at"])
+    if moment is None:
+        return since is None and until is None
+    day = moment.date()
+    return (since is None or day >= since) and (until is None or day <= until)
+
+
+def collect(src: Path, options: dict) -> list[list[dict]]:
+    """アーカイブを読み、スレッド（ファイル）ごとの項目の並びを、新しいスレッドから返す。"""
+    threads = []
+    for path in intake._files(src):
+        items = [item for item in convert_file(src, path, options)
+                 if in_range(item, options.get("since"), options.get("until"))]
+        if items:
+            threads.append(items)
+    threads.sort(key=lambda items: max(intake._timestamp(i["posted_at"]) for i in items), reverse=True)
+    if options.get("limit"):
+        threads = threads[:options["limit"]]
+    return threads
+
+
+def subfolder_of(item: dict, options: dict) -> str:
+    base = options.get("subfolder") or f"{options['source']}/imported"
+    folder = str(Path(item["file"]).parent.as_posix())
+    return base if folder in ("", ".") else f"{base}/{folder}"
+
+
+def run(hub: Path, src: Path, options: dict, dry_run: bool = False) -> tuple[dict, list[dict]]:
+    root = intake.read_root(hub)
+    if root is None:
+        raise ValueError(f"{hub / intake.CONFIG} がありません。初期設定で情報インテークのルートを決めてください")
+    if not src.is_dir():
+        raise ValueError(f"アーカイブのフォルダがありません: {src}")
+    check_places(src, root)
+    counts = {"新規": 0, "更新": 0, "変更なし": 0}
+    rows = []
+    for items in collect(src, options):
+        for item in items:
+            subfolder = subfolder_of(item, options)
+            target = root / subfolder / intake._filename(options["source"], item["external_id"])
+            before = target.read_bytes() if target.is_file() else None
+            fields = {"status": options.get("status", "open"), "thread_id": item["thread_id"],
+                      "channel": item["channel"], "author": item["author"], "posted_at": item["posted_at"]}
+            if not dry_run:
+                target = intake.write_item(root, subfolder, source=options["source"],
+                                           external_id=item["external_id"], title=item["title"],
+                                           body=item["body"], fields=fields)
+                after = target.read_bytes()
+                state = "新規" if before is None else ("変更なし" if before == after else "更新")
+            else:
+                state = "新規" if before is None else "既存"
+            if state in counts:
+                counts[state] += 1
+            rows.append({"state": state, "channel": item["channel"], "posted_at": item["posted_at"],
+                         "author": item["author"], "title": item["title"], "external_id": item["external_id"],
+                         "thread_id": item["thread_id"], "file": item["file"], "path": str(target)})
+    return counts, rows
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="過去にアーカイブした Markdown を情報インテークの項目に変換する")
+    parser.add_argument("--dir", required=True, help="ハブのフォルダ（.goalie/intake.json のあるところ）")
+    parser.add_argument("--src", required=True, help="過去のアーカイブのフォルダ（この下の .md を読む）")
+    parser.add_argument("--source", default="teams", help="source（既定 teams）")
+    parser.add_argument("--subfolder", default="", help="ルート配下の書き込み先（既定 <source>/imported）")
+    parser.add_argument("--channel", default="", help="チャンネル名を固定する（既定 <source>/<アーカイブからのフォルダ>）")
+    parser.add_argument("--status", default="open", choices=["open", "done"],
+                        help="open はフィードに出る。done は記録だけ（フィードに出さず、原文の保管には写る）")
+    parser.add_argument("--split", default="auto", choices=["auto", "file"],
+                        help="auto は投稿の見出し行で分ける。file は 1 ファイル 1 投稿")
+    parser.add_argument("--message-pattern", default="",
+                        help="投稿の見出し行の正規表現。名前付きグループ at（日時）・author・rest（同じ行の本文）を使える")
+    parser.add_argument("--thread", default="file", choices=["file", "message"],
+                        help="file は 1 ファイル 1 スレッド、message は投稿ごとに別の出来事")
+    parser.add_argument("--since", default="", help="この日以降の投稿だけ（YYYY-MM-DD）")
+    parser.add_argument("--until", default="", help="この日までの投稿だけ（YYYY-MM-DD）")
+    parser.add_argument("--limit", type=int, default=0, help="新しいスレッドから N 件だけ（試すとき用）")
+    parser.add_argument("--no-mtime", action="store_true", help="日時が見つからないときにファイルの更新日時を使わない")
+    parser.add_argument("--encoding", action="append", default=[], help="読む文字コード（既定 utf-8-sig, cp932）")
+    parser.add_argument("--dry-run", action="store_true", help="書かずに、書く予定の項目を表示する")
+    parser.add_argument("--json", action="store_true", help="一覧を JSON で表示する")
+    args = parser.parse_args(argv)
+    try:
+        if args.message_pattern:
+            re.compile(args.message_pattern)
+        options = {
+            "source": args.source.strip() or "teams", "subfolder": args.subfolder.strip().strip("/"),
+            "channel": args.channel.strip(), "status": args.status, "split": args.split,
+            "message_pattern": args.message_pattern or None, "thread": args.thread,
+            "since": dt.date.fromisoformat(args.since) if args.since else None,
+            "until": dt.date.fromisoformat(args.until) if args.until else None,
+            "limit": max(args.limit, 0), "use_mtime": not args.no_mtime,
+            "encodings": tuple(args.encoding) or ENCODINGS,
+        }
+        counts, rows = run(Path(args.dir), Path(args.src), options, args.dry_run)
+    except (OSError, ValueError, re.error) as error:
+        print(f"import: {error}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+    else:
+        for row in rows:
+            when = row["posted_at"][:16].replace("T", " ") or "日時不明"
+            print(f"{row['state']}\t{row['channel']}\t{when}\t{row['author'] or '-'}\t{row['title']}\t{row['file']}")
+    label = "予定" if args.dry_run else "結果"
+    print(f"import {label}: " + "・".join(f"{key} {value}" for key, value in counts.items())
+          + (f"・既存 {sum(1 for r in rows if r['state'] == '既存')}" if args.dry_run else ""),
+          file=sys.stderr if args.json else sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

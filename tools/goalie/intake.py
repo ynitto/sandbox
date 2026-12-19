@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 
 CONFIG = Path(".goalie/intake.json")
-FIELDS = ("status", "assignee", "due_at", "url", "needs_reply")
+FIELDS = ("status", "assignee", "due_at", "url", "needs_reply", "thread_id", "channel", "author", "posted_at")
 MARKS = ("assignee", "due_at", "needs_reply")   # 印付け（intake_mark.py）が書く欄
 TRUE = {"true", "yes"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
@@ -266,6 +266,10 @@ def main(argv: list[str] | None = None) -> int:
     write.add_argument("--due-at", default="")
     write.add_argument("--url", default="")
     write.add_argument("--needs-reply", action="store_true")
+    write.add_argument("--thread-id", default="", help="同じスレッドの投稿をまとめる ID（親投稿の external_id など）")
+    write.add_argument("--channel", default="", help="チャンネル名（無ければルートからのフォルダ）")
+    write.add_argument("--author", default="")
+    write.add_argument("--posted-at", default="", help="投稿日時（ISO 8601、タイムゾーン付き）")
     write.add_argument("--body-file", required=True, help="本文のファイル。- で標準入力")
     args = parser.parse_args(argv)
     try:
@@ -280,7 +284,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             body = Path(args.body_file).read_text(encoding="utf-8-sig")
         fields = {"status": args.status, "assignee": args.assignee, "due_at": args.due_at,
-                  "url": args.url, "needs_reply": args.needs_reply}
+                  "url": args.url, "needs_reply": args.needs_reply, "thread_id": args.thread_id,
+                  "channel": args.channel, "author": args.author, "posted_at": args.posted_at}
         print(write_item(root, args.subfolder, source=args.source, external_id=args.external_id,
                          title=args.title, body=body, fields=fields))
         return 0

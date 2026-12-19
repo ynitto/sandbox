@@ -8,8 +8,9 @@
 #       python intake.py --dir "${HUB}" write --subfolder "${SUBFOLDER}" --source "${CHANNEL}"
 #         --external-id <元の ID> --title <件名> [--status open|done|closed|removed]
 #         [--assignee self] [--due-at YYYY-MM-DD] [--url <元の URL>] [--needs-reply] --body-file -
+#         [--thread-id <親投稿の ID>] [--channel <チャンネル>] [--author <書き手>] [--posted-at <ISO 8601>]
 #   - 書かれる frontmatter: source / external_id / title / status / assignee / due_at / url /
-#     needs_reply / updated_at / body_hash。同一性は source と external_id で決まり、パスには依存しない。
+#     needs_reply / thread_id / channel / author / posted_at / updated_at / body_hash。同一性は source と external_id で決まり、パスには依存しない。
 #   - 一時ファイルからの置き換え（途中の書きかけを残さない）と、同じ入力での上書き省略は intake.py が行う。
 #   - Teams・メールなど Microsoft 365 は、SharePoint の同期フォルダをローカルで読む。API を直接呼ばない。
 #   - 完了した項目は消さず --status done で書き直す。

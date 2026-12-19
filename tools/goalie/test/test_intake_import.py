@@ -1,0 +1,221 @@
+"""過去のアーカイブ（frontmatter の無い Markdown）を情報インテークの項目に変換する処理を確かめる。"""
+import datetime as dt
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import feed_events as fe
+import intake
+import intake_archive
+import intake_import as imp
+
+THREAD = """# 週次定例の件
+
+## 2026/11/05 10:03 · 山田 太郎
+来週の定例は火曜に移します。
+![](attachments/img1.png)
+
+## 2026/11/05 午後3:04 · 田中
+了解です。資料は誰が？ ![[議事録.pdf]]
+
+## 2026/11/05 15:10 · 山田 太郎
+私が作ります。
+"""
+
+
+def options(**extra):
+    return {"source": "teams", "subfolder": "", "channel": "", "status": "open", "split": "auto",
+            "message_pattern": None, "thread": "file", "since": None, "until": None, "limit": 0,
+            "use_mtime": True, **extra}
+
+
+class ImportTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name).resolve()
+        self.hub = self.base / "hub"
+        self.root = self.base / "vault/inbox"
+        self.src = self.base / "archive"
+        intake.write_root(self.hub, self.root)
+
+    def archive(self, name, text, encoding="utf-8"):
+        path = self.src / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.replace("\n", "\r\n").encode(encoding))
+        return path
+
+    def run_import(self, dry_run=False, **extra):
+        return imp.run(self.hub, self.src, options(**extra), dry_run)
+
+    def items(self):
+        return sorted(intake.scan(self.root), key=lambda item: item["path"])
+
+    def fields(self, path):
+        return intake.parse_frontmatter(Path(path).read_text(encoding="utf-8"))
+
+    def test_thread_file_splits_into_posts_with_one_thread(self):
+        self.archive("general/2026-11-05_定例.md", THREAD)
+        counts, rows = self.run_import()
+        self.assertEqual(counts, {"新規": 3, "更新": 0, "変更なし": 0})
+        parent = rows[0]["external_id"]
+        self.assertTrue(parent.startswith("arc-"))
+        self.assertEqual({row["thread_id"] for row in rows}, {parent})
+        self.assertEqual([row["author"] for row in rows], ["山田 太郎", "田中", "山田 太郎"])
+        metas = [self.fields(row["path"]) for row in rows]
+        self.assertEqual(metas[1][0]["posted_at"][:16], "2026-11-05T15:04")
+        self.assertEqual({meta["channel"] for meta, _ in metas}, {"teams/general"})
+        self.assertEqual(Path(rows[0]["path"]).parent, self.root / "teams/imported/general")
+        # 題は本文から作らない。添付は名前だけにする。見出し行は本文から外す。
+        self.assertNotIn("火曜", "".join(meta["title"] for meta, _ in metas))
+        self.assertIn("週次定例の件", metas[0][0]["title"])
+        self.assertIn("（添付: img1.png）", metas[0][1])
+        self.assertIn("（添付: 議事録.pdf）", metas[1][1])
+        self.assertNotIn("##", metas[0][1])
+
+    def test_rerun_is_idempotent_and_keeps_marks(self):
+        self.archive("general/a.md", THREAD)
+        _, rows = self.run_import()
+        path = Path(rows[1]["path"])
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace('status: "open"\n', 'status: "open"\nneeds_reply: "true"\n'
+                                     'marked_by: "copilot"\nmarked_keys: "needs_reply"\n', 1), encoding="utf-8")
+        marked = path.read_bytes()
+        counts, _ = self.run_import()
+        self.assertEqual(counts, {"新規": 0, "更新": 0, "変更なし": 3})
+        self.assertEqual(path.read_bytes(), marked)
+        self.archive("general/a.md", THREAD.replace("了解です。", "了解しました。"))
+        counts, _ = self.run_import()
+        self.assertEqual(counts["更新"], 1)
+        self.assertNotIn("needs_reply", self.fields(path)[0])   # 本文が変わったら印は判定し直し
+
+    def test_plain_file_is_one_post_dated_by_file_name(self):
+        self.archive("memo-20261003.md", "ただのメモ\n二行目\n")
+        _, [row] = self.run_import()
+        meta, body = self.fields(row["path"])
+        self.assertEqual(meta["posted_at"][:10], "2026-10-03")
+        self.assertEqual(meta["thread_id"], meta["external_id"])
+        self.assertEqual(meta["channel"], "teams/archive")
+        self.assertEqual(meta["title"], "memo-20261003")
+        self.assertEqual(body, "ただのメモ\n二行目\n")
+
+    def test_without_mtime_date_stays_empty(self):
+        self.archive("memo.md", "日付のないメモ\n")
+        _, [row] = self.run_import(use_mtime=False)
+        self.assertNotIn("posted_at", self.fields(row["path"])[0])
+
+    def test_shift_jis_chat_log_with_bracket_lines(self):
+        self.archive("chat.md", "[2026-10-01 09:00] Sato: hello\nsecond line\n[2026-10-01 09:05] Ito: hi\n",
+                     encoding="cp932")
+        self.archive("ja.md", "[2026-10-02 09:00] 佐藤: おはようございます\n", encoding="cp932")
+        _, rows = self.run_import()
+        bodies = {row["author"]: self.fields(row["path"])[1] for row in rows}
+        self.assertEqual(bodies["Sato"], "hello\nsecond line\n")
+        self.assertEqual(bodies["Ito"], "hi\n")
+        self.assertEqual(bodies["佐藤"], "おはようございます\n")
+
+    def test_existing_frontmatter_supplies_hints(self):
+        self.archive("x.md", '---\ntitle: "移行の相談"\ndate: "2026-09-01"\nchannel: "teams/移行"\n---\n本文だけ\n')
+        _, [row] = self.run_import()
+        meta, body = self.fields(row["path"])
+        self.assertEqual((meta["title"], meta["channel"], meta["posted_at"][:10]),
+                         ("移行の相談", "teams/移行", "2026-09-01"))
+        self.assertEqual(body, "本文だけ\n")
+
+    def test_custom_pattern_split_file_and_thread_per_message(self):
+        self.archive("c.md", "From: A @ 2026-08-01 10:00\nx\nFrom: B @ 2026-08-01 11:00\ny\n")
+        _, rows = self.run_import(message_pattern=r"^From: (?P<author>\w+) @ (?P<at>.+)$", thread="message")
+        self.assertEqual([row["author"] for row in rows], ["A", "B"])
+        self.assertEqual({row["thread_id"] for row in rows}, {""})
+        self.assertEqual(len(self.run_import(split="file", subfolder="teams/one")[1]), 1)
+
+    def test_dry_run_limit_since_and_status(self):
+        self.archive("old.md", "## 2025/01/01 10:00 · A\n古い\n")
+        self.archive("new.md", "## 2026/12/01 10:00 · B\n新しい\n")
+        counts, rows = self.run_import(dry_run=True)
+        self.assertEqual((counts["新規"], len(rows)), (2, 2))
+        self.assertFalse(self.root.exists() and any(self.root.rglob("*.md")))
+        _, rows = self.run_import(dry_run=True, limit=1)
+        self.assertEqual([row["author"] for row in rows], ["B"])
+        _, rows = self.run_import(dry_run=True, since=dt.date(2026, 1, 1))
+        self.assertEqual([row["author"] for row in rows], ["B"])
+        _, [row] = self.run_import(since=dt.date(2026, 1, 1), status="done")
+        self.assertEqual(self.fields(row["path"])[0]["status"], "done")
+
+    def test_refuses_overlapping_folders(self):
+        self.archive("a.md", "x\n")
+        with self.assertRaises(ValueError):
+            imp.run(self.hub, self.root.parent, options())
+        self.root.mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            imp.run(self.hub, self.root / "old", options())
+
+    def test_skips_private_and_hidden_files(self):
+        self.archive("secrets.md", "## 2026/01/01 10:00 · A\nx\n")
+        self.archive(".hidden/a.md", "x\n")
+        self.archive("ok.md", "y\n")
+        _, rows = self.run_import(dry_run=True)
+        self.assertEqual([row["file"] for row in rows], ["ok.md"])
+
+    def test_imported_thread_becomes_one_feed_event_and_one_wiki_note(self):
+        self.archive("general/a.md", THREAD)
+        self.run_import()
+        scanned = {item["identity"]: item for item in intake.scan(self.root)}
+        state = {"items": {}, "keys": {}, "events": {}, "drafts": {}, "pruned": {}}
+        created = fe.assign(state, scanned, [], dt.datetime.now().astimezone(), 24)
+        self.assertEqual(len(created), 1)   # 取り込んだ時刻が updated_at なので初回でも新着として出る
+        self.assertEqual(len(state["events"][created[0]]["identities"]), 3)
+        counts = intake_archive.run(self.hub, self.base / "vault/llm-wiki", {"teams/general"}, {"teams"})
+        self.assertEqual(counts["新規"], 1)
+
+    def test_cli_and_intake_write_extra_fields(self):
+        self.archive("general/a.md", THREAD)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(imp.main(["--dir", str(self.hub), "--src", str(self.src), "--dry-run"]), 0)
+        self.assertIn("import 予定: 新規 3", out.getvalue())
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(imp.main(["--dir", str(self.hub), "--src", str(self.src), "--json"]), 0)
+        self.assertEqual(len(json.loads(out.getvalue())), 3)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(imp.main(["--dir", str(self.hub), "--src", str(self.src), "--message-pattern", "("]), 1)
+        body = self.base / "body.txt"
+        body.write_text("本文", encoding="utf-8")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(intake.main(["--dir", str(self.hub), "write", "--source", "teams", "--external-id", "m9",
+                                          "--title", "t", "--thread-id", "m1", "--channel", "teams/general",
+                                          "--author", "田中", "--posted-at", "2026-12-01T08:00:00+09:00",
+                                          "--body-file", str(body)]), 0)
+        meta, _ = self.fields(out.getvalue().strip())
+        self.assertEqual((meta["thread_id"], meta["channel"], meta["author"]), ("m1", "teams/general", "田中"))
+
+
+class ParseTests(unittest.TestCase):
+    def test_moments(self):
+        cases = {"2026-01-02 10:03": (2026, 1, 2, 10, 3), "2026/1/2 午後3:04": (2026, 1, 2, 15, 4),
+                 "2026年1月2日(金) 10:03": (2026, 1, 2, 10, 3), "2026/01/02 12:30 AM": (2026, 1, 2, 0, 30),
+                 "2026-01-02": (2026, 1, 2, 0, 0)}
+        for text, expected in cases.items():
+            moment = imp.parse_moment(text)
+            self.assertEqual((moment.year, moment.month, moment.day, moment.hour, moment.minute), expected, text)
+        self.assertIsNone(imp.parse_moment("2026-13-40"))
+        self.assertEqual(imp.parse_moment("2026-01-02T10:00:00+09:00").utcoffset(), dt.timedelta(hours=9))
+
+    def test_header_shapes(self):
+        for line in ("## 山田 · 2026/11/05 10:03", "**山田** 2026/11/05 10:03", "山田 (2026/11/05 10:03): 本文"):
+            pattern = imp.choose_pattern([line], None, "auto")
+            self.assertIsNotNone(pattern, line)
+            match = pattern.match(line)
+            self.assertEqual((match["author"].strip("*"), match["at"]), ("山田", "2026/11/05 10:03"), line)
+
+
+if __name__ == "__main__":
+    unittest.main()
