@@ -100,7 +100,16 @@ for (const id of POPOVERS) {
   }, { capture: true });
 }
 
+function cancelAutoHide() {
+  // A request can be interrupted by window teardown; this is not a user-facing operation.
+  void api.cancelAutoHide().catch(() => {});
+}
+for (const event of ["pointerdown", "keydown", "wheel", "click"]) {
+  window.addEventListener(event, cancelAutoHide, { capture: true, passive: true });
+}
+
 function selectView(id, back = "history", focus = true) {
+  if (id !== "history") cancelAutoHide();
   for (const popover of POPOVERS) closePopover(popover);
   if (activeView === "bug-report" && id !== "bug-report") byId("report-body").value = "";
   activeView = id;
@@ -171,6 +180,12 @@ byId("on-copy").onchange = perform(async () => {
     show: "コピーするとパネルを前面に表示します。",
     edit: "コピーすると編集画面まで開きます。",
   }[value]);
+});
+
+byId("auto-hide").onchange = perform(async () => {
+  const seconds = Number(byId("auto-hide").value);
+  await request(api.saveAutoHideSeconds(seconds));
+  status(seconds ? `自動で開いた一覧は、操作しなければ${seconds}秒で隠れます。` : "自動で開いた一覧を時間では隠しません。");
 });
 
 const MAC = /Mac/.test(navigator.platform);
@@ -1717,6 +1732,8 @@ async function runRefresh() {
       keepOpen.setAttribute("aria-pressed", state.keepOpen === true);
       byId("expire-days").value = state.expireDays;
       byId("on-copy").value = state.onCopy;
+      byId("auto-hide").value = state.autoHideSeconds;
+      byId("auto-hide-row").hidden = state.onCopy === "none";
       if (JSON.stringify(state.shortcuts) !== JSON.stringify(shortcuts)) {
         shortcuts = state.shortcuts;
         showShortcuts();

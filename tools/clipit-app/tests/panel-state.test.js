@@ -20,10 +20,10 @@ function loadWithMocks(file, mocks, globals = {}) {
   const localRequire = createRequire(filename);
   const module = { exports: {} };
   const run = vm.runInThisContext(
-    `(function(require, module, __dirname, setInterval) {\n${fs.readFileSync(filename, "utf8")}\n})`,
+    `(function(require, module, __dirname, setInterval, setTimeout, clearTimeout) {\n${fs.readFileSync(filename, "utf8")}\n})`,
     { filename },
   );
-  run((name) => mocks[name] ?? localRequire(name), module, path.dirname(filename), globals.setInterval);
+  run((name) => mocks[name] ?? localRequire(name), module, path.dirname(filename), globals.setInterval, globals.setTimeout ?? setTimeout, globals.clearTimeout ?? clearTimeout);
 }
 
 for (const available of [true, false]) {
@@ -58,6 +58,7 @@ for (const available of [true, false]) {
     const actionKeys = new Map();
     const takenKeys = new Set();
     let inactiveShows = 0;
+    const autoTimers = new Map();
     let helperError;
     let helperAvailable = false;
     let foreground = "42";
@@ -197,7 +198,19 @@ for (const available of [true, false]) {
         },
         dialog: { showErrorBox: (_, message) => assert.fail(message) },
       },
-    }, { setInterval: (fn) => { poll = fn; } });
+    }, {
+      setInterval: (fn) => { poll = fn; },
+      setTimeout: (fn, ms, ...args) => {
+        if (ms !== 3000) return setTimeout(fn, ms, ...args);
+        const id = Symbol("auto-hide");
+        autoTimers.set(id, fn);
+        return id;
+      },
+      clearTimeout: (id) => {
+        if (typeof id === "symbol") autoTimers.delete(id);
+        else clearTimeout(id);
+      },
+    });
     loadWithMocks("preload.js", {
       electron: {
         ipcRenderer: { invoke },
@@ -594,6 +607,53 @@ for (const available of [true, false]) {
       poll();
       await settle();
       assert.equal(events.filter(([channel]) => channel === "panel:action").length, actions);
+      await api.saveOnCopy("none");
+    });
+
+    if (available) await t.test("only an untouched automatically opened list times out", async () => {
+      const settle = () => new Promise(setImmediate);
+      const copied = async (value) => { committedText = text = value; poll(); await settle(); };
+      assert.equal((await api.getState()).autoHideSeconds, 0);
+      assert.equal((await api.saveAutoHideSeconds(-1)).ok, false);
+      await api.saveAutoHideSeconds(3);
+      assert.equal(new Store(path.join(dir, "data")).autoHideSeconds, 3);
+      await api.saveOnCopy("show");
+      visible = false;
+      await copied("自動表示");
+      assert.equal(visible, true);
+      const [timer] = autoTimers.keys();
+      await copied("追加コピー");
+      assert.deepEqual([...autoTimers.keys()], [timer]);
+      const expire = autoTimers.get(timer);
+      autoTimers.delete(timer);
+      expire();
+      assert.equal(visible, false);
+
+      await copied("一覧を操作");
+      assert.equal(autoTimers.size, 1);
+      await api.cancelAutoHide();
+      assert.equal(autoTimers.size, 0);
+      assert.equal(visible, true);
+      visible = false;
+
+      hotkey();
+      await settle();
+      await copied("手動ウィンドウ");
+      assert.equal(autoTimers.size, 0);
+      assert.equal(visible, true);
+      visible = false;
+
+      await api.saveOnCopy("edit");
+      await copied("自動編集");
+      assert.equal(visible, true);
+      assert.equal(autoTimers.size, 0);
+      assert.deepEqual(events.at(-1), ["panel:action", { action: "edit", fromCopy: true }]);
+      await api.saveOnCopy("show");
+      await api.saveAutoHideSeconds(0);
+      visible = false;
+      await copied("自動非表示なし");
+      assert.equal(visible, true);
+      assert.equal(autoTimers.size, 0);
       await api.saveOnCopy("none");
     });
 
