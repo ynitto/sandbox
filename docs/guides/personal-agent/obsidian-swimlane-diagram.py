@@ -1,0 +1,541 @@
+"""Obsidian 周りの時系列スイムレーン図（obsidian-swimlane.png / obsidian-swimlane.drawio）を生成する。
+
+配線図（obsidian-wiring-diagram.py）と同じ箱・矢印を、時間の流れに沿って並べ直したもの。
+列（レーン）は役割、縦は時間（上から下）。代表の 4 つのシナリオを帯で区切る。
+青=プログラム、オレンジ=ストレージ/ファイル。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
+矢印の文字の先頭で種類を分ける: 「呼ぶ」=プログラムの起動、「ファイル」「同期」=ファイルの受け渡し、「人」=人の操作。
+破線の矢印は、条件を満たさないときの戻り先。
+"""
+from PIL import Image, ImageDraw, ImageFont
+from xml.sax.saxutils import escape
+import math
+from pathlib import Path
+
+OUTPUT_DIR = Path(__file__).resolve().parent
+
+REG = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
+PROGRAM = "#e5f0ff"
+AUTONOMOUS_FILL = "#a9c8f5"
+STORAGE = "#fff0db"
+PERSON = "#ffffff"
+MODIFIED = "2026-12-19T06:00:00+09:00"
+TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
+
+# 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
+EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
+
+LEFT = 250          # 左の「時間の目安」の列
+ROW_H = 90
+HEAD_H = 58         # 帯の見出し
+BAND_GAP = 18
+HEADER_Y, HEADER_H = 140, 100
+CONTENT_Y = HEADER_Y + HEADER_H + 20
+LABEL_FONT = 18
+
+# id: (見出し, 役割, 列の幅, 箱の幅, 種類)
+LANES = {
+    "P": ("人・Obsidianアプリ", "読む・判定する・書く", 320, 220, "person"),
+    "V": ("Vault agent/", "ideas・requests・threads", 360, 250, "storage"),
+    "D": ("Dagu agent-cycle", "毎分起動するだけ", 300, 210, "program"),
+    "G": ("goalie", "obsidian・proposals\njob・cycle", 400, 290, "program"),
+    "K": ("Kiro CLI", "高速レーン", 380, 200, "program"),
+    "H": ("台帳・受け箱", "採否台帳・.copilot-jobs", 360, 250, "storage"),
+    "C": ("github copilot", "定期実行・フォルダ作業", 380, 260, "program"),
+    "S": ("同期フォルダ", "outbox・proposal-inbox", 360, 210, "storage"),
+    "T": ("Teams・Power Automate", "MS365内（通知・承認）", 360, 220, "program"),
+}
+LANE_X = {}
+_x = LEFT
+for _lid, (_, _, _w, _, _) in LANES.items():
+    LANE_X[_lid] = _x
+    _x += _w
+W = _x + 20
+
+
+def B(lane, line1, line2="", span=1, kind=None):
+    """箱。kind を省くと列の種類。autonomous は Dagu と Copilot 定期実行だけに使う。"""
+    return ("box", lane, line1, line2, span, kind)
+
+
+def A(src, dst, kind, label, bidir=False, dashed=False):
+    """その行の高さで横に引く矢印。始点・終点はその行にかかる箱の縁（箱が無ければ列の中心線）。"""
+    return ("arrow", src, dst, kind, label, bidir, dashed)
+
+
+def VA(lane, kind, label):
+    """同じ列の中で、上の箱の下端から下の行の箱の上端へ引く矢印。この行に文字を置く。"""
+    return ("varrow", lane, kind, label)
+
+
+def DAGU():
+    return B("D", "Dagu agent-cycle", "毎分", kind="autonomous")
+
+
+def CALL():
+    return A("D", "G", "call", "呼ぶ")
+
+
+# (見出し, [(時間の目安, [項目…]), …])
+SCENARIOS = [
+    ("（1）提案の判定 — ideas で承認 → goalie obsidian が取り込む → 採否台帳 → goalie cycle が登録 → ノートへ写す", [
+        ("毎分", [DAGU(), CALL(), B("G", "goalie proposals", "export", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: 判定待ちの\n提案ノートを作る"),
+              B("V", "ideas/ 提案ノート", "status: 判定待ち")]),
+        ("人の都合で", [B("P", "提案ノートを開き", "承認を選ぶ"), A("P", "V", "person", "人:\n保存"),
+                    B("V", "ideas/ 提案ノート", "decision: 承認", span=3)]),
+        ("次の毎分", [DAGU(), CALL(), B("G", "goalie obsidian", "Vault同期・判定取り込み", span=3)]),
+        ("", [A("V", "G", "file", "ファイル: 判定欄を読む")]),
+        ("", [A("G", "H", "file", "ファイル: 判定を記録"), B("H", "採否台帳", "承認（Obsidian）")]),
+        ("同じ分か翌分", [DAGU(), CALL(), B("G", "goalie cycle", "承認済み提案の登録", span=2),
+                       A("H", "G", "file", "ファイル: 承認済み提案"), B("H", "採否台帳", "承認済み")]),
+        ("", [A("G", "H", "file", "ファイル: 依頼文を置く\n結果を回収", bidir=True),
+              B("H", ".copilot-jobs 受け箱", "仕事として登録")]),
+        ("翌分", [DAGU(), CALL(), B("G", "goalie obsidian", "状態をノートへ写す", span=3)]),
+        ("", [A("H", "G", "file", "ファイル: 台帳の状態を読む"), B("H", "採否台帳", "承認・登録済み")]),
+        ("", [A("G", "V", "file", "ファイル: status・work\ndecided_via を写す"),
+              B("V", "ideas/ 提案ノート", "status: 実行中・work"),
+              A("V", "P", "person", "人:\n読む"), B("P", "経過を読む")]),
+    ]),
+    ("（2）依頼・相談（通常レーン） — 受け箱に登録 → Copilot 定期実行が取得 → フォルダ作業 → job finish → goalie が返信を追記", [
+        ("人の都合で", [B("P", "依頼・相談を", "書いて送る"), A("P", "V", "person", "人:\n保存"),
+                    B("V", "requests/・threads/", "submit・submit_seq", span=3)]),
+        ("次の毎分", [DAGU(), CALL(), B("G", "goalie obsidian", "依頼・相談の登録", span=3)]),
+        ("", [A("V", "G", "file", "ファイル: 人の欄と\n新しい発言を読む")]),
+        ("", [B("V", "requests/・threads/", "status: 受付・送信待ち"),
+              A("G", "V", "file", "ファイル: status を書く"),
+              A("G", "H", "file", "ファイル: 依頼・相談を登録\n（ツール指示を検証・写しを添える）"),
+              B("H", ".copilot-jobs 受け箱", "pending に job")]),
+        ("15分間隔\n（CRON）", [B("C", "github copilot", "定期実行・依頼取得\n（15分CRON）", span=2, kind="autonomous"),
+                            A("C", "G", "call", "呼ぶ: goalie job next"),
+                            B("G", "goalie job", "next（依頼を取得）", span=2)]),
+        ("", [A("G", "H", "file", "ファイル: 依頼を取得", bidir=True),
+              B("H", ".copilot-jobs 受け箱", "dispatched に移す")]),
+        ("", [VA("C", "call", "呼ぶ: 起動")]),
+        ("作業中", [B("C", "github copilot", "フォルダ作業\n（Vaultには書かない）", span=2)]),
+        ("", [A("C", "G", "call", "呼ぶ: job finish で報告"),
+              B("G", "goalie job", "finish（報告を記録）", span=2)]),
+        ("", [A("G", "H", "file", "ファイル: 報告を記録"), B("H", ".copilot-jobs 受け箱", "results/ に報告", span=3)]),
+        ("数分〜\n数十分後", [DAGU(), CALL(), B("G", "goalie obsidian", "返信・結果の転記", span=3)]),
+        ("", [A("H", "G", "file", "ファイル: 報告を読む")]),
+        ("", [A("G", "V", "file", "ファイル: 返信を追記\n結果・status を書く"),
+              B("V", "threads/ 返信ブロック", "requests/ 結果・完了", span=2),
+              A("G", "S", "file", "ファイル: 通知JSON（任意）"), B("S", "同期フォルダ", "outbox 通知JSON", span=2)]),
+        ("", [A("V", "P", "person", "人:\n読む"), B("P", "Obsidianで", "返信・結果を読む"),
+              A("S", "T", "file", "同期:\nSharePoint"), B("T", "Teams", "通知（任意）")]),
+    ]),
+    ("（3）高速レーン — スレッドの短い相談だけ Kiro CLI へ。条件を満たさない・Kiro が使えないときは通常レーン（2）へ戻る", [
+        ("人の都合で", [B("P", "スレッドに短い", "相談を書いて送る"), A("P", "V", "person", "人:\n保存"),
+                    B("V", "threads/ スレッドノート", "lane: 自動・submit_seq", span=3)]),
+        ("次の毎分", [DAGU(), CALL(),
+                  B("G", "goalie obsidian", "高速レーンの条件\n400字以下\nツール指示・添付なし\nKiro の予算あり", span=4)]),
+        ("", [A("V", "G", "file", "ファイル: 発言を読む")]),
+        ("", [A("G", "K", "call", "呼ぶ:\n起動・返事", bidir=True), B("K", "Kiro CLI", "判断工程（1回だけ）")]),
+        ("", [A("G", "H", "file", "ファイル: 条件外・Kiro が使えなければ\n通常レーンで登録（以後は（2））\n下の転記は起きない", dashed=True),
+              B("H", ".copilot-jobs 受け箱", "pending に job")]),
+        ("翌分", [DAGU(), CALL(), B("G", "goalie obsidian", "返信の転記", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: 返信を追記\n（Teams通知なし）"),
+              B("V", "threads/ 返信ブロック", "経過に Kiro と記録"),
+              A("V", "P", "person", "人:\n読む"), B("P", "返信を読む")]),
+    ]),
+    ("（4）Teams のクイック承認 — Obsidian を開かずに判定しても、同じ採否台帳に入る", [
+        ("毎分", [DAGU(), CALL(), B("G", "goalie proposals", "export", span=2)]),
+        ("", [A("G", "S", "file", "ファイル: 提案JSON"), B("S", "同期フォルダ", "outbox 提案JSON", span=2)]),
+        ("", [A("S", "T", "file", "同期:\nSharePoint"), B("T", "Power Automate", "Teamsへ承認カード")]),
+        ("人の都合で", [B("P", "Teamsの通知を見て", "クイック承認"),
+                    A("P", "T", "person", "人: 通知を見てクイック承認"), B("T", "Teams", "承認を押す", span=2)]),
+        ("", [A("T", "S", "file", "同期:\nSharePoint"), B("S", "同期フォルダ", "proposal-inbox\n採否JSON", span=3)]),
+        ("次の毎分", [DAGU(), CALL(), B("G", "goalie proposals", "import-decisions", span=3)]),
+        ("", [A("S", "G", "file", "ファイル: 採否JSONを読む")]),
+        ("", [A("G", "H", "file", "ファイル: 同じ採否台帳に記録"), B("H", "採否台帳", "承認（Teams）")]),
+        ("翌分〜\n（1）と同じ", [DAGU(), CALL(), B("G", "goalie obsidian", "状態をノートへ写す\n（登録は（1）と同じ）", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: status\ndecided_via を写す"),
+              B("V", "ideas/ 提案ノート", "status: 承認・Teams")]),
+    ]),
+]
+
+# ---- 配置を計算する -------------------------------------------------------
+rows = []       # (y_top, scenario index, time label)
+bands = []      # (title, y1, y2)
+boxes = []      # dict
+arrows = []     # dict
+varrows = []    # dict
+y = CONTENT_Y
+for si, (title, srows) in enumerate(SCENARIOS):
+    band_top = y
+    y += HEAD_H
+    first = len(rows)
+    for time_label, items in srows:
+        rows.append((y, si, time_label))
+        y += ROW_H
+    last = len(rows) - 1
+    bands.append((title, band_top, y + 10))
+    for offset, (_, items) in enumerate(srows):
+        r = first + offset
+        for item in items:
+            if item[0] == "box":
+                _, lane, line1, line2, span, kind = item
+                assert r + span - 1 <= last, f"箱が帯をはみ出します: {line1}"
+                kind = kind or LANES[lane][4]
+                lw, bw = LANES[lane][2], LANES[lane][3]
+                x1 = LANE_X[lane] + (lw - bw) // 2
+                y1 = rows[r][0] + 9
+                y2 = rows[r][0] + span * ROW_H - 9
+                boxes.append(dict(id=f"b{len(boxes)}", lane=lane, rows=(r, r + span - 1),
+                                  rect=(x1, y1, x1 + bw, y2), line1=line1, line2=line2, kind=kind))
+            elif item[0] == "arrow":
+                _, src, dst, kind, label, bidir, dashed = item
+                arrows.append(dict(id=f"e{len(arrows)}", row=r, src=src, dst=dst, kind=kind,
+                                   label=label, bidir=bidir, dashed=dashed))
+            else:
+                _, lane, kind, label = item
+                varrows.append(dict(id=f"v{len(varrows)}", row=r, lane=lane, kind=kind, label=label))
+    y += BAND_GAP + 10
+H = y + 10
+
+
+def box_at(lane, r):
+    found = [b for b in boxes if b["lane"] == lane and b["rows"][0] <= r <= b["rows"][1]]
+    assert len(found) <= 1, f"同じ列・同じ行に箱が 2 つあります: {lane} 行{r}"
+    return found[0] if found else None
+
+
+def lane_center(lane):
+    return LANE_X[lane] + LANES[lane][2] // 2
+
+
+def row_center(r):
+    return rows[r][0] + ROW_H // 2
+
+
+for a in arrows:
+    yc = row_center(a["row"])
+    right = LANE_X[a["dst"]] > LANE_X[a["src"]]
+    sb, tb = box_at(a["src"], a["row"]), box_at(a["dst"], a["row"])
+    assert tb, f"矢印の先に箱がありません: {a['label']!r}"
+    assert sb, f"矢印の元に箱がありません: {a['label']!r}"
+    sx = sb["rect"][2] if right else sb["rect"][0]
+    tx = tb["rect"][0] if right else tb["rect"][2]
+    a.update(points=[(sx, yc), (tx, yc)], source=sb, target=tb)
+
+for v in varrows:
+    above, below = box_at(v["lane"], v["row"] - 1), box_at(v["lane"], v["row"] + 1)
+    assert above and below and not box_at(v["lane"], v["row"]), f"縦の矢印の上下に箱が要ります: {v['label']}"
+    x = lane_center(v["lane"])
+    v.update(points=[(x, above["rect"][3]), (x, below["rect"][1])], source=above, target=below)
+
+# ---- PNG -----------------------------------------------------------------
+img = Image.new("RGB", (W, H), "white")
+d = ImageDraw.Draw(img)
+
+
+def font(size, bold=False):
+    return ImageFont.truetype(BOLD if bold else REG, size)
+
+
+def text_size(lines, size, spacing, bold=False):
+    f = font(size, bold)
+    widths, heights = [], []
+    for line in lines:
+        b = d.textbbox((0, 0), line, font=f)
+        widths.append(b[2] - b[0]); heights.append(b[3] - b[1])
+    return widths, heights, sum(heights) + spacing * (len(lines) - 1)
+
+
+def fit_size(lines, width, height, size=21, spacing=6):
+    """箱に収まるまで文字を小さくする。"""
+    while size > 14:
+        widths, _, total = text_size(lines, size, spacing)
+        if max(widths) <= width - 18 and total <= height - 12:
+            break
+        size -= 1
+    widths, _, total = text_size(lines, size, spacing)
+    assert max(widths) <= width - 10 and total <= height - 6, f"文字が箱に収まりません: {lines}"
+    return size
+
+
+def text_center(box, text, size=24, bold=False, fill="#222222", spacing=6):
+    x1, y1, x2, y2 = box
+    f = font(size, bold)
+    lines = text.split("\n")
+    widths, heights, total = text_size(lines, size, spacing, bold)
+    y = (y1 + y2 - total) / 2
+    for line, w, h in zip(lines, widths, heights):
+        top = d.textbbox((0, 0), line, font=f)[1]
+        d.text(((x1 + x2 - w) / 2, y - top), line, font=f, fill=fill)
+        y += h + spacing
+
+
+def dashed_line(p1, p2, color, width=3, dash=14, gap=9):
+    length = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+    if not length:
+        return
+    ux, uy = (p2[0] - p1[0]) / length, (p2[1] - p1[1]) / length
+    pos = 0
+    while pos < length:
+        end = min(pos + dash, length)
+        d.line([(p1[0] + ux * pos, p1[1] + uy * pos), (p1[0] + ux * end, p1[1] + uy * end)],
+               fill=color, width=width)
+        pos += dash + gap
+
+
+def arrowhead(start, end, color):
+    angle = math.atan2(end[1] - start[1], end[0] - start[0])
+    for offset in (2.65, -2.65):
+        tip = (end[0] + 16 * math.cos(angle + offset), end[1] + 16 * math.sin(angle + offset))
+        d.line([end, tip], fill=color, width=3)
+
+
+def draw_arrow(points, kind, bidir=False, dashed=False):
+    color = EDGE_COLORS[kind]
+    if dashed:
+        dashed_line(points[0], points[1], color)
+    else:
+        d.line(points, fill=color, width=3)
+    arrowhead(points[-2], points[-1], color)
+    if bidir:
+        arrowhead(points[1], points[0], color)
+
+
+def label_rect(label, pos):
+    f = font(LABEL_FONT)
+    b = d.multiline_textbbox((0, 0), label, font=f, spacing=4, align="center")
+    w, h = b[2] - b[0], b[3] - b[1]
+    x, y = pos
+    return (x - w/2 - 7, y - h/2 - 5, x + w/2 + 7, y + h/2 + 7), b
+
+
+def draw_label(label, pos):
+    f = font(LABEL_FONT)
+    rect, b = label_rect(label, pos)
+    d.rounded_rectangle(rect, radius=8, fill="white")
+    d.multiline_text((rect[0] + 7 - b[0], rect[1] + 5 - b[1]), label, font=f, fill="#333333",
+                     spacing=4, align="center")
+
+
+def overlaps(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def box_fill(kind):
+    return {"autonomous": AUTONOMOUS_FILL, "program": PROGRAM, "storage": STORAGE}.get(kind, PERSON)
+
+
+# 題と凡例
+text_center((W/2 - 700, 15, W/2 + 700, 70), TITLE, 34, True)
+legend_y = 100
+lx = LEFT
+for fill, width, name in ((PROGRAM, 2, "プログラム"), (STORAGE, 2, "ストレージ・ファイル"),
+                          (AUTONOMOUS_FILL, 6, "自分で起動（Dagu・Copilot定期実行）"), (PERSON, 2, "人")):
+    d.rounded_rectangle((lx, legend_y - 14, lx + 46, legend_y + 14), radius=6, fill=fill, outline="#666666", width=width)
+    d.text((lx + 56, legend_y - 14), name, font=font(20), fill="#333333")
+    lx += 56 + d.textbbox((0, 0), name, font=font(20))[2] + 40
+for kind, name, dashed in (("call", "呼ぶ＝起動", False), ("file", "ファイル・同期＝受け渡し", False),
+                           ("person", "人＝人の操作", False), ("file", "戻り先（条件外）", True)):
+    draw_arrow([(lx, legend_y), (lx + 60, legend_y)], kind, dashed=dashed)
+    d.text((lx + 72, legend_y - 14), name, font=font(20), fill="#333333")
+    lx += 72 + d.textbbox((0, 0), name, font=font(20))[2] + 40
+assert lx < W, "凡例が横にはみ出します"
+
+# 帯（シナリオの区切り）
+BAND_FILLS = ("#f3f7fc", "#f9f6f0")
+for i, (title, y1, y2) in enumerate(bands):
+    d.rounded_rectangle((10, y1, W - 10, y2), radius=18, fill=BAND_FILLS[i % 2], outline="#b8c4d4", width=2)
+    tw = d.textbbox((0, 0), title, font=font(24, True))[2]
+    assert 30 + tw < W - 20, f"帯の見出しが長すぎます: {title}"
+    d.text((30, y1 + 14), title, font=font(24, True), fill="#1f3550")
+
+# 列の境目と中心線（ライフライン）
+for lid, (name, role, lw, bw, kind) in LANES.items():
+    x = LANE_X[lid]
+    d.line([(x, HEADER_Y), (x, H - 15)], fill="#d5dbe3", width=1)
+    cx = lane_center(lid)
+    for _, y1, y2 in bands:
+        dashed_line((cx, y1 + HEAD_H - 4), (cx, y2 - 4), "#b9c2cc", width=2, dash=8, gap=8)
+d.line([(W - 20, HEADER_Y), (W - 20, H - 15)], fill="#d5dbe3", width=1)
+
+# 列の見出し
+header_font = {}
+for lid, (name, role, lw, bw, kind) in LANES.items():
+    rect = (LANE_X[lid] + 10, HEADER_Y, LANE_X[lid] + lw - 10, HEADER_Y + HEADER_H)
+    d.rounded_rectangle(rect, radius=14, fill=box_fill(kind), outline="#666666", width=2)
+    lines = [name] + role.split("\n")
+    size = fit_size(lines, rect[2] - rect[0], rect[3] - rect[1], size=22, spacing=4)
+    header_font[lid] = size
+    text_center(rect, "\n".join(lines), size, spacing=4)
+text_center((10, HEADER_Y, LEFT - 10, HEADER_Y + HEADER_H), "時間の目安", 22, True)
+
+# 時間の目安
+time_rects = []
+for r, (y_top, si, label) in enumerate(rows):
+    if label:
+        lines = label.split("\n")
+        widths, _, total = text_size(lines, 20, 4, True)
+        assert max(widths) <= LEFT - 50, f"時間の目安が列に収まりません: {label}"
+        rect = (24, y_top + 8, LEFT - 16, y_top + 8 + max(ROW_H - 16, total + 14))
+        d.rounded_rectangle(rect, radius=10, fill="white", outline="#8aa0b8", width=2)
+        text_center(rect, label, 20, True, fill="#2a4766", spacing=4)
+        time_rects.append(rect)
+
+# 箱
+box_font = {}
+for b in boxes:
+    x1, y1, x2, y2 = b["rect"]
+    auto = b["kind"] == "autonomous"
+    d.rounded_rectangle(b["rect"], radius=16, fill=box_fill(b["kind"]), outline="#666666", width=6 if auto else 2)
+    lines = [b["line1"]] + (b["line2"].split("\n") if b["line2"] else [])
+    size = fit_size(lines, x2 - x1, y2 - y1)
+    box_font[b["id"]] = size
+    text_center(b["rect"], "\n".join(lines), size)
+
+# 箱どうしが重ならない
+for i, a in enumerate(boxes):
+    for c in boxes[i + 1:]:
+        assert not overlaps(a["rect"], c["rect"]), f"箱が重なっています: {a['line1']} と {c['line1']}"
+
+# 矢印。始点と終点の箱以外を横切らない。
+for a in arrows + varrows:
+    (x1, y1), (x2, y2) = a["points"]
+    seg = (min(x1, x2), min(y1, y2) - 1, max(x1, x2), max(y1, y2) + 1)
+    for b in boxes:
+        if b is a["source"] or b is a["target"]:
+            continue
+        assert not overlaps(seg, b["rect"]), f"矢印が箱を横切ります: {a['label']!r} と {b['line1']}"
+    draw_arrow(a["points"], a["kind"], a.get("bidir", False), a.get("dashed", False))
+
+# ラベルは最後に重ねる。矢印の上・矢じりより内側に置き、箱・他のラベルと重ねない。
+label_items = []
+for a in arrows:
+    (x1, yc), (x2, _) = a["points"]
+    pos = ((x1 + x2) / 2, yc)
+    rect = label_rect(a["label"], pos)[0]
+    lo, hi = min(x1, x2), max(x1, x2)
+    assert rect[0] >= lo + 16 and rect[2] <= hi - 16, f"ラベルが矢印より長い（矢じりにかかる）: {a['label']!r}"
+    assert rect[1] >= rows[a["row"]][0] - 6 and rect[3] <= rows[a["row"]][0] + ROW_H + 6, \
+        f"ラベルが行をはみ出します: {a['label']!r}"
+    label_items.append((a["label"], pos, rect))
+for v in varrows:
+    (x, y1), (_, y2) = v["points"]
+    pos = (x, (y1 + y2) / 2)
+    label_items.append((v["label"], pos, label_rect(v["label"], pos)[0]))
+for i, (label, _, rect) in enumerate(label_items):
+    for other, _, orect in label_items[i + 1:]:
+        assert not overlaps(rect, orect), f"ラベルが重なっています: {label!r} と {other!r}"
+    for b in boxes:
+        assert not overlaps(rect, b["rect"]), f"ラベルが箱に重なっています: {label!r} と {b['line1']}"
+for label, pos, _ in label_items:
+    draw_label(label, pos)
+
+png_path = OUTPUT_DIR / "obsidian-swimlane.png"
+img.save(png_path)
+
+
+# ---- draw.io（同じ絶対配置）------------------------------------------------
+def html_value(text):
+    return escape(text).replace("\n", "&lt;br&gt;")
+
+
+def box_style(kind, font_size):
+    if kind in ("program", "autonomous"):
+        style = (f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor={PROGRAM};strokeColor=#5384bf;"
+                 f"fontColor=#173858;fontSize={font_size};spacing=6;")
+        if kind == "autonomous":
+            style = style.replace(f"fillColor={PROGRAM}", f"fillColor={AUTONOMOUS_FILL}") + "strokeWidth=3;"
+        return style
+    if kind == "storage":
+        return (f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor={STORAGE};strokeColor=#cc7923;"
+                f"fontColor=#6b3b13;fontSize={font_size};spacing=6;")
+    return (f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor={PERSON};strokeColor=#666666;"
+            f"fontColor=#222222;fontSize={font_size};spacing=6;")
+
+
+def cell(cid, value, style, x, y, w, h, parent="1"):
+    return [
+        f'        <mxCell id="{cid}" value="{value}" style="{style}" vertex="1" parent="{parent}">',
+        f'          <mxGeometry x="{round(x)}" y="{round(y)}" width="{round(w)}" height="{round(h)}" as="geometry" />',
+        '        </mxCell>',
+    ]
+
+
+lane_top = HEADER_Y
+lane_height = H - 15 - HEADER_Y
+lines = [
+    f'<mxfile host="app.diagrams.net" modified="{MODIFIED}" agent="Muse" version="24.0.0">',
+    '  <diagram id="obsidian-swimlane" name="Obsidian 周りの時系列">',
+    f'    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="{W}" pageHeight="{H}" math="0" shadow="0">',
+    '      <root>',
+    '        <mxCell id="0" />',
+    '        <mxCell id="1" parent="0" />',
+]
+lines += cell("title", escape(TITLE), "text;html=1;align=center;verticalAlign=middle;fontSize=28;fontStyle=1;fontColor=#172b4d;",
+              W/2 - 700, 15, 1400, 55)
+legend = ("青=プログラム　オレンジ=ストレージ・ファイル　太枠・濃い塗り=自分で起動（Dagu・Copilot定期実行）　"
+          "矢印: 呼ぶ=起動（青）　ファイル・同期=受け渡し（茶）　人=人の操作（灰）　破線=条件外の戻り先")
+lines += cell("legend", escape(legend), "text;html=1;align=left;verticalAlign=middle;fontSize=15;fontColor=#333333;",
+              LEFT, 82, W - LEFT - 30, 36)
+for i, (title, y1, y2) in enumerate(bands):
+    lines += cell(f"band{i}", escape(title),
+                  f"rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;"
+                  f"fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor={BAND_FILLS[i % 2]};strokeColor=#b8c4d4;",
+                  10, y1, W - 20, y2 - y1)
+lines += cell("time-head", "時間の目安", "rounded=1;html=1;whiteSpace=wrap;fontSize=16;fontStyle=1;fillColor=#ffffff;strokeColor=#666666;",
+              10, HEADER_Y, LEFT - 20, HEADER_H)
+time_index = 0
+for r, (y_top, si, label) in enumerate(rows):
+    if label:
+        x1, y1, x2, y2 = time_rects[time_index]
+        time_index += 1
+        lines += cell(f"time{r}", html_value(label),
+                      "rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;",
+                      x1, y1, x2 - x1, y2 - y1)
+for lid, (name, role, lw, bw, kind) in LANES.items():
+    fill = box_fill(kind)
+    stroke = {"storage": "#cc7923", "person": "#666666"}.get(kind, "#5384bf")
+    value = escape(f"<b>{name}</b><br>{role}".replace("\n", "<br>"))
+    lines += cell(f"lane-{lid}", value,
+                  f"swimlane;html=1;whiteSpace=wrap;startSize={HEADER_H};fontStyle=0;fontSize=14;fillColor={fill};"
+                  f"swimlaneFillColor=none;strokeColor={stroke};fontColor=#172b4d;collapsible=0;",
+                  LANE_X[lid], lane_top, lw, lane_height)
+for b in boxes:
+    x1, y1, x2, y2 = b["rect"]
+    value = escape(f"<b>{b['line1']}</b>" + (f"<br>{b['line2']}".replace("\n", "<br>") if b["line2"] else ""))
+    font_size = max(10, round(14 * box_font[b["id"]] / 21))
+    lines += cell(b["id"], value, box_style(b["kind"], font_size),
+                  x1 - LANE_X[b["lane"]], y1 - lane_top, x2 - x1, y2 - y1, parent=f"lane-{b['lane']}")
+
+
+def frac(point, b):
+    x1, y1, x2, y2 = b["rect"]
+    return (point[0] - x1) / (x2 - x1), (point[1] - y1) / (y2 - y1)
+
+
+for a in arrows + varrows:
+    color = EDGE_COLORS[a["kind"]]
+    style = (f"edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor={color};"
+             "fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;")
+    if a.get("bidir"):
+        style += "startArrow=block;startFill=1;"
+    if a.get("dashed"):
+        style += "dashed=1;"
+    attrs = f'edge="1" parent="1" target="{a["target"]["id"]}"'
+    nx, ny = frac(a["points"][1], a["target"])
+    style += f"entryX={nx:.4g};entryY={ny:.4g};entryDx=0;entryDy=0;"
+    if a["source"]:
+        attrs += f' source="{a["source"]["id"]}"'
+        ex, ey = frac(a["points"][0], a["source"])
+        style += f"exitX={ex:.4g};exitY={ey:.4g};exitDx=0;exitDy=0;"
+    (sx, sy), (tx, ty) = a["points"]
+    lines += [
+        f'        <mxCell id="{a["id"]}" value="{html_value(a["label"])}" style="{style}" {attrs}>',
+        '          <mxGeometry relative="1" as="geometry">',
+        f'            <mxPoint x="{sx}" y="{sy}" as="sourcePoint" />',
+        f'            <mxPoint x="{tx}" y="{ty}" as="targetPoint" />',
+        '          </mxGeometry>',
+        '        </mxCell>',
+    ]
+lines += ['      </root>', '    </mxGraphModel>', '  </diagram>', '</mxfile>', '']
+
+drawio_path = OUTPUT_DIR / "obsidian-swimlane.drawio"
+drawio_path.write_text("\n".join(lines), encoding="utf-8")
+print(png_path)
+print(drawio_path)

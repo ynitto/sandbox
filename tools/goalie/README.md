@@ -478,6 +478,7 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 | `knowledge` / `git_todo` | 無効 | 未指定。文書の置き場、またはローカルリポジトリのルートを指定 |
 | `codd_retro` / `ltm_use` / `moltbook` | 無効 | 未指定。振り返りの出力先、記憶のファイルやエクスポート、ナレッジの蓄積先をそれぞれ指定 |
 | `vault` | 無効 | 未指定。Vault のルートを指定 |
+| `info_intake` | 無効 | `paths` は指定不可。[情報インテーク](#情報インテーク)のルートを使用 |
 | `operations` | 無効 | 未指定。`collectors.operations.paths` に受け箱を置いたハブ、または対象の目標・ワークスペースのルートを指定 |
 
 任意のパスが未指定なら、そのソースはスキップします。評価を起こす条件は既存の
@@ -502,6 +503,28 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 - 区切りには全角の `｜` と半角の `|` のどちらも使えます。リードと内容は省略できます。
 - 候補の該当箇所は、行番号、期限日、残りの日数（期限切れなら過ぎた日数）です。内容の文は候補に含めません。
 - 完了チェック済み（`[x]`・`[X]`）や、`~~期限: …~~` のように取り消し線で消した期限は読み取りません。日付として正しくない値も読み取りません。
+
+### 情報インテーク
+
+取り込みと収集の設定は `hub/.goalie/intake.json` の 1 か所です（例 `{"root": "C:/work/受信メモ"}`）。
+ウィザードの既定は Vault 設定時は `<Vault>/inbox`、未設定時は `<設定ルート>/info-intake` です。
+確認画面の 7 または `--intake-dir` で任意の絶対パスに変更できます。Obsidian は不要です。
+
+`tools/goalie/` から本文ファイルを 1 件書き込み、一覧を JSON で確認する例です。
+
+```sh
+python intake.py --dir C:/work/hub write --subfolder project/notes --source manual --external-id note-42 --title "仕様確認" --assignee self --body-file note.txt
+python intake.py --dir C:/work/hub list
+```
+
+[取り込み DAG の雛形](dags/intake-crawler.example.yaml)（未検証）はチャネルごとに複製します。
+アダプタは 1 件ずつ `write` を呼び、本文をファイルか標準入力（`--body-file -`）で渡します。
+Markdown は一時ファイルから原子的に置き換え、同じ入力なら再書き込みを省きます。
+相対フォルダの名前と深さは自由です。再帰走査では frontmatter の `source` と `external_id` で識別するため、移動・改名しても重複しません。
+
+`policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にすると、
+`harvest` が未完了の項目から期限超過・3 日以内の期限（`info_due_soon`）、自分の担当（`info_assigned`）、返信待ち（`info_unanswered`）を拾います。
+Teams・メール・Jira の取得アダプタと Copilot の候補作成バッチは未実装です。Microsoft 365 は Power Automate 経由で SharePoint から PC に同期したファイルだけを読む設計です。
 
 ### 収集と採否
 

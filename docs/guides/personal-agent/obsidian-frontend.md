@@ -1,6 +1,6 @@
 # Obsidian をフロントエンドにする（設計）
 
-[パーソナルエージェント](README.md) · [goalie README](../../../tools/goalie/README.md) · [サンプル Vault](obsidian-frontend/)
+[パーソナルエージェント](README.md) · [Obsidian 配線図（PNG）](obsidian-wiring.png) · [Obsidian 配線図（draw.io）](obsidian-wiring.drawio) · [Obsidian 時系列図（PNG）](obsidian-swimlane.png) · [Obsidian 時系列図（draw.io）](obsidian-swimlane.drawio) · [goalie README](../../../tools/goalie/README.md) · [サンプル Vault](obsidian-frontend/)
 
 実装の設定と手動操作は [goalie の手順](../../../tools/goalie/README.md#ローカル-vault-で判定依頼相談する) を参照。Vault 未設定時の互換性のため、版のない従来の Teams 採否は版管理開始前の提案だけで受け付ける。
 
@@ -29,7 +29,9 @@
 
 ## 2. 全体の流れ
 
-構成図（[draw.io](personal-agent.drawio)）は今回更新しない。Obsidian 側の流れは次の mermaid 図で代わりに示す。矢印は「ファイルを読み書きする」か「人が操作する」だけで、Obsidian と goalie が互いを呼び出す矢印は存在しない。
+Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。Dagu が毎分呼ぶ goalie のサブコマンド、Copilot の定期実行（15 分間隔）、Vault のノートごとの人の欄と goalie の欄、Teams のクイック承認が同じ採否台帳に入ることを示す。矢印の文字の先頭で「呼ぶ」（プログラムの起動）・「ファイル」「同期」（読み書き・受け渡し）・「人」（人の操作）を分ける。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認の 4 つの場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
+
+次の mermaid 図は配線図の要約。Obsidian と goalie が互いを呼び出す矢印は存在せず、受け渡しはファイルで行う（高速レーンの Kiro 起動だけは goalie が直接呼ぶ）。
 
 ```mermaid
 flowchart LR
@@ -37,7 +39,6 @@ flowchart LR
     subgraph PC["ローカル PC"]
         OB["Obsidian アプリ<br/>（人の画面）"]
         V[("Vault<br/>agent/ のノート")]
-        CW["change-watch<br/>（変更の検知）"]
         G["goalie<br/>（Dagu から毎分）"]
         Q[("ハブの受け箱<br/>提案キュー・採否台帳")]
         CP["Copilot アプリ<br/>自動実行（CRON）"]
@@ -50,12 +51,11 @@ flowchart LR
 
     人 -->|閲覧・判定・依頼を書く| OB
     OB -->|ファイル保存| V
-    CW -->|ハッシュで変更を検知| V
-    CW -->|変更を渡す| G
     G -->|ノートの作成・追記・状態の書き換え| V
     G -->|読む| V
     G <-->|読み書き| Q
-    CP -->|待ち行列から取得| Q
+    CP -->|job next で取得・job finish で報告| Q
+    G -->|高速レーン（スレッドの短い相談）| KI
     G -->|提案・結果・通知 JSON| OUT
     OUT --> PA --> T
     T -->|クイック承認| PA --> PIN
@@ -453,7 +453,7 @@ Phase 1 の受け入れ条件には、§11 の事前検証を実装後にも再�
 - **一覧**は `threads.base`（未読 = `replied_at` が `seen_at` より新しい、動いているもの、すべて）。フィードの一覧にも「スレッド」として並ぶ。
 - **Teams 通知**は返信の追記と `確認待ち` のときに出し、§7.4 と同じ `note`（`obsidian://` の URI とパス）を付ける。
 
-**流れ**: change-watch が `agent/threads/` の変化を渡す → goalie が `submit_seq > handled_seq` のノートを読み、最後の返信より後ろの `### 人` ブロックを今回の発言とする（番号とハッシュをハブの `.goalie/threads/<thread_id>.json` に記録し、提出の ID を `<thread_id>-t<往復番号>` に決めうちして二重処理を防ぐ）→ ツール指示を検証して（§13）受け箱に job を出す（スレッドの**写し**を添える）→ フォルダセッションが写しを読み、返信を `job finish` の報告として返す → goalie が返信ブロックを末尾に追記し、`status: 完了` に戻す → Teams 通知（任意）。
+**流れ**: Dagu が毎分起動する `goalie obsidian` が `agent/threads/` のノートを直接読む → goalie が `submit_seq > handled_seq` のノートを読み、最後の返信より後ろの `### 人` ブロックを今回の発言とする（番号とハッシュをハブの `.goalie/threads/<thread_id>.json` に記録し、提出の ID を `<thread_id>-t<往復番号>` に決めうちして二重処理を防ぐ）→ ツール指示を検証して（§13）受け箱に job を出す（スレッドの**写し**を添える）→ フォルダセッションが写しを読み、返信を `job finish` の報告として返す → goalie が返信ブロックを末尾に追記し、`status: 完了` に戻す → Teams 通知（任意）。
 
 - フォルダセッションは Vault に直接書かない。書くのは goalie だけにする（goalie のフックの書き込み範囲を Vault に広げないため。追記の位置と楽観的な書き込みを 1 か所で守るため）。
 - goalie は人の発言を書き換えない。送った後に書き換えられた発言は再送せず、次の返信の経過で知らせる。

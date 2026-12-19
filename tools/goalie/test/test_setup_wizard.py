@@ -389,7 +389,7 @@ def ensure_box(box):
         before = self.snapshot()
         code, screen, _ = self.converse(["9", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn("1 から 6 の番号", screen)
+        self.assertIn("1 から 7 の番号", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
 
@@ -870,18 +870,47 @@ def ensure_box(box):
         self.invoke("--yes")
         self.assertEqual(self.targets.read_bytes(), before)
 
-    def test_intake_creates_source_folders_without_registering_watchers(self):
-        output = self.invoke("--yes")
-        self.assertIn("情報インテーク（設計段階）", output)
-        for name in ("info-intake", "info-store"):
-            self.assertEqual({p.name for p in (self.root / name).iterdir()}, {"teams", "mail", "jira", "manual"})
-            self.assertNotIn(name, self.dag.read_text(encoding="utf-8"))
-        raw = self.root / "info-intake/mail/example.eml"
+    def test_intake_records_root_without_fixed_folders_or_watchers(self):
+        config_path = self.hub / ".goalie/intake.json"
+        store = self.root / "info-store/mail"
+        store.mkdir(parents=True)
+        self.invoke("--yes", "--no-obsidian")
+        intake_root = self.root / "info-intake"
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(intake_root)})
+        self.assertEqual(list(intake_root.iterdir()), [])
+        self.assertEqual([p.name for p in (self.root / "info-store").iterdir()], ["mail"])
+        self.assertNotIn("info-intake", self.dag.read_text(encoding="utf-8"))
+        raw = intake_root / "mail/example.md"
+        raw.parent.mkdir()
         raw.write_text("Subject: test", encoding="utf-8")
-        self.invoke("--yes")
+        self.invoke("--yes", "--no-obsidian")
         self.assertEqual(raw.read_text(encoding="utf-8"), "Subject: test")
         config = yaml.safe_load((self.root / "change-watch/change-watch.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(config["sources"]), {"teams-requests"})
+
+        # --intake-dir はどこでもよく、前回の値より優先する。
+        custom = self.root / "elsewhere/取り込み"
+        self.invoke("--yes", "--no-obsidian", "--intake-dir", str(custom))
+        self.assertTrue(custom.is_dir())
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(custom)})
+        self.invoke("--yes", "--no-obsidian")
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(custom)})
+
+    def test_intake_defaults_to_vault_inbox(self):
+        vault = self.root / "Vault"
+        vault.mkdir()
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--obsidian-vault", vault)
+        wizard.resolve_settings()
+        self.assertEqual(wizard.intake_root, vault / "inbox")
+        self.assertEqual(wizard.intake_candidates, [vault / "inbox", self.root / "info-intake"])
+        (self.hub / ".goalie").mkdir(parents=True)
+        (self.hub / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(vault)}), encoding="utf-8")
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
+        wizard.resolve_settings()
+        self.assertEqual(wizard.intake_root, vault / "inbox")
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--no-obsidian")
+        wizard.resolve_settings()
+        self.assertEqual(wizard.intake_root, self.root / "info-intake")
 
     def write_obsidian_settings(self, vaults):
         settings = setup_wizard.obsidian_settings_path(self.home)
