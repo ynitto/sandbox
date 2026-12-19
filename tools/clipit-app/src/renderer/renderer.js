@@ -1,6 +1,7 @@
 "use strict";
 
 const api = window.clipit;
+const inTextWindow = api.editor === true;
 const byId = (id) => document.getElementById(id);
 const VIEW_NAMES = {
   history: "クリップボード", paint: "ペイント", notes: "メモ",
@@ -15,7 +16,7 @@ const tags = byId("tags");
 const tagForm = byId("tag-form");
 const canvas = byId("canvas");
 const paint = canvas.getContext("2d");
-POPOVERS.push("calc-functions");
+POPOVERS.push("calc-functions", "text-editor-more");
 let clips = [];
 let notes = [];
 let prompts = [];
@@ -105,6 +106,7 @@ for (const id of POPOVERS) {
 }
 
 function cancelAutoHide() {
+  if (inTextWindow) return;
   // A request can be interrupted by window teardown; this is not a user-facing operation.
   void api.cancelAutoHide().catch(() => {});
 }
@@ -151,6 +153,7 @@ function selectView(id, back = "history", focus = true) {
 }
 
 function updatePanelSize() {
+  if (inTextWindow) return;
   // The calculator needs less room than the table statistics and the other tools.
   const size = activeView === "history" ? (details.hidden ? (historyMode === "minimal" ? "minimal" : "compact") : "expanded") :
     activeView === "settings" ? "compact" : activeView === "calc" && byId("table-stats").hidden ? "medium" : "expanded";
@@ -195,7 +198,11 @@ byId("history-mode").onclick = perform(async () => {
   }
 });
 
-byId("back").onclick = () => selectView(backView);
+function goBack() {
+  if (inTextWindow && activeView === "edit-text") return perform(() => request(api.hide()))();
+  selectView(backView);
+}
+byId("back").onclick = goBack;
 for (const button of byId("workspaces").querySelectorAll("button[data-view]")) {
   button.onclick = () => button.dataset.view === "tools" ? openTools() : selectView(button.dataset.view);
 }
@@ -318,7 +325,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229 &&
       !document.querySelector(":popover-open")) {
     event.preventDefault();
-    if (activeView !== "history") selectView(backView);
+    if (activeView !== "history") void goBack();
     else if (picked.length) {
       picked = [];
       selectClip(selectedId);
@@ -911,7 +918,7 @@ async function copyResult(text) {
   const clip = await request(api.copyOutput(text));
   // A value copied in the calculator must not replace what the calculator shows.
   if (activeView === "calc") lastMathClip = clip.id;
-  await refresh(clip.id);
+  if (!inTextWindow) await refresh(clip.id);
 }
 
 function renderPrompts() {
@@ -932,11 +939,19 @@ function renderPrompts() {
     remove.textContent = "×";
     remove.title = "定型文から削除";
     remove.setAttribute("aria-label", `「${prompt.text}」を定型文から削除`);
-    remove.onclick = perform(() => request(api.savePrompts(prompts.filter((item) => item !== prompt))));
+    remove.onclick = perform(() => savePrompts(prompts.filter((item) => item !== prompt)));
     row.append(use, remove);
     return row;
   }));
   markRepeat();
+}
+
+async function savePrompts(next) {
+  const saved = await request(api.savePrompts(next));
+  if (inTextWindow) {
+    prompts = saved;
+    renderPrompts();
+  }
 }
 
 // A new prompt is used at once and stays in the list for next time.
@@ -947,7 +962,7 @@ byId("prompt-form").onsubmit = perform(async (event) => {
   const prompt = { text: ["lines", "line-ends"].includes(position) ? input.value : input.value.trim(), position };
   if (!prompt.text.trim()) return input.focus();
   if (!prompts.some(({ text, position }) => text === prompt.text && position === prompt.position)) {
-    await request(api.savePrompts([...prompts, prompt]));
+    await savePrompts([...prompts, prompt]);
   }
   input.value = "";
   closePopover("prompt-menu");
@@ -957,7 +972,12 @@ byId("prompt-form").onsubmit = perform(async (event) => {
 async function editClip(clip) {
   if (clip?.kind === "image" || clip?.fileType === "image") return request(api.annotate(clip.id));
   if (clip?.kind !== "text") return;
-  byId("stdin").value = clip.text;
+  if (await request(api.openTextEditor(clip.id))) return;
+  showTextDraft(clip.text);
+}
+
+function showTextDraft(text) {
+  byId("stdin").value = text;
   byId("output-format").value = "raw";
   toolClip = undefined;
   selectView("edit-text");
@@ -990,7 +1010,8 @@ byId("quick-math-copy").onclick = perform(async () => {
 async function addToNotes(text, message) {
   const value = text?.trim();
   if (!value || savingNotes) return;
-  await saveNotes([...notes, { text: value, checked: false }]);
+  if (inTextWindow) await request(api.addNote(value));
+  else await saveNotes([...notes, { text: value, checked: false }]);
   status(message);
 }
 
@@ -1008,7 +1029,7 @@ async function saveText(text, message, reveal = false) {
     tags.value = "";
     selectView("history");
   }
-  await refresh(clip.id);
+  if (!inTextWindow) await refresh(clip.id);
   status(message);
 }
 
@@ -1112,7 +1133,7 @@ async function openImageInPaint(id) {
 }
 
 byId("open-paint").onclick = perform(() => openImageInPaint(selectedId));
-api.onPaintRequested((id) => { void perform(() => openImageInPaint(id))(); });
+if (!inTextWindow) api.onPaintRequested((id) => { void perform(() => openImageInPaint(id))(); });
 clearPaint();
 
 function renderNotes() {
@@ -1394,11 +1415,12 @@ async function calculate(action) {
   if (!action) return;
   remember(expression, answer);
   // The calculator's own results must not come back as a new expression.
-  const clip = await request(api.copyNote(action === "equation" ? expression + " = " + answer : answer));
+  const text = action === "equation" ? expression + " = " + answer : answer;
+  const clip = await request(inTextWindow ? api.copyOutput(text) : api.copyNote(text));
   lastMathClip = clip.id;
   await refresh(clip.id);
   status((action === "equation" ? "式と答え" : "答え") + "をコピーしました。");
-  if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
+  if (!inTextWindow && keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
 }
 // The same catalog supplies the examples and the evaluator.
 for (const example of calcExamples) {
@@ -1702,7 +1724,7 @@ byId("tool-form").onsubmit = perform(async () => {
   await copyResult(text);
   countUsage();
   status("貼り付け用にコピーしました。");
-  if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
+  if (!inTextWindow && keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
 });
 byId("tool-form").onkeydown = (event) => {
   if (!event.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -1785,9 +1807,9 @@ function openTools(fromClip = false) {
   renderToolList(!builtTable() && first?.kind === "generate" ? first : null);
 }
 
-async function loadTools() {
-  const result = await request(api.listTools());
-  tools = result.tools;
+async function loadTools(editorOptions) {
+  const result = editorOptions ?? await request(api.listTools());
+  tools = result.tools ?? [];
   if (result.reason) status(result.reason);
   byId("output-format").replaceChildren(...result.formats.map(({ id, label }) => new Option(label, id)));
   byId("clean-menu").replaceChildren(...result.cleaners.map(({ id, label, key }) => {
@@ -1828,6 +1850,7 @@ function refreshed() {
   return refreshRun;
 }
 function refresh(preferredId, revealLatest = false) {
+  if (inTextWindow) return Promise.resolve();
   if (preferredId) preferredClip = preferredId;
   if (revealLatest) revealLatestPending = true;
   refreshPending = true;
@@ -1894,28 +1917,42 @@ function revealLatestCopies() {
 }
 
 byId("latest-clips").onclick = revealLatestCopies;
-const modeButton = byId("history-mode");
-modeButton.disabled = true;
-void request(api.getHistoryMode()).then((mode) => {
-  if (mode === "minimal") showHistoryMode(mode);
-}).catch((error) => status(error.message)).finally(() => { modeButton.disabled = false; });
-updateActions();
-api.onClipsChanged(() => { void refresh(); });
-api.onPanelShown((reopening) => {
-  selectionCopy.cancel();
-  if (reopening && activeView === "bug-report") {
-    updatePanelSize();
-    reportBody.focus({ preventScroll: true });
-    return;
-  }
-  if (reopening) {
-    picked = [];
-    selectView("history", "history", false);
-    if (!details.hidden) showDetails(false);
-    revealLatestCopies();
-  }
-  if (activeView === "history" && tagForm.hidden) byId("search").focus({ preventScroll: true });
-});
-api.onAction((request) => { void perform(() => runPanelAction(request))(); });
-void refresh();
-void perform(loadTools)();
+if (inTextWindow) {
+  document.body.classList.add("text-window");
+  byId("text-editor-more").append(byId("editor-calc"), byId("editor-note"), byId("save-tool"));
+  byId("text-editor-more-button").hidden = false;
+  byId("text-editor-more-button").before(byId("format-option"));
+  void perform(async () => {
+    const data = await request(api.loadEditor());
+    await loadTools(data);
+    prompts = data.prompts;
+    renderPrompts();
+    showTextDraft(data.text);
+  })();
+} else {
+  const modeButton = byId("history-mode");
+  modeButton.disabled = true;
+  void request(api.getHistoryMode()).then((mode) => {
+    if (mode === "minimal") showHistoryMode(mode);
+  }).catch((error) => status(error.message)).finally(() => { modeButton.disabled = false; });
+  updateActions();
+  api.onClipsChanged(() => { void refresh(); });
+  api.onPanelShown((reopening) => {
+    selectionCopy.cancel();
+    if (reopening && activeView === "bug-report") {
+      updatePanelSize();
+      reportBody.focus({ preventScroll: true });
+      return;
+    }
+    if (reopening) {
+      picked = [];
+      selectView("history", "history", false);
+      if (!details.hidden) showDetails(false);
+      revealLatestCopies();
+    }
+    if (activeView === "history" && tagForm.hidden) byId("search").focus({ preventScroll: true });
+  });
+  api.onAction((request) => { void perform(() => runPanelAction(request))(); });
+  void refresh();
+  void perform(loadTools)();
+}

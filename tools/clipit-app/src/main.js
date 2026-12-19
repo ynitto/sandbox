@@ -14,6 +14,7 @@ const { FORMATS, formatOutput } = require("./formats");
 const { listTools, runTool, formatTable } = require("./tools");
 const { createClipboardCapture } = require("./clipboard-capture");
 const { panelBounds, annotationBounds, PANEL_SIZES } = require("./panel-layout");
+const { usesTextWindow } = require("./text-editor");
 const { outputSize } = require("./annotation-options");
 const { sourceName } = require("./source-app");
 const { encodePanelState } = require("./panel-state");
@@ -46,6 +47,9 @@ function start() {
   const page = path.join(__dirname, "renderer", "index.html");
   let panel;
   let annotation;
+  let textEditor;
+  let textSource;
+  const activeEditor = () => annotation ?? textEditor;
   let tray;
   let store;
   let helper;
@@ -106,8 +110,8 @@ function start() {
 
   // focus false brings the panel to the front without taking the keyboard from the app in use.
   async function showPanel({ focus = true } = {}) {
-    if (annotation && !annotation.isDestroyed()) {
-      annotation.focus();
+    if (activeEditor()) {
+      activeEditor().focus();
       return;
     }
     if (!panelReady || !panel || panel.isDestroyed()) {
@@ -137,7 +141,7 @@ function start() {
         autoHideTimer = setTimeout(() => {
           autoHideTimer = null;
           if (!quitting && !pasting && version === visibilityVersion && !panel.isDestroyed() &&
-              panel.isVisible() && !panel.isFocused() && !annotation) panel.hide();
+              panel.isVisible() && !panel.isFocused() && !activeEditor()) panel.hide();
         }, store.autoHideSeconds * 1000);
       }
     }
@@ -148,7 +152,7 @@ function start() {
   // A key assigned in the settings works from any app: it opens the panel on the latest copy, or on the
   // selected one when the panel is already in use, and asks the panel to run the action.
   async function runAction(action, fromCopy = false) {
-    if (pasting || quitting || (annotation && !annotation.isDestroyed())) return;
+    if (pasting || quitting || activeEditor()) return;
     const version = visibilityVersion + 1;
     await showPanel();
     if (version !== visibilityVersion || !panel.isVisible()) return;
@@ -157,7 +161,7 @@ function start() {
 
   // Called after a copy made in another app has been listed.
   function reactToCopy(clip) {
-    if (!watchingCopies || pasting || quitting || !panelReady || (annotation && !annotation.isDestroyed())) return;
+    if (!watchingCopies || pasting || quitting || !panelReady || activeEditor()) return;
     if (store.onCopy === "show") {
       if (!panel.isVisible()) void showPanel({ focus: false });
     } else if (store.onCopy === "edit") {
@@ -297,7 +301,7 @@ function start() {
 
   function expireClips() {
     // The image editor still refers to its source copy.
-    if (annotation || pasting || Date.now() < nextExpiry) return;
+    if (activeEditor() || pasting || Date.now() < nextExpiry) return;
     nextExpiry = Date.now() + EXPIRE_INTERVAL;
     try {
       if (store.expire()) notify();
@@ -308,7 +312,7 @@ function start() {
   }
 
   async function rememberTarget() {
-    if (!["win32", "darwin"].includes(process.platform) || !helper || annotation || panel.isFocused() || pasting || foregroundPending) return;
+    if (!["win32", "darwin"].includes(process.platform) || !helper || activeEditor() || panel.isFocused() || pasting || foregroundPending) return;
     foregroundPending = true;
     const version = visibilityVersion;
     try {
@@ -325,7 +329,7 @@ function start() {
 
   // Without opening the panel, paste the next queued text or else a cleaned version of what Ctrl+V would paste.
   async function pasteByKey() {
-    if (pasting || quitting || (annotation && !annotation.isDestroyed())) return;
+    if (pasting || quitting || activeEditor()) return;
     pasting = true;
     let failure;
     let finished = false;
@@ -397,8 +401,8 @@ function start() {
     cancelAutoHide();
     // Validate the selected clip before opening or focusing the window.
     const sourcePath = imagePath(id);
-    if (annotation && !annotation.isDestroyed()) {
-      annotation.focus();
+    if (activeEditor()) {
+      activeEditor().focus();
       return;
     }
     // A copied image file can be a JPEG or another format; the editor works on PNG.
@@ -441,6 +445,55 @@ function start() {
     }
   }
 
+  async function openTextEditor(id) {
+    const clip = clipById(id);
+    if (!usesTextWindow(clip)) return false;
+    if (activeEditor()) {
+      activeEditor().focus();
+      return true;
+    }
+    cancelAutoHide();
+    ++visibilityVersion;
+    const display = screen.getDisplayMatching(panel.getBounds());
+    const editor = new BrowserWindow({
+      title: "ClipIt | テキストを編集",
+      icon: path.join(__dirname, "icon.png"),
+      ...annotationBounds(display.workArea),
+      show: false, autoHideMenuBar: true,
+      webPreferences: {
+        preload: path.join(__dirname, "text-editor-preload.js"), contextIsolation: true,
+        nodeIntegration: false, sandbox: true,
+      },
+    });
+    textEditor = editor;
+    textSource = clip.text;
+    let opened = false;
+    editor.once("closed", () => {
+      textEditor = undefined;
+      textSource = undefined;
+      if (!opened || quitting || panel.isDestroyed()) return;
+      ++visibilityVersion;
+      resizePanel();
+      panel.show();
+      panel.webContents.send("panel:shown", false);
+      notify();
+    });
+    editor.webContents.on("will-navigate", (event) => event.preventDefault());
+    editor.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    try {
+      await editor.loadFile(page, { query: { editor: "text" } });
+      if (!editor.isDestroyed()) {
+        opened = true;
+        editor.show();
+        panel.hide();
+      }
+    } catch (error) {
+      if (!editor.isDestroyed()) editor.destroy();
+      throw error;
+    }
+    return true;
+  }
+
   function closeEditorToPanel(paintId = null) {
     const editor = annotation;
     // Let the IPC reply settle before destroying its sender.
@@ -460,11 +513,27 @@ function start() {
     });
   }
 
-  function handle(channel, action) {
+  function handle(channel, action, { editor = false } = {}) {
     ipcMain.handle(channel, async (event, input) => {
       // 呼び出し元は自前のパネルのメインフレームだけに限る。
       // URL 比較は Windows のパス正規化で一致しないことがあるため使わない。
-      if (event.sender !== panel.webContents || event.senderFrame !== panel.webContents.mainFrame) {
+      const contents = editor && textEditor && !textEditor.isDestroyed() && event.sender === textEditor.webContents
+        ? textEditor.webContents : panel.webContents;
+      if (event.sender !== contents || event.senderFrame !== contents.mainFrame) {
+        return { ok: false, error: "IPC の呼び出し元が無効です。" };
+      }
+      try {
+        return await action(input);
+      } catch (error) {
+        return { ok: false, error: error.message };
+      }
+    });
+  }
+
+  function handleTextEditor(channel, action) {
+    ipcMain.handle(channel, async (event, input) => {
+      if (!textEditor || textEditor.isDestroyed() || event.sender !== textEditor.webContents ||
+          event.senderFrame !== textEditor.webContents.mainFrame) {
         return { ok: false, error: "IPC の呼び出し元が無効です。" };
       }
       try {
@@ -560,7 +629,20 @@ function start() {
   }
 
   function registerHandlers() {
+    const editor = { editor: true };
     handle("clips:paste-once", pasteOnce);
+    handle("clips:edit-text", ({ id }) => openTextEditor(id));
+    handleTextEditor("text-editor:load", () => ({ text: textSource, prompts: store.prompts, formats: FORMATS, cleaners: CLEANERS }));
+    handleTextEditor("text-editor:close", () => {
+      const window = textEditor;
+      // Let the IPC invocation return before the renderer disappears.
+      setImmediate(() => { if (!window.isDestroyed()) window.close(); });
+    });
+    handleTextEditor("text-editor:add-note", ({ text }) => {
+      if (typeof text !== "string" || !text.trim()) throw new Error("メモが空です。");
+      store.saveNotes([...store.notes, { text: text.trim(), checked: false }]);
+      notify();
+    });
     handle("state:get", () => {
       const state = encodePanelState({
         clips: store.clips, notes: store.notes, prompts: store.prompts, expireDays: store.expireDays,
@@ -570,7 +652,7 @@ function start() {
       if (panel.isVisible()) notice = null;
       return state;
     });
-    handle("clips:add-text", ({ text }) => addText(text));
+    handle("clips:add-text", ({ text }) => addText(text), editor);
     handle("clips:add-image", ({ pngBase64 }) => {
       const png = Buffer.from(pngBase64, "base64");
       const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
@@ -696,7 +778,8 @@ function start() {
       if (!Array.isArray(prompts) || !prompts.every(isPrompt)) throw new Error("定型文の形式が無効です。");
       store.savePrompts(prompts.map((prompt) => ({ text: promptText(prompt), position: prompt.position })));
       notify();
-    });
+      return store.prompts;
+    }, editor);
     handle("report:draft", ({ ids }) => {
       if (!Array.isArray(ids) || !ids.length || ids.length > 200 || !ids.every((id) => typeof id === "string")) {
         throw new Error("ログやリンクを選んでください。");
@@ -729,7 +812,7 @@ function start() {
     handle("text:edit", ({ text, cleaner, prompt }) => {
       if (typeof text !== "string" || !text.trim()) throw new Error("テキストを入力してください。");
       return editText([text], { cleaner, prompt });
-    });
+    }, editor);
     handle("clips:image-path", ({ id }) => {
       const clip = clipById(id);
       const file = clip.kind === "file" ? clip.path : imagePath(id);
@@ -853,19 +936,19 @@ function start() {
       const result = await helper.run("ocr", { path: imagePath(id) });
       return result.text;
     });
-    handle("calc:evaluate", ({ expression }) => evaluateForDisplay(expression));
-    handle("calc:clipboard", ({ text, hasHeader }) => analyzeClipboardMath(text, hasHeader));
+    handle("calc:evaluate", ({ expression }) => evaluateForDisplay(expression), editor);
+    handle("calc:clipboard", ({ text, hasHeader }) => analyzeClipboardMath(text, hasHeader), editor);
     handle("tools:list", () => ({ tools: listTools(devkit), reason: devkitError, formats: FORMATS, cleaners: CLEANERS }));
     handle("tools:run", (input) => runTool(devkit, input));
     handle("tools:format-table", ({ table, format }) => formatTable(table, format));
-    handle("tools:format", ({ text, format, command }) => formatOutput(text, format, command));
+    handle("tools:format", ({ text, format, command }) => formatOutput(text, format, command), editor);
     handle("tools:copy", async ({ text }) => {
       if (typeof text !== "string" || !text.trim() || text.includes("\0") || text.length > 8 * 1024 * 1024) {
         throw new Error("コピーできるテキストの結果がありません。");
       }
       await writeClipboard(text);
       return addText(text);
-    });
+    }, editor);
     handle("calc:copy-chart", async ({ pngBase64 }) => {
       if (typeof pngBase64 !== "string" || pngBase64.length > 4 * 1024 * 1024) {
         throw new Error("グラフ画像が大きすぎます。");
@@ -880,7 +963,7 @@ function start() {
       await writeClipboard(null, image);
       store.addImage(png);
       notify();
-    });
+    }, editor);
     handle("panel:hide", () => panel.hide());
     handle("panel:get-history-mode", () => store.historyMode);
     handle("panel:history-mode", ({ mode }) => {
