@@ -40,3 +40,12 @@ steps:
         - "--intake"
         - "${INTAKE}"
     timeout_sec: 900
+  # 任意: 許可したチャンネルの原文を Wiki の sources/ に写す（intake-archive.example.yaml）。
+  # 失敗しても取り込みは済んでいる。フィードは毎分の agent-cycle が別に回すので止まらない。
+  # - name: archive
+  #   depends: [crawl]
+  #   action: exec
+  #   with:
+  #     command: python
+  #     args: ["C:/tools/goalie/intake_archive.py", "--dir", "${HUB}", "--wiki", "C:/Users/you/MyVault/llm-wiki", "--allow", "${SUBFOLDER}"]
+  #   timeout_sec: 300

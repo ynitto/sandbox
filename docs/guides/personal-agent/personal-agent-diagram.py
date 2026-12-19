@@ -48,7 +48,8 @@ BOXES = {
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 650, 1505, "program"),
     "session": ("local", "github copilot", "フォルダ作業", 1590, 1505, "program"),
     "statemachine-use": ("local", "statemachine-useスキル", "選択・作成・実行", 2120, 1505, "program"),
-    "memory": ("local", "ナレッジフォルダ", "記憶", 650, 1695, "storage"),
+    "memory": ("local", "ナレッジフォルダ", "記憶・VaultのWiki\nTeamsの原文（sources）", 650, 1695, "storage"),
+    "archive": ("local", "原文の保管（Dagu）", "許可したチャンネルを\nスレッドごとに写す（モデルなし）", 2120, 1325, "program"),
     "artifacts": ("local", "成果物フォルダ", "資料・レポート", 1120, 1695, "storage"),
     "factory": ("local", "software-factory", "開発自動化", 2120, 1695, "program"),
     "issue": ("gitlab", "Issue（任意）", "Skills経由で作成・記録", 1120, 2030, "storage"),
@@ -78,7 +79,7 @@ EDGES = [
     ("e17", "session", "knowledge", "", [(1590,1545),(970,1545)], None, False),
     ("e18", "knowledge", "memory", "", [(810,1585),(810,1695)], None, False),
     ("e-session-statemachine", "session", "statemachine-use", "定型業務", [(1910,1545),(2120,1545)], (2050,1545), False),
-    ("e-statemachine-store", "statemachine-use", "statemachine-store", "選択・作成", [(2280,1505),(2280,1055)], (2280,1450), False),
+    ("e-statemachine-store", "statemachine-use", "statemachine-store", "選択・作成", [(2440,1545),(2500,1545),(2500,1015),(2440,1015)], (2500,1150), False),
     ("e-proposals-job", "goalie-proposals", "goalie-job", "承認後に作成・改善依頼を登録", [(1860,865),(1860,890),(1345,890),(1345,975)], (1680,890), False),
     ("e19", "session", "factory", "実行結果", [(1910,1575),(2015,1575),(2015,1735),(2120,1735)], (2015,1650), False),
     ("e20", "session", "issue", "必要時に作成・更新", [(1760,1585),(1760,1925),(1280,1925),(1280,2030)], (1480,1925), False),
@@ -94,6 +95,9 @@ EDGES = [
     ("e-mark-job", "intake-mark", "goalie-job", "候補作成の依頼\n結果の取り込み", [(1590,425),(1560,425),(1560,945),(1410,945),(1410,975)], (1642,500), True),
     # フィード起点（設計）。goalie obsidian が毎分 inbox を読み、出来事ノートを作る。
     ("e-intake-feed", "info-intake", "goalie-obsidian", "新着を出来事ノートへ（方向性付き）", [(1600,555),(1600,525),(1060,525),(1060,815),(970,815)], (1290,525), False),
+    # 原文の保管（intake_archive）。inbox の Markdown を Vault の Wiki の sources/ に写す。
+    ("e-intake-archive", "info-intake", "archive", "原文を読む", [(1910,620),(2060,620),(2060,1365),(2120,1365)], (2060,1200), False),
+    ("e-archive-memory", "archive", "memory", "スレッドごとに写す（Wiki の sources/）", [(2120,1385),(2090,1385),(2090,1460),(620,1460),(620,1735),(650,1735)], (1300,1460), False),
     ("e25", "discovery", "discovery-store", "候補を保存", [(2280,635),(2280,785)], (2325,710), False),
     ("e26", "goalie-proposals", "sync", "提案・採否JSON（同じ採否台帳）", [(1910,805),(2015,805),(2015,345),(860,345),(860,365)], (1420,345), True),
     ("e27", "session", "artifacts", "資料・レポート作成", [(1640,1585),(1640,1635),(1280,1635),(1280,1695)], (1480,1635), False),

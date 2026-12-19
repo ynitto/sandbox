@@ -72,6 +72,8 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 
 提案までの段を減らし、出来事をすぐフィードに出して方向性だけ添え、人が選んだ出来事にだけハブの Copilot で提案を作る形を設計中です（構成図の「出来事をフィードへ」、[Obsidian 時系列図](obsidian-swimlane.png)の（5））。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
 
+許可したチャンネルの Teams の原文は、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)で Vault の Wiki の `sources/` にスレッドごとに写せます（構成図の「原文の保管」、時系列図の（6））。モデルは使いません。
+
 チャネル別の取り込み DAG は雛形のみです。Teams・メール・Jira の取得アダプタは未実装です。Microsoft 365 の情報は Power Automate と SharePoint を経由し、PC に同期したファイルだけを読む設計です。[実装範囲と今後の設計](../../plans/2026-12-09-information-intake-discovery-design.md)
 
 ## Obsidian で見る・決める

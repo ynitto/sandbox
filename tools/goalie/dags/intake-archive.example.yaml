@@ -1,0 +1,33 @@
+# 情報インテークの原文を Vault の Wiki（sources/）にスレッドごとに写す例（未検証）。モデルは使わない。
+#
+# Teams などを inbox に書く処理の後に回す。取り込み DAG（intake-crawler.example.yaml）に
+# 1 ステップとして足してもよい。その場合も、このステップの失敗で取り込みやフィードを止めないこと。
+#
+# - 写すのは ALLOW に挙げたチャンネルだけ（frontmatter の channel、無ければ inbox からのフォルダ）。
+#   何も挙げなければ何も写さない。DM や承認していないチャンネルは挙げない。複数あれば --allow を足す。
+# - 1 スレッド 1 ノート（thread_id が無い投稿は 1 投稿 1 ノート）。置き場所は親投稿の年月で決まり、以後は動かない。
+# - 本文が変わった投稿は差し替え、status: removed の投稿は本文を除く。入力に無いだけの投稿は消さない。
+# - WIKI は Vault 内の Wiki フォルダの絶対パス。OneDrive などの同期フォルダの中は拒否する。
+description: "情報インテーク: Teams の原文をナレッジ（Wiki の sources）に写す（例）"
+schedule: "*/30 * * * *"          # 例。取り込みの後に回る時刻にする
+type: graph
+hist_retention_days: 14
+env:
+  - HUB: "C:/work/hub"
+  - WIKI: "C:/Users/you/MyVault/llm-wiki"
+  - ALLOW: "teams/general"
+  - INTAKE_ARCHIVE: "C:/tools/goalie/intake_archive.py"
+steps:
+  - name: archive
+    action: exec
+    with:
+      command: python
+      args:
+        - "${INTAKE_ARCHIVE}"
+        - "--dir"
+        - "${HUB}"
+        - "--wiki"
+        - "${WIKI}"
+        - "--allow"
+        - "${ALLOW}"
+    timeout_sec: 300
