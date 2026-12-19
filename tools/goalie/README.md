@@ -635,7 +635,7 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
 ### ローカル Vault で判定・依頼・相談する
 
 wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault に `agent/` を用意します。
-雛形はリポジトリの [サンプル](../../docs/guides/personal-agent/obsidian-frontend/agent/) から不足分だけをコピーします。
+雛形は `tools/goalie/setup_assets/obsidian-agent/` に同梱したもの（[サンプル](../../docs/guides/personal-agent/obsidian-frontend/agent/) と同じ内容）から不足分だけをコピーします。
 `.obsidian/` がある場合は既存設定を優先し、プロパティ型と「今日」「判定待ち」のブックマークを補います。
 導入済みのプラグインに限り、QuickAdd の「依頼を書く」「スレッドを始める」と空いているホットキー
 （順に Mod+Alt+R、Mod+Alt+T）、Templater のテンプレートフォルダと依頼・スレッドの割当を追加します。

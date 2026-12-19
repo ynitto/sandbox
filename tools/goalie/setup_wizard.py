@@ -21,8 +21,6 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 # ウィザードが読み込む DAG の雛形は goalie フォルダ内に置く（docs には依存しない）。
 DAG_TEMPLATES = HERE / "dags"
-# 利用者向けガイドの場所を案内文に表示するためだけに使う。ウィザードはここから何も読み込まない。
-GUIDE = REPO / "docs/guides/personal-agent"
 CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
@@ -752,7 +750,6 @@ class Wizard:
         self.note(f"情報インテーク（設計段階）の生データ置き場 {intake} と正規化データ置き場 {store} に {', '.join(sources)} を用意します。")
         self.note("Teams・メールは Power Automate → SharePoint 同期、Jira はローカル取得、手動投入は manual/ を使う設計です。依頼受付の inbox/ とは別経路です。")
         self.note("設計上は、取り込み・正規化 → harvest の事実検出 → Copilot の候補作成 → goalie の検証 → proposals の順です。インテーク用アダプタと候補作成は未実装で、生成する change-watch 設定や DAG には含まれません。")
-        self.note(f"詳細は {REPO / 'docs/plans/2026-12-09-information-intake-discovery-design.md'} を参照してください。")
         folders = [base / source for base in (intake, store) for source in sources]
 
         def create():
@@ -860,6 +857,9 @@ class Wizard:
         missing = [path for path in modules if not path.is_file()]
         if missing and not self.install_goalie:
             raise ValueError(f"goalie のモジュールが見つかりません ({', '.join(map(str, missing))})")
+        assets = HERE / "setup_assets"
+        if assets.is_symlink() or not assets.is_dir():
+            raise ValueError(f"コピー元の setup_assets フォルダを確認してください ({assets})")
         for module in modules:
             if module.is_file():
                 self.note(f"既存のモジュールを再利用します ({module})。")
@@ -869,6 +869,23 @@ class Wizard:
                 directory.mkdir(parents=True, exist_ok=True)
                 copied = copy_missing(HERE / module.name, module)
                 self.note(f"{'モジュールをコピーしました' if copied else '既存のモジュールを再利用します'} ({module})。")
+
+        def copy_assets(source: Path, target: Path) -> None:
+            if target.is_symlink():
+                raise ValueError(f"コピー先がシンボリックリンクです ({target})")
+            if source.is_dir():
+                for child in sorted(source.iterdir()):
+                    if not child.is_symlink() and child.name != "__pycache__":
+                        copy_assets(child, target / child.name)
+            elif source.is_file() and source.suffix != ".pyc" and not target.is_file():
+                if self.read_only:
+                    missing.append(target)
+                    self.note(f"初期設定用ファイルをコピーします ({target})。")
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    copy_missing(source, target)
+
+        copy_assets(assets, directory / assets.name)
         if self.read_only:
             return ("実行予定" if self.args.dry_run else "未設定") if missing else "済"
         sys.path.insert(0, str(directory))
@@ -1384,7 +1401,7 @@ class Wizard:
         policy = folder / "policy.json"
         meta = folder / ".goalie"
         self.note(f"業務係 {folder} に policy.json とワークスペースの雛形を用意します。")
-        self.note(f"{GUIDE / 'README.md'} の「定型業務とステートマシン」「自律的な発見・提案と成果物」を参照し、write_skills、承認範囲、Discovery の収集元を人が決めます。")
+        self.note(f"{HERE / 'README.md'} の「定型業務を頼む（業務係）」「蓄積から次の仕事を見つける（Discovery）」を参照し、write_skills、承認範囲、Discovery の収集元を人が決めます。")
         self.show_steps("業務係", (
             f"{policy.as_posix()} の routines.write_skills に、外部システムに書き込むスキル（試運転では動かさないもの）を決めて書きます（既定は空）。",
             f"{policy.as_posix()} の discovery.auto_execute に、自動承認してよい提案の範囲（readonly、small/local-write）を決めて書きます（既定は空で、すべて人の承認待ち）。",

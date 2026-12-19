@@ -675,3 +675,20 @@ class VaultTests(unittest.TestCase):
                 self.assertNotIn("private-value", value)
                 self.assertIn("要約して", value)
                 self.assertIn("（非表示）", value)
+
+
+class BundledSampleTests(unittest.TestCase):
+    def test_samples_live_in_goalie_folder(self):
+        goalie_dir = Path(ob.__file__).resolve().parent
+        self.assertTrue(ob.SAMPLES.resolve().is_relative_to(goalie_dir))
+        for name in ob.FILES:
+            self.assertTrue((ob.SAMPLES / name).is_file(), name)
+
+    def test_bundled_samples_match_docs(self):
+        # 正本は利用者向けガイドのサンプル。goalie フォルダだけを持ち出した環境では比べない。
+        source = Path(ob.__file__).resolve().parents[2] / "docs/guides/personal-agent/obsidian-frontend/agent"
+        if not source.is_dir():
+            self.skipTest("正本のサンプルがありません")
+        for name in ob.FILES:
+            self.assertEqual((ob.SAMPLES / name).read_bytes(), (source / name).read_bytes(),
+                             f"{name} が正本と違います。正本からコピーし直してください")

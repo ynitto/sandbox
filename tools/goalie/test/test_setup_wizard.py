@@ -150,6 +150,12 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(routing["statemachines"], str(root / "routines/.statemachine"))
         for module in setup_wizard.GOALIE_MODULES:
             self.assertTrue((root / "tools/goalie" / module).is_file())
+        assets = root / "tools/goalie/setup_assets/obsidian-agent"
+        for name in (
+            "ideas.base", "feed.base", "requests.base", "threads.base", "今日.md",
+            "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
+        ):
+            self.assertTrue((assets / name).is_file(), name)
         dag = yaml.safe_load((root / "dagu/agent-cycle.yaml").read_text(encoding="utf-8"))
         steps = {step["name"]: step["with"] for step in dag["steps"]}
         get = steps["get"]
@@ -329,18 +335,30 @@ def ensure_box(box):
         template = setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml"
         self.assertTrue(template.is_file())
         self.assertTrue(template.resolve().is_relative_to(WIZARD.parent))
-        # docs のガイドが無くても生成できる（ウィザードは goalie フォルダ内の雛形だけを読む）。
-        with patch.object(setup_wizard, "GUIDE", self.root / "missing-guide"):
-            rendered = setup_wizard.render_dag(
-                self.hub, self.sync, self.root / "artifacts", self.root / "change-watch.yaml",
-                self.root / "change-watch", python=Path(sys.executable),
-            )
+        # ウィザードは goalie フォルダ内の雛形だけを読む（docs への参照が無いことは別のテストで確かめる）。
+        rendered = setup_wizard.render_dag(
+            self.hub, self.sync, self.root / "artifacts", self.root / "change-watch.yaml",
+            self.root / "change-watch", python=Path(sys.executable),
+        )
         self.assertTrue(rendered.startswith("description:"))
         self.assertNotIn("/home/you", rendered)
         self.assertNotIn("C:/work", rendered)
         names = [step["name"] for step in yaml.safe_load(rendered)["steps"]]
         self.assertIn("export-results", names)
         self.assertIn("detect-stuck", names)
+
+    def test_wizard_sources_do_not_reference_docs(self):
+        # 文字列リテラル（f 文字列の地の文を含む）だけを調べ、コメントは対象にしない。
+        import ast
+
+        for path in (WIZARD, WIZARD.parent / "obsidian_frontend.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            found = [
+                (node.lineno, node.value) for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and "docs/" in node.value.replace("\\", "/")
+            ]
+            self.assertEqual(found, [], path.name)
 
     def make_wizard(self, *options):
         # 引数の解釈から通して組み立てる。端末の有無は呼び出し側で差し替える。
