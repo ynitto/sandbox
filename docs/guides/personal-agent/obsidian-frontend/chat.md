@@ -247,6 +247,8 @@ Copilot for Obsidian、Smart Connections、Text Generator など、Obsidian か�
 
 ## 8. 未確認のこと
 
+**確認済み**: 2026-12-19、Windows で、スレッドノートから Dagu を経て Copilot アプリまでの疎通を確認した。
+
 - Meta Bind のボタンで固定値 `true` が実機のチェックボックスに反映されるか。
 - QuickAdd の Capture で「開いているノートの末尾に挿入」が、スマホ版でも同じように動くか。
 - Bases の式で、空の日時を含む比較（`seen_at` が空）が意図どおりに評価されるか。サンプルの `.base` は実機で開いていない。
