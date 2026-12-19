@@ -271,6 +271,39 @@ for (const available of [true, false]) {
       assert.deepEqual((await api.getState()).clips, imageState.clips);
     });
 
+    if (available) await t.test("copying two image cards writes PNG only and does not affect clips or the panel", async () => {
+      // nativeImage is mocked; a PNG header with matching dimensions is enough for the IPC test.
+      const composed = Buffer.alloc(33);
+      Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(composed);
+      composed.writeUInt32BE(4, 16);
+      composed.writeUInt32BE(4, 20);
+      const original = png;
+      const secondSource = Buffer.from(composed);
+      secondSource[32] = 1;
+      const second = await api.addImage(secondSource.toString("base64"));
+      const before = (await api.getState()).clips;
+      const ids = [second.id, image.id];
+      const payload = composed.toString("base64");
+      for (const badIds of [[image.id], [image.id, image.id], [image.id, previousText.id], [image.id, "missing"]]) {
+        assert.equal((await api.copyImagePair(badIds, payload)).ok, false);
+      }
+      assert.equal((await api.copyImagePair(ids, "AAAA")).ok, false);
+      const tooWide = Buffer.from(composed);
+      tooWide.writeUInt32BE(4097, 16);
+      assert.equal((await api.copyImagePair(ids, tooWide.toString("base64"))).ok, false);
+      assert.equal((await invokeFrom({ mainFrame: {} }, "clips:copy-image-pair", { ids, pngBase64: payload })).ok, false);
+      assert.equal(await api.copyImagePair(ids, payload), undefined);
+      assert.deepEqual(written[0].types, ["image/png"]);
+      png = Buffer.from(await (await written[0].getType("image/png")).arrayBuffer());
+      assert.deepEqual(png, composed);
+      poll();
+      await new Promise(setImmediate);
+      assert.deepEqual((await api.getState()).clips, before);
+      assert.equal(await api.getImage(image.id), original.toString("base64"));
+      assert.equal(await api.getImage(second.id), secondSource.toString("base64"));
+      assert.equal(visible, true);
+    });
+
     if (available) await t.test("cleaning and prompts add their result and keep the original", async () => {
       const prompt = { text: "以下を調べて", position: "before" };
       for (const [options, expected] of [
