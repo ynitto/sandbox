@@ -252,7 +252,8 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 | プラグイン | 判定 | 確認した値 | 役割と理由 |
 |---|---|---|---|
 | Bases（Obsidian コア機能） | 採用 | コア機能 | フィード・アイデア・依頼の一覧の主軸。プラグインの導入が要らず、保守のリスクがない |
-| Meta Bind（mProjectsCode/obsidian-meta-bind-plugin） | 採用 | 最新 1.5.1（2026-06-16）、stars 約 1,036 | 承認・却下ボタン、理由の入力欄、状態の表示。frontmatter に結び付いた入力欄とボタンが作れる |
+| Meta Bind（mProjectsCode/obsidian-meta-bind-plugin） | 任意 | 最新 1.5.1（2026-06-16）、stars 約 1,036 | スレッドの送信・既読は固定値を設定するボタンのみ。承認・却下ボタン、理由の入力欄、状態の表示。frontmatter に結び付いた入力欄とボタンが作れる |
+| JS Engine（mProjectsCode/obsidian-js-engine-plugin） | 不要 | 式評価は使用しない | 受付番号と既読日時は goalie が記録する。Meta Bind の JavaScript 設定も不要 |
 | Tasks（obsidian-tasks-group/obsidian-tasks） | 採用 | 最新 8.7.0（2026-11-25）、stars 約 4,153、直近の push 2026-12-08 | 期限と次の行動の表示（`今日.md`） |
 | Templater（SilentVoid13/Templater） | 採用 | 最新 2.27.0（2026-11-09）、stars 約 5,451 | 依頼ノート・続き依頼のテンプレート |
 | QuickAdd（chhoumann/quickadd） | 採用 | 最新 2.35.0（2026-12-12）、stars 約 2,423 | 依頼を 1 操作で作る入口 |
@@ -271,10 +272,10 @@ Homepage と Commander は、`今日.md` のホーム画面化（[§7.7](#77-今
 | QuickAdd（`plugins/quickadd/data.json`） | 「依頼を書く」（ID `goalie-request`、`templates/依頼.md` から `requests/` へ）と「スレッドを始める」（ID `goalie-thread`、`templates/スレッド.md` から `threads/` へ）。種類 Template、コマンドとして登録、ファイル名 `{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}`、作成後に開く。ID は固定で配るので、コマンド ID は `quickadd:choice:goalie-request` と `quickadd:choice:goalie-thread` になる |
 | ホットキー（`hotkeys.json`） | 上の 2 つのコマンドに順に Mod+Alt+R、Mod+Alt+T。そのキーが既に使われていれば割り当てず、警告に出す。QuickAdd が無ければ飛ばす |
 | Templater（`plugins/templater-obsidian/data.json`） | テンプレートフォルダ（未設定のときだけ `agent/templates`）と、`requests/`・`threads/` へのフォルダ別テンプレートの割当。**ファイル作成時の自動実行は有効にしない**（他のフォルダの動きを変えないため。QuickAdd 経由なら自動実行なしで式が埋まる） |
-| プロパティ型（`types.json`） | 日時（`updated_at` など）、チェックボックス（`seen`・`pinned`・`submit`・`followup`）、数値（`revision`・`submit_seq` など）。未定義の名前だけ |
+| プロパティ型（`types.json`） | 日時（`updated_at` など）、チェックボックス（`seen`・`pinned`・`submit`・`followup`）、数値（`revision`・`handled_seq`・旧ノート用の `submit_seq` など）。未定義の名前だけ |
 | ブックマーク（`bookmarks.json`） | 「今日（goalie）」（`今日.md`）と「判定待ち（goalie）」（`ideas.base`） |
 
-**プラグインが無い場合の動き**: Bases はコア機能なので一覧は常に使える。Meta Bind が無ければボタンの代わりに Obsidian のプロパティ欄で `decision` を選ぶ。Templater・QuickAdd が無ければ、`templates/` のノートを複製して `request_id` を手で埋める。どの場合も、goalie が読むのは frontmatter の値だけなので、判定と依頼の意味は変わらない。
+**プラグインが無い場合の動き**: Bases はコア機能なので一覧は常に使える。Meta Bind が無ければボタンの代わりに Obsidian のプロパティ欄で `decision` を選ぶ。スレッドは `submit` にチェックを入れて送信し、`seen` で既読にできる。Templater・QuickAdd が無ければ、`templates/` のノートを複製して `request_id` を手で埋める。どの場合も、goalie が読むのは frontmatter の値だけなので、判定と依頼の意味は変わらない。
 
 プラグインの値は採用時点のもの。年に 1 回、または不具合が出たときに同じ観点で見直し、保守が止まったものは代わりの手段（プロパティ欄での直接編集）に戻す。
 
@@ -446,14 +447,14 @@ Phase 1 の受け入れ条件には、§11 の事前検証を実装後にも再�
 | プラグインのチャットビュー（LLM 直結） | 本線にしない | goalie のキュー・承認・台帳・フックを迂回する（下記） |
 | 依頼ノート + 続き依頼（§5.5） | 併用 | 結果を 1 回受け取れば終わる仕事は依頼ノート、往復しながら詰める相談はスレッド |
 
-**ノート**: `note_type: goalie-thread`。人の欄は `target`・`lane`（`自動` / `高速` / `通常`）・`submit_seq`・`seen_at`、goalie の欄は `status`（`下書き` / `送信待ち` / `実行中` / `確認待ち` / `完了` / `失敗`）・`status_at`・`updated_at`・`handled_seq`・`turn`・`progress`・`replied_at`・`job`。
+**ノート**: `note_type: goalie-thread`。人の欄は `target`・`lane`（`自動` / `高速` / `通常`）、人と goalie が共有する欄は `submit`・`seen`、goalie の欄は `status`（`下書き` / `送信待ち` / `実行中` / `確認待ち` / `完了` / `失敗`）・`status_at`・`updated_at`・`handled_seq`・`turn`・`progress`・`replied_at`・`seen_at`・`job`。
 
-- **送信**は人の欄 `submit_seq` を 1 増やすこと（Meta Bind のボタン「送る」が増やす。ボタンが無ければプロパティ欄で数字を変える）。状態は goalie の持ち分なので、人は `status` を書かない。依頼ノートの `submit: true` と違って何度も送るので、増える数にした。
+- **送信**はプロパティの `submit` にチェックを入れる。既読にするには `seen` にチェックを入れる。任意の Meta Bind ボタンでも同じ操作ができる。goalie は受付番号を台帳に保存してから `submit` を外す。実行中の送信はチェックを残して返信後の次の巡回で受け付ける。既読操作は実行中でも `seen_at` に現在時刻を記録して `seen` を外す。
 - **新規スレッド**は QuickAdd の「相談する」（ホットキー・スマホのツールバー）で、Templater のテンプレートから作る。
 - **一覧**は `threads.base`（未読 = `replied_at` が `seen_at` より新しい、動いているもの、すべて）。フィードの一覧にも「スレッド」として並ぶ。
 - **Teams 通知**は返信の追記と `確認待ち` のときに出し、§7.4 と同じ `note`（`obsidian://` の URI とパス）を付ける。
 
-**流れ**: Dagu が毎分起動する `goalie obsidian` が `agent/threads/` のノートを直接読む → goalie が `submit_seq > handled_seq` のノートを読み、最後の返信より後ろの `### 人` ブロックを今回の発言とする（番号とハッシュをハブの `.goalie/threads/<thread_id>.json` に記録し、提出の ID を `<thread_id>-t<往復番号>` に決めうちして二重処理を防ぐ）→ ツール指示を検証して（§13）受け箱に job を出す（スレッドの**写し**を添える）→ フォルダセッションが写しを読み、返信を `job finish` の報告として返す → goalie が返信ブロックを末尾に追記し、`status: 完了` に戻す → Teams 通知（任意）。
+**流れ**: Dagu が毎分起動する `goalie obsidian` が `agent/threads/` のノートを直接読む → goalie が `submit: true` のノートを読み、未処理の `### 人` ブロックを今回の発言とする（番号とハッシュをハブの `.goalie/threads/<thread_id>.json` に記録し、提出の ID を `<thread_id>-t<往復番号>` に決めうちして二重処理を防ぐ）→ ツール指示を検証して（§13）受け箱に job を出す（スレッドの**写し**を添える）→ フォルダセッションが写しを読み、返信を `job finish` の報告として返す → goalie が返信ブロックを末尾に追記し、`status: 完了` に戻す → Teams 通知（任意）。
 
 - フォルダセッションは Vault に直接書かない。書くのは goalie だけにする（goalie のフックの書き込み範囲を Vault に広げないため。追記の位置と楽観的な書き込みを 1 か所で守るため）。
 - goalie は人の発言を書き換えない。送った後に書き換えられた発言は再送せず、次の返信の経過で知らせる。
