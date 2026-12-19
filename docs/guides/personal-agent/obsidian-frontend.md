@@ -29,7 +29,7 @@
 
 ## 2. 全体の流れ
 
-Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。Dagu が毎分呼ぶ goalie のサブコマンド、Copilot の定期実行（15 分間隔）、Vault のノートごとの人の欄と goalie の欄、Teams のクイック承認が同じ採否台帳に入ることを示す。矢印の文字の先頭で「呼ぶ」（プログラムの起動）・「ファイル」「同期」（読み書き・受け渡し）・「人」（人の操作）を分ける。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認と、設計段階の出来事から提案（フィード起点）、Teams の原文をナレッジに写す流れの 6 つの場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
+Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。Dagu が毎分呼ぶ goalie のサブコマンド、Copilot の定期実行（15 分間隔）、Vault のノートごとの人の欄と goalie の欄、Teams のクイック承認が同じ採否台帳に入ることを示す。矢印の文字の先頭で「呼ぶ」（プログラムの起動）・「ファイル」「同期」（読み書き・受け渡し）・「人」（人の操作）を分ける。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認と、出来事から提案（フィード起点）、Teams の原文をナレッジに写す流れの 6 つの場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
 
 次の mermaid 図は配線図の要約。Obsidian と goalie が互いを呼び出す矢印は存在せず、受け渡しはファイルで行う（高速レーンの Kiro 起動だけは goalie が直接呼ぶ）。
 
@@ -181,7 +181,7 @@ flowchart LR
 
 本文には報告の全文ではなく、要約と結果ファイル・成果物への参照を書く（報告の正本はハブの `.copilot-jobs/results/` にある）。
 
-情報インテークの出来事をフィードに出し、方向性を添えて、人が選んだ出来事にだけ提案を作る形（`category: 出来事`）を設計中。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
+情報インテークの出来事をフィードに出し、方向性を添えて、人が選んだ出来事にだけ提案を作る形（`category: 出来事`）は段階 1 を実装済み（既定は無効、実機未検証）。出来事ノートには「提案を作る」（`propose`）と「見送る」（`dismiss`）のボタンを置き、goalie は `status`・`direction`・`recurrence`・`propose_status`・`proposal` を書く。設定と流れは [goalie の README](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)、設計は [フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)。
 
 ### 4.4 依頼ノート
 
@@ -285,7 +285,7 @@ Homepage と Commander は、`今日.md` のホーム画面化（[§7.7](#77-今
 
 ### 7.1 フィードの見た目（Bases）
 
-- `feed.base`: 表ビュー「新着」は直近 14 日を `status_at`／`created` の新しい順に並べ、`seen` が真でないものだけを出す。列は 名前・分類・要約（`summary`）・表示・日時。要約を足した分、日時と重なる「最終更新」は外した。カードビュー「すべて」は分類（`category` / 提案 / 依頼）でグループにまとめる。
+- `feed.base`: 出来事（`category: 出来事`）は「新着」から外し、表ビュー「方向性あり」「提案を作っている」「提案ができた」「出来事」に並べる。方向性の無い出来事は「出来事」にだけ出る。表ビュー「新着」は直近 14 日を `status_at`／`created` の新しい順に並べ、`seen` が真でないものだけを出す。列は 名前・分類・要約（`summary`）・表示・日時。要約を足した分、日時と重なる「最終更新」は外した。カードビュー「すべて」は分類（`category` / 提案 / 依頼）でグループにまとめる。
 - `ideas.base`: 表ビュー「判定待ち」は `status` が `判定待ち` / `理由待ち` / `衝突` のものだけを受付の古い順（待たせている順）に出す。列は 名前・表示・受付から（`date(received_at).relative()`、例「3 日前」）・リスク・最終更新。受付の日時そのものは相対時間に置き換え、理由（`why`）はノートを開いて見る。並べ替えは引き続き `received_at` で行う。表ビュー「状態別」は `status` でグループにし、承認から完了までの流れを 1 画面で見せる（かんばんの代わり）。
 - `requests.base`: 自分の依頼を `status` 別に出す。列は 名前・表示・進捗（`progress`）・状態変更から（`date(status_at).relative()`）・振り先。`progress` と `status_at` は提出後に goalie が足す欄なので、下書きの間は空になる。
 - 4 つの一覧の「表示」列は同じ式で、更新が止まっているものを `⚠ 状況未確認` と出す（§5.4。記号を前に置いて、列を流し読みしても目に入るようにする）。
@@ -358,12 +358,13 @@ Homepage と Commander は、`今日.md` のホーム画面化（[§7.7](#77-今
 
 | ファイル | 内容 |
 |---|---|
-| [`feed.base`](obsidian-frontend/agent/feed.base) | フィード（新着・すべて） |
+| [`feed.base`](obsidian-frontend/agent/feed.base) | フィード（新着・方向性あり・提案を作っている・提案ができた・出来事・すべて） |
 | [`ideas.base`](obsidian-frontend/agent/ideas.base) | アイデア（判定待ち・状態別） |
 | [`requests.base`](obsidian-frontend/agent/requests.base) | 依頼の一覧 |
 | [`今日.md`](obsidian-frontend/agent/今日.md) | ホーム画面。依頼・スレッドを始めるボタン、判定待ち・未読・新着・動いているものの埋め込み、期限（Tasks）（§7.7） |
 | [`ideas/p123 計画を確認する.md`](obsidian-frontend/agent/ideas/p123%20計画を確認する.md) | goalie が作る提案ノートの例（`templates/判定.md` と同じ判定パネル付き） |
 | [`feed/2026-12/20261215-0905 手順書の確認.md`](obsidian-frontend/agent/feed/2026-12/20261215-0905%20手順書の確認.md) | 結果のフィードノートの例 |
+| [`feed/2026-12/20261219-1005 出来事 3f2a9c1d0b7e.md`](obsidian-frontend/agent/feed/2026-12/20261219-1005%20出来事%203f2a9c1d0b7e.md) | 出来事ノートの例（提案を作る・見送る） |
 | [`templates/依頼.md`](obsidian-frontend/agent/templates/依頼.md) | 依頼ノートの Templater テンプレート |
 | [`templates/回答.md`](obsidian-frontend/agent/templates/回答.md) | 確認事項への回答。親の request_id を指定し、requests/ に置く |
 | [`templates/判定.md`](obsidian-frontend/agent/templates/判定.md) | 提案作成時だけ挿入するパネル（状態のコールアウト、読んだ、承認・却下・取り消し） |
