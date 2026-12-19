@@ -1,7 +1,7 @@
 """Obsidian 周りの時系列スイムレーン図（obsidian-swimlane.png / obsidian-swimlane.drawio）を生成する。
 
 配線図（obsidian-wiring-diagram.py）と同じ箱・矢印を、時間の流れに沿って並べ直したもの。
-列（レーン）は役割、縦は時間（上から下）。代表の 6 つのシナリオを帯で区切る（（5）は実機未検証）。
+列（レーン）は役割、縦は時間（上から下）。代表の 6 つのシナリオと、inbox のファイルの一生（（7））を帯で区切る（（5）は実機未検証）。
 青=プログラム、オレンジ=ストレージ/ファイル。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
 矢印の文字の先頭で種類を分ける: 「呼ぶ」=プログラムの起動、「ファイル」「同期」=ファイルの受け渡し、「人」=人の操作。
 破線の矢印は、条件を満たさないときの戻り先。
@@ -190,6 +190,42 @@ SCENARIOS = [
         ("", [A("G", "H", "file", "ファイル: 削除した投稿の記録"), B("H", "ハブの記録", "knowledge-archive.json")]),
         ("必要なとき", [B("P", "wiki-use の取り込みで", "要点・概念ページに"), A("V", "P", "person", "人:\n使う"),
                     B("V", "llm-wiki/sources/", "原文（変更しない）")]),
+    ]),
+    ("（7）inbox のファイルの一生 — goalie は inbox・出来事ノート・原文の写しを消さない。期限で消えるのはハブの台帳の行と方向性だけ", [
+        ("取り込みごと", [B("D", "Dagu 取り込みDAG", "アダプタは各自", kind="autonomous"), CALL(),
+                     B("G", "intake.py write", "同じ入力なら書かない\n変わったら上書き", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: 1件1ファイルを\n作る・上書きする"),
+              B("V", "inbox/ 投稿.md", "status: open")]),
+        ("15分ごと", [B("D", "Dagu 印付け", "15分ごと", kind="autonomous"), CALL(),
+                   B("G", "intake_mark", "未完了で未判定だけ\n同じ本文は1回", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: 空欄に印を足す\n（Copilot の判定）"),
+              B("V", "inbox/ 投稿.md", "印: 担当・期限・返信"),
+              A("G", "H", "file", "ファイル: 判定済みの\n本文を記録"),
+              B("H", "intake-marks.json", "新しい5000件まで")]),
+        ("毎分", [DAGU(), CALL(), B("G", "goalie obsidian", "inbox は読むだけ", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: 未完了の新着を\n出来事ノートにする"),
+              B("V", "feed/ 出来事ノート", "状態: 未完了"),
+              A("G", "H", "file", "ファイル: 出来事と\n再発の事実"),
+              B("H", "feed-events.json", "feed-recurrence.json")]),
+        ("選ばれず7日", [B("G", "goalie obsidian", "方向性の表示期間切れ"),
+                     A("G", "V", "file", "ファイル: 方向性だけ外す\n（ノートは残る）"),
+                     B("V", "feed/ 出来事ノート", "direction: 空")]),
+        ("30分ごと", [B("D", "Dagu 原文の保管", "許可したチャンネル", kind="autonomous"), CALL(),
+                   B("G", "intake_archive", "inbox は読むだけ\ninbox から消えても写しは残す", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: スレッドごとに写す\n削除の投稿は本文だけ除く"),
+              B("V", "llm-wiki/sources/", "消さない")]),
+        ("元が完了・削除", [B("D", "Dagu 取り込みDAG", "完了・削除を受け取る", kind="autonomous"), CALL(),
+                      B("G", "intake.py write", "status を書き直すだけ", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: ファイルは消さず\nstatus: done・removed"),
+              B("V", "inbox/ 投稿.md", "残る（印付けはしない）")]),
+        ("次の毎分", [B("G", "goalie obsidian", "元が全部閉じた出来事"),
+                  A("G", "V", "file", "ファイル: 状態: 完了\n（ノートは残る）"),
+                  B("V", "feed/ 出来事ノート", "状態: 完了・見送り")]),
+        ("完了から30日", [B("G", "goalie obsidian", "台帳の掃除"),
+                     A("G", "H", "file", "ファイル: 完了した出来事と\n30日より古い再発を外す"),
+                     B("H", "feed-events.json", "見送りは残す")]),
+        ("消すとき", [B("P", "人が手で消す"), A("P", "V", "person", "人:\n削除"),
+                  B("V", "inbox・feed・sources", "goalie は消さない")]),
     ]),
 ]
 
