@@ -111,7 +111,7 @@ function start() {
     const version = ++visibilityVersion;
     const reopening = !panel.isVisible();
     if (reopening) {
-      expanded = false;
+      expanded = store.historyMode === "minimal" ? "minimal" : "compact";
       panelDisplayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
     }
     // Pick up a just-copied item even when the global shortcut beats the poll.
@@ -834,6 +834,11 @@ function start() {
       notify();
     });
     handle("panel:hide", () => panel.hide());
+    handle("panel:get-history-mode", () => store.historyMode);
+    handle("panel:history-mode", ({ mode }) => {
+      store.saveHistoryMode(mode);
+      return store.historyMode;
+    });
     handle("panel:expanded", ({ value }) => {
       if (typeof value !== "boolean" && !PANEL_SIZES.includes(value)) throw new Error("表示形式が無効です。");
       expanded = value;

@@ -16,7 +16,7 @@
   <script defer src="../shortcuts.js"></script>
   <script defer src="renderer.js"></script>
 </head>
-<body>
+<body data-view="history">
   <header class="panel-bar">
     <button id="back" type="button" hidden>‹ 戻る</button>
     <h1 id="view-title">クリップボード</h1>
@@ -28,6 +28,7 @@
       <button data-view="paint">ペイントを開く</button>
       <button data-view="settings">設定</button>
     </div>
+    <button id="history-mode" type="button" aria-label="最小表示" aria-pressed="false" title="クリップボード一覧だけを小さく表示">最小</button>
     <button id="keep-open" aria-pressed="false" title="他のウィンドウを操作してもパネルを残す">表示を固定</button>
     <button id="hide" aria-label="パネルを隠す" title="パネルを隠す（Esc）">隠す</button>
   </header>
@@ -73,6 +74,8 @@
         <button id="formats-button" type="button" popovertarget="quick-formats" hidden>変換 ▾</button>
         <button id="edit-clip" title="ダブルクリックまたはF2で編集">編集</button>
         <button id="clip-more-button" type="button" popovertarget="clip-more">その他 ▾</button>
+        <button id="minimal-actions-button" type="button" popovertarget="minimal-actions" hidden>操作 ▾</button>
+        <div id="minimal-actions" class="popover" popover role="group" aria-label="選択中のコピーの操作"></div>
         <div id="quick-formats" class="popover" popover role="group" aria-label="形式を選んでコピー">
           <strong>形式を選んでコピー</strong>
           <div id="quick-format-options" class="format-options"></div>
