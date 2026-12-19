@@ -663,6 +663,7 @@ wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault
 導入済みのプラグインに限り、QuickAdd の「依頼を書く」「スレッドを始める」と空いているホットキー
 （順に Mod+Alt+R、Mod+Alt+T）、Templater のテンプレートフォルダと依頼・スレッドの割当を追加します。
 Templater のファイル作成時の自動実行は有効化しません。プラグインなしでも frontmatter を直接編集できます。
+ボタンを使う場合は Meta Bind に加えて JS Engine も入れて有効化し、Meta Bind 設定の JavaScript を有効にしてください（スレッドの「送る」「既読にする」が JavaScript 式を評価します。無いと `plugin js-engine is required` で失敗します）。
 
 初期配置コマンドはリポジトリ側で実行してください。同期や Obsidian CLI は不要です。
 

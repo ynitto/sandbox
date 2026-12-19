@@ -253,6 +253,7 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 |---|---|---|---|
 | Bases（Obsidian コア機能） | 採用 | コア機能 | フィード・アイデア・依頼の一覧の主軸。プラグインの導入が要らず、保守のリスクがない |
 | Meta Bind（mProjectsCode/obsidian-meta-bind-plugin） | 採用 | 最新 1.5.1（2026-06-16）、stars 約 1,036 | 承認・却下ボタン、理由の入力欄、状態の表示。frontmatter に結び付いた入力欄とボタンが作れる |
+| JS Engine（mProjectsCode/obsidian-js-engine-plugin） | 採用 | Meta Bind と同じ作者。実機確認 2026-12-19 | スレッドの「送る」（`submit_seq` の加算）と「既読にする」（現在時刻）のボタンは Meta Bind の JavaScript 式評価を使うため必須。無いとボタン実行時に `plugin js-engine is required` で失敗する。Meta Bind 設定の JavaScript 有効化も必要 |
 | Tasks（obsidian-tasks-group/obsidian-tasks） | 採用 | 最新 8.7.0（2026-11-25）、stars 約 4,153、直近の push 2026-12-08 | 期限と次の行動の表示（`今日.md`） |
 | Templater（SilentVoid13/Templater） | 採用 | 最新 2.27.0（2026-11-09）、stars 約 5,451 | 依頼ノート・続き依頼のテンプレート |
 | QuickAdd（chhoumann/quickadd） | 採用 | 最新 2.35.0（2026-12-12）、stars 約 2,423 | 依頼を 1 操作で作る入口 |
@@ -274,7 +275,7 @@ Homepage と Commander は、`今日.md` のホーム画面化（[§7.7](#77-今
 | プロパティ型（`types.json`） | 日時（`updated_at` など）、チェックボックス（`seen`・`pinned`・`submit`・`followup`）、数値（`revision`・`submit_seq` など）。未定義の名前だけ |
 | ブックマーク（`bookmarks.json`） | 「今日（goalie）」（`今日.md`）と「判定待ち（goalie）」（`ideas.base`） |
 
-**プラグインが無い場合の動き**: Bases はコア機能なので一覧は常に使える。Meta Bind が無ければボタンの代わりに Obsidian のプロパティ欄で `decision` を選ぶ。Templater・QuickAdd が無ければ、`templates/` のノートを複製して `request_id` を手で埋める。どの場合も、goalie が読むのは frontmatter の値だけなので、判定と依頼の意味は変わらない。
+**プラグインが無い場合の動き**: Bases はコア機能なので一覧は常に使える。Meta Bind が無ければボタンの代わりに Obsidian のプロパティ欄で `decision` を選ぶ。JS Engine が無ければスレッドの「送る」「既読にする」だけが失敗するので、`submit_seq` を手で1増やす。Templater・QuickAdd が無ければ、`templates/` のノートを複製して `request_id` を手で埋める。どの場合も、goalie が読むのは frontmatter の値だけなので、判定と依頼の意味は変わらない。
 
 プラグインの値は採用時点のもの。年に 1 回、または不具合が出たときに同じ観点で見直し、保守が止まったものは代わりの手段（プロパティ欄での直接編集）に戻す。
 
