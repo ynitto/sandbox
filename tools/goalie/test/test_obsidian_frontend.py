@@ -83,10 +83,43 @@ class VaultTests(unittest.TestCase):
         self.assertFalse((settings / "bookmarks.json").exists())
         home.rmdir()
         ob.install(self.ws, vault)
-        edited = home.read_bytes() + b"\nmy notes"
+        current = home.read_bytes()
+        edited = current + b"\nmy notes"
         home.write_bytes(edited)
+        self.assertTrue(any("今日.md" in w for w in ob.doctor(self.ws)))
+        self.assertEqual(ob.install(self.ws, vault)["updated"], ["今日.md"])
+        self.assertEqual(home.read_bytes(), current)
+        self.assertEqual(home.with_name("今日.md.bak").read_bytes(), edited)
+
+    def test_stale_templates_are_refreshed_with_backup(self):
+        vault, _ = self.settings_vault()
         ob.install(self.ws, vault)
-        self.assertEqual(home.read_bytes(), edited)
+        base = vault / "agent"
+        thread = base / "templates/スレッド.md"
+        current = thread.read_bytes()
+        note = base / "threads/会話.md"
+        note.write_bytes(b"old thread note\n")
+        old = b"---\nbutton: meta-bind\n---\n"
+        thread.write_bytes(old)
+        crlf = base / "requests.base"
+        crlf.write_bytes(crlf.read_bytes().replace(b"\n", b"\r\n"))
+        result = ob.install(self.ws, vault)
+        self.assertEqual(result["updated"], ["templates/スレッド.md"])
+        self.assertEqual(thread.read_bytes(), current)
+        self.assertEqual(thread.with_name("スレッド.md.bak").read_bytes(), old)
+        self.assertEqual(note.read_bytes(), b"old thread note\n")
+        self.assertFalse(crlf.with_name("requests.base.bak").exists())
+        self.assertEqual(list(base.rglob("*.tmp")), [])
+        self.assertEqual(ob.install(self.ws, vault)["updated"], [])
+
+        # 退避先が既にあれば、上書きも差し替えもせずに結果表示で知らせる。
+        thread.write_bytes(b"second edit\n")
+        result = ob.install(self.ws, vault)
+        self.assertEqual(result["updated"], [])
+        self.assertTrue(any("スレッド.md.bak" in s for s in result["skipped"]))
+        self.assertTrue(any("スレッド.md.bak" in w for w in result["warnings"]))
+        self.assertEqual(thread.read_bytes(), b"second edit\n")
+        self.assertEqual(thread.with_name("スレッド.md.bak").read_bytes(), old)
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "requires FIFO support")
     def test_special_settings_are_skipped(self):

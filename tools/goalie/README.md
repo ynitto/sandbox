@@ -29,6 +29,8 @@ Dagu（毎分）
 
 パーソナルエージェントの初期設定はリポジトリのルートで `python tools/goalie/setup_wizard.py --stay 0` を実行します。
 使う設定を 1 画面で確認し、Enter で受け箱やローカル設定を用意します。同期先と Dagu の DAG フォルダは自動検出し、人が行う作業は最後に一覧で表示します。`--check` と `--dry-run` ではファイルを変更しません。
+ウィザードを再実行すると、ウィザードが配置した goalie のモジュールと `setup_assets/` のファイルのうち、リポジトリ側と内容が違うものを新しい内容に置き換え、置き換えたファイルを表示します。`--check` と `--dry-run` では、置き換えが必要なファイルを表示するだけです。
+`--goalie-path` などで選んだ既存の goalie と、リポジトリの `tools/goalie` から直接使っている場合は置き換えません。シンボリックリンクのファイルも置き換えません。Obsidian の `agent/` の雛形も、古い内容を `.bak` に退避してから更新します（後述の「ローカル Vault で判定・依頼・相談する」）。
 Obsidian の vault をアプリ設定から自動検出し、確認画面では番号で選択できます。`--yes` は開いている vault を優先します（該当がなければ一覧の先頭）。vault が見つからない場合は、未設定のスキルにフォルダストアを使います。
 `--obsidian-vault PATH` で接続先を指定でき、`--no-obsidian` で自動検出を無効にできます。新規設定での書き込み先は vault 内の `llm-wiki/` で、`--obsidian-wiki-dir` で変更できます。Copilot と Kiro のレジストリに不足分を補い、既存の `backend=folder` は保持します。
 詳しくは[初期設定ウィザード](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。
@@ -658,7 +660,10 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
 ### ローカル Vault で判定・依頼・相談する
 
 wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault に `agent/` を用意します。
-雛形は `tools/goalie/setup_assets/obsidian-agent/` に同梱したもの（[サンプル](../../docs/guides/personal-agent/obsidian-frontend/agent/) と同じ内容）から不足分だけをコピーします。
+雛形は `tools/goalie/setup_assets/obsidian-agent/` に同梱したもの（[サンプル](../../docs/guides/personal-agent/obsidian-frontend/agent/) と同じ内容）から、不足分をコピーします。
+同梱版と内容が違う雛形（`agent/` 直下の `.base`・`今日.md` と `agent/templates/` の 4 つ）は、古い内容を同じフォルダの `<名前>.bak` に退避してから新しい雛形に差し替えます。
+`.bak` が既にあるときは退避先を上書きせず、その雛形も差し替えずに結果へ表示します。`.bak` を確かめて片付けてから再実行してください。
+`requests/` や `threads/` などに書いたノートは変更しません。
 `.obsidian/` がある場合は既存設定を優先し、プロパティ型と「今日」「判定待ち」のブックマークを補います。
 導入済みのプラグインに限り、QuickAdd の「依頼を書く」「スレッドを始める」と空いているホットキー
 （順に Mod+Alt+R、Mod+Alt+T）、Templater のテンプレートフォルダと依頼・スレッドの割当を追加します。

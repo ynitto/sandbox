@@ -247,14 +247,48 @@ def install(hub, vault):
             raise ValueError(f"雛形と同名の通常ファイル以外の項目があります {name}")
     for name in FOLDERS:
         (base / name).mkdir(parents=True, exist_ok=True)
+    updated, kept = [], []
     for name in FILES:
         path = base / name
+        content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
         if not path.exists():
-            content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
             with path.open("x", encoding="utf-8", newline="\n") as stream:
                 stream.write(content)
+        elif not template_matches(path, content):
+            (updated if refresh_template(path, content) else kept).append(name)
     save(hub / CONFIG, config)
-    return vault_settings(base, write=True)
+    result = vault_settings(base, write=True)
+    result["updated"] = updated
+    for name in kept:
+        message = f"雛形 {name}（{name}.bak が既にあるため更新せず。退避先を片付けて再実行）"
+        result["skipped"].append(message)
+        result["warnings"].append(message)
+    return result
+
+
+def template_matches(path, content):
+    try:
+        return path.read_text(encoding="utf-8-sig") == content
+    except UnicodeDecodeError:
+        return False
+
+
+def refresh_template(path, content):
+    """古い雛形を同じフォルダの .bak へ退避してから差し替える。退避先が既にあれば何もしない。"""
+    backup = path.with_name(path.name + ".bak")
+    try:
+        with backup.open("xb") as stream:
+            stream.write(path.read_bytes())
+    except FileExistsError:
+        return False
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(content)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return True
 
 
 def doctor(hub):
@@ -266,8 +300,10 @@ def doctor(hub):
         with tempfile.NamedTemporaryFile(dir=base / name):
             pass
     warnings = vault_settings(base, write=False)["warnings"]
-    if "feed.base#新着" not in (base / "今日.md").read_text(encoding="utf-8"):
-        warnings.append("今日.md が旧形式です（ホーム画面化は新規配置分のみ。手編集が無ければ削除して再実行）")
+    for name in FILES:
+        content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
+        if not template_matches(base / name, content):
+            warnings.append(f"雛形 {name} が同梱版と違います（初期設定の再実行で {name}.bak に退避して更新）")
     return warnings
 
 

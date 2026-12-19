@@ -5085,7 +5085,12 @@ def cmd_obsidian(args):
     hub = Path(args.dir).expanduser().resolve()
     try:
         if args.vault:
-            obsidian_frontend.install(hub, Path(args.vault).expanduser().resolve())
+            result = obsidian_frontend.install(hub, Path(args.vault).expanduser().resolve())
+            for name in result["updated"]:
+                print(f"obsidian: 雛形を更新しました {name}（古い内容は {name}.bak）", file=sys.stderr)
+            for message in result["skipped"]:
+                if message.startswith("雛形 "):
+                    print(f"obsidian: {message}", file=sys.stderr)
         obsidian_frontend.sync(hub, sys.modules[__name__], args.settle_sec)
         return 0
     except (ValueError, OSError) as error:

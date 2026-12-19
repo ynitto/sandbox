@@ -248,6 +248,24 @@ def copy_missing(source: Path, destination: Path) -> bool:
     return True
 
 
+def same_bytes(source: Path, destination: Path) -> bool:
+    try:
+        return destination.read_bytes() == source.read_bytes()
+    except OSError:
+        return False
+
+
+def replace_copy(source: Path, destination: Path) -> None:
+    """稼働中の goalie が書きかけを読まないよう、別名へ書き終えてから置き換える。"""
+    temporary = destination.with_name(f"{destination.name}.{os.getpid()}.tmp")
+    try:
+        with source.open("rb") as original, temporary.open("xb") as output:
+            shutil.copyfileobj(original, output)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def require_sources(label: str, paths, remedy: str) -> None:
     """コピー元・実行元となる他ツールのファイルが揃っているかを事前に確かめる。"""
     missing = [path for path in paths if not path.exists()]
@@ -894,9 +912,26 @@ class Wizard:
         assets = HERE / "setup_assets"
         if assets.is_symlink() or not assets.is_dir():
             raise ValueError(f"コピー元の setup_assets フォルダを確認してください ({assets})")
+        # ウィザードが配置したコピーだけを、コピー元と違えば更新する。利用者が選んだ既存の goalie や、
+        # リポジトリ内で直接実行しているとき（コピー元と同じフォルダ）は触らない。
+        refresh = self.install_goalie and directory.resolve() != HERE
+
+        def refreshed(source: Path, target: Path, label: str) -> bool:
+            """配置済みのファイルがコピー元と違えば更新する（read_only では予定だけ記録する）。"""
+            if not refresh or target.is_symlink() or same_bytes(source, target):
+                return False
+            if self.read_only:
+                missing.append(target)
+                self.note(f"{label}を新しい内容に更新します ({target})。")
+            else:
+                replace_copy(source, target)
+                self.note(f"{label}を新しい内容に更新しました ({target})。")
+            return True
+
         for module in modules:
             if module.is_file():
-                self.note(f"既存のモジュールを再利用します ({module})。")
+                if not refreshed(HERE / module.name, module, "モジュール"):
+                    self.note(f"既存のモジュールを再利用します ({module})。")
             elif self.read_only:
                 self.note(f"モジュールをコピーします ({module})。")
             else:
@@ -911,7 +946,11 @@ class Wizard:
                 for child in sorted(source.iterdir()):
                     if not child.is_symlink() and child.name != "__pycache__":
                         copy_assets(child, target / child.name)
-            elif source.is_file() and source.suffix != ".pyc" and not target.is_file():
+            elif not source.is_file() or source.suffix == ".pyc":
+                return
+            elif target.is_file():
+                refreshed(source, target, "初期設定用ファイル")
+            else:
                 if self.read_only:
                     missing.append(target)
                     self.note(f"初期設定用ファイルをコピーします ({target})。")
@@ -1327,6 +1366,7 @@ class Wizard:
             if not preview:
                 import obsidian_frontend
                 result = obsidian_frontend.install(self.hub, vault)
+                self.note("Obsidian 雛形の更新（古い内容は .bak に退避） " + ("、".join(result["updated"]) or "なし"))
                 self.note("Obsidian 設定の追加 " + ("、".join(result["written"]) or "なし"))
                 self.note("Obsidian 設定のスキップ " + ("、".join(result["skipped"]) or "なし"))
             defaults["obsidian-use"] = {"vault": str(vault), "vault_name": vault.name, "wiki_dir": wiki_dir}
