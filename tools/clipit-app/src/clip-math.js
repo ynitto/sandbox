@@ -188,7 +188,7 @@ function analyzeClipboardMath(text, requestedHeader) {
   // Preserve dates and phone numbers as ordinary clips rather than minus expressions.
   if (!/[\r\n\t]/.test(trimmed) && trimmed.length <= 500) {
     const expression = trimmed.normalize("NFKC");
-    if (!/^\d{2,4}[-/]\d{1,2}[-/]\d{1,4}$/.test(expression) &&
+    if (!/^pi$/i.test(expression) && !/^\d{2,4}[-/]\d{1,2}[-/]\d{1,4}$/.test(expression) &&
         !/^0\d{1,3}-\d{1,4}-\d{3,4}$/.test(expression)) {
       try {
         return { kind: "expression", expression, value: evaluateForDisplay(expression) };

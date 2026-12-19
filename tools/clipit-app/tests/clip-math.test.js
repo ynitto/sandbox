@@ -105,3 +105,11 @@ test("line sampling retains bucket extrema when distinct values round to the sam
   assert.deepEqual(line.filter(({ i }) => i === 29 || i === 30).map(({ i, y }) => [i, y]),
     [[29, 0.5], [30, 0.5]]);
 });
+
+test("pasted scientific expressions go directly to the calculator", () => {
+  assert.deepEqual(analyzeClipboardMath("ｓｑｒｔ（８１）＋２＾３"), {
+    kind: "expression", expression: "sqrt(81)+2^3", value: "17",
+  });
+  assert.equal(analyzeClipboardMath("pi"), null);
+  assert.equal(analyzeClipboardMath("sqrt(-9)"), null);
+});

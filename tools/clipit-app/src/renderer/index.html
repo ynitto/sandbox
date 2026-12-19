@@ -7,6 +7,7 @@
   <title>ClipIt</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="stat-chart.js"></script>
+  <script defer src="../calc-functions.js"></script>
   <script defer src="../html-markdown.js"></script>
   <script defer src="../paths.js"></script>
   <script defer src="../one-step-text.js"></script>
@@ -131,6 +132,12 @@
       </div>
       <form id="calc-form" class="row">
         <input id="expression" class="grow" placeholder="例  1,500 × 1.1" aria-label="式" autocomplete="off">
+        <button id="calc-functions-button" type="button" popovertarget="calc-functions">関数 ▾</button>
+        <div id="calc-functions" class="popover" popover role="group" aria-label="使える式">
+          <strong>使える式</strong>
+          <small>三角関数はラジアン。四則演算・括弧・% も使えます。</small>
+          <div id="calc-function-list"></div>
+        </div>
         <button id="copy-answer" class="primary" title="Enter">答えをコピー</button>
         <button id="copy-equation" type="button" title="Shift+Enter">式ごとコピー</button>
       </form>
