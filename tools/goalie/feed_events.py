@@ -159,6 +159,12 @@ def item_time(item: dict) -> float:
         return 0.0
 
 
+def body_hash(item: dict) -> str:
+    """本文（frontmatter を除く）のハッシュ。計測で、同じ内容が別の出来事になった重複を数えるために使う。"""
+    loaded = intake._read(Path(item["path"]))
+    return sha(intake.parse_frontmatter(loaded[0])[1].strip()) if loaded else ""
+
+
 def due_soon(item: dict, today: dt.date) -> bool:
     try:
         due = dt.date.fromisoformat(item.get("due_at", "")[:10])
@@ -240,7 +246,7 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         if current and current["status"] == OPEN:
             current["identities"].append(ident)
             current["changed"] = True
-            items[ident] = {"hash": item["content_hash"], "event": keys[key], "open": True}
+            items[ident] = {"hash": item["content_hash"], "event": keys[key], "open": True, "body": body_hash(item)}
             continue
         if len(created) >= MAX_NEW_PER_RUN:
             continue   # 記録しないので次の回に出す
@@ -249,9 +255,10 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         events[event_id] = {"key": key, "kind": KIND, "identities": [ident], "status": OPEN,
                             "created": stamp(now), "note": "", "direction": "", "direction_at": "",
                             "direction_expired": False, "recurrence": recurrence_text(recurrence, key),
-                            "propose": {}, "ended_at": ""}
+                            "propose": {}, "ended_at": "", "had_direction": False, "picked_at": "",
+                            "latency_sec": round(max(0.0, now.timestamp() - item_time(item)))}
         keys[key] = event_id
-        items[ident] = {"hash": item["content_hash"], "event": event_id, "open": True}
+        items[ident] = {"hash": item["content_hash"], "event": event_id, "open": True, "body": body_hash(item)}
         recurrence.append({"kind": KIND, "key": key, "at": stamp(now), "dismissed": False})
         created.append(event_id)
     return created
@@ -272,6 +279,8 @@ def refresh(event: dict, members: list[dict], state_items: dict, now: dt.datetim
         if not event["direction"]:
             event["direction_at"] = stamp(now)
         event["direction"] = wanted
+        if wanted:
+            event["had_direction"] = True   # 計測: 方向性あり・なし別の選択率
         if not wanted:
             event["direction_at"] = ""
     since = parse_time(event.get("direction_at", ""))
@@ -552,7 +561,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         event, f = events[event_id], note.fields
         p = event["propose"]
         if f.get("dismiss") == "true" and event["status"] == OPEN and p.get("status") not in (WORKING, READY):
-            event.update(status=DISMISSED, ended_at=stamp(now), direction="", direction_at="")
+            event.update(status=DISMISSED, ended_at=stamp(now), direction="", direction_at="", dismissed_at=stamp(now))
             event["propose"] = {}
             for row in recurrence:
                 if row.get("key") == event["key"] and row.get("at") == event["created"]:
@@ -561,6 +570,8 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         if f.get("propose") == "true":
             resets.setdefault(event_id, {})["propose"] = False
             text = ob.safe(f.get("propose_note", "")).replace("\n", " ").strip()[:MAX_NOTE]
+            if event["status"] != DISMISSED and not event.get("picked_at"):
+                event["picked_at"] = stamp(now)   # 計測: 選ばれた出来事
             if event["status"] == DISMISSED:
                 logs.setdefault(event_id, []).append("見送り済みのため提案は作らない")
             elif p.get("status") == WORKING:
@@ -603,6 +614,10 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     prune(state, now)
     ob.save(hub / STATE, state)
     ob.save(hub / RECURRENCE, {"version": 1, "entries": recurrence})
+    try:
+        write_stats_note(hub, g, base, now)
+    except (OSError, ValueError) as exc:
+        print(f"obsidian: フィードの計測を書けません: {exc}", file=sys.stderr)
 
 
 def prune(state: dict, now: dt.datetime) -> None:
@@ -643,3 +658,137 @@ def link(hub: Path, g, base: Path, config: dict) -> None:
             changed = True
     if changed:
         ob.save(hub / STATE, state)
+
+
+# ---------------------------------------------------------------- 計測（段階 2・3 の判断に使う）
+
+STATS_DAYS = 7
+STATS_NOTE = Path("feed") / "計測.md"
+
+
+def _percent(part: int, whole: int) -> str:
+    return f"{round(100 * part / whole)}%（{part}/{whole}）" if whole else "-"
+
+
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    values = sorted(values)
+    middle = len(values) // 2
+    return values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2
+
+
+def stats(hub: Path, now: dt.datetime | None = None, days: int = STATS_DAYS) -> dict:
+    """ローカルの状態だけから集計する。本文・題・方向性の文面は使わない。
+
+    - 表示までの時間: 元のメモの更新から出来事ノートを作るまで（作った出来事ごと）
+    - 選択率: 期間内に作った出来事のうち、提案を作る・見送る・放置の割合（方向性あり・なし別）
+    - 重複: 同じ内容（本文のハッシュ）の項目が別々の出来事になった数
+    - 承認率: 期間内にフィードから入った提案の承認・却下・判定待ち
+    """
+    import discovery
+    now = now or dt.datetime.now().astimezone()
+    since = now - dt.timedelta(days=days)
+    state = load(Path(hub))
+    recent = {}
+    for event_id, event in state["events"].items():
+        created = parse_time(event.get("created", ""))
+        if created and created >= since:
+            recent[event_id] = event
+    latency = [float(e["latency_sec"]) for e in recent.values() if isinstance(e.get("latency_sec"), (int, float))]
+    groups = {}
+    for name, flag in (("with_direction", True), ("without_direction", False)):
+        rows = [e for e in recent.values() if bool(e.get("had_direction")) is flag]
+        picked = sum(1 for e in rows if e.get("picked_at"))
+        dismissed = sum(1 for e in rows if not e.get("picked_at") and e.get("status") == DISMISSED)
+        groups[name] = {"events": len(rows), "picked": picked, "dismissed": dismissed,
+                        "ignored": len(rows) - picked - dismissed}
+    by_hash = {}
+    for ident, item in state["items"].items():
+        if item.get("event") in recent and item.get("body"):
+            by_hash.setdefault(item["body"], set()).add(item["event"])
+    duplicates = sum(len(events) - 1 for events in by_hash.values() if len(events) > 1)
+    decisions = {"approved": 0, "rejected": 0, "pending": 0}
+    folder = discovery.index_dir(Path(hub)) / "proposals"
+    for path in sorted(folder.glob("pf*.json")) if folder.is_dir() else []:
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        received = parse_time(row.get("received_at", "")) if isinstance(row, dict) else None
+        if row.get("origin") == "feed" and received and received >= since and row.get("status") in decisions:
+            decisions[row["status"]] += 1
+    median = _median(latency)
+    return {"days": days, "since": stamp(since), "events": len(recent),
+            "latency_median_sec": median, "latency_max_sec": max(latency) if latency else None,
+            "selection": groups, "duplicates": duplicates, "proposals": decisions}
+
+
+def _duration(seconds: float | None) -> str:
+    if seconds is None:
+        return "-"
+    if seconds < 3600:
+        return f"{round(seconds / 60)} 分"
+    return f"{seconds / 3600:.1f} 時間"
+
+
+def _rate(group: dict) -> str:
+    return _percent(group["picked"], group["events"])
+
+
+def summary_line(data: dict) -> str:
+    p = data["proposals"]
+    return (f"直近 {data['days']} 日: 出来事 {data['events']} 件・表示まで中央値 {_duration(data['latency_median_sec'])}"
+            f"・選択率 方向性あり {_rate(data['selection']['with_direction'])} / なし {_rate(data['selection']['without_direction'])}"
+            f"・重複 {data['duplicates']} 件・承認率 {_percent(p['approved'], p['approved'] + p['rejected'])}")
+
+
+def describe_stats(data: dict) -> str:
+    out = [f"フィードの計測（直近 {data['days']} 日、{data['since'][:10]} 以降に作った出来事 {data['events']} 件）",
+           f"- 取り込みから表示まで: 中央値 {_duration(data['latency_median_sec'])}・最大 {_duration(data['latency_max_sec'])}"]
+    for name, label in (("with_direction", "方向性あり"), ("without_direction", "方向性なし")):
+        g = data["selection"][name]
+        out.append(f"- {label}: {g['events']} 件。提案を作る {_percent(g['picked'], g['events'])}・"
+                   f"見送る {_percent(g['dismissed'], g['events'])}・放置 {_percent(g['ignored'], g['events'])}")
+    p = data["proposals"]
+    out.append(f"- 同じ内容が別の出来事になった重複: {data['duplicates']} 件")
+    out.append(f"- フィードから作った提案: 承認 {p['approved']}・却下 {p['rejected']}・判定待ち {p['pending']}"
+               f"（承認率 {_percent(p['approved'], p['approved'] + p['rejected'])}）")
+    return "\n".join(out)
+
+
+def write_stats_note(hub: Path, g, base: Path, now: dt.datetime) -> None:
+    """今日.md に埋め込む 1 行の要約（feed.base の「計測」）。数字だけで、本文や題は書かない。"""
+    line = summary_line(stats(hub, now))
+    path = base / STATS_NOTE
+    if not path.exists():
+        ob.create(path, dict(note_type="goalie-feed-stats", summary=line, updated_at=stamp(now)),
+                  "%% goalie が毎分の巡回で書き換えます。詳しくは feed_events.py stats。 %%")
+        return
+    note = ob.Note(path)
+    if note.fields.get("summary") != line:
+        note.update(dict(summary=line))
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description="出来事のフィードの計測を表示する（段階 2・3 の判断に使う）")
+    parser.add_argument("--dir", required=True, help="ハブのフォルダ")
+    commands = parser.add_subparsers(dest="command", required=True)
+    show = commands.add_parser("stats", help="直近の表示までの時間・選択率・重複・承認率を表示する")
+    show.add_argument("--days", type=int, default=STATS_DAYS, help=f"集計する日数（既定 {STATS_DAYS}）")
+    show.add_argument("--json", action="store_true", help="JSON で表示")
+    args = parser.parse_args(argv)
+    try:
+        if not 1 <= args.days <= 90:
+            raise ValueError("--days は 1〜90 で指定してください")
+        data = stats(Path(args.dir), days=args.days)
+        print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else describe_stats(data))
+        return 0
+    except (OSError, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

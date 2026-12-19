@@ -1,6 +1,7 @@
 filters:
   or:
     - 'note_type == "goalie-feed"'
+    - 'note_type == "goalie-feed-stats"'
     - 'note_type == "goalie-proposal"'
     - 'note_type == "goalie-request" && file.inFolder("agent/requests")'
     - 'note_type == "goalie-thread" && file.inFolder("agent/threads")'
@@ -36,7 +37,7 @@ views:
       and:
         - 'if(note_type == "goalie-thread", if(replied_at, if(seen_at, date(replied_at) > date(seen_at), true), false), seen != true)'
         - '(now() - formula.when).days <= 14'
-        - 'category != "出来事"'
+        - 'category != "出来事" && note_type != "goalie-feed-stats"'
     sort:
       - property: formula.when
         direction: DESC
@@ -104,8 +105,19 @@ views:
       - summary
       - status
       - formula.when
+  - type: table
+    name: "計測"
+    filters:
+      and:
+        - 'note_type == "goalie-feed-stats"'
+    order:
+      - summary
+      - updated_at
   - type: cards
     name: "すべて"
+    filters:
+      and:
+        - 'note_type != "goalie-feed-stats"'
     groupBy:
       property: formula.kind_label
       direction: ASC
