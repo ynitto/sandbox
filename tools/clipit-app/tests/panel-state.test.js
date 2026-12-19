@@ -50,6 +50,7 @@ for (const available of [true, false]) {
     const openedFiles = [];
     let visible = false;
     let committedText;
+    let bounds;
     let tooltip;
     let menu;
     let hotkey;
@@ -112,7 +113,7 @@ for (const available of [true, false]) {
           async loadFile() {}
           isFocused() { return false; }
           isVisible() { return panel === this ? visible : this.shown; }
-          setBounds() {}
+          setBounds(next) { bounds = next; }
           getBounds() { return display.workArea; }
           show() {
             if (panel === this) visible = true;
@@ -357,6 +358,39 @@ for (const available of [true, false]) {
         assert.equal((await api.getState()).clips[0].id, id);
       }
       assert.match((await api.paste(first.id, { ids: [first.id, image.id] })).error, /テキストだけ/);
+    });
+
+    if (available) await t.test("the clipboard mode is saved and used at automatic and manual show", async () => {
+      const originalOnCopy = (await api.getState()).onCopy;
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(await api.getHistoryMode(), "normal");
+      assert.equal(await api.saveHistoryMode("minimal"), "minimal");
+      assert.equal(new Store(path.join(dir, "data")).historyMode, "minimal");
+      assert.equal((await api.saveHistoryMode("other")).ok, false);
+
+      const originalInactiveShows = inactiveShows;
+      await api.saveOnCopy("show");
+      visible = false;
+      text = "最小で自動表示";
+      poll();
+      await settle();
+      assert.equal(visible, true);
+      assert.deepEqual([bounds.width, bounds.height], [520, 188]);
+      await api.setExpanded("expanded");
+      assert.deepEqual([bounds.width, bounds.height], [1100, 408]);
+      assert.equal(await api.getHistoryMode(), "minimal");
+
+      visible = false;
+      hotkey();
+      await settle();
+      assert.deepEqual([bounds.width, bounds.height], [520, 188]);
+      assert.equal(await api.saveHistoryMode("normal"), "normal");
+      await api.saveOnCopy(originalOnCopy);
+      visible = false;
+      hotkey();
+      await settle();
+      assert.deepEqual([bounds.width, bounds.height], [1100, 224]);
+      inactiveShows = originalInactiveShows;
     });
 
     if (available) await t.test("only web links are opened", async () => {

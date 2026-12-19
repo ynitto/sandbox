@@ -73,6 +73,15 @@ class Store {
     this.onCopy = ON_COPY.includes(data.onCopy) ? data.onCopy : "none";
     this.autoHideSeconds = AUTO_HIDE_SECONDS.includes(data.autoHideSeconds) ? data.autoHideSeconds : 0;
     this.shortcuts = normalizeShortcuts(data.shortcuts);
+    // UI preference, independent of the clipboard data and its recovery.
+    this.historyMode = "normal";
+    try {
+      if (fs.readFileSync(path.join(this.directory, "history-mode"), "utf8") === "minimal") {
+        this.historyMode = "minimal";
+      }
+    } catch {
+      // Missing or unreadable preferences keep the existing normal layout.
+    }
   }
 
   #save(clips, notes = this.notes, prompts = this.prompts, expireDays = this.expireDays,
@@ -210,6 +219,19 @@ class Store {
       throw new Error("このキーは使えません。");
     }
     this.#save(this.clips, this.notes, this.prompts, this.expireDays, { shortcuts: normalized });
+  }
+
+  saveHistoryMode(historyMode) {
+    if (historyMode !== "normal" && historyMode !== "minimal") throw new Error("一覧の表示形式が無効です。");
+    if (historyMode === this.historyMode) return;
+    const temporary = path.join(this.directory, `.${randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temporary, historyMode, "utf8");
+      this.#renameWithRetry(temporary, path.join(this.directory, "history-mode"));
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+    this.historyMode = historyMode;
   }
 
   // Returns whether anything was deleted. Pinned copies never expire.

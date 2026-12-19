@@ -49,6 +49,8 @@ contextBridge.exposeInMainWorld("clipit", {
   formatOutput: (text, format, command) => ipcRenderer.invoke("tools:format", { text, format, command }),
   copyOutput: (text) => ipcRenderer.invoke("tools:copy", { text }),
   hide: () => ipcRenderer.invoke("panel:hide"),
+  getHistoryMode: () => ipcRenderer.invoke("panel:get-history-mode"),
+  saveHistoryMode: (mode) => ipcRenderer.invoke("panel:history-mode", { mode }),
   setExpanded: (value) => ipcRenderer.invoke("panel:expanded", { value }),
   setKeepOpen: (value) => ipcRenderer.invoke("panel:keep-open", { value }),
   onClipsChanged: (callback) => {

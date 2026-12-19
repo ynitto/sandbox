@@ -7,7 +7,7 @@ const VIEW_NAMES = {
   calc: "電卓・集計", tools: "データ生成・変換", "edit-text": "テキストを編集", settings: "設定", compare: "2件を比べる",
   "bug-report": "不具合報告の下書き",
 };
-const POPOVERS = ["workspaces", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
+const POPOVERS = ["workspaces", "minimal-actions", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
 const historyList = byId("clips");
 const details = byId("details");
 const preview = byId("preview");
@@ -26,6 +26,8 @@ let lastEdit = JSON.parse(localStorage.getItem("last-edit") ?? "null");
 let editingId = null;
 let savingNotes = false;
 let activeView = "history";
+let historyMode = "normal";
+let savingHistoryMode = false;
 let backView = "history";
 let tools = [];
 let tool = null;
@@ -96,7 +98,8 @@ function closePopover(id) {
 for (const id of POPOVERS) {
   byId(id).addEventListener("click", (event) => {
     // Removing a prompt leaves the menu open; every other button finishes the job.
-    if (event.target.closest("button:not(.remove-prompt)")) closePopover(id);
+    const button = event.target.closest("button:not(.remove-prompt)");
+    if (button && !(id === "minimal-actions" && button.hasAttribute("popovertarget"))) closePopover(id);
   }, { capture: true });
 }
 
@@ -131,7 +134,7 @@ function selectView(id, back = "history", focus = true) {
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== panel;
   byId("view-title").textContent = VIEW_NAMES[id];
   byId("back").hidden = history;
-  byId("workspaces-button").hidden = !history;
+  byId("workspaces-button").hidden = byId("history-mode").hidden = !history;
   byId("back").title = VIEW_NAMES[back] + "に戻る（Esc）";
   byId("tools").classList.toggle("text-editor", editing);
   byId("tool-picker").hidden = byId("tool-list").hidden = editing;
@@ -148,10 +151,48 @@ function selectView(id, back = "history", focus = true) {
 
 function updatePanelSize() {
   // The calculator needs less room than the table statistics and the other tools.
-  const size = activeView === "history" ? (details.hidden ? "compact" : "expanded") :
+  const size = activeView === "history" ? (details.hidden ? (historyMode === "minimal" ? "minimal" : "compact") : "expanded") :
     activeView === "settings" ? "compact" : activeView === "calc" && byId("table-stats").hidden ? "medium" : "expanded";
   void perform(() => request(api.setExpanded(size)))();
 }
+
+// Move the same buttons, not copies, so the available actions and handlers stay in sync.
+const minimalActions = byId("minimal-actions");
+const actionAnchors = [
+  ...byId("quick-actions").querySelectorAll(":scope > button:not(#paste-clip, #edit-clip, #clip-more-button, #minimal-actions-button)"),
+  ...byId("clip-more").querySelectorAll(":scope > button"),
+].map((button) => {
+  const anchor = document.createComment("action position");
+  button.before(anchor);
+  return { anchor, button };
+});
+
+function showHistoryMode(mode) {
+  historyMode = mode;
+  const minimal = mode === "minimal";
+  document.body.dataset.historyMode = mode;
+  byId("history-mode").ariaPressed = String(minimal);
+  byId("history-mode").textContent = minimal ? "通常" : "最小";
+  byId("history-mode").title = minimal ? "クリップボード一覧を通常の大きさに戻す" : "クリップボード一覧だけを小さく表示";
+  for (const id of ["minimal-actions", "clip-more", "quick-formats", "clean-menu", "prompt-menu"]) closePopover(id);
+  for (const { anchor, button } of actionAnchors) {
+    if (minimal) minimalActions.append(button);
+    else anchor.after(button);
+  }
+  updateActions();
+  if (activeView === "history") updatePanelSize();
+}
+
+byId("history-mode").onclick = perform(async () => {
+  if (savingHistoryMode) return;
+  savingHistoryMode = true;
+  try {
+    const mode = await request(api.saveHistoryMode(historyMode === "minimal" ? "normal" : "minimal"));
+    showHistoryMode(mode);
+  } finally {
+    savingHistoryMode = false;
+  }
+});
 
 byId("back").onclick = () => selectView(backView);
 for (const button of byId("workspaces").querySelectorAll("button[data-view]")) {
@@ -411,6 +452,12 @@ function updateActions() {
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
   byId("ocr").disabled = !isImage || running.has("ocr");
   byId("open-paint").disabled = !isImage;
+  byId("minimal-actions-button").hidden = historyMode !== "minimal" ||
+    !actionAnchors.some(({ button, anchor }) => !button.hidden && !(several && anchor.parentElement === byId("clip-more")));
+  for (const { button, anchor } of actionAnchors) {
+    button.toggleAttribute("data-minimal-unavailable", historyMode === "minimal" &&
+      several && anchor.parentElement === byId("clip-more"));
+  }
 }
 
 function closeTags() {
@@ -1826,11 +1873,17 @@ function revealLatestCopies() {
 }
 
 byId("latest-clips").onclick = revealLatestCopies;
+const modeButton = byId("history-mode");
+modeButton.disabled = true;
+void request(api.getHistoryMode()).then((mode) => {
+  if (mode === "minimal") showHistoryMode(mode);
+}).catch((error) => status(error.message)).finally(() => { modeButton.disabled = false; });
 updateActions();
 api.onClipsChanged(() => { void refresh(); });
 api.onPanelShown((reopening) => {
   selectionCopy.cancel();
   if (reopening && activeView === "bug-report") {
+    updatePanelSize();
     reportBody.focus({ preventScroll: true });
     return;
   }
