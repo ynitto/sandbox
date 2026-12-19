@@ -398,6 +398,69 @@ def render_harvest_dag(hub: Path, goalie: Path, python: Path) -> str:
     return re.sub(pattern, lambda match: replacements[match[0]], template)
 
 
+def fill_template(name: str, replacements: dict[str, str]) -> str:
+    """dags/ の雛形の説明コメントを除き、例の値を実際の値に置き換える。"""
+    template = (DAG_TEMPLATES / name).read_text(encoding="utf-8")
+    template = template[template.index("description:"):]
+    for key in replacements:
+        if key not in template:
+            raise ValueError(f"DAG テンプレート {name} に {key.strip()!r} がありません")
+    pattern = "|".join(re.escape(key) for key in sorted(replacements, key=len, reverse=True))
+    return re.sub(pattern, lambda match: replacements[match[0]], template)
+
+
+def yaml_string(value: str | Path) -> str:
+    return json.dumps(value.as_posix() if isinstance(value, Path) else value, ensure_ascii=False)
+
+
+def split_names(values) -> list[str]:
+    """呼び名・チャンネルの一覧。カンマ（, と 、）で区切り、空と重複を除く。"""
+    if isinstance(values, str):
+        values = [values]
+    names = (part.strip() for value in values for part in re.split(r"[,、]", value))
+    names = list(dict.fromkeys(name for name in names if name))
+    for name in names:
+        # Dagu は引数の $ を環境変数として展開する。
+        if "$" in name or any(ord(char) < 32 for char in name):
+            raise ValueError(f"呼び名とチャンネルに $ と制御文字は使えません ({name!r})")
+    return names
+
+
+def repeated_option(option: str, values) -> str:
+    return "".join(f'        - "{option}"\n        - {yaml_string(value)}\n' for value in values)
+
+
+def render_intake_mark_dag(hub: Path, script: Path, python: Path, names) -> str:
+    """intake-mark.example.yaml から、本人の呼び名で印を付ける DAG を作る。"""
+    if not names:
+        raise ValueError("印付けの DAG には本人の呼び名が必要です")
+    return fill_template("intake-mark.example.yaml", {
+        '"情報インテーク: Copilot で担当・期限・返信待ちの印を付ける（例）"':
+            '"情報インテーク: Copilot で担当・期限・返信待ちの印を付ける"',
+        '  - ME: "山田 太郎"\n': "",
+        '"*/15 * * * *"          # 例。Copilot の定期実行と同じくらいの間隔にする': '"*/15 * * * *"',
+        '        - "--me"\n        - "${ME}"\n': repeated_option("--me", names),
+        '"C:/work/hub"': yaml_string(hub),
+        '"C:/tools/goalie/intake_mark.py"': yaml_string(script),
+        "command: python": "command: " + yaml_string(python),
+    })
+
+
+def render_intake_archive_dag(hub: Path, wiki: Path, script: Path, python: Path, channels) -> str:
+    """intake-archive.example.yaml から DAG を作る。チャンネルが空なら何も写さない。"""
+    return fill_template("intake-archive.example.yaml", {
+        '"情報インテーク: Teams の原文をナレッジ（Wiki の sources）に写す（例）"':
+            '"情報インテーク: Teams の原文をナレッジ（Wiki の sources）に写す"',
+        '  - ALLOW: "teams/general"\n': "",
+        '"*/30 * * * *"          # 例。取り込みの後に回る時刻にする': '"*/30 * * * *"',
+        '        - "--allow"\n        - "${ALLOW}"\n': repeated_option("--allow", channels),
+        '"C:/work/hub"': yaml_string(hub),
+        '"C:/Users/you/MyVault/llm-wiki"': yaml_string(wiki),
+        '"C:/tools/goalie/intake_archive.py"': yaml_string(script),
+        "command: python": "command: " + yaml_string(python),
+    })
+
+
 def discipline_hooks(python: Path, hook: Path, state: Path) -> dict:
     """Copilot アプリのプラグインに置く hooks.json（作法フック）。"""
     hooks = {}
@@ -456,6 +519,8 @@ class Wizard:
         self.lines: list[str] = []
         self.remaining: list[str] = []
         self.picked: dict[str, str | None] = {}
+        self.picked_names: dict[str, list[str]] = {}
+        self.knowledge_wiki: Path | None = None
         self.sources: dict[str, str] = {}
         self.sync_candidates: list[Path] = []
         self.dagu_dags: Path | None = None
@@ -537,6 +602,23 @@ class Wizard:
                 saved = None
         self.intake_candidates = [*([vault / "inbox"] if vault else []), self.root / "info-intake"]
         self.intake_root = self.setting("intake", self.args.intake_dir, self.intake_candidates[0], saved=saved)
+        self.intake_me = self.names("intake_me", self.args.intake_me)
+        self.intake_allow = self.names("intake_allow", self.args.intake_allow)
+
+    def names(self, key: str, explicit) -> list[str]:
+        """呼び名・チャンネルの一覧を、画面での変更、引数、前回の値の順に決める。既定は空。"""
+        saved = self.settings.get(key)
+        for source, value in (("変更", self.picked_names.get(key)), ("引数", explicit), ("前回", saved)):
+            if source == "変更" and key in self.picked_names:
+                self.sources[key] = source
+                return value
+            if isinstance(value, list) and value and all(isinstance(item, str) for item in value):
+                names = split_names(value)
+                if names:
+                    self.sources[key] = source
+                    return names
+        self.sources[key] = ""
+        return []
 
     def known_vault(self) -> Path | None:
         """自動検出は使わず、選択・引数・前回・ハブの Obsidian 設定から vault を知る。"""
@@ -579,6 +661,10 @@ class Wizard:
                 ("Obsidian", vault.as_posix() if vault else "使わない", ""),
                 ("業務係", self.routine_folder.as_posix() if self.routine_folder else "使わない", ""),
                 ("情報インテーク", self.intake_root.as_posix(), self.sources["intake"]),
+                ("印付けの呼び名", ", ".join(self.intake_me) or "未設定（印付けをしない）",
+                 self.sources["intake_me"]),
+                ("原文を写すチャンネル", ", ".join(self.intake_allow) or "未指定（写さない）"
+                 if vault else "Obsidian を使わないため写さない", self.sources["intake_allow"] if vault else ""),
             )
             print("\n設定内容")
             for number, (label, value, source) in enumerate(rows, 1):
@@ -605,8 +691,12 @@ class Wizard:
                 self.pick("routines", "業務係ワークスペース", [self.root / "routines"], "使わない")
             elif answer == "7":
                 self.pick("intake", "情報インテークのルート", self.intake_candidates)
+            elif answer == "8":
+                self.pick_names("intake_me", "本人の呼び名（Teams の表示名・メンション名など）")
+            elif answer == "9":
+                self.pick_names("intake_allow", "原文を写すチャンネル（例 teams/general）")
             else:
-                print("Enter、1 から 7 の番号、q のいずれかを入力してください。")
+                print("Enter、1 から 9 の番号、q のいずれかを入力してください。")
 
     def pick(self, key: str, label: str, candidates=(), none_label: str = "") -> None:
         for number, path in enumerate(candidates, 1):
@@ -624,6 +714,16 @@ class Wizard:
             print("表示された番号かパスを入力してください。")
         elif answer:
             self.picked[key] = answer
+
+    def pick_names(self, key: str, label: str) -> None:
+        answer = input(f"{label}（カンマ区切り、0: 使わない、Enter: 変更しない） > ").strip()
+        if answer == "0":
+            self.picked_names[key] = []
+        elif answer:
+            try:
+                self.picked_names[key] = split_names(answer)
+            except ValueError as error:
+                print(error)
 
     def note_external(self, label: str, path: Path) -> None:
         if not path.resolve().is_relative_to(self.root.resolve()):
@@ -803,12 +903,52 @@ class Wizard:
         except ValueError:
             current = None
 
+        policy = self.hub / "policy.json"
+        enable = bool(self.intake_me) and supports_proposal_sync(self.hub)
+        missing = enable and (policy.is_symlink() or not policy.is_file())
+        pending = False
+        if missing:
+            self.note(f"{policy} が無いため、harvest の情報インテーク（info_intake）は未設定です。", alert=True)
+        elif enable:
+            pending = not self.intake_collector_enabled(read_object(policy))
+            if pending:
+                self.note(f"{policy} の discovery.enabled と discovery.collectors.info_intake.enabled を true にします。"
+                          "印の付いた項目を harvest が提案の材料として拾います。")
+                self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
+        elif self.intake_me:
+            self.note("harvest の情報インテーク（info_intake）は、ハブがワークスペースまたは目標の場合に有効にします。")
+
         def create():
             root.mkdir(parents=True, exist_ok=True)
             if current != root:
                 intake.write_root(self.hub, root)
+            if missing:
+                return "未設定"
+            if pending:
+                with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
+                    data = read_object(policy)
+                    discovery = data.setdefault("discovery", {})
+                    discovery["enabled"] = True
+                    discovery.setdefault("collectors", {}).setdefault("info_intake", {})["enabled"] = True
+                    self.intake_collector_enabled(data)
+                    self.runner.write_export_json(policy, data)
+            return None
 
-        return self.configured("information_intake", str(root), root.is_dir() and current == root, create)
+        ready = root.is_dir() and current == root and not missing and not pending
+        return self.configured("information_intake", str(root), ready, create)
+
+    @staticmethod
+    def intake_collector_enabled(data: dict) -> bool:
+        discovery = data.get("discovery", {})
+        if not isinstance(discovery, dict):
+            raise ValueError("policy.json の discovery はオブジェクトにしてください")
+        collectors = discovery.get("collectors", {})
+        if not isinstance(collectors, dict):
+            raise ValueError("policy.json の discovery.collectors はオブジェクトにしてください")
+        collector = collectors.get("info_intake", {})
+        if not isinstance(collector, dict):
+            raise ValueError("policy.json の discovery.collectors.info_intake はオブジェクトにしてください")
+        return discovery.get("enabled") is True and collector.get("enabled") is True
 
     @property
     def statemachines(self) -> Path:
@@ -1126,6 +1266,7 @@ class Wizard:
         else:
             self.note("ハブがワークスペースまたは目標の場合に goalie-harvest.yaml を生成します。")
             self.note("提案同期と harvest を使うには、ハブをワークスペース化してウィザードを再実行します。")
+        contents.update(self.intake_dags(directory))
         names = "、".join(path.name for path in contents)
         self.note("Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。")
         if directory == self.dagu_dags:
@@ -1148,8 +1289,61 @@ class Wizard:
                 self.generated_file(path, content)
             status = "実行予定" if self.args.dry_run else "未設定"
         else:
+            if not self.read_only:
+                # goalie drift が同じ DAG を作り直せるように、印付けと原文の保管の設定を残す。
+                self.settings["intake_me"] = self.intake_me
+                self.settings["intake_allow"] = self.intake_allow
+                if self.knowledge_wiki is not None:
+                    self.settings["intake_wiki"] = str(self.knowledge_wiki)
+                else:
+                    self.settings.pop("intake_wiki", None)
             status = self.configured("dagu", str(directory), matches and submitted.is_file(), create)
         return status
+
+    def intake_dags(self, directory: Path) -> dict[Path, str]:
+        """情報インテークの印付け（intake-mark）と原文の保管（intake-archive）の DAG。"""
+        contents = {}
+        if not self.intake_me:
+            self.note("印付けの DAG（intake-mark.yaml）は、確認画面の 8 か --intake-me で本人の呼び名を指定すると生成します。")
+        elif not supports_proposal_sync(self.hub):
+            self.note("印付けの DAG（intake-mark.yaml）は、ハブがワークスペースまたは目標の場合に生成します。")
+        else:
+            mark = directory / "intake-mark.yaml"
+            self.note(f"Dagu YAML {mark}（15 分ごと）。呼び名 {', '.join(self.intake_me)} への担当・期限・返信待ちを"
+                      "Copilot が判定し、情報インテークの Markdown に印を付けます。")
+            contents[mark] = render_intake_mark_dag(
+                self.hub, self.goalie_path.with_name("intake_mark.py"), self.python, self.intake_me)
+        wiki = self.knowledge_wiki
+        if wiki is None:
+            self.note("原文の保管の DAG（intake-archive.yaml）は、Obsidian の vault を設定すると生成します。")
+            return contents
+        archive = directory / "intake-archive.yaml"
+        if self.intake_allow:
+            self.note(f"Dagu YAML {archive}（30 分ごと）。チャンネル {', '.join(self.intake_allow)} の原文を"
+                      f" {(wiki / 'sources').as_posix()} にスレッドごとに写します。")
+        else:
+            self.note(f"Dagu YAML {archive}。写すチャンネルが未指定のため、何も写しません。"
+                      "写す場合は確認画面の 9 か --intake-allow で指定します。")
+        contents[archive] = render_intake_archive_dag(
+            self.hub, wiki, self.goalie_path.with_name("intake_archive.py"), self.python, self.intake_allow)
+        return contents
+
+    def resolve_knowledge_wiki(self) -> None:
+        """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""
+        offset = len(self.lines)
+        try:
+            vault = self.select_obsidian_vault()
+            wiki = obsidian_wiki_path(vault, self.args.obsidian_wiki_dir) if vault else None
+        except ValueError:
+            wiki = None
+        # vault の検出結果はスキルのインストールで記録する。
+        del self.lines[offset:]
+        if wiki is not None:
+            intake_root = self.intake_root.resolve()
+            if wiki.resolve().is_relative_to(intake_root) or intake_root.is_relative_to(wiki.resolve()):
+                self.note(f"Wiki {wiki} と情報インテークのルートが重なるため、原文の保管の DAG は生成しません。", alert=True)
+                wiki = None
+        self.knowledge_wiki = wiki
 
     def copilot(self) -> str:
         stay = self.args.stay if self.args.stay is not None else self.settings.get("copilot_stay", 50)
@@ -1693,6 +1887,7 @@ class Wizard:
         else:
             self.resolve_settings()
         self.select_tools()
+        self.resolve_knowledge_wiki()
         self.roots = [str(self.root)]
         self.step("1. 前提チェック", self.prerequisites)
         if self.failed and not self.read_only:
@@ -1786,6 +1981,10 @@ def main() -> int:
     parser.add_argument("--obsidian-wiki-dir", default="llm-wiki", help="vault 内の Wiki フォルダ（既定 llm-wiki）")
     parser.add_argument("--root-dir", help="ローカル設定のルートフォルダ")
     parser.add_argument("--intake-dir", help="情報インテークのルートフォルダ（既定 <vault>/inbox、vault がなければ <ルート>/info-intake）")
+    parser.add_argument("--intake-me", action="append",
+                        help="本人の呼び名（Teams の表示名・メンション名など。複数可）。指定すると印付けの DAG を生成する")
+    parser.add_argument("--intake-allow", action="append",
+                        help="原文を Wiki に写すチャンネル（例 teams/general。複数可）。既定は写さない")
     parser.add_argument("--change-watch-path", help="既存の change-watch 実行ファイルまたは .pyz")
     parser.add_argument("--goalie-path", help="既存の goalie.py またはそのディレクトリ")
     for option in ("hub", "sync-dir", "artifact-dir", "dagu-dir"):

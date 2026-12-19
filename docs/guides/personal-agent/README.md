@@ -16,6 +16,9 @@
   4. Dagu: C:/Users/you/.config/dagu/dags（検出）
   5. Obsidian: C:/Users/you/MyVault
   6. 業務係: 使わない
+  7. 情報インテーク: C:/Users/you/MyVault/inbox（既定）
+  8. 印付けの呼び名: 未設定（印付けをしない）
+  9. 原文を写すチャンネル: 未指定（写さない）
   Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。
 Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 ```
@@ -29,7 +32,7 @@ Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、同期先を指定して `--test-request` を付けると同期 inbox に置きます。
-Dagu YAML の雛形は `tools/goalie/dags/` の `agent-cycle.example.yaml` と `goalie-harvest.example.yaml` で、ウィザードはここから生成します。
+Dagu YAML の雛形は `tools/goalie/dags/` の `agent-cycle.example.yaml`、`goalie-harvest.example.yaml`、`intake-mark.example.yaml`、`intake-archive.example.yaml` で、ウィザードはここから生成します。
 change-watch、作法フック（hookpack）、個人用スキルはリポジトリ内の各ツールからコピーします。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
 検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。
@@ -51,6 +54,9 @@ vault が見つからない場合、未設定のスキルには `<設定ルー�
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
 ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
 情報インテークの保存先は確認画面の 7 または `--intake-dir` で指定できます。ウィザードはルートだけを作成します。
+確認画面の 8 または `--intake-me`（複数指定可）で本人の呼び名（Teams の表示名・メンション名など）を指定すると、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)の `intake-mark.yaml`（15 分ごと）を生成し、ハブの `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にします。呼び名を指定しなければ、どちらも行いません。ハブがワークスペースまたは目標で、`policy.json` がある場合に限ります。
+Obsidian の vault を設定すると、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)の `intake-archive.yaml`（30 分ごと）を生成します。写し先は vault 内の Wiki フォルダ（既定 `llm-wiki/`、`--obsidian-wiki-dir` で変更）です。写すチャンネルは確認画面の 9 または `--intake-allow`（複数指定可）で指定し、指定しなければ何も写しません。
+確認画面の 8 と 9 はカンマ区切りで入力し、`0` で空にします。入力した値は次回も使います。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
