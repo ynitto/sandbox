@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-19T05:05:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-19T16:40:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2620" pageHeight="2280" math="0" shadow="0">
       <root>
@@ -31,6 +31,9 @@
         <mxCell id="dagu" value="&lt;b&gt;Dagu agent-cycle.yaml&lt;/b&gt;&lt;br&gt;毎分起動" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="1080" y="60" width="320" height="80" as="geometry" />
         </mxCell>
+        <mxCell id="intake-mark" value="&lt;b&gt;候補作成バッチ（Dagu 15分）&lt;/b&gt;&lt;br&gt;Copilotの判定で&lt;br&gt;担当・期限・返信待ちの印" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="local">
+          <mxGeometry x="1550" y="60" width="320" height="80" as="geometry" />
+        </mxCell>
         <mxCell id="dagu-harvest" value="&lt;b&gt;Dagu harvest DAG&lt;/b&gt;&lt;br&gt;毎朝起動" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="2080" y="60" width="320" height="80" as="geometry" />
         </mxCell>
@@ -43,13 +46,13 @@
         <mxCell id="goalie" value="&lt;b&gt;goalie work&lt;/b&gt;&lt;br&gt;タスク管理" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1080" y="250" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="info-intake" value="&lt;b&gt;情報インテークのルート&lt;/b&gt;&lt;br&gt;変更可・既定はVaultのinbox" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="info-intake" value="&lt;b&gt;情報インテークのルート&lt;/b&gt;&lt;br&gt;TeamsなどのMarkdown&lt;br&gt;既定はVaultのinbox" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1550" y="250" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="discovery" value="&lt;b&gt;goalie harvest&lt;/b&gt;&lt;br&gt;未回答・期限・滞留を検出" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="2080" y="250" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="vault" value="&lt;b&gt;Vault agent/ ノート&lt;/b&gt;&lt;br&gt;提案・フィード・依頼・相談" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="vault" value="&lt;b&gt;Vault agent/ ノート&lt;/b&gt;&lt;br&gt;提案(ideas)・フィード・依頼・相談" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="50" y="480" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="goalie-obsidian" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;Vault同期・判定取り込み" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
@@ -137,7 +140,7 @@
           </mxGeometry>
         </mxCell>
         <mxCell id="e7" value="起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=1;entryY=0.25;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="goalie-cycle">
-          <mxGeometry relative="1" x="0.055" as="geometry">
+          <mxGeometry relative="1" x="-0.164" as="geometry">
             <Array as="points">
               <mxPoint x="1515" y="405" />
               <mxPoint x="1515" y="805" />
@@ -291,8 +294,21 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-info-harvest" value="有効時に再帰走査" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="info-intake" target="discovery">
+        <mxCell id="e-info-harvest" value="印のある項目を拾う" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="info-intake" target="discovery">
           <mxGeometry relative="1" x="0.0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-mark-intake" value="未処理を読む&lt;br&gt;印を書き戻す" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.71875;exitY=1;entryX=0.71875;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="intake-mark" target="info-intake">
+          <mxGeometry relative="1" x="0.0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-mark-job" value="候補作成の依頼&lt;br&gt;結果の取り込み" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.75;entryX=0.90625;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="intake-mark" target="goalie-job">
+          <mxGeometry relative="1" x="-0.712" as="geometry">
+            <Array as="points">
+              <mxPoint x="1560" y="425" />
+              <mxPoint x="1560" y="945" />
+              <mxPoint x="1410" y="945" />
+            </Array>
           </mxGeometry>
         </mxCell>
         <mxCell id="e25" value="候補を保存" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="discovery" target="discovery-store">

@@ -13,7 +13,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 AUTONOMOUS = {"dagu", "dagu-harvest", "copilot"}
 STORAGE = "#fff0db"
-MODIFIED = "2026-12-19T05:05:00+09:00"
+MODIFIED = "2026-12-19T16:40:00+09:00"
 
 GROUPS = {
     "ms365": ("MS365内", (40, 95, 2540, 180), "#eef6fc", "#7aa7c7"),
@@ -28,13 +28,14 @@ BOXES = {
     "sharepoint": ("ms365", "SharePoint", "依頼・結果・成果物", 1590, 145, "storage"),
     "sync": ("local", "同期フォルダ inbox/outbox", "依頼・結果・成果物", 650, 365, "storage"),
     "dagu": ("local", "Dagu agent-cycle.yaml", "毎分起動", 1120, 365, "program"),
+    "intake-mark": ("local", "候補作成バッチ（Dagu 15分）", "Copilotの判定で\n担当・期限・返信待ちの印", 1590, 365, "program"),
     "dagu-harvest": ("local", "Dagu harvest DAG", "毎朝起動", 2120, 365, "program"),
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィード・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
     "goalie": ("local", "goalie work", "タスク管理", 1120, 555, "program"),
-    "info-intake": ("local", "情報インテークのルート", "変更可・既定はVaultのinbox", 1590, 555, "storage"),
+    "info-intake": ("local", "情報インテークのルート", "TeamsなどのMarkdown\n既定はVaultのinbox", 1590, 555, "storage"),
     "discovery": ("local", "goalie harvest", "未回答・期限・滞留を検出", 2120, 555, "program"),
-    "vault": ("local", "Vault agent/ ノート", "提案・フィード・依頼・相談", 90, 785, "storage"),
+    "vault": ("local", "Vault agent/ ノート", "提案(ideas)・フィード・依頼・相談", 90, 785, "storage"),
     "goalie-obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み", 650, 785, "program"),
     "goalie-cycle": ("local", "goalie cycle", "巡回・評価", 1120, 785, "program"),
     "goalie-proposals": ("local", "goalie proposals", "提案確認・採否（台帳が正本）", 1590, 785, "program"),
@@ -62,7 +63,7 @@ EDGES = [
     ("e5", "sharepoint", "sync", "同期(change-watch)", [(1750,225),(1750,290),(810,290),(810,365)], (1280,290), False),
     ("e6", "dagu", "change", "起動", [(1120,385),(995,385),(995,590),(970,590)], (995,520), False),
     ("e-dagu-obsidian", "dagu", "goalie-obsidian", "毎分起動", [(1120,385),(995,385),(995,720),(760,720),(760,785)], (870,720), False),
-    ("e7", "dagu", "goalie-cycle", "起動", [(1440,405),(1515,405),(1515,805),(1440,805)], (1550,620), False),
+    ("e7", "dagu", "goalie-cycle", "起動", [(1440,405),(1515,405),(1515,805),(1440,805)], (1515,560), False),
     ("e8", "sync", "change", "依頼JSON", [(810,445),(810,555)], (865,500), False),
     ("e9", "change", "goalie", "提出", [(970,615),(1120,615)], (1060,615), False),
     ("e11", "goalie-cycle", "jobs", "依頼文・結果回収", [(1200,865),(1200,925),(810,925),(810,975)], (1005,925), True),
@@ -87,7 +88,10 @@ EDGES = [
     ("e22-job", "dagu", "goalie-job", "", [(1440,405),(1515,405),(1515,995),(1440,995)], None, False),
     ("e23", "goalie", "discovery", "状態・放置・失敗", [(1380,635),(1380,660),(2120,660),(2120,635)], (1860,660), False),
     ("e24", "goalie-proposals", "goalie", "承認済み・限定自動実行", [(1680,785),(1680,700),(1320,700),(1320,635)], (1570,700), False),
-    ("e-info-harvest", "info-intake", "discovery", "有効時に再帰走査", [(1910,595),(2120,595)], (2015,570), False),
+    ("e-info-harvest", "info-intake", "discovery", "印のある項目を拾う", [(1910,595),(2120,595)], (2015,570), False),
+    # 候補作成バッチ。Copilot は判定 JSON を返すだけで、印を書き戻すのはバッチ（goalie 側）。
+    ("e-mark-intake", "intake-mark", "info-intake", "未処理を読む\n印を書き戻す", [(1820,445),(1820,555)], (1820,500), True),
+    ("e-mark-job", "intake-mark", "goalie-job", "候補作成の依頼\n結果の取り込み", [(1590,425),(1560,425),(1560,945),(1410,945),(1410,975)], (1642,500), True),
     ("e25", "discovery", "discovery-store", "候補を保存", [(2280,635),(2280,785)], (2325,710), False),
     ("e26", "goalie-proposals", "sync", "提案・採否JSON（同じ採否台帳）", [(1910,805),(2015,805),(2015,345),(860,345),(860,365)], (1420,345), True),
     ("e27", "session", "artifacts", "資料・レポート作成", [(1640,1585),(1640,1635),(1280,1635),(1280,1695)], (1480,1635), False),
