@@ -8,6 +8,7 @@ const FORMATS = Object.freeze([
   { id: "json-one-line", label: "JSON（1行）" },
   { id: "jsonl", label: "JSON Lines（1件／行）" },
   { id: "tsv", label: "TSV（表計算向け）" },
+  { id: "transpose-tsv", label: "行と列を入れ替え（TSV）" },
   { id: "csv", label: "CSV" },
   { id: "markdown-table", label: "Markdown表" },
   { id: "asciidoc-table", label: "AsciiDoc表" },
@@ -179,8 +180,12 @@ function formatOutput(text, format, command) {
     }
     return JSON.stringify(parsed, null, format === "json" ? 2 : 0);
   }
-  if (!["tsv", "csv", "markdown-table", "asciidoc-table"].includes(format)) throw new Error("出力形式が不明です。");
-  const rows = readTable(text);
+  if (!["tsv", "transpose-tsv", "csv", "markdown-table", "asciidoc-table"].includes(format)) throw new Error("出力形式が不明です。");
+  let rows = readTable(text);
+  if (format === "transpose-tsv") {
+    if (rows.length * rows[0].length > 250_000) throw new Error("表のセル数が多すぎます。");
+    rows = rows[0].map((_, column) => rows.map((row) => row[column]));
+  }
   if (format === "asciidoc-table") return asciidocTable(rows);
   if (format === "markdown-table") {
     const escape = (value) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
@@ -190,7 +195,7 @@ function formatOutput(text, format, command) {
     const line = (row) => "| " + row.join(" | ") + " |";
     return [line(header), line(header.map(() => "---")), ...rows.slice(1).map((row) => line(row.map(escape)))].join("\n");
   }
-  const separator = format === "tsv" ? "\t" : ",";
+  const separator = format === "csv" ? "," : "\t";
   const quote = (value) => value.includes(separator) || /["\r\n]/.test(value) ?
     '"' + value.replaceAll('"', '""') + '"' : value;
   return rows.map((row) => row.map(quote).join(separator)).join("\r\n");
