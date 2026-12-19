@@ -39,12 +39,14 @@ def collect_wiki_pages(wiki_root: Path) -> list:
 
 
 def get_index_links(wiki_root: Path) -> set:
-    """index.md に登録されているウィキリンクの stem セットを返す。"""
+    """index.md に登録されているウィキリンクの題のセットを返す。
+
+    本文のリンクと同じ読み方をし、[[題|表示名]]・[[題#見出し]]・[[atom/題]] も題として数える。
+    """
     index_path = wiki_root / "index.md"
     if not index_path.exists():
         return set()
-    text = index_path.read_text(encoding="utf-8")
-    return set(re.findall(r"\[\[([^\]]+)\]\]", text))
+    return set(outgoing_titles(index_path.read_text(encoding="utf-8")))
 
 
 def registered_tags(schema: Path) -> set:
