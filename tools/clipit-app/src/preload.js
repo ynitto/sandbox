@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld("clipit", {
   showFile: (id) => ipcRenderer.invoke("clips:show-file", { id }),
   readFile: (id) => ipcRenderer.invoke("clips:read-file", { id }),
   saveExpireDays: (days) => ipcRenderer.invoke("clips:expire-days", { days }),
+  cancelAutoHide: () => ipcRenderer.invoke("panel:cancel-auto-hide"),
+  saveAutoHideSeconds: (seconds) => ipcRenderer.invoke("settings:auto-hide", { seconds }),
   saveOnCopy: (value) => ipcRenderer.invoke("settings:on-copy", { value }),
   saveShortcut: (action, accelerator) => ipcRenderer.invoke("settings:shortcut", { action, accelerator }),
   pauseShortcuts: (paused) => ipcRenderer.invoke("settings:pause-shortcuts", { paused }),
