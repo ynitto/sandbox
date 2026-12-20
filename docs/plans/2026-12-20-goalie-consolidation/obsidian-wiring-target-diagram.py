@@ -29,7 +29,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 
 TITLE = "Obsidian 周りの配線（統合後）"
 W, H = 3150, 1690
-AUTONOMOUS = {"dagu", "copilot", "intake"}
+AUTONOMOUS = {"dagu", "copilot"}
 MODIFIED = "2026-12-20T15:00:00+09:00"
 
 GROUPS = {
@@ -52,7 +52,7 @@ BOXES = {
     "teams": ("ms365", "Teams", "通知・クイック承認", 2160, 140, "program"),
     "automate": ("ms365", "Power Automate", "通知・承認の中継", 2700, 140, "program"),
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面（今日.md・一覧・ボタン）", 70, 340, "program"),
-    "dagu": ("local", "Dagu agent-cycle", "毎分: 受付（change-watch）→ goalie tick", 1250, 330, "program"),
+    "dagu": ("local", "Dagu agent-cycle（唯一の DAG）", "毎分: 受付（change-watch）→ goalie tick", 1250, 330, "program"),
     "today": ("vault", "今日.md", "ホーム: 新着・判定待ち・動いている依頼", 70, 560, "storage"),
     "ideas": ("vault", "ideas/ 提案ノート", "人: decision・decision_reason\ngoalie: status・decided_via・経過", 70, 675, "storage"),
     "requests": ("vault", "requests/ 依頼ノート", "人: 依頼の本文・submit・followup\ngoalie: status・progress・結果・経過", 70, 790, "storage"),
@@ -60,10 +60,10 @@ BOXES = {
     "feed": ("vault", "feed/ フィードノート", "goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る・見送る", 70, 1020, "storage"),
     "inbox": ("vault", "inbox/ 取り込んだ項目（旧 <Vault>/inbox）", "goalie intake: 共通形式で書く\ngoalie tick: 読んで出来事にする", 70, 1135, "storage"),
     "tick": ("local", "goalie tick（毎分・固定順。いまの 7 回の呼び出しを 1 つに）",
-             "① 採否の取り込み → ② Vault 同期・出来事をフィードへ → ③ 承認済みの登録・巡回\n④ 提案の書き出し → ⑤ 振り先の更新・結果の回収・滞留の点検（段ごとに失敗を分ける）", 780, 560, "program"),
+             "① 採否の取り込み → ② Vault 同期・出来事をフィードへ → ③ 承認済みの登録・巡回\n④ 提案の書き出し → ⑤ 振り先・結果の回収・滞留の点検 → ⑥ 番が来た遅い段を待ち行列へ", 780, 560, "program"),
     "config": ("hub", "config/ 設定（人とウィザードが書く）", "goalie.json: Obsidian・取り込み・フィード\npolicy.json・workspace.json\nsetup-state.json", 790, 820, "storage"),
-    "ledger": ("hub", "ledger/ 状態（goalie だけが書く）", "state・仕事・採否台帳・提案キュー\nフィード・既読・再発の事実\n取り込み・印付け・写しの位置", 1210, 820, "storage"),
-    "queue": ("hub", "queue/ 受け口（処理したら消す）", "Vault の判定（vault-decisions）\n外からの通知（feed-inbox）", 1630, 820, "storage"),
+    "ledger": ("hub", "ledger/ 状態（goalie だけが書く）", "state・仕事・採否台帳・提案キュー\nフィード・既読・取り込みの位置\n予定と実行の記録（schedule）", 1210, 820, "storage"),
+    "queue": ("hub", "queue/ 受け口（処理したら消す）", "Vault の判定（vault-decisions）\n外からの通知（feed-inbox）\n遅い段の待ち行列（runs）", 1630, 820, "storage"),
     "log": ("hub", "log/ 診断（消しても動く）", "実行の履歴・フック\nツール指示・状態の変更履歴", 2050, 820, "storage"),
     "change-watch": ("local", "change-watch", "Teamsの依頼を受け付ける", 2700, 520, "program"),
     "sync": ("local", "同期フォルダ（変えない）", "inbox・outbox・proposal-inbox", 2700, 760, "storage"),
@@ -71,8 +71,10 @@ BOXES = {
     "kiro": ("local", "Kiro CLI", "判断工程", 780, 1150, "program"),
     "job-next": ("local", "goalie job", "next・finish\n依頼取得・報告の記録", 2200, 1150, "program"),
     "copilot": ("local", "github copilot", "ハブの定期実行（15分CRON）\njob next・提案の下書き", 2700, 1150, "program"),
-    "intake": ("local", "goalie intake（Dagu 5分）", "アダプタで変換 → 原文の保管\n印付けはフィードを切ったときだけ", 1210, 1330, "program"),
-    "wiki": ("local", "llm-wiki/sources/", "Teams・メールの原文\n許可したチャンネルだけ", 1630, 1330, "storage"),
+    "intake": ("local", "goalie intake", "アダプタで変換 → 原文の保管\n印付けはフィードを切ったときだけ", 1210, 1330, "program"),
+    "worker": ("local", "goalie worker（tick が起動）", "待ち行列の遅い段を順に\n重ねない・逃した朝は当日 1 回だけ", 1630, 1150, "program"),
+    "harvest": ("local", "goalie harvest", "目標ごと・候補を ledger へ", 1630, 1330, "program"),
+    "wiki": ("local", "llm-wiki/sources/", "Teams・メールの原文\n許可したチャンネルだけ", 1630, 1500, "storage"),
     "session": ("local", "github copilot", "フォルダ作業", 2700, 1330, "program"),
     "raw": ("local", "Teams・メールの生データ", "goalie の外（読むだけ）", 1210, 1500, "storage"),
 }
@@ -94,8 +96,8 @@ EDGES = [
      [(990, 820), (990, 670)], (990, 715), False),
     ("t-ledger", "tick", "ledger", "file", "読み書き",
      [(1410, 670), (1410, 820)], (1410, 715), True),
-    ("t-queue", "queue", "tick", "file", "読んで消す",
-     [(1830, 820), (1830, 670)], (1830, 715), False),
+    ("t-queue", "tick", "queue", "file", "書く・読んで消す",
+     [(1830, 670), (1830, 820)], (1830, 715), True),
     ("t-log", "tick", "log", "file", "書く",
      [(2250, 670), (2250, 820)], (2250, 715), False),
     ("t-kiro", "tick", "kiro", "call", "呼ぶ: 高速レーン\n（短い相談だけ）",
@@ -110,9 +112,15 @@ EDGES = [
     ("i-inbox", "intake", "inbox", "file", "ファイル: 共通形式で inbox へ書く",
      [(1210, 1373), (560, 1373), (560, 1185), (510, 1185)], (880, 1373), False),
     ("i-wiki", "intake", "wiki", "file", "",
-     [(1530, 1373), (1630, 1373)], None, False),
+     [(1530, 1395), (1580, 1395), (1580, 1543), (1630, 1543)], None, False),
+    ("t-worker", "tick", "worker", "call", "呼ぶ: 起動\n（いなければ）",
+     [(1620, 670), (1620, 1150)], (1620, 1085), False),
+    ("q-worker", "queue", "worker", "file", "ファイル:\n待ち行列を読む",
+     [(1860, 990), (1860, 1150)], (1860, 1075), False),
+    ("w-intake", "worker", "intake", "call", "", [(1680, 1236), (1680, 1295), (1500, 1295), (1500, 1330)], None, False),
+    ("w-harvest", "worker", "harvest", "call", "呼ぶ", [(1790, 1236), (1790, 1330)], (1790, 1283), False),
     ("i-ledger", "intake", "ledger", "file", "ファイル: 取り込み位置\n写しの履歴",
-     [(1450, 1330), (1450, 990)], (1450, 1080), True),
+     [(1450, 1330), (1450, 990)], (1450, 1255), True),
     # change-watch（Teams 受付）。
     ("sync-cw", "sync", "change-watch", "file", "ファイル:\n依頼JSON",
      [(2940, 760), (2940, 606)], (2940, 683), False),

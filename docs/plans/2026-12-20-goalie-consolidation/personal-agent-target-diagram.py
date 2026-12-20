@@ -17,7 +17,7 @@ STORAGE = "#fff0db"
 MODIFIED = "2026-12-20T13:30:00+09:00"
 
 TITLE = "パーソナルエージェント（統合後）"
-AUTONOMOUS = {"dagu", "dagu-harvest", "intake", "copilot"}
+AUTONOMOUS = {"dagu", "copilot"}
 MODIFIED = "2026-12-20T15:00:00+09:00"
 
 GROUPS = {
@@ -38,18 +38,17 @@ BOXES = {
     "automate": ("ms365", "Power Automate", "通知・承認", 1120, 145, "program"),
     "sharepoint": ("ms365", "SharePoint", "依頼・結果・成果物", 1590, 145, "storage"),
     "sync": ("local", "同期フォルダ inbox/outbox", "依頼・結果・提案・採否", 650, 365, "storage"),
-    "dagu": ("local", "Dagu agent-cycle.yaml（毎分）", "受付（change-watch）→ goalie tick", 1120, 365, "program"),
-    "raw": ("local", "Teams・メールの生データ", "goalie の外（読むだけ）", 1590, 365, "storage"),
-    "dagu-harvest": ("local", "Dagu harvest DAG", "毎朝起動", 2120, 365, "program"),
+    "dagu": ("local", "Dagu agent-cycle.yaml（唯一の DAG）", "毎分: 受付（change-watch）→ goalie tick", 1120, 365, "program"),
+    "worker": ("local", "goalie worker（tick が起動）", "番が来た遅い段を待ち行列から順に\n間隔・時刻は goalie が決める", 1590, 365, "program"),
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィードで選ぶ・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
     "goalie": ("local", "goalie work", "タスク管理", 1120, 555, "program"),
-    "intake": ("local", "goalie intake（Dagu 5分）", "アダプタで変換 → 原文の保管\n印付けはフィードを切ったときだけ", 1590, 555, "program"),
-    "discovery": ("local", "goalie harvest", "仕事の放置・失敗・期限を検出", 2120, 555, "program"),
+    "intake": ("local", "goalie intake", "生データをアダプタで変換 → 原文の保管\n印付けはフィードを切ったときだけ", 1590, 555, "program"),
+    "discovery": ("local", "goalie harvest（目標ごと）", "仕事の放置・失敗・期限を検出", 2120, 555, "program"),
     "vault": ("local", "Vault agent/（goalie の場所は 1 つ）", "フィード・提案・依頼・相談\ninbox（取り込んだ項目）", 90, 785, "storage"),
     "tick": ("local", "goalie tick（毎分・固定順。いまの 7 回の呼び出しを 1 つに）",
-             "① 採否の取り込み → ② Vault 同期・出来事をフィードへ → ③ 承認済みの登録・巡回\n④ 提案の書き出し → ⑤ 振り先の更新・結果の回収・滞留の点検", 650, 785, "program"),
-    "hub": ("local", ".goalie/ 台帳（役割ごとに 4 つ）", "config・ledger・queue・log\n仕事・提案・既読・写しの履歴", 2120, 785, "storage"),
+             "① 採否の取り込み → ② Vault 同期・出来事をフィードへ → ③ 承認済みの登録・巡回\n④ 提案の書き出し → ⑤ 振り先・結果の回収・滞留の点検 → ⑥ 番が来た遅い段を待ち行列へ", 650, 785, "program"),
+    "hub": ("local", ".goalie/ 台帳（役割ごとに 4 つ）", "config・ledger・queue・log\n予定と実行の記録・遅い段の待ち行列", 2120, 785, "storage"),
     "jobs": ("local", ".copilot-jobs（変えない）", "依頼・結果・振り先索引", 650, 975, "storage"),
     "goalie-job": ("local", "goalie job", "依頼取得・結果記録・実行先判定\nツール指示の検証・証拠", 1120, 975, "program"),
     "copilot": ("local", "github copilot", "ハブの定期実行（15分CRON）\njob next・提案の下書き", 1590, 975, "program"),
@@ -74,13 +73,14 @@ EDGES = [
     ("e-dagu-tick", "dagu", "tick", "毎分 goalie tick", [(1120,425),(1040,425),(1040,785)], (1040,700), False),
     ("e8", "sync", "change", "依頼JSON", [(810,445),(810,555)], (865,500), False),
     ("e9", "change", "goalie", "提出", [(970,615),(1120,615)], (1060,615), False),
-    ("e-raw-intake", "raw", "intake", "読むだけ", [(1750,445),(1750,555)], (1750,500), False),
-    ("e-intake-vault", "intake", "vault", "共通形式で agent/inbox へ", [(1610,635),(1610,735),(450,735),(450,805),(410,805)], (1500,735), False),
+    ("e-tick-worker", "tick", "worker", "番が来た段を\n待ち行列へ・起動", [(1560,785),(1560,425),(1590,425)], (1560,690), False),
+    ("e-worker-intake", "worker", "intake", "取り込み", [(1750,445),(1750,555)], (1750,500), False),
+    ("e-worker-harvest", "worker", "discovery", "harvest（毎朝・目標ごと）", [(1910,405),(2280,405),(2280,555)], (2100,405), False),
+    ("e-intake-vault", "intake", "vault", "共通形式で agent/inbox へ", [(1610,635),(1610,735),(450,735),(450,805),(410,805)], (800,735), False),
     ("e-intake-memory", "intake", "memory", "許可したチャンネルをスレッドごとに写す（Wiki の sources/）",
      [(1910,620),(2060,620),(2060,1460),(620,1460),(620,1735),(650,1735)], (1300,1460), False),
     ("e-work-tick", "goalie", "tick", "承認済みを登録・巡回・評価", [(1280,635),(1280,785)], (1280,690), True),
     ("e23", "goalie", "discovery", "状態・放置・失敗", [(1380,635),(1380,665),(2100,665),(2100,620),(2120,620)], (1860,665), False),
-    ("e22", "dagu-harvest", "discovery", "起動", [(2280,445),(2280,555)], (2325,500), False),
     ("e25", "discovery", "hub", "候補を保存", [(2280,635),(2280,785)], (2325,710), False),
     ("e-hub-tick", "hub", "tick", "台帳を読み書き", [(2120,825),(1910,825)], (2015,825), True),
     ("e-obsidian-vault", "obsidian-app", "vault", "人が閲覧・判定・依頼・相談\nファイル保存", [(250,635),(250,785)], (250,710), True),
