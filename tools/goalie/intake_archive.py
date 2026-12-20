@@ -159,9 +159,6 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False) -
     if root is None or not root.is_dir():
         raise ValueError("情報インテークのルートがありません（hub/.goalie/intake.json）")
     sources = check_places(root, wiki)
-    if not dry_run:
-        import intake_import
-        intake_import.sync_inbox_quietly(hub, root, "archive")
     state = load_state(hub)
     deleted = state["deleted"]
     threads = {}

@@ -472,9 +472,9 @@ def ensure_box(box):
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse(["11", "10", "5", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
+        code, screen, _ = self.converse(["12", "10", "5", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn("1 から 10 の番号", screen)
+        self.assertIn("1 から 11 の番号", screen)
         self.assertIn("1、2、0 のいずれか", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
@@ -1041,6 +1041,7 @@ def ensure_box(box):
         output = self.invoke("--yes", "--no-obsidian")
         self.assertIn("--intake-me で本人の呼び名を指定すると生成", output)
         self.assertIn("Obsidian の vault を設定すると生成", output)
+        self.assertIn("--teams-raw で", output)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")),
                          ["agent-cycle.yaml", "goalie-harvest.yaml"])
         self.assertEqual(policy.read_bytes(), before)
@@ -1050,8 +1051,10 @@ def ensure_box(box):
         original = json.loads(policy.read_text(encoding="utf-8"))
         vault = self.root / "Vault"
         vault.mkdir()
+        raw = self.root / "Teams-raw"   # Teams の生データ（goalie の inbox の外）
+        raw.mkdir()
         options = ("--obsidian-vault", str(vault), "--intake-me", "山田 太郎", "--intake-me", "@yamada",
-                   "--intake-allow", "teams/general")
+                   "--intake-allow", "teams/general", "--teams-raw", str(raw))
         before = self.snapshot()
         for mode in ("--check", "--dry-run"):
             output = self.invoke(mode, *options)
@@ -1090,6 +1093,25 @@ def ensure_box(box):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("新規 1", result.stdout)
         self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
+
+        # Teams のアダプタの DAG も生成され、そのまま動く（生データは書き換えない）。
+        teams = yaml.safe_load(self.dag.with_name("intake-teams.yaml").read_text(encoding="utf-8"))
+        self.assertIn({"RAW": raw.as_posix()}, teams["env"])
+        self.assertTrue((goalie / "teams_adapter.py").is_file())
+        export = raw / "2026-12-01.md"
+        export.write_text('---\ntype: "teams-channel"\nteam: "開発"\nchannel: "general"\nchannel_id: "C1"\n'
+                          'message_id: "x1"\ndate: "2026-12-01"\n---\n山田 09:00\nmessage_id: x1\n親\n',
+                          encoding="utf-8")
+        original_export = export.read_bytes()
+        step = teams["steps"][0]["with"]
+        env = {key: value for item in teams["env"] for key, value in item.items()}
+        args = [env.get(arg[2:-1], arg) if arg.startswith("${") else arg for arg in step["args"]]
+        result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8",
+                                env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("新規 1", result.stdout)
+        self.assertEqual(export.read_bytes(), original_export)
+        self.assertEqual(len(list((vault / "inbox/teams/開発/general").glob("*.md"))), 1)
 
         # 再実行は前回の呼び名とチャンネルを使い、何も変えない。
         state = json.loads(self.state.read_text(encoding="utf-8"))["settings"]

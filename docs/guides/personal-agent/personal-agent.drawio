@@ -46,7 +46,7 @@
         <mxCell id="goalie" value="&lt;b&gt;goalie work&lt;/b&gt;&lt;br&gt;タスク管理" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1080" y="250" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="info-intake" value="&lt;b&gt;情報インテークのルート&lt;/b&gt;&lt;br&gt;TeamsなどのMarkdown&lt;br&gt;既定はVaultのinbox" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="local">
+        <mxCell id="info-intake" value="&lt;b&gt;情報インテークのルート&lt;/b&gt;&lt;br&gt;共通形式の項目&lt;br&gt;Teamsはアダプタで変換" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1550" y="250" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="discovery" value="&lt;b&gt;goalie harvest&lt;/b&gt;&lt;br&gt;仕事の放置・失敗・期限を検出" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;" vertex="1" parent="local">
