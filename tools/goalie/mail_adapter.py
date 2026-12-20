@@ -22,9 +22,12 @@
      ホスト＋プロジェクト＋種類＋番号（「git.example.com/group/app#12」、MR は「!34」、エピックは「&5」）でまとめる。
      リンクのホストが差出人のドメインと同じか、どちらかがもう一方のサブドメインのときだけ使う（関係のないホストのリンクではまとめない）。
      本文に別の対象のリンクが複数あれば、件名の末尾「(#12)」「(!34)」で 1 つに絞り、絞れなければまとめない。
-  3. system: そのほかの通知らしい差出人（noreply・notifications・jira・redmine など）は件名でまとめず、そのメールだけのスレッドにする。
+  3. jira: 通知らしい差出人のメールで、本文に Jira の課題のリンク（/browse/PROJ-123）があれば、ホスト＋課題キー（「jira.example.com/PROJ-123」）で
+     まとめる。ホストの条件と、別の課題のリンクが複数あるとき件名の課題キーで絞る（絞れなければまとめない）のは GitLab と同じ。
+     別の Jira の環境の同じキーは別の課題として扱う。
+  4. system: そのほかの通知らしい差出人（noreply・notifications・redmine など）は件名でまとめず、そのメールだけのスレッドにする。
      件名が同じでも別の課題のことがあるため。
-  4. subject: 件名から RE:・FW:・返信:・転送: などを外した短いハッシュ。返信は元のメールと同じスレッドになる。
+  5. subject: 件名から RE:・FW:・返信:・転送: などを外した短いハッシュ。返信は元のメールと同じスレッドになる。
 - channel は mail/<メールのフォルダからの相対フォルダ>（直下なら mail）。書き先は <goalie の inbox>/mail/<送信年月>/ で、
   置き場所はフォルダに依らない（Outlook でフォルダを移したメールも同じ写しを更新し、channel と origin が変わる）。
 - 本文の先頭に 件名・宛先・CC・添付・重要度 を書く（印付けが宛先か CC かを見分けられるように）。
@@ -85,6 +88,9 @@ GITLAB_LINK = re.compile(r"https?://(?P<host>[\w.-]+(?::\d+)?)/(?P<path>(?:group
                          r"(?P<kind>issues|work_items|merge_requests|epics)/(?P<number>\d+)\b")
 GITLAB_KINDS = {"issues": "#", "work_items": "#", "merge_requests": "!", "epics": "&"}
 GITLAB_SUBJECT = re.compile(r"\(([#!&])(\d+)\)\s*$")   # 「group/app | 題 (#12)」の末尾
+# Jira の課題のリンク（/browse/PROJ-123、?focusedCommentId= などが続いてもよい）。
+JIRA_LINK = re.compile(r"https?://(?P<host>[\w.-]+(?::\d+)?)/(?:[\w.~-]+/)*browse/(?P<key>[A-Z][A-Z0-9_]+-\d+)\b")
+JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9_]+-\d+)\b")   # 件名の「[JIRA] (PROJ-123) 題」など
 MESSAGE_ID = re.compile(r"<\s*([^<>\s]+)\s*>")
 # 人ではなくシステムが送る通知の差出人（アドレスの @ より前）。件名が同じでも別の課題のことがあるので件名でまとめない。
 SYSTEM_SENDER = re.compile(r"^(?:no-?reply|do-?not-?reply|donotreply|notifications?|notify|notifier|alerts?|"
@@ -203,16 +209,31 @@ def gitlab_target(text: str, subject: str, domain: str) -> str:
     return keys.pop() if len(keys) == 1 else ""
 
 
+def jira_target(text: str, subject: str, domain: str) -> str:
+    """Jira の通知の対象（「host/PROJ-123」）。差出人のドメインに関係のないリンクや、絞れないときは空。"""
+    found = {}
+    for match in JIRA_LINK.finditer(text):
+        if related_host(match["host"], domain):
+            found.setdefault(match["key"], set()).add(f"{match['host'].lower()}/{match['key']}")
+    if len(found) > 1:
+        hints = set(JIRA_KEY.findall(plain(subject)))
+        found = {key: value for key, value in found.items() if key in hints}
+    keys = set().union(*found.values()) if found else set()
+    return keys.pop() if len(keys) == 1 else ""
+
+
 def thread_of(headers: dict, address: str, subject: str, external_id: str, text: str = "") -> tuple[str, str]:
-    """（thread_id, thread_rule）。返信の見出し → GitLab の通知 → そのほかの通知 → 件名 の順。"""
+    """（thread_id, thread_rule）。返信の見出し → GitLab・Jira の通知 → そのほかの通知 → 件名 の順。"""
     ids = [*MESSAGE_ID.findall(headers.get("references", "")), *MESSAGE_ID.findall(headers.get("in_reply_to", "")),
            *MESSAGE_ID.findall(headers.get("message_id", ""))]
     if ids:
         return "msg-" + sha(ids[0].lower())[:16], "references"
     if address and SYSTEM_SENDER.match(address.split("@", 1)[0]):
-        target = gitlab_target(text, subject, address.split("@", 1)[1])
-        if target:
-            return "gitlab:" + target, "gitlab"
+        domain = address.split("@", 1)[1]
+        for rule, find in (("gitlab", gitlab_target), ("jira", jira_target)):
+            target = find(text, subject, domain)
+            if target:
+                return f"{rule}:{target}", rule
         return external_id, "system"
     topic = thread_subject(subject)
     if topic:

@@ -149,6 +149,35 @@ class MailAdapterTests(unittest.TestCase):
         self.assertEqual(ma.gitlab_target("https://gitlab.com/g/p/-/merge_requests/3", "", "mg.gitlab.com"),
                          "gitlab.com/g/p!3")
 
+    def test_jira_notifications_group_by_host_and_key(self):
+        note = ("差出人: Jira <jira@example.atlassian.net>\n送信日時: 2026/12/18 {at}\n件名: {subject}\n\n{text}\n"
+                "https://example.atlassian.net/browse/{key}{tail}\n")
+        self.put("j1.txt", note.format(at="10:00", subject="[JIRA] (PROJ-123) ログインできない", text="作成",
+                                       key="PROJ-123", tail=""))
+        self.put("j2.txt", note.format(at="11:00", subject="[JIRA] (PROJ-123) ログインできない", text="状態: 解決",
+                                       key="PROJ-123", tail="?focusedCommentId=10"))
+        self.put("j3.txt", note.format(at="12:00", subject="[JIRA] (PROJ-124) 別件", text="作成", key="PROJ-124",
+                                       tail=""))
+        self.put("j4.txt", "差出人: Jira <jira@other.example>\n送信日時: 2026/12/18 13:00\n件名: (PROJ-123) 別の環境\n\n"
+                           "https://jira.other.example/browse/PROJ-123\n")
+        rows = {row["file"]: row for row in self.run_adapter()[1]}
+        self.assertEqual(rows["j1.txt"]["thread_id"], "jira:example.atlassian.net/PROJ-123")
+        self.assertEqual(rows["j2.txt"]["thread_id"], rows["j1.txt"]["thread_id"])
+        self.assertNotEqual(rows["j3.txt"]["thread_id"], rows["j1.txt"]["thread_id"])
+        self.assertEqual(rows["j4.txt"]["thread_id"], "jira:jira.other.example/PROJ-123")   # 別の環境は別の課題
+        self.assertEqual(self.fields(rows["j1.txt"]["path"])[0]["thread_rule"], "jira")
+
+    def test_jira_ambiguous_links_use_the_subject_key_or_stay_alone(self):
+        links = "https://jira.example.com/browse/AB-1\nhttps://jira.example.com/browse/AB-2\n"
+        head = "差出人: Jira <jira@example.com>\n送信日時: 2026/12/18 {at}\n件名: {subject}\n\n"
+        self.put("a.txt", head.format(at="10:00", subject="[JIRA] Updates for AB-2: 題") + links)
+        self.put("b.txt", head.format(at="10:01", subject="まとめ") + links)
+        self.put("c.txt", head.format(at="10:02", subject="(AB-9) 題") + "https://evil.test/browse/AB-9\n")
+        rows = {row["file"]: row for row in self.run_adapter()[1]}
+        self.assertEqual(rows["a.txt"]["thread_id"], "jira:jira.example.com/AB-2")
+        self.assertEqual(self.fields(rows["b.txt"]["path"])[0]["thread_rule"], "system")
+        self.assertEqual(self.fields(rows["c.txt"]["path"])[0]["thread_rule"], "system")   # 関係のないホスト
+
     def test_human_mail_with_gitlab_link_is_not_grouped_by_it(self):
         self.put("h.txt", "差出人: 田中 <tanaka@git.example.com>\n送信日時: 2026/12/18 10:00\n件名: 見てください\n\n"
                           "https://git.example.com/group/app/-/issues/12\n")
