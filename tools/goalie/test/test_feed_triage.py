@@ -144,6 +144,35 @@ class TriageTests(Base):
         self.assertTrue(fe.due_earlier("2027-01-26", "2027-01-28"))
         self.assertFalse(fe.due_earlier("2027-01-30", "2027-01-28"))
 
+    def test_fixed_event_keeps_precise_due_through_date_only_snapshot(self):
+        self.prepare()
+        parent = self.post("p", "t", "確認事項", author="田中", posted=self.at(-30))
+        original = "2027-01-28T17:00:00+09:00"
+        self.with_due(parent, original)
+        self.sync()
+        [path] = self.events()
+        self.press(path, triage_fixed="その他")
+        self.sync(NOW + dt.timedelta(minutes=1))
+
+        def change_due(before, after):
+            txt = parent.read_text(encoding="utf-8")
+            parent.write_text(txt.replace(f'due_at: "{before}"', f'due_at: "{after}"'), encoding="utf-8")
+
+        date_only = "2027-01-28"
+        change_due(original, date_only)
+        self.sync(NOW + dt.timedelta(minutes=2))
+        self.assertEqual(self.summary(path)["triage"], "その他")
+
+        earlier = "2027-01-28T09:00:00+09:00"
+        change_due(date_only, earlier)
+        self.sync(NOW + dt.timedelta(minutes=3))
+        fields = self.summary(path)
+        self.assertEqual(fields["triage"], "上")
+        self.assertEqual(fields["triage_reason"], "期限の前倒し: 2027-01-28T17:00 → 2027-01-28T09:00")
+        self.press(path, seen=True)
+        self.sync(NOW + dt.timedelta(minutes=4))
+        self.assertEqual(self.summary(path)["triage"], "その他")
+
     def test_new_post_waits_an_hour_and_bad_answers_are_retried(self):
         self.prepare()
         self.post("p", "t", "親", author="田中", posted=self.at(-30))
