@@ -187,7 +187,7 @@ def thread_subject(subject: str) -> str:
 
 def related_host(host: str, domain: str) -> bool:
     """リンクのホストと差出人のドメインが同じか、どちらかがもう一方のサブドメインか。"""
-    host, domain = host.lower().rstrip("."), domain.lower().rstrip(".")
+    host, domain = host.partition(":")[0].lower().rstrip("."), domain.lower().rstrip(".")
     return bool(host and domain) and (host == domain or host.endswith("." + domain) or domain.endswith("." + host))
 
 
@@ -357,7 +357,9 @@ def load_state(hub: Path) -> dict:
     except (OSError, ValueError):
         return {}
     sources = data.get("sources") if isinstance(data, dict) else None
-    return sources if isinstance(sources, dict) else {}
+    if not isinstance(sources, dict):
+        return {}
+    return {key: value for key, value in sources.items() if isinstance(value, dict)}
 
 
 def held_by_other(target: Path, item: dict, src: Path) -> bool:
@@ -419,7 +421,10 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False
                                        title=item["title"], body=item["body"], fields=fields)
             after = target.read_bytes()
             state = "新規" if before is None else ("変更なし" if before == after else "更新")
-        written.add(item["external_id"])
+        if state == "保留":
+            seen.pop(item["file"], None)   # 元のファイルが消えたら次回取り込めるようにする
+        else:
+            written.add(item["external_id"])
         if state in counts:
             counts[state] += 1
         rows.append({"state": state, "channel": item["channel"], "posted_at": fields["posted_at"],

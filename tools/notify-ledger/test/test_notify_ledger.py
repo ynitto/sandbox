@@ -187,6 +187,18 @@ class LedgerTest(unittest.TestCase):
                 for key in ("pending", "unknown", "expired_pending", "needs_reconciliation"):
                     self.assertEqual(sum(group[key] for group in groups), totals[key])
 
+    def test_grouped_status_rejects_blob_names(self):
+        self.ledger.register(b"dest", "42", b"rule", "v1")
+        for field in ("destination", "rule"):
+            with self.subTest(group_by=field):
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "notify_ledger.py"), "--db", str(self.path),
+                     "status", "--group-by", field],
+                    capture_output=True, encoding="utf-8",
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(f"invalid {field}", json.loads(result.stdout)["error"])
+
     def test_backlog_status_validates_group_before_opening_db(self):
         missing = self.path.with_name("missing.sqlite")
         with self.assertRaises(ValueError):

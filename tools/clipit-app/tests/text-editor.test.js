@@ -24,6 +24,12 @@ test("only ordinary text moves to the dedicated editor", () => {
   assert.equal(usesTextWindow({ kind: "image" }), false);
 });
 
+test("TSV with an empty first or last cell stays on the panel", () => {
+  for (const text of ["\tName\nA\tB", "A\tB\nC\t", "\uFEFF\tName\r\nA\tB\r\n"]) {
+    assert.equal(usesTextWindow({ kind: "text", text }), false, JSON.stringify(text));
+  }
+});
+
 test("panel IPC opens a private centered text window, leaves the source alone, and restores the shelf", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "clipit-text-editor-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
