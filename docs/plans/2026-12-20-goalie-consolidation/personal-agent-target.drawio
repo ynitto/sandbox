@@ -28,13 +28,13 @@
         <mxCell id="sync" value="&lt;b&gt;同期フォルダ inbox/outbox&lt;/b&gt;&lt;br&gt;依頼・結果・提案・採否" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="610" y="60" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="dagu" value="&lt;b&gt;Dagu agent-cycle.yaml（唯一の DAG）&lt;/b&gt;&lt;br&gt;毎分: ① 受付 → ② goalie run&lt;br&gt;③ goalie worker を切り離して起動" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;strokeWidth=3;" vertex="1" parent="local">
+        <mxCell id="dagu" value="&lt;b&gt;Dagu（DAG は 2 本）&lt;/b&gt;&lt;br&gt;agent-cycle 毎分: ① 受付 → ② goalie run&lt;br&gt;agent-batch 毎分: goalie batch" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="1080" y="60" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="intake" value="&lt;b&gt;goalie intake（遅い段）&lt;/b&gt;&lt;br&gt;Teams・メール・Redmine… はアダプタ&lt;br&gt;→ inbox・原文の保管" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="local">
+        <mxCell id="intake" value="&lt;b&gt;goalie intake（バッチの段）&lt;/b&gt;&lt;br&gt;Teams・メール・Redmine… はアダプタ&lt;br&gt;→ inbox・原文の保管" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1550" y="60" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="discovery" value="&lt;b&gt;goalie harvest（遅い段）&lt;/b&gt;&lt;br&gt;目標ごとに放置・失敗・期限を検出" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="local">
+        <mxCell id="discovery" value="&lt;b&gt;goalie harvest（バッチの段）&lt;/b&gt;&lt;br&gt;目標ごとに放置・失敗・期限を検出" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="2080" y="60" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="obsidian-app" value="&lt;b&gt;Obsidianアプリ&lt;/b&gt;&lt;br&gt;人の画面: フィードで選ぶ・判定&lt;br&gt;依頼・相談" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
@@ -46,7 +46,7 @@
         <mxCell id="run" value="&lt;b&gt;goalie run（起動係・薄い）&lt;/b&gt;&lt;br&gt;段の表を見て番の段を呼ぶだけ&lt;br&gt;段の中身・Obsidian は知らない" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1080" y="250" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="worker" value="&lt;b&gt;goalie worker&lt;/b&gt;&lt;br&gt;待ち行列の遅い段を順に&lt;br&gt;逃した朝は当日 1 回だけ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
+        <mxCell id="batch" value="&lt;b&gt;goalie batch&lt;/b&gt;&lt;br&gt;番を決めて 1 回 1 件・前景で&lt;br&gt;取り込みと harvest を交互に" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1550" y="250" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="vault" value="&lt;b&gt;Vault agent/&lt;/b&gt;&lt;br&gt;フィード・提案・依頼・相談&lt;br&gt;inbox（intake の持ち物）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="local">
@@ -128,7 +128,7 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-dagu-worker" value="③ 切り離して起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.25;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="worker">
+        <mxCell id="e-dagu-batch" value="agent-batch" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.25;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="batch">
           <mxGeometry relative="1" x="0.062" as="geometry">
             <Array as="points">
               <mxPoint x="1515" y="405" />
@@ -160,11 +160,11 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-worker-intake" value="取り込み" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="worker" target="intake">
+        <mxCell id="e-batch-intake" value="取り込み" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="batch" target="intake">
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-worker-harvest" value="harvest" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.125;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="worker" target="discovery">
+        <mxCell id="e-batch-harvest" value="harvest" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.125;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="batch" target="discovery">
           <mxGeometry relative="1" x="-0.108" as="geometry">
             <Array as="points">
               <mxPoint x="1990" y="565" />
@@ -172,7 +172,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-worker-hub" value="待ち行列を読む・実行を記録" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.75;entryX=0.5;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="worker" target="hub">
+        <mxCell id="e-batch-hub" value="番を決める・実行を記録" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.75;entryX=0.5;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="batch" target="hub">
           <mxGeometry relative="1" x="-0.148" as="geometry">
             <Array as="points">
               <mxPoint x="2280" y="615" />
