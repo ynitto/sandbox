@@ -8,7 +8,7 @@ const VIEW_NAMES = {
   calc: "電卓・集計", tools: "データ生成・変換", "edit-text": "テキストを編集", settings: "設定", compare: "2件を比べる",
   "bug-report": "不具合報告の下書き",
 };
-const POPOVERS = ["workspaces", "minimal-actions", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
+const POPOVERS = ["history-status-full", "workspaces", "minimal-actions", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
 const historyList = byId("clips");
 const details = byId("details");
 const preview = byId("preview");
@@ -71,6 +71,11 @@ window.addEventListener("blur", () => { void selectionCopy.flush(); });
 
 function status(message) {
   byId("status").textContent = message;
+  const button = byId("history-status-button");
+  button.textContent = byId("history-status-full").textContent = message;
+  button.title = message;
+  button.hidden = !message;
+  if (!message) closePopover("history-status-full");
 }
 
 async function request(response) {
@@ -143,6 +148,7 @@ function selectView(id, back = "history", focus = true) {
   byId("tool-picker").hidden = byId("tool-list").hidden = editing;
   byId("text-editor-actions").hidden = !editing;
   document.body.dataset.view = id;
+  placePanelControls();
   if (panel === "tools") scheduleTool(0);
   byId("main").scrollTop = 0;
   updatePanelSize();
@@ -171,14 +177,37 @@ const actionAnchors = [
   return { anchor, button };
 });
 
+// Keep one set of controls and their event handlers across both layouts.
+const minimalPanelControls = byId("minimal-panel-controls");
+const panelControlAnchors = ["workspaces-button", "workspaces", "history-mode", "keep-open", "hide"].map((id) => {
+  const control = byId(id);
+  const anchor = document.createComment("panel control position");
+  control.before(anchor);
+  return { control, anchor };
+});
+
+function placePanelControls() {
+  const minimal = activeView === "history" && historyMode === "minimal";
+  if (minimal === !minimalPanelControls.hidden) return;
+  const focused = document.activeElement;
+  minimalPanelControls.hidden = !minimal;
+  for (const { control, anchor } of panelControlAnchors) {
+    if (minimal) minimalPanelControls.append(control);
+    else anchor.after(control);
+    if (control === focused) control.focus({ preventScroll: true });
+  }
+}
+
 function showHistoryMode(mode) {
   historyMode = mode;
   const minimal = mode === "minimal";
   document.body.dataset.historyMode = mode;
   byId("history-mode").ariaPressed = String(minimal);
   byId("history-mode").textContent = minimal ? "通常" : "最小";
+  byId("history-mode").setAttribute("aria-label", minimal ? "通常表示に戻す" : "最小表示");
   byId("history-mode").title = minimal ? "クリップボード一覧を通常の大きさに戻す" : "クリップボード一覧だけを小さく表示";
-  for (const id of ["minimal-actions", "clip-more", "quick-formats", "clean-menu", "prompt-menu"]) closePopover(id);
+  for (const id of ["history-status-full", "workspaces", "minimal-actions", "clip-more", "quick-formats", "clean-menu", "prompt-menu"]) closePopover(id);
+  placePanelControls();
   for (const { anchor, button } of actionAnchors) {
     if (minimal) minimalActions.append(button);
     else anchor.after(button);
@@ -307,9 +336,13 @@ async function runPanelAction({ action, fromCopy }) {
 }
 
 const keepOpen = byId("keep-open");
+function showKeepOpen(value) {
+  keepOpen.setAttribute("aria-pressed", value === true);
+  keepOpen.title = value === true ? "表示の固定を解除" : "表示を固定";
+}
 keepOpen.onclick = perform(async () => {
   const value = await request(api.setKeepOpen(keepOpen.getAttribute("aria-pressed") !== "true"));
-  keepOpen.setAttribute("aria-pressed", value);
+  showKeepOpen(value);
 });
 function showDetails(show) {
   details.hidden = !show;
@@ -1866,7 +1899,7 @@ async function runRefresh() {
       const reveal = revealLatestPending;
       revealLatestPending = false;
       const state = await request(api.getState());
-      keepOpen.setAttribute("aria-pressed", state.keepOpen === true);
+      showKeepOpen(state.keepOpen);
       byId("expire-days").value = state.expireDays;
       byId("on-copy").value = state.onCopy;
       byId("auto-hide").value = state.autoHideSeconds;

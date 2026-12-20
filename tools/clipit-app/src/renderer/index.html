@@ -22,6 +22,8 @@
   <header class="panel-bar">
     <button id="back" type="button" hidden>‹ 戻る</button>
     <h1 id="view-title">クリップボード</h1>
+    <button id="history-status-button" type="button" popovertarget="history-status-full" aria-label="操作結果の全文を表示" hidden></button>
+    <div id="history-status-full" class="popover" popover tabindex="0" aria-label="操作結果"></div>
     <button id="workspaces-button" type="button" popovertarget="workspaces">ツール ▾</button>
     <div id="workspaces" class="popover" popover role="group" aria-label="ツールと設定">
       <button data-view="notes">メモを開く</button>
@@ -31,7 +33,12 @@
       <button data-view="settings">設定</button>
     </div>
     <button id="history-mode" type="button" aria-label="最小表示" aria-pressed="false" title="クリップボード一覧だけを小さく表示">最小</button>
-    <button id="keep-open" aria-pressed="false" title="他のウィンドウを操作してもパネルを残す">表示を固定</button>
+    <button id="keep-open" type="button" aria-label="表示を固定" aria-pressed="false" title="表示を固定">
+      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path class="pin-head" d="M9 3h6l-1 5v3l3 3v2H7v-2l3-3V8L9 3Z"/>
+        <path d="M12 16v5"/>
+      </svg>
+    </button>
     <button id="hide" aria-label="パネルを隠す" title="パネルを隠す（Esc）">隠す</button>
   </header>
   <main id="main">
@@ -52,51 +59,54 @@
         <div id="clips" role="listbox" tabindex="0" aria-multiselectable="true" aria-label="コピーした項目" aria-describedby="history-hint" aria-orientation="horizontal"></div>
         <p id="empty-history" hidden></p>
       </div>
-      <div id="quick-actions" class="row" role="group" aria-label="選択中のコピーを処理" hidden>
-        <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）。Ctrl+クリックで複数選択">貼り付け</button>
-        <button id="forget" hidden>貼って消す</button>
-        <button id="trim" hidden>余白を切って貼る</button>
-        <button id="qr" hidden>QRを読む</button>
-        <button id="quick-text" hidden></button>
-        <button id="paste-in-order" title="1件目を貼り付け、残りは Ctrl+F8 を押すたびに1件ずつ" hidden>順に貼り付け</button>
-        <button id="compare-clips" hidden>比べる</button>
-        <button id="report-selected" type="button" hidden>報告にまとめる</button>
-        <button id="quick-math-copy" hidden>答えをコピー</button>
-        <button id="quick-calc" hidden>計算</button>
-        <button id="to-markdown" title="見出し・リンク・表を残して貼り付け" hidden>Markdownにする</button>
-        <button id="convert-path" hidden></button>
-        <button id="open-link" hidden>開く</button>
-        <button id="open-file" hidden>開く</button>
-        <button id="read-file" title="ファイルの中身をテキストとして一覧に追加" hidden>中身を取り込む</button>
-        <button id="format-json" hidden>JSONを整形</button>
-        <button id="ocr" hidden>文字読み取り</button>
-        <button id="paste-path" title="ファイルの場所を文字で貼り付け" hidden>パスを貼り付け</button>
-        <button id="clean-button" type="button" popovertarget="clean-menu" title="最新のコピーは、他のアプリでも Ctrl+F8 で整えて貼り付け" hidden>整える ▾</button>
-        <button id="prompt-button" type="button" popovertarget="prompt-menu" hidden>指示を付ける ▾</button>
-        <button id="formats-button" type="button" popovertarget="quick-formats" hidden>変換 ▾</button>
-        <button id="edit-clip" title="ダブルクリックまたはF2で編集">編集</button>
-        <button id="clip-more-button" type="button" popovertarget="clip-more">その他 ▾</button>
-        <button id="minimal-actions-button" type="button" popovertarget="minimal-actions" hidden>操作 ▾</button>
-        <div id="minimal-actions" class="popover" popover role="group" aria-label="選択中のコピーの操作"></div>
-        <div id="quick-formats" class="popover" popover role="group" aria-label="形式を選んでコピー">
-          <strong>形式を選んでコピー</strong>
-          <div id="quick-format-options" class="format-options"></div>
-          <button id="quick-tools" type="button">ツールで変換…</button>
+      <div id="history-controls">
+        <div id="quick-actions" class="row" role="group" aria-label="選択中のコピーを処理" hidden>
+          <button id="paste-clip" class="primary" title="選択中のコピーを貼り付け（Enter）。Ctrl+クリックで複数選択">貼り付け</button>
+          <button id="forget" hidden>貼って消す</button>
+          <button id="trim" hidden>余白を切って貼る</button>
+          <button id="qr" hidden>QRを読む</button>
+          <button id="quick-text" hidden></button>
+          <button id="paste-in-order" title="1件目を貼り付け、残りは Ctrl+F8 を押すたびに1件ずつ" hidden>順に貼り付け</button>
+          <button id="compare-clips" hidden>比べる</button>
+          <button id="report-selected" type="button" hidden>報告にまとめる</button>
+          <button id="quick-math-copy" hidden>答えをコピー</button>
+          <button id="quick-calc" hidden>計算</button>
+          <button id="to-markdown" title="見出し・リンク・表を残して貼り付け" hidden>Markdownにする</button>
+          <button id="convert-path" hidden></button>
+          <button id="open-link" hidden>開く</button>
+          <button id="open-file" hidden>開く</button>
+          <button id="read-file" title="ファイルの中身をテキストとして一覧に追加" hidden>中身を取り込む</button>
+          <button id="format-json" hidden>JSONを整形</button>
+          <button id="ocr" hidden>文字読み取り</button>
+          <button id="paste-path" title="ファイルの場所を文字で貼り付け" hidden>パスを貼り付け</button>
+          <button id="clean-button" type="button" popovertarget="clean-menu" title="最新のコピーは、他のアプリでも Ctrl+F8 で整えて貼り付け" hidden>整える ▾</button>
+          <button id="prompt-button" type="button" popovertarget="prompt-menu" hidden>指示を付ける ▾</button>
+          <button id="formats-button" type="button" popovertarget="quick-formats" hidden>変換 ▾</button>
+          <button id="edit-clip" title="ダブルクリックまたはF2で編集">編集</button>
+          <button id="clip-more-button" type="button" popovertarget="clip-more">その他 ▾</button>
+          <button id="minimal-actions-button" type="button" popovertarget="minimal-actions" hidden>操作 ▾</button>
+          <div id="minimal-actions" class="popover" popover role="group" aria-label="選択中のコピーの操作"></div>
+          <div id="quick-formats" class="popover" popover role="group" aria-label="形式を選んでコピー">
+            <strong>形式を選んでコピー</strong>
+            <div id="quick-format-options" class="format-options"></div>
+            <button id="quick-tools" type="button">ツールで変換…</button>
+          </div>
+          <div id="clip-more" class="popover" popover role="group" aria-label="選択中のコピーのその他の操作">
+            <button id="toggle-details" aria-expanded="false" aria-controls="details">詳細を表示</button>
+            <button id="manual-clip-calc" hidden>電卓で計算</button>
+            <button id="translate" title="翻訳サービスに選択中のテキストを送信">翻訳</button>
+            <button id="quick-note">メモに追加</button>
+            <button id="report-clip" type="button" hidden>報告にまとめる</button>
+            <button id="paste-items" title="改行やタブで区切り、Ctrl+F8 を押すたびに1項目ずつ貼り付け">1項目ずつ貼り付け</button>
+            <button id="open-paint">ペイントで開く</button>
+            <button id="copy-file-name" type="button" title="パスを含めず、名前だけをコピー" hidden>名前をコピー</button>
+            <button id="show-file" hidden>フォルダで表示</button>
+            <button id="edit-tags">タグ編集</button>
+            <button id="pin">ピン留め</button>
+            <button id="delete-clip" class="destructive">削除</button>
+          </div>
         </div>
-        <div id="clip-more" class="popover" popover role="group" aria-label="選択中のコピーのその他の操作">
-          <button id="toggle-details" aria-expanded="false" aria-controls="details">詳細を表示</button>
-          <button id="manual-clip-calc" hidden>電卓で計算</button>
-          <button id="translate" title="翻訳サービスに選択中のテキストを送信">翻訳</button>
-          <button id="quick-note">メモに追加</button>
-          <button id="report-clip" type="button" hidden>報告にまとめる</button>
-          <button id="paste-items" title="改行やタブで区切り、Ctrl+F8 を押すたびに1項目ずつ貼り付け">1項目ずつ貼り付け</button>
-          <button id="open-paint">ペイントで開く</button>
-          <button id="copy-file-name" type="button" title="パスを含めず、名前だけをコピー" hidden>名前をコピー</button>
-          <button id="show-file" hidden>フォルダで表示</button>
-          <button id="edit-tags">タグ編集</button>
-          <button id="pin">ピン留め</button>
-          <button id="delete-clip" class="destructive">削除</button>
-        </div>
+        <div id="minimal-panel-controls" class="row" role="group" aria-label="パネルの操作" hidden></div>
       </div>
       <p id="history-hint" class="sr-only">Enterで貼り付け、F2で編集します。Shift+上下キーで複数選べます。画像2枚を選んだ場合はEnterで並べてコピーします。</p>
       <div id="details" hidden>
