@@ -14,6 +14,7 @@ import feed_events as fe
 import intake
 import intake_archive
 import intake_import as imp
+import intake_mark
 
 THREAD = """# 週次定例の件
 
@@ -263,6 +264,66 @@ class ImportTests(unittest.TestCase):
                                           "--body-file", str(body)]), 0)
         meta, _ = self.fields(out.getvalue().strip())
         self.assertEqual((meta["thread_id"], meta["channel"], meta["author"]), ("m1", "teams/general", "田中"))
+
+
+EXPORT = ('---\ntype: "teams-channel"\nteam: "開発"\nchannel: "general"\nteam_id: "T1"\nchannel_id: "C1"\n'
+          'message_id: "1700000000000"\ndate: "2026-11-05"\n---\n山田 10:03\n親の投稿\n---\n田中 15:04\n返信です\n')
+
+
+class InboxTests(unittest.TestCase):
+    """inbox に直接届く Teams の書き出しを、元のファイルを書き換えずに投稿ごとの項目へ変換する。"""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name).resolve()
+        self.hub = self.base / "hub"
+        self.root = self.base / "vault/inbox"
+        intake.write_root(self.hub, self.root)
+        self.raw = self.root / "teams/2026-11-05_general.md"
+        self.raw.parent.mkdir(parents=True)
+        self.raw.write_bytes(EXPORT.encode("utf-8"))
+
+    def test_raw_export_is_hidden_and_converted_without_touching_it(self):
+        original = self.raw.read_bytes()
+        self.assertEqual(intake.scan(self.root), [])
+        self.assertEqual(intake_mark.candidates(self.root, intake_mark.load_ledger(self.hub)), [])
+        self.assertEqual(imp.sync_inbox(self.hub), {"新規": 2, "更新": 0, "変更なし": 0})
+        self.assertEqual(self.raw.read_bytes(), original)
+        items = intake.scan(self.root)
+        self.assertEqual({i["thread_id"] for i in items}, {"1700000000000"})
+        self.assertEqual({Path(i["path"]).parent for i in items}, {self.root / "teams/posts/開発/general"})
+        self.assertEqual(imp.sync_inbox(self.hub), {"新規": 0, "更新": 0, "変更なし": 0})   # 変わらないファイルは読まない
+        self.raw.write_bytes((EXPORT + "---\n佐藤 16:00\n追加の返信\n").encode("utf-8"))
+        self.assertEqual(imp.sync_inbox(self.hub)["新規"], 1)
+        self.assertEqual(len(intake.scan(self.root)), 3)
+
+    def test_feed_mark_and_archive_paths_convert_first(self):
+        self.assertEqual(len(intake_mark.candidates(self.root, intake_mark.load_ledger(self.hub))), 0)
+        counts = intake_archive.run(self.hub, self.base / "vault/llm-wiki", {"teams/開発/general"}, {"teams"})
+        self.assertEqual(counts["新規"], 1)
+        self.assertEqual(len(intake_mark.candidates(self.root, intake_mark.load_ledger(self.hub))), 2)
+        scanned = {item["identity"]: item for item in intake.scan(self.root)}
+        state = {"items": {}, "keys": {}, "events": {}, "drafts": {}, "pruned": {}}
+        self.assertEqual(len(fe.assign(state, scanned, [], dt.datetime.now().astimezone(), 24)), 1)
+
+    def test_past_archive_and_inbox_share_one_copy(self):
+        imp.sync_inbox(self.hub)
+        src = self.base / "archive"
+        (src / "old").mkdir(parents=True)
+        (src / "old/a.md").write_bytes(EXPORT.encode("utf-8"))
+        counts, _ = imp.run(self.hub, src, options())
+        self.assertEqual(counts["新規"], 0)
+        self.assertEqual(len(list(self.root.rglob("*.md"))), 3)   # 元の 1 件と写し 2 件
+
+    def test_feed_backfill_default_is_one_week(self):
+        self.assertEqual(fe.settings({"feed": {"intake": True}})["backfill_hours"], 168)
+
+    def test_cli_inbox(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(imp.main(["--dir", str(self.hub), "--inbox"]), 0)
+        self.assertIn("新規 2", out.getvalue())
 
 
 class ParseTests(unittest.TestCase):

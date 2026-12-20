@@ -26,6 +26,14 @@ PRIVATE_NAME = re.compile(
     re.I,
 )
 PRIVATE_SUFFIXES = {".pem", ".key", ".pfx", ".p12", ".kdbx"}
+# Teams の書き出し（1 スレッド 1 日 1 ファイル）の type。この形のファイルは項目として読まず、
+# intake_import.sync_inbox が投稿ごとの項目に変換したものを読む（元のファイルは書き換えない）。
+EXPORT_TYPES = ("teams-channel", "teams-chat")
+
+
+def is_export(meta: dict) -> bool:
+    """変換前の Teams の書き出しか。source のあるファイルは取り込み済みの項目として扱う。"""
+    return meta.get("type", "").strip() in EXPORT_TYPES and not meta.get("source", "").strip()
 
 
 def read_root(hub: Path) -> Path | None:
@@ -142,6 +150,8 @@ def scan(root: Path) -> list[dict]:
             continue
         text, raw = loaded
         meta, _ = parse_frontmatter(text)
+        if is_export(meta):
+            continue
         content_hash = hashlib.sha256(raw).hexdigest()
         source, external_id = meta.get("source", ""), meta.get("external_id", "")
         identity = f"{source}:{external_id}" if source and external_id else f"hash:{content_hash}"

@@ -45,7 +45,7 @@ DIRECTIONS = dict(recurrence="再発防止を検討", due="予定に入れる", 
 SIZES = ("small", "medium", "large")
 RISKS = ("readonly", "local-write", "external")
 ROUTES = ("routine", "goal", "one-shot")
-DEFAULTS = dict(intake=False, max_drafts_per_day=10, direction_days=7, backfill_hours=24)
+DEFAULTS = dict(intake=False, max_drafts_per_day=10, direction_days=7, backfill_hours=24 * 7)
 
 PANEL = """> [!info] 出来事
 > 方向性 `VIEW[{direction}]` ・ 再発 `VIEW[{recurrence}]` ・ 提案 `VIEW[{propose_status}]` ・ 状態 `VIEW[{status}]`
@@ -527,6 +527,8 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     now = now or dt.datetime.now().astimezone()
     state = load(hub)
     recurrence = load_recurrence(hub, now)
+    import intake_import
+    intake_import.sync_inbox_quietly(hub, root, "obsidian")
     scanned = {item["identity"]: item for item in intake.scan(root)}
     assign(state, scanned, recurrence, now, options["backfill_hours"])
     events = state["events"]

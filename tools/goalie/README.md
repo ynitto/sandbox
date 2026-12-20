@@ -574,7 +574,7 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 
 ```jsonc
 // hub/.goalie/obsidian.json に足す
-"feed": {"intake": true, "max_drafts_per_day": 10, "direction_days": 7, "backfill_hours": 24}
+"feed": {"intake": true, "max_drafts_per_day": 10, "direction_days": 7, "backfill_hours": 168}
 
 // hub/policy.json の discovery（提案を承認後に登録するとき、元のメモを出典として照合するため）
 "discovery": {"enabled": true, "collectors": {"info_intake": {"enabled": true, "harvest": false}}}
@@ -582,7 +582,7 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 
 - `harvest: false` は朝の `harvest` で情報インテークを拾わないための切替です。同じ出来事が朝にもう一度提案になるのを防ぎます。出典の照合には使うので `enabled` は `true` のままにします。
 - 出来事ノートは 1 出来事 1 枚です。同じスレッド（frontmatter の `thread_id`）の続報は同じノートにまとめます。本文は写さず、題と元のメモへのリンクだけを書きます。完了した項目は出さず、元が完了したらノートの状態を「完了」にします。
-- 初回は直近 `backfill_hours` 時間より古い項目を出しません（後で変化したら出します）。1 回に新しく作るノートは 30 枚までです。
+- 初回は直近 `backfill_hours` 時間（既定 168 時間 = 1 週間）より古い項目を出しません（後で変化したら出します）。1 回に新しく作るノートは 30 枚までです。
 - 方向性の一言は規則で付け、次の行動が変わる出来事だけに付けます。30 日以内の再発は「再発防止を検討」、期限が 3 日以内（超過を含む）は「予定に入れる」、返信待ちは「返信案」です。自分の担当というだけ、新着や完了報告には付けません。方向性が無くても「提案を作る」は押せます。
 - 選ばれなかった方向性は `direction_days` 日で静かに外します。ノートは消しません。
 - 「見送る」はその回の出来事にだけ効きます。同じ出来事の再取り込みでは何も出しません。同じスレッドに 30 日以内に別の発生があれば、新しいノートに「30 日で 2 回・前回は見送り」と事実だけ添えます。再発の判定には、出来事の種類・鍵のハッシュ・日時だけを `hub/.goalie/feed-recurrence.json` に 30 日残します。
@@ -598,6 +598,14 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 2. `goalie.py obsidian --dir <hub>` を実行する（毎分の DAG に任せてもよい）。`今日.md` の「未読の出来事（方向性あり）」に「返信案」の出来事が出る。
 3. 出来事ノートで「提案を作る」を押し、もう一度 `obsidian` を実行する。`.copilot-jobs/pending/` に依頼が置かれ、ノートの提案が「作成中」になる。
 4. ハブの Copilot 自動実行が動いた後（手で試すなら `job next`）に `obsidian` を実行すると、ノートが「できた」になり `ideas/` に提案ノートができる。採否はその提案ノートで行う。
+
+#### inbox に届く Teams の書き出し
+
+frontmatter の `type` が `teams-channel` か `teams-chat` のファイル（1 スレッド 1 日 1 ファイル、投稿は `---` で区切る）が情報インテークのルートに届くと、フィード（`goalie obsidian`）・印付け（`intake_mark.py`）・原文の保管（`intake_archive.py`）は、読む前に毎回それを投稿ごとの項目に変換します。変換の決まりは次の「過去のアーカイブを取り込む」と同じです。
+
+- 元のファイルは読むだけで、書き換えも移動もしません。項目として読むのは変換した写し（`<ルート>/teams/posts/<team>/<channel>/`）だけで、印付けの印も写しに付きます。
+- 更新時刻と大きさが前回と同じファイルは読み直しません（記録は `hub/.goalie/intake-import.json`）。元のファイルに投稿が増えると、増えた投稿だけ写しができ、同じスレッドの出来事にまとまります。元から消えた投稿の写しは消しません。
+- 手で変換するときは `python intake_import.py --dir C:\work\hub --inbox` です。
 
 #### 過去のアーカイブを取り込む
 
