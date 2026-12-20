@@ -16,7 +16,11 @@
   区切りは全角・半角のコロン、値の前の空白・タブ・全角空白は読み飛ばす。差出人と送信日時が無いファイルはメールとみなさない。
 - external_id（同一性）は差出人のアドレス・送信日時・件名の短いハッシュ（「mail-」）。本文やファイルの置き場所は ID に使わない。
   同じ ID の写しが別のファイルから作られていて、そのファイルがまだあれば書き換えず「保留」と数える（同じメールを 2 か所に置いた場合など）。
-- thread_id は件名から RE:・FW:・返信:・転送: などを外した短いハッシュ。返信は元のメールと同じスレッドになる。
+- thread_id は次の順に決め、どの決まりで作ったかを thread_rule に書く。
+  1. references: Message-ID・In-Reply-To・References の行があれば、References の先頭（無ければ In-Reply-To、自分の Message-ID）。
+  2. system: GitLab・Jira・Redmine などの通知らしい差出人（noreply・notifications など）は件名でまとめず、そのメールだけのスレッドにする。
+     件名が同じでも別の課題のことがあるため。通知の中の課題のリンクでまとめるのは、どのシステムから始めるか決めてから足す。
+  3. subject: 件名から RE:・FW:・返信:・転送: などを外した短いハッシュ。返信は元のメールと同じスレッドになる。
 - channel は mail/<メールのフォルダからの相対フォルダ>（直下なら mail）。書き先は <goalie の inbox>/mail/<送信年月>/ で、
   置き場所はフォルダに依らない（Outlook でフォルダを移したメールも同じ写しを更新し、channel と origin が変わる）。
 - 本文の先頭に 件名・宛先・CC・添付・重要度 を書く（印付けが宛先か CC かを見分けられるように）。
@@ -53,6 +57,9 @@ LABELS = {
     "subject": ("件名", "subject"),
     "attachments": ("添付ファイル", "添付", "attachments"),
     "importance": ("重要度", "importance"),
+    "message_id": ("message-id", "メッセージid"),
+    "in_reply_to": ("in-reply-to",),
+    "references": ("references",),
 }
 LABEL_OF = {name: key for key, names in LABELS.items() for name in names}
 HEADER = re.compile(r"^\s*([^\s:：][^:：]{0,15}?)\s*[:：]\s*(.*)$")
@@ -69,6 +76,10 @@ EN_DATE = re.compile(r"^(?:[a-z]+,?\s+)?(?:([a-z]+)\.?\s+(\d{1,2}),?|(\d{1,2})\s
 QUOTE_RULE = re.compile(r"^\s*-{2,}\s*(?:original message|元のメッセージ|転送されたメッセージ|forwarded message)\s*-{2,}\s*$",
                         re.I)
 LINE_RULE = re.compile(r"^\s*_{10,}\s*$")
+MESSAGE_ID = re.compile(r"<\s*([^<>\s]+)\s*>")
+# 人ではなくシステムが送る通知の差出人（アドレスの @ より前）。件名が同じでも別の課題のことがあるので件名でまとめない。
+SYSTEM_SENDER = re.compile(r"^(?:no-?reply|do-?not-?reply|donotreply|notifications?|notify|notifier|alerts?|"
+                           r"gitlab|jira|redmine|github|jenkins|bot|mailer-daemon|postmaster)(?:[+._-].*)?$", re.I)
 
 
 def sha(text: str) -> str:
@@ -157,6 +168,20 @@ def thread_subject(subject: str) -> str:
         if stripped == text:
             return text.lower()
         text = stripped
+
+
+def thread_of(headers: dict, address: str, subject: str, external_id: str) -> tuple[str, str]:
+    """（thread_id, thread_rule）。返信の見出し → システムの通知 → 件名 の順。"""
+    ids = [*MESSAGE_ID.findall(headers.get("references", "")), *MESSAGE_ID.findall(headers.get("in_reply_to", "")),
+           *MESSAGE_ID.findall(headers.get("message_id", ""))]
+    if ids:
+        return "msg-" + sha(ids[0].lower())[:16], "references"
+    if address and SYSTEM_SENDER.match(address.split("@", 1)[0]):
+        return external_id, "system"
+    topic = thread_subject(subject)
+    if topic:
+        return "subj-" + sha(topic)[:16], "subject"
+    return external_id, "single"
 
 
 def cut_history(lines: list[str]) -> tuple[list[str], bool]:
@@ -249,11 +274,11 @@ def convert_file(src: Path, path: Path) -> dict | None:
     relative = path.relative_to(src).as_posix()
     sent = moment.strftime("%Y-%m-%dT%H:%M:%S")   # 書かれた時刻そのもの（手元のタイムゾーンが変わっても ID は変わらない）
     external_id = "mail-" + sha(f"{sender}\0{sent}\0{plain(subject)}")[:16]
-    topic = thread_subject(subject)
+    thread_id, rule = thread_of(headers, address, subject, external_id)
     channel = channel_of(relative)
     return {"external_id": external_id, "title": plain(subject) or "（件名なし）", "body": compose_body(mail),
             "channel": channel, "file": relative,
-            "fields": {"thread_id": ("subj-" + sha(topic)[:16]) if topic else external_id, "channel": channel,
+            "fields": {"thread_id": thread_id, "thread_rule": rule, "channel": channel,
                        "author": name, "posted_at": iso(moment), "adapter": ADAPTER,
                        "origin": relative, "origin_hash": sha(text)}}
 

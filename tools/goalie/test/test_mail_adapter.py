@@ -85,6 +85,38 @@ class MailAdapterTests(unittest.TestCase):
         self.assertNotIn("本文です。", body)
         self.assertTrue(body.rstrip().endswith("（以前のやりとりは省略）"))
 
+    def test_thread_rules_are_recorded(self):
+        self.put("a.txt", SAMPLE)
+        self.put("b.txt", REPLY)
+        rules = {row["file"]: self.fields(row["path"])[0]["thread_rule"] for row in self.run_adapter()[1]}
+        self.assertEqual(rules, {"a.txt": "subject", "b.txt": "subject"})
+
+    def test_reply_headers_win_over_subject(self):
+        head = "差出人: {who} <{who}@example.com>\n送信日時: 2026/12/18 {at}\n件名: {subject}\n{extra}\n本文 {at}\n"
+        self.put("1.txt", head.format(who="a", at="10:00", subject="日報", extra="Message-ID: <m1@example.com>\n"))
+        self.put("2.txt", head.format(who="b", at="11:00", subject="Re: 日報", extra=(
+            "Message-ID: <m2@example.com>\nIn-Reply-To: <m1@example.com>\nReferences: <M1@example.com>\n")))
+        self.put("3.txt", head.format(who="a", at="12:00", subject="日報", extra="Message-ID: <m3@example.com>\n"))
+        rows = {row["file"]: row for row in self.run_adapter()[1]}
+        self.assertEqual(rows["1.txt"]["thread_id"], rows["2.txt"]["thread_id"])
+        self.assertNotEqual(rows["1.txt"]["thread_id"], rows["3.txt"]["thread_id"])   # 件名が同じでも別のメール
+        self.assertEqual(self.fields(rows["2.txt"]["path"])[0]["thread_rule"], "references")
+
+    def test_system_notifications_are_not_merged_by_subject(self):
+        note = ("差出人: GitLab <gitlab@git.example.com>\n送信日時: 2026/12/18 {at}\n件名: Re: group/app | 不具合\n\n"
+                "https://git.example.com/group/app/-/issues/{number}\n")
+        self.put("n1.txt", note.format(at="10:00", number=12))
+        self.put("n2.txt", note.format(at="10:05", number=13))
+        self.put("h.txt", "差出人: 田中 <tanaka@example.com>\n送信日時: 2026/12/18 10:10\n件名: 不具合\n\n人のメール\n")
+        rows = {row["file"]: row for row in self.run_adapter()[1]}
+        self.assertNotEqual(rows["n1.txt"]["thread_id"], rows["n2.txt"]["thread_id"])
+        self.assertEqual(rows["n1.txt"]["thread_id"], rows["n1.txt"]["external_id"])
+        self.assertEqual(self.fields(rows["n1.txt"]["path"])[0]["thread_rule"], "system")
+        self.assertEqual(self.fields(rows["h.txt"]["path"])[0]["thread_rule"], "subject")
+        self.assertEqual([ma.SYSTEM_SENDER.match(name) is not None for name in
+                          ("noreply", "no-reply+abc", "notifications", "jira", "redmine", "tanaka", "gitlabber")],
+                         [True, True, True, True, True, False, False])
+
     def test_english_headers_utf16_and_forward_without_comment_keeps_body(self):
         self.put("fw.txt", ENGLISH, encoding="utf-16")
         _counts, rows = self.run_adapter()
