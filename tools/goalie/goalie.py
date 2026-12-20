@@ -5060,12 +5060,11 @@ def sync_proposals(d: Path, args) -> int:
             if (d / ".goalie/obsidian.json").is_file():
                 import obsidian_frontend
                 try:
-                    config = obsidian_frontend.read(d / obsidian_frontend.CONFIG)
-                    obsidian_frontend.ideas(d, sys.modules[__name__], obsidian_frontend.root(config),
-                                            config.get("settle_sec", 10), export_only=True)
+                    # 版だけをそろえる。提案ノートは vault 段が書く（Vault に書くのは vault 段だけ）。
+                    obsidian_frontend.reconcile(d, sys.modules[__name__])
                 except (OSError, ValueError) as e:
                     # Teams の同期は Vault に依存させない。版と提案ハッシュの照合は queue の値で続ける。
-                    print(f"proposals: Vault のノートを更新できません: {e}", file=sys.stderr)
+                    print(f"proposals: 提案の版をそろえられません: {e}", file=sys.stderr)
             if exporting:
                 config = discovery.parse_policy(load_policy(d), d)
                 export_proposals(queue, folder, report, settings=config["check"])
@@ -5097,6 +5096,40 @@ def cmd_obsidian(args):
     except (ValueError, OSError) as error:
         print(f"obsidian: {error}", file=sys.stderr)
         return 1
+
+
+def cmd_vault(args):
+    import obsidian_frontend
+    hub = Path(args.dir).expanduser().resolve()
+    try:
+        if args.phase == "import":
+            obsidian_frontend.import_notes(hub, sys.modules[__name__], args.settle_sec)
+        else:
+            obsidian_frontend.export_notes(hub, sys.modules[__name__], args.settle_sec)
+        return 0
+    except (ValueError, OSError) as error:
+        print(f"vault {args.phase}: {error}", file=sys.stderr)
+        return 1
+
+
+def cmd_run(args):
+    import stages
+    hub = Path(args.dir).expanduser().resolve()
+    if not hub.is_dir():
+        print(f"run: ハブフォルダがありません: {hub}", file=sys.stderr)
+        return EXIT_USAGE
+    if args.show:
+        return stages.show(hub)
+    return stages.run(hub, args, sys.modules[__name__])
+
+
+def cmd_batch(args):
+    import stages
+    hub = Path(args.dir).expanduser().resolve()
+    if not hub.is_dir():
+        print(f"batch: ハブフォルダがありません: {hub}", file=sys.stderr)
+        return EXIT_USAGE
+    return stages.batch(hub, sys.modules[__name__])
 
 
 def cmd_proposals(a) -> int:
@@ -5647,6 +5680,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--settle-sec", type=int)
     p.set_defaults(func=cmd_obsidian)
     sub.add_parser("job", help="受け箱 runner のコマンドを実行する（job --help）")
+
+    p = sub.add_parser("vault", help="Vault の運用ノートとハブの台帳をつなぐ（Vault に書くのはこの段だけ）")
+    p.add_argument("phase", choices=("import", "export"),
+                   help="import: 人の欄・判定・依頼を読む / export: 台帳の状態をノートへ反映する")
+    p.add_argument("--dir", required=True)
+    p.add_argument("--settle-sec", type=int)
+    p.set_defaults(func=cmd_vault)
+
+    p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → proposals → cycle → jobs → vault export）")
+    p.add_argument("--dir", required=True, help="ハブフォルダ")
+    p.add_argument("--outbox", help="同期 outbox（結果・提案・滞留の通知の書き出し先）")
+    p.add_argument("--proposal-inbox", help="Teams の採否 JSON が届く同期フォルダ")
+    p.add_argument("--ledger", help="Teams ブリッジの提出台帳（結果の回収に使う）")
+    p.add_argument("--artifact-root", help="同期 outbox へ運ぶ成果物のルートフォルダ")
+    p.add_argument("--stuck-threshold-sec", type=float, help="滞留とみなす秒数（既定 3600）")
+    p.add_argument("--settle-sec", type=int, help="保存直後のノートを読まない秒数（既定は obsidian.json）")
+    p.add_argument("--show", action="store_true", help="段ごとの状態・最後の成功・次回の予定を表示する（何も動かさない）")
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("batch", help="バッチの段（取り込み・harvest など）の番を決め、1 件だけ動かす（agent-batch が毎分呼ぶ）")
+    p.add_argument("--dir", required=True, help="ハブフォルダ")
+    p.set_defaults(func=cmd_batch)
 
     doctor = sub.add_parser("doctor", help="パーソナルエージェントのローカル設定を一括診断する")
     doctor.add_argument("--dir", required=True, help="ハブフォルダ")

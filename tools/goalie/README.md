@@ -555,9 +555,9 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 ```
 
 `run` は 1 回ごとに、前のバッチの結果を取り込んで印を書き戻し、未処理があれば次のバッチ（既定 10 件、`--max-items` で 1〜50）をハブの受け箱に置いて終わります。
-依頼の工程は `candidate_generation` で、[実行先の設定](#判断工程の実行先を切り替える)により Copilot が判定します。結果は次の `run` で取り込むため、[DAG の例](dags/intake-mark.example.yaml)（未検証）で Copilot の定期実行と同じくらいの間隔で回します。
+依頼の工程は `candidate_generation` で、[実行先の設定](#判断工程の実行先を切り替える)により Copilot が判定します。結果は次の `run` で取り込むため、[毎分まとめて動かす](#毎分まとめて動かすgoalie-run)の取り込みの段（既定 5 分ごと）で回します。
 `--me` には本人の呼び名（表示名・メンション名など）を渡します。省略すると「あなた」「自分」宛てを本人とみなします。
-初期設定ウィザードで呼び名（確認画面の 8）を指定すると、この DAG を生成し、`info_intake` を有効にします。
+初期設定ウィザードで呼び名（確認画面の 8）を指定すると、取り込みの段でこのバッチを動かし、`info_intake` を有効にします。
 
 - Copilot は判定結果の JSON を報告に書くだけで、ファイルは書き換えません。goalie が値を検証し、`assignee: self`、`due_at`、`needs_reply: true` のうち判定されたものだけを書きます。
 - 人やアダプタが書いた値は上書きしません。空の欄は埋め、無い欄は足し、ほかの行はそのまま残します。3 つとも書いてある項目と完了した項目は判定に出しません。
@@ -623,7 +623,7 @@ python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Tea
 python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Teams-raw\inbox --src C:\archive\teams
 ```
 
-初期設定ウィザードで生データの inbox（確認画面の 11）を指定すると、[取り込みの DAG の例](dags/intake-adapters.example.yaml)（未検証）から、メールと共通の `intake-adapters.yaml`（5 分ごと）を生成します（[取り込みをまとめて動かす](#取り込みをまとめて動かす)）。
+初期設定ウィザードで生データの inbox（確認画面の 11）を指定すると、メールと共通の取り込みの段（5 分ごと）で動きます（[取り込みをまとめて動かす](#取り込みをまとめて動かす)）。
 
 - 生データの形式: frontmatter の `type` が `teams-channel` か `teams-chat`、1 スレッド 1 日 1 ファイルで `team`・`channel`・`date`・`team_id`・`channel_id`・`message_id`（スレッドの親投稿）を持ちます。投稿は `---` の行で区切り、各投稿の先頭の行に時刻と書き手（`山田 太郎 10:03`、`10:03 · 山田`、`**山田** 2026/11/05 10:03` など）、投稿の中に返信ごとの `message_id: 123` の行があります。
 - `external_id` は返信ごとの `message_id`、`thread_id` は frontmatter の `message_id` です。日をまたぐスレッドも 1 つの出来事・1 つのノートにまとまります。
@@ -664,15 +664,15 @@ python C:\tools\goalie\mail_adapter.py --dir C:\work\hub --src C:\Users\you\Mail
 
 #### 取り込みをまとめて動かす
 
-`intake_adapters.py` は Teams とメールのアダプタを 1 回でまとめて動かします。取り込みの DAG はこれ 1 本を呼びます（[DAG の例](dags/intake-adapters.example.yaml)、未検証）。
+`intake_adapters.py` は Teams とメールのアダプタを 1 回でまとめて動かします。取り込みの段はこれ 1 本を呼びます。
 
 ```powershell
 python C:\tools\goalie\intake_adapters.py --dir C:\work\hub --teams=C:\Users\you\Teams-raw\inbox --mail=C:\Users\you\Mail-raw\inbox
 ```
 
-- `--teams`・`--mail` は複数指定でき、空の値は読み飛ばします。使わない元は DAG の値を空にしておきます。
+- `--teams`・`--mail` は複数指定でき、空の値は読み飛ばします。
 - 1 つの元で失敗しても、ほかの元は取り込み、最後に失敗として終わります。
-- 初期設定ウィザードは確認画面の 11（Teams の生データ）か 12（メールのフォルダ）を指定すると `intake-adapters.yaml`（5 分ごと）を生成します。以前の `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外してください。
+- 初期設定ウィザードは確認画面の 11（Teams の生データ）か 12（メールのフォルダ）を指定すると、`.goalie/config/goalie.json` の `intake` に書き、取り込みの段（5 分ごと）で動かします。以前の `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外してください。
 
 #### 原文をナレッジに写す
 
@@ -690,7 +690,7 @@ python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki 
 - 題と要約は原文から作らず、チャンネル・日付・件数だけにします。添付は写しません。出典の URL は frontmatter の `sources` に入れます。
 - Wiki が情報インテークのルートと重なる場所や、OneDrive の中にある場合は止めます。
 
-[DAG の例](dags/intake-archive.example.yaml)（未検証）。初期設定ウィザードはこの DAG を生成し、写すチャンネルは確認画面の 9 で指定します。指定しなければ何も写しません。Teams（`teams/...`）とメール（`mail/...`）のどちらのチャンネルも挙げられます（DAG は `--source teams --source mail` を付けます）。
+初期設定ウィザードは Vault があればこれを取り込みの段で動かし、写すチャンネルは確認画面の 9 で指定します。指定しなければ何も写しません。Teams（`teams/...`）とメール（`mail/...`）のどちらのチャンネルも挙げられます（`--source teams --source mail` を付けます）。
 
 ### 収集と採否
 
@@ -728,8 +728,8 @@ python goalie.py proposals reject --dir C:/work/goals/estimate p456 --reason "�
 | 2 | 引数、目標フォルダ、設定が不正 | 引数、目標フォルダ、理由の形式が不正 |
 | 3 | 目標ロックの競合 | 目標ロックの競合 |
 
-日次収集は [harvest の DAG 例](dags/goalie-harvest.example.yaml) を目標ごとに置き、
-パスと時刻を合わせます。例は毎朝 8 時に動き、ロック競合（終了コード 3）だけを再試行します。
+日次収集は [毎分まとめて動かす](#毎分まとめて動かすgoalie-run)の harvest の段が動かします（既定は毎朝 8 時、逃した回は 6 時間以内なら 1 回だけ、ロック競合の終了コード 3 は「再試行」）。
+目標が複数ある場合は `.goalie/config/goalie.json` の `harvest.goals` に目標のフォルダを並べます。
 既存の tick DAG が公開済みの索引を使い、依頼を起こさなかった回も `act` が採否を取り込みます。
 
 #### 提案と採否を同期する
@@ -842,7 +842,7 @@ python tools/goalie/goalie.py job route-sync --dir C:/work/hub
 python tools/goalie/goalie.py obsidian --dir C:/work/hub
 ```
 
-毎分の Dagu 例は最後の巡回を実行します。`.goalie/obsidian.json` がなければ何もしません。
+毎分の Dagu 例は最後の巡回を `goalie run` の vault の段（`goalie vault import` と `goalie vault export`）として実行します。`.goalie/obsidian.json` がなければ何もしません。
 設定は `vault`（絶対パス）、`folder`（既定 agent）、`settle_sec`（既定10秒）です。
 任意の `outbox` を設定すると返信と確認待ちの通知 JSON を出します。Vault は同期対象外に置き、
 機密や資格情報は依頼・題・報告に含めないでください。既知の資格情報の文字列を伏せても機密の自動判定はできません。
@@ -1028,6 +1028,25 @@ python C:\tools\goalie\goalie.py status --dir C:\work\goals\estimate
 | `journal.jsonl` | 記録 |
 | `.goalie/hook.jsonl` | フックが通したツール・止めたツール |
 | `.github/hooks/goalie.json` | フックの設定（`goalie.py hooks` が置く） |
+
+## 毎分まとめて動かす（goalie run）
+
+Dagu の DAG は 2 本です。[agent-cycle](dags/agent-cycle.example.yaml) は毎分、① 依頼の受付（change-watch）→ ② `goalie run` の順に動きます。
+[agent-batch](dags/agent-batch.example.yaml) は毎分 `goalie batch` を呼び、取り込みや harvest などのバッチの段を動かします。
+
+```powershell
+python goalie.py run --dir C:/work/hub          # 毎分の段を順に動かす
+python goalie.py batch --dir C:/work/hub        # 番が来たバッチの段を 1 件だけ動かす
+python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・理由を見るだけ
+```
+
+- `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → proposals → cycle → jobs → vault export` の固定の順で、1 つの段が失敗してもほかの段は動きます。取り込みや harvest は待ちません。
+- Vault のノートに書くのは vault の段だけです。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
+- `batch` はバッチの段（取り込み・harvest）の番を決め、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。前の回と違う種類を先に選ぶので、取り込みと harvest は交互に進みます。harvest は目標ごとに 1 件です。
+- 前の回が動いている間に来た回は Dagu が飛ばし、手で重ねて起動しても 2 つ目は何もしません。時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直します。外へ依頼を出す段（印付け）は送る前に「この ID で送る」を記録し、次の回に受け箱を照合するので、同じ依頼を二重に置きません。
+- 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: 取り込みは 5 分ごと、harvest は毎朝 8 時、逃した朝は 6 時間以内なら 1 回だけ）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
+- バッチの段を足すとき（Redmine の取り込みなど）は段の表に足すだけで、agent-batch の DAG は変えません。
+- `.goalie/config/goalie.json` の `run` に、結果の書き出し先（`outbox`）、提案の採否の受け取り先（`proposal_inbox`）、提出台帳（`ledger`）、成果物（`artifact_root`）、滞留のしきい値（`stuck_threshold_sec`）を書きます。コマンドの引数で渡した値が優先です。初期設定ウィザードがこのファイルと 2 本の DAG を書きます。
 
 ## 状態ストア（state-events.jsonl）
 

@@ -393,7 +393,9 @@ class PersonalOpsTest(unittest.TestCase):
         self.installed = deployment / "tools/goalie/goalie.py"
         dag = deployment / "dagu" / "agent-cycle.yaml"
         text = dag.read_text(encoding="utf-8")
-        self.assertIn("- name: detect-stuck\n", text)
+        self.assertIn("- name: run\n", text)
+        self.assertNotIn("- name: worker\n", text)
+        self.assertTrue((deployment / "dagu" / "agent-batch.yaml").is_file())
         hub = self.hub.as_posix()
         # 末尾の区切りと冗長な「.」を足しても同じパスとして扱う。
         dag.write_text(text.replace(f'"{hub}"', f'"{hub}/./"'), encoding="utf-8")
@@ -424,13 +426,26 @@ class PersonalOpsTest(unittest.TestCase):
                                        deployment / "artifacts", self.installed)
         self.assertEqual(sorted(path for path in self.root.rglob("*") if "home" not in path.parts), before)
 
-    def test_render_dag_requires_detect_stuck_step(self):
+    def test_batch_check_needs_the_batch_dag_on_the_same_hub(self):
+        import setup_wizard
+
+        dag = self.root / "agent-batch.yaml"
+        goalie = HERE / "goalie.py"
+        with self.assertRaisesRegex(ValueError, "バッチの DAG がありません"):
+            personal_ops.batch_check(dag, self.hub, goalie)
+        dag.write_text(setup_wizard.render_batch_dag(self.hub, goalie), encoding="utf-8")
+        personal_ops.batch_check(dag, self.hub, goalie)
+        dag.write_text(setup_wizard.render_batch_dag(self.root / "other", goalie), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "batch の --dir"):
+            personal_ops.batch_check(dag, self.hub, goalie)
+
+    def test_render_dag_requires_the_run_step(self):
         import setup_wizard
 
         template = (setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")
-        broken = template.replace("  - name: detect-stuck\n", "  - name: something-else\n")
+        broken = template.replace("  - name: run\n", "  - name: something-else\n")
         with patch.object(Path, "read_text", return_value=broken):
-            with self.assertRaisesRegex(ValueError, "detect-stuck"):
+            with self.assertRaisesRegex(ValueError, "run ステップ"):
                 setup_wizard.render_dag(self.hub, self.root, self.root, self.root, self.root)
 
     def vault(self):
@@ -530,7 +545,10 @@ class PersonalOpsTest(unittest.TestCase):
         runner.save_targets(self.box, {"targets": {"team": {"dir": str(self.root)}}, "gitlab_token": "s3cr3t-a",
                                        "engine_switch": {"kiro": {"api_key": "s3cr3t-b", "daily_credit_limit": 5}}})
         (dagu / "agent-cycle.yaml").write_text("env:\n  - GITLAB_TOKEN: s3cr3t-c\n", encoding="utf-8")
-        (dagu / "goalie-harvest.yaml").write_text("env:\n  - GITLAB_TOKEN: ${GITLAB_TOKEN}\n", encoding="utf-8")
+        watch = self.root / "change-watch/change-watch.yaml"   # ハブの外のファイル
+        watch.parent.mkdir()
+        watch.write_text("sources: {}\n", encoding="utf-8")
+        runner.write_export_json(self.hub / ".goalie/config/goalie.json", {"run": {"outbox": "o"}})
         (self.hub / "copilot-automation-prompt.txt").write_text(
             "https://example.invalid/prompt?access_token=s3cr3t-f", encoding="utf-8")
         runner.submit(self.box, "依頼本文")
@@ -547,13 +565,14 @@ class PersonalOpsTest(unittest.TestCase):
         for secret in (b"s3cr3t", "依頼本文".encode()):
             self.assertNotIn(secret, payload)
         self.assertFalse(any(name.endswith((runner.ENGINE_LEDGER, "agent-cycle.yaml")) for name in names))
-        self.assertTrue(any(name.endswith("goalie-harvest.yaml") for name in names))
+        self.assertTrue(any(name.endswith("goalie.json") for name in names))
+        self.assertTrue(any(name.endswith("change-watch.yaml") for name in names))
         code, output = self.cli("backup", "--dir", self.hub, "--output", archive)
         self.assertEqual(code, 1, output)
 
         # 別のハブへ: 無いものだけ作り、除いた秘密情報は手で設定するよう案内する。
         other = self.root / "other"
-        external = dagu / "goalie-harvest.yaml"
+        external = watch
         external.unlink()
         new_home = self.root / "new-home"
         with patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(new_home)}):
