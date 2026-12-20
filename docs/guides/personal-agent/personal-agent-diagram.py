@@ -1,3 +1,4 @@
+"""パーソナルエージェントの構成図（personal-agent.png / personal-agent.drawio）を生成する。"""
 from PIL import Image, ImageDraw, ImageFont
 from xml.sax.saxutils import escape
 import math
@@ -15,41 +16,49 @@ AUTONOMOUS = {"dagu", "dagu-harvest", "copilot"}
 STORAGE = "#fff0db"
 MODIFIED = "2026-12-20T13:30:00+09:00"
 
+TITLE = "パーソナルエージェント"
+AUTONOMOUS = {"dagu", "copilot"}
+MODIFIED = "2026-12-20T15:00:00+09:00"
+
 GROUPS = {
     "ms365": ("MS365内", (40, 95, 2540, 180), "#eef6fc", "#7aa7c7"),
     "local": ("ローカルPC", (40, 305, 2540, 1560), "#f7fbf8", "#7ac79a"),
     "gitlab": ("GitLab", (40, 1960, 2540, 230), "#fdf0f0", "#c77a7a"),
 }
 
+# 既定（BOX_W）と違う幅の箱だけ書く。
+WIDTHS = {"hub-stages": 790}
+
+def width(box_id):
+    return WIDTHS.get(box_id, BOX_W)
+
 # id: (parent, line1, line2, x, y, kind)  line2 の \n は役割の折り返し
 BOXES = {
     "teams": ("ms365", "Teams", "通知・クイック承認", 650, 145, "program"),
     "automate": ("ms365", "Power Automate", "通知・承認", 1120, 145, "program"),
     "sharepoint": ("ms365", "SharePoint", "依頼・結果・成果物", 1590, 145, "storage"),
-    "sync": ("local", "同期フォルダ inbox/outbox", "依頼・結果・成果物", 650, 365, "storage"),
-    "dagu": ("local", "Dagu agent-cycle.yaml", "毎分起動", 1120, 365, "program"),
-    "intake-mark": ("local", "候補作成バッチ（Dagu 15分）", "Copilotの判定で\n担当・期限・返信待ちの印", 1590, 365, "program"),
-    "dagu-harvest": ("local", "Dagu harvest DAG", "毎朝起動", 2120, 365, "program"),
+    "sync": ("local", "同期フォルダ inbox/outbox", "依頼・結果・提案・採否", 650, 365, "storage"),
+    "dagu": ("local", "Dagu agent-cycle.yaml（唯一の DAG）", "毎分: ① 受付 → ② goalie run\n③ goalie worker を切り離して起動", 1120, 365, "program"),
+    "intake": ("local", "goalie intake（遅い段）", "Teams・メール・Redmine… はアダプタ\n→ inbox・原文の保管", 1590, 365, "program"),
+    "discovery": ("local", "goalie harvest（遅い段）", "目標ごとに放置・失敗・期限を検出", 2120, 365, "program"),
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィードで選ぶ・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
-    "goalie": ("local", "goalie work", "タスク管理", 1120, 555, "program"),
-    "info-intake": ("local", "情報インテークのルート", "共通形式の項目\nTeams・メールはアダプタで変換", 1590, 555, "storage"),
-    "discovery": ("local", "goalie harvest", "仕事の放置・失敗・期限を検出", 2120, 555, "program"),
-    "vault": ("local", "Vault agent/ ノート", "フィード(出来事)・提案(ideas)\n依頼・相談", 90, 785, "storage"),
-    "goalie-obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み\n出来事をフィードへ", 650, 785, "program"),
-    "goalie-cycle": ("local", "goalie cycle", "巡回・評価", 1120, 785, "program"),
-    "goalie-proposals": ("local", "goalie proposals", "提案確認・採否（台帳が正本）", 1590, 785, "program"),
-    "discovery-store": ("local", ".goalie/discovery", "索引・処理履歴・提案", 2120, 785, "storage"),
-    "jobs": ("local", ".copilot-jobs", "依頼・結果・振り先索引", 650, 975, "storage"),
+    "run": ("local", "goalie run（起動係・薄い）", "段の表を見て番の段を呼ぶだけ\n段の中身・Obsidian は知らない", 1120, 555, "program"),
+    "worker": ("local", "goalie worker", "待ち行列の遅い段を順に\n逃した朝は当日 1 回だけ", 1590, 555, "program"),
+    "vault": ("local", "Vault agent/ と inbox/", "フィード・提案・依頼・相談\ninbox は intake の持ち物", 90, 785, "storage"),
+    "vault-stage": ("local", "goalie vault（Vault に書くのはここだけ）", "import: 人の欄・判定・依頼を読む\nexport: 台帳の状態をノートへ", 650, 785, "program"),
+    "hub-stages": ("local", "ハブの段（Vault には書かない）",
+                   "proposals: 採否の正本・Teams との出し入れ → cycle: 承認済みを仕事に・巡回\n→ jobs: 受け箱への登録・振り先・結果の回収・滞留", 1120, 785, "program"),
+    "hub": ("local", ".goalie/ 設定と台帳", "config/goalie.json・仕事・採否・既読\n実行の記録・遅い段の待ち行列（runs/）", 2120, 785, "storage"),
+    "jobs": ("local", ".copilot-jobs（変えない）", "依頼・結果・振り先索引", 650, 975, "storage"),
     "goalie-job": ("local", "goalie job", "依頼取得・結果記録・実行先判定\nツール指示の検証・証拠", 1120, 975, "program"),
     "copilot": ("local", "github copilot", "ハブの定期実行（15分CRON）\njob next・提案の下書き", 1590, 975, "program"),
-    "statemachine-store": ("local", ".statemachine", "定型業務の定義", 2120, 975, "storage"),
     "kiro": ("local", "Kiro CLI", "判断工程", 1120, 1325, "program"),
+    "statemachine-store": ("local", ".statemachine", "定型業務の定義", 2120, 1325, "storage"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 650, 1505, "program"),
     "session": ("local", "github copilot", "フォルダ作業", 1590, 1505, "program"),
     "statemachine-use": ("local", "statemachine-useスキル", "選択・作成・実行", 2120, 1505, "program"),
-    "memory": ("local", "ナレッジフォルダ", "記憶・VaultのWiki\nTeamsの原文（sources）", 650, 1695, "storage"),
-    "archive": ("local", "原文の保管（Dagu）", "許可したチャンネルを\nスレッドごとに写す（モデルなし）", 2120, 1325, "program"),
+    "memory": ("local", "ナレッジフォルダ", "記憶・VaultのWiki\nTeams・メールの原文（sources）", 650, 1695, "storage"),
     "artifacts": ("local", "成果物フォルダ", "資料・レポート", 1120, 1695, "storage"),
     "factory": ("local", "software-factory", "開発自動化", 2120, 1695, "program"),
     "issue": ("gitlab", "Issue（任意）", "Skills経由で作成・記録", 1120, 2030, "storage"),
@@ -57,18 +66,29 @@ BOXES = {
 }
 
 # id, source, target, label, points, label_pos, bidirectional
-# label の \n は改行。
 EDGES = [
     ("e1", "teams", "automate", "投稿・返信", [(970,185),(1120,185)], (1045,160), True),
     ("e3", "automate", "sharepoint", "依頼・結果JSON", [(1440,185),(1590,185)], (1515,160), True),
     ("e5", "sharepoint", "sync", "同期(change-watch)", [(1750,225),(1750,290),(810,290),(810,365)], (1280,290), False),
-    ("e6", "dagu", "change", "起動", [(1120,385),(995,385),(995,590),(970,590)], (995,520), False),
-    ("e-dagu-obsidian", "dagu", "goalie-obsidian", "毎分起動", [(1120,385),(995,385),(995,720),(760,720),(760,785)], (870,720), False),
-    ("e7", "dagu", "goalie-cycle", "起動", [(1440,405),(1515,405),(1515,805),(1440,805)], (1515,560), False),
+    ("e6", "dagu", "change", "① 受付", [(1120,385),(995,385),(995,590),(970,590)], (995,520), False),
+    ("e-dagu-run", "dagu", "run", "② 毎分", [(1280,445),(1280,555)], (1280,500), False),
+    ("e-dagu-worker", "dagu", "worker", "③ 並行", [(1440,405),(1515,405),(1515,575),(1590,575)], (1515,500), False),
     ("e8", "sync", "change", "依頼JSON", [(810,445),(810,555)], (865,500), False),
-    ("e9", "change", "goalie", "提出", [(970,615),(1120,615)], (1060,615), False),
-    ("e11", "goalie-cycle", "jobs", "依頼文・結果回収", [(1200,865),(1200,925),(810,925),(810,975)], (1005,925), True),
-    ("e13", "goalie-job", "sync", "結果JSON", [(1200,1055),(1200,1085),(55,1085),(55,425),(650,425)], (910,1085), False),
+    ("e-change-jobs", "change", "jobs", "依頼を登録", [(650,595),(600,595),(600,1015),(650,1015)], (600,930), False),
+    ("e-run-vault", "run", "vault-stage", "前に import・後に export", [(1150,635),(1150,700),(810,700),(810,785)], (960,700), False),
+    ("e-run-hub", "run", "hub-stages", "② ハブの段", [(1300,635),(1300,785)], (1300,710), False),
+    ("e-worker-intake", "worker", "intake", "取り込み", [(1750,555),(1750,445)], (1750,500), False),
+    ("e-worker-harvest", "worker", "discovery", "harvest", [(1910,565),(1990,565),(1990,405),(2120,405)], (1990,480), False),
+    ("e-worker-hub", "worker", "hub", "待ち行列を読む・実行を記録", [(1910,615),(2280,615),(2280,785)], (2140,615), True),
+    ("e-intake-vault", "intake", "vault", "共通形式で inbox へ", [(1620,365),(1620,330),(470,330),(470,805),(410,805)], (1100,330), False),
+    ("e-intake-memory", "intake", "memory", "許可したチャンネルをスレッドごとに写す（Wiki の sources/）",
+     [(1910,425),(2060,425),(2060,1460),(620,1460),(620,1735),(650,1735)], (1300,1460), False),
+    ("e-obsidian-vault", "obsidian-app", "vault", "人が閲覧・判定・依頼・相談\nファイル保存", [(250,635),(250,785)], (250,710), True),
+    ("e-vault-stage", "vault-stage", "vault", "人の欄を読む\n自分の欄と\n追記だけ書く", [(650,825),(410,825)], (530,825), True),
+    ("e-vault-hub", "vault-stage", "hub-stages", "台帳を介す", [(970,825),(1120,825)], (1045,825), True),
+    ("e-hub-ledger", "hub-stages", "hub", "台帳を読み書き", [(1910,825),(2120,825)], (2015,825), True),
+    ("e-hub-sync", "hub-stages", "sync", "提案・結果\nJSON", [(1140,785),(1140,740),(1030,740),(1030,480),(930,480),(930,445)], (1030,600), True),
+    ("e-hub-jobs", "hub-stages", "jobs", "依頼・相談の登録\n結果の回収", [(1180,865),(1180,925),(810,925),(810,975)], (995,925), True),
     ("e14", "jobs", "goalie-job", "next・結果記録", [(970,1015),(1120,1015)], (1045,990), True),
     ("e14-request", "goalie-job", "copilot", "依頼・報告", [(1440,1015),(1590,1015)], (1530,990), True),
     ("e-copilot-session", "copilot", "session", "フォルダ作業\nを起動", [(1620,1055),(1620,1505)], (1620,1300), False),
@@ -79,37 +99,12 @@ EDGES = [
     ("e17", "session", "knowledge", "", [(1590,1545),(970,1545)], None, False),
     ("e18", "knowledge", "memory", "", [(810,1585),(810,1695)], None, False),
     ("e-session-statemachine", "session", "statemachine-use", "定型業務", [(1910,1545),(2120,1545)], (2050,1545), False),
-    ("e-statemachine-store", "statemachine-use", "statemachine-store", "選択・作成", [(2440,1545),(2500,1545),(2500,1015),(2440,1015)], (2500,1150), False),
-    ("e-proposals-job", "goalie-proposals", "goalie-job", "承認後に作成・改善依頼を登録", [(1860,865),(1860,890),(1345,890),(1345,975)], (1680,890), False),
+    ("e-statemachine-store", "statemachine-use", "statemachine-store", "選択・作成", [(2280,1505),(2280,1405)], (2340,1455), False),
     ("e19", "session", "factory", "実行結果", [(1910,1575),(2015,1575),(2015,1735),(2120,1735)], (2015,1650), False),
     ("e20", "session", "issue", "必要時に作成・更新", [(1760,1585),(1760,1925),(1280,1925),(1280,2030)], (1480,1925), False),
     ("e21", "factory", "mr", "ブランチ・MR", [(2280,1775),(2280,2030)], (2340,1900), False),
-    ("e22", "dagu-harvest", "discovery", "起動", [(2280,445),(2280,555)], (2325,500), False),
-    ("e22-proposals", "dagu", "goalie-proposals", "", [(1440,405),(1515,405),(1515,805),(1590,805)], None, False),
-    ("e22-job", "dagu", "goalie-job", "", [(1440,405),(1515,405),(1515,995),(1440,995)], None, False),
-    ("e23", "goalie", "discovery", "状態・放置・失敗", [(1380,635),(1380,660),(2120,660),(2120,635)], (1860,660), False),
-    ("e24", "goalie-proposals", "goalie", "承認済み・限定自動実行", [(1680,785),(1680,700),(1320,700),(1320,635)], (1570,700), False),
-    ("e-info-harvest", "info-intake", "discovery", "印のある項目を拾う\n（フィード方式では止める）", [(1910,595),(2120,595)], (2015,548), False),
-    # 候補作成バッチ。Copilot は判定 JSON を返すだけで、印を書き戻すのはバッチ（goalie 側）。
-    ("e-mark-intake", "intake-mark", "info-intake", "未処理を読む\n印を書き戻す", [(1820,445),(1820,555)], (1820,500), True),
-    ("e-mark-job", "intake-mark", "goalie-job", "候補作成の依頼\n結果の取り込み", [(1590,425),(1560,425),(1560,945),(1410,945),(1410,975)], (1642,500), True),
-    # フィード起点（段階 1 実装済み）。goalie obsidian が毎分 inbox を読み、出来事ノートを作る。
-    ("e-intake-feed", "info-intake", "goalie-obsidian", "新着を出来事ノートへ（方向性付き）", [(1600,555),(1600,525),(1060,525),(1060,815),(970,815)], (1290,525), False),
-    # 原文の保管（intake_archive）。inbox の Markdown を Vault の Wiki の sources/ に写す。
-    ("e-intake-archive", "info-intake", "archive", "原文を読む", [(1910,620),(2060,620),(2060,1365),(2120,1365)], (2060,1200), False),
-    ("e-archive-memory", "archive", "memory", "スレッドごとに写す（Wiki の sources/）", [(2120,1385),(2090,1385),(2090,1460),(620,1460),(620,1735),(650,1735)], (1300,1460), False),
-    ("e25", "discovery", "discovery-store", "候補を保存", [(2280,635),(2280,785)], (2325,710), False),
-    ("e26", "goalie-proposals", "sync", "提案・採否JSON（同じ採否台帳）", [(1910,805),(2015,805),(2015,345),(860,345),(860,365)], (1420,345), True),
     ("e27", "session", "artifacts", "資料・レポート作成", [(1640,1585),(1640,1635),(1280,1635),(1280,1695)], (1480,1635), False),
-    ("e28", "artifacts", "sync", "goalie jobがコピー", [(1200,1775),(1200,1815),(55,1815),(55,425),(650,425)], (910,1815), False),
-    ("e-work-cycle", "goalie", "goalie-cycle", "タスク状態・評価", [(1280,635),(1280,785)], (1200,690), True),
-    ("e-store-proposals", "discovery-store", "goalie-proposals", "提案", [(2120,825),(1910,825)], (2065,825), False),
-    # Obsidian フロントエンド。Vault に書くのは goalie obsidian だけ（フォルダセッションは書かない）。
-    ("e-obsidian-vault", "obsidian-app", "vault", "人が閲覧・判定・依頼・相談\nファイル保存", [(250,635),(250,785)], (250,710), True),
-    ("e-vault-obsidian", "vault", "goalie-obsidian", "人の欄を読む\n自分の欄と\n追記だけ書く", [(410,825),(650,825)], (530,825), True),
-    ("e-obsidian-jobs", "goalie-obsidian", "jobs", "依頼・相談・選んだ出来事の\n提案依頼の登録／返信の追記", [(720,865),(720,975)], (705,920), True),
-    ("e-obsidian-proposals", "goalie-obsidian", "goalie-proposals", "判定の取り込み／提案ノートへ写す／出来事の提案を登録", [(930,785),(930,750),(1640,750),(1640,785)], (1100,750), True),
-    ("e-obsidian-sync", "goalie-obsidian", "sync", "返信・確認待ちの\n通知JSON（任意）", [(670,785),(670,760),(560,760),(560,470),(700,470),(700,445)], (560,700), False),
+    ("e28", "artifacts", "sync", "jobs 段が結果と一緒にコピー", [(1200,1775),(1200,1815),(55,1815),(55,425),(650,425)], (910,1815), False),
 ]
 
 img = Image.new("RGB", (W, H), "white")
@@ -169,7 +164,7 @@ def draw_label(label, label_pos):
     d.multiline_text((x - w/2 - b[0], y - h/2 - b[1]), label, font=f, fill="#333333",
                      spacing=4, align="center")
 
-text_center((W/2 - 300, 15, W/2 + 300, 80), "パーソナルエージェント", 36, True)
+text_center((W/2 - 300, 15, W/2 + 300, 80), TITLE, 36, True)
 for label, (x, y, w, h), fill, outline in GROUPS.values():
     d.rounded_rectangle((x, y, x + w, y + h), radius=24, fill=fill, outline=outline, width=3)
     d.text((x + 24, y + 14), label, font=font(27, True), fill="#333333")
@@ -177,13 +172,14 @@ for label, (x, y, w, h), fill, outline in GROUPS.values():
 box_font = {}
 for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     fill = AUTONOMOUS_FILL if bid in AUTONOMOUS else PROGRAM if kind == "program" else STORAGE
-    d.rounded_rectangle((x, y, x + BOX_W, y + BOX_H), radius=18, fill=fill, outline="#666666",
+    bw = width(bid)
+    d.rounded_rectangle((x, y, x + bw, y + BOX_H), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
     lines = [line1] + line2.split("\n")
     spacing = 7 if len(lines) == 2 else 3
-    size = fit_size(lines, BOX_W, BOX_H, spacing=spacing)
+    size = fit_size(lines, bw, BOX_H, spacing=spacing)
     box_font[bid] = size
-    text_center((x, y, x + BOX_W, y + BOX_H), "\n".join(lines), size, spacing=spacing)
+    text_center((x, y, x + bw, y + BOX_H), "\n".join(lines), size, spacing=spacing)
 
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
 for _, _, _, label, points, label_pos, bidirectional in EDGES:
@@ -198,7 +194,7 @@ img.save(png_path)
 # draw.io, using the same absolute layout.
 def frac(point, box_id):
     _, _, _, x, y, _ = BOXES[box_id]
-    return (point[0] - x) / BOX_W, (point[1] - y) / BOX_H
+    return (point[0] - x) / width(box_id), (point[1] - y) / BOX_H
 
 def label_fraction(points, label_pos):
     if not label_pos:
@@ -249,7 +245,7 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     value = escape(f"<b>{line1}</b><br>{line2}".replace("\n", "<br>"))
     lines += [
         f'        <mxCell id="{bid}" value="{value}" style="{style}" vertex="1" parent="{parent}">',
-        f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{BOX_W}" height="{BOX_H}" as="geometry" />',
+        f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{width(bid)}" height="{BOX_H}" as="geometry" />',
         '        </mxCell>',
     ]
 for eid, source, target, label, points, label_pos, bidirectional in EDGES:
