@@ -58,6 +58,8 @@ DEFAULTS = dict(intake=False, max_drafts_per_day=10, direction_days=7, backfill_
 PANEL = """> [!info] 出来事
 > 方向性 `VIEW[{direction}]` ・ 再発 `VIEW[{recurrence}]` ・ 提案 `VIEW[{propose_status}]` ・ 状態 `VIEW[{status}]`
 
+次にやること `VIEW[{next_action}]`
+
 `INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す ・ 置き場所 `VIEW[{triage}]`（`VIEW[{triage_by}]`）
 
 置き場所を固定 `INPUT[inlineSelect(option(固定しない), option(上), option(その他), option(履歴のみ)):triage_fixed]`
@@ -437,7 +439,8 @@ def fixed_alert(event: dict, note_fields: dict, sig: dict) -> tuple[str, bool]:
 
 def triage_of(note_fields: dict, verdict: dict | None, important: bool, alert: str = "") -> dict:
     """置き場所。固定の後の新しい自分宛て > 本人の固定 > 自分宛て・担当・期限は上（モデルが下げない）
-    > モデルの判定 > 規則の仮の並び。モデルの「履歴のみ」は候補として「その他」に置き、隠すのは本人が固定したときだけ。"""
+    > モデルの判定 > 規則の仮の並び。モデルの「履歴のみ」は一覧（上・その他・出来事）から隠れ、「出来事（履歴のみ）」と
+    「すべて」で見られる。次にやることが付いたものは隠さない。"""
     fixed = note_fields.get("triage_fixed", "")
     if alert:
         return dict(triage="上", triage_by="規則", triage_reason=alert)
@@ -448,8 +451,8 @@ def triage_of(note_fields: dict, verdict: dict | None, important: bool, alert: s
         reason = verdict.get("reason", "")
         if important and bucket != "上":
             return dict(triage="上", triage_by="規則", triage_reason="自分宛て・担当・期限・続きは下げない")
-        if bucket == "履歴のみ":
-            return dict(triage="その他", triage_by="AI", triage_reason=("履歴のみの候補: " + reason).strip())
+        if bucket == "履歴のみ" and verdict.get("next"):
+            bucket = "その他"   # 次にやることがあるのに読まなくてよい、は食い違うので隠さない
         return dict(triage=bucket, triage_by="AI", triage_reason=reason)
     return dict(triage="上" if important else "その他", triage_by="未判定",
                 triage_reason="自分宛て・担当・期限・続き" if important else "")
@@ -581,7 +584,7 @@ def create_note(base: Path, event_id: str, event: dict, members: list[dict], now
         created=stamp(now), updated_at=stamp(now), ref=source_link(base, members[0]), status=event["status"],
         direction=event["direction"], recurrence=event["recurrence"], propose_status="", proposal="",
         propose=False, propose_note="", dismiss=False, seen=False, pinned=False, surfaced_at="",
-        triage="", triage_by="", triage_reason="", triage_fixed="",
+        triage="", triage_by="", triage_reason="", triage_fixed="", next_action="",
     ), f"{PANEL}\n## 投稿\n\n{posts_section(base, posts)}\n\n## 経過\n\n- {stamp(now)} [goalie] 出来事を受け付けた")
     return path.relative_to(base.parent).as_posix()
 
@@ -927,6 +930,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         fields = dict(status=event["status"], direction=event["direction"], recurrence=event["recurrence"],
                       propose_status=event["propose"].get("status", ""), title=title_of(rows),
                       summary=summary_of(posts, len(fresh)), **extra)
+        fields["next_action"] = verdict.get("next", "") if verdict else ""   # 前の版の「次にやること」は残さない
         if verdict:
             fields["summary"] = verdict["summary"]   # 同じ版を要約したときだけ。続報が来たら次の判定まで抜粋に戻す
         if note.fields.get("dismiss") == "true" and event["status"] != DISMISSED:

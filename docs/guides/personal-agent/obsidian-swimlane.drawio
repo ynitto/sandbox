@@ -400,7 +400,7 @@
         <mxCell id="b70" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分 goalie run" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
           <mxGeometry x="45" y="5031" width="210" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b71" value="&lt;b&gt;vault 段 import&lt;/b&gt;&lt;br&gt;自分宛て・担当・期限は上のまま&lt;br&gt;履歴のみは候補だけ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=6;" vertex="1" parent="lane-G">
+        <mxCell id="b71" value="&lt;b&gt;vault 段 import&lt;/b&gt;&lt;br&gt;自分宛て・担当・期限は上のまま&lt;br&gt;履歴のみは一覧から隠す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="5031" width="290" height="162" as="geometry" />
         </mxCell>
         <mxCell id="b72" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;triage: 上・その他" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">

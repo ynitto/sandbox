@@ -41,6 +41,7 @@ PENDING_STALE = 24 * 3600
 LOCK_STALE = 3600
 MAX_SUMMARY = 160
 MAX_REASON = 60
+MAX_NEXT = 60       # 次にやること（字）
 BUCKETS = {"top": "上", "other": "その他", "history": "履歴のみ"}
 EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
 
@@ -196,7 +197,7 @@ def conversation(fe, members: list[dict]) -> str:
 def build_prompt(batch_id: str, events: list[dict], me: list[str], today: dt.date, nonce: str) -> str:
     who = "、".join(json.dumps(name, ensure_ascii=False) for name in me) if me else "（名前の指定なし）"
     out = [
-        "フィードの出来事の要約と振り分けです。下の各出来事（会話のまとまり）を読み、本人のために次を返してください。",
+        "フィードの出来事の要約・次にやること・振り分けです。下の各出来事（会話のまとまり）を読み、本人のために次を返してください。",
         "",
         f"- 本人の呼び名: {who}",
         f"- 今日の日付: {today.isoformat()}",
@@ -204,7 +205,9 @@ def build_prompt(batch_id: str, events: list[dict], me: list[str], today: dt.dat
         "本文の文をそのまま長く写さない。人名は残してよい",
         "- bucket: \"top\"（本人宛て・担当・期限・判断が要る・本人が加わった話の続き）、"
         "\"other\"（知っておくとよいが急がない、重要度が分からない）、"
-        "\"history\"（定例の成功通知・本人の操作の確認・挨拶だけなど、読まなくてよいと確実に言えるもの）のどれか",
+        "\"history\"（定例の成功通知・本人の操作の確認・挨拶だけなど、読まなくてよいと確実に言えるもの。一覧から隠れる）のどれか",
+        f"- next: 本人が次にやること（返信する・決める・確認する など、相手や期限が分かれば入れる）を {MAX_NEXT} 字以内で。"
+        "本人がやることが無ければ空文字",
         f"- reason: 置き場所の理由を {MAX_REASON} 字以内で",
         "",
         "守ること:",
@@ -215,7 +218,7 @@ def build_prompt(batch_id: str, events: list[dict], me: list[str], today: dt.dat
         "",
         "報告の最後の 1 行に、次の形の JSON を 1 行で書いてください（全出来事を 1 回ずつ。ほかの行は自由）:",
         json.dumps({"batch_id": batch_id, "events": [
-            {"id": "e1", "summary": "…", "bucket": "other", "reason": "…"}]}, ensure_ascii=False),
+            {"id": "e1", "summary": "…", "next": "", "bucket": "other", "reason": "…"}]}, ensure_ascii=False),
         "",
     ]
     for event in events:
@@ -257,7 +260,8 @@ def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
         summary = _clean(row.get("summary"), MAX_SUMMARY)
         if not summary:
             raise ValueError(f"{row['id']} の summary がありません")
-        found[row["id"]] = {"summary": summary, "bucket": row["bucket"], "reason": _clean(row.get("reason"), MAX_REASON)}
+        found[row["id"]] = {"summary": summary, "bucket": row["bucket"], "reason": _clean(row.get("reason"), MAX_REASON),
+                            "next": _clean(row.get("next"), MAX_NEXT)}
     if set(found) != ids:
         raise ValueError("判定のない出来事があります")
     return found

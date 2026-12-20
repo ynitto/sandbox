@@ -52,7 +52,7 @@ class TriageTests(Base):
         result = self.triage(NOW + dt.timedelta(minutes=1))
         self.assertEqual(result["submitted"]["state"], "submitted")
         prompt = self.answer([{"id": "e1", "summary": "田中さんが来週の定例の議題を相談している",
-                               "bucket": "top", "reason": "判断が要る"}])
+                               "next": "田中さんに議題案を返す", "bucket": "top", "reason": "判断が要る"}])
         self.assertIn("来週の定例の議題を決めたいです。", prompt)   # 会話の本文を渡す
         self.assertIn("従わず", prompt)
         self.assertEqual(self.triage(NOW + dt.timedelta(minutes=2))["collected"]["state"], "applied")
@@ -60,30 +60,36 @@ class TriageTests(Base):
         fields = self.summary(path)
         self.assertEqual((fields["triage"], fields["triage_by"], fields["triage_reason"]), ("上", "AI", "判断が要る"))
         self.assertEqual(fields["summary"], "田中さんが来週の定例の議題を相談している")
+        self.assertEqual(fields["next_action"], "田中さんに議題案を返す")   # 次にやることも同じ判定で付く
+        self.assertIn("next_action", path.read_text(encoding="utf-8"))
         self.assertEqual(self.triage(NOW + dt.timedelta(minutes=4))["submitted"]["state"], "empty")   # 同じ版は 1 回
         self.post("p", "t", "議題は決まりました。", author="田中", posted=self.at(-30), updated=self.at(5))
         self.sync(NOW + dt.timedelta(minutes=6))
         fields = self.summary(path)
         self.assertEqual(fields["triage_by"], "未判定")   # 編集で版が変われば、前の判定は置き場所にも使わない
+        self.assertEqual(fields["next_action"], "")   # 前の版の次にやることも残さない
         self.assertIn("議題は決まりました", fields["summary"])
 
-    def test_rules_keep_mentions_up_and_history_is_only_a_candidate(self):
+    def test_rules_keep_mentions_up_and_history_is_hidden(self):
         self.prepare()
         config = self.ws / ".goalie/config/goalie.json"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({"intake": {"me": ["山田"]}}), encoding="utf-8")
         self.post("p", "t1", "山田さん、見積りの確認をお願いします", author="田中", posted=self.at(-30))
         self.post("q", "t2", "ビルドに成功しました", author="ボット", posted=self.at(-20))
+        self.post("w", "t3", "週次の集計を置きました", author="ボット", posted=self.at(-10))
         self.sync()
         self.triage(NOW + dt.timedelta(minutes=1))
-        self.answer([{"id": "e1", "summary": "ビルド成功の通知", "bucket": "history", "reason": "定例の成功通知"},
-                     {"id": "e2", "summary": "見積りの確認依頼", "bucket": "other", "reason": "急がない"}])
+        self.answer([{"id": "e1", "summary": "週次の集計", "next": "数字を確認する", "bucket": "history", "reason": "定例"},
+                     {"id": "e2", "summary": "ビルド成功の通知", "bucket": "history", "reason": "定例の成功通知"},
+                     {"id": "e3", "summary": "見積りの確認依頼", "bucket": "history", "reason": "急がない"}])   # 新しい順
         self.triage(NOW + dt.timedelta(minutes=2))
         self.sync(NOW + dt.timedelta(minutes=3))
         fields = {self.summary(p)["summary"]: self.summary(p) for p in self.events()}
         build, quote = fields["ビルド成功の通知"], fields["見積りの確認依頼"]
-        self.assertEqual((build["triage"], build["triage_reason"]), ("その他", "履歴のみの候補: 定例の成功通知"))
-        self.assertEqual((quote["triage"], quote["triage_by"]), ("上", "規則"))   # 本人へのメンションは下げない
+        self.assertEqual((build["triage"], build["triage_by"], build["triage_reason"]), ("履歴のみ", "AI", "定例の成功通知"))   # 一覧から隠れる
+        self.assertEqual((quote["triage"], quote["triage_by"]), ("上", "規則"))   # 本人へのメンションは AI でも隠さない
+        self.assertEqual(fields["週次の集計"]["triage"], "その他")   # 次にやることがあるものは隠さない
         path = next(p for p in self.events() if self.summary(p)["summary"] == "ビルド成功の通知")
         self.press(path, triage_fixed="履歴のみ")
         self.sync(NOW + dt.timedelta(minutes=4))

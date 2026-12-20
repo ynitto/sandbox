@@ -38,6 +38,8 @@ properties:
     displayName: "方向性"
   note.triage_reason:
     displayName: "置き場所の理由"
+  note.next_action:
+    displayName: "次にやること"
   note.recurrence:
     displayName: "再発"
   note.propose_status:
@@ -180,6 +182,7 @@ views:
     order:
       - file.name
       - summary
+      - next_action
       - triage_reason
       - direction
       - formula.when
@@ -195,6 +198,7 @@ views:
     order:
       - file.name
       - summary
+      - next_action
       - triage_reason
       - formula.when
   - type: table
@@ -209,12 +213,14 @@ views:
     order:
       - file.name
       - summary
+      - triage_by
+      - triage_reason
       - formula.when
   - type: table
     name: "出来事"
     filters:
       and:
-        - 'category == "出来事"'
+        - 'category == "出来事" && triage != "履歴のみ"'
         - '(now() - formula.when).days <= 14'
     sort:
       - property: formula.when
