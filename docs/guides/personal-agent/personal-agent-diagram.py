@@ -13,7 +13,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 AUTONOMOUS = {"dagu", "dagu-harvest", "copilot"}
 STORAGE = "#fff0db"
-MODIFIED = "2026-12-19T22:00:00+09:00"
+MODIFIED = "2026-12-20T13:30:00+09:00"
 
 GROUPS = {
     "ms365": ("MS365内", (40, 95, 2540, 180), "#eef6fc", "#7aa7c7"),
@@ -33,7 +33,7 @@ BOXES = {
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィードで選ぶ・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
     "goalie": ("local", "goalie work", "タスク管理", 1120, 555, "program"),
-    "info-intake": ("local", "情報インテークのルート", "共通形式の項目\nTeamsはアダプタで変換", 1590, 555, "storage"),
+    "info-intake": ("local", "情報インテークのルート", "共通形式の項目\nTeams・メールはアダプタで変換", 1590, 555, "storage"),
     "discovery": ("local", "goalie harvest", "仕事の放置・失敗・期限を検出", 2120, 555, "program"),
     "vault": ("local", "Vault agent/ ノート", "フィード(出来事)・提案(ideas)\n依頼・相談", 90, 785, "storage"),
     "goalie-obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み\n出来事をフィードへ", 650, 785, "program"),
