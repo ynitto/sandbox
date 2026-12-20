@@ -10,7 +10,9 @@ team・channel・date・team_id・channel_id・message_id（スレッドの親�
 
 - external_id（同一性）は返信ごとの message_id。無い古い書き出しだけ「arc-」とファイルの ID・時刻・書き手の短いハッシュにし、
   同じ時刻・書き手の投稿が複数あれば既存の写しは書き換えず保留する。時刻か書き手が読めない投稿は書かない。本文は ID に使わない。
-- thread_id は frontmatter の message_id。日をまたぐスレッドも同じ ID で 1 つにまとまる。
+- thread_id はチャンネルなら frontmatter の message_id（親投稿）。日をまたぐスレッドも同じ ID で 1 つにまとまる。
+  チャット（teams-chat）には返信の構造が無いので「チャット ID＋投稿日（手元のタイムゾーン）」にし、1 チャット 1 日で 1 つにまとめる。
+  投稿日は投稿の時刻で決めるので、遅れて取り込んだ発言も元の日に入る。
 - channel は teams/<team>/<channel>（チャットは teams/chat/<channel>）。書き先は <goalie の inbox>/teams/<team>/<channel>/。
 - 出どころとして adapter・connection（team_id）・origin（生データからの相対パス）・origin_hash（投稿の原文のハッシュ）を書く。
 - posted_at は先頭の行の時刻（日付は frontmatter の date）。分からなければ空にし、取り込み時刻で埋めない。
@@ -177,6 +179,8 @@ def convert_file(src: Path, path: Path) -> tuple[list[dict], int]:
     day_moment = parse_moment(fields.get("date", "").strip()[:10])
     day = day_moment.date().isoformat() if day_moment else ""
     thread = fields.get("message_id", "").strip()
+    chat = fields.get("type", "").strip() == "teams-chat"
+    chat_key = (fields.get("channel_id") or fields.get("channel") or "").strip() or channel
     connection = (fields.get("team_id") or fields.get("channel_id") or "").strip()
     items, counts, skipped = [], {}, 0
     for post in split_posts(body):
@@ -196,12 +200,20 @@ def convert_file(src: Path, path: Path) -> tuple[list[dict], int]:
         title = " · ".join(part for part in (channel.split("/", 1)[-1], when or day, post["author"]) if part)
         items.append({"external_id": external_id, "signature": signature, "title": title,
                       "body": post["body"].strip("\n") + "\n", "channel": channel, "file": relative,
-                      "fields": {"thread_id": thread, "channel": channel, "author": post["author"],
+                      "fields": {"thread_id": chat_thread(chat_key, moment, day) if chat else thread,
+                                 "channel": channel, "author": post["author"],
                                  "posted_at": iso(moment), "connection": connection, "adapter": ADAPTER,
                                  "origin": relative, "origin_hash": sha(post["raw"])}})
     for item in items:
         item["ambiguous"] = bool(item["signature"]) and counts.get(item.pop("signature"), 0) > 1
     return items, skipped
+
+
+def chat_thread(key: str, moment: dt.datetime | None, day: str) -> str:
+    """チャットのまとまり: チャット ID と投稿日。日付は書かれた時刻のままの日（+09:00 なら日本の日付）で、
+    実行する PC のタイムゾーンでは変えない。日付が分からなければチャット ID だけ。"""
+    when = moment.date().isoformat() if moment else day
+    return f"chat-{key}-{when}" if when else f"chat-{key}"
 
 
 def check_places(src: Path, root: Path) -> None:

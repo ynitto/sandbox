@@ -2,10 +2,13 @@
 import datetime as dt
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -115,6 +118,38 @@ class AdapterTests(unittest.TestCase):
         self.put("notes.md", "Teams の書き出しではないメモ\n")
         _, rows = self.run_adapter()
         self.assertEqual([(r["external_id"], r["channel"]) for r in rows], [("c1", "teams/chat/田中さん")])
+
+    def test_chat_groups_by_chat_and_posted_day(self):
+        chat = ('---\ntype: "teams-chat"\nchannel: "田中さん"\nchannel_id: "19:abc@thread.v2"\nmessage_id: "{first}"\n'
+                'date: "{day}"\n---\n')
+        self.put("chat/a.md", chat.format(first="c1", day="2026-11-07") + "田中 10:00\nmessage_id: c1\nおはよう\n---\n"
+                 "自分 10:05\nmessage_id: c2\n了解です\n---\n田中 23:58\nmessage_id: c3\n夜分すみません\n")
+        self.put("chat/b.md", chat.format(first="c4", day="2026-11-08") + "田中 00:02\nmessage_id: c4\n続きです\n")
+        _, rows = self.run_adapter()
+        threads = {r["external_id"]: r["thread_id"] for r in rows}
+        self.assertEqual(threads["c1"], "chat-19:abc@thread.v2-2026-11-07")
+        self.assertEqual({threads["c1"], threads["c2"], threads["c3"]}, {threads["c1"]})   # 発言ごとに分けない
+        self.assertEqual(threads["c4"], "chat-19:abc@thread.v2-2026-11-08")   # 日付が変われば別
+        self.put("chat/late.md", chat.format(first="c5", day="2026-11-07") + "鈴木 2026-11-07 12:00\nmessage_id: c5\n遅れて届いた\n")
+        _, rows = self.run_adapter()
+        late = [r for r in rows if r["external_id"] == "c5"]
+        self.assertEqual(late[0]["thread_id"], threads["c1"])   # 遅れて取り込んでも元の日に入る
+        scanned = {item["identity"]: item for item in intake.scan(self.root)}
+        state = {"items": {}, "keys": {}, "events": {}, "pruned": {}}
+        now = dt.datetime(2026, 11, 9, 9, 0).astimezone()
+        self.assertEqual(len(fe.assign(state, scanned, [], now, 24 * 30)), 2)   # 2 日分で 2 つの出来事
+
+    def test_chat_day_follows_written_offset_not_machine(self):
+        utc = ta.parse_moment("2026-11-07T15:02:00+00:00")
+        self.assertEqual(ta.chat_thread("k", utc, ""), "chat-k-2026-11-07")   # 日本の PC でも書かれた日のまま
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "tzset は Windows に無い")
+    def test_chat_day_does_not_follow_machine_timezone(self):
+        moment = ta.parse_moment("2026-11-08T00:02:00+09:00")
+        with mock.patch.dict(os.environ, {"TZ": "UTC"}):
+            time.tzset()
+            self.assertEqual(ta.chat_thread("k", moment, ""), "chat-k-2026-11-08")   # UTC では前日だが書かれた日のまま
+        time.tzset()
 
     def test_unknown_time_stays_empty(self):
         self.put("x.md", HEAD.format(day="2026-11-05") + "山田 10:00\nmessage_id: m1\nA\n---\n本文だけの節\nmessage_id: m9\n")
