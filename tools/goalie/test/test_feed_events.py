@@ -86,6 +86,40 @@ class FeedTests(unittest.TestCase):
         self.sync(later)
         self.assertEqual(len({ob.Note(p).fields["feed_id"] for p in self.events()}), 2)
 
+    def test_late_reply_reopens_the_same_note(self):
+        self.prepare()
+        path = self.post("a", "thread", "最初")
+        self.sync()
+        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        self.sync()
+        self.assertEqual(self.note().fields["status"], fe.DONE)
+        later = NOW + dt.timedelta(days=2)
+        self.post("b", "thread", "翌々日の返信", updated=later.isoformat())
+        self.sync(later)
+        self.assertEqual(len(self.events()), 1)   # 新しいノートは作らない
+        note = self.note()
+        self.assertEqual(note.fields["status"], fe.OPEN)
+        self.assertIn("完了の後に続報が来たので開き直した", note.path.read_text(encoding="utf-8"))
+        state = fe.load(self.ws)
+        [event] = state["events"].values()
+        self.assertEqual(len(event["followups"]), 1)
+        self.assertEqual(len(event["identities"]), 2)
+        recurrence = ob.read(self.ws / fe.RECURRENCE).get("entries", [])
+        self.assertEqual(len(recurrence), 1)   # 開き直しは再発に数えない
+        self.sync(later)
+        self.assertEqual(len(self.events()), 1)
+
+    def test_reply_after_dismiss_is_a_new_occurrence(self):
+        self.prepare()
+        self.post("a", "thread", "最初")
+        self.sync()
+        self.press(self.events()[0], dismiss=True)
+        self.sync(NOW + dt.timedelta(minutes=5))
+        self.post("b", "thread", "続報", updated=(NOW + dt.timedelta(hours=1)).isoformat())
+        self.sync(NOW + dt.timedelta(hours=1))
+        self.assertEqual(len(self.events()), 2)
+        self.assertIn("前回は見送り", self.note().fields["recurrence"])
+
     def test_failed_note_creation_retries_once(self):
         self.prepare()
         self.post("a", "thread", "本文")

@@ -37,6 +37,7 @@ RECURRENCE_DAYS = 30
 DRAFT_STALE = 24 * 3600
 MAX_NEW_PER_RUN = 30
 MAX_PROMPT_ITEMS = 5
+MAX_FOLLOWUPS = 20            # 完了後の続報の時刻を残す数
 MAX_BODY = 4000
 MAX_NOTE = 500
 OPEN, DONE, DISMISSED = "未完了", "完了", "見送り"
@@ -243,9 +244,15 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
             continue
         key = sha(event_key(item))[:32]
         current = events.get(keys.get(key, ""))
-        if current and current["status"] == OPEN:
+        if current and current["status"] in (OPEN, DONE):
+            # 開いている出来事の続報はまとめる。完了した出来事に後から続報が来たら、新しいノートを作らず同じノートを
+            # 開き直す（日をまたぐスレッドの返信など）。続報の時刻は別に残し、再発の数には入れない。
+            # 見送った出来事と、台帳から外した（完了から 30 日）出来事は、別の発生として新しいノートにする。
             current["identities"].append(ident)
             current["changed"] = True
+            if current["status"] == DONE:
+                current["followups"] = (current.get("followups", []) + [stamp(now)])[-MAX_FOLLOWUPS:]
+                current.update(direction_expired=False, reopened=True)
             items[ident] = {"hash": item["content_hash"], "event": keys[key], "open": True, "body": body_hash(item)}
             continue
         if len(created) >= MAX_NEW_PER_RUN:
@@ -540,6 +547,8 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
 
     for event_id, event in events.items():
         line = refresh(event, members(event), state["items"], now, options["direction_days"])
+        if event.pop("reopened", False):
+            logs.setdefault(event_id, []).append("完了の後に続報が来たので開き直した")
         if line:
             logs.setdefault(event_id, []).append(line)
     for event_id, event in events.items():
