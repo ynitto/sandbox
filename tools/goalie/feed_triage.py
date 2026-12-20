@@ -141,13 +141,19 @@ def candidates(hub: Path, root: Path, ledger: dict, now: dt.datetime, limit: int
     state = fe.load(hub)
     events = state.get("events", {})
     scanned = {item["identity"]: item for item in intake.scan(root)}
+    moved = intake.moved(root)
     rows = []
     for event_id, event in events.items():
         if event.get("status") != fe.OPEN:
             continue
-        members = [scanned[ident] for ident in event.get("identities", []) if ident in scanned]
-        if not members:
+        identities = event.get("identities", [])
+        if not any(ident in scanned for ident in identities):
             continue
+        # 片付け（intake_cleanup）で退避した投稿も会話に含める。完了後の続報で開き直した出来事が
+        # 続報だけで判定されないように（出来事ノートの全文と同じく feed_events.archived で読む）。
+        members = [scanned[ident] if ident in scanned else fe.archived(hub, intake.latest_moved(moved, ident), ident)
+                   for ident in identities]
+        members = [item for item in members if item]
         version = fe.pin(event, scanned)
         known = ledger["judged"].get(event_id)
         if known and known.get("pin") == version:

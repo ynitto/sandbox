@@ -292,6 +292,13 @@ class CleanupTests(Base):
         self.assertIn("· 退避済み", text)   # 「元」の代わりに退避済みと書く
         self.assertNotIn(str(self.ws), text)   # 同期されるノートに PC のパスを出さない
         self.assertEqual(ob.Note(note).fields["status"], fe.OPEN)
+        # 開き直した出来事を判定に出すときも、退避した親投稿を会話に含める（続報だけでは要約できない）
+        self.assertEqual(ft.run(self.ws, ["山田"], now=NOW + dt.timedelta(minutes=3))["submitted"]["state"], "submitted")
+        [job] = sorted((self.box / "pending").glob(f"*-{ft.LABEL}.md"))
+        prompt = job.read_text(encoding="utf-8")
+        self.assertIn("片付けの後の返信", prompt)
+        self.assertIn("退避される親投稿", prompt)
+        self.assertNotIn(str(self.ws), prompt)
 
     def test_feed_note_keeps_full_text_after_cleanup(self):
         self.prepare()
