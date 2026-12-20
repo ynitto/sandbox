@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import test_discovery_workspace as workspace
@@ -215,6 +216,18 @@ class SlowStageTests(unittest.TestCase):
                                     queued_at="2026-12-20T09:00:00+09:00"))
         self.assertEqual(self.quiet(stages.work, self.ws, goalie), 1)
         self.assertEqual(stages.read_run(path)["state"], "失敗")
+
+    def test_detach_starts_a_worker_only_when_something_waits(self):
+        with patch("subprocess.Popen") as popen:
+            self.assertEqual(self.quiet(stages.detach, self.ws, Path(goalie.__file__)), 0)
+            popen.assert_not_called()
+            stages.write_run(self.ws / stages.RUNS / "harvest.json",
+                             dict(run_id="r1", key="harvest", stage="harvest", commands=[], state="待ち",
+                                  queued_at="2026-12-20T09:00:00+09:00"))
+            popen.return_value.pid = 4242
+            self.assertEqual(self.quiet(stages.detach, self.ws, Path(goalie.__file__)), 0)
+            argv = popen.call_args[0][0]
+            self.assertEqual(argv[-3:], ["worker", "--dir", str(self.ws)])
 
     def test_intake_commands_come_from_config(self):
         self.configure(intake={"teams": ["C:/raw/teams"], "mail": [], "wiki": "C:/Vault/llm-wiki",

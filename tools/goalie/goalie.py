@@ -5129,6 +5129,8 @@ def cmd_worker(args):
     if not hub.is_dir():
         print(f"worker: ハブフォルダがありません: {hub}", file=sys.stderr)
         return EXIT_USAGE
+    if args.detach:
+        return stages.detach(hub, Path(__file__).resolve())
     return stages.work(hub, sys.modules[__name__])
 
 
@@ -5701,6 +5703,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("worker", help="待ち行列（.goalie/runs）の遅い段を順に動かす。ほかの worker が動いていれば何もしない")
     p.add_argument("--dir", required=True, help="ハブフォルダ")
+    p.add_argument("--detach", action="store_true", help="待ちの段があれば worker を切り離して起動し、すぐ戻る（DAG 用）")
     p.set_defaults(func=cmd_worker)
 
     doctor = sub.add_parser("doctor", help="パーソナルエージェントのローカル設定を一括診断する")

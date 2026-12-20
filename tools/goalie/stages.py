@@ -430,6 +430,43 @@ def work(hub: Path, g) -> int:
         raise
 
 
+WORKER_LOG = Path(".goalie/worker.log")
+
+
+def has_waiting(hub: Path) -> bool:
+    folder = hub / RUNS
+    if not folder.is_dir() or folder.is_symlink():
+        return False
+    return any((read_run(path) or {}).get("state") == WAITING for path in folder.glob("*.json"))
+
+
+def detach(hub: Path, script: Path) -> int:
+    """worker を切り離して起動し、すぐ戻る（Dagu の 1 回分を長い段で止めないため）。
+
+    起動しただけでは成功扱いにしない。結果は worker が待ち行列のファイルに書き、次の run が記録に写す。
+    worker が途中で消えたら、run が「結果不明」として写す。
+    """
+    import subprocess
+    if not has_waiting(hub):
+        print("worker: 待ちの段はありません", file=sys.stderr)
+        return 0
+    if worker_alive(hub):
+        print("worker: ほかの worker が動いています", file=sys.stderr)
+        return 0
+    log = hub / WORKER_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    options = {}
+    if os.name == "nt":
+        options["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    else:
+        options["start_new_session"] = True
+    with log.open("a", encoding="utf-8") as stream:
+        child = subprocess.Popen([sys.executable, str(script), "worker", "--dir", str(hub)],
+                                 stdin=subprocess.DEVNULL, stdout=stream, stderr=stream, close_fds=True, **options)
+    print(f"worker: 起動しました（pid {child.pid}。記録は {WORKER_LOG.as_posix()}）", file=sys.stderr)
+    return 0
+
+
 def show(hub: Path) -> int:
     data = load(hub)
     if not data["stages"]:
