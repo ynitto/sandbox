@@ -172,13 +172,17 @@ def knowledge_skills(profile: dict) -> tuple[list[tuple[str, str]], list[str]]:
     registry = read_json(home / "skill-registry.json", {})
     configs = registry.get("skill_configs") if isinstance(registry, dict) else None
     configs = configs if isinstance(configs, dict) else {}
+    obsidian = configs.get("obsidian-use")
+    vault = isinstance(obsidian, dict) and isinstance(obsidian.get("vault"), str) and bool(obsidian["vault"])
     usable, unset = [], []
     for name in rules()["knowledge"]:
         if not (home / "skills" / name / "SKILL.md").is_file():
             continue
         cfg = configs.get(name)
         cfg = cfg if isinstance(cfg, dict) else {}
-        if any(isinstance(cfg.get(k), str) and cfg[k] for k in ("persona_home", "store_root", "vault", "wiki_root")):
+        # backend=obsidian は書き込み先を obsidian-use の vault から読むので、store_root を持たない。
+        if (any(isinstance(cfg.get(k), str) and cfg[k] for k in ("persona_home", "store_root", "vault", "wiki_root"))
+                or (cfg.get("backend") == "obsidian" and vault)):
             backend = cfg.get("backend") if isinstance(cfg.get("backend"), str) else ""
             if not backend and cfg.get("store_root"):
                 backend = "folder"

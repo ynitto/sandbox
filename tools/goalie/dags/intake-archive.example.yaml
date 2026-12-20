@@ -5,6 +5,7 @@
 #
 # - 写すのは ALLOW に挙げたチャンネルだけ（frontmatter の channel、無ければ inbox からのフォルダ）。
 #   何も挙げなければ何も写さない。DM や承認していないチャンネルは挙げない。複数あれば --allow を足す。
+#   Teams（teams/...）とメール（mail/...）のどちらのチャンネルも挙げられる（--source teams と mail）。
 # - 1 スレッド 1 ノート（thread_id が無い投稿は 1 投稿 1 ノート）。置き場所は親投稿の年月で決まり、以後は動かない。
 # - 本文が変わった投稿は差し替え、status: removed の投稿は本文を除く。入力に無いだけの投稿は消さない。
 # - WIKI は Vault 内の Wiki フォルダの絶対パス。OneDrive などの同期フォルダの中は拒否する。
@@ -30,4 +31,8 @@ steps:
         - "${WIKI}"
         - "--allow"
         - "${ALLOW}"
+        - "--source"
+        - "teams"
+        - "--source"
+        - "mail"
     timeout_sec: 300

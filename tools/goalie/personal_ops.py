@@ -1282,7 +1282,7 @@ def expected_files(hub, settings, dag=None, stay=None):
                       expected_prompt(hub, settings, stay)))
     state = setting_path(settings, "discipline", None)
     if state is not None:
-        install = wizard.discipline_install_dir(root, goalie, settings.get("goalie_path_mode") == "install")
+        install = wizard.discipline_install_dir(root)
         for path, content in wizard.discipline_files(python, install / "runtime/hook_dispatch.py", state).items():
             items.append((f"作法フック {path.name}", path, content))
     return items
@@ -1348,7 +1348,10 @@ def targets_drift(box, settings):
 def feed_drift(hub, settings):
     """出来事のフィードの選択（ウィザードの記録）と、obsidian.json・policy.json の今の値の食い違い。"""
     mode = settings.get("feed")
-    if mode not in ("on", "compare", "off"):
+    if mode == "compare":
+        # 以前の「比べる」は、ウィザードの再実行で「使う」にそろう。
+        mode = "on"
+    if mode not in ("on", "off"):
         return []
     findings = []
     obsidian = hub / ".goalie/obsidian.json"

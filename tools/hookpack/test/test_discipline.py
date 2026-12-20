@@ -124,6 +124,17 @@ class InjectionTest(Base):
         self.assertEqual(text.splitlines(), ["[作業の作法]",
                                              "- 書き込む前に、ナレッジを検索する: ltm-use（folder）。persona-use は未設定なので省く"])
 
+    def test_obsidian_backend_reads_the_vault_from_obsidian_use(self):
+        self.skills("ltm-use", "wiki-use")
+        registry = self.home / "skill-registry.json"
+        configs = {"ltm-use": {"backend": "obsidian"}, "wiki-use": {"backend": "obsidian"}}
+        registry.write_text(json.dumps({"skill_configs": configs}), encoding="utf-8")
+        self.assertEqual(self.start(), "")   # vault が無ければ使えるスキルとして挙げない
+        configs["obsidian-use"] = {"vault": "/v", "wiki_dir": "llm-wiki"}
+        registry.write_text(json.dumps({"skill_configs": configs}), encoding="utf-8")
+        self.assertEqual(self.start().splitlines()[-1],
+                         "- 書き込む前に、ナレッジを検索する: ltm-use（obsidian）、wiki-use（obsidian）")
+
     def test_job_lists_machines_designation_and_fits_2kb(self):
         for i in range(7):
             workflow(self.dest, f"m{i}", "とても長い説明" * 30)
