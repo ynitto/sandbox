@@ -19,7 +19,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-20T13:30:00+09:00"
+MODIFIED = "2026-12-20T14:15:00+09:00"
 TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
@@ -184,12 +184,12 @@ SCENARIOS = [
               B("V", "ideas/ 提案ノート", "feed/ から開ける"),
               A("V", "P", "person", "人:\n判定"), B("P", "提案ノートで", "採否を決める")]),
     ]),
-    ("（6）Teams の原文をナレッジに写す — 許可したチャンネルだけ、スレッドごとに Wiki の sources/ へ（モデルなし）", [
+    ("（6）Teams・メールの原文をナレッジに写す — 許可したチャンネルだけ、スレッドごとに Wiki の sources/ へ（モデルなし）", [
         ("30分ごと", [B("D", "Dagu 取り込みDAG", "30分ごと", kind="autonomous"), CALL(),
                    B("G", "goalie intake_archive", "許可したチャンネルだけ\n投稿ごとに差し替え", span=4)]),
-        ("", [A("V", "G", "file", "ファイル: inbox の\n投稿を読む"), B("V", "inbox/ 出来事", "Teamsなどの Markdown")]),
+        ("", [A("V", "G", "file", "ファイル: inbox の\n投稿を読む"), B("V", "inbox/ 出来事", "Teams・メールの投稿")]),
         ("", [A("G", "V", "file", "ファイル: スレッドごとに写す\n削除は本文を除く"),
-              B("V", "llm-wiki/sources/", "teams/チャンネル/年月/")]),
+              B("V", "llm-wiki/sources/", "teams/・mail/…/年月/")]),
         ("", [A("G", "H", "file", "ファイル: 削除した投稿の記録"), B("H", "ハブの記録", "knowledge-archive.json")]),
         ("必要なとき", [B("P", "wiki-use の取り込みで", "要点・概念ページに"), A("V", "P", "person", "人:\n使う"),
                     B("V", "llm-wiki/sources/", "原文（変更しない）")]),
@@ -200,11 +200,13 @@ SCENARIOS = [
         ("", [A("G", "V", "file", "ファイル: 1件1ファイルを\n作る・上書きする"),
               B("V", "inbox/ 投稿.md", "status: open")]),
         ("5分ごと", [B("D", "Dagu 取り込み", "5分ごと", kind="autonomous"), CALL(),
-                   B("G", "intake_adapters", "Teams とメールの\nアダプタを順に", span=3)]),
+                   B("G", "intake_adapters", "Teams とメールの\nアダプタを順に", span=4)]),
         ("", [A("S", "G", "file", "ファイル: 読むだけ\n（書き換えない）"),
               B("S", "Teams・メールの元", "goalie の inbox の外")]),
         ("", [A("G", "V", "file", "ファイル: 共通形式で書く\nID: message_id か差出人・日時・件名"),
               B("V", "inbox/ 投稿.md", "schema_version: 1")]),
+        ("", [A("G", "V", "file", "ファイル: スレッドの鍵と決まり\n返信→GitLab・Jira→件名"),
+              B("V", "inbox/ 投稿.md", "thread_id・thread_rule")]),
         ("15分ごと", [B("D", "Dagu 印付け", "15分ごと", kind="autonomous"), CALL(),
                    B("G", "intake_mark", "未完了で未判定だけ\n同じ本文は1回", span=2)]),
         ("", [A("G", "V", "file", "ファイル: 空欄に印を足す\n（Copilot の判定）"),
