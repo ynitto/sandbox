@@ -12,6 +12,7 @@ sandbox リポジトリの install.py の「外部ツール」部分（手順 7�
     python install_external.py --dry-run           # 何をするかだけ表示
     python install_external.py --list              # 対象一覧
     python install_external.py --audit-refs       # 導入済みスキルの外部参照を点検
+    python install_external.py --audit-mcp        # MCP 設定を点検
 
 入れる先（ホーム配下）:
     Copilot  ~/.copilot/skills/<name>/       （Copilot CLI と VS Code が個人スキルとして読む）
@@ -40,6 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePath, PurePosixPath
 from urllib import error as urllib_error
 from urllib import request as urllib_request
+from urllib.parse import urlparse
 
 AGENTS = ("copilot", "kiro")
 LOCK_NAME = "external-skills.lock.json"
@@ -1186,6 +1188,116 @@ def audit_refs(agents: list[str], only: list[str], skip: list[str]) -> int:
     return int(bool(counts["unpinned"] or counts["url"]))
 
 
+def default_mcp_configs() -> list[Path]:
+    home = Path.home()
+    return [Path.cwd() / ".mcp.json", home / ".claude.json",
+            home / ".copilot/mcp-config.json", home / ".kiro/settings/mcp.json"]
+
+
+def _mcp_endpoint(server: dict) -> str:
+    # 引数や認証情報を含む元の URL は、解析できない場合も出力しない。
+    command = server.get("command")
+    tokens = command.split(maxsplit=1) if isinstance(command, str) else []
+    if tokens:
+        token = tokens[0]
+        if "=" in token.partition("://")[0]:
+            return "(表示省略)"
+        if "://" not in token:
+            return token.replace("\\", "/").rsplit("/", 1)[-1]
+        urls = [token]
+    else:
+        urls = [server.get(key) for key in ("url", "serverUrl", "httpUrl")]
+    for url in urls:
+        if isinstance(url, str):
+            try:
+                host = urlparse(url).hostname
+            except ValueError:
+                continue
+            if host:
+                return host
+    return "-"
+
+
+def _mcp_servers(config: dict):
+    groups = [("", config.get("mcpServers")), ("", config.get("servers"))]
+    projects = config.get("projects")
+    if isinstance(projects, dict):
+        for project, settings in projects.items():
+            if isinstance(settings, dict):
+                groups.append((f" [project {project}]", settings.get("mcpServers")))
+    for source, servers in groups:
+        if isinstance(servers, dict):
+            for name, server in servers.items():
+                yield name + source, server
+
+
+def _mcp_skill_settings(value):
+    stack = [(None, value)]
+    while stack:
+        key, child = stack.pop()
+        if key in ("env", "headers", "args"):
+            continue
+        if key == "disableDirectMcpSkills":
+            yield json.dumps(child) if isinstance(child, bool) else type(child).__name__
+        if isinstance(child, dict):
+            stack.extend(reversed(child.items()))
+        elif isinstance(child, list):
+            stack.extend((None, item) for item in reversed(child))
+
+
+def _mcp_flag(value, expected: bool) -> bool:
+    if isinstance(value, str):
+        return value.lower() == str(expected).lower()
+    return value == expected
+
+
+def audit_mcp(paths: list[Path] | None) -> int:
+    print("MCP 設定の点検（読み取り専用）")
+    files = active = inactive = 0
+    found = failed = False
+    for path in paths or default_mcp_configs():
+        try:
+            config = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            if not paths:
+                continue
+            print(f"警告: {path} が存在しません", file=sys.stderr)
+            failed = True
+        except (OSError, ValueError, RecursionError):
+            # 例外メッセージに設定内容が含まれる可能性がある。
+            print(f"警告: {path} を JSON として読み取れません", file=sys.stderr)
+            failed = True
+        else:
+            print(f"[{path}]")
+            for name, server in _mcp_servers(config if isinstance(config, dict) else {}):
+                if not isinstance(server, dict):
+                    inactive += 1
+                    line = f"{name} / - / 形式不正"
+                else:
+                    disabled = (_mcp_flag(server.get("disabled"), True)
+                                or _mcp_flag(server.get("enabled"), False))
+                    if disabled:
+                        inactive += 1
+                    else:
+                        active += 1
+                    line = f"{name} / {_mcp_endpoint(server)} / {'無効' if disabled else '有効'}"
+                print("  " + "".join(c if c.isprintable() else "?" for c in line))
+            for setting in _mcp_skill_settings(config):
+                found = True
+                print(f"  {path.name} / disableDirectMcpSkills: {setting}")
+        files += 1
+
+    if not files:
+        print("MCP 設定ファイルなし")
+        return 0
+    if not found:
+        print("抑止設定（disableDirectMcpSkills）は見つからない"
+              "（Skills over MCP は 2027-01-21 に Team/Enterprise で既定有効化予定）")
+    print(f"対象ファイル {files}  サーバー総数 {active + inactive}（有効 {active} / 無効 {inactive}）"
+          f"  抑止設定 {'あり' if found else 'なし'}")
+    return int(failed or (active > 0 and not found))
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         allow_abbrev=False, description="外部スキル・ツールを Kiro / GitHub Copilot 向けに入れる・更新する")
@@ -1194,6 +1306,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # 点検時は一覧にない手動導入のスキルも指定できる。
     choices = None if "--audit-refs" in (sys.argv[1:] if argv is None else argv) else [*ALL_NAMES, *GROUPS]
     p.add_argument("--audit-refs", action="store_true", help="導入済みスキルの外部参照を点検（読み取り専用）")
+    p.add_argument("--audit-mcp", action="store_true", help="MCP 設定を点検（読み取り専用）")
+    p.add_argument("--mcp-config", action="append", type=Path, metavar="PATH",
+                   help="MCP 設定の点検対象（複数指定可）")
     p.add_argument("--only", nargs="+", metavar="NAME", choices=choices,
                    help="指定したものだけ（obsidian で Obsidian 公式スキル一式）")
     p.add_argument("--skip", nargs="+", metavar="NAME", choices=choices, default=[],
@@ -1203,7 +1318,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--install-drawio-desktop", action="store_true",
                    help="draw.io Desktop が無ければ winget / brew / snap で入れる")
     p.add_argument("--list", action="store_true", help="対象一覧を表示して終わる")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.mcp_config and not args.audit_mcp:
+        p.error("--mcp-config には --audit-mcp が必要です")
+    if args.audit_refs and args.audit_mcp:
+        p.error("--audit-refs と --audit-mcp は同時に指定できません")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1214,6 +1334,8 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     args = parse_args(argv)
+    if args.audit_mcp:
+        return audit_mcp(args.mcp_config)
     agents = list(AGENTS) if args.agent == "all" else [args.agent]
     if args.audit_refs:
         return audit_refs(agents, expand_names(args.only or []), expand_names(args.skip))
