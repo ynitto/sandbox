@@ -1,6 +1,7 @@
 """出来事のフィードと、選んだ出来事だけの提案の下書きを確かめる。Copilot は受け箱の結果で模擬する。"""
 import datetime as dt
 import json
+import shutil
 from pathlib import Path
 import unittest
 
@@ -166,6 +167,28 @@ class FeedTests(unittest.TestCase):
             self.assertNotIn(word, text)
         self.assertEqual(len(text), fe.EXCERPT)
         self.assertTrue(text.endswith("…"))
+
+    def test_deleted_feed_folder_is_recreated(self):
+        self.prepare()
+        self.post("p", "t1", "親", posted=self.at(-30))
+        self.post("d", "t3", "完了済みにする", posted=self.at(-30))
+        self.sync()
+        self.assertEqual(len(self.events()), 2)
+        done = self.inbox / "teams/general/d.md"
+        done.write_text(done.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        self.sync(NOW + dt.timedelta(minutes=1))
+        shutil.rmtree(self.base / "feed")
+        self.post("q", "t2", "新しいスレッド", posted=self.at(2))
+        self.sync(NOW + dt.timedelta(minutes=2))
+        self.assertEqual([ob.Note(p).fields["summary"] for p in self.events()], ["新しいスレッド"])   # feed/ が無くても書ける
+        self.assertTrue((self.base / fe.STATS_NOTE).exists())
+        self.sync(NOW + dt.timedelta(minutes=5))
+        self.assertEqual(len(self.events()), 1)   # 消えてすぐは作り直さない（同期の入れ替えを待つ）
+        self.sync(NOW + dt.timedelta(minutes=13))
+        summaries = sorted(ob.Note(p).fields["summary"] for p in self.events())
+        self.assertEqual(summaries, ["新しいスレッド", "親"])   # 未完了だけ作り直し、完了した出来事は戻さない
+        self.sync(NOW + dt.timedelta(minutes=30))
+        self.assertEqual(len(self.events()), 2)   # 作り直しは一度だけ
 
     def test_followup_after_prune_has_distinct_id(self):
         self.prepare()

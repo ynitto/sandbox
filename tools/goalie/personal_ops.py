@@ -316,23 +316,48 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
         match(args, "--targets", box / runner.TARGETS)
         if name != "record-invalid":
             match(args, "--ledger", ledger)
-    for name in ("export-results", "detect-stuck"):
-        args = step_args(name)
-        require(args[1:3] == ["job", name] and same_path(args[0], goalie),
-                f"{name} の goalie.py とサブコマンドを確認してください")
-        match(args, "--dir", hub)
-        match(args, "--outbox", sync / "outbox")
-        require(not steps[name].get("depends") and not steps[name].get("preconditions"),
-                f"{name} を依頼受付から独立して実行してください")
-        if name == "detect-stuck" and "--threshold-sec" in args:
-            threshold = float(flag(args, "--threshold-sec"))
-            require(math.isfinite(threshold) and threshold > 0, "detect-stuck のしきい値を確認してください")
-    args = step_args("export-results")
-    match(args, "--ledger", ledger)
-    match(args, "--artifact-root", artifacts)
+    args = step_args("run")
+    require(args[1:2] == ["run"] and same_path(args[0], goalie), "run の goalie.py とサブコマンドを確認してください")
+    match(args, "--dir", hub)
+    require(not steps["run"].get("depends") and not steps["run"].get("preconditions"),
+            "run を依頼受付から独立して実行してください")
+    batch_check(dag.with_name("agent-batch.yaml"), hub, goalie)
+    # 同期フォルダ・提出台帳・成果物は DAG ではなく goalie の設定に書く。
+    try:
+        settings = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError("goalie の設定（.goalie/config/goalie.json）がありません。ウィザードを再実行してください")
+    except (OSError, ValueError) as error:
+        raise ValueError(f"goalie の設定を読めません: {error}")
+    run = settings.get("run") if isinstance(settings, dict) else None
+    require(isinstance(run, dict), "goalie の設定に run がありません")
+    for key, path in (("outbox", sync / "outbox"), ("ledger", ledger), ("artifact_root", artifacts)):
+        require(isinstance(run.get(key), str) and same_path(run[key], path),
+                f"goalie の設定の run.{key} を運用パスにそろえてください ({path})")
+    threshold = run.get("stuck_threshold_sec", 3600)
+    require(isinstance(threshold, (int, float)) and math.isfinite(threshold) and threshold > 0,
+            "goalie の設定の run.stuck_threshold_sec を確認してください")
     folder_access(ledger.parent, write=True)
     access(ledger, os.R_OK | os.W_OK)
     ledger_check(ledger)
+
+
+def batch_check(dag, hub, goalie):
+    """バッチの DAG（agent-batch）が同じハブ・同じ goalie.py で goalie batch を呼ぶこと。"""
+    require(dag.is_file(), f"バッチの DAG がありません（{dag}）。ウィザードを再実行してください")
+    document = yaml_object(dag)
+    steps = dag_steps(document)
+    env = {}
+    raw_env = document.get("env", [])
+    for item in raw_env if isinstance(raw_env, list) else [raw_env]:
+        if isinstance(item, dict):
+            env.update(item)
+    require("batch" in steps, f"バッチの DAG に batch ステップがありません（{dag}）")
+    args = [env.get(arg[2:-1], arg) if isinstance(arg, str) and arg.startswith("${") and arg.endswith("}") else arg
+            for arg in dag_args(steps["batch"], "batch")]
+    require(all(isinstance(arg, str) for arg in args), "batch の環境変数が不正です")
+    require(args[1:2] == ["batch"] and same_path(args[0], goalie), "batch の goalie.py とサブコマンドを確認してください")
+    require(same_path(flag(args, "--dir"), hub), f"batch の --dir を運用パスにそろえてください ({hub})")
 
 
 def hidden_content_check(sync):
@@ -1259,24 +1284,18 @@ def expected_files(hub, settings, dag=None, stay=None):
         dagu = setting_path(settings, "dagu", root / "dagu")
         items.append(("Dagu YAML（依頼の巡回）", dag or dagu / "agent-cycle.yaml", wizard.render_dag(
             hub, sync, artifacts, config, change_watch, goalie, python, watch_dir / wizard.BRIDGE.name)))
-        if wizard.supports_proposal_sync(hub):
-            items.append(("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml",
-                          wizard.render_harvest_dag(hub, goalie, python)))
-            names = settings.get("intake_me")
-            if isinstance(names, list) and names:
-                items.append(("Dagu YAML（印付け）", dagu / "intake-mark.yaml", wizard.render_intake_mark_dag(
-                    hub, goalie.with_name("intake_mark.py"), python, wizard.split_names(names))))
+        items.append(("Dagu YAML（バッチ）", (dag or dagu / "agent-cycle.yaml").with_name("agent-batch.yaml"),
+                      wizard.render_batch_dag(hub, goalie, python)))
         raws = {key: Path(value) for key in ("teams_raw", "mail_raw")
                 if isinstance(value := settings.get(key), str) and value}
-        if raws:
-            items.append(("Dagu YAML（取り込み）", dagu / "intake-adapters.yaml", wizard.render_intake_adapters_dag(
-                hub, raws.get("teams_raw"), raws.get("mail_raw"), goalie.with_name("intake_adapters.py"), python)))
+        names = settings.get("intake_me")
+        names = wizard.split_names(names) if isinstance(names, list) else []
         wiki = settings.get("intake_wiki")
-        if isinstance(wiki, str) and wiki:
-            channels = settings.get("intake_allow")
-            channels = wizard.split_names(channels) if isinstance(channels, list) else []
-            items.append(("Dagu YAML（原文の保管）", dagu / "intake-archive.yaml", wizard.render_intake_archive_dag(
-                hub, Path(wiki), goalie.with_name("intake_archive.py"), python, channels)))
+        channels = settings.get("intake_allow")
+        channels = wizard.split_names(channels) if isinstance(channels, list) else []
+        items.append(("goalie の設定", hub / wizard.GOALIE_CONFIG, wizard.render_goalie_config(
+            hub, sync, artifacts, teams_raw=raws.get("teams_raw"), mail_raw=raws.get("mail_raw"), names=names,
+            wiki=Path(wiki) if isinstance(wiki, str) and wiki else None, channels=channels)))
     if "copilot" in settings:
         items.append(("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt"),
                       expected_prompt(hub, settings, stay)))
@@ -1455,9 +1474,9 @@ SECRET_VALUE = re.compile(
 )
 # 復元先に書いてよいファイル名。控えの manifest を書き換えても、任意の場所には書かせない。
 BACKUP_NAMES = {
-    "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml",
+    "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml", "agent-batch.yaml",
     "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "intake-teams.yaml", "intake-adapters.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
-    "obsidian.json",
+    "obsidian.json", "goalie.json",
     "skill-registry.json",
 }
 BACKUP_EXCLUDED = ("待ち行列と結果、提出台帳、Kiro クレジット台帳、ルーティング索引、成果物、ログ、"
@@ -1480,12 +1499,10 @@ def backup_sources(hub, settings):
         ("ウィザードの記録", box / "setup-state.json"),
         ("ハブの方針", hub / "policy.json"),
         ("Obsidian の接続設定", hub / ".goalie/obsidian.json"),
+        ("goalie の設定", hub / ".goalie/config/goalie.json"),
         ("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt")),
         ("Dagu YAML（依頼の巡回）", dagu / "agent-cycle.yaml"),
-        ("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml"),
-        ("Dagu YAML（印付け）", dagu / "intake-mark.yaml"),
-        ("Dagu YAML（原文の保管）", dagu / "intake-archive.yaml"),
-        ("Dagu YAML（取り込み）", dagu / "intake-adapters.yaml"),
+        ("Dagu YAML（バッチ）", dagu / "agent-batch.yaml"),
         ("change-watch 設定", root / "change-watch/change-watch.yaml"),
     ]
     state = setting_path(settings, "discipline", None)
