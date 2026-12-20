@@ -477,6 +477,40 @@ for (const available of [true, false]) {
       text = "";
     });
 
+    if (available) await t.test("the folder action opens a directory but not a replaced path or an app bundle", async () => {
+      const folder = path.join(dir, "資料 フォルダ");
+      const bundle = path.join(dir, "Sample.app");
+      fs.mkdirSync(folder);
+      fs.mkdirSync(bundle);
+      const captureFile = async (file) => {
+        files = [file];
+        poll();
+        await new Promise(setImmediate);
+        return (await api.getState()).clips[0];
+      };
+      try {
+        const folderClip = await captureFile(folder);
+        assert.equal(folderClip.fileType, "folder");
+        const originalCount = openedFiles.length;
+        assert.equal(await api.openFolder(folderClip.id), undefined);
+        assert.deepEqual(openedFiles.slice(originalCount), [["open", fs.realpathSync(folder)]]);
+
+        fs.rmdirSync(folder);
+        assert.match((await api.openFolder(folderClip.id)).error, /フォルダが見つかりません/);
+        fs.writeFileSync(folder, "普通のテキスト");
+        assert.match((await api.openFolder(folderClip.id)).error, /フォルダではなくなりました/);
+        const bundleClip = await captureFile(bundle);
+        assert.match((await api.openFolder(bundleClip.id)).error, /プログラムは開きません/);
+        const textFile = (await api.getState()).clips.find(({ kind, fileType }) => kind === "file" && fileType === "text");
+        assert.ok(textFile);
+        assert.match((await api.openFolder(textFile.id)).error, /フォルダのコピーを選んでください/);
+        assert.equal(openedFiles.length, originalCount + 1);
+      } finally {
+        files = [];
+        text = "";
+      }
+    });
+
     if (available) await t.test("images, links and tables also go on the clipboard in the form documents read", async () => {
       const form = async (type) => written[0].types.includes(type) ? (await written[0].getType(type)).text() : null;
       // An image pastes as the image, or into a folder as a PNG file named for when it was copied.

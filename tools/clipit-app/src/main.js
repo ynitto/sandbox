@@ -21,7 +21,7 @@ const { encodePanelState } = require("./panel-state");
 const { CLEANERS, cleanText, joinTexts, addPrompt, isPrompt, promptText } = require("./clean-text");
 const { markdownToHtml } = require("./markdown-html");
 const { makeBugReport, prepareBugReportCopy } = require("./bug-report");
-const { existingPaths, readTextFile } = require("./file-clip");
+const { existingPaths, readTextFile, isProgramPath } = require("./file-clip");
 const { hasSecret } = require("./mask");
 const { generateCommandValue } = require("./one-step-text");
 const { MAX_IMAGE_PAIR_SIDE, MAX_IMAGE_PAIR_BASE64, pickKind } = require("./image-pair");
@@ -840,12 +840,21 @@ function start() {
       if (!name) throw new Error("名前をコピーできるファイルかフォルダを選んでください。");
       return writeClipboard(name);
     });
-    handle("clips:open-file", async ({ id }) => {
+    handle("clips:open-file", async ({ id, folderOnly }) => {
       const clip = fileClip(id);
+      if (folderOnly && clip.fileType !== "folder") throw new Error("フォルダのコピーを選んでください。");
       // Opening a program runs it, which a click in a clipboard list should never do.
-      if (clip.fileType === "program") throw new Error("プログラムは開きません。「フォルダで表示」から開いてください。");
-      if (!fs.existsSync(clip.path)) throw new Error("ファイルが見つかりません。移動か削除されています。");
-      const failure = await shell.openPath(clip.path);
+      const cannotOpenProgram = "プログラムは開きません。「フォルダで表示」から開いてください。";
+      if (clip.fileType === "program") throw new Error(cannotOpenProgram);
+      let target = clip.path;
+      if (clip.fileType === "folder") {
+        if (!fs.existsSync(target)) throw new Error("フォルダが見つかりません。移動か削除されています。");
+        // Recheck the selected path; it may have been moved or replaced since the copy.
+        target = fs.realpathSync(target);
+        if (!fs.statSync(target).isDirectory()) throw new Error("コピーした場所はフォルダではなくなりました。");
+        if (isProgramPath(clip.path) || isProgramPath(target)) throw new Error(cannotOpenProgram);
+      } else if (!fs.existsSync(target)) throw new Error("ファイルが見つかりません。移動か削除されています。");
+      const failure = await shell.openPath(target);
       if (failure) throw new Error(failure);
     });
     handle("clips:show-file", ({ id }) => {
