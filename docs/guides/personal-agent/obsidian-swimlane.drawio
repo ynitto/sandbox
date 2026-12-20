@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-20T14:15:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-20T17:45:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-swimlane" name="Obsidian 周りの時系列">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3490" pageHeight="8522" math="0" shadow="0">
       <root>
@@ -976,7 +976,7 @@
             <mxPoint x="875" y="7179" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e74" value="ファイル: スレッドの鍵と決まり&lt;br&gt;返信→GitLab・Jira→件名" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8947;exitDx=0;exitDy=0;" edge="1" parent="1" target="b95" source="b92">
+        <mxCell id="e74" value="ファイル: スレッドの鍵　メール: 返信→&lt;br&gt;GitLab・Jira→件名　Teams: 親投稿・&lt;br&gt;チャットは1日" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8947;exitDx=0;exitDy=0;" edge="1" parent="1" target="b95" source="b92">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="1285" y="7269" as="sourcePoint" />
             <mxPoint x="875" y="7269" as="targetPoint" />

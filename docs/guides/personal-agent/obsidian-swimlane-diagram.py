@@ -19,7 +19,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-20T14:15:00+09:00"
+MODIFIED = "2026-12-20T17:45:00+09:00"
 TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
@@ -205,7 +205,7 @@ SCENARIOS = [
               B("S", "Teams・メールの元", "goalie の inbox の外")]),
         ("", [A("G", "V", "file", "ファイル: 共通形式で書く\nID: message_id か差出人・日時・件名"),
               B("V", "inbox/ 投稿.md", "schema_version: 1")]),
-        ("", [A("G", "V", "file", "ファイル: スレッドの鍵と決まり\n返信→GitLab・Jira→件名"),
+        ("", [A("G", "V", "file", "ファイル: スレッドの鍵　メール: 返信→\nGitLab・Jira→件名　Teams: 親投稿・\nチャットは1日"),
               B("V", "inbox/ 投稿.md", "thread_id・thread_rule")]),
         ("15分ごと", [B("D", "Dagu 印付け", "15分ごと", kind="autonomous"), CALL(),
                    B("G", "intake_mark", "未完了で未判定だけ\n同じ本文は1回", span=2)]),
