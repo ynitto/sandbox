@@ -179,7 +179,7 @@ const actionAnchors = [
 
 // Keep one set of controls and their event handlers across both layouts.
 const minimalPanelControls = byId("minimal-panel-controls");
-const panelControlAnchors = ["workspaces-button", "workspaces", "history-mode", "keep-open", "hide"].map((id) => {
+const panelControlAnchors = ["panel-drag", "workspaces-button", "workspaces", "history-mode", "keep-open", "hide"].map((id) => {
   const control = byId(id);
   const anchor = document.createComment("panel control position");
   control.before(anchor);

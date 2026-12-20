@@ -5,7 +5,7 @@ const HEIGHTS = { minimal: [188, 0.55], compact: [224, 0.38], medium: [296, 0.5]
 
 // Electron's workArea uses device-independent coordinates and excludes the taskbar.
 // size is "minimal", "compact", "medium" or "expanded"; true/false mean expanded/compact.
-function panelBounds(workArea, size) {
+function panelBounds(workArea, size, position) {
   const [maxHeight, ratio] = HEIGHTS[size === true ? "expanded" : size === false ? "compact" : size];
   const { x, y, width, height } = workArea;
   const side = Math.min(24, Math.floor(width / 28));
@@ -13,8 +13,8 @@ function panelBounds(workArea, size) {
   const panelWidth = Math.min(size === "minimal" ? 520 : 1100, width - side * 2);
   const panelHeight = Math.min(maxHeight, Math.max(1, Math.floor(height * ratio)));
   return {
-    x: x + Math.floor((width - panelWidth) / 2),
-    y: y + height - bottom - panelHeight,
+    x: position ? Math.max(x, Math.min(position.x, x + width - panelWidth)) : x + Math.floor((width - panelWidth) / 2),
+    y: position ? Math.max(y, Math.min(position.y, y + height - panelHeight)) : y + height - bottom - panelHeight,
     width: panelWidth,
     height: panelHeight,
   };

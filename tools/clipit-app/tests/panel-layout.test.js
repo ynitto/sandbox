@@ -57,3 +57,10 @@ test("minimal clipboard is shorter and narrower without moving its bottom edge",
   assert.equal(minimal.x + minimal.width / 2, normal.x + normal.width / 2);
   assert.ok(panelBounds({ ...screen, width: 300, height: 250 }, "minimal").width <= 300);
 });
+
+test("a dragged origin stays fixed for either layout and is clamped when out of range", () => {
+  const area = { x: -1600, y: -200, width: 1600, height: 860 };
+  assert.deepEqual(panelBounds(area, "minimal", { x: -1480, y: 120 }), { x: -1480, y: 120, width: 520, height: 188 });
+  assert.deepEqual(panelBounds(area, "compact", { x: -1480, y: 120 }), { x: -1480, y: 120, width: 1100, height: 224 });
+  assert.deepEqual(panelBounds(area, "expanded", { x: 300, y: 760 }), { x: -1100, y: 252, width: 1100, height: 408 });
+});

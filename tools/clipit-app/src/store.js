@@ -23,6 +23,8 @@ function isBrokenClipboardText(clip) {
     !Array.isArray(text) && Object.keys(text).length === 0;
 }
 
+const validPanelPosition = (position) => position && [position.x, position.y, position.displayId].every(Number.isSafeInteger);
+
 class Store {
   #now;
 
@@ -81,6 +83,16 @@ class Store {
       }
     } catch {
       // Missing or unreadable preferences keep the existing normal layout.
+    }
+    this.panelPosition = null;
+    try {
+      const position = JSON.parse(fs.readFileSync(path.join(this.directory, "panel-position.json"), "utf8"));
+      if (validPanelPosition(position)) {
+        const { x, y, displayId } = position;
+        this.panelPosition = { x, y, displayId };
+      }
+    } catch {
+      // Until the panel is moved, place it at the bottom of the current screen.
     }
   }
 
@@ -232,6 +244,21 @@ class Store {
       fs.rmSync(temporary, { force: true });
     }
     this.historyMode = historyMode;
+  }
+
+  savePanelPosition(position) {
+    if (!validPanelPosition(position)) throw new Error("パネルの位置が無効です。");
+    const { x, y, displayId } = position;
+    if (x === this.panelPosition?.x && y === this.panelPosition.y && displayId === this.panelPosition.displayId) return;
+    const next = { x, y, displayId };
+    const temporary = path.join(this.directory, `.${randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(next), "utf8");
+      this.#renameWithRetry(temporary, path.join(this.directory, "panel-position.json"));
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+    this.panelPosition = next;
   }
 
   // Returns whether anything was deleted. Pinned copies never expire.

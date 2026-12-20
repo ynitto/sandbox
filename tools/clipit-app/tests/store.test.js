@@ -245,3 +245,18 @@ test("a copied file persists with its path and type, and copying it again moves 
   assert.equal(saved.pinned, true);
   assert.throws(() => store.addFile("", "other"), /パスが無効/);
 });
+
+test("the dragged position is independent of history and invalid positions fall back", (t) => {
+  const store = temporaryStore(t);
+  store.addText("元のコピー");
+  const before = fs.readFileSync(store.path, "utf8");
+  assert.equal(store.panelPosition, null);
+  store.savePanelPosition({ x: -270, y: 30, displayId: 9 });
+  assert.deepEqual(new Store(store.directory).panelPosition, { x: -270, y: 30, displayId: 9 });
+  assert.equal(fs.readFileSync(store.path, "utf8"), before);
+  assert.throws(() => store.savePanelPosition({ x: Infinity, y: 30, displayId: 9 }), /位置が無効/);
+  fs.writeFileSync(path.join(store.directory, "panel-position.json"), '{"x":"invalid","y":30,"displayId":9}', "utf8");
+  const recovered = new Store(store.directory);
+  assert.equal(recovered.panelPosition, null);
+  assert.equal(recovered.clips[0].text, "元のコピー");
+});

@@ -81,6 +81,8 @@ function start() {
   let expanded = false;
   let keepOpen = false;
   let panelDisplayId;
+  let panelPosition;
+  let movedByUser = false;
   let nextExpiry = 0;
   let cleanPasteReady = false;
   // Copies made before the first poll were not made just now, so they do not open the panel.
@@ -96,12 +98,32 @@ function start() {
     if (panel && !panel.isDestroyed()) panel.webContents.send("clips:changed");
   }
 
+  function rememberPanelPosition(bounds) {
+    const { x, y } = bounds;
+    panelPosition = { x, y, displayId: screen.getDisplayMatching(bounds).id };
+  }
+
+  function persistPanelPosition() {
+    if (!panel || panel.isDestroyed()) return;
+    // Snap-to-edge and similar OS adjustments are reflected in the final bounds.
+    if (movedByUser) rememberPanelPosition(panel.getBounds());
+    movedByUser = false;
+    if (!panelPosition) return;
+    try {
+      store.savePanelPosition(panelPosition);
+    } catch (error) {
+      console.warn("ClipIt: パネルの位置を保存できませんでした。", error.message);
+    }
+  }
+
   function resizePanel() {
     if (!panel || panel.isDestroyed()) return;
-    const display = screen.getAllDisplays().find(({ id }) => id === panelDisplayId) ??
-      screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const displayId = panelPosition?.displayId ?? panelDisplayId;
+    const display = screen.getAllDisplays().find(({ id }) => id === displayId) ??
+      screen.getDisplayNearestPoint(panelPosition ? { x: panelPosition.x, y: panelPosition.y } : screen.getCursorScreenPoint());
     panelDisplayId = display.id;
-    panel.setBounds(panelBounds(display.workArea, expanded));
+    movedByUser = false;
+    panel.setBounds(panelBounds(display.workArea, expanded, panelPosition));
   }
 
   function queueNotice() {
@@ -1029,6 +1051,7 @@ function start() {
   app.on("before-quit", () => {
     quitting = true;
     cancelAutoHide();
+    persistPanelPosition();
     clearInterval(timer);
     globalShortcut.unregisterAll();
     if (tray && !tray.isDestroyed()) tray.destroy();
@@ -1036,6 +1059,7 @@ function start() {
 
   app.whenReady().then(async () => {
     store = new Store(path.join(app.getPath("userData"), "data"));
+    panelPosition = store.panelPosition;
     clipboardCapture = createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem });
     const locations = { resourcesPath: app.isPackaged ? process.resourcesPath : undefined, appDir: app.getAppPath() };
     const resolved = resolveHelperCommand(locations);
@@ -1073,7 +1097,16 @@ function start() {
       // The macOS helper names the paste target by process ID, so ClipIt itself is this one.
       panelHandle = String(process.pid);
     }
-    panel.on("hide", cancelAutoHide);
+    // On Windows and macOS will-move is emitted for native user drags, not setBounds.
+    panel.on("will-move", (_event, bounds) => {
+      rememberPanelPosition(bounds);
+      movedByUser = true;
+      cancelAutoHide();
+    });
+    panel.on("hide", () => {
+      cancelAutoHide();
+      persistPanelPosition();
+    });
     panel.on("focus", cancelAutoHide);
     panel.on("blur", () => {
       if (!keepOpen && !pasting && Date.now() >= suppressBlurUntil) panel.hide();

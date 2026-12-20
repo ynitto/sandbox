@@ -45,10 +45,24 @@ select { max-width: 100%; }
 .row, .panel-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .panel-bar, footer { padding: .35rem .75rem; background: var(--surface); }
 .panel-bar { border-bottom: 1px solid var(--line); }
-#keep-open { display: inline-grid; min-height: 26px; min-width: 32px; place-items: center; }
+#keep-open, #hide { display: inline-grid; min-height: 26px; min-width: 32px; place-items: center; }
 #keep-open svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
 #keep-open[aria-pressed="false"] svg { transform: rotate(38deg); }
 #keep-open[aria-pressed="true"] .pin-head { fill: currentColor; }
+/* Only the grip and title are drag targets; buttons and menus keep their click handling. */
+#panel-drag {
+  display: grid;
+  flex: 0 0 28px;
+  height: 26px;
+  place-items: center;
+  color: var(--subtle);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+body:not(.text-window) #view-title {
+  -webkit-app-region: drag;
+  user-select: none;
+}
 #view-title { flex: 1; margin: 0; font-size: 1.05rem; font-weight: 650; }
 button[aria-pressed="true"] {
   background: var(--selected);
@@ -456,7 +470,7 @@ body[data-view="history"][data-history-mode="minimal"] #clean-menu:popover-open 
 body[data-view="history"][data-history-mode="minimal"] #clip-more-button { display: none; }
 
 /* The standalone editor uses the shared draft and tools without the shelf chrome. */
-.text-window #hide, .text-window #keep-open { display: none; }
+.text-window #panel-drag, .text-window #hide, .text-window #keep-open { display: none; }
 body.text-window[data-view="edit-text"] #tools { gap: .65rem; }
 .text-window #stdin { padding: .8rem; font-size: 1.1rem; }
 .text-window .tool-actions { justify-content: flex-end; }

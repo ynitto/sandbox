@@ -21,6 +21,13 @@
 <body data-view="history">
   <header class="panel-bar">
     <button id="back" type="button" hidden>‹ 戻る</button>
+    <span id="panel-drag" title="ドラッグして移動" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+        <circle cx="5" cy="3.5" r="1.25"/><circle cx="11" cy="3.5" r="1.25"/>
+        <circle cx="5" cy="8" r="1.25"/><circle cx="11" cy="8" r="1.25"/>
+        <circle cx="5" cy="12.5" r="1.25"/><circle cx="11" cy="12.5" r="1.25"/>
+      </svg>
+    </span>
     <h1 id="view-title">クリップボード</h1>
     <button id="history-status-button" type="button" popovertarget="history-status-full" aria-label="操作結果の全文を表示" hidden></button>
     <div id="history-status-full" class="popover" popover tabindex="0" aria-label="操作結果"></div>
@@ -39,7 +46,11 @@
         <path d="M12 16v5"/>
       </svg>
     </button>
-    <button id="hide" aria-label="パネルを隠す" title="パネルを隠す（Esc）">隠す</button>
+    <button id="hide" type="button" aria-label="パネルを隠す" title="パネルを隠す（Esc）">
+      <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+      </svg>
+    </button>
   </header>
   <main id="main">
     <section id="history">
