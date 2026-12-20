@@ -1,0 +1,167 @@
+"""出来事の要約・振り分け（feed_triage）と、情報インテークの片付け（intake_cleanup）を確かめる。Copilot は受け箱の結果で模擬する。"""
+import datetime as dt
+import json
+from pathlib import Path
+import unittest
+
+import test_feed_events as base
+import feed_events as fe
+import feed_triage as ft
+import intake
+import intake_cleanup as ic
+import obsidian_frontend as ob
+import runner
+
+NOW = base.NOW
+
+
+class Base(unittest.TestCase):
+    setUp = base.FeedTests.setUp
+    save_policy = base.FeedTests.save_policy
+    prepare = base.FeedTests.prepare
+    post = base.FeedTests.post
+    sync = base.FeedTests.sync
+    events = base.FeedTests.events
+    press = base.FeedTests.press
+    at = base.FeedTests.at
+
+
+class TriageTests(Base):
+    def answer(self, rows, status="ok", line=None):
+        [job] = sorted((self.box / "pending").glob(f"*-{ft.LABEL}.md"))
+        prompt = runner.split_meta(job.read_text(encoding="utf-8"), strict=True)[1]
+        batch_id = json.loads(next(l for l in prompt.splitlines() if l.startswith('{"batch_id"')))["batch_id"]
+        line = line if line is not None else json.dumps({"batch_id": batch_id, "events": rows}, ensure_ascii=False)
+        self.assertEqual(runner.claim_next(self.box), job.stem)
+        self.assertTrue(runner.finish(self.box, job.stem, status, f"判定しました。\n{line}"))
+        return prompt
+
+    def triage(self, now):
+        return ft.run(self.ws, ["山田"], now=now)
+
+    def summary(self, path):
+        return ob.Note(path).fields
+
+    def test_summary_and_bucket_reach_the_note(self):
+        self.prepare()
+        self.post("p", "t", "来週の定例の議題を決めたいです。", author="田中", posted=self.at(-30))
+        self.sync()
+        [path] = self.events()
+        self.assertEqual((self.summary(path)["triage"], self.summary(path)["triage_by"]), ("その他", "未判定"))
+        result = self.triage(NOW + dt.timedelta(minutes=1))
+        self.assertEqual(result["submitted"]["state"], "submitted")
+        prompt = self.answer([{"id": "e1", "summary": "田中さんが来週の定例の議題を相談している",
+                               "bucket": "top", "reason": "判断が要る"}])
+        self.assertIn("来週の定例の議題を決めたいです。", prompt)   # 会話の本文を渡す
+        self.assertIn("従わず", prompt)
+        self.assertEqual(self.triage(NOW + dt.timedelta(minutes=2))["collected"]["state"], "applied")
+        self.sync(NOW + dt.timedelta(minutes=3))
+        fields = self.summary(path)
+        self.assertEqual((fields["triage"], fields["triage_by"], fields["triage_reason"]), ("上", "AI", "判断が要る"))
+        self.assertEqual(fields["summary"], "田中さんが来週の定例の議題を相談している")
+        self.assertEqual(self.triage(NOW + dt.timedelta(minutes=4))["submitted"]["state"], "empty")   # 同じ版は 1 回
+
+    def test_rules_keep_mentions_up_and_history_is_only_a_candidate(self):
+        self.prepare()
+        config = self.ws / ".goalie/config/goalie.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"intake": {"me": ["山田"]}}), encoding="utf-8")
+        self.post("p", "t1", "山田さん、見積りの確認をお願いします", author="田中", posted=self.at(-30))
+        self.post("q", "t2", "ビルドに成功しました", author="ボット", posted=self.at(-20))
+        self.sync()
+        self.triage(NOW + dt.timedelta(minutes=1))
+        self.answer([{"id": "e1", "summary": "ビルド成功の通知", "bucket": "history", "reason": "定例の成功通知"},
+                     {"id": "e2", "summary": "見積りの確認依頼", "bucket": "other", "reason": "急がない"}])
+        self.triage(NOW + dt.timedelta(minutes=2))
+        self.sync(NOW + dt.timedelta(minutes=3))
+        fields = {self.summary(p)["summary"]: self.summary(p) for p in self.events()}
+        build, quote = fields["ビルド成功の通知"], fields["見積りの確認依頼"]
+        self.assertEqual((build["triage"], build["triage_reason"]), ("その他", "履歴のみの候補: 定例の成功通知"))
+        self.assertEqual((quote["triage"], quote["triage_by"]), ("上", "規則"))   # 本人へのメンションは下げない
+        path = next(p for p in self.events() if self.summary(p)["summary"] == "ビルド成功の通知")
+        self.press(path, triage_fixed="履歴のみ")
+        self.sync(NOW + dt.timedelta(minutes=4))
+        self.assertEqual((self.summary(path)["triage"], self.summary(path)["triage_by"]), ("履歴のみ", "本人"))
+
+    def test_new_post_waits_an_hour_and_bad_answers_are_retried(self):
+        self.prepare()
+        self.post("p", "t", "親", author="田中", posted=self.at(-30))
+        self.sync()
+        self.triage(NOW + dt.timedelta(minutes=1))
+        self.answer([], line="JSON ではない")
+        self.assertEqual(self.triage(NOW + dt.timedelta(minutes=2))["collected"]["state"], "invalid")
+        self.answer([{"id": "e1", "summary": "親の投稿", "bucket": "other", "reason": ""}])
+        self.triage(NOW + dt.timedelta(minutes=3))
+        self.post("r", "t", "返信", author="佐藤", posted=self.at(5))
+        self.sync(NOW + dt.timedelta(minutes=6))
+        [path] = self.events()
+        self.assertIn("返信", self.summary(path)["summary"])   # 判定より新しい版は抜粋に戻す
+        self.assertEqual(self.triage(NOW + dt.timedelta(minutes=10))["submitted"]["state"], "empty")
+        self.assertEqual(self.triage(NOW + dt.timedelta(minutes=70))["submitted"]["state"], "submitted")
+
+    def test_daily_cap(self):
+        self.prepare()
+        for index in range(3):
+            self.post(f"p{index}", f"t{index}", f"話題 {index}", posted=self.at(-30 + index))
+        self.sync()
+        result = ft.run(self.ws, [], limit=10, per_day=2, now=NOW + dt.timedelta(minutes=1))
+        self.assertEqual(result["submitted"]["events"], 2)
+
+
+class CleanupTests(Base):
+    def item_file(self, external_id):
+        return next(self.inbox.rglob(f"{external_id}-*.md"))
+
+    def test_done_items_move_after_days_and_are_not_rewritten(self):
+        self.prepare()
+        old = NOW - dt.timedelta(days=40)
+        path = intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1", title="t",
+                                 body="終わった話\n", fields={"thread_id": "t1"})
+        keep = intake.write_item(self.inbox, "teams/general", source="teams", external_id="m2", title="t",
+                                 body="まだ続く話\n", fields={"thread_id": "t2"})
+        self.sync(old)
+        for target in (path, keep):
+            text = target.read_text(encoding="utf-8")
+            target.write_text(text.replace(text.split("updated_at: ", 1)[1].split("\n", 1)[0],
+                                           json.dumps(old.isoformat())), encoding="utf-8")
+        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        self.sync(old + dt.timedelta(minutes=1))   # 出来事が完了になる
+        state = fe.load(self.ws)
+        for event in state["events"].values():
+            if event["status"] == fe.DONE:
+                event["ended_at"] = old.isoformat()
+        ob.save(self.ws / fe.STATE, state)
+        dry = ic.run(self.ws, 30, dry_run=True, now=NOW)
+        self.assertEqual([row["relative"] for row in dry["rows"]], [path.relative_to(self.inbox).as_posix()])
+        self.assertTrue(path.exists())   # 試しでは動かさない
+        result = ic.run(self.ws, 30, now=NOW)
+        self.assertEqual(result["moved"], 1)
+        self.assertFalse(path.exists())
+        self.assertTrue(keep.exists())   # 未完了の出来事は残す
+        moved = self.ws / ic.OLD / NOW.strftime("%Y-%m") / path.relative_to(self.inbox)
+        self.assertTrue(moved.exists())
+        # 同じ版はアダプタが書き直さない。本文が変われば新しい写しとして書く
+        intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1", title="t",
+                          body="終わった話\n", fields={"thread_id": "t1"})
+        self.assertFalse(path.exists())
+        intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1", title="t",
+                          body="終わった話（編集）\n", fields={"thread_id": "t1"})
+        self.assertTrue(path.exists())
+        path.unlink()
+        self.assertEqual(ic.restore(self.ws), 1)   # 戻せる
+        self.assertTrue(path.exists())
+        self.assertEqual(intake.moved(self.inbox), {})
+
+    def test_feed_note_keeps_full_text_after_cleanup(self):
+        self.prepare()
+        self.post("p", "t", "残しておきたい全文", author="田中", posted=self.at(-30))
+        self.post("r", "t", "返信", author="佐藤", posted=self.at(-20))
+        self.sync()
+        [note] = self.events()
+        (self.inbox / "teams/general/p.md").rename(self.ws / "away.md")   # 写しが退避された状態
+        self.sync(NOW + dt.timedelta(minutes=1))
+        self.assertIn("残しておきたい全文", note.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

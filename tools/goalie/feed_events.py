@@ -58,7 +58,9 @@ DEFAULTS = dict(intake=False, max_drafts_per_day=10, direction_days=7, backfill_
 PANEL = """> [!info] 出来事
 > 方向性 `VIEW[{direction}]` ・ 再発 `VIEW[{recurrence}]` ・ 提案 `VIEW[{propose_status}]` ・ 状態 `VIEW[{status}]`
 
-`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す
+`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す ・ 置き場所 `VIEW[{triage}]`（`VIEW[{triage_by}]`）
+
+置き場所を固定 `INPUT[inlineSelect(option(''), option(上), option(その他), option(履歴のみ)):triage_fixed]`
 
 ```meta-bind-button
 label: 提案を作る
@@ -309,6 +311,52 @@ def posts_section(base: Path, posts: list[tuple[dict, dict]]) -> str:
     return "\n".join(lines) + "\n\n".join(blocks)
 
 
+TRIAGE = {"top": "上", "other": "その他", "history": "履歴のみ"}
+FIXED = ("上", "その他", "履歴のみ")
+
+
+def config_me(hub: Path) -> list[str]:
+    """本人の呼び名（.goalie/config/goalie.json の intake.me）。メンションを規則で拾うのに使う。"""
+    try:
+        data = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8"))
+        names = (data.get("intake") or {}).get("me") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [str(name).strip() for name in names if str(name).strip()]
+
+
+def needs_me(event: dict, members: list[dict], posts: list[tuple[dict, dict]], me: list[str], today: dt.date) -> bool:
+    """モデルの判定に関係なく上に置く出来事: 方向性がある（期限・返信待ち・再発）、担当の印、本人へのメンション、
+    本人が加わった話に他の人が続けた。"""
+    if direction(event, members, today) or any(item.get("assignee") for item in members if is_open(item)):
+        return True
+    if not me:
+        return False
+    lowered = [name.lower() for name in me]
+    if any(any(name in post["body"].lower() for name in lowered) for _, post in posts if not post["removed"]):
+        return True
+    mine = [index for index, (_, post) in enumerate(posts) if post["author"].lower() in lowered]
+    return bool(mine) and any(post["author"].lower() not in lowered for _, post in posts[mine[0] + 1:])
+
+
+def triage_of(note_fields: dict, verdict: dict | None, important: bool) -> dict:
+    """置き場所。本人の固定 > 自分宛て・担当・期限は上（モデルが下げない） > モデルの判定 > 規則の仮の並び。
+    モデルの「履歴のみ」は候補として「その他」に置き、隠すのは本人が固定したときだけ。"""
+    fixed = note_fields.get("triage_fixed", "")
+    if fixed in FIXED:
+        return dict(triage=fixed, triage_by="本人", triage_reason="本人が固定")
+    if verdict:
+        bucket = TRIAGE.get(verdict.get("bucket"), "その他")
+        reason = verdict.get("reason", "")
+        if important and bucket != "上":
+            return dict(triage="上", triage_by="規則", triage_reason="自分宛て・担当・期限・続きは下げない")
+        if bucket == "履歴のみ":
+            return dict(triage="その他", triage_by="AI", triage_reason=("履歴のみの候補: " + reason).strip())
+        return dict(triage=bucket, triage_by="AI", triage_reason=reason)
+    return dict(triage="上" if important else "その他", triage_by="未判定",
+                triage_reason="自分宛て・担当・期限・続き" if important else "")
+
+
 def source_link(base: Path, item: dict) -> str:
     path = Path(item["path"])
     try:
@@ -434,6 +482,7 @@ def create_note(base: Path, event_id: str, event: dict, members: list[dict], now
         created=stamp(now), updated_at=stamp(now), ref=source_link(base, members[0]), status=event["status"],
         direction=event["direction"], recurrence=event["recurrence"], propose_status="", proposal="",
         propose=False, propose_note="", dismiss=False, seen=False, pinned=False, surfaced_at="",
+        triage="", triage_by="", triage_reason="", triage_fixed="",
     ), f"{PANEL}\n## 投稿\n\n{posts_section(base, posts)}\n\n## 経過\n\n- {stamp(now)} [goalie] 出来事を受け付けた")
     return path.relative_to(base.parent).as_posix()
 
@@ -736,6 +785,8 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             if line:
                 logs.setdefault(event_id, []).append(line)
 
+    import feed_triage
+    verdicts, me, today = feed_triage.judged(hub), config_me(hub), now.date()
     for event_id, note in found.items():
         if note is None:
             continue
@@ -743,6 +794,10 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         rows = members(event)
         posts = ordered(rows)
         extra = dict(resets.get(event_id, {}))
+        complete = all(ident in scanned for ident in event["identities"])
+        verdict = verdicts.get(event_id)
+        extra.update(triage_of(note.fields, verdict, complete and rows[0].get("path") and
+                               needs_me(event, rows, posts, me, today)))
         if note.fields.get("seen") == "true" and "read_at" not in event:
             # 「読んだ」は前回ノートに書いた（＝見えていた）投稿までに効かせる。押す直前に届いた返信は新着に残す。
             event["read"], event["read_at"] = list(event.get("visible", event["identities"])), stamp(now)
@@ -762,12 +817,15 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         fields = dict(status=event["status"], direction=event["direction"], recurrence=event["recurrence"],
                       propose_status=event["propose"].get("status", ""), title=title_of(rows),
                       summary=summary_of(posts, len(fresh)), **extra)
+        if verdict and complete and verdict.get("pin") == pin(event, scanned):
+            fields["summary"] = verdict["summary"]   # 同じ版を要約したときだけ。続報が来たら次の判定まで抜粋に戻す
         if note.fields.get("dismiss") == "true" and event["status"] != DISMISSED:
             fields["dismiss"] = False   # 作成中・作成済み・完了では見送りを受け付けない
         if event.pop("changed", False):
             logs.setdefault(event_id, []).insert(0, "続報があった")
+        # 写しが片付け（intake_cleanup）で退避された投稿があるときは、全文の節を書き直さない（消えないように）。
         note.update(fields, "。".join(logs.pop(event_id, [])),
-                    sections={"投稿": posts_section(base, posts)} if rows[0].get("path") else None)
+                    sections={"投稿": posts_section(base, posts)} if complete and rows[0].get("path") else None)
     for event in events.values():
         event.pop("changed", None)
     prune(state, now)

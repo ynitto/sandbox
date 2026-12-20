@@ -301,7 +301,33 @@ def write_item(root: Path, subfolder: str, *, source: str, external_id: str, tit
     if old_body is not None and old_body.replace("\r\n", "\n") == body.replace("\r\n", "\n"):
         meta.update(_kept_marks(old, meta))
     meta["body_hash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if existing is None and moved(Path(root)).get(f"{source}:{external_id}", {}).get("body_hash") == meta["body_hash"]:
+        return path   # 片付けで退避した同じ版は書き直さない（intake_cleanup）。本文が変われば新しい写しとして書く
     return _store(path, meta, body, existing, old, old_body)
+
+
+MOVED = ".goalie-moved.json"      # 片付けで退避した写しの記録（ルート直下。名前が . で始まるので項目としては読まない）
+_moved_cache: dict = {}
+
+
+def moved(root: Path) -> dict:
+    """退避した写し（同一性 → body_hash・退避先・日時）。intake_cleanup が書き、write_item が読む。"""
+    path = Path(root) / MOVED
+    try:
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        return {}
+    cached = _moved_cache.get(str(path))
+    if cached and cached[0] == stamp:
+        return cached[1]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    entries = data.get("items", {}) if isinstance(data, dict) else {}
+    entries = entries if isinstance(entries, dict) else {}
+    _moved_cache[str(path)] = (stamp, entries)
+    return entries
 
 
 def _store(path: Path, meta: dict, body: str, existing, old: dict, old_body) -> Path:
