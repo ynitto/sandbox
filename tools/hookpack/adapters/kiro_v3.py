@@ -83,9 +83,24 @@ def convert_canonical(
     """正規イベントの定義を変換し、互換上の警告を返す。"""
     if not isinstance(definitions, list):
         raise ValueError("canonical の入力には定義の配列が必要です。")
+    seen: dict[str, int] = {}
+    for position, definition in enumerate(definitions, start=1):
+        label = f"{position} 番目の定義"
+        if not isinstance(definition, dict):
+            raise ValueError(f"{label}: オブジェクトが必要です。")
+        name = definition.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{label}: name には空でない文字列が必要です。")
+        if not isinstance(definition.get("event"), str):
+            raise ValueError(f"{label} ({name}): event には文字列が必要です。")
+        if name in seen:
+            raise ValueError(
+                f"{label} ({name}): name が {seen[name]} 番目の定義と重複しています。Kiro では区別できません。"
+            )
+        seen[name] = position
     hooks = []
     warnings = []
-    events = [d.get("event") for d in definitions if isinstance(d, dict)]
+    events = [d["event"] for d in definitions]
     if "tool_success" in events and "tool_failure" in events:
         warnings.append("tool_success と tool_failure の両方があります。どちらも PostToolUse になるため、"
                         "成否にかかわらず両方のコマンドが毎回実行されます。")

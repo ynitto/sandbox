@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 DEFAULT_DAYS = 14
+GROUP_COLUMNS = {"destination": "destination", "rule": "rule"}
 WHERE_KEY = "destination=? AND target_id=? AND rule=? AND version=?"
 KEY_FIELDS = ("destination", "target_id", "rule", "version")
 
@@ -28,12 +29,19 @@ def retention_seconds(days):
     return days * 86400
 
 
-def backlog_status(db, retention_days=DEFAULT_DAYS, *, now=None):
+def backlog_status(db, retention_days=DEFAULT_DAYS, *, now=None, group_by=None):
     """Inspect unresolved records without initializing or changing the database."""
+    column = None
+    if group_by is not None:
+        if not isinstance(group_by, str) or group_by not in GROUP_COLUMNS:
+            raise ValueError("group_by must be destination or rule")
+        column = GROUP_COLUMNS[group_by]
     period = retention_seconds(retention_days)
     current = timestamp(now)
     uri = Path(db).absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=30)) as conn:
+        if column:
+            conn.execute("BEGIN")  # Keep totals and groups on the same snapshot.
         pending, unknown, expired, oldest, newest = conn.execute("""
             SELECT COUNT(CASE WHEN state = 'pending' THEN 1 END),
                    COUNT(CASE WHEN state = 'unknown' THEN 1 END),
@@ -41,7 +49,26 @@ def backlog_status(db, retention_days=DEFAULT_DAYS, *, now=None):
                    MIN(registered_at), MAX(registered_at)
             FROM notifications WHERE state IN ('pending', 'unknown')
         """, (period, current)).fetchone()
-    # SQLite sorts nonnumeric text and blobs after numbers, even in a REAL column.
+        result = _summary(current, pending, unknown, expired, oldest, newest)
+        if column:
+            rows = conn.execute(f"""
+                SELECT {column},
+                       COUNT(CASE WHEN state = 'pending' THEN 1 END),
+                       COUNT(CASE WHEN state = 'unknown' THEN 1 END),
+                       COUNT(CASE WHEN state = 'pending' AND registered_at + ? <= ? THEN 1 END),
+                       MIN(registered_at), MAX(registered_at)
+                FROM notifications WHERE state IN ('pending', 'unknown')
+                GROUP BY {column} ORDER BY {column}
+            """, (period, current))
+            result["groups"] = [
+                {column: name, **_summary(current, *counts)} for name, *counts in rows
+            ]
+        return result
+
+
+def _summary(current, pending, unknown, expired, oldest, newest):
+    # SQLite sorts nonnumeric text and blobs after numbers, even in a REAL column,
+    # so the oldest value alone can look valid while another row is broken.
     if pending or unknown:
         for value in (oldest, newest):
             if not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -185,7 +212,8 @@ def main():
     parser.add_argument("--retention-days", type=int, default=DEFAULT_DAYS)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("cleanup")
-    commands.add_parser("status", help="summarize unresolved notifications (read-only)")
+    status = commands.add_parser("status", help="summarize unresolved notifications (read-only)")
+    status.add_argument("--group-by", choices=list(GROUP_COLUMNS))
     for name in ("register", "check", "mark-sent", "mark-unknown", "mark-discarded"):
         command = commands.add_parser(name)
         for field in KEY_FIELDS:
@@ -201,7 +229,7 @@ def main():
     try:
         args = parser.parse_args()
         if args.command == "status":
-            print(json.dumps(backlog_status(args.db, args.retention_days)))
+            print(json.dumps(backlog_status(args.db, args.retention_days, group_by=args.group_by)))
             return 0
         with closing(NotifyLedger(args.db, args.retention_days)) as ledger:
             if args.command == "cleanup":

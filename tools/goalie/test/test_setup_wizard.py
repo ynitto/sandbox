@@ -43,13 +43,13 @@ class SetupWizardTests(unittest.TestCase):
         self.report = self.hub / "setup-report.md"
         self.state = self.box / "setup-state.json"
 
-    def invoke(self, *options, answers=""):
-        return self.run_wizard(*options, answers=answers).stdout
+    def invoke(self, *options, answers="", check=True):
+        return self.run_wizard(*options, answers=answers, check=check).stdout
 
-    def run_wizard(self, *options, answers=""):
+    def run_wizard(self, *options, answers="", check=True):
         return subprocess.run(
             [sys.executable, "-B", str(WIZARD), "--root-dir", str(self.root), "--hub", str(self.hub), *options],
-            input=answers, capture_output=True, encoding="utf-8", check=True,
+            input=answers, capture_output=True, encoding="utf-8", check=check,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
 
@@ -150,6 +150,46 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(routing["statemachines"], str(root / "routines/.statemachine"))
         for module in setup_wizard.GOALIE_MODULES:
             self.assertTrue((root / "tools/goalie" / module).is_file())
+        assets = root / "tools/goalie/setup_assets/obsidian-agent"
+        for name in (
+            "ideas.base", "feed.base", "requests.base", "threads.base", "今日.md",
+            "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
+        ):
+            self.assertTrue((assets / name).is_file(), name)
+        feed = yaml.safe_load((assets / "feed.base").read_text(encoding="utf-8"))
+        views = {view["name"]: view for view in feed["views"]}
+        # 優先（pinned）を先頭に、その後は待ちが長い順。pinned の無いノートも 1 として並ぶ。
+        pinned_first = [{"property": "formula.pinned_rank", "direction": "ASC"},
+                        {"property": "formula.when", "direction": "ASC"}]
+        self.assertEqual(feed["formulas"]["pinned_rank"], "if(pinned == true, 0, 1)")
+        board = views["番ボード"]
+        self.assertEqual(board["type"], "kanban")
+        self.assertEqual(board["groupBy"], {"property": "formula.turn", "direction": "ASC"})
+        self.assertEqual(board["groupOrder"], ["あなたの番", "エージェントの番", "その他"])
+        self.assertEqual(board["sort"], pinned_first)
+        self.assertEqual(board["order"], ["file.name", "formula.kind_label", "formula.shown_status",
+                                          "formula.gist", "formula.when", "formula.pin_mark"])
+        for name in ("kind_label", "shown_status", "gist", "when", "pin_mark"):
+            self.assertIn(name, feed["formulas"])
+        # 番の 2 列は絞らず、その他の列だけ計測・出来事・15 日以上前を外す。
+        keep, other = board["filters"]["or"]
+        self.assertEqual(keep, 'formula.turn != "その他"')
+        for fragment in ('note_type != "goalie-feed-stats"', 'category != "出来事"',
+                         "(now() - formula.when).days <= 14"):
+            self.assertIn(fragment, other)
+        self.assertIn('formula.turn == "その他"', views["新着"]["filters"]["and"])
+        for turn in ("あなたの番", "エージェントの番"):
+            self.assertIn(f'"{turn}"', feed["formulas"]["turn"])
+            self.assertEqual(views[turn]["type"], "table")
+            self.assertEqual(views[turn]["filters"]["and"], [f'formula.turn == "{turn}"'])
+            self.assertEqual(views[turn]["sort"], pinned_first)
+        for fragment in ('category != "出来事"', 'status == "判定待ち"', 'status == "理由待ち"',
+                         'status == "衝突"', 'status == "確認待ち"', 'seen != true',
+                         "replied_at", "seen_at", 'propose_status == "作成中"',
+                         'status == "受付"', 'status == "送信待ち"', 'status == "実行中"'):
+            self.assertIn(fragment, feed["formulas"]["turn"], fragment)
+        self.assertLess(feed["formulas"]["turn"].index('"あなたの番"'),
+                        feed["formulas"]["turn"].index('"エージェントの番"'))
         dag = yaml.safe_load((root / "dagu/agent-cycle.yaml").read_text(encoding="utf-8"))
         steps = {step["name"]: step["with"] for step in dag["steps"]}
         get = steps["get"]
@@ -173,15 +213,14 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         binary = self.root / "tools/change-watch" / ("change-watch.pyz" if os.name == "nt" else "change-watch")
         binary.write_bytes(b"already installed")
-        module = self.root / "tools/goalie/runner.py"
-        module.write_bytes(module.read_bytes() + b"\n# local edit\n")
-        original = module.read_bytes()
         config = self.root / "change-watch/change-watch.yaml"
         config.write_bytes(b"\xffcustom")
         report = self.report.read_bytes()
-        self.invoke("--yes", "--sync-dir", str(self.sync))
+        output = self.invoke("--yes", "--sync-dir", str(self.sync))
         self.assertEqual(binary.read_bytes(), b"already installed")
-        self.assertEqual(module.read_bytes(), original)
+        self.assertIn("既存のモジュールを再利用します", output)
+        self.assertNotIn("モジュールを新しい内容に更新", output)
+        self.assertNotIn("初期設定用ファイルを新しい内容に更新", output)
         self.assertEqual(config.read_bytes(), b"\xffcustom")
         self.assertEqual(self.report.read_bytes(), report)
         draft = config.with_name(config.name + ".new")
@@ -190,6 +229,40 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn(self.sync.as_posix(), report_draft.read_text(encoding="utf-8"))
         self.invoke("--yes")
         self.assertFalse(config.with_name(config.name + ".2.new").exists())
+
+    def test_replay_refreshes_stale_goalie_modules_and_assets(self):
+        self.invoke("--yes")
+        installed = self.root / "tools/goalie"
+        module = installed / "runner.py"
+        asset = installed / "setup_assets/obsidian-agent/templates/スレッド.md"
+        # リンク越しには書き込まない（リンク先は利用者の持ち物として、古くてもそのまま使う）。
+        linked = installed / "job_token.py"
+        link_target = self.root / "outside.py"
+        outside = linked.read_bytes() + b"\n# outside\n"
+        link_target.write_bytes(outside)
+        linked.unlink()
+        linked.symlink_to(link_target)
+        module.write_bytes(b"# old runner\n")
+        asset.write_bytes(b"old thread template\n")
+        before = self.snapshot()
+        for mode, status in (("--check", "未設定"), ("--dry-run", "実行予定")):
+            # --check は未設定があると終了コード 1 になる。
+            output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync), check=False)
+            self.assertIn(f"2. goalie（{status}）", output)
+            self.assertIn(f"モジュールを新しい内容に更新します ({module})", output)
+            self.assertIn(f"初期設定用ファイルを新しい内容に更新します ({asset})", output)
+            self.assertNotIn(f"更新します ({linked})", output)
+            self.assertEqual(self.snapshot(), before)
+        output = self.invoke("--yes", "--sync-dir", str(self.sync))
+        self.assertIn(f"モジュールを新しい内容に更新しました ({module})", output)
+        self.assertIn(f"初期設定用ファイルを新しい内容に更新しました ({asset})", output)
+        self.assertEqual(module.read_bytes(), (WIZARD.parent / "runner.py").read_bytes())
+        self.assertEqual(asset.read_bytes(), (WIZARD.parent / asset.relative_to(installed)).read_bytes())
+        self.assertNotIn(f"更新しました ({linked})", output)
+        self.assertTrue(linked.is_symlink())
+        self.assertEqual(link_target.read_bytes(), outside)
+        self.assertEqual(list(installed.glob("*.tmp")), [])
+        self.assertIn("2. goalie（済）", self.invoke("--check", "--yes", "--sync-dir", str(self.sync)))
 
     def test_existing_tool_paths_are_used_and_resumed(self):
         root = self.root / "deployment"
@@ -329,18 +402,30 @@ def ensure_box(box):
         template = setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml"
         self.assertTrue(template.is_file())
         self.assertTrue(template.resolve().is_relative_to(WIZARD.parent))
-        # docs のガイドが無くても生成できる（ウィザードは goalie フォルダ内の雛形だけを読む）。
-        with patch.object(setup_wizard, "GUIDE", self.root / "missing-guide"):
-            rendered = setup_wizard.render_dag(
-                self.hub, self.sync, self.root / "artifacts", self.root / "change-watch.yaml",
-                self.root / "change-watch", python=Path(sys.executable),
-            )
+        # ウィザードは goalie フォルダ内の雛形だけを読む（docs への参照が無いことは別のテストで確かめる）。
+        rendered = setup_wizard.render_dag(
+            self.hub, self.sync, self.root / "artifacts", self.root / "change-watch.yaml",
+            self.root / "change-watch", python=Path(sys.executable),
+        )
         self.assertTrue(rendered.startswith("description:"))
         self.assertNotIn("/home/you", rendered)
         self.assertNotIn("C:/work", rendered)
         names = [step["name"] for step in yaml.safe_load(rendered)["steps"]]
         self.assertIn("export-results", names)
         self.assertIn("detect-stuck", names)
+
+    def test_wizard_sources_do_not_reference_docs(self):
+        # 文字列リテラル（f 文字列の地の文を含む）だけを調べ、コメントは対象にしない。
+        import ast
+
+        for path in (WIZARD, WIZARD.parent / "obsidian_frontend.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            found = [
+                (node.lineno, node.value) for node in ast.walk(tree)
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and "docs/" in node.value.replace("\\", "/")
+            ]
+            self.assertEqual(found, [], path.name)
 
     def make_wizard(self, *options):
         # 引数の解釈から通して組み立てる。端末の有無は呼び出し側で差し替える。
@@ -387,9 +472,10 @@ def ensure_box(box):
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse(["9", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
+        code, screen, _ = self.converse(["11", "10", "5", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn("1 から 6 の番号", screen)
+        self.assertIn("1 から 10 の番号", screen)
+        self.assertIn("1、2、0 のいずれか", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
 
@@ -736,7 +822,8 @@ def ensure_box(box):
 
     def test_read_only_modes_leave_new_and_existing_installations_untouched(self):
         for mode in ("--check", "--dry-run"):
-            output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync))
+            # --check は未設定があると終了コード 1 になる。
+            output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync), check=False)
             self.assertIn("初期設定レポート", output)
             status = "未設定" if mode == "--check" else "実行予定"
             self.assertIn(f"スキルのインストール（{status}）", output)
@@ -870,18 +957,303 @@ def ensure_box(box):
         self.invoke("--yes")
         self.assertEqual(self.targets.read_bytes(), before)
 
-    def test_intake_creates_source_folders_without_registering_watchers(self):
-        output = self.invoke("--yes")
-        self.assertIn("情報インテーク（設計段階）", output)
-        for name in ("info-intake", "info-store"):
-            self.assertEqual({p.name for p in (self.root / name).iterdir()}, {"teams", "mail", "jira", "manual"})
-            self.assertNotIn(name, self.dag.read_text(encoding="utf-8"))
-        raw = self.root / "info-intake/mail/example.eml"
+    def test_intake_records_root_without_fixed_folders_or_watchers(self):
+        config_path = self.hub / ".goalie/intake.json"
+        store = self.root / "info-store/mail"
+        store.mkdir(parents=True)
+        self.invoke("--yes", "--no-obsidian")
+        intake_root = self.root / "info-intake"
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(intake_root)})
+        self.assertEqual(list(intake_root.iterdir()), [])
+        self.assertEqual([p.name for p in (self.root / "info-store").iterdir()], ["mail"])
+        self.assertNotIn("info-intake", self.dag.read_text(encoding="utf-8"))
+        raw = intake_root / "mail/example.md"
+        raw.parent.mkdir()
         raw.write_text("Subject: test", encoding="utf-8")
-        self.invoke("--yes")
+        self.invoke("--yes", "--no-obsidian")
         self.assertEqual(raw.read_text(encoding="utf-8"), "Subject: test")
         config = yaml.safe_load((self.root / "change-watch/change-watch.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(config["sources"]), {"teams-requests"})
+
+        # --intake-dir はどこでもよく、前回の値より優先する。
+        custom = self.root / "elsewhere/取り込み"
+        self.invoke("--yes", "--no-obsidian", "--intake-dir", str(custom))
+        self.assertTrue(custom.is_dir())
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(custom)})
+        self.invoke("--yes", "--no-obsidian")
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(custom)})
+
+    def test_intake_defaults_to_vault_inbox(self):
+        vault = self.root / "Vault"
+        vault.mkdir()
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--obsidian-vault", vault)
+        wizard.resolve_settings()
+        self.assertEqual(wizard.intake_root, vault / "inbox")
+        self.assertEqual(wizard.intake_candidates, [vault / "inbox", self.root / "info-intake"])
+        (self.hub / ".goalie").mkdir(parents=True)
+        (self.hub / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(vault)}), encoding="utf-8")
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
+        wizard.resolve_settings()
+        self.assertEqual(wizard.intake_root, vault / "inbox")
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--no-obsidian")
+        wizard.resolve_settings()
+        self.assertEqual(wizard.intake_root, self.root / "info-intake")
+
+    def make_workspace_hub(self):
+        subprocess.run(
+            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "init", "--dir", str(self.hub),
+             "--name", "hub", "--workspace"],
+            check=True, capture_output=True,
+        )
+        return self.hub / "policy.json"
+
+    def test_intake_dag_templates_render_names_and_channels(self):
+        python, hub, wiki = Path("/py/python"), self.root / "ハブ", self.root / "Vault/llm-wiki"
+        mark = yaml.safe_load(setup_wizard.render_intake_mark_dag(
+            hub, self.root / "goalie/intake_mark.py", python, ["山田 太郎", "@yamada"]))
+        self.assertNotIn("（例）", mark["description"])
+        self.assertEqual(mark["env"], [{"HUB": hub.as_posix()},
+                                       {"INTAKE_MARK": (self.root / "goalie/intake_mark.py").as_posix()}])
+        self.assertEqual(mark["steps"][0]["with"], {"command": python.as_posix(), "args": [
+            "${INTAKE_MARK}", "--dir", "${HUB}", "run", "--me", "山田 太郎", "--me", "@yamada"]})
+        with self.assertRaises(ValueError):
+            setup_wizard.render_intake_mark_dag(hub, self.root, python, [])
+        for channels, expected in (([], []), (["teams/general", "teams/開発"],
+                                               ["--allow", "teams/general", "--allow", "teams/開発"])):
+            archive = yaml.safe_load(setup_wizard.render_intake_archive_dag(
+                hub, wiki, self.root / "goalie/intake_archive.py", python, channels))
+            self.assertIn({"WIKI": wiki.as_posix()}, archive["env"])
+            self.assertEqual(archive["steps"][0]["with"]["args"],
+                             ["${INTAKE_ARCHIVE}", "--dir", "${HUB}", "--wiki", "${WIKI}", *expected])
+        self.assertEqual(setup_wizard.split_names(["山田, @yamada、山田", " "]), ["山田", "@yamada"])
+        for invalid in ("${HOME}", "a\nb"):
+            with self.subTest(name=invalid), self.assertRaises(ValueError):
+                setup_wizard.split_names(invalid)
+        # 雛形から置き換え対象が消えたら、黙って例の値を残さずに止める。
+        with patch.object(setup_wizard, "DAG_TEMPLATES", self.root):
+            (self.root / "intake-mark.example.yaml").write_text("description: x\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "intake-mark.example.yaml"):
+                setup_wizard.render_intake_mark_dag(hub, self.root, python, ["山田"])
+
+    def test_intake_dags_are_opt_in(self):
+        policy = self.make_workspace_hub()
+        before = policy.read_bytes()
+        output = self.invoke("--yes", "--no-obsidian")
+        self.assertIn("--intake-me で本人の呼び名を指定すると生成", output)
+        self.assertIn("Obsidian の vault を設定すると生成", output)
+        self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")),
+                         ["agent-cycle.yaml", "goalie-harvest.yaml"])
+        self.assertEqual(policy.read_bytes(), before)
+
+    def test_intake_mark_archive_and_collector_are_configured(self):
+        policy = self.make_workspace_hub()
+        original = json.loads(policy.read_text(encoding="utf-8"))
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--obsidian-vault", str(vault), "--intake-me", "山田 太郎", "--intake-me", "@yamada",
+                   "--intake-allow", "teams/general")
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            output = self.invoke(mode, *options)
+            self.assertIn("discovery.collectors.info_intake.enabled を true", output)
+            self.assertEqual(self.snapshot(), before)
+        output = self.invoke("--yes", *options)
+        self.assertIn("情報インテーク（済）", output)
+        mark = yaml.safe_load(self.dag.with_name("intake-mark.yaml").read_text(encoding="utf-8"))
+        goalie = self.root / "tools/goalie"
+        self.assertEqual(mark["env"], [{"HUB": self.hub.as_posix()},
+                                       {"INTAKE_MARK": (goalie / "intake_mark.py").as_posix()}])
+        self.assertEqual(mark["steps"][0]["with"]["args"][-4:], ["--me", "山田 太郎", "--me", "@yamada"])
+        self.assertTrue((goalie / "intake_mark.py").is_file())
+        archive_path = self.dag.with_name("intake-archive.yaml")
+        archive = yaml.safe_load(archive_path.read_text(encoding="utf-8"))
+        self.assertIn({"WIKI": (vault / "llm-wiki").as_posix()}, archive["env"])
+        self.assertEqual(archive["steps"][0]["with"]["args"][-2:], ["--allow", "teams/general"])
+        data = json.loads(policy.read_text(encoding="utf-8"))
+        self.assertTrue(data["discovery"]["enabled"])
+        self.assertTrue(data["discovery"]["collectors"]["info_intake"]["enabled"])
+        data["discovery"].pop("enabled")
+        data["discovery"].pop("collectors")
+        original.get("discovery", {}).pop("enabled", None)
+        self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})}})
+
+        # 生成した DAG のコマンドがそのまま動く（情報インテークのルートは Vault の inbox）。
+        post = vault / "inbox/teams/general/1.md"
+        post.parent.mkdir(parents=True, exist_ok=True)
+        post.write_text("---\nsource: teams\nexternal_id: m1\nposted_at: 2026-12-01T09:00:00Z\n---\n本文\n",
+                        encoding="utf-8")
+        step = archive["steps"][0]["with"]
+        env = {key: value for item in archive["env"] for key, value in item.items()}
+        args = [env.get(arg[2:-1], arg) if arg.startswith("${") else arg for arg in step["args"]]
+        result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8",
+                                env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("新規 1", result.stdout)
+        self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
+
+        # 再実行は前回の呼び名とチャンネルを使い、何も変えない。
+        state = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        self.assertEqual((state["intake_me"], state["intake_allow"], state["intake_wiki"]),
+                         (["山田 太郎", "@yamada"], ["teams/general"], str(vault / "llm-wiki")))
+        output = self.invoke("--check", "--obsidian-vault", str(vault))
+        self.assertIn("Dagu 設定（済）", output)
+        self.assertIn("情報インテーク（済）", output)
+        drift = subprocess.run(
+            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "drift", "--dir", str(self.hub)],
+            capture_output=True, encoding="utf-8").stdout
+        self.assertIn(f"一致 Dagu YAML（印付け） ({self.dag.with_name('intake-mark.yaml')})", drift)
+        self.assertIn(f"一致 Dagu YAML（原文の保管） ({archive_path})", drift)
+
+    def test_intake_archive_without_channels_copies_nothing(self):
+        vault = self.root / "Vault"
+        vault.mkdir()
+        output = self.invoke("--yes", "--obsidian-vault", str(vault))
+        self.assertIn("写すチャンネルが未指定のため、何も写しません", output)
+        archive = yaml.safe_load(self.dag.with_name("intake-archive.yaml").read_text(encoding="utf-8"))
+        step = archive["steps"][0]["with"]
+        self.assertNotIn("--allow", step["args"])
+        self.assertFalse(self.dag.with_name("intake-mark.yaml").exists())
+
+    def test_intake_mark_needs_a_workspace_and_hub_policy(self):
+        output = self.invoke("--yes", "--no-obsidian", "--intake-me", "山田")
+        self.assertIn("ハブがワークスペースまたは目標の場合に生成", output)
+        self.assertFalse(self.dag.with_name("intake-mark.yaml").exists())
+        self.assertFalse((self.hub / "policy.json").exists())
+        policy = self.make_workspace_hub()
+        policy.unlink()
+        output = self.invoke("--yes", "--no-obsidian", "--intake-me", "山田")
+        self.assertIn("info_intake）は未設定", output)
+        self.assertIn("情報インテーク（未設定）", output)
+        self.assertFalse(policy.exists())
+
+    def test_confirm_screen_asks_names_and_channels(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        answers = ["8", "${X}", "8", "山田 太郎, @yamada", "9", "teams/general", ""]
+        code, screen, _ = self.converse(answers, "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertEqual(code, 0)
+        self.assertIn("8. 印付けの呼び名: 未設定（印付けをしない）", screen)
+        self.assertIn("9. 原文を写すチャンネル: 未指定（写さない）", screen)
+        self.assertIn("$ と制御文字は使えません", screen)
+        self.assertIn("8. 印付けの呼び名: 山田 太郎, @yamada（変更）", screen)
+        self.assertIn("9. 原文を写すチャンネル: teams/general（変更）", screen)
+        mark = yaml.safe_load(self.dag.with_name("intake-mark.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(mark["steps"][0]["with"]["args"][-4:], ["--me", "山田 太郎", "--me", "@yamada"])
+        _, screen, _ = self.converse(["8", "0", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertIn("8. 印付けの呼び名: 山田 太郎, @yamada（前回）", screen)
+        self.assertIn("8. 印付けの呼び名: 未設定（印付けをしない）", screen)
+        settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        self.assertEqual(settings["intake_me"], [])
+        _, screen, _ = self.converse(["", ], "--no-obsidian", "--sync-dir", str(self.sync))
+        self.assertIn("9. 原文を写すチャンネル: Obsidian を使わないため写さない", screen)
+
+    def feed_files(self):
+        obsidian = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
+        policy = json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))
+        return obsidian.get("feed"), policy["discovery"]["collectors"]["info_intake"]
+
+    def test_feed_is_configured_and_switched(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--obsidian-vault", str(vault), "--feed", "on")
+        before = self.snapshot()
+        for mode in ("--check", "--dry-run"):
+            output = self.invoke(mode, *options)
+            self.assertIn("出来事のフィードを使います", output)
+            self.assertIn("harvest を false にし", output)
+            self.assertEqual(self.snapshot(), before)
+        output = self.invoke("--yes", *options)
+        self.assertIn("情報インテーク（済）", output)
+        feed, collector = self.feed_files()
+        self.assertEqual(feed, {"intake": True})
+        self.assertEqual(collector, {"enabled": True, "harvest": False})
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "on")
+
+        # ウィザードの設定のまま、情報インテークの新着が出来事ノートになる。
+        goalie = WIZARD.with_name("goalie.py")
+        subprocess.run([sys.executable, "-B", str(WIZARD.with_name("intake.py")), "--dir", str(self.hub), "write",
+                        "--subfolder", "teams/general", "--source", "teams", "--external-id", "m1",
+                        "--title", "見積りの件", "--needs-reply", "--body-file", "-"],
+                       input="返事をください\n", check=True, capture_output=True, encoding="utf-8")
+        subprocess.run([sys.executable, "-B", str(goalie), "obsidian", "--dir", str(self.hub), "--settle-sec", "0"],
+                       check=True, capture_output=True, encoding="utf-8")
+        notes = list((vault / "agent/feed").rglob("*出来事*.md"))
+        self.assertEqual(len(notes), 1)
+        self.assertIn("direction: 返信案", notes[0].read_text(encoding="utf-8"))
+
+        # 再実行は前回の選択を使い、何も変えない。手で足した feed の項目は残す。
+        obsidian = self.hub / ".goalie/obsidian.json"
+        config = json.loads(obsidian.read_text(encoding="utf-8"))
+        config["feed"]["max_drafts_per_day"] = 3
+        obsidian.write_text(json.dumps(config), encoding="utf-8")
+        self.assertIn("情報インテーク（済）", self.invoke("--check", "--obsidian-vault", str(vault)))
+        drift = [sys.executable, "-B", str(goalie), "drift", "--dir", str(self.hub)]
+        self.assertNotIn("出来事のフィード", subprocess.run(drift, capture_output=True, encoding="utf-8").stdout)
+
+        self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "compare")
+        self.assertEqual(self.feed_files(), ({"intake": True, "max_drafts_per_day": 3}, {"enabled": True}))
+        output = self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "off")
+        self.assertIn("出来事のフィードは使いません（obsidian.json", output)
+        self.assertEqual(self.feed_files(), ({"intake": False, "max_drafts_per_day": 3}, {"enabled": True}))
+
+        # 手で戻したら drift が知らせる。
+        config["feed"]["intake"] = True
+        obsidian.write_text(json.dumps(config), encoding="utf-8")
+        output = subprocess.run(drift, capture_output=True, encoding="utf-8").stdout
+        self.assertIn(f"手編集 出来事のフィード ({obsidian})", output)
+        archive = self.root / "settings.zip"
+        output = subprocess.run([sys.executable, "-B", str(goalie), "backup", "--dir", str(self.hub),
+                                 "--output", str(archive)], capture_output=True, encoding="utf-8").stdout
+        self.assertIn(f"控え Obsidian の接続設定 ({obsidian})", output)
+
+    def test_feed_left_alone_unless_chosen(self):
+        policy = self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        self.invoke("--yes", "--obsidian-vault", str(vault))
+        obsidian = self.hub / ".goalie/obsidian.json"
+        config = json.loads(obsidian.read_text(encoding="utf-8"))
+        self.assertNotIn("feed", config)
+        config["feed"] = {"intake": True}
+        obsidian.write_text(json.dumps(config), encoding="utf-8")
+        before = policy.read_bytes()
+        output = self.invoke("--yes", "--obsidian-vault", str(vault))
+        self.assertIn("出来事のフィードは手で有効にされています", output)
+        self.assertEqual(json.loads(obsidian.read_text(encoding="utf-8")), config)
+        self.assertEqual(policy.read_bytes(), before)
+        self.assertNotIn("feed", json.loads(self.state.read_text(encoding="utf-8"))["settings"])
+
+    def test_feed_needs_a_vault_and_a_workspace(self):
+        output = self.invoke("--yes", "--no-obsidian", "--feed", "on")
+        self.assertIn("Obsidian を使わないため、出来事のフィードは使えません", output)
+        self.assertFalse((self.hub / ".goalie/obsidian.json").exists())
+        vault = self.root / "Vault"
+        vault.mkdir()
+        output = self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "on")
+        self.assertIn("出来事のフィードは、ハブがワークスペースまたは目標の場合に使えます", output)
+        self.assertNotIn("feed", json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8")))
+        self.assertFalse((self.hub / "policy.json").exists())
+        # 選択は残し、ハブを目標にしてからの再実行で反映する。
+        self.make_workspace_hub()
+        self.invoke("--yes", "--obsidian-vault", str(vault))
+        self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True, "harvest": False}))
+
+    def test_confirm_screen_asks_feed(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        code, screen, _ = self.converse(["10", "1", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertEqual(code, 0)
+        self.assertIn("10. 出来事のフィード: 未設定（今の設定のまま）", screen)
+        self.assertIn("10. 出来事のフィード: 使う（朝の候補収集は情報インテークを拾わない）（変更）", screen)
+        self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True, "harvest": False}))
+        _, screen, _ = self.converse(["10", "2", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertIn("10. 出来事のフィード: 使う（朝の候補収集は情報インテークを拾わない）（前回）", screen)
+        self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True}))
+        _, screen, _ = self.converse([""], "--no-obsidian", "--sync-dir", str(self.sync))
+        self.assertIn("10. 出来事のフィード: Obsidian を使わないため使えない", screen)
 
     def write_obsidian_settings(self, vaults):
         settings = setup_wizard.obsidian_settings_path(self.home)

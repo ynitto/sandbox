@@ -1,0 +1,1009 @@
+<mxfile host="app.diagrams.net" modified="2026-12-19T22:00:00+09:00" agent="Muse" version="24.0.0">
+  <diagram id="obsidian-swimlane" name="Obsidian 周りの時系列">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3490" pageHeight="7892" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）" style="text;html=1;align=center;verticalAlign=middle;fontSize=28;fontStyle=1;fontColor=#172b4d;" vertex="1" parent="1">
+          <mxGeometry x="1045" y="15" width="1400" height="55" as="geometry" />
+        </mxCell>
+        <mxCell id="legend" value="青=プログラム　オレンジ=ストレージ・ファイル　太枠・濃い塗り=自分で起動（Dagu・Copilot定期実行）　矢印: 呼ぶ=起動（青）　ファイル・同期=受け渡し（茶）　人=人の操作（灰）　破線=条件外の戻り先" style="text;html=1;align=left;verticalAlign=middle;fontSize=15;fontColor=#333333;" vertex="1" parent="1">
+          <mxGeometry x="250" y="82" width="3210" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="band0" value="（1）提案の判定 — ideas で承認 → goalie obsidian が取り込む → 採否台帳 → goalie cycle が登録 → ノートへ写す" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
+          <mxGeometry x="10" y="260" width="3470" height="1058" as="geometry" />
+        </mxCell>
+        <mxCell id="band1" value="（2）依頼・相談（通常レーン） — 受け箱に登録 → Copilot 定期実行が取得 → フォルダ作業 → job finish → goalie が返信を追記" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
+          <mxGeometry x="10" y="1336" width="3470" height="1328" as="geometry" />
+        </mxCell>
+        <mxCell id="band2" value="（3）高速レーン — スレッドの短い相談だけ Kiro CLI へ。条件を満たさない・Kiro が使えないときは通常レーン（2）へ戻る" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
+          <mxGeometry x="10" y="2682" width="3470" height="698" as="geometry" />
+        </mxCell>
+        <mxCell id="band3" value="（4）Teams のクイック承認 — Obsidian を開かずに判定しても、同じ採否台帳に入る" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
+          <mxGeometry x="10" y="3398" width="3470" height="968" as="geometry" />
+        </mxCell>
+        <mxCell id="band4" value="（5）出来事から提案（実機未検証） — 出来事を毎分フィードへ → 人が選ぶ → ハブの Copilot が job next で受け取り下書き → goalie が検証して提案ノートへ" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
+          <mxGeometry x="10" y="4384" width="3470" height="1598" as="geometry" />
+        </mxCell>
+        <mxCell id="band5" value="（6）Teams の原文をナレッジに写す — 許可したチャンネルだけ、スレッドごとに Wiki の sources/ へ（モデルなし）" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
+          <mxGeometry x="10" y="6000" width="3470" height="518" as="geometry" />
+        </mxCell>
+        <mxCell id="band6" value="（7）inbox のファイルの一生 — goalie は inbox・出来事ノート・原文の写しを消さない。期限で消えるのはハブの台帳の行と方向性だけ" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
+          <mxGeometry x="10" y="6536" width="3470" height="1328" as="geometry" />
+        </mxCell>
+        <mxCell id="time-head" value="時間の目安" style="rounded=1;html=1;whiteSpace=wrap;fontSize=16;fontStyle=1;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="10" y="140" width="230" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="time0" value="毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="326" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time2" value="人の都合で" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="506" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time3" value="次の毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="596" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time6" value="同じ分か翌分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="866" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time8" value="翌分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="1046" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time11" value="人の都合で" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="1402" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time12" value="次の毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="1492" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time15" value="15分間隔&lt;br&gt;（CRON）" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="1762" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time18" value="作業中" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="2032" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time21" value="数分〜&lt;br&gt;数十分後" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="2302" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time25" value="人の都合で" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="2748" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time26" value="次の毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="2838" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time30" value="翌分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="3198" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time32" value="毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="3464" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time35" value="人の都合で" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="3734" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time37" value="次の毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="3914" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time40" value="翌分〜&lt;br&gt;（1）と同じ" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="4184" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time42" value="毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="4450" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time45" value="人の都合で" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="4720" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time46" value="次の毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="4810" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time49" value="15分間隔&lt;br&gt;（CRON）" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="5080" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time52" value="作業中" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="5350" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time55" value="次の毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="5620" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time59" value="30分ごと" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="6066" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time63" value="必要なとき" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="6426" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time64" value="取り込みごと" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="6602" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time66" value="15分ごと" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="6782" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time68" value="毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="6962" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time70" value="選ばれず7日" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="7142" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time71" value="30分ごと" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="7232" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time73" value="元が完了・削除" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="7412" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time75" value="次の毎分" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="7592" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time76" value="完了から30日" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="7682" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="time77" value="消すとき" style="rounded=1;html=1;whiteSpace=wrap;fontSize=14;fontStyle=1;fontColor=#2a4766;fillColor=#ffffff;strokeColor=#8aa0b8;" vertex="1" parent="1">
+          <mxGeometry x="24" y="7772" width="210" height="74" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-P" value="&lt;b&gt;人・Obsidianアプリ&lt;/b&gt;&lt;br&gt;読む・判定する・書く" style="swimlane;html=1;whiteSpace=wrap;startSize=100;fontStyle=0;fontSize=14;fillColor=#ffffff;swimlaneFillColor=none;strokeColor=#666666;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="250" y="140" width="320" height="7737" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-V" value="&lt;b&gt;Vault agent/&lt;/b&gt;&lt;br&gt;feed・ideas・requests・threads" style="swimlane;html=1;whiteSpace=wrap;startSize=100;fontStyle=0;fontSize=14;fillColor=#fff0db;swimlaneFillColor=none;strokeColor=#cc7923;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="570" y="140" width="360" height="7737" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-D" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分起動するだけ" style="swimlane;html=1;whiteSpace=wrap;startSize=100;fontStyle=0;fontSize=14;fillColor=#e5f0ff;swimlaneFillColor=none;strokeColor=#5384bf;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="930" y="140" width="300" height="7737" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-G" value="&lt;b&gt;goalie&lt;/b&gt;&lt;br&gt;obsidian・proposals&lt;br&gt;job・cycle" style="swimlane;html=1;whiteSpace=wrap;startSize=100;fontStyle=0;fontSize=14;fillColor=#e5f0ff;swimlaneFillColor=none;strokeColor=#5384bf;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="1230" y="140" width="400" height="7737" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-K" value="&lt;b&gt;Kiro CLI&lt;/b&gt;&lt;br&gt;高速レーン" style="swimlane;html=1;whiteSpace=wrap;startSize=100;fontStyle=0;fontSize=14;fillColor=#e5f0ff;swimlaneFillColor=none;strokeColor=#5384bf;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="1630" y="140" width="380" height="7737" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-H" value="&lt;b&gt;台帳・受け箱&lt;/b&gt;&lt;br&gt;採否台帳・.copilot-jobs" style="swimlane;html=1;whiteSpace=wrap;startSize=100;fontStyle=0;fontSize=14;fillColor=#fff0db;swimlaneFillColor=none;strokeColor=#cc7923;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="2010" y="140" width="360" height="7737" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-C" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;定期実行・フォルダ作業" style="swimlane;html=1;whiteSpace=wrap;startSize=100;fontStyle=0;fontSize=14;fillColor=#e5f0ff;swimlaneFillColor=none;strokeColor=#5384bf;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="2370" y="140" width="380" height="7737" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-S" value="&lt;b&gt;同期フォルダ&lt;/b&gt;&lt;br&gt;outbox・proposal-inbox" style="swimlane;html=1;whiteSpace=wrap;startSize=100;fontStyle=0;fontSize=14;fillColor=#fff0db;swimlaneFillColor=none;strokeColor=#cc7923;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="2750" y="140" width="360" height="7737" as="geometry" />
+        </mxCell>
+        <mxCell id="lane-T" value="&lt;b&gt;Teams・Power Automate&lt;/b&gt;&lt;br&gt;MS365内（通知・承認）" style="swimlane;html=1;whiteSpace=wrap;startSize=100;fontStyle=0;fontSize=14;fillColor=#e5f0ff;swimlaneFillColor=none;strokeColor=#5384bf;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="3110" y="140" width="360" height="7737" as="geometry" />
+        </mxCell>
+        <mxCell id="b0" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="187" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b1" value="&lt;b&gt;goalie proposals&lt;/b&gt;&lt;br&gt;export" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="187" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b2" value="&lt;b&gt;ideas/ 提案ノート&lt;/b&gt;&lt;br&gt;status: 判定待ち" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="277" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b3" value="&lt;b&gt;提案ノートを開き&lt;/b&gt;&lt;br&gt;承認を選ぶ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="367" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b4" value="&lt;b&gt;ideas/ 提案ノート&lt;/b&gt;&lt;br&gt;decision: 承認" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="367" width="250" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b5" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="457" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b6" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;Vault同期・判定取り込み" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="457" width="290" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b7" value="&lt;b&gt;採否台帳&lt;/b&gt;&lt;br&gt;承認（Obsidian）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="637" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b8" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="727" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b9" value="&lt;b&gt;goalie cycle&lt;/b&gt;&lt;br&gt;承認済み提案の登録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="727" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b10" value="&lt;b&gt;採否台帳&lt;/b&gt;&lt;br&gt;承認済み" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="727" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b11" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;仕事として登録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="817" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b12" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="907" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b13" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;状態をノートへ写す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="907" width="290" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b14" value="&lt;b&gt;採否台帳&lt;/b&gt;&lt;br&gt;承認・登録済み" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="997" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b15" value="&lt;b&gt;ideas/ 提案ノート&lt;/b&gt;&lt;br&gt;status: 実行中・work" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="1087" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b16" value="&lt;b&gt;経過を読む&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="1087" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b17" value="&lt;b&gt;依頼・相談を&lt;/b&gt;&lt;br&gt;書いて送る" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="1263" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b18" value="&lt;b&gt;requests/・threads/&lt;/b&gt;&lt;br&gt;submit・submit_seq" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="1263" width="250" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b19" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="1353" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b20" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;依頼・相談の登録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="1353" width="290" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b21" value="&lt;b&gt;requests/・threads/&lt;/b&gt;&lt;br&gt;status: 受付・送信待ち" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="1533" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b22" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;pending に job" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="1533" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b23" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;定期実行・依頼取得&lt;br&gt;（15分CRON）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-C">
+          <mxGeometry x="60" y="1623" width="260" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b24" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;next（依頼を取得）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="1623" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b25" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;dispatched に移す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="1713" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b26" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;フォルダ作業&lt;br&gt;（Vaultには書かない）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-C">
+          <mxGeometry x="60" y="1893" width="260" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b27" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;finish（報告を記録）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="1983" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b28" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;results/ に報告" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="2073" width="250" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b29" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="2163" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b30" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;返信・結果の転記" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="2163" width="290" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b31" value="&lt;b&gt;threads/ 返信ブロック&lt;/b&gt;&lt;br&gt;requests/ 結果・完了" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="2343" width="250" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b32" value="&lt;b&gt;同期フォルダ&lt;/b&gt;&lt;br&gt;outbox 通知JSON" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-S">
+          <mxGeometry x="75" y="2343" width="210" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b33" value="&lt;b&gt;Obsidianで&lt;/b&gt;&lt;br&gt;返信・結果を読む" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="2433" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b34" value="&lt;b&gt;Teams&lt;/b&gt;&lt;br&gt;通知（任意）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-T">
+          <mxGeometry x="70" y="2433" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b35" value="&lt;b&gt;スレッドに短い&lt;/b&gt;&lt;br&gt;相談を書いて送る" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="2609" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b36" value="&lt;b&gt;threads/ スレッドノート&lt;/b&gt;&lt;br&gt;lane: 自動・submit_seq" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="2609" width="250" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b37" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="2699" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b38" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;高速レーンの条件&lt;br&gt;400字以下&lt;br&gt;ツール指示・添付なし&lt;br&gt;Kiro の予算あり" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="2699" width="290" height="342" as="geometry" />
+        </mxCell>
+        <mxCell id="b39" value="&lt;b&gt;Kiro CLI&lt;/b&gt;&lt;br&gt;判断工程（1回だけ）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=6;" vertex="1" parent="lane-K">
+          <mxGeometry x="90" y="2879" width="200" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b40" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;pending に job" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="2969" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b41" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="3059" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b42" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;返信の転記" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="3059" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b43" value="&lt;b&gt;threads/ 返信ブロック&lt;/b&gt;&lt;br&gt;経過に Kiro と記録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="3149" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b44" value="&lt;b&gt;返信を読む&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="3149" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b45" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="3325" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b46" value="&lt;b&gt;goalie proposals&lt;/b&gt;&lt;br&gt;export" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="3325" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b47" value="&lt;b&gt;同期フォルダ&lt;/b&gt;&lt;br&gt;outbox 提案JSON" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-S">
+          <mxGeometry x="75" y="3415" width="210" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b48" value="&lt;b&gt;Power Automate&lt;/b&gt;&lt;br&gt;Teamsへ承認カード" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-T">
+          <mxGeometry x="70" y="3505" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b49" value="&lt;b&gt;Teamsの通知を見て&lt;/b&gt;&lt;br&gt;クイック承認" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="3595" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b50" value="&lt;b&gt;Teams&lt;/b&gt;&lt;br&gt;承認を押す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-T">
+          <mxGeometry x="70" y="3595" width="220" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b51" value="&lt;b&gt;同期フォルダ&lt;/b&gt;&lt;br&gt;proposal-inbox&lt;br&gt;採否JSON" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-S">
+          <mxGeometry x="75" y="3685" width="210" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b52" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="3775" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b53" value="&lt;b&gt;goalie proposals&lt;/b&gt;&lt;br&gt;import-decisions" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="3775" width="290" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b54" value="&lt;b&gt;採否台帳&lt;/b&gt;&lt;br&gt;承認（Teams）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="3955" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b55" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="4045" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b56" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;状態をノートへ写す&lt;br&gt;（登録は（1）と同じ）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="4045" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b57" value="&lt;b&gt;ideas/ 提案ノート&lt;/b&gt;&lt;br&gt;status: 承認・Teams" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="4135" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b58" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="4311" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b59" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;出来事をフィードへ&lt;br&gt;方向性は規則で（空欄可）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="4311" width="290" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b60" value="&lt;b&gt;inbox/ 出来事&lt;/b&gt;&lt;br&gt;Teamsなどの Markdown" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="4401" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b61" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;direction: 返信案&lt;br&gt;7日選ばれなければ外す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="4491" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b62" value="&lt;b&gt;フィードで選び「提案を作る」&lt;/b&gt;&lt;br&gt;要らなければ「見送る」" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=10;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="4581" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b63" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;propose: true" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="4581" width="250" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b64" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="4671" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b65" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;元の版を固定し&lt;br&gt;ハブ宛の提案依頼を置く" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="4671" width="290" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b66" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;pending に job" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="4851" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b67" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;ハブの定期実行&lt;br&gt;（15分CRON）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-C">
+          <mxGeometry x="60" y="4941" width="260" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b68" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;next（振り分け・確認）&lt;br&gt;無ければ「なし」で終了" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="4941" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b69" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;dispatched に移す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="5031" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b70" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;ハブのフォルダで&lt;br&gt;提案を下書き（実行しない）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=6;" vertex="1" parent="lane-C">
+          <mxGeometry x="60" y="5211" width="260" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b71" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;finish（報告を記録）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="5301" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b72" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;results/ に報告" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="5391" width="250" height="252" as="geometry" />
+        </mxCell>
+        <mxCell id="b73" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="5481" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b74" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;提案JSONを検証&lt;br&gt;元が同じ版なら提案キューへ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="5481" width="290" height="342" as="geometry" />
+        </mxCell>
+        <mxCell id="b75" value="&lt;b&gt;採否台帳&lt;/b&gt;&lt;br&gt;判定待ち（出来事から）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="5661" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b76" value="&lt;b&gt;ideas/ 提案ノート&lt;/b&gt;&lt;br&gt;feed/ から開ける" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="5751" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b77" value="&lt;b&gt;提案ノートで&lt;/b&gt;&lt;br&gt;採否を決める" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="5751" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b78" value="&lt;b&gt;Dagu 取り込みDAG&lt;/b&gt;&lt;br&gt;30分ごと" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="5927" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b79" value="&lt;b&gt;goalie intake_archive&lt;/b&gt;&lt;br&gt;許可したチャンネルだけ&lt;br&gt;投稿ごとに差し替え" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="5927" width="290" height="342" as="geometry" />
+        </mxCell>
+        <mxCell id="b80" value="&lt;b&gt;inbox/ 出来事&lt;/b&gt;&lt;br&gt;Teamsなどの Markdown" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="6017" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b81" value="&lt;b&gt;llm-wiki/sources/&lt;/b&gt;&lt;br&gt;teams/チャンネル/年月/" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="6107" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b82" value="&lt;b&gt;ハブの記録&lt;/b&gt;&lt;br&gt;knowledge-archive.json" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="6197" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b83" value="&lt;b&gt;wiki-use の取り込みで&lt;/b&gt;&lt;br&gt;要点・概念ページに" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=13;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="6287" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b84" value="&lt;b&gt;llm-wiki/sources/&lt;/b&gt;&lt;br&gt;原文（変更しない）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="6287" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b85" value="&lt;b&gt;Dagu 取り込みDAG&lt;/b&gt;&lt;br&gt;アダプタは各自" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="6463" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b86" value="&lt;b&gt;intake.py write&lt;/b&gt;&lt;br&gt;同じ入力なら書かない&lt;br&gt;本文が同じなら印を残す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="6463" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b87" value="&lt;b&gt;inbox/ 投稿.md&lt;/b&gt;&lt;br&gt;status: open" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="6553" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b88" value="&lt;b&gt;Dagu 印付け&lt;/b&gt;&lt;br&gt;15分ごと" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="6643" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b89" value="&lt;b&gt;intake_mark&lt;/b&gt;&lt;br&gt;未完了で未判定だけ&lt;br&gt;同じ本文は1回" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="6643" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b90" value="&lt;b&gt;inbox/ 投稿.md&lt;/b&gt;&lt;br&gt;印: 担当・期限・返信" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="6733" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b91" value="&lt;b&gt;intake-marks.json&lt;/b&gt;&lt;br&gt;新しい5000件まで" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="6733" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b92" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="6823" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b93" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;inbox は読むだけ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="6823" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b94" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;状態: 未完了" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="6913" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b95" value="&lt;b&gt;feed-events.json&lt;/b&gt;&lt;br&gt;feed-recurrence.json" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="6913" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b96" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;方向性の表示期間切れ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="7003" width="290" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b97" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;direction: 空" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="7003" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b98" value="&lt;b&gt;Dagu 原文の保管&lt;/b&gt;&lt;br&gt;許可したチャンネル" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="7093" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b99" value="&lt;b&gt;intake_archive&lt;/b&gt;&lt;br&gt;inbox は読むだけ&lt;br&gt;inbox から消えても写しは残す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="7093" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b100" value="&lt;b&gt;llm-wiki/sources/&lt;/b&gt;&lt;br&gt;消さない" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="7183" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b101" value="&lt;b&gt;Dagu 取り込みDAG&lt;/b&gt;&lt;br&gt;完了・削除を受け取る" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+          <mxGeometry x="45" y="7273" width="210" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b102" value="&lt;b&gt;intake.py write&lt;/b&gt;&lt;br&gt;status を書き直すだけ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="7273" width="290" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="b103" value="&lt;b&gt;inbox/ 投稿.md&lt;/b&gt;&lt;br&gt;残る（印付けはしない）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="7363" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b104" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;元が全部閉じた出来事" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="7453" width="290" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b105" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;状態: 完了・見送り" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="7453" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b106" value="&lt;b&gt;goalie obsidian&lt;/b&gt;&lt;br&gt;台帳の掃除" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+          <mxGeometry x="55" y="7543" width="290" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b107" value="&lt;b&gt;feed-events.json&lt;/b&gt;&lt;br&gt;見送りは残す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
+          <mxGeometry x="55" y="7543" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b108" value="&lt;b&gt;人が手で消す&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
+          <mxGeometry x="50" y="7633" width="220" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="b109" value="&lt;b&gt;inbox・feed・sources&lt;/b&gt;&lt;br&gt;goalie は消さない" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+          <mxGeometry x="55" y="7633" width="250" height="72" as="geometry" />
+        </mxCell>
+        <mxCell id="e0" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b1" source="b0">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="363" as="sourcePoint" />
+            <mxPoint x="1285" y="363" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e1" value="ファイル: 判定待ちの&lt;br&gt;提案ノートを作る" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b2" source="b1">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="453" as="sourcePoint" />
+            <mxPoint x="875" y="453" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e2" value="人:&lt;br&gt;保存" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b4" source="b3">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520" y="543" as="sourcePoint" />
+            <mxPoint x="625" y="543" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e3" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b6" source="b5">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="633" as="sourcePoint" />
+            <mxPoint x="1285" y="633" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e4" value="ファイル: 判定欄を読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b6" source="b4">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="875" y="723" as="sourcePoint" />
+            <mxPoint x="1285" y="723" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e5" value="ファイル: 判定を記録" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b7" source="b6">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="813" as="sourcePoint" />
+            <mxPoint x="2065" y="813" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e6" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b9" source="b8">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="903" as="sourcePoint" />
+            <mxPoint x="1285" y="903" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e7" value="ファイル: 承認済み提案" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b9" source="b10">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2065" y="903" as="sourcePoint" />
+            <mxPoint x="1575" y="903" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e8" value="ファイル: 依頼文を置く&lt;br&gt;結果を回収" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;startArrow=block;startFill=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b11" source="b9">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="993" as="sourcePoint" />
+            <mxPoint x="2065" y="993" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e9" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b13" source="b12">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="1083" as="sourcePoint" />
+            <mxPoint x="1285" y="1083" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e10" value="ファイル: 台帳の状態を読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b13" source="b14">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2065" y="1173" as="sourcePoint" />
+            <mxPoint x="1575" y="1173" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e11" value="ファイル: status・work&lt;br&gt;decided_via を写す" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b15" source="b13">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="1263" as="sourcePoint" />
+            <mxPoint x="875" y="1263" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e12" value="人:&lt;br&gt;読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b16" source="b15">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="625" y="1263" as="sourcePoint" />
+            <mxPoint x="520" y="1263" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e13" value="人:&lt;br&gt;保存" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b18" source="b17">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520" y="1439" as="sourcePoint" />
+            <mxPoint x="625" y="1439" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e14" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b20" source="b19">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="1529" as="sourcePoint" />
+            <mxPoint x="1285" y="1529" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e15" value="ファイル: 人の欄と&lt;br&gt;新しい発言を読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b20" source="b18">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="875" y="1619" as="sourcePoint" />
+            <mxPoint x="1285" y="1619" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e16" value="ファイル: status を書く" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b21" source="b20">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="1709" as="sourcePoint" />
+            <mxPoint x="875" y="1709" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e17" value="ファイル: 依頼・相談を登録&lt;br&gt;（ツール指示を検証・写しを添える）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b22" source="b20">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="1709" as="sourcePoint" />
+            <mxPoint x="2065" y="1709" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e18" value="呼ぶ: goalie job next" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.2222;exitDx=0;exitDy=0;" edge="1" parent="1" target="b24" source="b23">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2430" y="1799" as="sourcePoint" />
+            <mxPoint x="1575" y="1799" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e19" value="ファイル: 依頼を取得" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;startArrow=block;startFill=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b25" source="b24">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="1889" as="sourcePoint" />
+            <mxPoint x="2065" y="1889" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e20" value="呼ぶ: job finish で報告" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b27" source="b26">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2430" y="2159" as="sourcePoint" />
+            <mxPoint x="1575" y="2159" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e21" value="ファイル: 報告を記録" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b28" source="b27">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="2249" as="sourcePoint" />
+            <mxPoint x="2065" y="2249" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e22" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b30" source="b29">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="2339" as="sourcePoint" />
+            <mxPoint x="1285" y="2339" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e23" value="ファイル: 報告を読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b30" source="b28">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2065" y="2429" as="sourcePoint" />
+            <mxPoint x="1575" y="2429" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e24" value="ファイル: 返信を追記&lt;br&gt;結果・status を書く" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b31" source="b30">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="2519" as="sourcePoint" />
+            <mxPoint x="875" y="2519" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e25" value="ファイル: 通知JSON（任意）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b32" source="b30">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="2519" as="sourcePoint" />
+            <mxPoint x="2825" y="2519" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e26" value="人:&lt;br&gt;読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b33" source="b31">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="625" y="2609" as="sourcePoint" />
+            <mxPoint x="520" y="2609" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e27" value="同期:&lt;br&gt;SharePoint" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b34" source="b32">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="3035" y="2609" as="sourcePoint" />
+            <mxPoint x="3180" y="2609" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e28" value="人:&lt;br&gt;保存" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b36" source="b35">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520" y="2785" as="sourcePoint" />
+            <mxPoint x="625" y="2785" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e29" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1053;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b38" source="b37">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="2875" as="sourcePoint" />
+            <mxPoint x="1285" y="2875" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e30" value="ファイル: 発言を読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.3684;entryDx=0;entryDy=0;exitX=1;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b38" source="b36">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="875" y="2965" as="sourcePoint" />
+            <mxPoint x="1285" y="2965" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e31" value="呼ぶ:&lt;br&gt;起動・返事" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;startArrow=block;startFill=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.6316;exitDx=0;exitDy=0;" edge="1" parent="1" target="b39" source="b38">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="3055" as="sourcePoint" />
+            <mxPoint x="1720" y="3055" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e32" value="ファイル: 条件外・Kiro が使えなければ&lt;br&gt;通常レーンで登録（以後は（2））&lt;br&gt;下の転記は起きない" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;dashed=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.8947;exitDx=0;exitDy=0;" edge="1" parent="1" target="b40" source="b38">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="3145" as="sourcePoint" />
+            <mxPoint x="2065" y="3145" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e33" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b42" source="b41">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="3235" as="sourcePoint" />
+            <mxPoint x="1285" y="3235" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e34" value="ファイル: 返信を追記&lt;br&gt;（Teams通知なし）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b43" source="b42">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="3325" as="sourcePoint" />
+            <mxPoint x="875" y="3325" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e35" value="人:&lt;br&gt;読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b44" source="b43">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="625" y="3325" as="sourcePoint" />
+            <mxPoint x="520" y="3325" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e36" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b46" source="b45">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="3501" as="sourcePoint" />
+            <mxPoint x="1285" y="3501" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e37" value="ファイル: 提案JSON" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b47" source="b46">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="3591" as="sourcePoint" />
+            <mxPoint x="2825" y="3591" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e38" value="同期:&lt;br&gt;SharePoint" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b48" source="b47">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="3035" y="3681" as="sourcePoint" />
+            <mxPoint x="3180" y="3681" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e39" value="人: 通知を見てクイック承認" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b50" source="b49">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520" y="3771" as="sourcePoint" />
+            <mxPoint x="3180" y="3771" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e40" value="同期:&lt;br&gt;SharePoint" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.1429;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b51" source="b50">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="3180" y="3861" as="sourcePoint" />
+            <mxPoint x="3035" y="3861" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e41" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b53" source="b52">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="3951" as="sourcePoint" />
+            <mxPoint x="1285" y="3951" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e42" value="ファイル: 採否JSONを読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b53" source="b51">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2825" y="4041" as="sourcePoint" />
+            <mxPoint x="1575" y="4041" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e43" value="ファイル: 同じ採否台帳に記録" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b54" source="b53">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="4131" as="sourcePoint" />
+            <mxPoint x="2065" y="4131" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e44" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b56" source="b55">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="4221" as="sourcePoint" />
+            <mxPoint x="1285" y="4221" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e45" value="ファイル: status&lt;br&gt;decided_via を写す" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b57" source="b56">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="4311" as="sourcePoint" />
+            <mxPoint x="875" y="4311" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e46" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b59" source="b58">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="4487" as="sourcePoint" />
+            <mxPoint x="1285" y="4487" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e47" value="ファイル: inbox の&lt;br&gt;新着・変化を読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b59" source="b60">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="875" y="4577" as="sourcePoint" />
+            <mxPoint x="1285" y="4577" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e48" value="ファイル: 出来事ノートを作る&lt;br&gt;要約・元へのリンク・方向性" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b61" source="b59">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="4667" as="sourcePoint" />
+            <mxPoint x="875" y="4667" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e49" value="人:&lt;br&gt;保存" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b63" source="b62">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520" y="4757" as="sourcePoint" />
+            <mxPoint x="625" y="4757" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e50" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b65" source="b64">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="4847" as="sourcePoint" />
+            <mxPoint x="1285" y="4847" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e51" value="ファイル: propose を読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b65" source="b63">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="875" y="4937" as="sourcePoint" />
+            <mxPoint x="1285" y="4937" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e52" value="ファイル: 工程 proposal_draft&lt;br&gt;（二度押しは同じ依頼）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b66" source="b65">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="5027" as="sourcePoint" />
+            <mxPoint x="2065" y="5027" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e53" value="呼ぶ: goalie job next" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.2222;exitDx=0;exitDy=0;" edge="1" parent="1" target="b68" source="b67">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2430" y="5117" as="sourcePoint" />
+            <mxPoint x="1575" y="5117" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e54" value="ファイル: 依頼を取得" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;startArrow=block;startFill=1;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b69" source="b68">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="5207" as="sourcePoint" />
+            <mxPoint x="2065" y="5207" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e55" value="呼ぶ: job finish（提案JSON）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b71" source="b70">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2430" y="5477" as="sourcePoint" />
+            <mxPoint x="1575" y="5477" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e56" value="ファイル: 報告を記録" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1429;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b72" source="b71">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="5567" as="sourcePoint" />
+            <mxPoint x="2065" y="5567" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e57" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1053;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b74" source="b73">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="5657" as="sourcePoint" />
+            <mxPoint x="1285" y="5657" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e58" value="ファイル: 報告を読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.3684;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b74" source="b72">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2065" y="5747" as="sourcePoint" />
+            <mxPoint x="1575" y="5747" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e59" value="ファイル: 提案キューに入れる&lt;br&gt;（cycle・harvest を通らない）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.6316;exitDx=0;exitDy=0;" edge="1" parent="1" target="b75" source="b74">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="5837" as="sourcePoint" />
+            <mxPoint x="2065" y="5837" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e60" value="ファイル: 同じ回で提案ノートを作り&lt;br&gt;出来事ノートにリンクを書く" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8947;exitDx=0;exitDy=0;" edge="1" parent="1" target="b76" source="b74">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="5927" as="sourcePoint" />
+            <mxPoint x="875" y="5927" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e61" value="人:&lt;br&gt;判定" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b77" source="b76">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="625" y="5927" as="sourcePoint" />
+            <mxPoint x="520" y="5927" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e62" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.1053;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b79" source="b78">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="6103" as="sourcePoint" />
+            <mxPoint x="1285" y="6103" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e63" value="ファイル: inbox の&lt;br&gt;投稿を読む" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.3684;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b79" source="b80">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="875" y="6193" as="sourcePoint" />
+            <mxPoint x="1285" y="6193" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e64" value="ファイル: スレッドごとに写す&lt;br&gt;削除は本文を除く" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.6316;exitDx=0;exitDy=0;" edge="1" parent="1" target="b81" source="b79">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="6283" as="sourcePoint" />
+            <mxPoint x="875" y="6283" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e65" value="ファイル: 削除した投稿の記録" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.8947;exitDx=0;exitDy=0;" edge="1" parent="1" target="b82" source="b79">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="6373" as="sourcePoint" />
+            <mxPoint x="2065" y="6373" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e66" value="人:&lt;br&gt;使う" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b83" source="b84">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="625" y="6463" as="sourcePoint" />
+            <mxPoint x="520" y="6463" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e67" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b86" source="b85">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="6639" as="sourcePoint" />
+            <mxPoint x="1285" y="6639" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e68" value="ファイル: 1件1ファイルを&lt;br&gt;作る・上書きする" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b87" source="b86">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="6729" as="sourcePoint" />
+            <mxPoint x="875" y="6729" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e69" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b89" source="b88">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="6819" as="sourcePoint" />
+            <mxPoint x="1285" y="6819" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e70" value="ファイル: 空欄に印を足す&lt;br&gt;（Copilot の判定）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b90" source="b89">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="6909" as="sourcePoint" />
+            <mxPoint x="875" y="6909" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e71" value="ファイル: 判定済みの&lt;br&gt;本文を記録" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b91" source="b89">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="6909" as="sourcePoint" />
+            <mxPoint x="2065" y="6909" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e72" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b93" source="b92">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="6999" as="sourcePoint" />
+            <mxPoint x="1285" y="6999" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e73" value="ファイル: 未完了の新着を&lt;br&gt;出来事ノートにする" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b94" source="b93">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="7089" as="sourcePoint" />
+            <mxPoint x="875" y="7089" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e74" value="ファイル: 出来事と&lt;br&gt;再発の事実" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b95" source="b93">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="7089" as="sourcePoint" />
+            <mxPoint x="2065" y="7089" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e75" value="ファイル: 方向性だけ外す&lt;br&gt;（ノートは残る）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b97" source="b96">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="7179" as="sourcePoint" />
+            <mxPoint x="875" y="7179" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e76" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b99" source="b98">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="7269" as="sourcePoint" />
+            <mxPoint x="1285" y="7269" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e77" value="ファイル: スレッドごとに写す&lt;br&gt;削除の投稿は本文だけ除く" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b100" source="b99">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="7359" as="sourcePoint" />
+            <mxPoint x="875" y="7359" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e78" value="呼ぶ" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.2222;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b102" source="b101">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1185" y="7449" as="sourcePoint" />
+            <mxPoint x="1285" y="7449" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e79" value="ファイル: ファイルは消さず&lt;br&gt;status: done・removed" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b103" source="b102">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="7539" as="sourcePoint" />
+            <mxPoint x="875" y="7539" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e80" value="ファイル: 状態: 完了&lt;br&gt;（ノートは残る）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b105" source="b104">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1285" y="7629" as="sourcePoint" />
+            <mxPoint x="875" y="7629" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e81" value="ファイル: 完了した出来事と&lt;br&gt;30日より古い再発を外す" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b107" source="b106">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1575" y="7719" as="sourcePoint" />
+            <mxPoint x="2065" y="7719" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e82" value="人:&lt;br&gt;削除" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0;entryY=0.5;entryDx=0;entryDy=0;exitX=1;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b109" source="b108">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="520" y="7809" as="sourcePoint" />
+            <mxPoint x="625" y="7809" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="v0" value="呼ぶ: 起動" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0.5;entryY=0;entryDx=0;entryDy=0;exitX=0.5;exitY=1;exitDx=0;exitDy=0;" edge="1" parent="1" target="b26" source="b23">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2560" y="1925" as="sourcePoint" />
+            <mxPoint x="2560" y="2033" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="v1" value="同じセッションで続ける" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0.5;entryY=0;entryDx=0;entryDy=0;exitX=0.5;exitY=1;exitDx=0;exitDy=0;" edge="1" parent="1" target="b70" source="b67">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="2560" y="5243" as="sourcePoint" />
+            <mxPoint x="2560" y="5351" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

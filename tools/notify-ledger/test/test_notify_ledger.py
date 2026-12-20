@@ -132,8 +132,10 @@ class LedgerTest(unittest.TestCase):
             with self.subTest(value=value):
                 with self.ledger.db as db:
                     db.execute("UPDATE notifications SET registered_at=? WHERE version='bad'", (value,))
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "invalid registered_at"):
                     backlog_status(self.path, now=DAY)
+                with self.assertRaisesRegex(ValueError, "invalid registered_at"):
+                    backlog_status(self.path, now=DAY, group_by="destination")
 
     def test_backlog_status_counts_and_expiry_boundary(self):
         ledger = self.ledger
@@ -152,12 +154,51 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(ledger.register(*BASE, "unknown")["state"], "unknown")
         self.assertEqual(self.count(), 5)
 
+    def test_backlog_status_groups(self):
+        ledger = self.ledger
+        done = ("closed", "42", "resolved")
+        ledger.register(*done, "sent", now=0)
+        ledger.mark_sent(*done, "sent", "private-post", now=1)
+        ledger.register(*done, "discarded", now=0)
+        ledger.mark_discarded(*done, "discarded", now=1)
+        self.assertEqual(backlog_status(self.path, group_by="rule")["groups"], [])
+
+        ledger.register(*BASE, "old", now=10)
+        ledger.register(BASE[0], "42", "other", "new", now=DAY)
+        unknown = ("alpha", "42", BASE[2], "unknown")
+        ledger.register(*unknown, now=20)
+        ledger.mark_unknown(*unknown)
+        totals = backlog_status(self.path, 1, now=DAY + 10, group_by=None)
+        self.assertNotIn("groups", totals)
+        for field, expected in (
+            ("destination", [("alpha", 0, 1, 0, DAY - 10), (BASE[0], 2, 0, 1, DAY)]),
+            ("rule", [("other", 1, 0, 0, 10), (BASE[2], 1, 1, 1, DAY)]),
+        ):
+            with self.subTest(group_by=field):
+                result = backlog_status(self.path, 1, now=DAY + 10, group_by=field)
+                groups = result.pop("groups")
+                self.assertEqual(result, totals)
+                self.assertEqual(groups, [
+                    {field: name, "pending": pending, "unknown": unknown_count,
+                     "expired_pending": expired, "needs_reconciliation": unknown_count + expired,
+                     "oldest_unresolved_age_seconds": age}
+                    for name, pending, unknown_count, expired, age in expected
+                ])
+                for key in ("pending", "unknown", "expired_pending", "needs_reconciliation"):
+                    self.assertEqual(sum(group[key] for group in groups), totals[key])
+
+    def test_backlog_status_validates_group_before_opening_db(self):
+        missing = self.path.with_name("missing.sqlite")
+        with self.assertRaises(ValueError):
+            backlog_status(missing, group_by="target_id")
+        self.assertFalse(missing.exists())
+
     def test_cli_status_does_not_create_db_or_return_identifiers(self):
         self.ledger.close()
 
-        def status(path):
+        def status(path, *options):
             return subprocess.run(
-                [sys.executable, str(ROOT / "notify_ledger.py"), "--db", str(path), "status"],
+                [sys.executable, str(ROOT / "notify_ledger.py"), "--db", str(path), "status", *options],
                 capture_output=True, encoding="utf-8",
             )
 
@@ -174,8 +215,21 @@ class LedgerTest(unittest.TestCase):
         self.assertFalse(missing_path.exists())
 
         with closing(NotifyLedger(self.path)) as ledger:
-            ledger.register(*KEY, now=0)
-            ledger.mark_unknown(*KEY)
+            key = (BASE[0], "private-target", BASE[2], "private-version")
+            ledger.register(*key, now=0)
+            ledger.mark_unknown(*key)
+            ledger.register(*BASE, "sent", now=0)
+            ledger.mark_sent(*BASE, "sent", "private-post", now=1)
+        for field, value in (("destination", BASE[0]), ("rule", BASE[2])):
+            grouped = status(self.path, "--group-by", field)
+            self.assertEqual(grouped.returncode, 0, grouped.stderr)
+            group = json.loads(grouped.stdout)["groups"][0]
+            self.assertEqual(group[field], value)
+            self.assertEqual(set(group), {field, "pending", "unknown", "expired_pending",
+                                           "needs_reconciliation",
+                                           "oldest_unresolved_age_seconds"})
+            for secret in ("private-target", "private-version", "private-post"):
+                self.assertNotIn(secret, grouped.stdout)
         result = status(self.path)
         self.assertEqual(result.returncode, 0, result.stderr)
         summary = json.loads(result.stdout)

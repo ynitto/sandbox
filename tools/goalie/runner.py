@@ -78,7 +78,9 @@ KIRO_STAGES = {
     "proposal_evaluation": "候補の要約を評価してください。採否は既存の承認経路に委ねます。",
     "investigation": "失敗ログの抜粋と判明事項から原因と根拠を整理してください。",
 }
-STAGES = (*KIRO_STAGES, "intake", "route_clear", "routine_execution", "reply_draft", "candidate_generation")
+STAGES = (*KIRO_STAGES, "intake", "route_clear", "routine_execution", "reply_draft", "candidate_generation",
+          "proposal_draft")
+PROPOSE_STAGES = ("candidate_generation", "proposal_draft")   # 提案だけを作る工程（書き込みを notes/outbox に絞る）
 ENGINE_LEDGER = "kiro-credits.json"
 KIRO_COMMAND = ["kiro-cli", "chat", "--v2", "--no-interactive", "--agent", "goalie-judgment"]
 ANSI_SEQUENCE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
@@ -156,8 +158,9 @@ def targets(box: Path) -> "dict[str, str]":
 
 
 def allowed_target(box: Path, folder: "str | Path") -> bool:
+    """登録した振り先か、ハブ（受け箱の親。定期実行のフォルダで、アプリに必ず登録されている）なら真。"""
     want = norm(folder)
-    return any(norm(t) == want for t in targets(box).values())
+    return want == norm(box.parent) or any(norm(t) == want for t in targets(box).values())
 
 
 def resolve_to(box: Path, value: str) -> "str | None":
@@ -215,7 +218,7 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
         if stage not in STAGES:
             raise ValueError("工程 ID が不正です")
         meta.update(stage=stage, stage_approved=stage_approved)
-        if stage == "candidate_generation":
+        if stage in PROPOSE_STAGES:
             meta["capability"] = "propose"
     if target_name:
         meta["target_name"] = target_name
@@ -296,6 +299,10 @@ def safe_export_id(value, pattern: re.Pattern) -> bool:
 
 
 def read_export_json(path: Path) -> dict:
+    return parse_json_object(path.read_text(encoding="utf-8-sig"), str(path))
+
+
+def parse_json_object(text: str, label: str = "JSON") -> dict:
     def unique_object(pairs):
         obj = {}
         for key, value in pairs:
@@ -313,10 +320,10 @@ def read_export_json(path: Path) -> dict:
             return invalid_constant(value)
         return number
 
-    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_object,
+    data = json.loads(text, object_pairs_hook=unique_object,
                       parse_constant=invalid_constant, parse_float=finite_float)
     if not isinstance(data, dict):
-        raise ValueError(f"JSON オブジェクトが必要です: {path}")
+        raise ValueError(f"JSON オブジェクトが必要です: {label}")
     return data
 
 

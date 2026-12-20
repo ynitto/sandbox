@@ -164,3 +164,23 @@ test("AsciiDoc row spans cannot expand a table beyond its size limit", () => {
 test("AsciiDoc rejects zero-length cell spans", () => {
   assert.throws(() => formatOutput('[cols="1"]\n|===\n.0+| x\n|===', "tsv"), /AsciiDoc/);
 });
+
+test("collapsible Markdown keeps logs literal even with closing tags and fences", () => {
+  const ticks = "`".repeat(3);
+  const source = "  日本語ログ  \r\n" + ticks + "\r\n</details>\r\n~~~";
+  const fence = ticks + "`";
+  const expected = "<details>\n\n<summary>ログ・コード</summary>\n\n" +
+    fence + "\n" + source + "\n" + fence + "\n\n</details>";
+  assert.ok(FORMATS.some(({ id }) => id === "markdown-collapsible-code"));
+  assert.equal(formatOutput(source, "markdown-collapsible-code"), expected);
+  assert.throws(() => formatOutput(" \n", "markdown-collapsible-code"), /テキストがありません/);
+});
+
+test("transposed TSV retains the first row as a column, blank cells, and quoted text", () => {
+  assert.ok(FORMATS.some(({ id }) => id === "transpose-tsv"));
+  const csv = 'id,note,blank\r\n00123,"a""b\nc",\r\n00002,"x\ty",';
+  assert.equal(formatOutput(csv, "transpose-tsv"), 'id\t00123\t00002\r\nnote\t"a""b\nc"\t"x\ty"\r\nblank\t\t');
+  assert.equal(formatOutput("| 顧客 | 金額 |\n| --- | --- |\n| A | 010 |", "transpose-tsv"), "顧客\tA\r\n金額\t010");
+  assert.throws(() => formatOutput("a,b\nc,d,e", "transpose-tsv"), /表/);
+  assert.throws(() => formatOutput(Array(125_001).fill("a,b").join("\n"), "transpose-tsv"), /セル数/);
+});

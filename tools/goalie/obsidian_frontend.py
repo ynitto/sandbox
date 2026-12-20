@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -15,7 +16,8 @@ import runner
 import tool_directives as tools
 
 CONFIG = Path(".goalie/obsidian.json")
-SAMPLES = Path(__file__).resolve().parents[2] / "docs/guides/personal-agent/obsidian-frontend/agent"
+# Vault に配る雛形は goalie 内に同梱する。雛形の正本はここだけ（docs には例のノートだけを置く）。
+SAMPLES = Path(__file__).resolve().parent / "setup_assets/obsidian-agent"
 FOLDERS = ("ideas", "feed", "requests", "threads", "templates")
 FILES = ("ideas.base", "feed.base", "requests.base", "threads.base", "今日.md",
          "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md")
@@ -46,18 +48,247 @@ def root(config):
     return base
 
 
+# Missing settings are calculated in memory for both install and doctor.
+ACTIONS = (
+    ("goalie-request", "依頼を書く", "依頼", "requests", "R"),
+    ("goalie-thread", "スレッドを始める", "スレッド", "threads", "T"),
+)
+
+
+def records(items, *fields):
+    if not isinstance(items, list):
+        raise ValueError("配列が必要です")
+    for item in items:
+        if not isinstance(item, dict) or any(not isinstance(item.get(k), str) for k in fields):
+            raise ValueError("項目の形式が不正です")
+    return items
+
+
+def nested_records(items, children, *fields):
+    for item in records(items, *fields):
+        yield item
+        if children in item:
+            yield from nested_records(item[children], children, *fields)
+
+
+def quickadd_settings(data, folder, conflicts=()):
+    choices = data.setdefault("choices", [])
+    existing = list(nested_records(choices, "choices", "id", "name"))
+    added = []
+    for ident, name, template, target, _ in ACTIONS:
+        same = [c for c in existing if c["id"] == ident or c["name"] == name]
+        if same:
+            # 今日.md のボタンは固定IDのコマンドを呼ぶため、名前だけ一致する
+            # 手設定のchoiceやcommand無効ではボタンが効かない。警告に出す。
+            if not any(c["id"] == ident and c.get("command", True) is True for c in same):
+                conflicts.append(f"{name}（同名の既存choiceを優先。今日.mdのボタンが効かない）")
+            continue
+        choices.append(dict(
+            id=ident, name=name, type="Template", command=True,
+            templatePath=f"{folder}/templates/{template}.md",
+            folder=dict(enabled=True, folders=[f"{folder}/{target}"], chooseWhenCreatingNote=False,
+                        createInSameFolderAsActiveFile=False, chooseFromSubfolders=False),
+            fileNameFormat=dict(enabled=True, format="{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}"),
+            appendLink=False, openFile=True,
+            fileOpening=dict(location="tab", direction="vertical", mode="default", focus=True),
+            fileExistsBehavior=dict(kind="prompt"),
+        ))
+        added.append(name)
+    return added
+
+
+def templater_settings(data, folder):
+    # Keep trigger_on_file_creation_mode opt-in.
+    assignments = records(data.setdefault("folder_templates", []), "folder", "template")
+    if not isinstance(data.get("templates_folder", ""), str):
+        raise ValueError("templates_folder")
+    added = []
+    if not data.get("templates_folder"):
+        data["templates_folder"] = f"{folder}/templates"
+        added.append("templates_folder")
+    for _, _, template, target, _ in ACTIONS:
+        path = f"{folder}/{target}"
+        if not any(a["folder"] == path for a in assignments):
+            assignments.append(dict(folder=path, template=f"{folder}/templates/{template}.md"))
+            added.append(target)
+    return added
+
+
+def property_settings(data, folder):
+    types = data.setdefault("types", {})
+    if not isinstance(types, dict) or not all(isinstance(v, str) for v in types.values()):
+        raise ValueError("types")
+    added = []
+    for kind, names in (
+        ("datetime", "updated_at status_at received_at replied_at seen_at created"),
+        ("checkbox", "seen pinned submit followup propose dismiss"),
+        ("number", "revision submit_seq handled_seq turn"),
+    ):
+        for name in names.split():
+            if name not in types:
+                types[name] = kind
+                added.append(name)
+    return added
+
+
+def bookmark_settings(data, folder):
+    items = data.setdefault("items", [])
+    existing = list(nested_records(items, "items"))
+    if any(not isinstance(i.get("path", ""), str) or not isinstance(i.get("ctime", 0), (int, float))
+           for i in existing):
+        raise ValueError("items")
+    used = {i.get("ctime") for i in existing}
+    stamp = time.time_ns() // 1_000_000
+    added = []
+    for filename, title in (("今日.md", "今日（goalie）"), ("ideas.base", "判定待ち（goalie）")):
+        path = f"{folder}/{filename}"
+        if not any(i.get("path") == path for i in existing):
+            while stamp in used:
+                stamp += 1
+            items.append(dict(type="file", ctime=stamp, path=path, title=title))
+            stamp += 1
+            added.append(filename)
+    return added
+
+
+def hotkey_settings(data, commands, conflicts):
+    occupied = set()
+    for bindings in data.values():
+        for binding in records(bindings, "key"):
+            mods = binding.get("modifiers")
+            if not isinstance(mods, list) or not all(isinstance(m, str) for m in mods):
+                raise ValueError("modifiers")
+            if set(mods) == {"Mod", "Alt"}:
+                occupied.add(binding["key"].upper())
+    added = []
+    for ident, name, _, _, key in ACTIONS:
+        command = f"quickadd:choice:{ident}"
+        if command in data:
+            continue
+        if ident not in commands:
+            conflicts.append(f"{name}（コマンドなし）")
+        elif key in occupied:
+            conflicts.append(f"Mod+Alt+{key}（使用中）")
+        else:
+            data[command] = [dict(modifiers=["Mod", "Alt"], key=key)]
+            occupied.add(key)
+            added.append(f"Mod+Alt+{key}")
+    return added
+
+
+def vault_settings(base, *, write):
+    directory = base.parent / ".obsidian"
+    result = {"written": [], "skipped": [], "warnings": []}
+    if not directory.is_dir():
+        result["skipped"].append(".obsidian/ なし")
+        result["warnings"].append(".obsidian/ がないため設定未配置")
+        return result
+
+    def apply(label, relative, merge):
+        path = directory / relative
+        try:
+            if path.resolve() != path:
+                raise ValueError("リンク")
+            try:
+                entry = path.lstat()
+            except FileNotFoundError:
+                entry = None
+                data = {}
+            else:
+                if not stat.S_ISREG(entry.st_mode):
+                    raise ValueError("通常ファイルが必要です")
+                data = runner.read_export_json(path)
+            missing = merge(data, base.name)
+            if not missing:
+                result["skipped"].append(f"{label}（既存または追加対象なし）")
+            elif write:
+                save(path, data, create=entry is None)
+                result["written"].append(f"{label}（{'、'.join(missing)}）")
+            else:
+                result["warnings"].append(f"{label} 未設定（{'、'.join(missing)}）")
+            return data
+        except (ValueError, OSError, RecursionError, RuntimeError, TypeError, AttributeError):
+            message = f"{label}（{relative} の形式・権限・リンクを確認）"
+            result["skipped"].append(message)
+            result["warnings"].append(message)
+            return {}
+
+    if (directory / "plugins/quickadd").is_dir():
+        choice_conflicts = []
+        quickadd = apply("QuickAdd", "plugins/quickadd/data.json",
+                         lambda data, folder: quickadd_settings(data, folder, choice_conflicts))
+        for conflict in choice_conflicts:
+            result["skipped"].append(conflict)
+            result["warnings"].append(f"QuickAdd {conflict}")
+        commands = {c["id"] for c in nested_records(quickadd.get("choices", []), "choices")
+                    if c.get("command", True) is True}
+        conflicts = []
+        apply("ホットキー", "hotkeys.json", lambda data, _: hotkey_settings(data, commands, conflicts))
+        for conflict in conflicts:
+            result["skipped"].append(conflict)
+            result["warnings"].append(f"ホットキー未設定 {conflict}")
+    else:
+        result["skipped"].append("QuickAdd・ホットキー（未導入）")
+    if (directory / "plugins/templater-obsidian").is_dir():
+        apply("Templater", "plugins/templater-obsidian/data.json", templater_settings)
+    else:
+        result["skipped"].append("Templater（未導入）")
+    apply("プロパティ型", "types.json", property_settings)
+    apply("ブックマーク", "bookmarks.json", bookmark_settings)
+    return result
+
+
 def install(hub, vault):
     config = {**read(hub / CONFIG), "vault": str(vault.resolve())}
     base = root(config)
-    for name in FOLDERS:
-        (base / name).mkdir(parents=True, exist_ok=True)
     for name in FILES:
         path = base / name
+        if path.exists() and not path.is_file():
+            raise ValueError(f"雛形と同名の通常ファイル以外の項目があります {name}")
+    for name in FOLDERS:
+        (base / name).mkdir(parents=True, exist_ok=True)
+    updated, kept = [], []
+    for name in FILES:
+        path = base / name
+        content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
         if not path.exists():
-            content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
             with path.open("x", encoding="utf-8", newline="\n") as stream:
                 stream.write(content)
+        elif not template_matches(path, content):
+            (updated if refresh_template(path, content) else kept).append(name)
     save(hub / CONFIG, config)
+    result = vault_settings(base, write=True)
+    result["updated"] = updated
+    for name in kept:
+        message = f"雛形 {name}（{name}.bak が既にあるため更新せず。退避先を片付けて再実行）"
+        result["skipped"].append(message)
+        result["warnings"].append(message)
+    return result
+
+
+def template_matches(path, content):
+    try:
+        return path.read_text(encoding="utf-8-sig") == content
+    except UnicodeDecodeError:
+        return False
+
+
+def refresh_template(path, content):
+    """古い雛形を同じフォルダの .bak へ退避してから差し替える。退避先が既にあれば何もしない。"""
+    backup = path.with_name(path.name + ".bak")
+    try:
+        with backup.open("xb") as stream:
+            stream.write(path.read_bytes())
+    except FileExistsError:
+        return False
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(content)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return True
 
 
 def doctor(hub):
@@ -68,6 +299,12 @@ def doctor(hub):
     for name in FOLDERS:
         with tempfile.NamedTemporaryFile(dir=base / name):
             pass
+    warnings = vault_settings(base, write=False)["warnings"]
+    for name in FILES:
+        content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
+        if not template_matches(base / name, content):
+            warnings.append(f"雛形 {name} が同梱版と違います（初期設定の再実行で {name}.bak に退避して更新）")
+    return warnings
 
 
 def link(base, path):
@@ -177,11 +414,15 @@ class Note:
 
 def notes(base, folder, settle):
     for path in sorted((base / folder).rglob("*.md")):
-        if path.resolve() != path or time.time() - path.stat().st_mtime < settle:
-            continue
         try:
+            entry = path.lstat()
+            if not stat.S_ISREG(entry.st_mode) or path.resolve() != path:
+                continue
+            if time.time() - entry.st_mtime < settle:
+                continue
             yield Note(path)
-        except (ValueError, FileNotFoundError):
+        except (ValueError, FileNotFoundError, IsADirectoryError):
+            # A sync client may remove or replace the note while it is being scanned.
             continue
 
 
@@ -342,6 +583,67 @@ def section(body, title):
     return match[1].strip() if match else ""
 
 
+def question_parts(report):
+    question, choices = [], []
+    for line in report.splitlines():
+        option = re.fullmatch(r"- 選択肢[:：][ \t]*(.*)", line)
+        # Keep report text inert even when a line contains a heading or inline plugin code.
+        plain = safe(option[1] if option else line).translate(str.maketrans("`[]#%~", "｀［］＃％～"))
+        if option:
+            if plain.strip() and len(choices) < 6:
+                choices.append(plain.strip()[:160])
+        else:
+            question.append(plain)
+    text = "\n".join(question).strip()[:2000]
+    return text or "確認事項", choices
+
+
+def hint_choices(hint, text):
+    missing, marker, candidates = hint.partition(" は見つかりません。候補 ")
+    if not marker:
+        return []
+    for name, required, dry, source, _ in tools.extract(text, []):
+        if source == "explicit" and name == missing:
+            prefix = "use: " if required else "prefer: "
+            suffix = "（試運転）" if dry else ""
+            names = [c.strip() for c in candidates.split("、")]
+            return [prefix + candidate + suffix for candidate in names
+                    if re.fullmatch(r"[\w./-]{1,145}", candidate) and safe(candidate) == candidate][:6]
+    return []
+
+
+def draft_answer(base, note, state, question, choices):
+    parent = note.fields["request_id"]
+    key = [parent, state.get("job"), state.get("answer_id"), question, choices]
+    ident = "ob-answer-" + sha(json.dumps(key))[:32]
+    dest = base / "requests" / f"{ident} 回答.md"
+    state.update(draft_id=ident, draft_question=question, draft_choices=choices)
+    source = note.path.relative_to(base.parent).with_suffix("").as_posix()
+    template = Note(SAMPLES / "templates/回答.md").body
+    controls = template.split("## 選択肢")[0]
+    boxes = "\n".join("- [ ] " + choice for choice in choices)
+    body = (f"[[{source}|元の依頼]]\n\n## 確認事項\n\n{question}\n\n{controls}"
+            f"## 選択肢\n\n{boxes}\n\n## 回答\n")
+    stamp = now()
+    try:
+        create(dest, dict(note_type="goalie-answer", request_id=ident, parent=parent, submit=False,
+                          status="下書き", progress="", created=stamp, updated_at=stamp), body)
+    except FileExistsError:
+        pass  # A previous attempt may have published the draft before projecting the request.
+
+
+def answer_text(answer):
+    choices = [c.strip() for c in re.findall(
+        r"^- \[[xX]\][ \t]+(.+)$", section(answer.body, "選択肢"), re.M) if c.strip()]
+    text = "\n".join([*choices, section(answer.body, "回答")]).strip()
+    if len(choices) > 1 or not text:
+        reason = "選択肢は1つまでにしてください" if len(choices) > 1 else "選択肢を選ぶか回答を記入してください"
+        if answer.fields.get("progress") != reason:
+            answer.update(dict(status=answer.fields.get("status", "下書き"), progress=reason))
+        return ""
+    return text
+
+
 def notify(config, base, note, event, status):
     if config.get("outbox"):
         path = Path(config["outbox"]) / f"{sha(event)}.notification.json"
@@ -373,7 +675,7 @@ def enqueue(box, state, path):
         state["progress"] = "高速レーンが使えないため通常レーンで受けた"
         save(path, state)
     if "answer" not in state:
-        if runner.targets(box).get(state["target"]) != state["folder"]:
+        if state["target"] and runner.targets(box).get(state["target"]) != state["folder"]:
             raise ValueError("受付後に振り先が変更されました")
         runner.submit(box, state["prompt"], to=state["folder"], target_name=state["target"],
                       job_id=job, directives=state["directives"])
@@ -381,12 +683,19 @@ def enqueue(box, state, path):
         save(path, state)
 
 
-def project(note, state, chat, append="", result=""):
+def project(note, state, chat, append="", result="", *, reset_submit=False):
     fields = dict(status=state["status"], job=state.get("job", ""), progress=state["progress"])
     if chat:
+        if reset_submit:
+            fields["submit"] = False
+        if note.fields.get("seen") == "true":
+            fields.update(seen_at=now(), seen=False)
         fields.update(handled_seq=state.get("seq", 0), turn=state.get("turn", 0),
                       replied_at=state.get("replied_at", ""))
-    return note.update(fields, "" if chat else state["progress"], append, result)
+    log = "" if chat else state["progress"]
+    if not chat and state["status"] == "確認待ち" and state.get("draft_id"):
+        log += f" [[{state['draft_id']} 回答|回答を開く]]"
+    return note.update(fields, log, append, result)
 
 
 def validated_tools(hub, note, state, seq, target, folder, text, ident):
@@ -420,6 +729,10 @@ def receive(box, config, base, note, state, path, seq, chat, changed):
     job = state["job"]
     enqueue(box, state, path)
     result_path = box / "results" / f"{job}.md"
+    if "answer" not in state and not result_path.is_file() and not any(
+            (box / s / f"{job}.md").exists() for s in runner.STATES):
+        state.pop("submitted", None)
+        enqueue(box, state, path)  # Recover a crash between saving state and enqueueing.
     result = ("ok", state["answer"]) if "answer" in state else (
         runner.parse_result(result_path.read_text(encoding="utf-8")) if result_path.is_file() else None)
     if not result:
@@ -449,14 +762,17 @@ def receive(box, config, base, note, state, path, seq, chat, changed):
     status, report = result
     stamp = state.setdefault("reply_stamp", now())
     save(path, state)
-    text = safe(report.split("\n## 作業の記録")[0].strip())
-    if not chat and not state.get("question") and text.startswith(("確認事項:", "確認事項：")):
-        state.update(status="確認待ち", progress=text.splitlines()[0][:180], question=text[:500], active=False)
+    report = report.split("\n## 作業の記録")[0].strip()
+    if not chat and report.startswith(("確認事項:", "確認事項：")):
+        question, choices = question_parts(report)
+        state.update(status="確認待ち", progress=question.splitlines()[0][:180], question=question, active=False)
+        draft_answer(base, note, state, question, choices)
         state.pop("reply_stamp", None)
         if project(note, state, False):
             notify(config, base, note, job + "-question", "確認待ち")
             save(path, state)
         return
+    text = safe(report)
     status = "完了" if status == "ok" else "失敗"
     state.update(status=status, progress="返信した" if chat and status == "完了" else status,
                  active=False, replied_at=stamp)
@@ -494,24 +810,52 @@ def process(hub, config, base, note, answers, chat):
     if not re.fullmatch(r"[0-9]{1,12}", seq):
         return
     seq = int(seq)
+    if chat:
+        # Resume pending approvals with the same sequence after the checkbox resets.
+        handled = state.get("seq", 0)
+        legacy = seq
+        seq = max(legacy, handled + int(f.get("submit") == "true"))
     parts, messages = blocks(note.body)
     hashes = state.get("hashes", {})
     changed = [k for k, h in hashes.items() if int(k) > len(messages) or sha(messages[int(k)-1]) != h]
     if state.get("active"):
         receive(box, config, base, note, state, path, seq, chat, changed)
         return
-    answer = answers.get(ident) if not chat and state.get("status") == "確認待ち" else None
+    answer = None
+    response = ""
+    if not chat and state.get("status") == "確認待ち":
+        used = set(state.get("answer_ids", []))
+        if state.get("answer_id"):
+            used.add(state["answer_id"])
+        candidates = sorted(answers.get(ident, []), key=lambda n: (
+            n.fields["request_id"] != state.get("draft_id"), n.fields["request_id"]))
+        for candidate in candidates:
+            aid = candidate.fields["request_id"]
+            if aid in used or (re.fullmatch(r"ob-answer-[0-9a-f]{32}", aid) and aid != state.get("draft_id")):
+                continue
+            response = answer_text(candidate)
+            if response:
+                answer = candidate
+                break
     if state.get("approval") and seq == state.get("seq"):
         proposal = read(hub / ".goalie/discovery/proposals" / (state["approval"] + ".json"))
         if proposal.get("status") == "approved" and not proposal.get("decision_conflict"):
             state["seq"] -= 1
+            if not answer:
+                response = state.pop("approval_response", "")
         elif proposal.get("status") == "rejected":
             state.update(status="失敗", progress="ツールの使用が却下されました")
-            state.pop("approval")
+            state.pop("approval", None)
+            state.pop("approval_response", None)
             save(path, state)
-    if seq <= state.get("seq", 0) and not (answer and state.get("status") == "確認待ち"
-                                            and answer.fields["request_id"] != state.get("answer_id")):
+    if seq <= state.get("seq", 0) and not (answer and state.get("status") == "確認待ち"):
+        if chat and not state and f.get("seen") == "true":
+            note.update(dict(seen_at=now(), seen=False, status=f.get("status", "下書き")))
         if state:
+            if not chat and state.get("status") == "確認待ち" and not answer:
+                draft_answer(base, note, state, state.get("draft_question") or state.get("question")
+                             or state.get("progress") or "確認事項", state.get("draft_choices", []))
+                save(path, state)
             project(note, state, chat)
             if not chat and state["status"] == "完了" and f.get("followup") == "true" and not state.get("child"):
                 child = "ob-" + sha(ident + "-followup")[:20]
@@ -533,18 +877,23 @@ def process(hub, config, base, note, answers, chat):
             state["turn"] = len(previous) - 1
     text = "\n".join(new.values()) if chat else section(note.body, "依頼")
     if answer:
-        text = section(answer.body, "回答")
+        state["answer_ids"] = sorted(used | {answer.fields["request_id"]})
+        state["answer_id"] = answer.fields["request_id"]
+    if response:
+        text = response
         if state.get("question"):
             text = section(note.body, "依頼") + "\n" + text
-        state["answer_id"] = answer.fields["request_id"]
+    if chat and not text:
+        seq = max(handled, legacy)
     state.update(seq=seq, hashes=hashes)
     if not text:
         state.update(status=state.get("status", "下書き"), progress="新しい発言がありません")
     else:
-        target = f.get("target") or runner.load_targets(box).get("default")
-        folder = runner.targets(box).get(target)
+        # No target and no default: a folder session in the hub (always registered in the app) runs it.
+        target = f.get("target") or runner.load_targets(box).get("default") or ""
+        folder = runner.targets(box).get(target) if target else str(hub.resolve())
         items, hint = validated_tools(hub, note, state, seq, target, folder, text, ident)
-        if not folder or not Path(folder).is_dir():
+        if target and (not folder or not Path(folder).is_dir()):
             hint = "登録済みの振り先を指定してください"
         if not state.get("approval"):
             hashes.update({k: sha(v) for k, v in new.items()})
@@ -554,22 +903,28 @@ def process(hub, config, base, note, answers, chat):
             if state.get("approval"):
                 hint += " " + state["approval"]
             state.update(status="確認待ち", progress=safe(hint))
+            if not chat:
+                state["approval_response"] = safe(response) if state.get("approval") else ""
+                question, _ = question_parts(hint)
+                draft_answer(base, note, state, question, hint_choices(hint, text))
             notify(config, base, note, ident + str(seq) + hint, "確認待ち")
         else:
             job = f"{ident}-t{state.get('turn', 0)+1}" if chat else ident
             if not chat and state.get("question"):
-                job += "-answer"
+                turn = state.get("resume_count", int(state.get("job") == ident + "-answer")) + 1
+                state["resume_count"] = turn
+                job += "-answer" if turn == 1 else f"-answer-{turn}"
             snapshot = note.body
             if len(snapshot.encode()) > 32768 and chat:
                 snapshot = "".join("\n".join(p.splitlines()[:2]) + "\n" for p in parts[:-6]) + "".join(parts[-6:])
             if chat:
                 snapshot = f"今回の発言 #{', #'.join(new)}\n{snapshot}"
-            elif answer:
+            elif response:
                 snapshot += "\n## 確認事項\n" + state.get("question", state.get("progress", ""))
-                snapshot += "\n## 回答\n" + section(answer.body, "回答")
+                snapshot += "\n## 回答\n" + response
             if f.get("parent"):
                 snapshot += "\n親の参照 " + f["parent"]
-            progress = f"受け付けた（振り先 {target}）"
+            progress = f"受け付けた（振り先 {target or 'ハブ'}）"
             if items:
                 for item in items:
                     item["text"] = safe(item["text"])
@@ -583,8 +938,8 @@ def process(hub, config, base, note, answers, chat):
                 state["trigger"] = safe(text)[:40]
                 progress += " " + hint
             guidance = "Vault は編集せず、機密を含めない返信を job finish --report-file で報告。"
-            if not chat and not state.get("question"):
-                guidance += "確認が必要なら報告の先頭に「確認事項: 質問」を書く。"
+            if not chat:
+                guidance += "確認が必要なら報告の先頭に「確認事項: 質問」を書く。続けて任意で「- 選択肢: ...」を1行1件、最大6件まで書ける。"
             state.update(milestones=0, last_state="", active=True, status="送信待ち" if chat else "受付", engine="Copilot",
                          target=target, folder=folder, job=job, directives=items, accepted=progress, progress=progress,
                          prompt=guidance + "\n" + safe(snapshot))
@@ -596,9 +951,11 @@ def process(hub, config, base, note, answers, chat):
                 if len(fast.encode()) <= 8192:
                     state["fast"] = safe(fast)
     save(path, state)
+    if answer:
+        answer.update(dict(status="受付", progress="回答を受け付けました"))
     if state.get("active"):
         enqueue(box, state, path)
-    project(note, state, chat)
+    project(note, state, chat, reset_submit=chat)
 
 
 def feed(hub, ident, category, summary, ref=""):
@@ -635,12 +992,50 @@ def feed_link(hub, ident, category, summary, ref=""):
         return None
 
 
-def unique_notes(base, folder, key, settle):
+def grouped_notes(base, folder, key, settle):
+    """id ごとにノートをまとめる。同じ id が 2 つ以上あるまとまりは受け付けない。"""
     grouped = {}
     for note in notes(base, folder, settle):
-        ident = note.fields.get(key, "").casefold()
-        grouped[ident] = None if ident in grouped else note
-    return [note for note in grouped.values() if note]
+        grouped.setdefault(note.fields.get(key, "").casefold(), []).append(note)
+    return list(grouped.values())
+
+
+def blocked(note, chat, duplicate):
+    """受け付けられない理由を 1 行で返す。受け付けられるなら空文字。"""
+    f = note.fields
+    kind, key, prefix = ("goalie-thread", "thread_id", "th-") if chat else ("goalie-request", "request_id", "ob-")
+    ident = f.get(key, "")
+    if f.get("note_type") != kind:
+        return f"note_type が {kind} ではありません"
+    if not ident:
+        return f"{key} が空です"
+    if "<%" in ident:
+        if ident.startswith(prefix):
+            return f"{key} に未展開の Templater 式が含まれています"
+        return f"{key} が {prefix} で始まっていません（Templater未展開の可能性）"
+    if not ident.startswith(prefix):
+        return f"{key} が {prefix} で始まっていません"
+    if not re.fullmatch(re.escape(prefix) + r"[A-Za-z0-9_-]{1,96}", ident):
+        return f"{key} は {prefix} の後を英数字・-・_ の96文字以内にしてください"
+    if duplicate:
+        return f"同じ {key} のノートが複数あります"
+    return ""
+
+
+def accept(hub, config, base, group, answers, chat):
+    for note in group:
+        if not chat and note.fields.get("note_type") == "goalie-answer":
+            continue  # 回答は元の依頼の受付で読む。
+        reason = blocked(note, chat, len(group) > 1)
+        if not reason:
+            process(hub, config, base, note, answers, chat)
+        elif note.fields.get("submit") == "true":
+            # 受付後も依頼の submit は残るため、既存の進捗は保護する。
+            if note.fields.get("status") not in (None, "", "下書き") and note.fields.get("progress"):
+                continue
+            # 送ったのに動かない理由を見えるようにする。下書きのまま、submit も残す。
+            # 同じ理由なら Note.update が書き直さない（updated_at も進めない）。
+            note.update(dict(status=note.fields.get("status") or "下書き", progress=reason))
 
 
 def sync(hub, g, settle=None):
@@ -651,19 +1046,31 @@ def sync(hub, g, settle=None):
     settle = config.get("settle_sec", 10) if settle is None else settle
     if not isinstance(settle, int) or settle < 0:
         raise ValueError("settle_sec は非負整数です")
+    import feed_events
     with g.locked(hub):
+        # 出来事のフィードで選ばれた下書きを先に提案キューへ入れ、同じ回で提案ノートまで作る。
+        # 失敗しても判定・依頼・スレッドの同期は止めない。
+        try:
+            feed_events.sync(hub, g, base, config, settle)
+        except (OSError, ValueError) as error:
+            print(f"obsidian: 出来事のフィードを更新できません: {error}", file=sys.stderr)
         ideas(hub, g, base, settle)
+        try:
+            feed_events.link(hub, g, base, config)
+        except (OSError, ValueError) as error:
+            print(f"obsidian: 出来事ノートに提案のリンクを書けません: {error}", file=sys.stderr)
     runner.ensure_box(hub / runner.BOX_NAME)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
-        requests = list(unique_notes(base, "requests", "request_id", settle))
-        answers = {n.fields.get("parent"): n for n in requests if n.fields.get("note_type") == "goalie-answer"
-                   and n.fields.get("submit") == "true" and n.fields.get("request_id")}
-        for note in requests:
-            if note.fields.get("note_type") == "goalie-request":
-                process(hub, config, base, note, answers, False)
-        for note in unique_notes(base, "threads", "thread_id", settle):
-            if note.fields.get("note_type") == "goalie-thread":
-                process(hub, config, base, note, {}, True)
+        requests = grouped_notes(base, "requests", "request_id", settle)
+        answers = {}
+        for n, *rest in requests:
+            if (not rest and n.fields.get("note_type") == "goalie-answer"
+                    and n.fields.get("submit") == "true" and n.fields.get("request_id")):
+                answers.setdefault(n.fields.get("parent"), []).append(n)
+        for group in requests:
+            accept(hub, config, base, group, answers, False)
+        for group in grouped_notes(base, "threads", "thread_id", settle):
+            accept(hub, config, base, group, {}, True)
         inbox = hub / ".goalie/feed-inbox"
         if inbox.is_symlink():
             return

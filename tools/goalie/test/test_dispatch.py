@@ -92,11 +92,12 @@ class DispatchTest(Base):
                     self.assertIn(expected, instructions)
 
     def test_targets_must_be_registered(self):
-        code, _, err = call("run", "--dir", str(self.hub), "--to", str(self.hub), "--prompt", "x", "--no-wait")
-        self.assertEqual(code, job.EXIT_USAGE)
-        self.assertIn("登録されていません", err)
+        # The hub is the scheduled folder, always registered in the app, so it needs no target add.
+        code, _, _ = call("run", "--dir", str(self.hub), "--to", str(self.hub), "--prompt", "x", "--no-wait")
+        self.assertEqual(code, 0)
         code, _, err = call("run", "--dir", str(self.hub), "--to", "nothing", "--prompt", "x")
         self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("登録されていません", err)
         listed = call("target", "list", "--dir", str(self.hub))[1].splitlines()
         self.assertEqual(listed, [f"sandbox\t{self.a}", f"other\t{self.b}"])
         call("target", "remove", "--dir", str(self.hub), "--to", str(self.b))
@@ -353,7 +354,9 @@ class AutoRouteTest(Base):
         self.assertIn("選ぶ依頼ではありません", err)
 
     def test_choices_must_be_registered(self):
-        path = self.choices(choices={"x": {"dir": str(self.hub)}})
+        stray = Path(self.tmp.name).resolve() / "stray"
+        stray.mkdir()
+        path = self.choices(choices={"x": {"dir": str(stray)}})
         code, _, err = call("run", "--dir", str(self.hub), "--to", "auto", "--choices-file", str(path), "--prompt", "x")
         self.assertEqual(code, job.EXIT_USAGE)
         self.assertIn("登録されていません", err)

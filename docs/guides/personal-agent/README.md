@@ -1,8 +1,8 @@
 # パーソナルエージェント
 
-[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Dagu 設定例](../../../tools/goalie/dags/agent-cycle.example.yaml) · [Obsidian フロントエンド（設計）](obsidian-frontend.md)
+[構成図（draw.io）](personal-agent.drawio) · [構成図（PNG）](personal-agent.png) · [Obsidian 配線図（draw.io）](obsidian-wiring.drawio) · [Obsidian 配線図（PNG）](obsidian-wiring.png) · [Obsidian 時系列図（draw.io）](obsidian-swimlane.drawio) · [Obsidian 時系列図（PNG）](obsidian-swimlane.png) · [Dagu 設定例](../../../tools/goalie/dags/agent-cycle.example.yaml) · [Obsidian フロントエンド](obsidian-frontend.md)
 
-ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
+ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼と、Obsidian の Vault に書かれた依頼・相談を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
 
 ## 初期設定ウィザード
 
@@ -16,6 +16,9 @@
   4. Dagu: C:/Users/you/.config/dagu/dags（検出）
   5. Obsidian: C:/Users/you/MyVault
   6. 業務係: 使わない
+  7. 情報インテーク: C:/Users/you/MyVault/inbox（既定）
+  8. 印付けの呼び名: 未設定（印付けをしない）
+  9. 原文を写すチャンネル: 未指定（写さない）
   Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。
 Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 ```
@@ -29,7 +32,7 @@ Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、同期先を指定して `--test-request` を付けると同期 inbox に置きます。
-Dagu YAML の雛形は `tools/goalie/dags/` の `agent-cycle.example.yaml` と `goalie-harvest.example.yaml` で、ウィザードはここから生成します。
+Dagu YAML の雛形は `tools/goalie/dags/` の `agent-cycle.example.yaml`、`goalie-harvest.example.yaml`、`intake-mark.example.yaml`、`intake-archive.example.yaml` で、ウィザードはここから生成します。
 change-watch、作法フック（hookpack）、個人用スキルはリポジトリ内の各ツールからコピーします。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
 検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。
@@ -50,7 +53,11 @@ vault が見つからない場合、未設定のスキルには `<設定ルー�
 受け箱だけのハブで提案同期を使うには、ハブをワークスペース化してウィザードを再実行します。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
 ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
-情報インテーク用の `info-intake/` と `info-store/` は設計段階の置き場です。ソース別のサブフォルダを作成します。
+情報インテークの保存先は確認画面の 7 または `--intake-dir` で指定できます。ウィザードはルートだけを作成します。
+確認画面の 8 または `--intake-me`（複数指定可）で本人の呼び名（Teams の表示名・メンション名など）を指定すると、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)の `intake-mark.yaml`（15 分ごと）を生成し、ハブの `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にします。呼び名を指定しなければ、どちらも行いません。ハブがワークスペースまたは目標で、`policy.json` がある場合に限ります。
+Obsidian の vault を設定すると、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)の `intake-archive.yaml`（30 分ごと）を生成します。写し先は vault 内の Wiki フォルダ（既定 `llm-wiki/`、`--obsidian-wiki-dir` で変更）です。写すチャンネルは確認画面の 9 または `--intake-allow`（複数指定可）で指定し、指定しなければ何も写しません。
+確認画面の 8 と 9 はカンマ区切りで入力し、`0` で空にします。入力した値は次回も使います。
+確認画面の 10 または `--feed` で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1`（`--feed on`）は使い、朝の候補収集から情報インテークを外します。`2`（`--feed compare`）は使い、朝の候補収集も残して両方を比べます。`0`（`--feed off`）は使いません。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` と `compare` では `discovery.enabled` と `info_intake.enabled` も `true` にします。選ばなければどちらも変えません。Obsidian の vault があり、ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の依頼の巡回（`agent-cycle.yaml` の obsidian ステップ）が作り、選んだ出来事の下書きはハブの Copilot 自動実行が書くため、ほかに足す DAG はありません。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
@@ -60,13 +67,41 @@ SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Cop
 Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
 同期先を指定しなかった場合は、実際の同期先を指定して YAML を作り直してから Dagu に登録します。
 
-## 情報インテーク（設計段階）
+## 情報インテーク（一部実装）
 
-Teams・メールは Power Automate と SharePoint 同期経由、Jira はローカルで取得する構成を想定する。生データを正規化し、harvest が新着・期限などの事実を検出する。Copilot の候補作成と goalie の検証を経て proposals に入る。ウィザードで用意するのは置き場までで、アダプタや候補作成の運用は設計段階にある。 [情報インテークと Discovery の接続案](../../plans/2026-12-09-information-intake-discovery-design.md)
+外部の情報を Markdown で受け取るフォルダです。依頼 JSON の同期先とは別です。既定は Vault を設定した場合は `<Vault>/inbox`、それ以外は `<設定ルート>/info-intake` です。Obsidian は不要で、`hub/.goalie/intake.json` の `root` に任意の絶対パスを指定できます。
 
-## Obsidian で見る・決める（設計段階）
+配下のフォルダ名と深さは自由です。goalie は Markdown を再帰的に読み、frontmatter の `source`（チャネル）と `external_id`（元の ID）で同じ項目を見分けるため、移動・改名しても重複しません。既存の `info-store/` は変更せず、新規作成もしません。
 
-フィード（起きたことの時系列）とアイデア（提案の一覧と採否）、依頼の投入を Obsidian アプリで行う設計。提案 1 件をノート 1 枚にし、状態は frontmatter、人の判定は決まった欄に書く。Teams は通知とクイック承認の口になり、どちらで判定しても同じ採否台帳に記録する。ノートは vault 内の `agent/` に置き、ナレッジの `llm-wiki/` とは分ける。未実装。 [Obsidian フロントエンドの設計](obsidian-frontend.md)
+[Discovery の情報インテーク](../../../tools/goalie/README.md#情報インテーク)を有効にすると、未完了の項目から期限が 3 日以内のもの（超過を含む）、自分の担当、返信待ちを拾います。既定では無効です。
+
+Teams の書き出しのように担当・期限・返信待ちの印がない Markdown は、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)が Copilot に本文を読ませて印を付けます。印の付いた項目を harvest が拾い、cycle を経て Obsidian の `agent/ideas` に判定待ちの提案ノートとして並びます（[構成図](personal-agent.png)の「候補作成バッチ」から「Vault agent/ ノート」まで）。人が書いた値は上書きせず、同じ本文は二度判定しません。
+
+提案までの段を減らし、出来事をすぐフィードに出して方向性だけ添え、人が選んだ出来事にだけハブの Copilot で提案を作る形を設計中です（構成図の「出来事をフィードへ」、[Obsidian 時系列図](obsidian-swimlane.png)の（5））。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
+
+許可したチャンネルの Teams の原文は、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)で Vault の Wiki の `sources/` にスレッドごとに写せます（構成図の「原文の保管」、時系列図の（6））。モデルは使いません。
+
+### inbox のファイルの一生（いつ消える・いつ写る）
+
+goalie は inbox の投稿も、出来事ノートも、原文の写しも消しません。期限で消えるのはハブの台帳の行と、出来事ノートの方向性だけです。消したいときは人が手で消します（[Obsidian 時系列図](obsidian-swimlane.png)の（7））。
+
+| もの | 置き場所 | できる・変わるとき | 消えるとき |
+|---|---|---|---|
+| inbox の投稿 | `<Vault>/inbox/` 配下 | 取り込みのたびに 1 件 1 ファイルで作り、内容が変わったら上書き。15 分ごとに未完了で未判定のものへ担当・期限・返信の印を足す。上書きしても本文が同じなら印は残り、本文が変わったら印を外して判定し直す。元が完了・削除されたら `status: done`・`removed` に書き直す | 消さない |
+| 出来事ノート | `<Vault>/agent/feed/<年月>/` | 毎分、未完了の新着から作る（初回は直近 24 時間だけ）。同じスレッドの続報は同じノートに足す。元が全部閉じたら「完了」。方向性は 7 日選ばれなければ外す。フィードの「出来事」の一覧には 14 日だけ出る | 消さない |
+| 提案ノート | `<Vault>/agent/ideas/` | 出来事で「提案を作る」を押すとハブの Copilot に依頼し、検証できたら同じ分のうちに作る。24 時間結果が無ければ「失敗」 | 消さない（採否で状態だけ変わる） |
+| 原文の写し | `<Vault>/llm-wiki/sources/<source>/<チャンネル>/<年月>/` | 許可したチャンネルだけ 30 分ごとに 1 スレッド 1 ノートで写す。本文が変わった投稿は差し替え、`removed` の投稿は本文を除く | 消さない。inbox から投稿が消えても写しは残る |
+| 通知のフィードノート | `<Vault>/agent/feed/<年月>/` | ハブの `.goalie/feed-inbox/` の JSON（期限・通知・結果）から 1 回だけ作る | ノートも JSON も消さない |
+| ハブの台帳 | `hub/.goalie/` | 出来事（`feed-events.json`）、再発の事実（`feed-recurrence.json`）、判定済みの本文（`discovery/intake-marks.json`）、削除した投稿（`knowledge-archive.json`） | 完了した出来事は完了から 30 日で外す（見送りは残す）。再発の事実は 30 日。判定済みの本文は新しい 5000 件まで。削除した投稿の記録は消さない |
+
+- 出来事が台帳から外れた後に同じ投稿がまた開くと、古いノートは戻さず新しい出来事ノートを作ります。
+- 取り込みが印の付いた投稿を書き直しても、本文が同じなら印は残ります。元に担当や期限が書かれたら、その欄は元の値を使います。本文が変わった投稿は印を外し、新しい本文として次の印付けで判定し直します。
+
+チャネル別の取り込み DAG は雛形のみです。Teams・メール・Jira の取得アダプタは未実装です。Microsoft 365 の情報は Power Automate と SharePoint を経由し、PC に同期したファイルだけを読む設計です。[実装範囲と今後の設計](../../plans/2026-12-09-information-intake-discovery-design.md)
+
+## Obsidian で見る・決める
+
+フィード（起きたことの時系列）とアイデア（提案の一覧と採否）、依頼・相談の投入を Obsidian アプリで行う。提案 1 件をノート 1 枚にし、状態は frontmatter、人の判定は決まった欄に書く。毎分の Dagu から goalie が Vault を読み書きし、判定を取り込む。Teams は通知とクイック承認の口になり、どちらで判定しても同じ採否台帳に記録する。ノートは vault 内の `agent/` に置き、ナレッジの `llm-wiki/` とは分ける。実機の Obsidian での表示と操作は未検証。 [手順](../../../tools/goalie/README.md#ローカル-vault-で判定依頼相談する) · [Obsidian フロントエンドの設計](obsidian-frontend.md)
 
 ## Canvas で定型業務を設計する（設計段階）
 
@@ -84,8 +119,9 @@ C:/work/
   knowledge/                    ナレッジの正本
   knowledge.knowledge-index/    知識ストア CLI の再構築可能な索引
   knowledge.ltm-index/          ltm-use の再構築可能な索引
-  info-intake/                  生データの投入先（設計段階）
-  info-store/                   正規化データの保存先（設計段階）
+  hub/.goalie/intake.json       情報インテークのルート設定
+  hub/.goalie/discovery/        索引・処理済みの状態
+  info-intake/                  Markdown の保存先（Vault 未設定時の既定）
 C:/Users/you/Example Org/Muse/
   inbox/                        <request_id>.json
   proposal-inbox/               <decision_id>.decision.json
@@ -280,7 +316,7 @@ python -B tools/goalie/goalie.py doctor --dir "<ハブ>"
 python -B tools/goalie/goalie.py e2e --dir "<ハブ>"
 ```
 
-`doctor` は Dagu の PATH・DAG と change-watch 設定の参照先、同期フォルダ、宛先表、生成プロンプトとの差分、作法フック、実行ユーザーのアクセス権、エンジン設定と Kiro クレジット台帳を点検する。終了コードは合格が 0、指摘ありが 1。各指摘に対処を表示する。OneDrive の実同期、Copilot アプリ内のプロンプト貼り付けとプラグイン有効化、Kiro の実残量は実機で確認する。
+`doctor` は Dagu の PATH・DAG と change-watch 設定の参照先、同期フォルダ、宛先表、生成プロンプトとの差分、作法フック、実行ユーザーのアクセス権、エンジン設定と Kiro クレジット台帳を点検する。終了コードは合格が 0、指摘ありが 1。各指摘に対処を表示する。同期先が仮の場所のままで、`mode` か `gitlab_project` を持つ宛先も無いときは、Teams を使っていないものとして Teams 用の宛先を点検せず「未使用」と表示する。OneDrive の実同期、Copilot アプリ内のプロンプト貼り付けとプラグイン有効化、Kiro の実残量は実機で確認する。
 
 #### テストイベントの経路追跡
 
@@ -326,7 +362,7 @@ Power Automate では同期 outbox のファイル作成をトリガーに、末
 python -B tools/goalie/goalie.py drift --dir "<ハブ>"
 ```
 
-対象は change-watch 設定、Dagu YAML（依頼の巡回・候補の収集）、Copilot 自動実行のプロンプト、作法フックのプラグイン一式、`targets.json`。ファイルごとに状態と対処を表示し、内容に違いがあれば差分（`-` が現在、`+` がウィザードの生成物）を添える。
+対象は change-watch 設定、Dagu YAML（依頼の巡回・候補の収集・印付け・原文の保管）、Copilot 自動実行のプロンプト、作法フックのプラグイン一式、`targets.json`、出来事のフィードの設定（ウィザードで選んだ場合。`obsidian.json` の `feed.intake` と `policy.json` の `info_intake.harvest` が選択と違えば「手編集」）。ファイルごとに状態と対処を表示し、内容に違いがあれば差分（`-` が現在、`+` がウィザードの生成物）を添える。
 
 | 状態 | 意味 |
 | --- | --- |
@@ -349,7 +385,7 @@ python -B tools/goalie/goalie.py backup --dir "<ハブ>"
 python -B tools/goalie/goalie.py restore --dir "<ハブ>" --input "<zip>"
 ```
 
-控えるもの: `targets.json`、ウィザードの記録、ハブと業務係の `policy.json`、Copilot 自動実行のプロンプト、Dagu YAML、change-watch 設定、作法フックのプロファイルとプラグイン一式、Copilot と Kiro のスキル設定。
+控えるもの: `targets.json`、ウィザードの記録、ハブと業務係の `policy.json`、ハブの `.goalie/obsidian.json`（Obsidian の接続とフィードの設定）、Copilot 自動実行のプロンプト、Dagu YAML、change-watch 設定、作法フックのプロファイルとプラグイン一式、Copilot と Kiro のスキル設定。
 
 含めないもの: 待ち行列と結果、提出台帳、Kiro クレジット台帳、ルーティング索引、成果物、ログ、秘密情報。JSON ではトークン・パスワード・API キーなどの名前の項目を取り除いて控える。認証情報付き URL や既知の形式のトークンなど、値から検出できる秘密情報も除去し、該当項目名を表示する。YAML とテキストでは、そうした項目に値が直接書かれていればファイルごと控えから外す（`${GITLAB_TOKEN}` のような環境変数の参照は控える）。
 

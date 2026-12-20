@@ -1,13 +1,14 @@
 "use strict";
 
 const api = window.clipit;
+const inTextWindow = api.editor === true;
 const byId = (id) => document.getElementById(id);
 const VIEW_NAMES = {
   history: "クリップボード", paint: "ペイント", notes: "メモ",
   calc: "電卓・集計", tools: "データ生成・変換", "edit-text": "テキストを編集", settings: "設定", compare: "2件を比べる",
   "bug-report": "不具合報告の下書き",
 };
-const POPOVERS = ["workspaces", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
+const POPOVERS = ["history-status-full", "workspaces", "minimal-actions", "filters", "clean-menu", "prompt-menu", "quick-formats", "clip-more"];
 const historyList = byId("clips");
 const details = byId("details");
 const preview = byId("preview");
@@ -15,6 +16,7 @@ const tags = byId("tags");
 const tagForm = byId("tag-form");
 const canvas = byId("canvas");
 const paint = canvas.getContext("2d");
+POPOVERS.push("calc-functions", "text-editor-more");
 let clips = [];
 let notes = [];
 let prompts = [];
@@ -26,6 +28,8 @@ let lastEdit = JSON.parse(localStorage.getItem("last-edit") ?? "null");
 let editingId = null;
 let savingNotes = false;
 let activeView = "history";
+let historyMode = "normal";
+let savingHistoryMode = false;
 let backView = "history";
 let tools = [];
 let tool = null;
@@ -52,9 +56,26 @@ let calcRun = 0;
 let lastAnswer = null;
 const mathTape = [];
 const running = new Set();
+// A card picked with a click or the arrow keys goes on the clipboard, so that Ctrl+V pastes it in any app.
+const selectionCopy = createSelectionCopy(async (id) => {
+  // Only the card still selected, and not while several are picked.
+  if (id !== selectedId || picked.length) return;
+  try {
+    if ((await request(api.copyClip(id)))?.copied) status(`コピーしました。${/Mac/.test(navigator.platform) ? "⌘V" : "Ctrl+V"} で貼り付けられます。`);
+  } catch (error) {
+    status(error.message);
+  }
+});
+// Switching to another app right after the arrow keys still takes the card along.
+window.addEventListener("blur", () => { void selectionCopy.flush(); });
 
 function status(message) {
   byId("status").textContent = message;
+  const button = byId("history-status-button");
+  button.textContent = byId("history-status-full").textContent = message;
+  button.title = message;
+  button.hidden = !message;
+  if (!message) closePopover("history-status-full");
 }
 
 async function request(response) {
@@ -66,6 +87,8 @@ async function request(response) {
 function perform(action) {
   return async (event) => {
     event?.preventDefault();
+    // A paste or an edit puts its own result on the clipboard; a card copied later would replace it.
+    selectionCopy.cancel();
     try {
       await action(event);
     } catch (error) {
@@ -82,11 +105,22 @@ function closePopover(id) {
 for (const id of POPOVERS) {
   byId(id).addEventListener("click", (event) => {
     // Removing a prompt leaves the menu open; every other button finishes the job.
-    if (event.target.closest("button:not(.remove-prompt)")) closePopover(id);
+    const button = event.target.closest("button:not(.remove-prompt)");
+    if (button && !(id === "minimal-actions" && button.hasAttribute("popovertarget"))) closePopover(id);
   }, { capture: true });
 }
 
+function cancelAutoHide() {
+  if (inTextWindow) return;
+  // A request can be interrupted by window teardown; this is not a user-facing operation.
+  void api.cancelAutoHide().catch(() => {});
+}
+for (const event of ["pointerdown", "keydown", "wheel", "click"]) {
+  window.addEventListener(event, cancelAutoHide, { capture: true, passive: true });
+}
+
 function selectView(id, back = "history", focus = true) {
+  if (id !== "history") cancelAutoHide();
   for (const popover of POPOVERS) closePopover(popover);
   if (activeView === "bug-report" && id !== "bug-report") byId("report-body").value = "";
   activeView = id;
@@ -108,12 +142,13 @@ function selectView(id, back = "history", focus = true) {
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== panel;
   byId("view-title").textContent = VIEW_NAMES[id];
   byId("back").hidden = history;
-  byId("workspaces-button").hidden = !history;
+  byId("workspaces-button").hidden = byId("history-mode").hidden = !history;
   byId("back").title = VIEW_NAMES[back] + "に戻る（Esc）";
   byId("tools").classList.toggle("text-editor", editing);
   byId("tool-picker").hidden = byId("tool-list").hidden = editing;
   byId("text-editor-actions").hidden = !editing;
   document.body.dataset.view = id;
+  placePanelControls();
   if (panel === "tools") scheduleTool(0);
   byId("main").scrollTop = 0;
   updatePanelSize();
@@ -124,28 +159,190 @@ function selectView(id, back = "history", focus = true) {
 }
 
 function updatePanelSize() {
+  if (inTextWindow) return;
   // The calculator needs less room than the table statistics and the other tools.
-  const size = activeView === "history" ? (details.hidden ? "compact" : "expanded") :
+  const size = activeView === "history" ? (details.hidden ? (historyMode === "minimal" ? "minimal" : "compact") : "expanded") :
     activeView === "settings" ? "compact" : activeView === "calc" && byId("table-stats").hidden ? "medium" : "expanded";
   void perform(() => request(api.setExpanded(size)))();
 }
 
-byId("back").onclick = () => selectView(backView);
+// Move the same buttons, not copies, so the available actions and handlers stay in sync.
+const minimalActions = byId("minimal-actions");
+const actionAnchors = [
+  ...byId("quick-actions").querySelectorAll(":scope > button:not(#paste-clip, #edit-clip, #clip-more-button, #minimal-actions-button)"),
+  ...byId("clip-more").querySelectorAll(":scope > button"),
+].map((button) => {
+  const anchor = document.createComment("action position");
+  button.before(anchor);
+  return { anchor, button };
+});
+
+// Keep one set of controls and their event handlers across both layouts.
+const minimalPanelControls = byId("minimal-panel-controls");
+const panelControlAnchors = ["panel-drag", "workspaces-button", "workspaces", "history-mode", "keep-open", "hide"].map((id) => {
+  const control = byId(id);
+  const anchor = document.createComment("panel control position");
+  control.before(anchor);
+  return { control, anchor };
+});
+
+function placePanelControls() {
+  const minimal = activeView === "history" && historyMode === "minimal";
+  if (minimal === !minimalPanelControls.hidden) return;
+  const focused = document.activeElement;
+  minimalPanelControls.hidden = !minimal;
+  for (const { control, anchor } of panelControlAnchors) {
+    if (minimal) minimalPanelControls.append(control);
+    else anchor.after(control);
+    if (control === focused) control.focus({ preventScroll: true });
+  }
+}
+
+function showHistoryMode(mode) {
+  historyMode = mode;
+  const minimal = mode === "minimal";
+  document.body.dataset.historyMode = mode;
+  byId("history-mode").ariaPressed = String(minimal);
+  byId("history-mode").textContent = minimal ? "通常" : "最小";
+  byId("history-mode").setAttribute("aria-label", minimal ? "通常表示に戻す" : "最小表示");
+  byId("history-mode").title = minimal ? "クリップボード一覧を通常の大きさに戻す" : "クリップボード一覧だけを小さく表示";
+  for (const id of ["history-status-full", "workspaces", "minimal-actions", "clip-more", "quick-formats", "clean-menu", "prompt-menu"]) closePopover(id);
+  placePanelControls();
+  for (const { anchor, button } of actionAnchors) {
+    if (minimal) minimalActions.append(button);
+    else anchor.after(button);
+  }
+  updateActions();
+  if (activeView === "history") updatePanelSize();
+}
+
+byId("history-mode").onclick = perform(async () => {
+  if (savingHistoryMode) return;
+  savingHistoryMode = true;
+  try {
+    const mode = await request(api.saveHistoryMode(historyMode === "minimal" ? "normal" : "minimal"));
+    showHistoryMode(mode);
+  } finally {
+    savingHistoryMode = false;
+  }
+});
+
+function goBack() {
+  if (inTextWindow && activeView === "edit-text") return perform(() => request(api.hide()))();
+  selectView(backView);
+}
+byId("back").onclick = goBack;
 for (const button of byId("workspaces").querySelectorAll("button[data-view]")) {
   button.onclick = () => button.dataset.view === "tools" ? openTools() : selectView(button.dataset.view);
 }
 
-byId("hide").onclick = perform(() => request(api.hide()));
+// Closing the panel right after the arrow keys still copies the card they reached.
+const hidePanel = (event) => {
+  const copied = selectionCopy.flush();
+  return perform(async () => {
+    await copied;
+    await request(api.hide());
+  })(event);
+};
+byId("hide").onclick = hidePanel;
 byId("expire-days").onchange = perform(async () => {
   const days = Number(byId("expire-days").value);
   await request(api.saveExpireDays(days));
   status(days ? `コピーから${days}日で自動削除します。` : "コピーを自動削除しません。");
 });
+byId("on-copy").onchange = perform(async () => {
+  const value = byId("on-copy").value;
+  await request(api.saveOnCopy(value));
+  status({
+    none: "コピーしてもパネルは開きません。",
+    show: "コピーするとパネルを前面に表示します。",
+    edit: "コピーすると編集画面まで開きます。",
+  }[value]);
+});
+
+byId("auto-hide").onchange = perform(async () => {
+  const seconds = Number(byId("auto-hide").value);
+  await request(api.saveAutoHideSeconds(seconds));
+  status(seconds ? `自動で開いた一覧は、操作しなければ${seconds}秒で隠れます。` : "自動で開いた一覧を時間では隠しません。");
+});
+
+const MAC = /Mac/.test(navigator.platform);
+const shortcutFields = [...document.querySelectorAll("#shortcut-keys .shortcut")];
+let shortcuts = {};
+function showShortcuts() {
+  for (const field of shortcutFields) field.value = shortcutLabel(shortcuts[field.dataset.action], MAC);
+  for (const button of document.querySelectorAll("#shortcut-keys .clear-shortcut")) {
+    button.hidden = !shortcuts[button.dataset.action];
+  }
+  // Folded away until a key is assigned.
+  if (Object.keys(shortcuts).length) byId("shortcut-settings").open = true;
+}
+for (const field of shortcutFields) {
+  // The assigned keys would otherwise run their actions instead of reaching this field.
+  field.onfocus = () => { void perform(() => request(api.pauseShortcuts(true)))(); };
+  field.onblur = () => { void perform(() => request(api.pauseShortcuts(false)))(); };
+  field.onkeydown = (event) => {
+    if (event.key === "Tab" || event.isComposing) return;
+    if (event.key === "Escape") {
+      // Stops waiting for a key and stays on the settings, instead of leaving them.
+      event.preventDefault();
+      event.stopPropagation();
+      field.blur();
+      return;
+    }
+    event.preventDefault();
+    if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) return;
+    const clearing = ["Backspace", "Delete"].includes(event.key) &&
+      !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+    const accelerator = clearing ? null : keyToAccelerator(event);
+    if (!clearing && !accelerator) {
+      status("Ctrl か Alt と一緒に押してください（F1〜F12 は単独でも使えます）。");
+      return;
+    }
+    void saveShortcut(field.dataset.action, accelerator);
+  };
+}
+for (const button of document.querySelectorAll("#shortcut-keys .clear-shortcut")) {
+  button.onclick = () => void saveShortcut(button.dataset.action, null);
+}
+function saveShortcut(action, accelerator) {
+  return perform(async () => {
+    await request(api.saveShortcut(action, accelerator));
+    shortcuts = { ...shortcuts, [action]: accelerator ?? undefined };
+    if (!accelerator) delete shortcuts[action];
+    showShortcuts();
+    status(accelerator ? `${shortcutLabel(accelerator, MAC)} を登録しました。` : "キーを解除しました。");
+  })();
+}
+
+// A key assigned in the settings, or a copy when the settings say to open its edit screen.
+async function runPanelAction({ action, fromCopy }) {
+  await refreshed();
+  // A copy never takes over a screen in use, such as text being edited.
+  if (fromCopy && activeView !== "history") return;
+  if (action === "generate") return openTools();
+  if (activeView !== "history") selectView("history");
+  const clip = selectedClip();
+  if (action === "edit") {
+    if (clip?.kind === "text" || clip?.kind === "image" || clip?.fileType === "image") return editClip(clip);
+    if (!fromCopy) status("編集できるのはテキストと画像のコピーです。");
+    return;
+  }
+  if (action === "convert") {
+    const button = byId("formats-button");
+    if (clip?.kind !== "text" || button.hidden || button.disabled) return status("変換できるのはテキストのコピーです。");
+    button.click();
+  }
+}
 
 const keepOpen = byId("keep-open");
+function showKeepOpen(value) {
+  keepOpen.setAttribute("aria-pressed", value === true);
+  keepOpen.title = value === true ? "表示の固定を解除" : "表示を固定";
+}
 keepOpen.onclick = perform(async () => {
   const value = await request(api.setKeepOpen(keepOpen.getAttribute("aria-pressed") !== "true"));
-  keepOpen.setAttribute("aria-pressed", value);
+  showKeepOpen(value);
 });
 function showDetails(show) {
   details.hidden = !show;
@@ -161,11 +358,11 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229 &&
       !document.querySelector(":popover-open")) {
     event.preventDefault();
-    if (activeView !== "history") selectView(backView);
+    if (activeView !== "history") void goBack();
     else if (picked.length) {
       picked = [];
       selectClip(selectedId);
-    } else void perform(() => request(api.hide()))();
+    } else void hidePanel();
   }
 });
 
@@ -188,6 +385,10 @@ const thumbnails = new IntersectionObserver((entries) => {
 
 function selectedClip() {
   return visibleClips.find((clip) => clip.id === selectedId);
+}
+
+function pickedImages() {
+  return picked.length === 2 && pickKind(clips.find((clip) => clip.id === picked[0])) === "image";
 }
 
 function pickedTexts() {
@@ -216,34 +417,51 @@ function fileName(path) {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || path;
 }
 
+const STEP_DONE = { link: "追跡用のパラメーターを外しました。", links: "リンクを抜き出しました。", errors: "エラー行を抜き出しました。" };
+let lastStep = { text: null, step: null };
+
+// Looking through a long log on every redraw would slow the list, so the last answer is kept.
+function extractedStep(text) {
+  if (lastStep.text !== text) lastStep = { text, step: extractOneStep(text) };
+  return lastStep.step;
+}
+
 function updateActions() {
   const clip = selectedClip();
   const several = picked.length > 0;
+  const pair = pickedImages();
   byId("quick-actions").hidden = !clip && !several;
   const isText = clip?.kind === "text" && !several;
   const isFile = clip?.kind === "file" && !several;
   // A copied image file offers what a copied image does.
   const isImage = (clip?.kind === "image" || (isFile && clip.fileType === "image")) && !several;
-  byId("paste-clip").textContent = several ? `${picked.length}件を貼り付け` : "貼り付け";
+  const primary = byId("paste-clip");
+  primary.textContent = pair ? "並べてコピー" : several ? `${picked.length}件を貼り付け` : "貼り付け";
+  primary.title = pair ? "1枚目を左（前）、2枚目を右（後）に並べてコピー（Enter）" :
+    "選択中のコピーを貼り付け（Enter）。Ctrl/⌘+クリックで複数選択";
+  primary.disabled = pair && running.has("image-pair");
   byId("edit-clip").hidden = several || (isFile && !isImage);
   byId("clip-more-button").hidden = several;
-  for (const id of ["clean-button", "prompt-button"]) byId(id).hidden = !isText && !several;
+  for (const id of ["clean-button", "prompt-button"]) byId(id).hidden = !isText && (!several || pair);
   for (const id of ["translate", "quick-note", "formats-button"]) byId(id).hidden = !isText;
-  for (const id of ["ocr", "open-paint"]) byId(id).hidden = !isImage;
+  byId("forget").hidden = !isText || !clip.secret;
+  for (const id of ["forget", "qr", "trim"]) byId(id).disabled = running.has(id);
+  for (const id of ["qr", "trim", "ocr", "open-paint"]) byId(id).hidden = !isImage;
   byId("paste-path").hidden = !isImage && !isFile;
   byId("open-file").hidden = !isFile || clip.fileType === "program";
   byId("read-file").hidden = !isFile || clip.fileType !== "text";
-  byId("show-file").hidden = !isFile;
+  byId("show-file").hidden = byId("copy-file-name").hidden = !isFile;
   byId("quick-note").disabled = byId("editor-note").disabled = savingNotes;
   byId("formats-button").disabled = !byId("output-format").options.length;
-  byId("paste-in-order").hidden = !several;
-  byId("compare-clips").hidden = picked.length !== 2;
-  byId("report-selected").hidden = !several;
+  byId("paste-in-order").hidden = !several || pair;
+  byId("compare-clips").hidden = picked.length !== 2 || pair;
+  byId("report-selected").hidden = !several || pair;
   byId("report-clip").hidden = !isText;
   byId("paste-items").hidden = !isText || !/\S[ ]*[\t\r\n]+[ ]*\S/.test(clip.text);
+  const link = isText && cleanLink(clip.text);
   const compactJson = isText && isCompactJson(clip.text);
   // A JSON object also reads as a one-row table, whose statistics are of no use.
-  const data = mathContext?.clip.id === clip?.id && !(compactJson && clip.text.trim().startsWith("{")) ?
+  const data = !link && mathContext?.clip.id === clip?.id && !(compactJson && clip.text.trim().startsWith("{")) ?
     mathContext?.data : null;
   const quickCalc = byId("quick-calc");
   quickCalc.hidden = !isText || !data;
@@ -255,18 +473,32 @@ function updateActions() {
   quickMath.textContent = (data?.kind === "table" ? "合計" : "答え") + "をコピー";
   quickMath.title = value == null ? "" : String(value);
   // At most one of calculation, path, link, JSON and Markdown is offered.
-  const path = isText && !data ? convertPaths(clip.text) : isFile ? convertPaths(clip.path) : null;
+  const path = isText && !data && !link ? convertPaths(clip.text) : isFile ? convertPaths(clip.path) : null;
+  // Lines picked out of a log or a page come only where none of the actions above fits, so a table
+  // with a status column keeps its statistics and a JSON or formatted copy keeps its own button.
+  const step = link ? { kind: "link", text: link, label: "きれいなリンクを貼る" } :
+    isText && !data && !path && !compactJson && !clip.hasHtml ? extractedStep(clip.text) : null;
+  const quick = byId("quick-text");
+  quick.hidden = !step;
+  quick.textContent = step ? step.label : "";
+  quick.onclick = step ? perform(() => editOrPaste({ converted: step.text }, STEP_DONE[step.kind])) : null;
   byId("convert-path").hidden = !path;
   byId("convert-path").textContent = path ? path.target + "のパスにする" : "";
-  byId("open-link").hidden = !isText || Boolean(data) || !isLink(clip.text);
+  byId("open-link").hidden = !isText || Boolean(step) || Boolean(data) || !isLink(clip.text);
   byId("open-link").title = byId("open-link").hidden ? "" : clip.text.trim();
-  byId("format-json").hidden = !isText || Boolean(data) || !compactJson;
-  byId("to-markdown").hidden = !isText || !clip.hasHtml || Boolean(data) || Boolean(path) || !byId("open-link").hidden || !byId("format-json").hidden;
+  byId("format-json").hidden = !isText || Boolean(step) || Boolean(data) || !compactJson;
+  byId("to-markdown").hidden = !isText || Boolean(step) || !clip.hasHtml || Boolean(data) || Boolean(path) || !byId("open-link").hidden || !byId("format-json").hidden;
   byId("edit-tags").disabled = byId("pin").disabled = byId("delete-clip").disabled = !clip;
   byId("pin").textContent = clip?.pinned ? "ピン解除" : "ピン留め";
   byId("translate").disabled = clip?.kind !== "text" || running.has("translate");
   byId("ocr").disabled = !isImage || running.has("ocr");
   byId("open-paint").disabled = !isImage;
+  byId("minimal-actions-button").hidden = historyMode !== "minimal" ||
+    !actionAnchors.some(({ button, anchor }) => !button.hidden && !(several && anchor.parentElement === byId("clip-more")));
+  for (const { button, anchor } of actionAnchors) {
+    button.toggleAttribute("data-minimal-unavailable", historyMode === "minimal" &&
+      several && anchor.parentElement === byId("clip-more"));
+  }
 }
 
 function closeTags() {
@@ -285,7 +517,7 @@ function selectClip(id, scroll = false, explicit = false) {
     const order = picked.indexOf(row.dataset.id) + 1;
     const selected = picked.length ? order > 0 : row.dataset.id === id;
     const heading = row.firstElementChild;
-    if (order) heading.dataset.pick = order;
+    if (order) heading.dataset.pick = pickedImages() ? (order === 1 ? "1 前" : "2 後") : order;
     else delete heading.dataset.pick;
     row.setAttribute("aria-selected", selected);
     if (row.dataset.id === id && scroll) row.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -296,7 +528,7 @@ function selectClip(id, scroll = false, explicit = false) {
   const clip = selectedClip();
   const previewKey = (clip?.kind === "image" || clip?.fileType === "image") && !picked.length ? clip.id : null;
   if (!details.hidden && (previewKey !== preview.dataset.image || !previewKey)) {
-    preview.textContent = picked.length ? pickedTexts().join("\n\n") : clip?.kind === "text" ? clip.text :
+    preview.textContent = picked.length ? (pickedImages() ? "1 前（左）・2 後（右）" : pickedTexts().join("\n\n")) : clip?.kind === "text" ? clip.text :
       clip?.kind === "file" && !previewKey ? clip.path : "";
     preview.dataset.image = previewKey ?? "";
     details.classList.toggle("image-details", Boolean(previewKey));
@@ -313,14 +545,23 @@ function selectClip(id, scroll = false, explicit = false) {
   if (clip && (changed || explicit)) void offerMath(clip, "選択したコピー", explicit);
 }
 
-// Ctrl+click starts from the selected text and adds or removes one at a time.
+// Ctrl/⌘+click starts from the selected card of the same kind.
 function togglePick(clip, scroll = false) {
-  if (clip.kind !== "text") return status("まとめて貼り付けられるのはテキストだけです。");
+  const kind = pickKind(clip);
+  if (!kind) return status("複数選べるのはテキストか画像です。");
   const current = selectedClip();
-  const ids = picked.length ? picked : current?.kind === "text" ? [current.id] : [];
+  if (picked.length && pickKind(clips.find(({ id }) => id === picked[0])) !== kind) {
+    return status("テキストと画像は別々に選んでください。");
+  }
+  const ids = picked.length ? picked : pickKind(current) === kind ? [current.id] : [];
+  if (kind === "image" && ids.length === 2 && !ids.includes(clip.id)) {
+    return status("並べる画像は2枚までです。入れ替えるには1枚を選択解除してください。");
+  }
+  selectionCopy.cancel();
   const next = ids.includes(clip.id) && ids.length > 1 ? ids.filter((id) => id !== clip.id) : [...new Set([...ids, clip.id])];
   picked = next.length > 1 ? next : [];
   selectClip(next.includes(clip.id) ? clip.id : next.at(-1), scroll);
+  if (kind === "image" && picked.length) status("1枚目が左（前）、2枚目が右（後）です。");
 }
 
 function renderHistory(preferredId = selectedId) {
@@ -337,6 +578,9 @@ function renderHistory(preferredId = selectedId) {
   visibleClips = searchClips(ordered, byId("search").value).filter((clip) =>
     !tags.value || clip.tags.includes(tags.value),
   ).sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+
+  // Both images must remain visible so the before/after badges match what will be copied.
+  if (pickedImages() && !picked.every((id) => visibleClips.some((clip) => clip.id === id))) picked = [];
 
   thumbnails.disconnect();
   historyList.replaceChildren();
@@ -384,11 +628,18 @@ function renderHistory(preferredId = selectedId) {
       else {
         picked = [];
         selectClip(clip.id, false, true);
+        void selectionCopy.now(clip.id);
       }
       historyList.focus({ preventScroll: true });
     };
-    row.title = clip.kind === "file" ? clip.path : "ダブルクリックで編集";
-    row.ondblclick = perform((event) => event.ctrlKey || event.metaKey ? undefined : editClip(clip));
+    const folder = clip.kind === "file" && clip.fileType === "folder";
+    row.title = folder ? clip.path + "\nダブルクリックでフォルダを開く" :
+      clip.kind === "file" ? clip.path : "ダブルクリックで編集";
+    row.ondblclick = perform((event) => {
+      if (event.ctrlKey || event.metaKey) return;
+      if (folder) return request(api.openFolder(clip.id));
+      return editClip(clip);
+    });
     historyList.append(row);
   }
   const id = visibleClips.find((clip) => clip.id === preferredId)?.id ?? visibleClips[0]?.id ?? null;
@@ -411,7 +662,7 @@ historyList.addEventListener("wheel", (event) => {
 
 function performHistoryKey(event) {
   if (event.isComposing || event.keyCode === 229 || event.altKey) return;
-  const hasText = picked.length > 0 || selectedClip()?.kind === "text";
+  const hasText = !pickedImages() && (picked.length > 0 || selectedClip()?.kind === "text");
   if (event.ctrlKey || event.metaKey) {
     if (event.key === "Enter" && !event.shiftKey && hasText) void perform(repeatEdit)(event);
     return;
@@ -423,6 +674,13 @@ function performHistoryKey(event) {
     if (step) event.preventDefault();
     if (step && next) togglePick(next, true);
     return;
+  }
+  if (event.key === "Enter" && event.currentTarget === byId("search")) {
+    const command = parseGenerateCommand(event.currentTarget.value);
+    if (command) {
+      void perform(() => pasteOnce("generate", command))(event);
+      return;
+    }
   }
   if (event.key === "F2" && selectedId && !picked.length) {
     void perform(() => editClip(selectedClip()))(event);
@@ -441,6 +699,7 @@ function performHistoryKey(event) {
   const current = visibleClips.findIndex((clip) => clip.id === selectedId);
   const index = Math.max(0, Math.min(visibleClips.length - 1, current + step));
   selectClip(visibleClips[index].id, true, true);
+  selectionCopy.later(selectedId);
 }
 
 byId("edit-tags").onclick = () => {
@@ -473,6 +732,13 @@ byId("convert-path").onclick = perform(() => {
 byId("paste-path").onclick = perform(async () =>
   editOrPaste({ converted: await request(api.getImagePath(selectedId)) }, "パスにしました。"));
 byId("open-file").onclick = perform(() => request(api.openFile(selectedId)));
+byId("copy-file-name").onclick = perform(async () => {
+  const clip = selectedClip();
+  if (!clip || clip.kind !== "file" || picked.length) return;
+  await request(api.copyFileName(clip.id));
+  closePopover("clip-more");
+  status("名前をコピーしました。");
+});
 byId("show-file").onclick = perform(() => request(api.showFile(selectedId)));
 byId("read-file").onclick = perform(async () => {
   const clip = await request(api.readFile(selectedId));
@@ -588,8 +854,35 @@ function compareClips() {
   selectView("compare");
 }
 
-function pasteSelected() {
-  return picked.length ? editOrPaste({}) : request(api.paste(selectedId));
+async function pasteSelected() {
+  if (pickedImages()) {
+    if (running.has("image-pair")) return;
+    const ids = picked.slice();
+    running.add("image-pair");
+    updateActions();
+    try {
+      const images = await Promise.all(ids.map(async (id) => {
+        const image = new Image();
+        image.src = await imageSource(id);
+        try { await image.decode(); }
+        catch { throw new Error("画像を読み込めませんでした。"); }
+        return image;
+      }));
+      // Do not copy a stale pair if the selection changed while the images were loading.
+      if (!ids.every((id, index) => picked[index] === id)) return;
+      const output = document.createElement("canvas");
+      drawImagePair(output, images);
+      await request(api.copyImagePair(ids, output.toDataURL("image/png").split(",")[1]));
+      status(`画像を並べてコピーしました。${/Mac/.test(navigator.platform) ? "⌘V" : "Ctrl+V"} で貼り付けられます。`);
+    } finally {
+      running.delete("image-pair");
+      updateActions();
+    }
+    return;
+  }
+  if (picked.length) return editOrPaste({});
+  const result = await request(api.paste(selectedId));
+  if (result?.copiedOnly) status(result.message);
 }
 
 function repeatEdit() {
@@ -647,6 +940,7 @@ async function editOrPaste(options, message) {
   picked = [];
   selectClip(selectedId);
   if (!result) return;
+  if (result.copiedOnly) return status(result.message);
   byId("search").value = "";
   tags.value = "";
   await refresh(result.id);
@@ -663,7 +957,7 @@ async function copyResult(text) {
   const clip = await request(api.copyOutput(text));
   // A value copied in the calculator must not replace what the calculator shows.
   if (activeView === "calc") lastMathClip = clip.id;
-  await refresh(clip.id);
+  if (!inTextWindow) await refresh(clip.id);
 }
 
 function renderPrompts() {
@@ -675,7 +969,7 @@ function renderPrompts() {
     use.title = prompt.text;
     const position = document.createElement("span");
     position.className = "prompt-position";
-    position.textContent = prompt.position === "before" ? "前" : "後";
+    position.textContent = { before: "前", after: "後", lines: "行", "line-ends": "末" }[prompt.position];
     use.append(position, prompt.text);
     use.onclick = perform(() => editOrPaste({ prompt }));
     const remove = document.createElement("button");
@@ -684,20 +978,30 @@ function renderPrompts() {
     remove.textContent = "×";
     remove.title = "定型文から削除";
     remove.setAttribute("aria-label", `「${prompt.text}」を定型文から削除`);
-    remove.onclick = perform(() => request(api.savePrompts(prompts.filter((item) => item !== prompt))));
+    remove.onclick = perform(() => savePrompts(prompts.filter((item) => item !== prompt)));
     row.append(use, remove);
     return row;
   }));
   markRepeat();
 }
 
+async function savePrompts(next) {
+  const saved = await request(api.savePrompts(next));
+  if (inTextWindow) {
+    prompts = saved;
+    renderPrompts();
+  }
+}
+
 // A new prompt is used at once and stays in the list for next time.
 byId("prompt-form").onsubmit = perform(async (event) => {
   const input = byId("prompt-input");
-  const prompt = { text: input.value.trim(), position: event.submitter?.value ?? "before" };
-  if (!prompt.text) return input.focus();
+  const position = event.submitter?.value ?? "before";
+  // A line start such as "> " or an end such as " \\" keeps its space.
+  const prompt = { text: ["lines", "line-ends"].includes(position) ? input.value : input.value.trim(), position };
+  if (!prompt.text.trim()) return input.focus();
   if (!prompts.some(({ text, position }) => text === prompt.text && position === prompt.position)) {
-    await request(api.savePrompts([...prompts, prompt]));
+    await savePrompts([...prompts, prompt]);
   }
   input.value = "";
   closePopover("prompt-menu");
@@ -707,7 +1011,12 @@ byId("prompt-form").onsubmit = perform(async (event) => {
 async function editClip(clip) {
   if (clip?.kind === "image" || clip?.fileType === "image") return request(api.annotate(clip.id));
   if (clip?.kind !== "text") return;
-  byId("stdin").value = clip.text;
+  if (await request(api.openTextEditor(clip.id))) return;
+  showTextDraft(clip.text);
+}
+
+function showTextDraft(text) {
+  byId("stdin").value = text;
   byId("output-format").value = "raw";
   toolClip = undefined;
   selectView("edit-text");
@@ -740,7 +1049,8 @@ byId("quick-math-copy").onclick = perform(async () => {
 async function addToNotes(text, message) {
   const value = text?.trim();
   if (!value || savingNotes) return;
-  await saveNotes([...notes, { text: value, checked: false }]);
+  if (inTextWindow) await request(api.addNote(value));
+  else await saveNotes([...notes, { text: value, checked: false }]);
   status(message);
 }
 
@@ -758,8 +1068,25 @@ async function saveText(text, message, reveal = false) {
     tags.value = "";
     selectView("history");
   }
-  await refresh(clip.id);
+  if (!inTextWindow) await refresh(clip.id);
   status(message);
+}
+
+async function pasteOnce(action, command) {
+  if (running.has(action)) return;
+  running.add(action);
+  updateActions();
+  try {
+    const result = await request(api.pasteOnce(action, selectedId, command));
+    if (result?.message) status(result.message);
+  } finally {
+    running.delete(action);
+    updateActions();
+  }
+}
+
+for (const action of ["forget", "qr", "trim"]) {
+  byId(action).onclick = perform(() => pasteOnce(action));
 }
 
 for (const [id, label] of [["translate", "翻訳"], ["ocr", "文字読み取り"]]) {
@@ -845,7 +1172,7 @@ async function openImageInPaint(id) {
 }
 
 byId("open-paint").onclick = perform(() => openImageInPaint(selectedId));
-api.onPaintRequested((id) => { void perform(() => openImageInPaint(id))(); });
+if (!inTextWindow) api.onPaintRequested((id) => { void perform(() => openImageInPaint(id))(); });
 clearPaint();
 
 function renderNotes() {
@@ -1127,12 +1454,33 @@ async function calculate(action) {
   if (!action) return;
   remember(expression, answer);
   // The calculator's own results must not come back as a new expression.
-  const clip = await request(api.copyNote(action === "equation" ? expression + " = " + answer : answer));
+  const text = action === "equation" ? expression + " = " + answer : answer;
+  const clip = await request(inTextWindow ? api.copyOutput(text) : api.copyNote(text));
   lastMathClip = clip.id;
   await refresh(clip.id);
   status((action === "equation" ? "式と答え" : "答え") + "をコピーしました。");
-  if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
+  if (!inTextWindow && keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
 }
+// The same catalog supplies the examples and the evaluator.
+for (const example of calcExamples) {
+  const button = document.createElement("button");
+  button.type = "button";
+  const code = document.createElement("code");
+  code.textContent = example.before + example.argument + example.after;
+  button.append(example.label + " ", code);
+  button.title = example.constant ? "式に挿入" : "選択部分（選択がなければ式全体）に適用。空欄なら例を入力";
+  button.onclick = perform(() => {
+    const field = byId("expression");
+    const result = applyCalcExample(example, field.value, field.selectionStart, field.selectionEnd);
+    if (result.expression.length > 500) return status("式は500文字以内にしてください。");
+    field.value = result.expression;
+    field.focus();
+    field.setSelectionRange(result.start, result.end);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  byId("calc-function-list").append(button);
+}
+
 byId("expression").oninput = perform(() => {
   mathEdited = true;
   return calculate(false);
@@ -1415,7 +1763,7 @@ byId("tool-form").onsubmit = perform(async () => {
   await copyResult(text);
   countUsage();
   status("貼り付け用にコピーしました。");
-  if (keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
+  if (!inTextWindow && keepOpen.getAttribute("aria-pressed") !== "true") await request(api.hide());
 });
 byId("tool-form").onkeydown = (event) => {
   if (!event.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -1498,9 +1846,9 @@ function openTools(fromClip = false) {
   renderToolList(!builtTable() && first?.kind === "generate" ? first : null);
 }
 
-async function loadTools() {
-  const result = await request(api.listTools());
-  tools = result.tools;
+async function loadTools(editorOptions) {
+  const result = editorOptions ?? await request(api.listTools());
+  tools = result.tools ?? [];
   if (result.reason) status(result.reason);
   byId("output-format").replaceChildren(...result.formats.map(({ id, label }) => new Option(label, id)));
   byId("clean-menu").replaceChildren(...result.cleaners.map(({ id, label, key }) => {
@@ -1535,20 +1883,37 @@ async function loadTools() {
 let preferredClip;
 let revealLatestPending = false;
 let seenCaptureVersion = 0;
-async function refresh(preferredId, revealLatest = false) {
+let refreshRun = Promise.resolve();
+// Settles once the list shows the latest state, including refreshes asked for meanwhile.
+function refreshed() {
+  return refreshRun;
+}
+function refresh(preferredId, revealLatest = false) {
+  if (inTextWindow) return Promise.resolve();
   if (preferredId) preferredClip = preferredId;
   if (revealLatest) revealLatestPending = true;
   refreshPending = true;
-  if (refreshing) return;
+  if (refreshing) return refreshRun;
   refreshing = true;
+  refreshRun = runRefresh();
+  return refreshRun;
+}
+async function runRefresh() {
   try {
     while (refreshPending) {
       refreshPending = false;
       const reveal = revealLatestPending;
       revealLatestPending = false;
       const state = await request(api.getState());
-      keepOpen.setAttribute("aria-pressed", state.keepOpen === true);
+      showKeepOpen(state.keepOpen);
       byId("expire-days").value = state.expireDays;
+      byId("on-copy").value = state.onCopy;
+      byId("auto-hide").value = state.autoHideSeconds;
+      byId("auto-hide-row").hidden = state.onCopy === "none";
+      if (JSON.stringify(state.shortcuts) !== JSON.stringify(shortcuts)) {
+        shortcuts = state.shortcuts;
+        showShortcuts();
+      }
       const capture = state.latestCapture;
       const isNewCapture = capture && capture.version > seenCaptureVersion;
       if (isNewCapture) seenCaptureVersion = capture.version;
@@ -1591,20 +1956,42 @@ function revealLatestCopies() {
 }
 
 byId("latest-clips").onclick = revealLatestCopies;
-updateActions();
-api.onClipsChanged(() => { void refresh(); });
-api.onPanelShown((reopening) => {
-  if (reopening && activeView === "bug-report") {
-    reportBody.focus({ preventScroll: true });
-    return;
-  }
-  if (reopening) {
-    picked = [];
-    selectView("history", "history", false);
-    if (!details.hidden) showDetails(false);
-    revealLatestCopies();
-  }
-  if (activeView === "history" && tagForm.hidden) byId("search").focus({ preventScroll: true });
-});
-void refresh();
-void perform(loadTools)();
+if (inTextWindow) {
+  document.body.classList.add("text-window");
+  byId("text-editor-more").append(byId("editor-calc"), byId("editor-note"), byId("save-tool"));
+  byId("text-editor-more-button").hidden = false;
+  byId("text-editor-more-button").before(byId("format-option"));
+  void perform(async () => {
+    const data = await request(api.loadEditor());
+    await loadTools(data);
+    prompts = data.prompts;
+    renderPrompts();
+    showTextDraft(data.text);
+  })();
+} else {
+  const modeButton = byId("history-mode");
+  modeButton.disabled = true;
+  void request(api.getHistoryMode()).then((mode) => {
+    if (mode === "minimal") showHistoryMode(mode);
+  }).catch((error) => status(error.message)).finally(() => { modeButton.disabled = false; });
+  updateActions();
+  api.onClipsChanged(() => { void refresh(); });
+  api.onPanelShown((reopening) => {
+    selectionCopy.cancel();
+    if (reopening && activeView === "bug-report") {
+      updatePanelSize();
+      reportBody.focus({ preventScroll: true });
+      return;
+    }
+    if (reopening) {
+      picked = [];
+      selectView("history", "history", false);
+      if (!details.hidden) showDetails(false);
+      revealLatestCopies();
+    }
+    if (activeView === "history" && tagForm.hidden) byId("search").focus({ preventScroll: true });
+  });
+  api.onAction((request) => { void perform(() => runPanelAction(request))(); });
+  void refresh();
+  void perform(loadTools)();
+}

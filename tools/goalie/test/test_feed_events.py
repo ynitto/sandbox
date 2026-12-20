@@ -1,0 +1,401 @@
+"""出来事のフィードと、選んだ出来事だけの提案の下書きを確かめる。Copilot は受け箱の結果で模擬する。"""
+import datetime as dt
+import json
+from pathlib import Path
+import unittest
+
+import test_obsidian_frontend as base_tests
+import discovery
+import feed_events as fe
+import goalie
+import intake
+import obsidian_frontend as ob
+import runner
+
+NOW = dt.datetime(2026, 12, 19, 10, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+
+
+class FeedTests(unittest.TestCase):
+    setUp = base_tests.VaultTests.setUp
+    save_policy = base_tests.VaultTests.save_policy
+
+    def prepare(self, *, policy=True, **feed):
+        base_tests.VaultTests.install(self)
+        self.inbox = self.base.parent / "inbox"
+        self.inbox.mkdir()
+        intake.write_root(self.ws, self.inbox)
+        config = ob.read(self.ws / ob.CONFIG)
+        config["feed"] = {"intake": True, "backfill_hours": 24 * 365, **feed}
+        ob.save(self.ws / ob.CONFIG, config)
+        if policy:
+            self.policy["discovery"]["collectors"]["info_intake"] = {"enabled": True, "harvest": False}
+            self.save_policy()
+
+    def item(self, external_id, body="本文です", **fields):
+        return intake.write_item(self.inbox, "teams/general", source="teams", external_id=external_id,
+                                 title=fields.pop("title", f"件名 {external_id}"), body=body, fields=fields)
+
+    def post(self, name, thread, body, updated="2026-12-19T09:00:00+09:00"):
+        path = self.inbox / "teams/general" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f'---\nsource: "teams"\nexternal_id: "{name}"\nthread_id: "{thread}"\ntitle: "{name}"\n'
+                        f'status: "open"\nupdated_at: "{updated}"\n---\n{body}\n', encoding="utf-8")
+        return path
+
+    def sync(self, now=None):
+        with goalie.locked(self.ws):
+            fe.sync(self.ws, goalie, self.base, ob.read(self.ws / ob.CONFIG), 0, now=now or NOW)
+            ob.ideas(self.ws, goalie, self.base, 0)
+            fe.link(self.ws, goalie, self.base, ob.read(self.ws / ob.CONFIG))
+
+    def events(self):
+        return sorted((self.base / "feed").rglob("*出来事*.md"))
+
+    def note(self, index=-1):
+        return ob.Note(self.events()[index])
+
+    def press(self, path, **fields):
+        note = ob.Note(path)
+        note.update({key: value for key, value in fields.items()})
+
+    def jobs(self):
+        return sorted((self.box / "pending").glob(f"*-{fe.LABEL}.md"))
+
+    def answer(self, job, line=None, status="ok", **prop):
+        job_id = job.stem
+        draft = runner.split_meta(job.read_text(encoding="utf-8"), strict=True)[1]
+        draft_id = json.loads(next(l for l in draft.splitlines() if l.startswith('{"draft_id"')))["draft_id"]
+        proposal = {"title": "見積りに返信する", "why": "金曜までの見積り依頼が届いている",
+                    "steps": ["過去の見積りを探す", "返信案を作る"], "done_when": "返信案が承認待ちになる",
+                    "size": "small", "risk": "readonly", "route": "one-shot", **prop}
+        line = line if line is not None else json.dumps({"draft_id": draft_id, "proposal": proposal},
+                                                        ensure_ascii=False)
+        self.assertEqual(runner.claim_next(self.box), job_id)
+        self.assertTrue(runner.finish(self.box, job_id, status, f"下書きしました。\n{line}"))
+        return draft_id
+
+    def test_followup_after_prune_has_distinct_id(self):
+        self.prepare()
+        path = self.post("a", "thread", "最初")
+        self.sync()
+        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        self.sync()
+        later = NOW + dt.timedelta(days=31)
+        self.sync(later)
+        self.post("b", "thread", "続報")
+        self.sync(later)
+        self.assertEqual(len({ob.Note(p).fields["feed_id"] for p in self.events()}), 2)
+
+    def test_failed_note_creation_retries_once(self):
+        self.prepare()
+        self.post("a", "thread", "本文")
+        folder = self.base / "feed" / "2026-12"
+        folder.touch()
+        self.sync()
+        folder.unlink()
+        self.sync()
+        self.sync()
+        self.assertEqual(len(self.events()), 1)
+
+    def test_link_skips_replaced_note(self):
+        self.prepare()
+        self.item("a")
+        self.sync()
+        [path] = self.events()
+        self.press(path, propose=True)
+        self.sync()
+        self.answer(self.jobs()[0])
+        other = self.base.parent / "other.md"
+        path.rename(other)
+        path.symlink_to(other)
+        before = other.read_bytes()
+        self.sync()
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(other.read_bytes(), before)
+
+    def test_nonfinite_report(self):
+        with self.assertRaises(ValueError):
+            fe.parse_answer(json.dumps(dict(draft_id="d", extra=float("nan"), proposal=dict(
+                title="題", why="理由", steps=["確認"], done_when="完了", size="small",
+                risk="readonly", route="goal"))), "d")
+
+    def test_disabled_without_feed_setting(self):
+        self.prepare()
+        config = ob.read(self.ws / ob.CONFIG)
+        config.pop("feed")
+        ob.save(self.ws / ob.CONFIG, config)
+        self.item("m1", needs_reply=True)
+        ob.sync(self.ws, goalie, 0)
+        self.assertEqual(self.events(), [])
+
+    def test_feed_pick_draft_and_approve(self):
+        self.prepare()
+        source = self.item("m1", "田中です。金曜までに見積りをください。", needs_reply=True)
+        self.item("m2", "全体連絡です。", status="done")
+        ob.sync(self.ws, goalie, 0)   # 毎分の巡回の入口からも動く
+        [path] = self.events()
+        note = ob.Note(path)
+        self.assertEqual((note.fields["category"], note.fields["direction"], note.fields["status"]),
+                         ("出来事", "返信案", "未完了"))
+        self.assertIn("[[inbox/teams/general/", note.body)
+        self.assertNotIn("金曜までに見積り", path.read_text(encoding="utf-8"))   # 本文は写さない
+        self.assertIn("label: 提案を作る", note.body)
+        self.assertEqual(self.jobs(), [])   # 押すまでモデルは動かない
+
+        self.press(path, propose=True, propose_note="丁寧に")
+        self.sync()
+        self.press(path, propose=True)   # 二度押しは同じ依頼に戻る
+        self.sync()
+        [job] = self.jobs()
+        meta, prompt = runner.split_meta(job.read_text(encoding="utf-8"), strict=True)
+        self.assertEqual((meta["stage"], meta["capability"]), ("proposal_draft", "propose"))
+        self.assertNotIn("to", meta)   # ハブ自身が job next で受け取る
+        self.assertIn("金曜までに見積り", prompt)
+        self.assertIn("利用者の一言（方向性より優先する）: 丁寧に", prompt)
+        note = ob.Note(path)
+        self.assertEqual((note.fields["propose"], note.fields["propose_status"]), ("false", "作成中"))
+
+        self.answer(job)
+        self.sync()
+        [queued] = (self.folder / "proposals").glob("pf*.json")
+        row = ob.read(queued)
+        self.assertEqual((row["origin"], row["status"], row["suggested_route"]), ("feed", "pending", "one-shot"))
+        self.assertIn("手順: 過去の見積りを探す → 返信案を作る", row["why"])
+        goalie.read_sync_proposal(queued)   # 既存の提案キューの形式に合う
+        [idea] = (self.base / "ideas").glob("*.md")
+        note = ob.Note(path)
+        self.assertEqual(note.fields["propose_status"], "できた")
+        self.assertEqual(note.fields["proposal"], f"[[{idea.relative_to(self.base.parent).with_suffix('').as_posix()}]]")
+
+        # 採否は今の提案ノートで行い、承認後は既存の登録で仕事になる（出典は情報インテークのメモ）。
+        idea.write_text(idea.read_text(encoding="utf-8").replace('decision: ""', "decision: 承認"), encoding="utf-8")
+        self.sync()
+        self.assertEqual(ob.read(queued)["status"], "approved")
+        goalie.reconcile_workspace_discovery(self.ws, self.ts)
+        ref = ob.read(queued)["execution_ref"]
+        self.assertEqual(ref["kind"], "work")
+        state = goalie.load_work_state(goalie.work_dir(self.ws, ref["work_id"]))
+        self.assertEqual(state["discovery_origin"]["source_paths"], [discovery.path_key(source)])
+
+    def test_outdated_source_invalid_answer_and_retry(self):
+        self.prepare()
+        source = self.item("m1", "最初の本文", needs_reply=True)
+        self.sync()
+        [path] = self.events()
+        self.press(path, propose=True)
+        self.sync()
+        [job] = self.jobs()
+        source.write_text(source.read_text(encoding="utf-8").replace("最初の本文", "直した本文"), encoding="utf-8")
+        self.answer(job)
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["propose_status"], "元が更新された")
+        self.assertEqual(list((self.folder / "proposals").glob("pf*.json")), [])
+
+        self.press(path, propose=True)
+        self.sync()
+        [job] = self.jobs()
+        self.assertIn("直した本文", job.read_text(encoding="utf-8"))
+        self.answer(job, risk="delete-everything")
+        self.sync()
+        note = ob.Note(path)
+        self.assertEqual(note.fields["propose_status"], "失敗")
+        self.assertIn("risk の値が不正です", note.body)
+
+        self.press(path, propose=True)   # 同じカードの「提案を作る」で出し直す
+        self.sync()
+        [job] = self.jobs()
+        self.answer(job, line="JSON はありません")
+        self.sync()
+        self.assertIn("最後の行が JSON ではありません", ob.Note(path).body)
+        state = fe.load(self.ws)
+        self.assertEqual(next(iter(state["events"].values()))["propose"]["attempt"], 2)
+
+    def test_injected_secret_in_answer_is_refused(self):
+        self.prepare()
+        self.item("m1", needs_reply=True)
+        self.sync()
+        [path] = self.events()
+        self.press(path, propose=True)
+        self.sync()
+        [job] = self.jobs()
+        self.answer(job, why="token は ghp_abcdefghijklmnop です")
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["propose_status"], "失敗")
+
+    def test_dismiss_thread_followups_and_recurrence(self):
+        self.prepare()
+        self.post("p1", "t1", "障害の報告です")
+        self.sync()
+        [first] = self.events()
+        self.post("p2", "t1", "続報です")   # 同じスレッドの続報は同じノートにまとめる
+        self.sync()
+        self.assertEqual(len(self.events()), 1)
+        self.assertIn("（2 件）", ob.Note(first).fields["title"])
+        self.assertIn("続報があった", ob.Note(first).body)
+
+        self.press(first, dismiss=True)
+        self.sync()
+        self.assertEqual(ob.Note(first).fields["status"], "見送り")
+        self.post("p1", "t1", "障害の報告です")   # 再取り込みでは何も出さない
+        self.sync()
+        self.assertEqual(len(self.events()), 1)
+
+        self.post("p3", "t1", "また同じ障害です")   # 別の発生
+        self.sync(NOW + dt.timedelta(days=3))
+        self.assertEqual(len(self.events()), 2)
+        second = [p for p in self.events() if p != first][0]
+        note = ob.Note(second)
+        self.assertEqual(note.fields["recurrence"], "30 日で 2 回・前回は見送り")
+        self.assertEqual(note.fields["direction"], "再発防止を検討")
+        self.assertEqual(ob.Note(first).fields["status"], "見送り")   # 古いノートは復活させない
+        recurrence = ob.read(self.ws / fe.RECURRENCE)["entries"]
+        self.assertEqual(len(recurrence), 2)
+        self.assertNotIn("障害", json.dumps(recurrence, ensure_ascii=False))   # 原文は残さない
+
+        # 30 日を過ぎた事実は消え、再発とみなさない。
+        self.press(second, dismiss=True)
+        self.sync(NOW + dt.timedelta(days=3))
+        self.post("p4", "t1", "さらに後の報告")
+        self.sync(NOW + dt.timedelta(days=40))
+        third = [p for p in self.events() if p not in (first, second)][0]
+        self.assertEqual(ob.Note(third).fields["recurrence"], "")
+
+    def test_direction_rules_expiry_and_completion(self):
+        self.prepare(direction_days=7)
+        soon = self.item("due", due_at="2026-12-21")
+        plain = self.item("mine", assignee="self")
+        self.sync()
+        notes = {ob.Note(p).fields["title"]: p for p in self.events()}
+        self.assertEqual(ob.Note(notes["件名 due"]).fields["direction"], "予定に入れる")
+        self.assertEqual(ob.Note(notes["件名 mine"]).fields["direction"], "")   # 自分の担当というだけでは付けない
+        self.sync(NOW + dt.timedelta(days=8))
+        note = ob.Note(notes["件名 due"])
+        self.assertEqual(note.fields["direction"], "")
+        self.assertIn("方向性を外した", note.body)
+        self.assertTrue(notes["件名 due"].exists())   # ノートは消さない
+        plain.write_text(plain.read_text(encoding="utf-8").replace('"status": "open"', '"status": "done"')
+                         .replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        self.sync(NOW + dt.timedelta(days=8))
+        self.assertEqual(ob.Note(notes["件名 mine"]).fields["status"], "完了")
+
+    def test_first_run_does_not_flood_old_items(self):
+        self.prepare(backfill_hours=24)
+        old = self.post("old", "t-old", "昔の投稿", updated="2026-12-01T09:00:00+09:00")
+        self.post("new", "t-new", "今朝の投稿", updated="2026-12-19T09:00:00+09:00")
+        self.sync()
+        self.assertEqual([ob.Note(p).fields["title"] for p in self.events()], ["new"])
+        old.write_text(old.read_text(encoding="utf-8").replace("昔の投稿", "昔の投稿に変化"), encoding="utf-8")
+        self.sync()
+        self.assertEqual(len(self.events()), 2)
+
+    def test_daily_limit_moves_to_next_day(self):
+        self.prepare(max_drafts_per_day=1)
+        self.item("a", needs_reply=True)
+        self.item("b", needs_reply=True)
+        self.sync()
+        for path in self.events():
+            self.press(path, propose=True)
+        self.sync()
+        self.assertEqual(len(self.jobs()), 1)
+        statuses = sorted(ob.Note(p).fields["propose_status"] for p in self.events())
+        self.assertEqual(statuses, ["上限", "作成中"])
+        self.sync(NOW + dt.timedelta(days=1))
+        self.assertEqual(len(self.jobs()), 2)
+
+    def test_policy_without_intake_collector_explains(self):
+        self.prepare(policy=False)
+        self.item("a", needs_reply=True)
+        self.sync()
+        [path] = self.events()
+        self.press(path, propose=True)
+        self.sync()
+        note = ob.Note(path)
+        self.assertEqual(note.fields["propose_status"], "失敗")
+        self.assertIn("info_intake", note.body)
+        self.assertEqual(self.jobs(), [])
+
+    def test_harvest_switch_keeps_sources_verifiable(self):
+        self.prepare()
+        self.item("a", needs_reply=True)
+        config = discovery.parse_policy(self.policy, self.ws)
+        self.assertFalse(config["collectors"]["info_intake"]["harvest"])
+        coverage, candidates, _ = discovery.harvest_sources(config, NOW)
+        self.assertNotIn("info_intake", coverage)
+        self.assertFalse(any(c["kind"].startswith("info_") for c in candidates))
+        self.policy["discovery"]["collectors"]["info_intake"]["harvest"] = True
+        coverage, candidates, _ = discovery.harvest_sources(discovery.parse_policy(self.policy, self.ws), NOW)
+        self.assertIn("info_unanswered", {c["kind"] for c in candidates})
+        self.policy["discovery"]["collectors"]["info_intake"]["harvest"] = "no"
+        with self.assertRaises(discovery.DiscoveryConfigError):
+            discovery.parse_policy(self.policy, self.ws)
+
+    def test_feed_proposals_do_not_use_discovery_quota(self):
+        config = {"proposals_per_day": 1}
+        rows = [{"received_at": goalie.iso(self.ts), "origin": "feed"}]
+        self.assertEqual(goalie.proposal_remaining(config, rows, self.ts), 1)
+        rows.append({"received_at": goalie.iso(self.ts)})
+        self.assertEqual(goalie.proposal_remaining(config, rows, self.ts), 0)
+
+    def test_stats_for_stage_two_and_three(self):
+        self.prepare()
+        self.item("reply", "秘密の本文", needs_reply=True, title="社外秘の件名")
+        self.item("plain", "ふつうの本文")
+        self.item("copy", "ふつうの本文")   # 同じ内容が別の出来事になった（重複）
+        self.post("t1", "th", "スレッドの本文")
+        self.sync()
+        notes = {ob.Note(p).fields["title"]: p for p in self.events()}
+        self.press(notes["社外秘の件名"], propose=True)
+        self.press(notes["t1"], dismiss=True)
+        self.sync()
+        [job] = self.jobs()
+        self.answer(job)
+        self.sync()
+        [idea] = (self.base / "ideas").glob("*.md")
+        idea.write_text(idea.read_text(encoding="utf-8").replace('decision: ""', "decision: 承認"), encoding="utf-8")
+        self.sync()
+
+        data = fe.stats(self.ws, NOW)
+        self.assertEqual(data["events"], 4)
+        self.assertEqual(data["selection"]["with_direction"], {"events": 1, "picked": 1, "dismissed": 0, "ignored": 0})
+        self.assertEqual(data["selection"]["without_direction"], {"events": 3, "picked": 0, "dismissed": 1, "ignored": 2})
+        self.assertEqual(data["duplicates"], 1)
+        self.assertEqual(data["proposals"], {"approved": 1, "rejected": 0, "pending": 0})
+        self.assertIsNotNone(data["latency_median_sec"])
+        text = fe.describe_stats(data)
+        self.assertIn("方向性あり: 1 件。提案を作る 100%（1/1）", text)
+        self.assertIn("承認率 100%（1/1）", text)
+
+        # 今日.md に埋め込む 1 行の要約。本文や題は出さない。
+        note = ob.Note(self.base / fe.STATS_NOTE)
+        self.assertEqual(note.fields["note_type"], "goalie-feed-stats")
+        self.assertIn("選択率 方向性あり 100%（1/1） / なし 0%（0/3）", note.fields["summary"])
+        for secret in ("秘密", "社外秘", "スレッドの本文", "返信案"):
+            self.assertNotIn(secret, (self.base / fe.STATS_NOTE).read_text(encoding="utf-8"))
+            self.assertNotIn(secret, json.dumps(data, ensure_ascii=False))
+
+        # 期間の外の出来事は数えない。
+        self.assertEqual(fe.stats(self.ws, NOW + dt.timedelta(days=8))["events"], 0)
+
+    def test_stats_command(self):
+        self.prepare()
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(fe.main(["--dir", str(self.ws), "stats", "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["events"], 0)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(fe.main(["--dir", str(self.ws), "stats", "--days", "0"]), 1)
+
+    def test_bad_feed_setting_does_not_stop_requests(self):
+        self.prepare()
+        config = ob.read(self.ws / ob.CONFIG)
+        config["feed"]["max_drafts_per_day"] = "many"
+        ob.save(self.ws / ob.CONFIG, config)
+        path = self.base / "threads/相談.md"
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-x", submit_seq=1), "### 人\n質問です")
+        ob.sync(self.ws, goalie, 0)
+        self.assertEqual(ob.Note(path).fields["handled_seq"], "1")
+
+
+if __name__ == "__main__":
+    unittest.main()

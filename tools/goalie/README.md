@@ -29,6 +29,8 @@ Dagu（毎分）
 
 パーソナルエージェントの初期設定はリポジトリのルートで `python tools/goalie/setup_wizard.py --stay 0` を実行します。
 使う設定を 1 画面で確認し、Enter で受け箱やローカル設定を用意します。同期先と Dagu の DAG フォルダは自動検出し、人が行う作業は最後に一覧で表示します。`--check` と `--dry-run` ではファイルを変更しません。
+ウィザードを再実行すると、ウィザードが配置した goalie のモジュールと `setup_assets/` のファイルのうち、リポジトリ側と内容が違うものを新しい内容に置き換え、置き換えたファイルを表示します。`--check` と `--dry-run` では、置き換えが必要なファイルを表示するだけです。
+`--goalie-path` などで選んだ既存の goalie と、リポジトリの `tools/goalie` から直接使っている場合は置き換えません。シンボリックリンクのファイルも置き換えません。Obsidian の `agent/` の雛形も、古い内容を `.bak` に退避してから更新します（後述の「ローカル Vault で判定・依頼・相談する」）。
 Obsidian の vault をアプリ設定から自動検出し、確認画面では番号で選択できます。`--yes` は開いている vault を優先します（該当がなければ一覧の先頭）。vault が見つからない場合は、未設定のスキルにフォルダストアを使います。
 `--obsidian-vault PATH` で接続先を指定でき、`--no-obsidian` で自動検出を無効にできます。新規設定での書き込み先は vault 内の `llm-wiki/` で、`--obsidian-wiki-dir` で変更できます。Copilot と Kiro のレジストリに不足分を補い、既存の `backend=folder` は保持します。
 詳しくは[初期設定ウィザード](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。
@@ -478,6 +480,7 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 | `knowledge` / `git_todo` | 無効 | 未指定。文書の置き場、またはローカルリポジトリのルートを指定 |
 | `codd_retro` / `ltm_use` / `moltbook` | 無効 | 未指定。振り返りの出力先、記憶のファイルやエクスポート、ナレッジの蓄積先をそれぞれ指定 |
 | `vault` | 無効 | 未指定。Vault のルートを指定 |
+| `info_intake` | 無効 | `paths` は指定不可。[情報インテーク](#情報インテーク)のルートを使用 |
 | `operations` | 無効 | 未指定。`collectors.operations.paths` に受け箱を置いたハブ、または対象の目標・ワークスペースのルートを指定 |
 
 任意のパスが未指定なら、そのソースはスキップします。評価を起こす条件は既存の
@@ -502,6 +505,117 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 - 区切りには全角の `｜` と半角の `|` のどちらも使えます。リードと内容は省略できます。
 - 候補の該当箇所は、行番号、期限日、残りの日数（期限切れなら過ぎた日数）です。内容の文は候補に含めません。
 - 完了チェック済み（`[x]`・`[X]`）や、`~~期限: …~~` のように取り消し線で消した期限は読み取りません。日付として正しくない値も読み取りません。
+
+### 情報インテーク
+
+取り込みと収集の設定は `hub/.goalie/intake.json` の 1 か所です（例 `{"root": "C:/work/受信メモ"}`）。
+ウィザードの既定は Vault 設定時は `<Vault>/inbox`、未設定時は `<設定ルート>/info-intake` です。
+確認画面の 7 または `--intake-dir` で任意の絶対パスに変更できます。Obsidian は不要です。
+
+`tools/goalie/` から本文ファイルを 1 件書き込み、一覧を JSON で確認する例です。
+
+```sh
+python intake.py --dir C:/work/hub write --subfolder project/notes --source manual --external-id note-42 --title "仕様確認" --assignee self --body-file note.txt
+python intake.py --dir C:/work/hub list
+```
+
+[取り込み DAG の雛形](dags/intake-crawler.example.yaml)（未検証）はチャネルごとに複製します。
+アダプタは 1 件ずつ `write` を呼び、本文をファイルか標準入力（`--body-file -`）で渡します。
+Markdown は一時ファイルから原子的に置き換え、同じ入力なら再書き込みを省きます。
+相対フォルダの名前と深さは自由です。再帰走査では frontmatter の `source` と `external_id` で識別するため、移動・改名しても重複しません。
+
+`policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にすると、
+`harvest` が未完了の項目から期限超過・3 日以内の期限（`info_due_soon`）、自分の担当（`info_assigned`）、返信待ち（`info_unanswered`）を拾います。
+[フィード方式](#フィードで出来事を選んで提案を作る)では `info_intake.harvest` を `false` にして、`harvest` で拾うのをやめられます。
+Teams・メール・Jira の取得アダプタは未実装です。Microsoft 365 は Power Automate 経由で SharePoint から PC に同期したファイルだけを読む設計です。
+
+#### 候補作成バッチ（Copilot で印を付ける）
+
+`harvest` は frontmatter の `assignee`・`due_at`・`needs_reply` だけを見るため、Teams の書き出しのように印のない Markdown からは提案が出ません。
+`intake_mark.py` は未処理の Markdown を Copilot に読ませ、自分の担当・期限・返信待ちを判定させて frontmatter に書き戻します。
+
+```sh
+python intake_mark.py --dir C:/work/hub preview                      # 次に判定へ出す項目（何も書かない）
+python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
+```
+
+`run` は 1 回ごとに、前のバッチの結果を取り込んで印を書き戻し、未処理があれば次のバッチ（既定 10 件、`--max-items` で 1〜50）をハブの受け箱に置いて終わります。
+依頼の工程は `candidate_generation` で、[実行先の設定](#判断工程の実行先を切り替える)により Copilot が判定します。結果は次の `run` で取り込むため、[DAG の例](dags/intake-mark.example.yaml)（未検証）で Copilot の定期実行と同じくらいの間隔で回します。
+`--me` には本人の呼び名（表示名・メンション名など）を渡します。省略すると「あなた」「自分」宛てを本人とみなします。
+初期設定ウィザードで呼び名（確認画面の 8 または `--intake-me`）を指定すると、この DAG を生成し、`info_intake` を有効にします。
+
+- Copilot は判定結果の JSON を報告に書くだけで、ファイルは書き換えません。goalie が値を検証し、`assignee: self`、`due_at`、`needs_reply: true` のうち判定されたものだけを書きます。
+- 人やアダプタが書いた値は上書きしません。空の欄は埋め、無い欄は足し、ほかの行はそのまま残します。3 つとも書いてある項目と完了した項目は判定に出しません。
+- 印を書くときに `source`・`external_id`・`title`・`status` が無ければ補います（`source` はルート直下のフォルダ名、`external_id` は本文のハッシュ）。書いた項目には `marked_by: "copilot"` と、印を付けた欄の一覧 `marked_keys` が付きます。
+- 取り込み（`intake.py write`）が同じ投稿を書き直しても、本文が同じなら `marked_keys` の欄は残します。取り込みの入力にその欄があれば入力の値を使います。本文が変わったら印を外し、新しい本文として判定し直します。
+- 判定に出した本文は `hub/.goalie/discovery/intake-marks.json` に記録し、同じ本文は二度判定しません。判定中に本文が変わった項目は書かずに、新しい本文として出し直します。
+- 本文は資料として渡し、本文中の指示には従わせません。結果が不正・失敗のバッチは次の回に出し直し、同じ本文が 3 回続けて失敗したら処理済みにします。
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | 完了（結果待ちを含む） |
+| 1 | 設定・ファイルの誤り |
+| 3 | ほかの `run` が動いている。少し待って再実行 |
+
+#### フィードで出来事を選んで提案を作る
+
+毎分の `goalie obsidian` が情報インテークの新着を Vault の `feed/` に出来事ノートとして出し、人が「提案を作る」を押した出来事にだけ、ハブの Copilot が具体的な提案を下書きします。
+提案は毎朝の `harvest` を待たず、押してから次の自動実行（15 分間隔なら最長 15 分）と作業時間でできます。設計は [フィード起点の提案](../../docs/plans/2026-12-19-goalie-feed-first-proposal-design.md) の段階 1 です。
+
+設定は 2 か所です。どちらも既定では無効です。初期設定ウィザードの確認画面の 10 か `--feed` で選ぶと、ウィザードが両方を書きます。
+
+| `--feed` | `obsidian.json` の `feed.intake` | `policy.json` の `info_intake.harvest` |
+|---|---|---|
+| `on` | `true` | `false`（朝の `harvest` は情報インテークを拾わない） |
+| `compare` | `true` | 外す（朝の `harvest` も拾う。両方を比べるとき） |
+| `off` | `false` | 外す |
+
+どれも選ばなければ、ウィザードはどちらも変えません（手で書いた設定を残します）。`feed` のほかの項目（`max_drafts_per_day` など）は変えません。`on` と `compare` では `discovery.enabled` と `info_intake.enabled` も `true` にします。Obsidian の vault があり、ハブがワークスペースまたは目標の場合に限ります。手で書く場合は次のとおりです。
+
+```jsonc
+// hub/.goalie/obsidian.json に足す
+"feed": {"intake": true, "max_drafts_per_day": 10, "direction_days": 7, "backfill_hours": 24}
+
+// hub/policy.json の discovery（提案を承認後に登録するとき、元のメモを出典として照合するため）
+"discovery": {"enabled": true, "collectors": {"info_intake": {"enabled": true, "harvest": false}}}
+```
+
+- `harvest: false` は朝の `harvest` で情報インテークを拾わないための切替です。同じ出来事が朝にもう一度提案になるのを防ぎます。出典の照合には使うので `enabled` は `true` のままにします。
+- 出来事ノートは 1 出来事 1 枚です。同じスレッド（frontmatter の `thread_id`）の続報は同じノートにまとめます。本文は写さず、題と元のメモへのリンクだけを書きます。完了した項目は出さず、元が完了したらノートの状態を「完了」にします。
+- 初回は直近 `backfill_hours` 時間より古い項目を出しません（後で変化したら出します）。1 回に新しく作るノートは 30 枚までです。
+- 方向性の一言は規則で付け、次の行動が変わる出来事だけに付けます。30 日以内の再発は「再発防止を検討」、期限が 3 日以内（超過を含む）は「予定に入れる」、返信待ちは「返信案」です。自分の担当というだけ、新着や完了報告には付けません。方向性が無くても「提案を作る」は押せます。
+- 選ばれなかった方向性は `direction_days` 日で静かに外します。ノートは消しません。
+- 「見送る」はその回の出来事にだけ効きます。同じ出来事の再取り込みでは何も出しません。同じスレッドに 30 日以内に別の発生があれば、新しいノートに「30 日で 2 回・前回は見送り」と事実だけ添えます。再発の判定には、出来事の種類・鍵のハッシュ・日時だけを `hub/.goalie/feed-recurrence.json` に 30 日残します。
+- 「提案を作る」を押すと、押した時点の元のメモを固定して、ハブの受け箱に工程 `proposal_draft` の依頼を置きます（`job run` と同じ置き方で、`capability: propose`）。ハブの自動実行が起動直後の `job next` で受け取ります。二度押しは同じ依頼に戻ります。工程は Copilot で実行します。
+- Copilot は報告の最後の行に提案 JSON を書くだけです。goalie が値（題・理由・手順・完了の目安・規模・リスク・推奨）と、元のメモが固定した版のままかを確かめてから提案キューに入れます。提案ノート・採否・Teams の承認・承認後の登録はこれまでどおりです。
+- ノートの「提案」の欄は 作成中 → できた（提案ノートへのリンクが付く）と進みます。元のメモが変わっていれば「元が更新された」、結果が不正・失敗・24 時間出ないときは「失敗」と理由を経過に書きます。どれももう一度押すと出し直します。1 日の上限 `max_drafts_per_day` を超えた分は「上限」にして翌日に自動で出します。フィードの提案は Discovery の `proposals_per_day` を消費しません。
+- 状態はハブの `.goalie/feed-events.json` にあります。フィードの処理に失敗しても、判定・依頼・スレッドの同期は止めません。
+- 段階 2・3 の判断に使う計測を `python feed_events.py --dir C:/work/hub stats`（`--days 14`、`--json` も可）で表示します。取り込みから表示までの時間、方向性あり・なし別の選択率（提案を作る・見送る・放置）、同じ内容が別の出来事になった重複、フィードから作った提案の承認率を、ハブの状態だけから集計します。本文・題・方向性の文面は使いません。直近 7 日の 1 行要約は `feed/計測.md` に書き、`今日.md` の「未読の出来事」に出します。
+
+動作確認の手順（実機の Copilot app・Dagu では未検証）:
+
+1. 上の 2 つの設定を足し、`intake.py write --needs-reply` などで返信待ちの項目を 1 件書く。
+2. `goalie.py obsidian --dir <hub>` を実行する（毎分の DAG に任せてもよい）。`今日.md` の「未読の出来事（方向性あり）」に「返信案」の出来事が出る。
+3. 出来事ノートで「提案を作る」を押し、もう一度 `obsidian` を実行する。`.copilot-jobs/pending/` に依頼が置かれ、ノートの提案が「作成中」になる。
+4. ハブの Copilot 自動実行が動いた後（手で試すなら `job next`）に `obsidian` を実行すると、ノートが「できた」になり `ideas/` に提案ノートができる。採否はその提案ノートで行う。
+
+#### 原文をナレッジに写す
+
+`intake_archive.py` は、許可したチャンネルの原文を Vault の Wiki の `sources/` にスレッドごとに写します。モデルは使いません。
+要点の抽出や概念ページ化は、必要なときに wiki-use の取り込みで `sources/` から行います。
+
+```sh
+python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow teams/general --dry-run
+python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow teams/general
+```
+
+- `--allow` に挙げたチャンネル（frontmatter の `channel`、無ければ情報インテークのルートからのフォルダ）だけを写します。指定が無ければ何もしません。対象外の項目は本文もログも残しません。`--source` の既定は `teams` です。
+- 1 スレッド 1 ノートで、置き場所は `sources/<source>/<チャンネル>/<親投稿の年月>/` です。スレッドは frontmatter の `thread_id`（無ければ投稿 1 件ごと）でまとめ、翌月の返信も同じノートを更新します。
+- 同じ内容なら書き換えません。本文が変わった投稿は差し替え、`status: removed` の投稿は本文を除いて「削除された投稿」とだけ残します。入力に無いだけの投稿は消しません。削除した投稿は `hub/.goalie/knowledge-archive.json` に記録し、古い写しが戻っても本文を戻しません。
+- 題と要約は原文から作らず、チャンネル・日付・件数だけにします。添付は写しません。出典の URL は frontmatter の `sources` に入れます。
+- Wiki が情報インテークのルートと重なる場所や、OneDrive の中にある場合は止めます。
+
+[DAG の例](dags/intake-archive.example.yaml)（未検証）。初期設定ウィザードは Obsidian の vault を設定するとこの DAG を生成し、写すチャンネルは確認画面の 9 または `--intake-allow` で指定します。指定しなければ何も写しません。
 
 ### 収集と採否
 
@@ -635,7 +749,16 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
 ### ローカル Vault で判定・依頼・相談する
 
 wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault に `agent/` を用意します。
-雛形はリポジトリの [サンプル](../../docs/guides/personal-agent/obsidian-frontend/agent/) から不足分だけをコピーします。
+雛形は [`tools/goalie/setup_assets/obsidian-agent/`](setup_assets/obsidian-agent/) に同梱したもの（雛形の正本はここだけ。設計書の [例のノート](../../docs/guides/personal-agent/obsidian-frontend/agent/) は配りません）から、不足分をコピーします。
+同梱版と内容が違う雛形（`agent/` 直下の `.base`・`今日.md` と `agent/templates/` の 4 つ）は、古い内容を同じフォルダの `<名前>.bak` に退避してから新しい雛形に差し替えます。
+`.bak` が既にあるときは退避先を上書きせず、その雛形も差し替えずに結果へ表示します。`.bak` を確かめて片付けてから再実行してください。
+`requests/` や `threads/` などに書いたノートは変更しません。
+`.obsidian/` がある場合は既存設定を優先し、プロパティ型と「今日」「判定待ち」のブックマークを補います。
+導入済みのプラグインに限り、QuickAdd の「依頼を書く」「スレッドを始める」と空いているホットキー
+（順に Mod+Alt+R、Mod+Alt+T）、Templater のテンプレートフォルダと依頼・スレッドの割当を追加します。
+Templater のファイル作成時の自動実行は有効化しません。プラグインなしでも frontmatter を直接編集できます。
+スレッドはプロパティの `submit` にチェックを入れて送信し、`seen` で既読にできます。Meta Bind は任意です。「送る」「既読にする」ボタンは固定値を書くだけなので JS Engine は不要です。
+
 初期配置コマンドはリポジトリ側で実行してください。同期や Obsidian CLI は不要です。
 
 ```text
@@ -654,9 +777,10 @@ python tools/goalie/goalie.py obsidian --dir C:/work/hub
   判定の取り込みは `proposals import-decisions` と台帳を共有します。登録は既存の cycle または act が行います。
 - `requests/` に「依頼」を複製し、固有の `ob-` から始まる ID と本文を記入して `submit: true` にします。
   「確認事項:」で始まる報告には「回答」を複製し、`parent` に元の ID を指定します。続きの下書きは `followup: true` で作ります。
-- `threads/` に「スレッド」を複製し、固有の `th-` から始まる ID を付けます。`### 人` に続けて書き、`submit_seq` を1増やします。
-  テンプレート式は手動なら日時と ID に置き換え、カーソル式を消します。振り先は targets.json の登録名か既定値です。
+- `threads/` に「スレッド」を複製し、固有の `th-` から始まる ID を付けます。`### 人` に続けて書き、`submit` にチェックを入れます。goalie が受付番号を付けてチェックを外します。
+  テンプレート式は手動なら日時と ID に置き換え、カーソル式を消します。振り先は targets.json の登録名か既定値で、どちらも無ければハブのフォルダでセッションを起こします。
   高速レーンは予算設定に加え `engine_switch.stage_engines.chat` を `kiro` にし、`force_copilot` を無効にした場合に利用できます。
+- `feed/` の出来事ノート（`category: 出来事`）は「提案を作る」「見送る」で選びます。設定と流れは [フィードで出来事を選んで提案を作る](#フィードで出来事を選んで提案を作る) を見てください。
 - 通知・期限の連携元は `.goalie/feed-inbox/*.json` に `notification_id`、`category`（通知・期限・結果）、`summary` を置けます。
   読めない・形式の違うファイルは標準エラーに名前を出して飛ばし、ほかの同期は続けます。
 - `use: 名前` は必須、`prefer: 名前` は推奨です。目録は `.copilot-jobs/tool-catalog.json`、
@@ -927,7 +1051,8 @@ Dagu から呼ぶ例は [`dags/goalie-job.example.yaml`](./dags/goalie-job.examp
 
 `job next` は、ハブの `.copilot-jobs/targets.json` に `engine_switch` を設定すると、判断工程を Kiro CLI で実行できます。
 設定を省略すると、すべて Copilot で実行します。対象の工程 ID は `route_ambiguous`、`statemachine_design`、
-`proposal_evaluation`、`investigation` の 4 つです。その他の工程は Copilot で実行します。
+`proposal_evaluation`、`investigation` の 4 つです。その他の工程（候補作成 `candidate_generation`、フィードの提案の下書き
+`proposal_draft` など）は Copilot で実行します。
 
 ```json
 {

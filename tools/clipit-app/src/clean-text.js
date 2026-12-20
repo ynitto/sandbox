@@ -4,13 +4,19 @@ const { maskSecrets } = require("./mask");
 
 const CLEANERS = Object.freeze([
   { id: "auto", label: "おまかせ", key: "Shift+Enter" },
+  { id: "outer", label: "前後を切る" },
   { id: "plain", label: "プレーンテキスト" },
   { id: "rich", label: "書式付きにする" },
   { id: "emphasis", label: "強調だけ外す" },
   { id: "indent", label: "インデントをそろえる" },
+  { id: "blank-lines", label: "空行を取り除く" },
   { id: "join", label: "改行をつなげる" },
   { id: "comma", label: "カンマでつなげる" },
   { id: "quote", label: "引用にする" },
+  { id: "number", label: "番号を振る" },
+  { id: "unprefix", label: "行頭の記号を外す" },
+  { id: "checklist", label: "Markdownチェックリストにする" },
+  { id: "halfwidth", label: "英数字を半角にする" },
   { id: "mask", label: "機密を伏せる" },
 ]);
 
@@ -112,11 +118,104 @@ function trimRight(line, spaces) {
   return line.slice(0, end);
 }
 
-function tidySpace(text) {
+const OPEN = "\"'`“‘「『([{<（【";
+const CLOSE = "\"'`”’」』)]}>）】";
+// "<https://…>" and "<name@host>" as in Markdown and mail headers.
+const AUTOLINK = /^(?:[a-z][\w+.-]*:[^\s<>]+|[^\s@<>]+@[^\s@<>]+)$/i;
+
+function trimOuter(text, table) {
+  const spaces = table ? " 　" : " \t　";
+  // After dedenting, what is left at the start of several lines is their relative indentation.
+  const multiline = text.includes("\n");
+  let start = 0, end = text.length;
+  for (;;) {
+    while (!multiline && start < end && spaces.includes(text[start])) start++;
+    while (end > start && spaces.includes(text[end - 1])) end--;
+    // Bound checks for a matching mark in the body, even on huge pasted logs.
+    if (end - start < 2 || end - start > 4096) break;
+    const first = text[start], last = text[end - 1];
+    const left = OPEN.indexOf(first), right = CLOSE.indexOf(last);
+    if (left < 0 && right < 0) break;
+    const value = text.slice(start, end);
+    if (value.startsWith("```") || value.endsWith("```")) break;
+    const paired = left >= 0 && left === right;
+    if (value.includes("\n") && (!paired || "([{<（`".includes(first))) break;
+    // Braces and angle brackets are code, a template or a tag rather than quoting, except around an autolink.
+    if ("{}<>".includes(first) || "{}<>".includes(last)) {
+      if (!paired || first === "{" || !AUTOLINK.test(value.slice(1, -1))) break;
+    }
+    if (paired) {
+      if (first === "[") {
+        try {
+          JSON.parse(value);
+          break;
+        } catch { /* A non-JSON wrapper can still be removed. */ }
+      }
+      const inner = value.slice(1, -1);
+      if (first === "`" && /[(){}=;*\\]/.test(inner)) break;
+      if (inner.includes(first) || inner.includes(last)) break;
+      start++;
+      end--;
+    } else {
+      // A stray mark is only plausible on a single token.
+      if ((left >= 0 && right >= 0) || /\s|:\/\/|[=;\\]/.test(value)) break;
+      if (/^['‘’](?:tis|twas|twere|twill|em|cause|til|round|bout)\b|s['’]$/i.test(value)) break;
+      if (left >= 0) {
+        if (value.slice(1).includes(CLOSE[left])) break;
+        start++;
+      } else {
+        if (value.slice(0, -1).includes(OPEN[right])) break;
+        end--;
+      }
+    }
+  }
+  return text.slice(start, end);
+}
+
+function trimOuterOnly(text) {
+  const table = text.includes("\n") && /\S[ ]*\t/.test(text);
+  for (;;) {
+    const lines = text.split("\n");
+    let start = 0, end = lines.length;
+    while (start < end && /^[ \t　]*$/.test(lines[start])) start++;
+    while (end > start && /^[ \t　]*$/.test(lines[end - 1])) end--;
+    const body = start === 0 && end === lines.length ? text : lines.slice(start, end).join("\n");
+    const trimmed = trimOuter(body, table);
+    // Only removing a wrapper can expose more blank lines.
+    if (trimmed.length === body.length) return trimmed;
+    text = trimmed;
+  }
+}
+
+// Keep the first line ending in a run; never join adjacent lines of actual content.
+function removeBlankLines(text, table = /\S[ ]*\t/.test(text)) {
+  const parts = text.split(/(\r\n|\n|\r)/);
+  const blank = table ? /^[ \u3000]*$/ : /^[ \t\u3000]*$/;
+  const result = [];
+  let fence = null;
+  for (let i = 0; i < parts.length; i += 2) {
+    const line = parts[i], ending = parts[i + 1];
+    const mark = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
+    } else if (mark && !(mark[1][0] === "`" && mark[2].includes("`"))) {
+      fence = mark[1];
+    } else if (i && ending && blank.test(line)) {
+      continue;
+    }
+    result.push(line, ending ?? "");
+  }
+  return result.join("");
+}
+
+function tidySpace(text, auto = false) {
   // Tabs between cells make a table, where leading and trailing tabs are empty cells.
   const table = /\S[ ]*\t/.test(text);
   const lines = text.split("\n").map((line) => trimRight(line, table ? " " : " \t"));
-  return (table ? lines : dedent(lines)).join("\n").replace(/\n{3,}/g, "\n\n").replace(/^\n+|\n+$/g, "");
+  const joined = (table ? lines : dedent(lines)).join("\n");
+  const result = (auto ? removeBlankLines(joined, table) : joined.replace(/\n{3,}/g, "\n\n"))
+    .replace(/^\n+|\n+$/g, "");
+  return auto ? trimOuter(result, table && lines.length > 1) : result;
 }
 
 function alignIndent(text) {
@@ -166,17 +265,76 @@ function formatJson(text) {
   }
 }
 
+const LIST_MARK = /^[ \t]*(?:[-*+][ \t]+|[•・●][ \t]*|\d{1,3}[.)][ \t]+)/;
+// The same mark followed by text, keeping the indentation before it.
+const LIST_ITEM = /^([ \t]*)(?:[-*+][ \t]+|[•・●][ \t]*|\d{1,3}[.)][ \t]+)(?=\S)/;
+
+// "1. " before every line with text, replacing a list mark it already has.
+function numberLines(text) {
+  let count = 0;
+  return text.replace(/^\n+|\s+$/g, "").split("\n")
+    .map((line) => line.trim() ? `${++count}. ${line.replace(LIST_MARK, "")}` : "").join("\n");
+}
+
+// A slash marks a line only as "//"; one alone opens "/* … */" or a path.
+const PREFIX_SYMBOLS = /^(?:[ \t>#;%*\-+•・●]|\/{2,})*/;
+
+// The mark every line starts with ("> ", "// ", "- ", "# "), or a number on each line, taken off.
+function removeLinePrefix(text) {
+  const lines = text.replace(/^\n+|\s+$/g, "").split("\n");
+  // A list, nested or not, with bullets or numbers: each item's mark comes off and its nesting stays.
+  if (lines.filter((line) => line.trim()).every((line) => LIST_ITEM.test(line))) {
+    return dedent(lines.map((line) => line.replace(LIST_ITEM, "$1"))).join("\n");
+  }
+  // A blank line inside a quote or comment keeps only the mark, as ">" or "//".
+  const filled = lines.filter((line) => line.trim() && !/^[ \t]*(?:>+|\/{2,}|#+)[ \t]*$/.test(line));
+  if (!filled.length) return text;
+  let prefix = filled.reduce((common, line) => {
+    let index = 0;
+    while (index < common.length && common[index] === line[index]) index++;
+    return common.slice(0, index);
+  }).match(PREFIX_SYMBOLS)[0];
+  // "**bold**" lines share "**", which is emphasis, not a mark; a mark ends with a space unless it is ">".
+  if (!/[ \t]$/.test(prefix) && !/^>+$/.test(prefix)) prefix = prefix.replace(/[^ \t]+$/, "");
+  if (!prefix) return text;
+  const bare = prefix.trimEnd();
+  return lines.map((line) => line.startsWith(prefix) ? line.slice(prefix.length) : line.trim() === bare.trimStart() ? "" : line).join("\n");
+}
+
+function markdownChecklist(text) {
+  const lines = dedent(trimBlankEnds(text).split("\n"));
+  return lines.map((line) => {
+    if (!line.trim()) return "";
+    const indent = /^[ \t]*/.exec(line)[0];
+    const mark = LIST_MARK.exec(line);
+    const body = mark ? line.slice(mark[0].length) : line.slice(indent.length);
+    const task = mark && /^\[([ xX])\][ \t]+(?=\S)/.exec(body);
+    return task ? `${indent}- [${task[1].toLowerCase()}] ${body.slice(task[0].length)}` : `${indent}- [ ] ${body}`;
+  }).join("\n");
+}
+
+// Full-width letters, digits and ASCII symbols, and the ideographic space; kana and "。、" stay.
+const toHalfwidth = (text) => text
+  .replace(/[！-～]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
+  .replaceAll("　", " ");
+
 const ACTIONS = {
-  auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text)))),
+  auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text))), true),
+  outer: trimOuterOnly,
   // Dedent first: removing markers from an indented heading would hide the shared indentation.
   plain: (text) => tidySpace(removeMarkdown(tidySpace(removeLeftovers(removeInvisible(text))))),
   // Still Markdown: the caller turns it into formatted text.
   rich: (text) => tidySpace(removeLeftovers(removeInvisible(text))),
   emphasis: removeEmphasis,
   indent: alignIndent,
+  "blank-lines": removeBlankLines,
   join: joinLines,
   comma: (text) => text.split(/[\t\n]/).map((item) => item.trim()).filter(Boolean).join(", "),
   quote: (text) => text.replace(/^\n+|\s+$/g, "").split("\n").map((line) => line.trim() ? "> " + line : ">").join("\n"),
+  number: numberLines,
+  unprefix: removeLinePrefix,
+  checklist: markdownChecklist,
+  halfwidth: toHalfwidth,
   mask: maskSecrets,
   // Offered only for a copied JSON text, so it is not one of CLEANERS.
   json: formatJson,
@@ -186,6 +344,8 @@ function cleanText(text, id) {
   if (!Object.hasOwn(ACTIONS, id)) throw new Error("整え方が不明です。");
   if (text.includes("\0")) throw new Error("整えられるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("テキストが大きすぎます。");
+  // This action changes only the empty lines, including in text with mixed line endings.
+  if (id === "blank-lines") return ACTIONS[id](text);
   const result = ACTIONS[id](text.replaceAll("\r\n", "\n"));
   return text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
 }
@@ -199,14 +359,33 @@ function joinTexts(texts) {
   return texts.some((text) => text.includes("\r\n")) ? joined.replaceAll("\n", "\r\n") : joined;
 }
 
+// "lines" puts the text at the start of every line, keeping its spaces, as in "> " or "// ";
+// "line-ends" at the end of every line, as in "," or " \\".
+const LINE_POSITIONS = ["lines", "line-ends"];
 const isPrompt = (prompt) => typeof prompt?.text === "string" && Boolean(prompt.text.trim()) &&
-  ["before", "after"].includes(prompt.position);
+  ["before", "after", ...LINE_POSITIONS].includes(prompt.position) &&
+  !(LINE_POSITIONS.includes(prompt.position) && /[\r\n]/.test(prompt.text));
+
+// The text a prompt is saved with: a line start or end keeps its spaces, an instruction does not.
+const promptText = ({ text, position }) => LINE_POSITIONS.includes(position) ? text : text.trim();
+
+function prefixLines(text, prefix) {
+  const newline = text.includes("\r\n") ? "\r\n" : "\n";
+  // A blank line inside takes the mark without its trailing spaces, as a quote's ">" does.
+  return trimBlankEnds(text).split(/\r?\n/).map((line) => line.trim() ? prefix + line : prefix.trimEnd()).join(newline);
+}
 
 function addPrompt(text, prompt) {
   if (!isPrompt(prompt)) throw new Error("指示を入力してください。");
+  if (prompt.position === "lines") return prefixLines(text, prompt.text);
+  if (prompt.position === "line-ends") {
+    const newline = text.includes("\r\n") ? "\r\n" : "\n";
+    // Spaces left at a line's end would sit between it and the added text, as in "a  ,".
+    return trimBlankEnds(text).split(/\r?\n/).map((line) => line.trim() ? line.trimEnd() + prompt.text : line).join(newline);
+  }
   const body = trimBlankEnds(text);
   const newline = text.includes("\r\n") ? "\r\n\r\n" : "\n\n";
   return (prompt.position === "before" ? [prompt.text.trim(), body] : [body, prompt.text.trim()]).join(newline);
 }
 
-module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt, removeMarks };
+module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt, promptText, removeMarks };

@@ -2930,8 +2930,9 @@ def proposal_queue(d: Path) -> list[dict]:
 
 
 def proposal_remaining(config: dict, rows: list[dict], ts: float) -> int:
+    # フィードで人が選んだ出来事の提案は、フィード側の上限（feed.max_drafts_per_day）で数える。
     used = sum(today(dt.datetime.fromisoformat(received).timestamp()) == today(ts)
-               for row in rows if (received := row.get("received_at")))
+               for row in rows if (received := row.get("received_at")) and row.get("origin") != "feed")
     return max(0, config["proposals_per_day"] - used)
 
 
@@ -5085,7 +5086,12 @@ def cmd_obsidian(args):
     hub = Path(args.dir).expanduser().resolve()
     try:
         if args.vault:
-            obsidian_frontend.install(hub, Path(args.vault).expanduser().resolve())
+            result = obsidian_frontend.install(hub, Path(args.vault).expanduser().resolve())
+            for name in result["updated"]:
+                print(f"obsidian: 雛形を更新しました {name}（古い内容は {name}.bak）", file=sys.stderr)
+            for message in result["skipped"]:
+                if message.startswith("雛形 "):
+                    print(f"obsidian: {message}", file=sys.stderr)
         obsidian_frontend.sync(hub, sys.modules[__name__], args.settle_sec)
         return 0
     except (ValueError, OSError) as error:

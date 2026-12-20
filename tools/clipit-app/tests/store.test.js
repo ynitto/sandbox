@@ -137,6 +137,26 @@ test("copies saved without a date count from the first check, and a bad setting 
   assert.equal(new Store(original.directory).expire(), false);
 });
 
+test("what a copy does and the assigned keys are kept, and unreadable ones change nothing", (t) => {
+  const store = temporaryStore(t);
+  assert.equal(store.onCopy, "none");
+  assert.deepEqual(store.shortcuts, {});
+  store.saveOnCopy("edit");
+  store.saveShortcuts({ convert: "Control+Shift+C", edit: "F9" });
+  const reopened = new Store(store.directory);
+  assert.equal(reopened.onCopy, "edit");
+  assert.deepEqual(reopened.shortcuts, { convert: "Control+Shift+C", edit: "F9" });
+  assert.throws(() => store.saveOnCopy("always"), /無効/);
+  assert.throws(() => store.saveShortcuts({ convert: "F9", edit: "F9" }), /使えません/);
+  assert.throws(() => store.saveShortcuts({ edit: "Control+F7" }), /使えません/);
+  assert.equal(new Store(store.directory).onCopy, "edit");
+
+  fs.writeFileSync(store.path, JSON.stringify({ clips: [], onCopy: "always", shortcuts: { edit: "A" } }));
+  const unreadable = new Store(store.directory);
+  assert.equal(unreadable.onCopy, "none");
+  assert.deepEqual(unreadable.shortcuts, {});
+});
+
 test("the panel offers exactly the supported expiry choices", () => {
   const html = fs.readFileSync(path.join(__dirname, "../src/renderer/index.html"), "utf8");
   const select = /<select id="expire-days"[\s\S]*?<\/select>/.exec(html)[0];
@@ -224,4 +244,19 @@ test("a copied file persists with its path and type, and copying it again moves 
   assert.equal(saved.fileType, "other");
   assert.equal(saved.pinned, true);
   assert.throws(() => store.addFile("", "other"), /パスが無効/);
+});
+
+test("the dragged position is independent of history and invalid positions fall back", (t) => {
+  const store = temporaryStore(t);
+  store.addText("元のコピー");
+  const before = fs.readFileSync(store.path, "utf8");
+  assert.equal(store.panelPosition, null);
+  store.savePanelPosition({ x: -270, y: 30, displayId: 9 });
+  assert.deepEqual(new Store(store.directory).panelPosition, { x: -270, y: 30, displayId: 9 });
+  assert.equal(fs.readFileSync(store.path, "utf8"), before);
+  assert.throws(() => store.savePanelPosition({ x: Infinity, y: 30, displayId: 9 }), /位置が無効/);
+  fs.writeFileSync(path.join(store.directory, "panel-position.json"), '{"x":"invalid","y":30,"displayId":9}', "utf8");
+  const recovered = new Store(store.directory);
+  assert.equal(recovered.panelPosition, null);
+  assert.equal(recovered.clips[0].text, "元のコピー");
 });

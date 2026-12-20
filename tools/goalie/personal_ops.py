@@ -86,7 +86,7 @@ def yaml_object(path):
     return value
 
 
-def targets_check(box, hub):
+def targets_check(box, hub, teams_required=True):
     path = box / runner.TARGETS
     data = runner.read_export_json(path)
     runner.route_sync.settings(data)
@@ -113,10 +113,19 @@ def targets_check(box, hub):
                 entries = target.get(key)
                 require(entries is None or (isinstance(entries, list) and all(isinstance(x, str) for x in entries)),
                         f"宛先 {name} の {key} は文字列の配列にしてください")
-    require(teams, "Teams 用の宛先を登録してください")
+    require(teams or not teams_required, "Teams 用の宛先を登録してください")
     default = data.get("default")
-    require(default is None or (isinstance(default, str) and default in teams),
-            "default は Teams 用の宛先名にしてください")
+    valid_defaults = teams if teams_required else targets
+    require(default is None or (isinstance(default, str) and default in valid_defaults),
+            "default は Teams 用の宛先名にしてください" if teams_required else "default は登録済みの宛先名にしてください")
+
+
+def teams_targets(box):
+    try:
+        targets = runner.load_targets(box)["targets"]
+    except (OSError, ValueError):
+        return False  # targets_check reports the broken file.
+    return any(isinstance(t, dict) and ("mode" in t or "gitlab_project" in t) for t in targets.values())
 
 
 def stages_check(config, label):
@@ -212,7 +221,6 @@ def discipline_check(box):
 
 
 def dag_steps(document):
-    require(shutil.which("dagu"), "Dagu が PATH にありません")
     require(document.get("schedule"), "DAG の schedule がありません")
     require(document.get("type") == "graph", "DAG の type を graph にしてください")
     steps = document.get("steps")
@@ -465,7 +473,11 @@ def doctor(args):
 
     import obsidian_frontend
     if (hub / obsidian_frontend.CONFIG).exists():
-        check("Obsidian agent", "Vault の権限を確認し wizard を再実行", lambda: obsidian_frontend.doctor(hub))
+        def check_obsidian():
+            for warning in obsidian_frontend.doctor(hub):
+                print(f"警告 Obsidian — {warning}")
+
+        check("Obsidian agent", "Vault の権限を確認し wizard を再実行", check_obsidian)
     settings = {}
 
     def read_settings():
@@ -507,6 +519,9 @@ def doctor(args):
         require(prompt.read_text(encoding="utf-8-sig") == expected_prompt(hub, settings, args.stay),
                 f"現在の job prompt 出力と差分があります ({prompt})")
 
+    dagu_source = "brew install dagu" if sys.platform == "darwin" else "https://github.com/dagu-org/dagu/releases"
+    check("Dagu", f"Dagu を入れて PATH に通してください（{dagu_source}）。新しい端末で dagu version を確かめます。",
+          lambda: require(shutil.which("dagu"), "Dagu が PATH にありません"))
     check("Dagu・change-watch 設定", "ウィザード生成物を確認し、実際の DAG と各パスをそろえてください。",
           lambda: dag_check(dag, hub, box, sync, artifacts, args.goalie))
     check("同期フォルダ", "--sync-dir と OneDrive のローカル保持・アクセス設定を確認してください。", sync_check)
@@ -515,8 +530,12 @@ def doctor(args):
     check("outbox秘密情報",
           "検出したキーは失効・再発行し、outbox から除去してください。走査できない項目は形式やアクセスを確認してください。",
           lambda: outbox_secret_check(sync))
+    # Teams is in use once a real sync folder is set or a target carries Teams fields (mode / gitlab_project).
+    teams_used = bool(args.sync_dir or settings.get("sync") or teams_targets(box))
     check("targets.json", "job route-sync または宛先表の編集で振り先と既定値を修正してください。",
-          lambda: targets_check(box, hub))
+          lambda: targets_check(box, hub, teams_used))
+    if not teams_used:
+        print("未使用 Teams 宛先 — 同期先が仮の場所で、Teams 用の宛先もないため点検しません")
     check("Copilot プロンプト鮮度",
           "記録した待機時間（または --stay の指定）で job prompt を再生成し、ファイルとアプリの自動実行を更新してください。",
           prompt_check)
@@ -1243,6 +1262,16 @@ def expected_files(hub, settings, dag=None, stay=None):
         if wizard.supports_proposal_sync(hub):
             items.append(("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml",
                           wizard.render_harvest_dag(hub, goalie, python)))
+            names = settings.get("intake_me")
+            if isinstance(names, list) and names:
+                items.append(("Dagu YAML（印付け）", dagu / "intake-mark.yaml", wizard.render_intake_mark_dag(
+                    hub, goalie.with_name("intake_mark.py"), python, wizard.split_names(names))))
+        wiki = settings.get("intake_wiki")
+        if isinstance(wiki, str) and wiki:
+            channels = settings.get("intake_allow")
+            channels = wizard.split_names(channels) if isinstance(channels, list) else []
+            items.append(("Dagu YAML（原文の保管）", dagu / "intake-archive.yaml", wizard.render_intake_archive_dag(
+                hub, Path(wiki), goalie.with_name("intake_archive.py"), python, channels)))
     if "copilot" in settings:
         items.append(("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt"),
                       expected_prompt(hub, settings, stay)))
@@ -1311,6 +1340,34 @@ def targets_drift(box, settings):
     return findings
 
 
+def feed_drift(hub, settings):
+    """出来事のフィードの選択（ウィザードの記録）と、obsidian.json・policy.json の今の値の食い違い。"""
+    mode = settings.get("feed")
+    if mode not in ("on", "compare", "off"):
+        return []
+    findings = []
+    obsidian = hub / ".goalie/obsidian.json"
+    if obsidian.is_file():
+        config = runner.read_export_json(obsidian)
+        feed = config.get("feed", {})
+        enabled = isinstance(feed, dict) and feed.get("intake") is True
+        if enabled != (mode != "off"):
+            findings.append((obsidian, f"feed.intake が {json.dumps(enabled)} です（ウィザードの記録は「{mode}」）。"
+                             "意図した変更なら、ウィザードを --feed で選び直すと記録も合います。"))
+    policy = hub / "policy.json"
+    if mode != "off" and policy.is_file():
+        data = runner.read_export_json(policy)
+        discovery = data.get("discovery", {}) if isinstance(data.get("discovery", {}), dict) else {}
+        collectors = discovery.get("collectors", {}) if isinstance(discovery.get("collectors", {}), dict) else {}
+        collector = collectors.get("info_intake", {}) if isinstance(collectors.get("info_intake", {}), dict) else {}
+        stopped = collector.get("harvest") is False
+        if stopped != (mode == "on"):
+            findings.append((policy, f"朝の候補収集（harvest）の情報インテークが{'止まっています' if stopped else '動いています'}"
+                             f"（ウィザードの記録は「{mode}」）。"
+                             "意図した変更なら、ウィザードを --feed で選び直すと記録も合います。"))
+    return findings
+
+
 def drift(args):
     hub = Path(args.dir).expanduser().resolve()
     box = hub / runner.BOX_NAME
@@ -1352,6 +1409,14 @@ def drift(args):
         found += 1
         print(f"{state} targets.json ({box / runner.TARGETS})")
         print(f"  対処 {message}")
+    try:
+        feed = feed_drift(hub, settings)
+    except (OSError, ValueError, TypeError, RecursionError) as error:
+        feed = [(hub / ".goalie/obsidian.json", f"出来事のフィードの設定を読めません ({error})。")]
+    for path, message in feed:
+        found += 1
+        print(f"手編集 出来事のフィード ({path})")
+        print(f"  対処 {message}")
     if incomplete:
         print(f"ウィザード生成物との差分 {found} 件、比較不可 {incomplete} 件。ファイルは変更していません。")
         return 2
@@ -1383,7 +1448,8 @@ SECRET_VALUE = re.compile(
 # 復元先に書いてよいファイル名。控えの manifest を書き換えても、任意の場所には書かせない。
 BACKUP_NAMES = {
     "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml",
-    "goalie-harvest.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
+    "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
+    "obsidian.json",
     "skill-registry.json",
 }
 BACKUP_EXCLUDED = ("待ち行列と結果、提出台帳、Kiro クレジット台帳、ルーティング索引、成果物、ログ、"
@@ -1405,9 +1471,12 @@ def backup_sources(hub, settings):
         ("宛先表", box / runner.TARGETS),
         ("ウィザードの記録", box / "setup-state.json"),
         ("ハブの方針", hub / "policy.json"),
+        ("Obsidian の接続設定", hub / ".goalie/obsidian.json"),
         ("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt")),
         ("Dagu YAML（依頼の巡回）", dagu / "agent-cycle.yaml"),
         ("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml"),
+        ("Dagu YAML（印付け）", dagu / "intake-mark.yaml"),
+        ("Dagu YAML（原文の保管）", dagu / "intake-archive.yaml"),
         ("change-watch 設定", root / "change-watch/change-watch.yaml"),
     ]
     state = setting_path(settings, "discipline", None)

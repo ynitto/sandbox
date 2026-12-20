@@ -16,7 +16,7 @@ const TEXT = new Set([
 // Opening these runs them, so ClipIt only shows them in their folder.
 const PROGRAM = new Set([
   ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".wsf", ".wsh", ".msi", ".msp", ".scr",
-  ".lnk", ".url", ".hta", ".cpl", ".jar", ".reg", ".command", ".sh", ".pkg",
+  ".lnk", ".url", ".hta", ".cpl", ".jar", ".reg", ".app", ".command", ".sh", ".pkg",
 ]);
 // Larger text files are opened in their own application instead.
 const MAX_TEXT_BYTES = 1024 * 1024;
@@ -41,6 +41,9 @@ function toUriList(paths) {
   return paths.map((file) => pathToFileURL(file).href).join("\r\n") + "\r\n";
 }
 
+// App bundles and installers can be directories but must not be opened as ordinary folders.
+const isProgramPath = (file) => PROGRAM.has(path.extname(file).toLowerCase());
+
 // "folder", "image", "text", "program" or "other". A file that cannot be read is typed by its name.
 function fileType(file, stat = fs.statSync) {
   const extension = path.extname(file).toLowerCase();
@@ -51,7 +54,7 @@ function fileType(file, stat = fs.statSync) {
   } catch {
     // Gone or unreadable: the name still tells what it was.
   }
-  if (PROGRAM.has(extension)) return "program";
+  if (isProgramPath(file)) return "program";
   if (IMAGE.has(extension)) return "image";
   if (TEXT.has(extension)) return "text";
   return "other";
@@ -75,4 +78,4 @@ function readTextFile(file, { readFile = fs.readFileSync, stat = fs.statSync } =
   return text;
 }
 
-module.exports = { FILE_LIST_TYPE, MAX_TEXT_BYTES, parseUriList, toUriList, fileType, existingPaths, readTextFile };
+module.exports = { FILE_LIST_TYPE, MAX_TEXT_BYTES, parseUriList, toUriList, fileType, isProgramPath, existingPaths, readTextFile };

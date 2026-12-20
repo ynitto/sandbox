@@ -1,6 +1,6 @@
 # Obsidian をフロントエンドにする（設計）
 
-[パーソナルエージェント](README.md) · [goalie README](../../../tools/goalie/README.md) · [サンプル Vault](obsidian-frontend/)
+[パーソナルエージェント](README.md) · [Obsidian 配線図（PNG）](obsidian-wiring.png) · [Obsidian 配線図（draw.io）](obsidian-wiring.drawio) · [Obsidian 時系列図（PNG）](obsidian-swimlane.png) · [Obsidian 時系列図（draw.io）](obsidian-swimlane.drawio) · [goalie README](../../../tools/goalie/README.md) · [Obsidian の雛形](../../../tools/goalie/setup_assets/obsidian-agent/) · [例のノート](obsidian-frontend/agent/)
 
 実装の設定と手動操作は [goalie の手順](../../../tools/goalie/README.md#ローカル-vault-で判定依頼相談する) を参照。Vault 未設定時の互換性のため、版のない従来の Teams 採否は版管理開始前の提案だけで受け付ける。
 
@@ -29,7 +29,9 @@
 
 ## 2. 全体の流れ
 
-構成図（[draw.io](personal-agent.drawio)）は今回更新しない。Obsidian 側の流れは次の mermaid 図で代わりに示す。矢印は「ファイルを読み書きする」か「人が操作する」だけで、Obsidian と goalie が互いを呼び出す矢印は存在しない。
+Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。Dagu が毎分呼ぶ goalie のサブコマンド、Copilot の定期実行（15 分間隔）、Vault のノートごとの人の欄と goalie の欄、Teams のクイック承認が同じ採否台帳に入ることを示す。矢印の文字の先頭で「呼ぶ」（プログラムの起動）・「ファイル」「同期」（読み書き・受け渡し）・「人」（人の操作）を分ける。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認と、出来事から提案（フィード起点）、Teams の原文をナレッジに写す流れの 6 つの場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
+
+次の mermaid 図は配線図の要約。Obsidian と goalie が互いを呼び出す矢印は存在せず、受け渡しはファイルで行う（高速レーンの Kiro 起動だけは goalie が直接呼ぶ）。
 
 ```mermaid
 flowchart LR
@@ -37,7 +39,6 @@ flowchart LR
     subgraph PC["ローカル PC"]
         OB["Obsidian アプリ<br/>（人の画面）"]
         V[("Vault<br/>agent/ のノート")]
-        CW["change-watch<br/>（変更の検知）"]
         G["goalie<br/>（Dagu から毎分）"]
         Q[("ハブの受け箱<br/>提案キュー・採否台帳")]
         CP["Copilot アプリ<br/>自動実行（CRON）"]
@@ -50,12 +51,11 @@ flowchart LR
 
     人 -->|閲覧・判定・依頼を書く| OB
     OB -->|ファイル保存| V
-    CW -->|ハッシュで変更を検知| V
-    CW -->|変更を渡す| G
     G -->|ノートの作成・追記・状態の書き換え| V
     G -->|読む| V
     G <-->|読み書き| Q
-    CP -->|待ち行列から取得| Q
+    CP -->|job next で取得・job finish で報告| Q
+    G -->|高速レーン（スレッドの短い相談）| KI
     G -->|提案・結果・通知 JSON| OUT
     OUT --> PA --> T
     T -->|クイック承認| PA --> PIN
@@ -74,11 +74,11 @@ flowchart LR
 <Vault>/
   llm-wiki/                 既存。ナレッジの正本（knowledge/ memory/ projects/ envs/ meta/ index.base）
   agent/                    新設。フォルダ名は設定で変更可（既定 agent）
-    feed.base               フィード（時系列）
+    feed.base               フィード（番別・時系列）
     ideas.base              アイデア（提案の一覧と採否）
     requests.base           依頼の一覧
     threads.base            スレッドの一覧（§12）
-    今日.md                 期限と次の行動（Tasks のクエリ）
+    今日.md                 ホーム画面（あなたの番・エージェントの番・期限など）
     feed/2026-12/           結果・通知のノート（月ごと）
     ideas/                  提案ノート（1 件 1 枚）
     requests/               依頼ノート（1 件 1 枚）
@@ -135,12 +135,16 @@ flowchart LR
 | `decision` | 人 | 空 / `承認` / `却下` |
 | `decision_reason` | 人 | 採否の理由。却下では必須 |
 | `seen` | 人 | 読んだら `true`（未読の絞り込み用） |
+| `pinned` | 人 | 優先。判定パネルのトグル「優先」か、プロパティで `true` にする（[§4.3](#43-フィードノート)）。goalie が作る提案ノートには最初は無く、トグルを押すと足される |
 
 画面のイメージ（Obsidian の閲覧表示。Meta Bind あり）:
 
 ```text
 ┌ p123 計画を確認する ───────────────────────────────┐
-│ 状態  判定待ち   規模 小   リスク 読むだけ   推奨 目標 │  ← VIEW（読むだけ）
+│ ┃ ? 判定                                          │  ← コールアウト（作成時の固定文と VIEW）
+│ ┃ 状態 判定待ち ・ あなたの判定 （空欄は未判定）   │
+│ ┃ 規模 小 ・ リスク 読むだけ ・ 推奨 目標 ・ 最終更新 … │
+│ [x] 読んだ ・ [ ] 優先                            │  ← seen・pinned（フィードノートと同じ）
 │                                                   │
 │ [   承認する   ]                                  │  ← 主ボタン（1 つだけ）
 │                                                   │
@@ -156,6 +160,8 @@ flowchart LR
 │ - 2026-12-15 09:00 [goalie] 提案を受け付けた       │  ← goalie が追記
 └───────────────────────────────────────────────────┘
 ```
+
+判定パネルは作成時に 1 回挿入するだけなので、状態の文字や色を goalie が書き換えることはない。コールアウトの中身は見出しと `VIEW`（frontmatter の値をその場で表示する）だけにし、状態が変わっても固定文と食い違わないようにする。`VIEW[{decision}]` は人の判定がまだ取り込まれていない間の確認用で、空欄なら未判定。
 
 プラグインが無い環境では、ボタンの部分はコードブロックとして見えるだけで、`decision: 承認` と frontmatter に書けば同じ意味になる。サンプルは [obsidian-frontend/agent/ideas/](obsidian-frontend/agent/ideas/)。
 
@@ -174,7 +180,11 @@ flowchart LR
 | `ref` | goalie | 関係するノートへのリンク（あれば） |
 | `seen` / `pinned` | 人 | 既読、手元に残す |
 
+`pinned` は、フィードノート・提案・依頼・スレッドで同じ意味の人の欄として使う。「人が目に付く所に留めておきたい」という印で、goalie は読みも書きもしない（片付けや既読の処理にも使わない）。効き目は一覧の並びだけで、`feed.base` の「あなたの番」「エージェントの番」「番ボード」では印の付いたものを各表・各列の先頭に出す。フィードノートのトグルの「残す」と、判定パネルの「優先」は、同じ欄を別の言葉で呼んでいるだけ。フィードノートの多くはどちらの番にも入らないので、番ボードの「その他」の列で先頭に出る。欄が無い古いノートは、印なしとして扱う。
+
 本文には報告の全文ではなく、要約と結果ファイル・成果物への参照を書く（報告の正本はハブの `.copilot-jobs/results/` にある）。
+
+情報インテークの出来事をフィードに出し、方向性を添えて、人が選んだ出来事にだけ提案を作る形（`category: 出来事`）は段階 1 を実装済み（既定は無効、実機未検証）。出来事ノートには「提案を作る」（`propose`）と「見送る」（`dismiss`）のボタンを置き、goalie は `status`・`direction`・`recurrence`・`propose_status`・`proposal` を書く。設定と流れは [goalie の README](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)、設計は [フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)。
 
 ### 4.4 依頼ノート
 
@@ -184,10 +194,14 @@ flowchart LR
 |---|---|---|
 | `note_type` | テンプレート | `goalie-request` |
 | `request_id` | テンプレート | `ob-<YYYYMMDDHHmmss>-<英数字4文字>`。作成後は変えない |
-| `target` | 人 | 振り先の名前。空なら振り先表の既定 |
+| `target` | 人 | 振り先の名前。空なら振り先表の既定、既定も無ければハブのフォルダ |
 | `parent` | テンプレート | 続きの依頼なら元の依頼ノートへのリンク |
 | `submit` | 人 | 送るときに `true`（ボタン「送る」が書き換える） |
+| `followup` | 人 | 続きを頼むときに `true`（ボタン「続きを頼む」が書き換える）。`status: 完了` になった後に限って続きの下書きを作る |
+| `pinned` | 人 | 優先（[§4.3](#43-フィードノート)）。テンプレートでは `false` |
 | `status` | goalie | `下書き` / `受付` / `確認待ち` / `実行中` / `完了` / `失敗` |
+| `status_at` | goalie | `status` が変わった日時（提出後に goalie が足す） |
+| `progress` | goalie | 進み具合の 1 行（提出後に goalie が足す。下書きの間は無い） |
 | `created` | テンプレート | 依頼ノートの作成日時 |
 | `updated_at` | goalie | 最終更新時刻（テンプレートで作成日時を設定し、以後は goalie が更新） |
 | `job` | goalie | 受け箱の job の参照 |
@@ -228,31 +242,49 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 
 ### 5.5 依頼を出す
 
-1. QuickAdd の「依頼を書く」（ホットキー、またはスマホのツールバー）で、件名を 1 つ聞いて `agent/requests/` に依頼ノートを作り、開く。中身は Templater のテンプレートが埋める（[サンプル](obsidian-frontend/agent/templates/依頼.md)）。
+1. QuickAdd の「依頼を書く」（ホットキー、またはスマホのツールバー）で、件名を 1 つ聞いて `agent/requests/` に依頼ノートを作り、開く。中身は Templater のテンプレートが埋める（[雛形](../../../tools/goalie/setup_assets/obsidian-agent/templates/依頼.md)）。
 2. `## 依頼` に本文を書き、ボタン「送る」（`submit: true`）を押す。使うツールを決めたいときは、本文の行頭に `use: <名前>` と書く（[§13](#13-ツール指示に確実に従わせ学習する)）。
 3. goalie が `submit: true` かつ `status: 下書き` のノートを読み、`request_id` で受け箱に提出する（`goalie job run` 相当）。提出の記録は既存の提出台帳と同じ考え方で `request_id` ごとに 1 回だけにし、同じノートを何度読んでも二重に提出しない。`status: 受付` にする。
 4. Copilot アプリの自動実行（CRON）が待ち行列から拾い、フォルダセッションで作業する。拾われるまでの時間は CRON の設定で決まる。
-5. 確認が必要なときは **依頼 → 確認待ち → 回答 → 再開** の 1 往復を基本とする。goalie が依頼ノートに確認事項を記して `確認待ち` にし、人がその確認事項にリンクした回答ノートを書く。goalie は回答を元の仕事に対応付けて再開する。依頼ノートの上に疑似チャットは作らない。何往復もやりとりしながら詰める相談は、依頼ノートではなくスレッドノート（[§12](#12-obsidian-でチャットする非同期)）で行う。
+5. 確認が必要になると、goalie は依頼を **確認待ち** にし、`requests/` に回答の下書きを作る。元の依頼の「経過」から「回答を開く」を押す。ツール指示や振り先の確認もここから開ける。ツールの承認が必要な場合は、従来どおり提案で承認する。
+   - 人は「選択肢」を1つチェックするか、「回答」に自由記述を入力し、「送る」を押す。両方を使うと選択内容に自由記述が続く。複数選択や空回答のときは進捗に理由が出る。`submit` はオンのままなので、直して保存すれば次の巡回で再判定される。
+   - goalie は回答を元の仕事に渡して再開する。次の確認には別の下書きができる。従来の `## 回答` だけの回答ノートも使える。
+   - エージェントは報告の先頭に `確認事項: 質問` と書き、任意で `- 選択肢: 今月` のように1行1件で候補を続ける。下書きには質問を最大2,000文字、候補を先頭から最大6件、各160文字まで表示する。
 6. `job finish` の後、goalie が `## 結果` に要約と結果ファイル・成果物への参照を追記し、`status: 完了` にする。Teams への完了通知は任意（同期 outbox に通知 JSON を出すかを設定で選ぶ）。
 
 **その場で返事が要る判断**（設計の相談、障害の切り分けなど）は依頼ノートを使わず、Kiro CLI で対話する。依頼ノートは「書いておけば後で返ってくる」用途に限る。
 
 ## 6. プラグインの選定
 
-2026-12-15 に GitHub で確認した値。「実績があり、保守が続いている」の目安は、利用者が多い（stars が多い）ことと、最終リリースがおおむね 1 年以内であること。
+2026-12-15 に GitHub で確認した値（Homepage・Commander は 2026-12-16）。「実績があり、保守が続いている」の目安は、利用者が多い（stars が多い）ことと、最終リリースがおおむね 1 年以内であること。
 
 | プラグイン | 判定 | 確認した値 | 役割と理由 |
 |---|---|---|---|
 | Bases（Obsidian コア機能） | 採用 | コア機能 | フィード・アイデア・依頼の一覧の主軸。プラグインの導入が要らず、保守のリスクがない |
-| Meta Bind（mProjectsCode/obsidian-meta-bind-plugin） | 採用 | 最新 1.5.1（2026-06-16）、stars 約 1,036 | 承認・却下ボタン、理由の入力欄、状態の表示。frontmatter に結び付いた入力欄とボタンが作れる |
+| Meta Bind（mProjectsCode/obsidian-meta-bind-plugin） | 任意 | 最新 1.5.1（2026-06-16）、stars 約 1,036 | スレッドの送信・既読は固定値を設定するボタンのみ。承認・却下ボタン、理由の入力欄、状態の表示。frontmatter に結び付いた入力欄とボタンが作れる |
+| JS Engine（mProjectsCode/obsidian-js-engine-plugin） | 不要 | 式評価は使用しない | 受付番号と既読日時は goalie が記録する。Meta Bind の JavaScript 設定も不要 |
 | Tasks（obsidian-tasks-group/obsidian-tasks） | 採用 | 最新 8.7.0（2026-11-25）、stars 約 4,153、直近の push 2026-12-08 | 期限と次の行動の表示（`今日.md`） |
 | Templater（SilentVoid13/Templater） | 採用 | 最新 2.27.0（2026-11-09）、stars 約 5,451 | 依頼ノート・続き依頼のテンプレート |
 | QuickAdd（chhoumann/quickadd） | 採用 | 最新 2.35.0（2026-12-12）、stars 約 2,423 | 依頼を 1 操作で作る入口 |
 | Dataview（blacksmithgu/obsidian-dataview） | 任意 | stars 約 9,488、最終リリース 0.5.70（2025-04-07） | 実績は最大だが保守段階。Bases で足りる範囲は Bases を使い、Dataview のクエリは任意の代替として例示するだけにする |
 | Kanban（mgmeyers/obsidian-kanban） | 不採用 | 最終リリース 2.0.51（2024-05-31） | 更新が止まっている。状態の遷移は Bases の状態別グループで見せる |
 | Buttons（shabegom/buttons） | 不採用 | 最終リリース 0.9.13（2025-08-26） | Meta Bind で代わりができる |
+| Homepage（mirnovov/obsidian-homepage） | 候補（未採用） | 最新 4.6.0（2026-10-25）、stars 約 749（2026-12-16 確認） | 起動時に `agent/今日.md` を開く |
+| Commander（jsmorabito/obsidian-commander） | 候補（未採用） | 最新 0.7.3（2026-12-07）、stars 約 1,271（2026-12-16 確認） | リボンやモバイルのツールバーにコマンドを置く |
 
-**プラグインが無い場合の動き**: Bases はコア機能なので一覧は常に使える。Meta Bind が無ければボタンの代わりに Obsidian のプロパティ欄で `decision` を選ぶ。Templater・QuickAdd が無ければ、`templates/` のノートを複製して `request_id` を手で埋める。どの場合も、goalie が読むのは frontmatter の値だけなので、判定と依頼の意味は変わらない。
+Homepage と Commander は、`今日.md` のホーム画面化（[§7.7](#77-今日md-をホーム画面にする)）と下記の配布設定（ブックマーク・ホットキー）でまず届くため、追加の依存を増やさない。実機で、起動のたびに `今日.md` を開く手数や、スマホでのコマンドの呼び出しが実際に困ったときに採用を検討する。
+
+**wizard が配布する設定**: 初期配置（wizard の Obsidian 選択、または `goalie.py obsidian --vault`）は、Vault の `.obsidian/` があるときだけ次を補う。どの項目も**既存の設定を優先**し、同じ ID・名前・キー・パスがあれば書き換えない。プラグインのフォルダが無い（未導入の）分は飛ばし、結果を「追加」「スキップ」として表示する。`doctor` は同じ計算で不足を警告に出すだけで書き込まない。
+
+| 対象 | 補う内容 |
+|---|---|
+| QuickAdd（`plugins/quickadd/data.json`） | 「依頼を書く」（ID `goalie-request`、`templates/依頼.md` から `requests/` へ）と「スレッドを始める」（ID `goalie-thread`、`templates/スレッド.md` から `threads/` へ）。種類 Template、コマンドとして登録、ファイル名 `{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}`、作成後に開く。ID は固定で配るので、コマンド ID は `quickadd:choice:goalie-request` と `quickadd:choice:goalie-thread` になる |
+| ホットキー（`hotkeys.json`） | 上の 2 つのコマンドに順に Mod+Alt+R、Mod+Alt+T。そのキーが既に使われていれば割り当てず、警告に出す。QuickAdd が無ければ飛ばす |
+| Templater（`plugins/templater-obsidian/data.json`） | テンプレートフォルダ（未設定のときだけ `agent/templates`）と、`requests/`・`threads/` へのフォルダ別テンプレートの割当。**ファイル作成時の自動実行は有効にしない**（他のフォルダの動きを変えないため。QuickAdd 経由なら自動実行なしで式が埋まる） |
+| プロパティ型（`types.json`） | 日時（`updated_at` など）、チェックボックス（`seen`・`pinned`・`submit`・`followup`）、数値（`revision`・`handled_seq`・旧ノート用の `submit_seq` など）。未定義の名前だけ |
+| ブックマーク（`bookmarks.json`） | 「今日（goalie）」（`今日.md`）と「判定待ち（goalie）」（`ideas.base`） |
+
+**プラグインが無い場合の動き**: Bases はコア機能なので一覧は常に使える。Meta Bind が無ければボタンの代わりに Obsidian のプロパティ欄で `decision` を選ぶ。スレッドは `submit` にチェックを入れて送信し、`seen` で既読にできる。Templater・QuickAdd が無ければ、`templates/` のノートを複製して `request_id` を手で埋める。どの場合も、goalie が読むのは frontmatter の値だけなので、判定と依頼の意味は変わらない。
 
 プラグインの値は採用時点のもの。年に 1 回、または不具合が出たときに同じ観点で見直し、保守が止まったものは代わりの手段（プロパティ欄での直接編集）に戻す。
 
@@ -260,11 +292,19 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 
 ### 7.1 フィードの見た目（Bases）
 
-- `feed.base`: 表ビュー「新着」は直近 14 日を `status_at`／`created` の新しい順に並べ、`seen` が真でないものだけを出す。カードビュー「すべて」は分類（`category` / 提案 / 依頼）でグループにまとめる。
-- `ideas.base`: 表ビュー「判定待ち」は `status` が `判定待ち` / `理由待ち` / `衝突` のものだけを受付の古い順（待たせている順）に出す。表ビュー「状態別」は `status` でグループにし、承認から完了までの流れを 1 画面で見せる（かんばんの代わり）。
-- `requests.base`: 自分の依頼を `status` 別に出す。
-- 列は題・状態・要約・日時の 4 つ前後に絞る。理由や出典はノートを開いて見る。
-- 定義のサンプルは [obsidian-frontend/agent/](obsidian-frontend/agent/) の `.base` ファイル。Dataview で同じ一覧を出す例も任意の代替として [§9](#9-dataview-を使う場合任意) に載せる。
+- `feed.base` の表ビュー「あなたの番」「エージェントの番」は、既存の frontmatter から式 `turn`（番）で振り分ける。どちらも名前・分類・表示・要約・日時の順に表示し、優先（`pinned` が `true`）のものを先頭に、その後は `formula.when`（`status_at`、なければ `created`、どちらもなければファイルの更新日時）の古い順（待たせている順）に並べる。優先の並べ替えは式 `pinned_rank`（印ありが 0、`pinned` が無い・`false` のものは 1）で行うので、`pinned` を持たない古いノートもそのまま並ぶ。列は 5 つに保つため、表には優先の列を出さない。
+  - 「あなたの番」には、判定待ち・理由待ち・衝突の提案、確認待ちの依頼とスレッド、完了・失敗をまだ確認していない依頼とスレッド（`seen != true`）、未読の返信があるスレッドを集める。返信は `replied_at` があり、`seen_at` がないか返信のほうが新しければ未読。提案と重複しないように出来事ノート自体は除く。
+  - 「エージェントの番」には、受付・送信待ち・実行中のものと、提案を作成中の出来事を集める。両方に当てはまるときは「あなたの番」を優先し、どちらにも当てはまらないものは「その他」として両表から外す。
+- `feed.base` のかんばんビュー「番ボード」は、同じ式 `turn` で「あなたの番」「エージェントの番」「その他」の 3 列に分ける（`groupOrder` でこの順に固定）。並びは表と同じく優先が先頭、その後は古い順。カードには 名前・分類・表示・要約か進捗（式 `gist`。`progress` があればそれ、無ければ `summary`）・日時・優先（式 `pin_mark`）を出す。カードは縦に積むので、表の 5 列の決まりより 1 つ多い。
+  - **読み取り専用のボード**。列は式で決まるので、カードを別の列へドラッグしても状態は変わらない（Bases は式や `file.folder` 以外のファイル属性でまとめた列のカードを動かせず、列からノートを作ることもできない）。状態を変えるのはノートのボタンかプロパティ。
+  - 「その他」の列が出来事や計測で埋まらないよう、「その他」に限って計測（`goalie-feed-stats`）と出来事（`category: 出来事`）を外し、日時が直近 14 日のものだけを出す。「あなたの番」「エージェントの番」の列は日数でも分類でも絞らない（提案を作成中の出来事も残る）。
+  - かんばんビューは Obsidian 1.14 以降のコア機能。それより古い Obsidian では番ボードが使えないので、表ビュー「あなたの番」「エージェントの番」を使う。
+- `feed.base`: 出来事（`category: 出来事`）は「新着」から外し、表ビュー「方向性あり」「提案を作っている」「提案ができた」「出来事」に並べる。方向性の無い出来事は「出来事」にだけ出る。表ビュー「新着」は直近 14 日を `status_at`／`created` の新しい順に並べ、`seen` が真でないもののうち、どちらの番にも入らないもの（`turn` が「その他」。結果・通知・期限のフィードノートなど）だけを出す。番に入るものは「あなたの番」「エージェントの番」で見る。列は 名前・分類・要約（`summary`）・表示・日時。要約を足した分、日時と重なる「最終更新」は外した。カードビュー「すべて」は分類（`category` / 提案 / 依頼）でグループにまとめる。
+- `ideas.base`: 表ビュー「判定待ち」は `status` が `判定待ち` / `理由待ち` / `衝突` のものだけを受付の古い順（待たせている順）に出す。列は 名前・表示・受付から（`date(received_at).relative()`、例「3 日前」）・リスク・最終更新。受付の日時そのものは相対時間に置き換え、理由（`why`）はノートを開いて見る。並べ替えは引き続き `received_at` で行う。表ビュー「状態別」は `status` でグループにし、承認から完了までの流れを 1 画面で見せる（かんばんの代わり）。
+- `requests.base`: 自分の依頼を `status` 別に出す。列は 名前・表示・進捗（`progress`）・状態変更から（`date(status_at).relative()`）・振り先。`progress` と `status_at` は提出後に goalie が足す欄なので、下書きの間は空になる。
+- 4 つの一覧の「表示」列は同じ式で、更新が止まっているものを `⚠ 状況未確認` と出す（§5.4。記号を前に置いて、列を流し読みしても目に入るようにする）。
+- 列は題・状態・要約・日時の 4 つ前後に絞る。理由や出典はノートを開いて見る。上の変更でも 1 ビューの列は名前を含めて 5 つまでにし、列を足したときは同じ意味の列（日時と最終更新、受付日時と相対時間）を外して数を保った。
+- 定義は wizard が配る雛形（[tools/goalie/setup_assets/obsidian-agent/](../../../tools/goalie/setup_assets/obsidian-agent/)）の `.base` ファイル。Dataview で同じ一覧を出す例も任意の代替として [§9](#9-dataview-を使う場合任意) に載せる。
 
 ### 7.2 ボタンの押しやすさと誤操作の防止
 
@@ -272,7 +312,8 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 - 「却下する」は理由の入力欄の**直後**に置く。理由が空のまま押しても goalie は取り込まず `理由待ち` にする（[§5.2](#52-obsidian-で判定する取り込み) の 5）ので、うっかり押しても却下は確定しない。
 - 承認と却下を同じ行に並べない（隣り合った誤タップを防ぐ）。押した後に取り込まれるまでは「判定を取り消す」で戻せる。
 - スマホでもタップしやすいように、ボタンはインラインではなくコードブロックのボタン（1 行に 1 つ、行の高さがある）にする。タップ領域をさらに広げる CSS スニペットは、Meta Bind が描くボタンの要素を実機で確かめてから決める（[§11](#11-未確認のこと)）。
-- 状態は `VIEW[{status}]` で表示し、編集できる入力欄にしない（状態は goalie の持ち分）。
+- 状態は `VIEW[{status}]` で表示し、編集できる入力欄にしない（状態は goalie の持ち分）。判定パネルでは状態・自分の判定（`VIEW[{decision}]`）・規模・リスク・推奨・最終更新をコールアウト 1 つにまとめ、ボタンより上で一目で分かるようにする。
+- 判定パネルにもフィードノートと同じ「読んだ」（`INPUT[toggle:seen]`）を置く。フィードの「新着」から提案を外すときに使う。同じ行に「優先」（`INPUT[toggle:pinned]`）を置き、番の表と番ボードで先頭に出したい提案に印を付ける。Meta Bind が無くても、プロパティの `pinned` を `true` にすれば同じ。
 
 ### 7.3 スマホで見る
 
@@ -290,7 +331,7 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 
 - QuickAdd の「依頼を書く」をコマンドパレットとホットキーに登録する。スマホではモバイルのツールバーに置く。
 - 聞くのは件名だけにする。振り先（`target`）は既定で空にして、必要なときだけノートのプロパティで選ぶ。
-- 依頼ノートの上部に「送る」ボタン、結果が返った依頼には「続きを頼む」ボタンを置く。
+- 依頼ノートの上部に「送る」ボタンと「続きを頼む」ボタンを置く。「続きを頼む」は完了した依頼でだけ見せたいが、Meta Bind のボタンには条件で表示を切り替える機能が無く、JavaScript（Meta Bind の JS 実行や Dataview JS）に頼ることになるので採らない。代わりにボタンの直前の 1 行で「状態が完了になってから押す」ことを明示する。完了前に押しても goalie は完了するまで続きの下書きを作らず、失敗した依頼では作らない（[§4.4](#44-依頼ノート)）。
 
 ### 7.6 弱いところと対策
 
@@ -305,34 +346,67 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 
 **書き込みが競合する。** 判定・依頼本文・メモは人が、状態・結果は goalie が書く。`## 経過` には goalie だけが日時と署名 `[goalie]` を付けて追記する。採否は判定台帳（§1 の採否台帳）を正本とし、ノートと食い違ったら [§4.1](#41-持ち主の規約競合しないための決まり) の手順で goalie が自分の欄を復元する。
 
-## 8. サンプル
+### 7.7 今日.md をホーム画面にする
 
-[obsidian-frontend/agent/](obsidian-frontend/agent/) に最小のサンプルを置く。Vault の `agent/` にそのままコピーすれば見た目を試せる。例のスレッドは送信済みなので動作中の Vault にコピーしないこと。wizard は例のデータを除き、一覧と雛形だけを配置する。
+`今日.md` を、開けば「いま見るもの」と「始める操作」がそろう 1 枚にする。ブックマーク「今日（goalie）」（§6 の配布設定）から開く。上から次の順に置く。
+
+1. ボタン「依頼を書く」「スレッドを始める」（Meta Bind の `type: command` で `quickadd:choice:goalie-request` / `quickadd:choice:goalie-thread` を呼ぶ）。主ボタンは「依頼を書く」の 1 つ。QuickAdd が無いとボタンは効かないだけなので、その旨を 1 行だけ添える。
+2. `## あなたの番` — `![[agent/feed.base#あなたの番]]` と、番ボード（`[[agent/feed.base#番ボード|番ボード]]`）・アイデアの一覧へのリンク
+3. `## 未読の出来事（方向性あり）` — `feed.base` の「方向性あり」「計測」と、フィードの一覧・「提案を作っている」「提案ができた」へのリンク
+4. `## その他の新着` — `![[agent/feed.base#新着]]`（番に入らない新着だけ）とフィードの一覧へのリンク
+5. `## エージェントの番` — `![[agent/feed.base#エージェントの番]]` とフィード・依頼・スレッドの一覧へのリンク
+6. `## 依頼` — 一覧へのリンクだけ
+7. `## 期限` — Tasks のクエリ（7 日以内の期限）
+
+埋め込みとリンクは `agent/` 付きのパスで書く。初期配置で `agent/` が実際のフォルダ名に置き換わり、Vault のほかの場所に同じ名前の `.base` があっても取り違えない。
+
+**埋め込みの取捨**　最初に「あなたの番」を見れば、提案の判定、返信の確認、依頼の結果確認をまとめて進められる。「判定待ち」と「スレッドの未読」の個別の埋め込みは省く。同じ行が 2 回並ばないよう、番の表と重なる埋め込みは外す。
+
+- 「新着」は番に入らないもの（結果・通知・期限のフィードノートなど）だけに絞った表を「その他の新着」として埋め込む。未読の提案・返信・結果は「あなたの番」に、動いている依頼とスレッドは「エージェントの番」に出る。
+- 「提案を作っている」は「エージェントの番」（提案を作成中の出来事）と、「提案ができた」は「あなたの番」（できた提案の判定待ち）と重なるので、埋め込まずリンクにする。上限で止まった出来事や、できた提案の元の出来事を見たいときはリンク先で見る。
+- 方向性ありの未読の出来事はどちらの番にも入らないので、計測と一緒に埋め込みのまま残す。期限も残す。
+- 番ボードは 3 列で横に広く、ホームに埋め込むと上の「あなたの番」が押し出されるので、リンクだけにする。
+- 依頼の一覧は、動いている依頼と確認していない結果が番の表に出るうえ、過去の結果も含んで長くなるためリンクだけにする。
+
+## 8. 雛形と例のノート
+
+一覧と雛形の正本は [tools/goalie/setup_assets/obsidian-agent/](../../../tools/goalie/setup_assets/obsidian-agent/) に置き、wizard（初期配置）はここから Vault の `agent/` へ配る。ノートの例は [obsidian-frontend/agent/](obsidian-frontend/agent/) に置く。雛形と例を Vault の `agent/` にコピーすれば見た目を試せる。例のスレッドは送信済みなので動作中の Vault にコピーしないこと。wizard は例のノートを配らない。
+
+**雛形**（`tools/goalie/setup_assets/obsidian-agent/`）
 
 | ファイル | 内容 |
 |---|---|
-| [`feed.base`](obsidian-frontend/agent/feed.base) | フィード（新着・すべて） |
-| [`ideas.base`](obsidian-frontend/agent/ideas.base) | アイデア（判定待ち・状態別） |
-| [`requests.base`](obsidian-frontend/agent/requests.base) | 依頼の一覧 |
-| [`今日.md`](obsidian-frontend/agent/今日.md) | 期限と次の行動（Tasks） |
-| [`ideas/p123 計画を確認する.md`](obsidian-frontend/agent/ideas/p123%20計画を確認する.md) | goalie が作る提案ノートの例（Meta Bind のボタン付き） |
+| [`feed.base`](../../../tools/goalie/setup_assets/obsidian-agent/feed.base) | フィード（あなたの番・エージェントの番・番ボード・新着・方向性あり・提案を作っている・提案ができた・出来事・計測・すべて） |
+| [`ideas.base`](../../../tools/goalie/setup_assets/obsidian-agent/ideas.base) | アイデア（判定待ち・状態別） |
+| [`requests.base`](../../../tools/goalie/setup_assets/obsidian-agent/requests.base) | 依頼の一覧 |
+| [`threads.base`](../../../tools/goalie/setup_assets/obsidian-agent/threads.base) | スレッドの一覧（未読・動いているもの・すべて）（§12） |
+| [`今日.md`](../../../tools/goalie/setup_assets/obsidian-agent/今日.md) | ホーム画面。依頼・スレッドを始めるボタン、あなたの番・未読の出来事・その他の新着・エージェントの番の埋め込み、番ボードと提案作成の経過へのリンク、期限（Tasks）（§7.7） |
+| [`templates/依頼.md`](../../../tools/goalie/setup_assets/obsidian-agent/templates/依頼.md) | 依頼ノートの Templater テンプレート（優先の `pinned: false` を含む） |
+| [`templates/回答.md`](../../../tools/goalie/setup_assets/obsidian-agent/templates/回答.md) | 確認事項への回答（通常は goalie が回答下書きを自動作成する。手動で作る場合の雛形）。親の request_id を指定し、requests/ に置く |
+| [`templates/判定.md`](../../../tools/goalie/setup_assets/obsidian-agent/templates/判定.md) | 提案作成時だけ挿入するパネル（状態のコールアウト、読んだ・優先、承認・却下・取り消し） |
+| [`templates/スレッド.md`](../../../tools/goalie/setup_assets/obsidian-agent/templates/スレッド.md) | スレッドノートの Templater テンプレート（§12） |
+
+**例のノート**（`obsidian-frontend/agent/`）
+
+| ファイル | 内容 |
+|---|---|
+| [`ideas/p123 計画を確認する.md`](obsidian-frontend/agent/ideas/p123%20計画を確認する.md) | goalie が作る提案ノートの例（`templates/判定.md` と同じ判定パネル付き） |
 | [`feed/2026-12/20261215-0905 手順書の確認.md`](obsidian-frontend/agent/feed/2026-12/20261215-0905%20手順書の確認.md) | 結果のフィードノートの例 |
-| [`templates/依頼.md`](obsidian-frontend/agent/templates/依頼.md) | 依頼ノートの Templater テンプレート |
-| [`templates/回答.md`](obsidian-frontend/agent/templates/回答.md) | 確認事項への回答。親の request_id を指定し、requests/ に置く |
-| [`templates/判定.md`](obsidian-frontend/agent/templates/判定.md) | 提案作成時だけ挿入するパネル |
-| [`threads.base`](obsidian-frontend/agent/threads.base) | スレッドの一覧（未読・動いているもの・すべて）（§12） |
-| [`templates/スレッド.md`](obsidian-frontend/agent/templates/スレッド.md) | スレッドノートの Templater テンプレート（§12） |
+| [`feed/2026-12/20261219-1005 出来事 3f2a9c1d0b7e.md`](obsidian-frontend/agent/feed/2026-12/20261219-1005%20出来事%203f2a9c1d0b7e.md) | 出来事ノートの例（提案を作る・見送る） |
 | [`threads/20261215-1000 売上報告の数字を確かめる.md`](obsidian-frontend/agent/threads/20261215-1000%20売上報告の数字を確かめる.md) | 1 往復目の返信と 2 往復目の実行中を含むスレッドノートの例。`use:` の指示を含む（§12・§13） |
 
-QuickAdd の設定（「依頼を書く」）は次のとおり。
+wizard は一覧と雛形のほかに、QuickAdd の次の 2 件を（導入済みで、同じ ID・名前が無いときだけ）配る（§6 の配布設定）。手で設定するときも同じ値にすれば、`今日.md` のボタンとホットキーがそのまま効く。
 
-| 項目 | 値 |
-|---|---|
-| 種類 | Template |
-| テンプレート | `agent/templates/依頼.md` |
-| ファイル名 | `{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}` |
-| フォルダ | `agent/requests` |
-| 作成後に開く | 有効 |
+| 項目 | 依頼を書く | スレッドを始める |
+|---|---|---|
+| ID（コマンド ID） | `goalie-request`（`quickadd:choice:goalie-request`） | `goalie-thread`（`quickadd:choice:goalie-thread`） |
+| 種類 | Template | Template |
+| テンプレート | `agent/templates/依頼.md` | `agent/templates/スレッド.md` |
+| フォルダ | `agent/requests` | `agent/threads` |
+| ファイル名 | `{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}` | 同左 |
+| コマンドとして登録 | 有効 | 有効 |
+| 作成後に開く | 有効（新しいタブ） | 有効（新しいタブ） |
+| ホットキー | Mod+Alt+R（空いているときだけ） | Mod+Alt+T（空いているときだけ） |
 
 ## 9. Dataview を使う場合（任意）
 
@@ -376,7 +450,13 @@ Phase 1 の受け入れ条件には、§11 の事前検証を実装後にも再�
 
 **その他の未確認事項**
 
-- 実機の Obsidian での表示: Bases のカード・表・グループ表示、Meta Bind のボタンと入力欄の見た目、スマホでのタップ領域。サンプルの `.base` は構文を確かめただけで、実機では開いていない。
+- 実機の Obsidian での表示: Bases のカード・表・グループ表示、Meta Bind のボタンと入力欄の見た目、スマホでのタップ領域。雛形の `.base` は構文を確かめただけで、実機では開いていない。
+- Bases の式 `turn` が「あなたの番」「エージェントの番」「その他」を意図どおりに評価するかは、実機の Obsidian では未検証。
+- 番ボード（かんばんビュー）: Obsidian 1.14 以降で、式 `turn` でまとめた列が `groupOrder` の順に並ぶか、カードが動かせない（読み取り専用）表示になるか、カードに式の値（`gist`・`pin_mark`）が出るか。1.14 より古い Obsidian で、未知のビュー種類を含む `feed.base` を開いたときに、ほかの表ビューと埋め込みがそのまま使えるか（番ボードだけが使えない想定）。いずれも実機では未検証。
+- 優先の並べ替え: 式 `pinned_rank` が、`pinned` の無いノート・`false` のノートを同じ順位として扱い、`formula.when` の古い順が保たれるか。2 つ目の並べ替えキーが表とかんばんの両方で効くか。
+- ビューを指定したリンク（`[[agent/feed.base#番ボード|番ボード]]` など）で、そのビューが開くか。開かない場合も `feed.base` は開くので、ビューを手で切り替える。
+- 提案の改訂で新しい版のノート（`r2`）ができたとき、旧版に付けた優先の印は引き継がれない。
+- `今日.md` の実機表示: `.base` のビュー埋め込み（`![[agent/feed.base#あなたの番]]`）が 5 つ並んだときの見た目と高さ、Meta Bind の `type: command` ボタンから QuickAdd の choice が呼べるか、相対時間の式（`date(...).relative()`）の表示（日本語になるか、表示の粒度）。判定パネルのコールアウト内で `VIEW` が描かれるか。
 - 会社環境でのプラグインの入手: プロキシ越しにコミュニティプラグインの一覧から入れられるか。入れられない場合に、リリースの `main.js`・`manifest.json`・`styles.css` を `.obsidian/plugins/<id>/` に手で置く手順が社内の規則で許されるか。
 - Teams 内での `obsidian://` URI: デスクトップ版・Web 版・スマホ版の Teams で、カードのリンクから Obsidian が開くか。開かない場合はパスの併記だけになる。
 - 同時書き込み: Obsidian がノートを開いている間に goalie が書き換えたとき、エディタが再読み込みして人の未保存の入力を失わないか。Meta Bind・プロパティ欄の保存と goalie の書き換えが重なったときの実際の動き（[§4.1](#41-持ち主の規約競合しないための決まり) の 4 で回復できるか）。
@@ -398,14 +478,14 @@ Phase 1 の受け入れ条件には、§11 の事前検証を実装後にも再�
 | プラグインのチャットビュー（LLM 直結） | 本線にしない | goalie のキュー・承認・台帳・フックを迂回する（下記） |
 | 依頼ノート + 続き依頼（§5.5） | 併用 | 結果を 1 回受け取れば終わる仕事は依頼ノート、往復しながら詰める相談はスレッド |
 
-**ノート**: `note_type: goalie-thread`。人の欄は `target`・`lane`（`自動` / `高速` / `通常`）・`submit_seq`・`seen_at`、goalie の欄は `status`（`下書き` / `送信待ち` / `実行中` / `確認待ち` / `完了` / `失敗`）・`status_at`・`updated_at`・`handled_seq`・`turn`・`progress`・`replied_at`・`job`。
+**ノート**: `note_type: goalie-thread`。人の欄は `target`・`lane`（`自動` / `高速` / `通常`）、人と goalie が共有する欄は `submit`・`seen`、goalie の欄は `status`（`下書き` / `送信待ち` / `実行中` / `確認待ち` / `完了` / `失敗`）・`status_at`・`updated_at`・`handled_seq`・`turn`・`progress`・`replied_at`・`seen_at`・`job`。
 
-- **送信**は人の欄 `submit_seq` を 1 増やすこと（Meta Bind のボタン「送る」が増やす。ボタンが無ければプロパティ欄で数字を変える）。状態は goalie の持ち分なので、人は `status` を書かない。依頼ノートの `submit: true` と違って何度も送るので、増える数にした。
+- **送信**はプロパティの `submit` にチェックを入れる。既読にするには `seen` にチェックを入れる。任意の Meta Bind ボタンでも同じ操作ができる。goalie は受付番号を台帳に保存してから `submit` を外す。実行中の送信はチェックを残して返信後の次の巡回で受け付ける。既読操作は実行中でも `seen_at` に現在時刻を記録して `seen` を外す。
 - **新規スレッド**は QuickAdd の「相談する」（ホットキー・スマホのツールバー）で、Templater のテンプレートから作る。
 - **一覧**は `threads.base`（未読 = `replied_at` が `seen_at` より新しい、動いているもの、すべて）。フィードの一覧にも「スレッド」として並ぶ。
 - **Teams 通知**は返信の追記と `確認待ち` のときに出し、§7.4 と同じ `note`（`obsidian://` の URI とパス）を付ける。
 
-**流れ**: change-watch が `agent/threads/` の変化を渡す → goalie が `submit_seq > handled_seq` のノートを読み、最後の返信より後ろの `### 人` ブロックを今回の発言とする（番号とハッシュをハブの `.goalie/threads/<thread_id>.json` に記録し、提出の ID を `<thread_id>-t<往復番号>` に決めうちして二重処理を防ぐ）→ ツール指示を検証して（§13）受け箱に job を出す（スレッドの**写し**を添える）→ フォルダセッションが写しを読み、返信を `job finish` の報告として返す → goalie が返信ブロックを末尾に追記し、`status: 完了` に戻す → Teams 通知（任意）。
+**流れ**: Dagu が毎分起動する `goalie obsidian` が `agent/threads/` のノートを直接読む → goalie が `submit: true` のノートを読み、未処理の `### 人` ブロックを今回の発言とする（番号とハッシュをハブの `.goalie/threads/<thread_id>.json` に記録し、提出の ID を `<thread_id>-t<往復番号>` に決めうちして二重処理を防ぐ）→ ツール指示を検証して（§13）受け箱に job を出す（スレッドの**写し**を添える）→ フォルダセッションが写しを読み、返信を `job finish` の報告として返す → goalie が返信ブロックを末尾に追記し、`status: 完了` に戻す → Teams 通知（任意）。
 
 - フォルダセッションは Vault に直接書かない。書くのは goalie だけにする（goalie のフックの書き込み範囲を Vault に広げないため。追記の位置と楽観的な書き込みを 1 か所で守るため）。
 - goalie は人の発言を書き換えない。送った後に書き換えられた発言は再送せず、次の返信の経過で知らせる。

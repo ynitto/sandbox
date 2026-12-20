@@ -4,12 +4,17 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const { DEFAULT_PROMPTS, isPrompt } = require("./clean-text");
+const { normalizeShortcuts } = require("./shortcuts");
 
 const HISTORY_LIMIT = 200;
 const DAY = 24 * 60 * 60 * 1000;
 // 0 keeps copies until the user deletes them.
 const EXPIRE_DAYS = Object.freeze([1, 7, 30, 90, 0]);
 const DEFAULT_EXPIRE_DAYS = 30;
+// What happens when something is copied in another app: nothing, the panel comes to the front, or the
+// panel opens the copy's edit screen.
+const AUTO_HIDE_SECONDS = Object.freeze([0, 3, 5, 10, 15, 30, 60]);
+const ON_COPY = Object.freeze(["none", "show", "edit"]);
 
 // Older builds could persist an unresolved clipboard Promise as an empty object.
 function isBrokenClipboardText(clip) {
@@ -17,6 +22,8 @@ function isBrokenClipboardText(clip) {
   return clip.kind === "text" && text !== null && typeof text === "object" &&
     !Array.isArray(text) && Object.keys(text).length === 0;
 }
+
+const validPanelPosition = (position) => position && [position.x, position.y, position.displayId].every(Number.isSafeInteger);
 
 class Store {
   #now;
@@ -64,12 +71,36 @@ class Store {
     // Never delete copies because of a setting that cannot be read.
     this.expireDays = data.expireDays === undefined ? DEFAULT_EXPIRE_DAYS :
       EXPIRE_DAYS.includes(data.expireDays) ? data.expireDays : 0;
+    // A setting that cannot be read leaves things as they were before these settings existed.
+    this.onCopy = ON_COPY.includes(data.onCopy) ? data.onCopy : "none";
+    this.autoHideSeconds = AUTO_HIDE_SECONDS.includes(data.autoHideSeconds) ? data.autoHideSeconds : 0;
+    this.shortcuts = normalizeShortcuts(data.shortcuts);
+    // UI preference, independent of the clipboard data and its recovery.
+    this.historyMode = "normal";
+    try {
+      if (fs.readFileSync(path.join(this.directory, "history-mode"), "utf8") === "minimal") {
+        this.historyMode = "minimal";
+      }
+    } catch {
+      // Missing or unreadable preferences keep the existing normal layout.
+    }
+    this.panelPosition = null;
+    try {
+      const position = JSON.parse(fs.readFileSync(path.join(this.directory, "panel-position.json"), "utf8"));
+      if (validPanelPosition(position)) {
+        const { x, y, displayId } = position;
+        this.panelPosition = { x, y, displayId };
+      }
+    } catch {
+      // Until the panel is moved, place it at the bottom of the current screen.
+    }
   }
 
-  #save(clips, notes = this.notes, prompts = this.prompts, expireDays = this.expireDays) {
+  #save(clips, notes = this.notes, prompts = this.prompts, expireDays = this.expireDays,
+    { onCopy = this.onCopy, autoHideSeconds = this.autoHideSeconds, shortcuts = this.shortcuts } = {}) {
     const temporary = path.join(this.directory, `.${randomUUID()}.tmp`);
     try {
-      fs.writeFileSync(temporary, JSON.stringify({ clips, notes, prompts, expireDays }, null, 2), "utf8");
+      fs.writeFileSync(temporary, JSON.stringify({ clips, notes, prompts, expireDays, onCopy, autoHideSeconds, shortcuts }, null, 2), "utf8");
       this.#renameWithRetry(temporary, this.path);
     } finally {
       fs.rmSync(temporary, { force: true });
@@ -78,6 +109,9 @@ class Store {
     this.notes = notes;
     this.prompts = prompts;
     this.expireDays = expireDays;
+    this.onCopy = onCopy;
+    this.autoHideSeconds = autoHideSeconds;
+    this.shortcuts = shortcuts;
   }
 
   // Windows ではウイルス対策等のロックで置換が一時的に EPERM/EBUSY になることがある。
@@ -180,6 +214,53 @@ class Store {
     this.#save(this.clips, this.notes, this.prompts, days);
   }
 
+  saveOnCopy(onCopy) {
+    if (!ON_COPY.includes(onCopy)) throw new Error("コピーしたときの動きが無効です。");
+    this.#save(this.clips, this.notes, this.prompts, this.expireDays, { onCopy });
+  }
+
+  saveAutoHideSeconds(autoHideSeconds) {
+    if (!AUTO_HIDE_SECONDS.includes(autoHideSeconds)) throw new Error("自動で隠す時間が無効です。");
+    this.#save(this.clips, this.notes, this.prompts, this.expireDays, { autoHideSeconds });
+  }
+
+  // shortcuts maps an action to its key; an action left out has none.
+  saveShortcuts(shortcuts) {
+    const normalized = normalizeShortcuts(shortcuts);
+    if (Object.keys(normalized).length !== Object.values(shortcuts ?? {}).filter(Boolean).length) {
+      throw new Error("このキーは使えません。");
+    }
+    this.#save(this.clips, this.notes, this.prompts, this.expireDays, { shortcuts: normalized });
+  }
+
+  saveHistoryMode(historyMode) {
+    if (historyMode !== "normal" && historyMode !== "minimal") throw new Error("一覧の表示形式が無効です。");
+    if (historyMode === this.historyMode) return;
+    const temporary = path.join(this.directory, `.${randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temporary, historyMode, "utf8");
+      this.#renameWithRetry(temporary, path.join(this.directory, "history-mode"));
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+    this.historyMode = historyMode;
+  }
+
+  savePanelPosition(position) {
+    if (!validPanelPosition(position)) throw new Error("パネルの位置が無効です。");
+    const { x, y, displayId } = position;
+    if (x === this.panelPosition?.x && y === this.panelPosition.y && displayId === this.panelPosition.displayId) return;
+    const next = { x, y, displayId };
+    const temporary = path.join(this.directory, `.${randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(next), "utf8");
+      this.#renameWithRetry(temporary, path.join(this.directory, "panel-position.json"));
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+    this.panelPosition = next;
+  }
+
   // Returns whether anything was deleted. Pinned copies never expire.
   expire() {
     const now = this.#now();
@@ -203,4 +284,4 @@ class Store {
   }
 }
 
-module.exports = { Store, HISTORY_LIMIT, EXPIRE_DAYS };
+module.exports = { Store, HISTORY_LIMIT, EXPIRE_DAYS, ON_COPY };

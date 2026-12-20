@@ -3,6 +3,7 @@ import hashlib
 import json
 import contextlib
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -30,6 +31,231 @@ class VaultTests(unittest.TestCase):
         ob.doctor(self.ws)
         self.box = self.ws / runner.BOX_NAME
         runner.save_targets(self.box, dict(default="dev", targets={"dev": {"dir": str(self.sources)}}))
+
+    def settings_vault(self, plugins=True):
+        vault = self.root / "Vault"
+        settings = vault / ".obsidian"
+        settings.mkdir(parents=True)
+        if plugins:
+            for plugin in ("quickadd", "templater-obsidian"):
+                (settings / "plugins" / plugin).mkdir(parents=True)
+        return vault, settings
+
+    def test_home_turn_views(self):
+        self.install()
+        home = (self.base / "今日.md").read_text(encoding="utf-8")
+        self.assertIn("![[agent/feed.base#あなたの番]]", home)
+        self.assertIn("![[agent/feed.base#エージェントの番]]", home)
+        self.assertNotIn("![[agent/ideas.base#判定待ち]]", home)
+        self.assertNotIn("![[agent/threads.base#未読]]", home)
+        self.assertNotIn("![[agent/threads.base#動いているもの]]", home)
+        # 番の表と重なる埋め込みは外し、一覧へのリンクだけ残す。番ボードもリンクだけ。
+        for view in ("提案を作っている", "提案ができた", "番ボード"):
+            self.assertNotIn(f"![[agent/feed.base#{view}]]", home)
+            self.assertIn(f"[[agent/feed.base#{view}|{view}]]", home)
+        self.assertIn("## その他の新着", home)
+        self.assertIn("![[agent/feed.base#新着]]", home)
+        # 番に入らないものは残す。
+        for view in ("方向性あり", "計測"):
+            self.assertIn(f"![[agent/feed.base#{view}]]", home)
+        self.assertIn("```tasks", home)
+        self.assertLess(home.index("![[agent/feed.base#あなたの番]]"), home.index("![[agent/feed.base#新着]]"))
+
+    def test_pinned_templates(self):
+        self.install()
+        for name in ("依頼.md", "スレッド.md"):
+            fields = ob.Note(self.base / "templates" / name).fields
+            self.assertEqual(fields["pinned"], "false", name)
+        panel = (self.base / "templates/判定.md").read_text(encoding="utf-8")
+        self.assertIn("`INPUT[toggle:pinned]` 優先", panel)
+        # 既存のチェックボックス型をそのまま使う（新しい欄の型を足さない）。
+        types = {}
+        ob.property_settings(types, "agent")
+        self.assertEqual(types["types"]["pinned"], "checkbox")
+
+    def test_settings_idempotent(self):
+        vault, settings = self.settings_vault()
+        ob.save(self.ws / ob.CONFIG, {"folder": "仕事"})
+        result = ob.install(self.ws, vault)
+        self.assertEqual(len(result["written"]), 5)
+        choices = ob.read(settings / "plugins/quickadd/data.json")["choices"]
+        self.assertEqual([c["id"] for c in choices], ["goalie-request", "goalie-thread"])
+        self.assertEqual(choices[0]["templatePath"], "仕事/templates/依頼.md")
+        self.assertEqual(choices[1]["folder"]["folders"], ["仕事/threads"])
+        self.assertEqual(choices[0]["fileNameFormat"]["format"], "{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}")
+        templater = ob.read(settings / "plugins/templater-obsidian/data.json")
+        self.assertEqual(templater["templates_folder"], "仕事/templates")
+        self.assertEqual(templater["folder_templates"][1]["template"], "仕事/templates/スレッド.md")
+        self.assertNotIn("trigger_on_file_creation_mode", templater)
+        keys = ob.read(settings / "hotkeys.json")
+        self.assertEqual(keys["quickadd:choice:goalie-thread"], [dict(modifiers=["Mod", "Alt"], key="T")])
+        items = ob.read(settings / "bookmarks.json")["items"]
+        self.assertEqual([i["path"] for i in items], ["仕事/今日.md", "仕事/ideas.base"])
+        self.assertLess(items[0]["ctime"], items[1]["ctime"])
+        types = ob.read(settings / "types.json")["types"]
+        self.assertEqual(len(types), 16)
+        self.assertEqual(types["submit"], "checkbox")
+        self.assertEqual(types["seen"], "checkbox")
+        self.assertEqual(types["submit_seq"], "number")
+
+        def snapshot():
+            return {p: p.read_bytes() for p in settings.rglob("*.json")}
+
+        before = snapshot()
+        self.assertEqual(ob.doctor(self.ws), [])
+        self.assertEqual(ob.install(self.ws, vault)["written"], [])
+        self.assertEqual(snapshot(), before)
+
+    def test_home_directory_collision_and_edited_home(self):
+        vault, settings = self.settings_vault()
+        home = vault / "agent/今日.md"
+        home.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "今日.md"):
+            ob.install(self.ws, vault)
+        self.assertFalse((settings / "bookmarks.json").exists())
+        home.rmdir()
+        ob.install(self.ws, vault)
+        current = home.read_bytes()
+        edited = current + b"\nmy notes"
+        home.write_bytes(edited)
+        self.assertTrue(any("今日.md" in w for w in ob.doctor(self.ws)))
+        self.assertEqual(ob.install(self.ws, vault)["updated"], ["今日.md"])
+        self.assertEqual(home.read_bytes(), current)
+        self.assertEqual(home.with_name("今日.md.bak").read_bytes(), edited)
+
+    def test_stale_templates_are_refreshed_with_backup(self):
+        vault, _ = self.settings_vault()
+        ob.install(self.ws, vault)
+        base = vault / "agent"
+        thread = base / "templates/スレッド.md"
+        current = thread.read_bytes()
+        note = base / "threads/会話.md"
+        note.write_bytes(b"old thread note\n")
+        old = b"---\nbutton: meta-bind\n---\n"
+        thread.write_bytes(old)
+        crlf = base / "requests.base"
+        crlf.write_bytes(crlf.read_bytes().replace(b"\n", b"\r\n"))
+        result = ob.install(self.ws, vault)
+        self.assertEqual(result["updated"], ["templates/スレッド.md"])
+        self.assertEqual(thread.read_bytes(), current)
+        self.assertEqual(thread.with_name("スレッド.md.bak").read_bytes(), old)
+        self.assertEqual(note.read_bytes(), b"old thread note\n")
+        self.assertFalse(crlf.with_name("requests.base.bak").exists())
+        self.assertEqual(list(base.rglob("*.tmp")), [])
+        self.assertEqual(ob.install(self.ws, vault)["updated"], [])
+
+        # 退避先が既にあれば、上書きも差し替えもせずに結果表示で知らせる。
+        thread.write_bytes(b"second edit\n")
+        result = ob.install(self.ws, vault)
+        self.assertEqual(result["updated"], [])
+        self.assertTrue(any("スレッド.md.bak" in s for s in result["skipped"]))
+        self.assertTrue(any("スレッド.md.bak" in w for w in result["warnings"]))
+        self.assertEqual(thread.read_bytes(), b"second edit\n")
+        self.assertEqual(thread.with_name("スレッド.md.bak").read_bytes(), old)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires FIFO support")
+    def test_special_settings_are_skipped(self):
+        vault, settings = self.settings_vault()
+        quick = settings / "plugins/quickadd/data.json"
+        os.mkfifo(quick)
+        target = vault / "outside.json"
+        target.write_bytes(b"{}")
+        types = settings / "types.json"
+        types.symlink_to(target)
+        original = runner.read_export_json
+
+        def guarded(path):
+            self.assertNotEqual(path, quick)
+            return original(path)
+
+        with patch.object(runner, "read_export_json", side_effect=guarded):
+            result = ob.install(self.ws, vault)
+            self.assertTrue(any("QuickAdd" in w for w in result["warnings"]))
+            self.assertTrue(any("プロパティ型" in w for w in ob.doctor(self.ws)))
+        self.assertTrue(quick.is_fifo())
+        self.assertTrue(types.is_symlink())
+        self.assertEqual(target.read_bytes(), b"{}")
+        self.assertTrue((settings / "bookmarks.json").is_file())
+
+    def test_settings_created_during_install_are_preserved(self):
+        vault, settings = self.settings_vault()
+        quick = settings / "plugins/quickadd/data.json"
+
+        def concurrent_save(path, data, **kwargs):
+            if path == quick:
+                quick.write_bytes(b'{"choices":[]}')
+            runner.write_export_json(path, data, **kwargs)
+
+        with patch.object(ob, "save", side_effect=concurrent_save):
+            result = ob.install(self.ws, vault)
+        self.assertEqual(quick.read_bytes(), b'{"choices":[]}')
+        self.assertTrue(any("QuickAdd" in w for w in result["warnings"]))
+        self.assertFalse((settings / "hotkeys.json").exists())
+
+    def test_existing_settings(self):
+        vault, settings = self.settings_vault()
+        quick = settings / "plugins/quickadd/data.json"
+        choices = [dict(id="goalie-request", name="自分用"), dict(id="other", name="スレッドを始める")]
+        ob.save(quick, dict(choices=choices))
+        templater = settings / "plugins/templater-obsidian/data.json"
+        assignment = dict(folder="agent/requests", template="other.md")
+        ob.save(templater, dict(templates_folder="mine", folder_templates=[assignment],
+                                trigger_on_file_creation_mode=False))
+        ob.save(settings / "types.json", dict(types=dict(seen="text")))
+        keys = {"other": [dict(modifiers=["Alt", "Mod"], key="r")],
+                "quickadd:choice:goalie-thread": [dict(modifiers=[], key="X")]}
+        ob.save(settings / "hotkeys.json", keys)
+        bookmark = dict(type="file", path="agent/今日.md", title="mine")
+        ob.save(settings / "bookmarks.json", dict(items=[dict(type="group", items=[bookmark])]))
+        ob.install(self.ws, vault)
+        self.assertEqual(ob.read(quick)["choices"], choices)
+        self.assertEqual(ob.read(settings / "hotkeys.json"), keys)
+        self.assertEqual(ob.read(settings / "types.json")["types"]["seen"], "text")
+        self.assertEqual(len(ob.read(settings / "bookmarks.json")["items"]), 2)
+        data = ob.read(templater)
+        self.assertEqual(data["templates_folder"], "mine")
+        self.assertFalse(data["trigger_on_file_creation_mode"])
+        self.assertEqual(data["folder_templates"], [assignment, dict(
+            folder="agent/threads", template="agent/templates/スレッド.md")])
+        self.assertTrue(any("使用中" in w for w in ob.doctor(self.ws)))
+
+    def test_optional_plugins_and_read_only_doctor(self):
+        vault, settings = self.settings_vault(plugins=False)
+        ob.install(self.ws, vault)
+        self.assertEqual({p.name for p in settings.iterdir()}, {"types.json", "bookmarks.json"})
+        self.assertEqual(ob.doctor(self.ws), [])
+        (settings / "types.json").unlink()
+        self.assertTrue(any("プロパティ型" in w for w in ob.doctor(self.ws)))
+        self.assertFalse((settings / "types.json").exists())
+
+    def test_unopened_vault(self):
+        self.install()
+        self.assertFalse((self.base.parent / ".obsidian").exists())
+
+    def test_broken_settings_are_isolated(self):
+        vault, settings = self.settings_vault()
+        invalid = {"plugins/quickadd/data.json": "{", "types.json": '{"types":[]}',
+                   "plugins/templater-obsidian/data.json": '{"folder_templates":[null]}',
+                   "hotkeys.json": '{"other":[{"key":"R","modifiers":false}]}'}
+        for name, raw in invalid.items():
+            (settings / name).write_bytes(raw.encode())
+        result = ob.install(self.ws, vault)
+        self.assertEqual(len(result["written"]), 1)
+        self.assertTrue((settings / "bookmarks.json").is_file())
+        self.assertTrue((vault / "agent/今日.md").is_file())
+        self.assertGreaterEqual(len(ob.doctor(self.ws)), 4)
+        for name, raw in invalid.items():
+            self.assertEqual((settings / name).read_bytes(), raw.encode())
+
+    def test_non_object_settings_are_isolated(self):
+        vault, settings = self.settings_vault()
+        (settings / "types.json").write_text("[]", encoding="utf-8")
+        (settings / "bookmarks.json").write_text("null", encoding="utf-8")
+        result = ob.install(self.ws, vault)
+        self.assertEqual((settings / "types.json").read_text(encoding="utf-8"), "[]")
+        self.assertEqual((settings / "bookmarks.json").read_text(encoding="utf-8"), "null")
+        self.assertTrue(any("プロパティ型" in w for w in result["warnings"]))
+        self.assertTrue(any("ブックマーク" in w for w in ob.doctor(self.ws)))
 
     def sync(self):
         ob.sync(self.ws, goalie, 0)
@@ -92,12 +318,37 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(ob.Note(new).fields["decided_via"], "Teams")
         self.assertEqual(ob.Note(old).fields["revision"], "1")
 
+    def test_templates_without_js_engine(self):
+        root = Path(ob.__file__).resolve().parents[2]
+        folder = root / "tools/goalie/setup_assets/obsidian-agent/templates"
+        templates = list(folder.rglob("*.md"))
+        self.assertTrue(templates)
+        for template in templates:
+            self.assertNotRegex(template.read_text(encoding="utf-8"), r"evaluate:\s*true", str(template))
+
+    def test_seen_before_first_submission(self):
+        self.install()
+        path = self.base / "threads/既読.md"
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-seen", seen=True,
+                             submit=False, status="完了", replied_at="2026-01-01T00:00:00+09:00"), "### 人")
+        self.sync()
+        fields = ob.Note(path).fields
+        self.assertEqual(fields["seen"], "false")
+        self.assertTrue(fields["seen_at"])
+        self.assertEqual(fields["status"], "完了")
+        self.assertEqual(fields["replied_at"], "2026-01-01T00:00:00+09:00")
+
     def test_chat(self):
         self.install()
         path = self.base / "threads/質問.md"
-        ob.create(path, dict(note_type="goalie-thread", thread_id="th-test", submit_seq=1,
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-test", submit=False,
                              lane="通常"), "### 人\n質問です")
         self.sync()
+        self.assertFalse(list((self.box / "pending").glob("*.md")))
+        ob.Note(path).update(dict(submit=True))
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["submit"], "false")
+        self.assertEqual(ob.Note(path).fields["handled_seq"], "1")
         self.sync()
         job, = (self.box / "pending").glob("*.md")
         self.assertEqual(job.stem, "th-test-t1")
@@ -110,9 +361,108 @@ class VaultTests(unittest.TestCase):
         self.sync()
         self.sync()
         self.assertEqual(ob.Note(path).body.count("返答です"), 1)
-        path.write_text(path.read_text(encoding="utf-8").replace("submit_seq: 1", "submit_seq: 2"), encoding="utf-8")
+        ob.Note(path).update(dict(submit=True))
         self.sync()
+        self.assertFalse(list((self.box / "pending").glob("*.md")))
+        self.assertEqual(ob.Note(path).fields["submit"], "false")
+        self.assertEqual(ob.Note(path).fields["handled_seq"], "1")
         self.assertEqual(ob.Note(path).fields["progress"], "新しい発言がありません")
+
+    def stuck(self, folder, name, body, **fields):
+        path = self.base / folder / f"{name}.md"
+        ob.create(path, dict(status="下書き", updated_at="2026-01-01T00:00:00+09:00", **fields), body)
+        return path
+
+    def test_prefixed_template_id_reports_unexpanded_template(self):
+        self.install()
+        for folder, kind, key, prefix in (("requests", "request", "request_id", "ob-"),
+                                          ("threads", "thread", "thread_id", "th-")):
+            path = self.stuck(folder, kind, "", note_type="goalie-" + kind, submit=True,
+                              **{key: prefix + "<% tp.date.now() %>"})
+            self.sync()
+            self.assert_stuck(path, f"{key} に未展開の Templater 式が含まれています")
+
+    def test_duplicate_preserves_accepted_progress(self):
+        self.install()
+        path = self.stuck("requests", "元", "## 依頼\n調べて", note_type="goalie-request",
+                          submit=True, request_id="ob-original")
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["status"], "受付")
+        before = path.read_bytes()
+        duplicate = self.stuck("requests", "複製", "", note_type="goalie-request",
+                               submit=True, request_id="ob-ORIGINAL")
+        self.sync()
+        self.assert_stuck(duplicate, "同じ request_id のノートが複数あります")
+        self.assertEqual(path.read_bytes(), before)
+
+    def assert_stuck(self, path, reason):
+        fields = ob.Note(path).fields
+        self.assertEqual((fields.get("progress"), fields["status"], fields["submit"]), (reason, "下書き", "true"))
+
+    def test_submitted_but_rejected_notes_show_reason(self):
+        self.install()
+        request, thread = "## 依頼\n調べて\n## 結果\n## 経過", "### 人\n質問です"
+        unexpanded = self.stuck("requests", "未展開", request, note_type="goalie-request", submit=True,
+                                request_id='<% "ob-" + tp.date.now("YYYYMMDDHHmmss") %>')
+        custom = self.stuck("threads", "独自", thread, note_type="goalie-thread", submit=True, thread_id="my-1")
+        twins = [self.stuck("requests", f"重複{i}", request, note_type="goalie-request", submit=True,
+                            request_id="ob-twin") for i in (1, 2)]
+        empty = [self.stuck("threads", f"空{i}", thread, note_type="goalie-thread", submit=True, thread_id="")
+                 for i in (1, 2)]
+        kind = self.stuck("requests", "種別違い", request, note_type="goalie-reqest", submit=True,
+                          request_id="ob-kind")
+        draft = self.stuck("requests", "下書き", request, note_type="goalie-request", submit=False,
+                           request_id="ob-twin")
+        self.sync()
+        self.assert_stuck(unexpanded, "request_id が ob- で始まっていません（Templater未展開の可能性）")
+        self.assert_stuck(custom, "thread_id が th- で始まっていません")
+        for path in twins:
+            self.assert_stuck(path, "同じ request_id のノートが複数あります")
+        for path in empty:
+            self.assert_stuck(path, "thread_id が空です")
+        self.assert_stuck(kind, "note_type が goalie-request ではありません")
+        self.assertNotIn("progress", ob.Note(draft).fields)  # 下書き編集中は邪魔しない
+        self.assertFalse(list((self.box / "pending").glob("*.md")))
+        before = {p: p.read_bytes() for p in (unexpanded, custom, kind, *twins, *empty)}
+        self.sync()  # 毎分の巡回で同じ理由を書き直さない
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+        # 理由が解消したら通常どおり受け付け、progress は受付文で上書きされる。
+        ob.Note(unexpanded).update(dict(request_id="ob-fixed"))
+        ob.Note(custom).update(dict(thread_id="th-fixed"))
+        ob.Note(kind).update(dict(note_type="goalie-request"))
+        twins[1].unlink()
+        draft.unlink()
+        self.sync()
+        for path in (unexpanded, kind, twins[0]):
+            fields = ob.Note(path).fields
+            self.assertEqual((fields["status"], fields["progress"]), ("受付", "受け付けた（振り先 dev）"))
+        fields = ob.Note(custom).fields
+        self.assertEqual((fields["status"], fields["progress"], fields["submit"]),
+                         ("送信待ち", "高速レーンが使えないため通常レーンで受けた", "false"))
+        self.assertEqual(sorted(p.stem for p in (self.box / "pending").glob("*.md")),
+                         ["ob-fixed", "ob-kind", "ob-twin", "th-fixed-t1"])
+
+    def test_without_targets_runs_in_hub(self):
+        self.install()
+        runner.save_targets(self.box, {"targets": {}})
+        path = self.base / "threads/振り先なし.md"
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-hub", submit_seq=1), "### 人\n質問です")
+        self.sync()
+        self.assertEqual(ob.Note(path).fields["submit"], "false")
+        self.assertEqual(ob.Note(path).fields["handled_seq"], "1")
+        job, = (self.box / "pending").glob("*.md")
+        meta, _ = runner.split_meta(job.read_text(encoding="utf-8"), strict=True)
+        self.assertEqual(meta["to"], str(self.ws.resolve()))
+        self.assertEqual(runner.claim_next(self.box), job.stem)  # the hub is never rejected as unregistered
+        self.assertTrue(runner.finish(self.box, job.stem, "ok", "返答です"))
+        self.sync()
+        self.assertIn("返答です", ob.Note(path).body)
+        named = self.base / "threads/未登録.md"
+        ob.create(named, dict(note_type="goalie-thread", thread_id="th-named", submit_seq=1, target="nope"),
+                  "### 人\n質問です")
+        self.sync()
+        self.assertEqual(ob.Note(named).fields["progress"], "登録済みの振り先を指定してください")
 
     def test_request_and_evidence(self):
         self.install()
@@ -169,14 +519,17 @@ class VaultTests(unittest.TestCase):
     def test_queued_turn_and_concurrent_save(self):
         self.install()
         note = self.base / "threads/chat.md"
-        ob.create(note, dict(note_type="goalie-thread", thread_id="th-chat", submit_seq=1, lane="通常"),
+        ob.create(note, dict(note_type="goalie-thread", thread_id="th-chat", submit=True, lane="通常"),
                   "### 人\n一\n### 人\n二")
         self.sync()
         before = ob.Note(note)
-        raw = note.read_text(encoding="utf-8").replace("submit_seq: 1", "submit_seq: 2")
+        raw = note.read_text(encoding="utf-8").replace("submit: false", "submit: true\nseen: true")
         note.write_text(raw + "\n### 人\n三", encoding="utf-8")
         self.assertFalse(before.update({"status": "完了"}))
         self.sync()
+        self.assertEqual(ob.Note(note).fields["submit"], "true")
+        self.assertEqual(ob.Note(note).fields["seen"], "false")
+        self.assertTrue(ob.Note(note).fields["seen_at"])
         self.assertIn("返信の後", ob.Note(note).fields["progress"])
         job, = (self.box / "pending").glob("*.md")
         job.rename(self.box / "running" / job.name)
@@ -184,8 +537,18 @@ class VaultTests(unittest.TestCase):
         self.sync()
         self.sync()
         job, = (self.box / "pending").glob("*.md")
+        self.assertEqual(ob.Note(note).fields["submit"], "false")
+        self.assertEqual(ob.Note(note).fields["handled_seq"], "2")
         self.assertEqual(job.stem, "th-chat-t2")
         self.assertIn("今回の発言 #3", job.read_text(encoding="utf-8"))
+
+    def test_hint_choices_preserve_mode(self):
+        hint = "chek は見つかりません。候補 check"
+        self.assertEqual(ob.hint_choices(hint, "prefer: chek（試運転）"), ["prefer: check（試運転）"])
+        self.assertEqual(ob.hint_choices(hint, "chekを使って"), [])
+        hint = "chek は見つかりません。候補 不正!、 check、 other"
+        self.assertEqual(ob.hint_choices(hint, "use: chek"), ["use: check", "use: other"])
+        self.assertEqual(ob.question_parts("確認事項:\n- 選択肢: 今月"), ("確認事項:", ["今月"]))
 
     def test_answer_and_approval(self):
         self.install()
@@ -197,6 +560,13 @@ class VaultTests(unittest.TestCase):
         self.sync()
         self.assertEqual(ob.Note(note).fields["status"], "確認待ち")
         self.assertFalse(list((self.box / "pending").iterdir()))
+        draft, = note.parent.glob("*回答.md")
+        self.assertIn("- [ ] use: check", ob.Note(draft).body)
+        draft.write_text(draft.read_text(encoding="utf-8") + "編集中", encoding="utf-8")
+        self.sync()
+        ob.draft_answer(self.base, ob.Note(note), {}, ob.Note(note).fields["progress"], ["use: check"])
+        self.assertEqual(list(note.parent.glob("*回答.md")), [draft])
+        self.assertTrue(ob.Note(draft).body.endswith("編集中"))
         ob.create(self.base / "requests/answer.md", dict(note_type="goalie-answer", parent="ob-fix",
                   request_id="ob-answer", submit=True), "## 回答\nuse: check")
         self.sync()
@@ -262,6 +632,63 @@ class VaultTests(unittest.TestCase):
                 self.sync()
             kiro.assert_called_once()
         self.assertIn("Kiro（dev）", ob.Note(path).body)
+
+    def test_answer_draft_rounds(self):
+        self.install()
+        path = self.base / "requests/依頼.md"
+        ob.create(path, dict(note_type="goalie-request", request_id="ob-q", submit=True),
+                  "## 依頼\n集計\n## 結果\n## 経過\n")
+        self.sync()
+        report = "確認事項: 対象月は？\n対象を指定してください。\n- 選択肢: 今月\n- 選択肢: 先月"
+        drafts = set()
+        for job in ("ob-q", "ob-q-answer"):
+            pending, = (self.box / "pending").glob("*.md")
+            self.assertEqual(pending.stem, job)
+            self.assertIn("- 選択肢:", pending.read_text(encoding="utf-8"))
+            pending.rename(self.box / "running" / pending.name)
+            runner.finish(self.box, job, "ok", report)
+            self.sync()
+            self.sync()
+            draft, = set(path.parent.glob("*回答.md")) - drafts
+            drafts.add(draft)
+            note = ob.Note(draft)
+            self.assertEqual(note.fields["parent"], "ob-q")
+            self.assertEqual(note.fields["note_type"], "goalie-answer")
+            self.assertEqual(note.fields["submit"], "false")
+            self.assertEqual(note.fields["status"], "下書き")
+            self.assertEqual(ob.Note(path).body.count(draft.stem), 1)
+            self.assertIn("[[agent/requests/依頼|", note.body)
+            self.assertIn("対象を指定してください。", note.body)
+            self.assertEqual(note.body.count("今月"), 1)
+            self.assertIn("VIEW[{progress}]", note.body)
+            self.assertIn("evaluate: false", note.body)
+            raw = draft.read_text(encoding="utf-8").replace("submit: false", "submit: true")
+            for value, reason in [(raw, "記入"), (raw.replace("[ ]", "[x]"), "1つ")]:
+                draft.write_text(value, encoding="utf-8")
+                self.sync()
+                fields = ob.Note(draft).fields
+                self.assertEqual(fields["submit"], "true")
+                self.assertIn(reason, fields["progress"])
+                stamp = draft.stat().st_mtime_ns
+                self.sync()
+                self.assertEqual(stamp, draft.stat().st_mtime_ns)
+                self.assertFalse(list((self.box / "pending").glob("*.md")))
+            raw = raw.replace("[ ] 先月", "[x] 先月") + "\n- [x] 補足\n"
+            draft.write_text(raw, encoding="utf-8")
+            self.sync()
+            pending, = (self.box / "pending").glob("*.md")
+            self.assertIn("## 回答\n先月\n- [x] 補足", pending.read_text(encoding="utf-8"))
+        self.assertEqual(pending.stem, "ob-q-answer-2")
+
+    def test_question_limits_and_safe_markup(self):
+        question, choices = ob.question_parts(
+            "確認事項：対象は？\ntoken: abc\n## 回答\n```meta-bind\n" + "長" * 3000
+            + "\n- 選択肢: ![危険](url)\n" + ("- 選択肢: " + "候" * 300 + "\n") * 8)
+        self.assertEqual(len(question), 2000)
+        self.assertNotIn("abc", question)
+        self.assertNotIn("## 回答", question)
+        self.assertNotIn("meta-bind", question)
+        self.assertEqual(choices, ["（非表示）"] + ["候" * 160] * 5)
 
     def test_request_resume_then_followup(self):
         self.install()
@@ -358,6 +785,7 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue((self.root / "outbox/p1.proposal.json").exists())
 
+    @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
     def test_feed_inbox_directory_link_is_ignored(self):
         self.install()
         outside = self.root / "external"
@@ -388,6 +816,26 @@ class VaultTests(unittest.TestCase):
         path, = (self.base / "feed").rglob("*.md")
         self.assertIn("届いた", path.read_text(encoding="utf-8"))
         self.assertEqual(err.getvalue().count("obsidian: feed-inbox"), 6)
+
+    @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
+    def test_markdown_symlink_loop_does_not_stop_sync(self):
+        self.install()
+        loop = self.base / "requests/loop.md"
+        loop.symlink_to(loop.name)
+        self.sync()
+        self.assertTrue(loop.is_symlink())
+
+    def test_markdown_named_directory_does_not_stop_sync(self):
+        self.install()
+        folder = self.base / "requests" / "01 archive.md"
+        folder.mkdir()
+        request = folder / "調査.md"
+        ob.create(request, dict(note_type="goalie-request", request_id="ob-nested", submit=True),
+                  "## 依頼\n目次を確認してください")
+        self.sync()
+        job, = (self.box / "pending").glob("*.md")
+        self.assertEqual(job.stem, "ob-nested")
+        self.assertTrue(folder.is_dir())
 
     def test_invalid_local_permission_is_reported(self):
         self.install()
@@ -492,3 +940,30 @@ class VaultTests(unittest.TestCase):
                 self.assertNotIn("private-value", value)
                 self.assertIn("要約して", value)
                 self.assertIn("（非表示）", value)
+
+
+class BundledSampleTests(unittest.TestCase):
+    def test_samples_live_in_goalie_folder(self):
+        goalie_dir = Path(ob.__file__).resolve().parent
+        self.assertTrue(ob.SAMPLES.resolve().is_relative_to(goalie_dir))
+        for name in ob.FILES:
+            self.assertTrue((ob.SAMPLES / name).is_file(), name)
+
+    def test_docs_hold_examples_only(self):
+        # 雛形の正本は setup_assets だけ。docs には例のノートだけを置き、雛形を複製しない。
+        # goalie フォルダだけを持ち出した環境では調べない。
+        examples = Path(ob.__file__).resolve().parents[2] / "docs/guides/personal-agent/obsidian-frontend/agent"
+        if not examples.is_dir():
+            self.skipTest("例のノートがありません")
+        for name in ob.FILES:
+            self.assertFalse((examples / name).exists(),
+                             f"{name} の複製が docs にあります。雛形は setup_assets/obsidian-agent/ だけに置いてください")
+        for example in ("ideas/p123 計画を確認する.md",
+                        "feed/2026-12/20261215-0905 手順書の確認.md",
+                        "feed/2026-12/20261219-1005 出来事 3f2a9c1d0b7e.md",
+                        "threads/20261215-1000 売上報告の数字を確かめる.md"):
+            self.assertTrue((examples / example).is_file(), example)
+        # 提案ノートの例は、goalie が作るときと同じ判定パネルを持つ。
+        panel = (ob.SAMPLES / "templates/判定.md").read_text(encoding="utf-8")
+        sample = (examples / "ideas/p123 計画を確認する.md").read_text(encoding="utf-8")
+        self.assertIn(panel, sample)
