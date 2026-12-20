@@ -38,6 +38,7 @@ CLOSED = {"done", "closed", "removed"}
 DUE_DAYS = 3
 RECURRENCE_DAYS = 30
 DRAFT_STALE = 24 * 3600
+MISSING_GRACE = 10 * 60       # ノートが消えてから作り直すまでの秒数（同期クライアントの一時的な入れ替えを待つ）
 MAX_NEW_PER_RUN = 30
 MAX_PROMPT_ITEMS = 5
 MAX_FOLLOWUPS = 20            # 完了後の続報の時刻を残す数
@@ -381,11 +382,23 @@ def refresh(event: dict, members: list[dict], state_items: dict, now: dt.datetim
     return ""
 
 
+def missing(base: Path, event: dict, now: dt.datetime) -> bool:
+    """未完了の出来事のノートが消えて MISSING_GRACE 秒たったか。完了・見送りのノートは作り直さない。"""
+    if event["status"] != OPEN or (base.parent / event["note"]).exists():
+        event.pop("missing_since", None)
+        return False
+    since = parse_time(event.get("missing_since", ""))
+    if since is None:
+        event["missing_since"] = stamp(now)
+        return False
+    return (now - since).total_seconds() >= MISSING_GRACE
+
+
 def create_note(base: Path, event_id: str, event: dict, members: list[dict], now: dt.datetime) -> str:
     folder = base / "feed" / stamp(now)[:7]
     if folder.resolve() != folder:
         raise ValueError("feed にリンクは使えません")
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)   # feed/ ごと消されていても作り直す
     path = folder / f"{now.strftime('%Y%m%d-%H%M')} 出来事 {event_id[3:15]}.md"
     title = title_of(members)
     posts = ordered(members)
@@ -636,12 +649,18 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         if line:
             logs.setdefault(event_id, []).append(line)
     for event_id, event in events.items():
-        if event["note"]:
+        if event["note"] and not missing(base, event, now):
             continue
+        recreated = bool(event["note"])
         try:
             event["note"] = create_note(base, event_id, event, members(event), now)
         except (OSError, ValueError) as exc:
             print(f"obsidian: 出来事ノートを書けません {event_id}: {exc}", file=sys.stderr)
+            continue
+        event.pop("missing_since", None)
+        if recreated:
+            event.pop("read_at", None)   # 作り直したノートは未読から
+            logs.setdefault(event_id, []).append("ノートが見つからないので作り直した")
 
     # 人の選択（ノートを読む）。書きかけの保存を拾わないよう settle 秒より新しいノートは次の回に読む。
     found = {}
@@ -879,6 +898,7 @@ def write_stats_note(hub: Path, g, base: Path, now: dt.datetime) -> None:
     line = summary_line(stats(hub, now))
     path = base / STATS_NOTE
     if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
         ob.create(path, dict(note_type="goalie-feed-stats", summary=line, updated_at=stamp(now)),
                   "%% goalie が毎分の巡回で書き換えます。詳しくは feed_events.py stats。 %%")
         return
