@@ -445,13 +445,13 @@
         <mxCell id="b90" value="&lt;b&gt;inbox/ 投稿.md&lt;/b&gt;&lt;br&gt;status: open" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="6733" width="250" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b91" value="&lt;b&gt;Dagu Teams アダプタ&lt;/b&gt;&lt;br&gt;5分ごと" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
+        <mxCell id="b91" value="&lt;b&gt;Dagu 取り込み&lt;/b&gt;&lt;br&gt;5分ごと" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
           <mxGeometry x="45" y="6823" width="210" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b92" value="&lt;b&gt;teams_adapter&lt;/b&gt;&lt;br&gt;生データを共通形式の&lt;br&gt;投稿1件1ファイルに" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+        <mxCell id="b92" value="&lt;b&gt;intake_adapters&lt;/b&gt;&lt;br&gt;Teams とメールの&lt;br&gt;アダプタを順に" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="6823" width="290" height="252" as="geometry" />
         </mxCell>
-        <mxCell id="b93" value="&lt;b&gt;Teams の生データ inbox&lt;/b&gt;&lt;br&gt;goalie の inbox の外" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=6;" vertex="1" parent="lane-S">
+        <mxCell id="b93" value="&lt;b&gt;Teams・メールの元&lt;/b&gt;&lt;br&gt;goalie の inbox の外" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-S">
           <mxGeometry x="75" y="6913" width="210" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b94" value="&lt;b&gt;inbox/ 投稿.md&lt;/b&gt;&lt;br&gt;schema_version: 1" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
@@ -967,7 +967,7 @@
             <mxPoint x="1575" y="7089" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e73" value="ファイル: 共通形式で書く&lt;br&gt;ID: 返信ごとの message_id" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b94" source="b92">
+        <mxCell id="e73" value="ファイル: 共通形式で書く&lt;br&gt;ID: message_id か差出人・日時・件名" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b94" source="b92">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="1285" y="7179" as="sourcePoint" />
             <mxPoint x="875" y="7179" as="targetPoint" />

@@ -28,10 +28,12 @@ REPO = HERE.parents[1]
 DAG_TEMPLATES = HERE / "dags"
 CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
+OLD_TEAMS_DAG = "intake-teams.yaml"   # Teams だけの取り込み DAG（intake-adapters.yaml にまとめた）
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
+    "mail_adapter.py", "intake_adapters.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 HOOKPACK = REPO / "tools/hookpack"
@@ -449,15 +451,16 @@ def render_intake_mark_dag(hub: Path, script: Path, python: Path, names) -> str:
     })
 
 
-def render_intake_teams_dag(hub: Path, raw: Path, script: Path, python: Path) -> str:
-    """intake-teams.example.yaml から Teams のアダプタの DAG を作る（生データの inbox → goalie の inbox）。"""
-    return fill_template("intake-teams.example.yaml", {
-        '"情報インテーク: Teams の生データを共通形式にして goalie の inbox に書く（例）"':
-            '"情報インテーク: Teams の生データを共通形式にして goalie の inbox に書く"',
+def render_intake_adapters_dag(hub: Path, teams: Path | None, mail: Path | None, script: Path, python: Path) -> str:
+    """intake-adapters.example.yaml から取り込みの DAG を作る（Teams とメール → goalie の inbox）。使わない元は空。"""
+    return fill_template("intake-adapters.example.yaml", {
+        '"情報インテーク: Teams とメールを共通形式にして goalie の inbox に書く（例）"':
+            '"情報インテーク: Teams とメールを共通形式にして goalie の inbox に書く"',
         '"*/5 * * * *"           # 例。フィード（毎分）より少し粗くてよい': '"*/5 * * * *"',
         '"C:/work/hub"': yaml_string(hub),
-        '"C:/Users/you/Teams-raw/inbox"': yaml_string(raw),
-        '"C:/tools/goalie/teams_adapter.py"': yaml_string(script),
+        '"C:/Users/you/Teams-raw/inbox"': yaml_string(teams) if teams else '""',
+        '"C:/Users/you/Mail-raw/inbox"': yaml_string(mail) if mail else '""',
+        '"C:/tools/goalie/intake_adapters.py"': yaml_string(script),
         "command: python": "command: " + yaml_string(python),
     })
 
@@ -572,6 +575,7 @@ class Options:
     intake_me: list[str] | None = None
     intake_allow: list[str] | None = None
     teams_raw: str | None = None
+    mail_raw: str | None = None
     feed: str | None = None
     workspace: bool | None = None
     change_watch_path: str | None = None
@@ -739,6 +743,8 @@ class Wizard:
         self.feed = self.feed_mode()
         self.teams_raw = self.setting("teams_raw", getattr(self.args, "teams_raw", None), None,
                                       saved=self.settings.get("teams_raw"))
+        self.mail_raw = self.setting("mail_raw", getattr(self.args, "mail_raw", None), None,
+                                     saved=self.settings.get("mail_raw"))
         self.stay = self.copilot_stay()
         self.make_workspace = self.workspace_choice()
         self.wiki_dir = self.resolve_wiki_dir()
@@ -884,6 +890,8 @@ class Wizard:
                  if vault else "Obsidian を使わないため使えない", self.sources["feed"] if vault else ""),
                 ("Teams の生データ", self.teams_raw.as_posix() if self.teams_raw else "未指定（変換しない）",
                  self.sources["teams_raw"] if self.teams_raw else ""),
+                ("メールのフォルダ", self.mail_raw.as_posix() if self.mail_raw else "未指定（変換しない）",
+                 self.sources["mail_raw"] if self.mail_raw else ""),
                 ("成果物", self.artifacts.as_posix(), self.sources["artifacts"]),
                 ("探索ルート", ", ".join(self.requested_roots), self.sources["roots"]),
                 ("change-watch", self.change_watch.as_posix(), "ルートに配置" if self.install_watch else "既存を使う"),
@@ -901,7 +909,7 @@ class Wizard:
             if self.dagu == self.dagu_dags and not self.read_only:
                 print("  Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。")
             if not supports_proposal_sync(self.hub) and not self.make_workspace:
-                print(f"  ! ハブがワークスペースでないため、{WORKSPACE_ONLY}は使えません。19 でワークスペースにできます。")
+                print(f"  ! ハブがワークスペースでないため、{WORKSPACE_ONLY}は使えません。20 でワークスペースにできます。")
             action = "診断" if self.args.check else "実行予定を表示" if self.args.dry_run else "設定"
             answer = input(f"Enter: この内容で{action} / 番号: 変更 / q: 中止 > ").strip().lower()
             if not answer:
@@ -932,26 +940,28 @@ class Wizard:
             elif answer == "11":
                 self.pick("teams_raw", "Teams の生データの inbox（goalie の inbox の外）", (), "使わない")
             elif answer == "12":
-                self.pick("artifacts", "成果物フォルダ", [self.root / "artifacts"])
+                self.pick("mail_raw", "Outlook のメールをテキストで置いたフォルダ（goalie の inbox の外）", (), "使わない")
             elif answer == "13":
-                self.pick_roots()
+                self.pick("artifacts", "成果物フォルダ", [self.root / "artifacts"])
             elif answer == "14":
+                self.pick_roots()
+            elif answer == "15":
                 launcher = "change-watch.pyz" if self.windows else "change-watch"
                 self.pick("change_watch_path", "既存の change-watch の実行ファイルまたは .pyz", (),
                           f"ルートに配置する（{(self.root / 'tools/change-watch' / launcher).as_posix()}）")
-            elif answer == "15":
+            elif answer == "16":
                 self.pick("goalie_path", "既存の goalie.py またはそのフォルダ", (),
                           f"ルートに配置する（{(self.root / 'tools/goalie/goalie.py').as_posix()}）")
-            elif answer == "16":
-                self.pick_stay()
             elif answer == "17":
+                self.pick_stay()
+            elif answer == "18":
                 self.pick_wiki()
-            elif answer == "19":
+            elif answer == "20":
                 if supports_proposal_sync(self.hub) or (self.hub / "state.json").exists():
                     print(f"ハブは{self.hub_kind()}です。")
                 else:
                     self.picked_workspace = not self.make_workspace
-            elif answer == "18":
+            elif answer == "19":
                 if self.sync is None:
                     print("ダミー依頼は同期先の inbox に置きます。先に 3 で同期先を選んでください。")
                 else:
@@ -1157,7 +1167,7 @@ class Wizard:
             self.note(f"ハブをワークスペースにします（goalie init --workspace と同じ。既存の policy.json はそのまま）。{WORKSPACE_ONLY}が使えます。")
         elif not supports_proposal_sync(self.hub):
             self.note(f"ハブはワークスペースにしません。{WORKSPACE_ONLY}は使えません。"
-                      "使う場合はウィザードを再実行し、確認画面の 19 でワークスペースにします。", alert=True)
+                      "使う場合はウィザードを再実行し、確認画面の 20 でワークスペースにします。", alert=True)
 
         def create():
             self.runner.ensure_box(self.box)
@@ -1319,7 +1329,7 @@ class Wizard:
         if not sync:
             if self.feed != "off":
                 self.note("出来事のフィードは、ハブがワークスペースまたは目標の場合に使えます。"
-                          "確認画面の 19 でハブをワークスペースにします。", alert=True)
+                          "確認画面の 20 でハブをワークスペースにします。", alert=True)
             return ""
         if self.feed == "off":
             self.note("出来事のフィードは使いません（obsidian.json の feed.intake を false にします）。")
@@ -1540,7 +1550,7 @@ class Wizard:
             require_sources(
                 "change-watch のインストーラー", (CHANGE_WATCH / "install.py",),
                 "tools/change-watch も含めて取得するか、インストール済みの change-watch があれば"
-                "確認画面の 14 でその場所を指定してください。",
+                "確認画面の 15 でその場所を指定してください。",
             )
             if self.read_only:
                 self.note(f"change-watch をインストールします ({path})。")
@@ -1677,7 +1687,7 @@ class Wizard:
             self.note("ハブをワークスペースにした後、提案同期のステップと goalie-harvest.yaml を生成します。")
         else:
             self.note("ハブがワークスペースまたは目標の場合に goalie-harvest.yaml を生成します。")
-            self.note("提案同期と harvest を使うには、ウィザードを再実行し、確認画面の 19 でハブをワークスペースにします。")
+            self.note("提案同期と harvest を使うには、ウィザードを再実行し、確認画面の 20 でハブをワークスペースにします。")
         contents.update(self.intake_dags(directory))
         names = "、".join(path.name for path in contents)
         self.note("Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。")
@@ -1692,10 +1702,15 @@ class Wizard:
         def create():
             directory.mkdir(parents=True, exist_ok=True)
             statuses = [self.generated_file(path, content) for path, content in contents.items()]
+            old = directory / OLD_TEAMS_DAG
+            if self.unedited(old):
+                old.unlink()
+                self.generated.pop(str(old), None)
             create_file(submitted, "{}\n")
             return "差分確認" if "差分確認" in statuses else "済"
 
-        matches = all(generated_matches(path, content) for path, content in contents.items())
+        matches = all(generated_matches(path, content) for path, content in contents.items()) \
+            and not self.unedited(directory / OLD_TEAMS_DAG)
         if self.read_only and not matches:
             for path, content in contents.items():
                 self.generated_file(path, content)
@@ -1705,10 +1720,11 @@ class Wizard:
                 # goalie drift が同じ DAG を作り直せるように、印付けと原文の保管の設定を残す。
                 self.settings["intake_me"] = self.intake_me
                 self.settings["intake_allow"] = self.intake_allow
-                if self.teams_raw is not None:
-                    self.settings["teams_raw"] = str(self.teams_raw)
-                else:
-                    self.settings.pop("teams_raw", None)
+                for key in ("teams_raw", "mail_raw"):
+                    if getattr(self, key) is not None:
+                        self.settings[key] = str(getattr(self, key))
+                    else:
+                        self.settings.pop(key, None)
                 if self.knowledge_wiki is not None:
                     self.settings["intake_wiki"] = str(self.knowledge_wiki)
                 else:
@@ -1717,22 +1733,37 @@ class Wizard:
         return status
 
     def intake_dags(self, directory: Path) -> dict[Path, str]:
-        """情報インテークの Teams のアダプタ（intake-teams）・印付け（intake-mark）・原文の保管（intake-archive）の DAG。"""
+        """情報インテークの取り込み（intake-adapters）・印付け（intake-mark）・原文の保管（intake-archive）の DAG。"""
         contents = {}
-        raw = self.teams_raw
-        if raw is None:
-            self.note("Teams のアダプタの DAG（intake-teams.yaml）は、確認画面の 11 で"
-                      "Teams の生データの inbox を指定すると生成します。")
-        elif raw.resolve().is_relative_to(self.intake_root.resolve()) or \
-                self.intake_root.resolve().is_relative_to(raw.resolve()):
-            self.note(f"Teams の生データ {raw.as_posix()} が情報インテークのルートと重なるため、"
-                      "Teams のアダプタの DAG は生成しません。生データは goalie の inbox の外に置いてください。", alert=True)
+        raws = {}
+        for key, label, number in (("teams_raw", "Teams の生データ", 11), ("mail_raw", "メールのフォルダ", 12)):
+            raw = getattr(self, key)
+            if raw is None:
+                continue
+            if raw.resolve().is_relative_to(self.intake_root.resolve()) or \
+                    self.intake_root.resolve().is_relative_to(raw.resolve()):
+                self.note(f"{label} {raw.as_posix()} が情報インテークのルートと重なるため、取り込みません。"
+                          f"goalie の inbox の外に置き、確認画面の {number} で指定し直してください。", alert=True)
+            else:
+                raws[key] = raw
+        if not raws:
+            self.note("取り込みの DAG（intake-adapters.yaml）は、確認画面の 11 で Teams の生データの inbox か、"
+                      "12 でメールのフォルダを指定すると生成します。")
         else:
-            teams = directory / "intake-teams.yaml"
-            self.note(f"Dagu YAML {teams}（5 分ごと）。Teams の生データ {raw.as_posix()} を読み、共通形式の項目に"
-                      "して情報インテークに書きます（生データは書き換えません）。")
-            contents[teams] = render_intake_teams_dag(
-                self.hub, raw, self.goalie_path.with_name("teams_adapter.py"), self.python)
+            adapters = directory / "intake-adapters.yaml"
+            names = "・".join(label for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ"))
+                             if key in raws)
+            self.note(f"Dagu YAML {adapters}（5 分ごと）。{names}を読み、共通形式の項目にして"
+                      "情報インテークに書きます（元のファイルは書き換えません）。")
+            contents[adapters] = render_intake_adapters_dag(
+                self.hub, raws.get("teams_raw"), raws.get("mail_raw"),
+                self.goalie_path.with_name("intake_adapters.py"), self.python)
+        old = directory / OLD_TEAMS_DAG
+        if old.exists() and not self.unedited(old):
+            self.note(f"{old} は手編集があるため残します。Teams の取り込みは intake-adapters.yaml が行うので、"
+                      "二重に動かないよう Dagu から外してください。", alert=True)
+        elif old.exists():
+            self.note(f"ウィザードが作った {old} は intake-adapters.yaml にまとめたので削除します。")
         if not self.intake_me:
             self.note("印付けの DAG（intake-mark.yaml）は、確認画面の 8 で本人の呼び名を指定すると生成します。")
         elif not supports_proposal_sync(self.hub):
@@ -1825,7 +1856,7 @@ class Wizard:
         elif self.make_workspace:
             self.note("提案採否のフローの手順は、ハブをワークスペースにした後のレポートに出します。")
         else:
-            self.note("提案採否のフローを使うには、ウィザードを再実行し、確認画面の 19 でハブをワークスペースにします。")
+            self.note("提案採否のフローを使うには、ウィザードを再実行し、確認画面の 20 でハブをワークスペースにします。")
         self.show_steps("復路", (
             f"SharePoint `outbox/<request_id>.result.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。",
             "JSON の request_id、job_id、status、report、exported_at、任意の artifacts（name、path）を解析し、ファイル名と request_id を照合します。",
@@ -2286,7 +2317,7 @@ class Wizard:
             ))
         else:
             self.note("同期 inbox にダミー依頼を置く場合は、テスト用のチーム・チャンネルへの返信を無効にしてから、"
-                      "端末でウィザードを再実行し、確認画面の 3 で同期先、18 で「置く」を選びます。")
+                      "端末でウィザードを再実行し、確認画面の 3 で同期先、19 で「置く」を選びます。")
         return status
 
     def diagnose(self) -> str:

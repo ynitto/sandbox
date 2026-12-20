@@ -4,7 +4,7 @@
 write_item・delete_item で書き、goalie の読み手（フィード・印付け・原文の保管・候補収集）はこの形式だけを読む。
 必須: schema_version・source・external_id（変わらない ID）・operation（upsert か delete）・observed_at、
 upsert は本文も必須。任意: thread_id（source の中で解釈）・posted_at（不明なら空。取り込み時刻で埋めない）・author・url・
-channel、出どころの connection・adapter・origin・origin_hash。
+channel、出どころの connection・adapter・origin・origin_hash・thread_rule（thread_id をどの決まりで作ったか）。
 schema_version の無い古い項目も upsert として読む。
 
 ルートは hub/.goalie/intake.json の {"root": "<絶対パス>"} だけで決まる。
@@ -27,7 +27,7 @@ CONFIG = Path(".goalie/intake.json")
 SCHEMA_VERSION = "1"
 OPERATIONS = ("upsert", "delete")
 FIELDS = ("status", "assignee", "due_at", "url", "needs_reply", "thread_id", "channel", "author", "posted_at",
-          "observed_at", "connection", "adapter", "origin", "origin_hash")
+          "observed_at", "connection", "adapter", "origin", "origin_hash", "thread_rule")
 MARKS = ("assignee", "due_at", "needs_reply")   # 印付け（intake_mark.py）が書く欄
 TRUE = {"true", "yes"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
@@ -132,13 +132,13 @@ def _private(name: str) -> bool:
     return bool(PRIVATE_NAME.search(name)) or any(s.lower() in PRIVATE_SUFFIXES for s in Path(name).suffixes)
 
 
-def _files(root: Path):
+def _files(root: Path, suffixes: tuple[str, ...] = (".md",)):
     base = root.resolve()
     for folder, dirs, names in os.walk(root):
         dirs[:] = sorted(d for d in dirs
                          if not d.startswith(".") and not _private(d) and not Path(folder, d).is_symlink())
         for name in sorted(names):
-            if name.startswith(".") or not name.lower().endswith(".md") or _private(name):
+            if name.startswith(".") or not name.lower().endswith(suffixes) or _private(name):
                 continue
             path = Path(folder) / name
             try:

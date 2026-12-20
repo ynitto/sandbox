@@ -1,0 +1,31 @@
+# 取り込みのアダプタの例（未検証）。Teams とメールを 1 本の DAG でまとめて取り込む。モデルは使わない。
+#
+# 元のフォルダ（goalie の inbox の外。ほかの用途にも使うので goalie は書き換えない）を読み、
+# 共通形式の項目に変換して goalie の inbox（情報インテークのルート）に書く。
+# goalie の読み手（フィード・印付け・原文の保管）は goalie の inbox の共通形式の項目だけを読む。
+#
+# - Teams: frontmatter の type が teams-channel か teams-chat の書き出し → <goalie の inbox>/teams/<team>/<channel>/
+# - メール: Outlook のメールを 1 通 1 ファイルのプレーンテキストにしたもの → <goalie の inbox>/mail/<フォルダ>/
+# - 使わない元は値を空にする（intake_adapters.py が読み飛ばす）。1 つの元で失敗しても、ほかの元は取り込む。
+# - 入力に無いだけの項目は消さない。更新時刻と大きさが前回と同じファイルは読み直さない。
+description: "情報インテーク: Teams とメールを共通形式にして goalie の inbox に書く（例）"
+schedule: "*/5 * * * *"           # 例。フィード（毎分）より少し粗くてよい
+type: graph
+hist_retention_days: 14
+env:
+  - HUB: "C:/work/hub"
+  - TEAMS_RAW: "C:/Users/you/Teams-raw/inbox"
+  - MAIL_RAW: "C:/Users/you/Mail-raw/inbox"
+  - INTAKE_ADAPTERS: "C:/tools/goalie/intake_adapters.py"
+steps:
+  - name: adapters
+    action: exec
+    with:
+      command: python
+      args:
+        - "${INTAKE_ADAPTERS}"
+        - "--dir"
+        - "${HUB}"
+        - "--teams=${TEAMS_RAW}"
+        - "--mail=${MAIL_RAW}"
+    timeout_sec: 300
