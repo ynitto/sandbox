@@ -27,6 +27,9 @@ name: CI
 #                されないまま緑になる（無いより悪い）。拡張は JS なので構文検査と、
 #                `vscode` を差し替えた node:test（ループ・bridge ツール）を添える。
 #                本物の VS Code 越しの挙動は手検証で押さえている。
+#   5. table-spec-extractor … スキル同梱のテストも pytest 形式なので、上と同じ理由で
+#                独立したジョブにする。依存は requirements.txt（openpyxl・neo4j のドライバ）。
+#                Neo4j のサーバーは立てない（検索のテストはドライバを差し替えて回す）。
 #
 # 各ジョブは独立に落ちてよい（fail-fast: false）——1 パッケージの失敗で他の結果が
 # 見えなくなると、直す順番を決める材料が減る。
@@ -386,6 +389,20 @@ jobs:
       # 本物の VS Code は起こせないので、`vscode` を差し替えてループと bridge ツールを回す。
       - name: 拡張のテスト（node:test、依存なし）
         run: node --test tools/vscode-copilot/extension/test/extension.test.js
+
+  table-spec-extractor:
+    name: python (table-spec-extractor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: 依存（このスイートは pytest 形式）
+        run: python -m pip install --upgrade pip pytest -r .github/skills/table-spec-extractor/scripts/requirements.txt
+      - name: pytest
+        run: python -m pytest .github/skills/table-spec-extractor/tests -q
 
   docs:
     name: docs (R10 / スキル参照・品質検査)

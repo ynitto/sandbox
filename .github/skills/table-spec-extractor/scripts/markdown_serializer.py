@@ -2,6 +2,12 @@
 from __future__ import annotations
 
 
+def _escape_cell(text: str) -> str:
+    """Make cell text fit on one Markdown table line (CRLF / CR / LF -> one space)."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
 def table_to_markdown(table) -> str:
     """Serialize a Table AST node to a Markdown table string."""
     if not table.rows:
@@ -16,7 +22,7 @@ def table_to_markdown(table) -> str:
         cells = [c.text for c in row.cells]
         while len(cells) < max_cols:
             cells.append("")
-        escaped = [c.replace("|", "\\|").replace("\n", " ") for c in cells]
+        escaped = [_escape_cell(c) for c in cells]
         lines.append("| " + " | ".join(escaped) + " |")
         if not separator_added and (row.is_header or len(lines) == 1):
             lines.append("|" + "|".join([" --- " for _ in range(max_cols)]) + "|")
