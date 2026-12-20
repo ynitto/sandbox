@@ -864,10 +864,10 @@ function start() {
     });
     handle("clips:open-file", async ({ id, folderOnly }) => {
       const clip = fileClip(id);
-      if (folderOnly && clip.fileType !== "folder") throw new Error("フォルダのコピーを選んでください。");
       // Opening a program runs it, which a click in a clipboard list should never do.
       const cannotOpenProgram = "プログラムは開きません。「フォルダで表示」から開いてください。";
-      if (clip.fileType === "program") throw new Error(cannotOpenProgram);
+      if (clip.fileType === "program" || isProgramPath(clip.path)) throw new Error(cannotOpenProgram);
+      if (folderOnly && clip.fileType !== "folder") throw new Error("フォルダのコピーを選んでください。");
       let target = clip.path;
       if (clip.fileType === "folder") {
         if (!fs.existsSync(target)) throw new Error("フォルダが見つかりません。移動か削除されています。");

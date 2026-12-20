@@ -125,6 +125,18 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(self.count(), 3)
         self.assertEqual(self.ledger.observe("other", *BASE[1:], a), "seq:1")
 
+    def test_status_rejects_invalid_times_even_among_valid_rows(self):
+        self.ledger.register(*BASE, "ok", now=0)
+        self.ledger.register(*BASE, "bad", now=1)
+        for value in ("broken", float("inf"), -float("inf")):
+            with self.subTest(value=value):
+                with self.ledger.db as db:
+                    db.execute("UPDATE notifications SET registered_at=? WHERE version='bad'", (value,))
+                with self.assertRaisesRegex(ValueError, "invalid registered_at"):
+                    backlog_status(self.path, now=DAY)
+                with self.assertRaisesRegex(ValueError, "invalid registered_at"):
+                    backlog_status(self.path, now=DAY, group_by="destination")
+
     def test_backlog_status_counts_and_expiry_boundary(self):
         ledger = self.ledger
         for version, at in (("old", 10), ("new", DAY), ("unknown", 0), ("sent", 0), ("discarded", 0)):

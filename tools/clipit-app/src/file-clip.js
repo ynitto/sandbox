@@ -28,7 +28,8 @@ function parseUriList(text) {
     const uri = line.trim();
     if (!uri || uri.startsWith("#") || !/^file:/i.test(uri)) continue;
     try {
-      paths.push(fileURLToPath(uri));
+      const file = fileURLToPath(uri);
+      if (!file.includes("\0")) paths.push(file);
     } catch {
       // A malformed entry is skipped; the others are still files.
     }
@@ -45,12 +46,14 @@ const isProgramPath = (file) => PROGRAM.has(path.extname(file).toLowerCase());
 
 // "folder", "image", "text", "program" or "other". A file that cannot be read is typed by its name.
 function fileType(file, stat = fs.statSync) {
+  const extension = path.extname(file).toLowerCase();
+  // macOS application bundles are directories that launch on open.
+  if (extension === ".app") return "program";
   try {
     if (stat(file).isDirectory()) return "folder";
   } catch {
     // Gone or unreadable: the name still tells what it was.
   }
-  const extension = path.extname(file).toLowerCase();
   if (isProgramPath(file)) return "program";
   if (IMAGE.has(extension)) return "image";
   if (TEXT.has(extension)) return "text";

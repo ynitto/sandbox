@@ -42,21 +42,21 @@ def backlog_status(db, retention_days=DEFAULT_DAYS, *, now=None, group_by=None):
     with closing(sqlite3.connect(uri, uri=True, timeout=30)) as conn:
         if column:
             conn.execute("BEGIN")  # Keep totals and groups on the same snapshot.
-        pending, unknown, expired, oldest = conn.execute("""
+        pending, unknown, expired, oldest, newest = conn.execute("""
             SELECT COUNT(CASE WHEN state = 'pending' THEN 1 END),
                    COUNT(CASE WHEN state = 'unknown' THEN 1 END),
                    COUNT(CASE WHEN state = 'pending' AND registered_at + ? <= ? THEN 1 END),
-                   MIN(registered_at)
+                   MIN(registered_at), MAX(registered_at)
             FROM notifications WHERE state IN ('pending', 'unknown')
         """, (period, current)).fetchone()
-        result = _summary(current, pending, unknown, expired, oldest)
+        result = _summary(current, pending, unknown, expired, oldest, newest)
         if column:
             rows = conn.execute(f"""
                 SELECT {column},
                        COUNT(CASE WHEN state = 'pending' THEN 1 END),
                        COUNT(CASE WHEN state = 'unknown' THEN 1 END),
                        COUNT(CASE WHEN state = 'pending' AND registered_at + ? <= ? THEN 1 END),
-                       MIN(registered_at)
+                       MIN(registered_at), MAX(registered_at)
                 FROM notifications WHERE state IN ('pending', 'unknown')
                 GROUP BY {column} ORDER BY {column}
             """, (period, current))
@@ -66,7 +66,13 @@ def backlog_status(db, retention_days=DEFAULT_DAYS, *, now=None, group_by=None):
         return result
 
 
-def _summary(current, pending, unknown, expired, oldest):
+def _summary(current, pending, unknown, expired, oldest, newest):
+    # SQLite sorts nonnumeric text and blobs after numbers, even in a REAL column,
+    # so the oldest value alone can look valid while another row is broken.
+    if pending or unknown:
+        for value in (oldest, newest):
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError("invalid registered_at in unresolved notifications")
     return {
         "pending": pending,
         "unknown": unknown,
