@@ -137,6 +137,19 @@ def test_table_to_markdown():
     assert "| Alice | 30 |" in md
 
 
+def test_table_to_markdown_strips_carriage_returns():
+    """Windows の改行（CRLF）や CR 単独がセルに残らず、1 つの空白になること。"""
+    from markdown_serializer import table_to_markdown
+    row = Row(cells=[
+        Cell(text="上限\r\n100", row_idx=0, col_idx=0),
+        Cell(text="a\rb", row_idx=0, col_idx=1),
+        Cell(text="x\ny", row_idx=0, col_idx=2),
+    ], index=0)
+    md = table_to_markdown(Table(rows=[row], page=0))
+    assert "\r" not in md
+    assert "| 上限 100 | a b | x y |" in md
+
+
 # ---------------------------------------------------------------------------
 # ast_builder - dispatcher
 # ---------------------------------------------------------------------------

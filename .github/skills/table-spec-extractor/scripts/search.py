@@ -67,6 +67,7 @@ YIELD node AS para, score
 WHERE score > 0
 MATCH (section:Section)-[:CONTAINS]->(para)
 MATCH (doc:Document)-[:HAS_SECTION]->(section)
+WITH para, section, doc, score
 ORDER BY score DESC
 LIMIT $limit
 RETURN
