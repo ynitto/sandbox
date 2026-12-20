@@ -399,6 +399,17 @@ def due_earlier(now: str, base: str) -> bool:
     return bool(now_at and base_at and now_at < base_at)
 
 
+def _due_baseline(value: str, previous: str) -> str:
+    """同日の時刻が欠けた写しは、明示的な変更と分からないので比較の精度を落とさない。"""
+    if not value:
+        return previous
+    day, at = _due_parts(value)
+    previous_day, previous_at = _due_parts(previous)
+    if day is None or (day == previous_day and previous_at is not None and at is None):
+        return previous
+    return value
+
+
 def fixed_alert(event: dict, note_fields: dict, sig: dict) -> tuple[str, bool]:
     """本人が置き場所を固定した後に、新しく自分宛て・担当・期限の前倒しが来たかを返す（理由, 今回新しく知らせたか）。
 
@@ -423,13 +434,12 @@ def fixed_alert(event: dict, note_fields: dict, sig: dict) -> tuple[str, bool]:
     if not reasons:
         record["mentions"] = sorted(set(record.get("mentions", [])) | set(sig["mentions"]))
         record["assignees"] = sig["assignees"]
-        if sig["due"]:
-            record["due"] = sig["due"]   # 延期・時刻が後から分かったときは黙って基準を進める（消えたときは残す）
+        record["due"] = _due_baseline(sig["due"], record.get("due", ""))
         record.pop("alert", None)
         return "", False
     reason = "・".join(reasons)
     if record.get("alert") == reason and note_fields.get("seen") == "true":
-        record.update(mentions=sig["mentions"], assignees=sig["assignees"], due=sig["due"] or record.get("due", ""))
+        record.update(mentions=sig["mentions"], assignees=sig["assignees"], due=_due_baseline(sig["due"], record.get("due", "")))
         record.pop("alert", None)
         return "", False
     fresh = record.get("alert") != reason
