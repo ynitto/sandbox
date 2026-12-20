@@ -1031,20 +1031,22 @@ python C:\tools\goalie\goalie.py status --dir C:\work\goals\estimate
 
 ## 毎分まとめて動かす（goalie run）
 
-Dagu の DAG は [agent-cycle](dags/agent-cycle.example.yaml) 1 本です。毎分、① 依頼の受付（change-watch）→ ② `goalie run` → ③ `goalie worker --detach` の順に動きます。
+Dagu の DAG は 2 本です。[agent-cycle](dags/agent-cycle.example.yaml) は毎分、① 依頼の受付（change-watch）→ ② `goalie run` の順に動きます。
+[agent-batch](dags/agent-batch.example.yaml) は毎分 `goalie batch` を呼び、取り込みや harvest などのバッチの段を動かします。
 
 ```powershell
-python goalie.py run --dir C:/work/hub          # 毎分の段を順に動かし、番が来た遅い段を待ち行列に入れる
+python goalie.py run --dir C:/work/hub          # 毎分の段を順に動かす
+python goalie.py batch --dir C:/work/hub        # 番が来たバッチの段を 1 件だけ動かす
 python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・理由を見るだけ
-python goalie.py worker --dir C:/work/hub       # 待ち行列の遅い段を動かす（--detach で切り離して起動）
 ```
 
-- `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → proposals → cycle → jobs → vault export` の固定の順で、1 つの段が失敗してもほかの段は動きます。
+- `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → proposals → cycle → jobs → vault export` の固定の順で、1 つの段が失敗してもほかの段は動きます。取り込みや harvest は待ちません。
 - Vault のノートに書くのは vault の段だけです。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
-- 遅い段（取り込み・harvest）は `run` が番を決めて `.goalie/runs/` の待ち行列に入れ、`worker` が古い順に動かします。結果は次の `run` が Dagu のログに 1 行出します。前の回が終わっていなければ積み上げません。worker が止まった回は「結果不明」とします。
-- 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: 取り込みは 5 分ごと、harvest は毎朝 8 時）。記録は `.goalie/schedule.json` で、`run` だけが書きます。
-- `.goalie/config/goalie.json` の `run` に、結果の書き出し先（`outbox`）、提案の採否の受け取り先（`proposal_inbox`）、提出台帳（`ledger`）、成果物（`artifact_root`）、滞留のしきい値（`stuck_threshold_sec`）を書きます。コマンドの引数で渡した値が優先です。初期設定ウィザードがこのファイルを書きます。
-- worker の記録はハブの `.goalie/worker.log` です。Windows で切り離した worker が Dagu の回の後も動き続けるかは未検証です。
+- `batch` はバッチの段（取り込み・harvest）の番を決め、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。前の回と違う種類を先に選ぶので、取り込みと harvest は交互に進みます。harvest は目標ごとに 1 件です。
+- 前の回が動いている間に来た回は Dagu が飛ばし、手で重ねて起動しても 2 つ目は何もしません。時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直します。外へ依頼を出す段（印付け）は送る前に「この ID で送る」を記録し、次の回に受け箱を照合するので、同じ依頼を二重に置きません。
+- 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: 取り込みは 5 分ごと、harvest は毎朝 8 時、逃した朝は 6 時間以内なら 1 回だけ）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
+- バッチの段を足すとき（Redmine の取り込みなど）は段の表に足すだけで、agent-batch の DAG は変えません。
+- `.goalie/config/goalie.json` の `run` に、結果の書き出し先（`outbox`）、提案の採否の受け取り先（`proposal_inbox`）、提出台帳（`ledger`）、成果物（`artifact_root`）、滞留のしきい値（`stuck_threshold_sec`）を書きます。コマンドの引数で渡した値が優先です。初期設定ウィザードがこのファイルと 2 本の DAG を書きます。
 
 ## 状態ストア（state-events.jsonl）
 

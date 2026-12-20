@@ -344,10 +344,9 @@ def render_dag(
     # 配置前に実パスへ置き換える説明は、生成済み YAML には不要。
     template = template[template.index("description:"):]
     # goalie doctor の dag_check が必須とするステップ。テンプレートから欠けたら生成を止める。
-    # どの段を動かすか（提案の同期・巡回・取り込み・harvest）は goalie run がハブと設定を見て決める。
-    for step in ("run", "worker"):
-        if f"  - name: {step}\n" not in template:
-            raise ValueError(f"DAG テンプレートに {step} ステップがありません")
+    # どの段を動かすか（提案の同期・巡回）は goalie run がハブと設定を見て決める。
+    if "  - name: run\n" not in template:
+        raise ValueError("DAG テンプレートに run ステップがありません")
     replacements = {
         '"C:/work/sandbox/tools/goalie/goalie.py"': goalie,
         '"/home/you/.local/state/change-watch/teams-sharepoint-bridge-agent/submitted.json"':
@@ -382,6 +381,25 @@ def render_dag(
     return re.sub(pattern, replace, template)
 
 
+def render_batch_dag(hub: Path, goalie: Path = GOALIE, python: Path | None = None) -> str:
+    """バッチの DAG（agent-batch）。毎分 goalie batch を呼ぶだけで、何をいつ動かすかは goalie.json が決める。"""
+    python = python or Path(sys.executable).absolute()
+    template = (DAG_TEMPLATES / "agent-batch.example.yaml").read_text(encoding="utf-8")
+    template = template[template.index("description:"):]
+    if "  - name: batch\n" not in template:
+        raise ValueError("DAG テンプレートに batch ステップがありません")
+    replacements = {
+        '"C:/work/sandbox/tools/goalie/goalie.py"': json.dumps(goalie.as_posix(), ensure_ascii=False),
+        '"C:/work/hub"': json.dumps(hub.as_posix(), ensure_ascii=False),
+        "command: python": "command: " + json.dumps(python.as_posix(), ensure_ascii=False),
+    }
+    for key, value in replacements.items():
+        if key not in template:
+            raise ValueError(f"バッチの DAG テンプレートに {key} がありません")
+        template = template.replace(key, value)
+    return template
+
+
 def split_names(values) -> list[str]:
     """呼び名・チャンネルの一覧。カンマ（, と 、）で区切り、空と重複を除く。"""
     if isinstance(values, str):
@@ -396,13 +414,13 @@ def split_names(values) -> list[str]:
 
 
 GOALIE_CONFIG = Path(".goalie/config/goalie.json")
-# agent-cycle が goalie run と worker に任せる前に別の DAG だったもの。手編集が無ければウィザードが消す。
+# agent-batch（goalie batch）にまとめる前に別の DAG だったもの。手編集が無ければウィザードが消す。
 OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "intake-archive.yaml")
 
 
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: Path | None = None,
                          mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=()) -> str:
-    """ハブの .goalie/config/goalie.json。goalie run と worker の設定は DAG に書かず、ここにまとめる。"""
+    """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。"""
     proposals = supports_proposal_sync(hub)
     config = {
         "version": 1,
@@ -1533,9 +1551,11 @@ class Wizard:
             self.note(f"change-watch 設定の確認が済むまで、DAG は Dagu に置かず {directory} に保存します。", alert=True)
         self.note_external("Dagu YAML の配置先", directory)
         dag = directory / "agent-cycle.yaml"
-        self.note(f"Dagu YAML {dag}。")
-        self.note("Dagu はこの 1 本だけです。毎分、依頼の受付のあとに goalie run が Vault の同期・提案の採否・巡回・"
-                  "結果の回収・滞留の点検を決まった順で行い、取り込みと harvest は番が来たら goalie worker が動かします。")
+        batch = directory / "agent-batch.yaml"
+        self.note(f"Dagu YAML {dag} と {batch}。")
+        self.note("Dagu はこの 2 本です。agent-cycle は毎分、依頼の受付のあとに goalie run が Vault の同期・提案の採否・"
+                  "巡回・結果の回収・滞留の点検を決まった順で行います。agent-batch は毎分 goalie batch を呼び、"
+                  "取り込みや harvest などのバッチの段を、番が来たものから 1 件ずつ動かします。")
         self.note("既存環境の更新時は goalie.py、runner.py、personal_ops.py を同じ版にそろえてから DAG の変更を反映します。")
         settings = self.hub / GOALIE_CONFIG
         contents = {
@@ -1543,6 +1563,7 @@ class Wizard:
                 self.hub, self.sync_path, self.artifacts, self.config, self.change_watch,
                 self.goalie_path, self.python, self.bridge,
             ),
+            batch: render_batch_dag(self.hub, self.goalie_path, self.python),
         }
         if supports_proposal_sync(self.hub):
             self.note("goalie run が承認待ちの提案を outbox に書き出し、proposal-inbox の採否を取り込みます。"
@@ -1572,7 +1593,7 @@ class Wizard:
             for path in old:
                 path.unlink(missing_ok=True)
                 self.generated.pop(str(path), None)
-                self.note(f"手編集のない {path} を消しました（agent-cycle の goalie run と worker が引き継ぎます）。")
+                self.note(f"手編集のない {path} を消しました（agent-batch の goalie batch が引き継ぎます）。")
             return "差分確認" if "差分確認" in statuses else "済"
 
         matches = all(generated_matches(path, content) for path, content in contents.items()) and not old
@@ -1608,9 +1629,9 @@ class Wizard:
                 if self.unedited(path):
                     removable.append(path)
                     if self.read_only:
-                        self.note(f"手編集のない {path} を消します（agent-cycle の goalie run と worker が引き継ぎます）。")
+                        self.note(f"手編集のない {path} を消します（agent-batch の goalie batch が引き継ぎます）。")
                 else:
-                    self.note(f"{path} は手編集があるため残します。agent-cycle と同じ仕事を二重に動かすので、"
+                    self.note(f"{path} は手編集があるため残します。agent-batch と同じ仕事を二重に動かすので、"
                               "Dagu から外してください。", alert=True)
         return removable
 

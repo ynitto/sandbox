@@ -6,12 +6,13 @@
 # その sources.teams-requests.folder.path と依頼受付の --inbox を同じ受信フォルダにそろえる。
 # Windows では change-watch の各 command を Python の絶対パスにし、
 # 各 args の先頭に change-watch.pyz の絶対パスを挿入する。
-# Windows では run と worker の command: python も
+# Windows では run の command: python も
 # 必ず Python の絶対パスに置換する。他の OS でも Dagu から python を解決できなければ置換する。
-# 同期フォルダ・成果物フォルダ・取り込み・harvest の設定は DAG に書かず、ハブの .goalie/config/goalie.json に置く
+# 同期フォルダ・成果物フォルダの設定は DAG に書かず、ハブの .goalie/config/goalie.json に置く
 # （初期設定ウィザードが書く）。この DAG が goalie に渡すのはハブの場所だけ。
+# 取り込み・harvest などのバッチの段は別の DAG（agent-batch.example.yaml）が動かす。
 # 最初の実行前に TEAMS_BRIDGE_LEDGER の場所へ、存在しない場合だけ {} を置く。
-description: "パーソナルエージェントの唯一の DAG。毎分: ① Teams の依頼受付 → ② goalie run → ③ goalie worker"
+description: "パーソナルエージェントの毎分の DAG: ① Teams の依頼受付 → ② goalie run（バッチの段は agent-batch）"
 schedule: "* * * * *"
 type: graph
 hist_retention_days: 14
@@ -132,7 +133,7 @@ steps:
         - "${CHANGE.key}"
     timeout_sec: 45
   # ② 毎分の段。goalie run が vault import → proposals → cycle → jobs（振り先・結果の回収・滞留の点検）→
-  # vault export を固定の順で呼び、番が来た遅い段（取り込み・harvest）を待ち行列に入れる。
+  # vault export を固定の順で呼ぶ。取り込みや harvest は待たない（agent-batch が動かす）。
   # 受付から独立して動かす（受付が失敗しても結果の回収と Vault の同期は止めない）。
   - name: run
     action: exec
@@ -144,20 +145,3 @@ steps:
         - "--dir"
         - "C:/work/hub"
     timeout_sec: 600
-  # ③ 遅い段。待ち行列（.goalie/runs）に待ちがあれば goalie worker を切り離して起動し、すぐ戻る。
-  # 長い取り込みや harvest がこの DAG の 1 回分を止めないので、次の分の受付と結果の回収は遅れない。
-  # worker の記録はハブの .goalie/worker.log、結果は次の分の run が Dagu のログに 1 行出す。
-  - name: worker
-    depends: [run]
-    continue_on:
-      failure: true
-    action: exec
-    with:
-      command: python
-      args:
-        - "${TEAMS_BRIDGE_GOALIE_JOB}"
-        - "worker"
-        - "--dir"
-        - "C:/work/hub"
-        - "--detach"
-    timeout_sec: 45

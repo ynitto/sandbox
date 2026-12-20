@@ -133,10 +133,14 @@ class SetupWizardTests(unittest.TestCase):
         for name in ("get", "check", "submit", "record-invalid", "commit"):
             self.assertEqual(steps[name]["command"], python.as_posix())
             self.assertEqual(steps[name]["args"][0], pyz.as_posix())
-        for name in ("run", "worker"):
-            self.assertEqual(steps[name]["command"], python.as_posix())
-        self.assertEqual(steps["worker"]["args"][-1], "--detach")
+        self.assertEqual(steps["run"]["command"], python.as_posix())
+        self.assertNotIn("worker", steps)
         self.assertEqual(dag["env"][0]["TEAMS_BRIDGE_GOALIE_JOB"], goalie.as_posix())
+        batch = yaml.safe_load(setup_wizard.render_batch_dag(self.hub, goalie, python))
+        self.assertEqual(batch["steps"][0]["with"]["command"], python.as_posix())
+        self.assertEqual(batch["steps"][0]["with"]["args"], ["${TEAMS_BRIDGE_GOALIE_JOB}", "batch", "--dir",
+                                                              self.hub.as_posix()])
+        self.assertEqual(batch["env"][0]["TEAMS_BRIDGE_GOALIE_JOB"], goalie.as_posix())
 
     def test_root_defaults_install_a_working_binary_and_local_config(self):
         root = self.root / "作業 with space"
@@ -337,7 +341,7 @@ class SetupWizardTests(unittest.TestCase):
                 # DAG はハブの種類によらず同じ。どの段を動かすかは goalie run がハブと設定を見て決める。
                 dag = setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)
                 names = [step["name"] for step in yaml.safe_load(dag)["steps"]]
-                self.assertEqual(names[-2:], ["run", "worker"])
+                self.assertEqual(names[-1], "run")
                 config = json.loads(setup_wizard.render_goalie_config(self.hub, self.sync, self.root))
                 self.assertEqual("harvest" in config, proposals)
                 self.assertEqual(config["run"]["outbox"], (self.sync / "outbox").as_posix())
@@ -366,13 +370,18 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn(f"{edited} は手編集があるため残します", output)
         self.assertNotIn(str(old), json.loads(self.state.read_text(encoding="utf-8"))["generated"])
 
-    def test_dag_rejects_a_template_without_the_worker_step(self):
-        name = "agent-cycle.example.yaml"
-        template = (setup_wizard.DAG_TEMPLATES / name).read_text(encoding="utf-8")
-        (self.root / name).write_text(template.replace("  - name: worker\n", "  - name: other\n"), encoding="utf-8")
-        with patch.object(setup_wizard, "DAG_TEMPLATES", self.root):
-            with self.assertRaisesRegex(ValueError, "worker ステップがありません"):
-                setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)
+    def test_dag_rejects_templates_without_their_steps(self):
+        for name, step, render in (
+                ("agent-cycle.example.yaml", "run",
+                 lambda: setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)),
+                ("agent-batch.example.yaml", "batch", lambda: setup_wizard.render_batch_dag(self.hub))):
+            with self.subTest(name=name):
+                template = (setup_wizard.DAG_TEMPLATES / name).read_text(encoding="utf-8")
+                (self.root / name).write_text(template.replace(f"  - name: {step}\n", "  - name: other\n"),
+                                              encoding="utf-8")
+                with patch.object(setup_wizard, "DAG_TEMPLATES", self.root):
+                    with self.assertRaisesRegex(ValueError, f"{step} ステップがありません"):
+                        render()
 
     def test_dag_template_lives_in_goalie_folder(self):
         template = setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml"
@@ -388,7 +397,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertNotIn("C:/work", rendered)
         names = [step["name"] for step in yaml.safe_load(rendered)["steps"]]
         self.assertIn("run", names)
-        self.assertIn("worker", names)
+        self.assertNotIn("worker", names)
         self.assertNotIn("export-results", names)
 
     def test_wizard_sources_do_not_reference_docs(self):
@@ -1011,7 +1020,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("確認画面の 8 で本人の呼び名を指定すると動きます", output)
         self.assertIn("確認画面の 11 で Teams の生データの inbox か、12 でメールのフォルダ", output)
         self.assertIn("写すチャンネルが未指定のため、何も写しません。写す場合は確認画面の 9", output)
-        self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-cycle.yaml"])
+        self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")).get("intake", {})
         self.assertNotIn("me", intake)
         self.assertNotIn("teams", intake)
@@ -1045,7 +1054,7 @@ class SetupWizardTests(unittest.TestCase):
         for name in ("stages.py", "intake_mark.py", "intake_archive.py", "intake_adapters.py",
                      "teams_adapter.py", "mail_adapter.py"):
             self.assertTrue((goalie / name).is_file(), name)
-        self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-cycle.yaml"])
+        self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         data = json.loads(policy.read_text(encoding="utf-8"))
         self.assertTrue(data["discovery"]["enabled"])
         self.assertTrue(data["discovery"]["collectors"]["info_intake"]["enabled"])
@@ -1054,7 +1063,7 @@ class SetupWizardTests(unittest.TestCase):
         original.get("discovery", {}).pop("enabled", None)
         self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})}})
 
-        # 置いた goalie の run と worker で、取り込み・原文の保管・印付けがそのまま動く（情報インテークのルートは Vault の inbox）。
+        # 生成した agent-batch の goalie batch で、取り込み・原文の保管・印付けがそのまま動く（情報インテークのルートは Vault の inbox）。
         post = vault / "inbox/teams/general/1.md"
         post.parent.mkdir(parents=True, exist_ok=True)
         post.write_text("---\nsource: teams\nexternal_id: m1\nposted_at: 2026-12-01T09:00:00Z\n---\n本文\n",
@@ -1072,16 +1081,17 @@ class SetupWizardTests(unittest.TestCase):
                           encoding="utf-8")
         original_export = export.read_bytes()
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-        outputs = []
-        for command in ("run", "worker"):
-            result = subprocess.run([sys.executable, "-B", str(goalie / "goalie.py"), command, "--dir", str(self.hub)],
-                                    capture_output=True, encoding="utf-8", env=env)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            outputs.append(result.stdout + result.stderr)
-        self.assertIn("intake", outputs[0])
-        self.assertIn("teams 結果: 新規 1", outputs[1])
-        self.assertIn("mail 結果: 新規 1", outputs[1])
-        self.assertIn("新規 2", outputs[1])
+        batch = yaml.safe_load(self.dag.with_name("agent-batch.yaml").read_text(encoding="utf-8"))
+        step = batch["steps"][0]["with"]
+        batch_env = {key: value for item in batch["env"] for key, value in item.items()}
+        args = [re.sub(r"\$\{(\w+)\}", lambda found: batch_env[found[1]], arg) for arg in step["args"]]
+        result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn("batch: intake 開始", output)   # まだ一度も動いていなければ、取り込みが先
+        self.assertIn("teams 結果: 新規 1", output)
+        self.assertIn("mail 結果: 新規 1", output)
+        self.assertIn("新規 2", output)
         self.assertEqual(export.read_bytes(), original_export)
         self.assertEqual(len(list((vault / "inbox/teams/開発/general").glob("*.md"))), 1)
         self.assertEqual(len(list((vault / "inbox/mail").rglob("*.md"))), 1)

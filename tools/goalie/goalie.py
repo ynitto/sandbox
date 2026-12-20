@@ -5123,15 +5123,13 @@ def cmd_run(args):
     return stages.run(hub, args, sys.modules[__name__])
 
 
-def cmd_worker(args):
+def cmd_batch(args):
     import stages
     hub = Path(args.dir).expanduser().resolve()
     if not hub.is_dir():
-        print(f"worker: ハブフォルダがありません: {hub}", file=sys.stderr)
+        print(f"batch: ハブフォルダがありません: {hub}", file=sys.stderr)
         return EXIT_USAGE
-    if args.detach:
-        return stages.detach(hub, Path(__file__).resolve())
-    return stages.work(hub, sys.modules[__name__])
+    return stages.batch(hub, sys.modules[__name__])
 
 
 def cmd_proposals(a) -> int:
@@ -5701,10 +5699,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show", action="store_true", help="段ごとの状態・最後の成功・次回の予定を表示する（何も動かさない）")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("worker", help="待ち行列（.goalie/runs）の遅い段を順に動かす。ほかの worker が動いていれば何もしない")
+    p = sub.add_parser("batch", help="バッチの段（取り込み・harvest など）の番を決め、1 件だけ動かす（agent-batch が毎分呼ぶ）")
     p.add_argument("--dir", required=True, help="ハブフォルダ")
-    p.add_argument("--detach", action="store_true", help="待ちの段があれば worker を切り離して起動し、すぐ戻る（DAG 用）")
-    p.set_defaults(func=cmd_worker)
+    p.set_defaults(func=cmd_batch)
 
     doctor = sub.add_parser("doctor", help="パーソナルエージェントのローカル設定を一括診断する")
     doctor.add_argument("--dir", required=True, help="ハブフォルダ")

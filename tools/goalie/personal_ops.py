@@ -316,14 +316,12 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
         match(args, "--targets", box / runner.TARGETS)
         if name != "record-invalid":
             match(args, "--ledger", ledger)
-    for name in ("run", "worker"):
-        args = step_args(name)
-        require(args[1:2] == [name] and same_path(args[0], goalie),
-                f"{name} の goalie.py とサブコマンドを確認してください")
-        match(args, "--dir", hub)
+    args = step_args("run")
+    require(args[1:2] == ["run"] and same_path(args[0], goalie), "run の goalie.py とサブコマンドを確認してください")
+    match(args, "--dir", hub)
     require(not steps["run"].get("depends") and not steps["run"].get("preconditions"),
             "run を依頼受付から独立して実行してください")
-    require("--detach" in step_args("worker"), "worker は --detach で切り離して起動してください")
+    batch_check(dag.with_name("agent-batch.yaml"), hub, goalie)
     # 同期フォルダ・提出台帳・成果物は DAG ではなく goalie の設定に書く。
     try:
         settings = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8"))
@@ -342,6 +340,24 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
     folder_access(ledger.parent, write=True)
     access(ledger, os.R_OK | os.W_OK)
     ledger_check(ledger)
+
+
+def batch_check(dag, hub, goalie):
+    """バッチの DAG（agent-batch）が同じハブ・同じ goalie.py で goalie batch を呼ぶこと。"""
+    require(dag.is_file(), f"バッチの DAG がありません（{dag}）。ウィザードを再実行してください")
+    document = yaml_object(dag)
+    steps = dag_steps(document)
+    env = {}
+    raw_env = document.get("env", [])
+    for item in raw_env if isinstance(raw_env, list) else [raw_env]:
+        if isinstance(item, dict):
+            env.update(item)
+    require("batch" in steps, f"バッチの DAG に batch ステップがありません（{dag}）")
+    args = [env.get(arg[2:-1], arg) if isinstance(arg, str) and arg.startswith("${") and arg.endswith("}") else arg
+            for arg in dag_args(steps["batch"], "batch")]
+    require(all(isinstance(arg, str) for arg in args), "batch の環境変数が不正です")
+    require(args[1:2] == ["batch"] and same_path(args[0], goalie), "batch の goalie.py とサブコマンドを確認してください")
+    require(same_path(flag(args, "--dir"), hub), f"batch の --dir を運用パスにそろえてください ({hub})")
 
 
 def hidden_content_check(sync):
@@ -1268,6 +1284,8 @@ def expected_files(hub, settings, dag=None, stay=None):
         dagu = setting_path(settings, "dagu", root / "dagu")
         items.append(("Dagu YAML（依頼の巡回）", dag or dagu / "agent-cycle.yaml", wizard.render_dag(
             hub, sync, artifacts, config, change_watch, goalie, python, watch_dir / wizard.BRIDGE.name)))
+        items.append(("Dagu YAML（バッチ）", (dag or dagu / "agent-cycle.yaml").with_name("agent-batch.yaml"),
+                      wizard.render_batch_dag(hub, goalie, python)))
         raws = {key: Path(value) for key in ("teams_raw", "mail_raw")
                 if isinstance(value := settings.get(key), str) and value}
         names = settings.get("intake_me")
@@ -1456,7 +1474,7 @@ SECRET_VALUE = re.compile(
 )
 # 復元先に書いてよいファイル名。控えの manifest を書き換えても、任意の場所には書かせない。
 BACKUP_NAMES = {
-    "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml",
+    "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml", "agent-batch.yaml",
     "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "intake-teams.yaml", "intake-adapters.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
     "obsidian.json", "goalie.json",
     "skill-registry.json",
@@ -1484,6 +1502,7 @@ def backup_sources(hub, settings):
         ("goalie の設定", hub / ".goalie/config/goalie.json"),
         ("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt")),
         ("Dagu YAML（依頼の巡回）", dagu / "agent-cycle.yaml"),
+        ("Dagu YAML（バッチ）", dagu / "agent-batch.yaml"),
         ("change-watch 設定", root / "change-watch/change-watch.yaml"),
     ]
     state = setting_path(settings, "discipline", None)

@@ -6,7 +6,8 @@
   - 段ごとの結果の 1 行（成功・対象なし・再試行・失敗）
 
 毎分の段は固定の順で呼ぶ: vault import → proposals → cycle → jobs → vault export。
-遅い段（intake・harvest）は、番が来たら待ち行列（.goalie/runs/）に入れるだけで、goalie worker が動かす。
+遅い段（intake・harvest など、バッチの段）は run では動かさない。別の DAG（agent-batch）が毎分呼ぶ
+goalie batch が、番を決めて 1 回に 1 件だけ動かす（記録はハブの .goalie/batch.json、書くのは batch だけ）。
 番の決め方は decide() 1 つに閉じ込める。当面は設定の固定の規則で、将来はこの関数だけを差し替えて動的にする。
 Vault の運用ノートに書くのは vault 段だけ。ハブの段は台帳・受け箱・同期フォルダにだけ書き、
 vault export がその回の最後にノートへ反映する。export の後に来た結果は次の回に出る。
@@ -27,13 +28,12 @@ from pathlib import Path
 
 SCHEDULE = Path(".goalie/schedule.json")
 CONFIG = Path(".goalie/config/goalie.json")
-RUNS = Path(".goalie/runs")
-WORKER_LOCK = Path(".goalie/worker.lock")
+BATCH = Path(".goalie/batch.json")
+BATCH_LOCK = Path(".goalie/batch.lock")
 
-WAITING, RUNNING, UNKNOWN = "待ち", "実行中", "結果不明"
+RUNNING, UNKNOWN = "実行中", "結果不明"
 DEFAULT_LIMITS = {"min_interval_min": 1, "max_interval_min": 24 * 60}
 DAILY_ATTEMPTS = 3          # 毎日の段を同じ日に試す回数の上限
-LONG_RUN_SEC = 2 * 3600     # 実行中のまま、この秒数を超えたら「滞留」をログに出す
 
 OK, NOTHING, RETRY, FAILED = "成功", "対象なし", "再試行", "失敗"
 
@@ -42,9 +42,9 @@ def now_iso() -> str:
     return dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def load(hub: Path) -> dict:
+def load(hub: Path, name: Path = SCHEDULE) -> dict:
     try:
-        data = json.loads((hub / SCHEDULE).read_text(encoding="utf-8"))
+        data = json.loads((hub / name).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"version": 1, "stages": {}}
     except (OSError, ValueError):
@@ -56,8 +56,8 @@ def load(hub: Path) -> dict:
     return data
 
 
-def save(hub: Path, data: dict) -> None:
-    path = hub / SCHEDULE
+def save(hub: Path, data: dict, name: Path = SCHEDULE) -> None:
+    path = hub / name
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".schedule.", suffix=".tmp")
     try:
@@ -185,12 +185,6 @@ def run(hub: Path, args, g) -> int:
         seconds = time.monotonic() - clock
         print(f"run: {name} {outcome}（{seconds:.1f} 秒）" + (f" {why}" if why else ""), file=sys.stderr)
         failed = failed or outcome == FAILED
-    # ⑥ 遅い段: 終わった実行を記録に写し、番が来た段を待ち行列に入れる（動かすのは worker）。
-    try:
-        plan(hub, config, data, dt.datetime.now().astimezone())
-    except (OSError, ValueError) as error:
-        print(f"run: 遅い段の番を決められません: {error}", file=sys.stderr)
-        failed = True
     data["last_run_at"] = now_iso()
     try:
         save(hub, data)
@@ -199,7 +193,7 @@ def run(hub: Path, args, g) -> int:
     return 1 if failed else 0
 
 
-# ---- 遅い段（intake・harvest）: 番を決めて待ち行列に入れる。動かすのは worker ----
+# ---- バッチの段（intake・harvest など）: goalie batch が番を決めて 1 回に 1 件動かす ----
 
 def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]], dict]]:
     """(実行のキー, 段の名前, 呼ぶコマンド, 番の規則)。設定に書いた段だけ。"""
@@ -254,7 +248,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     high = max(low, int(limits.get("max_interval_min", 24 * 60)))
     if "every_min" in rule:
         every = min(max(int(rule["every_min"]), low), high)
-        last = parse_time(row.get("ended_at")) or parse_time(row.get("queued_at"))
+        last = parse_time(row.get("ended_at")) or parse_time(row.get("started_at"))
         slot = now.strftime("%Y-%m-%dT%H:%M")
         if last is None or (now - last).total_seconds() >= every * 60:
             return True, slot, (now + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), f"{every} 分ごと"
@@ -275,106 +269,13 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, tomorrow, f"毎日 {hour:02d}:{minute:02d}（猶予 {grace}）"
 
 
-def worker_alive(hub: Path) -> bool:
-    import runner
-    try:
-        with runner.result_export_lock(hub / WORKER_LOCK):
-            return False
-    except OSError:
-        return True
-
-
-def read_run(path: Path) -> dict | None:
-    try:
-        row = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return row if isinstance(row, dict) else None
-
-
-def write_run(path: Path, row: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".run.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(row, stream, ensure_ascii=False, indent=2)
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-
-
-def plan(hub: Path, config: dict, data: dict, now: dt.datetime) -> None:
-    limits = {**DEFAULT_LIMITS, **{k: v for k, v in (config.get("schedule") or {}).items()
-                                    if k in DEFAULT_LIMITS}}
-    folder = hub / RUNS
-    if folder.is_symlink():
-        raise ValueError("待ち行列にリンクは使えません")
-    alive = None
-    for key, name, commands, rule in slow_stages(hub, config):
-        row = data["stages"].setdefault(key, {})
-        path = folder / f"{key}.json"
-        current = read_run(path) if path.exists() else None
-        if current and current.get("state") == RUNNING:
-            if alive is None:
-                alive = worker_alive(hub)
-            if not alive:
-                # worker が落ちた。成功とも失敗とも言えないので「結果不明」として写す（入れ直しは番で決める）。
-                current.update(state=UNKNOWN, ended_at=now.isoformat(timespec="seconds"),
-                               reason="worker が途中で止まった")
-            else:
-                started = parse_time(current.get("started_at"))
-                if started and (now - started).total_seconds() > LONG_RUN_SEC:
-                    print(f"run: {key} 滞留（{current.get('started_at')} から実行中）", file=sys.stderr)
-                continue
-        if current and current.get("state") == WAITING:
-            continue  # 積み上げない
-        if current:
-            fold(row, current)
-            path.unlink(missing_ok=True)
-            print(f"run: {key} 完了 {current['state']}" + (f" {current.get('reason')}" if current.get("reason") else ""),
-                  file=sys.stderr)
-        due, slot, next_at, reason = decide(rule, row, now, limits)
-        row.update(next_at=next_at, next_reason=reason)
-        if not due:
-            continue
-        if "at" in rule:
-            if row.get("attempt_slot") != slot:
-                row.update(attempt_slot=slot, attempts=0)
-            row["attempts"] = int(row.get("attempts") or 0) + 1
-        run_id = f"{key}-{now.strftime('%Y%m%dT%H%M%S')}"
-        write_run(path, dict(run_id=run_id, key=key, stage=name, slot=slot, commands=commands, state=WAITING,
-                             queued_at=now.isoformat(timespec="seconds")))
-        row.update(state=WAITING, queued_at=now.isoformat(timespec="seconds"), run_id=run_id)
-        print(f"run: {key} 投入（{reason}）", file=sys.stderr)
-
-
-def fold(row: dict, run: dict) -> None:
-    """worker の実行結果を記録に写す。記録を書くのは run だけ（worker は待ち行列のファイルだけを書く）。"""
-    state = run.get("state")
-    row.update(state=state, run_id=run.get("run_id"), started_at=run.get("started_at"),
-               ended_at=run.get("ended_at"))
-    if state == OK:
-        row["last_success_at"] = run.get("ended_at")
-        if run.get("slot") and "T" not in run["slot"]:
-            row["last_success_slot"] = run["slot"]
-        row["failures"] = 0
-        row.pop("reason", None)
-    else:
-        row["failures"] = int(row.get("failures") or 0) + 1
-        row["reason"] = run.get("reason", "")
-
-
-# ---- goalie worker: 待ち行列の遅い段を順に動かす ----
-
 ALLOWED = ("goalie", "intake_adapters", "intake_archive", "intake_mark")
 
 
 def call(argv: list[str], g) -> int:
     name, rest = argv[0], argv[1:]
     if name not in ALLOWED:
-        # 待ち行列のファイルは run が書く。それ以外の名前は動かさない。
-        print(f"worker: 知らない段のコマンドです: {name}", file=sys.stderr)
+        print(f"batch: 知らない段のコマンドです: {name}", file=sys.stderr)
         return 2
     try:
         if name == "goalie":
@@ -383,102 +284,125 @@ def call(argv: list[str], g) -> int:
         return module.main(rest)
     except SystemExit as error:
         return error.code if isinstance(error.code, int) else 2
-    except Exception as error:  # noqa: BLE001 - 1 つの段の失敗で worker を止めない
-        print(f"worker: {name}: {error}", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - 段の失敗は記録して batch は正常に終える
+        print(f"batch: {name}: {error}", file=sys.stderr)
         return 1
 
 
-def work(hub: Path, g) -> int:
+def pick(candidates: list, last_kind: str | None):
+    """番の段から 1 件選ぶ。前の回と違う種類を先に（取り込みと harvest を交互に）、同じなら長く待った方を先に。
+
+    まだ一度も動いていない段どうしは、段の表の順（取り込みが先）にする。
+    """
+    def order(numbered):
+        index, (key, name, _commands, _rule, row) = numbered
+        return (name == last_kind, row.get("ended_at") or "", index)
+    return min(enumerate(candidates), key=order)[1]
+
+
+def batch(hub: Path, g, now: dt.datetime | None = None) -> int:
+    """agent-batch が毎分呼ぶ。番の段を 1 件だけ前景で動かし、記録（.goalie/batch.json）を書く。"""
     import runner
-    folder = hub / RUNS
     try:
-        with runner.result_export_lock(hub / WORKER_LOCK):
-            failed = False
-            while True:
-                waiting = []
-                for path in sorted(folder.glob("*.json")) if folder.is_dir() and not folder.is_symlink() else []:
-                    row = read_run(path)
-                    if row and row.get("state") == WAITING:
-                        waiting.append((row.get("queued_at", ""), path, row))
-                if not waiting:
-                    return 1 if failed else 0
-                _, path, row = min(waiting, key=lambda item: item[0])
-                row.update(state=RUNNING, started_at=now_iso(), pid=os.getpid())
-                write_run(path, row)
-                print(f"worker: {row['key']} 開始", file=sys.stderr)
-                outcome, reasons = OK, []
-                for argv in row.get("commands") or []:
-                    code = call(argv, g)
-                    result = outcome_of(code)
-                    if result != OK:
-                        if outcome != FAILED:
-                            outcome = result
-                        reasons.append(f"{argv[0]} が終了コード {code}")
-                row.update(state=outcome, ended_at=now_iso(), reason="; ".join(reasons))
-                row.pop("pid", None)
-                write_run(path, row)
-                print(f"worker: {row['key']} {outcome}" + (f" {row['reason']}" if row["reason"] else ""),
-                      file=sys.stderr)
-                failed = failed or outcome == FAILED
-    except BlockingIOError:
-        print("worker: ほかの worker が動いています", file=sys.stderr)
-        return 0
+        config = read_config(hub)
+    except ValueError as error:
+        print(f"batch: {error}", file=sys.stderr)
+        return 2
+    try:
+        with runner.result_export_lock(hub / BATCH_LOCK):
+            return _batch(hub, g, config, now or dt.datetime.now().astimezone())
     except OSError as error:
-        if error.errno in (11, 13, 33, 35):  # ロック中（EAGAIN・EACCES・EDEADLK 相当）
-            print("worker: ほかの worker が動いています", file=sys.stderr)
+        if isinstance(error, BlockingIOError) or error.errno in (11, 13, 33, 35):  # ロック中
+            print("batch: ほかの batch が動いています", file=sys.stderr)
             return 0
         raise
 
 
-WORKER_LOG = Path(".goalie/worker.log")
-
-
-def has_waiting(hub: Path) -> bool:
-    folder = hub / RUNS
-    if not folder.is_dir() or folder.is_symlink():
-        return False
-    return any((read_run(path) or {}).get("state") == WAITING for path in folder.glob("*.json"))
-
-
-def detach(hub: Path, script: Path) -> int:
-    """worker を切り離して起動し、すぐ戻る（Dagu の 1 回分を長い段で止めないため）。
-
-    起動しただけでは成功扱いにしない。結果は worker が待ち行列のファイルに書き、次の run が記録に写す。
-    worker が途中で消えたら、run が「結果不明」として写す。
-    """
-    import subprocess
-    if not has_waiting(hub):
-        print("worker: 待ちの段はありません", file=sys.stderr)
+def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
+    data = load(hub, BATCH)
+    stamp = now.isoformat(timespec="seconds")
+    for key, row in data["stages"].items():
+        if isinstance(row, dict) and row.get("state") == RUNNING:
+            # 前の batch が途中で止まった（Dagu の時間切れなど）。成功とも失敗とも言えないので「結果不明」。
+            # 外へ依頼を出す段は、送る前に「この ID で送る」を残しているので、次の回に照合してから続ける。
+            row.update(state=UNKNOWN, ended_at=stamp, reason="前の batch が途中で止まった（時間切れなど）",
+                       failures=int(row.get("failures") or 0) + 1)
+            print(f"batch: {key} {UNKNOWN}（前の batch が途中で止まった）", file=sys.stderr)
+    limits = {**DEFAULT_LIMITS, **{k: v for k, v in (config.get("schedule") or {}).items()
+                                    if k in DEFAULT_LIMITS}}
+    candidates = []
+    for key, name, commands, rule in slow_stages(hub, config):
+        row = data["stages"].setdefault(key, {})
+        due, slot, next_at, reason = decide(rule, row, now, limits)
+        if due:
+            candidates.append((key, name, commands, rule, dict(row, _slot=slot, _reason=reason, _next=next_at,
+                                                               _due=row.get("next_at"))))
+        else:
+            row.update(next_at=next_at, next_reason=reason)
+    if not candidates:
+        data["last_batch_at"] = stamp
+        save(hub, data, BATCH)
+        print("batch: 番の段はありません", file=sys.stderr)
         return 0
-    if worker_alive(hub):
-        print("worker: ほかの worker が動いています", file=sys.stderr)
-        return 0
-    log = hub / WORKER_LOG
-    log.parent.mkdir(parents=True, exist_ok=True)
-    options = {}
-    if os.name == "nt":
-        options["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    key, name, commands, rule, chosen = pick(candidates, data.get("last_kind"))
+    row = data["stages"][key]
+    slot = chosen["_slot"]
+    if "at" in rule:
+        if row.get("attempt_slot") != slot:
+            row.update(attempt_slot=slot, attempts=0)
+        row["attempts"] = int(row.get("attempts") or 0) + 1
+    waited = None
+    due_at = parse_time(chosen["_due"])
+    if due_at:
+        waited = max(0, int((now - due_at).total_seconds()))
+    row.update(state=RUNNING, stage=name, slot=slot, started_at=stamp, run_id=f"{key}-{now.strftime('%Y%m%dT%H%M%S')}",
+               next_at=chosen["_next"], next_reason=chosen["_reason"], waited_sec=waited)
+    row.pop("ended_at", None)
+    data["last_kind"] = name
+    save(hub, data, BATCH)   # 動かす前に「実行中」を残す。止められたら次の回が「結果不明」にする
+    print(f"batch: {key} 開始（{chosen['_reason']}" + (f"、{waited} 秒待ち" if waited else "") + "）", file=sys.stderr)
+    clock = time.monotonic()
+    outcome, reasons = OK, []
+    for argv in commands:
+        code = call(argv, g)
+        result = outcome_of(code)
+        if result != OK:
+            if outcome != FAILED:
+                outcome = result
+            reasons.append(f"{argv[0]} が終了コード {code}")
+    seconds = round(time.monotonic() - clock, 1)
+    ended = now_iso()
+    row.update(state=outcome, ended_at=ended, seconds=seconds)
+    if outcome == OK:
+        row.update(last_success_at=ended, failures=0)
+        if slot and "T" not in slot:
+            row["last_success_slot"] = slot
+        row.pop("reason", None)
     else:
-        options["start_new_session"] = True
-    with log.open("a", encoding="utf-8") as stream:
-        child = subprocess.Popen([sys.executable, str(script), "worker", "--dir", str(hub)],
-                                 stdin=subprocess.DEVNULL, stdout=stream, stderr=stream, close_fds=True, **options)
-    print(f"worker: 起動しました（pid {child.pid}。記録は {WORKER_LOG.as_posix()}）", file=sys.stderr)
-    return 0
+        row.update(failures=int(row.get("failures") or 0) + 1, reason="; ".join(reasons))
+    data["last_batch_at"] = ended
+    save(hub, data, BATCH)
+    print(f"batch: {key} {outcome}（{seconds} 秒）" + (f" {row['reason']}" if row.get("reason") else ""),
+          file=sys.stderr)
+    return 1 if outcome == FAILED else 0
 
 
 def show(hub: Path) -> int:
-    data = load(hub)
-    if not data["stages"]:
+    """毎分の段（run）とバッチの段（batch）の前回・次回・理由を見るだけ。"""
+    shown = False
+    for label, name in (("毎分", SCHEDULE), ("バッチ", BATCH)):
+        for key, row in load(hub, name)["stages"].items():
+            if not isinstance(row, dict):
+                continue
+            line = f"{label} {key}: {row.get('state', '-')}"
+            if row.get("last_success_at"):
+                line += f" / 最後の成功 {row['last_success_at']}"
+            if row.get("failures"):
+                line += f" / 連続失敗 {row['failures']}（{row.get('reason', '')}）"
+            if row.get("next_at"):
+                line += f" / 次回 {row['next_at']}（{row.get('next_reason', '')}）"
+            print(line)
+            shown = True
+    if not shown:
         print("まだ一度も動いていません")
-        return 0
-    for name, row in data["stages"].items():
-        line = f"{name}: {row.get('state', '-')}"
-        if row.get("last_success_at"):
-            line += f" / 最後の成功 {row['last_success_at']}"
-        if row.get("failures"):
-            line += f" / 連続失敗 {row['failures']}（{row.get('reason', '')}）"
-        if row.get("next_at"):
-            line += f" / 次回 {row['next_at']}（{row.get('next_reason', '')}）"
-        print(line)
     return 0

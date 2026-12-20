@@ -394,7 +394,8 @@ class PersonalOpsTest(unittest.TestCase):
         dag = deployment / "dagu" / "agent-cycle.yaml"
         text = dag.read_text(encoding="utf-8")
         self.assertIn("- name: run\n", text)
-        self.assertIn("- name: worker\n", text)
+        self.assertNotIn("- name: worker\n", text)
+        self.assertTrue((deployment / "dagu" / "agent-batch.yaml").is_file())
         hub = self.hub.as_posix()
         # 末尾の区切りと冗長な「.」を足しても同じパスとして扱う。
         dag.write_text(text.replace(f'"{hub}"', f'"{hub}/./"'), encoding="utf-8")
@@ -425,7 +426,20 @@ class PersonalOpsTest(unittest.TestCase):
                                        deployment / "artifacts", self.installed)
         self.assertEqual(sorted(path for path in self.root.rglob("*") if "home" not in path.parts), before)
 
-    def test_render_dag_requires_run_and_worker_steps(self):
+    def test_batch_check_needs_the_batch_dag_on_the_same_hub(self):
+        import setup_wizard
+
+        dag = self.root / "agent-batch.yaml"
+        goalie = HERE / "goalie.py"
+        with self.assertRaisesRegex(ValueError, "バッチの DAG がありません"):
+            personal_ops.batch_check(dag, self.hub, goalie)
+        dag.write_text(setup_wizard.render_batch_dag(self.hub, goalie), encoding="utf-8")
+        personal_ops.batch_check(dag, self.hub, goalie)
+        dag.write_text(setup_wizard.render_batch_dag(self.root / "other", goalie), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "batch の --dir"):
+            personal_ops.batch_check(dag, self.hub, goalie)
+
+    def test_render_dag_requires_the_run_step(self):
         import setup_wizard
 
         template = (setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")

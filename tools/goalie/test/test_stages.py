@@ -179,55 +179,66 @@ class SlowStageTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return fn(*args)
 
-    def test_due_stage_is_queued_once_run_by_worker_and_recorded_by_run(self):
+    def batch(self, now, main=None):
+        calls = []
+        with patch.object(goalie, "main", side_effect=main or (lambda argv: calls.append(argv) or 0)):
+            code = self.quiet(stages.batch, self.ws, goalie, now)
+        return code, calls
+
+    def test_batch_runs_one_due_stage_and_records_it(self):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
         now = dt.datetime.now().astimezone()
-        data = stages.load(self.ws)
-        stages.plan(self.ws, stages.read_config(self.ws), data, now)
-        queued = self.ws / stages.RUNS / "harvest.json"
-        self.assertEqual(stages.read_run(queued)["state"], "待ち")
-        # 番がまた来ても積み上げない。
-        stages.plan(self.ws, stages.read_config(self.ws), data, now + dt.timedelta(hours=2))
-        self.assertEqual(len(list((self.ws / stages.RUNS).glob("*.json"))), 1)
-        calls = []
-        with patch.object(goalie, "main", side_effect=lambda argv: calls.append(argv) or 0):
-            self.assertEqual(self.quiet(stages.work, self.ws, goalie), 0)
-        self.assertEqual(calls, [["harvest", "--dir", str(self.ws)]])
-        self.assertEqual(stages.read_run(queued)["state"], "成功")
-        self.quiet(stages.plan, self.ws, stages.read_config(self.ws), data, now + dt.timedelta(minutes=1))
-        self.assertFalse(queued.exists())
-        self.assertEqual((data["stages"]["harvest"]["state"], data["stages"]["harvest"]["failures"]), ("成功", 0))
+        code, calls = self.batch(now)
+        self.assertEqual((code, calls), (0, [["harvest", "--dir", str(self.ws)]]))
+        row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+        self.assertEqual((row["state"], row["failures"]), ("成功", 0))
+        # 次の番まではすぐ終わる。番が来たらまた 1 件。
+        self.assertEqual(self.batch(now + dt.timedelta(minutes=1)), (0, []))
+        self.assertEqual(len(self.batch(now + dt.timedelta(hours=2))[1]), 1)
+        # run（毎分の段）の記録とは別のファイル。書くのは batch だけ。
+        self.assertNotIn("harvest", stages.load(self.ws)["stages"])
 
-    def test_run_left_running_by_a_dead_worker_becomes_unknown(self):
+    def test_batch_alternates_kinds_and_runs_harvest_per_goal(self):
+        other = self.ws.parent / "goal-b"
+        self.configure(intake={"teams": ["C:/raw"]}, harvest={"goals": [str(self.ws), str(other)]},
+                       schedule={"intake": {"every_min": 1}, "harvest": {"every_min": 60}})
+        now = dt.datetime.now().astimezone()
+        seen = []
+        for minute in range(4):
+            with patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[0] if argv[0] != "goalie"
+                                                                                     else argv[-1]) or 0):
+                self.quiet(stages.batch, self.ws, goalie, now + dt.timedelta(minutes=minute * 2))
+        # 1 回 1 件、取り込みと harvest を交互に。harvest は目標ごとに 1 件。
+        self.assertEqual(seen, ["intake_adapters", str(self.ws), "intake_adapters", str(other)])
+
+    def test_batch_stopped_midway_becomes_unknown_on_the_next_run(self):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
-        path = self.ws / stages.RUNS / "harvest.json"
-        stages.write_run(path, dict(run_id="r1", key="harvest", stage="harvest", slot="x", commands=[],
-                                    state="実行中", queued_at="2026-12-20T09:00:00+09:00",
-                                    started_at="2026-12-20T09:00:01+09:00"))
-        data = stages.load(self.ws)
-        self.quiet(stages.plan, self.ws, stages.read_config(self.ws), data, dt.datetime.now().astimezone())
-        row = data["stages"]["harvest"]
-        self.assertEqual(row["failures"], 1)
-        self.assertIn("worker", row["reason"])
+        now = dt.datetime.now().astimezone()
 
-    def test_worker_refuses_unknown_commands(self):
-        path = self.ws / stages.RUNS / "x.json"
-        stages.write_run(path, dict(run_id="r1", key="x", stage="x", commands=[["os", "system"]], state="待ち",
-                                    queued_at="2026-12-20T09:00:00+09:00"))
-        self.assertEqual(self.quiet(stages.work, self.ws, goalie), 1)
-        self.assertEqual(stages.read_run(path)["state"], "失敗")
+        def killed(argv):
+            raise KeyboardInterrupt   # Dagu の時間切れで止められた
+        with self.assertRaises(KeyboardInterrupt):
+            self.batch(now, killed)
+        self.assertEqual(stages.load(self.ws, stages.BATCH)["stages"]["harvest"]["state"], "実行中")
+        self.batch(now + dt.timedelta(minutes=1))
+        row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+        self.assertEqual((row["state"], row["failures"]), ("結果不明", 1))
+        self.assertIn("途中で止まった", row["reason"])
 
-    def test_detach_starts_a_worker_only_when_something_waits(self):
-        with patch("subprocess.Popen") as popen:
-            self.assertEqual(self.quiet(stages.detach, self.ws, Path(goalie.__file__)), 0)
-            popen.assert_not_called()
-            stages.write_run(self.ws / stages.RUNS / "harvest.json",
-                             dict(run_id="r1", key="harvest", stage="harvest", commands=[], state="待ち",
-                                  queued_at="2026-12-20T09:00:00+09:00"))
-            popen.return_value.pid = 4242
-            self.assertEqual(self.quiet(stages.detach, self.ws, Path(goalie.__file__)), 0)
-            argv = popen.call_args[0][0]
-            self.assertEqual(argv[-3:], ["worker", "--dir", str(self.ws)])
+    def test_failed_stage_is_recorded_and_returns_failure(self):
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
+        code, _ = self.batch(dt.datetime.now().astimezone(), lambda argv: 1)
+        row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+        self.assertEqual((code, row["state"], row["failures"]), (1, "失敗", 1))
+
+    def test_batch_refuses_unknown_commands(self):
+        self.assertEqual(self.quiet(stages.call, ["os", "system"], goalie), 2)
+
+    def test_second_batch_does_nothing_while_one_runs(self):
+        import runner
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
+        with runner.result_export_lock(self.ws / stages.BATCH_LOCK):
+            self.assertEqual(self.batch(dt.datetime.now().astimezone()), (0, []))
 
     def test_intake_commands_come_from_config(self):
         self.configure(intake={"teams": ["C:/raw/teams"], "mail": [], "wiki": "C:/Vault/llm-wiki",

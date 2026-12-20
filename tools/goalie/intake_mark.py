@@ -393,6 +393,13 @@ def collect(hub: Path, root: Path, ledger: dict, now: dt.datetime) -> dict:
         return summary
     box = runner.box_of(hub)
     stamp = now.isoformat(timespec="seconds")
+    if pending.get("sending"):
+        # 送る前に「この ID で送る」とだけ残して止まった（batch の時間切れなど）。受け箱にあれば送れている。
+        if _job_alive(box, pending["job_id"]) or (box / "results" / f"{pending['job_id']}.md").exists():
+            pending.pop("sending")
+        else:
+            ledger["pending"] = None   # 送れていない。項目はこの回の submit で出し直す（同じ依頼を二重に置かない）
+            return {"state": "unsent", "batch_id": pending["batch_id"]}
     parsed = _result(box, pending["job_id"])
     if parsed is None:
         try:
@@ -445,11 +452,15 @@ def submit(hub: Path, root: Path, ledger: dict, now: dt.datetime, me: list[str],
     digest = hashlib.sha256("\n".join(item["body_hash"] for item in items).encode()).hexdigest()[:10]
     batch_id = f"info-{now.strftime('%Y%m%d')}-{digest}"
     prompt = build_prompt(batch_id, items, me, now.date(), secrets.token_hex(8))
-    job_id = runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE)
+    job_id = runner.new_job_id(LABEL)
     ledger["pending"] = {
-        "batch_id": batch_id, "job_id": job_id, "submitted_at": now.isoformat(timespec="seconds"),
+        "batch_id": batch_id, "job_id": job_id, "submitted_at": now.isoformat(timespec="seconds"), "sending": True,
         "items": [{key: item[key] for key in ("id", "path", "relative", "body_hash", "title")} for item in items],
     }
+    # 送る前に「この ID で送る」を残す。送った直後に止められても、次の回は受け箱を照合してから決める。
+    save_ledger(hub, ledger)
+    runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id)
+    ledger["pending"].pop("sending")
     return {"state": "submitted", "batch_id": batch_id, "job_id": job_id, "items": len(items)}
 
 

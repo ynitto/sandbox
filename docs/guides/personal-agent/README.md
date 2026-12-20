@@ -53,7 +53,7 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、確認画面の 17 で「置く」を選ぶと同期 inbox に置きます。
-Dagu YAML は `tools/goalie/dags/agent-cycle.example.yaml` から生成する 1 本だけです。取り込み・印付け・原文の保管・朝の候補収集（harvest）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、[`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run) が番を決めて動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml` は、手編集が無ければウィザードが消します。
+Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。取り込み・印付け・原文の保管・朝の候補収集（harvest）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml` は、手編集が無ければウィザードが消します。
 change-watch、作法フック（hookpack）、個人用スキルはリポジトリ内の各ツールからコピーします。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
 検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。
@@ -176,8 +176,8 @@ C:/Users/you/Example Org/Muse/
 - ブリッジの [change-watch 設定例](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/change-watch.yaml.example) をコピーする。直結方式では `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同期 inbox にそろえ、`settle_sec: 10` を初期値にする。フェッチャ方式はローカル受信フォルダと `settle_sec: 0` を使う。両方式とも `hash: true` と DAG の `--watch sha256` で再コピー時の同一内容を識別する。source は `teams-requests`、consumer は `bridge` にそろえる。
 - ハブの `.copilot-jobs/targets.json` をブリッジと goalie で共有する。Dagu の `TEAMS_BRIDGE_GOALIE_JOB` に `goalie.py` の絶対パス、`TEAMS_BRIDGE_LEDGER` に `submitted.json` の絶対パスを入れる。初回だけ台帳が存在しなければ `{}` を書く。提出後はブリッジが依頼 ID と job ID、受け箱のハブなどを記録する。無効な依頼は DAG の `--log` が指す `invalid.jsonl` で調べる。
 - [DAG 例](../../../tools/goalie/dags/agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit` の `--ledger` と `.goalie/config/goalie.json` の `run.ledger` は同じ提出台帳を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同じ受信フォルダにそろえる。
-- Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`run` と `worker` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。Windows では `.goalie/config/goalie.json` の `run.artifact_root` も、事前に作成した成果物フォルダの絶対パスにする。
-- 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。受付から独立した `run` は、受付の結果にかかわらず [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run) の毎分の段（vault import → proposals → cycle → jobs → vault export）を動かし、確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。cycle の段は初期化済みのワークスペースでだけ動く。`worker` は、取り込みと harvest の番が来ていれば goalie worker を切り離して起動し、すぐ戻る。
+- Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`agent-cycle.yaml` の `run` と `agent-batch.yaml` の `batch` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。Windows では `.goalie/config/goalie.json` の `run.artifact_root` も、事前に作成した成果物フォルダの絶対パスにする。
+- 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。受付から独立した `run` は、受付の結果にかかわらず [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run) の毎分の段（vault import → proposals → cycle → jobs → vault export）を動かし、確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。cycle の段は初期化済みのワークスペースでだけ動く。取り込みと harvest は、別の DAG の `agent-batch.yaml` が毎分 `goalie batch` を呼び、番が来たものを 1 件ずつ動かす。
 
 ## goalie と Copilot
 
@@ -248,7 +248,7 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 ## 自律的な発見・提案と成果物
 
-既存の goalie Discovery を使い、`agent-cycle.yaml` の `goalie run` が番を決めて（既定は毎朝 8 時）`harvest` を起動し、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。番の規則は `.goalie/config/goalie.json` の `schedule.harvest` で変える（[`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）。
+既存の goalie Discovery を使い、`agent-batch.yaml` の `goalie batch` が番を決めて（既定は毎朝 8 時、目標ごと）`harvest` を起動し、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。番の規則は `.goalie/config/goalie.json` の `schedule.harvest` で変える（[`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）。
 
 運用記録も集める場合は、`policy.json` の `discovery.collectors.operations` を有効にし、`paths` にハブや対象ワークスペースを指定する。提案の事前チェックを使う場合は `discovery.check.enabled` を有効にし、受け箱のエンジン設定で提案評価に Kiro を割り当てる。回数・予算割合・待ち時間は goalie の設定表を参照。 [goalie の Discovery 設定](../../../tools/goalie/README.md)
 

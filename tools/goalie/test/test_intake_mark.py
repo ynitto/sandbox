@@ -319,6 +319,28 @@ class IntakeMarkTests(unittest.TestCase):
         self.assertEqual(result["collected"]["gave_up"], 1)   # 失敗・期限切れが 3 回続いたので処理済みにした
         self.assertEqual(list((self.box / "pending").glob("*.md")), [])
 
+    def test_stopped_while_sending_checks_the_box_before_sending_again(self):
+        # batch が時間切れで止められても、同じ依頼を二重に置かない（送る前に「この ID で送る」を残す）。
+        from unittest.mock import patch
+        self.write("a.md", "本文\n")
+        with patch.object(runner, "submit", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_batch()
+        self.assertTrue(self.pending()["sending"])     # 送る前に記録が残っている
+        result = self.run_batch()                       # 送れていない → 出し直す（1 件だけ）
+        self.assertEqual(result["collected"]["state"], "unsent")
+        self.assertEqual(result["submitted"]["state"], "submitted")
+        self.assertEqual(len(list((self.box / "pending").glob("*.md"))), 1)
+        self.assertNotIn("sending", self.pending())
+        # 送った直後に止められた場合: 受け箱にあるので、送ったものとして結果を待つ（二重に置かない）。
+        ledger = intake_mark.load_ledger(self.hub)
+        ledger["pending"]["sending"] = True
+        intake_mark.save_ledger(self.hub, ledger)
+        result = self.run_batch()
+        self.assertEqual(result["collected"]["state"], "waiting")
+        self.assertEqual(len(list((self.box / "pending").glob("*.md"))), 1)
+        self.assertNotIn("sending", self.pending())
+
     def test_fenced_json_answer_and_crlf_with_new_frontmatter(self):
         path = self.root / "a.md"
         path.write_bytes(b"\xef\xbb\xbf\xe5\xb1\xb1\xe7\x94\xb0\xe3\x81\x95\xe3\x82\x93\r\nok?\r\n")
