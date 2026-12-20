@@ -32,7 +32,7 @@ GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
-    "mail_adapter.py", "intake_adapters.py",
+    "mail_adapter.py", "intake_adapters.py", "stages.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 HOOKPACK = REPO / "tools/hookpack"
@@ -343,18 +343,11 @@ def render_dag(
     template = (DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")
     # 配置前に実パスへ置き換える説明は、生成済み YAML には不要。
     template = template[template.index("description:"):]
-    # goalie doctor の dag_check が必須とする独立ステップ。テンプレートから欠けたら生成を止める。
-    for step in ("export-results", "detect-stuck"):
+    # goalie doctor の dag_check が必須とするステップ。テンプレートから欠けたら生成を止める。
+    # どの段を動かすか（提案の同期・巡回・取り込み・harvest）は goalie run がハブと設定を見て決める。
+    for step in ("run", "worker"):
         if f"  - name: {step}\n" not in template:
             raise ValueError(f"DAG テンプレートに {step} ステップがありません")
-    proposal_marker = "  # 提案同期は独立ステップ"
-    proposal_start = template.find(proposal_marker)
-    if proposal_start == -1:
-        raise ValueError(f"DAG テンプレートに提案同期マーカーがありません ({proposal_marker.strip()})")
-    if not is_workspace(hub):
-        template = template.split("  # ワークスペースを使う場合", 1)[0]
-        if not supports_proposal_sync(hub):
-            template = template[:proposal_start]
     replacements = {
         '"C:/work/sandbox/tools/goalie/goalie.py"': goalie,
         '"/home/you/.local/state/change-watch/teams-sharepoint-bridge-agent/submitted.json"':
@@ -389,34 +382,6 @@ def render_dag(
     return re.sub(pattern, replace, template)
 
 
-def render_harvest_dag(hub: Path, goalie: Path, python: Path) -> str:
-    template = (HERE / "dags/goalie-harvest.example.yaml").read_text(encoding="utf-8")
-    template = template[template.index("description:"):]
-    replacements = {
-        '"目標「見積り」の発見候補を拾う"': '"ハブの発見候補を拾う"',
-        '"C:/work/goals/estimate"': json.dumps(hub.as_posix(), ensure_ascii=False),
-        '"C:/tools/goalie/goalie.py"': json.dumps(goalie.as_posix(), ensure_ascii=False),
-        "command: python": "command: " + json.dumps(python.as_posix(), ensure_ascii=False),
-    }
-    pattern = "|".join(map(re.escape, replacements))
-    return re.sub(pattern, lambda match: replacements[match[0]], template)
-
-
-def fill_template(name: str, replacements: dict[str, str]) -> str:
-    """dags/ の雛形の説明コメントを除き、例の値を実際の値に置き換える。"""
-    template = (DAG_TEMPLATES / name).read_text(encoding="utf-8")
-    template = template[template.index("description:"):]
-    for key in replacements:
-        if key not in template:
-            raise ValueError(f"DAG テンプレート {name} に {key.strip()!r} がありません")
-    pattern = "|".join(re.escape(key) for key in sorted(replacements, key=len, reverse=True))
-    return re.sub(pattern, lambda match: replacements[match[0]], template)
-
-
-def yaml_string(value: str | Path) -> str:
-    return json.dumps(value.as_posix() if isinstance(value, Path) else value, ensure_ascii=False)
-
-
 def split_names(values) -> list[str]:
     """呼び名・チャンネルの一覧。カンマ（, と 、）で区切り、空と重複を除く。"""
     if isinstance(values, str):
@@ -430,53 +395,40 @@ def split_names(values) -> list[str]:
     return names
 
 
-def repeated_option(option: str, values) -> str:
-    return "".join(f'        - "{option}"\n        - {yaml_string(value)}\n' for value in values)
+GOALIE_CONFIG = Path(".goalie/config/goalie.json")
+# agent-cycle が goalie run と worker に任せる前に別の DAG だったもの。手編集が無ければウィザードが消す。
+OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "intake-archive.yaml")
 
 
-def render_intake_mark_dag(hub: Path, script: Path, python: Path, names) -> str:
-    """intake-mark.example.yaml から、本人の呼び名で印を付ける DAG を作る。"""
-    if not names:
-        raise ValueError("印付けの DAG には本人の呼び名が必要です")
-    return fill_template("intake-mark.example.yaml", {
-        '"情報インテーク: Copilot で担当・期限・返信待ちの印を付ける（例）"':
-            '"情報インテーク: Copilot で担当・期限・返信待ちの印を付ける"',
-        '  - ME: "山田 太郎"\n': "",
-        '"*/15 * * * *"          # 例。Copilot の定期実行と同じくらいの間隔にする': '"*/15 * * * *"',
-        '        - "--me"\n        - "${ME}"\n': repeated_option("--me", names),
-        '"C:/work/hub"': yaml_string(hub),
-        '"C:/tools/goalie/intake_mark.py"': yaml_string(script),
-        "command: python": "command: " + yaml_string(python),
-    })
-
-
-def render_intake_adapters_dag(hub: Path, teams: Path | None, mail: Path | None, script: Path, python: Path) -> str:
-    """intake-adapters.example.yaml から取り込みの DAG を作る（Teams とメール → goalie の inbox）。使わない元は空。"""
-    return fill_template("intake-adapters.example.yaml", {
-        '"情報インテーク: Teams とメールを共通形式にして goalie の inbox に書く（例）"':
-            '"情報インテーク: Teams とメールを共通形式にして goalie の inbox に書く"',
-        '"*/5 * * * *"           # 例。フィード（毎分）より少し粗くてよい': '"*/5 * * * *"',
-        '"C:/work/hub"': yaml_string(hub),
-        '"C:/Users/you/Teams-raw/inbox"': yaml_string(teams) if teams else '""',
-        '"C:/Users/you/Mail-raw/inbox"': yaml_string(mail) if mail else '""',
-        '"C:/tools/goalie/intake_adapters.py"': yaml_string(script),
-        "command: python": "command: " + yaml_string(python),
-    })
-
-
-def render_intake_archive_dag(hub: Path, wiki: Path, script: Path, python: Path, channels) -> str:
-    """intake-archive.example.yaml から DAG を作る。チャンネルが空なら何も写さない。"""
-    return fill_template("intake-archive.example.yaml", {
-        '"情報インテーク: Teams の原文をナレッジ（Wiki の sources）に写す（例）"':
-            '"情報インテーク: Teams の原文をナレッジ（Wiki の sources）に写す"',
-        '  - ALLOW: "teams/general"\n': "",
-        '"*/30 * * * *"          # 例。取り込みの後に回る時刻にする': '"*/30 * * * *"',
-        '        - "--allow"\n        - "${ALLOW}"\n': repeated_option("--allow", channels),
-        '"C:/work/hub"': yaml_string(hub),
-        '"C:/Users/you/MyVault/llm-wiki"': yaml_string(wiki),
-        '"C:/tools/goalie/intake_archive.py"': yaml_string(script),
-        "command: python": "command: " + yaml_string(python),
-    })
+def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: Path | None = None,
+                         mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=()) -> str:
+    """ハブの .goalie/config/goalie.json。goalie run と worker の設定は DAG に書かず、ここにまとめる。"""
+    proposals = supports_proposal_sync(hub)
+    config = {
+        "version": 1,
+        "run": {
+            "outbox": (sync / "outbox").as_posix(),
+            "proposal_inbox": (sync / "proposal-inbox").as_posix(),
+            "ledger": (hub / ".copilot-jobs/submitted.json").as_posix(),
+            "artifact_root": artifacts.as_posix(),
+            "stuck_threshold_sec": 3600,
+        },
+        "schedule": {"intake": {"every_min": 5}, "harvest": {"at": "08:00", "grace_hours": 6}},
+    }
+    intake = {}
+    if teams_raw is not None:
+        intake["teams"] = [teams_raw.as_posix()]
+    if mail_raw is not None:
+        intake["mail"] = [mail_raw.as_posix()]
+    if names and proposals:
+        intake["me"] = list(names)
+    if wiki is not None:
+        intake.update(wiki=wiki.as_posix(), allow=list(channels), source=["teams", "mail"])
+    if intake:
+        config["intake"] = intake
+    if proposals:
+        config["harvest"] = {}
+    return json_text(config)
 
 
 def discipline_hooks(python: Path, hook: Path, state: Path) -> dict:
@@ -1582,8 +1534,10 @@ class Wizard:
         self.note_external("Dagu YAML の配置先", directory)
         dag = directory / "agent-cycle.yaml"
         self.note(f"Dagu YAML {dag}。")
-        self.note("detect-stuck が毎分、同じ状態に1時間以上残った依頼の通知 JSON を同期 outbox に書き出します。")
+        self.note("Dagu はこの 1 本だけです。毎分、依頼の受付のあとに goalie run が Vault の同期・提案の採否・巡回・"
+                  "結果の回収・滞留の点検を決まった順で行い、取り込みと harvest は番が来たら goalie worker が動かします。")
         self.note("既存環境の更新時は goalie.py、runner.py、personal_ops.py を同じ版にそろえてから DAG の変更を反映します。")
+        settings = self.hub / GOALIE_CONFIG
         contents = {
             dag: render_dag(
                 self.hub, self.sync_path, self.artifacts, self.config, self.change_watch,
@@ -1591,20 +1545,16 @@ class Wizard:
             ),
         }
         if supports_proposal_sync(self.hub):
-            self.note("依頼受付とは独立して goalie proposals export が承認待ち提案を outbox に書き出し、goalie proposals import-decisions が proposal-inbox の採否を取り込みます。取り込み済み JSON は再実行時にスキップされます。")
-            if is_workspace(self.hub):
-                self.note("承認済み提案は取り込み後の goalie cycle が仕事に登録します。定型業務の作成・改善提案は discovery.routine_dir の業務係に渡ります。")
-            else:
-                self.note("目標形式のハブで承認済み提案を処理するには目標側の巡回を設定します。goalie cycle はワークスペース用です。")
-            harvest = directory / "goalie-harvest.yaml"
-            self.note(f"Dagu YAML {harvest}（毎朝 8 時）。")
-            contents[harvest] = render_harvest_dag(self.hub, self.goalie_path, self.python)
+            self.note("goalie run が承認待ちの提案を outbox に書き出し、proposal-inbox の採否を取り込みます。"
+                      "harvest は毎朝 8 時（6 時間以内に PC が起きていれば当日 1 回）に動きます。")
         elif self.make_workspace:
-            self.note("ハブをワークスペースにした後、提案同期のステップと goalie-harvest.yaml を生成します。")
+            self.note("ハブをワークスペースにした後、提案の同期と harvest を設定に入れます。")
         else:
-            self.note("ハブをワークスペースにできないため、提案同期のステップと goalie-harvest.yaml は生成しません。")
-        contents.update(self.intake_dags(directory))
-        names = "、".join(path.name for path in contents)
+            self.note("ハブをワークスペースにできないため、提案の同期と harvest は動かしません。")
+        self.note(f"goalie の設定 {settings}（同期フォルダ・成果物・取り込み・harvest・番の規則）。")
+        contents[settings] = self.goalie_config()
+        old = self.old_dags(directory)
+        names = "、".join(path.name for path in contents if path.suffix == ".yaml")
         self.note("Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。")
         if directory == self.dagu_dags:
             self.note(f"{names} を Dagu の DAG フォルダに置きます。")
@@ -1616,11 +1566,16 @@ class Wizard:
 
         def create():
             directory.mkdir(parents=True, exist_ok=True)
+            settings.parent.mkdir(parents=True, exist_ok=True)
             statuses = [self.generated_file(path, content) for path, content in contents.items()]
             create_file(submitted, "{}\n")
+            for path in old:
+                path.unlink(missing_ok=True)
+                self.generated.pop(str(path), None)
+                self.note(f"手編集のない {path} を消しました（agent-cycle の goalie run と worker が引き継ぎます）。")
             return "差分確認" if "差分確認" in statuses else "済"
 
-        matches = all(generated_matches(path, content) for path, content in contents.items())
+        matches = all(generated_matches(path, content) for path, content in contents.items()) and not old
         if self.read_only and not matches:
             for path, content in contents.items():
                 self.generated_file(path, content)
@@ -1642,9 +1597,25 @@ class Wizard:
             status = self.configured("dagu", str(directory), matches and submitted.is_file(), create)
         return status
 
-    def intake_dags(self, directory: Path) -> dict[Path, str]:
-        """情報インテークの取り込み（intake-adapters）・印付け（intake-mark）・原文の保管（intake-archive）の DAG。"""
-        contents = {}
+    def old_dags(self, directory: Path) -> list[Path]:
+        """前は別の DAG だった取り込み・印付け・原文の保管・harvest。手編集の無いものだけ消す。"""
+        removable = []
+        for name in OLD_DAGS:
+            for folder in dict.fromkeys(f for f in (directory, self.dagu_dags, self.root / "dagu") if f):
+                path = folder / name
+                if not path.exists() and not path.is_symlink():
+                    continue
+                if self.unedited(path):
+                    removable.append(path)
+                    if self.read_only:
+                        self.note(f"手編集のない {path} を消します（agent-cycle の goalie run と worker が引き継ぎます）。")
+                else:
+                    self.note(f"{path} は手編集があるため残します。agent-cycle と同じ仕事を二重に動かすので、"
+                              "Dagu から外してください。", alert=True)
+        return removable
+
+    def goalie_config(self) -> str:
+        """取り込み（アダプタ）・印付け・原文の保管の設定を含めた goalie.json。"""
         raws = {}
         for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ")):
             raw = getattr(self, key)
@@ -1657,40 +1628,31 @@ class Wizard:
             else:
                 raws[key] = raw
         if not raws:
-            self.note(f"取り込みの DAG（intake-adapters.yaml）は、確認画面の {item('teams_raw')} で Teams の生データの inbox か、"
-                      f"{item('mail_raw')} でメールのフォルダを指定すると生成します。")
+            self.note(f"取り込みは、確認画面の {item('teams_raw')} で Teams の生データの inbox か、"
+                      f"{item('mail_raw')} でメールのフォルダを指定すると動きます。")
         else:
-            adapters = directory / "intake-adapters.yaml"
             names = "・".join(label for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ"))
                              if key in raws)
-            self.note(f"Dagu YAML {adapters}（5 分ごと）。{names}を読み、共通形式の項目にして"
-                      "情報インテークに書きます（元のファイルは書き換えません）。")
-            contents[adapters] = render_intake_adapters_dag(
-                self.hub, raws.get("teams_raw"), raws.get("mail_raw"),
-                self.goalie_path.with_name("intake_adapters.py"), self.python)
+            self.note(f"取り込み（5 分ごと）: {names}を読み、共通形式の項目にして情報インテークに書きます"
+                      "（元のファイルは書き換えません）。")
         if not self.intake_me:
-            self.note(f"印付けの DAG（intake-mark.yaml）は、確認画面の {item('intake_me')} で本人の呼び名を指定すると生成します。")
+            self.note(f"印付けは、確認画面の {item('intake_me')} で本人の呼び名を指定すると動きます。")
         elif not supports_proposal_sync(self.hub):
-            self.note("印付けの DAG（intake-mark.yaml）は、ハブがワークスペースになってから生成します。")
+            self.note("印付けは、ハブがワークスペースになってから動きます。")
         else:
-            mark = directory / "intake-mark.yaml"
-            self.note(f"Dagu YAML {mark}（15 分ごと）。呼び名 {', '.join(self.intake_me)} への担当・期限・返信待ちを"
+            self.note(f"印付け（取り込みと同じ回）: 呼び名 {', '.join(self.intake_me)} への担当・期限・返信待ちを"
                       "Copilot が判定し、情報インテークの Markdown に印を付けます。")
-            contents[mark] = render_intake_mark_dag(
-                self.hub, self.goalie_path.with_name("intake_mark.py"), self.python, self.intake_me)
         wiki = self.knowledge_wiki
-        if wiki is None:
-            return contents
-        archive = directory / "intake-archive.yaml"
-        if self.intake_allow:
-            self.note(f"Dagu YAML {archive}（30 分ごと）。チャンネル {', '.join(self.intake_allow)} の原文"
-                      f"（Teams・メール）を {(wiki / 'sources').as_posix()} にスレッドごとに写します。")
-        else:
-            self.note(f"Dagu YAML {archive}。写すチャンネルが未指定のため、何も写しません。"
-                      f"写す場合は確認画面の {item('intake_allow')} で指定します。")
-        contents[archive] = render_intake_archive_dag(
-            self.hub, wiki, self.goalie_path.with_name("intake_archive.py"), self.python, self.intake_allow)
-        return contents
+        if wiki is not None:
+            if self.intake_allow:
+                self.note(f"原文の保管（取り込みと同じ回）: チャンネル {', '.join(self.intake_allow)} の原文"
+                          f"（Teams・メール）を {(wiki / 'sources').as_posix()} にスレッドごとに写します。")
+            else:
+                self.note(f"原文の保管: 写すチャンネルが未指定のため、何も写しません。"
+                          f"写す場合は確認画面の {item('intake_allow')} で指定します。")
+        return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
+                                    mail_raw=raws.get("mail_raw"), names=self.intake_me, wiki=wiki,
+                                    channels=self.intake_allow)
 
     def resolve_knowledge_wiki(self) -> None:
         """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""

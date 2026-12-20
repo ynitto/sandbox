@@ -353,10 +353,13 @@ class IntakeMarkTests(unittest.TestCase):
         missing = self.base / "nohub"
         self.assertEqual(intake_mark.main(["--dir", str(missing), "run"]), intake_mark.EXIT_ERROR)
 
-    def test_dag_example_runs_the_batch_on_the_hub(self):
-        dag = (Path(__file__).resolve().parents[1] / "dags/intake-mark.example.yaml").read_text(encoding="utf-8")
-        for needle in ('"${INTAKE_MARK}"', '"--dir"', '"${HUB}"', '"run"', '"--me"', "exit_code: [3]"):
-            self.assertIn(needle, dag)
+    def test_intake_stage_runs_the_batch_on_the_hub(self):
+        # 印付けは agent-cycle の取り込みの段（goalie worker）が呼ぶ。終了コード 3 は「再試行」として次の番に回る。
+        import stages
+
+        specs = stages.slow_stages(self.hub, {"intake": {"me": ["山田"]}})
+        self.assertEqual(specs[0][2], [["intake_mark", "--dir", str(self.hub), "run", "--me", "山田"]])
+        self.assertEqual(stages.outcome_of(intake_mark.EXIT_LOCKED), stages.outcome_of(3))
 
 
 if __name__ == "__main__":
