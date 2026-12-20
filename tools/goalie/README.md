@@ -27,12 +27,12 @@ Dagu（毎分）
 
 前提は Python 3.9 以上（標準ライブラリだけで動きます。業務係を使うときは PyYAML も）、GitHub Copilot のデスクトップアプリ、Dagu です。
 
-パーソナルエージェントの初期設定はリポジトリのルートで `python tools/goalie/setup_wizard.py` を実行します。オプションはなく、何をするか（設定・診断・実行予定・復元）と設定値はウィザードの中で選びます。
-使う設定を 1 画面で確認し、Enter で受け箱やローカル設定を用意します。同期先と Dagu の DAG フォルダは自動検出し、人が行う作業は最後に一覧で表示します。診断と実行予定ではファイルを変更しません。
-ウィザードを再実行すると、ウィザードが配置した goalie のモジュールと `setup_assets/` のファイルのうち、リポジトリ側と内容が違うものを新しい内容に置き換え、置き換えたファイルを表示します。診断と実行予定では、置き換えが必要なファイルを表示するだけです。
-確認画面で選んだ既存の goalie と、リポジトリの `tools/goalie` から直接使っている場合は置き換えません。シンボリックリンクのファイルも置き換えません。Obsidian の `agent/` の雛形も、古い内容を `.bak` に退避してから更新します（後述の「ローカル Vault で判定・依頼・相談する」）。
-Obsidian の vault をアプリ設定から自動検出し、確認画面では番号で選択できます。既定は開いている vault です（該当がなければ一覧の先頭）。vault が見つからない場合は、未設定のスキルにフォルダストアを使います。
-`--obsidian-vault PATH` で接続先を指定でき、`--no-obsidian` で自動検出を無効にできます。新規設定での書き込み先は vault 内の `llm-wiki/` で、`--obsidian-wiki-dir` で変更できます。Copilot と Kiro のレジストリに不足分を補い、既存の `backend=folder` は保持します。
+パーソナルエージェントの初期設定はリポジトリのルートで、端末から `python tools/goalie/setup_wizard.py` を実行します。オプションはなく、何をするか（設定・確認・復元）と設定値はウィザードの中で選びます。
+使う設定を 1 画面で確認し、Enter で受け箱やローカル設定を用意します。同期先と Dagu の DAG フォルダは自動検出し、人が行う作業は最後に一覧で表示します。確認ではファイルを変更しません。
+goalie と change-watch は設定ルートの配下に置きます。ウィザードを再実行すると、配置した goalie のモジュールと `setup_assets/` のファイルのうち、リポジトリ側と内容が違うものを新しい内容に置き換え、置き換えたファイルを表示します。確認では、置き換えが必要なファイルを表示するだけです。
+設定ルートがリポジトリで、配置先がリポジトリの `tools/goalie` と同じ場合は置き換えません。シンボリックリンクのファイルも置き換えません。Obsidian の `agent/` の雛形も、古い内容を `.bak` に退避してから更新します（後述の「ローカル Vault で判定・依頼・相談する」）。
+Obsidian の vault は必ず使います。アプリ設定から自動検出し、確認画面では番号かパスで選択できます。既定は開いている vault です（該当がなければ一覧の先頭）。見つからなければ確認画面で選ぶまで進みません。
+新規設定での書き込み先は vault 内の `llm-wiki/` で、確認画面の 16 で変更できます。Copilot と Kiro のレジストリに不足分を補い、既存の `backend=folder` は保持します。
 詳しくは[初期設定ウィザード](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。
 
 初期設定後は `goalie.py doctor --dir <ハブ>` で設定を一括診断し、`goalie.py e2e --dir <ハブ>` で受付から結果回収までをローカルで確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
@@ -510,7 +510,7 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 
 取り込みと収集の設定は `hub/.goalie/intake.json` の 1 か所です（例 `{"root": "C:/work/受信メモ"}`）。
 ウィザードの既定は Vault 設定時は `<Vault>/inbox`、未設定時は `<設定ルート>/info-intake` です。
-確認画面の 7 または `--intake-dir` で任意の絶対パスに変更できます。Obsidian は不要です。
+初期設定ウィザードの確認画面の 7 で任意の絶対パスに変更できます。
 
 `tools/goalie/` から本文ファイルを 1 件書き込み、一覧を JSON で確認する例です。
 
@@ -557,7 +557,7 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 `run` は 1 回ごとに、前のバッチの結果を取り込んで印を書き戻し、未処理があれば次のバッチ（既定 10 件、`--max-items` で 1〜50）をハブの受け箱に置いて終わります。
 依頼の工程は `candidate_generation` で、[実行先の設定](#判断工程の実行先を切り替える)により Copilot が判定します。結果は次の `run` で取り込むため、[DAG の例](dags/intake-mark.example.yaml)（未検証）で Copilot の定期実行と同じくらいの間隔で回します。
 `--me` には本人の呼び名（表示名・メンション名など）を渡します。省略すると「あなた」「自分」宛てを本人とみなします。
-初期設定ウィザードで呼び名（確認画面の 8 または `--intake-me`）を指定すると、この DAG を生成し、`info_intake` を有効にします。
+初期設定ウィザードで呼び名（確認画面の 8）を指定すると、この DAG を生成し、`info_intake` を有効にします。
 
 - Copilot は判定結果の JSON を報告に書くだけで、ファイルは書き換えません。goalie が値を検証し、`assignee: self`、`due_at`、`needs_reply: true` のうち判定されたものだけを書きます。
 - 人やアダプタが書いた値は上書きしません。空の欄は埋め、無い欄は足し、ほかの行はそのまま残します。3 つとも書いてある項目と完了した項目は判定に出しません。
@@ -577,15 +577,14 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 毎分の `goalie obsidian` が情報インテークの新着を Vault の `feed/` に出来事ノートとして出し、人が「提案を作る」を押した出来事にだけ、ハブの Copilot が具体的な提案を下書きします。
 提案は毎朝の `harvest` を待たず、押してから次の自動実行（15 分間隔なら最長 15 分）と作業時間でできます。設計は [フィード起点の提案](../../docs/plans/2026-12-19-goalie-feed-first-proposal-design.md) の段階 1 です。
 
-設定は 2 か所です。どちらも既定では無効です。初期設定ウィザードの確認画面の 10 か `--feed` で選ぶと、ウィザードが両方を書きます。
+設定は 2 か所です。初期設定ウィザードの確認画面の 10 で選ぶと、ウィザードが両方を書きます（既定は「使う」）。
 
-| `--feed` | `obsidian.json` の `feed.intake` | `policy.json` の `info_intake.harvest` |
+| 確認画面の 10 | `obsidian.json` の `feed.intake` | `policy.json` の `info_intake.harvest` |
 |---|---|---|
-| `on` | `true` | `false`（朝の `harvest` は情報インテークを拾わない） |
-| `compare` | `true` | 外す（朝の `harvest` も拾う。両方を比べるとき） |
-| `off` | `false` | 外す |
+| 1（使う） | `true` | `false`（朝の `harvest` は情報インテークを拾わない） |
+| 0（使わない） | `false` | 外す |
 
-どれも選ばなければ、ウィザードはどちらも変えません（手で書いた設定を残します）。`feed` のほかの項目（`max_drafts_per_day` など）は変えません。`on` と `compare` では `discovery.enabled` と `info_intake.enabled` も `true` にします。Obsidian の vault があり、ハブがワークスペースまたは目標の場合に限ります。手で書く場合は次のとおりです。
+以前の「比べる」（`compare`）は「使う」として扱います。`feed` のほかの項目（`max_drafts_per_day` など）は変えません。「使う」では `discovery.enabled` と `info_intake.enabled` も `true` にします。ハブがワークスペースまたは目標の場合に限ります。手で書く場合は次のとおりです。
 
 ```jsonc
 // hub/.goalie/obsidian.json に足す
@@ -673,7 +672,7 @@ python C:\tools\goalie\intake_adapters.py --dir C:\work\hub --teams=C:\Users\you
 
 - `--teams`・`--mail` は複数指定でき、空の値は読み飛ばします。使わない元は DAG の値を空にしておきます。
 - 1 つの元で失敗しても、ほかの元は取り込み、最後に失敗として終わります。
-- 初期設定ウィザードは確認画面の 11（Teams の生データ）か 12（メールのフォルダ）を指定すると `intake-adapters.yaml`（5 分ごと）を生成します。以前の `intake-teams.yaml` は、手編集がなければ削除します。
+- 初期設定ウィザードは確認画面の 11（Teams の生データ）か 12（メールのフォルダ）を指定すると `intake-adapters.yaml`（5 分ごと）を生成します。以前の `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外してください。
 
 #### 原文をナレッジに写す
 
@@ -691,7 +690,7 @@ python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki 
 - 題と要約は原文から作らず、チャンネル・日付・件数だけにします。添付は写しません。出典の URL は frontmatter の `sources` に入れます。
 - Wiki が情報インテークのルートと重なる場所や、OneDrive の中にある場合は止めます。
 
-[DAG の例](dags/intake-archive.example.yaml)（未検証）。初期設定ウィザードは Obsidian の vault を設定するとこの DAG を生成し、写すチャンネルは確認画面の 9 または `--intake-allow` で指定します。指定しなければ何も写しません。
+[DAG の例](dags/intake-archive.example.yaml)（未検証）。初期設定ウィザードはこの DAG を生成し、写すチャンネルは確認画面の 9 で指定します。指定しなければ何も写しません。Teams（`teams/...`）とメール（`mail/...`）のどちらのチャンネルも挙げられます（DAG は `--source teams --source mail` を付けます）。
 
 ### 収集と採否
 
@@ -1242,7 +1241,7 @@ python nightly_menu.py submit --menu docs-followup --param target_dir=src --dir 
 
 ローカル Automation のカスタム CRON は、まず 15 分間隔（`*/15 * * * *`）を試し、空振りの回数と
 依頼を置いてから拾われるまでの時間を見て調整します。短い間隔では `job prompt` に `--stay` を付けません。
-ウィザードも既定では待ちません（確認画面の 17 で変えられます）。
+ウィザードも既定では待ちません（確認画面の 15 で変えられます）。
 
 空振り 1 回のトークン消費は、セッション開始時の指示ファイルと拡張一覧の読み込み、コマンド 1 回、
 短い応答が中心です。実際の消費量は実機未確認です。

@@ -17,19 +17,15 @@ import setup_wizard  # noqa: E402
 
 def parse(argv) -> setup_wizard.Options:
     parser = argparse.ArgumentParser()
-    for flag in ("--check", "--dry-run", "--yes", "--test-request", "--no-obsidian"):
+    for flag in ("--check", "--yes", "--test-request"):
         parser.add_argument(flag, action="store_true")
     parser.add_argument("--stay", type=int)
     for flag in ("--root", "--intake-me", "--intake-allow"):
         parser.add_argument(flag, action="append")
     for flag in ("--restore", "--obsidian-vault", "--obsidian-wiki-dir", "--root-dir", "--hub", "--sync-dir",
-                 "--artifact-dir", "--dagu-dir", "--intake-dir", "--teams-raw", "--mail-raw", "--change-watch-path",
-                 "--goalie-path"):
+                 "--artifact-dir", "--dagu-dir", "--intake-dir", "--teams-raw", "--mail-raw"):
         parser.add_argument(flag)
     parser.add_argument("--feed", choices=tuple(setup_wizard.FEED_MODES))
-    # ハブをワークスペースにするか（既定は画面と同じく、する）。
-    parser.add_argument("--workspace", dest="workspace", action="store_const", const=True, default=None)
-    parser.add_argument("--no-workspace", dest="workspace", action="store_const", const=False)
     return setup_wizard.Options(**vars(parser.parse_args([str(value) for value in argv])))
 
 

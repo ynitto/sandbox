@@ -6,20 +6,19 @@
 
 ## 初期設定ウィザード
 
-リポジトリのルートで `python tools/goalie/setup_wizard.py` を実行します。オプションはありません。何をするかも設定値も、すべてウィザードの中で選びます。
+リポジトリのルートで、端末から `python tools/goalie/setup_wizard.py` を実行します。オプションはありません。何をするかも設定値も、すべてウィザードの中で選びます。端末でない（標準入力が端末でない）場合は、何もせずに終わります。
 
 起動するとまず、何をするかを聞きます。
 
 ```text
 何をしますか
   1. 設定する
-  2. 今の設定を診断する（ファイルは変えない）
-  3. 実行予定を見る（ファイルは変えない）
-  4. 控えの zip から復元する
+  2. ファイルを変えずに確認する
+  3. 控えの zip から復元する
 番号（Enter: 1、q: 中止） >
 ```
 
-1〜3 では、使う設定を 1 画面に表示します。Enter で確定、番号で変更、`q` で中止します。確定するまでファイルは変更しません。2 と 3 も同じ画面でハブなどを選んでから動きます。
+1 と 2 では、使う設定を 1 画面に表示します。Enter で確定、番号で変更、`q` で中止します。確定するまでファイルは変更しません。2 も同じ画面でハブなどを選び、各ステップで何をするか（済・未設定）を表示します。
 
 ```text
 設定内容
@@ -37,12 +36,9 @@
   12. メールのフォルダ: 未指定（変換しない）
   13. 成果物: C:/work/artifacts（既定）
   14. 探索ルート: C:/work（既定）
-  15. change-watch: C:/work/tools/change-watch/change-watch.pyz（ルートに配置）
-  16. goalie: C:/work/tools/goalie/goalie.py（ルートに配置）
-  17. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）
-  18. Wiki フォルダ: llm-wiki（既定）
-  19. 疎通確認のダミー依頼: 置かない
-  20. ハブの種類: ワークスペースにする（既定）
+  15. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）
+  16. Wiki フォルダ: llm-wiki（既定）
+  17. 疎通確認のダミー依頼: 置かない
   Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。
 Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 ```
@@ -50,13 +46,13 @@ Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 同期先は OneDrive に登録済みの SharePoint ライブラリから、Dagu の DAG フォルダは `dagu config` から検出します。同期先の候補が複数あって 1 つに決められない場合は、3 で選びます。
 設定ルートの既定は Linux では `~/work`、Windows では `C:/work` です。新規設定では設定ルートの配下の `hub` と `artifacts` を使います。設定したハブの場所はホームの `.goalie-setup.json` に覚え、次回は 2 の既定（前回）にします。
 13 で成果物フォルダ、14 で探索ルート（`;` 区切りで複数）を選びます。ハブの `targets.json` に `auto_routing.roots` があるときは、その値を使います（変えるときは `targets.json` を編集します）。
-15 と 16 は、導入済みの change-watch と goalie を使う場合にその場所を入力します。`0` でルートの配下に配置する既定に戻します。
-17 は Copilot 自動実行のプロンプトの待機時間（分）です。15 分間隔で起動するなら `0`（既定）、分単位の指定が通らず 1 時間間隔にするなら `50` を入力します。
-18 は vault 内の Wiki フォルダ（既定 `llm-wiki`）です。19 は同期先の inbox に疎通確認のダミー依頼を置くかで、選ぶたびに切り替わります（その回だけ有効）。
-20 はハブをワークスペースにするかです。既定はワークスペースにし、`goalie init --workspace` と同じ構成を足します（既存の `policy.json` はそのまま）。選ぶたびに「しない」と切り替わり、選んだ内容は次回も使います。ワークスペースでないハブは依頼を受けて振り先に渡すだけで、出来事のフィード・提案・朝の候補収集（harvest）は使えません。その場合は確認画面にその旨を表示します。ハブが既にワークスペースか目標なら、そのまま使います。
+change-watch と goalie は、いつも設定ルートの配下（`tools/change-watch/`、`tools/goalie/`）に置きます。
+15 は Copilot 自動実行のプロンプトの待機時間（分）です。15 分間隔で起動するなら `0`（既定）、分単位の指定が通らず 1 時間間隔にするなら `50` を入力します。
+16 は vault 内の Wiki フォルダ（既定 `llm-wiki`）です。17 は同期先の inbox に疎通確認のダミー依頼を置くかで、選ぶたびに切り替わります（その回だけ有効）。
+ハブは、ワークスペースでも目標でもなければワークスペースにします（`goalie init --workspace` と同じ構成を足し、既存の `policy.json` はそのまま）。ハブが既にワークスペースか目標なら、そのまま使います。読めない目標の `state.json` があるハブはワークスペースにできないため、出来事のフィード・提案・朝の候補収集（harvest）は使えず、確認画面にその旨を表示します。
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
-Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、確認画面の 19 で「置く」を選ぶと同期 inbox に置きます。
+Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、確認画面の 17 で「置く」を選ぶと同期 inbox に置きます。
 Dagu YAML の雛形は `tools/goalie/dags/` の `agent-cycle.example.yaml`、`goalie-harvest.example.yaml`、`intake-mark.example.yaml`、`intake-archive.example.yaml`、`intake-adapters.example.yaml` で、ウィザードはここから生成します。
 change-watch、作法フック（hookpack）、個人用スキルはリポジトリ内の各ツールからコピーします。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
@@ -64,26 +60,24 @@ change-watch、作法フック（hookpack）、個人用スキルはリポジト
 確認画面で指定した同期先がまだ存在しない場合、フォルダは作りません。OneDrive で同期してから再実行します。
 
 画面にはステップごとの結果と、対処が必要なことだけを表示します。最後に `doctor` と `e2e` を実行し、人が行う作業を「残りの作業」に並べます。手順の全文は `setup-report.md` にあります。Windows と macOS の端末では、Copilot 自動実行のプロンプトをクリップボードにコピーします。
-標準入力が端末でない場合は、メニューと確認画面を出さずに前回の値と既定値で設定し、レポートの全文を表示します。このとき検出した同期先と DAG フォルダは使いません。診断（2）と実行予定（3）では `doctor` と `e2e` を実行しません。
+確認（2）では `doctor` と `e2e` を実行しません。
 
 ナレッジ設定では、Obsidian アプリの `obsidian.json` から存在する vault を自動検出します。設定ファイルの場所は Windows では `%APPDATA%/obsidian/obsidian.json`、macOS では `~/Library/Application Support/obsidian/obsidian.json`、Linux では `~/.config/obsidian/obsidian.json` です。
-確認画面の 5 で vault を番号かパスで選ぶか、`0` でフォルダストアを選びます。選んだ内容は次回も使います。既定は開いている vault、開いているものがなければ一覧の先頭です。診断（2）と実行予定（3）は vault の検出結果と接続予定を表示します。標準入力が端末でない場合は、自動検出した vault への接続を見送り、スキルをコピーして未設定のスキルにフォルダストアを設定します。
+Obsidian の vault は必ず使います。確認画面の 5 で vault を番号かパスで選びます。選んだ内容は次回も使います。既定は開いている vault、開いているものがなければ一覧の先頭です。vault が見つからなければ「未選択」と表示し、選ぶまで Enter では進みません。
 
-Obsidian を選ぶと、Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定の `ltm-use` と `wiki-use` に Obsidian backend を設定します。
-書き込み先は既定で vault 内の `llm-wiki/` です。確認画面の 18 で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `<設定ルート>/knowledge/persona` です。
-
-vault が見つからない場合、未設定のスキルには `<設定ルート>/knowledge` のフォルダストアを使います。後から再実行して確認画面の 5 で vault を選ぶと、接続設定を追加できます。既存の設定値は保持するため、`backend=folder` が設定済みのスキルを切り替える場合は、各レジストリの対象スキルで `backend` を `obsidian` に変更します。
+Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定の `ltm-use` と `wiki-use` に Obsidian backend を設定します。
+書き込み先は既定で vault 内の `llm-wiki/` です。確認画面の 16 で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `<設定ルート>/knowledge/persona` です。
+既存の設定値は保持するため、`backend=folder` が設定済みのスキルを切り替える場合は、各レジストリの対象スキルで `backend` を `obsidian` に変更します。
 
 提案同期のステップは、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に生成します。
-ワークスペースにしなかったハブで提案同期を使うには、ウィザードを再実行して確認画面の 20 でワークスペースにします。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
 ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
 情報インテークの保存先は確認画面の 7 で指定できます。ウィザードはルートだけを作成します。
 確認画面の 8 で本人の呼び名（Teams の表示名・メンション名など）を指定すると、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)の `intake-mark.yaml`（15 分ごと）を生成し、ハブの `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にします。呼び名を指定しなければ、どちらも行いません。ハブがワークスペースまたは目標で、`policy.json` がある場合に限ります。
-Obsidian の vault を設定すると、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)の `intake-archive.yaml`（30 分ごと）を生成します。写し先は vault 内の Wiki フォルダ（既定 `llm-wiki/`、確認画面の 18 で変更）です。写すチャンネルは確認画面の 9 で指定し、指定しなければ何も写しません。
-Teams の生データの inbox を確認画面の 11 で、Outlook のメールをテキストで置いたフォルダを 12 で指定すると（どちらも goalie の inbox の外）、[Teams](../../../tools/goalie/README.md#teams-のアダプタ)と[メール](../../../tools/goalie/README.md#メールのアダプタ)を 1 本で取り込む `intake-adapters.yaml`（5 分ごと）を生成します。元のファイルは読むだけで書き換えません。以前のウィザードが作った `intake-teams.yaml` は、手編集がなければ削除します（手編集があれば残し、Dagu から外すよう表示します）。
+[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)の `intake-archive.yaml`（30 分ごと）を生成します。写し先は vault 内の Wiki フォルダ（既定 `llm-wiki/`、確認画面の 16 で変更）です。写すチャンネルは確認画面の 9 で指定し、指定しなければ何も写しません。Teams（`teams/...`）とメール（`mail/...`）のどちらのチャンネルも挙げられます。
+Teams の生データの inbox を確認画面の 11 で、Outlook のメールをテキストで置いたフォルダを 12 で指定すると（どちらも goalie の inbox の外）、[Teams](../../../tools/goalie/README.md#teams-のアダプタ)と[メール](../../../tools/goalie/README.md#メールのアダプタ)を 1 本で取り込む `intake-adapters.yaml`（5 分ごと）を生成します。元のファイルは読むだけで書き換えません。以前のウィザードが作った `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外して消してください（ウィザードはもう消しません）。
 確認画面の 8 と 9 はカンマ区切りで入力し、`0` で空にします。入力した値は次回も使います。
-確認画面の 10 で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`2` は使い、朝の候補収集も残して両方を比べます。`0` は使いません。前回の選択がなければ `1`（使う）です。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` と `compare` では `discovery.enabled` と `info_intake.enabled` も `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。Obsidian の vault があり、ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の依頼の巡回（`agent-cycle.yaml` の obsidian ステップ）が作り、選んだ出来事の下書きはハブの Copilot 自動実行が書くため、ほかに足す DAG はありません。
+確認画面の 10 で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`0` は使いません。前回の選択がなければ `1`（使う）です。以前の「比べる」（`compare`）は「使う」として扱います。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` では `discovery.enabled` と `info_intake.enabled` も `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の依頼の巡回（`agent-cycle.yaml` の obsidian ステップ）が作り、選んだ出来事の下書きはハブの Copilot 自動実行が書くため、ほかに足す DAG はありません。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
@@ -196,7 +190,7 @@ python goalie.py job prompt --dir C:/work/hub
 
 `targets.json` の `targets.docs` に `"mode": "result"` を足す。結果 JSON を返すこのモードは `gitlab_project` を省略できる。タグや設定で宛先が選ばれない場合の振り先はトップレベルの `"default": "docs"` で指定する。
 
-Copilot で宛先フォルダを一度プロジェクトとして開く。Git 管理外のフォルダも登録して使える。ハブを開き、上の `job prompt` の出力を自動実行 1 つに貼る。ローカル Automation のカスタム CRON で、まず 15 分間隔（`*/15 * * * *`）を試す。分単位の指定が通るかは実機未確認。短い間隔では `--stay` を付けない。ウィザードの既定（確認画面の 16）も待たない設定。
+Copilot で宛先フォルダを一度プロジェクトとして開く。Git 管理外のフォルダも登録して使える。ハブを開き、上の `job prompt` の出力を自動実行 1 つに貼る。ローカル Automation のカスタム CRON で、まず 15 分間隔（`*/15 * * * *`）を試す。分単位の指定が通るかは実機未確認。短い間隔では `--stay` を付けない。ウィザードの既定（確認画面の 15）も待たない設定。
 
 起動直後に `job next` を 1 回実行し、`なし` なら即終了する。依頼があれば出力に従い、取得できる依頼がなくなるまで同じ起動で処理する。
 

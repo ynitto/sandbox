@@ -32,7 +32,10 @@ class PersonalOpsTest(unittest.TestCase):
         self.outbox.mkdir()
 
     def cli(self, *args):
-        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+        # ウィザードで設定した後は、ウィザードがルートに置いた goalie.py から動かしたものとして扱う（運用と同じ）。
+        installed = getattr(self, "installed", None)
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err, \
+                patch.object(goalie, "__file__", str(installed) if installed else goalie.__file__):
             code = goalie.main(list(map(str, args)))
         return code, out.getvalue() + err.getvalue()
 
@@ -53,9 +56,10 @@ class PersonalOpsTest(unittest.TestCase):
         env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
         setup = subprocess.run([sys.executable, "-B", str(HERE / "test/wizard_options.py"), "--yes",
                                 "--root-dir", str(deployment), "--hub", str(self.hub),
-                                "--goalie-path", str(HERE / "goalie.py")],
+                                "--obsidian-vault", str(self.vault())],
                                env=env, capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
+        self.installed = deployment / "tools/goalie/goalie.py"
         which = shutil.which
         with patch.object(personal_ops.shutil, "which", side_effect=lambda name: sys.executable if name == "dagu" else which(name)):
             code, output = self.cli("doctor", "--dir", self.hub)
@@ -99,9 +103,10 @@ class PersonalOpsTest(unittest.TestCase):
         env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
         setup = subprocess.run([sys.executable, "-B", str(HERE / "test/wizard_options.py"), "--yes",
                                 "--root-dir", str(deployment), "--hub", str(self.hub),
-                                "--goalie-path", str(HERE / "goalie.py")],
+                                "--obsidian-vault", str(self.vault())],
                                env=env, capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
+        self.installed = deployment / "tools/goalie/goalie.py"
         self.assertEqual(runner.load_targets(self.box)["targets"], {})
         which = shutil.which
         with patch.object(personal_ops.shutil, "which", side_effect=lambda name: None if name == "dagu" else which(name)):
@@ -382,9 +387,10 @@ class PersonalOpsTest(unittest.TestCase):
         env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
         setup = subprocess.run([sys.executable, "-B", str(HERE / "test/wizard_options.py"), "--yes",
                                 "--root-dir", str(deployment), "--hub", str(self.hub),
-                                "--goalie-path", str(HERE / "goalie.py")],
+                                "--obsidian-vault", str(self.vault())],
                                env=env, capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(setup.returncode, 0, setup.stdout + setup.stderr)
+        self.installed = deployment / "tools/goalie/goalie.py"
         dag = deployment / "dagu" / "agent-cycle.yaml"
         text = dag.read_text(encoding="utf-8")
         self.assertIn("- name: detect-stuck\n", text)
@@ -399,10 +405,10 @@ class PersonalOpsTest(unittest.TestCase):
                           side_effect=lambda name: sys.executable if name == "dagu" else which(name)):
             with self.assertRaisesRegex(ValueError, "job が不正"):
                 personal_ops.dag_check(dag, self.hub, self.box, deployment / "sync",
-                                       deployment / "artifacts", (HERE / "goalie.py").resolve())
+                                       deployment / "artifacts", self.installed)
             runner.write_export_json(ledger, {})
             personal_ops.dag_check(dag, self.hub, self.box, deployment / "sync",
-                                   deployment / "artifacts", (HERE / "goalie.py").resolve())
+                                   deployment / "artifacts", self.installed)
             import yaml
 
             document = yaml.safe_load(text)
@@ -415,7 +421,7 @@ class PersonalOpsTest(unittest.TestCase):
             dag.write_text(yaml.safe_dump(document), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "missing-watch.pyz"):
                 personal_ops.dag_check(dag, self.hub, self.box, deployment / "sync",
-                                       deployment / "artifacts", (HERE / "goalie.py").resolve())
+                                       deployment / "artifacts", self.installed)
         self.assertEqual(sorted(path for path in self.root.rglob("*") if "home" not in path.parts), before)
 
     def test_render_dag_requires_detect_stuck_step(self):
@@ -427,16 +433,22 @@ class PersonalOpsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "detect-stuck"):
                 setup_wizard.render_dag(self.hub, self.root, self.root, self.root, self.root)
 
-    def wizard(self, deployment, *options, install_goalie=False):
+    def vault(self):
+        """ウィザードが使う Obsidian の vault（テスト用の空のフォルダ）。"""
+        vault = self.root / "vault"
+        vault.mkdir(exist_ok=True)
+        return vault
+
+    def wizard(self, deployment, *options):
         (deployment / "project").mkdir(parents=True, exist_ok=True)
         (deployment / "project" / "goal.md").touch()
         env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
-        goalie_options = [] if install_goalie else ["--goalie-path", str(HERE / "goalie.py")]
         result = subprocess.run([sys.executable, "-B", str(HERE / "test/wizard_options.py"), "--yes",
                                  "--root-dir", str(deployment), "--hub", str(self.hub),
-                                 *goalie_options, *map(str, options)],
+                                 "--obsidian-vault", str(self.vault()), *map(str, options)],
                                 env=env, capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.installed = deployment / "tools/goalie/goalie.py"
         return result.stdout
 
     def snapshot(self):
@@ -444,7 +456,7 @@ class PersonalOpsTest(unittest.TestCase):
 
     def test_wizard_points_drift_at_repository_when_goalie_is_installed(self):
         deployment = self.root / "deployment"
-        output = self.wizard(deployment, install_goalie=True)
+        output = self.wizard(deployment)
         self.assertIn(f'"{HERE / "goalie.py"}" drift --dir "{self.hub}"', output)
         self.assertIn(f'"{deployment / "tools/goalie/goalie.py"}" backup --dir "{self.hub}"', output)
         code, output = self.cli("drift", "--dir", self.hub)

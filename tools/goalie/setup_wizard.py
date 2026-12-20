@@ -1,6 +1,6 @@
 """パーソナルエージェントのローカル初期設定。
 
-オプションは取らない。何をするか（設定・診断・実行予定・復元）と設定値は、すべてウィザードの中で聞く。
+オプションは取らない。何をするか（設定・確認・復元）と設定値は、すべてウィザードの中で聞く。端末で起動する。
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ REPO = HERE.parents[1]
 DAG_TEMPLATES = HERE / "dags"
 CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
-OLD_TEAMS_DAG = "intake-teams.yaml"   # Teams だけの取り込み DAG（intake-adapters.yaml にまとめた）
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
@@ -505,15 +504,9 @@ def discipline_files(python: Path, hook: Path, state: Path) -> dict[Path, str]:
     }
 
 
-def discipline_install_dir(root: Path, goalie_path: Path, install_goalie: bool) -> Path:
-    # goalie を既存パスで使うときはルート配下を作らず、goalie の隣に置く。
-    # リポジトリの tools/goalie を指すなら、隣の tools/hookpack をそのまま使う。
-    if install_goalie:
-        return root / "tools/hookpack"
-    sibling = goalie_path.parent.parent / "hookpack"
-    if all((sibling / relative).is_file() for relative in HOOKPACK_FILES):
-        return sibling
-    return goalie_path.parent / "hookpack"
+def discipline_install_dir(root: Path) -> Path:
+    """作法フックの置き場所。goalie と同じくルート配下に置く。"""
+    return root / "tools/hookpack"
 
 
 def discipline_profile(agent_home: Path) -> dict:
@@ -532,21 +525,29 @@ def machine_store(routing: dict, default: Path) -> Path:
 # 出来事のフィード（obsidian.json の feed.intake）と、朝の候補収集（harvest）の情報インテークの扱い。
 FEED_MODES = {
     "on": "使う（朝の候補収集は情報インテークを拾わない）",
-    "compare": "使う（朝の候補収集も残して比べる）",
     "off": "使わない",
 }
-FEED_ANSWERS = {"1": "on", "2": "compare", "0": "off"}
-# ワークスペースでないハブでは使えないもの。確認画面と手順の注意に出す。
+FEED_ANSWERS = {"1": "on", "0": "off"}
+# ワークスペースにできないハブ（読めない目標の state.json がある）では使えないもの。
 WORKSPACE_ONLY = "出来事のフィード・提案・朝の候補収集（harvest）"
 DEFAULT_WIKI_DIR = "llm-wiki"
 # 前回のハブの場所。ハブの中の setup-state.json を見つけるために、ハブの外（ホーム）に置く。
 LAST_HUB_FILE = ".goalie-setup.json"
 MODES = (
     ("setup", "設定する"),
-    ("check", "今の設定を診断する（ファイルは変えない）"),
-    ("dry_run", "実行予定を見る（ファイルは変えない）"),
+    ("check", "ファイルを変えずに確認する"),
     ("restore", "控えの zip から復元する"),
 )
+# 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
+ITEMS = (
+    "root_dir", "hub", "sync", "dagu", "obsidian", "routines", "intake", "intake_me", "intake_allow", "feed",
+    "teams_raw", "mail_raw", "artifacts", "roots", "stay", "wiki_dir", "test_request",
+)
+
+
+def item(key: str) -> int:
+    """確認画面での項目の番号。"""
+    return ITEMS.index(key) + 1
 
 
 @dataclass
@@ -557,13 +558,11 @@ class Options:
     """
 
     check: bool = False
-    dry_run: bool = False
     yes: bool = False
     restore: str | None = None
     stay: int | None = None
     test_request: bool = False
     obsidian_vault: str | None = None
-    no_obsidian: bool = False
     obsidian_wiki_dir: str | None = None
     root_dir: str | None = None
     hub: str | None = None
@@ -577,9 +576,6 @@ class Options:
     teams_raw: str | None = None
     mail_raw: str | None = None
     feed: str | None = None
-    workspace: bool | None = None
-    change_watch_path: str | None = None
-    goalie_path: str | None = None
 
 
 def setup_home() -> Path:
@@ -643,7 +639,7 @@ def choose_mode() -> str | None:
 class Wizard:
     def __init__(self, args: Options | None = None):
         self.args = args = args if args is not None else Options()
-        self.read_only = args.check or args.dry_run
+        self.read_only = args.check
         # 端末で対話できるときだけ確認画面を出す。ほかは渡された値・前回の値・既定値で進める。
         self.confirming = not getattr(args, "yes", False) and interactive()
         self.lines: list[str] = []
@@ -651,7 +647,6 @@ class Wizard:
         self.picked: dict[str, str | None] = {}
         self.picked_names: dict[str, list[str]] = {}
         self.picked_feed: str | None = None
-        self.picked_workspace: bool | None = None
         self.picked_roots: list[str] | None = None
         self.picked_stay: int | None = None
         self.picked_wiki: str | None = None
@@ -712,9 +707,6 @@ class Wizard:
         self.sync_path = self.sync or self.root / "sync"
         if self.confirming and self.sync is not None and not self.sync.is_dir():
             self.sync = None
-        if self.sync is None and not self.confirming:
-            for folder in self.sync_candidates:
-                self.note(f"同期先の候補 {folder.as_posix()} を見つけました。使う場合は端末で実行し、確認画面の 3 で選びます。")
 
         # 稼働中の Dagu は DAG フォルダに置いた YAML をすぐ動かすため、確認画面で確定した場合だけ置く。
         staging = self.root / "dagu"
@@ -746,7 +738,6 @@ class Wizard:
         self.mail_raw = self.setting("mail_raw", getattr(self.args, "mail_raw", None), None,
                                      saved=self.settings.get("mail_raw"))
         self.stay = self.copilot_stay()
-        self.make_workspace = self.workspace_choice()
         self.wiki_dir = self.resolve_wiki_dir()
         self.requested_roots = self.resolve_roots()
         self.select_tools()
@@ -761,31 +752,13 @@ class Wizard:
         self.sources["stay"] = "既定"
         return 0
 
-    def workspace_choice(self) -> bool:
-        """ワークスペースでも目標でもないハブを、ワークスペースにするか。既定はする。"""
-        if supports_proposal_sync(self.hub):
-            self.sources["workspace"] = ""
-            return False
-        if (self.hub / "state.json").exists():
-            # 読めない目標の state.json があるハブは、goalie init がワークスペースにできない。
-            self.sources["workspace"] = "state.json を確認"
-            return False
-        for source, value in (("変更", self.picked_workspace), ("指定", getattr(self.args, "workspace", None)),
-                              ("前回", self.settings.get("workspace"))):
-            if type(value) is bool:
-                self.sources["workspace"] = source
-                return value
-        self.sources["workspace"] = "既定"
-        return True
+    @property
+    def make_workspace(self) -> bool:
+        """ワークスペースでも目標でもないハブは、ワークスペースにする。
 
-    def hub_kind(self) -> str:
-        if is_workspace(self.hub):
-            return "ワークスペース"
-        if supports_proposal_sync(self.hub):
-            return "目標のフォルダ（提案・フィードも使える）"
-        if (self.hub / "state.json").exists():
-            return "ワークスペースにできない（目標の state.json を読めない）"
-        return "ワークスペースにする" if self.make_workspace else "ワークスペースにしない（依頼を振り分けるだけ）"
+        読めない目標の state.json があるハブは、goalie init がワークスペースにできないので除く。
+        """
+        return not supports_proposal_sync(self.hub) and not (self.hub / "state.json").exists()
 
     def resolve_wiki_dir(self) -> str:
         """vault 内の Wiki フォルダ。画面での変更、渡された値、前回の値の順。既定は llm-wiki。"""
@@ -820,6 +793,9 @@ class Wizard:
         """出来事のフィードを、画面での変更、渡された値、前回の値の順に決める。どれもなければ使う（on）。"""
         for source, value in (("変更", self.picked_feed), ("指定", self.args.feed),
                               ("前回", self.settings.get("feed"))):
+            if value == "compare":
+                # 以前の「使う・朝の候補収集も残して比べる」は「使う」にそろえる。
+                value = "on"
             if value in FEED_MODES:
                 self.sources["feed"] = source
                 return value
@@ -843,15 +819,13 @@ class Wizard:
 
     def known_vault(self) -> Path | None:
         """自動検出は使わず、選択・渡された値・前回・ハブの Obsidian 設定から vault を知る。"""
-        if "obsidian" in self.picked:
-            return path_for(self.picked["obsidian"]) if self.picked["obsidian"] else None
-        if self.args.no_obsidian:
-            return None
+        if self.picked.get("obsidian"):
+            return path_for(self.picked["obsidian"])
         if self.args.obsidian_vault:
             return path_for(self.args.obsidian_vault)
         saved = self.settings.get("obsidian")
-        if isinstance(saved, str):
-            return path_for(saved) if saved else None
+        if isinstance(saved, str) and saved:
+            return path_for(saved)
         try:
             vault = read_object(self.hub / ".goalie/obsidian.json", {}).get("vault")
         except (OSError, ValueError):
@@ -874,100 +848,92 @@ class Wizard:
                 sync = "未定"
                 self.sources["sync"] = (f"候補 {len(self.sync_candidates)} 件から選択"
                                         if self.sync_candidates else "仮のフォルダで進めます")
-            rows = (
-                ("ルート", self.root.as_posix(), self.sources["root_dir"]),
-                ("ハブ", self.hub.as_posix(), self.sources["hub"]),
-                ("同期先", sync, self.sources["sync"]),
-                ("Dagu", self.dagu.as_posix(), self.sources["dagu"]),
-                ("Obsidian", vault.as_posix() if vault else "使わない", ""),
-                ("業務係", self.routine_folder.as_posix() if self.routine_folder else "使わない", ""),
-                ("情報インテーク", self.intake_root.as_posix(), self.sources["intake"]),
-                ("印付けの呼び名", ", ".join(self.intake_me) or "未設定（印付けをしない）",
-                 self.sources["intake_me"]),
-                ("原文を写すチャンネル", ", ".join(self.intake_allow) or "未指定（写さない）"
-                 if vault else "Obsidian を使わないため写さない", self.sources["intake_allow"] if vault else ""),
-                ("出来事のフィード", FEED_MODES.get(self.feed, "未設定（今の設定のまま）")
-                 if vault else "Obsidian を使わないため使えない", self.sources["feed"] if vault else ""),
-                ("Teams の生データ", self.teams_raw.as_posix() if self.teams_raw else "未指定（変換しない）",
-                 self.sources["teams_raw"] if self.teams_raw else ""),
-                ("メールのフォルダ", self.mail_raw.as_posix() if self.mail_raw else "未指定（変換しない）",
-                 self.sources["mail_raw"] if self.mail_raw else ""),
-                ("成果物", self.artifacts.as_posix(), self.sources["artifacts"]),
-                ("探索ルート", ", ".join(self.requested_roots), self.sources["roots"]),
-                ("change-watch", self.change_watch.as_posix(), "ルートに配置" if self.install_watch else "既存を使う"),
-                ("goalie", self.goalie_path.as_posix(), "ルートに配置" if self.install_goalie else "既存を使う"),
-                ("Copilot の待機", self.stay_label(), self.sources["stay"]),
-                ("Wiki フォルダ", self.wiki_dir if vault else "Obsidian を使わないため使わない",
-                 self.sources["wiki_dir"] if vault else ""),
-                ("疎通確認のダミー依頼", ("置く" if self.test_request else "置かない")
-                 if self.sync is not None else "同期先が未定のため置けない", ""),
-                ("ハブの種類", self.hub_kind(), self.sources["workspace"]),
-            )
+            rows = {
+                "root_dir": ("ルート", self.root.as_posix(), self.sources["root_dir"]),
+                "hub": ("ハブ", self.hub.as_posix(), self.sources["hub"]),
+                "sync": ("同期先", sync, self.sources["sync"]),
+                "dagu": ("Dagu", self.dagu.as_posix(), self.sources["dagu"]),
+                "obsidian": ("Obsidian", vault.as_posix() if vault else "未選択（選んでください）", ""),
+                "routines": ("業務係", self.routine_folder.as_posix() if self.routine_folder else "使わない", ""),
+                "intake": ("情報インテーク", self.intake_root.as_posix(), self.sources["intake"]),
+                "intake_me": ("印付けの呼び名", ", ".join(self.intake_me) or "未設定（印付けをしない）",
+                              self.sources["intake_me"]),
+                "intake_allow": ("原文を写すチャンネル", ", ".join(self.intake_allow) or "未指定（写さない）",
+                                 self.sources["intake_allow"]),
+                "feed": ("出来事のフィード", FEED_MODES[self.feed], self.sources["feed"]),
+                "teams_raw": ("Teams の生データ", self.teams_raw.as_posix() if self.teams_raw else "未指定（変換しない）",
+                              self.sources["teams_raw"] if self.teams_raw else ""),
+                "mail_raw": ("メールのフォルダ", self.mail_raw.as_posix() if self.mail_raw else "未指定（変換しない）",
+                             self.sources["mail_raw"] if self.mail_raw else ""),
+                "artifacts": ("成果物", self.artifacts.as_posix(), self.sources["artifacts"]),
+                "roots": ("探索ルート", ", ".join(self.requested_roots), self.sources["roots"]),
+                "stay": ("Copilot の待機", self.stay_label(), self.sources["stay"]),
+                "wiki_dir": ("Wiki フォルダ", self.wiki_dir, self.sources["wiki_dir"]),
+                "test_request": ("疎通確認のダミー依頼", ("置く" if self.test_request else "置かない")
+                                 if self.sync is not None else "同期先が未定のため置けない", ""),
+            }
             print("\n設定内容")
-            for number, (label, value, source) in enumerate(rows, 1):
+            for number, key in enumerate(ITEMS, 1):
+                label, value, source = rows[key]
                 print(f"  {number:>2}. {label}: {value}{f'（{source}）' if source else ''}")
             if self.dagu == self.dagu_dags and not self.read_only:
-                print("  Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。")
+                print(f"  Dagu が動いている場合、{item('dagu')} に置いた DAG はすぐに定期実行されます。")
             if not supports_proposal_sync(self.hub) and not self.make_workspace:
-                print(f"  ! ハブがワークスペースでないため、{WORKSPACE_ONLY}は使えません。20 でワークスペースにできます。")
-            action = "診断" if self.args.check else "実行予定を表示" if self.args.dry_run else "設定"
+                print(f"  ! ハブに読めない目標の state.json があるため、ワークスペースにできません。{WORKSPACE_ONLY}は使えません。")
+            action = "確認" if self.args.check else "設定"
             answer = input(f"Enter: この内容で{action} / 番号: 変更 / q: 中止 > ").strip().lower()
             if not answer:
+                if vault is None:
+                    print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
+                    continue
                 return True
             if answer == "q":
                 return False
-            if answer == "1":
-                self.pick("root_dir", "ルートフォルダ")
-            elif answer == "2":
-                self.pick("hub", "ハブフォルダ")
-            elif answer == "3":
-                self.pick("sync", "SharePoint の同期先", self.sync_candidates, "未定にする")
-            elif answer == "4":
-                self.pick("dagu", "Dagu の DAG フォルダ", [self.dagu_dags] if self.dagu_dags else [])
-            elif answer == "5":
-                vaults = [path for path, _ in detect_obsidian_vaults(obsidian_settings_path(self.home))]
-                self.pick("obsidian", "Obsidian の vault", vaults, "使わない（フォルダストア）")
-            elif answer == "6":
-                self.pick("routines", "業務係ワークスペース", [self.root / "routines"], "使わない")
-            elif answer == "7":
-                self.pick("intake", "情報インテークのルート", self.intake_candidates)
-            elif answer == "8":
-                self.pick_names("intake_me", "本人の呼び名（Teams の表示名・メンション名など）")
-            elif answer == "9":
-                self.pick_names("intake_allow", "原文を写すチャンネル（例 teams/general）")
-            elif answer == "10":
-                self.pick_feed()
-            elif answer == "11":
-                self.pick("teams_raw", "Teams の生データの inbox（goalie の inbox の外）", (), "使わない")
-            elif answer == "12":
-                self.pick("mail_raw", "Outlook のメールをテキストで置いたフォルダ（goalie の inbox の外）", (), "使わない")
-            elif answer == "13":
-                self.pick("artifacts", "成果物フォルダ", [self.root / "artifacts"])
-            elif answer == "14":
-                self.pick_roots()
-            elif answer == "15":
-                launcher = "change-watch.pyz" if self.windows else "change-watch"
-                self.pick("change_watch_path", "既存の change-watch の実行ファイルまたは .pyz", (),
-                          f"ルートに配置する（{(self.root / 'tools/change-watch' / launcher).as_posix()}）")
-            elif answer == "16":
-                self.pick("goalie_path", "既存の goalie.py またはそのフォルダ", (),
-                          f"ルートに配置する（{(self.root / 'tools/goalie/goalie.py').as_posix()}）")
-            elif answer == "17":
-                self.pick_stay()
-            elif answer == "18":
-                self.pick_wiki()
-            elif answer == "20":
-                if supports_proposal_sync(self.hub) or (self.hub / "state.json").exists():
-                    print(f"ハブは{self.hub_kind()}です。")
-                else:
-                    self.picked_workspace = not self.make_workspace
-            elif answer == "19":
-                if self.sync is None:
-                    print("ダミー依頼は同期先の inbox に置きます。先に 3 で同期先を選んでください。")
-                else:
-                    self.test_request = not self.test_request
+            key = ITEMS[int(answer) - 1] if answer.isdecimal() and 1 <= int(answer) <= len(ITEMS) else None
+            if key is None:
+                print(f"Enter、1 から {len(ITEMS)} の番号、q のいずれかを入力してください。")
             else:
-                print(f"Enter、1 から {len(rows)} の番号、q のいずれかを入力してください。")
+                self.change(key)
+
+    def change(self, key: str) -> None:
+        """確認画面で選んだ項目を変える。"""
+        if key == "root_dir":
+            self.pick("root_dir", "ルートフォルダ")
+        elif key == "hub":
+            self.pick("hub", "ハブフォルダ")
+        elif key == "sync":
+            self.pick("sync", "SharePoint の同期先", self.sync_candidates, "未定にする")
+        elif key == "dagu":
+            self.pick("dagu", "Dagu の DAG フォルダ", [self.dagu_dags] if self.dagu_dags else [])
+        elif key == "obsidian":
+            self.pick("obsidian", "Obsidian の vault",
+                      [path for path, _ in detect_obsidian_vaults(obsidian_settings_path(self.home))])
+        elif key == "routines":
+            self.pick("routines", "業務係ワークスペース", [self.root / "routines"], "使わない")
+        elif key == "intake":
+            self.pick("intake", "情報インテークのルート", self.intake_candidates)
+        elif key == "intake_me":
+            self.pick_names("intake_me", "本人の呼び名（Teams の表示名・メンション名など）")
+        elif key == "intake_allow":
+            self.pick_names("intake_allow", "原文を写すチャンネル（例 teams/general、mail/inbox）")
+        elif key == "feed":
+            self.pick_feed()
+        elif key == "teams_raw":
+            self.pick("teams_raw", "Teams の生データの inbox（goalie の inbox の外）", (), "使わない")
+        elif key == "mail_raw":
+            self.pick("mail_raw", "Outlook のメールをテキストで置いたフォルダ（goalie の inbox の外）", (), "使わない")
+        elif key == "artifacts":
+            self.pick("artifacts", "成果物フォルダ", [self.root / "artifacts"])
+        elif key == "roots":
+            self.pick_roots()
+        elif key == "stay":
+            self.pick_stay()
+        elif key == "wiki_dir":
+            self.pick_wiki()
+        elif self.sync is None:
+            print(f"ダミー依頼は同期先の inbox に置きます。先に {item('sync')} で同期先を選んでください。")
+        else:
+            self.test_request = not self.test_request
 
     def stay_label(self) -> str:
         if self.stay == 0:
@@ -1036,12 +1002,11 @@ class Wizard:
                 print(error)
 
     def pick_feed(self) -> None:
-        answer = input("出来事のフィード（1: 使う・朝の候補収集は情報インテークを拾わない、"
-                       "2: 使う・朝の候補収集も残して比べる、0: 使わない、Enter: 変更しない） > ").strip()
+        answer = input("出来事のフィード（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
         if answer in FEED_ANSWERS:
             self.picked_feed = FEED_ANSWERS[answer]
         elif answer:
-            print("1、2、0 のいずれかを入力してください。")
+            print("1 か 0 を入力してください。")
 
     def note_external(self, label: str, path: Path) -> None:
         if not path.resolve().is_relative_to(self.root.resolve()):
@@ -1103,7 +1068,7 @@ class Wizard:
         if self.read_only:
             if ready:
                 return "済"
-            return "実行予定" if self.args.dry_run else "未設定"
+            return "未設定"
         resumed = ready and self.completed.get(key) == value
         status = action() or "済"
         self.settings[key] = value
@@ -1162,12 +1127,12 @@ class Wizard:
         if not isinstance(data.get("targets", {}), dict):
             raise ValueError(f"{targets} の targets はオブジェクトにしてください")
 
-        convert = self.make_workspace and not supports_proposal_sync(self.hub)
+        convert = self.make_workspace
         if convert:
             self.note(f"ハブをワークスペースにします（goalie init --workspace と同じ。既存の policy.json はそのまま）。{WORKSPACE_ONLY}が使えます。")
         elif not supports_proposal_sync(self.hub):
-            self.note(f"ハブはワークスペースにしません。{WORKSPACE_ONLY}は使えません。"
-                      "使う場合はウィザードを再実行し、確認画面の 20 でワークスペースにします。", alert=True)
+            self.note(f"ハブに読めない目標の state.json があるため、ワークスペースにできません。{WORKSPACE_ONLY}は使えません。"
+                      "state.json を直すか別のハブを選んで再実行します。", alert=True)
 
         def create():
             self.runner.ensure_box(self.box)
@@ -1177,9 +1142,8 @@ class Wizard:
                     if targets.is_symlink():
                         raise ValueError(f"targets.json のシンボリックリンクを確認してください ({targets})")
                     self.runner.save_targets(self.box, {**current, "targets": {}})
-            if self.sources.get("workspace") in ("変更", "指定", "前回"):
-                # 「ワークスペースにしない」も次回の既定に残す。
-                self.settings["workspace"] = self.make_workspace
+            # 以前の「ワークスペースにしない」の記録は使わない。
+            self.settings.pop("workspace", None)
             if convert:
                 name = self.hub.name if re.fullmatch(r"[^\s【】]{1,40}", self.hub.name) else "hub"
                 self.goalie("init", "--dir", str(self.hub), "--name", name, "--workspace")
@@ -1239,7 +1203,7 @@ class Wizard:
         policy = self.hub / "policy.json"
         sync = supports_proposal_sync(self.hub)
         feed = self.feed_plan(sync)
-        feeding = feed in ("on", "compare")
+        feeding = feed == "on"
         enable = (bool(self.intake_me) or feeding) and sync
         missing = enable and (policy.is_symlink() or not policy.is_file())
         pending = harvest = False
@@ -1251,11 +1215,9 @@ class Wizard:
                 pending = not self.intake_collector_enabled(data)
                 if pending:
                     self.note(f"{policy} の discovery.enabled と discovery.collectors.info_intake.enabled を true にします。"
-                              + ("印の付いた項目を harvest が提案の材料として拾います。" if feed != "on"
-                                 else "出来事ノートから作った提案の出典を照合するのに使います。"))
+                              + ("出来事ノートから作った提案の出典を照合するのに使います。" if feeding
+                                 else "印の付いた項目を harvest が提案の材料として拾います。"))
                     self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
-            elif self.intake_me:
-                self.note("harvest の情報インテーク（info_intake）は、ハブがワークスペースまたは目標の場合に有効にします。")
             if feed:
                 harvest = self.harvest_stopped(data) != (feed == "on")
                 if harvest and feed == "on":
@@ -1268,7 +1230,7 @@ class Wizard:
         switch = bool(feed) and self.feed_enabled(obsidian) != feeding
 
         def create():
-            if self.feed and (feed or self.sources.get("feed") != "既定"):
+            if feed or self.sources.get("feed") != "既定":
                 # 再実行と goalie drift が同じ選択を使えるように残す（選んだものは使える条件が揃う前でも残す。
                 # 既定の「使う」は、実際に反映したときだけ残す）。
                 self.settings["feed"] = self.feed
@@ -1310,26 +1272,9 @@ class Wizard:
 
     def feed_plan(self, sync: bool) -> str:
         """出来事のフィードの選択を、使える条件と今の設定に照らして説明し、反映する値を返す。"""
-        obsidian = self.hub / ".goalie/obsidian.json"
-        if not self.feed:
-            try:
-                enabled = self.feed_enabled(obsidian)
-            except ValueError:
-                enabled = False
-            if enabled:
-                self.note("出来事のフィードは手で有効にされています。ウィザードは変えません（確認画面の 10 で選べます）。")
-            else:
-                self.note("出来事のフィードは使いません。使う場合は確認画面の 10 で選びます。")
-            return ""
-        chosen = self.sources.get("feed") != "既定"
-        if self.vault is None:
-            if self.feed != "off":
-                self.note("Obsidian を使わないため、出来事のフィードは使えません。", alert=chosen)
-            return ""
         if not sync:
-            if self.feed != "off":
-                self.note("出来事のフィードは、ハブがワークスペースまたは目標の場合に使えます。"
-                          "確認画面の 20 でハブをワークスペースにします。", alert=True)
+            if self.feed != "off" and not self.make_workspace:
+                self.note("ハブをワークスペースにできないため、出来事のフィードは使えません。", alert=True)
             return ""
         if self.feed == "off":
             self.note("出来事のフィードは使いません（obsidian.json の feed.intake を false にします）。")
@@ -1338,10 +1283,8 @@ class Wizard:
                   " Obsidian の feed/ に出来事ノートとして出し、「提案を作る」を押した出来事だけを提案の下書きに回します。")
         self.note("下書きはハブの Copilot 自動実行（job next）が書き、ideas/ に提案ノートとして出ます。"
                   "1 日の下書きの上限などは obsidian.json の feed で変えられます。")
-        if self.feed == "compare":
-            self.note("朝の候補収集（harvest）も情報インテークを拾うため、同じ出来事が両方から提案になることがあります。")
         if not self.intake_me:
-            self.note("本人の呼び名（確認画面の 8）が無いと印付けをしないため、出来事の方向性は"
+            self.note(f"本人の呼び名（確認画面の {item('intake_me')}）が無いと印付けをしないため、出来事の方向性は"
                       "期限と再発だけから付きます。")
         return self.feed
 
@@ -1396,7 +1339,7 @@ class Wizard:
         store = machine_store(config, self.statemachines)
         self.note(f"共通のステートマシン定義フォルダ {store}。")
         self.note(f"Copilot は共通フォルダの親 {store.parent} でフォルダセッションを開き、作業対象を絶対パスで入力に渡します。")
-        if self.args.dry_run:
+        if self.read_only:
             self.note("targets.json の不足キーを補い、goalie job route-sync で振り先とマシン索引を更新します。")
 
         def sync():
@@ -1430,51 +1373,25 @@ class Wizard:
     def route_sync(self) -> None:
         self.goalie("job", "route-sync", "--dir", str(self.hub))
 
-    def select_tool(self, explicit: str | None, default: Path, key: str) -> tuple[Path, bool]:
-        """画面での変更（0 はルートに配置）、渡された値、前回の値の順に決める。"""
-        if key in self.picked:
-            picked = self.picked[key]
-            return (path_for(picked), False) if picked else (default, True)
-        if explicit is not None:
-            return path_for(explicit), False
-        saved = self.settings.get(key)
-        saved_path = path_for(saved) if isinstance(saved, str) and saved else default
-        mode = self.settings.get(f"{key}_mode")
-        # ルートを変更した場合も、インストール先は選択したルートにそろえる。
-        if mode == "install":
-            saved_path = default
-        install = saved_path == default and mode != "existing"
-        return (default, True) if install else (saved_path, False)
-
     def select_tools(self) -> None:
+        """goalie と change-watch は、いつもルート配下に置く。"""
         launcher = "change-watch.pyz" if self.windows else "change-watch"
-        self.change_watch, self.install_watch = self.select_tool(
-            self.args.change_watch_path, self.root / "tools/change-watch" / launcher,
-            "change_watch_path",
-        )
-        self.goalie_path, self.install_goalie = self.select_tool(
-            self.args.goalie_path, self.root / "tools/goalie/goalie.py", "goalie_path",
-        )
-        if self.goalie_path.is_dir():
-            self.goalie_path /= "goalie.py"
+        self.change_watch = self.root / "tools/change-watch" / launcher
+        self.goalie_path = self.root / "tools/goalie/goalie.py"
         self.note(f"change-watch {self.change_watch.as_posix()}。")
         self.note(f"goalie {self.goalie_path.as_posix()}。")
-        self.note_external("change-watch", self.change_watch)
-        self.note_external("goalie", self.goalie_path)
 
     def goalie_setup(self) -> str:
         directory = self.goalie_path.parent
         modules = [directory / name for name in GOALIE_MODULES if name != "goalie.py"]
         modules.insert(0, self.goalie_path)
         missing = [path for path in modules if not path.is_file()]
-        if missing and not self.install_goalie:
-            raise ValueError(f"goalie のモジュールが見つかりません ({', '.join(map(str, missing))})")
         assets = HERE / "setup_assets"
         if assets.is_symlink() or not assets.is_dir():
             raise ValueError(f"コピー元の setup_assets フォルダを確認してください ({assets})")
-        # ウィザードが配置したコピーだけを、コピー元と違えば更新する。利用者が選んだ既存の goalie や、
-        # リポジトリ内で直接実行しているとき（コピー元と同じフォルダ）は触らない。
-        refresh = self.install_goalie and directory.resolve() != HERE
+        # ウィザードが配置したコピーを、コピー元と違えば更新する。ルートがリポジトリで、
+        # コピー元と同じフォルダを指すときは触らない。
+        refresh = directory.resolve() != HERE
 
         def refreshed(source: Path, target: Path, label: str) -> bool:
             """配置済みのファイルがコピー元と違えば更新する（read_only では予定だけ記録する）。"""
@@ -1520,7 +1437,7 @@ class Wizard:
 
         copy_assets(assets, directory / assets.name)
         if self.read_only:
-            return ("実行予定" if self.args.dry_run else "未設定") if missing else "済"
+            return "未設定" if missing else "済"
         sys.path.insert(0, str(directory))
         previous = sys.dont_write_bytecode
         sys.dont_write_bytecode = True
@@ -1541,7 +1458,7 @@ class Wizard:
             if path.is_file():
                 self.note(f"既存の change-watch を再利用します ({path})。")
                 return "済"
-            if path.is_symlink() or path.exists() or not self.install_watch:
+            if path.is_symlink() or path.exists():
                 raise ValueError(f"change-watch のファイルを確認してください ({path})")
             if self.windows:
                 wrapper = path.with_suffix(".cmd")
@@ -1549,12 +1466,11 @@ class Wizard:
                     raise ValueError(f"既存のランチャーを保持しました。change-watch.pyz の場所を指定してください ({wrapper})")
             require_sources(
                 "change-watch のインストーラー", (CHANGE_WATCH / "install.py",),
-                "tools/change-watch も含めて取得するか、インストール済みの change-watch があれば"
-                "確認画面の 15 でその場所を指定してください。",
+                "tools/change-watch も含めて取得してから再実行してください。",
             )
             if self.read_only:
                 self.note(f"change-watch をインストールします ({path})。")
-                return "実行予定" if self.args.dry_run else "未設定"
+                return "未設定"
             command = [str(self.python), "-B", str(CHANGE_WATCH / "install.py"),
                        "install", "--dir", str(path.parent), "--no-dags"]
             # PATH の python3 は別の版のことがある。#! に書けない空白入りや長いパスは PATH に任せる。
@@ -1570,7 +1486,7 @@ class Wizard:
             self.note(f"change-watch をインストールしました ({path})。")
             return "済"
 
-        if self.read_only or not self.install_watch:
+        if self.read_only:
             return install_or_reuse()
         with self.runner.result_export_lock(path.parent / ".setup.lock", blocking=True):
             return install_or_reuse()
@@ -1588,7 +1504,7 @@ class Wizard:
                 # 同期の登録より先にフォルダを作ると OneDrive の同期先と食い違う。
                 self.note(f"同期フォルダを確認できません ({self.sync_path})。OneDrive で同期してから再実行します。", alert=True)
                 return "手動"
-            self.note(f"仮の同期先 {self.sync_path} を使います。実際の同期先を確認画面の 3 で選んでから DAG を登録します。")
+            self.note(f"仮の同期先 {self.sync_path} を使います。実際の同期先を確認画面の {item('sync')} で選んでから DAG を登録します。")
         self.note(f"{self.sync_path} に {', '.join(SYNC_DIRS)} を用意します。")
 
         def create():
@@ -1623,7 +1539,7 @@ class Wizard:
                 self.note(f"手編集のない {path} を新しい内容に更新します。")
             elif path.exists() or path.is_symlink():
                 self.note(f"既存の {path} と差分があります。{path.name}.new などに保存します。")
-            return "実行予定" if self.args.dry_run else "未設定"
+            return "未設定"
         if not generated_matches(path, content) and self.unedited(path):
             replace_file(path, content)
             self.note(f"手編集のない {path} を新しい内容に更新しました。")
@@ -1652,7 +1568,7 @@ class Wizard:
             self.note(f"{'プラグインをコピーしました' if copied else '既存のプラグインを再利用します'} ({self.bridge})。")
         status = self.generated_file(self.config, render_change_watch(self.sync_path, state))
         if self.read_only and status == "済" and not (state.is_dir() and self.bridge.is_file()):
-            return "実行予定" if self.args.dry_run else "未設定"
+            return "未設定"
         return status
 
     def dag_setup(self) -> str:
@@ -1686,8 +1602,7 @@ class Wizard:
         elif self.make_workspace:
             self.note("ハブをワークスペースにした後、提案同期のステップと goalie-harvest.yaml を生成します。")
         else:
-            self.note("ハブがワークスペースまたは目標の場合に goalie-harvest.yaml を生成します。")
-            self.note("提案同期と harvest を使うには、ウィザードを再実行し、確認画面の 20 でハブをワークスペースにします。")
+            self.note("ハブをワークスペースにできないため、提案同期のステップと goalie-harvest.yaml は生成しません。")
         contents.update(self.intake_dags(directory))
         names = "、".join(path.name for path in contents)
         self.note("Dagu の実行アカウントから Python と同期先へアクセスできることを確認します。")
@@ -1702,19 +1617,14 @@ class Wizard:
         def create():
             directory.mkdir(parents=True, exist_ok=True)
             statuses = [self.generated_file(path, content) for path, content in contents.items()]
-            old = directory / OLD_TEAMS_DAG
-            if self.unedited(old):
-                old.unlink()
-                self.generated.pop(str(old), None)
             create_file(submitted, "{}\n")
             return "差分確認" if "差分確認" in statuses else "済"
 
-        matches = all(generated_matches(path, content) for path, content in contents.items()) \
-            and not self.unedited(directory / OLD_TEAMS_DAG)
+        matches = all(generated_matches(path, content) for path, content in contents.items())
         if self.read_only and not matches:
             for path, content in contents.items():
                 self.generated_file(path, content)
-            status = "実行予定" if self.args.dry_run else "未設定"
+            status = "未設定"
         else:
             if not self.read_only:
                 # goalie drift が同じ DAG を作り直せるように、印付けと原文の保管の設定を残す。
@@ -1736,19 +1646,19 @@ class Wizard:
         """情報インテークの取り込み（intake-adapters）・印付け（intake-mark）・原文の保管（intake-archive）の DAG。"""
         contents = {}
         raws = {}
-        for key, label, number in (("teams_raw", "Teams の生データ", 11), ("mail_raw", "メールのフォルダ", 12)):
+        for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ")):
             raw = getattr(self, key)
             if raw is None:
                 continue
             if raw.resolve().is_relative_to(self.intake_root.resolve()) or \
                     self.intake_root.resolve().is_relative_to(raw.resolve()):
                 self.note(f"{label} {raw.as_posix()} が情報インテークのルートと重なるため、取り込みません。"
-                          f"goalie の inbox の外に置き、確認画面の {number} で指定し直してください。", alert=True)
+                          f"goalie の inbox の外に置き、確認画面の {item(key)} で指定し直してください。", alert=True)
             else:
                 raws[key] = raw
         if not raws:
-            self.note("取り込みの DAG（intake-adapters.yaml）は、確認画面の 11 で Teams の生データの inbox か、"
-                      "12 でメールのフォルダを指定すると生成します。")
+            self.note(f"取り込みの DAG（intake-adapters.yaml）は、確認画面の {item('teams_raw')} で Teams の生データの inbox か、"
+                      f"{item('mail_raw')} でメールのフォルダを指定すると生成します。")
         else:
             adapters = directory / "intake-adapters.yaml"
             names = "・".join(label for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ"))
@@ -1758,16 +1668,10 @@ class Wizard:
             contents[adapters] = render_intake_adapters_dag(
                 self.hub, raws.get("teams_raw"), raws.get("mail_raw"),
                 self.goalie_path.with_name("intake_adapters.py"), self.python)
-        old = directory / OLD_TEAMS_DAG
-        if old.exists() and not self.unedited(old):
-            self.note(f"{old} は手編集があるため残します。Teams の取り込みは intake-adapters.yaml が行うので、"
-                      "二重に動かないよう Dagu から外してください。", alert=True)
-        elif old.exists():
-            self.note(f"ウィザードが作った {old} は intake-adapters.yaml にまとめたので削除します。")
         if not self.intake_me:
-            self.note("印付けの DAG（intake-mark.yaml）は、確認画面の 8 で本人の呼び名を指定すると生成します。")
+            self.note(f"印付けの DAG（intake-mark.yaml）は、確認画面の {item('intake_me')} で本人の呼び名を指定すると生成します。")
         elif not supports_proposal_sync(self.hub):
-            self.note("印付けの DAG（intake-mark.yaml）は、ハブがワークスペースまたは目標の場合に生成します。")
+            self.note("印付けの DAG（intake-mark.yaml）は、ハブがワークスペースになってから生成します。")
         else:
             mark = directory / "intake-mark.yaml"
             self.note(f"Dagu YAML {mark}（15 分ごと）。呼び名 {', '.join(self.intake_me)} への担当・期限・返信待ちを"
@@ -1776,15 +1680,14 @@ class Wizard:
                 self.hub, self.goalie_path.with_name("intake_mark.py"), self.python, self.intake_me)
         wiki = self.knowledge_wiki
         if wiki is None:
-            self.note("原文の保管の DAG（intake-archive.yaml）は、Obsidian の vault を設定すると生成します。")
             return contents
         archive = directory / "intake-archive.yaml"
         if self.intake_allow:
-            self.note(f"Dagu YAML {archive}（30 分ごと）。チャンネル {', '.join(self.intake_allow)} の原文を"
-                      f" {(wiki / 'sources').as_posix()} にスレッドごとに写します。")
+            self.note(f"Dagu YAML {archive}（30 分ごと）。チャンネル {', '.join(self.intake_allow)} の原文"
+                      f"（Teams・メール）を {(wiki / 'sources').as_posix()} にスレッドごとに写します。")
         else:
             self.note(f"Dagu YAML {archive}。写すチャンネルが未指定のため、何も写しません。"
-                      "写す場合は確認画面の 9 で指定します。")
+                      f"写す場合は確認画面の {item('intake_allow')} で指定します。")
         contents[archive] = render_intake_archive_dag(
             self.hub, wiki, self.goalie_path.with_name("intake_archive.py"), self.python, self.intake_allow)
         return contents
@@ -1797,7 +1700,6 @@ class Wizard:
             wiki = obsidian_wiki_path(vault, self.wiki_dir) if vault else None
         except ValueError:
             vault = wiki = None
-        # 出来事のフィードは Obsidian の vault がある場合だけ使う。
         self.vault = vault
         # vault の検出結果はスキルのインストールで記録する。
         del self.lines[offset:]
@@ -1815,7 +1717,7 @@ class Wizard:
         self.show_steps("Copilot", (
             f"アプリでハブフォルダ {self.hub.as_posix()} をプロジェクトとして開きます。",
             "ローカル Automation を 1 つ作り、カスタム CRON でまず 15 分間隔（*/15 * * * *）を試します。分単位の指定が通るかは実機未確認です。",
-            f"15 分間隔では待たない（0 分）、分単位の指定が通らなければ最短の 1 時間間隔で居座り（50 分）にします。今回の設定は {stay} 分です。違う場合はウィザードを再実行し、確認画面の 16 で間隔に合う待機を選びます。生成された {prompt.as_posix()} の内容をプロンプトに貼り付けます。",
+            f"15 分間隔では待たない（0 分）、分単位の指定が通らなければ最短の 1 時間間隔で居座り（50 分）にします。今回の設定は {stay} 分です。違う場合はウィザードを再実行し、確認画面の {item('stay')} で間隔に合う待機を選びます。生成された {prompt.as_posix()} の内容をプロンプトに貼り付けます。",
             f"探索ルート {', '.join(self.roots)} 配下の宛先フォルダは、Git 管理外も含めてそれぞれ一度プロジェクトとして開きます。",
             f"プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay 0 を実行し、出力で自動実行のプロンプトを置き換えます。1 時間間隔なら --stay 0 を --stay 50 に変更します。",
         ))
@@ -1855,8 +1757,6 @@ class Wizard:
             ))
         elif self.make_workspace:
             self.note("提案採否のフローの手順は、ハブをワークスペースにした後のレポートに出します。")
-        else:
-            self.note("提案採否のフローを使うには、ウィザードを再実行し、確認画面の 20 でハブをワークスペースにします。")
         self.show_steps("復路", (
             f"SharePoint `outbox/<request_id>.result.json`（ローカル `{outbox.as_posix()}`）のファイル作成をトリガーにし、並列度を 1 にします。",
             "JSON の request_id、job_id、status、report、exported_at、任意の artifacts（name、path）を解析し、ファイル名と request_id を照合します。",
@@ -1890,41 +1790,26 @@ class Wizard:
         return ready
 
     def select_obsidian_vault(self) -> Path | None:
+        """使う vault。画面での変更、渡された値、前回の値、自動検出の順。無ければ None（確認画面で選ぶ）。"""
         if self.picked.get("obsidian"):
             vault = path_for(self.picked["obsidian"])
             if vault.is_dir():
                 return vault
             self.note(f"Obsidian vault が見つかりません ({vault})。", alert=True)
             del self.picked["obsidian"]
-        if "obsidian" in self.picked:
-            self.note("Obsidian を使わず、未設定のスキルにはフォルダストアを使います。")
-            return None
-        if self.args.no_obsidian:
-            self.note("Obsidian の自動検出は無効です。")
-            return None
         if self.args.obsidian_vault is not None:
             vault = path_for(self.args.obsidian_vault)
             if not vault.is_dir():
                 raise ValueError(f"指定された Obsidian vault が見つかりません ({vault})")
             return vault
         saved = self.settings.get("obsidian")
-        if saved == "":
-            self.note("前回の選択に従い Obsidian を使いません。使う場合は確認画面の 5 で vault を選びます。")
-            return None
-        if isinstance(saved, str) and path_for(saved).is_dir():
+        if isinstance(saved, str) and saved and path_for(saved).is_dir():
             return path_for(saved)
         vaults = detect_obsidian_vaults(obsidian_settings_path(self.home))
-        if not vaults:
-            self.note("Obsidian vault が見つかりませんでした。未設定のスキルにはフォルダストアを使います。")
-            self.note("後から再実行して確認画面の 5 で vault を選ぶと、vault の設定を追加できます。"
-                      "既存の backend=folder は保持するため、切り替える場合は対象スキルの backend 設定を見直してください。")
-            return None
         for index, (vault, opened) in enumerate(vaults, 1):
             self.note(f"検出した Obsidian vault {index}. {vault}{'（開いている）' if opened else ''}")
-        if not (self.confirming or self.read_only or self.args.yes):
-            self.note("標準入力が端末ではないため、自動検出した Obsidian vault への接続を見送ります。")
-            self.note("端末でウィザードを再実行し、確認画面の 5 で vault を選ぶと接続設定を追加できます。"
-                      "既存の backend=folder は保持するため、切り替える場合は対象スキルの backend 設定を見直してください。")
+        if not vaults:
+            self.note(f"Obsidian vault が見つかりませんでした。確認画面の {item('obsidian')} で vault のパスを入力します。")
             return None
         return next((vault for vault, opened in vaults if opened), vaults[0][0])
 
@@ -1971,32 +1856,31 @@ class Wizard:
                 self.note(f"{path} を読み込めないため保持します ({error})。", alert=True)
                 return "要確認"
             ready = True
-            if "obsidian-use" in defaults:
-                configs = data["skill_configs"]
-                obsidian = configs["obsidian-use"]
-                if not all(isinstance(obsidian[key], str) and obsidian[key].strip()
-                           for key in ("vault", "wiki_dir")):
-                    raise ValueError(f"{path} の obsidian-use.vault と wiki_dir を確認してください")
-                vault = path_for(obsidian["vault"])
-                if not vault.is_dir():
-                    raise ValueError(f"{path} の Obsidian vault が見つかりません ({vault})")
-                wiki = obsidian_wiki_path(vault, obsidian["wiki_dir"])
-                self.note(f"{path} の Obsidian 接続先 {vault}、書き込み先フォルダ {wiki}。")
-                folders = [wiki, *(wiki / name for name in WIKI_DIRS)]
-                use_local_store = False
-                for name in ("ltm-use", "wiki-use"):
-                    config = configs[name]
-                    if config.get("backend") == "folder":
-                        self.note(f"{path} の {name} は既存のフォルダストア設定を保持します"
-                                  f"（backend=folder、書き込み先フォルダ {config['store_root']}）。")
-                        use_local_store |= config["store_root"] == defaults[name]["store_root"]
-                if use_local_store:
-                    folders.extend(Path(defaults["ltm-use"]["store_root"]) / name for name in WIKI_DIRS)
-                for folder in folders:
-                    present = check_skill_directory(folder) if preview else self.skill_directory(folder)
-                    ready = present and ready
+            configs = data["skill_configs"]
+            obsidian = configs["obsidian-use"]
+            if not all(isinstance(obsidian[key], str) and obsidian[key].strip()
+                       for key in ("vault", "wiki_dir")):
+                raise ValueError(f"{path} の obsidian-use.vault と wiki_dir を確認してください")
+            vault = path_for(obsidian["vault"])
+            if not vault.is_dir():
+                raise ValueError(f"{path} の Obsidian vault が見つかりません ({vault})")
+            wiki = obsidian_wiki_path(vault, obsidian["wiki_dir"])
+            self.note(f"{path} の Obsidian 接続先 {vault}、書き込み先フォルダ {wiki}。")
+            folders = [wiki, *(wiki / name for name in WIKI_DIRS)]
+            use_local_store = False
+            for name in ("ltm-use", "wiki-use"):
+                config = configs[name]
+                if config.get("backend") == "folder":
+                    self.note(f"{path} の {name} は既存のフォルダストア設定を保持します"
+                              f"（backend=folder、書き込み先フォルダ {config['store_root']}）。")
+                    use_local_store |= config["store_root"] == defaults[name]["store_root"]
+            if use_local_store:
+                folders.extend(Path(defaults["ltm-use"]["store_root"]) / name for name in WIKI_DIRS)
+            for folder in folders:
+                present = check_skill_directory(folder) if preview else self.skill_directory(folder)
+                ready = present and ready
             if preview and (changed or not ready):
-                return "未設定" if self.args.check else "実行予定"
+                return "未設定"
             if changed:
                 self.runner.write_export_json(path, data)
         return "済"
@@ -2005,37 +1889,33 @@ class Wizard:
         source = REPO / ".github/skills"
         knowledge = self.root / "knowledge"
         vault = self.select_obsidian_vault()
+        if vault is None:
+            raise ValueError("Obsidian の vault を選んでください")
         preview = self.read_only
-        skills = PERSONAL_SKILLS
+        skills = (*PERSONAL_SKILLS, "obsidian-use")
+        wiki_dir = self.wiki_dir
+        wiki = obsidian_wiki_path(vault, wiki_dir)
+        if not preview:
+            # 原文の保管の DAG と再実行が同じ Wiki フォルダを使えるように残す。
+            self.settings["obsidian_wiki_dir"] = wiki_dir
+        self.note(f"選んだ Obsidian 接続先{'（予定）' if preview else ''} {vault}。"
+                  f"新規設定の書き込み先フォルダ {wiki}。")
+        self.note("agent/ にフィード、提案、依頼、スレッドを用意します。同期対象外のローカル Vault を選び、機密は書かないでください。")
+        self.note(".obsidian/ 配下に QuickAdd・Templater・ホットキー・プロパティ型・ブックマークの設定を"
+                  "既存設定を優先して補います。未導入のプラグイン分はスキップします。")
+        if not preview:
+            import obsidian_frontend
+            result = obsidian_frontend.install(self.hub, vault)
+            self.note("Obsidian 雛形の更新（古い内容は .bak に退避） " + ("、".join(result["updated"]) or "なし"))
+            self.note("Obsidian 設定の追加 " + ("、".join(result["written"]) or "なし"))
+            self.note("Obsidian 設定のスキップ " + ("、".join(result["skipped"]) or "なし"))
+        # store_root は、既存の backend=folder の設定を保持するときに使う。
         defaults = {
             "persona-use": {"persona_home": str(knowledge / "persona")},
-            "ltm-use": {"backend": "folder", "store_root": str(knowledge)},
-            "wiki-use": {"backend": "folder", "store_root": str(knowledge)},
+            "ltm-use": {"backend": "obsidian", "store_root": str(knowledge)},
+            "wiki-use": {"backend": "obsidian", "store_root": str(knowledge)},
+            "obsidian-use": {"vault": str(vault), "vault_name": vault.name, "wiki_dir": wiki_dir},
         }
-        if vault is not None:
-            wiki_dir = self.wiki_dir
-            wiki = obsidian_wiki_path(vault, wiki_dir)
-            if not preview:
-                # 原文の保管の DAG と再実行が同じ Wiki フォルダを使えるように残す。
-                self.settings["obsidian_wiki_dir"] = wiki_dir
-            self.note(f"選んだ Obsidian 接続先{'（予定）' if preview else ''} {vault}。"
-                      f"新規設定の書き込み先フォルダ {wiki}。")
-            self.note("agent/ にフィード、提案、依頼、スレッドを用意します。同期対象外のローカル Vault を選び、機密は書かないでください。")
-            self.note(".obsidian/ 配下に QuickAdd・Templater・ホットキー・プロパティ型・ブックマークの設定を"
-                      "既存設定を優先して補います。未導入のプラグイン分はスキップします。")
-            if not preview:
-                import obsidian_frontend
-                result = obsidian_frontend.install(self.hub, vault)
-                self.note("Obsidian 雛形の更新（古い内容は .bak に退避） " + ("、".join(result["updated"]) or "なし"))
-                self.note("Obsidian 設定の追加 " + ("、".join(result["written"]) or "なし"))
-                self.note("Obsidian 設定のスキップ " + ("、".join(result["skipped"]) or "なし"))
-            defaults["obsidian-use"] = {"vault": str(vault), "vault_name": vault.name, "wiki_dir": wiki_dir}
-            for name in ("ltm-use", "wiki-use"):
-                defaults[name]["backend"] = "obsidian"
-            skills += ("obsidian-use",)
-        else:
-            self.note(f"フォルダストアの書き込み先フォルダ {knowledge.as_posix()}。")
-            self.note(f"フォルダストアの既定索引は正本の外です。ltm-use は {knowledge.with_name('knowledge.ltm-index')}、知識ストア CLI は {knowledge.with_name('knowledge.knowledge-index')} を使います。")
         agents = (self.home / ".copilot", self.home / ".kiro")
         require_sources(
             "個人用スキルのコピー元", [source / name for name in skills],
@@ -2049,9 +1929,6 @@ class Wizard:
             self.note(f"{agent / 'skill-registry.json'} にナレッジ設定の不足分を補います。")
         ready = self.skill_directory(knowledge)
         ready = self.skill_directory(persona) and ready
-        if vault is None:
-            for name in WIKI_DIRS:
-                ready = self.skill_directory(knowledge / name) and ready
         registry_statuses = []
         for agent in agents:
             self.skill_directory(agent)
@@ -2063,7 +1940,7 @@ class Wizard:
         if "要確認" in registry_statuses:
             return "要確認"
         if self.read_only and (not ready or any(status != "済" for status in registry_statuses)):
-            return "実行予定" if self.args.dry_run else "未設定"
+            return "未設定"
         return "済"
 
     def routine_policy(self, folder: Path) -> dict:
@@ -2117,13 +1994,12 @@ class Wizard:
     def save_choices(self) -> None:
         """確認画面で選んだ「使わない」も含めて、次回の既定値に残す。"""
         if self.routine_folder is None:
-            self.note("業務係を使う場合は、端末で実行して確認画面の 6 で選びます。")
+            self.note(f"業務係を使う場合は、確認画面の {item('routines')} で選びます。")
         if "routines" in self.picked and self.picked["routines"] is None:
             self.settings.pop("routines", None)
             self.completed.pop("routines", None)
-        if "obsidian" in self.picked:
-            vault = self.picked["obsidian"]
-            self.settings["obsidian"] = str(path_for(vault)) if vault else ""
+        if self.picked.get("obsidian"):
+            self.settings["obsidian"] = str(path_for(self.picked["obsidian"]))
         if self.picked:
             self.save_state()
 
@@ -2188,7 +2064,7 @@ class Wizard:
 
     @property
     def discipline_install(self) -> Path:
-        return discipline_install_dir(self.root, self.goalie_path, self.install_goalie)
+        return discipline_install_dir(self.root)
 
     def discipline(self) -> str:
         install = self.discipline_install
@@ -2265,7 +2141,7 @@ class Wizard:
         self.note(f'生成物との差分は {drift_command} drift --dir "{self.hub}"、設定一式の控えは {command} backup --dir "{self.hub}" で確認・作成します。')
         self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} status-page --dir "{self.hub}" で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
         index_path = self.box / "routing-index.json"
-        if self.args.dry_run:
+        if self.read_only:
             self.note("route-sync を再実行し、索引の conflicts を確認します。")
         if not self.read_only:
             if index_path.is_symlink() or (self.box / "targets.json").is_symlink():
@@ -2299,7 +2175,7 @@ class Wizard:
             if not target:
                 self.note("利用できる result モードの宛先がないため、ダミー依頼は投入しませんでした。", alert=True)
                 self.note(f'宛先を登録するには {command} job target add --dir "{self.hub}" --to "<既存の宛先フォルダの絶対パス>" --name test-target を実行します。')
-                self.note(f'{self.box / "targets.json"} の targets.test-target に "mode": "result" を追加し、ウィザードを再実行して確認画面の 18 で「置く」を選びます。')
+                self.note(f'{self.box / "targets.json"} の targets.test-target に "mode": "result" を追加し、ウィザードを再実行して確認画面の {item("test_request")} で「置く」を選びます。')
                 return status
             request_id = "setup-wizard-test"
             request = self.sync / "inbox" / f"{request_id}.json"
@@ -2317,13 +2193,13 @@ class Wizard:
             ))
         else:
             self.note("同期 inbox にダミー依頼を置く場合は、テスト用のチーム・チャンネルへの返信を無効にしてから、"
-                      "端末でウィザードを再実行し、確認画面の 3 で同期先、19 で「置く」を選びます。")
+                      f"ウィザードを再実行し、確認画面の {item('sync')} で同期先、{item('test_request')} で「置く」を選びます。")
         return status
 
     def diagnose(self) -> str:
         if self.read_only:
             self.note("設定後に goalie doctor と goalie e2e を実行します。")
-            return "実行予定" if self.args.dry_run else "未設定"
+            return "未設定"
         result = self.run_goalie("doctor", "--dir", str(self.hub))
         lines = result.stdout.splitlines()
         problems = [line for line in lines if line.startswith("異常 ")]
@@ -2353,6 +2229,10 @@ class Wizard:
         else:
             self.resolve_settings()
         self.resolve_knowledge_wiki()
+        if self.vault is None:
+            print(f"Obsidian の vault が必要です。確認画面の {item('obsidian')} で選んでから設定します。"
+                  "ファイルは変更していません。", file=sys.stderr)
+            return 1
         self.roots = [str(self.root)]
         self.step("1. 前提チェック", self.prerequisites)
         if self.failed and not self.read_only:
@@ -2366,18 +2246,16 @@ class Wizard:
         if not self.read_only:
             # DAG と作法フックに埋め込む Python。drift が同じ内容を再現するために記録する。
             self.settings["python"] = str(self.python)
-            for key, path, install in (
-                ("goalie_path", self.goalie_path, self.install_goalie),
-                ("change_watch_path", self.change_watch, self.install_watch),
-            ):
+            for key, path in (("goalie_path", self.goalie_path), ("change_watch_path", self.change_watch)):
                 self.settings[key] = str(path)
-                self.settings[f"{key}_mode"] = "install" if install else "existing"
+                # 以前の「既存を使う」の記録は使わない。
+                self.settings.pop(f"{key}_mode", None)
         self.step("4. ハブフォルダ", self.hub_setup)
         if not self.read_only and self.completed.get("hub") == str(self.hub):
             try:
                 remember_hub(self.home, self.hub)
             except (OSError, ValueError) as error:
-                self.note(f"前回のハブを覚えられませんでした（次回は確認画面の 2 で選びます）: {error}", alert=True)
+                self.note(f"前回のハブを覚えられませんでした（次回は確認画面の {item('hub')} で選びます）: {error}", alert=True)
         self.save_choices()
         self.step("5. 探索ルートと振り先", self.routes)
         self.step("6. 同期フォルダ", self.sync_setup)
@@ -2448,19 +2326,23 @@ def restore(options: Options) -> int:
         return 2
     import personal_ops
 
-    read_only = options.check or options.dry_run
     return personal_ops.restore_backup(
         path_for(archive), path_for(hub),
-        confirm=input if asking and not read_only else None,
-        dry_run=read_only,
+        confirm=input if asking and not options.check else None,
+        dry_run=options.check,
     )
 
 
 def start(options: Options | None = None) -> int:
-    """起動直後に何をするかを聞き、選んだ処理を進める。端末でなければ渡された値のまま設定する。"""
+    """起動直後に何をするかを聞き、選んだ処理を進める。端末で起動する。
+
+    options はテストなどの呼び出し側が、対話なしで値を渡すためにだけ使う。
+    """
     options = options if options is not None else Options()
-    chosen = options.check or options.dry_run or options.restore is not None or options.yes
-    if not chosen and interactive():
+    if not (options.check or options.restore is not None or options.yes):
+        if not interactive():
+            print("setup_wizard.py は端末で起動してください（質問に答えて設定します）。", file=sys.stderr)
+            return 2
         mode = choose_mode()
         if mode is None:
             print("中止しました。ファイルは変更していません。")
@@ -2468,8 +2350,7 @@ def start(options: Options | None = None) -> int:
         print()
         if mode == "restore":
             return restore(options)
-        if mode != "setup":
-            options = replaced(options, **{mode: True})
+        options = replaced(options, check=mode == "check")
     if options.restore is not None:
         return restore(options)
     return Wizard(options).run()
