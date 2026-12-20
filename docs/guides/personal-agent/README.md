@@ -53,7 +53,7 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、確認画面の 17 で「置く」を選ぶと同期 inbox に置きます。
-Dagu YAML の雛形は `tools/goalie/dags/` の `agent-cycle.example.yaml`、`goalie-harvest.example.yaml`、`intake-mark.example.yaml`、`intake-archive.example.yaml`、`intake-adapters.example.yaml` で、ウィザードはここから生成します。
+Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。取り込み・印付け・原文の保管・朝の候補収集（harvest）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml` は、手編集が無ければウィザードが消します。
 change-watch、作法フック（hookpack）、個人用スキルはリポジトリ内の各ツールからコピーします。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
 検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。
@@ -69,15 +69,15 @@ Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定�
 書き込み先は既定で vault 内の `llm-wiki/` です。確認画面の 16 で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `<設定ルート>/knowledge/persona` です。
 既存の設定値は保持するため、`backend=folder` が設定済みのスキルを切り替える場合は、各レジストリの対象スキルで `backend` を `obsidian` に変更します。
 
-提案同期のステップは、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に生成します。
+提案の同期と harvest は、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に動きます（`goalie run` がハブを見て決めます）。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
 ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
 情報インテークの保存先は確認画面の 7 で指定できます。ウィザードはルートだけを作成します。
-確認画面の 8 で本人の呼び名（Teams の表示名・メンション名など）を指定すると、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)の `intake-mark.yaml`（15 分ごと）を生成し、ハブの `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にします。呼び名を指定しなければ、どちらも行いません。ハブがワークスペースまたは目標で、`policy.json` がある場合に限ります。
-[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)の `intake-archive.yaml`（30 分ごと）を生成します。写し先は vault 内の Wiki フォルダ（既定 `llm-wiki/`、確認画面の 16 で変更）です。写すチャンネルは確認画面の 9 で指定し、指定しなければ何も写しません。Teams（`teams/...`）とメール（`mail/...`）のどちらのチャンネルも挙げられます。
-Teams の生データの inbox を確認画面の 11 で、Outlook のメールをテキストで置いたフォルダを 12 で指定すると（どちらも goalie の inbox の外）、[Teams](../../../tools/goalie/README.md#teams-のアダプタ)と[メール](../../../tools/goalie/README.md#メールのアダプタ)を 1 本で取り込む `intake-adapters.yaml`（5 分ごと）を生成します。元のファイルは読むだけで書き換えません。以前のウィザードが作った `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外して消してください（ウィザードはもう消しません）。
+確認画面の 8 で本人の呼び名（Teams の表示名・メンション名など）を指定すると、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)を取り込みの段（5 分ごと）で動かし、ハブの `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にします。呼び名を指定しなければ、どちらも行いません。ハブがワークスペースまたは目標で、`policy.json` がある場合に限ります。
+[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)も取り込みの段で動かします。写し先は vault 内の Wiki フォルダ（既定 `llm-wiki/`、確認画面の 16 で変更）です。写すチャンネルは確認画面の 9 で指定し、指定しなければ何も写しません。Teams（`teams/...`）とメール（`mail/...`）のどちらのチャンネルも挙げられます。
+Teams の生データの inbox を確認画面の 11 で、Outlook のメールをテキストで置いたフォルダを 12 で指定すると（どちらも goalie の inbox の外）、[Teams](../../../tools/goalie/README.md#teams-のアダプタ)と[メール](../../../tools/goalie/README.md#メールのアダプタ)を取り込みの段（5 分ごと）でまとめて取り込みます。元のファイルは読むだけで書き換えません。以前のウィザードが作った `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外して消してください（ウィザードはもう消しません）。
 確認画面の 8 と 9 はカンマ区切りで入力し、`0` で空にします。入力した値は次回も使います。
-確認画面の 10 で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`0` は使いません。前回の選択がなければ `1`（使う）です。以前の「比べる」（`compare`）は「使う」として扱います。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` では `discovery.enabled` と `info_intake.enabled` も `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の依頼の巡回（`agent-cycle.yaml` の obsidian ステップ）が作り、選んだ出来事の下書きはハブの Copilot 自動実行が書くため、ほかに足す DAG はありません。
+確認画面の 10 で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`0` は使いません。前回の選択がなければ `1`（使う）です。以前の「比べる」（`compare`）は「使う」として扱います。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` では `discovery.enabled` と `info_intake.enabled` も `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の `goalie run` の vault の段が作り、選んだ出来事の下書きはハブの Copilot 自動実行が書くため、ほかに足す DAG はありません。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
@@ -175,9 +175,9 @@ C:/Users/you/Example Org/Muse/
 
 - ブリッジの [change-watch 設定例](../../../tools/change-watch/agents/teams-sharepoint-bridge-agent/change-watch.yaml.example) をコピーする。直結方式では `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同期 inbox にそろえ、`settle_sec: 10` を初期値にする。フェッチャ方式はローカル受信フォルダと `settle_sec: 0` を使う。両方式とも `hash: true` と DAG の `--watch sha256` で再コピー時の同一内容を識別する。source は `teams-requests`、consumer は `bridge` にそろえる。
 - ハブの `.copilot-jobs/targets.json` をブリッジと goalie で共有する。Dagu の `TEAMS_BRIDGE_GOALIE_JOB` に `goalie.py` の絶対パス、`TEAMS_BRIDGE_LEDGER` に `submitted.json` の絶対パスを入れる。初回だけ台帳が存在しなければ `{}` を書く。提出後はブリッジが依頼 ID と job ID、受け箱のハブなどを記録する。無効な依頼は DAG の `--log` が指す `invalid.jsonl` で調べる。
-- [DAG 例](../../../tools/goalie/dags/agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit`、`export-results` の `--ledger` は同じ `TEAMS_BRIDGE_LEDGER` を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同じ受信フォルダにそろえる。
-- Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`export-results`、`export-proposals`、`import-proposal-decisions`、`goalie-cycle` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。Windows では `export-results` の `--artifact-root` も、事前に作成した成果物フォルダの絶対パスに置換する。
-- 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。独立した `export-results` は受付結果にかかわらず確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。独立した `goalie-cycle` は初期化済みのワークスペース向けで、受け箱だけ使う場合はそのステップを外せる。`agent-cycle.yaml` が毎分呼び出すのは change-watch、`goalie job export-results`、`goalie proposals export` / `import-decisions`、`goalie cycle` で、`goalie harvest` は含まない。
+- [DAG 例](../../../tools/goalie/dags/agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit` の `--ledger` と `.goalie/config/goalie.json` の `run.ledger` は同じ提出台帳を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同じ受信フォルダにそろえる。
+- Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`agent-cycle.yaml` の `run` と `agent-batch.yaml` の `batch` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。Windows では `.goalie/config/goalie.json` の `run.artifact_root` も、事前に作成した成果物フォルダの絶対パスにする。
+- 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。受付から独立した `run` は、受付の結果にかかわらず [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run) の毎分の段（vault import → proposals → cycle → jobs → vault export）を動かし、確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。cycle の段は初期化済みのワークスペースでだけ動く。取り込みと harvest は、別の DAG の `agent-batch.yaml` が毎分 `goalie batch` を呼び、番が来たものを 1 件ずつ動かす。
 
 ## goalie と Copilot
 
@@ -206,7 +206,7 @@ python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report
 
 ワークスペースを使う場合は `python goalie.py init --dir C:/work/hub --name Muse --workspace` で初期化する。`policy.json` の `actions` と `commands` で許可する操作、承認の要否、タイムアウトを決める。`quiet_hours` と `wake_per_day` は起動頻度、`done_check` は完了検査に使う。`work add` は継続管理する仕事を登録し、`cycle` が評価・巡回する。Teams の提出台帳と結び付いた受け箱の結果は `job export-results` が扱う。
 
-DAG 例は毎分の受付・回収を意図し、`goalie-cycle` のタイムアウトは 45 秒。Copilot の結果待ちや承認済みコマンドで巡回が長引く場合は、このステップを外し、[ワークスペース巡回用 DAG 例](../../../tools/goalie/dags/goalie-cycle.example.yaml) を別に置く。
+DAG 例は毎分の受付・回収を意図し、`run` のタイムアウトは 600 秒。cycle の段が長引くと次の分の受付は遅れないが、結果の回収は次の `run` まで待つ。
 
 ## 工程ごとの実行先切替（設計）
 
@@ -244,17 +244,17 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 `routines.sources` / `routines.skills_dirs` は、必要に応じて人が索引から `policy.json` に写す。ルーティングの同期が更新する設定と索引は、ハブの振り先表とルーティング索引に限る。権限、スキルの書き込み先、承認・自動実行・公開設定、許可リスト、トークン、hooks、Discovery collectors、Dagu 引数や backend 設定は人が管理する。
 
-[毎分の Dagu 例](../../../tools/goalie/dags/agent-cycle.example.yaml) では `route-sync` を `submit` と `record-invalid` の後に実行する。同期が失敗した回も、受付の `commit` と結果回収はそれぞれの依存関係に従って進む。同期の失敗は Dagu の履歴で確認できる。
+[毎分の Dagu 例](../../../tools/goalie/dags/agent-cycle.example.yaml) では `goalie run` の jobs の段が `job route-sync` を実行する。同期が失敗した回も、受付の `commit` と結果回収は進む。同期の失敗は Dagu のログの `run: jobs 失敗` で確認できる。
 
 ## 自律的な発見・提案と成果物
 
-既存の goalie Discovery を使い、`agent-cycle.yaml` とは別の Dagu DAG から `harvest` を起動して、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。収集の定期実行には、例では毎朝実行する [harvest の DAG 例](../../../tools/goalie/dags/goalie-harvest.example.yaml) を使う。
+既存の goalie Discovery を使い、`agent-batch.yaml` の `goalie batch` が番を決めて（既定は毎朝 8 時、目標ごと）`harvest` を起動し、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。番の規則は `.goalie/config/goalie.json` の `schedule.harvest` で変える（[`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）。
 
 運用記録も集める場合は、`policy.json` の `discovery.collectors.operations` を有効にし、`paths` にハブや対象ワークスペースを指定する。提案の事前チェックを使う場合は `discovery.check.enabled` を有効にし、受け箱のエンジン設定で提案評価に Kiro を割り当てる。回数・予算割合・待ち時間は goalie の設定表を参照。 [goalie の Discovery 設定](../../../tools/goalie/README.md)
 
 目標の `policy.json` の `discovery` で収集元と評価を有効にし、`proposals_per_day` で目標ごとの 1 日の提案受付数を制限する。`auto_execute` は `readonly` や `small/local-write` に自動承認を限定し、`require_approval` を優先する。人が確認する提案は `proposals list` / `show` で確認し、`proposals approve` / `reject` で理由とともに採否を記録する。承認済みの提案は goalie の仕事に登録し、実行先のポリシーと完了検査を適用する。採否と登録した仕事の実行結果は提案元の `.goalie/discovery/history.jsonl` に戻す。
 
-毎分の Dagu 例では `export-proposals` が承認待ちの提案を同期 outbox に出力し、`import-proposal-decisions` が実在する同期 inbox から採否を取り込む。採否用の同期 inbox は依頼用 inbox と分けて事前に作る。承認済み提案は、取り込み後に実行される `goalie cycle` で仕事に登録される。同じ分の DAG で巡回が先に終わっていた場合は翌分に登録される。取り込み済みの採否 JSON は削除されず、再実行時はスキップされるため、必要に応じて定期的に退避する。ファイル形式とエラー時の集計は [goalie の proposals の説明](../../../tools/goalie/README.md#収集と採否) を参照する。
+毎分の `goalie run` の proposals の段が、承認待ちの提案を同期 outbox に出力し、実在する同期 inbox から採否を取り込む。採否用の同期 inbox は依頼用 inbox と分けて事前に作る。承認済み提案は、取り込み後に実行される `goalie cycle` で仕事に登録される。同じ分の DAG で巡回が先に終わっていた場合は翌分に登録される。取り込み済みの採否 JSON は削除されず、再実行時はスキップされるため、必要に応じて定期的に退避する。ファイル形式とエラー時の集計は [goalie の proposals の説明](../../../tools/goalie/README.md#収集と採否) を参照する。
 
 ### Power Automate で提案の採否を返す
 
@@ -364,7 +364,7 @@ Copilot アプリの自動実行の登録・有効化・実行履歴、Dagu の�
 
 ### 詰まり検知の運用通知
 
-[毎分の Dagu 例](../../../tools/goalie/dags/agent-cycle.example.yaml) の `detect-stuck` は、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は DAG の `--threshold-sec` で変更できる。
+毎分の `goalie run` の jobs の段が `job detect-stuck` で、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は `.goalie/config/goalie.json` の `run.stuck_threshold_sec` で変更できる。
 
 ```sh
 python -B tools/goalie/goalie.py job detect-stuck --dir "<ハブ>" --outbox "<同期先>/outbox" --threshold-sec 3600

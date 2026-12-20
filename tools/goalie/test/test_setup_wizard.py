@@ -133,8 +133,14 @@ class SetupWizardTests(unittest.TestCase):
         for name in ("get", "check", "submit", "record-invalid", "commit"):
             self.assertEqual(steps[name]["command"], python.as_posix())
             self.assertEqual(steps[name]["args"][0], pyz.as_posix())
-        self.assertEqual(steps["route-sync"]["command"], python.as_posix())
+        self.assertEqual(steps["run"]["command"], python.as_posix())
+        self.assertNotIn("worker", steps)
         self.assertEqual(dag["env"][0]["TEAMS_BRIDGE_GOALIE_JOB"], goalie.as_posix())
+        batch = yaml.safe_load(setup_wizard.render_batch_dag(self.hub, goalie, python))
+        self.assertEqual(batch["steps"][0]["with"]["command"], python.as_posix())
+        self.assertEqual(batch["steps"][0]["with"]["args"], ["${TEAMS_BRIDGE_GOALIE_JOB}", "batch", "--dir",
+                                                              self.hub.as_posix()])
+        self.assertEqual(batch["env"][0]["TEAMS_BRIDGE_GOALIE_JOB"], goalie.as_posix())
 
     def test_root_defaults_install_a_working_binary_and_local_config(self):
         root = self.root / "作業 with space"
@@ -302,8 +308,8 @@ class SetupWizardTests(unittest.TestCase):
             self.assertNotIn(key, settings)
         # 以前の「ワークスペースにしない」も使わない。
         self.assertTrue(setup_wizard.is_workspace(self.hub))
-        harvest = yaml.safe_load(self.harvest.read_text(encoding="utf-8"))
-        self.assertEqual(harvest["steps"][0]["with"]["args"][0], goalie.as_posix())
+        dag = yaml.safe_load(self.dag.read_text(encoding="utf-8"))
+        self.assertEqual(dag["env"][0]["TEAMS_BRIDGE_GOALIE_JOB"], goalie.as_posix())
 
     def test_crlf_dag_is_recognized_and_reused(self):
         self.invoke("--yes")
@@ -332,17 +338,14 @@ class SetupWizardTests(unittest.TestCase):
                     state.write_text(content, encoding="utf-8")
                 if is_workspace:
                     workspace.touch()
+                # DAG はハブの種類によらず同じ。どの段を動かすかは goalie run がハブと設定を見て決める。
                 dag = setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)
-                self.assertIn("name: export-results", dag)
-                self.assertEqual("name: export-proposals" in dag, proposals)
-                self.assertEqual("name: import-proposal-decisions" in dag, proposals)
-                self.assertEqual("name: goalie-cycle" in dag, is_workspace)
-                if proposals:
-                    steps = {step["name"]: step for step in yaml.safe_load(dag)["steps"]}
-                    for name, folder in (("export-proposals", "outbox"),
-                                         ("import-proposal-decisions", "proposal-inbox")):
-                        self.assertNotIn("depends", steps[name])
-                        self.assertEqual(steps[name]["with"]["args"][-1], (self.sync / folder).as_posix())
+                names = [step["name"] for step in yaml.safe_load(dag)["steps"]]
+                self.assertEqual(names[-1], "run")
+                config = json.loads(setup_wizard.render_goalie_config(self.hub, self.sync, self.root))
+                self.assertEqual("harvest" in config, proposals)
+                self.assertEqual(config["run"]["outbox"], (self.sync / "outbox").as_posix())
+                self.assertEqual(config["run"]["proposal_inbox"], (self.sync / "proposal-inbox").as_posix())
                 output = self.invoke("--check")
                 self.assertEqual(("ハブをワークスペースにできない" in output
                                   or "ハブをワークスペースにした後" in output), not proposals)
@@ -350,53 +353,35 @@ class SetupWizardTests(unittest.TestCase):
                 self.assertEqual("毎朝 8 時" in output, proposals)
                 self.assertFalse(self.harvest.exists())
 
-    def test_harvest_generation_and_replay_preserve_manual_dag(self):
-        directory = self.root / "custom dags"
-        harvest = directory / self.harvest.name
-        draft = directory / (harvest.name + ".new")
-        options = ("--dagu-dir", str(directory))
-        subprocess.run(
-            [sys.executable, "-B", str(setup_wizard.GOALIE), "init", "--dir", str(self.hub), "--name", "hub",
-             "--workspace"],
-            check=True, capture_output=True,
-        )
-        policy = self.hub / "policy.json"
-        settings = json.loads(policy.read_text(encoding="utf-8"))
-        settings["discovery"] = {"enabled": True}
-        policy.write_text(json.dumps(settings), encoding="utf-8")
-        self.invoke("--yes", *options)
-        self.assertTrue((directory / self.dag.name).is_file())
-        original = harvest.read_bytes()
-        dag = yaml.safe_load(original)
-        command = dag["steps"][0]["with"]
-        [goalie_path, action, directory_flag, _] = command["args"]
-        subprocess.run(
-            [command["command"], "-B", goalie_path, action, directory_flag, dag["env"][0]["GOAL"]],
-            check=True, capture_output=True,
-        )
-        self.assertTrue((self.hub / ".goalie/discovery/coverage.json").is_file())
-        self.assertIn("Dagu 設定（済）", self.invoke("--check", *options))
-        harvest.write_bytes(b"manual DAG\n")
-        before = self.snapshot()
-        for mode in ("--check",):
-            output = self.invoke(mode, *options)
-            self.assertIn(f"{harvest.name}.new", output)
-            self.assertEqual(self.snapshot(), before)
-        self.assertIn("Dagu 設定（差分確認）", self.invoke("--yes", *options))
-        self.assertEqual(harvest.read_bytes(), b"manual DAG\n")
-        self.assertEqual(draft.read_bytes(), original)
-        self.invoke("--yes", *options)
-        self.assertEqual(set(directory.glob("goalie-harvest.yaml*")), {harvest, draft})
+    def test_old_dags_are_removed_unless_edited(self):
+        self.invoke("--yes")
+        old, edited = self.dag.with_name("intake-mark.yaml"), self.harvest
+        old.write_text("x: 1\n", encoding="utf-8")
+        edited.write_text("y: 1\n", encoding="utf-8")
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["generated"][str(old)] = setup_wizard.content_digest("x: 1\n")
+        self.state.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        output = self.invoke("--check")
+        self.assertIn(f"手編集のない {old} を消します", output)
+        self.assertTrue(old.exists())
+        output = self.invoke("--yes")
+        self.assertFalse(old.exists())
+        self.assertTrue(edited.exists())
+        self.assertIn(f"{edited} は手編集があるため残します", output)
+        self.assertNotIn(str(old), json.loads(self.state.read_text(encoding="utf-8"))["generated"])
 
-    def test_dag_rejects_missing_proposal_sync_marker(self):
-        name = "agent-cycle.example.yaml"
-        template = (setup_wizard.DAG_TEMPLATES / name).read_text(encoding="utf-8")
-        (self.root / name).write_text(
-            template.replace("提案同期は独立ステップ", "提案同期のステップ"), encoding="utf-8"
-        )
-        with patch.object(setup_wizard, "DAG_TEMPLATES", self.root):
-            with self.assertRaisesRegex(ValueError, "提案同期マーカーがありません"):
-                setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)
+    def test_dag_rejects_templates_without_their_steps(self):
+        for name, step, render in (
+                ("agent-cycle.example.yaml", "run",
+                 lambda: setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)),
+                ("agent-batch.example.yaml", "batch", lambda: setup_wizard.render_batch_dag(self.hub))):
+            with self.subTest(name=name):
+                template = (setup_wizard.DAG_TEMPLATES / name).read_text(encoding="utf-8")
+                (self.root / name).write_text(template.replace(f"  - name: {step}\n", "  - name: other\n"),
+                                              encoding="utf-8")
+                with patch.object(setup_wizard, "DAG_TEMPLATES", self.root):
+                    with self.assertRaisesRegex(ValueError, f"{step} ステップがありません"):
+                        render()
 
     def test_dag_template_lives_in_goalie_folder(self):
         template = setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml"
@@ -411,8 +396,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertNotIn("/home/you", rendered)
         self.assertNotIn("C:/work", rendered)
         names = [step["name"] for step in yaml.safe_load(rendered)["steps"]]
-        self.assertIn("export-results", names)
-        self.assertIn("detect-stuck", names)
+        self.assertIn("run", names)
+        self.assertNotIn("worker", names)
+        self.assertNotIn("export-results", names)
 
     def test_wizard_sources_do_not_reference_docs(self):
         # 文字列リテラル（f 文字列の地の文を含む）だけを調べ、コメントは対象にしない。
@@ -1005,45 +991,39 @@ class SetupWizardTests(unittest.TestCase):
         )
         return self.hub / "policy.json"
 
-    def test_intake_dag_templates_render_names_and_channels(self):
-        python, hub, wiki = Path("/py/python"), self.root / "ハブ", self.root / "Vault/llm-wiki"
-        mark = yaml.safe_load(setup_wizard.render_intake_mark_dag(
-            hub, self.root / "goalie/intake_mark.py", python, ["山田 太郎", "@yamada"]))
-        self.assertNotIn("（例）", mark["description"])
-        self.assertEqual(mark["env"], [{"HUB": hub.as_posix()},
-                                       {"INTAKE_MARK": (self.root / "goalie/intake_mark.py").as_posix()}])
-        self.assertEqual(mark["steps"][0]["with"], {"command": python.as_posix(), "args": [
-            "${INTAKE_MARK}", "--dir", "${HUB}", "run", "--me", "山田 太郎", "--me", "@yamada"]})
-        with self.assertRaises(ValueError):
-            setup_wizard.render_intake_mark_dag(hub, self.root, python, [])
-        for channels, expected in (([], []), (["teams/general", "teams/開発"],
-                                               ["--allow", "teams/general", "--allow", "teams/開発"])):
-            archive = yaml.safe_load(setup_wizard.render_intake_archive_dag(
-                hub, wiki, self.root / "goalie/intake_archive.py", python, channels))
-            self.assertIn({"WIKI": wiki.as_posix()}, archive["env"])
-            self.assertEqual(archive["steps"][0]["with"]["args"],
-                             ["${INTAKE_ARCHIVE}", "--dir", "${HUB}", "--wiki", "${WIKI}", *expected,
-                              "--source", "teams", "--source", "mail"])
+    def test_goalie_config_renders_names_and_channels(self):
+        hub, wiki = self.root / "ハブ", self.root / "Vault/llm-wiki"
+        hub.mkdir()
+        (hub / "state.json").write_text("{}", encoding="utf-8")
+        config = json.loads(setup_wizard.render_goalie_config(
+            hub, self.sync, self.root / "artifacts", teams_raw=self.root / "raw", names=["山田 太郎", "@yamada"],
+            wiki=wiki, channels=["teams/general", "teams/開発"]))
+        self.assertEqual(config["intake"], {
+            "teams": [(self.root / "raw").as_posix()], "me": ["山田 太郎", "@yamada"], "wiki": wiki.as_posix(),
+            "allow": ["teams/general", "teams/開発"], "source": ["teams", "mail"]})
+        self.assertEqual(config["schedule"]["intake"], {"every_min": 5})
+        self.assertEqual(config["run"]["ledger"], (hub / ".copilot-jobs/submitted.json").as_posix())
+        # 目標形式でないハブでは、呼び名があっても印付けはしない。
+        (hub / "state.json").unlink()
+        config = json.loads(setup_wizard.render_goalie_config(hub, self.sync, self.root, names=["山田"]))
+        self.assertNotIn("intake", config)
+        self.assertNotIn("harvest", config)
         self.assertEqual(setup_wizard.split_names(["山田, @yamada、山田", " "]), ["山田", "@yamada"])
         for invalid in ("${HOME}", "a\nb"):
             with self.subTest(name=invalid), self.assertRaises(ValueError):
                 setup_wizard.split_names(invalid)
-        # 雛形から置き換え対象が消えたら、黙って例の値を残さずに止める。
-        with patch.object(setup_wizard, "DAG_TEMPLATES", self.root):
-            (self.root / "intake-mark.example.yaml").write_text("description: x\n", encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "intake-mark.example.yaml"):
-                setup_wizard.render_intake_mark_dag(hub, self.root, python, ["山田"])
-
 
     def test_intake_dags_are_opt_in(self):
         policy = self.make_workspace_hub()
         before = policy.read_bytes()
         output = self.invoke("--feed", "off")
-        self.assertIn("確認画面の 8 で本人の呼び名を指定すると生成", output)
+        self.assertIn("確認画面の 8 で本人の呼び名を指定すると動きます", output)
         self.assertIn("確認画面の 11 で Teams の生データの inbox か、12 でメールのフォルダ", output)
         self.assertIn("写すチャンネルが未指定のため、何も写しません。写す場合は確認画面の 9", output)
-        self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")),
-                         ["agent-cycle.yaml", "goalie-harvest.yaml", "intake-archive.yaml"])
+        self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
+        intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")).get("intake", {})
+        self.assertNotIn("me", intake)
+        self.assertNotIn("teams", intake)
         self.assertEqual(policy.read_bytes(), before)
 
     def test_intake_mark_archive_and_collector_are_configured(self):
@@ -1065,17 +1045,16 @@ class SetupWizardTests(unittest.TestCase):
             self.assertEqual(self.snapshot(), before)
         output = self.invoke("--yes", *options)
         self.assertIn("情報インテーク（済）", output)
-        mark = yaml.safe_load(self.dag.with_name("intake-mark.yaml").read_text(encoding="utf-8"))
         goalie = self.root / "tools/goalie"
-        self.assertEqual(mark["env"], [{"HUB": self.hub.as_posix()},
-                                       {"INTAKE_MARK": (goalie / "intake_mark.py").as_posix()}])
-        self.assertEqual(mark["steps"][0]["with"]["args"][-4:], ["--me", "山田 太郎", "--me", "@yamada"])
-        self.assertTrue((goalie / "intake_mark.py").is_file())
-        archive_path = self.dag.with_name("intake-archive.yaml")
-        archive = yaml.safe_load(archive_path.read_text(encoding="utf-8"))
-        self.assertIn({"WIKI": (vault / "llm-wiki").as_posix()}, archive["env"])
-        self.assertEqual(archive["steps"][0]["with"]["args"][-8:],
-                         ["--allow", "teams/general", "--allow", "mail/inbox", "--source", "teams", "--source", "mail"])
+        config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
+        self.assertEqual(config["intake"], {
+            "teams": [raw.as_posix()], "mail": [mail.as_posix()], "me": ["山田 太郎", "@yamada"],
+            "wiki": (vault / "llm-wiki").as_posix(), "allow": ["teams/general", "mail/inbox"],
+            "source": ["teams", "mail"]})
+        for name in ("stages.py", "intake_mark.py", "intake_archive.py", "intake_adapters.py",
+                     "teams_adapter.py", "mail_adapter.py"):
+            self.assertTrue((goalie / name).is_file(), name)
+        self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         data = json.loads(policy.read_text(encoding="utf-8"))
         self.assertTrue(data["discovery"]["enabled"])
         self.assertTrue(data["discovery"]["collectors"]["info_intake"]["enabled"])
@@ -1084,7 +1063,7 @@ class SetupWizardTests(unittest.TestCase):
         original.get("discovery", {}).pop("enabled", None)
         self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})}})
 
-        # 生成した DAG のコマンドがそのまま動く（情報インテークのルートは Vault の inbox）。
+        # 生成した agent-batch の goalie batch で、取り込み・原文の保管・印付けがそのまま動く（情報インテークのルートは Vault の inbox）。
         post = vault / "inbox/teams/general/1.md"
         post.parent.mkdir(parents=True, exist_ok=True)
         post.write_text("---\nsource: teams\nexternal_id: m1\nposted_at: 2026-12-01T09:00:00Z\n---\n本文\n",
@@ -1094,22 +1073,6 @@ class SetupWizardTests(unittest.TestCase):
         letter.parent.mkdir(parents=True, exist_ok=True)
         letter.write_text("---\nsource: mail\nexternal_id: e1\nchannel: mail/inbox\n"
                           "posted_at: 2026-12-01T10:00:00Z\n---\nメール本文\n", encoding="utf-8")
-        step = archive["steps"][0]["with"]
-        env = {key: value for item in archive["env"] for key, value in item.items()}
-        args = [env.get(arg[2:-1], arg) if arg.startswith("${") else arg for arg in step["args"]]
-        result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8",
-                                env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("新規 2", result.stdout)
-        self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
-        self.assertEqual(len(list((vault / "llm-wiki/sources/mail").rglob("*.md"))), 1)
-
-        # Teams とメールを 1 本で取り込む DAG も生成され、そのまま動く（元のファイルは書き換えない）。
-        teams = yaml.safe_load(self.dag.with_name("intake-adapters.yaml").read_text(encoding="utf-8"))
-        self.assertIn({"TEAMS_RAW": raw.as_posix()}, teams["env"])
-        self.assertIn({"MAIL_RAW": mail.as_posix()}, teams["env"])
-        for name in ("intake_adapters.py", "teams_adapter.py", "mail_adapter.py"):
-            self.assertTrue((goalie / name).is_file())
         (mail / "a.txt").write_text("差出人：\ttest <test@example.com>\n送信日時：\t2026年12月18日金曜日　10:54\n"
                                    "宛先：\ttest.user\n件名：\tテスト\n\n本文です。\n", encoding="utf-8")
         export = raw / "2026-12-01.md"
@@ -1117,17 +1080,23 @@ class SetupWizardTests(unittest.TestCase):
                           'message_id: "x1"\ndate: "2026-12-01"\n---\n山田 09:00\nmessage_id: x1\n親\n',
                           encoding="utf-8")
         original_export = export.read_bytes()
-        step = teams["steps"][0]["with"]
-        env = {key: value for item in teams["env"] for key, value in item.items()}
-        args = [re.sub(r"\$\{(\w+)\}", lambda found: env[found[1]], arg) for arg in step["args"]]
-        result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8",
-                                env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("teams 結果: 新規 1", result.stdout)
-        self.assertIn("mail 結果: 新規 1", result.stdout)
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        batch = yaml.safe_load(self.dag.with_name("agent-batch.yaml").read_text(encoding="utf-8"))
+        step = batch["steps"][0]["with"]
+        batch_env = {key: value for item in batch["env"] for key, value in item.items()}
+        args = [re.sub(r"\$\{(\w+)\}", lambda found: batch_env[found[1]], arg) for arg in step["args"]]
+        result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        output = result.stdout + result.stderr
+        self.assertIn("batch: intake 開始", output)   # まだ一度も動いていなければ、取り込みが先
+        self.assertIn("teams 結果: 新規 1", output)
+        self.assertIn("mail 結果: 新規 1", output)
+        self.assertIn("新規 2", output)
         self.assertEqual(export.read_bytes(), original_export)
         self.assertEqual(len(list((vault / "inbox/teams/開発/general").glob("*.md"))), 1)
         self.assertEqual(len(list((vault / "inbox/mail").rglob("*.md"))), 1)
+        self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
+        self.assertGreaterEqual(len(list((vault / "llm-wiki/sources/mail").rglob("*.md"))), 1)
 
         # 再実行は前回の呼び名とチャンネルを使い、何も変えない。
         state = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
@@ -1140,27 +1109,25 @@ class SetupWizardTests(unittest.TestCase):
         drift = subprocess.run(
             [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "drift", "--dir", str(self.hub)],
             capture_output=True, encoding="utf-8").stdout
-        self.assertIn(f"一致 Dagu YAML（印付け） ({self.dag.with_name('intake-mark.yaml')})", drift)
-        self.assertIn(f"一致 Dagu YAML（原文の保管） ({archive_path})", drift)
-        self.assertIn(f"一致 Dagu YAML（取り込み） ({self.dag.with_name('intake-adapters.yaml')})", drift)
+        self.assertIn(f"一致 goalie の設定 ({self.hub / setup_wizard.GOALIE_CONFIG})", drift)
 
     def test_intake_archive_without_channels_copies_nothing(self):
         vault = self.root / "Vault"
         vault.mkdir()
         output = self.invoke("--yes", "--obsidian-vault", str(vault))
         self.assertIn("写すチャンネルが未指定のため、何も写しません", output)
-        archive = yaml.safe_load(self.dag.with_name("intake-archive.yaml").read_text(encoding="utf-8"))
-        step = archive["steps"][0]["with"]
-        self.assertNotIn("--allow", step["args"])
-        self.assertFalse(self.dag.with_name("intake-mark.yaml").exists())
+        intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"]
+        self.assertEqual(intake["allow"], [])
+        self.assertNotIn("me", intake)
 
 
     def test_intake_mark_needs_a_workspace_and_hub_policy(self):
         self.hub.mkdir()
         (self.hub / "state.json").write_text("壊れた", encoding="utf-8")
         output = self.invoke("--intake-me", "山田")
-        self.assertIn("ハブがワークスペースになってから生成", output)
-        self.assertFalse(self.dag.with_name("intake-mark.yaml").exists())
+        self.assertIn("ハブがワークスペースになってから動きます", output)
+        self.assertNotIn("me", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
+                         .get("intake", {}))
         self.assertFalse((self.hub / "policy.json").exists())
         (self.hub / "state.json").unlink()
         policy = self.make_workspace_hub()
@@ -1182,8 +1149,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("$ と制御文字は使えません", screen)
         self.assertIn("8. 印付けの呼び名: 山田 太郎, @yamada（変更）", screen)
         self.assertIn("9. 原文を写すチャンネル: teams/general（変更）", screen)
-        mark = yaml.safe_load(self.dag.with_name("intake-mark.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(mark["steps"][0]["with"]["args"][-4:], ["--me", "山田 太郎", "--me", "@yamada"])
+        intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"]
+        self.assertEqual(intake["me"], ["山田 太郎", "@yamada"])
         _, screen, _ = self.converse(["8", "0", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertIn("8. 印付けの呼び名: 山田 太郎, @yamada（前回）", screen)
         self.assertIn("8. 印付けの呼び名: 未設定（印付けをしない）", screen)
@@ -1297,7 +1264,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("ハブをワークスペースにしました", output)
         self.assertTrue(setup_wizard.is_workspace(self.hub))
         self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8")), {"custom": 1})
-        self.assertTrue(self.harvest.is_file())
+        config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
+        self.assertEqual(config["harvest"], {})
+        self.assertFalse(self.harvest.exists())
         self.assertNotIn("ハブをワークスペースにしました", self.invoke("--feed", "off"))
 
 

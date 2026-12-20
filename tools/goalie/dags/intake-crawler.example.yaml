@@ -45,7 +45,7 @@ steps:
         - "--intake"
         - "${INTAKE}"
     timeout_sec: 900
-  # 任意: 許可したチャンネルの原文を Wiki の sources/ に写す（intake-archive.example.yaml）。
+  # 任意: 許可したチャンネルの原文を Wiki の sources/ に写す（agent-cycle の取り込みの段が intake_archive.py で写す）。
   # 失敗しても取り込みは済んでいる。フィードは毎分の agent-cycle が別に回すので止まらない。
   # - name: archive
   #   depends: [crawl]

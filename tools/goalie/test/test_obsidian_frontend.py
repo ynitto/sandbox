@@ -1,6 +1,7 @@
 """No Obsidian installation, plugin, network or real agent is needed."""
 import hashlib
 import json
+import shutil
 import contextlib
 import io
 import os
@@ -621,6 +622,12 @@ class VaultTests(unittest.TestCase):
         coverage, candidates, _ = goalie.discovery.harvest_sources(config, workspace.NOW)
         self.assertEqual(len([c for c in candidates if c["kind"].startswith("tool_directive_")]), 4)
 
+    def test_feed_recreates_a_deleted_feed_folder(self):
+        self.install()
+        shutil.rmtree(self.base / "feed", ignore_errors=True)
+        ob.feed(self.ws, "notice-gone", "期限", "期限が近づいています")
+        self.assertEqual(len(list((self.base / "feed").rglob("*.md"))), 1)
+
     def test_kiro_once(self):
         self.install()
         data = runner.load_targets(self.box)
@@ -870,6 +877,8 @@ class VaultTests(unittest.TestCase):
         def cli(operation, *args):
             with contextlib.redirect_stdout(io.StringIO()):
                 return goalie.main(["proposals", operation, "--dir", str(self.ws), *args])
+        # 提案ノートは vault 段が作る（proposals export は Vault に書かない）。run と同じく先に Vault を同期する。
+        self.sync()
         self.assertEqual(cli("export", "--outbox", str(outbox)), 0)
         exported = ob.read(outbox / "p1.proposal.json")
         self.assertIn("obsidian://open?", exported["note"]["uri"])
