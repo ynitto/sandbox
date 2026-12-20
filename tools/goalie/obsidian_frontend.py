@@ -355,6 +355,21 @@ def create(path, fields, body):
     publish(path, f"---\n{header}---\n{body}\n".encode())
 
 
+def replace_section(body, heading, text):
+    """本文の「## 見出し」の節を text に差し替える。無ければ「## 経過」の前（無ければ末尾）に足す。"""
+    marker, block = f"## {heading}\n", f"## {heading}\n\n{text.strip()}\n\n"
+    padded = "\n" + body
+    start = padded.find("\n" + marker)
+    if start >= 0:
+        end = padded.find("\n## ", start + 1 + len(marker))
+        end = len(padded) if end < 0 else end + 1
+        return (padded[:start + 1] + block + padded[end:])[1:]
+    at = padded.find("\n## 経過\n")
+    if at >= 0:
+        return (padded[:at + 1] + block + padded[at + 1:])[1:]
+    return body.rstrip("\n") + "\n\n" + block
+
+
 class Note:
     def __init__(self, path):
         self.path = path
@@ -381,9 +396,11 @@ class Note:
                 value = block[1].strip() if block else ""
             self.fields[key] = value
 
-    def update(self, fields, log="", append="", result=""):
+    def update(self, fields, log="", append="", result="", sections=None):
         head, body = self.head, self.body
         stamp = now()
+        for heading, text in (sections or {}).items():
+            body = replace_section(body, heading, text)
         if fields.get("status") != self.fields.get("status") or not self.fields.get("status_at"):
             fields["status_at"] = stamp
         if log:

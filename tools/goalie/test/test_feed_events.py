@@ -35,11 +35,12 @@ class FeedTests(unittest.TestCase):
         return intake.write_item(self.inbox, "teams/general", source="teams", external_id=external_id,
                                  title=fields.pop("title", f"件名 {external_id}"), body=body, fields=fields)
 
-    def post(self, name, thread, body, updated="2026-12-19T09:00:00+09:00"):
+    def post(self, name, thread, body, updated="2026-12-19T09:00:00+09:00", author="", posted=""):
         path = self.inbox / "teams/general" / f"{name}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
+        extra = (f'author: "{author}"\n' if author else "") + (f'posted_at: "{posted}"\n' if posted else "")
         path.write_text(f'---\nsource: "teams"\nexternal_id: "{name}"\nthread_id: "{thread}"\ntitle: "{name}"\n'
-                        f'status: "open"\nupdated_at: "{updated}"\n---\n{body}\n', encoding="utf-8")
+                        f'status: "open"\nupdated_at: "{updated}"\n{extra}---\n{body}\n', encoding="utf-8")
         return path
 
     def sync(self, now=None):
@@ -73,6 +74,98 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(runner.claim_next(self.box), job_id)
         self.assertTrue(runner.finish(self.box, job_id, status, f"下書きしました。\n{line}"))
         return draft_id
+
+    def at(self, minutes):
+        return (NOW + dt.timedelta(minutes=minutes)).isoformat()
+
+    def test_summary_shows_parent_and_latest_reply(self):
+        self.prepare()
+        self.post("p", "t", "見積りの締切を決めたいです。", author="田中", posted=self.at(-60))
+        for index in range(1, 6):
+            self.post(f"r{index}", "t", f"返信 {index} です", author="佐藤", posted=self.at(-60 + index))
+        self.sync()
+        [path] = self.events()   # 返信ごとにノートは作らない
+        note = ob.Note(path)
+        self.assertEqual(note.fields["summary"], "田中：見積りの締切を決めたいです。 ／ 返信 5 件・最新 佐藤：返信 5 です")
+        posts = note.body.split("## 投稿\n", 1)[1].split("## 経過", 1)[0]
+        self.assertTrue(posts.lstrip().startswith("![[inbox/teams/general/p]]"))   # 親投稿が先頭
+        self.assertIn("> [!note]- 以前の返信 2 件", posts)
+        self.assertIn("> - [[inbox/teams/general/r1]]", posts)
+        self.assertEqual([line for line in posts.splitlines() if line.startswith("![[")],
+                         ["![[inbox/teams/general/p]]", "![[inbox/teams/general/r3]]",
+                          "![[inbox/teams/general/r4]]", "![[inbox/teams/general/r5]]"])   # 返信は直近 3 件を古い順
+
+    def test_followup_after_read_surfaces_once(self):
+        self.prepare()
+        self.post("p", "t", "親投稿", author="田中", posted=self.at(-30))
+        self.sync()
+        [path] = self.events()
+        self.press(path, seen=True)
+        self.sync(NOW + dt.timedelta(minutes=1))
+        self.assertEqual(ob.Note(path).fields["seen"], "true")   # 何も無ければ読んだまま
+        self.post("r1", "t", "続報です", author="佐藤", posted=self.at(2))
+        self.sync(NOW + dt.timedelta(minutes=3))
+        note = ob.Note(path)
+        self.assertEqual(note.fields["seen"], "false")   # 読んだ後の最初の続報で新着に戻る
+        surfaced = note.fields["surfaced_at"]
+        self.assertTrue(surfaced)
+        self.assertIn("返信 1 件（新着 1）", note.fields["summary"])
+        self.post("r2", "t", "もう一つ", author="鈴木", posted=self.at(4))
+        self.sync(NOW + dt.timedelta(minutes=5))
+        note = ob.Note(path)
+        self.assertEqual(note.fields["surfaced_at"], surfaced)   # 未読の間は位置を変えない
+        self.assertIn("返信 2 件（新着 2）・最新 鈴木：もう一つ", note.fields["summary"])
+
+    def test_edit_or_backfill_does_not_surface(self):
+        self.prepare()
+        self.post("p", "t", "親投稿", author="田中", posted=self.at(-30))
+        reply = self.post("r1", "t", "返信", author="佐藤", posted=self.at(-20))
+        self.sync()
+        [path] = self.events()
+        self.press(path, seen=True)
+        self.sync(NOW + dt.timedelta(minutes=1))
+        reply.write_text(reply.read_text(encoding="utf-8").replace("返信\n", "返信（編集）\n"), encoding="utf-8")
+        self.post("old", "t", "過去分の補完", author="鈴木", posted=self.at(-25))   # 読んだ投稿より古い
+        self.sync(NOW + dt.timedelta(minutes=2))
+        note = ob.Note(path)
+        self.assertEqual(note.fields["seen"], "true")
+        self.assertEqual(note.fields["surfaced_at"], "")
+        self.assertIn("最新 佐藤：返信（編集）", note.fields["summary"])
+
+    def test_reply_seen_late_still_counts_after_read(self):
+        """取り込みが遅れても、読んだ投稿より新しければ続報に数える。"""
+        self.prepare()
+        self.post("p", "t", "親投稿", posted=self.at(-30))
+        self.sync()
+        [path] = self.events()
+        self.press(path, seen=True)
+        self.sync(NOW + dt.timedelta(minutes=10))
+        self.post("r1", "t", "5 分前の返信", posted=self.at(5))
+        self.sync(NOW + dt.timedelta(minutes=11))
+        self.assertEqual(ob.Note(path).fields["seen"], "false")
+
+    def test_removed_post_is_withdrawn_from_summary_and_embeds(self):
+        self.prepare()
+        path = self.post("p", "t", "取り下げる内容", author="田中", posted=self.at(-30))
+        self.post("r1", "t", "返信", posted=self.at(-20))
+        self.sync()
+        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "removed"')
+                        .replace("取り下げる内容", ""), encoding="utf-8")
+        self.sync(NOW + dt.timedelta(minutes=1))
+        text = self.events()[0].read_text(encoding="utf-8")
+        self.assertNotIn("取り下げる内容", text)
+        self.assertIn("田中：（削除された投稿）", ob.Note(self.events()[0]).fields["summary"])
+        self.assertNotIn("![[inbox/teams/general/p]]", text)
+
+    def test_excerpt_is_plain_and_masks_secrets(self):
+        body = ("# 見出し\n件名: RE: 見積りの件\n宛先: someone@example.com\n\n**太字**と[リンク](https://example.com/x)と"
+                "[[ノート|別名]]\npassword: hunter2\n![画像](a.png)\n<b>html</b>\n" + "長い" * 100)
+        text = fe.excerpt(body)
+        self.assertTrue(text.startswith("見出し RE: 見積りの件 太字とリンクと別名"))
+        for word in ("宛先", "someone@", "hunter2", "https://", "画像", "<b>", "**", "[["):
+            self.assertNotIn(word, text)
+        self.assertEqual(len(text), fe.EXCERPT)
+        self.assertTrue(text.endswith("…"))
 
     def test_followup_after_prune_has_distinct_id(self):
         self.prepare()
@@ -171,8 +264,9 @@ class FeedTests(unittest.TestCase):
         note = ob.Note(path)
         self.assertEqual((note.fields["category"], note.fields["direction"], note.fields["status"]),
                          ("出来事", "返信案", "未完了"))
-        self.assertIn("[[inbox/teams/general/", note.body)
-        self.assertNotIn("金曜までに見積り", path.read_text(encoding="utf-8"))   # 本文は写さない
+        self.assertIn("![[inbox/teams/general/", note.body)   # 本文は複製せず埋め込む
+        self.assertEqual(note.fields["summary"], "田中です。金曜までに見積りをください。")   # 一覧には冒頭だけ
+        self.assertNotIn("金曜までに見積り", note.body)
         self.assertIn("label: 提案を作る", note.body)
         self.assertEqual(self.jobs(), [])   # 押すまでモデルは動かない
 
