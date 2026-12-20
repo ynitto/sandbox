@@ -46,4 +46,8 @@ def main(argv) -> int:
 
 
 if __name__ == "__main__":
+    # setup_wizard.py の起動と同じく、Windows のパイプでも日本語を出せるようにする。
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main(sys.argv[1:]))
