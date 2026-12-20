@@ -234,6 +234,15 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         days = cleanup.get("days") if isinstance(cleanup.get("days"), int) and cleanup["days"] > 0 else 30
         specs.append(("intake_cleanup", "intake_cleanup", [["intake_cleanup", "--dir", d, "run", "--days", str(days)]],
                       rules.get("intake_cleanup") or {"at": "03:00", "grace_hours": 12}))
+    today = config.get("today_pilot")
+    if isinstance(today, dict) and today.get("enabled") is True and today.get("private_hub") is True:
+        commands = []
+        if today.get("prepare_candidates") is True:
+            commands.append(["goalie", "today", "--dir", d, "prepare"])
+        if today.get("write_vault") is True:
+            commands.append(["goalie", "today", "--dir", d, "write-note"])
+        if commands:
+            specs.append(("today_pilot", "today_pilot", commands, rules.get("today_pilot") or {"every_min": 15}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:

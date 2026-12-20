@@ -1,0 +1,509 @@
+"""Opt-in local Today pilot. No model/network transport or sending is implemented here."""
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
+import hashlib
+from functools import wraps
+import json
+from pathlib import Path
+import re
+import sys
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import intake
+import runner
+import stages
+import today_candidates as candidates
+from today_state import TodayState
+
+MAX_BYTES = 512_000
+MAX_LIVE = 80
+OFFER_LIMIT = 5
+RESULT_LIMIT = 3
+TERMINAL = {"done", "cancelled"}
+NOTE = "今日-試作.md"
+MARKER = "<!-- goalie-today-pilot: managed-v1 -->"
+CONTROL = re.compile(r'today_ok_([0-9a-f]{32}):[ \t]*["\']?([0-9a-f]{64})["\']?[ \t]*\Z')
+FRESH = timedelta(minutes=20)
+SAFE_REF = re.compile(r"today-[0-9a-f]{32}\Z")
+
+
+def read_json(path: Path, default=None):
+    if not path.exists():
+        return default
+    with path.open("rb") as stream:
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError(f"{path.name} exceeds pilot size limit")
+    return json.loads(data)
+
+
+def write_json(path, value):
+    data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(data) > MAX_BYTES:
+        raise ValueError(f"{path.name} exceeds pilot size limit")
+    intake._atomic_write(path, data)
+
+
+def bounded_text(path, limit=MAX_BYTES):
+    with Path(path).open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("pilot text exceeds size limit")
+    return data.decode("utf-8")
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+def fresh_timestamp(value, now):
+    try:
+        stamp = datetime.fromisoformat(value)
+        return stamp.tzinfo is not None and timedelta(0) <= now - stamp <= FRESH
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def prompt_version(row):
+    material = [row["schema_version"], row["candidate_id"], row["kind"],
+                row["prompt"], row["source_revisions"]]
+    return hashlib.sha256(json.dumps(material, ensure_ascii=False, sort_keys=True,
+                                      separators=(",", ":")).encode()).hexdigest()
+
+
+def source_url(value, allowed):
+    if (not isinstance(value, str) or len(value) > 1500
+            or any(c.isspace() or ord(c) < 32 or c in "<>\"\\`" for c in value)):
+        return ""
+    try:
+        url = urlsplit(value)
+        if (url.scheme == "https" and url.hostname in allowed and not url.username
+                and not url.password and url.port in (None, 443)):
+            return value
+    except ValueError:
+        pass
+    return ""
+
+
+def fence(value):
+    n = max([2] + [len(run) for run in re.findall(r"`+", value)]) + 1
+    return "`" * n + "text\n" + value + ("\n" if not value.endswith("\n") else "") + "`" * n
+
+
+def locked(method):
+    @wraps(method)
+    def call(pilot, *args, **kwargs):
+        with runner.result_export_lock(pilot.path / ".pilot.lock", blocking=True):
+            return method(pilot, *args, **kwargs)
+    return call
+
+
+class Pilot:
+    def __init__(self, hub: Path, now=None):
+        self.hub = Path(hub).resolve()
+        self.now = now or utcnow()
+        cfg = stages.read_config(self.hub).get("today_pilot")
+        if not isinstance(cfg, dict) or cfg.get("enabled") is not True or cfg.get("private_hub") is not True:
+            raise ValueError("today pilot disabled; an explicit local/private hub is required")
+        self.cfg = cfg
+        self.path = self.hub / ".goalie/today-pilot"
+        if not self.path.resolve().is_relative_to(self.hub) or self.path.resolve() != self.path:
+            raise ValueError("pilot directory must not be a symlink")
+        self.catalog = self.path / "catalog.json"
+        self.pending = self.path / "pending.json"
+        self.evidence = self.path / "source-check.json"
+        self.db = self.path / "approvals.sqlite3"
+
+    def state(self):
+        return TodayState(self.db)
+
+    def _catalog(self):
+        return read_json(self.catalog, {"rows": {}, "revisions": {}, "window": "", "count": 0})
+
+    def _items(self, excerpts=False):
+        root = intake.read_root(self.hub)
+        if root is None or not root.is_dir():
+            return []
+        allowed = self.cfg.get("sources")
+        if not isinstance(allowed, list) or not all(isinstance(x, str) for x in allowed):
+            raise ValueError("today_pilot.sources must be an explicit list")
+        rows = []
+        for item in intake.scan(root):
+            if item["source"] not in allowed or not item["external_id"]:
+                continue
+            path = Path(item["path"])
+            if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
+                continue
+            if excerpts:
+                loaded = intake._read(path)
+                if not loaded or hashlib.sha256(loaded[1]).hexdigest() != item["content_hash"]:
+                    continue
+                _, body = intake.parse_frontmatter(loaded[0])
+                item["excerpt"] = body[:candidates.MAX_EXCERPT]
+            rows.append(item)
+        return rows
+
+    def _current(self):
+        # Same source-ID function as candidate extraction, including tombstones for comparison.
+        return {candidates.source_key(r): r for r in self._items()}
+
+    @locked
+    def prepare(self):
+        if self.cfg.get("prepare_candidates") is not True:
+            return {"state": "candidate_preparation_off"}
+        cat = self._catalog()
+        old = read_json(self.pending)
+        if old and cat.get("collected_batch") == old["batch_id"]:
+            self.pending.unlink()
+            old = None
+        if old:
+            previous = candidates.revisions(old["snapshot"])
+            current = self._current()
+            if self._known_change(previous, current):
+                self.pending.unlink()
+                return {"state": "stale_batch_retired", "batch_id": old["batch_id"]}
+            return {"state": "pending", "batch_id": old["batch_id"]}
+        today = self.now.date().isoformat()
+        count = cat["count"] if cat["window"] == today else 0
+        cap = self.cfg.get("max_batches_per_day", 8)
+        if type(cap) is not int or not 1 <= cap <= 48:
+            raise ValueError("max_batches_per_day must be between 1 and 48")
+        if count >= cap:
+            return {"state": "budget_limit"}
+        allowed = self.cfg.get("sources", [])
+        snapshot = candidates.changed_snapshot(self._items(excerpts=True), cat["revisions"],
+                                               allowed_sources=allowed)
+        if not snapshot:
+            return {"state": "no_new_items"}
+        # The same snapshot can be retried after a discard. A report must be
+        # bound to this attempt, not merely to the unchanged input.
+        batch_id = "today-batch-" + uuid4().hex
+        # Consume budget before making a batch visible, even if it is abandoned.
+        write_json(self.catalog, {**cat, "window": today, "count": count + 1})
+        write_json(self.pending, {"batch_id": batch_id, "day": today, "count": count+1,
+                                  "snapshot": snapshot})
+        return {"state": "prepared", "batch_id": batch_id}
+
+    @locked
+    def discard(self, batch_id):
+        data = read_json(self.pending)
+        if not data or data["batch_id"] != batch_id:
+            raise ValueError("pending batch ID does not match")
+        self.pending.unlink()
+        return {"state": "discarded", "batch_id": batch_id}
+
+    @locked
+    def model_prompt(self):
+        if self.cfg.get("prepare_candidates") is not True:
+            raise ValueError("candidate preparation disabled")
+        data = read_json(self.pending)
+        if not data:
+            raise ValueError("no pending batch")
+        if not self._matches(candidates.revisions(data["snapshot"]), self._current()):
+            raise ValueError("pending batch no longer matches intake")
+        if self._catalog().get("collected_batch") == data["batch_id"]:
+            raise ValueError("pending batch already collected")
+        return candidates.build_prompt(data["batch_id"], data["snapshot"])
+
+    @staticmethod
+    def _matches(revisions, current):
+        return bool(revisions) and all(ref in current and current[ref]["content_hash"] == revision
+                                       and current[ref]["status"].strip().lower() not in {"removed", "closed", "done"}
+                                       for ref, revision in revisions.items())
+
+    def _known_change(self, revisions, current):
+        return any(ref in current and not self._matches({ref: digest}, current)
+                   for ref, digest in revisions.items())
+
+    @locked
+    def collect(self, report):
+        if self.cfg.get("prepare_candidates") is not True:
+            raise ValueError("candidate preparation disabled")
+        data = read_json(self.pending)
+        if not data:
+            raise ValueError("no pending batch")
+        cat = self._catalog()
+        if cat.get("collected_batch") == data["batch_id"]:
+            raise ValueError("pending batch already collected")
+        checked = candidates.validate_proposals(report, data["snapshot"], work_id=data["batch_id"])
+        current = self._current()
+        revision = candidates.revisions(data["snapshot"])
+        if not self._matches(revision, current):
+            raise ValueError("pending report no longer matches intake")
+        state = self.state()
+        resolved = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs() if j.status in TERMINAL}
+        before = {}
+        for key, row in cat["rows"].items():
+            if self._known_change(row["source_revisions"], current):
+                state.observe(key, "!changed", False, False)
+            elif (key, row["version"]) not in resolved:
+                before[key] = row
+        # First action per kind/evidence set in the pilot. Avoid near-duplicate offers.
+        added = 0
+        for row in checked:
+            same = [k for k, r in before.items() if r["kind"] == row["kind"]
+                    and r["source_ids"] == row["source_ids"]]
+            if not same:
+                before[row["candidate_id"]] = {**row, "version": prompt_version(row)}
+                added += 1
+        if len(before) > MAX_LIVE:
+            raise ValueError("too many live candidates; stop instead of dropping unseen items")
+        seen = {ref: version for ref, version in cat["revisions"].items() if ref in current}
+        write_json(self.catalog, {"rows": before, "revisions": {**seen, **revision},
+                                  "window": data["day"], "count": data["count"],
+                                  "collected_batch": data["batch_id"]})
+        self.pending.unlink()
+        return {"state": "collected", "count": added}
+
+    def _read_evidence(self):
+        try:
+            record = read_json(self.evidence, {})
+        except (OSError, ValueError, RecursionError):
+            # An interrupted verifier or malformed proof cannot preserve previously
+            # rendered offers or results. Project an unverified state instead.
+            return {}
+        return record if isinstance(record, dict) else {}
+
+    def _refresh(self, state, row, actual=None, record=None):
+        ids = row["source_revisions"]
+        actual = self._current() if actual is None else actual
+        match = self._matches(ids, actual)
+        record = self._read_evidence() if record is None else record
+        proof = record.get("candidates")
+        status = proof.get(row["candidate_id"]) if isinstance(proof, dict) else None
+        verified = (isinstance(status, dict) and status.get("version") == row["version"]
+                    and status.get("coverage_complete") is True
+                    and status.get("kind") == row["kind"])
+        fresh = isinstance(status, dict) and fresh_timestamp(status.get("checked_at"), self.now)
+        done = bool(verified and fresh and status.get("done") is True)
+        withdrawn = bool(verified and fresh and status.get("replied") is True)
+        # Missing data or old evidence is a waiting condition, not a material change.
+        changed = self._known_change(ids, actual)
+        active_version = "!changed" if changed or done else row["version"]
+        state.observe(row["candidate_id"], active_version, fresh, match and verified, withdrawn)
+        return match and verified and fresh and not done and not (withdrawn and row["kind"] == "reply")
+
+    def _row(self, ref):
+        if not SAFE_REF.fullmatch(ref) or ref not in self._catalog()["rows"]:
+            raise ValueError("unknown candidate")
+        return self._catalog()["rows"][ref]
+
+    @locked
+    def approve(self, ref, version):
+        return self._approve(ref, version)
+
+    def _approve(self, ref, version):
+        row = self._row(ref)
+        if row["version"] != version:
+            raise ValueError("displayed version changed; approve again")
+        state = self.state()
+        if not self._refresh(state, row):
+            raise ValueError("source is stale, changed, or no longer actionable")
+        return state.approve(ref, version, row["kind"], row["prompt"])
+
+    @locked
+    def dismiss(self, ref, version):
+        row = self._row(ref)
+        if row["version"] != version:
+            raise ValueError("displayed version changed; check it again")
+        self.state().dismiss(ref, version)
+        return {"state": "dismissed", "candidate_id": ref}
+
+    @locked
+    def start(self, job_id):
+        state = self.state()
+        job = state.get(job_id)
+        row = self._row(job.candidate_id)
+        if not self._refresh(state, row):
+            raise ValueError("source is stale, changed, or no longer actionable")
+        return state.start(job_id)
+
+    @locked
+    def finish(self, job_id, result):
+        if len(result.encode()) > 60_000:
+            raise ValueError("result exceeds pilot limit")
+        state = self.state()
+        job = state.get(job_id)
+        if not self._refresh(state, self._row(job.candidate_id)):
+            raise ValueError("source is stale, changed, or no longer actionable")
+        return state.publish(job_id, result)
+
+    @locked
+    def done(self, job_id):
+        return self.state().done(job_id)
+
+    @locked
+    def render(self):
+        return self._render()
+
+    def _render(self, requests=None):
+        cat = self._catalog()
+        state = self.state()
+        now, evidence = self._current(), self._read_evidence()
+        dismissed = state.dismissed()
+        rows = [r for r in cat["rows"].values() if (r["candidate_id"], r["version"]) not in dismissed]
+        verified = [r for r in rows if self._refresh(state, r, now, evidence)]
+        snapshot = state.jobs()
+        jobs = {(j.candidate_id, j.version): j.status for j in snapshot}
+        offers = [r for r in verified if (r["candidate_id"], r["version"]) not in jobs]
+        live = {(r["candidate_id"], r["version"], r["kind"], r["prompt"]) for r in verified}
+        results = [j for j in snapshot if j.status == "published" and j.result
+                   and (j.candidate_id, j.version, j.kind, j.prompt) in live]
+        running = sum(j.status in {"queued", "running"}
+                      and (j.candidate_id, j.version, j.kind, j.prompt) in live for j in snapshot)
+        inactive = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in rows)
+        ready = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in verified)
+        text = [MARKER, "# 今日（試作）", "", "許可済みの資料のみ。今の取得範囲を確認できない候補は保留します。", ""]
+        if self.cfg.get("ui_approve") is True:
+            # Only structured properties are accepted; a string in the visible prompt/note body
+            # can never serve as a request. The button changes only tracked metadata.
+            head = ["---", "goalie_today_pilot: true"]
+            for ref, version in sorted((requests or {}).items()):
+                head.append(f'today_ok_{ref[6:]}: "{version}"')
+            text = head + ["---"] + text
+        if len(offers) > OFFER_LIMIT:
+            text += ["", f"ほか {len(offers)-OFFER_LIMIT} 件（CLIの一覧を参照）"]
+        if inactive > ready:
+            text += ["", f"前提変更・対応済み・未確認で保留: {inactive-ready} 件"]
+        if running:
+            text += ["", f"受付済み・実行中: {running} 件"]
+        link_hosts = self.cfg.get("link_hosts", [])
+        allowed_hosts = {h.lower() for h in link_hosts if isinstance(h, str)} if isinstance(link_hosts, list) else set()
+        for row in offers[:OFFER_LIMIT]:
+            text += ["", candidates.render_preview([row])]
+            links = [source_url(now[ref].get("url"), allowed_hosts) for ref in row["source_ids"]]
+            if urls := [f"<{url}>" for url in dict.fromkeys(links) if url]:
+                text += ["根拠: " + " ・ ".join(urls)]
+            ref, version = row["candidate_id"], row["version"]
+            text += ["", f"受付用ID: `{ref}` ／ 表示版: `{version}`"]
+            if self.cfg.get("ui_approve") is True:
+                text += ["", "```meta-bind-button", "label: OK（表示した案を依頼）",
+                         "style: primary", "actions:", "  - type: updateMetadata",
+                         f"    bindTarget: today_ok_{ref[6:]}", "    evaluate: false",
+                         f'    value: "{version}"', "```", ""]
+        if results:
+            text += ["", "## 確認待ちの結果"]
+        for job in results[:RESULT_LIMIT]:
+            text += ["", f"### 調査・返信案の結果 {job.job_id}", "", fence(job.result)]
+        if len(results) > RESULT_LIMIT:
+            text += ["", f"ほか {len(results)-RESULT_LIMIT} 件（確認した結果は `done JOB` で次へ）"]
+        return "\n".join(text).rstrip() + "\n"
+
+    @locked
+    def write_note(self):
+        if self.cfg.get("write_vault") is not True:
+            raise ValueError("Vault projection is disabled")
+        import obsidian_frontend as ob
+        path = ob.root(ob.read(self.hub / ob.CONFIG)) / NOTE
+        if path.resolve() != path or path.is_symlink():
+            raise ValueError("managed note may not be a symlink")
+        before = bounded_text(path) if path.exists() else None
+        if before is not None and not managed_note(before):
+            raise ValueError("existing unmanaged note was not overwritten")
+        requests = {}
+        if before is not None and self.cfg.get("ui_approve") is True:
+            controls = control_values(before)
+            catalog = self._catalog()["rows"] if controls else {}
+            dismissed = self.state().dismissed() if controls else set()
+            for ref, version in controls.items():
+                row = catalog.get(ref)
+                if not row or row["version"] != version or (ref, version) in dismissed:
+                    continue
+                try:
+                    self._approve(ref, version)
+                except ValueError:
+                    # Keep a genuine checkbox while temporarily blocked; old versions
+                    # cannot authorize a replacement and are dropped on the next pass.
+                    if not self._known_change(row["source_revisions"], self._current()):
+                        requests[ref] = version
+        text = self._render(requests)
+        if len(text.encode()) > MAX_BYTES:
+            raise ValueError("rendered note exceeds pilot size limit")
+        if (bounded_text(path) if path.exists() else None) != before:
+            raise ValueError("The note changed while reading; retry on the next cycle")
+        if text == before:
+            return {"state": "unchanged", "note": NOTE}
+        intake._atomic_write(path, text.encode("utf-8"))
+        return {"state": "rendered", "note": NOTE}
+
+
+def split_control(text):
+    normalized = text.replace("\r\n", "\n")
+    if normalized.startswith("---\n"):
+        header, marker, body = normalized[4:].partition("\n---\n")
+        if marker:
+            return header, body
+    return "", text
+
+
+def managed_note(text):
+    return split_control(text)[1].startswith(MARKER + "\n")
+
+
+def control_values(text):
+    header, body = split_control(text)
+    if not body.startswith(MARKER + "\n"):
+        return {}
+    values = {}
+    for line in header.splitlines():
+        if match := CONTROL.fullmatch(line):
+            ref = "today-" + match[1]
+            if ref in values:
+                raise ValueError("duplicate candidate control")
+            values[ref] = match[2]
+    return values
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Goalie Today: local and opt-in pilot")
+    parser.add_argument("--dir", required=True, type=Path)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for action in ("prepare", "model-prompt", "render", "write-note", "list", "list-jobs"):
+        actions.add_parser(action)
+    actions.add_parser("collect").add_argument("report", type=Path)
+    actions.add_parser("discard").add_argument("batch_id")
+    for action in ("approve", "dismiss"):
+        command = actions.add_parser(action)
+        command.add_argument("candidate")
+        command.add_argument("version")
+    actions.add_parser("start").add_argument("job")
+    actions.add_parser("done").add_argument("job")
+    finish = actions.add_parser("finish")
+    finish.add_argument("job")
+    finish.add_argument("result", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        p = Pilot(args.dir)
+        actions = {"prepare": p.prepare, "write-note": p.write_note, "list": lambda: [
+                       {k: row[k] for k in ("candidate_id", "version", "kind", "title")}
+                       for row in p._catalog()["rows"].values()],
+                   "list-jobs": lambda: [job_status(job) for job in p.state().jobs()],
+                   "collect": lambda: p.collect(bounded_text(args.report)),
+                   "discard": lambda: p.discard(args.batch_id),
+                   "approve": lambda: job_status(p.approve(args.candidate, args.version)),
+                   "dismiss": lambda: p.dismiss(args.candidate, args.version),
+                   "start": lambda: asdict(p.start(args.job)),
+                   "done": lambda: job_status(p.done(args.job)),
+                   "finish": lambda: job_status(p.finish(args.job, bounded_text(args.result, 60_000)))}
+        if args.action == "render":
+            print(p.render(), end="")
+        elif args.action == "model-prompt":
+            print(p.model_prompt(), end="")
+        else:
+            print(json.dumps(actions[args.action](), ensure_ascii=False))
+        return 0
+    except (OSError, ValueError, KeyError) as error:
+        print(f"today: {error}", file=sys.stderr)
+        return 2
+
+
+def job_status(job):
+    return {"job_id": job.job_id, "status": job.status}
+
+
+if __name__ == "__main__":
+    sys.exit(main())

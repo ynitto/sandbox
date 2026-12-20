@@ -97,7 +97,9 @@ Power Automate のフロー作成と許可リスト、Discovery の権限と収�
 
 Teams の書き出しのように担当・期限・返信待ちの印がない Markdown は、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)が Copilot に本文を読ませて印を付けます。印の付いた項目を harvest が拾い、cycle を経て Obsidian の `agent/ideas` に判定待ちの提案ノートとして並びます（[構成図](personal-agent.png)の「候補作成バッチ」から「Vault agent/ ノート」まで）。人が書いた値は上書きせず、同じ本文は二度判定しません。
 
-提案までの段を減らし、出来事をすぐフィードに出して方向性だけ添え、人が選んだ出来事にだけハブの Copilot で提案を作る形を設計中です（構成図の「出来事をフィードへ」、[Obsidian 時系列図](obsidian-swimlane.png)の（5））。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
+提案までの段を減らし、出来事をすぐフィードに出して方向性だけ添え、人が選んだ出来事にだけハブの Copilot で提案を作る形を段階的に実装しています（既定オフ）。構成図の「出来事をフィードへ」、[Obsidian 時系列図](obsidian-swimlane.png)の（5）を参照。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
+
+別経路の [「今日」作業台のローカル試作](../../plans/2026-12-21-goalie-today-pilot.md) では、表示した調査・返信プロンプトを本人のOKで受け付けます。既定オフで、現行のフィード・日報や `今日.md` は置き換えません。
 
 許可したチャンネルの Teams の原文は、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)で Vault の Wiki の `sources/` にスレッドごとに写せます（構成図の「原文の保管」、時系列図の（6））。モデルは使いません。
 

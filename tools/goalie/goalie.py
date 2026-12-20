@@ -5680,6 +5680,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--settle-sec", type=int)
     p.set_defaults(func=cmd_obsidian)
     sub.add_parser("job", help="受け箱 runner のコマンドを実行する（job --help）")
+    sub.add_parser("today", help="ローカルの今日パイロット（today --help）")
 
     p = sub.add_parser("vault", help="Vault の運用ノートとハブの台帳をつなぐ（Vault に書くのはこの段だけ）")
     p.add_argument("phase", choices=("import", "export"),
@@ -5891,6 +5892,10 @@ def main(argv: "list[str] | None" = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "today":
+        import today_pilot
+
+        return today_pilot.main(argv[1:])
     if argv and argv[0] == "job":
         import runner
 
