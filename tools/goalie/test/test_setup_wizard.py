@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 import io
 import json
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -344,7 +345,7 @@ def ensure_box(box):
                         self.assertNotIn("depends", steps[name])
                         self.assertEqual(steps[name]["with"]["args"][-1], (self.sync / folder).as_posix())
                 output = self.invoke("--dry-run")
-                self.assertEqual(("確認画面の 19 でハブをワークスペースに" in output
+                self.assertEqual(("確認画面の 20 でハブをワークスペースに" in output
                                   or "ハブをワークスペースにした後" in output), not proposals)
                 self.assertEqual("採否用 JSON を proposal-inbox に保存" in output, proposals)
                 self.assertEqual("毎朝 8 時" in output, proposals)
@@ -474,9 +475,9 @@ def ensure_box(box):
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse(["20", "10", "5", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
+        code, screen, _ = self.converse(["21", "10", "5", "3", "7", "q"], libraries=[library], dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn("1 から 19 の番号", screen)
+        self.assertIn("1 から 20 の番号", screen)
         self.assertIn("1、2、0 のいずれか", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
@@ -1045,7 +1046,7 @@ def ensure_box(box):
         output = self.invoke("--yes", "--no-obsidian")
         self.assertIn("確認画面の 8 で本人の呼び名を指定すると生成", output)
         self.assertIn("Obsidian の vault を設定すると生成", output)
-        self.assertIn("確認画面の 11 で", output)
+        self.assertIn("確認画面の 11 で Teams の生データの inbox か、12 でメールのフォルダ", output)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")),
                          ["agent-cycle.yaml", "goalie-harvest.yaml"])
         self.assertEqual(policy.read_bytes(), before)
@@ -1057,8 +1058,13 @@ def ensure_box(box):
         vault.mkdir()
         raw = self.root / "Teams-raw"   # Teams の生データ（goalie の inbox の外）
         raw.mkdir()
+        mail = self.root / "Mail-raw"   # Outlook のメールをテキストで置いたフォルダ（goalie の inbox の外）
+        mail.mkdir()
+        old_teams = self.dag.with_name("intake-teams.yaml")   # 以前のウィザードが作った Teams だけの DAG（手編集あり）
+        old_teams.parent.mkdir(parents=True, exist_ok=True)
+        old_teams.write_text("description: old\n", encoding="utf-8")
         options = ("--obsidian-vault", str(vault), "--intake-me", "山田 太郎", "--intake-me", "@yamada",
-                   "--intake-allow", "teams/general", "--teams-raw", str(raw))
+                   "--intake-allow", "teams/general", "--teams-raw", str(raw), "--mail-raw", str(mail))
         before = self.snapshot()
         for mode in ("--check", "--dry-run"):
             output = self.invoke(mode, *options)
@@ -1098,10 +1104,16 @@ def ensure_box(box):
         self.assertIn("新規 1", result.stdout)
         self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
 
-        # Teams のアダプタの DAG も生成され、そのまま動く（生データは書き換えない）。
-        teams = yaml.safe_load(self.dag.with_name("intake-teams.yaml").read_text(encoding="utf-8"))
-        self.assertIn({"RAW": raw.as_posix()}, teams["env"])
-        self.assertTrue((goalie / "teams_adapter.py").is_file())
+        # Teams とメールを 1 本で取り込む DAG も生成され、そのまま動く（元のファイルは書き換えない）。
+        self.assertIn("二重に動かないよう Dagu から外してください", output)
+        self.assertTrue(old_teams.is_file())   # 手編集のある古い DAG は残す
+        teams = yaml.safe_load(self.dag.with_name("intake-adapters.yaml").read_text(encoding="utf-8"))
+        self.assertIn({"TEAMS_RAW": raw.as_posix()}, teams["env"])
+        self.assertIn({"MAIL_RAW": mail.as_posix()}, teams["env"])
+        for name in ("intake_adapters.py", "teams_adapter.py", "mail_adapter.py"):
+            self.assertTrue((goalie / name).is_file())
+        (mail / "a.txt").write_text("差出人：\ttest <test@example.com>\n送信日時：\t2026年12月18日金曜日　10:54\n"
+                                   "宛先：\ttest.user\n件名：\tテスト\n\n本文です。\n", encoding="utf-8")
         export = raw / "2026-12-01.md"
         export.write_text('---\ntype: "teams-channel"\nteam: "開発"\nchannel: "general"\nchannel_id: "C1"\n'
                           'message_id: "x1"\ndate: "2026-12-01"\n---\n山田 09:00\nmessage_id: x1\n親\n',
@@ -1109,18 +1121,21 @@ def ensure_box(box):
         original_export = export.read_bytes()
         step = teams["steps"][0]["with"]
         env = {key: value for item in teams["env"] for key, value in item.items()}
-        args = [env.get(arg[2:-1], arg) if arg.startswith("${") else arg for arg in step["args"]]
+        args = [re.sub(r"\$\{(\w+)\}", lambda found: env[found[1]], arg) for arg in step["args"]]
         result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8",
                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("新規 1", result.stdout)
+        self.assertIn("teams 結果: 新規 1", result.stdout)
+        self.assertIn("mail 結果: 新規 1", result.stdout)
         self.assertEqual(export.read_bytes(), original_export)
         self.assertEqual(len(list((vault / "inbox/teams/開発/general").glob("*.md"))), 1)
+        self.assertEqual(len(list((vault / "inbox/mail").rglob("*.md"))), 1)
 
         # 再実行は前回の呼び名とチャンネルを使い、何も変えない。
         state = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
         self.assertEqual((state["intake_me"], state["intake_allow"], state["intake_wiki"]),
                          (["山田 太郎", "@yamada"], ["teams/general"], str(vault / "llm-wiki")))
+        self.assertEqual((state["teams_raw"], state["mail_raw"]), (str(raw), str(mail)))
         output = self.invoke("--check", "--obsidian-vault", str(vault))
         self.assertIn("Dagu 設定（済）", output)
         self.assertIn("情報インテーク（済）", output)
@@ -1129,6 +1144,7 @@ def ensure_box(box):
             capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"一致 Dagu YAML（印付け） ({self.dag.with_name('intake-mark.yaml')})", drift)
         self.assertIn(f"一致 Dagu YAML（原文の保管） ({archive_path})", drift)
+        self.assertIn(f"一致 Dagu YAML（取り込み） ({self.dag.with_name('intake-adapters.yaml')})", drift)
 
     def test_intake_archive_without_channels_copies_nothing(self):
         vault = self.root / "Vault"
@@ -1283,18 +1299,18 @@ def ensure_box(box):
         self.assertNotIn("ハブをワークスペースにしました", self.invoke("--yes", "--no-obsidian"))
 
     def test_confirm_screen_warns_when_the_hub_stays_plain(self):
-        code, screen, _ = self.converse(["19", ""], "--no-obsidian", "--sync-dir", str(self.sync))
+        code, screen, _ = self.converse(["20", ""], "--no-obsidian", "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("19. ハブの種類: ワークスペースにする（既定）", screen)
-        self.assertIn("19. ハブの種類: ワークスペースにしない（依頼を振り分けるだけ）（変更）", screen)
+        self.assertIn("20. ハブの種類: ワークスペースにする（既定）", screen)
+        self.assertIn("20. ハブの種類: ワークスペースにしない（依頼を振り分けるだけ）（変更）", screen)
         self.assertIn("出来事のフィード・提案・朝の候補収集（harvest）は使えません", screen)
         self.assertFalse(setup_wizard.is_workspace(self.hub))
         self.assertFalse(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["workspace"])
-        _, screen, _ = self.converse(["19", ""], "--no-obsidian", "--sync-dir", str(self.sync))
-        self.assertIn("19. ハブの種類: ワークスペースにしない（依頼を振り分けるだけ）（前回）", screen)
+        _, screen, _ = self.converse(["20", ""], "--no-obsidian", "--sync-dir", str(self.sync))
+        self.assertIn("20. ハブの種類: ワークスペースにしない（依頼を振り分けるだけ）（前回）", screen)
         self.assertTrue(setup_wizard.is_workspace(self.hub))
-        _, screen, _ = self.converse(["19", ""], "--no-obsidian", "--sync-dir", str(self.sync))
-        self.assertIn("19. ハブの種類: ワークスペース", screen)
+        _, screen, _ = self.converse(["20", ""], "--no-obsidian", "--sync-dir", str(self.sync))
+        self.assertIn("20. ハブの種類: ワークスペース", screen)
         self.assertIn("ハブはワークスペースです", screen)
 
     def test_feed_is_written_even_without_a_hub_policy(self):
@@ -1645,8 +1661,9 @@ def ensure_box(box):
         self.sync.mkdir()
         cw = self.root / "既存/change-watch.pyz"
         roots = [self.root / "projects", self.root / "extra"]
-        answers = ["12", str(self.root / "成果物"), "13", " ; ".join(map(str, roots)), "14", f'"{cw}"', "15", "0",
-                   "16", "50", "17", "../外", "17", "notes/wiki", "18", ""]
+        mail = self.root / "Mail-raw"
+        answers = ["12", str(mail), "13", str(self.root / "成果物"), "14", " ; ".join(map(str, roots)), "15", f'"{cw}"',
+                   "16", "0", "17", "50", "18", "../外", "18", "notes/wiki", "19", ""]
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
                 patch("builtins.input", side_effect=answers) as prompt:
@@ -1658,10 +1675,11 @@ def ensure_box(box):
         self.assertEqual((wizard.change_watch, wizard.install_watch), (cw, False))
         self.assertEqual((wizard.goalie_path, wizard.install_goalie), (self.root / "tools/goalie/goalie.py", True))
         self.assertEqual((wizard.stay, wizard.wiki_dir, wizard.test_request), (50, "notes/wiki", True))
+        self.assertEqual(wizard.mail_raw, mail)
         output = screen.getvalue()
-        self.assertIn("16. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）", output)
-        self.assertIn("16. Copilot の待機: 50 分まで待つ（1 時間間隔で起動する場合）（変更）", output)
-        self.assertIn("18. 疎通確認のダミー依頼: 置く", output)
+        self.assertIn("17. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）", output)
+        self.assertIn("17. Copilot の待機: 50 分まで待つ（1 時間間隔で起動する場合）（変更）", output)
+        self.assertIn("19. 疎通確認のダミー依頼: 置く", output)
         self.assertIn("vault 内の相対フォルダ", output)
         self.assertIn("Enter: この内容で設定", prompts)
         self.assertFalse((self.root / "成果物").exists())
@@ -1669,7 +1687,7 @@ def ensure_box(box):
     def test_read_only_modes_use_the_same_screen(self):
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
-                patch("builtins.input", side_effect=["18", ""]) as prompt:
+                patch("builtins.input", side_effect=["19", ""]) as prompt:
             wizard = self.make_wizard("--check", "--root-dir", self.root, "--hub", self.hub)
             self.assertTrue(wizard.confirm_settings())
         self.assertIn("Enter: この内容で診断", prompt.call_args.args[0])
