@@ -140,6 +140,11 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(len(fe.assign(state, scanned, [], now, 24 * 30)), 2)   # 2 日分で 2 つの出来事
 
     def test_chat_day_follows_written_offset_not_machine(self):
+        utc = ta.parse_moment("2026-11-07T15:02:00+00:00")
+        self.assertEqual(ta.chat_thread("k", utc, ""), "chat-k-2026-11-07")   # 日本の PC でも書かれた日のまま
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "tzset は Windows に無い")
+    def test_chat_day_does_not_follow_machine_timezone(self):
         moment = ta.parse_moment("2026-11-08T00:02:00+09:00")
         with mock.patch.dict(os.environ, {"TZ": "UTC"}):
             time.tzset()
