@@ -88,13 +88,36 @@ class FeedTests(unittest.TestCase):
         [path] = self.events()   # 返信ごとにノートは作らない
         note = ob.Note(path)
         self.assertEqual(note.fields["summary"], "田中：見積りの締切を決めたいです。 ／ 返信 5 件・最新 佐藤：返信 5 です")
-        posts = note.body.split("## 投稿\n", 1)[1].split("## 経過", 1)[0]
-        self.assertTrue(posts.lstrip().startswith("![[inbox/teams/general/p]]"))   # 親投稿が先頭
-        self.assertIn("> [!note]- 以前の返信 2 件", posts)
-        self.assertIn("> - [[inbox/teams/general/r1]]", posts)
-        self.assertEqual([line for line in posts.splitlines() if line.startswith("![[")],
-                         ["![[inbox/teams/general/p]]", "![[inbox/teams/general/r3]]",
-                          "![[inbox/teams/general/r4]]", "![[inbox/teams/general/r5]]"])   # 返信は直近 3 件を古い順
+        posts = note.body.split("\n## 投稿\n", 1)[1].split("\n## 経過", 1)[0]
+        heads = [line for line in posts.splitlines() if line.startswith("#### ")]
+        self.assertEqual(len(heads), 6)   # まとめた全文を時刻順に（親投稿が先頭）
+        self.assertTrue(heads[0].endswith("田中 · [[inbox/teams/general/p|元]]"))
+        self.assertIn("見積りの締切を決めたいです。", posts)
+        self.assertLess(posts.index("返信 1 です"), posts.index("返信 5 です"))
+
+    def test_full_text_is_safe_and_capped(self):
+        self.prepare()
+        self.post("p", "t", "## 見出しの行\npassword: hunter2\n```\n閉じていない", author="田中", posted=self.at(-60))
+        for index in range(1, 4):
+            self.post(f"r{index}", "t", f"返信{index} " + "あ" * 9000, author="佐藤", posted=self.at(-60 + index))
+        self.sync()
+        note = self.note()
+        posts = note.body.split("\n## 投稿\n", 1)[1].split("\n## 経過", 1)[0]
+        self.assertIn("\n## 経過\n", note.body)   # 本文の見出しやフェンスで節が壊れない
+        self.assertNotIn("hunter2", note.path.read_text(encoding="utf-8"))
+        self.assertIn("> [!note]- 長いので前の 2 件は元のメモへのリンクだけ", posts)   # 上限を超えたら古い方をリンクに
+        self.assertIn("> - [[inbox/teams/general/p]]", posts)
+        self.assertIn("返信3 ", posts)
+        self.assertNotIn("返信1 ", posts)
+
+    def test_one_huge_post_is_cut(self):
+        self.prepare()
+        self.post("p", "t", "```\n" + "い" * 25000, author="田中", posted=self.at(-60))
+        self.sync()
+        posts = self.note().body.split("\n## 投稿\n", 1)[1].split("\n## 経過", 1)[0]
+        self.assertLess(len(posts), fe.MAX_FULL + 500)   # 1 件だけでも上限で切る
+        self.assertIn("（長いので先頭だけ。続きは元のメモ）", posts)
+        self.assertIn("\n## 経過\n", self.note().body)   # 切ってもフェンスが閉じる
 
     def test_followup_after_read_surfaces_once(self):
         self.prepare()
@@ -287,9 +310,9 @@ class FeedTests(unittest.TestCase):
         note = ob.Note(path)
         self.assertEqual((note.fields["category"], note.fields["direction"], note.fields["status"]),
                          ("出来事", "返信案", "未完了"))
-        self.assertIn("![[inbox/teams/general/", note.body)   # 本文は複製せず埋め込む
+        self.assertIn("|元]]", note.body)   # 元のメモへのリンク
         self.assertEqual(note.fields["summary"], "田中です。金曜までに見積りをください。")   # 一覧には冒頭だけ
-        self.assertNotIn("金曜までに見積り", note.body)
+        self.assertIn("\n田中です。金曜までに見積りをください。\n", note.body)   # ノートには全文
         self.assertIn("label: 提案を作る", note.body)
         self.assertEqual(self.jobs(), [])   # 押すまでモデルは動かない
 
