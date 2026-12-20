@@ -18,9 +18,13 @@
   同じ ID の写しが別のファイルから作られていて、そのファイルがまだあれば書き換えず「保留」と数える（同じメールを 2 か所に置いた場合など）。
 - thread_id は次の順に決め、どの決まりで作ったかを thread_rule に書く。
   1. references: Message-ID・In-Reply-To・References の行があれば、References の先頭（無ければ In-Reply-To、自分の Message-ID）。
-  2. system: GitLab・Jira・Redmine などの通知らしい差出人（noreply・notifications など）は件名でまとめず、そのメールだけのスレッドにする。
-     件名が同じでも別の課題のことがあるため。通知の中の課題のリンクでまとめるのは、どのシステムから始めるか決めてから足す。
-  3. subject: 件名から RE:・FW:・返信:・転送: などを外した短いハッシュ。返信は元のメールと同じスレッドになる。
+  2. gitlab: 通知らしい差出人のメールで、本文に GitLab の課題・MR・エピックのリンク（/-/issues/12・/-/merge_requests/34 など）があれば、
+     ホスト＋プロジェクト＋種類＋番号（「git.example.com/group/app#12」、MR は「!34」、エピックは「&5」）でまとめる。
+     リンクのホストが差出人のドメインと同じか、どちらかがもう一方のサブドメインのときだけ使う（関係のないホストのリンクではまとめない）。
+     本文に別の対象のリンクが複数あれば、件名の末尾「(#12)」「(!34)」で 1 つに絞り、絞れなければまとめない。
+  3. system: そのほかの通知らしい差出人（noreply・notifications・jira・redmine など）は件名でまとめず、そのメールだけのスレッドにする。
+     件名が同じでも別の課題のことがあるため。
+  4. subject: 件名から RE:・FW:・返信:・転送: などを外した短いハッシュ。返信は元のメールと同じスレッドになる。
 - channel は mail/<メールのフォルダからの相対フォルダ>（直下なら mail）。書き先は <goalie の inbox>/mail/<送信年月>/ で、
   置き場所はフォルダに依らない（Outlook でフォルダを移したメールも同じ写しを更新し、channel と origin が変わる）。
 - 本文の先頭に 件名・宛先・CC・添付・重要度 を書く（印付けが宛先か CC かを見分けられるように）。
@@ -76,6 +80,11 @@ EN_DATE = re.compile(r"^(?:[a-z]+,?\s+)?(?:([a-z]+)\.?\s+(\d{1,2}),?|(\d{1,2})\s
 QUOTE_RULE = re.compile(r"^\s*-{2,}\s*(?:original message|元のメッセージ|転送されたメッセージ|forwarded message)\s*-{2,}\s*$",
                         re.I)
 LINE_RULE = re.compile(r"^\s*_{10,}\s*$")
+# GitLab の課題・MR・エピックのリンク。/-/ を挟むのが GitLab の形（エピックはグループの下）。
+GITLAB_LINK = re.compile(r"https?://(?P<host>[\w.-]+(?::\d+)?)/(?P<path>(?:groups/)?[\w.~-]+(?:/[\w.~-]+)*?)/-/"
+                         r"(?P<kind>issues|work_items|merge_requests|epics)/(?P<number>\d+)\b")
+GITLAB_KINDS = {"issues": "#", "work_items": "#", "merge_requests": "!", "epics": "&"}
+GITLAB_SUBJECT = re.compile(r"\(([#!&])(\d+)\)\s*$")   # 「group/app | 題 (#12)」の末尾
 MESSAGE_ID = re.compile(r"<\s*([^<>\s]+)\s*>")
 # 人ではなくシステムが送る通知の差出人（アドレスの @ より前）。件名が同じでも別の課題のことがあるので件名でまとめない。
 SYSTEM_SENDER = re.compile(r"^(?:no-?reply|do-?not-?reply|donotreply|notifications?|notify|notifier|alerts?|"
@@ -170,13 +179,40 @@ def thread_subject(subject: str) -> str:
         text = stripped
 
 
-def thread_of(headers: dict, address: str, subject: str, external_id: str) -> tuple[str, str]:
-    """（thread_id, thread_rule）。返信の見出し → システムの通知 → 件名 の順。"""
+def related_host(host: str, domain: str) -> bool:
+    """リンクのホストと差出人のドメインが同じか、どちらかがもう一方のサブドメインか。"""
+    host, domain = host.lower().rstrip("."), domain.lower().rstrip(".")
+    return bool(host and domain) and (host == domain or host.endswith("." + domain) or domain.endswith("." + host))
+
+
+def gitlab_target(text: str, subject: str, domain: str) -> str:
+    """GitLab の通知の対象（「host/group/project#12」など）。差出人のドメインに関係のないリンクや、絞れないときは空。"""
+    found = {}
+    for match in GITLAB_LINK.finditer(text):
+        if not related_host(match["host"], domain):
+            continue
+        sign = GITLAB_KINDS[match["kind"]]
+        key = f"{match['host'].lower()}/{match['path'].strip('/')}{sign}{match['number']}"
+        found.setdefault((sign, match["number"]), set()).add(key)
+    if not found:
+        return ""
+    if len(found) > 1:
+        hint = GITLAB_SUBJECT.search(plain(subject))
+        found = {key: value for key, value in found.items() if hint and key == (hint[1], hint[2])}
+    keys = set().union(*found.values()) if found else set()
+    return keys.pop() if len(keys) == 1 else ""
+
+
+def thread_of(headers: dict, address: str, subject: str, external_id: str, text: str = "") -> tuple[str, str]:
+    """（thread_id, thread_rule）。返信の見出し → GitLab の通知 → そのほかの通知 → 件名 の順。"""
     ids = [*MESSAGE_ID.findall(headers.get("references", "")), *MESSAGE_ID.findall(headers.get("in_reply_to", "")),
            *MESSAGE_ID.findall(headers.get("message_id", ""))]
     if ids:
         return "msg-" + sha(ids[0].lower())[:16], "references"
     if address and SYSTEM_SENDER.match(address.split("@", 1)[0]):
+        target = gitlab_target(text, subject, address.split("@", 1)[1])
+        if target:
+            return "gitlab:" + target, "gitlab"
         return external_id, "system"
     topic = thread_subject(subject)
     if topic:
@@ -274,7 +310,7 @@ def convert_file(src: Path, path: Path) -> dict | None:
     relative = path.relative_to(src).as_posix()
     sent = moment.strftime("%Y-%m-%dT%H:%M:%S")   # 書かれた時刻そのもの（手元のタイムゾーンが変わっても ID は変わらない）
     external_id = "mail-" + sha(f"{sender}\0{sent}\0{plain(subject)}")[:16]
-    thread_id, rule = thread_of(headers, address, subject, external_id)
+    thread_id, rule = thread_of(headers, address, subject, external_id, mail["body"])
     channel = channel_of(relative)
     return {"external_id": external_id, "title": plain(subject) or "（件名なし）", "body": compose_body(mail),
             "channel": channel, "file": relative,

@@ -103,8 +103,8 @@ class MailAdapterTests(unittest.TestCase):
         self.assertEqual(self.fields(rows["2.txt"]["path"])[0]["thread_rule"], "references")
 
     def test_system_notifications_are_not_merged_by_subject(self):
-        note = ("差出人: GitLab <gitlab@git.example.com>\n送信日時: 2026/12/18 {at}\n件名: Re: group/app | 不具合\n\n"
-                "https://git.example.com/group/app/-/issues/{number}\n")
+        note = ("差出人: Redmine <redmine@example.com>\n送信日時: 2026/12/18 {at}\n件名: [app - 不具合] (Resolved)\n\n"
+                "https://redmine.example.com/issues/{number}\n")   # Redmine の鍵はまだ無いので 1 通ずつ
         self.put("n1.txt", note.format(at="10:00", number=12))
         self.put("n2.txt", note.format(at="10:05", number=13))
         self.put("h.txt", "差出人: 田中 <tanaka@example.com>\n送信日時: 2026/12/18 10:10\n件名: 不具合\n\n人のメール\n")
@@ -116,6 +116,44 @@ class MailAdapterTests(unittest.TestCase):
         self.assertEqual([ma.SYSTEM_SENDER.match(name) is not None for name in
                           ("noreply", "no-reply+abc", "notifications", "jira", "redmine", "tanaka", "gitlabber")],
                          [True, True, True, True, True, False, False])
+
+    def test_gitlab_issues_and_merge_requests_group_by_target(self):
+        note = ("差出人: GitLab <gitlab@git.example.com>\n送信日時: 2026/12/18 {at}\n件名: {subject}\n\n{text}\n"
+                "https://git.example.com/group/app/-/{kind}/{number}{anchor}\n")
+        self.put("i1.txt", note.format(at="10:00", subject="group/app | 不具合 (#12)", text="New issue",
+                                       kind="issues", number=12, anchor=""))
+        self.put("i2.txt", note.format(at="11:00", subject="Re: group/app | 不具合 (#12)", text="コメント",
+                                       kind="issues", number=12, anchor="#note_5"))
+        self.put("m1.txt", note.format(at="12:00", subject="group/app | 修正 (!12)", text="New merge request",
+                                       kind="merge_requests", number=12, anchor=""))
+        self.put("x.txt", "差出人: GitLab <gitlab@git.example.com>\n送信日時: 2026/12/18 13:00\n件名: お知らせ\n\n"
+                          "https://other.test/group/app/-/issues/12\n")
+        rows = {row["file"]: row for row in self.run_adapter()[1]}
+        self.assertEqual(rows["i1.txt"]["thread_id"], "gitlab:git.example.com/group/app#12")
+        self.assertEqual(rows["i2.txt"]["thread_id"], rows["i1.txt"]["thread_id"])   # 件名が変わっても同じ課題
+        self.assertEqual(rows["m1.txt"]["thread_id"], "gitlab:git.example.com/group/app!12")   # 課題 #12 とは別
+        self.assertEqual(self.fields(rows["i1.txt"]["path"])[0]["thread_rule"], "gitlab")
+        meta = self.fields(rows["x.txt"]["path"])[0]   # 差出人のドメインと関係のないホストのリンクではまとめない
+        self.assertEqual((meta["thread_rule"], meta["thread_id"]), ("system", rows["x.txt"]["external_id"]))
+
+    def test_gitlab_ambiguous_links_use_the_subject_or_stay_alone(self):
+        links = ("https://git.example.com/g/p/-/issues/1\nhttps://git.example.com/g/p/-/merge_requests/2\n")
+        head = "差出人: GitLab <noreply@example.com>\n送信日時: 2026/12/18 {at}\n件名: {subject}\n\n"
+        self.put("a.txt", head.format(at="10:00", subject="g/p | 修正 (!2)") + links)
+        self.put("b.txt", head.format(at="10:01", subject="お知らせ") + links)
+        rows = {row["file"]: row for row in self.run_adapter()[1]}
+        self.assertEqual(rows["a.txt"]["thread_id"], "gitlab:git.example.com/g/p!2")
+        self.assertEqual(self.fields(rows["b.txt"]["path"])[0]["thread_rule"], "system")
+        self.assertEqual(ma.gitlab_target("https://git.example.com/groups/g/-/epics/5", "", "git.example.com"),
+                         "git.example.com/groups/g&5")
+        self.assertEqual(ma.gitlab_target("https://gitlab.com/g/p/-/merge_requests/3", "", "mg.gitlab.com"),
+                         "gitlab.com/g/p!3")
+
+    def test_human_mail_with_gitlab_link_is_not_grouped_by_it(self):
+        self.put("h.txt", "差出人: 田中 <tanaka@git.example.com>\n送信日時: 2026/12/18 10:00\n件名: 見てください\n\n"
+                          "https://git.example.com/group/app/-/issues/12\n")
+        meta = self.fields(self.run_adapter()[1][0]["path"])[0]
+        self.assertEqual(meta["thread_rule"], "subject")
 
     def test_english_headers_utf16_and_forward_without_comment_keeps_body(self):
         self.put("fw.txt", ENGLISH, encoding="utf-16")
