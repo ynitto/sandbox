@@ -44,7 +44,7 @@ BOXES = {
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィードで選ぶ・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
     "run": ("local", "goalie run（起動係・薄い）", "段の表を見て番の段を呼ぶだけ\n段の中身・Obsidian は知らない", 1120, 555, "program"),
-    "batch": ("local", "goalie batch", "番を決めて 1 回 1 件・前景で\n取り込みと harvest を交互に", 1590, 555, "program"),
+    "batch": ("local", "goalie batch", "番を決めて 1 回 1 件・前景で\n取り込み・要約と振り分け・片付け・harvest", 1590, 555, "program"),
     "vault": ("local", "Vault agent/ と inbox/", "フィード・提案・依頼・相談\ninbox は intake の持ち物", 90, 785, "storage"),
     "vault-stage": ("local", "goalie vault（Vault に書くのはここだけ）", "import: 人の欄・判定・依頼を読む\nexport: 台帳の状態をノートへ", 650, 785, "program"),
     "hub-stages": ("local", "ハブの段（Vault には書かない）",

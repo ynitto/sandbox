@@ -36,6 +36,8 @@ properties:
     displayName: "状態"
   note.direction:
     displayName: "方向性"
+  note.triage_reason:
+    displayName: "置き場所の理由"
   note.recurrence:
     displayName: "再発"
   note.propose_status:
@@ -165,6 +167,49 @@ views:
       - proposal
       - summary
       - updated_at
+  - type: table
+    name: "出来事（上）"
+    filters:
+      and:
+        - 'category == "出来事" && status == "未完了" && triage == "上"'
+    sort:
+      - property: formula.pinned_rank
+        direction: ASC
+      - property: formula.when
+        direction: DESC
+    order:
+      - file.name
+      - summary
+      - triage_reason
+      - direction
+      - formula.when
+  - type: table
+    name: "出来事（その他）"
+    filters:
+      and:
+        - 'category == "出来事" && status == "未完了" && triage != "上" && triage != "履歴のみ"'
+        - '(now() - formula.when).days <= 14'
+    sort:
+      - property: formula.when
+        direction: DESC
+    order:
+      - file.name
+      - summary
+      - triage_reason
+      - formula.when
+  - type: table
+    name: "出来事（履歴のみ）"
+    filters:
+      and:
+        - 'category == "出来事" && triage == "履歴のみ"'
+        - '(now() - formula.when).days <= 30'
+    sort:
+      - property: formula.when
+        direction: DESC
+    order:
+      - file.name
+      - summary
+      - formula.when
   - type: table
     name: "出来事"
     filters:

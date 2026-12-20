@@ -19,7 +19,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-20T17:45:00+09:00"
+MODIFIED = "2026-12-20T20:30:00+09:00"
 TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
@@ -160,6 +160,18 @@ SCENARIOS = [
         ("続報の毎分", [DAGU(), CALL(), B("G", "vault 段 import", "同じノートを更新\n読んだ後の初回だけ新着に", span=2)]),
         ("", [A("G", "V", "file", "ファイル: 冒頭と全文を更新\nseen を外し上に戻す"),
               B("V", "feed/ 出来事ノート", "返信 N 件（新着 M）")]),
+        ("番が来たら\n（既定 15 分）", [B("D", "Dagu agent-batch", "毎分 goalie batch", kind="autonomous"), CALL(),
+                   B("G", "feed_triage 段（batch）", "未判定・版が変わった出来事\n10件ずつ・1日の上限", span=2)]),
+        ("", [A("G", "H", "file", "ファイル: 工程 candidate_generation\n（要約と置き場所）"),
+              B("H", ".copilot-jobs 受け箱", "Copilot が判定を書く")]),
+        ("次の番", [B("G", "feed_triage 段（batch）", "判定を検証して記録"),
+                  A("G", "H", "file", "ファイル: 要約・置き場所・理由"),
+                  B("H", "feed-triage.json", "上・その他・履歴のみ")]),
+        ("次の毎分", [DAGU(), CALL(), B("G", "vault 段 import", "自分宛て・担当・期限は上のまま\n履歴のみは候補だけ", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: 要約と置き場所を書く\n（判定前は規則で仮に）"),
+              B("V", "feed/ 出来事ノート", "triage: 上・その他")]),
+        ("人の都合で", [B("P", "置き場所を固定", "その出来事だけ"), A("P", "V", "person", "人:\n保存"),
+                    B("V", "feed/ 出来事ノート", "triage_fixed: 履歴のみ")]),
         ("人の都合で", [B("P", "フィードで選び「提案を作る」", "要らなければ「見送る」"), A("P", "V", "person", "人:\n保存"),
                     B("V", "feed/ 出来事ノート", "propose: true", span=3)]),
         ("次の毎分", [DAGU(), CALL(), B("G", "vault 段 import", "元の版を固定し\nハブ宛の提案依頼を置く", span=3)]),
@@ -194,7 +206,7 @@ SCENARIOS = [
         ("必要なとき", [B("P", "wiki-use の取り込みで", "要点・概念ページに"), A("V", "P", "person", "人:\n使う"),
                     B("V", "llm-wiki/sources/", "原文（変更しない）")]),
     ]),
-    ("（7）inbox のファイルの一生 — goalie は inbox・出来事ノート・原文の写しを消さない。期限で消えるのはハブの台帳の行と方向性だけ", [
+    ("（7）inbox のファイルの一生 — 写しは完了・見送りから 30 日でハブの intake-old/ へ退避（消さない）。出来事ノート・原文の写しは消さない", [
         ("取り込みごと", [B("D", "Dagu agent-batch", "毎分 goalie batch", kind="autonomous"), CALL(),
                      B("G", "intake.py write", "同じ入力なら書かない\n本文が同じなら印を残す", span=2)]),
         ("", [A("G", "V", "file", "ファイル: 1件1ファイルを\n作る・上書きする"),
@@ -238,8 +250,14 @@ SCENARIOS = [
         ("完了から30日", [B("G", "vault 段 import", "台帳の掃除"),
                      A("G", "H", "file", "ファイル: 完了した出来事と\n30日より古い再発を外す"),
                      B("H", "feed-events.json", "見送りは残す")]),
+        ("完了・見送り\nから30日", [B("D", "Dagu agent-batch", "毎分 goalie batch", kind="autonomous"), CALL(),
+                   B("G", "intake_cleanup 段（batch）", "1日1回（3時）\n判定待ち・最近の更新は残す", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: inbox から写しを移す\n移した ID と版を記録"),
+              B("V", "inbox/ .goalie-moved.json", "同じ版は書き直さない"),
+              A("G", "H", "file", "ファイル: 月ごとに置く\n（restore で戻せる）"),
+              B("H", "intake-old/年月/", "ハブの下")]),
         ("消すとき", [B("P", "人が手で消す"), A("P", "V", "person", "人:\n削除"),
-                  B("V", "inbox・feed・sources", "goalie は消さない")]),
+                  B("V", "feed・sources", "goalie は消さない")]),
     ]),
 ]
 

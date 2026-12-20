@@ -249,6 +249,19 @@ class SlowStageTests(unittest.TestCase):
         self.assertIn("--teams=C:/raw/teams", commands[0])
         self.assertEqual(commands[2][-2:], ["--me", "にっと"])
 
+    def test_feed_triage_and_cleanup_stages_come_from_config(self):
+        self.configure(intake={"me": ["にっと"]}, feed_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
+        specs = {key: (commands, rule) for key, _name, commands, rule in stages.slow_stages(self.ws, stages.read_config(self.ws))}
+        (triage,), rule = specs["feed_triage"]
+        self.assertEqual(rule, {"every_min": 15})
+        self.assertEqual(triage[:4], ["feed_triage", "--dir", str(self.ws), "run"])
+        self.assertIn("にっと", triage)
+        self.assertEqual(triage[-2:], ["--max-per-day", "50"])
+        (cleanup,), rule = specs["intake_cleanup"]
+        self.assertEqual((cleanup[-2:], rule), (["--days", "14"], {"at": "03:00", "grace_hours": 12}))
+        self.assertIn("feed_triage", stages.ALLOWED)
+        self.assertIn("intake_cleanup", stages.ALLOWED)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -221,6 +221,19 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
             commands.append(mark)
         if commands:
             specs.append(("intake", "intake", commands, rules.get("intake") or {"every_min": 5}))
+    triage = config.get("feed_triage") if isinstance(config.get("feed_triage"), dict) else None
+    if triage is not None:
+        command = ["feed_triage", "--dir", d, "run"]
+        for name in (intake or {}).get("me") or []:
+            command += ["--me", name]
+        if isinstance(triage.get("max_per_day"), int):
+            command += ["--max-per-day", str(triage["max_per_day"])]
+        specs.append(("feed_triage", "feed_triage", [command], rules.get("feed_triage") or {"every_min": 15}))
+    cleanup = config.get("intake_cleanup") if isinstance(config.get("intake_cleanup"), dict) else None
+    if cleanup is not None:
+        days = cleanup.get("days") if isinstance(cleanup.get("days"), int) and cleanup["days"] > 0 else 30
+        specs.append(("intake_cleanup", "intake_cleanup", [["intake_cleanup", "--dir", d, "run", "--days", str(days)]],
+                      rules.get("intake_cleanup") or {"at": "03:00", "grace_hours": 12}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
@@ -269,7 +282,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, tomorrow, f"毎日 {hour:02d}:{minute:02d}（猶予 {grace}）"
 
 
-ALLOWED = ("goalie", "intake_adapters", "intake_archive", "intake_mark")
+ALLOWED = ("goalie", "intake_adapters", "intake_archive", "intake_mark", "feed_triage", "intake_cleanup")
 
 
 def call(argv: list[str], g) -> int:

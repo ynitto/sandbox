@@ -32,7 +32,7 @@ GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
-    "mail_adapter.py", "intake_adapters.py", "stages.py",
+    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "intake_cleanup.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 HOOKPACK = REPO / "tools/hookpack"
@@ -419,7 +419,8 @@ OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "
 
 
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: Path | None = None,
-                         mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=()) -> str:
+                         mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
+                         feed: str = "off") -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。"""
     proposals = supports_proposal_sync(hub)
     config = {
@@ -431,7 +432,8 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
             "artifact_root": artifacts.as_posix(),
             "stuck_threshold_sec": 3600,
         },
-        "schedule": {"intake": {"every_min": 5}, "harvest": {"at": "08:00", "grace_hours": 6}},
+        "schedule": {"intake": {"every_min": 5}, "harvest": {"at": "08:00", "grace_hours": 6},
+                     "feed_triage": {"every_min": 15}, "intake_cleanup": {"at": "03:00", "grace_hours": 12}},
     }
     intake = {}
     if teams_raw is not None:
@@ -444,6 +446,9 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
         intake.update(wiki=wiki.as_posix(), allow=list(channels), source=["teams", "mail"])
     if intake:
         config["intake"] = intake
+    if feed == "on":
+        config["feed_triage"] = {"max_per_day": 200}   # 出来事の要約と振り分け（Copilot）
+    config["intake_cleanup"] = {"days": 30}            # 完了・見送りから 30 日で写しを intake-old/ へ退避
     if proposals:
         config["harvest"] = {}
     return json_text(config)
@@ -1673,7 +1678,7 @@ class Wizard:
                           f"写す場合は確認画面の {item('intake_allow')} で指定します。")
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
                                     mail_raw=raws.get("mail_raw"), names=self.intake_me, wiki=wiki,
-                                    channels=self.intake_allow)
+                                    channels=self.intake_allow, feed=self.feed)
 
     def resolve_knowledge_wiki(self) -> None:
         """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""

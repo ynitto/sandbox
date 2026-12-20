@@ -58,7 +58,9 @@ DEFAULTS = dict(intake=False, max_drafts_per_day=10, direction_days=7, backfill_
 PANEL = """> [!info] 出来事
 > 方向性 `VIEW[{direction}]` ・ 再発 `VIEW[{recurrence}]` ・ 提案 `VIEW[{propose_status}]` ・ 状態 `VIEW[{status}]`
 
-`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す
+`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す ・ 置き場所 `VIEW[{triage}]`（`VIEW[{triage_by}]`）
+
+置き場所を固定 `INPUT[inlineSelect(option(固定しない), option(上), option(その他), option(履歴のみ)):triage_fixed]`
 
 ```meta-bind-button
 label: 提案を作る
@@ -289,6 +291,8 @@ def posts_section(base: Path, posts: list[tuple[dict, dict]]) -> str:
         head = " ".join(part for part in (post["when"], post["author"] or "（書き手不明）") if part)
         if link.startswith("[["):
             head += f" · {link[:-2]}|元]]"
+        elif item.get("archived"):
+            head += " · 退避済み"
         text = "（削除された投稿）" if post["removed"] else post["body"] or "（本文なし）"
         if len(text) > MAX_FULL:   # 1 件だけで上限を超える投稿は先頭だけ書く
             lines = text[:MAX_FULL].split("\n")
@@ -314,12 +318,150 @@ def posts_section(base: Path, posts: list[tuple[dict, dict]]) -> str:
     return "\n".join(lines) + "\n\n".join(blocks)
 
 
+def archived(hub: Path, entry: dict | None, ident: str) -> dict | None:
+    """片付け（intake_cleanup）でハブの intake-old/ へ移した写しを、出来事の投稿として読む。全文や続報の表示を崩さないため。"""
+    if not entry or not isinstance(entry.get("moved_to"), str):
+        return None
+    path = (hub / entry["moved_to"]).resolve()
+    if not path.is_relative_to((hub / "intake-old").resolve()) or not path.is_file():
+        return None
+    loaded = intake._read(path)
+    if loaded is None:
+        return None
+    meta, _ = intake.parse_frontmatter(loaded[0])
+    return {"identity": ident, "source": meta.get("source", ""), "title": meta.get("title") or path.stem,
+            "status": meta.get("status", ""), "assignee": meta.get("assignee", ""), "due_at": meta.get("due_at", ""),
+            "updated_at": meta.get("updated_at", ""), "needs_reply": False, "thread_id": meta.get("thread_id", ""),
+            "path": str(path), "content_hash": "", "archived": True}
+
+
+TRIAGE = {"top": "上", "other": "その他", "history": "履歴のみ"}
+FIXED = ("上", "その他", "履歴のみ")
+
+
+def config_me(hub: Path) -> list[str]:
+    """本人の呼び名（.goalie/config/goalie.json の intake.me）。メンションを規則で拾うのに使う。"""
+    try:
+        data = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8"))
+        names = (data.get("intake") or {}).get("me") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [str(name).strip() for name in names if str(name).strip()]
+
+
+def needs_me(event: dict, members: list[dict], posts: list[tuple[dict, dict]], me: list[str], today: dt.date) -> bool:
+    """モデルの判定に関係なく上に置く出来事: 方向性がある（期限・返信待ち・再発）、担当の印、本人へのメンション、
+    本人が加わった話に他の人が続けた。"""
+    if direction(event, members, today) or any(item.get("assignee") for item in members if is_open(item)):
+        return True
+    if not me:
+        return False
+    lowered = [name.lower() for name in me]
+    if any(any(name in post["body"].lower() for name in lowered) for _, post in posts if not post["removed"]):
+        return True
+    mine = [index for index, (_, post) in enumerate(posts) if post["author"].lower() in lowered]
+    return bool(mine) and any(post["author"].lower() not in lowered for _, post in posts[mine[0] + 1:])
+
+
+def signals(members: list[dict], posts: list[tuple[dict, dict]], me: list[str]) -> dict:
+    """自分宛て・担当・期限の印。固定した後に増えた分だけを知らせるのに使う。"""
+    lowered = [name.lower() for name in me]
+    mentions = sorted(item["identity"] for item, post in posts
+                      if lowered and not post["removed"] and any(name in post["body"].lower() for name in lowered))
+    opened = [item for item in members if is_open(item)]
+    dues = sorted(item.get("due_at", "").strip() for item in opened if item.get("due_at", "").strip())
+    return {"mentions": mentions, "assignees": sorted({item["assignee"] for item in opened if item.get("assignee")}),
+            "due": dues[0] if dues else ""}
+
+
+def _due_parts(value: str) -> tuple[dt.date | None, dt.datetime | None]:
+    """期限の日付と、時刻まで分かれば日時（タイムゾーン付きのときだけ）。日付だけの値を 0 時とはみなさない。"""
+    try:
+        day = dt.date.fromisoformat(value[:10])
+    except ValueError:
+        return None, None
+    try:
+        moment = dt.datetime.fromisoformat(value) if len(value) > 10 else None
+    except ValueError:
+        moment = None
+    return day, moment if moment and moment.tzinfo else None
+
+
+def due_earlier(now: str, base: str) -> bool:
+    """期限の前倒しか。日付が早まったとき、同じ日なら時刻が両方分かって早まったときだけ。精度の変化は前倒しにしない。"""
+    (now_day, now_at), (base_day, base_at) = _due_parts(now), _due_parts(base)
+    if now_day is None or base_day is None:
+        return False
+    if now_day != base_day:
+        return now_day < base_day
+    return bool(now_at and base_at and now_at < base_at)
+
+
+def fixed_alert(event: dict, note_fields: dict, sig: dict) -> tuple[str, bool]:
+    """本人が置き場所を固定した後に、新しく自分宛て・担当・期限の前倒しが来たかを返す（理由, 今回新しく知らせたか）。
+
+    固定したときの印を台帳に覚え、増えた分だけを知らせる。知らせた後に本人が「読んだ」にしたら、今の印を次の比較の
+    基準にする。延期・時刻が後から分かった・期限が消えた（取り込みの欠けかもしれない）は知らせず、延期と時刻は
+    黙って基準を進める。固定していなければ記録を消す。"""
+    fixed = note_fields.get("triage_fixed", "")
+    if fixed not in FIXED or fixed == "上":
+        event.pop("fixed", None)
+        return "", False
+    record = event.get("fixed")
+    if not record or record.get("value") != fixed:
+        event["fixed"] = {"value": fixed, **sig}
+        return "", False
+    reasons = []
+    if set(sig["mentions"]) - set(record.get("mentions", [])):
+        reasons.append("固定の後に自分宛ての投稿")
+    if set(sig["assignees"]) - set(record.get("assignees", [])):
+        reasons.append("固定の後に担当が付いた")
+    if sig["due"] and record.get("due") and due_earlier(sig["due"], record["due"]):
+        reasons.append(f"期限の前倒し: {record['due'][:16]} → {sig['due'][:16]}")
+    if not reasons:
+        record["mentions"] = sorted(set(record.get("mentions", [])) | set(sig["mentions"]))
+        record["assignees"] = sig["assignees"]
+        if sig["due"]:
+            record["due"] = sig["due"]   # 延期・時刻が後から分かったときは黙って基準を進める（消えたときは残す）
+        record.pop("alert", None)
+        return "", False
+    reason = "・".join(reasons)
+    if record.get("alert") == reason and note_fields.get("seen") == "true":
+        record.update(mentions=sig["mentions"], assignees=sig["assignees"], due=sig["due"] or record.get("due", ""))
+        record.pop("alert", None)
+        return "", False
+    fresh = record.get("alert") != reason
+    record["alert"] = reason
+    return reason, fresh
+
+
+def triage_of(note_fields: dict, verdict: dict | None, important: bool, alert: str = "") -> dict:
+    """置き場所。固定の後の新しい自分宛て > 本人の固定 > 自分宛て・担当・期限は上（モデルが下げない）
+    > モデルの判定 > 規則の仮の並び。モデルの「履歴のみ」は候補として「その他」に置き、隠すのは本人が固定したときだけ。"""
+    fixed = note_fields.get("triage_fixed", "")
+    if alert:
+        return dict(triage="上", triage_by="規則", triage_reason=alert)
+    if fixed in FIXED:
+        return dict(triage=fixed, triage_by="本人", triage_reason="本人が固定")
+    if verdict:
+        bucket = TRIAGE.get(verdict.get("bucket"), "その他")
+        reason = verdict.get("reason", "")
+        if important and bucket != "上":
+            return dict(triage="上", triage_by="規則", triage_reason="自分宛て・担当・期限・続きは下げない")
+        if bucket == "履歴のみ":
+            return dict(triage="その他", triage_by="AI", triage_reason=("履歴のみの候補: " + reason).strip())
+        return dict(triage=bucket, triage_by="AI", triage_reason=reason)
+    return dict(triage="上" if important else "その他", triage_by="未判定",
+                triage_reason="自分宛て・担当・期限・続き" if important else "")
+
+
 def source_link(base: Path, item: dict) -> str:
+    """元のメモへのリンク。Vault の外なら、同期されるノートに PC のパスを出さないようファイル名だけ（退避済みはそう書く）。"""
     path = Path(item["path"])
     try:
         relative = path.resolve().relative_to(base.parent.resolve()).with_suffix("").as_posix()
     except ValueError:
-        return f"`{path}`"
+        return "（退避済み）" if item.get("archived") else f"`{path.name}`"
     return f"[[{relative}]]"
 
 
@@ -439,6 +581,7 @@ def create_note(base: Path, event_id: str, event: dict, members: list[dict], now
         created=stamp(now), updated_at=stamp(now), ref=source_link(base, members[0]), status=event["status"],
         direction=event["direction"], recurrence=event["recurrence"], propose_status="", proposal="",
         propose=False, propose_note="", dismiss=False, seen=False, pinned=False, surfaced_at="",
+        triage="", triage_by="", triage_reason="", triage_fixed="",
     ), f"{PANEL}\n## 投稿\n\n{posts_section(base, posts)}\n\n## 経過\n\n- {stamp(now)} [goalie] 出来事を受け付けた")
     return path.relative_to(base.parent).as_posix()
 
@@ -667,8 +810,12 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     events = state["events"]
     logs: dict[str, list[str]] = {}
 
+    moved = intake.moved(root)
+
     def members(event):
-        rows = [scanned[ident] for ident in event["identities"] if ident in scanned]
+        rows = [scanned[ident] if ident in scanned else archived(hub, intake.latest_moved(moved, ident), ident)
+                for ident in event["identities"]]
+        rows = [row for row in rows if row]
         return rows or [{"identity": ident, "title": "（元のメモが見つかりません）", "status": "", "path": "",
                          "content_hash": "", "needs_reply": False, "due_at": "", "source": "", "updated_at": ""}
                         for ident in event["identities"][:1]]
@@ -741,6 +888,8 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             if line:
                 logs.setdefault(event_id, []).append(line)
 
+    import feed_triage
+    verdicts, me, today = feed_triage.judged(hub), config_me(hub), now.date()
     for event_id, note in found.items():
         if note is None:
             continue
@@ -748,6 +897,17 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         rows = members(event)
         posts = ordered(rows)
         extra = dict(resets.get(event_id, {}))
+        complete = len(rows) == len(event["identities"]) and bool(rows[0].get("path"))
+        version = pin(event, scanned)
+        verdict = verdicts.get(event_id)
+        if not (verdict and complete and verdict.get("pin") == version):
+            verdict = None   # 前の版への判定は要約にも置き場所にも使わない（次の判定まで規則の仮の並び）
+        important = bool(complete and needs_me(event, rows, posts, me, today))
+        alert, fresh_alert = fixed_alert(event, note.fields, signals(rows, posts, me)) if complete else ("", False)
+        extra.update(triage_of(note.fields, verdict, important, alert))
+        if fresh_alert:
+            extra.update(seen=False, surfaced_at=stamp(now))   # 固定の後に増えた自分宛て・担当・期限は新着に戻して知らせる
+            logs.setdefault(event_id, []).append(f"置き場所を固定した後の変化: {alert}")
         if note.fields.get("seen") == "true" and "read_at" not in event:
             # 「読んだ」は前回ノートに書いた（＝見えていた）投稿までに効かせる。押す直前に届いた返信は新着に残す。
             event["read"], event["read_at"] = list(event.get("visible", event["identities"])), stamp(now)
@@ -767,12 +927,15 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         fields = dict(status=event["status"], direction=event["direction"], recurrence=event["recurrence"],
                       propose_status=event["propose"].get("status", ""), title=title_of(rows),
                       summary=summary_of(posts, len(fresh)), **extra)
+        if verdict:
+            fields["summary"] = verdict["summary"]   # 同じ版を要約したときだけ。続報が来たら次の判定まで抜粋に戻す
         if note.fields.get("dismiss") == "true" and event["status"] != DISMISSED:
             fields["dismiss"] = False   # 作成中・作成済み・完了では見送りを受け付けない
         if event.pop("changed", False):
             logs.setdefault(event_id, []).insert(0, "続報があった")
+        # 写しが片付け（intake_cleanup）で退避された投稿があるときは、全文の節を書き直さない（消えないように）。
         note.update(fields, "。".join(logs.pop(event_id, [])),
-                    sections={"投稿": posts_section(base, posts)} if rows[0].get("path") else None)
+                    sections={"投稿": posts_section(base, posts)} if complete and rows[0].get("path") else None)
     for event in events.values():
         event.pop("changed", None)
     prune(state, now)
