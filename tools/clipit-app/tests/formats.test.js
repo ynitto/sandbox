@@ -176,6 +176,19 @@ test("collapsible Markdown keeps logs literal even with closing tags and fences"
   assert.throws(() => formatOutput(" \n", "markdown-collapsible-code"), /テキストがありません/);
 });
 
+test("header TSV copies only the first row without changing its cells", () => {
+  assert.ok(FORMATS.some(({ id }) => id === "header-tsv"));
+  assert.equal(formatOutput('\uFEFF,00123,"顧客,部署","注記\n見出し",\r\nignored,22,X,Y,Z', "header-tsv"),
+    '\t00123\t顧客,部署\t"注記\n見出し"\t');
+  assert.equal(formatOutput('name\t"name"\t"tab\tin cell"\r\nAlice\tBob\tC', "header-tsv"), 'name\tname\t"tab\tin cell"');
+  assert.equal(formatOutput("| 顧客 | 金額 |\n| --- | --- |\n| A | 010 |", "header-tsv"), "顧客\t金額");
+  assert.throws(() => formatOutput("plain text", "header-tsv"), /表/);
+  assert.throws(() => formatOutput("hello, world", "header-tsv"), /2行以上/);
+  assert.throws(() => formatOutput("\t\r\nA\tB", "header-tsv"), /先頭行/);
+  assert.throws(() => formatOutput("a,b\nc,d,e", "header-tsv"), /表/);
+  assert.throws(() => formatOutput('[{"name":"Alice","id":1}]', "header-tsv"), /表/);
+});
+
 test("transposed TSV retains the first row as a column, blank cells, and quoted text", () => {
   assert.ok(FORMATS.some(({ id }) => id === "transpose-tsv"));
   const csv = 'id,note,blank\r\n00123,"a""b\nc",\r\n00002,"x\ty",';

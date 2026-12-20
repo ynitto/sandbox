@@ -687,6 +687,18 @@ for (const available of [true, false]) {
       assert.equal(clips.find(({ id }) => id === selected.id).text, original);
     });
 
+    if (available) await t.test("selected table header copies just the first row without changing the original", async () => {
+      const original = "id\tname\r\n00123\t山田";
+      const selected = await api.addText(original);
+      const { formats } = await api.listTools();
+      assert.ok(formats.some(({ id }) => id === "header-tsv"));
+      const output = await api.formatOutput(selected.text, "header-tsv");
+      assert.equal(output, "id\tname");
+      await api.copyOutput(output);
+      assert.equal(committedText, "id\tname");
+      assert.equal((await api.getState()).clips.find(({ id }) => id === selected.id).text, original);
+    });
+
     if (available) await t.test("a copy can bring the panel forward or open its edit screen", async () => {
       const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
       const before = await api.getState();
