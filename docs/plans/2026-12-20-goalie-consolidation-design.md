@@ -1,6 +1,6 @@
 # goalie の呼び出しとファイルの置き場所をまとめる設計
 
-- 状態: 設計（未実装）。2026-12-20 nitto の指摘で harvest も統合し、Dagu を agent-cycle 1 本にした
+- 状態: 設計（未実装）。2026-12-20 nitto の指摘で harvest も統合して Dagu を agent-cycle 1 本にし、tick を薄い起動係 run と書き手で分けた段に分け直した
 - 図: [統合後の構成図](2026-12-20-goalie-consolidation/personal-agent-target.png)・[統合後の Obsidian 配線図](2026-12-20-goalie-consolidation/obsidian-wiring-target.png)（生成は同じフォルダの `*-target-diagram.py`）
 - 現状の図: [構成図](../guides/personal-agent/personal-agent.png)・[Obsidian 配線図](../guides/personal-agent/obsidian-wiring.png)・[時系列図](../guides/personal-agent/obsidian-swimlane.png)。実装の PR でこの設計の図に置き換える。
 
@@ -19,60 +19,70 @@
 
 ## 2. 方針
 
-1. **Dagu は agent-cycle 1 本だけ。** 毎分の心拍として受付（change-watch）と `goalie tick` を呼ぶ。取り込みも harvest もここから起動する。
-2. **毎分の処理は `goalie tick` 1 つにする。** 中の順序と、段ごとに失敗を分ける作りはいまと同じ。
-3. **いつ何を動かすかは goalie が決める。** 取り込み・harvest のような遅い段は、tick が「番が来た」と判断したら待ち行列に入れ、`goalie worker` が順に動かす。間隔や時刻は cron に固定せず、将来は判断の仕方だけ差し替えて動的にする。
-4. **DAG には設定を書かない。** 引数は `--dir <ハブ>` だけ。設定はハブの `config/goalie.json` 1 か所。
-5. **置き場所は書き手で分ける。** Vault で人が見るものは `agent/` だけ。ハブは `config/`・`ledger/`・`queue/`・`log/` の 4 つ。
-6. **外との約束は変えない。** `.copilot-jobs/`、同期フォルダ（inbox・outbox・proposal-inbox）、Teams・メールの生データ、`llm-wiki/` はそのまま。
+1. **Dagu は agent-cycle 1 本だけ。** 毎分、① 受付（change-watch）→ ② `goalie run` → ③ `goalie worker`（並行）を呼ぶ。取り込みも harvest もここから動く。
+2. **「いつ動かすか」と「何をするか」を分ける。** `goalie run` は起動係で、段の表を見て番の段を呼ぶだけ。段の中身も Obsidian も知らない。
+3. **段は書き手で分ける。** Vault の運用ノートに書くのは `goalie vault` 段だけ。ハブの段（proposals・cycle・jobs）は台帳・受け箱・同期フォルダにだけ書く。
+4. **新しい取り込み元は段ではなくアダプタ。** Redmine などは intake のアダプタとして共通形式を出すだけで、run・フィード・Vault は変えない。
+5. **DAG には設定を書かない。** 引数は `--dir <ハブ>` だけ。設定と段の表はハブの `config/goalie.json` 1 か所。
+6. **置き場所は書き手で分ける。** Vault で goalie が使うのは `agent/` だけ。ハブは `config/`・`ledger/`・`queue/`・`log/` の 4 つ。
+7. **外との約束は変えない。** `.copilot-jobs/`、同期フォルダ（inbox・outbox・proposal-inbox）、Teams・メールの生データ、`llm-wiki/` はそのまま。
 
-## 3. 統合後のコマンドと DAG
+## 3. 役割の分け方
 
-| 統合後 | 中でやること | 置き換えるもの |
-| --- | --- | --- |
-| Dagu `agent-cycle`（唯一の DAG。毎分） | 受付（change-watch。時間上限つき、失敗しても tick は動かす）→ `goalie tick --dir <ハブ>` | いまの agent-cycle・intake-adapters・intake-mark・intake-archive・goalie-harvest の 5 本 |
-| `goalie tick` | ① 採否の取り込み → ② Vault 同期・出来事をフィードへ → ③ 承認済みの登録・巡回 → ④ 提案の書き出し → ⑤ 振り先の更新・結果の回収・滞留の点検 → ⑥ 番が来た遅い段を待ち行列へ入れ、worker がいなければ起動 | `obsidian`・`proposals export`・`proposals import-decisions`・`cycle`・`job route-sync`・`job export-results`・`job detect-stuck` の 7 つの DAG ステップ |
-| `goalie worker` | 待ち行列（`queue/runs/`）の段を 1 つずつ動かし、終わったら止まる | — |
-| 段 `intake` | アダプタ（Teams・メール）→ 原文の保管 → 印付け（フィードを切ったときだけ。受け箱に置くだけで待たない） | intake-adapters・intake-archive・intake-mark |
-| 段 `harvest` | workspace に登録された目標を順に。目標ごとに終わったことを記録する | 目標ごとの goalie-harvest |
+### 3.1 検討した案
 
-### 3.1 遅い段を切り離す理由
+1 回目の案（`goalie tick`）は、毎分の 5 つの仕事に加えて遅い段の番決めと worker の起動まで抱え、tick が大きくなりすぎた。分け方を 3 つ比べた（もふお・くもじろうと相談）。
 
-Dagu は 1 回分の DAG が全部終わるまでその回を終えない。遅い段を agent-cycle の並列ステップにすると、長引いたときに毎分の受付と結果の返却が遅れる。そこで tick は実行予定を待ち行列に書いてすぐ戻り、別プロセスの worker が拾う（くもじろうの意見）。
+| 案 | 形 | よいところ | 弱いところ |
+| --- | --- | --- | --- |
+| A. 薄い起動係＋書き手で分けた段（採用） | run は段の表だけを持ち、段を呼ぶ。段は vault・proposals・cycle・jobs・intake・harvest | 起動の決め方を差し替えるだけで動的にできる。Vault に書く入口が 1 つ | 段が 6 つあり、名前は覚える必要がある |
+| B. 境界で 2 つ | Dagu が `goalie vault` と `goalie hub` を直接呼び、遅い段だけ goalie が番を決める | コマンドが少ない | 番決めが Dagu と goalie の 2 か所に分かれ、動的にしにくい |
+| C. 変化駆動 | 入力が変わった段だけを呼ぶ（ノートの保存・inbox の新着・結果ファイル） | 空回りが減る | 変化の取りこぼし（スリープ・同期遅れ）に弱い。期限・滞留の点検は変化がなくても要る |
 
-- worker は段ごとのロックで同じ段を重ねて走らせない。起動しただけでは成功扱いにしない。
-- PC の再起動などで worker が消えても、次の tick が待ち行列と記録を照合して、必要なら worker を起動し直す。
-- Dagu のログには tick が「投入」「完了」「滞留」だけを 1 行ずつ出す。待ち行列と次回の予定は `goalie status` で見る。
+C は主方式にせず、A の上に「早めに起こす合図」として後から足す（定期の見直しは残す）。
 
-### 3.2 番の決め方（いまは固定、将来は動的）
+### 3.2 統合後のコマンド
 
-- 規則は `config/goalie.json` の `schedule` に書く。当面は固定の規則（取り込みは 5 分ごと、harvest は毎朝 8 時）。ウィザードが質問で書く。
-- 判断は 1 つの関数に閉じ込め、将来はこれだけを差し替える（例: 新着が多いときは取り込みを詰める）。
-- 動的にしても、最短・最長の間隔と同時に動かす段の上限は固定の規則で守る。取り込みを詰め続けて harvest やほかの目標が後回しになるのを防ぐ。
+| コマンド | 役割 | 書く場所 | 置き換えるもの |
+| --- | --- | --- | --- |
+| `goalie run`（agent-cycle の ②） | 起動係。段の表で番の段を呼ぶ。毎分の段はその場で `vault import → proposals → cycle → jobs → vault export` の順に。遅い段は `queue/runs/` に入れるだけ | `ledger/schedule.json`・`queue/runs/` | 毎分の 7 ステップ、intake 3 本・harvest の DAG の時刻 |
+| `goalie worker`（agent-cycle の ③。並行） | 待ち行列の遅い段を順に動かす。ほかの worker が動いていれば何もしないで終わる | `ledger/schedule.json` | — |
+| 段 `vault` | import: 人の欄・判定・依頼・相談・inbox を読み、台帳と受け口へ。export: 台帳の状態をノートへ（提案・フィード・結果・返信） | Vault の運用ノート（ここだけ）・`queue/` | `goalie obsidian`、proposals export の提案ノート、export-results のフィードノート |
+| 段 `proposals` | 採否の正本。Vault の判定と Teams の採否を取り込み、書き出す | 採否台帳・同期フォルダ | `proposals export`・`import-decisions` |
+| 段 `cycle` | 承認済みの提案を仕事にし、巡回・評価する | 仕事の台帳・受け箱 | `cycle` |
+| 段 `jobs` | 受け箱の振り先・結果の回収・滞留の点検、成果物のコピー | 受け箱・同期フォルダ | `job route-sync`・`export-results`・`detect-stuck` |
+| 段 `intake`（遅い） | アダプタ（Teams・メール・今後の Redmine）→ inbox、原文の保管、印付け（フィードを切ったときだけ） | `agent/inbox/`（intake の持ち物）・`llm-wiki/sources/` | intake の 3 本 |
+| 段 `harvest`（遅い） | 目標ごとに放置・失敗・期限を検出 | 候補の台帳 | 目標ごとの goalie-harvest |
 
-### 3.3 記録（`ledger/schedule.json`）
+### 3.3 起動係を薄く保つ決まり
 
-段ごと（harvest は目標ごと）に次を持つ。
+- run が持つのは段の表（名前・間隔・速い/遅い・同時に動かしてよいか・逃した回の扱い）、ロック、実行の記録だけ。段の中身、Obsidian、worker の監視は持たない。
+- 段の約束は 3 つだけ: 同じ入力で再実行しても増えない／結果を 1 つ返す（成功・対象なし・再試行・失敗）／次回の希望を出してよいが、最短・最長の間隔の中で run が決める。段の入出力は一律にしない。
+- 毎分の段の順序は `vault import → ハブの段 → vault export` で固定する。export が始まった後に来た結果は次の回に出す。Vault への直接書き込みの例外は作らない。待ち時間が問題になったら、結果の到着を合図に同じ export を早めに起こす。
 
-| 項目 | 中身 |
-| --- | --- |
-| 予定枠・実行 ID | どの回の実行か |
-| 状態 | 待ち・実行中・成功・失敗・結果不明 |
-| 時刻 | 開始・終了・最後に成功した時刻 |
-| 次回 | 次の予定と、そう決めた理由 |
-| 失敗 | 連続失敗の回数と最後の理由 |
+### 3.4 遅い段を切り離す理由
 
-### 3.4 重なったとき・逃したとき
+Dagu は 1 回分の DAG が終わるまで次の回を始めにくい。遅い段を毎分の流れに入れると、長引いたときに受付と結果の返却が遅れる。run は待ち行列に書いてすぐ戻り、worker が拾う。worker は agent-cycle の ③ として並行に動き、段ごとのロックで重ねない（Dagu の同時実行の設定は実装時に確かめる）。
 
-- 番が来たのに前の回がまだ走っていれば、積み上げない。取り込みは終わったあとに必要なら 1 回だけ回し、前回の処理位置から差分を拾う。
-- PC が寝ていて朝の harvest を逃したら、当日のうち設定した猶予の間なら復帰後に 1 回だけ回す。前の日の分は回さず、飛ばした理由を残す。
-- 長く終わらない回は「結果不明」として照合する。時間切れだけで入れ直さない。
-- harvest は目標ごとに終わったことを残し、途中で止まっても終わった目標はやり直さない。
+### 3.5 番の決め方（いまは固定、将来は動的）
 
-### 3.5 そのほか
+- 規則は `config/goalie.json` の `schedule` に書く。当面は固定（取り込み 5 分ごと、harvest 毎朝 8 時）。
+- 判断は run の 1 つの関数に閉じ込め、将来はこれだけ差し替える（例: 新着が多いときは取り込みを詰める）。最短・最長の間隔と同時実行の上限は固定の規則で守り、詰め続けて harvest や他の目標が後回しにならないようにする。
 
-- 旧サブコマンド（`goalie obsidian`・`proposals export`・`harvest` など）は手で動かす用に残す。中身は tick や worker の段と同じ関数。
-- 高速レーン（Kiro CLI）は tick の ② から呼ぶ。いまと同じ。
+### 3.6 記録（`ledger/schedule.json`）
+
+段ごと（harvest は目標ごと）に、予定枠・実行 ID、状態（待ち・実行中・成功・失敗・結果不明）、開始・終了・最後の成功、次回とその理由、連続失敗の回数と理由を持つ。Dagu のログには「投入」「完了」「滞留」を 1 行ずつ出し、待ち行列と次回は `goalie status` で見る。
+
+### 3.7 重なったとき・逃したとき
+
+- 前の回がまだ走っていれば積み上げない。取り込みは終わったあとに必要なら 1 回だけ回し、前回の位置から差分を拾う。
+- 朝の harvest を逃したら、当日のうち猶予の間なら復帰後に 1 回だけ。前の日の分は回さず理由を残す。
+- 長く終わらない回は「結果不明」として照合し、時間切れだけで入れ直さない。harvest は目標ごとに終わったことを残す。
+
+### 3.8 そのほか
+
+- 旧サブコマンド（`goalie obsidian`・`proposals export`・`harvest` など）は手で動かす用に残し、中身は段と同じ関数にする。
+- 高速レーン（Kiro CLI）は vault 段の import から呼ぶ。いまと同じ。
 
 ## 4. 統合後の置き場所
 
@@ -83,7 +93,7 @@ Dagu は 1 回分の DAG が全部終わるまでその回を終えない。遅�
   agent/               goalie が使う場所はここだけ
     今日.md  *.base
     feed/ ideas/ requests/ threads/ templates/
-    inbox/             取り込んだ項目（旧 <Vault>/inbox。goalie intake が書き、tick が読む）
+    inbox/             取り込んだ項目（旧 <Vault>/inbox。intake 段が書き、vault 段が読む。運用ノートではないので vault 段以外が書いてよい唯一の場所）
   llm-wiki/            知識。原文の写しは llm-wiki/sources/（変えない）
 ```
 
@@ -121,8 +131,8 @@ Discovery の `vault` コレクタはもともと `agent/` を読まないので
 
 | 段階 | PR | 変えること | 合格条件 |
 | --- | --- | --- | --- |
-| 1 | `goalie tick` を足す | パスは変えない。agent-cycle の 7 ステップを tick 1 つに | tick と旧 7 ステップで、同じ入力から同じノート・台帳になる |
-| 2 | worker・番の判断・`config/goalie.json` | 取り込み 3 本と harvest を agent-cycle から起動する形に。設定を 1 ファイルに | 旧 DAG と同じ項目・写し・候補ができる。同じ入力を再取り込みしても増えない。worker を止めても次の tick で再開する。朝を逃したら当日 1 回だけ回る |
+| 1 | `goalie run` と vault 段 | パスは変えない。毎分の 7 ステップを run 1 つに。まず提案 1 件で「Vault から採否を読む → 台帳を更新 → 同じノートに反映」を通し、その後 Vault への書き込みを vault 段に寄せる | 旧 7 ステップと同じノート・台帳になる。再実行で二重に反映しない。export 直前の結果は同じ回、直後の結果は次の回に 1 回だけ出る |
+| 2 | worker・番の判断・`config/goalie.json` | 取り込み 3 本と harvest を agent-cycle から起動する形に。設定を 1 ファイルに | 旧 DAG と同じ項目・写し・候補ができる。同じ入力を再取り込みしても増えない。worker を止めても次の回で再開する。朝を逃したら当日 1 回だけ回る |
 | 3 | 置き場所の移行 | `.goalie/` の 4 分割、`agent/inbox/` | 旧 Obsidian リンクが開く・保留中の依頼と既読が引き継がれる・ダミー依頼が往復する |
 
 段階 3 の手順:
@@ -144,12 +154,13 @@ Discovery の `vault` コレクタはもともと `agent/` を読まないので
 
 ## 7. 構成図への影響
 
-- 構成図: `goalie obsidian`・`goalie cycle`・`goalie proposals` の 3 箱と Dagu からの 4 本の線が `goalie tick` 1 本になる。候補作成バッチ・原文の保管の 2 箱が `goalie intake` 1 つになる。Dagu harvest の箱がなくなり、`goalie worker` が取り込みと harvest を起動する。
-- Obsidian 配線図: Dagu からの線が 5 本 → 2 本。ハブの台帳を `.goalie/` の 4 箱で示し、worker が `queue/runs/` を読んで取り込み・harvest を動かす。
-- 時系列図: 列「goalie obsidian・proposals・job・cycle」が「goalie tick」になる。実装の PR で直す。
+- 構成図: Dagu から goalie への線は run と worker の 2 本。run から vault 段とハブの段（proposals・cycle・jobs）へ、worker から intake・harvest へ。Vault の運用ノートに矢印が入るのは vault 段だけ。
+- Obsidian 配線図: run の下に vault 段とハブの段を並べ、ハブの台帳を `.goalie/` の 4 箱で示す。worker は `queue/runs/` を読んで取り込み・harvest を動かす。
+- 時系列図: 列「goalie obsidian・proposals・job・cycle」が「goalie run／vault・ハブの段」になる。実装の PR で直す。
 
 ## 8. 相談した内容
 
 - くもじろう（#agent-talk）: tick を先にし、Copilot 待ちとパス移行は分ける。遅い作業が受付・結果返却を止めないこと。台帳は巨大 JSON 1 枚にしない。初回起動での自動移動は避け、dry-run → 停止 → 控え → 移行 → ダミー往復 → 再開。合格条件は旧リンク・保留中の依頼と既読の引き継ぎ・再取り込みで増えないこと。
 - くもじろう（2 回目、DAG を 1 本にする方針について）: 遅い段はキュー経由で別に実行する。記録は段ごと・目標ごとに状態・次回と理由・連続失敗。動的にしても最短・最長間隔と同時実行上限は固定。重なったら積み上げない、逃した朝は当日の猶予内に 1 回だけ、過去日は回さない、長い回は結果不明として照合。
-- もふお: 2 回とも返事なし。
+- 3 回目（tick が大きすぎる件）: もふお・くもじろうとも案 A を推した。run は段の表だけを持ち、worker の監視や Obsidian の知識を入れない。Vault に書くのは vault 段だけで、順序は `vault import → ハブ → vault export` に固定し例外を作らない。Redmine は段ではなく intake のアダプタ。変化駆動は早めに起こす合図としてだけ使い、定期の見直しは残す。
+- もふお（1・2 回目）は返事なし。
