@@ -542,6 +542,14 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(job.stem, "th-chat-t2")
         self.assertIn("今回の発言 #3", job.read_text(encoding="utf-8"))
 
+    def test_hint_choices_preserve_mode(self):
+        hint = "chek は見つかりません。候補 check"
+        self.assertEqual(ob.hint_choices(hint, "prefer: chek（試運転）"), ["prefer: check（試運転）"])
+        self.assertEqual(ob.hint_choices(hint, "chekを使って"), [])
+        hint = "chek は見つかりません。候補 不正!、 check、 other"
+        self.assertEqual(ob.hint_choices(hint, "use: chek"), ["use: check", "use: other"])
+        self.assertEqual(ob.question_parts("確認事項:\n- 選択肢: 今月"), ("確認事項:", ["今月"]))
+
     def test_answer_and_approval(self):
         self.install()
         ob.save(self.sources / "policy.json", dict(commands=dict(check=dict(level="ask", run=["check"]))))
@@ -552,6 +560,13 @@ class VaultTests(unittest.TestCase):
         self.sync()
         self.assertEqual(ob.Note(note).fields["status"], "確認待ち")
         self.assertFalse(list((self.box / "pending").iterdir()))
+        draft, = note.parent.glob("*回答.md")
+        self.assertIn("- [ ] use: check", ob.Note(draft).body)
+        draft.write_text(draft.read_text(encoding="utf-8") + "編集中", encoding="utf-8")
+        self.sync()
+        ob.draft_answer(self.base, ob.Note(note), {}, ob.Note(note).fields["progress"], ["use: check"])
+        self.assertEqual(list(note.parent.glob("*回答.md")), [draft])
+        self.assertTrue(ob.Note(draft).body.endswith("編集中"))
         ob.create(self.base / "requests/answer.md", dict(note_type="goalie-answer", parent="ob-fix",
                   request_id="ob-answer", submit=True), "## 回答\nuse: check")
         self.sync()
@@ -617,6 +632,63 @@ class VaultTests(unittest.TestCase):
                 self.sync()
             kiro.assert_called_once()
         self.assertIn("Kiro（dev）", ob.Note(path).body)
+
+    def test_answer_draft_rounds(self):
+        self.install()
+        path = self.base / "requests/依頼.md"
+        ob.create(path, dict(note_type="goalie-request", request_id="ob-q", submit=True),
+                  "## 依頼\n集計\n## 結果\n## 経過\n")
+        self.sync()
+        report = "確認事項: 対象月は？\n対象を指定してください。\n- 選択肢: 今月\n- 選択肢: 先月"
+        drafts = set()
+        for job in ("ob-q", "ob-q-answer"):
+            pending, = (self.box / "pending").glob("*.md")
+            self.assertEqual(pending.stem, job)
+            self.assertIn("- 選択肢:", pending.read_text(encoding="utf-8"))
+            pending.rename(self.box / "running" / pending.name)
+            runner.finish(self.box, job, "ok", report)
+            self.sync()
+            self.sync()
+            draft, = set(path.parent.glob("*回答.md")) - drafts
+            drafts.add(draft)
+            note = ob.Note(draft)
+            self.assertEqual(note.fields["parent"], "ob-q")
+            self.assertEqual(note.fields["note_type"], "goalie-answer")
+            self.assertEqual(note.fields["submit"], "false")
+            self.assertEqual(note.fields["status"], "下書き")
+            self.assertEqual(ob.Note(path).body.count(draft.stem), 1)
+            self.assertIn("[[agent/requests/依頼|", note.body)
+            self.assertIn("対象を指定してください。", note.body)
+            self.assertEqual(note.body.count("今月"), 1)
+            self.assertIn("VIEW[{progress}]", note.body)
+            self.assertIn("evaluate: false", note.body)
+            raw = draft.read_text(encoding="utf-8").replace("submit: false", "submit: true")
+            for value, reason in [(raw, "記入"), (raw.replace("[ ]", "[x]"), "1つ")]:
+                draft.write_text(value, encoding="utf-8")
+                self.sync()
+                fields = ob.Note(draft).fields
+                self.assertEqual(fields["submit"], "true")
+                self.assertIn(reason, fields["progress"])
+                stamp = draft.stat().st_mtime_ns
+                self.sync()
+                self.assertEqual(stamp, draft.stat().st_mtime_ns)
+                self.assertFalse(list((self.box / "pending").glob("*.md")))
+            raw = raw.replace("[ ] 先月", "[x] 先月") + "\n- [x] 補足\n"
+            draft.write_text(raw, encoding="utf-8")
+            self.sync()
+            pending, = (self.box / "pending").glob("*.md")
+            self.assertIn("## 回答\n先月\n- [x] 補足", pending.read_text(encoding="utf-8"))
+        self.assertEqual(pending.stem, "ob-q-answer-2")
+
+    def test_question_limits_and_safe_markup(self):
+        question, choices = ob.question_parts(
+            "確認事項：対象は？\ntoken: abc\n## 回答\n```meta-bind\n" + "長" * 3000
+            + "\n- 選択肢: ![危険](url)\n" + ("- 選択肢: " + "候" * 300 + "\n") * 8)
+        self.assertEqual(len(question), 2000)
+        self.assertNotIn("abc", question)
+        self.assertNotIn("## 回答", question)
+        self.assertNotIn("meta-bind", question)
+        self.assertEqual(choices, ["（非表示）"] + ["候" * 160] * 5)
 
     def test_request_resume_then_followup(self):
         self.install()
