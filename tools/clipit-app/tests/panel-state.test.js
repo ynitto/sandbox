@@ -67,6 +67,8 @@ for (const available of [true, false]) {
     const opened = [];
     const attempted = [];
     const display = { id: 1, workArea: { x: 0, y: 0, width: 1200, height: 900 } };
+    const secondary = { id: 2, workArea: { x: -1600, y: 40, width: 1600, height: 900 } };
+    let secondaryConnected = false;
     const register = (channel, fn) => handlers.set(channel, fn);
     const invokeFrom = async (sender, channel, arg, senderFrame = sender.mainFrame) => {
       const response = await handlers.get(channel)({ sender, senderFrame }, arg);
@@ -114,7 +116,7 @@ for (const available of [true, false]) {
           isFocused() { return false; }
           isVisible() { return panel === this ? visible : this.shown; }
           setBounds(next) { bounds = next; }
-          getBounds() { return display.workArea; }
+          getBounds() { return bounds ?? display.workArea; }
           show() {
             if (panel === this) visible = true;
             else this.shown = true;
@@ -127,6 +129,7 @@ for (const available of [true, false]) {
             if (panel === this) {
               if (!editor || editor.isDestroyed()) assert.equal(committedText, text);
               visible = false;
+              this.emit("hide");
             } else this.shown = false;
           }
           isDestroyed() { return Boolean(this.destroyed); }
@@ -134,10 +137,10 @@ for (const available of [true, false]) {
         },
         screen: {
           on() {},
-          getAllDisplays: () => [display],
+          getAllDisplays: () => secondaryConnected ? [display, secondary] : [display],
           getCursorScreenPoint: () => ({ x: 0, y: 0 }),
-          getDisplayNearestPoint: () => display,
-          getDisplayMatching: () => display,
+          getDisplayNearestPoint: ({ x }) => secondaryConnected && x < 0 ? secondary : display,
+          getDisplayMatching: ({ x }) => secondaryConnected && x < 0 ? secondary : display,
         },
         clipboard: {
           has: async (type) => type === "text/uri-list" && files.length > 0,
@@ -821,6 +824,44 @@ for (const available of [true, false]) {
       assert.equal(committedText, "行A\n行B");
       assert.equal(visible, false);
       helperAvailable = false;
+    });
+
+    if (available) await t.test("dragged shelf position returns after hiding, resizing and unplugging a display", async () => {
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 25));
+      const normal = { x: -1540, y: 135, width: 1100, height: 224 };
+      const disk = () => new Store(path.join(dir, "data")).panelPosition;
+      assert.equal(disk(), null);
+      secondaryConnected = true;
+      visible = true;
+      // The native drag emits will-move. Simulate slightly different final OS bounds.
+      panel.emit("will-move", {}, { ...normal, x: -1538 });
+      panel.setBounds(normal);
+      text = committedText;
+      await api.hide();
+      assert.deepEqual(disk(), { x: -1540, y: 135, displayId: 2 });
+
+      hotkey(); // The pointer is on the other screen, but the stored position wins.
+      await settle();
+      assert.equal(visible, true);
+      assert.deepEqual(bounds, normal);
+      await api.saveHistoryMode("minimal");
+      await api.setExpanded("minimal");
+      assert.deepEqual(bounds, { ...normal, width: 520, height: 188 });
+      await api.hide();
+      await api.saveOnCopy("show");
+      text = "ドラッグ位置に自動表示";
+      poll();
+      await settle();
+      assert.equal(visible, true);
+      assert.deepEqual(bounds, { ...normal, width: 520, height: 188 });
+      text = committedText;
+      await api.hide();
+      secondaryConnected = false;
+      hotkey();
+      await settle();
+      assert.equal(visible, true);
+      assert.deepEqual(bounds, { x: 0, y: 135, width: 520, height: 188 });
+      assert.deepEqual(disk(), { x: -1540, y: 135, displayId: 2 });
     });
   });
 }
