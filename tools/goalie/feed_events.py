@@ -4,7 +4,7 @@
 
 1. 出来事を出す（モデルなし）: 未完了の新着・変化した項目を 1 出来事 1 ノートにする。同じスレッドの続報は
    同じノートにまとめる。一覧の要約には親投稿と最新の返信の冒頭（各 120 字まで）だけを機械的に抜き出し、
-   ノートの「## 投稿」には親投稿と直近 3 件の返信を埋め込む（本文は複製しない）。方向性の一言は規則で付ける。
+   ノートの「## 投稿」にはまとめた投稿の全文を時刻順に書く（利用者の希望。上限 MAX_FULL 文字）。方向性の一言は規則で付ける。
    読んだ後に新しい返信が来たら、最初の 1 件でだけ「読んだ」を外して一覧の上に戻す。
 2. 人が選ぶ: ノートの「提案を作る」（propose: true）か「見送る」（dismiss: true）を読む。
 3. 提案を下書きする: 押した時点の元の本文を固定してハブの受け箱に工程 proposal_draft の依頼を置く。
@@ -51,7 +51,7 @@ SIZES = ("small", "medium", "large")
 RISKS = ("readonly", "local-write", "external")
 ROUTES = ("routine", "goal", "one-shot")
 EXCERPT = 120                 # 一覧に出す冒頭の文字数（親投稿・最新の返信それぞれ）
-SHOWN_REPLIES = 3             # ノートに埋め込む直近の返信の数
+MAX_FULL = 20000              # ノートに書く会話の全文の上限（文字）。超えたら古い投稿からリンクだけにする
 SKIP_LABELS = ("宛先", "CC", "BCC", "添付", "重要度", "message_id")   # 抜粋に使わない見出し行（メールの頭など）
 DEFAULTS = dict(intake=False, max_drafts_per_day=10, direction_days=7, backfill_hours=24 * 7)
 
@@ -237,7 +237,25 @@ def post_of(item: dict) -> dict:
     moment = parse_time(meta.get("posted_at", ""))
     return {"author": ob.safe(meta.get("author", "")).replace("\n", " ").strip()[:40],
             "at": moment.timestamp() if moment else item_time(item),
-            "text": "" if removed else excerpt(body), "removed": removed}
+            "when": moment.astimezone().strftime("%m-%d %H:%M") if moment else "",
+            "text": "" if removed else excerpt(body), "body": "" if removed else full_text(body),
+            "removed": removed}
+
+
+def full_text(body: str) -> str:
+    """ノートに書く投稿の全文。資格情報らしい行・画像・HTML は ob.safe で伏せ、メールの宛先などの見出し行は外す。
+    見出しは節の区切り（## 投稿・## 経過）と紛れないよう行頭の # を崩し、閉じていないコードフェンスは閉じる。"""
+    lines = []
+    for line in ob.safe(body.strip("\n")).splitlines():
+        label = re.match(r"^(宛先|CC|BCC|添付|重要度|message_id)\s*[:：]", line.strip(), re.I)
+        if label:
+            continue
+        if line.lstrip().startswith("#"):
+            line = "\\" + line.lstrip()
+        lines.append(re.sub(r"\b(INPUT|VIEW|BUTTON)\[", r"\1［", line))
+    if sum(1 for line in lines if line.lstrip().startswith("```")) % 2:
+        lines.append("```")
+    return "\n".join(lines).strip()
 
 
 def ordered(members: list[dict]) -> list[tuple[dict, dict]]:
@@ -264,23 +282,31 @@ def summary_of(posts: list[tuple[dict, dict]], fresh: int = 0) -> str:
 
 
 def posts_section(base: Path, posts: list[tuple[dict, dict]]) -> str:
-    """ノートの「## 投稿」。親投稿と直近の返信を埋め込み、それより前の返信は畳んだ一覧にする。"""
-    def shown(item, post):
+    """ノートの「## 投稿」。まとめた投稿の全文を時刻順に書く（元のメモへのリンク付き）。
+    MAX_FULL を超えたら新しい投稿を優先し、それより前は畳んだリンクの一覧にする。"""
+    def block(item, post):
         link = source_link(base, item)
-        if post["removed"]:
-            return "- （削除された投稿）"
-        return f"!{link}" if link.startswith("[[") else f"- {link}"
+        head = " ".join(part for part in (post["when"], post["author"] or "（書き手不明）") if part)
+        if link.startswith("[["):
+            head += f" · {link[:-2]}|元]]"
+        text = "（削除された投稿）" if post["removed"] else post["body"] or "（本文なし）"
+        return f"#### {head}\n\n{text}"
     if not posts:
         return "（元のメモが見つかりません）"
-    lines = [shown(*posts[0])]
-    replies = posts[1:]
-    older, recent = replies[:-SHOWN_REPLIES] if len(replies) > SHOWN_REPLIES else [], replies[-SHOWN_REPLIES:]
+    blocks, used = [], 0
+    for pair in reversed(posts):
+        text = block(*pair)
+        if blocks and used + len(text) > MAX_FULL:
+            break
+        blocks.insert(0, text)
+        used += len(text)
+    older = posts[:len(posts) - len(blocks)]
+    lines = []
     if older:
-        lines += ["", f"> [!note]- 以前の返信 {len(older)} 件"]
+        lines += [f"> [!note]- 長いので前の {len(older)} 件は元のメモへのリンクだけ"]
         lines += [f"> - {source_link(base, item)}" for item, _ in older]
-    for pair in recent:
-        lines += ["", shown(*pair)]
-    return "\n".join(lines)
+        lines += [""]
+    return "\n".join(lines) + "\n\n".join(blocks)
 
 
 def source_link(base: Path, item: dict) -> str:

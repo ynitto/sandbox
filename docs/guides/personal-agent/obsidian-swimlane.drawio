@@ -820,7 +820,7 @@
             <mxPoint x="1285" y="4577" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e48" value="ファイル: 出来事ノートを作る&lt;br&gt;親と最新の冒頭・投稿の埋め込み" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b61" source="b59">
+        <mxCell id="e48" value="ファイル: 出来事ノートを作る&lt;br&gt;親と最新の冒頭・会話の全文" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.8571;exitDx=0;exitDy=0;" edge="1" parent="1" target="b61" source="b59">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="1285" y="4667" as="sourcePoint" />
             <mxPoint x="875" y="4667" as="targetPoint" />
@@ -832,7 +832,7 @@
             <mxPoint x="1285" y="4757" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e50" value="ファイル: 冒頭と埋め込みを更新&lt;br&gt;seen を外し上に戻す" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b64" source="b63">
+        <mxCell id="e50" value="ファイル: 冒頭と全文を更新&lt;br&gt;seen を外し上に戻す" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.5;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b64" source="b63">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="1285" y="4847" as="sourcePoint" />
             <mxPoint x="875" y="4847" as="targetPoint" />
