@@ -1,6 +1,7 @@
 """No Obsidian installation, plugin, network or real agent is needed."""
 import hashlib
 import json
+import shutil
 import contextlib
 import io
 import os
@@ -620,6 +621,12 @@ class VaultTests(unittest.TestCase):
             "tool_directives": {"enabled": True}}}}, self.ws)
         coverage, candidates, _ = goalie.discovery.harvest_sources(config, workspace.NOW)
         self.assertEqual(len([c for c in candidates if c["kind"].startswith("tool_directive_")]), 4)
+
+    def test_feed_recreates_a_deleted_feed_folder(self):
+        self.install()
+        shutil.rmtree(self.base / "feed", ignore_errors=True)
+        ob.feed(self.ws, "notice-gone", "期限", "期限が近づいています")
+        self.assertEqual(len(list((self.base / "feed").rglob("*.md"))), 1)
 
     def test_kiro_once(self):
         self.install()

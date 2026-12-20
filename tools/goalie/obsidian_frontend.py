@@ -1032,7 +1032,7 @@ def feed(hub, ident, category, summary, ref=""):
     folder = path.parent
     if folder.resolve() != folder or folder.parent != base / "feed":
         raise ValueError("feed にリンクは使えません")
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)   # 人が feed/ ごと消していても作り直す
     if not path.exists():
         stamp = pending["created"]
         create(path, dict(note_type="goalie-feed", feed_id=ident, category=pending["category"],
