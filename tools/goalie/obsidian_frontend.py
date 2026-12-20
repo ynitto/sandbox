@@ -504,6 +504,40 @@ def decide(hub, g, queue, row, digest, note):
     return g.apply_sync_decision(queue, ledger, entries, value, "obsidian") == "conflicts"
 
 
+def revise(path, row, digest, exports):
+    """提案の版を書き出し済みの記録とそろえる。Vault は読み書きしない（提案キューの行だけを直す）。"""
+    prev = exports.get(row["id"], {})
+    rev = max(row.get("revision", 1), prev.get("revision", 1) + int(bool(prev) and prev["hash"] != digest))
+    if (prev and (prev["hash"] != digest or prev["revision"] != rev)
+            and row["status"] != "pending" and not row.get("execution_ref")
+            and not row.get("registration")):
+        # A started registration resumes by its marker; dropping it could register the work twice.
+        row.update(status="pending", decision=None)
+        for key in ("registration", "auto", "decision_conflict"):
+            row.pop(key, None)
+        save(path, row)
+    if row.get("revision") != rev:
+        row["revision"] = rev
+        save(path, row)
+    return prev, rev
+
+
+def reconcile(hub, g):
+    """判定待ちの提案の版だけをそろえる。Teams への書き出しの前に呼ぶ（ノートは vault 段が書く）。"""
+    index = g.discovery.index_dir(hub)
+    queue = index / "proposals"
+    if queue.is_symlink():
+        raise ValueError("提案キューのリンクは使えません")
+    exports = read(index / "vault-export.json")
+    for path in sorted(queue.glob("*.json")):
+        try:
+            row, digest = g.read_sync_proposal(path)
+        except ValueError:
+            continue
+        if row["status"] == "pending":
+            revise(path, row, digest, exports)
+
+
 def ideas(hub, g, base, settle, *, export_only=False):
     index = g.discovery.index_dir(hub)
     queue = index / "proposals"
@@ -529,19 +563,7 @@ def ideas(hub, g, base, settle, *, export_only=False):
         if export_only and row["status"] != "pending":
             # Leave decided revisions intact for reconciliation during a full sync.
             continue
-        prev = exports.get(pid, {})
-        rev = max(row.get("revision", 1), prev.get("revision", 1) + int(bool(prev) and prev["hash"] != digest))
-        if (prev and (prev["hash"] != digest or prev["revision"] != rev)
-                and row["status"] != "pending" and not row.get("execution_ref")
-                and not row.get("registration")):
-            # A started registration resumes by its marker; dropping it could register the work twice.
-            row.update(status="pending", decision=None)
-            for key in ("registration", "auto", "decision_conflict"):
-                row.pop(key, None)
-            save(path, row)
-        if row.get("revision") != rev:
-            row["revision"] = rev
-            save(path, row)
+        prev, rev = revise(path, row, digest, exports)
         key = pid, str(rev)
         note = found.get(key)
         if key not in found and prev.get("revision") != rev and row["status"] == "pending":
@@ -975,37 +997,76 @@ def process(hub, config, base, note, answers, chat):
     project(note, state, chat, reset_submit=chat)
 
 
+FEED_INBOX = Path(".goalie/feed-inbox")
+
+
+def feed_ledger(hub, ident):
+    return hub / ".goalie/feed" / (sha(ident) + ".json")
+
+
+def feed_reserve(hub, base, ident, category, summary, ref=""):
+    """フィードノートの場所を決めて台帳に予約する。Vault には書かない（ノートは vault 段の export が作る）。"""
+    ledger = feed_ledger(hub, ident)
+    if ledger.exists():
+        return read(ledger)
+    stamp = now()
+    name = dt.datetime.fromisoformat(stamp).strftime("%Y%m%d-%H%M")
+    path = base / "feed" / stamp[:7] / f"{name} {category} {sha(ident)[:12]}.md"
+    entry = dict(note=link(base, path), pending=dict(
+        category=category, summary=safe(summary).split("\n")[0][:140], ref=ref, created=stamp))
+    save(ledger, entry)
+    return entry
+
+
 def feed(hub, ident, category, summary, ref=""):
+    """フィードノートを作る（vault 段だけが呼ぶ）。予約済みなら予約した場所と時刻で作る。"""
     config = read(hub / CONFIG)
     if not config:
         return None
     base = root(config)
-    stamp = now()
-    folder = base / "feed" / stamp[:7]
-    if folder.resolve() != folder:
+    entry = feed_reserve(hub, base, ident, category, summary, ref)
+    pending = entry.get("pending")
+    if not pending:
+        return entry["note"]
+    path = base.parent / entry["note"]["path"]
+    folder = path.parent
+    if folder.resolve() != folder or folder.parent != base / "feed":
         raise ValueError("feed にリンクは使えません")
     folder.mkdir(exist_ok=True)
-    ledger = hub / ".goalie/feed" / (sha(ident) + ".json")
-    if ledger.exists():
-        return read(ledger)["note"]
-    name = dt.datetime.now().strftime("%Y%m%d-%H%M")
-    path = folder / f"{name} {category} {sha(ident)[:12]}.md"
-    summary = safe(summary).split("\n")[0][:140]
     if not path.exists():
-        create(path, dict(note_type="goalie-feed", feed_id=ident, category=category, title=category,
-                          summary=summary, created=stamp, updated_at=stamp, ref=ref, seen=False, pinned=False),
-               f"`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す\n\n## 要約\n\n{summary}\n\n## 参照\n\n{ref}")
-    info = link(base, path)
-    save(ledger, dict(note=info))
-    return info
+        stamp = pending["created"]
+        create(path, dict(note_type="goalie-feed", feed_id=ident, category=pending["category"],
+                          title=pending["category"], summary=pending["summary"], created=stamp, updated_at=stamp,
+                          ref=pending["ref"], seen=False, pinned=False),
+               f"`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す\n\n## 要約\n\n{pending['summary']}"
+               f"\n\n## 参照\n\n{pending['ref']}")
+    save(feed_ledger(hub, ident), dict(note=entry["note"]))
+    return entry["note"]
 
 
 def feed_link(hub, ident, category, summary, ref=""):
-    """For Teams exports: a missing or unwritable Vault must not stop the existing outbox."""
+    """結果・滞留の通知用。ノートの場所を予約して受け口に置き、リンクだけを返す。
+
+    Vault には書かない（Vault に書くのは vault 段だけ）。ノートは次の vault 段の export が作る。
+    Vault が無い・書けなくても、Teams への書き出しは止めない。
+    """
     try:
-        return feed(hub, ident, category, summary, ref)
+        config = read(hub / CONFIG)
+        if not config:
+            return None
+        entry = feed_reserve(hub, root(config), ident, category, summary, ref)
+        if entry.get("pending"):
+            inbox = hub / FEED_INBOX
+            if inbox.is_symlink():
+                raise ValueError("feed-inbox にリンクは使えません")
+            inbox.mkdir(parents=True, exist_ok=True)
+            event = inbox / f"{sha(ident)}.json"
+            if not event.exists():
+                save(event, dict(notification_id=ident, category=category, summary=entry["pending"]["summary"],
+                                 ref=ref))
+        return entry["note"]
     except (OSError, ValueError, KeyError) as error:
-        print(f"obsidian: フィードを書けません: {error}", file=sys.stderr)
+        print(f"obsidian: フィードを予約できません: {error}", file=sys.stderr)
         return None
 
 
@@ -1055,27 +1116,32 @@ def accept(hub, config, base, group, answers, chat):
             note.update(dict(status=note.fields.get("status") or "下書き", progress=reason))
 
 
-def sync(hub, g, settle=None):
+def prepare(hub, settle):
     config = read(hub / CONFIG)
     if not config:
-        return
+        return None
     base = root(config)
     settle = config.get("settle_sec", 10) if settle is None else settle
     if not isinstance(settle, int) or settle < 0:
         raise ValueError("settle_sec は非負整数です")
+    return config, base, settle
+
+
+def import_notes(hub, g, settle=None):
+    """vault 段の前半。人の欄（判定・依頼・相談）と inbox の新着を読み、台帳と受け箱へ渡す。"""
+    prepared = prepare(hub, settle)
+    if prepared is None:
+        return
+    config, base, settle = prepared
     import feed_events
     with g.locked(hub):
-        # 出来事のフィードで選ばれた下書きを先に提案キューへ入れ、同じ回で提案ノートまで作る。
+        # 出来事のフィードで選ばれた下書きを先に提案キューへ入れる。
         # 失敗しても判定・依頼・スレッドの同期は止めない。
         try:
             feed_events.sync(hub, g, base, config, settle)
         except (OSError, ValueError) as error:
             print(f"obsidian: 出来事のフィードを更新できません: {error}", file=sys.stderr)
         ideas(hub, g, base, settle)
-        try:
-            feed_events.link(hub, g, base, config)
-        except (OSError, ValueError) as error:
-            print(f"obsidian: 出来事ノートに提案のリンクを書けません: {error}", file=sys.stderr)
     runner.ensure_box(hub / runner.BOX_NAME)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
         requests = grouped_notes(base, "requests", "request_id", settle)
@@ -1088,7 +1154,23 @@ def sync(hub, g, settle=None):
             accept(hub, config, base, group, answers, False)
         for group in grouped_notes(base, "threads", "thread_id", settle):
             accept(hub, config, base, group, {}, True)
-        inbox = hub / ".goalie/feed-inbox"
+
+
+def export_notes(hub, g, settle=None):
+    """vault 段の後半。ハブの段が台帳に置いた状態（新しい提案・結果・滞留の通知）をノートに反映する。"""
+    prepared = prepare(hub, settle)
+    if prepared is None:
+        return
+    config, base, settle = prepared
+    import feed_events
+    with g.locked(hub):
+        ideas(hub, g, base, settle, export_only=True)
+        try:
+            feed_events.link(hub, g, base, config)
+        except (OSError, ValueError) as error:
+            print(f"obsidian: 出来事ノートに提案のリンクを書けません: {error}", file=sys.stderr)
+    with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
+        inbox = hub / FEED_INBOX
         if inbox.is_symlink():
             return
         for event in sorted(inbox.glob("*.json")):
@@ -1110,3 +1192,9 @@ def sync(hub, g, settle=None):
                 print(f"obsidian: feed-inbox の形式が不正です {event.name}", file=sys.stderr)
                 continue
             feed(hub, row["notification_id"], row["category"], row["summary"])
+
+
+def sync(hub, g, settle=None):
+    """手で動かすとき・旧 DAG 用。import と export を続けて行う。"""
+    import_notes(hub, g, settle)
+    export_notes(hub, g, settle)

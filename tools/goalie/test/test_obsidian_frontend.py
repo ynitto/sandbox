@@ -870,6 +870,8 @@ class VaultTests(unittest.TestCase):
         def cli(operation, *args):
             with contextlib.redirect_stdout(io.StringIO()):
                 return goalie.main(["proposals", operation, "--dir", str(self.ws), *args])
+        # 提案ノートは vault 段が作る（proposals export は Vault に書かない）。run と同じく先に Vault を同期する。
+        self.sync()
         self.assertEqual(cli("export", "--outbox", str(outbox)), 0)
         exported = ob.read(outbox / "p1.proposal.json")
         self.assertIn("obsidian://open?", exported["note"]["uri"])
