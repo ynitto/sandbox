@@ -1,5 +1,6 @@
 """メールのアダプタ（プレーンテキストのメール → goalie の inbox の共通形式の項目）と、取り込みの共通の入口を確かめる。"""
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -48,6 +49,35 @@ class MailAdapterTests(unittest.TestCase):
 
     def fields(self, path):
         return intake.parse_frontmatter(Path(path).read_text(encoding="utf-8"))
+
+    def test_invalid_source_cache_is_ignored(self):
+        self.put("a.txt", SAMPLE)
+        state = {"sources": {str(self.raw.resolve()): []}}
+        (self.hub / ma.STATE).write_text(json.dumps(state), encoding="utf-8")
+        self.assertGreater(self.run_adapter()[0]["新規"], 0)
+
+    def test_held_copy_is_retried_after_original_disappears(self):
+        original = self.put("a.txt", SAMPLE)
+        self.run_adapter()
+        self.put("b.txt", SAMPLE)
+        self.assertEqual(self.run_adapter()[0]["保留"], 1)
+        original.unlink()
+        self.assertEqual(self.run_adapter()[0]["更新"], 1)
+        self.assertEqual(self.run_adapter()[1], [])
+
+    def test_held_copy_does_not_block_original_update(self):
+        self.put("b.txt", SAMPLE)
+        self.run_adapter()
+        self.put("a.txt", SAMPLE)
+        self.put("b.txt", SAMPLE + "追記")
+        counts, _ = self.run_adapter()
+        self.assertEqual((counts["更新"], counts["保留"]), (1, 1))
+
+    def test_notification_host_with_port(self):
+        host = "git.example.com:8443"
+        self.assertEqual(ma.gitlab_target(f"https://{host}/app/-/issues/1", "", "example.com"), f"{host}/app#1")
+        self.assertEqual(ma.jira_target(f"https://{host}/browse/PR-1", "", "example.com"), f"{host}/PR-1")
+        self.assertFalse(ma.related_host("other.example:8443", "example.com"))
 
     def test_sample_mail_becomes_common_schema_item_without_touching_raw(self):
         path = self.put("2026-12-18-1054.txt", SAMPLE)

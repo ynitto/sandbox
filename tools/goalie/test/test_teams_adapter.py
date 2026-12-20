@@ -52,6 +52,21 @@ class AdapterTests(unittest.TestCase):
     def snapshot(self):
         return {p: p.read_bytes() for p in self.raw.rglob("*.md")}
 
+    def test_invalid_source_cache_is_ignored(self):
+        self.put("a.md", DAY1)
+        state = {"sources": {str(self.raw.resolve()): []}}
+        (self.hub / ta.STATE).write_text(json.dumps(state), encoding="utf-8")
+        self.assertGreater(self.run_adapter()[0]["新規"], 0)
+
+    def test_chat_iso_header_preserves_offset_and_author(self):
+        head = HEAD.format(day="2026-11-07").replace("teams-channel", "teams-chat")
+        self.put("chat.md", head + "田中 2026-11-08T00:02:00.123+09:00\nmessage_id: c1\n本文\n")
+        row = self.run_adapter()[1][0]
+        self.assertEqual(row["posted_at"], "2026-11-08T00:02:00+09:00")
+        self.assertEqual(row["author"], "田中")
+        self.assertEqual(row["thread_id"], "chat-C1-2026-11-08")
+        self.assertEqual(ta.parse_header("田中 2026-11-07T15:02:00Z")[1], "田中")
+
     def test_raw_files_become_common_schema_items_without_touching_raw(self):
         self.put("a/2026-11-05.md", DAY1)
         self.put("a/2026-11-06.md", DAY2)

@@ -39,7 +39,8 @@ STATE = Path(".goalie/teams-adapter.json")   # 生データのファイルごと
 ENCODINGS = ("utf-8-sig", "cp932")
 DATE = r"\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}(?:\s*日)?(?:\s*[(（][^)）]{1,3}[)）])?"
 CLOCK = r"(?:午前|午後|AM|PM|am|pm)?\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM|am|pm))?"
-ANY_TIME = re.compile(rf"{DATE}(?:(?:\s+|T|\s*,\s*){CLOCK})?|{CLOCK}")
+ISO_TIME = r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})"
+ANY_TIME = re.compile(rf"{ISO_TIME}|{DATE}(?:(?:\s+|T|\s*,\s*){CLOCK})?|{CLOCK}")
 # 投稿の区切り。--- のほか、変換で —- や —— になったものも区切りとみなす。
 RULE = re.compile(r"^\s*(?:-{3,}|-*[—–][—–-]*|\*{3,}|_{3,})\s*$")
 ID_LINE = re.compile(r"^\s*(?:<!--\s*)?(?:message[_-]?id|msg[_-]?id|id)\s*[:=]\s*`?(?P<id>[\w.:@/+=-]+)`?\s*(?:-->)?\s*$")
@@ -235,7 +236,9 @@ def load_state(hub: Path) -> dict:
     except (OSError, ValueError):
         return {}
     sources = data.get("sources") if isinstance(data, dict) else None
-    return sources if isinstance(sources, dict) else {}
+    if not isinstance(sources, dict):
+        return {}
+    return {key: value for key, value in sources.items() if isinstance(value, dict)}
 
 
 def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False) -> tuple[dict, list[dict]]:

@@ -60,9 +60,12 @@ def backlog_status(db, retention_days=DEFAULT_DAYS, *, now=None, group_by=None):
                 FROM notifications WHERE state IN ('pending', 'unknown')
                 GROUP BY {column} ORDER BY {column}
             """, (period, current))
-            result["groups"] = [
-                {column: name, **_summary(current, *counts)} for name, *counts in rows
-            ]
+            groups = []
+            for name, *counts in rows:
+                if not isinstance(name, str):
+                    raise ValueError(f"invalid {column} in unresolved notifications")
+                groups.append({column: name, **_summary(current, *counts)})
+            result["groups"] = groups
         return result
 
 
