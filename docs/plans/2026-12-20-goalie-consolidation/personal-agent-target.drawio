@@ -28,7 +28,7 @@
         <mxCell id="sync" value="&lt;b&gt;同期フォルダ inbox/outbox&lt;/b&gt;&lt;br&gt;依頼・結果・提案・採否" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="610" y="60" width="320" height="80" as="geometry" />
         </mxCell>
-        <mxCell id="dagu" value="&lt;b&gt;Dagu agent-cycle.yaml（唯一の DAG）&lt;/b&gt;&lt;br&gt;毎分: ① 受付 → ② goalie run&lt;br&gt;③ goalie worker（並行・重ねない）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;strokeWidth=3;" vertex="1" parent="local">
+        <mxCell id="dagu" value="&lt;b&gt;Dagu agent-cycle.yaml（唯一の DAG）&lt;/b&gt;&lt;br&gt;毎分: ① 受付 → ② goalie run&lt;br&gt;③ goalie worker を切り離して起動" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="1080" y="60" width="320" height="80" as="geometry" />
         </mxCell>
         <mxCell id="intake" value="&lt;b&gt;goalie intake（遅い段）&lt;/b&gt;&lt;br&gt;Teams・メール・Redmine… はアダプタ&lt;br&gt;→ inbox・原文の保管" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="local">
@@ -128,7 +128,7 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-dagu-worker" value="③ 並行" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.25;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="worker">
+        <mxCell id="e-dagu-worker" value="③ 切り離して起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.25;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="worker">
           <mxGeometry relative="1" x="0.062" as="geometry">
             <Array as="points">
               <mxPoint x="1515" y="405" />

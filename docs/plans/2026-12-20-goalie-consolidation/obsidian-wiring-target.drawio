@@ -85,7 +85,7 @@
         <mxCell id="intake" value="&lt;b&gt;goalie intake&lt;/b&gt;&lt;br&gt;アダプタで変換 → 原文の保管&lt;br&gt;印付けはフィードを切ったときだけ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1180" y="1200" width="320" height="86" as="geometry" />
         </mxCell>
-        <mxCell id="worker" value="&lt;b&gt;goalie worker（agent-cycle の ③ で並行）&lt;/b&gt;&lt;br&gt;待ち行列の遅い段を順に&lt;br&gt;重ねない・逃した朝は当日 1 回だけ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="local">
+        <mxCell id="worker" value="&lt;b&gt;goalie worker&lt;/b&gt;&lt;br&gt;③ が切り離して起動・待ち行列の段を順に&lt;br&gt;重ねない・逃した朝は当日 1 回だけ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1600" y="1020" width="320" height="86" as="geometry" />
         </mxCell>
         <mxCell id="harvest" value="&lt;b&gt;goalie harvest&lt;/b&gt;&lt;br&gt;目標ごと・候補を ledger へ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">

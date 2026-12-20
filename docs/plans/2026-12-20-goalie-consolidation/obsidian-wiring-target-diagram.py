@@ -77,7 +77,7 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'job-next': ('local', 'goalie job', 'next・finish\n依頼取得・報告の記録', 2200, 1300, 'program'),
  'copilot': ('local', 'github copilot', 'ハブの定期実行（15分CRON）\njob next・提案の下書き', 2700, 1300, 'program'),
  'intake': ('local', 'goalie intake', 'アダプタで変換 → 原文の保管\n印付けはフィードを切ったときだけ', 1210, 1480, 'program'),
- 'worker': ('local', 'goalie worker（agent-cycle の ③ で並行）', '待ち行列の遅い段を順に\n重ねない・逃した朝は当日 1 回だけ', 1630, 1300, 'program'),
+ 'worker': ('local', 'goalie worker', '③ が切り離して起動・待ち行列の段を順に\n重ねない・逃した朝は当日 1 回だけ', 1630, 1300, 'program'),
  'harvest': ('local', 'goalie harvest', '目標ごと・候補を ledger へ', 1630, 1480, 'program'),
  'wiki': ('local', 'llm-wiki/sources/', 'Teams・メールの原文\n許可したチャンネルだけ', 1630, 1650, 'storage'),
  'session': ('local', 'github copilot', 'フォルダ作業', 2700, 1480, 'program'),

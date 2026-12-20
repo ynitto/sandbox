@@ -19,7 +19,7 @@
 
 ## 2. 方針
 
-1. **Dagu は agent-cycle 1 本だけ。** 毎分、① 受付（change-watch）→ ② `goalie run` → ③ `goalie worker`（並行）を呼ぶ。取り込みも harvest もここから動く。
+1. **Dagu は agent-cycle 1 本だけ。** 毎分、① 受付（change-watch）→ ② `goalie run` → ③ `goalie worker --detach`（待ちがあれば worker を切り離して起動）を呼ぶ。取り込みも harvest もここから動く。
 2. **「いつ動かすか」と「何をするか」を分ける。** `goalie run` は起動係で、段の表を見て番の段を呼ぶだけ。段の中身も Obsidian も知らない。
 3. **段は書き手で分ける。** Vault の運用ノートに書くのは `goalie vault` 段だけ。ハブの段（proposals・cycle・jobs）は台帳・受け箱・同期フォルダにだけ書く。
 4. **新しい取り込み元は段ではなくアダプタ。** Redmine などは intake のアダプタとして共通形式を出すだけで、run・フィード・Vault は変えない。
@@ -46,7 +46,7 @@ C は主方式にせず、A の上に「早めに起こす合図」として後�
 | コマンド | 役割 | 書く場所 | 置き換えるもの |
 | --- | --- | --- | --- |
 | `goalie run`（agent-cycle の ②） | 起動係。段の表で番の段を呼ぶ。毎分の段はその場で `vault import → proposals → cycle → jobs → vault export` の順に。遅い段は `queue/runs/` に入れるだけ | `ledger/schedule.json`・`queue/runs/` | 毎分の 7 ステップ、intake 3 本・harvest の DAG の時刻 |
-| `goalie worker`（agent-cycle の ③。並行） | 待ち行列の遅い段を順に動かす。ほかの worker が動いていれば何もしないで終わる | `ledger/schedule.json` | — |
+| `goalie worker`（agent-cycle の ③ が切り離して起動） | 待ち行列の遅い段を順に動かす。ほかの worker が動いていれば何もしないで終わる | `ledger/schedule.json` | — |
 | 段 `vault` | import: 人の欄・判定・依頼・相談・inbox を読み、台帳と受け口へ。export: 台帳の状態をノートへ（提案・フィード・結果・返信） | Vault の運用ノート（ここだけ）・`queue/` | `goalie obsidian`、proposals export の提案ノート、export-results のフィードノート |
 | 段 `proposals` | 採否の正本。Vault の判定と Teams の採否を取り込み、書き出す | 採否台帳・同期フォルダ | `proposals export`・`import-decisions` |
 | 段 `cycle` | 承認済みの提案を仕事にし、巡回・評価する | 仕事の台帳・受け箱 | `cycle` |
@@ -62,7 +62,7 @@ C は主方式にせず、A の上に「早めに起こす合図」として後�
 
 ### 3.4 遅い段を切り離す理由
 
-Dagu は 1 回分の DAG が終わるまで次の回を始めにくい。遅い段を毎分の流れに入れると、長引いたときに受付と結果の返却が遅れる。run は待ち行列に書いてすぐ戻り、worker が拾う。worker は agent-cycle の ③ として並行に動き、段ごとのロックで重ねない（Dagu の同時実行の設定は実装時に確かめる）。
+Dagu は 1 回分の DAG が終わるまで次の回を始めない（同時に動かす数の既定は 1）。遅い段を毎分の流れに入れると、長引いたときに受付と結果の返却が遅れる。run は待ち行列に書いてすぐ戻る。agent-cycle の ③ は `goalie worker --detach` で、待ちがあれば worker を切り離して起動してすぐ戻る（Dagu の同時実行の設定には頼らない）。worker はロックで 1 つだけ動き、結果を待ち行列のファイルに書く。起動しただけでは成功扱いにせず、次の run が結果を記録に写す。worker が途中で消えたら run が「結果不明」として写す。worker の記録はハブの `.goalie/worker.log`。
 
 ### 3.5 番の決め方（いまは固定、将来は動的）
 
