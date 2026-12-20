@@ -19,7 +19,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-19T22:00:00+09:00"
+MODIFIED = "2026-12-20T09:00:00+09:00"
 TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
@@ -196,6 +196,11 @@ SCENARIOS = [
                      B("G", "intake.py write", "同じ入力なら書かない\n本文が同じなら印を残す", span=2)]),
         ("", [A("G", "V", "file", "ファイル: 1件1ファイルを\n作る・上書きする"),
               B("V", "inbox/ 投稿.md", "status: open")]),
+        ("書き出しが届く", [B("V", "inbox/ Teams の書き出し", "1スレッド1日1ファイル"),
+                       A("V", "G", "file", "ファイル: 読むだけ\n（書き換えない）"),
+                       B("G", "intake_import", "フィード・印付け・保管の前\n投稿ごとに分ける", span=2)]),
+        ("", [A("G", "V", "file", "ファイル: 投稿1件1ファイル\nteams/posts/ に写す"),
+              B("V", "inbox/ 投稿.md", "thread_id: 親投稿")]),
         ("15分ごと", [B("D", "Dagu 印付け", "15分ごと", kind="autonomous"), CALL(),
                    B("G", "intake_mark", "未完了で未判定だけ\n同じ本文は1回", span=2)]),
         ("", [A("G", "V", "file", "ファイル: 空欄に印を足す\n（Copilot の判定）"),

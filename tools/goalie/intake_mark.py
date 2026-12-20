@@ -172,6 +172,8 @@ def candidates(root: Path, ledger: dict, limit: int = MAX_ITEMS) -> list[dict]:
             continue
         keys = _keys(lines, close)
         meta, _ = intake.parse_frontmatter(text)
+        if intake.is_export(meta):
+            continue   # 変換前の Teams の書き出しは判定に出さず、書き換えない（変換した投稿に印を付ける）
         if meta.get("status", "").strip().lower() in ("done", "closed", "removed"):
             continue
         if all(_is_set(keys, key) for key in MARK_KEYS):
@@ -458,6 +460,8 @@ def run(hub: Path, me: list[str] | None = None, limit: int = MAX_ITEMS, now: dt.
         raise ValueError(f"{hub / intake.CONFIG} がありません。初期設定で情報インテークのルートを決めてください")
     now = now or _now()
     with _Lock(hub):
+        import intake_import
+        intake_import.sync_inbox_quietly(hub, root, "mark")
         ledger = load_ledger(hub)
         collected = collect(hub, root, ledger, now)
         submitted = submit(hub, root, ledger, now, me or [], limit)
