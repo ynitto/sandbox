@@ -7,7 +7,7 @@ filters:
     - 'note_type == "goalie-thread" && file.inFolder("agent/threads")'
 formulas:
   shown_status: 'if((status == "実行中" || status == "送信待ち" || status == "受付") && date(updated_at) < now() - "1h", "⚠ 状況未確認", status)'
-  when: 'if(status_at, date(status_at), if(created, date(created), file.mtime))'
+  when: 'if(surfaced_at && (!status_at || date(surfaced_at) > date(status_at)), date(surfaced_at), if(status_at, date(status_at), if(created, date(created), file.mtime)))'
   kind_label: 'if(note_type == "goalie-proposal", "提案", if(note_type == "goalie-request", "依頼", if(note_type == "goalie-thread", "スレッド", category)))'
   turn: >-
     if(category != "出来事" && (

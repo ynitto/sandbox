@@ -3,7 +3,9 @@
 毎分の `goalie obsidian` から呼ぶ（設計: docs/plans/2026-12-19-goalie-feed-first-proposal-design.md の段階 1）。
 
 1. 出来事を出す（モデルなし）: 未完了の新着・変化した項目を 1 出来事 1 ノートにする。同じスレッドの続報は
-   同じノートにまとめる。本文は写さず、題と元のメモへのリンクだけを書く。方向性の一言は規則で付ける。
+   同じノートにまとめる。一覧の要約には親投稿と最新の返信の冒頭（各 120 字まで）だけを機械的に抜き出し、
+   ノートの「## 投稿」には親投稿と直近 3 件の返信を埋め込む（本文は複製しない）。方向性の一言は規則で付ける。
+   読んだ後に新しい返信が来たら、最初の 1 件でだけ「読んだ」を外して一覧の上に戻す。
 2. 人が選ぶ: ノートの「提案を作る」（propose: true）か「見送る」（dismiss: true）を読む。
 3. 提案を下書きする: 押した時点の元の本文を固定してハブの受け箱に工程 proposal_draft の依頼を置く。
    ハブの Copilot 自動実行が job next で受け取り、報告の最後の行に提案 JSON を書く。goalie が検証して
@@ -17,6 +19,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 from pathlib import Path
@@ -46,6 +49,9 @@ DIRECTIONS = dict(recurrence="再発防止を検討", due="予定に入れる", 
 SIZES = ("small", "medium", "large")
 RISKS = ("readonly", "local-write", "external")
 ROUTES = ("routine", "goal", "one-shot")
+EXCERPT = 120                 # 一覧に出す冒頭の文字数（親投稿・最新の返信それぞれ）
+SHOWN_REPLIES = 3             # ノートに埋め込む直近の返信の数
+SKIP_LABELS = ("宛先", "CC", "BCC", "添付", "重要度", "message_id")   # 抜粋に使わない見出し行（メールの頭など）
 DEFAULTS = dict(intake=False, max_drafts_per_day=10, direction_days=7, backfill_hours=24 * 7)
 
 PANEL = """> [!info] 出来事
@@ -199,6 +205,83 @@ def title_of(members: list[dict]) -> str:
     return f"{title}（{len(members)} 件）" if len(members) > 1 else title
 
 
+def excerpt(body: str, limit: int = EXCERPT) -> str:
+    """本文の冒頭を 1 行の平文にする（モデルなし）。資格情報らしい行・画像・HTML は ob.safe で伏せた上で落とし、
+    リンク・書式・メールの宛先などの見出し行は外す。"""
+    words = []
+    for line in ob.safe(body).splitlines():
+        line = line.strip()
+        if not line or line == "（非表示）" or line.startswith("```") or re.fullmatch(r"[-*_=]{3,}", line):
+            continue
+        label = re.match(r"^(件名|[A-Za-z_]+|宛先|添付|重要度)\s*[:：]\s*(.*)$", line)
+        if label and label[1] == "件名":
+            line = label[2]
+        elif label and label[1].lower() in {name.lower() for name in SKIP_LABELS}:
+            continue
+        line = re.sub(r"^(#{1,6}\s+|>\s*|[-*+]\s+(\[.\]\s+)?|\d+[.)]\s+)", "", line)
+        line = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", line)
+        line = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line)
+        line = re.sub(r"https?://\S+", "（リンク）", line)
+        line = re.sub(r"\*\*|__|~~|==|`", "", line)
+        words.append(line)
+    text = re.sub(r"\s+", " ", " ".join(words)).strip()
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def post_of(item: dict) -> dict:
+    """抜粋と埋め込みに使う投稿の事実。削除された投稿は本文を使わない。"""
+    loaded = intake._read(Path(item["path"])) if item.get("path") else None
+    meta, body = intake.parse_frontmatter(loaded[0]) if loaded else ({}, "")
+    removed = item.get("status", "").strip().lower() == "removed" or not loaded
+    moment = parse_time(meta.get("posted_at", ""))
+    return {"author": ob.safe(meta.get("author", "")).replace("\n", " ").strip()[:40],
+            "at": moment.timestamp() if moment else item_time(item),
+            "text": "" if removed else excerpt(body), "removed": removed}
+
+
+def ordered(members: list[dict]) -> list[tuple[dict, dict]]:
+    """投稿の時刻順（親投稿が先頭）。"""
+    pairs = [(item, post_of(item)) for item in members]
+    return sorted(pairs, key=lambda pair: (pair[1]["at"], pair[0]["identity"]))
+
+
+def line_of(post: dict) -> str:
+    text = "（削除された投稿）" if post["removed"] else post["text"] or "（本文なし）"
+    return f"{post['author']}：{text}" if post["author"] else text
+
+
+def summary_of(posts: list[tuple[dict, dict]], fresh: int = 0) -> str:
+    """一覧の要約。親投稿の冒頭と、返信があれば件数と最新の返信の冒頭。"""
+    if not posts:
+        return "（元のメモが見つかりません）"
+    text = line_of(posts[0][1])
+    replies = posts[1:]
+    if replies:
+        count = f"返信 {len(replies)} 件" + (f"（新着 {fresh}）" if fresh else "")
+        text += f" ／ {count}・最新 {line_of(replies[-1][1])}"
+    return text
+
+
+def posts_section(base: Path, posts: list[tuple[dict, dict]]) -> str:
+    """ノートの「## 投稿」。親投稿と直近の返信を埋め込み、それより前の返信は畳んだ一覧にする。"""
+    def shown(item, post):
+        link = source_link(base, item)
+        if post["removed"]:
+            return "- （削除された投稿）"
+        return f"!{link}" if link.startswith("[[") else f"- {link}"
+    if not posts:
+        return "（元のメモが見つかりません）"
+    lines = [shown(*posts[0])]
+    replies = posts[1:]
+    older, recent = replies[:-SHOWN_REPLIES] if len(replies) > SHOWN_REPLIES else [], replies[-SHOWN_REPLIES:]
+    if older:
+        lines += ["", f"> [!note]- 以前の返信 {len(older)} 件"]
+        lines += [f"> - {source_link(base, item)}" for item, _ in older]
+    for pair in recent:
+        lines += ["", shown(*pair)]
+    return "\n".join(lines)
+
+
 def source_link(base: Path, item: dict) -> str:
     path = Path(item["path"])
     try:
@@ -305,13 +388,14 @@ def create_note(base: Path, event_id: str, event: dict, members: list[dict], now
     folder.mkdir(exist_ok=True)
     path = folder / f"{now.strftime('%Y%m%d-%H%M')} 出来事 {event_id[3:15]}.md"
     title = title_of(members)
-    refs = "\n".join(f"- {source_link(base, item)}" for item in sorted(members, key=item_time))
+    posts = ordered(members)
+    event["visible"] = [item["identity"] for item, _ in posts]
     ob.create(path, dict(
-        note_type="goalie-feed", feed_id=event_id, category="出来事", title=title, summary=title,
+        note_type="goalie-feed", feed_id=event_id, category="出来事", title=title, summary=summary_of(posts),
         created=stamp(now), updated_at=stamp(now), ref=source_link(base, members[0]), status=event["status"],
         direction=event["direction"], recurrence=event["recurrence"], propose_status="", proposal="",
-        propose=False, propose_note="", dismiss=False, seen=False, pinned=False,
-    ), f"{PANEL}\n## 要約\n\n{title}\n\n## 元のメモ\n\n{refs}\n\n## 経過\n\n- {stamp(now)} [goalie] 出来事を受け付けた")
+        propose=False, propose_note="", dismiss=False, seen=False, pinned=False, surfaced_at="",
+    ), f"{PANEL}\n## 投稿\n\n{posts_section(base, posts)}\n\n## 経過\n\n- {stamp(now)} [goalie] 出来事を受け付けた")
     return path.relative_to(base.parent).as_posix()
 
 
@@ -612,14 +696,33 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             continue
         event = events[event_id]
         rows = members(event)
+        posts = ordered(rows)
+        extra = dict(resets.get(event_id, {}))
+        if note.fields.get("seen") == "true" and "read_at" not in event:
+            # 「読んだ」は前回ノートに書いた（＝見えていた）投稿までに効かせる。押す直前に届いた返信は新着に残す。
+            event["read"], event["read_at"] = list(event.get("visible", event["identities"])), stamp(now)
+        elif note.fields.get("seen") != "true":
+            event.pop("read_at", None)
+        fresh = []
+        if "read" in event:
+            # 読んだ投稿より新しい投稿だけを続報に数える。編集・再取り込みは ID が増えず、過去分の補完は古いので数えない。
+            latest = max((post["at"] for item, post in posts if item["identity"] in event["read"]), default=0.0)
+            fresh = [item for item, post in posts[1:] if item["identity"] not in event["read"] and post["at"] > latest]
+        if fresh and note.fields.get("seen") == "true" and event["status"] == OPEN:
+            # 読んだ後の最初の続報だけ上げる。未読の間に来た続報は位置を変えず、件数と抜粋だけ更新する。
+            extra.update(seen=False, surfaced_at=stamp(now))
+            event.pop("read_at", None)
+            logs.setdefault(event_id, []).append("読んだ後に続報が来たので新着に戻した")
+        event["visible"] = [item["identity"] for item, _ in posts]
         fields = dict(status=event["status"], direction=event["direction"], recurrence=event["recurrence"],
                       propose_status=event["propose"].get("status", ""), title=title_of(rows),
-                      summary=title_of(rows), **resets.get(event_id, {}))
+                      summary=summary_of(posts, len(fresh)), **extra)
         if note.fields.get("dismiss") == "true" and event["status"] != DISMISSED:
             fields["dismiss"] = False   # 作成中・作成済み・完了では見送りを受け付けない
         if event.pop("changed", False):
             logs.setdefault(event_id, []).insert(0, "続報があった")
-        note.update(fields, "。".join(logs.pop(event_id, [])))
+        note.update(fields, "。".join(logs.pop(event_id, [])),
+                    sections={"投稿": posts_section(base, posts)} if rows[0].get("path") else None)
     for event in events.values():
         event.pop("changed", None)
     prune(state, now)
