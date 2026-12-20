@@ -128,7 +128,7 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-dagu-worker" value="③ 並行" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.25;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="worker">
+        <mxCell id="e-dagu-worker" value="③ 切り離して起動" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.25;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="worker">
           <mxGeometry relative="1" x="0.062" as="geometry">
             <Array as="points">
               <mxPoint x="1515" y="405" />
