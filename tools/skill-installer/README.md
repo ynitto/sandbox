@@ -2,7 +2,7 @@
 
 外部スキルと外部ツールを **GitHub Copilot** と **Kiro** 向けにホームへ入れる・更新するスクリプト。
 sandbox の `install.py` の外部ツール部分を単体にしたもの（headroom・aider・diagram-design・codegraph は外し、drawio を追加）。
-MCP サーバーは入れない（MCP 設定ファイルには触らない）。
+MCP サーバーは入れない（設定ファイルは `--audit-mcp` の読み取り点検以外では触らない）。
 Windows / Mac / Linux（WSL 含む）、Python 3.9 以上、標準ライブラリだけで動く。
 
 ## 使い方
@@ -52,6 +52,21 @@ python install_external.py --audit-refs --agent kiro --only obsidian drawio --sk
 
 分類は記述形式に基づく。レジストリ上の実在や所有者は確認しないため、未登録の名前かどうか、所有者が替わったかどうかは分からない。
 版固定でも安全性を保証するものではない。
+
+## MCP 設定を点検する
+
+```bash
+python install_external.py --audit-mcp
+python install_external.py --audit-mcp --mcp-config .mcp.json --mcp-config .vscode/mcp.json
+```
+
+既定ではカレントディレクトリの `.mcp.json`、`~/.claude.json`、`~/.copilot/mcp-config.json`、`~/.kiro/settings/mcp.json` のうち存在するものを読む。`--mcp-config` を指定すると指定ファイルだけを読む。
+外部通信や書き込みは行わない。サーバー名、コマンドのファイル名または URL のホスト名、有効・無効を表示し、`env`・`args`・`headers` や URL のユーザー情報・パス・クエリは表示しない。
+
+有効なサーバーがあり、どの対象にも `disableDirectMcpSkills` がなければ終了コードは 1。指定ファイルの不存在や読み取り・JSON 解析の失敗も 1。それ以外は 0。
+明示的な選択と既定任せの状態を区別するため、`false` の明示も設定あり（終了コード 0）とする。真偽値以外は型名だけを表示し、設定ありと数える。
+
+実機の Copilot / Kiro / Claude Code の設定ファイルでの読み取りは未検証。各ツールの一般的な形式（`mcpServers` / `servers`）を前提とし、`projects` 配下の各プロジェクトの `mcpServers` も点検する。
 
 ## Kiro への流用
 

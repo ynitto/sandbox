@@ -488,5 +488,143 @@ class AuditRefsTest(unittest.TestCase):
             self.assertTrue(output.getvalue().endswith("総数 1  pinned 0  unpinned 0  url 1\n"))
 
 
+class AuditMcpTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "config.json"
+
+    def audit(self, *paths):
+        args = ["--audit-mcp"]
+        for path in paths:
+            args.extend(["--mcp-config", str(path)])
+        with mock.patch("sys.stdout", io.StringIO()) as out, mock.patch("sys.stderr", io.StringIO()) as err:
+            code = ie.main(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_servers_and_secrets(self):
+        config = {"mcpServers": {
+            "local": {"command": r"C:\private\runner.exe", "args": ["arg-secret"],
+                      "env": {"ENV_KEY": "env-secret"}},
+            "remote": {"url": "https://user:password@example.org:8888/path-secret?q=query-secret",
+                       "headers": {"HEADER_KEY": "header-secret"}, "disabled": True},
+        }}
+        for setting, expected in [(None, 1), (True, 0), (False, 0), ("setting-secret", 0)]:
+            with self.subTest(setting=setting):
+                if setting is not None:
+                    config["nested"] = [{"disableDirectMcpSkills": setting}]
+                original = json.dumps(config)
+                self.path.write_text(original, encoding="utf-8")
+                code, out, err = self.audit(self.path)
+                self.assertEqual(code, expected)
+                self.assertEqual(self.path.read_text(encoding="utf-8"), original)
+                self.assertIn("local / runner.exe / 有効", out)
+                self.assertIn("remote / example.org / 無効", out)
+                self.assertIn("サーバー総数 2（有効 1 / 無効 1）", out)
+                for secret in ("private", "secret", "ENV_KEY", "HEADER_KEY", "user", "password", "8888", "?q="):
+                    self.assertNotIn(secret, out + err)
+                if setting is not None:
+                    label = json.dumps(setting) if isinstance(setting, bool) else "str"
+                    self.assertIn(f"config.json / disableDirectMcpSkills: {label}", out)
+
+    def test_command_redaction(self):
+        for command, label in [
+            ("  npx -y pkg --token=secret", "npx"),
+            ("TOKEN=secret npx", "(表示省略)"),
+            ("TOKEN=https://secret.test", "(表示省略)"),
+            ("https://secret@example.org/path?q=secret", "example.org"),
+            ("/secret/bin/run\t--secret", "run"),
+        ]:
+            with self.subTest(command=command):
+                config = {"servers": {"local": {"command": command}}}
+                self.path.write_text(json.dumps(config), encoding="utf-8")
+                code, out, err = self.audit(self.path)
+                self.assertEqual(code, 1)
+                self.assertIn(f"local / {label} / 有効", out)
+                self.assertNotIn("secret", out + err)
+
+    def test_ignore_server_payload_settings(self):
+        setting = {"disableDirectMcpSkills": True}
+        for key in ("env", "headers", "args"):
+            with self.subTest(key=key):
+                config = {"servers": {"local": {key: [setting] if key == "args" else setting}}}
+                self.path.write_text(json.dumps(config), encoding="utf-8")
+                code, out, _ = self.audit(self.path)
+                self.assertEqual(code, 1)
+                self.assertIn("抑止設定 なし", out)
+
+    def test_invalid_servers(self):
+        self.path.write_text('{"servers":{"one":null,"two":"secret"}}', encoding="utf-8")
+        code, out, err = self.audit(self.path)
+        self.assertEqual(code, 0)
+        self.assertIn("one / - / 形式不正", out)
+        self.assertIn("有効 0 / 無効 2", out)
+        self.assertNotIn("secret", out + err)
+
+    def test_deep_settings(self):
+        config = {"disableDirectMcpSkills": True}
+        for _ in range(5000):
+            config = {"nested": config}
+        self.assertEqual(list(ie._mcp_skill_settings(config)), ["true"])
+        raw = '{"nested":' * 5000 + '{"disableDirectMcpSkills":true}' + '}' * 5000
+        self.path.write_text(raw, encoding="utf-8")
+        code, out, err = self.audit(self.path)
+        if code == 1:
+            self.assertIn("警告", err)
+        else:
+            self.assertEqual(code, 0)
+            self.assertIn("抑止設定 あり", out)
+
+    def test_disabled_flag_types(self):
+        config = {"servers": {"a": {"disabled": "TrUe"}, "b": {"disabled": 1},
+                              "c": {"enabled": "FALSE"}, "d": {"enabled": 0}}}
+        self.path.write_text(json.dumps(config), encoding="utf-8")
+        code, out, _ = self.audit(self.path)
+        self.assertEqual(code, 0)
+        self.assertIn("有効 0 / 無効 4", out)
+
+    def test_single_line_project_and_server(self):
+        config = {"projects": {"/work\r\npath": {"mcpServers": {"a\nb\x1b": {}}}}}
+        self.path.write_text(json.dumps(config), encoding="utf-8")
+        _, out, _ = self.audit(self.path)
+        self.assertIn("a?b? [project /work??path] / - / 有効", out)
+
+    def test_no_defaults(self):
+        with mock.patch.object(ie, "default_mcp_configs", return_value=[self.path]):
+            code, out, err = self.audit()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("MCP 設定ファイルなし", out)
+
+    def test_read_errors_continue(self):
+        good = self.path.with_name("good.json")
+        good.write_text('{"disableDirectMcpSkills":true}', encoding="utf-8")
+        for content in (None, b"invalid-secret", b"\xff"):
+            with self.subTest(content=content):
+                if content is not None:
+                    self.path.write_bytes(content)
+                code, out, err = self.audit(self.path, good)
+                self.assertEqual(code, 1)
+                self.assertIn("good.json / disableDirectMcpSkills: true", out)
+                self.assertIn(str(self.path), err)
+                self.assertNotIn("secret", out + err)
+
+    def test_disabled_only(self):
+        config = {"servers": {"one": {"serverUrl": "https://one.test", "enabled": False}},
+                  "projects": {"/work": {"mcpServers": {
+                      "two": {"httpUrl": "https://two.test", "disabled": True}}}}}
+        self.path.write_text(json.dumps(config), encoding="utf-8")
+        code, out, _ = self.audit(self.path)
+        self.assertEqual(code, 0)
+        self.assertIn("one / one.test / 無効", out)
+        self.assertIn("two [project /work] / two.test / 無効", out)
+        self.assertIn("抑止設定 なし", out)
+
+    def test_invalid_flags(self):
+        for args in (["--mcp-config", str(self.path)], ["--audit-refs", "--audit-mcp"]):
+            with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as raised:
+                ie.main(args)
+            self.assertEqual(raised.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
