@@ -9,6 +9,7 @@ const FORMATS = Object.freeze([
   { id: "jsonl", label: "JSON Lines（1件／行）" },
   { id: "tsv", label: "TSV（表計算向け）" },
   { id: "transpose-tsv", label: "行と列を入れ替え（TSV）" },
+  { id: "header-tsv", label: "表の先頭行だけ（TSV）" },
   { id: "csv", label: "CSV" },
   { id: "markdown-table", label: "Markdown表" },
   { id: "asciidoc-table", label: "AsciiDoc表" },
@@ -180,8 +181,21 @@ function formatOutput(text, format, command) {
     }
     return JSON.stringify(parsed, null, format === "json" ? 2 : 0);
   }
-  if (!["tsv", "transpose-tsv", "csv", "markdown-table", "asciidoc-table"].includes(format)) throw new Error("出力形式が不明です。");
-  let rows = readTable(text);
+  if (!["tsv", "transpose-tsv", "header-tsv", "csv", "markdown-table", "asciidoc-table"].includes(format)) throw new Error("出力形式が不明です。");
+  let rows;
+  if (format === "header-tsv") {
+    const input = text.replace(/^\uFEFF/, "");
+    const marked = markedTable(input);
+    // A lone comma-separated sentence is ambiguous; require another CSV record.
+    const csv = marked ? null : delimitedRows(input, ",");
+    const table = marked ?? (csv?.length > 1 ? csv : null);
+    if (!table || table[0].every((value) => !value.trim())) {
+      throw new Error("先頭行に文字のある表が必要です。CSVは2行以上をコピーしてください。");
+    }
+    rows = [table[0]];
+  } else {
+    rows = readTable(text);
+  }
   if (format === "transpose-tsv") {
     if (rows.length * rows[0].length > 250_000) throw new Error("表のセル数が多すぎます。");
     rows = rows[0].map((_, column) => rows.map((row) => row[column]));
