@@ -524,6 +524,21 @@ python intake.py --dir C:/work/hub list
 Markdown は一時ファイルから原子的に置き換え、同じ入力なら再書き込みを省きます。
 相対フォルダの名前と深さは自由です。再帰走査では frontmatter の `source` と `external_id` で識別するため、移動・改名しても重複しません。
 
+項目は共通形式（`schema_version: "1"`）の frontmatter を持ちます。元ごとの書式の違いはアダプタが吸収し、フィード・印付け・原文の保管・`harvest` は共通形式の項目だけを読みます。新しい元を足すときは、その元のアダプタが下の欄を書けばよく、goalie 側の変更は要りません。
+
+| 欄 | 必須 | 内容 |
+|---|---|---|
+| `schema_version` | 必須 | `1`。`write` が書きます |
+| `source` | 必須 | 元の名前（`teams`・`tickets` など） |
+| `external_id` | 必須 | 元での変わらない ID。並び順や取り込み時刻から作らない |
+| `operation` | 必須 | `upsert`（書く・直す）か `delete`（元で消えた）。`write` は `upsert`、`delete` は `delete` |
+| `observed_at` | 必須 | アダプタが元で見た日時（`--observed-at`、省くと書いた時刻） |
+| 本文 | `upsert` で必須 | 空の本文は書けません |
+| `thread_id`・`posted_at`・`author`・`url`・`channel` | 任意 | `posted_at` が分からなければ付けません（取り込み時刻で埋めない） |
+
+- 入力に無いだけの項目は消しません（取得が途中で切れても削除扱いにしない）。元で消えたと分かったときだけ `python intake.py --dir C:/work/hub delete --source tickets --external-id T-2` を呼びます。ファイルは本文を除いて残り、読み手は `removed` として扱います。
+- 共通形式を名乗るのに欠けがある項目は読み手が読みません。`python intake.py --dir C:/work/hub check` で一覧できます。`schema_version` の無い古い項目は、これまでどおり読みます。
+
 `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にすると、
 `harvest` が未完了の項目から期限超過・3 日以内の期限（`info_due_soon`）、自分の担当（`info_assigned`）、返信待ち（`info_unanswered`）を拾います。
 [フィード方式](#フィードで出来事を選んで提案を作る)では `info_intake.harvest` を `false` にして、`harvest` で拾うのをやめられます。
@@ -599,38 +614,28 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 3. 出来事ノートで「提案を作る」を押し、もう一度 `obsidian` を実行する。`.copilot-jobs/pending/` に依頼が置かれ、ノートの提案が「作成中」になる。
 4. ハブの Copilot 自動実行が動いた後（手で試すなら `job next`）に `obsidian` を実行すると、ノートが「できた」になり `ideas/` に提案ノートができる。採否はその提案ノートで行う。
 
-#### inbox に届く Teams の書き出し
+#### Teams のアダプタ
 
-frontmatter の `type` が `teams-channel` か `teams-chat` のファイル（1 スレッド 1 日 1 ファイル、投稿は `---` で区切る）が情報インテークのルートに届くと、フィード（`goalie obsidian`）・印付け（`intake_mark.py`）・原文の保管（`intake_archive.py`）は、読む前に毎回それを投稿ごとの項目に変換します。変換の決まりは次の「過去のアーカイブを取り込む」と同じです。
-
-- 元のファイルは読むだけで、書き換えも移動もしません。項目として読むのは変換した写し（`<ルート>/teams/posts/<team>/<channel>/`）だけで、印付けの印も写しに付きます。
-- 更新時刻と大きさが前回と同じファイルは読み直しません（記録は `hub/.goalie/intake-import.json`）。元のファイルに投稿が増えると、増えた投稿だけ写しができ、同じスレッドの出来事にまとまります。元から消えた投稿の写しは消しません。
-- 手で変換するときは `python intake_import.py --dir C:\work\hub --inbox` です。
-
-#### 過去のアーカイブを取り込む
-
-`intake_import.py` は、過去に Markdown で保存した Teams などのやり取りを、取り込みと同じ形式の項目に変換して情報インテークのルートに書きます。モデルは使いません。フィードの実データでの確認や、原文の保管に過去分を足すときに使います。
+`teams_adapter.py` は、Teams の生データを共通形式の項目に投稿ごとに変換して、goalie の inbox（情報インテークのルート）に書きます。モデルは使いません。
+生データの inbox は goalie の inbox の外に置きます。ほかの用途にも使えるよう、アダプタは読むだけで書き換えも移動もしません。過去のアーカイブも同じ形式なら同じコマンドで取り込めます。
 
 ```powershell
-python C:\tools\goalie\intake_import.py --dir C:\work\hub --src C:\archive\teams --limit 5 --dry-run
-python C:\tools\goalie\intake_import.py --dir C:\work\hub --src C:\archive\teams --limit 5
+python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Teams-raw\inbox --limit 5 --dry-run
+python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Teams-raw\inbox --src C:\archive\teams
 ```
 
-- Teams の書き出し（frontmatter の `type` が `teams-channel` か `teams-chat`、1 スレッド 1 日 1 ファイル）は、frontmatter を使います。チャンネル名は `teams/<team>/<channel>`（チャットは `teams/chat/<channel>`）、日付は `date`（無ければ `updated`）です。スレッドは `message_id`（親投稿）で、日をまたぐスレッドも 1 つの出来事・1 つのノートにまとまります。
-- ファイルの中に `---` の区切り行があれば、区切りごとに 1 投稿とし、各投稿の先頭の行から時刻と書き手を読みます（`山田 太郎 10:03`、`10:03 山田`、`**山田** 2026/11/05 10:03` など。行の中の日時か時刻を探し、残りを書き手とみなします）。時刻だけなら `date` で補います。時刻の無い先頭行は本文に残します。
-- 区切り行が無ければ、投稿の見出し行で分けます。次の形を自動で試し、一番多く当たった形で分けます。どれにも当たらなければ 1 ファイル 1 投稿です。
-  - `## 10:03 · 山田` ／ `## 山田 · 10:03` ／ `**山田** 10:03`
-  - `## 2026/11/05 10:03 · 山田` ／ `## 山田 · 2026/11/05 10:03` ／ `**山田** 2026/11/05 10:03`
-  - `[2026-11-05 10:03] 山田: 本文` ／ `山田 (2026/11/05 10:03): 本文`
-- 投稿の ID は、投稿の中に ID の行（`message_id: 123` など。形は `--id-pattern`）があればその値、無ければ `arc-` とファイルの ID・投稿の時刻と書き手のハッシュです。並び順は使わないので、前の投稿が消えても後ろの投稿の ID と印は変わりません。時刻か書き手が読めない投稿は先頭の行で代えます。ファイルの ID は Teams の書き出しなら `type`・`team_id`・`channel_id`・`message_id`・`date` で決まるので、ファイルを移しても同じ項目になります。
-- 同じファイルに時刻と書き手が同じ投稿が複数あると取り違えるおそれがあるため、2 回目からは書き換えず「保留」と数えます（初回は書きます）。入力から消えた投稿は削除とみなさず、写しを残します。
-- 別の形なら `--message-pattern` に正規表現を渡します。名前付きグループ `at`（日時か時刻）・`author`（書き手）・`rest`（同じ行の本文）・`id`（投稿の ID）・`reply_to`（親投稿の ID）を使えます。`--split rule`（区切り行）・`heading`（見出し行）・`file`（1 ファイル 1 投稿）で分け方を固定でき、`--thread message` で投稿ごとに別の出来事にします。
-- 日時は、見出し行、frontmatter（`posted_at`・`date`・`created`・`updated`）、ファイル名の日付（`2026-11-05` や `20261105`）の順に使います。見つからなければ空のままにし、取り込んだ時刻では埋めません（`--use-mtime` でファイルの更新日時を使います）。タイムゾーンが無ければ手元の時刻とみなします。
-- チャンネルは `--channel`、Teams の書き出しの `team`・`channel`、frontmatter の `channel`、`<source>/<アーカイブからのフォルダ>`（直下のファイルはアーカイブのフォルダ名）の順です。原文の保管の `--allow` にはこの名前を渡します。`--dry-run` の一覧に出ます。
-- 書き込み先は `<ルート>/<source>/imported/<アーカイブからのフォルダ>/` です（`--subfolder` で変更）。何度変換しても同じ ID になり、同じ内容なら書き換えません。印付けの印も残ります。投稿の先頭の行（時刻・書き手）を書き換えると別の項目になります。Teams の frontmatter が無いファイルは、名前を変えても別の項目になります。
-- 題は本文から作らず、ファイルの見出しか名前と、日時・書き手だけにします。添付の埋め込みは「（添付: 名前）」に置き換え、添付ファイルは写しません。文字コードは UTF-8、だめなら Shift_JIS で読みます。
-- `--status open`（既定）の項目はフィードに出来事として出ます。取り込んだ時刻が更新日時になるため、フィードの初回でも新着として出ます（`feed.backfill_hours` の変更は不要）。印付けも未完了の項目を判定に出すので、試すときは `--limit`（新しいスレッドから N 件）や `--since` / `--until` で絞ります。大量の過去分を保管だけしたいときは `--status done` にすると、フィードと印付けには出ず、原文の保管には写ります。
-- アーカイブのフォルダと情報インテークのルートが重なる場合は止めます。
+初期設定ウィザードで生データの inbox（確認画面の 11 か `--teams-raw`）を指定すると、[DAG の例](dags/intake-teams.example.yaml)（未検証）から `intake-teams.yaml`（5 分ごと）を生成します。
+
+- 生データの形式: frontmatter の `type` が `teams-channel` か `teams-chat`、1 スレッド 1 日 1 ファイルで `team`・`channel`・`date`・`team_id`・`channel_id`・`message_id`（スレッドの親投稿）を持ちます。投稿は `---` の行で区切り、各投稿の先頭の行に時刻と書き手（`山田 太郎 10:03`、`10:03 · 山田`、`**山田** 2026/11/05 10:03` など）、投稿の中に返信ごとの `message_id: 123` の行があります。
+- `external_id` は返信ごとの `message_id`、`thread_id` は frontmatter の `message_id` です。日をまたぐスレッドも 1 つの出来事・1 つのノートにまとまります。
+- `message_id` の行の無い古い書き出しだけ、時刻と書き手で投稿を見分けます（本文は ID に使いません）。前の投稿が消えても後ろの投稿の ID は変わりません。同じ時刻・書き手の投稿が複数あると取り違えるおそれがあるため、2 回目からは書き換えず「保留」と数えます。時刻か書き手の読めない投稿は書かず「ID なし」と数えます。
+- 書き先は `<goalie の inbox>/teams/<team>/<channel>/`（チャットは `teams/chat/<channel>/`）、チャンネル名は `teams/<team>/<channel>` です。原文の保管の `--allow` にはこの名前を渡します。
+- 出どころとして `adapter`・`connection`（`team_id`）・`origin`（生データからの相対パス）・`origin_hash`（投稿の原文のハッシュ）を書きます。写しは生データから作り直せるので、手で編集しないでください。
+- 投稿日時は先頭の行の時刻と `date` から作り、分からなければ空のままにします。題は本文から作らず、添付の埋め込みは「（添付: 名前）」に置き換え、添付ファイルは写しません。文字コードは UTF-8、だめなら Shift_JIS で読みます。
+- 生データには削除の知らせが無いので、このアダプタは削除を書きません。入力に無いだけの投稿は消しません。
+- 更新時刻と大きさが前回と同じファイルは読み直しません（記録は `hub/.goalie/teams-adapter.json`、`--full` で読み直し）。
+- `--status open`（既定）の項目はフィードに出ます。書いた時刻が更新日時になるため、フィードの初回でも新着として出ます。試すときは `--limit`（新しいスレッドから N 件）や `--since` / `--until` で絞ります。大量の過去分を保管だけしたいときは `--status done` にすると、フィードと印付けには出ず、原文の保管には写ります。
+- 生データのフォルダと goalie の inbox が重なる場合は止めます。生データの形式のファイルが goalie の inbox にあっても、読み手は項目として読みません。
 
 #### 原文をナレッジに写す
 

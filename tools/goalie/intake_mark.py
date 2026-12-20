@@ -460,8 +460,6 @@ def run(hub: Path, me: list[str] | None = None, limit: int = MAX_ITEMS, now: dt.
         raise ValueError(f"{hub / intake.CONFIG} がありません。初期設定で情報インテークのルートを決めてください")
     now = now or _now()
     with _Lock(hub):
-        import intake_import
-        intake_import.sync_inbox_quietly(hub, root, "mark")
         ledger = load_ledger(hub)
         collected = collect(hub, root, ledger, now)
         submitted = submit(hub, root, ledger, now, me or [], limit)

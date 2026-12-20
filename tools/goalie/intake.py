@@ -1,5 +1,12 @@
 """情報インテークの置き場（ルート）を読み書きし、配下の Markdown を項目として扱う。
 
+項目は共通形式（schema_version 1）の frontmatter を持つ。アダプタ（取り込み DAG・teams_adapter など）が
+write_item・delete_item で書き、goalie の読み手（フィード・印付け・原文の保管・候補収集）はこの形式だけを読む。
+必須: schema_version・source・external_id（変わらない ID）・operation（upsert か delete）・observed_at、
+upsert は本文も必須。任意: thread_id（source の中で解釈）・posted_at（不明なら空。取り込み時刻で埋めない）・author・url・
+channel、出どころの connection・adapter・origin・origin_hash。
+schema_version の無い古い項目も upsert として読む。
+
 ルートは hub/.goalie/intake.json の {"root": "<絶対パス>"} だけで決まる。
 取り込み DAG（クローラ）と goalie は同じファイルを読む。ルート配下のフォルダ名と深さは自由で、
 項目の同一性はパスではなく frontmatter の source と external_id で決める。
@@ -17,7 +24,10 @@ import tempfile
 from pathlib import Path
 
 CONFIG = Path(".goalie/intake.json")
-FIELDS = ("status", "assignee", "due_at", "url", "needs_reply", "thread_id", "channel", "author", "posted_at")
+SCHEMA_VERSION = "1"
+OPERATIONS = ("upsert", "delete")
+FIELDS = ("status", "assignee", "due_at", "url", "needs_reply", "thread_id", "channel", "author", "posted_at",
+          "observed_at", "connection", "adapter", "origin", "origin_hash")
 MARKS = ("assignee", "due_at", "needs_reply")   # 印付け（intake_mark.py）が書く欄
 TRUE = {"true", "yes"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
@@ -26,8 +36,8 @@ PRIVATE_NAME = re.compile(
     re.I,
 )
 PRIVATE_SUFFIXES = {".pem", ".key", ".pfx", ".p12", ".kdbx"}
-# Teams の書き出し（1 スレッド 1 日 1 ファイル）の type。この形のファイルは項目として読まず、
-# intake_import.sync_inbox が投稿ごとの項目に変換したものを読む（元のファイルは書き換えない）。
+# Teams の生データ（1 スレッド 1 日 1 ファイル）の type。生データは goalie の inbox の外に置き、teams_adapter が
+# 共通形式に変換して書く。誤って inbox に置かれても項目としては読まない。
 EXPORT_TYPES = ("teams-channel", "teams-chat")
 
 
@@ -139,6 +149,26 @@ def _files(root: Path):
                 yield path
 
 
+def problems(meta: dict, body: str) -> list[str]:
+    """共通形式に合わない点。schema_version の無い古い項目は source と external_id だけ確かめる。"""
+    found = []
+    version = meta.get("schema_version", "").strip()
+    if version and version != SCHEMA_VERSION:
+        found.append(f"schema_version {version} は読めません（{SCHEMA_VERSION} のみ）")
+    for key in ("source", "external_id"):
+        if not meta.get(key, "").strip():
+            found.append(f"{key} がありません")
+    if version:
+        operation = meta.get("operation", "").strip()
+        if operation not in OPERATIONS:
+            found.append("operation は upsert か delete です")
+        if not meta.get("observed_at", "").strip():
+            found.append("observed_at がありません")
+        if operation == "upsert" and not body.strip():
+            found.append("upsert には本文が要ります")
+    return found
+
+
 def scan(root: Path) -> list[dict]:
     root = Path(root)
     if not root.is_dir():
@@ -149,15 +179,18 @@ def scan(root: Path) -> list[dict]:
         if loaded is None:
             continue
         text, raw = loaded
-        meta, _ = parse_frontmatter(text)
+        meta, body = parse_frontmatter(text)
         if is_export(meta):
             continue
         content_hash = hashlib.sha256(raw).hexdigest()
         source, external_id = meta.get("source", ""), meta.get("external_id", "")
         identity = f"{source}:{external_id}" if source and external_id else f"hash:{content_hash}"
+        if meta.get("schema_version") and problems(meta, body):
+            continue   # 共通形式を名乗るのに欠けがある項目は読まない（intake.py check で一覧できる）
+        deleted = meta.get("operation", "").strip() == "delete"
         item = {
             "identity": identity, "source": source, "external_id": external_id,
-            "title": meta.get("title") or path.stem, "status": meta.get("status", ""),
+            "title": meta.get("title") or path.stem, "status": "removed" if deleted else meta.get("status", ""),
             "assignee": meta.get("assignee", ""), "due_at": meta.get("due_at", ""),
             "updated_at": meta.get("updated_at", ""), "url": meta.get("url", ""),
             "needs_reply": meta.get("needs_reply", "").strip().lower() in TRUE,
@@ -172,6 +205,19 @@ def scan(root: Path) -> list[dict]:
         if identity not in best or rank > best[identity][0]:
             best[identity] = (rank, item)
     return [best[key][1] for key in sorted(best)]
+
+
+def check(root: Path) -> list[tuple[str, list[str]]]:
+    """共通形式（schema_version のある項目）で欠けのあるファイル。"""
+    bad = []
+    for path in _files(Path(root)):
+        loaded = _read(path)
+        if loaded is None:
+            continue
+        meta, body = parse_frontmatter(loaded[0])
+        if meta.get("schema_version") and (found := problems(meta, body)):
+            bad.append((str(path), found))
+    return bad
 
 
 def _subfolder(root: Path, subfolder: str) -> Path:
@@ -236,7 +282,10 @@ def write_item(root: Path, subfolder: str, *, source: str, external_id: str, tit
         raise ValueError("source を指定してください")
     folder = _subfolder(Path(root), subfolder)
     path = folder / _filename(source, external_id)
-    meta = {"source": source, "external_id": external_id, "title": title, "status": "open"}
+    if not body.strip():
+        raise ValueError("本文が空です（消すときは delete_item を使います）")
+    meta = {"schema_version": SCHEMA_VERSION, "source": source, "external_id": external_id, "operation": "upsert",
+            "title": title, "status": "open"}
     for key, value in (fields or {}).items():
         if key not in FIELDS:
             raise ValueError(f"未対応の項目です: {key}")
@@ -252,13 +301,42 @@ def write_item(root: Path, subfolder: str, *, source: str, external_id: str, tit
     if old_body is not None and old_body.replace("\r\n", "\n") == body.replace("\r\n", "\n"):
         meta.update(_kept_marks(old, meta))
     meta["body_hash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    return _store(path, meta, body, existing, old, old_body)
+
+
+def _store(path: Path, meta: dict, body: str, existing, old: dict, old_body) -> Path:
+    """内容（updated_at・observed_at を除く）が同じなら書かない。observed_at は無ければ書いた時刻。"""
+    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    observed = meta.pop("observed_at", "") or now
     if existing is not None:
         old.pop("updated_at", None)
+        old.pop("observed_at", None)
         if old == meta and old_body == body:
             return path
-    meta["updated_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    meta["observed_at"] = observed
+    meta["updated_at"] = now
     _atomic_write(path, (_render(meta) + body).encode("utf-8"))
     return path
+
+
+def delete_item(root: Path, subfolder: str, *, source: str, external_id: str, observed_at: str = "") -> Path:
+    """元で消えたと分かった項目を operation: delete にする（明示の削除だけ。入力に無いだけでは呼ばない）。
+
+    ファイルは消さず、本文を除いて残す。印付けの印も外す。無ければ削除の記録だけを書く。
+    """
+    if not source.strip() or not external_id.strip():
+        raise ValueError("source と external_id を指定してください")
+    folder = _subfolder(Path(root), subfolder)
+    path = folder / _filename(source, external_id)
+    existing = _read(path) if path.is_file() else None
+    old, old_body = parse_frontmatter(existing[0]) if existing is not None else ({}, None)
+    keep = ("thread_id", "channel", "author", "posted_at", "url")
+    meta = {"schema_version": SCHEMA_VERSION, "source": source, "external_id": external_id, "operation": "delete",
+            "title": old.get("title") or external_id, "status": "removed"}
+    meta.update({key: old[key] for key in keep if old.get(key)})
+    if observed_at:
+        meta["observed_at"] = " ".join(str(observed_at).splitlines())
+    return _store(path, meta, "", existing, dict(old), old_body)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -279,7 +357,14 @@ def main(argv: list[str] | None = None) -> int:
     write.add_argument("--thread-id", default="", help="同じスレッドの投稿をまとめる ID（親投稿の external_id など）")
     write.add_argument("--channel", default="", help="チャンネル名（無ければルートからのフォルダ）")
     write.add_argument("--author", default="")
-    write.add_argument("--posted-at", default="", help="投稿日時（ISO 8601、タイムゾーン付き）")
+    write.add_argument("--posted-at", default="", help="投稿日時（ISO 8601、タイムゾーン付き）。不明なら付けない")
+    write.add_argument("--observed-at", default="", help="アダプタが元で見た日時（既定は書いた時刻）")
+    delete = commands.add_parser("delete", help="元で消えた項目を operation: delete にする（明示の削除だけ）")
+    delete.add_argument("--subfolder", default="")
+    delete.add_argument("--source", required=True)
+    delete.add_argument("--external-id", required=True)
+    delete.add_argument("--observed-at", default="")
+    commands.add_parser("check", help="共通形式に合わない項目を一覧する（合わない項目は読み手が読まない）")
     write.add_argument("--body-file", required=True, help="本文のファイル。- で標準入力")
     args = parser.parse_args(argv)
     try:
@@ -287,15 +372,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "list":
             print(json.dumps(scan(root) if root else [], ensure_ascii=False, indent=2))
             return 0
+        if args.command == "check":
+            bad = check(root) if root else []
+            for path, found in bad:
+                print(f"{path}: {'・'.join(found)}")
+            return 1 if bad else 0
         if root is None:
             raise ValueError(f"{Path(args.dir) / CONFIG} がありません。初期設定で情報インテークのルートを決めてください")
+        if args.command == "delete":
+            print(delete_item(root, args.subfolder, source=args.source, external_id=args.external_id,
+                              observed_at=args.observed_at))
+            return 0
         if args.body_file == "-":
             body = sys.stdin.buffer.read().decode("utf-8-sig")
         else:
             body = Path(args.body_file).read_text(encoding="utf-8-sig")
         fields = {"status": args.status, "assignee": args.assignee, "due_at": args.due_at,
                   "url": args.url, "needs_reply": args.needs_reply, "thread_id": args.thread_id,
-                  "channel": args.channel, "author": args.author, "posted_at": args.posted_at}
+                  "channel": args.channel, "author": args.author, "posted_at": args.posted_at,
+                  "observed_at": args.observed_at}
         print(write_item(root, args.subfolder, source=args.source, external_id=args.external_id,
                          title=args.title, body=body, fields=fields))
         return 0

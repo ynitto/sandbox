@@ -28,7 +28,7 @@ GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
-    "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "intake_import.py", "feed_events.py",
+    "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 HOOKPACK = REPO / "tools/hookpack"
@@ -446,6 +446,19 @@ def render_intake_mark_dag(hub: Path, script: Path, python: Path, names) -> str:
     })
 
 
+def render_intake_teams_dag(hub: Path, raw: Path, script: Path, python: Path) -> str:
+    """intake-teams.example.yaml から Teams のアダプタの DAG を作る（生データの inbox → goalie の inbox）。"""
+    return fill_template("intake-teams.example.yaml", {
+        '"情報インテーク: Teams の生データを共通形式にして goalie の inbox に書く（例）"':
+            '"情報インテーク: Teams の生データを共通形式にして goalie の inbox に書く"',
+        '"*/5 * * * *"           # 例。フィード（毎分）より少し粗くてよい': '"*/5 * * * *"',
+        '"C:/work/hub"': yaml_string(hub),
+        '"C:/Users/you/Teams-raw/inbox"': yaml_string(raw),
+        '"C:/tools/goalie/teams_adapter.py"': yaml_string(script),
+        "command: python": "command: " + yaml_string(python),
+    })
+
+
 def render_intake_archive_dag(hub: Path, wiki: Path, script: Path, python: Path, channels) -> str:
     """intake-archive.example.yaml から DAG を作る。チャンネルが空なら何も写さない。"""
     return fill_template("intake-archive.example.yaml", {
@@ -616,6 +629,8 @@ class Wizard:
         self.intake_me = self.names("intake_me", self.args.intake_me)
         self.intake_allow = self.names("intake_allow", self.args.intake_allow)
         self.feed = self.feed_mode()
+        self.teams_raw = self.setting("teams_raw", getattr(self.args, "teams_raw", None), None,
+                                      saved=self.settings.get("teams_raw"))
 
     def feed_mode(self) -> str:
         """出来事のフィードを、画面での変更、引数、前回の値の順に決める。どれもなければ空（今の設定のまま）。"""
@@ -689,6 +704,8 @@ class Wizard:
                  if vault else "Obsidian を使わないため写さない", self.sources["intake_allow"] if vault else ""),
                 ("出来事のフィード", FEED_MODES.get(self.feed, "未設定（今の設定のまま）")
                  if vault else "Obsidian を使わないため使えない", self.sources["feed"] if vault else ""),
+                ("Teams の生データ", self.teams_raw.as_posix() if self.teams_raw else "未指定（変換しない）",
+                 self.sources["teams_raw"] if self.teams_raw else ""),
             )
             print("\n設定内容")
             for number, (label, value, source) in enumerate(rows, 1):
@@ -721,8 +738,10 @@ class Wizard:
                 self.pick_names("intake_allow", "原文を写すチャンネル（例 teams/general）")
             elif answer == "10":
                 self.pick_feed()
+            elif answer == "11":
+                self.pick("teams_raw", "Teams の生データの inbox（goalie の inbox の外）", (), "使わない")
             else:
-                print("Enter、1 から 10 の番号、q のいずれかを入力してください。")
+                print("Enter、1 から 11 の番号、q のいずれかを入力してください。")
 
     def pick(self, key: str, label: str, candidates=(), none_label: str = "") -> None:
         for number, path in enumerate(candidates, 1):
@@ -1414,6 +1433,10 @@ class Wizard:
                 # goalie drift が同じ DAG を作り直せるように、印付けと原文の保管の設定を残す。
                 self.settings["intake_me"] = self.intake_me
                 self.settings["intake_allow"] = self.intake_allow
+                if self.teams_raw is not None:
+                    self.settings["teams_raw"] = str(self.teams_raw)
+                else:
+                    self.settings.pop("teams_raw", None)
                 if self.knowledge_wiki is not None:
                     self.settings["intake_wiki"] = str(self.knowledge_wiki)
                 else:
@@ -1422,8 +1445,22 @@ class Wizard:
         return status
 
     def intake_dags(self, directory: Path) -> dict[Path, str]:
-        """情報インテークの印付け（intake-mark）と原文の保管（intake-archive）の DAG。"""
+        """情報インテークの Teams のアダプタ（intake-teams）・印付け（intake-mark）・原文の保管（intake-archive）の DAG。"""
         contents = {}
+        raw = self.teams_raw
+        if raw is None:
+            self.note("Teams のアダプタの DAG（intake-teams.yaml）は、確認画面の 11 か --teams-raw で"
+                      "Teams の生データの inbox を指定すると生成します。")
+        elif raw.resolve().is_relative_to(self.intake_root.resolve()) or \
+                self.intake_root.resolve().is_relative_to(raw.resolve()):
+            self.note(f"Teams の生データ {raw.as_posix()} が情報インテークのルートと重なるため、"
+                      "Teams のアダプタの DAG は生成しません。生データは goalie の inbox の外に置いてください。", alert=True)
+        else:
+            teams = directory / "intake-teams.yaml"
+            self.note(f"Dagu YAML {teams}（5 分ごと）。Teams の生データ {raw.as_posix()} を読み、共通形式の項目に"
+                      "して情報インテークに書きます（生データは書き換えません）。")
+            contents[teams] = render_intake_teams_dag(
+                self.hub, raw, self.goalie_path.with_name("teams_adapter.py"), self.python)
         if not self.intake_me:
             self.note("印付けの DAG（intake-mark.yaml）は、確認画面の 8 か --intake-me で本人の呼び名を指定すると生成します。")
         elif not supports_proposal_sync(self.hub):
@@ -2108,6 +2145,8 @@ def main() -> int:
                         help="本人の呼び名（Teams の表示名・メンション名など。複数可）。指定すると印付けの DAG を生成する")
     parser.add_argument("--intake-allow", action="append",
                         help="原文を Wiki に写すチャンネル（例 teams/general。複数可）。既定は写さない")
+    parser.add_argument("--teams-raw",
+                        help="Teams の生データの inbox（goalie の inbox の外）。指定するとアダプタの DAG を生成する")
     parser.add_argument("--feed", choices=tuple(FEED_MODES),
                         help="出来事のフィード（Obsidian の vault が必要）。on: 使い、朝の候補収集は情報インテークを拾わない"
                              "／compare: 使い、朝の候補収集も残す／off: 使わない。既定は今の設定のまま")

@@ -33,7 +33,7 @@ BOXES = {
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィードで選ぶ・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
     "goalie": ("local", "goalie work", "タスク管理", 1120, 555, "program"),
-    "info-intake": ("local", "情報インテークのルート", "TeamsなどのMarkdown\n既定はVaultのinbox", 1590, 555, "storage"),
+    "info-intake": ("local", "情報インテークのルート", "共通形式の項目\nTeamsはアダプタで変換", 1590, 555, "storage"),
     "discovery": ("local", "goalie harvest", "仕事の放置・失敗・期限を検出", 2120, 555, "program"),
     "vault": ("local", "Vault agent/ ノート", "フィード(出来事)・提案(ideas)\n依頼・相談", 90, 785, "storage"),
     "goalie-obsidian": ("local", "goalie obsidian", "Vault同期・判定取り込み\n出来事をフィードへ", 650, 785, "program"),

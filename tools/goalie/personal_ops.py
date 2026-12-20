@@ -1266,6 +1266,10 @@ def expected_files(hub, settings, dag=None, stay=None):
             if isinstance(names, list) and names:
                 items.append(("Dagu YAML（印付け）", dagu / "intake-mark.yaml", wizard.render_intake_mark_dag(
                     hub, goalie.with_name("intake_mark.py"), python, wizard.split_names(names))))
+        raw = settings.get("teams_raw")
+        if isinstance(raw, str) and raw:
+            items.append(("Dagu YAML（Teams のアダプタ）", dagu / "intake-teams.yaml", wizard.render_intake_teams_dag(
+                hub, Path(raw), goalie.with_name("teams_adapter.py"), python)))
         wiki = settings.get("intake_wiki")
         if isinstance(wiki, str) and wiki:
             channels = settings.get("intake_allow")
@@ -1448,7 +1452,7 @@ SECRET_VALUE = re.compile(
 # 復元先に書いてよいファイル名。控えの manifest を書き換えても、任意の場所には書かせない。
 BACKUP_NAMES = {
     "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml",
-    "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
+    "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "intake-teams.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
     "obsidian.json",
     "skill-registry.json",
 }
@@ -1477,6 +1481,7 @@ def backup_sources(hub, settings):
         ("Dagu YAML（候補の収集）", dagu / "goalie-harvest.yaml"),
         ("Dagu YAML（印付け）", dagu / "intake-mark.yaml"),
         ("Dagu YAML（原文の保管）", dagu / "intake-archive.yaml"),
+        ("Dagu YAML（Teams のアダプタ）", dagu / "intake-teams.yaml"),
         ("change-watch 設定", root / "change-watch/change-watch.yaml"),
     ]
     state = setting_path(settings, "discipline", None)

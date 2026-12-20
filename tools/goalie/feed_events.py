@@ -527,8 +527,6 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     now = now or dt.datetime.now().astimezone()
     state = load(hub)
     recurrence = load_recurrence(hub, now)
-    import intake_import
-    intake_import.sync_inbox_quietly(hub, root, "obsidian")
     scanned = {item["identity"]: item for item in intake.scan(root)}
     assign(state, scanned, recurrence, now, options["backfill_hours"])
     events = state["events"]
