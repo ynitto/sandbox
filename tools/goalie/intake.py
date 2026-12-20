@@ -301,7 +301,7 @@ def write_item(root: Path, subfolder: str, *, source: str, external_id: str, tit
     if old_body is not None and old_body.replace("\r\n", "\n") == body.replace("\r\n", "\n"):
         meta.update(_kept_marks(old, meta))
     meta["body_hash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    if existing is None and moved(Path(root)).get(f"{source}:{external_id}", {}).get("version") == version_hash(meta, body):
+    if existing is None and moved_key(f"{source}:{external_id}", version_hash(meta, body)) in moved(Path(root)):
         return path   # 片付けで退避した同じ版は書き直さない（intake_cleanup）。本文・担当・期限などが変われば新しい写しとして書く
     return _store(path, meta, body, existing, old, old_body)
 
@@ -322,8 +322,19 @@ MOVED = ".goalie-moved.json"      # 片付けで退避した写しの記録（�
 _moved_cache: dict = {}
 
 
+def moved_key(identity: str, version: str) -> str:
+    """退避の記録のキー。同じ投稿の版ごとに 1 件（A 版と編集後の B 版を別々に退避しても上書きしない）。"""
+    return f"{identity}#{version}"
+
+
+def latest_moved(entries: dict, identity: str) -> dict | None:
+    """その投稿の、いちばん新しく退避した版の記録。"""
+    rows = [row for row in entries.values() if isinstance(row, dict) and row.get("identity") == identity]
+    return max(rows, key=lambda row: str(row.get("at", "")), default=None)
+
+
 def moved(root: Path) -> dict:
-    """退避した写し（同一性 → body_hash・退避先・日時）。intake_cleanup が書き、write_item が読む。"""
+    """退避した写し（同一性＋版 → 同一性・版・退避先・日時）。intake_cleanup が書き、write_item が読む。"""
     path = Path(root) / MOVED
     try:
         stamp = path.stat().st_mtime_ns

@@ -7,7 +7,7 @@
 - 移すのは、出来事が完了・見送りになってから --days 日（既定 30）たった写しと、出来事にならずに --days 日たった写し。
   台帳から外れた（完了から 30 日の）出来事の写しも、最後の更新から --days 日たっていれば移す。
 - 判定待ち（印付け・要約）や提案の下書き中の出来事、最近更新された写しは残す。
-- 移した写しの同一性・本文のハッシュ・退避先を inbox 直下の .goalie-moved.json に記録する。アダプタ（intake.write_item）は
+- 移した写しの同一性・版・退避先を、版ごとに inbox 直下の .goalie-moved.json に記録する。アダプタ（intake.write_item）は
   同じ版を書き直さない。本文が変わった（編集・新しい返信の）写しは今までどおり書く。
 """
 from __future__ import annotations
@@ -139,7 +139,9 @@ def run(hub: Path, days: int = DAYS, dry_run: bool = False, now: dt.datetime | N
         except OSError as exc:
             print(f"intake_cleanup: 移せません {row['relative']}: {exc}", file=sys.stderr)
             continue
-        record["items"][row["identity"]] = {"version": row["version"], "relative": row["relative"],
+        record["items"][intake.moved_key(row["identity"], row["version"])] = {
+                                            "identity": row["identity"], "version": row["version"],
+                                            "relative": row["relative"],
                                             "moved_to": target.relative_to(hub).as_posix(),
                                             "at": now.isoformat(timespec="seconds"), "why": row["why"]}
         moved += 1
@@ -148,25 +150,41 @@ def run(hub: Path, days: int = DAYS, dry_run: bool = False, now: dt.datetime | N
     return {"moved": moved, "rows": rows, "state": "moved"}
 
 
+RESTORED = Path("intake-restored")   # 履歴として取り出した写し（ハブの下。取り込みは読まない）
+
+
 def restore(hub: Path, month: str = "") -> int:
-    """退避した写しを inbox の元の場所へ戻し、記録から外す。month（YYYY-MM）を指定すればその月の分だけ。"""
+    """退避した写しを戻す。month（YYYY-MM）を指定すればその月に退避した分だけ。
+
+    その投稿のいちばん新しい版で、inbox に今の写しが無ければ、inbox の元の場所へ戻して記録から外す。
+    それ以外（今の写しがある、もっと新しい版を退避している）は、今の表示を変えないよう履歴として
+    ハブの intake-restored/<退避した年月>/ に取り出すだけにし、同じ版を取り込み直さない記録は残す。
+    """
     hub = Path(hub)
     root = intake.read_root(hub)
     if root is None:
         raise ValueError(f"{hub / intake.CONFIG} がありません")
     record = _load_moved(root)
     back = 0
-    for identity, row in list(record["items"].items()):
-        source = hub / row.get("moved_to", "")
-        if month and not row.get("moved_to", "").startswith(f"{OLD.as_posix()}/{month}/"):
+    for key, row in list(record["items"].items()):
+        moved_to = str(row.get("moved_to", ""))
+        if month and not moved_to.startswith(f"{OLD.as_posix()}/{month}/"):
+            continue
+        source = hub / moved_to
+        if not source.is_file():
+            print(f"intake_cleanup: 戻せません {row.get('relative')}（退避先がありません）", file=sys.stderr)
             continue
         target = root / row.get("relative", "")
-        if not source.is_file() or target.exists():
-            print(f"intake_cleanup: 戻せません {row.get('relative')}（退避先が無いか、元の場所に写しがある）", file=sys.stderr)
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(target))
-        record["items"].pop(identity)
+        newest = intake.latest_moved(record["items"], row.get("identity", "")) is row
+        if newest and not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(target))
+            record["items"].pop(key)
+        else:
+            history = hub / RESTORED / Path(moved_to).relative_to(OLD)
+            history = history.with_name(f"{history.stem}-{str(row.get('version', ''))[:8]}{history.suffix}")
+            history.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(source), str(history))
         back += 1
         _save_moved(root, record)
     return back
@@ -184,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "restore":
-            print(f"{restore(Path(args.dir), args.month)} 件を inbox に戻しました")
+            print(f"{restore(Path(args.dir), args.month)} 件を戻しました（今の写しがあるものは intake-restored/ に履歴として）")
             return EXIT_OK
         if args.days < 1:
             raise ValueError("--days は 1 以上で指定してください")

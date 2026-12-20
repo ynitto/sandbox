@@ -704,11 +704,11 @@ python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki 
 ```sh
 python intake_cleanup.py --dir C:/work/hub run --dry-run      # 対象を表示するだけ
 python intake_cleanup.py --dir C:/work/hub run --days 30
-python intake_cleanup.py --dir C:/work/hub restore --month 2027-01   # 戻す（省略するとすべて）
+python intake_cleanup.py --dir C:/work/hub restore --month 2027-01   # 戻す（今の写しがあれば intake-restored/ に履歴として）
 ```
 
 - 対象は、出来事が完了・見送りになって `--days` 日たった写し、出来事にならずに `--days` 日たった写し、台帳から外れた出来事の写しで最後の更新から `--days` 日たったもの。未完了の写し（出来事になっていないものも）・判定待ち（印付け・要約）・提案の下書き中の出来事・最近更新された写しは残します。
-- 移した写しの同一性・版・退避先を inbox 直下の `.goalie-moved.json` に記録し、アダプタは同じ版を書き直しません。版は本文と担当・期限などの欄から作るので、本文や担当・期限が変わった写しは今までどおり書きます。新しい返信は別の写しなので普通に入ります。
+- 移した写しの同一性・版・退避先を、版ごとに inbox 直下の `.goalie-moved.json` に記録し、アダプタは同じ版を書き直しません。版は本文と担当・期限などの欄から作るので、本文や担当・期限が変わった写しは今までどおり書きます。新しい返信は別の写しなので普通に入ります。
 - 出来事ノートの全文は、退避先の写しから書くので、続報で開き直しても前の投稿が残ります。原文の保管（`llm-wiki/sources/`）は消しません。
 - `intake-old/` はハブの下にあるので、ハブと同じ同期・バックアップの範囲になります。
 
