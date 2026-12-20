@@ -132,13 +132,13 @@ def _private(name: str) -> bool:
     return bool(PRIVATE_NAME.search(name)) or any(s.lower() in PRIVATE_SUFFIXES for s in Path(name).suffixes)
 
 
-def _files(root: Path):
+def _files(root: Path, suffixes: tuple[str, ...] = (".md",)):
     base = root.resolve()
     for folder, dirs, names in os.walk(root):
         dirs[:] = sorted(d for d in dirs
                          if not d.startswith(".") and not _private(d) and not Path(folder, d).is_symlink())
         for name in sorted(names):
-            if name.startswith(".") or not name.lower().endswith(".md") or _private(name):
+            if name.startswith(".") or not name.lower().endswith(suffixes) or _private(name):
                 continue
             path = Path(folder) / name
             try:
