@@ -6,10 +6,11 @@
   区切り行が無ければ投稿の見出し行（日時か時刻と書き手）で分ける。どちらも無ければ 1 ファイル 1 投稿。
   見出し行の形は自動で試し、--message-pattern で正規表現（名前付きグループ at・author・rest・id・reply_to）を指定できる。
 - Teams の書き出し（frontmatter の type が teams-channel / teams-chat）は team・channel・date・team_id・channel_id・message_id を使う。
-- 投稿の ID は、見出し行の id → 投稿の中の ID の行（--id-pattern）→「arc-」とファイルの ID・見出し行の短いハッシュ。
+- 投稿の ID は、見出し行の id → 投稿の中の ID の行（--id-pattern）→「arc-」とファイルの ID・時刻と書き手の短いハッシュ（並び順は使わない）。
+  同じファイルに時刻と書き手が同じ投稿が複数あれば、既存の写しは書き換えず保留する。入力から消えた投稿は削除とみなさない。
   ファイルの ID は Teams の書き出しなら type・team_id・channel_id・message_id・date、それ以外はアーカイブからの相対パス。
 - スレッドは 見出し行の reply_to → Teams の書き出しの frontmatter の message_id（親投稿）→ ファイルの先頭の投稿。
-- 日時（posted_at）は見出し行（時刻だけならファイルの日付で補う）→ frontmatter → ファイル名の日付 → ファイルの更新日時。
+- 日時（posted_at）は見出し行（時刻だけならファイルの日付で補う）→ frontmatter → ファイル名の日付。無ければ空（--use-mtime で更新日時）。
 - チャンネルは --channel → Teams の書き出しの team・channel → frontmatter の channel → "<source>/<アーカイブからのフォルダ>"。
 - 題は本文から作らない（ファイルの見出しか名前・日付・書き手だけ）。添付の埋め込みは「（添付: 名前）」に置き換え、添付ファイルは写さない。
 - 書き込みは intake.write_item が updated_at を書き込んだ時刻にするため、フィードには新着として出る。
@@ -326,23 +327,29 @@ def convert_file(src: Path, path: Path, options: dict) -> list[dict]:
         pattern = choose_pattern(body.split("\n"), options.get("message_pattern"), split)
         heading, messages = split_messages(body, pattern, id_pattern)
     base_title = (fields.get("title") or heading or path.stem).replace("\n", " ").strip()[:80]
-    fallback = file_moment(path, fields, options.get("use_mtime", True))
+    fallback = file_moment(path, fields, options.get("use_mtime", False))
     day = file_day(path, fields)
     items, seen = [], {}
     for message in messages:
         if not message["body"].strip() and not message["header"]:
             continue
-        seen[message["header"]] = seen.get(message["header"], 0) + 1
-        key = f"{identity}\0{message['header']}\0{seen[message['header']]}"
-        # 投稿に元の ID があればそれを使う（後で取り込みのアダプタが同じ投稿を書いても重ならない）。
-        external_id = message["id"] or "arc-" + sha(key)[:16]
         moment = parse_moment(message["at"]) or (parse_moment(f"{day} {message['at']}")
                                                  if day and message["at"] else None) or fallback
         author = message["author"] or fields.get("author", "")
+        # 投稿の同一性は位置ではなく「時刻と書き手」で決める（前の投稿が消えても後ろの ID がずれない）。
+        # 時刻か書き手が読めない投稿は先頭の行で代える。同じファイルに同じ鍵が複数あれば曖昧として書き換えを保留する。
+        signature = f"{iso(moment)}\0{author}" if message["at"] and moment and author else message["header"]
+        seen[signature] = seen.get(signature, 0) + 1
+        key = f"{identity}\0{signature}\0{seen[signature]}"
+        # 投稿に元の ID があればそれを使う（後で取り込みのアダプタが同じ投稿を書いても重ならない）。
+        external_id = message["id"] or "arc-" + sha(key)[:16]
         items.append({"external_id": external_id, "posted_at": iso(moment), "author": author,
-                      "reply_to": message["reply_to"], "channel": channel,
+                      "reply_to": message["reply_to"], "channel": channel, "signature": signature,
+                      "has_id": bool(message["id"]),
                       "export": fields.get("type", "").strip() in TEAMS_TYPES,
                       "body": message["body"].strip("\n") + "\n", "file": relative, "title": base_title})
+    for item in items:
+        item["ambiguous"] = not item.pop("has_id") and seen[item.pop("signature")] > 1
     if not items:
         return []
     # スレッド: 見出しの reply_to → Teams の書き出しの frontmatter の message_id（親投稿）→ ファイルの先頭の投稿。
@@ -407,7 +414,7 @@ def subfolder_of(item: dict, options: dict) -> str:
 def live_options(source: str = "teams") -> dict:
     return {"source": source, "subfolder": "", "channel": "", "status": "open", "split": "auto",
             "message_pattern": None, "thread": "file", "since": None, "until": None, "limit": 0,
-            "use_mtime": True, "id_pattern": ID_LINE, "encodings": ENCODINGS}
+            "use_mtime": False, "id_pattern": ID_LINE, "encodings": ENCODINGS}
 
 
 def sync_inbox(hub: Path, root: Path | None = None) -> dict:
@@ -418,7 +425,7 @@ def sync_inbox(hub: Path, root: Path | None = None) -> dict:
     """
     hub = Path(hub)
     root = Path(root) if root else intake.read_root(hub)
-    counts = {"新規": 0, "更新": 0, "変更なし": 0}
+    counts = {"新規": 0, "更新": 0, "変更なし": 0, "保留": 0}
     if root is None or not root.is_dir():
         return counts
     path_state = hub / LIVE_STATE
@@ -448,6 +455,9 @@ def sync_inbox(hub: Path, root: Path | None = None) -> dict:
             subfolder = subfolder_of(item, options)
             target = root / subfolder / intake._filename(options["source"], item["external_id"])
             before = target.read_bytes() if target.is_file() else None
+            if item["ambiguous"] and before is not None:
+                counts["保留"] += 1   # 同じ時刻・書き手の投稿は取り違えるおそれがあるので書き換えない
+                continue
             target = intake.write_item(root, subfolder, source=options["source"], external_id=item["external_id"],
                                        title=item["title"], body=item["body"], fields=fields)
             after = target.read_bytes()
@@ -468,8 +478,9 @@ def sync_inbox_quietly(hub: Path, root: Path, label: str) -> None:
     except (OSError, ValueError) as error:
         print(f"{label}: Teams の書き出しを変換できません（{error}）", file=sys.stderr)
         return
-    if counts["新規"] or counts["更新"]:
-        print(f"{label}: Teams の書き出しを変換しました（新規 {counts['新規']}・更新 {counts['更新']}）", file=sys.stderr)
+    if counts["新規"] or counts["更新"] or counts["保留"]:
+        print(f"{label}: Teams の書き出しを変換しました（新規 {counts['新規']}・更新 {counts['更新']}・"
+              f"保留 {counts['保留']}）", file=sys.stderr)
 
 
 def run(hub: Path, src: Path, options: dict, dry_run: bool = False) -> tuple[dict, list[dict]]:
@@ -479,7 +490,7 @@ def run(hub: Path, src: Path, options: dict, dry_run: bool = False) -> tuple[dic
     if not src.is_dir():
         raise ValueError(f"アーカイブのフォルダがありません: {src}")
     check_places(src, root)
-    counts = {"新規": 0, "更新": 0, "変更なし": 0}
+    counts = {"新規": 0, "更新": 0, "変更なし": 0, "保留": 0}
     rows = []
     for items in collect(src, options):
         for item in items:
@@ -488,7 +499,9 @@ def run(hub: Path, src: Path, options: dict, dry_run: bool = False) -> tuple[dic
             before = target.read_bytes() if target.is_file() else None
             fields = {"status": options.get("status", "open"), "thread_id": item["thread_id"],
                       "channel": item["channel"], "author": item["author"], "posted_at": item["posted_at"]}
-            if not dry_run:
+            if item["ambiguous"] and before is not None:
+                state = "保留"   # 同じ時刻・書き手の投稿は取り違えるおそれがあるので書き換えない
+            elif not dry_run:
                 target = intake.write_item(root, subfolder, source=options["source"],
                                            external_id=item["external_id"], title=item["title"],
                                            body=item["body"], fields=fields)
@@ -527,7 +540,8 @@ def main(argv=None) -> int:
     parser.add_argument("--since", default="", help="この日以降の投稿だけ（YYYY-MM-DD）")
     parser.add_argument("--until", default="", help="この日までの投稿だけ（YYYY-MM-DD）")
     parser.add_argument("--limit", type=int, default=0, help="新しいスレッドから N 件だけ（試すとき用）")
-    parser.add_argument("--no-mtime", action="store_true", help="日時が見つからないときにファイルの更新日時を使わない")
+    parser.add_argument("--use-mtime", action="store_true",
+                        help="日時が見つからないときにファイルの更新日時を使う（既定は空のまま。取り込んだ時刻で埋めない）")
     parser.add_argument("--encoding", action="append", default=[], help="読む文字コード（既定 utf-8-sig, cp932）")
     parser.add_argument("--dry-run", action="store_true", help="書かずに、書く予定の項目を表示する")
     parser.add_argument("--json", action="store_true", help="一覧を JSON で表示する")
@@ -553,7 +567,7 @@ def main(argv=None) -> int:
             "id_pattern": args.id_pattern,
             "since": dt.date.fromisoformat(args.since) if args.since else None,
             "until": dt.date.fromisoformat(args.until) if args.until else None,
-            "limit": max(args.limit, 0), "use_mtime": not args.no_mtime,
+            "limit": max(args.limit, 0), "use_mtime": args.use_mtime,
             "encodings": tuple(args.encoding) or ENCODINGS,
         }
         counts, rows = run(Path(args.dir), Path(args.src), options, args.dry_run)

@@ -33,7 +33,7 @@ THREAD = """# 週次定例の件
 def options(**extra):
     return {"source": "teams", "subfolder": "", "channel": "", "status": "open", "split": "auto",
             "message_pattern": None, "thread": "file", "since": None, "until": None, "limit": 0,
-            "use_mtime": True, "id_pattern": imp.ID_LINE, **extra}
+            "use_mtime": False, "id_pattern": imp.ID_LINE, **extra}
 
 
 class ImportTests(unittest.TestCase):
@@ -64,7 +64,7 @@ class ImportTests(unittest.TestCase):
     def test_thread_file_splits_into_posts_with_one_thread(self):
         self.archive("general/2026-11-05_定例.md", THREAD)
         counts, rows = self.run_import()
-        self.assertEqual(counts, {"新規": 3, "更新": 0, "変更なし": 0})
+        self.assertEqual(counts, {"新規": 3, "更新": 0, "変更なし": 0, "保留": 0})
         parent = rows[0]["external_id"]
         self.assertTrue(parent.startswith("arc-"))
         self.assertEqual({row["thread_id"] for row in rows}, {parent})
@@ -90,7 +90,7 @@ class ImportTests(unittest.TestCase):
                                       'marked_by: "copilot"\nmarked_keys: "needs_reply"\n', 1).encode("utf-8"))
         marked = path.read_bytes()
         counts, _ = self.run_import()
-        self.assertEqual(counts, {"新規": 0, "更新": 0, "変更なし": 3})
+        self.assertEqual(counts, {"新規": 0, "更新": 0, "変更なし": 3, "保留": 0})
         self.assertEqual(path.read_bytes(), marked)
         self.archive("general/a.md", THREAD.replace("了解です。", "了解しました。"))
         counts, _ = self.run_import()
@@ -107,10 +107,12 @@ class ImportTests(unittest.TestCase):
         self.assertEqual(meta["title"], "memo-20261003")
         self.assertEqual(body, "ただのメモ\n二行目\n")
 
-    def test_without_mtime_date_stays_empty(self):
+    def test_unknown_date_stays_empty_unless_mtime_is_asked(self):
         self.archive("memo.md", "日付のないメモ\n")
-        _, [row] = self.run_import(use_mtime=False)
-        self.assertNotIn("posted_at", self.fields(row["path"])[0])
+        _, [row] = self.run_import(dry_run=True)
+        self.assertEqual(row["posted_at"], "")   # 取り込んだ時刻で埋めない
+        _, [row] = self.run_import(use_mtime=True)
+        self.assertTrue(self.fields(row["path"])[0]["posted_at"])
 
     def test_shift_jis_chat_log_with_bracket_lines(self):
         self.archive("chat.md", "[2026-10-01 09:00] Sato: hello\nsecond line\n[2026-10-01 09:05] Ito: hi\n",
@@ -177,6 +179,21 @@ class ImportTests(unittest.TestCase):
         scanned = {item["identity"]: item for item in intake.scan(self.root)}
         state = {"items": {}, "keys": {}, "events": {}, "drafts": {}, "pruned": {}}
         self.assertEqual(len(fe.assign(state, scanned, [], dt.datetime.now().astimezone(), 24)), 1)
+
+    def test_post_ids_survive_removal_and_ambiguous_posts_are_held(self):
+        head = ('---\ntype: "teams-channel"\nteam: "開発"\nchannel: "general"\nchannel_id: "C1"\n'
+                'message_id: "p1"\ndate: "2026-11-05"\n---\n')
+        self.archive("t.md", head + "山田 10:00\nA\n---\n田中 10:05\nB\n---\n佐藤 10:10\nC\n"
+                     "---\n鈴木 11:00\nD1\n---\n鈴木 11:00\nD2\n")
+        _, rows = self.run_import()
+        ids = {r["author"] + r["posted_at"][11:16]: r["external_id"] for r in rows}
+        # B を消しても C の ID は変わらず、印も残る。入力に無いだけの B の写しは消さない。
+        self.archive("t.md", head + "山田 10:00\nA\n---\n佐藤 10:10\nC\n---\n鈴木 11:00\nD1\n---\n鈴木 11:00\nD2 直し\n")
+        counts, rows = self.run_import()
+        self.assertEqual({r["author"] + r["posted_at"][11:16]: r["external_id"] for r in rows
+                          if r["author"] != "鈴木"}, {k: ids[k] for k in ("山田10:00", "佐藤10:10")})
+        self.assertEqual(counts, {"新規": 0, "更新": 0, "変更なし": 2, "保留": 2})   # 同じ時刻・書き手の 2 件は保留
+        self.assertEqual(len(list((self.root).rglob("*.md"))), 5)
 
     def test_teams_chat_day_file_uses_same_layout(self):
         self.archive("chat/2026-11-07.md", '---\ntype: "teams-chat"\nchannel: "田中さん"\nchannel_id: "X"\n'
@@ -288,12 +305,12 @@ class InboxTests(unittest.TestCase):
         original = self.raw.read_bytes()
         self.assertEqual(intake.scan(self.root), [])
         self.assertEqual(intake_mark.candidates(self.root, intake_mark.load_ledger(self.hub)), [])
-        self.assertEqual(imp.sync_inbox(self.hub), {"新規": 2, "更新": 0, "変更なし": 0})
+        self.assertEqual(imp.sync_inbox(self.hub), {"新規": 2, "更新": 0, "変更なし": 0, "保留": 0})
         self.assertEqual(self.raw.read_bytes(), original)
         items = intake.scan(self.root)
         self.assertEqual({i["thread_id"] for i in items}, {"1700000000000"})
         self.assertEqual({Path(i["path"]).parent for i in items}, {self.root / "teams/posts/開発/general"})
-        self.assertEqual(imp.sync_inbox(self.hub), {"新規": 0, "更新": 0, "変更なし": 0})   # 変わらないファイルは読まない
+        self.assertEqual(imp.sync_inbox(self.hub), {"新規": 0, "更新": 0, "変更なし": 0, "保留": 0})   # 変わらないファイルは読まない
         self.raw.write_bytes((EXPORT + "---\n佐藤 16:00\n追加の返信\n").encode("utf-8"))
         self.assertEqual(imp.sync_inbox(self.hub)["新規"], 1)
         self.assertEqual(len(intake.scan(self.root)), 3)
