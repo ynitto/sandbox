@@ -624,7 +624,7 @@ python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Tea
 python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Teams-raw\inbox --src C:\archive\teams
 ```
 
-初期設定ウィザードで生データの inbox（確認画面の 11 か `--teams-raw`）を指定すると、[DAG の例](dags/intake-teams.example.yaml)（未検証）から `intake-teams.yaml`（5 分ごと）を生成します。
+初期設定ウィザードで生データの inbox（確認画面の 11）を指定すると、[取り込みの DAG の例](dags/intake-adapters.example.yaml)（未検証）から、メールと共通の `intake-adapters.yaml`（5 分ごと）を生成します（[取り込みをまとめて動かす](#取り込みをまとめて動かす)）。
 
 - 生データの形式: frontmatter の `type` が `teams-channel` か `teams-chat`、1 スレッド 1 日 1 ファイルで `team`・`channel`・`date`・`team_id`・`channel_id`・`message_id`（スレッドの親投稿）を持ちます。投稿は `---` の行で区切り、各投稿の先頭の行に時刻と書き手（`山田 太郎 10:03`、`10:03 · 山田`、`**山田** 2026/11/05 10:03` など）、投稿の中に返信ごとの `message_id: 123` の行があります。
 - `external_id` は返信ごとの `message_id`、`thread_id` は frontmatter の `message_id` です。日をまたぐスレッドも 1 つの出来事・1 つのノートにまとまります。
@@ -636,6 +636,37 @@ python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Tea
 - 更新時刻と大きさが前回と同じファイルは読み直しません（記録は `hub/.goalie/teams-adapter.json`、`--full` で読み直し）。
 - `--status open`（既定）の項目はフィードに出ます。書いた時刻が更新日時になるため、フィードの初回でも新着として出ます。試すときは `--limit`（新しいスレッドから N 件）や `--since` / `--until` で絞ります。大量の過去分を保管だけしたいときは `--status done` にすると、フィードと印付けには出ず、原文の保管には写ります。
 - 生データのフォルダと goalie の inbox が重なる場合は止めます。生データの形式のファイルが goalie の inbox にあっても、読み手は項目として読みません。
+
+#### メールのアダプタ
+
+`mail_adapter.py` は、Outlook のメールを 1 通 1 ファイルのプレーンテキストにして置いたフォルダを読み、共通形式の項目にして goalie の inbox に書きます。モデルは使いません。
+メールのフォルダは goalie の inbox の外に置きます。アダプタは読むだけで書き換えも移動もしません。
+
+```powershell
+python C:\tools\goalie\mail_adapter.py --dir C:\work\hub --src C:\Users\you\Mail-raw\inbox --limit 5 --dry-run
+```
+
+- 入力の形式: 先頭に `差出人`・`送信日時`・`宛先`・`CC`・`件名`・`添付ファイル`・`重要度` の行（英語の `From`・`Sent`・`To`・`Cc`・`Subject` も可）が並び、空行の後が本文です。区切りは全角・半角のコロン、値の前のタブや全角空白は読み飛ばします。送信日時は `2026年12月18日金曜日　10:54`、`2026/12/18 (金) 午後1:05`、`Friday, December 18, 2026 1:05 PM` などを読みます。拡張子は `.txt`（`.md` も可）、文字コードは UTF-8・Shift_JIS・UTF-16（BOM 付き）です。
+- 差出人と送信日時の無いファイル、送信日時の読めないファイルはメールとみなさず「メール以外」と数えます。
+- メールには ID が無いので、`external_id` は差出人のアドレス・送信日時・件名から作ります（本文と置き場所は使いません）。同じメールを 2 か所に置いた場合は 1 つだけ書き、もう一方は「保留」と数えます。
+- `thread_id` は件名から `RE:`・`FW:`・`返信:`・`転送:` などを外して作ります。返信は元のメールと同じ出来事・ノートにまとまります。件名が同じだけの別のメールも同じスレッドになります。
+- 書き先は `<goalie の inbox>/mail/<送信年月>/`、チャンネル名は `mail/<メールのフォルダからの相対フォルダ>`（直下なら `mail`）です。Outlook でフォルダを移したメールは同じ写しを更新し、チャンネル名が変わります。原文の保管でメールも写すときは `--allow` にこの名前、`--source` に `mail` を渡します。
+- 本文の先頭に件名・宛先・CC・添付・重要度を書き、印付けが宛先か CC かを見分けられるようにします。本文の下に引用された以前のやりとり（`-----Original Message-----` や、差出人と送信日時の行が続くところから後）は省き、「（以前のやりとりは省略）」と書きます。上に何も書いていない転送は省きません。
+- 投稿日時は送信日時です。出どころとして `adapter`・`origin`（メールのフォルダからの相対パス）・`origin_hash`（原文のハッシュ）を書きます。
+- メールの削除は分からないので、このアダプタは削除を書きません。フォルダから消えただけのメールは消しません。
+- 更新時刻と大きさが前回と同じファイルは読み直しません（記録は `hub/.goalie/mail-adapter.json`、`--full` で読み直し）。`--status`・`--since`・`--until`・`--limit` は Teams のアダプタと同じです。
+
+#### 取り込みをまとめて動かす
+
+`intake_adapters.py` は Teams とメールのアダプタを 1 回でまとめて動かします。取り込みの DAG はこれ 1 本を呼びます（[DAG の例](dags/intake-adapters.example.yaml)、未検証）。
+
+```powershell
+python C:\tools\goalie\intake_adapters.py --dir C:\work\hub --teams=C:\Users\you\Teams-raw\inbox --mail=C:\Users\you\Mail-raw\inbox
+```
+
+- `--teams`・`--mail` は複数指定でき、空の値は読み飛ばします。使わない元は DAG の値を空にしておきます。
+- 1 つの元で失敗しても、ほかの元は取り込み、最後に失敗として終わります。
+- 初期設定ウィザードは確認画面の 11（Teams の生データ）か 12（メールのフォルダ）を指定すると `intake-adapters.yaml`（5 分ごと）を生成します。以前の `intake-teams.yaml` は、手編集がなければ削除します。
 
 #### 原文をナレッジに写す
 
@@ -1204,7 +1235,7 @@ python nightly_menu.py submit --menu docs-followup --param target_dir=src --dir 
 
 ローカル Automation のカスタム CRON は、まず 15 分間隔（`*/15 * * * *`）を試し、空振りの回数と
 依頼を置いてから拾われるまでの時間を見て調整します。短い間隔では `job prompt` に `--stay` を付けません。
-ウィザードも既定では待ちません（確認画面の 16 で変えられます）。
+ウィザードも既定では待ちません（確認画面の 17 で変えられます）。
 
 空振り 1 回のトークン消費は、セッション開始時の指示ファイルと拡張一覧の読み込み、コマンド 1 回、
 短い応答が中心です。実際の消費量は実機未確認です。
