@@ -110,6 +110,15 @@ class FeedTests(unittest.TestCase):
         self.assertIn("返信3 ", posts)
         self.assertNotIn("返信1 ", posts)
 
+    def test_one_huge_post_is_cut(self):
+        self.prepare()
+        self.post("p", "t", "```\n" + "い" * 25000, author="田中", posted=self.at(-60))
+        self.sync()
+        posts = self.note().body.split("\n## 投稿\n", 1)[1].split("\n## 経過", 1)[0]
+        self.assertLess(len(posts), fe.MAX_FULL + 500)   # 1 件だけでも上限で切る
+        self.assertIn("（長いので先頭だけ。続きは元のメモ）", posts)
+        self.assertIn("\n## 経過\n", self.note().body)   # 切ってもフェンスが閉じる
+
     def test_followup_after_read_surfaces_once(self):
         self.prepare()
         self.post("p", "t", "親投稿", author="田中", posted=self.at(-30))

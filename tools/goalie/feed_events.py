@@ -290,6 +290,11 @@ def posts_section(base: Path, posts: list[tuple[dict, dict]]) -> str:
         if link.startswith("[["):
             head += f" · {link[:-2]}|元]]"
         text = "（削除された投稿）" if post["removed"] else post["body"] or "（本文なし）"
+        if len(text) > MAX_FULL:   # 1 件だけで上限を超える投稿は先頭だけ書く
+            lines = text[:MAX_FULL].split("\n")
+            if sum(1 for line in lines if line.lstrip().startswith("```")) % 2:
+                lines.append("```")
+            text = "\n".join(lines) + "\n\n（長いので先頭だけ。続きは元のメモ）"
         return f"#### {head}\n\n{text}"
     if not posts:
         return "（元のメモが見つかりません）"
