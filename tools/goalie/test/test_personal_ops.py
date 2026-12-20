@@ -51,7 +51,7 @@ class PersonalOpsTest(unittest.TestCase):
         project.mkdir(parents=True)
         (project / "goal.md").touch()
         env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
-        setup = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py"), "--yes",
+        setup = subprocess.run([sys.executable, "-B", str(HERE / "test/wizard_options.py"), "--yes",
                                 "--root-dir", str(deployment), "--hub", str(self.hub),
                                 "--goalie-path", str(HERE / "goalie.py")],
                                env=env, capture_output=True, encoding="utf-8", timeout=60)
@@ -97,7 +97,7 @@ class PersonalOpsTest(unittest.TestCase):
         deployment = self.root / "deployment"
         deployment.mkdir()
         env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
-        setup = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py"), "--yes",
+        setup = subprocess.run([sys.executable, "-B", str(HERE / "test/wizard_options.py"), "--yes",
                                 "--root-dir", str(deployment), "--hub", str(self.hub),
                                 "--goalie-path", str(HERE / "goalie.py")],
                                env=env, capture_output=True, encoding="utf-8", timeout=60)
@@ -380,7 +380,7 @@ class PersonalOpsTest(unittest.TestCase):
         (deployment / "project").mkdir(parents=True)
         (deployment / "project" / "goal.md").touch()
         env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
-        setup = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py"), "--yes",
+        setup = subprocess.run([sys.executable, "-B", str(HERE / "test/wizard_options.py"), "--yes",
                                 "--root-dir", str(deployment), "--hub", str(self.hub),
                                 "--goalie-path", str(HERE / "goalie.py")],
                                env=env, capture_output=True, encoding="utf-8", timeout=60)
@@ -432,7 +432,7 @@ class PersonalOpsTest(unittest.TestCase):
         (deployment / "project" / "goal.md").touch()
         env = {**os.environ, "GOALIE_SETUP_HOME": str(self.root / "home"), "PYTHONIOENCODING": "utf-8"}
         goalie_options = [] if install_goalie else ["--goalie-path", str(HERE / "goalie.py")]
-        result = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py"), "--yes",
+        result = subprocess.run([sys.executable, "-B", str(HERE / "test/wizard_options.py"), "--yes",
                                  "--root-dir", str(deployment), "--hub", str(self.hub),
                                  *goalie_options, *map(str, options)],
                                 env=env, capture_output=True, encoding="utf-8", timeout=60)
@@ -577,9 +577,9 @@ class PersonalOpsTest(unittest.TestCase):
         backups = list(self.box.glob("targets.json.*.bak"))
         self.assertEqual([path.read_bytes() for path in backups], [kept])
 
-        # ウィザードからの復元（--yes）は確認せず既存を保持する。
+        # 確認できない復元（対話なし）は既存を保持する。
         runner.write_export_json(targets, edited)
-        result = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py"), "--restore", str(archive),
+        result = subprocess.run([sys.executable, "-B", str(HERE / "test/wizard_options.py"), "--restore", str(archive),
                                  "--hub", str(self.hub), "--yes"],
                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"}, stdin=subprocess.DEVNULL,
                                 capture_output=True, encoding="utf-8", timeout=60)

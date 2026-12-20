@@ -1357,7 +1357,7 @@ def feed_drift(hub, settings):
         enabled = isinstance(feed, dict) and feed.get("intake") is True
         if enabled != (mode != "off"):
             findings.append((obsidian, f"feed.intake が {json.dumps(enabled)} です（ウィザードの記録は「{mode}」）。"
-                             "意図した変更なら、ウィザードを --feed で選び直すと記録も合います。"))
+                             "意図した変更なら、ウィザードの確認画面の 10 で選び直すと記録も合います。"))
     policy = hub / "policy.json"
     if mode != "off" and policy.is_file():
         data = runner.read_export_json(policy)
@@ -1368,7 +1368,7 @@ def feed_drift(hub, settings):
         if stopped != (mode == "on"):
             findings.append((policy, f"朝の候補収集（harvest）の情報インテークが{'止まっています' if stopped else '動いています'}"
                              f"（ウィザードの記録は「{mode}」）。"
-                             "意図した変更なら、ウィザードを --feed で選び直すと記録も合います。"))
+                             "意図した変更なら、ウィザードの確認画面の 10 で選び直すと記録も合います。"))
     return findings
 
 
