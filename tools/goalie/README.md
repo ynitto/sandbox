@@ -626,7 +626,7 @@ python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Tea
 初期設定ウィザードで生データの inbox（確認画面の 11）を指定すると、メールと共通の取り込みの段（5 分ごと）で動きます（[取り込みをまとめて動かす](#取り込みをまとめて動かす)）。
 
 - 生データの形式: frontmatter の `type` が `teams-channel` か `teams-chat`、1 スレッド 1 日 1 ファイルで `team`・`channel`・`date`・`team_id`・`channel_id`・`message_id`（スレッドの親投稿）を持ちます。投稿は `---` の行で区切り、各投稿の先頭の行に時刻と書き手（`山田 太郎 10:03`、`10:03 · 山田`、`**山田** 2026/11/05 10:03` など）、投稿の中に返信ごとの `message_id: 123` の行があります。
-- `external_id` は返信ごとの `message_id`、`thread_id` は frontmatter の `message_id` です。日をまたぐスレッドも 1 つの出来事・1 つのノートにまとまります。
+- `external_id` は返信ごとの `message_id`、`thread_id` はチャンネルなら frontmatter の `message_id` です。日をまたぐスレッドも 1 つの出来事・1 つのノートにまとまります。チャット（`teams-chat`）は返信の構造が無いので、`thread_id` を「チャット ID＋投稿日（手元のタイムゾーン）」にし、1 チャット 1 日で 1 つの出来事にします。遅れて取り込んだ発言も投稿日のまとまりに入ります。切り替え前に発言ごとに出た出来事はそのまま残ります。
 - `message_id` の行の無い古い書き出しだけ、時刻と書き手で投稿を見分けます（本文は ID に使いません）。前の投稿が消えても後ろの投稿の ID は変わりません。同じ時刻・書き手の投稿が複数あると取り違えるおそれがあるため、2 回目からは書き換えず「保留」と数えます。時刻か書き手の読めない投稿は書かず「ID なし」と数えます。
 - 書き先は `<goalie の inbox>/teams/<team>/<channel>/`（チャットは `teams/chat/<channel>/`）、チャンネル名は `teams/<team>/<channel>` です。原文の保管の `--allow` にはこの名前を渡します。
 - 出どころとして `adapter`・`connection`（`team_id`）・`origin`（生データからの相対パス）・`origin_hash`（投稿の原文のハッシュ）を書きます。写しは生データから作り直せるので、手で編集しないでください。
