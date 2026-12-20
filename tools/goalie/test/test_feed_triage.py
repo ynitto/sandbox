@@ -152,6 +152,35 @@ class CleanupTests(Base):
         self.assertTrue(path.exists())
         self.assertEqual(intake.moved(self.inbox), {})
 
+    def test_reply_after_cleanup_keeps_old_text_and_open_backlog_stays(self):
+        self.prepare()
+        old = NOW - dt.timedelta(days=40)
+        first = self.post("p", "t", "退避される親投稿", author="田中", posted=(old - dt.timedelta(minutes=5)).isoformat(),
+                          updated=old.isoformat())
+        self.sync(old)
+        first.write_text(first.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        self.sync(old + dt.timedelta(minutes=1))
+        state = fe.load(self.ws)
+        [event] = state["events"].values()
+        event["ended_at"] = old.isoformat()
+        ob.save(self.ws / fe.STATE, state)
+        backlog = self.post("b", "other", "古い未完了の山", updated=old.isoformat())
+        state = fe.load(self.ws)
+        state["items"]["teams:b"] = {"hash": "x", "event": "", "open": True}   # 初回より古くて出来事にしなかった
+        ob.save(self.ws / fe.STATE, state)
+        import os
+        os.utime(first, (old.timestamp(), old.timestamp()))
+        os.utime(backlog, (old.timestamp(), old.timestamp()))
+        self.assertEqual(ic.run(self.ws, 30, now=NOW)["moved"], 1)
+        self.assertFalse(first.exists())
+        self.assertTrue(backlog.exists())   # 未完了の写しは出来事になっていなくても残す
+        self.post("r", "t", "片付けの後の返信", author="佐藤", posted=self.at(1))
+        self.sync(NOW + dt.timedelta(minutes=2))
+        [note] = [p for p in self.events() if "退避される親投稿" in p.read_text(encoding="utf-8")]
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("片付けの後の返信", text)   # 開き直した出来事に続報が載り、退避した親投稿の全文も残る
+        self.assertEqual(ob.Note(note).fields["status"], fe.OPEN)
+
     def test_feed_note_keeps_full_text_after_cleanup(self):
         self.prepare()
         self.post("p", "t", "残しておきたい全文", author="田中", posted=self.at(-30))

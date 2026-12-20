@@ -60,7 +60,7 @@ PANEL = """> [!info] 出来事
 
 `INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す ・ 置き場所 `VIEW[{triage}]`（`VIEW[{triage_by}]`）
 
-置き場所を固定 `INPUT[inlineSelect(option(''), option(上), option(その他), option(履歴のみ)):triage_fixed]`
+置き場所を固定 `INPUT[inlineSelect(option(固定しない), option(上), option(その他), option(履歴のみ)):triage_fixed]`
 
 ```meta-bind-button
 label: 提案を作る
@@ -309,6 +309,23 @@ def posts_section(base: Path, posts: list[tuple[dict, dict]]) -> str:
         lines += [f"> - {source_link(base, item)}" for item, _ in older]
         lines += [""]
     return "\n".join(lines) + "\n\n".join(blocks)
+
+
+def archived(hub: Path, entry: dict | None, ident: str) -> dict | None:
+    """片付け（intake_cleanup）でハブの intake-old/ へ移した写しを、出来事の投稿として読む。全文や続報の表示を崩さないため。"""
+    if not entry or not isinstance(entry.get("moved_to"), str):
+        return None
+    path = (hub / entry["moved_to"]).resolve()
+    if not path.is_relative_to((hub / "intake-old").resolve()) or not path.is_file():
+        return None
+    loaded = intake._read(path)
+    if loaded is None:
+        return None
+    meta, _ = intake.parse_frontmatter(loaded[0])
+    return {"identity": ident, "source": meta.get("source", ""), "title": meta.get("title") or path.stem,
+            "status": meta.get("status", ""), "assignee": meta.get("assignee", ""), "due_at": meta.get("due_at", ""),
+            "updated_at": meta.get("updated_at", ""), "needs_reply": False, "thread_id": meta.get("thread_id", ""),
+            "path": str(path), "content_hash": "", "archived": True}
 
 
 TRIAGE = {"top": "上", "other": "その他", "history": "履歴のみ"}
@@ -711,8 +728,12 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     events = state["events"]
     logs: dict[str, list[str]] = {}
 
+    moved = intake.moved(root)
+
     def members(event):
-        rows = [scanned[ident] for ident in event["identities"] if ident in scanned]
+        rows = [scanned[ident] if ident in scanned else archived(hub, moved.get(ident), ident)
+                for ident in event["identities"]]
+        rows = [row for row in rows if row]
         return rows or [{"identity": ident, "title": "（元のメモが見つかりません）", "status": "", "path": "",
                          "content_hash": "", "needs_reply": False, "due_at": "", "source": "", "updated_at": ""}
                         for ident in event["identities"][:1]]
@@ -794,7 +815,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         rows = members(event)
         posts = ordered(rows)
         extra = dict(resets.get(event_id, {}))
-        complete = all(ident in scanned for ident in event["identities"])
+        complete = len(rows) == len(event["identities"]) and bool(rows[0].get("path"))
         verdict = verdicts.get(event_id)
         extra.update(triage_of(note.fields, verdict, complete and rows[0].get("path") and
                                needs_me(event, rows, posts, me, today)))

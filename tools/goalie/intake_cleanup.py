@@ -93,8 +93,8 @@ def candidates(hub: Path, root: Path, days: int, now: dt.datetime) -> list[dict]
             continue   # 最近更新された写しは残す
         known = items.get(item["identity"])
         event_id = (known or {}).get("event", "")
-        if known is None and fe.is_open(item):
-            continue   # フィードがまだ見ていない（フィードを切っている）未完了の写しは残す
+        if fe.is_open(item) and not (event_id and event_id in events):
+            continue   # 出来事になっていない未完了の写し（初回より古い山・フィードを切っている）は残す
         if event_id and event_id in events:
             event = events[event_id]
             if event_id in busy_events or event.get("propose", {}).get("status") in (fe.WORKING, fe.CAPPED):
