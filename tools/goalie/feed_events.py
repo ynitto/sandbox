@@ -361,10 +361,27 @@ def needs_me(event: dict, members: list[dict], posts: list[tuple[dict, dict]], m
     return bool(mine) and any(post["author"].lower() not in lowered for _, post in posts[mine[0] + 1:])
 
 
-def triage_of(note_fields: dict, verdict: dict | None, important: bool) -> dict:
-    """置き場所。本人の固定 > 自分宛て・担当・期限は上（モデルが下げない） > モデルの判定 > 規則の仮の並び。
-    モデルの「履歴のみ」は候補として「その他」に置き、隠すのは本人が固定したときだけ。"""
+def fixed_state(event: dict, note_fields: dict, version: str, important: bool) -> str:
+    """本人の固定を台帳に覚える（固定した版と、そのとき自分宛てだったか）。固定の後に新しく自分宛て・担当・期限が
+    付いたら "new" を返し、固定より上に出す。固定していなければ空。"""
     fixed = note_fields.get("triage_fixed", "")
+    if fixed not in FIXED:
+        event.pop("fixed", None)
+        return ""
+    record = event.get("fixed")
+    if not record or record.get("value") != fixed:
+        record = event["fixed"] = {"value": fixed, "pin": version, "important": important}
+    if fixed != "上" and important and not record["important"] and record["pin"] != version:
+        return "new"
+    return "kept"
+
+
+def triage_of(note_fields: dict, verdict: dict | None, important: bool, fixed_by: str = "") -> dict:
+    """置き場所。固定の後の新しい自分宛て > 本人の固定 > 自分宛て・担当・期限は上（モデルが下げない）
+    > モデルの判定 > 規則の仮の並び。モデルの「履歴のみ」は候補として「その他」に置き、隠すのは本人が固定したときだけ。"""
+    fixed = note_fields.get("triage_fixed", "")
+    if fixed_by == "new":
+        return dict(triage="上", triage_by="規則", triage_reason="固定の後に自分宛て・担当・期限が付いた")
     if fixed in FIXED:
         return dict(triage=fixed, triage_by="本人", triage_reason="本人が固定")
     if verdict:
@@ -821,9 +838,12 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         posts = ordered(rows)
         extra = dict(resets.get(event_id, {}))
         complete = len(rows) == len(event["identities"]) and bool(rows[0].get("path"))
+        version = pin(event, scanned)
         verdict = verdicts.get(event_id)
-        extra.update(triage_of(note.fields, verdict, complete and rows[0].get("path") and
-                               needs_me(event, rows, posts, me, today)))
+        if not (verdict and complete and verdict.get("pin") == version):
+            verdict = None   # 前の版への判定は要約にも置き場所にも使わない（次の判定まで規則の仮の並び）
+        important = bool(complete and needs_me(event, rows, posts, me, today))
+        extra.update(triage_of(note.fields, verdict, important, fixed_state(event, note.fields, version, important)))
         if note.fields.get("seen") == "true" and "read_at" not in event:
             # 「読んだ」は前回ノートに書いた（＝見えていた）投稿までに効かせる。押す直前に届いた返信は新着に残す。
             event["read"], event["read_at"] = list(event.get("visible", event["identities"])), stamp(now)
@@ -843,7 +863,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         fields = dict(status=event["status"], direction=event["direction"], recurrence=event["recurrence"],
                       propose_status=event["propose"].get("status", ""), title=title_of(rows),
                       summary=summary_of(posts, len(fresh)), **extra)
-        if verdict and complete and verdict.get("pin") == pin(event, scanned):
+        if verdict:
             fields["summary"] = verdict["summary"]   # 同じ版を要約したときだけ。続報が来たら次の判定まで抜粋に戻す
         if note.fields.get("dismiss") == "true" and event["status"] != DISMISSED:
             fields["dismiss"] = False   # 作成中・作成済み・完了では見送りを受け付けない

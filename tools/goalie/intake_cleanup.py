@@ -110,9 +110,9 @@ def candidates(hub: Path, root: Path, days: int, now: dt.datetime) -> list[dict]
         loaded = intake._read(path)
         if loaded is None:
             continue
-        meta, _body = intake.parse_frontmatter(loaded[0])
+        meta, body = intake.parse_frontmatter(loaded[0])
         out.append({"identity": item["identity"], "path": path, "relative": path.relative_to(root).as_posix(),
-                    "body_hash": meta.get("body_hash", ""), "why": why})
+                    "version": intake.version_hash(meta, body), "why": why})
     return out
 
 
@@ -139,7 +139,7 @@ def run(hub: Path, days: int = DAYS, dry_run: bool = False, now: dt.datetime | N
         except OSError as exc:
             print(f"intake_cleanup: 移せません {row['relative']}: {exc}", file=sys.stderr)
             continue
-        record["items"][row["identity"]] = {"body_hash": row["body_hash"], "relative": row["relative"],
+        record["items"][row["identity"]] = {"version": row["version"], "relative": row["relative"],
                                             "moved_to": target.relative_to(hub).as_posix(),
                                             "at": now.isoformat(timespec="seconds"), "why": row["why"]}
         moved += 1

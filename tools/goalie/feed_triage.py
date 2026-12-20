@@ -169,20 +169,26 @@ def candidates(hub: Path, root: Path, ledger: dict, now: dt.datetime, limit: int
 
 
 def conversation(fe, members: list[dict]) -> str:
-    """出来事の会話を時刻順に。MAX_BODY を超えたら新しい投稿を優先し、古い分は件数だけ書く。"""
+    """出来事の会話を時刻順に。MAX_BODY を超えたら、親投稿（最大 MAX_BODY の 3 分の 1）を先に取り、
+    残りを新しい投稿から配る。間の分は件数だけ書く。"""
     blocks = []
     for item, post in fe.ordered(members):
         head = " ".join(part for part in (post["when"], post["author"] or "（書き手不明）") if part)
         text = "（削除された投稿）" if post["removed"] else post["body"] or "（本文なし）"
         blocks.append(f"[{head}]\n{text}")
-    kept, used = [], 0
-    for block in reversed(blocks):
+    if not blocks:
+        return ""
+    if sum(len(block) for block in blocks) <= MAX_BODY:
+        return "\n\n".join(blocks)
+    parent = blocks[0][:MAX_BODY // 3]
+    kept, used = [], len(parent)
+    for block in reversed(blocks[1:]):
         if kept and used + len(block) > MAX_BODY:
             break
-        kept.insert(0, block[:MAX_BODY])
-        used += len(block)
-    skipped = len(blocks) - len(kept)
-    return (f"（前の {skipped} 件は省略）\n\n" if skipped else "") + "\n\n".join(kept)
+        kept.insert(0, block[:MAX_BODY - used])
+        used += len(kept[0])
+    skipped = len(blocks) - 1 - len(kept)
+    return "\n\n".join([parent] + ([f"（間の {skipped} 件は省略）"] if skipped else []) + kept)
 
 
 # ---------------------------------------------------------------- 依頼文と結果

@@ -301,9 +301,21 @@ def write_item(root: Path, subfolder: str, *, source: str, external_id: str, tit
     if old_body is not None and old_body.replace("\r\n", "\n") == body.replace("\r\n", "\n"):
         meta.update(_kept_marks(old, meta))
     meta["body_hash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    if existing is None and moved(Path(root)).get(f"{source}:{external_id}", {}).get("body_hash") == meta["body_hash"]:
-        return path   # 片付けで退避した同じ版は書き直さない（intake_cleanup）。本文が変われば新しい写しとして書く
+    if existing is None and moved(Path(root)).get(f"{source}:{external_id}", {}).get("version") == version_hash(meta, body):
+        return path   # 片付けで退避した同じ版は書き直さない（intake_cleanup）。本文・担当・期限などが変われば新しい写しとして書く
     return _store(path, meta, body, existing, old, old_body)
+
+
+def version_hash(meta: dict, body: str) -> str:
+    """写しの版。本文と、アダプタが書いた欄（題・担当・期限など）から作る。observed_at・印付けの印・状態は除く
+    （状態は取り込んだ後に完了へ変わるので、同じ写しを取り込み直さないよう比べない）。
+    退避した写しと同じ版かを比べるのに使う（片付けは写しの frontmatter から、write_item は今回の入力から）。"""
+    marked = set(meta.get("marked_keys", "").split(",")) if "marked_keys" in meta else (
+        set(MARKS) if meta.get("marked_by") == "copilot" else set())
+    keys = ("title",) + tuple(key for key in FIELDS if key not in ("observed_at", "status"))
+    data = {key: str(meta[key]) for key in keys if key not in marked and str(meta.get(key, "")).strip()}
+    data["body"] = body.replace("\r\n", "\n")
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 MOVED = ".goalie-moved.json"      # 片付けで退避した写しの記録（ルート直下。名前が . で始まるので項目としては読まない）

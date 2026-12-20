@@ -60,6 +60,11 @@ class TriageTests(Base):
         self.assertEqual((fields["triage"], fields["triage_by"], fields["triage_reason"]), ("上", "AI", "判断が要る"))
         self.assertEqual(fields["summary"], "田中さんが来週の定例の議題を相談している")
         self.assertEqual(self.triage(NOW + dt.timedelta(minutes=4))["submitted"]["state"], "empty")   # 同じ版は 1 回
+        self.post("p", "t", "議題は決まりました。", author="田中", posted=self.at(-30), updated=self.at(5))
+        self.sync(NOW + dt.timedelta(minutes=6))
+        fields = self.summary(path)
+        self.assertEqual(fields["triage_by"], "未判定")   # 編集で版が変われば、前の判定は置き場所にも使わない
+        self.assertIn("議題は決まりました", fields["summary"])
 
     def test_rules_keep_mentions_up_and_history_is_only_a_candidate(self):
         self.prepare()
@@ -82,6 +87,11 @@ class TriageTests(Base):
         self.press(path, triage_fixed="履歴のみ")
         self.sync(NOW + dt.timedelta(minutes=4))
         self.assertEqual((self.summary(path)["triage"], self.summary(path)["triage_by"]), ("履歴のみ", "本人"))
+        self.post("q2", "t2", "山田さん、次は失敗したので見てください", author="ボット", posted=self.at(5))
+        self.sync(NOW + dt.timedelta(minutes=6))
+        fields = self.summary(path)
+        self.assertEqual((fields["triage"], fields["triage_by"]), ("上", "規則"))   # 固定の後の自分宛ては上に出す
+        self.assertEqual(fields["triage_reason"], "固定の後に自分宛て・担当・期限が付いた")
 
     def test_new_post_waits_an_hour_and_bad_answers_are_retried(self):
         self.prepare()
@@ -106,6 +116,22 @@ class TriageTests(Base):
         self.sync()
         result = ft.run(self.ws, [], limit=10, per_day=2, now=NOW + dt.timedelta(minutes=1))
         self.assertEqual(result["submitted"]["events"], 2)
+
+
+    def test_conversation_keeps_parent_and_latest(self):
+        self.prepare()
+        self.post("p", "t", "親の話題です " + "あ" * 3000, author="田中", posted=self.at(-60))
+        for index in range(1, 6):
+            self.post(f"r{index}", "t", f"返信{index} " + "い" * 2000, author="佐藤", posted=self.at(-60 + index))
+        self.sync()
+        state = fe.load(self.ws)
+        [event] = state["events"].values()
+        scanned = {item["identity"]: item for item in intake.scan(self.inbox)}
+        text = ft.conversation(fe, [scanned[ident] for ident in event["identities"]])
+        self.assertLessEqual(len(text), ft.MAX_BODY + 100)
+        self.assertIn("親の話題です", text)   # 親投稿は必ず渡す
+        self.assertIn("返信5 ", text)
+        self.assertIn("件は省略", text)
 
 
 class CleanupTests(Base):
@@ -145,12 +171,22 @@ class CleanupTests(Base):
                           body="終わった話\n", fields={"thread_id": "t1"})
         self.assertFalse(path.exists())
         intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1", title="t",
+                          body="終わった話\n", fields={"thread_id": "t1", "assignee": "nitto"})
+        self.assertTrue(path.exists())   # 本文が同じでも担当が付けば取り込み直す
+        path.unlink()
+        intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1", title="t",
                           body="終わった話（編集）\n", fields={"thread_id": "t1"})
         self.assertTrue(path.exists())
         path.unlink()
         self.assertEqual(ic.restore(self.ws), 1)   # 戻せる
         self.assertTrue(path.exists())
         self.assertEqual(intake.moved(self.inbox), {})
+
+    def test_version_ignores_marks_status_and_observed_at(self):
+        base = {"title": "t", "thread_id": "t1", "status": "open", "observed_at": "a"}
+        marked = dict(base, status="done", observed_at="b", assignee="nitto", marked_keys="assignee")
+        self.assertEqual(intake.version_hash(base, "本文\n"), intake.version_hash(marked, "本文\r\n"))
+        self.assertNotEqual(intake.version_hash(base, "本文\n"), intake.version_hash(dict(base, due_at="2027-01-05"), "本文\n"))
 
     def test_reply_after_cleanup_keeps_old_text_and_open_backlog_stays(self):
         self.prepare()
