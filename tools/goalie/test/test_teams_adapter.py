@@ -2,10 +2,13 @@
 import datetime as dt
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -135,6 +138,13 @@ class AdapterTests(unittest.TestCase):
         state = {"items": {}, "keys": {}, "events": {}, "pruned": {}}
         now = dt.datetime(2026, 11, 9, 9, 0).astimezone()
         self.assertEqual(len(fe.assign(state, scanned, [], now, 24 * 30)), 2)   # 2 日分で 2 つの出来事
+
+    def test_chat_day_follows_written_offset_not_machine(self):
+        moment = ta.parse_moment("2026-11-08T00:02:00+09:00")
+        with mock.patch.dict(os.environ, {"TZ": "UTC"}):
+            time.tzset()
+            self.assertEqual(ta.chat_thread("k", moment, ""), "chat-k-2026-11-08")   # UTC では前日だが書かれた日のまま
+        time.tzset()
 
     def test_unknown_time_stays_empty(self):
         self.put("x.md", HEAD.format(day="2026-11-05") + "山田 10:00\nmessage_id: m1\nA\n---\n本文だけの節\nmessage_id: m9\n")

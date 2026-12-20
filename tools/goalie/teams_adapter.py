@@ -210,8 +210,9 @@ def convert_file(src: Path, path: Path) -> tuple[list[dict], int]:
 
 
 def chat_thread(key: str, moment: dt.datetime | None, day: str) -> str:
-    """チャットのまとまり: チャット ID と投稿日（手元のタイムゾーン）。日付が分からなければチャット ID だけ。"""
-    when = moment.astimezone().date().isoformat() if moment else day
+    """チャットのまとまり: チャット ID と投稿日。日付は書かれた時刻のままの日（+09:00 なら日本の日付）で、
+    実行する PC のタイムゾーンでは変えない。日付が分からなければチャット ID だけ。"""
+    when = moment.date().isoformat() if moment else day
     return f"chat-{key}-{when}" if when else f"chat-{key}"
 
 
