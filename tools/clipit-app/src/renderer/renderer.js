@@ -632,8 +632,14 @@ function renderHistory(preferredId = selectedId) {
       }
       historyList.focus({ preventScroll: true });
     };
-    row.title = clip.kind === "file" ? clip.path : "ダブルクリックで編集";
-    row.ondblclick = perform((event) => event.ctrlKey || event.metaKey ? undefined : editClip(clip));
+    const folder = clip.kind === "file" && clip.fileType === "folder";
+    row.title = folder ? clip.path + "\nダブルクリックでフォルダを開く" :
+      clip.kind === "file" ? clip.path : "ダブルクリックで編集";
+    row.ondblclick = perform((event) => {
+      if (event.ctrlKey || event.metaKey) return;
+      if (folder) return request(api.openFolder(clip.id));
+      return editClip(clip);
+    });
     historyList.append(row);
   }
   const id = visibleClips.find((clip) => clip.id === preferredId)?.id ?? visibleClips[0]?.id ?? null;
