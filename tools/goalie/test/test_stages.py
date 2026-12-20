@@ -1,5 +1,6 @@
 """goalie run（薄い起動係）と、Vault に書くのは vault 段だけという決まりを確かめる。Dagu・Obsidian は使わない。"""
 import contextlib
+import datetime as dt
 import io
 import json
 import unittest
@@ -125,6 +126,104 @@ class RunTests(unittest.TestCase):
         ob.export_notes(self.ws, goalie, 0)
         self.assertEqual(path.stat().st_mtime_ns, before)
         self.assertNotIn("pending", ob.read(ob.feed_ledger(self.ws, "n1")))
+
+
+
+class DecideTests(unittest.TestCase):
+    limits = stages.DEFAULT_LIMITS
+    tz = dt.timezone(dt.timedelta(hours=9))
+
+    def at(self, hour, minute=0, day=20):
+        return dt.datetime(2026, 12, day, hour, minute, tzinfo=self.tz)
+
+    def test_every_minutes(self):
+        rule = {"every_min": 5}
+        self.assertTrue(stages.decide(rule, {}, self.at(9), self.limits)[0])
+        row = {"ended_at": self.at(9).isoformat()}
+        self.assertFalse(stages.decide(rule, row, self.at(9, 4), self.limits)[0])
+        self.assertTrue(stages.decide(rule, row, self.at(9, 5), self.limits)[0])
+
+    def test_interval_is_kept_within_limits(self):
+        row = {"ended_at": self.at(9).isoformat()}
+        due, _, next_at, _ = stages.decide({"every_min": 0}, row, self.at(9), {"min_interval_min": 3,
+                                                                                 "max_interval_min": 60})
+        self.assertFalse(due)
+        self.assertEqual(next_at, self.at(9, 3).isoformat(timespec="seconds"))
+        self.assertTrue(stages.decide({"every_min": 9999}, row, self.at(10), {"min_interval_min": 1,
+                                                                                "max_interval_min": 60})[0])
+
+    def test_daily_runs_once_within_grace_and_never_replays_past_days(self):
+        rule = {"at": "08:00", "grace_hours": 6}
+        self.assertFalse(stages.decide(rule, {}, self.at(7, 59), self.limits)[0])
+        due, slot, _, _ = stages.decide(rule, {}, self.at(13), self.limits)
+        self.assertEqual((due, slot), (True, "2026-12-20"))
+        self.assertFalse(stages.decide(rule, {"last_success_slot": "2026-12-20"}, self.at(13), self.limits)[0])
+        due, _, _, reason = stages.decide(rule, {"last_success_slot": "2026-12-19"}, self.at(15), self.limits)
+        self.assertFalse(due)
+        self.assertIn("飛ばした", reason)
+        tired = {"attempt_slot": "2026-12-20", "attempts": stages.DAILY_ATTEMPTS}
+        self.assertFalse(stages.decide(rule, tired, self.at(9), self.limits)[0])
+
+
+class SlowStageTests(unittest.TestCase):
+    setUp = workspace.WorkspaceDiscoveryTests.setUp
+    save_policy = workspace.WorkspaceDiscoveryTests.save_policy
+
+    def configure(self, **config):
+        path = self.ws / stages.CONFIG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+
+    def quiet(self, fn, *args):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return fn(*args)
+
+    def test_due_stage_is_queued_once_run_by_worker_and_recorded_by_run(self):
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
+        now = dt.datetime.now().astimezone()
+        data = stages.load(self.ws)
+        stages.plan(self.ws, stages.read_config(self.ws), data, now)
+        queued = self.ws / stages.RUNS / "harvest.json"
+        self.assertEqual(stages.read_run(queued)["state"], "待ち")
+        # 番がまた来ても積み上げない。
+        stages.plan(self.ws, stages.read_config(self.ws), data, now + dt.timedelta(hours=2))
+        self.assertEqual(len(list((self.ws / stages.RUNS).glob("*.json"))), 1)
+        calls = []
+        with patch.object(goalie, "main", side_effect=lambda argv: calls.append(argv) or 0):
+            self.assertEqual(self.quiet(stages.work, self.ws, goalie), 0)
+        self.assertEqual(calls, [["harvest", "--dir", str(self.ws)]])
+        self.assertEqual(stages.read_run(queued)["state"], "成功")
+        self.quiet(stages.plan, self.ws, stages.read_config(self.ws), data, now + dt.timedelta(minutes=1))
+        self.assertFalse(queued.exists())
+        self.assertEqual((data["stages"]["harvest"]["state"], data["stages"]["harvest"]["failures"]), ("成功", 0))
+
+    def test_run_left_running_by_a_dead_worker_becomes_unknown(self):
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
+        path = self.ws / stages.RUNS / "harvest.json"
+        stages.write_run(path, dict(run_id="r1", key="harvest", stage="harvest", slot="x", commands=[],
+                                    state="実行中", queued_at="2026-12-20T09:00:00+09:00",
+                                    started_at="2026-12-20T09:00:01+09:00"))
+        data = stages.load(self.ws)
+        self.quiet(stages.plan, self.ws, stages.read_config(self.ws), data, dt.datetime.now().astimezone())
+        row = data["stages"]["harvest"]
+        self.assertEqual(row["failures"], 1)
+        self.assertIn("worker", row["reason"])
+
+    def test_worker_refuses_unknown_commands(self):
+        path = self.ws / stages.RUNS / "x.json"
+        stages.write_run(path, dict(run_id="r1", key="x", stage="x", commands=[["os", "system"]], state="待ち",
+                                    queued_at="2026-12-20T09:00:00+09:00"))
+        self.assertEqual(self.quiet(stages.work, self.ws, goalie), 1)
+        self.assertEqual(stages.read_run(path)["state"], "失敗")
+
+    def test_intake_commands_come_from_config(self):
+        self.configure(intake={"teams": ["C:/raw/teams"], "mail": [], "wiki": "C:/Vault/llm-wiki",
+                               "allow": ["teams/general"], "me": ["にっと"]})
+        (key, name, commands, rule), = stages.slow_stages(self.ws, stages.read_config(self.ws))
+        self.assertEqual((key, rule), ("intake", {"every_min": 5}))
+        self.assertEqual([c[0] for c in commands], ["intake_adapters", "intake_archive", "intake_mark"])
+        self.assertIn("--teams=C:/raw/teams", commands[0])
+        self.assertEqual(commands[2][-2:], ["--me", "にっと"])
 
 
 if __name__ == "__main__":

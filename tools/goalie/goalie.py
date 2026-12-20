@@ -5118,7 +5118,18 @@ def cmd_run(args):
     if not hub.is_dir():
         print(f"run: ハブフォルダがありません: {hub}", file=sys.stderr)
         return EXIT_USAGE
+    if args.show:
+        return stages.show(hub)
     return stages.run(hub, args, sys.modules[__name__])
+
+
+def cmd_worker(args):
+    import stages
+    hub = Path(args.dir).expanduser().resolve()
+    if not hub.is_dir():
+        print(f"worker: ハブフォルダがありません: {hub}", file=sys.stderr)
+        return EXIT_USAGE
+    return stages.work(hub, sys.modules[__name__])
 
 
 def cmd_proposals(a) -> int:
@@ -5683,9 +5694,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--proposal-inbox", help="Teams の採否 JSON が届く同期フォルダ")
     p.add_argument("--ledger", help="Teams ブリッジの提出台帳（結果の回収に使う）")
     p.add_argument("--artifact-root", help="同期 outbox へ運ぶ成果物のルートフォルダ")
-    p.add_argument("--stuck-threshold-sec", type=float, default=3600, help="滞留とみなす秒数（既定 3600）")
+    p.add_argument("--stuck-threshold-sec", type=float, help="滞留とみなす秒数（既定 3600）")
     p.add_argument("--settle-sec", type=int, help="保存直後のノートを読まない秒数（既定は obsidian.json）")
+    p.add_argument("--show", action="store_true", help="段ごとの状態・最後の成功・次回の予定を表示する（何も動かさない）")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("worker", help="待ち行列（.goalie/runs）の遅い段を順に動かす。ほかの worker が動いていれば何もしない")
+    p.add_argument("--dir", required=True, help="ハブフォルダ")
+    p.set_defaults(func=cmd_worker)
 
     doctor = sub.add_parser("doctor", help="パーソナルエージェントのローカル設定を一括診断する")
     doctor.add_argument("--dir", required=True, help="ハブフォルダ")
