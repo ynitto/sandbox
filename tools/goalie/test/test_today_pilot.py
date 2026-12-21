@@ -13,6 +13,7 @@ sys.path.insert(0, str(GOALIE))
 import goalie
 import intake
 import runner
+import request_ops
 import stages
 import today_pilot as tp
 
@@ -889,6 +890,41 @@ class TodayPilot(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expired"):
                 fn()
         self.assertFalse(late._catalog()["rows"])
+
+    def test_shared_request_cli_validates_source_and_cancels_approved_job(self):
+        row = self.candidate()
+        base = [sys.executable, str(GOALIE / "goalie.py")]
+        def call(group, *args):
+            return subprocess.run([*base, group, "--dir", str(self.hub), *args],
+                                  capture_output=True, encoding="utf-8",
+                                  env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+        bad = call("request", "check-source", row["candidate_id"], "0" * 64, "--outcome", "open")
+        self.assertEqual(bad.returncode, 2)
+        self.assertFalse(self.p.evidence.exists())
+        result = call("request", "check-source", row["candidate_id"], row["version"], "--outcome", "open")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["state"], "open")
+        job = call("today", "approve", row["candidate_id"], row["version"])
+        self.assertEqual(job.returncode, 0, job.stderr)
+        job_id = json.loads(job.stdout)["job_id"]
+        self.assertEqual(tp.Pilot(self.hub).sync()["jobs"][0]["state"], "submitted")
+        [box_id] = self.waiting()
+        other_id = runner.submit(runner.box_of(self.hub), "unrelated")
+        result = call("request", "cancel", other_id)
+        self.assertEqual(result.returncode, 2)
+        result = call("request", "cancel", job_id)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "cancelled")
+        self.assertEqual(self.waiting(), [other_id])
+        self.assertNotIn(box_id, self.waiting())
+
+    def test_request_route_fails_closed_when_id_formats_overlap(self):
+        route = request_ops.ROUTES[0]
+        ref = "0" * 32
+        self.assertIs(request_ops.select_route((route,), "cancel", ref), route)
+        with self.assertRaisesRegex(ValueError, "一意"):
+            request_ops.select_route((route, route), "cancel", ref)
 
     def test_stage_syncs_before_and_after_the_note(self):
         def commands():

@@ -59,7 +59,7 @@
 - 比べるのは PC のインテークにある投稿だけ。`coverage_complete: true` は「候補の元の投稿がインテークの現在の状態と一致した」という意味で、Teams やメールからの取得が完了したこと、最新であることは証明しない。取得が止まっている、または範囲を確認できない場合は保留する。
 - 元のスレッドで本人がすでに返信したことも、インテークの投稿に現れなければ分からない。返信する前に本人が元のスレッドを見る。
 - インテークのフォルダが無い・読めないときは、照合も受け渡しも取り込みもせずに待つ。一致しない候補の古い記録は更新しないので、20 分で無効になる。
-- 元スレッドを確認し、`goalie today --dir HUB check-source CANDIDATE VERSION --outcome open` で版ごとに記録する。先に返信した場合は `replied`、対応済みの場合は `done`。自動照合でこの記録の有効期間を延ばさない。
+- 元スレッドを確認し、`goalie request --dir HUB check-source CANDIDATE VERSION --outcome open` で版ごとに記録する。先に返信した場合は `replied`、対応済みの場合は `done`。自動照合でこの記録の有効期間を延ばさない。
 
 **配信だけ停止**: `today_pilot.copilot_dispatch` を `false` にする。「今日」のローカル表示と記録は残る。
 
@@ -69,11 +69,13 @@
 |---|---|
 | 定期バッチ | `today_pilot` の段を登録しない。受け箱への登録も、結果の取り込みも、ノートの更新もしない。実行中の1回は最後まで動くことがある。 |
 | 手で打つコマンド | `sync` を含む `goalie today` のすべての操作がエラー（終了コード 2）になる。 |
-| 受け箱に登録済みの依頼 | 取り消さない。未着手の依頼は、配信 OFF または確認期限切れなら受け箱の取得時点で保留する。実行中の処理は止められない。戻した後も鮮度・版を再照合する。個別の依頼を止めるには、全体を OFF にする前に `goalie today --dir HUB cancel JOB` を使う。未着手の依頼を引き取り待ちから外し、すでに着手済みの場合は実行を強制終了せず、結果を採用しない。 |
+| 受け箱に登録済みの依頼 | 取り消さない。未着手の依頼は、配信 OFF または確認期限切れなら受け箱の取得時点で保留する。実行中の処理は止められない。戻した後も鮮度・版を再照合する。個別の依頼を止めるには、全体を OFF にする前に `goalie request --dir HUB cancel JOB` を使う。未着手の依頼を引き取り待ちから外し、すでに着手済みの場合は実行を強制終了せず、結果を採用しない。 |
 | 既存の記録 | `.goalie/today-pilot/` と `today.md` は消さず、書き換えない。`true` に戻すと続きから使える。OFF の間に押した OK は、戻した後の次回に鮮度と版を照合してから扱う。 |
 | ウィザードの再実行 | OFF の値も、消した項目も、そのまま残す。18 で `1` を選んだときだけ ON に戻す。 |
 
 すでに手編集のある `goalie.json` に `today_pilot` がまだ無い場合、Enter だけでは元のファイルを変えず `goalie.json.new` に出す。18 で `1` を選ぶと元のファイルに書く。
+
+本人が使う入口は `goalie request --dir HUB check-source ID VERSION --outcome open|replied|done` と `goalie request --dir HUB cancel JOB` です。現時点の対象は「今日」の依頼だけです。旧 `goalie today` の同名コマンドも互換用に使えます。候補の表示・配信などの日次処理は `goalie today` のままです。
 
 ## ダミー環境での手順
 
@@ -100,7 +102,7 @@
 1. 共通インテーク形式で、開いたダミーの Teams 投稿を1件、たとえば出典 URL `https://teams.example/msg/17` 付きで置く。例は [ダミー fixture と CLI テスト](../../tools/goalie/test/test_today_pilot.py)。固定時刻の試験は `python -m unittest discover -s tools/goalie/test -p 'test_today*.py'`。
 2. `python tools/goalie/goalie.py today --dir HUB prepare` の `batch_id` を保持する。同じ状態で再実行しても新しいバッチを作らない。必要なら同じ入口の `model-prompt` で対象 ID とプロンプトをローカルで確認する。このコマンドはモデルを呼ばない。中止する場合は `discard BATCH_ID`。待機中の一致するバッチだけを破棄し、使用済みの上限枠は戻さない。資料が同じでも再準備は別の `batch_id` になり、破棄済み結果は受け付けない。
 3. 模擬応答を Vault 外に作る。形式は `{"work_id":"<batch_id>","proposals":[{"kind":"investigate","title":"CSV","summary":"原因を調査","prompt":"ログを確認し、根拠付きで報告。","source_ids":["<対象ID>"]}]}`。同じ入口の `collect REPORT.json` に渡す。別のバッチ ID や変わった元資料の結果は受け付けない。`list` で候補 ID・版・種類を確認。
-4. ダミーの元投稿と版を確認して `check-source CANDIDATE VERSION --outcome open` を実行する。確認は候補の版ごとで、20 分を超えた記録と取得範囲の不足は保留する。実データでは自身が元スレッドを確認し、模擬の確認やモデルの自己申告を流用しない。
+4. ダミーの元投稿と版を確認して `goalie request --dir HUB check-source CANDIDATE VERSION --outcome open` を実行する。確認は候補の版ごとで、20 分を超えた記録と取得範囲の不足は保留する。実データでは自身が元スレッドを確認し、模擬の確認やモデルの自己申告を流用しない。
 5. `render` で実行前に表示版・プロンプトを確認。必要な場合のみ `write-note` でダミー Vault の `agent/today.md` を書く。作成済みの `agent/today.md` は優先し、管理領域以外は上書きしない。未変更の旧管理ノートは新しいノートへの案内に置き換える。旧ホームが手編集済みで新ノートがなければ、その内容を新ノートに引き継ぎ、元のファイルも残す。旧ノートの OK は移さない。
 6. 人が確認した候補にだけ `approve CANDIDATE VERSION` を実行し、返った ID を `start JOB` に渡す。承認したプロンプトと同一であることを確認し、ダミー結果を `finish JOB RESULT.txt` で受領して `render` で読む。受付・実行状況や停止・失敗理由は `list-jobs` でも確認できる。受け箱で実行したか確認できない依頼は自動再送しない。不要な未承認候補は `dismiss CANDIDATE VERSION` で見送れ、元資料は変わらない。この手順では実モデル呼び出しも外部送信もしない。
 7. Obsidian で承認を試す場合だけ、ダミーで `ui_approve: true` にして、Meta Bind のある Vault で「OK（表示した案を依頼）」を押し、次回の `write-note` で受付を確認する。管理対象のノートと候補 ID・表示版のプロパティだけを読むため、本文に「OK」と書いても承認しない。古い表示版は受け付けない。押せないときは CLI の `approve` を使う。実 Obsidian での押下は未確認。

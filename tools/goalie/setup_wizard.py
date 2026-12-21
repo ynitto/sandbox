@@ -33,7 +33,7 @@ GOALIE_MODULES = (
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
     "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "intake_cleanup.py",
-    "today_pilot.py", "today_candidates.py", "today_state.py",
+    "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 HOOKPACK = REPO / "tools/hookpack"
@@ -1665,7 +1665,7 @@ class Wizard:
         self.note("「今日」を使います。Vault の agent/today.md を更新します。実機確認はこれからです。")
         self.note("Copilot への自動受け渡しは別設定です。送ってよい取得元と Copilot の実行先を確認してから、"
                   "today_pilot.sources を絞り、today_pilot.copilot_dispatch を true にしてください。")
-        self.note("候補ごとに元の会話を確認してから、ノートの OK で調査や返信案を依頼します。送信・コミットは本人のみです。")
+        self.note("候補ごとに元の会話を goalie request check-source で確認してから、ノートの OK で依頼します。送信・コミットは本人のみです。")
         self.note("private_hub はハブを他人と共有していないという宣言です。共有しているハブでは止めてください。")
         self.note(f"全体を止めるときは、確認画面の {item('today')} で 0 を選ぶか、{path} の today_pilot.enabled を false にします。"
                   "Copilot だけ止めるには copilot_dispatch を false にします。未取得の依頼は保留され、着手済みの処理は止まりません。")

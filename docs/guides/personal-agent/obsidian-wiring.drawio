@@ -130,7 +130,7 @@
         <mxCell id="job-stage" value="&lt;b&gt;job route-sync / export-results&lt;/b&gt;&lt;br&gt;job detect-stuck" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="1110" y="220" width="310" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="today-check" value="&lt;b&gt;today check-source&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="request-check" value="&lt;b&gt;request check-source / cancel&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="610" y="60" width="440" height="100" as="geometry" />
         </mxCell>
         <mxCell id="p-app" value="読む・操作" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="person" target="obsidian-app">
@@ -185,7 +185,7 @@
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="operator-check" value="元スレッドを確認" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.511628;entryX=0.931818;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="person" target="today-check">
+        <mxCell id="operator-check" value="元スレッドを確認" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.511628;entryX=0.931818;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="person" target="request-check">
           <mxGeometry relative="1" x="-0.14" as="geometry">
             <Array as="points">
               <mxPoint x="535" y="184" />

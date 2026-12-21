@@ -127,17 +127,17 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 - Dagu: `agent-cycle` は `goalie run`、`agent-batch` は `goalie batch` を起動します。
 - Teamsの受付: change-watch のブリッジが `goalie job run` で依頼を登録します。
 - Copilot: ウィザードの生成プロンプトは `runner.py next` を呼び、ハブ内で処理した依頼は `done`、フォルダへ振った依頼は作業先で `finish` を使います。いずれも `goalie job` と同じランナーです。
-- 本人: 元の会話の確認と依頼の取消には `goalie today check-source` / `cancel` を使います。
+- 本人: 元の会話の確認と依頼の取消には `goalie request check-source` / `cancel` を使います。現在は「今日」の依頼が対象です。
 
 ### 今日
 
 インテークの新しい投稿から調査・返信の候補を作り、本人が OK した版だけを受け付ける別経路です。この経路から Copilot へ送るには、許可済みの取得元だけを `today_pilot.sources` に指定し、`today_pilot.copilot_dispatch: true` を設定します（実機未確認）。フィード・既存ホームの内容と、返信・調査の候補、本人の OK、結果を `agent/today.md` にまとめます。ブックマーク「今日（goalie）」もここを開きます。未変更の旧ホームは案内に置き換え、旧提案ノートは退避してから案内に置き換え、旧ホームを手編集していた場合は、新ノートがないときだけ内容を引き継いで元のノートも残します。旧ノートの OK は引き継ぎません。[手順と受け入れ条件](../../plans/2026-12-21-goalie-today-pilot.md)
 
 - 配信を許可した構成では、15 分ごとに新しい投稿から候補作りをハブの受け箱（`.copilot-jobs/`）に依頼し、できた候補を `agent/today.md` に出します。依頼に入れる本文は 1 件あたり冒頭最大 2,000 字です。
-- `goalie today --dir HUB list` で候補 ID と版を確認し、元スレッドを読んで `goalie today --dir HUB check-source CANDIDATE VERSION --outcome open` で記録してから、ノートで依頼文を読んで OK を押します。配信を許可した構成では、OK した依頼文が自動で受け箱に渡り、Copilot の定期実行が調査・返信案を作り、結果がノートに戻ります（[構成図](personal-agent.png)、[Obsidian 時系列図](obsidian-swimlane.png)の（8））。返信の送信・コミット・公開は本人だけが行います。
+- `goalie today --dir HUB list` で候補 ID と版を確認し、元スレッドを読んで `goalie request --dir HUB check-source CANDIDATE VERSION --outcome open` で記録してから、ノートで依頼文を読んで OK を押します。配信を許可した構成では、OK した依頼文が自動で受け箱に渡り、Copilot の定期実行が調査・返信案を作り、結果がノートに戻ります（[構成図](personal-agent.png)、[Obsidian 時系列図](obsidian-swimlane.png)の（8））。返信の送信・コミット・公開は本人だけが行います。
 - 候補や結果は、元資料の版と取得の鮮度を確認してから表示・受け付けします。確認は20分間有効。資料が古い、または取得範囲の証拠が不足する場合は保留します。ローカルで同期済みという情報だけでは最新性を証明できません。返信する前に本人が元のスレッドを確認してください。
 - Copilot が失敗した依頼は合計 3 回まで試します。再試行の上限や実行の有無を確認できない場合は「要確認の実行」に表示し、自動再送しません。
-- 止めるときは、ウィザードの確認画面の 18 で `0` を選ぶか、ハブの `.goalie/config/goalie.json` の `today_pilot.enabled` を `false` にします。新しい受け渡しと結果の取り込みが止まり、書いた記録とノートは残ります。配信だけを止めるときは `today_pilot.copilot_dispatch` を `false` にします。登録済みの個別依頼は、有効な間に `goalie today --dir HUB cancel JOB` で止めます。配信 OFF または確認期限切れなら未着手の依頼は取得時点で保留します。すでに実行中の場合は強制終了しません。
+- 止めるときは、ウィザードの確認画面の 18 で `0` を選ぶか、ハブの `.goalie/config/goalie.json` の `today_pilot.enabled` を `false` にします。新しい受け渡しと結果の取り込みが止まり、書いた記録とノートは残ります。配信だけを止めるときは `today_pilot.copilot_dispatch` を `false` にします。登録済みの個別依頼は、有効な間に `goalie request --dir HUB cancel JOB` で止めます。配信 OFF または確認期限切れなら未着手の依頼は取得時点で保留します。すでに実行中の場合は強制終了しません。
 - ハブを他人と共有している場合は使わないでください。ウィザードは共有の有無を検査しません。
 
 ### inbox のファイルの一生（いつ消える・いつ写る）
