@@ -765,11 +765,13 @@ def wait_result(
         )
 
 
-def busy_targets(box: Path, hub: str | None) -> "set[str]":
+def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None) -> "set[str]":
     """取りかかり中か、振ったまま終わっていない依頼の振り先。"""
     out = set()
     for state in ("running", "dispatched"):
         for path in (box / state).glob("*.md"):
+            if ignore and path.stem in ignore:
+                continue
             to = job_meta(box, state, path.stem).get("to")
             destination = norm(to) if to and valid_destination(to) and to != AUTO else None
             if not to and path.exists():
@@ -818,20 +820,40 @@ def claim_next(box: Path, stale_sec: float = JOB_STALE, wall=time.time, dispatch
         return claim_available(box, stale_sec, wall(), dispatch_stale, skip or set(), hub)
 
 
+def is_today_job(job_id: str) -> bool:
+    return job_id.startswith(("today-job-", "today-cand-"))
+
+
+def can_claim_today(box: Path, job_id: str, now: float) -> bool:
+    if not is_today_job(job_id):
+        return True
+    # Do not load the Today pipeline for ordinary jobs.
+    import today_pilot
+    return today_pilot.may_claim(box, job_id, now)
+
+
 def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: float,
                     skip: set[str], hub: str | None) -> "str | None":
     expire_dispatched(box, now, dispatch_stale)
+    abandoned_today = set()
     for path in sorted((box / "running").glob("*.md")):
         try:
             if (box / "results" / path.name).exists():
                 _write_result(box, path.stem, None, "")
                 continue
-            if path.stem not in skip and now - path.stat().st_mtime >= stale_sec:
+            age = now - path.stat().st_mtime
+            if is_today_job(path.stem):
+                # Today's work can be retried only after a reported failure.
+                # A lost worker might still be running and must not be started twice.
+                if age >= JOB_STALE:
+                    abandoned_today.add(path.stem)
+                continue
+            if path.stem not in skip and age >= stale_sec:
                 os.utime(path, (now, now))
                 return path.stem
         except FileNotFoundError:
             continue
-    busy = busy_targets(box, hub)
+    busy = busy_targets(box, hub, ignore=abandoned_today)
     for path in sorted((box / "pending").glob("*.md")):
         if path.stem in skip:
             continue
@@ -863,7 +885,8 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
             if not tool_directives.still_permitted(box, meta):
                 reject(box, path, "指示ツールの定義または許可が変更されました。再確認してください")
                 continue
-        if engine_hold(meta, box, path):
+        if (not can_claim_today(box, path.stem, now) or
+                (not is_today_job(path.stem) and engine_hold(meta, box, path))):
             continue
         target = box / "running" / path.name
         try:
@@ -1932,6 +1955,12 @@ def normalized_payload(payload) -> str:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True)
 
 
+def selected_engine(box: Path, meta: dict, job_id: str) -> tuple[str, str, str, dict]:
+    if is_today_job(job_id):
+        return meta.get("stage", "routine_execution"), "copilot", "today_copilot_only", {}
+    return engine_choice(box, meta)
+
+
 def prepare_engine(box: Path, job_id: str) -> bool:
     """Copilot に渡す場合だけ True。Kiro の結果確定と再キューもここで行う。"""
     running = box / "running" / f"{job_id}.md"
@@ -1940,7 +1969,7 @@ def prepare_engine(box: Path, job_id: str) -> bool:
     except FileNotFoundError:
         return False
     result = box / "results" / running.name
-    stage, selected, reason, config = engine_choice(box, meta)
+    stage, selected, reason, config = selected_engine(box, meta, job_id)
     if ("stage" not in meta and selected == "copilot" and not reason
             and "engine_run" not in meta and not result.exists()):
         return True
@@ -1954,7 +1983,7 @@ def prepare_engine(box: Path, job_id: str) -> bool:
             _write_result(box, job_id, None, "")
             return False
         to = meta.get("to")
-        stage, selected, reason, config = engine_choice(box, meta)
+        stage, selected, reason, config = selected_engine(box, meta, job_id)
         if not valid_engine_stage(meta):
             _write_result(box, job_id, "failed", "工程 ID と振り先の組み合わせが不正です")
             return False

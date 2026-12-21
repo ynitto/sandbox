@@ -31,7 +31,7 @@ class TodayPilot(unittest.TestCase):
         self.vault.mkdir()
         self.conf = self.hub / stages.CONFIG
         self.config = {"today_pilot": {"enabled": True, "private_hub": True,
-                   "sources": ["teams"], "prepare_candidates": True, "write_vault": True}}
+                   "sources": ["teams"], "prepare_candidates": True, "write_vault": True, "copilot_dispatch": True}}
         tp.write_json(self.conf, self.config)
         tp.write_json(self.hub / intake.CONFIG, {"root": str(self.inbox)})
         tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault)})
@@ -398,7 +398,7 @@ class TodayPilot(unittest.TestCase):
     def respond(self, job_id, report, status="ok"):
         """Copilot の定期実行と同じ経路（取得 → 実行先の記録 → 結果）で応答する。"""
         box = runner.box_of(self.hub)
-        self.assertEqual(runner.claim_next(box), job_id)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), job_id)
         self.assertTrue(runner.prepare_engine(box, job_id))
         self.assertTrue(runner.finish(box, job_id, status, report))
 
@@ -415,6 +415,9 @@ class TodayPilot(unittest.TestCase):
         self.respond(box_id, self.proposals(**extra))
         self.assertEqual(self.p.sync()["candidates"], {"state": "collected", "count": 1})
         [row] = self.p._catalog()["rows"].values()
+        self.assertFalse(self.p.evidence.exists())
+        self.assertNotIn(row["candidate_id"], self.p.render())
+        self.p.check_source(row["candidate_id"], row["version"], "open")
         return row
 
     def running_job(self, **extra):
@@ -549,7 +552,7 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual(self.every_job(), [box_id])
         self.assertEqual(self.p._catalog()["count"], 1)
 
-    def test_sync_collects_result_and_verifies_sources_so_the_offer_appears(self):
+    def test_explicit_source_check_makes_the_offer_appear(self):
         row = self.synced_candidate()
         proof = tp.read_json(self.p.evidence)["candidates"][row["candidate_id"]]
         self.assertEqual((proof["checked_at"], proof["coverage_complete"], proof["kind"], proof["version"]),
@@ -557,15 +560,15 @@ class TodayPilot(unittest.TestCase):
         self.assertIn(row["candidate_id"], self.p.render())
         self.assertFalse(self.p.state().jobs())
 
-    def test_sync_resends_the_same_batch_job_when_interrupted_before_submit(self):
+    def test_sync_retires_ambiguous_candidate_submission(self):
         self.post()
         with patch.object(runner, "submit", side_effect=OSError("interrupted")):
             with self.assertRaisesRegex(OSError, "interrupted"):
                 self.p.sync()
         self.assertTrue(tp.read_json(self.p.dispatch)["batch"]["sending"])
-        self.assertEqual(self.p.sync()["candidates"]["state"], "submitted")
-        self.assertEqual(self.every_job(), [tp.read_json(self.p.dispatch)["batch"]["job_id"]])
-        self.assertNotIn("sending", tp.read_json(self.p.dispatch)["batch"])
+        self.assertEqual(self.p.sync()["candidates"]["state"], "discarded")
+        self.assertEqual(self.every_job(), [])
+        self.assertIsNone(tp.read_json(self.p.dispatch)["batch"])
 
     def test_sync_discards_failed_or_malformed_candidates_and_starts_a_new_batch(self):
         for status, report in (("failed", "できませんでした"), ("ok", "JSON なし")):
@@ -590,8 +593,11 @@ class TodayPilot(unittest.TestCase):
         self.p.sync()
         [box_id] = self.waiting()
         report = self.proposals()
+        box = runner.box_of(self.hub)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        self.assertTrue(runner.prepare_engine(box, box_id))
         self.post("質問が別の問題に変わった")
-        self.respond(box_id, report)
+        self.assertTrue(runner.finish(box, box_id, "ok", report))
         self.assertEqual(self.p.sync()["candidates"]["state"], "stale_batch_retired")
         self.assertFalse(self.p._catalog()["rows"])
         self.assertEqual(self.p.sync()["candidates"]["state"], "submitted")
@@ -659,13 +665,15 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
         self.assertNotIn(box_id, self.waiting())
 
-    def test_sync_resends_a_running_job_missing_from_the_box(self):
+    def test_sync_does_not_resend_a_running_job_missing_from_the_box(self):
         _, job, box_id = self.running_job()
         (runner.box_of(self.hub) / "pending" / f"{box_id}.md").unlink()
         self.p.sync()
-        self.assertEqual(self.p.state().get(job.job_id).status, "queued")
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
         self.p.sync()
-        self.assertEqual(self.waiting(), [box_id])
+        self.assertEqual(self.waiting(), [])
+        self.assertEqual(self.p.list_jobs()[0]["reason"], "execution_unknown")
+        self.assertIn("自動再送なし", self.p.render())
 
     def test_sync_retries_a_failed_job_three_times_then_reports_it(self):
         _, job, box_id = self.running_job()
@@ -679,11 +687,12 @@ class TodayPilot(unittest.TestCase):
                 [box_id] = self.waiting()
                 self.assertNotIn(box_id, used)
                 used.add(box_id)
-        for _ in range(2):
-            self.assertEqual(result["failed"], [job.job_id])
-            self.assertEqual(self.p.state().get(job.job_id).status, "running")
-            self.assertFalse(self.waiting())
-            result = self.p.sync()
+        self.assertEqual(result["failed"], [job.job_id])
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+        self.assertEqual(self.p.list_jobs()[0]["reason"], "attempts_exhausted")
+        self.assertFalse(self.waiting())
+        self.assertEqual(self.p.sync()["failed"], [])
+        self.assertIn("再試行の上限", self.p.render())
 
     def test_sync_leaves_manually_started_jobs_to_the_person(self):
         row = self.synced_candidate()
@@ -703,7 +712,7 @@ class TodayPilot(unittest.TestCase):
         self.p.sync()
         proofs = tp.read_json(self.p.evidence)["candidates"]
         self.assertEqual(proofs["handwritten"], record)
-        self.assertEqual(proofs[row["candidate_id"]]["checked_at"], NOW.isoformat())
+        self.assertEqual(proofs[row["candidate_id"]]["checked_at"], old)
         # 人が残した「返信済み」は、自動の確認で消さない。
         self.assertNotIn(row["candidate_id"], self.p.render())
         self.post("質問が変わった")
@@ -744,6 +753,105 @@ class TodayPilot(unittest.TestCase):
         self.post()
         self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
         self.assertFalse(runner.box_of(self.hub).exists())
+
+    def test_copilot_dispatch_is_explicit_and_runner_gates_existing_work(self):
+        self.post()
+        self.config["today_pilot"].pop("copilot_dispatch")
+        tp.write_json(self.conf, self.config)
+        self.assertEqual(self.p.sync()["candidates"]["state"], "copilot_off")
+        self.assertFalse(self.waiting())
+        self.config["today_pilot"]["copilot_dispatch"] = True
+        tp.write_json(self.conf, self.config)
+        self.p.sync()
+        [box_id] = self.waiting()
+        box = runner.box_of(self.hub)
+        self.config["today_pilot"]["enabled"] = False
+        tp.write_json(self.conf, self.config)
+        unrelated = runner.submit(box, "unrelated")
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), unrelated)
+        self.assertTrue(runner.finish(box, unrelated, "ok", "answer"))
+        self.assertIsNone(runner.claim_next(box, wall=NOW.timestamp))
+        self.config["today_pilot"]["enabled"] = True
+        tp.write_json(self.conf, self.config)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+
+    def test_today_investigation_does_not_use_global_kiro_setting(self):
+        _, _, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        tp.write_json(box / runner.TARGETS, {"targets": {}, "engine_switch": {
+            "stage_engines": {"investigation": "kiro"}}})
+        self.assertEqual(runner.engine_choice(box, {"stage": "investigation"})[1], "kiro")
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        self.assertTrue(runner.prepare_engine(box, box_id))
+        self.assertEqual(runner.job_meta(box, "running", box_id)["engine_run"]["selected"], "copilot")
+
+    def test_legacy_automatic_proof_and_unavailable_intake_hold_claim(self):
+        row, job, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        self.proof(row, auto=True)
+        self.assertIsNone(runner.claim_next(box, wall=NOW.timestamp))
+        self.p.sync()
+        self.assertNotIn(row["candidate_id"], self.p.render())
+        self.proof(row)
+        self.inbox.rename(self.root / "offline")
+        self.assertIsNone(runner.claim_next(box, wall=NOW.timestamp))
+        (self.root / "offline").rename(self.inbox)
+        self.assertIsNone(runner.claim_next(box, wall=lambda: (NOW + timedelta(minutes=21)).timestamp()))
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+
+    def test_cancel_withholds_pending_and_never_adopts_claimed_result(self):
+        for already_claimed in (False, True):
+            with self.subTest(already_claimed=already_claimed):
+                self.setUp()
+                row, job, box_id = self.running_job()
+                box = runner.box_of(self.hub)
+                if already_claimed:
+                    self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+                    self.assertTrue(runner.prepare_engine(box, box_id))
+                self.assertEqual(self.p.cancel(job.job_id)["status"], "cancelled")
+                self.assertFalse(self.waiting())
+                if already_claimed:
+                    self.assertTrue(runner.finish(box, box_id, "ok", "must not publish"))
+                self.p.sync()
+                self.assertIsNone(self.p.state().get(job.job_id).result)
+                with self.assertRaises(tp.CancelledApprovalError):
+                    self.p.approve(row["candidate_id"], row["version"])
+
+    def test_renamed_note_keeps_links_but_never_imports_old_ok(self):
+        row = self.candidate()
+        self.proof(row)
+        self.p.cfg["ui_approve"] = True
+        legacy = self.note.with_name(tp.LEGACY_NOTE)
+        legacy.parent.mkdir(exist_ok=True)
+        legacy.write_text(f'---\ntoday_ok_{row["candidate_id"][6:]}: "{row["version"]}"\n---\n{tp.MARKER}\n',
+                          encoding="utf-8")
+        self.p.write_note()
+        self.assertIn("今日（実地試験）", self.note.read_text(encoding="utf-8"))
+        self.assertIn("[[今日-実地試験|", legacy.read_text(encoding="utf-8"))
+        self.assertFalse(self.p.state().jobs())
+        legacy.write_text("my note", encoding="utf-8")
+        self.p.write_note()
+        self.assertEqual(legacy.read_text(encoding="utf-8"), "my note")
+
+    def test_abandoned_running_today_job_is_not_claimed_twice(self):
+        _, job, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        old = NOW.timestamp() - runner.JOB_STALE - 1
+        os.utime(box / "running" / f"{box_id}.md", (old, old))
+        self.assertIsNone(runner.claim_next(box, wall=NOW.timestamp))
+        self.assertEqual(self.p.sync()["failed"], [job.job_id])
+        self.assertEqual(self.p.list_jobs()[0]["reason"], "execution_unknown")
+
+    def test_expired_candidate_report_cannot_be_collected_manually(self):
+        self.post()
+        self.p.prepare()
+        answer = self.proposals()
+        late = tp.Pilot(self.hub, NOW + timedelta(hours=2))
+        for fn in (late.model_prompt, lambda: late.collect(answer)):
+            with self.assertRaisesRegex(ValueError, "expired"):
+                fn()
+        self.assertFalse(late._catalog()["rows"])
 
     def test_stage_syncs_before_and_after_the_note(self):
         def commands():

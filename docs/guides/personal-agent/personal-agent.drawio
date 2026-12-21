@@ -73,7 +73,7 @@
         <mxCell id="today-page" value="&lt;b&gt;agent/今日.md&lt;/b&gt;&lt;br&gt;今日の一覧" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="150" y="745" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="today-note" value="&lt;b&gt;agent/今日-試作.md&lt;/b&gt;&lt;br&gt;候補・結果・OK" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="today-note" value="&lt;b&gt;agent/今日-実地試験.md&lt;/b&gt;&lt;br&gt;候補・結果・OK" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="150" y="885" width="320" height="84" as="geometry" />
         </mxCell>
         <mxCell id="wiki" value="&lt;b&gt;llm-wiki/&lt;/b&gt;&lt;br&gt;ナレッジ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
@@ -91,7 +91,7 @@
         <mxCell id="today-ledger" value="&lt;b&gt;.goalie/today-pilot/&lt;/b&gt;&lt;br&gt;承認台帳" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1070" y="885" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="today" value="&lt;b&gt;goalie today（試作）&lt;/b&gt;&lt;br&gt;既定ON・OFFに戻せる" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="today" value="&lt;b&gt;goalie today（実地試験）&lt;/b&gt;&lt;br&gt;明示設定・OFF に戻せる" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="610" y="885" width="320" height="84" as="geometry" />
         </mxCell>
         <mxCell id="knowledge" value="&lt;b&gt;ナレッジ系スキル&lt;/b&gt;&lt;br&gt;検索・記録" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
@@ -212,7 +212,7 @@
           <mxGeometry relative="1" x="-0.114" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-today-jobs" value="依頼・結果" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.78125;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today" target="jobs">
+        <mxCell id="e-today-jobs" value="配信許可時" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.78125;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today" target="jobs">
           <mxGeometry relative="1" x="-0.352" as="geometry">
             <Array as="points">
               <mxPoint x="900" y="1152" />

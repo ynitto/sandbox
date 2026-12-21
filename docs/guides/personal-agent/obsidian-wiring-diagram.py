@@ -32,7 +32,7 @@ MODIFIED = '2026-12-21T23:00:00+09:00'
 
 GROUPS = {'ms365': ('MS365内', (560, 95, 2560, 150), '#eef6fc', '#7aa7c7'),
  'local': ('ローカルPC', (30, 280, 3090, 1660), '#f7fbf8', '#7ac79a'),
- 'vault': ('Vault（今日-試作.md 以外は vault 段）', (50, 650, 460, 880), '#fffaf2', '#cc9a5a'),
+ 'vault': ('Vault（今日-実地試験.md 以外は vault 段）', (50, 650, 460, 880), '#fffaf2', '#cc9a5a'),
  'hub': ('ハブ .goalie/（設定・台帳・受け口・診断）', (760, 910, 1720, 260), '#fffaf2', '#cc9a5a')}
 
 BOX_SIZES = {'person': (420, 86),
@@ -65,8 +65,8 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'threads': ('vault', 'threads/ スレッドノート', '人: ### 人 の発言・submit_seq\ngoalie: status・handled_seq・返信の追記', 70, 1055, 'storage'),
  'feed': ('vault', 'feed/ フィードノート', 'goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る・見送る', 70, 1170, 'storage'),
  'inbox': ('vault', 'inbox/（<Vault>/inbox。intake の持ち物）', 'goalie intake: 共通形式で書く\ngoalie vault: 読んで出来事にする', 70, 1285, 'storage'),
- 'today-note': ('vault', '今日-試作.md（試作・実機未確認）', 'goalie today: 候補・依頼文・結果\n人: OK ボタン', 70, 1400, 'storage'),
- 'today-cmd': ('local', 'goalie today（試作・実機未確認）', '候補の表示・投稿の照合・承認と結果の記録\nウィザードで既定 ON・OFF に戻せる', 780, 1620, 'program'),
+ 'today-note': ('vault', '今日-実地試験.md（実機未確認）', 'goalie today: 候補・依頼文・結果\n人: OK ボタン', 70, 1400, 'storage'),
+ 'today-cmd': ('local', 'goalie today（実地試験・実機未確認）', '候補の表示・投稿の照合・承認と結果の記録\n配信は別の明示設定・停止可', 780, 1620, 'program'),
  'today-ledger': ('local', '承認台帳 SQLite', '.goalie/today-pilot/\n承認した版・作業・結果', 780, 1810, 'storage'),
  'config': ('hub', '設定（人とウィザードが書く）', 'config/goalie.json: run・取り込み・today・番\nobsidian.json・intake.json\npolicy.json・setup-state.json', 790, 970, 'storage'),
  'ledger': ('hub', '台帳（goalie だけが書く）', 'state・仕事・採否台帳・提案キュー\nフィード・既読・取り込みの位置\n実行の記録（schedule・batch）', 1210, 970, 'storage'),
@@ -85,7 +85,7 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'session': ('local', 'github copilot', 'フォルダ作業', 2700, 1480, 'program'),
  'raw': ('local', 'Teams・メールの生データ', 'goalie の外（読むだけ）', 1210, 1650, 'storage'),
  'run': ('local', 'goalie run（起動係・薄い。段の中身は知らない）', '段の表で番の段を呼ぶ: vault import → ハブの段 → vault export\n取り込みと harvest は待たない（agent-batch）', 1150, 520, 'program'),
- 'vault-stage': ('local', 'goalie vault（今日-試作.md 以外のノートを書く）', 'import: 人の欄・判定・依頼・相談を読む\nexport: 台帳の状態をノートへ（提案・フィード・結果・返信）', 780, 710, 'program'),
+ 'vault-stage': ('local', 'goalie vault（今日-実地試験.md 以外のノートを書く）', 'import: 人の欄・判定・依頼・相談を読む\nexport: 台帳の状態をノートへ（提案・フィード・結果・返信）', 780, 710, 'program'),
  'hub-stages': ('local', 'ハブの段（Vault には書かない）', 'proposals: 採否の正本・Teams との出し入れ\ncycle: 承認済みを仕事に・巡回\u3000jobs: 受け箱・振り先・結果の回収・滞留', 1420, 710, 'program')}
 
 # id, source, target, kind, label, points, label_pos, bidirectional
@@ -130,7 +130,7 @@ EDGES = [('p-app', 'person', 'obsidian-app', 'person', '人: 見る・判定・�
  ('today-inbox', 'inbox', 'today-cmd', 'file', 'ファイル: 投稿を読む', [(490, 1370), (530, 1370), (530, 1690), (780, 1690)], (655, 1690), False),
  ('today-note-file', 'today-cmd', 'today-note', 'file', 'ファイル: 書く・\nOK を読む', [(780, 1650), (640, 1650), (640, 1450), (490, 1450)], (640, 1585), True),
  ('today-ledger-file', 'today-cmd', 'today-ledger', 'file', 'ファイル: 承認・結果を記録', [(940, 1706), (940, 1810)], (940, 1758), True),
- ('today-jobs', 'today-cmd', 'jobs', 'file', 'ファイル: 依頼を置く・結果を読む', [(1100, 1690), (1170, 1690), (1170, 1780), (3060, 1780), (3060, 1175), (3020, 1175)], (2200, 1780), True)]
+ ('today-jobs', 'today-cmd', 'jobs', 'file', '許可時のみ依頼・結果を受け渡す', [(1100, 1690), (1170, 1690), (1170, 1780), (3060, 1780), (3060, 1175), (3020, 1175)], (2200, 1780), True)]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)

@@ -297,8 +297,8 @@ class SetupWizardTests(unittest.TestCase):
         path, today = self.today_config()
         self.assertEqual(today, {
             "enabled": True, "private_hub": True, "sources": ["teams", "mail"], "link_hosts": [],
-            "prepare_candidates": True, "write_vault": True, "ui_approve": True})
-        self.assertIn("「今日」の試作を使います", output)
+            "prepare_candidates": True, "write_vault": True, "ui_approve": True, "copilot_dispatch": False})
+        self.assertIn("「今日」の実地試験を使います", output)
         self.assertIn("today_pilot.enabled を false", output)
         # 取り込みと同じ取得元の投稿が、書いた設定のまま候補の材料になる。
         subprocess.run([sys.executable, "-B", str(WIZARD.with_name("intake.py")), "--dir", str(self.hub), "write",
@@ -311,7 +311,7 @@ class SetupWizardTests(unittest.TestCase):
                                     env={**os.environ, "PYTHONIOENCODING": "utf-8"})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["state"], state)
-        self.assertTrue((self.vault / "agent/今日-試作.md").is_file())
+        self.assertTrue((self.vault / "agent/今日-実地試験.md").is_file())
 
     def test_today_pilot_switched_off_by_hand_stays_off_on_replay(self):
         self.invoke("--yes")
@@ -320,7 +320,7 @@ class SetupWizardTests(unittest.TestCase):
         path.write_text(edited, encoding="utf-8")
         output = self.invoke("--yes")
         self.assertEqual(path.read_text(encoding="utf-8"), edited)
-        self.assertIn("「今日」の試作は使いません", output)
+        self.assertIn("「今日」の実地試験は使いません", output)
         self.assertFalse(path.with_name("goalie.json.new").exists())
         # ほかの設定が変わって書き直すときも OFF のまま。
         self.invoke("--yes", "--sync-dir", str(self.sync))
@@ -358,14 +358,14 @@ class SetupWizardTests(unittest.TestCase):
     def test_confirm_screen_asks_today_pilot(self):
         code, screen, _ = self.converse(["18", "2", "18", "0", ""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("18. 「今日」の試作: 使う", screen)
+        self.assertIn("18. 「今日」の実地試験: 使う", screen)
         self.assertIn("today_pilot.enabled を false", screen)
         self.assertIn("1 か 0 を入力してください", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
         # Enter だけの再実行では ON に戻らない。
         code, screen, _ = self.converse([""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("18. 「今日」の試作: 使わない（前回）", screen)
+        self.assertIn("18. 「今日」の実地試験: 使わない（前回）", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
 
     def test_today_pilot_modules_are_installed_and_hand_edits_are_kept(self):

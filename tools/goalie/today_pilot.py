@@ -1,4 +1,4 @@
-"""Opt-in local Today pilot.
+"""Today field trial.
 
 `sync` exchanges files with the shared Copilot inbox (runner.py). This module never calls a
 model or the network, and never sends, commits, or publishes anything.
@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import sys
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -29,10 +30,12 @@ MAX_LIVE = 80
 OFFER_LIMIT = 5
 RESULT_LIMIT = 3
 TERMINAL = {"done", "cancelled"}
-NOTE = "今日-試作.md"
+NOTE = "今日-実地試験.md"
+LEGACY_NOTE = "今日-試作.md"
 MARKER = "<!-- goalie-today-pilot: managed-v1 -->"
 CONTROL = re.compile(r'today_ok_([0-9a-f]{32}):[ \t]*["\']?([0-9a-f]{64})["\']?[ \t]*\Z')
 FRESH = timedelta(minutes=20)
+BATCH_TTL = timedelta(hours=1)
 SAFE_REF = re.compile(r"today-[0-9a-f]{32}\Z")
 MAX_RESULT = 60_000
 MAX_ATTEMPTS = 3
@@ -83,10 +86,10 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
-def fresh_timestamp(value, now):
+def fresh_timestamp(value, now, limit=FRESH):
     try:
         stamp = datetime.fromisoformat(value)
-        return stamp.tzinfo is not None and timedelta(0) <= now - stamp <= FRESH
+        return stamp.tzinfo is not None and timedelta(0) <= now - stamp <= limit
     except (ValueError, TypeError, OverflowError):
         return False
 
@@ -157,6 +160,11 @@ class Pilot:
             raise ValueError("today pilot disabled; an explicit local/private hub is required")
         return cfg
 
+    def list_jobs(self):
+        state = self.state()
+        reasons = state.stops()
+        return [job_status(job, reasons.get(job.job_id)) for job in state.jobs()]
+
     def state(self):
         for suffix in ("", "-journal", "-wal", "-shm"):
             reject_link(self.db.with_name(self.db.name + suffix))
@@ -210,12 +218,15 @@ class Pilot:
         cat = self._catalog()
         old = read_json(self.pending)
         if old and cat.get("collected_batch") == old["batch_id"]:
+            self._withdraw("today-cand-" + old["batch_id"].removeprefix("today-batch-"))
             self.pending.unlink()
             old = None
         if old:
             previous = candidates.revisions(old["snapshot"])
             current = self._current()
-            if self._known_change(previous, current):
+            if (self._known_change(previous, current) or
+                    not fresh_timestamp(old.get("prepared_at"), self.now, BATCH_TTL)):
+                self._withdraw("today-cand-" + old["batch_id"].removeprefix("today-batch-"))
                 self.pending.unlink()
                 return {"state": "stale_batch_retired", "batch_id": old["batch_id"]}
             return {"state": "pending", "batch_id": old["batch_id"]}
@@ -237,7 +248,7 @@ class Pilot:
         # Consume budget before making a batch visible, even if it is abandoned.
         write_json(self.catalog, {**cat, "window": today, "count": count + 1})
         write_json(self.pending, {"batch_id": batch_id, "day": today, "count": count+1,
-                                  "snapshot": snapshot})
+                                  "prepared_at": self.now.isoformat(), "snapshot": snapshot})
         return {"state": "prepared", "batch_id": batch_id}
 
     @locked
@@ -245,6 +256,7 @@ class Pilot:
         data = read_json(self.pending)
         if not data or data["batch_id"] != batch_id:
             raise ValueError("pending batch ID does not match")
+        self._withdraw("today-cand-" + batch_id.removeprefix("today-batch-"))
         self.pending.unlink()
         return {"state": "discarded", "batch_id": batch_id}
 
@@ -258,6 +270,8 @@ class Pilot:
         data = read_json(self.pending)
         if not data:
             raise ValueError("no pending batch")
+        if not fresh_timestamp(data.get("prepared_at"), self.now, BATCH_TTL):
+            raise ValueError("pending batch expired; prepare a new batch")
         if not self._matches(candidates.revisions(data["snapshot"]), self._current()):
             raise ValueError("pending batch no longer matches intake")
         if self._catalog().get("collected_batch") == data["batch_id"]:
@@ -284,6 +298,8 @@ class Pilot:
         data = read_json(self.pending)
         if not data:
             raise ValueError("no pending batch")
+        if not fresh_timestamp(data.get("prepared_at"), self.now, BATCH_TTL):
+            raise ValueError("pending batch expired; prepare a new batch")
         cat = self._catalog()
         if cat.get("collected_batch") == data["batch_id"]:
             raise ValueError("pending batch already collected")
@@ -344,6 +360,7 @@ class Pilot:
         proof = record.get("candidates")
         status = proof.get(row["candidate_id"]) if isinstance(proof, dict) else None
         verified = (isinstance(status, dict) and status.get("version") == row["version"]
+                    and status.get("auto") is not True
                     and status.get("coverage_complete") is True
                     and status.get("kind") == row["kind"])
         fresh = isinstance(status, dict) and fresh_timestamp(status.get("checked_at"), self.now)
@@ -415,18 +432,60 @@ class Pilot:
     def done(self, job_id):
         return self.state().done(job_id)
 
+    @locked
+    def check_source(self, ref, version, outcome):
+        """Record an operator's check of the original conversation, not the local mirror."""
+        row = self._row(ref)
+        if row["version"] != version or not self._matches(row["source_revisions"], self._current()):
+            raise ValueError("source or displayed version changed")
+        record = self._evidence_record()
+        proofs = record.setdefault("candidates", {})
+        if outcome not in ("open", "replied", "done"):
+            raise ValueError("invalid source outcome")
+        before = proofs.get(ref, {})
+        if before.get("version") == version:
+            if (before.get("done") is True and outcome != "done"
+                    or before.get("replied") is True and outcome == "open"):
+                raise ValueError("cannot reopen already handled evidence at the same version")
+        proofs[ref] = {"version": version, "kind": row["kind"], "checked_at": self.now.isoformat(),
+                       "coverage_complete": True, "done": outcome == "done", "replied": outcome == "replied"}
+        write_json(self.evidence, record)
+        self._refresh(self.state(), row, record=record)
+        return {"candidate_id": ref, "state": outcome}
+
+    @locked
+    def cancel(self, job_id):
+        job = self.state().stop(job_id, "operator_cancelled")
+        entry = self._ledger()["jobs"].get(job_id)
+        if entry:
+            self._withdraw(entry["job_id"])
+        return job_status(job, "operator_cancelled")
+
+    def _withdraw(self, box_id):
+        for folder in ("pending", "tmp"):
+            reject_link(self.box / folder)
+        waiting = self.box / "pending" / f"{box_id}.md"
+        if waiting.is_file() and not waiting.is_symlink():
+            (self.box / "tmp").mkdir(parents=True, exist_ok=True)
+            try:
+                os.replace(waiting, self.box / "tmp" / f"{box_id}.withdrawn.md")
+            except FileNotFoundError:
+                pass  # Copilot already claimed it. Its result will not be adopted.
+
     # ---- sync: hand work to the shared Copilot inbox and take results back
 
     @locked
     def sync(self):
         """One pass: candidates, source evidence, approved jobs, results. Safe to repeat."""
         self.cfg = self._config()
-        for folder in (*runner.STATES, "tmp"):
-            reject_link(self.box / folder)
         if not self._intake_ready():
-            # A missing folder is a waiting condition, not evidence that a source changed.
             waiting = {"state": "intake_unavailable"}
             return {"candidates": waiting, "source_check": waiting, "jobs": [], "failed": []}
+        if self.cfg.get("copilot_dispatch") is not True:
+            local = {"state": "copilot_off"}
+            return {"candidates": local, "source_check": self._verify_sources(), "jobs": [], "failed": []}
+        for folder in (*runner.STATES, "tmp"):
+            reject_link(self.box / folder)
         ledger = self._ledger()
         handed = self._sync_candidates(ledger)
         checked = self._verify_sources()
@@ -449,6 +508,11 @@ class Pilot:
         if ("batch" not in data or not isinstance(data.get("jobs"), dict)
                 or not isinstance(data.get("batch"), (dict, type(None)))):
             raise ValueError(f"{self.dispatch.name} is malformed")
+        batch = data["batch"]
+        if batch and (not isinstance(batch.get("batch_id"), str)
+                      or not re.fullmatch("today-batch-[0-9a-f]{32}", batch["batch_id"])
+                      or batch.get("job_id") != "today-cand-" + batch["batch_id"][12:]):
+            raise ValueError("invalid candidate dispatch")
         for key, entry in data["jobs"].items():
             attempts = entry.get("attempts") if isinstance(entry, dict) else None
             if (not re.fullmatch("[0-9a-f]{32}", key) or type(attempts) is not int
@@ -461,6 +525,13 @@ class Pilot:
         # Jobs move forward through STATES; only a requeue moves back to pending.
         return any((self.box / state / f"{box_id}.md").exists() for state in (*runner.STATES, "pending"))
 
+    def _stale_running(self, box_id):
+        try:
+            started = (self.box / "running" / f"{box_id}.md").stat().st_mtime
+        except FileNotFoundError:
+            return False
+        return self.now.timestamp() - started >= runner.JOB_STALE
+
     def _hand_over(self, ledger, entry, prompt, label, stage):
         """Record, submit, then clear `sending`. The fixed ID makes an interrupted pass repeatable."""
         send = not self._in_box(entry["job_id"])
@@ -471,6 +542,7 @@ class Pilot:
             reject_link(self.box / "tmp" / f"{entry['job_id']}.md")
             runner.submit(self.box, text, label, stage=stage, job_id=entry["job_id"])
         entry.pop("sending", None)
+        entry["submitted"] = True
         write_json(self.dispatch, ledger)
         return send
 
@@ -503,6 +575,8 @@ class Pilot:
         if not entry or entry.get("batch_id") != batch_id or entry.get("job_id") != expected:
             entry = ledger["batch"] = {"batch_id": batch_id, "job_id": expected}
         try:
+            if (entry.get("submitted") is True or entry.get("sending") is True) and not self._in_box(entry["job_id"]):
+                raise ValueError("candidate job missing; discarded without replaying it")
             sent = self._hand_over(ledger, entry, self._model_prompt, "today-candidates", "candidate_generation")
             answer = self._answer(entry["job_id"])
             if answer is None:
@@ -512,6 +586,7 @@ class Pilot:
             outcome = self._collect(answer[1])
         except ValueError as error:
             # Failed, malformed, or built from changed sources. Its budget stays spent.
+            self._withdraw(entry["job_id"])
             self.pending.unlink(missing_ok=True)
             outcome = {"state": "discarded", "batch_id": batch_id, "reason": str(error)}
         ledger["batch"] = None
@@ -524,29 +599,9 @@ class Pilot:
         This cannot prove that the upstream fetch into the intake was complete.
         """
         actual, rows = self._current(), self._catalog()["rows"]
-        # Do not overwrite unreadable manual done/replied flags with automatic approval evidence.
-        try:
-            record = self._evidence_record()
-        except (OSError, ValueError):
-            return {"state": "invalid_evidence", "verified": 0, "unverified": len(rows)}
-        old = record.get("candidates", {})
-        proofs = {ref: proof for ref, proof in old.items()
-                  if ref in rows or not (isinstance(proof, dict) and proof.get("auto") is True)}
-        verified = 0
-        for ref, row in rows.items():
-            if not self._matches(row["source_revisions"], actual):
-                continue
-            proof = {"checked_at": self.now.isoformat(), "kind": row["kind"], "version": row["version"],
-                     "coverage_complete": True, "auto": True}
-            before = old.get(ref)
-            if isinstance(before, dict) and before.get("version") == row["version"]:
-                # A person's "replied" or "done" still holds for this same version.
-                proof.update({key: True for key in ("replied", "done") if before.get(key) is True})
-            proofs[ref] = proof
-            verified += 1
-        if proofs != old:
-            write_json(self.evidence, {**record, "candidates": proofs})
-        return {"state": "checked", "verified": verified, "unverified": len(rows) - verified}
+        state, record = self.state(), self._read_evidence()
+        checked = sum(self._refresh(state, row, actual, record) for row in rows.values())
+        return {"state": "checked", "verified": checked, "unverified": len(rows) - checked}
 
     def _sync_jobs(self, ledger):
         state = self.state()
@@ -573,6 +628,11 @@ class Pilot:
         for job in state.jobs("queued"):
             if not current(job):
                 continue
+            previous = entries.get(job.job_id)
+            if previous and (previous.get("submitted") is True or previous.get("sending") is True) and not self._in_box(previous["job_id"]):
+                state.stop(job.job_id, "execution_unknown")
+                note(job, "failed", reason="execution_unknown")
+                continue
             entry = entries.setdefault(job.job_id, {"attempts": 0})
             entry["job_id"] = box_job_id(job.job_id, entry["attempts"])
             self._hand_over(ledger, entry, lambda: f"{job.prompt}\n\n{JOB_RULES}", "today-job", JOB_STAGES[job.kind])
@@ -587,13 +647,14 @@ class Pilot:
                 note(job, "manual")
                 continue
             if entry["attempts"] >= MAX_ATTEMPTS:
-                note(job, "failed", reason=entry.get("reason", ""))
+                state.stop(job.job_id, "attempts_exhausted")
+                note(job, "failed", reason="attempts_exhausted")
                 continue
             answer = self._answer(entry["job_id"])
             if answer is None:
-                if not self._in_box(entry["job_id"]):
-                    state.requeue(job.job_id)
-                    note(job, "requeued", reason="missing from the inbox")
+                if not self._in_box(entry["job_id"]) or self._stale_running(entry["job_id"]):
+                    state.stop(job.job_id, "execution_unknown")
+                    note(job, "failed", reason="execution_unknown")
                 elif job.job_id not in submitted:
                     note(job, "waiting")
                 continue
@@ -607,21 +668,20 @@ class Pilot:
             if entry["attempts"] < MAX_ATTEMPTS:
                 # Save the next ID first: if interrupted here, the next pass requeues without recounting.
                 entry["job_id"] = box_job_id(job.job_id, entry["attempts"])
+                entry.pop("submitted", None)
                 write_json(self.dispatch, ledger)
                 state.requeue(job.job_id)
                 note(job, "requeued", reason=entry["reason"])
             else:
                 write_json(self.dispatch, ledger)
-                note(job, "failed", reason=entry["reason"])
+                state.stop(job.job_id, "attempts_exhausted")
+                note(job, "failed", reason="attempts_exhausted")
         # Cancellation can also happen in render or collect before this pass.
-        held = {row["job_id"] for row in report if row["state"] == "held"}
         active = {job.job_id for status in ("queued", "running") for job in state.jobs(status)}
         for job_id, entry in entries.items():
-            if job_id not in active or job_id in held:
-                waiting = self.box / "pending" / f"{entry['job_id']}.md"
-                if waiting.is_file() and not waiting.is_symlink():
-                    (self.box / "tmp").mkdir(parents=True, exist_ok=True)
-                    os.replace(waiting, self.box / "tmp" / f"{entry['job_id']}.withdrawn.md")
+            # Claim-time checks hold unverified jobs without redispatching them.
+            if job_id not in active:
+                self._withdraw(entry["job_id"])
         if finished := entries.keys() - active:
             for job_id in finished:
                 del entries[job_id]
@@ -649,7 +709,15 @@ class Pilot:
                       and (j.candidate_id, j.version, j.kind, j.prompt) in live for j in snapshot)
         inactive = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in rows)
         ready = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in verified)
-        text = [MARKER, "# 今日（試作）", "", "許可済みの資料のみ。今の取得範囲を確認できない候補は保留します。", ""]
+        text = [MARKER, "# 今日（実地試験）", "", "許可済みの資料のみ。今の取得範囲を確認できない候補は保留します。", ""]
+        if self.cfg.get("copilot_dispatch") is not True:
+            text += ["Copilot への自動受け渡し: 停止中", ""]
+        failures = [(job, reason) for job, reason in state.stops().items() if reason != "operator_cancelled"]
+        if failures:
+            text += ["", f"## 要確認の実行（{len(failures)} 件）"]
+            for job, reason in failures[-RESULT_LIMIT:]:
+                label = "実行の有無を確認できないため自動再送なし" if reason == "execution_unknown" else "再試行の上限に到達"
+                text += [f"- `{job}`: {label}"]
         if self.cfg.get("ui_approve") is True:
             # Only structured properties are accepted; a string in the visible prompt/note body
             # can never serve as a request. The button changes only tracked metadata.
@@ -693,6 +761,15 @@ class Pilot:
         path = ob.root(ob.read(self.hub / ob.CONFIG)) / NOTE
         if path.resolve() != path or path.is_symlink():
             raise ValueError("managed note may not be a symlink")
+        legacy = path.with_name(LEGACY_NOTE)
+        # Never read or copy old OK controls. Keep links working via a redirect
+        # only for a known-managed regular file, never for a user's own note.
+        old = None
+        if legacy.is_file() and legacy.resolve() == legacy and not legacy.is_symlink():
+            try:
+                old = bounded_text(legacy)
+            except (OSError, ValueError):
+                pass  # Unreadable or oversized user notes do not block the new note.
         before = bounded_text(path) if path.exists() else None
         if before is not None and not managed_note(before):
             raise ValueError("existing unmanaged note was not overwritten")
@@ -719,10 +796,51 @@ class Pilot:
             raise ValueError("rendered note exceeds pilot size limit")
         if (bounded_text(path) if path.exists() else None) != before:
             raise ValueError("The note changed while reading; retry on the next cycle")
-        if text == before:
-            return {"state": "unchanged", "note": NOTE}
-        intake._atomic_write(path, text.encode("utf-8"))
-        return {"state": "rendered", "note": NOTE}
+        if text != before:
+            intake._atomic_write(path, text.encode("utf-8"))
+        if old is not None and managed_note(old) and bounded_text(legacy) == old:
+            stub = f"{MARKER}\n[[{Path(NOTE).stem}|今日（実地試験）]] に移動しました。\n"
+            if old != stub:
+                intake._atomic_write(legacy, stub.encode("utf-8"))
+        return {"state": "unchanged" if text == before else "rendered", "note": NOTE}
+
+
+def may_claim(box, box_id, now):
+    """Read-only claim guard. Unavailable config/evidence holds only Today's own jobs."""
+    try:
+        p = Pilot(box.absolute().parent, datetime.fromtimestamp(now, timezone.utc))
+        if p.box.resolve() != box.resolve() or p.cfg.get("copilot_dispatch") is not True or not p._intake_ready():
+            return False
+        ledger = p._ledger()
+        if box_id.startswith("today-cand-"):
+            entry = ledger["batch"]
+            batch = read_json(p.pending)
+            return (p.cfg.get("prepare_candidates") is True and bool(batch and entry)
+                    and entry["job_id"] == box_id and entry["batch_id"] == batch["batch_id"]
+                    and fresh_timestamp(batch.get("prepared_at"), p.now, BATCH_TTL)
+                    and p._catalog().get("collected_batch") != batch["batch_id"]
+                    and p._matches(candidates.revisions(batch["snapshot"]), p._current()))
+        match = re.fullmatch(r"today-job-([0-9a-f]{32})(?:-[23])?", box_id)
+        if match is None:
+            return False
+        job_id = match[1]
+        entry = ledger["jobs"].get(job_id)
+        if not entry or entry["job_id"] != box_id or not p.db.is_file():
+            return False
+        job = p.state().get(job_id)
+        if job.status not in ("queued", "running"):
+            return False
+        row = p._row(job.candidate_id)
+        if (job.version, job.kind, job.prompt) != (row["version"], row["kind"], row["prompt"]):
+            return False
+        proof = p._read_evidence().get("candidates", {}).get(job.candidate_id, {})
+        return (proof.get("auto") is not True and proof.get("coverage_complete") is True
+                and proof.get("version") == job.version and proof.get("kind") == job.kind
+                and fresh_timestamp(proof.get("checked_at"), p.now)
+                and proof.get("done") is not True and not (job.kind == "reply" and proof.get("replied") is True)
+                and p._matches(row["source_revisions"], p._current()))
+    except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return False
 
 
 def split_control(text):
@@ -753,7 +871,7 @@ def control_values(text):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Goalie Today: local and opt-in pilot")
+    parser = argparse.ArgumentParser(description="Goalie Today: field trial / 今日（実地試験）")
     parser.add_argument("--dir", required=True, type=Path)
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("sync", "prepare", "model-prompt", "render", "write-note", "list", "list-jobs"):
@@ -764,6 +882,11 @@ def main(argv=None):
         command = actions.add_parser(action)
         command.add_argument("candidate")
         command.add_argument("version")
+    check = actions.add_parser("check-source", help="record a human check of the original conversation")
+    check.add_argument("candidate")
+    check.add_argument("version")
+    check.add_argument("--outcome", required=True, choices=("open", "replied", "done"))
+    actions.add_parser("cancel").add_argument("job")
     actions.add_parser("start").add_argument("job")
     actions.add_parser("done").add_argument("job")
     finish = actions.add_parser("finish")
@@ -775,7 +898,9 @@ def main(argv=None):
         actions = {"sync": p.sync, "prepare": p.prepare, "write-note": p.write_note, "list": lambda: [
                        {k: row[k] for k in ("candidate_id", "version", "kind", "title")}
                        for row in p._catalog()["rows"].values()],
-                   "list-jobs": lambda: [job_status(job) for job in p.state().jobs()],
+                   "list-jobs": p.list_jobs,
+                   "check-source": lambda: p.check_source(args.candidate, args.version, args.outcome),
+                   "cancel": lambda: p.cancel(args.job),
                    "collect": lambda: p.collect(bounded_text(args.report)),
                    "discard": lambda: p.discard(args.batch_id),
                    "approve": lambda: job_status(p.approve(args.candidate, args.version)),
@@ -790,13 +915,13 @@ def main(argv=None):
         else:
             print(json.dumps(actions[args.action](), ensure_ascii=False))
         return 0
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         print(f"today: {error}", file=sys.stderr)
         return 2
 
 
-def job_status(job):
-    return {"job_id": job.job_id, "status": job.status}
+def job_status(job, reason=None):
+    return {"job_id": job.job_id, "status": job.status, **({"reason": reason} if reason else {})}
 
 
 if __name__ == "__main__":
