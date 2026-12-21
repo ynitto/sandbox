@@ -59,6 +59,14 @@ class TableStructure:
     header_rows: list[int]  # indices into rows that are headers
 
 
+def header_row_indices(rows: list[BBox], headers: list[BBox]) -> list[int]:
+    """Indices of the (sorted) rows whose vertical center lies inside a header box."""
+    return [
+        i for i, row in enumerate(rows)
+        if any(h.y0 <= (row.y0 + row.y1) / 2 <= h.y1 for h in headers)
+    ]
+
+
 class TableTransformerExtractor:
     def __init__(self, device: str = "cpu", threshold: float = 0.9):
         self.device = device
@@ -141,7 +149,7 @@ class TableTransformerExtractor:
 
         rows: list[BBox] = []
         columns: list[BBox] = []
-        header_rows: list[int] = []
+        headers: list[BBox] = []
 
         for score, label, box in zip(
             results["scores"], results["labels"], results["boxes"]
@@ -157,13 +165,14 @@ class TableTransformerExtractor:
             elif lbl == "table column":
                 columns.append(bbox)
             elif lbl == "table column header":
-                # column header spans all columns; mark the y-range as header
-                header_rows.append(len(rows))  # approximate
+                headers.append(bbox)
 
         rows.sort(key=lambda b: b.y0)
         columns.sort(key=lambda b: b.x0)
 
-        return TableStructure(rows=rows, columns=columns, header_rows=header_rows)
+        return TableStructure(
+            rows=rows, columns=columns, header_rows=header_row_indices(rows, headers)
+        )
 
     def extract_cell_text(
         self,

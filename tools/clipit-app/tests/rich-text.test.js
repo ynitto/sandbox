@@ -88,6 +88,21 @@ test("HTML table conversion accepts a fractional colspan as an integer", () => {
     "| a |  | b |\n| --- | --- | --- |");
 });
 
+test("HTML cells below a rowspan stay in their own columns", () => {
+  for (const [source, expected] of [
+    ['<tr><th>地域</th><th>担当</th><th>金額</th></tr><tr><td rowspan="2">東</td><td>山田</td><td>100</td></tr><tr><td>佐藤</td><td>200</td></tr><tr><td>西</td><td>鈴木</td><td>300</td></tr>',
+      "| 地域 | 担当 | 金額 |\n| --- | --- | --- |\n| 東 | 山田 | 100 |\n|  | 佐藤 | 200 |\n| 西 | 鈴木 | 300 |"],
+    // Together with colspan, in the middle and at the end of a row.
+    ['<tr><td>a</td><td rowspan="2" colspan="2">b</td><td>c</td></tr><tr><td>d</td><td>e</td></tr>',
+      "| a | b |  | c |\n| --- | --- | --- | --- |\n| d |  |  | e |"],
+    ['<tr><td>a</td><td rowspan="3">b</td></tr><tr><td>c</td></tr><tr><td>d</td></tr>',
+      "| a | b |\n| --- | --- |\n| c |  |\n| d |  |"],
+    // A span ends with its row group; 0 means "to the end of the group".
+    ['<thead><tr><th rowspan="9">x</th><th>y</th></tr></thead><tbody><tr><td rowspan="0">1</td><td>2</td></tr><tr><td>3</td></tr></tbody><tbody><tr><td>4</td><td>5</td></tr></tbody>',
+      "| x | y |\n| --- | --- |\n| 1 | 2 |\n|  | 3 |\n| 4 | 5 |"],
+  ]) assert.equal(markdown(`<table>${source}</table>`), expected, source);
+});
+
 test("long unmatched input is converted quickly", () => {
   const started = Date.now();
   for (const text of ["**a ".repeat(20_000), "- a\n".repeat(20_000), "[".repeat(20_000), "|a".repeat(20_000), "a|b\n".repeat(20_000),

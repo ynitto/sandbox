@@ -90,23 +90,46 @@
     return items.join("\n");
   }
 
+  // Each row with the number of rows from it to the end of its group, where a rowspan stops.
   function rowsOf(node) {
+    let left = children(node).filter((child) => tagOf(child) === "TR").length;
     return children(node).flatMap((child) => {
       const tag = tagOf(child);
-      return tag === "TR" ? [child] : ["THEAD", "TBODY", "TFOOT"].includes(tag) ? rowsOf(child) : [];
+      return tag === "TR" ? [{ row: child, left: left-- }] : ["THEAD", "TBODY", "TFOOT"].includes(tag) ? rowsOf(child) : [];
     });
   }
 
+  function tableCell(cell) {
+    const text = blocks(cell, { bold: tagOf(cell) === "TH" }).join("\n").replaceAll("|", "\\|").replace(/\n+/g, "<br>");
+    const span = Math.min(100, Math.max(1, Number.parseInt(cell.getAttribute("colspan"), 10) || 1));
+    // 0 means "to the end of the row group"; anything unreadable is one row.
+    const rowspan = Number.parseInt(cell.getAttribute("rowspan"), 10);
+    return { text, span, rowspan: rowspan >= 0 ? rowspan : 1 };
+  }
+
   function table(node) {
-    const cells = rowsOf(node).map((row) => children(row).filter((cell) => ["TD", "TH"].includes(tagOf(cell))));
-    const width = Math.max(0, ...cells.map((row) => row.length));
+    const cells = rowsOf(node).map(({ row, left }) =>
+      ({ left, row: children(row).filter((cell) => ["TD", "TH"].includes(tagOf(cell))) }));
+    const width = Math.max(0, ...cells.map(({ row }) => row.length));
     // A single column is page layout, not data.
-    if (width < 2) return cells.flat().flatMap(blocks).join("\n\n");
-    const rows = cells.filter((row) => row.length).map((row) => row.flatMap((cell) => {
-      const text = blocks(cell, { bold: tagOf(cell) === "TH" }).join("\n").replaceAll("|", "\\|").replace(/\n+/g, "<br>");
-      const span = Math.min(100, Math.max(1, Number.parseInt(cell.getAttribute("colspan"), 10) || 1));
-      return [text, ...Array(span - 1).fill("")];
-    }));
+    if (width < 2) return cells.flatMap(({ row }) => row).flatMap(blocks).join("\n\n");
+    // Rows that a cell above still covers, by column. A covered place is left empty, as with colspan.
+    let covered = [];
+    const rows = cells.map(({ row, left }) => {
+      const line = [];
+      const below = covered.map((count) => count - 1);
+      const skipCovered = () => { while (covered[line.length] > 0) line.push(""); };
+      for (const cell of row) {
+        skipCovered();
+        const { text, span, rowspan } = tableCell(cell);
+        for (let index = 0; index < span; index++) {
+          below[line.length] = Math.min(left, rowspan || left) - 1;
+          line.push(index ? "" : text);
+        }
+      }
+      covered = below;
+      return line;
+    }).filter((row) => row.length);
     const columns = Math.max(...rows.map((row) => row.length));
     const line = (row) => "| " + Array.from({ length: columns }, (_, index) => row[index] ?? "").join(" | ") + " |";
     return [line(rows[0]), line(Array(columns).fill("---")), ...rows.slice(1).map(line)].join("\n");
