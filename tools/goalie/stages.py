@@ -237,11 +237,7 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
     today = config.get("today_pilot")
     if isinstance(today, dict) and today.get("enabled") is True and today.get("private_hub") is True:
         sync = ["goalie", "today", "--dir", d, "sync"]
-        commands = [sync]
-        if today.get("write_vault") is True:
-            # ノートの更新で受け付けた OK を、同じ回のうちに受け箱へ渡す。
-            commands += [["goalie", "today", "--dir", d, "write-note"], sync]
-        specs.append(("today_pilot", "today_pilot", commands, rules.get("today_pilot") or {"every_min": 15}))
+        specs.append(("today_pilot", "today_pilot", [sync], rules.get("today_pilot") or {"every_min": 15}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:

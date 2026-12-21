@@ -58,7 +58,7 @@
         <mxCell id="inbox" value="&lt;b&gt;inbox/（&lt;Vault&gt;/inbox）&lt;/b&gt;&lt;br&gt;情報インテークの設定先" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="20" y="635" width="420" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="today-cmd" value="&lt;b&gt;today sync / write-note&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="today-cmd" value="&lt;b&gt;today sync&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="1410" y="390" width="350" height="72" as="geometry" />
         </mxCell>
         <mxCell id="today-ledger" value="&lt;b&gt;承認台帳 SQLite&lt;/b&gt;&lt;br&gt;.goalie/today-pilot/&lt;br&gt;承認した版・作業・結果" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="local">

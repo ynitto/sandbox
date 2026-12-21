@@ -79,7 +79,7 @@ BOXES = {
     "batch": ("goalie", "batch", "", 1150, 625, "program"),
     "intake": ("goalie", "intake", "", 985, 817, "program"),
     "harvest": ("goalie", "harvest", "", 1204, 817, "program"),
-    "today-sync": ("goalie", "today sync / write-note", "", 1423, 817, "program"),
+    "today-sync": ("goalie", "today sync", "", 1423, 817, "program"),
     "request": ("goalie", "request", "", 1423, 924, "program"),
     "job": ("goalie", "job / runner.py", "", 1325, 1040, "program"),
     "config": ("hub", ".goalie/config/goalie.json", "設定と実行タイミング", 1790, 640, "storage"),

@@ -6,7 +6,7 @@ model or the network, and never sends, commits, or publishes anything.
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 from functools import wraps
@@ -143,6 +143,18 @@ def locked(method):
         with runner.result_export_lock(pilot.path / ".pilot.lock", blocking=True):
             return method(pilot, *args, **kwargs)
     return call
+
+
+@dataclass(frozen=True)
+class NoteSnapshot:
+    base: Path
+    path: Path
+    before: str | None
+    bom: str
+    header: str
+    body: str
+    linebreak: str
+    region: tuple[int, int] | None
 
 
 class Pilot:
@@ -493,9 +505,17 @@ class Pilot:
     # ---- sync: hand work to the shared Copilot inbox and take results back
 
     @locked
-    def sync(self):
-        """One pass: candidates, source evidence, approved jobs, results. Safe to repeat."""
+    def sync(self, *, project=False):
+        """One scheduled pass: apply note actions, exchange work, then refresh the note."""
         self.cfg = self._config()
+        snapshot = self._open_note() if project and self.cfg.get("write_vault") is True else None
+        requests = self._apply_note_actions(snapshot) if snapshot else {}
+        result = self._exchange()
+        if snapshot:
+            result["vault"] = self._render_note(snapshot, requests)
+        return result
+
+    def _exchange(self):
         if not self._intake_ready():
             waiting = {"state": "intake_unavailable"}
             return {"candidates": waiting, "source_check": waiting, "jobs": [], "failed": []}
@@ -796,8 +816,13 @@ class Pilot:
 
     @locked
     def write_note(self):
+        """Compatibility: apply and project the note without exchanging jobs."""
         if self.cfg.get("write_vault") is not True:
             raise ValueError("Vault projection is disabled")
+        snapshot = self._open_note()
+        return self._render_note(snapshot, self._apply_note_actions(snapshot))
+
+    def _open_note(self):
         import obsidian_frontend as ob
         base = ob.root(ob.read(self.hub / ob.CONFIG))
         path = base / NOTE
@@ -806,11 +831,13 @@ class Pilot:
         before = bounded_text(path) if path.exists() else None
         seed = before if before is not None else ob.initial_home(base).decode("utf-8")
         bom, header, body, linebreak = read_home(seed)
-        region = managed_region(body)
+        return NoteSnapshot(base, path, before, bom, header, body, linebreak, managed_region(body))
+
+    def _apply_note_actions(self, snapshot):
         requests = {}
-        if before is not None and region is not None and self.cfg.get("ui_approve") is True:
-            controls = parse_controls(header)
-            checks, cancels = parse_request_controls(header)
+        if snapshot.before is not None and snapshot.region is not None and self.cfg.get("ui_approve") is True:
+            controls = parse_controls(snapshot.header)
+            checks, cancels = parse_request_controls(snapshot.header)
             # Validate and apply independent actions under the same lock used by
             # the CLI. Process cancellations and safety attestations before OKs.
             state = self.state() if controls or checks or cancels else None
@@ -844,15 +871,21 @@ class Pilot:
                     # cannot authorize a replacement and are dropped on the next pass.
                     if not self._known_change(row["source_revisions"], self._current()):
                         requests[ref] = version
-        text = merge_home(bom, header, body, linebreak, region, self._render(requests))
+        return requests
+
+    def _render_note(self, snapshot, requests):
+        import obsidian_frontend as ob
+        path, before = snapshot.path, snapshot.before
+        text = merge_home(snapshot.bom, snapshot.header, snapshot.body, snapshot.linebreak,
+                          snapshot.region, self._render(requests))
         if len(text.encode()) > MAX_BYTES:
             raise ValueError("rendered note exceeds Today size limit")
         if (bounded_text(path) if path.exists() else None) != before:
             raise ValueError("The note changed while reading; retry on the next cycle")
         if text != before:
             intake._atomic_write(path, text.encode("utf-8"))
-        ob.redirect_stock_home(base)
-        self._redirect_old_notes(base)
+        ob.redirect_stock_home(snapshot.base)
+        self._redirect_old_notes(snapshot.base)
         return {"state": "unchanged" if text == before else "rendered", "note": NOTE}
 
     @staticmethod
@@ -1052,7 +1085,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Goalie: 今日")
     parser.add_argument("--dir", required=True, type=Path)
     actions = parser.add_subparsers(dest="action", required=True)
-    for action in ("sync", "prepare", "model-prompt", "render", "write-note", "list", "list-jobs"):
+    actions.add_parser("sync", help="ノート操作の反映・依頼の受け渡し・ノート更新")
+    actions.add_parser("write-note", help="互換用。ノートだけを更新し、受け渡しは行わない")
+    for action in ("prepare", "model-prompt", "render", "list", "list-jobs"):
         actions.add_parser(action)
     actions.add_parser("collect").add_argument("report", type=Path)
     actions.add_parser("discard").add_argument("batch_id")
@@ -1073,7 +1108,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         p = Pilot(args.dir)
-        actions = {"sync": p.sync, "prepare": p.prepare, "write-note": p.write_note, "list": lambda: [
+        actions = {"sync": lambda: p.sync(project=True), "prepare": p.prepare, "write-note": p.write_note, "list": lambda: [
                        {k: row[k] for k in ("candidate_id", "version", "kind", "title")}
                        for row in p._catalog()["rows"].values()],
                    "list-jobs": p.list_jobs,

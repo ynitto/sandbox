@@ -73,7 +73,7 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'threads': ('vault', 'threads/ スレッドノート', '人: ### 人 の発言・submit_seq\ngoalie: status・handled_seq・返信の追記', 70, 1055, 'storage'),
  'feed': ('vault', 'feed/ フィードノート', 'goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る・見送る', 70, 1170, 'storage'),
  'inbox': ('vault', 'inbox/（<Vault>/inbox）', '情報インテークの設定先', 70, 1285, 'storage'),
- 'today-cmd': ('goalie', 'today sync / write-note', '', 2060, 875, 'program'),
+ 'today-cmd': ('goalie', 'today sync', '', 2060, 875, 'program'),
  'today-ledger': ('local', '承認台帳 SQLite', '.goalie/today-pilot/\n承認した版・作業・結果', 2060, 1550, 'storage'),
  'config': ('hub', '設定（人とウィザードが書く）', 'config/goalie.json: run・取り込み・today・番\nobsidian.json・intake.json\npolicy.json・setup-state.json', 680, 1140, 'storage'),
  'ledger': ('hub', '台帳（goalie だけが書く）', 'state・仕事・採否台帳・提案キュー\nフィード・既読・取り込みの位置\n実行の記録（schedule・batch）', 1145, 1140, 'storage'),

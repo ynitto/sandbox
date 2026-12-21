@@ -8,6 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) — vers
 ## [Unreleased]
 ### Goalie: 「今日」の提案と承認を整備
 
+- 「今日」の定期処理は `goalie today sync` 一回で、ノートの操作受付、依頼の受け渡し、結果反映を行う。
 - 元資料の確認と承認済み依頼の取り消しを共通の `goalie request` に分離する。旧コマンドは互換用に残す。
 
 - ホームと調査・返信の候補、承認、結果を `agent/today.md` にまとめ、ウィザードと構成図を更新する。旧管理ノートのリンクは残し、旧ノートの OK は引き継がない。

@@ -997,10 +997,45 @@ class TodayPilot(unittest.TestCase):
         self.assertNotIn("OK（表示した案を依頼）", text)
         self.assertNotIn("未対応を確認", text)
 
-    def test_stage_syncs_before_and_after_the_note(self):
+    def test_single_scheduled_sync_applies_ok_dispatches_and_refreshes(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        self.proof(row)
+        first = self.p.sync(project=True)
+        self.assertEqual(first["vault"]["state"], "rendered")
+        self.assertFalse(self.waiting())
+        self.add_note_control(f'today_ok_{row["candidate_id"][6:]}: "{row["version"]}"')
+        with patch.object(self.p, "_sync_candidates", wraps=self.p._sync_candidates) as classifier:
+            report = self.p.sync(project=True)
+        classifier.assert_called_once()
+        [job] = self.p.state().jobs()
+        self.assertEqual(report["jobs"], [{"job_id": job.job_id, "state": "submitted"}])
+        self.assertEqual(report["vault"]["state"], "rendered")
+        self.assertIn("取り消す", self.note.read_text(encoding="utf-8"))
+        [box_id] = self.waiting()
+        self.respond(box_id, "ダミーの結果")
+        report = self.p.sync(project=True)
+        self.assertEqual(report["jobs"], [{"job_id": job.job_id, "state": "published"}])
+        self.assertIn("ダミーの結果", self.note.read_text(encoding="utf-8"))
+
+    def test_single_scheduled_sync_reads_cancel_before_forwarding(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        self.proof(row)
+        job = self.p.approve(row["candidate_id"], row["version"])
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        self.add_note_control(f'today_cancel_{job.job_id}: "{job.job_id}"')
+        self.assertEqual(self.p.sync(project=True)["jobs"], [])
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+        self.assertFalse(self.waiting())
+
+    def test_stage_uses_single_sync_command(self):
         def commands():
             return [argv[-1] for spec in stages.slow_stages(self.hub, self.config) for argv in spec[2]]
-        self.assertEqual(commands(), ["sync", "write-note", "sync"])
+        self.assertEqual(commands(), ["sync"])
         self.config["today_pilot"]["write_vault"] = False
         self.assertEqual(commands(), ["sync"])
         self.config["today_pilot"]["private_hub"] = False
