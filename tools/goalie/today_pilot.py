@@ -35,6 +35,11 @@ SECTION = "<!-- goalie-today: begin -->"
 END_SECTION = "<!-- goalie-today: end -->"
 MARKER = "<!-- goalie-today-pilot: managed-v1 -->"
 CONTROL = re.compile(r'today_ok_([0-9a-f]{32}):[ \t]*["\']?([0-9a-f]{64})["\']?[ \t]*\Z')
+CHECK_CONTROL = re.compile(
+    r"""today_check_([0-9a-f]{32}):[ \t]*["']?([0-9a-f]{64}):([0-9]{1,12}):(open|replied|done)["']?[ \t]*\Z""")
+CANCEL_CONTROL = re.compile(
+    r"""today_cancel_([0-9a-f]{32}):[ \t]*["']?([0-9a-f]{32})["']?[ \t]*\Z""")
+UI_PROPERTY = re.compile(r"^(?:today_(?:ok|check|cancel)_[0-9a-f]{32}|goalie_today_pilot)[ \t]*:")
 FRESH = timedelta(minutes=20)
 BATCH_TTL = timedelta(hours=1)
 SAFE_REF = re.compile(r"today-[0-9a-f]{32}\Z")
@@ -436,6 +441,9 @@ class Pilot:
     @locked
     def check_source(self, ref, version, outcome):
         """Record an operator's check of the original conversation, not the local mirror."""
+        return self._check_source(ref, version, outcome, self.now)
+
+    def _check_source(self, ref, version, outcome, checked_at):
         row = self._row(ref)
         if row["version"] != version or not self._matches(row["source_revisions"], self._current()):
             raise ValueError("source or displayed version changed")
@@ -445,10 +453,16 @@ class Pilot:
             raise ValueError("invalid source outcome")
         before = proofs.get(ref, {})
         if before.get("version") == version:
+            try:
+                earlier = datetime.fromisoformat(before["checked_at"])
+            except (TypeError, KeyError, ValueError):
+                earlier = None
+            if earlier and earlier.tzinfo is not None and earlier > checked_at:
+                raise ValueError("newer source evidence already exists")
             if (before.get("done") is True and outcome != "done"
                     or before.get("replied") is True and outcome == "open"):
                 raise ValueError("cannot reopen already handled evidence at the same version")
-        proofs[ref] = {"version": version, "kind": row["kind"], "checked_at": self.now.isoformat(),
+        proofs[ref] = {"version": version, "kind": row["kind"], "checked_at": checked_at.isoformat(),
                        "coverage_complete": True, "done": outcome == "done", "replied": outcome == "replied"}
         write_json(self.evidence, record)
         self._refresh(self.state(), row, record=record)
@@ -456,6 +470,9 @@ class Pilot:
 
     @locked
     def cancel(self, job_id):
+        return self._cancel(job_id)
+
+    def _cancel(self, job_id):
         job = self.state().stop(job_id, "operator_cancelled")
         entry = self._ledger()["jobs"].get(job_id)
         if entry:
@@ -701,6 +718,8 @@ class Pilot:
         rows = [r for r in cat["rows"].values() if (r["candidate_id"], r["version"]) not in dismissed]
         verified = [r for r in rows if self._refresh(state, r, now, evidence)]
         snapshot = state.jobs()
+        visible_by_id = {r["candidate_id"]: r for r in rows}
+        active = [j for j in snapshot if j.status in ("queued", "running")]
         jobs = {(j.candidate_id, j.version): j.status for j in snapshot}
         offers = [r for r in verified if (r["candidate_id"], r["version"]) not in jobs]
         live = {(r["candidate_id"], r["version"], r["kind"], r["prompt"]) for r in verified}
@@ -736,16 +755,37 @@ class Pilot:
         allowed_hosts = {h.lower() for h in link_hosts if isinstance(h, str)} if isinstance(link_hosts, list) else set()
         for row in offers[:OFFER_LIMIT]:
             text += ["", candidates.render_preview([row])]
-            links = [source_url(now[ref].get("url"), allowed_hosts) for ref in row["source_ids"]]
-            if urls := [f"<{url}>" for url in dict.fromkeys(links) if url]:
-                text += ["根拠: " + " ・ ".join(urls)]
+            text += source_lines(row, now, allowed_hosts, "根拠")
             ref, version = row["candidate_id"], row["version"]
             text += ["", f"受付用ID: `{ref}` ／ 表示版: `{version}`"]
             if self.cfg.get("ui_approve") is True:
-                text += ["", "```meta-bind-button", "label: OK（表示した案を依頼）",
-                         "style: primary", "actions:", "  - type: updateMetadata",
-                         f"    bindTarget: today_ok_{ref[6:]}", "    evaluate: false",
-                         f'    value: "{version}"', "```", ""]
+                text += metadata_button("OK（表示した案を依頼）", f"today_ok_{ref[6:]}", version, style="primary")
+        if self.cfg.get("ui_approve") is True:
+            needs_check = [r for r in rows if r not in verified
+                           and jobs.get((r["candidate_id"], r["version"])) not in TERMINAL
+                           and not handled_for_kind(r, evidence)
+                           and self._matches(r["source_revisions"], now)]
+            if needs_check:
+                text += ["", "## 元の会話を確認", "", "元の会話を確認してから押してください。次の同期で反映され、未対応の候補に OK が出ます。"]
+            # A click buffered while Obsidian is offline cannot manufacture fresh
+            # evidence: the button's rendering time is the oldest possible check.
+            issued = int(self.now.timestamp()) // 60 * 60
+            for row in needs_check[:OFFER_LIMIT]:
+                ref, version = row["candidate_id"], row["version"]
+                text += ["", "### " + candidates._markdown(row["title"])]
+                text += source_lines(row, now, allowed_hosts, "元の会話", identify_unlinked=True)
+                for outcome, label in (("open", "未対応を確認"), ("replied", "返信済み"), ("done", "対応済み")):
+                    text += metadata_button(label, f"today_check_{ref[6:]}", f"{version}:{issued}:{outcome}")
+            if len(needs_check) > OFFER_LIMIT:
+                text += ["", f"ほか {len(needs_check) - OFFER_LIMIT} 件（CLIの一覧を参照）"]
+            if active:
+                text += ["", "## 受付済みの依頼"]
+            for job in active[:OFFER_LIMIT]:
+                title = (visible_by_id.get(job.candidate_id) or {}).get("title", job.job_id)
+                text += ["", "### " + candidates._markdown(title)]
+                text += metadata_button("取り消す", f"today_cancel_{job.job_id}", job.job_id)
+            if len(active) > OFFER_LIMIT:
+                text += ["", f"ほか {len(active) - OFFER_LIMIT} 件（CLIの一覧を参照）"]
         if results:
             text += ["", "## 確認待ちの結果"]
         for job in results[:RESULT_LIMIT]:
@@ -770,11 +810,30 @@ class Pilot:
         requests = {}
         if before is not None and region is not None and self.cfg.get("ui_approve") is True:
             controls = parse_controls(header)
-            catalog = self._catalog()["rows"] if controls else {}
-            dismissed = self.state().dismissed() if controls else set()
-            for ref, version in controls.items():
+            checks, cancels = parse_request_controls(header)
+            # Validate and apply independent actions under the same lock used by
+            # the CLI. Process cancellations and safety attestations before OKs.
+            state = self.state() if controls or checks or cancels else None
+            dismissed = state.dismissed() if state is not None else set()
+            catalog = self._catalog()["rows"] if controls or checks else {}
+            for job_id in cancels:
+                try:
+                    self._cancel(job_id)
+                except ValueError:
+                    continue
+            for ref, (version, issued, outcome) in checks.items():
                 row = catalog.get(ref)
                 if not row or row["version"] != version or (ref, version) in dismissed:
+                    continue
+                try:
+                    stamp = datetime.fromtimestamp(issued, timezone.utc)
+                    if fresh_timestamp(stamp.isoformat(), self.now):
+                        self._check_source(ref, version, outcome, stamp)
+                except (ValueError, OverflowError, OSError):
+                    continue
+            for ref, version in controls.items():
+                row = catalog.get(ref)
+                if ref in checks or not row or row["version"] != version or (ref, version) in dismissed:
                     continue
                 try:
                     self._approve(ref, version)
@@ -851,7 +910,7 @@ def merge_home(bom, header, body, newline, region, rendered):
     # Remove reserved controls even on first migration, but only consume them
     # on future renders of this canonical file, never from a legacy note.
     kept = "".join(line for line in header.splitlines(keepends=True)
-                   if not re.match(r"^(?:today_ok_[0-9a-f]{32}|goalie_today_pilot)[ \t]*:", line))
+                   if not UI_PROPERTY.match(line))
     generated_header, content = split_control(rendered)
     if generated_header:
         kept += generated_header.replace("\n", newline) + newline
@@ -911,6 +970,51 @@ def may_claim(box, box_id, now):
                 and p._matches(row["source_revisions"], p._current()))
     except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError, KeyError, RecursionError):
         return False
+
+
+def handled_for_kind(row, evidence):
+    proof = evidence.get("candidates", {}).get(row["candidate_id"], {})
+    return (proof.get("version") == row["version"] and proof.get("auto") is not True
+            and (proof.get("done") is True or (row["kind"] == "reply" and proof.get("replied") is True)))
+
+
+def source_lines(row, sources, allowed_hosts, label, *, identify_unlinked=False):
+    values = []
+    for ref in row["source_ids"]:
+        item = sources[ref]
+        url = source_url(item.get("url"), allowed_hosts)
+        if url:
+            values.append(f"<{url}>")
+        elif identify_unlinked:
+            origin = f"{item.get('source', '')}: {item.get('external_id', '')}"
+            values.append(candidates._markdown(re.sub(r"[\r\n]+", " ", origin))[:180])
+    return [label + ": " + " ・ ".join(dict.fromkeys(values))] if values else []
+
+
+def metadata_button(label, key, value, *, style="default"):
+    return ["", "```meta-bind-button", f"label: {label}", f"style: {style}", "actions:",
+            "  - type: updateMetadata", f"    bindTarget: {key}", "    evaluate: false",
+            f'    value: "{value}"', "```", ""]
+
+
+def parse_request_controls(header):
+    checks, cancels = {}, set()
+    for line in header.splitlines():
+        if match := CHECK_CONTROL.fullmatch(line):
+            slug, version, issued, outcome = match.groups()
+            ref = "today-" + slug
+            if ref in checks:
+                raise ValueError("duplicate source confirmation control")
+            checks[ref] = (version, int(issued), outcome)
+        if match := CANCEL_CONTROL.fullmatch(line):
+            key, value = match.groups()
+            if key != value:
+                continue
+            if key in cancels:
+                raise ValueError("duplicate cancellation control")
+            cancels.add(key)
+    return checks, cancels
+
 
 
 def split_control(text):

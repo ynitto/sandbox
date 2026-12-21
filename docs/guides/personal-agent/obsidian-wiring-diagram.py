@@ -97,7 +97,7 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'cycle': ('goalie', 'cycle', '', 1400, 705, 'program'),
  'vault-export': ('goalie', 'vault export', '', 2120, 705, 'program'),
  'job-stage': ('goalie', 'job route-sync / export-results', 'job detect-stuck', 1760, 705, 'program'),
- 'request-check': ('goalie', 'request check-source / cancel', '', 1260, 545, 'program')}
+ 'request-check': ('goalie', 'request', '', 1260, 545, 'program')}
 
 # id, source, target, kind, label, points, label_pos, bidirectional
 EDGES = [
@@ -111,7 +111,7 @@ EDGES = [
  ('r-cycle','proposals','cycle','call','',[(1350,741),(1400,741)],None,False),
  ('r-job','cycle','job-stage','call','',[(1710,741),(1760,741)],None,False),
  ('r-export','job-stage','vault-export','call','',[(2070,741),(2120,741)],None,False),
- ('operator-check','person','request-check','person','元スレッドを確認',[(490,184),(535,184),(535,300),(1720,300),(1720,509),(1670,509),(1670,545)],(1080,300),False),
+ ('operator-check','person','request-check','person','',[(490,184),(535,184),(535,300),(1720,300),(1720,509),(1670,509),(1670,545)],(1080,300),False),
  ('v-vault','vault-stage','today','file','ノート・操作',[(680,741),(490,741)],(593,741),True),
  ('b-intake','batch','intake','call','',[(1200,910),(1250,910)],None,False),
  ('b-harvest','batch','harvest','call','',[(1170,860),(1170,817),(1780,817),(1780,875)],None,False),

@@ -1665,7 +1665,7 @@ class Wizard:
         self.note("「今日」を使います。Vault の agent/today.md を更新します。実機確認はこれからです。")
         self.note("Copilot への自動受け渡しは別設定です。送ってよい取得元と Copilot の実行先を確認してから、"
                   "today_pilot.sources を絞り、today_pilot.copilot_dispatch を true にしてください。")
-        self.note("候補ごとに元の会話を goalie request check-source で確認してから、ノートの OK で依頼します。送信・コミットは本人のみです。")
+        self.note("元の会話を確認したら、Meta Bind が有効なノートで確認を記録してから OK を押します。取り消しもノートでできます。送信・コミットは本人のみです。")
         self.note("private_hub はハブを他人と共有していないという宣言です。共有しているハブでは止めてください。")
         self.note(f"全体を止めるときは、確認画面の {item('today')} で 0 を選ぶか、{path} の today_pilot.enabled を false にします。"
                   "Copilot だけ止めるには copilot_dispatch を false にします。未取得の依頼は保留され、着手済みの処理は止まりません。")

@@ -80,7 +80,7 @@ BOXES = {
     "intake": ("goalie", "intake", "", 985, 817, "program"),
     "harvest": ("goalie", "harvest", "", 1204, 817, "program"),
     "today-sync": ("goalie", "today sync / write-note", "", 1423, 817, "program"),
-    "request": ("goalie", "request check-source / cancel", "", 995, 1040, "program"),
+    "request": ("goalie", "request", "", 995, 1040, "program"),
     "job": ("goalie", "job / runner.py", "", 1325, 1040, "program"),
     "config": ("hub", ".goalie/config/goalie.json", "設定と実行タイミング", 1790, 640, "storage"),
     "ledger": ("hub", ".goalie/", "フィード・採否・処理の記録", 1790, 775, "storage"),
@@ -90,7 +90,7 @@ BOXES = {
     "session": ("local", "Copilot 作業先", "", 1325, 1330, "program"),
     "artifacts": ("local", "成果物フォルダ", "C:/work/artifacts", 2030, 1185, "storage"),
     "exports": ("local", "Teams・メールの書き出し", "許可済みの生データ（読むだけ）", 105, 1330, "storage"),
-    "operator": ("local", "本人（CLI）", "", 985, 1330, "program"),
+    "operator": ("local", "本人", "", 985, 1330, "program"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 645, 1330, "program"),
     "gitlab-box": ("gitlab", "Issue・MR・CI", "開発成果（別経路）", 1790, 1535, "storage"),
 }

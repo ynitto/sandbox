@@ -303,7 +303,7 @@ class TodayPilot(unittest.TestCase):
         self.p.write_note()
         [job] = self.p.state().jobs()
         self.assertEqual(job.prompt, row["prompt"])
-        self.assertNotIn("bindTarget:", self.note.read_text(encoding="utf-8"))
+        self.assertNotIn(f"bindTarget: today_ok_{slug}", self.note.read_text(encoding="utf-8"))
 
     def test_cycle10_cli_end_to_end_with_dummy_classifier_and_worker(self):
         self.config["today_pilot"]["link_hosts"] = ["teams.example"]
@@ -925,6 +925,77 @@ class TodayPilot(unittest.TestCase):
         self.assertIs(request_ops.select_route((route,), "cancel", ref), route)
         with self.assertRaisesRegex(ValueError, "一意"):
             request_ops.select_route((route, route), "cancel", ref)
+
+    def add_note_control(self, *lines):
+        note = self.note.read_text(encoding="utf-8")
+        updated = note.replace("---\n", "---\n" + "\n".join(lines) + "\n", 1)
+        self.note.write_text(updated, encoding="utf-8")
+
+    def test_note_source_button_then_distinct_ok_and_cancel(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        ref, version = row["candidate_id"], row["version"]
+        slug = ref[6:]
+        issued = int(NOW.timestamp())
+        text = self.note.read_text(encoding="utf-8")
+        self.assertIn("未対応を確認", text)
+        self.assertNotIn("OK（表示した案を依頼）", text)
+        self.add_note_control(f'today_check_{slug}: "{version}:{issued}:open"',
+                              f'today_ok_{slug}: "{version}"')
+        later = tp.Pilot(self.hub, NOW + timedelta(minutes=5))
+        later.write_note()
+        proof = tp.read_json(self.p.evidence)["candidates"][ref]
+        self.assertEqual(proof["checked_at"], NOW.isoformat())
+        self.assertFalse(self.p.state().jobs())  # Check never doubles as approval.
+        text = self.note.read_text(encoding="utf-8")
+        self.assertIn("OK（表示した案を依頼）", text)
+        self.assertNotIn(f'today_check_{slug}:', text)
+        self.add_note_control(f'today_ok_{slug}: "{version}"')
+        later.write_note()
+        [job] = later.state().jobs()
+        self.assertEqual(job.prompt, row["prompt"])
+        later.sync()
+        self.assertTrue(self.waiting())
+        later.write_note()
+        self.assertIn("取り消す", self.note.read_text(encoding="utf-8"))
+        self.add_note_control(f'today_cancel_{job.job_id}: "{job.job_id}"')
+        later.write_note()
+        self.assertFalse(self.waiting())
+        self.assertEqual(later.state().get(job.job_id).status, "cancelled")
+        self.assertNotIn(f'today_cancel_{job.job_id}:', self.note.read_text(encoding="utf-8"))
+
+    def test_offline_source_control_expires_and_legacy_or_body_text_is_not_adopted(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        slug, version = row["candidate_id"][6:], row["version"]
+        control = f'today_check_{slug}: "{version}:{int(NOW.timestamp())}:open"'
+        with self.note.open("a", encoding="utf-8") as stream:
+            stream.write("\n" + control + "\n")
+        self.p.write_note()
+        self.assertFalse(self.p.evidence.exists())
+        self.add_note_control(control)
+        late = tp.Pilot(self.hub, NOW + timedelta(minutes=21))
+        late.write_note()
+        self.assertFalse(self.p.evidence.exists())
+        self.assertNotIn("OK（表示した案を依頼）", self.note.read_text(encoding="utf-8"))
+
+    def test_reply_already_sent_button_does_not_show_approval(self):
+        row = self.candidate(kind="reply")
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        slug, version = row["candidate_id"][6:], row["version"]
+        self.add_note_control(f'today_check_{slug}: "{version}:{int(NOW.timestamp())}:replied"')
+        self.p.write_note()
+        self.assertTrue(tp.read_json(self.p.evidence)["candidates"][row["candidate_id"]]["replied"])
+        text = self.note.read_text(encoding="utf-8")
+        self.assertNotIn("OK（表示した案を依頼）", text)
+        self.assertNotIn("未対応を確認", text)
 
     def test_stage_syncs_before_and_after_the_note(self):
         def commands():
