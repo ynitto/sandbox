@@ -11,23 +11,20 @@ from pathlib import Path
 
 OUTPUT_DIR = Path(__file__).resolve().parent
 
-W, H = 3150, 1450
 BOX_W, BOX_H = 320, 86
 REG = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
 PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
-AUTONOMOUS = {"dagu", "copilot"}
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-19T22:00:00+09:00"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ）。
 EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 3150, 1980
-AUTONOMOUS = {'copilot', 'dagu'}
+AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
 MODIFIED = '2026-12-21T23:00:00+09:00'
 
 GROUPS = {'ms365': ('MS365内', (560, 95, 2560, 150), '#eef6fc', '#7aa7c7'),
@@ -38,7 +35,8 @@ GROUPS = {'ms365': ('MS365内', (560, 95, 2560, 150), '#eef6fc', '#7aa7c7'),
 
 BOX_SIZES = {'person': (420, 86),
  'obsidian-app': (420, 86),
- 'dagu': (440, 100),
+ 'dagu-cycle': (440, 100),
+ 'dagu-batch': (440, 100),
  'today': (420, 100),
  'ideas': (420, 100),
  'requests': (420, 100),
@@ -65,7 +63,8 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'teams': ('ms365', 'Teams', '通知・クイック承認', 2160, 140, 'program'),
  'automate': ('ms365', 'Power Automate', '通知・承認の中継', 2700, 140, 'program'),
  'obsidian-app': ('local', 'Obsidianアプリ', '人の画面（今日.md・一覧・ボタン）', 70, 340, 'program'),
- 'dagu': ('local', 'Dagu（DAG は 2 本）', 'agent-cycle 毎分: ① 受付 → ② goalie run\nagent-batch 毎分: goalie batch', 1250, 330, 'program'),
+ 'dagu-cycle': ('local', 'Dagu: agent-cycle', '毎分: 受付 → Goalie run', 1250, 330, 'program'),
+ 'dagu-batch': ('local', 'Dagu: agent-batch', '毎分: Goalie batch', 680, 330, 'program'),
  'today': ('vault', '今日.md', 'ホーム: 新着・判定待ち・動いている依頼', 70, 710, 'storage'),
  'ideas': ('vault', 'ideas/ 提案ノート', '人: decision・decision_reason\ngoalie: status・decided_via・経過', 70, 825, 'storage'),
  'requests': ('vault', 'requests/ 依頼ノート', '人: 依頼の本文・submit・followup\ngoalie: status・progress・結果・経過', 70, 940, 'storage'),
@@ -100,9 +99,9 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
 EDGES = [
  ('p-app','person','obsidian-app','person','読む・操作',[(280,226),(280,340)],(280,275),False),
  ('p-vault','obsidian-app','vault','person','ノートを開く・保存',[(380,426),(380,650)],(380,500),True),
- ('d-cw','dagu','change-watch','call','受付',[(1690,373),(2860,373),(2860,670)],(2290,373),False),
- ('d-run','dagu','run','call','agent-cycle（毎分）',[(1340,430),(1340,585),(1200,585)],(1340,461),False),
- ('d-batch','dagu','batch','call','agent-batch（毎分）',[(1600,430),(605,430),(605,910),(680,910)],(900,430),False),
+ ('d-cw','dagu-cycle','change-watch','call','受付',[(1690,373),(2860,373),(2860,670)],(2290,373),False),
+ ('d-run','dagu-cycle','run','call','毎分',[(1340,430),(1340,585),(1200,585)],(1340,461),False),
+ ('d-batch','dagu-batch','batch','call','毎分',[(680,380),(602,380),(602,910),(680,910)],(602,452),False),
  ('r-vault','run','vault-stage','call','',[(930,645),(930,685)],None,False),
  ('r-prop','run','proposals','call','',[(1200,625),(1300,625),(1300,685)],None,False),
  ('r-cycle','run','cycle','call','',[(1200,610),(1780,610),(1780,685)],None,False),

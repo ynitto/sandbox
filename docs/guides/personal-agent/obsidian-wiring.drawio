@@ -34,8 +34,11 @@
         <mxCell id="obsidian-app" value="&lt;b&gt;Obsidianアプリ&lt;/b&gt;&lt;br&gt;人の画面（今日.md・一覧・ボタン）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="40" y="60" width="420" height="86" as="geometry" />
         </mxCell>
-        <mxCell id="dagu" value="&lt;b&gt;Dagu（DAG は 2 本）&lt;/b&gt;&lt;br&gt;agent-cycle 毎分: ① 受付 → ② goalie run&lt;br&gt;agent-batch 毎分: goalie batch" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;strokeWidth=3;" vertex="1" parent="local">
+        <mxCell id="dagu-cycle" value="&lt;b&gt;Dagu: agent-cycle&lt;/b&gt;&lt;br&gt;毎分: 受付 → Goalie run" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="1220" y="50" width="440" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="dagu-batch" value="&lt;b&gt;Dagu: agent-batch&lt;/b&gt;&lt;br&gt;毎分: Goalie batch" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
+          <mxGeometry x="650" y="50" width="440" height="100" as="geometry" />
         </mxCell>
         <mxCell id="today" value="&lt;b&gt;今日.md&lt;/b&gt;&lt;br&gt;ホーム: 新着・判定待ち・動いている依頼" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="20" y="60" width="420" height="100" as="geometry" />
@@ -132,25 +135,25 @@
           <mxGeometry relative="1" x="-0.339" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="d-cw" value="受付" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.43;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="change-watch">
+        <mxCell id="d-cw" value="受付" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.43;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="dagu-cycle" target="change-watch">
           <mxGeometry relative="1" x="-0.182" as="geometry">
             <Array as="points">
               <mxPoint x="2860" y="373" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="d-run" value="agent-cycle（毎分）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.204545;exitY=1;entryX=1;entryY=0.4;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="run">
+        <mxCell id="d-run" value="毎分" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.204545;exitY=1;entryX=1;entryY=0.4;jumpStyle=arc;" edge="1" parent="1" source="dagu-cycle" target="run">
           <mxGeometry relative="1" x="-0.79" as="geometry">
             <Array as="points">
               <mxPoint x="1340" y="585" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="d-batch" value="agent-batch（毎分）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.795455;exitY=1;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="dagu" target="batch">
-          <mxGeometry relative="1" x="-0.097" as="geometry">
+        <mxCell id="d-batch" value="毎分" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="dagu-batch" target="batch">
+          <mxGeometry relative="1" x="-0.563" as="geometry">
             <Array as="points">
-              <mxPoint x="605" y="430" />
-              <mxPoint x="605" y="910" />
+              <mxPoint x="602" y="380" />
+              <mxPoint x="602" y="910" />
             </Array>
           </mxGeometry>
         </mxCell>

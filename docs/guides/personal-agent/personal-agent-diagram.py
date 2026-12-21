@@ -17,9 +17,9 @@ MANUAL_FILL = "#c0392b"
 MODIFIED = "2026-12-22T07:05:00+09:00"
 
 TITLE = "パーソナルエージェント"
-AUTONOMOUS = {"dagu", "copilot"}
+AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
 # 人の設定・操作が要る箱。右上の角に「手動」の印を付ける。
-MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu", "exports", "copilot", "kiro"}
+MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "kiro"}
 MANUAL_MARK = "手動"
 LEGEND = "＝人の設定・操作が必要。印なしはウィザード/自動"
 LEGEND_POS = (1780, 60)  # 凡例の印の左端と、行の中央
@@ -38,7 +38,7 @@ FRAMES = {
     "hub": ("ハブ C:/work/hub", (1740, 565, 589, 567)),
 }
 
-WIDTHS = {"dag-yaml": 278, "exports": 380, "sync-inbox": 220, "sync-proposal": 220, "sync-outbox": 220,
+WIDTHS = {"dagu-cycle": 278, "dagu-batch": 278, "exports": 380, "sync-inbox": 220, "sync-proposal": 220, "sync-outbox": 220,
           "config": 480, "ledger": 480, "jobs": 480, "today-ledger": 480,
           **dict.fromkeys(("run", "vault-cmd", "proposals", "batch", "intake", "cycle",
                            "harvest", "today", "job"), 280)}
@@ -55,8 +55,8 @@ BOXES = {
     "sharepoint": ("ms365", "SharePoint", "同期ライブラリ", 1818, 145, "storage"),
     "obsidian-app": ("local", "Obsidianアプリ", "読む・採否・依頼文を確認してOK", 125, 375, "program"),
     "change-watch": ("local", "change-watch", "Teamsの依頼を受付", 570, 375, "program"),
-    "dagu": ("local", "Dagu", "agent-cycle / agent-batch", 955, 375, "program"),
-    "dag-yaml": ("local", "Dagu DAG", "2本の YAML", 1285, 375, "storage"),
+    "dagu-cycle": ("local", "Dagu: agent-cycle", "毎分：依頼受付と巡回", 955, 375, "program"),
+    "dagu-batch": ("local", "Dagu: agent-batch", "毎分：バッチを確認", 1285, 375, "program"),
     "sync-inbox": ("local", "inbox/", "依頼JSON", 1612, 375, "storage"),
     "sync-proposal": ("local", "proposal-inbox/", "判定JSON", 1868, 375, "storage"),
     "sync-outbox": ("local", "outbox/", "結果JSON", 2124, 375, "storage"),
@@ -96,10 +96,10 @@ EDGES = [
     ("e-automate-sharepoint", "automate", "sharepoint", "依頼・結果", [(1670,187),(1818,187)], (1744,161), True),
     ("e-sharepoint-sync", "sharepoint", "sync", "同期", [(1978,229),(1978,318)], (1978,272), True),
     ("e-app-vault", "obsidian-app", "vault", "閲覧・判定", [(285,459),(285,570)], (285,514), True),
-    ("e-dagu-receive", "dagu", "change-watch", "", [(955,417),(890,417)], None, False),
+    ("e-dagu-receive", "dagu-cycle", "change-watch", "", [(955,417),(890,417)], None, False),
     ("e-inbox-receive", "sync-inbox", "change-watch", "", [(1722,459),(1722,484),(730,484),(730,459)], None, False),
-    ("e-dagu-run", "dagu", "run", "agent-cycle", [(1115,459),(1115,640)], (1115,515), False),
-    ("e-dagu-batch", "dagu", "batch", "", [(975,459),(975,500),(956,500),(956,934),(985,934)], None, False),
+    ("e-dagu-run", "dagu-cycle", "run", "", [(1115,459),(1115,640)], None, False),
+    ("e-dagu-batch", "dagu-batch", "batch", "", [(1305,459),(1305,934),(1265,934)], None, False),
     ("e-vault-notes", "vault-cmd", "agent-notes", "同期", [(645,682),(445,682)], (547,682), True),
     ("e-exports-intake", "exports", "intake", "", [(485,1390),(633,1390),(633,959),(645,959)], None, False),
     ("e-intake-data", "intake", "intake-data", "取り込み", [(645,932),(445,932)], (548,932), False),
