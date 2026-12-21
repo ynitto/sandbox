@@ -3,6 +3,7 @@
 全体の構成図（personal-agent-diagram.py）と同じ流儀で描く。
 青=プログラム、オレンジ=ストレージ。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
 矢印の文字の先頭で種類を分ける: 「呼ぶ」=プログラムの起動、「ファイル」=ファイルの読み書き、「人」=人の操作。
+破線の矢印は、プログラムがまだつながっておらず人が手で受け渡す経路。
 """
 from PIL import Image, ImageDraw, ImageFont
 from xml.sax.saxutils import escape
@@ -26,13 +27,13 @@ MODIFIED = "2026-12-19T22:00:00+09:00"
 EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
-W, H = 3150, 1840
+W, H = 3150, 1980
 AUTONOMOUS = {'copilot', 'dagu'}
-MODIFIED = '2026-12-20T15:00:00+09:00'
+MODIFIED = '2026-12-21T18:00:00+09:00'
 
 GROUPS = {'ms365': ('MS365内', (560, 95, 2560, 150), '#eef6fc', '#7aa7c7'),
- 'local': ('ローカルPC', (30, 280, 3090, 1520), '#f7fbf8', '#7ac79a'),
- 'vault': ('Vault（運用ノートに書くのは vault 段だけ）', (50, 650, 460, 800), '#fffaf2', '#cc9a5a'),
+ 'local': ('ローカルPC', (30, 280, 3090, 1660), '#f7fbf8', '#7ac79a'),
+ 'vault': ('Vault（今日-試作.md 以外は vault 段）', (50, 650, 460, 880), '#fffaf2', '#cc9a5a'),
  'hub': ('ハブ .goalie/（設定・台帳・受け口・診断）', (760, 910, 1720, 260), '#fffaf2', '#cc9a5a')}
 
 BOX_SIZES = {'person': (420, 86),
@@ -44,6 +45,7 @@ BOX_SIZES = {'person': (420, 86),
  'threads': (420, 100),
  'feed': (420, 100),
  'inbox': (420, 100),
+ 'today-note': (420, 100),
  'config': (400, 170),
  'ledger': (400, 170),
  'queue': (400, 170),
@@ -64,7 +66,10 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'threads': ('vault', 'threads/ スレッドノート', '人: ### 人 の発言・submit_seq\ngoalie: status・handled_seq・返信の追記', 70, 1055, 'storage'),
  'feed': ('vault', 'feed/ フィードノート', 'goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る・見送る', 70, 1170, 'storage'),
  'inbox': ('vault', 'inbox/（<Vault>/inbox。intake の持ち物）', 'goalie intake: 共通形式で書く\ngoalie vault: 読んで出来事にする', 70, 1285, 'storage'),
- 'config': ('hub', '設定（人とウィザードが書く）', 'config/goalie.json: run・取り込み・harvest・番\nobsidian.json・intake.json\npolicy.json・setup-state.json', 790, 970, 'storage'),
+ 'today-note': ('vault', '今日-試作.md（試作・実機未確認）', 'goalie today: 候補・依頼文・結果\n人: OK ボタン', 70, 1400, 'storage'),
+ 'today-cmd': ('local', 'goalie today（試作・実機未確認）', '材料の準備・候補の表示・承認と結果の記録\nウィザードで既定 ON・OFF に戻せる', 780, 1620, 'program'),
+ 'today-ledger': ('local', '承認台帳 SQLite', '.goalie/today-pilot/\n承認した版・作業・結果', 780, 1810, 'storage'),
+ 'config': ('hub', '設定（人とウィザードが書く）', 'config/goalie.json: run・取り込み・today・番\nobsidian.json・intake.json\npolicy.json・setup-state.json', 790, 970, 'storage'),
  'ledger': ('hub', '台帳（goalie だけが書く）', 'state・仕事・採否台帳・提案キュー\nフィード・既読・取り込みの位置\n実行の記録（schedule・batch）', 1210, 970, 'storage'),
  'queue': ('hub', '受け口', 'Vault の判定（vault-decisions）\n外からの通知（feed-inbox）', 1630, 970, 'storage'),
  'log': ('hub', '診断（消しても動く）', 'フック・ツール指示\n状態の変更履歴', 2050, 970, 'storage'),
@@ -75,13 +80,13 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'job-next': ('local', 'goalie job', 'next・finish\n依頼取得・報告の記録', 2200, 1300, 'program'),
  'copilot': ('local', 'github copilot', 'ハブの定期実行（15分CRON）\njob next・提案の下書き', 2700, 1300, 'program'),
  'intake': ('local', 'goalie intake', 'アダプタで変換 → 原文の保管\n印付けはフィードを切ったときだけ', 1210, 1480, 'program'),
- 'batch': ('local', 'goalie batch（agent-batch）', '番を決めて 1 回 1 件・前景で\n取り込みと harvest を交互に', 1630, 1300, 'program'),
+ 'batch': ('local', 'goalie batch（agent-batch）', '番を決めて 1 回 1 件・前景で\n取り込み・today・harvest など', 1630, 1300, 'program'),
  'harvest': ('local', 'goalie harvest', '目標ごと・候補を ledger へ', 1630, 1480, 'program'),
  'wiki': ('local', 'llm-wiki/sources/', 'Teams・メールの原文\n許可したチャンネルだけ', 1630, 1650, 'storage'),
  'session': ('local', 'github copilot', 'フォルダ作業', 2700, 1480, 'program'),
  'raw': ('local', 'Teams・メールの生データ', 'goalie の外（読むだけ）', 1210, 1650, 'storage'),
  'run': ('local', 'goalie run（起動係・薄い。段の中身は知らない）', '段の表で番の段を呼ぶ: vault import → ハブの段 → vault export\n取り込みと harvest は待たない（agent-batch）', 1150, 520, 'program'),
- 'vault-stage': ('local', 'goalie vault（Vault に書くのはここだけ）', 'import: 人の欄・判定・依頼・相談を読む\nexport: 台帳の状態をノートへ（提案・フィード・結果・返信）', 780, 710, 'program'),
+ 'vault-stage': ('local', 'goalie vault（今日-試作.md 以外のノートを書く）', 'import: 人の欄・判定・依頼・相談を読む\nexport: 台帳の状態をノートへ（提案・フィード・結果・返信）', 780, 710, 'program'),
  'hub-stages': ('local', 'ハブの段（Vault には書かない）', 'proposals: 採否の正本・Teams との出し入れ\ncycle: 承認済みを仕事に・巡回\u3000jobs: 受け箱・振り先・結果の回収・滞留', 1420, 710, 'program')}
 
 # id, source, target, kind, label, points, label_pos, bidirectional
@@ -121,7 +126,14 @@ EDGES = [('p-app', 'person', 'obsidian-app', 'person', '人: 見る・判定・�
  ('d-run', 'dagu', 'run', 'call', '呼ぶ（毎分）', [(1470, 430), (1470, 520)], (1470, 475), False),
  ('r-vault', 'run', 'vault-stage', 'call', '呼ぶ: import・export', [(1250, 620), (1250, 710)], (1250, 665), False),
  ('r-hub', 'run', 'hub-stages', 'call', '呼ぶ: ハブの段', [(1700, 620), (1700, 710)], (1700, 665), False),
- ('v-ledger', 'vault-stage', 'ledger', 'file', '読み書き', [(1300, 820), (1300, 970)], (1300, 865), True)]
+ ('v-ledger', 'vault-stage', 'ledger', 'file', '読み書き', [(1300, 820), (1300, 970)], (1300, 865), True),
+ ('b-today', 'batch', 'today-cmd', 'call', '呼ぶ（15 分ごと）', [(1630, 1343), (1150, 1343), (1150, 1663), (1100, 1663)], (1290, 1343), False),
+ ('today-inbox', 'inbox', 'today-cmd', 'file', 'ファイル: 投稿を読む', [(490, 1370), (530, 1370), (530, 1690), (780, 1690)], (655, 1690), False),
+ ('today-note-file', 'today-cmd', 'today-note', 'file', 'ファイル: 書く・\nOK を読む', [(780, 1650), (640, 1650), (640, 1450), (490, 1450)], (640, 1585), True),
+ ('today-ledger-file', 'today-cmd', 'today-ledger', 'file', 'ファイル: 承認・結果を記録', [(940, 1706), (940, 1810)], (940, 1758), True),
+ ('today-copilot', 'today-cmd', 'copilot', 'person', '人: 手で受け渡す（自動配送は未接続）', [(1100, 1690), (1170, 1690), (1170, 1780), (3060, 1780), (3060, 1343), (3020, 1343)], (2200, 1780), True)]
+# プログラムがまだつながっていない（人が手で受け渡す）経路。破線で描く。
+DASHED = {'today-copilot'}
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -181,9 +193,23 @@ def arrowhead(start, end, color):
         d.line([end, tip], fill=color, width=3)
 
 
-def draw_arrow(points, kind, bidirectional=False):
+def dashed_line(p1, p2, color, dash=14, gap=9):
+    length = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+    ux, uy = (p2[0] - p1[0]) / length, (p2[1] - p1[1]) / length
+    pos = 0
+    while pos < length:
+        end = min(pos + dash, length)
+        d.line([(p1[0] + ux * pos, p1[1] + uy * pos), (p1[0] + ux * end, p1[1] + uy * end)], fill=color, width=3)
+        pos += dash + gap
+
+
+def draw_arrow(points, kind, bidirectional=False, dashed=False):
     color = EDGE_COLORS[kind]
-    d.line(points, fill=color, width=3, joint="curve")
+    if dashed:
+        for p1, p2 in zip(points, points[1:]):
+            dashed_line(p1, p2, color)
+    else:
+        d.line(points, fill=color, width=3, joint="curve")
     arrowhead(points[-2], points[-1], color)
     if bidirectional:
         arrowhead(points[1], points[0], color)
@@ -227,8 +253,8 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     text_center((x, y, x + bw, y + bh), "\n".join(lines), size, spacing=spacing)
 
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
-for _, _, _, kind, _, points, _, bidirectional in EDGES:
-    draw_arrow(points, kind, bidirectional)
+for eid, _, _, kind, _, points, _, bidirectional in EDGES:
+    draw_arrow(points, kind, bidirectional, eid in DASHED)
 
 labels = [(label, pos) for _, _, _, _, label, _, pos, _ in EDGES if label and pos]
 rects = [label_rect(label, pos)[0] for label, pos in labels]
@@ -338,6 +364,8 @@ for eid, source, target, kind, label, points, label_pos, bidirectional in EDGES:
     )
     if bidirectional:
         style += "startArrow=block;startFill=1;"
+    if eid in DASHED:
+        style += "dashed=1;"
     lines.append(
         f'        <mxCell id="{eid}" value="{html_value(label)}" style="{style}" edge="1" parent="1" source="{source}" target="{target}">'
     )

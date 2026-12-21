@@ -39,6 +39,8 @@
   15. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）
   16. Wiki フォルダ: llm-wiki（既定）
   17. 疎通確認のダミー依頼: 置かない
+  18. 「今日」の試作: 使う（実機未確認。Copilot への受け渡しは手動）（既定）
+  「今日」の試作を止めるときは、18 で 0 を選ぶか、C:/work/hub/.goalie/config/goalie.json の today_pilot.enabled を false にします。
   Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。
 Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 ```
@@ -78,6 +80,7 @@ Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定�
 Teams の生データの inbox を確認画面の 11 で、Outlook のメールをテキストで置いたフォルダを 12 で指定すると（どちらも goalie の inbox の外）、[Teams](../../../tools/goalie/README.md#teams-のアダプタ)と[メール](../../../tools/goalie/README.md#メールのアダプタ)を取り込みの段（5 分ごと）でまとめて取り込みます。元のファイルは読むだけで書き換えません。以前のウィザードが作った `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外して消してください（ウィザードはもう消しません）。
 確認画面の 8 と 9 はカンマ区切りで入力し、`0` で空にします。入力した値は次回も使います。
 確認画面の 10 で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`0` は使いません。前回の選択がなければ `1`（使う）です。以前の「比べる」（`compare`）は「使う」として扱います。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` では `discovery.enabled` と `info_intake.enabled` も `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の `goalie run` の vault の段が作り、選んだ出来事の下書きはハブの Copilot 自動実行が書くため、ほかに足す DAG はありません。
+確認画面の 18 で[「今日」の試作](#今日の試作)を選びます。`1` は使い、`0` は使いません。まだ設定したことがなければ `1`（使う）です。手で `false` にした値や消した項目は、選び直さないかぎり再実行しても戻しません。選び直すと、手編集のある `goalie.json` でも `today_pilot` だけを書き換えます（ファイル全体を整形し直します）。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
@@ -86,6 +89,23 @@ Teams の生データの inbox を確認画面の 11 で、Outlook のメール�
 SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Copilot 自動実行への貼り付け、
 Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
 同期先を指定しなかった場合は、実際の同期先を指定して YAML を作り直してから Dagu に登録します。
+
+### 手動設定・手動操作の一覧
+
+[構成図](personal-agent.png)の「手動」バッジと対応します。印のないものはウィザードが生成・配置するか、自動で動きます。パスはウィザードの既定値です。
+
+| どこ | 何を | ウィザード / 手動 |
+|---|---|---|
+| SharePoint | ライブラリ作成、OneDrive 同期（同期フォルダ配下に `inbox/`・`proposal-inbox/`・`outbox/`） | 手動（フォルダ自体はウィザードが用意） |
+| Power Automate | フロー作成、許可リスト | 手動 |
+| Obsidian アプリ | プラグイン（QuickAdd・Templater・Tasks、Meta Bind は任意）の導入・有効化 | 手動（設定のマージはウィザード） |
+| Dagu | `agent-cycle.yaml` / `agent-batch.yaml` の登録、常駐起動 | 手動（YAML 生成はウィザード） |
+| Teams・メールの書き出し | 確認画面 11・12 で指定した場所へファイルを置く（取り込み先の既定は Vault の `inbox/`） | 手動 |
+| github copilot 定期実行 | 15 分 CRON の設定、プロンプトの貼り付け | 手動（プロンプト生成はウィザード） |
+| Kiro CLI | 有効化（既定は Copilot 固定） | 手動 |
+| 「今日」の試作 | `agent/今日-試作.md` での人の OK、Copilot への受け渡し・結果取り込み・`source-check.json` の確認 | 手動（材料準備とノート更新は自動、承認台帳はハブの `.goalie/today-pilot/`） |
+
+ウィザードが既定で置くもの: ハブ `C:/work/hub` 配下の `.goalie/config/goalie.json`（設定）・`.goalie/`（台帳・記録）・`.copilot-jobs/`（受け箱）、Vault 配下の `agent/`・`agent/今日.md`・`agent/今日-試作.md`・`inbox/`・`llm-wiki/`、成果物 `C:/work/artifacts`。
 
 ## 情報インテーク（一部実装）
 
@@ -99,9 +119,16 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 
 提案までの段を減らし、出来事をすぐフィードに出して方向性だけ添え、人が選んだ出来事にだけハブの Copilot で提案を作る形を段階的に実装しています（既定オフ）。構成図の「出来事をフィードへ」、[Obsidian 時系列図](obsidian-swimlane.png)の（5）を参照。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
 
-別経路の [「今日」作業台のローカル試作](../../plans/2026-12-21-goalie-today-pilot.md) では、表示した調査・返信プロンプトを本人のOKで受け付けます。既定オフで、現行のフィード・日報や `今日.md` は置き換えません。
-
 許可したチャンネルの Teams の原文は、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)で Vault の Wiki の `sources/` にスレッドごとに写せます（構成図の「原文の保管」、時系列図の（6））。モデルは使いません。
+
+### 「今日」の試作
+
+インテークの新しい投稿から調査・返信の候補を作り、本人が OK した版だけを受け付ける別経路です。ウィザードでは既定で使います（実機未確認）。現行のフィード・日報や `今日.md` は置き換えません。[手順と受け入れ条件](../../plans/2026-12-21-goalie-today-pilot.md)
+
+- 15 分ごとに候補の材料を準備し、`agent/今日-試作.md` を更新します。材料に入れる本文は 1 件あたり冒頭最大 2,000 字です。
+- Copilot への依頼文の受け渡し、結果の取り込み、元の状態の確認は手動です。済むまで候補はノートに出ません。自動の配送と外部への送信はありません（[構成図](personal-agent.png)の破線、[Obsidian 時系列図](obsidian-swimlane.png)の（8））。
+- 止めるときは、ウィザードの確認画面の 18 で `0` を選ぶか、ハブの `.goalie/config/goalie.json` の `today_pilot.enabled` を `false` にします。準備・表示・受付・受け渡しが止まり、書いた記録とノートは残ります。`true` に戻すと続きから使えます。
+- ハブを他人と共有している場合は使わないでください。ウィザードは共有の有無を検査しません。
 
 ### inbox のファイルの一生（いつ消える・いつ写る）
 
