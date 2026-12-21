@@ -17,7 +17,7 @@ import intake
 import runner
 import stages
 import today_candidates as candidates
-from today_state import TodayState
+from today_state import CancelledApprovalError, TodayState
 
 MAX_BYTES = 512_000
 MAX_LIVE = 80
@@ -415,6 +415,8 @@ class Pilot:
                     continue
                 try:
                     self._approve(ref, version)
+                except CancelledApprovalError:
+                    continue
                 except ValueError:
                     # Keep a genuine checkbox while temporarily blocked; old versions
                     # cannot authorize a replacement and are dropped on the next pass.

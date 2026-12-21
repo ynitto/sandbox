@@ -16,6 +16,10 @@ class StateError(ValueError):
     """Rejected or out-of-order approval or job transition."""
 
 
+class CancelledApprovalError(StateError):
+    """A cancelled approval cannot be reused, even if the evidence matches again."""
+
+
 @dataclass(frozen=True)
 class Job:
     job_id: str
@@ -136,6 +140,8 @@ class TodayState:
             row = db.execute("SELECT * FROM jobs WHERE candidate_id=? AND version=? AND kind=?",
                              (candidate_id, version, kind)).fetchone()
             if row is not None:
+                if row["status"] == "cancelled":
+                    raise CancelledApprovalError("approval was cancelled; this version cannot be re-used")
                 if row["prompt"] != prompt:
                     raise StateError("approved prompt differs from this prompt")
                 return Job(**dict(row))

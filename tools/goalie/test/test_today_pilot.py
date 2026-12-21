@@ -214,6 +214,29 @@ class TodayPilot(unittest.TestCase):
         self.assertNotIn("古い返信", self.p.render())
         self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
 
+    def test_cancelled_reply_cannot_be_reapproved_when_original_context_returns(self):
+        row = self.candidate(kind="reply")
+        self.proof(row)
+        job = self.p.approve(row["candidate_id"], row["version"])
+        self.proof(row, replied=True)
+        self.p.render()
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+
+        self.proof(row)
+        with self.assertRaisesRegex(ValueError, "cancelled"):
+            self.p.approve(row["candidate_id"], row["version"])
+        self.assertEqual([entry.job_id for entry in self.p.state().jobs()], [job.job_id])
+
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        existing = self.note.read_text(encoding="utf-8")
+        stale_click = f'today_ok_{row["candidate_id"][6:]}: "{row["version"]}"\n'
+        self.note.write_text(existing.replace("---\n", "---\n" + stale_click, 1), encoding="utf-8")
+        self.p.write_note()
+        note = self.note.read_text(encoding="utf-8")
+        self.assertNotIn(stale_click, note)
+        self.assertNotIn("bindTarget:", note)
+
     def test_cycle8_changed_evidence_invalidates_old_prompt(self):
         row = self.candidate()
         self.proof(row)
