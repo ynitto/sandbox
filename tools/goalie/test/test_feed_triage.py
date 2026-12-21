@@ -1,5 +1,6 @@
 """出来事の要約・振り分け（feed_triage）と、情報インテークの片付け（intake_cleanup）を確かめる。Copilot は受け箱の結果で模擬する。"""
 import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 import unittest
@@ -137,6 +138,17 @@ class TriageTests(Base):
         fields = self.summary(path)
         self.assertEqual((fields["triage"], fields["triage_reason"]), ("上", "期限の前倒し: 2027-01-30 → 2027-01-28"))
 
+    def test_seen_applies_only_to_mentions_already_shown(self):
+        event = {}
+        fields = {"triage_fixed": "履歴のみ"}
+        sig = {"mentions": [], "assignees": [], "due": ""}
+        fe.fixed_alert(event, fields, sig)
+        fe.fixed_alert(event, fields, dict(sig, mentions=["a"]))
+        fields["seen"] = "true"
+        both = dict(sig, mentions=["a", "b"])
+        self.assertTrue(fe.fixed_alert(event, fields, both)[1])
+        self.assertEqual(fe.fixed_alert(event, fields, both), ("", False))
+
     def test_due_comparison_ignores_precision(self):
         self.assertFalse(fe.due_earlier("2027-01-28T09:00:00+09:00", "2027-01-28"))   # 時刻が分かっただけ
         self.assertFalse(fe.due_earlier("2027-01-28", "2027-01-28T17:00:00+09:00"))   # 時刻が消えただけ
@@ -188,6 +200,45 @@ class TriageTests(Base):
         self.assertIn("返信", self.summary(path)["summary"])   # 判定より新しい版は抜粋に戻す
         self.assertEqual(self.triage(NOW + dt.timedelta(minutes=10))["submitted"]["state"], "empty")
         self.assertEqual(self.triage(NOW + dt.timedelta(minutes=70))["submitted"]["state"], "submitted")
+
+    def test_malformed_answer_is_retryable(self):
+        for field, value in (("id", []), ("bucket", {}), ("next", "\ud800"), ("summary", "\udfff")):
+            row = {"id": "e1", "bucket": "history", "summary": "要約", field: value}
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                ft.parse_answer(json.dumps({"batch_id": "b", "events": [row]}), "b", {"e1"})
+
+    def test_missing_parent_waits_for_complete_conversation(self):
+        self.prepare()
+        parent = self.post("p", "t", "親")
+        self.post("r", "t", "返信")
+        self.sync()
+        parent.unlink()
+        self.assertEqual(self.triage(NOW)["submitted"]["state"], "empty")
+
+    def test_invalid_metadata_does_not_break_sync(self):
+        self.prepare()
+        self.post("p", "t", "本文", author=r"\ud800")
+        self.sync()
+        self.assertIn("本文", self.events()[0].read_text(encoding="utf-8"))
+
+    def test_duplicate_event_members_are_rejected(self):
+        self.prepare()
+        self.post("p", "t", "親")
+        self.sync()
+        state = fe.load(self.ws)
+        [event] = state["events"].values()
+        event["identities"] *= 2
+        ob.save(self.ws / fe.STATE, state)
+        with self.assertRaises(ValueError):
+            fe.load(self.ws)
+
+    def test_invalid_ledger_values_are_rejected(self):
+        self.prepare()
+        for data in ({"daily": {"2026-12-19": []}}, {"attempts": {"x": -1}},
+                     {"judged": {"x": ["bad"]}}, {"judged": {"x": {"bucket": []}}}):
+            ob.save(self.ws / ft.LEDGER, data)
+            with self.assertRaises(ValueError):
+                ft.load_ledger(self.ws)
 
     def test_daily_cap(self):
         self.prepare()
@@ -270,10 +321,79 @@ class CleanupTests(Base):
 
     def move(self, path, now):
         meta, body = intake.parse_frontmatter(intake._read(path)[0])
-        row = {"identity": f"teams:{meta['external_id']}", "path": path,
+        row = {"content_hash": hashlib.sha256(path.read_bytes()).hexdigest(), "identity": f"teams:{meta['external_id']}", "path": path,
                "relative": path.relative_to(self.inbox).as_posix(), "version": intake.version_hash(meta, body), "why": "試験"}
         with mock.patch.object(ic, "candidates", return_value=[row]):
             self.assertEqual(ic.run(self.ws, 30, now=now)["moved"], 1)
+
+    def test_cleanup_skips_changed_candidate(self):
+        self.prepare()
+        path = self.post("p", "t", "元", updated=self.at(-60000))
+        path.write_text(path.read_text(encoding="utf-8").replace('"open"', '"done"'), encoding="utf-8")
+        rows = ic.candidates(self.ws, self.inbox, 30, NOW)
+        self.assertEqual(len(rows), 1)
+        self.post("p", "t", "再開")
+        with mock.patch.object(ic, "candidates", return_value=rows):
+            self.assertEqual(ic.run(self.ws, now=NOW)["moved"], 0)
+        self.assertTrue(path.exists())
+
+    def test_restore_only_latest_when_paths_differ(self):
+        self.prepare()
+        path = self.post("p", "t", "旧版")
+        self.move(path, NOW)
+        newer = self.inbox / "new.md"
+        self.post("p", "t", "新版").rename(newer)
+        self.move(newer, NOW + dt.timedelta(days=1))
+        record = ic._load_moved(self.inbox)
+        rows = sorted(record["items"].items(), key=lambda pair: pair[1]["at"], reverse=True)
+        with mock.patch.object(ic, "_load_moved", return_value={"items": dict(rows)}):
+            ic.restore(self.ws)
+        self.assertTrue(newer.exists())
+        self.assertFalse(path.exists())
+
+    def test_invalid_pending_does_not_move_items(self):
+        self.prepare()
+        ob.save(self.ws / ft.LEDGER, {"pending": [1]})
+        with self.assertRaises(ValueError):
+            ic.run(self.ws, now=NOW)
+
+    def test_archive_rejects_link_and_restore_rejects_escape(self):
+        self.prepare()
+        path = self.post("p", "t", "親")
+        outside = self.ws / "outside"
+        outside.mkdir()
+        link = self.ws / ic.OLD
+        link.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.move(path, NOW)
+        self.assertTrue(path.exists())
+        link.unlink()
+        self.move(path, NOW)
+        record = ic._load_moved(self.inbox)
+        [row] = record["items"].values()
+        row["relative"] = "../escape.md"
+        ic._save_moved(self.inbox, record)
+        with self.assertRaises(ValueError):
+            ic.restore(self.ws)
+        self.assertTrue((self.ws / row["moved_to"]).exists())
+
+    def test_archived_replay_does_not_replace_live_edit(self):
+        self.prepare()
+        def write(body):
+            return intake.write_item(self.inbox, "teams", source="teams", external_id="p", title="t", body=body)
+        path = write("旧版")
+        self.move(path, NOW)
+        write("新版")
+        write("旧版")
+        self.assertIn("新版", path.read_text(encoding="utf-8"))
+
+    def test_three_moves_in_same_second_keep_all_versions(self):
+        self.prepare()
+        for body in ("一", "二", "三"):
+            self.move(self.post("p", "t", body), NOW)
+        self.assertEqual(len(list((self.ws / ic.OLD).rglob("*.md"))), 3)
+        latest = intake.latest_moved(intake.moved(self.inbox), "teams:p")
+        self.assertIn("三", (self.ws / latest["moved_to"]).read_text(encoding="utf-8"))
 
     def test_two_versions_archived_restore_month_extracts_history(self):
         self.prepare()

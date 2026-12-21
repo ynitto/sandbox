@@ -424,6 +424,116 @@ class TodayPilot(unittest.TestCase):
         [box_id] = self.waiting()
         return row, job, box_id
 
+    def test_replied_click_cannot_authorize_later(self):
+        row = self.candidate(kind="reply")
+        self.proof(row)
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        click = f'today_ok_{row["candidate_id"][6:]}: "{row["version"]}"\n'
+        text = self.note.read_text(encoding="utf-8")
+        self.note.write_text(text.replace("---\n", "---\n" + click, 1), encoding="utf-8")
+        self.proof(row, replied=True)
+        self.p.write_note()
+        self.proof(row)
+        self.p.write_note()
+        self.assertFalse(self.p.state().jobs())
+
+    def test_malformed_proof_does_not_enable_dispatch(self):
+        row = self.synced_candidate(kind="reply")
+        job = self.p.approve(row["candidate_id"], row["version"])
+        for raw in ("{", json.dumps({"candidates": {row["candidate_id"]: {"replied": "yes"}}})):
+            with self.subTest(raw=raw):
+                self.p.evidence.write_text(raw, encoding="utf-8")
+                self.p.sync()
+                self.assertFalse(self.waiting())
+                self.assertEqual(self.p.state().get(job.job_id).status, "queued")
+
+    def test_duplicate_snapshot_not_sent(self):
+        self.post()
+        self.p.prepare()
+        batch = tp.read_json(self.p.pending)
+        batch["snapshot"] *= 2
+        tp.write_json(self.p.pending, batch)
+        with self.assertRaises(ValueError):
+            self.p.sync()
+        self.assertFalse(self.waiting())
+
+    def test_regression_sync_cancels_before_result_and_withdraws_pending(self):
+        row, job, box_id = self.running_job(kind="reply")
+        self.proof(row, replied=True)
+        self.p.sync()
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+        self.assertNotIn(box_id, self.waiting())
+
+    def test_regression_sync_observes_published_changes_without_note(self):
+        _, job, box_id = self.running_job()
+        self.respond(box_id, "結果")
+        self.p.sync()
+        self.post("変更")
+        self.p.sync()
+        self.post()
+        self.assertNotIn("確認待ちの結果", self.p.render())
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+
+    def test_regression_no_manual_start_after_submit_interruption(self):
+        row = self.synced_candidate()
+        job = self.p.approve(row["candidate_id"], row["version"])
+        with patch.object(tp.TodayState, "start", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.p.sync()
+        with self.assertRaises(ValueError):
+            self.p.start(job.job_id)
+
+    def test_regression_existing_pilot_respects_off(self):
+        self.post()
+        self.config["today_pilot"]["enabled"] = False
+        tp.write_json(self.conf, self.config)
+        with self.assertRaises(ValueError):
+            self.p.sync()
+        self.assertFalse(self.waiting())
+
+    def test_regression_no_write_through_links(self):
+        self.post()
+        self.p.box.mkdir()
+        self.p.path.mkdir(parents=True)
+        for path, target in ((self.p.box / "pending", self.vault), (self.p.db, self.vault / "db")):
+            with self.subTest(path=path):
+                try:
+                    path.symlink_to(target, target_is_directory=target.is_dir())
+                except OSError as error:
+                    self.skipTest(str(error))
+                with self.assertRaises(ValueError):
+                    self.p.sync()
+                self.assertEqual(list(self.vault.iterdir()), [])
+                path.unlink()
+
+    def test_regression_reject_invalid_dispatch_before_submit(self):
+        row = self.synced_candidate()
+        job = self.p.approve(row["candidate_id"], row["version"])
+        for attempts in (True, -1, [], float("nan"), float("inf")):
+            with self.subTest(attempts=attempts):
+                entry = {"attempts": attempts, "job_id": tp.box_job_id(job.job_id, 0)}
+                self.p.dispatch.write_text(json.dumps({"batch": None, "jobs": {job.job_id: entry}}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    self.p.sync()
+                self.assertFalse(self.waiting())
+
+    def test_regression_changed_prompt_cannot_use_displayed_version(self):
+        row = self.synced_candidate()
+        cat = self.p._catalog()
+        cat["rows"][row["candidate_id"]]["prompt"] = "別の依頼"
+        tp.write_json(self.p.catalog, cat)
+        with self.assertRaises(ValueError):
+            self.p.approve(row["candidate_id"], row["version"])
+
+    def test_regression_bad_json_is_a_cli_error(self):
+        self.p.path.mkdir(parents=True)
+        for raw in ('{', '[]', '{"rows":{},"rows":{},"window":"","revisions":{}}',
+                    '{"rows":{},"window":"","revisions":{},"bad":"\\ud800"}', '[' * 2000):
+            with self.subTest(raw=raw[:20]):
+                self.p.catalog.write_text(raw, encoding="utf-8")
+                self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
+
     def test_sync_submits_one_candidate_job_and_replay_adds_none(self):
         self.post()
         first = self.p.sync()["candidates"]

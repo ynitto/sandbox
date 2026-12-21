@@ -101,7 +101,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
         elif value.startswith("'") and value.endswith("'") and len(value) > 1:
             value = value[1:-1]
         if isinstance(value, str):
-            fields[key] = value
+            fields[key] = value.encode("utf-8", "replace").decode("utf-8")
     return {}, text
 
 
@@ -123,9 +123,10 @@ def _timestamp(value: str) -> float:
         moment = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     except (AttributeError, ValueError):
         return float("-inf")
-    if moment.tzinfo is None:
-        moment = moment.astimezone()
-    return moment.timestamp()
+    try:
+        return moment.astimezone().timestamp()
+    except (OSError, OverflowError, ValueError):
+        return float("-inf")
 
 
 def _private(name: str) -> bool:
@@ -301,7 +302,7 @@ def write_item(root: Path, subfolder: str, *, source: str, external_id: str, tit
     if old_body is not None and old_body.replace("\r\n", "\n") == body.replace("\r\n", "\n"):
         meta.update(_kept_marks(old, meta))
     meta["body_hash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    if existing is None and moved_key(f"{source}:{external_id}", version_hash(meta, body)) in moved(Path(root)):
+    if moved_key(f"{source}:{external_id}", version_hash(meta, body)) in moved(Path(root)):
         return path   # 片付けで退避した同じ版は書き直さない（intake_cleanup）。本文・担当・期限などが変われば新しい写しとして書く
     return _store(path, meta, body, existing, old, old_body)
 
@@ -327,10 +328,22 @@ def moved_key(identity: str, version: str) -> str:
     return f"{identity}#{version}"
 
 
+def checked_path(root: Path, relative: str) -> Path:
+    """退避・復元でリンクや親ディレクトリを経由しない。"""
+    path = Path(relative)
+    if not path.parts or path.anchor or ".." in path.parts or root.is_symlink() or "\0" in relative:
+        raise ValueError("退避・復元のパスが不正です")
+    for part in path.parts:
+        root = root / part
+        if root.is_symlink():
+            raise ValueError("退避・復元にリンクは使えません")
+    return root
+
+
 def latest_moved(entries: dict, identity: str) -> dict | None:
     """その投稿の、いちばん新しく退避した版の記録。"""
     rows = [row for row in entries.values() if isinstance(row, dict) and row.get("identity") == identity]
-    return max(rows, key=lambda row: str(row.get("at", "")), default=None)
+    return max(rows, key=lambda row: (str(row.get("at", "")), row.get("order") if type(row.get("order")) is int else 0), default=None)
 
 
 def moved(root: Path) -> dict:
