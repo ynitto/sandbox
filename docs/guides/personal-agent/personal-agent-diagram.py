@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-21T23:00:00+09:00"
+MODIFIED = "2026-12-22T07:05:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu", "copilot"}
@@ -32,91 +32,91 @@ GROUPS = {
 
 # 同じ親フォルダの箱を囲む細い枠（すべてローカルPCの中）。箱の名前は枠からの相対パス。
 FRAMES = {
-    "sync": ("同期フォルダ", (1602, 328, 751, 146)),
-    "vault": ("Vault", (172, 715, 356, 707)),
-    "hub": ("ハブ C:/work/hub", (1092, 715, 356, 567)),
+    "sync": ("同期フォルダ（Power Automate の往復）", (1594, 318, 766, 165)),
+    "vault": ("Obsidian Vault", (87, 570, 413, 704)),
+    "goalie": ("Goalie ｜ サブコマンド単位", (610, 550, 1040, 697)),
+    "hub": ("ハブ C:/work/hub", (1740, 565, 589, 567)),
 }
 
-# 既定（BOX_W・BOX_H）と違う大きさの箱だけ書く。
-WIDTHS = {"obsidian-app": 338, "exports": 295, "dag-yaml": 390,
-          "sync-inbox": 225, "sync-proposal": 225, "sync-outbox": 225}
-HEIGHTS = {"goalie": 524}
+WIDTHS = {"dag-yaml": 278, "exports": 380, "sync-inbox": 220, "sync-proposal": 220, "sync-outbox": 220,
+          "config": 480, "ledger": 480, "jobs": 480, "today-ledger": 480,
+          **dict.fromkeys(("run", "vault-cmd", "proposals", "batch", "intake", "cycle",
+                           "harvest", "today", "job"), 280)}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
 
 def height(box_id):
-    return HEIGHTS.get(box_id, BOX_H)
+    return BOX_H
 
-# id: (parent, line1, line2, x, y, kind)  line2 は役割かパスを 1 行だけ
 BOXES = {
-    "teams": ("ms365", "Teams", "通知・クイック承認", 880, 145, "program"),
-    "automate": ("ms365", "Power Automate", "フロー作成・許可リスト", 1350, 145, "program"),
-    "sharepoint": ("ms365", "SharePoint", "ライブラリ作成・OneDrive同期", 1817, 145, "storage"),
-    "obsidian-app": ("local", "Obsidianアプリ", "プラグイン導入・有効化", 190, 375, "program"),
-    "dagu": ("local", "Dagu", "毎分起動（登録・常駐起動）", 650, 375, "program"),
-    "dag-yaml": ("local", "Dagu DAG", "agent-cycle.yaml / agent-batch.yaml", 1110, 375, "storage"),
-    "sync-inbox": ("local", "inbox/", "依頼JSON", 1620, 375, "storage"),
-    "sync-proposal": ("local", "proposal-inbox/", "判定JSON", 1865, 375, "storage"),
-    "sync-outbox": ("local", "outbox/", "結果JSON", 2110, 375, "storage"),
-    "exports": ("local", "Teams・メールの書き出し", "ウィザード11・12の場所に置く", 190, 600, "storage"),
-    "goalie": ("local", "goalie", "受付・判定・記録", 650, 600, "program"),
-    "kiro": ("local", "Kiro CLI", "有効化（既定はCopilot固定）", 1110, 600, "program"),
-    "intake": ("local", "inbox/", "情報インテーク", 190, 760, "storage"),
-    "agent-notes": ("local", "agent/", "フィード・依頼・相談", 190, 900, "storage"),
-    "today-page": ("local", "agent/今日.md", "今日の一覧", 190, 1040, "storage"),
-    "today-note": ("local", "agent/今日-実地試験.md", "候補・結果・OK", 190, 1180, "storage"),
-    "wiki": ("local", "llm-wiki/", "ナレッジ", 190, 1320, "storage"),
-    "config": ("local", ".goalie/config/goalie.json", "設定", 1110, 760, "storage"),
-    "ledger": ("local", ".goalie/", "台帳・記録", 1110, 900, "storage"),
-    "jobs": ("local", ".copilot-jobs/", "受け箱", 1110, 1040, "storage"),
-    "today-ledger": ("local", ".goalie/today-pilot/", "承認台帳", 1110, 1180, "storage"),
-    "today": ("local", "goalie today（実地試験）", "明示設定・OFF に戻せる", 650, 1180, "program"),
-    "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 650, 1320, "program"),
-    "artifacts": ("local", "成果物フォルダ", "C:/work/artifacts", 1570, 760, "storage"),
-    "session": ("local", "github copilot", "フォルダ作業", 1570, 900, "program"),
-    "copilot": ("local", "github copilot 定期実行", "15分CRON・プロンプト貼り付け", 1570, 1040, "program"),
-    "routine": ("local", "定型業務・開発自動化", "選択・実行", 2020, 900, "program"),
-    "gitlab-box": ("gitlab", "Issue・MR・CI", "開発成果", 2020, 1535, "storage"),
+    "teams": ("ms365", "Teams", "通知・クイック承認", 900, 145, "program"),
+    "automate": ("ms365", "Power Automate", "許可済みの受付・通知", 1350, 145, "program"),
+    "sharepoint": ("ms365", "SharePoint", "同期ライブラリ", 1818, 145, "storage"),
+    "obsidian-app": ("local", "Obsidianアプリ", "読む・採否・依頼文を確認してOK", 125, 375, "program"),
+    "change-watch": ("local", "change-watch", "Teamsの依頼を受付", 570, 375, "program"),
+    "dagu": ("local", "Dagu", "agent-cycle / agent-batch", 955, 375, "program"),
+    "dag-yaml": ("local", "Dagu DAG", "2本の YAML", 1285, 375, "storage"),
+    "sync-inbox": ("local", "inbox/", "依頼JSON", 1612, 375, "storage"),
+    "sync-proposal": ("local", "proposal-inbox/", "判定JSON", 1868, 375, "storage"),
+    "sync-outbox": ("local", "outbox/", "結果JSON", 2124, 375, "storage"),
+    "agent-notes": ("vault", "agent/", "フィード・提案・依頼・相談", 125, 640, "storage"),
+    "today-page": ("vault", "agent/今日.md", "現行のホーム", 125, 775, "storage"),
+    "intake-data": ("vault", "inbox/", "正規化された情報インテーク", 125, 890, "storage"),
+    "today-note": ("vault", "agent/今日-実地試験.md", "依頼文・本人のOK・結果", 125, 1040, "storage"),
+    "wiki": ("vault", "llm-wiki/", "許可済みの原文・ナレッジ", 125, 1160, "storage"),
+    "vault-cmd": ("goalie", "vault", "フィード・提案の入出力", 645, 640, "program"),
+    "run": ("goalie", "run", "毎分の処理を順に起動", 985, 640, "program"),
+    "proposals": ("goalie", "proposals", "提案の採否と同期", 1325, 640, "program"),
+    "intake": ("goalie", "intake", "投稿の正規化・原文保管", 645, 890, "program"),
+    "batch": ("goalie", "batch", "定期処理を前景で1件ずつ", 985, 890, "program"),
+    "cycle": ("goalie", "cycle", "目標巡回・承認済みの作業化", 1325, 890, "program"),
+    "today": ("goalie", "today（実地試験）", "確認・OK・依頼・結果", 645, 1040, "program"),
+    "harvest": ("goalie", "harvest", "目標ごとの候補を収集", 985, 1040, "program"),
+    "job": ("goalie", "job", "受け箱・振り先・結果回収", 1325, 1040, "program"),
+    "config": ("hub", ".goalie/config/goalie.json", "設定と実行タイミング", 1790, 640, "storage"),
+    "ledger": ("hub", ".goalie/", "フィード・採否・処理の記録", 1790, 775, "storage"),
+    "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1790, 890, "storage"),
+    "today-ledger": ("hub", ".goalie/today-pilot/", "承認した版と作業の記録", 1790, 1020, "storage"),
+    "copilot": ("local", "GitHub Copilot 定期実行", "job next / finish・15分", 1790, 1185, "program"),
+    "session": ("local", "GitHub Copilot 作業先", "フォルダ別セッション", 1790, 1330, "program"),
+    "artifacts": ("local", "成果物フォルダ", "C:/work/artifacts", 2030, 1185, "storage"),
+    "kiro": ("local", "Kiro CLI（任意）", "別経路の判断工程", 1325, 1330, "program"),
+    "exports": ("local", "Teams・メールの書き出し", "許可済みの生データ（読むだけ）", 105, 1330, "storage"),
+    "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 645, 1330, "program"),
+    "gitlab-box": ("gitlab", "Issue・MR・CI", "開発成果（別経路）", 1790, 1535, "storage"),
 }
+# 右側の成果物ボックスは Copilot 実行ボックスと分ける。
+BOXES["artifacts"] = ("local", "成果物", "C:/work/artifacts", 2140, 1185, "storage")
+WIDTHS["artifacts"] = 210
 
-# id, source, target, label, points, label_pos, bidirectional（source・target は箱か枠）
+# 矢印は主経路だけ。内部の呼び分けは箱の下の帯で読む。
 EDGES = [
-    ("e-teams-automate", "teams", "automate", "通知・承認", [(1200,187),(1350,187)], (1275,160), True),
-    ("e-automate-sharepoint", "automate", "sharepoint", "依頼・結果", [(1670,187),(1817,187)], (1743,160), True),
-    ("e-sharepoint-sync", "sharepoint", "sync", "同期", [(1977,229),(1977,328)], (1977,280), True),
-    ("e-yaml-dagu", "dag-yaml", "dagu", "定義", [(1110,417),(970,417)], (1040,390), False),
-    ("e-dagu-goalie", "dagu", "goalie", "起動", [(710,459),(710,600)], (710,530), False),
-    ("e-request-goalie", "sync-inbox", "goalie", "依頼", [(1732,459),(1732,492),(800,492),(800,600)], (1540,492), False),
-    ("e-proposal-goalie", "sync-proposal", "goalie", "判定", [(1977,459),(1977,530),(870,530),(870,600)], (1660,530), False),
-    ("e-goalie-result", "goalie", "sync-outbox", "結果", [(940,600),(940,568),(2222,568),(2222,459)], (1780,568), False),
-    ("e-app-vault", "obsidian-app", "vault", "閲覧・判定", [(506,459),(506,715)], (506,530), True),
-    ("e-app-ok", "obsidian-app", "today-note", "人のOK\n（手動）", [(190,417),(100,417),(100,1222),(190,1222)], (100,970), False),
-    ("e-exports-intake", "exports", "intake", "取り込み", [(337,684),(337,760)], (337,712), False),
-    ("e-intake-goalie", "intake", "goalie", "読み書き", [(510,802),(650,802)], (590,775), True),
-    ("e-notes-goalie", "agent-notes", "goalie", "読み書き", [(510,942),(650,942)], (590,915), True),
-    ("e-goalie-page", "goalie", "today-page", "作成", [(650,1082),(510,1082)], (590,1055), False),
-    ("e-goalie-kiro", "goalie", "kiro", "判断", [(970,642),(1110,642)], (1040,615), True),
-    ("e-config-goalie", "config", "goalie", "設定", [(1110,802),(970,802)], (1032,775), False),
-    ("e-goalie-ledger", "goalie", "ledger", "記録", [(970,942),(1110,942)], (1032,915), True),
-    ("e-goalie-jobs", "goalie", "jobs", "依頼・結果", [(970,1082),(1110,1082)], (1032,1055), True),
-    ("e-goalie-today", "goalie", "today", "準備", [(740,1124),(740,1180)], (785,1152), False),
-    ("e-today-note", "today", "today-note", "候補・OK", [(650,1222),(510,1222)], (590,1195), True),
-    ("e-today-ledger", "today", "today-ledger", "記録", [(970,1222),(1110,1222)], (1032,1195), True),
-    ("e-today-jobs", "today", "jobs", "配信許可時", [(900,1180),(900,1152),(1270,1152),(1270,1124)], (1010,1152), True),
-    ("e-jobs-copilot", "jobs", "copilot", "依頼取得", [(1430,1106),(1570,1106)], (1509,1080), False),
-    ("e-copilot-session", "copilot", "session", "起動", [(1730,1040),(1730,984)], (1775,1012), False),
-    ("e-session-jobs", "session", "jobs", "結果", [(1570,942),(1500,942),(1500,1054),(1430,1054)], (1500,995), False),
-    ("e-session-artifacts", "session", "artifacts", "作成", [(1730,900),(1730,844)], (1775,872), False),
-    ("e-session-routine", "session", "routine", "実行", [(1890,920),(2020,920)], (1955,893), False),
-    ("e-session-knowledge", "session", "knowledge", "検索・記録",
-     [(1890,970),(1920,970),(1920,1362),(970,1362)], (1270,1362), True),
-    ("e-knowledge-wiki", "knowledge", "wiki", "読み書き", [(650,1362),(510,1362)], (590,1335), True),
-    ("e-session-gitlab", "session", "gitlab-box", "Issue・MR",
-     [(1890,945),(1955,945),(1955,1577),(2020,1577)], (1955,1410), False),
-    ("e-routine-gitlab", "routine", "gitlab-box", "MR", [(2180,984),(2180,1535)], (2180,1410), False),
+    ("e-teams-automate", "teams", "automate", "通知・承認", [(1220,187),(1350,187)], (1285,161), True),
+    ("e-automate-sharepoint", "automate", "sharepoint", "依頼・結果", [(1670,187),(1818,187)], (1744,161), True),
+    ("e-sharepoint-sync", "sharepoint", "sync", "同期", [(1978,229),(1978,318)], (1978,272), True),
+    ("e-app-vault", "obsidian-app", "vault", "閲覧・判定", [(285,459),(285,570)], (285,514), True),
+    ("e-dagu-receive", "dagu", "change-watch", "", [(955,417),(890,417)], None, False),
+    ("e-inbox-receive", "sync-inbox", "change-watch", "", [(1722,459),(1722,484),(730,484),(730,459)], None, False),
+    ("e-dagu-run", "dagu", "run", "agent-cycle", [(1115,459),(1115,640)], (1115,515), False),
+    ("e-dagu-batch", "dagu", "batch", "", [(975,459),(975,500),(956,500),(956,934),(985,934)], None, False),
+    ("e-vault-notes", "vault-cmd", "agent-notes", "同期", [(645,682),(445,682)], (547,682), True),
+    ("e-exports-intake", "exports", "intake", "", [(485,1390),(633,1390),(633,959),(645,959)], None, False),
+    ("e-intake-data", "intake", "intake-data", "取り込み", [(645,932),(445,932)], (548,932), False),
+    ("e-today-note", "today", "today-note", "候補・OK・結果", [(645,1082),(445,1082)], (547,1082), True),
+    ("e-today-queue", "today", "jobs", "配信を許可したときだけ", [(925,1106),(947,1106),(947,1003),(1668,1003),(1668,950),(1790,950)], (1400,1003), True),
+    ("e-job-queue", "job", "jobs", "", [(1605,1082),(1710,1082),(1710,932),(1790,932)], None, True),
+    ("e-jobs-copilot", "jobs", "copilot", "依頼／結果", [(2235,974),(2235,1000),(2300,1000),(2300,1156),(1950,1156),(1950,1185)], (2235,1156), True),
+    ("e-copilot-session", "copilot", "session", "振り分け", [(1950,1269),(1950,1330)], (2012,1298), False),
+    ("e-knowledge-wiki", "knowledge", "wiki", "", [(645,1372),(535,1372),(535,1202),(445,1202)], None, True),
+    ("e-session-gitlab", "session", "gitlab-box", "Issue・MR", [(1950,1414),(1950,1535)], (1950,1468), False),
 ]
 
+INTERNAL_FLOW = [
+    "agent-cycle → run: vault import → proposals → cycle → job → vault export",
+    "agent-batch → batch: intake・harvest・today などから、番の段を実行",
+    "today の Copilot 配信は明示設定時のみ。送信・コミットは本人。",
+]
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
 
@@ -201,7 +201,8 @@ def check_new_elements():
             assert other == bid or not overlaps(rect, other_rect), f"箱が重なっています: {bid} と {other}"
         for name, mark in marks.items():
             assert name == f"{bid} の手動の印" or not overlaps(rect, mark), f"箱が重なっています: {bid} と {name}"
-        x, y, w, h = GROUPS[BOXES[bid][0]][1]
+        parent = BOXES[bid][0]
+        x, y, w, h = (FRAMES[parent] if parent in FRAMES else GROUPS[parent])[1]
         assert x < rect[0] and y < rect[1] and rect[2] < x + w and rect[3] < y + h, f"箱がグループの外です: {bid}"
     for eid, rect in labels.items():
         for name, other_rect in [*boxes.items(), *marks.items()]:
@@ -248,6 +249,9 @@ for eid, _, _, label, points, label_pos, bidirectional in EDGES:
 for _, _, _, label, points, label_pos, bidirectional in EDGES:
     if label and label_pos:
         draw_label(label, label_pos)
+
+for i, line in enumerate(INTERNAL_FLOW):
+    d.text((645, 1143 + 28 * i), line, font=font(22), fill="#173858")
 
 png_path = OUTPUT_DIR / "personal-agent.png"
 img.save(png_path)
@@ -310,7 +314,7 @@ for fid, (label, (x, y, w, h)) in FRAMES.items():
         '        </mxCell>',
     ]
 for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
-    gx, gy = GROUPS[parent][1][0], GROUPS[parent][1][1]
+    gx, gy = (FRAMES[parent] if parent in FRAMES else GROUPS[parent])[1][:2]
     font_size = max(10, round(14 * box_font[bid] / 23))
     if kind == "program":
         style = f"rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize={font_size};spacing=7;"
@@ -325,6 +329,12 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
         f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{width(bid)}" height="{height(bid)}" as="geometry" />',
         '        </mxCell>',
     ]
+for i, line in enumerate(INTERNAL_FLOW):
+    lines.extend((
+        f'        <mxCell id="flow-{i}" value="{escape(line)}" style="text;html=1;align=left;fontSize=16;" vertex="1" parent="goalie">',
+        f'          <mxGeometry x="35" y="{592 + 28 * i}" width="980" height="27" as="geometry" />',
+        '        </mxCell>',
+    ))
 for eid, source, target, label, points, label_pos, bidirectional in EDGES:
     ex, ey = frac(points[0], source)
     nx, ny = frac(points[-1], target)

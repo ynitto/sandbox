@@ -1662,7 +1662,7 @@ class Wizard:
         if self.today == "off":
             self.note(f"「今日」の実地試験は使いません。使うときは確認画面の {item('today')} で 1 を選びます。")
             return
-        self.note("Vault の agent/今日-実地試験.md を更新します。実機確認はこれからです。")
+        self.note("「今日」の実地試験を使います。Vault の agent/今日-実地試験.md を更新します。実機確認はこれからです。")
         self.note("Copilot への自動受け渡しは別設定です。送ってよい取得元と Copilot の実行先を確認してから、"
                   "today_pilot.sources を絞り、today_pilot.copilot_dispatch を true にしてください。")
         self.note("候補ごとに元の会話を確認してから、ノートの OK で調査や返信案を依頼します。送信・コミットは本人のみです。")
