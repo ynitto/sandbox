@@ -19,7 +19,7 @@ MODIFIED = "2026-12-22T07:17:00+09:00"
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
 # 人の設定・操作が要る箱。右上の角に「手動」の印を付ける。
-MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "kiro", "operator"}
+MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "operator"}
 MANUAL_MARK = "手動"
 LEGEND = "＝人の設定・操作が必要。印なしはウィザード/自動"
 LEGEND_POS = (1780, 60)  # 凡例の印の左端と、行の中央
@@ -34,7 +34,7 @@ GROUPS = {
 FRAMES = {
     "sync": ("同期フォルダ（Power Automate の往復）", (1594, 318, 766, 165)),
     "vault": ("Obsidian Vault", (87, 570, 413, 704)),
-    "goalie": ("Goalie ｜ サブコマンド単位", (610, 550, 1040, 697)),
+    "goalie": ("Goalie", (610, 550, 1040, 697)),
     "hub": ("ハブ C:/work/hub", (1740, 565, 589, 567)),
 }
 
@@ -60,9 +60,9 @@ BOXES = {
     "automate": ("ms365", "Power Automate", "許可済みの受付・通知", 1350, 145, "program"),
     "sharepoint": ("ms365", "SharePoint", "同期ライブラリ", 1818, 145, "storage"),
     "obsidian-app": ("local", "Obsidianアプリ", "読む・採否・依頼文を確認してOK", 125, 375, "program"),
-    "change-watch": ("local", "change-watch", "Teams受付 → goalie job run", 570, 375, "program"),
-    "dagu-cycle": ("local", "Dagu: agent-cycle", "毎分：依頼受付と巡回", 955, 375, "program"),
-    "dagu-batch": ("local", "Dagu: agent-batch", "毎分：バッチを確認", 1285, 375, "program"),
+    "change-watch": ("local", "change-watch", "", 955, 375, "program"),
+    "dagu-cycle": ("local", "Dagu: agent-cycle", "", 630, 375, "program"),
+    "dagu-batch": ("local", "Dagu: agent-batch", "", 1285, 375, "program"),
     "sync-inbox": ("local", "inbox/", "依頼JSON", 1612, 375, "storage"),
     "sync-proposal": ("local", "proposal-inbox/", "判定JSON", 1868, 375, "storage"),
     "sync-outbox": ("local", "outbox/", "結果JSON", 2124, 375, "storage"),
@@ -71,28 +71,27 @@ BOXES = {
     "intake-data": ("vault", "inbox/", "intake が書く共通形式", 125, 890, "storage"),
     "today-note": ("vault", "agent/today/今日.md", "today write-note：依頼文・OK・結果", 125, 1040, "storage"),
     "wiki": ("vault", "llm-wiki/", "許可済みの原文・ナレッジ", 125, 1160, "storage"),
-    "run": ("goalie", "run", "毎分の処理を順に起動", 645, 625, "program"),
+    "run": ("goalie", "run", "", 645, 625, "program"),
     "vault-import": ("goalie", "vault import", "", 660, 733, "program"),
     "proposals": ("goalie", "proposals", "", 660, 800, "program"),
     "cycle": ("goalie", "cycle", "", 660, 867, "program"),
     "job-sync": ("goalie", "job route-sync・結果回収", "", 660, 934, "program"),
     "vault-export": ("goalie", "vault export", "", 660, 1001, "program"),
-    "batch": ("goalie", "batch", "実行時刻の来た段を1件ずつ", 1150, 625, "program"),
+    "batch": ("goalie", "batch", "", 1150, 625, "program"),
     "intake": ("goalie", "intake", "", 985, 817, "program"),
     "harvest": ("goalie", "harvest", "", 1204, 817, "program"),
     "today-sync": ("goalie", "today sync / write-note", "", 1423, 817, "program"),
-    "today": ("goalie", "today check-source・cancel", "元の会話の確認・依頼の取消", 995, 1040, "program"),
-    "job": ("goalie", "job / runner", "登録・依頼の取得・結果の記録", 1325, 1040, "program"),
+    "today": ("goalie", "today check-source / cancel", "", 995, 1040, "program"),
+    "job": ("goalie", "job / runner.py", "", 1325, 1040, "program"),
     "config": ("hub", ".goalie/config/goalie.json", "設定と実行タイミング", 1790, 640, "storage"),
     "ledger": ("hub", ".goalie/", "フィード・採否・処理の記録", 1790, 775, "storage"),
     "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1790, 890, "storage"),
     "today-ledger": ("hub", ".goalie/today-pilot/", "承認した版と作業の記録", 1790, 1020, "storage"),
-    "copilot": ("local", "GitHub Copilot 定期実行", "runner.py next / done", 1790, 1185, "program"),
-    "session": ("local", "GitHub Copilot 作業先", "宛先で runner.py finish", 1790, 1330, "program"),
+    "copilot": ("local", "GitHub Copilot 定期実行", "", 1790, 1185, "program"),
+    "session": ("local", "Copilot 作業先", "", 1325, 1330, "program"),
     "artifacts": ("local", "成果物フォルダ", "C:/work/artifacts", 2030, 1185, "storage"),
-    "kiro": ("local", "Kiro CLI（任意）", "別経路の判断工程", 1325, 1330, "program"),
     "exports": ("local", "Teams・メールの書き出し", "許可済みの生データ（読むだけ）", 105, 1330, "storage"),
-    "operator": ("local", "本人のCLI操作", "元の会話を確認・依頼を止める", 985, 1330, "program"),
+    "operator": ("local", "本人（CLI）", "", 985, 1330, "program"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 645, 1330, "program"),
     "gitlab-box": ("gitlab", "Issue・MR・CI", "開発成果（別経路）", 1790, 1535, "storage"),
 }
@@ -106,9 +105,10 @@ EDGES = [
     ("e-automate-sharepoint", "automate", "sharepoint", "依頼・結果", [(1670,187),(1818,187)], (1744,161), True),
     ("e-sharepoint-sync", "sharepoint", "sync", "同期", [(1978,229),(1978,318)], (1978,272), True),
     ("e-app-vault", "obsidian-app", "vault", "閲覧・判定", [(285,459),(285,570)], (285,514), True),
-    ("e-dagu-receive", "dagu-cycle", "change-watch", "", [(955,417),(890,417)], None, False),
-    ("e-inbox-receive", "sync-inbox", "change-watch", "", [(1722,375),(1722,356),(730,356),(730,375)], None, False),
-    ("e-dagu-run", "dagu-cycle", "run", "", [(1115,459),(1115,522),(915,522),(915,625)], None, False),
+    ("e-dagu-receive", "dagu-cycle", "change-watch", "", [(908,417),(955,417)], None, False),
+    ("e-inbox-receive", "sync-inbox", "change-watch", "", [(1722,375),(1722,356),(1115,356),(1115,375)], None, False),
+    ("e-dagu-run", "dagu-cycle", "run", "", [(785,459),(785,625)], None, False),
+    ("e-change-watch-job", "change-watch", "job", "job run", [(962,459),(962,1017),(1465,1017),(1465,1040)], (1100,1017), False),
     ("e-dagu-batch", "dagu-batch", "batch", "", [(1305,459),(1305,625)], None, False),
     ("e-run-import", "run", "vault-import", "", [(785,709),(785,733)], None, False),
     ("e-import-proposals", "vault-import", "proposals", "", [(785,779),(785,800)], None, False),
@@ -121,20 +121,17 @@ EDGES = [
     ("e-vault-import", "agent-notes", "vault-import", "読む", [(445,672),(630,672),(630,756),(660,756)], (530,651), False),
     ("e-vault-export", "vault-export", "agent-notes", "書く", [(660,1024),(602,1024),(602,698),(445,698)], (547,698), False),
     ("e-operator-today", "operator", "today", "", [(1135,1330),(1135,1124)], None, False),
-    ("e-today-queue", "today-sync", "jobs", "", [(1595,840),(1680,840),(1680,915),(1790,915)], None, True),
+    ("e-today-queue", "today-sync", "jobs", "許可時のみ", [(1595,840),(1680,840),(1680,915),(1790,915)], (1730,895), True),
     ("e-job-data", "job", "jobs", "依頼／結果", [(1605,1075),(1658,1075),(1658,952),(1790,952)], (1718,975), True),
     ("e-copilot-job", "copilot", "job", "next / done", [(1790,1227),(1615,1227),(1615,1112),(1605,1112)], (1700,1205), False),
-    ("e-copilot-session", "copilot", "session", "振り分け", [(1950,1269),(1950,1330)], (2012,1298), False),
+    ("e-copilot-session", "copilot", "session", "", [(1790,1250),(1580,1250),(1580,1330)], None, False),
+    ("e-session-finish", "session", "job", "finish", [(1430,1330),(1430,1124)], (1430,1250), False),
     ("e-knowledge-wiki", "knowledge", "wiki", "", [(645,1372),(535,1372),(535,1202),(445,1202)], None, True),
-    ("e-session-gitlab", "session", "gitlab-box", "Issue・MR", [(1950,1414),(1950,1535)], (1950,1468), False),
+    ("e-session-gitlab", "session", "gitlab-box", "Issue・MR", [(1485,1414),(1485,1577),(1790,1577)], (1570,1577), False),
 ]
 
-INTERNAL_FLOW = [
-    "大きい箱：外から直接呼ぶ入口",
-    "小さい箱：Goalie が内部で呼ぶ処理",
-    "batch は番の段だけ実行（図は代表例）。",
-    "today の Copilot 配信は許可設定時のみ。",
-]
+INTERNAL_FLOW = ["大：外部から呼ぶ　小：内部で呼ぶ"]
+
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
 
