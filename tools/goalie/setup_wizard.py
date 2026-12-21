@@ -421,7 +421,7 @@ OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "
 
 # 取り込みのアダプタ（Teams・メール）が投稿に付ける取得元の名前。
 INTAKE_SOURCES = ("teams", "mail")
-# 「今日」の実地試験（today_pilot）の既定。enabled だけを false にすれば全体が止まる。
+# 「今日」（today_pilot）の既定。enabled だけを false にすれば全体が止まる。
 TODAY_DEFAULTS = {
     "enabled": True, "private_hub": True, "sources": list(INTAKE_SOURCES), "link_hosts": [],
     "prepare_candidates": True, "write_vault": True, "ui_approve": True, "copilot_dispatch": False,
@@ -530,7 +530,7 @@ FEED_MODES = {
     "off": "使わない",
 }
 FEED_ANSWERS = {"1": "on", "0": "off"}
-# 「今日」の実地試験（goalie.json の today_pilot）。
+# 「今日」（goalie.json の today_pilot）。
 TODAY_MODES = {
     "on": "使う（Copilot への受け渡しは別設定、依頼の OK は人）",
     "off": "使わない",
@@ -814,7 +814,7 @@ class Wizard:
         return "on"
 
     def resolve_today(self) -> tuple[str, dict]:
-        """「今日」の実地試験を使うかと、goalie.json に書く {"today_pilot": 値}。
+        """「今日」を使うかと、goalie.json に書く {"today_pilot": 値}。
 
         画面での変更、渡された値、goalie.json の今の値の順。まだ書いたことが無ければ使う（on）。
         手で OFF にした値や消した項目は、選び直さないかぎりそのまま残す。
@@ -915,14 +915,14 @@ class Wizard:
                 "wiki_dir": ("Wiki フォルダ", self.wiki_dir, self.sources["wiki_dir"]),
                 "test_request": ("疎通確認のダミー依頼", ("置く" if self.test_request else "置かない")
                                  if self.sync is not None else "同期先が未定のため置けない", ""),
-                "today": ("「今日」の実地試験", TODAY_MODES[self.today], self.sources["today"]),
+                "today": ("「今日」", TODAY_MODES[self.today], self.sources["today"]),
             }
             print("\n設定内容")
             for number, key in enumerate(ITEMS, 1):
                 label, value, source = rows[key]
                 print(f"  {number:>2}. {label}: {value}{f'（{source}）' if source else ''}")
             if self.today == "on":
-                print(f"  「今日」の実地試験を止めるときは、{item('today')} で 0 を選ぶか、"
+                print(f"  「今日」を止めるときは、{item('today')} で 0 を選ぶか、"
                       f"{(self.hub / GOALIE_CONFIG).as_posix()} の today_pilot.enabled を false にします。")
             if self.dagu == self.dagu_dags and not self.read_only:
                 print(f"  Dagu が動いている場合、{item('dagu')} に置いた DAG はすぐに定期実行されます。")
@@ -1059,7 +1059,7 @@ class Wizard:
             print("1 か 0 を入力してください。")
 
     def pick_today(self) -> None:
-        answer = input("「今日」の実地試験（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
+        answer = input("「今日」（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
         if answer in FEED_ANSWERS:
             self.picked_today = FEED_ANSWERS[answer]
         elif answer:
@@ -1629,7 +1629,7 @@ class Wizard:
         return status
 
     def apply_today(self) -> None:
-        """「今日」の実地試験を選び直したときは、手編集のある goalie.json でも today_pilot だけを書き換える。
+        """「今日」を選び直したときは、手編集のある goalie.json でも today_pilot だけを書き換える。
 
         手編集のあるファイルは残して .new を作る決まりだが、止める選択が別ファイルに出るだけでは止まらないため。
         """
@@ -1643,7 +1643,7 @@ class Wizard:
                 raise ValueError("シンボリックリンクです")
             data = read_object(path)
         except (OSError, ValueError, RecursionError) as error:
-            self.note(f"{path} を書き換えられないため、「今日」の実地試験の選択を反映していません ({error})。", alert=True)
+            self.note(f"{path} を書き換えられないため、「今日」の選択を反映していません ({error})。", alert=True)
             return
         # JSON numbers 0 and 1 compare equal to booleans in Python.
         current = json.dumps(data.get("today_pilot"), sort_keys=True)
@@ -1660,9 +1660,9 @@ class Wizard:
     def note_today(self) -> None:
         path = self.hub / GOALIE_CONFIG
         if self.today == "off":
-            self.note(f"「今日」の実地試験は使いません。使うときは確認画面の {item('today')} で 1 を選びます。")
+            self.note(f"「今日」は使いません。使うときは確認画面の {item('today')} で 1 を選びます。")
             return
-        self.note("「今日」の実地試験を使います。Vault の agent/今日-実地試験.md を更新します。実機確認はこれからです。")
+        self.note("「今日」を使います。Vault の agent/today/今日.md を更新します。実機確認はこれからです。")
         self.note("Copilot への自動受け渡しは別設定です。送ってよい取得元と Copilot の実行先を確認してから、"
                   "today_pilot.sources を絞り、today_pilot.copilot_dispatch を true にしてください。")
         self.note("候補ごとに元の会話を確認してから、ノートの OK で調査や返信案を依頼します。送信・コミットは本人のみです。")

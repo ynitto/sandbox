@@ -13,7 +13,7 @@
         <mxCell id="local" value="ローカルPC" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#f7fbf8;swimlaneFillColor=#f7fbf8;strokeColor=#7ac79a;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
           <mxGeometry x="30" y="280" width="3090" height="1660" as="geometry" />
         </mxCell>
-        <mxCell id="vault" value="Vault（今日-実地試験.md 以外は vault 段）" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#fffaf2;swimlaneFillColor=#fffaf2;strokeColor=#cc9a5a;fontColor=#172b4d;collapsible=0;" vertex="1" parent="local">
+        <mxCell id="vault" value="Vault（today/今日.md 以外は vault 段）" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#fffaf2;swimlaneFillColor=#fffaf2;strokeColor=#cc9a5a;fontColor=#172b4d;collapsible=0;" vertex="1" parent="local">
           <mxGeometry x="20" y="370" width="460" height="880" as="geometry" />
         </mxCell>
         <mxCell id="goalie" value="Goalie：サブコマンド" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#edf5ff;swimlaneFillColor=#edf5ff;strokeColor=#5384bf;fontColor=#172b4d;collapsible=0;" vertex="1" parent="local">
@@ -55,10 +55,10 @@
         <mxCell id="inbox" value="&lt;b&gt;inbox/（&lt;Vault&gt;/inbox。intake の持ち物）&lt;/b&gt;&lt;br&gt;goalie intake: 共通形式で書く&lt;br&gt;goalie vault: 読んで出来事にする" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="20" y="635" width="420" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="today-note" value="&lt;b&gt;今日-実地試験.md（実機未確認）&lt;/b&gt;&lt;br&gt;goalie today: 候補・依頼文・結果&lt;br&gt;人: OK ボタン" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
+        <mxCell id="today-note" value="&lt;b&gt;today/今日.md（実機未確認）&lt;/b&gt;&lt;br&gt;goalie today: 候補・依頼文・結果&lt;br&gt;人: OK ボタン" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="20" y="750" width="420" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="today-cmd" value="&lt;b&gt;today&lt;/b&gt;&lt;br&gt;今日の実地試験: 候補・承認・結果&lt;br&gt;Copilot 配信は別途許可" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="today-cmd" value="&lt;b&gt;today&lt;/b&gt;&lt;br&gt;今日: 候補・承認・結果&lt;br&gt;Copilot 配信は別途許可" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="1410" y="375" width="420" height="100" as="geometry" />
         </mxCell>
         <mxCell id="today-ledger" value="&lt;b&gt;承認台帳 SQLite&lt;/b&gt;&lt;br&gt;.goalie/today-pilot/&lt;br&gt;承認した版・作業・結果" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="local">

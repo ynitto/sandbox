@@ -32,7 +32,7 @@ MODIFIED = '2026-12-21T23:00:00+09:00'
 
 GROUPS = {'ms365': ('MS365内', (560, 95, 2560, 150), '#eef6fc', '#7aa7c7'),
  'local': ('ローカルPC', (30, 280, 3090, 1660), '#f7fbf8', '#7ac79a'),
- 'vault': ('Vault（今日-実地試験.md 以外は vault 段）', (50, 650, 460, 880), '#fffaf2', '#cc9a5a'),
+ 'vault': ('Vault（today/今日.md 以外は vault 段）', (50, 650, 460, 880), '#fffaf2', '#cc9a5a'),
  'goalie': ('Goalie：サブコマンド', (650, 485, 1890, 520), '#edf5ff', '#5384bf'),
  'hub': ('ハブ .goalie/（設定・台帳・受け口・診断）', (650, 1080, 1890, 260), '#fffaf2', '#cc9a5a')}
 
@@ -72,8 +72,8 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'threads': ('vault', 'threads/ スレッドノート', '人: ### 人 の発言・submit_seq\ngoalie: status・handled_seq・返信の追記', 70, 1055, 'storage'),
  'feed': ('vault', 'feed/ フィードノート', 'goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る・見送る', 70, 1170, 'storage'),
  'inbox': ('vault', 'inbox/（<Vault>/inbox。intake の持ち物）', 'goalie intake: 共通形式で書く\ngoalie vault: 読んで出来事にする', 70, 1285, 'storage'),
- 'today-note': ('vault', '今日-実地試験.md（実機未確認）', 'goalie today: 候補・依頼文・結果\n人: OK ボタン', 70, 1400, 'storage'),
- 'today-cmd': ('goalie', 'today', '今日の実地試験: 候補・承認・結果\nCopilot 配信は別途許可', 2060, 860, 'program'),
+ 'today-note': ('vault', 'today/今日.md（実機未確認）', 'goalie today: 候補・依頼文・結果\n人: OK ボタン', 70, 1400, 'storage'),
+ 'today-cmd': ('goalie', 'today', '今日: 候補・承認・結果\nCopilot 配信は別途許可', 2060, 860, 'program'),
  'today-ledger': ('local', '承認台帳 SQLite', '.goalie/today-pilot/\n承認した版・作業・結果', 2060, 1550, 'storage'),
  'config': ('hub', '設定（人とウィザードが書く）', 'config/goalie.json: run・取り込み・today・番\nobsidian.json・intake.json\npolicy.json・setup-state.json', 680, 1140, 'storage'),
  'ledger': ('hub', '台帳（goalie だけが書く）', 'state・仕事・採否台帳・提案キュー\nフィード・既読・取り込みの位置\n実行の記録（schedule・batch）', 1145, 1140, 'storage'),

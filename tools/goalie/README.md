@@ -1061,8 +1061,8 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 ```
 
 - `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → proposals → cycle → jobs → vault export` の固定の順で、1 つの段が失敗してもほかの段は動きます。取り込みや harvest は待ちません。
-- Vault のノートに書くのは vault の段だけです（例外は[「今日」の実地試験](../../docs/guides/personal-agent/README.md#今日の実地試験)で、バッチの段が `今日-実地試験.md` だけを書きます）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
-- `batch` はバッチの段（取り込み・要約と振り分け・片付け・「今日」の実地試験・harvest）の番を決め、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。前の回と違う種類を先に選ぶので、取り込みと harvest は交互に進みます。harvest は目標ごとに 1 件です。
+- Vault のノートに書くのは vault の段だけです（例外は[「今日」](../../docs/guides/personal-agent/README.md#今日)で、バッチの段が `agent/today/今日.md` だけを書きます）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
+- `batch` はバッチの段（取り込み・要約と振り分け・片付け・「今日」・harvest）の番を決め、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。前の回と違う種類を先に選ぶので、取り込みと harvest は交互に進みます。harvest は目標ごとに 1 件です。
 - 前の回が動いている間に来た回は Dagu が飛ばし、手で重ねて起動しても 2 つ目は何もしません。時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直します。外へ依頼を出す段（印付け）は送る前に「この ID で送る」を記録し、次の回に受け箱を照合するので、同じ依頼を二重に置きません。
 - 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: 取り込みは 5 分ごと、harvest は毎朝 8 時、逃した朝は 6 時間以内なら 1 回だけ）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
 - バッチの段を足すとき（Redmine の取り込みなど）は段の表に足すだけで、agent-batch の DAG は変えません。

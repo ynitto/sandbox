@@ -1,4 +1,4 @@
-"""Today field trial.
+"""Today: approved investigations and reply drafts.
 
 `sync` exchanges files with the shared Copilot inbox (runner.py). This module never calls a
 model or the network, and never sends, commits, or publishes anything.
@@ -30,8 +30,7 @@ MAX_LIVE = 80
 OFFER_LIMIT = 5
 RESULT_LIMIT = 3
 TERMINAL = {"done", "cancelled"}
-NOTE = "今日-実地試験.md"
-LEGACY_NOTE = "今日-試作.md"
+NOTE = "today/今日.md"
 MARKER = "<!-- goalie-today-pilot: managed-v1 -->"
 CONTROL = re.compile(r'today_ok_([0-9a-f]{32}):[ \t]*["\']?([0-9a-f]{64})["\']?[ \t]*\Z')
 FRESH = timedelta(minutes=20)
@@ -57,7 +56,7 @@ def read_json(path: Path, default=None):
     with path.open("rb") as stream:
         data = stream.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise ValueError(f"{path.name} exceeds pilot size limit")
+        raise ValueError(f"{path.name} exceeds Today size limit")
     try:
         record = runner.parse_json_object(data.decode("utf-8-sig"), path.name)
         # Escaped lone surrogates decode successfully but cannot be written as UTF-8.
@@ -70,7 +69,7 @@ def read_json(path: Path, default=None):
 def write_json(path, value):
     data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
     if len(data) > MAX_BYTES:
-        raise ValueError(f"{path.name} exceeds pilot size limit")
+        raise ValueError(f"{path.name} exceeds Today size limit")
     intake._atomic_write(path, data)
 
 
@@ -78,7 +77,7 @@ def bounded_text(path, limit=MAX_BYTES):
     with Path(path).open("rb") as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise ValueError("pilot text exceeds size limit")
+        raise ValueError("Today text exceeds size limit")
     return data.decode("utf-8")
 
 
@@ -146,7 +145,7 @@ class Pilot:
         self.cfg = self._config()
         self.path = self.hub / ".goalie/today-pilot"
         if not self.path.resolve().is_relative_to(self.hub) or self.path.resolve() != self.path:
-            raise ValueError("pilot directory must not be a symlink")
+            raise ValueError("Today directory must not be a symlink")
         self.catalog = self.path / "catalog.json"
         self.pending = self.path / "pending.json"
         self.evidence = self.path / "source-check.json"
@@ -157,7 +156,7 @@ class Pilot:
     def _config(self):
         cfg = stages.read_config(self.hub).get("today_pilot")
         if not isinstance(cfg, dict) or cfg.get("enabled") is not True or cfg.get("private_hub") is not True:
-            raise ValueError("today pilot disabled; an explicit local/private hub is required")
+            raise ValueError("today disabled; an explicit local/private hub is required")
         return cfg
 
     def list_jobs(self):
@@ -316,7 +315,7 @@ class Pilot:
                 state.observe(key, "!changed", False, False)
             elif (key, row["version"]) not in resolved:
                 before[key] = row
-        # First action per kind/evidence set in the pilot. Avoid near-duplicate offers.
+        # First action per kind/evidence set in Today. Avoid near-duplicate offers.
         added = 0
         for row in checked:
             same = [k for k, r in before.items() if r["kind"] == row["kind"]
@@ -421,7 +420,7 @@ class Pilot:
     @locked
     def finish(self, job_id, result):
         if len(result.encode()) > MAX_RESULT:
-            raise ValueError("result exceeds pilot limit")
+            raise ValueError("result exceeds Today limit")
         state = self.state()
         job = state.get(job_id)
         if not self._refresh(state, self._row(job.candidate_id)):
@@ -664,7 +663,7 @@ class Pilot:
                 note(job, "published")
                 continue
             entry["attempts"] += 1
-            entry["reason"] = "job failed" if status != "ok" else "result is empty or exceeds pilot limit"
+            entry["reason"] = "job failed" if status != "ok" else "result is empty or exceeds Today limit"
             if entry["attempts"] < MAX_ATTEMPTS:
                 # Save the next ID first: if interrupted here, the next pass requeues without recounting.
                 entry["job_id"] = box_job_id(job.job_id, entry["attempts"])
@@ -709,7 +708,7 @@ class Pilot:
                       and (j.candidate_id, j.version, j.kind, j.prompt) in live for j in snapshot)
         inactive = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in rows)
         ready = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in verified)
-        text = [MARKER, "# 今日（実地試験）", "", "許可済みの資料のみ。今の取得範囲を確認できない候補は保留します。", ""]
+        text = [MARKER, "# 今日", "", "許可済みの資料のみ。今の取得範囲を確認できない候補は保留します。", ""]
         if self.cfg.get("copilot_dispatch") is not True:
             text += ["Copilot への自動受け渡し: 停止中", ""]
         failures = [(job, reason) for job, reason in state.stops().items() if reason != "operator_cancelled"]
@@ -758,18 +757,10 @@ class Pilot:
         if self.cfg.get("write_vault") is not True:
             raise ValueError("Vault projection is disabled")
         import obsidian_frontend as ob
-        path = ob.root(ob.read(self.hub / ob.CONFIG)) / NOTE
-        if path.resolve() != path or path.is_symlink():
-            raise ValueError("managed note may not be a symlink")
-        legacy = path.with_name(LEGACY_NOTE)
-        # Never read or copy old OK controls. Keep links working via a redirect
-        # only for a known-managed regular file, never for a user's own note.
-        old = None
-        if legacy.is_file() and legacy.resolve() == legacy and not legacy.is_symlink():
-            try:
-                old = bounded_text(legacy)
-            except (OSError, ValueError):
-                pass  # Unreadable or oversized user notes do not block the new note.
+        base = ob.root(ob.read(self.hub / ob.CONFIG))
+        path = base / NOTE
+        reject_link(path.parent)
+        reject_link(path)
         before = bounded_text(path) if path.exists() else None
         if before is not None and not managed_note(before):
             raise ValueError("existing unmanaged note was not overwritten")
@@ -793,16 +784,29 @@ class Pilot:
                         requests[ref] = version
         text = self._render(requests)
         if len(text.encode()) > MAX_BYTES:
-            raise ValueError("rendered note exceeds pilot size limit")
+            raise ValueError("rendered note exceeds Today size limit")
         if (bounded_text(path) if path.exists() else None) != before:
             raise ValueError("The note changed while reading; retry on the next cycle")
         if text != before:
             intake._atomic_write(path, text.encode("utf-8"))
-        if old is not None and managed_note(old) and bounded_text(legacy) == old:
-            stub = f"{MARKER}\n[[{Path(NOTE).stem}|今日（実地試験）]] に移動しました。\n"
-            if old != stub:
-                intake._atomic_write(legacy, stub.encode("utf-8"))
+        self._redirect_old_notes(base)
         return {"state": "unchanged" if text == before else "rendered", "note": NOTE}
+
+    @staticmethod
+    def _redirect_old_notes(base):
+        # The existing home at agent/今日.md is independent. Only notes with
+        # the management marker and the previous naming pattern can redirect.
+        link = (base.name + "/" + NOTE).removesuffix(".md")
+        stub = f"{MARKER}\n[[{link}|今日]] に移動しました。\n"
+        for old_path in base.glob("今日-*.md"):
+            try:
+                if old_path.resolve() != old_path or old_path.is_symlink() or not old_path.is_file():
+                    continue
+                old = bounded_text(old_path)
+                if old != stub and managed_note(old) and bounded_text(old_path) == old:
+                    intake._atomic_write(old_path, stub.encode("utf-8"))
+            except (OSError, ValueError):
+                continue  # Unreadable old notes must not block the current one.
 
 
 def may_claim(box, box_id, now):
@@ -871,7 +875,7 @@ def control_values(text):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Goalie Today: field trial / 今日（実地試験）")
+    parser = argparse.ArgumentParser(description="Goalie: 今日")
     parser.add_argument("--dir", required=True, type=Path)
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("sync", "prepare", "model-prompt", "render", "write-note", "list", "list-jobs"):

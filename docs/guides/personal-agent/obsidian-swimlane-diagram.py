@@ -1,7 +1,7 @@
 """Obsidian 周りの時系列スイムレーン図（obsidian-swimlane.png / obsidian-swimlane.drawio）を生成する。
 
 配線図（obsidian-wiring-diagram.py）と同じ箱・矢印を、時間の流れに沿って並べ直したもの。
-列（レーン）は役割、縦は時間（上から下）。代表の 6 つのシナリオと、inbox のファイルの一生（（7））、今日の実地試験（（8））を帯で区切る（（5）と（8）は実機未検証）。
+列（レーン）は役割、縦は時間（上から下）。代表の 6 つのシナリオと、inbox のファイルの一生（（7））、今日（（8））を帯で区切る（（5）と（8）は実機未検証）。
 青=プログラム、オレンジ=ストレージ/ファイル。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
 矢印の文字の先頭で種類を分ける: 「呼ぶ」=プログラムの起動、「ファイル」「同期」=ファイルの受け渡し、「人」=人の操作。
 破線の矢印は、条件を満たさないときの戻り先。
@@ -270,7 +270,7 @@ SCENARIOS = [
         ("消すとき", [B("P", "人が手で消す"), A("P", "V", "person", "人:\n削除"),
                   B("V", "feed・sources", "goalie は消さない")]),
     ]),
-    ("（8）今日の実地試験（実機未確認・配信は別の明示設定・停止可） — 投稿 → 候補 → 人が OK → 結果。許可時のみ Copilot と受け渡す", [
+    ("（8）今日（実機未確認・配信は別の明示設定・停止可） — 投稿 → 候補 → 人が OK → 結果。許可時のみ Copilot と受け渡す", [
         ("番が来たら\n（既定 15 分）", [BATCH(), CALL(),
                    B("G", "goalie today sync", "新しい投稿を最大 10 件\n1 件あたり冒頭最大 2,000 字", span=3)]),
         ("", [A("V", "G", "file", "ファイル: inbox の\n新しい投稿を読む"), B("V", "inbox/ 投稿.md", "Teams・メール"),
@@ -283,9 +283,9 @@ SCENARIOS = [
                  A("G", "H", "file", "ファイル: 検証した候補と版"), B("H", "today-pilot/", "catalog.json")]),
         ("", [A("G", "H", "file", "ファイル: 鮮度の証拠（不足は保留）"), B("H", "today-pilot/", "source-check.json")]),
         ("同じ回で", [BATCH(), CALL(), B("G", "goalie today write-note", "照合できた候補だけ\n最大 5 件", span=2)]),
-        ("", [A("G", "V", "file", "ファイル: 候補と依頼文を書く"), B("V", "今日-実地試験.md", "今日.md は変えない")]),
+        ("", [A("G", "V", "file", "ファイル: 候補と依頼文を書く"), B("V", "today/今日.md", "agent/今日.md は変えない")]),
         ("人の都合で", [B("P", "依頼文を読んで", "OK を押す"), A("P", "V", "person", "人:\n保存"),
-                    B("V", "今日-実地試験.md", "OK した候補と版", span=3)]),
+                    B("V", "today/今日.md", "OK した候補と版", span=3)]),
         ("次の番", [BATCH(), CALL(), B("G", "goalie today write-note", "表示した版だけ受け付け", span=3)]),
         ("", [A("V", "G", "file", "ファイル: OK を読む")]),
         ("", [A("G", "H", "file", "ファイル: 承認を記録"), B("H", "承認台帳 SQLite", "approvals.sqlite3")]),
@@ -297,9 +297,9 @@ SCENARIOS = [
         ("次の番", [BATCH(), CALL(), B("G", "goalie today sync", "版を照合して結果を記録"),
                  A("G", "H", "file", "ファイル: 結果を記録"), B("H", "承認台帳 SQLite", "確認待ちの結果")]),
         ("同じ回で", [BATCH(), CALL(), B("G", "goalie today write-note", "確認待ちの結果を表示", span=2)]),
-        ("", [A("G", "V", "file", "ファイル: 結果を書く"), B("V", "今日-実地試験.md", "確認待ちの結果"),
+        ("", [A("G", "V", "file", "ファイル: 結果を書く"), B("V", "today/今日.md", "確認待ちの結果"),
               A("V", "P", "person", "人:\n読む"), B("P", "結果を読む", "送信は本人だけ")]),
-        ("止めるとき", [B("P", "今日の実地試験を", "OFF にする"), A("P", "G", "person", "人: goalie.json の today_pilot.enabled を false"),
+        ("止めるとき", [B("P", "今日を", "OFF にする"), A("P", "G", "person", "人: goalie.json の today_pilot.enabled を false"),
                     B("G", "goalie today", "渡さない・取り込まない"), B("H", "today-pilot/・受け箱", "記録と依頼は残る")]),
     ]),
 ]

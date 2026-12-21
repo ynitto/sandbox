@@ -821,13 +821,16 @@ class TodayPilot(unittest.TestCase):
         row = self.candidate()
         self.proof(row)
         self.p.cfg["ui_approve"] = True
-        legacy = self.note.with_name(tp.LEGACY_NOTE)
+        legacy = self.note.parents[1] / "今日-旧形式.md"
         legacy.parent.mkdir(exist_ok=True)
+        home = legacy.parent / "今日.md"
+        home.write_text("私のホーム", encoding="utf-8")
         legacy.write_text(f'---\ntoday_ok_{row["candidate_id"][6:]}: "{row["version"]}"\n---\n{tp.MARKER}\n',
                           encoding="utf-8")
         self.p.write_note()
-        self.assertIn("今日（実地試験）", self.note.read_text(encoding="utf-8"))
-        self.assertIn("[[今日-実地試験|", legacy.read_text(encoding="utf-8"))
+        self.assertIn("# 今日\n", self.note.read_text(encoding="utf-8"))
+        self.assertIn("[[agent/today/今日|今日]]", legacy.read_text(encoding="utf-8"))
+        self.assertEqual(home.read_text(encoding="utf-8"), "私のホーム")
         self.assertFalse(self.p.state().jobs())
         legacy.write_text("my note", encoding="utf-8")
         self.p.write_note()

@@ -39,8 +39,8 @@
   15. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）
   16. Wiki フォルダ: llm-wiki（既定）
   17. 疎通確認のダミー依頼: 置かない
-  18. 今日の実地試験: 実機未確認。Copilot への配信は別設定、OK は人
-  今日の実地試験を止めるときは、18 で 0 を選ぶか、C:/work/hub/.goalie/config/goalie.json の today_pilot.enabled を false にします。
+  18. 今日: 実機未確認。Copilot への配信は別設定、OK は人
+  今日を止めるときは、18 で 0 を選ぶか、C:/work/hub/.goalie/config/goalie.json の today_pilot.enabled を false にします。
   Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。
 Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 ```
@@ -80,7 +80,7 @@ Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定�
 Teams の生データの inbox を確認画面の 11 で、Outlook のメールをテキストで置いたフォルダを 12 で指定すると（どちらも goalie の inbox の外）、[Teams](../../../tools/goalie/README.md#teams-のアダプタ)と[メール](../../../tools/goalie/README.md#メールのアダプタ)を取り込みの段（5 分ごと）でまとめて取り込みます。元のファイルは読むだけで書き換えません。以前のウィザードが作った `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外して消してください（ウィザードはもう消しません）。
 確認画面の 8 と 9 はカンマ区切りで入力し、`0` で空にします。入力した値は次回も使います。
 確認画面の 10 で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`0` は使いません。前回の選択がなければ `1`（使う）です。以前の「比べる」（`compare`）は「使う」として扱います。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` では `discovery.enabled` と `info_intake.enabled` も `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の `goalie run` の vault の段が作り、選んだ出来事の下書きはハブの Copilot 自動実行が書くため、ほかに足す DAG はありません。
-確認画面の 18 は[今日の実地試験](#今日の実地試験)の設定です。ローカルでの表示と Copilot への自動配信は別設定です。
+確認画面の 18 は[今日](#今日)の設定です。ローカルでの表示と Copilot への自動配信は別設定です。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
@@ -103,9 +103,9 @@ Power Automate のフロー作成と許可リスト、Discovery の権限と収�
 | Teams・メールの書き出し | 確認画面 11・12 で指定した場所へファイルを置く（取り込み先の既定は Vault の `inbox/`） | 手動 |
 | github copilot 定期実行 | 15 分 CRON の設定、プロンプトの貼り付け | 手動（プロンプト生成はウィザード） |
 | Kiro CLI | 有効化（既定は Copilot 固定） | 手動 |
-| 今日の実地試験 | `agent/今日-実地試験.md` での人の OK | 手動（候補作り、Copilot への受け渡し、結果の取り込み、投稿の版の照合、ノート更新は自動。記録はハブの `.goalie/today-pilot/`） |
+| 今日 | `agent/today/今日.md` での人の OK | 手動（候補作り、Copilot への受け渡し、結果の取り込み、投稿の版の照合、ノート更新は自動。記録はハブの `.goalie/today-pilot/`） |
 
-ウィザードが既定で置くもの: ハブ `C:/work/hub` 配下の `.goalie/config/goalie.json`（設定）・`.goalie/`（台帳・記録）・`.copilot-jobs/`（受け箱）、Vault 配下の `agent/`・`agent/今日.md`・`agent/今日-実地試験.md`・`inbox/`・`llm-wiki/`、成果物 `C:/work/artifacts`。
+ウィザードが既定で置くもの: ハブ `C:/work/hub` 配下の `.goalie/config/goalie.json`（設定）・`.goalie/`（台帳・記録）・`.copilot-jobs/`（受け箱）、Vault 配下の `agent/`・`agent/今日.md`・`agent/today/今日.md`・`inbox/`・`llm-wiki/`、成果物 `C:/work/artifacts`。
 
 ## 情報インテーク（一部実装）
 
@@ -121,11 +121,11 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 
 許可したチャンネルの Teams の原文は、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)で Vault の Wiki の `sources/` にスレッドごとに写せます（構成図の「原文の保管」、時系列図の（6））。モデルは使いません。
 
-### 今日の実地試験
+### 今日
 
-インテークの新しい投稿から調査・返信の候補を作り、本人が OK した版だけを受け付ける別経路です。この経路から Copilot へ送るには、許可済みの取得元だけを `today_pilot.sources` に指定し、`today_pilot.copilot_dispatch: true` を設定します（実機未確認）。現行のフィード・日報や `今日.md` は置き換えません。[手順と受け入れ条件](../../plans/2026-12-21-goalie-today-pilot.md)
+インテークの新しい投稿から調査・返信の候補を作り、本人が OK した版だけを受け付ける別経路です。この経路から Copilot へ送るには、許可済みの取得元だけを `today_pilot.sources` に指定し、`today_pilot.copilot_dispatch: true` を設定します（実機未確認）。現行のフィード・日報や `agent/今日.md` は置き換えません。[手順と受け入れ条件](../../plans/2026-12-21-goalie-today-pilot.md)
 
-- 配信を許可した構成では、15 分ごとに新しい投稿から候補作りをハブの受け箱（`.copilot-jobs/`）に依頼し、できた候補を `agent/今日-実地試験.md` に出します。依頼に入れる本文は 1 件あたり冒頭最大 2,000 字です。
+- 配信を許可した構成では、15 分ごとに新しい投稿から候補作りをハブの受け箱（`.copilot-jobs/`）に依頼し、できた候補を `agent/today/今日.md` に出します。依頼に入れる本文は 1 件あたり冒頭最大 2,000 字です。
 - `goalie today --dir HUB list` で候補 ID と版を確認し、元スレッドを読んで `goalie today --dir HUB check-source CANDIDATE VERSION --outcome open` で記録してから、ノートで依頼文を読んで OK を押します。配信を許可した構成では、OK した依頼文が自動で受け箱に渡り、Copilot の定期実行が調査・返信案を作り、結果がノートに戻ります（[構成図](personal-agent.png)、[Obsidian 時系列図](obsidian-swimlane.png)の（8））。返信の送信・コミット・公開は本人だけが行います。
 - 候補や結果は、元資料の版と取得の鮮度を確認してから表示・受け付けします。確認は20分間有効。資料が古い、または取得範囲の証拠が不足する場合は保留します。ローカルで同期済みという情報だけでは最新性を証明できません。返信する前に本人が元のスレッドを確認してください。
 - Copilot が失敗した依頼は合計 3 回まで試します。再試行の上限や実行の有無を確認できない場合は「要確認の実行」に表示し、自動再送しません。
