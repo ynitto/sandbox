@@ -103,8 +103,8 @@
         <mxCell id="today-sync" value="&lt;b&gt;today sync / write-note&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="813" y="267" width="172" height="46" as="geometry" />
         </mxCell>
-        <mxCell id="request" value="&lt;b&gt;request&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="385" y="490" width="280" height="84" as="geometry" />
+        <mxCell id="request" value="&lt;b&gt;request&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="813" y="374" width="172" height="46" as="geometry" />
         </mxCell>
         <mxCell id="job" value="&lt;b&gt;job / runner.py&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="715" y="490" width="280" height="84" as="geometry" />
@@ -134,7 +134,7 @@
           <mxGeometry x="65" y="1035" width="380" height="84" as="geometry" />
         </mxCell>
         <mxCell id="operator" value="&lt;b&gt;本人［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="945" y="1035" width="320" height="84" as="geometry" />
+          <mxGeometry x="945" y="1035" width="105" height="84" as="geometry" />
         </mxCell>
         <mxCell id="knowledge" value="&lt;b&gt;ナレッジ系スキル&lt;/b&gt;&lt;br&gt;検索・記録" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="605" y="1035" width="320" height="84" as="geometry" />
@@ -261,8 +261,20 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-operator-request" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.46875;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="operator" target="request">
+        <mxCell id="e-operator-app" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=-4.71429;exitY=-10.869;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="operator" target="obsidian-app">
           <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-app-today" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="obsidian-app" target="today-note">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="65" y="417" />
+              <mxPoint x="65" y="1082" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-today-request" value="共通処理" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.767442;exitY=1;entryX=0.767442;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="today-sync" target="request">
+          <mxGeometry relative="1" x="-0.016" as="geometry">
           </mxGeometry>
         </mxCell>
         <mxCell id="e-home-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.76087;entryX=1;entryY=0.214286;jumpStyle=arc;" edge="1" parent="1" source="vault-export" target="today-note">
@@ -273,12 +285,12 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-home-today" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=1;entryY=0.690476;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today-sync" target="today-note">
+        <mxCell id="e-home-today" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.690476;entryX=0.5;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today-note" target="today-sync">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
-              <mxPoint x="1509" y="905" />
-              <mxPoint x="928" y="905" />
               <mxPoint x="928" y="1098" />
+              <mxPoint x="928" y="905" />
+              <mxPoint x="1509" y="905" />
             </Array>
           </mxGeometry>
         </mxCell>

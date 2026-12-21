@@ -41,13 +41,13 @@ FRAMES = {
 SMALL = {
     "vault-import": 250, "proposals": 250, "cycle": 250,
     "job-sync": 250, "vault-export": 250,
-    "intake": 172, "harvest": 172, "today-sync": 172,
+    "intake": 172, "harvest": 172, "today-sync": 172, "request": 172,
 }
 
 WIDTHS = {"dagu-cycle": 278, "dagu-batch": 278, "exports": 380,
           "sync-inbox": 220, "sync-proposal": 220, "sync-outbox": 220,
           "config": 480, "ledger": 480, "jobs": 480, "today-ledger": 480,
-          "run": 280, "batch": 280, "request": 280, "job": 280, **SMALL}
+          "run": 280, "batch": 280, "operator": 105, "job": 280, **SMALL}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
@@ -80,7 +80,7 @@ BOXES = {
     "intake": ("goalie", "intake", "", 985, 817, "program"),
     "harvest": ("goalie", "harvest", "", 1204, 817, "program"),
     "today-sync": ("goalie", "today sync / write-note", "", 1423, 817, "program"),
-    "request": ("goalie", "request", "", 995, 1040, "program"),
+    "request": ("goalie", "request", "", 1423, 924, "program"),
     "job": ("goalie", "job / runner.py", "", 1325, 1040, "program"),
     "config": ("hub", ".goalie/config/goalie.json", "設定と実行タイミング", 1790, 640, "storage"),
     "ledger": ("hub", ".goalie/", "フィード・採否・処理の記録", 1790, 775, "storage"),
@@ -121,9 +121,11 @@ EDGES = [
     ("e-inbox-feed", "intake-data", "vault-import", "", [(445,905),(574,905),(574,769),(660,769)], None, False),
     ("e-vault-import", "agent-notes", "vault-import", "読む", [(445,672),(630,672),(630,756),(660,756)], (530,651), False),
     ("e-vault-export", "vault-export", "agent-notes", "書く", [(660,1024),(602,1024),(602,698),(445,698)], (547,698), False),
-    ("e-operator-request", "operator", "request", "", [(1135,1330),(1135,1124)], None, False),
+    ("e-operator-app", "operator", "obsidian-app", "", [(490,417),(445,417)], None, False),
+    ("e-app-today", "obsidian-app", "today-note", "", [(125,417),(65,417),(65,1082),(125,1082)], None, False),
+    ("e-today-request", "today-sync", "request", "共通処理", [(1555,863),(1555,924)], (1615,893), False),
     ("e-home-vault", "vault-export", "today-note", "", [(660,1036),(565,1036),(565,1058),(445,1058)], None, False),
-    ("e-home-today", "today-sync", "today-note", "", [(1509,863),(1509,905),(928,905),(928,1098),(445,1098)], None, True),
+    ("e-home-today", "today-note", "today-sync", "", [(445,1098),(928,1098),(928,905),(1509,905),(1509,863)], None, True),
     ("e-today-queue", "today-sync", "jobs", "許可時のみ", [(1595,840),(1680,840),(1680,915),(1790,915)], (1730,895), True),
     ("e-job-data", "job", "jobs", "依頼／結果", [(1605,1075),(1658,1075),(1658,952),(1790,952)], (1718,975), True),
     ("e-copilot-job", "copilot", "job", "next / done", [(1790,1227),(1615,1227),(1615,1112),(1605,1112)], (1700,1205), False),

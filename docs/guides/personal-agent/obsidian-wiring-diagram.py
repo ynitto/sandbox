@@ -102,7 +102,7 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
 # id, source, target, kind, label, points, label_pos, bidirectional
 EDGES = [
  ('p-app','person','obsidian-app','person','読む・操作',[(280,226),(280,340)],(280,275),False),
- ('p-vault','obsidian-app','vault','person','ノートを開く・保存',[(380,426),(380,650)],(380,500),True),
+ ('p-vault','obsidian-app','today','person','',[(380,426),(380,710)],None,False),
  ('d-cw','dagu-cycle','change-watch','call','',[(1690,373),(2860,373),(2860,670)],(2290,373),False),
  ('d-run','dagu-cycle','run','call','毎分',[(1260,430),(1260,460),(1215,460),(1215,585),(1200,585)],(1260,460),False),
  ('d-batch','dagu-batch','batch','call','毎分',[(680,380),(602,380),(602,910),(680,910)],(602,452),False),
@@ -111,12 +111,13 @@ EDGES = [
  ('r-cycle','proposals','cycle','call','',[(1350,741),(1400,741)],None,False),
  ('r-job','cycle','job-stage','call','',[(1710,741),(1760,741)],None,False),
  ('r-export','job-stage','vault-export','call','',[(2070,741),(2120,741)],None,False),
- ('operator-check','person','request-check','person','',[(490,184),(535,184),(535,300),(1720,300),(1720,509),(1670,509),(1670,545)],(1080,300),False),
+
  ('v-vault','vault-stage','today','file','ノート・操作',[(680,741),(490,741)],(593,741),True),
  ('b-intake','batch','intake','call','',[(1200,910),(1250,910)],None,False),
  ('b-harvest','batch','harvest','call','',[(1170,860),(1170,817),(1780,817),(1780,875)],None,False),
  ('b-today','batch','today-cmd','call','',[(1130,860),(1130,804),(2310,804),(2310,875)],None,False),
- ('t-note','today-cmd','today','file','候補・OK・結果',[(2330,947),(2330,971),(2505,971),(2505,1760),(520,1760),(520,785),(490,785)],(1220,1760),True),
+ ('t-note','today','today-cmd','file','確認・OK・取り消し',[(490,785),(520,785),(520,1760),(2505,1760),(2505,971),(2330,971),(2330,947)],(1220,1760),True),
+ ('request-shared','today-cmd','request-check','call','共通処理',[(2410,893),(2495,893),(2495,665),(1550,665),(1550,645)],(1580,665),False),
  ('t-ledger','today-cmd','today-ledger','file','承認済みの版',[(2380,947),(2485,947),(2485,1593),(2380,1593)],(2485,1460),True),
  ('t-jobs','today-cmd','jobs','file','許可時のみ配信',[(2410,910),(2580,910),(2580,1175),(2700,1175)],(2650,1040),True),
  ('raw-intake','raw','intake','file','資料を読む',[(1110,1550),(1110,1380),(1580,1380),(1580,1070),(1370,1070),(1370,947)],(1510,1380),False),

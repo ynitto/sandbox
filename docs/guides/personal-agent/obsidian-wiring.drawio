@@ -137,8 +137,8 @@
           <mxGeometry relative="1" x="-0.14" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="p-vault" value="ノートを開く・保存" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.738095;exitY=1;entryX=0.717391;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="obsidian-app" target="vault">
-          <mxGeometry relative="1" x="-0.339" as="geometry">
+        <mxCell id="p-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.738095;exitY=1;entryX=0.738095;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="obsidian-app" target="today">
+          <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
         <mxCell id="d-cw" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.43;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="dagu-cycle" target="change-watch">
@@ -185,17 +185,6 @@
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="operator-check" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.511628;entryX=0.931818;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="person" target="request-check">
-          <mxGeometry relative="1" x="-0.14" as="geometry">
-            <Array as="points">
-              <mxPoint x="535" y="184" />
-              <mxPoint x="535" y="300" />
-              <mxPoint x="1720" y="300" />
-              <mxPoint x="1720" y="509" />
-              <mxPoint x="1670" y="509" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
         <mxCell id="v-vault" value="ノート・操作" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.31;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="vault-stage" target="today">
           <mxGeometry relative="1" x="-0.084" as="geometry">
           </mxGeometry>
@@ -220,14 +209,23 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="t-note" value="候補・OK・結果" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.771429;exitY=1;entryX=1;entryY=0.75;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today-cmd" target="today">
-          <mxGeometry relative="1" x="0.143" as="geometry">
+        <mxCell id="t-note" value="確認・OK・取り消し" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.75;entryX=0.771429;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today" target="today-cmd">
+          <mxGeometry relative="1" x="-0.143" as="geometry">
             <Array as="points">
-              <mxPoint x="2330" y="971" />
-              <mxPoint x="2505" y="971" />
-              <mxPoint x="2505" y="1760" />
-              <mxPoint x="520" y="1760" />
               <mxPoint x="520" y="785" />
+              <mxPoint x="520" y="1760" />
+              <mxPoint x="2505" y="1760" />
+              <mxPoint x="2505" y="971" />
+              <mxPoint x="2330" y="971" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="request-shared" value="共通処理" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.25;entryX=0.659091;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="today-cmd" target="request-check">
+          <mxGeometry relative="1" x="0.922" as="geometry">
+            <Array as="points">
+              <mxPoint x="2495" y="893" />
+              <mxPoint x="2495" y="665" />
+              <mxPoint x="1550" y="665" />
             </Array>
           </mxGeometry>
         </mxCell>
