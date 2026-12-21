@@ -90,6 +90,23 @@ SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Cop
 Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
 同期先を指定しなかった場合は、実際の同期先を指定して YAML を作り直してから Dagu に登録します。
 
+### 手動設定・手動操作の一覧
+
+[構成図](personal-agent.png)の「手動」バッジと対応します。印のないものはウィザードが生成・配置するか、自動で動きます。パスはウィザードの既定値です。
+
+| どこ | 何を | ウィザード / 手動 |
+|---|---|---|
+| SharePoint | ライブラリ作成、OneDrive 同期（同期フォルダ配下に `inbox/`・`proposal-inbox/`・`outbox/`） | 手動（フォルダ自体はウィザードが用意） |
+| Power Automate | フロー作成、許可リスト | 手動 |
+| Obsidian アプリ | プラグイン（QuickAdd・Templater・Tasks、Meta Bind は任意）の導入・有効化 | 手動（設定のマージはウィザード） |
+| Dagu | `agent-cycle.yaml` / `agent-batch.yaml` の登録、常駐起動 | 手動（YAML 生成はウィザード） |
+| Teams・メールの書き出し | 確認画面 11・12 で指定した場所へファイルを置く（取り込み先の既定は Vault の `inbox/`） | 手動 |
+| github copilot 定期実行 | 15 分 CRON の設定、プロンプトの貼り付け | 手動（プロンプト生成はウィザード） |
+| Kiro CLI | 有効化（既定は Copilot 固定） | 手動 |
+| 「今日」の試作 | `agent/今日-試作.md` での人の OK、Copilot への受け渡し・結果取り込み・`source-check.json` の確認 | 手動（材料準備とノート更新は自動、承認台帳はハブの `.goalie/today-pilot/`） |
+
+ウィザードが既定で置くもの: ハブ `C:/work/hub` 配下の `.goalie/config/goalie.json`（設定）・`.goalie/`（台帳・記録）・`.copilot-jobs/`（受け箱）、Vault 配下の `agent/`・`agent/今日.md`・`agent/今日-試作.md`・`inbox/`・`llm-wiki/`、成果物 `C:/work/artifacts`。
+
 ## 情報インテーク（一部実装）
 
 外部の情報を Markdown で受け取るフォルダです。依頼 JSON の同期先とは別です。既定は Vault を設定した場合は `<Vault>/inbox`、それ以外は `<設定ルート>/info-intake` です。Obsidian は不要で、`hub/.goalie/intake.json` の `root` に任意の絶対パスを指定できます。
