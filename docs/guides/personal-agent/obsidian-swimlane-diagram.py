@@ -4,7 +4,7 @@
 列（レーン）は役割、縦は時間（上から下）。代表の 6 つのシナリオと、inbox のファイルの一生（（7））、「今日」の試作（（8））を帯で区切る（（5）と（8）は実機未検証）。
 青=プログラム、オレンジ=ストレージ/ファイル。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
 矢印の文字の先頭で種類を分ける: 「呼ぶ」=プログラムの起動、「ファイル」「同期」=ファイルの受け渡し、「人」=人の操作。
-破線の矢印は、条件を満たさないときの戻り先か、まだつながっておらず人が手で受け渡す経路（（8））。
+破線の矢印は、条件を満たさないときの戻り先。
 """
 from PIL import Image, ImageDraw, ImageFont
 from xml.sax.saxutils import escape
@@ -19,7 +19,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-21T18:00:00+09:00"
+MODIFIED = "2026-12-21T23:00:00+09:00"
 TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
@@ -78,6 +78,13 @@ def BATCH():
 
 def CALL():
     return A("D", "G", "call", "呼ぶ")
+
+
+def COPILOT(work):
+    """Copilot の定期実行が受け箱の依頼を拾い、結果を返す行。次の行に goalie job の箱が続く。"""
+    return ("15分間隔\n（CRON）", [B("C", "github copilot", work, kind="autonomous"),
+                                A("C", "G", "call", "呼ぶ: goalie job next・done"),
+                                B("G", "goalie job", "依頼を取得・結果を記録", span=2)])
 
 
 # (見出し, [(時間の目安, [項目…]), …])
@@ -263,34 +270,37 @@ SCENARIOS = [
         ("消すとき", [B("P", "人が手で消す"), A("P", "V", "person", "人:\n削除"),
                   B("V", "feed・sources", "goalie は消さない")]),
     ]),
-    ("（8）「今日」の試作（実機未確認・ウィザードで既定 ON・OFF に戻せる） — 投稿 → 候補 → 人が OK → 結果。Copilot への受け渡しは手動", [
+    ("（8）「今日」の試作（実機未確認・ウィザードで既定 ON・OFF に戻せる） — 投稿 → 候補 → 人が OK → 結果。Copilot とは受け箱で自動に受け渡す", [
         ("番が来たら\n（既定 15 分）", [BATCH(), CALL(),
-                   B("G", "goalie today prepare", "新しい投稿を最大 10 件\n1 件あたり冒頭最大 2,000 字", span=2)]),
+                   B("G", "goalie today sync", "新しい投稿を最大 10 件\n1 件あたり冒頭最大 2,000 字", span=3)]),
         ("", [A("V", "G", "file", "ファイル: inbox の\n新しい投稿を読む"), B("V", "inbox/ 投稿.md", "Teams・メール"),
               A("G", "H", "file", "ファイル: 候補の材料"), B("H", "today-pilot/", "pending.json")]),
-        ("人の都合で", [B("G", "goalie today", "model-prompt・collect", span=2),
-                    A("G", "C", "person", "人: 依頼文と候補を手で受け渡す（自動配送は未接続）", bidir=True, dashed=True),
-                    B("C", "github copilot", "候補を作る（手動）")]),
-        ("", [A("G", "H", "file", "ファイル: 検証した候補と版"), B("H", "today-pilot/", "catalog.json")]),
-        ("人の都合で", [B("P", "元の状態と", "取得範囲を確認"),
-                    A("P", "H", "person", "人: 確認の記録を置く（20 分有効。無い候補は表示しない）"),
-                    B("H", "today-pilot/", "source-check.json")]),
-        ("次の番", [BATCH(), CALL(), B("G", "goalie today write-note", "確認できた候補だけ\n最大 5 件", span=2)]),
+        ("", [A("G", "H", "file", "ファイル: 候補作りの依頼を置く"), B("H", ".copilot-jobs 受け箱", "pending に job")]),
+        COPILOT("定期実行・候補を作る"),
+        ("", [A("G", "H", "file", "ファイル: 依頼を取得・候補を記録", bidir=True),
+              B("H", ".copilot-jobs 受け箱", "results/ に候補")]),
+        ("次の番", [BATCH(), CALL(), B("G", "goalie today sync", "候補を検証\n元の投稿と版を照合", span=2),
+                 A("G", "H", "file", "ファイル: 検証した候補と版"), B("H", "today-pilot/", "catalog.json")]),
+        ("", [A("G", "H", "file", "ファイル: 照合の記録（20 分有効）"), B("H", "today-pilot/", "source-check.json")]),
+        ("同じ回で", [BATCH(), CALL(), B("G", "goalie today write-note", "照合できた候補だけ\n最大 5 件", span=2)]),
         ("", [A("G", "V", "file", "ファイル: 候補と依頼文を書く"), B("V", "今日-試作.md", "今日.md は変えない")]),
         ("人の都合で", [B("P", "依頼文を読んで", "OK を押す"), A("P", "V", "person", "人:\n保存"),
                     B("V", "今日-試作.md", "OK した候補と版", span=3)]),
         ("次の番", [BATCH(), CALL(), B("G", "goalie today write-note", "表示した版だけ受け付け", span=3)]),
         ("", [A("V", "G", "file", "ファイル: OK を読む")]),
         ("", [A("G", "H", "file", "ファイル: 承認を記録"), B("H", "承認台帳 SQLite", "approvals.sqlite3")]),
-        ("人の都合で", [B("G", "goalie today", "start・finish", span=2),
-                    A("G", "C", "person", "人: 承認した依頼文と結果を手で受け渡す（自動配送は未接続）", bidir=True, dashed=True),
-                    B("C", "github copilot", "調査・返信案（手動）")]),
-        ("", [A("G", "H", "file", "ファイル: 結果を記録"), B("H", "承認台帳 SQLite", "確認待ちの結果")]),
-        ("次の番", [BATCH(), CALL(), B("G", "goalie today write-note", "確認待ちの結果を表示", span=2)]),
+        ("同じ回で", [BATCH(), CALL(), B("G", "goalie today sync", "承認した依頼だけを渡す"),
+                  A("G", "H", "file", "ファイル: 承認した依頼を置く"), B("H", ".copilot-jobs 受け箱", "pending に job")]),
+        COPILOT("定期実行・調査と返信案"),
+        ("", [A("G", "H", "file", "ファイル: 依頼を取得・結果を記録", bidir=True),
+              B("H", ".copilot-jobs 受け箱", "results/ に結果")]),
+        ("次の番", [BATCH(), CALL(), B("G", "goalie today sync", "版を照合して結果を記録"),
+                 A("G", "H", "file", "ファイル: 結果を記録"), B("H", "承認台帳 SQLite", "確認待ちの結果")]),
+        ("同じ回で", [BATCH(), CALL(), B("G", "goalie today write-note", "確認待ちの結果を表示", span=2)]),
         ("", [A("G", "V", "file", "ファイル: 結果を書く"), B("V", "今日-試作.md", "確認待ちの結果"),
               A("V", "P", "person", "人:\n読む"), B("P", "結果を読む", "送信は本人だけ")]),
         ("止めるとき", [B("P", "今日の試作を", "OFF にする"), A("P", "G", "person", "人: goalie.json の today_pilot.enabled を false"),
-                    B("G", "goalie today", "新しい処理をしない"), B("H", "today-pilot/", "記録は残る")]),
+                    B("G", "goalie today", "渡さない・取り込まない"), B("H", "today-pilot/・受け箱", "記録と依頼は残る")]),
     ]),
 ]
 
@@ -471,7 +481,7 @@ for fill, width, name in ((PROGRAM, 2, "プログラム"), (STORAGE, 2, "スト�
     d.text((lx + 56, legend_y - 14), name, font=font(20), fill="#333333")
     lx += 56 + d.textbbox((0, 0), name, font=font(20))[2] + 40
 for kind, name, dashed in (("call", "呼ぶ＝起動", False), ("file", "ファイル・同期＝受け渡し", False),
-                           ("person", "人＝人の操作", False), ("file", "戻り先（条件外）・未接続（手で受け渡し）", True)):
+                           ("person", "人＝人の操作", False), ("file", "戻り先（条件外）", True)):
     draw_arrow([(lx, legend_y), (lx + 60, legend_y)], kind, dashed=dashed)
     d.text((lx + 72, legend_y - 14), name, font=font(20), fill="#333333")
     lx += 72 + d.textbbox((0, 0), name, font=font(20))[2] + 40
@@ -610,7 +620,7 @@ lines = [
 lines += cell("title", escape(TITLE), "text;html=1;align=center;verticalAlign=middle;fontSize=28;fontStyle=1;fontColor=#172b4d;",
               W/2 - 700, 15, 1400, 55)
 legend = ("青=プログラム　オレンジ=ストレージ・ファイル　太枠・濃い塗り=自分で起動（Dagu・Copilot定期実行）　"
-          "矢印: 呼ぶ=起動（青）　ファイル・同期=受け渡し（茶）　人=人の操作（灰）　破線=条件外の戻り先・未接続（手で受け渡し）")
+          "矢印: 呼ぶ=起動（青）　ファイル・同期=受け渡し（茶）　人=人の操作（灰）　破線=条件外の戻り先")
 lines += cell("legend", escape(legend), "text;html=1;align=left;verticalAlign=middle;fontSize=15;fontColor=#333333;",
               LEFT, 82, W - LEFT - 30, 36)
 for i, (title, y1, y2) in enumerate(bands):

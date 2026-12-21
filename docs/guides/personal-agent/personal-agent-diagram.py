@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-21T21:00:00+09:00"
+MODIFIED = "2026-12-21T23:00:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu", "copilot"}
@@ -103,8 +103,7 @@ EDGES = [
     ("e-goalie-today", "goalie", "today", "準備", [(740,1124),(740,1180)], (785,1152), False),
     ("e-today-note", "today", "today-note", "候補・OK", [(650,1222),(510,1222)], (590,1195), True),
     ("e-today-ledger", "today", "today-ledger", "記録", [(970,1222),(1110,1222)], (1032,1195), True),
-    ("e-today-copilot", "today", "copilot", "手動: 受け渡し・結果取り込み\nsource-check.json確認",
-     [(900,1180),(900,1152),(1730,1152),(1730,1124)], (1660,1196), True),
+    ("e-today-jobs", "today", "jobs", "依頼・結果", [(900,1180),(900,1152),(1270,1152),(1270,1124)], (1010,1152), True),
     ("e-jobs-copilot", "jobs", "copilot", "依頼取得", [(1430,1106),(1570,1106)], (1509,1080), False),
     ("e-copilot-session", "copilot", "session", "起動", [(1730,1040),(1730,984)], (1775,1012), False),
     ("e-session-jobs", "session", "jobs", "結果", [(1570,942),(1500,942),(1500,1054),(1430,1054)], (1500,995), False),
@@ -117,8 +116,6 @@ EDGES = [
      [(1890,945),(1955,945),(1955,1577),(2020,1577)], (1955,1410), False),
     ("e-routine-gitlab", "routine", "gitlab-box", "MR", [(2180,984),(2180,1535)], (2180,1410), False),
 ]
-# プログラムがまだつながっていない（人が手で受け渡す）経路。破線で描く。
-DASHED = {"e-today-copilot"}
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -160,22 +157,9 @@ def arrowhead(start, end, color="#555555"):
         tip = (end[0] + 16 * math.cos(angle + offset), end[1] + 16 * math.sin(angle + offset))
         d.line([end, tip], fill=color, width=3)
 
-def dashed_line(p1, p2, color, dash=14, gap=9):
-    length = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
-    ux, uy = (p2[0] - p1[0]) / length, (p2[1] - p1[1]) / length
-    pos = 0
-    while pos < length:
-        end = min(pos + dash, length)
-        d.line([(p1[0] + ux * pos, p1[1] + uy * pos), (p1[0] + ux * end, p1[1] + uy * end)], fill=color, width=3)
-        pos += dash + gap
-
-def draw_arrow(points, bidirectional=False, dashed=False):
+def draw_arrow(points, bidirectional=False):
     color = "#555555"
-    if dashed:
-        for p1, p2 in zip(points, points[1:]):
-            dashed_line(p1, p2, color)
-    else:
-        d.line(points, fill=color, width=3, joint="curve")
+    d.line(points, fill=color, width=3, joint="curve")
     arrowhead(points[-2], points[-1], color)
     if bidirectional:
         arrowhead(points[1], points[0], color)
@@ -260,7 +244,7 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
 check_new_elements()
 for eid, _, _, label, points, label_pos, bidirectional in EDGES:
-    draw_arrow(points, bidirectional, eid in DASHED)
+    draw_arrow(points, bidirectional)
 for _, _, _, label, points, label_pos, bidirectional in EDGES:
     if label and label_pos:
         draw_label(label, label_pos)
@@ -351,8 +335,6 @@ for eid, source, target, label, points, label_pos, bidirectional in EDGES:
     )
     if bidirectional:
         style += "startArrow=block;startFill=1;"
-    if eid in DASHED:
-        style += "dashed=1;"
     lines.append(
         f'        <mxCell id="{eid}" value="{html_value(label)}" style="{style}" edge="1" parent="1" source="{source}" target="{target}">'
     )

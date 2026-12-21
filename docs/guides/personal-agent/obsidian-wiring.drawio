@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-21T18:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-21T23:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-wiring" name="Obsidian 周りの配線">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3150" pageHeight="1980" math="0" shadow="0">
       <root>
@@ -55,7 +55,7 @@
         <mxCell id="today-note" value="&lt;b&gt;今日-試作.md（試作・実機未確認）&lt;/b&gt;&lt;br&gt;goalie today: 候補・依頼文・結果&lt;br&gt;人: OK ボタン" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="20" y="750" width="420" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="today-cmd" value="&lt;b&gt;goalie today（試作・実機未確認）&lt;/b&gt;&lt;br&gt;材料の準備・候補の表示・承認と結果の記録&lt;br&gt;ウィザードで既定 ON・OFF に戻せる" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="local">
+        <mxCell id="today-cmd" value="&lt;b&gt;goalie today（試作・実機未確認）&lt;/b&gt;&lt;br&gt;候補の表示・投稿の照合・承認と結果の記録&lt;br&gt;ウィザードで既定 ON・OFF に戻せる" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="750" y="1340" width="320" height="86" as="geometry" />
         </mxCell>
         <mxCell id="today-ledger" value="&lt;b&gt;承認台帳 SQLite&lt;/b&gt;&lt;br&gt;.goalie/today-pilot/&lt;br&gt;承認した版・作業・結果" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="local">
@@ -313,13 +313,13 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="today-copilot" value="人: 手で受け渡す（自動配送は未接続）" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.813953;entryX=1;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;dashed=1;" edge="1" parent="1" source="today-cmd" target="copilot">
-          <mxGeometry relative="1" x="-0.058" as="geometry">
+        <mxCell id="today-jobs" value="ファイル: 依頼を置く・結果を読む" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.813953;entryX=1;entryY=0.755814;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today-cmd" target="jobs">
+          <mxGeometry relative="1" x="-0.117" as="geometry">
             <Array as="points">
               <mxPoint x="1170" y="1690" />
               <mxPoint x="1170" y="1780" />
               <mxPoint x="3060" y="1780" />
-              <mxPoint x="3060" y="1343" />
+              <mxPoint x="3060" y="1175" />
             </Array>
           </mxGeometry>
         </mxCell>

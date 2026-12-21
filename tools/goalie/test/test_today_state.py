@@ -36,6 +36,17 @@ class TodayStateTests(unittest.TestCase):
         with self.assertRaisesRegex(StateError, "only queued"):
             TodayState(self.path).start(ids[0])
 
+    def test_requeue_returns_only_a_running_job_to_the_queue(self):
+        job = self.approve()
+        with self.assertRaisesRegex(StateError, "only running"):
+            self.state.requeue(job.job_id)
+        self.state.start(job.job_id)
+        self.assertEqual(self.state.requeue(job.job_id), job)
+        self.state.start(job.job_id)
+        self.state.publish(job.job_id, "結果")
+        with self.assertRaisesRegex(StateError, "only running"):
+            self.state.requeue(job.job_id)
+
     def test_source_evidence_required_to_approve_and_start(self):
         with self.assertRaisesRegex(StateError, "no longer current"):
             self.state.approve("unknown", "v1", "reply", "draft")

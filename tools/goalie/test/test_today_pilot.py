@@ -12,6 +12,7 @@ GOALIE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(GOALIE))
 import goalie
 import intake
+import runner
 import stages
 import today_pilot as tp
 
@@ -355,7 +356,7 @@ class TodayPilot(unittest.TestCase):
                                                          self.p.db, self.note)}
         before = saved()
         self.assertEqual(stages.slow_stages(self.hub, self.config), [])
-        for action in (["prepare"], ["model-prompt"], ["write-note"], ["start", job.job_id],
+        for action in (["sync"], ["prepare"], ["model-prompt"], ["write-note"], ["start", job.job_id],
                        ["approve", row["candidate_id"], row["version"]]):
             with self.subTest(action=action[0]):
                 self.assertEqual(tp.main(["--dir", str(self.hub), *action]), 2)
@@ -383,6 +384,265 @@ class TodayPilot(unittest.TestCase):
         specs = stages.slow_stages(self.hub, self.config)
         self.assertEqual([spec[0] for spec in specs], ["today_pilot"])
         self.assertEqual(stages.call(specs[0][2][0], goalie), 0)
+
+    # ---- sync: 受け箱（.copilot-jobs）との自動受け渡し
+
+    def waiting(self):
+        """受け箱で拾われるのを待つ依頼の ID。"""
+        return sorted(path.stem for path in (runner.box_of(self.hub) / "pending").glob("*.md"))
+
+    def every_job(self):
+        box = runner.box_of(self.hub)
+        return sorted({path.stem for state in runner.STATES for path in (box / state).glob("*.md")})
+
+    def respond(self, job_id, report, status="ok"):
+        """Copilot の定期実行と同じ経路（取得 → 実行先の記録 → 結果）で応答する。"""
+        box = runner.box_of(self.hub)
+        self.assertEqual(runner.claim_next(box), job_id)
+        self.assertTrue(runner.prepare_engine(box, job_id))
+        self.assertTrue(runner.finish(box, job_id, status, report))
+
+    def proposals(self, kind="investigate", prompt="ログを調べ、根拠付きで原因を報告。\n"):
+        data = tp.read_json(self.p.pending)
+        return "候補を作りました。\n" + json.dumps({"work_id": data["batch_id"], "proposals": [
+            {"kind": kind, "title": "CSV", "summary": "原因を調査", "prompt": prompt,
+             "source_ids": [data["snapshot"][0]["source_id"]]}]}, ensure_ascii=False)
+
+    def synced_candidate(self, **extra):
+        self.post()
+        self.p.sync()
+        [box_id] = self.waiting()
+        self.respond(box_id, self.proposals(**extra))
+        self.assertEqual(self.p.sync()["candidates"], {"state": "collected", "count": 1})
+        [row] = self.p._catalog()["rows"].values()
+        return row
+
+    def running_job(self, **extra):
+        row = self.synced_candidate(**extra)
+        job = self.p.approve(row["candidate_id"], row["version"])
+        self.p.sync()
+        [box_id] = self.waiting()
+        return row, job, box_id
+
+    def test_sync_submits_one_candidate_job_and_replay_adds_none(self):
+        self.post()
+        first = self.p.sync()["candidates"]
+        batch = tp.read_json(self.p.pending)["batch_id"]
+        box_id = "today-cand-" + batch.removeprefix("today-batch-")
+        self.assertEqual((first["state"], first["job_id"]), ("submitted", box_id))
+        meta, body = runner.split_meta(
+            (runner.box_of(self.hub) / "pending" / f"{box_id}.md").read_text(encoding="utf-8"))
+        self.assertEqual(meta["stage"], "candidate_generation")
+        self.assertEqual(body.rstrip(), self.p.model_prompt().rstrip())
+        for _ in range(2):
+            self.assertEqual(tp.Pilot(self.hub, NOW).sync()["candidates"]["state"], "waiting")
+        self.assertEqual(self.every_job(), [box_id])
+        self.assertEqual(self.p._catalog()["count"], 1)
+
+    def test_sync_collects_result_and_verifies_sources_so_the_offer_appears(self):
+        row = self.synced_candidate()
+        proof = tp.read_json(self.p.evidence)["candidates"][row["candidate_id"]]
+        self.assertEqual((proof["checked_at"], proof["coverage_complete"], proof["kind"], proof["version"]),
+                         (NOW.isoformat(), True, "investigate", row["version"]))
+        self.assertIn(row["candidate_id"], self.p.render())
+        self.assertFalse(self.p.state().jobs())
+
+    def test_sync_resends_the_same_batch_job_when_interrupted_before_submit(self):
+        self.post()
+        with patch.object(runner, "submit", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                self.p.sync()
+        self.assertTrue(tp.read_json(self.p.dispatch)["batch"]["sending"])
+        self.assertEqual(self.p.sync()["candidates"]["state"], "submitted")
+        self.assertEqual(self.every_job(), [tp.read_json(self.p.dispatch)["batch"]["job_id"]])
+        self.assertNotIn("sending", tp.read_json(self.p.dispatch)["batch"])
+
+    def test_sync_discards_failed_or_malformed_candidates_and_starts_a_new_batch(self):
+        for status, report in (("failed", "できませんでした"), ("ok", "JSON なし")):
+            with self.subTest(status=status):
+                self.post(f"資料 {status}")
+                self.p.sync()
+                [box_id] = self.waiting()
+                old = tp.read_json(self.p.pending)["batch_id"]
+                self.respond(box_id, report, status)
+                self.assertEqual(self.p.sync()["candidates"]["state"], "discarded")
+                self.assertFalse(self.p.pending.exists())
+                self.assertIsNone(tp.read_json(self.p.dispatch)["batch"])
+                self.p.sync()
+                self.assertNotEqual(tp.read_json(self.p.pending)["batch_id"], old)
+                self.assertNotEqual(self.waiting(), [box_id])
+                self.respond(self.waiting()[0], self.proposals())
+                self.p.sync()
+        self.assertEqual(self.p._catalog()["count"], 4)
+
+    def test_sync_drops_candidates_built_from_changed_sources(self):
+        self.post()
+        self.p.sync()
+        [box_id] = self.waiting()
+        report = self.proposals()
+        self.post("質問が別の問題に変わった")
+        self.respond(box_id, report)
+        self.assertEqual(self.p.sync()["candidates"]["state"], "stale_batch_retired")
+        self.assertFalse(self.p._catalog()["rows"])
+        self.assertEqual(self.p.sync()["candidates"]["state"], "submitted")
+
+    def test_sync_hands_over_only_the_approved_prompt_and_publishes_the_result(self):
+        for kind, stage in (("investigate", "investigation"), ("reply", "reply_draft")):
+            with self.subTest(kind=kind):
+                self.setUp()
+                row, job, box_id = self.running_job(kind=kind)
+                self.assertEqual(box_id, f"today-job-{job.job_id}")
+                self.assertEqual(self.p.state().get(job.job_id).status, "running")
+                meta, body = runner.split_meta(
+                    (runner.box_of(self.hub) / "pending" / f"{box_id}.md").read_text(encoding="utf-8"))
+                self.assertEqual(meta["stage"], stage)
+                self.assertTrue(body.startswith(row["prompt"]))
+                self.assertIn("送信・コミット・push・公開", body)
+                self.assertNotIn("CSVの空欄が欠ける", body)
+                self.respond(box_id, "原因は入力の空欄。")
+                self.p.sync()
+                self.assertEqual(self.p.state().get(job.job_id).result, "原因は入力の空欄。")
+                self.assertIn("原因は入力の空欄。", self.p.render())
+
+    def test_sync_rejects_a_result_when_the_source_changed(self):
+        _, job, box_id = self.running_job()
+        self.respond(box_id, "古い資料の結果")
+        self.post("質問が別の問題に変わった")
+        self.p.sync()
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+        self.assertIsNone(self.p.state().get(job.job_id).result)
+        self.assertNotIn("古い資料の結果", self.p.render())
+
+    def test_sync_and_approval_replay_never_submit_a_job_twice(self):
+        row, job, box_id = self.running_job()
+        before = self.every_job()
+        self.assertEqual(self.p.approve(row["candidate_id"], row["version"]).job_id, job.job_id)
+        self.p.sync()
+        self.assertEqual(self.every_job(), before)
+        self.respond(box_id, "結果")
+        self.p.sync()
+        self.p.approve(row["candidate_id"], row["version"])
+        self.p.sync()
+        self.assertEqual(self.every_job(), before)
+
+    def test_sync_resumes_after_an_interruption_between_submit_and_start(self):
+        row = self.synced_candidate()
+        job = self.p.approve(row["candidate_id"], row["version"])
+        with patch.object(tp.TodayState, "start", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                self.p.sync()
+        self.assertEqual(self.p.state().get(job.job_id).status, "queued")
+        before = self.waiting()
+        self.p.sync()
+        self.assertEqual(self.waiting(), before)
+        self.assertEqual(self.p.state().get(job.job_id).status, "running")
+
+    def test_sync_withdraws_a_submitted_job_whose_source_changed_before_start(self):
+        row = self.synced_candidate()
+        job = self.p.approve(row["candidate_id"], row["version"])
+        with patch.object(tp.TodayState, "start", side_effect=OSError("interrupted")):
+            with self.assertRaisesRegex(OSError, "interrupted"):
+                self.p.sync()
+        [box_id] = self.waiting()
+        self.post("質問が別の問題に変わった")
+        self.p.sync()
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+        self.assertNotIn(box_id, self.waiting())
+
+    def test_sync_resends_a_running_job_missing_from_the_box(self):
+        _, job, box_id = self.running_job()
+        (runner.box_of(self.hub) / "pending" / f"{box_id}.md").unlink()
+        self.p.sync()
+        self.assertEqual(self.p.state().get(job.job_id).status, "queued")
+        self.p.sync()
+        self.assertEqual(self.waiting(), [box_id])
+
+    def test_sync_retries_a_failed_job_three_times_then_reports_it(self):
+        _, job, box_id = self.running_job()
+        used = {box_id}
+        for attempt in range(1, 4):
+            self.respond(box_id, "できませんでした", "failed")
+            result = self.p.sync()
+            if attempt < 3:
+                self.assertEqual(self.p.state().get(job.job_id).status, "queued")
+                self.p.sync()
+                [box_id] = self.waiting()
+                self.assertNotIn(box_id, used)
+                used.add(box_id)
+        for _ in range(2):
+            self.assertEqual(result["failed"], [job.job_id])
+            self.assertEqual(self.p.state().get(job.job_id).status, "running")
+            self.assertFalse(self.waiting())
+            result = self.p.sync()
+
+    def test_sync_leaves_manually_started_jobs_to_the_person(self):
+        row = self.synced_candidate()
+        job = self.p.approve(row["candidate_id"], row["version"])
+        self.p.start(job.job_id)
+        self.assertEqual(self.p.sync()["jobs"], [{"job_id": job.job_id, "state": "manual"}])
+        self.assertFalse(self.waiting())
+        self.p.finish(job.job_id, "手で返した結果")
+        self.assertIn("手で返した結果", self.p.render())
+
+    def test_source_check_keeps_other_records_and_does_not_extend_old_ones(self):
+        row = self.synced_candidate(kind="reply")
+        old = (NOW - timedelta(hours=1)).isoformat()
+        record = {"checked_at": old, "kind": "reply", "version": row["version"], "coverage_complete": True}
+        tp.write_json(self.p.evidence, {"candidates": {row["candidate_id"]: {**record, "replied": True},
+                                                        "handwritten": record}})
+        self.p.sync()
+        proofs = tp.read_json(self.p.evidence)["candidates"]
+        self.assertEqual(proofs["handwritten"], record)
+        self.assertEqual(proofs[row["candidate_id"]]["checked_at"], NOW.isoformat())
+        # 人が残した「返信済み」は、自動の確認で消さない。
+        self.assertNotIn(row["candidate_id"], self.p.render())
+        self.post("質問が変わった")
+        tp.write_json(self.p.evidence, {"candidates": {row["candidate_id"]: record}})
+        self.p.sync()
+        self.assertEqual(tp.read_json(self.p.evidence)["candidates"][row["candidate_id"]], record)
+
+    def test_sync_waits_without_changes_when_the_intake_is_unavailable(self):
+        _, job, box_id = self.running_job()
+        self.respond(box_id, "結果")
+        evidence = self.p.evidence.read_bytes()
+        self.inbox.rename(self.root / "offline")
+        self.assertEqual(self.p.sync()["source_check"]["state"], "intake_unavailable")
+        self.assertEqual(self.p.evidence.read_bytes(), evidence)
+        self.assertEqual(self.p.state().get(job.job_id).status, "running")
+        (self.root / "offline").rename(self.inbox)
+        self.p.sync()
+        self.assertEqual(self.p.state().get(job.job_id).status, "published")
+
+    def test_disabled_sync_submits_and_collects_nothing(self):
+        row, job, box_id = self.running_job()
+        self.respond(box_id, "OFF の間に出た結果")
+        before = self.every_job()
+        self.config["today_pilot"]["enabled"] = False
+        tp.write_json(self.conf, self.config)
+        self.post("新しい依頼", ref="next")
+        self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
+        self.assertEqual(self.every_job(), before)
+        self.assertEqual(self.p.state().get(job.job_id).status, "running")
+        self.config["today_pilot"]["enabled"] = True
+        tp.write_json(self.conf, self.config)
+        tp.Pilot(self.hub, NOW).sync()
+        self.assertEqual(self.p.state().get(job.job_id).status, "published")
+
+    def test_disabled_sync_never_creates_the_box(self):
+        self.config["today_pilot"]["enabled"] = False
+        tp.write_json(self.conf, self.config)
+        self.post()
+        self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
+        self.assertFalse(runner.box_of(self.hub).exists())
+
+    def test_stage_syncs_before_and_after_the_note(self):
+        def commands():
+            return [argv[-1] for spec in stages.slow_stages(self.hub, self.config) for argv in spec[2]]
+        self.assertEqual(commands(), ["sync", "write-note", "sync"])
+        self.config["today_pilot"]["write_vault"] = False
+        self.assertEqual(commands(), ["sync"])
+        self.config["today_pilot"]["private_hub"] = False
+        self.assertEqual(commands(), [])
 
 
 if __name__ == "__main__":

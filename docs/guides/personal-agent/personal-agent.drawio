@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-21T21:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-21T23:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1690" math="0" shadow="0">
       <root>
@@ -212,11 +212,11 @@
           <mxGeometry relative="1" x="-0.114" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-today-copilot" value="手動: 受け渡し・結果取り込み&lt;br&gt;source-check.json確認" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.78125;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;dashed=1;" edge="1" parent="1" source="today" target="copilot">
-          <mxGeometry relative="1" x="0.779" as="geometry">
+        <mxCell id="e-today-jobs" value="依頼・結果" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.78125;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today" target="jobs">
+          <mxGeometry relative="1" x="-0.352" as="geometry">
             <Array as="points">
               <mxPoint x="900" y="1152" />
-              <mxPoint x="1730" y="1152" />
+              <mxPoint x="1270" y="1152" />
             </Array>
           </mxGeometry>
         </mxCell>
