@@ -104,6 +104,22 @@ function asciidocCells(content) {
   return cells;
 }
 
+// CSV records of a ",===" table. A cell wrapped in quotes may hold commas and line breaks.
+function csvRecords(text) {
+  const field = /[ \t]*("[^"]*(?:""[^"]*)*"[ \t]*|[^,\n]*)(,|\n|$)/y;
+  const records = [];
+  let record = [];
+  for (;;) {
+    const [, value, end] = field.exec(text);
+    record.push(value.trim().replace(/^"([\s\S]*)"$/, "$1").replace(/""/g, '"'));
+    if (end === ",") continue;
+    // A blank line between records is not a record.
+    if (record.length > 1 || value.trim()) records.push(record);
+    if (!end) return records;
+    record = [];
+  }
+}
+
 function asciidocRows(text) {
   const lines = contentLines(text);
   let start = 0, attributes = "";
@@ -117,11 +133,9 @@ function asciidocRows(text) {
   if (body.some((line) => /^[|,:!]={3,}\s*$/.test(line))) return null;
 
   if (open[1] !== "|") {
-    // CSV (,===) and DSV (:===) tables: one row per non-blank line.
-    const rows = body.filter((line) => line.trim()).map((line) => {
-      if (open[1] === ":") return line.split(/(?<!\\):/).map((cell) => cell.trim().replace(/\\:/g, ":"));
-      return line.split(",").map((cell) => cell.trim().replace(/^"(.*)"$/, "$1").replace(/""/g, '"'));
-    });
+    // CSV (,===) and DSV (:===) tables: one row per record.
+    const rows = open[1] === "," ? csvRecords(body.join("\n")) : body.filter((line) => line.trim())
+      .map((line) => line.split(/(?<!\\):/).map((cell) => cell.trim().replace(/\\:/g, ":")));
     const width = asciidocColumns(attributes) || rows[0]?.length;
     if (!rows.length || !width || width > MAX_COLUMNS) return null;
     return rows.map((row) => Array.from({ length: width }, (_, i) => row[i] ?? ""));

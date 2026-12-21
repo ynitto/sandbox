@@ -13,9 +13,14 @@ def _assign_stable_ids(doc: Document) -> None:
     for section in doc.sections:
         sec_id = _stable_id(doc_id, section.title, str(section.page))
         section.node_id = sec_id
+        seen: dict[tuple[str, str], int] = {}
         for item in section.content:
             if isinstance(item, Table):
-                tbl_id = _stable_id(sec_id, item.sheet or "", str(item.page))
+                key = (item.sheet or "", str(item.page))
+                nth = seen.get(key, 0)
+                seen[key] = nth + 1
+                # 同じページの 2 つ目以降だけ順番を足す。1 つ目は保存済みの ID のまま変えない。
+                tbl_id = _stable_id(sec_id, *key, *([str(nth)] if nth else []))
                 item.node_id = tbl_id
                 for row in item.rows:
                     row_id = _stable_id(tbl_id, str(row.index))

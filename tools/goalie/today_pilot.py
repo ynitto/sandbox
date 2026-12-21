@@ -55,7 +55,13 @@ def read_json(path: Path, default=None):
         data = stream.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError(f"{path.name} exceeds pilot size limit")
-    return json.loads(data)
+    try:
+        record = runner.parse_json_object(data.decode("utf-8-sig"), path.name)
+        # Escaped lone surrogates decode successfully but cannot be written as UTF-8.
+        json.dumps(record, ensure_ascii=False).encode()
+        return record
+    except RecursionError as error:
+        raise ValueError(f"{path.name} nested too deeply") from error
 
 
 def write_json(path, value):
@@ -116,9 +122,15 @@ def fence(value):
     return "`" * n + "text\n" + value + ("\n" if not value.endswith("\n") else "") + "`" * n
 
 
+def reject_link(path):
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError(f"{path.name} must not be a symlink")
+
+
 def locked(method):
     @wraps(method)
     def call(pilot, *args, **kwargs):
+        reject_link(pilot.path / ".pilot.lock")
         with runner.result_export_lock(pilot.path / ".pilot.lock", blocking=True):
             return method(pilot, *args, **kwargs)
     return call
@@ -128,10 +140,7 @@ class Pilot:
     def __init__(self, hub: Path, now=None):
         self.hub = Path(hub).resolve()
         self.now = now or utcnow()
-        cfg = stages.read_config(self.hub).get("today_pilot")
-        if not isinstance(cfg, dict) or cfg.get("enabled") is not True or cfg.get("private_hub") is not True:
-            raise ValueError("today pilot disabled; an explicit local/private hub is required")
-        self.cfg = cfg
+        self.cfg = self._config()
         self.path = self.hub / ".goalie/today-pilot"
         if not self.path.resolve().is_relative_to(self.hub) or self.path.resolve() != self.path:
             raise ValueError("pilot directory must not be a symlink")
@@ -142,11 +151,27 @@ class Pilot:
         self.dispatch = self.path / "dispatch.json"
         self.box = runner.box_of(self.hub)
 
+    def _config(self):
+        cfg = stages.read_config(self.hub).get("today_pilot")
+        if not isinstance(cfg, dict) or cfg.get("enabled") is not True or cfg.get("private_hub") is not True:
+            raise ValueError("today pilot disabled; an explicit local/private hub is required")
+        return cfg
+
     def state(self):
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            reject_link(self.db.with_name(self.db.name + suffix))
         return TodayState(self.db)
 
     def _catalog(self):
-        return read_json(self.catalog, {"rows": {}, "revisions": {}, "window": "", "count": 0})
+        cat = read_json(self.catalog, {"rows": {}, "revisions": {}, "window": "", "count": 0})
+        if (not isinstance(cat.get("rows"), dict) or not isinstance(cat.get("revisions"), dict)
+                or type(cat.get("count")) is not int or cat["count"] < 0):
+            raise ValueError("invalid catalog")
+        for ref, row in cat["rows"].items():
+            if (not isinstance(row, dict) or row.get("candidate_id") != ref
+                    or row.get("version") != prompt_version(row)):
+                raise ValueError("invalid candidate version")
+        return cat
 
     def _items(self, excerpts=False):
         root = intake.read_root(self.hub)
@@ -292,16 +317,26 @@ class Pilot:
         self.pending.unlink()
         return {"state": "collected", "count": added}
 
+    def _evidence_record(self):
+        record = read_json(self.evidence, {})
+        proofs = record.get("candidates", {})
+        if not isinstance(proofs, dict):
+            raise ValueError("invalid evidence")
+        for ref, proof in proofs.items():
+            if SAFE_REF.fullmatch(ref) and (not isinstance(proof, dict) or any(
+                    type(proof[key]) is not bool for key in ("done", "replied") if key in proof)):
+                raise ValueError("invalid candidate proof")
+        return record
+
     def _read_evidence(self):
         try:
-            record = read_json(self.evidence, {})
-        except (OSError, ValueError, RecursionError):
+            return self._evidence_record()
+        except (OSError, ValueError):
             # An interrupted verifier or malformed proof cannot preserve previously
             # rendered offers or results. Project an unverified state instead.
             return {}
-        return record if isinstance(record, dict) else {}
 
-    def _refresh(self, state, row, actual=None, record=None):
+    def _refresh(self, state, row, actual=None, record=None, *, approving=False):
         ids = row["source_revisions"]
         actual = self._current() if actual is None else actual
         match = self._matches(ids, actual)
@@ -318,7 +353,10 @@ class Pilot:
         changed = self._known_change(ids, actual)
         active_version = "!changed" if changed or done else row["version"]
         state.observe(row["candidate_id"], active_version, fresh, match and verified, withdrawn)
-        return match and verified and fresh and not done and not (withdrawn and row["kind"] == "reply")
+        retired = changed or done or (withdrawn and row["kind"] == "reply")
+        if approving and retired:
+            raise CancelledApprovalError("source changed or no longer actionable")
+        return match and verified and fresh and not retired
 
     def _row(self, ref):
         if not SAFE_REF.fullmatch(ref) or ref not in self._catalog()["rows"]:
@@ -334,7 +372,7 @@ class Pilot:
         if row["version"] != version:
             raise ValueError("displayed version changed; approve again")
         state = self.state()
-        if not self._refresh(state, row):
+        if not self._refresh(state, row, approving=True):
             raise ValueError("source is stale, changed, or no longer actionable")
         return state.approve(ref, version, row["kind"], row["prompt"])
 
@@ -354,6 +392,9 @@ class Pilot:
         if not self._refresh(state, row):
             raise ValueError("source is stale, changed, or no longer actionable")
         ledger = self._ledger()
+        entry = ledger["jobs"].get(job_id)
+        if entry and self._in_box(entry["job_id"]):
+            raise ValueError("job already submitted")
         started = state.start(job_id)
         # A person takes this run over, so sync must not submit or collect it.
         if ledger["jobs"].pop(job_id, None):
@@ -379,6 +420,9 @@ class Pilot:
     @locked
     def sync(self):
         """One pass: candidates, source evidence, approved jobs, results. Safe to repeat."""
+        self.cfg = self._config()
+        for folder in (*runner.STATES, "tmp"):
+            reject_link(self.box / folder)
         if not self._intake_ready():
             # A missing folder is a waiting condition, not evidence that a source changed.
             waiting = {"state": "intake_unavailable"}
@@ -402,9 +446,15 @@ class Pilot:
 
     def _ledger(self):
         data = read_json(self.dispatch, {"batch": None, "jobs": {}})
-        if (not isinstance(data, dict) or not isinstance(data.get("jobs"), dict)
+        if ("batch" not in data or not isinstance(data.get("jobs"), dict)
                 or not isinstance(data.get("batch"), (dict, type(None)))):
             raise ValueError(f"{self.dispatch.name} is malformed")
+        for key, entry in data["jobs"].items():
+            attempts = entry.get("attempts") if isinstance(entry, dict) else None
+            if (not re.fullmatch("[0-9a-f]{32}", key) or type(attempts) is not int
+                    or not 0 <= attempts <= MAX_ATTEMPTS
+                    or entry.get("job_id") != box_job_id(key, min(attempts, MAX_ATTEMPTS - 1))):
+                raise ValueError("invalid job dispatch")
         return data
 
     def _in_box(self, box_id):
@@ -418,6 +468,7 @@ class Pilot:
             text = prompt()
             entry["sending"] = True
             write_json(self.dispatch, ledger)
+            reject_link(self.box / "tmp" / f"{entry['job_id']}.md")
             runner.submit(self.box, text, label, stage=stage, job_id=entry["job_id"])
         entry.pop("sending", None)
         write_json(self.dispatch, ledger)
@@ -445,10 +496,12 @@ class Pilot:
                 write_json(self.dispatch, ledger)
             return prepared
         batch_id = data["batch_id"]
+        if not re.fullmatch("today-batch-[0-9a-f]{32}", batch_id):
+            raise ValueError("invalid batch ID")
         entry = ledger["batch"]
-        if not entry or entry.get("batch_id") != batch_id:
-            entry = ledger["batch"] = {"batch_id": batch_id,
-                                       "job_id": "today-cand-" + batch_id.removeprefix("today-batch-")}
+        expected = "today-cand-" + batch_id.removeprefix("today-batch-")
+        if not entry or entry.get("batch_id") != batch_id or entry.get("job_id") != expected:
+            entry = ledger["batch"] = {"batch_id": batch_id, "job_id": expected}
         try:
             sent = self._hand_over(ledger, entry, self._model_prompt, "today-candidates", "candidate_generation")
             answer = self._answer(entry["job_id"])
@@ -471,9 +524,12 @@ class Pilot:
         This cannot prove that the upstream fetch into the intake was complete.
         """
         actual, rows = self._current(), self._catalog()["rows"]
-        record = self._read_evidence()
-        old = record.get("candidates")
-        old = old if isinstance(old, dict) else {}
+        # Do not overwrite unreadable manual done/replied flags with automatic approval evidence.
+        try:
+            record = self._evidence_record()
+        except (OSError, ValueError):
+            return {"state": "invalid_evidence", "verified": 0, "unverified": len(rows)}
+        old = record.get("candidates", {})
         proofs = {ref: proof for ref, proof in old.items()
                   if ref in rows or not (isinstance(proof, dict) and proof.get("auto") is True)}
         verified = 0
@@ -502,20 +558,20 @@ class Pilot:
 
         def current(job):
             row = rows.get(job.candidate_id)
-            if row is not None and self._refresh(state, row, actual, record):
+            if (row is not None and self._refresh(state, row, actual, record)
+                    and (job.version, job.kind, job.prompt) == (row["version"], row["kind"], row["prompt"])):
                 return True
             note(job, "cancelled" if state.get(job.job_id).status == "cancelled" else "held")
             return False
 
+        # A sync without Vault projection must also retire obsolete published results.
+        for job in state.jobs("published"):
+            row = rows.get(job.candidate_id)
+            if row is not None:
+                self._refresh(state, row, actual, record)
+
         for job in state.jobs("queued"):
             if not current(job):
-                # Submitted but not started (an interrupted pass), and no longer
-                # actionable: withdraw it while it is still waiting in the box.
-                entry = entries.get(job.job_id)
-                waiting = self.box / "pending" / f"{entry['job_id']}.md" if entry else None
-                if waiting is not None and waiting.is_file() and not waiting.is_symlink():
-                    (self.box / "tmp").mkdir(parents=True, exist_ok=True)
-                    os.replace(waiting, self.box / "tmp" / f"{entry['job_id']}.withdrawn.md")
                 continue
             entry = entries.setdefault(job.job_id, {"attempts": 0})
             entry["job_id"] = box_job_id(job.job_id, entry["attempts"])
@@ -524,6 +580,8 @@ class Pilot:
             note(job, "submitted")
         submitted = {row["job_id"] for row in report if row["state"] == "submitted"}
         for job in state.jobs("running"):
+            if not current(job):
+                continue
             entry = entries.get(job.job_id)
             if entry is None:
                 note(job, "manual")
@@ -538,8 +596,6 @@ class Pilot:
                     note(job, "requeued", reason="missing from the inbox")
                 elif job.job_id not in submitted:
                     note(job, "waiting")
-                continue
-            if not current(job):
                 continue
             status, result = answer
             if status == "ok" and result and len(result.encode()) <= MAX_RESULT:
@@ -557,7 +613,15 @@ class Pilot:
             else:
                 write_json(self.dispatch, ledger)
                 note(job, "failed", reason=entry["reason"])
+        # Cancellation can also happen in render or collect before this pass.
+        held = {row["job_id"] for row in report if row["state"] == "held"}
         active = {job.job_id for status in ("queued", "running") for job in state.jobs(status)}
+        for job_id, entry in entries.items():
+            if job_id not in active or job_id in held:
+                waiting = self.box / "pending" / f"{entry['job_id']}.md"
+                if waiting.is_file() and not waiting.is_symlink():
+                    (self.box / "tmp").mkdir(parents=True, exist_ok=True)
+                    os.replace(waiting, self.box / "tmp" / f"{entry['job_id']}.withdrawn.md")
         if finished := entries.keys() - active:
             for job_id in finished:
                 del entries[job_id]
@@ -726,7 +790,7 @@ def main(argv=None):
         else:
             print(json.dumps(actions[args.action](), ensure_ascii=False))
         return 0
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         print(f"today: {error}", file=sys.stderr)
         return 2
 

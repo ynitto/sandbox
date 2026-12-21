@@ -117,6 +117,14 @@ def load(hub: Path) -> dict:
     for key in ("items", "keys", "events", "drafts", "pruned"):
         if not isinstance(data.setdefault(key, {}), dict):
             raise ValueError(f"{STATE} の {key} の形式が不正です")
+    if (any(not isinstance(row, dict) or not isinstance(row.get("event", ""), str) for row in data["items"].values())
+            or any(type(n) is not int or n < 0 for n in data["pruned"].values())):
+        raise ValueError(f"{STATE} の項目または退避件数が不正です")
+    for event in data["events"].values():
+        ids = event.get("identities") if isinstance(event, dict) else None
+        if (not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids)
+                or len(set(ids)) != len(ids) or not isinstance(event.get("propose", {}), dict)):
+            raise ValueError(f"{STATE} の出来事が不正です")
     data.setdefault("version", 1)
     return data
 
@@ -143,9 +151,10 @@ def stamp(now: dt.datetime) -> str:
 def parse_time(value: str) -> dt.datetime | None:
     try:
         moment = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+        local = moment.astimezone()
+    except (ValueError, OverflowError, OSError):
         return None
-    return moment if moment.tzinfo else moment.astimezone()
+    return moment if moment.tzinfo else local
 
 
 # ---------------------------------------------------------------- 出来事の組み立て（モデルなし）
@@ -324,8 +333,11 @@ def archived(hub: Path, entry: dict | None, ident: str) -> dict | None:
     """片付け（intake_cleanup）でハブの intake-old/ へ移した写しを、出来事の投稿として読む。全文や続報の表示を崩さないため。"""
     if not entry or not isinstance(entry.get("moved_to"), str):
         return None
-    path = (hub / entry["moved_to"]).resolve()
-    if not path.is_relative_to((hub / "intake-old").resolve()) or not path.is_file():
+    try:
+        path = intake.checked_path(hub, entry["moved_to"])
+    except (ValueError, OSError):
+        return None
+    if not path.is_relative_to(hub / "intake-old") or not path.is_file():
         return None
     loaded = intake._read(path)
     if loaded is None:
@@ -348,7 +360,7 @@ def config_me(hub: Path) -> list[str]:
         names = (data.get("intake") or {}).get("me") or []
     except (OSError, ValueError, AttributeError):
         return []
-    return [str(name).strip() for name in names if str(name).strip()]
+    return [name.strip() for name in names if isinstance(name, str) and name.strip()] if isinstance(names, list) else []
 
 
 def needs_me(event: dict, members: list[dict], posts: list[tuple[dict, dict]], me: list[str], today: dt.date) -> bool:
@@ -435,14 +447,19 @@ def fixed_alert(event: dict, note_fields: dict, sig: dict) -> tuple[str, bool]:
         record["mentions"] = sorted(set(record.get("mentions", [])) | set(sig["mentions"]))
         record["assignees"] = sig["assignees"]
         record["due"] = _due_baseline(sig["due"], record.get("due", ""))
+        record.pop("alert_signals", None)
         record.pop("alert", None)
         return "", False
     reason = "・".join(reasons)
-    if record.get("alert") == reason and note_fields.get("seen") == "true":
+    previous = record.get("alert_signals", {})
+    fresh = (record.get("alert") != reason
+             or any(set(sig[k]) - set(previous.get(k, [])) for k in ("mentions", "assignees")))
+    if not fresh and note_fields.get("seen") == "true":
         record.update(mentions=sig["mentions"], assignees=sig["assignees"], due=_due_baseline(sig["due"], record.get("due", "")))
+        record.pop("alert_signals", None)
         record.pop("alert", None)
         return "", False
-    fresh = record.get("alert") != reason
+    record["alert_signals"] = sig
     record["alert"] = reason
     return reason, fresh
 
