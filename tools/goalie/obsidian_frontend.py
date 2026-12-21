@@ -36,12 +36,31 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+_WINDOWS_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def _canonical_vault(vault):
+    """Accept the OS's spelling of a real directory, but not a linked path."""
+    resolved = vault.resolve()
+    if resolved != vault:
+        # Win32 can expand a normal 8.3 alias (e.g. RUNNER~1). The spelling
+        # alone is not evidence of a link; inspect every configured component.
+        if ".." in vault.parts:
+            raise ValueError("agent 配下にリンクは使えません")
+        for component in (vault, *vault.parents):
+            info = component.lstat()
+            if (stat.S_ISLNK(info.st_mode)
+                    or getattr(info, "st_reparse_tag", None) == _WINDOWS_MOUNT_POINT):
+                raise ValueError("agent 配下にリンクは使えません")
+    return resolved
+
+
 def root(config):
     vault = Path(config["vault"])
     folder = config.get("folder", "agent")
     if not vault.is_absolute() or not vault.is_dir() or not re.fullmatch(r"[\w-]+", folder):
         raise ValueError("ローカル Vault と直下のフォルダを指定してください")
-    base = vault / folder
+    base = _canonical_vault(vault) / folder
     for name in ("", *FOLDERS, *FILES):
         if (base / name).resolve() != base / name:
             raise ValueError("agent 配下にリンクは使えません")

@@ -42,6 +42,51 @@ class VaultTests(unittest.TestCase):
                 (settings / "plugins" / plugin).mkdir(parents=True)
         return vault, settings
 
+    def test_vault_normal_path_with_alternate_os_spelling(self):
+        # Simulate the sole difference between a Windows 8.3 alias and
+        # the same directory's long spelling without relying on NTFS policy.
+        configured = self.root / "VAULT~1"
+        canonical = self.root / "Vault with spaces"
+        configured.mkdir()
+        canonical.mkdir()
+        original = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == configured:
+                return canonical
+            if path.is_relative_to(configured):
+                return canonical / path.relative_to(configured)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", resolve):
+            self.assertEqual(ob.root({"vault": str(configured)}), canonical / "agent")
+
+    @unittest.skipIf(os.name == "nt", "Windows junction is covered separately")
+    def test_vault_root_and_agent_subfolder_cannot_be_symlinks(self):
+        vault = self.root / "vault"
+        vault.mkdir()
+        link = self.root / "vault-link"
+        link.symlink_to(vault, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "リンク"):
+            ob.root({"vault": str(link)})
+        (vault / "agent").symlink_to(self.root, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "リンク"):
+            ob.root({"vault": str(vault)})
+
+    @unittest.skipUnless(os.name == "nt", "requires a Windows junction")
+    def test_vault_root_and_agent_subfolder_cannot_be_junctions(self):
+        vault = self.root / "vault"
+        vault.mkdir()
+        target = self.root / "elsewhere"
+        target.mkdir()
+        for junction in (self.root / "vault-junction", vault / "agent"):
+            proc = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J",
+                                   str(junction), str(target)], capture_output=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.addCleanup(os.rmdir, junction)
+            with self.assertRaisesRegex(ValueError, "リンク"):
+                ob.root({"vault": str(junction if junction.parent == self.root else vault)})
+
     def test_home_turn_views(self):
         self.install()
         home = (self.base / "今日.md").read_text(encoding="utf-8")
