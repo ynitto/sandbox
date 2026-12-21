@@ -543,6 +543,39 @@ class AuditMcpTest(unittest.TestCase):
                 self.assertIn(f"local / {label} / 有効", out)
                 self.assertNotIn("secret", out + err)
 
+    def test_windows_paths_with_spaces(self):
+        for command, label in [
+            (r"C:\Program Files\nodejs\node.exe", "node.exe"),
+            (r"C:\Program Files\nodejs\node.exe --secret", "node.exe"),
+            (r"c:/Program Files/My Tools/run.CMD -x secret", "run.CMD"),
+            (r'"C:\Program Files\nodejs\node.exe" --secret', "node.exe"),
+            (r"'C:\Program Files\nodejs\node.exe' --secret", "node.exe"),
+            (r"\\server\share\My Tools\run.bat --secret", "run.bat"),
+            (r"%ProgramFiles%\nodejs\node.exe --secret", "node.exe"),
+            (r"  %LOCALAPPDATA%\Program Files\x y\tool.ps1", "tool.ps1"),
+            ('"TOKEN=secret value" npx', "(表示省略)"),
+        ]:
+            with self.subTest(command=command):
+                config = {"servers": {"local": {"command": command}}}
+                self.path.write_text(json.dumps(config), encoding="utf-8")
+                code, out, err = self.audit(self.path)
+                self.assertEqual(code, 1)
+                self.assertIn(f"local / {label} / 有効", out)
+                for part in ("Program", "Files", "nodejs", "Tools", "share", "secret"):
+                    self.assertNotIn(part, out + err)
+
+    def test_unreadable_files_not_counted(self):
+        good = self.path.with_name("good.json")
+        good.write_text('{"disableDirectMcpSkills":true}', encoding="utf-8")
+        self.path.write_text("invalid", encoding="utf-8")
+        code, out, _ = self.audit(self.path, good, self.path.with_name("missing.json"))
+        self.assertEqual(code, 1)
+        self.assertIn("対象ファイル 1 ", out)
+
+        code, out, _ = self.audit(self.path)
+        self.assertEqual(code, 1)
+        self.assertNotIn("対象ファイル", out)
+
     def test_ignore_server_payload_settings(self):
         setting = {"disableDirectMcpSkills": True}
         for key in ("env", "headers", "args"):
