@@ -253,12 +253,92 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         self.assertFalse(config.with_name(config.name + ".2.new").exists())
 
-    def test_today_pilot_is_installed_but_not_enabled_and_wizard_preserves_opt_in(self):
+    def today_config(self):
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        return path, json.loads(path.read_text(encoding="utf-8")).get("today_pilot")
+
+    def test_today_pilot_is_on_for_a_new_setup_and_runs_as_configured(self):
+        output = self.invoke("--yes")
+        path, today = self.today_config()
+        self.assertEqual(today, {
+            "enabled": True, "private_hub": True, "sources": ["teams", "mail"], "link_hosts": [],
+            "prepare_candidates": True, "write_vault": True, "ui_approve": True})
+        self.assertIn("「今日」の試作を使います", output)
+        self.assertIn("today_pilot.enabled を false", output)
+        # 取り込みと同じ取得元の投稿が、書いた設定のまま候補の材料になる。
+        subprocess.run([sys.executable, "-B", str(WIZARD.with_name("intake.py")), "--dir", str(self.hub), "write",
+                        "--subfolder", "mail/inbox", "--source", "mail", "--external-id", "m1",
+                        "--title", "見積りの件", "--body-file", "-"],
+                       input="返事をください\n", check=True, capture_output=True, encoding="utf-8")
+        command = [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "today", "--dir", str(self.hub)]
+        for action, state in (("prepare", "prepared"), ("write-note", "rendered")):
+            result = subprocess.run([*command, action], capture_output=True, encoding="utf-8",
+                                    env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["state"], state)
+        self.assertTrue((self.vault / "agent/今日-試作.md").is_file())
+
+    def test_today_pilot_switched_off_by_hand_stays_off_on_replay(self):
         self.invoke("--yes")
+        path, _ = self.today_config()
+        edited = path.read_text(encoding="utf-8").replace('"enabled": true', '"enabled": false')
+        path.write_text(edited, encoding="utf-8")
+        output = self.invoke("--yes")
+        self.assertEqual(path.read_text(encoding="utf-8"), edited)
+        self.assertIn("「今日」の試作は使いません", output)
+        self.assertFalse(path.with_name("goalie.json.new").exists())
+        # ほかの設定が変わって書き直すときも OFF のまま。
+        self.invoke("--yes", "--sync-dir", str(self.sync))
+        path, today = self.today_config()
+        self.assertFalse(today["enabled"])
+        self.assertIn((self.sync / "outbox").as_posix(), path.read_text(encoding="utf-8"))
+        drift = subprocess.run([sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "drift", "--dir", str(self.hub)],
+                               capture_output=True, encoding="utf-8",
+                               env={**os.environ, "PYTHONIOENCODING": "utf-8"}).stdout
+        self.assertIn(f"一致 goalie の設定 ({path})", drift)
+
+    def test_today_pilot_block_removed_by_hand_is_not_added_back(self):
+        self.invoke("--yes")
+        path, _ = self.today_config()
+        config = json.loads(path.read_text(encoding="utf-8"))
+        del config["today_pilot"]
+        path.write_text(setup_wizard.json_text(config), encoding="utf-8")
+        self.invoke("--yes")
+        self.assertIsNone(self.today_config()[1])
+
+    def test_today_pilot_choice_reaches_a_hand_edited_config(self):
+        self.invoke("--yes")
+        path, today = self.today_config()
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["custom"] = 1
+        config["today_pilot"]["link_hosts"] = ["teams.example"]
+        path.write_text(json.dumps(config), encoding="utf-8")
+        for choice, enabled in (("off", False), ("on", True)):
+            with self.subTest(choice=choice):
+                self.invoke("--yes", "--today", choice)
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["custom"], 1)
+                self.assertEqual(saved["today_pilot"], {**today, "link_hosts": ["teams.example"], "enabled": enabled})
+
+    def test_confirm_screen_asks_today_pilot(self):
+        code, screen, _ = self.converse(["18", "2", "18", "0", ""], "--sync-dir", str(self.sync))
+        self.assertEqual(code, 0)
+        self.assertIn("18. 「今日」の試作: 使う", screen)
+        self.assertIn("today_pilot.enabled を false", screen)
+        self.assertIn("1 か 0 を入力してください", screen)
+        self.assertFalse(self.today_config()[1]["enabled"])
+        # Enter だけの再実行では ON に戻らない。
+        code, screen, _ = self.converse([""], "--sync-dir", str(self.sync))
+        self.assertEqual(code, 0)
+        self.assertIn("18. 「今日」の試作: 使わない（前回）", screen)
+        self.assertFalse(self.today_config()[1]["enabled"])
+
+    def test_today_pilot_modules_are_installed_and_hand_edits_are_kept(self):
+        self.invoke("--yes", "--today", "off")
         dir_path = self.root / "tools/goalie"
         hub_config = self.hub / ".goalie/config/goalie.json"
         config = json.loads(hub_config.read_text(encoding="utf-8"))
-        self.assertNotIn("today_pilot", config)
+        self.assertFalse(config["today_pilot"]["enabled"])
         for name in ("today_state.py", "today_candidates.py", "today_pilot.py"):
             self.assertEqual((dir_path / name).read_bytes(), (WIZARD.parent / name).read_bytes())
         cmd = [sys.executable, str(dir_path / "goalie.py"), "today", "--dir", str(self.hub)]
@@ -479,10 +559,10 @@ class SetupWizardTests(unittest.TestCase):
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse(["18", "10", "5", "3", "7", "q"], libraries=[library],
+        code, screen, _ = self.converse(["19", "10", "5", "3", "7", "q"], libraries=[library],
                                         dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn("1 から 17 の番号", screen)
+        self.assertIn("1 から 18 の番号", screen)
         self.assertIn("1 か 0 を入力してください", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)

@@ -26,6 +26,7 @@ def parse(argv) -> setup_wizard.Options:
                  "--artifact-dir", "--dagu-dir", "--intake-dir", "--teams-raw", "--mail-raw"):
         parser.add_argument(flag)
     parser.add_argument("--feed", choices=tuple(setup_wizard.FEED_MODES))
+    parser.add_argument("--today", choices=tuple(setup_wizard.TODAY_MODES))
     return setup_wizard.Options(**vars(parser.parse_args([str(value) for value in argv])))
 
 

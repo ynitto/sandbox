@@ -340,6 +340,33 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual(json.loads(run("done", job["job_id"]))["status"], "done")
         self.assertNotIn("ダミー原因", run("render"))
 
+    def test_one_switch_stops_everything_and_keeps_records(self):
+        row = self.candidate()
+        self.proof(row)
+        job = self.p.approve(row["candidate_id"], row["version"])
+        self.post("新しい依頼", ref="next")
+        batch = self.p.prepare()["batch_id"]
+        self.p.write_note()
+        # enabled だけを false にする。ほかのスイッチは true のまま。
+        self.config["today_pilot"]["enabled"] = False
+        tp.write_json(self.conf, self.config)
+        def saved():
+            return {path: path.read_bytes() for path in (self.p.catalog, self.p.pending, self.p.evidence,
+                                                         self.p.db, self.note)}
+        before = saved()
+        self.assertEqual(stages.slow_stages(self.hub, self.config), [])
+        for action in (["prepare"], ["model-prompt"], ["write-note"], ["start", job.job_id],
+                       ["approve", row["candidate_id"], row["version"]]):
+            with self.subTest(action=action[0]):
+                self.assertEqual(tp.main(["--dir", str(self.hub), *action]), 2)
+        self.assertEqual(saved(), before)
+        # ON に戻すと、止める前の記録から続けられる。
+        self.config["today_pilot"]["enabled"] = True
+        tp.write_json(self.conf, self.config)
+        again = tp.Pilot(self.hub)
+        self.assertEqual(again.state().get(job.job_id), job)
+        self.assertEqual(tp.read_json(again.pending)["batch_id"], batch)
+
     def test_cycle9_real_goalie_cli_and_existing_note(self):
         row = self.candidate()
         self.proof(row, checked=tp.utcnow())

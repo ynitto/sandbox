@@ -18,7 +18,7 @@ MODIFIED = "2026-12-20T13:30:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu", "copilot"}
-MODIFIED = "2026-12-20T15:00:00+09:00"
+MODIFIED = "2026-12-21T18:00:00+09:00"
 
 GROUPS = {
     "ms365": ("MS365内", (40, 95, 2540, 180), "#eef6fc", "#7aa7c7"),
@@ -44,15 +44,19 @@ BOXES = {
     "obsidian-app": ("local", "Obsidianアプリ", "人の画面: フィードで選ぶ・判定\n依頼・相談", 90, 555, "program"),
     "change": ("local", "change-watch", "同期・差分検出", 650, 555, "program"),
     "run": ("local", "goalie run（起動係・薄い）", "段の表を見て番の段を呼ぶだけ\n段の中身・Obsidian は知らない", 1120, 555, "program"),
-    "batch": ("local", "goalie batch", "番を決めて 1 回 1 件・前景で\n取り込み・要約と振り分け・片付け・harvest", 1590, 555, "program"),
+    "batch": ("local", "goalie batch", "番を決めて 1 回 1 件・前景で\n取り込み・要約・片付け・today・harvest", 1590, 555, "program"),
     "vault": ("local", "Vault agent/ と inbox/", "フィード・提案・依頼・相談\ninbox は intake の持ち物", 90, 785, "storage"),
-    "vault-stage": ("local", "goalie vault（Vault に書くのはここだけ）", "import: 人の欄・判定・依頼を読む\nexport: 台帳の状態をノートへ", 650, 785, "program"),
+    "vault-stage": ("local", "goalie vault（今日-試作.md 以外を書く）", "import: 人の欄・判定・依頼を読む\nexport: 台帳の状態をノートへ", 650, 785, "program"),
     "hub-stages": ("local", "ハブの段（Vault には書かない）",
                    "proposals: 採否の正本・Teams との出し入れ → cycle: 承認済みを仕事に・巡回\n→ jobs: 受け箱への登録・振り先・結果の回収・滞留", 1120, 785, "program"),
     "hub": ("local", ".goalie/ 設定と台帳", "config/goalie.json・仕事・採否・既読\n実行の記録（毎分・バッチ）", 2120, 785, "storage"),
     "jobs": ("local", ".copilot-jobs（変えない）", "依頼・結果・振り先索引", 650, 975, "storage"),
     "goalie-job": ("local", "goalie job", "依頼取得・結果記録・実行先判定\nツール指示の検証・証拠", 1120, 975, "program"),
     "copilot": ("local", "github copilot", "ハブの定期実行（15分CRON）\njob next・提案の下書き", 1590, 975, "program"),
+    "today-note": ("local", "今日-試作.md（Vault agent/）", "鮮度を確認できた候補と結果だけ表示\n今日.md とは別", 90, 1120, "storage"),
+    "today": ("local", "goalie today（試作・実機未確認）",
+              "材料の準備・候補の表示・承認と結果の記録\nウィザードで既定 ON・OFF に戻せる", 590, 1120, "program"),
+    "today-ledger": ("local", "承認台帳 SQLite", ".goalie/today-pilot/\n承認した版・作業・結果", 590, 1310, "storage"),
     "kiro": ("local", "Kiro CLI", "判断工程", 1120, 1325, "program"),
     "statemachine-store": ("local", ".statemachine", "定型業務の定義", 2120, 1325, "storage"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 650, 1505, "program"),
@@ -86,7 +90,7 @@ EDGES = [
     ("e-obsidian-vault", "obsidian-app", "vault", "人が閲覧・判定・依頼・相談\nファイル保存", [(250,635),(250,785)], (250,710), True),
     ("e-vault-stage", "vault-stage", "vault", "人の欄を読む\n自分の欄と\n追記だけ書く", [(650,825),(410,825)], (530,825), True),
     ("e-vault-hub", "vault-stage", "hub-stages", "台帳を介す", [(970,825),(1120,825)], (1045,825), True),
-    ("e-hub-ledger", "hub-stages", "hub", "台帳を読み書き", [(1910,825),(2120,825)], (2015,825), True),
+    ("e-hub-ledger", "hub-stages", "hub", "台帳を読み書き", [(1910,825),(2120,825)], (2030,825), True),
     ("e-hub-sync", "hub-stages", "sync", "提案・結果\nJSON", [(1140,785),(1140,740),(1030,740),(1030,480),(930,480),(930,445)], (1030,600), True),
     ("e-hub-jobs", "hub-stages", "jobs", "依頼・相談の登録\n結果の回収", [(1180,865),(1180,925),(810,925),(810,975)], (995,925), True),
     ("e14", "jobs", "goalie-job", "next・結果記録", [(970,1015),(1120,1015)], (1045,990), True),
@@ -105,7 +109,20 @@ EDGES = [
     ("e21", "factory", "mr", "ブランチ・MR", [(2280,1775),(2280,2030)], (2340,1900), False),
     ("e27", "session", "artifacts", "資料・レポート作成", [(1640,1585),(1640,1635),(1280,1635),(1280,1695)], (1480,1635), False),
     ("e28", "artifacts", "sync", "jobs 段が結果と一緒にコピー", [(1200,1775),(1200,1815),(55,1815),(55,425),(650,425)], (910,1815), False),
+    ("e-batch-today", "batch", "today", "today（15 分ごと）", [(1910,590),(1935,590),(1935,1090),(850,1090),(850,1120)], (1465,1090), False),
+    ("e-inbox-today", "vault", "today", "インテークの投稿を読む", [(330,865),(330,1085),(700,1085),(700,1120)], (560,1085), False),
+    ("e-today-note", "today", "today-note", "候補・結果", [(590,1140),(410,1140)], (500,1140), False),
+    ("e-note-today", "today-note", "today", "人のOK", [(410,1180),(590,1180)], (500,1180), False),
+    ("e-app-note", "obsidian-app", "today-note", "人が読む\nOK を押す", [(410,610),(440,610),(440,1160),(410,1160)], (440,950), True),
+    ("e-today-ledger", "today", "today-ledger", "承認・結果を記録", [(750,1200),(750,1310)], (750,1255), True),
+    ("e-today-copilot", "today", "copilot", "Copilot 転送は手動\n（自動配送は未接続）", [(910,1160),(1870,1160),(1870,1055)], (1745,1160), True),
 ]
+# プログラムがまだつながっていない（人が手で受け渡す）経路。破線で描く。
+DASHED = {"e-today-copilot"}
+# 位置を手で決めた新しい要素。ほかの箱・ラベルと重なったら生成を止める。
+CHECKED_BOXES = {"today", "today-note", "today-ledger"}
+CHECKED_EDGES = {"e-batch-today", "e-inbox-today", "e-today-note", "e-note-today", "e-app-note",
+                 "e-today-ledger", "e-today-copilot"}
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -147,22 +164,61 @@ def arrowhead(start, end, color="#555555"):
         tip = (end[0] + 16 * math.cos(angle + offset), end[1] + 16 * math.sin(angle + offset))
         d.line([end, tip], fill=color, width=3)
 
-def draw_arrow(points, bidirectional=False):
+def dashed_line(p1, p2, color, dash=14, gap=9):
+    length = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+    ux, uy = (p2[0] - p1[0]) / length, (p2[1] - p1[1]) / length
+    pos = 0
+    while pos < length:
+        end = min(pos + dash, length)
+        d.line([(p1[0] + ux * pos, p1[1] + uy * pos), (p1[0] + ux * end, p1[1] + uy * end)], fill=color, width=3)
+        pos += dash + gap
+
+def draw_arrow(points, bidirectional=False, dashed=False):
     color = "#555555"
-    d.line(points, fill=color, width=3, joint="curve")
+    if dashed:
+        for p1, p2 in zip(points, points[1:]):
+            dashed_line(p1, p2, color)
+    else:
+        d.line(points, fill=color, width=3, joint="curve")
     arrowhead(points[-2], points[-1], color)
     if bidirectional:
         arrowhead(points[1], points[0], color)
 
-def draw_label(label, label_pos):
-    f = font(20)
-    b = d.multiline_textbbox((0, 0), label, font=f, spacing=4, align="center")
+def label_rect(label, label_pos):
+    b = d.multiline_textbbox((0, 0), label, font=font(20), spacing=4, align="center")
     w, h = b[2] - b[0], b[3] - b[1]
     x, y = label_pos
-    d.rounded_rectangle((x - w/2 - 7, y - h/2 - 5, x + w/2 + 7, y + h/2 + 7),
-                        radius=8, fill="white")
-    d.multiline_text((x - w/2 - b[0], y - h/2 - b[1]), label, font=f, fill="#333333",
+    return (x - w/2 - 7, y - h/2 - 5, x + w/2 + 7, y + h/2 + 7), b
+
+def draw_label(label, label_pos):
+    rect, b = label_rect(label, label_pos)
+    d.rounded_rectangle(rect, radius=8, fill="white")
+    d.multiline_text((rect[0] + 7 - b[0], rect[1] + 5 - b[1]), label, font=font(20), fill="#333333",
                      spacing=4, align="center")
+
+def overlaps(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+def check_new_elements():
+    """新しく足した箱・線・ラベルが、ほかの箱やラベルと重ならないことを確かめる。"""
+    boxes = {bid: (x, y, x + width(bid), y + BOX_H) for bid, (_, _, _, x, y, _) in BOXES.items()}
+    labels = {eid: label_rect(label, pos)[0] for eid, _, _, label, _, pos, _ in EDGES if label and pos}
+    for bid in CHECKED_BOXES:
+        for other, rect in boxes.items():
+            assert other == bid or not overlaps(boxes[bid], rect), f"箱が重なっています: {bid} と {other}"
+        for eid, rect in labels.items():
+            assert not overlaps(boxes[bid], rect), f"ラベルが箱に重なっています: {eid} と {bid}"
+    for eid, source, target, _, points, _, _ in EDGES:
+        for (x1, y1), (x2, y2) in zip(points, points[1:]):
+            line = (min(x1, x2) - 1, min(y1, y2) - 1, max(x1, x2) + 1, max(y1, y2) + 1)
+            for bid, rect in boxes.items():
+                if bid not in (source, target) and (eid in CHECKED_EDGES or bid in CHECKED_BOXES):
+                    assert not overlaps(line, rect), f"線が箱を横切ります: {eid} と {bid}"
+    for eid in CHECKED_EDGES:
+        for bid, rect in boxes.items():
+            assert not overlaps(labels[eid], rect), f"ラベルが箱に重なっています: {eid} と {bid}"
+        for other, rect in labels.items():
+            assert other == eid or not overlaps(labels[eid], rect), f"ラベルが重なっています: {eid} と {other}"
 
 text_center((W/2 - 300, 15, W/2 + 300, 80), TITLE, 36, True)
 for label, (x, y, w, h), fill, outline in GROUPS.values():
@@ -182,8 +238,9 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     text_center((x, y, x + bw, y + BOX_H), "\n".join(lines), size, spacing=spacing)
 
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
-for _, _, _, label, points, label_pos, bidirectional in EDGES:
-    draw_arrow(points, bidirectional)
+check_new_elements()
+for eid, _, _, label, points, label_pos, bidirectional in EDGES:
+    draw_arrow(points, bidirectional, eid in DASHED)
 for _, _, _, label, points, label_pos, bidirectional in EDGES:
     if label and label_pos:
         draw_label(label, label_pos)
@@ -258,6 +315,8 @@ for eid, source, target, label, points, label_pos, bidirectional in EDGES:
     )
     if bidirectional:
         style += "startArrow=block;startFill=1;"
+    if eid in DASHED:
+        style += "dashed=1;"
     lines.append(
         f'        <mxCell id="{eid}" value="{html_value(label)}" style="{style}" edge="1" parent="1" source="{source}" target="{target}">'
     )

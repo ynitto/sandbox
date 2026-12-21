@@ -1296,7 +1296,8 @@ def expected_files(hub, settings, dag=None, stay=None):
         items.append(("goalie の設定", hub / wizard.GOALIE_CONFIG, wizard.render_goalie_config(
             hub, sync, artifacts, teams_raw=raws.get("teams_raw"), mail_raw=raws.get("mail_raw"), names=names,
             wiki=Path(wiki) if isinstance(wiki, str) and wiki else None, channels=channels,
-            feed=settings.get("feed") if isinstance(settings.get("feed"), str) else "off")))
+            feed=settings.get("feed") if isinstance(settings.get("feed"), str) else "off",
+            today=wizard.saved_today(hub))))
     if "copilot" in settings:
         items.append(("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt"),
                       expected_prompt(hub, settings, stay)))

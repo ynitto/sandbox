@@ -419,10 +419,35 @@ GOALIE_CONFIG = Path(".goalie/config/goalie.json")
 OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "intake-archive.yaml")
 
 
+# 取り込みのアダプタ（Teams・メール）が投稿に付ける取得元の名前。
+INTAKE_SOURCES = ("teams", "mail")
+# 「今日」の試作（today_pilot）の既定。enabled だけを false にすれば全体が止まる。
+TODAY_DEFAULTS = {
+    "enabled": True, "private_hub": True, "sources": list(INTAKE_SOURCES), "link_hosts": [],
+    "prepare_candidates": True, "write_vault": True, "ui_approve": True,
+}
+
+
+def saved_today(hub: Path) -> dict | None:
+    """goalie.json にいまある today_pilot（{"today_pilot": 値}）。項目が無ければ {}、読めなければ None。"""
+    try:
+        data = read_object(hub / GOALIE_CONFIG, {})
+    except (OSError, ValueError, RecursionError):
+        return None
+    return {"today_pilot": data["today_pilot"]} if "today_pilot" in data else {}
+
+
+def today_active(block) -> bool:
+    return isinstance(block, dict) and block.get("enabled") is True and block.get("private_hub") is True
+
+
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: Path | None = None,
                          mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
-                         feed: str = "off") -> str:
-    """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。"""
+                         feed: str = "off", today: dict | None = None) -> str:
+    """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
+
+    today は {"today_pilot": 値}。手で変えた値を再実行で戻さないよう、呼び出し側が今の値を渡す。
+    """
     proposals = supports_proposal_sync(hub)
     config = {
         "version": 1,
@@ -444,7 +469,7 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
     if names and proposals:
         intake["me"] = list(names)
     if wiki is not None:
-        intake.update(wiki=wiki.as_posix(), allow=list(channels), source=["teams", "mail"])
+        intake.update(wiki=wiki.as_posix(), allow=list(channels), source=list(INTAKE_SOURCES))
     if intake:
         config["intake"] = intake
     if feed == "on":
@@ -452,6 +477,7 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
     config["intake_cleanup"] = {"days": 30}            # 完了・見送りから 30 日で写しを intake-old/ へ退避
     if proposals:
         config["harvest"] = {}
+    config.update(today or {})
     return json_text(config)
 
 
@@ -504,6 +530,11 @@ FEED_MODES = {
     "off": "使わない",
 }
 FEED_ANSWERS = {"1": "on", "0": "off"}
+# 「今日」の試作（goalie.json の today_pilot）。
+TODAY_MODES = {
+    "on": "使う（実機未確認。Copilot への受け渡しは手動）",
+    "off": "使わない",
+}
 # ワークスペースにできないハブ（読めない目標の state.json がある）では使えないもの。
 WORKSPACE_ONLY = "出来事のフィード・提案・朝の候補収集（harvest）"
 DEFAULT_WIKI_DIR = "llm-wiki"
@@ -518,6 +549,7 @@ MODES = (
 ITEMS = (
     "root_dir", "hub", "sync", "dagu", "obsidian", "routines", "intake", "intake_me", "intake_allow", "feed",
     "teams_raw", "mail_raw", "artifacts", "roots", "stay", "wiki_dir", "test_request",
+    "today",
 )
 
 
@@ -552,6 +584,7 @@ class Options:
     teams_raw: str | None = None
     mail_raw: str | None = None
     feed: str | None = None
+    today: str | None = None
 
 
 def setup_home() -> Path:
@@ -623,6 +656,7 @@ class Wizard:
         self.picked: dict[str, str | None] = {}
         self.picked_names: dict[str, list[str]] = {}
         self.picked_feed: str | None = None
+        self.picked_today: str | None = None
         self.picked_roots: list[str] | None = None
         self.picked_stay: int | None = None
         self.picked_wiki: str | None = None
@@ -709,6 +743,7 @@ class Wizard:
         self.intake_me = self.names("intake_me", self.args.intake_me)
         self.intake_allow = self.names("intake_allow", self.args.intake_allow)
         self.feed = self.feed_mode()
+        self.today, self.today_block = self.resolve_today()
         self.teams_raw = self.setting("teams_raw", getattr(self.args, "teams_raw", None), None,
                                       saved=self.settings.get("teams_raw"))
         self.mail_raw = self.setting("mail_raw", getattr(self.args, "mail_raw", None), None,
@@ -777,6 +812,36 @@ class Wizard:
                 return value
         self.sources["feed"] = "既定"
         return "on"
+
+    def resolve_today(self) -> tuple[str, dict]:
+        """「今日」の試作を使うかと、goalie.json に書く {"today_pilot": 値}。
+
+        画面での変更、渡された値、goalie.json の今の値の順。まだ書いたことが無ければ使う（on）。
+        手で OFF にした値や消した項目は、選び直さないかぎりそのまま残す。
+        """
+        saved = saved_today(self.hub)
+        current = (saved or {}).get("today_pilot")
+        kept = current if isinstance(current, dict) else {}
+        for source, value in (("変更", self.picked_today), ("指定", self.args.today)):
+            if value in TODAY_MODES:
+                self.sources["today"] = source
+                # 使わないときは enabled だけを変え、ほかの値は次に使うときのために残す。
+                switch = {"enabled": True, "private_hub": True} if value == "on" else {"enabled": False}
+                return value, {"today_pilot": {**TODAY_DEFAULTS, **kept, **switch}}
+        if saved is None:
+            self.sources["today"] = "設定を読めないため変えません"
+            return "off", {}
+        if saved:
+            self.sources["today"] = "前回"
+            return ("on" if today_active(current) else "off"), saved
+        written = self.settings.get("today_pilot")
+        if written in TODAY_MODES:
+            self.sources["today"] = "前回"
+            if (self.hub / GOALIE_CONFIG).exists():
+                return "off", {}   # 前に書いた項目を人が消した
+            return written, {"today_pilot": {**TODAY_DEFAULTS, "enabled": written == "on"}}
+        self.sources["today"] = "既定"
+        return "on", {"today_pilot": dict(TODAY_DEFAULTS)}
 
     def names(self, key: str, explicit) -> list[str]:
         """呼び名・チャンネルの一覧を、画面での変更、渡された値、前回の値の順に決める。既定は空。"""
@@ -847,11 +912,15 @@ class Wizard:
                 "wiki_dir": ("Wiki フォルダ", self.wiki_dir, self.sources["wiki_dir"]),
                 "test_request": ("疎通確認のダミー依頼", ("置く" if self.test_request else "置かない")
                                  if self.sync is not None else "同期先が未定のため置けない", ""),
+                "today": ("「今日」の試作", TODAY_MODES[self.today], self.sources["today"]),
             }
             print("\n設定内容")
             for number, key in enumerate(ITEMS, 1):
                 label, value, source = rows[key]
                 print(f"  {number:>2}. {label}: {value}{f'（{source}）' if source else ''}")
+            if self.today == "on":
+                print(f"  「今日」の試作を止めるときは、{item('today')} で 0 を選ぶか、"
+                      f"{(self.hub / GOALIE_CONFIG).as_posix()} の today_pilot.enabled を false にします。")
             if self.dagu == self.dagu_dags and not self.read_only:
                 print(f"  Dagu が動いている場合、{item('dagu')} に置いた DAG はすぐに定期実行されます。")
             if not supports_proposal_sync(self.hub) and not self.make_workspace:
@@ -894,6 +963,8 @@ class Wizard:
             self.pick_names("intake_allow", "原文を写すチャンネル（例 teams/general、mail/inbox）")
         elif key == "feed":
             self.pick_feed()
+        elif key == "today":
+            self.pick_today()
         elif key == "teams_raw":
             self.pick("teams_raw", "Teams の生データの inbox（goalie の inbox の外）", (), "使わない")
         elif key == "mail_raw":
@@ -981,6 +1052,13 @@ class Wizard:
         answer = input("出来事のフィード（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
         if answer in FEED_ANSWERS:
             self.picked_feed = FEED_ANSWERS[answer]
+        elif answer:
+            print("1 か 0 を入力してください。")
+
+    def pick_today(self) -> None:
+        answer = input("「今日」の試作（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
+        if answer in FEED_ANSWERS:
+            self.picked_today = FEED_ANSWERS[answer]
         elif answer:
             print("1 か 0 を入力してください。")
 
@@ -1547,7 +1625,47 @@ class Wizard:
             return "未設定"
         return status
 
+    def apply_today(self) -> None:
+        """「今日」の試作を選び直したときは、手編集のある goalie.json でも today_pilot だけを書き換える。
+
+        手編集のあるファイルは残して .new を作る決まりだが、止める選択が別ファイルに出るだけでは止まらないため。
+        """
+        path = self.hub / GOALIE_CONFIG
+        if self.sources["today"] not in ("変更", "指定") or not (path.exists() or path.is_symlink()):
+            return
+        try:
+            if path.is_symlink():
+                raise ValueError("シンボリックリンクです")
+            data = read_object(path)
+        except (OSError, ValueError, RecursionError) as error:
+            self.note(f"{path} を書き換えられないため、「今日」の試作の選択を反映していません ({error})。", alert=True)
+            return
+        if data.get("today_pilot") == self.today_block["today_pilot"]:
+            return
+        unedited = self.unedited(path)
+        content = json_text({**data, **self.today_block})
+        replace_file(path, content)
+        if unedited:
+            self.generated[str(path)] = content_digest(content)
+            self.save_state()
+        self.note(f"{path} の today_pilot を書き換えました（ほかの項目はそのまま）。")
+
+    def note_today(self) -> None:
+        path = self.hub / GOALIE_CONFIG
+        if self.today == "off":
+            self.note(f"「今日」の試作は使いません。使うときは確認画面の {item('today')} で 1 を選びます。")
+            return
+        self.note("「今日」の試作を使います（実機未確認）。15 分ごとに、情報インテークの新しい投稿（1 件あたり冒頭最大 2,000 字）から"
+                  "候補の材料を準備し、Vault の agent/今日-試作.md を更新します。")
+        self.note("Copilot への受け渡し、結果の取り込み、元の状態の確認は手動です。済むまで候補はノートに出ません。"
+                  "自動の配送と外部への送信はしません。")
+        self.note("private_hub はハブを他人と共有していないという宣言です。共有しているハブでは止めてください。")
+        self.note(f"止めるときは、確認画面の {item('today')} で 0 を選ぶか、{path} の today_pilot.enabled を false にします。"
+                  "新しい処理が止まり、書いた記録とノートは残ります。再実行しても ON には戻しません。")
+
     def dag_setup(self) -> str:
+        if not self.read_only:
+            self.apply_today()
         directory = self.dagu
         if directory == self.dagu_dags and not self.watch_ready:
             directory = self.root / "dagu"
@@ -1596,6 +1714,9 @@ class Wizard:
             settings.parent.mkdir(parents=True, exist_ok=True)
             statuses = [self.generated_file(path, content) for path, content in contents.items()]
             create_file(submitted, "{}\n")
+            if saved_today(self.hub):
+                # 一度書いたことを残す。次に項目が無ければ、人が消したとみなして足し直さない。
+                self.settings["today_pilot"] = self.today
             for path in old:
                 path.unlink(missing_ok=True)
                 self.generated.pop(str(path), None)
@@ -1677,9 +1798,10 @@ class Wizard:
             else:
                 self.note(f"原文の保管: 写すチャンネルが未指定のため、何も写しません。"
                           f"写す場合は確認画面の {item('intake_allow')} で指定します。")
+        self.note_today()
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
                                     mail_raw=raws.get("mail_raw"), names=self.intake_me, wiki=wiki,
-                                    channels=self.intake_allow, feed=self.feed)
+                                    channels=self.intake_allow, feed=self.feed, today=self.today_block)
 
     def resolve_knowledge_wiki(self) -> None:
         """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""
