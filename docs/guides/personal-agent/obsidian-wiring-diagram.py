@@ -3,7 +3,6 @@
 全体の構成図（personal-agent-diagram.py）と同じ流儀で描く。
 青=プログラム、オレンジ=ストレージ。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
 矢印の文字の先頭で種類を分ける: 「呼ぶ」=プログラムの起動、「ファイル」=ファイルの読み書き、「人」=人の操作。
-破線の矢印は、プログラムがまだつながっておらず人が手で受け渡す経路。
 """
 from PIL import Image, ImageDraw, ImageFont
 from xml.sax.saxutils import escape
@@ -29,7 +28,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 3150, 1980
 AUTONOMOUS = {'copilot', 'dagu'}
-MODIFIED = '2026-12-21T18:00:00+09:00'
+MODIFIED = '2026-12-21T23:00:00+09:00'
 
 GROUPS = {'ms365': ('MS365内', (560, 95, 2560, 150), '#eef6fc', '#7aa7c7'),
  'local': ('ローカルPC', (30, 280, 3090, 1660), '#f7fbf8', '#7ac79a'),
@@ -67,7 +66,7 @@ BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書�
  'feed': ('vault', 'feed/ フィードノート', 'goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る・見送る', 70, 1170, 'storage'),
  'inbox': ('vault', 'inbox/（<Vault>/inbox。intake の持ち物）', 'goalie intake: 共通形式で書く\ngoalie vault: 読んで出来事にする', 70, 1285, 'storage'),
  'today-note': ('vault', '今日-試作.md（試作・実機未確認）', 'goalie today: 候補・依頼文・結果\n人: OK ボタン', 70, 1400, 'storage'),
- 'today-cmd': ('local', 'goalie today（試作・実機未確認）', '材料の準備・候補の表示・承認と結果の記録\nウィザードで既定 ON・OFF に戻せる', 780, 1620, 'program'),
+ 'today-cmd': ('local', 'goalie today（試作・実機未確認）', '候補の表示・投稿の照合・承認と結果の記録\nウィザードで既定 ON・OFF に戻せる', 780, 1620, 'program'),
  'today-ledger': ('local', '承認台帳 SQLite', '.goalie/today-pilot/\n承認した版・作業・結果', 780, 1810, 'storage'),
  'config': ('hub', '設定（人とウィザードが書く）', 'config/goalie.json: run・取り込み・today・番\nobsidian.json・intake.json\npolicy.json・setup-state.json', 790, 970, 'storage'),
  'ledger': ('hub', '台帳（goalie だけが書く）', 'state・仕事・採否台帳・提案キュー\nフィード・既読・取り込みの位置\n実行の記録（schedule・batch）', 1210, 970, 'storage'),
@@ -131,9 +130,7 @@ EDGES = [('p-app', 'person', 'obsidian-app', 'person', '人: 見る・判定・�
  ('today-inbox', 'inbox', 'today-cmd', 'file', 'ファイル: 投稿を読む', [(490, 1370), (530, 1370), (530, 1690), (780, 1690)], (655, 1690), False),
  ('today-note-file', 'today-cmd', 'today-note', 'file', 'ファイル: 書く・\nOK を読む', [(780, 1650), (640, 1650), (640, 1450), (490, 1450)], (640, 1585), True),
  ('today-ledger-file', 'today-cmd', 'today-ledger', 'file', 'ファイル: 承認・結果を記録', [(940, 1706), (940, 1810)], (940, 1758), True),
- ('today-copilot', 'today-cmd', 'copilot', 'person', '人: 手で受け渡す（自動配送は未接続）', [(1100, 1690), (1170, 1690), (1170, 1780), (3060, 1780), (3060, 1343), (3020, 1343)], (2200, 1780), True)]
-# プログラムがまだつながっていない（人が手で受け渡す）経路。破線で描く。
-DASHED = {'today-copilot'}
+ ('today-jobs', 'today-cmd', 'jobs', 'file', 'ファイル: 依頼を置く・結果を読む', [(1100, 1690), (1170, 1690), (1170, 1780), (3060, 1780), (3060, 1175), (3020, 1175)], (2200, 1780), True)]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -193,23 +190,9 @@ def arrowhead(start, end, color):
         d.line([end, tip], fill=color, width=3)
 
 
-def dashed_line(p1, p2, color, dash=14, gap=9):
-    length = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
-    ux, uy = (p2[0] - p1[0]) / length, (p2[1] - p1[1]) / length
-    pos = 0
-    while pos < length:
-        end = min(pos + dash, length)
-        d.line([(p1[0] + ux * pos, p1[1] + uy * pos), (p1[0] + ux * end, p1[1] + uy * end)], fill=color, width=3)
-        pos += dash + gap
-
-
-def draw_arrow(points, kind, bidirectional=False, dashed=False):
+def draw_arrow(points, kind, bidirectional=False):
     color = EDGE_COLORS[kind]
-    if dashed:
-        for p1, p2 in zip(points, points[1:]):
-            dashed_line(p1, p2, color)
-    else:
-        d.line(points, fill=color, width=3, joint="curve")
+    d.line(points, fill=color, width=3, joint="curve")
     arrowhead(points[-2], points[-1], color)
     if bidirectional:
         arrowhead(points[1], points[0], color)
@@ -254,7 +237,7 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
 
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
 for eid, _, _, kind, _, points, _, bidirectional in EDGES:
-    draw_arrow(points, kind, bidirectional, eid in DASHED)
+    draw_arrow(points, kind, bidirectional)
 
 labels = [(label, pos) for _, _, _, _, label, _, pos, _ in EDGES if label and pos]
 rects = [label_rect(label, pos)[0] for label, pos in labels]
@@ -364,8 +347,6 @@ for eid, source, target, kind, label, points, label_pos, bidirectional in EDGES:
     )
     if bidirectional:
         style += "startArrow=block;startFill=1;"
-    if eid in DASHED:
-        style += "dashed=1;"
     lines.append(
         f'        <mxCell id="{eid}" value="{html_value(label)}" style="{style}" edge="1" parent="1" source="{source}" target="{target}">'
     )

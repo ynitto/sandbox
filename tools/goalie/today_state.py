@@ -160,6 +160,14 @@ class TodayState:
             db.execute("UPDATE jobs SET status='running' WHERE job_id=?", (job_id,))
             return self._get(db, job_id)
 
+    def requeue(self, job_id: str) -> Job:
+        """Return a failed or lost run to the queue; the approval itself is unchanged."""
+        with self._transaction() as db:
+            if self._get(db, job_id).status != "running":
+                raise StateError("only running jobs can be requeued")
+            db.execute("UPDATE jobs SET status='queued' WHERE job_id=?", (job_id,))
+            return self._get(db, job_id)
+
     def publish(self, job_id: str, result: str) -> Job:
         self._required(result, "result")
         with self._transaction() as db:
