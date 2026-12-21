@@ -1195,11 +1195,29 @@ def default_mcp_configs() -> list[Path]:
             home / ".copilot/mcp-config.json", home / ".kiro/settings/mcp.json"]
 
 
+# 空白を含む Windows パス（C:\Program Files\...\node.exe など）を 1 つの語として扱う。
+_MCP_WINDOWS_PATH = re.compile(
+    r"(?:[A-Za-z]:[\\/]|\\\\|%[^%\s]+%[\\/])[^\"']*?\.(?:exe|cmd|bat|com|ps1)(?=\s|$)",
+    re.IGNORECASE)
+
+
+def _mcp_command_head(command: str) -> list[str]:
+    command = command.lstrip()
+    if command[:1] in ("\"", "'"):
+        end = command.find(command[0], 1)
+        if end > 0:
+            return [command[1:end], command[end + 1:]]
+    match = _MCP_WINDOWS_PATH.match(command)
+    if match:
+        return [match.group(), command[match.end():]]
+    return command.split(maxsplit=1)
+
+
 def _mcp_endpoint(server: dict) -> str:
     # 引数や認証情報を含む元の URL は、解析できない場合も出力しない。
     command = server.get("command")
-    tokens = command.split(maxsplit=1) if isinstance(command, str) else []
-    if tokens:
+    tokens = _mcp_command_head(command) if isinstance(command, str) else []
+    if tokens and tokens[0]:
         token = tokens[0]
         if "=" in token.partition("://")[0]:
             return "(表示省略)"
@@ -1337,10 +1355,12 @@ def audit_mcp(paths: list[Path] | None) -> int:
                 continue
             print(f"警告: {path} が存在しません", file=sys.stderr)
             failed = True
+            continue
         except (OSError, ValueError, RecursionError):
             # 例外メッセージに設定内容が含まれる可能性がある。
             print(f"警告: {path} を JSON として読み取れません", file=sys.stderr)
             failed = True
+            continue
         else:
             print(f"[{path}]")
             for name, server in _mcp_servers(config):
@@ -1362,8 +1382,10 @@ def audit_mcp(paths: list[Path] | None) -> int:
         files += 1
 
     if not files:
-        print("MCP 設定ファイルなし")
-        return 0
+        # 読めなかったファイルは数えないが、警告の終了コードは残す。
+        if not failed:
+            print("MCP 設定ファイルなし")
+        return int(failed)
     if not found:
         print("抑止設定（disableDirectMcpSkills）は見つからない"
               "（Skills over MCP は 2027-01-21 に Team/Enterprise で既定有効化予定）")
