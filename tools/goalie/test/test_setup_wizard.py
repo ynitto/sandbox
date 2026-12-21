@@ -175,7 +175,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertTrue((root / "tools/goalie" / module).is_file())
         assets = root / "tools/goalie/setup_assets/obsidian-agent"
         for name in (
-            "ideas.base", "feed.base", "requests.base", "threads.base", "今日.md",
+            "ideas.base", "feed.base", "requests.base", "threads.base", "today.md",
             "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
         ):
             self.assertTrue((assets / name).is_file(), name)
@@ -311,7 +311,7 @@ class SetupWizardTests(unittest.TestCase):
                                     env={**os.environ, "PYTHONIOENCODING": "utf-8"})
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["state"], state)
-        self.assertTrue((self.vault / "agent/today/今日.md").is_file())
+        self.assertTrue((self.vault / "agent/today.md").is_file())
 
     def test_today_pilot_switched_off_by_hand_stays_off_on_replay(self):
         self.invoke("--yes")

@@ -1119,7 +1119,7 @@ def describe_stats(data: dict) -> str:
 
 
 def write_stats_note(hub: Path, g, base: Path, now: dt.datetime) -> None:
-    """今日.md に埋め込む 1 行の要約（feed.base の「計測」）。数字だけで、本文や題は書かない。"""
+    """today.md に埋め込む 1 行の要約（feed.base の「計測」）。数字だけで、本文や題は書かない。"""
     line = summary_line(stats(hub, now))
     path = base / STATS_NOTE
     if not path.exists():

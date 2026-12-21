@@ -375,12 +375,14 @@ class TodayPilot(unittest.TestCase):
         out = subprocess.run(cmd + ["write-note"], capture_output=True, encoding="utf-8",
                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertTrue(self.note.read_text(encoding="utf-8").startswith(tp.MARKER))
+        self.assertIn(tp.SECTION, self.note.read_text(encoding="utf-8"))
         self.note.write_text("# 利用者のノート\n", encoding="utf-8")
         again = subprocess.run(cmd + ["write-note"], capture_output=True, encoding="utf-8",
                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-        self.assertEqual(again.returncode, 2)
-        self.assertEqual(self.note.read_text(encoding="utf-8"), "# 利用者のノート\n")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        edited = self.note.read_text(encoding="utf-8")
+        self.assertTrue(edited.startswith("# 利用者のノート\n"))
+        self.assertIn(tp.SECTION, edited)
         specs = stages.slow_stages(self.hub, self.config)
         self.assertEqual([spec[0] for spec in specs], ["today_pilot"])
         self.assertEqual(stages.call(specs[0][2][0], goalie), 0)
@@ -821,20 +823,52 @@ class TodayPilot(unittest.TestCase):
         row = self.candidate()
         self.proof(row)
         self.p.cfg["ui_approve"] = True
-        legacy = self.note.parents[1] / "今日-旧形式.md"
-        legacy.parent.mkdir(exist_ok=True)
-        home = legacy.parent / "今日.md"
+        legacy = self.note.parent / "today" / "今日.md"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        home = self.note.parent / "今日.md"
         home.write_text("私のホーム", encoding="utf-8")
         legacy.write_text(f'---\ntoday_ok_{row["candidate_id"][6:]}: "{row["version"]}"\n---\n{tp.MARKER}\n',
                           encoding="utf-8")
         self.p.write_note()
         self.assertIn("# 今日\n", self.note.read_text(encoding="utf-8"))
-        self.assertIn("[[agent/today/今日|今日]]", legacy.read_text(encoding="utf-8"))
+        self.assertIn("[[agent/today|今日]]", legacy.read_text(encoding="utf-8"))
         self.assertEqual(home.read_text(encoding="utf-8"), "私のホーム")
         self.assertFalse(self.p.state().jobs())
+        self.assertIn("私のホーム", self.note.read_text(encoding="utf-8"))
         legacy.write_text("my note", encoding="utf-8")
         self.p.write_note()
         self.assertEqual(legacy.read_text(encoding="utf-8"), "my note")
+
+    def test_shared_home_keeps_properties_and_manual_text_without_replaying_old_ok(self):
+        row = self.candidate()
+        self.proof(row)
+        self.p.cfg["ui_approve"] = True
+        self.note.parent.mkdir(exist_ok=True)
+        control = f'today_ok_{row["candidate_id"][6:]}: "{row["version"]}"'
+        self.note.write_bytes(f'---\r\ncustom: keep\r\n{control}\r\n---\r\n# 私の今日\r\n\r\n手書き\r\n'.encode())
+        self.p.write_note()
+        before = self.note.read_bytes()
+        self.assertIn(b"custom: keep\r\n", before)
+        self.assertIn("手書き\r\n".encode(), before)
+        self.assertNotIn(control.encode(), before)
+        self.assertFalse(self.p.state().jobs())
+        self.assertEqual(self.p.write_note()["state"], "unchanged")
+        with self.note.open("ab") as stream:
+            stream.write("あとから追記\r\n".encode())
+        self.p.write_note()
+        self.assertTrue(self.note.read_bytes().endswith("あとから追記\r\n".encode()))
+
+    def test_damaged_generated_section_does_not_write_or_consume_ok(self):
+        row = self.candidate()
+        self.proof(row)
+        self.p.cfg["ui_approve"] = True
+        self.note.parent.mkdir(exist_ok=True)
+        content = f'---\ntoday_ok_{row["candidate_id"][6:]}: "{row["version"]}"\n---\n{tp.SECTION}\n'
+        self.note.write_text(content, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "damaged"):
+            self.p.write_note()
+        self.assertEqual(self.note.read_text(encoding="utf-8"), content)
+        self.assertFalse(self.p.state().jobs())
 
     def test_abandoned_running_today_job_is_not_claimed_twice(self):
         _, job, box_id = self.running_job()

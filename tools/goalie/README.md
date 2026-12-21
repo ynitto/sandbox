@@ -609,12 +609,12 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
   - モデルが「履歴のみ」とした出来事は、一覧（出来事（上）・出来事（その他）・出来事）から隠れ、「出来事（履歴のみ）」と「すべて」で見られます。自分宛て・担当・期限と、次にやることが付いたものは隠しません。間違いはノートの「置き場所を固定」（`triage_fixed`）で直せ、その出来事にだけ効きます。
   - 判定前・失敗・1 日の上限（`feed_triage.max_per_day`、既定 200）を超えた分は、上の規則で仮に並べ、`triage_by` を「未判定」にします。同じ版は 1 回だけ判定し、版が変わったら前の判定から 1 時間たってから判定し直します。
   - `feed.base` の「出来事（上）」「出来事（その他）」「出来事（履歴のみ）」で見ます。
-- 段階 2・3 の判断に使う計測を `python feed_events.py --dir C:/work/hub stats`（`--days 14`、`--json` も可）で表示します。取り込みから表示までの時間、方向性あり・なし別の選択率（提案を作る・見送る・放置）、同じ内容が別の出来事になった重複、フィードから作った提案の承認率を、ハブの状態だけから集計します。本文・題・方向性の文面は使いません。直近 7 日の 1 行要約は `feed/計測.md` に書き、`今日.md` の「未読の出来事」に出します。
+- 段階 2・3 の判断に使う計測を `python feed_events.py --dir C:/work/hub stats`（`--days 14`、`--json` も可）で表示します。取り込みから表示までの時間、方向性あり・なし別の選択率（提案を作る・見送る・放置）、同じ内容が別の出来事になった重複、フィードから作った提案の承認率を、ハブの状態だけから集計します。本文・題・方向性の文面は使いません。直近 7 日の 1 行要約は `feed/計測.md` に書き、`today.md` の「未読の出来事」に出します。
 
 動作確認の手順（実機の Copilot app・Dagu では未検証）:
 
 1. 上の 2 つの設定を足し、`intake.py write --needs-reply` などで返信待ちの項目を 1 件書く。
-2. `goalie.py obsidian --dir <hub>` を実行する（毎分の DAG に任せてもよい）。`今日.md` の「未読の出来事（方向性あり）」に「返信案」の出来事が出る。
+2. `goalie.py obsidian --dir <hub>` を実行する（毎分の DAG に任せてもよい）。`today.md` の「未読の出来事（方向性あり）」に「返信案」の出来事が出る。
 3. 出来事ノートで「提案を作る」を押し、もう一度 `obsidian` を実行する。`.copilot-jobs/pending/` に依頼が置かれ、ノートの提案が「作成中」になる。
 4. ハブの Copilot 自動実行が動いた後（手で試すなら `job next`）に `obsidian` を実行すると、ノートが「できた」になり `ideas/` に提案ノートができる。採否はその提案ノートで行う。
 
@@ -845,7 +845,9 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
 
 wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault に `agent/` を用意します。
 雛形は [`tools/goalie/setup_assets/obsidian-agent/`](setup_assets/obsidian-agent/) に同梱したもの（雛形の正本はここだけ。設計書の [例のノート](../../docs/guides/personal-agent/obsidian-frontend/agent/) は配りません）から、不足分をコピーします。
-同梱版と内容が違う雛形（`agent/` 直下の `.base`・`今日.md` と `agent/templates/` の 4 つ）は、古い内容を同じフォルダの `<名前>.bak` に退避してから新しい雛形に差し替えます。
+同梱版と内容が違う雛形（`agent/` 直下の `.base` と `agent/templates/` の 4 つ）は、古い内容を同じフォルダの `<名前>.bak` に退避してから新しい雛形に差し替えます。
+`agent/today.md` は初回だけ作成し、再設定で上書きしません。候補・承認・結果の区画だけを更新します。
+
 `.bak` が既にあるときは退避先を上書きせず、その雛形も差し替えずに結果へ表示します。`.bak` を確かめて片付けてから再実行してください。
 `requests/` や `threads/` などに書いたノートは変更しません。
 `.obsidian/` がある場合は既存設定を優先し、プロパティ型と「今日」「判定待ち」のブックマークを補います。
@@ -1061,7 +1063,7 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 ```
 
 - `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → proposals → cycle → jobs → vault export` の固定の順で、1 つの段が失敗してもほかの段は動きます。取り込みや harvest は待ちません。
-- Vault のノートに書くのは vault の段だけです（例外は[「今日」](../../docs/guides/personal-agent/README.md#今日)で、バッチの段が `agent/today/今日.md` だけを書きます）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
+- 通常のフィード・提案ノートに書くのは vault の段です（[「今日」](../../docs/guides/personal-agent/README.md#今日)の共通ホーム `agent/today.md` では、バッチの段が候補・承認・結果の領域を更新します）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
 - `batch` はバッチの段（取り込み・要約と振り分け・片付け・「今日」・harvest）の番を決め、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。前の回と違う種類を先に選ぶので、取り込みと harvest は交互に進みます。harvest は目標ごとに 1 件です。
 - 前の回が動いている間に来た回は Dagu が飛ばし、手で重ねて起動しても 2 つ目は何もしません。時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直します。外へ依頼を出す段（印付け）は送る前に「この ID で送る」を記録し、次の回に受け箱を照合するので、同じ依頼を二重に置きません。
 - 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: 取り込みは 5 分ごと、harvest は毎朝 8 時、逃した朝は 6 時間以内なら 1 回だけ）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。

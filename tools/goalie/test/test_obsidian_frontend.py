@@ -89,7 +89,7 @@ class VaultTests(unittest.TestCase):
 
     def test_home_turn_views(self):
         self.install()
-        home = (self.base / "今日.md").read_text(encoding="utf-8")
+        home = (self.base / "today.md").read_text(encoding="utf-8")
         self.assertIn("![[agent/feed.base#あなたの番]]", home)
         self.assertIn("![[agent/feed.base#エージェントの番]]", home)
         self.assertNotIn("![[agent/ideas.base#判定待ち]]", home)
@@ -136,7 +136,7 @@ class VaultTests(unittest.TestCase):
         keys = ob.read(settings / "hotkeys.json")
         self.assertEqual(keys["quickadd:choice:goalie-thread"], [dict(modifiers=["Mod", "Alt"], key="T")])
         items = ob.read(settings / "bookmarks.json")["items"]
-        self.assertEqual([i["path"] for i in items], ["仕事/今日.md", "仕事/ideas.base"])
+        self.assertEqual([i["path"] for i in items], ["仕事/today.md", "仕事/ideas.base"])
         self.assertLess(items[0]["ctime"], items[1]["ctime"])
         types = ob.read(settings / "types.json")["types"]
         self.assertEqual(len(types), 16)
@@ -154,9 +154,9 @@ class VaultTests(unittest.TestCase):
 
     def test_home_directory_collision_and_edited_home(self):
         vault, settings = self.settings_vault()
-        home = vault / "agent/今日.md"
+        home = vault / "agent/today.md"
         home.mkdir(parents=True)
-        with self.assertRaisesRegex(ValueError, "今日.md"):
+        with self.assertRaisesRegex(ValueError, "today.md"):
             ob.install(self.ws, vault)
         self.assertFalse((settings / "bookmarks.json").exists())
         home.rmdir()
@@ -164,10 +164,26 @@ class VaultTests(unittest.TestCase):
         current = home.read_bytes()
         edited = current + b"\nmy notes"
         home.write_bytes(edited)
-        self.assertTrue(any("今日.md" in w for w in ob.doctor(self.ws)))
-        self.assertEqual(ob.install(self.ws, vault)["updated"], ["今日.md"])
-        self.assertEqual(home.read_bytes(), current)
-        self.assertEqual(home.with_name("今日.md.bak").read_bytes(), edited)
+        self.assertFalse(any("today.md" in w for w in ob.doctor(self.ws)))
+        self.assertEqual(ob.install(self.ws, vault)["updated"], [])
+        self.assertEqual(home.read_bytes(), edited)
+        self.assertFalse(home.with_name("today.md.bak").exists())
+
+    def test_legacy_home_migration_preserves_edits_and_moves_managed_bookmark(self):
+        vault, settings = self.settings_vault()
+        base = vault / "agent"
+        base.mkdir()
+        old = base / "今日.md"
+        text = "# 古いホーム\n\n自分のメモ。\n"
+        old.write_text(text, encoding="utf-8")
+        bookmark = dict(type="file", path="agent/今日.md", title="今日（goalie）", ctime=123)
+        ob.save(settings / "bookmarks.json", {"items": [bookmark]})
+        ob.install(self.ws, vault)
+        home = base / "today.md"
+        self.assertEqual(home.read_text(encoding="utf-8"), text)
+        self.assertEqual(old.read_text(encoding="utf-8"), text)
+        first = ob.read(settings / "bookmarks.json")["items"][0]
+        self.assertEqual(first, {**bookmark, "path": "agent/today.md"})
 
     def test_stale_templates_are_refreshed_with_backup(self):
         vault, _ = self.settings_vault()
@@ -257,7 +273,9 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(ob.read(quick)["choices"], choices)
         self.assertEqual(ob.read(settings / "hotkeys.json"), keys)
         self.assertEqual(ob.read(settings / "types.json")["types"]["seen"], "text")
-        self.assertEqual(len(ob.read(settings / "bookmarks.json")["items"]), 2)
+        bookmarks = ob.read(settings / "bookmarks.json")["items"]
+        self.assertEqual(bookmarks[0]["items"], [bookmark])
+        self.assertIn("agent/today.md", [item.get("path") for item in bookmarks])
         data = ob.read(templater)
         self.assertEqual(data["templates_folder"], "mine")
         self.assertFalse(data["trigger_on_file_creation_mode"])
@@ -288,7 +306,7 @@ class VaultTests(unittest.TestCase):
         result = ob.install(self.ws, vault)
         self.assertEqual(len(result["written"]), 1)
         self.assertTrue((settings / "bookmarks.json").is_file())
-        self.assertTrue((vault / "agent/今日.md").is_file())
+        self.assertTrue((vault / "agent/today.md").is_file())
         self.assertGreaterEqual(len(ob.doctor(self.ws)), 4)
         for name, raw in invalid.items():
             self.assertEqual((settings / name).read_bytes(), raw.encode())

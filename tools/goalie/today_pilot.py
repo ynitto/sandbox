@@ -30,7 +30,9 @@ MAX_LIVE = 80
 OFFER_LIMIT = 5
 RESULT_LIMIT = 3
 TERMINAL = {"done", "cancelled"}
-NOTE = "today/今日.md"
+NOTE = "today.md"
+SECTION = "<!-- goalie-today: begin -->"
+END_SECTION = "<!-- goalie-today: end -->"
 MARKER = "<!-- goalie-today-pilot: managed-v1 -->"
 CONTROL = re.compile(r'today_ok_([0-9a-f]{32}):[ \t]*["\']?([0-9a-f]{64})["\']?[ \t]*\Z')
 FRESH = timedelta(minutes=20)
@@ -762,11 +764,12 @@ class Pilot:
         reject_link(path.parent)
         reject_link(path)
         before = bounded_text(path) if path.exists() else None
-        if before is not None and not managed_note(before):
-            raise ValueError("existing unmanaged note was not overwritten")
+        seed = before if before is not None else ob.initial_home(base).decode("utf-8")
+        bom, header, body, linebreak = read_home(seed)
+        region = managed_region(body)
         requests = {}
-        if before is not None and self.cfg.get("ui_approve") is True:
-            controls = control_values(before)
+        if before is not None and region is not None and self.cfg.get("ui_approve") is True:
+            controls = parse_controls(header)
             catalog = self._catalog()["rows"] if controls else {}
             dismissed = self.state().dismissed() if controls else set()
             for ref, version in controls.items():
@@ -782,31 +785,94 @@ class Pilot:
                     # cannot authorize a replacement and are dropped on the next pass.
                     if not self._known_change(row["source_revisions"], self._current()):
                         requests[ref] = version
-        text = self._render(requests)
+        text = merge_home(bom, header, body, linebreak, region, self._render(requests))
         if len(text.encode()) > MAX_BYTES:
             raise ValueError("rendered note exceeds Today size limit")
         if (bounded_text(path) if path.exists() else None) != before:
             raise ValueError("The note changed while reading; retry on the next cycle")
         if text != before:
             intake._atomic_write(path, text.encode("utf-8"))
+        ob.redirect_stock_home(base)
         self._redirect_old_notes(base)
         return {"state": "unchanged" if text == before else "rendered", "note": NOTE}
 
     @staticmethod
     def _redirect_old_notes(base):
-        # The existing home at agent/今日.md is independent. Only notes with
-        # the management marker and the previous naming pattern can redirect.
+        # Only separately generated predecessor notes are handled here. Notes must have
+        # the management marker and the previous naming pattern.
         link = (base.name + "/" + NOTE).removesuffix(".md")
         stub = f"{MARKER}\n[[{link}|今日]] に移動しました。\n"
-        for old_path in base.glob("今日-*.md"):
+        paths = [*base.glob("今日-*.md"), base / "today/今日.md"]
+        for old_path in paths:
             try:
                 if old_path.resolve() != old_path or old_path.is_symlink() or not old_path.is_file():
                     continue
                 old = bounded_text(old_path)
-                if old != stub and managed_note(old) and bounded_text(old_path) == old:
-                    intake._atomic_write(old_path, stub.encode("utf-8"))
+                if old != stub and managed_note(old):
+                    backup = old_path.with_suffix(".md.bak")
+                    reject_link(backup)
+                    try:
+                        with backup.open("xb") as stream:
+                            stream.write(old.encode("utf-8"))
+                    except FileExistsError:
+                        if bounded_text(backup) != old:
+                            continue
+                    if bounded_text(old_path) == old:
+                        intake._atomic_write(old_path, stub.encode("utf-8"))
             except (OSError, ValueError):
                 continue  # Unreadable old notes must not block the current one.
+
+
+def read_home(text):
+    """Read existing frontmatter without reserializing the user's YAML."""
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    body = text.removeprefix(bom) if bom else text
+    linebreak = "\r\n" if "\r\n" in body else "\n"
+    first = re.match(r"---\r?\n", body)
+    if not first:
+        return bom, "", body, linebreak
+    end = re.search(r"(?m)^---[ \t]*(?:\r?\n|\Z)", body[first.end():])
+    if not end:
+        raise ValueError("unterminated frontmatter in today.md")
+    return bom, body[first.end():first.end() + end.start()], body[first.end() + end.end():], linebreak
+
+
+def managed_region(body):
+    opens = list(re.finditer(r"(?m)^" + re.escape(SECTION) + r"\r?$", body))
+    closes = list(re.finditer(r"(?m)^" + re.escape(END_SECTION) + r"\r?$", body))
+    if not opens and not closes:
+        return None
+    if len(opens) != 1 or len(closes) != 1 or opens[0].end() >= closes[0].start():
+        raise ValueError("damaged managed section in today.md; nothing overwritten")
+    return opens[0].start(), closes[0].end() - (1 if closes[0][0].endswith("\r") else 0)
+
+
+def merge_home(bom, header, body, newline, region, rendered):
+    # Remove reserved controls even on first migration, but only consume them
+    # on future renders of this canonical file, never from a legacy note.
+    kept = "".join(line for line in header.splitlines(keepends=True)
+                   if not re.match(r"^(?:today_ok_[0-9a-f]{32}|goalie_today_pilot)[ \t]*:", line))
+    generated_header, content = split_control(rendered)
+    if generated_header:
+        kept += generated_header.replace("\n", newline) + newline
+    header_text = f"---{newline}{kept}---{newline}" if kept else ""
+    content = content.removeprefix(MARKER + "\n# 今日\n")
+    # Results may contain any Markdown. Do not let literal marker lines in a
+    # result become delimiters for the next write.
+    content = "\n".join((" " + line if line in (SECTION, END_SECTION) else line)
+                        for line in content.strip("\n").split("\n"))
+    section = (SECTION + "\n## 調査・返信案\n\n" + content + "\n" + END_SECTION).replace("\n", newline)
+    if region:
+        left, right = region
+        body = body[:left] + section + body[right:]
+    else:
+        title = re.match(r"^# [^\r\n]*(?:\r?\n|\Z)", body)
+        if title:
+            body = body[:title.end()].rstrip("\r\n") + newline * 2 + section + newline * 2 + body[title.end():].lstrip("\r\n")
+        else:
+            body = "# 今日" + newline * 2 + section + newline * 2 + body
+    return bom + header_text + body
+
 
 
 def may_claim(box, box_id, now):
@@ -864,6 +930,10 @@ def control_values(text):
     header, body = split_control(text)
     if not body.startswith(MARKER + "\n"):
         return {}
+    return parse_controls(header)
+
+
+def parse_controls(header):
     values = {}
     for line in header.splitlines():
         if match := CONTROL.fullmatch(line):

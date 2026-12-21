@@ -667,13 +667,13 @@
         <mxCell id="b147" value="&lt;b&gt;goalie today write-note&lt;/b&gt;&lt;br&gt;照合できた候補だけ&lt;br&gt;最大 5 件" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="9789" width="290" height="162" as="geometry" />
         </mxCell>
-        <mxCell id="b148" value="&lt;b&gt;today/今日.md&lt;/b&gt;&lt;br&gt;agent/今日.md は変えない" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b148" value="&lt;b&gt;agent/today.md&lt;/b&gt;&lt;br&gt;共通ホームの候補欄" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="9879" width="250" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b149" value="&lt;b&gt;依頼文を読んで&lt;/b&gt;&lt;br&gt;OK を押す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
           <mxGeometry x="50" y="9969" width="220" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b150" value="&lt;b&gt;today/今日.md&lt;/b&gt;&lt;br&gt;OK した候補と版" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b150" value="&lt;b&gt;agent/today.md&lt;/b&gt;&lt;br&gt;OK した候補と版" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="9969" width="250" height="252" as="geometry" />
         </mxCell>
         <mxCell id="b151" value="&lt;b&gt;Dagu agent-batch&lt;/b&gt;&lt;br&gt;毎分 goalie batch" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
@@ -718,7 +718,7 @@
         <mxCell id="b164" value="&lt;b&gt;goalie today write-note&lt;/b&gt;&lt;br&gt;確認待ちの結果を表示" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="10689" width="290" height="162" as="geometry" />
         </mxCell>
-        <mxCell id="b165" value="&lt;b&gt;today/今日.md&lt;/b&gt;&lt;br&gt;確認待ちの結果" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b165" value="&lt;b&gt;agent/today.md&lt;/b&gt;&lt;br&gt;確認待ちの結果" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="10779" width="250" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b166" value="&lt;b&gt;結果を読む&lt;/b&gt;&lt;br&gt;送信は本人だけ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=14;spacing=6;" vertex="1" parent="lane-P">
