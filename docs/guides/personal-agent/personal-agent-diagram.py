@@ -14,12 +14,12 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-22T07:05:00+09:00"
+MODIFIED = "2026-12-22T07:17:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
 # 人の設定・操作が要る箱。右上の角に「手動」の印を付ける。
-MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "kiro"}
+MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "kiro", "operator"}
 MANUAL_MARK = "手動"
 LEGEND = "＝人の設定・操作が必要。印なしはウィザード/自動"
 LEGEND_POS = (1780, 60)  # 凡例の印の左端と、行の中央
@@ -38,16 +38,22 @@ FRAMES = {
     "hub": ("ハブ C:/work/hub", (1740, 565, 589, 567)),
 }
 
-WIDTHS = {"dagu-cycle": 278, "dagu-batch": 278, "exports": 380, "sync-inbox": 220, "sync-proposal": 220, "sync-outbox": 220,
+SMALL = {
+    "vault-import": 250, "proposals": 250, "cycle": 250,
+    "job-sync": 250, "vault-export": 250,
+    "intake": 172, "harvest": 172, "today-sync": 172,
+}
+
+WIDTHS = {"dagu-cycle": 278, "dagu-batch": 278, "exports": 380,
+          "sync-inbox": 220, "sync-proposal": 220, "sync-outbox": 220,
           "config": 480, "ledger": 480, "jobs": 480, "today-ledger": 480,
-          **dict.fromkeys(("run", "vault-cmd", "proposals", "batch", "intake", "cycle",
-                           "harvest", "today", "job"), 280)}
+          "run": 280, "batch": 280, "today": 280, "job": 280, **SMALL}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
 
 def height(box_id):
-    return BOX_H
+    return 46 if box_id in SMALL else BOX_H
 
 BOXES = {
     "teams": ("ms365", "Teams", "通知・クイック承認", 900, 145, "program"),
@@ -62,18 +68,21 @@ BOXES = {
     "sync-outbox": ("local", "outbox/", "結果JSON", 2124, 375, "storage"),
     "agent-notes": ("vault", "agent/", "フィード・提案・依頼・相談", 125, 640, "storage"),
     "today-page": ("vault", "agent/今日.md", "現行のホーム", 125, 775, "storage"),
-    "intake-data": ("vault", "inbox/", "正規化された情報インテーク", 125, 890, "storage"),
-    "today-note": ("vault", "agent/today/今日.md", "依頼文・本人のOK・結果", 125, 1040, "storage"),
+    "intake-data": ("vault", "inbox/", "intake が書く共通形式", 125, 890, "storage"),
+    "today-note": ("vault", "agent/today/今日.md", "today write-note：依頼文・OK・結果", 125, 1040, "storage"),
     "wiki": ("vault", "llm-wiki/", "許可済みの原文・ナレッジ", 125, 1160, "storage"),
-    "vault-cmd": ("goalie", "vault", "フィード・提案の入出力", 645, 640, "program"),
-    "run": ("goalie", "run", "毎分の処理を順に起動", 985, 640, "program"),
-    "proposals": ("goalie", "proposals", "提案の採否と同期", 1325, 640, "program"),
-    "intake": ("goalie", "intake", "投稿の正規化・原文保管", 645, 890, "program"),
-    "batch": ("goalie", "batch", "定期処理を前景で1件ずつ", 985, 890, "program"),
-    "cycle": ("goalie", "cycle", "目標巡回・承認済みの作業化", 1325, 890, "program"),
-    "today": ("goalie", "today", "確認・OK・依頼・結果", 645, 1040, "program"),
-    "harvest": ("goalie", "harvest", "目標ごとの候補を収集", 985, 1040, "program"),
-    "job": ("goalie", "job", "受け箱・振り先・結果回収", 1325, 1040, "program"),
+    "run": ("goalie", "run", "毎分の処理を順に起動", 645, 625, "program"),
+    "vault-import": ("goalie", "vault import", "", 660, 733, "program"),
+    "proposals": ("goalie", "proposals", "", 660, 800, "program"),
+    "cycle": ("goalie", "cycle", "", 660, 867, "program"),
+    "job-sync": ("goalie", "job route-sync・結果回収", "", 660, 934, "program"),
+    "vault-export": ("goalie", "vault export", "", 660, 1001, "program"),
+    "batch": ("goalie", "batch", "実行時刻の来た段を1件ずつ", 1150, 625, "program"),
+    "intake": ("goalie", "intake", "", 985, 817, "program"),
+    "harvest": ("goalie", "harvest", "", 1204, 817, "program"),
+    "today-sync": ("goalie", "today sync / write-note", "", 1423, 817, "program"),
+    "today": ("goalie", "today check-source・cancel", "元の会話の確認・依頼の取消", 995, 1040, "program"),
+    "job": ("goalie", "job next / finish", "依頼を取得・結果を登録", 1325, 1040, "program"),
     "config": ("hub", ".goalie/config/goalie.json", "設定と実行タイミング", 1790, 640, "storage"),
     "ledger": ("hub", ".goalie/", "フィード・採否・処理の記録", 1790, 775, "storage"),
     "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1790, 890, "storage"),
@@ -83,6 +92,7 @@ BOXES = {
     "artifacts": ("local", "成果物フォルダ", "C:/work/artifacts", 2030, 1185, "storage"),
     "kiro": ("local", "Kiro CLI（任意）", "別経路の判断工程", 1325, 1330, "program"),
     "exports": ("local", "Teams・メールの書き出し", "許可済みの生データ（読むだけ）", 105, 1330, "storage"),
+    "operator": ("local", "本人のCLI操作", "元の会話を確認・依頼を止める", 985, 1330, "program"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 645, 1330, "program"),
     "gitlab-box": ("gitlab", "Issue・MR・CI", "開発成果（別経路）", 1790, 1535, "storage"),
 }
@@ -97,25 +107,33 @@ EDGES = [
     ("e-sharepoint-sync", "sharepoint", "sync", "同期", [(1978,229),(1978,318)], (1978,272), True),
     ("e-app-vault", "obsidian-app", "vault", "閲覧・判定", [(285,459),(285,570)], (285,514), True),
     ("e-dagu-receive", "dagu-cycle", "change-watch", "", [(955,417),(890,417)], None, False),
-    ("e-inbox-receive", "sync-inbox", "change-watch", "", [(1722,459),(1722,484),(730,484),(730,459)], None, False),
-    ("e-dagu-run", "dagu-cycle", "run", "", [(1115,459),(1115,640)], None, False),
-    ("e-dagu-batch", "dagu-batch", "batch", "", [(1305,459),(1305,934),(1265,934)], None, False),
-    ("e-vault-notes", "vault-cmd", "agent-notes", "同期", [(645,682),(445,682)], (547,682), True),
-    ("e-exports-intake", "exports", "intake", "", [(485,1390),(633,1390),(633,959),(645,959)], None, False),
-    ("e-intake-data", "intake", "intake-data", "取り込み", [(645,932),(445,932)], (548,932), False),
-    ("e-today-note", "today", "today-note", "候補・OK・結果", [(645,1082),(445,1082)], (547,1082), True),
-    ("e-today-queue", "today", "jobs", "配信を許可したときだけ", [(925,1106),(947,1106),(947,1003),(1668,1003),(1668,950),(1790,950)], (1400,1003), True),
-    ("e-job-queue", "job", "jobs", "", [(1605,1082),(1710,1082),(1710,932),(1790,932)], None, True),
-    ("e-jobs-copilot", "jobs", "copilot", "依頼／結果", [(2235,974),(2235,1000),(2300,1000),(2300,1156),(1950,1156),(1950,1185)], (2235,1156), True),
+    ("e-inbox-receive", "sync-inbox", "change-watch", "", [(1722,375),(1722,356),(730,356),(730,375)], None, False),
+    ("e-dagu-run", "dagu-cycle", "run", "", [(1115,459),(1115,522),(915,522),(915,625)], None, False),
+    ("e-dagu-batch", "dagu-batch", "batch", "", [(1305,459),(1305,625)], None, False),
+    ("e-run-import", "run", "vault-import", "", [(785,709),(785,733)], None, False),
+    ("e-import-proposals", "vault-import", "proposals", "", [(785,779),(785,800)], None, False),
+    ("e-proposals-cycle", "proposals", "cycle", "", [(785,846),(785,867)], None, False),
+    ("e-cycle-job", "cycle", "job-sync", "", [(785,913),(785,934)], None, False),
+    ("e-job-export", "job-sync", "vault-export", "", [(785,980),(785,1001)], None, False),
+    ("e-batch-intake", "batch", "intake", "", [(1195,709),(1195,760),(1071,760),(1071,817)], None, False),
+    ("e-batch-harvest", "batch", "harvest", "", [(1290,709),(1290,817)], None, False),
+    ("e-batch-today", "batch", "today-sync", "", [(1385,709),(1385,760),(1509,760),(1509,817)], None, False),
+    ("e-vault-import", "agent-notes", "vault-import", "読む", [(445,672),(630,672),(630,756),(660,756)], (530,651), False),
+    ("e-vault-export", "vault-export", "agent-notes", "書く", [(660,1024),(602,1024),(602,698),(445,698)], (547,698), False),
+    ("e-operator-today", "operator", "today", "", [(1135,1330),(1135,1124)], None, False),
+    ("e-today-queue", "today-sync", "jobs", "", [(1595,840),(1680,840),(1680,915),(1790,915)], None, True),
+    ("e-job-data", "job", "jobs", "依頼／結果", [(1605,1075),(1658,1075),(1658,952),(1790,952)], (1718,975), True),
+    ("e-copilot-job", "copilot", "job", "取得・完了を呼ぶ", [(1790,1227),(1615,1227),(1615,1112),(1605,1112)], (1700,1205), False),
     ("e-copilot-session", "copilot", "session", "振り分け", [(1950,1269),(1950,1330)], (2012,1298), False),
     ("e-knowledge-wiki", "knowledge", "wiki", "", [(645,1372),(535,1372),(535,1202),(445,1202)], None, True),
     ("e-session-gitlab", "session", "gitlab-box", "Issue・MR", [(1950,1414),(1950,1535)], (1950,1468), False),
 ]
 
 INTERNAL_FLOW = [
-    "agent-cycle → run: vault import → proposals → cycle → job → vault export",
-    "agent-batch → batch: intake・harvest・today などから、番の段を実行",
-    "today の Copilot 配信は明示設定時のみ。送信・コミットは本人。",
+    "大きい箱：外から直接呼ぶ入口",
+    "小さい箱：Goalie が内部で呼ぶ処理",
+    "batch は番の段だけ実行（図は代表例）。",
+    "today の Copilot 配信は許可設定時のみ。",
 ]
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -231,11 +249,11 @@ for label, (x, y, w, h) in FRAMES.values():
 
 box_font = {}
 for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
-    fill = AUTONOMOUS_FILL if bid in AUTONOMOUS else PROGRAM if kind == "program" else STORAGE
+    fill = "#f2f7fe" if bid in SMALL else AUTONOMOUS_FILL if bid in AUTONOMOUS else PROGRAM if kind == "program" else STORAGE
     bw, bh = width(bid), height(bid)
     d.rounded_rectangle((x, y, x + bw, y + bh), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
-    lines = [line1, line2]
+    lines = [line1, line2] if line2 else [line1]
     size = fit_size(lines, bw, bh)
     box_font[bid] = size
     text_center((x, y, x + bw, y + bh), "\n".join(lines), size)
@@ -251,7 +269,7 @@ for _, _, _, label, points, label_pos, bidirectional in EDGES:
         draw_label(label, label_pos)
 
 for i, line in enumerate(INTERNAL_FLOW):
-    d.text((645, 1143 + 28 * i), line, font=font(22), fill="#173858")
+    d.text((645, 1139 + 25 * i), line, font=font(22), fill="#173858")
 
 png_path = OUTPUT_DIR / "personal-agent.png"
 img.save(png_path)
@@ -322,8 +340,10 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
         style = f"rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize={font_size};spacing=7;"
     if bid in AUTONOMOUS:
         style = style.replace("fillColor=#e5f0ff", "fillColor=#a9c8f5") + "strokeWidth=3;"
+    if bid in SMALL:
+        style = style.replace("fillColor=#e5f0ff", "fillColor=#f2f7fe")
     mark = f"［{MANUAL_MARK}］" if bid in MANUAL else ""
-    value = escape(f"<b>{line1}{mark}</b><br>{line2}")
+    value = escape(f"<b>{line1}{mark}</b>" + (f"<br>{line2}" if line2 else ""))
     lines += [
         f'        <mxCell id="{bid}" value="{value}" style="{style}" vertex="1" parent="{parent}">',
         f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{width(bid)}" height="{height(bid)}" as="geometry" />',
@@ -332,7 +352,7 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
 for i, line in enumerate(INTERNAL_FLOW):
     lines.extend((
         f'        <mxCell id="flow-{i}" value="{escape(line)}" style="text;html=1;align=left;fontSize=16;" vertex="1" parent="goalie">',
-        f'          <mxGeometry x="35" y="{592 + 28 * i}" width="980" height="27" as="geometry" />',
+        f'          <mxGeometry x="35" y="{588 + 25 * i}" width="980" height="27" as="geometry" />',
         '        </mxCell>',
     ))
 for eid, source, target, label, points, label_pos, bidirectional in EDGES:
