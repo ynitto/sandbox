@@ -253,6 +253,29 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         self.assertFalse(config.with_name(config.name + ".2.new").exists())
 
+    def test_today_pilot_is_installed_but_not_enabled_and_wizard_preserves_opt_in(self):
+        self.invoke("--yes")
+        dir_path = self.root / "tools/goalie"
+        hub_config = self.hub / ".goalie/config/goalie.json"
+        config = json.loads(hub_config.read_text(encoding="utf-8"))
+        self.assertNotIn("today_pilot", config)
+        for name in ("today_state.py", "today_candidates.py", "today_pilot.py"):
+            self.assertEqual((dir_path / name).read_bytes(), (WIZARD.parent / name).read_bytes())
+        cmd = [sys.executable, str(dir_path / "goalie.py"), "today", "--dir", str(self.hub)]
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        help_proc = subprocess.run(cmd + ["--help"], encoding="utf-8", capture_output=True, env=env)
+        self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
+        self.assertIn("model-prompt", help_proc.stdout)
+        off = subprocess.run(cmd + ["prepare"], encoding="utf-8", capture_output=True, env=env)
+        self.assertEqual(off.returncode, 2)
+        self.assertIn("disabled", off.stderr)
+        self.assertFalse((self.hub / ".goalie/today-pilot").exists())
+        config["today_pilot"] = {"enabled": True, "private_hub": True, "sources": ["teams"]}
+        original = json.dumps(config, ensure_ascii=False, indent=2)
+        hub_config.write_text(original, encoding="utf-8")
+        self.invoke("--yes")
+        self.assertEqual(hub_config.read_text(encoding="utf-8"), original)
+
     def test_replay_refreshes_stale_goalie_modules_and_assets(self):
         self.invoke("--yes")
         installed = self.root / "tools/goalie"
