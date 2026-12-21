@@ -150,6 +150,7 @@ function selectView(id, back = "history", focus = true) {
   document.body.dataset.view = id;
   placePanelControls();
   if (panel === "tools") scheduleTool(0);
+  if (id === "settings") void loadAutoLaunch();
   byId("main").scrollTop = 0;
   updatePanelSize();
   if (focus) {
@@ -264,6 +265,34 @@ byId("auto-hide").onchange = perform(async () => {
   const seconds = Number(byId("auto-hide").value);
   await request(api.saveAutoHideSeconds(seconds));
   status(seconds ? `自動で開いた一覧は、操作しなければ${seconds}秒で隠れます。` : "自動で開いた一覧を時間では隠しません。");
+});
+
+function showAutoLaunch({ available, enabled, reason }) {
+  byId("auto-launch").checked = enabled;
+  byId("auto-launch").disabled = !available;
+  byId("auto-launch-note").textContent = reason;
+  byId("auto-launch-note").hidden = !reason;
+}
+async function loadAutoLaunch() {
+  try {
+    showAutoLaunch(await request(api.getAutoLaunch()));
+  } catch (error) {
+    showAutoLaunch({ available: false, enabled: false, reason: "状態を読み取れません" });
+    status(error.message);
+  }
+}
+byId("auto-launch").onchange = perform(async () => {
+  const checkbox = byId("auto-launch");
+  const enabled = checkbox.checked;
+  checkbox.disabled = true;
+  try {
+    showAutoLaunch(await request(api.saveAutoLaunch(enabled)));
+    status(enabled ? "PC起動時に ClipIt を起動します。" : "PC起動時に ClipIt を起動しません。");
+  } catch (error) {
+    // The box goes back to the registered state; perform shows the reason.
+    await loadAutoLaunch();
+    throw error;
+  }
 });
 
 const MAC = /Mac/.test(navigator.platform);

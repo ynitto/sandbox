@@ -54,7 +54,8 @@
     },
     "nsis": {
       "oneClick": false,
-      "perMachine": false
+      "perMachine": false,
+      "include": "build/installer.nsh"
     },
     "mac": {
       "icon": "assets/icon-mac.png",
