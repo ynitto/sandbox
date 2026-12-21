@@ -324,12 +324,12 @@ class TodayPilot(unittest.TestCase):
         out = subprocess.run(cmd + ["write-note"], capture_output=True, encoding="utf-8",
                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertTrue(self.note.read_text().startswith(tp.MARKER))
+        self.assertTrue(self.note.read_text(encoding="utf-8").startswith(tp.MARKER))
         self.note.write_text("# 利用者のノート\n", encoding="utf-8")
         again = subprocess.run(cmd + ["write-note"], capture_output=True, encoding="utf-8",
                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(again.returncode, 2)
-        self.assertEqual(self.note.read_text(), "# 利用者のノート\n")
+        self.assertEqual(self.note.read_text(encoding="utf-8"), "# 利用者のノート\n")
         specs = stages.slow_stages(self.hub, self.config)
         self.assertEqual([spec[0] for spec in specs], ["today_pilot"])
         self.assertEqual(stages.call(specs[0][2][0], goalie), 0)
