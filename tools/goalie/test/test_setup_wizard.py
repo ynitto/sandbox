@@ -257,6 +257,41 @@ class SetupWizardTests(unittest.TestCase):
         path = self.hub / setup_wizard.GOALIE_CONFIG
         return path, json.loads(path.read_text(encoding="utf-8")).get("today_pilot")
 
+    def test_today_switch_rejects_linked_config_directory(self):
+        wizard = setup_wizard.Wizard()
+        wizard.hub = self.hub
+        wizard.generated = {}
+        wizard.sources["today"] = "指定"
+        wizard.today_block = {"today_pilot": {"enabled": False}}
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path.parent.parent.mkdir(parents=True)
+        try:
+            path.parent.symlink_to(self.vault, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(str(error))
+        path.write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "リンク"):
+            wizard.apply_today()
+        self.assertEqual(path.read_text(encoding="utf-8"), "{}")
+
+    def test_today_explicit_on_replaces_numeric_flag(self):
+        wizard = setup_wizard.Wizard(setup_wizard.Options(today="on"))
+        wizard.hub = self.hub
+        wizard.generated = {}
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"today_pilot": {**setup_wizard.TODAY_DEFAULTS, "enabled": 1}}),
+                        encoding="utf-8")
+        wizard.today, wizard.today_block = wizard.resolve_today()
+        wizard.apply_today()
+        self.assertIs(self.today_config()[1]["enabled"], True)
+
+    def test_regression_malformed_saved_today_mode(self):
+        wizard = setup_wizard.Wizard()
+        wizard.hub = self.hub
+        wizard.settings = {"today_pilot": []}
+        self.assertEqual(wizard.resolve_today()[0], "off")
+
     def test_today_pilot_is_on_for_a_new_setup_and_runs_as_configured(self):
         output = self.invoke("--yes")
         path, today = self.today_config()

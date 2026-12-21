@@ -107,7 +107,13 @@ def changed_snapshot(items: Iterable[Mapping], prior_revisions: Mapping, *,
 
 
 def revisions(snapshot: Iterable[Mapping]) -> dict[str, str]:
-    return {row["source_id"]: row["revision"] for row in snapshot}
+    result = {}
+    for row in snapshot:
+        if (not isinstance(row, Mapping) or not isinstance(row.get("source_id"), str)
+                or not isinstance(row.get("revision"), str) or row["source_id"] in result):
+            raise ValueError("資料が不正または重複しています")
+        result[row["source_id"]] = row["revision"]
+    return result
 
 
 def build_prompt(work_id: str, snapshot: list[dict]) -> str:
@@ -170,8 +176,6 @@ def validate_proposals(raw: str, snapshot: list[dict], *, work_id: str) -> list[
     if not isinstance(proposals, list) or len(proposals) > MAX_PROPOSALS:
         raise ValueError("proposals の形式または件数が不正です")
     frozen = revisions(snapshot)
-    if len(frozen) != len(snapshot):
-        raise ValueError("資料が重複しています")
     output, used = [], set()
     for row in proposals:
         if not isinstance(row, dict) or set(row) != {"kind", "title", "summary", "prompt", "source_ids"}:

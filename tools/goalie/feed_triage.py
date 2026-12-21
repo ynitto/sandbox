@@ -80,6 +80,13 @@ def load_ledger(hub: Path) -> dict:
     judged, attempts, daily = data.get("judged", {}), data.get("attempts", {}), data.get("daily", {})
     if not all(isinstance(x, dict) for x in (judged, attempts, daily)):
         raise ValueError(f"{path} の形式が不正です")
+    if (any(type(n) is not int or n < 0 for counts in (attempts, daily) for n in counts.values())
+            or any(not isinstance(row, dict) or not isinstance(row.get("bucket"), str)
+                   or row["bucket"] not in BUCKETS or not isinstance(row.get("summary"), str)
+                   or not all(isinstance(row.get(k, ""), str) for k in ("pin", "at", "reason", "next"))
+                   for row in judged.values())):
+        raise ValueError(f"{path} の判定または件数が不正です")
+    json.dumps(data, ensure_ascii=False).encode("utf-8")
     pending = data.get("pending")
     if pending is not None:
         events = pending.get("events") if isinstance(pending, dict) else None
@@ -87,7 +94,8 @@ def load_ledger(hub: Path) -> dict:
                 or not isinstance(pending.get("job_id"), str) or not runner.JOB_ID.fullmatch(pending["job_id"])
                 or not isinstance(pending.get("batch_id"), str) or not isinstance(pending.get("submitted_at"), str)
                 or any(not isinstance(e, dict) or not isinstance(e.get(k), str)
-                       for e in events for k in ("id", "event", "pin"))):
+                       for e in events for k in ("id", "event", "pin"))
+                or any(len({e[k] for e in events}) != len(events) for k in ("id", "event"))):
             raise ValueError(f"{path} の pending が不正です")
     return {"version": 1, "judged": judged, "attempts": attempts, "daily": daily, "pending": pending}
 
@@ -154,7 +162,8 @@ def candidates(hub: Path, root: Path, ledger: dict, now: dt.datetime, limit: int
         # 続報だけで判定されないように（出来事ノートの全文と同じく feed_events.archived で読む）。
         members = [scanned[ident] if ident in scanned else fe.archived(hub, intake.latest_moved(moved, ident), ident)
                    for ident in identities]
-        members = [item for item in members if item]
+        if any(item is None for item in members):
+            continue   # 投稿が欠けた会話の判定を、退避先が復旧した後に使わない
         version = fe.pin(event, scanned)
         known = ledger["judged"].get(event_id)
         if known and known.get("pin") == version:
@@ -163,7 +172,7 @@ def candidates(hub: Path, root: Path, ledger: dict, now: dt.datetime, limit: int
             continue
         if known:
             last = _parse(known.get("at", ""))
-            if last and (now - last).total_seconds() < MIN_REJUDGE:
+            if last and last.tzinfo and (now - last).total_seconds() < MIN_REJUDGE:
                 continue
         latest = max(fe.post_of(item)["at"] for item in members)   # 投稿の時刻（無ければ写しの更新時刻）
         rows.append((known is not None, -latest, event_id, event, members, version))
@@ -237,6 +246,7 @@ def _clean(value, limit: int) -> str:
     import feed_events as fe
     if not isinstance(value, str):
         return ""
+    value.encode("utf-8")
     return fe.excerpt(value, limit)
 
 
@@ -250,7 +260,7 @@ def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
         raise ValueError("報告に JSON がありません")
     try:
         answer = runner.parse_json_object(lines[-1])
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ValueError("最後の行が JSON ではありません") from exc
     if not isinstance(answer, dict) or answer.get("batch_id") != batch_id:
         raise ValueError("batch_id が一致しません")
@@ -259,9 +269,9 @@ def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
         raise ValueError("events の形式が不正です")
     found = {}
     for row in rows:
-        if not isinstance(row, dict) or row.get("id") not in ids or row["id"] in found:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] not in ids or row["id"] in found:
             raise ValueError("events に不明・重複した id があります")
-        if row.get("bucket") not in BUCKETS:
+        if not isinstance(row.get("bucket"), str) or row["bucket"] not in BUCKETS:
             raise ValueError(f"{row['id']} の bucket が不正です")
         summary = _clean(row.get("summary"), MAX_SUMMARY)
         if not summary:

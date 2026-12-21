@@ -226,12 +226,12 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         command = ["feed_triage", "--dir", d, "run"]
         for name in (intake or {}).get("me") or []:
             command += ["--me", name]
-        if isinstance(triage.get("max_per_day"), int):
+        if type(triage.get("max_per_day")) is int:
             command += ["--max-per-day", str(triage["max_per_day"])]
         specs.append(("feed_triage", "feed_triage", [command], rules.get("feed_triage") or {"every_min": 15}))
     cleanup = config.get("intake_cleanup") if isinstance(config.get("intake_cleanup"), dict) else None
     if cleanup is not None:
-        days = cleanup.get("days") if isinstance(cleanup.get("days"), int) and cleanup["days"] > 0 else 30
+        days = cleanup.get("days") if type(cleanup.get("days")) is int and cleanup["days"] > 0 else 30
         specs.append(("intake_cleanup", "intake_cleanup", [["intake_cleanup", "--dir", d, "run", "--days", str(days)]],
                       rules.get("intake_cleanup") or {"at": "03:00", "grace_hours": 12}))
     today = config.get("today_pilot")

@@ -32,6 +32,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1202,8 +1203,12 @@ def _mcp_endpoint(server: dict) -> str:
         token = tokens[0]
         if "=" in token.partition("://")[0]:
             return "(表示省略)"
+        if (token.startswith("//") or "?" in token or "#" in token) and "://" not in token:
+            return "(表示省略)"
         if "://" not in token:
             return token.replace("\\", "/").rsplit("/", 1)[-1]
+        if len(tokens) > 1:
+            return "(表示省略)"
         urls = [token]
     else:
         urls = [server.get(key) for key in ("url", "serverUrl", "httpUrl")]
@@ -1213,7 +1218,7 @@ def _mcp_endpoint(server: dict) -> str:
                 host = urlparse(url).hostname
             except ValueError:
                 continue
-            if host:
+            if host and "\\" not in host and not any(c.isspace() for c in host):
                 return host
     return "-"
 
@@ -1239,7 +1244,10 @@ def _mcp_skill_settings(value):
             continue
         if key == "disableDirectMcpSkills":
             yield json.dumps(child) if isinstance(child, bool) else type(child).__name__
-        if isinstance(child, dict):
+        if key in ("servers", "mcpServers", "projects") and isinstance(child, dict):
+            # サーバー名・プロジェクト名は設定キーではない。
+            stack.extend((None, item) for item in reversed(child.values()))
+        elif isinstance(child, dict):
             stack.extend(reversed(child.items()))
         elif isinstance(child, list):
             stack.extend((None, item) for item in reversed(child))
@@ -1251,13 +1259,79 @@ def _mcp_flag(value, expected: bool) -> bool:
     return value == expected
 
 
+_MCP_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _mcp_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError
+    return obj
+
+
+def _invalid_mcp_constant(_value):
+    raise ValueError
+
+
+def _read_mcp_config(path: Path) -> dict:
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    if os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW"):
+        # 親ディレクトリも一段ずつ開き、検査後のリンク差し替えを避ける。
+        flags |= os.O_NOFOLLOW
+        dir_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(path.anchor or ".", dir_flags)
+        try:
+            parents = path.parent.parts
+            for part in (parents[1:] if path.anchor else parents):
+                child = os.open(part, dir_flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            fd = os.open(path.name or ".", flags, dir_fd=directory)
+        finally:
+            os.close(directory)
+    else:
+        if any(parent.is_symlink() for parent in reversed(path.parents)):
+            raise ValueError
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError
+        fd = os.open(path, flags)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MCP_MAX_BYTES:
+            raise ValueError
+        raw = stream.read(_MCP_MAX_BYTES + 1)
+    if len(raw) > _MCP_MAX_BYTES:
+        raise ValueError
+    config = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_mcp_object,
+                        parse_constant=_invalid_mcp_constant)
+    if not isinstance(config, dict) or not isinstance(config.get("projects", {}), dict):
+        raise ValueError
+    for group in (config, *config.get("projects", {}).values()):
+        if not isinstance(group, dict) or not isinstance(group.get("mcpServers", {}), dict):
+            raise ValueError
+    if not isinstance(config.get("servers", {}), dict):
+        raise ValueError
+    # JSON のエスケープで残った孤立サロゲートもキー・値ともに拒否する。
+    stack = [config]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            stack.extend(value.keys())
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+        elif isinstance(value, str):
+            value.encode("utf-8")
+    return config
+
+
 def audit_mcp(paths: list[Path] | None) -> int:
     print("MCP 設定の点検（読み取り専用）")
     files = active = inactive = 0
     found = failed = False
     for path in paths or default_mcp_configs():
         try:
-            config = json.loads(path.read_text(encoding="utf-8-sig"))
+            config = _read_mcp_config(path)
         except FileNotFoundError:
             if not paths:
                 continue
@@ -1269,7 +1343,7 @@ def audit_mcp(paths: list[Path] | None) -> int:
             failed = True
         else:
             print(f"[{path}]")
-            for name, server in _mcp_servers(config if isinstance(config, dict) else {}):
+            for name, server in _mcp_servers(config):
                 if not isinstance(server, dict):
                     inactive += 1
                     line = f"{name} / - / 形式不正"

@@ -249,6 +249,12 @@ class SlowStageTests(unittest.TestCase):
         self.assertIn("--teams=C:/raw/teams", commands[0])
         self.assertEqual(commands[2][-2:], ["--me", "にっと"])
 
+    def test_feed_limits_ignore_booleans(self):
+        config = {"feed_triage": {"max_per_day": True}, "intake_cleanup": {"days": True}}
+        commands = {key: cmds[0] for key, _, cmds, _ in stages.slow_stages(self.ws, config)}
+        self.assertNotIn("--max-per-day", commands["feed_triage"])
+        self.assertEqual(commands["intake_cleanup"][-1], "30")
+
     def test_feed_triage_and_cleanup_stages_come_from_config(self):
         self.configure(intake={"me": ["にっと"]}, feed_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
         specs = {key: (commands, rule) for key, _name, commands, rule in stages.slow_stages(self.ws, stages.read_config(self.ws))}

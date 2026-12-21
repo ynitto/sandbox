@@ -835,6 +835,9 @@ class Wizard:
             self.sources["today"] = "前回"
             return ("on" if today_active(current) else "off"), saved
         written = self.settings.get("today_pilot")
+        if "today_pilot" in self.settings and not (isinstance(written, str) and written in TODAY_MODES):
+            self.sources["today"] = "前回の設定が不正なため停止"
+            return "off", {}
         if written in TODAY_MODES:
             self.sources["today"] = "前回"
             if (self.hub / GOALIE_CONFIG).exists():
@@ -1631,6 +1634,8 @@ class Wizard:
         手編集のあるファイルは残して .new を作る決まりだが、止める選択が別ファイルに出るだけでは止まらないため。
         """
         path = self.hub / GOALIE_CONFIG
+        if path.parent.resolve() != self.hub.resolve() / GOALIE_CONFIG.parent:
+            raise ValueError("goalie.json の保存先にリンクは使えません")
         if self.sources["today"] not in ("変更", "指定") or not (path.exists() or path.is_symlink()):
             return
         try:
@@ -1640,7 +1645,9 @@ class Wizard:
         except (OSError, ValueError, RecursionError) as error:
             self.note(f"{path} を書き換えられないため、「今日」の試作の選択を反映していません ({error})。", alert=True)
             return
-        if data.get("today_pilot") == self.today_block["today_pilot"]:
+        # JSON numbers 0 and 1 compare equal to booleans in Python.
+        current = json.dumps(data.get("today_pilot"), sort_keys=True)
+        if current == json.dumps(self.today_block["today_pilot"], sort_keys=True):
             return
         unedited = self.unedited(path)
         content = json_text({**data, **self.today_block})

@@ -543,6 +543,50 @@ class AuditMcpTest(unittest.TestCase):
                 self.assertIn(f"local / {label} / 有効", out)
                 self.assertNotIn("secret", out + err)
 
+    def test_ambiguous_endpoints(self):
+        for server in ({"command": "https://secret value@example.org/path"},
+                       {"command": "//example.org/path?secret"},
+                       {"url": "https://example.org\\secret/path"}):
+            with self.subTest(server=server):
+                self.path.write_text(json.dumps({"servers": {"a": server}}), encoding="utf-8")
+                _, out, err = self.audit(self.path)
+                self.assertNotIn("secret", out + err)
+
+    def test_invalid_config_continues(self):
+        good = self.path.with_name("good.json")
+        good.write_text('{"disableDirectMcpSkills":false}', encoding="utf-8")
+        for raw in ('[]', '{"servers":[]}', '{"projects":{"p":{"mcpServers":1}}}',
+                    '{"servers":{},"servers":{}}', '{"nested":{"x":1,"x":2}}',
+                    r'{"env":{"x":"\ud800"}}', r'{"\udfff":1}', '{"x":NaN}',
+                    '{}' + ' ' * (8 * 1024 * 1024)):
+            with self.subTest(prefix=raw[:40]):
+                self.path.write_text(raw, encoding="utf-8")
+                code, out, err = self.audit(self.path, good)
+                self.assertEqual(code, 1)
+                self.assertIn("警告", err)
+                self.assertIn("good.json / disableDirectMcpSkills: false", out)
+
+    def test_reject_link_and_linked_directory(self):
+        self.path.write_text('{"servers":{"secret":{}}}', encoding="utf-8")
+        link = self.path.with_name("link")
+        directory = self.path.with_name("dir")
+        try:
+            link.symlink_to(self.path)
+            directory.symlink_to(self.path.parent, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        for path in (link, directory / self.path.name):
+            code, out, err = self.audit(path)
+            self.assertEqual(code, 1)
+            self.assertIn("警告", err)
+            self.assertNotIn("secret", out + err)
+
+    def test_server_name_is_not_setting(self):
+        self.path.write_text('{"servers":{"disableDirectMcpSkills":{}}}', encoding="utf-8")
+        code, out, _ = self.audit(self.path)
+        self.assertEqual(code, 1)
+        self.assertIn("抑止設定 なし", out)
+
     def test_ignore_server_payload_settings(self):
         setting = {"disableDirectMcpSkills": True}
         for key in ("env", "headers", "args"):
