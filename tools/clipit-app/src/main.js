@@ -28,6 +28,7 @@ const { MAX_IMAGE_PAIR_SIDE, MAX_IMAGE_PAIR_BASE64, pickKind } = require("./imag
 const { processImage } = require("./one-step-image");
 const { textHtml, quoteHtml, imageFileName } = require("./paste-forms");
 const { SHORTCUT_ACTIONS, isValidAccelerator, shortcutLabel } = require("./shortcuts");
+const { isPortable, loginItemQuery, loginItemSettings, autoLaunchStatus } = require("./auto-launch");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -764,6 +765,25 @@ function start() {
       notify();
     });
     handle("panel:cancel-auto-hide", () => cancelAutoHide());
+    // Read each time the settings open: the Task Manager or System Settings can change it meanwhile.
+    const readAutoLaunch = () => {
+      const base = { platform: process.platform, isPackaged: app.isPackaged, portable: isPortable(process.env), execPath: process.execPath };
+      const unread = autoLaunchStatus(base);
+      if (!unread.available) return unread;
+      return autoLaunchStatus({ ...base, loginItem: app.getLoginItemSettings(loginItemQuery(process.platform, process.execPath)) });
+    };
+    handle("settings:get-auto-launch", () => readAutoLaunch());
+    handle("settings:auto-launch", ({ enabled }) => {
+      if (typeof enabled !== "boolean") throw new Error("設定値が無効です。");
+      const current = readAutoLaunch();
+      if (!current.available) throw new Error(`PC起動時の起動は${current.reason}。`);
+      app.setLoginItemSettings(loginItemSettings(process.platform, process.execPath, enabled));
+      const next = readAutoLaunch();
+      if (next.enabled !== enabled) {
+        throw new Error(enabled ? "PC起動時に起動するよう登録できませんでした。" : "PC起動時の起動を解除できませんでした。");
+      }
+      return next;
+    });
     // Saves one action's key, or removes it when accelerator is null. A key another app holds is not saved.
     handle("settings:shortcut", ({ action, accelerator }) => {
       if (!SHORTCUT_ACTIONS.includes(action)) throw new Error("操作が無効です。");

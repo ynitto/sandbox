@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld("clipit", {
   cancelAutoHide: () => ipcRenderer.invoke("panel:cancel-auto-hide"),
   saveAutoHideSeconds: (seconds) => ipcRenderer.invoke("settings:auto-hide", { seconds }),
   saveOnCopy: (value) => ipcRenderer.invoke("settings:on-copy", { value }),
+  getAutoLaunch: () => ipcRenderer.invoke("settings:get-auto-launch"),
+  saveAutoLaunch: (enabled) => ipcRenderer.invoke("settings:auto-launch", { enabled }),
   saveShortcut: (action, accelerator) => ipcRenderer.invoke("settings:shortcut", { action, accelerator }),
   pauseShortcuts: (paused) => ipcRenderer.invoke("settings:pause-shortcuts", { paused }),
   savePrompts: (prompts) => ipcRenderer.invoke("prompts:save", { prompts }),

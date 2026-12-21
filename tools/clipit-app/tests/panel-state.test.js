@@ -224,6 +224,9 @@ for (const available of [true, false]) {
     await new Promise(setImmediate);
     const initial = await api.getState();
     assert.deepEqual(initial.clips, []);
+    // Run from source on an OS without login items: the toggle is shown disabled and cannot be saved.
+    assert.deepEqual(await api.getAutoLaunch(), { available: false, enabled: false, reason: "この OS では使えません" });
+    assert.match((await api.saveAutoLaunch(true)).error, /この OS では使えません/);
     assert.deepEqual(attempted, ["Control+F7", "Control+F8"]);
     assert.equal(tooltip, label ? `ClipIt (${label})` : "ClipIt");
     assert.equal(menu[0].label, label ? `表示 (${label})` : "表示");
