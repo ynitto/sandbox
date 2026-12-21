@@ -145,6 +145,15 @@ test("AsciiDoc tables become TSV, including specs, spans and multi-line cells", 
   assert.throws(() => formatOutput("|===\n| a | b\n", "tsv"), /AsciiDoc/);
 });
 
+test("AsciiDoc CSV tables keep commas, quotes and line breaks inside quoted cells", () => {
+  const read = (body) => formatOutput(`,===\n${body}\n,===`, "tsv");
+  assert.equal(read('名前,住所\n"Doe, Jane","1, A St"'), "名前\t住所\r\nDoe, Jane\t1, A St");
+  assert.equal(read('a,b\n"x ""y"", z" , 2'), 'a\tb\r\n"x ""y"", z"\t2');
+  assert.equal(read('a,b\n"1行目\n\n2行目",2\n\n3,'), 'a\tb\r\n"1行目\n\n2行目"\t2\r\n3\t');
+  // A quote that does not wrap the whole cell is ordinary text.
+  assert.equal(read('a,b\n5" pipe,"x" y'), 'a\tb\r\n"5"" pipe"\t"""x"" y"');
+});
+
 test("Excel tables copy as AsciiDoc tables that read back unchanged", () => {
   const excel = '品名\t数量\r\nA|B\t1\r\n"1行目\n2行目"\t\r\n';
   const written = formatOutput(excel, "asciidoc-table");
