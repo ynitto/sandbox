@@ -43,7 +43,7 @@
         <mxCell id="obsidian-app" value="&lt;b&gt;Obsidianアプリ［手動］&lt;/b&gt;&lt;br&gt;読む・採否・依頼文を確認してOK" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="85" y="80" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="change-watch" value="&lt;b&gt;change-watch&lt;/b&gt;&lt;br&gt;Teamsの依頼を受付" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="change-watch" value="&lt;b&gt;change-watch&lt;/b&gt;&lt;br&gt;Teams受付 → goalie job run" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="530" y="80" width="320" height="84" as="geometry" />
         </mxCell>
         <mxCell id="dagu-cycle" value="&lt;b&gt;Dagu: agent-cycle［手動］&lt;/b&gt;&lt;br&gt;毎分：依頼受付と巡回" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
@@ -109,7 +109,7 @@
         <mxCell id="today" value="&lt;b&gt;today check-source・cancel&lt;/b&gt;&lt;br&gt;元の会話の確認・依頼の取消" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="385" y="490" width="280" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="job" value="&lt;b&gt;job next / finish&lt;/b&gt;&lt;br&gt;依頼を取得・結果を登録" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="job" value="&lt;b&gt;job / runner&lt;/b&gt;&lt;br&gt;登録・依頼の取得・結果の記録" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="715" y="490" width="280" height="84" as="geometry" />
         </mxCell>
         <mxCell id="config" value="&lt;b&gt;.goalie/config/goalie.json&lt;/b&gt;&lt;br&gt;設定と実行タイミング" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
@@ -124,10 +124,10 @@
         <mxCell id="today-ledger" value="&lt;b&gt;.goalie/today-pilot/&lt;/b&gt;&lt;br&gt;承認した版と作業の記録" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="50" y="455" width="480" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot 定期実行［手動］&lt;/b&gt;&lt;br&gt;job next / finish・15分" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
+        <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot 定期実行［手動］&lt;/b&gt;&lt;br&gt;runner.py next / done" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="1750" y="890" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="session" value="&lt;b&gt;GitHub Copilot 作業先&lt;/b&gt;&lt;br&gt;フォルダ別セッション" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="session" value="&lt;b&gt;GitHub Copilot 作業先&lt;/b&gt;&lt;br&gt;宛先で runner.py finish" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1750" y="1035" width="320" height="84" as="geometry" />
         </mxCell>
         <mxCell id="artifacts" value="&lt;b&gt;成果物&lt;/b&gt;&lt;br&gt;C:/work/artifacts" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
@@ -276,7 +276,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-copilot-job" value="取得・完了を呼ぶ" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.857143;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="job">
+        <mxCell id="e-copilot-job" value="next / done" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.857143;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="job">
           <mxGeometry relative="1" x="-0.4" as="geometry">
             <Array as="points">
               <mxPoint x="1615" y="1227" />

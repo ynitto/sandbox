@@ -91,10 +91,10 @@
         <mxCell id="kiro" value="&lt;b&gt;Kiro CLI&lt;/b&gt;&lt;br&gt;判断工程" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="650" y="1130" width="320" height="86" as="geometry" />
         </mxCell>
-        <mxCell id="job-next" value="&lt;b&gt;job next / finish&lt;/b&gt;&lt;br&gt;Copilot が依頼を取得・報告" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="job-next" value="&lt;b&gt;job / runner&lt;/b&gt;&lt;br&gt;Teamsから登録／Copilotから取得・報告" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="1280" y="60" width="520" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot&lt;/b&gt;&lt;br&gt;ハブの定期実行（15 分目安）&lt;br&gt;job next・job finish" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;strokeWidth=3;" vertex="1" parent="local">
+        <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot&lt;/b&gt;&lt;br&gt;ハブの定期実行（15 分目安）&lt;br&gt;runner.py next / done" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="2670" y="1010" width="320" height="86" as="geometry" />
         </mxCell>
         <mxCell id="intake" value="&lt;b&gt;intake&lt;/b&gt;&lt;br&gt;共通形式へ変換・原文保管" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
@@ -109,7 +109,7 @@
         <mxCell id="wiki" value="&lt;b&gt;llm-wiki/sources/&lt;/b&gt;&lt;br&gt;原文の保管先（許可範囲）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1590" y="1270" width="320" height="86" as="geometry" />
         </mxCell>
-        <mxCell id="session" value="&lt;b&gt;GitHub Copilot&lt;/b&gt;&lt;br&gt;振り先ごとのフォルダで作業" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="session" value="&lt;b&gt;GitHub Copilot&lt;/b&gt;&lt;br&gt;振り先で作業・runner.py finish" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="2670" y="1200" width="320" height="86" as="geometry" />
         </mxCell>
         <mxCell id="raw" value="&lt;b&gt;Teams・メールの生データ&lt;/b&gt;&lt;br&gt;Goalie の外（読むだけ）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
@@ -311,7 +311,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="cp-next" value="job next／finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="copilot" target="job-next">
+        <mxCell id="cp-next" value="取得・報告" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="job-next">
           <mxGeometry relative="1" x="-0.791" as="geometry">
             <Array as="points">
               <mxPoint x="2675" y="1333" />

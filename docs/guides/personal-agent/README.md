@@ -121,6 +121,14 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 
 許可したチャンネルの Teams の原文は、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)で Vault の Wiki の `sources/` にスレッドごとに写せます（構成図の「原文の保管」、時系列図の（6））。モデルは使いません。
 
+
+**Goalieを外から呼ぶ入口**（構成図の大きい箱）
+
+- Dagu: `agent-cycle` は `goalie run`、`agent-batch` は `goalie batch` を起動します。
+- Teamsの受付: change-watch のブリッジが `goalie job run` で依頼を登録します。
+- Copilot: ウィザードの生成プロンプトは `runner.py next` を呼び、ハブ内で処理した依頼は `done`、フォルダへ振った依頼は作業先で `finish` を使います。いずれも `goalie job` と同じランナーです。
+- 本人: 元の会話の確認と依頼の取消には `goalie today check-source` / `cancel` を使います。
+
 ### 今日
 
 インテークの新しい投稿から調査・返信の候補を作り、本人が OK した版だけを受け付ける別経路です。この経路から Copilot へ送るには、許可済みの取得元だけを `today_pilot.sources` に指定し、`today_pilot.copilot_dispatch: true` を設定します（実機未確認）。現行のフィード・日報や `agent/今日.md` は置き換えません。[手順と受け入れ条件](../../plans/2026-12-21-goalie-today-pilot.md)
