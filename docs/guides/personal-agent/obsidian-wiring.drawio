@@ -55,7 +55,7 @@
         <mxCell id="feed" value="&lt;b&gt;feed/ フィードノート&lt;/b&gt;&lt;br&gt;goalie: 結果・通知・期限・出来事を作る&lt;br&gt;人: seen・pinned・提案を作る・見送る" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="20" y="520" width="420" height="100" as="geometry" />
         </mxCell>
-        <mxCell id="inbox" value="&lt;b&gt;inbox/（&lt;Vault&gt;/inbox。intake の持ち物）&lt;/b&gt;&lt;br&gt;goalie intake: 共通形式で書く&lt;br&gt;goalie vault: 読んで出来事にする" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="vault">
+        <mxCell id="inbox" value="&lt;b&gt;inbox/（&lt;Vault&gt;/inbox）&lt;/b&gt;&lt;br&gt;情報インテークの設定先" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="20" y="635" width="420" height="100" as="geometry" />
         </mxCell>
         <mxCell id="today-cmd" value="&lt;b&gt;today sync / write-note&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
@@ -263,6 +263,24 @@
               <mxPoint x="1330" y="1055" />
               <mxPoint x="550" y="1055" />
               <mxPoint x="550" y="1335" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="inbox-feed" value="出来事の入力" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.17;entryX=0;entryY=0.166667;jumpStyle=arc;" edge="1" parent="1" source="inbox" target="vault-stage">
+          <mxGeometry relative="1" x="0.523" as="geometry">
+            <Array as="points">
+              <mxPoint x="568" y="1302" />
+              <mxPoint x="568" y="717" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="inbox-today" value="候補・版照合の入力" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.83;entryX=1;entryY=0.791667;jumpStyle=arc;" edge="1" parent="1" source="inbox" target="today-cmd">
+          <mxGeometry relative="1" x="-0.079" as="geometry">
+            <Array as="points">
+              <mxPoint x="535" y="1368" />
+              <mxPoint x="535" y="1690" />
+              <mxPoint x="2464" y="1690" />
+              <mxPoint x="2464" y="932" />
             </Array>
           </mxGeometry>
         </mxCell>
