@@ -112,3 +112,14 @@ test("long unmatched input is converted quickly", () => {
     "```\n".repeat(10_001), "![".repeat(20_000), "`a ".repeat(20_000)]) markdownToHtml(text);
   assert.ok(Date.now() - started < 10_000, String(Date.now() - started));
 });
+
+test("escaped symbols and tags in a table cell are text, not formatting", () => {
+  const cell = (text) => /<td>([\s\S]*?)<\/td>/.exec(html(`| a | b |\n|---|---|\n| ${text} | z |`))[1];
+  assert.equal(cell("\\*x\\*"), "*x*");
+  assert.equal(cell("&lt;b&gt;x&lt;/b&gt;"), "&lt;b&gt;x&lt;/b&gt;");
+  assert.equal(cell("`a\\|b`"), "<code>a|b</code>");
+  assert.equal(cell("x<br>**y**"), "x<br><strong>y</strong>");
+  assert.equal(cell("[l](https://a.com/?a=1&amp;b=2)"), '<a href="https://a.com/?a=1&amp;b=2">l</a>');
+  assert.equal(cell("https://a.com/?a=1&amp;b=2"), '<a href="https://a.com/?a=1&amp;b=2">https://a.com/?a=1&amp;b=2</a>');
+  assert.equal(cell("&lt;https://a.com/x&gt;"), '&lt;<a href="https://a.com/x">https://a.com/x</a>&gt;');
+});

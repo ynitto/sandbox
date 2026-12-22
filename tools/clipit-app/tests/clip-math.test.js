@@ -120,3 +120,11 @@ test("trigonometric expressions at multiples of π/2 display exact values", () =
   assert.equal(evaluateForDisplay("cos(pi/2)"), "0");
   assert.equal(evaluateForDisplay("tan(pi)"), "0");
 });
+test("a column of amounts with thousands separators is one column", () => {
+  for (const text of ["1,200\n3,400", "1,200\r\n3,400\r\n\r\n", "1,200\n800\n2,600"]) {
+    const result = cols(text);
+    assert.equal(result.length, 1, JSON.stringify(text));
+    assert.equal(result[0].sum, "4600");
+  }
+  assert.equal(cols("10,20\n30,40").length, 2);
+});

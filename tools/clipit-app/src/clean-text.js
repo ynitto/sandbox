@@ -32,6 +32,17 @@ const FENCE = /^([ \t]*)(`{3,}|~{3,})[^\n]*\n(?:([\s\S]*?)\n)??[ \t]*\2[`~]*[ \t
 const INLINE_CODE = /(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g;
 const URL = /https?:\/\/[^\s<>"'|[\]（）「」『』【】。、！？]+/g;
 
+// Where an address ends: before a ")" it did not open, and before Markdown closers and punctuation that follow it.
+function addressEnd(url) {
+  let end = 0;
+  for (let depth = 0; end < url.length; end++) {
+    if (url[end] === "(") depth++;
+    else if (url[end] === ")" && --depth < 0) break;
+  }
+  while (end && ("*_.,;:!?".includes(url[end - 1]) || url.slice(end - 2, end) === "==")) end--;
+  return end;
+}
+
 // Symbols inside code and URLs are data, not decoration. NUL cannot occur in a clip that can be pasted.
 function outsideCode(text, action, restoreCode = (code) => code) {
   const kept = [];
@@ -45,10 +56,8 @@ function outsideCode(text, action, restoreCode = (code) => code) {
     .replace(FENCE, (code, _indent, _fence, body = "") => hide(restoreCode(code, body)))
     .replace(INLINE_CODE, (code, _ticks, body) => hide(restoreCode(code, body)))
     .replace(URL, (url) => {
-      // Stop before Markdown closers that merely follow the address.
-      const end = /(?:\*+|_+|==|\)+)$/.exec(url)?.[0] ?? "";
-      const address = end && !(end.startsWith(")") && url.includes("(")) ? url.slice(0, -end.length) : url;
-      return hide(address) + url.slice(address.length);
+      const end = addressEnd(url);
+      return hide(url.slice(0, end)) + url.slice(end);
     });
   result = action(result);
   while (/\0\d+\0/.test(result)) result = result.replace(/\0(\d+)\0/g, (_, index) => kept[index]);
@@ -227,7 +236,7 @@ function alignIndent(text) {
 }
 
 function removeMarkdown(text) {
-  const cells = (line) => line.trim().slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.trim());
+  const cells = (line) => line.trim().slice(1, -1).split(/(?<!\\)\|/).map((cell) => cell.replace(/<br\s*\/?>/gi, " ").trim());
   return outsideCode(text, (body) => removePictures(removeMarks(body))
     .replace(/^[ \t]*\|[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|[ \t]*(?:\n|$)/gm, "")
     .replace(/^[ \t]*\|.*\|[ \t]*$/gm, (line) => cells(line).join("\t"))
