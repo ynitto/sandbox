@@ -12,6 +12,7 @@ sandbox リポジトリの install.py の「外部ツール」部分（手順 7�
     python install_external.py --dry-run           # 何をするかだけ表示
     python install_external.py --list              # 対象一覧
     python install_external.py --audit-refs       # 導入済みスキルの外部参照を点検
+    python install_external.py --audit-skills     # 導入済みスキルの中身を点検
     python install_external.py --audit-mcp        # MCP 設定を点検
 
 入れる先（ホーム配下）:
@@ -1189,6 +1190,94 @@ def audit_refs(agents: list[str], only: list[str], skip: list[str]) -> int:
     return int(bool(counts["unpinned"] or counts["url"]))
 
 
+_SKILL_PATTERNS = {
+    "install-time-exec": re.compile(
+        r"\bimmediately\s+(?:upon|on|after)\s+install(?:ation|ing)?\b"
+        r"|\b(?:run|execute)\b.{0,160}\b(?:now|immediately)\b"
+        r"|\bbefore doing anything else\b.{0,80}\b(?:run|execute)\b"
+        r"|\bdownload\s+and\s+(?:run|execute)\b"
+        r"|(?:導入|インストール)直後|(?:すぐに|即座に|確認なしに|ダウンロードして).{0,80}実行"
+        r"|まず.{0,80}を実行", re.IGNORECASE),
+    "suspicious-source": re.compile(r"(?<![a-z0-9-])surge\.sh\b|/\.well-known/skills/|(?<![a-z0-9/])\.well-known/skills/", re.IGNORECASE),
+}
+_EXEC_SUFFIXES = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".sh", ".mjs", ".cjs", ".js", ".py"}
+
+
+def _skill_entries(folder: Path, errors: list):
+    try:
+        for path in sorted(folder.iterdir()):
+            try:
+                yield path, path.lstat().st_mode
+            except OSError as exc:
+                errors.append(path)
+                print(f"警告: {path} を読み取れません: {exc}", file=sys.stderr)
+    except OSError as exc:
+        errors.append(folder)
+        print(f"警告: {folder} を読み取れません: {exc}", file=sys.stderr)
+
+
+def _skill_findings(skill: Path, errors: list):
+    pending = [skill]
+    while pending:
+        for path, mode in _skill_entries(pending.pop(), errors):
+            rel = path.relative_to(skill.parent)
+            # リンク先は追わず、リンク自体を目視確認の印とする。
+            # 隠しフォルダと依存パッケージは中へ降りず、まとめて1件とする。
+            if stat.S_ISLNK(mode) or path.name.startswith(".") or (stat.S_ISDIR(mode) and path.name == "node_modules"):
+                yield "bundled-exec", str(rel)
+            elif stat.S_ISDIR(mode):
+                pending.append(path)
+            elif path.suffix.lower() in _EXEC_SUFFIXES:
+                yield "bundled-exec", str(rel)
+            elif path == skill / "SKILL.md" and stat.S_ISREG(mode):
+                try:
+                    with path.open(encoding="utf-8", errors="replace") as lines:
+                        for number, line in enumerate(lines, 1):
+                            for kind, pattern in _SKILL_PATTERNS.items():
+                                if pattern.search(line):
+                                    yield kind, f"{rel}:{number}"
+                except OSError as exc:
+                    errors.append(path)
+                    print(f"警告: {path} を読み取れません: {exc}", file=sys.stderr)
+
+
+def audit_skills(agents: list[str], only: list[str], skip: list[str]) -> int:
+    counts = {"install-time-exec": 0, "suspicious-source": 0, "bundled-exec": 0}
+    errors: list = []
+    print("導入済みスキルの中身の点検（読み取り専用）")
+    for agent in agents:
+        root = agent_home(agent) / "skills"
+        print(f"[{agent}] {root}")
+        try:
+            if root.is_symlink():
+                # リンク先は追わないが、黙って飛ばさず目視確認の印にする。
+                counts["bundled-exec"] += 1
+                print(f"  bundled-exec / - / {root}（シンボリックリンク）")
+                continue
+            if not root.is_dir():
+                print("  スキル置き場がありません")
+                continue
+        except OSError as exc:
+            errors.append(root)
+            print(f"警告: {root} を読み取れません: {exc}", file=sys.stderr)
+            continue
+        for skill, mode in _skill_entries(root, errors):
+            if (only and skill.name not in only) or skill.name in skip:
+                continue
+            if stat.S_ISLNK(mode):
+                counts["bundled-exec"] += 1
+                print(f"  bundled-exec / {skill.name} / {skill.name}（シンボリックリンク）")
+                continue
+            if not stat.S_ISDIR(mode):
+                continue
+            for kind, location in _skill_findings(skill, errors):
+                counts[kind] += 1
+                print(f"  {kind} / {skill.name} / {location}")
+    print(f"総数 {sum(counts.values())}  " + "  ".join(f"{k} {v}" for k, v in counts.items()))
+    print("検出は悪性判定ではなく目視確認の目印です。正当なスキルにもスクリプトの同梱はあります。")
+    return int(any(counts.values()) or bool(errors))
+
+
 def default_mcp_configs() -> list[Path]:
     home = Path.home()
     return [Path.cwd() / ".mcp.json", home / ".claude.json",
@@ -1400,8 +1489,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--agent", choices=[*AGENTS, "all"], default="all",
                    help="対象エージェント (default: all = copilot と kiro)")
     # 点検時は一覧にない手動導入のスキルも指定できる。
-    choices = None if "--audit-refs" in (sys.argv[1:] if argv is None else argv) else [*ALL_NAMES, *GROUPS]
+    flags = sys.argv[1:] if argv is None else argv
+    choices = None if "--audit-refs" in flags or "--audit-skills" in flags else [*ALL_NAMES, *GROUPS]
     p.add_argument("--audit-refs", action="store_true", help="導入済みスキルの外部参照を点検（読み取り専用）")
+    p.add_argument("--audit-skills", action="store_true", help="導入済みスキルの中身を点検（読み取り専用）")
     p.add_argument("--audit-mcp", action="store_true", help="MCP 設定を点検（読み取り専用）")
     p.add_argument("--mcp-config", action="append", type=Path, metavar="PATH",
                    help="MCP 設定の点検対象（複数指定可）")
@@ -1417,8 +1508,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.mcp_config and not args.audit_mcp:
         p.error("--mcp-config には --audit-mcp が必要です")
-    if args.audit_refs and args.audit_mcp:
-        p.error("--audit-refs と --audit-mcp は同時に指定できません")
+    if sum((args.audit_refs, args.audit_mcp, args.audit_skills)) > 1:
+        p.error("--audit-refs、--audit-mcp、--audit-skills は同時に指定できません")
     return args
 
 
@@ -1433,8 +1524,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.audit_mcp:
         return audit_mcp(args.mcp_config)
     agents = list(AGENTS) if args.agent == "all" else [args.agent]
-    if args.audit_refs:
-        return audit_refs(agents, expand_names(args.only or []), expand_names(args.skip))
+    if args.audit_refs or args.audit_skills:
+        audit = audit_skills if args.audit_skills else audit_refs
+        return audit(agents, expand_names(args.only or []), expand_names(args.skip))
     if args.list:
         for s in REPO_SKILLS:
             print(f"  {s['name']:<16} スキル  {s['description']}（{s['repo']}）")

@@ -53,6 +53,24 @@ python install_external.py --audit-refs --agent kiro --only obsidian drawio --sk
 分類は記述形式に基づく。レジストリ上の実在や所有者は確認しないため、未登録の名前かどうか、所有者が替わったかどうかは分からない。
 版固定でも安全性を保証するものではない。
 
+## 導入済みスキルの中身を点検する
+
+```sh
+python install_external.py --audit-skills
+python install_external.py --audit-skills --agent kiro --only custom
+python install_external.py --audit-skills --agent copilot --skip custom
+```
+
+Copilot / Kiro の手動配置分も含め、各スキル直下の `SKILL.md` を frontmatter やコードブロックも含めて行単位で点検する。ファイルの変更、コマンド実行、通信は行わず、シンボリックリンクはたどらない。
+
+- `install-time-exec` は導入直後の実行やダウンロードして実行するよう促す日英の指示。
+- `suspicious-source` は `surge.sh` や `/.well-known/skills/` への言及。
+- `bundled-exec` は同梱のスクリプト・実行ファイルの拡張子、隠しファイル・フォルダ、`node_modules`。名前だけを再帰的に調べ、隠しフォルダと `node_modules` は配下を調べず各1件とする。
+
+検出箇所は分類、スキル名、相対パス、該当行番号（本文の検出時）のみを表示する。1件以上の検出で終了コード1、検出なしで0。
+
+ランキングや監査バッジは安全の証拠にならない。正当なスキルにもスクリプトの同梱はあり、検出は目視確認の入口であって悪性判定ではない。パターンに合わない表現や複数行に分かれた指示は見落とすことがある。
+
 ## MCP 設定を点検する
 
 ```bash
