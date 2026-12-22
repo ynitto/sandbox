@@ -25,7 +25,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1250
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-22T20:10:00+09:00'
+MODIFIED = '2026-12-22T21:40:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
@@ -95,7 +95,9 @@ EDGES = [
  ('run-vault','run','vault-cmd','call','',[(1075,313),(772,313),(772,445)],None,False),
  ('run-proposal','run','proposal','call','同期',[(1190,364),(1190,445)],(1190,401),False),
  ('run-work','run','work','call','cycle',[(1305,308),(1460,308)],(1382,289),False),
- ('run-job','run','job','call','振り先・結果',[(1305,338),(1370,338),(1370,684),(1430,684)],(1370,493),False),
+ ('run-job','run','job','call','振り先・結果',[(1270,284),(1270,265),(1660,265),(1660,670)],(1660,430),False),
+ ('work-job','work','job','call','run',[(1540,359),(1540,670)],(1540,525),False),
+ ('work-proposal','work','proposal','file','候補・採択',[(1460,340),(1410,340),(1410,480),(1275,480)],(1345,462),True),
  ('vault-proposal','vault-cmd','proposal','call','確認・採否',[(880,460),(1100,460)],(980,440),False),
  ('vault-request','vault-cmd','request','call','取り消し',[(880,498),(1015,498),(1015,717),(1100,717)],(1015,614),False),
  ('proposal-request','proposal','request','call','承認',[(1188,515),(1188,680)],(1188,592),False),

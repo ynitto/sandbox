@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-22T21:08:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-22T21:40:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1630" math="0" shadow="0">
       <root>
@@ -193,6 +193,23 @@
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
               <mxPoint x="1330" y="580" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-work-job" value="run" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.0434783;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="work" target="job">
+          <mxGeometry relative="1" x="0.444" as="geometry">
+            <Array as="points">
+              <mxPoint x="1490" y="692" />
+              <mxPoint x="1490" y="810" />
+              <mxPoint x="1560" y="810" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-work-proposal" value="候補・採択" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.35;exitY=1;entryX=0.8;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="work" target="proposal">
+          <mxGeometry relative="1" x="-0.294" as="geometry">
+            <Array as="points">
+              <mxPoint x="1300" y="750" />
+              <mxPoint x="1160" y="750" />
             </Array>
           </mxGeometry>
         </mxCell>

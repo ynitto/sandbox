@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-22T21:08:00+09:00"
+MODIFIED = "2026-12-22T21:40:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -100,6 +100,8 @@ EDGES = [
     ("e-run-vault", "run", "vault-cmd", "", [(1000,614),(1000,790),(760,790),(760,865)], None, False),
     ("e-run-proposal", "run", "proposal", "", [(1100,614),(1100,865)], None, False),
     ("e-run-work", "run", "work", "", [(1220,580),(1330,580),(1330,665)], None, False),
+    ("e-work-job", "work", "job", "run", [(1430,692),(1490,692),(1490,810),(1560,810),(1560,850)], (1520,786), False),
+    ("e-work-proposal", "work", "proposal", "候補・採択", [(1300,719),(1300,750),(1160,750),(1160,865)], (1230,770), True),
     ("e-run-job", "run", "job", "", [(1220,550),(1580,550),(1580,830),(1630,830),(1630,850)], None, False),
     ("e-raw-intake", "exports", "intake", "", [(425,510),(580,510),(580,675),(660,675)], None, False),
     ("e-intake-wiki", "intake", "wiki", "", [(660,686),(540,686),(540,670),(465,670)], None, False),
@@ -166,7 +168,7 @@ def arrowhead(start, end, color="#555555"):
         d.line([end, tip], fill=color, width=3)
 
 def edge_color(source, target):
-    if source in FRAMES or target in FRAMES or any(BOXES.get(node, (None,)*6)[5] == "storage" for node in (source, target)):
+    if {source, target} == {"work", "proposal"} or source in FRAMES or target in FRAMES or any(BOXES.get(node, (None,)*6)[5] == "storage" for node in (source, target)):
         return "#a66b2b"
     return "#285fa0"
 

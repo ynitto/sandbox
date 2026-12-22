@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-22T20:10:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-22T21:40:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-wiring" name="Obsidian 周りの配線">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2220" pageHeight="1250" math="0" shadow="0">
       <root>
@@ -188,11 +188,23 @@
           <mxGeometry relative="1" x="-0.006" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="run-job" value="振り先・結果" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.675;entryX=0;entryY=0.148936;jumpStyle=arc;" edge="1" parent="1" source="run" target="job">
-          <mxGeometry relative="1" x="-0.066" as="geometry">
+        <mxCell id="run-job" value="振り先・結果" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.847826;exitY=0;entryX=0.884615;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="job">
+          <mxGeometry relative="1" x="0.41" as="geometry">
             <Array as="points">
-              <mxPoint x="1370" y="338" />
-              <mxPoint x="1370" y="684" />
+              <mxPoint x="1270" y="265" />
+              <mxPoint x="1660" y="265" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="work-job" value="run" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.423077;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="work" target="job">
+          <mxGeometry relative="1" x="0.068" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="work-proposal" value="候補・採択" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.728571;entryX=1;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="work" target="proposal">
+          <mxGeometry relative="1" x="0.569" as="geometry">
+            <Array as="points">
+              <mxPoint x="1410" y="340" />
+              <mxPoint x="1410" y="480" />
             </Array>
           </mxGeometry>
         </mxCell>
