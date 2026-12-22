@@ -557,12 +557,24 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(ob.Note(path).fields["status"], "失敗")
         self.assertEqual([r["outcome"] for r in tools.history(self.box)], ["証拠なし"] * 2)
         self.assertTrue((self.box / "escalations/ob-test.json").exists())
-        job = runner.submit(self.box, "確認", directives=items)
+        # 実際の作法フックの正本と同じ job 印・台帳を使う。own_mark の
+        # 契約は (印の Path, 台帳の Path) または None で、印の省略はしない。
+        home = self.root / "hook-state"
+        ob.save(home / "profile.json", dict(packs={"discipline": {"mode": "quiet"}}))
+        config = runner.load_targets(self.box)
+        config["discipline"] = {"state_dir": str(home.resolve())}
+        runner.save_targets(self.box, config)
+        job = runner.submit(self.box, "確認", to=str(self.sources.resolve()), directives=items)
         (self.box / f"pending/{job}.md").rename(self.box / f"running/{job}.md")
-        ob.save(self.root / "proof.json", dict(job_id=job, tool_evidence=[dict(name="check", ok=True)]))
-        with patch.object(runner, "own_mark", return_value=(None, self.root)):
-            runner.finish(self.box, job, "ok", "ツール: check")
+        meta = runner.job_meta(self.box, "running", job)
+        runner.write_job_mark(self.box, self.ws, job, meta)
+        mark, ledgers = runner.own_mark(self.box, job, meta)
+        self.assertTrue(mark.is_file())
+        ob.save(ledgers / "worker.json", dict(job_id=job, session="worker", attempt=1,
+                                            tool_evidence=[dict(name="check", ok=True)]))
+        runner.finish(self.box, job, "ok", "ツール: check")
         self.assertEqual(list(tools.history(self.box))[-1]["outcome"], "成功")
+        self.assertTrue((self.box / "results" / f"{job}.md").is_file())
 
     def test_decline_reason_conflict_and_deleted_note(self):
         self.install()
