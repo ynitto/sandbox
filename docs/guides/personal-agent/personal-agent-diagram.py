@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-22T20:10:00+09:00"
+MODIFIED = "2026-12-22T21:08:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -34,16 +34,16 @@ FRAMES = {
     "sync": ("同期フォルダ", (1850, 318, 470, 165)),
     "vault": ("Obsidian Vault", (85, 565, 405, 420)),
     "wiki": ("llm-wiki/", (110, 610, 355, 120)),
-    "goalie": ("Goalie", (605, 485, 1200, 680)),
+    "goalie": ("Goalie", (605, 485, 1200, 620)),
     "hub": ("ハブ C:/work/hub", (1850, 565, 470, 390)),
 }
 
 SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 200, "request": 200}
 WIDTHS = {"dagu-cycle": 265, "dagu-batch": 265, "exports": 320,
           "sync-data": 430, "config": 430, "jobs": 430, "run": 250, "batch": 250,
-          "job": 230, "goal": 240, "system": 240, "policy": 240, "wizard": 260,
+          "job": 230, "policy": 240, "wizard": 260,
           "operator": 105, "obsidian-app": 250, "session": 230, "result": 265,
-          "goal-files": 270, "system-files": 300, "wiki-public": 148, "wiki-private": 170, **SMALL}
+          "wiki-public": 148, "wiki-private": 170, **SMALL}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
@@ -74,17 +74,13 @@ BOXES = {
     "proposal": ("goalie", "proposal", "", 1000, 865, "program"),
     "request": ("goalie", "request", "", 1310, 865, "program"),
     "job": ("goalie", "job", "", 1550, 850, "program"),
-    "goal": ("goalie", "goal", "", 645, 1045, "program"),
-    "system": ("goalie", "system", "", 990, 1045, "program"),
-    "policy": ("goalie", "policy", "", 1305, 1045, "program"),
-    "config": ("hub", ".goalie/", "設定・仕事・採否・依頼台帳", 1870, 620, "storage"),
+    "policy": ("goalie", "policy", "", 1305, 1000, "program"),
+    "config": ("hub", "policy.json / .goalie/", "設定・ワークスペース・台帳", 1870, 620, "storage"),
     "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1870, 850, "storage"),
     "copilot": ("local", "GitHub Copilot 定期実行", "", 1950, 1000, "program"),
     "session": ("local", "Copilot 作業先", "", 1550, 1220, "program"),
-    "wizard": ("local", "初期設定ウィザード", "", 800, 1220, "program"),
+    "wizard": ("local", "初期設定ウィザード", "", 800, 1150, "program"),
     "knowledge": ("local", "ナレッジ系スキル", "", 125, 1220, "program"),
-    "goal-files": ("local", "目標・ワークスペース", "goal.md / state.json / policy.json", 465, 1220, "storage"),
-    "system-files": ("local", "設定・控え", "goalie.json / DAG / hooks / ZIP", 1090, 1220, "storage"),
     "result": ("local", "成果物", "C:/work/artifacts", 1950, 1220, "storage"),
     "gitlab-box": ("gitlab", "Issue・MR・CI", "", 1550, 1485, "storage"),
 }
@@ -121,12 +117,9 @@ EDGES = [
     ("e-copilot-job", "copilot", "job", "next / done", [(1950,1042),(1830,1042),(1830,917),(1780,917)], (1890,1022), False),
     ("e-copilot-session", "copilot", "session", "", [(2110,1084),(2110,1202),(1810,1202),(1810,1232),(1780,1232)], None, False),
     ("e-session-finish", "session", "job", "finish", [(1730,1220),(1730,934)], (1730,1000), False),
-    ("e-session-policy", "session", "policy", "hook", [(1550,1250),(1425,1250),(1425,1129)], (1453,1210), False),
-    ("e-wizard-goal", "wizard", "goal", "", [(835,1220),(835,1178),(765,1178),(765,1129)], None, False),
-    ("e-wizard-system", "wizard", "system", "", [(965,1220),(965,1178),(1110,1178),(1110,1129)], None, False),
+    ("e-session-policy", "session", "policy", "hook", [(1550,1250),(1425,1250),(1425,1084)], (1453,1210), False),
+    ("e-wizard-setup", "wizard", "goalie", "", [(930,1150),(930,1105)], None, False),
     ("e-knowledge-wiki", "knowledge", "wiki", "", [(285,1220),(285,1197),(72,1197),(72,670),(110,670)], None, True),
-    ("e-goal-files", "goal", "goal-files", "", [(665,1129),(665,1188),(600,1188),(600,1220)], None, True),
-    ("e-system-files", "system", "system-files", "", [(1205,1129),(1205,1198),(1240,1198),(1240,1220)], None, True),
     ("e-session-result", "session", "result", "", [(1780,1262),(1950,1262)], None, False),
     ("e-session-gitlab", "session", "gitlab-box", "", [(1665,1304),(1665,1485)], None, False),
 ]
