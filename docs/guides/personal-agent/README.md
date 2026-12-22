@@ -135,6 +135,8 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 - Copilot: ウィザードの生成プロンプトは `runner.py next` を呼び、ハブ内で処理した依頼は `done`、フォルダへ振った依頼は作業先で `finish` を使います。いずれも `goalie job` と同じランナーです。
 - ウィザード・本人: `goal` と `system` は設定・保守用の入口なので運用時の構成図には箱を設けません。`goal init --workspace` が作る `.goalie/workspace.json`・仕事の台帳と `policy.json` は、`run → work cycle` の巡回、提案同期、`batch → intake harvest` に使われます。ウィザードが生成する `.goalie/config/goalie.json` は `run`・`batch` の設定です。`system hooks` は Copilot の `policy hook` 用の設定を生成し、`system doctor/e2e/drift/backup/restore` は診断・保守に使います。CLI とウィザードは設定・保守のために残し、運用図では省略します。設定と台帳はハブに集約しています。`policy.json` はハブ（または対象の目標）の直下、実行時の設定・状態台帳は `.goalie/` に分けて描いています。
 - Copilot の権限制御: フックを設定した Copilot セッションはツール実行前に `goalie policy hook` を呼びます。対応するワークスペースまたは目標の `policy.json` と実行状態（ワークスペースでは `.copilot-jobs/running/` の依頼も）を読み、拒否時は理由付きの JSON を返します。判定は `hook.jsonl` へ記録します。フック未設定のセッションや目標外ではこの経路で制御しません。
+- スキル: ハブでの直接実行と振り先の Copilot セッションが、導入・設定済みのナレッジ系（persona-use / ltm-use / wiki-use）、定型業務（statemachine-use）、業務・補助スキル（gitlab-idd、drawio 等）を依頼に応じて使います。ltm-use / wiki-use は Obsidian backend が設定されていれば llm-wiki を読み書きし、persona-use は別の persona_home を使います。振り先の `steps` 有効時は検索・記録の一部を goalie job がスクリプトで実行します。
+- 作法フック（hookpack）: Copilot の sessionStart / preToolUse / postToolUse で使い方の案内、ナレッジ検索・記録やステート遷移の観測、完了報告の確認をします。振り先の依頼と job 印で紐付き、goalie job は台帳の要約を結果に加えます。既定の quiet は記録のみ、active は不足を一定回数止めます。スキルを代わりに実行する機構ではなく、権限を判定する `policy hook` とも別です。
 - 本人: 「今日」のノートから元の会話を確認し、依頼を取り消せます。Obsidian のボタンが使えないときは `goalie proposal check-source` / `goalie request cancel` が代わりになります。
 
 ### 今日

@@ -23,18 +23,18 @@ PERSON = "#ffffff"
 EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
-W, H = 2220, 1250
+W, H = 2220, 1360
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-23T07:16:00+09:00'
+MODIFIED = '2026-12-23T07:39:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
- 'local': ('ローカルPC', (25, 75, 1760, 1148), '#f7fbf8', '#7ac79a'),
- 'connectors': ('ローカルPC（連携）', (1810, 368, 380, 600), '#f7fbf8', '#7ac79a'),
+ 'local': ('ローカルPC', (25, 75, 1760, 1258), '#f7fbf8', '#7ac79a'),
+ 'connectors': ('ローカルPC（連携）', (1810, 368, 380, 965), '#f7fbf8', '#7ac79a'),
  'vault': ('Vault', (45, 392, 498, 399), '#fffaf2', '#cc9a5a'),
  'wiki': ('llm-wiki/', (56, 1085, 560, 110), STORAGE, '#cc7923'),
  'goalie': ('Goalie', (620, 230, 1090, 825), '#edf5ff', '#5384bf'),
- 'hub': ('ハブ', (1020, 1090, 700, 100), '#fffaf2', '#cc9a5a'),
+ 'hub': ('ハブ', (1020, 1090, 740, 120), '#fffaf2', '#cc9a5a'),
 }
 # MS365 とローカル連携の表示領域を分ける。
 GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki', 'goalie', 'hub')}
@@ -46,7 +46,7 @@ BOX_SIZES = {
  'work': (160, 70), 'policy': (165, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
- 'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (150, 46),
+ 'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'hookpack': (290, 82),
 }
 
 # id: (parent, 名前, 補足, x, y, kind)
@@ -76,8 +76,10 @@ BOXES = {
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
  'change-watch': ('connectors', 'change-watch', '', 1855, 527, 'program'),
  'copilot': ('connectors', 'GitHub Copilot', '定期実行／作業先', 1855, 855, 'program'),
- 'policy-file': ('hub', 'policy.json', '', 1565, 1133, 'storage'),
+ 'policy-file': ('hub', 'policy.json', '権限・実行方針', 1565, 1133, 'storage'),
  'jobs': ('hub', '.copilot-jobs/', '', 1410, 1133, 'storage'),
+ 'hookpack': ('connectors', 'hookpack', '作法の確認・記録', 1855, 1000, 'program'),
+ 'skills': ('connectors', 'スキル', 'ナレッジ・業務・補助', 1855, 1150, 'program'),
 }
 
 # id, source, target, kind, label, points, label_pos, bidirectional
@@ -111,6 +113,9 @@ EDGES = [
  ('cw-job','change-watch','job','call','run',[(2000,599),(2000,687),(1690,687)],(1814,667),False),
  ('copilot-job','copilot','job','call','next / done / finish',[(2000,855),(2000,732),(1690,732)],(1830,762),False),
  ('copilot-policy','copilot','policy','call','hook\n許可・拒否',[(1855,910),(1680,910)],(1768,870),False),
+ ('copilot-hookpack','copilot','hookpack','call','',[(1950,937),(1950,1000)],None,False),
+ ('copilot-skills','copilot','skills','call','',[(2145,912),(2165,912),(2165,1191),(2145,1191)],None,False),
+ ('skills-wiki','skills','wiki','file','ltm / wiki',[(2000,1232),(2000,1270),(300,1270),(300,1195)],(1040,1250),True),
  ('policy-running','jobs','policy','file','実行中の依頼',[(1500,1133),(1500,1015),(1540,1015),(1540,945)],(1568,1015),False),
  ('policy-config-read','policy-file','policy','file','',[(1640,1133),(1640,945)],None,False),
  ('job-storage','job','jobs','file','',[(1435,764),(1435,1133)],None,True),

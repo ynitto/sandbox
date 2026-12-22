@@ -6,7 +6,7 @@ from pathlib import Path
 
 OUTPUT_DIR = Path(__file__).resolve().parent
 
-W, H = 2420, 1630
+W, H = 2420, 1730
 BOX_W, BOX_H = 320, 84
 REG = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-23T07:16:00+09:00"
+MODIFIED = "2026-12-23T07:39:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -26,8 +26,8 @@ LEGEND_POS = (1780, 60)  # 凡例の印の左端と、行の中央
 
 GROUPS = {
     "ms365": ("MS365内", (40, 95, 2340, 170), "#eef6fc", "#7aa7c7"),
-    "local": ("ローカルPC", (40, 295, 2340, 1120), "#f7fbf8", "#7ac79a"),
-    "gitlab": ("GitLab（別経路）", (40, 1445, 2340, 155), "#fdf0f0", "#c77a7a"),
+    "local": ("ローカルPC", (40, 295, 2340, 1220), "#f7fbf8", "#7ac79a"),
+    "gitlab": ("GitLab（別経路）", (40, 1545, 2340, 155), "#fdf0f0", "#c77a7a"),
 }
 
 FRAMES = {
@@ -36,6 +36,7 @@ FRAMES = {
     "wiki": ("llm-wiki/", (110, 610, 355, 120)),
     "goalie": ("Goalie", (605, 485, 1200, 620)),
     "hub": ("ハブ C:/work/hub", (1850, 565, 470, 555)),
+    "skills": ("スキル", (600, 1340, 935, 145)),
 }
 
 SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 200, "request": 200}
@@ -76,13 +77,15 @@ BOXES = {
     "job": ("goalie", "job", "", 1550, 850, "program"),
     "policy": ("goalie", "policy", "", 1550, 1000, "program"),
     "config": ("hub", ".goalie/", "設定・ワークスペース・台帳", 1870, 620, "storage"),
-    "policy-file": ("hub", "policy.json", "", 1870, 1000, "storage"),
+    "policy-file": ("hub", "policy.json", "権限・実行方針", 1870, 1000, "storage"),
     "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1870, 850, "storage"),
     "copilot": ("local", "GitHub Copilot 定期実行", "", 1000, 1220, "program"),
     "session": ("local", "Copilot 作業先", "", 1450, 1220, "program"),
-    "knowledge": ("local", "ナレッジ系スキル", "", 125, 1220, "program"),
+    "knowledge": ("skills", "ナレッジ系スキル", "persona / ltm / wiki", 630, 1382, "program"),
+    "other-skills": ("skills", "業務・補助スキル", "statemachine-use 等", 1100, 1382, "program"),
+    "hookpack": ("local", "hookpack", "作法の確認・記録", 1560, 1365, "program"),
     "result": ("local", "成果物", "C:/work/artifacts", 1950, 1220, "storage"),
-    "gitlab-box": ("gitlab", "Issue・MR・CI", "", 1550, 1485, "storage"),
+    "gitlab-box": ("gitlab", "Issue・MR・CI", "", 1800, 1585, "storage"),
 }
 # No duplicated command boxes. Arrows from run show its supported calls, not order.
 EDGES = [
@@ -121,9 +124,12 @@ EDGES = [
     ("e-session-finish", "session", "job", "finish", [(1500,1220),(1500,985),(1580,985),(1580,934)], (1500,1125), False),
     ("e-session-policy", "session", "policy", "preToolUse / 許可・拒否", [(1650,1220),(1650,1084)], (1770,1150), False),
     ("e-policy-file", "policy-file", "policy", "", [(1870,1042),(1780,1042)], None, False),
-    ("e-knowledge-wiki", "knowledge", "wiki", "", [(285,1220),(285,1197),(72,1197),(72,670),(110,670)], None, True),
+    ("e-copilot-skills", "copilot", "skills", "", [(1160,1304),(1160,1340)], None, False),
+    ("e-session-skills", "session", "skills", "", [(1470,1304),(1470,1340)], None, False),
+    ("e-session-hookpack", "session", "hookpack", "", [(1580,1304),(1580,1365)], None, False),
+    ("e-knowledge-wiki", "knowledge", "wiki", "ltm / wiki", [(630,1424),(72,1424),(72,670),(110,670)], (350,1405), True),
     ("e-session-result", "session", "result", "", [(1680,1262),(1950,1262)], None, False),
-    ("e-session-gitlab", "session", "gitlab-box", "", [(1665,1304),(1665,1485)], None, False),
+    ("e-session-gitlab", "session", "gitlab-box", "", [(1680,1290),(1910,1290),(1910,1585)], None, False),
 ]
 INTERNAL_FLOW = []
 
@@ -168,7 +174,7 @@ def arrowhead(start, end, color="#555555"):
         d.line([end, tip], fill=color, width=3)
 
 def edge_color(source, target):
-    if {source, target} == {"work", "proposal"} or source in FRAMES or target in FRAMES or any(BOXES.get(node, (None,)*6)[5] == "storage" for node in (source, target)):
+    if {source, target} == {"work", "proposal"} or source in (FRAMES.keys() - {"skills"}) or target in (FRAMES.keys() - {"skills"}) or any(BOXES.get(node, (None,)*6)[5] == "storage" for node in (source, target)):
         return "#a66b2b"
     return "#285fa0"
 
@@ -266,7 +272,7 @@ for label, (x, y, w, h), fill, outline in GROUPS.values():
     d.rounded_rectangle((x, y, x + w, y + h), radius=24, fill=fill, outline=outline, width=3)
     d.text((x + 24, y + 14), label, font=font(27, True), fill="#333333")
 for fid, (label, (x, y, w, h)) in FRAMES.items():
-    d.rounded_rectangle((x, y, x + w, y + h), radius=16, fill=STORAGE if fid == "wiki" else "white",
+    d.rounded_rectangle((x, y, x + w, y + h), radius=16, fill=STORAGE if fid == "wiki" else PROGRAM if fid == "skills" else "white",
                         outline="#cc7923" if fid == "wiki" else "#b9a78c", width=2)
     d.text((x + 18, y + 6), label, font=font(22, True), fill="#6b3b13")
 
@@ -353,7 +359,7 @@ for gid, (label, (x, y, w, h), fill, _) in GROUPS.items():
     ]
 for fid, (label, (x, y, w, h)) in FRAMES.items():
     parent = "vault" if fid == "wiki" else "local"
-    frame_fill = STORAGE if fid == "wiki" else "#ffffff"
+    frame_fill = STORAGE if fid == "wiki" else PROGRAM if fid == "skills" else "#ffffff"
     frame_stroke = "#cc7923" if fid == "wiki" else "#b9a78c"
     gx, gy = (FRAMES[parent] if parent in FRAMES else GROUPS[parent])[1][:2]
     lines += [
