@@ -1101,7 +1101,8 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--feed", "off")
         intake_root = self.root / "info-intake"
         self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(intake_root)})
-        self.assertEqual(list(intake_root.iterdir()), [])
+        self.assertEqual([p.name for p in intake_root.iterdir()], [".gitignore"])
+        self.assertIn("/*", (intake_root / ".gitignore").read_text(encoding="utf-8"))
         self.assertEqual([p.name for p in (self.root / "info-store").iterdir()], ["mail"])
         self.assertNotIn("info-intake", self.dag.read_text(encoding="utf-8"))
         raw = intake_root / "mail/example.md"
@@ -1150,7 +1151,8 @@ class SetupWizardTests(unittest.TestCase):
             wiki=wiki, channels=["teams/general", "teams/開発"]))
         self.assertEqual(config["intake"], {
             "teams": [(self.root / "raw").as_posix()], "me": ["山田 太郎", "@yamada"], "wiki": wiki.as_posix(),
-            "allow": ["teams/general", "teams/開発"], "source": ["teams", "mail"]})
+            "allow": ["teams/general", "teams/開発"], "source": ["teams", "mail"],
+            "archive_shared": ["teams:*"]})
         self.assertEqual(config["schedule"]["intake"], {"every_min": 5})
         self.assertEqual(config["run"]["ledger"], (hub / ".copilot-jobs/submitted.json").as_posix())
         # 目標形式でないハブでは、呼び名があっても印付けはしない。
@@ -1162,6 +1164,21 @@ class SetupWizardTests(unittest.TestCase):
         for invalid in ("${HOME}", "a\nb"):
             with self.subTest(name=invalid), self.assertRaises(ValueError):
                 setup_wizard.split_names(invalid)
+
+    def test_archive_routing_wizard_preserves_custom_sources_and_rules(self):
+        self.invoke("--archive-shared", "teams:teams/開発/*", "--archive-shared", "slack:slack/project",
+                    "--archive-sources", "teams", "--archive-sources", "slack", "--intake-allow", "slack/project")
+        config = self.hub / setup_wizard.GOALIE_CONFIG
+        settings = json.loads(config.read_text(encoding="utf-8"))["intake"]
+        self.assertEqual(settings["archive_shared"], ["teams:teams/開発/*", "slack:slack/project"])
+        self.assertEqual(settings["source"], ["teams", "slack"])
+        wiki = Path(settings["wiki"])
+        self.assertIn("/private/", (wiki / ".gitignore").read_text(encoding="utf-8"))
+        self.assertIn("/*", (wiki / "private/.gitignore").read_text(encoding="utf-8"))
+        self.invoke("--yes")
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["intake"]["archive_shared"],
+                         settings["archive_shared"])
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["intake"]["source"], settings["source"])
 
     def test_intake_dags_are_opt_in(self):
         policy = self.make_workspace_hub()
@@ -1486,7 +1503,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn(f"書き込み先フォルダ {opened / 'llm-wiki'}", output)
         self.assertEqual(note.read_text(encoding="utf-8"), "original")
         self.assertFalse((first / "llm-wiki").exists())
-        self.assertEqual({p.name for p in (opened / "llm-wiki").iterdir()}, set(setup_wizard.WIKI_DIRS))
+        self.assertEqual({p.name for p in (opened / "llm-wiki").iterdir()}, set(setup_wizard.WIKI_DIRS) | {".gitignore", "private"})
         self.assertTrue((self.root / "knowledge/persona").is_dir())
         for agent in (".copilot", ".kiro"):
             agent_home = self.home / agent

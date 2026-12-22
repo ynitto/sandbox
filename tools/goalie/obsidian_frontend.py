@@ -506,7 +506,9 @@ def notes(base, folder, settle):
             entry = path.lstat()
             if not stat.S_ISREG(entry.st_mode) or path.resolve() != path:
                 continue
-            if time.time() - entry.st_mtime < settle:
+            # settle=0 は待たない。Windows のファイル時刻が直後の時計より僅かに
+            # 先になる場合も、作成したノートを今回の処理で読み込む。
+            if settle > 0 and time.time() - entry.st_mtime < settle:
                 continue
             yield Note(path)
         except (ValueError, FileNotFoundError, IsADirectoryError):

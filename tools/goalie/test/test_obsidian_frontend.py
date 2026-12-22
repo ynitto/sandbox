@@ -42,6 +42,14 @@ class VaultTests(unittest.TestCase):
                 (settings / "plugins" / plugin).mkdir(parents=True)
         return vault, settings
 
+    def test_zero_settle_reads_note_even_if_file_clock_is_ahead(self):
+        self.install()
+        path = self.base / "feed" / "clock-skew.md"
+        ob.create(path, {"note_type": "test"}, "body")
+        with patch.object(ob.time, "time", return_value=path.stat().st_mtime - 0.01):
+            self.assertIn(path, [note.path for note in ob.notes(self.base, "feed", 0)])
+            self.assertNotIn(path, [note.path for note in ob.notes(self.base, "feed", 1)])
+
     def test_vault_normal_path_with_alternate_os_spelling(self):
         # Simulate the sole difference between a Windows 8.3 alias and
         # the same directory's long spelling without relying on NTFS policy.

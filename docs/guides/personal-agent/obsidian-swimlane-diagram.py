@@ -207,15 +207,15 @@ SCENARIOS = [
               B("V", "ideas/ 提案ノート", "feed/ から開ける"),
               A("V", "P", "person", "人:\n判定"), B("P", "提案ノートで", "採否を決める")]),
     ]),
-    ("（6）Teams・メールの原文をナレッジに写す — 許可したチャンネルだけ、スレッドごとに Wiki の sources/ へ（モデルなし）", [
+    ("（6）Teams・メールの原文をナレッジに写す — 許可したチャンネルだけ、スレッドごとに Wiki の共有・非共有領域へ（モデルなし）", [
         ("番が来たら\n（既定 5 分）", [B("D", "Dagu agent-batch", "毎分 goalie batch", kind="autonomous"), CALL(),
                    B("G", "intake 段（batch）原文の保管", "許可したチャンネルだけ\n投稿ごとに差し替え", span=4)]),
         ("", [A("V", "G", "file", "ファイル: inbox の\n投稿を読む"), B("V", "inbox/ 出来事", "Teams・メールの投稿")]),
         ("", [A("G", "V", "file", "ファイル: スレッドごとに写す\n削除は本文を除く"),
-              B("V", "llm-wiki/sources/", "teams/・mail/…/年月/")]),
+              B("V", "llm-wiki/", "sources/ または private/sources/")]),
         ("", [A("G", "H", "file", "ファイル: 削除した投稿の記録"), B("H", "ハブの記録", "knowledge-archive.json")]),
         ("必要なとき", [B("P", "wiki-use の取り込みで", "要点・概念ページに"), A("V", "P", "person", "人:\n使う"),
-                    B("V", "llm-wiki/sources/", "原文（変更しない）")]),
+                    B("V", "llm-wiki/", "原文（共有・非共有）")]),
     ]),
     ("（7）inbox のファイルの一生 — 写しは完了・見送りから 30 日でハブの intake-old/ へ退避（消さない）。出来事ノート・原文の写しは消さない", [
         ("取り込みごと", [B("D", "Dagu agent-batch", "毎分 goalie batch", kind="autonomous"), CALL(),
@@ -247,7 +247,7 @@ SCENARIOS = [
         ("同じ回で", [B("D", "Dagu agent-batch", "毎分 goalie batch", kind="autonomous"), CALL(),
                    B("G", "intake 段（batch）原文の保管", "inbox は読むだけ\ninbox から消えても写しは残す", span=2)]),
         ("", [A("G", "V", "file", "ファイル: スレッドごとに写す\n削除の投稿は本文だけ除く"),
-              B("V", "llm-wiki/sources/", "消さない")]),
+              B("V", "llm-wiki/", "原文は消さない")]),
         ("元が完了・削除", [B("D", "Dagu agent-batch", "毎分 goalie batch", kind="autonomous"), CALL(),
                       B("G", "intake.py write", "status を書き直すだけ", span=2)]),
         ("", [A("G", "V", "file", "ファイル: ファイルは消さず\nstatus: done・removed"),

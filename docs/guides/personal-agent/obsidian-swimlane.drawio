@@ -25,7 +25,7 @@
         <mxCell id="band4" value="（5）出来事から提案（実機未検証） — 出来事を毎分フィードへ → 人が選ぶ → ハブの Copilot が job next で受け取り下書き → goalie が検証して提案ノートへ" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="4384" width="3470" height="2318" as="geometry" />
         </mxCell>
-        <mxCell id="band5" value="（6）Teams・メールの原文をナレッジに写す — 許可したチャンネルだけ、スレッドごとに Wiki の sources/ へ（モデルなし）" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
+        <mxCell id="band5" value="（6）Teams・メールの原文をナレッジに写す — 許可したチャンネルだけ、スレッドごとに Wiki の共有・非共有領域へ（モデルなし）" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="6720" width="3470" height="518" as="geometry" />
         </mxCell>
         <mxCell id="band6" value="（7）inbox のファイルの一生 — 写しは完了・見送りから 30 日でハブの intake-old/ へ退避（消さない）。出来事ノート・原文の写しは消さない" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
@@ -517,7 +517,7 @@
         <mxCell id="b93" value="&lt;b&gt;inbox/ 出来事&lt;/b&gt;&lt;br&gt;Teams・メールの投稿" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="6737" width="250" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b94" value="&lt;b&gt;llm-wiki/sources/&lt;/b&gt;&lt;br&gt;teams/・mail/…/年月/" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b94" value="&lt;b&gt;llm-wiki/&lt;/b&gt;&lt;br&gt;sources/ または private/sources/" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="6827" width="250" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b95" value="&lt;b&gt;ハブの記録&lt;/b&gt;&lt;br&gt;knowledge-archive.json" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=6;" vertex="1" parent="lane-H">
@@ -526,7 +526,7 @@
         <mxCell id="b96" value="&lt;b&gt;wiki-use の取り込みで&lt;/b&gt;&lt;br&gt;要点・概念ページに" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=13;spacing=6;" vertex="1" parent="lane-P">
           <mxGeometry x="50" y="7007" width="220" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b97" value="&lt;b&gt;llm-wiki/sources/&lt;/b&gt;&lt;br&gt;原文（変更しない）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b97" value="&lt;b&gt;llm-wiki/&lt;/b&gt;&lt;br&gt;原文（共有・非共有）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="7007" width="250" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b98" value="&lt;b&gt;Dagu agent-batch&lt;/b&gt;&lt;br&gt;毎分 goalie batch" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
@@ -589,7 +589,7 @@
         <mxCell id="b117" value="&lt;b&gt;intake 段（batch）原文の保管&lt;/b&gt;&lt;br&gt;inbox は読むだけ&lt;br&gt;inbox から消えても写しは残す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="8173" width="290" height="162" as="geometry" />
         </mxCell>
-        <mxCell id="b118" value="&lt;b&gt;llm-wiki/sources/&lt;/b&gt;&lt;br&gt;消さない" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b118" value="&lt;b&gt;llm-wiki/&lt;/b&gt;&lt;br&gt;原文は消さない" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="8263" width="250" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b119" value="&lt;b&gt;Dagu agent-batch&lt;/b&gt;&lt;br&gt;毎分 goalie batch" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">

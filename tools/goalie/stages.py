@@ -211,7 +211,7 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         if teams or mail:
             commands.append(["intake_adapters", "--dir", d, *[f"--teams={x}" for x in teams],
                              *[f"--mail={x}" for x in mail]])
-        if intake.get("wiki"):
+        if intake.get("wiki") and intake.get("source", ["teams"]):
             archive = ["intake_archive", "--dir", d, "--wiki", intake["wiki"]]
             for channel in intake.get("allow") or []:
                 archive += ["--allow", channel]

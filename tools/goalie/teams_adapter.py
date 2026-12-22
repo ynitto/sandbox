@@ -251,6 +251,8 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False
     if not src.is_dir():
         raise ValueError(f"Teams の生データのフォルダがありません: {src}")
     check_places(src, root)
+    if not dry_run:
+        intake.ensure_gitignore(root, intake.INBOX_IGNORE)
     filtered = bool(options.get("since") or options.get("until") or options.get("limit"))
     states = load_state(hub)
     known = {} if filtered or options.get("full") else states.get(str(src.resolve()), {})
@@ -281,7 +283,9 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False
             target = root / subfolder / intake._filename(SOURCE, item["external_id"])
             before = target.read_bytes() if target.is_file() else None
             fields = {"status": options.get("status", "open"), **item["fields"]}
-            if item["ambiguous"] and before is not None:
+            if options.get("status") == "done" and before is not None:
+                state = "変更なし"   # 過去分で既存の新着や編集を上書きしない
+            elif item["ambiguous"] and before is not None:
                 state = "保留"   # 同じ時刻・書き手の投稿は取り違えるおそれがあるので書き換えない
             elif dry_run:
                 state = "新規" if before is None else "既存"

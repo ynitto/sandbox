@@ -19,6 +19,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -71,6 +73,73 @@ def _atomic_write(path: Path, data: bytes) -> None:
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+# 情報インテークは共有する前の作業領域。チャネルを含めて全件を除外する。
+# Wiki は private/ を非共有領域とし、旧 Teams チャットの位置も保護する。
+INBOX_IGNORE = ("/*", "!/.gitignore")
+WIKI_IGNORE = ("/private/", "/sources/teams/teams_chat_*/", "/sources/teams/teams_chat/")
+MIXED_VAULT_IGNORE = ("/agent/",)
+MIXED_HUB_IGNORE = ("/intake-old/", "/intake-restored/", "/.goalie/", "/.copilot-jobs/")
+
+
+def private_chat(source: str, channel: str) -> bool:
+    return source.casefold() == "teams" and channel.casefold().startswith(("teams/chat/", "chat/"))
+
+
+def gitignore_content(root: Path, rules: tuple[str, ...]) -> tuple[Path, bytes, bytes]:
+    """手書きを保持し、管理ブロックを一度だけ末尾に加える。"""
+    path = Path(root) / ".gitignore"
+    if path.is_symlink():
+        raise ValueError("Git 除外の .gitignore がリンクです")
+    original = path.read_bytes() if path.exists() else b""
+    block = ("# Goalie: private intake (do not commit)\n" + "\n".join(rules) + "\n").encode("utf-8")
+    # CRLF の既存ルールも認識する。
+    normalized = original.replace(b"\r\n", b"\n")
+    if block in normalized:
+        return path, original, original
+    return path, original, original + (b"\n" if original and not original.endswith(b"\n") else b"") + block
+
+
+def ensure_gitignore(root: Path, rules: tuple[str, ...]) -> None:
+    path, before, after = gitignore_content(root, rules)
+    if before != after:
+        _atomic_write(path, after)
+
+
+def git_for(root: Path) -> str | None:
+    parent = root.resolve()
+    if not any((folder / ".git").is_file() or (folder / ".git/HEAD").is_file()
+               for folder in (parent, *parent.parents)):
+        return None  # 現在 Git 管理外
+    git = shutil.which("git")
+    if not git:
+        raise ValueError("非共有データの Git 除外を確認できません。Git を利用可能にしてください")
+    return git
+
+
+def tracked_ignored(root: Path) -> bool:
+    """Git から除外されていても索引上で追跡中のファイルがあるか（名前は出さない）。"""
+    git = git_for(root)
+    if not git or not root.is_dir():
+        return False
+    result = subprocess.run([git, "-C", str(root), "ls-files", "-z", "-ci", "--exclude-standard", "--", "."],
+                            capture_output=True, check=False)
+    if result.returncode != 0:
+        raise ValueError("Git の既存追跡を確認できません")
+    return bool(result.stdout)
+
+
+def verify_private_git_path(path: Path) -> None:
+    """既存追跡・再包含・別の Git リポジトリなどを検知。Git 履歴や索引は変更しない。"""
+    parent = path.parent.resolve()
+    git = git_for(parent)
+    if not git:
+        return  # 今は Git 管理外。今後のため ignore は既に用意している。
+    result = subprocess.run([git, "-C", str(parent), "check-ignore", "-q", "--", path.name],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    if result.returncode != 0:
+        raise ValueError("非共有データの保存先が Git で除外されていません（既存追跡・再包含も確認してください）")
 
 
 def write_root(hub: Path, root: Path | str) -> Path:
@@ -296,6 +365,8 @@ def write_item(root: Path, subfolder: str, *, source: str, external_id: str, tit
         elif value:
             meta[key] = str(value)
     meta = {key: " ".join(str(value).splitlines()) for key, value in meta.items()}
+    ensure_gitignore(Path(root), INBOX_IGNORE)
+    verify_private_git_path(path)
     existing = _read(path) if path.is_file() else None
     old, old_body = parse_frontmatter(existing[0]) if existing is not None else ({}, None)
     # Windows のエディタが改行を CRLF にしても同じ本文とみなす（書き直すと LF に戻る）。
@@ -390,6 +461,8 @@ def delete_item(root: Path, subfolder: str, *, source: str, external_id: str, ob
         raise ValueError("source と external_id を指定してください")
     folder = _subfolder(Path(root), subfolder)
     path = folder / _filename(source, external_id)
+    ensure_gitignore(Path(root), INBOX_IGNORE)
+    verify_private_git_path(path)
     existing = _read(path) if path.is_file() else None
     old, old_body = parse_frontmatter(existing[0]) if existing is not None else ({}, None)
     keep = ("thread_id", "channel", "author", "posted_at", "url")

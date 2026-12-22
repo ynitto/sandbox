@@ -659,6 +659,60 @@ python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Tea
 - `--status open`（既定）の項目はフィードに出ます。書いた時刻が更新日時になるため、フィードの初回でも新着として出ます。試すときは `--limit`（新しいスレッドから N 件）や `--since` / `--until` で絞ります。大量の過去分を保管だけしたいときは `--status done` にすると、フィードと印付けには出ず、原文の保管には写ります。
 - 生データのフォルダと goalie の inbox が重なる場合は止めます。生データの形式のファイルが goalie の inbox にあっても、読み手は項目として読みません。
 
+#### 過去分の一括保管と Git 同期の区分
+
+既存のアーカイブ・資料を変換せず保存する場合は、ウィザード起動時の「過去資料を Wiki にインポートする」を選びます。
+コピー元、コピー先（sources/ からの相対フォルダ）、共有／非共有を入力し、件数を確認して実行します。
+CLI なら次のように指定します（`--dry-run` を外すとコピー）。
+
+```powershell
+goalie intake import --dir C:/work/hub --src C:/archive/teams --dest history/teams --visibility private --dry-run
+```
+
+非共有なら `llm-wiki/private/sources/history/teams/`、共有なら `llm-wiki/sources/history/teams/` です。
+インテークを経由せず、モデル・フィードに流さず、ファイルをそのままコピーします。
+隠しファイルはコピーせず、同名同内容はスキップ、異なる内容は上書きしません。識別できる Teams チャットは共有を拒否します。
+
+過去の Teams 書き出しを投稿単位へ正規化して保管する必要がある場合は、（現在の生データとは別のフォルダから）
+`python teams_adapter.py --dir <ハブ> --src <過去のフォルダ> --status done --dry-run` で確認し、
+`--dry-run` を外します。過去分はフィードの新着対象にならず、既存の写しも上書きしません。
+次の原文保管のバッチで、通常の取り込みと同じ許可リスト・振り分け規則を使います。
+
+情報インテークはチャネルも含めて **全件 Git 除外**。アーカイブ時のみ共有用と非共有用へ分けます。
+
+| 保存先 | Git |
+| --- | --- |
+| `<情報インテークのルート>/` | 全件除外 |
+| `llm-wiki/sources/<source>/<チャンネル>/<年月>/` | 共有用 |
+| `llm-wiki/private/sources/<source>/<チャンネル>/<年月>/` | 非共有用 |
+
+共有対象はウィザードの確認画面 19「Git共有する原文」で設定できます。画面 20「原文保管するソース」で Teams・メール以外の
+共通形式のソースも指定できます。画面 9 の原文保管許可リストは別で、そこに入っていないチャンネルはそもそも保管しません。
+既定の共有設定は `teams:*`（Teams のチャネルのみ、DM・グループチャットは常に非共有）。
+共有パターンに合わない原文は非共有です。例:
+
+```json
+{
+  "intake": {
+    "source": ["teams", "mail", "slack"],
+    "allow": ["teams/開発/general", "teams/chat/同僚", "mail/inbox", "slack/project"],
+    "archive_shared": ["teams:teams/開発/*", "slack:slack/project"]
+  }
+}
+```
+
+`archive_shared` は `source:channel` の glob パターン（`*` など）で、空の配列は全件非共有です。
+Teams チャットは広いパターンに一致しても非共有です。既存ノートの振り分けを変更すると更新を止めるので、
+共有可能性・Git の索引と履歴を確認し、既存ノートを正しいフォルダへ移してから再実行してください。
+
+ウィザードと取り込み・原文保管は、それぞれのルートの `.gitignore` に除外規則を追記します。
+Git で非共有のファイルが追跡中・再包含されている場合は書き込みを止めます。
+ウィザードは混在する Vault の `agent/` とハブの `.goalie/`、`.copilot-jobs/`、`intake-old/`、
+`intake-restored/` も除外します。Git の索引・履歴そのものは変更しません。
+原文に由来する知識も非共有にする場合は、Wiki の `private/` を独立した知識ルートとして使い、
+非共有原文から共有側の要約や Wiki を生成しないでください。元の書き出し・成果物の同期も別途確認してください。
+Git の強制追加や他の同期サービスによるコピーは防げません。共有先は組織で許可済みの Git に限ります。
+
 #### メールのアダプタ
 
 `mail_adapter.py` は、Outlook のメールを 1 通 1 ファイルのプレーンテキストにして置いたフォルダを読み、共通形式の項目にして goalie の inbox に書きます。モデルは使いません。
@@ -700,7 +754,7 @@ python C:\tools\goalie\intake_adapters.py --dir C:\work\hub --teams=C:\Users\you
 #### 原文をナレッジに写す
 
 `intake_archive.py` は、許可したチャンネルの原文を Vault の Wiki の `sources/` にスレッドごとに写します。モデルは使いません。
-要点の抽出や概念ページ化は、必要なときに wiki-use の取り込みで `sources/` から行います。
+要点の抽出や概念ページ化は必要なときに wiki-use で行います。非共有原文は `private/` の知識ルート内だけで扱います。
 
 ```sh
 python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow teams/general --dry-run
@@ -708,7 +762,7 @@ python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki 
 ```
 
 - `--allow` に挙げたチャンネル（frontmatter の `channel`、無ければ情報インテークのルートからのフォルダ）だけを写します。指定が無ければ何もしません。対象外の項目は本文もログも残しません。`--source` の既定は `teams` です。
-- 1 スレッド 1 ノートで、置き場所は `sources/<source>/<チャンネル>/<親投稿の年月>/` です。スレッドは frontmatter の `thread_id`（無ければ投稿 1 件ごと）でまとめ、翌月の返信も同じノートを更新します。
+- 1 スレッド 1 ノートで、共有先は `sources/<source>/<チャンネル>/<親投稿の年月>/`、非共有先は `private/sources/<source>/<チャンネル>/<親投稿の年月>/` です。スレッドは frontmatter の `thread_id`（無ければ投稿 1 件ごと）でまとめ、翌月の返信も同じノートを更新します。
 - 同じ内容なら書き換えません。本文が変わった投稿は差し替え、`status: removed` の投稿は本文を除いて「削除された投稿」とだけ残します。入力に無いだけの投稿は消しません。削除した投稿は `hub/.goalie/knowledge-archive.json` に記録し、古い写しが戻っても本文を戻しません。
 - 題と要約は原文から作らず、チャンネル・日付・件数だけにします。添付は写しません。出典の URL は frontmatter の `sources` に入れます。
 - Wiki が情報インテークのルートと重なる場所や、OneDrive の中にある場合は止めます。

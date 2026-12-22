@@ -83,7 +83,7 @@ def main(argv, dispatch):
     actions = {
         "goal": {"init": "init", "show": "status", "tick": "tick", "act": "act", "review": "review"},
         "intake": {"event": "event", "harvest": "harvest", "list": None,
-                   "check": None, "write": None, "delete": None},
+                   "check": None, "write": None, "delete": None, "import": None},
         "system": {key: key for key in sorted(SYSTEM)},
     }[domain]
     if usage(domain, actions, arguments):
@@ -96,6 +96,9 @@ def main(argv, dispatch):
         return fail(domain, f"unknown action: {action}")
     if actions[action]:
         return dispatch([actions[action], *path, *rest], f"{domain} {action}")
+    if action == "import":
+        import intake_import
+        return intake_import.main([*path, *rest])
     import intake
 
     return intake.main([*path, action, *rest], prog="goalie intake")
