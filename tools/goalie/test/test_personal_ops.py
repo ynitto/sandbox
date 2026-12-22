@@ -66,6 +66,7 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertEqual(code, 0, output)
             self.assertIn("正常 不可視指示", output)
             self.assertIn("正常 outbox秘密情報", output)
+            self.assertIn("正常 作法フック", output)
             prompt = self.hub / "copilot-automation-prompt.txt"
             prompt.write_text("古いプロンプト", encoding="utf-8")
             (self.box / runner.ENGINE_LEDGER).write_text('{"invalid": {}}', encoding="utf-8")
@@ -75,6 +76,16 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertEqual(code, 1)
             for label in ("Dagu・change-watch 設定", "Copilot プロンプト鮮度", "Kiro クレジット台帳"):
                 self.assertIn(f"異常 {label}", output)
+        import zipfile
+        archive = self.root / "hook-settings.zip"
+        code, output = self.cli("system", "backup", "--dir", self.hub, "--output", archive)
+        self.assertEqual(code, 0, output)
+        with zipfile.ZipFile(archive) as bundle:
+            files = bundle.namelist()
+            self.assertTrue(any(name.endswith("profile.json") for name in files), files)
+            self.assertTrue(any(name.endswith("hooks.json") for name in files), files)
+            manifests = [name for name in files if name.endswith("plugin.json")]
+            self.assertTrue(any(json.loads(bundle.read(name)).get("name") == "goalie" for name in manifests), files)
         code, output = self.cli("system", "e2e", "--dir", self.hub)
         self.assertEqual(code, 0, output)
         self.assertIn("合成 E2E 合格", output)

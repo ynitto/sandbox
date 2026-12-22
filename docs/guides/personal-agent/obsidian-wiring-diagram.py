@@ -25,7 +25,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1360
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-23T07:39:00+09:00'
+MODIFIED = '2026-12-23T07:53:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
@@ -46,7 +46,7 @@ BOX_SIZES = {
  'work': (160, 70), 'policy': (165, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
- 'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'hookpack': (290, 82),
+ 'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
 }
 
 # id: (parent, 名前, 補足, x, y, kind)
@@ -69,16 +69,16 @@ BOXES = {
  'work': ('goalie', 'work', '', 1460, 289, 'program'),
  'intake': ('goalie', 'intake', '', 670, 680, 'program'),
  'job': ('goalie', 'job', '', 1430, 670, 'program'),
- 'policy': ('goalie', 'policy', '', 1515, 875, 'program'),
+ 'policy': ('goalie', 'policy', '権限・作法', 1515, 875, 'program'),
  'ledger': ('hub', '.goalie/', '', 1050, 1133, 'storage'),
  'teams': ('ms365', 'Teams', '', 1855, 140, 'program'),
  'automate': ('ms365', 'Power Automate', '', 1855, 245, 'program'),
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
  'change-watch': ('connectors', 'change-watch', '', 1855, 527, 'program'),
- 'copilot': ('connectors', 'GitHub Copilot', '定期実行／作業先', 1855, 855, 'program'),
+ 'copilot': ('connectors', 'Copilot 定期実行', '受付・振り分け', 1855, 855, 'program'),
  'policy-file': ('hub', 'policy.json', '権限・実行方針', 1565, 1133, 'storage'),
  'jobs': ('hub', '.copilot-jobs/', '', 1410, 1133, 'storage'),
- 'hookpack': ('connectors', 'hookpack', '作法の確認・記録', 1855, 1000, 'program'),
+ 'session': ('connectors', 'Copilot 作業先', 'ハブ／各フォルダ', 1855, 1000, 'program'),
  'skills': ('connectors', 'スキル', 'ナレッジ・業務・補助', 1855, 1150, 'program'),
 }
 
@@ -111,11 +111,13 @@ EDGES = [
  ('automate-sync','automate','sync','file','同期',[(2135,315),(2135,416)],(2135,366),True),
  ('sync-cw','sync','change-watch','file','依頼 JSON',[(2000,488),(2000,527)],(2000,504),False),
  ('cw-job','change-watch','job','call','run',[(2000,599),(2000,687),(1690,687)],(1814,667),False),
- ('copilot-job','copilot','job','call','next / done / finish',[(2000,855),(2000,732),(1690,732)],(1830,762),False),
- ('copilot-policy','copilot','policy','call','hook\n許可・拒否',[(1855,910),(1680,910)],(1768,870),False),
- ('copilot-hookpack','copilot','hookpack','call','',[(1950,937),(1950,1000)],None,False),
- ('copilot-skills','copilot','skills','call','',[(2145,912),(2165,912),(2165,1191),(2145,1191)],None,False),
+ ('copilot-job','copilot','job','call','next / route / dispatched',[(2000,855),(2000,732),(1690,732)],(1830,732),False),
+ ('copilot-policy','copilot','policy','call','hook',[(1855,910),(1680,910)],(1768,870),False),
+ ('copilot-session','copilot','session','call','',[(1950,937),(1950,1000)],None,False),
+ ('session-skills','session','skills','call','',[(2000,1082),(2000,1150)],None,False),
+ ('session-job','session','job','call','start / finish',[(2145,1025),(2165,1025),(2165,710),(1690,710)],(2095,766),False),
  ('skills-wiki','skills','wiki','file','ltm / wiki',[(2000,1232),(2000,1270),(300,1270),(300,1195)],(1040,1250),True),
+ ('session-policy','session','policy','call','hook',[(1855,1040),(1760,1040),(1760,935),(1680,935)],(1790,985),False),
  ('policy-running','jobs','policy','file','実行中の依頼',[(1500,1133),(1500,1015),(1540,1015),(1540,945)],(1568,1015),False),
  ('policy-config-read','policy-file','policy','file','',[(1640,1133),(1640,945)],None,False),
  ('job-storage','job','jobs','file','',[(1435,764),(1435,1133)],None,True),

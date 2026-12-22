@@ -13,7 +13,7 @@
         <mxCell id="band0" value="（1）提案の判定 — ideas で承認 → vault 段が取り込む → 採否台帳 → cycle 段が登録 → vault 段がノートへ写す" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="260" width="3470" height="1058" as="geometry" />
         </mxCell>
-        <mxCell id="band1" value="（2）依頼・相談（通常レーン） — 受け箱に登録 → Copilot 定期実行が取得 → フォルダ作業 → job finish → goalie が返信を追記" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
+        <mxCell id="band1" value="（2）依頼・相談（通常レーン） — 受け箱に登録 → Copilot 定期実行が取得 → 別セッション作業 → job finish → goalie が返信を追記" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="1336" width="3470" height="1328" as="geometry" />
         </mxCell>
         <mxCell id="band2" value="（3）高速レーン — スレッドの短い相談だけ Kiro CLI へ。条件を満たさない・Kiro が使えないときは通常レーン（2）へ戻る" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
@@ -304,7 +304,7 @@
         <mxCell id="b22" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;pending に job" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
           <mxGeometry x="55" y="1533" width="250" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b23" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;定期実行・依頼取得&lt;br&gt;（15分CRON）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-C">
+        <mxCell id="b23" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;定期実行・振り分け&lt;br&gt;（15分CRON）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-C">
           <mxGeometry x="60" y="1623" width="260" height="162" as="geometry" />
         </mxCell>
         <mxCell id="b24" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;next（依頼を取得）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
@@ -313,7 +313,7 @@
         <mxCell id="b25" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;dispatched に移す" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
           <mxGeometry x="55" y="1713" width="250" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b26" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;フォルダ作業&lt;br&gt;（Vaultには書かない）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-C">
+        <mxCell id="b26" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;別セッションで作業&lt;br&gt;（ハブ／各フォルダ）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-C">
           <mxGeometry x="60" y="1893" width="260" height="162" as="geometry" />
         </mxCell>
         <mxCell id="b27" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;finish（報告を記録）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
@@ -1498,7 +1498,7 @@
             <mxPoint x="1285" y="11315" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="v0" value="呼ぶ: 起動" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0.5;entryY=0;entryDx=0;entryDy=0;exitX=0.5;exitY=1;exitDx=0;exitDy=0;" edge="1" parent="1" target="b26" source="b23">
+        <mxCell id="v0" value="呼ぶ: 別セッション起動" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=0.5;entryY=0;entryDx=0;entryDy=0;exitX=0.5;exitY=1;exitDx=0;exitDy=0;" edge="1" parent="1" target="b26" source="b23">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="2560" y="1925" as="sourcePoint" />
             <mxPoint x="2560" y="2033" as="targetPoint" />

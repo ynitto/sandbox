@@ -145,6 +145,17 @@ class WikiSearchGraphTests(unittest.TestCase):
             self.assertNotIn("gone.md", out)    # 消したページは出さない
             self.assertNotIn("index.md", out)   # ページでないものは出さない
 
+    def test_no_graph_does_not_invoke_graphify(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self._wiki(root)
+            buf = io.StringIO()
+            with mock.patch.object(wq.shutil, "which", return_value="/usr/bin/graphify"), \
+                    mock.patch.object(wq.subprocess, "run") as run, contextlib.redirect_stdout(buf):
+                wq.cmd_search(Namespace(keyword="自己注意", json=False, suggest=False, no_graph=True), root)
+            run.assert_not_called()
+            self.assertIn("Transformer", buf.getvalue())
+
     def test_graph_only_hits_replace_neighbors(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

@@ -71,8 +71,10 @@ class DispatchTest(Base):
             with self.subTest(target=target):
                 if target is None:
                     job_id = self.submit_plain(request)
-                    text = self.next()
-                    completion = "done"
+                    routing, text = self.next().split("--- 渡す依頼 ---\n", 1)
+                    self.assertIn(f"ローカルフォルダ {self.hub}", routing)
+                    self.assertNotIn("persona-use", routing)
+                    completion = "finish"
                 else:
                     job_id = self.submit(target, request)
                     text = self.next().split("--- 渡す依頼 ---\n", 1)[1]
@@ -234,6 +236,7 @@ class DispatchTest(Base):
         plain = self.submit_plain("ハブで処理する")
         self.assertIn(first, self.next())
         self.assertEqual(self.handed(first), "なし\n")
+        self.assertEqual(call("start", "--dir", str(self.hub), "--id", first)[0], 0)
         self.assertEqual(self.finish(first), 0)
         self.assertIn(plain, self.next())
 
@@ -261,12 +264,123 @@ class DispatchTest(Base):
         self.assertIn(f"依頼 {b1}", self.next())
         self.assertIn("登録されていません", self.result(a1))
 
-    def test_plain_jobs_still_run_here(self):
+    def test_plain_jobs_launch_a_separate_worker_and_share_the_hub_slot(self):
         plain = self.submit_plain("このフォルダで作業して")
+        same = self.submit(self.hub, "ハブに明示的に振る")
         a1 = self.submit(self.a, "振る")
         text = self.next()
-        self.assertIn(f"依頼 {plain} です。下の「依頼」を、このフォルダを作業場所として実行します", text)
+        dispatch, worker = text.split("--- 渡す依頼 ---\n", 1)
+        self.assertIn(f"依頼 {plain} は、このセッションでは実行しません。ローカルフォルダ {self.hub}", dispatch)
+        self.assertIn("別のエージェントセッション", dispatch)
+        self.assertIn("dispatched --dir", dispatch)
+        self.assertNotIn("persona-use", dispatch)
+        self.assertIn("persona-use", worker)
+        self.assertIn("finish --dir", worker)
         self.assertNotIn(a1, text)
+        self.assertIn(a1, self.handed(plain))
+        self.assertEqual(self.handed(a1), "なし\n")
+        self.assertTrue((self.box / "pending" / f"{same}.md").exists())
+        self.assertEqual(call("start", "--dir", str(self.hub), "--id", plain)[0], 0)
+        self.assertEqual(self.finish(plain), 0)
+        self.assertIn(same, self.next())
+
+    def test_custom_queue_launches_the_actual_hub_folder(self):
+        box = Path(self.tmp.name) / "queue"
+        flags = ("--dir", str(self.hub), "--box", str(box))
+        code, out, err = call("run", *flags, "--prompt", "x", "--no-wait")
+        self.assertEqual(code, 0, err)
+        ident = out.strip()
+        self.assertIn(f"ローカルフォルダ {self.hub}", call("next", *flags)[1])
+        self.assertEqual(job.job_meta(box, "running", ident)["handoff_target"], str(self.hub))
+        self.assertEqual(call("dispatched", *flags, "--id", ident)[0], 0)
+        self.assertEqual(call("start", *flags, "--id", ident)[0], 0)
+        self.assertEqual(call("finish", *flags, "--id", ident, "--status", "ok", "--note", "ok")[0], 0)
+
+    def test_explicit_hub_required_directive_fails_before_worker_launch(self):
+        ident = self.submit(self.hub, "必須の指示")
+        path = self.box / "pending" / f"{ident}.md"
+        meta, body = job.split_meta(path.read_text(encoding="utf-8"))
+        meta["tool_directives"] = [{"required": True}]
+        path.write_text(job.meta_line(meta) + body, encoding="utf-8")
+        (self.box / "pending" / path.name).replace(self.box / "running" / path.name)
+        # Tool validation is tested separately. This checks safe handling of already validated directives.
+        with patch("tool_directives.verify", return_value=("failed", "証拠を紐付けられません", [])):
+            self.assertEqual(job.job_text(self.box, ident, "<CMD>", 0, 0, "python"), "なし\n")
+        self.assertIn("status: failed", self.result(ident))
+        self.assertFalse((self.box / "running" / path.name).exists())
+
+    def test_hub_required_directive_requires_confirmed_actual_session_binding(self):
+        state = Path(self.tmp.name).resolve() / "hook-state"
+        state.mkdir()
+        (state / "profile.json").write_text("{}", encoding="utf-8")
+        config = job.load_targets(self.box)
+        config["discipline"] = {"state_dir": str(state)}
+        job.save_targets(self.box, config)
+        ident = self.submit(self.hub, "必須の指示")
+        path = self.box / "pending" / f"{ident}.md"
+        meta, body = job.split_meta(path.read_text(encoding="utf-8"))
+        meta["tool_directives"] = [{"required": True, "kind": "skill", "name": "test", "dry_run": False}]
+        path.write_text(job.meta_line(meta) + body, encoding="utf-8")
+        path.replace(self.box / "running" / path.name)
+        prompt = job.job_text(self.box, ident, "<CMD>", 0, 0, "python")
+        self.assertIn(f"WORKER_READY {ident}", prompt)
+        flags = ("--dir", str(self.hub), "--id", ident)
+        self.assertEqual(call("start", *flags)[:2], (0, f"WORKER_STARTED {ident}\n"))
+        # The worker may start before the scheduler acknowledges.
+        self.handed(ident)
+        self.assertEqual(call("start", *flags, "--confirm")[0], job.EXIT_USAGE)
+        self.assertEqual(call("finish", *flags, "--status", "ok")[0], job.EXIT_USAGE)
+        current = job.job_meta(self.box, "dispatched", ident)
+        mark, ledgers = job.own_mark(self.box, ident, current)
+        self.assertTrue(json.loads(mark.read_text(encoding="utf-8"))["explicit_bind"])
+        sid = "synthetic-worker"
+        binding = state / "discipline" / "bindings" / job.folder_key(self.hub) / f"{ident}.1.json"
+        binding.parent.mkdir(parents=True)
+        binding.write_text(json.dumps({"job_id": ident, "attempt": 1, "session": sid}), encoding="utf-8")
+        ledgers.mkdir(parents=True)
+        # A ledger for a different session must not satisfy proof.
+        (ledgers / "other.json").write_text(json.dumps({"job_id": ident, "attempt": 1,
+            "session": "other", "explicit_bind": True}), encoding="utf-8")
+        self.assertEqual(call("start", *flags, "--confirm")[0], job.EXIT_USAGE)
+        (ledgers / f"{sid}.json").write_text(json.dumps({"job_id": ident, "attempt": 1,
+            "session": sid, "explicit_bind": True}), encoding="utf-8")
+        self.assertEqual(call("start", *flags, "--confirm")[:2], (0, f"WORKER_READY {ident}\n"))
+        self.assertTrue(job.job_meta(self.box, "dispatched", ident)["worker_ready"])
+        # Required-tool retry is intentional and must clear the old handoff/start state.
+        with patch("tool_directives.verify", return_value=("failed", "no proof", ["test"])):
+            self.assertEqual(call("finish", *flags, "--status", "ok")[0], 0)
+        retry = job.job_meta(self.box, "pending", ident)
+        self.assertEqual(retry["attempt"], 2)
+        for key in ("handoff_issued", "handoff_target", "worker_started", "worker_ready", "hub_worker"):
+            self.assertNotIn(key, retry)
+        self.assertFalse(mark.exists())
+
+    def test_hub_worker_report_preserves_structured_answer(self):
+        ident = self.submit_plain("JSON を最後の行に書く")
+        text = self.next()
+        self.assertIn("--report-file", text)
+        self.handed(ident)
+        self.assertEqual(call("start", "--dir", str(self.hub), "--id", ident)[:2],
+                         (0, f"WORKER_STARTED {ident}\n"))
+        self.assertEqual(call("start", "--dir", str(self.hub), "--id", ident)[0], job.EXIT_USAGE)
+        path = self.box / "tmp" / f"{ident}.report.md"
+        answer = '{"proposals":[]}'
+        path.write_text(answer, encoding="utf-8")
+        flags = ("--dir", str(self.hub), "--id", ident, "--status", "ok", "--report-file", str(path))
+        self.assertEqual(call("finish", *flags)[0], 0)
+        self.assertEqual(job.parse_result(self.result(ident)), ("ok", answer))
+        self.assertFalse(path.exists())
+        self.assertEqual(call("finish", *flags)[0], 0)
+        self.assertEqual(job.parse_result(self.result(ident)), ("ok", answer))
+
+    def test_unacknowledged_launch_is_not_reissued(self):
+        first = self.submit_plain("一つ目")
+        second = self.submit_plain("二つ目")
+        self.assertIn(first, self.next())
+        old = time.time() - job.JOB_STALE - 10
+        os.utime(self.box / "running" / f"{first}.md", (old, old))
+        self.assertIn(second, self.next())
+        self.assertIn("起動結果が不明", self.result(first))
 
     def test_status_shows_targets(self):
         a1 = self.submit(self.a, "x")

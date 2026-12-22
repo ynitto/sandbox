@@ -1,5 +1,7 @@
 # DRAGON モデルをパーソナルエージェント／goalie に取り込む設計
 
+> 2026-12-23 更新: 権限判定と作法確認の失敗時の扱いは引き続き分離するが、Goalie 内の単一の Copilot フック入口に統合する。現行の設定は[ドメイン別CLI設計](2026-12-22-goalie-domain-cli.md)を参照。
+
 > 作成 2026-12-14 ／ 状態：設計案（実装は本書の範囲外。コードは変更しない）
 > 前提資料: [パーソナルエージェント](../guides/personal-agent/README.md)、[goalie README](../../tools/goalie/README.md)、[情報インテークと Discovery の接続案](./2026-12-09-information-intake-discovery-design.md)、[Copilot / Kiro 使い分け設計](./2026-12-09-engine-allocation-design.md)、[フックでナレッジ系スキルとステートマシンを使わせる設計](./2026-12-10-hooks-knowledge-statemachine-design.md)
 > 出典: Qiita『プロンプトを毎回書くのをやめて、AIの仕事を「設計」してみた』（https://qiita.com/himorish/items/36dd54a38e006baea2fc）。本書の作成時は記事本文を取得できなかったため、依頼者の要約（6 段の名前、26 処理中 AI 担当 3 つ、書き込みはすべてプログラム、承認カード、別プロセス分離、承認内容ハッシュ照合、自己改善ループ、「承認なし実行モードを作らない」）を前提にしている。記事の 26 処理の内訳には踏み込まず、段単位で対応を取る。

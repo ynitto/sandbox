@@ -527,11 +527,14 @@ class Pilot:
         return any((self.box / state / f"{box_id}.md").exists() for state in (*runner.STATES, "pending"))
 
     def _stale_running(self, box_id):
-        try:
-            started = (self.box / "running" / f"{box_id}.md").stat().st_mtime
-        except FileNotFoundError:
-            return False
-        return self.now.timestamp() - started >= runner.JOB_STALE
+        # 作業先がハブ自身でも、起動後は dispatched にいる。結果不明を失敗とみなして再試行しない。
+        for state in ("running", "dispatched"):
+            try:
+                started = (self.box / state / f"{box_id}.md").stat().st_mtime
+            except FileNotFoundError:
+                continue
+            return self.now.timestamp() - started >= runner.JOB_STALE
+        return False
 
     def _hand_over(self, ledger, entry, prompt, label, stage):
         """Record, submit, then clear `sending`. The fixed ID makes an interrupted pass repeatable."""

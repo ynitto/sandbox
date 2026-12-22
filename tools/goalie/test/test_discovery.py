@@ -1091,6 +1091,8 @@ class DiscoveryActTests(unittest.TestCase):
         for command, allowed in (
             (f'python "{goalie_script}" job next {args}', True),
             (done, True),
+            (f'python "{goalie_script}" job dispatched {args} --id {job_id} --until 0 --chunk 0 --python python --stale 7200', True),
+            (f'python "{goalie_script}" job finish {args} --id {job_id} --status ok', True),
             (done + ' --artifact "outbox/final report.txt" --artifact notes/summary.md', True),
             (done + ' --artifact ../outside.txt', False),
             (done + ' --artifact', False),

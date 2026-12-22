@@ -31,16 +31,13 @@ CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
-    "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
+    "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
     "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "intake_cleanup.py", "intake_import.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
-HOOKPACK = REPO / "tools/hookpack"
-HOOKPACK_FILES = ("runtime/hook_dispatch.py", "packs/discipline.pack.json", "packs/discipline.rules.json")
-DISCIPLINE_PLUGIN = "hookpack-discipline"
-DISCIPLINE_EVENTS = {"sessionStart": "start", "preToolUse": "pre", "postToolUse": "post"}
+DISCIPLINE_PLUGIN = "goalie"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
 PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
@@ -252,6 +249,36 @@ def copy_missing(source: Path, destination: Path) -> bool:
             destination.unlink(missing_ok=True)
             raise
     return True
+
+
+# The previous shipped persona reader batch-applies pending observations. The
+# hub worker needs the new read-only option. Update only the known unchanged
+# release; preserve customised or older installations and report the difference.
+PERSONA_LEGACY_READER = "aa2c13e0c48b4848f482b51e9548ae3fbe8b4d2683e994735e06006a27b64357"
+WIKI_LEGACY_READER = "a733329208b6f2552d243c0fa771f692ffef76277155644d381838dc9620217f"
+
+
+def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: bytes, legacy_digest: str) -> str:
+    if not source.is_file() or flag not in source.read_bytes():
+        return "済"
+    if destination.is_symlink():
+        return "要確認"
+    if not destination.is_file():
+        return "未設定"
+    content = destination.read_bytes()
+    if flag in content:
+        return "済"
+    digest = hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
+    if digest != legacy_digest:
+        return "要確認"
+    if preview:
+        return "未設定"
+    replace_copy(source, destination)
+    return "更新済"
+
+
+def upgrade_persona_reader(source: Path, destination: Path, preview: bool) -> str:
+    return upgrade_safe_reader(source, destination, preview, b"--read-only", PERSONA_LEGACY_READER)
 
 
 def same_bytes(source: Path, destination: Path) -> bool:
@@ -484,34 +511,11 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
     return json_text(config)
 
 
-def discipline_hooks(python: Path, hook: Path, state: Path) -> dict:
-    """Copilot アプリのプラグインに置く hooks.json（作法フック）。"""
-    hooks = {}
-    for event, entry in DISCIPLINE_EVENTS.items():
-        args = f'"{hook}" {entry} --client copilot --state "{state}"'
-        hooks[event] = [{"type": "command", "bash": f'"{python}" {args}',
-                         "powershell": f'& "{python}" {args}', "timeoutSec": 5}]
-    return {"version": 1, "hooks": hooks}
-
-
 def discipline_files(python: Path, hook: Path, state: Path) -> dict[Path, str]:
-    """Copilot アプリのマーケットプレイスに置く作法フックのプラグイン一式。"""
-    marketplace = state / "plugin-marketplace"
-    plugin = marketplace / "plugins" / DISCIPLINE_PLUGIN
-    return {
-        plugin / "hooks.json": json_text(discipline_hooks(python, hook, state)),
-        plugin / "plugin.json": json_text({
-            "name": DISCIPLINE_PLUGIN, "version": "1.0.0", "hooks": "hooks.json",
-            "description": "ナレッジとステートマシンの作法を確かめるフック"}),
-        marketplace / ".github/plugin/marketplace.json": json_text({
-            "name": "hookpack", "owner": {"name": "hookpack"},
-            "plugins": [{"name": DISCIPLINE_PLUGIN, "source": f"./plugins/{DISCIPLINE_PLUGIN}", "strict": False}]}),
-    }
-
-
-def discipline_install_dir(root: Path) -> Path:
-    """作法フックの置き場所。goalie と同じくルート配下に置く。"""
-    return root / "tools/hookpack"
+    """Goalie の単一 Copilot プラグイン一式。system hooks と共通の生成器。"""
+    import goalie
+    return {path: json_text(data) for path, data in
+            goalie.hook_plugin_files(python, hook, state, state / "plugin-marketplace").items()}
 
 
 def discipline_profile(agent_home: Path) -> dict:
@@ -951,7 +955,7 @@ class Wizard:
                       f"{(self.hub / GOALIE_CONFIG).as_posix()} の today_pilot.enabled を false にします。")
             for root, hook in self.existing_goalie_hooks():
                 print(f'  既存フック: {hook.as_posix()}（上書きしません）。実行を再開する前に内容を確認し、'
-                      f'必要なら system hooks --dir "{root.as_posix()}" で更新してください。')
+                      f'新しい統合プラグインを有効にする前にこのファイルの Goalie フックの登録を外します。')
             if self.dagu == self.dagu_dags and not self.read_only:
                 print(f"  Dagu が動いている場合、{item('dagu')} に置いた DAG はすぐに定期実行されます。")
             if not supports_proposal_sync(self.hub) and not self.make_workspace:
@@ -2147,6 +2151,20 @@ class Wizard:
             self.skill_directory(skills_dir)
             for name in skills:
                 ready = self.copy_skill(source / name, skills_dir / name) and ready
+            if agent.name == ".copilot":
+                for reader, flag, old_digest in (
+                    (Path("persona-use/scripts/load_persona.py"), b"--read-only", PERSONA_LEGACY_READER),
+                    (Path("wiki-use/scripts/wiki_query.py"), b"--no-graph", WIKI_LEGACY_READER),
+                ):
+                    status = upgrade_safe_reader(source / reader, skills_dir / reader, preview, flag, old_digest)
+                    if status == "更新済":
+                        self.note(f"{reader} の変更されていない旧版を安全な検索対応版へ更新しました。")
+                    elif status == "要確認":
+                        self.note(f"{skills_dir / reader} の {flag.decode()} 対応を確認してください。既存の変更は保持します。", alert=True)
+                        self.todo(f"{source / reader} と比較し、{flag.decode()} 対応版を導入する")
+                        registry_statuses.append("要確認")
+                    elif status == "未設定":
+                        ready = False
             registry_statuses.append(self.configure_skill_registry(agent / "skill-registry.json", defaults, preview))
         if "要確認" in registry_statuses:
             return "要確認"
@@ -2269,36 +2287,37 @@ class Wizard:
 
     @property
     def discipline_state(self) -> Path:
-        if self.windows:
-            return self.home / "AppData/Local/hookpack"
-        return self.home / ".local/state/hookpack"
-
-    @property
-    def discipline_install(self) -> Path:
-        return discipline_install_dir(self.root)
+        # 既存の明示設定を優先し、稼働中の台帳・job 印を移動しない。
+        data = read_object(self.box / "targets.json", {})
+        cfg = data.get("discipline", {})
+        if not isinstance(cfg, dict):
+            raise ValueError("targets.json の discipline はオブジェクトにしてください")
+        current = cfg.get("state_dir")
+        if current is not None:
+            if not isinstance(current, str) or not Path(current).is_absolute():
+                raise ValueError("discipline.state_dir は絶対パスを指定してください")
+            return Path(current)
+        base = self.home / ("AppData/Local" if self.windows else ".local/state")
+        state, old = base / "goalie", base / "hookpack"
+        return old if not (state / "profile.json").is_file() and (old / "profile.json").is_file() else state
 
     def discipline(self) -> str:
-        install = self.discipline_install
-        hook = install / "runtime/hook_dispatch.py"
+        hook = self.goalie_path
         state = self.discipline_state
         profile = state / "profile.json"
         marketplace = state / "plugin-marketplace"
         targets = self.box / "targets.json"
-        self.note(f"作法フック（ナレッジの検索・記録とステートマシンの回し方を確かめる）を {install.as_posix()} に置きます。")
+        self.note(f"goalie policy hook を権限・作法フックの共通入口にします ({hook.as_posix()})。")
         self.note(f"状態フォルダ {state.as_posix()}（台帳・job 印・プロファイル）。{targets.as_posix()} の discipline.state_dir に記録します。")
-        self.note("最初は quiet で動かし、止めずに台帳だけを残します。振った依頼の結果の末尾に「作業の記録」が付きます。")
+        self.note("既存の作法フックの状態フォルダ・プロファイルはそのまま再利用し、移動しません。")
+        self.note("作法の完了報告確認は最初は quiet で記録します。権限制御は別に判定します。")
         self.note(f"1 週間ほど結果の「作業の記録」を見てから、{profile.as_posix()} の packs.discipline.mode を active にすると、足りない完了報告を止めます。")
-        self.show_steps("作法フック", (
+        self.show_steps("Goalie フック", (
             f"Copilot アプリで Customize → Plugins → 歯車 → マーケットプレイスの追加から {marketplace.as_posix()} を足します。",
-            f"同じ画面で {DISCIPLINE_PLUGIN} を入れます。",
+            f"同じ画面で {DISCIPLINE_PLUGIN} を入れます（既存なら更新）。",
+            "旧 hookpack-discipline と別の Goalie フックを登録済みなら無効化し、統合した goalie を1つだけ有効にします。",
         ))
-        self.note("Copilot アプリでの開始時の注入、goalie のフックとの並び、セッションの識別は実機では未検証です。Kiro CLI には未対応です。")
-        missing = [relative for relative in HOOKPACK_FILES if not (install / relative).is_file()]
-        if missing:
-            require_sources(
-                "作法フック（hookpack）のコピー元", [HOOKPACK / relative for relative in missing],
-                f"tools/hookpack も含めて取得するか、同じファイルを {install.as_posix()} の同じ相対位置に置いてから再実行してください。",
-            )
+        self.note("Copilot アプリでの開始時の注入・セッションの識別は実機では未検証です。Kiro CLI には未対応です。")
         files = discipline_files(self.python, hook, state)
 
         def state_dir_of(data: dict):
@@ -2308,10 +2327,8 @@ class Wizard:
             return config.get("state_dir")
 
         def create():
-            for relative in missing:
-                target = install / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                copy_missing(HOOKPACK / relative, target)
+            if targets.is_symlink() or state.is_symlink() or profile.is_symlink():
+                raise ValueError("targets.json とフックの状態フォルダ・profile.json にリンクは使えません")
             state.mkdir(parents=True, exist_ok=True)
             if create_file(profile, json_text(discipline_profile(self.home / ".copilot"))):
                 self.note(f"プロファイルを作りました ({profile})。")
@@ -2321,23 +2338,21 @@ class Wizard:
             for path, content in files.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 statuses.append(self.generated_file(path, content))
-            if targets.is_symlink():
-                raise ValueError(f"targets.json は通常のファイルにしてください ({targets})")
             with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                 data = read_object(targets)
                 current = state_dir_of(data)
                 if current is None:
                     data["discipline"] = {**data.get("discipline", {}), "state_dir": str(state)}
                     self.runner.save_targets(self.box, data)
-                elif current != str(state):
-                    self.note(f"既存の discipline.state_dir ({current}) を保持しました。")
+                elif Path(current) != state:
+                    raise ValueError("discipline.state_dir が設定中に変更されたため再実行してください")
             return "差分確認" if "差分確認" in statuses else "済"
 
         current = state_dir_of(read_object(targets, {}))
-        ready = (all((install / relative).is_file() for relative in HOOKPACK_FILES) and profile.is_file()
-                 and current is not None and all(generated_matches(path, content) for path, content in files.items()))
+        ready = (hook.is_file() and profile.is_file() and current == str(state)
+                 and all(generated_matches(path, content) for path, content in files.items()))
         status = self.configured("discipline", str(state), ready, create)
-        self.todo(f"Copilot アプリに {marketplace.as_posix()} を足し、{DISCIPLINE_PLUGIN} を入れる")
+        self.todo(f"Copilot アプリに {marketplace.as_posix()} を足し、{DISCIPLINE_PLUGIN} を入れる（旧フックは無効化）")
         return status
 
     def connectivity(self) -> str:
@@ -2350,9 +2365,8 @@ class Wizard:
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
         self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
         for root, hook in self.existing_goalie_hooks():
-            self.note(f'既存フック {hook.as_posix()} は上書きしません。実行を再開する前に、既存ファイルを控え、'
-                      f'手編集がなければ {command} system hooks --dir "{root.as_posix()}" で更新します。'
-                      '手編集を残す場合は、system hooks --plugin <一時フォルダ> の生成物と比較し、policy hook を呼ぶ部分だけを反映します。')
+            self.note(f'既存フック {hook.as_posix()} は上書きしません。統合プラグインを有効にする前に控えを取り、'
+                      'Goalie のフック登録だけを外します（手編集した他のフックは残す）。')
         self.note(f'生成物との差分は {drift_command} system drift --dir "{self.hub}"、設定一式の控えは {command} system backup --dir "{self.hub}" で確認・作成します。')
         self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} system status-page --dir "{self.hub}" で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
         index_path = self.box / "routing-index.json"

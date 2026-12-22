@@ -23,7 +23,7 @@ def load(path):
 def catalog(box, targets, index):
     import runner
     items = []
-    rules = load(Path(__file__).resolve().parents[1] / "hookpack/packs/discipline.rules.json")
+    rules = load(Path(__file__).resolve().parent / "setup_assets/discipline/discipline.rules.json")
     for target, spec in targets.items():
         if not isinstance(spec, dict) or not spec.get("dir"):
             continue
@@ -240,9 +240,17 @@ def verify(box, job, meta, status, report, artifacts):
     attempt = meta.get("attempt", 1)
     ledgers = []
     if mark:
+        mark_data = load(mark[0])
         for path in mark[1].glob("*.json"):
             row = load(path)
             if row.get("job_id") == job and row.get("attempt", 1) == attempt:
+                if mark_data.get("explicit_bind"):
+                    import discipline
+                    state = runner.discipline_state(box)
+                    key = mark[1].name
+                    if (row.get("explicit_bind") is not True or state is None
+                            or not discipline.binding_matches(state, key, mark_data, row.get("session", ""))):
+                        continue
                 ledgers.append(row)
     files = {}
     for name in artifacts:

@@ -7,19 +7,15 @@ Copilot アプリのフォルダセッションが、決めてある作法（作
 設計: [フックでナレッジ系スキルとステートマシンを確実に使わせる設計](../../docs/plans/2026-12-10-hooks-knowledge-statemachine-design.md)。
 いまは Phase 1（Copilot アプリ、開始時の注入・探索後のヒント・完了報告の確認、quiet が既定）です。
 
-## 入れる
+## Goalie に統合
 
-パーソナルエージェントの初期設定ウィザード（`tools/goalie/setup_wizard.py`）の「作法フック」で入ります。
-ウィザードは次を行います。
+作法フックの実装・規則は [tools/goalie](../goalie/) に統合しました。
+新規・更新のパーソナルエージェント環境は Goalie の初期設定ウィザードで単一の Goalie プラグインを生成し、
+別の hookpack プラグインを導入しません。旧プラグインを有効にしていた場合は、新しいものに切り替える前に無効化します。
+既存の状態フォルダ・プロファイルはそのまま引き継ぎます。詳細は [Goalie のフックの導入](../goalie/README.md#権限作法フック) を参照してください。
 
-- `<設定ルート>/tools/hookpack/` にフック本体と規則を置く
-- 状態フォルダ（Linux は `~/.local/state/hookpack`、Windows は `%USERPROFILE%/AppData/Local/hookpack`）に
-  `profile.json` を作る（quiet）
-- ハブの受け箱の `targets.json` に `discipline.state_dir` を書く（goalie が job 印と結果の「作業の記録」に使う）
-- 状態フォルダの `plugin-marketplace/` に Copilot アプリのプラグインを置く
-
-プラグインは手で入れます。Copilot アプリの Customize → Plugins → 歯車 → マーケットプレイスの追加で
-`<状態フォルダ>/plugin-marketplace` を足し、`hookpack-discipline` を入れます。
+このフォルダには既存環境からの移行のための薄い互換入口と変換アダプタを残します。独立配布にはなっていないため、
+旧入口を呼ぶ場合も同じリポジトリの Goalie 本体が必要です。
 
 ## 動き
 
@@ -46,7 +42,7 @@ goalie が 1 手ずつ渡す依頼（振り先の `targets.json` に `steps` が
 作法を省くときは、理由を 1 行で残します（理由は結果の「作業の記録」に載ります）。
 
 ```
-python <設定ルート>/tools/hookpack/runtime/hook_dispatch.py ack knowledge-skip --reason "誤字の修正だけで、引くべき知見が無い"
+python <設定ルート>/tools/goalie/goalie.py policy ack knowledge-skip --reason "誤字の修正だけで、引くべき知見が無い"
 ```
 
 種類は `knowledge-skip`（検索しない）・`sm-skip`（指名のマシンを使わない）・`sm-none`（作成候補を出さない）・

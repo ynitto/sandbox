@@ -1207,7 +1207,7 @@ def job_busy(d: Path) -> bool:
     """この目標の依頼が受け箱で待っているか、取りかかられているか。"""
     ws = workspace_root(d)
     label = job_label_for(d.name) if ws is not None else JOB_LABEL
-    for sub in ("pending", "running"):
+    for sub in ("pending", "running", "dispatched"):
         folder = (ws or d) / JOB_BOX / sub
         if any(p.stem.endswith("-" + label) for p in sorted_files(folder, ".md")):
             return True
@@ -3586,7 +3586,7 @@ JOB_COMMAND = re.compile(
     r'^\s*"?[^"\s]*?(python3?|py)(\.exe)?"?\s+(?P<quote>")?'
     r'(?:(?(quote)[^"]*|[^"\s]*)[\\/])?'
     r'(?:runner\.py(?(quote)")\s+|goalie\.py(?(quote)")\s+job\s+)'
-    r'(next|done|dispatched|finish)(\s|$)', re.I,
+    r'(next|done|dispatched|finish|start)(\s|$)', re.I,
 )
 
 
@@ -3617,10 +3617,16 @@ def find_workspace_from(start: Path) -> "Path | None":
 def running_work(ws: Path) -> "Path | None":
     """実行中の依頼が同じ登録済みの仕事を指すとき、そのフォルダを返す。"""
     labels = set()
-    for path in sorted_files(ws / JOB_BOX / "running", ".md"):
-        match = re.search(rf"-{JOB_LABEL}-({WORK_ID_PATTERN})\Z", path.stem)
-        if match:
-            labels.add(match[1])
+    import runner
+
+    for state in ("running", "dispatched"):
+        for path in sorted_files(ws / JOB_BOX / state, ".md"):
+            match = re.search(rf"-{JOB_LABEL}-({WORK_ID_PATTERN})\Z", path.stem)
+            if match:
+                meta = runner.job_meta(ws / JOB_BOX, state, path.stem)
+                target = meta.get("to") or meta.get("handoff_target")
+                if not target or (runner.valid_destination(target) and runner.norm(target) == runner.norm(ws)):
+                    labels.add(match[1])
     if len(labels) != 1:
         return None
     work_id = labels.pop()
@@ -3692,7 +3698,7 @@ def kind_of(name: str, args: dict) -> str:
     return "other"
 
 
-def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict) -> bool:
+def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, workspace=False) -> bool:
     # 受け箱の実行ファイルと目標内の引数だけを許す。
     body = command.strip().removeprefix("&").strip()
     if re.search(r"[;&|`<>\r\n$%!*?^'()]", body):
@@ -3717,12 +3723,18 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict) -> 
     if not goalie_job:
         default_script = default_script.with_name("runner.py")
     expected = Path(inflight.get("job_script") or default_script)
-    if (cwd / script).resolve() != expected.resolve() or action not in ("next", "done", "finish"):
+    actions = ("next", "dispatched", "finish", "route", "step", "start") if workspace else ("next", "done", "dispatched", "finish", "start")
+    if (cwd / script).resolve() != expected.resolve() or action not in actions:
         return False
     args = {}
-    if len(options) % 2:
-        return False
-    for key, value in zip(options[::2], options[1::2]):
+    while options:
+        key = options.pop(0)
+        if ((key == "--reject" and action == "route") or (key == "--confirm" and action == "start")) and key not in args:
+            args[key] = True
+            continue
+        if not options:
+            return False
+        value = options.pop(0)
         if not key.startswith("--") or not value or value.startswith("--"):
             return False
         if key == "--artifact" and action in ("done", "finish"):
@@ -3742,17 +3754,165 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict) -> 
         return False
     if action != "next":
         job = args.pop("--id", "")
-        if not re.fullmatch(r"[a-zA-Z0-9_.-]+-goalie", job) or args.pop("--status", "") not in ("ok", "failed"):
+        pattern = r"[a-zA-Z0-9_-]+" if workspace else r"[a-zA-Z0-9_.-]+-goalie"
+        if not re.fullmatch(pattern, job):
             return False
-        if not any((d / JOB_BOX / state / f"{job}.md").is_file() for state in ("running", "dispatched", "done")):
+        states = ("running", "dispatched", "done")
+        where = next((state for state in states if (box / state / f"{job}.md").is_file()), None)
+        if where is None:
             return False
-        report = args.pop("--report-file", str(box / "tmp" / f"{job}.report.md"))
-        if not inside(box / "tmp", cwd / report):
-            return False
+        if action in ("done", "finish"):
+            if args.pop("--status", "") not in ("ok", "failed"):
+                return False
+            report = args.pop("--report-file", str(box / "tmp" / f"{job}.report.md"))
+            if not inside(box / "tmp", cwd / report):
+                return False
+            if workspace and ((cwd / report).resolve() != box / "tmp" / f"{job}.report.md"
+                              or not hub_report_job(d, job, include_done=True)):
+                return False
+        elif action == "dispatched":
+            args.pop("--failed", None)
+        elif action == "start":
+            args.pop("--confirm", None)
+            if not hub_report_job(d, job):
+                return False
+        elif action == "step":
+            import runner
+
+            if not hub_report_job(d, job, include_done=True) or not runner.load_steps(box, job):
+                return False
+            if args.pop("--at", "") not in {str(i) for i in range(1, len(runner.STEP_NAMES) + 2)}:
+                return False
+            args.pop("--words", None)
+        elif action == "route":
+            import runner
+
+            meta = runner.job_meta(box, where, job)
+            if where != "running" or meta.get("to") != runner.AUTO:
+                return False
+            selection, reject = args.pop("--to", None), args.pop("--reject", False)
+            if reject == bool(selection) or (selection and selection not in (meta.get("choices") or {})):
+                return False
+            args.pop("--why", None)
+        if "--token" in args:
+            if not workspace or not re.fullmatch(r"[A-Za-z0-9_-]{43}", args.pop("--token")):
+                return False
     if "--python" in args and args.pop("--python") != python:
         return False
     return all(key in ("--until", "--chunk", "--stale", "--stay", "--poll", "--dispatch-stale") and
                re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value) for key, value in args.items())
+
+
+def hub_report_job(d: Path, job: str, *, include_done=False) -> bool:
+    """No matched goal/work: only a claimed implicit-hub job may write its own report."""
+    import runner
+
+    if not runner.JOB_ID.fullmatch(job):
+        return False
+    box = d.resolve() / JOB_BOX
+    if any((box / part).resolve() != box / part for part in ("tmp", "running", "dispatched")):
+        return False
+    for state in ("running", "dispatched", "done") if include_done else ("running", "dispatched"):
+        path = box / state / f"{job}.md"
+        if path.is_file() and not path.is_symlink():
+            meta = runner.job_meta(box, state, job)
+            if (meta.get("hub_worker") is True and meta.get("handoff_issued") is True
+                    and runner.valid_destination(meta.get("handoff_target"))
+                    and meta.get("handoff_target") and runner.norm(meta["handoff_target"]) == runner.norm(d)):
+                return True
+    return False
+
+
+def hub_report_path(d: Path, cwd: Path, raw: str) -> bool:
+    """No general write access; generated report only, no link alias."""
+    path = cwd / raw
+    expected = d.resolve() / JOB_BOX / "tmp"
+    match = re.fullmatch(r"([a-zA-Z0-9_-]+)\.(report|work|record)\.md", path.name)
+    if not (match and not path.is_symlink() and path.resolve() == expected / path.name
+            and path.parent.resolve() == expected and hub_report_job(d, match[1])):
+        return False
+    if match[2] == "report":
+        return True
+    import runner
+    steps = runner.load_steps(d.resolve() / JOB_BOX, match[1])
+    return bool(steps and steps["at"] == (2 if match[2] == "work" else 3))
+
+
+def hub_discovery_proposal_path(d: Path, cwd: Path, raw: str) -> bool:
+    """Workspace Discovery can write proposal JSON only while its hub worker is active."""
+    inflight = (read_json(d / WORK / "workspace.json", {}).get("discovery") or {}).get("inflight")
+    if not isinstance(inflight, dict) or inflight.get("capability") != "propose":
+        return False
+    path = cwd / raw
+    outbox = d.resolve() / "outbox"
+    if not (path.suffix == ".json" and not path.is_symlink() and path.resolve() == outbox / path.name
+            and path.parent.resolve() == outbox and outbox.resolve() == outbox):
+        return False
+    jobs = [p.stem for state in ("running", "dispatched")
+            for p in sorted_files(d / JOB_BOX / state, f"-{JOB_LABEL}.md")
+            if hub_report_job(d, p.stem)]
+    return len(jobs) == 1
+
+
+def bound_hub_search(d: Path, cwd: Path, command: str, payload: dict) -> bool:
+    """Allow only installed knowledge readers in the actually bound hub worker.
+    Never allow shell chaining, arbitrary script names, external sync, or record/update calls.
+    """
+    import runner
+
+    sid = payload.get("sessionId") or payload.get("session_id")
+    if (not isinstance(sid, str) or not re.fullmatch(r"[0-9A-Za-z_.-]{1,80}", sid)
+            or sid in (".", "..")):
+        return False
+    box = d.resolve() / JOB_BOX
+    matches = []
+    for state in ("running", "dispatched"):
+        for path in sorted_files(box / state, ".md"):
+            meta = runner.job_meta(box, state, path.stem)
+            if (hub_report_job(d, path.stem) and meta.get("worker_started") is True
+                    and runner.worker_binding(box, path.stem, meta, session=sid)):
+                matches.append(path.stem)
+    if len(matches) != 1:
+        return False
+
+    body = command.strip().removeprefix("&").strip()
+    if re.search(r"[;&|`<>\r\n$%!*?^'()]", body):
+        return False
+    raw = re.findall(r'"[^"]*"|[^"\s]+', body)
+    if " ".join(raw) != re.sub(r'\s+(?=(?:[^"]*"[^"]*")*[^"]*$)', " ", body):
+        return False
+    tokens = [part.strip('"') for part in raw]
+    if tokens[1:2] == ["-B"]:
+        del tokens[1]
+    if len(tokens) < 2:
+        return False
+    python, script, *args = tokens
+    if python.lower() not in ("python", "python3", "py", "python.exe", "python3.exe", "py.exe") and (
+            not Path(python).is_absolute() or Path(python).resolve() != Path(sys.executable).resolve()):
+        return False
+    actual = cwd / script
+    skills = runner.skill_home(box).absolute() / "skills"
+
+    def installed(relative):
+        expected = skills / relative
+        components = [expected, *[parent for parent in expected.parents
+                                  if parent == skills or parent.is_relative_to(skills)]]
+        return (expected.is_file()
+                and not any(p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction()) for p in components)
+                and os.path.normcase(os.path.abspath(actual)) == os.path.normcase(os.path.abspath(expected))
+                and actual.resolve() == expected.resolve())
+
+    if installed("persona-use/scripts/load_persona.py"):
+        return (args == ["--read-only"] or len(args) == 3 and args[:2] == ["--read-only", "--section"]
+                and args[2] in ("profile", "preferences", "expertise"))
+    if installed("ltm-use/scripts/recall_memory.py"):
+        return (len(args) == 8 and args[:5] == ["--no-track", "--scope", "all", "--no-hybrid", "--limit"]
+                and re.fullmatch(r"[1-9]|10", args[5]) is not None and args[6] == "--"
+                and 0 < len(args[7]) <= 300)
+    if installed("wiki-use/scripts/wiki_query.py"):
+        return (args == ["list-pages"] or len(args) == 4 and args[:3] == ["search", "--no-graph", "--"]
+                and 0 < len(args[3]) <= 300)
+    return False
 
 
 def check_path(d: Path, cwd: Path, raw: str, write: bool, proactive: bool, policy: dict,
@@ -4179,6 +4339,15 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
         return None
     if workspace:
         if work is None and kind in ("write", "shell", "other"):
+            if kind == "shell" and tools.get("shell") != "deny":
+                command = next((str(args[k]) for k in SHELL_KEYS if isinstance(args.get(k), str)), str(args.get("_raw") or ""))
+                if (evaluation_job_command(d, cwd, command, {}, workspace=True)
+                        or bound_hub_search(d, cwd, command, payload)):
+                    return None
+            if kind == "write":
+                paths = arg_paths(args)
+                if paths and all(hub_report_path(d, cwd, path) or hub_discovery_proposal_path(d, cwd, path) for path in paths):
+                    return None
             return "担当の仕事が特定できないため読み取りのみ"
         if kind in ("web", "other") and name in (tools.get("allow") or []):
             return None
@@ -4213,6 +4382,8 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
             return None
         body = command.strip()
         body = body[1:].lstrip() if body.startswith("&") else body      # PowerShell の呼び出し演算子
+        if mode != "deny" and policy_ack_command(body, cwd):
+            return None
         patterns = [JOB_COMMAND] + ([] if proactive else [re.compile(x) for x in tools.get("shell_allow") or []])
         if mode != "deny" and not SHELL_META.search(body) and any(pt.search(body) for pt in patterns):
             return None
@@ -4253,12 +4424,13 @@ def propose_audit(d, cwd, payload, state, *, workspace=False, work=None):
 
     owner = work or d
     inflight = (state or {}).get("inflight") or {}
-    jobs = sorted_files(d / JOB_BOX / "running", ".md")
+    jobs = [(state, path) for state in ("running", "dispatched")
+            for path in sorted_files(d / JOB_BOX / state, ".md")]
     label = job_label_for(work.name) if work is not None else JOB_LABEL
-    jobs = [path for path in jobs if path.stem.endswith("-" + label)
-            or (meta := runner.job_meta(d / JOB_BOX, "running", path.stem)).get("to")
+    jobs = [(state, path) for state, path in jobs if path.stem.endswith("-" + label)
+            or (meta := runner.job_meta(d / JOB_BOX, state, path.stem)).get("to")
             and runner.norm(meta["to"]) == runner.norm(owner)]
-    meta = runner.job_meta(d / JOB_BOX, "running", jobs[0].stem) if len(jobs) == 1 else {}
+    meta = runner.job_meta(d / JOB_BOX, jobs[0][0], jobs[0][1].stem) if len(jobs) == 1 else {}
     evaluation = (read_json(d / WORK / "workspace.json", {}).get("discovery") or {}).get("inflight") if workspace else None
     restricted = (len(jobs) != 1 or meta.get("capability") == "propose"
                   or inflight.get("reasons") == ["proactive"] or inflight.get("kind") == "discovery"
@@ -4286,19 +4458,33 @@ def propose_audit(d, cwd, payload, state, *, workspace=False, work=None):
     return "propose_" + kind
 
 
-def cmd_hook(a) -> int:
-    """Copilot の preToolUse から呼ばれる。標準入力にフックの JSON を受け、止めるときだけ JSON を出す。"""
-    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
-    try:
-        payload = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError:
-        payload = {}
+def policy_ack_command(body: str, cwd: Path) -> bool:
+    """Allow only the exact local acknowledgement CLI (no command chaining)."""
+    if re.search(r"[;&|`<>\r\n$%!*?^'()]", body):
+        return False
+    if not re.fullmatch(r'(?:"[^"]*"|[^"\s]+)(?:\s+(?:"[^"]*"|[^"\s]+))*', body):
+        return False
+    parts = [part.strip('"') for part in re.findall(r'"[^"]*"|[^"\s]+', body)]
+    if len(parts) != 7 or parts[2:4] != ["policy", "ack"] or parts[5] != "--reason":
+        return False
+    python, script = parts[:2]
+    if python.lower() not in ("python", "python3", "py", "python.exe", "python3.exe", "py.exe") and (
+            not Path(python).is_absolute() or Path(python).resolve() != Path(sys.executable).resolve()):
+        return False
+    if (cwd / script).resolve() != Path(__file__).resolve():
+        return False
+    import discipline
+    return discipline.ack_error(parts[4], parts[6]) is None
+
+
+def permission_hook(a, payload: dict) -> str:
+    """権限の判定だけを行う。失敗は呼び出し側で deny とする。"""
     cwd = Path(str(payload.get("cwd") or os.getcwd()))
     start = Path(a.dir) if a.dir else cwd
     ws = find_workspace_from(start)
     d = ws or (Path(a.dir) if a.dir else find_goal_from(cwd))
     if d is None:
-        return EXIT_OK                            # 目標のフォルダの外のセッションには何もしない
+        return ""                                # 目標のフォルダの外では権限制御しない
     ts = now_ts()
     work = state = None
     try:
@@ -4329,43 +4515,101 @@ def cmd_hook(a) -> int:
                                    ensure_ascii=False) + "\n")
     except (OSError, discovery.WorkDirMigrationError):
         pass
-    if why:
-        print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": why}, ensure_ascii=False))
+    return why or ""
+
+
+def cmd_hook(a) -> int:
+    """全 Copilot イベントの唯一の入口。権限は fail-closed、作法は fail-open。"""
+    event = getattr(a, "event", "preToolUse")
+    try:
+        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        payload = json.loads(raw) if raw.strip() else {}
+        if not isinstance(payload, dict):
+            raise ValueError("フック入力は JSON オブジェクトではありません")
+    except (OSError, ValueError) as error:
+        if event == "preToolUse":
+            print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason":
+                              f"フックの入力を読めません: {error}"}, ensure_ascii=False))
+        return EXIT_OK
+    if event == "preToolUse":
+        try:
+            why = permission_hook(a, payload)
+        except Exception as error:
+            why = f"フックの判定に失敗したので止めました: {error}"
+        if why:
+            print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": why}, ensure_ascii=False))
+            return EXIT_OK
+    # Global plugin explicitly passes --state; old project-local registrations
+    # only run the permission guard so discipline is not recorded twice.
+    state = getattr(a, "state", None)
+    if state:
+        try:
+            import discipline
+            result = discipline.run_hook({"sessionStart": "start", "preToolUse": "pre", "postToolUse": "post"}[event],
+                                         "copilot", Path(state), payload)
+        except Exception:
+            result = ""                     # 作法ガードの障害は権限判定に影響しない
+        if result:
+            print(result)
     return EXIT_OK
 
 
-def hook_command(script: Path, python: str, shell: str) -> str:
-    if shell == "powershell":
-        return f"& '{python}' '{script}' policy hook"
-    return f"'{python}' '{script}' policy hook"
+def cmd_policy_ack(a) -> int:
+    import discipline
+    return discipline.cmd_ack(a.kind, a.reason)
 
 
-def hooks_json(python: str) -> dict:
-    script = Path(__file__).resolve()
-    return {"version": 1, "hooks": {"preToolUse": [{
+COPILOT_HOOK_EVENTS = ("sessionStart", "preToolUse", "postToolUse")
+
+
+def hook_command(script: Path, python: str, shell: str, event="preToolUse", state=None) -> str:
+    def quote(value):
+        value = str(value)
+        return "'" + value.replace("'", "''" if shell == "powershell" else "'\"'\"'") + "'"
+    prefix = "& " if shell == "powershell" else ""
+    command = f"{prefix}{quote(python)} {quote(script)} policy hook"
+    if state is not None:
+        command += f" --event {event} --state {quote(state)}"
+    return command
+
+
+def hooks_json(python: str, state=None, script=None) -> dict:
+    script = Path(script) if script is not None else Path(__file__).resolve()
+    events = COPILOT_HOOK_EVENTS if state is not None else ("preToolUse",)
+    return {"version": 1, "hooks": {event: [{
         "type": "command",
-        "bash": hook_command(script, python, "bash"),
-        "powershell": hook_command(script, python, "powershell"),
+        "bash": hook_command(script, python, "bash", event, state),
+        "powershell": hook_command(script, python, "powershell", event, state),
         "timeoutSec": 10,
-    }]}}
+    }] for event in events}}
+
+
+def hook_plugin_files(python, script, state, root):
+    """ウィザードと system hooks が同じ一式を生成する。"""
+    plugin = root / "plugins" / "goalie"
+    return {
+        plugin / "hooks.json": hooks_json(str(python), state, script),
+        plugin / "plugin.json": {"name": "goalie", "version": "2.0.0", "hooks": "hooks.json",
+                                  "description": "Goalie の権限・作法フック"},
+        root / ".github" / "plugin" / "marketplace.json": {
+            "name": "goalie", "owner": {"name": "goalie"},
+            "plugins": [{"name": "goalie", "source": "./plugins/goalie", "strict": False}]},
+    }
 
 
 def cmd_hooks(a) -> int:
     python = a.python or sys.executable
-    data = hooks_json(python)
     if a.plugin:
+        import discipline
         root = Path(a.plugin)
-        plugin = root / "plugins" / "goalie"
-        write_json(plugin / "hooks.json", data)
-        write_json(plugin / "plugin.json", {"name": "goalie", "version": "1.0.0", "hooks": "hooks.json",
-                                            "description": "目標のフォルダの中だけで動くよう、ツールを止めるフック"})
-        write_json(root / ".github" / "plugin" / "marketplace.json", {
-            "name": "goalie", "owner": {"name": "goalie"},
-            "plugins": [{"name": "goalie", "source": "./plugins/goalie", "strict": False}]})
+        state = (Path(a.state) if a.state else discipline.default_state()).expanduser().resolve()
+        for path, data in hook_plugin_files(python, Path(__file__).resolve(), state, root).items():
+            write_json(path, data)
         print(f"プラグインを置きました: {root}")
         print("Copilot アプリの Customize → Plugins → 歯車 → マーケットプレイスの追加で、このフォルダを足し、goalie を入れてください。")
-        print("プラグインはすべてのプロジェクトで動きますが、目標のフォルダの外では何もしません。")
+        print("旧 hookpack-discipline を入れていた場合は無効化してください。作法フックは profile.json で有効にします。")
         return EXIT_OK
+    data = hooks_json(python)
     if not a.dir:
         print("--dir か --plugin を指定してください", file=sys.stderr)
         return EXIT_USAGE
@@ -5826,14 +6070,22 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--now", type=float, help=argparse.SUPPRESS)
         p.set_defaults(func=func)
 
-    p = sub.add_parser("hook", help="Copilot の preToolUse から呼ばれる（範囲の外のツールを止める）")
+    p = sub.add_parser("hook", help="Copilot の全イベントを処理（権限・作法）")
     p.add_argument("--dir", help="目標またはワークスペースのフォルダ（既定はフックの cwd から探す）")
+    p.add_argument("--event", choices=COPILOT_HOOK_EVENTS, default="preToolUse")
+    p.add_argument("--state", help="Goalie の作法フック状態フォルダ")
     p.set_defaults(func=cmd_hook)
+
+    p = sub.add_parser("policy-ack", help="作法を省く理由を記録する")
+    p.add_argument("kind")
+    p.add_argument("--reason", required=True)
+    p.set_defaults(func=cmd_policy_ack)
 
     p = sub.add_parser("hooks", help="フックの設定を置く")
     p.add_argument("--dir", help="目標またはワークスペースのフォルダ（.github/hooks/ に置く）")
     p.add_argument("--plugin", help="Copilot アプリのプラグインとして置くフォルダ")
     p.add_argument("--python", help="フックを動かす Python（既定はこのコマンドを動かした Python）")
+    p.add_argument("--state", help="プラグインの作法フック状態フォルダ")
     p.set_defaults(func=cmd_hooks)
 
     p = sub.add_parser("status", help="いまの状態を出す")

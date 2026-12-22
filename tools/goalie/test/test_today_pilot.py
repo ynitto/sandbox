@@ -613,6 +613,39 @@ class TodayPilot(unittest.TestCase):
         self.assertFalse(self.p._catalog()["rows"])
         self.assertEqual(self.p.sync()["candidates"]["state"], "submitted")
 
+    def test_dispatched_today_job_preserves_approval_and_unknown_does_not_retry(self):
+        row, job, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        self.assertTrue(runner.prepare_engine(box, box_id))
+        with patch.object(runner.time, "time", return_value=NOW.timestamp()):
+            handoff = runner.job_text(box, box_id, runner.self_command("python", self.hub, None), 0, 0, "python")
+        self.assertIn("dispatched --dir", handoff)
+        self.assertIn("finish --dir", handoff)
+        self.assertIn(row["prompt"], handoff)
+        self.assertEqual(runner.main(["dispatched", "--dir", str(self.hub), "--id", box_id]), 0)
+        with patch.object(runner.time, "time", return_value=NOW.timestamp()):
+            self.assertEqual(runner.main(["start", "--dir", str(self.hub), "--id", box_id]), 0)
+        stale = NOW.timestamp() - runner.JOB_STALE - 10
+        os.utime(box / "dispatched" / f"{box_id}.md", (stale, stale))
+        runner.expire_dispatched(box, NOW.timestamp(), 1)
+        self.assertFalse((box / "results" / f"{box_id}.md").exists())
+        self.assertTrue(self.p._stale_running(box_id))
+        self.p.sync()
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+        self.assertEqual(self.p.state().stops()[job.job_id], "execution_unknown")
+        self.assertNotIn(box_id + "-2", self.waiting())
+
+    def test_changed_today_source_before_handoff_never_emits_launch(self):
+        row, job, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        self.post("質問が更新されました")
+        with patch.object(runner.time, "time", return_value=NOW.timestamp()):
+            self.assertEqual(runner.job_text(box, box_id, "<CMD>", 0, 0, "python"), "なし\n")
+        self.assertTrue((box / "pending" / f"{box_id}.md").exists())
+        self.assertFalse(runner.job_meta(box, "pending", box_id).get("handoff_issued"))
+
     def test_sync_hands_over_only_the_approved_prompt_and_publishes_the_result(self):
         for kind, stage in (("investigate", "investigation"), ("reply", "reply_draft")):
             with self.subTest(kind=kind):

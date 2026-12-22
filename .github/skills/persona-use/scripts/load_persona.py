@@ -68,6 +68,7 @@ def load_all(persona_home: Path, sections: list[str]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="ペルソナをエージェントコンテキストにロードする")
     parser.add_argument("--section", choices=SECTIONS, default=None)
+    parser.add_argument("--read-only", action="store_true", help="更新ログを処理・削除せず、既存ペルソナだけを表示")
     args = parser.parse_args()
 
     try:
@@ -83,7 +84,8 @@ def main() -> None:
         print(f"(persona_home が存在しません: {persona_home} — init_persona.py を実行してください)")
         sys.exit(0)
 
-    run_batch_update(persona_home)
+    if not args.read_only:
+        run_batch_update(persona_home)
 
     sections = [args.section] if args.section else SECTIONS
     load_all(persona_home, sections)

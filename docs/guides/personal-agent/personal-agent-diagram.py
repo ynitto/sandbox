@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-23T07:39:00+09:00"
+MODIFIED = "2026-12-23T07:53:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -42,7 +42,7 @@ FRAMES = {
 SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 200, "request": 200}
 WIDTHS = {"dagu-cycle": 265, "dagu-batch": 265, "exports": 320,
           "sync-data": 430, "config": 430, "jobs": 430, "run": 250, "batch": 250,
-          "job": 230, "policy": 230, "policy-file": 240,
+          "job": 230, "policy": 230, "policy-file": 240, "discipline-state": 280,
           "operator": 105, "obsidian-app": 250, "session": 230, "result": 265,
           "wiki-public": 148, "wiki-private": 170, **SMALL}
 
@@ -50,7 +50,7 @@ def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
 
 def height(box_id):
-    return 54 if box_id in SMALL or box_id in {"wiki-public", "wiki-private"} else BOX_H
+    return 54 if box_id in SMALL or box_id in {"wiki-public", "wiki-private", "discipline-state"} else BOX_H
 
 BOXES = {
     "teams": ("ms365", "Teams", "通知・クイック承認", 900, 145, "program"),
@@ -75,15 +75,15 @@ BOXES = {
     "proposal": ("goalie", "proposal", "", 1000, 865, "program"),
     "request": ("goalie", "request", "", 1310, 865, "program"),
     "job": ("goalie", "job", "", 1550, 850, "program"),
-    "policy": ("goalie", "policy", "", 1550, 1000, "program"),
+    "policy": ("goalie", "policy", "権限・作法", 1550, 1000, "program"),
     "config": ("hub", ".goalie/", "設定・ワークスペース・台帳", 1870, 620, "storage"),
     "policy-file": ("hub", "policy.json", "権限・実行方針", 1870, 1000, "storage"),
     "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1870, 850, "storage"),
     "copilot": ("local", "GitHub Copilot 定期実行", "", 1000, 1220, "program"),
-    "session": ("local", "Copilot 作業先", "", 1450, 1220, "program"),
+    "session": ("local", "Copilot 作業先", "ハブ／各フォルダ", 1450, 1220, "program"),
     "knowledge": ("skills", "ナレッジ系スキル", "persona / ltm / wiki", 630, 1382, "program"),
     "other-skills": ("skills", "業務・補助スキル", "statemachine-use 等", 1100, 1382, "program"),
-    "hookpack": ("local", "hookpack", "作法の確認・記録", 1560, 1365, "program"),
+    "discipline-state": ("local", "Goalie 状態領域", "作法設定・job印・台帳", 1870, 1133, "storage"),
     "result": ("local", "成果物", "C:/work/artifacts", 1950, 1220, "storage"),
     "gitlab-box": ("gitlab", "Issue・MR・CI", "", 1800, 1585, "storage"),
 }
@@ -119,14 +119,13 @@ EDGES = [
     ("e-hub-state", "goalie", "config", "", [(1805,662),(1870,662)], None, True),
     ("e-sync-proposals", "sync-data", "goalie", "採否", [(1870,448),(1840,448),(1840,474),(1790,474),(1790,485)], (1840,474), True),
     ("e-job-sync", "job", "sync-data", "結果", [(1755,850),(1755,520),(2080,520),(2080,459)], (1840,520), False),
-    ("e-copilot-job", "copilot", "job", "next / done", [(1160,1220),(1160,965),(1555,965),(1555,934)], (1160,1125), False),
+    ("e-copilot-job", "copilot", "job", "next / route / dispatched", [(1160,1220),(1160,965),(1555,965),(1555,934)], (1160,1125), False),
     ("e-copilot-session", "copilot", "session", "", [(1320,1262),(1450,1262)], None, False),
-    ("e-session-finish", "session", "job", "finish", [(1500,1220),(1500,985),(1580,985),(1580,934)], (1500,1125), False),
-    ("e-session-policy", "session", "policy", "preToolUse / 許可・拒否", [(1650,1220),(1650,1084)], (1770,1150), False),
+    ("e-session-finish", "session", "job", "start / finish", [(1500,1220),(1500,985),(1580,985),(1580,934)], (1500,1125), False),
+    ("e-session-policy", "session", "policy", "hook", [(1650,1220),(1650,1084)], (1684,1115), False),
     ("e-policy-file", "policy-file", "policy", "", [(1870,1042),(1780,1042)], None, False),
-    ("e-copilot-skills", "copilot", "skills", "", [(1160,1304),(1160,1340)], None, False),
     ("e-session-skills", "session", "skills", "", [(1470,1304),(1470,1340)], None, False),
-    ("e-session-hookpack", "session", "hookpack", "", [(1580,1304),(1580,1365)], None, False),
+    ("e-policy-discipline", "policy", "discipline-state", "", [(1780,1070),(1825,1070),(1825,1160),(1870,1160)], None, True),
     ("e-knowledge-wiki", "knowledge", "wiki", "ltm / wiki", [(630,1424),(72,1424),(72,670),(110,670)], (350,1405), True),
     ("e-session-result", "session", "result", "", [(1680,1262),(1950,1262)], None, False),
     ("e-session-gitlab", "session", "gitlab-box", "", [(1680,1290),(1910,1290),(1910,1585)], None, False),

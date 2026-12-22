@@ -655,7 +655,7 @@ class VaultTests(unittest.TestCase):
         self.install()
         import importlib.util
         spec = importlib.util.spec_from_file_location("discipline_test",
-            Path(goalie.__file__).resolve().parents[1] / "hookpack/runtime/hook_dispatch.py")
+            Path(goalie.__file__).resolve().parent / "discipline.py")
         hook = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hook)
         home = self.root / "hook"

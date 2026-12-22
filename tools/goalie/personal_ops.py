@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import stat
 import subprocess
 import sys
@@ -26,7 +27,7 @@ from discovery import WORK
 HERE = Path(__file__).resolve().parent
 WATCH = HERE.parent / "change-watch"
 STUCK_STATES = ("pending", "running", "dispatched")
-HOOK_EVENTS = {"sessionStart": "start", "preToolUse": "pre", "postToolUse": "post"}
+HOOK_EVENTS = ("sessionStart", "preToolUse", "postToolUse")
 HIDDEN_SCAN_MAX_ENTRIES = 500
 HIDDEN_SCAN_MAX_BYTES = 256 * 1024
 HIDDEN_SCAN_MAX_FINDINGS = 50
@@ -192,32 +193,39 @@ def discipline_check(box):
             and pack.get("mode", "quiet") in ("quiet", "active"),
             "profile.json の discipline を quiet または active で有効にしてください")
     marketplace = state / "plugin-marketplace"
-    plugin = marketplace / "plugins/hookpack-discipline"
+    plugin = marketplace / "plugins/goalie"
     manifest = runner.read_export_json(marketplace / ".github/plugin/marketplace.json")
     entries = manifest.get("plugins")
     require(isinstance(entries, list) and any(isinstance(entry, dict)
-                and entry.get("name") == "hookpack-discipline"
-                and entry.get("source") in ("./plugins/hookpack-discipline", "plugins/hookpack-discipline")
+                and entry.get("name") == "goalie"
+                and entry.get("source") in ("./plugins/goalie", "plugins/goalie")
                 for entry in entries), "マーケットプレイスに作法フックを登録してください")
     manifest = runner.read_export_json(plugin / "plugin.json")
     require(manifest.get("hooks") == "hooks.json", "プラグインの hooks.json 参照を確認してください")
     hooks = runner.read_export_json(plugin / "hooks.json").get("hooks")
     require(isinstance(hooks, dict), "作法フックの hooks がありません")
-    for event, entry in HOOK_EVENTS.items():
+    from goalie import hook_command
+    for event in HOOK_EVENTS:
         handlers = hooks.get(event)
-        require(isinstance(handlers, list) and handlers, f"作法フック {event} がありません")
-        shell = "powershell" if os.name == "nt" else "bash"
-        for handler in handlers:
-            command = handler.get(shell) if isinstance(handler, dict) else None
-            parts = command.split('"') if isinstance(command, str) else []
-            require(len(parts) == 7 and parts[2].strip() == "" and
-                    parts[4].split() == [entry, "--client", "copilot", "--state"] and
-                    Path(parts[5]) == state, f"作法フック {event} のコマンドまたは状態フォルダが不正です")
-            access(Path(parts[1]), os.R_OK | os.X_OK)
-            hook = Path(parts[3])
-            access(hook, os.R_OK)
-            for name in ("discipline.pack.json", "discipline.rules.json"):
-                access(hook.parent.parent / "packs" / name, os.R_OK)
+        require(isinstance(handlers, list) and len(handlers) == 1 and isinstance(handlers[0], dict),
+                f"Goalie フック {event} は1つだけ登録してください")
+        handler = handlers[0]
+        command = handler.get("bash")
+        try:
+            parts = shlex.split(command) if isinstance(command, str) else []
+        except ValueError:
+            parts = []
+        require(len(parts) == 8 and parts[2:7] == ["policy", "hook", "--event", event, "--state"]
+                and Path(parts[7]) == state and Path(parts[1]).name == "goalie.py",
+                f"Goalie フック {event} のコマンドまたは状態フォルダが不正です")
+        python, hook = map(Path, parts[:2])
+        require(handler.get("powershell") == hook_command(hook, str(python), "powershell", event, state),
+                f"Goalie フック {event} の PowerShell 設定が不正です")
+        access(python, os.R_OK | os.X_OK)
+        access(hook, os.R_OK)
+        access(hook.parent / "discipline.py", os.R_OK)
+        for name in ("discipline.pack.json", "discipline.rules.json"):
+            access(hook.parent / "setup_assets" / "discipline" / name, os.R_OK)
 
 
 def dag_steps(document):
@@ -653,6 +661,8 @@ def e2e(args):
             output = run(job, "next", "--dir", hub)
             require(job_id in output and "合成テストの依頼です。" in output, "偽依頼が取得されませんでした")
             run(job, "dispatched", "--dir", hub, "--id", job_id)
+            if runner.job_meta(runner.box_of(hub), "dispatched", job_id).get("hub_worker"):
+                run(job, "start", "--dir", hub, "--id", job_id)
             report = "合成テストの処理が完了しました。"
             artifact = artifacts / "report.txt"
             artifact.write_text(report, encoding="utf-8")
@@ -1305,8 +1315,7 @@ def expected_files(hub, settings, dag=None, stay=None):
                       expected_prompt(hub, settings, stay)))
     state = setting_path(settings, "discipline", None)
     if state is not None:
-        install = wizard.discipline_install_dir(root)
-        for path, content in wizard.discipline_files(python, install / "runtime/hook_dispatch.py", state).items():
+        for path, content in wizard.discipline_files(python, goalie, state).items():
             items.append((f"作法フック {path.name}", path, content))
     return items
 
@@ -1512,7 +1521,7 @@ def backup_sources(hub, settings):
     state = setting_path(settings, "discipline", None)
     if state is not None:
         marketplace = state / "plugin-marketplace"
-        plugin = marketplace / "plugins/hookpack-discipline"
+        plugin = marketplace / "plugins/goalie"
         sources += [("作法フックのプロファイル", state / "profile.json"),
                     ("作法フック hooks.json", plugin / "hooks.json"),
                     ("作法フック plugin.json", plugin / "plugin.json"),

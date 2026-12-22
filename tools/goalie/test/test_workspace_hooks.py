@@ -2,8 +2,11 @@
 
 import contextlib
 import io
+import os
 import json
 import sys
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import goalie
+import runner
 
 
 class WorkspaceHooksTest(unittest.TestCase):
@@ -28,8 +32,9 @@ class WorkspaceHooksTest(unittest.TestCase):
         work_id = goalie.register_work(self.ws, request, goalie.now_ts())
         return goalie.work_dir(self.ws, work_id)
 
-    def hook(self, tool, path, *, cwd=None):
-        payload = {"cwd": str(cwd or self.ws), "toolName": tool, "toolArgs": {"path": str(path)}}
+    def hook(self, tool, path, *, cwd=None, sid=""):
+        payload = {"cwd": str(cwd or self.ws), "toolName": tool, "sessionId": sid,
+                   "toolArgs": {"command" if tool == "shell" else "path": str(path)}}
         output = io.StringIO()
         with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(output):
             self.assertEqual(goalie.main(["policy", "hook"]), 0)
@@ -50,6 +55,153 @@ class WorkspaceHooksTest(unittest.TestCase):
         log = (self.w1 / "hook.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual([json.loads(line)["decision"] for line in log], ["allow", "deny", "would_deny"])
         self.assertFalse((self.ws / ".goalie/hook.jsonl").exists())
+
+    def test_scheduler_queue_lifecycle_and_implicit_hub_report_without_matched_work(self):
+        box = self.ws / goalie.JOB_BOX
+        script = Path(runner.__file__).resolve()
+        base = f'python "{script}"'
+        suffix = f'--dir "{self.ws}"'
+        self.assertIsNone(self.hook("shell", f'{base} next {suffix}'))
+        self.assertIsNotNone(self.hook("shell", f'{base} run {suffix} --prompt "x"'))
+        self.assertIsNotNone(self.hook("shell", f'{base} next {suffix} && curl https://example.com'))
+        ident = runner.submit(box, "作業")
+        self.assertEqual(runner.claim_next(box), ident)
+        runner.job_text(box, ident, f'{base} <CMD> {suffix}', 0, 0, "python")
+        ack = f'{base} dispatched {suffix} --id {ident} --until 0 --chunk 0 --python python --stale 7200'
+        report = box / "tmp" / f"{ident}.report.md"
+        self.assertIsNone(self.hook("shell", ack))
+        self.assertIsNone(self.hook("edit", report))
+        self.assertIsNotNone(self.hook("edit", box / "tmp" / "other.report.md"))
+        self.assertIsNotNone(self.hook("edit", self.ws / "policy.json"))
+        self.assertIsNotNone(self.hook("shell", "git push"))
+        self.assertEqual(runner.main(["dispatched", "--dir", str(self.ws), "--id", ident]), 0)
+        start = f'{base} start {suffix} --id {ident}'
+        self.assertIsNone(self.hook("shell", start))
+        self.assertEqual(runner.main(["start", "--dir", str(self.ws), "--id", ident]), 0)
+        finish = f'{base} finish {suffix} --id {ident} --status ok --report-file "{report}"'
+        self.assertIsNone(self.hook("shell", finish))
+        self.assertIsNotNone(self.hook("shell", f'{base} finish {suffix} --id {ident} --status ok --report-file "{self.ws / "policy.json"}"'))
+        self.assertTrue(runner.finish(box, ident, "ok", "result", state="dispatched"))
+        self.assertIsNone(self.hook("shell", finish))
+        self.assertIsNotNone(self.hook("edit", report))
+
+    def test_scoped_implicit_hub_jobs_only_allow_actual_queue_lifecycle(self):
+        box = self.ws / goalie.JOB_BOX
+        ident = runner.submit(box, "作業", scoped=True, stale_sec=60)
+        self.assertEqual(runner.claim_next(box), ident)
+        base = runner.self_command("python", self.ws, None)
+        prompt = runner.job_text(box, ident, base, 0, 0, "python")
+        dispatch, worker = prompt.split("--- 渡す依頼 ---\n", 1)
+        ack = next(line.strip() for line in dispatch.splitlines() if " dispatched --dir " in line)
+        done = next(line.strip() for line in worker.splitlines() if " finish --dir " in line)
+        start = next(line.strip() for line in worker.splitlines() if " start --dir " in line)
+        self.assertIsNone(self.hook("shell", start))
+        self.assertIsNone(self.hook("shell", ack))
+        self.assertIsNone(self.hook("shell", done))
+        self.assertIsNotNone(self.hook("shell", done + " && git push"))
+        token = ack.split("--token ")[1].split()[0]
+        self.assertEqual(runner.main(["dispatched", "--dir", str(self.ws), "--id", ident, "--token", token]), 0)
+        self.assertEqual(runner.main(["start", "--dir", str(self.ws), "--id", ident, "--token", token]), 0)
+        self.assertIsNone(self.hook("shell", done))
+        self.assertTrue(runner.finish(box, ident, "ok", "result", state="dispatched", token=token))
+
+    def test_persona_read_only_keeps_pending_observation_files(self):
+        repo = Path(__file__).resolve().parents[3]
+        home = self.ws.parent / ".copilot"
+        scripts = home / "skills/persona-use/scripts"
+        shutil.copytree(repo / ".github/skills/persona-use/scripts", scripts)
+        persona = self.ws.parent / "persona"
+        persona.mkdir()
+        (home / "skill-registry.json").write_text(json.dumps({
+            "skill_configs": {"persona-use": {"persona_home": str(persona)}}}), encoding="utf-8")
+        (persona / "profile.md").write_text("プロフィール", encoding="utf-8")
+        (persona / "2026-12-23-update.md").write_text("未処理の観察", encoding="utf-8")
+        before = {path.name: path.read_bytes() for path in persona.iterdir()}
+        result = subprocess.run([sys.executable, "-B", str(scripts / "load_persona.py"), "--read-only"],
+                                capture_output=True, encoding="utf-8",
+                                env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("プロフィール", result.stdout)
+        self.assertNotIn("未処理の観察", result.stdout)
+        self.assertEqual({path.name: path.read_bytes() for path in persona.iterdir()}, before)
+
+    def test_bound_hub_worker_only_reads_installed_knowledge(self):
+        box = self.ws / goalie.JOB_BOX
+        state = self.ws.parent / "discipline-state"
+        home = self.ws.parent / "agent-home"
+        state.mkdir()
+        (state / "profile.json").write_text(json.dumps({"env": {"agent_home": str(home)}}), encoding="utf-8")
+        runner.save_targets(box, {"targets": {}, "discipline": {"state_dir": str(state)}})
+        paths = [home / "skills" / rel for rel in (
+            "persona-use/scripts/load_persona.py", "ltm-use/scripts/recall_memory.py",
+            "wiki-use/scripts/wiki_query.py")]
+        for path in paths:
+            path.parent.mkdir(parents=True)
+            path.touch()
+        ident = runner.submit(box, "検索")
+        self.assertEqual(runner.claim_next(box), ident)
+        runner.job_text(box, ident, "<CMD>", 0, 0, "python")
+        self.assertEqual(runner.main(["start", "--dir", str(self.ws), "--id", ident]), 0)
+        meta = runner.job_meta(box, "running", ident)
+        mark, ledgers = runner.own_mark(box, ident, meta)
+        sid = "copilot.worker"
+        binding = state / "discipline/bindings" / runner.folder_key(self.ws) / f"{ident}.1.json"
+        binding.parent.mkdir(parents=True)
+        binding.write_text(json.dumps({"job_id": ident, "attempt": 1, "session": sid}), encoding="utf-8")
+        ledgers.mkdir(parents=True)
+        (ledgers / f"{sid}.json").write_text(json.dumps({"job_id": ident, "attempt": 1,
+                                                        "session": sid, "explicit_bind": True}), encoding="utf-8")
+        persona, ltm, wiki = (f'python "{path}"' for path in paths)
+        for command in (persona + " --read-only", ltm + ' --no-track --scope all --no-hybrid --limit 3 -- "検索"',
+                        wiki + ' search --no-graph -- "検索"'):
+            self.assertIsNone(self.hook("shell", command, sid=sid))
+            self.assertIsNotNone(self.hook("shell", command, sid="dispatcher"))
+            self.assertIsNotNone(self.hook("shell", command, sid=sid + "/"))
+        for command in (persona, ltm + ' --no-track --scope home --no-hybrid --limit 3 -- "検索"',
+                        ltm + ' --no-track --scope all --no-hybrid --limit 3 -- "検索" --federate',
+                        wiki + ' show ../../policy.json', wiki + ' search -- "検索"',
+                        wiki + ' search --no-graph -- "検索" && git push',
+                        'python unknown/wiki_query.py search -- "検索"'):
+            self.assertIsNotNone(self.hook("shell", command, sid=sid))
+        alias = paths[2]
+        alias.unlink()
+        outside = self.ws / "outside.py"
+        outside.touch()
+        try:
+            alias.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            self.assertIsNotNone(self.hook("shell", wiki + ' search --no-graph -- "検索"', sid=sid))
+
+    def test_discovery_hub_worker_can_write_only_proposal_json(self):
+        box = self.ws / goalie.JOB_BOX
+        outbox = self.ws / "outbox"
+        outbox.mkdir(exist_ok=True)
+        state_path = self.ws / ".goalie/workspace.json"
+        state = goalie.read_json(state_path, {})
+        state["discovery"] = {"inflight": {"capability": "propose", "since": goalie.now_ts()}}
+        goalie.write_json(state_path, state)
+        self.assertIsNotNone(self.hook("edit", outbox / "candidate.json"))
+        ident = runner.submit(box, "候補を作る", label="goalie")
+        self.assertEqual(runner.claim_next(box), ident)
+        runner.job_text(box, ident, "<CMD>", 0, 0, "python")
+        self.assertEqual(runner.main(["dispatched", "--dir", str(self.ws), "--id", ident]), 0)
+        self.assertIsNone(self.hook("edit", outbox / "candidate.json"))
+        self.assertIsNotNone(self.hook("edit", outbox / "candidate.md"))
+        self.assertIsNotNone(self.hook("edit", self.ws / "candidate.json"))
+        self.assertTrue(runner.finish(box, ident, "ok", "done", state="dispatched"))
+        self.assertIsNotNone(self.hook("edit", outbox / "candidate.json"))
+
+    def test_dispatched_work_remains_busy_and_authorized(self):
+        box = self.ws / goalie.JOB_BOX
+        ident = runner.submit(box, "作業", label="goalie-w1")
+        self.assertEqual(runner.claim_next(box), ident)
+        (box / "running" / f"{ident}.md").replace(box / "dispatched" / f"{ident}.md")
+        self.assertEqual(goalie.running_work(self.ws), self.w1)
+        self.assertTrue(goalie.job_busy(self.w1))
+        self.assertIsNone(self.hook("edit", self.w1 / "outbox/result.md"))
+        self.assert_denied(self.w2 / "outbox/result.md")
 
     def test_no_running_job_is_read_only_even_with_tool_allow(self):
         policy = goalie.load_policy(self.ws)

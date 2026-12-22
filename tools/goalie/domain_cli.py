@@ -59,10 +59,10 @@ def main(argv, dispatch):
     if domain == "proposal":
         return proposal(arguments, dispatch)
     if domain == "policy":
-        if usage("policy", ("simulate", "report", "hook"), arguments):
+        if usage("policy", ("simulate", "report", "hook", "ack"), arguments):
             return 0
-        if arguments[0] in {"report", "hook"}:
-            return dispatch(["approval-report" if arguments[0] == "report" else "hook", *arguments[1:]], f"policy {arguments[0]}")
+        if arguments[0] in {"report", "hook", "ack"}:
+            return dispatch([{"report": "approval-report", "hook": "hook", "ack": "policy-ack"}[arguments[0]], *arguments[1:]], f"policy {arguments[0]}")
         if arguments[0] == "simulate":
             return dispatch(argv)
         return fail(domain, "unknown action")

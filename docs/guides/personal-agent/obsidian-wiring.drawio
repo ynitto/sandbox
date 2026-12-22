@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-23T07:39:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-23T07:53:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-wiring" name="Obsidian 周りの配線">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2220" pageHeight="1360" math="0" shadow="0">
       <root>
@@ -82,7 +82,7 @@
         <mxCell id="job" value="&lt;b&gt;job&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="810" y="440" width="260" height="94" as="geometry" />
         </mxCell>
-        <mxCell id="policy" value="&lt;b&gt;policy&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="policy" value="&lt;b&gt;policy&lt;/b&gt;&lt;br&gt;権限・作法" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="895" y="645" width="165" height="70" as="geometry" />
         </mxCell>
         <mxCell id="ledger" value="&lt;b&gt;.goalie/&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
@@ -100,7 +100,7 @@
         <mxCell id="change-watch" value="&lt;b&gt;change-watch&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="connectors">
           <mxGeometry x="45" y="159" width="290" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot&lt;/b&gt;&lt;br&gt;定期実行／作業先" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="connectors">
+        <mxCell id="copilot" value="&lt;b&gt;Copilot 定期実行&lt;/b&gt;&lt;br&gt;受付・振り分け" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="connectors">
           <mxGeometry x="45" y="487" width="290" height="82" as="geometry" />
         </mxCell>
         <mxCell id="policy-file" value="&lt;b&gt;policy.json&lt;/b&gt;&lt;br&gt;権限・実行方針" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="hub">
@@ -109,7 +109,7 @@
         <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs/&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="390" y="43" width="150" height="46" as="geometry" />
         </mxCell>
-        <mxCell id="hookpack" value="&lt;b&gt;hookpack&lt;/b&gt;&lt;br&gt;作法の確認・記録" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="connectors">
+        <mxCell id="session" value="&lt;b&gt;Copilot 作業先&lt;/b&gt;&lt;br&gt;ハブ／各フォルダ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="connectors">
           <mxGeometry x="45" y="632" width="290" height="82" as="geometry" />
         </mxCell>
         <mxCell id="skills" value="&lt;b&gt;スキル&lt;/b&gt;&lt;br&gt;ナレッジ・業務・補助" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="connectors">
@@ -263,26 +263,30 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="copilot-job" value="next / done / finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=1;entryY=0.659574;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="job">
+        <mxCell id="copilot-job" value="next / route / dispatched" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=1;entryY=0.659574;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="job">
           <mxGeometry relative="1" x="0.353" as="geometry">
             <Array as="points">
               <mxPoint x="2000" y="732" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="copilot-policy" value="hook&lt;br&gt;許可・拒否" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.670732;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="policy">
+        <mxCell id="copilot-policy" value="hook" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.670732;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="policy">
           <mxGeometry relative="1" x="-0.006" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="copilot-hookpack" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.327586;exitY=1;entryX=0.327586;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="hookpack">
+        <mxCell id="copilot-session" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.327586;exitY=1;entryX=0.327586;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="session">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="copilot-skills" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.695122;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="skills">
+        <mxCell id="session-skills" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="session" target="skills">
           <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="session-job" value="start / finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.304878;entryX=1;entryY=0.425532;jumpStyle=arc;" edge="1" parent="1" source="session" target="job">
+          <mxGeometry relative="1" x="0.0" as="geometry">
             <Array as="points">
-              <mxPoint x="2165" y="912" />
-              <mxPoint x="2165" y="1191" />
+              <mxPoint x="2165" y="1025" />
+              <mxPoint x="2165" y="710" />
             </Array>
           </mxGeometry>
         </mxCell>
@@ -291,6 +295,14 @@
             <Array as="points">
               <mxPoint x="2000" y="1270" />
               <mxPoint x="300" y="1270" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="session-policy" value="hook" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.487805;entryX=1;entryY=0.857143;jumpStyle=arc;" edge="1" parent="1" source="session" target="policy">
+          <mxGeometry relative="1" x="0.071" as="geometry">
+            <Array as="points">
+              <mxPoint x="1760" y="1040" />
+              <mxPoint x="1760" y="935" />
             </Array>
           </mxGeometry>
         </mxCell>

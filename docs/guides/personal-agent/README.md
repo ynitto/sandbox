@@ -59,7 +59,7 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、確認画面の 17 で「置く」を選ぶと同期 inbox に置きます。
 Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。取り込み・印付け・原文の保管・朝の候補収集（harvest）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml` は、手編集が無ければウィザードが消します。
-change-watch、作法フック（hookpack）、個人用スキルはリポジトリ内の各ツールからコピーします。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
+change-watch と個人用スキルはリポジトリ内の各ツールからコピーします。権限と作法のフックは Goalie の配布物に含まれます。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
 検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。
 確認画面で指定した同期先がまだ存在しない場合、フォルダは作りません。OneDrive で同期してから再実行します。
@@ -84,7 +84,7 @@ Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定�
 
 Teams の生データの inbox を確認画面の 11 で、Outlook のメールをテキストで置いたフォルダを 12 で指定すると（どちらも goalie の inbox の外）、[Teams](../../../tools/goalie/README.md#teams-のアダプタ)と[メール](../../../tools/goalie/README.md#メールのアダプタ)を取り込みの段（5 分ごと）でまとめて取り込みます。元のファイルは読むだけで書き換えません。以前のウィザードが作った `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外して消してください（ウィザードはもう消しません）。
 確認画面の 8 と 9 はカンマ区切りで入力し、`0` で空にします。入力した値は次回も使います。
-確認画面の 10 で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`0` は使いません。前回の選択がなければ `1`（使う）です。以前の「比べる」（`compare`）は「使う」として扱います。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` では `discovery.enabled` と `info_intake.enabled` も `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の `goalie run` の vault の段が作り、選んだ出来事の下書きはハブの Copilot 自動実行が書くため、ほかに足す DAG はありません。
+確認画面の 10 で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`0` は使いません。前回の選択がなければ `1`（使う）です。以前の「比べる」（`compare`）は「使う」として扱います。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` では `discovery.enabled` と `info_intake.enabled` も `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の `goalie run` の vault の段が作り、選んだ出来事の下書きはハブを作業先とする Copilot セッションが書くため、ほかに足す DAG はありません。
 確認画面の 18 は[今日](#今日)の設定です。ローカルでの表示と Copilot への自動配信は別設定です。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
@@ -132,11 +132,11 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 - Dagu: `agent-cycle` は `goalie run`、`agent-batch` は `goalie batch` を起動します。
 - `run → work cycle`: 継続する仕事を巡回し、起床条件を満たす仕事や Discovery 評価を `job run` に依頼します。Discovery の候補と採否は提案台帳を介して `proposal` と共有し、採択済みの提案を仕事に登録します（「今日」の単発依頼は `proposal → request → job`）。
 - Teamsの受付: change-watch のブリッジが `goalie job run` で依頼を登録します。
-- Copilot: ウィザードの生成プロンプトは `runner.py next` を呼び、ハブ内で処理した依頼は `done`、フォルダへ振った依頼は作業先で `finish` を使います。いずれも `goalie job` と同じランナーです。
+- Copilot: 定期実行は `job next` / `route` / `dispatched` で受付・振り分けだけを担当します。振り先未指定の依頼もハブを作業先として別のセッションを起動し、ハブの作業先は `job start` で開始を確認し、すべての作業先が `job finish` で結果を返します。いずれも `goalie job` と同じランナーです。
 - ウィザード・本人: `goal` と `system` は設定・保守用の入口なので運用時の構成図には箱を設けません。`goal init --workspace` が作る `.goalie/workspace.json`・仕事の台帳と `policy.json` は、`run → work cycle` の巡回、提案同期、`batch → intake harvest` に使われます。ウィザードが生成する `.goalie/config/goalie.json` は `run`・`batch` の設定です。`system hooks` は Copilot の `policy hook` 用の設定を生成し、`system doctor/e2e/drift/backup/restore` は診断・保守に使います。CLI とウィザードは設定・保守のために残し、運用図では省略します。設定と台帳はハブに集約しています。`policy.json` はハブ（または対象の目標）の直下、実行時の設定・状態台帳は `.goalie/` に分けて描いています。
-- Copilot の権限制御: フックを設定した Copilot セッションはツール実行前に `goalie policy hook` を呼びます。対応するワークスペースまたは目標の `policy.json` と実行状態（ワークスペースでは `.copilot-jobs/running/` の依頼も）を読み、拒否時は理由付きの JSON を返します。判定は `hook.jsonl` へ記録します。フック未設定のセッションや目標外ではこの経路で制御しません。
-- スキル: ハブでの直接実行と振り先の Copilot セッションが、導入・設定済みのナレッジ系（persona-use / ltm-use / wiki-use）、定型業務（statemachine-use）、業務・補助スキル（gitlab-idd、drawio 等）を依頼に応じて使います。ltm-use / wiki-use は Obsidian backend が設定されていれば llm-wiki を読み書きし、persona-use は別の persona_home を使います。振り先の `steps` 有効時は検索・記録の一部を goalie job がスクリプトで実行します。
-- 作法フック（hookpack）: Copilot の sessionStart / preToolUse / postToolUse で使い方の案内、ナレッジ検索・記録やステート遷移の観測、完了報告の確認をします。振り先の依頼と job 印で紐付き、goalie job は台帳の要約を結果に加えます。既定の quiet は記録のみ、active は不足を一定回数止めます。スキルを代わりに実行する機構ではなく、権限を判定する `policy hook` とも別です。
+- Copilot の権限制御・作法: フックを設定した Copilot セッションは開始時・ツール実行前後に同じ `goalie policy hook` を呼びます。権限判定はツール実行前に行います。対応するワークスペースまたは目標の `policy.json` と実行状態（ワークスペースでは `.copilot-jobs/running/` の依頼も）を読み、拒否時は理由付きの JSON を返します。判定は `hook.jsonl` へ記録します。フック未設定のセッションや目標外ではこの経路で制御しません。
+- スキル: ハブまたは他フォルダで起動した作業先の Copilot セッションが、導入・設定済みのナレッジ系（persona-use / ltm-use / wiki-use）、定型業務（statemachine-use）、業務・補助スキル（gitlab-idd、drawio 等）を依頼に応じて使います。ltm-use / wiki-use は Obsidian backend が設定されていれば llm-wiki を読み書きし、persona-use は別の persona_home を使います。振り先の `steps` 有効時は検索・記録の一部を goalie job がスクリプトで実行します。定期実行セッションはこれらの作業を行いません。担当の継続業務が特定されていないハブ作業先では、開始とセッションの紐付けを確認できた場合に限り、導入済みナレッジの読み取り専用検索を許可します。ナレッジの更新や外部送信、任意のシェル操作はこの許可に含みません。
+- 作法確認: 同じ `policy hook` でナレッジ検索・記録やステート遷移の観測、完了報告の確認をします。作法の job 印・台帳は Goalie の利用者別状態領域（既存の設定先があれば保持）に置きます。既定の quiet は記録のみ、active は不足を一定回数止めます。権限判定は判定不能なら拒否し、作法判定の障害は権限を追加せず通します。スキルを代わりに実行する機構ではありません。
 - 本人: 「今日」のノートから元の会話を確認し、依頼を取り消せます。Obsidian のボタンが使えないときは `goalie proposal check-source` / `goalie request cancel` が代わりになります。
 
 ### 今日
@@ -242,9 +242,9 @@ python goalie.py job prompt --dir C:/work/hub
 
 Copilot で宛先フォルダを一度プロジェクトとして開く。Git 管理外のフォルダも登録して使える。ハブを開き、上の `job prompt` の出力を自動実行 1 つに貼る。ローカル Automation のカスタム CRON で、まず 15 分間隔（`*/15 * * * *`）を試す。分単位の指定が通るかは実機未確認。短い間隔では `--stay` を付けない。ウィザードの既定（確認画面の 15）も待たない設定。
 
-起動直後に `job next` を 1 回実行し、`なし` なら即終了する。依頼があれば出力に従い、取得できる依頼がなくなるまで同じ起動で処理する。
+起動直後に `job next` を 1 回実行し、`なし` なら即終了する。依頼があれば出力に従って振り先の別セッションを起動する。ハブ自体への依頼も同様であり、定期実行側は依頼を実行せず、ナレッジ系スキル等も使わない。
 
-宛先を自動選択する依頼は `job route` で宛先を決めて待ち行列に戻す。ハブは空いている宛先のフォルダセッションを起動し、`job dispatched` を記録して、完了を待たずに次の宛先へ進む。異なる宛先は並列で動き、同じ宛先の依頼は前の `job finish` が記録されてから順番に進む。
+宛先を自動選択する依頼は `job route` で宛先を決めて待ち行列に戻す。ハブは空いている宛先のフォルダセッションを起動し、`job dispatched` を記録して、完了を待たずに次の宛先へ進む。異なる宛先は並列で動き、同じ宛先の依頼は前の `job finish` が記録されてから順番に進む。ハブの作業セッションは `job start` で開始を確認するため、同じフォルダの定期実行セッションと作法の台帳を取り違えない。Copilot が安定したセッション ID を提供しない場合、必須ツールの作法確認を必要とする依頼は開始できない。
 
 分単位の指定が通らない場合は、1 時間間隔に戻し、`job prompt` に `--stay 50` を付けてプロンプトを作り直す。起動から 50 分まで、次の依頼の到着や宛先が空くのを待つ設定。期限後も取得できる依頼は続けて処理する。実行できる依頼がなくなり `なし` が出たら終了し、宛先の完了や承認などを待っている依頼は次回に持ち越す。作業を終えた宛先セッションは指示された job ID で報告する。
 
@@ -314,7 +314,7 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 ローカルの goalie は採否 JSON の送信者を検証できない。Power Automate のチーム・チャンネル・投稿者の許可リストで応答元を確認し、SharePoint の inbox に書ける主体を制限する。
 
-成果物フォルダ（例 `C:/work/artifacts`）を事前に作成する。フォルダセッションはその配下に資料・レポートを作り、`job finish` または `job done` にファイルごとに `--artifact "<絶対パス>"` を追加して宣言する。成果物が無い場合は省略する。相対パスも指定できるが、解決の基準はコマンド実行時のカレントフォルダなので、絶対パスを基本とする。
+成果物フォルダ（例 `C:/work/artifacts`）を事前に作成する。フォルダセッションはその配下に資料・レポートを作り、`job finish` にファイルごとに `--artifact "<絶対パス>"` を追加して宣言する。成果物が無い場合は省略する。相対パスも指定できるが、解決の基準はコマンド実行時のカレントフォルダなので、絶対パスを基本とする。
 
 Dagu が毎分起動する `goalie job export-results` が、宣言されたファイルを同期 outbox の `<request_id>.artifacts/` 配下にコピーする。コピーがすべて完了してから結果 JSON を書き出す。結果 JSON の `artifacts[].path` は outbox からの相対パスで、Power Automate は各パスから SharePoint ファイルを取得してリンクを Teams の元投稿への返信に付ける。
 
@@ -337,7 +337,7 @@ Dagu が毎分起動する `goalie job export-results` が、宣言されたフ�
 
 `skills_dirs` は `statemachine-use` と業務で使うスキルが入ったディレクトリ、`sources` は既存の定義を読む場所、`publish_to` は承認済みの定義の登録先を指定する。`write_skills` には外部システムに書き込むスキルを列挙する。これらのスキルは試運転では動かない。Discovery を実行する目標の `policy.json` では、`discovery.routine_dir` に同じ業務係ワークスペース `C:/work/goals/routines` を指定する。
 
-Teams から定型業務を受けたフォルダセッションは、作業フォルダの登録済み `.statemachine/*/workflow.yaml` と設定済みの `routines.sources` を確認し、合うマシンを `statemachine-use` の実行モードで使う。マシン名、入力、結果は `finish` / `done` で報告する。創造的な仕事や一回限りの仕事は通常どおり実行する。
+Teams から定型業務を受けたフォルダセッションは、作業フォルダの登録済み `.statemachine/*/workflow.yaml` と設定済みの `routines.sources` を確認し、合うマシンを `statemachine-use` の実行モードで使う。マシン名、入力、結果は `finish` で報告する。創造的な仕事や一回限りの仕事は通常どおり実行する。
 
 合うマシンが無い繰り返し仕事は、今回の仕事を終えてから、手順・入力・完了条件・例外を作成候補として報告する。既存マシンの失敗や要見直しは改善提案として扱う。Discovery / proposals で `routine` の提案が承認されると、`discovery.routine_dir` の業務係に仕事が渡る。作成・改善では作成モードで下書き・検証・試運転を行い、[既存の goalie の登録承認フロー](../../../tools/goalie/README.md#手持ちに無い業務)で承認された定義を `.statemachine/` に登録する。
 
@@ -353,7 +353,7 @@ Teams から定型業務を受けたフォルダセッションは、作業フ�
 | `ltm-use` | 関連する手順、過去の判断、エラー対処 | 再利用できる手順、設計判断、エラー原因と対処、運用知 |
 | `wiki-use` | 関連する概念、ドメイン知識、外部ソース由来の知識 | 概念や用語、人物・組織・製品、外部ソースの要約、複数の情報源を横断して整理した知識 |
 
-作業後は再利用できる学びの重複を検索し、未記録のものだけを 1 件につき 1 つのスキルに記録する。検索・記録に使ったスキルと要点を `finish` / `done` で短く報告し、記録しなかった場合は「記録なし」と記す。
+作業後は再利用できる学びの重複を検索し、未記録のものだけを 1 件につき 1 つのスキルに記録する。検索・記録に使ったスキルと要点を `finish` で短く報告し、記録しなかった場合は「記録なし」と記す。
 
 各スキルの `SKILL.md` と `skill-registry.json` の backend 設定に従う。未導入・未設定なら初期化せず作業を続ける。folder backend では正本の保存先を設定し、再構築できる索引のディレクトリは正本の外に置く。
 
@@ -361,7 +361,7 @@ Teams から定型業務を受けたフォルダセッションは、作業フ�
 
 ### 作法を確かめるフック
 
-ウィザードの「作法フック」は、振った依頼のフォルダセッションが、ナレッジを検索したか、記録したか「記録なし」と報告したか、指名されたマシンを終端まで回したかを確かめるフックを置く。最初は止めずに記録するだけで、結果の末尾に「作業の記録」が付く。報告には `ナレッジ:` と `マシン:` の行を書く。Copilot アプリへのプラグインの入れ方と、止めるようにする手順は [hookpack の README](../../../tools/hookpack/README.md) にある。依頼が使うマシンを指名するときは `goalie.py job run` に `--machine <名前>` を付ける。Copilot アプリでの動作は未検証。
+ウィザードは権限と作法の確認を一つの Goalie プラグインに設定する。Copilot の開始時・ツール実行前後から `goalie policy hook --event <イベント>` を呼ぶ。作法の規則はナレッジ検索・記録、指名されたマシンの終端、完了報告を確認する。quiet では記録のみ、active では不足を一定回数止める。他の振り先の対象依頼では作法確認の報告を結果に追加する。ハブの作業では結果の形式を変えないようにし、作法の記録は台帳に分ける。Copilot アプリへのプラグイン適用と既存フックからの切り替えはウィザードの案内に従う。旧 hookpack を新規に別途入れる必要はない。依頼が使うマシンを指名するときは `goalie.py job run` に `--machine <名前>` を付ける。Copilot アプリでの動作は未検証。
 
 開発仕事は software-factory の `factory.json` に対象プロジェクト・作業フォルダ・`label`（例 `factory`）・`goalie_py` を設定し、`GITLAB_URL` と `GITLAB_TOKEN` を実行環境から渡す。対象ラベルと進捗ラベルを GitLab に用意し、[factory-controller DAG 例](../../../tools/software-factory/dags/factory-controller.example.yaml) のパスを置き換える。コントローラーがブランチ・MR・CI を扱い、人が MR を確認してマージする。
 

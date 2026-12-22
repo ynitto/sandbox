@@ -2,7 +2,7 @@
 name: persona-use
 description: ユーザーのペルソナ（コミュニケーションスタイル・技術嗜好・専門領域）を蓄積・活用して応答をパーソナライズします。ペルソナのロード・初期化・リセット・一括更新を頼まれた場合や、ユーザーの好みを読み込む場合に使用してください。
 metadata:
-  version: 2.0.1
+  version: 2.1.0
   tier: core
   category: meta
   config_script: scripts/init_persona.py
@@ -60,7 +60,7 @@ python {skill_home}/persona-use/scripts/persona_utils.py config
 | **batch-update** | 「ペルソナを一括更新して」「更新ファイルを反映して」 | `batch_update_persona.py` |
 | **reset** | 「ペルソナをリセットして」「プロファイルをクリアして」 | `init_persona.py --reset` |
 
-どのコマンドを実行しても、当日より古い `YYYY-MM-DD-update.md` ファイルは自動的に削除される。
+通常のロードは更新ログも処理します。読み取り専用の作業では `load_persona.py --read-only` を使い、更新ログを処理・削除しません。
 
 ---
 
@@ -125,10 +125,12 @@ python {skill_home}/persona-use/scripts/init_persona.py --reset
 ## load（ペルソナロード）
 
 ペルソナをコンテキストに取り込み、以降の振る舞いに反映させる。
-実行すると古い `YYYY-MM-DD-update.md` ファイルも削除される。
+通常のロードは `YYYY-MM-DD-update.md` の一括更新処理も行う。読み取り専用のロードでは、更新ログには触れず、既存の管理ファイルだけを表示する。
 
 ```bash
 python {skill_home}/persona-use/scripts/load_persona.py
+# 更新ログを処理・削除せず読み込む（読み取り専用の作業先）
+python {skill_home}/persona-use/scripts/load_persona.py --read-only
 # 特定セクションのみ
 python {skill_home}/persona-use/scripts/load_persona.py --section profile
 python {skill_home}/persona-use/scripts/load_persona.py --section preferences

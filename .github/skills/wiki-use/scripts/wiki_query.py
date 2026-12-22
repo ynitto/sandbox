@@ -430,7 +430,8 @@ def cmd_search(args, wiki_root: Path, config=None) -> None:
 
     # グラフでつながるページ（キーワードでは拾えなかったもの）
     found = {r[3] for r in primary}
-    linked = [p for p in graph_pages(wiki_root, args.keyword) if p not in found] if wiki_root else []
+    linked = ([p for p in graph_pages(wiki_root, args.keyword) if p not in found]
+              if wiki_root and not getattr(args, "no_graph", False) else [])
 
     # 採用ラインに届かなかった弱一致（近傍候補。0 件時のみ使う。scored は既にスコア順）
     weak = scored[:NEIGHBOR_LIMIT] if not primary and not linked else []
@@ -709,6 +710,7 @@ def main() -> None:
     # search
     p_search = subparsers.add_parser("search", help="キーワードで全文検索する")
     p_search.add_argument("keyword", help="検索キーワード")
+    p_search.add_argument("--no-graph", action="store_true", help="外部 graphify コマンドを実行せず、ローカルのページ検索だけを行う")
     p_search.add_argument("--category", choices=WIKI_KINDS, help="カテゴリを絞り込む")
     # agentic-search（反復探索）連携
     p_search.add_argument("--json", action="store_true",
