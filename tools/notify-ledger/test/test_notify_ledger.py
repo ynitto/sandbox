@@ -205,6 +205,29 @@ class LedgerTest(unittest.TestCase):
             backlog_status(missing, group_by="target_id")
         self.assertFalse(missing.exists())
 
+    def test_cli_status_explains_wrong_db_path(self):
+        self.ledger.close()
+        directory = self.path.with_name("folder")
+        directory.mkdir()
+        text = self.path.with_name("notes.txt")
+        text.write_text("not sqlite\n" * 20, encoding="utf-8")
+        other = self.path.with_name("other.sqlite")
+        with closing(sqlite3.connect(other)) as conn:
+            conn.execute("CREATE TABLE things (id INTEGER)")
+        missing = self.path.with_name("missing.sqlite")
+        cases = ((missing, "ledger database not found"), (directory, "ledger path is not a file"),
+                 (text, "not a notify-ledger database"), (other, "not a notify-ledger database"))
+        for path, message in cases:
+            with self.subTest(path=path.name):
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "notify_ledger.py"), "--db", str(path), "status"],
+                    capture_output=True, encoding="utf-8",
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {"error": message})
+        self.assertFalse(missing.exists())
+        self.assertEqual(text.read_text(encoding="utf-8"), "not sqlite\n" * 20)
+
     def test_cli_status_does_not_create_db_or_return_identifiers(self):
         self.ledger.close()
 
