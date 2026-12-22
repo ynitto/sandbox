@@ -606,10 +606,10 @@ class SetupWizardTests(unittest.TestCase):
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse(["19", "10", "5", "3", "7", "q"], libraries=[library],
+        code, screen, _ = self.converse([str(len(setup_wizard.ITEMS) + 1), "10", "5", "3", "7", "q"], libraries=[library],
                                         dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn("1 から 18 の番号", screen)
+        self.assertIn(f"1 から {len(setup_wizard.ITEMS)} の番号", screen)
         self.assertIn("1 か 0 を入力してください", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
@@ -1217,8 +1217,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(config["intake"], {
             "teams": [raw.as_posix()], "mail": [mail.as_posix()], "me": ["山田 太郎", "@yamada"],
             "wiki": (vault / "llm-wiki").as_posix(), "allow": ["teams/general", "mail/inbox"],
-            "source": ["teams", "mail"]})
-        for name in ("stages.py", "intake_mark.py", "intake_archive.py", "intake_adapters.py",
+            "source": ["teams", "mail"], "archive_shared": ["teams:*"]})
+        for name in ("stages.py", "intake_mark.py", "intake_archive.py", "intake_adapters.py", "intake_import.py",
                      "teams_adapter.py", "mail_adapter.py"):
             self.assertTrue((goalie / name).is_file(), name)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
@@ -1263,7 +1263,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(len(list((vault / "inbox/teams/開発/general").glob("*.md"))), 1)
         self.assertEqual(len(list((vault / "inbox/mail").rglob("*.md"))), 1)
         self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
-        self.assertGreaterEqual(len(list((vault / "llm-wiki/sources/mail").rglob("*.md"))), 1)
+        self.assertFalse(list((vault / "llm-wiki/sources/mail").rglob("*.md")))
+        self.assertGreaterEqual(len(list((vault / "llm-wiki/private/sources/mail").rglob("*.md"))), 1)
 
         # 再実行は前回の呼び名とチャンネルを使い、何も変えない。
         state = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
@@ -1748,7 +1749,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse(run.call_args.args[0].read_only)
         self.assertIn("2. ファイルを変えずに確認する", screen)
         _, screen, run = self.start_with(["9", "2"])
-        self.assertIn("1 から 3 の番号", screen)
+        self.assertIn(f"1 から {len(setup_wizard.MODES)} の番号", screen)
         self.assertTrue(run.call_args.args[0].args.check)
         code, screen, run = self.start_with(["q"])
         self.assertEqual(code, 130)

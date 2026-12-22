@@ -268,7 +268,8 @@ class MailAdapterTests(unittest.TestCase):
             code = intake_archive.main(["--dir", str(self.hub), "--wiki", str(wiki), "--allow", "mail",
                                         "--source", "mail"])
         self.assertEqual((code, out.getvalue().split("・")[0]), (0, "archive: 新規 1"))
-        self.assertTrue(list((wiki / "sources").rglob("*.md")))
+        self.assertFalse(list((wiki / "sources").rglob("*.md")))
+        self.assertTrue(list((wiki / "private/sources").rglob("*.md")))
 
 
 class SharedEntryTests(unittest.TestCase):
