@@ -25,7 +25,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1250
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-23T07:11:00+09:00'
+MODIFIED = '2026-12-23T07:16:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
@@ -41,12 +41,12 @@ GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki'
 
 BOX_SIZES = {
  'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
- 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (350, 46),
+ 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (345, 46),
  'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
  'work': (160, 70), 'policy': (165, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
- 'copilot': (290, 82), 'jobs': (260, 46),
+ 'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (150, 46),
 }
 
 # id: (parent, 名前, 補足, x, y, kind)
@@ -70,13 +70,14 @@ BOXES = {
  'intake': ('goalie', 'intake', '', 670, 680, 'program'),
  'job': ('goalie', 'job', '', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '', 1515, 875, 'program'),
- 'ledger': ('hub', 'policy.json / .goalie/', '', 1050, 1133, 'storage'),
+ 'ledger': ('hub', '.goalie/', '', 1050, 1133, 'storage'),
  'teams': ('ms365', 'Teams', '', 1855, 140, 'program'),
  'automate': ('ms365', 'Power Automate', '', 1855, 245, 'program'),
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
  'change-watch': ('connectors', 'change-watch', '', 1855, 527, 'program'),
  'copilot': ('connectors', 'GitHub Copilot', '定期実行／作業先', 1855, 855, 'program'),
- 'jobs': ('hub', '.copilot-jobs/', '', 1430, 1133, 'storage'),
+ 'policy-file': ('hub', 'policy.json', '', 1565, 1133, 'storage'),
+ 'jobs': ('hub', '.copilot-jobs/', '', 1410, 1133, 'storage'),
 }
 
 # id, source, target, kind, label, points, label_pos, bidirectional
@@ -110,8 +111,9 @@ EDGES = [
  ('cw-job','change-watch','job','call','run',[(2000,599),(2000,687),(1690,687)],(1814,667),False),
  ('copilot-job','copilot','job','call','next / done / finish',[(2000,855),(2000,732),(1690,732)],(1830,762),False),
  ('copilot-policy','copilot','policy','call','hook\n許可・拒否',[(1855,910),(1680,910)],(1768,870),False),
- ('policy-running','jobs','policy','file','実行中の依頼',[(1608,1133),(1608,945)],(1608,1015),False),
- ('job-storage','job','jobs','file','',[(1460,764),(1460,1133)],None,True),
+ ('policy-running','jobs','policy','file','実行中の依頼',[(1500,1133),(1500,1015),(1540,1015),(1540,945)],(1568,1015),False),
+ ('policy-config-read','policy-file','policy','file','',[(1640,1133),(1640,945)],None,False),
+ ('job-storage','job','jobs','file','',[(1435,764),(1435,1133)],None,True),
 ]
 
 img = Image.new("RGB", (W, H), "white")

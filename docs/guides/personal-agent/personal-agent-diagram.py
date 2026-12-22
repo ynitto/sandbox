@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-23T07:11:00+09:00"
+MODIFIED = "2026-12-23T07:16:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -35,13 +35,13 @@ FRAMES = {
     "vault": ("Obsidian Vault", (85, 565, 405, 420)),
     "wiki": ("llm-wiki/", (110, 610, 355, 120)),
     "goalie": ("Goalie", (605, 485, 1200, 620)),
-    "hub": ("ハブ C:/work/hub", (1850, 565, 470, 390)),
+    "hub": ("ハブ C:/work/hub", (1850, 565, 470, 555)),
 }
 
 SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 200, "request": 200}
 WIDTHS = {"dagu-cycle": 265, "dagu-batch": 265, "exports": 320,
           "sync-data": 430, "config": 430, "jobs": 430, "run": 250, "batch": 250,
-          "job": 230, "policy": 240,
+          "job": 230, "policy": 230, "policy-file": 240,
           "operator": 105, "obsidian-app": 250, "session": 230, "result": 265,
           "wiki-public": 148, "wiki-private": 170, **SMALL}
 
@@ -74,11 +74,12 @@ BOXES = {
     "proposal": ("goalie", "proposal", "", 1000, 865, "program"),
     "request": ("goalie", "request", "", 1310, 865, "program"),
     "job": ("goalie", "job", "", 1550, 850, "program"),
-    "policy": ("goalie", "policy", "", 1305, 1000, "program"),
-    "config": ("hub", "policy.json / .goalie/", "設定・ワークスペース・台帳", 1870, 620, "storage"),
+    "policy": ("goalie", "policy", "", 1550, 1000, "program"),
+    "config": ("hub", ".goalie/", "設定・ワークスペース・台帳", 1870, 620, "storage"),
+    "policy-file": ("hub", "policy.json", "", 1870, 1000, "storage"),
     "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1870, 850, "storage"),
-    "copilot": ("local", "GitHub Copilot 定期実行", "", 1950, 1000, "program"),
-    "session": ("local", "Copilot 作業先", "", 1550, 1220, "program"),
+    "copilot": ("local", "GitHub Copilot 定期実行", "", 1000, 1220, "program"),
+    "session": ("local", "Copilot 作業先", "", 1450, 1220, "program"),
     "knowledge": ("local", "ナレッジ系スキル", "", 125, 1220, "program"),
     "result": ("local", "成果物", "C:/work/artifacts", 1950, 1220, "storage"),
     "gitlab-box": ("gitlab", "Issue・MR・CI", "", 1550, 1485, "storage"),
@@ -109,18 +110,19 @@ EDGES = [
     ("e-today-vault", "today-note", "vault-cmd", "確認・OK", [(445,908),(660,908)], (515,927), True),
     ("e-vault-proposal", "vault-cmd", "proposal", "", [(860,892),(1000,892)], None, False),
     ("e-proposal-request", "proposal", "request", "採択", [(1200,892),(1310,892)], (1255,875), False),
-    ("e-vault-request", "vault-cmd", "request", "", [(760,919),(760,970),(1410,970),(1410,919)], None, False),
+    ("e-vault-request", "vault-cmd", "request", "", [(760,919),(760,945),(1410,945),(1410,919)], None, False),
     ("e-request-job", "request", "job", "", [(1510,892),(1550,892)], None, False),
     ("e-job-box", "job", "jobs", "", [(1780,892),(1870,892)], None, True),
     ("e-hub-state", "goalie", "config", "", [(1805,662),(1870,662)], None, True),
     ("e-sync-proposals", "sync-data", "goalie", "採否", [(1870,448),(1840,448),(1840,474),(1790,474),(1790,485)], (1840,474), True),
     ("e-job-sync", "job", "sync-data", "結果", [(1755,850),(1755,520),(2080,520),(2080,459)], (1840,520), False),
-    ("e-copilot-job", "copilot", "job", "next / done", [(1950,1042),(1830,1042),(1830,917),(1780,917)], (1890,1022), False),
-    ("e-copilot-session", "copilot", "session", "", [(2110,1084),(2110,1202),(1810,1202),(1810,1232),(1780,1232)], None, False),
-    ("e-session-finish", "session", "job", "finish", [(1730,1220),(1730,934)], (1730,1000), False),
-    ("e-session-policy", "session", "policy", "preToolUse / 許可・拒否", [(1550,1250),(1425,1250),(1425,1084)], (1280,1195), False),
+    ("e-copilot-job", "copilot", "job", "next / done", [(1160,1220),(1160,965),(1555,965),(1555,934)], (1160,1125), False),
+    ("e-copilot-session", "copilot", "session", "", [(1320,1262),(1450,1262)], None, False),
+    ("e-session-finish", "session", "job", "finish", [(1500,1220),(1500,985),(1580,985),(1580,934)], (1500,1125), False),
+    ("e-session-policy", "session", "policy", "preToolUse / 許可・拒否", [(1650,1220),(1650,1084)], (1770,1150), False),
+    ("e-policy-file", "policy-file", "policy", "", [(1870,1042),(1780,1042)], None, False),
     ("e-knowledge-wiki", "knowledge", "wiki", "", [(285,1220),(285,1197),(72,1197),(72,670),(110,670)], None, True),
-    ("e-session-result", "session", "result", "", [(1780,1262),(1950,1262)], None, False),
+    ("e-session-result", "session", "result", "", [(1680,1262),(1950,1262)], None, False),
     ("e-session-gitlab", "session", "gitlab-box", "", [(1665,1304),(1665,1485)], None, False),
 ]
 INTERNAL_FLOW = []

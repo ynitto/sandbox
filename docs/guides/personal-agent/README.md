@@ -133,7 +133,7 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 - `run → work cycle`: 継続する仕事を巡回し、起床条件を満たす仕事や Discovery 評価を `job run` に依頼します。Discovery の候補と採否は提案台帳を介して `proposal` と共有し、採択済みの提案を仕事に登録します（「今日」の単発依頼は `proposal → request → job`）。
 - Teamsの受付: change-watch のブリッジが `goalie job run` で依頼を登録します。
 - Copilot: ウィザードの生成プロンプトは `runner.py next` を呼び、ハブ内で処理した依頼は `done`、フォルダへ振った依頼は作業先で `finish` を使います。いずれも `goalie job` と同じランナーです。
-- ウィザード・本人: `goal` と `system` は設定・保守用の入口なので運用時の構成図には箱を設けません。`goal init --workspace` が作る `.goalie/workspace.json`・仕事の台帳と `policy.json` は、`run → work cycle` の巡回、提案同期、`batch → intake harvest` に使われます。ウィザードが生成する `.goalie/config/goalie.json` は `run`・`batch` の設定です。`system hooks` は Copilot の `policy hook` 用の設定を生成し、`system doctor/e2e/drift/backup/restore` は診断・保守に使います。CLI とウィザードは設定・保守のために残し、運用図では省略します。設定と台帳はハブに集約しています。
+- ウィザード・本人: `goal` と `system` は設定・保守用の入口なので運用時の構成図には箱を設けません。`goal init --workspace` が作る `.goalie/workspace.json`・仕事の台帳と `policy.json` は、`run → work cycle` の巡回、提案同期、`batch → intake harvest` に使われます。ウィザードが生成する `.goalie/config/goalie.json` は `run`・`batch` の設定です。`system hooks` は Copilot の `policy hook` 用の設定を生成し、`system doctor/e2e/drift/backup/restore` は診断・保守に使います。CLI とウィザードは設定・保守のために残し、運用図では省略します。設定と台帳はハブに集約しています。`policy.json` はハブ（または対象の目標）の直下、実行時の設定・状態台帳は `.goalie/` に分けて描いています。
 - Copilot の権限制御: フックを設定した Copilot セッションはツール実行前に `goalie policy hook` を呼びます。対応するワークスペースまたは目標の `policy.json` と実行状態（ワークスペースでは `.copilot-jobs/running/` の依頼も）を読み、拒否時は理由付きの JSON を返します。判定は `hook.jsonl` へ記録します。フック未設定のセッションや目標外ではこの経路で制御しません。
 - 本人: 「今日」のノートから元の会話を確認し、依頼を取り消せます。Obsidian のボタンが使えないときは `goalie proposal check-source` / `goalie request cancel` が代わりになります。
 

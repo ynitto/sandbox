@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-23T07:11:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-23T07:16:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-wiring" name="Obsidian 周りの配線">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2220" pageHeight="1250" math="0" shadow="0">
       <root>
@@ -85,8 +85,8 @@
         <mxCell id="policy" value="&lt;b&gt;policy&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="895" y="645" width="165" height="70" as="geometry" />
         </mxCell>
-        <mxCell id="ledger" value="&lt;b&gt;policy.json / .goalie/&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
-          <mxGeometry x="30" y="43" width="350" height="46" as="geometry" />
+        <mxCell id="ledger" value="&lt;b&gt;.goalie/&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
+          <mxGeometry x="30" y="43" width="345" height="46" as="geometry" />
         </mxCell>
         <mxCell id="teams" value="&lt;b&gt;Teams&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="ms365">
           <mxGeometry x="45" y="46" width="290" height="70" as="geometry" />
@@ -103,8 +103,11 @@
         <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot&lt;/b&gt;&lt;br&gt;定期実行／作業先" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="connectors">
           <mxGeometry x="45" y="487" width="290" height="82" as="geometry" />
         </mxCell>
-        <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs/&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
-          <mxGeometry x="410" y="43" width="260" height="46" as="geometry" />
+        <mxCell id="policy-file" value="&lt;b&gt;policy.json&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
+          <mxGeometry x="545" y="43" width="150" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs/&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="hub">
+          <mxGeometry x="390" y="43" width="150" height="46" as="geometry" />
         </mxCell>
         <mxCell id="human-app" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#555555;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="person" target="obsidian-app">
           <mxGeometry relative="1" x="0" as="geometry">
@@ -231,7 +234,7 @@
           <mxGeometry relative="1" x="-0.032" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="request-ledger" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.502857;exitY=1;entryX=0.394286;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="request" target="ledger">
+        <mxCell id="request-ledger" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.502857;exitY=1;entryX=0.4;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="request" target="ledger">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
@@ -265,11 +268,19 @@
           <mxGeometry relative="1" x="-0.006" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="policy-running" value="実行中の依頼" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.684615;exitY=0;entryX=0.563636;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="jobs" target="policy">
-          <mxGeometry relative="1" x="0.255" as="geometry">
+        <mxCell id="policy-running" value="実行中の依頼" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.6;exitY=0;entryX=0.151515;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="jobs" target="policy">
+          <mxGeometry relative="1" x="0.386" as="geometry">
+            <Array as="points">
+              <mxPoint x="1500" y="1015" />
+              <mxPoint x="1540" y="1015" />
+            </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="job-storage" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.115385;exitY=1;entryX=0.115385;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="job" target="jobs">
+        <mxCell id="policy-config-read" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.757576;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="policy-file" target="policy">
+          <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="job-storage" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.0192308;exitY=1;entryX=0.166667;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="job" target="jobs">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
