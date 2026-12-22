@@ -204,6 +204,12 @@ class Pilot:
     def prepare(self):
         return self._prepare()
 
+    def _offer_limit(self):
+        limit = self.cfg.get("max_unacted_offers", OFFER_LIMIT)
+        if type(limit) is not int or not 0 <= limit <= MAX_LIVE:
+            raise ValueError(f"max_unacted_offers must be between 0 and {MAX_LIVE}")
+        return limit
+
     def _prepare(self):
         if self.cfg.get("prepare_candidates") is not True:
             return {"state": "candidate_preparation_off"}
@@ -224,6 +230,11 @@ class Pilot:
         cap = self.cfg.get("max_batches_per_day", 8)
         if type(cap) is not int or not 1 <= cap <= 48:
             raise ValueError("max_batches_per_day must be between 1 and 48")
+        limit = self._offer_limit()
+        if limit and cat["rows"]:
+            offers, *_ = self._review_rows(cat, self._current())
+            if len(offers) >= limit:
+                return {"state": "offer_backlog", "offers": len(offers), "limit": limit}
         if count >= cap:
             return {"state": "budget_limit"}
         allowed = self.cfg.get("sources", [])
@@ -632,16 +643,22 @@ class Pilot:
     def render(self):
         return self._render()
 
-    def _render(self, requests=None):
-        cat = self._catalog()
+    def _review_rows(self, cat, now):
         state = self.state()
-        now, evidence = self._current(), self._read_evidence()
+        evidence = self._read_evidence()
         dismissed = state.dismissed()
         rows = [r for r in cat["rows"].values() if (r["candidate_id"], r["version"]) not in dismissed]
         verified = [r for r in rows if self._refresh(state, r, now, evidence)]
         snapshot = state.jobs()
         jobs = {(j.candidate_id, j.version): j.status for j in snapshot}
         offers = [r for r in verified if (r["candidate_id"], r["version"]) not in jobs]
+        return offers, rows, verified, snapshot, jobs
+
+    def _render(self, requests=None):
+        limit = self._offer_limit()
+        cat = self._catalog()
+        now = self._current()
+        offers, rows, verified, snapshot, jobs = self._review_rows(cat, now)
         live = {(r["candidate_id"], r["version"], r["kind"], r["prompt"]) for r in verified}
         results = [j for j in snapshot if j.status == "published" and j.result
                    and (j.candidate_id, j.version, j.kind, j.prompt) in live]
@@ -659,6 +676,8 @@ class Pilot:
             text = head + ["---"] + text
         if len(offers) > OFFER_LIMIT:
             text += ["", f"ほか {len(offers)-OFFER_LIMIT} 件（CLIの一覧を参照）"]
+        if limit and len(offers) >= limit:
+            text += ["", "未対応が上限のため新規候補の生成は停止中"]
         if inactive > ready:
             text += ["", f"前提変更・対応済み・未確認で保留: {inactive-ready} 件"]
         if running:
