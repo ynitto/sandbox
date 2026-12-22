@@ -1,9 +1,10 @@
 <mxfile host="app.diagrams.net" modified="2026-12-22T07:17:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
-    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1690" math="0" shadow="0">
+    <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1630" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
+        <mxCell id="colors" value="青：呼び出し　茶：データ" style="text;html=1;align=left;verticalAlign=middle;fontSize=15;" vertex="1" parent="1"><mxGeometry x="55" y="35" width="320" height="40" as="geometry" /></mxCell>
         <mxCell id="title" value="パーソナルエージェント" style="text;html=1;align=center;verticalAlign=middle;fontSize=30;fontStyle=1;fontColor=#172b4d;" vertex="1" parent="1">
           <mxGeometry x="910" y="15" width="600" height="65" as="geometry" />
         </mxCell>
@@ -14,22 +15,22 @@
           <mxGeometry x="40" y="95" width="2340" height="170" as="geometry" />
         </mxCell>
         <mxCell id="local" value="ローカルPC" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#f7fbf8;swimlaneFillColor=#f7fbf8;strokeColor=#a4b2c4;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
-          <mxGeometry x="40" y="295" width="2340" height="1160" as="geometry" />
+          <mxGeometry x="40" y="295" width="2340" height="1120" as="geometry" />
         </mxCell>
-        <mxCell id="gitlab" value="GitLab" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#fdf0f0;swimlaneFillColor=#fdf0f0;strokeColor=#a4b2c4;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
-          <mxGeometry x="40" y="1485" width="2340" height="170" as="geometry" />
+        <mxCell id="gitlab" value="GitLab（別経路）" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#fdf0f0;swimlaneFillColor=#fdf0f0;strokeColor=#a4b2c4;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
+          <mxGeometry x="40" y="1445" width="2340" height="155" as="geometry" />
         </mxCell>
         <mxCell id="sync" value="同期フォルダ" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="local">
-          <mxGeometry x="1670" y="23" width="650" height="165" as="geometry" />
+          <mxGeometry x="1810" y="23" width="470" height="165" as="geometry" />
         </mxCell>
         <mxCell id="vault" value="Obsidian Vault" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="local">
-          <mxGeometry x="47" y="275" width="413" height="704" as="geometry" />
+          <mxGeometry x="45" y="270" width="405" height="420" as="geometry" />
         </mxCell>
         <mxCell id="goalie" value="Goalie" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="local">
-          <mxGeometry x="570" y="255" width="1040" height="697" as="geometry" />
+          <mxGeometry x="565" y="190" width="1200" height="680" as="geometry" />
         </mxCell>
         <mxCell id="hub" value="ハブ C:/work/hub" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="local">
-          <mxGeometry x="1700" y="270" width="589" height="567" as="geometry" />
+          <mxGeometry x="1810" y="270" width="470" height="390" as="geometry" />
         </mxCell>
         <mxCell id="teams" value="&lt;b&gt;Teams&lt;/b&gt;&lt;br&gt;通知・クイック承認" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="ms365">
           <mxGeometry x="860" y="50" width="320" height="84" as="geometry" />
@@ -40,343 +41,308 @@
         <mxCell id="sharepoint" value="&lt;b&gt;SharePoint［手動］&lt;/b&gt;&lt;br&gt;同期ライブラリ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="ms365">
           <mxGeometry x="1778" y="50" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="obsidian-app" value="&lt;b&gt;Obsidianアプリ［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="85" y="80" width="320" height="84" as="geometry" />
+        <mxCell id="obsidian-app" value="&lt;b&gt;Obsidian［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+          <mxGeometry x="195" y="55" width="250" height="84" as="geometry" />
         </mxCell>
         <mxCell id="operator" value="&lt;b&gt;本人［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="450" y="80" width="105" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="dagu-cycle" value="&lt;b&gt;Dagu: agent-cycle［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
-          <mxGeometry x="590" y="80" width="278" height="84" as="geometry" />
+          <mxGeometry x="55" y="60" width="105" height="84" as="geometry" />
         </mxCell>
         <mxCell id="dagu-batch" value="&lt;b&gt;Dagu: agent-batch［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
-          <mxGeometry x="945" y="80" width="278" height="84" as="geometry" />
+          <mxGeometry x="590" y="55" width="265" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="dagu-cycle" value="&lt;b&gt;Dagu: agent-cycle［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
+          <mxGeometry x="930" y="55" width="265" height="84" as="geometry" />
         </mxCell>
         <mxCell id="change-watch" value="&lt;b&gt;change-watch&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="1285" y="80" width="320" height="84" as="geometry" />
+          <mxGeometry x="1460" y="55" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="sync-data" value="&lt;b&gt;inbox / proposal-inbox / outbox&lt;/b&gt;&lt;br&gt;依頼・判定・結果JSON" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="sync">
-          <mxGeometry x="50" y="57" width="560" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="today-note" value="&lt;b&gt;agent/today.md&lt;/b&gt;&lt;br&gt;ホーム・候補・OK・結果" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
-          <mxGeometry x="38" y="70" width="320" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="agent-notes" value="&lt;b&gt;agent/&lt;/b&gt;&lt;br&gt;フィード・提案・依頼・相談" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
-          <mxGeometry x="38" y="195" width="320" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="intake-data" value="&lt;b&gt;inbox/&lt;/b&gt;&lt;br&gt;情報インテーク" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
-          <mxGeometry x="38" y="320" width="320" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="wiki" value="&lt;b&gt;llm-wiki/&lt;/b&gt;&lt;br&gt;許可済み原文・ナレッジ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
-          <mxGeometry x="38" y="540" width="320" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="run" value="&lt;b&gt;run&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="35" y="75" width="280" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="batch" value="&lt;b&gt;batch&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="375" y="75" width="280" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="job" value="&lt;b&gt;job&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="715" y="75" width="280" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="vault-cmd" value="&lt;b&gt;vault&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="35" y="270" width="200" height="46" as="geometry" />
-        </mxCell>
-        <mxCell id="proposal" value="&lt;b&gt;proposal&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="270" y="270" width="200" height="46" as="geometry" />
-        </mxCell>
-        <mxCell id="work" value="&lt;b&gt;work&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="505" y="270" width="200" height="46" as="geometry" />
-        </mxCell>
-        <mxCell id="intake" value="&lt;b&gt;intake&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="740" y="270" width="200" height="46" as="geometry" />
-        </mxCell>
-        <mxCell id="request" value="&lt;b&gt;request&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="270" y="430" width="200" height="46" as="geometry" />
-        </mxCell>
-        <mxCell id="goal" value="&lt;b&gt;goal&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="35" y="610" width="280" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="system" value="&lt;b&gt;system&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="375" y="610" width="280" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="policy" value="&lt;b&gt;policy&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="715" y="610" width="280" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="wizard" value="&lt;b&gt;初期設定ウィザード［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="945" y="1035" width="280" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="config" value="&lt;b&gt;.goalie/&lt;/b&gt;&lt;br&gt;設定・仕事・採否・処理の記録" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
-          <mxGeometry x="50" y="75" width="480" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs/&lt;/b&gt;&lt;br&gt;依頼・結果・振り先" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
-          <mxGeometry x="50" y="325" width="480" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="today-ledger" value="&lt;b&gt;.goalie/today-pilot/&lt;/b&gt;&lt;br&gt;承認した版・依頼の記録" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
-          <mxGeometry x="50" y="455" width="480" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot 定期実行［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
-          <mxGeometry x="1750" y="890" width="320" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="session" value="&lt;b&gt;Copilot 作業先&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="1285" y="1035" width="320" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="artifacts" value="&lt;b&gt;成果物&lt;/b&gt;&lt;br&gt;C:/work/artifacts" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="2100" y="890" width="210" height="84" as="geometry" />
+        <mxCell id="sync-data" value="&lt;b&gt;inbox / proposal-inbox / outbox&lt;/b&gt;&lt;br&gt;依頼・採否・結果" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="sync">
+          <mxGeometry x="20" y="57" width="430" height="84" as="geometry" />
         </mxCell>
         <mxCell id="exports" value="&lt;b&gt;Teams・メールの書き出し［手動］&lt;/b&gt;&lt;br&gt;許可済み生データ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="65" y="1035" width="380" height="84" as="geometry" />
+          <mxGeometry x="65" y="165" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="knowledge" value="&lt;b&gt;ナレッジ系スキル&lt;/b&gt;&lt;br&gt;検索・記録" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="605" y="1035" width="320" height="84" as="geometry" />
+        <mxCell id="wiki" value="&lt;b&gt;llm-wiki/&lt;/b&gt;&lt;br&gt;許可済み原文" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
+          <mxGeometry x="40" y="55" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="gitlab-box" value="&lt;b&gt;Issue・MR・CI&lt;/b&gt;&lt;br&gt;開発成果（別経路）" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="gitlab">
-          <mxGeometry x="1750" y="50" width="320" height="84" as="geometry" />
+        <mxCell id="intake-data" value="&lt;b&gt;inbox/&lt;/b&gt;&lt;br&gt;情報インテーク" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
+          <mxGeometry x="40" y="175" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="e-teams-automate" value="通知・承認" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="teams" target="automate">
+        <mxCell id="today-note" value="&lt;b&gt;agent/today.md ほか&lt;/b&gt;&lt;br&gt;ホーム・承認・運用ノート" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
+          <mxGeometry x="40" y="300" width="320" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="batch" value="&lt;b&gt;batch&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="30" y="45" width="250" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="run" value="&lt;b&gt;run&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="365" y="45" width="250" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="intake" value="&lt;b&gt;intake&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="55" y="180" width="200" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="work" value="&lt;b&gt;work&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="625" y="180" width="200" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="vault-cmd" value="&lt;b&gt;vault&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="55" y="380" width="200" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="proposal" value="&lt;b&gt;proposal&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="395" y="380" width="200" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="request" value="&lt;b&gt;request&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="705" y="380" width="200" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="job" value="&lt;b&gt;job&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="945" y="365" width="230" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="goal" value="&lt;b&gt;goal&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="40" y="560" width="240" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="system" value="&lt;b&gt;system&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="385" y="560" width="240" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="policy" value="&lt;b&gt;policy&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="700" y="560" width="240" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="config" value="&lt;b&gt;.goalie/&lt;/b&gt;&lt;br&gt;設定・仕事・採否・依頼台帳" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
+          <mxGeometry x="20" y="55" width="430" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs/&lt;/b&gt;&lt;br&gt;依頼・結果・振り先" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
+          <mxGeometry x="20" y="285" width="430" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot 定期実行［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
+          <mxGeometry x="1910" y="705" width="320" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="session" value="&lt;b&gt;Copilot 作業先&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+          <mxGeometry x="1510" y="925" width="230" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="wizard" value="&lt;b&gt;初期設定ウィザード［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+          <mxGeometry x="760" y="925" width="260" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="knowledge" value="&lt;b&gt;ナレッジ系スキル&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
+          <mxGeometry x="85" y="925" width="320" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="result" value="&lt;b&gt;成果物&lt;/b&gt;&lt;br&gt;C:/work/artifacts" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
+          <mxGeometry x="1910" y="925" width="265" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="gitlab-box" value="&lt;b&gt;Issue・MR・CI&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="gitlab">
+          <mxGeometry x="1510" y="40" width="320" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="e-teams-automate" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="teams" target="automate">
+          <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-automate-sharepoint" value="通知・承認" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="automate" target="sharepoint">
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-automate-sharepoint" value="依頼・結果" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="automate" target="sharepoint">
-          <mxGeometry relative="1" x="0.0" as="geometry">
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-sharepoint-sync" value="同期" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.412308;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="sharepoint" target="sync">
+        <mxCell id="e-sharepoint-sync" value="同期" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.27234;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="sharepoint" target="sync">
           <mxGeometry relative="1" x="-0.034" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-operator-app" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="operator" target="obsidian-app">
+        <mxCell id="e-person" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.440476;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="operator" target="obsidian-app">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-app-today" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="obsidian-app" target="today-note">
-          <mxGeometry relative="1" x="0" as="geometry">
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-cycle-run" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.557554;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="dagu-cycle" target="run">
-          <mxGeometry relative="1" x="0" as="geometry">
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-batch-batch" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.503597;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="dagu-batch" target="batch">
-          <mxGeometry relative="1" x="0" as="geometry">
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-cycle-watch" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.971223;exitY=1;entryX=0.359375;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="dagu-cycle" target="change-watch">
+        <mxCell id="e-app-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.02;exitY=1;entryX=0;entryY=0.0357143;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="obsidian-app" target="vault">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
-              <mxPoint x="900" y="495" />
-              <mxPoint x="1440" y="495" />
+              <mxPoint x="240" y="445" />
+              <mxPoint x="72" y="445" />
+              <mxPoint x="72" y="580" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-sync-watch" value="依頼JSON" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.464286;entryX=1;entryY=0.464286;jumpStyle=arc;" edge="1" parent="1" source="sync-data" target="change-watch">
-          <mxGeometry relative="1" x="0.043" as="geometry">
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-watch-job" value="run" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.484375;exitY=1;entryX=0.553571;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="change-watch" target="job">
-          <mxGeometry relative="1" x="-0.024" as="geometry">
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-job-sync" value="結果JSON" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.202381;entryX=0.142857;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="job" target="sync-data">
-          <mxGeometry relative="1" x="0.421" as="geometry">
-            <Array as="points">
-              <mxPoint x="1700" y="642" />
-              <mxPoint x="1700" y="510" />
-              <mxPoint x="1840" y="510" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-run-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.303571;exitY=1;entryX=0.425;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="vault-cmd">
+        <mxCell id="e-batch-batch" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.490566;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="dagu-batch" target="batch">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-run-proposal" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="proposal">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="785" y="752" />
-              <mxPoint x="980" y="752" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-run-work" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.75;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="work">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="855" y="768" />
-              <mxPoint x="1215" y="768" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-run-job" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.595238;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="run" target="job">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="945" y="675" />
-              <mxPoint x="945" y="732" />
-              <mxPoint x="1465" y="732" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-batch-intake" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.589286;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="intake">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="1150" y="785" />
-              <mxPoint x="1450" y="785" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-note-vault" value="確認・OK・結果" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.282609;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today-note" target="vault-cmd">
-          <mxGeometry relative="1" x="-0.459" as="geometry">
-            <Array as="points">
-              <mxPoint x="560" y="682" />
-              <mxPoint x="560" y="833" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-agent-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.608696;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="agent-notes" target="vault-cmd">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="575" y="807" />
-              <mxPoint x="575" y="848" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-inbox-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.869565;jumpStyle=arc;" edge="1" parent="1" source="intake-data" target="vault-cmd">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="590" y="932" />
-              <mxPoint x="590" y="860" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-vault-proposal" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="vault-cmd" target="proposal">
+        <mxCell id="e-cycle-run" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.471698;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="dagu-cycle" target="run">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-vault-request" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="vault-cmd" target="request">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="745" y="1003" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-proposal-request" value="採択" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="proposal" target="request">
-          <mxGeometry relative="1" x="0.421" as="geometry">
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-intake-inbox" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=1;entryY=0.357143;jumpStyle=arc;" edge="1" parent="1" source="intake" target="intake-data">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="1450" y="912" />
-              <mxPoint x="510" y="912" />
-              <mxPoint x="510" y="920" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-raw-intake" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.238095;entryX=0.3;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="exports" target="intake">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="510" y="1350" />
-              <mxPoint x="510" y="1280" />
-              <mxPoint x="530" y="1280" />
-              <mxPoint x="530" y="1085" />
-              <mxPoint x="1280" y="1085" />
-              <mxPoint x="1280" y="890" />
-              <mxPoint x="1410" y="890" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-intake-wiki" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.825;exitY=1;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="intake" target="wiki">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="1515" y="1152" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-request-ledger" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="request" target="today-ledger">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="1740" y="1003" />
-              <mxPoint x="1740" y="1062" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-request-job" value="許可時のみ" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.304348;entryX=0.875;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="request" target="job">
-          <mxGeometry relative="1" x="-0.174" as="geometry">
-            <Array as="points">
-              <mxPoint x="1570" y="994" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-job-queue" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.47619;entryX=0;entryY=0.25;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="job" target="jobs">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="1680" y="665" />
-              <mxPoint x="1680" y="911" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-work-ledger" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0;entryY=0.488095;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="work" target="config">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="1215" y="879" />
-              <mxPoint x="1660" y="879" />
-              <mxPoint x="1660" y="681" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-copilot-job" value="next / done" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.714286;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="job">
-          <mxGeometry relative="1" x="-0.766" as="geometry">
-            <Array as="points">
-              <mxPoint x="1640" y="1227" />
-              <mxPoint x="1640" y="685" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-wizard-goal" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.160714;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="wizard" target="goal">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="1030" y="1275" />
-              <mxPoint x="785" y="1275" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-wizard-system" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="wizard" target="system">
+        <mxCell id="e-cycle-watch" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="dagu-cycle" target="change-watch">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-session-policy" value="hook" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.265625;exitY=0;entryX=0.303571;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="session" target="policy">
-          <mxGeometry relative="1" x="-0.116" as="geometry">
+        <mxCell id="e-sync-watch" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.202381;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="sync-data" target="change-watch">
+          <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-copilot-session" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.77381;entryX=0.796875;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="session">
+        <mxCell id="e-watch-job" value="run" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.484375;exitY=1;entryX=0.456522;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="change-watch" target="job">
+          <mxGeometry relative="1" x="-0.731" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-batch-intake" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="intake">
+          <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-run-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.12;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="vault-cmd">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
-              <mxPoint x="1580" y="1250" />
+              <mxPoint x="1000" y="790" />
+              <mxPoint x="760" y="790" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-session-finish" value="finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.921875;exitY=0;entryX=1;entryY=0.880952;jumpStyle=arc;" edge="1" parent="1" source="session" target="job">
-          <mxGeometry relative="1" x="-0.845" as="geometry">
-            <Array as="points">
-              <mxPoint x="1620" y="699" />
-            </Array>
+        <mxCell id="e-run-proposal" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.52;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="proposal">
+          <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-knowledge-wiki" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.75;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="knowledge" target="wiki">
+        <mxCell id="e-run-work" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.595238;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="work">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
-              <mxPoint x="535" y="1372" />
-              <mxPoint x="535" y="1173" />
+              <mxPoint x="1330" y="580" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-session-gitlab" value="Issue・MR" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="session" target="gitlab-box">
-          <mxGeometry relative="1" x="0.06" as="geometry">
+        <mxCell id="e-run-job" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.238095;entryX=0.347826;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="job">
+          <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
-              <mxPoint x="1485" y="1577" />
+              <mxPoint x="1580" y="550" />
+              <mxPoint x="1580" y="830" />
+              <mxPoint x="1630" y="830" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-artifacts" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="artifacts">
+        <mxCell id="e-raw-intake" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.595238;entryX=0;entryY=0.185185;jumpStyle=arc;" edge="1" parent="1" source="exports" target="intake">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="580" y="510" />
+              <mxPoint x="580" y="675" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-intake-wiki" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.388889;entryX=1;entryY=0.535714;jumpStyle=arc;" edge="1" parent="1" source="intake" target="wiki">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="540" y="686" />
+              <mxPoint x="540" y="665" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-intake-inbox" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.796296;entryX=1;entryY=0.214286;jumpStyle=arc;" edge="1" parent="1" source="intake" target="intake-data">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="515" y="708" />
+              <mxPoint x="515" y="758" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-inbox-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.77381;entryX=0;entryY=0.222222;jumpStyle=arc;" edge="1" parent="1" source="intake-data" target="vault-cmd">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="560" y="805" />
+              <mxPoint x="560" y="877" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-today-vault" value="確認・OK" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.511905;entryX=0;entryY=0.796296;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today-note" target="vault-cmd">
+          <mxGeometry relative="1" x="-0.349" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-vault-proposal" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="vault-cmd" target="proposal">
+          <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-proposal-request" value="採択" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="proposal" target="request">
+          <mxGeometry relative="1" x="0.0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-vault-request" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="vault-cmd" target="request">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="760" y="970" />
+              <mxPoint x="1410" y="970" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-request-job" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="request" target="job">
+          <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-job-box" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="job" target="jobs">
+          <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-hub-state" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.260294;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="goalie" target="config">
+          <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-sync-proposals" value="採否" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.869048;entryX=0.9875;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="sync-data" target="goalie">
+          <mxGeometry relative="1" x="-0.043" as="geometry">
+            <Array as="points">
+              <mxPoint x="1840" y="448" />
+              <mxPoint x="1840" y="474" />
+              <mxPoint x="1790" y="474" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-job-sync" value="結果" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.891304;exitY=0;entryX=0.488372;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="job" target="sync-data">
+          <mxGeometry relative="1" x="0.159" as="geometry">
+            <Array as="points">
+              <mxPoint x="1755" y="520" />
+              <mxPoint x="2080" y="520" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-copilot-job" value="next / done" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;entryX=1;entryY=0.797619;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="job">
+          <mxGeometry relative="1" x="-0.593" as="geometry">
+            <Array as="points">
+              <mxPoint x="1830" y="1042" />
+              <mxPoint x="1830" y="917" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-copilot-session" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=1;entryY=0.142857;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="session">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="2110" y="1202" />
+              <mxPoint x="1810" y="1202" />
+              <mxPoint x="1810" y="1232" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-session-finish" value="finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.782609;exitY=0;entryX=0.782609;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="session" target="job">
+          <mxGeometry relative="1" x="0.538" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-session-policy" value="hook" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.357143;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="session" target="policy">
+          <mxGeometry relative="1" x="0.341" as="geometry">
+            <Array as="points">
+              <mxPoint x="1425" y="1250" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-wizard-goal" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.134615;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="wizard" target="goal">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="835" y="1178" />
+              <mxPoint x="765" y="1178" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-wizard-system" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.634615;exitY=0;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="wizard" target="system">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="965" y="1178" />
+              <mxPoint x="1110" y="1178" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-knowledge-wiki" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="knowledge" target="wiki">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="72" y="1220" />
+              <mxPoint x="72" y="662" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-session-result" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="session" target="result">
+          <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-session-gitlab" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.359375;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="session" target="gitlab-box">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>

@@ -6,7 +6,7 @@ from pathlib import Path
 
 OUTPUT_DIR = Path(__file__).resolve().parent
 
-W, H = 2420, 1690
+W, H = 2420, 1630
 BOX_W, BOX_H = 320, 84
 REG = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
@@ -26,108 +26,103 @@ LEGEND_POS = (1780, 60)  # 凡例の印の左端と、行の中央
 
 GROUPS = {
     "ms365": ("MS365内", (40, 95, 2340, 170), "#eef6fc", "#7aa7c7"),
-    "local": ("ローカルPC", (40, 295, 2340, 1160), "#f7fbf8", "#7ac79a"),
-    "gitlab": ("GitLab", (40, 1485, 2340, 170), "#fdf0f0", "#c77a7a"),
+    "local": ("ローカルPC", (40, 295, 2340, 1120), "#f7fbf8", "#7ac79a"),
+    "gitlab": ("GitLab（別経路）", (40, 1445, 2340, 155), "#fdf0f0", "#c77a7a"),
 }
 
-# 同じ親フォルダの箱を囲む細い枠（すべてローカルPCの中）。箱の名前は枠からの相対パス。
 FRAMES = {
-    "sync": ("同期フォルダ", (1710, 318, 650, 165)),
-    "vault": ("Obsidian Vault", (87, 570, 413, 704)),
-    "goalie": ("Goalie", (610, 550, 1040, 697)),
-    "hub": ("ハブ C:/work/hub", (1740, 565, 589, 567)),
+    "sync": ("同期フォルダ", (1850, 318, 470, 165)),
+    "vault": ("Obsidian Vault", (85, 565, 405, 420)),
+    "goalie": ("Goalie", (605, 485, 1200, 680)),
+    "hub": ("ハブ C:/work/hub", (1850, 565, 470, 390)),
 }
 
-# Each command family has exactly one box. Operations are not separate nodes.
 SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 200, "request": 200}
-WIDTHS = {"dagu-cycle": 278, "dagu-batch": 278, "exports": 380,
-          "sync-data": 560, "config": 480, "jobs": 480, "today-ledger": 480,
-          "run": 280, "batch": 280, "job": 280, "goal": 280, "system": 280, "policy": 280, "wizard": 280, "operator": 105, "artifacts": 210, **SMALL}
+WIDTHS = {"dagu-cycle": 265, "dagu-batch": 265, "exports": 320,
+          "sync-data": 430, "config": 430, "jobs": 430, "run": 250, "batch": 250,
+          "job": 230, "goal": 240, "system": 240, "policy": 240, "wizard": 260,
+          "operator": 105, "obsidian-app": 250, "session": 230, "result": 265, **SMALL}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
 
 def height(box_id):
-    return 46 if box_id in SMALL else BOX_H
+    return 54 if box_id in SMALL else BOX_H
 
 BOXES = {
     "teams": ("ms365", "Teams", "通知・クイック承認", 900, 145, "program"),
     "automate": ("ms365", "Power Automate", "許可済みの受付・通知", 1350, 145, "program"),
     "sharepoint": ("ms365", "SharePoint", "同期ライブラリ", 1818, 145, "storage"),
-    "obsidian-app": ("local", "Obsidianアプリ", "", 125, 375, "program"),
-    "operator": ("local", "本人", "", 490, 375, "program"),
-    "dagu-cycle": ("local", "Dagu: agent-cycle", "", 630, 375, "program"),
-    "dagu-batch": ("local", "Dagu: agent-batch", "", 985, 375, "program"),
-    "change-watch": ("local", "change-watch", "", 1325, 375, "program"),
-    "sync-data": ("sync", "inbox / proposal-inbox / outbox", "依頼・判定・結果JSON", 1760, 375, "storage"),
-    "today-note": ("vault", "agent/today.md", "ホーム・候補・OK・結果", 125, 640, "storage"),
-    "agent-notes": ("vault", "agent/", "フィード・提案・依頼・相談", 125, 765, "storage"),
-    "intake-data": ("vault", "inbox/", "情報インテーク", 125, 890, "storage"),
-    "wiki": ("vault", "llm-wiki/", "許可済み原文・ナレッジ", 125, 1110, "storage"),
-    "run": ("goalie", "run", "", 645, 625, "program"),
-    "batch": ("goalie", "batch", "", 985, 625, "program"),
-    "job": ("goalie", "job", "", 1325, 625, "program"),
-    "vault-cmd": ("goalie", "vault", "", 645, 820, "program"),
-    "proposal": ("goalie", "proposal", "", 880, 820, "program"),
-    "work": ("goalie", "work", "", 1115, 820, "program"),
-    "intake": ("goalie", "intake", "", 1350, 820, "program"),
-    "request": ("goalie", "request", "", 880, 980, "program"),
-    "goal": ("goalie", "goal", "", 645, 1160, "program"),
-    "system": ("goalie", "system", "", 985, 1160, "program"),
-    "policy": ("goalie", "policy", "", 1325, 1160, "program"),
-    "wizard": ("local", "初期設定ウィザード", "", 985, 1330, "program"),
-    "config": ("hub", ".goalie/", "設定・仕事・採否・処理の記録", 1790, 640, "storage"),
-    "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1790, 890, "storage"),
-    "today-ledger": ("hub", ".goalie/today-pilot/", "承認した版・依頼の記録", 1790, 1020, "storage"),
-    "copilot": ("local", "GitHub Copilot 定期実行", "", 1790, 1185, "program"),
-    "session": ("local", "Copilot 作業先", "", 1325, 1330, "program"),
-    "artifacts": ("local", "成果物", "C:/work/artifacts", 2140, 1185, "storage"),
-    "exports": ("local", "Teams・メールの書き出し", "許可済み生データ", 105, 1330, "storage"),
-    "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 645, 1330, "program"),
-    "gitlab-box": ("gitlab", "Issue・MR・CI", "開発成果（別経路）", 1790, 1535, "storage"),
+    "obsidian-app": ("local", "Obsidian", "", 235, 350, "program"),
+    "operator": ("local", "本人", "", 95, 355, "program"),
+    "dagu-batch": ("local", "Dagu: agent-batch", "", 630, 350, "program"),
+    "dagu-cycle": ("local", "Dagu: agent-cycle", "", 970, 350, "program"),
+    "change-watch": ("local", "change-watch", "", 1500, 350, "program"),
+    "sync-data": ("sync", "inbox / proposal-inbox / outbox", "依頼・採否・結果", 1870, 375, "storage"),
+    "exports": ("local", "Teams・メールの書き出し", "許可済み生データ", 105, 460, "storage"),
+    "wiki": ("vault", "llm-wiki/", "許可済み原文", 125, 620, "storage"),
+    "intake-data": ("vault", "inbox/", "情報インテーク", 125, 740, "storage"),
+    "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・運用ノート", 125, 865, "storage"),
+    "batch": ("goalie", "batch", "", 635, 530, "program"),
+    "run": ("goalie", "run", "", 970, 530, "program"),
+    "intake": ("goalie", "intake", "", 660, 665, "program"),
+    "work": ("goalie", "work", "", 1230, 665, "program"),
+    "vault-cmd": ("goalie", "vault", "", 660, 865, "program"),
+    "proposal": ("goalie", "proposal", "", 1000, 865, "program"),
+    "request": ("goalie", "request", "", 1310, 865, "program"),
+    "job": ("goalie", "job", "", 1550, 850, "program"),
+    "goal": ("goalie", "goal", "", 645, 1045, "program"),
+    "system": ("goalie", "system", "", 990, 1045, "program"),
+    "policy": ("goalie", "policy", "", 1305, 1045, "program"),
+    "config": ("hub", ".goalie/", "設定・仕事・採否・依頼台帳", 1870, 620, "storage"),
+    "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1870, 850, "storage"),
+    "copilot": ("local", "GitHub Copilot 定期実行", "", 1950, 1000, "program"),
+    "session": ("local", "Copilot 作業先", "", 1550, 1220, "program"),
+    "wizard": ("local", "初期設定ウィザード", "", 800, 1220, "program"),
+    "knowledge": ("local", "ナレッジ系スキル", "", 125, 1220, "program"),
+    "result": ("local", "成果物", "C:/work/artifacts", 1950, 1220, "storage"),
+    "gitlab-box": ("gitlab", "Issue・MR・CI", "", 1550, 1485, "storage"),
 }
-# Calls are directed arrows; files/data are links. Keep actual runtime entry points.
+# No duplicated command boxes. Arrows from run show its supported calls, not order.
 EDGES = [
-    ("e-teams-automate", "teams", "automate", "通知・承認", [(1220,187),(1350,187)], (1285,161), True),
-    ("e-automate-sharepoint", "automate", "sharepoint", "依頼・結果", [(1670,187),(1818,187)], (1744,161), True),
+    ("e-teams-automate", "teams", "automate", "", [(1220,187),(1350,187)], None, True),
+    ("e-automate-sharepoint", "automate", "sharepoint", "通知・承認", [(1670,187),(1818,187)], (1744,161), True),
     ("e-sharepoint-sync", "sharepoint", "sync", "同期", [(1978,229),(1978,318)], (1978,272), True),
-    ("e-operator-app", "operator", "obsidian-app", "", [(490,417),(445,417)], None, False),
-    ("e-app-today", "obsidian-app", "today-note", "", [(285,459),(285,640)], None, True),
-    ("e-cycle-run", "dagu-cycle", "run", "", [(785,459),(785,625)], None, False),
-    ("e-batch-batch", "dagu-batch", "batch", "", [(1125,459),(1125,625)], None, False),
-    ("e-cycle-watch", "dagu-cycle", "change-watch", "", [(900,459),(900,495),(1440,495),(1440,459)], None, False),
-    ("e-sync-watch", "sync-data", "change-watch", "依頼JSON", [(1760,414),(1645,414)], (1700,394), False),
-    ("e-watch-job", "change-watch", "job", "run", [(1480,459),(1480,625)], (1480,540), False),
-    ("e-job-sync", "job", "sync-data", "結果JSON", [(1605,642),(1700,642),(1700,510),(1840,510),(1840,459)], (1770,510), False),
-    ("e-run-vault", "run", "vault-cmd", "", [(730,709),(730,820)], None, False),
-    ("e-run-proposal", "run", "proposal", "", [(785,709),(785,752),(980,752),(980,820)], None, False),
-    ("e-run-work", "run", "work", "", [(855,709),(855,768),(1215,768),(1215,820)], None, False),
-    ("e-run-job", "run", "job", "", [(925,675),(945,675),(945,732),(1465,732),(1465,709)], None, False),
-    ("e-batch-intake", "batch", "intake", "", [(1150,709),(1150,785),(1450,785),(1450,820)], None, False),
-    ("e-note-vault", "today-note", "vault-cmd", "確認・OK・結果", [(445,682),(560,682),(560,833),(645,833)], (540,662), True),
-    ("e-agent-vault", "agent-notes", "vault-cmd", "", [(445,807),(575,807),(575,848),(645,848)], None, True),
-    ("e-inbox-vault", "intake-data", "vault-cmd", "", [(445,932),(590,932),(590,860),(645,860)], None, False),
-    ("e-vault-proposal", "vault-cmd", "proposal", "", [(845,843),(880,843)], None, False),
-    ("e-vault-request", "vault-cmd", "request", "", [(745,866),(745,1003),(880,1003)], None, False),
-    ("e-proposal-request", "proposal", "request", "採択", [(980,866),(980,980)], (1034,947), False),
-    ("e-intake-inbox", "intake", "intake-data", "", [(1450,866),(1450,912),(510,912),(510,920),(445,920)], None, False),
-    ("e-raw-intake", "exports", "intake", "", [(485,1350),(510,1350),(510,1280),(530,1280),(530,1085),(1280,1085),(1280,890),(1410,890),(1410,866)], None, False),
-    ("e-intake-wiki", "intake", "wiki", "", [(1515,866),(1515,1152),(445,1152)], None, False),
-    ("e-request-ledger", "request", "today-ledger", "", [(1080,1003),(1740,1003),(1740,1062),(1790,1062)], None, True),
-    ("e-request-job", "request", "job", "許可時のみ", [(1080,994),(1570,994),(1570,709)], (1400,970), False),
-    ("e-job-queue", "job", "jobs", "", [(1605,665),(1680,665),(1680,911),(1790,911)], None, True),
-    ("e-work-ledger", "work", "config", "", [(1215,866),(1215,879),(1660,879),(1660,681),(1790,681)], None, True),
-    ("e-copilot-job", "copilot", "job", "next / done", [(1790,1227),(1640,1227),(1640,685),(1605,685)], (1705,1207), False),
-    ("e-wizard-goal", "wizard", "goal", "", [(1030,1330),(1030,1275),(785,1275),(785,1244)], None, False),
-    ("e-wizard-system", "wizard", "system", "", [(1125,1330),(1125,1244)], None, False),
-    ("e-session-policy", "session", "policy", "hook", [(1410,1330),(1410,1244)], (1410,1292), False),
-    ("e-copilot-session", "copilot", "session", "", [(1790,1250),(1580,1250),(1580,1330)], None, False),
-    ("e-session-finish", "session", "job", "finish", [(1620,1330),(1620,699),(1605,699)], (1620,1280), False),
-    ("e-knowledge-wiki", "knowledge", "wiki", "", [(645,1372),(535,1372),(535,1173),(445,1173)], None, True),
-    ("e-session-gitlab", "session", "gitlab-box", "Issue・MR", [(1485,1414),(1485,1577),(1790,1577)], (1570,1577), False),
-    ("e-artifacts", "copilot", "artifacts", "", [(2110,1227),(2140,1227)], None, False),
+    ("e-person", "operator", "obsidian-app", "", [(200,392),(235,392)], None, False),
+    ("e-app-vault", "obsidian-app", "vault", "", [(240,434),(240,445),(72,445),(72,580),(85,580)],None, True),
+    ("e-batch-batch", "dagu-batch", "batch", "", [(760,434),(760,530)], None, False),
+    ("e-cycle-run", "dagu-cycle", "run", "", [(1095,434),(1095,530)], None, False),
+    ("e-cycle-watch", "dagu-cycle", "change-watch", "", [(1235,392),(1500,392)], None, False),
+    ("e-sync-watch", "sync-data", "change-watch", "", [(1870,392),(1820,392)], None, False),
+    ("e-watch-job", "change-watch", "job", "run", [(1655,434),(1655,850)],(1684,490), False),
+    ("e-batch-intake", "batch", "intake", "", [(760,614),(760,665)], None, False),
+    ("e-run-vault", "run", "vault-cmd", "", [(1000,614),(1000,790),(760,790),(760,865)], None, False),
+    ("e-run-proposal", "run", "proposal", "", [(1100,614),(1100,865)], None, False),
+    ("e-run-work", "run", "work", "", [(1220,580),(1330,580),(1330,665)], None, False),
+    ("e-run-job", "run", "job", "", [(1220,550),(1580,550),(1580,830),(1630,830),(1630,850)], None, False),
+    ("e-raw-intake", "exports", "intake", "", [(425,510),(580,510),(580,675),(660,675)], None, False),
+    ("e-intake-wiki", "intake", "wiki", "", [(660,686),(540,686),(540,665),(445,665)], None, False),
+    ("e-intake-inbox", "intake", "intake-data", "", [(660,708),(515,708),(515,758),(445,758)], None, False),
+    ("e-inbox-vault", "intake-data", "vault-cmd", "", [(445,805),(560,805),(560,877),(660,877)], None, False),
+    ("e-today-vault", "today-note", "vault-cmd", "確認・OK", [(445,908),(660,908)], (515,927), True),
+    ("e-vault-proposal", "vault-cmd", "proposal", "", [(860,892),(1000,892)], None, False),
+    ("e-proposal-request", "proposal", "request", "採択", [(1200,892),(1310,892)], (1255,875), False),
+    ("e-vault-request", "vault-cmd", "request", "", [(760,919),(760,970),(1410,970),(1410,919)], None, False),
+    ("e-request-job", "request", "job", "", [(1510,892),(1550,892)], None, False),
+    ("e-job-box", "job", "jobs", "", [(1780,892),(1870,892)], None, True),
+    ("e-hub-state", "goalie", "config", "", [(1805,662),(1870,662)], None, True),
+    ("e-sync-proposals", "sync-data", "goalie", "採否", [(1870,448),(1840,448),(1840,474),(1790,474),(1790,485)], (1840,474), True),
+    ("e-job-sync", "job", "sync-data", "結果", [(1755,850),(1755,520),(2080,520),(2080,459)], (1840,520), False),
+    ("e-copilot-job", "copilot", "job", "next / done", [(1950,1042),(1830,1042),(1830,917),(1780,917)], (1890,1022), False),
+    ("e-copilot-session", "copilot", "session", "", [(2110,1084),(2110,1202),(1810,1202),(1810,1232),(1780,1232)], None, False),
+    ("e-session-finish", "session", "job", "finish", [(1730,1220),(1730,934)], (1730,1000), False),
+    ("e-session-policy", "session", "policy", "hook", [(1550,1250),(1425,1250),(1425,1129)], (1453,1210), False),
+    ("e-wizard-goal", "wizard", "goal", "", [(835,1220),(835,1178),(765,1178),(765,1129)], None, False),
+    ("e-wizard-system", "wizard", "system", "", [(965,1220),(965,1178),(1110,1178),(1110,1129)], None, False),
+    ("e-knowledge-wiki", "knowledge", "wiki", "", [(285,1220),(72,1220),(72,662),(125,662)], None, True),
+    ("e-session-result", "session", "result", "", [(1780,1262),(1950,1262)], None, False),
+    ("e-session-gitlab", "session", "gitlab-box", "", [(1665,1304),(1665,1485)], None, False),
 ]
-
 INTERNAL_FLOW = []
 
 img = Image.new("RGB", (W, H), "white")
@@ -170,8 +165,12 @@ def arrowhead(start, end, color="#555555"):
         tip = (end[0] + 16 * math.cos(angle + offset), end[1] + 16 * math.sin(angle + offset))
         d.line([end, tip], fill=color, width=3)
 
-def draw_arrow(points, bidirectional=False):
-    color = "#555555"
+def edge_color(source, target):
+    if source in FRAMES or target in FRAMES or any(BOXES.get(node, (None,)*6)[5] == "storage" for node in (source, target)):
+        return "#a66b2b"
+    return "#285fa0"
+
+def draw_arrow(points, bidirectional=False, color="#555555"):
     d.line(points, fill=color, width=3, joint="curve")
     arrowhead(points[-2], points[-1], color)
     if bidirectional:
@@ -201,6 +200,30 @@ def draw_badge(rect):
 
 def overlaps(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+def check_routes():
+    from itertools import combinations
+    pieces = [(eid, a, b, points[0], points[-1])
+              for eid, _, _, _, points, _, _ in EDGES
+              for a, b in zip(points, points[1:])]
+    for (left, a, b, first_a, last_a), (right, c, d, first_b, last_b) in combinations(pieces, 2):
+        if left == right:
+            continue
+        horizontal_a, horizontal_b = a[1] == b[1], c[1] == d[1]
+        if horizontal_a == horizontal_b:
+            axis = 0 if horizontal_a else 1
+            other = 1 - axis
+            lo = max(min(a[axis], b[axis]), min(c[axis], d[axis]))
+            hi = min(max(a[axis], b[axis]), max(c[axis], d[axis]))
+            assert a[other] != c[other] or lo >= hi, f"矢印が重なっています: {left} と {right}"
+        else:
+            if not horizontal_a:
+                a, b, c, d = c, d, a, b
+            x, y = c[0], a[1]
+            if min(a[0], b[0]) <= x <= max(a[0], b[0]) and min(c[1], d[1]) <= y <= max(c[1], d[1]):
+                point = (x, y)
+                assert point in (first_a, last_a) and point in (first_b, last_b), f"矢印が交差しています: {left} と {right}"
+
 
 def check_new_elements():
     """箱・線・ラベル・手動の印・枠の見出しが、互いに重ならないことを確かめる。"""
@@ -235,6 +258,8 @@ def check_new_elements():
 text_center((W/2 - 300, 15, W/2 + 300, 80), TITLE, 36, True)
 draw_badge((LEGEND_POS[0], LEGEND_POS[1] - 15, LEGEND_POS[0] + 58, LEGEND_POS[1] + 15))
 d.text((LEGEND_POS[0] + 64, LEGEND_POS[1]), LEGEND, font=font(22), fill="#333333", anchor="lm")
+d.text((55, 55), "青：呼び出し", font=font(22), fill="#285fa0")
+d.text((210, 55), "茶：データ", font=font(22), fill="#a66b2b")
 for label, (x, y, w, h), fill, outline in GROUPS.values():
     d.rounded_rectangle((x, y, x + w, y + h), radius=24, fill=fill, outline=outline, width=3)
     d.text((x + 24, y + 14), label, font=font(27, True), fill="#333333")
@@ -257,8 +282,9 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
 
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
 check_new_elements()
-for eid, _, _, label, points, label_pos, bidirectional in EDGES:
-    draw_arrow(points, bidirectional)
+check_routes()
+for eid, source, target, label, points, label_pos, bidirectional in EDGES:
+    draw_arrow(points, bidirectional, edge_color(source,target))
 for _, _, _, label, points, label_pos, bidirectional in EDGES:
     if label and label_pos:
         draw_label(label, label_pos)
@@ -306,6 +332,7 @@ lines = [
     '      <root>',
     '        <mxCell id="0" />',
     '        <mxCell id="1" parent="0" />',
+    '        <mxCell id="colors" value="青：呼び出し　茶：データ" style="text;html=1;align=left;verticalAlign=middle;fontSize=15;" vertex="1" parent="1"><mxGeometry x="55" y="35" width="320" height="40" as="geometry" /></mxCell>',
     '        <mxCell id="title" value="パーソナルエージェント" style="text;html=1;align=center;verticalAlign=middle;fontSize=30;fontStyle=1;fontColor=#172b4d;" vertex="1" parent="1">',
     f'          <mxGeometry x="{W//2 - 300}" y="15" width="600" height="65" as="geometry" />',
     '        </mxCell>',
@@ -355,7 +382,7 @@ for eid, source, target, label, points, label_pos, bidirectional in EDGES:
     nx, ny = frac(points[-1], target)
     style = (
         "edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;"
-        "strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;"
+        f"strokeWidth=1.5;strokeColor={edge_color(source,target)};fontColor=#253956;fontSize=13;"
         f"labelBackgroundColor=#ffffff;exitX={ex:.6g};exitY={ey:.6g};entryX={nx:.6g};entryY={ny:.6g};jumpStyle=arc;"
     )
     if bidirectional:
