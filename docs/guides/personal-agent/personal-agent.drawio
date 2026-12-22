@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-22T07:17:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-22T20:04:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1630" math="0" shadow="0">
       <root>
@@ -25,6 +25,9 @@
         </mxCell>
         <mxCell id="vault" value="Obsidian Vault" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="local">
           <mxGeometry x="45" y="270" width="405" height="420" as="geometry" />
+        </mxCell>
+        <mxCell id="wiki" value="llm-wiki/" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="vault">
+          <mxGeometry x="25" y="45" width="355" height="120" as="geometry" />
         </mxCell>
         <mxCell id="goalie" value="Goalie" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="local">
           <mxGeometry x="565" y="190" width="1200" height="680" as="geometry" />
@@ -59,11 +62,14 @@
         <mxCell id="sync-data" value="&lt;b&gt;inbox / proposal-inbox / outbox&lt;/b&gt;&lt;br&gt;依頼・採否・結果" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="sync">
           <mxGeometry x="20" y="57" width="430" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="exports" value="&lt;b&gt;Teams・メールの書き出し［手動］&lt;/b&gt;&lt;br&gt;許可済み生データ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
+        <mxCell id="exports" value="&lt;b&gt;Teams・メール等の原文［手動］&lt;/b&gt;&lt;br&gt;新着・過去資料" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="65" y="165" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="wiki" value="&lt;b&gt;llm-wiki/&lt;/b&gt;&lt;br&gt;共有 sources / 非共有 private" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
-          <mxGeometry x="40" y="55" width="320" height="84" as="geometry" />
+        <mxCell id="wiki-public" value="&lt;b&gt;sources/&lt;/b&gt;&lt;br&gt;Public（社内共有）" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
+          <mxGeometry x="10" y="40" width="148" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="wiki-private" value="&lt;b&gt;private/sources/&lt;/b&gt;&lt;br&gt;Private（Git 除外）" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
+          <mxGeometry x="170" y="40" width="170" height="54" as="geometry" />
         </mxCell>
         <mxCell id="intake-data" value="&lt;b&gt;inbox/&lt;/b&gt;&lt;br&gt;全件 Git 除外" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="40" y="175" width="320" height="84" as="geometry" />
@@ -121,6 +127,12 @@
         </mxCell>
         <mxCell id="knowledge" value="&lt;b&gt;ナレッジ系スキル&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="85" y="925" width="320" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="goal-files" value="&lt;b&gt;目標・ワークスペース&lt;/b&gt;&lt;br&gt;goal.md / state.json / policy.json" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="local">
+          <mxGeometry x="425" y="925" width="270" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="system-files" value="&lt;b&gt;設定・控え&lt;/b&gt;&lt;br&gt;goalie.json / DAG / hooks / ZIP" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="local">
+          <mxGeometry x="1050" y="925" width="300" height="84" as="geometry" />
         </mxCell>
         <mxCell id="result" value="&lt;b&gt;成果物&lt;/b&gt;&lt;br&gt;C:/work/artifacts" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1910" y="925" width="265" height="84" as="geometry" />
@@ -213,11 +225,11 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-intake-wiki" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.388889;entryX=1;entryY=0.535714;jumpStyle=arc;" edge="1" parent="1" source="intake" target="wiki">
+        <mxCell id="e-intake-wiki" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.388889;entryX=1;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="intake" target="wiki">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
               <mxPoint x="540" y="686" />
-              <mxPoint x="540" y="665" />
+              <mxPoint x="540" y="670" />
             </Array>
           </mxGeometry>
         </mxCell>
@@ -333,8 +345,25 @@
         <mxCell id="e-knowledge-wiki" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="knowledge" target="wiki">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
-              <mxPoint x="72" y="1220" />
-              <mxPoint x="72" y="662" />
+              <mxPoint x="285" y="1197" />
+              <mxPoint x="72" y="1197" />
+              <mxPoint x="72" y="670" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-goal-files" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.0833333;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="goal" target="goal-files">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="665" y="1188" />
+              <mxPoint x="600" y="1188" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-system-files" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.895833;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="system" target="system-files">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="1205" y="1198" />
+              <mxPoint x="1240" y="1198" />
             </Array>
           </mxGeometry>
         </mxCell>

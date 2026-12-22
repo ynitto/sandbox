@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-22T07:17:00+09:00"
+MODIFIED = "2026-12-22T20:04:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -33,6 +33,7 @@ GROUPS = {
 FRAMES = {
     "sync": ("同期フォルダ", (1850, 318, 470, 165)),
     "vault": ("Obsidian Vault", (85, 565, 405, 420)),
+    "wiki": ("llm-wiki/", (110, 610, 355, 120)),
     "goalie": ("Goalie", (605, 485, 1200, 680)),
     "hub": ("ハブ C:/work/hub", (1850, 565, 470, 390)),
 }
@@ -41,13 +42,14 @@ SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 200, "request
 WIDTHS = {"dagu-cycle": 265, "dagu-batch": 265, "exports": 320,
           "sync-data": 430, "config": 430, "jobs": 430, "run": 250, "batch": 250,
           "job": 230, "goal": 240, "system": 240, "policy": 240, "wizard": 260,
-          "operator": 105, "obsidian-app": 250, "session": 230, "result": 265, **SMALL}
+          "operator": 105, "obsidian-app": 250, "session": 230, "result": 265,
+          "goal-files": 270, "system-files": 300, "wiki-public": 148, "wiki-private": 170, **SMALL}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
 
 def height(box_id):
-    return 54 if box_id in SMALL else BOX_H
+    return 54 if box_id in SMALL or box_id in {"wiki-public", "wiki-private"} else BOX_H
 
 BOXES = {
     "teams": ("ms365", "Teams", "通知・クイック承認", 900, 145, "program"),
@@ -59,8 +61,9 @@ BOXES = {
     "dagu-cycle": ("local", "Dagu: agent-cycle", "", 970, 350, "program"),
     "change-watch": ("local", "change-watch", "", 1500, 350, "program"),
     "sync-data": ("sync", "inbox / proposal-inbox / outbox", "依頼・採否・結果", 1870, 375, "storage"),
-    "exports": ("local", "Teams・メールの書き出し", "許可済み生データ", 105, 460, "storage"),
-    "wiki": ("vault", "llm-wiki/", "共有 sources / 非共有 private", 125, 620, "storage"),
+    "exports": ("local", "Teams・メール等の原文", "新着・過去資料", 105, 460, "storage"),
+    "wiki-public": ("wiki", "sources/", "Public（社内共有）", 120, 650, "storage"),
+    "wiki-private": ("wiki", "private/sources/", "Private（Git 除外）", 280, 650, "storage"),
     "intake-data": ("vault", "inbox/", "全件 Git 除外", 125, 740, "storage"),
     "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・運用ノート", 125, 865, "storage"),
     "batch": ("goalie", "batch", "", 635, 530, "program"),
@@ -80,6 +83,8 @@ BOXES = {
     "session": ("local", "Copilot 作業先", "", 1550, 1220, "program"),
     "wizard": ("local", "初期設定ウィザード", "", 800, 1220, "program"),
     "knowledge": ("local", "ナレッジ系スキル", "", 125, 1220, "program"),
+    "goal-files": ("local", "目標・ワークスペース", "goal.md / state.json / policy.json", 465, 1220, "storage"),
+    "system-files": ("local", "設定・控え", "goalie.json / DAG / hooks / ZIP", 1090, 1220, "storage"),
     "result": ("local", "成果物", "C:/work/artifacts", 1950, 1220, "storage"),
     "gitlab-box": ("gitlab", "Issue・MR・CI", "", 1550, 1485, "storage"),
 }
@@ -101,7 +106,7 @@ EDGES = [
     ("e-run-work", "run", "work", "", [(1220,580),(1330,580),(1330,665)], None, False),
     ("e-run-job", "run", "job", "", [(1220,550),(1580,550),(1580,830),(1630,830),(1630,850)], None, False),
     ("e-raw-intake", "exports", "intake", "", [(425,510),(580,510),(580,675),(660,675)], None, False),
-    ("e-intake-wiki", "intake", "wiki", "", [(660,686),(540,686),(540,665),(445,665)], None, False),
+    ("e-intake-wiki", "intake", "wiki", "", [(660,686),(540,686),(540,670),(465,670)], None, False),
     ("e-intake-inbox", "intake", "intake-data", "", [(660,708),(515,708),(515,758),(445,758)], None, False),
     ("e-inbox-vault", "intake-data", "vault-cmd", "", [(445,805),(560,805),(560,877),(660,877)], None, False),
     ("e-today-vault", "today-note", "vault-cmd", "確認・OK", [(445,908),(660,908)], (515,927), True),
@@ -119,7 +124,9 @@ EDGES = [
     ("e-session-policy", "session", "policy", "hook", [(1550,1250),(1425,1250),(1425,1129)], (1453,1210), False),
     ("e-wizard-goal", "wizard", "goal", "", [(835,1220),(835,1178),(765,1178),(765,1129)], None, False),
     ("e-wizard-system", "wizard", "system", "", [(965,1220),(965,1178),(1110,1178),(1110,1129)], None, False),
-    ("e-knowledge-wiki", "knowledge", "wiki", "", [(285,1220),(72,1220),(72,662),(125,662)], None, True),
+    ("e-knowledge-wiki", "knowledge", "wiki", "", [(285,1220),(285,1197),(72,1197),(72,670),(110,670)], None, True),
+    ("e-goal-files", "goal", "goal-files", "", [(665,1129),(665,1188),(600,1188),(600,1220)], None, True),
+    ("e-system-files", "system", "system-files", "", [(1205,1129),(1205,1198),(1240,1198),(1240,1220)], None, True),
     ("e-session-result", "session", "result", "", [(1780,1262),(1950,1262)], None, False),
     ("e-session-gitlab", "session", "gitlab-box", "", [(1665,1304),(1665,1485)], None, False),
 ]
@@ -347,9 +354,10 @@ for gid, (label, (x, y, w, h), fill, _) in GROUPS.items():
         '        </mxCell>',
     ]
 for fid, (label, (x, y, w, h)) in FRAMES.items():
-    gx, gy = GROUPS["local"][1][0], GROUPS["local"][1][1]
+    parent = "vault" if fid == "wiki" else "local"
+    gx, gy = (FRAMES[parent] if parent in FRAMES else GROUPS[parent])[1][:2]
     lines += [
-        f'        <mxCell id="{fid}" value="{escape(label)}" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="local">',
+        f'        <mxCell id="{fid}" value="{escape(label)}" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="{parent}">',
         f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{w}" height="{h}" as="geometry" />',
         '        </mxCell>',
     ]

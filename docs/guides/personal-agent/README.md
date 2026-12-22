@@ -15,6 +15,7 @@
   1. 設定する
   2. ファイルを変えずに確認する
   3. 控えの zip から復元する
+  4. 過去資料を Wiki にインポートする
 番号（Enter: 1、q: 中止） >
 ```
 
@@ -119,11 +120,11 @@ Power Automate のフロー作成と許可リスト、Discovery の権限と収�
 
 [Discovery の情報インテーク](../../../tools/goalie/README.md#情報インテーク)を有効にすると、未完了の項目から期限が 3 日以内のもの（超過を含む）、自分の担当、返信待ちを拾います。既定では無効です。
 
-Teams の書き出しのように担当・期限・返信待ちの印がない Markdown は、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)が Copilot に本文を読ませて印を付けます。印の付いた項目を harvest が拾い、cycle を経て Obsidian の `agent/ideas` に判定待ちの提案ノートとして並びます（[構成図](personal-agent.png)の「候補作成バッチ」から「Vault agent/ ノート」まで）。人が書いた値は上書きせず、同じ本文は二度判定しません。
+Teams の書き出しのように担当・期限・返信待ちの印がない Markdown は、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)が Copilot に本文を読ませて印を付けます。印の付いた項目を harvest が拾い、cycle を経て Obsidian の `agent/ideas` に判定待ちの提案ノートとして並びます（[構成図](personal-agent.png)の `batch → intake` と `run → vault`）。人が書いた値は上書きせず、同じ本文は二度判定しません。
 
-提案までの段を減らし、出来事をすぐフィードに出して方向性だけ添え、人が選んだ出来事にだけハブの Copilot で提案を作る形を段階的に実装しています（既定オフ）。構成図の「出来事をフィードへ」、[Obsidian 時系列図](obsidian-swimlane.png)の（5）を参照。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
+提案までの段を減らし、出来事をすぐフィードに出して方向性だけ添え、人が選んだ出来事にだけハブの Copilot で提案を作る形を段階的に実装しています（既定オフ）。構成図の `intake → inbox → vault`、[Obsidian 時系列図](obsidian-swimlane.png)の（5）を参照。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
 
-許可したチャンネルの Teams の原文は、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)で Vault の Wiki の `sources/` にスレッドごとに写せます（構成図の「原文の保管」、時系列図の（6））。モデルは使いません。
+許可したソースの原文は、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)で Vault の `llm-wiki/sources/`（Public: 許可された社内共有）または `llm-wiki/private/sources/`（Private: Git 除外）にスレッドごとに写せます（構成図の `intake → llm-wiki`、時系列図の（6））。モデルは使いません。
 
 
 **Goalieを外から呼ぶ入口**（構成図の大きい箱）
@@ -131,6 +132,7 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 - Dagu: `agent-cycle` は `goalie run`、`agent-batch` は `goalie batch` を起動します。
 - Teamsの受付: change-watch のブリッジが `goalie job run` で依頼を登録します。
 - Copilot: ウィザードの生成プロンプトは `runner.py next` を呼び、ハブ内で処理した依頼は `done`、フォルダへ振った依頼は作業先で `finish` を使います。いずれも `goalie job` と同じランナーです。
+- ウィザード・本人: `goal` は目標・ワークスペースの初期化と状態の表示・進行を担い、目標側の `goal.md`、`state.json`、`policy.json` やワークスペース台帳を扱います。`system` は診断、設定の差分確認、バックアップ・復元、フック生成を担います。いずれも毎分ループの直接呼び出しではなく、設定・保守時などに実行します。
 - 本人: 「今日」のノートから元の会話を確認し、依頼を取り消せます。Obsidian のボタンが使えないときは `goalie proposal check-source` / `goalie request cancel` が代わりになります。
 
 ### 今日

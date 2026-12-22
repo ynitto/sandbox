@@ -25,22 +25,23 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1250
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-23T00:00:00+09:00'
+MODIFIED = '2026-12-22T20:04:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
  'local': ('ローカルPC', (25, 75, 1760, 1148), '#f7fbf8', '#7ac79a'),
  'connectors': ('ローカルPC（連携）', (1810, 368, 380, 600), '#f7fbf8', '#7ac79a'),
  'vault': ('Vault', (45, 392, 498, 399), '#fffaf2', '#cc9a5a'),
+ 'wiki': ('llm-wiki/', (56, 1085, 560, 110), '#fffaf2', '#cc9a5a'),
  'goalie': ('Goalie', (620, 230, 1090, 825), '#edf5ff', '#5384bf'),
  'hub': ('ハブ', (1020, 1090, 700, 100), '#fffaf2', '#cc9a5a'),
 }
 # MS365 とローカル連携の表示領域を分ける。
-GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'goalie', 'hub')}
+GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki', 'goalie', 'hub')}
 
 BOX_SIZES = {
  'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
- 'inbox': (195, 75), 'raw': (220, 75), 'wiki': (260, 72), 'ledger': (350, 46),
+ 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (350, 46),
  'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
  'work': (160, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
@@ -55,8 +56,9 @@ BOXES = {
  'today': ('vault', 'agent/today.md', '候補・承認・結果', 85, 445, 'storage'),
  'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
  'inbox': ('vault', 'inbox/', 'Git 除外', 314, 680, 'storage'),
- 'raw': ('local', 'Teams・メールの書き出し', '', 314, 900, 'storage'),
- 'wiki': ('local', 'llm-wiki/', '共有 / 非共有', 85, 1105, 'storage'),
+ 'raw': ('local', 'Teams・メール等の原文', '新着・過去資料', 314, 900, 'storage'),
+ 'wiki-public': ('wiki', 'sources/', 'Public（社内共有）', 85, 1130, 'storage'),
+ 'wiki-private': ('wiki', 'private/sources/', 'Private（Git 除外）', 350, 1130, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
  'dagu-batch': ('local', 'Dagu: agent-batch', '', 650, 1105, 'program'),
  'run': ('goalie', 'run', '', 1075, 284, 'program'),
@@ -85,7 +87,7 @@ EDGES = [
  ('inbox-vault','inbox','vault-cmd','file','',[(509,702),(600,702),(600,550),(720,550),(720,515)],None,False),
  ('intake-inbox','intake','inbox','file','共通形式',[(670,729),(509,729)],(589,752),False),
  ('raw-intake','raw','intake','file','',[(534,934),(565,934),(565,809),(745,809),(745,756)],None,False),
- ('intake-wiki','intake','wiki','file','許可済み原文',[(685,756),(685,782),(260,782),(260,1105)],(260,1026),False),
+ ('intake-wiki','intake','wiki','file','',[(685,756),(685,782),(260,782),(260,1085)],None,False),
  ('cycle-run','dagu-cycle','run','call','毎分',[(1190,199),(1190,284)],(1190,241),False),
  ('cycle-cw','dagu-cycle','change-watch','call','受付',[(1325,157),(1768,157),(1768,550),(1855,550)],(1768,402),False),
  ('batch-dagu','dagu-batch','batch','call','毎分',[(785,1105),(785,974)],(785,1038),False),
@@ -100,7 +102,7 @@ EDGES = [
  ('request-job','request','job','file','許可時のみ',[(1275,721),(1430,721)],(1350,751),False),
  ('request-ledger','request','ledger','file','',[(1188,750),(1188,1133)],None,True),
  ('teams-automate','teams','automate','person','',[(2000,210),(2000,245)],None,True),
- ('automate-sync','automate','sync','file','同期',[(2000,315),(2000,416)],(2000,366),True),
+ ('automate-sync','automate','sync','file','同期',[(2135,315),(2135,416)],(2135,366),True),
  ('sync-cw','sync','change-watch','file','依頼 JSON',[(2000,488),(2000,527)],(2000,504),False),
  ('cw-job','change-watch','job','call','run',[(2000,599),(2000,687),(1690,687)],(1814,667),False),
  ('copilot-job','copilot','job','call','next / done / finish',[(2000,855),(2000,732),(1690,732)],(1830,762),False),
@@ -193,10 +195,45 @@ def overlaps(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def check_layout():
+    """各矢印は直交配置で、互いに交差・重複せず、他の箱を横切らない。"""
+    from itertools import combinations
+    box_rects = {bid: box_rect(bid) for bid in BOXES}
+    for (bid, rect), (other, other_rect) in combinations(box_rects.items(), 2):
+        assert not overlaps(rect, other_rect), f"箱が重なっています: {bid} と {other}"
+    segments = []
+    labels = {eid: label_rect(label, pos)[0] for eid, _, _, _, label, _, pos, _ in EDGES if label and pos}
+    for eid, source, target, _, _, points, _, _ in EDGES:
+        for a, b in zip(points, points[1:]):
+            assert a[0] == b[0] or a[1] == b[1], f"直交していない: {eid}"
+            segments.append((eid, a, b, points[0], points[-1]))
+            rect = (min(a[0], b[0])-1, min(a[1], b[1])-1, max(a[0], b[0])+1, max(a[1], b[1])+1)
+            for bid, box in box_rects.items():
+                assert bid in (source, target) or not overlaps(rect, box), f"矢印が箱を横切っています: {eid} と {bid}"
+            for other, label in labels.items():
+                assert other == eid or not overlaps(rect, label), f"矢印がラベルを横切っています: {eid} と {other}"
+    for (eid, a, b, first, last), (other, c, d, ofirst, olast) in combinations(segments, 2):
+        if eid == other:
+            continue
+        ha, hb = a[1] == b[1], c[1] == d[1]
+        if ha == hb:
+            axis = 0 if ha else 1
+            lo = max(min(a[axis], b[axis]), min(c[axis], d[axis]))
+            hi = min(max(a[axis], b[axis]), max(c[axis], d[axis]))
+            assert a[1-axis] != c[1-axis] or lo >= hi, f"矢印が重なっています: {eid} と {other}"
+        else:
+            if not ha:
+                a, b, c, d = c, d, a, b
+            x, y = c[0], a[1]
+            if min(a[0], b[0]) <= x <= max(a[0], b[0]) and min(c[1], d[1]) <= y <= max(c[1], d[1]):
+                assert (x,y) in (first,last) and (x,y) in (ofirst,olast), f"矢印が交差しています: {eid} と {other}"
+
+
+check_layout()
 text_center((W/2 - 400, 15, W/2 + 400, 80), TITLE, 34, True)
 for gid, (label, (x, y, w, h), fill, outline) in GROUPS.items():
     d.rounded_rectangle((x, y, x + w, y + h), radius=24, fill=fill, outline=outline, width=3)
-    d.text((x + 24, y + 12), label, font=font(25 if gid in ("vault", "hub") else 27, True), fill="#333333")
+    d.text((x + 24, y + 12), label, font=font(25 if gid in ("vault", "wiki", "hub") else 27, True), fill="#333333")
 
 box_font = {}
 for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
@@ -272,7 +309,7 @@ def group_origin(parent):
     return x, y
 
 
-GROUP_PARENT = {"ms365": None, "local": None, "connectors": None, "vault": "local", "hub": "local", "goalie": "local"}
+GROUP_PARENT = {"ms365": None, "local": None, "connectors": None, "vault": "local", "wiki": "local", "hub": "local", "goalie": "local"}
 
 lines = [
     f'<mxfile host="app.diagrams.net" modified="{MODIFIED}" agent="Muse" version="24.0.0">',
