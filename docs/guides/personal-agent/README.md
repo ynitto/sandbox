@@ -51,7 +51,7 @@ Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 change-watch と goalie は、いつも設定ルートの配下（`tools/change-watch/`、`tools/goalie/`）に置きます。
 15 は Copilot 自動実行のプロンプトの待機時間（分）です。15 分間隔で起動するなら `0`（既定）、分単位の指定が通らず 1 時間間隔にするなら `50` を入力します。
 16 は vault 内の Wiki フォルダ（既定 `llm-wiki`）です。17 は同期先の inbox に疎通確認のダミー依頼を置くかで、選ぶたびに切り替わります（その回だけ有効）。
-ハブは、ワークスペースでも目標でもなければワークスペースにします（`goalie init --workspace` と同じ構成を足し、既存の `policy.json` はそのまま）。ハブが既にワークスペースか目標なら、そのまま使います。読めない目標の `state.json` があるハブはワークスペースにできないため、出来事のフィード・提案・朝の候補収集（harvest）は使えず、確認画面にその旨を表示します。
+ハブは、ワークスペースでも目標でもなければワークスペースにします（`goalie goal init --workspace` と同じ構成を足し、既存の `policy.json` はそのまま）。ハブが既にワークスペースか目標なら、そのまま使います。読めない目標の `state.json` があるハブはワークスペースにできないため、出来事のフィード・提案・朝の候補収集（harvest）は使えず、確認画面にその旨を表示します。
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、確認画面の 17 で「置く」を選ぶと同期 inbox に置きます。
@@ -84,7 +84,7 @@ Teams の生データの inbox を確認画面の 11 で、Outlook のメール�
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
-生成物と手元のファイルの違いは `goalie.py drift`、設定一式の控えと復元は `goalie.py backup` と `goalie.py restore`、待ち行列と対応が必要な依頼は `goalie.py status-page` で扱います（[設定のずれを確かめる](#設定のずれを確かめる)、[設定の控えと復元](#設定の控えと復元)、[状態ページ](#状態ページ)）。
+生成物と手元のファイルの違いは `goalie.py system drift`、設定一式の控えと復元は `goalie.py system backup` と `goalie.py system restore`、待ち行列と対応が必要な依頼は `goalie.py system status-page` で扱います（[設定のずれを確かめる](#設定のずれを確かめる)、[設定の控えと復元](#設定の控えと復元)、[状態ページ](#状態ページ)）。
 
 SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Copilot 自動実行への貼り付け、
 Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
@@ -127,7 +127,7 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 - Dagu: `agent-cycle` は `goalie run`、`agent-batch` は `goalie batch` を起動します。
 - Teamsの受付: change-watch のブリッジが `goalie job run` で依頼を登録します。
 - Copilot: ウィザードの生成プロンプトは `runner.py next` を呼び、ハブ内で処理した依頼は `done`、フォルダへ振った依頼は作業先で `finish` を使います。いずれも `goalie job` と同じランナーです。
-- 本人: 「今日」のノートから元の会話を確認し、依頼を取り消せます。Obsidian のボタンが使えないときは `goalie request check-source` / `cancel` が代わりになります。
+- 本人: 「今日」のノートから元の会話を確認し、依頼を取り消せます。Obsidian のボタンが使えないときは `goalie proposal check-source` / `goalie request cancel` が代わりになります。
 
 ### 今日
 
@@ -135,10 +135,10 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 
 - 配信を許可した構成では、15 分ごとに新しい投稿から候補作りをハブの受け箱（`.copilot-jobs/`）に依頼し、できた候補を `agent/today.md` に出します。依頼に入れる本文は 1 件あたり冒頭最大 2,000 字です。
 - Meta Bind を有効にした Obsidian で `agent/today.md` を開き、元スレッドを読んで「未対応を確認」「返信済み」「対応済み」から選びます。次の更新で未対応の確認が反映されたら、表示された依頼文を読んで「OK」を押します。確認と OK は別の操作です。受付・実行中の依頼に「取り消す」が出ていれば、そこから止められます。
-- ボタンの操作は次の毎分の `today sync` が読み、候補・許可済みの配信・結果を処理して同じ回にノートを更新します。新規候補のモデル依頼は既定15分間隔のままです。元資料の確認と本人の OK が揃わなければ、その依頼は実行へ送りません。Copilot に送るには別の配信設定も必要です。ボタンが使えない環境では `goalie today --dir HUB list` で ID と版を確認し、`goalie request --dir HUB check-source ID VERSION --outcome open` を使います。実 Obsidian での押下は未確認です。
+- ボタンの操作は次の毎分の `vault today-sync` が読み、候補・許可済みの配信・結果を処理して同じ回にノートを更新します。新規候補のモデル依頼は既定15分間隔のままです。元資料の確認と本人の OK が揃わなければ、その依頼は実行へ送りません。Copilot に送るには別の配信設定も必要です。ボタンが使えない環境では `goalie proposal list --dir HUB --kind today` で ID と版を確認し、`goalie proposal check-source --dir HUB --kind today ID VERSION --outcome open` を使います。実 Obsidian での押下は未確認です。
 - 候補や結果は、元資料の版と取得の鮮度を確認してから表示・受け付けします。確認は20分間有効。資料が古い、または取得範囲の証拠が不足する場合は保留します。ローカルで同期済みという情報だけでは最新性を証明できません。返信する前に本人が元のスレッドを確認してください。
 - Copilot が失敗した依頼は合計 3 回まで試します。再試行の上限や実行の有無を確認できない場合は「要確認の実行」に表示し、自動再送しません。
-- 止めるときは、ウィザードの確認画面の 18 で `0` を選ぶか、ハブの `.goalie/config/goalie.json` の `today_pilot.enabled` を `false` にします。新しい受け渡しと結果の取り込みが止まり、書いた記録とノートは残ります。配信だけを止めるときは `today_pilot.copilot_dispatch` を `false` にします。登録済みの個別依頼は、Obsidian の「取り消す」または `goalie request --dir HUB cancel JOB` で止めます。配信 OFF または確認期限切れなら未着手の依頼は取得時点で保留します。すでに実行中の場合は強制終了しません。
+- 止めるときは、ウィザードの確認画面の 18 で `0` を選ぶか、ハブの `.goalie/config/goalie.json` の `today_pilot.enabled` を `false` にします。新しい受け渡しと結果の取り込みが止まり、書いた記録とノートは残ります。配信だけを止めるときは `today_pilot.copilot_dispatch` を `false` にします。登録済みの個別依頼は、Obsidian の「取り消す」または `goalie request --dir HUB cancel REQUEST_ID` で止めます。配信 OFF または確認期限切れなら未着手の依頼は取得時点で保留します。すでに実行中の場合は強制終了しません。
 - ハブを他人と共有している場合は使わないでください。ウィザードは共有の有無を検査しません。
 
 ### inbox のファイルの一生（いつ消える・いつ写る）
@@ -244,7 +244,7 @@ python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report
 
 失敗時は `--status failed` と理由を報告に入れる。結果はハブの `.copilot-jobs/results/<job_id>.md` に残る。フォルダセッションは作業前にナレッジを検索し、再利用できる知見を記録してから finish する。GitLab Issue が必要なら既存の [gitlab-idd Skill](../../../.github/skills/gitlab-idd/SKILL.md) などを使う。本文に `request_id` または `work_id` を記録し、同じ識別子の Issue を検索してあれば更新する。トークンは環境変数や資格情報から取得する。
 
-ワークスペースを使う場合は `python goalie.py init --dir C:/work/hub --name Muse --workspace` で初期化する。`policy.json` の `actions` と `commands` で許可する操作、承認の要否、タイムアウトを決める。`quiet_hours` と `wake_per_day` は起動頻度、`done_check` は完了検査に使う。`work add` は継続管理する仕事を登録し、`cycle` が評価・巡回する。Teams の提出台帳と結び付いた受け箱の結果は `job export-results` が扱う。
+ワークスペースを使う場合は `python goalie.py goal init --dir C:/work/hub --name Muse --workspace` で初期化する。`policy.json` の `actions` と `commands` で許可する操作、承認の要否、タイムアウトを決める。`quiet_hours` と `wake_per_day` は起動頻度、`done_check` は完了検査に使う。`work add` は継続管理する仕事を登録し、`cycle` が評価・巡回する。Teams の提出台帳と結び付いた受け箱の結果は `job export-results` が扱う。
 
 DAG 例は毎分の受付・回収を意図し、`run` のタイムアウトは 600 秒。cycle の段が長引くと次の分の受付は遅れないが、結果の回収は次の `run` まで待つ。
 
@@ -294,7 +294,7 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 目標の `policy.json` の `discovery` で収集元と評価を有効にし、`proposals_per_day` で目標ごとの 1 日の提案受付数を制限する。`auto_execute` は `readonly` や `small/local-write` に自動承認を限定し、`require_approval` を優先する。人が確認する提案は `proposals list` / `show` で確認し、`proposals approve` / `reject` で理由とともに採否を記録する。承認済みの提案は goalie の仕事に登録し、実行先のポリシーと完了検査を適用する。採否と登録した仕事の実行結果は提案元の `.goalie/discovery/history.jsonl` に戻す。
 
-毎分の `goalie run` の proposals の段が、承認待ちの提案を同期 outbox に出力し、実在する同期 inbox から採否を取り込む。採否用の同期 inbox は依頼用 inbox と分けて事前に作る。承認済み提案は、取り込み後に実行される `goalie cycle` で仕事に登録される。同じ分の DAG で巡回が先に終わっていた場合は翌分に登録される。取り込み済みの採否 JSON は削除されず、再実行時はスキップされるため、必要に応じて定期的に退避する。ファイル形式とエラー時の集計は [goalie の proposals の説明](../../../tools/goalie/README.md#収集と採否) を参照する。
+毎分の `goalie run` の proposals の段が、承認待ちの提案を同期 outbox に出力し、実在する同期 inbox から採否を取り込む。採否用の同期 inbox は依頼用 inbox と分けて事前に作る。承認済み提案は、取り込み後に実行される `goalie work cycle` で仕事に登録される。同じ分の DAG で巡回が先に終わっていた場合は翌分に登録される。取り込み済みの採否 JSON は削除されず、再実行時はスキップされるため、必要に応じて定期的に退避する。ファイル形式とエラー時の集計は [goalie の proposals の説明](../../../tools/goalie/README.md#収集と採否) を参照する。
 
 ### Power Automate で提案の採否を返す
 
@@ -372,8 +372,8 @@ SharePoint inbox、同期先、ハブの受け箱に書ける主体を絞る。�
 Dagu と同じ実行ユーザーで一括診断する。ウィザードが生成した `setup-state.json` から設定を読み取る。`--dag` で Dagu に実際に登録した YAML を指定できる。手動構成では `--sync-dir`、`--artifact-dir`、`--prompt` も指定できる。プロンプトの待機時間はウィザードの記録を使う。診断時に変更するには `--stay` に分数を渡す。
 
 ```sh
-python -B tools/goalie/goalie.py doctor --dir "<ハブ>"
-python -B tools/goalie/goalie.py e2e --dir "<ハブ>"
+python -B tools/goalie/goalie.py system doctor --dir "<ハブ>"
+python -B tools/goalie/goalie.py system e2e --dir "<ハブ>"
 ```
 
 `doctor` は Dagu の PATH・DAG と change-watch 設定の参照先、同期フォルダ、宛先表、生成プロンプトとの差分、作法フック、実行ユーザーのアクセス権、エンジン設定と Kiro クレジット台帳を点検する。終了コードは合格が 0、指摘ありが 1。各指摘に対処を表示する。同期先が仮の場所のままで、`mode` か `gitlab_project` を持つ宛先も無いときは、Teams を使っていないものとして Teams 用の宛先を点検せず「未使用」と表示する。OneDrive の実同期、Copilot アプリ内のプロンプト貼り付けとプラグイン有効化、Kiro の実残量は実機で確認する。
@@ -383,8 +383,8 @@ python -B tools/goalie/goalie.py e2e --dir "<ハブ>"
 ウィザードの疎通確認で置いたダミー依頼が Teams に返ってこない場合は、どこで止まったかを一度に確かめる。`request_id` を省略すると `setup-wizard-test` を追う。別の依頼を追う場合は ID を渡す。`--trace-test-event` を付けると経路追跡だけを行い、上記の通常の `doctor` 点検は行わない。通常の点検は `--trace-test-event` を外して別に実行する。
 
 ```sh
-python -B tools/goalie/goalie.py doctor --dir "<ハブ>" --trace-test-event
-python -B tools/goalie/goalie.py doctor --dir "<ハブ>" --trace-test-event "<request_id>"
+python -B tools/goalie/goalie.py system doctor --dir "<ハブ>" --trace-test-event
+python -B tools/goalie/goalie.py system doctor --dir "<ハブ>" --trace-test-event "<request_id>"
 ```
 
 依頼の流れに沿って次の 4 段階を調べ、ファイルの有無と更新時刻を根拠として表示する。
@@ -419,7 +419,7 @@ Power Automate では同期 outbox のファイル作成をトリガーに、末
 ウィザードが作ったファイルと、いまのファイルの違いを表示する。ファイルは変更しない。リポジトリの `tools/goalie/goalie.py` から実行する（ウィザードと同じ雛形で作り直して比べるため）。
 
 ```sh
-python -B tools/goalie/goalie.py drift --dir "<ハブ>"
+python -B tools/goalie/goalie.py system drift --dir "<ハブ>"
 ```
 
 対象は change-watch 設定、Dagu YAML（依頼の巡回・候補の収集・印付け・原文の保管）、Copilot 自動実行のプロンプト、作法フックのプラグイン一式、`targets.json`、出来事のフィードの設定（ウィザードで選んだ場合。`obsidian.json` の `feed.intake` と `policy.json` の `info_intake.harvest` が選択と違えば「手編集」）。ファイルごとに状態と対処を表示し、内容に違いがあれば差分（`-` が現在、`+` がウィザードの生成物）を添える。
@@ -441,8 +441,8 @@ python -B tools/goalie/goalie.py drift --dir "<ハブ>"
 設定一式を zip に控える。既定の保存先は `<設定ルート>/backups/personal-agent-settings-<日時>.zip`。
 
 ```sh
-python -B tools/goalie/goalie.py backup --dir "<ハブ>"
-python -B tools/goalie/goalie.py restore --dir "<ハブ>" --input "<zip>"
+python -B tools/goalie/goalie.py system backup --dir "<ハブ>"
+python -B tools/goalie/goalie.py system restore --dir "<ハブ>" --input "<zip>"
 ```
 
 控えるもの: `targets.json`、ウィザードの記録、ハブと業務係の `policy.json`、ハブの `.goalie/obsidian.json`（Obsidian の接続とフィードの設定）、Copilot 自動実行のプロンプト、Dagu YAML、change-watch 設定、作法フックのプロファイルとプラグイン一式、Copilot と Kiro のスキル設定。
@@ -460,7 +460,7 @@ python -B tools/goalie/goalie.py restore --dir "<ハブ>" --input "<zip>"
 待ち行列、直近の実行結果、Kiro のクレジット消費を 1 枚の HTML に書き出す。既定の出力先は `<ハブ>/.copilot-jobs/status.html`。ローカルのファイルを読むだけで、外部へは送信しない。ページはスクリプトや外部の読み込みを持たない。
 
 ```sh
-python -B tools/goalie/goalie.py status-page --dir "<ハブ>"
+python -B tools/goalie/goalie.py system status-page --dir "<ハブ>"
 ```
 
 依頼本文、ラベル、振り先、完了報告は載せない。依頼はラベルを除いた ID で表示する。`--threshold-sec`（既定 3600）以上待っている依頼を目立たせる。直近の実行の件数は `--last`（既定 10）、クレジット消費の日数は `--days`（既定 7）で変えられる。クレジットは日次上限と同じ UTC の日で区切り、各日の始まりをローカル時刻で表示する（日本時間なら 9:00〜）。クレジットの上限は `targets.json` の `engine_switch.kiro.daily_credit_limit` を使う。

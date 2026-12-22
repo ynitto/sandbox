@@ -5,12 +5,12 @@
   - 実行の記録（ハブの .goalie/schedule.json。段ごとの状態・開始・終了・最後の成功・連続失敗）
   - 段ごとの結果の 1 行（成功・対象なし・再試行・失敗）
 
-毎分の段は固定の順で呼ぶ: vault import → proposals → cycle → jobs → vault export → today sync（有効時）。
+毎分の段は固定の順で呼ぶ: vault import → proposals → cycle → jobs → vault export → vault today-sync（有効時）。
 遅い段（intake・harvest など、バッチの段）は run では動かさない。別の DAG（agent-batch）が毎分呼ぶ
 goalie batch が、番を決めて 1 回に 1 件だけ動かす（記録はハブの .goalie/batch.json、書くのは batch だけ）。
 番の決め方は decide() 1 つに閉じ込める。当面は設定の固定の規則で、将来はこの関数だけを差し替えて動的にする。
-Vault の運用ノートは vault 段、今日の管理欄は today sync が書く。ほかの段は台帳・受け箱・同期フォルダにだけ書く。
-vault export と today sync がその回の結果をノートへ反映する。
+Vault の運用ノートは vault 段、今日の管理欄は vault today-sync が書く。ほかの段は台帳・受け箱・同期フォルダにだけ書く。
+vault export と vault today-sync がその回の結果をノートへ反映する。
 
 どれかの段が失敗しても、後ろの段は呼ぶ（いまの DAG のステップを独立に動かしていたのと同じ）。
 """
@@ -128,9 +128,9 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
     proposals = []
     if supports_proposal_sync(hub, g):
         if args.proposal_inbox:
-            proposals.append(["proposals", "import-decisions", "--dir", d, "--inbox", args.proposal_inbox])
+            proposals.append(["proposal", "import-decisions", "--dir", d, "--inbox", args.proposal_inbox])
         if args.outbox:
-            proposals.append(["proposals", "export", "--dir", d, "--outbox", args.outbox])
+            proposals.append(["proposal", "export", "--dir", d, "--outbox", args.outbox])
     jobs = [["job", "route-sync", "--dir", d]]
     if args.outbox and args.ledger:
         export = ["job", "export-results", "--dir", d, "--outbox", args.outbox, "--ledger", args.ledger]
@@ -144,14 +144,14 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
         ("vault-import", [["vault", "import", "--dir", d, *settle]] if vault else None,
          "Obsidian を使っていない"),
         ("proposals", proposals or None, "提案の同期を使っていない"),
-        ("cycle", [["cycle", "--dir", d]] if g.is_workspace(hub) else None, "ワークスペースではない"),
+        ("cycle", [["work", "cycle", "--dir", d]] if g.is_workspace(hub) else None, "ワークスペースではない"),
         ("jobs", jobs, ""),
         ("vault-export", [["vault", "export", "--dir", d, *settle]] if vault else None,
          "Obsidian を使っていない"),
     ]
     today = (config or {}).get("today_pilot")
     if isinstance(today, dict) and today.get("enabled") is True and today.get("private_hub") is True:
-        table.append(("today", [["today", "--dir", d, "sync"]], ""))
+        table.append(("today", [["vault", "today-sync", "--dir", d]], ""))
     return table
 
 
@@ -242,7 +242,7 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
             key = "harvest" if goal == d else "harvest@" + hashlib.sha256(goal.encode()).hexdigest()[:8]
-            specs.append((key, "harvest", [["goalie", "harvest", "--dir", goal]],
+            specs.append((key, "harvest", [["goalie", "intake", "harvest", "--dir", goal]],
                           rules.get("harvest") or {"at": "08:00", "grace_hours": 6}))
     return specs
 

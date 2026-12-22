@@ -335,7 +335,7 @@ class VaultTests(unittest.TestCase):
         self.sync()
         self.assertEqual(ob.read(path)["status"], "approved")
         for _ in range(2):
-            subprocess.run([sys.executable, str(Path(goalie.__file__)), "obsidian", "--dir", str(self.ws),
+            subprocess.run([sys.executable, str(Path(goalie.__file__)), "vault", "sync", "--dir", str(self.ws),
                             "--settle-sec", "0"], check=True)
             self.reconcile()
         self.assertEqual(list(goalie.load_index(self.ws)["works"]), ["w1"])
@@ -789,7 +789,7 @@ class VaultTests(unittest.TestCase):
         with (self.ws / tools.LOG).open("w", encoding="utf-8") as stream:
             for i in range(3):
                 stream.write(json.dumps(dict(job=str(i), name="check", correction="照合", outcome="成功")) + "\n")
-        self.assertEqual(goalie.main(["harvest", "--dir", str(self.ws)]), 0)
+        self.assertEqual(goalie.main(["intake", "harvest", "--dir", str(self.ws)]), 0)
         self.sync()
         idea, = (self.base / "ideas").glob("*別名*.md")
         self.assertFalse((self.box / tools.LOCAL).exists())
@@ -850,7 +850,7 @@ class VaultTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(ob.feed_link(self.ws, "r1", "結果", "完了"))
             with contextlib.redirect_stdout(io.StringIO()):
-                code = goalie.main(["proposals", "export", "--dir", str(self.ws),
+                code = goalie.main(["proposal", "export", "--dir", str(self.ws),
                                     "--outbox", str(self.root / "outbox")])
         self.assertEqual(code, 0)
         self.assertTrue((self.root / "outbox/p1.proposal.json").exists())
@@ -939,7 +939,7 @@ class VaultTests(unittest.TestCase):
         inbox.mkdir()
         def cli(operation, *args):
             with contextlib.redirect_stdout(io.StringIO()):
-                return goalie.main(["proposals", operation, "--dir", str(self.ws), *args])
+                return goalie.main(["proposal", operation, "--dir", str(self.ws), *args])
         # 提案ノートは vault 段が作る（proposals export は Vault に書かない）。run と同じく先に Vault を同期する。
         self.sync()
         self.assertEqual(cli("export", "--outbox", str(outbox)), 0)
@@ -971,7 +971,7 @@ class VaultTests(unittest.TestCase):
         for path, row in rows.items():
             ob.save(path, row)
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(goalie.main(["proposals", "export", "--dir", str(self.ws),
+            self.assertEqual(goalie.main(["proposal", "export", "--dir", str(self.ws),
                                           "--outbox", str(self.root / "outbox")]), 0)
         for path, row in rows.items():
             with self.subTest(path=path):

@@ -14,6 +14,7 @@ steps:
       command: python
       args:
         - "C:/tools/goalie/goalie.py"
+        - "work"
         - "cycle"
         - "--dir"
         - "${WORKSPACE}"

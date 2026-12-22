@@ -310,9 +310,16 @@ class TodayPilot(unittest.TestCase):
         tp.write_json(self.conf, self.config)
         self.post(url="https://teams.example/msg/17")
         self.post("外のリンク", ref="external", url="https://unapproved.example/msg/18")
-        cmd = [sys.executable, str(GOALIE / "goalie.py"), "today", "--dir", str(self.hub)]
+        cmd = [sys.executable, str(GOALIE / "goalie.py")]
         def run(*action):
-            result = subprocess.run(cmd + list(action), capture_output=True, encoding="utf-8",
+            op, *rest = action
+            if op == "render":
+                argv = ["vault", "today", "--dir", str(self.hub)]
+            elif op in ("start", "finish", "done"):
+                argv = ["request", op, *rest, "--dir", str(self.hub)]
+            else:
+                argv = ["proposal", op, *rest, "--kind", "today", "--dir", str(self.hub)]
+            result = subprocess.run(cmd + argv, capture_output=True, encoding="utf-8",
                                     env={**os.environ, "PYTHONIOENCODING": "utf-8"})
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
@@ -334,12 +341,12 @@ class TodayPilot(unittest.TestCase):
         self.assertIn("<https://teams.example/msg/17>", rendered)
         self.assertNotIn("unapproved.example", rendered)
         job = json.loads(run("approve", row["candidate_id"], row["version"]))
-        self.assertEqual(json.loads(run("start", job["job_id"]))["prompt"], prompt)
+        self.assertEqual(json.loads(run("start", job["request_id"]))["prompt"], prompt)
         result = self.root / "result.txt"
         result.write_text("ダミー原因：入力値が空欄", encoding="utf-8")
-        run("finish", job["job_id"], str(result))
+        run("finish", job["request_id"], str(result))
         self.assertIn("ダミー原因", run("render"))
-        self.assertEqual(json.loads(run("done", job["job_id"]))["status"], "done")
+        self.assertEqual(json.loads(run("done", job["request_id"]))["status"], "done")
         self.assertNotIn("ダミー原因", run("render"))
 
     def test_one_switch_stops_everything_and_keeps_records(self):
@@ -357,10 +364,12 @@ class TodayPilot(unittest.TestCase):
                                                          self.p.db, self.note)}
         before = saved()
         self.assertEqual(stages.slow_stages(self.hub, self.config), [])
-        for action in (["sync"], ["prepare"], ["model-prompt"], ["write-note"], ["start", job.job_id],
-                       ["approve", row["candidate_id"], row["version"]]):
-            with self.subTest(action=action[0]):
-                self.assertEqual(tp.main(["--dir", str(self.hub), *action]), 2)
+        for action in (["vault", "today-sync"], ["proposal", "prepare", "--kind", "today"],
+                       ["proposal", "model-prompt", "--kind", "today"], ["vault", "today"],
+                       ["request", "start", job.job_id],
+                       ["proposal", "approve", row["candidate_id"], row["version"]]):
+            with self.subTest(action=action):
+                self.assertEqual(goalie.main([*action, "--dir", str(self.hub)]), 2)
         self.assertEqual(saved(), before)
         # ON に戻すと、止める前の記録から続けられる。
         self.config["today_pilot"]["enabled"] = True
@@ -372,13 +381,13 @@ class TodayPilot(unittest.TestCase):
     def test_cycle9_real_goalie_cli_and_existing_note(self):
         row = self.candidate()
         self.proof(row, checked=tp.utcnow())
-        cmd = [sys.executable, str(GOALIE / "goalie.py"), "today", "--dir", str(self.hub)]
-        out = subprocess.run(cmd + ["write-note"], capture_output=True, encoding="utf-8",
+        cmd = [sys.executable, str(GOALIE / "goalie.py"), "vault", "today-sync", "--dir", str(self.hub)]
+        out = subprocess.run(cmd, capture_output=True, encoding="utf-8",
                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn(tp.SECTION, self.note.read_text(encoding="utf-8"))
         self.note.write_text("# 利用者のノート\n", encoding="utf-8")
-        again = subprocess.run(cmd + ["write-note"], capture_output=True, encoding="utf-8",
+        again = subprocess.run(cmd, capture_output=True, encoding="utf-8",
                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(again.returncode, 0, again.stderr)
         edited = self.note.read_text(encoding="utf-8")
@@ -537,7 +546,7 @@ class TodayPilot(unittest.TestCase):
                     '{"rows":{},"window":"","revisions":{},"bad":"\\ud800"}', '[' * 2000):
             with self.subTest(raw=raw[:20]):
                 self.p.catalog.write_text(raw, encoding="utf-8")
-                self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
+                self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 2)
 
     def test_sync_submits_one_candidate_job_and_replay_adds_none(self):
         self.post()
@@ -741,7 +750,7 @@ class TodayPilot(unittest.TestCase):
         self.config["today_pilot"]["enabled"] = False
         tp.write_json(self.conf, self.config)
         self.post("新しい依頼", ref="next")
-        self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
+        self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 2)
         self.assertEqual(self.every_job(), before)
         self.assertEqual(self.p.state().get(job.job_id).status, "running")
         self.config["today_pilot"]["enabled"] = True
@@ -753,7 +762,7 @@ class TodayPilot(unittest.TestCase):
         self.config["today_pilot"]["enabled"] = False
         tp.write_json(self.conf, self.config)
         self.post()
-        self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
+        self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 2)
         self.assertFalse(runner.box_of(self.hub).exists())
 
     def test_copilot_dispatch_is_explicit_and_runner_gates_existing_work(self):
@@ -894,19 +903,19 @@ class TodayPilot(unittest.TestCase):
         row = self.candidate()
         base = [sys.executable, str(GOALIE / "goalie.py")]
         def call(group, *args):
-            return subprocess.run([*base, group, "--dir", str(self.hub), *args],
+            return subprocess.run([*base, group, *args, "--dir", str(self.hub)],
                                   capture_output=True, encoding="utf-8",
                                   env={**os.environ, "PYTHONIOENCODING": "utf-8"})
 
-        bad = call("request", "check-source", row["candidate_id"], "0" * 64, "--outcome", "open")
+        bad = call("proposal", "check-source", row["candidate_id"], "0" * 64, "--outcome", "open")
         self.assertEqual(bad.returncode, 2)
         self.assertFalse(self.p.evidence.exists())
-        result = call("request", "check-source", row["candidate_id"], row["version"], "--outcome", "open")
+        result = call("proposal", "check-source", row["candidate_id"], row["version"], "--outcome", "open")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["state"], "open")
-        job = call("today", "approve", row["candidate_id"], row["version"])
+        job = call("proposal", "approve", row["candidate_id"], row["version"])
         self.assertEqual(job.returncode, 0, job.stderr)
-        job_id = json.loads(job.stdout)["job_id"]
+        job_id = json.loads(job.stdout)["request_id"]
         self.assertEqual(tp.Pilot(self.hub).sync()["jobs"][0]["state"], "submitted")
         [box_id] = self.waiting()
         other_id = runner.submit(runner.box_of(self.hub), "unrelated")
@@ -921,9 +930,9 @@ class TodayPilot(unittest.TestCase):
     def test_request_route_fails_closed_when_id_formats_overlap(self):
         route = request_ops.ROUTES[0]
         ref = "0" * 32
-        self.assertIs(request_ops.select_route((route,), "cancel", ref), route)
+        self.assertIs(request_ops.select_route((route,), ref), route)
         with self.assertRaisesRegex(ValueError, "一意"):
-            request_ops.select_route((route, route), "cancel", ref)
+            request_ops.select_route((route, route), ref)
 
     def add_note_control(self, *lines):
         note = self.note.read_text(encoding="utf-8")
@@ -1081,10 +1090,10 @@ class TodayPilot(unittest.TestCase):
                                     artifact_root=None, stuck_threshold_sec=None, settle_sec=None), self.config)
             table = stages.stage_table(self.hub, flags, goalie, self.config)
             self.assertFalse(any(spec[0] == "today_pilot" for spec in stages.slow_stages(self.hub, self.config)))
-            return [argv[-1] for name, commands, _ in table if name == "today" for argv in commands]
-        self.assertEqual(commands(), ["sync"])
+            return [argv[:2] for name, commands, _ in table if name == "today" for argv in commands]
+        self.assertEqual(commands(), [["vault", "today-sync"]])
         self.config["today_pilot"]["write_vault"] = False
-        self.assertEqual(commands(), ["sync"])
+        self.assertEqual(commands(), [["vault", "today-sync"]])
         self.config["today_pilot"]["private_hub"] = False
         self.assertEqual(commands(), [])
 

@@ -55,7 +55,7 @@ PRIVATE_REPORT
         self.set_policy(discovery={"enabled": True, "collectors": {
             "operations": {"enabled": True, "paths": [str(self.d)]}, "goalie": {"enabled": False}, "skill_feedback": {"enabled": False},
         }})
-        self.assertEqual(run("harvest", "--dir", str(self.d), "--now", str(T0))[0], 0)
+        self.assertEqual(run("intake", "harvest", "--dir", str(self.d), "--now", str(T0))[0], 0)
         material = discovery.evaluation_material(self.d, discovery.parse_policy(goalie.load_policy(self.d), self.d),
                                                  set(), 5)
         self.assertIsNotNone(material)
@@ -137,8 +137,8 @@ PRIVATE_REPORT
         for command, denied in (("git status", False), ("git push", True)):
             payload = json.dumps({"cwd": str(self.d), "toolName": "bash", "toolArgs": {"command": command}})
             with mock.patch.object(goalie, "propose_audit", return_value=""):
-                baseline = run("hook", "--dir", str(self.d), stdin=payload)
-            self.assertEqual(run("hook", "--dir", str(self.d), stdin=payload), baseline)
+                baseline = run("policy", "hook", "--dir", str(self.d), stdin=payload)
+            self.assertEqual(run("policy", "hook", "--dir", str(self.d), stdin=payload), baseline)
             self.assertEqual(bool(baseline[1]), denied)
         rows = goalie.json_lines(self.d / ".goalie" / "hook.jsonl")
         self.assertEqual([row["decision"] for row in rows],
@@ -153,7 +153,7 @@ PRIVATE_REPORT
         state["approvals"] = [entry]
         goalie.save_state(self.d, state)
         with mock.patch.object(goalie, "execute", return_value={"code": 0}) as execute:
-            self.assertEqual(run("act", "--dir", str(self.d), "--now", str(T0))[0], 0)
+            self.assertEqual(run("goal", "act", "--dir", str(self.d), "--now", str(T0))[0], 0)
             execute.assert_called_once()
         self.assertEqual(self.state()["approvals"][0]["status"], "done")
         events = goalie.json_lines(self.d / "journal.jsonl")

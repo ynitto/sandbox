@@ -300,17 +300,21 @@ class SetupWizardTests(unittest.TestCase):
             "prepare_candidates": True, "write_vault": True, "ui_approve": True, "copilot_dispatch": False})
         self.assertIn("「今日」を使います", output)
         self.assertIn("today_pilot.enabled を false", output)
+        self.assertNotIn("既存フック ", output)
         # 取り込みと同じ取得元の投稿が、書いた設定のまま候補の材料になる。
         subprocess.run([sys.executable, "-B", str(WIZARD.with_name("intake.py")), "--dir", str(self.hub), "write",
                         "--subfolder", "mail/inbox", "--source", "mail", "--external-id", "m1",
                         "--title", "見積りの件", "--body-file", "-"],
                        input="返事をください\n", check=True, capture_output=True, encoding="utf-8")
-        command = [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "today", "--dir", str(self.hub)]
-        for action, state in (("prepare", "prepared"), ("write-note", "rendered")):
-            result = subprocess.run([*command, action], capture_output=True, encoding="utf-8",
-                                    env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["state"], state)
+        command = [sys.executable, "-B", str(WIZARD.with_name("goalie.py"))]
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        prepared = subprocess.run([*command, "proposal", "prepare", "--kind", "today", "--dir", str(self.hub)],
+                                  capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.assertEqual(json.loads(prepared.stdout)["state"], "prepared")
+        synced = subprocess.run([*command, "vault", "today-sync", "--dir", str(self.hub)],
+                                capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(synced.returncode, 0, synced.stderr)
         self.assertTrue((self.vault / "agent/today.md").is_file())
 
     def test_today_pilot_switched_off_by_hand_stays_off_on_replay(self):
@@ -327,7 +331,7 @@ class SetupWizardTests(unittest.TestCase):
         path, today = self.today_config()
         self.assertFalse(today["enabled"])
         self.assertIn((self.sync / "outbox").as_posix(), path.read_text(encoding="utf-8"))
-        drift = subprocess.run([sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "drift", "--dir", str(self.hub)],
+        drift = subprocess.run([sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "system", "drift", "--dir", str(self.hub)],
                                capture_output=True, encoding="utf-8",
                                env={**os.environ, "PYTHONIOENCODING": "utf-8"}).stdout
         self.assertIn(f"一致 goalie の設定 ({path})", drift)
@@ -356,9 +360,17 @@ class SetupWizardTests(unittest.TestCase):
                 self.assertEqual(saved["today_pilot"], {**today, "link_hosts": ["teams.example"], "enabled": enabled})
 
     def test_confirm_screen_asks_today_pilot(self):
+        hook = self.hub / ".github/hooks/goalie.json"
+        hook.parent.mkdir(parents=True)
+        original_hook = '{"custom": true}\n'
+        hook.write_text(original_hook, encoding="utf-8")
         code, screen, _ = self.converse(["18", "2", "18", "0", ""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
         self.assertIn("18. 「今日」: 使う", screen)
+        self.assertIn(f'既存フック: {hook.as_posix()}', screen)
+        self.assertIn(f'system hooks --dir "{self.hub.as_posix()}"', screen)
+        self.assertIn("実行を再開する前", screen)
+        self.assertEqual(hook.read_text(encoding="utf-8"), original_hook)
         self.assertIn("today_pilot.enabled を false", screen)
         self.assertIn("1 か 0 を入力してください", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
@@ -374,14 +386,14 @@ class SetupWizardTests(unittest.TestCase):
         hub_config = self.hub / ".goalie/config/goalie.json"
         config = json.loads(hub_config.read_text(encoding="utf-8"))
         self.assertFalse(config["today_pilot"]["enabled"])
-        for name in ("today_state.py", "today_candidates.py", "today_pilot.py"):
+        for name in ("today_state.py", "today_candidates.py", "today_pilot.py", "domain_cli.py", "today_view.py", "today_common.py"):
             self.assertEqual((dir_path / name).read_bytes(), (WIZARD.parent / name).read_bytes())
-        cmd = [sys.executable, str(dir_path / "goalie.py"), "today", "--dir", str(self.hub)]
+        cmd = [sys.executable, str(dir_path / "goalie.py"), "proposal"]
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         help_proc = subprocess.run(cmd + ["--help"], encoding="utf-8", capture_output=True, env=env)
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
-        self.assertIn("model-prompt", help_proc.stdout)
-        off = subprocess.run(cmd + ["prepare"], encoding="utf-8", capture_output=True, env=env)
+        self.assertIn("check-source", help_proc.stdout)
+        off = subprocess.run(cmd + ["prepare", "--kind", "today", "--dir", str(self.hub)], encoding="utf-8", capture_output=True, env=env)
         self.assertEqual(off.returncode, 2)
         self.assertIn("disabled", off.stderr)
         self.assertFalse((self.hub / ".goalie/today-pilot").exists())
@@ -1123,7 +1135,7 @@ class SetupWizardTests(unittest.TestCase):
 
     def make_workspace_hub(self):
         subprocess.run(
-            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "init", "--dir", str(self.hub),
+            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "goal", "init", "--dir", str(self.hub),
              "--name", "hub", "--workspace"],
             check=True, capture_output=True,
         )
@@ -1245,7 +1257,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("Dagu 設定（済）", output)
         self.assertIn("情報インテーク（済）", output)
         drift = subprocess.run(
-            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "drift", "--dir", str(self.hub)],
+            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "system", "drift", "--dir", str(self.hub)],
             capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"一致 goalie の設定 ({self.hub / setup_wizard.GOALIE_CONFIG})", drift)
 
@@ -1324,7 +1336,7 @@ class SetupWizardTests(unittest.TestCase):
                         "--subfolder", "teams/general", "--source", "teams", "--external-id", "m1",
                         "--title", "見積りの件", "--needs-reply", "--body-file", "-"],
                        input="返事をください\n", check=True, capture_output=True, encoding="utf-8")
-        subprocess.run([sys.executable, "-B", str(goalie), "obsidian", "--dir", str(self.hub), "--settle-sec", "0"],
+        subprocess.run([sys.executable, "-B", str(goalie), "vault", "sync", "--dir", str(self.hub), "--settle-sec", "0"],
                        check=True, capture_output=True, encoding="utf-8")
         notes = list((vault / "agent/feed").rglob("*出来事*.md"))
         self.assertEqual(len(notes), 1)
@@ -1336,7 +1348,7 @@ class SetupWizardTests(unittest.TestCase):
         config["feed"]["max_drafts_per_day"] = 3
         obsidian.write_text(json.dumps(config), encoding="utf-8")
         self.assertIn("情報インテーク（済）", self.invoke("--check", "--obsidian-vault", str(vault)))
-        drift = [sys.executable, "-B", str(goalie), "drift", "--dir", str(self.hub)]
+        drift = [sys.executable, "-B", str(goalie), "system", "drift", "--dir", str(self.hub)]
         self.assertNotIn("出来事のフィード", subprocess.run(drift, capture_output=True, encoding="utf-8").stdout)
 
         output = self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "off")
@@ -1349,7 +1361,7 @@ class SetupWizardTests(unittest.TestCase):
         output = subprocess.run(drift, capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"手編集 出来事のフィード ({obsidian})", output)
         archive = self.root / "settings.zip"
-        output = subprocess.run([sys.executable, "-B", str(goalie), "backup", "--dir", str(self.hub),
+        output = subprocess.run([sys.executable, "-B", str(goalie), "system", "backup", "--dir", str(self.hub),
                                  "--output", str(archive)], capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"控え Obsidian の接続設定 ({obsidian})", output)
 

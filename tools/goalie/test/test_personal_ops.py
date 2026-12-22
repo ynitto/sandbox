@@ -40,7 +40,7 @@ class PersonalOpsTest(unittest.TestCase):
         return code, out.getvalue() + err.getvalue()
 
     def test_doctor_reports_all_categories_for_missing_setup(self):
-        code, output = self.cli("doctor", "--dir", self.root / "missing")
+        code, output = self.cli("system", "doctor", "--dir", self.root / "missing")
         self.assertEqual(code, 1)
         for label in ("Dagu・change-watch 設定", "同期フォルダ", "targets.json", "Copilot プロンプト鮮度",
                       "作法フック", "実行ユーザーの権限", "実行先切替設定"):
@@ -62,7 +62,7 @@ class PersonalOpsTest(unittest.TestCase):
         self.installed = deployment / "tools/goalie/goalie.py"
         which = shutil.which
         with patch.object(personal_ops.shutil, "which", side_effect=lambda name: sys.executable if name == "dagu" else which(name)):
-            code, output = self.cli("doctor", "--dir", self.hub)
+            code, output = self.cli("system", "doctor", "--dir", self.hub)
             self.assertEqual(code, 0, output)
             self.assertIn("正常 不可視指示", output)
             self.assertIn("正常 outbox秘密情報", output)
@@ -71,11 +71,11 @@ class PersonalOpsTest(unittest.TestCase):
             (self.box / runner.ENGINE_LEDGER).write_text('{"invalid": {}}', encoding="utf-8")
             config = deployment / "change-watch/change-watch.yaml"
             config.write_text(config.read_text(encoding="utf-8").replace("/sync/inbox", "/wrong/inbox"), encoding="utf-8")
-            code, output = self.cli("doctor", "--dir", self.hub)
+            code, output = self.cli("system", "doctor", "--dir", self.hub)
             self.assertEqual(code, 1)
             for label in ("Dagu・change-watch 設定", "Copilot プロンプト鮮度", "Kiro クレジット台帳"):
                 self.assertIn(f"異常 {label}", output)
-        code, output = self.cli("e2e", "--dir", self.hub)
+        code, output = self.cli("system", "e2e", "--dir", self.hub)
         self.assertEqual(code, 0, output)
         self.assertIn("合成 E2E 合格", output)
         self.assertEqual(list((deployment / "sync/outbox").iterdir()), [])
@@ -84,17 +84,17 @@ class PersonalOpsTest(unittest.TestCase):
     def test_doctor_accepts_local_default_only_when_teams_unused(self):
         targets = {"dev": {"dir": str(self.hub)}}
         runner.save_targets(self.box, {"default": "dev", "targets": targets})
-        _, output = self.cli("doctor", "--dir", self.hub)
+        _, output = self.cli("system", "doctor", "--dir", self.hub)
         self.assertIn("正常 targets.json", output)
         self.assertIn("未使用 Teams 宛先", output)
 
         runner.save_targets(self.box, {"default": "missing", "targets": targets})
-        _, output = self.cli("doctor", "--dir", self.hub)
+        _, output = self.cli("system", "doctor", "--dir", self.hub)
         self.assertIn("異常 targets.json — default", output)
 
         targets["teams"] = {"dir": str(self.outbox), "mode": "result"}
         runner.save_targets(self.box, {"default": "dev", "targets": targets})
-        _, output = self.cli("doctor", "--dir", self.hub)
+        _, output = self.cli("system", "doctor", "--dir", self.hub)
         self.assertIn("異常 targets.json — default は Teams 用の宛先名", output)
 
     def test_doctor_skips_teams_targets_and_names_dagu_install_when_unused(self):
@@ -110,13 +110,13 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(runner.load_targets(self.box)["targets"], {})
         which = shutil.which
         with patch.object(personal_ops.shutil, "which", side_effect=lambda name: None if name == "dagu" else which(name)):
-            code, output = self.cli("doctor", "--dir", self.hub)
+            code, output = self.cli("system", "doctor", "--dir", self.hub)
         self.assertEqual(code, 1)
         self.assertIn("正常 targets.json", output)
         self.assertIn("未使用 Teams 宛先", output)
         self.assertIn("異常 Dagu — Dagu が PATH にありません。対処 Dagu を入れて PATH に通してください", output)
         self.assertIn("正常 Dagu・change-watch 設定", output)
-        code, output = self.cli("doctor", "--dir", self.hub, "--sync-dir", deployment / "sync")
+        code, output = self.cli("system", "doctor", "--dir", self.hub, "--sync-dir", deployment / "sync")
         self.assertIn("異常 targets.json — Teams 用の宛先を登録してください", output)
 
     def test_doctor_reports_hidden_content_outside_code_fences(self):
@@ -140,7 +140,7 @@ class PersonalOpsTest(unittest.TestCase):
         for path, content in sources.items():
             path.write_text(content, encoding="utf-8")
 
-        code, output = self.cli("doctor", "--dir", self.hub, "--sync-dir", sync)
+        code, output = self.cli("system", "doctor", "--dir", self.hub, "--sync-dir", sync)
         self.assertEqual(code, 1)
         self.assertIn("異常 不可視指示", output)
         for finding in ("'request.MD':9 (display:none)", "'request.txt':2 (visibility:hidden)",
@@ -172,7 +172,7 @@ class PersonalOpsTest(unittest.TestCase):
         path = self.outbox / "trace.LOG"
         path.write_text(content, encoding="utf-8")
 
-        code, output = self.cli("doctor", "--dir", self.hub, "--sync-dir", self.root)
+        code, output = self.cli("system", "doctor", "--dir", self.hub, "--sync-dir", self.root)
         self.assertEqual(code, 1)
         self.assertIn("異常 outbox秘密情報", output)
         self.assertIn("失効・再発行", output)
@@ -186,7 +186,7 @@ class PersonalOpsTest(unittest.TestCase):
         (self.outbox / f"report_{token}.csv").write_text("ordinary content", encoding="utf-8")
         (self.outbox / f"report_{token}.log").write_text(f"api_key = {token}", encoding="utf-8")
 
-        code, output = self.cli("doctor", "--dir", self.hub, "--sync-dir", self.root)
+        code, output = self.cli("system", "doctor", "--dir", self.hub, "--sync-dir", self.root)
         self.assertEqual(code, 1)
         self.assertIn("異常 outbox秘密情報", output)
         self.assertEqual(output.count("ファイル名に GitHub トークン"), 2)
@@ -280,7 +280,7 @@ class PersonalOpsTest(unittest.TestCase):
         saved_cwd = self.root / "cwd.txt"
         watch.write_text(f"from pathlib import Path\nPath({str(saved_cwd)!r}).write_text(str(Path.cwd()))\n"
                          "raise SystemExit(42)\n", encoding="utf-8")
-        code, output = self.cli("e2e", "--change-watch", watch)
+        code, output = self.cli("system", "e2e", "--change-watch", watch)
         self.assertEqual(code, 1)
         self.assertIn("依頼の検出と受付", output)
         self.assertFalse(Path(saved_cwd.read_text()).exists())
@@ -472,11 +472,11 @@ class PersonalOpsTest(unittest.TestCase):
     def test_wizard_points_drift_at_repository_when_goalie_is_installed(self):
         deployment = self.root / "deployment"
         output = self.wizard(deployment)
-        self.assertIn(f'"{HERE / "goalie.py"}" drift --dir "{self.hub}"', output)
-        self.assertIn(f'"{deployment / "tools/goalie/goalie.py"}" backup --dir "{self.hub}"', output)
-        code, output = self.cli("drift", "--dir", self.hub)
+        self.assertIn(f'"{HERE / "goalie.py"}" system drift --dir "{self.hub}"', output)
+        self.assertIn(f'"{deployment / "tools/goalie/goalie.py"}" system backup --dir "{self.hub}"', output)
+        code, output = self.cli("system", "drift", "--dir", self.hub)
         self.assertEqual(code, 0, output)
-        _, output = self.cli("doctor", "--dir", self.hub)
+        _, output = self.cli("system", "doctor", "--dir", self.hub)
         self.assertIn("正常 Copilot プロンプト鮮度", output)
 
     def test_drift_classifies_differences_without_writing(self):
@@ -484,12 +484,12 @@ class PersonalOpsTest(unittest.TestCase):
         self.wizard(deployment, "--stay", 17)
         saved, _ = personal_ops.wizard_state(self.hub)
         self.assertEqual(saved["copilot_stay"], 17)
-        code, output = self.cli("drift", "--dir", self.hub)
+        code, output = self.cli("system", "drift", "--dir", self.hub)
         self.assertEqual(code, 0, output)
         self.assertIn("一致 Dagu YAML（依頼の巡回）", output)
         self.assertIn("一致 Copilot プロンプト", output)
         self.assertIn("一致 作法フック hooks.json", output)
-        code, output = self.cli("drift", "--dir", self.hub, "--stay", "50")
+        code, output = self.cli("system", "drift", "--dir", self.hub, "--stay", "50")
         self.assertEqual(code, 1, output)
         self.assertIn("Copilot プロンプト", output)
         self.assertNotIn("一致 Copilot プロンプト", output)
@@ -511,7 +511,7 @@ class PersonalOpsTest(unittest.TestCase):
         runner.save_targets(self.box, targets)
 
         before = self.snapshot()
-        code, output = self.cli("drift", "--dir", self.hub)
+        code, output = self.cli("system", "drift", "--dir", self.hub)
         self.assertEqual(code, 1, output)
         self.assertEqual(self.snapshot(), before)
         self.assertIn("手編集 change-watch 設定", output)
@@ -524,10 +524,10 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("discipline.state_dir が", output)
         self.assertEqual(output.count("  対処 "), 6)
         self.assertIn("ファイルは変更していません", output)
-        code, output = self.cli("drift", "--dir", self.hub, "--max-lines", "0")
+        code, output = self.cli("system", "drift", "--dir", self.hub, "--max-lines", "0")
         self.assertNotIn("+++ ウィザードの生成物", output)
 
-        code, output = self.cli("drift", "--dir", self.root / "missing")
+        code, output = self.cli("system", "drift", "--dir", self.root / "missing")
         self.assertEqual(code, 2)
         self.assertIn("ウィザードの記録がありません", output)
 
@@ -554,7 +554,7 @@ class PersonalOpsTest(unittest.TestCase):
         runner.submit(self.box, "依頼本文")
         runner.write_export_json(self.box / runner.ENGINE_LEDGER, {})
         archive = self.root / "settings.zip"
-        code, output = self.cli("backup", "--dir", self.hub, "--output", archive)
+        code, output = self.cli("system", "backup", "--dir", self.hub, "--output", archive)
         self.assertEqual(code, 0, output)
         self.assertIn("除外", output)
         import zipfile
@@ -567,7 +567,7 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertFalse(any(name.endswith((runner.ENGINE_LEDGER, "agent-cycle.yaml")) for name in names))
         self.assertTrue(any(name.endswith("goalie.json") for name in names))
         self.assertTrue(any(name.endswith("change-watch.yaml") for name in names))
-        code, output = self.cli("backup", "--dir", self.hub, "--output", archive)
+        code, output = self.cli("system", "backup", "--dir", self.hub, "--output", archive)
         self.assertEqual(code, 1, output)
 
         # 別のハブへ: 無いものだけ作り、除いた秘密情報は手で設定するよう案内する。
@@ -576,7 +576,7 @@ class PersonalOpsTest(unittest.TestCase):
         external.unlink()
         new_home = self.root / "new-home"
         with patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(new_home)}):
-            code, output = self.cli("restore", "--dir", other, "--input", archive, "--overwrite")
+            code, output = self.cli("system", "restore", "--dir", other, "--input", archive, "--overwrite")
         self.assertEqual(code, 0, output)
         self.assertIn("ハブ外への書き込みには確認が必要", output)
         self.assertFalse(external.exists())
@@ -594,7 +594,7 @@ class PersonalOpsTest(unittest.TestCase):
         runner.write_export_json(targets, edited)
         kept = targets.read_bytes()
         for options in (("--dry-run",), ()):
-            code, output = self.cli("restore", "--dir", self.hub, "--input", archive, *options)
+            code, output = self.cli("system", "restore", "--dir", self.hub, "--input", archive, *options)
             self.assertEqual(code, 0, output)
             self.assertEqual(targets.read_bytes(), kept)
         self.assertIn("保持 宛先表", output)
@@ -621,7 +621,7 @@ class PersonalOpsTest(unittest.TestCase):
     def test_backup_reports_invalid_output_parent(self):
         blocked = self.root / "file"
         blocked.write_text("keep", encoding="utf-8")
-        code, output = self.cli("backup", "--dir", self.hub, "--output", blocked / "dir" / "settings.zip")
+        code, output = self.cli("system", "backup", "--dir", self.hub, "--output", blocked / "dir" / "settings.zip")
         self.assertEqual(code, 1)
         self.assertIn("バックアップを作れません", output)
         self.assertEqual(blocked.read_text(encoding="utf-8"), "keep")
@@ -629,7 +629,7 @@ class PersonalOpsTest(unittest.TestCase):
     def test_backup_cleans_up_after_archive_creation_failure(self):
         archive = self.root / "backup.zip"
         with patch.object(personal_ops.zipfile, "ZipFile", side_effect=FileExistsError("archive failure")):
-            code, output = self.cli("backup", "--dir", self.hub, "--output", archive)
+            code, output = self.cli("system", "backup", "--dir", self.hub, "--output", archive)
         self.assertEqual(code, 1)
         self.assertIn("バックアップを作れません", output)
         self.assertNotIn("同じ名前のバックアップ", output)
@@ -642,7 +642,7 @@ class PersonalOpsTest(unittest.TestCase):
         runner.save_targets(self.box, {"targets": {}})
         runner.write_export_json(self.hub / "policy.json", {"policy": "new"})
         archive = self.root / "settings.zip"
-        self.assertEqual(self.cli("backup", "--dir", self.hub, "--output", archive)[0], 0)
+        self.assertEqual(self.cli("system", "backup", "--dir", self.hub, "--output", archive)[0], 0)
         broken = self.root / "broken.zip"
         with zipfile.ZipFile(archive) as original, zipfile.ZipFile(broken, "w") as bundle:
             for name in original.namelist():
@@ -651,7 +651,7 @@ class PersonalOpsTest(unittest.TestCase):
         existing = {"targets": {"keep": {"dir": str(self.root)}}}
         runner.save_targets(self.box, existing)
         before = self.snapshot()
-        code, output = self.cli("restore", "--dir", self.hub, "--input", broken, "--overwrite")
+        code, output = self.cli("system", "restore", "--dir", self.hub, "--input", broken, "--overwrite")
         self.assertEqual(code, 1, output)
         self.assertIn("バックアップの内容が壊れています", output)
         self.assertEqual(self.snapshot(), before)
@@ -665,7 +665,7 @@ class PersonalOpsTest(unittest.TestCase):
             bundle.writestr("manifest.json", json.dumps({"type": personal_ops.BACKUP_TYPE, "version": 1, "files": [
                 {"archive": "files/01", "path": str(self.root / "evil.sh"), "hub_relative": None,
                  "sha256": "0" * 64}]}))
-        code, output = self.cli("restore", "--dir", self.hub, "--input", archive)
+        code, output = self.cli("system", "restore", "--dir", self.hub, "--input", archive)
         self.assertEqual(code, 1)
         self.assertIn("項目が不正", output)
         self.assertFalse((self.root / "evil.sh").exists())
@@ -674,7 +674,7 @@ class PersonalOpsTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(self.root / "home")}))
         runner.save_targets(self.box, {"targets": {}})
         archive = self.root / "settings.zip"
-        self.assertEqual(self.cli("backup", "--dir", self.hub, "--output", archive)[0], 0)
+        self.assertEqual(self.cli("system", "backup", "--dir", self.hub, "--output", archive)[0], 0)
         other = self.root / "other"
         other.mkdir()
         outside = self.root / "outside"
@@ -683,7 +683,7 @@ class PersonalOpsTest(unittest.TestCase):
             (other / runner.BOX_NAME).symlink_to(outside, target_is_directory=True)
         except OSError as error:
             self.skipTest(f"シンボリックリンクを作れません: {error}")
-        code, output = self.cli("restore", "--dir", other, "--input", archive, "--overwrite")
+        code, output = self.cli("system", "restore", "--dir", other, "--input", archive, "--overwrite")
         self.assertEqual(code, 0, output)
         self.assertIn("保持 宛先表", output)
         self.assertEqual(list(outside.iterdir()), [])
@@ -707,7 +707,7 @@ class PersonalOpsTest(unittest.TestCase):
                                     for key in ("a", "b")})):
             with self.subTest(content=content):
                 ledger.write_text(content, encoding="utf-8")
-                code, output = self.cli("status-page", "--dir", self.hub)
+                code, output = self.cli("system", "status-page", "--dir", self.hub)
                 self.assertEqual(code, 0, output)
                 data = personal_ops.status_data(self.box, time.time(), 10, 7)
                 self.assertFalse(data["credits"]["available"])
@@ -727,7 +727,7 @@ class PersonalOpsTest(unittest.TestCase):
         os.utime(queued_path, (old, old))
 
         def page():
-            code, output = self.cli("status-page", "--dir", self.hub)
+            code, output = self.cli("system", "status-page", "--dir", self.hub)
             self.assertEqual(code, 0, output)
             return (self.box / "status.html").read_text(encoding="utf-8")
 
@@ -751,12 +751,12 @@ class PersonalOpsTest(unittest.TestCase):
     def test_status_page_rejects_bad_threshold_and_leaves_no_temporary_file(self):
         output = self.root / "status.html"
         for value in ("0", "-1", "nan", "inf"):
-            code, message = self.cli("status-page", "--dir", self.hub, "--output", output, "--threshold-sec", value)
+            code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output, "--threshold-sec", value)
             self.assertEqual(code, 2, message)
             self.assertIn("--threshold-sec", message)
             self.assertFalse(output.exists())
         with patch.object(personal_ops.os, "replace", side_effect=OSError("disk full")):
-            code, message = self.cli("status-page", "--dir", self.hub, "--output", output)
+            code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output)
         self.assertEqual(code, 1, message)
         self.assertEqual([path.name for path in self.root.iterdir() if path.name.endswith(".tmp")], [])
 
@@ -781,7 +781,7 @@ class PersonalOpsTest(unittest.TestCase):
 
         output = self.root / "status.html"
         with patch.object(personal_ops.time, "time", return_value=now):
-            code, message = self.cli("status-page", "--dir", self.hub, "--output", output, "--workspace", ws)
+            code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output, "--workspace", ws)
         self.assertEqual(code, 0, message)
         rendered = output.read_text(encoding="utf-8")
         self.assertIn("仕事の inbox / outbox", rendered)
@@ -793,10 +793,10 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
         (goalie.work_dir(ws, "w2") / "inbox").rmdir()
-        code, message = self.cli("status-page", "--dir", self.hub, "--output", output, "--workspace", ws)
+        code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output, "--workspace", ws)
         self.assertEqual(code, 0, message)
         self.assertIn('<td class="">inbox</td><td class="num">未確認</td>', output.read_text(encoding="utf-8"))
-        code, message = self.cli("status-page", "--dir", self.hub, "--output", output)
+        code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output)
         self.assertEqual(code, 0, message)
         self.assertNotIn("仕事の inbox / outbox", output.read_text(encoding="utf-8"))
 
@@ -814,7 +814,7 @@ class PersonalOpsTest(unittest.TestCase):
             "a" * 64: {"day": today, "charge": 2.5, "credits": 2.5, "state": "ok", "output": "秘密の判断"},
             "b" * 64: {"day": today, "charge": 1, "state": "failed", "reason": "kiro_failed"},
         })
-        code, output = self.cli("status-page", "--dir", self.hub)
+        code, output = self.cli("system", "status-page", "--dir", self.hub)
         self.assertEqual(code, 0, output)
         page = (self.box / "status.html").read_text(encoding="utf-8")
         for text in ("待ち行列", "直近の実行", "クレジット消費", "本日 3.5 / 10", "失敗 1 件", "1 時間以上"):
@@ -824,12 +824,12 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertNotIn("UTC", page)
         for text in ("private-label", "依頼本文", "完了報告", "秘密の判断", "http://", "https://", "<script", "src="):
             self.assertNotIn(text, page)
-        code, output = self.cli("status-page", "--dir", self.hub)
+        code, output = self.cli("system", "status-page", "--dir", self.hub)
         self.assertEqual(code, 0, output)
 
         foreign = self.root / "page.html"
         foreign.write_text("手で書いたページ", encoding="utf-8")
-        code, output = self.cli("status-page", "--dir", self.hub, "--output", foreign)
+        code, output = self.cli("system", "status-page", "--dir", self.hub, "--output", foreign)
         self.assertEqual(code, 1, output)
         self.assertEqual(foreign.read_text(encoding="utf-8"), "手で書いたページ")
 
@@ -848,7 +848,7 @@ class PersonalOpsTest(unittest.TestCase):
             return read_text(path, *args, **kwargs)
 
         with patch.object(Path, "read_text", read):
-            code, output = self.cli("drift", "--dir", self.hub, "--dag", dag, "--max-lines", 0)
+            code, output = self.cli("system", "drift", "--dir", self.hub, "--dag", dag, "--max-lines", 0)
         self.assertEqual(code, 2, output)
         self.assertIn("比較不可 Dagu YAML（依頼の巡回）", output)
         self.assertIn(str(dag), output)
@@ -878,7 +878,7 @@ class PersonalOpsTest(unittest.TestCase):
         which = shutil.which
         fake = lambda name: sys.executable if name == "dagu" else which(name)  # noqa: E731
         with patch.object(personal_ops.shutil, "which", side_effect=fake):
-            return self.cli("doctor", "--dir", self.hub, "--trace-test-event", *options)
+            return self.cli("system", "doctor", "--dir", self.hub, "--trace-test-event", *options)
 
     def place_request(self, **overrides):
         request = {"request_id": self.TRACE_ID, "team_id": "t", "channel_id": "c", "message_id": "m",

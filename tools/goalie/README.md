@@ -1,5 +1,23 @@
 # goalie — 目標管理と依頼の受け箱
 
+## CLI の入口
+
+[ドメイン別CLIの設計と更新手順](../../docs/plans/2026-12-22-goalie-domain-cli.md)
+
+| 名前 | 扱う対象 |
+|---|---|
+| `intake` | 出来事・候補の収集（`event`、`harvest`） |
+| `proposal` | 採否前の提案（`list`、`show`、`approve`、`reject`、`check-source`） |
+| `request` | 受付後の依頼（`list`、`show`、`cancel`、`done`） |
+| `goal` | 目標・ワークスペース（`init`、`show`） |
+| `work` | 作業の実行・管理。パターンの改訂・再判定は `work pattern` |
+| `policy` | 判定方針 |
+| `job` | Copilot などと依頼・結果をやり取りする受け箱 |
+| `system` | 診断・疎通・設定の保全 |
+| `vault today` | 候補と依頼をまとめたホームの表示診断。内部の同期は `vault today-sync` |
+
+CLI 更新時はウィザードを再実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は既存の `job` を使用する。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
+
 上層の `goalie.py` は目標・出来事・提案を管理します。下層の runner は受け箱を通して GitHub Copilot の
 デスクトップアプリに依頼を渡し、結果を受け取ります。下層は `goalie.py job` または `runner.py` で使えます。
 
@@ -9,10 +27,10 @@ Dagu の構成例です。
 
 ```text
 Dagu（15 分おき）
-  tick     起こす理由（始め・返事・決めた時刻）が無ければ、ここで終わる（アプリは動かない）
+  goal tick     起こす理由（始め・返事・決めた時刻）が無ければ、ここで終わる（アプリは動かない）
   ask      Copilot アプリに依頼を渡す（goalie job の受け箱）
              └ アプリは目標のフォルダで作業し、外へ出したいことを outbox/ に「提案」として書く
-  act      提案を policy.json と照らして片付ける（許していないものは捨てて記録する）
+  goal act 提案を policy.json と照らして片付ける（許していないものは捨てて記録する）
              └ 聞いてからやるものは承認を頼み、承認されたら動かす
   comment  報告と質問をハブの issue にコメントする → GitLab の通知メール
 
@@ -35,9 +53,9 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 新規設定での書き込み先は vault 内の `llm-wiki/` で、確認画面の 16 で変更できます。Copilot と Kiro のレジストリに不足分を補い、既存の `backend=folder` は保持します。
 詳しくは[初期設定ウィザード](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。
 
-初期設定後は `goalie.py doctor --dir <ハブ>` で設定を一括診断し、`goalie.py e2e --dir <ハブ>` で受付から結果回収までをローカルで確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
+初期設定後は `goalie.py system doctor --dir <ハブ>` で設定を一括診断し、`goalie.py system e2e --dir <ハブ>` で受付から結果回収までをローカルで確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
 
-疎通確認のダミー依頼が返ってこない場合は、`goalie.py doctor --dir <ハブ> --trace-test-event [request_id]` で、同期 inbox・受付記録・ハブの受け箱・outbox のどこまで進んだかと、Dagu の DAG と Copilot 自動実行プロンプトの向き先を一度に確かめられます。止まった場所と次に直すべき 1 点を表示し、ファイルは変更しません。このとき通常の `doctor` 点検は行わないため、必要なら `--trace-test-event` を外して別に実行します。[テストイベントの経路追跡](../../docs/guides/personal-agent/README.md#テストイベントの経路追跡)
+疎通確認のダミー依頼が返ってこない場合は、`goalie.py system doctor --dir <ハブ> --trace-test-event [request_id]` で、同期 inbox・受付記録・ハブの受け箱・outbox のどこまで進んだかと、Dagu の DAG と Copilot 自動実行プロンプトの向き先を一度に確かめられます。止まった場所と次に直すべき 1 点を表示し、ファイルは変更しません。このとき通常の `doctor` 点検は行わないため、必要なら `--trace-test-event` を外して別に実行します。[テストイベントの経路追跡](../../docs/guides/personal-agent/README.md#テストイベントの経路追跡)
 
 `doctor` は同期先の `inbox` と `proposal-inbox` の直下にある `.md`、`.txt`、`.html`、`.json` を調べます。コードフェンスの外にある `display:none`、`visibility:hidden`、`gl-hidden`、`data-testid=ai-context` を検出すると、ファイル名・行番号・パターンを異常として報告します。
 
@@ -45,7 +63,7 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 
 走査の上限は各フォルダ 500 項目、各ファイルの先頭 256 KiB、全体で検出 50 件です。上限で走査を打ち切った場合も異常として報告します。診断は読み取り専用です。検出したファイルの出所を確認し、不審な指示は処理前に手動で隔離または修正してください。
 
-運用中は `goalie.py drift --dir <ハブ>` でウィザード生成物との違いを確認し（読み取りのみ）、`goalie.py backup` / `restore` で設定一式を控えて戻し、`goalie.py status-page` で待ち行列・直近の実行・クレジット消費を 1 枚の HTML に書き出せます。[設定のずれ](../../docs/guides/personal-agent/README.md#設定のずれを確かめる) · [控えと復元](../../docs/guides/personal-agent/README.md#設定の控えと復元) · [状態ページ](../../docs/guides/personal-agent/README.md#状態ページ)
+運用中は `goalie.py system drift --dir <ハブ>` でウィザード生成物との違いを確認し（読み取りのみ）、`goalie.py system backup` / `restore` で設定一式を控えて戻し、`goalie.py system status-page` で待ち行列・直近の実行・クレジット消費を 1 枚の HTML に書き出せます。[設定のずれ](../../docs/guides/personal-agent/README.md#設定のずれを確かめる) · [控えと復元](../../docs/guides/personal-agent/README.md#設定の控えと復元) · [状態ページ](../../docs/guides/personal-agent/README.md#状態ページ)
 
 1. このフォルダを一式配置します（例: `C:\tools\goalie\`）。
 2. 単独の目標を運用する場合は、[gitlab-issue-hub-agent](../change-watch/agents/gitlab-issue-hub-agent/README.md) を入れて、
@@ -58,9 +76,9 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 `job prompt` が出すプロンプトで自動実行を 1 つ作ります。
 
 ```powershell
-python goalie.py init --workspace --dir C:/work/estimate --name 見積り
+python goalie.py goal init --workspace --dir C:/work/estimate --name 見積り
 python goalie.py job prompt --dir C:/work/estimate
-python goalie.py hooks --dir C:/work/estimate
+python goalie.py system hooks --dir C:/work/estimate
 ```
 
 ```text
@@ -93,7 +111,7 @@ python goalie.py hooks --dir C:/work/estimate
 python goalie.py work add --dir C:/work/estimate "見積りの前提を整理してください"
 python goalie.py work add --dir C:/work/estimate "見積書を作ってください" --done "金額・内訳・前提が揃っている"
 python goalie.py work list --dir C:/work/estimate
-python goalie.py status --dir C:/work/estimate
+python goalie.py system status --dir C:/work/estimate
 ```
 
 通常の 1 行登録では、初回の起床で依頼・前提・完了条件を整理した受け付け確認（`intake`）の質問を 1 件作ります。
@@ -109,7 +127,7 @@ python goalie.py status --dir C:/work/estimate
 ```powershell
 python goalie.py work add --dir C:/work/estimate "見積書を作ってください" --done "見積書が揃っている" --check "内訳と合計が一致する" --check "見積りの前提が書かれている"
 python goalie.py work check --dir C:/work/estimate --id w1 c1 --result pass --note "内訳を再計算した"
-python goalie.py status --dir C:/work/estimate
+python goalie.py system status --dir C:/work/estimate
 ```
 
 初期状態は未判定です。`work check` で `pass`（合格）、`fail`（不合格）、`na`（対象外）を記録します。
@@ -121,7 +139,7 @@ python goalie.py status --dir C:/work/estimate
 ### 仕事を巡回する
 
 ```powershell
-python goalie.py cycle --dir C:/work/estimate
+python goalie.py work cycle --dir C:/work/estimate
 ```
 
 `cycle` は二重起動を防ぎ、出来事・期限・初回・手の空いた時間の調査の順に仕事を優先します。同順位では ID の数値順です。
@@ -204,8 +222,8 @@ GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経
 下書きの確認や送信結果の照合が残っている場合は、それらを済ませてから改訂します。
 
 ```sh
-python3 tools/goalie/goalie.py patterns revise --dir ./workspace w1 --reservation-file revision.json --reason "了承の条件を明確にする"
-python3 tools/goalie/goalie.py patterns rejudge --dir ./workspace w1
+python3 tools/goalie/goalie.py work pattern revise --dir ./workspace w1 --reservation-file revision.json --reason "了承の条件を明確にする"
+python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1
 ```
 
 改訂日時、変更前後の値、理由に加え、改訂直後の判定件数・通過件数・不合格ケース ID が
@@ -219,7 +237,7 @@ python3 tools/goalie/goalie.py patterns rejudge --dir ./workspace w1
 改訂後に現在の改訂番号と選択理由を指定します。該当する分岐がない場合は `--branch ""` を指定します。
 
 ```sh
-python3 tools/goalie/goalie.py patterns rejudge --dir ./workspace w1 <ケースID> --revision 1 --branch accept --reason "口頭で了承を確認した"
+python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1 <ケースID> --revision 1 --branch accept --reason "口頭で了承を確認した"
 ```
 
 手動で選んだ分岐、理由、送信可否の結果は、改訂ごと・ケースごとの履歴に追記します。
@@ -251,7 +269,7 @@ python3 tools/goalie/goalie.py patterns rejudge --dir ./workspace w1 <ケースI
 1. 目標のフォルダを作ります。名前は、ハブの issue で呼びかけるときに使います（空白と【】は使えません）。
 
    ```powershell
-   python C:\tools\goalie\goalie.py init --dir C:\work\goals\estimate --name 見積り
+   python C:\tools\goalie\goalie.py goal init --dir C:\work\goals\estimate --name 見積り
    ```
 
 2. `goal.md` に、目標と**完了の条件**を書きます。
@@ -265,7 +283,7 @@ python3 tools/goalie/goalie.py patterns rejudge --dir ./workspace w1 <ケースI
 4. ツールを止めるフックを置きます（下の「ツールを止める」）。
 
    ```powershell
-   python C:\tools\goalie\goalie.py hooks --dir C:\work\goals\estimate
+   python C:\tools\goalie\goalie.py system hooks --dir C:\work\goals\estimate
    ```
 
 5. [`dags/goalie-tick.example.yaml`](./dags/goalie-tick.example.yaml) を Dagu のワークフローの置き場にコピーし、
@@ -387,7 +405,7 @@ python3 tools/goalie/goalie.py patterns rejudge --dir ./workspace w1 <ケースI
 ## 推奨と人の判断を答え合わせする
 
 ```bash
-python goalie.py approval-report --dir C:/work/goals/estimate
+python goalie.py policy report --dir C:/work/goals/estimate
 ```
 
 レポートは保存済みの状態を読み取り、承認と質問それぞれの件数・ヒット件数・ヒット率、作用別の承認ヒット率、
@@ -574,7 +592,7 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 
 #### フィードで出来事を選んで提案を作る
 
-毎分の `goalie obsidian` が情報インテークの新着を Vault の `feed/` に出来事ノートとして出し、人が「提案を作る」を押した出来事にだけ、ハブの Copilot が具体的な提案を下書きします。
+毎分の `goalie run` が情報インテークの新着を Vault の `feed/` に出来事ノートとして出し、人が「提案を作る」を押した出来事にだけ、ハブの Copilot が具体的な提案を下書きします。
 提案は毎朝の `harvest` を待たず、押してから次の自動実行（15 分間隔なら最長 15 分）と作業時間でできます。設計は [フィード起点の提案](../../docs/plans/2026-12-19-goalie-feed-first-proposal-design.md) の段階 1 です。
 
 設定は 2 か所です。初期設定ウィザードの確認画面の 10 で選ぶと、ウィザードが両方を書きます（既定は「使う」）。
@@ -614,7 +632,7 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 動作確認の手順（実機の Copilot app・Dagu では未検証）:
 
 1. 上の 2 つの設定を足し、`intake.py write --needs-reply` などで返信待ちの項目を 1 件書く。
-2. `goalie.py obsidian --dir <hub>` を実行する（毎分の DAG に任せてもよい）。`today.md` の「未読の出来事（方向性あり）」に「返信案」の出来事が出る。
+2. `goalie.py vault sync --dir <hub>` を実行する（毎分の DAG に任せてもよい）。`today.md` の「未読の出来事（方向性あり）」に「返信案」の出来事が出る。
 3. 出来事ノートで「提案を作る」を押し、もう一度 `obsidian` を実行する。`.copilot-jobs/pending/` に依頼が置かれ、ノートの提案が「作成中」になる。
 4. ハブの Copilot 自動実行が動いた後（手で試すなら `job next`）に `obsidian` を実行すると、ノートが「できた」になり `ideas/` に提案ノートができる。採否はその提案ノートで行う。
 
@@ -722,11 +740,11 @@ python intake_cleanup.py --dir C:/work/hub restore --month 2027-01   # 戻す（
 自動承認された提案も `proposals_per_day` の受付枠を消費します。
 
 ```sh
-python goalie.py harvest --dir C:/work/goals/estimate
-python goalie.py proposals list --dir C:/work/goals/estimate
-python goalie.py proposals show --dir C:/work/goals/estimate p123
-python goalie.py proposals approve --dir C:/work/goals/estimate p123 --reason "計画と完了条件を確認した"
-python goalie.py proposals reject --dir C:/work/goals/estimate p456 --reason "既存の計画で対応済み"
+python goalie.py intake harvest --dir C:/work/goals/estimate
+python goalie.py proposal list --dir C:/work/goals/estimate
+python goalie.py proposal show --dir C:/work/goals/estimate p123
+python goalie.py proposal approve --dir C:/work/goals/estimate p123 --reason "計画と完了条件を確認した"
+python goalie.py proposal reject --dir C:/work/goals/estimate p456 --reason "既存の計画で対応済み"
 ```
 
 `--dir` には同じ目標フォルダを指定し、一覧に出た ID を使います。
@@ -755,8 +773,8 @@ python goalie.py proposals reject --dir C:/work/goals/estimate p456 --reason "�
 #### 提案と採否を同期する
 
 ```sh
-python goalie.py proposals export --dir C:/work/hub --outbox "C:/Users/you/Example Org/Muse/outbox"
-python goalie.py proposals import-decisions --dir C:/work/hub --inbox "C:/Users/you/Example Org/Muse/proposal-inbox"
+python goalie.py proposal export --dir C:/work/hub --outbox "C:/Users/you/Example Org/Muse/outbox"
+python goalie.py proposal import-decisions --dir C:/work/hub --inbox "C:/Users/you/Example Org/Muse/proposal-inbox"
 ```
 
 `--dir` はワークスペース、または有効な `state.json` のある目標です。
@@ -859,9 +877,9 @@ Templater のファイル作成時の自動実行は有効化しません。プ�
 初期配置コマンドはリポジトリ側で実行してください。同期や Obsidian CLI は不要です。
 
 ```text
-python tools/goalie/goalie.py obsidian --dir C:/work/hub --vault C:/work/Vault
+python tools/goalie/goalie.py vault setup --dir C:/work/hub --vault C:/work/Vault
 python tools/goalie/goalie.py job route-sync --dir C:/work/hub
-python tools/goalie/goalie.py obsidian --dir C:/work/hub
+python tools/goalie/goalie.py vault sync --dir C:/work/hub
 ```
 
 毎分の Dagu 例は最後の巡回を `goalie run` の vault の段（`goalie vault import` と `goalie vault export`）として実行します。`.goalie/obsidian.json` がなければ何もしません。
@@ -891,13 +909,13 @@ python tools/goalie/goalie.py obsidian --dir C:/work/hub
 
 ## ツールを止める（フック）
 
-ワークスペースでは `goalie.py hooks --dir <ワークスペース>` で同じフックを配置します。フックは作業フォルダの
+ワークスペースでは `goalie.py system hooks --dir <ワークスペース>` で同じフックを配置します。フックは作業フォルダの
 祖先からワークスペースを探し、共有受け箱の `running/` にある `goalie-w1` などのジョブラベルと仕事索引を照合します。
 担当を一意に特定できないときは読み取りに制限します。担当が分かると、その仕事の `outbox/`・`notes/` と共有作業
 ファイルへの書き込みを policy と作業範囲に従って許可します。他の仕事の領域と状態・索引・policy などの管理ファイルへの
 書き込みは拒否します。
 
-`goalie.py hooks --dir <目標のフォルダ>` は、目標のフォルダの `.github/hooks/goalie.json` に、Copilot がツールを使う前に
+`goalie.py system hooks --dir <目標のフォルダ>` は、目標のフォルダの `.github/hooks/goalie.json` に、Copilot がツールを使う前に
 呼ぶフック（`preToolUse`）を置きます。フックは `policy.json` の `tools` と照らして、次のものを止めます。
 
 | ツール | 通すもの | 足し方 |
@@ -931,7 +949,7 @@ python tools/goalie/goalie.py obsidian --dir C:/work/hub
 何もしません）。
 
 ```powershell
-python C:\tools\goalie\goalie.py hooks --plugin C:\tools\goalie-plugin
+python C:\tools\goalie\goalie.py system hooks --plugin C:\tools\goalie-plugin
 ```
 
 出てきたフォルダを、アプリの Customize → Plugins → 歯車 → マーケットプレイスの追加で足し、`goalie` を入れます。
@@ -953,7 +971,7 @@ goalie のフックは安全のために止め（判定に失敗したら止め�
 Teams からの定型業務や Discovery の提案を業務係につなぐ設定は、[パーソナルエージェントの定型業務とステートマシン](../../docs/guides/personal-agent/README.md#定型業務とステートマシン)を参照してください。
 
 ```powershell
-python C:\tools\goalie\goalie.py init --dir C:\work\goals\work --name 業務
+python C:\tools\goalie\goalie.py goal init --dir C:\work\goals\work --name 業務
 ```
 
 ```json
@@ -1014,7 +1032,7 @@ python C:\tools\goalie\goalie.py init --dir C:\work\goals\work --name 業務
 ### 見直し（定期）
 
 ```powershell
-python goalie.py review --dir C:/work/goals/estimate
+python goalie.py goal review --dir C:/work/goals/estimate
 ```
 
 業務が有効な目標で、台帳と実行記録を決定的な条件で検査します。定期実行には週 1 回の [Dagu の例](dags/goalie-review.example.yaml) を使えます。最新の報告は `.goalie/routines-review.json` にあり、`status` で日時と要見直しの件数を確認できます。
@@ -1033,7 +1051,7 @@ python goalie.py review --dir C:/work/goals/estimate
 ## 様子を見る
 
 ```powershell
-python C:\tools\goalie\goalie.py status --dir C:\work\goals\estimate
+python C:\tools\goalie\goalie.py system status --dir C:\work\goals\estimate
 ```
 
 やったこと・捨てた提案・起きた理由は `journal.jsonl` に 1 行ずつ残ります。
@@ -1049,7 +1067,7 @@ python C:\tools\goalie\goalie.py status --dir C:\work\goals\estimate
 | `notes/` | エージェントの自分へのメモ |
 | `journal.jsonl` | 記録 |
 | `.goalie/hook.jsonl` | フックが通したツール・止めたツール |
-| `.github/hooks/goalie.json` | フックの設定（`goalie.py hooks` が置く） |
+| `.github/hooks/goalie.json` | フックの設定（`goalie.py system hooks` が置く） |
 
 ## 毎分まとめて動かす（goalie run）
 
@@ -1062,10 +1080,10 @@ python goalie.py batch --dir C:/work/hub        # 番が来たバッチの段を
 python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・理由を見るだけ
 ```
 
-- `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → proposals → cycle → jobs → vault export` の固定の順で、1 つの段が失敗してもほかの段は動きます。取り込みや harvest は待ちません。
-- 通常のフィード・提案ノートに書くのは vault の段です（[「今日」](../../docs/guides/personal-agent/README.md#今日)の共通ホーム `agent/today.md` では、バッチの段が候補・承認・結果の領域を更新します）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
-- 本人は `agent/today.md` の Meta Bind 操作で、元スレッド確認後に「未対応を確認」「返信済み」「対応済み」を記録し、未対応なら更新後に OK できます。受付・実行中の「取り消す」も次の `today sync` が反映します。毎分の agent-cycle の「今日」はこのコマンド一つでノートの操作、処理、表示更新まで行います。新規候補のモデル依頼だけ既定15分間隔です（`today write-note` は診断・互換用）。ボタンを使えないとき、`goalie request --dir HUB check-source ID VERSION --outcome open|replied|done` は、本人が元の会話を確認したことを記録します。`goalie request --dir HUB cancel JOB` は依頼の取消です。対象は現在「今日」の依頼に限り、旧 `goalie today` の同名コマンドも使えます。`job` は受け箱の実行用、`work` はワークスペースや Issue の確認用で、依頼の操作とは別です。
-- `batch` はバッチの段（取り込み・要約と振り分け・片付け・「今日」・harvest）の番を決め、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。前の回と違う種類を先に選ぶので、取り込みと harvest は交互に進みます。harvest は目標ごとに 1 件です。
+- `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → proposal import-decisions/export → work cycle → jobs → vault export → vault today-sync（有効時）` の固定の順で、1 つの段が失敗してもほかの段は動きます。取り込みや harvest は待ちません。
+- 通常のフィード・提案ノートに書くのは vault の段です（[「今日」](../../docs/guides/personal-agent/README.md#今日)の共通ホーム `agent/today.md` では、毎分の vault today-sync が候補・承認・結果の領域を更新します）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
+- 本人は `agent/today.md` の Meta Bind 操作で、元スレッド確認後に「未対応を確認」「返信済み」「対応済み」を記録し、未対応なら更新後に OK できます。受付・実行中の「取り消す」も次の `vault today-sync` が反映します。毎分の agent-cycle の「今日」はこのコマンド一つでノートの操作、処理、表示更新まで行います。新規候補のモデル依頼だけ既定15分間隔です。ボタンを使えないとき、`goalie proposal check-source --dir HUB --kind today ID VERSION --outcome open|replied|done` は、本人が元の会話を確認したことを記録します。`goalie request --dir HUB cancel REQUEST_ID` は依頼の取消です。対象は現在「今日」の依頼に限り。`job` は受け箱の実行用、`work` はワークスペースや Issue の確認用で、依頼の操作とは別です。
+- `batch` はバッチの段（取り込み・要約と振り分け・片付け・harvest）の番を決め、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。前の回と違う種類を先に選ぶので、取り込みと harvest は交互に進みます。harvest は目標ごとに 1 件です。
 - 前の回が動いている間に来た回は Dagu が飛ばし、手で重ねて起動しても 2 つ目は何もしません。時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直します。外へ依頼を出す段（印付け）は送る前に「この ID で送る」を記録し、次の回に受け箱を照合するので、同じ依頼を二重に置きません。
 - 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: 取り込みは 5 分ごと、harvest は毎朝 8 時、逃した朝は 6 時間以内なら 1 回だけ）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
 - バッチの段を足すとき（Redmine の取り込みなど）は段の表に足すだけで、agent-batch の DAG は変えません。
@@ -1536,7 +1554,7 @@ python C:/tools/goalie/goalie.py job status --dir C:/work/teams-hub --format jso
    名前変更するまでは、その目標に対するコマンドは読み取り系も含めてエラーで止まります（無言で新しい `.goalie/` は作りません）。
    Copilot のフックは、名前変更の案内を付けてツール呼び出しを拒否します。
 3. `.github/hooks/` に旧目標管理ツールと同名の JSON 設定がある場合は、手動で `goalie.json` に名前変更し、
-   設定内のコマンドも更新します。`goalie.py hooks --dir <目標フォルダ>` で現行の設定を出力できます。
+   設定内のコマンドも更新します。`goalie.py system hooks --dir <目標フォルダ>` で現行の設定を出力できます。
 4. `-dot` で終わる依頼名は受け付けません。進行中の依頼は切り替え前に完了させるか、
    `--name goalie` を使う形式で出し直します。Dagu の例は [dags/](./dags/) にあります。
 5. 既存の listen DAG では、change-watch の取得と `commit` の両方で `--consumer` を `dots` から `goalie` に切り替えます。
@@ -1557,7 +1575,7 @@ python C:/tools/goalie/goalie.py job status --dir C:/work/teams-hub --format jso
    この指示の移し替えは goalie の移行対象外です。目標ごとの件名と完了条件は手順 6 で使います。
 4. 元のフォルダに `_old/` を作り、`goal.md`、`state.json`、`inbox/`、`outbox/`、`notes/`、`journal.jsonl`、
    `state-events.jsonl` のうち存在するものを寄せます。状態イベントは通常 `.goalie/state-events.jsonl` にあります。
-5. `goalie.py init --dir "<フォルダ>" --name "<名前>" --workspace` を実行します。既存の `policy.json` はそのまま使われます。
+5. `goalie.py goal init --dir "<フォルダ>" --name "<名前>" --workspace` を実行します。既存の `policy.json` はそのまま使われます。
 6. `.goalie/works/w1/` を作り、`_old/` から `state.json` をコピーして次の項目を書き足します。既存の状態、作成日時、
    質問・承認・連番は引き継ぎます。
 
@@ -1578,9 +1596,9 @@ python C:/tools/goalie/goalie.py job status --dir C:/work/teams-hub --format jso
    `op` が `"snapshot"`、`state` が上で編集した `state.json` の内容全体の JSON オブジェクトです。
    状態イベントの再生結果が優先されるため、この行で仕事用の項目を再生結果にも反映します。
 7. `goalie.py work add --dir "<フォルダ>" "移行の確認"` で 1 件登録します。その際、索引に無い仕事フォルダから仕事を復元します。
-   `goalie.py status --dir "<フォルダ>"` で引き継いだ `w1` と確認用の仕事が見え、質問や出来事の件数が合うことを確認します。
+   `goalie.py system status --dir "<フォルダ>"` で引き継いだ `w1` と確認用の仕事が見え、質問や出来事の件数が合うことを確認します。
    確認用の仕事が不要なら、完了後に `goalie.py work archive --dir "<フォルダ>" --id w2` で保管できます（ID は登録時の出力を使います）。
-8. `goalie.py hooks --dir "<フォルダ>"` を実行して Copilot のフック設定を更新し、Dagu と Copilot 自動実行を
+8. `goalie.py system hooks --dir "<フォルダ>"` を実行して Copilot のフック設定を更新し、Dagu と Copilot 自動実行を
    ワークスペース単位の `cycle` に切り替えます。[cycle の DAG 例](./dags/goalie-cycle.example.yaml) を参照してください。
    旧配置を `listen` の配送対象から外します。進行中の仕事ごとに issue を開き、
    `goalie.py work bind --dir "<フォルダ>" --id w1 --issue "<issue URL>"` で結び付けます。

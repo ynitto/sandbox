@@ -401,8 +401,8 @@ def delete_item(root: Path, subfolder: str, *, source: str, external_id: str, ob
     return _store(path, meta, "", existing, dict(old), old_body)
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="情報インテークの項目を一覧・書き込みする")
+def main(argv: list[str] | None = None, *, prog=None) -> int:
+    parser = argparse.ArgumentParser(prog=prog, description="情報インテークの項目を一覧・書き込みする")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="ルート配下の項目を JSON で表示")

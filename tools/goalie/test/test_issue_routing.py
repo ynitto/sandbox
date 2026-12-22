@@ -38,10 +38,10 @@ class IssueRoutingTest(unittest.TestCase):
         target = change if top_level else record
         target["issue"] = self.issue if issue is None else issue
         location = "--dir" if top_level else "--workspace"
-        return self.cli("event", location, str(self.ws), "--change", json.dumps(change))
+        return self.cli("intake", "event", location, str(self.ws), "--change", json.dumps(change))
 
     def direct(self, body):
-        return self.cli("event", "--dir", str(self.ws), "--work", self.work,
+        return self.cli("intake", "event", "--dir", str(self.ws), "--work", self.work,
                         "--source", "chat", "--text", body)
 
     def state(self):
@@ -88,7 +88,7 @@ class IssueRoutingTest(unittest.TestCase):
         change = {"kind": "appeared", "record": {"body": "【作業場】共有ハブのコメント"}}
         for location in ("--dir", "--workspace"):
             with self.subTest(location=location):
-                self.assertEqual(self.cli("event", location, str(self.ws), "--change", json.dumps(change)), "")
+                self.assertEqual(self.cli("intake", "event", location, str(self.ws), "--change", json.dumps(change)), "")
         self.assertEqual(self.inbox(), [])
 
     def test_seen_comment_ids_are_bounded(self):
@@ -175,7 +175,7 @@ class IssueRoutingTest(unittest.TestCase):
 
     def test_direct_event_rejects_malformed_work_id(self):
         with contextlib.redirect_stderr(io.StringIO()) as err:
-            code = goalie.main(["event", "--dir", str(self.ws), "--work", "w0", "--text", "依頼"])
+            code = goalie.main(["intake", "event", "--dir", str(self.ws), "--work", "w0", "--text", "依頼"])
         self.assertEqual(code, goalie.EXIT_USAGE)
         self.assertIn("仕事 ID の形式が不正", err.getvalue())
 

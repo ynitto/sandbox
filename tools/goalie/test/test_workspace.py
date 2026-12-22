@@ -24,7 +24,7 @@ class WorkspaceTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.ws = Path(tmp.name) / "workspace"
-        self.assertEqual(self.run_cli("init", "--workspace", "--name", "作業場")[0], 0)
+        self.assertEqual(self.run_cli("goal", "init", "--workspace", "--name", "作業場")[0], 0)
 
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -57,18 +57,18 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual({p.name for p in (self.ws / ".copilot-jobs").iterdir()},
                          {"pending", "running", "dispatched", "done", "results", "tmp"})
         self.assertTrue((self.ws / ".goalie/works").is_dir())
-        self.assertEqual(self.run_cli("init", "--workspace")[0], 2)
+        self.assertEqual(self.run_cli("goal", "init", "--workspace")[0], 2)
 
     def test_init_rejects_workspace_as_goal(self):
-        code, _, err = self.run_cli("init")
+        code, _, err = self.run_cli("goal", "init")
         self.assertEqual(code, goalie.EXIT_USAGE)
         self.assertIn("既にワークスペース", err)
         self.assertFalse((self.ws / "state.json").exists())
 
     def test_init_rejects_goal_as_workspace(self):
         self.ws = self.ws.with_name("goal")
-        self.assertEqual(self.run_cli("init")[0], 0)
-        code, _, err = self.run_cli("init", "--workspace")
+        self.assertEqual(self.run_cli("goal", "init")[0], 0)
+        code, _, err = self.run_cli("goal", "init", "--workspace")
         self.assertEqual(code, goalie.EXIT_USAGE)
         self.assertIn("既に目標のフォルダ", err)
         self.assertFalse(goalie.is_workspace(self.ws))
@@ -157,7 +157,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual([line.split()[0] for line in out.splitlines()], [f"w{n}" for n in range(1, 11)])
         self.assertIn(f"w1  [active]  ふたつの確認（command・見積り・{ISSUE_URL}）", out)
-        code, out, err = self.run_cli("status")
+        code, out, err = self.run_cli("goal", "show")
         self.assertEqual(code, 0, err)
         for part in ("作業場（仕事 10 件）", "w1  [active]", "返事待ちの質問: 1 件", "承認待ち: 1 件",
                      goalie.iso(1_800_000_000), "届いている出来事: 1 件", "取りかかり中: はい",
@@ -197,7 +197,7 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual((state["status"], state["issue_state"]), ("done", "open"))
         self.assertEqual(state["issue"], goalie.parse_issue_ref(ISSUE_JSON))
         self.assertFalse((archive / "lock").exists())
-        code, out, err = self.run_cli("status")
+        code, out, err = self.run_cli("goal", "show")
         self.assertEqual(code, 0, err)
         self.assertIn("w1  [done]", out)
         self.assertNotIn("不整合", out)
@@ -236,8 +236,8 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_legacy_status(self):
         self.ws = self.ws.parent / "legacy"
-        self.assertEqual(self.run_cli("init", "--name", "従来の目標")[0], 0)
-        code, out, err = self.run_cli("status")
+        self.assertEqual(self.run_cli("goal", "init", "--name", "従来の目標")[0], 0)
+        code, out, err = self.run_cli("goal", "show")
         self.assertEqual(code, 0, err)
         self.assertTrue(out.startswith("名前: 従来の目標\n状態: active\n"))
         self.assertIn("届いている出来事: 0 件", out)

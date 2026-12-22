@@ -33,7 +33,7 @@ GOALIE_MODULES = (
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
     "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "intake_cleanup.py",
-    "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py",
+    "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 HOOKPACK = REPO / "tools/hookpack"
@@ -330,7 +330,7 @@ def supports_proposal_sync(hub: Path) -> bool:
     if not state.is_file():
         return False
     try:
-        # goalie proposals と同じく、旧形式の目標は直下の JSON オブジェクトで判定する。
+        # goalie proposal と同じく、旧形式の目標は直下の JSON オブジェクトで判定する。
         return isinstance(json.loads(state.read_text(encoding="utf-8")), dict)
     except (OSError, ValueError, RecursionError):
         return False
@@ -344,7 +344,7 @@ def render_dag(
     template = (DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")
     # 配置前に実パスへ置き換える説明は、生成済み YAML には不要。
     template = template[template.index("description:"):]
-    # goalie doctor の dag_check が必須とするステップ。テンプレートから欠けたら生成を止める。
+    # goalie system doctor の dag_check が必須とするステップ。テンプレートから欠けたら生成を止める。
     # どの段を動かすか（提案の同期・巡回）は goalie run がハブと設定を見て決める。
     if "  - name: run\n" not in template:
         raise ValueError("DAG テンプレートに run ステップがありません")
@@ -767,7 +767,7 @@ class Wizard:
     def make_workspace(self) -> bool:
         """ワークスペースでも目標でもないハブは、ワークスペースにする。
 
-        読めない目標の state.json があるハブは、goalie init がワークスペースにできないので除く。
+        読めない目標の state.json があるハブは、goalie goal init がワークスペースにできないので除く。
         """
         return not supports_proposal_sync(self.hub) and not (self.hub / "state.json").exists()
 
@@ -876,6 +876,12 @@ class Wizard:
             return None
         return path_for(vault) if isinstance(vault, str) and vault else None
 
+    def existing_goalie_hooks(self) -> list[tuple[Path, Path]]:
+        """ウィザードが確認できる既存のフック。手編集済みでも読み書きしない。"""
+        roots = dict.fromkeys(path for path in (self.hub, self.routine_folder) if path is not None)
+        return [(root, hook) for root in roots
+                if (hook := root / ".github/hooks/goalie.json").is_file()]
+
     def confirm_settings(self) -> bool:
         """設定を 1 画面で確認する。確定するまでファイルは変更しない。"""
         while True:
@@ -924,6 +930,9 @@ class Wizard:
             if self.today == "on":
                 print(f"  「今日」を止めるときは、{item('today')} で 0 を選ぶか、"
                       f"{(self.hub / GOALIE_CONFIG).as_posix()} の today_pilot.enabled を false にします。")
+            for root, hook in self.existing_goalie_hooks():
+                print(f'  既存フック: {hook.as_posix()}（上書きしません）。実行を再開する前に内容を確認し、'
+                      f'必要なら system hooks --dir "{root.as_posix()}" で更新してください。')
             if self.dagu == self.dagu_dags and not self.read_only:
                 print(f"  Dagu が動いている場合、{item('dagu')} に置いた DAG はすぐに定期実行されます。")
             if not supports_proposal_sync(self.hub) and not self.make_workspace:
@@ -1186,7 +1195,7 @@ class Wizard:
 
         convert = self.make_workspace
         if convert:
-            self.note(f"ハブをワークスペースにします（goalie init --workspace と同じ。既存の policy.json はそのまま）。{WORKSPACE_ONLY}が使えます。")
+            self.note(f"ハブをワークスペースにします（goalie goal init --workspace と同じ。既存の policy.json はそのまま）。{WORKSPACE_ONLY}が使えます。")
         elif not supports_proposal_sync(self.hub):
             self.note(f"ハブに読めない目標の state.json があるため、ワークスペースにできません。{WORKSPACE_ONLY}は使えません。"
                       "state.json を直すか別のハブを選んで再実行します。", alert=True)
@@ -1203,7 +1212,7 @@ class Wizard:
             self.settings.pop("workspace", None)
             if convert:
                 name = self.hub.name if re.fullmatch(r"[^\s【】]{1,40}", self.hub.name) else "hub"
-                self.goalie("init", "--dir", str(self.hub), "--name", name, "--workspace")
+                self.goalie("goal", "init", "--dir", str(self.hub), "--name", name, "--workspace")
                 self.note(f"ハブをワークスペースにしました（名前 {name}）。")
 
         ready = ("targets" in data and all((self.box / name).is_dir() for name in QUEUE_DIRS)
@@ -1288,7 +1297,7 @@ class Wizard:
 
         def create():
             if feed or self.sources.get("feed") != "既定":
-                # 再実行と goalie drift が同じ選択を使えるように残す（選んだものは使える条件が揃う前でも残す。
+                # 再実行と goalie system drift が同じ選択を使えるように残す（選んだものは使える条件が揃う前でも残す。
                 # 既定の「使う」は、実際に反映したときだけ残す）。
                 self.settings["feed"] = self.feed
             root.mkdir(parents=True, exist_ok=True)
@@ -1662,7 +1671,8 @@ class Wizard:
         if self.today == "off":
             self.note(f"「今日」は使いません。使うときは確認画面の {item('today')} で 1 を選びます。")
             return
-        self.note("「今日」を使います。agent-cycle の goalie today sync が毎分 Vault の agent/today.md と依頼を同期します。候補作成は既定15分間隔です。実機確認はこれからです。")
+        self.note("「今日」を使います。agent-cycle の goalie vault today-sync が毎分 Vault の agent/today.md と依頼を同期します。候補作成は既定15分間隔です。本人の候補確認・採否は proposal、受付後の依頼は request が扱います。実機確認はこれからです。")
+        self.note("既存環境ではウィザードを再実行し、更新後の DAG・プロンプト・設定を使います。手編集がある場合は元を残し、生成した .new と比較して必要な変更だけを反映します。")
         self.note("Copilot への自動受け渡しは別設定です。送ってよい取得元と Copilot の実行先を確認してから、"
                   "today_pilot.sources を絞り、today_pilot.copilot_dispatch を true にしてください。")
         self.note("元の会話を確認したら、Meta Bind が有効なノートで確認を記録してから OK を押します。取り消しもノートでできます。送信・コミットは本人のみです。")
@@ -1737,7 +1747,7 @@ class Wizard:
             status = "未設定"
         else:
             if not self.read_only:
-                # goalie drift が同じ DAG を作り直せるように、印付けと原文の保管の設定を残す。
+                # goalie system drift が同じ DAG を作り直せるように、印付けと原文の保管の設定を残す。
                 self.settings["intake_me"] = self.intake_me
                 self.settings["intake_allow"] = self.intake_allow
                 for key in ("teams_raw", "mail_raw"):
@@ -2153,7 +2163,7 @@ class Wizard:
             if not policy.is_file():
                 create_file(policy, json_text(self.routine_policy(folder)))
             if not initialized:
-                self.goalie("init", "--dir", str(folder), "--name", "routines", "--workspace")
+                self.goalie("goal", "init", "--dir", str(folder), "--name", "routines", "--workspace")
             with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                 update = self.hub_routine_policy()
                 if update is not None:
@@ -2253,11 +2263,15 @@ class Wizard:
         if self.windows:
             command = "& " + command
             drift_command = "& " + drift_command
-        self.note(f'一括診断は {command} doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
+        self.note(f'一括診断は {command} system doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
-        self.note(f'ローカル合成 E2E は {command} e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
-        self.note(f'生成物との差分は {drift_command} drift --dir "{self.hub}"、設定一式の控えは {command} backup --dir "{self.hub}" で確認・作成します。')
-        self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} status-page --dir "{self.hub}" で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
+        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
+        for root, hook in self.existing_goalie_hooks():
+            self.note(f'既存フック {hook.as_posix()} は上書きしません。実行を再開する前に、既存ファイルを控え、'
+                      f'手編集がなければ {command} system hooks --dir "{root.as_posix()}" で更新します。'
+                      '手編集を残す場合は、system hooks --plugin <一時フォルダ> の生成物と比較し、policy hook を呼ぶ部分だけを反映します。')
+        self.note(f'生成物との差分は {drift_command} system drift --dir "{self.hub}"、設定一式の控えは {command} system backup --dir "{self.hub}" で確認・作成します。')
+        self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} system status-page --dir "{self.hub}" で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
         index_path = self.box / "routing-index.json"
         if self.read_only:
             self.note("route-sync を再実行し、索引の conflicts を確認します。")
@@ -2282,7 +2296,7 @@ class Wizard:
             automatic = 0
             self.note("ルーティング索引は未生成です。")
         if not automatic:
-            self.note("自動登録が 0 件の場合は、探索ルート内のハブ以外のフォルダに goalie init で .goalie/state.json を作るか、goal.md を置きます。")
+            self.note("自動登録が 0 件の場合は、探索ルート内のハブ以外のフォルダに goalie goal init で .goalie/state.json を作るか、goal.md を置きます。")
         status = "要確認" if conflicts else ("済" if index else "未設定")
         if self.sync and self.test_request and not self.read_only:
             table = self.runner.load_targets(self.box)["targets"]
@@ -2316,15 +2330,15 @@ class Wizard:
 
     def diagnose(self) -> str:
         if self.read_only:
-            self.note("設定後に goalie doctor と goalie e2e を実行します。")
+            self.note("設定後に goalie system doctor と goalie system e2e を実行します。")
             return "未設定"
-        result = self.run_goalie("doctor", "--dir", str(self.hub))
+        result = self.run_goalie("system", "doctor", "--dir", str(self.hub))
         lines = result.stdout.splitlines()
         problems = [line for line in lines if line.startswith("異常 ")]
         if result.returncode and not problems:
             problems = (result.stderr.strip().splitlines() or ["doctor を実行できませんでした。"])[-1:]
         self.note(f"doctor 正常 {sum(line.startswith('正常 ') for line in lines)} 件、異常 {len(problems)} 件。")
-        result = self.run_goalie("e2e", "--dir", str(self.hub))
+        result = self.run_goalie("system", "e2e", "--dir", str(self.hub))
         if result.returncode:
             output = (result.stdout.strip() or result.stderr.strip() or "e2e を実行できませんでした。").splitlines()
             detail = output[0] if len(output) == 1 else f"{output[0]} … {output[-1]}"
@@ -2434,7 +2448,7 @@ def restore(options: Options) -> int:
     asking = not options.yes and interactive()
     archive = options.restore
     if archive is None and asking:
-        archive = ask_path("goalie backup で作った控えの zip")
+        archive = ask_path("goalie system backup で作った控えの zip")
     hub = options.hub
     if hub is None and asking and archive is not None:
         root = path_for(options.root_dir) if options.root_dir else recommended_root(os.name == "nt")

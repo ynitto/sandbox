@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import json
 from pathlib import Path
 import re
@@ -12,13 +12,16 @@ from typing import Callable, Protocol
 
 
 class RequestOperations(Protocol):
-    def check_source(self, candidate_id: str, version: str, outcome: str) -> dict: ...
     def cancel(self, job_id: str) -> dict: ...
+    def list_jobs(self) -> list[dict]: ...
+    def start(self, job_id: str): ...
+    def finish(self, job_id: str, result: str): ...
+    def done(self, job_id: str): ...
+    def request_detail(self, ref: str) -> dict: ...
 
 
 @dataclass(frozen=True)
 class Route:
-    source_ref: re.Pattern[str]
     job_ref: re.Pattern[str]
     connect: Callable[[Path], RequestOperations]
 
@@ -33,12 +36,12 @@ def today_requests(hub: Path) -> RequestOperations:
 # Choose by the published ID shape; never scan unrelated queues or fall back
 # after an owning store rejects a request.
 ROUTES = (
-    Route(re.compile(r"today-[0-9a-f]{32}"), re.compile(r"[0-9a-f]{32}"), today_requests),
+    Route(re.compile(r"[0-9a-f]{32}"), today_requests),
 )
 
 
-def select_route(routes, action, ref) -> Route:
-    routes = [r for r in routes if (r.source_ref if action == "check-source" else r.job_ref).fullmatch(ref)]
+def select_route(routes, ref) -> Route:
+    routes = [r for r in routes if r.job_ref.fullmatch(ref)]
     if not routes:
         raise ValueError("この操作に対応する候補・依頼IDではありません")
     if len(routes) != 1:
@@ -50,20 +53,48 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="goalie request", description="承認が必要な依頼を操作する")
     parser.add_argument("--dir", type=Path, required=True, help="ハブフォルダ")
     actions = parser.add_subparsers(dest="action", required=True)
-    check = actions.add_parser("check-source", help="本人が元資料を確認した結果を候補の版に記録する")
-    check.add_argument("ref", metavar="候補ID")
-    check.add_argument("version", metavar="版")
-    check.add_argument("--outcome", required=True, choices=("open", "replied", "done"))
     cancel = actions.add_parser("cancel", help="承認済みの依頼を取り消す（着手済みなら結果を採用しない）")
     cancel.add_argument("ref", metavar="依頼ID")
-    args = parser.parse_args(argv)
+    actions.add_parser("list", help="承認済みの依頼と状態を一覧する")
+    actions.add_parser("show", help="承認した指示と状態をローカルに表示する").add_argument("ref")
+    actions.add_parser("done", help="結果を確認済みにする（返信・送信はしない）").add_argument("ref")
+    actions.add_parser("start", help="承認済み依頼を手動で開始する診断口").add_argument("ref")
+    finish = actions.add_parser("finish", help="手動実行の結果を記録する診断口")
+    finish.add_argument("ref")
+    finish.add_argument("result", type=Path)
+    from domain_cli import _split_dir
+
+    path, rest = _split_dir(list(sys.argv[1:] if argv is None else argv))
+    args = parser.parse_args([*path, *rest])
     try:
-        store = select_route(ROUTES, args.action, args.ref).connect(args.dir)
-        if args.action == "check-source":
-            outcome = store.check_source(args.ref, args.version, args.outcome)
+        if args.action == "list":
+            outcome = today_requests(args.dir).list_jobs()
         else:
-            outcome = store.cancel(args.ref)
-        print(json.dumps(outcome, ensure_ascii=False))
+            ref = args.ref
+            if ref.startswith("request:"):
+                ref = ref.removeprefix("request:")
+            store = select_route(ROUTES, ref).connect(args.dir)
+            if args.action == "cancel":
+                outcome = store.cancel(ref)
+            elif args.action == "show":
+                outcome = store.request_detail(ref)
+            elif args.action == "start":
+                outcome = asdict(store.start(ref))
+            else:
+                if args.action == "finish":
+                    from today_pilot import bounded_text, MAX_RESULT
+
+                    job = store.finish(ref, bounded_text(args.result, MAX_RESULT))
+                else:
+                    job = store.done(ref)
+                outcome = {"job_id": job.job_id, "status": job.status}
+        def public(row):
+            data = dict(row)
+            data["request_id"] = data.pop("job_id")
+            return data
+
+        print(json.dumps([public(row) for row in outcome] if isinstance(outcome, list) else public(outcome),
+                         ensure_ascii=False))
         return 0
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         print(f"request: {error}", file=sys.stderr)

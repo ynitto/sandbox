@@ -63,13 +63,13 @@ class JudgmentTests(unittest.TestCase):
     def report(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(goalie.main(["approval-report", "--dir", str(self.folder)]), 0)
+            self.assertEqual(goalie.main(["policy", "report", "--dir", str(self.folder)]), 0)
         return out.getvalue()
 
     def patterns(self, operation, *args, expected=0):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            result = goalie.main(["patterns", operation, "--dir", str(self.ws),
+            result = goalie.main(["work", "pattern", operation, "--dir", str(self.ws),
                                   self.folder.name, *args])
         self.assertEqual(result, expected, out.getvalue())
         return out.getvalue()

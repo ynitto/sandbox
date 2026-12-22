@@ -32,7 +32,7 @@ class WorkspaceHooksTest(unittest.TestCase):
         payload = {"cwd": str(cwd or self.ws), "toolName": tool, "toolArgs": {"path": str(path)}}
         output = io.StringIO()
         with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(output):
-            self.assertEqual(goalie.main(["hook"]), 0)
+            self.assertEqual(goalie.main(["policy", "hook"]), 0)
         return json.loads(output.getvalue()) if output.getvalue() else None
 
     def assert_denied(self, path, *, reason=None):
@@ -144,6 +144,6 @@ class WorkspaceHooksTest(unittest.TestCase):
 
     def test_hooks_installs_workspace_config(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(goalie.main(["hooks", "--dir", str(self.ws)]), 0)
+            self.assertEqual(goalie.main(["system", "hooks", "--dir", str(self.ws)]), 0)
         self.assertEqual(goalie.read_json(self.ws / ".github/hooks/goalie.json", None),
                          goalie.hooks_json(sys.executable))

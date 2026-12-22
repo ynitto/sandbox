@@ -45,23 +45,23 @@
 
 ### 1 回の `sync` で行うこと
 
-毎分の agent-cycle が呼ぶのは `goalie today sync` だけ。新規候補のモデル依頼は既定15分間隔（`schedule.today_pilot`）のまま、操作と結果の反映は毎分。1 回の中で、`write_vault` が有効なら `agent/today.md` の操作を読み、候補・許可済みの配信・結果を処理し、最後にノートを更新する。`today write-note` は互換・診断用で、DAG から直接は呼ばない。
+毎分の agent-cycle は `goalie run` を呼び、その中で `goalie vault today-sync` が有効時に1回だけ動く。新規候補のモデル依頼は既定15分間隔（`schedule.today_pilot`）のまま、操作と結果の反映は毎分。1 回の中で、`write_vault` が有効なら `agent/today.md` の操作を読み、候補・許可済みの配信・結果を処理し、最後にノートを更新する。表示診断は `goalie vault today --dir HUB`。
 
-1. ノートの操作: 確認・OK・取り消しを共有の依頼処理に渡す。
+1. ノートの操作: 確認と OK は提案（`proposal`）、取り消しは受付後の依頼（`request`）の共通処理に渡す。
 2. 候補作り: 新しい投稿があれば `candidate_generation` の工程で受け箱に 1 件置く。結果が出ていれば検証して候補にする。失敗・形式の誤り・資料の変更があればバッチを破棄し、次の `sync` で作り直す（使った 1 日の枠は戻らない）。
 3. 投稿の照合: 候補ごとに、元の投稿がインテークの最新の版と一致し、閉じていないことを確かめる。自動の照合は取得範囲や確認時刻を証明しないため、有効な確認記録のない候補は保留する。
 4. OK 済みの仕事: 照合をやり直し、承認した依頼文に上の制約を付けて `investigation` か `reply_draft` の工程で受け箱に置く。
 5. 結果: 照合をやり直してから台帳に記録する。資料が変わっていれば仕事を取り消し、結果は使わない。
 6. 反映: `write_vault` が有効なら、同じ `sync` の最後に `agent/today.md` を更新する。
 
-受け渡しの記録は `.goalie/today-pilot/dispatch.json`。受け箱の ID は `today-cand-<バッチ>` と `today-job-<承認した仕事>` に固定し、記録 → 登録 → 記録の順に書くため、途中で止まっても、受け箱に同じ ID が残っていれば続ける。登録されたか確認できない依頼は同じ ID で再送しない。失敗した仕事は `-2`、`-3` を付けた ID で合計 3 回まで試す。再試行の上限や実行の有無を確認できない場合は「要確認の実行」に出し、自動再送しない。手で結果を入れるときは `finish JOB RESULT.txt` を使う。CLI の `start` で人が始めた仕事には `sync` は触らない。
+承認後は `request_id` が依頼の識別子になり、Copilot の受け箱が使う job ID とは区別する。受け渡しの記録は `.goalie/today-pilot/dispatch.json`。受け箱の ID は `today-cand-<バッチ>` と `today-job-<承認した仕事>` に固定し、記録 → 登録 → 記録の順に書くため、途中で止まっても、受け箱に同じ ID が残っていれば続ける。登録されたか確認できない依頼は同じ ID で再送しない。失敗した仕事は `-2`、`-3` を付けた ID で合計 3 回まで試す。再試行の上限や実行の有無を確認できない場合は「要確認の実行」に出し、自動再送しない。手で結果を入れるときは `goalie request finish --dir HUB REQUEST_ID RESULT.txt` を使う。CLI の `start` で人が始めた仕事には `sync` は触らない。
 
 ### 自動の照合で分からないこと
 
 - 比べるのは PC のインテークにある投稿だけ。`coverage_complete: true` は「候補の元の投稿がインテークの現在の状態と一致した」という意味で、Teams やメールからの取得が完了したこと、最新であることは証明しない。取得が止まっている、または範囲を確認できない場合は保留する。
 - 元のスレッドで本人がすでに返信したことも、インテークの投稿に現れなければ分からない。返信する前に本人が元のスレッドを見る。
 - インテークのフォルダが無い・読めないときは、照合も受け渡しも取り込みもせずに待つ。一致しない候補の古い記録は更新しないので、20 分で無効になる。
-- Obsidian の「未対応を確認」「返信済み」「対応済み」は次の `today sync` が版を照合してから記録する。CLI を使う場合は元スレッドを確認し、`goalie request --dir HUB check-source CANDIDATE VERSION --outcome open` で版ごとに記録する。先に返信した場合は `replied`、対応済みの場合は `done`。自動照合でこの記録の有効期間を延ばさない。
+- Obsidian の「未対応を確認」「返信済み」「対応済み」は次の `vault today-sync` が版を照合してから記録する。CLI を使う場合は元スレッドを確認し、`goalie proposal check-source --dir HUB --kind today CANDIDATE VERSION --outcome open` で版ごとに記録する。先に返信した場合は `replied`、対応済みの場合は `done`。自動照合でこの記録の有効期間を延ばさない。
 
 **配信だけ停止**: `today_pilot.copilot_dispatch` を `false` にする。「今日」のローカル表示と記録は残る。
 
@@ -70,14 +70,14 @@
 | OFF にした後 | 動き |
 |---|---|
 | 定期処理 | `today` の段を登録しない。受け箱への登録も、結果の取り込みも、ノートの更新もしない。実行中の1回は最後まで動くことがある。 |
-| 手で打つコマンド | `sync` を含む `goalie today` のすべての操作がエラー（終了コード 2）になる。 |
-| 受け箱に登録済みの依頼 | 取り消さない。未着手の依頼は、配信 OFF または確認期限切れなら受け箱の取得時点で保留する。実行中の処理は止められない。戻した後も鮮度・版を再照合する。個別の依頼を止めるには、全体を OFF にする前に `goalie request --dir HUB cancel JOB` を使う。未着手の依頼を引き取り待ちから外し、すでに着手済みの場合は実行を強制終了せず、結果を採用しない。 |
+| 手で打つコマンド | この機能の操作を受け付けない。 |
+| 受け箱に登録済みの依頼 | 取り消さない。未着手の依頼は、配信 OFF または確認期限切れなら受け箱の取得時点で保留する。実行中の処理は止められない。戻した後も鮮度・版を再照合する。個別の依頼を止めるには、全体を OFF にする前に `goalie request --dir HUB cancel REQUEST_ID` を使う。未着手の依頼を引き取り待ちから外し、すでに着手済みの場合は実行を強制終了せず、結果を採用しない。 |
 | 既存の記録 | `.goalie/today-pilot/` と `today.md` は消さず、書き換えない。`true` に戻すと続きから使える。OFF の間に押した OK は、戻した後の次回に鮮度と版を照合してから扱う。 |
 | ウィザードの再実行 | OFF の値も、消した項目も、そのまま残す。18 で `1` を選んだときだけ ON に戻す。 |
 
 すでに手編集のある `goalie.json` に `today_pilot` がまだ無い場合、Enter だけでは元のファイルを変えず `goalie.json.new` に出す。18 で `1` を選ぶと元のファイルに書く。
 
-ボタンが利用できない環境での入口は `goalie request --dir HUB check-source ID VERSION --outcome open|replied|done` と `goalie request --dir HUB cancel JOB` です。現時点の対象は「今日」の依頼だけです。旧 `goalie today` の同名コマンドも互換用に使えます。候補の表示・配信などの日次処理は `goalie today` のままです。
+ボタンが利用できない環境での入口は `goalie proposal check-source --dir HUB --kind today ID VERSION --outcome open|replied|done` と `goalie request --dir HUB cancel REQUEST_ID` です。現時点の対象は「今日」の依頼だけです。候補の表示・配信などの表示・同期は `goalie vault today` と `goalie vault today-sync` です。
 
 ## ダミー環境での手順
 
@@ -99,15 +99,15 @@
 
 `enabled: true` と `private_hub: true` は必須。後者は運用者による宣言であり、アクセス権や同期の検査ではない。実際の保存先は運用者が確認する。有効な構成では既存の `agent-cycle` が毎分受け渡し・取り込み・表示を処理する（新規候補作成は既定15分、`schedule.today_pilot` で変更）。新しい DAG は不要。
 
-自動の流れを試すときは、模擬データ専用の環境で `copilot_dispatch: true` にして、`python tools/goalie/goalie.py today --dir HUB sync` を実行し、`HUB/.copilot-jobs/pending/` に置かれた依頼を `goalie job next` で受け取って模擬の結果を返し、もう一度 `sync` する。以下は、受け箱を使わず 1 段ずつ手で確かめる手順。定期バッチと `sync` は止めておく（同じバッチを `sync` も受け箱に置くため）。
+自動の流れを試すときは、模擬データ専用の環境で `copilot_dispatch: true` にして、`python tools/goalie/goalie.py vault today-sync --dir HUB` を実行し、`HUB/.copilot-jobs/pending/` に置かれた依頼を `goalie job next` で受け取って模擬の結果を返し、もう一度 `sync` する。以下は、受け箱を使わず 1 段ずつ手で確かめる手順。定期バッチと `sync` は止めておく（同じバッチを `sync` も受け箱に置くため）。
 
 1. 共通インテーク形式で、開いたダミーの Teams 投稿を1件、たとえば出典 URL `https://teams.example/msg/17` 付きで置く。例は [ダミー fixture と CLI テスト](../../tools/goalie/test/test_today_pilot.py)。固定時刻の試験は `python -m unittest discover -s tools/goalie/test -p 'test_today*.py'`。
-2. `python tools/goalie/goalie.py today --dir HUB prepare` の `batch_id` を保持する。同じ状態で再実行しても新しいバッチを作らない。必要なら同じ入口の `model-prompt` で対象 ID とプロンプトをローカルで確認する。このコマンドはモデルを呼ばない。中止する場合は `discard BATCH_ID`。待機中の一致するバッチだけを破棄し、使用済みの上限枠は戻さない。資料が同じでも再準備は別の `batch_id` になり、破棄済み結果は受け付けない。
-3. 模擬応答を Vault 外に作る。形式は `{"work_id":"<batch_id>","proposals":[{"kind":"investigate","title":"CSV","summary":"原因を調査","prompt":"ログを確認し、根拠付きで報告。","source_ids":["<対象ID>"]}]}`。同じ入口の `collect REPORT.json` に渡す。別のバッチ ID や変わった元資料の結果は受け付けない。`list` で候補 ID・版・種類を確認。
-4. ダミーの元投稿と版を確認して `goalie request --dir HUB check-source CANDIDATE VERSION --outcome open` を実行する。確認は候補の版ごとで、20 分を超えた記録と取得範囲の不足は保留する。実データでは自身が元スレッドを確認し、模擬の確認やモデルの自己申告を流用しない。
-5. `render` で実行前に表示版・プロンプトを確認。必要な場合のみ `write-note`（診断用）でダミー Vault の `agent/today.md` を書く。作成済みの `agent/today.md` は優先し、管理領域以外は上書きしない。未変更の旧管理ノートは新しいノートへの案内に置き換える。旧ホームが手編集済みで新ノートがなければ、その内容を新ノートに引き継ぎ、元のファイルも残す。旧ノートの OK は移さない。
-6. 人が確認した候補にだけ `approve CANDIDATE VERSION` を実行し、返った ID を `start JOB` に渡す。承認したプロンプトと同一であることを確認し、ダミー結果を `finish JOB RESULT.txt` で受領して `render` で読む。受付・実行状況や停止・失敗理由は `list-jobs` でも確認できる。受け箱で実行したか確認できない依頼は自動再送しない。不要な未承認候補は `dismiss CANDIDATE VERSION` で見送れ、元資料は変わらない。この手順では実モデル呼び出しも外部送信もしない。
-7. Obsidian の操作を試す場合は、ダミーで `ui_approve: true` を設定し、Meta Bind を有効にして `agent/today.md` を開く。元のスレッドを読んだら「未対応を確認」「返信済み」「対応済み」のいずれかを押す。次の `today sync` で記録が反映され、未対応の確認が有効な間だけ「OK（表示した案を依頼）」を押せる。受付・実行中の行で「取り消す」が出ていれば、次回の更新で取り消す。確認だけでは依頼を実行へ送らず、OK だけで未確認を飛ばせない。本文に操作名を書いても処理しない。ボタンが使えない場合は `goalie request` および CLI の `approve` を使う。実 Obsidian 押下は未確認。
+2. `python tools/goalie/goalie.py proposal prepare --dir HUB --kind today` の `batch_id` を保持する。同じ状態で再実行しても新しいバッチを作らない。必要なら`goalie proposal model-prompt --dir HUB --kind today` で対象 ID とプロンプトをローカルで確認する。このコマンドはモデルを呼ばない。中止する場合は `goalie proposal discard --dir HUB --kind today BATCH_ID`。待機中の一致するバッチだけを破棄し、使用済みの上限枠は戻さない。資料が同じでも再準備は別の `batch_id` になり、破棄済み結果は受け付けない。
+3. 模擬応答を Vault 外に作る。形式は `{"work_id":"<batch_id>","proposals":[{"kind":"investigate","title":"CSV","summary":"原因を調査","prompt":"ログを確認し、根拠付きで報告。","source_ids":["<対象ID>"]}]}`。`goalie proposal collect --dir HUB --kind today REPORT.json` に渡す。別のバッチ ID や変わった元資料の結果は受け付けない。`goalie proposal list --dir HUB --kind today` で候補 ID・版・種類を確認。
+4. ダミーの元投稿と版を確認して `goalie proposal check-source --dir HUB --kind today CANDIDATE VERSION --outcome open` を実行する。確認は候補の版ごとで、20 分を超えた記録と取得範囲の不足は保留する。実データでは自身が元スレッドを確認し、模擬の確認やモデルの自己申告を流用しない。
+5. `goalie vault today --dir HUB` で実行前に表示版・プロンプトを確認。必要な場合のみ `vault today-sync` でダミー Vault の `agent/today.md` を書く。作成済みの `agent/today.md` は優先し、管理領域以外は上書きしない。未変更の旧管理ノートは新しいノートへの案内に置き換える。旧ホームが手編集済みで新ノートがなければ、その内容を新ノートに引き継ぎ、元のファイルも残す。旧ノートの OK は移さない。
+6. 人が確認した候補にだけ `goalie proposal approve --dir HUB --kind today CANDIDATE VERSION` を実行し、返った `request_id` を `goalie request start --dir HUB REQUEST_ID` に渡す。承認したプロンプトと同一であることを確認し、ダミー結果を `goalie request finish --dir HUB REQUEST_ID RESULT.txt` で受領して `render` で読む。受付・実行状況や停止・失敗理由は `goalie request list --dir HUB` でも確認できる。受け箱で実行したか確認できない依頼は自動再送しない。不要な未承認候補は `goalie proposal reject --dir HUB --kind today CANDIDATE VERSION` で見送れ、元資料は変わらない。この手順では実モデル呼び出しも外部送信もしない。
+7. Obsidian の操作を試す場合は、ダミーで `ui_approve: true` を設定し、Meta Bind を有効にして `agent/today.md` を開く。元のスレッドを読んだら「未対応を確認」「返信済み」「対応済み」のいずれかを押す。次の `vault today-sync` で記録が反映され、未対応の確認が有効な間だけ「OK（表示した案を依頼）」を押せる。受付・実行中の行で「取り消す」が出ていれば、次回の更新で取り消す。確認だけでは依頼を実行へ送らず、OK だけで未確認を飛ばせない。本文に操作名を書いても処理しない。ボタンが使えない場合は `goalie proposal check-source` / `approve` と、必要に応じ `goalie request cancel` を使う。実 Obsidian 押下は未確認。
 
 ## 運用前の受け入れ
 
@@ -138,7 +138,7 @@
 
 ```mermaid
 flowchart TD
-    A["インテークの投稿"] --> B["agent-cycle → goalie today sync"]
+    A["インテークの投稿"] --> B["agent-cycle → goalie run → vault today-sync"]
     B -->|候補作りの依頼| Q["受け箱 .copilot-jobs/"]
     Q <-->|15分ごとに取得・結果を返す| C["Copilot 定期実行"]
     Q -->|候補を検証して取り込む| D["agent/today.md：ホーム・候補・承認・結果"]

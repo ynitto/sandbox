@@ -1673,9 +1673,9 @@ def backup_manifest(archive):
     try:
         manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
     except (KeyError, UnicodeDecodeError, ValueError, RecursionError) as error:
-        raise ValueError("goalie backup で作った zip ではありません") from error
+        raise ValueError("goalie system backup で作った zip ではありません") from error
     require(isinstance(manifest, dict) and manifest.get("type") == BACKUP_TYPE and manifest.get("version") == 1,
-            "goalie backup で作った zip ではないか、対応していない版です")
+            "goalie system backup で作った zip ではないか、対応していない版です")
     files = manifest.get("files")
     require(isinstance(files, list), "バックアップの一覧が不正です")
     for entry in files:
@@ -1796,7 +1796,7 @@ def restore_backup(source, hub, confirm=None, overwrite=False, dry_run=False):
     print("復元 " + "、".join(f"{key} {value} 件" for key, value in counts.items()) + "。")
     if counts["保持"]:
         print("保持したファイルを置き換える場合は、対話で復元先を確認してください。")
-    print("復元後は goalie doctor で診断し、Dagu と Copilot アプリの設定を確認してください。")
+    print("復元後は goalie system doctor で診断し、Dagu と Copilot アプリの設定を確認してください。")
     return 0
 
 
@@ -2055,7 +2055,7 @@ def status_html(data, now, threshold):
                          recent_body))
 
     if not credits["available"]:
-        credit_body = '<p class="sub">Kiro クレジット台帳を読めません。goalie doctor で確認してください。</p>'
+        credit_body = '<p class="sub">Kiro クレジット台帳を読めません。goalie system doctor で確認してください。</p>'
         credit_badge, summary = badge("読めません", "danger"), "台帳の形式を確認してください。"
     else:
         today = credits["days"][0]

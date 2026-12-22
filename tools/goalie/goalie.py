@@ -4336,8 +4336,8 @@ def cmd_hook(a) -> int:
 
 def hook_command(script: Path, python: str, shell: str) -> str:
     if shell == "powershell":
-        return f"& '{python}' '{script}' hook"
-    return f"'{python}' '{script}' hook"
+        return f"& '{python}' '{script}' policy hook"
+    return f"'{python}' '{script}' policy hook"
 
 
 def hooks_json(python: str) -> dict:
@@ -5099,6 +5099,26 @@ def cmd_obsidian(args):
 
 
 def cmd_vault(args):
+    if args.phase in {"setup", "sync"}:
+        if args.phase == "setup" and not args.vault:
+            return usage_error("vault setup には --vault が必要です")
+        if args.phase == "sync" and args.vault:
+            return usage_error("--vault を指定する場合は vault setup を使ってください")
+        return cmd_obsidian(args)
+    if args.phase in {"today", "today-sync"}:
+        import sqlite3
+        from today_pilot import Pilot
+
+        try:
+            pilot = Pilot(Path(args.dir))
+            if args.phase == "today":
+                print(pilot.render(), end="")
+            else:
+                print(json.dumps(pilot.sync(project=True), ensure_ascii=False))
+            return 0
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
+            print(f"vault {args.phase}: {error}", file=sys.stderr)
+            return EXIT_USAGE
     import obsidian_frontend
     hub = Path(args.dir).expanduser().resolve()
     try:
@@ -5177,7 +5197,7 @@ def cmd_proposals(a) -> int:
                 row.update(status=desired, decision={"at": iso(now_ts()), "by": getpass.getuser(),
                                                      "reason": a.reason.strip()})
                 write_json(path, row)
-                command = "cycle" if workspace else "act"
+                command = "work cycle" if workspace else "goal act"
                 print(f"{a.id} {desired}（次の {command} で{'登録' if desired == 'approved' else '却下'}を確認）")
             else:
                 raise ValueError(f'{a.id} は {row["status"]} として記録済みです')
@@ -5679,18 +5699,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vault", help="初期設定するローカル Vault")
     p.add_argument("--settle-sec", type=int)
     p.set_defaults(func=cmd_obsidian)
-    sub.add_parser("job", help="受け箱 runner のコマンドを実行する（job --help）")
-    sub.add_parser("today", help="今日の表示・同期と候補の準備（today --help）")
-    sub.add_parser("request", help="元資料の確認・承認済みの依頼の取消（request --help）")
-
     p = sub.add_parser("vault", help="Vault の運用ノートとハブの台帳をつなぐ（Vault に書くのはこの段だけ）")
-    p.add_argument("phase", choices=("import", "export"),
-                   help="import: 人の欄・判定・依頼を読む / export: 台帳の状態をノートへ反映する")
+    p.add_argument("phase", choices=("import", "export", "setup", "sync", "today", "today-sync"),
+                   help="setup/sync: 設定・同期 / import/export: 分割同期 / today: 表示 / today-sync: 今日の同期")
     p.add_argument("--dir", required=True)
     p.add_argument("--settle-sec", type=int)
+    p.add_argument("--vault")
     p.set_defaults(func=cmd_vault)
 
-    p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → proposals → cycle → jobs → vault export）")
+    p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → proposal → work cycle → job → vault export → vault today-sync）")
     p.add_argument("--dir", required=True, help="ハブフォルダ")
     p.add_argument("--outbox", help="同期 outbox（結果・提案・滞留の通知の書き出し先）")
     p.add_argument("--proposal-inbox", help="Teams の採否 JSON が届く同期フォルダ")
@@ -5893,19 +5910,40 @@ def main(argv: "list[str] | None" = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] == "today":
-        import today_pilot
+    import domain_cli
 
-        return today_pilot.main(argv[1:])
-    if argv and argv[0] == "request":
+    if not argv or argv in (["--help"], ["-h"]):
+        return domain_cli.help_main()
+    if argv[0] in {"intake", "proposal", "goal", "system", "work", "policy"}:
+        return domain_cli.main(argv, _dispatch)
+    if argv[0] == "request":
         import request_ops
 
         return request_ops.main(argv[1:])
-    if argv and argv[0] == "job":
+    if argv[0] == "job":
         import runner
 
         return runner.main(argv[1:])
-    args = build_parser().parse_args(argv)
+    if argv[0] in {"run", "batch", "vault"}:
+        return _dispatch(argv)
+    return domain_cli.fail("", f"unknown command: {argv[0]}")
+
+
+def _dispatch(argv, public=None):
+    """Private parser for the already-selected implementation."""
+    parser = build_parser()
+    if public and argv:
+        subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+        leaf = subparsers.choices[argv[0]]
+        if len(argv) > 1:
+            for action in leaf._actions:
+                if isinstance(action, argparse._SubParsersAction) and argv[1] in action.choices:
+                    leaf = action.choices[argv[1]]
+                    break
+        leaf.prog = f"goalie {public}"
+        # A canonical route must not leak the private operation parser in errors.
+        parser.error = leaf.error
+    args = parser.parse_args(argv)
     if args.command in PERSONAL_OPS:
         import personal_ops
 

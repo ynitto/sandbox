@@ -95,7 +95,7 @@ class DelegationPhase2Test(unittest.TestCase):
             goalie.append_journal(folder, {"kind": "reply", "result": result}, self.ts)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(goalie.main(["approval-report", "--dir", str(folder)]), 0)
+            self.assertEqual(goalie.main(["policy", "report", "--dir", str(folder)]), 0)
         self.assertIn("質問: 1 件、ヒット 0 件", out.getvalue())
         self.assertIn("自動追従: 2 件（うち覆し 1 件）", out.getvalue())
         # confirmed は数えず、終端の sent / unknown だけで集計する。
