@@ -38,8 +38,19 @@ def backlog_status(db, retention_days=DEFAULT_DAYS, *, now=None, group_by=None):
         column = GROUP_COLUMNS[group_by]
     period = retention_seconds(retention_days)
     current = timestamp(now)
-    uri = Path(db).absolute().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as conn:
+    path = Path(db).absolute()
+    if not path.exists():
+        raise ValueError("ledger database not found")
+    if not path.is_file():
+        raise ValueError("ledger path is not a file")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=30)) as conn:
+        try:
+            ledger = conn.execute("SELECT 1 FROM sqlite_master"
+                                  " WHERE type = 'table' AND name = 'notifications'").fetchone()
+        except sqlite3.DatabaseError:
+            ledger = None
+        if ledger is None:
+            raise ValueError("not a notify-ledger database")
         if column:
             conn.execute("BEGIN")  # Keep totals and groups on the same snapshot.
         pending, unknown, expired, oldest, newest = conn.execute("""
