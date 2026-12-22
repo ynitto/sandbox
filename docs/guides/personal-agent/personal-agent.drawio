@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-22T21:40:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-23T07:11:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1630" math="0" shadow="0">
       <root>
@@ -8,7 +8,7 @@
         <mxCell id="title" value="パーソナルエージェント" style="text;html=1;align=center;verticalAlign=middle;fontSize=30;fontStyle=1;fontColor=#172b4d;" vertex="1" parent="1">
           <mxGeometry x="910" y="15" width="600" height="65" as="geometry" />
         </mxCell>
-        <mxCell id="legend" value="［手動］＝人の設定・操作が必要。印なしはウィザード/自動" style="text;html=1;align=right;verticalAlign=middle;fontSize=15;fontColor=#172b4d;" vertex="1" parent="1">
+        <mxCell id="legend" value="［手動］＝人の設定・操作が必要" style="text;html=1;align=right;verticalAlign=middle;fontSize=15;fontColor=#172b4d;" vertex="1" parent="1">
           <mxGeometry x="1780" y="40" width="600" height="40" as="geometry" />
         </mxCell>
         <mxCell id="ms365" value="MS365内" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#eef6fc;swimlaneFillColor=#eef6fc;strokeColor=#a4b2c4;fontColor=#172b4d;collapsible=0;" vertex="1" parent="1">
@@ -115,9 +115,6 @@
         </mxCell>
         <mxCell id="session" value="&lt;b&gt;Copilot 作業先&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="1510" y="925" width="230" height="84" as="geometry" />
-        </mxCell>
-        <mxCell id="wizard" value="&lt;b&gt;初期設定ウィザード［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
-          <mxGeometry x="760" y="855" width="260" height="84" as="geometry" />
         </mxCell>
         <mxCell id="knowledge" value="&lt;b&gt;ナレッジ系スキル&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="85" y="925" width="320" height="84" as="geometry" />
@@ -324,15 +321,11 @@
           <mxGeometry relative="1" x="0.538" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-session-policy" value="hook" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.357143;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="session" target="policy">
-          <mxGeometry relative="1" x="0.134" as="geometry">
+        <mxCell id="e-session-policy" value="preToolUse / 許可・拒否" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.357143;entryX=0.5;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="session" target="policy">
+          <mxGeometry relative="1" x="0.237" as="geometry">
             <Array as="points">
               <mxPoint x="1425" y="1250" />
             </Array>
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="e-wizard-setup" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.270833;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="wizard" target="goalie">
-          <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
         <mxCell id="e-knowledge-wiki" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0;entryY=0.5;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="knowledge" target="wiki">

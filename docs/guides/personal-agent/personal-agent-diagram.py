@@ -14,14 +14,14 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-22T21:40:00+09:00"
+MODIFIED = "2026-12-23T07:11:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
 # 人の設定・操作が要る箱。右上の角に「手動」の印を付ける。
-MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "operator", "wizard"}
+MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "operator"}
 MANUAL_MARK = "手動"
-LEGEND = "＝人の設定・操作が必要。印なしはウィザード/自動"
+LEGEND = "＝人の設定・操作が必要"
 LEGEND_POS = (1780, 60)  # 凡例の印の左端と、行の中央
 
 GROUPS = {
@@ -41,7 +41,7 @@ FRAMES = {
 SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 200, "request": 200}
 WIDTHS = {"dagu-cycle": 265, "dagu-batch": 265, "exports": 320,
           "sync-data": 430, "config": 430, "jobs": 430, "run": 250, "batch": 250,
-          "job": 230, "policy": 240, "wizard": 260,
+          "job": 230, "policy": 240,
           "operator": 105, "obsidian-app": 250, "session": 230, "result": 265,
           "wiki-public": 148, "wiki-private": 170, **SMALL}
 
@@ -79,7 +79,6 @@ BOXES = {
     "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1870, 850, "storage"),
     "copilot": ("local", "GitHub Copilot 定期実行", "", 1950, 1000, "program"),
     "session": ("local", "Copilot 作業先", "", 1550, 1220, "program"),
-    "wizard": ("local", "初期設定ウィザード", "", 800, 1150, "program"),
     "knowledge": ("local", "ナレッジ系スキル", "", 125, 1220, "program"),
     "result": ("local", "成果物", "C:/work/artifacts", 1950, 1220, "storage"),
     "gitlab-box": ("gitlab", "Issue・MR・CI", "", 1550, 1485, "storage"),
@@ -119,8 +118,7 @@ EDGES = [
     ("e-copilot-job", "copilot", "job", "next / done", [(1950,1042),(1830,1042),(1830,917),(1780,917)], (1890,1022), False),
     ("e-copilot-session", "copilot", "session", "", [(2110,1084),(2110,1202),(1810,1202),(1810,1232),(1780,1232)], None, False),
     ("e-session-finish", "session", "job", "finish", [(1730,1220),(1730,934)], (1730,1000), False),
-    ("e-session-policy", "session", "policy", "hook", [(1550,1250),(1425,1250),(1425,1084)], (1453,1210), False),
-    ("e-wizard-setup", "wizard", "goalie", "", [(930,1150),(930,1105)], None, False),
+    ("e-session-policy", "session", "policy", "preToolUse / 許可・拒否", [(1550,1250),(1425,1250),(1425,1084)], (1280,1195), False),
     ("e-knowledge-wiki", "knowledge", "wiki", "", [(285,1220),(285,1197),(72,1197),(72,670),(110,670)], None, True),
     ("e-session-result", "session", "result", "", [(1780,1262),(1950,1262)], None, False),
     ("e-session-gitlab", "session", "gitlab-box", "", [(1665,1304),(1665,1485)], None, False),
