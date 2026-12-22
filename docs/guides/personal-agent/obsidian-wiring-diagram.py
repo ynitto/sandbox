@@ -55,7 +55,7 @@ BOXES = {
  'obsidian-app': ('local', 'Obsidian', '', 85, 254, 'program'),
  'today': ('vault', 'agent/today.md', '候補・承認・結果', 85, 445, 'storage'),
  'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
- 'inbox': ('vault', 'inbox/', '', 314, 680, 'storage'),
+ 'inbox': ('vault', 'inbox/', '情報インテーク', 314, 680, 'storage'),
  'raw': ('local', 'Teams・メール等の原文', '新着・過去資料', 314, 900, 'storage'),
  'wiki-public': ('wiki', 'public', '', 85, 1130, 'storage'),
  'wiki-private': ('wiki', 'private', '', 350, 1130, 'storage'),

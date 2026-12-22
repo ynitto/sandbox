@@ -64,7 +64,7 @@ BOXES = {
     "exports": ("local", "Teams・メール等の原文", "新着・過去資料", 105, 460, "storage"),
     "wiki-public": ("wiki", "public", "", 120, 650, "storage"),
     "wiki-private": ("wiki", "private", "", 280, 650, "storage"),
-    "intake-data": ("vault", "inbox/", "", 125, 740, "storage"),
+    "intake-data": ("vault", "inbox/", "情報インテーク", 125, 740, "storage"),
     "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・運用ノート", 125, 865, "storage"),
     "batch": ("goalie", "batch", "", 635, 530, "program"),
     "run": ("goalie", "run", "", 970, 530, "program"),

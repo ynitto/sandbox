@@ -71,7 +71,7 @@
         <mxCell id="wiki-private" value="&lt;b&gt;private&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="wiki">
           <mxGeometry x="170" y="40" width="170" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="intake-data" value="&lt;b&gt;inbox/&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
+        <mxCell id="intake-data" value="&lt;b&gt;inbox/&lt;/b&gt;&lt;br&gt;情報インテーク" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="40" y="175" width="320" height="84" as="geometry" />
         </mxCell>
         <mxCell id="today-note" value="&lt;b&gt;agent/today.md ほか&lt;/b&gt;&lt;br&gt;ホーム・承認・運用ノート" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
