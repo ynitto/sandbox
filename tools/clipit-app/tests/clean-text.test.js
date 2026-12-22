@@ -260,3 +260,26 @@ test("auto detects blank spaces without requiring other cleanup", () => {
     ["A\nB", "A\nB"],
   ]);
 });
+
+test("a link followed by punctuation, or with parentheses in its address, is still a link", () => {
+  check("plain", [
+    ["See [docs](https://a.com/x).", "See docs (https://a.com/x)."],
+    ["[a](https://a.com), [b](https://b.com/y); ok", "a (https://a.com), b (https://b.com/y); ok"],
+    ["[w](https://e.org/Foo_(bar)) です", "w (https://e.org/Foo_(bar)) です"],
+    ["[w](https://e.org/Foo_(bar)).", "w (https://e.org/Foo_(bar))."],
+    ["[https://a.com](https://a.com).", "https://a.com."],
+    ["**[x](https://a.com)**: y", "x (https://a.com): y"],
+    ["![図](https://a.com/i.png).", "図."],
+    // Symbols inside an address stay as they are.
+    ["https://a.com/a_b_c/*x*/d.", "https://a.com/a_b_c/*x*/d."],
+    ["(https://e.org/Foo_(bar))", "(https://e.org/Foo_(bar))"],
+  ]);
+  check("auto", [
+    ["**https://a.com/x**. *https://a.com/y*, z", "https://a.com/x. https://a.com/y, z"],
+    ["See [docs](https://a.com/a_b_c).", "See [docs](https://a.com/a_b_c)."],
+  ]);
+});
+
+test("a line break inside a table cell does not split the row in plain text", () => {
+  check("plain", [["| a | b |\n|---|---|\n| x<br>y | z |", "a\tb\nx y\tz"], ["x<br>y", "x\ny"]]);
+});

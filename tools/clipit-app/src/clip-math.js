@@ -197,15 +197,16 @@ function analyzeClipboardMath(text, requestedHeader) {
   }
 
   let rows;
-  try { rows = readTable(text); }
-  catch {
-    // One copied column also arrives as newline-delimited plain text.
-    const lines = trimmed.split(/\r\n|\r|\n/);
-    if (lines.length < 2 || !lines.every((line, i) => {
-      const value = line.trim();
-      return !value || missing.test(value) || decimal(value) || (i === 0 && !/[,\t{[\]]/.test(value));
-    })) return null;
+  // One copied column arrives as newline-delimited plain text. Read it first: a table would split "1,200" in two.
+  const lines = trimmed.split(/\r\n|\r|\n/);
+  if (lines.length >= 2 && lines.every((line, i) => {
+    const value = line.trim();
+    return !value || missing.test(value) || decimal(value) || (i === 0 && !/[,\t{[\]]/.test(value));
+  })) {
     rows = lines.map((line) => [line]);
+  } else {
+    try { rows = readTable(text); }
+    catch { return null; }
   }
   if (!rows.length || rows[0].length > 128 || rows.length * rows[0].length > 100_000) return null;
   const first = rows[0];
