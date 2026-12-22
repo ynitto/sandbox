@@ -206,3 +206,16 @@ test("transposed TSV retains the first row as a column, blank cells, and quoted 
   assert.throws(() => formatOutput("a,b\nc,d,e", "transpose-tsv"), /表/);
   assert.throws(() => formatOutput(Array(125_001).fill("a,b").join("\n"), "transpose-tsv"), /セル数/);
 });
+
+test("SQL IN list preserves text identifiers and quotes without guessing values", () => {
+  assert.ok(FORMATS.some(({ id }) => id === "sql-in-list"));
+  assert.equal(formatOutput("\uFEFF00123\r\nO'Brien\r\nNULL\r\n 日本語 \r\n", "sql-in-list"),
+    "('00123', 'O''Brien', 'NULL', ' 日本語 ')");
+  assert.equal(formatOutput("a\n\nb", "sql-in-list"), "('a', '', 'b')");
+  assert.equal(formatOutput("x'); DROP TABLE data; --", "sql-in-list"),
+    "('x''); DROP TABLE data; --')");
+  assert.equal(formatOutput("a,b", "sql-in-list"), "('a,b')");
+  for (const input of ["", "  \n", "a\tb", "a,b\nc,d", "a\\b", "a\x1bb", "a\0b", "x\n".repeat(5001)]) {
+    assert.throws(() => formatOutput(input, "sql-in-list"));
+  }
+});

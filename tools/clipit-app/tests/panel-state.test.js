@@ -702,6 +702,20 @@ for (const available of [true, false]) {
       assert.equal((await api.getState()).clips.find(({ id }) => id === selected.id).text, original);
     });
 
+    if (available) await t.test("SQL IN list format copies string literals and retains the source", async () => {
+      const original = "00123\r\nO'Brien\r\n";
+      const selected = await api.addText(original);
+      const { formats } = await api.listTools();
+      assert.ok(formats.some(({ id }) => id === "sql-in-list"));
+      const expected = "('00123', 'O''Brien')";
+      const output = await api.formatOutput(selected.text, "sql-in-list");
+      assert.equal(output, expected);
+      await api.copyOutput(output);
+      assert.equal(committedText, expected);
+      const { clips } = await api.getState();
+      assert.equal(clips.find(({ id }) => id === selected.id).text, original);
+    });
+
     if (available) await t.test("a copy can bring the panel forward or open its edit screen", async () => {
       const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
       const before = await api.getState();

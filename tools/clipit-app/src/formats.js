@@ -11,6 +11,7 @@ const FORMATS = Object.freeze([
   { id: "transpose-tsv", label: "行と列を入れ替え（TSV）" },
   { id: "header-tsv", label: "表の先頭行だけ（TSV）" },
   { id: "csv", label: "CSV" },
+  { id: "sql-in-list", label: "SQL IN リスト（1行1値）" },
   { id: "markdown-table", label: "Markdown表" },
   { id: "asciidoc-table", label: "AsciiDoc表" },
   { id: "markdown-code", label: "Markdownコードブロック" },
@@ -141,6 +142,20 @@ function jsonLines(text) {
   return values.map((value) => JSON.stringify(value)).join("\n") + "\n";
 }
 
+// Plain-text single-column values only. Keep identifiers as strings and never
+// infer numbers or NULL. Reject ambiguous tables and dialect-specific escapes.
+function sqlInList(text) {
+  const input = text.replace(/^\uFEFF/, "");
+  const lines = input.replace(/(?:\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/);
+  if (!lines.some((line) => line.trim())) throw new Error("1行に1つの値をコピーしてください。");
+  if (lines.length > 5000) throw new Error("値が多すぎます（最大5,000件）。");
+  if (markedTable(input) || delimitedRows(input, ",")?.length > 1 ||
+      lines.some((line) => /[\\\x00-\x1f\x7f]/.test(line))) {
+    throw new Error("SQL IN リストには、タブ・制御文字・バックスラッシュを含まない1列のテキストが必要です。");
+  }
+  return "(" + lines.map((line) => "'" + line.replaceAll("'", "''") + "'").join(", ") + ")";
+}
+
 function markdownCode(text) {
   if (!text.trim()) throw new Error("コードブロックにするテキストがありません。");
   // Only a line that could be a closing fence matters. Use the shorter safe marker.
@@ -164,6 +179,7 @@ function asciidocTable(rows) {
 function formatOutput(text, format, command) {
   if (typeof text !== "string" || text.includes("\0")) throw new Error("コピーできるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("変換するテキストが大きすぎます。");
+  if (format === "sql-in-list") return sqlInList(text);
   if (format === "markdown-code") return markdownCode(text);
   if (format === "markdown-collapsible-code") {
     return `<details>\n\n<summary>ログ・コード</summary>\n\n${markdownCode(text)}\n\n</details>`;
