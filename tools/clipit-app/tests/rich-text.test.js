@@ -97,6 +97,9 @@ test("HTML cells below a rowspan stay in their own columns", () => {
       "| a | b |  | c |\n| --- | --- | --- | --- |\n| d |  |  | e |"],
     ['<tr><td>a</td><td rowspan="3">b</td></tr><tr><td>c</td></tr><tr><td>d</td></tr>',
       "| a | b |\n| --- | --- |\n| c |  |\n| d |  |"],
+    // A row fully occupied by cells from above still counts as a row.
+    ['<tr><td rowspan="2">a</td><td rowspan="2">b</td></tr><tr></tr><tr><td>c</td><td>d</td></tr>',
+      "| a | b |\n| --- | --- |\n|  |  |\n| c | d |"],
     // A span ends with its row group; 0 means "to the end of the group".
     ['<thead><tr><th rowspan="9">x</th><th>y</th></tr></thead><tbody><tr><td rowspan="0">1</td><td>2</td></tr><tr><td>3</td></tr></tbody><tbody><tr><td>4</td><td>5</td></tr></tbody>',
       "| x | y |\n| --- | --- |\n| 1 | 2 |\n|  | 3 |\n| 4 | 5 |"],
