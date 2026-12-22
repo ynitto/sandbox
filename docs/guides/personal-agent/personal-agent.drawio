@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-22T20:04:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-22T20:10:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1630" math="0" shadow="0">
       <root>
@@ -26,7 +26,7 @@
         <mxCell id="vault" value="Obsidian Vault" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="local">
           <mxGeometry x="45" y="270" width="405" height="420" as="geometry" />
         </mxCell>
-        <mxCell id="wiki" value="llm-wiki/" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="vault">
+        <mxCell id="wiki" value="llm-wiki/" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="vault">
           <mxGeometry x="25" y="45" width="355" height="120" as="geometry" />
         </mxCell>
         <mxCell id="goalie" value="Goalie" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="local">
@@ -65,13 +65,13 @@
         <mxCell id="exports" value="&lt;b&gt;Teams・メール等の原文［手動］&lt;/b&gt;&lt;br&gt;新着・過去資料" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="65" y="165" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="wiki-public" value="&lt;b&gt;sources/&lt;/b&gt;&lt;br&gt;Public（社内共有）" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
+        <mxCell id="wiki-public" value="&lt;b&gt;public&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="wiki">
           <mxGeometry x="10" y="40" width="148" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="wiki-private" value="&lt;b&gt;private/sources/&lt;/b&gt;&lt;br&gt;Private（Git 除外）" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
+        <mxCell id="wiki-private" value="&lt;b&gt;private&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="wiki">
           <mxGeometry x="170" y="40" width="170" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="intake-data" value="&lt;b&gt;inbox/&lt;/b&gt;&lt;br&gt;全件 Git 除外" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
+        <mxCell id="intake-data" value="&lt;b&gt;inbox/&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="40" y="175" width="320" height="84" as="geometry" />
         </mxCell>
         <mxCell id="today-note" value="&lt;b&gt;agent/today.md ほか&lt;/b&gt;&lt;br&gt;ホーム・承認・運用ノート" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">

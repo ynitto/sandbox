@@ -25,14 +25,14 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1250
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-22T20:04:00+09:00'
+MODIFIED = '2026-12-22T20:10:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
  'local': ('ローカルPC', (25, 75, 1760, 1148), '#f7fbf8', '#7ac79a'),
  'connectors': ('ローカルPC（連携）', (1810, 368, 380, 600), '#f7fbf8', '#7ac79a'),
  'vault': ('Vault', (45, 392, 498, 399), '#fffaf2', '#cc9a5a'),
- 'wiki': ('llm-wiki/', (56, 1085, 560, 110), '#fffaf2', '#cc9a5a'),
+ 'wiki': ('llm-wiki/', (56, 1085, 560, 110), STORAGE, '#cc7923'),
  'goalie': ('Goalie', (620, 230, 1090, 825), '#edf5ff', '#5384bf'),
  'hub': ('ハブ', (1020, 1090, 700, 100), '#fffaf2', '#cc9a5a'),
 }
@@ -55,10 +55,10 @@ BOXES = {
  'obsidian-app': ('local', 'Obsidian', '', 85, 254, 'program'),
  'today': ('vault', 'agent/today.md', '候補・承認・結果', 85, 445, 'storage'),
  'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
- 'inbox': ('vault', 'inbox/', 'Git 除外', 314, 680, 'storage'),
+ 'inbox': ('vault', 'inbox/', '', 314, 680, 'storage'),
  'raw': ('local', 'Teams・メール等の原文', '新着・過去資料', 314, 900, 'storage'),
- 'wiki-public': ('wiki', 'sources/', 'Public（社内共有）', 85, 1130, 'storage'),
- 'wiki-private': ('wiki', 'private/sources/', 'Private（Git 除外）', 350, 1130, 'storage'),
+ 'wiki-public': ('wiki', 'public', '', 85, 1130, 'storage'),
+ 'wiki-private': ('wiki', 'private', '', 350, 1130, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
  'dagu-batch': ('local', 'Dagu: agent-batch', '', 650, 1105, 'program'),
  'run': ('goalie', 'run', '', 1075, 284, 'program'),
@@ -239,6 +239,8 @@ box_font = {}
 for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     bw, bh = box_size(bid)
     fill = AUTONOMOUS_FILL if bid in AUTONOMOUS else {"program": PROGRAM, "storage": STORAGE}.get(kind, PERSON)
+    if bid in {"wiki-public", "wiki-private"}:
+        fill = "#fffaf2"
     d.rounded_rectangle((x, y, x + bw, y + bh), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
     lines = [line1] + (line2.split("\n") if line2 else [])
@@ -340,6 +342,8 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
         style = f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize={font_size};spacing=7;"
     else:
         style = f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize={font_size};spacing=7;"
+    if bid in {"wiki-public", "wiki-private"}:
+        style = style.replace("fillColor=#fff0db", "fillColor=#fffaf2")
     if bid in AUTONOMOUS:
         style = style.replace("fillColor=#e5f0ff", "fillColor=#a9c8f5") + "strokeWidth=3;"
     value = escape((f"<b>{line1}</b>" + (f"<br>{line2}" if line2 else "")).replace("\n", "<br>"))

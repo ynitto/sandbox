@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-22T20:04:00+09:00"
+MODIFIED = "2026-12-22T20:10:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -62,9 +62,9 @@ BOXES = {
     "change-watch": ("local", "change-watch", "", 1500, 350, "program"),
     "sync-data": ("sync", "inbox / proposal-inbox / outbox", "依頼・採否・結果", 1870, 375, "storage"),
     "exports": ("local", "Teams・メール等の原文", "新着・過去資料", 105, 460, "storage"),
-    "wiki-public": ("wiki", "sources/", "Public（社内共有）", 120, 650, "storage"),
-    "wiki-private": ("wiki", "private/sources/", "Private（Git 除外）", 280, 650, "storage"),
-    "intake-data": ("vault", "inbox/", "全件 Git 除外", 125, 740, "storage"),
+    "wiki-public": ("wiki", "public", "", 120, 650, "storage"),
+    "wiki-private": ("wiki", "private", "", 280, 650, "storage"),
+    "intake-data": ("vault", "inbox/", "", 125, 740, "storage"),
     "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・運用ノート", 125, 865, "storage"),
     "batch": ("goalie", "batch", "", 635, 530, "program"),
     "run": ("goalie", "run", "", 970, 530, "program"),
@@ -270,13 +270,16 @@ d.text((210, 55), "茶：データ", font=font(22), fill="#a66b2b")
 for label, (x, y, w, h), fill, outline in GROUPS.values():
     d.rounded_rectangle((x, y, x + w, y + h), radius=24, fill=fill, outline=outline, width=3)
     d.text((x + 24, y + 14), label, font=font(27, True), fill="#333333")
-for label, (x, y, w, h) in FRAMES.values():
-    d.rounded_rectangle((x, y, x + w, y + h), radius=16, fill="white", outline="#b9a78c", width=2)
+for fid, (label, (x, y, w, h)) in FRAMES.items():
+    d.rounded_rectangle((x, y, x + w, y + h), radius=16, fill=STORAGE if fid == "wiki" else "white",
+                        outline="#cc7923" if fid == "wiki" else "#b9a78c", width=2)
     d.text((x + 18, y + 6), label, font=font(22, True), fill="#6b3b13")
 
 box_font = {}
 for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     fill = "#f2f7fe" if bid in SMALL else AUTONOMOUS_FILL if bid in AUTONOMOUS else PROGRAM if kind == "program" else STORAGE
+    if bid in {"wiki-public", "wiki-private"}:
+        fill = "#fffaf2"
     bw, bh = width(bid), height(bid)
     d.rounded_rectangle((x, y, x + bw, y + bh), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
@@ -355,9 +358,11 @@ for gid, (label, (x, y, w, h), fill, _) in GROUPS.items():
     ]
 for fid, (label, (x, y, w, h)) in FRAMES.items():
     parent = "vault" if fid == "wiki" else "local"
+    frame_fill = STORAGE if fid == "wiki" else "#ffffff"
+    frame_stroke = "#cc7923" if fid == "wiki" else "#b9a78c"
     gx, gy = (FRAMES[parent] if parent in FRAMES else GROUPS[parent])[1][:2]
     lines += [
-        f'        <mxCell id="{fid}" value="{escape(label)}" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor=#ffffff;strokeColor=#b9a78c;fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="{parent}">',
+        f'        <mxCell id="{fid}" value="{escape(label)}" style="rounded=1;absoluteArcSize=1;arcSize=24;html=1;fillColor={frame_fill};strokeColor={frame_stroke};fontColor=#6b3b13;fontStyle=1;fontSize=15;align=left;verticalAlign=top;spacingLeft=12;spacingTop=4;" vertex="1" parent="{parent}">',
         f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{w}" height="{h}" as="geometry" />',
         '        </mxCell>',
     ]
@@ -368,6 +373,8 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
         style = f"rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize={font_size};spacing=7;"
     else:
         style = f"rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize={font_size};spacing=7;"
+    if bid in {"wiki-public", "wiki-private"}:
+        style = style.replace("fillColor=#fff0db", "fillColor=#fffaf2")
     if bid in AUTONOMOUS:
         style = style.replace("fillColor=#e5f0ff", "fillColor=#a9c8f5") + "strokeWidth=3;"
     if bid in SMALL:
