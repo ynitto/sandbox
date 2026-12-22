@@ -201,12 +201,8 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="b-today" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.865385;exitY=0;entryX=0.714286;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="today-cmd">
+        <mxCell id="r-today" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.614286;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="vault-export" target="today-cmd">
           <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="1130" y="804" />
-              <mxPoint x="2310" y="804" />
-            </Array>
           </mxGeometry>
         </mxCell>
         <mxCell id="t-note" value="確認・OK・取り消し" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.75;entryX=0.771429;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="today" target="today-cmd">

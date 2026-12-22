@@ -5,12 +5,12 @@
   - 実行の記録（ハブの .goalie/schedule.json。段ごとの状態・開始・終了・最後の成功・連続失敗）
   - 段ごとの結果の 1 行（成功・対象なし・再試行・失敗）
 
-毎分の段は固定の順で呼ぶ: vault import → proposals → cycle → jobs → vault export。
+毎分の段は固定の順で呼ぶ: vault import → proposals → cycle → jobs → vault export → today sync（有効時）。
 遅い段（intake・harvest など、バッチの段）は run では動かさない。別の DAG（agent-batch）が毎分呼ぶ
 goalie batch が、番を決めて 1 回に 1 件だけ動かす（記録はハブの .goalie/batch.json、書くのは batch だけ）。
 番の決め方は decide() 1 つに閉じ込める。当面は設定の固定の規則で、将来はこの関数だけを差し替えて動的にする。
-Vault の運用ノートに書くのは vault 段だけ。ハブの段は台帳・受け箱・同期フォルダにだけ書き、
-vault export がその回の最後にノートへ反映する。export の後に来た結果は次の回に出る。
+Vault の運用ノートは vault 段、今日の管理欄は today sync が書く。ほかの段は台帳・受け箱・同期フォルダにだけ書く。
+vault export と today sync がその回の結果をノートへ反映する。
 
 どれかの段が失敗しても、後ろの段は呼ぶ（いまの DAG のステップを独立に動かしていたのと同じ）。
 """
@@ -119,7 +119,7 @@ def merged(args, config: dict) -> dict:
                 settle_sec=pick(args.settle_sec, "settle_sec"))
 
 
-def stage_table(hub: Path, args, g) -> list[tuple[str, list[list[str]] | None, str]]:
+def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[str]] | None, str]]:
     """毎分の段。(名前, 呼ぶコマンドの並び（None なら対象なし）, 対象なしの理由)。"""
     d = str(hub)
     args = argparse.Namespace(**args) if isinstance(args, dict) else args
@@ -140,7 +140,7 @@ def stage_table(hub: Path, args, g) -> list[tuple[str, list[list[str]] | None, s
     if args.outbox:
         jobs.append(["job", "detect-stuck", "--dir", d, "--outbox", args.outbox,
                      "--threshold-sec", str(args.stuck_threshold_sec)])
-    return [
+    table = [
         ("vault-import", [["vault", "import", "--dir", d, *settle]] if vault else None,
          "Obsidian を使っていない"),
         ("proposals", proposals or None, "提案の同期を使っていない"),
@@ -149,6 +149,10 @@ def stage_table(hub: Path, args, g) -> list[tuple[str, list[list[str]] | None, s
         ("vault-export", [["vault", "export", "--dir", d, *settle]] if vault else None,
          "Obsidian を使っていない"),
     ]
+    today = (config or {}).get("today_pilot")
+    if isinstance(today, dict) and today.get("enabled") is True and today.get("private_hub") is True:
+        table.append(("today", [["today", "--dir", d, "sync"]], ""))
+    return table
 
 
 def run(hub: Path, args, g) -> int:
@@ -159,7 +163,7 @@ def run(hub: Path, args, g) -> int:
         return 2
     data = load(hub)
     failed = False
-    for name, commands, reason in stage_table(hub, merged(args, config), g):
+    for name, commands, reason in stage_table(hub, merged(args, config), g, config):
         started = now_iso()
         clock = time.monotonic()
         if commands is None:
@@ -234,10 +238,6 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         days = cleanup.get("days") if type(cleanup.get("days")) is int and cleanup["days"] > 0 else 30
         specs.append(("intake_cleanup", "intake_cleanup", [["intake_cleanup", "--dir", d, "run", "--days", str(days)]],
                       rules.get("intake_cleanup") or {"at": "03:00", "grace_hours": 12}))
-    today = config.get("today_pilot")
-    if isinstance(today, dict) and today.get("enabled") is True and today.get("private_hub") is True:
-        sync = ["goalie", "today", "--dir", d, "sync"]
-        specs.append(("today_pilot", "today_pilot", [sync], rules.get("today_pilot") or {"every_min": 15}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:

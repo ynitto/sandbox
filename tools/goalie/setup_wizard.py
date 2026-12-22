@@ -1662,7 +1662,7 @@ class Wizard:
         if self.today == "off":
             self.note(f"「今日」は使いません。使うときは確認画面の {item('today')} で 1 を選びます。")
             return
-        self.note("「今日」を使います。agent-batch の goalie today sync が Vault の agent/today.md と依頼を同期します。実機確認はこれからです。")
+        self.note("「今日」を使います。agent-cycle の goalie today sync が毎分 Vault の agent/today.md と依頼を同期します。候補作成は既定15分間隔です。実機確認はこれからです。")
         self.note("Copilot への自動受け渡しは別設定です。送ってよい取得元と Copilot の実行先を確認してから、"
                   "today_pilot.sources を絞り、today_pilot.copilot_dispatch を true にしてください。")
         self.note("元の会話を確認したら、Meta Bind が有効なノートで確認を記録してから OK を押します。取り消しもノートでできます。送信・コミットは本人のみです。")

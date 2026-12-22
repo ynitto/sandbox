@@ -221,11 +221,12 @@
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-batch-today" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.839286;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="today-sync">
+        <mxCell id="e-export-today" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#4c607a;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="vault-export" target="today-sync">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
-              <mxPoint x="1385" y="760" />
-              <mxPoint x="1509" y="760" />
+              <mxPoint x="920" y="1024" />
+              <mxPoint x="920" y="793" />
+              <mxPoint x="1509" y="793" />
             </Array>
           </mxGeometry>
         </mxCell>

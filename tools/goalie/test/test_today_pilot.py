@@ -180,9 +180,9 @@ class TodayPilot(unittest.TestCase):
         self.assertFalse(restart.state().jobs())
         self.assertEqual(restart.prepare()["state"], "no_new_items")
 
-    def test_batch_cli_projects_without_model_and_does_not_rewrite_unchanged_note(self):
+    def test_run_cli_projects_without_model_and_does_not_rewrite_unchanged_note(self):
         self.post(url="https://teams.example/msg/17")
-        argv = [sys.executable, str(GOALIE / "goalie.py"), "batch", "--dir", str(self.hub)]
+        argv = [sys.executable, str(GOALIE / "goalie.py"), "run", "--dir", str(self.hub)]
         proc = subprocess.run(argv, capture_output=True, encoding="utf-8",
                               env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -384,9 +384,8 @@ class TodayPilot(unittest.TestCase):
         edited = self.note.read_text(encoding="utf-8")
         self.assertTrue(edited.startswith("# 利用者のノート\n"))
         self.assertIn(tp.SECTION, edited)
-        specs = stages.slow_stages(self.hub, self.config)
-        self.assertEqual([spec[0] for spec in specs], ["today_pilot"])
-        self.assertEqual(stages.call(specs[0][2][0], goalie), 0)
+        self.assertEqual(stages.slow_stages(self.hub, self.config), [])
+        self.assertEqual(goalie.main(["run", "--dir", str(self.hub)]), 0)
 
     # ---- sync: 受け箱（.copilot-jobs）との自動受け渡し
 
@@ -1032,9 +1031,57 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
         self.assertFalse(self.waiting())
 
+    def test_default_minute_loop_accepts_two_clicks_and_next_copilot_poll(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        def tick(minute):
+            with patch.object(tp, "utcnow", return_value=NOW + timedelta(minutes=minute)):
+                self.assertEqual(goalie.main(["run", "--dir", str(self.hub)]), 0)
+        tick(0)
+        ref, version = row["candidate_id"], row["version"]
+        self.add_note_control(f'today_check_{ref[6:]}: "{version}:{int(NOW.timestamp())}:open"')
+        tick(1)
+        self.assertIn("OK（表示した案を依頼）", self.note.read_text(encoding="utf-8"))
+        self.assertFalse(self.p.state().jobs())
+        self.add_note_control(f'today_ok_{ref[6:]}: "{version}"')
+        tick(2)
+        [job] = self.p.state().jobs()
+        self.assertEqual(job.prompt, row["prompt"])
+        [box_id] = self.waiting()
+        poll = NOW + timedelta(minutes=17)
+        self.assertEqual(runner.claim_next(runner.box_of(self.hub), wall=poll.timestamp), box_id)
+
+    def test_fast_sync_does_not_increase_candidate_request_frequency(self):
+        self.post()
+        first = self.p.sync(project=True)
+        [box_id] = self.waiting()
+        self.respond(box_id, self.proposals())
+        self.assertEqual(tp.Pilot(self.hub, NOW + timedelta(minutes=1)).sync(project=True)["candidates"]["state"], "collected")
+        self.post("new item", ref="new")
+        for minute in (2, 3, 14):
+            self.assertEqual(tp.Pilot(self.hub, NOW + timedelta(minutes=minute)).sync(project=True)["candidates"]["state"], "not_due")
+            self.assertFalse(self.waiting())
+        report = tp.Pilot(self.hub, NOW + timedelta(minutes=15)).sync(project=True)
+        self.assertEqual(report["candidates"]["state"], "submitted")
+        self.assertEqual(len(self.waiting()), 1)
+
+    def test_fast_sync_respects_previous_candidate_schedule(self):
+        self.config["schedule"] = {"today_pilot": {"every_min": 30}}
+        tp.write_json(self.conf, self.config)
+        stages.save(self.hub, {"stages": {"today_pilot": {"ended_at": NOW.isoformat()}}}, stages.BATCH)
+        self.post()
+        self.assertEqual(tp.Pilot(self.hub, NOW + timedelta(minutes=15)).sync(project=True)["candidates"]["state"], "not_due")
+        self.assertFalse(self.waiting())
+        self.assertEqual(tp.Pilot(self.hub, NOW + timedelta(minutes=30)).sync(project=True)["candidates"]["state"], "submitted")
+
     def test_stage_uses_single_sync_command(self):
         def commands():
-            return [argv[-1] for spec in stages.slow_stages(self.hub, self.config) for argv in spec[2]]
+            flags = stages.merged(stages.argparse.Namespace(outbox=None, proposal_inbox=None, ledger=None,
+                                    artifact_root=None, stuck_threshold_sec=None, settle_sec=None), self.config)
+            table = stages.stage_table(self.hub, flags, goalie, self.config)
+            self.assertFalse(any(spec[0] == "today_pilot" for spec in stages.slow_stages(self.hub, self.config)))
+            return [argv[-1] for name, commands, _ in table if name == "today" for argv in commands]
         self.assertEqual(commands(), ["sync"])
         self.config["today_pilot"]["write_vault"] = False
         self.assertEqual(commands(), ["sync"])

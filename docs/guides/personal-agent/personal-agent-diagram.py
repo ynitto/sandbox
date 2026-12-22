@@ -116,7 +116,7 @@ EDGES = [
     ("e-job-export", "job-sync", "vault-export", "", [(785,980),(785,1001)], None, False),
     ("e-batch-intake", "batch", "intake", "", [(1195,709),(1195,760),(1071,760),(1071,817)], None, False),
     ("e-batch-harvest", "batch", "harvest", "", [(1290,709),(1290,817)], None, False),
-    ("e-batch-today", "batch", "today-sync", "", [(1385,709),(1385,760),(1509,760),(1509,817)], None, False),
+    ("e-export-today", "vault-export", "today-sync", "", [(910,1024),(920,1024),(920,793),(1509,793),(1509,817)], None, False),
     ("e-intake-inbox", "intake", "intake-data", "共通形式", [(985,845),(948,845),(948,920),(445,920)], (530,933), False),
     ("e-inbox-feed", "intake-data", "vault-import", "", [(445,905),(574,905),(574,769),(660,769)], None, False),
     ("e-vault-import", "agent-notes", "vault-import", "読む", [(445,672),(630,672),(630,756),(660,756)], (530,651), False),

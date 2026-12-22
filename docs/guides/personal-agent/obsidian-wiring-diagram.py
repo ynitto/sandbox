@@ -115,7 +115,7 @@ EDGES = [
  ('v-vault','vault-stage','today','file','ノート・操作',[(680,741),(490,741)],(593,741),True),
  ('b-intake','batch','intake','call','',[(1200,910),(1250,910)],None,False),
  ('b-harvest','batch','harvest','call','',[(1170,860),(1170,817),(1780,817),(1780,875)],None,False),
- ('b-today','batch','today-cmd','call','',[(1130,860),(1130,804),(2310,804),(2310,875)],None,False),
+ ('r-today','vault-export','today-cmd','call','',[(2275,777),(2275,875)],None,False),
  ('t-note','today','today-cmd','file','確認・OK・取り消し',[(490,785),(520,785),(520,1760),(2505,1760),(2505,971),(2330,971),(2330,947)],(1220,1760),True),
  ('request-shared','today-cmd','request-check','call','共通処理',[(2410,893),(2495,893),(2495,665),(1550,665),(1550,645)],(1580,665),False),
  ('t-ledger','today-cmd','today-ledger','file','承認済みの版',[(2380,947),(2485,947),(2485,1593),(2380,1593)],(2485,1460),True),

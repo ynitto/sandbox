@@ -510,12 +510,12 @@ class Pilot:
         self.cfg = self._config()
         snapshot = self._open_note() if project and self.cfg.get("write_vault") is True else None
         requests = self._apply_note_actions(snapshot) if snapshot else {}
-        result = self._exchange()
+        result = self._exchange(scheduled=project)
         if snapshot:
             result["vault"] = self._render_note(snapshot, requests)
         return result
 
-    def _exchange(self):
+    def _exchange(self, *, scheduled=False):
         if not self._intake_ready():
             waiting = {"state": "intake_unavailable"}
             return {"candidates": waiting, "source_check": waiting, "jobs": [], "failed": []}
@@ -525,7 +525,7 @@ class Pilot:
         for folder in (*runner.STATES, "tmp"):
             reject_link(self.box / folder)
         ledger = self._ledger()
-        handed = self._sync_candidates(ledger)
+        handed = self._sync_candidates(ledger, scheduled=scheduled)
         checked = self._verify_sources()
         jobs = self._sync_jobs(ledger)
         return {"candidates": handed, "source_check": checked, "jobs": jobs,
@@ -595,9 +595,36 @@ class Pilot:
             return "failed", str(error)
         return parsed and (parsed[0], ENGINE_TRAILER.sub("", parsed[1]).strip())
 
-    def _sync_candidates(self, ledger):
+    def _candidate_due(self, ledger):
+        """Throttle new model requests, not the local UI or existing job exchange."""
+        config = stages.read_config(self.hub)
+        rules = config.get("schedule") or {}
+        rule = rules.get("today_pilot") or {"every_min": 15}
+        limits = {**stages.DEFAULT_LIMITS, **{k: v for k, v in rules.items()
+                                              if k in stages.DEFAULT_LIMITS}}
+        row = ledger.get("candidate_schedule")
+        if row is None:
+            # Keep the last existing batch schedule when upgrading to the fast loop.
+            old = stages.load(self.hub, stages.BATCH)["stages"].get("today_pilot", {})
+            row = dict(old)
+        now = self.now.astimezone()
+        due, slot, next_at, reason = stages.decide(rule, row, now, limits)
+        if not due:
+            return False
+        stamp = now.isoformat()
+        # Reserve the slot before creating a job, including failed/empty attempts.
+        # Daily rules get one check per day, not a tight retry loop.
+        ledger["candidate_schedule"] = {**row, "started_at": stamp, "ended_at": stamp,
+                                         "last_success_slot": slot, "next_at": next_at,
+                                         "next_reason": reason}
+        write_json(self.dispatch, ledger)
+        return True
+
+    def _sync_candidates(self, ledger, *, scheduled=False):
         if self.cfg.get("prepare_candidates") is not True:
             return {"state": "candidate_preparation_off"}
+        if scheduled and not self.pending.exists() and not self._candidate_due(ledger):
+            return {"state": "not_due"}
         prepared = self._prepare()
         data = read_json(self.pending)
         if not data:
