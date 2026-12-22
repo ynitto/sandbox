@@ -362,5 +362,3 @@ def parse_controls(header):
                 raise ValueError("duplicate candidate control")
             values[ref] = match[2]
     return values
-
-

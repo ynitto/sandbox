@@ -19,7 +19,7 @@ MODIFIED = "2026-12-22T07:17:00+09:00"
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
 # 人の設定・操作が要る箱。右上の角に「手動」の印を付ける。
-MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "operator"}
+MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "operator", "wizard"}
 MANUAL_MARK = "手動"
 LEGEND = "＝人の設定・操作が必要。印なしはウィザード/自動"
 LEGEND_POS = (1780, 60)  # 凡例の印の左端と、行の中央
@@ -32,22 +32,17 @@ GROUPS = {
 
 # 同じ親フォルダの箱を囲む細い枠（すべてローカルPCの中）。箱の名前は枠からの相対パス。
 FRAMES = {
-    "sync": ("同期フォルダ（Power Automate の往復）", (1594, 318, 766, 165)),
+    "sync": ("同期フォルダ", (1710, 318, 650, 165)),
     "vault": ("Obsidian Vault", (87, 570, 413, 704)),
     "goalie": ("Goalie", (610, 550, 1040, 697)),
     "hub": ("ハブ C:/work/hub", (1740, 565, 589, 567)),
 }
 
-SMALL = {
-    "vault-import": 250, "proposals": 250, "cycle": 250,
-    "job-sync": 250, "vault-export": 250,
-    "intake": 172, "harvest": 172, "today-sync": 172, "request": 172, "proposal": 172,
-}
-
+# Each command family has exactly one box. Operations are not separate nodes.
+SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 200, "request": 200}
 WIDTHS = {"dagu-cycle": 278, "dagu-batch": 278, "exports": 380,
-          "sync-inbox": 220, "sync-proposal": 220, "sync-outbox": 220,
-          "config": 480, "ledger": 480, "jobs": 480, "today-ledger": 480,
-          "run": 280, "batch": 280, "operator": 105, "job": 280, **SMALL}
+          "sync-data": 560, "config": 480, "jobs": 480, "today-ledger": 480,
+          "run": 280, "batch": 280, "job": 280, "goal": 280, "system": 280, "policy": 280, "wizard": 280, "operator": 105, "artifacts": 210, **SMALL}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
@@ -59,87 +54,81 @@ BOXES = {
     "teams": ("ms365", "Teams", "通知・クイック承認", 900, 145, "program"),
     "automate": ("ms365", "Power Automate", "許可済みの受付・通知", 1350, 145, "program"),
     "sharepoint": ("ms365", "SharePoint", "同期ライブラリ", 1818, 145, "storage"),
-    "obsidian-app": ("local", "Obsidianアプリ", "読む・採否・依頼文を確認してOK", 125, 375, "program"),
-    "change-watch": ("local", "change-watch", "", 955, 375, "program"),
+    "obsidian-app": ("local", "Obsidianアプリ", "", 125, 375, "program"),
+    "operator": ("local", "本人", "", 490, 375, "program"),
     "dagu-cycle": ("local", "Dagu: agent-cycle", "", 630, 375, "program"),
-    "dagu-batch": ("local", "Dagu: agent-batch", "", 1285, 375, "program"),
-    "sync-inbox": ("local", "inbox/", "依頼JSON", 1612, 375, "storage"),
-    "sync-proposal": ("local", "proposal-inbox/", "判定JSON", 1868, 375, "storage"),
-    "sync-outbox": ("local", "outbox/", "結果JSON", 2124, 375, "storage"),
-    "agent-notes": ("vault", "agent/", "フィード・提案・依頼・相談", 125, 640, "storage"),
-    "intake-data": ("vault", "inbox/", "情報インテークの設定先", 125, 890, "storage"),
-    "today-note": ("vault", "agent/today.md", "ホーム・候補・OK・結果", 125, 1040, "storage"),
-    "wiki": ("vault", "llm-wiki/", "許可済みの原文・ナレッジ", 125, 1160, "storage"),
+    "dagu-batch": ("local", "Dagu: agent-batch", "", 985, 375, "program"),
+    "change-watch": ("local", "change-watch", "", 1325, 375, "program"),
+    "sync-data": ("sync", "inbox / proposal-inbox / outbox", "依頼・判定・結果JSON", 1760, 375, "storage"),
+    "today-note": ("vault", "agent/today.md", "ホーム・候補・OK・結果", 125, 640, "storage"),
+    "agent-notes": ("vault", "agent/", "フィード・提案・依頼・相談", 125, 765, "storage"),
+    "intake-data": ("vault", "inbox/", "情報インテーク", 125, 890, "storage"),
+    "wiki": ("vault", "llm-wiki/", "許可済み原文・ナレッジ", 125, 1110, "storage"),
     "run": ("goalie", "run", "", 645, 625, "program"),
-    "vault-import": ("goalie", "vault import", "", 660, 733, "program"),
-    "proposals": ("goalie", "proposal 入出力", "", 660, 800, "program"),
-    "cycle": ("goalie", "work cycle", "", 660, 867, "program"),
-    "job-sync": ("goalie", "job route-sync・結果回収", "", 660, 934, "program"),
-    "vault-export": ("goalie", "vault export", "", 660, 1001, "program"),
-    "batch": ("goalie", "batch", "", 1150, 625, "program"),
-    "intake": ("goalie", "intake", "", 985, 817, "program"),
-    "harvest": ("goalie", "intake harvest", "", 1204, 817, "program"),
-    "today-sync": ("goalie", "vault today-sync", "", 1423, 817, "program"),
-    "proposal": ("goalie", "proposal", "", 1204, 924, "program"),
-    "request": ("goalie", "request", "", 1423, 924, "program"),
-    "job": ("goalie", "job / runner.py", "", 1325, 1040, "program"),
-    "config": ("hub", ".goalie/config/goalie.json", "設定と実行タイミング", 1790, 640, "storage"),
-    "ledger": ("hub", ".goalie/", "フィード・採否・処理の記録", 1790, 775, "storage"),
+    "batch": ("goalie", "batch", "", 985, 625, "program"),
+    "job": ("goalie", "job", "", 1325, 625, "program"),
+    "vault-cmd": ("goalie", "vault", "", 645, 820, "program"),
+    "proposal": ("goalie", "proposal", "", 880, 820, "program"),
+    "work": ("goalie", "work", "", 1115, 820, "program"),
+    "intake": ("goalie", "intake", "", 1350, 820, "program"),
+    "request": ("goalie", "request", "", 880, 980, "program"),
+    "goal": ("goalie", "goal", "", 645, 1160, "program"),
+    "system": ("goalie", "system", "", 985, 1160, "program"),
+    "policy": ("goalie", "policy", "", 1325, 1160, "program"),
+    "wizard": ("local", "初期設定ウィザード", "", 985, 1330, "program"),
+    "config": ("hub", ".goalie/", "設定・仕事・採否・処理の記録", 1790, 640, "storage"),
     "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1790, 890, "storage"),
-    "today-ledger": ("hub", ".goalie/today-pilot/", "承認した版と作業の記録", 1790, 1020, "storage"),
+    "today-ledger": ("hub", ".goalie/today-pilot/", "承認した版・依頼の記録", 1790, 1020, "storage"),
     "copilot": ("local", "GitHub Copilot 定期実行", "", 1790, 1185, "program"),
     "session": ("local", "Copilot 作業先", "", 1325, 1330, "program"),
-    "artifacts": ("local", "成果物フォルダ", "C:/work/artifacts", 2030, 1185, "storage"),
-    "exports": ("local", "Teams・メールの書き出し", "許可済みの生データ（読むだけ）", 105, 1330, "storage"),
-    "operator": ("local", "本人", "", 490, 375, "program"),
+    "artifacts": ("local", "成果物", "C:/work/artifacts", 2140, 1185, "storage"),
+    "exports": ("local", "Teams・メールの書き出し", "許可済み生データ", 105, 1330, "storage"),
     "knowledge": ("local", "ナレッジ系スキル", "検索・記録", 645, 1330, "program"),
     "gitlab-box": ("gitlab", "Issue・MR・CI", "開発成果（別経路）", 1790, 1535, "storage"),
 }
-# 右側の成果物ボックスは Copilot 実行ボックスと分ける。
-BOXES["artifacts"] = ("local", "成果物", "C:/work/artifacts", 2140, 1185, "storage")
-WIDTHS["artifacts"] = 210
-
-# 矢印は主経路だけ。内部の呼び分けは箱の下の帯で読む。
+# Calls are directed arrows; files/data are links. Keep actual runtime entry points.
 EDGES = [
     ("e-teams-automate", "teams", "automate", "通知・承認", [(1220,187),(1350,187)], (1285,161), True),
     ("e-automate-sharepoint", "automate", "sharepoint", "依頼・結果", [(1670,187),(1818,187)], (1744,161), True),
     ("e-sharepoint-sync", "sharepoint", "sync", "同期", [(1978,229),(1978,318)], (1978,272), True),
-    ("e-app-vault", "obsidian-app", "vault", "閲覧・判定", [(285,459),(285,570)], (285,514), True),
-    ("e-dagu-receive", "dagu-cycle", "change-watch", "", [(908,417),(955,417)], None, False),
-    ("e-inbox-receive", "sync-inbox", "change-watch", "", [(1722,375),(1722,356),(1115,356),(1115,375)], None, False),
-    ("e-dagu-run", "dagu-cycle", "run", "", [(785,459),(785,625)], None, False),
-    ("e-change-watch-job", "change-watch", "job", "job run", [(962,459),(962,1017),(1465,1017),(1465,1040)], (1100,1017), False),
-    ("e-dagu-batch", "dagu-batch", "batch", "", [(1305,459),(1305,625)], None, False),
-    ("e-run-import", "run", "vault-import", "", [(785,709),(785,733)], None, False),
-    ("e-import-proposals", "vault-import", "proposals", "", [(785,779),(785,800)], None, False),
-    ("e-proposals-cycle", "proposals", "cycle", "", [(785,846),(785,867)], None, False),
-    ("e-cycle-job", "cycle", "job-sync", "", [(785,913),(785,934)], None, False),
-    ("e-job-export", "job-sync", "vault-export", "", [(785,980),(785,1001)], None, False),
-    ("e-batch-intake", "batch", "intake", "", [(1195,709),(1195,760),(1071,760),(1071,817)], None, False),
-    ("e-batch-harvest", "batch", "harvest", "", [(1290,709),(1290,817)], None, False),
-    ("e-export-today", "vault-export", "today-sync", "", [(910,1024),(920,1024),(920,793),(1509,793),(1509,817)], None, False),
-    ("e-raw-intake", "exports", "intake", "", [(485,1350),(490,1350),(490,1280),(470,1280),(470,857),(985,857)], None, False),
-    ("e-intake-inbox", "intake", "intake-data", "共通形式", [(985,845),(948,845),(948,920),(445,920)], (530,933), False),
-    ("e-inbox-feed", "intake-data", "vault-import", "", [(445,905),(574,905),(574,769),(660,769)], None, False),
-    ("e-vault-import", "agent-notes", "vault-import", "読む", [(445,672),(630,672),(630,756),(660,756)], (530,651), False),
-    ("e-vault-export", "vault-export", "agent-notes", "書く", [(660,1024),(602,1024),(602,698),(445,698)], (547,698), False),
     ("e-operator-app", "operator", "obsidian-app", "", [(490,417),(445,417)], None, False),
-    ("e-app-today", "obsidian-app", "today-note", "", [(125,417),(65,417),(65,1082),(125,1082)], None, False),
-    ("e-today-proposal", "today-sync", "proposal", "", [(1450,863),(1450,904),(1290,904),(1290,924)], None, False),
-    ("e-today-request", "today-sync", "request", "共通処理", [(1555,863),(1555,924)], (1615,893), False),
-    ("e-home-vault", "vault-export", "today-note", "", [(660,1036),(565,1036),(565,1058),(445,1058)], None, False),
-    ("e-home-today", "today-note", "today-sync", "", [(445,1098),(928,1098),(928,905),(1509,905),(1509,863)], None, True),
-    ("e-today-queue", "today-sync", "jobs", "許可時のみ", [(1595,840),(1680,840),(1680,915),(1790,915)], (1730,895), True),
-    ("e-request-ledger", "request", "today-ledger", "", [(1540,970),(1540,993),(1760,993),(1760,1062),(1790,1062)], None, True),
-    ("e-job-data", "job", "jobs", "依頼／結果", [(1605,1075),(1658,1075),(1658,952),(1790,952)], (1718,975), True),
-    ("e-copilot-job", "copilot", "job", "next / done", [(1790,1227),(1615,1227),(1615,1112),(1605,1112)], (1700,1205), False),
+    ("e-app-today", "obsidian-app", "today-note", "", [(285,459),(285,640)], None, True),
+    ("e-cycle-run", "dagu-cycle", "run", "", [(785,459),(785,625)], None, False),
+    ("e-batch-batch", "dagu-batch", "batch", "", [(1125,459),(1125,625)], None, False),
+    ("e-cycle-watch", "dagu-cycle", "change-watch", "", [(900,459),(900,495),(1440,495),(1440,459)], None, False),
+    ("e-sync-watch", "sync-data", "change-watch", "依頼JSON", [(1760,414),(1645,414)], (1700,394), False),
+    ("e-watch-job", "change-watch", "job", "run", [(1480,459),(1480,625)], (1480,540), False),
+    ("e-job-sync", "job", "sync-data", "結果JSON", [(1605,642),(1700,642),(1700,510),(1840,510),(1840,459)], (1770,510), False),
+    ("e-run-vault", "run", "vault-cmd", "", [(730,709),(730,820)], None, False),
+    ("e-run-proposal", "run", "proposal", "", [(785,709),(785,752),(980,752),(980,820)], None, False),
+    ("e-run-work", "run", "work", "", [(855,709),(855,768),(1215,768),(1215,820)], None, False),
+    ("e-run-job", "run", "job", "", [(925,675),(945,675),(945,732),(1465,732),(1465,709)], None, False),
+    ("e-batch-intake", "batch", "intake", "", [(1150,709),(1150,785),(1450,785),(1450,820)], None, False),
+    ("e-note-vault", "today-note", "vault-cmd", "確認・OK・結果", [(445,682),(560,682),(560,833),(645,833)], (540,662), True),
+    ("e-agent-vault", "agent-notes", "vault-cmd", "", [(445,807),(575,807),(575,848),(645,848)], None, True),
+    ("e-inbox-vault", "intake-data", "vault-cmd", "", [(445,932),(590,932),(590,860),(645,860)], None, False),
+    ("e-vault-proposal", "vault-cmd", "proposal", "", [(845,843),(880,843)], None, False),
+    ("e-vault-request", "vault-cmd", "request", "", [(745,866),(745,1003),(880,1003)], None, False),
+    ("e-proposal-request", "proposal", "request", "採択", [(980,866),(980,980)], (1034,947), False),
+    ("e-intake-inbox", "intake", "intake-data", "", [(1450,866),(1450,912),(510,912),(510,920),(445,920)], None, False),
+    ("e-raw-intake", "exports", "intake", "", [(485,1350),(510,1350),(510,1280),(530,1280),(530,1085),(1280,1085),(1280,890),(1410,890),(1410,866)], None, False),
+    ("e-intake-wiki", "intake", "wiki", "", [(1515,866),(1515,1152),(445,1152)], None, False),
+    ("e-request-ledger", "request", "today-ledger", "", [(1080,1003),(1740,1003),(1740,1062),(1790,1062)], None, True),
+    ("e-request-job", "request", "job", "許可時のみ", [(1080,994),(1570,994),(1570,709)], (1400,970), False),
+    ("e-job-queue", "job", "jobs", "", [(1605,665),(1680,665),(1680,911),(1790,911)], None, True),
+    ("e-work-ledger", "work", "config", "", [(1215,866),(1215,879),(1660,879),(1660,681),(1790,681)], None, True),
+    ("e-copilot-job", "copilot", "job", "next / done", [(1790,1227),(1640,1227),(1640,685),(1605,685)], (1705,1207), False),
+    ("e-wizard-goal", "wizard", "goal", "", [(1030,1330),(1030,1275),(785,1275),(785,1244)], None, False),
+    ("e-wizard-system", "wizard", "system", "", [(1125,1330),(1125,1244)], None, False),
+    ("e-session-policy", "session", "policy", "hook", [(1410,1330),(1410,1244)], (1410,1292), False),
     ("e-copilot-session", "copilot", "session", "", [(1790,1250),(1580,1250),(1580,1330)], None, False),
-    ("e-session-finish", "session", "job", "finish", [(1430,1330),(1430,1124)], (1430,1250), False),
-    ("e-knowledge-wiki", "knowledge", "wiki", "", [(645,1372),(535,1372),(535,1202),(445,1202)], None, True),
+    ("e-session-finish", "session", "job", "finish", [(1620,1330),(1620,699),(1605,699)], (1620,1280), False),
+    ("e-knowledge-wiki", "knowledge", "wiki", "", [(645,1372),(535,1372),(535,1173),(445,1173)], None, True),
     ("e-session-gitlab", "session", "gitlab-box", "Issue・MR", [(1485,1414),(1485,1577),(1790,1577)], (1570,1577), False),
+    ("e-artifacts", "copilot", "artifacts", "", [(2110,1227),(2140,1227)], None, False),
 ]
 
-INTERNAL_FLOW = ["大：外部から呼ぶ　小：内部で呼ぶ"]
+INTERNAL_FLOW = []
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)

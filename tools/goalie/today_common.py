@@ -30,5 +30,3 @@ def fresh_timestamp(value, now, limit=FRESH):
 def reject_link(path):
     if path.is_symlink() or path.resolve() != path:
         raise ValueError(f"{path.name} must not be a symlink")
-
-
