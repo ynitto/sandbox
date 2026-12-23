@@ -753,21 +753,23 @@ python C:\tools\goalie\intake_adapters.py --dir C:\work\hub --teams=C:\Users\you
 
 #### 原文をナレッジに写す
 
-`intake_archive.py` は、許可したチャンネルの原文を Vault の Wiki の `sources/` にスレッドごとに写します。モデルは使いません。
+`intake_archive.py` は、許可したチャンネル（`*` ならすべて）の原文を Vault の Wiki にスレッドごと、Teams のチャットは 1 か月ごとに写します。モデルは使いません。
 要点の抽出や概念ページ化は必要なときに wiki-use で行います。非共有原文は `private/` の知識ルート内だけで扱います。
 
 ```sh
 python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow teams/general --dry-run
 python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow teams/general
+python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow "*" --source teams --source mail
 ```
 
-- `--allow` に挙げたチャンネル（frontmatter の `channel`、無ければ情報インテークのルートからのフォルダ）だけを写します。指定が無ければ何もしません。対象外の項目は本文もログも残しません。`--source` の既定は `teams` です。
-- 1 スレッド 1 ノートで、共有先は `sources/<source>/<チャンネル>/<親投稿の年月>/`、非共有先は `private/sources/<source>/<チャンネル>/<親投稿の年月>/` です。スレッドは frontmatter の `thread_id`（無ければ投稿 1 件ごと）でまとめ、翌月の返信も同じノートを更新します。
+- `--allow` に挙げたチャンネル（frontmatter の `channel`、無ければ情報インテークのルートからのフォルダ）だけを写します。`*` ならすべてで、新しく写し始めたチャンネルはその回に一度だけ名前を出します。指定が無ければ何もしません。対象外の項目は本文もログも残しません。`--source` の既定は `teams` です。
+- 1 スレッド 1 ノートで、共有先は `sources/<source>/<チャンネル>/<親投稿の年月>/`、非共有先は `private/sources/<source>/<チャンネル>/<親投稿の年月>/` です。スレッドは frontmatter の `thread_id`（無ければ投稿 1 件ごと）でまとめ、翌月の返信も同じノートを更新します。Teams のチャット（`teams/chat/...`）は日ごとに細切れにせず、1 チャット 1 か月を 1 ノート（`private/sources/teams/chat/<年月>/<チャット ID の短いハッシュ>-<年月>.md`）にします。投稿は投稿日の月のノートに入り、表示名が変わってもファイル名は変えず、見た表示名を frontmatter の `aliases` に足すので Obsidian の検索で引けます。
+- 共有先に置くのは、確認画面の「Git共有する原文」（`intake.archive_shared`）に合うものだけです。既定は共有なしで、チャット・DM は常に非共有です。以前の既定 `teams:*` はウィザードの再実行で「共有なし」に置き換えます。
 - 同じ内容なら書き換えません。本文が変わった投稿は差し替え、`status: removed` の投稿は本文を除いて「削除された投稿」とだけ残します。入力に無いだけの投稿は消しません。削除した投稿は `hub/.goalie/knowledge-archive.json` に記録し、古い写しが戻っても本文を戻しません。
 - 題と要約は原文から作らず、チャンネル・日付・件数だけにします。添付は写しません。出典の URL は frontmatter の `sources` に入れます。
 - Wiki が情報インテークのルートと重なる場所や、OneDrive の中にある場合は止めます。
 
-初期設定ウィザードは Vault があればこれを取り込みの段で動かし、写すチャンネルは確認画面の 9 で指定します。指定しなければ何も写しません。Teams（`teams/...`）とメール（`mail/...`）のどちらのチャンネルも挙げられます（`--source teams --source mail` を付けます）。
+初期設定ウィザードは Vault があればこれを取り込みの段で動かします。写すチャンネルは確認画面の 9 で指定し、指定しなければすべてを写します。止めるときは確認画面の「原文保管するソース」を「なし」にします。写した投稿の版は `hub/.goalie/knowledge-archive.json` の `archived` に記録し、生データの退避が使います。
 
 #### 情報インテークを片付ける
 
@@ -783,6 +785,20 @@ python intake_cleanup.py --dir C:/work/hub restore --month 2027-01   # 戻す（
 - 移した写しの同一性・版・退避先を、版ごとに inbox 直下の `.goalie-moved.json` に記録し、アダプタは同じ版を書き直しません。版は本文と担当・期限などの欄から作るので、本文や担当・期限が変わった写しは今までどおり書きます。新しい返信は別の写しなので普通に入ります。
 - 出来事ノートの全文は、退避先の写しから書くので、続報で開き直しても前の投稿が残ります。原文の保管（`llm-wiki/sources/`）は消しません。
 - `intake-old/` はハブの下にあるので、ハブと同じ同期・バックアップの範囲になります。
+
+#### 生データを退避する
+
+`raw_cleanup.py` は、情報インテークより前の生データ（ウィザードの「Teams の生データ」と「メールのフォルダ」）を、原文アーカイブ済みで日数がたったらハブの `raw-old/<退避した年月>/<teams|mail>/<元の相対パス>` へ移します（消しません）。アーカイブは検索用、`raw-old/` は復旧用です。バッチの `raw_cleanup` 段が毎日 3 時半ごろ動かします（`.goalie/config/goalie.json` の `raw_cleanup`）。ウィザードの既定は「候補だけ記録する」で、確認画面の「生データの退避」で「移す」を選ぶと実際に移します。
+
+```sh
+python raw_cleanup.py --dir C:/work/hub run                 # 候補を表示するだけ
+python raw_cleanup.py --dir C:/work/hub run --move --days 30
+python raw_cleanup.py --dir C:/work/hub restore --month 2027-02   # 元の場所へ戻す（同じ名前があれば上書きしない）
+```
+
+- 移すのは、最後の更新から `--days` 日たち、アダプタが同じ更新時刻と大きさのまま読み済みで、読み直して取れた投稿がすべて同じ版のままアーカイブのノートに残っているファイルだけです。解析できない投稿・ID の無い投稿・写していない投稿があるファイルは残します。
+- 確認がそろってから、ファイルの中身（SHA-256）が変わらずに `--days` 日たったら移します。確認と移した先は `hub/.goalie/raw-cleanup.json` に残し、中身が変わったら数え直します。移す直前にも中身を確かめ、移し先に同じ名前があれば別名にします。他のツールが開いていて移せないファイルは次の回に回します。
+- アダプタは元のファイルが無くなっても削除扱いにしません。元のフォルダを読むほかのツールからは、移したファイルは見えなくなります。`raw-old/` は Git から外します。
 
 ### 収集と採否
 

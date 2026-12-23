@@ -1309,7 +1309,8 @@ def expected_files(hub, settings, dag=None, stay=None):
             feed=settings.get("feed") if isinstance(settings.get("feed"), str) else "off",
             today=wizard.saved_today(hub),
             archive_shared=settings.get("archive_shared", wizard.intake_archive.DEFAULT_SHARED),
-            archive_sources=settings.get("archive_sources", wizard.INTAKE_SOURCES))))
+            archive_sources=settings.get("archive_sources", wizard.INTAKE_SOURCES),
+            raw_cleanup=settings.get("raw_cleanup") if isinstance(settings.get("raw_cleanup"), str) else "off")))
     if "copilot" in settings:
         items.append(("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt"),
                       expected_prompt(hub, settings, stay)))

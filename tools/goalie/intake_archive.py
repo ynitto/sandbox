@@ -1,7 +1,9 @@
 """情報インテークの Teams などの原文を、Vault の Wiki の sources/ にスレッドごとに写す（モデルは使わない）。
 
 入力はハブの intake.json が指すルート配下の Markdown（intake.py write の形式）。
-許可したチャンネルの項目だけを読み、1 スレッドを 1 ノートにまとめる。
+許可したチャンネル（"*" ならすべて）の項目だけを読み、1 スレッドを 1 ノートにまとめる。
+Teams のチャットは 1 チャット 1 か月を 1 ノートにする（日ごとに細切れにしない）。ファイル名はチャット ID の
+短いハッシュと年月で決め、表示名が変わっても、過去の投稿が遅れて届いても名前を変えない。
 intake.archive_shared に一致した共有用は <wiki>/sources/、非共有用は <wiki>/private/sources/ に置く。
 
 
@@ -31,8 +33,12 @@ PREAMBLE = "<!-- goalie が情報インテークから機械的に写した原�
 DELETED = "（削除された投稿）"
 
 # 許可リストとは別。許可済み原文のうち共有してよい source:channel の glob を指定。
-# Teams DM は常に非共有。その他は明示的に許可しなければ非共有。
-DEFAULT_SHARED = ("teams:*",)
+# Teams DM は常に非共有。その他は明示的に許可しなければ非共有（既定は共有なし。全部写すときに、新しく加わった
+# 機密のチャンネルまで共有してしまわないように）。
+DEFAULT_SHARED: tuple[str, ...] = ()
+OLD_DEFAULT_SHARED = ("teams:*",)   # 以前の既定。ウィザードが「共有なし」に置き換える
+ALL = "*"   # --allow に渡すと、すべてのチャンネルを写す
+CHAT_DAY = re.compile(r"^(chat-.+)-(\d{4}-\d{2})-\d{2}$")
 ARCHIVE_CONFIG = Path(".goalie/config/goalie.json")
 
 
@@ -59,6 +65,18 @@ def is_shared(source: str, channel: str, patterns: tuple[str, ...]) -> bool:
         fnmatchcase(source, pattern.split(":", 1)[0]) and fnmatchcase(channel, pattern.split(":", 1)[1])
         for pattern in patterns)
 
+
+
+def note_thread(item: dict) -> str:
+    """写す先のノートのまとまり。チャット（chat-<ID>-<日付>）は月にまとめ、ほかはスレッドのまま。"""
+    match = CHAT_DAY.match(item["thread"]) if intake.private_chat(item["source"], item["channel"]) else None
+    return f"{match.group(1)}-{match.group(2)}" if match else item["thread"]
+
+
+def chat_month(thread: str) -> str:
+    """月にまとめたチャットのまとまりなら、その年月（YYYY-MM）。"""
+    match = re.fullmatch(r"chat-.+-(\d{4}-\d{2})", thread)
+    return match.group(1) if match else ""
 
 
 def sha(text: str) -> str:
@@ -100,9 +118,10 @@ def read_items(root: Path, sources: set, allow: set) -> list[dict]:
         if not source or not external_id or source not in sources or fields.get("archived_by"):
             continue
         channel = channel_of(root, path, fields)
-        if channel not in allow:
+        if ALL not in allow and channel not in allow:
             continue
         item = {"source": source, "id": external_id, "thread": fields.get("thread_id", "").strip() or external_id,
+                "origin_hash": fields.get("origin_hash", "").strip(),
                 "channel": channel, "at": moment(fields), "url": fields.get("url", "").strip(),
                 "author": fields.get("author", "").strip(), "removed": fields.get("status", "") == "removed",
                 "body": body.replace("\r\n", "\n").replace("\r", "\n").strip("\n")}
@@ -186,7 +205,7 @@ def check_places(root: Path, wiki: Path) -> Path:
     return sources
 
 
-def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False) -> dict:
+def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False, notices: list | None = None) -> dict:
     counts = {"新規": 0, "更新": 0, "変更なし": 0, "削除": 0}
     if not allow:
         return counts
@@ -206,8 +225,20 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False) -
     state = load_state(hub)
     deleted = state["deleted"]
     threads = {}
+    archived = state.setdefault("archived", {})
+    archived_before = json.dumps(archived, sort_keys=True)
+    known_channels = set(state.get("channels", []))
+    fresh_channels = []
     for item in read_items(root, sources_filter, allow):
-        threads.setdefault((item["source"], item["thread"]), []).append(item)
+        threads.setdefault((item["source"], note_thread(item)), []).append(item)
+        name = f"{item['source']}:{item['channel']}"
+        if name not in known_channels:
+            known_channels.add(name)
+            fresh_channels.append((name, is_shared(item["source"], item["channel"], patterns)))
+    if notices is not None:
+        notices.extend(f"{name}（{'共有' if shared else '非共有'}）" for name, shared in fresh_channels)
+    if fresh_channels:
+        state["channels"] = sorted(known_channels)
     for (source, thread), items in sorted(threads.items()):
         # 同じスレッドに混在した項目は最も厳しい扱いにする。
         shared = all(is_shared(item["source"], item["channel"], patterns) for item in items)
@@ -235,6 +266,9 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False) -
             at = re.sub(r"\s+", "T", item["at"]) or sections.get(key, ("-",))[0]
             url = "" if gone or re.search(r"\s", item["url"]) else item["url"]
             sections[key] = (at, url, section(item, gone))
+            if item["origin_hash"]:
+                # 生データの退避（raw_cleanup）が「この投稿のこの版は写した」と確かめるための記録。
+                archived[key] = item["origin_hash"]
         parent = next((i for i in items if i["id"] == thread), None) or min(
             items, key=lambda i: (intake._timestamp(i["at"]), i["id"]))
         times = sorted(at for at, _, _ in sections.values() if intake._timestamp(at) != float("-inf"))
@@ -243,18 +277,33 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False) -
         alive = sum(1 for _, _, text in ordered if not text.endswith(DELETED))
         urls = list(dict.fromkeys(url for _, url, _ in ordered if url))
         channel = old_fields.get("channel") or parent["channel"]
+        month = chat_month(thread)
+        name = channel.rsplit('/', 1)[-1]
         fields = {
-            "title": f"{source} {channel.rsplit('/', 1)[-1]} {first} {sha(thread)[:8]}",
-            "summary": f"{source} の {channel} のスレッド（投稿 {alive} 件）",
+            "title": f"{source} {name} {month}" if month else f"{source} {name} {first} {sha(thread)[:8]}",
+            "summary": (f"{source} の {channel} のチャット {month}（投稿 {alive} 件）" if month
+                        else f"{source} の {channel} のスレッド（投稿 {alive} 件）"),
             "source": source, "external_id": thread, "channel": channel,
             "created": old_fields.get("created") or first,
             "updated": (times[-1] if times else first)[:10],
             "sources": urls,
             "archived_by": "goalie",
         }
+        if month:
+            # 表示名が変わっても Obsidian で引けるよう、見た名前を aliases に足していく（ファイル名は変えない）。
+            names = [x for x in old_fields.get("aliases", []) if isinstance(x, str)] if isinstance(
+                old_fields.get("aliases"), list) else []
+            for item in items:
+                label = item["channel"].rsplit("/", 1)[-1]
+                if label and label not in names:
+                    names.append(label)
+            fields["aliases"] = names
         text = render(fields, sections)
         if path is None:
-            path = destination / slug(source) / slug(channel) / first[:7] / (slug(thread) + "-" + sha(thread)[:8] + ".md")
+            if month:   # チャットは変わらないチャット ID のハッシュと年月で決める（改名・遅着で名前を変えない）
+                path = destination / slug(source) / "chat" / month / f"{sha(thread[:-8])[:12]}-{month}.md"
+            else:
+                path = destination / slug(source) / slug(channel) / first[:7] / (slug(thread) + "-" + sha(thread)[:8] + ".md")
         if not dry_run and not shared:
             intake._subfolder(destination, path.parent.relative_to(destination).as_posix())
             intake.verify_private_git_path(path)
@@ -267,7 +316,7 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False) -
             relative = path.parent.relative_to(destination)
             intake._subfolder(destination, relative.as_posix())
             intake._atomic_write(path, text.encode("utf-8"))
-    if not dry_run and counts["削除"]:
+    if not dry_run and (counts["削除"] or fresh_channels or json.dumps(archived, sort_keys=True) != archived_before):
         intake._atomic_write(hub / STATE, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return counts
 
@@ -277,7 +326,8 @@ def main(argv=None) -> int:
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     parser.add_argument("--wiki", required=True, help="Vault 内の Wiki フォルダの絶対パス（例 <Vault>/llm-wiki）")
     parser.add_argument("--allow", action="append", default=[],
-                        help="写してよいチャンネル（frontmatter の channel、無ければルートからのフォルダ）。複数指定可")
+                        help="写してよいチャンネル（frontmatter の channel、無ければルートからのフォルダ）。"
+                             "複数指定可。* ならすべて")
     parser.add_argument("--source", action="append", default=[], help="対象の source（既定 teams）。複数指定可")
     parser.add_argument("--dry-run", action="store_true", help="書かずに件数だけ表示する")
     args = parser.parse_args(argv)
@@ -285,11 +335,15 @@ def main(argv=None) -> int:
         print("archive: 写すチャンネルが未指定のため何もしません（--allow）")
         return 0
     try:
-        counts = run(Path(args.dir), Path(args.wiki), set(args.allow), set(args.source or ["teams"]), args.dry_run)
+        fresh = []
+        counts = run(Path(args.dir), Path(args.wiki), set(args.allow), set(args.source or ["teams"]), args.dry_run, fresh)
     except (OSError, ValueError) as error:
         print(f"archive: {error}", file=sys.stderr)
         return 1
     print("archive: " + "・".join(f"{key} {value}" for key, value in counts.items()))
+    if fresh:
+        # すべてを写すとき、新しく加わったチャンネルに気づけるよう一度だけ知らせる（共有は確認画面の設定どおり）。
+        print("archive: 新しく写し始めたチャンネル: " + "、".join(fresh))
     return 0
 
 

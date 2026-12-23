@@ -41,7 +41,34 @@ class ArchiveTests(unittest.TestCase):
         return archive.run(self.hub, self.wiki, set(allow), {"teams"}, **kwargs)
 
     def notes(self):
-        return sorted((self.wiki / "sources").rglob("*.md"))
+        return sorted([*(self.wiki / "sources").rglob("*.md"), *(self.wiki / "private/sources").rglob("*.md")])
+
+    def test_all_channels_default_private_and_chats_by_month(self):
+        self.post("a.md", "チャンネルの投稿", external_id="c1", thread_id="c1", posted_at="2026-12-01T09:00:00+09:00",
+                  origin_hash="h1")
+        self.post("x.md", "おはよう", folder="teams/chat/田中", channel="teams/chat/田中", external_id="d1",
+                  thread_id="chat-19:abc-2026-12-01", posted_at="2026-12-01T09:00:00+09:00", origin_hash="h2")
+        self.post("y.md", "翌日の続き", folder="teams/chat/田中", channel="teams/chat/田中", external_id="d2",
+                  thread_id="chat-19:abc-2026-12-02", posted_at="2026-12-02T09:00:00+09:00", origin_hash="h3")
+        self.post("z.md", "翌月", folder="teams/chat/田中", channel="teams/chat/田中", external_id="d3",
+                  thread_id="chat-19:abc-2027-01-05", posted_at="2027-01-05T09:00:00+09:00", origin_hash="h4")
+        self.assertEqual(self.run_archive(allow=(archive.ALL,))["新規"], 3)   # * はすべて。チャットは月ごと
+        self.assertEqual(list((self.wiki / "sources").rglob("*.md")), [])   # 共有の既定はなし
+        chats = sorted((self.wiki / "private/sources/teams/chat").rglob("*.md"))
+        self.assertEqual([p.parent.name for p in chats], ["2026-12", "2027-01"])
+        december = chats[0].read_text(encoding="utf-8")
+        self.assertIn("おはよう", december)
+        self.assertIn("翌日の続き", december)   # 日ごとに細切れにしない
+        self.assertTrue(chats[0].name.endswith("-2026-12.md"))
+        self.assertIn('title: "teams 田中 2026-12"', december)
+        state = archive.load_state(self.hub)
+        self.assertEqual(sorted(state["archived"].values()), ["h1", "h2", "h3", "h4"])   # 写した版を記録する
+        self.post("w.md", "改名の後", folder="teams/chat/田中", channel="teams/chat/田中チーム", external_id="d4",
+                  thread_id="chat-19:abc-2026-12-20", posted_at="2026-12-20T09:00:00+09:00", origin_hash="h5")
+        notices = []
+        self.assertEqual(self.run_archive(allow=(archive.ALL,), notices=notices)["新規"], 0)   # 改名でファイルを増やさない
+        self.assertIn("田中チーム", chats[0].read_text(encoding="utf-8"))   # aliases に足す
+        self.assertEqual(notices, ["teams:teams/chat/田中チーム（非共有）"])   # 新しく写し始めたものを一度だけ知らせる
 
     @unittest.skipUnless(shutil.which("git"), "Git is required")
     def test_config_routes_other_sources_and_keeps_all_inbox_private(self):
@@ -78,7 +105,7 @@ class ArchiveTests(unittest.TestCase):
         config.write_text('{"intake":{"archive_shared":[]}}', encoding="utf-8")
         self.post("a.md", external_id="m1")
         self.assertEqual(self.run_archive()["新規"], 1)
-        self.assertFalse(self.notes())
+        self.assertFalse(list((self.wiki / "sources").rglob("*.md")))
         self.assertEqual(len(list((self.wiki / "private/sources").rglob("*.md"))), 1)
 
     def test_thread_becomes_one_note_and_rerun_adds_nothing(self):
@@ -87,7 +114,7 @@ class ArchiveTests(unittest.TestCase):
                   url="https://t/m2", author="田中")
         self.assertEqual(self.run_archive(), {"新規": 1, "更新": 0, "変更なし": 0, "削除": 0})
         [path] = self.notes()
-        self.assertEqual(path.relative_to(self.wiki / "sources").parts[:3], ("teams", "teams_general", "2026-11"))
+        self.assertEqual(path.relative_to(self.wiki / "private/sources").parts[:3], ("teams", "teams_general", "2026-11"))
         text = path.read_text(encoding="utf-8")
         self.assertLess(text.index("親の投稿"), text.index("翌月の返信"))
         self.assertIn("· 田中", text)

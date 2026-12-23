@@ -33,6 +33,7 @@ GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
+    "raw_cleanup.py",
     "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "intake_cleanup.py", "intake_import.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py",
 )
@@ -473,7 +474,8 @@ def today_active(block) -> bool:
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: Path | None = None,
                          mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
                          feed: str = "off", today: dict | None = None,
-                         archive_shared=intake_archive.DEFAULT_SHARED, archive_sources=INTAKE_SOURCES) -> str:
+                         archive_shared=intake_archive.DEFAULT_SHARED, archive_sources=INTAKE_SOURCES,
+                         raw_cleanup: str = "off") -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
 
     today は {"today_pilot": 値}。手で変えた値を再実行で戻さないよう、呼び出し側が今の値を渡す。
@@ -489,7 +491,8 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
             "stuck_threshold_sec": 3600,
         },
         "schedule": {"intake": {"every_min": 5}, "harvest": {"at": "08:00", "grace_hours": 6},
-                     "feed_triage": {"every_min": 15}, "intake_cleanup": {"at": "03:00", "grace_hours": 12}},
+                     "feed_triage": {"every_min": 15}, "intake_cleanup": {"at": "03:00", "grace_hours": 12},
+                     "raw_cleanup": {"at": "03:30", "grace_hours": 12}},
     }
     intake = {}
     if teams_raw is not None:
@@ -499,13 +502,17 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
     if names and proposals:
         intake["me"] = list(names)
     if wiki is not None:
-        intake.update(wiki=wiki.as_posix(), allow=list(channels), source=list(archive_sources),
+        # 写すチャンネルを選んでいなければすべて（*）。止めるときは「原文保管するソース」をなしにする。
+        intake.update(wiki=wiki.as_posix(), allow=list(channels) or [intake_archive.ALL], source=list(archive_sources),
                       archive_shared=list(intake_archive.shared_patterns(archive_shared)))
     if intake:
         config["intake"] = intake
     if feed == "on":
         config["feed_triage"] = {"max_per_day": 200}   # 出来事の要約と振り分け（Copilot）
     config["intake_cleanup"] = {"days": 30}            # 完了・見送りから 30 日で写しを intake-old/ へ退避
+    if raw_cleanup in RAW_CLEANUP_MODES and raw_cleanup != "off" and (teams_raw is not None or mail_raw is not None):
+        # アーカイブ済みで 30 日たった生データを raw-old/ へ退避（dry-run は候補を記録するだけ）
+        config["raw_cleanup"] = {"mode": raw_cleanup, "days": 30}
     if proposals:
         config["harvest"] = {}
     config.update(today or {})
@@ -538,6 +545,13 @@ FEED_MODES = {
     "off": "使わない",
 }
 FEED_ANSWERS = {"1": "on", "0": "off"}
+# 情報インテークより前の生データ（Teams の書き出し・メールのフォルダ）の退避（goalie.json の raw_cleanup）。
+RAW_CLEANUP_MODES = {
+    "dry-run": "候補だけ記録する（移さない）",
+    "move": "アーカイブ済みで 30 日たったら raw-old/ へ移す",
+    "off": "しない",
+}
+RAW_CLEANUP_ANSWERS = {"1": "dry-run", "2": "move", "0": "off"}
 # 「今日」（goalie.json の today_pilot）。
 TODAY_MODES = {
     "on": "使う（Copilot への受け渡しは別設定、依頼の OK は人）",
@@ -558,7 +572,7 @@ MODES = (
 ITEMS = (
     "root_dir", "hub", "sync", "dagu", "obsidian", "routines", "intake", "intake_me", "intake_allow", "feed",
     "teams_raw", "mail_raw", "artifacts", "roots", "stay", "wiki_dir", "test_request",
-    "today", "archive_shared", "archive_sources",
+    "today", "archive_shared", "archive_sources", "raw_cleanup",
 )
 
 
@@ -596,6 +610,7 @@ class Options:
     today: str | None = None
     archive_shared: list[str] | None = None
     archive_sources: list[str] | None = None
+    raw_cleanup: str | None = None
 
 
 def setup_home() -> Path:
@@ -668,6 +683,7 @@ class Wizard:
         self.picked_names: dict[str, list[str]] = {}
         self.picked_feed: str | None = None
         self.picked_today: str | None = None
+        self.picked_raw_cleanup: str | None = None
         self.picked_roots: list[str] | None = None
         self.picked_stay: int | None = None
         self.picked_wiki: str | None = None
@@ -757,6 +773,10 @@ class Wizard:
         self.archive_shared = list(intake_archive.shared_patterns(selected)) if selected is not None else list(
             intake_archive.archive_shared(self.hub))
         self.sources["archive_shared"] = "指定" if selected is not None else "設定"
+        if selected is None and tuple(self.archive_shared) == intake_archive.OLD_DEFAULT_SHARED:
+            # 以前の既定（Teams のチャンネルを共有）は、全部写すようになったので「共有なし」に置き換える。
+            self.archive_shared = list(intake_archive.DEFAULT_SHARED)
+            self.sources["archive_shared"] = "以前の既定 teams:* から変更"
         saved_intake = read_object(self.hub / GOALIE_CONFIG, {}).get("intake", {})
         self.archive_sources = self.picked_names.get("archive_sources", self.args.archive_sources)
         if self.archive_sources is None:
@@ -764,6 +784,7 @@ class Wizard:
         if not isinstance(self.archive_sources, list) or not all(isinstance(x, str) for x in self.archive_sources):
             raise ValueError("intake.source はソース名の配列にしてください")
         self.feed = self.feed_mode()
+        self.raw_cleanup = self.raw_cleanup_mode()
         self.today, self.today_block = self.resolve_today()
         self.teams_raw = self.setting("teams_raw", getattr(self.args, "teams_raw", None), None,
                                       saved=self.settings.get("teams_raw"))
@@ -833,6 +854,16 @@ class Wizard:
                 return value
         self.sources["feed"] = "既定"
         return "on"
+
+    def raw_cleanup_mode(self) -> str:
+        """生データの退避を、画面での変更、渡された値、前回の値の順に決める。どれもなければ候補だけ記録する。"""
+        for source, value in (("変更", self.picked_raw_cleanup), ("指定", getattr(self.args, "raw_cleanup", None)),
+                              ("前回", self.settings.get("raw_cleanup"))):
+            if value in RAW_CLEANUP_MODES:
+                self.sources["raw_cleanup"] = source
+                return value
+        self.sources["raw_cleanup"] = "既定"
+        return "dry-run"
 
     def resolve_today(self) -> tuple[str, dict]:
         """「今日」を使うかと、goalie.json に書く {"today_pilot": 値}。
@@ -929,7 +960,7 @@ class Wizard:
                 "intake": ("情報インテーク", self.intake_root.as_posix(), self.sources["intake"]),
                 "intake_me": ("印付けの呼び名", ", ".join(self.intake_me) or "未設定（印付けをしない）",
                               self.sources["intake_me"]),
-                "intake_allow": ("原文を写すチャンネル", ", ".join(self.intake_allow) or "未指定（写さない）",
+                "intake_allow": ("原文を写すチャンネル", ", ".join(self.intake_allow) or "すべて",
                                  self.sources["intake_allow"]),
                 "feed": ("出来事のフィード", FEED_MODES[self.feed], self.sources["feed"]),
                 "teams_raw": ("Teams の生データ", self.teams_raw.as_posix() if self.teams_raw else "未指定（変換しない）",
@@ -945,7 +976,10 @@ class Wizard:
                 "today": ("「今日」", TODAY_MODES[self.today], self.sources["today"]),
                 "archive_shared": ("Git共有する原文", ", ".join(self.archive_shared) or "なし（すべて非共有）",
                                    self.sources["archive_shared"]),
-                "archive_sources": ("原文保管するソース", ", ".join(self.archive_sources) or "なし", ""),
+                "archive_sources": ("原文保管するソース", ", ".join(self.archive_sources) or "なし（写さない）", ""),
+                "raw_cleanup": ("生データの退避", RAW_CLEANUP_MODES[self.raw_cleanup]
+                                if self.teams_raw or self.mail_raw else "生データの指定が無いため使わない",
+                                self.sources["raw_cleanup"] if self.teams_raw or self.mail_raw else ""),
             }
             print("\n設定内容")
             for number, key in enumerate(ITEMS, 1):
@@ -996,11 +1030,13 @@ class Wizard:
         elif key == "intake_me":
             self.pick_names("intake_me", "本人の呼び名（Teams の表示名・メンション名など）")
         elif key == "intake_allow":
-            self.pick_names("intake_allow", "原文を写すチャンネル（例 teams/general、mail/inbox）")
+            self.pick_names("intake_allow", "原文を写すチャンネル（例 teams/general、mail/inbox。0 ですべて）")
         elif key == "feed":
             self.pick_feed()
         elif key == "today":
             self.pick_today()
+        elif key == "raw_cleanup":
+            self.pick_raw_cleanup()
         elif key == "archive_shared":
             self.pick_names("archive_shared", "Git共有する原文（source:channel のパターン。例 teams:teams/開発/*、未指定は全件非共有）")
             if key in self.picked_names:
@@ -1100,6 +1136,13 @@ class Wizard:
             self.picked_feed = FEED_ANSWERS[answer]
         elif answer:
             print("1 か 0 を入力してください。")
+
+    def pick_raw_cleanup(self) -> None:
+        answer = input("生データの退避（1: 候補だけ記録、2: 移す、0: しない、Enter: 変更しない） > ").strip()
+        if answer in RAW_CLEANUP_ANSWERS:
+            self.picked_raw_cleanup = RAW_CLEANUP_ANSWERS[answer]
+        elif answer:
+            print("1、2、0 のいずれかを入力してください。")
 
     def pick_today(self) -> None:
         answer = input("「今日」（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
@@ -1837,6 +1880,7 @@ class Wizard:
                 self.settings["intake_allow"] = self.intake_allow
                 self.settings["archive_shared"] = self.archive_shared
                 self.settings["archive_sources"] = self.archive_sources
+                self.settings["raw_cleanup"] = self.raw_cleanup
                 for key in ("teams_raw", "mail_raw"):
                     if getattr(self, key) is not None:
                         self.settings[key] = str(getattr(self, key))
@@ -1896,17 +1940,27 @@ class Wizard:
                       "Copilot が判定し、情報インテークの Markdown に印を付けます。")
         wiki = self.knowledge_wiki
         if wiki is not None:
-            if self.intake_allow:
-                self.note(f"原文の保管（取り込みと同じ回）: チャンネル {', '.join(self.intake_allow)} の原文"
-                          f"（Teams・メール）を {(wiki / 'sources').as_posix()} にスレッドごとに写します。")
+            if not self.archive_sources:
+                self.note(f"原文の保管: 保管するソースが無いため、何も写しません（確認画面の {item('archive_sources')}）。")
             else:
-                self.note(f"原文の保管: 写すチャンネルが未指定のため、何も写しません。"
-                          f"写す場合は確認画面の {item('intake_allow')} で指定します。")
+                where = f"チャンネル {', '.join(self.intake_allow)}" if self.intake_allow else "すべてのチャンネル"
+                self.note(f"原文の保管（取り込みと同じ回）: {where} の原文（{', '.join(self.archive_sources)}）を"
+                          f" {wiki.as_posix()} の sources/（共有）か private/sources/（非共有）に、スレッドごと、"
+                          "チャットは 1 か月ごとに写します。共有するのは確認画面の"
+                          f" {item('archive_shared')} に合うものだけです。")
+        if self.teams_raw or self.mail_raw:
+            if self.raw_cleanup == "dry-run":
+                self.note(f"生データの退避: 候補だけ {(self.hub / '.goalie/raw-cleanup.json').as_posix()} に記録します。"
+                          f"移すときは確認画面の {item('raw_cleanup')} で「移す」を選びます。")
+            elif self.raw_cleanup == "move":
+                self.note("生データの退避: アーカイブ済みで 30 日たった Teams の書き出し・メールを、ハブの raw-old/ へ移します"
+                          "（消しません。raw_cleanup.py restore で戻せます）。元のフォルダを読むほかのツールからは見えなくなります。")
         self.note_today()
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
                                     mail_raw=raws.get("mail_raw"), names=self.intake_me, wiki=wiki,
                                     channels=self.intake_allow, feed=self.feed, today=self.today_block,
-                                    archive_shared=self.archive_shared, archive_sources=self.archive_sources)
+                                    archive_shared=self.archive_shared, archive_sources=self.archive_sources,
+                                    raw_cleanup=self.raw_cleanup)
 
     def resolve_knowledge_wiki(self) -> None:
         """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""

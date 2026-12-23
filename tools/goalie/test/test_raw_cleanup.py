@@ -1,0 +1,104 @@
+"""生データ（Teams の書き出し・メールのフォルダ）の退避を確かめる。"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import intake  # noqa: E402
+import intake_archive  # noqa: E402
+import raw_cleanup as rc  # noqa: E402
+import teams_adapter as ta  # noqa: E402
+from test_teams_adapter import DAY1, DAY2  # noqa: E402
+
+NOW = dt.datetime(2027, 3, 1, 9, 0).astimezone()
+OLD = NOW - dt.timedelta(days=40)
+
+
+class RawCleanupTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name).resolve()
+        self.hub = self.base / "hub"
+        self.root = self.base / "vault/inbox"
+        self.wiki = self.base / "vault/llm-wiki"
+        self.raw = self.base / "teams-raw"
+        intake.write_root(self.hub, self.root)
+        self.root.mkdir(parents=True)
+        config = self.hub / rc.CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"intake": {"teams": [self.raw.as_posix()], "wiki": self.wiki.as_posix()}}),
+                          encoding="utf-8")
+
+    def put(self, name, text, when=OLD):
+        path = self.raw / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+        os.utime(path, (when.timestamp(), when.timestamp()))
+        return path
+
+    def intake_and_archive(self, allow=(intake_archive.ALL,)):
+        ta.run(self.hub, self.raw, {}, False)
+        intake_archive.run(self.hub, self.wiki, set(allow), {"teams"})
+
+    def test_moves_only_after_archive_confirmed_for_days_and_restores(self):
+        first = self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive()
+        self.assertEqual(rc.run(self.hub, 30, dry_run=False, now=NOW)["moved"], 0)   # 確認した日から数える
+        self.assertTrue(first.exists())
+        later = NOW + dt.timedelta(days=31)
+        dry = rc.run(self.hub, 30, dry_run=True, now=later)
+        self.assertEqual([row["relative"] for row in dry["rows"]], ["2026-11-05.md"])
+        self.assertTrue(first.exists())   # 候補だけ記録するときは移さない
+        result = rc.run(self.hub, 30, dry_run=False, now=later)
+        self.assertEqual(result["moved"], 1)
+        self.assertFalse(first.exists())
+        moved = self.hub / rc.OLD / later.strftime("%Y-%m") / "teams" / "2026-11-05.md"
+        self.assertTrue(moved.exists())
+        ta.run(self.hub, self.raw, {}, False)   # 元が無くなってもアダプタは削除扱いにしない
+        self.assertTrue(any(self.root.rglob("*.md")))
+        self.put("2026-11-05.md", "別のファイル\n")
+        self.assertEqual(rc.restore(self.hub)[1], ["teams/2026-11-05.md"])   # 上書きしない
+        first.unlink()
+        self.assertEqual(rc.restore(self.hub), (1, []))
+        self.assertIn("親の投稿", first.read_text(encoding="utf-8"))
+        before = sorted(p.name for p in self.wiki.rglob("*.md"))
+        self.intake_and_archive()   # 戻した後にもう一度取り込んでも重複しない
+        self.assertEqual(sorted(p.name for p in self.wiki.rglob("*.md")), before)
+
+    def test_section_removed_by_hand_is_not_trusted(self):
+        self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive()
+        [note] = list(self.wiki.rglob("*.md"))
+        text = note.read_text(encoding="utf-8")
+        note.write_text(text.split("<!-- goalie-msg", 2)[0] + "<!-- goalie-msg" + text.split("<!-- goalie-msg", 2)[1],
+                        encoding="utf-8")   # 1 節を手で消した
+        rc.run(self.hub, 30, dry_run=False, now=NOW)
+        self.assertEqual(rc.load_ledger(self.hub)["confirmed"], {})
+
+    def test_unarchived_post_changed_content_and_recent_files_stay(self):
+        unarchived = self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive(allow=("teams/開発/other",))   # 写していないチャンネル
+        rc.run(self.hub, 30, dry_run=False, now=NOW)
+        self.assertEqual(rc.load_ledger(self.hub)["confirmed"], {})   # 写していない投稿があるファイルは数えない
+        recent = self.put("2026-11-06.md", DAY2, when=NOW - dt.timedelta(days=3))
+        ta.run(self.hub, self.raw, {}, False)
+        intake_archive.run(self.hub, self.wiki, {intake_archive.ALL}, {"teams"})
+        rc.run(self.hub, 30, dry_run=False, now=NOW)
+        self.assertEqual(set(rc.load_ledger(self.hub)["confirmed"]), {rc.file_id("teams", self.raw, "2026-11-05.md")})
+        unarchived.write_bytes(unarchived.read_bytes() + b"\r\n")   # 中身が変わった（同じ更新時刻に戻す）
+        os.utime(unarchived, (OLD.timestamp(), OLD.timestamp()))
+        result = rc.run(self.hub, 30, dry_run=False, now=NOW + dt.timedelta(days=31))
+        self.assertEqual(result["moved"], 0)   # アダプタが今の版を読んでいないので数え直す
+        self.assertTrue(unarchived.exists() and recent.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
