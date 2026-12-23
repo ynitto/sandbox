@@ -76,7 +76,7 @@ BOXES = {
     "request": ("goalie", "request", "", 1310, 865, "program"),
     "job": ("goalie", "job", "", 1550, 850, "program"),
     "policy": ("goalie", "policy", "権限・作法", 1550, 1000, "program"),
-    "config": ("hub", ".goalie/", "設定・ワークスペース・台帳", 1870, 620, "storage"),
+    "config": ("hub", ".goalie/", "config・ledger・queue・中核", 1870, 620, "storage"),
     "policy-file": ("hub", "policy.json", "権限・実行方針", 1870, 1000, "storage"),
     "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1870, 850, "storage"),
     "copilot": ("local", "GitHub Copilot 定期実行", "", 1000, 1220, "program"),

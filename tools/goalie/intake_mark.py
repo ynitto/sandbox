@@ -28,6 +28,8 @@ import sys
 import time
 from pathlib import Path
 
+import layout
+
 import intake
 import runner
 
@@ -468,7 +470,7 @@ def run(hub: Path, me: list[str] | None = None, limit: int = MAX_ITEMS, now: dt.
     hub = Path(hub)
     root = intake.read_root(hub)
     if root is None:
-        raise ValueError(f"{hub / intake.CONFIG} がありません。初期設定で情報インテークのルートを決めてください")
+        raise ValueError(f"{layout.at(hub, intake.CONFIG)} がありません。初期設定で情報インテークのルートを決めてください")
     now = now or _now()
     with _Lock(hub):
         ledger = load_ledger(hub)

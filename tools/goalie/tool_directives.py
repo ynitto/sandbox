@@ -5,6 +5,8 @@ import difflib
 import hashlib
 import json
 from pathlib import Path
+
+import layout
 import re
 import subprocess
 
@@ -157,7 +159,7 @@ def rows(path):
 
 
 def history(box):
-    path = box.parent / LOG
+    path = layout.at(box.parent, LOG)
     if path.is_file():
         for _, row in rows(path):
             yield row
@@ -259,8 +261,8 @@ def verify(box, job, meta, status, report, artifacts):
             files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     missing, summary = [], []
     stamp = dt.datetime.now().astimezone().isoformat()
-    log = box.parent / LOG
-    log.parent.mkdir(exist_ok=True)
+    log = layout.at(box.parent, LOG)
+    log.parent.mkdir(parents=True, exist_ok=True)
     existing = {(r.get("job"), r.get("attempt"), r.get("index")) for r in history(box)}
     for n, item in enumerate(meta["tool_directives"], 1):
         name = item["name"]
@@ -291,7 +293,7 @@ def verify(box, job, meta, status, report, artifacts):
                           outcome="試運転" if item["dry_run"] else outcome)
             with log.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record, ensure_ascii=False) + "\n")
-            config = load(box.parent / ".goalie/obsidian.json")
+            config = load(layout.place(box.parent, "obsidian.json"))
             if config.get("knowledge_log") and record["outcome"] == "成功":
                 target_log = Path(config["knowledge_log"])
                 if target_log.name == "log.md" and target_log.parent.name == "meta" and target_log.is_file():
@@ -343,7 +345,7 @@ def propose_changes(hub, config, candidates, stamp, remaining):
     queue = hub / ".goalie/discovery/proposals"
     for signal in candidates:
         match = re.fullmatch(r"tool_directive_(correction|trigger)_[a-f0-9]{12}", signal["kind"])
-        if not match or remaining <= 0 or Path(signal["source_path"]) != hub / LOG:
+        if not match or remaining <= 0 or Path(signal["source_path"]) != layout.at(hub, LOG):
             continue
         title = signal["summary"]
         parsed = re.fullmatch(r"「([\w .-]{1,40})」を ([\w.-]+) の(別名|トリガー語句)にする", title)

@@ -20,6 +20,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import layout
+
 import intake
 import runner
 
@@ -169,7 +171,7 @@ def restore(hub: Path, month: str = "") -> int:
     hub = Path(hub)
     root = intake.read_root(hub)
     if root is None:
-        raise ValueError(f"{hub / intake.CONFIG} がありません")
+        raise ValueError(f"{layout.at(hub, intake.CONFIG)} がありません")
     intake.ensure_gitignore(root, intake.INBOX_IGNORE)
     intake.ensure_gitignore(hub, intake.MIXED_HUB_IGNORE)
     record = _load_moved(root)

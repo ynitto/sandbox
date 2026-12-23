@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+
+import layout
 import re
 import stat
 import sys
@@ -302,7 +304,7 @@ def redirect_stock_home(base):
 
 
 def install(hub, vault):
-    config = {**read(hub / CONFIG), "vault": str(vault.resolve())}
+    config = {**read(layout.at(hub, CONFIG)), "vault": str(vault.resolve())}
     base = root(config)
     for name in FILES:
         path = base / name
@@ -325,7 +327,7 @@ def install(hub, vault):
                 stream.write(content)
         elif not template_matches(path, content):
             (updated if refresh_template(path, content) else kept).append(name)
-    save(hub / CONFIG, config)
+    save(layout.at(hub, CONFIG), config)
     result = vault_settings(base, write=True)
     result["updated"] = updated
     for name in kept:
@@ -361,7 +363,7 @@ def refresh_template(path, content):
 
 
 def doctor(hub):
-    base = root(read(hub / CONFIG))
+    base = root(read(layout.at(hub, CONFIG)))
     for name in FILES:
         if not (base / name).is_file():
             raise ValueError(f"雛形がありません {name}")
@@ -385,7 +387,7 @@ def link(base, path):
 
 
 def lookup(hub, ident, digest):
-    if (hub / CONFIG).exists():
+    if layout.at(hub, CONFIG).exists():
         entry = read(hub / ".goalie/discovery/vault-export.json").get(ident, {})
         if entry.get("hash") == digest:
             return entry.get("note")
@@ -559,8 +561,8 @@ def decide(hub, g, queue, row, digest, note):
     ident = f"ob-{pid}-r{rev}-{choice}"
     if len(ident) > 128:
         ident = f"ob-{sha(pid)}-r{rev}-{choice}"
-    inbox = hub / ".goalie/vault-decisions"
-    inbox.mkdir(exist_ok=True)
+    inbox = layout.place(hub, "vault-decisions")
+    inbox.mkdir(parents=True, exist_ok=True)
     path = inbox / (ident + g.DECISION_SUFFIX)
     if not path.exists():
         save(path, dict(type="goalie-proposal-decision", version=1, proposal_id=pid, revision=rev,
@@ -1074,7 +1076,7 @@ FEED_INBOX = Path(".goalie/feed-inbox")
 
 
 def feed_ledger(hub, ident):
-    return hub / ".goalie/feed" / (sha(ident) + ".json")
+    return layout.place(hub, "feed") / (sha(ident) + ".json")
 
 
 def feed_reserve(hub, base, ident, category, summary, ref=""):
@@ -1093,7 +1095,7 @@ def feed_reserve(hub, base, ident, category, summary, ref=""):
 
 def feed(hub, ident, category, summary, ref=""):
     """フィードノートを作る（vault 段だけが呼ぶ）。予約済みなら予約した場所と時刻で作る。"""
-    config = read(hub / CONFIG)
+    config = read(layout.at(hub, CONFIG))
     if not config:
         return None
     base = root(config)
@@ -1124,12 +1126,12 @@ def feed_link(hub, ident, category, summary, ref=""):
     Vault が無い・書けなくても、Teams への書き出しは止めない。
     """
     try:
-        config = read(hub / CONFIG)
+        config = read(layout.at(hub, CONFIG))
         if not config:
             return None
         entry = feed_reserve(hub, root(config), ident, category, summary, ref)
         if entry.get("pending"):
-            inbox = hub / FEED_INBOX
+            inbox = layout.at(hub, FEED_INBOX)
             if inbox.is_symlink():
                 raise ValueError("feed-inbox にリンクは使えません")
             inbox.mkdir(parents=True, exist_ok=True)
@@ -1190,7 +1192,7 @@ def accept(hub, config, base, group, answers, chat):
 
 
 def prepare(hub, settle):
-    config = read(hub / CONFIG)
+    config = read(layout.at(hub, CONFIG))
     if not config:
         return None
     base = root(config)
@@ -1243,7 +1245,7 @@ def export_notes(hub, g, settle=None):
         except (OSError, ValueError) as error:
             print(f"obsidian: 出来事ノートに提案のリンクを書けません: {error}", file=sys.stderr)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
-        inbox = hub / FEED_INBOX
+        inbox = layout.at(hub, FEED_INBOX)
         if inbox.is_symlink():
             return
         for event in sorted(inbox.glob("*.json")):

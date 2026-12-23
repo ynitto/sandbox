@@ -25,6 +25,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import layout
+
 CONFIG = Path(".goalie/intake.json")
 SCHEMA_VERSION = "1"
 OPERATIONS = ("upsert", "delete")
@@ -49,7 +51,7 @@ def is_export(meta: dict) -> bool:
 
 
 def read_root(hub: Path) -> Path | None:
-    path = Path(hub) / CONFIG
+    path = layout.at(Path(hub), CONFIG)
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -143,7 +145,7 @@ def verify_private_git_path(path: Path) -> None:
 
 
 def write_root(hub: Path, root: Path | str) -> Path:
-    path = Path(hub) / CONFIG
+    path = layout.at(Path(hub), CONFIG)
     text = json.dumps({"root": str(Path(root).absolute())}, ensure_ascii=False, indent=2) + "\n"
     _atomic_write(path, text.encode("utf-8"))
     return path

@@ -25,6 +25,8 @@ import sys
 import time
 from pathlib import Path
 
+import layout
+
 import intake
 import runner
 
@@ -68,7 +70,7 @@ def _parse(value: str) -> dt.datetime | None:
 # ---------------------------------------------------------------- 台帳とロック
 
 def load_ledger(hub: Path) -> dict:
-    path = Path(hub) / LEDGER
+    path = layout.at(Path(hub), LEDGER)
     try:
         data = runner.read_export_json(path)
     except FileNotFoundError:
@@ -105,7 +107,7 @@ def save_ledger(hub: Path, ledger: dict) -> None:
     ledger["daily"] = {day: count for day, count in ledger["daily"].items()
                        if _parse(day + "T00:00:00") and (today - dt.date.fromisoformat(day)).days < 7}
     text = json.dumps(ledger, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
-    intake._atomic_write(Path(hub) / LEDGER, text.encode("utf-8"))
+    intake._atomic_write(layout.at(Path(hub), LEDGER), text.encode("utf-8"))
 
 
 def judged(hub: Path) -> dict:

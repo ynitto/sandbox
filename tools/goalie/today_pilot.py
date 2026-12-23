@@ -12,6 +12,8 @@ from functools import wraps
 import json
 import os
 from pathlib import Path
+
+import layout
 import re
 import sqlite3
 from uuid import uuid4
@@ -108,7 +110,7 @@ class Pilot:
         self.hub = Path(hub).resolve()
         self.now = now or utcnow()
         self.cfg = self._config()
-        self.path = self.hub / ".goalie/today-pilot"
+        self.path = layout.place(self.hub, "today-pilot")
         if not self.path.resolve().is_relative_to(self.hub) or self.path.resolve() != self.path:
             raise ValueError("Today directory must not be a symlink")
         self.catalog = self.path / "catalog.json"

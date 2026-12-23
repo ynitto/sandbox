@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+import layout
 import re
 from urllib.parse import urlsplit
 
@@ -145,7 +147,7 @@ def render(service, requests=None):
 
 def open_note(service):
     import obsidian_frontend as ob
-    base = ob.root(ob.read(service.hub / ob.CONFIG))
+    base = ob.root(ob.read(layout.at(service.hub, ob.CONFIG)))
     path = base / NOTE
     reject_link(path.parent)
     reject_link(path)
