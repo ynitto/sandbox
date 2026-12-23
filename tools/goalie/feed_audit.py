@@ -24,6 +24,14 @@ def ready(rule, now, conf):
             and now - dt.datetime.fromisoformat(rule["since"]) >= dt.timedelta(days=7))
 
 
+def active_sample(event, today):
+    try:
+        age = (today - dt.date.fromisoformat(event.get("last_audit", ""))).days
+    except (TypeError, ValueError):
+        return False
+    return 0 <= age < 7
+
+
 def review(state, found, now, conf, logs, versions):
     """全件の訂正と失効を反映してから採用する。同一同期では停止が優先。"""
     requests = defaultdict(list)
@@ -32,7 +40,7 @@ def review(state, found, now, conf, logs, versions):
              if rule.get("epoch") == state.get("policy_epoch", 0)}
     for rule in rules.values():
         for eid, evidence in list(rule["confirmed"].items()):
-            if eid not in state["events"] or versions.get(eid, evidence["version"]) != evidence["version"]:
+            if eid not in state["events"] or not versions.get(eid) or versions[eid] != evidence["version"]:
                 rule["confirmed"].pop(eid)
                 if eid in rule["recent"]:
                     rule["recent"].remove(eid)
@@ -49,7 +57,7 @@ def review(state, found, now, conf, logs, versions):
         if changed:
             # 学習台帳への再試行でも、古い操作を次の判断に付け替えない。
             event["fixed_decision"] = prior.get("decision_id") if displayed else None
-        if not displayed or prior["version"] != versions[eid]:
+        if not displayed or not versions.get(eid) or prior["version"] != versions[eid]:
             continue
         tag = prior["stratum"]
         if tag not in rules:
@@ -59,7 +67,8 @@ def review(state, found, now, conf, logs, versions):
         known = previous.get("version") == prior["version"]
         if changed and fixed is not None and (prior["eligible"] or known) and eid not in rule["severe"]:
             evidence = dict(version=prior["version"], decision_id=prior["decision_id"])
-            audited = (known and previous.get("sampled", True)) or prior.get("sampled", False)
+            audited = (known and previous.get("sampled", True)) or (
+                prior.get("sampled", False) and active_sample(event, now.date()))
             evidence["sampled"] = audited
             if fixed >= 2 or audited:
                 rule["confirmed"].pop(eid, None)
@@ -134,7 +143,7 @@ def sample(state, pool, today, conf):
         for eid in ids:
             decision = events[eid]["triage_rule"]
             if (limit and decision.get("sampled")
-                    and (today - dt.date.fromisoformat(events[eid]["last_audit"])).days < 7):
+                    and active_sample(events[eid], today)):
                 selected.add(eid)
         ordered = sorted(set(ids) - sampled - selected, key=priority)
         for index, eid in enumerate(ordered):

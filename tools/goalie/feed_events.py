@@ -1053,7 +1053,9 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         state["policy_config"] = policy_config
         state["policy_epoch"] = state.get("policy_epoch", 0) + 1
         state["strata"] = {}
-    versions = {eid: pin(events[eid], scanned) for eid in contexts}
+    # 保存待ちのノートも含め、全投稿が照合できる出来事だけを監査に使う。
+    versions = {eid: pin(event, scanned) for eid, event in events.items()
+                if event["identities"] and all(scanned.get(i, {}).get("content_hash") for i in event["identities"])}
     if feed_audit.review(state, found, now, conf, logs, versions):
         # ノート書き込みが途中で失敗しても停止と本人操作の記録を失わない。
         ob.save(layout.at(hub, STATE), state)
@@ -1067,7 +1069,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         rows, posts = contexts[event_id]
         extra = dict(resets.get(event_id, {}))
         complete = len(rows) == len(event["identities"]) and bool(rows[0].get("path"))
-        version = versions[event_id]
+        version = versions.get(event_id) or pin(event, scanned)
         important = bool(complete and needs_me(event, rows, posts, me, today))
         authors = [post["author"] for _, post in posts]
         channel = channel_of(root, rows[0])
@@ -1139,7 +1141,9 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
                      triage_shadow_rule_id=tag, triage_shadow_score=auto["score"],
                      triage_shadow_decision_id=decision["decision_id"])
         alert, fresh_alert = fixed_alert(event, note.fields, signals(rows, posts, me)) if complete else ("", False)
-        extra.update(triage_of(note.fields, display, alert, enabled=enabled))
+        allow_low = (enabled and event_id in versions and rule["clear"] and rule["level"] < 2
+                     and auto["by"] == "規則" and auto["level"] == rule["level"])
+        extra.update(triage_of(note.fields, display, alert, enabled=allow_low))
         extra.update(triage_adopt=False, triage_stop=False, triage_rule_status=policy["status"],
                      triage_confirmed=len(policy["confirmed"]), triage_mismatch=len(policy["mismatch"]),
                      triage_reviewed=sum(len(policy[k]) for k in ("confirmed", "mismatch", "severe")),
