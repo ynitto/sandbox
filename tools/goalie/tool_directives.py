@@ -1,5 +1,5 @@
 """Resolve explicit tool requests against existing permissions and verify observations."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import datetime as dt
 import difflib
 import hashlib
@@ -22,6 +22,66 @@ def load(path):
     return json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
 
 
+STOP_WORDS = set("""
+する ため こと もの 場合 必要 確認 対応 処理 実行 作成 取得 設定 情報 機能 方法 内容 結果 対象 利用 使用
+提供 管理 支援 自動 手動 など スキル ツール ユーザー
+the and for from with this that when use using skill tool user to of in on is or an as by
+""".split())
+TOKEN = re.compile(r"[ァ-ヺー]+|[一-龯々]+|[a-zA-Z][a-zA-Z0-9]*(?:[-_][a-zA-Z0-9]+)*")
+QUOTED = re.compile(r"""[「『“"'‘`]([^」』”"'’`\r\n]{2,40})[」』”"'’`]""")
+
+
+def skill_description(header):
+    """Read a scalar or indented description without requiring a YAML parser."""
+    front = re.match(r"\A---[ \t]*\n(.*?)^---[ \t]*$", header, re.M | re.S)
+    if front:
+        field = re.search(r"^description:[ \t]*([^\n]*(?:\n[ \t]+[^\n]*)*)", front[1], re.M)
+        if field:
+            value = re.sub(r"^[>|][-+]?", "", field[1]).strip()
+            if value:
+                return value.strip("\"'")
+        header = header[front.end():]
+    return "\n".join([line for line in header.splitlines() if line.strip()][:3])
+
+
+def derived_keywords(*sources):
+    counts = Counter()
+
+    def add(word):
+        word = word.strip().lower()
+        if 2 <= len(word) <= 40 and word.isprintable() and word not in STOP_WORDS:
+            counts[word] += 1
+
+    for source in sources:
+        if not isinstance(source, str):
+            continue
+        for phrase in QUOTED.findall(source):
+            add(phrase)
+        for token in TOKEN.findall(source):
+            add(token)
+            parts = re.split(r"[-_]|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", token)
+            if len(parts) > 1:
+                for part in parts:
+                    add(part)
+    return sorted(counts, key=lambda word: (-counts[word], -len(word)))[:12]
+
+
+def keyword_hits(item, text):
+    # A quoted phrase and its component words cannot count the same span twice.
+    hits = []
+    for word in sorted(item.get("derived_keywords", []), key=len, reverse=True):
+        if word not in text:
+            continue
+        pattern = re.escape(word)
+        if word.isascii():
+            pattern = r"(?<![a-z0-9])" + pattern + r"(?![a-z0-9])"
+        match = re.search(pattern, text)
+        if match:
+            hits.append(word)
+            text = text[:match.start()] + "\0" + text[match.end():]
+    return hits
+
+
 def catalog(box, targets, index):
     import runner
     items = []
@@ -34,12 +94,15 @@ def catalog(box, targets, index):
             continue
         policy = load(folder / "policy.json")
 
-        def add(kind, name, ref, permission, detect=(), **extra):
+        def add(kind, name, ref, permission, detect=(), description="", **extra):
             if permission not in LEVELS or not re.fullmatch(r"[\w.-]+", name):
                 return
+            title = name if kind == "cli" else extra.get("title", "")
             items.append(dict(kind=kind, name=name, qualified_name=f"{target}/{name}",
                               targets=[target], permission=permission, usage_ref=str(ref),
-                              detect=list(detect), aliases=[], triggers=[], **extra))
+                              detect=list(detect), aliases=[], triggers=[],
+                              derived_keywords=derived_keywords(title, description),
+                              **extra))
 
         for name, command in policy.get("commands", {}).items():
             run = command.get("run", []) if isinstance(command, dict) else []
@@ -53,7 +116,8 @@ def catalog(box, targets, index):
             signature = hashlib.sha256(json.dumps(run).encode()).hexdigest()
             add("cli", name, f"policy.json#commands.{name}", command.get("level", "ask"),
                 command.get("detect", [r"(?<![\w.-])" + re.escape(exe) + r"(?=[\s\"']|$)"]),
-                dry_run="args" if args else None, dry_run_args=args, signature=signature)
+                dry_run="args" if args else None, dry_run_args=args, signature=signature,
+                description=command.get("description"))
         machines = {m["name"]: m for m in index.get("machines", [])
                     if target in m.get("targets", [target]) and m.get("folder") in
                     [str(p) for p in routines.sources(folder, policy)]}
@@ -61,7 +125,7 @@ def catalog(box, targets, index):
         for name, machine in machines.items():
             add("statemachine", name, Path(machine["path"]) / "workflow.yaml",
                 "auto" if machine.get("status") == "ready" else "ask",
-                dry_run="trial", title=machine.get("title", ""))
+                dry_run="trial", title=machine.get("title", ""), description=machine.get("description"))
         dirs = set(routines.skills_dirs(policy))
         dirs.update(Path(s["dir"]) for s in index.get("skills_dirs", [])
                     if Path(s["dir"]).is_relative_to(folder))
@@ -82,13 +146,14 @@ def catalog(box, targets, index):
                 seen.add(name)
                 patterns = rules.get("knowledge", {}).get(name, {})
                 add("skill", name, path, "ask" if name in routines.settings(policy).get("write_skills", []) else "auto",
-                    patterns.get("search", []) + patterns.get("record", []))
+                    patterns.get("search", []) + patterns.get("record", []), description=skill_description(header))
     for machine in index.get("machines", []):
         name = machine["name"]
         if not any(i["kind"] == "statemachine" and i["name"] == name for i in items):
             items.append(dict(kind="statemachine", name=name, qualified_name=machine["qualified_name"],
                               targets=list(targets), usage_ref=str(Path(machine["path"]) / "workflow.yaml"),
-                              permission="ask", detect=[], dry_run="trial", title=machine.get("title", "")))
+                              permission="ask", detect=[], dry_run="trial", title=machine.get("title", ""),
+                              derived_keywords=derived_keywords(machine.get("title"), machine.get("description"))))
     if not items and not (box / CATALOG).exists():
         return
     for item in items:
@@ -107,6 +172,11 @@ def entries(box):
         for change in overrides:
             if change.get("name") != item["name"] or change.get("kind", item["kind"]) != item["kind"]:
                 continue
+            if "derived_keywords" in change:
+                keep = change["derived_keywords"]
+                if not isinstance(keep, list):
+                    raise ValueError("derived_keywords は残す語の配列です")
+                item["derived_keywords"] = [w for w in item.get("derived_keywords", []) if w in keep]
             if change.get("remove"):
                 item["permission"] = "deny"
             level = change.get("permission", "auto")
@@ -203,7 +273,8 @@ def resolve(box, target, text, *, approved=None, strict=False):
             return [], name + " の実行に必要な版を確認してください"
         if item["permission"] == "ask" and not (approved and approved(item)):
             return [], name + " は既存の承認手続きが必要です"
-        directives.append(dict(item, required=required, dry_run=dry, source=source, text=phrase))
+        directives.append(dict(item, required=required, dry_run=dry, source=source, text=phrase,
+                               matched_keywords=keyword_hits(item, text.lower())))
     if directives:
         if len(injection(directives).encode()) > 2048:
             return [], "ツール指示を分けて送ってください"
@@ -243,26 +314,33 @@ def candidate(item, target=None):
     return f"{kind}:{digest}"
 
 
-def context(target, source="", shape="", triggers=(), correction=None):
-    """ツール選択の特徴。依頼文の本文は入れず、振り先・指示の出所・依頼の形（ハッシュ）・目録のトリガー語句・
+def context(target, source="", shape="", triggers=(), correction=None, keywords=()):
+    """ツール選択の特徴。依頼文の本文は入れず、振り先・指示の出所・依頼の形（ハッシュ）・目録のトリガー語句・抽出語・
     名前らしい言い直しだけにする。"""
     import learning
     pairs = [("target", target or ""), ("origin", source), ("shape", shape)]
     pairs += [("trigger", phrase) for phrase in triggers]
     if isinstance(correction, str) and re.fullmatch(r"[\w.-]{1,40}", correction):
         pairs.append(("correction", correction))
+    pairs += [("kw", word) for word in keywords]
     return learning.features(pairs)
 
 
 def suggest(box, target, text, items):
-    """目録のトリガー語句だけが一致したときの候補 1 行。指示には格上げしない。
+    """手登録の一致を優先し、なければ抽出語 2 語以上の一致で候補を 1 行示す。指示には格上げしない。
 
     権限で絞った後（振り先から使える・deny でない）の候補だけを、Phase 1 では目録順に表示する。
     学習を解禁するまで順位と根拠表示には使わない。"""
     import learning
-    matched = [(item, [t for t in item.get("triggers", []) if isinstance(t, str) and t and t in text]) for item in items
-               if target in item["targets"] and item["permission"] != "deny"]
-    matched = [(item, phrases) for item, phrases in matched if phrases]
+    eligible = [i for i in items if target in i["targets"] and i["permission"] != "deny"]
+    matched = []
+    for item in eligible:
+        phrases = [t for t in item.get("triggers", []) if isinstance(t, str) and t and t in text]
+        if phrases:
+            matched.append((item, phrases))
+    lower = text.lower()
+    if not matched:
+        matched = [(i, []) for i in eligible if len(keyword_hits(i, lower)) >= 2]
     if not matched:
         return ""
     hub = box.parent
@@ -273,7 +351,8 @@ def suggest(box, target, text, items):
         phrases = sorted({p for _, found in matched for p in found})
         shape = hashlib.sha256(re.sub(r"\d+", "#", text).encode("utf-8")).hexdigest()[:16]
         by_name = {candidate(item): item for item in ordered}
-        ranked = learning.rank(agg, list(by_name), context(target, "natural", shape, phrases))
+        keywords = sorted({word for item in ordered for word in keyword_hits(item, lower)})
+        ranked = learning.rank(agg, list(by_name), context(target, "natural", shape, phrases, keywords=keywords))
         ordered = [by_name[row["candidate"]] for row in ranked]
         if ranked[0]["score"] > 0:
             why = learning.explain(ranked[0]["basis"], OUTCOME_WORDS)
@@ -305,24 +384,85 @@ def learn(box, job, attempt, index, item, target, outcome, now):
     ident = candidate(item, target)
     if ident is None:
         return 0
-    triggers = []
-    trigger_text = item.get("trigger") if isinstance(item.get("trigger"), str) else ""
-    if trigger_text:
+    known = []
+    if item.get("trigger") or item.get("matched_keywords"):
         try:
-            known = [i for i in entries(box) if target in i["targets"] and candidate(i, target) == ident]
+            known = [i for i in entries(box) if target in i["targets"]
+                     and i["permission"] != "deny" and candidate(i, target) == ident]
         except (OSError, ValueError):
             known = []
-        triggers = sorted({t for i in known for t in i.get("triggers", []) if isinstance(t, str) and t and t in trigger_text})
     try:
         row = learning.feedback(
             "tool_selection", learning.subject("job", str(job), attempt=attempt if type(attempt) is int else None),
-            context(target, item.get("source", ""), item.get("shape", ""), triggers, item.get("correction")),
+            item_features(item, target, known),
             ident, OUTCOMES[outcome], scope=target or "", evidence="execution",
             key=f"tool:{job}:{attempt}:{index}", now=now)
     except ValueError:
         return 0
     row["qualified_name"] = item.get("qualified_name") or item["name"]
     return learning.record(hub, [row])
+
+
+def item_features(item, target, known):
+    """指示 1 件の特徴。トリガーと kw は現行目録（known）の語句と一致したものだけで、本文は入れない。"""
+    trigger_text = item.get("trigger") if isinstance(item.get("trigger"), str) else ""
+    matched = item.get("matched_keywords") if isinstance(item.get("matched_keywords"), list) else []
+    triggers = sorted({t for i in known for t in i.get("triggers", []) if isinstance(t, str) and t and t in trigger_text})
+    keywords = set()
+    for entry in known:
+        keywords.update(keyword_hits(entry, trigger_text.lower()))
+        keywords.update(w for w in entry.get("derived_keywords", []) if w in matched)
+    return context(target, item.get("source", ""), item.get("shape", ""), triggers, item.get("correction"),
+                   sorted(keywords))
+
+
+# 人が書いた指示の重み（learning.MAX_WEIGHT 以内）。必須の use: を推奨の prefer: より重くする。
+HUMAN_OPS = {("explicit", True): ("use", 2), ("explicit", False): ("prefer", 1), ("natural", True): ("name", 1)}
+
+
+def adopt(box, job, directives, target, now):
+    """受け付けた依頼に人が書いたツール指示を、人の採用（evidence=human）として共通の学習台帳に書く。
+
+    直前に「候補 use:」を示していれば（item["suggested"]）、同じツールなら提示の採用、別のツールなら提示の修正
+    （元の候補に負、指示したツールに正）として書く。提示を無視しただけの依頼は指示が無いので何も書かない。
+    鍵は job と指示の番号で、再投入しても二重に数えない。版を特定できるステートマシンだけを記録する（learn と同じ）。
+    """
+    import learning
+    hub = box.parent
+    if not directives or not learning.enabled(hub, "tool_selection"):
+        return 0
+    try:
+        current = [i for i in entries(box) if target in i["targets"] and i["permission"] != "deny"]
+    except (OSError, ValueError):
+        return 0
+    rows = []
+    for index, item in enumerate(directives, 1):
+        op, weight = HUMAN_OPS.get((item.get("source"), bool(item.get("required"))), (None, 0))
+        if op is None:
+            continue
+        ident = candidate(item, target)
+        suggested = item.get("suggested")
+        shown = [i for i in current if isinstance(suggested, str) and i["name"] == suggested]
+        shown_ident = candidate(shown[0], target) if len(shown) == 1 else None
+        if shown_ident and shown_ident != ident:
+            outcome, base, fixed, op = "corrected", shown_ident, ident or "", "fix"
+        elif ident:
+            outcome, base, fixed = "adopted", ident, ""
+            op = "adopt" if shown_ident == ident else op
+        else:
+            continue
+        known = [i for i in current if candidate(i, target) in (base, fixed)]
+        try:
+            row = learning.feedback(
+                "tool_selection", learning.subject("job", str(job)), item_features(item, target, known),
+                base, outcome, scope=target or "", evidence="human", corrected_to=fixed, op=op, weight=weight,
+                key=f"tool:{job}:human:{index}", now=now)
+        except ValueError:
+            continue
+        source = shown[0] if outcome == "corrected" else item
+        row["qualified_name"] = source.get("qualified_name") or source["name"]
+        rows.append(row)
+    return learning.record(hub, rows) if rows else 0
 
 
 def injection(items):
