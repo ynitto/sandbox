@@ -67,7 +67,8 @@ class MailAdapterTests(unittest.TestCase):
                 self.assertIsNotNone(moment)
                 self.assertEqual(moment.isoformat(), expected)
         for value in ("Fri, 31 Feb 2026 10:54:00 +0900", "Fri, 18 Dec 2026 25:54:00 +0900", "18 Foo 2026 10:54 +0900", "+0900",
-                      "Fri, 18 Dec 2026 10:54:00 +9999"):
+                      "Fri, 18 Dec 2026 10:54:00 +9999", "Fri, 18 Dec 2026 10:54:00 +0960",
+                      "Fri, 18 Dec 2026 10:54:00 -1265", "Fri, 18 Dec 2026 10:54:00 +0069"):
             with self.subTest(value):
                 self.assertIsNone(ma.parse_sent(value))
         self.put("raw.txt", "From: Alice <alice@example.com>\nDate: Fri, 18 Dec 2026 10:54:00 +0900\n"

@@ -228,6 +228,22 @@ class WikiSchemaV2Test(unittest.TestCase):
         self.assertIn("[[新ページ]] と [[旧ページ]]", migrated)
         self.assertIn("| [[新ページ\\|別名]] [[旧ページ#節\\|別名]] |", migrated)
 
+    def test_migrate_keeps_literal_links_in_code(self):
+        fields = dict(type="concept", summary="概要です", created="2026-01-01", updated="2026-01-01")
+        self.write("wiki/atoms/old.md", page("新ページ", "atom", **fields))
+        literals = (
+            "例: `[[wiki/atoms/old]]` と `` [[wiki/atoms/old|alias]] ` ``\n"
+            "\n````markdown\n[[wiki/atoms/old]]\n```\n[[wiki/atoms/old|example]]\n````\n"
+            "\n~~~md\n[[wiki/atoms/old]]\n~~~~\n"
+        )
+        self.write("wiki/topics/links.md", page("リンク集", "topic", body=literals + "\n実リンク [[wiki/atoms/old]] と \\`[[wiki/atoms/old]]\\`", **fields))
+        self.configure()
+        destination = self.root / "literal-store"
+        self.run_cli("wiki_migrate", "--to", str(destination))
+        text = (destination / "topic/リンク集.md").read_text(encoding="utf-8")
+        self.assertIn(literals, text)
+        self.assertIn("実リンク [[新ページ]] と \\`[[新ページ]]\\`", text)
+
     def test_init_rerun_keeps_legacy_layout(self):
         self.write("wiki/atoms/old.md", page("旧ページ", "atom", type="concept", summary="概要です",
                                               created="2026-01-01", updated="2026-01-01"))
