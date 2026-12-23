@@ -33,7 +33,8 @@ GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
-    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "intake_cleanup.py", "intake_import.py",
+    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "feed_levels.py", "learning.py",
+    "intake_cleanup.py", "intake_import.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
@@ -473,7 +474,8 @@ def today_active(block) -> bool:
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: Path | None = None,
                          mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
                          feed: str = "off", today: dict | None = None,
-                         archive_shared=intake_archive.DEFAULT_SHARED, archive_sources=INTAKE_SOURCES) -> str:
+                         archive_shared=intake_archive.DEFAULT_SHARED, archive_sources=INTAKE_SOURCES,
+                         previous_triage: dict | None = None) -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
 
     today は {"today_pilot": 値}。手で変えた値を再実行で戻さないよう、呼び出し側が今の値を渡す。
@@ -504,7 +506,12 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
     if intake:
         config["intake"] = intake
     if feed == "on":
-        config["feed_triage"] = {"max_per_day": 200}   # 出来事の要約と振り分け（Copilot）
+        # 出来事の要約と振り分け（Copilot は事前フィルターで決まらない中間だけ）。キーワードは本人が足す。
+        # ウィザードをやり直しても、本人が書いたキーワード・学習・監査の設定は残す。
+        triage = {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [],
+                  "watch_senders": [], "mute_senders": [], "learning": True, "audit_percent": 2, "audit_max_per_day": 20}
+        triage.update(dict(previous_triage or {}))
+        config["feed_triage"] = triage
     config["intake_cleanup"] = {"days": 30}            # 完了・見送りから 30 日で写しを intake-old/ へ退避
     if proposals:
         config["harvest"] = {}
@@ -1903,10 +1910,15 @@ class Wizard:
                 self.note(f"原文の保管: 写すチャンネルが未指定のため、何も写しません。"
                           f"写す場合は確認画面の {item('intake_allow')} で指定します。")
         self.note_today()
+        try:
+            previous = json.loads((self.hub / GOALIE_CONFIG).read_text(encoding="utf-8")).get("feed_triage")
+        except (OSError, ValueError, AttributeError):
+            previous = None
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
                                     mail_raw=raws.get("mail_raw"), names=self.intake_me, wiki=wiki,
                                     channels=self.intake_allow, feed=self.feed, today=self.today_block,
-                                    archive_shared=self.archive_shared, archive_sources=self.archive_sources)
+                                    archive_shared=self.archive_shared, archive_sources=self.archive_sources,
+                                    previous_triage=previous if isinstance(previous, dict) else None)
 
     def resolve_knowledge_wiki(self) -> None:
         """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""

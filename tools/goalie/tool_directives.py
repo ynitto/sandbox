@@ -201,13 +201,86 @@ def resolve(box, target, text, *, approved=None, strict=False):
         if len(injection(directives).encode()) > 2048:
             return [], "ツール指示を分けて送ってください"
         return directives, ""
-    for item in items:
-        if target in item["targets"] and item["permission"] != "deny" and any(t in text for t in item.get("triggers", [])):
-            past = [r["outcome"] for r in history(box) if r["name"] == item["name"]
-                    and r["outcome"] not in ("不明", "試運転")][-10:]
-            rate = f"（直近 {past.count('成功')}/{len(past)}）" if past else ""
-            return [], f"候補 use: {item['name']}{rate}"
-    return [], ""
+    return [], suggest(box, target, text, items)
+
+
+def candidate(item):
+    """共通の学習台帳での候補名（kind/qualified_name）。"""
+    return f"{item['kind']}/{item.get('qualified_name') or item['name']}"
+
+
+def context(target, source="", shape="", triggers=(), correction=None):
+    """ツール選択の特徴。依頼文の本文は入れず、振り先・指示の出所・依頼の形（ハッシュ）・目録のトリガー語句・
+    名前らしい言い直しだけにする。"""
+    import learning
+    pairs = [("target", target or ""), ("origin", source), ("shape", shape)]
+    pairs += [("trigger", phrase) for phrase in triggers]
+    if isinstance(correction, str) and re.fullmatch(r"[\w.-]{1,40}", correction):
+        pairs.append(("correction", correction))
+    return learning.features(pairs)
+
+
+def suggest(box, target, text, items):
+    """目録のトリガー語句だけが一致したときの候補 1 行。指示には格上げしない。
+
+    権限で絞った後（振り先から使える・deny でない）の候補だけを、共通の学習台帳のスコアで並べ替える。
+    学習は順位と根拠の表示にだけ使い、permission・必須・試運転の可否は変えない。"""
+    import learning
+    matched = [(item, [t for t in item.get("triggers", []) if isinstance(t, str) and t and t in text]) for item in items
+               if target in item["targets"] and item["permission"] != "deny"]
+    matched = [(item, phrases) for item, phrases in matched if phrases]
+    if not matched:
+        return ""
+    hub = box.parent
+    agg = learning.aggregate(learning.load(hub), "tool_selection", dt.datetime.now().astimezone(), scope=target) \
+        if learning.enabled(hub, "tool_selection") else {}
+    phrases = sorted({p for _, found in matched for p in found})
+    shape = hashlib.sha256(re.sub(r"\d+", "#", text).encode("utf-8")).hexdigest()[:16]
+    ranked = learning.rank(agg, [candidate(item) for item, _ in matched],
+                           context(target, "natural", shape, phrases))
+    by_name = {candidate(item): item for item, _ in matched}
+    best = by_name[ranked[0]["candidate"]]
+    past = [r["outcome"] for r in history(box) if r["name"] == best["name"] and r.get("target") == target
+            and r["outcome"] not in ("不明", "試運転")][-10:]
+    rate = f"（直近 {past.count('成功')}/{len(past)}）" if past else ""
+    line = f"候補 use: {best['name']}{rate}"
+    why = learning.explain(ranked[0]["basis"], OUTCOME_WORDS) if ranked[0]["score"] > 0 else ""
+    if why:
+        line += f" 根拠 {why}"
+    others = [by_name[row["candidate"]]["name"] for row in ranked[1:4]]
+    if others:
+        line += " ほかに " + "、".join(others)
+    return line
+
+
+OUTCOMES = {"成功": "success", "失敗": "failure", "証拠なし": "no_evidence", "不明": "unknown", "試運転": "trial"}
+OUTCOME_WORDS = {"success": "成功", "failure": "失敗", "no_evidence": "証拠なし", "adopted": "採用",
+                 "rejected": "却下", "corrected": "修正"}
+
+
+def learn(box, job, attempt, index, item, target, outcome, now):
+    """ツールの実行結果を共通の学習台帳にも書く（job・試行・指示の番号で冪等。既存の成否台帳はそのまま）。"""
+    import learning
+    hub = box.parent
+    if not learning.enabled(hub, "tool_selection") or outcome not in OUTCOMES:
+        return 0
+    triggers = []
+    trigger_text = item.get("trigger") if isinstance(item.get("trigger"), str) else ""
+    if trigger_text:
+        try:
+            known = [i for i in entries(box) if i["name"] == item["name"] and i["kind"] == item["kind"]]
+        except (OSError, ValueError):
+            known = []
+        triggers = sorted({t for i in known for t in i.get("triggers", []) if isinstance(t, str) and t and t in trigger_text})
+    try:
+        row = learning.feedback(
+            "tool_selection", learning.subject("job", str(job), attempt=attempt if type(attempt) is int else None),
+            context(target, item.get("source", ""), item.get("shape", ""), triggers, item.get("correction")),
+            candidate(item), OUTCOMES[outcome], scope=target or "", evidence="execution",
+            key=f"tool:{job}:{attempt}:{index}", now=now)
+    except ValueError:
+        return 0
+    return learning.record(hub, [row])
 
 
 def injection(items):
@@ -284,6 +357,8 @@ def verify(box, job, meta, status, report, artifacts):
         runner.write_export_json(box / dest, dict(name=name, proof=proof, artifacts=files,
                                  before=meta.get("before"), after=diff(meta.get("to")), at=stamp))
         summary.append(f"- ツール: {name} {outcome} · {dest.as_posix()}")
+        learn(box, job, attempt, n, item, meta.get("target_name"), "試運転" if item["dry_run"] else outcome,
+              dt.datetime.fromisoformat(stamp))
         if (job, attempt, n) not in existing:
             record = dict(job=job, attempt=attempt, index=n, name=name, kind=item["kind"], text=item["text"],
                           correction=item.get("correction"), trigger=item.get("trigger"),
