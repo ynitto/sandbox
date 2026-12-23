@@ -91,6 +91,9 @@ def catalog(box, targets, index):
                               permission="ask", detect=[], dry_run="trial", title=machine.get("title", "")))
     if not items and not (box / CATALOG).exists():
         return
+    for item in items:
+        if item["kind"] in ("skill", "statemachine"):
+            item["content_hash"] = content_hash(item)
     rev = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[:16]
     data = dict(rev=rev, items=items)
     if load(box / CATALOG) != data:
@@ -121,7 +124,7 @@ def entries(box):
                 re.compile(pattern)
             except (re.error, TypeError) as error:
                 raise ValueError("ツールの観測条件が不正です") from error
-        yield dict(item, catalog_rev=data["rev"])
+        yield dict(item, catalog_rev=data.get("rev"))
 
 
 def extract(text, items):
@@ -196,6 +199,8 @@ def resolve(box, target, text, *, approved=None, strict=False):
             continue
         if dry and not item.get("dry_run"):
             return [], name + " は試運転できません"
+        if required and not execution_version(item):
+            return [], name + " の実行に必要な版を確認してください"
         if item["permission"] == "ask" and not (approved and approved(item)):
             return [], name + " は既存の承認手続きが必要です"
         directives.append(dict(item, required=required, dry_run=dry, source=source, text=phrase))
@@ -203,13 +208,117 @@ def resolve(box, target, text, *, approved=None, strict=False):
         if len(injection(directives).encode()) > 2048:
             return [], "ツール指示を分けて送ってください"
         return directives, ""
-    for item in items:
-        if target in item["targets"] and item["permission"] != "deny" and any(t in text for t in item.get("triggers", [])):
-            past = [r["outcome"] for r in history(box) if r["name"] == item["name"]
-                    and r["outcome"] not in ("不明", "試運転")][-10:]
-            rate = f"（直近 {past.count('成功')}/{len(past)}）" if past else ""
-            return [], f"候補 use: {item['name']}{rate}"
-    return [], ""
+    return [], suggest(box, target, text, items)
+
+
+def content_hash(item):
+    try:
+        path = Path(item["usage_ref"])
+        if not path.is_file():
+            return None
+        if item["kind"] == "statemachine":
+            return routines.digest(path.parent)
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except (KeyError, TypeError, OSError):
+        return None
+
+
+def execution_version(item):
+    value = item.get("signature" if item["kind"] == "cli" else "content_hash")
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def candidate(item):
+    """種類・完全名・版の識別子。版不明なら未評価。"""
+    kind = item["kind"]
+    name = item.get("qualified_name") or item["name"]
+    # CLI の argv と skill の SKILL.md は実行前の照合用。配布物全体の版を保証しない。
+    version = execution_version(item) if kind == "statemachine" else None
+    if version is None:
+        return None
+    digest = hashlib.sha256(json.dumps([kind, name, "definition", version]).encode()).hexdigest()
+    return f"{kind}/{name[:48]}:{digest}"
+
+
+def context(target, source="", shape="", triggers=(), correction=None):
+    """ツール選択の特徴。依頼文の本文は入れず、振り先・指示の出所・依頼の形（ハッシュ）・目録のトリガー語句・
+    名前らしい言い直しだけにする。"""
+    import learning
+    pairs = [("target", target or ""), ("origin", source), ("shape", shape)]
+    pairs += [("trigger", phrase) for phrase in triggers]
+    if isinstance(correction, str) and re.fullmatch(r"[\w.-]{1,40}", correction):
+        pairs.append(("correction", correction))
+    return learning.features(pairs)
+
+
+def suggest(box, target, text, items):
+    """目録のトリガー語句だけが一致したときの候補 1 行。指示には格上げしない。
+
+    権限で絞った後（振り先から使える・deny でない）の候補だけを、Phase 1 では目録順に表示する。
+    学習を解禁するまで順位と根拠表示には使わない。"""
+    import learning
+    matched = [(item, [t for t in item.get("triggers", []) if isinstance(t, str) and t and t in text]) for item in items
+               if target in item["targets"] and item["permission"] != "deny"]
+    matched = [(item, phrases) for item, phrases in matched if phrases]
+    if not matched:
+        return ""
+    hub = box.parent
+    ordered = [item for item, _ in matched]
+    why = ""
+    if learning.APPLY_AUTOMATION and all(map(candidate, ordered)) and learning.enabled(hub, "tool_selection"):
+        agg = learning.aggregate(learning.load(hub), "tool_selection", dt.datetime.now().astimezone(), scope=target)
+        phrases = sorted({p for _, found in matched for p in found})
+        shape = hashlib.sha256(re.sub(r"\d+", "#", text).encode("utf-8")).hexdigest()[:16]
+        by_name = {candidate(item): item for item in ordered}
+        ranked = learning.rank(agg, list(by_name), context(target, "natural", shape, phrases))
+        ordered = [by_name[row["candidate"]] for row in ranked]
+        if ranked[0]["score"] > 0:
+            why = learning.explain(ranked[0]["basis"], OUTCOME_WORDS)
+    best = ordered[0]
+    ident = candidate(best)
+    past = [r["outcome"] for r in history(box) if ident and r.get("candidate") == ident and r.get("target") == target
+            and r["outcome"] not in ("不明", "試運転")][-10:]
+    rate = f"（直近 {past.count('成功')}/{len(past)}）" if past else ""
+    line = f"候補 use: {best['name']}{rate}"
+    if why:
+        line += f" 根拠 {why}"
+    others = [item["name"] for item in ordered[1:4]]
+    if others:
+        line += " ほかに " + "、".join(others)
+    return line
+
+
+OUTCOMES = {"成功": "success", "失敗": "failure", "証拠なし": "no_evidence", "不明": "unknown", "試運転": "trial"}
+OUTCOME_WORDS = {"success": "成功", "failure": "失敗", "no_evidence": "証拠なし", "adopted": "採用",
+                 "rejected": "却下", "corrected": "修正"}
+
+
+def learn(box, job, attempt, index, item, target, outcome, now):
+    """ツールの実行結果を共通の学習台帳にも書く（job・試行・指示の番号で冪等。既存の成否台帳はそのまま）。"""
+    import learning
+    hub = box.parent
+    if not learning.enabled(hub, "tool_selection") or outcome not in OUTCOMES:
+        return 0
+    ident = candidate(item)
+    if ident is None:
+        return 0
+    triggers = []
+    trigger_text = item.get("trigger") if isinstance(item.get("trigger"), str) else ""
+    if trigger_text:
+        try:
+            known = [i for i in entries(box) if candidate(i) == ident]
+        except (OSError, ValueError):
+            known = []
+        triggers = sorted({t for i in known for t in i.get("triggers", []) if isinstance(t, str) and t and t in trigger_text})
+    try:
+        row = learning.feedback(
+            "tool_selection", learning.subject("job", str(job), attempt=attempt if type(attempt) is int else None),
+            context(target, item.get("source", ""), item.get("shape", ""), triggers, item.get("correction")),
+            ident, OUTCOMES[outcome], scope=target or "", evidence="execution",
+            key=f"tool:{job}:{attempt}:{index}", now=now)
+    except ValueError:
+        return 0
+    return learning.record(hub, [row])
 
 
 def injection(items):
@@ -286,8 +395,11 @@ def verify(box, job, meta, status, report, artifacts):
         runner.write_export_json(box / dest, dict(name=name, proof=proof, artifacts=files,
                                  before=meta.get("before"), after=diff(meta.get("to")), at=stamp))
         summary.append(f"- ツール: {name} {outcome} · {dest.as_posix()}")
+        learn(box, job, attempt, n, item, meta.get("target_name"), "試運転" if item["dry_run"] else outcome,
+              dt.datetime.fromisoformat(stamp))
         if (job, attempt, n) not in existing:
             record = dict(job=job, attempt=attempt, index=n, name=name, kind=item["kind"], text=item["text"],
+                          candidate=candidate(item),
                           correction=item.get("correction"), trigger=item.get("trigger"),
                           shape=item.get("shape", ""), source=item["source"], target=meta.get("target_name"), lane="通常", at=stamp,
                           outcome="試運転" if item["dry_run"] else outcome)
@@ -398,7 +510,14 @@ def still_permitted(box, meta):
                     and meta.get("target_name") in i["targets"]]
         if len(matching) != 1 or matching[0]["permission"] != directive["permission"]:
             return False
-        if kind == "cli" and directive.get("signature"):
+        version = execution_version(directive)
+        if not version or version != execution_version(matching[0]):
+            return False
+        if (directive.get("qualified_name") or name) != (matching[0].get("qualified_name") or name):
+            return False
+        if kind in ("skill", "statemachine") and directive.get("content_hash") != content_hash(matching[0]):
+            return False
+        if kind == "cli":
             spec = policy.get("commands", {}).get(name, {})
             signature = hashlib.sha256(json.dumps(spec.get("run")).encode()).hexdigest()
             level = spec.get("level", "ask")

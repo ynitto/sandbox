@@ -45,6 +45,26 @@ class PersonaReaderUpgradeTest(unittest.TestCase):
                 self.assertEqual(old.read_bytes(), b"custom")
 
 
+    def test_every_shipped_reader_without_safe_flag_is_known(self):
+        import hashlib
+        import subprocess
+        repo = Path(__file__).resolve().parents[3]
+        for name, flag, known in (
+                (".github/skills/wiki-use/scripts/wiki_query.py", "--no-graph", setup_wizard.WIKI_LEGACY_READER),
+                (".github/skills/persona-use/scripts/load_persona.py", "--read-only", setup_wizard.PERSONA_LEGACY_READER)):
+            log = subprocess.run(["git", "-C", str(repo), "log", "--format=%H", "--", name],
+                                 capture_output=True, text=True)
+            commits = log.stdout.split() if log.returncode == 0 else []
+            if len(commits) < 2:
+                self.skipTest("リポジトリの履歴が浅い")
+            for commit in commits:
+                shown = subprocess.run(["git", "-C", str(repo), "show", f"{commit}:{name}"], capture_output=True)
+                if shown.returncode or flag.encode() in shown.stdout:
+                    continue
+                digest = hashlib.sha256(shown.stdout.replace(b"\r\n", b"\n")).hexdigest()
+                self.assertIn(digest, known, f"{name} の {commit[:9]} の版が旧版の一覧にありません")
+
+
 class SetupWizardTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

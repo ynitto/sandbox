@@ -266,7 +266,7 @@ def scan(root: Path) -> list[dict]:
             "assignee": meta.get("assignee", ""), "due_at": meta.get("due_at", ""),
             "updated_at": meta.get("updated_at", ""), "url": meta.get("url", ""),
             "needs_reply": meta.get("needs_reply", "").strip().lower() in TRUE,
-            "thread_id": meta.get("thread_id", ""),
+            "thread_id": meta.get("thread_id", ""), "thread_rule": meta.get("thread_rule", ""),
             "path": str(path), "content_hash": content_hash,
         }
         try:
@@ -515,7 +515,7 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
                 print(f"{path}: {'・'.join(found)}")
             return 1 if bad else 0
         if root is None:
-            raise ValueError(f"{Path(args.dir) / CONFIG} がありません。初期設定で情報インテークのルートを決めてください")
+            raise ValueError(f"{layout.at(Path(args.dir), CONFIG)} がありません。初期設定で情報インテークのルートを決めてください")
         if args.command == "delete":
             print(delete_item(root, args.subfolder, source=args.source, external_id=args.external_id,
                               observed_at=args.observed_at))
