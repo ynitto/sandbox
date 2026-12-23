@@ -219,3 +219,22 @@ test("blank lines around a CSV or TSV table are not rows", () => {
   // A lone sentence with a comma is still not a table.
   assert.throws(() => formatOutput("a,b\n\n", "header-tsv"), /2行以上/);
 });
+
+test("JSON Lines object logs convert to existing table and JSON formats without rounding", () => {
+  const text = '\uFEFF{"id":9007199254740993,"message":"a\\nb","nested":{"value":1.200}}\r\n\r\n{"id":2e9,"extra":"00123"}\r\n';
+  assert.equal(formatOutput(text, "tsv"), 'id\tmessage\tnested\textra\r\n9007199254740993\t"a\nb"\t"{""value"":1.200}"\t\r\n2e9\t\t\t00123');
+  assert.equal(formatOutput(text, "json-one-line"), '[{"id":9007199254740993,"message":"a\\nb","nested":{"value":1.200}},{"id":2e9,"extra":"00123"}]');
+  assert.equal(formatOutput(text, "jsonl"), '{"id":9007199254740993,"message":"a\\nb","nested":{"value":1.200}}\n{"id":2e9,"extra":"00123"}\n');
+  assert.equal(formatOutput(text, "raw"), text);
+});
+
+test("JSON Lines never silently drops a bad or non-object record", () => {
+  for (const output of ["tsv", "csv", "markdown-table", "json", "json-one-line", "jsonl"]) {
+    assert.throws(() => formatOutput('{"id":1}\n{"id":2}\nnot json', output), /3 行目/);
+    assert.throws(() => formatOutput('{"id":1}\n[2,3]', output), /2 行目/);
+    assert.throws(() => formatOutput('{broken}\n{"id":2}', output), /1 行目/);
+  }
+  assert.equal(formatOutput('a,b\n1,2', "tsv"), 'a\tb\r\n1\t2');
+  assert.equal(formatOutput('{"id":1}', "tsv"), 'id\r\n1');
+  assert.throws(() => require("../src/formats").readTable('{"id":1}\n{"id":2}'), /列数/);
+});

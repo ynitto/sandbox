@@ -34,6 +34,43 @@ function parseJson(text) {
   });
 }
 
+// JSON object logs (NDJSON): all nonblank lines must be complete records.
+// Try ordinary JSON first. A valid first or second object identifies a stream; never
+// silently drop a malformed subsequent line or reinterpret it as CSV.
+function parseJsonOrRecords(text) {
+  try { return parseJson(text); }
+  catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const lines = text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/);
+    const records = lines.map((line, index) => ({ line, index })).filter(({ line }) => line.trim());
+    if (records.length < 2 || !records[0].line.trimStart().startsWith("{")) throw error;
+    let first;
+    try { first = parseJson(records[0].line); }
+    catch (firstError) {
+      if (!(firstError instanceof SyntaxError)) throw firstError;
+      let second;
+      try { second = parseJson(records[1].line); }
+      catch (secondError) {
+        if (!(secondError instanceof SyntaxError)) throw secondError;
+        throw error;
+      }
+      if (!isRecord(second)) throw error;
+      throw new Error(`JSON Lines の ${records[0].index + 1} 行目が正しいJSONではありません。`);
+    }
+    if (!isRecord(first)) throw error;
+    return records.map(({ line, index }, offset) => {
+      let value;
+      try { value = offset === 0 ? first : parseJson(line); }
+      catch (recordError) {
+        if (!(recordError instanceof SyntaxError)) throw recordError;
+        throw new Error(`JSON Lines の ${index + 1} 行目が正しいJSONではありません。`);
+      }
+      if (!isRecord(value)) throw new Error(`JSON Lines の ${index + 1} 行目はオブジェクトではありません。`);
+      return value;
+    });
+  }
+}
+
 function jsonRows(value) {
   const array = isRecord(value) ? [value] : value;
   if (!Array.isArray(array) || !array.length) throw new Error(dataError);
@@ -99,10 +136,10 @@ function markedTable(text) {
 
 const textRows = (text) => markedTable(text) ?? delimitedRows(text, ",");
 
-function readTable(input) {
+function readTable(input, { jsonRecords = false } = {}) {
   const text = input.replace(/^\uFEFF/, "");
   let value;
-  try { value = parseJson(text); }
+  try { value = jsonRecords ? parseJsonOrRecords(text) : parseJson(text); }
   catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     const rows = textRows(text);
@@ -126,7 +163,7 @@ function generatedLines(text, command) {
 function jsonLines(text) {
   let values;
   try {
-    const parsed = parseJson(text);
+    const parsed = parseJsonOrRecords(text);
     values = Array.isArray(parsed) ? parsed : [parsed];
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
@@ -179,7 +216,7 @@ function formatOutput(text, format, command) {
   if (format === "jsonl") return jsonLines(text);
   if (format === "json" || format === "json-one-line") {
     let parsed;
-    try { parsed = parseJson(text); }
+    try { parsed = parseJsonOrRecords(text); }
     catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       throw new Error("有効なJSONが必要です。コマンド出力なら、対応するコマンドで --json を指定してください。");
@@ -199,7 +236,7 @@ function formatOutput(text, format, command) {
     }
     rows = [table[0]];
   } else {
-    rows = readTable(text);
+    rows = readTable(text, { jsonRecords: true });
   }
   if (format === "transpose-tsv") {
     if (rows.length * rows[0].length > 250_000) throw new Error("表のセル数が多すぎます。");
