@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 import feed_levels as fl
+import layout
 import intake
 import learning
 import obsidian_frontend as ob
@@ -113,7 +114,7 @@ def sha(text: str) -> str:
 
 
 def load(hub: Path) -> dict:
-    data = ob.read(hub / STATE)
+    data = ob.read(layout.at(hub, STATE))
     if not isinstance(data, dict):
         raise ValueError(f"{STATE} の形式が不正です")
     for key in ("items", "keys", "events", "drafts", "pruned"):
@@ -132,7 +133,7 @@ def load(hub: Path) -> dict:
 
 
 def load_recurrence(hub: Path, now: dt.datetime) -> list[dict]:
-    rows = ob.read(hub / RECURRENCE).get("entries", [])
+    rows = ob.read(layout.at(hub, RECURRENCE)).get("entries", [])
     if not isinstance(rows, list):
         return []
     limit = now - dt.timedelta(days=RECURRENCE_DAYS)
@@ -1164,8 +1165,8 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             if row["key"] in confirmed:
                 events[row["subject"]["id"]].setdefault("learned_keys", []).append(row["key"])
     prune(state, now)
-    ob.save(hub / STATE, state)
-    ob.save(hub / RECURRENCE, {"version": 1, "entries": recurrence})
+    ob.save(layout.at(hub, STATE), state)
+    ob.save(layout.at(hub, RECURRENCE), {"version": 1, "entries": recurrence})
     try:
         write_stats_note(hub, g, base, now)
     except (OSError, ValueError) as exc:
@@ -1189,7 +1190,7 @@ def prune(state: dict, now: dt.datetime) -> None:
 
 def link(hub: Path, g, base: Path, config: dict) -> None:
     """提案ノートができた出来事に、提案ノートへのリンクを書く（ideas の書き出しの後に呼ぶ）。"""
-    if settings(config) is None or not (hub / STATE).exists():
+    if settings(config) is None or not (layout.at(hub, STATE)).exists():
         return
     state = load(hub)
     exports = ob.read(g.discovery.index_dir(hub) / "vault-export.json")
@@ -1212,7 +1213,7 @@ def link(hub: Path, g, base: Path, config: dict) -> None:
             p["linked"] = True
             changed = True
     if changed:
-        ob.save(hub / STATE, state)
+        ob.save(layout.at(hub, STATE), state)
 
 
 # ---------------------------------------------------------------- 計測（段階 2・3 の判断に使う）

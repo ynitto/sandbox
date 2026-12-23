@@ -14,6 +14,8 @@ import sys
 import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
+
+import layout
 from urllib.parse import unquote, urlsplit
 
 
@@ -1519,7 +1521,7 @@ def _root_key(root: Path) -> str:
 def _inside_source(path: Path, root: Path, name: str) -> bool:
     resolved = root.resolve()
     if name == "tool_directives":
-        return path == resolved / ".goalie/tool-directives.jsonl" and path.resolve() == path and path.is_file()
+        return path == layout.place(resolved, "tool-directives.jsonl") and path.resolve() == path and path.is_file()
     if name == "operations":
         return operation_file(resolved, path) is not None
     return path.is_relative_to(resolved) and safe_file(

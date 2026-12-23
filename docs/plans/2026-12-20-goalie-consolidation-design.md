@@ -107,24 +107,27 @@ Discovery の `vault` コレクタはもともと `agent/` を読まないので
 
 ### 4.2 ハブ
 
+2026-12-23 に段階 3 の範囲を絞った（もふお・くもじろうと相談）。`.goalie/` はハブだけでなく全ワークスペースの中核（`state.json`、状態ストアの `state-events.jsonl`、`works/`・`archive/`・`discovery/`、routines・`runs/`、`prompt.md`、`hook.jsonl`）も持ち、ほかの道具も同じ形で読む。中核とロックは動かさず、Obsidian・取り込み・フィード・起動まわりのハブのファイルだけを分ける。
+
 ```text
 <ハブ>/
   .goalie/
+    layout.json   新しい置き場所に移ったしるし（ウィザードの「移行」が最後に書く）
     config/   人とウィザードが書く。goalie は読むだけ
-              goalie.json（Obsidian・取り込み・フィード・アダプタ・原文保管の設定をまとめる）
-              policy.json・workspace.json・setup-state.json
+              goalie.json・obsidian.json・intake.json
     ledger/   goalie だけが書く。再開に要る状態
-              state・仕事・採否台帳・提案キュー・フィード・既読・再発の事実
-              取り込み・印付け・写しの位置（teams-adapter と mail-adapter は adapters.json に）
-              予定と実行の記録（schedule.json・batch.json）
+              feed-events・feed-recurrence・feed-triage・feed/（ノートの予約）
+              teams-adapter・mail-adapter・knowledge-archive・tool-directives.jsonl（実績の正本）
+              schedule.json・batch.json・today-pilot/
     queue/    外から入る受け口。処理したら消す
               vault-decisions/・feed-inbox/
-    log/      診断用。消しても動く
-              実行の履歴・フック・ツール指示・状態の変更履歴
+    log/      消えても動きを取り戻せる診断ログだけ（いまは対象なし）
+    state.json・state-events.jsonl・works/・discovery/ など   ワークスペースの中核（動かさない）
   .copilot-jobs/   変えない（Copilot との約束）
 ```
 
-- 台帳は 1 枚にまとめない。いまのファイルの分け方（書き手ごと）はそのまま、フォルダだけ分ける。
+- 場所は `tools/goalie/layout.py` の 1 つの表（論理名 → 新しいフォルダ）で引く。`layout.json` が無いハブは旧の場所のまま動く。両方へ書くことはしない。
+- 台帳は 1 枚にまとめない。いまのファイルの分け方（書き手ごと）はそのまま、フォルダだけ分ける。新しい台帳は `layout.place()` で引くようにしてから表に足す。
 - 同じ台帳を 2 つの処理が書く場合は、いまのロックを使う（新しい書き手は増やさない）。
 
 ### 4.3 設定
@@ -139,23 +142,25 @@ Discovery の `vault` コレクタはもともと `agent/` を読まないので
 | --- | --- | --- | --- |
 | 1 | `goalie run` と vault 段 | パスは変えない。毎分の 7 ステップを run 1 つに。まず提案 1 件で「Vault から採否を読む → 台帳を更新 → 同じノートに反映」を通し、その後 Vault への書き込みを vault 段に寄せる | 旧 7 ステップと同じノート・台帳になる。再実行で二重に反映しない。export 直前の結果は同じ回、直後の結果は次の回に 1 回だけ出る |
 | 2 | `goalie batch`・agent-batch・番の判断・`config/goalie.json` | 取り込み 3 本と harvest を agent-batch 1 本に。設定を 1 ファイルに | 旧 DAG と同じ項目・写し・候補ができる。同じ入力を再取り込みしても増えない。batch を時間切れで止めても次の回で再開し、依頼を二重に送らない。朝を逃したら当日 1 回だけ回る |
-| 3 | 置き場所の移行 | `.goalie/` の 4 分割、`agent/inbox/` | 旧 Obsidian リンクが開く・保留中の依頼と既読が引き継がれる・ダミー依頼が往復する |
+| 3 | 置き場所の移行 | ハブの運用ファイルを `config/`・`ledger/`・`queue/` に分ける（4.2）。inbox はそのまま | 移した後も同じノート・台帳で動き、旧の場所にファイルを作り直さない。2 件目を移した直後に止めても、通常の処理は止まり、再開か元に戻すと全台帳・未処理の受け口が移す前と一致する |
 
-段階 3 の手順:
+段階 3 の手順（ウィザードの開始メニュー「ハブの .goalie の置き場所を移す・戻す」。CLI のオプションは作らない）:
 
-1. ウィザードの開始メニューに「移行」を足す（CLI のオプションは作らない）。まず移す前と後の一覧を見せる。
-2. 人が「移す」を選んだら、旧 DAG を止め、設定一式を zip に控え、ファイルを移す。旧パスへの二重書きはしない。
-3. ダミー依頼を 1 件往復させてから、新しい DAG だけを有効にする。
-4. inbox を移すときは、出来事ノートの埋め込み（`![[...]]`）を新しいパスに書き換える。
+1. 移す前と後の一覧を見せる。前の移行が途中なら、台帳に沿って「最後まで移す」か「元に戻す」を選ばせる。
+2. 移し先にも同じものがある、リンクがある、ロックを握っている処理がある、のどれかなら止める。人に Dagu の agent-cycle・agent-batch と Copilot の定期実行を止めてもらう。
+3. 人が「移す」を選んだら、動かすものを `.goalie/backups/layout-<日時>.zip` に控える。
+4. 先に移行台帳（`layout-migrating.json`。動かすもの・元・先・中身の digest・進み具合）を書く。台帳があるあいだ、goalie の通常の処理は終了コード 3（再試行）で止まり、どちらの場所にも書かない。
+5. 1 つずつ rename し、台帳の進み具合を書く。終わったら中身の digest と、元の場所に何もできていないことを確かめ、`layout.json` を書いて台帳を消す。例外のときは移したものを戻す。
+6. 戻すときは `layout.json` を先に消し、同じ手順で逆に動かす。
+7. 再開後、ダミー依頼を 1 件往復させて確かめる。移した後に旧の場所にファイルがあれば、`goalie run` が「古い goalie が動いていないか」をログに出す。
 
-段階 3 の inbox の移動は、段階 1・2 の後で実機の様子を見て決める（くもじろうの意見: 取り込みパスは当面維持が安全）。
+inbox の移動（`agent/inbox/`）は今回はしない（くもじろうの意見: 取り込みパスは当面維持が安全）。
 
 ## 6. ウィザードへの影響
 
 - 質問は増やさない（harvest の時刻は既存の設定から移す）。DAG の生成が 5 本 → agent-cycle と agent-batch の 2 本になり、引数の代わりに `config/goalie.json` を書く。
 - 手を加えていない旧 DAG（intake-adapters・intake-mark・intake-archive・goalie-harvest）は、intake-teams.yaml と同じやり方で消す。
-- 情報インテークのルートの既定は、段階 3 から `<Vault>/agent/inbox`。
-- 開始メニューに「移行」を足す（段階 3）。
+- 開始メニューに「ハブの .goalie の置き場所を移す・戻す」を足す（段階 3）。
 - ウィザードの簡素化を進めている別の作業とぶつからないよう、ウィザードの変更は段階 2 から入れる。
 
 ## 7. 構成図への影響

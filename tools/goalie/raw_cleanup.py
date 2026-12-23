@@ -32,6 +32,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import intake  # noqa: E402
 import intake_archive  # noqa: E402
+import layout  # noqa: E402
 import mail_adapter  # noqa: E402
 import runner  # noqa: E402
 import teams_adapter  # noqa: E402
@@ -63,7 +64,7 @@ def digest(path: Path) -> str:
 
 
 def load_ledger(hub: Path) -> dict:
-    path = Path(hub) / LEDGER
+    path = layout.at(hub, LEDGER)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -78,7 +79,7 @@ def load_ledger(hub: Path) -> dict:
 
 def save_ledger(hub: Path, data: dict) -> None:
     text = json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
-    intake._atomic_write(Path(hub) / LEDGER, text.encode("utf-8"))
+    intake._atomic_write(layout.at(hub, LEDGER), text.encode("utf-8"))
 
 
 def wiki_of(hub: Path) -> Path | None:

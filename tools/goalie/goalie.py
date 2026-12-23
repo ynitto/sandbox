@@ -57,6 +57,8 @@ import unicodedata
 import uuid
 from collections import Counter
 from pathlib import Path
+
+import layout
 from urllib.parse import unquote, urlsplit
 
 PERSONAL_OPS = {"doctor": "doctor", "e2e": "e2e", "drift": "drift", "backup": "backup",
@@ -5301,7 +5303,7 @@ def sync_proposals(d: Path, args) -> int:
                 raise ValueError("Discovery の索引と提案キューにシンボリックリンクは使えません")
             if queue.exists() and not queue.is_dir():
                 raise ValueError("提案キューにフォルダを指定してください")
-            if (d / ".goalie/obsidian.json").is_file():
+            if layout.place(d, "obsidian.json").is_file():
                 import obsidian_frontend
                 try:
                     # 版だけをそろえる。提案ノートは vault 段が書く（Vault に書くのは vault 段だけ）。
@@ -6162,6 +6164,15 @@ def main(argv: "list[str] | None" = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     argv = sys.argv[1:] if argv is None else argv
+    try:
+        return _route(argv)
+    except layout.Migrating as error:
+        # .goalie の置き場所の移行中。どちらの場所にも書かず、次の回に回す（終了コード 3 = 再試行）。
+        print(f"goalie: {error}", file=sys.stderr)
+        return 3
+
+
+def _route(argv) -> int:
     import domain_cli
 
     if not argv or argv in (["--help"], ["-h"]):

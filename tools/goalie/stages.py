@@ -26,6 +26,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import layout
+
 SCHEDULE = Path(".goalie/schedule.json")
 CONFIG = Path(".goalie/config/goalie.json")
 BATCH = Path(".goalie/batch.json")
@@ -44,7 +46,7 @@ def now_iso() -> str:
 
 def load(hub: Path, name: Path = SCHEDULE) -> dict:
     try:
-        data = json.loads((hub / name).read_text(encoding="utf-8"))
+        data = json.loads(layout.at(hub, name).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"version": 1, "stages": {}}
     except (OSError, ValueError):
@@ -57,7 +59,7 @@ def load(hub: Path, name: Path = SCHEDULE) -> dict:
 
 
 def save(hub: Path, data: dict, name: Path = SCHEDULE) -> None:
-    path = hub / name
+    path = layout.at(hub, name)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".schedule.", suffix=".tmp")
     try:
@@ -99,13 +101,13 @@ def supports_proposal_sync(hub: Path, g) -> bool:
 def read_config(hub: Path) -> dict:
     """config/goalie.json。無ければ空（1 段目までの動き: 毎分の段だけを引数で動かす）。"""
     try:
-        data = json.loads((hub / CONFIG).read_text(encoding="utf-8"))
+        data = json.loads(layout.at(hub, CONFIG).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as error:
-        raise ValueError(f"設定を読めません: {hub / CONFIG}: {error}") from error
+        raise ValueError(f"設定を読めません: {layout.at(hub, CONFIG)}: {error}") from error
     if not isinstance(data, dict):
-        raise ValueError(f"設定はオブジェクトにしてください: {hub / CONFIG}")
+        raise ValueError(f"設定はオブジェクトにしてください: {layout.at(hub, CONFIG)}")
     return data
 
 
@@ -123,7 +125,7 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
     """毎分の段。(名前, 呼ぶコマンドの並び（None なら対象なし）, 対象なしの理由)。"""
     d = str(hub)
     args = argparse.Namespace(**args) if isinstance(args, dict) else args
-    vault = (hub / ".goalie/obsidian.json").is_file()
+    vault = layout.place(hub, "obsidian.json").is_file()
     settle = ["--settle-sec", str(args.settle_sec)] if args.settle_sec is not None else []
     proposals = []
     if supports_proposal_sync(hub, g):
@@ -156,6 +158,13 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
 
 
 def run(hub: Path, args, g) -> int:
+    if layout.migrating(hub):
+        print("run: .goalie の置き場所の移行の途中なので、どの段も動かしません（ウィザードの「移行」で再開か元に戻す）",
+              file=sys.stderr)
+        return 3
+    for path in layout.stale(hub):
+        print(f"run: 移行した後なのに旧の場所に {path.name} があります。古い goalie が動いていないか確かめてください",
+              file=sys.stderr)
     try:
         config = read_config(hub)
     except ValueError as error:
@@ -326,6 +335,9 @@ def pick(candidates: list, last_kind: str | None):
 def batch(hub: Path, g, now: dt.datetime | None = None) -> int:
     """agent-batch が毎分呼ぶ。番の段を 1 件だけ前景で動かし、記録（.goalie/batch.json）を書く。"""
     import runner
+    if layout.migrating(hub):
+        print("batch: .goalie の置き場所の移行の途中なので動かしません", file=sys.stderr)
+        return 3
     try:
         config = read_config(hub)
     except ValueError as error:

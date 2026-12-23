@@ -24,6 +24,8 @@ import re
 import sys
 from pathlib import Path
 
+import layout
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import intake  # noqa: E402
 
@@ -210,7 +212,7 @@ def existing_notes(base: Path) -> dict:
 
 
 def load_state(hub: Path) -> dict:
-    path = hub / STATE
+    path = layout.at(hub, STATE)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -377,7 +379,7 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False, n
             for old_path in merged:
                 old_path.unlink()
     if not dry_run and (counts["削除"] or fresh_channels or json.dumps(archived, sort_keys=True) != archived_before):
-        intake._atomic_write(hub / STATE, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        intake._atomic_write(layout.at(hub, STATE), (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return counts
 
 

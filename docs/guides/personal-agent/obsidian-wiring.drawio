@@ -85,7 +85,7 @@
         <mxCell id="policy" value="&lt;b&gt;policy&lt;/b&gt;&lt;br&gt;権限・作法" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="895" y="645" width="165" height="70" as="geometry" />
         </mxCell>
-        <mxCell id="ledger" value="&lt;b&gt;.goalie/&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
+        <mxCell id="ledger" value="&lt;b&gt;.goalie/ config・ledger・queue&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="30" y="43" width="345" height="46" as="geometry" />
         </mxCell>
         <mxCell id="teams" value="&lt;b&gt;Teams&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="ms365">

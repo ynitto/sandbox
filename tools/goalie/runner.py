@@ -49,6 +49,8 @@ from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import layout
+
 import job_token
 import route_sync
 import toolkit
@@ -578,7 +580,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
     status, report = result
     path = outbox / f"{request_id}.result.json"
     payload = {"request_id": request_id, "job_id": job_id, "status": status, "report": report}
-    if (box.parent / ".goalie/obsidian.json").is_file():
+    if layout.place(box.parent, "obsidian.json").is_file():
         import obsidian_frontend
         note = obsidian_frontend.feed_link(box.parent, request_id, "結果", report,
                                            str(box / "results" / f"{job_id}.md"))

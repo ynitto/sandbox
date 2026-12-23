@@ -13,11 +13,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+
+import layout
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import time
 
 import intake
 import intake_archive
@@ -36,7 +39,7 @@ GOALIE_MODULES = (
     "raw_cleanup.py",
     "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "feed_levels.py", "learning.py",
     "intake_cleanup.py", "intake_import.py",
-    "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py",
+    "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 DISCIPLINE_PLUGIN = "goalie"
@@ -595,6 +598,7 @@ MODES = (
     ("check", "ファイルを変えずに確認する"),
     ("restore", "控えの zip から復元する"),
     ("import", "過去資料を Wiki にインポートする"),
+    ("migrate", "ハブの .goalie の置き場所を移す・戻す"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 ITEMS = (
@@ -954,7 +958,7 @@ class Wizard:
         if isinstance(saved, str) and saved:
             return path_for(saved)
         try:
-            vault = read_object(self.hub / ".goalie/obsidian.json", {}).get("vault")
+            vault = read_object(layout.place(self.hub, "obsidian.json"), {}).get("vault")
         except (OSError, ValueError):
             return None
         return path_for(vault) if isinstance(vault, str) and vault else None
@@ -1365,7 +1369,7 @@ class Wizard:
 
     def information_intake(self) -> str:
         root = self.intake_root
-        self.note(f"情報インテークのルート {root}（{self.sources['intake']}）を {intake.CONFIG.as_posix()} に記録します。")
+        self.note(f"情報インテークのルート {root}（{self.sources['intake']}）を {layout.rel(self.hub, 'intake.json').as_posix()} に記録します。")
         self.note("ルート配下のフォルダ名と深さは自由で、取り込み DAG が自分のフォルダを作ります。依頼受付の inbox/ とは別経路です。")
         self.note("索引と処理済みの状態は goalie の内部に持ちます。既存の info-store フォルダは触りません。")
         # Git 管理する Vault と Wiki の両方で効くよう、各ルートの相対規則にする。
@@ -1417,7 +1421,7 @@ class Wizard:
                 elif harvest:
                     self.note(f"{policy} の discovery.collectors.info_intake.harvest を外し、朝の候補収集（harvest）が"
                               "情報インテークをまた拾うようにします。")
-        obsidian = self.hub / ".goalie/obsidian.json"
+        obsidian = layout.place(self.hub, "obsidian.json")
         switch = bool(feed) and self.feed_enabled(obsidian) != feeding
 
         def create():
@@ -2678,6 +2682,70 @@ def import_wiki(options: Options) -> int:
     return 0
 
 
+def migrate_layout(options: Options) -> int:
+    """ハブの .goalie の平置きのファイルを config・ledger・queue に移す（移した後なら元に戻す）。
+
+    人が選んだときだけ動く。前後の一覧を見せ、動いている処理があれば止め、控えの zip を作ってから 1 つずつ移す。
+    途中で止まった移行は、台帳に沿って再開するか元に戻す。
+    """
+    import zipfile
+    import layout
+    hub = ask_path("ハブ", path_for(options.hub) if options.hub else last_hub(setup_home()))
+    if hub is None:
+        return 130
+    if not (hub / layout.WORK).is_dir():
+        print(f"{hub} に .goalie がありません。ハブのフォルダを選んでください。", file=sys.stderr)
+        return 2
+    state = layout.pending(hub)
+    if state is not None:
+        done = sum(1 for entry in state["entries"] if entry["done"])
+        print(f"前の移行が途中で止まっています（{done}/{len(state['entries'])} 件を移したところ）。"
+              "そのあいだ goalie の毎分の処理とバッチは止まっています。")
+        answer = input("1. 最後まで移す  2. 元に戻す（Enter: 中止） > ").strip()
+        if answer == "1":
+            for line in layout.resume(hub):
+                print(f"  移しました: {line}")
+        elif answer == "2":
+            layout.rollback(hub)
+            print("元に戻しました。")
+        else:
+            print("中止しました。ファイルは変えていません。")
+            return 130
+        print("Dagu の agent-cycle と agent-batch、Copilot の定期実行を再開し、ダミー依頼を 1 件往復させて確かめてください。")
+        return 0
+    back = layout.migrated(hub)
+    moves = layout.plan(hub, back=back)
+    print("いまは新しい置き場所です。元の置き場所（.goalie 直下）に戻します。" if back else
+          "いまは .goalie 直下の置き場所です。config・ledger・queue に分けます。")
+    for name, source, target in moves:
+        print(f"  {source.relative_to(hub).as_posix()} → {target.relative_to(hub).as_posix()}")
+    if not moves:
+        print("動かすファイルはありません。以後は" + ("元の置き場所" if back else "新しい置き場所") + "を使います。")
+    found = layout.problems(hub, moves)
+    if found:
+        for line in found:
+            print(f"止めました: {line}", file=sys.stderr)
+        print("ファイルは変えていません。", file=sys.stderr)
+        return 1
+    print("移す前に Dagu の agent-cycle と agent-batch、Copilot の定期実行を止め、動いている処理が終わるのを待ってください。")
+    if input("移しますか？（y: 移す、その他: 中止） > ").strip().lower() != "y":
+        print("中止しました。ファイルは変えていません。")
+        return 130
+    if moves:
+        archive = hub / layout.WORK / "backups" / f"layout-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+            for _name, source, _target in moves:
+                files = [source] if source.is_file() else sorted(p for p in source.rglob("*") if p.is_file())
+                for path in files:
+                    bundle.write(path, path.relative_to(hub).as_posix())
+        print(f"控え: {archive}")
+    for line in layout.apply(hub, moves, back=back):
+        print(f"  移しました: {line}")
+    print("Dagu の agent-cycle と agent-batch、Copilot の定期実行を再開し、ダミー依頼を 1 件往復させて確かめてください。")
+    return 0
+
+
 def start(options: Options | None = None) -> int:
     """起動直後に何をするかを聞き、選んだ処理を進める。端末で起動する。
 
@@ -2697,6 +2765,8 @@ def start(options: Options | None = None) -> int:
             return restore(options)
         if mode == "import":
             return import_wiki(options)
+        if mode == "migrate":
+            return migrate_layout(options)
         options = replaced(options, check=mode == "check")
     if options.restore is not None:
         return restore(options)

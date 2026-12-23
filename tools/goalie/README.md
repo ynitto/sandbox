@@ -1212,6 +1212,23 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 - バッチの段を足すとき（Redmine の取り込みなど）は段の表に足すだけで、agent-batch の DAG は変えません。
 - `.goalie/config/goalie.json` の `run` に、結果の書き出し先（`outbox`）、提案の採否の受け取り先（`proposal_inbox`）、提出台帳（`ledger`）、成果物（`artifact_root`）、滞留のしきい値（`stuck_threshold_sec`）を書きます。コマンドの引数で渡した値が優先です。初期設定ウィザードがこのファイルと 2 本の DAG を書きます。
 
+## ハブの .goalie の置き場所を移す
+
+ハブの `.goalie/` に平置きしていた Obsidian・取り込み・フィード・起動まわりのファイルを、書き手で分けます。初期設定ウィザードの開始画面「ハブの .goalie の置き場所を移す・戻す」で、人が選んだときだけ移します（goalie が勝手に移すことはありません）。
+
+| フォルダ | 書き手 | 中身 |
+| --- | --- | --- |
+| `config/` | 人とウィザード | `goalie.json`・`obsidian.json`・`intake.json` |
+| `ledger/` | goalie | フィード（`feed-events.json`・`feed-recurrence.json`・`feed-triage.json`・`feed/`）、アダプタと原文の保管の位置、`tool-directives.jsonl`、トリアージの学習台帳 `learning.jsonl`、原文の退避の記録 `raw-cleanup.json`、`schedule.json`・`batch.json`、`today-pilot/` |
+| `queue/` | 外から入り、処理したら消す | `vault-decisions/`・`feed-inbox/` |
+
+- ワークスペースの中核（`state.json`・`state-events.jsonl`・`works/`・`archive/`・`discovery/`・routines・`runs/`・`prompt.md`・`hook.jsonl`）とロックは動かしません。`.copilot-jobs/` も変えません。
+- 移した後は `.goalie/layout.json` ができ、goalie は新しい場所だけを使います。無いハブは今の場所のままです。
+- 移す前に Dagu の agent-cycle・agent-batch と Copilot の定期実行を止めます。ロックを握っている処理がある、移し先にも同じものがある、のどれかならウィザードは止めます。動かすものは `.goalie/backups/` に zip で控えます。
+- 移行台帳（`.goalie/layout-migrating.json`）があるあいだ、goalie は終了コード 3 で止まり、どちらの場所にも書きません。途中で止まったら、もう一度ウィザードで「最後まで移す」か「元に戻す」を選びます。
+- 移した後に旧の場所にファイルがあれば、`goalie run` が Dagu のログに出します（古い goalie が動いた跡のことがあります）。
+- 実機の Windows・Dagu での移行は未検証です。
+
 ## 状態ストア（state-events.jsonl）
 
 目標の状態の正本は `.goalie/state-events.jsonl` です。1 行に 1 件のイベントを追記し、

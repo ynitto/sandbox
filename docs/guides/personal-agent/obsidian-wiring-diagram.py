@@ -70,7 +70,7 @@ BOXES = {
  'intake': ('goalie', 'intake', '', 670, 680, 'program'),
  'job': ('goalie', 'job', '', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '権限・作法', 1515, 875, 'program'),
- 'ledger': ('hub', '.goalie/', '', 1050, 1133, 'storage'),
+ 'ledger': ('hub', '.goalie/ config・ledger・queue', '', 1050, 1133, 'storage'),
  'teams': ('ms365', 'Teams', '', 1855, 140, 'program'),
  'automate': ('ms365', 'Power Automate', '', 1855, 245, 'program'),
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),

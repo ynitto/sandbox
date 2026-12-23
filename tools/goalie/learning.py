@@ -26,6 +26,8 @@ import re
 import sys
 from pathlib import Path
 
+import layout
+
 # Phase 1 は影判定のみ。層別監査・重大誤降格停止・本人採用が揃うまで設定から解禁しない。
 APPLY_AUTOMATION = False
 
@@ -182,7 +184,7 @@ def _valid(row) -> dict | None:
 
 def load(hub: Path, now: dt.datetime | None = None) -> list[dict]:
     """台帳を読む。壊れた行・不正な行・重複した鍵（先に書いた方を残す）・古すぎる行は捨てる。読めなければ空。"""
-    path = Path(hub) / LEDGER
+    path = layout.at(hub, LEDGER)
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-MAX_LINES:]
     except OSError:
@@ -212,7 +214,7 @@ def record(hub: Path, rows: list[dict], *, confirmed: set[str] | None = None) ->
             wanted.setdefault(row["key"], row)
     if not wanted:
         return 0
-    path = Path(hub) / LEDGER
+    path = layout.at(hub, LEDGER)
     try:
         with runner.result_export_lock(path.with_suffix(".jsonl.lock"), blocking=True):
             data = path.read_bytes() if path.exists() else b""

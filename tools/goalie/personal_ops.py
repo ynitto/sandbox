@@ -11,6 +11,8 @@ import json
 import math
 import os
 from pathlib import Path
+
+import layout
 import re
 import shutil
 import shlex
@@ -505,7 +507,7 @@ def doctor(args):
             print(f"正常 {label}")
 
     import obsidian_frontend
-    if (hub / obsidian_frontend.CONFIG).exists():
+    if layout.at(hub, obsidian_frontend.CONFIG).exists():
         def check_obsidian():
             for warning in obsidian_frontend.doctor(hub):
                 print(f"警告 Obsidian — {warning}")
@@ -1190,7 +1192,7 @@ def detect_stuck(args):
                     "detected_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
                     "elapsed_sec": int(age), "threshold_sec": args.threshold_sec, "possible_causes": causes,
                 }
-                if (hub / ".goalie/obsidian.json").is_file():
+                if layout.place(hub, "obsidian.json").is_file():
                     import obsidian_frontend
                     note = obsidian_frontend.feed_link(hub, ident, "通知", "受け箱で依頼が滞留しています")
                     if note:
@@ -1387,7 +1389,7 @@ def feed_drift(hub, settings):
     if mode not in ("on", "off"):
         return []
     findings = []
-    obsidian = hub / ".goalie/obsidian.json"
+    obsidian = layout.place(hub, "obsidian.json")
     if obsidian.is_file():
         config = runner.read_export_json(obsidian)
         feed = config.get("feed", {})
@@ -1453,7 +1455,7 @@ def drift(args):
     try:
         feed = feed_drift(hub, settings)
     except (OSError, ValueError, TypeError, RecursionError) as error:
-        feed = [(hub / ".goalie/obsidian.json", f"出来事のフィードの設定を読めません ({error})。")]
+        feed = [(layout.place(hub, "obsidian.json"), f"出来事のフィードの設定を読めません ({error})。")]
     for path, message in feed:
         found += 1
         print(f"手編集 出来事のフィード ({path})")
@@ -1512,7 +1514,7 @@ def backup_sources(hub, settings):
         ("宛先表", box / runner.TARGETS),
         ("ウィザードの記録", box / "setup-state.json"),
         ("ハブの方針", hub / "policy.json"),
-        ("Obsidian の接続設定", hub / ".goalie/obsidian.json"),
+        ("Obsidian の接続設定", layout.place(hub, "obsidian.json")),
         ("goalie の設定", hub / ".goalie/config/goalie.json"),
         ("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt")),
         ("Dagu YAML（依頼の巡回）", dagu / "agent-cycle.yaml"),

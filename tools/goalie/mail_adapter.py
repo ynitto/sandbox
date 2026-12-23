@@ -47,6 +47,8 @@ import sys
 import unicodedata
 from pathlib import Path
 
+import layout
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import intake  # noqa: E402
 from teams_adapter import UNSAFE, iso, parse_moment  # noqa: E402
@@ -353,7 +355,7 @@ def in_range(item: dict, since: dt.date | None, until: dt.date | None) -> bool:
 
 def load_state(hub: Path) -> dict:
     try:
-        data = json.loads((hub / STATE).read_text(encoding="utf-8"))
+        data = json.loads(layout.at(hub, STATE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     sources = data.get("sources") if isinstance(data, dict) else None
@@ -378,7 +380,7 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False
     hub, src = Path(hub), Path(src)
     root = intake.read_root(hub)
     if root is None:
-        raise ValueError(f"{hub / intake.CONFIG} がありません。初期設定で情報インテークのルートを決めてください")
+        raise ValueError(f"{layout.at(hub, intake.CONFIG)} がありません。初期設定で情報インテークのルートを決めてください")
     if not src.is_dir():
         raise ValueError(f"メールのフォルダがありません: {src}")
     check_places(src, root)
@@ -432,7 +434,7 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False
                      "thread_id": fields["thread_id"], "file": item["file"], "path": str(target)})
     if not dry_run and not filtered:
         states[str(src.resolve())] = seen
-        intake._atomic_write(hub / STATE, (json.dumps({"sources": states}, ensure_ascii=False) + "\n").encode("utf-8"))
+        intake._atomic_write(layout.at(hub, STATE), (json.dumps({"sources": states}, ensure_ascii=False) + "\n").encode("utf-8"))
     return counts, rows
 
 

@@ -107,7 +107,7 @@
         <mxCell id="policy" value="&lt;b&gt;policy&lt;/b&gt;&lt;br&gt;権限・作法" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="945" y="515" width="230" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="config" value="&lt;b&gt;.goalie/&lt;/b&gt;&lt;br&gt;設定・ワークスペース・台帳" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
+        <mxCell id="config" value="&lt;b&gt;.goalie/&lt;/b&gt;&lt;br&gt;config・ledger・queue・中核" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="20" y="55" width="430" height="84" as="geometry" />
         </mxCell>
         <mxCell id="policy-file" value="&lt;b&gt;policy.json&lt;/b&gt;&lt;br&gt;権限・実行方針" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
