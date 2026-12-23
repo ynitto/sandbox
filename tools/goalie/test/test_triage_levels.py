@@ -851,6 +851,63 @@ class ToolSelectionTests(unittest.TestCase):
         with mock.patch.object(runner, "own_mark", return_value=None):
             return tools.verify(self.box, job, meta, outcome_status, f"ツール: {name}", [])
 
+    def test_keyword_extraction(self):
+        words = tools.derived_keywords("請求書をスキャン。「売上の報告」 invoicePDF_export-job")
+        self.assertTrue({"請求書", "スキャン", "売上の報告", "invoice", "pdf", "export", "job"} <= set(words))
+        self.assertEqual(tools.derived_keywords("確認 処理 作成 対象 自動 設定 ため など"), [])
+        self.assertEqual(tools.skill_description("---\nname: a\n---\n# 棚卸\n在庫一覧"), "# 棚卸\n在庫一覧")
+        words = tools.derived_keywords("短語 短語 " + " ".join(f"token{i}" for i in range(20)))
+        self.assertEqual((len(words), words[0]), (12, "短語"))
+        unsafe = tools.derived_keywords("「改行\n文字」「危険\x00制御」「方向\u202e変更」" + "a" * 100)
+        self.assertTrue(all(w.isprintable() and len(w) <= 40 for w in unsafe))
+
+    def test_keyword_catalog_and_suggestions(self):
+        self.catalog()
+        path = self.sources / ".github/skills/sample/SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---\nname: sample\ndescription: >-\n  請求書をスキャンする。\n---\n本文限定", encoding="utf-8")
+        ob.save(self.sources / "policy.json", dict(commands=dict(
+            alpha=dict(run=["alpha"], description="請求書を照合"), beta=dict(run=["beta"]))))
+        tools.catalog(self.box, runner.load_targets(self.box)["targets"], {})
+        items = {i["name"]: i for i in tools.entries(self.box)}
+        self.assertIn("照合", items["alpha"]["derived_keywords"])
+        self.assertEqual(items["beta"]["derived_keywords"], ["beta"])
+        skill = items["sample"]
+        self.assertEqual(set(skill["derived_keywords"]), {"請求書", "スキャン"})
+        self.assertNotIn("請求書をスキャンする", (self.box / tools.CATALOG).read_text(encoding="utf-8"))
+        request = "請求書をスキャン"
+        self.assertEqual(tools.resolve(self.box, "dev", request), ([], "候補 use: sample"))
+        self.assertEqual(tools.suggest(self.box, "dev", "請求書", [skill]), "")
+        self.assertEqual(tools.suggest(self.box, "dev", request, [
+            dict(skill, permission="deny"), dict(skill, targets=["other"])]), "")
+        self.assertEqual(tools.suggest(self.box, "dev", request + " 月次報告", [skill, items["alpha"]]),
+                         "候補 use: alpha")
+        keep = dict(name="sample", derived_keywords=["請求書", "未登録"])
+        ob.save(self.box / tools.LOCAL, dict(items=[keep]))
+        filtered = next(i for i in tools.entries(self.box) if i["name"] == "sample")
+        self.assertEqual(filtered["derived_keywords"], ["請求書"])
+        ob.save(self.box / tools.LOCAL, dict(items=[dict(name="sample", derived_keywords=[])]))
+        self.assertEqual(tools.resolve(self.box, "dev", request), ([], ""))
+
+    def test_machine_keyword_feedback(self):
+        self.catalog(machines=True)
+        machine = dict(name="alpha", path=str(self.sources / "alpha"), qualified_name="dev/alpha",
+                       title="月次報告", description="請求書を照合する")
+        tools.catalog(self.box, runner.load_targets(self.box)["targets"], dict(machines=[machine]))
+        item = next(i for i in tools.entries(self.box) if i["name"] == "alpha")
+        self.assertNotIn("description", item)
+        self.assertTrue({"月次報告", "請求書", "照合"} <= set(item["derived_keywords"]))
+        self.assertEqual(item["permission"], "ask")
+        self.assertIn("承認", tools.resolve(self.box, "dev", "use: alpha")[1])
+        directives, _ = tools.resolve(self.box, "dev", "use: alpha\n請求書を照合して秘密文", approved=lambda _: True)
+        for n, directive in enumerate([directives[0], dict(item, trigger="請求書を照合して秘密文")]):
+            self.assertEqual(tools.learn(self.box, str(n), 1, 1, directive, "dev", "成功", NOW), 1)
+        rows = learning.load(self.ws, NOW)
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertTrue({"kw:請求書", "kw:照合"} <= set(row["features"]))
+            self.assertNotIn("秘密文", json.dumps(row, ensure_ascii=False))
+
     def test_long_machine_name_survives_ledger_roundtrip(self):
         self.catalog(machines=True)
         item = dict(next(tools.entries(self.box)), qualified_name="dev/" + "長い名前" * 40)

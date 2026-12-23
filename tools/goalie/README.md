@@ -1014,6 +1014,12 @@ python tools/goalie/goalie.py vault sync --dir C:/work/hub
   人の追記は同階層の `tool-catalog.local.json` の `items` 配列です。未登録・曖昧な指示は確認待ちになります。
   必須の指示は Goalie の作法フックの観測と報告の「ツール: 名前」の両方が必要です。未観測なら一度再試行し、失敗は
   `.copilot-jobs/escalations/` に残します。試運転用 CLI 引数は policy の `dry_run_args` に配列で設定します。
+- `job route-sync` はスキルの説明（なければ見出し・冒頭文）、業務のタイトルと説明、CLI の名前と説明から
+  `derived_keywords` を最大 12 語抽出します。手登録の `triggers` に一致する候補がなければ、
+  異なる 2 語以上で「候補 use:」を 1 行表示します。承認や実行の条件は変わりません。
+  `tool-catalog.local.json` の `items` に `{"name":"monthly-report","derived_keywords":[]}` を入れると
+  そのツールの抽出語を無効化できます。残したい語だけを配列に指定することもできます。
+  学習対象の業務では一致語を `kw:` 特徴として記録し、候補の順位には使いません。
 - `discovery.collectors.tool_directives.enabled` を有効にすると harvest が成否を集計します。
   別名・トリガーの追加は承認後に反映します。任意の `knowledge_log` に既存の `meta/log.md` の絶対パスを指定すると成功の観察を追記します。
 
