@@ -1,7 +1,7 @@
 {
   "name": "clipit-app",
   "private": true,
-  "version": "0.21.4",
+  "version": "0.22.0",
   "description": "クリップボード、メモ、計算、翻訳をまとめたデスクトップツール ClipIt",
   "main": "src/main.js",
   "scripts": {
@@ -10,7 +10,8 @@
     "predist": "node ./scripts/check-dist.js",
     "dist": "electron-builder --win",
     "dist:mac": "electron-builder --mac",
-    "predist:mac": "node ./scripts/check-dist.js mac"
+    "predist:mac": "node ./scripts/check-dist.js mac",
+    "publish:update": "node ./scripts/publish-update.js"
   },
   "dependencies": {
     "jsqr": "^1.4.0"

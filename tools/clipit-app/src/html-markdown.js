@@ -74,7 +74,7 @@
   }
 
   function list(node) {
-    const width = tagOf(node) === "OL" ? 3 : 2;
+    let width = 2; // of the marker above, which a nested list has to clear
     let number = Number(node.getAttribute("start") ?? 1) || 1;
     const items = [];
     for (const child of children(node)) {
@@ -84,7 +84,10 @@
       else if (tag) {
         const marker = tagOf(node) === "OL" ? `${number++}. ` : "- ";
         const text = blocks(child).join("\n");
-        if (text) items.push(marker + indent(text, marker.length));
+        if (text) {
+          width = marker.length;
+          items.push(marker + indent(text, width));
+        }
       }
     }
     return items.join("\n");
@@ -138,10 +141,21 @@
 
   // Word writes list items as paragraphs whose bullet is ordinary, specially marked text.
   function wordItem(node) {
-    const level = /mso-list:\s*l\d+\s+level(\d+)/.exec(styleOf(node))?.[1];
-    if (!level) return "";
-    const marker = /^[\s ]*(\d+)[.)]/.exec(node.textContent)?.[1];
-    return "  ".repeat(Number(level) - 1) + (marker ? `${marker}. ` : "- ") + tidy(inline(node));
+    const level = Number(/mso-list:\s*l\d+\s+level(\d+)/.exec(styleOf(node))?.[1]);
+    if (!level) return null;
+    const number = /^\s*(\d+)[.)]/.exec(node.textContent)?.[1];
+    return { level, marker: number ? `${number}. ` : "- ", text: tidy(inline(node)) };
+  }
+
+  // A sub-item has to clear the markers of the items above it, whose width depends on the number.
+  function wordList(items) {
+    let above = [];
+    return items.map(({ level, marker, text }) => {
+      above = above.filter((item) => item.level < level);
+      const width = above.reduce((sum, item) => sum + item.marker.length, 0);
+      above.push({ level, marker });
+      return " ".repeat(width) + marker + indent(text, width + marker.length);
+    }).join("\n");
   }
 
   function block(node, active) {
@@ -178,10 +192,10 @@
     const joined = [];
     for (const part of result.filter(Boolean)) {
       if (typeof part === "string") joined.push(part);
-      else if (typeof joined.at(-1) === "object") joined.at(-1).item += "\n" + part.item;
-      else joined.push({ ...part });
+      else if (Array.isArray(joined.at(-1))) joined.at(-1).push(part.item);
+      else joined.push([part.item]);
     }
-    return joined.map((part) => part.item ?? part);
+    return joined.map((part) => Array.isArray(part) ? wordList(part) : part);
   }
 
   const htmlToMarkdown = (root) => blocks(root).join("\n\n");

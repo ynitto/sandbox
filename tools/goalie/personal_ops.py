@@ -1058,7 +1058,7 @@ def trace_test_event(args):
                        f"有効になっていて、プロンプトが {prompt} と同じかを見ます（下の未確認項目）。")
     elif state in ("running", "dispatched"):
         stop = f"3 {state} → results（セッションが完了を記録していない）"
-        blocker = ("振り先のフォルダセッションが止まったか、job finish / done を実行していません。"
+        blocker = ("振り先のフォルダセッションが止まったか、終わりの報告（job report）を実行していません。"
                    "Copilot アプリで該当セッションの最後の出力を確かめます。")
     elif state == "done":
         stop = "3 done → results（完了済みだが結果ファイルがない）"
@@ -1100,7 +1100,7 @@ def trace_test_event(args):
 
 def stuck_causes(box, hub, state, path, meta, busy):
     if state != "pending":
-        return ["振り先セッションの中断・無応答", "完了記録 (job finish / done) の未実行または失敗"]
+        return ["振り先セッションの中断・無応答", "完了記録（job report）の未実行または失敗"]
     if not isinstance(meta, dict) or ("scope" in meta and not isinstance(meta["scope"], dict)):
         return ["依頼のメタデータ不正"]
     hold = runner.engine_hold(meta, box, path)

@@ -3,7 +3,7 @@
 設計: docs/plans/2026-12-23-goalie-triage-levels.md
 
 ドメインモデル（どのドメインでも同じ形）:
-  - domain     何を学ぶか（triage = 出来事のレベル、tool_selection = ツールの選択。将来は routing など）
+  - domain     何を学ぶか（triage = 出来事のレベル、tool_selection = ツールの選択、routing = 振り先）
   - scope      学習が効く範囲（取得元または振り先。旧行は空）
   - evidence   本人操作 human / 実行結果 execution。実行成功だけでは選択の適否は分からない
   - subject    何についての記録か（event / job / request の参照。ID・版・試行）
@@ -33,7 +33,7 @@ APPLY_AUTOMATION = False
 
 LEDGER = Path(".goalie/learning.jsonl")
 CONFIG = Path(".goalie/config/goalie.json")
-DOMAINS = ("triage", "tool_selection")
+DOMAINS = ("triage", "tool_selection", "routing")
 # 結果 → 候補への符号。corrected は元の候補に負、修正先（corrected_to）に正。unknown と trial は数えない。
 OUTCOMES = {"adopted": 1, "success": 1, "rejected": -1, "failure": -1, "no_evidence": -1, "corrected": -1,
             "unknown": 0, "trial": 0}
@@ -276,7 +276,11 @@ def aggregate(rows: list[dict], domain: str, now: dt.datetime, half_life: float 
             continue
         # 追記順で最新の一票。出来事は明示固定を優先し、job は別のツールの結果も残す。
         key = (ref.get("type"), ref["id"], row["candidate"] if domain == "tool_selection" else "")
-        if row.get("op") not in ("fix", "audit") and latest.get(key, {}).get("op") in ("fix", "audit"):
+        prior = latest.get(key, {})
+        if row.get("op") not in ("fix", "audit") and prior.get("op") in ("fix", "audit"):
+            continue
+        # 人の採用（明示の use: や --to）は、同じ job の後から来た実行結果で上書きしない。
+        if row.get("evidence") == "execution" and prior.get("evidence") == "human":
             continue
         latest[key] = row
     for row in latest.values():

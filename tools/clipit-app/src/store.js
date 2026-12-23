@@ -84,6 +84,14 @@ class Store {
     } catch {
       // Missing or unreadable preferences keep the existing normal layout.
     }
+    // The shared folder that updates come from (src/update.js). Empty means no checks.
+    this.updateSource = "";
+    try {
+      const update = JSON.parse(fs.readFileSync(path.join(this.directory, "update.json"), "utf8"));
+      if (typeof update?.source === "string") this.updateSource = update.source;
+    } catch {
+      // Until a folder is entered, nothing is checked.
+    }
     this.panelPosition = null;
     try {
       const position = JSON.parse(fs.readFileSync(path.join(this.directory, "panel-position.json"), "utf8"));
@@ -259,6 +267,20 @@ class Store {
       fs.rmSync(temporary, { force: true });
     }
     this.panelPosition = next;
+  }
+
+  saveUpdateSource(source) {
+    if (typeof source !== "string" || source.length > 500) throw new Error("更新元のフォルダが無効です。");
+    const next = source.trim();
+    if (next === this.updateSource) return;
+    const temporary = path.join(this.directory, `.${randomUUID()}.tmp`);
+    try {
+      fs.writeFileSync(temporary, JSON.stringify({ source: next }), "utf8");
+      this.#renameWithRetry(temporary, path.join(this.directory, "update.json"));
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+    this.updateSource = next;
   }
 
   // Returns whether anything was deleted. Pinned copies never expire.

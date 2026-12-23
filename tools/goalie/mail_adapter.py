@@ -45,6 +45,7 @@ import json
 import re
 import sys
 import unicodedata
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import layout
@@ -82,6 +83,9 @@ JA_DATE = re.compile(r"^(\d{4})\s*[年/.-]\s*(\d{1,2})\s*[月/.-]\s*(\d{1,2})\s*
                      r"(?:[(]?\s*[月火水木金土日](?:曜日?)?\s*[)]?)?\s*,?\s*" + CLOCK + r"\s*$", re.I)
 EN_DATE = re.compile(r"^(?:[a-z]+,?\s+)?(?:([a-z]+)\.?\s+(\d{1,2}),?|(\d{1,2})\s+([a-z]+)\.?,?)\s+(\d{4}),?\s+(?:at\s+)?"
                      + CLOCK + r"\s*$", re.I)
+# メールの原文の Date（「Fri, 18 Dec 2026 10:54:00 +0900 (JST)」）。時差まで書かれたものだけをここで読む。
+RFC_DATE = re.compile(r"^(?:[a-z]{3},\s*)?\d{1,2}\s+[a-z]{3}\s+\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?\s+"
+                      r"(?:(?P<offset>[+-]\d{4})|GMT|UTC|UT|Z)(?:\s*\([^()]*\))?$", re.I)
 QUOTE_RULE = re.compile(r"^\s*-{2,}\s*(?:original message|元のメッセージ|転送されたメッセージ|forwarded message)\s*-{2,}\s*$",
                         re.I)
 LINE_RULE = re.compile(r"^\s*_{10,}\s*$")
@@ -141,8 +145,20 @@ def label_of(line: str) -> tuple[str, str] | None:
 
 
 def parse_sent(value: str) -> dt.datetime | None:
-    """2026年12月18日金曜日　10:54 / 2026/12/18 (金) 午後1:05 / Friday, December 18, 2026 10:54 AM / ISO 8601。"""
+    """2026年12月18日金曜日　10:54 / 2026/12/18 (金) 午後1:05 / Friday, December 18, 2026 10:54 AM /
+    Fri, 18 Dec 2026 10:54:00 +0900 / ISO 8601。"""
     text = plain(value)
+    if rfc := RFC_DATE.match(text):
+        # parsedate_to_datetime normalizes invalid offsets like +0960 to +1000.
+        # An unreadable offset must not silently change the recorded send time.
+        offset = rfc["offset"]
+        if offset and (int(offset[1:3]) > 23 or int(offset[3:]) > 59):
+            return None
+        try:
+            moment = parsedate_to_datetime(text)
+        except (TypeError, ValueError):
+            return None
+        return moment if moment.tzinfo else moment.replace(tzinfo=dt.timezone.utc)   # -0000 は UTC の時刻
     found = JA_DATE.match(text)
     if found:
         year, month, day, pre, hour, minute, second, post = found.groups()

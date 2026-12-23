@@ -22,7 +22,8 @@ memory_type importance consolidated_from consolidated_to retention_score
 """.split()
 TOKEN = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')|.""")
 KEY = re.compile(r"""^([\w.-]+|"(?:\\.|[^"\\])*"|'(?:''|[^'])*'):(?:[ \t]+(.*)|$)""")
-LINK = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
+# 表の中では区切りを \| と書く（[[題\|表示名]]）。この \ は題に含めない。
+LINK = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]]*|\\?\|[^\]]*)?\]\]")
 
 
 class ValidationError(ValueError):

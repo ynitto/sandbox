@@ -260,3 +260,18 @@ test("the dragged position is independent of history and invalid positions fall 
   assert.equal(recovered.panelPosition, null);
   assert.equal(recovered.clips[0].text, "元のコピー");
 });
+
+test("the update folder is kept apart from the copies and survives a broken file", (t) => {
+  const store = temporaryStore(t);
+  store.addText("元のコピー");
+  const before = fs.readFileSync(store.path, "utf8");
+  assert.equal(store.updateSource, "");
+  store.saveUpdateSource("  \\\\server\\share\\clipit  ");
+  assert.equal(new Store(store.directory).updateSource, "\\\\server\\share\\clipit");
+  assert.equal(fs.readFileSync(store.path, "utf8"), before);
+  assert.throws(() => store.saveUpdateSource(42), /更新元のフォルダが無効/);
+  fs.writeFileSync(path.join(store.directory, "update.json"), "{", "utf8");
+  const recovered = new Store(store.directory);
+  assert.equal(recovered.updateSource, "");
+  assert.equal(recovered.clips[0].text, "元のコピー");
+});

@@ -1044,13 +1044,24 @@ def process(hub, config, base, note, answers, chat):
                     item["text"] = safe(item["text"])
                     item["shape"] = sha(re.sub(r"\d+", "#", text))[:16]
                 if len(items) == 1:
-                    for key in ("correction", "trigger"):
+                    for key in ("correction", "trigger", "suggested"):
                         if key in state:
                             items[0][key] = state.pop(key)
+                state.pop("suggested", None)   # 複数の指示とは結び付けない
                 progress += " ツール指示 " + "、".join(i["name"] + ("（必須）" if i["required"] else "（推奨）") for i in items)
             elif hint:
                 state["trigger"] = safe(text)[:40]
+                shown = re.match(r"候補 use: ([\w.-]+)", hint)
+                if shown:
+                    state["suggested"] = shown[1]   # 次の送信の use: と比べて、提示の採用・修正を学習に残す
                 progress += " " + hint
+            else:
+                # 提示を無視して送った依頼の後で、古い提示を人の判断に結び付けない。
+                state.pop("trigger", None)
+                state.pop("suggested", None)
+            if f.get("target") and target == f["target"]:
+                # 依頼ノートに人が書いた振り先。同じノートの続き（チャットの各回・回答後の再開）は数え直さない。
+                runner.record_pick(box, ident, target, text)
             guidance = "Vault は編集せず、機密を含めない返信を、渡された手順どおりに報告。"
             if not chat:
                 guidance += "確認が必要なら報告の先頭に「確認事項: 質問」を書く。続けて任意で「- 選択肢: ...」を1行1件、最大6件まで書ける。"

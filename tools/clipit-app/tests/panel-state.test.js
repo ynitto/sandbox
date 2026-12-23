@@ -98,7 +98,7 @@ for (const available of [true, false]) {
       "./store": { Store: TestStore },
       electron: {
         app: {
-          setName() {}, on() {}, quit() {}, getPath: () => dir,
+          setName() {}, on() {}, quit() {}, getPath: () => dir, getVersion: () => "0.0.0",
           getAppPath: () => dir, whenReady: () => ready, requestSingleInstanceLock: () => true,
         },
         BrowserWindow: class extends EventEmitter {
@@ -687,6 +687,18 @@ for (const available of [true, false]) {
       assert.equal(committedText, expected);
       const { clips } = await api.getState();
       assert.equal(clips[0].text, expected);
+      assert.equal(clips.find(({ id }) => id === selected.id).text, original);
+    });
+
+    if (available) await t.test("selected JSON Lines logs convert to TSV through clipboard IPC", async () => {
+      const original = '{"id":9007199254740993,"ms":12.30}\n{"id":2,"ms":15}';
+      const selected = await api.addText(original);
+      const expected = "id\tms\r\n9007199254740993\t12.30\r\n2\t15";
+      const output = await api.formatOutput(selected.text, "tsv");
+      assert.equal(output, expected);
+      await api.copyOutput(output);
+      assert.equal(committedText, expected);
+      const { clips } = await api.getState();
       assert.equal(clips.find(({ id }) => id === selected.id).text, original);
     });
 

@@ -29,6 +29,7 @@ const { processImage } = require("./one-step-image");
 const { textHtml, quoteHtml, imageFileName } = require("./paste-forms");
 const { SHORTCUT_ACTIONS, isValidAccelerator, shortcutLabel } = require("./shortcuts");
 const { isPortable, loginItemQuery, loginItemSettings, autoLaunchStatus } = require("./auto-launch");
+const { Updater } = require("./update");
 
 // Leave the common paste-as-plain-text key to the foreground application.
 const PANEL_SHORTCUT = "Control+F7";
@@ -52,6 +53,10 @@ function start() {
   let textSource;
   const activeEditor = () => annotation ?? textEditor;
   let tray;
+  let trayShortcutLabel;
+  let updater;
+  // The new version already announced in the panel, so a daily check does not repeat it.
+  let announcedVersion = "";
   let store;
   let helper;
   let devkit;
@@ -125,6 +130,43 @@ function start() {
     panelDisplayId = display.id;
     movedByUser = false;
     panel.setBounds(panelBounds(display.workArea, expanded, panelPosition));
+  }
+
+  // The tray offers "更新" only when a newer installer was found and this build can run it.
+  function refreshTray() {
+    // before-quit destroys the tray; a check that ends after that has nothing to show.
+    if (!tray || quitting) return;
+    const update = updater?.status();
+    const ready = update?.available && update.canInstall && !update.installing;
+    tray.setToolTip([trayShortcutLabel ? `ClipIt (${trayShortcutLabel})` : "ClipIt",
+      update?.available ? `新しい版 ${update.available} があります` : ""].filter(Boolean).join("\n"));
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: trayShortcutLabel ? `表示 (${trayShortcutLabel})` : "表示", click: showPanel },
+      ...(ready ? [{ label: `${update.available} に更新して再起動`, click: installUpdate }] : []),
+      { label: "終了", click: () => app.quit() },
+    ]));
+  }
+
+  async function installUpdate() {
+    try {
+      await updater.install();
+    } catch (error) {
+      notice = `更新できませんでした。（${error.message}）`;
+      notify();
+      showPanel();
+    }
+  }
+
+  function updateChanged(update) {
+    refreshTray();
+    if (update.available && update.available !== announcedVersion && !update.checking && !update.installing) {
+      announcedVersion = update.available;
+      notice = update.canInstall
+        ? `ClipIt ${update.available} があります。トレイの「${update.available} に更新して再起動」か「設定」から更新できます。`
+        : `ClipIt ${update.available} があります。（${update.reason}）`;
+      notify();
+    }
+    if (panel && !panel.isDestroyed()) panel.webContents.send("update:changed", update);
   }
 
   function queueNotice() {
@@ -784,6 +826,14 @@ function start() {
       }
       return next;
     });
+    // Updates from a shared folder (src/update.js). Installing runs only when the user chooses it.
+    handle("update:status", () => updater.status());
+    handle("update:source", ({ source }) => {
+      store.saveUpdateSource(source);
+      return updater.check();
+    });
+    handle("update:check", () => updater.check({ manual: true }));
+    handle("update:install", () => updater.install());
     // Saves one action's key, or removes it when accelerator is null. A key another app holds is not saved.
     handle("settings:shortcut", ({ action, accelerator }) => {
       if (!SHORTCUT_ACTIONS.includes(action)) throw new Error("操作が無効です。");
@@ -1073,12 +1123,22 @@ function start() {
     cancelAutoHide();
     persistPanelPosition();
     clearInterval(timer);
+    updater?.unschedule();
     globalShortcut.unregisterAll();
     if (tray && !tray.isDestroyed()) tray.destroy();
   });
 
   app.whenReady().then(async () => {
     store = new Store(path.join(app.getPath("userData"), "data"));
+    updater = new Updater({
+      version: app.getVersion(),
+      loadSource: () => store.updateSource,
+      platform: process.platform,
+      isPackaged: app.isPackaged,
+      portable: isPortable(process.env),
+      quit: () => app.quit(),
+      onChange: updateChanged,
+    });
     panelPosition = store.panelPosition;
     clipboardCapture = createClipboardCapture(clipboard, store, { nativeImage, ClipboardItem });
     const locations = { resourcesPath: app.isPackaged ? process.resourcesPath : undefined, appDir: app.getAppPath() };
@@ -1162,12 +1222,9 @@ function start() {
 
     let trayError;
     try {
+      trayShortcutLabel = shortcutLabel;
       tray = new Tray(nativeImage.createFromPath(path.join(__dirname, "tray.png")));
-      tray.setToolTip(shortcutLabel ? `ClipIt (${shortcutLabel})` : "ClipIt");
-      tray.setContextMenu(Menu.buildFromTemplate([
-        { label: shortcutLabel ? `表示 (${shortcutLabel})` : "表示", click: showPanel },
-        { label: "終了", click: () => app.quit() },
-      ]));
+      refreshTray();
       tray.on("click", togglePanel);
     } catch (error) {
       trayError = `トレイを初期化できませんでした（${error.message}）`;
@@ -1201,6 +1258,7 @@ function start() {
     void capturePending?.finally(() => { watchingCopies = true; });
     if (!capturePending) watchingCopies = true;
     timer = setInterval(poll, 500);
+    updater.schedule();
   }).catch((error) => {
     dialog.showErrorBox("ClipIt", `ClipIt を起動できませんでした。\n${error.message}`);
     app.quit();

@@ -72,6 +72,20 @@ test("copied web pages and documents become Markdown", () => {
   ]) assert.equal(markdown(source), expected, source);
 });
 
+test("a nested list keeps to the width of the marker above it", () => {
+  const word = (level, mark, text) =>
+    `<p style="mso-list:l0 level${level} lfo1"><span style="mso-list:Ignore">${mark}&nbsp;</span>${text}</p>`;
+  for (const [source, expected] of [
+    // A sub-list beside item 10 needs four spaces.
+    ['<ol start="9"><li>a</li><ul><li>b</li></ul><li>c</li><ul><li>d</li></ul></ol>', "9. a\n   - b\n10. c\n    - d"],
+    [word(1, "1.", "一") + word(2, "・", "二") + word(3, "・", "三") + word(1, "10.", "四") + word(2, "・", "五"),
+      "1. 一\n   - 二\n     - 三\n10. 四\n    - 五"],
+    // Only the sub-items were copied.
+    [word(3, "・", "a") + word(4, "・", "b") + word(3, "・", "c"), "- a\n  - b\n- c"],
+    [word(1, "1.", "x<br>y"), "1. x\n   y"],
+  ]) assert.equal(markdown(source), expected, source);
+});
+
 test("formatted text made from Markdown can be turned back", () => {
   const source = "# 題\n\n- **a**\n  - b\n\n1. x\n2. y\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n[l](https://a.com/)";
   assert.equal(markdown(markdownToHtml(source)), source);

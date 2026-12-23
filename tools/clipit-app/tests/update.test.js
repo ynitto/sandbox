@@ -1,0 +1,181 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const {
+  compareVersions, normalizeSource, installerEntry, newestInstaller, readSource, copyInstaller,
+  installScript, installability, Updater,
+} = require("../src/update");
+const { parseArgs, publish } = require("../scripts/publish-update");
+
+function tempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "clipit-update-test-"));
+}
+
+const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
+
+test("versions compare by number, and a release is newer than its pre-release", () => {
+  assert.equal(compareVersions("0.22.0", "0.21.5"), 1);
+  assert.equal(compareVersions("0.21.10", "0.21.9"), 1);
+  assert.equal(compareVersions("v1.0.0", "1.0"), 0);
+  assert.equal(compareVersions("1.0.0-beta.1", "1.0.0"), -1);
+  assert.equal(compareVersions("1.0.0", "1.0.0-beta.1"), 1);
+  assert.equal(compareVersions("0.21.5", "0.22.0"), -1);
+});
+
+test("a source path loses its quotes and spaces", () => {
+  assert.equal(normalizeSource('  "\\\\server\\share\\clipit"  '), "\\\\server\\share\\clipit");
+  assert.equal(normalizeSource(undefined), "");
+});
+
+test("a manifest entry must be a bare .exe name with a version", () => {
+  assert.deepEqual(installerEntry({ version: "0.22.0", file: "ClipIt Setup 0.22.0.exe", sha256: "AB".repeat(32) }),
+    { version: "0.22.0", file: "ClipIt Setup 0.22.0.exe", sha256: "ab".repeat(32) });
+  assert.equal(installerEntry({ version: "0.22.0", file: "..\\evil.exe" }), null);
+  assert.equal(installerEntry({ version: "0.22.0", file: "sub/ClipIt.exe" }), null);
+  assert.equal(installerEntry({ version: "0.22.0", file: "notes.txt" }), null);
+  assert.equal(installerEntry({ file: "ClipIt Setup 0.22.0.exe" }), null);
+  assert.equal(installerEntry({ version: "0.22.0", file: "a.exe", sha256: "short" }).sha256, "");
+});
+
+test("without a manifest, the newest setup exe is picked by its name", () => {
+  assert.deepEqual(newestInstaller([
+    "ClipIt Setup 0.21.5.exe", "ClipIt Setup 0.22.0.exe", "ClipIt Setup 0.22.0.exe.blockmap",
+    "ClipIt 0.23.0.exe", "readme.txt", "ClipIt-Setup-0.21.10.exe",
+  ]), { version: "0.22.0", file: "ClipIt Setup 0.22.0.exe", sha256: "" });
+  assert.equal(newestInstaller(["ClipIt 0.22.0.exe"]), null);
+});
+
+test("readSource prefers manifest.json and reports a broken one", async () => {
+  const dir = tempDir();
+  fs.writeFileSync(path.join(dir, "ClipIt Setup 0.30.0.exe"), "x");
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ app: { version: "0.22.0", file: "ClipIt Setup 0.22.0.exe" } }));
+  assert.equal((await readSource(dir)).version, "0.22.0");
+  fs.writeFileSync(path.join(dir, "manifest.json"), "{");
+  await assert.rejects(readSource(dir), /壊れています/);
+  fs.rmSync(path.join(dir, "manifest.json"));
+  assert.equal((await readSource(dir)).version, "0.30.0");
+  await assert.rejects(readSource(path.join(dir, "missing")), /更新元を読めません/);
+  await assert.rejects(readSource(""), /設定されていません/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("copyInstaller checks sha256 and leaves nothing behind on a mismatch", async () => {
+  const source = tempDir();
+  const dest = tempDir();
+  fs.writeFileSync(path.join(source, "ClipIt Setup 0.22.0.exe"), "installer");
+  const target = path.join(dest, "ClipIt Setup 0.22.0.exe");
+  await copyInstaller(source, { file: "ClipIt Setup 0.22.0.exe", sha256: sha("installer") }, target);
+  assert.equal(fs.readFileSync(target, "utf8"), "installer");
+  fs.rmSync(target);
+  await assert.rejects(copyInstaller(source, { file: "ClipIt Setup 0.22.0.exe", sha256: sha("other") }, target), /一致しません/);
+  assert.deepEqual(fs.readdirSync(dest), []);
+  fs.rmSync(source, { recursive: true, force: true });
+  fs.rmSync(dest, { recursive: true, force: true });
+});
+
+test("the install script waits for ClipIt, runs the installer silently as an update, and restarts on failure", () => {
+  const script = installScript({ installer: "C:\\T\\ClipIt Setup 0.22.0.exe", pid: 4321, log: "C:\\T\\clipit-update.log", appExe: "C:\\P\\ClipIt.exe" });
+  assert.match(script, /PID eq 4321/);
+  assert.match(script, /\/wait "%INSTALLER%" \/S --updated --force-run/);
+  assert.match(script, /if not "%CODE%"=="0" if exist "%APP%" start "" "%APP%"/);
+  assert.ok(script.includes("\r\n"));
+});
+
+test("only the installed Windows build can install", () => {
+  assert.equal(installability({ platform: "win32", isPackaged: true, portable: false }).canInstall, true);
+  assert.match(installability({ platform: "win32", isPackaged: true, portable: true }).reason, /ポータブル/);
+  assert.match(installability({ platform: "win32", isPackaged: false, portable: false }).reason, /開発中/);
+  assert.match(installability({ platform: "darwin", isPackaged: true, portable: false }).reason, /Windows/);
+});
+
+function updater(dir, overrides = {}) {
+  const calls = { spawn: [], quit: 0, changes: [] };
+  const instance = new Updater({
+    version: "0.21.5",
+    loadSource: () => dir,
+    platform: "win32",
+    isPackaged: true,
+    portable: false,
+    execPath: "C:\\P\\ClipIt.exe",
+    tmpdir: overrides.tmpdir ?? tempDir(),
+    pid: 99,
+    quit: () => { calls.quit += 1; },
+    onChange: (status) => calls.changes.push(status),
+    spawnFn: (command, args, options) => { calls.spawn.push({ command, args, options }); return { unref() {} }; },
+    ...overrides,
+  });
+  return { instance, calls };
+}
+
+test("a check finds a newer installer and an older or equal one is not offered", async () => {
+  const dir = tempDir();
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ app: { version: "0.22.0", file: "ClipIt Setup 0.22.0.exe" } }));
+  const { instance, calls } = updater(dir);
+  const status = await instance.check();
+  assert.equal(status.available, "0.22.0");
+  assert.equal(status.canInstall, true);
+  assert.ok(calls.changes.some((change) => change.checking));
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ app: { version: "0.21.5", file: "ClipIt Setup 0.21.5.exe" } }));
+  assert.equal((await instance.check()).available, "");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("an automatic check keeps the error for the settings screen, a manual one throws it", async () => {
+  const { instance } = updater(path.join(os.tmpdir(), "clipit-no-such-folder"));
+  const status = await instance.check();
+  assert.match(status.error, /更新元を読めません/);
+  await assert.rejects(instance.check({ manual: true }), /更新元を読めません/);
+  const empty = updater("").instance;
+  assert.equal((await empty.check()).error, "");
+  await assert.rejects(empty.check({ manual: true }), /入力してください/);
+});
+
+test("install copies the installer, starts the detached script and quits", async () => {
+  const dir = tempDir();
+  const tmp = tempDir();
+  fs.writeFileSync(path.join(dir, "ClipIt Setup 0.22.0.exe"), "installer");
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ app: { version: "0.22.0", file: "ClipIt Setup 0.22.0.exe", sha256: sha("installer") } }));
+  const { instance, calls } = updater(dir, { tmpdir: tmp });
+  await assert.rejects(instance.install(), /新しい版はありません/);
+  await instance.check();
+  assert.equal(await instance.install(), "0.22.0");
+  assert.equal(fs.readFileSync(path.join(tmp, "clipit-update", "ClipIt Setup 0.22.0.exe"), "utf8"), "installer");
+  const script = path.join(tmp, "clipit-update", "install-99.cmd");
+  assert.match(fs.readFileSync(script, "utf8"), /--updated --force-run/);
+  assert.deepEqual(calls.spawn[0].args, ["/c", script]);
+  assert.equal(calls.spawn[0].options.detached, true);
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  assert.equal(calls.quit, 1);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("the portable build finds the update but does not install it", async () => {
+  const dir = tempDir();
+  fs.writeFileSync(path.join(dir, "ClipIt Setup 0.22.0.exe"), "installer");
+  const { instance, calls } = updater(dir, { portable: true });
+  assert.equal((await instance.check()).available, "0.22.0");
+  await assert.rejects(instance.install(), /ポータブル/);
+  assert.equal(calls.spawn.length, 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("publish copies the installer and writes a manifest that readSource accepts", async () => {
+  const root = tempDir();
+  const dest = path.join(tempDir(), "share");
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "clipit-app", version: "0.22.0", build: { productName: "ClipIt" } }));
+  fs.mkdirSync(path.join(root, "dist"));
+  fs.writeFileSync(path.join(root, "dist", "ClipIt Setup 0.22.0.exe"), "installer");
+  const manifest = publish({ dest }, { root, now: () => new Date("2026-12-24T00:00:00Z") });
+  assert.deepEqual(manifest.app, { version: "0.22.0", file: "ClipIt Setup 0.22.0.exe", sha256: sha("installer"), size: 9 });
+  assert.deepEqual(await readSource(dest), { version: "0.22.0", file: "ClipIt Setup 0.22.0.exe", sha256: sha("installer") });
+  assert.deepEqual(fs.readdirSync(dest).sort(), ["ClipIt Setup 0.22.0.exe", "manifest.json"]);
+  assert.throws(() => publish({ dest }, { root: tempDir() }), /ENOENT|package\.json/);
+  assert.deepEqual(parseArgs(["\\\\server\\share", "--installer", "a.exe"]), { dest: "\\\\server\\share", installer: "a.exe" });
+  assert.throws(() => parseArgs([]), /使い方/);
+});
