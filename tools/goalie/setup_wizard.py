@@ -34,7 +34,8 @@ GOALIE_MODULES = (
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
     "raw_cleanup.py",
-    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "intake_cleanup.py", "intake_import.py",
+    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "feed_levels.py", "learning.py",
+    "intake_cleanup.py", "intake_import.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
@@ -255,11 +256,29 @@ def copy_missing(source: Path, destination: Path) -> bool:
 # The previous shipped persona reader batch-applies pending observations. The
 # hub worker needs the new read-only option. Update only the known unchanged
 # release; preserve customised or older installations and report the difference.
-PERSONA_LEGACY_READER = "aa2c13e0c48b4848f482b51e9548ae3fbe8b4d2683e994735e06006a27b64357"
-WIKI_LEGACY_READER = "a733329208b6f2552d243c0fa771f692ffef76277155644d381838dc9620217f"
+# 安全な検索に対応する前の、リポジトリで配った版（改行を LF にした SHA-256）。どれかと同じなら手を加えていないので更新する。
+# 1 つだけ覚えていると、それより古い版を入れたままの PC では「要確認」で止まり、Copilot が新しい引数で失敗する。
+PERSONA_LEGACY_READER = (
+    "aa2c13e0c48b4848f482b51e9548ae3fbe8b4d2683e994735e06006a27b64357",
+    "e5a510a7d58aaab7a7afc6b0e079415e0d185fa9287016ddb6a81c4c08403844",
+)
+WIKI_LEGACY_READER = (
+    "a733329208b6f2552d243c0fa771f692ffef76277155644d381838dc9620217f",
+    "b501db0a8e3a131b4c0b2d35a7574be8f68eb0b5d2574830b4bf51c20e0f6d2b",
+    "351d44775627433e1829bfb596313ace2f13e93a0910e3b2a1e94dcc551c8078",
+    "6c6c0be903053481ccf2aac9db50617cab4456ea0adb6f974d13769ddfc5d3e6",
+    "846722799a70657ccfbd0d57dbdbfb76afaef1692c875517330b886c230b4d66",
+    "2f4ec6cd8bbc2966dc8c980b7188050369cb25a18227828b06e5ec9df00ce01a",
+    "25e8f8a12fe7294cf4acd3b8eb84683bce8cefc3b6e22107acc7b067c3c7127c",
+    "2eb8942f7cfe023d6725bc65432d8bba51986cf5c1e10d0fbbddf3ce3876ffb6",
+    "19ede825777b73f52436cebe6a5cd10c1413ef8071504206ebe1af8dc5225d0e",
+    "bfbdc7c6921c7c73d7b065fd6b382452b163ce6019d3006299f19e75512184f6",
+    "6caf868f7ca399a5b4a40676e75306fe062609f4b5349ecd50beda33337d516f",
+    "a0c94bc38e77eae432fb49fc345b8fdc419cab074fd7dd80a6923e8c2abf4bd7",
+)
 
 
-def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: bytes, legacy_digest: str) -> str:
+def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: bytes, legacy_digest) -> str:
     if not source.is_file() or flag not in source.read_bytes():
         return "済"
     if destination.is_symlink():
@@ -270,7 +289,7 @@ def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: by
     if flag in content:
         return "済"
     digest = hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
-    if digest != legacy_digest:
+    if digest not in ((legacy_digest,) if isinstance(legacy_digest, str) else tuple(legacy_digest)):
         return "要確認"
     if preview:
         return "未設定"
@@ -475,7 +494,8 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
                          mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
                          feed: str = "off", today: dict | None = None,
                          archive_shared=intake_archive.DEFAULT_SHARED, archive_sources=INTAKE_SOURCES,
-                         raw_cleanup: str = "off", shared_confirmed: bool = False) -> str:
+                         raw_cleanup: str = "off", shared_confirmed: bool = False,
+                         previous_triage: dict | None = None) -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
 
     today は {"today_pilot": 値}。手で変えた値を再実行で戻さないよう、呼び出し側が今の値を渡す。
@@ -511,7 +531,12 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
     if intake:
         config["intake"] = intake
     if feed == "on":
-        config["feed_triage"] = {"max_per_day": 200}   # 出来事の要約と振り分け（Copilot）
+        # 出来事の要約と振り分け（Copilot は事前フィルターで決まらない中間だけ）。キーワードは本人が足す。
+        # ウィザードをやり直しても、本人が書いたキーワード・学習・監査の設定は残す。
+        triage = {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [],
+                  "watch_senders": [], "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20}
+        triage.update(dict(previous_triage or {}))
+        config["feed_triage"] = triage
     config["intake_cleanup"] = {"days": 30}            # 完了・見送りから 30 日で写しを intake-old/ へ退避
     if raw_cleanup in RAW_CLEANUP_MODES and raw_cleanup != "off" and (teams_raw is not None or mail_raw is not None):
         # アーカイブ済みで 30 日たった生データを raw-old/ へ退避（dry-run は候補を記録するだけ）
@@ -1962,11 +1987,16 @@ class Wizard:
                 self.note("生データの退避: アーカイブ済みで 30 日たった Teams の書き出し・メールを、ハブの raw-old/ へ移します"
                           "（消しません。raw_cleanup.py restore で戻せます）。元のフォルダを読むほかのツールからは見えなくなります。")
         self.note_today()
+        try:
+            previous = json.loads((self.hub / GOALIE_CONFIG).read_text(encoding="utf-8")).get("feed_triage")
+        except (OSError, ValueError, AttributeError):
+            previous = None
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
                                     mail_raw=raws.get("mail_raw"), names=self.intake_me, wiki=wiki,
                                     channels=self.intake_allow, feed=self.feed, today=self.today_block,
                                     archive_shared=self.archive_shared, archive_sources=self.archive_sources,
-                                    raw_cleanup=self.raw_cleanup, shared_confirmed=self.shared_confirmed)
+                                    raw_cleanup=self.raw_cleanup, shared_confirmed=self.shared_confirmed,
+                                    previous_triage=previous if isinstance(previous, dict) else None)
 
     def resolve_knowledge_wiki(self) -> None:
         """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""

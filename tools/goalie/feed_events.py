@@ -24,7 +24,9 @@ import secrets
 import sys
 from pathlib import Path
 
+import feed_levels as fl
 import intake
+import learning
 import obsidian_frontend as ob
 import runner
 
@@ -60,9 +62,9 @@ PANEL = """> [!info] 出来事
 
 次にやること `VIEW[{next_action}]`
 
-`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す ・ 置き場所 `VIEW[{triage}]`（`VIEW[{triage_by}]`）
+`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す ・ レベル `VIEW[{triage}]`（`VIEW[{triage_by}]`）・ `VIEW[{triage_reason}]`
 
-置き場所を固定 `INPUT[inlineSelect(option(固定しない), option(上), option(その他), option(履歴のみ)):triage_fixed]`
+レベルを固定 `INPUT[inlineSelect(option(固定しない), option(L4 要判断), option(L3 要確認), option(L2 あとで), option(L1 記録のみ), option(L0 自動整理), option(上), option(その他), option(履歴のみ)):triage_fixed]`
 
 ```meta-bind-button
 label: 提案を作る
@@ -194,6 +196,15 @@ def due_soon(item: dict, today: dt.date) -> bool:
     return (due - today).days <= DUE_DAYS
 
 
+NOTICE_RULES = ("gitlab", "jira", "system")   # 同じ鍵で何度も来る通知（mail_adapter の thread_rule）
+
+
+def conversation(item: dict) -> bool:
+    """人どうしの会話（Teams のスレッド・チャット、メールの返信）か。会話は同じスレッドに書き込みが続くのが普通で、
+    見送った後の書き込みを「再発」と数えると方向性が「再発防止を検討」だらけになるので、再発は数えない。"""
+    return bool(item.get("thread_id")) and item.get("thread_rule", "") not in NOTICE_RULES
+
+
 def direction(event: dict, members: list[dict], today: dt.date) -> str:
     """方向性は次の行動が変わる出来事だけ。新着・完了報告・自分の担当というだけでは付けない。"""
     if event.get("recurrence"):
@@ -248,7 +259,13 @@ def post_of(item: dict) -> dict:
     meta, body = intake.parse_frontmatter(loaded[0]) if loaded else ({}, "")
     removed = item.get("status", "").strip().lower() == "removed" or not loaded
     moment = parse_time(meta.get("posted_at", ""))
-    return {"author": ob.safe(meta.get("author", "")).replace("\n", " ").strip()[:40],
+    # mail_adapter.compose_body の先頭ブロックだけを使う。引用や本文中の CC 行は無視する。
+    headers = {}
+    if item.get("source") == "mail" and not removed:
+        top = body.lstrip().split("\n\n", 1)[0]
+        if top.startswith("件名:"):
+            headers = dict(re.findall(r"^(宛先|CC): (.*)$", top, re.M))
+    return {"channel": meta.get("channel", ""), "mail_headers": headers, "author": ob.safe(meta.get("author", "")).replace("\n", " ").strip()[:40],
             "at": moment.timestamp() if moment else item_time(item),
             "when": moment.astimezone().strftime("%m-%d %H:%M") if moment else "",
             "text": "" if removed else excerpt(body), "body": "" if removed else full_text(body),
@@ -349,8 +366,29 @@ def archived(hub: Path, entry: dict | None, ident: str) -> dict | None:
             "path": str(path), "content_hash": "", "archived": True}
 
 
-TRIAGE = {"top": "上", "other": "その他", "history": "履歴のみ"}
-FIXED = ("上", "その他", "履歴のみ")
+def channel_of(root: Path, item: dict) -> str:
+    """チャンネル相当（情報インテークのルートからのフォルダ。例 teams/general）。退避済み・外なら空。"""
+    if not item.get("path") or item.get("archived"):
+        return ""
+    try:
+        return Path(item["path"]).parent.relative_to(root).as_posix()
+    except ValueError:
+        try:
+            return Path(item["path"]).resolve().parent.relative_to(Path(root).resolve()).as_posix()
+        except (ValueError, OSError):
+            return ""
+
+
+def cc_only(posts: list[tuple[dict, dict]], me: list[str]) -> bool:
+    """既に読み込んだメールの見出しで本人が CC にだけ入っているか。"""
+    names = [name.lower() for name in me if name]
+    found = False
+    for _, post in posts:
+        headers = post["mail_headers"]
+        if any(name in headers.get("宛先", "").lower() for name in names):
+            return False
+        found = found or any(name in headers.get("CC", "").lower() for name in names)
+    return found
 
 
 def config_me(hub: Path) -> list[str]:
@@ -428,12 +466,12 @@ def fixed_alert(event: dict, note_fields: dict, sig: dict) -> tuple[str, bool]:
     固定したときの印を台帳に覚え、増えた分だけを知らせる。知らせた後に本人が「読んだ」にしたら、今の印を次の比較の
     基準にする。延期・時刻が後から分かった・期限が消えた（取り込みの欠けかもしれない）は知らせず、延期と時刻は
     黙って基準を進める。固定していなければ記録を消す。"""
-    fixed = note_fields.get("triage_fixed", "")
-    if fixed not in FIXED or fixed == "上":
+    fixed = fl.level_of(note_fields.get("triage_fixed", ""))
+    if fixed is None or fixed == 4:
         event.pop("fixed", None)
         return "", False
     record = event.get("fixed")
-    if not record or record.get("value") != fixed:
+    if not record or fl.level_of(record.get("value")) != fixed:   # 旧値（その他・履歴のみ）の記録は同じ固定として読む
         event["fixed"] = {"value": fixed, **sig}
         return "", False
     reasons = []
@@ -464,25 +502,94 @@ def fixed_alert(event: dict, note_fields: dict, sig: dict) -> tuple[str, bool]:
     return reason, fresh
 
 
-def triage_of(note_fields: dict, verdict: dict | None, important: bool, alert: str = "") -> dict:
-    """置き場所。固定の後の新しい自分宛て > 本人の固定 > 自分宛て・担当・期限は上（モデルが下げない）
-    > モデルの判定 > 規則の仮の並び。モデルの「履歴のみ」は一覧（上・その他・出来事）から隠れ、「出来事（履歴のみ）」と
-    「すべて」で見られる。次にやることが付いたものは隠さない。"""
-    fixed = note_fields.get("triage_fixed", "")
+def auto_level(rule: dict, verdict: dict | None, agg: dict | None = None, features: list[str] | None = None) -> dict:
+    """本人の固定を除いたレベル（学習の正負を数える基準にもする）。
+
+    強い信号（自分宛て・担当・期限・返信待ち・続き）は L4 で、モデルも学習も下げない > 事前フィルターで確定 >
+    モデルの判定（同じ版のときだけ） > 事前フィルターの仮のレベル（未判定）。その後に学習で 1 段まで動かし、
+    最後にモデル・学習に共通の下限を適用する。"""
+    if rule["strong"]:
+        return dict(level=4, by="規則", reason=rule["reason"], score=rule["score"])
+    if rule["clear"]:
+        out = dict(level=rule["level"], by="規則", reason=rule["reason"], score=rule["score"])
+    elif verdict:
+        level = fl.level_of(verdict.get("level", verdict.get("bucket")))
+        out = dict(level=2 if level is None else level, by="AI", reason=verdict.get("reason", ""), score=rule["score"])
+    else:
+        out = dict(level=rule["level"], by="未判定", reason=rule["reason"], score=rule["score"])
+    if agg and features and (rule["clear"] or verdict) and not (rule["clear"] and rule["level"] == 4):
+        moved, why = fl.adjust(agg, out["level"], features)
+        if moved != out["level"]:
+            out.update(level=moved, by="学習", reason="・".join(part for part in (out["reason"], why) if part))
+    if out["level"] <= 1 and verdict and verdict.get("next"):
+        out.update(level=2, reason="次にやることがあるので隠さない")   # 読まなくてよい、と食い違うので隠さない
+    elif out["level"] < 2 and (rule.get("positive") or rule.get("incomplete") or not (rule["clear"] or verdict)):
+        cause = "会話未完了" if rule.get("incomplete") else "加点あり" if rule.get("positive") else "判定待ち"
+        out.update(level=2, by="規則", reason=f"{cause}のため隠さない")
+    return out
+
+
+def triage_of(note_fields: dict, auto: dict, alert: str = "") -> dict:
+    """ノートに書くレベル。固定の後の新しい自分宛て・担当・期限の前倒し（L4 に上げる） > 本人の固定 > auto_level。
+    L1・L0 は通常の一覧から外れ、「出来事（L1・L0）」「すべて」と検索で見られる。"""
+    fixed = fl.level_of(note_fields.get("triage_fixed", ""))
     if alert:
-        return dict(triage="上", triage_by="規則", triage_reason=alert)
-    if fixed in FIXED:
-        return dict(triage=fixed, triage_by="本人", triage_reason="本人が固定")
-    if verdict:
-        bucket = TRIAGE.get(verdict.get("bucket"), "その他")
-        reason = verdict.get("reason", "")
-        if important and bucket != "上":
-            return dict(triage="上", triage_by="規則", triage_reason="自分宛て・担当・期限・続きは下げない")
-        if bucket == "履歴のみ" and verdict.get("next"):
-            bucket = "その他"   # 次にやることがあるのに読まなくてよい、は食い違うので隠さない
-        return dict(triage=bucket, triage_by="AI", triage_reason=reason)
-    return dict(triage="上" if important else "その他", triage_by="未判定",
-                triage_reason="自分宛て・担当・期限・続き" if important else "")
+        level, by, reason = 4, "規則", alert
+    elif fixed is not None:
+        level, by, reason = fixed, "本人", "本人が固定"
+    else:
+        level, by, reason = auto["level"], auto["by"], auto["reason"]
+        if not learning.APPLY_AUTOMATION and level < 2:
+            level, by, reason = 2, "規則", "自動降格は影判定のみ"
+    return dict(triage=fl.label(level), triage_level=level, triage_by=by, triage_reason=reason[:120],
+                triage_score=auto.get("score", 0))
+
+
+def select_audits(state: dict, candidates: dict, today: dt.date, limit: int) -> set[str]:
+    """同日に印を外したものも枠を消費する。翌日は未抽出を先にする。"""
+    day = today.isoformat()
+    daily = state.get("audit", {})
+    used = daily.get("ids", []) if daily.get("date") == day else []
+    events = state["events"]
+    pending = candidates.keys() - set(used)
+    order = sorted(pending, key=lambda eid: (events[eid].get("last_audit", ""), candidates[eid], eid))
+    for eid in order[:max(0, limit - len(used))]:
+        used.append(eid)
+        events[eid]["last_audit"] = day
+    selected = candidates.keys() & set(used[:limit])
+    state["audit"] = {"date": day, "ids": used, "pending": len(candidates) - len(selected) if limit else 0}
+    return selected
+
+
+def lessons_of(event_id: str, event: dict, fields: dict, decision: dict,
+               fixed: int | None, now: dt.datetime) -> list[dict]:
+    """本人の操作を共通の学習台帳の行にする。鍵は出来事と操作（固定は訂正順と値）で決まり、毎分の同期で増えない。
+
+    提案を作る・残す → L3 以上が正しかった、見送る → L1 で足りた、固定 → その値が正しかった。
+    監査の印が付いたものを本人が上げ直したときは強い信号（重み 3）にする。"""
+    rows = []
+    recorded = event.get("learned_keys", [])
+    version, feats, auto = decision["version"], decision["features"], decision["level"]
+
+    def add(op, target, suffix="", weight=1):
+        if fl.feedback_key(event_id, op, suffix) not in recorded:
+            rows.append(fl.feedback(event_id, version, feats, auto, op, target, now,
+                                    suffix=suffix, weight=weight, scope=decision["scope"],
+                                    decision_id=decision["decision_id"]))
+
+    if event.get("picked_at"):
+        add("propose", max(auto, 3))
+    if fields.get("pinned") == "true":
+        add("pin", max(auto, 3))
+    if event["status"] == DISMISSED and event.get("dismissed_at") and auto <= 2:
+        add("dismiss", min(auto, 1))   # L3/L4 の見送りは提案不要の意味かもしれず、レベル学習には使わない
+    if fixed is not None:
+        audit = fields.get("triage_audit") == "true"
+        prefix = fl.feedback_key(event_id, "fix") + ":"
+        fixes = [key for key in recorded if key.startswith(prefix)]
+        if not fixes or fixes[-1].split(":")[-1] != str(fixed):
+            add("audit" if audit else "fix", fixed, f"{len(fixes) + 1}:{fixed}", 3 if audit and fixed > auto else 1)
+    return rows
 
 
 def source_link(base: Path, item: dict) -> str:
@@ -549,7 +656,8 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         event_id = "fe-" + sha(f"{key}\0{number}")[:24]
         events[event_id] = {"key": key, "kind": KIND, "identities": [ident], "status": OPEN,
                             "created": stamp(now), "note": "", "direction": "", "direction_at": "",
-                            "direction_expired": False, "recurrence": recurrence_text(recurrence, key),
+                            "direction_expired": False,
+                            "recurrence": "" if conversation(item) else recurrence_text(recurrence, key),
                             "propose": {}, "ended_at": "", "had_direction": False, "picked_at": "",
                             "latency_sec": round(max(0.0, now.timestamp() - item_time(item)))}
         keys[key] = event_id
@@ -561,6 +669,8 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
 
 def refresh(event: dict, members: list[dict], state_items: dict, now: dt.datetime, days: int) -> str:
     """状態と方向性を更新する。選ばれなかった方向性は表示期間が過ぎたら静かに外す。戻り値は経過に書く 1 行。"""
+    if event.get("recurrence") and members and conversation(members[0]):
+        event["recurrence"] = ""   # 前の版で会話にも付けていた再発を外す
     if event["status"] != DISMISSED:
         open_now = [ident for ident in event["identities"] if state_items.get(ident, {}).get("open")]
         if open_now and event["status"] == DONE:
@@ -611,7 +721,8 @@ def create_note(base: Path, event_id: str, event: dict, members: list[dict], now
         created=stamp(now), updated_at=stamp(now), ref=source_link(base, members[0]), status=event["status"],
         direction=event["direction"], recurrence=event["recurrence"], propose_status="", proposal="",
         propose=False, propose_note="", dismiss=False, seen=False, pinned=False, surfaced_at="",
-        triage="", triage_by="", triage_reason="", triage_fixed="", next_action="",
+        triage="", triage_level="", triage_by="", triage_reason="", triage_score="", triage_fixed="",
+        triage_rule="", triage_audit_stratum="", triage_group="", triage_group_count="", triage_group_7d="", triage_audit=False, next_action="",
     ), f"{PANEL}\n## 投稿\n\n{posts_section(base, posts)}\n\n## 経過\n\n- {stamp(now)} [goalie] 出来事を受け付けた")
     return path.relative_to(base.parent).as_posix()
 
@@ -920,24 +1031,97 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
 
     import feed_triage
     verdicts, me, today = feed_triage.judged(hub), config_me(hub), now.date()
+    conf = fl.load_settings(hub)
+    digest = fl.rule_digest(conf)
+    history = learning.load(hub, now) if conf["learning"] else []
+    aggregates = {}
+    contexts = {}
+    for event_id, note in found.items():
+        if note is None:
+            continue
+        rows = members(events[event_id])
+        posts = ordered(rows)
+        head = posts[0] if posts else ({}, {"author": "", "body": ""})
+        events[event_id]["group"] = fl.group_key(head[0].get("source", ""), channel_of(root, head[0]),
+                                                 head[1]["author"], head[0].get("title", ""), head[1]["body"])
+        contexts[event_id] = (rows, posts)
+    open_groups: dict[str, int] = {}
+    recent_groups: dict[str, int] = {}
+    horizon = now - dt.timedelta(days=fl.GROUP_DAYS)
+    for event in events.values():
+        if not event.get("group"):
+            continue
+        if event["status"] == OPEN:
+            open_groups[event["group"]] = open_groups.get(event["group"], 0) + 1
+        created = parse_time(event.get("created", ""))
+        if created and created >= horizon:
+            recent_groups[event["group"]] = recent_groups.get(event["group"], 0) + 1
+    lessons = []
+    audits = {}
+    updates = {}
     for event_id, note in found.items():
         if note is None:
             continue
         event = events[event_id]
-        rows = members(event)
-        posts = ordered(rows)
+        rows, posts = contexts[event_id]
         extra = dict(resets.get(event_id, {}))
         complete = len(rows) == len(event["identities"]) and bool(rows[0].get("path"))
         version = pin(event, scanned)
-        verdict = verdicts.get(event_id)
-        if not (verdict and complete and verdict.get("pin") == version):
-            verdict = None   # 前の版への判定は要約にも置き場所にも使わない（次の判定まで規則の仮の並び）
         important = bool(complete and needs_me(event, rows, posts, me, today))
+        authors = [post["author"] for _, post in posts]
+        channel = channel_of(root, rows[0])
+        text = "\n".join([title_of(rows)] + [post["body"] for _, post in posts if not post["removed"]])
+        group = event["group"]
+        rule = fl.prefilter(text=text, authors=authors, me=me, conf=conf, strong=important, channel=channel,
+                            group_count=open_groups.get(group, 0) if event["status"] == OPEN else 0,
+                            cc_only=cc_only(posts, me))
+        rule["incomplete"] = not complete
+        input_digest = sha(json.dumps([digest, version, rule], sort_keys=True))
+        verdict = verdicts.get(event_id)
+        if not (complete and verdict and verdict.get("pin") == version and verdict.get("input_digest") == input_digest):
+            verdict = None
+        if not complete and rule["clear"] and rule["level"] <= 1:
+            rule = dict(rule, level=2, clear=False, reason="会話が未完了のため判定待ち・" + rule["reason"])
+        # feed_triage は確定（clear）したものを LLM に出さない。版が変われば次の同期で決め直す（LLM の台帳とは別）。
+        source = rows[0].get("source", "")
+        feats = fl.features(source=source, channel=channel, authors=authors, me=me, kws=rule["kws"], group=group)
+        scope = source
+        if source.casefold() == "teams":
+            chat = intake.private_chat(source, channel) or any(
+                intake.private_chat(source, post.get("channel") or "") for _, post in posts)
+            scope = "teams:dm" if chat else "teams:channel"
+        if scope not in aggregates:
+            aggregates[scope] = learning.aggregate(history, "triage", now, scope=scope)
+        auto = auto_level(rule, verdict, aggregates[scope], feats)
+        display = auto if learning.APPLY_AUTOMATION else auto_level(rule, verdict)
+        tag = f'{rule["rule_id"]}@{rule["rule_version"]}-{digest}'
+        decision = dict(auto, version=version, input_digest=input_digest, rule_digest=digest,
+                        rule_reason=rule["reason"][:120], rule_id=rule["rule_id"], rule_version=rule["rule_version"],
+                        clear=rule["clear"], scope=scope, rule_level=rule["level"], features=feats)
+        decision["reason"] = decision["reason"][:120]
+        decision["decision_id"] = sha(json.dumps([event_id, decision], sort_keys=True))
+        previous = event.get("triage_rule", {})
+        event["triage_rule"] = decision
+        extra.update(triage_rule=tag, triage_audit_stratum=f"{tag}:{source}",
+                     triage_shadow_level=auto["level"], triage_shadow_reason=decision["reason"],
+                     triage_shadow_rule_id=tag, triage_shadow_score=auto["score"],
+                     triage_shadow_decision_id=decision["decision_id"])
         alert, fresh_alert = fixed_alert(event, note.fields, signals(rows, posts, me)) if complete else ("", False)
-        extra.update(triage_of(note.fields, verdict, important, alert))
+        extra.update(triage_of(note.fields, display, alert))
+        fixed = fl.level_of(note.fields.get("triage_fixed", ""))
+        extra.update(triage_group=group, triage_group_count=open_groups.get(group, 0),
+                     triage_group_7d=recent_groups.get(group, 0))
+        if (conf["audit_max_per_day"] and complete and not alert and fixed is None and auto["level"] <= 1
+                and fl.audited(event_id, conf["audit_percent"])):
+            risk = "期限" in rule["kws"] or bool(re.search(r"担当|assignee|assigned", text, re.I))
+            audits[event_id] = (not risk, extra["triage_group_7d"])
+        if conf["learning"] and complete and source:
+            # 操作した時点でノートに見えていた判断を使う（同期の間に続報や AI 判定が届くことがある）。
+            shown = previous if previous.get("decision_id") and previous.get("scope") == scope else decision
+            lessons += lessons_of(event_id, event, note.fields, shown, fixed, now)
         if fresh_alert:
             extra.update(seen=False, surfaced_at=stamp(now))   # 固定の後に増えた自分宛て・担当・期限は新着に戻して知らせる
-            logs.setdefault(event_id, []).append(f"置き場所を固定した後の変化: {alert}")
+            logs.setdefault(event_id, []).append(f"レベルを固定した後の変化: {alert}")
         if note.fields.get("seen") == "true" and "read_at" not in event:
             # 「読んだ」は前回ノートに書いた（＝見えていた）投稿までに効かせる。押す直前に届いた返信は新着に残す。
             event["read"], event["read_at"] = list(event.get("visible", event["identities"])), stamp(now)
@@ -965,10 +1149,20 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         if event.pop("changed", False):
             logs.setdefault(event_id, []).insert(0, "続報があった")
         # 写しが片付け（intake_cleanup）で退避された投稿があるときは、全文の節を書き直さない（消えないように）。
+        updates[event_id] = (note, fields, posts, complete)
+    selected = select_audits(state, audits, today, conf["audit_max_per_day"])
+    for event_id, (note, fields, posts, complete) in updates.items():
+        fields["triage_audit"] = event_id in selected
         note.update(fields, "。".join(logs.pop(event_id, [])),
-                    sections={"投稿": posts_section(base, posts)} if complete and rows[0].get("path") else None)
+                    sections={"投稿": posts_section(base, posts)} if complete else None)
     for event in events.values():
         event.pop("changed", None)
+    if lessons:
+        confirmed = set()
+        learning.record(hub, lessons, confirmed=confirmed)
+        for row in lessons:
+            if row["key"] in confirmed:
+                events[row["subject"]["id"]].setdefault("learned_keys", []).append(row["key"])
     prune(state, now)
     ob.save(hub / STATE, state)
     ob.save(hub / RECURRENCE, {"version": 1, "entries": recurrence})

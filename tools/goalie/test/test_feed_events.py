@@ -36,6 +36,13 @@ class FeedTests(unittest.TestCase):
         return intake.write_item(self.inbox, "teams/general", source="teams", external_id=external_id,
                                  title=fields.pop("title", f"件名 {external_id}"), body=body, fields=fields)
 
+    def notice(self, name, thread, body, **kwargs):
+        """同じ鍵で何度も来る通知（GitLab の課題など）。"""
+        path = self.post(name, thread, body, **kwargs)
+        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"\n', 'status: "open"\nthread_rule: "gitlab"\n', 1),
+                        encoding="utf-8")
+        return path
+
     def post(self, name, thread, body, updated="2026-12-19T09:00:00+09:00", author="", posted=""):
         path = self.inbox / "teams/general" / f"{name}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -257,7 +264,21 @@ class FeedTests(unittest.TestCase):
         self.post("b", "thread", "続報", updated=(NOW + dt.timedelta(hours=1)).isoformat())
         self.sync(NOW + dt.timedelta(hours=1))
         self.assertEqual(len(self.events()), 2)
-        self.assertIn("前回は見送り", self.note().fields["recurrence"])
+        latest = [p for p in self.events() if "続報" in p.read_text(encoding="utf-8")][0]
+        self.assertEqual(ob.Note(latest).fields["recurrence"], "")   # 会話の書き込みは再発と数えない
+        self.assertEqual(ob.Note(latest).fields["direction"], "")
+
+    def test_old_conversation_recurrence_is_dropped(self):
+        self.prepare()
+        self.post("a", "thread", "最初")
+        self.sync()
+        state = fe.load(self.ws)
+        [event] = state["events"].values()
+        event["recurrence"] = "30 日で 2 回"   # 前の版で会話にも付けていた
+        ob.save(self.ws / fe.STATE, state)
+        self.sync(NOW + dt.timedelta(minutes=1))
+        fields = self.note().fields
+        self.assertEqual((fields["recurrence"], fields["direction"]), ("", ""))   # 方向性あり（今日.md）から外れる
 
     def test_failed_note_creation_retries_once(self):
         self.prepare()
@@ -396,12 +417,12 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertEqual(ob.Note(path).fields["propose_status"], "失敗")
 
-    def test_dismiss_thread_followups_and_recurrence(self):
+    def test_dismiss_notice_followups_and_recurrence(self):
         self.prepare()
-        self.post("p1", "t1", "障害の報告です")
+        self.notice("p1", "t1", "障害の報告です")
         self.sync()
         [first] = self.events()
-        self.post("p2", "t1", "続報です")   # 同じスレッドの続報は同じノートにまとめる
+        self.notice("p2", "t1", "続報です")   # 同じスレッドの続報は同じノートにまとめる
         self.sync()
         self.assertEqual(len(self.events()), 1)
         self.assertIn("（2 件）", ob.Note(first).fields["title"])
@@ -410,11 +431,11 @@ class FeedTests(unittest.TestCase):
         self.press(first, dismiss=True)
         self.sync()
         self.assertEqual(ob.Note(first).fields["status"], "見送り")
-        self.post("p1", "t1", "障害の報告です")   # 再取り込みでは何も出さない
+        self.notice("p1", "t1", "障害の報告です")   # 再取り込みでは何も出さない
         self.sync()
         self.assertEqual(len(self.events()), 1)
 
-        self.post("p3", "t1", "また同じ障害です")   # 別の発生
+        self.notice("p3", "t1", "また同じ障害です")   # 別の発生
         self.sync(NOW + dt.timedelta(days=3))
         self.assertEqual(len(self.events()), 2)
         second = [p for p in self.events() if p != first][0]
@@ -429,7 +450,7 @@ class FeedTests(unittest.TestCase):
         # 30 日を過ぎた事実は消え、再発とみなさない。
         self.press(second, dismiss=True)
         self.sync(NOW + dt.timedelta(days=3))
-        self.post("p4", "t1", "さらに後の報告")
+        self.notice("p4", "t1", "さらに後の報告")
         self.sync(NOW + dt.timedelta(days=40))
         third = [p for p in self.events() if p not in (first, second)][0]
         self.assertEqual(ob.Note(third).fields["recurrence"], "")

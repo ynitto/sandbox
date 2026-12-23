@@ -21,7 +21,22 @@ formulas:
   pinned_rank: 'if(pinned == true, 0, 1)'
   pin_mark: 'if(pinned == true, "優先", "")'
   gist: 'if(progress, progress, summary)'
+  level: >-
+    if(triage == "L4 要判断" || triage == "上", 4, if(triage == "L3 要確認", 3,
+    if(triage == "L1 記録のみ" || triage == "履歴のみ", 1, if(triage == "L0 自動整理", 0, 2))))
 properties:
+  note.triage:
+    displayName: "レベル"
+  note.triage_by:
+    displayName: "判定"
+  note.triage_rule:
+    displayName: "規則と版"
+  note.triage_audit_stratum:
+    displayName: "監査層"
+  note.triage_group_count:
+    displayName: "同種"
+  note.triage_group_7d:
+    displayName: "同種（7 日）"
   formula.turn:
     displayName: "番"
   formula.shown_status:
@@ -37,7 +52,7 @@ properties:
   note.direction:
     displayName: "方向性"
   note.triage_reason:
-    displayName: "置き場所の理由"
+    displayName: "レベルの理由"
   note.next_action:
     displayName: "次にやること"
   note.recurrence:
@@ -170,10 +185,10 @@ views:
       - summary
       - updated_at
   - type: table
-    name: "出来事（上）"
+    name: "出来事（L4 要判断）"
     filters:
       and:
-        - 'category == "出来事" && status == "未完了" && triage == "上"'
+        - 'category == "出来事" && status == "未完了" && formula.level == 4'
     sort:
       - property: formula.pinned_rank
         direction: ASC
@@ -187,10 +202,26 @@ views:
       - direction
       - formula.when
   - type: table
-    name: "出来事（その他）"
+    name: "出来事（L3 要確認）"
     filters:
       and:
-        - 'category == "出来事" && status == "未完了" && triage != "上" && triage != "履歴のみ"'
+        - 'category == "出来事" && status == "未完了" && formula.level == 3'
+    sort:
+      - property: formula.pinned_rank
+        direction: ASC
+      - property: formula.when
+        direction: DESC
+    order:
+      - file.name
+      - summary
+      - next_action
+      - triage_reason
+      - formula.when
+  - type: table
+    name: "出来事（L2 あとで）"
+    filters:
+      and:
+        - 'category == "出来事" && status == "未完了" && formula.level == 2'
         - '(now() - formula.when).days <= 14'
     sort:
       - property: formula.when
@@ -202,25 +233,62 @@ views:
       - triage_reason
       - formula.when
   - type: table
-    name: "出来事（履歴のみ）"
+    name: "出来事（L1・L0）"
     filters:
       and:
-        - 'category == "出来事" && triage == "履歴のみ"'
+        - 'category == "出来事" && formula.level <= 1'
         - '(now() - formula.when).days <= 30'
     sort:
       - property: formula.when
         direction: DESC
     order:
       - file.name
+      - triage
       - summary
       - triage_by
       - triage_reason
+      - triage_group_count
+      - formula.when
+  - type: table
+    name: "出来事（監査）"
+    filters:
+      and:
+        - 'category == "出来事" && triage_audit == true'
+        - '(now() - formula.when).days <= 30'
+    sort:
+      - property: formula.when
+        direction: DESC
+    order:
+      - file.name
+      - triage
+      - summary
+      - triage_reason
+      - triage_rule
+      - triage_audit_stratum
+      - formula.when
+  - type: table
+    name: "出来事（定型）"
+    filters:
+      and:
+        - 'category == "出来事" && status == "未完了" && triage_group_count >= 3'
+    groupBy:
+      property: triage_group
+      direction: ASC
+    sort:
+      - property: formula.when
+        direction: DESC
+    order:
+      - file.name
+      - triage
+      - summary
+      - triage_group_count
+      - triage_group_7d
       - formula.when
   - type: table
     name: "出来事"
     filters:
       and:
-        - 'category == "出来事" && triage != "履歴のみ"'
+        - 'category == "出来事" && formula.level >= 2'
         - '(now() - formula.when).days <= 14'
     sort:
       - property: formula.when
