@@ -248,6 +248,10 @@ class SlowStageTests(unittest.TestCase):
         self.assertEqual([c[0] for c in commands], ["intake_adapters", "intake_archive", "intake_mark"])
         self.assertIn("--teams=C:/raw/teams", commands[0])
         self.assertEqual(commands[2][-2:], ["--me", "にっと"])
+        # 写すチャンネルが無い古い設定でも、すべてを写す（共有の既定はなし）。
+        self.configure(intake={"wiki": "C:/Vault/llm-wiki", "allow": []})
+        (_, _, (archive,), _), = stages.slow_stages(self.ws, stages.read_config(self.ws))
+        self.assertEqual(archive[archive.index("--allow") + 1], "*")
 
     def test_feed_limits_ignore_booleans(self):
         config = {"feed_triage": {"max_per_day": True}, "intake_cleanup": {"days": True}}

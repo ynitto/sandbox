@@ -1213,7 +1213,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(config["intake"], {
             "teams": [(self.root / "raw").as_posix()], "me": ["山田 太郎", "@yamada"], "wiki": wiki.as_posix(),
             "allow": ["teams/general", "teams/開発"], "source": ["teams", "mail"],
-            "archive_shared": ["teams:*"]})
+            "archive_shared": []})
         self.assertEqual(config["schedule"]["intake"], {"every_min": 5})
         self.assertEqual(config["run"]["ledger"], (hub / ".copilot-jobs/submitted.json").as_posix())
         # 目標形式でないハブでは、呼び名があっても印付けはしない。
@@ -1247,7 +1247,7 @@ class SetupWizardTests(unittest.TestCase):
         output = self.invoke("--feed", "off")
         self.assertIn("確認画面の 8 で本人の呼び名を指定すると動きます", output)
         self.assertIn("確認画面の 11 で Teams の生データの inbox か、12 でメールのフォルダ", output)
-        self.assertIn("写すチャンネルが未指定のため、何も写しません。写す場合は確認画面の 9", output)
+        self.assertIn("すべてのチャンネル の原文", output)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")).get("intake", {})
         self.assertNotIn("me", intake)
@@ -1278,7 +1278,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(config["intake"], {
             "teams": [raw.as_posix()], "mail": [mail.as_posix()], "me": ["山田 太郎", "@yamada"],
             "wiki": (vault / "llm-wiki").as_posix(), "allow": ["teams/general", "mail/inbox"],
-            "source": ["teams", "mail"], "archive_shared": ["teams:*"]})
+            "source": ["teams", "mail"], "archive_shared": []})
         for name in ("stages.py", "intake_mark.py", "intake_archive.py", "intake_adapters.py", "intake_import.py",
                      "teams_adapter.py", "mail_adapter.py"):
             self.assertTrue((goalie / name).is_file(), name)
@@ -1323,8 +1323,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(export.read_bytes(), original_export)
         self.assertEqual(len(list((vault / "inbox/teams/開発/general").glob("*.md"))), 1)
         self.assertEqual(len(list((vault / "inbox/mail").rglob("*.md"))), 1)
-        self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
-        self.assertFalse(list((vault / "llm-wiki/sources/mail").rglob("*.md")))
+        self.assertFalse(list((vault / "llm-wiki/sources").rglob("*.md")))   # 既定は共有しない
+        self.assertEqual(len(list((vault / "llm-wiki/private/sources/teams").rglob("*.md"))), 1)
         self.assertGreaterEqual(len(list((vault / "llm-wiki/private/sources/mail").rglob("*.md"))), 1)
 
         # 再実行は前回の呼び名とチャンネルを使い、何も変えない。
@@ -1340,14 +1340,37 @@ class SetupWizardTests(unittest.TestCase):
             capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"一致 goalie の設定 ({self.hub / setup_wizard.GOALIE_CONFIG})", drift)
 
-    def test_intake_archive_without_channels_copies_nothing(self):
+    def test_intake_archive_without_channels_copies_everything_privately(self):
         vault = self.root / "Vault"
         vault.mkdir()
+        config = self.hub / setup_wizard.GOALIE_CONFIG
+        self.invoke("--yes", "--obsidian-vault", str(vault), "--archive-shared", "teams:*")
+        written = json.loads(config.read_text(encoding="utf-8"))
+        self.assertIs(written["intake"].pop("archive_shared_confirmed"), True)   # 明示して選んだ印
+        config.write_text(json.dumps(written), encoding="utf-8")   # 印の無い teams:* = 以前のウィザードが作った設定
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["generated"][str(config)] = setup_wizard.content_digest(config.read_text(encoding="utf-8"))
+        state["settings"].pop("archive_shared", None)
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(setup_wizard.intake_archive.archive_shared(self.hub), ())   # 再実行前でも共有しない
         output = self.invoke("--yes", "--obsidian-vault", str(vault))
-        self.assertIn("写すチャンネルが未指定のため、何も写しません", output)
-        intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"]
-        self.assertEqual(intake["allow"], [])
+        self.assertIn("すべてのチャンネル の原文", output)
+        intake = json.loads(config.read_text(encoding="utf-8"))["intake"]
+        self.assertEqual(intake["allow"], ["*"])   # 選ばなければすべて
+        self.assertEqual(intake["archive_shared"], [])   # 以前の既定 teams:* は共有なしに置き換える
         self.assertNotIn("me", intake)
+        self.assertNotIn("raw_cleanup", json.loads(config.read_text(encoding="utf-8")))   # 生データが無ければ使わない
+
+    def test_raw_cleanup_defaults_to_dry_run_and_can_move(self):
+        raw = self.root / "Teams-raw"
+        raw.mkdir()
+        self.invoke("--yes", "--teams-raw", str(raw))
+        config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
+        self.assertEqual(config["raw_cleanup"], {"mode": "dry-run", "days": 30})   # 既定は候補だけ記録
+        self.assertEqual(config["schedule"]["raw_cleanup"], {"at": "03:30", "grace_hours": 12})
+        self.invoke("--yes", "--teams-raw", str(raw), "--raw-cleanup", "move")
+        config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
+        self.assertEqual(config["raw_cleanup"]["mode"], "move")
 
 
     def test_intake_mark_needs_a_workspace_and_hub_policy(self):
@@ -1374,7 +1397,7 @@ class SetupWizardTests(unittest.TestCase):
         code, screen, _ = self.converse(answers, "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
         self.assertIn("8. 印付けの呼び名: 未設定（印付けをしない）", screen)
-        self.assertIn("9. 原文を写すチャンネル: 未指定（写さない）", screen)
+        self.assertIn("9. 原文を写すチャンネル: すべて", screen)
         self.assertIn("$ と制御文字は使えません", screen)
         self.assertIn("8. 印付けの呼び名: 山田 太郎, @yamada（変更）", screen)
         self.assertIn("9. 原文を写すチャンネル: teams/general（変更）", screen)

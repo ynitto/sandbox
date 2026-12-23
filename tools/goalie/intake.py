@@ -80,7 +80,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
 INBOX_IGNORE = ("/*", "!/.gitignore")
 WIKI_IGNORE = ("/private/", "/sources/teams/teams_chat_*/", "/sources/teams/teams_chat/")
 MIXED_VAULT_IGNORE = ("/agent/",)
-MIXED_HUB_IGNORE = ("/intake-old/", "/intake-restored/", "/.goalie/", "/.copilot-jobs/")
+MIXED_HUB_IGNORE = ("/intake-old/", "/intake-restored/", "/raw-old/", "/.goalie/", "/.copilot-jobs/")
 
 
 def private_chat(source: str, channel: str) -> bool:
