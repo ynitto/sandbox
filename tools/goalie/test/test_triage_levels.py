@@ -581,7 +581,7 @@ class FeedLearningTests(unittest.TestCase):
         self.low_series(2, audit_min_confirmations=1)
         self.sync(NOW + dt.timedelta(days=7))
         dm = self.post("dm", "dm", "成功しました", author="ボット")
-        dm.write_text(dm.read_text().replace('status:', 'channel: "chat/鈴木"\nstatus:'))
+        dm.write_text(dm.read_text(encoding="utf-8").replace('status:', 'channel: "chat/鈴木"\nstatus:'), encoding="utf-8")
         self.press(self.path("x0"), triage_fixed="L0", triage_adopt=True)
         self.sync(NOW + dt.timedelta(days=7))
         self.assertEqual(self.fields("x1")["triage_rule_status"], "enabled")
