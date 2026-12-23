@@ -194,6 +194,15 @@ def due_soon(item: dict, today: dt.date) -> bool:
     return (due - today).days <= DUE_DAYS
 
 
+NOTICE_RULES = ("gitlab", "jira", "system")   # 同じ鍵で何度も来る通知（mail_adapter の thread_rule）
+
+
+def conversation(item: dict) -> bool:
+    """人どうしの会話（Teams のスレッド・チャット、メールの返信）か。会話は同じスレッドに書き込みが続くのが普通で、
+    見送った後の書き込みを「再発」と数えると方向性が「再発防止を検討」だらけになるので、再発は数えない。"""
+    return bool(item.get("thread_id")) and item.get("thread_rule", "") not in NOTICE_RULES
+
+
 def direction(event: dict, members: list[dict], today: dt.date) -> str:
     """方向性は次の行動が変わる出来事だけ。新着・完了報告・自分の担当というだけでは付けない。"""
     if event.get("recurrence"):
@@ -549,7 +558,8 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         event_id = "fe-" + sha(f"{key}\0{number}")[:24]
         events[event_id] = {"key": key, "kind": KIND, "identities": [ident], "status": OPEN,
                             "created": stamp(now), "note": "", "direction": "", "direction_at": "",
-                            "direction_expired": False, "recurrence": recurrence_text(recurrence, key),
+                            "direction_expired": False,
+                            "recurrence": "" if conversation(item) else recurrence_text(recurrence, key),
                             "propose": {}, "ended_at": "", "had_direction": False, "picked_at": "",
                             "latency_sec": round(max(0.0, now.timestamp() - item_time(item)))}
         keys[key] = event_id
@@ -561,6 +571,8 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
 
 def refresh(event: dict, members: list[dict], state_items: dict, now: dt.datetime, days: int) -> str:
     """状態と方向性を更新する。選ばれなかった方向性は表示期間が過ぎたら静かに外す。戻り値は経過に書く 1 行。"""
+    if event.get("recurrence") and members and conversation(members[0]):
+        event["recurrence"] = ""   # 前の版で会話にも付けていた再発を外す
     if event["status"] != DISMISSED:
         open_now = [ident for ident in event["identities"] if state_items.get(ident, {}).get("open")]
         if open_now and event["status"] == DONE:
