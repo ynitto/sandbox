@@ -908,6 +908,118 @@ class ToolSelectionTests(unittest.TestCase):
             self.assertTrue({"kw:請求書", "kw:照合"} <= set(row["features"]))
             self.assertNotIn("秘密文", json.dumps(row, ensure_ascii=False))
 
+    sync = vault_tests.VaultTests.sync
+
+    def ready_machines(self):
+        """承認不要（ready）の業務 alpha・beta。手登録トリガーは「月次報告」。"""
+        self.install()
+        ob.save(self.sources / "policy.json", dict(commands={}))
+        machines = []
+        for name in ("alpha", "beta"):
+            folder = self.sources / name
+            folder.mkdir()
+            (folder / "workflow.yaml").write_text(f"name: {name}", encoding="utf-8")
+            machines.append(dict(name=name, path=str(folder), status="ready", title="",
+                                 description="請求書を照合する" if name == "alpha" else ""))
+        with mock.patch.object(tools.routines, "catalog", return_value=machines):
+            tools.catalog(self.box, runner.load_targets(self.box)["targets"], {})
+        ob.save(self.box / tools.LOCAL, dict(items=[dict(name=n, triggers=["月次報告"]) for n in ("alpha", "beta")]))
+        return {i["name"]: i for i in tools.entries(self.box)}
+
+    def human_rows(self):
+        return [r for r in learning.load(self.ws, dt.datetime.now().astimezone()) if r["evidence"] == "human"]
+
+    def test_explicit_use_and_prefer_are_human_adoptions_once(self):
+        items = self.ready_machines()
+        self.assertEqual(items["alpha"]["permission"], "auto")
+        directives, hint = tools.resolve(self.box, "dev", "use: alpha\nprefer: beta\n請求書を照合して 秘密の本文")
+        self.assertEqual((len(directives), hint), (2, ""))
+        runner.submit(self.box, "請求書を照合して 秘密の本文", to=str(self.sources), target_name="dev",
+                      job_id="j-human", directives=directives)
+        # 受付の再試行で同じ job をもう一度記録しても二重に数えない。
+        self.assertEqual(tools.adopt(self.box, "j-human", directives, "dev", dt.datetime.now().astimezone()), 0)
+        rows = self.human_rows()
+        self.assertEqual([(r["candidate"], r["outcome"], r["op"], r["weight"], r["key"]) for r in rows], [
+            (tools.candidate(items["alpha"]), "adopted", "use", 2, "tool:j-human:human:1"),
+            (tools.candidate(items["beta"]), "adopted", "prefer", 1, "tool:j-human:human:2")])
+        self.assertTrue({"kw:請求書", "kw:照合", "target:dev", "origin:explicit"} <= set(rows[0]["features"]))
+        self.assertEqual(rows[0]["scope"], "dev")
+        self.assertNotIn("秘密", json.dumps(rows, ensure_ascii=False))
+        # 後から来た同じ job の実行結果（証拠なし）は、人の採用を上書きしない。
+        tools.learn(self.box, "j-human", 1, 1, directives[0], "dev", "証拠なし", dt.datetime.now().astimezone())
+        now = dt.datetime.now().astimezone()
+        agg = learning.aggregate(learning.load(self.ws, now), "tool_selection", now, scope="dev")
+        stats = agg[tools.candidate(items["alpha"])]["target:dev"]
+        self.assertEqual((stats["neg"], stats["n"]), (0.0, 1))
+
+    def test_suggestion_followed_or_overridden_by_explicit_use(self):
+        items = self.ready_machines()
+        ids = {name: tools.candidate(item) for name, item in items.items()}
+        now = dt.datetime.now().astimezone()
+        for job, name in (("j-same", "alpha"), ("j-other", "beta")):
+            directives, _ = tools.resolve(self.box, "dev", f"use: {name}")
+            directives[0].update(suggested="alpha", trigger="月次報告をまとめて")
+            self.assertEqual(tools.adopt(self.box, job, directives, "dev", now), 1)
+        same, other = self.human_rows()
+        self.assertEqual((same["candidate"], same["outcome"], same["op"]), (ids["alpha"], "adopted", "adopt"))
+        self.assertEqual((other["candidate"], other["outcome"], other["op"], other["corrected_to"]),
+                         (ids["alpha"], "corrected", "fix", ids["beta"]))
+        self.assertIn("trigger:月次報告", other["features"])
+        self.assertNotIn("まとめて", json.dumps([same, other], ensure_ascii=False))
+        agg = learning.aggregate(learning.load(self.ws, now), "tool_selection", now, scope="dev")
+        self.assertGreater(agg[ids["beta"]]["trigger:月次報告"]["pos"], 0)
+        self.assertGreater(agg[ids["alpha"]]["trigger:月次報告"]["neg"], 0)
+
+    def test_ignored_suggestion_and_disabled_learning_record_nothing(self):
+        items = self.ready_machines()
+        now = dt.datetime.now().astimezone()
+        _, hint = tools.resolve(self.box, "dev", "月次報告をまとめて")
+        self.assertTrue(hint.startswith("候補 use: alpha"))
+        self.assertEqual(tools.adopt(self.box, "j-none", [], "dev", now), 0)   # 提示を無視しただけ
+        natural = dict(items["alpha"], required=True, dry_run=False, source="trial", text="x")
+        self.assertEqual(tools.adopt(self.box, "j-bad", [natural], "dev", now), 0)
+        config = self.ws / learning.CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"learning": False}), encoding="utf-8")
+        directives, _ = tools.resolve(self.box, "dev", "use: alpha")
+        runner.submit(self.box, "x", to=str(self.sources), target_name="dev", directives=directives)
+        self.assertEqual(learning.load(self.ws, now), [])
+
+    def test_human_adoptions_do_not_change_suggestion_order(self):
+        items = self.ready_machines()
+        now = dt.datetime.now().astimezone()
+        directives, _ = tools.resolve(self.box, "dev", "use: beta")
+        for n in range(6):
+            tools.adopt(self.box, f"j{n}", [dict(directives[0], suggested="alpha", trigger="月次報告")], "dev", now)
+        self.assertEqual(len(self.human_rows()), 6)
+        config = self.ws / learning.CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"learning": True, "enable_learning_apply": True}), encoding="utf-8")
+        hint = tools.resolve(self.box, "dev", "月次報告をまとめて")[1]
+        self.assertTrue(hint.startswith("候補 use: alpha"), hint)   # 影のまま。目録順
+        self.assertNotIn("根拠", hint)
+
+    def test_vault_thread_links_suggestion_to_next_use(self):
+        items = self.ready_machines()
+        path = self.base / "threads/月次.md"
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-learn", submit_seq=1), "### 人\n月次報告をまとめて")
+        self.sync()
+        first, = (self.box / "pending").glob("*.md")
+        self.assertEqual(runner.claim_next(self.box), first.stem)
+        runner.finish(self.box, first.stem, "ok", "まとめました")
+        self.sync()
+        raw = path.read_text(encoding="utf-8")
+        self.assertIn("submit_seq: 1", raw)
+        path.write_text(raw.replace("submit_seq: 1", "submit_seq: 2").rstrip() + "\n\n### 人\nuse: beta\n",
+                        encoding="utf-8")
+        self.sync()
+        second = [p for p in (self.box / "pending").glob("*.md") if p.stem != first.stem]
+        self.assertEqual(len(second), 1)
+        self.assertIn("必須: beta", second[0].read_text(encoding="utf-8"))
+        rows = self.human_rows()
+        self.assertEqual([(r["outcome"], r["candidate"], r.get("corrected_to")) for r in rows],
+                         [("corrected", tools.candidate(items["alpha"]), tools.candidate(items["beta"]))])
+
     def test_long_machine_name_survives_ledger_roundtrip(self):
         self.catalog(machines=True)
         item = dict(next(tools.entries(self.box)), qualified_name="dev/" + "長い名前" * 40)

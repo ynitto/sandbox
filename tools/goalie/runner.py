@@ -237,7 +237,18 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
         set_scope(box, job_id, meta, "route" if meta.get("to") == AUTO else "finish", expiry)
     tmp.write_text(meta_line(meta) + prompt.rstrip() + "\n", encoding="utf-8")
     os.replace(tmp, box / "pending" / f"{job_id}.md")
+    if directives:
+        adopt_tools(box, job_id, directives, target_name)
     return job_id
+
+
+def adopt_tools(box: Path, job_id: str, directives: list, target: "str | None") -> None:
+    """依頼に書かれたツール指示を人の採用として学習台帳に書く。失敗しても依頼は止めない。"""
+    import tool_directives
+    try:
+        tool_directives.adopt(box, job_id, directives, target, datetime.now(timezone.utc))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"learning: ツール指示を記録できません: {error}", file=sys.stderr)
 
 
 def attach_directives(meta, directives, prompt):
@@ -1155,22 +1166,59 @@ def job_text(box: Path, job_id: str, base: str, until: float, chunk: float, pyth
 def score_routes(box: Path, choices: dict, prompt: str) -> dict:
     """検証済みの候補だけを一致語数で安定ソートする。学習値は影の表示専用。"""
     import learning
-    import tool_directives
 
     hub = box.parent
     now = datetime.now(timezone.utc)
     agg = learning.aggregate(learning.load(hub, now), "routing", now) if learning.enabled(hub, "routing") else {}
-    text = prompt.lower().strip()
-    shape = hashlib.sha256(re.sub(r"\d+", "#", text).encode()).hexdigest()[:16]
     scored = {}
     for name, choice in choices.items():
-        hits = tool_directives.keyword_hits(choice, text)
-        features = learning.features([("shape", shape), *(("kw", word) for word in hits)])
+        hits, features = route_features(choice, prompt)
         shadow, basis = learning.score(agg, name, features)
         match = {"score": len(hits), "kw": hits, "shadow": round(shadow, 3),
                  "shadow_basis": [[item["feature"], item["n"], item["value"]] for item in basis]}
         scored[name] = dict(choice, match=match, route_features=features)
     return dict(sorted(scored.items(), key=lambda pair: -pair[1]["match"]["score"]))
+
+
+def route_features(choice: dict, prompt: str) -> tuple[list, list]:
+    """候補 1 件の一致語と特徴（一致語 kw: と依頼の形のハッシュ shape: だけ。本文は入れない）。"""
+    import learning
+    import tool_directives
+
+    text = prompt.lower().strip()
+    shape = hashlib.sha256(re.sub(r"\d+", "#", text).encode()).hexdigest()[:16]
+    hits = tool_directives.keyword_hits(choice, text)
+    return hits, learning.features([("shape", shape), *(("kw", word) for word in hits)])
+
+
+def record_pick(box: Path, job_id: str, name: str, prompt: str) -> bool:
+    """人が名前で指定した振り先（job run --to 名前、依頼ノートの target）を人の採用として一度だけ記録する。
+
+    ハブ設定の routing.targets にある登録名だけが対象。設定が無い・読めない・学習が無効なら何もしない。
+    """
+    import learning
+
+    if not isinstance(name, str) or not NAME.fullmatch(name) or name == AUTO or not JOB_ID.fullmatch(job_id):
+        return False
+    if not learning.enabled(box.parent, "routing"):
+        return False
+    try:
+        choice = load_hub_choices(box)["choices"].get(name)
+        registered = targets(box).get(name)
+    except (OSError, ValueError):
+        return False
+    if not choice or not registered or norm(registered) != norm(choice["dir"]):
+        return False
+    _, features = route_features(choice, prompt)
+    key = f"routing:{hashlib.sha256(job_id.encode()).hexdigest()}:explicit"
+    try:
+        row = learning.feedback("routing", learning.subject("job", job_id), features, name, "adopted",
+                                key=key, now=datetime.now(timezone.utc), evidence="human", op="pick", weight=2)
+    except ValueError:
+        return False
+    confirmed = set()
+    learning.record(box.parent, [row], confirmed=confirmed)
+    return key in confirmed
 
 
 def record_route(box: Path, job_id: str, meta: dict, outcome: str, corrected_to: str = "") -> bool:
@@ -1336,6 +1384,8 @@ def route(box: Path, job_id: str, name: "str | None", why: str = "", token: str 
     os.replace(tmp, box / "pending" / f"{job_id}.md")   # 同じ ID のまま戻すので、置いた順は変わらない
     running.unlink(missing_ok=True)
     record_route(box, job_id, header, "adopted")
+    if directives:
+        adopt_tools(box, job_id, directives, name)
     return ""
 
 
@@ -2351,6 +2401,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"依頼を提出できません: {error}", file=sys.stderr)
         return EXIT_USAGE
     print(f"依頼を置きました: {job_id}", file=sys.stderr)
+    if args.to and args.to != AUTO and NAME.fullmatch(args.to):
+        record_pick(box, job_id, args.to, prompt)   # 名前で振り先を指定したことを人の採用として残す
     if args.no_wait:
         print(job_id)
         return EXIT_OK

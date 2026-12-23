@@ -509,6 +509,40 @@ class HubRoutingTest(Base):
     def enqueue(self, prompt="マニュアルの手順 3 を直して"):
         return call("run", "--dir", str(self.hub), "--to", "auto", "--prompt", prompt, "--no-wait")
 
+    def test_explicit_target_name_is_recorded_as_human_pick(self):
+        import learning
+        self.write_config()
+        prompt = "マニュアルの手順 3 を直して 個人用の秘密"
+        code, ident, err = call("run", "--dir", str(self.hub), "--to", "other", "--prompt", prompt, "--no-wait")
+        self.assertEqual(code, 0, err)
+        ident = ident.strip()
+        row, = learning.load(self.hub)
+        self.assertEqual((row["domain"], row["candidate"], row["outcome"], row["evidence"], row["op"]),
+                         ("routing", "other", "adopted", "human", "pick"))
+        self.assertIn("kw:マニュアル", row["features"])
+        self.assertNotIn("秘密", json.dumps(row, ensure_ascii=False))
+        # 同じ job の記録は一度だけ。順位は人の採用でも変わらない（一致語数・設定順のまま）。
+        self.assertTrue(job.record_pick(self.box, ident, "other", prompt))   # 既に記録済みとして確認できる
+        self.assertEqual(len(learning.load(self.hub)), 1)
+        for i in range(5):
+            job.record_pick(self.box, f"seed{i}", "sandbox", "マニュアル")
+        choices = job.load_hub_choices(self.box)["choices"]
+        self.assertEqual(list(job.score_routes(self.box, choices, "マニュアル")), ["other", "sandbox"])
+        # フォルダの直接指定（Teams ブリッジの経路）と routing 外の名前は記録しない。
+        before = len(learning.load(self.hub))
+        self.assertEqual(call("run", "--dir", str(self.hub), "--to", str(self.b), "--prompt", "x", "--no-wait")[0], 0)
+        self.assertEqual(len(learning.load(self.hub)), before)
+
+    def test_explicit_target_respects_learning_switch(self):
+        import learning
+        self.write_config()
+        config = self.hub / learning.CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"learning": False}), encoding="utf-8")
+        self.assertEqual(call("run", "--dir", str(self.hub), "--to", "other", "--prompt", "マニュアル",
+                              "--no-wait")[0], 0)
+        self.assertEqual(learning.load(self.hub), [])
+
     def test_keyword_order_ignores_shadow_and_unknown_targets(self):
         import learning
         data = self.write_config()

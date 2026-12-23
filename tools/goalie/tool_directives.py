@@ -384,30 +384,85 @@ def learn(box, job, attempt, index, item, target, outcome, now):
     ident = candidate(item, target)
     if ident is None:
         return 0
-    triggers = []
-    keywords = set()
-    trigger_text = item.get("trigger") if isinstance(item.get("trigger"), str) else ""
-    if trigger_text or item.get("matched_keywords"):
+    known = []
+    if item.get("trigger") or item.get("matched_keywords"):
         try:
             known = [i for i in entries(box) if target in i["targets"]
                      and i["permission"] != "deny" and candidate(i, target) == ident]
         except (OSError, ValueError):
             known = []
-        triggers = sorted({t for i in known for t in i.get("triggers", []) if isinstance(t, str) and t and t in trigger_text})
-        for entry in known:
-            keywords.update(keyword_hits(entry, trigger_text.lower()))
-            keywords.update(w for w in entry.get("derived_keywords", []) if w in item.get("matched_keywords", []))
     try:
         row = learning.feedback(
             "tool_selection", learning.subject("job", str(job), attempt=attempt if type(attempt) is int else None),
-            context(target, item.get("source", ""), item.get("shape", ""), triggers, item.get("correction"),
-                    sorted(keywords)),
+            item_features(item, target, known),
             ident, OUTCOMES[outcome], scope=target or "", evidence="execution",
             key=f"tool:{job}:{attempt}:{index}", now=now)
     except ValueError:
         return 0
     row["qualified_name"] = item.get("qualified_name") or item["name"]
     return learning.record(hub, [row])
+
+
+def item_features(item, target, known):
+    """指示 1 件の特徴。トリガーと kw は現行目録（known）の語句と一致したものだけで、本文は入れない。"""
+    trigger_text = item.get("trigger") if isinstance(item.get("trigger"), str) else ""
+    matched = item.get("matched_keywords") if isinstance(item.get("matched_keywords"), list) else []
+    triggers = sorted({t for i in known for t in i.get("triggers", []) if isinstance(t, str) and t and t in trigger_text})
+    keywords = set()
+    for entry in known:
+        keywords.update(keyword_hits(entry, trigger_text.lower()))
+        keywords.update(w for w in entry.get("derived_keywords", []) if w in matched)
+    return context(target, item.get("source", ""), item.get("shape", ""), triggers, item.get("correction"),
+                   sorted(keywords))
+
+
+# 人が書いた指示の重み（learning.MAX_WEIGHT 以内）。必須の use: を推奨の prefer: より重くする。
+HUMAN_OPS = {("explicit", True): ("use", 2), ("explicit", False): ("prefer", 1), ("natural", True): ("name", 1)}
+
+
+def adopt(box, job, directives, target, now):
+    """受け付けた依頼に人が書いたツール指示を、人の採用（evidence=human）として共通の学習台帳に書く。
+
+    直前に「候補 use:」を示していれば（item["suggested"]）、同じツールなら提示の採用、別のツールなら提示の修正
+    （元の候補に負、指示したツールに正）として書く。提示を無視しただけの依頼は指示が無いので何も書かない。
+    鍵は job と指示の番号で、再投入しても二重に数えない。版を特定できるステートマシンだけを記録する（learn と同じ）。
+    """
+    import learning
+    hub = box.parent
+    if not directives or not learning.enabled(hub, "tool_selection"):
+        return 0
+    try:
+        current = [i for i in entries(box) if target in i["targets"] and i["permission"] != "deny"]
+    except (OSError, ValueError):
+        return 0
+    rows = []
+    for index, item in enumerate(directives, 1):
+        op, weight = HUMAN_OPS.get((item.get("source"), bool(item.get("required"))), (None, 0))
+        if op is None:
+            continue
+        ident = candidate(item, target)
+        suggested = item.get("suggested")
+        shown = [i for i in current if isinstance(suggested, str) and i["name"] == suggested]
+        shown_ident = candidate(shown[0], target) if len(shown) == 1 else None
+        if shown_ident and shown_ident != ident:
+            outcome, base, fixed, op = "corrected", shown_ident, ident or "", "fix"
+        elif ident:
+            outcome, base, fixed = "adopted", ident, ""
+            op = "adopt" if shown_ident == ident else op
+        else:
+            continue
+        known = [i for i in current if candidate(i, target) in (base, fixed)]
+        try:
+            row = learning.feedback(
+                "tool_selection", learning.subject("job", str(job)), item_features(item, target, known),
+                base, outcome, scope=target or "", evidence="human", corrected_to=fixed, op=op, weight=weight,
+                key=f"tool:{job}:human:{index}", now=now)
+        except ValueError:
+            continue
+        source = shown[0] if outcome == "corrected" else item
+        row["qualified_name"] = source.get("qualified_name") or source["name"]
+        rows.append(row)
+    return learning.record(hub, rows) if rows else 0
 
 
 def injection(items):

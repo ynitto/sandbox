@@ -276,7 +276,11 @@ def aggregate(rows: list[dict], domain: str, now: dt.datetime, half_life: float 
             continue
         # 追記順で最新の一票。出来事は明示固定を優先し、job は別のツールの結果も残す。
         key = (ref.get("type"), ref["id"], row["candidate"] if domain == "tool_selection" else "")
-        if row.get("op") not in ("fix", "audit") and latest.get(key, {}).get("op") in ("fix", "audit"):
+        prior = latest.get(key, {})
+        if row.get("op") not in ("fix", "audit") and prior.get("op") in ("fix", "audit"):
+            continue
+        # 人の採用（明示の use: や --to）は、同じ job の後から来た実行結果で上書きしない。
+        if row.get("evidence") == "execution" and prior.get("evidence") == "human":
             continue
         latest[key] = row
     for row in latest.values():
