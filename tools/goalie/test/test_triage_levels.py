@@ -506,10 +506,146 @@ class FeedLearningTests(unittest.TestCase):
         self.sync(NOW + dt.timedelta(days=8))
         self.assertEqual(self.fields("b")["triage_level"], "1")
         self.assertEqual(self.fields("b")["triage_by"], "学習")
+        adopted = self.fields("b")["triage_rule"]
         self.press(self.path("a"), triage_fixed="L3")
         self.sync(NOW + dt.timedelta(days=9))
+        self.assertNotEqual(self.fields("b")["triage_rule"], adopted)
+        self.assertEqual(self.fields("b")["triage_rule_status"], "shadow")
+        self.assertEqual(self.fields("b")["triage_confirmed"], "0")
+        self.assertEqual(fe.load(self.ws)["rules"][adopted]["status"], "stopped")
         self.assertEqual(self.fields("b")["triage_level"], "2")
         self.assertEqual(self.fields("c")["triage_level"], "4")
+
+    def low_series(self, count, **config):
+        self.prepare()
+        self.configure(audit_percent=100, learning=False, **config)
+        for n in range(count):
+            self.post(f"x{n}", f"x{n}", "成功しました", author="ボット")
+        self.sync()
+
+    def test_ten_l2_corrections_are_not_approvals(self):
+        self.low_series(10)
+        for n in range(10):
+            self.press(self.path(f"x{n}"), triage_fixed="L2", triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=7))
+        fields = self.fields("x0")
+        self.assertEqual(fields["triage_rule_status"], "shadow")
+        self.assertEqual(fields["triage_confirmed"], "0")
+        self.assertEqual(fields["triage_mismatch"], "10")
+        self.assertEqual(fields["triage_reviewed"], "10")
+
+    def test_channel_adoption_does_not_enable_dm(self):
+        self.low_series(2, audit_min_confirmations=1)
+        dm = self.post("dm", "dm", "成功しました", author="ボット")
+        dm.write_text(dm.read_text().replace('status:', 'channel: "chat/鈴木"\nstatus:'))
+        self.press(self.path("x0"), triage_fixed="L0", triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=7))
+        self.assertEqual(self.fields("x1")["triage_rule_status"], "enabled")
+        self.assertEqual(self.fields("dm")["triage_rule_status"], "shadow")
+        self.assertEqual(self.fields("dm")["triage_level"], "2")
+        self.press(self.path("dm"), triage_fixed="L3")
+        self.sync(NOW + dt.timedelta(days=8))
+        self.assertEqual(self.fields("dm")["triage_rule_status"], "stopped")
+        self.assertEqual(self.fields("x1")["triage_rule_status"], "enabled")
+
+    def test_stale_note_and_changed_input_cannot_confirm(self):
+        self.low_series(4, audit_min_confirmations=1)
+        old = self.fields("x0")
+        self.configure(audit_percent=100, learning=False, audit_min_confirmations=1, model_version="v2")
+        self.sync(NOW + dt.timedelta(days=1))
+        self.press(self.path("x0"), triage_fixed="L0", triage_rule=old["triage_rule"],
+                   triage_shadow_decision_id=old["triage_shadow_decision_id"])
+        self.press(self.path("x1"), triage_fixed="L1", triage_shadow_decision_id="obsolete")
+        self.press(self.path("x2"), triage_fixed="L0", triage_shadow_version="obsolete")
+        self.sync(NOW + dt.timedelta(days=2))
+        self.assertEqual(self.fields("x3")["triage_confirmed"], "0")
+        self.press(self.path("x3"), triage_fixed="L0", triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=8))
+        self.assertEqual(self.fields("x3")["triage_rule_status"], "enabled")
+        self.post("x3", "x3", "再度成功しました", author="ボット")
+        self.sync(NOW + dt.timedelta(days=9))
+        self.assertEqual(self.fields("x0")["triage_confirmed"], "0")
+        self.assertEqual(self.fields("x0")["triage_rule_status"], "shadow")
+        rule = fe.load(self.ws)["rules"][self.fields("x0")["triage_rule"]]
+        self.assertIn("expired", [row["op"] for row in rule["history"]])
+
+    def test_stale_fixed_is_not_learned_on_next_sync(self):
+        self.prepare()
+        self.configure(audit_percent=100)
+        self.post("x", "x", "成功しました", author="ボット")
+        self.sync()
+        self.press(self.path("x"), triage_fixed="L0", triage_shadow_decision_id="old")
+        self.sync(NOW + dt.timedelta(minutes=1))
+        self.sync(NOW + dt.timedelta(minutes=2))
+        self.assertEqual(self.ledger(), [])
+        self.assertEqual(self.fields("x")["triage_confirmed"], "0")
+
+    def test_custom_l2_threshold_and_zero_budget(self):
+        self.low_series(3, audit_min_confirmations=1, audit_l2_threshold=1)
+        self.press(self.path("x0"), triage_fixed="L0", triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=7))
+        self.assertEqual(self.fields("x2")["triage_rule_status"], "enabled")
+        self.press(self.path("x1"), triage_fixed="L2")
+        self.sync(NOW + dt.timedelta(days=8))
+        self.assertEqual(self.fields("x2")["triage_rule_status"], "shadow")
+        self.press(self.path("x1"), triage_fixed="L0", triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=9))
+        self.assertEqual(self.fields("x2")["triage_rule_status"], "enabled")
+        self.configure(audit_percent=100, learning=False, audit_min_confirmations=1,
+                       audit_l2_threshold=1, audit_max_per_day=0)
+        self.sync(NOW + dt.timedelta(days=10))
+        self.assertEqual(self.fields("x2")["triage_rule_status"], "shadow")
+
+    def test_two_recent_l2_even_with_enough_approvals(self):
+        self.low_series(12, audit_min_confirmations=8)
+        for n in range(10):
+            self.press(self.path(f"x{n}"), triage_fixed="L0")
+        self.press(self.path("x0"), triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=7))
+        for n, status in enumerate(("enabled", "shadow")):
+            self.press(self.path(f"x{n}"), triage_fixed="L2")
+            self.sync(NOW + dt.timedelta(days=8+n))
+            self.assertEqual(self.fields("x11")["triage_rule_status"], status)
+        self.assertEqual(self.fields("x11")["triage_confirmed"], "8")
+        self.assertEqual(self.fields("x11")["triage_reviewed"], "10")
+        self.press(self.path("x0"), triage_fixed="L1")
+        self.sync(NOW + dt.timedelta(days=10))
+        self.assertEqual(self.fields("x11")["triage_rule_status"], "shadow")
+        self.press(self.path("x0"), triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=11))
+        self.assertEqual(self.fields("x11")["triage_rule_status"], "enabled")
+
+    def test_minor_correction_retains_other_approvals_and_requires_readoption(self):
+        self.low_series(4, audit_min_confirmations=2)
+        for name in ("x0", "x1"):
+            self.press(self.path(name), triage_fixed="L1", triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=7))
+        self.press(self.path("x0"), triage_fixed="L2")
+        self.sync(NOW + dt.timedelta(days=8))
+        self.assertEqual(self.fields("x3")["triage_rule_status"], "shadow")
+        self.assertEqual(self.fields("x3")["triage_confirmed"], "1")
+        self.press(self.path("x2"), triage_fixed="L0")
+        self.sync(NOW + dt.timedelta(days=9))
+        self.assertEqual(self.fields("x3")["triage_confirmed"], "2")
+        self.assertEqual(self.fields("x3")["triage_rule_status"], "shadow")
+
+    def test_open_sample_does_not_spend_tomorrows_budget(self):
+        self.low_series(2, audit_max_per_day=1)
+        self.sync(NOW + dt.timedelta(days=1))
+        for name in ("x0", "x1"):
+            self.assertEqual(self.fields(name)["triage_audit"], "true")
+        self.assertEqual(len(fe.load(self.ws)["audit"]["ids"]), 1)
+
+    def test_disabling_audit_resets_adoption_even_after_restore(self):
+        self.low_series(2, audit_min_confirmations=1)
+        self.press(self.path("x0"), triage_fixed="L0", triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=7))
+        self.assertEqual(self.fields("x1")["triage_rule_status"], "enabled")
+        for day, percent in enumerate((0, 100), 8):
+            self.configure(audit_percent=percent, learning=False, audit_min_confirmations=1)
+            self.sync(NOW + dt.timedelta(days=day))
+            self.assertEqual(self.fields("x1")["triage_rule_status"], "shadow")
+            self.assertEqual(self.fields("x1")["triage_confirmed"], "0")
 
     def test_weekly_minimum_per_stratum_and_manual_stop(self):
         self.prepare()
@@ -536,11 +672,11 @@ class FeedLearningTests(unittest.TestCase):
             eid = str(n)
             state["events"][eid] = {"triage_rule": {"stratum": "rule:teams"}}
             pool[eid] = (True, n != 19, n != 20, 1 if n == 20 else 3)
-        feed_audit.rule_for(state, "rule", NOW)
+        feed_audit.rule_for(state, "rule:teams", NOW)
         sunday = dt.date(2026, 12, 20)
         self.assertEqual(feed_audit.sample(state, pool, sunday, conf), {"19"})
         self.assertEqual(state["strata"]["rule:teams"]["waiting"], ["20"])
-        self.assertEqual(feed_audit.sample(state, pool, sunday + dt.timedelta(days=1), conf), {"20"})
+        self.assertEqual(feed_audit.sample(state, pool, sunday + dt.timedelta(days=1), conf), {"19", "20"})
 
     def test_severe_refix_stops_even_with_learning_disabled(self):
         self.prepare()
@@ -592,9 +728,9 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual((fields["triage"], fields["triage_audit"]), ("L2 あとで", "true"))
         [event] = fe.load(self.ws)["events"].values()
         decision = event["triage_rule"]
-        tag = f"low:bot+success@{fl.RULE_VERSION}-{decision['rule_digest']}"
+        tag = f"low:bot+success@{fl.RULE_VERSION}-{decision['rule_digest']}.1:teams:channel"
         self.assertEqual(fields["triage_rule"], tag)
-        self.assertEqual(fields["triage_audit_stratum"], tag + ":teams")
+        self.assertEqual(fields["triage_audit_stratum"], tag)
         self.assertEqual(fields["triage_shadow_rule_id"], tag)
         self.assertEqual(fields["triage_shadow_level"], "0")
         for key in ("score", "reason", "decision_id"):

@@ -34,7 +34,7 @@
         <mxCell id="band7" value="（8）今日（実機未確認・配信は別の明示設定・停止可） — 投稿 → 候補 → 人が OK → 結果。許可時のみ Copilot と受け渡す" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="9502" width="3470" height="2138" as="geometry" />
         </mxCell>
-        <mxCell id="band8" value="（9）フィードの規則の監査・採用・停止 — 規則版は影判定から始まり、本人が監査して採用した版だけ L1・L0 を一覧から外す。重大な誤降格で止める" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
+        <mxCell id="band8" value="（9）フィードの規則の監査・採用・停止 — 規則版・取得元別（Teams はチャネルと DM 別）に本人が採用。条件割れ・直近 10 件中 L2 訂正 2 件で影判定に戻る" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="11658" width="3470" height="1238" as="geometry" />
         </mxCell>
         <mxCell id="time-head" value="時間の目安" style="rounded=1;html=1;whiteSpace=wrap;fontSize=16;fontStyle=1;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
@@ -796,22 +796,22 @@
         <mxCell id="b177" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分 goalie run" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
           <mxGeometry x="45" y="11585" width="210" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b178" value="&lt;b&gt;vault 段 import&lt;/b&gt;&lt;br&gt;影判定の低レベルを規則版×取得元で&lt;br&gt;週 5%（最低 1 件）抽出・1日 20 件まで" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=6;" vertex="1" parent="lane-G">
+        <mxCell id="b178" value="&lt;b&gt;vault 段 import&lt;/b&gt;&lt;br&gt;影判定の低レベルを規則版×取得元で&lt;br&gt;週 5%（最低 1 件）・新規 20 件/日" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="11585" width="290" height="162" as="geometry" />
         </mxCell>
         <mxCell id="b179" value="&lt;b&gt;feed-events.json&lt;/b&gt;&lt;br&gt;rules（shadow）・strata" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=6;" vertex="1" parent="lane-H">
           <mxGeometry x="55" y="11585" width="250" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b180" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;triage_audit: true" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b180" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;未確認は抽出から 7 日間表示" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="11675" width="250" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b181" value="&lt;b&gt;「出来事（監査）」で&lt;/b&gt;&lt;br&gt;正しいレベルに固定" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=13;spacing=6;" vertex="1" parent="lane-P">
           <mxGeometry x="50" y="11765" width="220" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b182" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;triage_fixed: L0〜L2（確認数）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b182" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;L0・L1 は承認、L2 は不一致" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="11765" width="250" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b183" value="&lt;b&gt;規則を採用（手動）&lt;/b&gt;&lt;br&gt;その規則の出来事でチェック" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=10;spacing=6;" vertex="1" parent="lane-P">
+        <mxCell id="b183" value="&lt;b&gt;規則を採用（手動）&lt;/b&gt;&lt;br&gt;同じ層で再採用も手動" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=13;spacing=6;" vertex="1" parent="lane-P">
           <mxGeometry x="50" y="11855" width="220" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b184" value="&lt;b&gt;feed/ 出来事ノート&lt;/b&gt;&lt;br&gt;triage_adopt: true" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
@@ -838,7 +838,7 @@
         <mxCell id="b191" value="&lt;b&gt;Dagu agent-cycle&lt;/b&gt;&lt;br&gt;毎分 goalie run" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
           <mxGeometry x="45" y="12305" width="210" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b192" value="&lt;b&gt;vault 段 import&lt;/b&gt;&lt;br&gt;同じ規則版を stopped に&lt;br&gt;採用より停止を優先" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+        <mxCell id="b192" value="&lt;b&gt;vault 段 import&lt;/b&gt;&lt;br&gt;同じ層を stopped に&lt;br&gt;採用より停止を優先" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="12305" width="290" height="252" as="geometry" />
         </mxCell>
         <mxCell id="b193" value="&lt;b&gt;feed-events.json&lt;/b&gt;&lt;br&gt;rules（stopped）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">

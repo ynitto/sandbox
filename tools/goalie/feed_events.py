@@ -1021,6 +1021,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     digest = fl.rule_digest(conf)
     history = learning.load(hub, now) if conf["learning"] else []
     aggregates = {}
+    learning_versions = {}
     contexts = {}
     for event_id, note in found.items():
         if note is None:
@@ -1042,7 +1043,18 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         created = parse_time(event.get("created", ""))
         if created and created >= horizon:
             recent_groups[event["group"]] = recent_groups.get(event["group"], 0) + 1
-    if feed_audit.review(state, found, now, conf["audit_min_confirmations"], logs):
+    # 設定を元に戻しても以前の採用を復活させない。日次の消費枠は維持する。
+    policy_config = sha(json.dumps(conf, sort_keys=True) + digest)
+    if state.get("policy_config") != policy_config:
+        for old in state.get("rules", {}).values():
+            if old["status"] == "enabled":
+                old["status"] = "shadow"
+                old["history"].append(dict(at=now.isoformat(), op="config", status="shadow"))
+        state["policy_config"] = policy_config
+        state["policy_epoch"] = state.get("policy_epoch", 0) + 1
+        state["strata"] = {}
+    versions = {eid: pin(events[eid], scanned) for eid in contexts}
+    if feed_audit.review(state, found, now, conf, logs, versions):
         # ノート書き込みが途中で失敗しても停止と本人操作の記録を失わない。
         ob.save(layout.at(hub, STATE), state)
     lessons = []
@@ -1055,7 +1067,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         rows, posts = contexts[event_id]
         extra = dict(resets.get(event_id, {}))
         complete = len(rows) == len(event["identities"]) and bool(rows[0].get("path"))
-        version = pin(event, scanned)
+        version = versions[event_id]
         important = bool(complete and needs_me(event, rows, posts, me, today))
         authors = [post["author"] for _, post in posts]
         channel = channel_of(root, rows[0])
@@ -1065,26 +1077,6 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
                             group_count=open_groups.get(group, 0) if event["status"] == OPEN else 0,
                             cc_only=cc_only(posts, me))
         rule["incomplete"] = not complete
-        tag = f'{rule["rule_id"]}@{rule["rule_version"]}-{digest}'
-        policy = feed_audit.rule_for(state, tag, now)
-        enabled = policy["status"] == "enabled"
-        stopped = policy["status"] == "stopped"
-        previous = event.get("triage_rule", {})
-        # 同じ規則の AI 高判定は残す。再判定の入力鍵は回答の到着後も維持する。
-        same_rule = previous.get("rule_id") == rule["rule_id"] and previous.get("rule_digest") == digest
-        rejudge = stopped and (rule["level"] < 2 or (same_rule and (
-            previous.get("level", 2) < 2 or previous.get("rejudge", False))))
-        if rejudge and rule["level"] < 2:
-            rule.update(clear=False, level=2, reason="規則停止のため再判定")
-        input_digest = sha(json.dumps([digest, version, rule], sort_keys=True))
-        if rejudge:
-            input_digest = sha(f"stopped:{policy['generation']}:{input_digest}")
-        verdict = verdicts.get(event_id)
-        if not (complete and verdict and verdict.get("pin") == version and verdict.get("input_digest") == input_digest):
-            verdict = None
-        if not complete and rule["clear"] and rule["level"] <= 1:
-            rule = dict(rule, level=2, clear=False, reason="会話が未完了のため判定待ち・" + rule["reason"])
-        # feed_triage は確定（clear）したものを LLM に出さない。版が変われば次の同期で決め直す（LLM の台帳とは別）。
         source = rows[0].get("source", "")
         feats = fl.features(source=source, channel=channel, authors=authors, me=me, kws=rule["kws"], group=group)
         scope = source
@@ -1094,27 +1086,64 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             scope = "teams:dm" if chat else "teams:channel"
         if scope not in aggregates:
             aggregates[scope] = learning.aggregate(history, "triage", now, scope=scope)
+            # 減衰で毎分変わる重みではなく、集計に使う学習記録の版を識別する。
+            snapshot = sha(json.dumps(
+                [row for row in history if row["domain"] == "triage" and row.get("scope") == scope],
+                sort_keys=True))[:16]
+            revision = state.setdefault("learning_revisions", {}).setdefault(scope, {})
+            if revision.get("snapshot") != snapshot:
+                revision.update(snapshot=snapshot, number=revision.get("number", 0) + 1)
+            learning_versions[scope] = f'{snapshot}.{revision["number"]}'
+        tag = f'{rule["rule_id"]}@{rule["rule_version"]}-{digest}.{state["policy_epoch"]}:{scope}'
+        input_digest = sha(json.dumps([digest, version, rule], sort_keys=True))
+        verdict = verdicts.get(event_id)
+        if not (complete and verdict and verdict.get("pin") == version and verdict.get("input_digest") == input_digest):
+            verdict = None
+        if not complete and rule["clear"] and rule["level"] <= 1:
+            rule = dict(rule, level=2, clear=False, reason="会話が未完了のため判定待ち・" + rule["reason"])
+        candidate = auto_level(rule, verdict, aggregates[scope], feats)
+        if candidate["by"] == "学習" and candidate["level"] < 2:
+            tag += f':learn-{learning_versions[scope]}'
+        policy = feed_audit.rule_for(state, tag, now)
+        enabled = policy["status"] == "enabled"
+        stopped = policy["status"] == "stopped"
+        previous = event.get("triage_rule", {})
+        # 同じ規則の AI 高判定は残す。再判定の入力鍵は回答の到着後も維持する。
+        same_rule = previous.get("stratum") == tag
+        rejudge = stopped and (rule["level"] < 2 or (same_rule and (
+            previous.get("level", 2) < 2 or previous.get("rejudge", False))))
+        if rejudge and rule["level"] < 2:
+            rule.update(clear=False, level=2, reason="規則停止のため再判定")
+        if rejudge:
+            raw = sha(json.dumps([digest, version, rule], sort_keys=True))
+            input_digest = sha(f"stopped:{policy['generation']}:{raw}")
+            verdict = verdicts.get(event_id)
+            if not (complete and verdict and verdict.get("pin") == version and verdict.get("input_digest") == input_digest):
+                verdict = None
+        # feed_triage は確定（clear）したものを LLM に出さない。版が変われば次の同期で決め直す（LLM の台帳とは別）。
         baseline = auto_level(rule, verdict)
         if stopped:
             auto = baseline if baseline["level"] >= 2 else dict(baseline, level=2, reason="規則停止中")
         else:
-            auto = auto_level(rule, verdict, aggregates[scope], feats)
+            auto = candidate
         display = auto if enabled or stopped else baseline
-        decision = dict(auto, version=version, input_digest=input_digest, rule_digest=digest,
+        decision = dict(auto, stratum=tag, version=version, input_digest=input_digest, rule_digest=digest,
                         rule_reason=rule["reason"][:120], rule_id=rule["rule_id"], rule_version=rule["rule_version"],
                         clear=rule["clear"], scope=scope, rule_level=rule["level"], features=feats)
         decision["reason"] = decision["reason"][:120]
         decision["decision_id"] = sha(json.dumps([event_id, decision], sort_keys=True))
         decision["rejudge"] = rejudge
         event["triage_rule"] = decision
-        extra.update(triage_rule=tag, triage_audit_stratum=f"{tag}:{source}",
+        extra.update(triage_rule=tag, triage_audit_stratum=tag, triage_shadow_version=version,
                      triage_shadow_level=auto["level"], triage_shadow_reason=decision["reason"],
                      triage_shadow_rule_id=tag, triage_shadow_score=auto["score"],
                      triage_shadow_decision_id=decision["decision_id"])
         alert, fresh_alert = fixed_alert(event, note.fields, signals(rows, posts, me)) if complete else ("", False)
         extra.update(triage_of(note.fields, display, alert, enabled=enabled))
         extra.update(triage_adopt=False, triage_stop=False, triage_rule_status=policy["status"],
-                     triage_confirmed=len(policy["confirmed"]), triage_since=policy["since"])
+                     triage_confirmed=len(policy["confirmed"]), triage_mismatch=len(policy["mismatch"]),
+                     triage_reviewed=sum(len(policy[k]) for k in ("confirmed", "mismatch", "severe")),
+                     triage_since=policy["since"])
         fixed = fl.level_of(note.fields.get("triage_fixed", ""))
         extra.update(triage_group=group, triage_group_count=open_groups.get(group, 0),
                      triage_group_7d=recent_groups.get(group, 0))
@@ -1122,7 +1151,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         eligible = (event["status"] == OPEN and complete and not alert and fixed is None
                     and (auto["level"] < 2 or (stopped and previous.get("eligible")
                          and previous.get("stratum") == stratum and not verdict)))
-        decision.update(stratum=stratum, eligible=eligible, sampled=bool(
+        decision.update(eligible=eligible, sampled=bool(
             eligible and previous.get("sampled") and previous.get("stratum") == stratum
             and previous.get("version") == version))
         if eligible:
@@ -1131,8 +1160,9 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             audits[event_id] = (not risk, not reply, extra["triage_group_7d"] > 1, extra["triage_group_7d"])
         if conf["learning"] and complete and source:
             # 操作した時点でノートに見えていた判断を使う（同期の間に続報や AI 判定が届くことがある）。
-            shown = previous if previous.get("decision_id") and previous.get("scope") == scope else decision
-            lessons += lessons_of(event_id, event, note.fields, shown, fixed, now)
+            if feed_audit.matches(note.fields, previous) and previous["scope"] == scope:
+                target = fixed if event.get("fixed_decision") == previous["decision_id"] else None
+                lessons += lessons_of(event_id, event, note.fields, previous, target, now)
         if fresh_alert:
             extra.update(seen=False, surfaced_at=stamp(now))   # 固定の後に増えた自分宛て・担当・期限は新着に戻して知らせる
             logs.setdefault(event_id, []).append(f"レベルを固定した後の変化: {alert}")
@@ -1169,7 +1199,6 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         layer = state["strata"].get(fields["triage_audit_stratum"], {})
         fields.update(triage_audit=event_id in selected, triage_extracted=layer.get("extracted", 0),
                       triage_unreviewed=layer.get("unreviewed", 0), triage_severe=layer.get("severe", 0))
-        events[event_id]["triage_rule"]["sampled"] |= event_id in selected
         if note.update(fields, "。".join(logs.pop(event_id, [])),
                        sections={"投稿": posts_section(base, posts)} if complete else None):
             events[event_id].pop("rule_requests", None)

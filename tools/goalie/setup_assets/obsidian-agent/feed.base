@@ -41,6 +41,10 @@ properties:
     displayName: "規則の状態"
   note.triage_confirmed:
     displayName: "規則の確認数"
+  note.triage_mismatch:
+    displayName: "L2 訂正"
+  note.triage_reviewed:
+    displayName: "監査総数"
   note.triage_extracted:
     displayName: "今週の抽出"
   note.triage_unreviewed:
@@ -283,6 +287,8 @@ views:
       - triage_shadow_reason
       - triage_rule_status
       - triage_confirmed
+      - triage_mismatch
+      - triage_reviewed
       - triage_rule
       - triage_audit_stratum
       - triage_extracted

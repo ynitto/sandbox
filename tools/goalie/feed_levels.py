@@ -114,6 +114,10 @@ def settings(raw) -> dict:
     out["watch_keywords"] = _weighted(raw.get("watch_keywords"), 3)
     out["mute_keywords"] = _weighted(raw.get("mute_keywords"), -4)
     out["learning"] = raw["learning"] if type(raw.get("learning")) is bool else True
+    for key in ("model_version", "learning_version"):
+        out[key] = raw.get(key) if isinstance(raw.get(key), str) else ""
+    threshold = raw.get("audit_l2_threshold")
+    out["audit_l2_threshold"] = threshold if type(threshold) is int and 1 <= threshold <= 10 else 2
     minimum = raw.get("audit_min_confirmations")
     out["audit_min_confirmations"] = minimum if type(minimum) is int and minimum > 0 else 10
     limit = raw.get("audit_max_per_day")
@@ -126,7 +130,7 @@ def settings(raw) -> dict:
 
 def rule_digest(conf: dict) -> str:
     # 学習と監査はモデル判定の後段。記録・抽出の設定変更では再送しない。
-    inputs = [RULE_VERSION, {key: conf[key] for key in LIST_KEYS}]
+    inputs = [RULE_VERSION, conf["model_version"], {key: conf[key] for key in LIST_KEYS}]
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
 
 
