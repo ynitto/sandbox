@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import json
@@ -32,9 +33,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import intake  # noqa: E402
 import intake_archive  # noqa: E402
 import mail_adapter  # noqa: E402
+import runner  # noqa: E402
 import teams_adapter  # noqa: E402
 
 LEDGER = Path(".goalie/raw-cleanup.json")
+LOCK = Path(".goalie/raw-cleanup.lock")
 OLD = Path("raw-old")
 CONFIG = Path(".goalie/config/goalie.json")
 DAYS = 30
@@ -208,6 +211,8 @@ def candidates(hub: Path, days: int, now: dt.datetime, ledger: dict) -> list[dic
                         "hash": content, "posts": len(posts)})
     for key in [key for key in ledger["confirmed"] if key not in seen]:
         ledger["confirmed"].pop(key)   # 無くなったファイルの確認は捨てる
+    for key in [key for key in ledger.get("held", {}) if key not in seen]:
+        ledger["held"].pop(key)
     return out
 
 
@@ -246,37 +251,33 @@ def same_volume(source: Path, folder: Path) -> bool:
         return False
 
 
-def link_exclusive(source: Path, target: Path) -> None:
-    """source を target の名前でも見えるようにする。target が既にあれば上書きせず FileExistsError。"""
+def place(source: Path, target: Path) -> None:
+    """source を target へ移す（同じドライブの中だけ。コピーはしない）。target が既にあれば上書きせず FileExistsError。
+    ハードリンクで target を作ってから source を消す。ハードリンクを使えない場所では、target が無いことを確かめて rename する。"""
     try:
         os.link(source, target)
     except FileExistsError:
         raise
     except OSError:
-        # ハードリンクを使えない場所。中身を新しいファイル（既にあれば失敗）へ書き、作ったものだけ片付ける。
-        data = source.read_bytes()
-        with open(target, "xb") as handle:
-            try:
-                handle.write(data)
-            except BaseException:
-                handle.close()
-                target.unlink(missing_ok=True)
-                raise
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(str(target))
+        os.rename(source, target)   # 退避先は goalie だけが書く（ロック中）。元の場所へ戻すときは直前に無いことを確かめる
+        return
+    source.unlink()
 
 
 def take(source: Path, target: Path, expected: str, record: dict, problems: list[str]) -> str:
-    """source を、同じドライブの退避先 target へ原子的に移す（rename）。移した後の中身が expected と違えば
-    元へ戻すか、戻せなければ両方を残して止める。"done" / "back"（元のまま） / "conflict" を返す。"""
+    """source を、同じドライブの退避先 target へ移す。まず移す途中の置き場へ rename して元を確保し、
+    置き場の中身が expected なら退避先へ、違えば元へ戻す（元が作り直されていれば両方を残して止める）。
+    "done" / "back"（元のまま） / "conflict" を返す。"""
     staging = Path(record["staging_path"])
     if not staging.exists():
         os.rename(source, staging)   # ここから先、書き込み中のツールの追記も staging 側に残る（失わない）
     if digest(staging) == expected:
-        link_exclusive(staging, target)
-        staging.unlink()
+        place(staging, target)
         return "done"
     try:
-        link_exclusive(staging, source)   # 移している間に書き足された。元へ戻す（新しい元があれば上書きしない）
-        staging.unlink()
+        place(staging, source)   # 移している間に書き足された。元へ戻す（新しい元があれば上書きしない）
         return "back"
     except FileExistsError:
         problems.append(f"移している間に元が作り直されました。両方を残します: {record.get('kind')}/{record.get('relative')}")
@@ -296,7 +297,17 @@ def settle(hub: Path, ledger: dict, problems: list[str]) -> bool:
             source = inside(Path(row.get("src", "")), str(row.get("relative", "")))
             target = inside(old_root(hub), str(row.get("moved_to", ""))[len(OLD.as_posix()) + 1:])
             staging = staging_of(target)
-            if staging.exists():
+            if staging.exists() and target.exists() and os.path.samefile(staging, target):
+                # 退避先の名前を付けた直後に止まった（同じ実体が 2 つの名前で残る）。置き場の名前だけ片付ける。
+                intake.verify_private_git_path(target)
+                if digest(target) != row.get("hash"):
+                    raise ValueError("退避先の中身が記録と違います")
+                staging.unlink()
+                keep.append(dict(row, state="done"))
+            elif staging.exists() and target.exists():
+                problems.append(f"移す途中の置き場と退避先が別のファイルです。両方を残します: {name}")
+                keep.append(dict(row, state="conflict"))
+            elif staging.exists():
                 intake.verify_private_git_path(target)
                 state = take(source, target, str(row.get("hash")), dict(row, staging_path=str(staging)), problems)
                 if state == "back":
@@ -329,7 +340,22 @@ def orphans(hub: Path, ledger: dict) -> list[str]:
     return found
 
 
+@contextmanager
+def locked(hub: Path):
+    """手動の実行と定期の実行が同じ台帳を同時に書かないようにする。"""
+    try:
+        with runner.result_export_lock(Path(hub) / LOCK):
+            yield
+    except BlockingIOError as exc:
+        raise ValueError("ほかの退避・復元が動いています。終わってから実行してください") from exc
+
+
 def run(hub: Path, days: int = DAYS, dry_run: bool = True, now: dt.datetime | None = None) -> dict:
+    with locked(hub):
+        return _run(hub, days, dry_run, now)
+
+
+def _run(hub: Path, days: int, dry_run: bool, now: dt.datetime | None) -> dict:
     hub = Path(hub)
     now = now or _now()
     ledger = load_ledger(hub)
@@ -354,7 +380,9 @@ def run(hub: Path, days: int = DAYS, dry_run: bool = True, now: dt.datetime | No
             inside(base, target.relative_to(base).as_posix())   # 作ったフォルダも含め、リンクが無いことを確かめる
             intake.verify_private_git_path(target)   # 元に触る前に、退避先が Git から外れていることを確かめる
             if not same_volume(row["path"], target.parent):
-                problems.append(f"別のドライブにあるため移しません（候補のまま）: {name}")
+                if ledger.setdefault("held", {}).get(row["key"]) != "other-volume":
+                    ledger["held"][row["key"]] = "other-volume"   # 知らせるのは一度だけ（候補として台帳に残す）
+                    problems.append(f"別のドライブにあるため移しません（候補のまま）: {name}")
                 continue
         except (OSError, ValueError) as exc:
             problems.append(f"移せません {name}: {exc}")
@@ -394,6 +422,11 @@ def run(hub: Path, days: int = DAYS, dry_run: bool = True, now: dt.datetime | No
 
 
 def restore(hub: Path, month: str = "") -> tuple[int, list[str]]:
+    with locked(hub):
+        return _restore(hub, month)
+
+
+def _restore(hub: Path, month: str = "") -> tuple[int, list[str]]:
     """退避した生データを元の場所へ戻す。中身を確かめ、元の場所に同じ名前があれば上書きせず、戻せなかったものとして返す。
     1 件ごとに台帳を確定する。"""
     hub = Path(hub)
@@ -413,10 +446,7 @@ def restore(hub: Path, month: str = "") -> tuple[int, list[str]]:
             if not source.is_file() or digest(source) != row.get("hash"):
                 raise OSError("退避先が無いか、中身が記録と違います")
             target.parent.mkdir(parents=True, exist_ok=True)
-            link_exclusive(source, target)   # 元の場所に同じ名前があれば上書きしない
-            if digest(target) != row.get("hash"):
-                raise OSError("戻した中身が記録と違います")
-            source.unlink()
+            place(source, target)   # 元の場所に同じ名前があれば上書きしない
         except FileExistsError:
             blocked.append(f"{name}（元の場所に同じ名前があります）")
             continue

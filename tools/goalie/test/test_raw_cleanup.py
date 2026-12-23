@@ -110,16 +110,16 @@ class RawCleanupTests(unittest.TestCase):
         first = self.put("2026-11-05.md", DAY1)
         self.intake_and_archive()
         later = self.confirm_then_later()
-        original = rc.link_exclusive
+        original = rc.place
 
         def crash(source, target):
             raise KeyboardInterrupt   # 元を移す途中の置き場へ移した直後に止まった
-        rc.link_exclusive = crash
+        rc.place = crash
         try:
             with self.assertRaises(KeyboardInterrupt):
                 rc.run(self.hub, 30, dry_run=False, now=later)
         finally:
-            rc.link_exclusive = original
+            rc.place = original
         self.assertEqual([row["state"] for row in rc.load_ledger(self.hub)["moved"]], ["pending"])   # 予定が残る
         self.assertFalse(first.exists())
         self.assertEqual(rc.run(self.hub, 30, dry_run=True, now=later)["moved"], 0)
@@ -128,6 +128,49 @@ class RawCleanupTests(unittest.TestCase):
         self.assertEqual(rc.orphans(self.hub, rc.load_ledger(self.hub)), [])
         self.assertEqual(rc.restore(self.hub), (1, []))
         self.assertIn("親の投稿", first.read_text(encoding="utf-8"))
+
+    def test_stop_after_link_leaves_one_file(self):
+        first = self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive()
+        later = self.confirm_then_later()
+        link = os.link
+
+        def link_then_stop(source, target):
+            link(source, target)
+            raise KeyboardInterrupt   # 退避先の名前を付けた直後、置き場の名前を消す前に止まった
+        with mock.patch("raw_cleanup.os.link", side_effect=link_then_stop):
+            with self.assertRaises(KeyboardInterrupt):
+                rc.run(self.hub, 30, dry_run=False, now=later)
+        rc.run(self.hub, 30, dry_run=False, now=later)
+        [row] = rc.load_ledger(self.hub)["moved"]
+        self.assertEqual(row["state"], "done")
+        self.assertEqual([p.name for p in (self.hub / row["moved_to"]).parent.iterdir()
+                          if p.name != ".gitignore"], ["2026-11-05.md"])   # 置き場の名前は残さない
+        self.assertFalse(first.exists())
+
+    def test_no_copy_when_hardlinks_are_unavailable(self):
+        first = self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive()
+        later = self.confirm_then_later()
+        rename = os.rename
+        calls = []
+
+        def append_after_first(source, target):
+            rename(source, target)
+            calls.append(target)
+            if len(calls) == 1:
+                with open(target, "ab") as handle:   # 置き場へ移した直後に書き足された
+                    handle.write("\r\n追記\r\n".encode("utf-8"))
+        with mock.patch("raw_cleanup.os.link", side_effect=OSError("hardlink not supported")), \
+                mock.patch("raw_cleanup.os.rename", side_effect=append_after_first):
+            self.assertEqual(rc.run(self.hub, 30, dry_run=False, now=later)["moved"], 0)
+        self.assertIn("追記", first.read_text(encoding="utf-8"))   # コピーせずに元へ戻すので追記を失わない
+
+    def test_run_and_restore_take_turns(self):
+        import runner
+        with runner.result_export_lock(self.hub / rc.LOCK):
+            with self.assertRaisesRegex(ValueError, "ほかの退避"):
+                rc.run(self.hub, 30, dry_run=False, now=NOW)
 
     def test_append_while_moving_goes_back(self):
         first = self.put("2026-11-05.md", DAY1)
