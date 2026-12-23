@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -74,6 +76,31 @@ class StoreBackendTests(IsolatedLtm):
         self.assertEqual(json.loads(output)["count"], 1)
         meta, _ = parse_note(path.read_text(encoding="utf-8-sig"))
         self.assertEqual(meta["ltm"]["access_count"], 1)
+
+
+    @unittest.skipUnless(shutil.which("git"), "Git が必要")
+    def test_obsidian_home_memory_git_exclusion(self):
+        vault = self.root / "vault"
+        vault.mkdir()
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        root = vault / "notes/wiki"
+        root.mkdir(parents=True)
+        config = {"backend": "obsidian"}
+        registry = {"skill_configs": {"obsidian-use": {"vault": str(vault), "wiki_dir": "notes/wiki"}}}
+        data = store_backend.store_call(config, registry, "put", "--kind", "memory",
+                                        "--title", "Private note", "--id", "mem-20261224-001",
+                                        "--status", "active", "--summary", "dummy", "--body", "home record")
+        note = Path(data["path"])
+        self.assertTrue(note.is_file())
+        self.assertEqual(subprocess.run(["git", "-C", str(vault), "check-ignore", "-q",
+                                         str(note.relative_to(vault))]).returncode, 0)
+        original = note.read_bytes()
+        subprocess.run(["git", "-C", str(vault), "add", "-f", str(note)], check=True)
+        with self.assertRaisesRegex(RuntimeError, "Git 除外"):
+            store_backend.store_call(config, registry, "put", "--kind", "memory",
+                                     "--title", "Private note", "--id", "mem-20261224-001",
+                                     "--status", "active", "--summary", "changed", "--body", "changed")
+        self.assertEqual(note.read_bytes(), original)
 
     def test_resolution(self):
         vault = self.root / "vault"

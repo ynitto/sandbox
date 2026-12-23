@@ -3,6 +3,8 @@
 import hashlib
 import json
 import os
+import shutil
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -32,7 +34,14 @@ def resolve_store_root(config: dict, registry: dict) -> Path:
     obsidian = registry.get("skill_configs", {}).get("obsidian-use") or {}
     if not obsidian.get("vault"):
         raise RuntimeError("obsidian-use の vault を設定してください")
-    return (Path(obsidian["vault"]).expanduser() / (obsidian.get("wiki_dir") or "llm-wiki")).resolve()
+    vault = Path(obsidian["vault"]).expanduser()
+    folder = Path(obsidian.get("wiki_dir") or "llm-wiki")
+    if not vault.is_absolute() or not folder.parts or folder.anchor or ".." in folder.parts:
+        raise RuntimeError("obsidian-use の Vault 設定が不正です")
+    root = vault / folder
+    if root.resolve() != root:
+        raise RuntimeError("Obsidian の記憶保存先にリンクは使えません")
+    return root
 
 
 def notes_dir(config: dict, registry: dict) -> Path:
@@ -56,12 +65,49 @@ def index_dir(config: dict, registry: dict, notes: Path) -> Path:
     return directory
 
 
+
+def ensure_private_memory(root: Path, title: str) -> None:
+    """Home memories in a Vault are private, not the shared memory repository."""
+    memory = root / "memory"
+    for path in (root, memory, memory / (title + ".md"), root / ".gitignore", memory / ".gitignore"):
+        if path.is_symlink() or (path.exists() and getattr(path.lstat(), "st_reparse_tag", None)
+                                 == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0)):
+            raise RuntimeError("個人記憶の保存先にリンクは使えません")
+    if not title or Path(title).name != title or "/" in title or "\\" in title:
+        raise RuntimeError("記憶の題が不正です")
+    memory.mkdir(parents=True, exist_ok=True)
+    for path, block in ((root / ".gitignore", b"# ltm-use: private home memory\n/memory/\n"),
+                        (memory / ".gitignore", b"# ltm-use: private home memory\n/*\n!/.gitignore\n")):
+        data = path.read_bytes() if path.is_file() else b""
+        if block not in data.replace(b"\r\n", b"\n"):
+            with path.open("ab") as stream:
+                if data and not data.endswith(b"\n"):
+                    stream.write(b"\n")
+                stream.write(block)
+    if any((p / ".git").exists() for p in (memory, *memory.parents)):
+        git = shutil.which("git")
+        if not git:
+            raise RuntimeError("個人記憶の Git 除外を確認できません")
+        for name in {title + ".md", *(p.name for p in memory.glob("*.md"))}:
+            code = subprocess.run([git, "-C", str(memory), "check-ignore", "-q", "--", name],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+            if code != 0:
+                raise RuntimeError("個人記憶の Git 除外が確認できません（既存追跡も確認してください）")
+
+
 def store_process(config: dict, registry: dict, *store_args: str, derived_index: Path | None = None) -> str:
     backend = resolve_backend(config, registry)
     root = resolve_store_root(config, registry)
     command = [sys.executable, str(Path(__file__).with_name("knowledge_store.py")),
                "--backend", backend, "--root", str(root)]
     if backend == "obsidian":
+        if store_args and store_args[0] == "put" and ("--kind=memory" in store_args or
+                any(arg == "--kind" and value == "memory" for arg, value in zip(store_args, store_args[1:]))):
+            title = next((arg.partition("=")[2] for arg in store_args if arg.startswith("--title=")), "")
+            if not title and "--title" in store_args:
+                pos = store_args.index("--title")
+                title = store_args[pos + 1] if pos + 1 < len(store_args) else ""
+            ensure_private_memory(root, title)
         command.append("--obsidian-wiki-root")
     elif derived_index is not None:
         command += ["--index-dir", str(derived_index)]

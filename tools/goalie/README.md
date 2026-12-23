@@ -705,7 +705,7 @@ python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Tea
 通常の設定画面の Wiki フォルダの変更は新規設定向けです。
 
 1. ハブと現在の Vault を確認し、移行先の Vault 内の相対フォルダを入力します。
-   Goalie の原文保管先と Copilot/Kiro の旧 Wiki 設定を移行元として検出します。
+   Goalie の原文保管先と Copilot/Kiro の旧 Wiki・LTM・ペルソナ設定を移行元として検出します。
    移行先に旧版がある場合や現在の Wiki 自体を選んだ場合も、内容を合わせて変換します。
 2. 共有方針を選びます。既定はすべて Git 非共有（今後の原文共有設定も解除）。
    既存の共有設定を維持する選択も可能です。private/ の原文・Teams のチャットは共有領域に出しません。
@@ -722,9 +722,10 @@ Vault の `.goalie-wiki-backups/` に旧フォルダを控えます。
 Git の履歴を変更・削除する機能ではありません。
 
 コピーと照合後、`.goalie/config/goalie.json` の原文保管先、ウィザードの保存済み設定、
-Copilot/Kiro の `wiki-use.backend=obsidian` と `obsidian-use.wiki_dir`、
-原文アーカイブの相対パス台帳を一括で切り替えます。同じ Wiki を参照する ltm-use も追従しますが、
-別に設定された LTM フォルダストアや persona-use は変更しません。
+Copilot/Kiro の `persona-use.backend=obsidian`・`ltm-use.backend=obsidian`・`wiki-use.backend=obsidian` と `obsidian-use.wiki_dir`、
+原文アーカイブの相対パス台帳を一括で切り替えます。従来の個人用LTM（独立フォルダ・旧形式）も共通の `memory/` に統合し、
+ペルソナの3ファイル・未反映の日次ログを `private/persona/` に保持します。どちらも Git 非共有です。
+別途登録済みの共有LTMリポジトリは変更しません。変更されていない既知の旧ペルソナスクリプトは更新し、手編集のあるスクリプトは保持します。
 途中停止した場合は通常スケジュールを止めたまま、開始メニューの同じ項目から元設定と旧移行先を復元できます。
 コピー済みの移行データは控えとして保持されます。復元後、改めて移行を実行できます。
 

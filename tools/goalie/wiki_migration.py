@@ -34,8 +34,16 @@ LEGACY = {
     ("wiki", "atoms"): "atom", ("wiki", "topics"): "topic",
     ("knowledge",): "atom", ("projects",): "memo", ("envs",): "memo",
 }
-SKIP = {".git", ".obsidian", "__pycache__", "graphify-out", ".knowledge-index"}
+SKIP = {".git", ".obsidian", "__pycache__", "graphify-out", ".knowledge-index", ".memory-index.json", ".memory-corpus.json", ".memory-embeddings.json"}
 KINDS = {"atom", "topic", "memory", "memo", "shared", "persona"}
+# Only replace the known unchanged legacy scripts; custom skills are retained.
+LTM_UPGRADE = (b"def ensure_private_memory", "26494bffada02fc7c94edb5ac8c132f1277b981617c8fab626c0f4067d6e5803")
+PERSONA_UPGRADES = {
+    "persona_utils.py": (b"def prepare_persona_home", "5f4ac97aec73b36a1f64793272b1c67f05ac8962e1b7446e635c3fe99fce0dc3"),
+    "init_persona.py": (b"--backend", "c53e8f8f97f6077a45889d28c2212fb4691a61137b3f9583313d49bd3db1f631"),
+    "update_persona.py": (b"prepare_persona_home", "7627b90b3aea8e9c11a13c71ba8585a3574799079cc528eebffe7908444d9e77"),
+}
+
 
 
 def marker(hub):
@@ -115,6 +123,7 @@ class Context:
     archive_root: Path | None
     config: dict
     registries: dict
+    personal: dict[Path, str]
 
 
 def discover(hub: Path, home: Path) -> Context:
@@ -129,7 +138,7 @@ def discover(hub: Path, home: Path) -> Context:
         raise ValueError("goalie.json の intake が不正です")
     vault_config = object_at(layout.place(hub, "obsidian.json"), {})
     vault = Path(vault_config["vault"]).expanduser() if vault_config.get("vault") else None
-    registries, roots = {}, []
+    registries, roots, personal = {}, [], {}
     archive_root = safe(Path(section["wiki"]).expanduser(), stat.S_ISDIR) if section.get("wiki") else None
     if archive_root:
         roots.append(archive_root)
@@ -150,6 +159,30 @@ def discover(hub: Path, home: Path) -> Context:
             roots.append(wiki_root)
         if obsidian.get("vault"):
             roots.append(current_root({"backend": "obsidian"}, obsidian))
+        persona = skills.get("persona-use", {})
+        if not isinstance(persona, dict):
+            raise ValueError("persona-use の設定が不正です")
+        if persona.get("backend") == "obsidian" and obsidian.get("vault"):
+            persona_root = current_root({"backend": "obsidian"}, obsidian) / "private/persona"
+        else:
+            value = persona.get("persona_home")
+            persona_root = Path(value).expanduser() if isinstance(value, str) and value else home / agent / "persona"
+        if not persona_root.is_absolute():
+            raise ValueError("旧 persona_home の絶対パスを確認してください")
+        if persona_root.is_dir():
+            personal[safe(persona_root, stat.S_ISDIR)] = "persona"
+        ltm = skills.get("ltm-use", {})
+        if not isinstance(ltm, dict):
+            raise ValueError("ltm-use の設定が不正です")
+        if ltm.get("backend") not in (None, "obsidian", "folder"):
+            raise ValueError("未対応の LTM backend。既存の記憶を誤移行しないよう停止します")
+        ltm_root = current_root(ltm, obsidian, wiki=False)
+        if ltm_root and (ltm_root / "memory").is_dir():
+            personal[safe(ltm_root / "memory", stat.S_ISDIR)] = "memory"
+        if ltm_root is None:
+            legacy_home = home / agent / "memory/home"
+            if legacy_home.is_dir():
+                personal[safe(legacy_home, stat.S_ISDIR)] = "legacy-memory"
         registries[path] = registry
     if vault is None:
         raise ValueError("Obsidian Vault を先に設定してください")
@@ -164,7 +197,13 @@ def discover(hub: Path, home: Path) -> Context:
         if root == vault or root.is_relative_to(hub / ".goalie") or any(
                 other.is_relative_to(root) or root.is_relative_to(other) for other in roots[i+1:]):
             raise ValueError("移行元が重なっています。Vault 全体やハブの管理領域は移しません")
-    return Context(hub, home, vault, roots, archive_root, config, registries)
+    for path in personal:
+        if any(place.is_relative_to(path) for place in (vault, hub, home)) or any(
+                root == path or root.is_relative_to(path) for root in roots):
+            raise ValueError("ペルソナまたは記憶の保存先が Wiki 全体を含みます")
+        if not any(path.is_relative_to(root) for root in roots):
+            roots.append(path)
+    return Context(hub, home, vault, roots, archive_root, config, registries, personal)
 
 
 def destination(ctx, value):
@@ -285,6 +324,11 @@ def normalized(relative, data, path, knowledge):
     return relative, data
 
 
+def legacy_memory(text, knowledge):
+    meta, _ = knowledge.parse_note(text)
+    return meta.get("kind") != "memory" and bool(meta.get("id") and meta.get("status"))
+
+
 def build(ctx, target, stage, *, share):
     migrate, knowledge = helpers()
     patterns = intake_archive.archive_shared(ctx.hub)
@@ -299,11 +343,16 @@ def build(ctx, target, stage, *, share):
         files = list(walk(source))
         ignored = ignored_files(source, files)
         for file, relative in files:
+            role = next(((kind, file.relative_to(path)) for path, kind in ctx.personal.items()
+                         if file.is_relative_to(path)), None)
+            if role is None and relative.parts[0] in {"persona", "memory"}:
+                role = (relative.parts[0], Path(*relative.parts[1:]))
             # Copy attachments and other opaque files by streaming; only Markdown,
             # Base/ignore metadata needs to be materialized for transformations.
             info = runner.artifact_stat(file, stat.S_ISREG)
             if relative.suffix.lower() != ".md" and relative.name not in {".gitignore", "index.base"}:
-                dest = source_location(relative, None, patterns, share=share)
+                dest = (Path("private/persona" if role[0] == "persona" else "memory") / role[1]
+                        if role else source_location(relative, None, patterns, share=share))
                 if dest.parts[:2] == ("wiki", "meta"):
                     dest = Path("meta", *dest.parts[2:])
                 key = dest.as_posix().casefold()
@@ -333,7 +382,21 @@ def build(ctx, target, stage, *, share):
             original[file] = sha
             md = data.decode("utf-8-sig") if relative.suffix.lower() == ".md" else None
             dest = source_location(relative, md, patterns, share=share)
-            if dest == relative and dest.parts[0] not in {"private", "sources"}:
+            if role:
+                kind, relpath = role
+                if kind == "persona":
+                    dest = Path("private/persona") / relpath
+                elif kind == "legacy-memory" and md is not None or (
+                        kind == "memory" and md is not None and legacy_memory(md, knowledge)):
+                    data = knowledge.convert(file, "ltm").encode("utf-8")
+                    meta, _ = knowledge.parse_note(data.decode("utf-8"))
+                    title = meta.get("title")
+                    if not isinstance(title, str) or not title or title.strip() != title or title in {".", ".."} or re.search(r'[<>:"/\|?*\x00-\x1f]', title):
+                        raise ValueError("旧 LTM の題を移行先のファイル名にできません")
+                    dest = Path("memory", title + ".md")
+                else:
+                    dest = Path("memory") / relpath
+            if not role and dest == relative and dest.parts[0] not in {"private", "sources"}:
                 dest, data = normalized(relative, data, file, knowledge)
                 if dest != relative and dest.suffix.lower() == ".md" and dest.parts[0] in KINDS:
                     legacy_notes.add(dest)
@@ -421,7 +484,9 @@ def build(ctx, target, stage, *, share):
     # Preserve handwritten ignore rules, then add Goalie's private boundary.
     intake.ensure_gitignore(stage, intake.WIKI_IGNORE)
     intake.ensure_gitignore(stage / "private", intake.INBOX_IGNORE)
-    for p in (Path(".gitignore"), Path("private/.gitignore")):
+    intake.ensure_gitignore(stage / "memory", intake.INBOX_IGNORE)
+    intake.ensure_gitignore(stage / "private/persona", intake.INBOX_IGNORE)
+    for p in (Path(".gitignore"), Path("private/.gitignore"), Path("memory/.gitignore"), Path("private/persona/.gitignore")):
         entries[p] = file_hash(stage / p)
     base = Path("index.base")
     new = target.relative_to(ctx.vault).as_posix()
@@ -469,17 +534,36 @@ def changes_for(ctx, target, mapping, *, share=True):
         registry = fresh
         skills = registry.setdefault("skill_configs", {})
         obsidian = skills.setdefault("obsidian-use", {})
-        ltm = skills.get("ltm-use")
-        ltm_root = current_root(ltm, obsidian, wiki=False) if isinstance(ltm, dict) else None
         obsidian.update(vault=str(ctx.vault), vault_name=ctx.vault.name, wiki_dir=wiki_dir)
         wiki = skills.setdefault("wiki-use", {})
         wiki.pop("wiki_root", None)
         wiki.pop("store_root", None)
         wiki["backend"] = "obsidian"
-        if isinstance(ltm, dict) and ltm_root in ctx.roots:
-            ltm.pop("store_root", None)
-            ltm["backend"] = "obsidian"
+        persona = skills.setdefault("persona-use", {})
+        persona.update(backend="obsidian", persona_home=str(target / "private/persona"))
+        ltm = skills.setdefault("ltm-use", {})
+        ltm.pop("store_root", None)
+        # Derived index is rebuilt against the new Vault, never carried over.
+        ltm.pop("index_dir", None)
+        ltm["backend"] = "obsidian"
         changes[path] = (before, json_bytes(registry))
+        scripts = path.parent / "skills/persona-use/scripts"
+        source_scripts = Path(__file__).resolve().parents[2] / ".github/skills/persona-use/scripts"
+        if scripts.is_dir():
+            utility = read_bytes(scripts / "persona_utils.py")
+            flag, baseline = PERSONA_UPGRADES["persona_utils.py"]
+            compatible = utility is not None and (flag in utility or
+                         digest(utility.replace(b"\r\n", b"\n")) == baseline)
+            if compatible:
+                for name, (_, old_digest) in PERSONA_UPGRADES.items():
+                    installed = scripts / name
+                    before_script = read_bytes(installed)
+                    if before_script is not None and digest(before_script.replace(b"\r\n", b"\n")) == old_digest:
+                        changes[installed] = (before_script, (source_scripts / name).read_bytes())
+        ltm_script = path.parent / "skills/ltm-use/scripts/store_backend.py"
+        before_ltm = read_bytes(ltm_script)
+        if before_ltm is not None and digest(before_ltm.replace(b"\r\n", b"\n")) == LTM_UPGRADE[1]:
+            changes[ltm_script] = (before_ltm, (source_scripts.parents[1] / "ltm-use/scripts/store_backend.py").read_bytes())
     setup = ctx.hub / SETUP
     before_setup = read_bytes(setup)
     data = object_at(setup, {})
@@ -512,7 +596,9 @@ def changes_for(ctx, target, mapping, *, share=True):
 
 def allowed_settings(hub, home):
     return {hub / CONFIG, hub / SETUP, layout.at(hub, intake_archive.STATE),
-            *(home / agent / "skill-registry.json" for agent in AGENTS)}
+            *(home / agent / "skill-registry.json" for agent in AGENTS),
+            *(home / agent / "skills/persona-use/scripts" / name for agent in AGENTS for name in PERSONA_UPGRADES),
+            *(home / agent / "skills/ltm-use/scripts/store_backend.py" for agent in AGENTS)}
 
 
 def encode(raw):
@@ -609,7 +695,7 @@ def publish(target, stage, entries, *, share=True, must_ignore=()):
     for relative in ordered:
         out = safe(target / relative, stat.S_ISREG)
         out.parent.mkdir(parents=True, exist_ok=True)
-        private = not share or relative.parts[0] == "private" or relative in must_ignore
+        private = not share or relative.parts[0] in {"private", "memory", "persona"} or relative in must_ignore
         if private and relative.name != ".gitignore":
             intake.verify_private_git_path(out)
         if out.exists():

@@ -2137,6 +2137,9 @@ class Wizard:
             config = configs.setdefault(name, {})
             if not isinstance(config, dict):
                 raise ValueError(f"skill_configs.{name} はオブジェクトにしてください")
+            if name == "persona-use" and config.get("persona_home") and "backend" not in config:
+                # Do not redirect an existing persona without copying its records.
+                continue
             if (name == "wiki-use" and config.get("wiki_root")
                     and "backend" not in config and "store_root" not in config):
                 continue  # 既存 Wiki の移行は wiki_migrate.py で行う。
@@ -2152,6 +2155,13 @@ class Wizard:
                     missing.pop("store_root", None)
             if missing:
                 config.update(missing)
+                changed = True
+        persona = configs.get("persona-use", {})
+        obsidian = configs.get("obsidian-use", {})
+        if persona.get("backend") == "obsidian" and obsidian.get("vault"):
+            path = obsidian_wiki_path(path_for(obsidian["vault"]), obsidian.get("wiki_dir") or DEFAULT_WIKI_DIR) / "private/persona"
+            if persona.get("persona_home") != str(path):
+                persona["persona_home"] = str(path)
                 changed = True
         return data, changed
 
@@ -2178,6 +2188,18 @@ class Wizard:
             wiki = obsidian_wiki_path(vault, obsidian["wiki_dir"])
             self.note(f"{path} の Obsidian 接続先 {vault}、書き込み先フォルダ {wiki}。")
             folders = [wiki, *(wiki / name for name in WIKI_DIRS)]
+            persona = configs["persona-use"]
+            if persona.get("backend") == "obsidian":
+                folders.append(wiki / "private/persona")
+            elif persona.get("persona_home"):
+                self.note("既存のローカル persona-use は保持しています。移行するには開始メニューの Wiki の移行・保存先変更を使います。")
+            if not preview:
+                intake.ensure_gitignore(wiki, intake.WIKI_IGNORE)
+                intake.ensure_gitignore(wiki / "private", intake.INBOX_IGNORE)
+                intake.ensure_gitignore(wiki / "memory", intake.INBOX_IGNORE)
+                if persona.get("backend") == "obsidian":
+                    intake.ensure_gitignore(wiki / "private/persona", intake.INBOX_IGNORE)
+                    intake.verify_private_git_path(wiki / "private/persona/profile.md")
             use_local_store = False
             for name in ("ltm-use", "wiki-use"):
                 config = configs[name]
@@ -2222,7 +2244,7 @@ class Wizard:
             self.note("Obsidian 設定のスキップ " + ("、".join(result["skipped"]) or "なし"))
         # store_root は、既存の backend=folder の設定を保持するときに使う。
         defaults = {
-            "persona-use": {"persona_home": str(knowledge / "persona")},
+            "persona-use": {"backend": "obsidian", "persona_home": str(wiki / "private/persona")},
             "ltm-use": {"backend": "obsidian", "store_root": str(knowledge)},
             "wiki-use": {"backend": "obsidian", "store_root": str(knowledge)},
             "obsidian-use": {"vault": str(vault), "vault_name": vault.name, "wiki_dir": wiki_dir},
@@ -2232,14 +2254,13 @@ class Wizard:
             "個人用スキルのコピー元", [source / name for name in skills],
             f"リポジトリの .github/skills（{', '.join(skills)}）も含めて取得してから再実行してください。",
         )
-        persona = knowledge / "persona"
-        self.note(f"persona の書き込み先フォルダ {persona}。")
+        persona = wiki / "private/persona"
+        self.note(f"persona の新規設定の書き込み先フォルダ {persona}（非共有）。")
         self.note("フォルダセッションは persona-use で本人の嗜好、ltm-use で再利用できる手順・判断、wiki-use で概念や外部知識を検索・記録します。")
         for agent in agents:
             self.note(f"{', '.join(skills)} → {(agent / 'skills').as_posix()}。")
             self.note(f"{agent / 'skill-registry.json'} にナレッジ設定の不足分を補います。")
         ready = self.skill_directory(knowledge)
-        ready = self.skill_directory(persona) and ready
         registry_statuses = []
         for agent in agents:
             self.skill_directory(agent)
@@ -2247,6 +2268,27 @@ class Wizard:
             self.skill_directory(skills_dir)
             for name in skills:
                 ready = self.copy_skill(source / name, skills_dir / name) and ready
+            from wiki_migration import PERSONA_UPGRADES, LTM_UPGRADE
+            persona_compatible = True
+            for name, (flag, old_digest) in PERSONA_UPGRADES.items():
+                if not persona_compatible:
+                    break
+                reader = Path("persona-use/scripts") / name
+                status = upgrade_safe_reader(source / reader, skills_dir / reader, preview, flag, old_digest)
+                if status == "要確認":
+                    self.note(f"{skills_dir / reader} の Obsidian backend 対応を確認してください。既存の変更は保持します。", alert=True)
+                    registry_statuses.append("要確認")
+                    if name == "persona_utils.py":
+                        persona_compatible = False
+                elif status == "未設定":
+                    ready = False
+            ltm_reader = Path("ltm-use/scripts/store_backend.py")
+            status = upgrade_safe_reader(source / ltm_reader, skills_dir / ltm_reader, preview, *LTM_UPGRADE)
+            if status == "要確認":
+                self.note(f"{skills_dir / ltm_reader} の個人記憶のGit除外対応を確認してください。手編集は保持します。", alert=True)
+                registry_statuses.append("要確認")
+            elif status == "未設定":
+                ready = False
             if agent.name == ".copilot":
                 for reader, flag, old_digest in (
                     (Path("persona-use/scripts/load_persona.py"), b"--read-only", PERSONA_LEGACY_READER),

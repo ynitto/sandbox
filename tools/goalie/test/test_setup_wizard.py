@@ -889,7 +889,7 @@ class SetupWizardTests(unittest.TestCase):
         knowledge = self.root / "knowledge"
         obsidian = {"vault": str(self.vault), "vault_name": self.vault.name, "wiki_dir": "llm-wiki"}
         defaults = {
-            "persona-use": {"persona_home": str(knowledge / "persona")},
+            "persona-use": {"backend": "obsidian", "persona_home": str(self.vault / "llm-wiki/private/persona")},
             "ltm-use": {"backend": "obsidian"},
             "wiki-use": {"backend": "obsidian"},
             "obsidian-use": obsidian,
@@ -897,7 +897,8 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         report = self.report.read_text(encoding="utf-8")
         self.assertIn("スキルのインストール（済）", report)
-        self.assertEqual({path.name for path in knowledge.iterdir() if path.is_dir()}, {"persona"})
+        self.assertFalse((knowledge / "persona").exists())
+        self.assertTrue((self.vault / "llm-wiki/private/persona").is_dir())
         for name in setup_wizard.WIKI_DIRS:
             self.assertTrue((self.vault / "llm-wiki" / name).is_dir())
         for agent in (".copilot", ".kiro"):
