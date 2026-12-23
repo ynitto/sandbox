@@ -92,7 +92,7 @@ class StepTest(unittest.TestCase):
     def test_targets_without_steps_or_excluded_jobs_keep_the_old_text(self):
         self.configure(None)
         old, text = self.hand()
-        self.assertIn("finish --dir", text)
+        self.assertIn("report --dir", text.split("--- 渡す依頼 ---", 1)[1])
         self.assertNotIn("step --dir", text)
         call("finish", "--dir", str(self.hub), "--id", old, "--status", "failed", "--note", "x")
         self.configure({})

@@ -3588,7 +3588,7 @@ JOB_COMMAND = re.compile(
     r'^\s*"?[^"\s]*?(python3?|py)(\.exe)?"?\s+(?P<quote>")?'
     r'(?:(?(quote)[^"]*|[^"\s]*)[\\/])?'
     r'(?:runner\.py(?(quote)")\s+|goalie\.py(?(quote)")\s+job\s+)'
-    r'(next|done|dispatched|finish|start)(\s|$)', re.I,
+    r'(next|done|dispatched|finish|start|report)(\s|$)', re.I,
 )
 
 
@@ -3725,7 +3725,8 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, 
     if not goalie_job:
         default_script = default_script.with_name("runner.py")
     expected = Path(inflight.get("job_script") or default_script)
-    actions = ("next", "dispatched", "finish", "route", "step", "start") if workspace else ("next", "done", "dispatched", "finish", "start")
+    actions = (("next", "dispatched", "finish", "route", "step", "start", "report") if workspace
+               else ("next", "done", "dispatched", "finish", "start", "report"))
     if (cwd / script).resolve() != expected.resolve() or action not in actions:
         return False
     args = {}
@@ -3754,7 +3755,31 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, 
         (box / part).resolve() != box / part for part in ("tmp", "pending", "running", "dispatched", "done", "results")
     ):
         return False
-    if action != "next":
+    if action == "report":
+        import report_ticket
+
+        record = report_ticket.lookup(box, args.pop("--ticket", ""))
+        if record is None:
+            return False
+        job = record["job_id"]
+        pattern = r"[a-zA-Z0-9_-]+" if workspace else r"[a-zA-Z0-9_.-]+-goalie"
+        if not re.fullmatch(pattern, job):
+            return False
+        states = ("running", "dispatched", "done")
+        where = next((state for state in states if (box / state / f"{job}.md").is_file()), None)
+        if where is None:
+            return False
+        if record["kind"] == "finish" and workspace and not hub_report_job(d, job, include_done=True):
+            return False
+        if record["kind"] == "route":
+            import runner
+
+            if where != "running" or runner.job_meta(box, where, job).get("to") != runner.AUTO:
+                return False
+        if "--token" in args:
+            if not workspace or not re.fullmatch(r"[A-Za-z0-9_-]{43}", args.pop("--token")):
+                return False
+    elif action != "next":
         job = args.pop("--id", "")
         pattern = r"[a-zA-Z0-9_-]+" if workspace else r"[a-zA-Z0-9_.-]+-goalie"
         if not re.fullmatch(pattern, job):
@@ -3829,6 +3854,20 @@ def hub_report_path(d: Path, cwd: Path, raw: str) -> bool:
     """No general write access; generated report only, no link alias."""
     path = cwd / raw
     expected = d.resolve() / JOB_BOX / "tmp"
+    ticketed = re.fullmatch(r"([a-zA-Z0-9_-]+)\.(t[0-9a-f]{16})\.md", path.name)
+    if ticketed:
+        # report の答えのファイル。いま有効な目印のものだけを書ける。
+        import report_ticket
+
+        if path.is_symlink() or path.resolve() != expected / path.name or path.parent.resolve() != expected:
+            return False
+        box = d.resolve() / JOB_BOX
+        record = report_ticket.lookup(box, ticketed[2])
+        if not record or record["job_id"] != ticketed[1] or record.get("receipt"):
+            return False
+        if record["kind"] == "finish":
+            return hub_report_job(d, ticketed[1])
+        return (box / "running" / f"{ticketed[1]}.md").is_file() and report_ticket.is_current(box, ticketed[2])
     match = re.fullmatch(r"([a-zA-Z0-9_-]+)\.(report|work|record)\.md", path.name)
     if not (match and not path.is_symlink() and path.resolve() == expected / path.name
             and path.parent.resolve() == expected and hub_report_job(d, match[1])):

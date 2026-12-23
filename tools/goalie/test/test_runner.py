@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 import os
 import subprocess
 import sys
@@ -179,7 +180,7 @@ class BoxTest(unittest.TestCase):
             wait.assert_called_once_with(self.box, 100.75, 0.25, 2, 60)
             self.assertIn("--until 100.75 --chunk 0.25", text)
             self.assertIn("--stale 60", text)
-            self.assertIn("dispatched --dir" if claimed else "next --dir", text)
+            self.assertIn("report --dir" if claimed else "next --dir", text)
             self.assertEqual("まだ終わりではありません" in text, claimed is None)
 
     def test_automation_prompt_is_one_command_and_no_procedure(self):
@@ -239,11 +240,11 @@ class CliTest(unittest.TestCase):
                 if out != "なし\n":
                     seen.append(out)
                     job_id = out.split()[1]
-                    (self.box / "tmp" / f"{job_id}.report.md").write_text("テストを 2 件足しました\n", encoding="utf-8")
-                    seen.append(app_cli("dispatched", "--dir", str(self.work), "--id", job_id))
+                    dispatch, finish = re.findall(r"--ticket (t[0-9a-f]{16})", out)
+                    seen.append(app_cli("report", "--dir", str(self.work), "--ticket", dispatch))
                     self.assertIn("WORKER_STARTED", app_cli("start", "--dir", str(self.work), "--id", job_id))
-                    seen.append(app_cli("finish", "--dir", str(self.work), "--id", job_id, "--status", "ok",
-                                        "--report-file", str(self.box / "tmp" / f"{job_id}.report.md")))
+                    (self.box / "tmp" / f"{job_id}.{finish}.md").write_text("OK\nテストを 2 件足しました\n", encoding="utf-8")
+                    seen.append(app_cli("report", "--dir", str(self.work), "--ticket", finish))
                     return
                 time.sleep(0.05)
 
@@ -256,8 +257,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, job.EXIT_OK)
         self.assertEqual(out.strip(), "テストを 2 件足しました")
         self.assertTrue(seen[0].rstrip().endswith("--- 依頼 ---\nテストを足して\n--- ここまで ---"))
-        self.assertIn("dispatched --dir", seen[0])
-        self.assertIn("finish --dir", seen[0])
+        self.assertEqual(seen[0].count("report --dir"), 2)
+        self.assertNotIn("dispatched --dir", seen[0])
+        self.assertNotIn("finish --dir", seen[0])
         self.assertEqual(seen[1], "なし\n")  # dispatcher は作業終了を待たない
         self.assertIn("このセッションはここで終わります", seen[2])
         self.assertEqual(list((self.box / "tmp").iterdir()), [])
@@ -333,9 +335,8 @@ class CliTest(unittest.TestCase):
         direct = job.job_text(self.box, job_id, "<CMD>", 0, 0, "python")
         dispatched = job.dispatch_text(self.box, job_id, "<CMD>", "x", str(self.work), 0, 0, "python", 7200)
         for prompt in (direct, dispatched.split("--- 渡す依頼 ---", 1)[1]):
-            self.assertIn('--artifact "<絶対パス>"', prompt)
-            self.assertIn("成果物ファイルが無い場合は付けません", prompt)
-            self.assertIn("コマンド実行時のカレントフォルダ", prompt)
+            self.assertIn("成果物ファイルを作ったら 1 件 1 行: 成果物: <絶対パス>", prompt)
+            self.assertIn("1 行目: OK か FAILED", prompt)
 
     def test_statemachine_guidance_is_only_given_to_execution_sessions(self):
         for target in ("", str(self.work), job.AUTO):
@@ -356,7 +357,7 @@ class CliTest(unittest.TestCase):
                     "auto_routing.statemachines の親（業務係ワークスペース）でフォルダセッションを開き",
                     "不足している引数を報告して利用者に確認",
                     "statemachine-use の実行モード", "routing-index.json",
-                    "qualified_name（マシン名）、入力、結果を finish/done",
+                    "qualified_name（マシン名）、入力、結果を報告に",
                     "手順、入力、完了条件、例外", "Discovery / proposals の承認後",
                     "statemachine-use の作成モード", "下書き・検証・試運転・承認後登録",
                     "創造的な仕事や一回限りの仕事は通常どおり実行", "初期化や推測で補わず",

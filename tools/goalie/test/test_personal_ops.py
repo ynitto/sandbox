@@ -1033,7 +1033,7 @@ class PersonalOpsTest(unittest.TestCase):
         self.move_job(job, "running")
         code, output = self.trace()
         self.assertEqual(code, 1, output)
-        self.assert_conclusion(output, "3. ハブ受け箱", "3 running → results", "job finish")
+        self.assert_conclusion(output, "3. ハブ受け箱", "3 running → results", "job report")
 
     def test_trace_reports_invalid_with_bad_request_file_as_rejected(self):
         self.trace_setup()

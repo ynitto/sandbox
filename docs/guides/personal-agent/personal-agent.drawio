@@ -312,7 +312,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-copilot-job" value="next / route / dispatched" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.0217391;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="job">
+        <mxCell id="e-copilot-job" value="next / report" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=0;entryX=0.0217391;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="copilot" target="job">
           <mxGeometry relative="1" x="-0.721" as="geometry">
             <Array as="points">
               <mxPoint x="1160" y="965" />
@@ -324,7 +324,7 @@
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-session-finish" value="start / finish" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.217391;exitY=0;entryX=0.130435;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="session" target="job">
+        <mxCell id="e-session-finish" value="start / step / report" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.217391;exitY=0;entryX=0.130435;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="session" target="job">
           <mxGeometry relative="1" x="-0.481" as="geometry">
             <Array as="points">
               <mxPoint x="1500" y="985" />

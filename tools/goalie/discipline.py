@@ -11,7 +11,7 @@
 - ① 開始時注入（sessionStart）: このセッションに効く作法と、使えるナレッジ系スキル・マシンを 2KB 以内で渡す
 - 台帳（postToolUse）: ナレッジの検索・記録、next_state.py の遷移、ack を、セッションごとの台帳に残す
 - N1（postToolUse）: active では、探索で見つからなかったときに確認のヒントを返す
-- ③ 終了時検証（preToolUse の goalie job finish / done）: 台帳と報告を突き合わせる（E1〜E5）。
+- ③ 終了時検証（preToolUse の goalie job finish / done / report の終わりの報告）: 台帳と報告を突き合わせる（E1〜E5）。
   quiet では止めずに台帳へ残すだけ、active では足りないものを deny で返す（同じ規則は 3 回まで）
 - G0: 台帳・job 印・本パックの設定へのツールによる書き込みは、モードにかかわらず止める
 
@@ -971,15 +971,40 @@ def observed(ledger, item, terminal=False):
     return any(row["name"] == item["name"] and row["ok"] for row in ledger.get("tool_evidence", []))
 
 
-def check_finish(ledger: dict, command: str, cwd: Path, mark: dict, profile: dict) -> list[str]:
+def ticket_finish(command: str, candidates) -> dict | None:
+    """report の目印が終わりの報告なら（依頼 ID、ok/failed、報告の本文）。それ以外は None。"""
+    ticket = option(command, "--ticket")
+    if not ticket or not candidates:
+        return None
+    import report_ticket
+    for mark in candidates[1]:
+        if not mark.get("box"):
+            continue
+        box = Path(mark["box"])
+        record = report_ticket.lookup(box, ticket)
+        if not record or record.get("kind") != "finish" or record.get("job_id") != mark["job_id"]:
+            continue
+        try:
+            with report_ticket.answer_file(box, record["job_id"], ticket).open(encoding="utf-8-sig", errors="replace") as f:
+                lines = f.read(REPORT_MAX).strip().splitlines()
+        except OSError:
+            lines = []
+        head = lines[0].strip().upper() if lines else ""
+        return {"job_id": record["job_id"], "status": "failed" if head == "FAILED" else "ok",
+                "report": "\n".join(lines[1:])}
+    return None
+
+
+def check_finish(ledger: dict, command: str, cwd: Path, mark: dict, profile: dict,
+                 ticketed: dict | None = None) -> list[str]:
     """足りないもの（規則 ID と、通る方法を 1 行で）。"""
     if mark.get("steps"):
         return []   # 1 手ずつ渡す依頼は goalie の job step が手順を確かめる。判定を二重に持たない
     usable, _ = knowledge_skills(profile)
     usable_names = [n for n, _ in usable]
-    report = report_text(command, cwd)
+    report = ticketed["report"] if ticketed else report_text(command, cwd)
     acks = {a["kind"] for a in ledger["acks"]}
-    status = option(command, "--status") or "ok"
+    status = (ticketed["status"] if ticketed else option(command, "--status")) or "ok"
     missing = []
     if status == "ok":
         for item in mark.get("tool_directives", []):
@@ -1070,7 +1095,7 @@ def start_text(state: Path, profile: dict, cwd: Path, found, sid: str) -> str:
         lines.append(f"  依頼の指名: {mark['machine']} → statemachine-use の実行モードで回す")
     lines.append(f"- 使わない・記録しないときは、理由を 1 行で残す: {ack_command()}"
                  f"（種類は {' / '.join(rules()['ack_kinds'])}）")
-    lines.append("- 完了は goalie job finish 1 回。報告に「ナレッジ:」「マシン:」の行を入れる")
+    lines.append("- 完了は、依頼文の手順どおりの報告 1 回。報告に「ナレッジ:」「マシン:」の行を入れる")
     progress = previous_progress(state, key, mark, sid)
     if progress:
         lines.append(f"- 前回の残り: {progress}")
@@ -1111,7 +1136,13 @@ def run_hook(event: str, client: str, state: Path, payload: dict) -> str:
     command = command_of(args) if event == "pre" and is_shell(name, args) else ""
     ack_hit = invoked(command, rules()["ack"]) if command else None
     finish_hit = invoked(command, rules()["finish"]) if command and not ack_hit else None
-    named = option(finish_hit[1], "--id") if finish_hit else None
+    ticketed = None
+    if finish_hit and finish_hit[0].groupdict().get("action") == "report":
+        # report は目印が種類を決める。終わりの報告だけを完了として確かめる（振る・選ぶは対象外）。
+        ticketed = ticket_finish(finish_hit[1], candidates)
+        if ticketed is None:
+            finish_hit = None
+    named = ticketed["job_id"] if ticketed else (option(finish_hit[1], "--id") if finish_hit else None)
     sid = raw_session_id(payload)
     found = mark = None
     if candidates:
@@ -1121,7 +1152,7 @@ def run_hook(event: str, client: str, state: Path, payload: dict) -> str:
         bound_sid = explicit_session_id(payload)
         if event == "pre" and explicit:
             confirm = start_options(command, cwd, confirm=True)
-            final_ok = finish_hit and option(finish_hit[1], "--status") == "ok"
+            final_ok = finish_hit and (ticketed["status"] if ticketed else option(finish_hit[1], "--status")) == "ok"
             protected_job = confirm.get("--id") if confirm else (named if final_ok else None)
             protected_mark = next((m for m in explicit if m["job_id"] == protected_job), None)
             if protected_mark and not binding_matches(state, key, protected_mark, bound_sid):
@@ -1177,7 +1208,7 @@ def run_hook(event: str, client: str, state: Path, payload: dict) -> str:
                 ledger["acks"].append({"kind": parsed[0], "reason": parsed[1][:DETAIL_MAX],
                                        "at": time.strftime("%Y-%m-%dT%H:%M:%S")})
         elif finish_hit:
-            missing = check_finish(ledger, finish_hit[1], cwd, mark, profile)
+            missing = check_finish(ledger, finish_hit[1], cwd, mark, profile, ticketed=ticketed)
             ledger["finish"] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "violations": missing,
                                 "mode": profile["mode"]}
             if missing and profile["mode"] == "active":

@@ -33,7 +33,7 @@
   },
   "next_state": "next_state\\.py[\"']?\\s+[\"']?(?P<machine>[^\\s\"']+)",
   "harness": "agent-herd[\"']?\\s+harness\\s+statemachine\\b.*?--workflow[\\s=]+[\"']?(?P<machine>[^\\s\"']+)",
-  "finish": "(?:goalie\\.py[\"']?\\s+job\\s+|runner\\.py[\"']?\\s+)(?P<action>finish|done)\\b",
+  "finish": "(?:goalie\\.py[\"']?\\s+job\\s+|runner\\.py[\"']?\\s+)(?P<action>finish|done|report)\\b",
   "ack": "(?:goalie\\.py[\"']?\\s+policy\\s+|hook_dispatch\\.py[\"']?\\s+)ack\\b",
   "ack_kinds": [
     "knowledge-skip",
