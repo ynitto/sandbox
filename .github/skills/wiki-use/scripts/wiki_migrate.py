@@ -48,7 +48,8 @@ def copy_pages(source: Path, staging: Path) -> dict:
         for relative, (meta, body) in paths.items():
             path = staging / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            body = re.sub(r"\[\[([^\]#|]+)([^\]]*)\]\]", migrate_link, body)
+            # 表の中の区切り \| は題に含めず、そのまま残す。
+            body = re.sub(r"\[\[([^\]#|]+?)(#[^\]]*|\\?\|[^\]]*|)\]\]", migrate_link, body)
             path.write_text(render_note(meta, body), encoding="utf-8")
             paths[relative] = (meta, body)
     return expected

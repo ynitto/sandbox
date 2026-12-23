@@ -218,13 +218,15 @@ class WikiSchemaV2Test(unittest.TestCase):
         self.write("atom/shared.md", page("新ページ", "atom", **fields))
         self.write("wiki/atoms/shared.md", page("旧ページ", "atom", **fields))
         self.write("topic/links.md", page("リンク集", "topic", **fields)
-                   + "\n[[atom/shared]] と [[wiki/atoms/shared]]\n")
+                   + "\n[[atom/shared]] と [[wiki/atoms/shared]]\n"
+                     "\n| 参照 |\n| --- |\n| [[atom/shared\\|別名]] [[wiki/atoms/shared#節\\|別名]] |\n")
         self.configure()
         destination = self.root / "mixed-store"
         output = self.run_cli("wiki_migrate", "--to", str(destination)).stdout
         self.assertIn("atom: 2 件, topic: 1 件", output)
-        self.assertIn("[[新ページ]] と [[旧ページ]]",
-                      (destination / "topic/リンク集.md").read_text(encoding="utf-8"))
+        migrated = (destination / "topic/リンク集.md").read_text(encoding="utf-8")
+        self.assertIn("[[新ページ]] と [[旧ページ]]", migrated)
+        self.assertIn("| [[新ページ\\|別名]] [[旧ページ#節\\|別名]] |", migrated)
 
     def test_init_rerun_keeps_legacy_layout(self):
         self.write("wiki/atoms/old.md", page("旧ページ", "atom", type="concept", summary="概要です",
@@ -273,6 +275,17 @@ class WikiSchemaV2Test(unittest.TestCase):
         for stem in ("aliased", "headed", "foldered"):
             self.assertNotIn(f"[[{stem}]]", text)
         self.assertNotIn("孤立ページ", self.run_cli("wiki_lint").stdout)
+
+    def test_links_in_a_table_with_escaped_pipe(self):
+        common = dict(type="concept", summary="概要です", created="2026-01-01", updated="2026-01-01")
+        self.write("atom/listed.md", page("listed", "atom", **common))
+        self.write("atom/linker.md", page("linker", "atom", body=LONG_BODY + "\n\n| a |\n| - |\n| [[missing\\|x]] |\n", **common))
+        self.write("index.md", "# Wiki インデックス\n\n| 題 |\n| --- |\n| [[listed\\|表示名]] |\n| [[atom/linker\\|表示名]] |\n")
+        self.write("SCHEMA.md", "# Wiki スキーマ\n")
+        self.configure()
+        output = self.run_cli("wiki_lint").stdout
+        self.assertNotIn("孤立ページ", output)
+        self.assertIn("リンク切れ: atom/linker.md → [[missing]]", output)
 
     def test_copy_and_stamp_in_store_mode(self):
         store = self.root / "store"

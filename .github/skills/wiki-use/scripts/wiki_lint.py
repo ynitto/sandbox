@@ -128,7 +128,8 @@ def lint_records(records: list, root: Path, schema: Path, stale_days: int) -> li
     return warnings
 
 
-_WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
+# 表の中では区切りを \| と書く（[[題\|表示名]]）。この \ は題に含めない。
+_WIKILINK = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]]*|\\?\|[^\]]*)?\]\]")
 
 
 def outgoing_titles(body: str) -> list:

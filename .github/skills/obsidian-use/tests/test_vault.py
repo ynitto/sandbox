@@ -271,6 +271,13 @@ class LinksTest(VaultTestBase):
         self.assertEqual(res["backlinks"], ["llm-wiki/knowledge/注意機構.md"])
         self.assertEqual(res["unlinked"], [{"path": "llm-wiki/knowledge/LLM.md", "term": "検索拡張生成"}])
 
+    def test_links_read_escaped_pipe_in_table(self):
+        vault.write_note(self.cfg, "knowledge", "一覧", "| 参照 |\n| --- |\n| [[Storage\\|保存先]] [[LLM#節\\|言語モデル]] |",
+                         note_type="concept")
+        self.assertEqual(vault.links(self.cfg, "一覧")["outgoing"],
+                         ["llm-wiki/knowledge/Storage.md", "llm-wiki/knowledge/LLM.md"])
+        self.assertEqual(vault.links(self.cfg, "Storage")["backlinks"], ["llm-wiki/knowledge/一覧.md"])
+
     def test_links_cli(self):
         code, out = self.run_main("links", "RAG")
         self.assertEqual(code, 0)

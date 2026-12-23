@@ -108,6 +108,12 @@ class KnowledgeStoreTest(unittest.TestCase):
                 self.cli("put", "--title", "題", "--kind", "atom", "--summary", summary)
                 self.assertEqual(self.cli("get", "--title", "題")["frontmatter"]["summary"], summary)
 
+    def test_links_read_escaped_pipe_in_table(self):
+        self.cli("put", "--title", "題", "--kind", "atom", "--summary", "概要",
+                 "--body", "| 参照 |\n| --- |\n| [[題\\|別名]] [[atom/無い\\|x]] [[見出し付き#節\\|y]] |")
+        self.assertEqual(self.cli("links", "--title", "題"),
+                         {"outgoing": ["題", "無い", "見出し付き"], "backlinks": [], "broken": ["無い", "見出し付き"]})
+
     def test_links_do_not_resolve_untitled_notes(self):
         self.fixture("atom/題.md", "---\ntitle: 題\n---\n[[none]]")
         path = self.fixture("atom/無題.md", "---\nkind: atom\n---\n")

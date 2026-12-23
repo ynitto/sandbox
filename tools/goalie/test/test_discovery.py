@@ -393,7 +393,7 @@ class DiscoveryTests(unittest.TestCase):
         vault = self.root / "vault"
         old = (NOW.date() - dt.timedelta(days=180)).isoformat()
         self.write("vault/project.md", f"---\nupdated: {old}\ntags: [common]\n---\n# Project")
-        self.write("vault/2026-11-01.md", "- [ ] task  secret\n[[project]]\n#common")
+        self.write("vault/2026-11-01.md", "- [ ] task  secret\n| [[project\\|別名]] |\n#common")
         self.write("vault/2026-11-02.md", "- [ ] task secret\n[project](project.md)\n#common")
         self.write("vault/x/duplicate.md", "# Common name\n#common")
         self.write("vault/y/duplicate.md", "# Common name")

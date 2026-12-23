@@ -56,6 +56,26 @@ class MailAdapterTests(unittest.TestCase):
         (self.hub / ma.STATE).write_text(json.dumps(state), encoding="utf-8")
         self.assertGreater(self.run_adapter()[0]["新規"], 0)
 
+    def test_internet_message_dates(self):
+        for value, expected in (
+                ("Fri, 18 Dec 2026 10:54:00 +0900", "2026-12-18T10:54:00+09:00"),
+                ("Fri, 18 Dec 2026 10:54:00 +0900 (JST)", "2026-12-18T10:54:00+09:00"),
+                ("18 Dec 2026 01:54 GMT", "2026-12-18T01:54:00+00:00"),
+                ("Fri, 18 Dec 2026 01:54:00 -0000", "2026-12-18T01:54:00+00:00")):
+            with self.subTest(value):
+                moment = ma.parse_sent(value)
+                self.assertIsNotNone(moment)
+                self.assertEqual(moment.isoformat(), expected)
+        for value in ("Fri, 31 Feb 2026 10:54:00 +0900", "Fri, 18 Dec 2026 25:54:00 +0900", "18 Foo 2026 10:54 +0900", "+0900",
+                      "Fri, 18 Dec 2026 10:54:00 +9999"):
+            with self.subTest(value):
+                self.assertIsNone(ma.parse_sent(value))
+        self.put("raw.txt", "From: Alice <alice@example.com>\nDate: Fri, 18 Dec 2026 10:54:00 +0900\n"
+                            "Message-ID: <a@example.com>\nSubject: Budget\n\nHello\n")
+        counts, rows = self.run_adapter()
+        self.assertEqual((counts["新規"], counts["メール以外"]), (1, 0))
+        self.assertEqual(rows[0]["posted_at"], "2026-12-18T10:54:00+09:00")
+
     def test_held_copy_is_retried_after_original_disappears(self):
         original = self.put("a.txt", SAMPLE)
         self.run_adapter()
