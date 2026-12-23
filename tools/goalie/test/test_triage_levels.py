@@ -200,6 +200,36 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(len(learning.load(self.hub, NOW)), 2)
         self.assertEqual(learning.load(self.hub / "none", NOW), [])
 
+    def test_only_readable_matching_feedback_is_confirmed(self):
+        path = self.hub / learning.LEDGER
+        path.parent.mkdir()
+        row = self.row("test:0")
+        for broken in ('{"key":"test:0"}\n', '{"v":1,'):
+            with self.subTest(broken=broken):
+                path.write_text(broken, encoding="utf-8")
+                confirmed = set()
+                self.assertEqual(learning.record(self.hub, [row], confirmed=confirmed), 1)
+                self.assertEqual(learning.load(self.hub, NOW), [row])
+                self.assertEqual(confirmed, {"test:0"})
+                confirmed.clear()
+                self.assertEqual(learning.record(self.hub, [dict(row, candidate="L4")], confirmed=confirmed), 0)
+                self.assertEqual(confirmed, set())
+                self.assertEqual(learning.record(self.hub, [row], confirmed=confirmed), 0)
+                self.assertEqual(confirmed, {"test:0"})
+
+    def test_failed_readback_does_not_confirm(self):
+        confirmed = set()
+        with mock.patch.object(learning, "load", return_value=[]):
+            self.assertEqual(learning.record(self.hub, [self.row("a")], confirmed=confirmed), 0)
+        self.assertEqual(confirmed, set())
+
+    def test_concurrent_record_preserves_one_row(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(4) as pool:
+            counts = list(pool.map(lambda _: learning.record(self.hub, [self.row("a")]), range(8)))
+        self.assertEqual(sum(counts), 1)
+        self.assertEqual(len((self.hub / learning.LEDGER).read_bytes().splitlines()), 1)
+
     def test_aggregate_rebuilds_from_ledger_and_needs_samples(self):
         rows = [self.row(f"k{n}") for n in range(2)]
         agg = learning.aggregate(rows, "triage", NOW)
@@ -299,6 +329,22 @@ class FeedLearningTests(unittest.TestCase):
             self.sync(NOW + dt.timedelta(minutes=minute))
         return minute
 
+    def test_teams_dm_and_channel_have_separate_scopes(self):
+        self.prepare()
+        self.configure()
+        self.post("room", "a", "共有", author="鈴木")
+        dm = self.post("dm", "b", "共有", author="鈴木")
+        dm.write_text(dm.read_text(encoding="utf-8").replace('status:', 'channel: "chat/鈴木"\nstatus:'), encoding="utf-8")
+        self.sync()
+        for name in ("room", "dm"):
+            self.press(self.path(name), triage_fixed=fl.label(4))
+        self.sync(NOW + dt.timedelta(minutes=1))
+        rows = self.ledger()
+        self.assertCountEqual([r["scope"] for r in rows], ["teams:dm", "teams:channel"])
+        for scope in ("teams:dm", "teams:channel"):
+            agg = learning.aggregate(rows, "triage", NOW, scope=scope)
+            self.assertEqual(agg["L4"]["sender:鈴木"]["n"], 1)
+
     def test_operations_are_counted_once_and_move_one_level(self):
         self.prepare()
         self.configure()
@@ -315,7 +361,7 @@ class FeedLearningTests(unittest.TestCase):
         fields = self.fields("s9")
         self.assertEqual((fields["triage"], fields["triage_by"]), ("L2 あとで", "未判定"))   # 未判定を学習で隠さない
         rule = {"strong": False, "clear": False, "level": 2, "score": 0, "reason": "中間"}
-        agg = learning.aggregate(self.ledger(), "triage", NOW, scope="teams")
+        agg = learning.aggregate(self.ledger(), "triage", NOW, scope="teams:channel")
         moved = fe.auto_level(rule, {"level": 2, "reason": "AI", "next": ""}, agg,
                               fl.features(source="teams", channel="", authors=["鈴木"], me=["山田"], kws=[], group="x"))
         self.assertEqual((moved["level"], moved["by"]), (1, "学習"))
@@ -363,7 +409,7 @@ class FeedLearningTests(unittest.TestCase):
                 self.sync(NOW + dt.timedelta(minutes=2*i+j))
                 self.assertEqual(self.fields("q")["triage"], fl.label(level))
         self.assertEqual([row["corrected_to"] for row in self.ledger()], ["L0", "L4", "L0"])
-        agg = learning.aggregate(self.ledger(), "triage", NOW, scope="teams")
+        agg = learning.aggregate(self.ledger(), "triage", NOW, scope="teams:channel")
         self.assertNotIn("L4", agg)
         self.assertEqual(agg["L0"]["sender:鈴木"]["n"], 1)
 
@@ -448,7 +494,7 @@ class FeedLearningTests(unittest.TestCase):
         self.sync(NOW + dt.timedelta(minutes=1))
         self.sync(NOW + dt.timedelta(minutes=2))   # 監査の印が外れた後も「固定」として数え直さない
         [row] = self.ledger()
-        self.assertEqual((row["scope"], row["evidence"], row["decision_id"]), ("teams", "human", decision["decision_id"]))
+        self.assertEqual((row["scope"], row["evidence"], row["decision_id"]), ("teams:channel", "human", decision["decision_id"]))
         self.assertEqual((row["op"], row["weight"], row["candidate"], row["corrected_to"]), ("audit", 3, "L0", "L3"))
         fields = self.fields("q")
         self.assertEqual((fields["triage"], fields["triage_by"], fields["triage_audit"]), ("L3 要確認", "本人", "false"))
@@ -502,8 +548,74 @@ class ToolSelectionTests(unittest.TestCase):
         with mock.patch.object(runner, "own_mark", return_value=None):
             return tools.verify(self.box, job, meta, outcome_status, f"ツール: {name}", [])
 
+    def test_versioned_candidates_and_unknown_version(self):
+        self.catalog()
+        item = next(i for i in tools.entries(self.box) if i["name"] == "alpha")
+        old = dict(item, signature="old")
+        new = dict(item, signature="new")
+        for n in range(3):
+            self.assertEqual(tools.learn(self.box, f"j{n}", 1, 1, old, "dev", "成功", NOW), 1)
+        agg = learning.aggregate(learning.load(self.ws, NOW), "tool_selection", NOW, scope="dev")
+        self.assertIn(tools.candidate(old), agg)
+        self.assertNotIn(tools.candidate(new), agg)
+        unknown = dict(item, signature=None, catalog_rev=None)
+        self.assertIsNone(tools.candidate(unknown))
+        self.assertEqual(learning.score(agg, tools.candidate(unknown), ["target:dev"]), (None, []))
+        with mock.patch.object(tools, "entries", return_value=[unknown]):
+            directives, hint = tools.resolve(self.box, "dev", "use: alpha")
+            self.assertEqual(directives, [])
+            self.assertIn("版を確認", hint)
+        self.assertEqual(tools.learn(self.box, "missing", 1, 1, unknown, "dev", "成功", NOW), 0)
+        self.assertFalse(tools.still_permitted(self.box, dict(target_name="dev", tool_directives=[unknown])))
+        for kind in ("skill", "statemachine"):
+            self.assertNotEqual(tools.candidate(dict(item, kind=kind, content_hash="old")),
+                                tools.candidate(dict(item, kind=kind, content_hash="new")))
+
+    def test_catalog_tracks_definition_changes_before_execution(self):
+        self.catalog()
+        path = self.sources / ".github/skills/sample/SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("name: sample\nfirst", encoding="utf-8")
+        targets = runner.load_targets(self.box)["targets"]
+        tools.catalog(self.box, targets, {})
+        directives, hint = tools.resolve(self.box, "dev", "use: sample")
+        self.assertFalse(hint)
+        meta = dict(target_name="dev", to=str(self.sources), tool_directives=directives)
+        self.assertTrue(tools.still_permitted(self.box, meta))
+        path.write_text("name: sample\nsecond", encoding="utf-8")
+        self.assertFalse(tools.still_permitted(self.box, meta))
+        tools.catalog(self.box, targets, {})
+        current = next(i for i in tools.entries(self.box) if i["name"] == "sample")
+        self.assertNotEqual(tools.candidate(directives[0]), tools.candidate(current))
+
+    def test_machine_version_includes_files_beside_workflow(self):
+        workflow = self.sources / "workflow.yaml"
+        workflow.parent.mkdir(parents=True, exist_ok=True)
+        workflow.write_text("name: sample", encoding="utf-8")
+        item = dict(kind="statemachine", usage_ref=str(workflow))
+        before = tools.content_hash(item)
+        self.assertIsNotNone(before)
+        (workflow.parent / "step.md").write_text("updated", encoding="utf-8")
+        self.assertNotEqual(before, tools.content_hash(item))
+
+    def test_suggest_filters_by_version_kind_and_target(self):
+        self.catalog()
+        item = next(i for i in tools.entries(self.box) if i["name"] == "alpha")
+        self.verify("alpha", "failed", "j")
+        row, = tools.history(self.box)
+        self.assertEqual(row["candidate"], tools.candidate(item))
+        success = dict(row, outcome="成功")
+        history = [row, dict(success, candidate=tools.candidate(dict(item, signature="old"))),
+                   dict(success, candidate=tools.candidate(dict(item, kind="skill", content_hash="v"))),
+                   dict(success, target="other"), dict(success, candidate=None)]
+        with mock.patch.object(tools, "history", return_value=history):
+            self.assertIn("直近 0/1", tools.suggest(self.box, "dev", "月次報告", [item]))
+            unknown = dict(item, signature=None, catalog_rev=None)
+            self.assertEqual(tools.suggest(self.box, "dev", "月次報告", [unknown]), "候補 use: alpha")
+
     def test_trigger_order_ignores_learning_even_when_enabled(self):
         self.catalog()
+        ids = {i["name"]: tools.candidate(i) for i in tools.entries(self.box)}
         self.assertTrue(tools.resolve(self.box, "dev", "月次報告をまとめて")[1].startswith("候補 use: alpha"))
         for n in range(3):
             self.verify("alpha", "failed", f"ja{n}")
@@ -517,14 +629,14 @@ class ToolSelectionTests(unittest.TestCase):
             with path.open("a", encoding="utf-8") as stream:   # beta の成功を 4 回（証拠つきの成功と同じ行）
                 stream.write(json.dumps(learning.feedback(
                     "tool_selection", learning.subject("job", f"ok{n}", attempt=1),
-                    ["target:dev", "trigger:月次報告"], "cli/dev/beta", "success", key=f"tool:ok{n}:1:1", scope="dev", evidence="execution",
+                    ["target:dev", "trigger:月次報告"], ids["beta"], "success", key=f"tool:ok{n}:1:1", scope="dev", evidence="execution",
                     now=dt.datetime.now().astimezone()), ensure_ascii=False) + "\n")
         items, hint = tools.resolve(self.box, "dev", "月次報告をまとめて")
         self.assertEqual(items, [])   # 候補は表示だけで、指示に格上げしない
         now = dt.datetime.now().astimezone()
         agg = learning.aggregate(learning.load(self.ws, now), "tool_selection", now, scope="dev")
-        ranked = learning.rank(agg, ["cli/dev/alpha", "cli/dev/beta"], ["trigger:月次報告"])
-        self.assertEqual(ranked[0]["candidate"], "cli/dev/beta")
+        ranked = learning.rank(agg, [ids["alpha"], ids["beta"]], ["trigger:月次報告"])
+        self.assertEqual(ranked[0]["candidate"], ids["beta"])
         config = self.ws / ".goalie/config/goalie.json"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({"learning": True, "enable_learning_apply": True,
@@ -544,7 +656,7 @@ class ToolSelectionTests(unittest.TestCase):
         self.assertEqual([row["key"] for row in rows], ["tool:j1:1:1"])
         self.assertEqual(len(list(tools.history(self.box))), 1)   # 既存の成否台帳も 1 行のまま
         self.assertEqual((rows[0]["scope"], rows[0]["evidence"]), ("dev", "execution"))
-        self.assertEqual(rows[0]["candidate"], "cli/dev/alpha")
+        self.assertEqual(rows[0]["candidate"], tools.candidate(next(i for i in tools.entries(self.box) if i["name"] == "alpha")))
         self.assertEqual(rows[0]["subject"], {"type": "job", "id": "j1", "attempt": 1})
 
     def test_trial_runs_are_recorded_but_not_counted(self):

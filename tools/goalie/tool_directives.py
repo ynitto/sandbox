@@ -89,6 +89,9 @@ def catalog(box, targets, index):
                               permission="ask", detect=[], dry_run="trial", title=machine.get("title", "")))
     if not items and not (box / CATALOG).exists():
         return
+    for item in items:
+        if item["kind"] in ("skill", "statemachine"):
+            item["content_hash"] = content_hash(item)
     rev = hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[:16]
     data = dict(rev=rev, items=items)
     if load(box / CATALOG) != data:
@@ -119,7 +122,7 @@ def entries(box):
                 re.compile(pattern)
             except (re.error, TypeError) as error:
                 raise ValueError("ツールの観測条件が不正です") from error
-        yield dict(item, catalog_rev=data["rev"])
+        yield dict(item, catalog_rev=data.get("rev"))
 
 
 def extract(text, items):
@@ -194,6 +197,8 @@ def resolve(box, target, text, *, approved=None, strict=False):
             continue
         if dry and not item.get("dry_run"):
             return [], name + " は試運転できません"
+        if required and not execution_version(item):
+            return [], name + " の実行に必要な版を確認してください"
         if item["permission"] == "ask" and not (approved and approved(item)):
             return [], name + " は既存の承認手続きが必要です"
         directives.append(dict(item, required=required, dry_run=dry, source=source, text=phrase))
@@ -204,9 +209,36 @@ def resolve(box, target, text, *, approved=None, strict=False):
     return [], suggest(box, target, text, items)
 
 
+def content_hash(item):
+    try:
+        path = Path(item["usage_ref"])
+        if not path.is_file():
+            return None
+        if item["kind"] == "statemachine":
+            return routines.digest(path.parent)
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except (KeyError, TypeError, OSError):
+        return None
+
+
+def execution_version(item):
+    value = item.get("signature" if item["kind"] == "cli" else "content_hash")
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def candidate(item):
-    """共通の学習台帳での候補名（kind/qualified_name）。"""
-    return f"{item['kind']}/{item.get('qualified_name') or item['name']}"
+    """種類・完全名・版の識別子。版不明なら未評価。"""
+    kind = item["kind"]
+    name = item.get("qualified_name") or item["name"]
+    version = execution_version(item)
+    source = "definition"
+    if version is None and "content_hash" not in item and "signature" not in item:
+        version = item.get("catalog_rev")
+        source = "catalog"
+    if not isinstance(version, str) or not version.strip():
+        return None
+    digest = hashlib.sha256(json.dumps([kind, name, source, version]).encode()).hexdigest()
+    return f"{kind}/{name[:48]}:{digest}"
 
 
 def context(target, source="", shape="", triggers=(), correction=None):
@@ -234,7 +266,7 @@ def suggest(box, target, text, items):
     hub = box.parent
     ordered = [item for item, _ in matched]
     why = ""
-    if learning.APPLY_AUTOMATION and learning.enabled(hub, "tool_selection"):
+    if learning.APPLY_AUTOMATION and all(map(candidate, ordered)) and learning.enabled(hub, "tool_selection"):
         agg = learning.aggregate(learning.load(hub), "tool_selection", dt.datetime.now().astimezone(), scope=target)
         phrases = sorted({p for _, found in matched for p in found})
         shape = hashlib.sha256(re.sub(r"\d+", "#", text).encode("utf-8")).hexdigest()[:16]
@@ -244,7 +276,8 @@ def suggest(box, target, text, items):
         if ranked[0]["score"] > 0:
             why = learning.explain(ranked[0]["basis"], OUTCOME_WORDS)
     best = ordered[0]
-    past = [r["outcome"] for r in history(box) if r["name"] == best["name"] and r.get("target") == target
+    ident = candidate(best)
+    past = [r["outcome"] for r in history(box) if ident and r.get("candidate") == ident and r.get("target") == target
             and r["outcome"] not in ("不明", "試運転")][-10:]
     rate = f"（直近 {past.count('成功')}/{len(past)}）" if past else ""
     line = f"候補 use: {best['name']}{rate}"
@@ -267,11 +300,14 @@ def learn(box, job, attempt, index, item, target, outcome, now):
     hub = box.parent
     if not learning.enabled(hub, "tool_selection") or outcome not in OUTCOMES:
         return 0
+    ident = candidate(item)
+    if ident is None:
+        return 0
     triggers = []
     trigger_text = item.get("trigger") if isinstance(item.get("trigger"), str) else ""
     if trigger_text:
         try:
-            known = [i for i in entries(box) if i["name"] == item["name"] and i["kind"] == item["kind"]]
+            known = [i for i in entries(box) if candidate(i) == ident]
         except (OSError, ValueError):
             known = []
         triggers = sorted({t for i in known for t in i.get("triggers", []) if isinstance(t, str) and t and t in trigger_text})
@@ -279,7 +315,7 @@ def learn(box, job, attempt, index, item, target, outcome, now):
         row = learning.feedback(
             "tool_selection", learning.subject("job", str(job), attempt=attempt if type(attempt) is int else None),
             context(target, item.get("source", ""), item.get("shape", ""), triggers, item.get("correction")),
-            candidate(item), OUTCOMES[outcome], scope=target or "", evidence="execution",
+            ident, OUTCOMES[outcome], scope=target or "", evidence="execution",
             key=f"tool:{job}:{attempt}:{index}", now=now)
     except ValueError:
         return 0
@@ -364,6 +400,7 @@ def verify(box, job, meta, status, report, artifacts):
               dt.datetime.fromisoformat(stamp))
         if (job, attempt, n) not in existing:
             record = dict(job=job, attempt=attempt, index=n, name=name, kind=item["kind"], text=item["text"],
+                          candidate=candidate(item),
                           correction=item.get("correction"), trigger=item.get("trigger"),
                           shape=item.get("shape", ""), source=item["source"], target=meta.get("target_name"), lane="通常", at=stamp,
                           outcome="試運転" if item["dry_run"] else outcome)
@@ -474,7 +511,11 @@ def still_permitted(box, meta):
                     and meta.get("target_name") in i["targets"]]
         if len(matching) != 1 or matching[0]["permission"] != directive["permission"]:
             return False
-        if kind == "cli" and directive.get("signature"):
+        if not execution_version(directive) or candidate(directive) != candidate(matching[0]):
+            return False
+        if kind in ("skill", "statemachine") and directive.get("content_hash") != content_hash(matching[0]):
+            return False
+        if kind == "cli":
             spec = policy.get("commands", {}).get(name, {})
             signature = hashlib.sha256(json.dumps(spec.get("run")).encode()).hexdigest()
             level = spec.get("level", "ask")

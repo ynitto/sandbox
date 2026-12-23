@@ -8,7 +8,7 @@
   - evidence   本人操作 human / 実行結果 execution。実行成功だけでは選択の適否は分からない
   - subject    何についての記録か（event / job / request の参照。ID・版・試行）
   - features   名前空間付きの短い特徴（sender:田中、source:teams、group:3fa2…、target:dev など）。本文そのものは入れない
-  - candidate  候補（L0〜L4、または kind/qualified_name）
+  - candidate  候補（L0〜L4、または種類・完全名・版）
   - decision   予測（候補・スコア・根拠・判定者・時刻）。呼び出し側がノートや表示に使う。台帳には書かない
   - feedback   結果（採用・却下・修正・成功・失敗・証拠なし・不明・試運転）。台帳に 1 行ずつ追記する
   - key        冪等性の鍵（同じ同期・同じ job の試行・同じ操作を二重に数えない）
@@ -161,20 +161,23 @@ def feedback(domain: str, subject_ref: dict, feature_list: list[str], candidate:
 
 
 def _valid(row) -> dict | None:
-    if not isinstance(row, dict) or row.get("v") != 1:
+    if not isinstance(row, dict) or type(row.get("v")) is not int or row["v"] != 1:
+        return None
+    ref = row.get("subject")
+    now = _parse(row.get("at"))
+    weight = row.get("weight", 1)
+    if (not isinstance(ref, dict) or not all(isinstance(ref.get(k), str) and ref[k] for k in ("type", "id"))
+            or not now or type(weight) is not int or not 1 <= weight <= MAX_WEIGHT
+            or not isinstance(row.get("features"), list)):
         return None
     try:
-        return feedback(row.get("domain"), row.get("subject") if isinstance(row.get("subject"), dict) else {},
-                        row.get("features"), row.get("candidate"), row.get("outcome"), key=row.get("key"),
-                        scope=row.get("scope", ""), evidence=row.get("evidence", ""), decision_id=row.get("decision_id", ""),
-                        now=_parse(row.get("at")) or _raise(), corrected_to=row.get("corrected_to", "") or "",
-                        op=row.get("op", "") or "", weight=row.get("weight", 1) if type(row.get("weight", 1)) is int else 1)
+        clean = feedback(row.get("domain"), ref, row["features"], row.get("candidate"), row.get("outcome"),
+                         key=row.get("key"), scope=row.get("scope", ""), evidence=row.get("evidence", ""),
+                         decision_id=row.get("decision_id", ""), now=now, corrected_to=row.get("corrected_to", ""),
+                         op=row.get("op", ""), weight=weight)
     except (ValueError, TypeError):
         return None
-
-
-def _raise():
-    raise ValueError("at が不正です")
+    return clean if clean["subject"] == ref and clean["features"] == row["features"] else None
 
 
 def load(hub: Path, now: dt.datetime | None = None) -> list[dict]:
@@ -184,67 +187,55 @@ def load(hub: Path, now: dt.datetime | None = None) -> list[dict]:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()[-MAX_LINES:]
     except OSError:
         return []
-    now = now or dt.datetime.now().astimezone()
-    horizon = now - dt.timedelta(days=MAX_AGE_DAYS)
-    seen, rows = set(), []
+    horizon = (now or dt.datetime.now().astimezone()) - dt.timedelta(days=MAX_AGE_DAYS)
+    return [row for row in _first_rows(lines).values() if _parse(row["at"]) >= horizon]
+
+
+def _first_rows(lines, wanted=None):
+    rows = {}
     for line in lines:
         try:
             row = _valid(json.loads(line))
         except (ValueError, RecursionError):
             continue
-        if row is None or row["key"] in seen:
-            continue
-        seen.add(row["key"])
-        if _parse(row["at"]) >= horizon:
-            rows.append(row)
+        if row is not None and (wanted is None or row["key"] in wanted):
+            rows.setdefault(row["key"], row)
     return rows
 
 
 def record(hub: Path, rows: list[dict], *, confirmed: set[str] | None = None) -> int:
-    """まだ無い鍵の行だけを追記する。書けなくても例外にしない（同期を止めない）。戻り値は書いた行数。
-    confirmed には既存または追記に成功した鍵だけを追加する。"""
-    rows = [row for row in rows if _valid(row)]
-    if not rows:
+    """排他中に追記し、load で内容まで確認できた新規行数を返す。再試行の時刻差は許す。"""
+    import runner
+    wanted = {}
+    for raw in rows:
+        if row := _valid(raw):
+            wanted.setdefault(row["key"], row)
+    if not wanted:
         return 0
     path = Path(hub) / LEDGER
-    known = _all_keys(path)
-    if confirmed is not None:
-        confirmed.update(row["key"] for row in rows if row["key"] in known)
-    fresh = []
-    for row in rows:
-        if row["key"] not in known:
-            known.add(row["key"])
-            fresh.append(row)
-    if not fresh:
-        return 0
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8", newline="\n") as stream:
-            for row in fresh:
-                stream.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+        with runner.result_export_lock(path.with_suffix(".jsonl.lock"), blocking=True):
+            data = path.read_bytes() if path.exists() else b""
+            # 集計期間外の操作も二重に追記しない。破損行の鍵は予約しない。
+            known = _first_rows(data.decode("utf-8", errors="replace").splitlines(), wanted)
+            fresh = [row for key, row in wanted.items() if key not in known]
+            if fresh:
+                with path.open("ab") as stream:
+                    if data and not data.endswith(b"\n"):
+                        stream.write(b"\n")
+                    for row in fresh:
+                        stream.write((json.dumps(row, sort_keys=True) + "\n").encode("ascii"))
+            verified = set()
+            for row in load(hub):
+                key = row["key"]
+                if key in wanted and row == dict(wanted[key], at=row["at"]):
+                    verified.add(key)
+            if confirmed is not None:
+                confirmed.update(verified)
+            return len(verified - known.keys())
     except OSError as exc:
         print(f"learning: 学習台帳に書けません: {exc}", file=sys.stderr)
         return 0
-    if confirmed is not None:
-        confirmed.update(row["key"] for row in fresh)
-    return len(fresh)
-
-
-def _all_keys(path: Path) -> set[str]:
-    """古くて集計から外れた行も含めた鍵（同じ操作を年をまたいで数え直さない）。"""
-    keys = set()
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return keys
-    for line in text.splitlines():
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(row, dict) and isinstance(row.get("key"), str):
-            keys.add(row["key"])
-    return keys
 
 
 def enabled(hub: Path, domain: str) -> bool:
@@ -302,9 +293,11 @@ def aggregate(rows: list[dict], domain: str, now: dt.datetime, half_life: float 
     return out
 
 
-def score(agg: dict, candidate: str, feature_list: list[str], *, min_samples: int = MIN_SAMPLES,
-          cap: float = CAP) -> tuple[float, list[dict]]:
+def score(agg: dict, candidate: str | None, feature_list: list[str], *, min_samples: int = MIN_SAMPLES,
+          cap: float = CAP) -> tuple[float | None, list[dict]]:
     """候補の学習スコア（-cap〜cap）と根拠（効いた特徴、強い順に 3 件）。件数が min_samples 未満の特徴は効かせない。"""
+    if candidate is None:  # 版不明は未評価。実績の相殺による 0 点と区別する。
+        return None, []
     table = agg.get(candidate, {})
     total, basis = 0.0, []
     for name in feature_list:
@@ -328,6 +321,8 @@ def rank(agg: dict, candidates: list[str], feature_list: list[str], **options) -
     rows = []
     for index, candidate in enumerate(candidates):
         value, basis = score(agg, candidate, feature_list, **options)
+        if value is None:
+            continue
         rows.append({"candidate": candidate, "score": value, "basis": basis, "_order": index})
     rows.sort(key=lambda row: (-row["score"], row["_order"]))
     for row in rows:

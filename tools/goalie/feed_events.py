@@ -256,7 +256,7 @@ def post_of(item: dict) -> dict:
         top = body.lstrip().split("\n\n", 1)[0]
         if top.startswith("件名:"):
             headers = dict(re.findall(r"^(宛先|CC): (.*)$", top, re.M))
-    return {"mail_headers": headers, "author": ob.safe(meta.get("author", "")).replace("\n", " ").strip()[:40],
+    return {"channel": meta.get("channel", ""), "mail_headers": headers, "author": ob.safe(meta.get("author", "")).replace("\n", " ").strip()[:40],
             "at": moment.timestamp() if moment else item_time(item),
             "when": moment.astimezone().strftime("%m-%d %H:%M") if moment else "",
             "text": "" if removed else excerpt(body), "body": "" if removed else full_text(body),
@@ -1073,14 +1073,19 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         # feed_triage は確定（clear）したものを LLM に出さない。版が変われば次の同期で決め直す（LLM の台帳とは別）。
         source = rows[0].get("source", "")
         feats = fl.features(source=source, channel=channel, authors=authors, me=me, kws=rule["kws"], group=group)
-        if source not in aggregates:
-            aggregates[source] = learning.aggregate(history, "triage", now, scope=source)
-        auto = auto_level(rule, verdict, aggregates[source], feats)
+        scope = source
+        if source.casefold() == "teams":
+            chat = intake.private_chat(source, channel) or any(
+                intake.private_chat(source, post.get("channel") or "") for _, post in posts)
+            scope = "teams:dm" if chat else "teams:channel"
+        if scope not in aggregates:
+            aggregates[scope] = learning.aggregate(history, "triage", now, scope=scope)
+        auto = auto_level(rule, verdict, aggregates[scope], feats)
         display = auto if learning.APPLY_AUTOMATION else auto_level(rule, verdict)
         tag = f'{rule["rule_id"]}@{rule["rule_version"]}-{digest}'
         decision = dict(auto, version=version, input_digest=input_digest, rule_digest=digest,
                         rule_reason=rule["reason"][:120], rule_id=rule["rule_id"], rule_version=rule["rule_version"],
-                        clear=rule["clear"], scope=source, rule_level=rule["level"], features=feats)
+                        clear=rule["clear"], scope=scope, rule_level=rule["level"], features=feats)
         decision["reason"] = decision["reason"][:120]
         decision["decision_id"] = sha(json.dumps([event_id, decision], sort_keys=True))
         previous = event.get("triage_rule", {})
@@ -1100,7 +1105,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             audits[event_id] = (not risk, extra["triage_group_7d"])
         if conf["learning"] and complete and source:
             # 操作した時点でノートに見えていた判断を使う（同期の間に続報や AI 判定が届くことがある）。
-            shown = previous if previous.get("decision_id") and previous.get("scope") == source else decision
+            shown = previous if previous.get("decision_id") and previous.get("scope") == scope else decision
             lessons += lessons_of(event_id, event, note.fields, shown, fixed, now)
         if fresh_alert:
             extra.update(seen=False, surfaced_at=stamp(now))   # 固定の後に増えた自分宛て・担当・期限は新着に戻して知らせる
