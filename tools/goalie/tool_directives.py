@@ -223,8 +223,8 @@ def context(target, source="", shape="", triggers=(), correction=None):
 def suggest(box, target, text, items):
     """目録のトリガー語句だけが一致したときの候補 1 行。指示には格上げしない。
 
-    権限で絞った後（振り先から使える・deny でない）の候補だけを、共通の学習台帳のスコアで並べ替える。
-    学習は順位と根拠の表示にだけ使い、permission・必須・試運転の可否は変えない。"""
+    権限で絞った後（振り先から使える・deny でない）の候補だけを、Phase 1 では目録順に表示する。
+    学習を解禁するまで順位と根拠表示には使わない。"""
     import learning
     matched = [(item, [t for t in item.get("triggers", []) if isinstance(t, str) and t and t in text]) for item in items
                if target in item["targets"] and item["permission"] != "deny"]
@@ -232,22 +232,25 @@ def suggest(box, target, text, items):
     if not matched:
         return ""
     hub = box.parent
-    agg = learning.aggregate(learning.load(hub), "tool_selection", dt.datetime.now().astimezone(), scope=target) \
-        if learning.enabled(hub, "tool_selection") else {}
-    phrases = sorted({p for _, found in matched for p in found})
-    shape = hashlib.sha256(re.sub(r"\d+", "#", text).encode("utf-8")).hexdigest()[:16]
-    ranked = learning.rank(agg, [candidate(item) for item, _ in matched],
-                           context(target, "natural", shape, phrases))
-    by_name = {candidate(item): item for item, _ in matched}
-    best = by_name[ranked[0]["candidate"]]
+    ordered = [item for item, _ in matched]
+    why = ""
+    if learning.APPLY_AUTOMATION and learning.enabled(hub, "tool_selection"):
+        agg = learning.aggregate(learning.load(hub), "tool_selection", dt.datetime.now().astimezone(), scope=target)
+        phrases = sorted({p for _, found in matched for p in found})
+        shape = hashlib.sha256(re.sub(r"\d+", "#", text).encode("utf-8")).hexdigest()[:16]
+        by_name = {candidate(item): item for item in ordered}
+        ranked = learning.rank(agg, list(by_name), context(target, "natural", shape, phrases))
+        ordered = [by_name[row["candidate"]] for row in ranked]
+        if ranked[0]["score"] > 0:
+            why = learning.explain(ranked[0]["basis"], OUTCOME_WORDS)
+    best = ordered[0]
     past = [r["outcome"] for r in history(box) if r["name"] == best["name"] and r.get("target") == target
             and r["outcome"] not in ("不明", "試運転")][-10:]
     rate = f"（直近 {past.count('成功')}/{len(past)}）" if past else ""
     line = f"候補 use: {best['name']}{rate}"
-    why = learning.explain(ranked[0]["basis"], OUTCOME_WORDS) if ranked[0]["score"] > 0 else ""
     if why:
         line += f" 根拠 {why}"
-    others = [by_name[row["candidate"]]["name"] for row in ranked[1:4]]
+    others = [item["name"] for item in ordered[1:4]]
     if others:
         line += " ほかに " + "、".join(others)
     return line

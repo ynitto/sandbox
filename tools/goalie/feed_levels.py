@@ -26,7 +26,7 @@ FIXED_OPTIONS = tuple(LEVELS[n] for n in (4, 3, 2, 1, 0))
 CONFIG = Path(".goalie/config/goalie.json")
 LIST_KEYS = ("watch_keywords", "mute_keywords", "watch_senders", "mute_senders", "watch_channels", "mute_channels")
 AUDIT_PERCENT = 2.0
-RULE_VERSION = 1
+RULE_VERSION = 2
 MAX_WORDS = 100
 MAX_TEXT = 20000
 GROUP_DAYS = 7
@@ -122,6 +122,12 @@ def settings(raw) -> dict:
     return out
 
 
+def rule_digest(conf: dict) -> str:
+    # 学習と監査はモデル判定の後段。記録・抽出の設定変更では再送しない。
+    inputs = [RULE_VERSION, {key: conf[key] for key in LIST_KEYS}]
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def load_settings(hub: Path) -> dict:
     try:
         data = json.loads((Path(hub) / CONFIG).read_text(encoding="utf-8"))
@@ -170,8 +176,7 @@ def prefilter(*, text: str, authors: list[str], me: list[str], conf: dict, stron
     if strong:
         return {"rule_id": "strong", "rule_version": RULE_VERSION, "level": 4, "score": 0, "clear": True, "strong": True, "reason": "自分宛て・担当・期限・続き", "kws": []}
     names = [a.lower() for a in authors if a]
-    if lowered and names and len(names) == len(authors) and all(name in lowered for name in names):
-        return {"rule_id": "own-post", "rule_version": RULE_VERSION, "level": 0, "score": 0, "clear": True, "strong": False, "reason": "自分の投稿だけ", "kws": []}
+    own = lowered and names and len(names) == len(authors) and all(name in lowered for name in names)
     body = re.sub(r"https?://\S+", " ", text[:MAX_TEXT].lower())   # URL の ? や語で印を拾わない
     parts: list[tuple[str, int]] = []
     kws: list[str] = []
@@ -225,6 +230,9 @@ def prefilter(*, text: str, authors: list[str], me: list[str], conf: dict, stron
     strong_metadata = any(code in metadata for code in ("bot", "mute_senders", "mute_channels"))
     weak_metadata = any(code in metadata for code in ("cc", "repeat"))
     low_clearable = strong_metadata or (weak_metadata and bool(down_hits))
+    if own and not positive:
+        return {"rule_id": "own-post", "rule_version": RULE_VERSION, "level": 0, "score": 0, "clear": True,
+                "strong": False, "reason": "自分の投稿だけ", "kws": []}
     if total >= 4:
         level, clear = 4, True
     elif total <= -2 and (positive or not low_clearable):
@@ -241,7 +249,7 @@ def prefilter(*, text: str, authors: list[str], me: list[str], conf: dict, stron
     tier = "high" if level == 4 else "low" if clear else "middle"
     rule_id = tier + ":" + ("+".join(metadata + signals) or "neutral")
     return {"rule_id": rule_id, "rule_version": RULE_VERSION,
-            "level": level, "score": total, "clear": clear, "strong": False, "reason": reason, "kws": kws}
+            "positive": positive, "level": level, "score": total, "clear": clear, "strong": False, "reason": reason, "kws": kws}
 
 
 # ---------------------------------------------------------------- 監査と学習

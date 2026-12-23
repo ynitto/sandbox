@@ -99,9 +99,10 @@ class TriageTests(Base):
         notes = self.by_title()
         quote, build, weekly = (self.summary(notes[name]) for name in ("p", "q", "w"))
         self.assertEqual((quote["triage"], quote["triage_by"]), ("L4 要判断", "規則"))   # 本人へのメンションは強い信号
-        self.assertEqual((build["triage"], build["triage_by"]), ("L0 自動整理", "規則"))   # bot の成功通知
-        self.assertIn("成功通知", build["triage_reason"])
-        self.assertEqual(weekly["triage"], "L0 自動整理")
+        self.assertEqual((build["triage"], build["triage_by"]), ("L2 あとで", "規則"))   # bot の成功通知
+        self.assertIn("成功通知", build["triage_shadow_reason"])
+        self.assertEqual(build["triage_shadow_level"], "0")
+        self.assertEqual((weekly["triage"], weekly["triage_shadow_level"]), ("L2 あとで", "0"))
         path = notes["q"]
         self.press(path, triage_fixed="履歴のみ")   # 旧い固定値も読む（L1）
         self.sync(NOW + dt.timedelta(minutes=4))
@@ -130,9 +131,63 @@ class TriageTests(Base):
         self.sync(NOW + dt.timedelta(minutes=3))
         notes = self.by_title()
         shared, failed = self.summary(notes["b"]), self.summary(notes["a"])
-        self.assertEqual((failed["triage"], failed["triage_by"]), ("L0 自動整理", "AI"))
+        self.assertEqual((failed["triage"], failed["triage_by"]), ("L2 あとで", "規則"))   # 失敗の加点はモデル判定後にも保護
+        self.assertEqual(failed["triage_shadow_level"], "2")
         self.assertEqual(shared["triage"], "L2 あとで")   # 次にやることが付いたものは L0・L1 に隠さない
         self.assertEqual(shared["triage_reason"], "次にやることがあるので隠さない")
+
+    def test_legacy_pending_is_collected_without_reusing_its_verdict(self):
+        self.prepare()
+        self.post("p", "t", "共有します", author="田中", posted=self.at(-30))
+        self.sync()
+        self.triage(NOW)
+        ledger = ft.load_ledger(self.ws)
+        ledger["pending"]["events"][0].pop("input_digest")
+        ft.save_ledger(self.ws, ledger)
+        self.answer([{"id": "e1", "level": 0, "summary": "古い結果", "reason": "参考", "next": ""}])
+        result = self.triage(NOW + dt.timedelta(minutes=1))
+        self.assertEqual(result["submitted"]["state"], "submitted")
+        self.sync()
+        fields = self.summary(self.events()[0])
+        self.assertNotEqual(fields["summary"], "古い結果")
+        self.assertEqual(fields["triage"], "L2 あとで")
+
+    def test_shadow_upgrade_and_weight_change_requeue_same_pin(self):
+        self.prepare()
+        self.post("p", "t", "資料を共有します", author="田中", posted=self.at(-30))
+        self.sync()
+        [path] = self.events()
+        [eid] = fe.load(self.ws)["events"]
+        def decision():
+            return fe.load(self.ws)["events"][eid]["triage_rule"]
+        pin = decision()["version"]
+        self.press(path, triage="L0 自動整理", triage_level="0")
+        ob.save(self.ws / ft.LEDGER, {"judged": {eid: {"pin": pin, "bucket": "history", "summary": "旧要約"}}})
+        self.sync()
+        self.assertEqual(self.summary(path)["triage"], "L2 あとで")
+        self.assertNotEqual(self.summary(path)["summary"], "旧要約")
+        for i, flags in enumerate(({}, {"auto_demote": True, "learning": True, "enable_learning_apply": True,
+                                       "apply_shadow": True, "watch_keywords": {"無関係": 1}})):
+            self.me(**flags)
+            self.sync()
+            self.triage(NOW + dt.timedelta(minutes=3*i+1))
+            [pending] = ft.load_ledger(self.ws)["pending"]["events"]
+            self.assertEqual(pending["input_digest"], decision()["input_digest"])
+            self.answer([{"id": "e1", "level": 1, "summary": "モデル要約", "reason": "参考", "next": ""}])
+            self.triage(NOW + dt.timedelta(minutes=3*i+2))
+            self.sync()
+            self.assertEqual(ft.judged(self.ws)[eid]["input_digest"], pending["input_digest"])
+            fields = self.summary(path)
+            self.assertEqual((fields["triage"], fields["triage_shadow_level"]), ("L2 あとで", "1"))
+            self.assertEqual(fields["summary"], "モデル要約")
+        old = decision()
+        self.me(watch_keywords={"無関係": 2})
+        self.sync()
+        self.assertEqual(decision()["version"], pin)
+        for key in ("rule_digest", "input_digest", "decision_id"):
+            self.assertNotEqual(decision()[key], old[key])
+        self.assertNotEqual(self.summary(path)["summary"], "モデル要約")
+        self.assertEqual(self.triage(NOW + dt.timedelta(minutes=8))["submitted"]["state"], "submitted")
 
     def test_model_cannot_lower_strong_signals(self):
         self.prepare()
@@ -146,6 +201,7 @@ class TriageTests(Base):
         version = state["events"][event_id]["triage_rule"]["version"]
         ledger = ft.load_ledger(self.ws)
         ledger["judged"][event_id] = {"summary": "見積り", "level": 0, "reason": "不要", "next": "", "pin": version,
+                                      "input_digest": state["events"][event_id]["triage_rule"]["input_digest"],
                                       "at": NOW.isoformat()}
         ft.save_ledger(self.ws, ledger)
         self.sync(NOW + dt.timedelta(minutes=1))

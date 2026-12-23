@@ -12,6 +12,7 @@ import test_feed_events as base
 import test_obsidian_frontend as vault_tests
 import feed_events as fe
 import feed_levels as fl
+import feed_triage as ft
 import learning
 import obsidian_frontend as ob
 import runner
@@ -45,6 +46,15 @@ class LevelTests(unittest.TestCase):
         self.assertEqual((hit["level"], hit["score"], hit["clear"]), (4, 5, True))
         muted = fl.prefilter(text="定期メンテナンスのお知らせ", authors=["田中"], me=["山田"], conf=conf, strong=False)
         self.assertEqual((muted["level"], muted["score"], muted["clear"]), (2, -6, False))
+
+    def test_rule_digest_covers_rule_and_scoring_settings_only(self):
+        base_digest = fl.rule_digest(fl.settings({}))
+        for key in fl.LIST_KEYS:
+            self.assertNotEqual(fl.rule_digest(fl.settings({key: ["本番"]})), base_digest, key)
+        with mock.patch.object(fl, "RULE_VERSION", fl.RULE_VERSION + 1):
+            self.assertNotEqual(fl.rule_digest(fl.settings({})), base_digest)
+        self.assertEqual(fl.rule_digest(fl.settings({"learning": False, "audit_percent": 100,
+                                                    "enable_learning_apply": True})), base_digest)
 
     def test_settings_fall_back_safely(self):
         conf = fl.settings({"watch_keywords": "本番", "mute_keywords": [1, "  定期 メンテ  ", "x" * 41, "定期 メンテ"],
@@ -217,6 +227,16 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(agg["L1"]["sender:鈴木"]["n"], 3)
         self.assertEqual(fl.adjust(agg, 4, ["sender:鈴木"])[0], 3)
 
+    def test_job_retries_count_as_one_execution_per_candidate(self):
+        rows = [learning.feedback("tool_selection", learning.subject("job", "one", attempt=i),
+                                  ["target:dev"], "cli/dev/a", outcome, now=NOW,
+                                  key=f"tool:one:{i}:1", scope="dev", evidence="execution")
+                for i, outcome in enumerate(("failure", "failure", "success", "unknown"), 1)]
+        agg = learning.aggregate(rows, "tool_selection", NOW, scope="dev")
+        stats = agg["cli/dev/a"]["target:dev"]
+        self.assertEqual((stats["n"], stats["pos"], stats["neg"]), (1, 0.5, 0))
+        self.assertEqual(learning.score(agg, "cli/dev/a", ["target:dev"]), (0, []))
+
     def test_rank_orders_candidates_and_explains(self):
         rows = [self.row(f"s{n}", "cli/dev/a", "success", feats=("target:dev",), op="", domain="tool_selection")
                 for n in range(4)]
@@ -300,9 +320,52 @@ class FeedLearningTests(unittest.TestCase):
                               fl.features(source="teams", channel="", authors=["鈴木"], me=["山田"], kws=[], group="x"))
         self.assertEqual((moved["level"], moved["by"]), (1, "学習"))
         self.assertIn("見送り 3回", moved["reason"])
+        self.configure(learning=True, auto_demote=True, enable_learning_apply=True)
+        event_id, event = next((k, e) for k, e in fe.load(self.ws)["events"].items() if e["status"] == fe.OPEN)
+        decision = event["triage_rule"]
+        ob.save(self.ws / ft.LEDGER, {"judged": {event_id: {
+            "pin": decision["version"], "input_digest": decision["input_digest"], "level": 2, "summary": "共有"}}})
+        self.sync(NOW + dt.timedelta(minutes=minute + 10))
+        fields = self.fields("s9")
+        self.assertEqual((fields["triage"], fields["triage_by"], fields["triage_shadow_level"]), ("L2 あとで", "AI", "1"))
+        self.assertIn("見送り 3回", fields["triage_shadow_reason"])
+        self.assertNotIn("学習", fields["triage_reason"])
         self.post("s10", "t10", "山田さん、共有です", author="鈴木", posted=self.at(11))
         self.sync(NOW + dt.timedelta(minutes=minute + 11))
         self.assertEqual(self.fields("s10")["triage"], "L4 要判断")   # 強い信号は学習で下げない
+
+    def test_floor_after_learning_and_model(self):
+        rows = [fl.feedback(str(i), "v", ["sender:鈴木"], 2, "dismiss", 1, NOW) for i in range(3)]
+        agg = learning.aggregate(rows, "triage", NOW)
+        rule = prefilter("お願い、確認してください。成功しました")
+        self.assertEqual(rule["level"], 2)
+        for protected in (rule, prefilter("共有", conf={"watch_keywords": {"共有": 1}}),
+                          dict(prefilter("共有"), incomplete=True)):
+            for verdict in ({"level": 1}, {"level": 2}, None):
+                self.assertGreaterEqual(fe.auto_level(protected, verdict, agg, ["sender:鈴木"])["level"], 2)
+        self.assertEqual(fe.auto_level(dict(prefilter("共有"), level=1), None)["level"], 2)
+
+    def test_subject_counts_once_and_latest_fix_wins(self):
+        rows = [fl.feedback("one", str(i), ["sender:鈴木"], 2, op, 3, NOW)
+                for i, op in enumerate(("propose", "pin", "fix"))]
+        agg = learning.aggregate(rows, "triage", NOW)
+        self.assertEqual(agg["L3"]["sender:鈴木"]["n"], 1)
+        self.assertEqual(agg["L3"]["sender:鈴木"]["pos"], 1)
+        self.assertEqual(agg["L2"]["sender:鈴木"]["neg"], 1)
+        self.assertEqual(fl.adjust(agg, 2, ["sender:鈴木"]), (2, ""))
+        self.prepare()
+        self.configure(auto_demote=True, enable_learning_apply=True, learning=True)
+        self.post("q", "t", "共有", author="鈴木", posted=self.at(-5))
+        self.sync()
+        for i, level in enumerate((0, 4, 0)):
+            self.press(self.path("q"), triage_fixed=fl.label(level))
+            for j in (1, 2):
+                self.sync(NOW + dt.timedelta(minutes=2*i+j))
+                self.assertEqual(self.fields("q")["triage"], fl.label(level))
+        self.assertEqual([row["corrected_to"] for row in self.ledger()], ["L0", "L4", "L0"])
+        agg = learning.aggregate(self.ledger(), "triage", NOW, scope="teams")
+        self.assertNotIn("L4", agg)
+        self.assertEqual(agg["L0"]["sender:鈴木"]["n"], 1)
 
     def test_learning_off_is_respected(self):
         self.prepare()
@@ -370,11 +433,16 @@ class FeedLearningTests(unittest.TestCase):
         self.post("q", "t", "ビルドに成功しました", author="ボット", posted=self.at(-5))
         self.sync()
         fields = self.fields("q")
-        self.assertEqual((fields["triage"], fields["triage_audit"]), ("L0 自動整理", "true"))
+        self.assertEqual((fields["triage"], fields["triage_audit"]), ("L2 あとで", "true"))
         [event] = fe.load(self.ws)["events"].values()
         decision = event["triage_rule"]
-        self.assertEqual(fields["triage_rule"], "low:bot+success@1")
-        self.assertEqual(fields["triage_audit_stratum"], "low:bot+success@1:teams")
+        tag = f"low:bot+success@{fl.RULE_VERSION}-{decision['rule_digest']}"
+        self.assertEqual(fields["triage_rule"], tag)
+        self.assertEqual(fields["triage_audit_stratum"], tag + ":teams")
+        self.assertEqual(fields["triage_shadow_rule_id"], tag)
+        self.assertEqual(fields["triage_shadow_level"], "0")
+        for key in ("score", "reason", "decision_id"):
+            self.assertEqual(fields["triage_shadow_" + key], str(decision[key]))
         self.assertTrue({"decision_id", "rule_id", "rule_version", "level", "score", "clear", "by", "reason"} <= decision.keys())
         self.press(self.path("q"), triage_fixed="L3 要確認")
         self.sync(NOW + dt.timedelta(minutes=1))
@@ -434,7 +502,7 @@ class ToolSelectionTests(unittest.TestCase):
         with mock.patch.object(runner, "own_mark", return_value=None):
             return tools.verify(self.box, job, meta, outcome_status, f"ツール: {name}", [])
 
-    def test_trigger_candidates_are_ranked_by_learning_without_permission_changes(self):
+    def test_trigger_order_ignores_learning_even_when_enabled(self):
         self.catalog()
         self.assertTrue(tools.resolve(self.box, "dev", "月次報告をまとめて")[1].startswith("候補 use: alpha"))
         for n in range(3):
@@ -453,9 +521,18 @@ class ToolSelectionTests(unittest.TestCase):
                     now=dt.datetime.now().astimezone()), ensure_ascii=False) + "\n")
         items, hint = tools.resolve(self.box, "dev", "月次報告をまとめて")
         self.assertEqual(items, [])   # 候補は表示だけで、指示に格上げしない
-        self.assertTrue(hint.startswith("候補 use: beta"), hint)
-        self.assertIn("根拠", hint)
-        self.assertIn("ほかに alpha", hint)
+        now = dt.datetime.now().astimezone()
+        agg = learning.aggregate(learning.load(self.ws, now), "tool_selection", now, scope="dev")
+        ranked = learning.rank(agg, ["cli/dev/alpha", "cli/dev/beta"], ["trigger:月次報告"])
+        self.assertEqual(ranked[0]["candidate"], "cli/dev/beta")
+        config = self.ws / ".goalie/config/goalie.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"learning": True, "enable_learning_apply": True,
+                                      "feed_triage": {"learning": True, "auto_demote": True}}))
+        self.assertEqual(tools.resolve(self.box, "dev", "月次報告をまとめて")[1], hint)
+        self.assertTrue(hint.startswith("候補 use: alpha"), hint)
+        self.assertNotIn("根拠", hint)
+        self.assertIn("ほかに beta", hint)
         self.assertNotIn("gamma", hint)   # deny は学習があっても出さない
         self.assertIn("禁止", tools.resolve(self.box, "dev", "use: gamma")[1])
 
@@ -494,7 +571,7 @@ class AssetTests(unittest.TestCase):
         text = setup_wizard.render_goalie_config(hub, hub / "sync", hub / "art", feed="on")
         triage = json.loads(text)["feed_triage"]
         self.assertEqual(triage, {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [], "watch_senders": [],
-                                  "mute_senders": [], "learning": True, "audit_percent": 2, "audit_max_per_day": 20})
+                                  "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20})
         kept = json.loads(setup_wizard.render_goalie_config(
             hub, hub / "sync", hub / "art", feed="on", previous_triage={"mute_keywords": ["定期"], "learning": False}))
         self.assertEqual((kept["feed_triage"]["mute_keywords"], kept["feed_triage"]["learning"]), (["定期"], False))

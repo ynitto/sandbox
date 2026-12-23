@@ -157,6 +157,7 @@ def candidates(hub: Path, root: Path, ledger: dict, now: dt.datetime, limit: int
     """未完了の出来事のうち、判定がまだか、版が変わって MIN_REJUDGE 秒たったもの。判定がまだの方を先に。"""
     import feed_events as fe
     import feed_levels as fl
+    digest = fl.rule_digest(fl.load_settings(hub))
     state = fe.load(hub)
     events = state.get("events", {})
     scanned = {item["identity"]: item for item in intake.scan(root)}
@@ -177,14 +178,16 @@ def candidates(hub: Path, root: Path, ledger: dict, now: dt.datetime, limit: int
         version = fe.pin(event, scanned)
         rule = event.get("triage_rule")
         if (not isinstance(rule, dict) or rule.get("version") != version
+                or rule.get("rule_digest") != digest or not rule.get("input_digest")
                 or rule.get("rule_version") != fl.RULE_VERSION or rule.get("clear") is not False):
             continue   # 事前フィルターで確定したもの、同期がまだこの版を見ていないものは出さない
         known = ledger["judged"].get(event_id)
-        if known and known.get("pin") == version:
+        input_digest = rule["input_digest"]
+        if known and known.get("pin") == version and known.get("input_digest") == input_digest:
             continue
-        if ledger["attempts"].get(f"{event_id}:{version}", 0) >= MAX_ATTEMPTS:
+        if ledger["attempts"].get(f"{event_id}:{input_digest}", 0) >= MAX_ATTEMPTS:
             continue
-        if known:
+        if known and known.get("pin") != version:
             last = _parse(known.get("at", ""))
             if last and last.tzinfo and (now - last).total_seconds() < MIN_REJUDGE:
                 continue
@@ -194,10 +197,10 @@ def candidates(hub: Path, root: Path, ledger: dict, now: dt.datetime, limit: int
     out = []
     for _, _, event_id, event, members, version in rows[:limit]:
         rule = event.get("triage_rule", {})
-        out.append({"id": f"e{len(out) + 1}", "event": event_id, "pin": version,
+        out.append({"id": f"e{len(out) + 1}", "event": event_id, "pin": version, "input_digest": rule["input_digest"],
                     "title": fe.title_of(members), "text": conversation(fe, members),
                     "decision": {"rule_id": rule.get("rule_id", ""), "score": rule.get("score", 0),
-                                 "provisional_level": rule.get("rule_level", 2), "reason": rule.get("reason", "")}})
+                                 "provisional_level": rule.get("rule_level", 2), "reason": rule.get("rule_reason", "")}})
     return out
 
 
@@ -239,8 +242,8 @@ def build_prompt(batch_id: str, events: list[dict], me: list[str], today: dt.dat
         "4（要判断: 本人宛ての質問・承認・期限・障害など、今見る）、"
         "3（要確認: 本人に関係する重要な変化、今日見る）、"
         "2（あとで: 知っておくとよい情報、重要度が分からない）、"
-        "1（記録のみ: 定例の通知・成功報告・CC など、検索で足りる。一覧から隠れる）、"
-        "0（自動整理: 重複・bot の通知・本人の操作の確認など、表示しなくてよい。一覧から隠れる）",
+        "1（記録のみ: 定例の通知・成功報告・CC など、検索で足りる。影判定のみ）、"
+        "0（自動整理: 重複・bot の通知・本人の操作の確認など、表示しなくてよい。影判定のみ）",
         f"- next: 本人が次にやること（返信する・決める・確認する など、相手や期限が分かれば入れる）を {MAX_NEXT} 字以内で。"
         "本人がやることが無ければ空文字",
         f"- reason: レベルの理由を {MAX_REASON} 字以内で",
@@ -332,7 +335,7 @@ def _result(box: Path, job_id: str):
 
 def _fail(ledger: dict, pending: dict) -> None:
     for event in pending["events"]:
-        key = f"{event['event']}:{event['pin']}"
+        key = f"{event['event']}:{event.get('input_digest', event['pin'])}"
         ledger["attempts"][key] = int(ledger["attempts"].get(key, 0)) + 1
     ledger["pending"] = None
 
@@ -373,8 +376,11 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
     stamp = _stamp(now)
     for event in pending["events"]:
         answer = answers[event["id"]]
-        ledger["judged"][event["event"]] = {**answer, "pin": event["pin"], "at": stamp, "batch_id": pending["batch_id"]}
-        ledger["attempts"].pop(f"{event['event']}:{event['pin']}", None)
+        ledger["judged"][event["event"]] = {
+            **answer, "pin": event["pin"], "input_digest": event.get("input_digest", ""),
+            "at": stamp, "batch_id": pending["batch_id"],
+        }
+        ledger["attempts"].pop(f"{event['event']}:{event.get('input_digest', event['pin'])}", None)
     ledger["pending"] = None
     return {"state": "applied", "batch_id": pending["batch_id"], "events": len(pending["events"])}
 
@@ -389,12 +395,12 @@ def submit(hub: Path, root: Path, ledger: dict, now: dt.datetime, me: list[str],
     events = candidates(hub, root, ledger, now, min(limit, room))
     if not events:
         return {"state": "empty"}
-    digest = hashlib.sha256("\n".join(e["event"] + e["pin"] for e in events).encode()).hexdigest()[:10]
+    digest = hashlib.sha256("\n".join(e["event"] + e["input_digest"] for e in events).encode()).hexdigest()[:10]
     batch_id = f"feed-{now.strftime('%Y%m%d')}-{digest}"
     prompt = build_prompt(batch_id, events, me, now.date(), secrets.token_hex(8))
     job_id = runner.new_job_id(LABEL)
     ledger["pending"] = {"batch_id": batch_id, "job_id": job_id, "submitted_at": _stamp(now), "sending": True,
-                         "events": [{key: e[key] for key in ("id", "event", "pin")} for e in events]}
+                         "events": [{key: e[key] for key in ("id", "event", "pin", "input_digest")} for e in events]}
     save_ledger(hub, ledger)
     runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id)
     ledger["pending"].pop("sending")

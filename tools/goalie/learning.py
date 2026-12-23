@@ -1,4 +1,4 @@
-"""goalie の共通の学習台帳。本人の操作と実行の結果から、候補の順位を少しだけ調整する。
+"""goalie の共通の学習台帳。本人の操作と実行の結果から、影判定用のスコアを計算する。
 
 設計: docs/plans/2026-12-23-goalie-triage-levels.md
 
@@ -15,7 +15,7 @@
   - aggregate  domain × scope × candidate × feature の正負・件数（減衰つき）。台帳から毎回作り直す
 
 学習は権限を広げない。候補の絞り込み（目録・permission・規則・強い信号）は呼び出し側が先に行い、
-学習は残った候補の順位と理由の表示にだけ使う。調整量には上限がある（cap）。
+Phase 1 では表示や順位に学習を適用しない。調整量には上限がある（cap）。
 """
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ import math
 import re
 import sys
 from pathlib import Path
+
+# Phase 1 は影判定のみ。層別監査・重大誤降格停止・本人採用が揃うまで設定から解禁しない。
+APPLY_AUTOMATION = False
 
 LEDGER = Path(".goalie/learning.jsonl")
 CONFIG = Path(".goalie/config/goalie.json")
@@ -266,12 +269,23 @@ def aggregate(rows: list[dict], domain: str, now: dt.datetime, half_life: float 
               scope: str = "") -> dict:
     """candidate → feature → {pos, neg, n, ops}。pos・neg は重みと減衰を掛けた量、n は件数、ops は操作ごとの件数。"""
     out: dict = {}
+    latest = {}
     for row in rows:
         if row["domain"] != domain or row.get("scope", "") != scope:
             continue
         sign = OUTCOMES[row["outcome"]]
         if sign == 0:
             continue
+        ref = row["subject"]
+        if not ref.get("id"):
+            continue
+        # 追記順で最新の一票。出来事は明示固定を優先し、job は別のツールの結果も残す。
+        key = (ref.get("type"), ref["id"], row["candidate"] if domain == "tool_selection" else "")
+        if row.get("op") not in ("fix", "audit") and latest.get(key, {}).get("op") in ("fix", "audit"):
+            continue
+        latest[key] = row
+    for row in latest.values():
+        sign = OUTCOMES[row["outcome"]]
         age = max(0.0, (now - _parse(row["at"])).total_seconds() / 86400)
         weight = row["weight"] * (0.5 if row.get("evidence") == "execution" else 1.0) * math.pow(0.5, age / half_life)   # 実行成功は選択の適否より弱い証拠
         targets = [(row["candidate"], "pos" if sign > 0 else "neg")]

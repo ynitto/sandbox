@@ -509,7 +509,7 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
         # 出来事の要約と振り分け（Copilot は事前フィルターで決まらない中間だけ）。キーワードは本人が足す。
         # ウィザードをやり直しても、本人が書いたキーワード・学習・監査の設定は残す。
         triage = {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [],
-                  "watch_senders": [], "mute_senders": [], "learning": True, "audit_percent": 2, "audit_max_per_day": 20}
+                  "watch_senders": [], "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20}
         triage.update(dict(previous_triage or {}))
         config["feed_triage"] = triage
     config["intake_cleanup"] = {"days": 30}            # 完了・見送りから 30 日で写しを intake-old/ へ退避

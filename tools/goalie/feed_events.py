@@ -498,7 +498,7 @@ def auto_level(rule: dict, verdict: dict | None, agg: dict | None = None, featur
 
     強い信号（自分宛て・担当・期限・返信待ち・続き）は L4 で、モデルも学習も下げない > 事前フィルターで確定 >
     モデルの判定（同じ版のときだけ） > 事前フィルターの仮のレベル（未判定）。その後に学習で 1 段まで動かし、
-    最後に「次にやること」が付いたものを L0・L1 に隠さない。"""
+    最後にモデル・学習に共通の下限を適用する。"""
     if rule["strong"]:
         return dict(level=4, by="規則", reason=rule["reason"], score=rule["score"])
     if rule["clear"]:
@@ -514,6 +514,9 @@ def auto_level(rule: dict, verdict: dict | None, agg: dict | None = None, featur
             out.update(level=moved, by="学習", reason="・".join(part for part in (out["reason"], why) if part))
     if out["level"] <= 1 and verdict and verdict.get("next"):
         out.update(level=2, reason="次にやることがあるので隠さない")   # 読まなくてよい、と食い違うので隠さない
+    elif out["level"] < 2 and (rule.get("positive") or rule.get("incomplete") or not (rule["clear"] or verdict)):
+        cause = "会話未完了" if rule.get("incomplete") else "加点あり" if rule.get("positive") else "判定待ち"
+        out.update(level=2, by="規則", reason=f"{cause}のため隠さない")
     return out
 
 
@@ -527,6 +530,8 @@ def triage_of(note_fields: dict, auto: dict, alert: str = "") -> dict:
         level, by, reason = fixed, "本人", "本人が固定"
     else:
         level, by, reason = auto["level"], auto["by"], auto["reason"]
+        if not learning.APPLY_AUTOMATION and level < 2:
+            level, by, reason = 2, "規則", "自動降格は影判定のみ"
     return dict(triage=fl.label(level), triage_level=level, triage_by=by, triage_reason=reason[:120],
                 triage_score=auto.get("score", 0))
 
@@ -549,7 +554,7 @@ def select_audits(state: dict, candidates: dict, today: dt.date, limit: int) -> 
 
 def lessons_of(event_id: str, event: dict, fields: dict, decision: dict,
                fixed: int | None, now: dt.datetime) -> list[dict]:
-    """本人の操作を共通の学習台帳の行にする。鍵は出来事と操作（固定はその値）で決まり、毎分の同期で増えない。
+    """本人の操作を共通の学習台帳の行にする。鍵は出来事と操作（固定は訂正順と値）で決まり、毎分の同期で増えない。
 
     提案を作る・残す → L3 以上が正しかった、見送る → L1 で足りた、固定 → その値が正しかった。
     監査の印が付いたものを本人が上げ直したときは強い信号（重み 3）にする。"""
@@ -571,7 +576,10 @@ def lessons_of(event_id: str, event: dict, fields: dict, decision: dict,
         add("dismiss", min(auto, 1))   # L3/L4 の見送りは提案不要の意味かもしれず、レベル学習には使わない
     if fixed is not None:
         audit = fields.get("triage_audit") == "true"
-        add("audit" if audit else "fix", fixed, str(fixed), 3 if audit and fixed > auto else 1)
+        prefix = fl.feedback_key(event_id, "fix") + ":"
+        fixes = [key for key in recorded if key.startswith(prefix)]
+        if not fixes or fixes[-1].split(":")[-1] != str(fixed):
+            add("audit" if audit else "fix", fixed, f"{len(fixes) + 1}:{fixed}", 3 if audit and fixed > auto else 1)
     return rows
 
 
@@ -1012,6 +1020,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     import feed_triage
     verdicts, me, today = feed_triage.judged(hub), config_me(hub), now.date()
     conf = fl.load_settings(hub)
+    digest = fl.rule_digest(conf)
     history = learning.load(hub, now) if conf["learning"] else []
     aggregates = {}
     contexts = {}
@@ -1046,9 +1055,6 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         extra = dict(resets.get(event_id, {}))
         complete = len(rows) == len(event["identities"]) and bool(rows[0].get("path"))
         version = pin(event, scanned)
-        verdict = verdicts.get(event_id)
-        if not (verdict and complete and verdict.get("pin") == version):
-            verdict = None   # 前の版への判定は要約にも置き場所にも使わない（次の判定まで規則の仮の並び）
         important = bool(complete and needs_me(event, rows, posts, me, today))
         authors = [post["author"] for _, post in posts]
         channel = channel_of(root, rows[0])
@@ -1057,6 +1063,11 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         rule = fl.prefilter(text=text, authors=authors, me=me, conf=conf, strong=important, channel=channel,
                             group_count=open_groups.get(group, 0) if event["status"] == OPEN else 0,
                             cc_only=cc_only(posts, me))
+        rule["incomplete"] = not complete
+        input_digest = sha(json.dumps([digest, version, rule], sort_keys=True))
+        verdict = verdicts.get(event_id)
+        if not (complete and verdict and verdict.get("pin") == version and verdict.get("input_digest") == input_digest):
+            verdict = None
         if not complete and rule["clear"] and rule["level"] <= 1:
             rule = dict(rule, level=2, clear=False, reason="会話が未完了のため判定待ち・" + rule["reason"])
         # feed_triage は確定（clear）したものを LLM に出さない。版が変われば次の同期で決め直す（LLM の台帳とは別）。
@@ -1065,16 +1076,21 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         if source not in aggregates:
             aggregates[source] = learning.aggregate(history, "triage", now, scope=source)
         auto = auto_level(rule, verdict, aggregates[source], feats)
-        tag = f'{rule["rule_id"]}@{rule["rule_version"]}'
-        decision = dict(auto, version=version, rule_id=rule["rule_id"], rule_version=rule["rule_version"],
+        display = auto if learning.APPLY_AUTOMATION else auto_level(rule, verdict)
+        tag = f'{rule["rule_id"]}@{rule["rule_version"]}-{digest}'
+        decision = dict(auto, version=version, input_digest=input_digest, rule_digest=digest,
+                        rule_reason=rule["reason"][:120], rule_id=rule["rule_id"], rule_version=rule["rule_version"],
                         clear=rule["clear"], scope=source, rule_level=rule["level"], features=feats)
         decision["reason"] = decision["reason"][:120]
         decision["decision_id"] = sha(json.dumps([event_id, decision], sort_keys=True))
         previous = event.get("triage_rule", {})
         event["triage_rule"] = decision
-        extra.update(triage_rule=tag, triage_audit_stratum=f"{tag}:{source}")
+        extra.update(triage_rule=tag, triage_audit_stratum=f"{tag}:{source}",
+                     triage_shadow_level=auto["level"], triage_shadow_reason=decision["reason"],
+                     triage_shadow_rule_id=tag, triage_shadow_score=auto["score"],
+                     triage_shadow_decision_id=decision["decision_id"])
         alert, fresh_alert = fixed_alert(event, note.fields, signals(rows, posts, me)) if complete else ("", False)
-        extra.update(triage_of(note.fields, auto, alert))
+        extra.update(triage_of(note.fields, display, alert))
         fixed = fl.level_of(note.fields.get("triage_fixed", ""))
         extra.update(triage_group=group, triage_group_count=open_groups.get(group, 0),
                      triage_group_7d=recent_groups.get(group, 0))
