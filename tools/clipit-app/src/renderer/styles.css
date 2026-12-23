@@ -318,6 +318,7 @@ pre { margin: .25rem 0; }
 #compare-body ins { background: color-mix(in srgb, var(--added) 40%, Canvas); }
 #settings span, #calc-context { color: var(--subtle); font-size: .9rem; }
 #settings .shortcut { width: 9rem; }
+#update-source { width: 15rem; max-width: 100%; }
 #shortcut-keys { margin-top: .4rem; }
 #calc-functions-button { anchor-name: --calc-functions-button; }
 #calc-functions { position-anchor: --calc-functions-button; position-area: bottom span-left; margin-top: .22rem; }

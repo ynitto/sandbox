@@ -150,7 +150,10 @@ function selectView(id, back = "history", focus = true) {
   document.body.dataset.view = id;
   placePanelControls();
   if (panel === "tools") scheduleTool(0);
-  if (id === "settings") void loadAutoLaunch();
+  if (id === "settings") {
+    void loadAutoLaunch();
+    void loadUpdate();
+  }
   byId("main").scrollTop = 0;
   updatePanelSize();
   if (focus) {
@@ -291,6 +294,61 @@ byId("auto-launch").onchange = perform(async () => {
   } catch (error) {
     // The box goes back to the registered state; perform shows the reason.
     await loadAutoLaunch();
+    throw error;
+  }
+});
+
+// Updates from a shared folder. The check runs in the main process; installing waits for the button.
+function updateNote(update) {
+  if (update.installing) return "インストーラーを準備しています…";
+  if (update.checking) return "確認しています…";
+  if (update.error) return update.error;
+  if (!update.source) return `ClipIt ${update.version}`;
+  if (update.available) {
+    return `ClipIt ${update.version} → ${update.available}` + (update.canInstall ? "（ClipIt は一度終了して再起動します）" : `（${update.reason}）`);
+  }
+  if (!update.lastCheckAt) return `ClipIt ${update.version}`;
+  const at = new Date(update.lastCheckAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `ClipIt ${update.version} は最新です（${at} に確認）`;
+}
+function showUpdate(update) {
+  const field = byId("update-source");
+  if (document.activeElement !== field) field.value = update.source;
+  byId("update-check").disabled = update.checking || update.installing;
+  const install = byId("update-install");
+  install.hidden = !(update.available && update.canInstall);
+  install.disabled = update.installing;
+  install.textContent = `${update.available} に更新して再起動`;
+  byId("update-note").textContent = updateNote(update);
+  if (update.available || update.error) byId("update-settings").open = true;
+}
+async function loadUpdate() {
+  try {
+    showUpdate(await request(api.getUpdate()));
+  } catch (error) {
+    byId("update-note").textContent = error.message;
+  }
+}
+api.onUpdateChanged((update) => {
+  if (activeView === "settings") showUpdate(update);
+});
+byId("update-source").onchange = perform(async () => {
+  const update = await request(api.saveUpdateSource(byId("update-source").value));
+  showUpdate(update);
+  status(update.source ? "更新元を保存しました。" : "更新の確認をやめました。");
+});
+byId("update-check").onclick = perform(async () => {
+  const update = await request(api.checkUpdate());
+  showUpdate(update);
+  status(update.available ? `新しい版 ${update.available} があります。` : "最新です。");
+});
+byId("update-install").onclick = perform(async () => {
+  byId("update-install").disabled = true;
+  try {
+    const version = await request(api.installUpdate());
+    status(`${version} に更新します。ClipIt は一度終了して再起動します。`);
+  } catch (error) {
+    byId("update-install").disabled = false;
     throw error;
   }
 });

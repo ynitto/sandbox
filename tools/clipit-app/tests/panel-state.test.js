@@ -98,7 +98,7 @@ for (const available of [true, false]) {
       "./store": { Store: TestStore },
       electron: {
         app: {
-          setName() {}, on() {}, quit() {}, getPath: () => dir,
+          setName() {}, on() {}, quit() {}, getPath: () => dir, getVersion: () => "0.0.0",
           getAppPath: () => dir, whenReady: () => ready, requestSingleInstanceLock: () => true,
         },
         BrowserWindow: class extends EventEmitter {

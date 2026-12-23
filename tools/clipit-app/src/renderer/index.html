@@ -272,6 +272,15 @@
         <label><input id="auto-launch" type="checkbox"> PC起動時に起動する</label>
         <span id="auto-launch-note" hidden></span>
       </div>
+      <details id="update-settings">
+        <summary>更新</summary>
+        <div class="row">
+          <label>更新元 <input id="update-source" placeholder="\\server\share\clipit" autocomplete="off" spellcheck="false" title="新しい版のインストーラーを置く共有フォルダ。空欄なら確認しません"></label>
+          <button type="button" id="update-check">今すぐ確認</button>
+          <button type="button" id="update-install" class="primary" hidden>更新して再起動</button>
+        </div>
+        <div class="row"><span id="update-note"></span></div>
+      </details>
       <details id="shortcut-settings">
         <summary>ショートカット</summary>
         <div id="shortcut-keys" class="row" role="group" aria-label="ショートカット">
