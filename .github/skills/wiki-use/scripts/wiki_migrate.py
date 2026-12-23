@@ -14,6 +14,68 @@ from wiki_utils import (WIKI_KINDS, load_config, page_dirs, resolve_wiki_root, s
                         store_call, store_mode)
 
 
+
+# A code example can spell an old wiki link literally. Rewrite only prose;
+# fenced blocks and inline code spans retain their original text.
+_LINK = re.compile(r"\[\[([^\]#|]+?)(#[^\]]*|\\?\|[^\]]*|)\]\]")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)")
+_TICKS = re.compile(r"`+")
+
+
+def inline_code_spans(text: str):
+    """Matched equal-length backtick runs; an escaped opener is literal."""
+    runs = list(_TICKS.finditer(text))
+    next_of_length, closing = {}, {}
+    for index in range(len(runs) - 1, -1, -1):
+        length = len(runs[index][0])
+        if length in next_of_length:
+            closing[index] = next_of_length[length]
+        next_of_length[length] = index
+    index = 0
+    while index < len(runs):
+        start = runs[index].start()
+        preceding = start
+        while preceding and text[preceding - 1] == "\\":
+            preceding -= 1
+        if (start - preceding) % 2 == 0 and index in closing:
+            index = closing[index]
+            yield start, runs[index].end()
+        index += 1
+
+
+def rewrite_links(body: str, replace) -> str:
+    def prose(text):
+        parts = []
+        # Code spans may cross a soft line break, but not a paragraph break.
+        for paragraph in re.split(r"(\r?\n[ \t]*\r?\n)", text):
+            pos = 0
+            for start, end in inline_code_spans(paragraph):
+                parts.append(_LINK.sub(replace, paragraph[pos:start]))
+                parts.append(paragraph[start:end])
+                pos = end
+            parts.append(_LINK.sub(replace, paragraph[pos:]))
+        return "".join(parts)
+
+    output, pending = [], []
+    fence = None
+    for line in body.splitlines(keepends=True):
+        marker = _FENCE.match(line)
+        if fence is not None:
+            output.append(line)
+            if (marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence)
+                    and not marker[2].strip()):
+                fence = None
+        elif marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            output.append(prose("".join(pending)))
+            pending.clear()
+            output.append(line)
+            fence = marker[1]
+        else:
+            pending.append(line)
+    output.append(prose("".join(pending)))
+    return "".join(output)
+
+
 def copy_pages(source: Path, staging: Path) -> dict:
     """変換した本文とメタ情報を保持し、旧ファイル名のリンクを移し替える。"""
     expected = {kind: {} for kind in WIKI_KINDS.values()}
@@ -49,7 +111,7 @@ def copy_pages(source: Path, staging: Path) -> dict:
             path = staging / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             # 表の中の区切り \| は題に含めず、そのまま残す。
-            body = re.sub(r"\[\[([^\]#|]+?)(#[^\]]*|\\?\|[^\]]*|)\]\]", migrate_link, body)
+            body = rewrite_links(body, migrate_link)
             path.write_text(render_note(meta, body), encoding="utf-8")
             paths[relative] = (meta, body)
     return expected
