@@ -39,7 +39,7 @@ test("panel IPC opens a private centered text window, leaves the source alone, a
   const registeredKeys = new Map();
   const app = Object.assign(new EventEmitter(), {
     setName() {}, requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(),
-    getPath: () => directory, getAppPath: () => directory, quit() {},
+    getPath: () => directory, getAppPath: () => directory, getVersion: () => "0.0.0", quit() {},
   });
   const workArea = { x: -800, y: 40, width: 1800, height: 980 };
   const screen = Object.assign(new EventEmitter(), {
