@@ -23,30 +23,31 @@ PERSON = "#ffffff"
 EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
-W, H = 2220, 1360
+W, H = 2220, 1460
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-23T07:53:00+09:00'
+MODIFIED = '2026-12-24T09:00:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
- 'local': ('ローカルPC', (25, 75, 1760, 1258), '#f7fbf8', '#7ac79a'),
- 'connectors': ('ローカルPC（連携）', (1810, 368, 380, 965), '#f7fbf8', '#7ac79a'),
+ 'local': ('ローカルPC', (25, 75, 1760, 1358), '#f7fbf8', '#7ac79a'),
+ 'connectors': ('ローカルPC（連携）', (1810, 368, 380, 1065), '#f7fbf8', '#7ac79a'),
  'vault': ('Vault', (45, 392, 498, 399), '#fffaf2', '#cc9a5a'),
  'wiki': ('llm-wiki/', (56, 1085, 560, 110), STORAGE, '#cc7923'),
  'goalie': ('Goalie', (620, 230, 1090, 825), '#edf5ff', '#5384bf'),
- 'hub': ('ハブ', (1020, 1090, 740, 120), '#fffaf2', '#cc9a5a'),
+ 'hub': ('ハブ', (1020, 1090, 740, 285), '#fffaf2', '#cc9a5a'),
 }
 # MS365 とローカル連携の表示領域を分ける。
 GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki', 'goalie', 'hub')}
 
 BOX_SIZES = {
  'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
- 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (345, 46),
+ 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 46),
  'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
  'work': (160, 70), 'policy': (165, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
  'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
+ 'feed': (210, 75), 'feed-triage': (160, 66), 'feed-state': (160, 56), 'learning': (160, 56),
 }
 
 # id: (parent, 名前, 補足, x, y, kind)
@@ -80,6 +81,10 @@ BOXES = {
  'jobs': ('hub', '.copilot-jobs/', '', 1410, 1133, 'storage'),
  'session': ('connectors', 'Copilot 作業先', 'ハブ／各フォルダ', 1855, 1000, 'program'),
  'skills': ('connectors', 'スキル', 'ナレッジ・業務・補助', 1855, 1150, 'program'),
+ 'feed': ('vault', 'agent/feed/', '出来事ノート', 85, 680, 'storage'),
+ 'feed-triage': ('goalie', 'feed_triage', '中間だけ判定依頼', 975, 880, 'program'),
+ 'learning': ('hub', 'learning.jsonl', '学習台帳', 1195, 1200, 'storage'),
+ 'feed-state': ('hub', 'feed-events.json', '規則・層別監査', 1195, 1270, 'storage'),
 }
 
 # id, source, target, kind, label, points, label_pos, bidirectional
@@ -105,7 +110,7 @@ EDGES = [
  ('vault-proposal','vault-cmd','proposal','call','確認・採否',[(880,460),(1100,460)],(980,440),False),
  ('vault-request','vault-cmd','request','call','取り消し',[(880,498),(1015,498),(1015,717),(1100,717)],(1015,614),False),
  ('proposal-request','proposal','request','call','承認',[(1188,515),(1188,680)],(1188,592),False),
- ('request-job','request','job','file','許可時のみ',[(1275,721),(1430,721)],(1350,751),False),
+ ('request-job','request','job','file','許可時のみ',[(1275,721),(1430,721)],(1352,700),False),
  ('request-ledger','request','ledger','file','',[(1188,750),(1188,1133)],None,True),
  ('teams-automate','teams','automate','person','',[(2000,210),(2000,245)],None,True),
  ('automate-sync','automate','sync','file','同期',[(2135,315),(2135,416)],(2135,366),True),
@@ -116,11 +121,19 @@ EDGES = [
  ('copilot-session','copilot','session','call','',[(1950,937),(1950,1000)],None,False),
  ('session-skills','session','skills','call','',[(2000,1082),(2000,1150)],None,False),
  ('session-job','session','job','call','start / finish',[(2145,1025),(2165,1025),(2165,710),(1690,710)],(2095,766),False),
- ('skills-wiki','skills','wiki','file','ltm / wiki',[(2000,1232),(2000,1270),(300,1270),(300,1195)],(1040,1250),True),
+ ('skills-wiki','skills','wiki','file','ltm / wiki',[(2000,1232),(2000,1410),(300,1410),(300,1195)],(1040,1390),True),
  ('session-policy','session','policy','call','hook',[(1855,1040),(1760,1040),(1760,935),(1680,935)],(1790,985),False),
  ('policy-running','jobs','policy','file','実行中の依頼',[(1500,1133),(1500,1015),(1540,1015),(1540,945)],(1568,1015),False),
  ('policy-config-read','policy-file','policy','file','',[(1640,1133),(1640,945)],None,False),
  ('job-storage','job','jobs','file','',[(1435,764),(1435,1133)],None,True),
+ # フィード: 毎分の vault 段が出来事ノートと状態・学習台帳を書き、中間だけ batch の段が Copilot に判定を頼む。
+ ('app-feed','obsidian-app','feed','person','人 固定・採用・停止',[(85,300),(65,300),(65,717),(85,717)],(150,365),False),
+ ('vault-feed','vault-cmd','feed','file','ファイル 判定・監査',[(690,515),(690,535),(585,535),(585,655),(190,655),(190,680)],(400,655),True),
+ ('vault-feed-state','vault-cmd','feed-state','file','ファイル 規則・監査',[(850,515),(850,600),(935,600),(935,800),(1155,800),(1155,1065),(990,1065),(990,1298),(1195,1298)],(1092,1298),True),
+ ('vault-learning','vault-cmd','learning','file','ファイル 本人操作',[(870,515),(870,580),(955,580),(955,765),(1172,765),(1172,1080),(1030,1080),(1030,1228),(1195,1228)],(1105,1228),False),
+ ('job-learning','job','learning','file','ファイル 実行結果',[(1430,745),(1310,745),(1310,1100),(1385,1100),(1385,1228),(1355,1228)],(1310,950),False),
+ ('batch-triage','batch','feed-triage','call','',[(900,913),(975,913)],None,False),
+ ('triage-jobs','feed-triage','jobs','file','ファイル 判定依頼・結果',[(975,935),(945,935),(945,1345),(1480,1345),(1480,1179)],(1460,1345),True),
 ]
 
 img = Image.new("RGB", (W, H), "white")
