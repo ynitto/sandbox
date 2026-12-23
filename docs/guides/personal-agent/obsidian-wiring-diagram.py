@@ -11,126 +11,117 @@ from pathlib import Path
 
 OUTPUT_DIR = Path(__file__).resolve().parent
 
-W, H = 3150, 1450
 BOX_W, BOX_H = 320, 86
 REG = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
 BOLD = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
 PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
-AUTONOMOUS = {"dagu", "copilot"}
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-19T22:00:00+09:00"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ）。
 EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
-W, H = 3150, 1980
-AUTONOMOUS = {'copilot', 'dagu'}
-MODIFIED = '2026-12-21T23:00:00+09:00'
+W, H = 2220, 1360
+AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
+MODIFIED = '2026-12-23T07:53:00+09:00'
 
-GROUPS = {'ms365': ('MS365内', (560, 95, 2560, 150), '#eef6fc', '#7aa7c7'),
- 'local': ('ローカルPC', (30, 280, 3090, 1660), '#f7fbf8', '#7ac79a'),
- 'vault': ('Vault（今日-試作.md 以外は vault 段）', (50, 650, 460, 880), '#fffaf2', '#cc9a5a'),
- 'hub': ('ハブ .goalie/（設定・台帳・受け口・診断）', (760, 910, 1720, 260), '#fffaf2', '#cc9a5a')}
+GROUPS = {
+ 'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
+ 'local': ('ローカルPC', (25, 75, 1760, 1258), '#f7fbf8', '#7ac79a'),
+ 'connectors': ('ローカルPC（連携）', (1810, 368, 380, 965), '#f7fbf8', '#7ac79a'),
+ 'vault': ('Vault', (45, 392, 498, 399), '#fffaf2', '#cc9a5a'),
+ 'wiki': ('llm-wiki/', (56, 1085, 560, 110), STORAGE, '#cc7923'),
+ 'goalie': ('Goalie', (620, 230, 1090, 825), '#edf5ff', '#5384bf'),
+ 'hub': ('ハブ', (1020, 1090, 740, 120), '#fffaf2', '#cc9a5a'),
+}
+# MS365 とローカル連携の表示領域を分ける。
+GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki', 'goalie', 'hub')}
 
-BOX_SIZES = {'person': (420, 86),
- 'obsidian-app': (420, 86),
- 'dagu': (440, 100),
- 'today': (420, 100),
- 'ideas': (420, 100),
- 'requests': (420, 100),
- 'threads': (420, 100),
- 'feed': (420, 100),
- 'inbox': (420, 100),
- 'today-note': (420, 100),
- 'config': (400, 170),
- 'ledger': (400, 170),
- 'queue': (400, 170),
- 'log': (400, 170),
- 'vault-stage': (600, 110),
- 'hub-stages': (1060, 110),
- 'run': (640, 100)}
+BOX_SIZES = {
+ 'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
+ 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (345, 46),
+ 'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
+ 'work': (160, 70), 'policy': (165, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
+ 'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
+ 'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
+ 'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
+}
 
-# id: (parent, line1, line2, x, y, kind)
-BOXES = {'person': (None, '人', '読む・判定する・依頼や相談を書く', 70, 140, 'person'),
- 'teams': ('ms365', 'Teams', '通知・クイック承認', 2160, 140, 'program'),
- 'automate': ('ms365', 'Power Automate', '通知・承認の中継', 2700, 140, 'program'),
- 'obsidian-app': ('local', 'Obsidianアプリ', '人の画面（今日.md・一覧・ボタン）', 70, 340, 'program'),
- 'dagu': ('local', 'Dagu（DAG は 2 本）', 'agent-cycle 毎分: ① 受付 → ② goalie run\nagent-batch 毎分: goalie batch', 1250, 330, 'program'),
- 'today': ('vault', '今日.md', 'ホーム: 新着・判定待ち・動いている依頼', 70, 710, 'storage'),
- 'ideas': ('vault', 'ideas/ 提案ノート', '人: decision・decision_reason\ngoalie: status・decided_via・経過', 70, 825, 'storage'),
- 'requests': ('vault', 'requests/ 依頼ノート', '人: 依頼の本文・submit・followup\ngoalie: status・progress・結果・経過', 70, 940, 'storage'),
- 'threads': ('vault', 'threads/ スレッドノート', '人: ### 人 の発言・submit_seq\ngoalie: status・handled_seq・返信の追記', 70, 1055, 'storage'),
- 'feed': ('vault', 'feed/ フィードノート', 'goalie: 結果・通知・期限・出来事を作る\n人: seen・pinned・提案を作る・見送る', 70, 1170, 'storage'),
- 'inbox': ('vault', 'inbox/（<Vault>/inbox。intake の持ち物）', 'goalie intake: 共通形式で書く\ngoalie vault: 読んで出来事にする', 70, 1285, 'storage'),
- 'today-note': ('vault', '今日-試作.md（試作・実機未確認）', 'goalie today: 候補・依頼文・結果\n人: OK ボタン', 70, 1400, 'storage'),
- 'today-cmd': ('local', 'goalie today（試作・実機未確認）', '候補の表示・投稿の照合・承認と結果の記録\nウィザードで既定 ON・OFF に戻せる', 780, 1620, 'program'),
- 'today-ledger': ('local', '承認台帳 SQLite', '.goalie/today-pilot/\n承認した版・作業・結果', 780, 1810, 'storage'),
- 'config': ('hub', '設定（人とウィザードが書く）', 'config/goalie.json: run・取り込み・today・番\nobsidian.json・intake.json\npolicy.json・setup-state.json', 790, 970, 'storage'),
- 'ledger': ('hub', '台帳（goalie だけが書く）', 'state・仕事・採否台帳・提案キュー\nフィード・既読・取り込みの位置\n実行の記録（schedule・batch）', 1210, 970, 'storage'),
- 'queue': ('hub', '受け口', 'Vault の判定（vault-decisions）\n外からの通知（feed-inbox）', 1630, 970, 'storage'),
- 'log': ('hub', '診断（消しても動く）', 'フック・ツール指示\n状態の変更履歴', 2050, 970, 'storage'),
- 'change-watch': ('local', 'change-watch', 'Teamsの依頼を受け付ける', 2700, 670, 'program'),
- 'sync': ('local', '同期フォルダ（変えない）', 'inbox・outbox・proposal-inbox', 2700, 910, 'storage'),
- 'jobs': ('local', '.copilot-jobs 受け箱（変えない）', '依頼・結果・振り先索引', 2700, 1110, 'storage'),
- 'kiro': ('local', 'Kiro CLI', '判断工程', 780, 1300, 'program'),
- 'job-next': ('local', 'goalie job', 'next・finish\n依頼取得・報告の記録', 2200, 1300, 'program'),
- 'copilot': ('local', 'github copilot', 'ハブの定期実行（15分CRON）\njob next・提案の下書き', 2700, 1300, 'program'),
- 'intake': ('local', 'goalie intake', 'アダプタで変換 → 原文の保管\n印付けはフィードを切ったときだけ', 1210, 1480, 'program'),
- 'batch': ('local', 'goalie batch（agent-batch）', '番を決めて 1 回 1 件・前景で\n取り込み・today・harvest など', 1630, 1300, 'program'),
- 'harvest': ('local', 'goalie harvest', '目標ごと・候補を ledger へ', 1630, 1480, 'program'),
- 'wiki': ('local', 'llm-wiki/sources/', 'Teams・メールの原文\n許可したチャンネルだけ', 1630, 1650, 'storage'),
- 'session': ('local', 'github copilot', 'フォルダ作業', 2700, 1480, 'program'),
- 'raw': ('local', 'Teams・メールの生データ', 'goalie の外（読むだけ）', 1210, 1650, 'storage'),
- 'run': ('local', 'goalie run（起動係・薄い。段の中身は知らない）', '段の表で番の段を呼ぶ: vault import → ハブの段 → vault export\n取り込みと harvest は待たない（agent-batch）', 1150, 520, 'program'),
- 'vault-stage': ('local', 'goalie vault（今日-試作.md 以外のノートを書く）', 'import: 人の欄・判定・依頼・相談を読む\nexport: 台帳の状態をノートへ（提案・フィード・結果・返信）', 780, 710, 'program'),
- 'hub-stages': ('local', 'ハブの段（Vault には書かない）', 'proposals: 採否の正本・Teams との出し入れ\ncycle: 承認済みを仕事に・巡回\u3000jobs: 受け箱・振り先・結果の回収・滞留', 1420, 710, 'program')}
+# id: (parent, 名前, 補足, x, y, kind)
+BOXES = {
+ 'person': ('local', '本人', '', 85, 125, 'person'),
+ 'obsidian-app': ('local', 'Obsidian', '', 85, 254, 'program'),
+ 'today': ('vault', 'agent/today.md', '候補・承認・結果', 85, 445, 'storage'),
+ 'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
+ 'inbox': ('vault', 'inbox/', '情報インテーク', 314, 680, 'storage'),
+ 'raw': ('local', 'Teams・メール等の原文', '新着・過去資料', 314, 900, 'storage'),
+ 'wiki-public': ('wiki', 'public', '', 85, 1130, 'storage'),
+ 'wiki-private': ('wiki', 'private', '', 350, 1130, 'storage'),
+ 'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
+ 'dagu-batch': ('local', 'Dagu: agent-batch', '', 650, 1105, 'program'),
+ 'run': ('goalie', 'run', '', 1075, 284, 'program'),
+ 'batch': ('goalie', 'batch', '', 670, 890, 'program'),
+ 'vault-cmd': ('goalie', 'vault', '', 670, 445, 'program'),
+ 'proposal': ('goalie', 'proposal', '', 1100, 445, 'program'),
+ 'request': ('goalie', 'request', '', 1100, 680, 'program'),
+ 'work': ('goalie', 'work', '', 1460, 289, 'program'),
+ 'intake': ('goalie', 'intake', '', 670, 680, 'program'),
+ 'job': ('goalie', 'job', '', 1430, 670, 'program'),
+ 'policy': ('goalie', 'policy', '権限・作法', 1515, 875, 'program'),
+ 'ledger': ('hub', '.goalie/', '', 1050, 1133, 'storage'),
+ 'teams': ('ms365', 'Teams', '', 1855, 140, 'program'),
+ 'automate': ('ms365', 'Power Automate', '', 1855, 245, 'program'),
+ 'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
+ 'change-watch': ('connectors', 'change-watch', '', 1855, 527, 'program'),
+ 'copilot': ('connectors', 'Copilot 定期実行', '受付・振り分け', 1855, 855, 'program'),
+ 'policy-file': ('hub', 'policy.json', '権限・実行方針', 1565, 1133, 'storage'),
+ 'jobs': ('hub', '.copilot-jobs/', '', 1410, 1133, 'storage'),
+ 'session': ('connectors', 'Copilot 作業先', 'ハブ／各フォルダ', 1855, 1000, 'program'),
+ 'skills': ('connectors', 'スキル', 'ナレッジ・業務・補助', 1855, 1150, 'program'),
+}
 
 # id, source, target, kind, label, points, label_pos, bidirectional
-EDGES = [('p-app', 'person', 'obsidian-app', 'person', '人: 見る・判定・書く', [(280, 226), (280, 340)], (280, 252), False),
- ('p-vault', 'obsidian-app', 'vault', 'person', '人: 人の欄を書いて保存', [(380, 426), (380, 650)], (380, 463), True),
- ('d-cw', 'dagu', 'change-watch', 'call', '呼ぶ（毎分・先に受付）', [(1690, 373), (2860, 373), (2860, 670)], (2300, 373), False),
- ('t-vault', 'vault-stage', 'vault', 'file', 'ファイル: 人の欄と\ninbox を読む／\ngoalieの欄と追記だけ', [(780, 765), (510, 765)], (645, 765), True),
- ('t-config', 'config', 'vault-stage', 'file', '読む', [(990, 970), (990, 820)], (990, 865), False),
- ('t-ledger', 'hub-stages', 'ledger', 'file', '読み書き', [(1520, 820), (1520, 970)], (1520, 865), True),
- ('t-queue', 'hub-stages', 'queue', 'file', '書く・読んで消す', [(1830, 820), (1830, 970)], (1830, 865), True),
- ('t-log', 'hub-stages', 'log', 'file', '書く', [(2250, 820), (2250, 970)], (2250, 865), False),
- ('t-kiro', 'vault-stage', 'kiro', 'call', '呼ぶ: 高速レーン\n（短い相談だけ）', [(780, 800), (620, 800), (620, 1343), (780, 1343)], (620, 1210), True),
- ('t-sync', 'hub-stages', 'sync', 'file', 'ファイル: 結果・提案・\n採否・通知JSON', [(2480, 780), (2600, 780), (2600, 950), (2700, 950)], (2600, 860), True),
- ('t-jobs',
-  'hub-stages',
-  'jobs',
-  'file',
-  'ファイル: 依頼・相談・\n提案依頼の登録／\n結果の回収',
-  [(2440, 820), (2440, 880), (2560, 880), (2560, 1153), (2700, 1153)],
-  (2577, 1050),
-  True),
- ('raw-intake', 'raw', 'intake', 'file', 'ファイル: 読むだけ', [(1370, 1650), (1370, 1566)], (1370, 1608), False),
- ('i-inbox', 'intake', 'inbox', 'file', 'ファイル: 共通形式で inbox へ書く', [(1210, 1523), (560, 1523), (560, 1335), (510, 1335)], (880, 1523), False),
- ('i-wiki', 'intake', 'wiki', 'file', '', [(1530, 1545), (1580, 1545), (1580, 1693), (1630, 1693)], None, False),
- ('b-ledger', 'batch', 'ledger', 'file', 'ファイル: 番と\n実行の記録', [(1700, 1300), (1700, 1200), (1560, 1200), (1560, 1140)], (1700, 1225), True),
- ('b-intake', 'batch', 'intake', 'call', '', [(1680, 1386), (1680, 1445), (1500, 1445), (1500, 1480)], None, False),
- ('b-harvest', 'batch', 'harvest', 'call', '呼ぶ', [(1790, 1386), (1790, 1480)], (1790, 1433), False),
- ('i-ledger', 'intake', 'ledger', 'file', 'ファイル: 取り込み位置\n写しの履歴', [(1450, 1480), (1450, 1140)], (1450, 1405), True),
- ('sync-cw', 'sync', 'change-watch', 'file', 'ファイル:\n依頼JSON', [(2940, 910), (2940, 756)], (2940, 833), False),
- ('cw-jobs', 'change-watch', 'jobs', 'call', '呼ぶ: job run\n（依頼を登録）', [(3020, 713), (3060, 713), (3060, 1153), (3020, 1153)], (3060, 1050), False),
- ('teams-pa', 'teams', 'automate', 'person', '人: Teamsで見る\nクイック承認', [(2480, 183), (2700, 183)], (2590, 183), True),
- ('pa-sync', 'automate', 'sync', 'file', '同期:\nSharePoint経由', [(3020, 183), (3110, 183), (3110, 950), (3020, 950)], (3075, 440), True),
- ('next-jobs', 'job-next', 'jobs', 'file', 'ファイル: 依頼を取得\n報告を記録', [(2360, 1300), (2360, 1250), (2780, 1250), (2780, 1196)], (2560, 1250), True),
- ('cp-next', 'copilot', 'job-next', 'call', '呼ぶ: job next\n（15分）', [(2700, 1343), (2520, 1343)], (2610, 1343), False),
- ('cp-session', 'copilot', 'session', 'call', '呼ぶ: 起動', [(2860, 1386), (2860, 1480)], (2860, 1433), False),
- ('session-finish', 'session', 'job-next', 'call', '呼ぶ: job finishで報告\n（Vaultには書かない）', [(2700, 1523), (2320, 1523), (2320, 1386)], (2520, 1523), False),
- ('d-run', 'dagu', 'run', 'call', '呼ぶ（毎分）', [(1470, 430), (1470, 520)], (1470, 475), False),
- ('r-vault', 'run', 'vault-stage', 'call', '呼ぶ: import・export', [(1250, 620), (1250, 710)], (1250, 665), False),
- ('r-hub', 'run', 'hub-stages', 'call', '呼ぶ: ハブの段', [(1700, 620), (1700, 710)], (1700, 665), False),
- ('v-ledger', 'vault-stage', 'ledger', 'file', '読み書き', [(1300, 820), (1300, 970)], (1300, 865), True),
- ('b-today', 'batch', 'today-cmd', 'call', '呼ぶ（15 分ごと）', [(1630, 1343), (1150, 1343), (1150, 1663), (1100, 1663)], (1290, 1343), False),
- ('today-inbox', 'inbox', 'today-cmd', 'file', 'ファイル: 投稿を読む', [(490, 1370), (530, 1370), (530, 1690), (780, 1690)], (655, 1690), False),
- ('today-note-file', 'today-cmd', 'today-note', 'file', 'ファイル: 書く・\nOK を読む', [(780, 1650), (640, 1650), (640, 1450), (490, 1450)], (640, 1585), True),
- ('today-ledger-file', 'today-cmd', 'today-ledger', 'file', 'ファイル: 承認・結果を記録', [(940, 1706), (940, 1810)], (940, 1758), True),
- ('today-jobs', 'today-cmd', 'jobs', 'file', 'ファイル: 依頼を置く・結果を読む', [(1100, 1690), (1170, 1690), (1170, 1780), (3060, 1780), (3060, 1175), (3020, 1175)], (2200, 1780), True)]
+EDGES = [
+ ('human-app','person','obsidian-app','person','',[(255,197),(255,254)],None,False),
+ ('app-today','obsidian-app','today','person','',[(255,336),(255,445)],None,False),
+ ('today-vault','today','vault-cmd','file','確認・OK・結果',[(415,480),(670,480)],(544,464),True),
+ ('notes-vault','vault-cmd','notes','file','',[(670,501),(565,501),(565,590),(415,590)],None,True),
+ ('inbox-vault','inbox','vault-cmd','file','',[(509,702),(600,702),(600,550),(720,550),(720,515)],None,False),
+ ('intake-inbox','intake','inbox','file','共通形式',[(670,729),(509,729)],(589,752),False),
+ ('raw-intake','raw','intake','file','',[(534,934),(565,934),(565,809),(745,809),(745,756)],None,False),
+ ('intake-wiki','intake','wiki','file','',[(685,756),(685,782),(260,782),(260,1085)],None,False),
+ ('cycle-run','dagu-cycle','run','call','毎分',[(1190,199),(1190,284)],(1190,241),False),
+ ('cycle-cw','dagu-cycle','change-watch','call','受付',[(1325,157),(1768,157),(1768,550),(1855,550)],(1768,402),False),
+ ('batch-dagu','dagu-batch','batch','call','毎分',[(785,1105),(785,974)],(785,1038),False),
+ ('batch-intake','batch','intake','call','',[(785,890),(785,756)],None,False),
+ ('run-vault','run','vault-cmd','call','',[(1075,313),(772,313),(772,445)],None,False),
+ ('run-proposal','run','proposal','call','同期',[(1190,364),(1190,445)],(1190,401),False),
+ ('run-work','run','work','call','cycle',[(1305,308),(1460,308)],(1382,289),False),
+ ('run-job','run','job','call','振り先・結果',[(1270,284),(1270,265),(1660,265),(1660,670)],(1660,430),False),
+ ('work-job','work','job','call','run',[(1540,359),(1540,670)],(1540,525),False),
+ ('work-proposal','work','proposal','file','候補・採択',[(1460,340),(1410,340),(1410,480),(1275,480)],(1345,462),True),
+ ('vault-proposal','vault-cmd','proposal','call','確認・採否',[(880,460),(1100,460)],(980,440),False),
+ ('vault-request','vault-cmd','request','call','取り消し',[(880,498),(1015,498),(1015,717),(1100,717)],(1015,614),False),
+ ('proposal-request','proposal','request','call','承認',[(1188,515),(1188,680)],(1188,592),False),
+ ('request-job','request','job','file','許可時のみ',[(1275,721),(1430,721)],(1350,751),False),
+ ('request-ledger','request','ledger','file','',[(1188,750),(1188,1133)],None,True),
+ ('teams-automate','teams','automate','person','',[(2000,210),(2000,245)],None,True),
+ ('automate-sync','automate','sync','file','同期',[(2135,315),(2135,416)],(2135,366),True),
+ ('sync-cw','sync','change-watch','file','依頼 JSON',[(2000,488),(2000,527)],(2000,504),False),
+ ('cw-job','change-watch','job','call','run',[(2000,599),(2000,687),(1690,687)],(1814,667),False),
+ ('copilot-job','copilot','job','call','next / route / dispatched',[(2000,855),(2000,732),(1690,732)],(1830,732),False),
+ ('copilot-policy','copilot','policy','call','hook',[(1855,910),(1680,910)],(1768,870),False),
+ ('copilot-session','copilot','session','call','',[(1950,937),(1950,1000)],None,False),
+ ('session-skills','session','skills','call','',[(2000,1082),(2000,1150)],None,False),
+ ('session-job','session','job','call','start / finish',[(2145,1025),(2165,1025),(2165,710),(1690,710)],(2095,766),False),
+ ('skills-wiki','skills','wiki','file','ltm / wiki',[(2000,1232),(2000,1270),(300,1270),(300,1195)],(1040,1250),True),
+ ('session-policy','session','policy','call','hook',[(1855,1040),(1760,1040),(1760,935),(1680,935)],(1790,985),False),
+ ('policy-running','jobs','policy','file','実行中の依頼',[(1500,1133),(1500,1015),(1540,1015),(1540,945)],(1568,1015),False),
+ ('policy-config-read','policy-file','policy','file','',[(1640,1133),(1640,945)],None,False),
+ ('job-storage','job','jobs','file','',[(1435,764),(1435,1133)],None,True),
+]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -218,18 +209,55 @@ def overlaps(a, b):
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def check_layout():
+    """各矢印は直交配置で、互いに交差・重複せず、他の箱を横切らない。"""
+    from itertools import combinations
+    box_rects = {bid: box_rect(bid) for bid in BOXES}
+    for (bid, rect), (other, other_rect) in combinations(box_rects.items(), 2):
+        assert not overlaps(rect, other_rect), f"箱が重なっています: {bid} と {other}"
+    segments = []
+    labels = {eid: label_rect(label, pos)[0] for eid, _, _, _, label, _, pos, _ in EDGES if label and pos}
+    for eid, source, target, _, _, points, _, _ in EDGES:
+        for a, b in zip(points, points[1:]):
+            assert a[0] == b[0] or a[1] == b[1], f"直交していない: {eid}"
+            segments.append((eid, a, b, points[0], points[-1]))
+            rect = (min(a[0], b[0])-1, min(a[1], b[1])-1, max(a[0], b[0])+1, max(a[1], b[1])+1)
+            for bid, box in box_rects.items():
+                assert bid in (source, target) or not overlaps(rect, box), f"矢印が箱を横切っています: {eid} と {bid}"
+            for other, label in labels.items():
+                assert other == eid or not overlaps(rect, label), f"矢印がラベルを横切っています: {eid} と {other}"
+    for (eid, a, b, first, last), (other, c, d, ofirst, olast) in combinations(segments, 2):
+        if eid == other:
+            continue
+        ha, hb = a[1] == b[1], c[1] == d[1]
+        if ha == hb:
+            axis = 0 if ha else 1
+            lo = max(min(a[axis], b[axis]), min(c[axis], d[axis]))
+            hi = min(max(a[axis], b[axis]), max(c[axis], d[axis]))
+            assert a[1-axis] != c[1-axis] or lo >= hi, f"矢印が重なっています: {eid} と {other}"
+        else:
+            if not ha:
+                a, b, c, d = c, d, a, b
+            x, y = c[0], a[1]
+            if min(a[0], b[0]) <= x <= max(a[0], b[0]) and min(c[1], d[1]) <= y <= max(c[1], d[1]):
+                assert (x,y) in (first,last) and (x,y) in (ofirst,olast), f"矢印が交差しています: {eid} と {other}"
+
+
+check_layout()
 text_center((W/2 - 400, 15, W/2 + 400, 80), TITLE, 34, True)
 for gid, (label, (x, y, w, h), fill, outline) in GROUPS.items():
     d.rounded_rectangle((x, y, x + w, y + h), radius=24, fill=fill, outline=outline, width=3)
-    d.text((x + 24, y + 12), label, font=font(25 if gid in ("vault", "hub") else 27, True), fill="#333333")
+    d.text((x + 24, y + 12), label, font=font(25 if gid in ("vault", "wiki", "hub") else 27, True), fill="#333333")
 
 box_font = {}
 for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     bw, bh = box_size(bid)
     fill = AUTONOMOUS_FILL if bid in AUTONOMOUS else {"program": PROGRAM, "storage": STORAGE}.get(kind, PERSON)
+    if bid in {"wiki-public", "wiki-private"}:
+        fill = "#fffaf2"
     d.rounded_rectangle((x, y, x + bw, y + bh), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
-    lines = [line1] + line2.split("\n")
+    lines = [line1] + (line2.split("\n") if line2 else [])
     spacing = 7 if len(lines) == 2 else 3
     size = fit_size(lines, bw, bh, spacing=spacing)
     box_font[bid] = size
@@ -297,7 +325,7 @@ def group_origin(parent):
     return x, y
 
 
-GROUP_PARENT = {"ms365": None, "local": None, "vault": "local", "hub": "local"}
+GROUP_PARENT = {"ms365": None, "local": None, "connectors": None, "vault": "local", "wiki": "local", "hub": "local", "goalie": "local"}
 
 lines = [
     f'<mxfile host="app.diagrams.net" modified="{MODIFIED}" agent="Muse" version="24.0.0">',
@@ -328,9 +356,11 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
         style = f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize={font_size};spacing=7;"
     else:
         style = f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize={font_size};spacing=7;"
+    if bid in {"wiki-public", "wiki-private"}:
+        style = style.replace("fillColor=#fff0db", "fillColor=#fffaf2")
     if bid in AUTONOMOUS:
         style = style.replace("fillColor=#e5f0ff", "fillColor=#a9c8f5") + "strokeWidth=3;"
-    value = escape(f"<b>{line1}</b><br>{line2}".replace("\n", "<br>"))
+    value = escape((f"<b>{line1}</b>" + (f"<br>{line2}" if line2 else "")).replace("\n", "<br>"))
     lines += [
         f'        <mxCell id="{bid}" value="{value}" style="{style}" vertex="1" parent="{parent or 1}">',
         f'          <mxGeometry x="{x - ox}" y="{y - oy}" width="{bw}" height="{bh}" as="geometry" />',

@@ -9,7 +9,7 @@ Teams 親投稿 → Power Automate → SharePoint に依頼 JSON
 → statemachine-use → finish
 ```
 
-使うのは Goalie の下層 `goalie job`。旧 `copilot-app-jobs` や、目標管理の `goalie cycle`・`event`・`routines` はこの構成では不要です。
+使うのは Goalie の下層 `goalie job`。旧 `copilot-app-jobs` や、目標管理の `goalie work cycle`・`intake event`・`routines` はこの構成では不要です。
 
 ## 1. Teams → Power Automate → SharePoint
 

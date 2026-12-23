@@ -36,7 +36,7 @@ class D1Test(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.d = self.root / "estimate"
-        self.assertEqual(run("init", "--dir", str(self.d), "--name", "見積り")[0], 0)
+        self.assertEqual(run("goal", "init", "--dir", str(self.d), "--name", "見積り")[0], 0)
         self.script = self.root / "publish.py"
         self.script.write_text(
             "import sys\n"
@@ -71,12 +71,12 @@ class D1Test(unittest.TestCase):
         return [json.loads(p.read_text(encoding="utf-8"))["text"] for p in sorted((self.d / "inbox").iterdir())]
 
     def tick(self, at: float = T0) -> str:
-        code, out = run("tick", "--dir", str(self.d), "--now", str(at))
+        code, out = run("goal", "tick", "--dir", str(self.d), "--now", str(at))
         self.assertEqual(code, 0)
         return out
 
     def act(self, at: float = T0) -> str:
-        code, out = run("act", "--dir", str(self.d), "--now", str(at))
+        code, out = run("goal", "act", "--dir", str(self.d), "--now", str(at))
         self.assertEqual(code, 0)
         return Path(out).read_text(encoding="utf-8") if out else ""
 
@@ -87,7 +87,7 @@ class D1Test(unittest.TestCase):
     def reply(self, body: str, author: str = "me") -> str:
         change = json.dumps({"kind": "appeared", "key": "1", "record": {
             "id": 9, "body": body, "system": False, "author": {"username": author}}}, ensure_ascii=False)
-        code, out = run("event", "--root", str(self.root), "--change", change)
+        code, out = run("intake", "event", "--root", str(self.root), "--change", change)
         self.assertEqual(code, 0)
         return out
 
@@ -176,7 +176,7 @@ class D1Test(unittest.TestCase):
     def test_prompt_lists_commands_and_pending(self):
         self.propose({"kind": "act", "action": "run", "name": "publish", "input": "x", "why": "共有のため"})
         self.act()
-        run("event", "--dir", str(self.d), "--text", "続けて")
+        run("intake", "event", "--dir", str(self.d), "--text", "続けて")
         self.tick(T0 + 60)
         prompt = (self.d / ".goalie" / "prompt.md").read_text(encoding="utf-8")
         self.assertIn("publish: 下書きを共有に置く（利用者が承認してから動く", prompt)
@@ -234,7 +234,7 @@ class D1Test(unittest.TestCase):
         lock = self.d / ".goalie" / "lock"
         lock.write_text("", encoding="utf-8")
         with unittest.mock.patch.object(goalie, "LOCK_WAIT_SEC", 0.3):
-            code, _ = run("event", "--dir", str(self.d), "--text", "x")
+            code, _ = run("intake", "event", "--dir", str(self.d), "--text", "x")
         self.assertEqual(code, goalie.EXIT_BUSY)
         self.assertEqual(self.inbox(), [])
 
@@ -245,7 +245,7 @@ class D1Test(unittest.TestCase):
         import time
         old = time.time() - 3600
         os.utime(lock, (old, old))
-        code, _ = run("event", "--dir", str(self.d), "--text", "x")
+        code, _ = run("intake", "event", "--dir", str(self.d), "--text", "x")
         self.assertEqual(code, 0)
         self.assertFalse(lock.exists())
 

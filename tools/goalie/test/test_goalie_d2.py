@@ -32,7 +32,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.d = self.root / "estimate"
-        self.assertEqual(run("init", "--dir", str(self.d), "--name", "見積り")[0], 0)
+        self.assertEqual(run("goal", "init", "--dir", str(self.d), "--name", "見積り")[0], 0)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -46,12 +46,12 @@ class Base(unittest.TestCase):
         return json.loads((self.d / "state.json").read_text(encoding="utf-8"))
 
     def tick(self, at: float) -> str:
-        code, out = run("tick", "--dir", str(self.d), "--now", str(at))
+        code, out = run("goal", "tick", "--dir", str(self.d), "--now", str(at))
         self.assertEqual(code, 0)
         return out
 
     def act(self, at: float) -> str:
-        code, out = run("act", "--dir", str(self.d), "--now", str(at))
+        code, out = run("goal", "act", "--dir", str(self.d), "--now", str(at))
         self.assertEqual(code, 0)
         return Path(out).read_text(encoding="utf-8") if out else ""
 
@@ -88,12 +88,12 @@ class ProactiveTest(Base):
         self.assertEqual(self.tick(T0 + 3 * 3601 + 100), "")   # 1 日 2 回まで
 
     def test_recent_reply_delays(self):
-        run("event", "--dir", str(self.d), "--text", "続けて")
+        run("intake", "event", "--dir", str(self.d), "--text", "続けて")
         self.assertEqual(self.tick(T0 + 60), "wake: events")
         self.propose({"kind": "note", "body": "x"})
         self.act(T0 + 60)
         with mock.patch.object(goalie, "now_ts", return_value=T0 + 3000):
-            run("event", "--dir", str(self.d), "--text", "もう一つ")
+            run("intake", "event", "--dir", str(self.d), "--text", "もう一つ")
         state = self.state()
         state["last_event_ts"] = T0 + 3000
         with goalie.locked(self.d):
@@ -129,7 +129,7 @@ class HookTest(Base):
     def hook(self, name: str, args, cwd: "Path | None" = None) -> "str | None":
         payload = {"toolName": name, "toolArgs": json.dumps(args) if not isinstance(args, str) else args,
                    "cwd": str(cwd or self.d)}
-        code, out = run("hook", stdin=json.dumps(payload))
+        code, out = run("policy", "hook", stdin=json.dumps(payload))
         self.assertEqual(code, 0)
         if not out:
             return None
@@ -228,7 +228,7 @@ class HookTest(Base):
     def test_snake_case_payload_and_log(self):
         payload = {"tool_name": "bash", "tool_input": {"command": "curl x"}, "cwd": str(self.d / "drafts")}
         (self.d / "drafts").mkdir()
-        code, out = run("hook", stdin=json.dumps(payload))
+        code, out = run("policy", "hook", stdin=json.dumps(payload))
         self.assertIn("deny", out)
         log = [json.loads(x) for x in (self.d / ".goalie" / "hook.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual([(row["tool"], row["decision"]) for row in log[-2:]],
@@ -239,7 +239,7 @@ class HookTest(Base):
             self.assertIn("判定に失敗", self.hook("view", {"path": "goal.md"}))
 
     def test_hooks_files(self):
-        code, out = run("hooks", "--dir", str(self.d), "--python", "C:/Python/python.exe")
+        code, out = run("system", "hooks", "--dir", str(self.d), "--python", "C:/Python/python.exe")
         self.assertEqual(code, 0)
         data = json.loads((self.d / ".github" / "hooks" / "goalie.json").read_text(encoding="utf-8"))
         entry = data["hooks"]["preToolUse"][0]
@@ -247,7 +247,7 @@ class HookTest(Base):
         self.assertTrue(entry["powershell"].startswith("& 'C:/Python/python.exe' "))
         self.assertTrue(entry["powershell"].endswith(" hook"))
         plugin = self.root / "plugin"
-        self.assertEqual(run("hooks", "--plugin", str(plugin))[0], 0)
+        self.assertEqual(run("system", "hooks", "--plugin", str(plugin))[0], 0)
         self.assertTrue((plugin / "plugins" / "goalie" / "hooks.json").is_file())
         market = json.loads((plugin / ".github" / "plugin" / "marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual(market["plugins"][0]["source"], "./plugins/goalie")

@@ -12,6 +12,8 @@ import unittest
 
 
 GOALIE = Path(__file__).resolve().parents[1] / "goalie.py"
+sys.path.insert(0, str(GOALIE.parent))
+import runner
 MOCK_KIRO = """
 import json
 from pathlib import Path
@@ -94,16 +96,23 @@ class EngineSwitchTest(unittest.TestCase):
     def result(self, job):
         return (self.box / "results" / f"{job}.md").read_text(encoding="utf-8")
 
+    def copilot_complete(self, job):
+        meta = runner.job_meta(self.box, "running", job)
+        self.cli("dispatched", "--id", job)
+        if meta.get("hub_worker"):
+            self.cli("start", "--id", job)
+        self.cli("finish", "--id", job, "--status", "ok")
+
     def fallback(self, job, reason):
         self.assertIn(job, self.cli("next"))
-        self.cli("done", "--id", job, "--status", "ok")
+        self.copilot_complete(job)
         self.assertIn("選択 kiro / 実行 copilot", self.result(job))
         self.assertIn(reason, self.result(job))
 
     def test_legacy_without_config(self):
         job = self.submit(stage=None)
         self.assertIn(job, self.cli("next"))
-        self.cli("done", "--id", job, "--status", "ok")
+        self.copilot_complete(job)
         self.assertNotIn("実行先", self.result(job))
         self.assertFalse(self.calls.exists())
 
@@ -111,7 +120,7 @@ class EngineSwitchTest(unittest.TestCase):
         self.configure(force=True)
         job = self.submit(approved=False)
         self.assertIn(job, self.cli("next"))
-        self.cli("done", "--id", job, "--status", "ok")
+        self.copilot_complete(job)
         self.assertIn("force_copilot", self.result(job))
         self.assertFalse(self.calls.exists())
 
@@ -159,7 +168,7 @@ class EngineSwitchTest(unittest.TestCase):
         self.assertIn(ready, self.cli("next"))
         self.assertIn("approval_pending", self.cli("status", "--format", "json"))
         self.assertTrue((self.box / "pending" / f"{held}.md").exists())
-        self.cli("done", "--id", ready, "--status", "ok")
+        self.copilot_complete(ready)
         self.assertIn("engine_config_invalid", self.result(ready))
         self.assertFalse(self.calls.exists())
 
@@ -173,7 +182,7 @@ class EngineSwitchTest(unittest.TestCase):
         self.configure("route")
         job = self.submit("--to", "auto", stage="route_ambiguous")
         self.assertIn("private handoff", self.cli("next"))
-        self.cli("done", "--id", job, "--status", "ok")
+        self.copilot_complete(job)
         self.assertIn("route_ambiguous: 選択 kiro / 実行 kiro", self.result(job))
         self.assertIn("routine_execution: 選択 copilot / 実行 copilot", self.result(job))
 
@@ -190,7 +199,7 @@ class EngineSwitchTest(unittest.TestCase):
         self.assertNotIn("approval_pending", self.cli("status", "--format", "json"))
         self.assertIn(job, self.cli("next"))
         self.assertIn("private handoff", self.cli("route", "--id", job, "--to", "docs"))
-        self.cli("done", "--id", job, "--status", "ok")
+        self.copilot_complete(job)
         self.assertNotIn("実行先", self.result(job))
         self.assertFalse(self.calls.exists())
 
@@ -207,7 +216,7 @@ class EngineSwitchTest(unittest.TestCase):
         self.assertIn(job, next_job)
         self.assertIn("private handoff", next_job)
         self.assertEqual(self.calls.read_text(), "usage\nchat\nusage\n")
-        self.cli("done", "--id", job, "--status", "ok")
+        self.copilot_complete(job)
         self.assertIn("route_ambiguous: 選択 kiro / 実行 kiro", self.result(job))
 
     def test_recovered_kiro_attempt_retries_and_keeps_previous_charge(self):

@@ -20,7 +20,7 @@ def parse(argv) -> setup_wizard.Options:
     for flag in ("--check", "--yes", "--test-request"):
         parser.add_argument(flag, action="store_true")
     parser.add_argument("--stay", type=int)
-    for flag in ("--root", "--intake-me", "--intake-allow"):
+    for flag in ("--root", "--intake-me", "--intake-allow", "--archive-shared", "--archive-sources"):
         parser.add_argument(flag, action="append")
     for flag in ("--restore", "--obsidian-vault", "--obsidian-wiki-dir", "--root-dir", "--hub", "--sync-dir",
                  "--artifact-dir", "--dagu-dir", "--intake-dir", "--teams-raw", "--mail-raw"):

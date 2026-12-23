@@ -26,6 +26,25 @@ import runner  # noqa: E402
 import wizard_options  # noqa: E402
 
 
+class PersonaReaderUpgradeTest(unittest.TestCase):
+    def test_upgrade_only_known_legacy_reader(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as root:
+            old = Path(root) / "old.py"
+            new = Path(root) / "new.py"
+            old.write_bytes(b"shipped\r\n")
+            new.write_bytes(b"shipped --read-only\n")
+            fingerprint = hashlib.sha256(b"shipped\n").hexdigest()
+            with patch.object(setup_wizard, "PERSONA_LEGACY_READER", fingerprint):
+                self.assertEqual(setup_wizard.upgrade_persona_reader(new, old, True), "未設定")
+                self.assertEqual(old.read_bytes(), b"shipped\r\n")
+                self.assertEqual(setup_wizard.upgrade_persona_reader(new, old, False), "更新済")
+                self.assertEqual(old.read_bytes(), new.read_bytes())
+                old.write_bytes(b"custom")
+                self.assertEqual(setup_wizard.upgrade_persona_reader(new, old, False), "要確認")
+                self.assertEqual(old.read_bytes(), b"custom")
+
+
 class SetupWizardTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -175,7 +194,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertTrue((root / "tools/goalie" / module).is_file())
         assets = root / "tools/goalie/setup_assets/obsidian-agent"
         for name in (
-            "ideas.base", "feed.base", "requests.base", "threads.base", "今日.md",
+            "ideas.base", "feed.base", "requests.base", "threads.base", "today.md",
             "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
         ):
             self.assertTrue((assets / name).is_file(), name)
@@ -297,21 +316,25 @@ class SetupWizardTests(unittest.TestCase):
         path, today = self.today_config()
         self.assertEqual(today, {
             "enabled": True, "private_hub": True, "sources": ["teams", "mail"], "link_hosts": [],
-            "prepare_candidates": True, "write_vault": True, "ui_approve": True})
-        self.assertIn("「今日」の試作を使います", output)
+            "prepare_candidates": True, "write_vault": True, "ui_approve": True, "copilot_dispatch": False})
+        self.assertIn("「今日」を使います", output)
         self.assertIn("today_pilot.enabled を false", output)
+        self.assertNotIn("既存フック ", output)
         # 取り込みと同じ取得元の投稿が、書いた設定のまま候補の材料になる。
         subprocess.run([sys.executable, "-B", str(WIZARD.with_name("intake.py")), "--dir", str(self.hub), "write",
                         "--subfolder", "mail/inbox", "--source", "mail", "--external-id", "m1",
                         "--title", "見積りの件", "--body-file", "-"],
                        input="返事をください\n", check=True, capture_output=True, encoding="utf-8")
-        command = [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "today", "--dir", str(self.hub)]
-        for action, state in (("prepare", "prepared"), ("write-note", "rendered")):
-            result = subprocess.run([*command, action], capture_output=True, encoding="utf-8",
-                                    env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["state"], state)
-        self.assertTrue((self.vault / "agent/今日-試作.md").is_file())
+        command = [sys.executable, "-B", str(WIZARD.with_name("goalie.py"))]
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        prepared = subprocess.run([*command, "proposal", "prepare", "--kind", "today", "--dir", str(self.hub)],
+                                  capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.assertEqual(json.loads(prepared.stdout)["state"], "prepared")
+        synced = subprocess.run([*command, "vault", "today-sync", "--dir", str(self.hub)],
+                                capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(synced.returncode, 0, synced.stderr)
+        self.assertTrue((self.vault / "agent/today.md").is_file())
 
     def test_today_pilot_switched_off_by_hand_stays_off_on_replay(self):
         self.invoke("--yes")
@@ -320,14 +343,14 @@ class SetupWizardTests(unittest.TestCase):
         path.write_text(edited, encoding="utf-8")
         output = self.invoke("--yes")
         self.assertEqual(path.read_text(encoding="utf-8"), edited)
-        self.assertIn("「今日」の試作は使いません", output)
+        self.assertIn("「今日」は使いません", output)
         self.assertFalse(path.with_name("goalie.json.new").exists())
         # ほかの設定が変わって書き直すときも OFF のまま。
         self.invoke("--yes", "--sync-dir", str(self.sync))
         path, today = self.today_config()
         self.assertFalse(today["enabled"])
         self.assertIn((self.sync / "outbox").as_posix(), path.read_text(encoding="utf-8"))
-        drift = subprocess.run([sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "drift", "--dir", str(self.hub)],
+        drift = subprocess.run([sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "system", "drift", "--dir", str(self.hub)],
                                capture_output=True, encoding="utf-8",
                                env={**os.environ, "PYTHONIOENCODING": "utf-8"}).stdout
         self.assertIn(f"一致 goalie の設定 ({path})", drift)
@@ -356,16 +379,24 @@ class SetupWizardTests(unittest.TestCase):
                 self.assertEqual(saved["today_pilot"], {**today, "link_hosts": ["teams.example"], "enabled": enabled})
 
     def test_confirm_screen_asks_today_pilot(self):
+        hook = self.hub / ".github/hooks/goalie.json"
+        hook.parent.mkdir(parents=True)
+        original_hook = '{"custom": true}\n'
+        hook.write_text(original_hook, encoding="utf-8")
         code, screen, _ = self.converse(["18", "2", "18", "0", ""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("18. 「今日」の試作: 使う", screen)
+        self.assertIn("18. 「今日」: 使う", screen)
+        self.assertIn(f'既存フック: {hook.as_posix()}', screen)
+        self.assertIn("新しい統合プラグインを有効にする前にこのファイルの Goalie フックの登録を外します", screen)
+        self.assertIn("実行を再開する前", screen)
+        self.assertEqual(hook.read_text(encoding="utf-8"), original_hook)
         self.assertIn("today_pilot.enabled を false", screen)
         self.assertIn("1 か 0 を入力してください", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
         # Enter だけの再実行では ON に戻らない。
         code, screen, _ = self.converse([""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("18. 「今日」の試作: 使わない（前回）", screen)
+        self.assertIn("18. 「今日」: 使わない（前回）", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
 
     def test_today_pilot_modules_are_installed_and_hand_edits_are_kept(self):
@@ -374,14 +405,14 @@ class SetupWizardTests(unittest.TestCase):
         hub_config = self.hub / ".goalie/config/goalie.json"
         config = json.loads(hub_config.read_text(encoding="utf-8"))
         self.assertFalse(config["today_pilot"]["enabled"])
-        for name in ("today_state.py", "today_candidates.py", "today_pilot.py"):
+        for name in ("today_state.py", "today_candidates.py", "today_pilot.py", "domain_cli.py", "today_view.py", "today_common.py"):
             self.assertEqual((dir_path / name).read_bytes(), (WIZARD.parent / name).read_bytes())
-        cmd = [sys.executable, str(dir_path / "goalie.py"), "today", "--dir", str(self.hub)]
+        cmd = [sys.executable, str(dir_path / "goalie.py"), "proposal"]
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         help_proc = subprocess.run(cmd + ["--help"], encoding="utf-8", capture_output=True, env=env)
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
-        self.assertIn("model-prompt", help_proc.stdout)
-        off = subprocess.run(cmd + ["prepare"], encoding="utf-8", capture_output=True, env=env)
+        self.assertIn("check-source", help_proc.stdout)
+        off = subprocess.run(cmd + ["prepare", "--kind", "today", "--dir", str(self.hub)], encoding="utf-8", capture_output=True, env=env)
         self.assertEqual(off.returncode, 2)
         self.assertIn("disabled", off.stderr)
         self.assertFalse((self.hub / ".goalie/today-pilot").exists())
@@ -594,10 +625,10 @@ class SetupWizardTests(unittest.TestCase):
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse(["19", "10", "5", "3", "7", "q"], libraries=[library],
+        code, screen, _ = self.converse([str(len(setup_wizard.ITEMS) + 1), "10", "5", "3", "7", "q"], libraries=[library],
                                         dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn("1 から 18 の番号", screen)
+        self.assertIn(f"1 から {len(setup_wizard.ITEMS)} の番号", screen)
         self.assertIn("1 か 0 を入力してください", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
@@ -1001,10 +1032,11 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_discipline_hooks_are_placed_in_quiet_mode_and_kept_on_replay(self):
         output = self.invoke("--yes")
-        state = self.home / ("AppData/Local/hookpack" if os.name == "nt" else ".local/state/hookpack")
-        install = self.root / "tools/hookpack"
-        for relative in setup_wizard.HOOKPACK_FILES:
-            self.assertEqual((install / relative).read_bytes(), (setup_wizard.HOOKPACK / relative).read_bytes())
+        state = self.home / ("AppData/Local/goalie" if os.name == "nt" else ".local/state/goalie")
+        install = self.root / "tools/goalie"
+        for relative in ("discipline.py", "setup_assets/discipline/discipline.rules.json", "setup_assets/discipline/discipline.pack.json"):
+            self.assertEqual((install / relative).read_bytes(), (setup_wizard.HERE / relative).read_bytes())
+        self.assertFalse((self.root / "tools/hookpack").exists())
         profile = json.loads((state / "profile.json").read_text(encoding="utf-8"))
         self.assertEqual(profile["packs"]["discipline"], {"enabled": True, "mode": "quiet"})
         self.assertEqual(profile["env"]["agent_home"], str(self.home / ".copilot"))
@@ -1014,8 +1046,8 @@ class SetupWizardTests(unittest.TestCase):
         hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))["hooks"]
         self.assertEqual(set(hooks), {"sessionStart", "preToolUse", "postToolUse"})
         command = hooks["preToolUse"][0]["bash"]
-        self.assertIn(str(install / "runtime/hook_dispatch.py"), command)
-        self.assertIn(f'pre --client copilot --state "{state}"', command)
+        self.assertIn(str(install / "goalie.py"), command)
+        self.assertIn(f"policy hook --event preToolUse --state '{state}'", command)
         self.assertTrue((state / "plugin-marketplace/.github/plugin/marketplace.json").is_file())
         self.assertIn("16. 作法フック（済）", self.report.read_text(encoding="utf-8"))
         self.assertIn("packs.discipline.mode を active", output)
@@ -1027,12 +1059,31 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("active", (state / "profile.json").read_text(encoding="utf-8"))
         # 置いたフックは、ウィザードが入れたナレッジ系スキルを使えるものとして注入する
         hook = subprocess.run(
-            [sys.executable, "-B", str(install / "runtime/hook_dispatch.py"), "start", "--state", str(state)],
+            [sys.executable, "-B", str(install / "goalie.py"), "policy", "hook", "--event", "sessionStart", "--state", str(state)],
             input=json.dumps({"cwd": str(self.root)}), capture_output=True, encoding="utf-8", check=True,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         context = json.loads(hook.stdout)["additionalContext"]
         self.assertIn("ltm-use（obsidian）", context)
         self.assertIn("persona-use", context)
+
+    def test_discipline_update_reuses_legacy_profile_and_state(self):
+        legacy = self.home / ("AppData/Local/hookpack" if os.name == "nt" else ".local/state/hookpack")
+        legacy.mkdir(parents=True)
+        profile = legacy / "profile.json"
+        original = json.dumps({"packs": {"discipline": {"enabled": True, "mode": "active"}}})
+        profile.write_text(original, encoding="utf-8")
+        marks = legacy / "discipline/marks"
+        marks.mkdir(parents=True)
+        sentinel = marks / "old-record.txt"
+        sentinel.write_text("preserve", encoding="utf-8")
+        self.invoke("--yes")
+        self.assertEqual(profile.read_text(encoding="utf-8"), original)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserve")
+        targets = json.loads(self.targets.read_text(encoding="utf-8"))
+        self.assertEqual(targets["discipline"]["state_dir"], str(legacy))
+        plugin = legacy / "plugin-marketplace/plugins/goalie/hooks.json"
+        self.assertTrue(plugin.is_file())
+        self.assertIn("policy hook --event preToolUse", plugin.read_text(encoding="utf-8"))
 
     def test_preserves_existing_machine_store_setting(self):
         self.box.mkdir(parents=True)
@@ -1089,7 +1140,8 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--feed", "off")
         intake_root = self.root / "info-intake"
         self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(intake_root)})
-        self.assertEqual(list(intake_root.iterdir()), [])
+        self.assertEqual([p.name for p in intake_root.iterdir()], [".gitignore"])
+        self.assertIn("/*", (intake_root / ".gitignore").read_text(encoding="utf-8"))
         self.assertEqual([p.name for p in (self.root / "info-store").iterdir()], ["mail"])
         self.assertNotIn("info-intake", self.dag.read_text(encoding="utf-8"))
         raw = intake_root / "mail/example.md"
@@ -1123,7 +1175,7 @@ class SetupWizardTests(unittest.TestCase):
 
     def make_workspace_hub(self):
         subprocess.run(
-            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "init", "--dir", str(self.hub),
+            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "goal", "init", "--dir", str(self.hub),
              "--name", "hub", "--workspace"],
             check=True, capture_output=True,
         )
@@ -1138,7 +1190,8 @@ class SetupWizardTests(unittest.TestCase):
             wiki=wiki, channels=["teams/general", "teams/開発"]))
         self.assertEqual(config["intake"], {
             "teams": [(self.root / "raw").as_posix()], "me": ["山田 太郎", "@yamada"], "wiki": wiki.as_posix(),
-            "allow": ["teams/general", "teams/開発"], "source": ["teams", "mail"]})
+            "allow": ["teams/general", "teams/開発"], "source": ["teams", "mail"],
+            "archive_shared": ["teams:*"]})
         self.assertEqual(config["schedule"]["intake"], {"every_min": 5})
         self.assertEqual(config["run"]["ledger"], (hub / ".copilot-jobs/submitted.json").as_posix())
         # 目標形式でないハブでは、呼び名があっても印付けはしない。
@@ -1150,6 +1203,21 @@ class SetupWizardTests(unittest.TestCase):
         for invalid in ("${HOME}", "a\nb"):
             with self.subTest(name=invalid), self.assertRaises(ValueError):
                 setup_wizard.split_names(invalid)
+
+    def test_archive_routing_wizard_preserves_custom_sources_and_rules(self):
+        self.invoke("--archive-shared", "teams:teams/開発/*", "--archive-shared", "slack:slack/project",
+                    "--archive-sources", "teams", "--archive-sources", "slack", "--intake-allow", "slack/project")
+        config = self.hub / setup_wizard.GOALIE_CONFIG
+        settings = json.loads(config.read_text(encoding="utf-8"))["intake"]
+        self.assertEqual(settings["archive_shared"], ["teams:teams/開発/*", "slack:slack/project"])
+        self.assertEqual(settings["source"], ["teams", "slack"])
+        wiki = Path(settings["wiki"])
+        self.assertIn("/private/", (wiki / ".gitignore").read_text(encoding="utf-8"))
+        self.assertIn("/*", (wiki / "private/.gitignore").read_text(encoding="utf-8"))
+        self.invoke("--yes")
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["intake"]["archive_shared"],
+                         settings["archive_shared"])
+        self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["intake"]["source"], settings["source"])
 
     def test_intake_dags_are_opt_in(self):
         policy = self.make_workspace_hub()
@@ -1188,8 +1256,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(config["intake"], {
             "teams": [raw.as_posix()], "mail": [mail.as_posix()], "me": ["山田 太郎", "@yamada"],
             "wiki": (vault / "llm-wiki").as_posix(), "allow": ["teams/general", "mail/inbox"],
-            "source": ["teams", "mail"]})
-        for name in ("stages.py", "intake_mark.py", "intake_archive.py", "intake_adapters.py",
+            "source": ["teams", "mail"], "archive_shared": ["teams:*"]})
+        for name in ("stages.py", "intake_mark.py", "intake_archive.py", "intake_adapters.py", "intake_import.py",
                      "teams_adapter.py", "mail_adapter.py"):
             self.assertTrue((goalie / name).is_file(), name)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
@@ -1234,7 +1302,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(len(list((vault / "inbox/teams/開発/general").glob("*.md"))), 1)
         self.assertEqual(len(list((vault / "inbox/mail").rglob("*.md"))), 1)
         self.assertEqual(len(list((vault / "llm-wiki/sources/teams").rglob("*.md"))), 1)
-        self.assertGreaterEqual(len(list((vault / "llm-wiki/sources/mail").rglob("*.md"))), 1)
+        self.assertFalse(list((vault / "llm-wiki/sources/mail").rglob("*.md")))
+        self.assertGreaterEqual(len(list((vault / "llm-wiki/private/sources/mail").rglob("*.md"))), 1)
 
         # 再実行は前回の呼び名とチャンネルを使い、何も変えない。
         state = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
@@ -1245,7 +1314,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("Dagu 設定（済）", output)
         self.assertIn("情報インテーク（済）", output)
         drift = subprocess.run(
-            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "drift", "--dir", str(self.hub)],
+            [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "system", "drift", "--dir", str(self.hub)],
             capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"一致 goalie の設定 ({self.hub / setup_wizard.GOALIE_CONFIG})", drift)
 
@@ -1324,7 +1393,7 @@ class SetupWizardTests(unittest.TestCase):
                         "--subfolder", "teams/general", "--source", "teams", "--external-id", "m1",
                         "--title", "見積りの件", "--needs-reply", "--body-file", "-"],
                        input="返事をください\n", check=True, capture_output=True, encoding="utf-8")
-        subprocess.run([sys.executable, "-B", str(goalie), "obsidian", "--dir", str(self.hub), "--settle-sec", "0"],
+        subprocess.run([sys.executable, "-B", str(goalie), "vault", "sync", "--dir", str(self.hub), "--settle-sec", "0"],
                        check=True, capture_output=True, encoding="utf-8")
         notes = list((vault / "agent/feed").rglob("*出来事*.md"))
         self.assertEqual(len(notes), 1)
@@ -1336,7 +1405,7 @@ class SetupWizardTests(unittest.TestCase):
         config["feed"]["max_drafts_per_day"] = 3
         obsidian.write_text(json.dumps(config), encoding="utf-8")
         self.assertIn("情報インテーク（済）", self.invoke("--check", "--obsidian-vault", str(vault)))
-        drift = [sys.executable, "-B", str(goalie), "drift", "--dir", str(self.hub)]
+        drift = [sys.executable, "-B", str(goalie), "system", "drift", "--dir", str(self.hub)]
         self.assertNotIn("出来事のフィード", subprocess.run(drift, capture_output=True, encoding="utf-8").stdout)
 
         output = self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "off")
@@ -1349,7 +1418,7 @@ class SetupWizardTests(unittest.TestCase):
         output = subprocess.run(drift, capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"手編集 出来事のフィード ({obsidian})", output)
         archive = self.root / "settings.zip"
-        output = subprocess.run([sys.executable, "-B", str(goalie), "backup", "--dir", str(self.hub),
+        output = subprocess.run([sys.executable, "-B", str(goalie), "system", "backup", "--dir", str(self.hub),
                                  "--output", str(archive)], capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"控え Obsidian の接続設定 ({obsidian})", output)
 
@@ -1474,7 +1543,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn(f"書き込み先フォルダ {opened / 'llm-wiki'}", output)
         self.assertEqual(note.read_text(encoding="utf-8"), "original")
         self.assertFalse((first / "llm-wiki").exists())
-        self.assertEqual({p.name for p in (opened / "llm-wiki").iterdir()}, set(setup_wizard.WIKI_DIRS))
+        self.assertEqual({p.name for p in (opened / "llm-wiki").iterdir()}, set(setup_wizard.WIKI_DIRS) | {".gitignore", "private"})
         self.assertTrue((self.root / "knowledge/persona").is_dir())
         for agent in (".copilot", ".kiro"):
             agent_home = self.home / agent
@@ -1719,7 +1788,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse(run.call_args.args[0].read_only)
         self.assertIn("2. ファイルを変えずに確認する", screen)
         _, screen, run = self.start_with(["9", "2"])
-        self.assertIn("1 から 3 の番号", screen)
+        self.assertIn(f"1 から {len(setup_wizard.MODES)} の番号", screen)
         self.assertTrue(run.call_args.args[0].args.check)
         code, screen, run = self.start_with(["q"])
         self.assertEqual(code, 130)

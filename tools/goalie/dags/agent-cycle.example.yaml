@@ -132,8 +132,8 @@ steps:
         - "--"
         - "${CHANGE.key}"
     timeout_sec: 45
-  # ② 毎分の段。goalie run が vault import → proposals → cycle → jobs（振り先・結果の回収・滞留の点検）→
-  # vault export を固定の順で呼ぶ。取り込みや harvest は待たない（agent-batch が動かす）。
+  # ② 毎分の段。goalie run が vault import → proposal → work cycle → jobs（振り先・結果の回収・滞留の点検）→
+  # vault export → vault today-sync（有効時）を固定の順で呼ぶ。取り込みや harvest は待たない（agent-batch が動かす）。
   # 受付から独立して動かす（受付が失敗しても結果の回収と Vault の同期は止めない）。
   - name: run
     action: exec

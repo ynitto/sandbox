@@ -130,9 +130,11 @@ class BoxTest(unittest.TestCase):
         time.sleep(1.1)
         second = job.submit(self.box, "2 つ目", "b")
         self.assertEqual(job.claim_next(self.box), first)
-        self.assertEqual(job.claim_next(self.box), second)
         self.assertIsNone(job.claim_next(self.box))
         self.assertTrue((self.box / "running" / f"{first}.md").exists())
+        self.assertTrue(job.finish(self.box, first, "ok", "done"))
+        self.assertEqual(job.claim_next(self.box), second)
+        self.assertIsNone(job.claim_next(self.box))
 
     def test_claim_reoffers_a_job_left_running_by_a_dead_session(self):
         job_id = job.submit(self.box, "やって")
@@ -177,7 +179,7 @@ class BoxTest(unittest.TestCase):
             wait.assert_called_once_with(self.box, 100.75, 0.25, 2, 60)
             self.assertIn("--until 100.75 --chunk 0.25", text)
             self.assertIn("--stale 60", text)
-            self.assertIn("done --dir" if claimed else "next --dir", text)
+            self.assertIn("dispatched --dir" if claimed else "next --dir", text)
             self.assertEqual("まだ終わりではありません" in text, claimed is None)
 
     def test_automation_prompt_is_one_command_and_no_procedure(self):
@@ -222,7 +224,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("next --dir", out)
         self.assertRegex(out, r"--until \d+(?:\.\d+)? --chunk 0\.1(?:\s|$)")
 
-    def test_run_end_to_end_with_an_app_that_calls_next_and_done(self):
+    def test_run_end_to_end_with_scheduler_and_separate_worker(self):
         seen = []
 
         def app_cli(*argv: str) -> str:
@@ -238,7 +240,10 @@ class CliTest(unittest.TestCase):
                     seen.append(out)
                     job_id = out.split()[1]
                     (self.box / "tmp" / f"{job_id}.report.md").write_text("テストを 2 件足しました\n", encoding="utf-8")
-                    seen.append(app_cli("done", "--dir", str(self.work), "--id", job_id, "--status", "ok"))
+                    seen.append(app_cli("dispatched", "--dir", str(self.work), "--id", job_id))
+                    self.assertIn("WORKER_STARTED", app_cli("start", "--dir", str(self.work), "--id", job_id))
+                    seen.append(app_cli("finish", "--dir", str(self.work), "--id", job_id, "--status", "ok",
+                                        "--report-file", str(self.box / "tmp" / f"{job_id}.report.md")))
                     return
                 time.sleep(0.05)
 
@@ -250,9 +255,11 @@ class CliTest(unittest.TestCase):
         thread.join()
         self.assertEqual(code, job.EXIT_OK)
         self.assertEqual(out.strip(), "テストを 2 件足しました")
-        self.assertTrue(seen[0].rstrip().endswith("--- 依頼 ---\nテストを足して"))
-        self.assertIn("done --dir", seen[0])
-        self.assertEqual(seen[1], "なし\n")  # done は次の依頼も見る
+        self.assertTrue(seen[0].rstrip().endswith("--- 依頼 ---\nテストを足して\n--- ここまで ---"))
+        self.assertIn("dispatched --dir", seen[0])
+        self.assertIn("finish --dir", seen[0])
+        self.assertEqual(seen[1], "なし\n")  # dispatcher は作業終了を待たない
+        self.assertIn("このセッションはここで終わります", seen[2])
         self.assertEqual(list((self.box / "tmp").iterdir()), [])
 
     def test_done_rejects_an_unknown_id(self):

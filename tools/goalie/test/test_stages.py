@@ -54,7 +54,7 @@ class RunTests(unittest.TestCase):
                     ["run", "--dir", str(self.ws), "--outbox", str(self.outbox),
                      "--proposal-inbox", str(self.inbox), "--settle-sec", "0"]), goalie)
         self.assertEqual(code, 0, stderr.getvalue())
-        self.assertEqual(calls, ["vault import", "proposals import-decisions", "proposals export", "cycle --dir",
+        self.assertEqual(calls, ["vault import", "proposal import-decisions", "proposal export", "work cycle",
                                  "job route-sync", "job detect-stuck", "vault export"])
         data = json.loads((self.ws / stages.SCHEDULE).read_text(encoding="utf-8"))
         self.assertEqual(list(data["stages"]), ["vault-import", "proposals", "cycle", "jobs", "vault-export"])
@@ -66,7 +66,7 @@ class RunTests(unittest.TestCase):
         real = goalie.main
 
         def broken(argv):
-            if argv[:1] == ["cycle"]:
+            if argv[:2] == ["work", "cycle"]:
                 raise RuntimeError("壊れた")
             return real(argv)
 
@@ -106,7 +106,7 @@ class RunTests(unittest.TestCase):
         self.install()
         self.queue(status="pending")
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(goalie.main(["proposals", "export", "--dir", str(self.ws),
+            self.assertEqual(goalie.main(["proposal", "export", "--dir", str(self.ws),
                                           "--outbox", str(self.outbox)]), 0)
         self.assertEqual(list((self.base / "ideas").glob("*.md")), [])
 
@@ -189,7 +189,7 @@ class SlowStageTests(unittest.TestCase):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
         now = dt.datetime.now().astimezone()
         code, calls = self.batch(now)
-        self.assertEqual((code, calls), (0, [["harvest", "--dir", str(self.ws)]]))
+        self.assertEqual((code, calls), (0, [["intake", "harvest", "--dir", str(self.ws)]]))
         row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
         self.assertEqual((row["state"], row["failures"]), ("成功", 0))
         # 次の番まではすぐ終わる。番が来たらまた 1 件。

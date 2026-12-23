@@ -194,10 +194,14 @@ class JobScopeTest(unittest.TestCase):
             self.assertNotIn(secret, raw)
         self.assertEqual(json.loads(self.cli("export-results", *args))["skipped"], ["req"])
 
-    def test_goalie_run_next_and_done_use_separate_processes(self):
+    def test_goalie_run_next_dispatched_and_finish_use_separate_processes(self):
         job_id = self.cli("run", "--prompt", "依頼本文", "--no-wait", "--scoped", "--stale", "60",
                           goalie=True).strip()
         token = self.token_in(self.cli("next"))
-        self.cli("done", "--id", job_id, "--status", "ok", code=job.EXIT_USAGE)
-        self.cli("done", "--id", job_id, "--status", "ok", "--token", token)
+        self.cli("dispatched", "--id", job_id, code=job.EXIT_USAGE)
+        self.cli("dispatched", "--id", job_id, "--token", token)
+        self.cli("start", "--id", job_id, code=job.EXIT_USAGE)
+        self.cli("start", "--id", job_id, "--token", token)
+        self.cli("finish", "--id", job_id, "--status", "ok", code=job.EXIT_USAGE)
+        self.cli("finish", "--id", job_id, "--status", "ok", "--token", token)
         self.assertTrue((self.box / "results" / f"{job_id}.md").is_file())

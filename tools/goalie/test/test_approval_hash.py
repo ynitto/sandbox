@@ -78,7 +78,7 @@ class ApprovalHashTest(unittest.TestCase):
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(goalie.main(["approval-report", "--dir", str(self.folder)]), 0)
+            self.assertEqual(goalie.main(["policy", "report", "--dir", str(self.folder)]), 0)
         self.assertIn("文案ハッシュ不一致のため確認に回した返信: 1 件\n  branch: accept", out.getvalue())
 
     def test_changed_held_reply_with_removed_channel_records_hash_mismatch(self):

@@ -23,7 +23,7 @@ class PatternDiscoveryTests(unittest.TestCase):
     def cli(self, *args, code=0):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            self.assertEqual(goalie.main(["patterns", *args, "--dir", str(self.ws)]), code, err.getvalue())
+            self.assertEqual(goalie.main(["proposal", *args, "--kind", "pattern", "--dir", str(self.ws)]), code, err.getvalue())
         return out.getvalue()
 
     def add_judgment(self, decision="PDF の見積書を送る", *, kind="question"):

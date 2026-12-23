@@ -79,7 +79,7 @@ class RoutineTest(unittest.TestCase):
         self.source = self.root / "repo" / ".statemachine"
         write_machine(self.source / "monthly-report")
         self.d = self.root / "goals" / "work"
-        self.assertEqual(run("init", "--dir", str(self.d), "--name", "業務")[0], 0)
+        self.assertEqual(run("goal", "init", "--dir", str(self.d), "--name", "業務")[0], 0)
         self.set_policy(routines={"skills_dirs": [str(self.skills)], "sources": [str(self.source)],
                                   "write_skills": ["mailer"]})
         self.at = T0
@@ -108,12 +108,12 @@ class RoutineTest(unittest.TestCase):
         return self.at
 
     def tick(self) -> str:
-        code, out = run("tick", "--dir", str(self.d), "--now", str(self.step()))
+        code, out = run("goal", "tick", "--dir", str(self.d), "--now", str(self.step()))
         self.assertEqual(code, 0)
         return out
 
     def act(self) -> str:
-        code, out = run("act", "--dir", str(self.d), "--now", str(self.step()))
+        code, out = run("goal", "act", "--dir", str(self.d), "--now", str(self.step()))
         self.assertEqual(code, 0)
         return Path(out).read_text(encoding="utf-8") if out else ""
 
@@ -124,7 +124,7 @@ class RoutineTest(unittest.TestCase):
     def reply(self, text: str) -> str:
         change = json.dumps({"kind": "appeared", "key": "1", "record": {
             "id": 1, "body": f"【業務】{text}", "system": False, "author": {"username": "me"}}}, ensure_ascii=False)
-        code, out = run("event", "--root", str(self.root / "goals"), "--change", change)
+        code, out = run("intake", "event", "--root", str(self.root / "goals"), "--change", change)
         self.assertEqual(code, 0)
         return out
 
@@ -133,7 +133,7 @@ class RoutineTest(unittest.TestCase):
 
     def hook(self, name: str, args: dict) -> "str | None":
         payload = {"toolName": name, "toolArgs": json.dumps(args), "cwd": str(self.d)}
-        code, out = run("hook", stdin=json.dumps(payload))
+        code, out = run("policy", "hook", stdin=json.dumps(payload))
         self.assertEqual(code, 0)
         return json.loads(out)["permissionDecisionReason"] if out else None
 
@@ -173,7 +173,7 @@ class RoutineTest(unittest.TestCase):
     # -- 定期見直し
 
     def review(self):
-        code, out = run("review", "--dir", str(self.d), "--now", str(self.at))
+        code, out = run("goal", "review", "--dir", str(self.d), "--now", str(self.at))
         self.assertEqual(code, 0)
         report = json.loads((self.d / ".goalie" / "routines-review.json").read_text(encoding="utf-8"))
         self.assertEqual(report["reviewed_at"], self.at)
@@ -256,7 +256,7 @@ class RoutineTest(unittest.TestCase):
         self.assertEqual(orphan.read_bytes(), original)
         self.at += 60
         self.assertEqual(self.review(), findings)
-        _, status = run("status", "--dir", str(self.d))
+        _, status = run("goal", "show", "--dir", str(self.d))
         self.assertIn(f"見直し: {goalie.iso(self.at)}・要見直し 2 件", status)
 
     def test_review_stale_draft(self):
@@ -300,7 +300,7 @@ class RoutineTest(unittest.TestCase):
         reg["monthly-report"]["steady"] = True
         self.assertEqual(self.registry(), reg)
         self.assertEqual(self.review(), [])
-        _, status = run("status", "--dir", str(self.d))
+        _, status = run("goal", "show", "--dir", str(self.d))
         self.assertIn("10/11 回成功・安定", status)
         self.assertIn(f"見直し: {goalie.iso(self.at)}・要見直しなし", status)
 
@@ -311,7 +311,7 @@ class RoutineTest(unittest.TestCase):
         self.assertTrue(self.registry()["monthly-report"]["steady"])
         self.finish_months((False, "send"))
         self.assertNotIn("steady", self.registry()["monthly-report"])
-        _, status = run("status", "--dir", str(self.d))
+        _, status = run("goal", "show", "--dir", str(self.d))
         self.assertNotIn("安定", status)
 
     def test_review_stale_draft_unfinished_trial(self):
@@ -381,7 +381,7 @@ class RoutineTest(unittest.TestCase):
         self.set_policy(routines={})
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            self.assertEqual(goalie.main(["review", "--dir", str(self.d)]), 2)
+            self.assertEqual(goalie.main(["goal", "review", "--dir", str(self.d)]), 2)
         self.assertEqual(out.getvalue(), "")
         self.assertIn("業務の見直し", err.getvalue())
         self.assertIn("skills_dirs", err.getvalue())
@@ -621,7 +621,7 @@ class RoutineTest(unittest.TestCase):
         self.assertIsNone(self.state()["routine"])
 
     def test_status_lists_routines(self):
-        code, out = run("status", "--dir", str(self.d))
+        code, out = run("goal", "show", "--dir", str(self.d))
         self.assertIn("業務の進行: なし", out)
         self.assertIn("monthly-report（unapproved・版 0・未実行）", out)
 
@@ -631,7 +631,7 @@ class RoutineTest(unittest.TestCase):
                         '{"reviewed_at": 1e99, "findings": []}'):
             with self.subTest(content=content):
                 path.write_text(content, encoding="utf-8")
-                code, out = run("status", "--dir", str(self.d))
+                code, out = run("goal", "show", "--dir", str(self.d))
                 self.assertEqual(code, 0)
                 self.assertIn("業務の進行: なし", out)
                 self.assertNotIn("見直し:", out)

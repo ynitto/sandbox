@@ -19,7 +19,9 @@ CONFIG = Path(".goalie/obsidian.json")
 # Vault に配る雛形は goalie 内に同梱する。雛形の正本はここだけ（docs には例のノートだけを置く）。
 SAMPLES = Path(__file__).resolve().parent / "setup_assets/obsidian-agent"
 FOLDERS = ("ideas", "feed", "requests", "threads", "templates")
-FILES = ("ideas.base", "feed.base", "requests.base", "threads.base", "今日.md",
+HOME = "today.md"
+LEGACY_HOME = "今日.md"
+FILES = ("ideas.base", "feed.base", "requests.base", "threads.base", HOME,
          "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md")
 save = runner.write_export_json
 
@@ -61,7 +63,7 @@ def root(config):
     if not vault.is_absolute() or not vault.is_dir() or not re.fullmatch(r"[\w-]+", folder):
         raise ValueError("ローカル Vault と直下のフォルダを指定してください")
     base = _canonical_vault(vault) / folder
-    for name in ("", *FOLDERS, *FILES):
+    for name in ("", *FOLDERS, *FILES, LEGACY_HOME):
         if (base / name).resolve() != base / name:
             raise ValueError("agent 配下にリンクは使えません")
     return base
@@ -97,10 +99,10 @@ def quickadd_settings(data, folder, conflicts=()):
     for ident, name, template, target, _ in ACTIONS:
         same = [c for c in existing if c["id"] == ident or c["name"] == name]
         if same:
-            # 今日.md のボタンは固定IDのコマンドを呼ぶため、名前だけ一致する
+            # today.md のボタンは固定IDのコマンドを呼ぶため、名前だけ一致する
             # 手設定のchoiceやcommand無効ではボタンが効かない。警告に出す。
             if not any(c["id"] == ident and c.get("command", True) is True for c in same):
-                conflicts.append(f"{name}（同名の既存choiceを優先。今日.mdのボタンが効かない）")
+                conflicts.append(f"{name}（同名の既存choiceを優先。today.mdのボタンが効かない）")
             continue
         choices.append(dict(
             id=ident, name=name, type="Template", command=True,
@@ -159,7 +161,18 @@ def bookmark_settings(data, folder):
     used = {i.get("ctime") for i in existing}
     stamp = time.time_ns() // 1_000_000
     added = []
-    for filename, title in (("今日.md", "今日（goalie）"), ("ideas.base", "判定待ち（goalie）")):
+    old = f"{folder}/{LEGACY_HOME}"
+    home = f"{folder}/{HOME}"
+    migrated = False
+    if not any(i.get("path") == home for i in existing):
+        for i in existing:
+            if i.get("path") == old and i.get("type") == "file" and i.get("title") == "今日（goalie）":
+                i["path"] = home
+                migrated = True
+                break
+    if migrated:
+        added.append(HOME)
+    for filename, title in ((HOME, "今日（goalie）"), ("ideas.base", "判定待ち（goalie）")):
         path = f"{folder}/{filename}"
         if not any(i.get("path") == path for i in existing):
             while stamp in used:
@@ -257,6 +270,37 @@ def vault_settings(base, *, write):
     return result
 
 
+def home_template(base):
+    return (SAMPLES / HOME).read_text(encoding="utf-8").replace("agent/", base.name + "/")
+
+
+def initial_home(base):
+    """Seed the new home from the old one once. Never modify a hand-edited source."""
+    legacy = base / LEGACY_HOME
+    if legacy.is_file():
+        # Only the canonical file may establish an approval surface.
+        raw = legacy.read_bytes()
+        raw = re.sub(rb"(?m)^<!-- goalie-today: (?:begin|end) -->\r?$",
+                     b"<!-- imported home -->", raw)
+        return raw
+    return ("# 今日\n\n" + home_template(base)).encode("utf-8")
+
+
+def redirect_stock_home(base):
+    legacy = base / LEGACY_HOME
+    if not legacy.is_file() or legacy.is_symlink():
+        return
+    try:
+        expected = home_template(base)
+        # Never replace a manually modified legacy home.
+        if template_matches(legacy, expected):
+            import intake
+            intake._atomic_write(legacy, f"[[{base.name}/today|今日]] に移動しました。\n".encode("utf-8"))
+    except OSError:
+        # The new home is valid even if sync locks the old file.
+        pass
+
+
 def install(hub, vault):
     config = {**read(hub / CONFIG), "vault": str(vault.resolve())}
     base = root(config)
@@ -269,6 +313,12 @@ def install(hub, vault):
     updated, kept = [], []
     for name in FILES:
         path = base / name
+        if name == HOME:
+            if not path.exists():
+                with path.open("xb") as stream:
+                    stream.write(initial_home(base))
+            redirect_stock_home(base)
+            continue
         content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
         if not path.exists():
             with path.open("x", encoding="utf-8", newline="\n") as stream:
@@ -320,6 +370,8 @@ def doctor(hub):
             pass
     warnings = vault_settings(base, write=False)["warnings"]
     for name in FILES:
+        if name == HOME:
+            continue  # the home mixes user content and a generated section
         content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
         if not template_matches(base / name, content):
             warnings.append(f"雛形 {name} が同梱版と違います（初期設定の再実行で {name}.bak に退避して更新）")
@@ -454,7 +506,9 @@ def notes(base, folder, settle):
             entry = path.lstat()
             if not stat.S_ISREG(entry.st_mode) or path.resolve() != path:
                 continue
-            if time.time() - entry.st_mtime < settle:
+            # settle=0 は待たない。Windows のファイル時刻が直後の時計より僅かに
+            # 先になる場合も、作成したノートを今回の処理で読み込む。
+            if settle > 0 and time.time() - entry.st_mtime < settle:
                 continue
             yield Note(path)
         except (ValueError, FileNotFoundError, IsADirectoryError):

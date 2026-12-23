@@ -29,7 +29,7 @@ class GoalieTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.d = self.root / "estimate"
-        code, _ = run("init", "--dir", str(self.d), "--name", "見積り")
+        code, _ = run("goal", "init", "--dir", str(self.d), "--name", "見積り")
         self.assertEqual(code, 0)
 
     def tearDown(self):
@@ -47,12 +47,12 @@ class GoalieTest(unittest.TestCase):
         return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
 
     def tick(self, at: float = T0) -> str:
-        code, out = run("tick", "--dir", str(self.d), "--now", str(at))
+        code, out = run("goal", "tick", "--dir", str(self.d), "--now", str(at))
         self.assertEqual(code, 0)
         return out
 
     def act(self, at: float = T0) -> str:
-        code, out = run("act", "--dir", str(self.d), "--now", str(at))
+        code, out = run("goal", "act", "--dir", str(self.d), "--now", str(at))
         self.assertEqual(code, 0)
         return out
 
@@ -75,11 +75,11 @@ class GoalieTest(unittest.TestCase):
         for name in ("goal.md", "policy.json", "state.json", "inbox", "outbox", "notes"):
             self.assertTrue((self.d / name).exists(), name)
         self.assertEqual(self.state()["name"], "見積り")
-        code, _ = run("init", "--dir", str(self.d))
+        code, _ = run("goal", "init", "--dir", str(self.d))
         self.assertEqual(code, 2)                 # 二度は作らない
 
     def test_init_rejects_bracket_in_name(self):
-        code, _ = run("init", "--dir", str(self.root / "x"), "--name", "【x】")
+        code, _ = run("goal", "init", "--dir", str(self.root / "x"), "--name", "【x】")
         self.assertEqual(code, 2)
 
     # -- tick
@@ -97,7 +97,7 @@ class GoalieTest(unittest.TestCase):
 
     def test_inflight_blocks_second_wake(self):
         self.assertTrue(self.tick().startswith("wake:"))
-        run("event", "--dir", str(self.d), "--text", "追加")
+        run("intake", "event", "--dir", str(self.d), "--text", "追加")
         self.assertEqual(self.tick(T0 + 60), "")  # act が片付けるまで起こさない
 
     def test_queued_job_blocks_wake(self):
@@ -131,14 +131,14 @@ class GoalieTest(unittest.TestCase):
 
     def test_stale_inflight_is_restored(self):
         self.finish_first_wake()
-        run("event", "--dir", str(self.d), "--text", "追加")
+        run("intake", "event", "--dir", str(self.d), "--text", "追加")
         self.assertEqual(self.tick(T0 + 60), "wake: events")
         self.assertEqual(self.tick(T0 + 60 + goalie.INFLIGHT_STALE_SEC + 1), "wake: events")
         self.assertTrue(any(e.get("result") == "stale" for e in self.journal()))
 
     def test_events_are_in_prompt_and_consumed(self):
         self.finish_first_wake()
-        run("event", "--dir", str(self.d), "--text", "前提は B で")
+        run("intake", "event", "--dir", str(self.d), "--text", "前提は B で")
         self.assertEqual(self.tick(T0 + 60), "wake: events")
         self.assertIn("前提は B で", (self.d / ".goalie" / "prompt.md").read_text(encoding="utf-8"))
         self.assertEqual(list((self.d / "inbox").iterdir()), [])
@@ -157,7 +157,7 @@ class GoalieTest(unittest.TestCase):
         policy["wake_per_day"] = 1
         (self.d / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
         self.finish_first_wake()
-        run("event", "--dir", str(self.d), "--text", "追加")
+        run("intake", "event", "--dir", str(self.d), "--text", "追加")
         self.assertEqual(self.tick(T0 + 60), "")
         self.assertTrue(any(e.get("result") == "budget" for e in self.journal()))
         self.assertEqual(self.tick(T0 + 86400), "wake: events")   # 次の日はまた起きる
@@ -212,7 +212,7 @@ class GoalieTest(unittest.TestCase):
         self.assertIn("確かめてください", Path(self.act()).read_text(encoding="utf-8"))
         self.assertEqual(self.state()["status"], "review")
         self.assertEqual(self.tick(T0 + 60), "")  # 返事が来るまで起きない
-        run("event", "--dir", str(self.d), "--text", "まだ足りない")
+        run("intake", "event", "--dir", str(self.d), "--text", "まだ足りない")
         self.assertEqual(self.state()["status"], "active")
         self.assertEqual(self.tick(T0 + 120), "wake: events")
 
@@ -231,7 +231,7 @@ class GoalieTest(unittest.TestCase):
         self.assertEqual(self.tick(T0 + 60), "")  # 終えた目標は起きない
 
     def test_empty_outbox_retries_then_drops(self):
-        run("event", "--dir", str(self.d), "--text", "見て")
+        run("intake", "event", "--dir", str(self.d), "--text", "見て")
         at = T0
         for _ in range(goalie.MAX_RETRIES):
             self.assertTrue(self.tick(at).startswith("wake:"))
@@ -252,8 +252,8 @@ class GoalieTest(unittest.TestCase):
 
     def test_hub_comment_routes_by_name(self):
         other = self.root / "other"
-        run("init", "--dir", str(other), "--name", "別件")
-        code, out = run("event", "--root", str(self.root), "--change", self.hub_note("【見積り】 B で進めて"))
+        run("goal", "init", "--dir", str(other), "--name", "別件")
+        code, out = run("intake", "event", "--root", str(self.root), "--change", self.hub_note("【見積り】 B で進めて"))
         self.assertEqual(code, 0)
         files = list((self.d / "inbox").iterdir())
         self.assertEqual(len(files), 1)
@@ -269,12 +269,12 @@ class GoalieTest(unittest.TestCase):
             self.hub_note("【見積り】x", system=True),            # GitLab の記録
             "",                                                  # 変化が無かった回
         ):
-            code, _ = run("event", "--root", str(self.root), "--change", change)
+            code, _ = run("intake", "event", "--root", str(self.root), "--change", change)
             self.assertEqual(code, 0)
         self.assertEqual(list((self.d / "inbox").iterdir()), [])
 
     def test_status(self):
-        code, out = run("status", "--dir", str(self.d))
+        code, out = run("goal", "show", "--dir", str(self.d))
         self.assertEqual(code, 0)
         self.assertIn("状態: active", out)
 

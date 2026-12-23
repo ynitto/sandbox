@@ -539,7 +539,7 @@ class FeedTests(unittest.TestCase):
         self.assertIn("方向性あり: 1 件。提案を作る 100%（1/1）", text)
         self.assertIn("承認率 100%（1/1）", text)
 
-        # 今日.md に埋め込む 1 行の要約。本文や題は出さない。
+        # today.md に埋め込む 1 行の要約。本文や題は出さない。
         note = ob.Note(self.base / fe.STATS_NOTE)
         self.assertEqual(note.fields["note_type"], "goalie-feed-stats")
         self.assertIn("選択率 方向性あり 100%（1/1） / なし 0%（0/3）", note.fields["summary"])

@@ -20,6 +20,7 @@ import subprocess
 import sys
 
 import intake
+import intake_archive
 
 
 HERE = Path(__file__).resolve().parent
@@ -30,16 +31,13 @@ CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
-    "toolkit.py", "obsidian_frontend.py", "tool_directives.py",
+    "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
-    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "intake_cleanup.py",
-    "today_pilot.py", "today_candidates.py", "today_state.py",
+    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "intake_cleanup.py", "intake_import.py",
+    "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
-HOOKPACK = REPO / "tools/hookpack"
-HOOKPACK_FILES = ("runtime/hook_dispatch.py", "packs/discipline.pack.json", "packs/discipline.rules.json")
-DISCIPLINE_PLUGIN = "hookpack-discipline"
-DISCIPLINE_EVENTS = {"sessionStart": "start", "preToolUse": "pre", "postToolUse": "post"}
+DISCIPLINE_PLUGIN = "goalie"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
 PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
@@ -253,6 +251,36 @@ def copy_missing(source: Path, destination: Path) -> bool:
     return True
 
 
+# The previous shipped persona reader batch-applies pending observations. The
+# hub worker needs the new read-only option. Update only the known unchanged
+# release; preserve customised or older installations and report the difference.
+PERSONA_LEGACY_READER = "aa2c13e0c48b4848f482b51e9548ae3fbe8b4d2683e994735e06006a27b64357"
+WIKI_LEGACY_READER = "a733329208b6f2552d243c0fa771f692ffef76277155644d381838dc9620217f"
+
+
+def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: bytes, legacy_digest: str) -> str:
+    if not source.is_file() or flag not in source.read_bytes():
+        return "済"
+    if destination.is_symlink():
+        return "要確認"
+    if not destination.is_file():
+        return "未設定"
+    content = destination.read_bytes()
+    if flag in content:
+        return "済"
+    digest = hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
+    if digest != legacy_digest:
+        return "要確認"
+    if preview:
+        return "未設定"
+    replace_copy(source, destination)
+    return "更新済"
+
+
+def upgrade_persona_reader(source: Path, destination: Path, preview: bool) -> str:
+    return upgrade_safe_reader(source, destination, preview, b"--read-only", PERSONA_LEGACY_READER)
+
+
 def same_bytes(source: Path, destination: Path) -> bool:
     try:
         return destination.read_bytes() == source.read_bytes()
@@ -330,7 +358,7 @@ def supports_proposal_sync(hub: Path) -> bool:
     if not state.is_file():
         return False
     try:
-        # goalie proposals と同じく、旧形式の目標は直下の JSON オブジェクトで判定する。
+        # goalie proposal と同じく、旧形式の目標は直下の JSON オブジェクトで判定する。
         return isinstance(json.loads(state.read_text(encoding="utf-8")), dict)
     except (OSError, ValueError, RecursionError):
         return False
@@ -344,7 +372,7 @@ def render_dag(
     template = (DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")
     # 配置前に実パスへ置き換える説明は、生成済み YAML には不要。
     template = template[template.index("description:"):]
-    # goalie doctor の dag_check が必須とするステップ。テンプレートから欠けたら生成を止める。
+    # goalie system doctor の dag_check が必須とするステップ。テンプレートから欠けたら生成を止める。
     # どの段を動かすか（提案の同期・巡回）は goalie run がハブと設定を見て決める。
     if "  - name: run\n" not in template:
         raise ValueError("DAG テンプレートに run ステップがありません")
@@ -421,10 +449,10 @@ OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "
 
 # 取り込みのアダプタ（Teams・メール）が投稿に付ける取得元の名前。
 INTAKE_SOURCES = ("teams", "mail")
-# 「今日」の試作（today_pilot）の既定。enabled だけを false にすれば全体が止まる。
+# 「今日」（today_pilot）の既定。enabled だけを false にすれば全体が止まる。
 TODAY_DEFAULTS = {
     "enabled": True, "private_hub": True, "sources": list(INTAKE_SOURCES), "link_hosts": [],
-    "prepare_candidates": True, "write_vault": True, "ui_approve": True,
+    "prepare_candidates": True, "write_vault": True, "ui_approve": True, "copilot_dispatch": False,
 }
 
 
@@ -443,7 +471,8 @@ def today_active(block) -> bool:
 
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: Path | None = None,
                          mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
-                         feed: str = "off", today: dict | None = None) -> str:
+                         feed: str = "off", today: dict | None = None,
+                         archive_shared=intake_archive.DEFAULT_SHARED, archive_sources=INTAKE_SOURCES) -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
 
     today は {"today_pilot": 値}。手で変えた値を再実行で戻さないよう、呼び出し側が今の値を渡す。
@@ -469,7 +498,8 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
     if names and proposals:
         intake["me"] = list(names)
     if wiki is not None:
-        intake.update(wiki=wiki.as_posix(), allow=list(channels), source=list(INTAKE_SOURCES))
+        intake.update(wiki=wiki.as_posix(), allow=list(channels), source=list(archive_sources),
+                      archive_shared=list(intake_archive.shared_patterns(archive_shared)))
     if intake:
         config["intake"] = intake
     if feed == "on":
@@ -481,34 +511,11 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
     return json_text(config)
 
 
-def discipline_hooks(python: Path, hook: Path, state: Path) -> dict:
-    """Copilot アプリのプラグインに置く hooks.json（作法フック）。"""
-    hooks = {}
-    for event, entry in DISCIPLINE_EVENTS.items():
-        args = f'"{hook}" {entry} --client copilot --state "{state}"'
-        hooks[event] = [{"type": "command", "bash": f'"{python}" {args}',
-                         "powershell": f'& "{python}" {args}', "timeoutSec": 5}]
-    return {"version": 1, "hooks": hooks}
-
-
 def discipline_files(python: Path, hook: Path, state: Path) -> dict[Path, str]:
-    """Copilot アプリのマーケットプレイスに置く作法フックのプラグイン一式。"""
-    marketplace = state / "plugin-marketplace"
-    plugin = marketplace / "plugins" / DISCIPLINE_PLUGIN
-    return {
-        plugin / "hooks.json": json_text(discipline_hooks(python, hook, state)),
-        plugin / "plugin.json": json_text({
-            "name": DISCIPLINE_PLUGIN, "version": "1.0.0", "hooks": "hooks.json",
-            "description": "ナレッジとステートマシンの作法を確かめるフック"}),
-        marketplace / ".github/plugin/marketplace.json": json_text({
-            "name": "hookpack", "owner": {"name": "hookpack"},
-            "plugins": [{"name": DISCIPLINE_PLUGIN, "source": f"./plugins/{DISCIPLINE_PLUGIN}", "strict": False}]}),
-    }
-
-
-def discipline_install_dir(root: Path) -> Path:
-    """作法フックの置き場所。goalie と同じくルート配下に置く。"""
-    return root / "tools/hookpack"
+    """Goalie の単一 Copilot プラグイン一式。system hooks と共通の生成器。"""
+    import goalie
+    return {path: json_text(data) for path, data in
+            goalie.hook_plugin_files(python, hook, state, state / "plugin-marketplace").items()}
 
 
 def discipline_profile(agent_home: Path) -> dict:
@@ -530,9 +537,9 @@ FEED_MODES = {
     "off": "使わない",
 }
 FEED_ANSWERS = {"1": "on", "0": "off"}
-# 「今日」の試作（goalie.json の today_pilot）。
+# 「今日」（goalie.json の today_pilot）。
 TODAY_MODES = {
-    "on": "使う（実機未確認。Copilot への受け渡しは自動、OK は人）",
+    "on": "使う（Copilot への受け渡しは別設定、依頼の OK は人）",
     "off": "使わない",
 }
 # ワークスペースにできないハブ（読めない目標の state.json がある）では使えないもの。
@@ -544,12 +551,13 @@ MODES = (
     ("setup", "設定する"),
     ("check", "ファイルを変えずに確認する"),
     ("restore", "控えの zip から復元する"),
+    ("import", "過去資料を Wiki にインポートする"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 ITEMS = (
     "root_dir", "hub", "sync", "dagu", "obsidian", "routines", "intake", "intake_me", "intake_allow", "feed",
     "teams_raw", "mail_raw", "artifacts", "roots", "stay", "wiki_dir", "test_request",
-    "today",
+    "today", "archive_shared", "archive_sources",
 )
 
 
@@ -585,6 +593,8 @@ class Options:
     mail_raw: str | None = None
     feed: str | None = None
     today: str | None = None
+    archive_shared: list[str] | None = None
+    archive_sources: list[str] | None = None
 
 
 def setup_home() -> Path:
@@ -742,6 +752,16 @@ class Wizard:
         self.intake_root = self.setting("intake", self.args.intake_dir, self.intake_candidates[0], saved=saved)
         self.intake_me = self.names("intake_me", self.args.intake_me)
         self.intake_allow = self.names("intake_allow", self.args.intake_allow)
+        selected = self.picked_names.get("archive_shared", self.args.archive_shared)
+        self.archive_shared = list(intake_archive.shared_patterns(selected)) if selected is not None else list(
+            intake_archive.archive_shared(self.hub))
+        self.sources["archive_shared"] = "指定" if selected is not None else "設定"
+        saved_intake = read_object(self.hub / GOALIE_CONFIG, {}).get("intake", {})
+        self.archive_sources = self.picked_names.get("archive_sources", self.args.archive_sources)
+        if self.archive_sources is None:
+            self.archive_sources = saved_intake.get("source", list(INTAKE_SOURCES)) if isinstance(saved_intake, dict) else list(INTAKE_SOURCES)
+        if not isinstance(self.archive_sources, list) or not all(isinstance(x, str) for x in self.archive_sources):
+            raise ValueError("intake.source はソース名の配列にしてください")
         self.feed = self.feed_mode()
         self.today, self.today_block = self.resolve_today()
         self.teams_raw = self.setting("teams_raw", getattr(self.args, "teams_raw", None), None,
@@ -767,7 +787,7 @@ class Wizard:
     def make_workspace(self) -> bool:
         """ワークスペースでも目標でもないハブは、ワークスペースにする。
 
-        読めない目標の state.json があるハブは、goalie init がワークスペースにできないので除く。
+        読めない目標の state.json があるハブは、goalie goal init がワークスペースにできないので除く。
         """
         return not supports_proposal_sync(self.hub) and not (self.hub / "state.json").exists()
 
@@ -814,7 +834,7 @@ class Wizard:
         return "on"
 
     def resolve_today(self) -> tuple[str, dict]:
-        """「今日」の試作を使うかと、goalie.json に書く {"today_pilot": 値}。
+        """「今日」を使うかと、goalie.json に書く {"today_pilot": 値}。
 
         画面での変更、渡された値、goalie.json の今の値の順。まだ書いたことが無ければ使う（on）。
         手で OFF にした値や消した項目は、選び直さないかぎりそのまま残す。
@@ -876,6 +896,12 @@ class Wizard:
             return None
         return path_for(vault) if isinstance(vault, str) and vault else None
 
+    def existing_goalie_hooks(self) -> list[tuple[Path, Path]]:
+        """ウィザードが確認できる既存のフック。手編集済みでも読み書きしない。"""
+        roots = dict.fromkeys(path for path in (self.hub, self.routine_folder) if path is not None)
+        return [(root, hook) for root in roots
+                if (hook := root / ".github/hooks/goalie.json").is_file()]
+
     def confirm_settings(self) -> bool:
         """設定を 1 画面で確認する。確定するまでファイルは変更しない。"""
         while True:
@@ -915,15 +941,21 @@ class Wizard:
                 "wiki_dir": ("Wiki フォルダ", self.wiki_dir, self.sources["wiki_dir"]),
                 "test_request": ("疎通確認のダミー依頼", ("置く" if self.test_request else "置かない")
                                  if self.sync is not None else "同期先が未定のため置けない", ""),
-                "today": ("「今日」の試作", TODAY_MODES[self.today], self.sources["today"]),
+                "today": ("「今日」", TODAY_MODES[self.today], self.sources["today"]),
+                "archive_shared": ("Git共有する原文", ", ".join(self.archive_shared) or "なし（すべて非共有）",
+                                   self.sources["archive_shared"]),
+                "archive_sources": ("原文保管するソース", ", ".join(self.archive_sources) or "なし", ""),
             }
             print("\n設定内容")
             for number, key in enumerate(ITEMS, 1):
                 label, value, source = rows[key]
                 print(f"  {number:>2}. {label}: {value}{f'（{source}）' if source else ''}")
             if self.today == "on":
-                print(f"  「今日」の試作を止めるときは、{item('today')} で 0 を選ぶか、"
+                print(f"  「今日」を止めるときは、{item('today')} で 0 を選ぶか、"
                       f"{(self.hub / GOALIE_CONFIG).as_posix()} の today_pilot.enabled を false にします。")
+            for root, hook in self.existing_goalie_hooks():
+                print(f'  既存フック: {hook.as_posix()}（上書きしません）。実行を再開する前に内容を確認し、'
+                      f'新しい統合プラグインを有効にする前にこのファイルの Goalie フックの登録を外します。')
             if self.dagu == self.dagu_dags and not self.read_only:
                 print(f"  Dagu が動いている場合、{item('dagu')} に置いた DAG はすぐに定期実行されます。")
             if not supports_proposal_sync(self.hub) and not self.make_workspace:
@@ -968,6 +1000,16 @@ class Wizard:
             self.pick_feed()
         elif key == "today":
             self.pick_today()
+        elif key == "archive_shared":
+            self.pick_names("archive_shared", "Git共有する原文（source:channel のパターン。例 teams:teams/開発/*、未指定は全件非共有）")
+            if key in self.picked_names:
+                try:
+                    intake_archive.shared_patterns(self.picked_names[key])
+                except ValueError as error:
+                    print(error)
+                    del self.picked_names[key]
+        elif key == "archive_sources":
+            self.pick_names("archive_sources", "原文保管するソース（例 teams,mail,slack）")
         elif key == "teams_raw":
             self.pick("teams_raw", "Teams の生データの inbox（goalie の inbox の外）", (), "使わない")
         elif key == "mail_raw":
@@ -1059,7 +1101,7 @@ class Wizard:
             print("1 か 0 を入力してください。")
 
     def pick_today(self) -> None:
-        answer = input("「今日」の試作（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
+        answer = input("「今日」（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
         if answer in FEED_ANSWERS:
             self.picked_today = FEED_ANSWERS[answer]
         elif answer:
@@ -1186,7 +1228,7 @@ class Wizard:
 
         convert = self.make_workspace
         if convert:
-            self.note(f"ハブをワークスペースにします（goalie init --workspace と同じ。既存の policy.json はそのまま）。{WORKSPACE_ONLY}が使えます。")
+            self.note(f"ハブをワークスペースにします（goalie goal init --workspace と同じ。既存の policy.json はそのまま）。{WORKSPACE_ONLY}が使えます。")
         elif not supports_proposal_sync(self.hub):
             self.note(f"ハブに読めない目標の state.json があるため、ワークスペースにできません。{WORKSPACE_ONLY}は使えません。"
                       "state.json を直すか別のハブを選んで再実行します。", alert=True)
@@ -1203,7 +1245,7 @@ class Wizard:
             self.settings.pop("workspace", None)
             if convert:
                 name = self.hub.name if re.fullmatch(r"[^\s【】]{1,40}", self.hub.name) else "hub"
-                self.goalie("init", "--dir", str(self.hub), "--name", name, "--workspace")
+                self.goalie("goal", "init", "--dir", str(self.hub), "--name", name, "--workspace")
                 self.note(f"ハブをワークスペースにしました（名前 {name}）。")
 
         ready = ("targets" in data and all((self.box / name).is_dir() for name in QUEUE_DIRS)
@@ -1251,6 +1293,23 @@ class Wizard:
         self.note(f"情報インテークのルート {root}（{self.sources['intake']}）を {intake.CONFIG.as_posix()} に記録します。")
         self.note("ルート配下のフォルダ名と深さは自由で、取り込み DAG が自分のフォルダを作ります。依頼受付の inbox/ とは別経路です。")
         self.note("索引と処理済みの状態は goalie の内部に持ちます。既存の info-store フォルダは触りません。")
+        # Git 管理する Vault と Wiki の両方で効くよう、各ルートの相対規則にする。
+        privacy_rules = {root: intake.INBOX_IGNORE}
+        for place, rules in ((self.knowledge_wiki, intake.WIKI_IGNORE),
+                             (self.knowledge_wiki / "private" if self.knowledge_wiki else None, intake.INBOX_IGNORE),
+                             (self.vault, intake.MIXED_VAULT_IGNORE),
+                             (self.hub, intake.MIXED_HUB_IGNORE)):
+            if place is not None:
+                privacy_rules[place] = privacy_rules.get(place, ()) + rules
+        privacy_ready = all(before == after for _, before, after in (
+            intake.gitignore_content(place, rules) for place, rules in privacy_rules.items()))
+        self.note("Git 除外: 情報インテークは全件を除外します。原文保管は設定した共有パターンだけ Wiki/sources/、"
+                  "その他は Wiki/private/sources/ に保管します。Teams チャットは常に非共有です。"
+                  "私的な内容が混ざる agent/・ハブの台帳・退避先も除外します。")
+        self.note("既に Git で追跡・コミットしたデータは自動削除しません。同期前に索引・履歴を確認し、"
+                  "チャットから作った Wiki の要約や知識、生データも共有可能か確認してください。")
+        self.note("過去分を保管するには teams_adapter.py --dir <ハブ> --src <過去のフォルダ> --status done を一度実行します。"
+                  "現在の生データとは別に指定し、許可済みチャンネルは次の原文保管で写します。")
         self.note(f"取り込み DAG の雛形は {DAG_TEMPLATES / 'intake-crawler.example.yaml'} です（未検証）。")
         try:
             current = intake.read_root(self.hub)
@@ -1288,10 +1347,17 @@ class Wizard:
 
         def create():
             if feed or self.sources.get("feed") != "既定":
-                # 再実行と goalie drift が同じ選択を使えるように残す（選んだものは使える条件が揃う前でも残す。
+                # 再実行と goalie system drift が同じ選択を使えるように残す（選んだものは使える条件が揃う前でも残す。
                 # 既定の「使う」は、実際に反映したときだけ残す）。
                 self.settings["feed"] = self.feed
             root.mkdir(parents=True, exist_ok=True)
+            tracked = False
+            for place, rules in privacy_rules.items():
+                intake.ensure_gitignore(place, rules)
+                if intake.tracked_ignored(place):
+                    tracked = True
+                    self.note(f"{place} に除外対象で既に Git 追跡中のファイルがあります。"
+                              "Git 同期前に索引と履歴を確認してください（自動削除しません）。", alert=True)
             if current != root:
                 intake.write_root(self.hub, root)
             if pending or harvest:
@@ -1322,9 +1388,9 @@ class Wizard:
                 section["intake"] = feeding
                 self.runner.write_export_json(obsidian, config)
             # policy.json が無くても、出来事のフィードの切り替え（obsidian.json）は済ませてから未設定と返す。
-            return "未設定" if missing else None
+            return "要確認" if tracked else ("未設定" if missing else None)
 
-        ready = root.is_dir() and current == root and not missing and not pending and not harvest and not switch
+        ready = root.is_dir() and current == root and not missing and not pending and not harvest and not switch and privacy_ready
         return self.configured("information_intake", str(root), ready, create)
 
     def feed_plan(self, sync: bool) -> str:
@@ -1629,7 +1695,7 @@ class Wizard:
         return status
 
     def apply_today(self) -> None:
-        """「今日」の試作を選び直したときは、手編集のある goalie.json でも today_pilot だけを書き換える。
+        """「今日」を選び直したときは、手編集のある goalie.json でも today_pilot だけを書き換える。
 
         手編集のあるファイルは残して .new を作る決まりだが、止める選択が別ファイルに出るだけでは止まらないため。
         """
@@ -1643,7 +1709,7 @@ class Wizard:
                 raise ValueError("シンボリックリンクです")
             data = read_object(path)
         except (OSError, ValueError, RecursionError) as error:
-            self.note(f"{path} を書き換えられないため、「今日」の試作の選択を反映していません ({error})。", alert=True)
+            self.note(f"{path} を書き換えられないため、「今日」の選択を反映していません ({error})。", alert=True)
             return
         # JSON numbers 0 and 1 compare equal to booleans in Python.
         current = json.dumps(data.get("today_pilot"), sort_keys=True)
@@ -1660,20 +1726,47 @@ class Wizard:
     def note_today(self) -> None:
         path = self.hub / GOALIE_CONFIG
         if self.today == "off":
-            self.note(f"「今日」の試作は使いません。使うときは確認画面の {item('today')} で 1 を選びます。")
+            self.note(f"「今日」は使いません。使うときは確認画面の {item('today')} で 1 を選びます。")
             return
-        self.note("「今日」の試作を使います（実機未確認）。15 分ごとに、情報インテークの新しい投稿（1 件あたり冒頭最大 2,000 字）から"
-                  "Copilot に候補を作らせ、Vault の agent/今日-試作.md を更新します。")
-        self.note("Copilot への受け渡しと結果の取り込みは、ハブの受け箱を通して自動で行います（Copilot の定期実行の設定が必要）。"
-                  "調査・返信案の作成は、人がノートで OK した依頼だけです。外部への送信はしません。")
+        self.note("「今日」を使います。agent-cycle の goalie vault today-sync が毎分 Vault の agent/today.md と依頼を同期します。候補作成は既定15分間隔です。本人の候補確認・採否は proposal、受付後の依頼は request が扱います。実機確認はこれからです。")
+        self.note("既存環境ではウィザードを再実行し、更新後の DAG・プロンプト・設定を使います。手編集がある場合は元を残し、生成した .new と比較して必要な変更だけを反映します。")
+        self.note("Copilot への自動受け渡しは別設定です。送ってよい取得元と Copilot の実行先を確認してから、"
+                  "today_pilot.sources を絞り、today_pilot.copilot_dispatch を true にしてください。")
+        self.note("元の会話を確認したら、Meta Bind が有効なノートで確認を記録してから OK を押します。取り消しもノートでできます。送信・コミットは本人のみです。")
         self.note("private_hub はハブを他人と共有していないという宣言です。共有しているハブでは止めてください。")
-        self.note(f"止めるときは、確認画面の {item('today')} で 0 を選ぶか、{path} の today_pilot.enabled を false にします。"
-                  "新しい受け渡しと結果の取り込みが止まり、書いた記録とノートは残ります。"
-                  "受け箱に置いた依頼は取り消さないので、そのまま実行されることがあります。再実行しても ON には戻しません。")
+        self.note(f"全体を止めるときは、確認画面の {item('today')} で 0 を選ぶか、{path} の today_pilot.enabled を false にします。"
+                  "Copilot だけ止めるには copilot_dispatch を false にします。未取得の依頼は保留され、着手済みの処理は止まりません。")
+
+    def apply_archive_settings(self) -> None:
+        """明示的に選んだ振り分けだけ、手編集した設定にも反映する。"""
+        selected = {}
+        if "archive_shared" in self.picked_names or self.args.archive_shared is not None:
+            selected["archive_shared"] = self.archive_shared
+        if "archive_sources" in self.picked_names or self.args.archive_sources is not None:
+            selected["source"] = self.archive_sources
+        path = self.hub / GOALIE_CONFIG
+        if not selected or not path.is_file():
+            return
+        if path.is_symlink():
+            raise ValueError("原文保管の設定ファイルにリンクは使えません")
+        data = read_object(path)
+        section = data.setdefault("intake", {})
+        if not isinstance(section, dict):
+            raise ValueError("goalie.json の intake はオブジェクトにしてください")
+        if all(section.get(key) == value for key, value in selected.items()):
+            return
+        unedited = self.unedited(path)
+        section.update(selected)
+        content = json_text(data)
+        replace_file(path, content)
+        if unedited:
+            self.generated[str(path)] = content_digest(content)
+        self.note("原文の共有設定を反映しました（ほかの項目はそのまま）。")
 
     def dag_setup(self) -> str:
         if not self.read_only:
             self.apply_today()
+            self.apply_archive_settings()
         directory = self.dagu
         if directory == self.dagu_dags and not self.watch_ready:
             directory = self.root / "dagu"
@@ -1738,9 +1831,11 @@ class Wizard:
             status = "未設定"
         else:
             if not self.read_only:
-                # goalie drift が同じ DAG を作り直せるように、印付けと原文の保管の設定を残す。
+                # goalie system drift が同じ DAG を作り直せるように、印付けと原文の保管の設定を残す。
                 self.settings["intake_me"] = self.intake_me
                 self.settings["intake_allow"] = self.intake_allow
+                self.settings["archive_shared"] = self.archive_shared
+                self.settings["archive_sources"] = self.archive_sources
                 for key in ("teams_raw", "mail_raw"):
                     if getattr(self, key) is not None:
                         self.settings[key] = str(getattr(self, key))
@@ -1809,7 +1904,8 @@ class Wizard:
         self.note_today()
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
                                     mail_raw=raws.get("mail_raw"), names=self.intake_me, wiki=wiki,
-                                    channels=self.intake_allow, feed=self.feed, today=self.today_block)
+                                    channels=self.intake_allow, feed=self.feed, today=self.today_block,
+                                    archive_shared=self.archive_shared, archive_sources=self.archive_sources)
 
     def resolve_knowledge_wiki(self) -> None:
         """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""
@@ -2055,6 +2151,20 @@ class Wizard:
             self.skill_directory(skills_dir)
             for name in skills:
                 ready = self.copy_skill(source / name, skills_dir / name) and ready
+            if agent.name == ".copilot":
+                for reader, flag, old_digest in (
+                    (Path("persona-use/scripts/load_persona.py"), b"--read-only", PERSONA_LEGACY_READER),
+                    (Path("wiki-use/scripts/wiki_query.py"), b"--no-graph", WIKI_LEGACY_READER),
+                ):
+                    status = upgrade_safe_reader(source / reader, skills_dir / reader, preview, flag, old_digest)
+                    if status == "更新済":
+                        self.note(f"{reader} の変更されていない旧版を安全な検索対応版へ更新しました。")
+                    elif status == "要確認":
+                        self.note(f"{skills_dir / reader} の {flag.decode()} 対応を確認してください。既存の変更は保持します。", alert=True)
+                        self.todo(f"{source / reader} と比較し、{flag.decode()} 対応版を導入する")
+                        registry_statuses.append("要確認")
+                    elif status == "未設定":
+                        ready = False
             registry_statuses.append(self.configure_skill_registry(agent / "skill-registry.json", defaults, preview))
         if "要確認" in registry_statuses:
             return "要確認"
@@ -2154,7 +2264,7 @@ class Wizard:
             if not policy.is_file():
                 create_file(policy, json_text(self.routine_policy(folder)))
             if not initialized:
-                self.goalie("init", "--dir", str(folder), "--name", "routines", "--workspace")
+                self.goalie("goal", "init", "--dir", str(folder), "--name", "routines", "--workspace")
             with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                 update = self.hub_routine_policy()
                 if update is not None:
@@ -2177,36 +2287,37 @@ class Wizard:
 
     @property
     def discipline_state(self) -> Path:
-        if self.windows:
-            return self.home / "AppData/Local/hookpack"
-        return self.home / ".local/state/hookpack"
-
-    @property
-    def discipline_install(self) -> Path:
-        return discipline_install_dir(self.root)
+        # 既存の明示設定を優先し、稼働中の台帳・job 印を移動しない。
+        data = read_object(self.box / "targets.json", {})
+        cfg = data.get("discipline", {})
+        if not isinstance(cfg, dict):
+            raise ValueError("targets.json の discipline はオブジェクトにしてください")
+        current = cfg.get("state_dir")
+        if current is not None:
+            if not isinstance(current, str) or not Path(current).is_absolute():
+                raise ValueError("discipline.state_dir は絶対パスを指定してください")
+            return Path(current)
+        base = self.home / ("AppData/Local" if self.windows else ".local/state")
+        state, old = base / "goalie", base / "hookpack"
+        return old if not (state / "profile.json").is_file() and (old / "profile.json").is_file() else state
 
     def discipline(self) -> str:
-        install = self.discipline_install
-        hook = install / "runtime/hook_dispatch.py"
+        hook = self.goalie_path
         state = self.discipline_state
         profile = state / "profile.json"
         marketplace = state / "plugin-marketplace"
         targets = self.box / "targets.json"
-        self.note(f"作法フック（ナレッジの検索・記録とステートマシンの回し方を確かめる）を {install.as_posix()} に置きます。")
+        self.note(f"goalie policy hook を権限・作法フックの共通入口にします ({hook.as_posix()})。")
         self.note(f"状態フォルダ {state.as_posix()}（台帳・job 印・プロファイル）。{targets.as_posix()} の discipline.state_dir に記録します。")
-        self.note("最初は quiet で動かし、止めずに台帳だけを残します。振った依頼の結果の末尾に「作業の記録」が付きます。")
+        self.note("既存の作法フックの状態フォルダ・プロファイルはそのまま再利用し、移動しません。")
+        self.note("作法の完了報告確認は最初は quiet で記録します。権限制御は別に判定します。")
         self.note(f"1 週間ほど結果の「作業の記録」を見てから、{profile.as_posix()} の packs.discipline.mode を active にすると、足りない完了報告を止めます。")
-        self.show_steps("作法フック", (
+        self.show_steps("Goalie フック", (
             f"Copilot アプリで Customize → Plugins → 歯車 → マーケットプレイスの追加から {marketplace.as_posix()} を足します。",
-            f"同じ画面で {DISCIPLINE_PLUGIN} を入れます。",
+            f"同じ画面で {DISCIPLINE_PLUGIN} を入れます（既存なら更新）。",
+            "旧 hookpack-discipline と別の Goalie フックを登録済みなら無効化し、統合した goalie を1つだけ有効にします。",
         ))
-        self.note("Copilot アプリでの開始時の注入、goalie のフックとの並び、セッションの識別は実機では未検証です。Kiro CLI には未対応です。")
-        missing = [relative for relative in HOOKPACK_FILES if not (install / relative).is_file()]
-        if missing:
-            require_sources(
-                "作法フック（hookpack）のコピー元", [HOOKPACK / relative for relative in missing],
-                f"tools/hookpack も含めて取得するか、同じファイルを {install.as_posix()} の同じ相対位置に置いてから再実行してください。",
-            )
+        self.note("Copilot アプリでの開始時の注入・セッションの識別は実機では未検証です。Kiro CLI には未対応です。")
         files = discipline_files(self.python, hook, state)
 
         def state_dir_of(data: dict):
@@ -2216,10 +2327,8 @@ class Wizard:
             return config.get("state_dir")
 
         def create():
-            for relative in missing:
-                target = install / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                copy_missing(HOOKPACK / relative, target)
+            if targets.is_symlink() or state.is_symlink() or profile.is_symlink():
+                raise ValueError("targets.json とフックの状態フォルダ・profile.json にリンクは使えません")
             state.mkdir(parents=True, exist_ok=True)
             if create_file(profile, json_text(discipline_profile(self.home / ".copilot"))):
                 self.note(f"プロファイルを作りました ({profile})。")
@@ -2229,23 +2338,21 @@ class Wizard:
             for path, content in files.items():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 statuses.append(self.generated_file(path, content))
-            if targets.is_symlink():
-                raise ValueError(f"targets.json は通常のファイルにしてください ({targets})")
             with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                 data = read_object(targets)
                 current = state_dir_of(data)
                 if current is None:
                     data["discipline"] = {**data.get("discipline", {}), "state_dir": str(state)}
                     self.runner.save_targets(self.box, data)
-                elif current != str(state):
-                    self.note(f"既存の discipline.state_dir ({current}) を保持しました。")
+                elif Path(current) != state:
+                    raise ValueError("discipline.state_dir が設定中に変更されたため再実行してください")
             return "差分確認" if "差分確認" in statuses else "済"
 
         current = state_dir_of(read_object(targets, {}))
-        ready = (all((install / relative).is_file() for relative in HOOKPACK_FILES) and profile.is_file()
-                 and current is not None and all(generated_matches(path, content) for path, content in files.items()))
+        ready = (hook.is_file() and profile.is_file() and current == str(state)
+                 and all(generated_matches(path, content) for path, content in files.items()))
         status = self.configured("discipline", str(state), ready, create)
-        self.todo(f"Copilot アプリに {marketplace.as_posix()} を足し、{DISCIPLINE_PLUGIN} を入れる")
+        self.todo(f"Copilot アプリに {marketplace.as_posix()} を足し、{DISCIPLINE_PLUGIN} を入れる（旧フックは無効化）")
         return status
 
     def connectivity(self) -> str:
@@ -2254,11 +2361,14 @@ class Wizard:
         if self.windows:
             command = "& " + command
             drift_command = "& " + drift_command
-        self.note(f'一括診断は {command} doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
+        self.note(f'一括診断は {command} system doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
-        self.note(f'ローカル合成 E2E は {command} e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
-        self.note(f'生成物との差分は {drift_command} drift --dir "{self.hub}"、設定一式の控えは {command} backup --dir "{self.hub}" で確認・作成します。')
-        self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} status-page --dir "{self.hub}" で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
+        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
+        for root, hook in self.existing_goalie_hooks():
+            self.note(f'既存フック {hook.as_posix()} は上書きしません。統合プラグインを有効にする前に控えを取り、'
+                      'Goalie のフック登録だけを外します（手編集した他のフックは残す）。')
+        self.note(f'生成物との差分は {drift_command} system drift --dir "{self.hub}"、設定一式の控えは {command} system backup --dir "{self.hub}" で確認・作成します。')
+        self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} system status-page --dir "{self.hub}" で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
         index_path = self.box / "routing-index.json"
         if self.read_only:
             self.note("route-sync を再実行し、索引の conflicts を確認します。")
@@ -2283,7 +2393,7 @@ class Wizard:
             automatic = 0
             self.note("ルーティング索引は未生成です。")
         if not automatic:
-            self.note("自動登録が 0 件の場合は、探索ルート内のハブ以外のフォルダに goalie init で .goalie/state.json を作るか、goal.md を置きます。")
+            self.note("自動登録が 0 件の場合は、探索ルート内のハブ以外のフォルダに goalie goal init で .goalie/state.json を作るか、goal.md を置きます。")
         status = "要確認" if conflicts else ("済" if index else "未設定")
         if self.sync and self.test_request and not self.read_only:
             table = self.runner.load_targets(self.box)["targets"]
@@ -2317,15 +2427,15 @@ class Wizard:
 
     def diagnose(self) -> str:
         if self.read_only:
-            self.note("設定後に goalie doctor と goalie e2e を実行します。")
+            self.note("設定後に goalie system doctor と goalie system e2e を実行します。")
             return "未設定"
-        result = self.run_goalie("doctor", "--dir", str(self.hub))
+        result = self.run_goalie("system", "doctor", "--dir", str(self.hub))
         lines = result.stdout.splitlines()
         problems = [line for line in lines if line.startswith("異常 ")]
         if result.returncode and not problems:
             problems = (result.stderr.strip().splitlines() or ["doctor を実行できませんでした。"])[-1:]
         self.note(f"doctor 正常 {sum(line.startswith('正常 ') for line in lines)} 件、異常 {len(problems)} 件。")
-        result = self.run_goalie("e2e", "--dir", str(self.hub))
+        result = self.run_goalie("system", "e2e", "--dir", str(self.hub))
         if result.returncode:
             output = (result.stdout.strip() or result.stderr.strip() or "e2e を実行できませんでした。").splitlines()
             detail = output[0] if len(output) == 1 else f"{output[0]} … {output[-1]}"
@@ -2435,7 +2545,7 @@ def restore(options: Options) -> int:
     asking = not options.yes and interactive()
     archive = options.restore
     if archive is None and asking:
-        archive = ask_path("goalie backup で作った控えの zip")
+        archive = ask_path("goalie system backup で作った控えの zip")
     hub = options.hub
     if hub is None and asking and archive is not None:
         root = path_for(options.root_dir) if options.root_dir else recommended_root(os.name == "nt")
@@ -2450,6 +2560,31 @@ def restore(options: Options) -> int:
         confirm=input if asking and not options.check else None,
         dry_run=options.check,
     )
+
+
+def import_wiki(options: Options) -> int:
+    import intake_import
+    hub = ask_path("ハブ", path_for(options.hub) if options.hub else last_hub(setup_home()))
+    if hub is None:
+        return 130
+    wiki = intake_import.wiki_for(hub)
+    src = ask_path("コピー元のファイルまたはフォルダ")
+    if src is None:
+        return 130
+    dest = input("コピー先（sources/ からの相対フォルダ、Enter: 中止） > ").strip()
+    if not dest:
+        return 130
+    visibility = {"1": "shared", "2": "private"}.get(input("1. 共有  2. 非共有（Enter: 中止） > ").strip())
+    if not visibility:
+        return 130
+    target = intake_import.destination(wiki, dest, visibility)
+    counts = intake_import.run(hub, src, dest, visibility, dry_run=True)
+    print(f"コピー先: {target}（{visibility}）・新規 {counts['新規']} 件・同一 {counts['変更なし']} 件")
+    if input("コピーを実行しますか？（y: 実行、その他: 中止） > ").strip().lower() != "y":
+        return 130
+    result = intake_import.run(hub, src, dest, visibility)
+    print(f"コピー完了: {result['新規']} 件、変更なし {result['変更なし']} 件")
+    return 0
 
 
 def start(options: Options | None = None) -> int:
@@ -2469,6 +2604,8 @@ def start(options: Options | None = None) -> int:
         print()
         if mode == "restore":
             return restore(options)
+        if mode == "import":
+            return import_wiki(options)
         options = replaced(options, check=mode == "check")
     if options.restore is not None:
         return restore(options)

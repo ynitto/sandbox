@@ -190,7 +190,7 @@ class WorkspaceDiscoveryTests(unittest.TestCase):
         return out.getvalue()
 
     def cycle(self, offset=0):
-        self.cli("cycle", "--now", str(self.ts + offset))
+        self.cli("work", "cycle", "--now", str(self.ts + offset))
 
     def evaluation_output(self, ws):
         prop = {"kind": "propose", "title": "集計を実装する", "why": f"{self.label} の設計が未実装",
@@ -218,7 +218,7 @@ class WorkspaceDiscoveryTests(unittest.TestCase):
         self.assertEqual((receipt["result"], receipt["id"]), ("accepted", row["id"]))
         archived, = (self.folder / "outbox-done").iterdir()
         self.assertEqual(archived.name, f'{goalie.stamp(self.ts)}-{row["evaluation_id"]}-01.json')
-        self.cli("proposals", "approve", row["id"], "--reason", "確認済み")
+        self.cli("proposal", "approve", row["id"], "--reason", "確認済み")
         self.cycle(1)
         work, = goalie.load_index(self.ws)["works"].values()
         self.assertEqual(work["source"], "discovery")
@@ -288,11 +288,11 @@ class WorkspaceDiscoveryTests(unittest.TestCase):
             row = goalie.read_json(path, {})
             row["decision"] = None
             goalie.write_json(path, row)
-            listed = json.loads(self.cli("proposals", "list", "--json"))
+            listed = json.loads(self.cli("proposal", "list", "--json"))
             self.assertIn(ident, {item["id"] for item in listed})
-            shown = json.loads(self.cli("proposals", "show", ident, "--json"))
+            shown = json.loads(self.cli("proposal", "show", ident, "--json"))
             self.assertEqual(shown["status"], "pending")
-            self.cli("proposals", operation, ident, "--reason", "確認済み")
+            self.cli("proposal", operation, ident, "--reason", "確認済み")
             self.assertEqual(goalie.read_proposal(path)["status"], status)
 
     def test_issue_events_register_and_reuse_work(self):

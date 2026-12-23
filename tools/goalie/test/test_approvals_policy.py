@@ -111,7 +111,7 @@ class ApprovalsPolicyTest(unittest.TestCase):
         self.allow("teams")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(goalie.main(["approval-report", "--dir", str(folder)]), 0)
+            self.assertEqual(goalie.main(["policy", "report", "--dir", str(folder)]), 0)
         self.assertIn("承認ポリシー外のため確認に回した返信: 2 件", out.getvalue())
         self.assertIn("branch: accept / 経路: teams", out.getvalue())
         self.assertIn("branch: reject / 経路: teams", out.getvalue())
@@ -166,7 +166,7 @@ class ApprovalsPolicyTest(unittest.TestCase):
         self.question(self.propose(folder))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(goalie.main(["approval-report", "--dir", str(folder)]), 0)
+            self.assertEqual(goalie.main(["policy", "report", "--dir", str(folder)]), 0)
         self.assertIn("確認あり（経路が承認ポリシー外、パターンは自動送信（卒業））", out.getvalue())
 
     def test_unlisted_channel_does_not_change_judgment_gates(self):

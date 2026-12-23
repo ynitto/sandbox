@@ -54,6 +54,7 @@ steps:
       command: python
       args:
         - "C:/tools/goalie/goalie.py"
+        - "intake"
         - "event"
         - "--root"
         - "${GOALS}"

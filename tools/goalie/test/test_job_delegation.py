@@ -31,7 +31,7 @@ class JobDelegationTests(unittest.TestCase):
 
     def test_legacy_work_directory_requires_rename(self):
         args = ("--dir", str(self.goal))
-        self.assert_ok(self.call(GOALIE, "init", *args))
+        self.assert_ok(self.call(GOALIE, "goal", "init", *args))
         current = self.goal / ".goalie"
         legacy = self.goal / ".dot"
         current.rename(legacy)
@@ -40,8 +40,8 @@ class JobDelegationTests(unittest.TestCase):
         report.write_text(body, encoding="utf-8")
         before = {path.name: path.read_bytes() for path in legacy.iterdir()}
 
-        for command in (("init",), ("status",), ("event", "--text", "test"),
-                        ("harvest",), ("proposals", "list")):
+        for command in (("goal", "init"), ("goal", "show"), ("intake", "event", "--text", "test"),
+                        ("intake", "harvest"), ("proposal", "list")):
             with self.subTest(command=command):
                 result = self.call(GOALIE, *command, *args)
                 self.assertEqual(result.returncode, 2)
@@ -51,17 +51,17 @@ class JobDelegationTests(unittest.TestCase):
 
         self.assertEqual({path.name: path.read_bytes() for path in legacy.iterdir()}, before)
         legacy.rename(current)
-        self.assert_ok(self.call(GOALIE, "status", *args))
-        self.assert_ok(self.call(GOALIE, "event", *args, "--text", "test"))
+        self.assert_ok(self.call(GOALIE, "goal", "show", *args))
+        self.assert_ok(self.call(GOALIE, "intake", "event", *args, "--text", "test"))
         self.assertEqual((current / report.name).read_text(encoding="utf-8"), body)
 
     def test_hook_denies_tool_until_work_directory_is_renamed(self):
-        self.assert_ok(self.call(GOALIE, "init", "--dir", str(self.goal)))
+        self.assert_ok(self.call(GOALIE, "goal", "init", "--dir", str(self.goal)))
         current = self.goal / ".goalie"
         current.rename(self.goal / ".dot")
 
         result = subprocess.run(
-            [sys.executable, str(GOALIE), "hook"],
+            [sys.executable, str(GOALIE), "policy", "hook"],
             input=json.dumps({"cwd": str(self.goal), "toolName": "think"}),
             capture_output=True, encoding="utf-8", timeout=15,
         )
@@ -76,7 +76,7 @@ class JobDelegationTests(unittest.TestCase):
         legacy = self.goal / ".dot"
         legacy.mkdir(parents=True)
 
-        result = self.call(GOALIE, "init", "--dir", str(self.goal))
+        result = self.call(GOALIE, "goal", "init", "--dir", str(self.goal))
 
         self.assertEqual(result.returncode, 2)
         self.assertIn(".dot フォルダが残っています。.goalie に名前変更してください", result.stderr)
@@ -84,10 +84,10 @@ class JobDelegationTests(unittest.TestCase):
 
     def test_status_uses_current_work_directory_when_legacy_work_exists(self):
         args = ("--dir", str(self.goal))
-        self.assert_ok(self.call(GOALIE, "init", *args, "--name", "current-goal"))
+        self.assert_ok(self.call(GOALIE, "goal", "init", *args, "--name", "current-goal"))
         (self.goal / ".dot").mkdir()
 
-        result = self.call(GOALIE, "status", *args)
+        result = self.call(GOALIE, "goal", "show", *args)
 
         self.assert_ok(result)
         self.assertIn("名前: current-goal", result.stdout)

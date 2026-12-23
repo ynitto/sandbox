@@ -13,6 +13,7 @@ sys.path.insert(0, str(GOALIE))
 import goalie
 import intake
 import runner
+import request_ops
 import stages
 import today_pilot as tp
 
@@ -31,7 +32,7 @@ class TodayPilot(unittest.TestCase):
         self.vault.mkdir()
         self.conf = self.hub / stages.CONFIG
         self.config = {"today_pilot": {"enabled": True, "private_hub": True,
-                   "sources": ["teams"], "prepare_candidates": True, "write_vault": True}}
+                   "sources": ["teams"], "prepare_candidates": True, "write_vault": True, "copilot_dispatch": True}}
         tp.write_json(self.conf, self.config)
         tp.write_json(self.hub / intake.CONFIG, {"root": str(self.inbox)})
         tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault)})
@@ -179,9 +180,9 @@ class TodayPilot(unittest.TestCase):
         self.assertFalse(restart.state().jobs())
         self.assertEqual(restart.prepare()["state"], "no_new_items")
 
-    def test_batch_cli_projects_without_model_and_does_not_rewrite_unchanged_note(self):
+    def test_run_cli_projects_without_model_and_does_not_rewrite_unchanged_note(self):
         self.post(url="https://teams.example/msg/17")
-        argv = [sys.executable, str(GOALIE / "goalie.py"), "batch", "--dir", str(self.hub)]
+        argv = [sys.executable, str(GOALIE / "goalie.py"), "run", "--dir", str(self.hub)]
         proc = subprocess.run(argv, capture_output=True, encoding="utf-8",
                               env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -302,16 +303,23 @@ class TodayPilot(unittest.TestCase):
         self.p.write_note()
         [job] = self.p.state().jobs()
         self.assertEqual(job.prompt, row["prompt"])
-        self.assertNotIn("bindTarget:", self.note.read_text(encoding="utf-8"))
+        self.assertNotIn(f"bindTarget: today_ok_{slug}", self.note.read_text(encoding="utf-8"))
 
     def test_cycle10_cli_end_to_end_with_dummy_classifier_and_worker(self):
         self.config["today_pilot"]["link_hosts"] = ["teams.example"]
         tp.write_json(self.conf, self.config)
         self.post(url="https://teams.example/msg/17")
         self.post("外のリンク", ref="external", url="https://unapproved.example/msg/18")
-        cmd = [sys.executable, str(GOALIE / "goalie.py"), "today", "--dir", str(self.hub)]
+        cmd = [sys.executable, str(GOALIE / "goalie.py")]
         def run(*action):
-            result = subprocess.run(cmd + list(action), capture_output=True, encoding="utf-8",
+            op, *rest = action
+            if op == "render":
+                argv = ["vault", "today", "--dir", str(self.hub)]
+            elif op in ("start", "finish", "done"):
+                argv = ["request", op, *rest, "--dir", str(self.hub)]
+            else:
+                argv = ["proposal", op, *rest, "--kind", "today", "--dir", str(self.hub)]
+            result = subprocess.run(cmd + argv, capture_output=True, encoding="utf-8",
                                     env={**os.environ, "PYTHONIOENCODING": "utf-8"})
             self.assertEqual(result.returncode, 0, result.stderr)
             return result.stdout
@@ -333,12 +341,12 @@ class TodayPilot(unittest.TestCase):
         self.assertIn("<https://teams.example/msg/17>", rendered)
         self.assertNotIn("unapproved.example", rendered)
         job = json.loads(run("approve", row["candidate_id"], row["version"]))
-        self.assertEqual(json.loads(run("start", job["job_id"]))["prompt"], prompt)
+        self.assertEqual(json.loads(run("start", job["request_id"]))["prompt"], prompt)
         result = self.root / "result.txt"
         result.write_text("ダミー原因：入力値が空欄", encoding="utf-8")
-        run("finish", job["job_id"], str(result))
+        run("finish", job["request_id"], str(result))
         self.assertIn("ダミー原因", run("render"))
-        self.assertEqual(json.loads(run("done", job["job_id"]))["status"], "done")
+        self.assertEqual(json.loads(run("done", job["request_id"]))["status"], "done")
         self.assertNotIn("ダミー原因", run("render"))
 
     def test_one_switch_stops_everything_and_keeps_records(self):
@@ -356,10 +364,12 @@ class TodayPilot(unittest.TestCase):
                                                          self.p.db, self.note)}
         before = saved()
         self.assertEqual(stages.slow_stages(self.hub, self.config), [])
-        for action in (["sync"], ["prepare"], ["model-prompt"], ["write-note"], ["start", job.job_id],
-                       ["approve", row["candidate_id"], row["version"]]):
-            with self.subTest(action=action[0]):
-                self.assertEqual(tp.main(["--dir", str(self.hub), *action]), 2)
+        for action in (["vault", "today-sync"], ["proposal", "prepare", "--kind", "today"],
+                       ["proposal", "model-prompt", "--kind", "today"], ["vault", "today"],
+                       ["request", "start", job.job_id],
+                       ["proposal", "approve", row["candidate_id"], row["version"]]):
+            with self.subTest(action=action):
+                self.assertEqual(goalie.main([*action, "--dir", str(self.hub)]), 2)
         self.assertEqual(saved(), before)
         # ON に戻すと、止める前の記録から続けられる。
         self.config["today_pilot"]["enabled"] = True
@@ -371,19 +381,20 @@ class TodayPilot(unittest.TestCase):
     def test_cycle9_real_goalie_cli_and_existing_note(self):
         row = self.candidate()
         self.proof(row, checked=tp.utcnow())
-        cmd = [sys.executable, str(GOALIE / "goalie.py"), "today", "--dir", str(self.hub)]
-        out = subprocess.run(cmd + ["write-note"], capture_output=True, encoding="utf-8",
+        cmd = [sys.executable, str(GOALIE / "goalie.py"), "vault", "today-sync", "--dir", str(self.hub)]
+        out = subprocess.run(cmd, capture_output=True, encoding="utf-8",
                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertTrue(self.note.read_text(encoding="utf-8").startswith(tp.MARKER))
+        self.assertIn(tp.SECTION, self.note.read_text(encoding="utf-8"))
         self.note.write_text("# 利用者のノート\n", encoding="utf-8")
-        again = subprocess.run(cmd + ["write-note"], capture_output=True, encoding="utf-8",
+        again = subprocess.run(cmd, capture_output=True, encoding="utf-8",
                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-        self.assertEqual(again.returncode, 2)
-        self.assertEqual(self.note.read_text(encoding="utf-8"), "# 利用者のノート\n")
-        specs = stages.slow_stages(self.hub, self.config)
-        self.assertEqual([spec[0] for spec in specs], ["today_pilot"])
-        self.assertEqual(stages.call(specs[0][2][0], goalie), 0)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        edited = self.note.read_text(encoding="utf-8")
+        self.assertTrue(edited.startswith("# 利用者のノート\n"))
+        self.assertIn(tp.SECTION, edited)
+        self.assertEqual(stages.slow_stages(self.hub, self.config), [])
+        self.assertEqual(goalie.main(["run", "--dir", str(self.hub)]), 0)
 
     # ---- sync: 受け箱（.copilot-jobs）との自動受け渡し
 
@@ -398,7 +409,7 @@ class TodayPilot(unittest.TestCase):
     def respond(self, job_id, report, status="ok"):
         """Copilot の定期実行と同じ経路（取得 → 実行先の記録 → 結果）で応答する。"""
         box = runner.box_of(self.hub)
-        self.assertEqual(runner.claim_next(box), job_id)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), job_id)
         self.assertTrue(runner.prepare_engine(box, job_id))
         self.assertTrue(runner.finish(box, job_id, status, report))
 
@@ -415,6 +426,9 @@ class TodayPilot(unittest.TestCase):
         self.respond(box_id, self.proposals(**extra))
         self.assertEqual(self.p.sync()["candidates"], {"state": "collected", "count": 1})
         [row] = self.p._catalog()["rows"].values()
+        self.assertFalse(self.p.evidence.exists())
+        self.assertNotIn(row["candidate_id"], self.p.render())
+        self.p.check_source(row["candidate_id"], row["version"], "open")
         return row
 
     def running_job(self, **extra):
@@ -532,7 +546,7 @@ class TodayPilot(unittest.TestCase):
                     '{"rows":{},"window":"","revisions":{},"bad":"\\ud800"}', '[' * 2000):
             with self.subTest(raw=raw[:20]):
                 self.p.catalog.write_text(raw, encoding="utf-8")
-                self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
+                self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 2)
 
     def test_sync_submits_one_candidate_job_and_replay_adds_none(self):
         self.post()
@@ -549,7 +563,7 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual(self.every_job(), [box_id])
         self.assertEqual(self.p._catalog()["count"], 1)
 
-    def test_sync_collects_result_and_verifies_sources_so_the_offer_appears(self):
+    def test_explicit_source_check_makes_the_offer_appear(self):
         row = self.synced_candidate()
         proof = tp.read_json(self.p.evidence)["candidates"][row["candidate_id"]]
         self.assertEqual((proof["checked_at"], proof["coverage_complete"], proof["kind"], proof["version"]),
@@ -557,15 +571,15 @@ class TodayPilot(unittest.TestCase):
         self.assertIn(row["candidate_id"], self.p.render())
         self.assertFalse(self.p.state().jobs())
 
-    def test_sync_resends_the_same_batch_job_when_interrupted_before_submit(self):
+    def test_sync_retires_ambiguous_candidate_submission(self):
         self.post()
         with patch.object(runner, "submit", side_effect=OSError("interrupted")):
             with self.assertRaisesRegex(OSError, "interrupted"):
                 self.p.sync()
         self.assertTrue(tp.read_json(self.p.dispatch)["batch"]["sending"])
-        self.assertEqual(self.p.sync()["candidates"]["state"], "submitted")
-        self.assertEqual(self.every_job(), [tp.read_json(self.p.dispatch)["batch"]["job_id"]])
-        self.assertNotIn("sending", tp.read_json(self.p.dispatch)["batch"])
+        self.assertEqual(self.p.sync()["candidates"]["state"], "discarded")
+        self.assertEqual(self.every_job(), [])
+        self.assertIsNone(tp.read_json(self.p.dispatch)["batch"])
 
     def test_sync_discards_failed_or_malformed_candidates_and_starts_a_new_batch(self):
         for status, report in (("failed", "できませんでした"), ("ok", "JSON なし")):
@@ -590,11 +604,47 @@ class TodayPilot(unittest.TestCase):
         self.p.sync()
         [box_id] = self.waiting()
         report = self.proposals()
+        box = runner.box_of(self.hub)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        self.assertTrue(runner.prepare_engine(box, box_id))
         self.post("質問が別の問題に変わった")
-        self.respond(box_id, report)
+        self.assertTrue(runner.finish(box, box_id, "ok", report))
         self.assertEqual(self.p.sync()["candidates"]["state"], "stale_batch_retired")
         self.assertFalse(self.p._catalog()["rows"])
         self.assertEqual(self.p.sync()["candidates"]["state"], "submitted")
+
+    def test_dispatched_today_job_preserves_approval_and_unknown_does_not_retry(self):
+        row, job, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        self.assertTrue(runner.prepare_engine(box, box_id))
+        with patch.object(runner.time, "time", return_value=NOW.timestamp()):
+            handoff = runner.job_text(box, box_id, runner.self_command("python", self.hub, None), 0, 0, "python")
+        self.assertIn("dispatched --dir", handoff)
+        self.assertIn("finish --dir", handoff)
+        self.assertIn(row["prompt"], handoff)
+        self.assertEqual(runner.main(["dispatched", "--dir", str(self.hub), "--id", box_id]), 0)
+        with patch.object(runner.time, "time", return_value=NOW.timestamp()):
+            self.assertEqual(runner.main(["start", "--dir", str(self.hub), "--id", box_id]), 0)
+        stale = NOW.timestamp() - runner.JOB_STALE - 10
+        os.utime(box / "dispatched" / f"{box_id}.md", (stale, stale))
+        runner.expire_dispatched(box, NOW.timestamp(), 1)
+        self.assertFalse((box / "results" / f"{box_id}.md").exists())
+        self.assertTrue(self.p._stale_running(box_id))
+        self.p.sync()
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+        self.assertEqual(self.p.state().stops()[job.job_id], "execution_unknown")
+        self.assertNotIn(box_id + "-2", self.waiting())
+
+    def test_changed_today_source_before_handoff_never_emits_launch(self):
+        row, job, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        self.post("質問が更新されました")
+        with patch.object(runner.time, "time", return_value=NOW.timestamp()):
+            self.assertEqual(runner.job_text(box, box_id, "<CMD>", 0, 0, "python"), "なし\n")
+        self.assertTrue((box / "pending" / f"{box_id}.md").exists())
+        self.assertFalse(runner.job_meta(box, "pending", box_id).get("handoff_issued"))
 
     def test_sync_hands_over_only_the_approved_prompt_and_publishes_the_result(self):
         for kind, stage in (("investigate", "investigation"), ("reply", "reply_draft")):
@@ -659,13 +709,15 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
         self.assertNotIn(box_id, self.waiting())
 
-    def test_sync_resends_a_running_job_missing_from_the_box(self):
+    def test_sync_does_not_resend_a_running_job_missing_from_the_box(self):
         _, job, box_id = self.running_job()
         (runner.box_of(self.hub) / "pending" / f"{box_id}.md").unlink()
         self.p.sync()
-        self.assertEqual(self.p.state().get(job.job_id).status, "queued")
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
         self.p.sync()
-        self.assertEqual(self.waiting(), [box_id])
+        self.assertEqual(self.waiting(), [])
+        self.assertEqual(self.p.list_jobs()[0]["reason"], "execution_unknown")
+        self.assertIn("自動再送なし", self.p.render())
 
     def test_sync_retries_a_failed_job_three_times_then_reports_it(self):
         _, job, box_id = self.running_job()
@@ -679,11 +731,12 @@ class TodayPilot(unittest.TestCase):
                 [box_id] = self.waiting()
                 self.assertNotIn(box_id, used)
                 used.add(box_id)
-        for _ in range(2):
-            self.assertEqual(result["failed"], [job.job_id])
-            self.assertEqual(self.p.state().get(job.job_id).status, "running")
-            self.assertFalse(self.waiting())
-            result = self.p.sync()
+        self.assertEqual(result["failed"], [job.job_id])
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+        self.assertEqual(self.p.list_jobs()[0]["reason"], "attempts_exhausted")
+        self.assertFalse(self.waiting())
+        self.assertEqual(self.p.sync()["failed"], [])
+        self.assertIn("再試行の上限", self.p.render())
 
     def test_sync_leaves_manually_started_jobs_to_the_person(self):
         row = self.synced_candidate()
@@ -703,7 +756,7 @@ class TodayPilot(unittest.TestCase):
         self.p.sync()
         proofs = tp.read_json(self.p.evidence)["candidates"]
         self.assertEqual(proofs["handwritten"], record)
-        self.assertEqual(proofs[row["candidate_id"]]["checked_at"], NOW.isoformat())
+        self.assertEqual(proofs[row["candidate_id"]]["checked_at"], old)
         # 人が残した「返信済み」は、自動の確認で消さない。
         self.assertNotIn(row["candidate_id"], self.p.render())
         self.post("質問が変わった")
@@ -730,7 +783,7 @@ class TodayPilot(unittest.TestCase):
         self.config["today_pilot"]["enabled"] = False
         tp.write_json(self.conf, self.config)
         self.post("新しい依頼", ref="next")
-        self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
+        self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 2)
         self.assertEqual(self.every_job(), before)
         self.assertEqual(self.p.state().get(job.job_id).status, "running")
         self.config["today_pilot"]["enabled"] = True
@@ -742,15 +795,338 @@ class TodayPilot(unittest.TestCase):
         self.config["today_pilot"]["enabled"] = False
         tp.write_json(self.conf, self.config)
         self.post()
-        self.assertEqual(tp.main(["--dir", str(self.hub), "sync"]), 2)
+        self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 2)
         self.assertFalse(runner.box_of(self.hub).exists())
 
-    def test_stage_syncs_before_and_after_the_note(self):
+    def test_copilot_dispatch_is_explicit_and_runner_gates_existing_work(self):
+        self.post()
+        self.config["today_pilot"].pop("copilot_dispatch")
+        tp.write_json(self.conf, self.config)
+        self.assertEqual(self.p.sync()["candidates"]["state"], "copilot_off")
+        self.assertFalse(self.waiting())
+        self.config["today_pilot"]["copilot_dispatch"] = True
+        tp.write_json(self.conf, self.config)
+        self.p.sync()
+        [box_id] = self.waiting()
+        box = runner.box_of(self.hub)
+        self.config["today_pilot"]["enabled"] = False
+        tp.write_json(self.conf, self.config)
+        unrelated = runner.submit(box, "unrelated")
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), unrelated)
+        self.assertTrue(runner.finish(box, unrelated, "ok", "answer"))
+        self.assertIsNone(runner.claim_next(box, wall=NOW.timestamp))
+        self.config["today_pilot"]["enabled"] = True
+        tp.write_json(self.conf, self.config)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+
+    def test_today_investigation_does_not_use_global_kiro_setting(self):
+        _, _, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        tp.write_json(box / runner.TARGETS, {"targets": {}, "engine_switch": {
+            "stage_engines": {"investigation": "kiro"}}})
+        self.assertEqual(runner.engine_choice(box, {"stage": "investigation"})[1], "kiro")
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        self.assertTrue(runner.prepare_engine(box, box_id))
+        self.assertEqual(runner.job_meta(box, "running", box_id)["engine_run"]["selected"], "copilot")
+
+    def test_legacy_automatic_proof_and_unavailable_intake_hold_claim(self):
+        row, job, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        self.proof(row, auto=True)
+        self.assertIsNone(runner.claim_next(box, wall=NOW.timestamp))
+        self.p.sync()
+        self.assertNotIn(row["candidate_id"], self.p.render())
+        self.proof(row)
+        self.inbox.rename(self.root / "offline")
+        self.assertIsNone(runner.claim_next(box, wall=NOW.timestamp))
+        (self.root / "offline").rename(self.inbox)
+        self.assertIsNone(runner.claim_next(box, wall=lambda: (NOW + timedelta(minutes=21)).timestamp()))
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+
+    def test_cancel_withholds_pending_and_never_adopts_claimed_result(self):
+        for already_claimed in (False, True):
+            with self.subTest(already_claimed=already_claimed):
+                self.setUp()
+                row, job, box_id = self.running_job()
+                box = runner.box_of(self.hub)
+                if already_claimed:
+                    self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+                    self.assertTrue(runner.prepare_engine(box, box_id))
+                self.assertEqual(self.p.cancel(job.job_id)["status"], "cancelled")
+                self.assertFalse(self.waiting())
+                if already_claimed:
+                    self.assertTrue(runner.finish(box, box_id, "ok", "must not publish"))
+                self.p.sync()
+                self.assertIsNone(self.p.state().get(job.job_id).result)
+                with self.assertRaises(tp.CancelledApprovalError):
+                    self.p.approve(row["candidate_id"], row["version"])
+
+    def test_renamed_note_keeps_links_but_never_imports_old_ok(self):
+        row = self.candidate()
+        self.proof(row)
+        self.p.cfg["ui_approve"] = True
+        legacy = self.note.parent / "today" / "今日.md"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        home = self.note.parent / "今日.md"
+        home.write_text("私のホーム", encoding="utf-8")
+        legacy.write_text(f'---\ntoday_ok_{row["candidate_id"][6:]}: "{row["version"]}"\n---\n{tp.MARKER}\n',
+                          encoding="utf-8")
+        self.p.write_note()
+        self.assertIn("# 今日\n", self.note.read_text(encoding="utf-8"))
+        self.assertIn("[[agent/today|今日]]", legacy.read_text(encoding="utf-8"))
+        self.assertEqual(home.read_text(encoding="utf-8"), "私のホーム")
+        self.assertFalse(self.p.state().jobs())
+        self.assertIn("私のホーム", self.note.read_text(encoding="utf-8"))
+        legacy.write_text("my note", encoding="utf-8")
+        self.p.write_note()
+        self.assertEqual(legacy.read_text(encoding="utf-8"), "my note")
+
+    def test_shared_home_keeps_properties_and_manual_text_without_replaying_old_ok(self):
+        row = self.candidate()
+        self.proof(row)
+        self.p.cfg["ui_approve"] = True
+        self.note.parent.mkdir(exist_ok=True)
+        control = f'today_ok_{row["candidate_id"][6:]}: "{row["version"]}"'
+        self.note.write_bytes(f'---\r\ncustom: keep\r\n{control}\r\n---\r\n# 私の今日\r\n\r\n手書き\r\n'.encode())
+        self.p.write_note()
+        before = self.note.read_bytes()
+        self.assertIn(b"custom: keep\r\n", before)
+        self.assertIn("手書き\r\n".encode(), before)
+        self.assertNotIn(control.encode(), before)
+        self.assertFalse(self.p.state().jobs())
+        self.assertEqual(self.p.write_note()["state"], "unchanged")
+        with self.note.open("ab") as stream:
+            stream.write("あとから追記\r\n".encode())
+        self.p.write_note()
+        self.assertTrue(self.note.read_bytes().endswith("あとから追記\r\n".encode()))
+
+    def test_damaged_generated_section_does_not_write_or_consume_ok(self):
+        row = self.candidate()
+        self.proof(row)
+        self.p.cfg["ui_approve"] = True
+        self.note.parent.mkdir(exist_ok=True)
+        content = f'---\ntoday_ok_{row["candidate_id"][6:]}: "{row["version"]}"\n---\n{tp.SECTION}\n'
+        self.note.write_text(content, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "damaged"):
+            self.p.write_note()
+        self.assertEqual(self.note.read_text(encoding="utf-8"), content)
+        self.assertFalse(self.p.state().jobs())
+
+    def test_abandoned_running_today_job_is_not_claimed_twice(self):
+        _, job, box_id = self.running_job()
+        box = runner.box_of(self.hub)
+        self.assertEqual(runner.claim_next(box, wall=NOW.timestamp), box_id)
+        old = NOW.timestamp() - runner.JOB_STALE - 1
+        os.utime(box / "running" / f"{box_id}.md", (old, old))
+        self.assertIsNone(runner.claim_next(box, wall=NOW.timestamp))
+        self.assertEqual(self.p.sync()["failed"], [job.job_id])
+        self.assertEqual(self.p.list_jobs()[0]["reason"], "execution_unknown")
+
+    def test_expired_candidate_report_cannot_be_collected_manually(self):
+        self.post()
+        self.p.prepare()
+        answer = self.proposals()
+        late = tp.Pilot(self.hub, NOW + timedelta(hours=2))
+        for fn in (late.model_prompt, lambda: late.collect(answer)):
+            with self.assertRaisesRegex(ValueError, "expired"):
+                fn()
+        self.assertFalse(late._catalog()["rows"])
+
+    def test_shared_request_cli_validates_source_and_cancels_approved_job(self):
+        row = self.candidate()
+        base = [sys.executable, str(GOALIE / "goalie.py")]
+        def call(group, *args):
+            return subprocess.run([*base, group, *args, "--dir", str(self.hub)],
+                                  capture_output=True, encoding="utf-8",
+                                  env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+        bad = call("proposal", "check-source", row["candidate_id"], "0" * 64, "--outcome", "open")
+        self.assertEqual(bad.returncode, 2)
+        self.assertFalse(self.p.evidence.exists())
+        result = call("proposal", "check-source", row["candidate_id"], row["version"], "--outcome", "open")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["state"], "open")
+        job = call("proposal", "approve", row["candidate_id"], row["version"])
+        self.assertEqual(job.returncode, 0, job.stderr)
+        job_id = json.loads(job.stdout)["request_id"]
+        self.assertEqual(tp.Pilot(self.hub).sync()["jobs"][0]["state"], "submitted")
+        [box_id] = self.waiting()
+        other_id = runner.submit(runner.box_of(self.hub), "unrelated")
+        result = call("request", "cancel", other_id)
+        self.assertEqual(result.returncode, 2)
+        result = call("request", "cancel", job_id)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "cancelled")
+        self.assertEqual(self.waiting(), [other_id])
+        self.assertNotIn(box_id, self.waiting())
+
+    def test_request_route_fails_closed_when_id_formats_overlap(self):
+        route = request_ops.ROUTES[0]
+        ref = "0" * 32
+        self.assertIs(request_ops.select_route((route,), ref), route)
+        with self.assertRaisesRegex(ValueError, "一意"):
+            request_ops.select_route((route, route), ref)
+
+    def add_note_control(self, *lines):
+        note = self.note.read_text(encoding="utf-8")
+        updated = note.replace("---\n", "---\n" + "\n".join(lines) + "\n", 1)
+        self.note.write_text(updated, encoding="utf-8")
+
+    def test_note_source_button_then_distinct_ok_and_cancel(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        ref, version = row["candidate_id"], row["version"]
+        slug = ref[6:]
+        issued = int(NOW.timestamp())
+        text = self.note.read_text(encoding="utf-8")
+        self.assertIn("未対応を確認", text)
+        self.assertNotIn("OK（表示した案を依頼）", text)
+        self.add_note_control(f'today_check_{slug}: "{version}:{issued}:open"',
+                              f'today_ok_{slug}: "{version}"')
+        later = tp.Pilot(self.hub, NOW + timedelta(minutes=5))
+        later.write_note()
+        proof = tp.read_json(self.p.evidence)["candidates"][ref]
+        self.assertEqual(proof["checked_at"], NOW.isoformat())
+        self.assertFalse(self.p.state().jobs())  # Check never doubles as approval.
+        text = self.note.read_text(encoding="utf-8")
+        self.assertIn("OK（表示した案を依頼）", text)
+        self.assertNotIn(f'today_check_{slug}:', text)
+        self.add_note_control(f'today_ok_{slug}: "{version}"')
+        later.write_note()
+        [job] = later.state().jobs()
+        self.assertEqual(job.prompt, row["prompt"])
+        later.sync()
+        self.assertTrue(self.waiting())
+        later.write_note()
+        self.assertIn("取り消す", self.note.read_text(encoding="utf-8"))
+        self.add_note_control(f'today_cancel_{job.job_id}: "{job.job_id}"')
+        later.write_note()
+        self.assertFalse(self.waiting())
+        self.assertEqual(later.state().get(job.job_id).status, "cancelled")
+        self.assertNotIn(f'today_cancel_{job.job_id}:', self.note.read_text(encoding="utf-8"))
+
+    def test_offline_source_control_expires_and_legacy_or_body_text_is_not_adopted(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        slug, version = row["candidate_id"][6:], row["version"]
+        control = f'today_check_{slug}: "{version}:{int(NOW.timestamp())}:open"'
+        with self.note.open("a", encoding="utf-8") as stream:
+            stream.write("\n" + control + "\n")
+        self.p.write_note()
+        self.assertFalse(self.p.evidence.exists())
+        self.add_note_control(control)
+        late = tp.Pilot(self.hub, NOW + timedelta(minutes=21))
+        late.write_note()
+        self.assertFalse(self.p.evidence.exists())
+        self.assertNotIn("OK（表示した案を依頼）", self.note.read_text(encoding="utf-8"))
+
+    def test_reply_already_sent_button_does_not_show_approval(self):
+        row = self.candidate(kind="reply")
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        slug, version = row["candidate_id"][6:], row["version"]
+        self.add_note_control(f'today_check_{slug}: "{version}:{int(NOW.timestamp())}:replied"')
+        self.p.write_note()
+        self.assertTrue(tp.read_json(self.p.evidence)["candidates"][row["candidate_id"]]["replied"])
+        text = self.note.read_text(encoding="utf-8")
+        self.assertNotIn("OK（表示した案を依頼）", text)
+        self.assertNotIn("未対応を確認", text)
+
+    def test_single_scheduled_sync_applies_ok_dispatches_and_refreshes(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        self.proof(row)
+        first = self.p.sync(project=True)
+        self.assertEqual(first["vault"]["state"], "rendered")
+        self.assertFalse(self.waiting())
+        self.add_note_control(f'today_ok_{row["candidate_id"][6:]}: "{row["version"]}"')
+        with patch.object(self.p, "_sync_candidates", wraps=self.p._sync_candidates) as classifier:
+            report = self.p.sync(project=True)
+        classifier.assert_called_once()
+        [job] = self.p.state().jobs()
+        self.assertEqual(report["jobs"], [{"job_id": job.job_id, "state": "submitted"}])
+        self.assertEqual(report["vault"]["state"], "rendered")
+        self.assertIn("取り消す", self.note.read_text(encoding="utf-8"))
+        [box_id] = self.waiting()
+        self.respond(box_id, "ダミーの結果")
+        report = self.p.sync(project=True)
+        self.assertEqual(report["jobs"], [{"job_id": job.job_id, "state": "published"}])
+        self.assertIn("ダミーの結果", self.note.read_text(encoding="utf-8"))
+
+    def test_single_scheduled_sync_reads_cancel_before_forwarding(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        self.proof(row)
+        job = self.p.approve(row["candidate_id"], row["version"])
+        self.p.cfg["ui_approve"] = True
+        self.p.write_note()
+        self.add_note_control(f'today_cancel_{job.job_id}: "{job.job_id}"')
+        self.assertEqual(self.p.sync(project=True)["jobs"], [])
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+        self.assertFalse(self.waiting())
+
+    def test_default_minute_loop_accepts_two_clicks_and_next_copilot_poll(self):
+        row = self.candidate()
+        self.config["today_pilot"]["ui_approve"] = True
+        tp.write_json(self.conf, self.config)
+        def tick(minute):
+            with patch.object(tp, "utcnow", return_value=NOW + timedelta(minutes=minute)):
+                self.assertEqual(goalie.main(["run", "--dir", str(self.hub)]), 0)
+        tick(0)
+        ref, version = row["candidate_id"], row["version"]
+        self.add_note_control(f'today_check_{ref[6:]}: "{version}:{int(NOW.timestamp())}:open"')
+        tick(1)
+        self.assertIn("OK（表示した案を依頼）", self.note.read_text(encoding="utf-8"))
+        self.assertFalse(self.p.state().jobs())
+        self.add_note_control(f'today_ok_{ref[6:]}: "{version}"')
+        tick(2)
+        [job] = self.p.state().jobs()
+        self.assertEqual(job.prompt, row["prompt"])
+        [box_id] = self.waiting()
+        poll = NOW + timedelta(minutes=17)
+        self.assertEqual(runner.claim_next(runner.box_of(self.hub), wall=poll.timestamp), box_id)
+
+    def test_fast_sync_does_not_increase_candidate_request_frequency(self):
+        self.post()
+        first = self.p.sync(project=True)
+        [box_id] = self.waiting()
+        self.respond(box_id, self.proposals())
+        self.assertEqual(tp.Pilot(self.hub, NOW + timedelta(minutes=1)).sync(project=True)["candidates"]["state"], "collected")
+        self.post("new item", ref="new")
+        for minute in (2, 3, 14):
+            self.assertEqual(tp.Pilot(self.hub, NOW + timedelta(minutes=minute)).sync(project=True)["candidates"]["state"], "not_due")
+            self.assertFalse(self.waiting())
+        report = tp.Pilot(self.hub, NOW + timedelta(minutes=15)).sync(project=True)
+        self.assertEqual(report["candidates"]["state"], "submitted")
+        self.assertEqual(len(self.waiting()), 1)
+
+    def test_fast_sync_respects_previous_candidate_schedule(self):
+        self.config["schedule"] = {"today_pilot": {"every_min": 30}}
+        tp.write_json(self.conf, self.config)
+        stages.save(self.hub, {"stages": {"today_pilot": {"ended_at": NOW.isoformat()}}}, stages.BATCH)
+        self.post()
+        self.assertEqual(tp.Pilot(self.hub, NOW + timedelta(minutes=15)).sync(project=True)["candidates"]["state"], "not_due")
+        self.assertFalse(self.waiting())
+        self.assertEqual(tp.Pilot(self.hub, NOW + timedelta(minutes=30)).sync(project=True)["candidates"]["state"], "submitted")
+
+    def test_stage_uses_single_sync_command(self):
         def commands():
-            return [argv[-1] for spec in stages.slow_stages(self.hub, self.config) for argv in spec[2]]
-        self.assertEqual(commands(), ["sync", "write-note", "sync"])
+            flags = stages.merged(stages.argparse.Namespace(outbox=None, proposal_inbox=None, ledger=None,
+                                    artifact_root=None, stuck_threshold_sec=None, settle_sec=None), self.config)
+            table = stages.stage_table(self.hub, flags, goalie, self.config)
+            self.assertFalse(any(spec[0] == "today_pilot" for spec in stages.slow_stages(self.hub, self.config)))
+            return [argv[:2] for name, commands, _ in table if name == "today" for argv in commands]
+        self.assertEqual(commands(), [["vault", "today-sync"]])
         self.config["today_pilot"]["write_vault"] = False
-        self.assertEqual(commands(), ["sync"])
+        self.assertEqual(commands(), [["vault", "today-sync"]])
         self.config["today_pilot"]["private_hub"] = False
         self.assertEqual(commands(), [])
 

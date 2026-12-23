@@ -3,6 +3,8 @@ import datetime as dt
 import io
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -51,6 +53,39 @@ class AdapterTests(unittest.TestCase):
 
     def snapshot(self):
         return {p: p.read_bytes() for p in self.raw.rglob("*.md")}
+
+    @unittest.skipUnless(shutil.which("git"), "Git is required")
+    def test_private_chat_excluded_from_git_for_both_past_and_new_intake(self):
+        vault = self.root.parent
+        wiki = vault / "llm-wiki"
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        (self.root / ".gitignore").write_text("# user rule\n/personal/\n", encoding="utf-8")
+        historic = self.base / "old"
+        historic.mkdir()
+        chat = HEAD.format(day="2026-11-07").replace("teams-channel", "teams-chat")
+        (historic / "chat.md").write_text(chat + "田中 09:00\nmessage_id: c1\n非公開の過去の本文\n", encoding="utf-8")
+        self.put("channel.md", DAY1)
+        self.put("chat.md", chat + "田中 10:00\nmessage_id: c2\n非公開の新着本文\n")
+        self.run_adapter(src=historic, dry_run=True, status="done")
+        self.assertNotIn("Goalie", (self.root / ".gitignore").read_text(encoding="utf-8"))
+        self.run_adapter(src=historic, status="done")
+        _, rows = self.run_adapter()
+        self.assertIn("status: \"done\"", next((self.root / "teams/chat").rglob("c1-*.md")).read_text(encoding="utf-8"))
+        self.assertIn("# user rule", (self.root / ".gitignore").read_text(encoding="utf-8"))
+        intake_archive.run(self.hub, wiki, {"teams/開発/general", "teams/chat/general"}, {"teams"})
+        subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
+        staged = subprocess.check_output(["git", "-C", str(vault), "ls-files", "-z"]).decode("utf-8").split("\0")
+        self.assertFalse(any(file.startswith("inbox/") and file.endswith(".md") for file in staged))
+        self.assertTrue(any(file.startswith("llm-wiki/sources/teams/teams_開発_general/") for file in staged))
+        self.assertFalse(any("teams/chat/" in file or "teams_chat_" in file or file.startswith("llm-wiki/private/") for file in staged))
+        self.assertEqual(len(list((wiki / "private/sources/teams/teams_chat_general").rglob("*.md"))), 1)
+        chat_file = next((self.root / "teams/chat").rglob("c2-*.md"))
+        before = chat_file.read_bytes()
+        subprocess.run(["git", "-C", str(vault), "add", "-f", str(chat_file)], check=True)
+        self.put("chat.md", chat + "田中 10:00\nmessage_id: c2\n変更した非公開本文\n")
+        with self.assertRaisesRegex(ValueError, "Git"):
+            self.run_adapter(full=True)
+        self.assertEqual(chat_file.read_bytes(), before)
 
     def test_invalid_source_cache_is_ignored(self):
         self.put("a.md", DAY1)

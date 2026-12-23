@@ -149,7 +149,7 @@ class CycleTest(unittest.TestCase):
                 self.propose(d, "01", kind="note", body="作業メモ")
 
         with patch.object(goalie, "run_work_job", side_effect=job) as runner:
-            self.assertEqual(self.cli("cycle", "--now", str(self.ts)), 0)
+            self.assertEqual(self.cli("work", "cycle", "--now", str(self.ts)), 0)
         runner.assert_called_once_with(self.ws, second)
         lines = self.out.getvalue().splitlines()
         self.assertLess(lines.index("w2: wake: start,events"), lines.index("w1: act"))
@@ -159,11 +159,11 @@ class CycleTest(unittest.TestCase):
     def test_cycle_lock_and_workspace_usage(self):
         path = self.ws / ".goalie/cycle.lock"
         path.touch()
-        self.assertEqual(self.cli("cycle"), 3)
+        self.assertEqual(self.cli("work", "cycle"), 3)
         self.assertTrue(path.exists())
         stale = self.ts - goalie.LOCK_STALE_SEC - 1
         os.utime(path, (stale, stale))
-        self.assertEqual(self.cli("cycle"), 0)
+        self.assertEqual(self.cli("work", "cycle"), 0)
         self.assertFalse(path.exists())
         for command in ("tick", "act"):
             self.assertEqual(self.cli(command), 2)
@@ -171,7 +171,7 @@ class CycleTest(unittest.TestCase):
     def test_auto_comment_in_work_folder(self):
         d = self.add()
         self.propose(d, "01", kind="act", action="hub.comment", body="確認しました。")
-        self.assertEqual(self.cli("act", folder=d), 0)
+        self.assertEqual(self.cli("goal", "act", folder=d), 0)
         self.assertEqual((d / "hub-comment.txt").read_text(encoding="utf-8"), "確認しました。\n")
 
     def test_approved_command_runs_in_workspace(self):
@@ -193,10 +193,10 @@ class CycleTest(unittest.TestCase):
     def test_act_syncs_review_status_to_index(self):
         d = self.add("--no-intake")
         self.propose(d, "01", kind="done", evidence=["検査済み"])
-        self.assertEqual(self.cli("act", folder=d), 0)
+        self.assertEqual(self.cli("goal", "act", folder=d), 0)
         self.assertEqual(goalie.load_state(d)["status"], "review")
         self.assertEqual(goalie.load_index(self.ws)["works"][d.name]["status"], "review")
-        self.assertEqual(self.cli("status"), 0)
+        self.assertEqual(self.cli("goal", "show"), 0)
         self.assertIn(f"{d.name}  [review]", self.out.getvalue())
         self.assertNotIn("不整合", self.out.getvalue())
 

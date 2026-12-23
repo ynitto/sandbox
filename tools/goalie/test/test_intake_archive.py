@@ -1,6 +1,8 @@
 """情報インテークの原文を Wiki の sources/ に写す処理を確認する。"""
 import io
 import json
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -40,6 +42,44 @@ class ArchiveTests(unittest.TestCase):
 
     def notes(self):
         return sorted((self.wiki / "sources").rglob("*.md"))
+
+    @unittest.skipUnless(shutil.which("git"), "Git is required")
+    def test_config_routes_other_sources_and_keeps_all_inbox_private(self):
+        vault = self.wiki.parent
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        config = self.hub / archive.ARCHIVE_CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"intake": {"archive_shared": ["teams:*", "slack:slack/project*"]}}),
+                          encoding="utf-8")
+        self.post("a.md", folder="teams/chat/person", external_id="chat1", channel="teams/chat/person")
+        self.post("b.md", folder="teams/team/general", external_id="team1", channel="teams/team/general")
+        self.post("c.md", folder="mail/inbox", source="mail", external_id="mail1", channel="mail/inbox")
+        self.post("d.md", folder="slack/project-a", source="slack", external_id="slack1", channel="slack/project-a")
+        self.post("e.md", folder="slack/direct", source="slack", external_id="slack2", channel="slack/direct")
+        allowed = {"teams/chat/person", "teams/team/general", "mail/inbox", "slack/project-a", "slack/direct"}
+        result = archive.run(self.hub, self.wiki, allowed, {"teams", "mail", "slack"})
+        self.assertEqual(result["新規"], 5)
+        self.assertEqual(len(list((self.wiki / "sources").rglob("*.md"))), 2)
+        self.assertEqual(len(list((self.wiki / "private/sources").rglob("*.md"))), 3)
+        subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
+        staged = subprocess.check_output(["git", "-C", str(vault), "ls-files", "-z"]).decode("utf-8").split("\0")
+        self.assertEqual(len([name for name in staged if name.endswith(".md")]), 2)
+        self.assertTrue(all(name.startswith("llm-wiki/sources/") for name in staged if name.endswith(".md")))
+        # 設定変更で非共有の既存ノートを無確認で共有先に複製しない。
+        config.write_text(json.dumps({"intake": {"archive_shared": ["teams:*", "slack:*", "mail:*"]}}),
+                          encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "振り分け先"):
+            archive.run(self.hub, self.wiki, allowed, {"teams", "mail", "slack"})
+        self.assertEqual(len(list((self.wiki / "sources").rglob("*.md"))), 2)
+
+    def test_empty_shared_patterns_keep_team_channels_private(self):
+        config = self.hub / archive.ARCHIVE_CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('{"intake":{"archive_shared":[]}}', encoding="utf-8")
+        self.post("a.md", external_id="m1")
+        self.assertEqual(self.run_archive()["新規"], 1)
+        self.assertFalse(self.notes())
+        self.assertEqual(len(list((self.wiki / "private/sources").rglob("*.md"))), 1)
 
     def test_thread_becomes_one_note_and_rerun_adds_nothing(self):
         self.post("a.md", "親の投稿", external_id="m1", posted_at="2026-11-30T23:00:00+09:00", url="https://t/m1")
