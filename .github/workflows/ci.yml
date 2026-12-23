@@ -3,7 +3,9 @@ name: CI
 # このリポジトリ初の CI（修正計画 P3-1 / 実装計画 R4）。回すのは 3 系統:
 #
 #   1. python  … 各パッケージの単体テスト（agent-project / agent-flow / agent-amigos /
-#                agent-audit / agentcore / winauto / gitlab-repo-sync / agent-loop）。
+#                agent-audit / agentcore / winauto / gitlab-repo-sync / agent-loop ほか）。
+#                スキル同梱の unittest・change-watch のエージェント・小さなツール・
+#                skill-installer は、それぞれ 1 ジョブにまとめて回す。
 #                **agentcore はテストルートが 2 つある**ので両方を明示する
 #                （片方だけ discover すると残りが黙ってスキップされる）。
 #                設定キーの構造テスト（CONFIG_DEFAULTS → Config の到達性）は
@@ -148,6 +150,45 @@ jobs:
           # 区間分けと集計も同じ理由でここに入る（ollama を呼ぶ部分は CI では走らない）。
           - package: eval
             suites: tools/agent-tools/eval
+          # スキル同梱の unittest（wiki-use・ltm-use・obsidian-use・moltbook-use・doc-drift-detector）。
+          # Vault や記憶の置き場は一時フォルダに作る（外部サービスは呼ばない）。
+          - package: skills-unittest
+            suites: >-
+              .github/skills/wiki-use/tests
+              .github/skills/ltm-use/tests
+              .github/skills/obsidian-use/tests
+              .github/skills/moltbook-use/tests
+              .github/skills/doc-drift-detector/tests
+          # change-watch のエージェントのうち、上で個別に回していないもの（失敗したパイプラインの診断・通知・
+          # マージ後の下書き・判断待ちの滞留・チケットのスモークテスト）。GitLab などは差し替えて回す。
+          - package: change-watch-agents
+            suites: >-
+              tools/change-watch/agents/gitlab-ci-triage-agent/test
+              tools/change-watch/agents/gitlab-notify-agent/test
+              tools/change-watch/agents/gitlab-merge-followup-agent/test
+              tools/change-watch/agents/gitlab-decision-stagnation-agent/test
+              tools/change-watch/agents/ticket-verify/test
+          # 標準ライブラリと PyYAML だけで動く小さなツールの集まり。nightly-check-digest の YAML 設定の
+          # テストは、子プロセスを -S（site を読まない）で起こすので PyYAML が見えず skip される。
+          - package: small-tools
+            suites: >-
+              tools/quota-alert/tests
+              tools/dagu-failure-digest/tests
+              tools/changelog-collect/tests
+              tools/codd-gate/tests
+              tools/gitguard/tests
+              tools/cloud-waste-inventory/tests
+              tools/efficiency-report/tests
+              tools/gitea-sync-bot/tests
+              tools/gitlab-mail-teams/tests
+              tools/nightly-check-digest/tests
+              tools/skill-feedback-digest/tests
+              tools/upkeep-health-check/tests
+              tools/weekly-report/tests
+          # 外部スキル・外部ツールの導入スクリプト（install_external.py）。ネットワークには出ず、
+          # 導入先のホームは一時フォルダに作る。
+          - package: skill-installer
+            suites: tools/skill-installer/test
     env:
       # エージェント CLI のスタブが実時間 sleep しないようにする（README のテスト手順と同じ）。
       AGENT_FLOW_STUB_SLEEP_MAX: "0"
