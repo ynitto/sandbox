@@ -18,7 +18,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from persona_utils import load_config, resolve_persona_home
+from persona_utils import load_config, resolve_persona_home, prepare_persona_home
 
 
 def append_daily_log(persona_home: Path, observation: str, today: str) -> None:
@@ -48,7 +48,14 @@ def main() -> None:
         print(f"[SKIP] persona_home が存在しません: {persona_home}", file=sys.stderr)
         sys.exit(0)
 
-    append_daily_log(persona_home, args.log, args.date)
+    try:
+        if date.fromisoformat(args.date).isoformat() != args.date:
+            raise ValueError("日付は YYYY-MM-DD で指定してください")
+        prepare_persona_home(config, notice_file=f"{args.date}-update.md")
+        append_daily_log(persona_home, args.log, args.date)
+    except (RuntimeError, ValueError, OSError) as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

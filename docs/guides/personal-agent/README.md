@@ -74,9 +74,9 @@ change-watch と個人用スキルはリポジトリ内の各ツールからコ�
 ナレッジ設定では、Obsidian アプリの `obsidian.json` から存在する vault を自動検出します。設定ファイルの場所は Windows では `%APPDATA%/obsidian/obsidian.json`、macOS では `~/Library/Application Support/obsidian/obsidian.json`、Linux では `~/.config/obsidian/obsidian.json` です。
 Obsidian の vault は必ず使います。確認画面の 5 で vault を番号かパスで選びます。選んだ内容は次回も使います。既定は開いている vault、開いているものがなければ一覧の先頭です。vault が見つからなければ「未選択」と表示し、選ぶまで Enter では進みません。
 
-Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定の `ltm-use` と `wiki-use` に Obsidian backend を設定します。
-書き込み先は既定で vault 内の `llm-wiki/` です。確認画面の 16 で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `<設定ルート>/knowledge/persona` です。
-既存の設定値は保持するため、`backend=folder` が設定済みのスキルを切り替える場合は、各レジストリの対象スキルで `backend` を `obsidian` に変更します。
+Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定の `persona-use`・`ltm-use`・`wiki-use` に Obsidian backend を設定します。
+書き込み先は既定で vault 内の `llm-wiki/` です。確認画面の 16 で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `llm-wiki/private/persona/`、個人用の長期記憶は `llm-wiki/memory/` です。どちらも Git 非共有です。
+既存の設定値は保持するため、旧フォルダ方式から切り替える場合はウィザード開始メニューの「Wiki の移行・保存先変更」を使います。データをコピー・照合した後で設定を切り替えます。
 
 提案の同期と harvest は、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に動きます（`goalie run` がハブを見て決めます）。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
@@ -139,7 +139,7 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 - Copilot: 定期実行は `job next` / `route` / `dispatched` で受付・振り分けだけを担当します。振り先未指定の依頼もハブを作業先として別のセッションを起動し、ハブの作業先は `job start` で開始を確認し、すべての作業先が `job finish` で結果を返します。いずれも `goalie job` と同じランナーです。
 - ウィザード・本人: `goal` と `system` は設定・保守用の入口なので運用時の構成図には箱を設けません。`goal init --workspace` が作る `.goalie/workspace.json`・仕事の台帳と `policy.json` は、`run → work cycle` の巡回、提案同期、`batch → intake harvest` に使われます。ウィザードが生成する `.goalie/config/goalie.json` は `run`・`batch` の設定です。`system hooks` は Copilot の `policy hook` 用の設定を生成し、`system doctor/e2e/drift/backup/restore` は診断・保守に使います。CLI とウィザードは設定・保守のために残し、運用図では省略します。設定と台帳はハブに集約しています。`policy.json` はハブ（または対象の目標）の直下、実行時の設定・状態台帳は `.goalie/` に分けて描いています。
 - Copilot の権限制御・作法: フックを設定した Copilot セッションは開始時・ツール実行前後に同じ `goalie policy hook` を呼びます。権限判定はツール実行前に行います。対応するワークスペースまたは目標の `policy.json` と実行状態（ワークスペースでは `.copilot-jobs/running/` の依頼も）を読み、拒否時は理由付きの JSON を返します。判定は `hook.jsonl` へ記録します。フック未設定のセッションや目標外ではこの経路で制御しません。
-- スキル: ハブまたは他フォルダで起動した作業先の Copilot セッションが、導入・設定済みのナレッジ系（persona-use / ltm-use / wiki-use）、定型業務（statemachine-use）、業務・補助スキル（gitlab-idd、drawio 等）を依頼に応じて使います。ltm-use / wiki-use は Obsidian backend が設定されていれば llm-wiki を読み書きし、persona-use は別の persona_home を使います。振り先の `steps` 有効時は検索・記録の一部を goalie job がスクリプトで実行します。定期実行セッションはこれらの作業を行いません。担当の継続業務が特定されていないハブ作業先では、開始とセッションの紐付けを確認できた場合に限り、導入済みナレッジの読み取り専用検索を許可します。ナレッジの更新や外部送信、任意のシェル操作はこの許可に含みません。
+- スキル: ハブまたは他フォルダで起動した作業先の Copilot セッションが、導入・設定済みのナレッジ系（persona-use / ltm-use / wiki-use）、定型業務（statemachine-use）、業務・補助スキル（gitlab-idd、drawio 等）を依頼に応じて使います。persona-use / ltm-use / wiki-use は Obsidian backend が設定されていれば同じ llm-wiki を読み書きします。ペルソナと個人記憶は非共有です。振り先の `steps` 有効時は検索・記録の一部を goalie job がスクリプトで実行します。定期実行セッションはこれらの作業を行いません。担当の継続業務が特定されていないハブ作業先では、開始とセッションの紐付けを確認できた場合に限り、導入済みナレッジの読み取り専用検索を許可します。ナレッジの更新や外部送信、任意のシェル操作はこの許可に含みません。
 - 作法確認: 同じ `policy hook` でナレッジ検索・記録やステート遷移の観測、完了報告の確認をします。作法の job 印・台帳は Goalie の利用者別状態領域（既存の設定先があれば保持）に置きます。既定の quiet は記録のみ、active は不足を一定回数止めます。権限判定は判定不能なら拒否し、作法判定の障害は権限を追加せず通します。スキルを代わりに実行する機構ではありません。
 - 本人: 「今日」のノートから元の会話を確認し、依頼を取り消せます。Obsidian のボタンが使えないときは `goalie proposal check-source` / `goalie request cancel` が代わりになります。
 

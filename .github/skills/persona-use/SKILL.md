@@ -2,7 +2,7 @@
 name: persona-use
 description: ユーザーのペルソナ（コミュニケーションスタイル・技術嗜好・専門領域）を蓄積・活用して応答をパーソナライズします。ペルソナのロード・初期化・リセット・一括更新を頼まれた場合や、ユーザーの好みを読み込む場合に使用してください。
 metadata:
-  version: 2.1.0
+  version: 2.2.0
   tier: core
   category: meta
   config_script: scripts/init_persona.py
@@ -38,7 +38,10 @@ persona-use は **ユーザー自身のモデル**（コミュニケーション
 └── YYYY-MM-DD-update.md    ← 当日の観察ログ（batch-update で管理ファイルに反映後に削除）
 ```
 
-`persona_home` は `skill-registry.json` の `skill_configs.persona-use.persona_home` で指定する。
+`persona-use.backend` は `obsidian` または `folder` を選べる。
+- `obsidian`: `obsidian-use.vault` と `wiki_dir` から `<Vault>/<wiki_dir>/private/persona/` を解決する。プロファイルと日次ログは Markdown のまま保存し、Git 非共有を確認してから書く。旧 `persona_home` は互換用で、保存先の正本ではない。
+- `folder`（旧設定で backend が無い場合も同じ）: `skill_configs.persona-use.persona_home` を使う。
+既存のペルソナの保存先を切り替えるときは Goalie の初期設定ウィザードの「Wiki の移行・保存先変更」を使う。
 
 ---
 
@@ -104,6 +107,9 @@ python {skill_home}/persona-use/scripts/init_persona.py
 python {skill_home}/persona-use/scripts/init_persona.py \
   --non-interactive \
   --persona-home ~/Documents/persona
+
+# Obsidian Vault に新規設定（obsidian-use の設定が必要）
+python {skill_home}/persona-use/scripts/init_persona.py --backend obsidian --non-interactive
 
 # リセット（既存ファイルを上書き）
 python {skill_home}/persona-use/scripts/init_persona.py --reset

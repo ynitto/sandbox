@@ -364,3 +364,7 @@ save 時に 1 件ずつ足されるので、作るのは最初の 1 回でよい
 → list_memories.py --promote-candidates   # 共有候補（share_score 上位）を確認
 → moltbook.py publish --source-layer ltm  # Moltbook に公開
 ```
+
+### Obsidian バックエンドの個人用記憶
+
+`backend: obsidian` の home 記憶は `<Vault>/<wiki_dir>/memory/` に置き、Git非共有を確認して保存する。独立した共有記憶リポジトリは従来どおり使用する。旧ローカル記憶からの移行は Goalie の「Wiki の移行・保存先変更」を使える。

@@ -226,6 +226,74 @@ class WikiMigrationTests(unittest.TestCase):
         self.assertIn("新しい題", result.stdout)
 
 
+
+    @unittest.skipUnless(shutil.which("git"), "Git が必要")
+    def test_persona_and_independent_ltm_to_private_obsidian_backend(self):
+        subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
+        persona = self.base / "old-persona"
+        profile = persona / "profile.md"
+        log = persona / "2026-12-24-update.md"
+        self.text(profile, "旧プロファイル")
+        self.text(log, "まだ反映していない観察")
+        memory_root = self.base / "old-memory-store"
+        memory = memory_root / "memory/操作の記憶.md"
+        self.text(memory, '---\nkind: memory\ntitle: 操作の記憶\nid: mem-20261223-001\nstatus: active\nsummary: 手順\n---\n旧記録\n')
+        legacy = self.home / ".kiro/memory/home/work/old-entry.md"
+        self.text(legacy, '---\ntitle: 別の記憶\nid: mem-20261223-002\nstatus: active\nsummary: 手順\ntags: [work]\naccess_count: 3\n---\n昔の記録\n')
+        reg = self.json(self.registry)
+        reg["skill_configs"]["persona-use"] = {"persona_home": str(persona)}
+        reg["skill_configs"]["ltm-use"] = {"backend": "folder", "store_root": str(memory_root), "index_dir": str(memory_root / "index")}
+        self.write(self.registry, reg)
+        ctx, target = self.context()
+        wm.migrate(ctx, target, share=True)
+        self.assertEqual(profile.read_bytes(), (target / "private/persona/profile.md").read_bytes())
+        self.assertEqual(log.read_bytes(), (target / "private/persona/2026-12-24-update.md").read_bytes())
+        self.assertEqual((target / "memory/操作の記憶.md").read_bytes(), memory.read_bytes())
+        migrated = (target / "memory/別の記憶.md").read_text(encoding="utf-8")
+        self.assertIn("mem-20261223-002", migrated)
+        self.assertIn("昔の記録", migrated)
+        self.assertTrue(legacy.exists())
+        for client in wm.AGENTS:
+            configs = self.json(self.home / client / "skill-registry.json")["skill_configs"]
+            self.assertEqual(configs["persona-use"]["backend"], "obsidian")
+            self.assertEqual(configs["persona-use"]["persona_home"], str(target / "private/persona"))
+            self.assertEqual(configs["ltm-use"]["backend"], "obsidian")
+            self.assertNotIn("store_root", configs["ltm-use"])
+            self.assertNotIn("index_dir", configs["ltm-use"])
+        for relative in ("private/persona/profile.md", "memory/操作の記憶.md", "memory/別の記憶.md"):
+            self.assertEqual(subprocess.run(["git", "-C", str(self.vault), "check-ignore", "-q",
+                str((target / relative).relative_to(self.vault))]).returncode, 0)
+
+
+    def test_only_unmodified_compatible_persona_scripts_are_updated(self):
+        scripts = self.home / ".copilot/skills/persona-use/scripts"
+        utils = scripts / "persona_utils.py"
+        init = scripts / "init_persona.py"
+        self.text(utils, "legacy utils")
+        self.text(init, "legacy init")
+        upgrades = {
+            "persona_utils.py": (b"def prepare_persona_home", wm.digest(utils.read_bytes())),
+            "init_persona.py": (b"--backend", wm.digest(init.read_bytes())),
+        }
+        ctx, target = self.context()
+        with patch.object(wm, "PERSONA_UPGRADES", upgrades):
+            wm.migrate(ctx, target)
+        self.assertIn("def prepare_persona_home", utils.read_text(encoding="utf-8"))
+        self.assertIn("--backend", init.read_text(encoding="utf-8"))
+
+    def test_distinct_persona_profiles_are_not_silently_overwritten(self):
+        for agent, value in ((".copilot", "one"), (".kiro", "two")):
+            root = self.base / agent.removeprefix(".")
+            self.text(root / "profile.md", value)
+            registry = self.home / agent / "skill-registry.json"
+            reg = self.json(registry) if registry.exists() else {"skill_configs": {}}
+            reg["skill_configs"]["persona-use"] = {"persona_home": str(root)}
+            self.write(registry, reg)
+        ctx, target = self.context()
+        with self.assertRaisesRegex(ValueError, "上書きしません"):
+            wm.migrate(ctx, target)
+        self.assertFalse(target.exists())
+
     def test_wizard_start_menu_switches_backend(self):
         with patch.object(setup_wizard, "setup_home", return_value=self.home), \
              patch.object(setup_wizard, "interactive", return_value=True), \

@@ -23,7 +23,7 @@ from persona_utils import (
     get_registry_path,
     load_config,
     save_config,
-    resolve_persona_home,
+    resolve_persona_home, configured_backend, prepare_persona_home,
     DEFAULT_PERSONA_HOME,
 )
 
@@ -131,38 +131,36 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ペルソナフォルダを初期化する")
     parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument("--persona-home", default=None)
+    parser.add_argument("--backend", choices=("folder", "obsidian"))
     parser.add_argument("--reset", action="store_true", help="既存ファイルを上書きリセット")
     args = parser.parse_args()
 
-    # 設定の決定
-    if args.persona_home:
-        persona_home_str = args.persona_home
-    elif args.non_interactive:
-        try:
-            config = load_config()
-            persona_home_str = config["persona_home"]
-        except RuntimeError:
-            persona_home_str = DEFAULT_PERSONA_HOME
-    else:
-        try:
-            existing = load_config()
-            current = existing.get("persona_home", DEFAULT_PERSONA_HOME)
-        except RuntimeError:
-            current = DEFAULT_PERSONA_HOME
+    try:
+        existing = load_config()
+    except RuntimeError:
+        existing = {}
+    backend = args.backend or ("folder" if args.persona_home else existing.get("backend", "folder"))
+    if backend == "obsidian" and args.persona_home:
+        parser.error("obsidian backend では --persona-home ではなく obsidian-use を設定します")
+    value = args.persona_home
+    if backend == "folder" and not args.non_interactive and not value:
+        current = existing.get("persona_home", DEFAULT_PERSONA_HOME)
         print("=== persona-use 初期化 ===")
-        print(f"設定保存先: {get_registry_path()} (skill_configs.persona-use)")
-        print()
         value = input(f"persona_home [{current}]: ").strip() or current
-        persona_home_str = value
-
-    persona_home = Path(os.path.expanduser(persona_home_str))
-
-    # レジストリに保存
-    save_config({"persona_home": str(persona_home_str)})
+    try:
+        config = configured_backend(existing, backend, value)
+        persona_home = prepare_persona_home(config)
+        save_config(config)
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
+        sys.exit(1)
 
     print(f"\nペルソナフォルダ: {persona_home}")
     print()
-    run_batch_update(persona_home)
+    # Initializing a new backend is not confirmation that pending observations
+    # have been applied. Keep migrated logs for the normal observation workflow.
+    if backend != "obsidian":
+        run_batch_update(persona_home)
     init_files(persona_home, reset=args.reset)
 
     print()

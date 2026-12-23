@@ -80,7 +80,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
 # 情報インテークは共有する前の作業領域。チャネルを含めて全件を除外する。
 # Wiki は private/ を非共有領域とし、旧 Teams チャットの位置も保護する。
 INBOX_IGNORE = ("/*", "!/.gitignore")
-WIKI_IGNORE = ("/private/", "/sources/teams/teams_chat_*/", "/sources/teams/teams_chat/")
+WIKI_IGNORE = ("/private/", "/memory/", "/persona/", "/sources/teams/teams_chat_*/", "/sources/teams/teams_chat/")
 MIXED_VAULT_IGNORE = ("/agent/",)
 MIXED_HUB_IGNORE = ("/intake-old/", "/intake-restored/", "/raw-old/", "/.goalie/", "/.copilot-jobs/")
 
