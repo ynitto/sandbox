@@ -228,7 +228,7 @@ def execution_version(item):
     return value if isinstance(value, str) and value.strip() else None
 
 
-def candidate(item):
+def candidate(item, target=None):
     """種類・完全名・版の識別子。版不明なら未評価。"""
     kind = item["kind"]
     name = item.get("qualified_name") or item["name"]
@@ -236,8 +236,11 @@ def candidate(item):
     version = execution_version(item) if kind == "statemachine" else None
     if version is None:
         return None
-    digest = hashlib.sha256(json.dumps([kind, name, "definition", version]).encode()).hexdigest()
-    return f"{kind}/{name[:48]}:{digest}"
+    targets = item.get("targets", [])
+    if target is None:
+        target = item.get("target") or (targets[0] if len(targets) == 1 else name.partition("/")[0])
+    digest = hashlib.sha256(json.dumps([target, kind, name, "definition", version]).encode()).hexdigest()
+    return f"{kind}:{digest}"
 
 
 def context(target, source="", shape="", triggers=(), correction=None):
@@ -275,7 +278,7 @@ def suggest(box, target, text, items):
         if ranked[0]["score"] > 0:
             why = learning.explain(ranked[0]["basis"], OUTCOME_WORDS)
     best = ordered[0]
-    ident = candidate(best)
+    ident = candidate(best, target)
     past = [r["outcome"] for r in history(box) if ident and r.get("candidate") == ident and r.get("target") == target
             and r["outcome"] not in ("不明", "試運転")][-10:]
     rate = f"（直近 {past.count('成功')}/{len(past)}）" if past else ""
@@ -299,14 +302,14 @@ def learn(box, job, attempt, index, item, target, outcome, now):
     hub = box.parent
     if not learning.enabled(hub, "tool_selection") or outcome not in OUTCOMES:
         return 0
-    ident = candidate(item)
+    ident = candidate(item, target)
     if ident is None:
         return 0
     triggers = []
     trigger_text = item.get("trigger") if isinstance(item.get("trigger"), str) else ""
     if trigger_text:
         try:
-            known = [i for i in entries(box) if candidate(i) == ident]
+            known = [i for i in entries(box) if target in i["targets"] and candidate(i, target) == ident]
         except (OSError, ValueError):
             known = []
         triggers = sorted({t for i in known for t in i.get("triggers", []) if isinstance(t, str) and t and t in trigger_text})
@@ -318,6 +321,7 @@ def learn(box, job, attempt, index, item, target, outcome, now):
             key=f"tool:{job}:{attempt}:{index}", now=now)
     except ValueError:
         return 0
+    row["qualified_name"] = item.get("qualified_name") or item["name"]
     return learning.record(hub, [row])
 
 
@@ -399,7 +403,7 @@ def verify(box, job, meta, status, report, artifacts):
               dt.datetime.fromisoformat(stamp))
         if (job, attempt, n) not in existing:
             record = dict(job=job, attempt=attempt, index=n, name=name, kind=item["kind"], text=item["text"],
-                          candidate=candidate(item),
+                          candidate=candidate(item, meta.get("target_name")), qualified_name=item.get("qualified_name") or name,
                           correction=item.get("correction"), trigger=item.get("trigger"),
                           shape=item.get("shape", ""), source=item["source"], target=meta.get("target_name"), lane="通常", at=stamp,
                           outcome="試運転" if item["dry_run"] else outcome)

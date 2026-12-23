@@ -1,8 +1,14 @@
 """Obsidian 周りの配線図（obsidian-wiring.png / obsidian-wiring.drawio）を生成する。
 
 全体の構成図（personal-agent-diagram.py）と同じ流儀で描く。
-青=プログラム、オレンジ=ストレージ。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
-矢印の文字の先頭で種類を分ける: 「呼ぶ」=プログラムの起動、「ファイル」=ファイルの読み書き、「人」=人の操作。
+青=プログラム、オレンジ=保存。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
+矢印の色で種類を分ける: 青=呼び出し、橙=読み書き、灰=人の操作（文字の先頭に「手動」）。矢印の文字は意味で書く。
+
+goalie の箱はサブコマンド単位で、役割はドメインで書く:
+intake=出来事の取り込み、proposal=判断・提案（トリアージ・中間判定・学習を含む）、request=承認された意図、
+job=実行・結果、work=継続案件、policy=判断・実行の制約。
+vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
+run・batch は Dagu からの起動・順序・キューだけ。
 """
 from PIL import Image, ImageDraw, ImageFont
 from xml.sax.saxutils import escape
@@ -23,30 +29,31 @@ PERSON = "#ffffff"
 EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
-W, H = 2220, 1360
+W, H = 2220, 1350
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-23T07:53:00+09:00'
+MODIFIED = '2026-12-24T09:00:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
- 'local': ('ローカルPC', (25, 75, 1760, 1258), '#f7fbf8', '#7ac79a'),
- 'connectors': ('ローカルPC（連携）', (1810, 368, 380, 965), '#f7fbf8', '#7ac79a'),
+ 'local': ('ローカルPC', (25, 75, 1760, 1245), '#f7fbf8', '#7ac79a'),
+ 'connectors': ('ローカルPC（連携）', (1810, 368, 380, 952), '#f7fbf8', '#7ac79a'),
  'vault': ('Vault', (45, 392, 498, 399), '#fffaf2', '#cc9a5a'),
  'wiki': ('llm-wiki/', (56, 1085, 560, 110), STORAGE, '#cc7923'),
  'goalie': ('Goalie', (620, 230, 1090, 825), '#edf5ff', '#5384bf'),
- 'hub': ('ハブ', (1020, 1090, 740, 120), '#fffaf2', '#cc9a5a'),
+ 'hub': ('ハブ', (1020, 1090, 740, 140), '#fffaf2', '#cc9a5a'),
 }
 # MS365 とローカル連携の表示領域を分ける。
 GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki', 'goalie', 'hub')}
 
 BOX_SIZES = {
  'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
- 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (345, 46),
+ 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 72),
  'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
- 'work': (160, 70), 'policy': (165, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
+ 'work': (160, 70), 'policy': (190, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
  'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
+ 'feed': (210, 75),
 }
 
 # id: (parent, 名前, 補足, x, y, kind)
@@ -61,16 +68,16 @@ BOXES = {
  'wiki-private': ('wiki', 'private', '', 350, 1130, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
  'dagu-batch': ('local', 'Dagu: agent-batch', '', 650, 1105, 'program'),
- 'run': ('goalie', 'run', '', 1075, 284, 'program'),
- 'batch': ('goalie', 'batch', '', 670, 890, 'program'),
- 'vault-cmd': ('goalie', 'vault', '', 670, 445, 'program'),
- 'proposal': ('goalie', 'proposal', '', 1100, 445, 'program'),
- 'request': ('goalie', 'request', '', 1100, 680, 'program'),
- 'work': ('goalie', 'work', '', 1460, 289, 'program'),
- 'intake': ('goalie', 'intake', '', 670, 680, 'program'),
- 'job': ('goalie', 'job', '', 1430, 670, 'program'),
- 'policy': ('goalie', 'policy', '権限・作法', 1515, 875, 'program'),
- 'ledger': ('hub', '.goalie/ config・ledger・queue', '', 1050, 1133, 'storage'),
+ 'run': ('goalie', 'run', '起動・順序', 1075, 284, 'program'),
+ 'batch': ('goalie', 'batch', '起動・キュー', 670, 890, 'program'),
+ 'vault-cmd': ('goalie', 'vault', '入出力・投影', 670, 445, 'program'),
+ 'proposal': ('goalie', 'proposal', '判断・提案', 1100, 445, 'program'),
+ 'request': ('goalie', 'request', '承認された意図', 1100, 680, 'program'),
+ 'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
+ 'intake': ('goalie', 'intake', '出来事の取り込み', 670, 680, 'program'),
+ 'job': ('goalie', 'job', '実行・結果', 1430, 670, 'program'),
+ 'policy': ('goalie', 'policy', '判断・実行の制約', 1515, 875, 'program'),
+ 'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習台帳', 1050, 1133, 'storage'),
  'teams': ('ms365', 'Teams', '', 1855, 140, 'program'),
  'automate': ('ms365', 'Power Automate', '', 1855, 245, 'program'),
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
@@ -80,48 +87,64 @@ BOXES = {
  'jobs': ('hub', '.copilot-jobs/', '', 1410, 1133, 'storage'),
  'session': ('connectors', 'Copilot 作業先', 'ハブ／各フォルダ', 1855, 1000, 'program'),
  'skills': ('connectors', 'スキル', 'ナレッジ・業務・補助', 1855, 1150, 'program'),
+ 'feed': ('vault', 'agent/feed/', '出来事＋判断結果', 85, 680, 'storage'),
 }
 
 # id, source, target, kind, label, points, label_pos, bidirectional
 EDGES = [
  ('human-app','person','obsidian-app','person','',[(255,197),(255,254)],None,False),
  ('app-today','obsidian-app','today','person','',[(255,336),(255,445)],None,False),
- ('today-vault','today','vault-cmd','file','確認・OK・結果',[(415,480),(670,480)],(544,464),True),
+ ('today-vault','today','vault-cmd','file','提案・承認・結果',[(415,480),(670,480)],(544,464),True),
  ('notes-vault','vault-cmd','notes','file','',[(670,501),(565,501),(565,590),(415,590)],None,True),
  ('inbox-vault','inbox','vault-cmd','file','',[(509,702),(600,702),(600,550),(720,550),(720,515)],None,False),
- ('intake-inbox','intake','inbox','file','共通形式',[(670,729),(509,729)],(589,752),False),
+ ('intake-inbox','intake','inbox','file','出来事',[(670,729),(509,729)],(589,752),False),
  ('raw-intake','raw','intake','file','',[(534,934),(565,934),(565,809),(745,809),(745,756)],None,False),
  ('intake-wiki','intake','wiki','file','',[(685,756),(685,782),(260,782),(260,1085)],None,False),
  ('cycle-run','dagu-cycle','run','call','毎分',[(1190,199),(1190,284)],(1190,241),False),
  ('cycle-cw','dagu-cycle','change-watch','call','受付',[(1325,157),(1768,157),(1768,550),(1855,550)],(1768,402),False),
  ('batch-dagu','dagu-batch','batch','call','毎分',[(785,1105),(785,974)],(785,1038),False),
+ # run・batch は起動・順序・キューだけなので、出ていく矢印に段の名前を書かない。
  ('batch-intake','batch','intake','call','',[(785,890),(785,756)],None,False),
+ ('batch-proposal','batch','proposal','call','',[(900,930),(1075,930),(1075,505),(1100,505)],None,False),
  ('run-vault','run','vault-cmd','call','',[(1075,313),(772,313),(772,445)],None,False),
- ('run-proposal','run','proposal','call','同期',[(1190,364),(1190,445)],(1190,401),False),
- ('run-work','run','work','call','cycle',[(1305,308),(1460,308)],(1382,289),False),
+ ('run-proposal','run','proposal','call','',[(1190,364),(1190,445)],None,False),
+ ('run-work','run','work','call','',[(1305,308),(1460,308)],None,False),
  ('run-job','run','job','call','振り先・結果',[(1270,284),(1270,265),(1660,265),(1660,670)],(1660,430),False),
- ('work-job','work','job','call','run',[(1540,359),(1540,670)],(1540,525),False),
- ('work-proposal','work','proposal','file','候補・採択',[(1460,340),(1410,340),(1410,480),(1275,480)],(1345,462),True),
- ('vault-proposal','vault-cmd','proposal','call','確認・採否',[(880,460),(1100,460)],(980,440),False),
+ ('work-job','work','job','call','実行',[(1540,359),(1540,670)],(1540,525),False),
+ ('work-proposal','work','proposal','file','候補・採択',[(1460,340),(1410,340),(1410,460),(1275,460)],(1345,462),True),
+ # vault は採用チェックを読んで判断に渡すだけ。トリアージ・採用判定は proposal 側（出来事の判断）。
+ ('vault-proposal','vault-cmd','proposal','call','出来事・採否\n固定・採用・停止',[(880,460),(1100,460)],(990,425),False),
  ('vault-request','vault-cmd','request','call','取り消し',[(880,498),(1015,498),(1015,717),(1100,717)],(1015,614),False),
  ('proposal-request','proposal','request','call','承認',[(1188,515),(1188,680)],(1188,592),False),
- ('request-job','request','job','file','許可時のみ',[(1275,721),(1430,721)],(1350,751),False),
+ # 中間だけ Copilot に判定を頼む（判断の一部）。依頼と結果の受け取りは job の仕組みを使う。
+ ('proposal-job','proposal','job','call','中間判定',[(1275,485),(1450,485),(1450,670)],(1450,580),False),
+ # 判断が規則・監査・学習の台帳を読み書きする（学習は判断の内部の共通サービス）。
+ ('proposal-ledger','proposal','ledger','file','規則・監査・学習',[(1275,500),(1300,500),(1300,1133)],(1300,640),True),
+ ('request-job','request','job','file','許可時のみ',[(1275,721),(1430,721)],(1366,700),False),
  ('request-ledger','request','ledger','file','',[(1188,750),(1188,1133)],None,True),
+ ('job-ledger','job','ledger','file','実行結果',[(1430,745),(1380,745),(1380,1160),(1350,1160)],(1380,950),False),
  ('teams-automate','teams','automate','person','',[(2000,210),(2000,245)],None,True),
  ('automate-sync','automate','sync','file','同期',[(2135,315),(2135,416)],(2135,366),True),
- ('sync-cw','sync','change-watch','file','依頼 JSON',[(2000,488),(2000,527)],(2000,504),False),
- ('cw-job','change-watch','job','call','run',[(2000,599),(2000,687),(1690,687)],(1814,667),False),
- ('copilot-job','copilot','job','call','next / route / dispatched',[(2000,855),(2000,732),(1690,732)],(1830,732),False),
- ('copilot-policy','copilot','policy','call','hook',[(1855,910),(1680,910)],(1768,870),False),
+ ('sync-cw','sync','change-watch','file','依頼',[(2000,488),(2000,527)],(2000,504),False),
+ ('cw-job','change-watch','job','call','実行',[(2000,599),(2000,687),(1690,687)],(1814,667),False),
+ ('copilot-job','copilot','job','call','受付・振り分け',[(2000,855),(2000,732),(1690,732)],(1830,732),False),
+ ('copilot-policy','copilot','policy','call','制約',[(1855,910),(1705,910)],(1768,870),False),
  ('copilot-session','copilot','session','call','',[(1950,937),(1950,1000)],None,False),
  ('session-skills','session','skills','call','',[(2000,1082),(2000,1150)],None,False),
- ('session-job','session','job','call','start / finish',[(2145,1025),(2165,1025),(2165,710),(1690,710)],(2095,766),False),
- ('skills-wiki','skills','wiki','file','ltm / wiki',[(2000,1232),(2000,1270),(300,1270),(300,1195)],(1040,1250),True),
- ('session-policy','session','policy','call','hook',[(1855,1040),(1760,1040),(1760,935),(1680,935)],(1790,985),False),
+ ('session-job','session','job','call','実行・結果',[(2145,1025),(2165,1025),(2165,710),(1690,710)],(2095,766),False),
+ ('skills-wiki','skills','wiki','file','知識',[(2000,1232),(2000,1280),(300,1280),(300,1195)],(1040,1280),True),
+ ('session-policy','session','policy','call','制約',[(1855,1040),(1760,1040),(1760,935),(1705,935)],(1790,985),False),
  ('policy-running','jobs','policy','file','実行中の依頼',[(1500,1133),(1500,1015),(1540,1015),(1540,945)],(1568,1015),False),
  ('policy-config-read','policy-file','policy','file','',[(1640,1133),(1640,945)],None,False),
  ('job-storage','job','jobs','file','',[(1435,764),(1435,1133)],None,True),
+ # フィードは出来事と判断結果の投影。本人の固定・採用・停止は vault が読んで判断に渡す。
+ ('app-feed','obsidian-app','feed','person','手動 固定・採用・停止',[(85,300),(65,300),(65,717),(85,717)],(145,365),False),
+ ('vault-feed','vault-cmd','feed','file','出来事・判断結果／固定・採用・停止',[(690,515),(690,535),(585,535),(585,655),(190,655),(190,680)],(400,655),True),
 ]
+
+# 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
+# vault・proposal・request が三角に結ばれ、request が job と台帳の両方に繋がるため、平面では避けられない。
+CROSSINGS = [('proposal-ledger', 'request-job'), ('batch-proposal', 'vault-request')]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -240,7 +263,39 @@ def check_layout():
                 a, b, c, d = c, d, a, b
             x, y = c[0], a[1]
             if min(a[0], b[0]) <= x <= max(a[0], b[0]) and min(c[1], d[1]) <= y <= max(c[1], d[1]):
+                if {eid, other} in [set(pair) for pair in CROSSINGS]:
+                    continue
                 assert (x,y) in (first,last) and (x,y) in (ofirst,olast), f"矢印が交差しています: {eid} と {other}"
+
+
+def crossing_point(eid, other):
+    """2 本の矢印が直交して交わる点と、跨ぐ側の線の向き（縦なら True）。"""
+    edges = {e[0]: e[5] for e in EDGES}
+    for a, b in zip(edges[eid], edges[eid][1:]):
+        for c, d_ in zip(edges[other], edges[other][1:]):
+            if (a[0] == b[0]) == (c[0] == d_[0]):
+                continue
+            vertical = a[0] == b[0]
+            x, y = (a[0], c[1]) if vertical else (c[0], a[1])
+            if (min(a[0], b[0]) <= x <= max(a[0], b[0]) and min(a[1], b[1]) <= y <= max(a[1], b[1])
+                    and min(c[0], d_[0]) <= x <= max(c[0], d_[0]) and min(c[1], d_[1]) <= y <= max(c[1], d_[1])):
+                return (x, y), vertical
+    raise AssertionError(f"交わっていません: {eid} と {other}")
+
+
+def draw_jump(eid, other):
+    """跨ぐ側の線を交点の前後で切り、半円で跨がせる。"""
+    kinds = {e[0]: e[3] for e in EDGES}
+    (x, y), vertical = crossing_point(eid, other)
+    r = 11
+    if vertical:
+        d.line([(x, y - r), (x, y + r)], fill="white", width=7)
+        d.line([(x - r - 2, y), (x + r + 2, y)], fill=EDGE_COLORS[kinds[other]], width=3)
+        d.arc((x - r, y - r, x + r, y + r), -90, 90, fill=EDGE_COLORS[kinds[eid]], width=3)
+    else:
+        d.line([(x - r, y), (x + r, y)], fill="white", width=7)
+        d.line([(x, y - r - 2), (x, y + r + 2)], fill=EDGE_COLORS[kinds[other]], width=3)
+        d.arc((x - r, y - r, x + r, y + r), 180, 360, fill=EDGE_COLORS[kinds[eid]], width=3)
 
 
 check_layout()
@@ -266,6 +321,8 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
 for eid, _, _, kind, _, points, _, bidirectional in EDGES:
     draw_arrow(points, kind, bidirectional)
+for eid, other in CROSSINGS:
+    draw_jump(eid, other)
 
 labels = [(label, pos) for _, _, _, _, label, _, pos, _ in EDGES if label and pos]
 rects = [label_rect(label, pos)[0] for label, pos in labels]

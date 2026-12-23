@@ -28,7 +28,7 @@ from pathlib import Path
 
 import layout
 
-# Phase 1 は影判定のみ。層別監査・重大誤降格停止・本人採用が揃うまで設定から解禁しない。
+# ツールの順位変更は引き続き無効。フィードの採用は規則版ごとに feed_audit で管理する。
 APPLY_AUTOMATION = False
 
 LEDGER = Path(".goalie/learning.jsonl")
@@ -179,6 +179,8 @@ def _valid(row) -> dict | None:
                          op=row.get("op", ""), weight=weight)
     except (ValueError, TypeError):
         return None
+    if clean["domain"] == "tool_selection" and isinstance(row.get("qualified_name"), str):
+        clean["qualified_name"] = row["qualified_name"]
     return clean if clean["subject"] == ref and clean["features"] == row["features"] else None
 
 
