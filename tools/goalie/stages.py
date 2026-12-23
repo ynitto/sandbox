@@ -213,7 +213,8 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
                              *[f"--mail={x}" for x in mail]])
         if intake.get("wiki") and intake.get("source", ["teams"]):
             archive = ["intake_archive", "--dir", d, "--wiki", intake["wiki"]]
-            for channel in intake.get("allow") or []:
+            # 写すチャンネルが無い・空の古い設定も、すべてを写す（共有するかは archive_shared が決め、既定は共有なし）。
+            for channel in intake.get("allow") or ["*"]:
                 archive += ["--allow", channel]
             for source in intake.get("source") or []:
                 archive += ["--source", source]

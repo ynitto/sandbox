@@ -1324,8 +1324,15 @@ class SetupWizardTests(unittest.TestCase):
         vault = self.root / "Vault"
         vault.mkdir()
         config = self.hub / setup_wizard.GOALIE_CONFIG
-        self.invoke("--yes", "--obsidian-vault", str(vault), "--archive-shared", "teams:*")   # 以前の既定で作った設定
-        self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["intake"]["archive_shared"], ["teams:*"])
+        self.invoke("--yes", "--obsidian-vault", str(vault), "--archive-shared", "teams:*")
+        written = json.loads(config.read_text(encoding="utf-8"))
+        self.assertIs(written["intake"].pop("archive_shared_confirmed"), True)   # 明示して選んだ印
+        config.write_text(json.dumps(written), encoding="utf-8")   # 印の無い teams:* = 以前のウィザードが作った設定
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["generated"][str(config)] = setup_wizard.content_digest(config.read_text(encoding="utf-8"))
+        state["settings"].pop("archive_shared", None)
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(setup_wizard.intake_archive.archive_shared(self.hub), ())   # 再実行前でも共有しない
         output = self.invoke("--yes", "--obsidian-vault", str(vault))
         self.assertIn("すべてのチャンネル の原文", output)
         intake = json.loads(config.read_text(encoding="utf-8"))["intake"]

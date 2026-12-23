@@ -475,7 +475,7 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
                          mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
                          feed: str = "off", today: dict | None = None,
                          archive_shared=intake_archive.DEFAULT_SHARED, archive_sources=INTAKE_SOURCES,
-                         raw_cleanup: str = "off") -> str:
+                         raw_cleanup: str = "off", shared_confirmed: bool = False) -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
 
     today は {"today_pilot": 値}。手で変えた値を再実行で戻さないよう、呼び出し側が今の値を渡す。
@@ -505,6 +505,9 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
         # 写すチャンネルを選んでいなければすべて（*）。止めるときは「原文保管するソース」をなしにする。
         intake.update(wiki=wiki.as_posix(), allow=list(channels) or [intake_archive.ALL], source=list(archive_sources),
                       archive_shared=list(intake_archive.shared_patterns(archive_shared)))
+        if tuple(intake["archive_shared"]) == intake_archive.OLD_DEFAULT_SHARED and shared_confirmed:
+            # 以前の既定と同じ teams:* を、確認画面で明示して選んだ印（無いと原文アーカイブは共有しない）。
+            intake["archive_shared_confirmed"] = True
     if intake:
         config["intake"] = intake
     if feed == "on":
@@ -771,9 +774,12 @@ class Wizard:
         self.intake_allow = self.names("intake_allow", self.args.intake_allow)
         selected = self.picked_names.get("archive_shared", self.args.archive_shared)
         self.archive_shared = list(intake_archive.shared_patterns(selected)) if selected is not None else list(
-            intake_archive.archive_shared(self.hub))
+            intake_archive.archive_shared(self.hub, as_written=True))
         self.sources["archive_shared"] = "指定" if selected is not None else "設定"
-        if selected is None and tuple(self.archive_shared) == intake_archive.OLD_DEFAULT_SHARED:
+        self.shared_confirmed = selected is not None or (
+            (lambda block: isinstance(block, dict) and block.get("archive_shared_confirmed") is True)(
+                read_object(self.hub / GOALIE_CONFIG, {}).get("intake")))
+        if not self.shared_confirmed and tuple(self.archive_shared) == intake_archive.OLD_DEFAULT_SHARED:
             # 以前の既定（Teams のチャンネルを共有）は、全部写すようになったので「共有なし」に置き換える。
             self.archive_shared = list(intake_archive.DEFAULT_SHARED)
             self.sources["archive_shared"] = "以前の既定 teams:* から変更"
@@ -1960,7 +1966,7 @@ class Wizard:
                                     mail_raw=raws.get("mail_raw"), names=self.intake_me, wiki=wiki,
                                     channels=self.intake_allow, feed=self.feed, today=self.today_block,
                                     archive_shared=self.archive_shared, archive_sources=self.archive_sources,
-                                    raw_cleanup=self.raw_cleanup)
+                                    raw_cleanup=self.raw_cleanup, shared_confirmed=self.shared_confirmed)
 
     def resolve_knowledge_wiki(self) -> None:
         """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""

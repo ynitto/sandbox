@@ -74,7 +74,8 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("# user rule", (self.root / ".gitignore").read_text(encoding="utf-8"))
         config = self.hub / intake_archive.ARCHIVE_CONFIG
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('{"intake": {"archive_shared": ["teams:*"]}}', encoding="utf-8")   # チャンネルを共有する設定
+        config.write_text('{"intake": {"archive_shared": ["teams:*"], "archive_shared_confirmed": true}}',
+                          encoding="utf-8")   # チャンネルを共有すると明示した設定
         intake_archive.run(self.hub, wiki, {"teams/開発/general", "teams/chat/general"}, {"teams"})
         subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
         staged = subprocess.check_output(["git", "-C", str(vault), "ls-files", "-z"]).decode("utf-8").split("\0")

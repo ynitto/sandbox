@@ -65,7 +65,7 @@ class RawCleanupTests(unittest.TestCase):
         ta.run(self.hub, self.raw, {}, False)   # 元が無くなってもアダプタは削除扱いにしない
         self.assertTrue(any(self.root.rglob("*.md")))
         self.put("2026-11-05.md", "別のファイル\n")
-        self.assertEqual(rc.restore(self.hub)[1], ["teams/2026-11-05.md"])   # 上書きしない
+        self.assertEqual(rc.restore(self.hub)[1], ["teams/2026-11-05.md（元の場所に同じ名前があります）"])   # 上書きしない
         first.unlink()
         self.assertEqual(rc.restore(self.hub), (1, []))
         self.assertIn("親の投稿", first.read_text(encoding="utf-8"))
@@ -82,6 +82,68 @@ class RawCleanupTests(unittest.TestCase):
                         encoding="utf-8")   # 1 節を手で消した
         rc.run(self.hub, 30, dry_run=False, now=NOW)
         self.assertEqual(rc.load_ledger(self.hub)["confirmed"], {})
+
+    def confirm_then_later(self):
+        """確認を記録し、30 日たった時刻を返す。"""
+        rc.run(self.hub, 30, dry_run=False, now=NOW)
+        return NOW + dt.timedelta(days=31)
+
+    def test_note_body_replaced_but_marker_kept_is_not_trusted(self):
+        first = self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive()
+        later = self.confirm_then_later()
+        [note] = list(self.wiki.rglob("*.md"))
+        note.write_text(note.read_text(encoding="utf-8").replace("返信です", "書き換えた"), encoding="utf-8")
+        self.assertEqual(rc.run(self.hub, 30, dry_run=False, now=later)["moved"], 0)   # 節の中身が記録と違う
+        self.assertTrue(first.exists())
+
+    def test_partially_parsed_file_stays(self):
+        # 本文の無い投稿は書かれない。一部しか写せない原文は移さない。
+        first = self.put("2026-11-05.md", DAY1 + "\n---\n鈴木 16:00\nmessage_id: m9\n")
+        self.intake_and_archive()
+        later = self.confirm_then_later()
+        self.assertEqual(rc.run(self.hub, 30, dry_run=False, now=later)["moved"], 0)
+        self.assertTrue(first.exists())
+
+    def test_stop_after_copy_is_settled_on_next_run_and_restorable(self):
+        first = self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive()
+        later = self.confirm_then_later()
+        original = rc.copy_exclusive
+
+        def crash(source, target, expected):
+            original(source, target, expected)
+            raise KeyboardInterrupt   # 写した直後、元を消す前に止まった
+        rc.copy_exclusive = crash
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                rc.run(self.hub, 30, dry_run=False, now=later)
+        finally:
+            rc.copy_exclusive = original
+        self.assertEqual([row["state"] for row in rc.load_ledger(self.hub)["moved"]], ["pending"])   # 予定が残る
+        self.assertTrue(first.exists())
+        rc.run(self.hub, 30, dry_run=False, now=later)   # 次の回に、実物に合わせて確定する
+        ledger = rc.load_ledger(self.hub)
+        self.assertEqual([row["state"] for row in ledger["moved"]], ["done"])
+        self.assertFalse(first.exists())
+        self.assertEqual(rc.restore(self.hub), (1, []))
+        self.assertTrue(first.exists())
+
+    def test_orphans_and_changed_backup_are_reported(self):
+        first = self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive()
+        later = self.confirm_then_later()
+        self.assertEqual(rc.run(self.hub, 30, dry_run=False, now=later)["moved"], 1)
+        stray = self.hub / rc.OLD / "2027-01/teams/stray.md"
+        stray.parent.mkdir(parents=True)
+        stray.write_text("台帳に無い", encoding="utf-8")
+        self.assertTrue(any("stray.md" in line for line in rc.run(self.hub, 30, dry_run=True, now=later)["problems"]))
+        [row] = rc.load_ledger(self.hub)["moved"]
+        (self.hub / row["moved_to"]).write_text("退避先を書き換えた", encoding="utf-8")
+        count, blocked = rc.restore(self.hub)
+        self.assertEqual(count, 0)   # 中身が記録と違う退避は戻さない
+        self.assertIn("中身が記録と違います", blocked[0])
+        self.assertFalse(first.exists())
 
     def test_unarchived_post_changed_content_and_recent_files_stay(self):
         unarchived = self.put("2026-11-05.md", DAY1)

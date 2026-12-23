@@ -22,6 +22,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -75,23 +76,42 @@ def save_ledger(hub: Path, data: dict) -> None:
     intake._atomic_write(Path(hub) / LEDGER, text.encode("utf-8"))
 
 
-def written_keys(hub: Path) -> set[str]:
-    """アーカイブのノートに実際に残っている投稿の鍵（手で消した節は含まない）。"""
+def wiki_of(hub: Path) -> Path | None:
     try:
         config = json.loads((Path(hub) / CONFIG).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        return set()
+        return None
     block = config.get("intake") if isinstance(config, dict) else None
     wiki = block.get("wiki") if isinstance(block, dict) else None
-    if not isinstance(wiki, str) or not wiki:
-        return set()
-    keys = set()
-    for base in (Path(wiki) / "sources", Path(wiki) / "private" / "sources"):
-        for path in intake_archive.existing_notes(base).values():
-            loaded = intake._read(path)
-            if loaded is not None:
-                keys.update(intake_archive.parse_note(loaded[0])[1])
-    return keys
+    return Path(wiki) if isinstance(wiki, str) and wiki else None
+
+
+class Notes:
+    """アーカイブのノートを読み、投稿の節が記録どおりの中身で今も残っているかを確かめる。"""
+
+    def __init__(self, wiki: Path | None):
+        self.wiki, self.cache = wiki, {}
+
+    def sections(self, note: str) -> dict:
+        if note not in self.cache:
+            self.cache[note] = {}
+            if self.wiki is not None and note and not Path(note).is_absolute() and ".." not in Path(note).parts:
+                path = self.wiki / note
+                real = path.resolve()
+                if real.is_relative_to(self.wiki.resolve()) and not path.is_symlink() and path.is_file():
+                    loaded = intake._read(path)
+                    if loaded is not None:
+                        self.cache[note] = intake_archive.parse_note(loaded[0])[1]
+        return self.cache[note]
+
+    def kept(self, record, key: str, origin: str) -> bool:
+        """同じ版（origin）を写した記録があり、記録したノートにその節が同じ中身（digest）で残っている。"""
+        if not isinstance(record, dict) or record.get("origin") != origin:
+            return False
+        found = self.sections(str(record.get("note", ""))).get(key)
+        if found is None or found[2].endswith(intake_archive.DELETED):
+            return False
+        return intake_archive.sha(found[2]) == record.get("section")
 
 
 def folders(hub: Path) -> list[tuple[str, Path]]:
@@ -111,11 +131,19 @@ def folders(hub: Path) -> list[tuple[str, Path]]:
     return out
 
 
-def posts_of(kind: str, src: Path, path: Path) -> list[tuple[str, str]] | None:
-    """ファイルから取れる投稿の (external_id, origin_hash)。解析できない・ID の無い投稿があれば None。"""
+def posts_of(kind: str, src: Path, path: Path) -> tuple[list[tuple[str, str]], str] | None:
+    """ファイルから取れる投稿の (external_id, origin_hash) と、そのときの中身の SHA-256。
+    解析できない・ID の無い・本文が空で書かれなかった投稿が一つでもあれば None（一部しか写せない原文は移さない）。
+    読む前後で中身が変わったら None（解析と照合を同じ中身で行う）。"""
+    try:
+        before = digest(path)
+    except OSError:
+        return None
     if kind == "teams":
         items, skipped = teams_adapter.convert_file(src, path)
-        if skipped or not items:
+        text = teams_adapter.read_text(path)
+        total = len(teams_adapter.split_posts(intake.parse_frontmatter(text)[1])) if text is not None else -1
+        if skipped or not items or total != len(items) or any(item.get("ambiguous") for item in items):
             return None
         rows = [(item["external_id"], item["fields"].get("origin_hash", "")) for item in items]
     else:
@@ -123,7 +151,12 @@ def posts_of(kind: str, src: Path, path: Path) -> list[tuple[str, str]] | None:
         if not item:
             return None
         rows = [(item["external_id"], item["fields"].get("origin_hash", ""))]
-    return rows if all(external_id and origin for external_id, origin in rows) else None
+    try:
+        if digest(path) != before:
+            return None
+    except OSError:
+        return None
+    return (rows, before) if all(external_id and origin for external_id, origin in rows) else None
 
 
 def file_id(kind: str, src: Path, relative: str) -> str:
@@ -134,7 +167,7 @@ def candidates(hub: Path, days: int, now: dt.datetime, ledger: dict) -> list[dic
     """移してよいファイル。確認がそろったファイルは ledger["confirmed"] に記録する（日数を数え始める）。"""
     hub = Path(hub)
     archived = intake_archive.load_state(hub).get("archived", {})
-    present = written_keys(hub)
+    notes = Notes(wiki_of(hub))
     limit = now - dt.timedelta(days=days)
     seen, out = set(), []
     for kind, src in folders(hub):
@@ -156,16 +189,13 @@ def candidates(hub: Path, days: int, now: dt.datetime, ledger: dict) -> list[dic
             if processed.get(relative) != [stat.st_mtime_ns, stat.st_size]:
                 ledger["confirmed"].pop(key, None)
                 continue   # アダプタが今の版を読んでいない
-            posts = posts_of(kind, src, path)
+            parsed = posts_of(kind, src, path)
+            posts, content = parsed or ([], "")
             source = adapter.SOURCE
-            keys = [(intake_archive.sha(source + "\0" + external_id)[:16], origin) for external_id, origin in posts or []]
-            if posts is None or any(archived.get(key) != origin or key not in present for key, origin in keys):
+            keys = [(intake_archive.sha(source + "\0" + external_id)[:16], origin) for external_id, origin in posts]
+            if parsed is None or not all(notes.kept(archived.get(post), post, origin) for post, origin in keys):
                 ledger["confirmed"].pop(key, None)
-                continue   # 写していない投稿・違う版の投稿がある
-            try:
-                content = digest(path)
-            except OSError:
-                continue
+                continue   # 写していない投稿・違う版の投稿・ノートで中身が変わった節がある
             confirmed = ledger["confirmed"].get(key)
             if not isinstance(confirmed, dict) or confirmed.get("hash") != content:
                 ledger["confirmed"][key] = {"hash": content, "at": now.isoformat(timespec="seconds")}
@@ -180,61 +210,189 @@ def candidates(hub: Path, days: int, now: dt.datetime, ledger: dict) -> list[dic
     return out
 
 
+def old_root(hub: Path) -> Path:
+    """退避先（ハブの raw-old/）。リンクやハブの外を指すものは使わない。"""
+    base = Path(hub) / OLD
+    if base.is_symlink() or (base.exists() and base.resolve() != Path(hub).resolve() / OLD):
+        raise ValueError("退避先 raw-old にリンクは使えません")
+    return base
+
+
+def inside(base: Path, relative: str) -> Path:
+    """base の中の相対パス（.. や絶対パス、base の外へ出るリンクは拒む）。"""
+    path = Path(relative)
+    if not relative or path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"不正な相対パスです: {relative}")
+    target = base / path
+    if not target.parent.resolve().is_relative_to(base.resolve()):
+        raise ValueError(f"{base} の外を指しています: {relative}")
+    return target
+
+
+def copy_exclusive(source: Path, target: Path, expected: str) -> None:
+    """source を target へ写す。中身を確かめ、target が既にあれば上書きせずに失敗する。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".goalie-tmp")
+    temporary.unlink(missing_ok=True)
+    try:
+        shutil.copy2(source, temporary)
+        if digest(temporary) != expected:
+            raise OSError("写した中身が元と一致しません")
+        try:
+            os.link(temporary, target)   # 既にあれば FileExistsError（上書きしない）
+        except FileExistsError:
+            raise
+        except OSError:
+            if target.exists():
+                raise FileExistsError(str(target))
+            os.rename(temporary, target)   # ハードリンクを使えない場所（Windows では既にあれば失敗する）
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def settle(hub: Path, ledger: dict, problems: list[str]) -> bool:
+    """途中で止まった移動（state が pending の記録）を、元と退避先の実物に合わせて確定する。変えたら True。"""
+    changed, keep = False, []
+    for row in ledger["moved"]:
+        if row.get("state") != "pending":
+            keep.append(row)
+            continue
+        changed = True
+        name = f"{row.get('kind')}/{row.get('relative')}"
+        try:
+            source = inside(Path(row.get("src", "")), str(row.get("relative", "")))
+            target = inside(old_root(hub), str(row.get("moved_to", ""))[len(OLD.as_posix()) + 1:])
+        except ValueError as error:
+            problems.append(f"記録を確定できません {name}: {error}")
+            keep.append(row)
+            continue
+        target.with_name(target.name + ".goalie-tmp").unlink(missing_ok=True)
+        try:
+            copied = target.is_file() and digest(target) == row.get("hash")
+            original = source.is_file() and digest(source) == row.get("hash")
+        except OSError as error:
+            problems.append(f"記録を確定できません {name}: {error}")
+            keep.append(row)
+            continue
+        if copied and original:
+            source.unlink()
+            keep.append(dict(row, state="done"))
+        elif copied and not source.exists():
+            keep.append(dict(row, state="done"))
+        elif not target.exists() and source.exists():
+            continue   # 移す前に止まった。記録を捨てて元のまま
+        else:
+            problems.append(f"元と退避先が食い違うため、両方を残します: {name}")
+            keep.append(dict(row, state="conflict"))
+    ledger["moved"] = keep
+    return changed
+
+
+def orphans(hub: Path, ledger: dict) -> list[str]:
+    """raw-old にあるのに台帳に無いファイル（restore では戻せないので知らせる）。"""
+    base = old_root(hub)
+    known = {str(row.get("moved_to", "")) for row in ledger["moved"]}
+    found = []
+    if base.is_dir():
+        for path in sorted(base.rglob("*")):
+            relative = path.relative_to(hub).as_posix()
+            if path.is_file() and not path.name.startswith(".") and relative not in known:
+                found.append(relative)
+    return found
+
+
 def run(hub: Path, days: int = DAYS, dry_run: bool = True, now: dt.datetime | None = None) -> dict:
     hub = Path(hub)
     now = now or _now()
     ledger = load_ledger(hub)
+    problems = []
+    base = old_root(hub)
+    if not dry_run and settle(hub, ledger, problems):
+        save_ledger(hub, ledger)
     rows = candidates(hub, days, now, ledger)
     moved = 0
     if not dry_run and rows:
-        intake.ensure_gitignore(hub / OLD, intake.INBOX_IGNORE)
+        intake.ensure_gitignore(base, intake.INBOX_IGNORE)
     for row in rows if not dry_run else []:
-        try:
-            if digest(row["path"]) != row["hash"]:
-                continue   # 移す直前に書き足された
-        except OSError:
-            continue
-        target = hub / OLD / now.strftime("%Y-%m") / row["kind"] / row["relative"]
+        month = base / now.strftime("%Y-%m")
+        target = inside(month, f"{row['kind']}/{row['relative']}")
         if target.exists():
             target = target.with_name(f"{target.stem}-{now.strftime('%H%M%S')}{target.suffix}")
         if target.exists():
             continue   # 上書きしない
-        target.parent.mkdir(parents=True, exist_ok=True)
+        record = {"kind": row["kind"], "src": row["src"].resolve().as_posix(), "relative": row["relative"],
+                  "moved_to": target.relative_to(hub).as_posix(), "hash": row["hash"],
+                  "at": now.isoformat(timespec="seconds"), "state": "pending"}
+        ledger["moved"].append(record)
+        save_ledger(hub, ledger)   # 移す前に予定を残す（途中で止まっても、次の回に確定できる）
         try:
-            shutil.move(str(row["path"]), str(target))
-        except OSError as exc:
+            if digest(row["path"]) != row["hash"]:
+                raise OSError("移す直前に中身が変わりました")
+            copy_exclusive(row["path"], target, row["hash"])
+            if digest(row["path"]) != row["hash"]:
+                target.unlink()   # 写している間に書き足された。元を残す
+                raise OSError("写している間に中身が変わりました")
+            intake.verify_private_git_path(target)
+            row["path"].unlink()
+        except FileExistsError as exc:   # 同じ名前が先にできた。写しは作っていない
             print(f"raw_cleanup: 移せません {row['kind']}/{row['relative']}: {exc}", file=sys.stderr)
+            ledger["moved"].remove(record)
+            save_ledger(hub, ledger)
+            continue
+        except (OSError, ValueError) as exc:
+            print(f"raw_cleanup: 移せません {row['kind']}/{row['relative']}: {exc}", file=sys.stderr)
+            if row["path"].exists():
+                target.unlink(missing_ok=True)   # 元を消す前の失敗は、写しを片付けて元のまま
+                ledger["moved"].remove(record)
+            else:
+                settle(hub, ledger, problems)   # 元が無くなっていれば、記録を実物に合わせる
+            save_ledger(hub, ledger)
             continue   # 他のツールが開いているなど
-        ledger["moved"].append({"kind": row["kind"], "src": row["src"].resolve().as_posix(),
-                                "relative": row["relative"], "moved_to": target.relative_to(hub).as_posix(),
-                                "hash": row["hash"], "at": now.isoformat(timespec="seconds")})
+        record["state"] = "done"
         ledger["confirmed"].pop(row["key"], None)
         moved += 1
-        save_ledger(hub, ledger)   # 1 件ごとに残す（途中で止まっても、どこへ移したか分かるように）
-    save_ledger(hub, ledger)
-    return {"moved": moved, "rows": rows, "state": "dry-run" if dry_run else "moved"}
+        save_ledger(hub, ledger)   # 1 件ごとに確定する
+    if dry_run:
+        problems.extend(f"途中で止まった退避があります（次の --move で確定）: {r.get('kind')}/{r.get('relative')}"
+                        for r in ledger["moved"] if r.get("state") == "pending")
+    else:
+        save_ledger(hub, ledger)
+    problems.extend(f"raw-old にあるのに台帳にありません（restore では戻せません）: {name}" for name in orphans(hub, ledger))
+    if dry_run:
+        save_ledger(hub, ledger)
+    return {"moved": moved, "rows": rows, "state": "dry-run" if dry_run else "moved", "problems": problems}
 
 
 def restore(hub: Path, month: str = "") -> tuple[int, list[str]]:
-    """退避した生データを元の場所へ戻す。元の場所に同じ名前があれば上書きせず、戻せなかったものとして返す。"""
+    """退避した生データを元の場所へ戻す。中身を確かめ、元の場所に同じ名前があれば上書きせず、戻せなかったものとして返す。
+    1 件ごとに台帳を確定する。"""
     hub = Path(hub)
     ledger = load_ledger(hub)
-    back, blocked, keep = 0, [], []
-    for row in ledger["moved"]:
+    blocked = []
+    if settle(hub, ledger, blocked):
+        save_ledger(hub, ledger)
+    back = 0
+    for row in list(ledger["moved"]):
         moved_to = str(row.get("moved_to", ""))
-        if month and not moved_to.startswith(f"{OLD.as_posix()}/{month}/"):
-            keep.append(row)
+        if row.get("state", "done") != "done" or (month and not moved_to.startswith(f"{OLD.as_posix()}/{month}/")):
             continue
-        source = hub / moved_to
-        target = Path(row.get("src", "")) / row.get("relative", "")
-        if not source.is_file() or target.exists():
-            blocked.append(f"{row.get('kind')}/{row.get('relative')}")
-            keep.append(row)
+        name = f"{row.get('kind')}/{row.get('relative')}"
+        try:
+            source = inside(old_root(hub), moved_to[len(OLD.as_posix()) + 1:])
+            target = inside(Path(row.get("src", "")), str(row.get("relative", "")))
+            if not source.is_file() or digest(source) != row.get("hash"):
+                raise OSError("退避先が無いか、中身が記録と違います")
+            copy_exclusive(source, target, str(row.get("hash")))
+            source.unlink()
+        except FileExistsError:
+            blocked.append(f"{name}（元の場所に同じ名前があります）")
             continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(source), str(target))
+        except (OSError, ValueError) as error:
+            blocked.append(f"{name}（{error}）")
+            continue
+        ledger["moved"].remove(row)
         back += 1
-    ledger["moved"] = keep
+        save_ledger(hub, ledger)
     save_ledger(hub, ledger)
     return back, blocked
 
@@ -254,7 +412,7 @@ def main(argv: list[str] | None = None) -> int:
             count, blocked = restore(Path(args.dir), args.month)
             print(f"raw_cleanup: {count} 件を元の場所へ戻しました")
             for name in blocked:
-                print(f"raw_cleanup: 戻せません（元の場所に同じ名前があるか、退避先がありません）: {name}", file=sys.stderr)
+                print(f"raw_cleanup: 戻せません: {name}", file=sys.stderr)
             return 1 if blocked else 0
         result = run(Path(args.dir), args.days, dry_run=not args.move)
     except (OSError, ValueError) as error:
@@ -262,6 +420,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     for row in result["rows"]:
         print(f"raw_cleanup: 候補 {row['kind']}/{row['relative']}（投稿 {row['posts']} 件）")
+    for line in result["problems"]:
+        print(f"raw_cleanup: {line}", file=sys.stderr)
     print(f"raw_cleanup: 候補 {len(result['rows'])} 件・移した {result['moved']} 件")
     return 0
 
