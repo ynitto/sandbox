@@ -222,7 +222,8 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
                              *[f"--mail={x}" for x in mail]])
         if intake.get("wiki") and intake.get("source", ["teams"]):
             archive = ["intake_archive", "--dir", d, "--wiki", intake["wiki"]]
-            for channel in intake.get("allow") or []:
+            # 写すチャンネルが無い・空の古い設定も、すべてを写す（共有するかは archive_shared が決め、既定は共有なし）。
+            for channel in intake.get("allow") or ["*"]:
                 archive += ["--allow", channel]
             for source in intake.get("source") or []:
                 archive += ["--source", source]
@@ -247,6 +248,11 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         days = cleanup.get("days") if type(cleanup.get("days")) is int and cleanup["days"] > 0 else 30
         specs.append(("intake_cleanup", "intake_cleanup", [["intake_cleanup", "--dir", d, "run", "--days", str(days)]],
                       rules.get("intake_cleanup") or {"at": "03:00", "grace_hours": 12}))
+    raw = config.get("raw_cleanup") if isinstance(config.get("raw_cleanup"), dict) else None
+    if raw is not None and raw.get("mode") in ("dry-run", "move"):
+        days = raw.get("days") if type(raw.get("days")) is int and raw["days"] > 0 else 30
+        command = ["raw_cleanup", "--dir", d, "run", "--days", str(days)] + (["--move"] if raw["mode"] == "move" else [])
+        specs.append(("raw_cleanup", "raw_cleanup", [command], rules.get("raw_cleanup") or {"at": "03:30", "grace_hours": 12}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
@@ -295,7 +301,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, tomorrow, f"毎日 {hour:02d}:{minute:02d}（猶予 {grace}）"
 
 
-ALLOWED = ("goalie", "intake_adapters", "intake_archive", "intake_mark", "feed_triage", "intake_cleanup")
+ALLOWED = ("goalie", "intake_adapters", "intake_archive", "intake_mark", "feed_triage", "intake_cleanup", "raw_cleanup")
 
 
 def call(argv: list[str], g) -> int:

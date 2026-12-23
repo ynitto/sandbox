@@ -50,6 +50,7 @@ PLACES = {
     "feed-inbox": "queue",
     "tool-directives.jsonl": "ledger",   # ツール指示の実績の正本（診断ログではない）
     "learning.jsonl": "ledger",          # トリアージの学習台帳（learning.py）
+    "raw-cleanup.json": "ledger",        # 原文の退避の確認と移動の記録（raw_cleanup.py）。退避先の raw-old/ はハブ直下で動かさない
 }
 # 新しい台帳を足すときは、読み書きを place() で引くようにしてから、ここに足す（旧の場所に書き続けると移行後に二重になる）。
 
@@ -114,7 +115,7 @@ def rel(root: Path, name: str) -> Path:
 # 3. 新しい場所へ移すときは最後に layout.json を書き、台帳を消す。戻すときは layout.json を先に消す。
 # 途中で止まったら（強制終了など）、台帳を見て再開するか元に戻す。両方にある・中身が違うときは上書きしない。
 
-LOCKS = ("learning.jsonl.lock", ".obsidian.lock", "feed-triage.lock", "batch.lock", "cycle.lock", "lock")
+LOCKS = ("raw-cleanup.lock", "learning.jsonl.lock", ".obsidian.lock", "feed-triage.lock", "batch.lock", "cycle.lock", "lock")
 
 
 def plan(root: Path, *, back: bool = False) -> list[tuple[str, Path, Path]]:

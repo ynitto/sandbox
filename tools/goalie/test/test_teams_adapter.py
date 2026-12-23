@@ -72,13 +72,17 @@ class AdapterTests(unittest.TestCase):
         _, rows = self.run_adapter()
         self.assertIn("status: \"done\"", next((self.root / "teams/chat").rglob("c1-*.md")).read_text(encoding="utf-8"))
         self.assertIn("# user rule", (self.root / ".gitignore").read_text(encoding="utf-8"))
+        config = self.hub / intake_archive.ARCHIVE_CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('{"intake": {"archive_shared": ["teams:*"], "archive_shared_confirmed": true}}',
+                          encoding="utf-8")   # チャンネルを共有すると明示した設定
         intake_archive.run(self.hub, wiki, {"teams/開発/general", "teams/chat/general"}, {"teams"})
         subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
         staged = subprocess.check_output(["git", "-C", str(vault), "ls-files", "-z"]).decode("utf-8").split("\0")
         self.assertFalse(any(file.startswith("inbox/") and file.endswith(".md") for file in staged))
         self.assertTrue(any(file.startswith("llm-wiki/sources/teams/teams_開発_general/") for file in staged))
         self.assertFalse(any("teams/chat/" in file or "teams_chat_" in file or file.startswith("llm-wiki/private/") for file in staged))
-        self.assertEqual(len(list((wiki / "private/sources/teams/teams_chat_general").rglob("*.md"))), 1)
+        self.assertEqual(len(list((wiki / "private/sources/teams/chat").rglob("*.md"))), 1)   # チャットは月ごとのノート
         chat_file = next((self.root / "teams/chat").rglob("c2-*.md"))
         before = chat_file.read_bytes()
         subprocess.run(["git", "-C", str(vault), "add", "-f", str(chat_file)], check=True)
