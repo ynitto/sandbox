@@ -386,6 +386,8 @@ def locked(hub: Path):
 
 
 def run(hub: Path, days: int = DAYS, dry_run: bool = True, now: dt.datetime | None = None) -> dict:
+    if (hub / ".goalie/wiki-migration.json").exists():
+        raise ValueError("Wiki の移行中です。ウィザードで復元してください")
     with locked(hub):
         return _run(hub, days, dry_run, now)
 
@@ -458,6 +460,8 @@ def _run(hub: Path, days: int, dry_run: bool, now: dt.datetime | None) -> dict:
 
 
 def restore(hub: Path, month: str = "") -> tuple[int, list[str]]:
+    if (hub / ".goalie/wiki-migration.json").exists():
+        raise ValueError("Wiki の移行中です。ウィザードで復元してください")
     with locked(hub):
         return _restore(hub, month)
 

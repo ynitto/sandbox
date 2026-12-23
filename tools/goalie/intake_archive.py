@@ -240,6 +240,8 @@ def check_places(root: Path, wiki: Path) -> Path:
 
 
 def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False, notices: list | None = None) -> dict:
+    if (hub / ".goalie/wiki-migration.json").exists():
+        raise ValueError("Wiki の移行中です。ウィザードで復元してください")
     counts = {"新規": 0, "更新": 0, "変更なし": 0, "削除": 0}
     if not allow:
         return counts
