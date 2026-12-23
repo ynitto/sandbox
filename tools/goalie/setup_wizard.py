@@ -599,6 +599,7 @@ MODES = (
     ("restore", "控えの zip から復元する"),
     ("import", "過去資料を Wiki にインポートする"),
     ("migrate", "ハブの .goalie の置き場所を移す・戻す"),
+    ("wiki-migrate", "Wiki の移行・保存先変更"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 ITEMS = (
@@ -2553,6 +2554,14 @@ class Wizard:
         else:
             self.resolve_settings()
         self.resolve_knowledge_wiki()
+        if (self.hub / ".goalie/wiki-migration.json").exists():
+            print("Wiki の移行中です。開始メニューの「Wiki の移行・保存先変更」で復元してください。", file=sys.stderr)
+            return 1
+        current = read_object(self.hub / GOALIE_CONFIG, {}).get("intake", {})
+        old_wiki = current.get("wiki") if isinstance(current, dict) else None
+        if old_wiki and self.knowledge_wiki and path_for(old_wiki) != self.knowledge_wiki and not self.read_only:
+            print("設定済み Wiki の保存先変更は開始メニューの「Wiki の移行・保存先変更」を使ってください。", file=sys.stderr)
+            return 1
         if self.vault is None:
             print(f"Obsidian の vault が必要です。確認画面の {item('obsidian')} で選んでから設定します。"
                   "ファイルは変更していません。", file=sys.stderr)
@@ -2682,6 +2691,52 @@ def import_wiki(options: Options) -> int:
     return 0
 
 
+
+def migrate_wiki(options: Options) -> int:
+    import wiki_migration
+    home = setup_home()
+    hub = ask_path("ハブ", path_for(options.hub) if options.hub else last_hub(home))
+    if hub is None:
+        return 130
+    if wiki_migration.active(hub):
+        print("Wiki の設定切替が途中です。Dagu・Copilot を止め、元の設定を復元します。コピーしたファイルは残ります。")
+        if input("復元しますか？（y: 復元、その他: 中止） > ").strip().lower() != "y":
+            return 130
+        wiki_migration.rollback(hub, home)
+        print("元の設定を復元しました。もう一度 Wiki の移行を選べます。")
+        return 0
+    ctx = wiki_migration.discover(hub, home)
+    print(f"Obsidian Vault: {ctx.vault}")
+    for root in ctx.roots:
+        print(f"移行元: {root}")
+    folder = input("新しい Wiki フォルダ（Vault 内の相対パス、Enter: 中止） > ").strip().strip('"')
+    if not folder:
+        return 130
+    target = wiki_migration.destination(ctx, folder)
+    print("1. すべて Git 非共有（既定、原文の共有設定も解除）  2. 従来の共有領域を維持（Teams チャット等は非共有）")
+    share = input("共有の扱い（Enter: 1） > ").strip()
+    if share not in ("", "1", "2"):
+        return 130
+    # Stop all producers before previewing so the source remains stable.
+    print("Dagu の agent-cycle・agent-batch、Copilot/Kiro の定期実行と作業セッション、Obsidian を止めてください。")
+    if input("処理の停止を確認しましたか？（y: 確認、その他: 中止） > ").strip().lower() != "y":
+        return 130
+    summary = wiki_migration.migrate(ctx, target, dry_run=True, share=share == "2")
+    print(f"移行先: {target} / ファイル {summary['files']} 件（非共有領域 {summary['private']} 件）")
+    if summary["destination_existing"]:
+        print(f"既存の移行先 {summary['destination_existing']} 件も統合します。")
+    if summary["backup"]:
+        print("既存の移行先は Vault 内の Git 除外された .goalie-wiki-backups/ に控えとして残します。")
+    print(f"旧配置からの変換 {summary['legacy']} 件 / 更新する設定 {summary['settings']} 件")
+    print("移行元は削除しません。異なる内容の同名ファイルは上書きせず、途中停止時は設定を復元できます。")
+    if input("コピー・検証して設定を切り替えますか？（y: 実行、その他: 中止） > ").strip().lower() != "y":
+        return 130
+    wiki_migration.migrate(ctx, target, share=share == "2")
+    print("Wiki の移行と参照先変更が完了しました。旧フォルダは控えとして残りました。")
+    print("Dagu と Copilot を再開する前に新しい Wiki で検索・原文の保管を確認してください。")
+    return 0
+
+
 def migrate_layout(options: Options) -> int:
     """ハブの .goalie の平置きのファイルを config・ledger・queue に移す（移した後なら元に戻す）。
 
@@ -2767,6 +2822,8 @@ def start(options: Options | None = None) -> int:
             return import_wiki(options)
         if mode == "migrate":
             return migrate_layout(options)
+        if mode == "wiki-migrate":
+            return migrate_wiki(options)
         options = replaced(options, check=mode == "check")
     if options.restore is not None:
         return restore(options)

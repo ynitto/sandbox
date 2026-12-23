@@ -158,6 +158,9 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
 
 
 def run(hub: Path, args, g) -> int:
+    if (hub / ".goalie/wiki-migration.json").exists():
+        print("run: Wiki 移行中です。ウィザードで復元してください", file=sys.stderr)
+        return 3
     if layout.migrating(hub):
         print("run: .goalie の置き場所の移行の途中なので、どの段も動かしません（ウィザードの「移行」で再開か元に戻す）",
               file=sys.stderr)
@@ -335,6 +338,9 @@ def pick(candidates: list, last_kind: str | None):
 def batch(hub: Path, g, now: dt.datetime | None = None) -> int:
     """agent-batch が毎分呼ぶ。番の段を 1 件だけ前景で動かし、記録（.goalie/batch.json）を書く。"""
     import runner
+    if (hub / ".goalie/wiki-migration.json").exists():
+        print("batch: Wiki 移行中です。ウィザードで復元してください", file=sys.stderr)
+        return 3
     if layout.migrating(hub):
         print("batch: .goalie の置き場所の移行の途中なので動かしません", file=sys.stderr)
         return 3
@@ -345,6 +351,13 @@ def batch(hub: Path, g, now: dt.datetime | None = None) -> int:
         return 2
     try:
         with runner.result_export_lock(hub / BATCH_LOCK):
+            if (hub / ".goalie/wiki-migration.json").exists():
+                return 3
+            try:
+                config = read_config(hub)
+            except ValueError as error:
+                print(f"batch: {error}", file=sys.stderr)
+                return 2
             return _batch(hub, g, config, now or dt.datetime.now().astimezone())
     except OSError as error:
         if isinstance(error, BlockingIOError) or error.errno in (11, 13, 33, 35):  # ロック中

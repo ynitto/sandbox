@@ -1,0 +1,260 @@
+"""A disposable hub + Vault exercises the actual wizard migration backend."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import intake
+import intake_archive
+import layout
+import stages
+import wiki_migration as wm
+import setup_wizard
+
+
+class WikiMigrationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.hub = self.base / "hub"
+        self.home = self.base / "home"
+        self.vault = self.base / "vault"
+        self.vault.mkdir()
+        self.old = self.base / "old-wiki"
+        self.archive = self.vault / "llm-wiki"
+        self.write(self.hub / wm.CONFIG, {"intake": {
+            "wiki": str(self.archive), "archive_shared": ["teams:teams/開発/*"]}, "keep": 7})
+        self.write(layout.place(self.hub, "obsidian.json"), {"vault": str(self.vault)})
+        self.write(self.hub / wm.SETUP, {"settings": {"intake_wiki": str(self.archive)}, "generated": {}})
+        self.registry = self.home / ".copilot/skill-registry.json"
+        self.write(self.registry, {"repositories": {"unchanged": {}}, "skill_configs": {
+            "wiki-use": {"wiki_root": str(self.old)},
+            "obsidian-use": {"vault": str(self.vault), "wiki_dir": "llm-wiki"},
+            "ltm-use": {"backend": "obsidian"}}})
+        self.source = self.archive / "sources/teams/teams_chat_x/old.md"
+        self.text(self.source, "---\nsource: teams\nchannel: teams/chat/x\nexternal_id: chat-x-2026-12-23\narchived_by: goalie\n---\n秘密の原文\n")
+        self.shared = self.archive / "sources/teams/channel/2026-12/thread.md"
+        self.text(self.shared, "---\nsource: teams\nchannel: teams/開発/general\nexternal_id: thread\narchived_by: goalie\n---\nチャンネル原文\n")
+        self.private = self.archive / "private/sources/mail/a.txt"
+        self.text(self.private, "メール本文")
+        self.legacy = self.old / "wiki/atoms/old.md"
+        self.text(self.legacy, "---\ntitle: 新しい題\nsummary: 概要\n---\n実リンク [[wiki/atoms/other]] と `[[wiki/atoms/other]]`\n")
+        self.text(self.old / "wiki/atoms/other.md", "---\ntitle: 他の題\nsummary: 概要\n---\n本文\n")
+        (self.old / "sources/assets").mkdir(parents=True)
+        (self.old / "sources/assets/a.bin").write_bytes(b"\x00\xff")
+        self.ledger = layout.at(self.hub, intake_archive.STATE)
+        self.write(self.ledger, {"deleted": {}, "archived": {"post": {
+            "note": self.source.relative_to(self.archive).as_posix(), "origin": "o", "section": "s"}}})
+
+    def text(self, path, contents):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents, encoding="utf-8")
+
+    def write(self, path, data):
+        self.text(path, json.dumps(data, ensure_ascii=False))
+
+    def json(self, p):
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def context(self):
+        ctx = wm.discover(self.hub, self.home)
+        return ctx, wm.destination(ctx, "notes/wiki")
+
+    def test_legacy_and_originals_migrate_and_settings_switch(self):
+        ctx, target = self.context()
+        before = self.legacy.read_bytes()
+        preview = wm.migrate(ctx, target, dry_run=True, share=True)
+        self.assertFalse(target.exists())
+        self.assertFalse(wm.active(self.hub))
+        result = wm.migrate(ctx, target, share=True)
+        self.assertEqual(preview, result)
+        self.assertEqual(self.legacy.read_bytes(), before)
+        note = (target / "atom/新しい題.md").read_text(encoding="utf-8")
+        self.assertIn("実リンク [[他の題]] と `[[wiki/atoms/other]]`", note)
+        self.assertEqual((target / "private/sources/teams/teams_chat_x/old.md").read_bytes(), self.source.read_bytes())
+        self.assertFalse((target / self.source.relative_to(self.archive)).exists())
+        self.assertEqual((target / self.shared.relative_to(self.archive)).read_bytes(), self.shared.read_bytes())
+        self.assertEqual((target / self.private.relative_to(self.archive)).read_bytes(), self.private.read_bytes())
+        self.assertEqual((target / "sources/assets/a.bin").read_bytes(), b"\x00\xff")
+        self.assertEqual(self.json(self.ledger)["archived"]["post"], {
+            "note": "private/sources/teams/teams_chat_x/old.md", "origin": "o", "section": "s"})
+        config = self.json(self.hub / wm.CONFIG)
+        self.assertEqual(config["intake"]["wiki"], target.as_posix())
+        self.assertEqual(config["keep"], 7)
+        self.assertEqual(config["intake"]["archive_shared"], ["teams:teams/開発/*"])
+        for agent in wm.AGENTS:
+            registry = self.json(self.home / agent / "skill-registry.json")
+            self.assertEqual(registry["skill_configs"]["wiki-use"], {"backend": "obsidian"})
+            self.assertEqual(registry["skill_configs"]["obsidian-use"]["wiki_dir"], "notes/wiki")
+        self.assertEqual(self.json(self.registry)["repositories"], {"unchanged": {}})
+        self.assertEqual(self.json(self.hub / wm.SETUP)["settings"]["intake_wiki"], str(target))
+        self.assertFalse(wm.active(self.hub))
+        self.assertTrue(list((self.hub / ".goalie/backups").glob("wiki-migration-*.json")))
+
+    @unittest.skipUnless(shutil.which("git"), "Git が必要")
+    def test_git_exclusion_and_shared_policy(self):
+        subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
+        ctx, target = self.context()
+        wm.migrate(ctx, target, share=True)
+        def ignored(relative):
+            return subprocess.run(["git", "-C", str(self.vault), "check-ignore", "-q",
+                                   str((target / relative).relative_to(self.vault))]).returncode
+        self.assertEqual(ignored("private/sources/teams/teams_chat_x/old.md"), 0)
+        self.assertEqual(ignored(self.shared.relative_to(self.archive)), 1)
+
+    @unittest.skipUnless(shutil.which("git"), "Git が必要")
+    def test_default_all_private(self):
+        subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
+        ctx, target = self.context()
+        wm.migrate(ctx, target, share=False)
+        self.assertFalse((target / "sources").exists())
+        self.assertTrue((target / "private" / self.shared.relative_to(self.archive)).is_file())
+        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["archive_shared"], [])
+        self.assertEqual(subprocess.run(["git", "-C", str(self.vault), "check-ignore", "-q",
+            str((target / "atom/新しい題.md").relative_to(self.vault))]).returncode, 0)
+
+    def test_existing_different_destination_stops_before_switch(self):
+        ctx, target = self.context()
+        self.text(target / "atom/新しい題.md", "別内容")
+        with self.assertRaisesRegex(ValueError, "上書きしません"):
+            wm.migrate(ctx, target)
+        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], str(self.archive))
+        self.assertEqual((target / "atom/新しい題.md").read_text(encoding="utf-8"), "別内容")
+
+    def test_switch_failure_rolls_back_settings_and_retries(self):
+        ctx, target = self.context()
+        original = (self.hub / wm.CONFIG).read_bytes()
+        setter = intake._atomic_write
+        failed = False
+        def fail_once(path, data):
+            nonlocal failed
+            if path == self.registry and not failed:
+                failed = True
+                raise OSError("synthetic switch failure")
+            return setter(path, data)
+        with patch.object(intake, "_atomic_write", side_effect=fail_once):
+            with self.assertRaisesRegex(OSError, "switch failure"):
+                wm.migrate(ctx, target, share=True)
+        self.assertEqual((self.hub / wm.CONFIG).read_bytes(), original)
+        self.assertFalse(wm.active(self.hub))
+        self.assertTrue(target.is_dir())
+        wm.migrate(wm.discover(self.hub, self.home), target, share=True)
+        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], str(target))
+
+    def test_crash_marker_blocks_dagu_and_rollback_restores(self):
+        path = self.hub / wm.CONFIG
+        old = path.read_bytes()
+        new = wm.json_bytes({"intake": {"wiki": "new"}})
+        state = {"version": 1, "settings": [{"path": str(path), "before": wm.encode(old), "after": wm.encode(new)}]}
+        self.write(wm.marker(self.hub), state)
+        path.write_bytes(new)
+        self.assertEqual(stages.run(self.hub, None, None), 3)
+        self.assertEqual(stages.batch(self.hub, None), 3)
+        wm.rollback(self.hub, self.home)
+        self.assertEqual(path.read_bytes(), old)
+        self.assertFalse(wm.active(self.hub))
+
+
+    @unittest.skipUnless(shutil.which("git"), "Git が必要")
+    def test_existing_legacy_destination_is_merged_and_backed_up(self):
+        subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
+        ctx, target = self.context()
+        old = target / "wiki/topics/target.md"
+        self.text(old, "---\ntitle: 移行先の旧ノート\nsummary: 概要\n---\n移行先の内容\n")
+        self.text(target / "private/sources/local.txt", "既存の非共有")
+        old_content = old.read_bytes()
+        summary = wm.migrate(ctx, target, dry_run=True, share=True)
+        self.assertEqual(summary["destination_existing"], 2)
+        self.assertTrue(summary["backup"])
+        self.assertEqual(old.read_bytes(), old_content)
+        wm.migrate(ctx, target, share=True)
+        self.assertFalse(old.exists())
+        self.assertIn("移行先の内容", (target / "topic/移行先の旧ノート.md").read_text(encoding="utf-8"))
+        self.assertTrue((target / "atom/新しい題.md").is_file())
+        self.assertEqual((target / "private/sources/local.txt").read_text(encoding="utf-8"), "既存の非共有")
+        backup = next((self.vault / ".goalie-wiki-backups").glob("migration-*/old"))
+        self.assertEqual((backup / "wiki/topics/target.md").read_bytes(), old_content)
+        self.assertEqual(subprocess.run(["git", "-C", str(self.vault), "check-ignore", "-q",
+            str(backup.relative_to(self.vault) / "wiki/topics/target.md")]).returncode, 0)
+
+    def test_failed_cutover_restores_existing_legacy_destination(self):
+        ctx, target = self.context()
+        old = target / "wiki/atoms/target.md"
+        self.text(old, "---\ntitle: 移行先の元ノート\nsummary: 概要\n---\n旧版\n")
+        original = old.read_bytes()
+        setter = intake._atomic_write
+        failed = False
+        def fail_once(path, data):
+            nonlocal failed
+            if path == self.registry and not failed:
+                failed = True
+                raise OSError("synthetic switch failure")
+            return setter(path, data)
+        with patch.object(intake, "_atomic_write", side_effect=fail_once):
+            with self.assertRaisesRegex(OSError, "switch failure"):
+                wm.migrate(ctx, target, share=True)
+        self.assertEqual(old.read_bytes(), original)
+        self.assertFalse((target / "atom/移行先の元ノート.md").exists())
+        self.assertFalse(wm.active(self.hub))
+        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], str(self.archive))
+        self.assertTrue(list((self.vault / ".goalie-wiki-backups").glob("migration-*/partial-*")))
+
+    def test_in_place_migration_of_current_vault_folder(self):
+        ctx, _ = self.context()
+        self.text(self.archive / "wiki/atoms/current.md", "---\ntitle: 現行旧形式\nsummary: 概要\n---\n本文\n")
+        target = wm.destination(ctx, "llm-wiki")
+        wm.migrate(ctx, target, share=True)
+        self.assertTrue((target / "atom/現行旧形式.md").is_file())
+        self.assertTrue((target / "atom/新しい題.md").is_file())
+        self.assertEqual(self.json(self.registry)["skill_configs"]["wiki-use"]["backend"], "obsidian")
+
+    def test_migrated_notes_list_through_obsidian_backend(self):
+        ctx, target = self.context()
+        wm.migrate(ctx, target, share=False)
+        script = Path(__file__).resolve().parents[3] / ".github/skills/wiki-use/scripts/knowledge_store.py"
+        backend = Path(__file__).resolve().parents[3] / ".github/skills/obsidian-use/scripts/vault.py"
+        result = subprocess.run([sys.executable, str(script), "--backend", "obsidian", "--root", str(target),
+                                 "--obsidian-wiki-root", "--vault-py", str(backend), "list", "--kind", "atom"],
+                                 capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("新しい題", result.stdout)
+
+
+    def test_wizard_start_menu_switches_backend(self):
+        with patch.object(setup_wizard, "setup_home", return_value=self.home), \
+             patch.object(setup_wizard, "interactive", return_value=True), \
+             patch("builtins.input", side_effect=["6", str(self.hub), "new-wiki", "", "y", "y"]):
+            self.assertEqual(setup_wizard.start(), 0)
+        registry = self.json(self.registry)
+        self.assertEqual(registry["skill_configs"]["wiki-use"]["backend"], "obsidian")
+        self.assertEqual(registry["skill_configs"]["obsidian-use"]["wiki_dir"], "new-wiki")
+
+    def test_crash_after_renaming_existing_destination_restores_it(self):
+        _, target = self.context()
+        self.text(target / "wiki/atoms/old.md", "旧内容")
+        old = wm.snapshot(target)
+        backup = self.vault / ".goalie-wiki-backups/migration-crash/old"
+        backup.parent.mkdir(parents=True)
+        target.rename(backup)
+        state = {"version": 1, "vault": str(self.vault), "target": str(target), "backup": str(backup),
+                 "old_destination": old, "new_destination": {}, "settings": []}
+        self.write(wm.marker(self.hub), state)
+        wm.rollback(self.hub, self.home)
+        self.assertEqual(wm.snapshot(target), old)
+        self.assertFalse(wm.active(self.hub))
+
+    def test_wizard_cancel_does_not_copy(self):
+        with patch.object(setup_wizard, "setup_home", return_value=self.home), \
+             patch("builtins.input", side_effect=[str(self.hub), "notes/wiki", "2", "y", "n"]):
+            self.assertEqual(setup_wizard.migrate_wiki(setup_wizard.Options()), 130)
+        self.assertFalse((self.vault / "notes/wiki").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

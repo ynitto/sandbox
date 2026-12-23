@@ -103,6 +103,8 @@ def copy_plan(wiki: Path, src: Path, dest: str, visibility: str) -> list[tuple[P
 
 
 def run(hub: Path, src: Path, dest: str, visibility: str, dry_run=False) -> dict:
+    if (hub / ".goalie/wiki-migration.json").exists():
+        raise ValueError("Wiki の移行中です。ウィザードで復元してください")
     wiki = wiki_for(hub)
     rows = copy_plan(wiki, src, dest, visibility)
     counts = {"新規": 0, "変更なし": 0}
