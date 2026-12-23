@@ -206,3 +206,16 @@ test("transposed TSV retains the first row as a column, blank cells, and quoted 
   assert.throws(() => formatOutput("a,b\nc,d,e", "transpose-tsv"), /表/);
   assert.throws(() => formatOutput(Array(125_001).fill("a,b").join("\n"), "transpose-tsv"), /セル数/);
 });
+
+test("blank lines around a CSV or TSV table are not rows", () => {
+  for (const separator of [",", "\t"]) {
+    const table = `a${separator}b\r\n1${separator}`;
+    for (const text of [table + "\r\n\r\n", "\n" + table + "\n\n\n"]) {
+      assert.equal(formatOutput(text, "tsv"), "a\tb\r\n1\t");
+      assert.equal(formatOutput(text, "jsonl"), '{"a":"1","b":""}\n');
+    }
+  }
+  assert.throws(() => formatOutput("a,b\n\n1,2", "tsv"), /列数/);
+  // A lone sentence with a comma is still not a table.
+  assert.throws(() => formatOutput("a,b\n\n", "header-tsv"), /2行以上/);
+});

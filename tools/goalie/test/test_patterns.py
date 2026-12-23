@@ -126,7 +126,7 @@ class PatternTest(unittest.TestCase):
                 code, ident, err = self.reserve(pattern(form=form, machine="reply-flow"))
                 self.assertEqual(code, 0, err)
                 folder = goalie.work_dir(self.ws, ident)
-                self.assertEqual(self.cli("event", "--work", ident, "--text", "先方が了承した")[0], 0)
+                self.assertEqual(self.cli("intake", "event", "--work", ident, "--text", "先方が了承した")[0], 0)
                 with patch.object(goalie, "run_work_job"):
                     self.assertTrue(goalie._tick_work(folder, self.ts))
                 prompt = (folder / "prompt.md").read_text(encoding="utf-8")

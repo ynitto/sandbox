@@ -1,6 +1,6 @@
 """情報インテークの新着を Obsidian のフィードに「出来事ノート」として出し、人が選んだ出来事にだけ提案を下書きさせる。
 
-毎分の `goalie obsidian` から呼ぶ（設計: docs/plans/2026-12-19-goalie-feed-first-proposal-design.md の段階 1）。
+毎分の `goalie vault import` から呼ぶ（設計: docs/plans/2026-12-19-goalie-feed-first-proposal-design.md の段階 1）。
 
 1. 出来事を出す（モデルなし）: 未完了の新着・変化した項目を 1 出来事 1 ノートにする。同じスレッドの続報は
    同じノートにまとめる。一覧の要約には親投稿と最新の返信の冒頭（各 120 字まで）だけを機械的に抜き出し、
@@ -1119,7 +1119,7 @@ def describe_stats(data: dict) -> str:
 
 
 def write_stats_note(hub: Path, g, base: Path, now: dt.datetime) -> None:
-    """今日.md に埋め込む 1 行の要約（feed.base の「計測」）。数字だけで、本文や題は書かない。"""
+    """today.md に埋め込む 1 行の要約（feed.base の「計測」）。数字だけで、本文や題は書かない。"""
     line = summary_line(stats(hub, now))
     path = base / STATS_NOTE
     if not path.exists():

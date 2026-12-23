@@ -22,7 +22,7 @@ class AcceptanceChecksTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.ws = Path(tmp.name) / "workspace"
         self.folder = goalie.work_dir(self.ws, "w1")
-        self.assertEqual(self.run_cli("init", "--workspace", "--name", "作業場")[0], goalie.EXIT_OK)
+        self.assertEqual(self.run_cli("goal", "init", "--workspace", "--name", "作業場")[0], goalie.EXIT_OK)
 
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -62,7 +62,7 @@ class AcceptanceChecksTest(unittest.TestCase):
     def test_no_checks(self):
         self.assertEqual(self.add(), "w1")
         self.assertEqual(self.state()["acceptance_checks"], [])
-        self.assertNotIn("確認:", self.run_cli("status")[1])
+        self.assertNotIn("確認:", self.run_cli("goal", "show")[1])
         self.assertNotIn("### 受け入れチェック", self.prompt())
 
     def test_duplicate_issue_keeps_existing_checks(self):
@@ -137,7 +137,7 @@ class AcceptanceChecksTest(unittest.TestCase):
         self.check("c2", "fail", "--note", "記載がない")
         self.check("c3", "pass")
         self.check("c4", "na")
-        code, out, err = self.run_cli("status")
+        code, out, err = self.run_cli("goal", "show")
         self.assertEqual(code, goalie.EXIT_OK, err)
         self.assertIn("  確認: 1/4 合格（未判定1、fail 1、na 1）", out.splitlines())
 
@@ -160,7 +160,7 @@ class AcceptanceChecksTest(unittest.TestCase):
             state = self.state()
             del state["acceptance_checks"]
             goalie.save_state(self.folder, state)
-        code, out, err = self.run_cli("status")
+        code, out, err = self.run_cli("goal", "show")
         self.assertEqual(code, goalie.EXIT_OK, err)
         self.assertNotIn("確認:", out)
         self.assertNotIn("### 受け入れチェック", self.prompt())

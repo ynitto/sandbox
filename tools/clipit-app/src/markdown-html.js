@@ -1,7 +1,7 @@
 "use strict";
 
 const { removeMarks } = require("./clean-text");
-const { markdownRows } = require("./markup-tables");
+const { markdownRows, decodeEntities } = require("./markup-tables");
 
 const LIST_ITEM = /^([ ]*)([-*+•・]|\d+[.)])[ ]+(.*)$/;
 const HEADING = /^ {0,3}(#{1,6})[ ]+(.*?)(?:[ ]+#+)?[ ]*$/;
@@ -19,7 +19,7 @@ const indentOf = (line) => /^ */.exec(line)[0].length;
 function inline(text) {
   const kept = [];
   const hide = (html) => `\0${kept.push(html) - 1}\0`;
-  const link = (url) => hide(`<a href="${escapeHtml(url)}">`);
+  const link = (url) => hide(`<a href="${escapeHtml(decodeEntities(url))}">`);
   let result = text
     .replace(/(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g, (_, _ticks, code) => {
       const body = code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code) ? code.slice(1, -1) : code;
@@ -31,7 +31,8 @@ function inline(text) {
     .replace(/\[([^[\]\n]+)\]\(((?:https?:\/\/|mailto:)(?:[^()\s]|\([^()\s]*\))+)(?:[ ]+"[^"\n]*")?\)/gi, (_, label, url) =>
       // A label that is itself an address must not become a second link.
       link(url) + (/^https?:/i.test(label) ? hide(escapeHtml(label)) : label) + hide("</a>"))
-    .replace(/https?:\/\/[^\s<>"'|[\]（）「」『』【】。、！？\0]*[^\s<>"'|[\]（）「」『』【】。、！？\0.,;:!?)*_]/g, (url) => link(url) + hide(escapeHtml(url) + "</a>"));
+    // An address in "&lt;…&gt;" ends before the entity.
+    .replace(/https?:\/\/(?:(?!&(?:lt|gt|quot);)[^\s<>"'|[\]（）「」『』【】。、！？\0])*(?!&(?:lt|gt|quot);)[^\s<>"'|[\]（）「」『』【】。、！？\0.,;:!?)*_]/g, (url) => link(url) + hide(escapeHtml(decodeEntities(url)) + "</a>"));
   result = escapeHtml(removeMarks(result, (size, body) => hide(MARKS[size][0]) + body + hide(MARKS[size][1])))
     // Entities written in the source, such as &amp;, are already HTML.
     .replace(/&amp;(#\d+|#x[\da-f]+|[a-z]\w*);/gi, "&$1;")
@@ -116,7 +117,8 @@ function blocks(lines) {
     } else {
       if (startsTable(index)) {
         while (index < lines.length && lines[index].includes("|")) index++;
-        const rows = markdownRows(lines.slice(start, index).join("\n"));
+        // inline() reads the cells, so decoding them first would turn escaped symbols into formatting.
+        const rows = markdownRows(lines.slice(start, index).join("\n"), (cell) => cell.replaceAll("\\|", "|"));
         if (rows) {
           html.push(table(rows));
           continue;

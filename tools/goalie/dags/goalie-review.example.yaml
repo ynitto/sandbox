@@ -12,6 +12,7 @@ steps:
       command: python
       args:
         - "C:/tools/goalie/goalie.py"
+        - "goal"
         - "review"
         - "--dir"
         - "${GOAL}"

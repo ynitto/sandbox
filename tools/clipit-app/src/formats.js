@@ -56,6 +56,11 @@ function jsonRows(value) {
 function delimitedRows(text, separator) {
   let row = [], value = "", quoted = false, afterQuote = false;
   const rows = [];
+  // Blank lines around a copied table are not records.
+  let end = text.length, start = 0;
+  while (end && "\r\n".includes(text[end - 1])) end--;
+  while (start < end && "\r\n".includes(text[start])) start++;
+  text = text.slice(start, end);
   function appendCell() {
     row.push(value);
     value = "";

@@ -5,12 +5,12 @@
   - 実行の記録（ハブの .goalie/schedule.json。段ごとの状態・開始・終了・最後の成功・連続失敗）
   - 段ごとの結果の 1 行（成功・対象なし・再試行・失敗）
 
-毎分の段は固定の順で呼ぶ: vault import → proposals → cycle → jobs → vault export。
+毎分の段は固定の順で呼ぶ: vault import → proposals → cycle → jobs → vault export → vault today-sync（有効時）。
 遅い段（intake・harvest など、バッチの段）は run では動かさない。別の DAG（agent-batch）が毎分呼ぶ
 goalie batch が、番を決めて 1 回に 1 件だけ動かす（記録はハブの .goalie/batch.json、書くのは batch だけ）。
 番の決め方は decide() 1 つに閉じ込める。当面は設定の固定の規則で、将来はこの関数だけを差し替えて動的にする。
-Vault の運用ノートに書くのは vault 段だけ。ハブの段は台帳・受け箱・同期フォルダにだけ書き、
-vault export がその回の最後にノートへ反映する。export の後に来た結果は次の回に出る。
+Vault の運用ノートは vault 段、今日の管理欄は vault today-sync が書く。ほかの段は台帳・受け箱・同期フォルダにだけ書く。
+vault export と vault today-sync がその回の結果をノートへ反映する。
 
 どれかの段が失敗しても、後ろの段は呼ぶ（いまの DAG のステップを独立に動かしていたのと同じ）。
 """
@@ -119,7 +119,7 @@ def merged(args, config: dict) -> dict:
                 settle_sec=pick(args.settle_sec, "settle_sec"))
 
 
-def stage_table(hub: Path, args, g) -> list[tuple[str, list[list[str]] | None, str]]:
+def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[str]] | None, str]]:
     """毎分の段。(名前, 呼ぶコマンドの並び（None なら対象なし）, 対象なしの理由)。"""
     d = str(hub)
     args = argparse.Namespace(**args) if isinstance(args, dict) else args
@@ -128,9 +128,9 @@ def stage_table(hub: Path, args, g) -> list[tuple[str, list[list[str]] | None, s
     proposals = []
     if supports_proposal_sync(hub, g):
         if args.proposal_inbox:
-            proposals.append(["proposals", "import-decisions", "--dir", d, "--inbox", args.proposal_inbox])
+            proposals.append(["proposal", "import-decisions", "--dir", d, "--inbox", args.proposal_inbox])
         if args.outbox:
-            proposals.append(["proposals", "export", "--dir", d, "--outbox", args.outbox])
+            proposals.append(["proposal", "export", "--dir", d, "--outbox", args.outbox])
     jobs = [["job", "route-sync", "--dir", d]]
     if args.outbox and args.ledger:
         export = ["job", "export-results", "--dir", d, "--outbox", args.outbox, "--ledger", args.ledger]
@@ -140,15 +140,19 @@ def stage_table(hub: Path, args, g) -> list[tuple[str, list[list[str]] | None, s
     if args.outbox:
         jobs.append(["job", "detect-stuck", "--dir", d, "--outbox", args.outbox,
                      "--threshold-sec", str(args.stuck_threshold_sec)])
-    return [
+    table = [
         ("vault-import", [["vault", "import", "--dir", d, *settle]] if vault else None,
          "Obsidian を使っていない"),
         ("proposals", proposals or None, "提案の同期を使っていない"),
-        ("cycle", [["cycle", "--dir", d]] if g.is_workspace(hub) else None, "ワークスペースではない"),
+        ("cycle", [["work", "cycle", "--dir", d]] if g.is_workspace(hub) else None, "ワークスペースではない"),
         ("jobs", jobs, ""),
         ("vault-export", [["vault", "export", "--dir", d, *settle]] if vault else None,
          "Obsidian を使っていない"),
     ]
+    today = (config or {}).get("today_pilot")
+    if isinstance(today, dict) and today.get("enabled") is True and today.get("private_hub") is True:
+        table.append(("today", [["vault", "today-sync", "--dir", d]], ""))
+    return table
 
 
 def run(hub: Path, args, g) -> int:
@@ -159,7 +163,7 @@ def run(hub: Path, args, g) -> int:
         return 2
     data = load(hub)
     failed = False
-    for name, commands, reason in stage_table(hub, merged(args, config), g):
+    for name, commands, reason in stage_table(hub, merged(args, config), g, config):
         started = now_iso()
         clock = time.monotonic()
         if commands is None:
@@ -207,7 +211,7 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         if teams or mail:
             commands.append(["intake_adapters", "--dir", d, *[f"--teams={x}" for x in teams],
                              *[f"--mail={x}" for x in mail]])
-        if intake.get("wiki"):
+        if intake.get("wiki") and intake.get("source", ["teams"]):
             archive = ["intake_archive", "--dir", d, "--wiki", intake["wiki"]]
             for channel in intake.get("allow") or []:
                 archive += ["--allow", channel]
@@ -234,19 +238,11 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         days = cleanup.get("days") if type(cleanup.get("days")) is int and cleanup["days"] > 0 else 30
         specs.append(("intake_cleanup", "intake_cleanup", [["intake_cleanup", "--dir", d, "run", "--days", str(days)]],
                       rules.get("intake_cleanup") or {"at": "03:00", "grace_hours": 12}))
-    today = config.get("today_pilot")
-    if isinstance(today, dict) and today.get("enabled") is True and today.get("private_hub") is True:
-        sync = ["goalie", "today", "--dir", d, "sync"]
-        commands = [sync]
-        if today.get("write_vault") is True:
-            # ノートの更新で受け付けた OK を、同じ回のうちに受け箱へ渡す。
-            commands += [["goalie", "today", "--dir", d, "write-note"], sync]
-        specs.append(("today_pilot", "today_pilot", commands, rules.get("today_pilot") or {"every_min": 15}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
             key = "harvest" if goal == d else "harvest@" + hashlib.sha256(goal.encode()).hexdigest()[:8]
-            specs.append((key, "harvest", [["goalie", "harvest", "--dir", goal]],
+            specs.append((key, "harvest", [["goalie", "intake", "harvest", "--dir", goal]],
                           rules.get("harvest") or {"at": "08:00", "grace_hours": 6}))
     return specs
 

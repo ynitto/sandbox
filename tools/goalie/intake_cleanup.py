@@ -119,6 +119,8 @@ def run(hub: Path, days: int = DAYS, dry_run: bool = False, now: dt.datetime | N
     rows = candidates(hub, root, days, now)[:limit]
     if dry_run or not rows:
         return {"moved": 0, "rows": rows, "state": "dry-run" if dry_run else "empty"}
+    intake.ensure_gitignore(root, intake.INBOX_IGNORE)
+    intake.ensure_gitignore(hub, intake.MIXED_HUB_IGNORE)
     record = _load_moved(root)
     month = now.strftime("%Y-%m")
     moved = 0
@@ -136,6 +138,7 @@ def run(hub: Path, days: int = DAYS, dry_run: bool = False, now: dt.datetime | N
             name = f"{original.stem}-{now.strftime('%H%M%S')}-{suffix}{original.suffix}"
             target = intake.checked_path(hub, original.with_name(name).as_posix())
         target.parent.mkdir(parents=True, exist_ok=True)
+        intake.verify_private_git_path(target)
         try:
             shutil.move(str(source), str(target))
         except OSError as exc:
@@ -167,6 +170,8 @@ def restore(hub: Path, month: str = "") -> int:
     root = intake.read_root(hub)
     if root is None:
         raise ValueError(f"{hub / intake.CONFIG} がありません")
+    intake.ensure_gitignore(root, intake.INBOX_IGNORE)
+    intake.ensure_gitignore(hub, intake.MIXED_HUB_IGNORE)
     record = _load_moved(root)
     back = 0
     snapshot = record["items"].copy()
@@ -182,6 +187,7 @@ def restore(hub: Path, month: str = "") -> int:
         newest = intake.latest_moved(snapshot, row["identity"]) is row
         if newest and not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
+            intake.verify_private_git_path(target)
             shutil.move(str(source), str(target))
             record["items"].pop(key)
         else:
@@ -189,6 +195,7 @@ def restore(hub: Path, month: str = "") -> int:
             history = history.with_name(f"{history.stem}-{str(row.get('version', ''))[:8]}{history.suffix}")
             history = intake.checked_path(hub, history.relative_to(hub).as_posix())
             history.parent.mkdir(parents=True, exist_ok=True)
+            intake.verify_private_git_path(history)
             shutil.copy2(str(source), str(history))
         back += 1
         _save_moved(root, record)

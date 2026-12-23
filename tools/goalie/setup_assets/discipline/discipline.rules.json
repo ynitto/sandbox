@@ -1,31 +1,83 @@
 {
   "knowledge": {
     "persona-use": {
-      "search": ["load_persona\\.py"],
-      "record": ["update_persona\\.py\\b.*--log\\b", "batch_update_persona\\.py"]
+      "search": [
+        "load_persona\\.py"
+      ],
+      "record": [
+        "update_persona\\.py\\b.*--log\\b",
+        "batch_update_persona\\.py"
+      ]
     },
     "ltm-use": {
-      "search": ["recall_memory\\.py", "ltm-use[\\\\/]+scripts[\\\\/]+knowledge_store\\.py[\"']?\\s+(?:.*\\s)?(?:search|get|list)\\b"],
-      "record": ["save_memory\\.py", "ltm-use[\\\\/]+scripts[\\\\/]+knowledge_store\\.py[\"']?\\s+(?:.*\\s)?put\\b"]
+      "search": [
+        "recall_memory\\.py",
+        "ltm-use[\\\\/]+scripts[\\\\/]+knowledge_store\\.py[\"']?\\s+(?:.*\\s)?(?:search|get|list)\\b"
+      ],
+      "record": [
+        "save_memory\\.py",
+        "ltm-use[\\\\/]+scripts[\\\\/]+knowledge_store\\.py[\"']?\\s+(?:.*\\s)?put\\b"
+      ]
     },
     "wiki-use": {
-      "search": ["wiki_query\\.py[\"']?\\s+(?:.*\\s)?(?:search|show|hot|list-pages)\\b", "wiki-use[\\\\/]+scripts[\\\\/]+knowledge_store\\.py[\"']?\\s+(?:.*\\s)?(?:search|get|list)\\b", "vault\\.py[\"']?\\s+(?:.*\\s)?search\\b"],
-      "record": ["wiki_ingest\\.py", "wiki-use[\\\\/]+scripts[\\\\/]+knowledge_store\\.py[\"']?\\s+(?:.*\\s)?put\\b"]
+      "search": [
+        "wiki_query\\.py[\"']?\\s+(?:.*\\s)?(?:search|show|hot|list-pages)\\b",
+        "wiki-use[\\\\/]+scripts[\\\\/]+knowledge_store\\.py[\"']?\\s+(?:.*\\s)?(?:search|get|list)\\b",
+        "vault\\.py[\"']?\\s+(?:.*\\s)?search\\b"
+      ],
+      "record": [
+        "wiki_ingest\\.py",
+        "wiki-use[\\\\/]+scripts[\\\\/]+knowledge_store\\.py[\"']?\\s+(?:.*\\s)?put\\b"
+      ]
     }
   },
   "next_state": "next_state\\.py[\"']?\\s+[\"']?(?P<machine>[^\\s\"']+)",
   "harness": "agent-herd[\"']?\\s+harness\\s+statemachine\\b.*?--workflow[\\s=]+[\"']?(?P<machine>[^\\s\"']+)",
   "finish": "(?:goalie\\.py[\"']?\\s+job\\s+|runner\\.py[\"']?\\s+)(?P<action>finish|done)\\b",
-  "ack": "hook_dispatch\\.py[\"']?\\s+ack\\b",
-  "ack_kinds": ["knowledge-skip", "sm-skip", "sm-none", "record-none", "tool-unusable", "tool-skip"],
+  "ack": "(?:goalie\\.py[\"']?\\s+policy\\s+|hook_dispatch\\.py[\"']?\\s+)ack\\b",
+  "ack_kinds": [
+    "knowledge-skip",
+    "sm-skip",
+    "sm-none",
+    "record-none",
+    "tool-unusable",
+    "tool-skip"
+  ],
   "ack_min_reason": 10,
   "report_knowledge": "^[\\s>*-]*ナレッジ\\s*[:：]\\s*(?P<text>.*)$",
   "report_machine": "^[\\s>*-]*マシン\\s*[:：]\\s*(?P<text>.*)$",
   "report_candidate": "作成候補",
   "record_none": "記録なし",
   "record_claim": "記録|保存|登録",
-  "write_tools": ["edit", "create", "write", "write_file", "create_file", "str_replace", "insert", "delete", "rename", "move", "apply_patch", "edit_file", "multi_edit", "notebook_edit", "str_replace_editor"],
-  "shell_tools": ["bash", "powershell", "pwsh", "shell", "sh", "cmd", "terminal", "run_in_terminal", "execute", "exec"],
+  "write_tools": [
+    "edit",
+    "create",
+    "write",
+    "write_file",
+    "create_file",
+    "str_replace",
+    "insert",
+    "delete",
+    "rename",
+    "move",
+    "apply_patch",
+    "edit_file",
+    "multi_edit",
+    "notebook_edit",
+    "str_replace_editor"
+  ],
+  "shell_tools": [
+    "bash",
+    "powershell",
+    "pwsh",
+    "shell",
+    "sh",
+    "cmd",
+    "terminal",
+    "run_in_terminal",
+    "execute",
+    "exec"
+  ],
   "not_found_wrapper": "[ \\t]*(?:(?:bash[ \\t]+-l?c|sh[ \\t]+-c)[ \\t]+(?P<quote>['\"])(?P<script>[^\\r\\n]+)(?P=quote)|wsl[ \\t]+(?:-e|--exec)[ \\t]+(?P<exec>[^\\r\\n]+))[ \\t]*",
   "not_found_probe": "[ \\t]*(?:(?:which|type|whereis|where)(?:[ \\t]+-a)*|(?i:Get-Command)(?:[ \\t]+(?i:-Name))?|command[ \\t]+-[vV])[ \\t]+(?P<quote>['\"]?)(?P<target>[\\w.+][\\w.+-]*)(?P=quote)[ \\t]*",
   "not_found_output": "\\bnot found\\b|\\bno such\\b|見つかりません|\\bcould not find files for the given pattern|\\bis not recognized as the name of (?:a )?cmdlet\\b|^[ \\t]*[\\w.+-]+:[ \\t]*$",

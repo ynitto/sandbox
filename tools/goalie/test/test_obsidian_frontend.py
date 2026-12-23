@@ -42,6 +42,14 @@ class VaultTests(unittest.TestCase):
                 (settings / "plugins" / plugin).mkdir(parents=True)
         return vault, settings
 
+    def test_zero_settle_reads_note_even_if_file_clock_is_ahead(self):
+        self.install()
+        path = self.base / "feed" / "clock-skew.md"
+        ob.create(path, {"note_type": "test"}, "body")
+        with patch.object(ob.time, "time", return_value=path.stat().st_mtime - 0.01):
+            self.assertIn(path, [note.path for note in ob.notes(self.base, "feed", 0)])
+            self.assertNotIn(path, [note.path for note in ob.notes(self.base, "feed", 1)])
+
     def test_vault_normal_path_with_alternate_os_spelling(self):
         # Simulate the sole difference between a Windows 8.3 alias and
         # the same directory's long spelling without relying on NTFS policy.
@@ -89,7 +97,7 @@ class VaultTests(unittest.TestCase):
 
     def test_home_turn_views(self):
         self.install()
-        home = (self.base / "今日.md").read_text(encoding="utf-8")
+        home = (self.base / "today.md").read_text(encoding="utf-8")
         self.assertIn("![[agent/feed.base#あなたの番]]", home)
         self.assertIn("![[agent/feed.base#エージェントの番]]", home)
         self.assertNotIn("![[agent/ideas.base#判定待ち]]", home)
@@ -136,7 +144,7 @@ class VaultTests(unittest.TestCase):
         keys = ob.read(settings / "hotkeys.json")
         self.assertEqual(keys["quickadd:choice:goalie-thread"], [dict(modifiers=["Mod", "Alt"], key="T")])
         items = ob.read(settings / "bookmarks.json")["items"]
-        self.assertEqual([i["path"] for i in items], ["仕事/今日.md", "仕事/ideas.base"])
+        self.assertEqual([i["path"] for i in items], ["仕事/today.md", "仕事/ideas.base"])
         self.assertLess(items[0]["ctime"], items[1]["ctime"])
         types = ob.read(settings / "types.json")["types"]
         self.assertEqual(len(types), 16)
@@ -154,9 +162,9 @@ class VaultTests(unittest.TestCase):
 
     def test_home_directory_collision_and_edited_home(self):
         vault, settings = self.settings_vault()
-        home = vault / "agent/今日.md"
+        home = vault / "agent/today.md"
         home.mkdir(parents=True)
-        with self.assertRaisesRegex(ValueError, "今日.md"):
+        with self.assertRaisesRegex(ValueError, "today.md"):
             ob.install(self.ws, vault)
         self.assertFalse((settings / "bookmarks.json").exists())
         home.rmdir()
@@ -164,10 +172,26 @@ class VaultTests(unittest.TestCase):
         current = home.read_bytes()
         edited = current + b"\nmy notes"
         home.write_bytes(edited)
-        self.assertTrue(any("今日.md" in w for w in ob.doctor(self.ws)))
-        self.assertEqual(ob.install(self.ws, vault)["updated"], ["今日.md"])
-        self.assertEqual(home.read_bytes(), current)
-        self.assertEqual(home.with_name("今日.md.bak").read_bytes(), edited)
+        self.assertFalse(any("today.md" in w for w in ob.doctor(self.ws)))
+        self.assertEqual(ob.install(self.ws, vault)["updated"], [])
+        self.assertEqual(home.read_bytes(), edited)
+        self.assertFalse(home.with_name("today.md.bak").exists())
+
+    def test_legacy_home_migration_preserves_edits_and_moves_managed_bookmark(self):
+        vault, settings = self.settings_vault()
+        base = vault / "agent"
+        base.mkdir()
+        old = base / "今日.md"
+        text = "# 古いホーム\n\n自分のメモ。\n"
+        old.write_text(text, encoding="utf-8")
+        bookmark = dict(type="file", path="agent/今日.md", title="今日（goalie）", ctime=123)
+        ob.save(settings / "bookmarks.json", {"items": [bookmark]})
+        ob.install(self.ws, vault)
+        home = base / "today.md"
+        self.assertEqual(home.read_text(encoding="utf-8"), text)
+        self.assertEqual(old.read_text(encoding="utf-8"), text)
+        first = ob.read(settings / "bookmarks.json")["items"][0]
+        self.assertEqual(first, {**bookmark, "path": "agent/today.md"})
 
     def test_stale_templates_are_refreshed_with_backup(self):
         vault, _ = self.settings_vault()
@@ -257,7 +281,9 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(ob.read(quick)["choices"], choices)
         self.assertEqual(ob.read(settings / "hotkeys.json"), keys)
         self.assertEqual(ob.read(settings / "types.json")["types"]["seen"], "text")
-        self.assertEqual(len(ob.read(settings / "bookmarks.json")["items"]), 2)
+        bookmarks = ob.read(settings / "bookmarks.json")["items"]
+        self.assertEqual(bookmarks[0]["items"], [bookmark])
+        self.assertIn("agent/today.md", [item.get("path") for item in bookmarks])
         data = ob.read(templater)
         self.assertEqual(data["templates_folder"], "mine")
         self.assertFalse(data["trigger_on_file_creation_mode"])
@@ -288,7 +314,7 @@ class VaultTests(unittest.TestCase):
         result = ob.install(self.ws, vault)
         self.assertEqual(len(result["written"]), 1)
         self.assertTrue((settings / "bookmarks.json").is_file())
-        self.assertTrue((vault / "agent/今日.md").is_file())
+        self.assertTrue((vault / "agent/today.md").is_file())
         self.assertGreaterEqual(len(ob.doctor(self.ws)), 4)
         for name, raw in invalid.items():
             self.assertEqual((settings / name).read_bytes(), raw.encode())
@@ -317,7 +343,7 @@ class VaultTests(unittest.TestCase):
         self.sync()
         self.assertEqual(ob.read(path)["status"], "approved")
         for _ in range(2):
-            subprocess.run([sys.executable, str(Path(goalie.__file__)), "obsidian", "--dir", str(self.ws),
+            subprocess.run([sys.executable, str(Path(goalie.__file__)), "vault", "sync", "--dir", str(self.ws),
                             "--settle-sec", "0"], check=True)
             self.reconcile()
         self.assertEqual(list(goalie.load_index(self.ws)["works"]), ["w1"])
@@ -531,12 +557,24 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(ob.Note(path).fields["status"], "失敗")
         self.assertEqual([r["outcome"] for r in tools.history(self.box)], ["証拠なし"] * 2)
         self.assertTrue((self.box / "escalations/ob-test.json").exists())
-        job = runner.submit(self.box, "確認", directives=items)
+        # 実際の作法フックの正本と同じ job 印・台帳を使う。own_mark の
+        # 契約は (印の Path, 台帳の Path) または None で、印の省略はしない。
+        home = self.root / "hook-state"
+        ob.save(home / "profile.json", dict(packs={"discipline": {"mode": "quiet"}}))
+        config = runner.load_targets(self.box)
+        config["discipline"] = {"state_dir": str(home.resolve())}
+        runner.save_targets(self.box, config)
+        job = runner.submit(self.box, "確認", to=str(self.sources.resolve()), directives=items)
         (self.box / f"pending/{job}.md").rename(self.box / f"running/{job}.md")
-        ob.save(self.root / "proof.json", dict(job_id=job, tool_evidence=[dict(name="check", ok=True)]))
-        with patch.object(runner, "own_mark", return_value=(None, self.root)):
-            runner.finish(self.box, job, "ok", "ツール: check")
+        meta = runner.job_meta(self.box, "running", job)
+        runner.write_job_mark(self.box, self.ws, job, meta)
+        mark, ledgers = runner.own_mark(self.box, job, meta)
+        self.assertTrue(mark.is_file())
+        ob.save(ledgers / "worker.json", dict(job_id=job, session="worker", attempt=1,
+                                            tool_evidence=[dict(name="check", ok=True)]))
+        runner.finish(self.box, job, "ok", "ツール: check")
         self.assertEqual(list(tools.history(self.box))[-1]["outcome"], "成功")
+        self.assertTrue((self.box / "results" / f"{job}.md").is_file())
 
     def test_decline_reason_conflict_and_deleted_note(self):
         self.install()
@@ -629,7 +667,7 @@ class VaultTests(unittest.TestCase):
         self.install()
         import importlib.util
         spec = importlib.util.spec_from_file_location("discipline_test",
-            Path(goalie.__file__).resolve().parents[1] / "hookpack/runtime/hook_dispatch.py")
+            Path(goalie.__file__).resolve().parent / "discipline.py")
         hook = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(hook)
         home = self.root / "hook"
@@ -771,7 +809,7 @@ class VaultTests(unittest.TestCase):
         with (self.ws / tools.LOG).open("w", encoding="utf-8") as stream:
             for i in range(3):
                 stream.write(json.dumps(dict(job=str(i), name="check", correction="照合", outcome="成功")) + "\n")
-        self.assertEqual(goalie.main(["harvest", "--dir", str(self.ws)]), 0)
+        self.assertEqual(goalie.main(["intake", "harvest", "--dir", str(self.ws)]), 0)
         self.sync()
         idea, = (self.base / "ideas").glob("*別名*.md")
         self.assertFalse((self.box / tools.LOCAL).exists())
@@ -832,7 +870,7 @@ class VaultTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(ob.feed_link(self.ws, "r1", "結果", "完了"))
             with contextlib.redirect_stdout(io.StringIO()):
-                code = goalie.main(["proposals", "export", "--dir", str(self.ws),
+                code = goalie.main(["proposal", "export", "--dir", str(self.ws),
                                     "--outbox", str(self.root / "outbox")])
         self.assertEqual(code, 0)
         self.assertTrue((self.root / "outbox/p1.proposal.json").exists())
@@ -921,7 +959,7 @@ class VaultTests(unittest.TestCase):
         inbox.mkdir()
         def cli(operation, *args):
             with contextlib.redirect_stdout(io.StringIO()):
-                return goalie.main(["proposals", operation, "--dir", str(self.ws), *args])
+                return goalie.main(["proposal", operation, "--dir", str(self.ws), *args])
         # 提案ノートは vault 段が作る（proposals export は Vault に書かない）。run と同じく先に Vault を同期する。
         self.sync()
         self.assertEqual(cli("export", "--outbox", str(outbox)), 0)
@@ -953,7 +991,7 @@ class VaultTests(unittest.TestCase):
         for path, row in rows.items():
             ob.save(path, row)
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(goalie.main(["proposals", "export", "--dir", str(self.ws),
+            self.assertEqual(goalie.main(["proposal", "export", "--dir", str(self.ws),
                                           "--outbox", str(self.root / "outbox")]), 0)
         for path, row in rows.items():
             with self.subTest(path=path):

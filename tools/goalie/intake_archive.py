@@ -1,7 +1,9 @@
 """情報インテークの Teams などの原文を、Vault の Wiki の sources/ にスレッドごとに写す（モデルは使わない）。
 
 入力はハブの intake.json が指すルート配下の Markdown（intake.py write の形式）。
-許可したチャンネルの項目だけを読み、1 スレッドを 1 ノートにまとめて <wiki>/sources/<source>/<チャンネル>/<YYYY-MM>/ に置く。
+許可したチャンネルの項目だけを読み、1 スレッドを 1 ノートにまとめる。
+intake.archive_shared に一致した共有用は <wiki>/sources/、非共有用は <wiki>/private/sources/ に置く。
+
 
 - 同一性: ノートの frontmatter の source と external_id（スレッドの ID）。置き場所は初回に親投稿の年月で決め、以後は動かさない。
 - 投稿ごとに差し替える: 本文が変わった投稿は同じ節を書き直す。入力に無いだけの投稿は消さない（取得が途中で切れても削除扱いにしない）。
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+from fnmatch import fnmatchcase
 import json
 import re
 import sys
@@ -26,6 +29,36 @@ STATE = Path(".goalie/knowledge-archive.json")
 MARKER = re.compile(r"^<!-- goalie-msg ([0-9a-f]{16}) (\S+) (\S+) -->$", re.M)
 PREAMBLE = "<!-- goalie が情報インテークから機械的に写した原文。手で編集しない（次の実行で書き直す）。 -->\n"
 DELETED = "（削除された投稿）"
+
+# 許可リストとは別。許可済み原文のうち共有してよい source:channel の glob を指定。
+# Teams DM は常に非共有。その他は明示的に許可しなければ非共有。
+DEFAULT_SHARED = ("teams:*",)
+ARCHIVE_CONFIG = Path(".goalie/config/goalie.json")
+
+
+def shared_patterns(value) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)) or any(not isinstance(x, str) or
+            not all(part.strip() for part in x.split(":", 1)) or ":" not in x for x in value):
+        raise ValueError("intake.archive_shared は source:channel パターンの配列にしてください")
+    return tuple(value)
+
+
+def archive_shared(hub: Path) -> tuple[str, ...]:
+    path = hub / ARCHIVE_CONFIG
+    try:
+        config = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return DEFAULT_SHARED
+    if not isinstance(config, dict) or not isinstance(config.get("intake", {}), dict):
+        raise ValueError("goalie.json の intake はオブジェクトにしてください")
+    return shared_patterns(config.get("intake", {}).get("archive_shared", DEFAULT_SHARED))
+
+
+def is_shared(source: str, channel: str, patterns: tuple[str, ...]) -> bool:
+    return not intake.private_chat(source, channel) and any(
+        fnmatchcase(source, pattern.split(":", 1)[0]) and fnmatchcase(channel, pattern.split(":", 1)[1])
+        for pattern in patterns)
+
 
 
 def sha(text: str) -> str:
@@ -144,6 +177,8 @@ def check_places(root: Path, wiki: Path) -> Path:
         raise ValueError("--wiki には Wiki フォルダの絶対パスを指定してください")
     sources = wiki / "sources"
     real_root, real_sources = root.resolve(), sources.resolve()
+    if sources.is_symlink() or real_sources != wiki.resolve() / "sources":
+        raise ValueError("Wiki の sources にリンクは使えません")
     if real_sources.is_relative_to(real_root) or real_root.is_relative_to(real_sources):
         raise ValueError("Wiki の sources と情報インテークのルートは、片方がもう片方の中に入らないようにしてください")
     if any(part.lower().startswith("onedrive") for part in real_sources.parts):
@@ -159,14 +194,31 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False) -
     if root is None or not root.is_dir():
         raise ValueError("情報インテークのルートがありません（hub/.goalie/intake.json）")
     sources = check_places(root, wiki)
+    private = wiki / "private"
+    if private.is_symlink() or private.resolve() != wiki.resolve() / "private":
+        raise ValueError("非共有 Wiki にリンクは使えません")
+    private_sources = check_places(root, private)
+    patterns = archive_shared(hub)
+    if not dry_run:
+        intake.ensure_gitignore(root, intake.INBOX_IGNORE)
+        intake.ensure_gitignore(wiki, intake.WIKI_IGNORE)
+        intake.ensure_gitignore(wiki / "private", intake.INBOX_IGNORE)
     state = load_state(hub)
     deleted = state["deleted"]
     threads = {}
     for item in read_items(root, sources_filter, allow):
         threads.setdefault((item["source"], item["thread"]), []).append(item)
     for (source, thread), items in sorted(threads.items()):
-        notes = existing_notes(sources / slug(source))
+        # 同じスレッドに混在した項目は最も厳しい扱いにする。
+        shared = all(is_shared(item["source"], item["channel"], patterns) for item in items)
+        destination = sources if shared else private_sources
+        other = private_sources if shared else sources
+        notes = existing_notes(destination / slug(source))
         path = notes.get((source, thread))
+        previous = existing_notes(other / slug(source)).get((source, thread))
+        if previous is not None:
+            # 共有側へ既存の非共有内容を混ぜたり、Git 上に旧版を残したりしない。
+            raise ValueError("原文の振り分け先が変更されました。既存ノートを確認・移動してから再実行してください")
         old_fields, old_sections = {}, {}
         if path is not None:
             loaded = intake._read(path)
@@ -202,15 +254,18 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False) -
         }
         text = render(fields, sections)
         if path is None:
-            path = sources / slug(source) / slug(channel) / first[:7] / (slug(thread) + "-" + sha(thread)[:8] + ".md")
+            path = destination / slug(source) / slug(channel) / first[:7] / (slug(thread) + "-" + sha(thread)[:8] + ".md")
+        if not dry_run and not shared:
+            intake._subfolder(destination, path.parent.relative_to(destination).as_posix())
+            intake.verify_private_git_path(path)
         current = intake._read(path) if path.is_file() else None
         if current is not None and current[0] == text:
             counts["変更なし"] += 1
             continue
         counts["更新" if current is not None else "新規"] += 1
         if not dry_run:
-            relative = path.parent.relative_to(sources)
-            intake._subfolder(sources, relative.as_posix())
+            relative = path.parent.relative_to(destination)
+            intake._subfolder(destination, relative.as_posix())
             intake._atomic_write(path, text.encode("utf-8"))
     if not dry_run and counts["削除"]:
         intake._atomic_write(hub / STATE, (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))

@@ -54,7 +54,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def harvest(self, now=NOW):
         with contextlib.redirect_stderr(io.StringIO()) as err:
-            code = goalie.main(["harvest", "--dir", str(self.goal), "--now", str(now.timestamp())])
+            code = goalie.main(["intake", "harvest", "--dir", str(self.goal), "--now", str(now.timestamp())])
         return code, err.getvalue()
 
     def policy(self, collectors=None):
@@ -713,7 +713,7 @@ class DiscoveryActTests(unittest.TestCase):
     def call(self, command, ts=None, goal=None, *args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            argv = [command, "--dir", str(goal or self.goal)]
+            argv = ["intake" if command == "harvest" else "goal", command, "--dir", str(goal or self.goal)]
             if command in ("tick", "act", "harvest"):
                 argv += ["--now", str(self.ts if ts is None else ts)]
             self.assertEqual(goalie.main([*argv, *args]), 0)
@@ -757,7 +757,7 @@ class DiscoveryActTests(unittest.TestCase):
 
     def proposals(self, operation, *args):
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            code = goalie.main(["proposals", operation, "--dir", str(self.goal), *args])
+            code = goalie.main(["proposal", operation, "--dir", str(self.goal), *args])
         return code, out.getvalue(), err.getvalue()
 
     def test_proposals_list_filters_and_order(self):
@@ -1091,6 +1091,8 @@ class DiscoveryActTests(unittest.TestCase):
         for command, allowed in (
             (f'python "{goalie_script}" job next {args}', True),
             (done, True),
+            (f'python "{goalie_script}" job dispatched {args} --id {job_id} --until 0 --chunk 0 --python python --stale 7200', True),
+            (f'python "{goalie_script}" job finish {args} --id {job_id} --status ok', True),
             (done + ' --artifact "outbox/final report.txt" --artifact notes/summary.md', True),
             (done + ' --artifact ../outside.txt', False),
             (done + ' --artifact', False),
@@ -1387,9 +1389,13 @@ class DiscoveryPhase2Tests(unittest.TestCase):
         queued, = goalie.proposal_queue(self.goal)
         self.assertEqual(queued["status"], "pending")
         self.assertFalse((self.goals / proposal["id"]).exists())
+        self.assertEqual(self.proposals("approve", "discovery:" + proposal["id"], "--reason", "確認済み")[0], 0)
         self.assertEqual(self.proposals("approve", proposal["id"], "--reason", "確認済み")[0], 0)
         self.call("act")
+        self.call("act")
         self.assertTrue((self.goals / proposal["id"] / "state.json").is_file())
+        self.assertEqual(sum(row.get("proposal_id") == proposal["id"] and row.get("event") == "decision"
+                             for row in self.history()), 1)
 
     def test_small_local_write_is_approved(self):
         proposal = self.receive(risk="local-write", auto_execute=["small/local-write"])

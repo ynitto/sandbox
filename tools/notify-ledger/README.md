@@ -59,6 +59,13 @@ python notify_ledger.py --db ledger.db --retention-days 14 status --group-by rul
 通知先名に URL やトークンのような秘密を含めないこと。グループ化した JSON は従来の合計だけの出力より共有範囲に注意する。
 通知送信・再送・台帳の更新は行わない。
 読み取り成功は件数にかかわらず終了コード 0。DB がない場合は新規作成せず 2 を返す。
+指定したパスが台帳として読めないときは、原因に応じて次の `error` を返す（いずれも終了コード 2、ファイルは作らず変更もしない）。
+
+| 状況 | `error` |
+|---|---|
+| パスが存在しない | `ledger database not found` |
+| パスがフォルダなど通常のファイルではない | `ledger path is not a file` |
+| SQLite ではない、または通知台帳ではない SQLite ファイル | `not a notify-ledger database` |
 この集計は送信の可否や投稿先への到達を確認するものではない。
 
 ## キーと状態遷移

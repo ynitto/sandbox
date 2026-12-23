@@ -39,18 +39,20 @@ function markdownCells(line) {
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
-function decodeMarkdown(value) {
-  return value
-    .replace(/\\([!-/:-@[-`{-~])/g, "$1")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (entity, name) => {
-      if (name[0] !== "#") return ENTITIES[name.toLowerCase()] ?? entity;
-      const code = name[1] === "x" || name[1] === "X" ? parseInt(name.slice(2), 16) : Number(name.slice(1));
-      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
-    });
+function decodeEntities(value) {
+  return value.replace(/&(#\d+|#x[\da-f]+|[a-z]+);/gi, (entity, name) => {
+    if (name[0] !== "#") return ENTITIES[name.toLowerCase()] ?? entity;
+    const code = name[1] === "x" || name[1] === "X" ? parseInt(name.slice(2), 16) : Number(name.slice(1));
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+  });
 }
 
-function markdownRows(text) {
+const decodeMarkdown = (value) => decodeEntities(value
+  .replace(/\\([!-/:-@[-`{-~])/g, "$1")
+  .replace(/<br\s*\/?>/gi, "\n"));
+
+// decode turns the Markdown source of each cell into the string returned for it.
+function markdownRows(text, decode = decodeMarkdown) {
   const lines = contentLines(text);
   if (lines.length < 2 || !lines[1].includes("|")) return null;
   const header = markdownCells(lines[0]);
@@ -64,7 +66,7 @@ function markdownRows(text) {
     // GFM: extra cells are ignored and missing cells are empty.
     rows.push(header.map((_, i) => cells[i] ?? ""));
   }
-  return rows.map((row) => row.map(decodeMarkdown));
+  return rows.map((row) => row.map((cell) => decode(cell)));
 }
 
 // [duplicate*] or [colspan][.rowspan]+, then alignment and style, written right before "|".
@@ -173,4 +175,4 @@ function asciidocRows(text) {
   return Array.from(grid, (cellsInRow) => cellsInRow ?? Array(width).fill(""));
 }
 
-module.exports = { markdownRows, asciidocRows };
+module.exports = { markdownRows, asciidocRows, decodeEntities };

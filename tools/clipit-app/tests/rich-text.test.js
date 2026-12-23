@@ -97,6 +97,9 @@ test("HTML cells below a rowspan stay in their own columns", () => {
       "| a | b |  | c |\n| --- | --- | --- | --- |\n| d |  |  | e |"],
     ['<tr><td>a</td><td rowspan="3">b</td></tr><tr><td>c</td></tr><tr><td>d</td></tr>',
       "| a | b |\n| --- | --- |\n| c |  |\n| d |  |"],
+    // A row fully occupied by cells from above still counts as a row.
+    ['<tr><td rowspan="2">a</td><td rowspan="2">b</td></tr><tr></tr><tr><td>c</td><td>d</td></tr>',
+      "| a | b |\n| --- | --- |\n|  |  |\n| c | d |"],
     // A span ends with its row group; 0 means "to the end of the group".
     ['<thead><tr><th rowspan="9">x</th><th>y</th></tr></thead><tbody><tr><td rowspan="0">1</td><td>2</td></tr><tr><td>3</td></tr></tbody><tbody><tr><td>4</td><td>5</td></tr></tbody>',
       "| x | y |\n| --- | --- |\n| 1 | 2 |\n|  | 3 |\n| 4 | 5 |"],
@@ -108,4 +111,15 @@ test("long unmatched input is converted quickly", () => {
   for (const text of ["**a ".repeat(20_000), "- a\n".repeat(20_000), "[".repeat(20_000), "|a".repeat(20_000), "a|b\n".repeat(20_000),
     "```\n".repeat(10_001), "![".repeat(20_000), "`a ".repeat(20_000)]) markdownToHtml(text);
   assert.ok(Date.now() - started < 10_000, String(Date.now() - started));
+});
+
+test("escaped symbols and tags in a table cell are text, not formatting", () => {
+  const cell = (text) => /<td>([\s\S]*?)<\/td>/.exec(html(`| a | b |\n|---|---|\n| ${text} | z |`))[1];
+  assert.equal(cell("\\*x\\*"), "*x*");
+  assert.equal(cell("&lt;b&gt;x&lt;/b&gt;"), "&lt;b&gt;x&lt;/b&gt;");
+  assert.equal(cell("`a\\|b`"), "<code>a|b</code>");
+  assert.equal(cell("x<br>**y**"), "x<br><strong>y</strong>");
+  assert.equal(cell("[l](https://a.com/?a=1&amp;b=2)"), '<a href="https://a.com/?a=1&amp;b=2">l</a>');
+  assert.equal(cell("https://a.com/?a=1&amp;b=2"), '<a href="https://a.com/?a=1&amp;b=2">https://a.com/?a=1&amp;b=2</a>');
+  assert.equal(cell("&lt;https://a.com/x&gt;"), '&lt;<a href="https://a.com/x">https://a.com/x</a>&gt;');
 });

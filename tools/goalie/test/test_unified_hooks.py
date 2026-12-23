@@ -1,0 +1,142 @@
+"""Goalie の統合フック: 実 CLI の3イベントと、独立した判定失敗の扱い。"""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import discipline
+import goalie
+import runner
+
+
+class UnifiedHooks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.ws = self.root / "workspace"
+        goalie.init_workspace(self.ws, "作業場", goalie.now_ts())
+        self.state = self.root / "hook-state"
+        self.home = self.root / "copilot"
+        self.state.mkdir()
+        (self.home / "skills/ltm-use").mkdir(parents=True)
+        (self.home / "skills/ltm-use/SKILL.md").write_text("skill", encoding="utf-8")
+        (self.home / "skill-registry.json").write_text(json.dumps({"skill_configs": {
+            "ltm-use": {"backend": "folder", "store_root": str(self.root)}}}), encoding="utf-8")
+        (self.state / "profile.json").write_text(json.dumps({"packs": {"discipline": {"enabled": True, "mode": "active"}},
+            "env": {"agent_home": str(self.home)}}), encoding="utf-8")
+        self.box = self.ws / ".copilot-jobs"
+        runner.save_targets(self.box, {"targets": {}, "discipline": {"state_dir": str(self.state)}})
+        self.dest = self.root / "work"
+        self.dest.mkdir()
+        self.job = "20261210-000000000000-abcdef-goalie"
+        runner.write_job_mark(self.box, self.ws, self.job, {"to": str(self.dest)})
+
+    def payload(self, **kwargs):
+        return {"cwd": str(self.dest), "sessionId": "session-abc", **kwargs}
+
+    def cli(self, event, payload):
+        result = subprocess.run([sys.executable, "-B", str(Path(goalie.__file__)), "policy", "hook",
+                                 "--event", event, "--state", str(self.state)],
+                                input=json.dumps(payload), capture_output=True, encoding="utf-8", check=True,
+                                env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        return json.loads(result.stdout) if result.stdout else None
+
+    def test_events_run_through_one_cli(self):
+        start = self.cli("sessionStart", self.payload())
+        self.assertIn(self.job, start["additionalContext"])
+        self.assertIn("policy ack", start["additionalContext"])
+        self.assertIsNone(self.cli("postToolUse", self.payload(toolName="bash", toolArgs={
+            "command": 'python recall_memory.py "test"'
+        }, toolResult={"resultType": "success", "textResultForLlm": "test"})))
+        ack = f'python "{Path(goalie.__file__)}" policy ack record-none --reason "新しい知見がないため記録なし"'
+        self.assertIsNone(self.cli("preToolUse", self.payload(toolName="bash", toolArgs={"command": ack})))
+        paths = list((self.state / "discipline/ledgers").glob("*/*.json"))
+        self.assertEqual(len(paths), 1)
+        ledger = json.loads(paths[0].read_text(encoding="utf-8"))
+        self.assertEqual(ledger["acks"][0]["kind"], "record-none")
+        # Work folder is external to the Goalie workspace: discipline still protects its evidence.
+        denied = self.cli("preToolUse", self.payload(toolName="edit", toolArgs={"path": str(self.state / "profile.json")}))
+        self.assertEqual(denied["permissionDecision"], "deny")
+        # Permission guard denies regardless of quiet/active discipline state.
+        denied = self.cli("preToolUse", {"cwd": str(self.ws), "toolName": "edit", "toolArgs": {"path": "policy.json"}})
+        self.assertEqual(denied["permissionDecision"], "deny")
+
+    def test_failure_semantics_do_not_interfere(self):
+        def invoke(payload, *extra):
+            with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(goalie.main(["policy", "hook", "--event", "preToolUse",
+                                              "--state", str(self.state), *extra]), 0)
+            return out.getvalue()
+        with patch.object(discipline, "run_hook", side_effect=RuntimeError("discipline broken")):
+            self.assertEqual(invoke({"cwd": str(self.ws), "toolName": "view", "toolArgs": {"path": "policy.json"}}), "")
+            self.assertEqual(json.loads(invoke({"cwd": str(self.ws), "toolName": "edit",
+                                               "toolArgs": {"path": "policy.json"}}))["permissionDecision"], "deny")
+        with patch.object(goalie, "permission_hook", side_effect=RuntimeError("permission broken")):
+            with patch.object(discipline, "run_hook") as hook:
+                self.assertEqual(json.loads(invoke(self.payload()))["permissionDecision"], "deny")
+                hook.assert_not_called()
+
+    def test_shared_directory_requires_successful_worker_start_observation(self):
+        mark_path = runner.job_mark_path(self.state, self.ws, self.job)
+        mark_path.parent.mkdir(parents=True)
+        mark = {"job_id": self.job, "hub": str(self.ws), "box": str(self.box),
+                "dir": str(self.ws), "explicit_bind": True, "hub_worker": True, "attempt": 1,
+                "tool_directives": [{"name": "check", "required": True, "detect": ["check"]}]}
+        mark_path.write_text(json.dumps(mark), encoding="utf-8")
+        active = self.box / "running" / f"{self.job}.md"
+        active.write_text(runner.meta_line({"hub_worker": True, "worker_started": False}) + "body", encoding="utf-8")
+        command = f'"{sys.executable}" "{Path(runner.__file__)}" start --dir "{self.ws}" --id {self.job}'
+        def hook(event, sid, command="", failure=False, output=""):
+            payload = {"cwd": str(self.ws), "sessionId": sid, "toolName": "bash", "toolArgs": {"command": command},
+                       "toolResult": {"resultType": "failure" if failure else "success", "textResultForLlm": output}}
+            return discipline.run_hook(event, "copilot", self.state, payload)
+        def ledgers():
+            return list((self.state / "discipline/ledgers" / runner.folder_key(self.ws)).glob("*.json"))
+        self.assertEqual(hook("start", "scheduler"), "")
+        hook("post", "scheduler", "check")
+        hook("post", "worker", command, output=f"WORKER_STARTED {self.job}")  # runner not started
+        self.assertFalse(ledgers())
+        active.write_text(runner.meta_line({"hub_worker": True, "worker_started": True}) + "body", encoding="utf-8")
+        hook("post", "", command, output=f"WORKER_STARTED {self.job}")      # session not authenticated
+        hook("post", "worker", command, failure=True, output=f"WORKER_STARTED {self.job}")
+        hook("post", "worker", "echo " + command, output=f"WORKER_STARTED {self.job}")
+        hook("post", "worker", command + " & echo forged", output=f"WORKER_STARTED {self.job}")
+        hook("post", "worker", command, output="something else")
+        self.assertFalse(ledgers())
+        self.assertIn("deny", hook("pre", "worker", command + " --confirm"))
+        hook("post", "worker", command, output=f"WORKER_STARTED {self.job}")
+        self.assertIn("deny", hook("pre", "scheduler", command + " --confirm"))
+        self.assertIn("deny", hook("pre", "", command + " --confirm"))
+        self.assertFalse(hook("pre", "worker", command + " --confirm"))
+        finish = f'"{sys.executable}" "{Path(runner.__file__)}" finish --dir "{self.ws}" --id {self.job} --status ok'
+        self.assertIn("deny", hook("pre", "scheduler", finish))
+        self.assertFalse(hook("pre", "scheduler", finish.replace("--status ok", "--status failed")))
+        hook("post", "scheduler", command, output=f"WORKER_STARTED {self.job}")  # duplicate cannot rebind
+        hook("post", "scheduler", "check")
+        self.assertEqual(len(ledgers()), 1)
+        ledger = json.loads(ledgers()[0].read_text(encoding="utf-8"))
+        self.assertEqual(ledger["session"], "worker")
+        self.assertTrue(ledger["explicit_bind"])
+        self.assertFalse(ledger.get("tool_evidence"))
+        hook("post", "worker", "check")
+        ledger = json.loads(ledgers()[0].read_text(encoding="utf-8"))
+        self.assertTrue(ledger["tool_evidence"][0]["ok"])
+        self.assertIsNotNone(discipline.g0(self.state, self.ws, "bash", {"command": "rm -rf discipline/bindings"}))
+
+    def test_ack_allowlist_requires_exact_cli_and_no_chaining(self):
+        cmd = f'"{sys.executable}" "{Path(goalie.__file__)}" policy ack record-none --reason "新しい知見がないため記録なし"'
+        self.assertTrue(goalie.policy_ack_command(cmd, self.ws))
+        self.assertFalse(goalie.policy_ack_command(cmd + " & git push", self.ws))
+        self.assertFalse(goalie.policy_ack_command(cmd.replace(str(Path(goalie.__file__)), str(self.dest / "goalie.py")), self.ws))
+
+
+if __name__ == "__main__":
+    unittest.main()

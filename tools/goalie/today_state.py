@@ -47,6 +47,9 @@ class TodayState:
                 result TEXT, UNIQUE (candidate_id, version, kind)
             )""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS job_stops (
+                job_id TEXT PRIMARY KEY, reason TEXT NOT NULL
+            )""")
             db.execute("""CREATE TABLE IF NOT EXISTS dismissed (
                 candidate_id TEXT NOT NULL, version TEXT NOT NULL,
                 PRIMARY KEY (candidate_id, version)
@@ -181,6 +184,21 @@ class TodayState:
                 return job
             db.execute("UPDATE jobs SET status='published', result=? WHERE job_id=?", (result, job_id))
             return self._get(db, job_id)
+
+    def stop(self, job_id: str, reason: str) -> Job:
+        with self._transaction() as db:
+            job = self._get(db, job_id)
+            if job.status == "cancelled":
+                return job
+            if job.status not in ("queued", "running"):
+                raise StateError("only a queued or running job can stop")
+            db.execute("UPDATE jobs SET status='cancelled', result=NULL WHERE job_id=?", (job_id,))
+            db.execute("INSERT INTO job_stops VALUES (?, ?)", (job_id, reason))
+            return self._get(db, job_id)
+
+    def stops(self):
+        with self._transaction(write=False) as db:
+            return dict(db.execute("SELECT job_id, reason FROM job_stops"))
 
     def done(self, job_id: str) -> Job:
         """Mark a reviewed local result done; does not mark the source replied."""

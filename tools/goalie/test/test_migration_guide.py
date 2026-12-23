@@ -39,7 +39,7 @@ class MigrationGuideTest(unittest.TestCase):
         journal = (folder / "journal.jsonl").read_bytes()
         policy = (folder / "policy.json").read_bytes()
 
-        for argv in (("init", "--workspace"), ("cycle",), ("work", "list")):
+        for argv in (("goal", "init", "--workspace"), ("work", "cycle"), ("work", "list")):
             code, _, err = self.run_cli(folder, *argv)
             self.assertEqual(code, goalie.EXIT_USAGE)
             self.assertIn("旧形式の目標フォルダからワークスペースへの移行（手作業）", err)
@@ -50,7 +50,7 @@ class MigrationGuideTest(unittest.TestCase):
                      ".goalie/state-events.jsonl"):
             (folder / name).rename(old / Path(name).name)
 
-        code, _, err = self.run_cli(folder, "init", "--workspace", "--name", "見積り")
+        code, _, err = self.run_cli(folder, "goal", "init", "--workspace", "--name", "見積り")
         self.assertEqual(code, goalie.EXIT_OK, err)
         self.assertEqual((folder / "policy.json").read_bytes(), policy)
 
@@ -75,7 +75,7 @@ class MigrationGuideTest(unittest.TestCase):
             with history.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(snapshot, ensure_ascii=False) + "\n")
 
-        code, out, err = self.run_cli(folder, "status")
+        code, out, err = self.run_cli(folder, "goal", "show")
         self.assertEqual(code, goalie.EXIT_OK, err)
         self.assertIn("索引に無い仕事フォルダ: w1（次の work add で索引へ復元されます）", out)
         self.assertEqual(goalie.load_index(folder)["works"], {})
@@ -87,7 +87,7 @@ class MigrationGuideTest(unittest.TestCase):
         self.assertEqual(index["works"]["w1"]["summary"], subject)
         self.assertEqual(index["works"]["w2"]["summary"], "移行の確認")
 
-        code, out, err = self.run_cli(folder, "status")
+        code, out, err = self.run_cli(folder, "goal", "show")
         self.assertEqual(code, goalie.EXIT_OK, err)
         self.assertIn(f"w1  [active]  {subject}", out)
         self.assertIn("w2  [active]  移行の確認", out)

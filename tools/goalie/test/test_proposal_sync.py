@@ -51,7 +51,7 @@ class ProposalSyncTests(Base):
 
     def sync(self, operation):
         option, folder = ("--outbox", self.outbox) if operation == "export" else ("--inbox", self.inbox)
-        code, stdout = run("proposals", operation, "--dir", str(self.d), option, str(folder))
+        code, stdout = run("proposal", operation, "--dir", str(self.d), option, str(folder))
         return code, json.loads(stdout) if stdout else None
 
     def record(self, ident):
@@ -223,12 +223,11 @@ class ProposalSyncTests(Base):
                 self.assertFalse(any(report.values()))
 
     def test_cli_help_and_invalid_paths(self):
-        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as result:
-            goalie.main(["proposals", "--help"])
-        self.assertEqual(result.exception.code, 0)
-        self.assertIn("export,import-decisions", output.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(goalie.main(["proposal", "--help"]), 0)
+        self.assertIn("export|import-decisions", output.getvalue())
         for operation, option in (("export", "--outbox"), ("import-decisions", "--inbox")):
-            self.assertEqual(run("proposals", operation, "--dir", str(self.tmp_path("missing")),
+            self.assertEqual(run("proposal", operation, "--dir", str(self.tmp_path("missing")),
                                  option, str(self.inbox))[0], 2)
         self.inbox.rmdir()
         self.assertEqual(self.sync("import-decisions")[0], 2)

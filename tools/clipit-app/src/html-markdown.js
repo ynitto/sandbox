@@ -127,6 +127,7 @@
           line.push(index ? "" : text);
         }
       }
+      skipCovered(); // A row can be entirely covered by cells from above.
       covered = below;
       return line;
     }).filter((row) => row.length);

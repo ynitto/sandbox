@@ -10,6 +10,7 @@ steps:
       args:
         - "-B"
         - "C:/tools/goalie/goalie.py"
+        - system
         - status-page
         - "--dir"
         - "C:/work/teams-hub"
