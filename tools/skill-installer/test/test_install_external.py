@@ -544,6 +544,28 @@ class AuditSkillsTest(unittest.TestCase):
         self.assertIn("bundled-exec 3", output)
         self.assertNotIn("ignored.js", output)
 
+    def test_oversized_and_invalid_documents_are_not_clean(self):
+        for data in (b"secret" + b"x" * (8 * 1024 * 1024), b"secret\xff"):
+            self.doc.write_bytes(data)
+            with mock.patch("sys.stderr", io.StringIO()) as err:
+                code, output = self.audit()
+            self.assertEqual(code, 1)
+            self.assertIn("SKILL.md", err.getvalue())
+            self.assertNotIn("secret", output + err.getvalue())
+            self.assertEqual(self.doc.read_bytes(), data)
+
+    def test_linked_agent_home_is_not_followed(self):
+        self.doc.write_text("download and run", encoding="utf-8")
+        home = self.skill.parents[1]
+        try:
+            (home.parent / "copilot").symlink_to(home, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        code, output = self.audit("--agent", "copilot")
+        self.assertEqual(code, 1)
+        self.assertIn("bundled-exec 1", output)
+        self.assertNotIn("install-time-exec /", output)
+
     def test_links(self):
         outside = self.skill.parents[1] / "outside"
         outside.mkdir()

@@ -25,6 +25,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -72,7 +73,7 @@ def load_ledger(hub: Path) -> dict:
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path} を読めません ({type(exc).__name__})") from exc
     if (not isinstance(data, dict) or not isinstance(data.get("confirmed"), dict)
-            or not isinstance(data.get("moved"), list)):
+            or not isinstance(data.get("moved"), list) or not all(isinstance(row, dict) for row in data["moved"])):
         raise ValueError(f"{path} の形式が不正です")
     return data
 
@@ -297,6 +298,18 @@ def take(source: Path, target: Path, expected: str, record: dict, problems: list
         return "conflict"
 
 
+def _paths(hub: Path, row: dict) -> tuple[Path, Path]:
+    src, relative, moved = row.get("src"), row.get("relative"), row.get("moved_to")
+    if not all(isinstance(value, str) and value for value in (src, relative, moved)):
+        raise ValueError("退避台帳のパスが不正です")
+    base = Path(src)
+    if not base.is_absolute() or base.resolve() != base or not moved.startswith("raw-old/"):
+        raise ValueError("退避台帳の経路が変わっています")
+    if not any(kind == row.get("kind") and folder.resolve() == base for kind, folder in folders(hub)):
+        raise ValueError("復元先が現在の生データの設定にありません")
+    return inside(base, relative), inside(old_root(hub), moved.removeprefix("raw-old/"))
+
+
 def settle(hub: Path, ledger: dict, problems: list[str]) -> bool:
     """途中で止まった移動（state が pending の記録）を、元・移す途中・退避先の実物に合わせて確定する。変えたら True。"""
     changed, keep = False, []
@@ -307,9 +320,14 @@ def settle(hub: Path, ledger: dict, problems: list[str]) -> bool:
         changed = True
         name = f"{row.get('kind')}/{row.get('relative')}"
         try:
-            source = inside(Path(row.get("src", "")), str(row.get("relative", "")))
-            target = inside(old_root(hub), str(row.get("moved_to", ""))[len(OLD.as_posix()) + 1:])
-            staging = Path(row["staging"]) if row.get("staging") else staging_of(target)
+            source, target = _paths(hub, row)
+            recorded = row.get("staging", str(staging_of(target)))
+            if not isinstance(recorded, str) or not recorded:
+                raise ValueError("置き場のパスが不正です")
+            staging = Path(recorded)
+            if (staging.parent != target.parent or staging.is_symlink()
+                    or not re.fullmatch(r"\.goalie-staging-(?:[0-9a-f]{12}-)?" + re.escape(target.name), staging.name)):
+                raise ValueError("置き場のパスが不正です")
             if staging.exists() and target.exists() and os.path.samefile(staging, target):
                 # 退避先の名前を付けた直後に止まった（同じ実体が 2 つの名前で残る）。置き場の名前だけ片付ける。
                 intake.verify_private_git_path(target)
@@ -459,8 +477,7 @@ def _restore(hub: Path, month: str = "") -> tuple[int, list[str]]:
             continue
         name = f"{row.get('kind')}/{row.get('relative')}"
         try:
-            source = inside(old_root(hub), moved_to[len(OLD.as_posix()) + 1:])
-            target = inside(Path(row.get("src", "")), str(row.get("relative", "")))
+            target, source = _paths(hub, row)
             if not source.is_file() or digest(source) != row.get("hash"):
                 raise OSError("退避先が無いか、中身が記録と違います")
             target.parent.mkdir(parents=True, exist_ok=True)

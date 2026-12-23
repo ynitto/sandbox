@@ -243,7 +243,12 @@ def main():
     try:
         args = parser.parse_args()
         if args.command == "status":
-            print(json.dumps(backlog_status(args.db, args.retention_days, group_by=args.group_by)))
+            try:
+                result = backlog_status(args.db, args.retention_days, group_by=args.group_by)
+            except (OSError, sqlite3.Error) as exc:
+                # OS and SQLite messages can include the path or undecodable row contents.
+                raise ValueError("cannot read ledger database") from exc
+            print(json.dumps(result))
             return 0
         with closing(NotifyLedger(args.db, args.retention_days)) as ledger:
             if args.command == "cleanup":

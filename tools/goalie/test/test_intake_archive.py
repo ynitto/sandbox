@@ -43,6 +43,22 @@ class ArchiveTests(unittest.TestCase):
     def notes(self):
         return sorted([*(self.wiki / "sources").rglob("*.md"), *(self.wiki / "private/sources").rglob("*.md")])
 
+    def test_invalid_archive_index_is_rejected_before_writing(self):
+        self.post("a.md", external_id="c1", origin_hash="hash")
+        (self.hub / archive.STATE).write_bytes(b'{"deleted": {}, "archived": []}')
+        with self.assertRaises(ValueError):
+            self.run_archive()
+        self.assertEqual(self.notes(), [])
+
+    def test_unrelated_note_at_generated_path_is_preserved(self):
+        self.post("a.md", external_id="c1", thread_id="c1")
+        self.run_archive()
+        path, = self.notes()
+        path.write_bytes(b"personal note")
+        with self.assertRaises(ValueError):
+            self.run_archive()
+        self.assertEqual(path.read_bytes(), b"personal note")
+
     def test_all_channels_default_private_and_chats_by_month(self):
         self.post("a.md", "チャンネルの投稿", external_id="c1", thread_id="c1", posted_at="2026-12-01T09:00:00+09:00",
                   origin_hash="h1")

@@ -19,7 +19,6 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from batch_update_persona import run_batch_update
 from persona_utils import load_config, resolve_persona_home
 
 SECTIONS = ["profile", "preferences", "expertise"]
@@ -85,7 +84,11 @@ def main() -> None:
         sys.exit(0)
 
     if not args.read_only:
-        run_batch_update(persona_home)
+        import batch_update_persona
+
+        # 旧版は単独実行用の main だけを提供する。
+        if hasattr(batch_update_persona, "run_batch_update"):
+            batch_update_persona.run_batch_update(persona_home)
 
     sections = [args.section] if args.section else SECTIONS
     load_all(persona_home, sections)

@@ -33,13 +33,17 @@ const INLINE_CODE = /(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g;
 const URL = /https?:\/\/[^\s<>"'|[\]（）「」『』【】。、！？]+/g;
 
 // Where an address ends: before a ")" it did not open, and before Markdown closers and punctuation that follow it.
-function addressEnd(url) {
+function addressEnd(url, highlighted = true) {
   let end = 0;
   for (let depth = 0; end < url.length; end++) {
     if (url[end] === "(") depth++;
     else if (url[end] === ")" && --depth < 0) break;
   }
-  while (end && ("*_.,;:!?".includes(url[end - 1]) || url.slice(end - 2, end) === "==")) end--;
+  while (end) {
+    if ("*_.,;:!?".includes(url[end - 1])) end--;
+    else if (highlighted && url.endsWith("==", end)) end -= 2;
+    else break;
+  }
   return end;
 }
 
@@ -397,4 +401,4 @@ function addPrompt(text, prompt) {
   return (prompt.position === "before" ? [prompt.text.trim(), body] : [body, prompt.text.trim()]).join(newline);
 }
 
-module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt, promptText, removeMarks };
+module.exports = { CLEANERS, DEFAULT_PROMPTS, cleanText, joinTexts, addPrompt, isPrompt, promptText, removeMarks, addressEnd };

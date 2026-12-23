@@ -123,3 +123,13 @@ test("escaped symbols and tags in a table cell are text, not formatting", () => 
   assert.equal(cell("https://a.com/?a=1&amp;b=2"), '<a href="https://a.com/?a=1&amp;b=2">https://a.com/?a=1&amp;b=2</a>');
   assert.equal(cell("&lt;https://a.com/x&gt;"), '&lt;<a href="https://a.com/x">https://a.com/x</a>&gt;');
 });
+
+test("table links preserve balanced parentheses and decode URL labels once", () => {
+  const cell = (source) => html("| link |\n| --- |\n| " + source + " |").match(/<td>(.*?)<\/td>/)[1];
+  assert.equal(cell("https://)"), "https://)");
+  assert.equal(cell("https://a.com/?q=YQ=="), '<a href="https://a.com/?q=YQ==">https://a.com/?q=YQ==</a>');
+  assert.equal(cell("==https://a.com=="), '<mark><a href="https://a.com">https://a.com</a></mark>');
+  assert.equal(cell("(https://a.com/x_(y))"), '(<a href="https://a.com/x_(y)">https://a.com/x_(y)</a>)');
+  assert.equal(cell("[https://a.com/?a=1&amp;b=2](https://b.com)"),
+    '<a href="https://b.com">https://a.com/?a=1&amp;b=2</a>');
+});

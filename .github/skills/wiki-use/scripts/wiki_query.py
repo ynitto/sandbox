@@ -36,10 +36,32 @@ from datetime import date, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import wiki_utils
 from knowledge_store import render_note
-from wiki_utils import (WIKI_KINDS, load_config_or_exit, load_registry, meta_dir, note_selector, page_dirs,
-                        require_store_root, resolve_store_root, resolve_wiki_root, store_call,
-                        store_mode, store_pages)
+from wiki_utils import resolve_wiki_root
+
+# goalie は検索スクリプトだけを更新し、既存の wiki_utils.py は保持する。
+if hasattr(wiki_utils, "store_mode"):
+    from wiki_utils import (
+        WIKI_KINDS,
+        load_registry,
+        note_selector,
+        require_store_root,
+        resolve_store_root,
+        store_call,
+        store_pages,
+    )
+else:
+    WIKI_KINDS = {"atoms": "atom", "topics": "topic"}
+
+if hasattr(wiki_utils, "page_dirs"):
+    from wiki_utils import meta_dir, page_dirs
+else:
+    def page_dirs(root):
+        return [(section, kind, root / "wiki" / section) for section, kind in WIKI_KINDS.items()]
+
+    def meta_dir(root):
+        return root / "wiki" / "meta"
 
 
 def _load_shared_hints():
@@ -754,7 +776,6 @@ def main() -> None:
     args = parser.parse_args()
 
     # 設定は引数を解釈したあとに読む（未初期化でも --help は出せるように）
-    config = load_config_or_exit()
     dispatch = {
         "search": cmd_search,
         "list-pages": cmd_list_pages,
@@ -764,7 +785,8 @@ def main() -> None:
         "save-query": cmd_save_query,
     }
     try:
-        if store_mode(config):
+        config = wiki_utils.load_config()
+        if hasattr(wiki_utils, "store_mode") and wiki_utils.store_mode(config):
             args.store_config = config
             root = resolve_store_root(config, load_registry())
             store_commands = {"search": cmd_search, "list-pages": cmd_store_list, "show": cmd_store_show}
