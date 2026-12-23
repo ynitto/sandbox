@@ -37,7 +37,7 @@ GOALIE_MODULES = (
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
     "raw_cleanup.py",
-    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "feed_levels.py", "learning.py",
+    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py",
     "intake_cleanup.py", "intake_import.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py",
 )

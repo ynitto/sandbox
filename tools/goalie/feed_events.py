@@ -25,6 +25,7 @@ import sys
 from pathlib import Path
 
 import feed_levels as fl
+import feed_audit
 import layout
 import intake
 import learning
@@ -530,7 +531,7 @@ def auto_level(rule: dict, verdict: dict | None, agg: dict | None = None, featur
     return out
 
 
-def triage_of(note_fields: dict, auto: dict, alert: str = "") -> dict:
+def triage_of(note_fields: dict, auto: dict, alert: str = "", *, enabled=False) -> dict:
     """ノートに書くレベル。固定の後の新しい自分宛て・担当・期限の前倒し（L4 に上げる） > 本人の固定 > auto_level。
     L1・L0 は通常の一覧から外れ、「出来事（L1・L0）」「すべて」と検索で見られる。"""
     fixed = fl.level_of(note_fields.get("triage_fixed", ""))
@@ -540,26 +541,10 @@ def triage_of(note_fields: dict, auto: dict, alert: str = "") -> dict:
         level, by, reason = fixed, "本人", "本人が固定"
     else:
         level, by, reason = auto["level"], auto["by"], auto["reason"]
-        if not learning.APPLY_AUTOMATION and level < 2:
+        if not enabled and level < 2:
             level, by, reason = 2, "規則", "自動降格は影判定のみ"
     return dict(triage=fl.label(level), triage_level=level, triage_by=by, triage_reason=reason[:120],
                 triage_score=auto.get("score", 0))
-
-
-def select_audits(state: dict, candidates: dict, today: dt.date, limit: int) -> set[str]:
-    """同日に印を外したものも枠を消費する。翌日は未抽出を先にする。"""
-    day = today.isoformat()
-    daily = state.get("audit", {})
-    used = daily.get("ids", []) if daily.get("date") == day else []
-    events = state["events"]
-    pending = candidates.keys() - set(used)
-    order = sorted(pending, key=lambda eid: (events[eid].get("last_audit", ""), candidates[eid], eid))
-    for eid in order[:max(0, limit - len(used))]:
-        used.append(eid)
-        events[eid]["last_audit"] = day
-    selected = candidates.keys() & set(used[:limit])
-    state["audit"] = {"date": day, "ids": used, "pending": len(candidates) - len(selected) if limit else 0}
-    return selected
 
 
 def lessons_of(event_id: str, event: dict, fields: dict, decision: dict,
@@ -1057,6 +1042,9 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         created = parse_time(event.get("created", ""))
         if created and created >= horizon:
             recent_groups[event["group"]] = recent_groups.get(event["group"], 0) + 1
+    if feed_audit.review(state, found, now, conf["audit_min_confirmations"], logs):
+        # ノート書き込みが途中で失敗しても停止と本人操作の記録を失わない。
+        ob.save(layout.at(hub, STATE), state)
     lessons = []
     audits = {}
     updates = {}
@@ -1077,7 +1065,20 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
                             group_count=open_groups.get(group, 0) if event["status"] == OPEN else 0,
                             cc_only=cc_only(posts, me))
         rule["incomplete"] = not complete
+        tag = f'{rule["rule_id"]}@{rule["rule_version"]}-{digest}'
+        policy = feed_audit.rule_for(state, tag, now)
+        enabled = policy["status"] == "enabled"
+        stopped = policy["status"] == "stopped"
+        previous = event.get("triage_rule", {})
+        # 同じ規則の AI 高判定は残す。再判定の入力鍵は回答の到着後も維持する。
+        same_rule = previous.get("rule_id") == rule["rule_id"] and previous.get("rule_digest") == digest
+        rejudge = stopped and (rule["level"] < 2 or (same_rule and (
+            previous.get("level", 2) < 2 or previous.get("rejudge", False))))
+        if rejudge and rule["level"] < 2:
+            rule.update(clear=False, level=2, reason="規則停止のため再判定")
         input_digest = sha(json.dumps([digest, version, rule], sort_keys=True))
+        if rejudge:
+            input_digest = sha(f"stopped:{policy['generation']}:{input_digest}")
         verdict = verdicts.get(event_id)
         if not (complete and verdict and verdict.get("pin") == version and verdict.get("input_digest") == input_digest):
             verdict = None
@@ -1093,29 +1094,41 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             scope = "teams:dm" if chat else "teams:channel"
         if scope not in aggregates:
             aggregates[scope] = learning.aggregate(history, "triage", now, scope=scope)
-        auto = auto_level(rule, verdict, aggregates[scope], feats)
-        display = auto if learning.APPLY_AUTOMATION else auto_level(rule, verdict)
-        tag = f'{rule["rule_id"]}@{rule["rule_version"]}-{digest}'
+        baseline = auto_level(rule, verdict)
+        if stopped:
+            auto = baseline if baseline["level"] >= 2 else dict(baseline, level=2, reason="規則停止中")
+        else:
+            auto = auto_level(rule, verdict, aggregates[scope], feats)
+        display = auto if enabled or stopped else baseline
         decision = dict(auto, version=version, input_digest=input_digest, rule_digest=digest,
                         rule_reason=rule["reason"][:120], rule_id=rule["rule_id"], rule_version=rule["rule_version"],
                         clear=rule["clear"], scope=scope, rule_level=rule["level"], features=feats)
         decision["reason"] = decision["reason"][:120]
         decision["decision_id"] = sha(json.dumps([event_id, decision], sort_keys=True))
-        previous = event.get("triage_rule", {})
+        decision["rejudge"] = rejudge
         event["triage_rule"] = decision
         extra.update(triage_rule=tag, triage_audit_stratum=f"{tag}:{source}",
                      triage_shadow_level=auto["level"], triage_shadow_reason=decision["reason"],
                      triage_shadow_rule_id=tag, triage_shadow_score=auto["score"],
                      triage_shadow_decision_id=decision["decision_id"])
         alert, fresh_alert = fixed_alert(event, note.fields, signals(rows, posts, me)) if complete else ("", False)
-        extra.update(triage_of(note.fields, display, alert))
+        extra.update(triage_of(note.fields, display, alert, enabled=enabled))
+        extra.update(triage_adopt=False, triage_stop=False, triage_rule_status=policy["status"],
+                     triage_confirmed=len(policy["confirmed"]), triage_since=policy["since"])
         fixed = fl.level_of(note.fields.get("triage_fixed", ""))
         extra.update(triage_group=group, triage_group_count=open_groups.get(group, 0),
                      triage_group_7d=recent_groups.get(group, 0))
-        if (conf["audit_max_per_day"] and complete and not alert and fixed is None and auto["level"] <= 1
-                and fl.audited(event_id, conf["audit_percent"])):
+        stratum = extra["triage_audit_stratum"]
+        eligible = (event["status"] == OPEN and complete and not alert and fixed is None
+                    and (auto["level"] < 2 or (stopped and previous.get("eligible")
+                         and previous.get("stratum") == stratum and not verdict)))
+        decision.update(stratum=stratum, eligible=eligible, sampled=bool(
+            eligible and previous.get("sampled") and previous.get("stratum") == stratum
+            and previous.get("version") == version))
+        if eligible:
             risk = "期限" in rule["kws"] or bool(re.search(r"担当|assignee|assigned", text, re.I))
-            audits[event_id] = (not risk, extra["triage_group_7d"])
+            reply = len(posts) > 1 and previous.get("version") != version
+            audits[event_id] = (not risk, not reply, extra["triage_group_7d"] > 1, extra["triage_group_7d"])
         if conf["learning"] and complete and source:
             # 操作した時点でノートに見えていた判断を使う（同期の間に続報や AI 判定が届くことがある）。
             shown = previous if previous.get("decision_id") and previous.get("scope") == scope else decision
@@ -1151,11 +1164,15 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             logs.setdefault(event_id, []).insert(0, "続報があった")
         # 写しが片付け（intake_cleanup）で退避された投稿があるときは、全文の節を書き直さない（消えないように）。
         updates[event_id] = (note, fields, posts, complete)
-    selected = select_audits(state, audits, today, conf["audit_max_per_day"])
+    selected = feed_audit.sample(state, audits, today, conf)
     for event_id, (note, fields, posts, complete) in updates.items():
-        fields["triage_audit"] = event_id in selected
-        note.update(fields, "。".join(logs.pop(event_id, [])),
-                    sections={"投稿": posts_section(base, posts)} if complete else None)
+        layer = state["strata"].get(fields["triage_audit_stratum"], {})
+        fields.update(triage_audit=event_id in selected, triage_extracted=layer.get("extracted", 0),
+                      triage_unreviewed=layer.get("unreviewed", 0), triage_severe=layer.get("severe", 0))
+        events[event_id]["triage_rule"]["sampled"] |= event_id in selected
+        if note.update(fields, "。".join(logs.pop(event_id, [])),
+                       sections={"投稿": posts_section(base, posts)} if complete else None):
+            events[event_id].pop("rule_requests", None)
     for event in events.values():
         event.pop("changed", None)
     if lessons:

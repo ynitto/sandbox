@@ -33,6 +33,24 @@ properties:
     displayName: "規則と版"
   note.triage_audit_stratum:
     displayName: "監査層"
+  note.triage_shadow_level:
+    displayName: "影レベル"
+  note.triage_shadow_reason:
+    displayName: "影の理由"
+  note.triage_rule_status:
+    displayName: "規則の状態"
+  note.triage_confirmed:
+    displayName: "規則の確認数"
+  note.triage_extracted:
+    displayName: "今週の抽出"
+  note.triage_unreviewed:
+    displayName: "未監査"
+  note.triage_severe:
+    displayName: "重大誤降格"
+  note.triage_adopt:
+    displayName: "規則を採用"
+  note.triage_stop:
+    displayName: "規則を停止"
   note.triage_group_count:
     displayName: "同種"
   note.triage_group_7d:
@@ -254,7 +272,6 @@ views:
     filters:
       and:
         - 'category == "出来事" && triage_audit == true'
-        - '(now() - formula.when).days <= 30'
     sort:
       - property: formula.when
         direction: DESC
@@ -262,9 +279,17 @@ views:
       - file.name
       - triage
       - summary
-      - triage_reason
+      - triage_shadow_level
+      - triage_shadow_reason
+      - triage_rule_status
+      - triage_confirmed
       - triage_rule
       - triage_audit_stratum
+      - triage_extracted
+      - triage_unreviewed
+      - triage_severe
+      - triage_adopt
+      - triage_stop
       - formula.when
   - type: table
     name: "出来事（定型）"

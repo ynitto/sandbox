@@ -114,6 +114,8 @@ def settings(raw) -> dict:
     out["watch_keywords"] = _weighted(raw.get("watch_keywords"), 3)
     out["mute_keywords"] = _weighted(raw.get("mute_keywords"), -4)
     out["learning"] = raw["learning"] if type(raw.get("learning")) is bool else True
+    minimum = raw.get("audit_min_confirmations")
+    out["audit_min_confirmations"] = minimum if type(minimum) is int and minimum > 0 else 10
     limit = raw.get("audit_max_per_day")
     out["audit_max_per_day"] = limit if type(limit) is int and limit >= 0 else 20
     percent = raw.get("audit_percent")
