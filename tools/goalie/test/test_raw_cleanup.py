@@ -162,7 +162,7 @@ class RawCleanupTests(unittest.TestCase):
                 with open(target, "ab") as handle:   # 置き場へ移した直後に書き足された
                     handle.write("\r\n追記\r\n".encode("utf-8"))
         with mock.patch("raw_cleanup.os.link", side_effect=OSError("hardlink not supported")), \
-                mock.patch("raw_cleanup.os.name", "posix"), \
+                mock.patch("raw_cleanup.WINDOWS", False), \
                 mock.patch("raw_cleanup.os.rename", side_effect=append_after_first):
             result = rc.run(self.hub, 30, dry_run=False, now=later)
         self.assertEqual(result["moved"], 0)

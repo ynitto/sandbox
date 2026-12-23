@@ -165,7 +165,7 @@ def read_items(root: Path, sources: set, allow: set) -> list[dict]:
 
 def parse_note(text: str) -> tuple[dict, dict]:
     """既存ノートの frontmatter と、投稿の鍵ごとの (日時, 出典 URL, 節) を返す。"""
-    fields, body = intake.parse_frontmatter(text)
+    fields, body = intake.parse_frontmatter(text.replace("\r\n", "\n"))
     sections = {}
     parts = MARKER.split(body)
     for index in range(1, len(parts) - 3, 4):
@@ -306,6 +306,8 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False, n
                 if loaded is None:
                     raise ValueError(f"写しのノートを読めません: {old_path}")
                 day_fields, day_sections = parse_note(loaded[0])
+                if not day_sections:
+                    continue   # 節を読み取れないノートは片付けない（中身を失わない）
                 for key, value in day_sections.items():
                     sections.setdefault(key, value)
                 if not old_fields:

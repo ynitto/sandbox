@@ -38,6 +38,7 @@ import teams_adapter  # noqa: E402
 
 LEDGER = Path(".goalie/raw-cleanup.json")
 LOCK = Path(".goalie/raw-cleanup.lock")
+WINDOWS = os.name == "nt"   # Windows の rename は移し先が既にあれば失敗する（上書きしない）
 OLD = Path("raw-old")
 CONFIG = Path(".goalie/config/goalie.json")
 DAYS = 30
@@ -266,7 +267,7 @@ def place(source: Path, target: Path, *, owned: bool = False) -> None:
     except OSError as exc:
         if target.exists() or target.is_symlink():
             raise FileExistsError(str(target)) from exc
-        if os.name != "nt" and not owned:
+        if not WINDOWS and not owned:
             raise Held("ハードリンクを使えないため、上書きの恐れがある元の場所へは移しません") from exc
         os.rename(source, target)
         return
@@ -354,11 +355,15 @@ def orphans(hub: Path, ledger: dict) -> list[str]:
 @contextmanager
 def locked(hub: Path):
     """手動の実行と定期の実行が同じ台帳を同時に書かないようにする。"""
+    lock = runner.result_export_lock(Path(hub) / LOCK)
     try:
-        with runner.result_export_lock(Path(hub) / LOCK):
-            yield
-    except BlockingIOError as exc:
+        lock.__enter__()
+    except (BlockingIOError, PermissionError) as exc:   # Windows はロック中だと PermissionError
         raise ValueError("ほかの退避・復元が動いています。終わってから実行してください") from exc
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def run(hub: Path, days: int = DAYS, dry_run: bool = True, now: dt.datetime | None = None) -> dict:

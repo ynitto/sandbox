@@ -103,10 +103,10 @@ class ArchiveTests(unittest.TestCase):
         old = self.wiki / "private/sources/teams/teams_chat_田中/2026-12/chat-19_abc-2026-12-01-x.md"
         old.parent.mkdir(parents=True)
         key = archive.sha("teams\0d0")[:16]
-        old.write_text(archive.render(
+        old.write_bytes(archive.render(  # Windows で手で開いて保存しても読めるよう、CRLF でも確かめる
             {"title": "古い", "source": "teams", "external_id": "chat-19:abc-2026-12-01", "channel": "teams/chat/田中",
              "aliases": ["旧名"], "archived_by": "goalie"},
-            {key: ("2026-12-01T08:00", "", "## 2026-12-01 08:00\n\n前の日ごとのノートだけにある投稿")}), encoding="utf-8")
+            {key: ("2026-12-01T08:00", "", "## 2026-12-01 08:00\n\n前の日ごとのノートだけにある投稿")}).replace("\n", "\r\n").encode("utf-8"))
         self.post("x.md", "新しい投稿", folder="teams/chat/田中", channel="teams/chat/田中", external_id="d1",
                   thread_id="chat-19:abc-2026-12-02", posted_at="2026-12-02T09:00:00+09:00", origin_hash="h2")
         self.run_archive(allow=(archive.ALL,))
