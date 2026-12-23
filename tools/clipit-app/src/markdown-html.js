@@ -1,6 +1,6 @@
 "use strict";
 
-const { removeMarks } = require("./clean-text");
+const { removeMarks, addressEnd } = require("./clean-text");
 const { markdownRows, decodeEntities } = require("./markup-tables");
 
 const LIST_ITEM = /^([ ]*)([-*+•・]|\d+[.)])[ ]+(.*)$/;
@@ -30,9 +30,14 @@ function inline(text) {
     .replace(/!\[([^[\]\n]*)\]\([^()\s]*\)/g, "$1")
     .replace(/\[([^[\]\n]+)\]\(((?:https?:\/\/|mailto:)(?:[^()\s]|\([^()\s]*\))+)(?:[ ]+"[^"\n]*")?\)/gi, (_, label, url) =>
       // A label that is itself an address must not become a second link.
-      link(url) + (/^https?:/i.test(label) ? hide(escapeHtml(label)) : label) + hide("</a>"))
+      link(url) + (/^https?:/i.test(label) ? hide(escapeHtml(decodeEntities(label))) : label) + hide("</a>"))
     // An address in "&lt;…&gt;" ends before the entity.
-    .replace(/https?:\/\/(?:(?!&(?:lt|gt|quot);)[^\s<>"'|[\]（）「」『』【】。、！？\0])*(?!&(?:lt|gt|quot);)[^\s<>"'|[\]（）「」『』【】。、！？\0.,;:!?)*_]/g, (url) => link(url) + hide(escapeHtml(decodeEntities(url)) + "</a>"));
+    .replace(/https?:\/\/(?:(?!&(?:lt|gt|quot);)[^\s<>"'|[\]（）「」『』【】。、！？\0])+/g, (match, offset, source) => {
+      const end = addressEnd(match, source.endsWith("==", offset));
+      if (end <= match.indexOf("://") + 3) return match;
+      const url = match.slice(0, end);
+      return link(url) + hide(escapeHtml(decodeEntities(url)) + "</a>") + match.slice(end);
+    });
   result = escapeHtml(removeMarks(result, (size, body) => hide(MARKS[size][0]) + body + hide(MARKS[size][1])))
     // Entities written in the source, such as &amp;, are already HTML.
     .replace(/&amp;(#\d+|#x[\da-f]+|[a-z]\w*);/gi, "&$1;")

@@ -28,6 +28,57 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(layout.problems(self.ws, moves, busy=lambda path: False), [])
         return layout.apply(self.ws, moves, back=back)
 
+    def test_apply_preserves_pending_ledger(self):
+        ledger = self.ws / layout.WORK / layout.MIGRATING
+        layout._write_json(ledger, {"entries": []})
+        before = ledger.read_bytes()
+        with self.assertRaises(FileExistsError):
+            layout.apply(self.ws, [])
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_marker_write_ignores_preexisting_temp_link(self):
+        victim = self.ws / "keep"
+        victim.write_bytes(b"keep")
+        tmp = self.ws / layout.WORK / "layout.json.tmp"
+        tmp.parent.mkdir(exist_ok=True)
+        tmp.symlink_to(victim)
+        layout.apply(self.ws, [])
+        self.assertEqual(victim.read_bytes(), b"keep")
+
+    def test_migration_rejects_linked_destination(self):
+        source = layout.old_path(self.ws, "feed-events.json")
+        source.parent.mkdir(exist_ok=True)
+        source.write_bytes(b"{}")
+        (source.parent / "ledger").symlink_to(self.ws, target_is_directory=True)
+        moves = layout.plan(self.ws)
+        self.assertTrue(layout.problems(self.ws, moves))
+        with self.assertRaises(ValueError):
+            layout.apply(self.ws, moves)
+        self.assertTrue(source.exists())
+
+    def test_resume_rejects_unrelated_target(self):
+        source = layout.old_path(self.ws, "intake.json")
+        source.parent.mkdir(exist_ok=True)
+        source.write_bytes(b"{}")
+        entry = {"name": source.name, "source": ".goalie/intake.json", "target": "unrelated", "done": False,
+                 "digest": layout.digest(source)}
+        layout._write_json(source.parent / layout.MIGRATING, {"version": 1, "back": False, "entries": [entry]})
+        with self.assertRaises(ValueError):
+            layout.resume(self.ws)
+        self.assertTrue(source.exists())
+
+    def test_rollback_after_marker_write_restores_old_layout(self):
+        layout.apply(self.ws, [])
+        layout._write_json(self.ws / layout.WORK / layout.MIGRATING, {"version": 1, "back": False, "entries": []})
+        layout.rollback(self.ws)
+        self.assertFalse(layout.migrated(self.ws))
+
+    def test_resume_reverse_clears_marker_after_interruption(self):
+        layout.apply(self.ws, [])
+        layout._write_json(self.ws / layout.WORK / layout.MIGRATING, {"version": 1, "back": True, "entries": []})
+        layout.resume(self.ws)
+        self.assertFalse(layout.migrated(self.ws))
+
     def test_old_place_until_the_wizard_moves_it(self):
         self.assertEqual(layout.place(self.ws, "obsidian.json"), self.ws / ".goalie/obsidian.json")
         self.assertEqual(layout.at(self.ws, ".goalie/feed/x.json"), self.ws / ".goalie/feed/x.json")

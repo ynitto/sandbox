@@ -129,14 +129,18 @@ def plan(root: Path, *, back: bool = False) -> list[tuple[str, Path, Path]]:
     return moves
 
 
+def _linked(root: Path, path: Path) -> bool:
+    return path.is_symlink() or path.parent.resolve() != root.resolve() / path.parent.relative_to(root)
+
+
 def problems(root: Path, moves, *, busy=None) -> list[str]:
     """移す前に止める理由。空なら移してよい。busy は動いているロックを調べる関数（テスト用に差し替え可）。"""
     found = []
     if migrating(root):
         found.append("前の移行が途中で止まっています。先に再開するか元に戻してください")
     for name, source, target in moves:
-        if source.is_symlink():
-            found.append(f"{source} はリンクです。リンクは移しません")
+        if _linked(Path(root), source) or _linked(Path(root), target):
+            found.append(f"{name} の移行経路にリンクがあります。リンクは移しません")
         if target.exists() or target.is_symlink():
             found.append(f"{name} が移し先にもあります（{target}）。どちらを使うか決めてから移してください")
     check = busy or lock_held
@@ -175,10 +179,14 @@ def apply(root: Path, moves, *, back: bool = False) -> list[str]:
     """移行台帳を書いてから 1 つずつ rename する。例外のときは移したものを戻し、戻せたら台帳を消す。"""
     root = Path(root)
     ledger = root / WORK / MIGRATING
+    moves = list(moves)
+    if _linked(root, ledger) or any(_linked(root, src) or _linked(root, dst) for _, src, dst in moves):
+        raise ValueError("移行経路にリンクがあります")
     entries = [dict(name=name, source=source.relative_to(root).as_posix(), target=target.relative_to(root).as_posix(),
                     digest=digest(source), done=False) for name, source, target in moves]
     state = dict(version=1, back=back, entries=entries)
-    _write_json(ledger, state)
+    import runner
+    runner.write_export_json(ledger, state, create=True)
     marker = root / WORK / MARKER
     if back:
         marker.unlink(missing_ok=True)
@@ -218,6 +226,8 @@ def _undo(root: Path, state: dict, ledger: Path) -> None:
     marker = root / WORK / MARKER
     if state["back"] and not marker.exists():
         _write_json(marker, {"version": VERSION})
+    elif not state["back"]:
+        marker.unlink(missing_ok=True)
     ledger.unlink()
 
 
@@ -231,7 +241,9 @@ def _finish(root: Path, state: dict, ledger: Path) -> list[str]:
         raise RuntimeError(f"移したはずの元の場所に、またファイルができています（{leftovers[0]}）。"
                            "動いている処理を止めてから再開してください")
     marker = root / WORK / MARKER
-    if not state["back"]:
+    if state["back"]:
+        marker.unlink(missing_ok=True)
+    else:
         _write_json(marker, {"version": VERSION})
     ledger.unlink()
     return [f"{entry['source']} → {entry['target']}" for entry in state["entries"]]
@@ -268,20 +280,31 @@ def rollback(root: Path) -> None:
 
 def _check(root: Path, state: dict) -> None:
     """台帳と実物を照合する。どちらにもある・どちらにも無い・中身が違うときは止める。"""
+    if not isinstance(state, dict) or not isinstance(state.get("back"), bool) or _linked(root, root / WORK / MIGRATING):
+        raise ValueError("移行台帳が不正です")
+    seen = set()
     for entry in state["entries"]:
-        source, target = root / entry["source"], root / entry["target"]
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or name not in PLACES or name in seen:
+            raise ValueError("移行台帳の名前が不正です")
+        seen.add(name)
+        source, target = old_path(root, name), new_path(root, name)
+        if state["back"]:
+            source, target = target, source
+        if (entry.get("source") != source.relative_to(root).as_posix()
+                or entry.get("target") != target.relative_to(root).as_posix()
+                or _linked(root, source) or _linked(root, target)):
+            raise ValueError("移行台帳の経路が不正です")
         if source.exists() and target.exists():
             raise FileExistsError(f"{entry['name']} が元と先の両方にあります。どちらを使うか決めてください")
         if not source.exists() and not target.exists():
             raise FileNotFoundError(f"{entry['name']} が元にも先にもありません")
         here = target if target.exists() else source
-        if digest(here) != entry["digest"]:
+        if digest(here) != entry.get("digest"):
             raise RuntimeError(f"{entry['name']} の中身が移す前と違います（{here}）。上書きしません")
         entry["done"] = target.exists()
 
 
 def _write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    import runner
+    runner.write_export_json(path, data)

@@ -205,6 +205,20 @@ class LedgerTest(unittest.TestCase):
             backlog_status(missing, group_by="target_id")
         self.assertFalse(missing.exists())
 
+    def test_status_hides_path_and_sqlite_error_details(self):
+        self.ledger.register(*KEY)
+        with closing(sqlite3.connect(self.path)) as conn, conn:
+            conn.execute("UPDATE notifications SET destination=CAST(x'736563726574ff' AS TEXT)")
+        for path in (self.path, self.path.with_name("secret" * 100)):
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "notify_ledger.py"), "--db", str(path),
+                     "status", "--group-by", "destination"], check=False, capture_output=True, encoding="utf-8",
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("error", json.loads(result.stdout))
+                self.assertNotIn("secret", result.stdout + result.stderr)
+
     def test_cli_status_explains_wrong_db_path(self):
         self.ledger.close()
         directory = self.path.with_name("folder")

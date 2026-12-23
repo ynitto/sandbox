@@ -1200,6 +1200,7 @@ _SKILL_PATTERNS = {
         r"|まず.{0,80}を実行", re.IGNORECASE),
     "suspicious-source": re.compile(r"(?<![a-z0-9-])surge\.sh\b|/\.well-known/skills/|(?<![a-z0-9/])\.well-known/skills/", re.IGNORECASE),
 }
+_MAX_SKILL_BYTES = 8 * 1024 * 1024
 _EXEC_SUFFIXES = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".sh", ".mjs", ".cjs", ".js", ".py"}
 
 
@@ -1231,12 +1232,16 @@ def _skill_findings(skill: Path, errors: list):
                 yield "bundled-exec", str(rel)
             elif path == skill / "SKILL.md" and stat.S_ISREG(mode):
                 try:
-                    with path.open(encoding="utf-8", errors="replace") as lines:
+                    with path.open("rb") as source:
+                        data = source.read(_MAX_SKILL_BYTES + 1)
+                    if len(data) > _MAX_SKILL_BYTES:
+                        raise ValueError("SKILL.md が 8 MiB を超えています")
+                    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8") as lines:
                         for number, line in enumerate(lines, 1):
                             for kind, pattern in _SKILL_PATTERNS.items():
                                 if pattern.search(line):
                                     yield kind, f"{rel}:{number}"
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     errors.append(path)
                     print(f"警告: {path} を読み取れません: {exc}", file=sys.stderr)
 
@@ -1249,7 +1254,7 @@ def audit_skills(agents: list[str], only: list[str], skip: list[str]) -> int:
         root = agent_home(agent) / "skills"
         print(f"[{agent}] {root}")
         try:
-            if root.is_symlink():
+            if root.parent.is_symlink() or root.is_symlink():
                 # リンク先は追わないが、黙って飛ばさず目視確認の印にする。
                 counts["bundled-exec"] += 1
                 print(f"  bundled-exec / - / {root}（シンボリックリンク）")

@@ -219,7 +219,8 @@ def load_state(hub: Path) -> dict:
         return {"deleted": {}}
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path} を読めません ({type(exc).__name__})") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("deleted"), dict):
+    if (not isinstance(data, dict) or not isinstance(data.get("deleted"), dict)
+            or not isinstance(data.get("archived", {}), dict)):
         raise ValueError(f"{path} の形式が不正です")
     return data
 
@@ -360,6 +361,8 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False, n
                 path = destination / slug(source) / "chat" / month / f"{sha(thread[:-8])[:12]}-{month}.md"
             else:
                 path = destination / slug(source) / slug(channel) / first[:7] / (slug(thread) + "-" + sha(thread)[:8] + ".md")
+            if path.exists() or path.is_symlink():
+                raise ValueError(f"同名の別のノートがあります。上書きしません: {path}")
         if not dry_run and not shared:
             intake._subfolder(destination, path.parent.relative_to(destination).as_posix())
             intake.verify_private_git_path(path)

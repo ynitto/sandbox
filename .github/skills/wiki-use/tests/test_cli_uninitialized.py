@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -35,6 +36,22 @@ class UninitializedCliTest(unittest.TestCase):
         self.env["HOME"] = self._home.name
         self.env["USERPROFILE"] = self._home.name
         self.env["PYTHONIOENCODING"] = "utf-8"
+
+    def test_updated_reader_searches_with_legacy_utils(self):
+        root = Path(self._home.name)
+        reader = root / "wiki_query.py"
+        reader.write_bytes((SCRIPTS / reader.name).read_bytes())
+        (root / "knowledge_store.py").write_bytes((SCRIPTS / "knowledge_store.py").read_bytes())
+        (root / "wiki_utils.py").write_text(
+            "from pathlib import Path\n"
+            "def load_config(): return {}\n"
+            "def resolve_wiki_root(config): return Path.cwd()\n", encoding="utf-8")
+        pages = root / "wiki" / "atoms"
+        pages.mkdir(parents=True)
+        (pages / "legacy.md").write_text("# Legacy\n", encoding="utf-8")
+        result = self._run(str(reader), ["search", "legacy", "--no-graph", "--json"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["results"][0]["id"], "wiki/atoms/legacy")
 
     def _run(self, script: str, args: list[str]) -> subprocess.CompletedProcess:
         return subprocess.run(

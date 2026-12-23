@@ -49,6 +49,45 @@ class RawCleanupTests(unittest.TestCase):
         ta.run(self.hub, self.raw, {}, False)
         intake_archive.run(self.hub, self.wiki, set(allow), {"teams"})
 
+    def test_restore_rejects_unconfigured_source(self):
+        saved = self.hub / "raw-old/2027-03/teams/a.md"
+        saved.parent.mkdir(parents=True)
+        saved.write_bytes(b"data")
+        row = {"kind": "teams", "src": str(self.base), "relative": "a.md", "hash": rc.digest(saved),
+               "moved_to": saved.relative_to(self.hub).as_posix()}
+        rc.save_ledger(self.hub, {"confirmed": {}, "moved": [row]})
+        self.assertEqual(rc.restore(self.hub)[0], 0)
+        self.assertTrue(saved.exists())
+
+    def test_invalid_moved_row_is_rejected(self):
+        rc.save_ledger(self.hub, {"confirmed": {}, "moved": [None]})
+        with self.assertRaises(ValueError):
+            rc.restore(self.hub)
+
+    def test_restore_rejects_redirected_source_root(self):
+        outside = self.base / "outside"
+        outside.mkdir()
+        self.raw.symlink_to(outside, target_is_directory=True)
+        saved = self.hub / "raw-old/2027-03/teams/a.md"
+        saved.parent.mkdir(parents=True)
+        saved.write_bytes(b"data")
+        row = {"kind": "teams", "src": str(self.raw), "relative": "a.md", "hash": rc.digest(saved),
+               "moved_to": saved.relative_to(self.hub).as_posix()}
+        rc.save_ledger(self.hub, {"confirmed": {}, "moved": [row]})
+        self.assertEqual(rc.restore(self.hub)[0], 0)
+        self.assertTrue(saved.exists())
+
+    def test_pending_cannot_move_unrelated_file(self):
+        other = self.put("other.md", "keep")
+        target = self.hub / "raw-old/2027-03/teams/a.md"
+        target.parent.mkdir(parents=True)
+        row = {"kind": "teams", "src": str(self.raw), "relative": "a.md", "hash": rc.digest(other), "state": "pending",
+               "moved_to": target.relative_to(self.hub).as_posix(), "staging": str(other)}
+        problems = []
+        rc.settle(self.hub, {"moved": [row]}, problems)
+        self.assertTrue(other.exists())
+        self.assertTrue(problems)
+
     def test_moves_only_after_archive_confirmed_for_days_and_restores(self):
         first = self.put("2026-11-05.md", DAY1)
         self.intake_and_archive()
