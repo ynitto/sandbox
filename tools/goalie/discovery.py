@@ -1132,7 +1132,7 @@ def _vault_notes(root: Path) -> dict:
 
 
 def _wikilink_targets(source: str, value: str, notes: dict, names: dict) -> set[str]:
-    raw = unquote(re.split(r"[|#]", value, maxsplit=1)[0].strip())
+    raw = unquote(re.split(r"\\?\||#", value, maxsplit=1)[0].strip())   # 表の中では \| と書く
     if not raw or _relative_link(raw.lstrip("/")) is None:
         return set()
     if not raw.lower().endswith(".md"):
