@@ -112,7 +112,7 @@ class RawCleanupTests(unittest.TestCase):
         later = self.confirm_then_later()
         original = rc.place
 
-        def crash(source, target):
+        def crash(source, target, **options):
             raise KeyboardInterrupt   # 元を移す途中の置き場へ移した直後に止まった
         rc.place = crash
         try:
@@ -162,9 +162,16 @@ class RawCleanupTests(unittest.TestCase):
                 with open(target, "ab") as handle:   # 置き場へ移した直後に書き足された
                     handle.write("\r\n追記\r\n".encode("utf-8"))
         with mock.patch("raw_cleanup.os.link", side_effect=OSError("hardlink not supported")), \
+                mock.patch("raw_cleanup.os.name", "posix"), \
                 mock.patch("raw_cleanup.os.rename", side_effect=append_after_first):
-            self.assertEqual(rc.run(self.hub, 30, dry_run=False, now=later)["moved"], 0)
-        self.assertIn("追記", first.read_text(encoding="utf-8"))   # コピーせずに元へ戻すので追記を失わない
+            result = rc.run(self.hub, 30, dry_run=False, now=later)
+        self.assertEqual(result["moved"], 0)
+        # 元の場所へ rename で戻すと、書き出し側が作り直した新しい元を上書きしかねない。置き場に残して知らせる。
+        [row] = rc.load_ledger(self.hub)["moved"]
+        self.assertEqual(row["state"], "conflict")
+        self.assertIn("追記", Path(row["staging"]).read_text(encoding="utf-8"))   # コピーしないので追記を失わない
+        self.assertTrue(any("置き場" in line for line in result["problems"]))
+        self.assertFalse(first.exists())
 
     def test_run_and_restore_take_turns(self):
         import runner

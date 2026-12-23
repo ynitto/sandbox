@@ -25,8 +25,8 @@ import datetime as dt
 import hashlib
 import json
 import os
-import shutil
 import sys
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -239,9 +239,9 @@ def inside(base: Path, relative: str) -> Path:
     return current
 
 
-def staging_of(target: Path) -> Path:
-    """移す途中の置き場（退避先と同じフォルダ。名前が . で始まるので台帳に無いファイルとしては数えない）。"""
-    return target.with_name(f".goalie-staging-{target.name}")
+def staging_of(target: Path, run_id: str = "") -> Path:
+    """移す途中の置き場（退避先と同じフォルダ。実行ごとに一意な名前。. で始まるので台帳に無いファイルとしては数えない）。"""
+    return target.with_name(f".goalie-staging-{run_id}-{target.name}" if run_id else f".goalie-staging-{target.name}")
 
 
 def same_volume(source: Path, folder: Path) -> bool:
@@ -251,17 +251,24 @@ def same_volume(source: Path, folder: Path) -> bool:
         return False
 
 
-def place(source: Path, target: Path) -> None:
+class Held(OSError):
+    """上書きの恐れがあるため、置き場に残して確認を待つ。"""
+
+
+def place(source: Path, target: Path, *, owned: bool = False) -> None:
     """source を target へ移す（同じドライブの中だけ。コピーはしない）。target が既にあれば上書きせず FileExistsError。
-    ハードリンクで target を作ってから source を消す。ハードリンクを使えない場所では、target が無いことを確かめて rename する。"""
+    ハードリンクで target を作ってから source を消す。ハードリンクを使えない場所では、rename が既存の相手を上書きしない
+    Windows か、goalie だけが書く退避先（owned、ロック中）に限って rename する。ほかは Held（置き場に残して止める）。"""
     try:
         os.link(source, target)
     except FileExistsError:
         raise
-    except OSError:
+    except OSError as exc:
         if target.exists() or target.is_symlink():
-            raise FileExistsError(str(target))
-        os.rename(source, target)   # 退避先は goalie だけが書く（ロック中）。元の場所へ戻すときは直前に無いことを確かめる
+            raise FileExistsError(str(target)) from exc
+        if os.name != "nt" and not owned:
+            raise Held("ハードリンクを使えないため、上書きの恐れがある元の場所へは移しません") from exc
+        os.rename(source, target)
         return
     source.unlink()
 
@@ -274,13 +281,17 @@ def take(source: Path, target: Path, expected: str, record: dict, problems: list
     if not staging.exists():
         os.rename(source, staging)   # ここから先、書き込み中のツールの追記も staging 側に残る（失わない）
     if digest(staging) == expected:
-        place(staging, target)
+        place(staging, target, owned=True)
         return "done"
     try:
         place(staging, source)   # 移している間に書き足された。元へ戻す（新しい元があれば上書きしない）
         return "back"
     except FileExistsError:
         problems.append(f"移している間に元が作り直されました。両方を残します: {record.get('kind')}/{record.get('relative')}")
+        return "conflict"
+    except Held as exc:
+        problems.append(f"移している間に中身が変わりました。{exc}（置き場 {staging.name} に残します）: "
+                        f"{record.get('kind')}/{record.get('relative')}")
         return "conflict"
 
 
@@ -296,7 +307,7 @@ def settle(hub: Path, ledger: dict, problems: list[str]) -> bool:
         try:
             source = inside(Path(row.get("src", "")), str(row.get("relative", "")))
             target = inside(old_root(hub), str(row.get("moved_to", ""))[len(OLD.as_posix()) + 1:])
-            staging = staging_of(target)
+            staging = Path(row["staging"]) if row.get("staging") else staging_of(target)
             if staging.exists() and target.exists() and os.path.samefile(staging, target):
                 # 退避先の名前を付けた直後に止まった（同じ実体が 2 つの名前で残る）。置き場の名前だけ片付ける。
                 intake.verify_private_git_path(target)
@@ -374,7 +385,7 @@ def _run(hub: Path, days: int, dry_run: bool, now: dt.datetime | None) -> dict:
             target = inside(month, f"{row['kind']}/{row['relative']}")
             if target.exists():
                 target = target.with_name(f"{target.stem}-{now.strftime('%H%M%S')}{target.suffix}")
-            if target.exists() or staging_of(target).exists():
+            if target.exists():
                 continue   # 上書きしない
             target.parent.mkdir(parents=True, exist_ok=True)
             inside(base, target.relative_to(base).as_posix())   # 作ったフォルダも含め、リンクが無いことを確かめる
@@ -389,13 +400,14 @@ def _run(hub: Path, days: int, dry_run: bool, now: dt.datetime | None) -> dict:
             continue
         record = {"kind": row["kind"], "src": row["src"].resolve().as_posix(), "relative": row["relative"],
                   "moved_to": target.relative_to(hub).as_posix(), "hash": row["hash"],
+                  "staging": staging_of(target, uuid.uuid4().hex[:12]).as_posix(),
                   "at": now.isoformat(timespec="seconds"), "state": "pending"}
         ledger["moved"].append(record)
         save_ledger(hub, ledger)   # 元に触る前に予定を残す（途中で止まっても、次の回に確定できる）
         try:
             if digest(row["path"]) != row["hash"]:
                 raise OSError("移す直前に中身が変わりました")
-            state = take(row["path"], target, row["hash"], dict(record, staging_path=str(staging_of(target))), problems)
+            state = take(row["path"], target, row["hash"], dict(record, staging_path=record["staging"]), problems)
         except (OSError, ValueError) as exc:
             problems.append(f"移せません {name}: {exc}")   # 他のツールが開いているなど
             settle(hub, ledger, problems)   # 実物に合わせる（元のままなら記録を捨てる）
