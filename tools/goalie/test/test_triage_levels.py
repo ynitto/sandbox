@@ -531,13 +531,21 @@ class ToolSelectionTests(unittest.TestCase):
     install = vault_tests.VaultTests.install
     save_policy = vault_tests.VaultTests.save_policy
 
-    def catalog(self):
+    def catalog(self, *, machines=False):
         self.install()
         commands = dict(alpha=dict(level="auto", run=["alpha"]), beta=dict(level="auto", run=["beta"]),
                         gamma=dict(level="deny", run=["gamma"]))
-        ob.save(self.sources / "policy.json", dict(commands=commands))
-        tools.catalog(self.box, runner.load_targets(self.box)["targets"], {})
-        ob.save(self.box / tools.LOCAL, dict(items=[dict(name=name, triggers=["月次報告"])
+        ob.save(self.sources / "policy.json", dict(commands={} if machines else commands))
+        index = {}
+        if machines:
+            index["machines"] = []
+            for name in commands:
+                folder = self.sources / name
+                folder.mkdir()
+                (folder / "workflow.yaml").write_text(f"name: {name}", encoding="utf-8")
+                index["machines"].append(dict(name=name, path=str(folder), qualified_name=f"dev/{name}"))
+        tools.catalog(self.box, runner.load_targets(self.box)["targets"], index)
+        ob.save(self.box / tools.LOCAL, dict(items=[dict(name=name, triggers=["月次報告"], permission=commands[name]["level"])
                                                     for name in ("alpha", "beta", "gamma")]))
 
     def verify(self, name, outcome_status, job, trigger="月次報告をまとめて"):
@@ -549,16 +557,16 @@ class ToolSelectionTests(unittest.TestCase):
             return tools.verify(self.box, job, meta, outcome_status, f"ツール: {name}", [])
 
     def test_versioned_candidates_and_unknown_version(self):
-        self.catalog()
+        self.catalog(machines=True)
         item = next(i for i in tools.entries(self.box) if i["name"] == "alpha")
-        old = dict(item, signature="old")
-        new = dict(item, signature="new")
+        old = dict(item, content_hash="old")
+        new = dict(item, content_hash="new")
         for n in range(3):
             self.assertEqual(tools.learn(self.box, f"j{n}", 1, 1, old, "dev", "成功", NOW), 1)
         agg = learning.aggregate(learning.load(self.ws, NOW), "tool_selection", NOW, scope="dev")
         self.assertIn(tools.candidate(old), agg)
         self.assertNotIn(tools.candidate(new), agg)
-        unknown = dict(item, signature=None, catalog_rev=None)
+        unknown = dict(item, content_hash=None, catalog_rev=None)
         self.assertIsNone(tools.candidate(unknown))
         self.assertEqual(learning.score(agg, tools.candidate(unknown), ["target:dev"]), (None, []))
         with mock.patch.object(tools, "entries", return_value=[unknown]):
@@ -567,9 +575,32 @@ class ToolSelectionTests(unittest.TestCase):
             self.assertIn("版を確認", hint)
         self.assertEqual(tools.learn(self.box, "missing", 1, 1, unknown, "dev", "成功", NOW), 0)
         self.assertFalse(tools.still_permitted(self.box, dict(target_name="dev", tool_directives=[unknown])))
-        for kind in ("skill", "statemachine"):
-            self.assertNotEqual(tools.candidate(dict(item, kind=kind, content_hash="old")),
-                                tools.candidate(dict(item, kind=kind, content_hash="new")))
+
+    def test_partial_versions_are_neither_learned_nor_shown_in_rates(self):
+        self.catalog()
+        cli = next(i for i in tools.entries(self.box) if i["name"] == "alpha")
+        legacy = dict(cli)
+        del legacy["signature"]
+        self.assertTrue(legacy["catalog_rev"])
+        path = self.sources / ".github/skills/sample/SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("name: sample", encoding="utf-8")
+        skills = []
+        for code in ("old", "new"):
+            path.with_name("work.py").write_text(code, encoding="utf-8")
+            tools.catalog(self.box, runner.load_targets(self.box)["targets"], {})
+            skills.append(next(i for i in tools.entries(self.box) if i["name"] == "sample"))
+        self.assertEqual(skills[0]["content_hash"], skills[1]["content_hash"])
+        self.assertTrue(skills[0]["content_hash"])
+        for n, item in enumerate([cli, legacy, *skills]):
+            with self.subTest(n=n):
+                self.assertIsNone(tools.candidate(item))
+                self.assertEqual(tools.learn(self.box, f"j{n}", 1, 1, item, "dev", "成功", NOW), 0)
+                history = [dict(candidate=None, target="dev", outcome="成功")]
+                with mock.patch.object(tools, "history", return_value=history):
+                    hint = tools.suggest(self.box, "dev", "月次報告", [dict(item, triggers=["月次報告"])])
+                self.assertEqual(hint, f"候補 use: {item['name']}")
+        self.assertEqual(learning.load(self.ws, NOW), [])
 
     def test_catalog_tracks_definition_changes_before_execution(self):
         self.catalog()
@@ -586,7 +617,7 @@ class ToolSelectionTests(unittest.TestCase):
         self.assertFalse(tools.still_permitted(self.box, meta))
         tools.catalog(self.box, targets, {})
         current = next(i for i in tools.entries(self.box) if i["name"] == "sample")
-        self.assertNotEqual(tools.candidate(directives[0]), tools.candidate(current))
+        self.assertNotEqual(tools.execution_version(directives[0]), tools.execution_version(current))
 
     def test_machine_version_includes_files_beside_workflow(self):
         workflow = self.sources / "workflow.yaml"
@@ -599,22 +630,22 @@ class ToolSelectionTests(unittest.TestCase):
         self.assertNotEqual(before, tools.content_hash(item))
 
     def test_suggest_filters_by_version_kind_and_target(self):
-        self.catalog()
+        self.catalog(machines=True)
         item = next(i for i in tools.entries(self.box) if i["name"] == "alpha")
         self.verify("alpha", "failed", "j")
         row, = tools.history(self.box)
         self.assertEqual(row["candidate"], tools.candidate(item))
         success = dict(row, outcome="成功")
-        history = [row, dict(success, candidate=tools.candidate(dict(item, signature="old"))),
+        history = [row, dict(success, candidate=tools.candidate(dict(item, content_hash="old"))),
                    dict(success, candidate=tools.candidate(dict(item, kind="skill", content_hash="v"))),
                    dict(success, target="other"), dict(success, candidate=None)]
         with mock.patch.object(tools, "history", return_value=history):
             self.assertIn("直近 0/1", tools.suggest(self.box, "dev", "月次報告", [item]))
-            unknown = dict(item, signature=None, catalog_rev=None)
+            unknown = dict(item, content_hash=None, catalog_rev=None)
             self.assertEqual(tools.suggest(self.box, "dev", "月次報告", [unknown]), "候補 use: alpha")
 
     def test_trigger_order_ignores_learning_even_when_enabled(self):
-        self.catalog()
+        self.catalog(machines=True)
         ids = {i["name"]: tools.candidate(i) for i in tools.entries(self.box)}
         self.assertTrue(tools.resolve(self.box, "dev", "月次報告をまとめて")[1].startswith("候補 use: alpha"))
         for n in range(3):
@@ -649,7 +680,7 @@ class ToolSelectionTests(unittest.TestCase):
         self.assertIn("禁止", tools.resolve(self.box, "dev", "use: gamma")[1])
 
     def test_outcomes_are_recorded_once_per_job_attempt(self):
-        self.catalog()
+        self.catalog(machines=True)
         self.verify("alpha", "ok", "j1")
         self.verify("alpha", "ok", "j1")
         rows = learning.load(self.ws, dt.datetime.now().astimezone())
@@ -660,7 +691,7 @@ class ToolSelectionTests(unittest.TestCase):
         self.assertEqual(rows[0]["subject"], {"type": "job", "id": "j1", "attempt": 1})
 
     def test_trial_runs_are_recorded_but_not_counted(self):
-        self.catalog()
+        self.catalog(machines=True)
         [item] = [i for i in tools.entries(self.box) if i["name"] == "alpha"]
         directive = dict(item, required=False, dry_run=True, source="explicit", text="use: alpha（試運転）")
         with mock.patch.object(runner, "own_mark", return_value=None):

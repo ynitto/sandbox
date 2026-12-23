@@ -230,14 +230,11 @@ def candidate(item):
     """種類・完全名・版の識別子。版不明なら未評価。"""
     kind = item["kind"]
     name = item.get("qualified_name") or item["name"]
-    version = execution_version(item)
-    source = "definition"
-    if version is None and "content_hash" not in item and "signature" not in item:
-        version = item.get("catalog_rev")
-        source = "catalog"
-    if not isinstance(version, str) or not version.strip():
+    # CLI の argv と skill の SKILL.md は実行前の照合用。配布物全体の版を保証しない。
+    version = execution_version(item) if kind == "statemachine" else None
+    if version is None:
         return None
-    digest = hashlib.sha256(json.dumps([kind, name, source, version]).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps([kind, name, "definition", version]).encode()).hexdigest()
     return f"{kind}/{name[:48]}:{digest}"
 
 
@@ -511,7 +508,10 @@ def still_permitted(box, meta):
                     and meta.get("target_name") in i["targets"]]
         if len(matching) != 1 or matching[0]["permission"] != directive["permission"]:
             return False
-        if not execution_version(directive) or candidate(directive) != candidate(matching[0]):
+        version = execution_version(directive)
+        if not version or version != execution_version(matching[0]):
+            return False
+        if (directive.get("qualified_name") or name) != (matching[0].get("qualified_name") or name):
             return False
         if kind in ("skill", "statemachine") and directive.get("content_hash") != content_hash(matching[0]):
             return False
