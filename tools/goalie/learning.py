@@ -3,7 +3,7 @@
 設計: docs/plans/2026-12-23-goalie-triage-levels.md
 
 ドメインモデル（どのドメインでも同じ形）:
-  - domain     何を学ぶか（triage = 出来事のレベル、tool_selection = ツールの選択。将来は routing など）
+  - domain     何を学ぶか（triage = 出来事のレベル、tool_selection = ツールの選択、routing = 振り先）
   - scope      学習が効く範囲（取得元または振り先。旧行は空）
   - evidence   本人操作 human / 実行結果 execution。実行成功だけでは選択の適否は分からない
   - subject    何についての記録か（event / job / request の参照。ID・版・試行）
@@ -33,7 +33,7 @@ APPLY_AUTOMATION = False
 
 LEDGER = Path(".goalie/learning.jsonl")
 CONFIG = Path(".goalie/config/goalie.json")
-DOMAINS = ("triage", "tool_selection")
+DOMAINS = ("triage", "tool_selection", "routing")
 # 結果 → 候補への符号。corrected は元の候補に負、修正先（corrected_to）に正。unknown と trial は数えない。
 OUTCOMES = {"adopted": 1, "success": 1, "rejected": -1, "failure": -1, "no_evidence": -1, "corrected": -1,
             "unknown": 0, "trial": 0}

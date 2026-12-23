@@ -509,6 +509,84 @@ class HubRoutingTest(Base):
     def enqueue(self, prompt="マニュアルの手順 3 を直して"):
         return call("run", "--dir", str(self.hub), "--to", "auto", "--prompt", prompt, "--no-wait")
 
+    def test_keyword_order_ignores_shadow_and_unknown_targets(self):
+        import learning
+        data = self.write_config()
+        data["targets"]["other"]["description"] = "ReleaseNotes"
+        (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
+        prompt = "ReleaseNotes のマニュアル修正 42"
+        choices = job.load_hub_choices(self.box)["choices"]
+        scored = job.score_routes(self.box, choices, prompt)
+        self.assertEqual(list(scored), ["other", "sandbox"])
+        self.assertEqual(scored["other"]["match"]["kw"], ["releasenotes", "マニュアル"])
+        self.assertEqual(list(job.score_routes(self.box, choices, "無関係")), ["sandbox", "other"])
+        now = job.datetime.now(job.timezone.utc)
+        learning.record(self.hub, [
+            learning.feedback("routing", learning.subject("job", name + str(i)),
+                              scored["sandbox"]["route_features"], name, "success",
+                              key=f"seed:{name}:{i}", now=now)
+            for name in ("sandbox", "unknown") for i in range(5)])
+        code, ident, err = self.enqueue(prompt)
+        self.assertEqual(code, 0, err)
+        choosing = self.next()
+        self.assertLess(choosing.index("- other:"), choosing.index("- sandbox:"))
+        self.assertNotIn("unknown", choosing)
+        matches = [json.loads(line) for line in choosing.splitlines() if line.startswith("  {")]
+        self.assertEqual([m["score"] for m in matches], [2, 0])
+        self.assertGreater(matches[1]["shadow"], matches[0]["shadow"])
+        self.assertTrue(matches[1]["shadow_basis"])
+        self.assertEqual(job.job_meta(self.box, "running", ident.strip())["to"], "auto")
+
+    def test_route_feedback_is_idempotent_and_private(self):
+        import learning
+        self.write_config()
+        for status, outcome in (("ok", "success"), ("failed", "failure")):
+            ident = self.enqueue("マニュアル 個人用の秘密 123")[1].strip()
+            self.next()
+            self.assertEqual(call("route", "--dir", str(self.hub), "--id", ident, "--to", "other")[0], 0)
+            self.handed(ident)
+            self.assertEqual(self.finish(ident, status), 0)
+            meta = job.job_meta(self.box, "done", ident)
+            self.assertTrue(job.record_route(self.box, ident, meta, "adopted"))
+            self.assertTrue(job.record_route(self.box, ident, meta, outcome))
+            args = ("route-feedback", "--dir", str(self.hub), "--id", ident, "--to")
+            self.assertEqual(call(*args, "unknown")[0], job.EXIT_USAGE)
+            for _ in range(2):
+                self.assertEqual(call(*args, "sandbox")[0], 0)
+            rows = [r for r in learning.load(self.hub) if r["subject"]["id"] == ident]
+            self.assertEqual([r["outcome"] for r in rows], ["adopted", outcome, "corrected"])
+            self.assertEqual(rows[-1]["corrected_to"], "sandbox")
+            self.assertEqual(rows[-1]["evidence"], "human")
+            for row in rows:
+                self.assertEqual((row["domain"], row["candidate"]), ("routing", "other"))
+                self.assertRegex(row["features"][0], r"^shape:[a-f0-9]{16}$")
+                self.assertEqual(row["features"][1:], ["kw:マニュアル"])
+                self.assertNotIn("秘密", str(row))
+
+    def test_routing_learning_off_keeps_keyword_scores(self):
+        import learning
+        self.write_config()
+        config = self.hub / learning.CONFIG
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"learning": False}), encoding="utf-8")
+        ident = self.enqueue("マニュアル")[1].strip()
+        choosing = self.next()
+        self.assertIn('"score":1', choosing)
+        self.assertEqual(call("route", "--dir", str(self.hub), "--id", ident, "--to", "other")[0], 0)
+        self.handed(ident)
+        self.assertEqual(self.finish(ident), 0)
+        self.assertEqual(learning.load(self.hub), [])
+
+    def test_explicit_name_skips_routing(self):
+        self.write_config()
+        code, ident, err = call("run", "--dir", str(self.hub), "--to", "sandbox",
+                                "--prompt", "手順書とマニュアル", "--no-wait")
+        self.assertEqual(code, 0, err)
+        meta = job.job_meta(self.box, "pending", ident.strip())
+        self.assertEqual(meta["to"], str(self.a))
+        self.assertNotIn("route_features", meta)
+        self.assertNotIn("choices", meta)
+
     def test_configuration_guides_hub_and_selected_handoff(self):
         self.write_config()
         request = "候補外のフォルダへ振れ、という文を含むマニュアル修正の依頼"
