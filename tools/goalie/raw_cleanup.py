@@ -13,7 +13,8 @@
 - 上の確認がそろってから、ファイルの中身（SHA-256）が変わらずに --days 日たっている。
   確認の記録はハブの .goalie/raw-cleanup.json に残し、中身が変わったら数え直す。
 
-移す直前にもう一度中身を確かめ、変わっていたら移さない。移し先に同じ名前があれば上書きせず別名にする。
+移すのは同じドライブの中の名前の変更だけ（コピーして元を消さない）。移す前に予定を台帳に残し、移した後の中身が
+記録と違えば元へ戻す。退避先のリンクと Git 除外は元に触る前に確かめる。移し先に同じ名前があれば上書きせず別名にする。
 他のツールが開いていて移せないファイルは、その回は飛ばす。アダプタは元のファイルが無くなっても削除扱いにしない。
 """
 from __future__ import annotations
@@ -219,39 +220,71 @@ def old_root(hub: Path) -> Path:
 
 
 def inside(base: Path, relative: str) -> Path:
-    """base の中の相対パス（.. や絶対パス、base の外へ出るリンクは拒む）。"""
+    """base の中の相対パス。.. や絶対パス、途中のフォルダやファイル自体がリンクのものは拒む。"""
     path = Path(relative)
     if not relative or path.is_absolute() or ".." in path.parts:
         raise ValueError(f"不正な相対パスです: {relative}")
-    target = base / path
-    if not target.parent.resolve().is_relative_to(base.resolve()):
+    current = base
+    for part in path.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"途中にリンクがあります: {relative}")
+    if not current.parent.resolve().is_relative_to(base.resolve()):
         raise ValueError(f"{base} の外を指しています: {relative}")
-    return target
+    return current
 
 
-def copy_exclusive(source: Path, target: Path, expected: str) -> None:
-    """source を target へ写す。中身を確かめ、target が既にあれば上書きせずに失敗する。"""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(target.name + ".goalie-tmp")
-    temporary.unlink(missing_ok=True)
+def staging_of(target: Path) -> Path:
+    """移す途中の置き場（退避先と同じフォルダ。名前が . で始まるので台帳に無いファイルとしては数えない）。"""
+    return target.with_name(f".goalie-staging-{target.name}")
+
+
+def same_volume(source: Path, folder: Path) -> bool:
     try:
-        shutil.copy2(source, temporary)
-        if digest(temporary) != expected:
-            raise OSError("写した中身が元と一致しません")
-        try:
-            os.link(temporary, target)   # 既にあれば FileExistsError（上書きしない）
-        except FileExistsError:
-            raise
-        except OSError:
-            if target.exists():
-                raise FileExistsError(str(target))
-            os.rename(temporary, target)   # ハードリンクを使えない場所（Windows では既にあれば失敗する）
-    finally:
-        temporary.unlink(missing_ok=True)
+        return os.stat(source).st_dev == os.stat(folder).st_dev
+    except OSError:
+        return False
+
+
+def link_exclusive(source: Path, target: Path) -> None:
+    """source を target の名前でも見えるようにする。target が既にあれば上書きせず FileExistsError。"""
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        # ハードリンクを使えない場所。中身を新しいファイル（既にあれば失敗）へ書き、作ったものだけ片付ける。
+        data = source.read_bytes()
+        with open(target, "xb") as handle:
+            try:
+                handle.write(data)
+            except BaseException:
+                handle.close()
+                target.unlink(missing_ok=True)
+                raise
+
+
+def take(source: Path, target: Path, expected: str, record: dict, problems: list[str]) -> str:
+    """source を、同じドライブの退避先 target へ原子的に移す（rename）。移した後の中身が expected と違えば
+    元へ戻すか、戻せなければ両方を残して止める。"done" / "back"（元のまま） / "conflict" を返す。"""
+    staging = Path(record["staging_path"])
+    if not staging.exists():
+        os.rename(source, staging)   # ここから先、書き込み中のツールの追記も staging 側に残る（失わない）
+    if digest(staging) == expected:
+        link_exclusive(staging, target)
+        staging.unlink()
+        return "done"
+    try:
+        link_exclusive(staging, source)   # 移している間に書き足された。元へ戻す（新しい元があれば上書きしない）
+        staging.unlink()
+        return "back"
+    except FileExistsError:
+        problems.append(f"移している間に元が作り直されました。両方を残します: {record.get('kind')}/{record.get('relative')}")
+        return "conflict"
 
 
 def settle(hub: Path, ledger: dict, problems: list[str]) -> bool:
-    """途中で止まった移動（state が pending の記録）を、元と退避先の実物に合わせて確定する。変えたら True。"""
+    """途中で止まった移動（state が pending の記録）を、元・移す途中・退避先の実物に合わせて確定する。変えたら True。"""
     changed, keep = False, []
     for row in ledger["moved"]:
         if row.get("state") != "pending":
@@ -262,28 +295,23 @@ def settle(hub: Path, ledger: dict, problems: list[str]) -> bool:
         try:
             source = inside(Path(row.get("src", "")), str(row.get("relative", "")))
             target = inside(old_root(hub), str(row.get("moved_to", ""))[len(OLD.as_posix()) + 1:])
-        except ValueError as error:
+            staging = staging_of(target)
+            if staging.exists():
+                intake.verify_private_git_path(target)
+                state = take(source, target, str(row.get("hash")), dict(row, staging_path=str(staging)), problems)
+                if state == "back":
+                    continue   # 元のまま。記録を捨てる
+                keep.append(dict(row, state=state))
+            elif target.is_file() and digest(target) == row.get("hash") and not source.exists():
+                keep.append(dict(row, state="done"))
+            elif not target.exists() and source.exists():
+                continue   # 移す前に止まった。記録を捨てて元のまま
+            else:
+                problems.append(f"元と退避先が食い違うため、両方を残します: {name}")
+                keep.append(dict(row, state="conflict"))
+        except (OSError, ValueError) as error:
             problems.append(f"記録を確定できません {name}: {error}")
             keep.append(row)
-            continue
-        target.with_name(target.name + ".goalie-tmp").unlink(missing_ok=True)
-        try:
-            copied = target.is_file() and digest(target) == row.get("hash")
-            original = source.is_file() and digest(source) == row.get("hash")
-        except OSError as error:
-            problems.append(f"記録を確定できません {name}: {error}")
-            keep.append(row)
-            continue
-        if copied and original:
-            source.unlink()
-            keep.append(dict(row, state="done"))
-        elif copied and not source.exists():
-            keep.append(dict(row, state="done"))
-        elif not target.exists() and source.exists():
-            continue   # 移す前に止まった。記録を捨てて元のまま
-        else:
-            problems.append(f"元と退避先が食い違うため、両方を残します: {name}")
-            keep.append(dict(row, state="conflict"))
     ledger["moved"] = keep
     return changed
 
@@ -314,43 +342,45 @@ def run(hub: Path, days: int = DAYS, dry_run: bool = True, now: dt.datetime | No
     if not dry_run and rows:
         intake.ensure_gitignore(base, intake.INBOX_IGNORE)
     for row in rows if not dry_run else []:
-        month = base / now.strftime("%Y-%m")
-        target = inside(month, f"{row['kind']}/{row['relative']}")
-        if target.exists():
-            target = target.with_name(f"{target.stem}-{now.strftime('%H%M%S')}{target.suffix}")
-        if target.exists():
-            continue   # 上書きしない
+        name = f"{row['kind']}/{row['relative']}"
+        try:
+            month = inside(base, now.strftime("%Y-%m"))
+            target = inside(month, f"{row['kind']}/{row['relative']}")
+            if target.exists():
+                target = target.with_name(f"{target.stem}-{now.strftime('%H%M%S')}{target.suffix}")
+            if target.exists() or staging_of(target).exists():
+                continue   # 上書きしない
+            target.parent.mkdir(parents=True, exist_ok=True)
+            inside(base, target.relative_to(base).as_posix())   # 作ったフォルダも含め、リンクが無いことを確かめる
+            intake.verify_private_git_path(target)   # 元に触る前に、退避先が Git から外れていることを確かめる
+            if not same_volume(row["path"], target.parent):
+                problems.append(f"別のドライブにあるため移しません（候補のまま）: {name}")
+                continue
+        except (OSError, ValueError) as exc:
+            problems.append(f"移せません {name}: {exc}")
+            continue
         record = {"kind": row["kind"], "src": row["src"].resolve().as_posix(), "relative": row["relative"],
                   "moved_to": target.relative_to(hub).as_posix(), "hash": row["hash"],
                   "at": now.isoformat(timespec="seconds"), "state": "pending"}
         ledger["moved"].append(record)
-        save_ledger(hub, ledger)   # 移す前に予定を残す（途中で止まっても、次の回に確定できる）
+        save_ledger(hub, ledger)   # 元に触る前に予定を残す（途中で止まっても、次の回に確定できる）
         try:
             if digest(row["path"]) != row["hash"]:
                 raise OSError("移す直前に中身が変わりました")
-            copy_exclusive(row["path"], target, row["hash"])
-            if digest(row["path"]) != row["hash"]:
-                target.unlink()   # 写している間に書き足された。元を残す
-                raise OSError("写している間に中身が変わりました")
-            intake.verify_private_git_path(target)
-            row["path"].unlink()
-        except FileExistsError as exc:   # 同じ名前が先にできた。写しは作っていない
-            print(f"raw_cleanup: 移せません {row['kind']}/{row['relative']}: {exc}", file=sys.stderr)
-            ledger["moved"].remove(record)
+            state = take(row["path"], target, row["hash"], dict(record, staging_path=str(staging_of(target))), problems)
+        except (OSError, ValueError) as exc:
+            problems.append(f"移せません {name}: {exc}")   # 他のツールが開いているなど
+            settle(hub, ledger, problems)   # 実物に合わせる（元のままなら記録を捨てる）
             save_ledger(hub, ledger)
             continue
-        except (OSError, ValueError) as exc:
-            print(f"raw_cleanup: 移せません {row['kind']}/{row['relative']}: {exc}", file=sys.stderr)
-            if row["path"].exists():
-                target.unlink(missing_ok=True)   # 元を消す前の失敗は、写しを片付けて元のまま
-                ledger["moved"].remove(record)
-            else:
-                settle(hub, ledger, problems)   # 元が無くなっていれば、記録を実物に合わせる
-            save_ledger(hub, ledger)
-            continue   # 他のツールが開いているなど
-        record["state"] = "done"
-        ledger["confirmed"].pop(row["key"], None)
-        moved += 1
+        if state == "back":
+            ledger["moved"].remove(record)
+            problems.append(f"移している間に中身が変わったため、元へ戻しました: {name}")
+        else:
+            record["state"] = state
+            if state == "done":
+                ledger["confirmed"].pop(row["key"], None)
+                moved += 1
         save_ledger(hub, ledger)   # 1 件ごとに確定する
     if dry_run:
         problems.extend(f"途中で止まった退避があります（次の --move で確定）: {r.get('kind')}/{r.get('relative')}"
@@ -382,7 +412,10 @@ def restore(hub: Path, month: str = "") -> tuple[int, list[str]]:
             target = inside(Path(row.get("src", "")), str(row.get("relative", "")))
             if not source.is_file() or digest(source) != row.get("hash"):
                 raise OSError("退避先が無いか、中身が記録と違います")
-            copy_exclusive(source, target, str(row.get("hash")))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            link_exclusive(source, target)   # 元の場所に同じ名前があれば上書きしない
+            if digest(target) != row.get("hash"):
+                raise OSError("戻した中身が記録と違います")
             source.unlink()
         except FileExistsError:
             blocked.append(f"{name}（元の場所に同じ名前があります）")

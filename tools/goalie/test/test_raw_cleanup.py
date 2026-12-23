@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -105,29 +106,58 @@ class RawCleanupTests(unittest.TestCase):
         self.assertEqual(rc.run(self.hub, 30, dry_run=False, now=later)["moved"], 0)
         self.assertTrue(first.exists())
 
-    def test_stop_after_copy_is_settled_on_next_run_and_restorable(self):
+    def test_stop_after_rename_is_settled_on_next_run_and_restorable(self):
         first = self.put("2026-11-05.md", DAY1)
         self.intake_and_archive()
         later = self.confirm_then_later()
-        original = rc.copy_exclusive
+        original = rc.link_exclusive
 
-        def crash(source, target, expected):
-            original(source, target, expected)
-            raise KeyboardInterrupt   # 写した直後、元を消す前に止まった
-        rc.copy_exclusive = crash
+        def crash(source, target):
+            raise KeyboardInterrupt   # 元を移す途中の置き場へ移した直後に止まった
+        rc.link_exclusive = crash
         try:
             with self.assertRaises(KeyboardInterrupt):
                 rc.run(self.hub, 30, dry_run=False, now=later)
         finally:
-            rc.copy_exclusive = original
+            rc.link_exclusive = original
         self.assertEqual([row["state"] for row in rc.load_ledger(self.hub)["moved"]], ["pending"])   # 予定が残る
-        self.assertTrue(first.exists())
-        rc.run(self.hub, 30, dry_run=False, now=later)   # 次の回に、実物に合わせて確定する
-        ledger = rc.load_ledger(self.hub)
-        self.assertEqual([row["state"] for row in ledger["moved"]], ["done"])
         self.assertFalse(first.exists())
+        self.assertEqual(rc.run(self.hub, 30, dry_run=True, now=later)["moved"], 0)
+        rc.run(self.hub, 30, dry_run=False, now=later)   # 次の回に、実物に合わせて確定する
+        self.assertEqual([row["state"] for row in rc.load_ledger(self.hub)["moved"]], ["done"])
+        self.assertEqual(rc.orphans(self.hub, rc.load_ledger(self.hub)), [])
         self.assertEqual(rc.restore(self.hub), (1, []))
+        self.assertIn("親の投稿", first.read_text(encoding="utf-8"))
+
+    def test_append_while_moving_goes_back(self):
+        first = self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive()
+        later = self.confirm_then_later()
+        rename = os.rename
+
+        def append_after(source, target):
+            rename(source, target)
+            with open(target, "ab") as handle:   # 書き込み中のツールが、移した直後に書き足した
+                handle.write("\r\n追記\r\n".encode("utf-8"))
+        with mock.patch("raw_cleanup.os.rename", side_effect=append_after):
+            result = rc.run(self.hub, 30, dry_run=False, now=later)
+        self.assertEqual(result["moved"], 0)
+        self.assertIn("追記", first.read_text(encoding="utf-8"))   # 追記も失わずに元へ戻す
+        self.assertEqual(rc.load_ledger(self.hub)["moved"], [])
+
+    def test_linked_month_folder_is_refused(self):
+        first = self.put("2026-11-05.md", DAY1)
+        self.intake_and_archive()
+        later = self.confirm_then_later()
+        outside = self.base / "outside"
+        outside.mkdir()
+        (self.hub / rc.OLD).mkdir(parents=True, exist_ok=True)
+        (self.hub / rc.OLD / later.strftime("%Y-%m")).symlink_to(outside, target_is_directory=True)
+        result = rc.run(self.hub, 30, dry_run=False, now=later)
+        self.assertEqual(result["moved"], 0)
         self.assertTrue(first.exists())
+        self.assertEqual(list(outside.rglob("*")), [])
+        self.assertTrue(any("リンク" in line for line in result["problems"]))
 
     def test_orphans_and_changed_backup_are_reported(self):
         first = self.put("2026-11-05.md", DAY1)
