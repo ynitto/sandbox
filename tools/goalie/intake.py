@@ -264,7 +264,7 @@ def scan(root: Path) -> list[dict]:
             "assignee": meta.get("assignee", ""), "due_at": meta.get("due_at", ""),
             "updated_at": meta.get("updated_at", ""), "url": meta.get("url", ""),
             "needs_reply": meta.get("needs_reply", "").strip().lower() in TRUE,
-            "thread_id": meta.get("thread_id", ""),
+            "thread_id": meta.get("thread_id", ""), "thread_rule": meta.get("thread_rule", ""),
             "path": str(path), "content_hash": content_hash,
         }
         try:

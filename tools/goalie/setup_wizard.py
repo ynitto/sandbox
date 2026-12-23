@@ -254,11 +254,29 @@ def copy_missing(source: Path, destination: Path) -> bool:
 # The previous shipped persona reader batch-applies pending observations. The
 # hub worker needs the new read-only option. Update only the known unchanged
 # release; preserve customised or older installations and report the difference.
-PERSONA_LEGACY_READER = "aa2c13e0c48b4848f482b51e9548ae3fbe8b4d2683e994735e06006a27b64357"
-WIKI_LEGACY_READER = "a733329208b6f2552d243c0fa771f692ffef76277155644d381838dc9620217f"
+# 安全な検索に対応する前の、リポジトリで配った版（改行を LF にした SHA-256）。どれかと同じなら手を加えていないので更新する。
+# 1 つだけ覚えていると、それより古い版を入れたままの PC では「要確認」で止まり、Copilot が新しい引数で失敗する。
+PERSONA_LEGACY_READER = (
+    "aa2c13e0c48b4848f482b51e9548ae3fbe8b4d2683e994735e06006a27b64357",
+    "e5a510a7d58aaab7a7afc6b0e079415e0d185fa9287016ddb6a81c4c08403844",
+)
+WIKI_LEGACY_READER = (
+    "a733329208b6f2552d243c0fa771f692ffef76277155644d381838dc9620217f",
+    "b501db0a8e3a131b4c0b2d35a7574be8f68eb0b5d2574830b4bf51c20e0f6d2b",
+    "351d44775627433e1829bfb596313ace2f13e93a0910e3b2a1e94dcc551c8078",
+    "6c6c0be903053481ccf2aac9db50617cab4456ea0adb6f974d13769ddfc5d3e6",
+    "846722799a70657ccfbd0d57dbdbfb76afaef1692c875517330b886c230b4d66",
+    "2f4ec6cd8bbc2966dc8c980b7188050369cb25a18227828b06e5ec9df00ce01a",
+    "25e8f8a12fe7294cf4acd3b8eb84683bce8cefc3b6e22107acc7b067c3c7127c",
+    "2eb8942f7cfe023d6725bc65432d8bba51986cf5c1e10d0fbbddf3ce3876ffb6",
+    "19ede825777b73f52436cebe6a5cd10c1413ef8071504206ebe1af8dc5225d0e",
+    "bfbdc7c6921c7c73d7b065fd6b382452b163ce6019d3006299f19e75512184f6",
+    "6caf868f7ca399a5b4a40676e75306fe062609f4b5349ecd50beda33337d516f",
+    "a0c94bc38e77eae432fb49fc345b8fdc419cab074fd7dd80a6923e8c2abf4bd7",
+)
 
 
-def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: bytes, legacy_digest: str) -> str:
+def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: bytes, legacy_digest) -> str:
     if not source.is_file() or flag not in source.read_bytes():
         return "済"
     if destination.is_symlink():
@@ -269,7 +287,7 @@ def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: by
     if flag in content:
         return "済"
     digest = hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
-    if digest != legacy_digest:
+    if digest not in ((legacy_digest,) if isinstance(legacy_digest, str) else tuple(legacy_digest)):
         return "要確認"
     if preview:
         return "未設定"
