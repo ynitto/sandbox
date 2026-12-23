@@ -22,7 +22,7 @@ import stages
 import today_candidates as candidates
 from today_state import CancelledApprovalError, TodayState
 from today_common import MAX_BYTES, FRESH, bounded_text, fresh_timestamp, reject_link, utcnow
-from today_view import NOTE, SECTION, END_SECTION, MARKER, source_url
+from today_view import NOTE, SECTION, END_SECTION, MARKER, OFFER_LIMIT, source_url
 import today_view
 
 MAX_LIVE = 80
@@ -176,6 +176,12 @@ class Pilot:
     def prepare(self):
         return self._prepare()
 
+    def _offer_limit(self):
+        limit = self.cfg.get("max_unacted_offers", OFFER_LIMIT)
+        if type(limit) is not int or not 0 <= limit <= MAX_LIVE:
+            raise ValueError(f"max_unacted_offers must be between 0 and {MAX_LIVE}")
+        return limit
+
     def _prepare(self):
         if self.cfg.get("prepare_candidates") is not True:
             return {"state": "candidate_preparation_off"}
@@ -199,6 +205,11 @@ class Pilot:
         cap = self.cfg.get("max_batches_per_day", 8)
         if type(cap) is not int or not 1 <= cap <= 48:
             raise ValueError("max_batches_per_day must be between 1 and 48")
+        limit = self._offer_limit()
+        if limit and cat["rows"]:
+            offers, *_ = self._review_rows(cat, self._current())
+            if len(offers) >= limit:
+                return {"state": "offer_backlog", "offers": len(offers), "limit": limit}
         if count >= cap:
             return {"state": "budget_limit"}
         allowed = self.cfg.get("sources", [])
@@ -718,6 +729,17 @@ class Pilot:
                 del entries[job_id]
             write_json(self.dispatch, ledger)
         return report
+
+    def _review_rows(self, cat, now):
+        state = self.state()
+        evidence = self._read_evidence()
+        dismissed = state.dismissed()
+        rows = [r for r in cat["rows"].values() if (r["candidate_id"], r["version"]) not in dismissed]
+        verified = [r for r in rows if self._refresh(state, r, now, evidence)]
+        snapshot = state.jobs()
+        jobs = {(j.candidate_id, j.version): j.status for j in snapshot}
+        offers = [r for r in verified if (r["candidate_id"], r["version"]) not in jobs]
+        return offers, rows, verified, snapshot, jobs
 
     @locked
     def render(self):

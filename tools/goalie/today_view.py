@@ -65,14 +65,9 @@ def render(service, requests=None):
     cat = service._catalog()
     state = service.state()
     now, evidence = service._current(), service._read_evidence()
-    dismissed = state.dismissed()
-    rows = [r for r in cat["rows"].values() if (r["candidate_id"], r["version"]) not in dismissed]
-    verified = [r for r in rows if service._refresh(state, r, now, evidence)]
-    snapshot = state.jobs()
+    offers, rows, verified, snapshot, jobs = service._review_rows(cat, now)
     visible_by_id = {r["candidate_id"]: r for r in rows}
     active = [j for j in snapshot if j.status in ("queued", "running")]
-    jobs = {(j.candidate_id, j.version): j.status for j in snapshot}
-    offers = [r for r in verified if (r["candidate_id"], r["version"]) not in jobs]
     live = {(r["candidate_id"], r["version"], r["kind"], r["prompt"]) for r in verified}
     results = [j for j in snapshot if j.status == "published" and j.result
                and (j.candidate_id, j.version, j.kind, j.prompt) in live]
@@ -98,6 +93,9 @@ def render(service, requests=None):
         text = head + ["---"] + text
     if len(offers) > OFFER_LIMIT:
         text += ["", f"ほか {len(offers)-OFFER_LIMIT} 件（CLIの一覧を参照）"]
+    limit = service._offer_limit()
+    if limit and len(offers) >= limit:
+        text += ["", "未対応が上限のため新規候補の生成は停止中"]
     if inactive > ready:
         text += ["", f"前提変更・対応済み・未確認で保留: {inactive-ready} 件"]
     if running:

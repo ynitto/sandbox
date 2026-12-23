@@ -262,6 +262,43 @@ class TodayPilot(unittest.TestCase):
         self.assertIn("````text\n" + result, self.p.render())
         self.assertNotIn("untrusted", stale.render())
 
+    def test_offer_backlog_preserves_budget_until_dismissed(self):
+        self.p.cfg["max_unacted_offers"] = 1
+        row = self.candidate()
+        self.proof(row)
+        self.post(ref="next")
+        count = self.p._catalog()["count"]
+        self.assertEqual(self.p.prepare(), {"state": "offer_backlog", "offers": 1, "limit": 1})
+        self.assertFalse(self.p.pending.exists())
+        self.assertEqual(self.p._catalog()["count"], count)
+        self.assertIn("未対応が上限のため新規候補の生成は停止中", self.p.render())
+        self.p.dismiss(row["candidate_id"], row["version"])
+        self.assertNotIn("生成は停止中", self.p.render())
+        self.assertEqual(self.p.prepare()["state"], "prepared")
+
+    def test_offer_limit_default_and_unverified_candidates_do_not_count(self):
+        self.assertNotIn("max_unacted_offers", self.p.cfg)
+        self.assertEqual(self.p._offer_limit(), tp.OFFER_LIMIT)
+        self.p.cfg["max_unacted_offers"] = tp.MAX_LIVE
+        self.assertEqual(self.p._offer_limit(), tp.MAX_LIVE)
+        self.p.cfg["max_unacted_offers"] = 1
+        self.candidate()  # 根拠未確認なので未対応に数えない
+        self.post(ref="next")
+        self.assertEqual(self.p.prepare()["state"], "prepared")
+
+    def test_zero_disables_offer_limit(self):
+        self.p.cfg["max_unacted_offers"] = 0
+        self.proof(self.candidate())
+        self.post(ref="next")
+        self.assertNotIn("生成は停止中", self.p.render())
+        self.assertEqual(self.p.prepare()["state"], "prepared")
+
+    def test_invalid_offer_limit(self):
+        for limit in (-1, tp.MAX_LIVE + 1, True, False, 1.0, "5"):
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "max_unacted_offers"):
+                self.p.cfg["max_unacted_offers"] = limit
+                self.p.prepare()
+
     def test_cycle10_review_retires_changed_batch_without_refunding_cap(self):
         self.post()
         self.p.cfg["max_batches_per_day"] = 2

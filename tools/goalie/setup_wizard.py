@@ -453,6 +453,7 @@ INTAKE_SOURCES = ("teams", "mail")
 TODAY_DEFAULTS = {
     "enabled": True, "private_hub": True, "sources": list(INTAKE_SOURCES), "link_hosts": [],
     "prepare_candidates": True, "write_vault": True, "ui_approve": True, "copilot_dispatch": False,
+    "max_unacted_offers": 5,
 }
 
 

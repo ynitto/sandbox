@@ -315,6 +315,7 @@ class SetupWizardTests(unittest.TestCase):
         output = self.invoke("--yes")
         path, today = self.today_config()
         self.assertEqual(today, {
+            "max_unacted_offers": 5,
             "enabled": True, "private_hub": True, "sources": ["teams", "mail"], "link_hosts": [],
             "prepare_candidates": True, "write_vault": True, "ui_approve": True, "copilot_dispatch": False})
         self.assertIn("「今日」を使います", output)
@@ -369,14 +370,15 @@ class SetupWizardTests(unittest.TestCase):
         path, today = self.today_config()
         config = json.loads(path.read_text(encoding="utf-8"))
         config["custom"] = 1
-        config["today_pilot"]["link_hosts"] = ["teams.example"]
+        edits = {"link_hosts": ["teams.example"], "max_unacted_offers": 0}
+        config["today_pilot"].update(edits)
         path.write_text(json.dumps(config), encoding="utf-8")
         for choice, enabled in (("off", False), ("on", True)):
             with self.subTest(choice=choice):
                 self.invoke("--yes", "--today", choice)
                 saved = json.loads(path.read_text(encoding="utf-8"))
                 self.assertEqual(saved["custom"], 1)
-                self.assertEqual(saved["today_pilot"], {**today, "link_hosts": ["teams.example"], "enabled": enabled})
+                self.assertEqual(saved["today_pilot"], {**today, **edits, "enabled": enabled})
 
     def test_confirm_screen_asks_today_pilot(self):
         hook = self.hub / ".github/hooks/goalie.json"
