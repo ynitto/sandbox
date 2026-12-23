@@ -343,7 +343,7 @@
         <mxCell id="b26" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;別セッションで作業&lt;br&gt;（ハブ／各フォルダ）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-C">
           <mxGeometry x="60" y="1893" width="260" height="162" as="geometry" />
         </mxCell>
-        <mxCell id="b27" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;finish（報告を記録）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+        <mxCell id="b27" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;report（目印で種類を決め&lt;br&gt;報告を記録・受領）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="1983" width="290" height="162" as="geometry" />
         </mxCell>
         <mxCell id="b28" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;results/ に報告" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
@@ -514,7 +514,7 @@
         <mxCell id="b83" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;ハブのフォルダで&lt;br&gt;提案を下書き（実行しない）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=6;" vertex="1" parent="lane-C">
           <mxGeometry x="60" y="5931" width="260" height="162" as="geometry" />
         </mxCell>
-        <mxCell id="b84" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;finish（報告を記録）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+        <mxCell id="b84" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;report（報告を記録・受領）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="6021" width="290" height="162" as="geometry" />
         </mxCell>
         <mxCell id="b85" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;results/ に報告" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
@@ -976,7 +976,7 @@
             <mxPoint x="2065" y="1889" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e20" value="呼ぶ: job finish で報告" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b27" source="b26">
+        <mxCell id="e20" value="呼ぶ: job report で報告&lt;br&gt;（出力にある目印のまま）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b27" source="b26">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="2430" y="2159" as="sourcePoint" />
             <mxPoint x="1575" y="2159" as="targetPoint" />
@@ -1234,7 +1234,7 @@
             <mxPoint x="2065" y="5927" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e63" value="呼ぶ: job finish（提案JSON）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b84" source="b83">
+        <mxCell id="e63" value="呼ぶ: job report（提案JSON）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b84" source="b83">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="2430" y="6197" as="sourcePoint" />
             <mxPoint x="1575" y="6197" as="targetPoint" />
@@ -1492,7 +1492,7 @@
             <mxPoint x="2065" y="9785" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e106" value="呼ぶ: goalie job next・done" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b144" source="b143">
+        <mxCell id="e106" value="呼ぶ: goalie job next・report" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b144" source="b143">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="2430" y="9875" as="sourcePoint" />
             <mxPoint x="1575" y="9875" as="targetPoint" />
@@ -1576,7 +1576,7 @@
             <mxPoint x="2065" y="11045" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e120" value="呼ぶ: goalie job next・done" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b166" source="b165">
+        <mxCell id="e120" value="呼ぶ: goalie job next・report" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.5;exitDx=0;exitDy=0;" edge="1" parent="1" target="b166" source="b165">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="2430" y="11135" as="sourcePoint" />
             <mxPoint x="1575" y="11135" as="targetPoint" />

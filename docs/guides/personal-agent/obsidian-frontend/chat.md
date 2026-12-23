@@ -119,7 +119,7 @@ sequenceDiagram
     G->>OB: status 送信待ち・progress「受け付けた」
     S->>Q: 拾う（通常: CRON / 高速: goalie が起動）
     G->>OB: status 実行中・progress「作業を始めた」
-    S->>Q: job finish（返信の本文を報告に）
+    S->>Q: job report（返信の本文を報告に）
     G->>OB: 返信ブロックを末尾に追記・status 完了・replied_at
     G->>T: 通知（任意。obsidian:// リンク付き）
 ```
@@ -127,7 +127,7 @@ sequenceDiagram
 1. **検知**: change-watch が `agent/threads/` を folder ソース（`hash: true`、`settle_sec`）として見張り、goalie に渡す。change-watch を置かない構成では、goalie が毎分更新時刻で絞って走査する（本体 §5.2 の 1 と同じ）。
 2. **ジョブ化**: goalie が [§2.3](#23-新しい発言の特定二重処理の防止) で今回の発言を特定し、受け箱に job を出す（依頼ノートの提出と同じ `goalie job run` 相当）。job の本文は、スレッドの**写し**（送った時点の全文を受け箱に固めたファイル）と、今回の発言の番号、ツール指示（あれば）である。
 3. **実行**: 通常レーンは Copilot アプリの自動実行（CRON）が拾い、振り先のフォルダセッションが写しを読んで返信を作る。返信は `job finish --report-file` の報告として返す。
-4. **追記**: goalie が `job finish` の結果を読み、スレッドノートの末尾に返信ブロックを追記し、`status: 完了`、`turn`、`replied_at`、`updated_at` を書く。書き込みは本体 §4.1 の楽観的な書き込みに従う（人が次の発言を書いている途中なら、その回は書かずに次の分に回す）。
+4. **追記**: goalie が 終わりの `job report` の結果を読み、スレッドノートの末尾に返信ブロックを追記し、`status: 完了`、`turn`、`replied_at`、`updated_at` を書く。書き込みは本体 §4.1 の楽観的な書き込みに従う（人が次の発言を書いている途中なら、その回は書かずに次の分に回す）。
 5. **通知**: 設定で有効なら、同期 outbox に通知 JSON を出し、Power Automate が Teams に送る。JSON には本体 §7.4 と同じ `note`（`obsidian://open?vault=…&file=agent/threads/…`）を入れる。
 
 **フォルダセッションは Vault に直接書かない。** 書くのは goalie だけにする。理由は 3 つある。
@@ -144,7 +144,7 @@ sequenceDiagram
 |---|---|---|
 | `下書き` | 未送信の発言がある、または送ったことがない | `submit` にチェック |
 | `送信待ち` | goalie が受け付け、受け箱に入れた | セッションが拾う |
-| `実行中` | セッションが作業している | `job finish` |
+| `実行中` | セッションが作業している | 終わりの `job report` |
 | `確認待ち` | goalie が実行前に人の確認を要する（存在しないツールの指示、承認が要る操作など。[tool-directives.md](tool-directives.md)） | 人が確認事項に答える発言を送る |
 | `完了` | 返信を追記した | 次の発言を送る |
 | `失敗` | 実行が失敗した（返信ブロックに理由を書く） | 次の発言を送る（やり直しを頼む） |

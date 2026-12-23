@@ -89,7 +89,7 @@ class DispatchTest(Base):
                     "重複を検索",
                     "1 件につき 1 つのスキル",
                     "記録なし",
-                    f'{completion} --dir "{self.hub}" --id {job_id}',
+                    f'report --dir "{self.hub}" --ticket t',
                 ):
                     self.assertIn(expected, instructions)
 
@@ -152,8 +152,8 @@ class DispatchTest(Base):
         self.assertIn(f"依頼 {a1} は、このセッションでは実行しません", text)
         self.assertIn(f"ローカルの {self.a.name} フォルダ", text)
         self.assertIn("README の誤字を直して MR を出して", text)
-        self.assertIn(f"finish --dir \"{self.hub}\" --id {a1} --status ok", text)
-        self.assertIn(f"dispatched --dir \"{self.hub}\" --id {a1}", text)
+        self.assertEqual(text.count(f"report --dir \"{self.hub}\" --ticket t"), 2)
+        self.assertNotIn(" dispatched --dir", text)
         self.assertNotIn("<!-- copilot-app-job", text)
 
         # 渡せたら、待たずに次へ。同じ振り先の a2 は飛ばして b1
@@ -272,10 +272,10 @@ class DispatchTest(Base):
         dispatch, worker = text.split("--- 渡す依頼 ---\n", 1)
         self.assertIn(f"依頼 {plain} は、このセッションでは実行しません。ローカルフォルダ {self.hub}", dispatch)
         self.assertIn("別のエージェントセッション", dispatch)
-        self.assertIn("dispatched --dir", dispatch)
+        self.assertIn("report --dir", dispatch)
         self.assertNotIn("persona-use", dispatch)
         self.assertIn("persona-use", worker)
-        self.assertIn("finish --dir", worker)
+        self.assertIn("report --dir", worker)
         self.assertNotIn(a1, text)
         self.assertIn(a1, self.handed(plain))
         self.assertEqual(self.handed(a1), "なし\n")
@@ -358,7 +358,7 @@ class DispatchTest(Base):
     def test_hub_worker_report_preserves_structured_answer(self):
         ident = self.submit_plain("JSON を最後の行に書く")
         text = self.next()
-        self.assertIn("--report-file", text)
+        self.assertIn("1 行目: OK か FAILED", text)
         self.handed(ident)
         self.assertEqual(call("start", "--dir", str(self.hub), "--id", ident)[:2],
                          (0, f"WORKER_STARTED {ident}\n"))
@@ -426,7 +426,7 @@ class AutoRouteTest(Base):
         text = self.next()
         self.assertIn(f"依頼 {j} の振り先を、下の候補から 1 つ選びます", text)
         self.assertIn("- b: 手順書とマニュアル", text)
-        self.assertIn(f"route --dir \"{self.hub}\" --id {j}", text)
+        self.assertIn(f"report --dir \"{self.hub}\" --ticket t", text)
         self.assertIn("どれにも合わなければ a にします", text)
         self.assertNotIn("group/docs", text)          # 選んだあとに足す文は、選ぶ前には見せない
         for skill in ("persona-use", "ltm-use", "wiki-use"):
@@ -521,7 +521,7 @@ class HubRoutingTest(Base):
         self.assertNotIn("statemachine-use", choosing)
         self.assertNotIn("ローカルに結果を書く", choosing)
         self.assertIn(request, choosing)
-        self.assertIn("--reject", choosing)
+        self.assertIn("振らないときは「なし」", choosing)
 
         # 依頼本文では振り先を変えられない。ハブが route で登録名を選んでから渡る。
         self.assertEqual(call("route", "--dir", str(self.hub), "--id", job_id, "--to", "unknown")[0],
@@ -544,7 +544,7 @@ class HubRoutingTest(Base):
         self.assertEqual(code, 0, err)
         choosing = self.next()
         self.assertNotIn("- other:", choosing)
-        self.assertIn("--reject", choosing)
+        self.assertIn("振らないときは「なし」", choosing)
         code, output, err = call("route", "--dir", str(self.hub), "--id", out.strip(),
                                  "--reject", "--why", "対象外")
         self.assertEqual(code, 0, err)

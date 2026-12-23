@@ -1051,7 +1051,7 @@ def process(hub, config, base, note, answers, chat):
             elif hint:
                 state["trigger"] = safe(text)[:40]
                 progress += " " + hint
-            guidance = "Vault は編集せず、機密を含めない返信を job finish --report-file で報告。"
+            guidance = "Vault は編集せず、機密を含めない返信を、渡された手順どおりに報告。"
             if not chat:
                 guidance += "確認が必要なら報告の先頭に「確認事項: 質問」を書く。続けて任意で「- 選択肢: ...」を1行1件、最大6件まで書ける。"
             state.update(milestones=0, last_state="", active=True, status="送信待ち" if chat else "受付", engine="Copilot",

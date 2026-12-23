@@ -92,18 +92,27 @@ class WorkspaceHooksTest(unittest.TestCase):
         base = runner.self_command("python", self.ws, None)
         prompt = runner.job_text(box, ident, base, 0, 0, "python")
         dispatch, worker = prompt.split("--- 渡す依頼 ---\n", 1)
-        ack = next(line.strip() for line in dispatch.splitlines() if " dispatched --dir " in line)
-        done = next(line.strip() for line in worker.splitlines() if " finish --dir " in line)
+        ack = next(line.strip() for line in dispatch.splitlines() if " report --dir " in line)
+        done = next(line.strip() for line in worker.splitlines() if " report --dir " in line)
         start = next(line.strip() for line in worker.splitlines() if " start --dir " in line)
         self.assertIsNone(self.hook("shell", start))
         self.assertIsNone(self.hook("shell", ack))
         self.assertIsNone(self.hook("shell", done))
         self.assertIsNotNone(self.hook("shell", done + " && git push"))
+        self.assertIsNotNone(self.hook("shell", ack.replace("--ticket t", "--ticket x")))
         token = ack.split("--token ")[1].split()[0]
-        self.assertEqual(runner.main(["dispatched", "--dir", str(self.ws), "--id", ident, "--token", token]), 0)
+        ticket = ack.split("--ticket ")[1].split()[0]
+        finish_ticket = done.split("--ticket ")[1].split()[0]
+        self.assertEqual(runner.main(["report", "--dir", str(self.ws), "--ticket", ticket, "--token", token]), 0)
         self.assertEqual(runner.main(["start", "--dir", str(self.ws), "--id", ident, "--token", token]), 0)
         self.assertIsNone(self.hook("shell", done))
-        self.assertTrue(runner.finish(box, ident, "ok", "result", state="dispatched", token=token))
+        answer = box / "tmp" / f"{ident}.{finish_ticket}.md"
+        self.assertIsNone(self.hook("edit", answer))
+        self.assertIsNotNone(self.hook("edit", box / "tmp" / f"{ident}.t0000000000000000.md"))
+        answer.write_text("OK\nresult\n", encoding="utf-8")
+        self.assertEqual(runner.main(["report", "--dir", str(self.ws), "--ticket", finish_ticket, "--token", token]), 0)
+        self.assertEqual(runner.parse_result((box / "results" / f"{ident}.md").read_text(encoding="utf-8"))[0], "ok")
+        self.assertIsNotNone(self.hook("edit", answer))   # 受領の後は書けない
 
     def test_persona_read_only_keeps_pending_observation_files(self):
         repo = Path(__file__).resolve().parents[3]

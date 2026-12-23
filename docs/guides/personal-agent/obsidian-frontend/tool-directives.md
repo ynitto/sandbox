@@ -117,7 +117,7 @@ goalie は受け付けた指示を job の項目 `tool_directives` にする。
 | ID | 止めるもの | 通す条件 | 範囲 |
 |---|---|---|---|
 | T1 | 必須の指示ツールを一度も使わないうちの、最初の書き込み系ツール | 指示ツールの使用を観測した、または `ack tool-unusable` がある | job に必須の指示がある |
-| T2 | `goalie job finish` / `job done` で `--status ok` | 必須の指示ごとに証拠がある（[§3.3](#33-証拠)）。報告の `ツール:` 行が観測と合う | 同上 |
+| T2 | 終わりの `goalie job report`（1 行目 `OK`）、旧の `job finish` / `job done` の `--status ok` | 必須の指示ごとに証拠がある（[§3.3](#33-証拠)）。報告の `ツール:` 行が観測と合う | 同上 |
 
 - **使用の観測**は、目録の各項目の `detect`（コマンドの正規表現）を postToolUse に届いたコマンドと照らして行う（hookpack 設計 §5.2 の「検索の観測」と同じ仕組み）。マシンは既存の `next_state.py` の追跡を使う。
 - `ack tool-unusable --reason "…"` は**通すための ack ではない**。理由を残したうえで、finish は `--status failed` でしか通さない。人が「使って」と言ったものを、モデルの判断で省けないようにするため（`prefer:` の指示は `ack tool-skip` で省ける）。
@@ -129,7 +129,7 @@ goalie は受け付けた指示を job の項目 `tool_directives` にする。
 |---|---|---|
 | コマンド | 正規化したコマンド（秘密情報を伏せる）、終了コード、開始・終了時刻、出力の先頭と末尾（合わせて 4KB まで） | 作法フックの台帳（postToolUse） |
 | マシン | マシン名、版、通ったステートの列、終端か | 作法フックの台帳（`next_state.py` の記録） |
-| 生成物 | `job finish --artifact` で宣言したファイルのパスと SHA-256 | goalie（finish のとき） |
+| 生成物 | 終わりの報告の `成果物:` の行（旧の `job finish --artifact`）で宣言したファイルのパスと SHA-256 | goalie（finish のとき） |
 | 差分 | 振り先が Git のフォルダなら、作業前後の `git diff --stat` | goalie（job の開始と finish で取る） |
 
 - 証拠は job ごとにハブの `.copilot-jobs/evidence/<job_id>/` に JSON で残す。goalie が finish のときに作法フックの台帳から写し、生成物と差分を足す。台帳と証拠のフォルダは、フック（G0）と goalie のフックでセッションから書けない。

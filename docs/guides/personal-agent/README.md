@@ -136,7 +136,7 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 - Dagu: `agent-cycle` は `goalie run`、`agent-batch` は `goalie batch` を起動します。
 - `run → work cycle`: 継続する仕事を巡回し、起床条件を満たす仕事や Discovery 評価を `job run` に依頼します。Discovery の候補と採否は提案台帳を介して `proposal` と共有し、採択済みの提案を仕事に登録します（「今日」の単発依頼は `proposal → request → job`）。
 - Teamsの受付: change-watch のブリッジが `goalie job run` で依頼を登録します。
-- Copilot: 定期実行は `job next` / `route` / `dispatched` で受付・振り分けだけを担当します。振り先未指定の依頼もハブを作業先として別のセッションを起動し、ハブの作業先は `job start` で開始を確認し、すべての作業先が `job finish` で結果を返します。いずれも `goalie job` と同じランナーです。
+- Copilot: 定期実行は `job next` と、出力にある `job report` で受付・振り分けだけを担当します。振り先未指定の依頼もハブを作業先として別のセッションを起動し、ハブの作業先は `job start` で開始を確認し、すべての作業先が `job finish` で結果を返します。いずれも `goalie job` と同じランナーです。
 - ウィザード・本人: `goal` と `system` は設定・保守用の入口なので運用時の構成図には箱を設けません。`goal init --workspace` が作る `.goalie/workspace.json`・仕事の台帳と `policy.json` は、`run → work cycle` の巡回、提案同期、`batch → intake harvest` に使われます。ウィザードが生成する `.goalie/config/goalie.json` は `run`・`batch` の設定です。`system hooks` は Copilot の `policy hook` 用の設定を生成し、`system doctor/e2e/drift/backup/restore` は診断・保守に使います。CLI とウィザードは設定・保守のために残し、運用図では省略します。設定と台帳はハブに集約しています。`policy.json` はハブ（または対象の目標）の直下、実行時の設定・状態台帳は `.goalie/` に分けて描いています。
 - Copilot の権限制御・作法: フックを設定した Copilot セッションは開始時・ツール実行前後に同じ `goalie policy hook` を呼びます。権限判定はツール実行前に行います。対応するワークスペースまたは目標の `policy.json` と実行状態（ワークスペースでは `.copilot-jobs/running/` の依頼も）を読み、拒否時は理由付きの JSON を返します。判定は `hook.jsonl` へ記録します。フック未設定のセッションや目標外ではこの経路で制御しません。
 - スキル: ハブまたは他フォルダで起動した作業先の Copilot セッションが、導入・設定済みのナレッジ系（persona-use / ltm-use / wiki-use）、定型業務（statemachine-use）、業務・補助スキル（gitlab-idd、drawio 等）を依頼に応じて使います。ltm-use / wiki-use は Obsidian backend が設定されていれば llm-wiki を読み書きし、persona-use は別の persona_home を使います。振り先の `steps` 有効時は検索・記録の一部を goalie job がスクリプトで実行します。定期実行セッションはこれらの作業を行いません。担当の継続業務が特定されていないハブ作業先では、開始とセッションの紐付けを確認できた場合に限り、導入済みナレッジの読み取り専用検索を許可します。ナレッジの更新や外部送信、任意のシェル操作はこの許可に含みません。
@@ -249,15 +249,15 @@ Copilot で宛先フォルダを一度プロジェクトとして開く。Git �
 
 起動直後に `job next` を 1 回実行し、`なし` なら即終了する。依頼があれば出力に従って振り先の別セッションを起動する。ハブ自体への依頼も同様であり、定期実行側は依頼を実行せず、ナレッジ系スキル等も使わない。
 
-宛先を自動選択する依頼は `job route` で宛先を決めて待ち行列に戻す。ハブは空いている宛先のフォルダセッションを起動し、`job dispatched` を記録して、完了を待たずに次の宛先へ進む。異なる宛先は並列で動き、同じ宛先の依頼は前の `job finish` が記録されてから順番に進む。ハブの作業セッションは `job start` で開始を確認するため、同じフォルダの定期実行セッションと作法の台帳を取り違えない。Copilot が安定したセッション ID を提供しない場合、必須ツールの作法確認を必要とする依頼は開始できない。
+宛先を自動選択する依頼は、選んだ宛先をファイルに書いて `job report` を呼び、待ち行列に戻す。ハブは空いている宛先のフォルダセッションを起動し、`job report` で引き渡しを記録して、完了を待たずに次の宛先へ進む。異なる宛先は並列で動き、同じ宛先の依頼は前の依頼の終わりが報告されてから順番に進む。`job report` のコマンドは `job next` の出力に、報告の目印と書くファイルを埋めた形で出る。モデルは報告の種類を選ばない。ハブの作業セッションは `job start` で開始を確認するため、同じフォルダの定期実行セッションと作法の台帳を取り違えない。Copilot が安定したセッション ID を提供しない場合、必須ツールの作法確認を必要とする依頼は開始できない。
 
-分単位の指定が通らない場合は、1 時間間隔に戻し、`job prompt` に `--stay 50` を付けてプロンプトを作り直す。起動から 50 分まで、次の依頼の到着や宛先が空くのを待つ設定。期限後も取得できる依頼は続けて処理する。実行できる依頼がなくなり `なし` が出たら終了し、宛先の完了や承認などを待っている依頼は次回に持ち越す。作業を終えた宛先セッションは指示された job ID で報告する。
+分単位の指定が通らない場合は、1 時間間隔に戻し、`job prompt` に `--stay 50` を付けてプロンプトを作り直す。起動から 50 分まで、次の依頼の到着や宛先が空くのを待つ設定。期限後も取得できる依頼は続けて処理する。実行できる依頼がなくなり `なし` が出たら終了し、宛先の完了や承認などを待っている依頼は次回に持ち越す。作業を終えた宛先セッションは、渡された依頼に書かれたファイルに結果を書き（1 行目 `OK` か `FAILED`、2 行目から報告）、書かれたコマンドをそのまま実行する。
 
 ```powershell
-python goalie.py job finish --dir C:/work/hub --id <job_id> --status ok --report-file report.md
+python goalie.py job report --dir C:/work/hub --ticket <目印>
 ```
 
-失敗時は `--status failed` と理由を報告に入れる。結果はハブの `.copilot-jobs/results/<job_id>.md` に残る。フォルダセッションは作業前にナレッジを検索し、再利用できる知見を記録してから finish する。GitLab Issue が必要なら既存の [gitlab-idd Skill](../../../.github/skills/gitlab-idd/SKILL.md) などを使う。本文に `request_id` または `work_id` を記録し、同じ識別子の Issue を検索してあれば更新する。トークンは環境変数や資格情報から取得する。
+同じ目印の送り直しは前の受領を返し、古い目印や違う内容の報告は受け付けない。結果はハブの `.copilot-jobs/results/<job_id>.md` に残る。フォルダセッションは作業前にナレッジを検索し、再利用できる知見を記録してから報告する。GitLab Issue が必要なら既存の [gitlab-idd Skill](../../../.github/skills/gitlab-idd/SKILL.md) などを使う。本文に `request_id` または `work_id` を記録し、同じ識別子の Issue を検索してあれば更新する。トークンは環境変数や資格情報から取得する。
 
 ワークスペースを使う場合は `python goalie.py goal init --dir C:/work/hub --name Muse --workspace` で初期化する。`policy.json` の `actions` と `commands` で許可する操作、承認の要否、タイムアウトを決める。`quiet_hours` と `wake_per_day` は起動頻度、`done_check` は完了検査に使う。`work add` は継続管理する仕事を登録し、`cycle` が評価・巡回する。Teams の提出台帳と結び付いた受け箱の結果は `job export-results` が扱う。
 
@@ -319,7 +319,7 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 ローカルの goalie は採否 JSON の送信者を検証できない。Power Automate のチーム・チャンネル・投稿者の許可リストで応答元を確認し、SharePoint の inbox に書ける主体を制限する。
 
-成果物フォルダ（例 `C:/work/artifacts`）を事前に作成する。フォルダセッションはその配下に資料・レポートを作り、`job finish` にファイルごとに `--artifact "<絶対パス>"` を追加して宣言する。成果物が無い場合は省略する。相対パスも指定できるが、解決の基準はコマンド実行時のカレントフォルダなので、絶対パスを基本とする。
+成果物フォルダ（例 `C:/work/artifacts`）を事前に作成する。フォルダセッションはその配下に資料・レポートを作り、終わりの報告のファイルに 1 件 1 行 `成果物: <絶対パス>` と書いて宣言する。成果物が無い場合は書かない。
 
 Dagu が毎分起動する `goalie job export-results` が、宣言されたファイルを同期 outbox の `<request_id>.artifacts/` 配下にコピーする。コピーがすべて完了してから結果 JSON を書き出す。結果 JSON の `artifacts[].path` は outbox からの相対パスで、Power Automate は各パスから SharePoint ファイルを取得してリンクを Teams の元投稿への返信に付ける。
 
@@ -493,7 +493,7 @@ python -B tools/goalie/goalie.py system status-page --dir "<ハブ>"
 ### 実環境での疎通確認
 
 1. ダミーの依頼 JSON を同期 inbox に 1 件置き、ファイルが落ち着いてから Dagu を 1 回実行する。`submitted.json` とハブの `.copilot-jobs/pending/` を確認する。
-2. Copilot 自動実行を起動して宛先セッションで作業し、`job finish` 後の `.copilot-jobs/results/<job_id>.md` を確認する。
+2. Copilot 自動実行を起動して宛先セッションで作業し、終わりの `job report` の後の `.copilot-jobs/results/<job_id>.md` を確認する。
 3. 次の Dagu 実行または手動の `job export-results` で、stdout の `exported` に依頼 ID が入り、同期 outbox に `<request_id>.result.json` ができることを確認する。再実行時は、不足していた成果物コピーを補修した場合は `exported`、結果 JSON と成果物コピーがすべて揃って一致している場合は `skipped` となる。
 4. 実際の Teams 投稿で往路から通し、SharePoint outbox への同期、元スレッドへの返信、同じ結果での二重返信防止を確認する。
 

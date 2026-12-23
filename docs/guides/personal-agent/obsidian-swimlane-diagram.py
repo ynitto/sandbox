@@ -83,7 +83,7 @@ def CALL():
 def COPILOT(work):
     """Copilot の定期実行が受け箱の依頼を拾い、結果を返す行。次の行に goalie job の箱が続く。"""
     return ("15分間隔\n（CRON）", [B("C", "github copilot", work, kind="autonomous"),
-                                A("C", "G", "call", "呼ぶ: goalie job next・done"),
+                                A("C", "G", "call", "呼ぶ: goalie job next・report"),
                                 B("G", "goalie job", "依頼を取得・結果を記録", span=2)])
 
 
@@ -124,8 +124,8 @@ SCENARIOS = [
               B("H", ".copilot-jobs 受け箱", "dispatched に移す")]),
         ("", [VA("C", "call", "呼ぶ: 別セッション起動")]),
         ("作業中", [B("C", "github copilot", "別セッションで作業\n（ハブ／各フォルダ）", span=2)]),
-        ("", [A("C", "G", "call", "呼ぶ: job finish で報告"),
-              B("G", "goalie job", "finish（報告を記録）", span=2)]),
+        ("", [A("C", "G", "call", "呼ぶ: job report で報告\n（出力にある目印のまま）"),
+              B("G", "goalie job", "report（目印で種類を決め\n報告を記録・受領）", span=2)]),
         ("", [A("G", "H", "file", "ファイル: 報告を記録"), B("H", ".copilot-jobs 受け箱", "results/ に報告", span=3)]),
         ("数分〜\n数十分後", [DAGU(), CALL(), B("G", "vault 段 import", "返信・結果の転記", span=3)]),
         ("", [A("H", "G", "file", "ファイル: 報告を読む")]),
@@ -196,8 +196,8 @@ SCENARIOS = [
               B("H", ".copilot-jobs 受け箱", "dispatched に移す")]),
         ("", [VA("C", "call", "同じセッションで続ける")]),
         ("作業中", [B("C", "github copilot", "ハブのフォルダで\n提案を下書き（実行しない）", span=2)]),
-        ("", [A("C", "G", "call", "呼ぶ: job finish（提案JSON）"),
-              B("G", "goalie job", "finish（報告を記録）", span=2)]),
+        ("", [A("C", "G", "call", "呼ぶ: job report（提案JSON）"),
+              B("G", "goalie job", "report（報告を記録・受領）", span=2)]),
         ("", [A("G", "H", "file", "ファイル: 報告を記録"), B("H", ".copilot-jobs 受け箱", "results/ に報告", span=3)]),
         ("次の毎分", [DAGU(), CALL(), B("G", "vault 段 import", "提案JSONを検証\n元が同じ版なら提案キューへ", span=4)]),
         ("", [A("H", "G", "file", "ファイル: 報告を読む")]),

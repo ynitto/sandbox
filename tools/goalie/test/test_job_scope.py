@@ -131,7 +131,7 @@ class JobScopeTest(unittest.TestCase):
         handoff = self.cli("route", "--id", job_id, "--to", "target", "--token", token)
         finish_token = self.token_in(handoff)
         self.assertNotEqual(token, finish_token)
-        self.assertIn(f'--note "<成果物の場所や短い結果>" --token {finish_token}', handoff)
+        self.assertRegex(handoff, rf"report --dir \S+ --ticket t[0-9a-f]{{16}} --token {finish_token}\n")
         scope = job.job_meta(self.box, "running", job_id)["scope"]
         self.assertEqual(scope["actions"], ["finish"])
         self.assertEqual(scope["target"], str(target.resolve()))
@@ -147,21 +147,21 @@ class JobScopeTest(unittest.TestCase):
         self.cli("target", "add", "--name", "target", "--to", str(target))
         job_id = job.submit(self.box, "依頼本文", to=str(target), scoped=True)
         handoff = self.cli("next")
-        commands = [line.strip() for line in handoff.splitlines() if " dispatched --dir " in line]
-        self.assertEqual(len(commands), 2)
+        commands = [line.strip() for line in handoff.split("--- 渡す依頼 ---")[0].splitlines() if " report --dir " in line]
+        self.assertEqual(len(commands), 1)
         token = self.token_in(commands[0])
-        self.assertNotIn("--failed", commands[0])
-        self.assertEqual(commands[1], commands[0] + ' --failed "理由"')
+        ticket = re.search(r"--ticket (t[0-9a-f]{16})", commands[0])[1]
         running = self.box / "running" / f"{job_id}.md"
         dispatched = self.box / "dispatched" / running.name
         original = running.read_bytes()
         for token_args in (("--token", "wrong"), ()):
             with self.subTest(token_args=token_args):
                 self.cli("dispatched", "--id", job_id, *token_args, code=job.EXIT_USAGE)
+                self.cli("report", "--ticket", ticket, *token_args, code=job.EXIT_USAGE)
                 self.assertEqual(running.read_bytes(), original)
                 self.assertFalse(dispatched.exists())
                 self.assertFalse((self.box / "results" / running.name).exists())
-        self.cli("dispatched", "--id", job_id, "--token", token)
+        self.cli("report", "--ticket", ticket, "--token", token)
         self.assertFalse(running.exists())
         self.assertEqual(dispatched.read_bytes(), original)
 

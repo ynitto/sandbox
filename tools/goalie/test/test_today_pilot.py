@@ -657,10 +657,11 @@ class TodayPilot(unittest.TestCase):
         self.assertTrue(runner.prepare_engine(box, box_id))
         with patch.object(runner.time, "time", return_value=NOW.timestamp()):
             handoff = runner.job_text(box, box_id, runner.self_command("python", self.hub, None), 0, 0, "python")
-        self.assertIn("dispatched --dir", handoff)
-        self.assertIn("finish --dir", handoff)
+        self.assertEqual(handoff.count("report --dir"), 2)
         self.assertIn(row["prompt"], handoff)
-        self.assertEqual(runner.main(["dispatched", "--dir", str(self.hub), "--id", box_id]), 0)
+        ticket = handoff.split("--ticket ", 1)[1].split()[0]
+        with patch.object(runner.time, "time", return_value=NOW.timestamp()):
+            self.assertEqual(runner.main(["report", "--dir", str(self.hub), "--ticket", ticket]), 0)
         with patch.object(runner.time, "time", return_value=NOW.timestamp()):
             self.assertEqual(runner.main(["start", "--dir", str(self.hub), "--id", box_id]), 0)
         stale = NOW.timestamp() - runner.JOB_STALE - 10

@@ -131,6 +131,26 @@ class UnifiedHooks(unittest.TestCase):
         self.assertTrue(ledger["tool_evidence"][0]["ok"])
         self.assertIsNotNone(discipline.g0(self.state, self.ws, "bash", {"command": "rm -rf discipline/bindings"}))
 
+    def test_finish_report_is_checked_like_finish_and_other_reports_are_not(self):
+        import report_ticket
+
+        finish = report_ticket.issue(self.box, self.job, "finish", body="body")
+        dispatch = report_ticket.issue(self.box, self.job, "dispatch", body="body")
+        report_ticket.answer_file(self.box, self.job, finish).parent.mkdir(parents=True, exist_ok=True)
+
+        def pre(ticket):
+            command = f'"{sys.executable}" "{Path(runner.__file__)}" report --dir "{self.ws}" --ticket {ticket}'
+            return discipline.run_hook("pre", "copilot", self.state, self.payload(toolName="bash", toolArgs={"command": command}))
+
+        report_ticket.answer_file(self.box, self.job, finish).write_text("OK\n直しました\n", encoding="utf-8")
+        denied = pre(finish)
+        self.assertIn("deny", denied)
+        self.assertIn("E1", denied)
+        self.assertFalse(pre(dispatch))
+        # 失敗の報告は成功の確認をしない（ナレッジ行の欠けだけで止めない）。
+        report_ticket.answer_file(self.box, self.job, finish).write_text("FAILED\nできなかった\nナレッジ: 記録なし\n", encoding="utf-8")
+        self.assertNotIn("T2", pre(finish) or "")
+
     def test_ack_allowlist_requires_exact_cli_and_no_chaining(self):
         cmd = f'"{sys.executable}" "{Path(goalie.__file__)}" policy ack record-none --reason "新しい知見がないため記録なし"'
         self.assertTrue(goalie.policy_ack_command(cmd, self.ws))
