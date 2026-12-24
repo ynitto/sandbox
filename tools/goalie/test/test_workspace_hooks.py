@@ -114,6 +114,26 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertEqual(runner.parse_result((box / "results" / f"{ident}.md").read_text(encoding="utf-8"))[0], "ok")
         self.assertIsNotNone(self.hook("edit", answer))   # 受領の後は書けない
 
+    def test_hub_worker_can_read_the_rest_of_a_long_request(self):
+        box = self.ws / goalie.JOB_BOX
+        body = "\n".join(f"{i:04d} " + "あ" * 95 for i in range(80))
+        ident = runner.submit(box, body)
+        self.assertEqual(runner.claim_next(box), ident)
+        base = runner.self_command("python", self.ws, None)
+        worker = runner.job_text(box, ident, base, 0, 0, "python").split("--- 渡す依頼 ---\n", 1)[1]
+        part = next(line.strip() for line in worker.splitlines() if " step --dir " in line)
+        self.assertTrue(part.endswith(f"--id {ident} --part 2"), part)
+        self.assertNotIn("0079 ", worker)
+        self.assertIsNone(self.hook("shell", part))   # 振ったと記録される前に読み始めてもよい
+        self.assertEqual(runner.main(["dispatched", "--dir", str(self.ws), "--id", ident]), 0)
+        self.assertIsNone(self.hook("shell", part))
+        self.assertIsNotNone(self.hook("shell", part + " --at 1"))
+        self.assertIsNotNone(self.hook("shell", part.replace("--part 2", "--part x")))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(runner.main(["step", "--dir", str(self.ws), "--id", ident, "--part", "2"]), 0)
+        self.assertIn("0079 ", out.getvalue())
+
     def test_persona_read_only_keeps_pending_observation_files(self):
         repo = Path(__file__).resolve().parents[3]
         home = self.ws.parent / ".copilot"

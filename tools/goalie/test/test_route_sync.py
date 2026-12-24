@@ -94,6 +94,9 @@ class RouteSyncTest(unittest.TestCase):
         job = runner.submit(self.box, "依頼の本文")
         (self.box / "pending" / f"{job}.md").rename(self.box / "running" / f"{job}.md")
         direct = runner.job_text(self.box, job, "goalie.py job <CMD>", 0, 0, "python")
+        data = json.loads(self.targets.read_text(encoding="utf-8"))
+        data["targets"]["docs"]["steps"] = False   # 1 手ずつ渡す形では 2 手目に載せる（test_job_step）
+        self.targets.write_text(json.dumps(data), encoding="utf-8")
         dispatch = runner.dispatch_text(self.box, job, "goalie.py job <CMD>", "", str(docs), 0, 0, "python", 0)
         for prompt in (direct, dispatch):
             for expected in (str(self.index), str(self.targets), "auto_routing.statemachines",

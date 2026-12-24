@@ -122,6 +122,9 @@ class JobScopeTest(unittest.TestCase):
         target = self.work / "target"
         target.mkdir()
         self.cli("target", "add", "--name", "target", "--to", str(target))
+        data = json.loads((self.box / job.TARGETS).read_text(encoding="utf-8"))
+        data["targets"]["target"]["steps"] = False   # 1 通で渡す形の完了トークン（1 手ずつは test_job_step）
+        (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
         choices = {"default": "target", "choices": {"target": {"dir": str(target)}}}
         job_id, token = self.scoped_job(to=job.AUTO, choices=choices)
         original_scope = job.job_meta(self.box, "running", job_id)["scope"]

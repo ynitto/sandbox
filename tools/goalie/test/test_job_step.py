@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import report_ticket  # noqa: E402
 import runner as job  # noqa: E402
 
 FAKE_SKILLS = {
@@ -71,7 +72,16 @@ class StepTest(unittest.TestCase):
         return call("step", "--dir", str(self.hub), "--id", job_id, "--at", str(at), *extra)
 
     def write(self, job_id: str, kind: str, text: str) -> None:
-        (self.box / "tmp" / f"{job_id}.{kind}.md").write_text(text, encoding="utf-8")
+        """今の手（作業か記録）の報告を、目印ごとの答えのファイルに書く。"""
+        data = self.state(job_id)
+        self.assertIn(data["at"], (2,) if kind == "work" else (3, 4))
+        self.answer(job_id).write_text(text, encoding="utf-8")
+
+    def answer(self, job_id: str) -> Path:
+        return report_ticket.answer_file(self.box, job_id, self.state(job_id)["ticket"])
+
+    def report(self, job_id: str, *extra: str, ticket: str = "") -> "tuple[int, str, str]":
+        return call("report", "--dir", str(self.hub), "--ticket", ticket or self.state(job_id)["ticket"], *extra)
 
     def state(self, job_id: str) -> dict:
         return json.loads((self.box / "steps" / f"{job_id}.json").read_text(encoding="utf-8"))
@@ -89,8 +99,8 @@ class StepTest(unittest.TestCase):
         self.assertIn("README を直す", handed)
         self.assertEqual(self.state(job_id)["at"], 1)
 
-    def test_targets_without_steps_or_excluded_jobs_keep_the_old_text(self):
-        self.configure(None)
+    def test_targets_with_steps_false_or_excluded_jobs_keep_the_old_text(self):
+        self.configure(False)
         old, text = self.hand()
         self.assertIn("report --dir", text.split("--- 渡す依頼 ---", 1)[1])
         self.assertNotIn("step --dir", text)
@@ -112,19 +122,20 @@ class StepTest(unittest.TestCase):
         job_id, _ = self.hand()
         code, out, _ = self.step(job_id, 1, "--words", "README 手順 -x")
         self.assertEqual(code, 0, out)
-        self.assertIn("[2/4 実行]", out)
+        self.assertIn("[2/3 実行]", out)
         self.assertIn("好み: 短く答える", out)
-        self.assertIn(f"python \"{job.__file__}\" step --dir", out)
+        self.assertIn(f"python \"{job.__file__}\" report --dir", out)
         self.assertIn("記憶: --no-track --limit 3 -- README 手順", out)
         self.assertIn("wiki-use: 未導入", out)
-        self.assertIn(f"{job_id}.work.md", out)
+        self.assertIn(str(self.answer(job_id)), out)
+        self.assertEqual(out.rstrip("\n").splitlines()[-1].split(" --ticket ")[1], self.state(job_id)["ticket"])
         artifact = self.dest / "README.md"
         artifact.write_text("# 新しい README\n", encoding="utf-8")
         self.write(job_id, "work", f"OK\n見出しを直した\n成果物: {artifact}\n")
-        code, out, _ = self.step(job_id, 2)
-        self.assertIn("[3/4 記録]", out)
+        code, out, _ = self.report(job_id)
+        self.assertIn("[3/3 記録]", out)
         self.write(job_id, "record", "手順\nREADME の見出し\n見出しは名詞で終える\n本文の詳細\n")
-        code, out, _ = self.step(job_id, 3)
+        code, out, _ = self.report(job_id)
         self.assertEqual(code, 0, out)
         self.assertIn("この依頼は終わりました", out)
         result = self.result(job_id)
@@ -145,7 +156,7 @@ class StepTest(unittest.TestCase):
             with self.subTest(at=at):
                 code, out, _ = self.step(job_id, at, "--words", "ほか")
                 self.assertEqual(code, 0)
-                self.assertIn("[2/4 実行]", out)
+                self.assertIn("[2/3 実行]", out)
                 self.assertEqual(self.state(job_id)["at"], 2)
         self.assertEqual(self.state(job_id)["words"], ["README"])
 
@@ -153,35 +164,43 @@ class StepTest(unittest.TestCase):
         job_id, _ = self.hand()
         out = self.step(job_id, 1)[1]
         self.assertIn("検索語がありません", out)
-        self.assertIn("[1/4 検索]", out)
+        self.assertIn("[1/3 検索]", out)
         self.step(job_id, 1, "--words", "README")
-        out = self.step(job_id, 2)[1]
-        self.assertIn(f"{job_id}.work.md がありません", out)
-        self.write(job_id, "work", "完了しました\n")
-        out = self.step(job_id, 2)[1]
-        self.assertIn("1 行目は OK か FAILED", out)
+        self.assertEqual(self.step(job_id, 2)[1].splitlines()[0], "[2/3 実行] 依頼の作業をします。")   # 報告は report で
+        out = self.report(job_id)[1]
+        self.assertIn("1 行目は OK か FAILED にします（直し 1/2 回目）", out)   # ファイルが無い
         self.write(job_id, "work", "OK\nした\n成果物: relative.txt\n")
-        self.assertIn("成果物", self.step(job_id, 2)[1])
+        self.assertIn("成果物は絶対パスで書きます（直し 2/2 回目）", self.report(job_id)[1])
         self.assertEqual(self.state(job_id)["at"], 2)
-        self.write(job_id, "work", "OK\nした\n")
-        self.step(job_id, 2)
+        self.write(job_id, "work", "完了しました\n")
+        self.assertIn("[3/3 記録]", self.report(job_id)[1])   # 3 回目は失敗として先へ進む（二重に実行しない）
+        self.assertEqual(self.state(job_id)["outcome"], "failed")
         self.write(job_id, "record", "手順\n題だけ\n")
-        self.assertIn("要約", self.step(job_id, 3)[1])
+        self.assertIn("要約", self.report(job_id)[1])
         self.assertEqual(self.state(job_id)["at"], 3)
+        self.write(job_id, "record", "なし\n")
+        self.assertIn("この依頼は終わりました", self.report(job_id)[1])
+        self.assertIn("報告の書式が直りませんでした", self.result(job_id))
 
     def test_check_failures_retry_then_finish_failed(self):
         self.configure({"check": [sys.executable, "-c", "import sys; print('E: boom'); sys.exit(1)"]})
         job_id, _ = self.hand()
         self.step(job_id, 1, "--words", "README")
-        self.write(job_id, "work", "OK\nした\n")
+        tickets = []
         for attempt in (1, 2):
-            out = self.step(job_id, 2)[1]
+            tickets.append(self.state(job_id)["ticket"])
+            self.write(job_id, "work", "OK\nした\n")
+            out = self.report(job_id)[1]
             self.assertIn("E: boom", out)
             self.assertIn(f"検査に落ちました（{attempt}/3 回）", out)
-            self.assertIn("[2/4 実行]", out)
-        self.assertIn("[3/4 記録]", self.step(job_id, 2)[1])
+            self.assertIn("[2/3 実行]", out)
+            self.assertNotEqual(self.state(job_id)["ticket"], tickets[-1])   # やり直しは新しい目印
+        code, _, err = self.report(job_id, ticket=tickets[0])   # 前のやり直しの目印の送り直しは照会だけ
+        self.assertEqual(code, 0)
+        self.write(job_id, "work", "OK\nした\n")
+        self.assertIn("[3/3 記録]", self.report(job_id)[1])
         self.write(job_id, "record", "なし\n")
-        self.step(job_id, 3)
+        self.report(job_id)
         result = self.result(job_id)
         self.assertTrue(result.startswith("status: failed"))
         self.assertIn("検査: 不合格（3 回）", result)
@@ -192,9 +211,9 @@ class StepTest(unittest.TestCase):
         job_id, _ = self.hand()
         self.step(job_id, 1, "--words", "README")
         self.write(job_id, "work", "FAILED\n権限がない\n")
-        self.assertIn("[3/4 記録]", self.step(job_id, 2)[1])
+        self.assertIn("[3/3 記録]", self.report(job_id)[1])
         self.write(job_id, "record", "利用者\n説明の好み\n短い説明を好む\n")
-        self.step(job_id, 3)
+        self.report(job_id)
         result = self.result(job_id)
         self.assertTrue(result.startswith("status: failed"))
         self.assertIn("権限がない", result)
@@ -205,9 +224,9 @@ class StepTest(unittest.TestCase):
         job_id, _ = self.hand()
         self.step(job_id, 1, "--words", "README")
         self.write(job_id, "work", "OK\nした\n")
-        self.step(job_id, 2)
+        self.report(job_id)
         self.write(job_id, "record", "なし\n")
-        self.step(job_id, 3)
+        self.report(job_id)
         self.assertIn("検査: なし", self.result(job_id))
 
     def test_corrupt_steps_block_success_but_allow_failure(self):
@@ -222,10 +241,13 @@ class StepTest(unittest.TestCase):
         data = self.state(job_id)
         data.update(at=4, outcome="ok", record="なし", work="完了")
         job.save_steps(self.box, job_id, data)
-        self.assertIn("--at 4", self.step(job_id, 3)[1])
+        out = self.step(job_id, 3)[1]
+        self.assertIn("完了の記録をやり直します", out)
+        self.assertIn(" report --dir ", out)
         self.assertEqual(self.state(job_id)["at"], 4)
-        self.assertEqual(self.step(job_id, 4)[0], 0)
+        self.assertEqual(self.report(job_id)[0], 0)
         self.assertTrue(self.result(job_id).startswith("status: ok"))
+        self.assertEqual(self.state(job_id)["at"], 5)
 
     def test_finish_ok_is_refused_until_the_last_step(self):
         job_id, _ = self.hand()
@@ -257,7 +279,7 @@ class StepTest(unittest.TestCase):
         call("next", "--dir", str(self.hub))
         result = self.result(job_id)
         self.assertTrue(result.startswith("status: failed"))
-        self.assertIn("1/4 手目まで終えていました", result)
+        self.assertIn("1/3 手目まで終えていました", result)
 
     def test_hub_python_is_kept_in_every_step(self):
         job_id = job.submit(self.box, "README を直す", to=str(self.dest))
@@ -265,11 +287,10 @@ class StepTest(unittest.TestCase):
         self.assertIn("--at 1 --python py --words", text)
         call("dispatched", "--dir", str(self.hub), "--id", job_id)
         out = self.step(job_id, 1, "--words", "README", "--python", "py")[1]
-        self.assertIn(f'py "{job.__file__}" step', out)
-        self.assertIn("--at 2 --python py", out)
+        self.assertIn(f'py "{job.__file__}" report', out)
 
     def test_step_for_other_jobs_is_refused(self):
-        self.configure(None)
+        self.configure(False)
         job_id, _ = self.hand()
         code, _, err = self.step(job_id, 1, "--words", "x")
         self.assertEqual(code, job.EXIT_USAGE)
@@ -285,7 +306,11 @@ class StepTest(unittest.TestCase):
         self.assertEqual(self.step(job_id, 1, "--words", "x")[0], job.EXIT_USAGE)
         code, out, _ = self.step(job_id, 1, "--words", "x", "--token", token)
         self.assertEqual(code, 0, out)
-        self.assertIn(f"--at 2 --token {token}", out)
+        self.assertRegex(out, rf"report --dir \S+ --ticket t[0-9a-f]{{16}} --token {token}\n$")
+        self.write(job_id, "work", "OK\nした\n")
+        self.assertEqual(self.report(job_id)[0], job.EXIT_USAGE)   # トークンが無ければ受け付けない
+        self.assertEqual(self.state(job_id)["at"], 2)
+        self.assertIn("[3/3 記録]", self.report(job_id, "--token", token)[1])
 
     def test_mark_tells_the_discipline_hook(self):
         state = self.hub.parent / "hookstate"
@@ -299,12 +324,149 @@ class StepTest(unittest.TestCase):
         self.assertEqual((mark["steps"], mark["knowledge"]), (True, False))
         self.step(job_id, 1, "--words", "README")
         self.write(job_id, "work", "OK\nした\n")
-        self.step(job_id, 2)
+        self.report(job_id)
         self.write(job_id, "record", "なし\n")
-        self.step(job_id, 3)
+        self.report(job_id)
         self.assertNotIn("フック未稼働", self.result(job_id))
         self.assertFalse(job.job_mark_path(state, str(self.dest), job_id).exists())
 
+
+    # ---- 段階 2: 1 手ずつを既定にし、2・3 手目の報告を目印で受ける
+
+    def test_registered_targets_hand_steps_by_default_except_replies(self):
+        self.configure(None)   # steps を書いていない宛先
+        job_id, text = self.hand()
+        self.assertIn("--at 1 --words", text.split("--- 渡す依頼 ---", 1)[1])
+        self.assertEqual(self.state(job_id)["version"], 2)
+        call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "failed", "--note", "x")
+        reply = job.submit(self.box, "返信を書く", to=str(self.dest), job_id="ob-thread-1")
+        text = call("next", "--dir", str(self.hub))[1]
+        self.assertIn(reply, text)
+        self.assertNotIn("step --dir", text)   # スレッドへの返信は、宛先に steps を書いたときだけ 1 手ずつ
+        self.assertFalse(job.steps_path(self.box, reply).exists())
+        self.assertIsNone(job.start_steps(self.box, "x-1", str(self.dest), default_ok=False))
+        self.configure({})
+        self.assertIsNotNone(job.start_steps(self.box, "x-2", str(self.dest), default_ok=False))
+
+    def test_resent_step_report_returns_the_receipt_and_does_not_move_on(self):
+        job_id, _ = self.hand()
+        self.step(job_id, 1, "--words", "README")
+        ticket = self.state(job_id)["ticket"]
+        self.write(job_id, "work", "OK\nした\n")
+        self.assertIn("[3/3 記録]", self.report(job_id, ticket=ticket)[1])
+        record_ticket = self.state(job_id)["ticket"]
+        code, out, _ = self.report(job_id, ticket=ticket)
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertTrue(lines[0].startswith("受領済み（再送・状態変更なし）"))
+        self.assertTrue(lines[1].startswith("次の操作: ") and lines[1].endswith(f"--id {job_id} --at 3"), lines[1])
+        self.assertEqual((self.state(job_id)["at"], self.state(job_id)["ticket"]), (3, record_ticket))
+        self.answer(job_id).write_text("OK\n別の内容\n", encoding="utf-8")
+        report_ticket.answer_file(self.box, job_id, ticket).write_text("OK\n別の内容\n", encoding="utf-8")
+        code, _, err = self.report(job_id, ticket=ticket)
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("別の内容で受け付け済み", err)
+        self.write(job_id, "record", "なし\n")
+        self.assertIn("この依頼は終わりました", self.report(job_id)[1])
+        code, out, _ = self.report(job_id, ticket=record_ticket)
+        self.assertEqual(out.splitlines()[1], "次の操作: なし（このセッションはここで終わります）")
+
+    def test_a_ticket_for_another_step_or_attempt_is_refused(self):
+        job_id, _ = self.hand()
+        self.step(job_id, 1, "--words", "README")
+        work = self.state(job_id)["ticket"]
+        data = self.state(job_id)
+        data["ticket"] = None
+        job.save_steps(self.box, job_id, data)
+        self.step(job_id, 2)   # 出し直すと、目印が無ければ作り直す
+        newer = self.state(job_id)["ticket"]
+        self.assertNotEqual(newer, work)
+        report_ticket.answer_file(self.box, job_id, work).write_text("OK\n古い\n", encoding="utf-8")
+        code, _, err = self.report(job_id, ticket=work)
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("古くなっています", err)
+        self.assertEqual(self.state(job_id)["at"], 2)
+
+    def test_interrupted_step_report_resumes_once(self):
+        job_id, _ = self.hand()
+        self.step(job_id, 1, "--words", "README")
+        self.write(job_id, "work", "OK\nした\n")
+        with patch.object(report_ticket, "_save_receipt", side_effect=OSError("止まった")):
+            self.assertEqual(self.report(job_id)[0], job.EXIT_FAILED)
+        data = self.state(job_id)
+        self.assertEqual(data["at"], 3)   # 手は進んだが受領は無い
+        work = data["accepted"][0]
+        self.assertEqual(job.step_ticket(self.box, data), data["ticket"])
+        code, out, _ = call("report", "--dir", str(self.hub), "--ticket", work)
+        self.assertEqual(code, 0, out)
+        data = self.state(job_id)
+        self.assertEqual((data["at"], data["accepted"]), (3, [work]))
+        self.assertEqual(report_ticket.lookup(self.box, work)["receipt"]["status"], "resumed")
+
+    def test_record_report_saves_once_and_finishes_without_a_fourth_command(self):
+        job_id, _ = self.hand()
+        self.step(job_id, 1, "--words", "README")
+        self.write(job_id, "work", "OK\nした\n")
+        self.report(job_id)
+        self.write(job_id, "record", "手順\n題\n要約\n")
+        with patch.object(job, "_complete_steps", side_effect=ValueError("ロック中")):
+            code, out, _ = self.report(job_id)
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("完了を記録できませんでした", out)
+        self.assertEqual(self.state(job_id)["at"], 4)
+        saved = self.home / "skills/ltm-use/scripts/saved.json"
+        saved.unlink()
+        self.assertIn("この依頼は終わりました", self.report(job_id)[1])   # 同じ報告で完了だけをやり直す
+        self.assertFalse(saved.exists())                                    # 学びは二重に保存しない
+        self.assertTrue(self.result(job_id).startswith("status: ok"))
+
+    def test_old_step_data_keeps_the_old_commands(self):
+        job_id, _ = self.hand()
+        data = self.state(job_id)
+        data.update(version=1)
+        for key in ("ticket", "accepted"):
+            data.pop(key)
+        job.save_steps(self.box, job_id, data)
+        out = self.step(job_id, 1, "--words", "README")[1]
+        self.assertIn("[2/4 実行]", out)
+        self.assertIn(f"{job_id}.work.md", out)
+        (self.box / "tmp" / f"{job_id}.work.md").write_text("OK\nした\n", encoding="utf-8")
+        self.assertIn("[3/4 記録]", self.step(job_id, 2)[1])
+        (self.box / "tmp" / f"{job_id}.record.md").write_text("なし\n", encoding="utf-8")
+        self.assertIn("この依頼は終わりました", self.step(job_id, 3)[1])
+        self.assertTrue(self.result(job_id).startswith("status: ok"))
+
+    def test_work_step_carries_the_statemachine_guidance(self):
+        job_id, _ = self.hand()
+        out = self.step(job_id, 1, "--words", "README")[1]
+        self.assertIn("auto_routing.statemachines", out)
+        self.assertLess(out.index("auto_routing.statemachines"), out.index("結果を "))
+
+    def test_long_requests_are_handed_in_parts(self):
+        body = "\n".join(f"{i:04d} " + "あ" * 95 for i in range(150))   # 約 15,000 字
+        parts = job.body_parts(body)
+        self.assertEqual(len(parts), 3)
+        self.assertTrue(all(len(part) <= job.BODY_PART_LIMIT for part in parts))
+        self.assertEqual("\n".join(parts), body)   # 中身は落とさない
+        self.assertEqual(job.body_parts("x" * 13000), ["x" * 6000, "x" * 6000, "x" * 1000])
+        job_id = job.submit(self.box, body, to=str(self.dest))
+        text = call("next", "--dir", str(self.hub))[1]
+        handed = text.split("--- 依頼 ---", 1)[1]
+        self.assertIn("0000 ", handed)
+        self.assertNotIn("0149 ", handed)
+        self.assertIn("（依頼文 1/3。", handed)
+        self.assertIn(f"step --dir \"{self.hub}\" --id {job_id} --part 2", handed)
+        call("dispatched", "--dir", str(self.hub), "--id", job_id)
+        code, out, _ = call("step", "--dir", str(self.hub), "--id", job_id, "--part", "2")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("[依頼文 2/3]"))
+        self.assertIn(parts[1], out)
+        self.assertIn("--part 3", out)
+        out = call("step", "--dir", str(self.hub), "--id", job_id, "--part", "3")[1]
+        self.assertIn("依頼文はここまでです", out)
+        self.assertEqual(self.state(job_id)["at"], 1)   # 読むだけで手は進まない
+        self.assertEqual(call("step", "--dir", str(self.hub), "--id", job_id, "--part", "4")[0], job.EXIT_USAGE)
+        self.assertEqual(call("step", "--dir", str(self.hub), "--id", job_id)[0], job.EXIT_USAGE)
 
 if __name__ == "__main__":
     unittest.main()
