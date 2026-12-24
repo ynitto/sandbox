@@ -254,10 +254,6 @@ jobs:
             suites: tools/change-watch/agents/redmine-ticket-agent/test
           - package: gitlab-idd
             suites: .github/skills/gitlab-idd/tests
-          # goalie の目標管理と受け箱を Windows でも検証する。合成 E2E（test_personal_ops の e2e）もここで走り、
-          # ジャンクション・大文字小文字を区別しないパス・コンソールのコードページは Windows でだけ確かめる。
-          - package: goalie
-            suites: tools/goalie/test
           # hookpack の作法フックを Windows でも検証する（パスの正規化と、goalie と同じキー）。
           - package: hookpack
             suites: tools/hookpack/test
@@ -276,9 +272,89 @@ jobs:
         run: python -m pip install pyyaml
       - name: unittest
         run: python -m unittest discover -s ${{ matrix.suites }}
+
+  # goalie の Windows 単体テストは、合成 E2E 拡充後に 20 分のジョブ上限で打ち切られる。
+  # Linux でも同じスイートが約 15.5 分かかるうえ、Windows はファイル同期（os.fsync）が遅く、
+  # 1 ジョブに全部載せると今後も上限に当たる。ファイル名を列挙すると将来の test_*.py が
+  # 漏れるので、実行時に tools/goalie/test の test*.py を集め、接頭辞と test_ 直後の文字で
+  # 5 分割する（件数の多い test_setup_wizard / discovery / today_pilot / triage_levels /
+  # personal_ops / obsidian_frontend / runner / dispatch が 1 ジョブに固まらないようにする）。
+  # どの分割にも入らない名前は shard 1 へ倒し、取りこぼしを防ぐ。
+  goalie-windows:
+    name: python (goalie-${{ matrix.shard }}, windows)
+    runs-on: windows-latest
+    # 分割後も Windows の遅さと、shard 1 で続けて回す合成 E2E の余裕を見て 30 分にする。
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: 依存（YAML の設定の読み込み）
+        run: python -m pip install pyyaml
+      - name: unittest
+        shell: python
+        env:
+          GOALIE_SHARD: ${{ matrix.shard }}
+        run: |
+          import glob
+          import os
+          import sys
+          import unittest
+
+          shard = int(os.environ["GOALIE_SHARD"])
+          root = os.path.join("tools", "goalie", "test")
+
+          def shard_for(filename):
+              n = filename.lower()
+              # 件数の多いファイルを別ジョブへ分ける（接頭辞一致。将来の同系統も同じ分割に入る）。
+              if n.startswith("test_setup_wizard"):
+                  return 1
+              if n.startswith("test_discovery"):
+                  return 2
+              if n.startswith("test_today") or n.startswith("test_runner"):
+                  return 3
+              if n.startswith("test_triage") or n.startswith("test_personal"):
+                  return 4
+              if n.startswith("test_obsidian") or n.startswith("test_dispatch"):
+                  return 5
+              rest = n[5:] if n.startswith("test_") else ""
+              ch = rest[:1]
+              if ch in "abcens":
+                  return 1
+              if ch in "dfg":
+                  return 2
+              if ch in "i":
+                  return 3
+              if ch in "hjkr":
+                  return 4
+              if ch in "lmopqrtuvwxyz":
+                  return 5
+              # test_ の直後が英小文字以外、または test*.py で test_ でない名前。
+              return 1
+
+          files = sorted(glob.glob(os.path.join(root, "test*.py")))
+          selected = [os.path.basename(p) for p in files if shard_for(os.path.basename(p)) == shard]
+          if not selected:
+              print("goalie shard %s にテストファイルが 1 件も無い" % shard, file=sys.stderr)
+              sys.exit(1)
+          print("goalie windows shard %s: %s files" % (shard, len(selected)))
+          for name in selected:
+              print(" ", name)
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite()
+          for name in selected:
+              suite.addTests(loader.discover(root, pattern=name))
+          result = unittest.TextTestRunner(verbosity=1).run(suite)
+          sys.exit(0 if result.wasSuccessful() else 1)
+      # ジャンクション・大文字小文字を区別しないパス・コンソールのコードページは Windows でだけ確かめる。
       # 利用者と同じ呼び方で合成 E2E を動かす（PYTHONIOENCODING を付けない Windows の既定の環境で、出力も確かめる）。
       - name: goalie の合成 E2E（利用者と同じ呼び方）
-        if: matrix.package == 'goalie'
+        if: matrix.shard == 1
         timeout-minutes: 10
         run: python tools/goalie/goalie.py e2e
 
