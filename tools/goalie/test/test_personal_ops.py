@@ -1,5 +1,6 @@
 """パーソナルエージェントの運用コマンドの回帰テスト。"""
 
+import codecs
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import io
@@ -286,24 +287,119 @@ class PersonalOpsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "検出 1 件で走査を打ち切りました"):
                 personal_ops.hidden_content_check(sync)
 
-    def test_e2e_feed_from_cli(self):
+    def e2e_cli(self, temp):
+        """一時フォルダの置き場所だけを変えて、利用者と同じく CLI から合成 E2E を動かす。"""
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "TMP": str(temp), "TEMP": str(temp), "TMPDIR": str(temp)}
         result = subprocess.run(
             [sys.executable, "-B", str(HERE / "goalie.py"), "e2e"], cwd=self.root,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"}, capture_output=True, encoding="utf-8",
+            env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=900,
         )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
-        for check in ("合成 E2E 合格", "フィード", "提案の方向性", "原文アーカイブ", "固定", "学習", "再実行"):
-            self.assertIn(check, result.stdout)
+        return result.stdout
+
+    def test_e2e_feed_from_cli(self):
+        # 空白と日本語を含む深い階層の下に一時フォルダを置く。e2e は自分でもその下に「テスト 環境」を作る。
+        # Windows の既定の上限（260 文字）に収まる範囲で深くし、上限を超えるパスは OS の設定次第なので扱わない。
+        temp = self.root
+        level = 0
+        while len(str(temp)) < 100:
+            level += 1
+            temp /= f"深い 階層 {level:02d}"
+        temp.mkdir(parents=True)
+        output = self.e2e_cli(temp)
+        for check in ("合成 E2E 合格", "フィード", "提案の方向性", "原文アーカイブ", "固定", "学習", "再実行",
+                      "テスト 環境", "BOM 付き・CRLF", "大文字小文字", "開いたまま"):
+            self.assertIn(check, output)
+        self.assertEqual(list(temp.iterdir()), [], "合成 E2E のフォルダが残りました")
+
+    @unittest.skipUnless(os.name == "nt", "ジャンクションは Windows だけ")
+    def test_e2e_through_junction_on_windows(self):
+        # OneDrive などをジャンクションで付け替えた一時フォルダでも、解決後のパスと混同せずに動く。
+        target = self.root / "ジャンクション 先"
+        target.mkdir()
+        link = self.root / "temp link"
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+        if made.returncode != 0:
+            self.skipTest("ジャンクションを作れません")
+        self.e2e_cli(link)
+        self.assertEqual(list(target.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "nt", "大文字小文字を区別しないファイルシステムの実挙動は Windows だけ")
+    def test_e2e_with_differently_cased_temp_on_windows(self):
+        # 利用者が大小を変えて書いた一時フォルダ（c:\USERS\... など）でも、同じ場所として扱う。
+        temp = Path(str(self.root).swapcase())
+        if not temp.is_dir() or not os.path.samefile(temp, self.root):
+            self.skipTest("大文字小文字を区別するフォルダです")
+        self.e2e_cli(temp)
+
+    def test_case_collisions_finds_names_that_merge_on_windows(self):
+        (self.root / "notes").mkdir()
+        (self.root / "notes" / "Deploy.md").write_text("a", encoding="utf-8")
+        if (self.root / "notes" / "deploy.md").exists():
+            self.skipTest("大文字小文字を区別しないファイルシステムでは同じファイルになります")
+        (self.root / "notes" / "deploy.md").write_text("b", encoding="utf-8")
+        (self.root / "notes" / "deploy-1a2b.md").write_text("c", encoding="utf-8")
+        clashes = personal_ops.case_collisions(self.root / "notes")
+        self.assertEqual([(a.name, b.name) for a, b in clashes], [("Deploy.md", "deploy.md")])
+
+    def test_windows_text_adds_bom_and_crlf_once(self):
+        path = self.root / "policy.json"
+        path.write_text('{\n  "a": "日本語"\n}\n', encoding="utf-8")
+        personal_ops.windows_text(path)
+        personal_ops.windows_text(path)
+        self.assertEqual(path.read_bytes(), b"\xef\xbb\xbf" + '{\r\n  "a": "日本語"\r\n}\r\n'.encode("utf-8"))
+        self.assertEqual(runner.read_export_json(path), {"a": "日本語"})
+
+    def test_e2e_reports_cp932_child_output_without_crashing(self):
+        # exe 版の change-watch や OS のメッセージが cp932 で返っても、読み取りで落ちずに段階名と理由を出す。
+        watch = self.root / "cp932-watch.py"
+        watch.write_text("import sys\nsys.stderr.buffer.write('監視に失敗しました'.encode('cp932'))\n"
+                         "raise SystemExit(3)\n", encoding="utf-8")
+        code, output = self.cli("system", "e2e", "--change-watch", watch)
+        self.assertEqual(code, 1)
+        self.assertIn("合成 E2E 不合格 (依頼の検出と受付) — 終了コード 3", output)
+
+    def test_console_encoding_keeps_utf8_except_legacy_windows_console(self):
+        class Raw:
+            pass
+
+        class Stream:
+            def __init__(self, tty, raw):
+                self.tty, self.buffer = tty, Mock(raw=raw)
+
+            def isatty(self):
+                return self.tty
+
+        legacy = Stream(True, Raw())
+        self.assertEqual(goalie.console_encoding(legacy, windows=False), "utf-8")
+        self.assertEqual(goalie.console_encoding(legacy, windows=True, codepage=lambda: 932), "cp932")
+        # パイプ・ファイルへの出力と、Python がコンソール API で書く端末は UTF-8 のまま。
+        self.assertEqual(goalie.console_encoding(Stream(False, Raw()), windows=True, codepage=lambda: 932), "utf-8")
+        console = type("_WindowsConsoleIO", (), {})()
+        self.assertEqual(goalie.console_encoding(Stream(True, console), windows=True, codepage=lambda: 932), "utf-8")
+        # コンソールが無い・知らないコードページなら UTF-8 に倒す。
+        self.assertEqual(goalie.console_encoding(legacy, windows=True, codepage=lambda: 0), "utf-8")
+        self.assertEqual(goalie.console_encoding(legacy, windows=True, codepage=lambda: 99999), "utf-8")
+
+    @unittest.skipUnless(os.name == "nt", "コンソールのコードページは Windows だけ")
+    def test_console_encoding_reads_windows_codepage(self):
+        stream = Mock(isatty=Mock(return_value=True), buffer=Mock(raw=object()))
+        encoding = goalie.console_encoding(stream)
+        self.assertEqual(codecs.lookup(encoding).name, encoding)
+        "合成 E2E 合格".encode(encoding, errors="replace")
 
     def test_e2e_cleans_up_when_intake_fails(self):
         watch = self.root / "broken-watch.py"
         saved_cwd = self.root / "cwd.txt"
-        watch.write_text(f"from pathlib import Path\nPath({str(saved_cwd)!r}).write_text(str(Path.cwd()))\n"
-                         "raise SystemExit(42)\n", encoding="utf-8")
+        # 作業フォルダは「テスト 環境」を含むので、Windows の既定の文字コードに頼らず UTF-8 で書き読みする。
+        watch.write_text(f"from pathlib import Path\nPath({str(saved_cwd)!r}).write_text(str(Path.cwd()), "
+                         "encoding='utf-8')\nraise SystemExit(42)\n", encoding="utf-8")
         code, output = self.cli("system", "e2e", "--change-watch", watch)
         self.assertEqual(code, 1)
         self.assertIn("依頼の検出と受付", output)
-        self.assertFalse(Path(saved_cwd.read_text()).exists())
+        cwd = Path(saved_cwd.read_text(encoding="utf-8"))
+        self.assertEqual(cwd.name, personal_ops.E2E_FOLDER)
+        self.assertFalse(cwd.exists())
 
     def test_stuck_notifications_are_idempotent_and_omit_private_text(self):
         runner.save_targets(self.box, {"targets": {}, "engine_switch": {

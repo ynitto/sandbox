@@ -214,7 +214,7 @@ def existing_notes(base: Path) -> dict:
 def load_state(hub: Path) -> dict:
     path = layout.at(hub, STATE)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {"deleted": {}}
     except (OSError, ValueError) as exc:

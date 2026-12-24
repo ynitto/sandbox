@@ -23,7 +23,7 @@ PLACEHOLDER = re.compile(r"\{\{([a-z][a-z0-9_]*)(?:\|([^{}\n]*))?\}\}")
 def render(menu: str, raw_params: list[str]) -> str:
     if menu not in MENUS:
         raise ValueError(f"未知のメニュー「{menu}」。利用可能なメニューは list で確認できます。")
-    template = (MENU_DIR / f"{menu}.md").read_text(encoding="utf-8")
+    template = (MENU_DIR / f"{menu}.md").read_text(encoding="utf-8-sig")
     defaults = {match[1]: match[2] for match in PLACEHOLDER.finditer(template)}
     params = {}
     for raw in raw_params:

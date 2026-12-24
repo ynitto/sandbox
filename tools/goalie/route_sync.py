@@ -49,7 +49,7 @@ def settings(data: dict) -> tuple[list[Path], int, str | None, Path | None]:
 
 def read_index(box: Path) -> dict:
     try:
-        data = json.loads((box / INDEX_NAME).read_text(encoding="utf-8"))
+        data = json.loads((box / INDEX_NAME).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
     return data if isinstance(data, dict) and data.get("version") == 1 else {}

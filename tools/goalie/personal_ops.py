@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timedelta, timezone
 import difflib
 import glob
@@ -63,6 +64,41 @@ OUTBOX_SECRET_DUMMY = re.compile(
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+# 合成 E2E は、Windows で壊れやすい条件（空白と日本語を含むフォルダ、BOM 付き・CRLF の入力、
+# 大文字小文字だけ違う名前、開いたままのファイル）の上で動かす。Linux でも同じ条件で確認できる。
+E2E_FOLDER = "テスト 環境"
+
+
+def windows_text(path):
+    """Windows のメモ帳が保存した形（UTF-8 BOM 付き・CRLF）に書き直す。"""
+    text = path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
+    path.write_bytes(b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode("utf-8"))
+    return path
+
+
+@contextlib.contextmanager
+def held_open(paths):
+    """同期クライアントやエディタが開いたままのファイルを模す。Windows では開いている間、置き換えも削除もできない。"""
+    with contextlib.ExitStack() as stack:
+        for path in paths:
+            stack.enter_context(open(path, "rb"))
+        yield
+
+
+def case_collisions(*roots):
+    """大文字小文字を区別しない Windows で同じ名前になるファイルの組を返す。"""
+    seen, clashes = {}, []
+    for root in roots:
+        for path in sorted(Path(root).rglob("*")):
+            if path.is_file():
+                key = str(path).casefold()
+                if key in seen:
+                    clashes.append((seen[key], path))
+                else:
+                    seen[key] = path
+    return clashes
 
 
 def access(path, mode, directory=False):
@@ -334,7 +370,7 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
     batch_check(dag.with_name("agent-batch.yaml"), hub, goalie)
     # 同期フォルダ・提出台帳・成果物は DAG ではなく goalie の設定に書く。
     try:
-        settings = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8"))
+        settings = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         raise ValueError("goalie の設定（.goalie/config/goalie.json）がありません。ウィザードを再実行してください")
     except (OSError, ValueError) as error:
@@ -612,7 +648,9 @@ def feed_e2e(root, cli, run, stage):
     policy["discovery"] = {"enabled": True, "collectors": {
         "info_intake": {"enabled": True, "harvest": False},
     }}
+    # 人がメモ帳で直した設定（BOM 付き・CRLF）でも読めること。
     runner.write_export_json(hub / "policy.json", policy)
+    windows_text(hub / "policy.json")
     path = layout.at(hub, ob.CONFIG)
     config = ob.read(path)
     config["feed"] = {"intake": True}
@@ -621,23 +659,29 @@ def feed_e2e(root, cli, run, stage):
         "intake": {"wiki": str(wiki), "archive_shared": ["teams:teams/public"]},
         "feed_triage": {"learning": True},
     })
+    windows_text(hub / stages.CONFIG)
     originals = {}
 
     def post(title, body, thread, channel="teams/general", **fields):
         originals[body] = channel
-        intake.write_item(inbox, channel, source="teams", external_id=title, title=title, body=body,
-                          fields=dict(thread_id=thread, channel=channel, **fields))
+        return intake.write_item(inbox, channel, source="teams", external_id=title, title=title, body=body,
+                                 fields=dict(thread_id=thread, channel=channel, **fields))
 
     tomorrow = datetime.now().date() + timedelta(days=1)
     post("期限", "見積書を提出してください", "due", due_at=tomorrow.isoformat())
     post("連絡", "資料を置きました", "general", "teams/public")
-    post("案内", "会場が決まりました", "venue")
+    # Windows の同期クライアントが書き直した形（BOM 付き・CRLF）の項目。
+    crlf_item = windows_text(post("案内", "会場が決まりました", "venue"))
     post("返信", "参加可否を返信してください", "reply", needs_reply=True)
     post("相談", "定例の議題について", "meeting")
     post("通知", "監視で障害を検出しました", "alarm", thread_rule="system")
+    # 大文字小文字だけ違う題・スレッド・チャンネル。Windows で同じファイルに畳まれず、別の出来事のまま残ること。
+    post("Deploy", "本番へ反映しました", "Deploy", "teams/General")
+    post("deploy", "検証環境へ反映しました", "deploy")
 
-    def sync(expected):
-        command("run", "--settle-sec", "0")
+    def sync(expected, hold=()):
+        with held_open(hold):
+            command("run", "--settle-sec", "0")
         notes = [ob.Note(p) for p in (vault / "agent/feed").rglob("*出来事*.md")]
         by_title = {n.fields["title"]: n for n in notes}
         require(len(notes) == len(expected) and by_title.keys() == expected.keys(),
@@ -650,14 +694,15 @@ def feed_e2e(root, cli, run, stage):
                     f"{title}: 方向性 {fields.get('direction')!r}、期待値 {wanted!r}")
         return by_title
 
-    def archive():
+    def archive(hold=()):
         stage("原文アーカイブ (batch intake)")
         # 待ち時間だけを省き、原文・判定・学習の台帳は残す。
         layout.at(hub, stages.BATCH).unlink(missing_ok=True)
-        command("batch")
+        with held_open(hold):
+            command("batch")
         copies = {}
         for folder in ("private/sources", "sources"):
-            copies[folder] = {p: p.read_text(encoding="utf-8") for p in (wiki / folder).rglob("*.md")}
+            copies[folder] = {p: p.read_text(encoding="utf-8-sig") for p in (wiki / folder).rglob("*.md")}
         for body, channel in originals.items():
             wanted = "sources" if channel == "teams/public" else "private/sources"
             for folder, files in copies.items():
@@ -666,11 +711,13 @@ def feed_e2e(root, cli, run, stage):
         return copies
 
     stage("フィード生成・提案の方向性 (run)")
-    expected = {"案内": "", "期限": "予定に入れる", "連絡": "", "返信": "返信案", "相談": "", "通知": ""}
-    notes = sync(expected)
+    expected = {"案内": "", "期限": "予定に入れる", "連絡": "", "返信": "返信案", "相談": "", "通知": "",
+                "Deploy": "", "deploy": ""}
+    # 同期クライアントが入力を開いたままでも、読むだけの run と原文の写しは止まらない。
+    notes = sync(expected, hold=[crlf_item])
     for title, level in (("期限", "4"), ("返信", "4"), ("連絡", "2")):
         require(notes[title].fields["triage_level"] == level, f"{title}: 初期判定が L{level} ではありません")
-    archive()
+    archive(hold=[crlf_item])
     stage("振り分けの模擬実行 (batch feed_triage)")
     command("batch")
     pending = ob.read(layout.at(hub, feed_triage.LEDGER)).get("pending")
@@ -688,6 +735,7 @@ def feed_e2e(root, cli, run, stage):
             for e in pending["events"]]
     answer_job(pending["job_id"], dict(batch_id=pending["batch_id"], events=rows))
     notes["連絡"].update(dict(pinned=True, triage_fixed="L1"))
+    windows_text(notes["連絡"].path)   # 固定した後、メモ帳で開いて保存した
     notes["相談"].update(dict(dismiss=True))
     notes["通知"].update(dict(dismiss=True))
     archive()
@@ -722,7 +770,7 @@ def feed_e2e(root, cli, run, stage):
     def check_result(snapshot):
         reply = snapshot["返信"].fields
         ideas = list((vault / "agent/ideas").glob("*.md"))
-        require(len(ideas) == 1 and proposal["title"] in ideas[0].read_text(encoding="utf-8"),
+        require(len(ideas) == 1 and proposal["title"] in ideas[0].read_text(encoding="utf-8-sig"),
                 f"返信の提案ノートが不正です（{len(ideas)} 件）")
         link = f"[[{ideas[0].relative_to(vault).with_suffix('').as_posix()}]]"
         require(reply["propose_status"] == "できた" and reply["proposal"] == link, "返信の提案がリンクされません")
@@ -734,7 +782,7 @@ def feed_e2e(root, cli, run, stage):
     check_result(notes)
     stage("学習台帳")
     ledger = layout.at(hub, learning.LEDGER)
-    lessons = ledger.read_text(encoding="utf-8").splitlines()
+    lessons = ledger.read_text(encoding="utf-8-sig").splitlines()
     titles = {note.fields["feed_id"]: title for title, note in notes.items()}
     feedback = []
     for line in lessons:
@@ -748,9 +796,20 @@ def feed_e2e(root, cli, run, stage):
     require(len(feedback) == len(set(feedback)), f"学習が重複しました {feedback}")
     copies = archive()
     stage("再実行・固定の維持")
-    check_result(sync(expected))
-    require(ledger.read_text(encoding="utf-8").splitlines() == lessons, "学習が重複しました")
-    require(archive() == copies, "再実行で原文が変わりました")
+    # 変わらないノートと原文は置き換えない。Windows で開いたままのファイルを置き換えようとすると失敗するため、
+    # 開いたまま再実行し、ファイルの実体（inode・ファイル番号）が変わらないことも確かめる。
+    kept = [*(vault / "agent/feed").rglob("*出来事*.md"), *(vault / "agent/ideas").glob("*.md"),
+            *(wiki / "sources").rglob("*.md"), *(wiki / "private/sources").rglob("*.md")]
+    identity = {p: p.stat().st_ino for p in kept}
+    check_result(sync(expected, hold=kept))
+    require(ledger.read_text(encoding="utf-8-sig").splitlines() == lessons, "学習が重複しました")
+    require(archive(hold=kept) == copies, "再実行で原文が変わりました")
+    changed = [p.name for p in kept if p.stat().st_ino != identity[p]]
+    require(not changed, f"再実行で変わらないファイルを置き換えました {changed}")
+    stage("大文字小文字だけ違う名前")
+    clashes = case_collisions(hub, vault, inbox)
+    require(not clashes, "Windows で同じ名前になるファイルがあります "
+            + ", ".join(f"{a.relative_to(root)} / {b.relative_to(root)}" for a, b in clashes))
 
 
 def e2e(args):
@@ -774,15 +833,18 @@ def e2e(args):
         python = [sys.executable, "-B"]
         watch_cmd = [*python, str(watch)] if watch.suffix.lower() in (".py", ".pyz") else [str(watch)]
         with tempfile.TemporaryDirectory(prefix="goalie-e2e-") as directory:
-            root = Path(directory).resolve()
+            root = Path(directory).resolve() / E2E_FOLDER
+            root.mkdir()
             env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
                    "TMPDIR": str(root), "TMP": str(root), "TEMP": str(root)}
             for key in ("TEAMS_BRIDGE_GOALIE_JOB", "TEAMS_BRIDGE_LEDGER"):
                 env.pop(key, None)
 
             def run(command, *options):
+                # 子は UTF-8 で出す約束だが、exe 版の change-watch や OS のエラーが cp932 で混ざっても
+                # 読み取りで落とさず、不合格の理由として表示する。
                 result = subprocess.run([*command, *map(str, options)], cwd=root, env=env,
-                                        capture_output=True, encoding="utf-8", timeout=20)
+                                        capture_output=True, encoding="utf-8", errors="replace", timeout=60)
                 require(result.returncode == 0,
                         f"終了コード {result.returncode} {result.stderr.strip() or result.stdout.strip()}")
                 return result.stdout.strip()
@@ -807,6 +869,7 @@ def e2e(args):
                 "message_id": request_id, "author": "synthetic", "target": "test",
                 "posted_at": datetime.now(timezone.utc).isoformat(), "text": "合成テストの依頼です。",
             })
+            windows_text(inbox / f"{request_id}.json")   # 同期フォルダの依頼が BOM 付き・CRLF でも受け付ける
 
             phase = "依頼の検出と受付"
             watch_args = [*watch_cmd, "--config", str(config)]
@@ -842,7 +905,7 @@ def e2e(args):
             result = runner.read_export_json(outbox / f"{request_id}.result.json")
             require((result["request_id"], result["job_id"], result["status"], result["report"])
                     == (request_id, job_id, "ok", report), "出力された結果が模擬実行と一致しません")
-            require((outbox / result["artifacts"][0]["path"]).read_text(encoding="utf-8") == report,
+            require((outbox / result["artifacts"][0]["path"]).read_text(encoding="utf-8-sig") == report,
                     "回収した成果物が模擬実行と一致しません")
             require(json.loads(run(job, *export))["skipped"] == [request_id], "結果の再出力抑止が機能していません")
 
@@ -855,6 +918,8 @@ def e2e(args):
         print(f"合成 E2E 不合格 ({phase}) — {error}", file=sys.stderr)
         return 1
     print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・フィード・提案の方向性と下書き・原文アーカイブ・固定・学習・再実行を確認し、テストフォルダを削除しました。")
+    print(f"Windows 条件: 空白と日本語を含むフォルダ（{E2E_FOLDER}）、BOM 付き・CRLF の入力、"
+          "大文字小文字だけ違う名前、開いたままのファイル。")
     return 0
 
 

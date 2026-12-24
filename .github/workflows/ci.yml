@@ -254,7 +254,8 @@ jobs:
             suites: tools/change-watch/agents/redmine-ticket-agent/test
           - package: gitlab-idd
             suites: .github/skills/gitlab-idd/tests
-          # goalie の目標管理と受け箱を Windows でも検証する。
+          # goalie の目標管理と受け箱を Windows でも検証する。合成 E2E（test_personal_ops の e2e）もここで走り、
+          # ジャンクション・大文字小文字を区別しないパス・コンソールのコードページは Windows でだけ確かめる。
           - package: goalie
             suites: tools/goalie/test
           # hookpack の作法フックを Windows でも検証する（パスの正規化と、goalie と同じキー）。
@@ -275,6 +276,11 @@ jobs:
         run: python -m pip install pyyaml
       - name: unittest
         run: python -m unittest discover -s ${{ matrix.suites }}
+      # 利用者と同じ呼び方で合成 E2E を動かす（PYTHONIOENCODING を付けない Windows の既定の環境で、出力も確かめる）。
+      - name: goalie の合成 E2E（利用者と同じ呼び方）
+        if: matrix.package == 'goalie'
+        timeout-minutes: 10
+        run: python tools/goalie/goalie.py e2e
 
   # change-watch も Windows でそのまま動かす（SQLite のロック・プロセスの生存確認・強制終了からの引き継ぎ）。
   change-watch-windows:

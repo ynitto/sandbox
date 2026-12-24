@@ -46,7 +46,7 @@ def now_iso() -> str:
 
 def load(hub: Path, name: Path = SCHEDULE) -> dict:
     try:
-        data = json.loads(layout.at(hub, name).read_text(encoding="utf-8"))
+        data = json.loads(layout.at(hub, name).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {"version": 1, "stages": {}}
     except (OSError, ValueError):
@@ -93,7 +93,7 @@ def supports_proposal_sync(hub: Path, g) -> bool:
     if g.is_workspace(hub):
         return True
     try:
-        return isinstance(json.loads((hub / "state.json").read_text(encoding="utf-8")), dict)
+        return isinstance(json.loads((hub / "state.json").read_text(encoding="utf-8-sig")), dict)
     except (OSError, ValueError, RecursionError):
         return False
 
@@ -101,7 +101,7 @@ def supports_proposal_sync(hub: Path, g) -> bool:
 def read_config(hub: Path) -> dict:
     """config/goalie.json。無ければ空（1 段目までの動き: 毎分の段だけを引数で動かす）。"""
     try:
-        data = json.loads(layout.at(hub, CONFIG).read_text(encoding="utf-8"))
+        data = json.loads(layout.at(hub, CONFIG).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as error:

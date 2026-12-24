@@ -494,7 +494,7 @@ def build(ctx, target, stage, *, share):
     base = Path("index.base")
     new = target.relative_to(ctx.vault).as_posix()
     if (stage / base).is_file():
-        text = (stage / base).read_text(encoding="utf-8")
+        text = (stage / base).read_text(encoding="utf-8-sig")
         for root in ctx.roots:
             if root.is_relative_to(ctx.vault):
                 old = root.relative_to(ctx.vault).as_posix()

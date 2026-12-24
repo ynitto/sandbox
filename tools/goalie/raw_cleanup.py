@@ -67,7 +67,7 @@ def digest(path: Path) -> str:
 def load_ledger(hub: Path) -> dict:
     path = layout.at(hub, LEDGER)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {"version": 1, "confirmed": {}, "moved": []}
     except (OSError, ValueError) as exc:

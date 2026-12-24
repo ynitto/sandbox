@@ -39,6 +39,7 @@ goalie 本体は対話チャネルを持たず、issue とのやりとりは外�
 from __future__ import annotations
 
 import argparse
+import codecs
 import contextlib
 import datetime as dt
 import getpass
@@ -190,7 +191,7 @@ def stamp(ts: float) -> str:
 
 def read_json(path: Path, default):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return default
 
@@ -787,7 +788,7 @@ def cmd_work(a) -> int:
                 if a.text is not None:
                     return usage_error("依頼文と --reservation-file は同時に指定できません")
                 try:
-                    pattern = json.loads(Path(a.reservation_file).read_text(encoding="utf-8"))
+                    pattern = json.loads(Path(a.reservation_file).read_text(encoding="utf-8-sig"))
                 except (OSError, ValueError) as e:
                     return usage_error(f"予約ファイルを読めません: {e}")
                 errors = validate_pattern(pattern)
@@ -1181,7 +1182,7 @@ def cmd_event(a) -> int:
     if not a.dir and not (a.work is not None and a.workspace):
         print("--text / --file では --dir を指定してください", file=sys.stderr)
         return EXIT_USAGE
-    text = Path(a.file).read_text(encoding="utf-8") if a.file else (a.text or "")
+    text = Path(a.file).read_text(encoding="utf-8-sig") if a.file else (a.text or "")
     if not text.strip():
         print("出来事の本文が空です", file=sys.stderr)
         return EXIT_USAGE
@@ -1266,7 +1267,7 @@ def proactive_reason(state: dict, policy: dict, ts: float) -> "list[str]":
 def read_notes(d: Path, limit: int = NOTE_LINES) -> "list[str]":
     lines: list[str] = []
     for p in reversed(sorted_files(d / "notes", ".md")):
-        part = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        part = [ln for ln in p.read_text(encoding="utf-8-sig").splitlines() if ln.strip()]
         lines = [f"{p.stem} {ln}" for ln in part] + lines
         if len(lines) >= limit:
             break
@@ -1460,7 +1461,7 @@ def add_precedent_prompt(out: list[str], precedents: list[dict]) -> None:
 
 
 def build_prompt(d: Path, state: dict, policy: dict, events: "list[dict]", reasons: "list[str]", ts: float) -> str:
-    goal = (d / "goal.md").read_text(encoding="utf-8").strip() if (d / "goal.md").exists() else "（goal.md がありません）"
+    goal = (d / "goal.md").read_text(encoding="utf-8-sig").strip() if (d / "goal.md").exists() else "（goal.md がありません）"
     name = state["name"]
     out = []
     out.append(f"あなたは目標「{name}」を、何日かかけて進めるエージェントです。今回起きた理由: {', '.join(reasons)}。")
@@ -1956,7 +1957,7 @@ def finish_workspace_evaluation(ws: Path, policy: dict, inflight: dict, code: in
                     received = dt.datetime.fromisoformat(row["at"]).timestamp()
                 else:
                     try:
-                        prop = json.loads(p.read_text(encoding="utf-8"))
+                        prop = json.loads(p.read_text(encoding="utf-8-sig"))
                     except (OSError, ValueError) as e:
                         entry, prop = {"result": "denied", "why": f"JSON が読めない: {e}"}, None
                     else:
@@ -2858,7 +2859,7 @@ def _take_proposals(d: Path, state: dict, policy: dict, ts: float, comments: "li
             continue
         job = state.get("routine") or {}
         try:
-            prop = json.loads(p.read_text(encoding="utf-8"))
+            prop = json.loads(p.read_text(encoding="utf-8-sig"))
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
             entry, prop = {"result": "denied", "why": f"JSON が読めない: {e}"}, None
         else:
@@ -3059,7 +3060,7 @@ def discovery_append_target(config: dict, proposal: dict) -> dict | None:
                 return {"kind": "goal", "dir": str(target)}
             goal = target / "goal.md"
             if goal.is_file():
-                body = goal.read_text(encoding="utf-8")
+                body = goal.read_text(encoding="utf-8-sig")
                 tokens = re.findall(r"`([^`\n]+)`|\]\(([^)\n]+)\)", body)
                 refs = {code or link.split("#", 1)[0] for code, link in tokens}
                 file_refs = {discovery.path_key(target / ref) for ref in refs
@@ -5051,7 +5052,7 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
         result_path = box / "results" / f"{job_id}.md"
         answer, reason = None, ""
         if result_path.is_file() and not result_path.is_symlink():
-            status, report = runner.parse_result(result_path.read_text(encoding="utf-8")) or ("failed", "")
+            status, report = runner.parse_result(result_path.read_text(encoding="utf-8-sig")) or ("failed", "")
             if status == "ok":
                 try:
                     answer = runner.kiro_result(report, None, check=True)
@@ -5762,7 +5763,7 @@ def load_policy_candidate(path: Path) -> dict:
         return value
 
     try:
-        candidate = json.loads(path.read_text(encoding="utf-8"), parse_constant=reject_constant,
+        candidate = json.loads(path.read_text(encoding="utf-8-sig"), parse_constant=reject_constant,
                                parse_float=finite_float)
     except (OSError, ValueError):
         raise ValueError("候補ポリシーを JSON として読み込めません") from None
@@ -6198,10 +6199,34 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def console_encoding(stream, windows: bool = os.name == "nt", codepage=None) -> str:
+    """標準出力・標準エラーの文字コード。既定は UTF-8（パイプやファイルへ書く JSON と同じ）。
+
+    Windows のコンソールに直接書くときは、Python がコンソール API で書くので UTF-8 のままで化けない。
+    旧来の出力（PYTHONLEGACYWINDOWSSTDIO）だけはバイト列がそのまま端末へ届くため、端末のコードページ
+    （日本語環境の cp932）に合わせる。表せない文字は ? に置き換えて落とさない。
+    """
+    if not windows:
+        return "utf-8"
+    try:
+        if not stream.isatty() or type(stream.buffer.raw).__name__ == "_WindowsConsoleIO":
+            return "utf-8"
+        if codepage is None:
+            import ctypes
+
+            codepage = ctypes.windll.kernel32.GetConsoleOutputCP
+        page = codepage()
+        if not page:
+            return "utf-8"
+        return codecs.lookup(f"cp{page}").name
+    except (AttributeError, ValueError, OSError, LookupError):
+        return "utf-8"
+
+
 def main(argv: "list[str] | None" = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            stream.reconfigure(encoding=console_encoding(stream), errors="replace")
     argv = sys.argv[1:] if argv is None else argv
     try:
         return _route(argv)

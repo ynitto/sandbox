@@ -430,7 +430,7 @@ def moved(root: Path) -> dict:
     if cached and cached[0] == stamp:
         return cached[1]
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     entries = data.get("items", {}) if isinstance(data, dict) else {}

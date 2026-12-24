@@ -396,7 +396,7 @@ def cc_only(posts: list[tuple[dict, dict]], me: list[str]) -> bool:
 def config_me(hub: Path) -> list[str]:
     """本人の呼び名（.goalie/config/goalie.json の intake.me）。メンションを規則で拾うのに使う。"""
     try:
-        data = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8"))
+        data = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8-sig"))
         names = (data.get("intake") or {}).get("me") or []
     except (OSError, ValueError, AttributeError):
         return []
@@ -1318,7 +1318,7 @@ def stats(hub: Path, now: dt.datetime | None = None, days: int = STATS_DAYS) -> 
     folder = discovery.index_dir(Path(hub)) / "proposals"
     for path in sorted(folder.glob("pf*.json")) if folder.is_dir() else []:
         try:
-            row = json.loads(path.read_text(encoding="utf-8"))
+            row = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             continue
         received = parse_time(row.get("received_at", "")) if isinstance(row, dict) else None

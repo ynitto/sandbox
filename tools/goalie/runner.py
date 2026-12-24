@@ -188,7 +188,7 @@ def split_meta(text: str, *, strict: bool = False) -> "tuple[dict, str]":
 
 def job_meta(box: Path, state: str, job_id: str) -> dict:
     try:
-        return split_meta((box / state / f"{job_id}.md").read_text(encoding="utf-8"), strict=True)[0]
+        return split_meta((box / state / f"{job_id}.md").read_text(encoding="utf-8-sig"), strict=True)[0]
     except FileNotFoundError:
         return {}
     except UnicodeDecodeError:
@@ -580,7 +580,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
                       ledger: dict, summary: dict[str, list[str]], artifact_root: Path | None,
                       artifact_outbox: Path) -> None:
     try:
-        result = parse_result((box / "results" / f"{job_id}.md").read_text(encoding="utf-8"))
+        result = parse_result((box / "results" / f"{job_id}.md").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         result = None
     except UnicodeDecodeError:
@@ -1028,7 +1028,7 @@ def _write_result(box: Path, job_id: str, status: str | None, report: str, state
                 import tool_directives
                 status, report, missing = tool_directives.verify(box, job_id, meta, status, report, paths)
                 if missing and not meta.get("attempt"):
-                    _, body = split_meta(running.read_text(encoding="utf-8"))
+                    _, body = split_meta(running.read_text(encoding="utf-8-sig"))
                     meta["attempt"] = 2
                     body = "前回は使用の証拠がありませんでした " + "、".join(missing) + "\n" + body
                     clear_job_mark(box, job_id, meta)
@@ -1109,7 +1109,7 @@ def job_text(box: Path, job_id: str, base: str, until: float, chunk: float, pyth
     """取った依頼と、終わったときに呼ぶコマンド。手順はここで初めて渡す（依頼が無い回には読ませない）。"""
     running = box / "running" / f"{job_id}.md"
     try:
-        meta, body = split_meta(running.read_text(encoding="utf-8"), strict=True)
+        meta, body = split_meta(running.read_text(encoding="utf-8-sig"), strict=True)
     except FileNotFoundError:
         return "なし\n"
     original_body = body
@@ -1137,7 +1137,7 @@ def job_text(box: Path, job_id: str, base: str, until: float, chunk: float, pyth
     # 取得・完了と競合しても、消えた依頼を起動し直さない。
     with result_export_lock(box / ".claim.lock", blocking=True), result_export_lock(box / ".finish.lock", blocking=True):
         try:
-            current, stored_body = split_meta(running.read_text(encoding="utf-8"), strict=True)
+            current, stored_body = split_meta(running.read_text(encoding="utf-8-sig"), strict=True)
         except FileNotFoundError:
             return "なし\n"
         if (current != meta or stored_body != original_body or current.get("handoff_issued")
@@ -1314,7 +1314,7 @@ def route(box: Path, job_id: str, name: "str | None", why: str = "", token: str 
     """選ばれた振り先に決め、依頼を待ち行列に戻す。だめなら理由を返す（依頼はそのまま）。"""
     running = box / "running" / f"{job_id}.md"
     try:
-        meta, body = split_meta(running.read_text(encoding="utf-8"), strict=True)
+        meta, body = split_meta(running.read_text(encoding="utf-8-sig"), strict=True)
     except FileNotFoundError:
         return f"取りかかり中の依頼に {job_id} はありません"
     error = scope_error(meta, job_id, "route", token)
@@ -1487,7 +1487,7 @@ def load_steps(box: Path, job_id: str, *, strict: bool = False) -> "dict | None"
     if not JOB_ID.match(job_id):
         return None
     try:
-        data = json.loads(steps_path(box, job_id).read_text(encoding="utf-8"))
+        data = json.loads(steps_path(box, job_id).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -1563,7 +1563,7 @@ def skill_home(box: Path) -> Path:
     state = discipline_state(box)
     if state is not None:
         try:
-            home = json.loads((state / "profile.json").read_text(encoding="utf-8")).get("env", {}).get("agent_home")
+            home = json.loads((state / "profile.json").read_text(encoding="utf-8-sig")).get("env", {}).get("agent_home")
         except (OSError, ValueError, AttributeError):
             home = None
         if isinstance(home, str) and home:
@@ -1905,7 +1905,7 @@ def engine_hold(meta: dict, box: Path, path: Path) -> str:
     if selected == "kiro" and meta.get("stage_approved") is not True:
         return "approval_pending"
     try:
-        _, body = split_meta(path.read_text(encoding="utf-8"), strict=True)
+        _, body = split_meta(path.read_text(encoding="utf-8-sig"), strict=True)
     except (FileNotFoundError, UnicodeDecodeError):
         return ""
     if not body.strip() or (meta.get("to") == AUTO and meta.get("choices") == {}):
@@ -1988,7 +1988,7 @@ def kiro_balance(command: list[str], cwd: str, timeout: float) -> float | None:
 
 def read_credit_ledger(path: Path) -> dict:
     try:
-        ledger = json.loads(path.read_text(encoding="utf-8"))
+        ledger = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
     if not isinstance(ledger, dict):
@@ -2173,7 +2173,7 @@ def prepare_engine(box: Path, job_id: str) -> bool:
     """Copilot に渡す場合だけ True。Kiro の結果確定と再キューもここで行う。"""
     running = box / "running" / f"{job_id}.md"
     try:
-        meta, body = split_meta(running.read_text(encoding="utf-8"), strict=True)
+        meta, body = split_meta(running.read_text(encoding="utf-8-sig"), strict=True)
     except FileNotFoundError:
         return False
     result = box / "results" / running.name
@@ -2184,7 +2184,7 @@ def prepare_engine(box: Path, job_id: str) -> bool:
     with ExitStack() as stack:
         try:
             stack.enter_context(result_export_lock(box / "tmp" / f"{job_id}.engine.lock"))
-            meta, body = split_meta(running.read_text(encoding="utf-8"), strict=True)
+            meta, body = split_meta(running.read_text(encoding="utf-8-sig"), strict=True)
         except OSError:
             return False
         if result.exists():
@@ -2491,7 +2491,7 @@ DISCIPLINE = "discipline"
 
 def discipline_state(box: Path) -> "Path | None":
     try:
-        data = json.loads((box / TARGETS).read_text(encoding="utf-8"))
+        data = json.loads((box / TARGETS).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     config = data.get(DISCIPLINE) if isinstance(data, dict) else None
@@ -2563,7 +2563,7 @@ def own_mark(box: Path, job_id: str, meta: dict) -> "tuple[Path, Path] | None":
     state, to = target
     path = job_mark_path(state, to, job_id)
     try:
-        mark = json.loads(path.read_text(encoding="utf-8"))
+        mark = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     if not (isinstance(mark, dict) and mark.get("job_id") == job_id):
@@ -2580,7 +2580,7 @@ def discipline_record(box: Path, job_id: str, meta: dict) -> str:
     ledgers = []
     for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             continue
         if isinstance(data, dict) and data.get("job_id") == job_id and isinstance(data.get("summary"), list):
@@ -2610,13 +2610,13 @@ def worker_binding(box: Path, job_id: str, meta: dict, *, session: str | None = 
     attempt = meta.get("attempt", 1)
     binding = mark_path.parent.parent.parent / "bindings" / mark_path.parent.name / f"{job_id}.{attempt}.json"
     try:
-        row = json.loads(binding.read_text(encoding="utf-8"))
+        row = json.loads(binding.read_text(encoding="utf-8-sig"))
         sid = row.get("session")
         if (row.get("job_id") != job_id or row.get("attempt") != attempt or not isinstance(sid, str)
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", sid) or sid in (".", "..")
                 or (session is not None and session != sid)):
             return False
-        ledger = json.loads((ledgers / f"{sid}.json").read_text(encoding="utf-8"))
+        ledger = json.loads((ledgers / f"{sid}.json").read_text(encoding="utf-8-sig"))
         return (ledger.get("session") == sid and ledger.get("job_id") == job_id
                 and ledger.get("attempt") == attempt and ledger.get("explicit_bind") is True)
     except (OSError, ValueError, AttributeError, TypeError):
@@ -2636,7 +2636,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         if path is None or (box / "results" / f"{args.id}.md").exists():
             print("作業セッションを開始できる依頼がありません", file=sys.stderr)
             return EXIT_USAGE
-        meta, body = split_meta(path.read_text(encoding="utf-8"), strict=True)
+        meta, body = split_meta(path.read_text(encoding="utf-8-sig"), strict=True)
         if (meta.get("hub_worker") is not True or meta.get("handoff_issued") is not True
                 or not valid_destination(meta.get("handoff_target")) or not meta.get("handoff_target")
                 or norm(meta["handoff_target"]) != norm(work_dir)):
@@ -2794,7 +2794,7 @@ def cmd_finish(args: argparse.Namespace) -> int:
 def _job_body(box: Path, job_id: str) -> "str | None":
     for state in ("running", "dispatched"):
         try:
-            return split_meta((box / state / f"{job_id}.md").read_text(encoding="utf-8"), strict=True)[1].strip()
+            return split_meta((box / state / f"{job_id}.md").read_text(encoding="utf-8-sig"), strict=True)[1].strip()
         except FileNotFoundError:
             continue
     return None
@@ -2823,7 +2823,7 @@ def _still_valid(box: Path):
 def _stamp(box: Path, state: str, job_id: str, kind: str, ticket: str) -> None:
     """状態を変える前に、依頼の印へ「この種類をこの目印で処理した」を書く（再開のとき、状態の有無だけで推さない）。"""
     path = box / state / f"{job_id}.md"
-    meta, body = split_meta(path.read_text(encoding="utf-8"), strict=True)
+    meta, body = split_meta(path.read_text(encoding="utf-8-sig"), strict=True)
     applied = meta.get("applied") if isinstance(meta.get("applied"), dict) else {}
     if applied.get(kind) != ticket:
         meta["applied"] = {**applied, kind: ticket}

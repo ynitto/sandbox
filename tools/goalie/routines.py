@@ -86,7 +86,7 @@ def statemachine_dir(policy: dict) -> "Path | None":
 
 def load_registry(d: Path) -> dict:
     try:
-        data = json.loads((work_path(d) / REGISTRY).read_text(encoding="utf-8"))
+        data = json.loads((work_path(d) / REGISTRY).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
     return data if isinstance(data, dict) else {}
@@ -114,7 +114,7 @@ def read_workflow(folder: Path, *, max_bytes: int | None = None) -> dict:
     try:
         path = folder / "workflow.yaml"
         if max_bytes is None:
-            content = path.read_text(encoding="utf-8")
+            content = path.read_text(encoding="utf-8-sig")
         else:
             with path.open("rb") as source:
                 raw = source.read(max_bytes + 1)
@@ -606,7 +606,7 @@ def load_run(d: Path, name: str, rid: str) -> "dict | None":
     files = [folder / f"{rid}.json"] if rid else sorted(folder.glob("r*.json"), key=lambda p: p.stat().st_mtime)[-1:]
     for p in files:
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            return json.loads(p.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError):
             continue
     return None
@@ -615,7 +615,7 @@ def load_run(d: Path, name: str, rid: str) -> "dict | None":
 def find_run(d: Path, rid: str) -> "dict | None":
     for p in (d / WORK / "runs").glob(f"*/{rid}.json"):
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
+            return json.loads(p.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError):
             pass
     return None
@@ -628,7 +628,7 @@ def _review_runs(d: Path) -> dict[str, dict[str, dict]]:
     records: dict[str, dict[str, dict]] = {}
     for path in sorted((d / WORK / "runs").glob("*/*.json")):
         try:
-            run = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+            run = json.loads(path.read_text(encoding="utf-8-sig"), parse_float=Decimal)
         except (OSError, ValueError, InvalidOperation, RecursionError):
             continue
         if (isinstance(run, dict) and run.get("id") == path.stem
@@ -745,7 +745,7 @@ def review_routines(d: Path, state: dict, policy: dict, ts: float) -> dict:
     # 要見直しは、原因の記録や下書きが変わるまで毎回出る。同じ項目は初出の日時で見分ける。
     previous = {}
     try:
-        old = json.loads((d / WORK / REVIEW).read_text(encoding="utf-8"))
+        old = json.loads((d / WORK / REVIEW).read_text(encoding="utf-8-sig"))
         for f in old["findings"]:
             if (isinstance(f, dict) and f.get("action") == "needs_review"
                     and type(f.get("first_seen")) in (int, float)):
@@ -918,7 +918,7 @@ def status_lines(d: Path, state: dict, policy: dict) -> "list[str]":
         steady = "・安定" if (reg.get(e["name"]) or {}).get("steady") else ""
         out.append(f"  {e['name']}（{e['status']}・版 {e['version']}・{rate}{steady}）")
     try:
-        report = json.loads((work_path(d) / REVIEW).read_text(encoding="utf-8"))
+        report = json.loads((work_path(d) / REVIEW).read_text(encoding="utf-8-sig"))
         reviewed_at = dt.datetime.fromtimestamp(report["reviewed_at"]).astimezone().isoformat(timespec="seconds")
         findings = report["findings"]
         if not isinstance(findings, list):
