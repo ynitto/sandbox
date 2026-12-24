@@ -1590,7 +1590,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(note.read_text(encoding="utf-8"), "original")
         self.assertFalse((first / "llm-wiki").exists())
         self.assertEqual({p.name for p in (opened / "llm-wiki").iterdir()}, set(setup_wizard.WIKI_DIRS) | {".gitignore", "private"})
-        self.assertTrue((self.root / "knowledge/persona").is_dir())
+        self.assertTrue((opened / "llm-wiki/private/persona").is_dir())
+        self.assertFalse((self.root / "knowledge/persona").exists())
         for agent in (".copilot", ".kiro"):
             agent_home = self.home / agent
             configs = json.loads((agent_home / "skill-registry.json").read_text(encoding="utf-8"))["skill_configs"]
@@ -1599,6 +1600,8 @@ class SetupWizardTests(unittest.TestCase):
             })
             self.assertEqual(configs["ltm-use"], {"backend": "obsidian"})
             self.assertEqual(configs["wiki-use"], {"backend": "obsidian"})
+            self.assertEqual(configs["persona-use"], {"backend": "obsidian",
+                "persona_home": str(opened / "llm-wiki/private/persona")})
             self.assertTrue((agent_home / "skills/obsidian-use/scripts/vault.py").is_file())
 
     def test_obsidian_preserves_folder_backend_and_existing_vault_settings(self):
