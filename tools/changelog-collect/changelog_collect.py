@@ -19,7 +19,7 @@ def main(argv=None):
 
     exit_code = 0
     try:
-        lines = args.changelog.read_text(encoding="utf-8").split("\n")
+        lines = args.changelog.read_text(encoding="utf-8-sig").split("\n")
         if UNRELEASED not in lines:
             print(f"エラー: {args.changelog} に {UNRELEASED} がありません", file=sys.stderr)
             return 1
@@ -30,7 +30,7 @@ def main(argv=None):
         for path in sorted(args.fragments_dir.glob("*.md")):
             if path.name == "README.md" or not path.is_file() or path.samefile(args.changelog):
                 continue
-            body = path.read_text(encoding="utf-8").strip()
+            body = path.read_text(encoding="utf-8-sig").strip()
             if not body:
                 print(f"警告: {path.name} は空です", file=sys.stderr)
                 continue

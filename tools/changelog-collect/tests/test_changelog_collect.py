@@ -207,3 +207,37 @@ class ChangelogCollectTest(unittest.TestCase):
         self.assertIn("### 既存", stderr)
         self.assertEqual(self.read_changelog(), CHANGELOG)
         self.assertTrue(duplicate.exists())
+
+    def test_skips_duplicate_heading_in_fragment_with_bom(self):
+        duplicate = self.fragment("duplicate.md", "\ufeff### 既存\n\n- 二重")
+        code, stdout, stderr = self.collect()
+
+        self.assertEqual(code, 0)
+        self.assertIn(duplicate.name, stderr)
+        self.assertIn("### 既存", stderr)
+        self.assertNotIn(duplicate.name, stdout)
+        self.assertEqual(self.read_changelog(), CHANGELOG)
+        self.assertTrue(duplicate.exists())
+
+    def test_strips_bom_from_fragment_body(self):
+        fragment = self.fragment("new.md", "\ufeff### 新規\n\n- 追加\n")
+        code, _, stderr = self.collect()
+
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(self.read_changelog(), CHANGELOG.replace(
+            "### 既存", "### 新規\n\n- 追加\n\n### 既存",
+        ))
+        self.assertNotIn("\ufeff", self.read_changelog())
+        self.assertFalse(fragment.exists())
+
+    def test_finds_unreleased_heading_on_first_line_of_changelog_with_bom(self):
+        original = "## [Unreleased]\n### 既存\n"
+        self.changelog.write_text("\ufeff" + original, encoding="utf-8")
+        fragment = self.fragment("new.md", "### 新規")
+        code, _, stderr = self.collect()
+
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(self.changelog.read_bytes(), original.replace(
+            "### 既存", "### 新規\n\n### 既存",
+        ).encode("utf-8"))
+        self.assertFalse(fragment.exists())
