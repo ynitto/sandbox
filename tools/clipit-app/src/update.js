@@ -128,7 +128,8 @@ function sha256Of(file) {
 // Copies the installer out of the shared folder (a share can drop mid-install) and checks its sha256.
 async function copyInstaller(source, entry, dest) {
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-  const temporary = `${dest}.part`;
+  // A fresh name each time: a copy cut off by a shutdown leaves its .part, which must not block later updates.
+  const temporary = `${dest}.${crypto.randomUUID()}.part`;
   await fs.promises.copyFile(path.join(normalizeSource(source), entry.file), temporary, fs.constants.COPYFILE_EXCL);
   try {
     if (entry.sha256 && await sha256Of(temporary) !== entry.sha256) {
@@ -142,15 +143,21 @@ async function copyInstaller(source, entry, dest) {
   return dest;
 }
 
+// cmd reads a batch file in the console code page, so a user name such as 山田 written into the script
+// would come out garbled. The environment is Unicode: the paths go there and the script stays ASCII.
+function installEnvironment({ installer, log, appExe }) {
+  return { CLIPIT_UPDATE_INSTALLER: installer, CLIPIT_UPDATE_LOG: log, CLIPIT_UPDATE_APP: appExe };
+}
+
 // Waits for ClipIt to exit, runs the installer silently as an update, and leaves a log in %TEMP%.
 // --force-run starts ClipIt again after a silent install. If the installer fails, ClipIt is started anyway.
-function installScript({ installer, pid, log, appExe }) {
+function installScript({ pid }) {
   return [
     "@echo off",
     "setlocal",
-    `set "INSTALLER=${installer}"`,
-    `set "LOG=${log}"`,
-    `set "APP=${appExe}"`,
+    'set "INSTALLER=%CLIPIT_UPDATE_INSTALLER%"',
+    'set "LOG=%CLIPIT_UPDATE_LOG%"',
+    'set "APP=%CLIPIT_UPDATE_APP%"',
     `echo [%date% %time%] waiting for pid ${pid} >> "%LOG%"`,
     ":wait",
     `tasklist /FI "PID eq ${pid}" 2>NUL | find " ${pid} " >NUL`,
@@ -257,8 +264,10 @@ class Updater {
       const dir = path.join(this.tmpdir, "clipit-update");
       const installer = await copyInstaller(source, entry, path.join(dir, entry.file));
       const script = path.join(dir, `install-${this.pid}.cmd`);
-      fs.writeFileSync(script, installScript({ installer, pid: this.pid, log: path.join(this.tmpdir, "clipit-update.log"), appExe: this.execPath }));
-      const child = this.spawnFn("cmd.exe", ["/c", script], { detached: true, stdio: "ignore", windowsHide: true });
+      fs.writeFileSync(script, installScript({ pid: this.pid }));
+      const env = { ...process.env,
+        ...installEnvironment({ installer, log: path.join(this.tmpdir, "clipit-update.log"), appExe: this.execPath }) };
+      const child = this.spawnFn("cmd.exe", ["/c", script], { detached: true, stdio: "ignore", windowsHide: true, env });
       child?.unref?.();
       setTimeout(() => this.quit(), 300);
       return entry.version;
@@ -289,5 +298,5 @@ class Updater {
 
 module.exports = {
   MANIFEST, compareVersions, normalizeSource, installerEntry, newestInstaller, readSource,
-  copyInstaller, sha256Of, installScript, installability, Updater,
+  copyInstaller, sha256Of, installScript, installEnvironment, installability, Updater,
 };

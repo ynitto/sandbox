@@ -8,7 +8,7 @@ const path = require("node:path");
 const test = require("node:test");
 const {
   compareVersions, normalizeSource, installerEntry, newestInstaller, readSource, copyInstaller,
-  installScript, installability, Updater,
+  installScript, installEnvironment, installability, Updater,
 } = require("../src/update");
 const { parseArgs, publish } = require("../scripts/publish-update");
 
@@ -79,11 +79,22 @@ test("copyInstaller checks sha256 and leaves nothing behind on a mismatch", asyn
 });
 
 test("the install script waits for ClipIt, runs the installer silently as an update, and restarts on failure", () => {
-  const script = installScript({ installer: "C:\\T\\ClipIt Setup 0.22.0.exe", pid: 4321, log: "C:\\T\\clipit-update.log", appExe: "C:\\P\\ClipIt.exe" });
+  const script = installScript({ pid: 4321 });
   assert.match(script, /PID eq 4321/);
   assert.match(script, /\/wait "%INSTALLER%" \/S --updated --force-run/);
   assert.match(script, /if not "%CODE%"=="0" if exist "%APP%" start "" "%APP%"/);
   assert.ok(script.includes("\r\n"));
+});
+
+test("paths reach the install script through the environment, because cmd reads a batch file in the console code page", () => {
+  const paths = { installer: "C:\\Users\\山田\\ClipIt Setup 0.22.0.exe", log: "C:\\Users\\山田\\clipit-update.log", appExe: "C:\\Users\\山田\\ClipIt.exe" };
+  const script = installScript({ pid: 4321 });
+  assert.match(script, /^[\x00-\x7f]*$/);
+  const environment = installEnvironment(paths);
+  assert.deepEqual(Object.values(environment), [paths.installer, paths.log, paths.appExe]);
+  for (const [index, name] of ["INSTALLER", "LOG", "APP"].entries()) {
+    assert.ok(script.includes(`set "${name}=%${Object.keys(environment)[index]}%"`), name);
+  }
 });
 
 test("only the installed Windows build can install", () => {
@@ -149,6 +160,7 @@ test("install copies the installer, starts the detached script and quits", async
   assert.match(fs.readFileSync(script, "utf8"), /--updated --force-run/);
   assert.deepEqual(calls.spawn[0].args, ["/c", script]);
   assert.equal(calls.spawn[0].options.detached, true);
+  assert.ok(Object.values(calls.spawn[0].options.env).includes(path.join(tmp, "clipit-update", "ClipIt Setup 0.22.0.exe")));
   await new Promise((resolve) => setTimeout(resolve, 350));
   assert.equal(calls.quit, 1);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -211,8 +223,15 @@ test("copy and publish leave existing temporary files intact", async (t) => {
   fs.writeFileSync(target + ".part", "other");
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "ClipIt", version: "1.0.0" }));
   assert.throws(() => publish({ dest: dir, installer: target }, { root: dir }), { code: "EEXIST" });
-  await assert.rejects(copyInstaller(dir, { file }, target), { code: "EEXIST" });
+  // A copy cut off by a shutdown leaves its .part behind; it must not block every later update.
+  const copied = path.join(dir, "copy", file);
+  fs.mkdirSync(path.dirname(copied));
+  fs.writeFileSync(copied + ".part", "other");
+  await copyInstaller(dir, { file }, copied);
+  assert.equal(fs.readFileSync(copied, "utf8"), "installer");
+  assert.equal(fs.readFileSync(copied + ".part", "utf8"), "other");
   assert.equal(fs.readFileSync(target + ".part", "utf8"), "other");
+  assert.equal(fs.readdirSync(path.dirname(copied)).length, 2);
 });
 
 test("publishing never overwrites an existing manifest temporary file", (t) => {

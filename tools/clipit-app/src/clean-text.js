@@ -28,7 +28,8 @@ const DEFAULT_PROMPTS = Object.freeze([
   { text: "以上の原因と直し方は？", position: "after" },
 ]);
 
-const FENCE = /^([ \t]*)(`{3,}|~{3,})[^\n]*\n(?:([\s\S]*?)\n)??[ \t]*\2[`~]*[ \t]*$/gm;
+// The lookahead stops a long run of marks on the last line from being retried at every length.
+const FENCE = /^([ \t]*)(?=[^\n]*\n)(`{3,}|~{3,})[^\n]*\n(?:([\s\S]*?)\n)??[ \t]*\2[`~]*[ \t]*$/gm;
 const INLINE_CODE = /(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g;
 const URL = /https?:\/\/[^\s<>"'|[\]（）「」『』【】。、！？]+/g;
 
@@ -249,7 +250,7 @@ function removeMarkdown(text) {
     .replace(/^[ \t]*#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/gm, "$1")
     .replace(/^([ \t]*)[-*+•][ \t]+(?:\[[ xX]\][ \t]+)?/gm, "$1")
     .replace(/!\[([^\]\n]*)\]\([^)\n]*\)/g, "$1")
-    .replace(/\[([^\]\n]+)\]\(([^)\s]+)(?:[ \t]+"[^"\n]*")?\)/g, (_, label, url) => label === url ? url : `${label} (${url})`)
+    .replace(/\[([^[\]\n]+)\]\(([^)\s]+)(?:[ \t]+"[^"\n]*")?\)/g, (_, label, url) => label === url ? url : `${label} (${url})`)
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/\\([\\`*_{}[\]()#+.!|~>-])/g, "$1"),
   (_code, body) => body);

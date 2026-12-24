@@ -85,6 +85,15 @@ test("long input with unmatched marks finishes quickly", () => {
   assert.ok(Date.now() - started < 10_000, String(Date.now() - started));
 });
 
+test("a long run of one mark is not rescanned from every position", () => {
+  for (const text of ["`".repeat(50_000), "[".repeat(50_000)]) {
+    const started = Date.now();
+    assert.equal(cleanText(text, "plain"), text);
+    assert.ok(Date.now() - started < 1_000, String(Date.now() - started));
+  }
+  assert.equal(cleanText("[メモ [手順](https://example.com)", "plain"), "[メモ 手順 (https://example.com)");
+});
+
 test("several texts are joined with blank lines and one text is left alone", () => {
   assert.equal(joinTexts(["  a \n"]), "  a \n");
   assert.equal(joinTexts(["\n  a\n    b\n\n", " ", "c"]), "  a\n    b\n\nc");
