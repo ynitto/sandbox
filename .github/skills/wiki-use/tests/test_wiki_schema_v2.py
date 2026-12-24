@@ -228,6 +228,15 @@ class WikiSchemaV2Test(unittest.TestCase):
         self.assertIn("[[新ページ]] と [[旧ページ]]", migrated)
         self.assertIn("| [[新ページ\\|別名]] [[旧ページ#節\\|別名]] |", migrated)
 
+    def test_invalid_source_link_rewrite(self):
+        fields = dict(type="concept", summary="概要", created="2026-01-01", updated="2026-01-01")
+        self.write("atom/doc.md", page("記事", "atom", body="[[sources/doc.md]]", **fields))
+        self.write("sources/doc.md", "出典")
+        self.configure()
+        dest = self.root / "store"
+        self.run_cli("wiki_migrate", "--to", str(dest))
+        self.assertIn("[[sources/doc.md]]", (dest / "atom/記事.md").read_text(encoding="utf-8"))
+
     def test_migrate_keeps_literal_links_in_code(self):
         fields = dict(type="concept", summary="概要です", created="2026-01-01", updated="2026-01-01")
         self.write("wiki/atoms/old.md", page("新ページ", "atom", **fields))

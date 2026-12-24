@@ -109,6 +109,8 @@ def resolve_persona_home(config: dict) -> Path:
     if backend != "obsidian":
         raise RuntimeError(f"未対応の persona-use backend: {backend}")
     obsidian = _load_registry().get("skill_configs", {}).get("obsidian-use", {})
+    if not isinstance(obsidian, dict):
+        raise RuntimeError("obsidian-use の設定が不正です")
     vault_value = obsidian.get("vault")
     folder_value = obsidian.get("wiki_dir") or "llm-wiki"
     if not isinstance(vault_value, str) or not isinstance(folder_value, str):

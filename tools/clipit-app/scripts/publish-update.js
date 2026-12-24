@@ -37,7 +37,7 @@ function publish({ dest, installer = "" }, { root = ROOT, now = () => new Date()
   fs.mkdirSync(folder, { recursive: true });
   const file = `${productName} Setup ${pkg.version}.exe`;
   const target = path.join(folder, file);
-  fs.copyFileSync(source, `${target}.part`);
+  fs.copyFileSync(source, `${target}.part`, fs.constants.COPYFILE_EXCL);
   fs.renameSync(`${target}.part`, target);
   const manifest = {
     schema: 1,
@@ -52,7 +52,7 @@ function publish({ dest, installer = "" }, { root = ROOT, now = () => new Date()
   // The manifest is replaced last, so ClipIt never sees a version whose installer is still being copied.
   const manifestPath = path.join(folder, "manifest.json");
   const temporary = `${manifestPath}.tmp-${process.pid}`;
-  fs.writeFileSync(temporary, `${JSON.stringify(manifest, null, 2)}\n`);
+  fs.writeFileSync(temporary, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
   fs.renameSync(temporary, manifestPath);
   return manifest;
 }

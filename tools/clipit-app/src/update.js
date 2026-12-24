@@ -43,7 +43,17 @@ function compareVersions(a, b) {
   if (left.pre === right.pre) return 0;
   if (!left.pre) return 1; // a release is newer than its pre-release
   if (!right.pre) return -1;
-  return Math.sign(left.pre.localeCompare(right.pre));
+  const parts = left.pre.split(".");
+  const other = right.pre.split(".");
+  for (let i = 0; i < Math.min(parts.length, other.length); i++) {
+    const x = parts[i], y = other[i];
+    if (x === y) continue;
+    const numericX = /^\d+$/.test(x), numericY = /^\d+$/.test(y);
+    if (numericX !== numericY) return numericX ? -1 : 1;
+    if (!numericX) return x > y ? 1 : -1;
+    if (BigInt(x) !== BigInt(y)) return BigInt(x) > BigInt(y) ? 1 : -1;
+  }
+  return Math.sign(parts.length - other.length);
 }
 
 function normalizeSource(value) {
@@ -92,6 +102,9 @@ async function readSource(source, { fsp = fs.promises } = {}) {
     }
     const entry = installerEntry(parsed?.app);
     if (!entry) throw new Error(`更新元の ${MANIFEST} にインストーラーの版とファイル名がありません。`);
+    if (Object.hasOwn(parsed.app, "sha256") && !entry.sha256) {
+      throw new Error(`更新元の ${MANIFEST} の sha256 が不正です。`);
+    }
     return entry;
   }
   let names;
@@ -116,8 +129,8 @@ function sha256Of(file) {
 async function copyInstaller(source, entry, dest) {
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
   const temporary = `${dest}.part`;
+  await fs.promises.copyFile(path.join(normalizeSource(source), entry.file), temporary, fs.constants.COPYFILE_EXCL);
   try {
-    await fs.promises.copyFile(path.join(normalizeSource(source), entry.file), temporary);
     if (entry.sha256 && await sha256Of(temporary) !== entry.sha256) {
       throw new Error(`${entry.file} の内容が ${MANIFEST} と一致しません。`);
     }
@@ -211,11 +224,12 @@ class Updater {
       return this.status();
     }
     if (this.checking || this.installing) return this.status();
+    this.available = null;
     this.checking = true;
     this.changed();
     try {
       const entry = await readSource(source);
-      this.available = compareVersions(entry.version, this.version) > 0 ? entry : null;
+      this.available = source === normalizeSource(this.loadSource()) && compareVersions(entry.version, this.version) > 0 ? entry : null;
       this.error = "";
     } catch (error) {
       this.error = error.message;

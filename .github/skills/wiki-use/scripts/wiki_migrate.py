@@ -100,8 +100,8 @@ def copy_pages(source: Path, staging: Path) -> dict:
         original, suffix = match.groups()
         target = original.strip().replace("\\", "/").removesuffix(".md")
         title = targets.get(target.removeprefix("wiki/"))
-        if title is None:
-            choices = stems.get(target.rsplit("/", 1)[-1], set())
+        if title is None and "/" not in target:
+            choices = stems.get(target, set())
             if len(choices) == 1:
                 title = next(iter(choices))
         return f"[[{title or original}{suffix}]]"

@@ -179,3 +179,62 @@ test("publish copies the installer and writes a manifest that readSource accepts
   assert.deepEqual(parseArgs(["\\\\server\\share", "--installer", "a.exe"]), { dest: "\\\\server\\share", installer: "a.exe" });
   assert.throws(() => parseArgs([]), /使い方/);
 });
+
+test("numeric prerelease identifiers compare numerically", () => {
+  assert.equal(compareVersions("1.0.0-beta.10", "1.0.0-beta.2"), 1);
+});
+
+test("a failed recheck clears the old installer", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "ClipIt Setup 1.0.0.exe"), "installer");
+  const { instance } = updater(dir, { tmpdir: dir });
+  assert.equal((await instance.check()).available, "1.0.0");
+  fs.writeFileSync(path.join(dir, "manifest.json"), "{");
+  assert.equal((await instance.check()).available, "");
+});
+
+test("a malformed manifest digest cannot disable verification", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const app = { version: "1.0.0", file: "setup.exe", sha256: "bad" };
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ app }));
+  await assert.rejects(readSource(dir), /sha256/i);
+});
+
+test("copy and publish leave existing temporary files intact", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = "ClipIt Setup 1.0.0.exe";
+  const target = path.join(dir, file);
+  fs.writeFileSync(target, "installer");
+  fs.writeFileSync(target + ".part", "other");
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "ClipIt", version: "1.0.0" }));
+  assert.throws(() => publish({ dest: dir, installer: target }, { root: dir }), { code: "EEXIST" });
+  await assert.rejects(copyInstaller(dir, { file }, target), { code: "EEXIST" });
+  assert.equal(fs.readFileSync(target + ".part", "utf8"), "other");
+});
+
+test("publishing never overwrites an existing manifest temporary file", (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const installer = path.join(dir, "build.exe");
+  const temporary = path.join(dir, `manifest.json.tmp-${process.pid}`);
+  fs.writeFileSync(temporary, "other");
+  fs.writeFileSync(installer, "installer");
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "ClipIt", version: "1.0.0" }));
+  assert.throws(() => publish({ dest: dir, installer }, { root: dir }), { code: "EEXIST" });
+  assert.equal(fs.readFileSync(temporary, "utf8"), "other");
+});
+
+test("changing the source during a check discards the old offer", async (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "ClipIt Setup 1.0.0.exe"), "installer");
+  let source = dir;
+  const { instance } = updater(dir, { tmpdir: dir, loadSource: () => source });
+  const pending = instance.check();
+  source = "";
+  await instance.check();
+  assert.equal((await pending).available, "");
+});
