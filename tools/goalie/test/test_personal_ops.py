@@ -286,6 +286,15 @@ class PersonalOpsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "検出 1 件で走査を打ち切りました"):
                 personal_ops.hidden_content_check(sync)
 
+    def test_e2e_feed_from_cli(self):
+        result = subprocess.run(
+            [sys.executable, "-B", str(HERE / "goalie.py"), "e2e"], cwd=self.root,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"}, capture_output=True, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        for check in ("合成 E2E 合格", "フィード", "提案の方向性", "原文アーカイブ", "固定", "学習", "再実行"):
+            self.assertIn(check, result.stdout)
+
     def test_e2e_cleans_up_when_intake_fails(self):
         watch = self.root / "broken-watch.py"
         saved_cwd = self.root / "cwd.txt"

@@ -2501,7 +2501,7 @@ class Wizard:
             drift_command = "& " + drift_command
         self.note(f'一括診断は {command} system doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
-        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
+        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・フィード・提案・原文保存を確認し、終了時に削除します。')
         for root, hook in self.existing_goalie_hooks():
             self.note(f'既存フック {hook.as_posix()} は上書きしません。統合プラグインを有効にする前に控えを取り、'
                       'Goalie のフック登録だけを外します（手編集した他のフックは残す）。')

@@ -53,7 +53,13 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 新規設定での書き込み先は vault 内の `llm-wiki/` で、確認画面の 16 で変更できます。Copilot と Kiro のレジストリに不足分を補い、既存の `backend=folder` は保持します。
 詳しくは[初期設定ウィザード](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。
 
-初期設定後は `goalie.py system doctor --dir <ハブ>` で設定を一括診断し、`goalie.py system e2e --dir <ハブ>` で受付から結果回収までをローカルで確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
+初期設定後は `goalie.py system doctor --dir <ハブ>` で設定を一括診断し、`goalie.py system e2e --dir <ハブ>` で依頼の受付から結果回収までと、フィード・提案・原文保存を確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
+
+リポジトリのルートでは `python tools/goalie/goalie.py e2e` で同じ診断を実行できます。一時フォルダにハブ、Vault、情報インテークを作り、合成データだけで `run` と `batch` を動かします。失敗時は段階名と理由を表示します。
+
+- 期限付き依頼は「予定に入れる」、要返信は「返信案」、通常の連絡は方向性なし。見送り後の会話の続きには再発の印を付けず、繰り返す障害通知だけを「再発防止を検討」とします。
+- 振り分けと提案の回答を模擬し、出来事の `triage_level`、本人の固定、提案ノートへのリンク、学習台帳を確認します。
+- 原文は `llm-wiki/private/sources/`、共有を許可したチャンネルだけは `llm-wiki/sources/` で本文を照合します。再実行してもノート、原文、学習記録が重複しないことを確認します。
 
 疎通確認のダミー依頼が返ってこない場合は、`goalie.py system doctor --dir <ハブ> --trace-test-event [request_id]` で、同期 inbox・受付記録・ハブの受け箱・outbox のどこまで進んだかと、Dagu の DAG と Copilot 自動実行プロンプトの向き先を一度に確かめられます。止まった場所と次に直すべき 1 点を表示し、ファイルは変更しません。このとき通常の `doctor` 点検は行わないため、必要なら `--trace-test-event` を外して別に実行します。[テストイベントの経路追跡](../../docs/guides/personal-agent/README.md#テストイベントの経路追跡)
 

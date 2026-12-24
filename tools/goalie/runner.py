@@ -1935,7 +1935,11 @@ def engine_report(meta: dict, report: str) -> str:
         rows.append(row)
     if not rows:
         return report
-    return report.rstrip() + "\n\n" + "\n".join(["## 実行先", *rows])
+    details = "\n".join(["## 実行先", *rows])
+    # 振り分け・提案の回収は報告の最終行にある JSON を読む。
+    if meta.get("stage") in PROPOSE_STAGES:
+        return details + "\n\n" + report
+    return report.rstrip() + "\n\n" + details
 
 
 def store_engine_job(box: Path, running: Path, meta: dict, body: str, *, requeue: bool = False) -> None:

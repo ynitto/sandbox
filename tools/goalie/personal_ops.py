@@ -587,6 +587,172 @@ def doctor(args):
     return int(failed)
 
 
+def feed_e2e(root, cli, run, stage):
+    """合成ハブで毎分の run と、別の周期で動く batch を順に進める。"""
+    import feed_events
+    import feed_triage
+    import intake
+    import learning
+    import obsidian_frontend as ob
+    import stages
+
+    stage("フィード環境の準備")
+    hub, vault, inbox = root / "feed-hub", root / "vault", root / "intake"
+    wiki = vault / "llm-wiki"
+    vault.mkdir()
+    inbox.mkdir()
+
+    def command(*args):
+        return run(cli, *args, "--dir", hub)
+
+    command("goal", "init", "--workspace")
+    command("vault", "setup", "--vault", vault)
+    intake.write_root(hub, inbox)
+    policy = runner.read_export_json(hub / "policy.json")
+    policy["discovery"] = {"enabled": True, "collectors": {
+        "info_intake": {"enabled": True, "harvest": False},
+    }}
+    runner.write_export_json(hub / "policy.json", policy)
+    path = layout.at(hub, ob.CONFIG)
+    config = ob.read(path)
+    config["feed"] = {"intake": True}
+    ob.save(path, config)
+    runner.write_export_json(hub / stages.CONFIG, {
+        "intake": {"wiki": str(wiki), "archive_shared": ["teams:teams/public"]},
+        "feed_triage": {"learning": True},
+    })
+    originals = {}
+
+    def post(title, body, thread, channel="teams/general", **fields):
+        originals[body] = channel
+        intake.write_item(inbox, channel, source="teams", external_id=title, title=title, body=body,
+                          fields=dict(thread_id=thread, channel=channel, **fields))
+
+    tomorrow = datetime.now().date() + timedelta(days=1)
+    post("期限", "見積書を提出してください", "due", due_at=tomorrow.isoformat())
+    post("連絡", "資料を置きました", "general", "teams/public")
+    post("案内", "会場が決まりました", "venue")
+    post("返信", "参加可否を返信してください", "reply", needs_reply=True)
+    post("相談", "定例の議題について", "meeting")
+    post("通知", "監視で障害を検出しました", "alarm", thread_rule="system")
+
+    def sync(expected):
+        command("run", "--settle-sec", "0")
+        notes = [ob.Note(p) for p in (vault / "agent/feed").rglob("*出来事*.md")]
+        by_title = {n.fields["title"]: n for n in notes}
+        require(len(notes) == len(expected) and by_title.keys() == expected.keys(),
+                f"出来事 {len(notes)} 件 {list(by_title)}、期待値 {list(expected)}")
+        for title, wanted in expected.items():
+            fields = by_title[title].fields
+            level = fields.get("triage_level")
+            require(level in ("0", "1", "2", "3", "4"), f"{title}: triage_level={level!r}")
+            require(fields.get("direction") == wanted,
+                    f"{title}: 方向性 {fields.get('direction')!r}、期待値 {wanted!r}")
+        return by_title
+
+    def archive():
+        stage("原文アーカイブ (batch intake)")
+        # 待ち時間だけを省き、原文・判定・学習の台帳は残す。
+        layout.at(hub, stages.BATCH).unlink(missing_ok=True)
+        command("batch")
+        copies = {}
+        for folder in ("private/sources", "sources"):
+            copies[folder] = {p: p.read_text(encoding="utf-8") for p in (wiki / folder).rglob("*.md")}
+        for body, channel in originals.items():
+            wanted = "sources" if channel == "teams/public" else "private/sources"
+            for folder, files in copies.items():
+                count = sum(content.count(body) for content in files.values())
+                require(count == int(folder == wanted), f"{folder}: {body} が {count} 件（保存先 {wanted}）")
+        return copies
+
+    stage("フィード生成・提案の方向性 (run)")
+    expected = {"案内": "", "期限": "予定に入れる", "連絡": "", "返信": "返信案", "相談": "", "通知": ""}
+    notes = sync(expected)
+    for title, level in (("期限", "4"), ("返信", "4"), ("連絡", "2")):
+        require(notes[title].fields["triage_level"] == level, f"{title}: 初期判定が L{level} ではありません")
+    archive()
+    stage("振り分けの模擬実行 (batch feed_triage)")
+    command("batch")
+    pending = ob.read(layout.at(hub, feed_triage.LEDGER)).get("pending")
+    require(pending, "振り分け依頼が台帳にありません")
+
+    def answer_job(job_id, payload):
+        require(job_id in command("job", "next"), f"依頼 {job_id} を取得できません")
+        command("job", "dispatched", "--id", job_id)
+        if runner.job_meta(runner.box_of(hub), "dispatched", job_id).get("hub_worker"):
+            command("job", "start", "--id", job_id)
+        answer = json.dumps(payload, ensure_ascii=False)
+        command("job", "finish", "--id", job_id, "--status", "ok", "--note", "処理しました。\n" + answer)
+
+    rows = [dict(id=e["id"], summary="合成判定", level=3, reason="確認が必要", next="内容を確認")
+            for e in pending["events"]]
+    answer_job(pending["job_id"], dict(batch_id=pending["batch_id"], events=rows))
+    notes["連絡"].update(dict(pinned=True, triage_fixed="L1"))
+    notes["相談"].update(dict(dismiss=True))
+    notes["通知"].update(dict(dismiss=True))
+    archive()
+    stage("振り分けの回収・固定・見送り")
+    command("batch")
+    notes = sync(expected)
+    require(notes["案内"].fields["triage_by"] == "AI" and notes["案内"].fields["triage_level"] == "3",
+            "案内に模擬判定 L3 が反映されません")
+    for name in ("相談", "通知"):
+        require(notes[name].fields["status"] == "見送り", f"{name}: 見送りが未反映です")
+
+    stage("見送り後の会話と通知の再発")
+    post("続報", "議題を追加しました", "meeting")
+    post("再通知", "同じ障害を再検出しました", "alarm", thread_rule="system")
+    expected.update({"続報": "", "再通知": "再発防止を検討"})
+    notes = sync(expected)
+    require(not notes["続報"].fields["recurrence"] and "前回は見送り" in notes["再通知"].fields["recurrence"],
+            "会話の続きと通知の再発を区別できません")
+
+    stage("提案の下書きと回収")
+    notes["続報"].update({"triage_fixed": "L0"})
+    notes["返信"].update({"propose": True})
+    notes = sync(expected)
+    reply = notes["返信"].fields
+    require(reply["propose_status"] == "作成中", f"下書きの状態 {reply['propose_status']!r}")
+    draft = ob.read(layout.at(hub, feed_events.STATE))["events"][reply["feed_id"]]["propose"]
+    proposal = dict(title="参加可否の返信案を作る", why="出欠の確認が届いた", steps=["予定を確認", "返信案を作成"],
+                    done_when="返信案ができた", size="small", risk="readonly", route="one-shot")
+    answer_job(draft["job_id"], dict(draft_id=draft["draft_id"], proposal=proposal))
+    notes = sync(expected)
+
+    def check_result(snapshot):
+        reply = snapshot["返信"].fields
+        ideas = list((vault / "agent/ideas").glob("*.md"))
+        require(len(ideas) == 1 and proposal["title"] in ideas[0].read_text(encoding="utf-8"),
+                f"返信の提案ノートが不正です（{len(ideas)} 件）")
+        link = f"[[{ideas[0].relative_to(vault).with_suffix('').as_posix()}]]"
+        require(reply["propose_status"] == "できた" and reply["proposal"] == link, "返信の提案がリンクされません")
+        fields = snapshot["連絡"].fields
+        require((fields["pinned"], fields["triage_by"], fields["triage_level"]) == ("true", "本人", "1"),
+                "固定した連絡が上書きされました")
+        require(snapshot["続報"].fields["triage_level"] == "0", "続報の L0 固定が未反映です")
+
+    check_result(notes)
+    stage("学習台帳")
+    ledger = layout.at(hub, learning.LEDGER)
+    lessons = ledger.read_text(encoding="utf-8").splitlines()
+    titles = {note.fields["feed_id"]: title for title, note in notes.items()}
+    feedback = []
+    for line in lessons:
+        row = json.loads(line)
+        title = titles[row["subject"]["id"]]
+        target = row.get("corrected_to") or row["candidate"]
+        feedback.append((title, row["op"], target))
+    wanted = [("連絡", "pin", "L3"), ("連絡", "fix", "L1"), ("続報", "fix", "L0"), ("返信", "propose", "L4")]
+    for entry in wanted:
+        require(feedback.count(entry) == 1, f"学習の記録 {entry} が不正です {feedback}")
+    require(len(feedback) == len(set(feedback)), f"学習が重複しました {feedback}")
+    copies = archive()
+    stage("再実行・固定の維持")
+    check_result(sync(expected))
+    require(ledger.read_text(encoding="utf-8").splitlines() == lessons, "学習が重複しました")
+    require(archive() == copies, "再実行で原文が変わりました")
+
+
 def e2e(args):
     hub = Path(args.dir).expanduser().resolve() if args.dir else None
     phase = "テスト環境の準備"
@@ -679,10 +845,16 @@ def e2e(args):
             require((outbox / result["artifacts"][0]["path"]).read_text(encoding="utf-8") == report,
                     "回収した成果物が模擬実行と一致しません")
             require(json.loads(run(job, *export))["skipped"] == [request_id], "結果の再出力抑止が機能していません")
+
+            def stage(name):
+                nonlocal phase
+                phase = name
+
+            feed_e2e(root, [*python, str(args.goalie)], run, stage)
     except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as error:
         print(f"合成 E2E 不合格 ({phase}) — {error}", file=sys.stderr)
         return 1
-    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収を確認し、テストフォルダを削除しました。")
+    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・フィード・提案の方向性と下書き・原文アーカイブ・固定・学習・再実行を確認し、テストフォルダを削除しました。")
     return 0
 
 

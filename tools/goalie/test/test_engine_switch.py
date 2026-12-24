@@ -109,6 +109,15 @@ class EngineSwitchTest(unittest.TestCase):
         self.assertIn("選択 kiro / 実行 copilot", self.result(job))
         self.assertIn(reason, self.result(job))
 
+    def test_engine_report_keeps_feed_answer_on_last_line(self):
+        for stage, key in (("candidate_generation", "batch_id"), ("proposal_draft", "draft_id")):
+            with self.subTest(stage=stage):
+                meta = {"stage": stage, "engine_run": {"stage": stage, "selected": "auto", "actual": "copilot"}}
+                answer = {key: "test"}
+                report = runner.engine_report(meta, "処理しました。\n" + json.dumps(answer))
+                self.assertIn("実行 copilot", report)
+                self.assertEqual(runner.parse_json_object(report.splitlines()[-1]), answer)
+
     def test_legacy_without_config(self):
         job = self.submit(stage=None)
         self.assertIn(job, self.cli("next"))

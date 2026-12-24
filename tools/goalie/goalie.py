@@ -6015,7 +6015,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
                         help="テストイベントが同期 inbox から outbox までどこで止まったかを追う（既定 setup-wizard-test）")
 
-    e2e = sub.add_parser("e2e", help="合成依頼で受付・模擬実行・結果回収を確認する")
+    e2e = sub.add_parser("e2e", help="合成データで依頼・フィード・提案の方向性・原文保存を確認する")
     e2e.add_argument("--dir", help="ハブフォルダ（ウィザードのツールパスを参照する場合）")
     e2e.add_argument("--change-watch", help="change-watch の実行ファイル、.pyz または .py")
     e2e.add_argument("--bridge", help="teams_bridge.py のパス")
@@ -6226,7 +6226,7 @@ def _route(argv) -> int:
         import runner
 
         return runner.main(argv[1:])
-    if argv[0] in {"run", "batch", "vault"}:
+    if argv[0] in {"run", "batch", "vault", "e2e"}:
         return _dispatch(argv)
     return domain_cli.fail("", f"unknown command: {argv[0]}")
 
