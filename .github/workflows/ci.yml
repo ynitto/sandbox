@@ -275,16 +275,18 @@ jobs:
 
   # goalie の Windows 単体テストは、合成 E2E 拡充後に 20 分のジョブ上限で打ち切られる。
   # Linux でも同じスイートが約 15.5 分かかるうえ、Windows はファイル同期（os.fsync）が遅く、
-  # 1 ジョブに全部載せると今後も上限に当たる。ファイル名を列挙すると将来の test_*.py が
-  # 漏れるので、実行時に tools/goalie/test の test*.py を集め、接頭辞と test_ 直後の文字で
-  # 5 分割する（件数の多い test_setup_wizard / discovery / today_pilot / triage_levels /
-  # personal_ops / obsidian_frontend / runner / dispatch が 1 ジョブに固まらないようにする）。
-  # どの分割にも入らない名前は shard 1 へ倒し、取りこぼしを防ぐ。
+  # 1 ジョブに全部載せると今後も上限に当たる。ファイル単位で 5 分割すると、重い
+  # test_setup_wizard / test_personal_ops が同じジョブに固まり、件数の多い shard でも
+  # 所要時間は予測できない（v1 の shard 1 は約 21 分）。そこで discover した全テストを
+  # テスト ID の順に平坦化し、順番にラウンドロビンで 5 ジョブへ振り分ける。同じファイルの
+  # 重いテストも各ジョブへ均等に散り、将来追加されるテストも ID の位置でどれか 1 ジョブに
+  # 入る。列挙や接頭辞に頼らないので、漏れも重複もない。
   goalie-windows:
     name: python (goalie-${{ matrix.shard }}, windows)
     runs-on: windows-latest
-    # 分割後も Windows の遅さと、shard 1 で続けて回す合成 E2E の余裕を見て 30 分にする。
-    timeout-minutes: 30
+    # テスト単位の分割後は各ジョブ数分の見込み。shard 1 で続けて回す合成 E2E（上限 10 分）と
+    # Windows の遅さの余裕を見て 20 分にする。
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -296,60 +298,44 @@ jobs:
           python-version: "3.11"
       - name: 依存（YAML の設定の読み込み）
         run: python -m pip install pyyaml
+      # 分割すると、先行テストが stdout を UTF-8 に付け替えていた副作用が消え、Windows 既定の
+      # cp1252 で日本語を print したテストが UnicodeEncodeError になる（v1 の shard 3/4）。
+      # 単体テストの stdout/stderr だけ UTF-8 にする（PYTHONUTF8=1）。合成 E2E には付けない——
+      # 利用者と同じ、PYTHONIOENCODING なしの Windows 既定環境で出力も確かめるため。
       - name: unittest
         shell: python
         env:
           GOALIE_SHARD: ${{ matrix.shard }}
+          PYTHONUTF8: "1"
         run: |
-          import glob
           import os
           import sys
           import unittest
 
+          SHARDS = 5
           shard = int(os.environ["GOALIE_SHARD"])
           root = os.path.join("tools", "goalie", "test")
 
-          def shard_for(filename):
-              n = filename.lower()
-              # 件数の多いファイルを別ジョブへ分ける（接頭辞一致。将来の同系統も同じ分割に入る）。
-              if n.startswith("test_setup_wizard"):
-                  return 1
-              if n.startswith("test_discovery"):
-                  return 2
-              if n.startswith("test_today") or n.startswith("test_runner"):
-                  return 3
-              if n.startswith("test_triage") or n.startswith("test_personal"):
-                  return 4
-              if n.startswith("test_obsidian") or n.startswith("test_dispatch"):
-                  return 5
-              rest = n[5:] if n.startswith("test_") else ""
-              ch = rest[:1]
-              if ch in "abcens":
-                  return 1
-              if ch in "dfg":
-                  return 2
-              if ch in "i":
-                  return 3
-              if ch in "hjkr":
-                  return 4
-              if ch in "lmopqrtuvwxyz":
-                  return 5
-              # test_ の直後が英小文字以外、または test*.py で test_ でない名前。
-              return 1
+          def flatten(suite):
+              for item in suite:
+                  if isinstance(item, unittest.TestSuite):
+                      yield from flatten(item)
+                  else:
+                      yield item
 
-          files = sorted(glob.glob(os.path.join(root, "test*.py")))
-          selected = [os.path.basename(p) for p in files if shard_for(os.path.basename(p)) == shard]
-          if not selected:
-              print("goalie shard %s にテストファイルが 1 件も無い" % shard, file=sys.stderr)
-              sys.exit(1)
-          print("goalie windows shard %s: %s files" % (shard, len(selected)))
-          for name in selected:
-              print(" ", name)
           loader = unittest.TestLoader()
-          suite = unittest.TestSuite()
-          for name in selected:
-              suite.addTests(loader.discover(root, pattern=name))
+          discovered = list(flatten(loader.discover(root, pattern="test*.py")))
+          # テスト ID で並べてからラウンドロビンする。discover の走査順に依存せず、
+          # 全ジョブが同じ並びに同じ振り分けになる。
+          discovered.sort(key=lambda t: t.id())
+          selected = [t for i, t in enumerate(discovered) if i % SHARDS == shard - 1]
+          print("goalie windows shard %s: %s / %s tests" % (shard, len(selected), len(discovered)))
+          if not selected:
+              print("goalie shard %s にテストが 1 件も無い" % shard, file=sys.stderr)
+              sys.exit(1)
+          suite = unittest.TestSuite(selected)
           result = unittest.TextTestRunner(verbosity=1).run(suite)
+          print("goalie windows shard %s: ran %s tests" % (shard, result.testsRun))
           sys.exit(0 if result.wasSuccessful() else 1)
       # ジャンクション・大文字小文字を区別しないパス・コンソールのコードページは Windows でだけ確かめる。
       # 利用者と同じ呼び方で合成 E2E を動かす（PYTHONIOENCODING を付けない Windows の既定の環境で、出力も確かめる）。
