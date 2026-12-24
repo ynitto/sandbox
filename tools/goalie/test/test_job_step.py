@@ -245,8 +245,10 @@ class StepTest(unittest.TestCase):
         self.assertIn("完了の記録をやり直します", out)
         self.assertIn(" report --dir ", out)
         self.assertEqual(self.state(job_id)["at"], 4)
-        self.write(job_id, "record", "なし\n")
-        self.assertEqual(self.report(job_id)[0], 0)
+        data = self.state(job_id)
+        data["pinned"] = {"ticket": data["ticket"], "content": "なし\n", "digest": report_ticket.digest("なし\n")}
+        job.save_steps(self.box, job_id, data)
+        self.assertEqual(self.report(job_id)[0], 0)   # 答えのファイルが無くても控えで完了だけをやり直す
         self.assertTrue(self.result(job_id).startswith("status: ok"))
         self.assertEqual(self.state(job_id)["at"], 5)
 
@@ -518,10 +520,10 @@ class StepTest(unittest.TestCase):
         with patch.object(job, "_complete_steps", side_effect=ValueError("ロック中")):
             self.report(job_id)
         call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "failed", "--note", "取り消した")
+        ticket = self.state(job_id)["ticket"]
         code, out, _ = self.report(job_id)
         self.assertEqual(code, 0, out)
         self.assertIn("別の報告で書かれています（failed", out)
-        ticket = self.state(job_id)["accepted"][-1]
         self.assertEqual(report_ticket.lookup(self.box, ticket)["receipt"]["status"], "already")
         self.assertTrue(self.result(job_id).startswith("status: failed"))
 
@@ -553,6 +555,81 @@ class StepTest(unittest.TestCase):
         self.assertIn("前の試行", err)
         self.assertEqual(self.state(job_id)["at"], 2)
         self.assertIsNone(report_ticket.lookup(self.box, ticket)["pending"])
+
+    # ---- くもじろうの再レビュー（2026-12-25）: 終わった依頼・壊れた控えでは何も変えずに止まる
+
+    def test_late_record_after_another_finish_saves_nothing(self):
+        job_id, _ = self.hand()
+        self.finish_work(job_id)
+        ticket = self.state(job_id)["ticket"]
+        call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "failed", "--note", "取り消した")
+        before = self.state(job_id)
+        self.write(job_id, "record", "手順\n遅延報告\n要約\n")
+        code, out, _ = self.report(job_id)
+        self.assertEqual(code, 0, out)
+        self.assertIn("学びは保存していません", out)
+        self.assertFalse((self.home / "skills/ltm-use/scripts/saved.json").exists())
+        self.assertEqual(self.state(job_id), before)
+        self.assertEqual(report_ticket.lookup(self.box, ticket)["receipt"]["status"], "already")
+        self.assertTrue(self.result(job_id).startswith("status: failed"))
+
+    def test_late_record_for_a_finished_scoped_job_needs_the_token(self):
+        job_id = job.submit(self.box, "README を直す", to=str(self.dest), scoped=True)
+        text = call("next", "--dir", str(self.hub))[1]
+        token = text.split("--token ", 1)[1].split()[0]
+        call("dispatched", "--dir", str(self.hub), "--id", job_id, "--token", token)
+        self.step(job_id, 1, "--words", "README", "--token", token)
+        self.write(job_id, "work", "OK\nした\n")
+        self.report(job_id, "--token", token)
+        call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "failed", "--note", "x", "--token", token)
+        self.write(job_id, "record", "手順\n遅延報告\n要約\n")
+        self.assertEqual(self.report(job_id)[0], job.EXIT_USAGE)
+        self.assertFalse((self.home / "skills/ltm-use/scripts/saved.json").exists())
+        self.assertIsNone(report_ticket.lookup(self.box, self.state(job_id)["ticket"])["receipt"])
+
+    def stop_at_completion(self, job_id):
+        self.finish_work(job_id)
+        self.write(job_id, "record", "手順\n題\n要約\n")
+        with patch.object(job, "_complete_steps", side_effect=ValueError("ロック中")):
+            self.report(job_id)
+        self.assertEqual(self.state(job_id)["at"], 4)
+        return self.state(job_id)["ticket"]
+
+    def test_missing_pinned_record_stops_for_a_person_once(self):
+        job_id, _ = self.hand()
+        ticket = self.stop_at_completion(job_id)
+        for broken in (None, "壊れた", {"ticket": ticket, "digest": "0" * 64, "content": "手順\n別\n要約\n"}):
+            with self.subTest(broken=broken):
+                data = self.state(job_id)
+                data.pop("pinned", None)
+                if broken is not None:
+                    data["pinned"] = broken
+                job.save_steps(self.box, job_id, data)
+                self.write(job_id, "record", "手順\n別タイトル\n要約\n")
+                code, _, err = self.report(job_id)
+                self.assertEqual(code, job.EXIT_FAILED)
+                self.assertIn("人の確認が必要です", err)
+                self.assertIsNone(report_ticket.lookup(self.box, ticket)["receipt"])
+                self.assertEqual(self.state(job_id)["at"], 4)
+        flagged = json.loads((self.box / job.ATTENTION_DIR / f"{job_id}.json").read_text(encoding="utf-8"))
+        self.assertEqual(flagged["reason"], "pinned-broken")
+        with patch.object(job, "write_export_json") as write:
+            self.assertEqual(self.report(job_id)[0], job.EXIT_FAILED)
+        write.assert_not_called()   # 同じ障害は二度知らせない
+        self.assertTrue((self.box / "dispatched" / f"{job_id}.md").exists())
+
+    def test_unreadable_steps_stop_for_a_person(self):
+        job_id, _ = self.hand()
+        self.step(job_id, 1, "--words", "README")
+        self.write(job_id, "work", "OK\nした\n")
+        ticket = self.state(job_id)["ticket"]
+        job.steps_path(self.box, job_id).write_text("{", encoding="utf-8")
+        code, _, err = self.report(job_id, ticket=ticket)
+        self.assertEqual(code, job.EXIT_FAILED)
+        self.assertIn("人の確認が必要です", err)
+        self.assertIsNone(report_ticket.lookup(self.box, ticket)["receipt"])
+        flagged = json.loads((self.box / job.ATTENTION_DIR / f"{job_id}.json").read_text(encoding="utf-8"))
+        self.assertEqual(flagged["reason"], "steps-unreadable")
 
 if __name__ == "__main__":
     unittest.main()

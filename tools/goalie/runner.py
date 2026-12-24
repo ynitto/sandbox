@@ -3152,6 +3152,10 @@ def _step_job(box: Path, job_id: str, token: str) -> "tuple[str, dict] | None":
     state = next((name for name in ("dispatched", "running") if (box / name / f"{job_id}.md").exists()), None)
     if state is None:
         if (box / "results" / f"{job_id}.md").exists():
+            done = job_meta(box, "done", job_id)
+            error = scope_error(done, job_id, "finish", token) if "scope" in done else ""
+            if error:   # 終わった後の報告でも、スコープ付きの依頼はトークンを確かめる
+                raise report_ticket.Refused("invalid", error)
             return None
         raise report_ticket.Refused("invalid", f"取りかかり中の依頼に {job_id} はありません")
     meta = job_meta(box, state, job_id)
@@ -3208,23 +3212,20 @@ def _apply_record(box: Path, job_id: str, token: str, ticket: str, content: str 
         found = _step_job(box, job_id, token)
         data = _step_data(box, job_id, ticket, (3, 4))
         done = f"この依頼は終わりました（{job_id}）。このセッションはここで終わります。"
+        if found is None and not (data["at"] == 4 and _applied_by(box, job_id, "record", ticket, ("done",))):
+            # 別の経路（finish など）で先に終わった依頼への遅れた報告。学びの保存も手の状態の変更もしない。
+            actual = (parse_result((box / "results" / f"{job_id}.md").read_text(encoding="utf-8"))
+                      or ("failed", ""))[0]
+            return {"status": "already",
+                    "message": f"{job_id} の結果は既に別の報告で書かれています（{actual}。そのままにします）。"
+                               "学びは保存していません。このセッションはここで終わります。"}
         if data["at"] == 3:
             _do_record(box, data, parsed)
             data["at"] = 4
             data["times"]["4"] = _now_iso()
             data["pinned"] = {"ticket": ticket, "digest": report_ticket.digest(content), "content": content}
             save_steps(box, job_id, data)
-        if found is None:
-            # 依頼は既に終わっている。この目印で完了を記録した印が無ければ、別の経路（finish など）の終わり方。
-            if not _applied_by(box, job_id, "record", ticket, ("done",)):
-                actual = (parse_result((box / "results" / f"{job_id}.md").read_text(encoding="utf-8"))
-                          or ("failed", ""))[0]
-                data["accepted"] = [*data.get("accepted", []), ticket]
-                data["at"] = len(STEP_NAMES) + 1
-                save_steps(box, job_id, data)
-                return {"status": "already",
-                        "message": f"{job_id} の結果は既に別の報告で書かれています（{actual}。そのままにします）。"
-                                   "このセッションはここで終わります。"}
+        if found is None:   # この目印で完了を記録した直後に止まっていた
             outcome = "done"
         else:
             try:
@@ -3241,6 +3242,41 @@ def _apply_record(box: Path, job_id: str, token: str, ticket: str, content: str 
         return {"status": result[0] if result else "failed", "message": done}
 
     return apply, _step_applied(box, job_id, ticket)
+
+
+ATTENTION_DIR = "attention"   # 人の確認が要る依頼（受け箱の attention/<依頼>.json）
+
+
+def _stop_for_person(box: Path, job_id: str, reason: str, detail: str) -> int:
+    """記録が壊れていて先へ進めない。受領・学び・手の状態は変えず、人に知らせて終了コード 1 で止まる。
+
+    セッション（Luna）には直させない。同じ依頼・同じ理由の知らせは 1 回だけ出す。
+    """
+    flag_job(box, job_id, reason, detail)
+    print(f"報告を受け付けられません: {detail}。この依頼は人の確認が必要です。直したり送り直したりせず、"
+          "このセッションはここで終わります。", file=sys.stderr)
+    return EXIT_FAILED
+
+
+def flag_job(box: Path, job_id: str, reason: str, detail: str) -> bool:
+    """確認が必要な依頼として記録し、Obsidian があればフィードに通知を出す。新しく知らせたら True。"""
+    path = box / ATTENTION_DIR / f"{job_id}.json"
+    try:
+        if read_export_json(path).get("reason") == reason:
+            return False
+    except (OSError, ValueError):
+        pass
+    ident = "job-attention-" + hashlib.sha256(f"{norm(box)}\n{job_id}\n{reason}".encode()).hexdigest()
+    try:
+        write_export_json(path, {"job_id": job_id, "reason": reason, "detail": detail,
+                                 "detected_at": _now_iso(), "notification_id": ident})
+    except OSError as error:
+        print(f"確認が必要な依頼を記録できません: {error}", file=sys.stderr)
+    if layout.place(box.parent, "obsidian.json").is_file():
+        import obsidian_frontend
+        obsidian_frontend.feed_link(box.parent, ident, "通知",
+                                    f"依頼 {job_id} は確認が必要です: {detail}", str(steps_path(box, job_id)))
+    return True
 
 
 def _parse_record(content: str) -> dict:
@@ -3341,14 +3377,19 @@ def _report_step(args: argparse.Namespace, work_dir: Path, box: Path, record: di
         try:
             data = load_steps(box, job_id, strict=True)
         except ValueError as error:
-            print(f"報告を受け付けられません: {error}。人に知らせます。", file=sys.stderr)
-            return EXIT_FAILED
-        pinned = (data or {}).get("pinned") or {}
-        if kind == "record" and pinned.get("ticket") == args.ticket and args.ticket not in data.get("accepted", []):
+            return _stop_for_person(box, job_id, "steps-unreadable", f"1 手ずつの記録を読めません（{error}）")
+        if (kind == "record" and data and data.get("at") == 4 and data.get("ticket") == args.ticket
+                and args.ticket not in data.get("accepted", [])):
             # 学びは保存済み。完了の記録だけをやり直すので、保存したときの報告と同じ内容だけを受ける。
+            pinned = data.get("pinned")
+            if not (isinstance(pinned, dict) and pinned.get("ticket") == args.ticket
+                    and isinstance(pinned.get("content"), str) and isinstance(pinned.get("digest"), str)
+                    and report_ticket.digest(pinned["content"]) == pinned["digest"]):
+                return _stop_for_person(box, job_id, "pinned-broken",
+                                        "保存した学びの報告の控えが欠けているか、合いません")
             if content is None:
-                content = pinned.get("content")
-            if content is None or report_ticket.digest(content) != pinned.get("digest"):
+                content = pinned["content"]
+            elif report_ticket.digest(content) != pinned["digest"]:
                 print(f"この報告（{args.ticket}）は別の内容で学びを保存済みです。保存したときと同じ内容で送り直します。"
                       "答えのファイルが無ければ、何も書かずにそのまま同じコマンドを実行します。", file=sys.stderr)
                 return EXIT_USAGE
