@@ -245,7 +245,7 @@ def record(hub: Path, rows: list[dict], *, confirmed: set[str] | None = None) ->
 def enabled(hub: Path, domain: str) -> bool:
     """.goalie/config/goalie.json の learning: false で全ドメインを止める。triage は feed_triage.learning でも止まる。"""
     try:
-        data = json.loads((Path(hub) / CONFIG).read_text(encoding="utf-8"))
+        data = json.loads((Path(hub) / CONFIG).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return True
     if not isinstance(data, dict):

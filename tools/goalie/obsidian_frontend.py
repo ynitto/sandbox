@@ -273,7 +273,7 @@ def vault_settings(base, *, write):
 
 
 def home_template(base):
-    return (SAMPLES / HOME).read_text(encoding="utf-8").replace("agent/", base.name + "/")
+    return (SAMPLES / HOME).read_text(encoding="utf-8-sig").replace("agent/", base.name + "/")
 
 
 def initial_home(base):
@@ -321,7 +321,7 @@ def install(hub, vault):
                     stream.write(initial_home(base))
             redirect_stock_home(base)
             continue
-        content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
+        content = (SAMPLES / name).read_text(encoding="utf-8-sig").replace("agent/", base.name + "/")
         if not path.exists():
             with path.open("x", encoding="utf-8", newline="\n") as stream:
                 stream.write(content)
@@ -374,7 +374,7 @@ def doctor(hub):
     for name in FILES:
         if name == HOME:
             continue  # the home mixes user content and a generated section
-        content = (SAMPLES / name).read_text(encoding="utf-8").replace("agent/", base.name + "/")
+        content = (SAMPLES / name).read_text(encoding="utf-8-sig").replace("agent/", base.name + "/")
         if not template_matches(base / name, content):
             warnings.append(f"雛形 {name} が同梱版と違います（初期設定の再実行で {name}.bak に退避して更新）")
     return warnings
@@ -401,10 +401,14 @@ def safe(text):
         else line for line in text.splitlines())
 
 
+def field_text(value):
+    return str(value).lower() if isinstance(value, bool) else str(value)
+
+
 def scalar(value):
     if isinstance(value, str) and (not value or re.search(r'[:#\n"\[\]{}]|^[!&*|>%@\x60\' -]', value)):
         return json.dumps(value, ensure_ascii=False)
-    return str(value).lower() if isinstance(value, bool) else str(value)
+    return field_text(value)
 
 
 def publish(path, raw, previous=None):
@@ -488,10 +492,10 @@ class Note:
             body = body.replace("## 結果\n", "## 結果\n\n" + result + "\n", 1)
         body += append
         if body == self.body and self.fields.get("updated_at") and all(
-                self.fields.get(k) == str(v) for k, v in fields.items()):
+                self.fields.get(k) == field_text(v) for k, v in fields.items()):
             return True
         for key, value in {**fields, "updated_at": stamp}.items():
-            if self.fields.get(key) == str(value):
+            if self.fields.get(key) == field_text(value):
                 continue
             line = f"{key}: {scalar(value)}\n"
             head, count = re.subn(rf"^{key}:.*\n", lambda _: line, head, flags=re.M)
@@ -534,7 +538,7 @@ def idea_create(base, row, digest, rev):
     title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", fields["title"])[:48]
     suffix = f" r{rev}" if rev > 1 else ""
     path = base / "ideas" / f"{row['id']} {title}{suffix}.md"
-    panel = (base / "templates/判定.md").read_text(encoding="utf-8")
+    panel = (base / "templates/判定.md").read_text(encoding="utf-8-sig")
     stamp = now()
     create(path, dict(note_type="goalie-proposal", proposal_id=row["id"], revision=rev,
                       proposal_hash=digest, **fields, status="判定待ち", status_at=stamp, updated_at=stamp,
@@ -848,7 +852,7 @@ def receive(box, config, base, note, state, path, seq, chat, changed):
         state.pop("submitted", None)
         enqueue(box, state, path)  # Recover a crash between saving state and enqueueing.
     result = ("ok", state["answer"]) if "answer" in state else (
-        runner.parse_result(result_path.read_text(encoding="utf-8")) if result_path.is_file() else None)
+        runner.parse_result(result_path.read_text(encoding="utf-8-sig")) if result_path.is_file() else None)
     if not result:
         if any((box / s / f"{job}.md").exists() for s in ("running", "dispatched")):
             state.update(status="実行中", progress="作業を始めた")

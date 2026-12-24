@@ -382,7 +382,7 @@ def supports_proposal_sync(hub: Path) -> bool:
         return False
     try:
         # goalie proposal と同じく、旧形式の目標は直下の JSON オブジェクトで判定する。
-        return isinstance(json.loads(state.read_text(encoding="utf-8")), dict)
+        return isinstance(json.loads(state.read_text(encoding="utf-8-sig")), dict)
     except (OSError, ValueError, RecursionError):
         return False
 
@@ -392,7 +392,7 @@ def render_dag(
     goalie: Path = GOALIE, python: Path | None = None, bridge: Path | None = None,
 ) -> str:
     python = python or Path(sys.executable).absolute()
-    template = (DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")
+    template = (DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8-sig")
     # 配置前に実パスへ置き換える説明は、生成済み YAML には不要。
     template = template[template.index("description:"):]
     # goalie system doctor の dag_check が必須とするステップ。テンプレートから欠けたら生成を止める。
@@ -436,7 +436,7 @@ def render_dag(
 def render_batch_dag(hub: Path, goalie: Path = GOALIE, python: Path | None = None) -> str:
     """バッチの DAG（agent-batch）。毎分 goalie batch を呼ぶだけで、何をいつ動かすかは goalie.json が決める。"""
     python = python or Path(sys.executable).absolute()
-    template = (DAG_TEMPLATES / "agent-batch.example.yaml").read_text(encoding="utf-8")
+    template = (DAG_TEMPLATES / "agent-batch.example.yaml").read_text(encoding="utf-8-sig")
     template = template[template.index("description:"):]
     if "  - name: batch\n" not in template:
         raise ValueError("DAG テンプレートに batch ステップがありません")
@@ -1993,7 +1993,7 @@ class Wizard:
                           "（消しません。raw_cleanup.py restore で戻せます）。元のフォルダを読むほかのツールからは見えなくなります。")
         self.note_today()
         try:
-            previous = json.loads((self.hub / GOALIE_CONFIG).read_text(encoding="utf-8")).get("feed_triage")
+            previous = json.loads((self.hub / GOALIE_CONFIG).read_text(encoding="utf-8-sig")).get("feed_triage")
         except (OSError, ValueError, AttributeError):
             previous = None
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
@@ -2501,7 +2501,7 @@ class Wizard:
             drift_command = "& " + drift_command
         self.note(f'一括診断は {command} system doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
-        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収を確認し、終了時に削除します。')
+        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・フィード・提案・原文保存を確認し、終了時に削除します。')
         for root, hook in self.existing_goalie_hooks():
             self.note(f'既存フック {hook.as_posix()} は上書きしません。統合プラグインを有効にする前に控えを取り、'
                       'Goalie のフック登録だけを外します（手編集した他のフックは残す）。')

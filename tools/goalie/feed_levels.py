@@ -136,7 +136,7 @@ def rule_digest(conf: dict) -> str:
 
 def load_settings(hub: Path) -> dict:
     try:
-        data = json.loads((Path(hub) / CONFIG).read_text(encoding="utf-8"))
+        data = json.loads((Path(hub) / CONFIG).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         data = {}
     raw = data.get("feed_triage") if isinstance(data, dict) else None

@@ -1434,7 +1434,7 @@ def operations(paths: list[Path], now: dt.datetime) -> list[dict]:
             policy_path = root / "policy.json"
             policy = {}
             if policy_path.resolve() == policy_path and policy_path.is_file():
-                policy = json.loads(policy_path.read_text(encoding="utf-8"))
+                policy = json.loads(policy_path.read_text(encoding="utf-8-sig"))
             for action, entries in totals.items():
                 hits = sum(bool(entry.get("recommendation_hit", entry["status"] != "rejected")) for entry in entries)
                 auto = (policy.get("actions") or {}).get(action) == "auto"

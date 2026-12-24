@@ -42,6 +42,15 @@ class VaultTests(unittest.TestCase):
                 (settings / "plugins" / plugin).mkdir(parents=True)
         return vault, settings
 
+    def test_unchanged_boolean_fields_do_not_replace_open_note(self):
+        path = self.root / "出来事.md"
+        path.write_bytes(("---\nstatus: open\nstatus_at: old\nupdated_at: old\n"
+                          "seen: false\npinned: true\n---\n本文\n").replace("\n", "\r\n").encode("utf-8-sig"))
+        with path.open("rb"), patch.object(ob.os, "replace", side_effect=PermissionError):
+            self.assertTrue(ob.Note(path).update(dict(status="open", seen=False, pinned=True)))
+        self.assertTrue(ob.Note(path).update(dict(status="open", seen=True)))
+        self.assertEqual(ob.Note(path).fields["seen"], "true")
+
     def test_zero_settle_reads_note_even_if_file_clock_is_ahead(self):
         self.install()
         path = self.base / "feed" / "clock-skew.md"

@@ -50,12 +50,12 @@ SHELL_KEYS = ("command", "cmd", "script")
 
 @functools.lru_cache(maxsize=1)
 def pack() -> dict:
-    return json.loads((PACKS / f"{PACK}.pack.json").read_text(encoding="utf-8"))
+    return json.loads((PACKS / f"{PACK}.pack.json").read_text(encoding="utf-8-sig"))
 
 
 @functools.lru_cache(maxsize=1)
 def rules() -> dict:
-    return json.loads((PACKS / f"{PACK}.rules.json").read_text(encoding="utf-8"))
+    return json.loads((PACKS / f"{PACK}.rules.json").read_text(encoding="utf-8-sig"))
 
 
 def read_json(path: Path, default=None):

@@ -60,7 +60,7 @@ def _current_path(box: Path, job_id: str) -> Path:
 
 def _read(path: Path) -> "dict | None":
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):

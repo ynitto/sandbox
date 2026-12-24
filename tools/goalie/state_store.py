@@ -108,7 +108,7 @@ def record_save(d: Path, new_state: dict, ts: float, *, metadata: Path | None = 
     events, _ = read_events(d, metadata=metadata)
     replayed = reduce_events(events)
     try:
-        previous = json.loads((d / "state.json").read_text(encoding="utf-8"))
+        previous = json.loads((d / "state.json").read_text(encoding="utf-8-sig"))
     except (FileNotFoundError, ValueError):
         previous = None
 

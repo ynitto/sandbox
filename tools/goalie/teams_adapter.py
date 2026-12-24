@@ -234,7 +234,7 @@ def in_range(item: dict, since: dt.date | None, until: dt.date | None) -> bool:
 
 def load_state(hub: Path) -> dict:
     try:
-        data = json.loads(layout.at(hub, STATE).read_text(encoding="utf-8"))
+        data = json.loads(layout.at(hub, STATE).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     sources = data.get("sources") if isinstance(data, dict) else None

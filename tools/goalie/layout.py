@@ -58,7 +58,7 @@ PLACES = {
 def migrated(root: Path) -> bool:
     """このハブが新しい置き場所に移っているか（.goalie/layout.json の version が 2 以上）。"""
     try:
-        data = json.loads((Path(root) / WORK / MARKER).read_text(encoding="utf-8"))
+        data = json.loads((Path(root) / WORK / MARKER).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return False
     return isinstance(data, dict) and isinstance(data.get("version"), int) and data["version"] >= VERSION
@@ -252,7 +252,7 @@ def _finish(root: Path, state: dict, ledger: Path) -> list[str]:
 def pending(root: Path) -> dict | None:
     """途中で止まった移行の台帳。無ければ None。"""
     try:
-        data = json.loads((Path(root) / WORK / MIGRATING).read_text(encoding="utf-8"))
+        data = json.loads((Path(root) / WORK / MIGRATING).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return None
     if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
