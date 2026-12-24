@@ -325,7 +325,7 @@ class SharedEntryTests(unittest.TestCase):
         code, out, _err = self.main("--teams=", f"--mail={self.base / 'mail'}")
         self.assertEqual(code, 0)
         self.assertNotIn("teams", out)
-        self.assertEqual(self.main("--teams=", "--mail=")[:2], (0, "取り込む元がありません（--teams か --mail にフォルダを指定してください）\n"))
+        self.assertEqual(self.main("--teams=", "--mail=", "--meetings=")[:2], (0, "取り込む元がありません（--teams、--mail、--meetings のいずれかにフォルダを指定してください）\n"))
 
     def test_one_failing_source_does_not_stop_the_other(self):
         code, out, err = self.main(f"--teams={self.base / 'missing'}", f"--mail={self.base / 'mail'}")

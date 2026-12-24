@@ -1,6 +1,6 @@
-"""情報インテークのアダプタ（Teams・メール）を 1 回でまとめて動かす。取り込みの DAG はこれ 1 本を呼ぶ。
+"""情報インテークのアダプタ（Teams・メール・会議）を 1 回でまとめて動かす。取り込みの DAG はこれ 1 本を呼ぶ。
 
-元ごとに --teams・--mail でフォルダを渡す（複数可）。空の値は「使わない」として読み飛ばすので、
+元ごとに --teams・--mail・--meetings でフォルダを渡す（複数可）。空の値は「使わない」として読み飛ばすので、
 DAG は使わない元の値を空にしておけばよい。1 つの元で失敗しても、ほかの元は続けて取り込み、最後に失敗として終わる。
 モデルは使わない。各アダプタの決まり（読むだけ・共通形式・削除を書かない）はそれぞれのファイルにある。
 """
@@ -12,9 +12,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mail_adapter  # noqa: E402
+import meeting_adapter  # noqa: E402
 import teams_adapter  # noqa: E402
 
-ADAPTERS = {"teams": teams_adapter, "mail": mail_adapter}
+ADAPTERS = {"teams": teams_adapter, "mail": mail_adapter, "meetings": meeting_adapter}
 
 
 def run_all(hub: Path, sources: dict[str, list[str]], options: dict | None = None,
@@ -37,9 +38,9 @@ def run_all(hub: Path, sources: dict[str, list[str]], options: dict | None = Non
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="情報インテークのアダプタ（Teams・メール）をまとめて動かす")
+    parser = argparse.ArgumentParser(description="情報インテークのアダプタ（Teams・メール・会議）をまとめて動かす")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ（.goalie/intake.json のあるところ）")
-    for name, label in (("teams", "Teams の生データのフォルダ"), ("mail", "メールを置いたフォルダ")):
+    for name, label in (("teams", "Teams の生データのフォルダ"), ("mail", "メールを置いたフォルダ"), ("meetings", "Teams 会議 JSON のフォルダ")):
         parser.add_argument(f"--{name}", action="append", default=[],
                             help=f"{label}。複数可。空の値は読み飛ばす。goalie の inbox の外に置く")
     parser.add_argument("--status", default="open", choices=["open", "done"],
@@ -49,7 +50,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     sources = {name: getattr(args, name) for name in ADAPTERS}
     if not any(value.strip() for values in sources.values() for value in values):
-        print("取り込む元がありません（--teams か --mail にフォルダを指定してください）")
+        print("取り込む元がありません（--teams、--mail、--meetings のいずれかにフォルダを指定してください）")
         return 0
     totals, errors = run_all(Path(args.dir), sources, {"status": args.status, "full": args.full}, args.dry_run)
     for name, counts in totals.items():

@@ -37,7 +37,7 @@ GOALIE_MODULES = (
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
     "raw_cleanup.py",
-    "mail_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py",
+    "mail_adapter.py", "meeting_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py",
     "intake_cleanup.py", "intake_import.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
 )
@@ -494,7 +494,7 @@ def today_active(block) -> bool:
 
 
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: Path | None = None,
-                         mail_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
+                         mail_raw: Path | None = None, meetings_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
                          feed: str = "off", today: dict | None = None,
                          archive_shared=intake_archive.DEFAULT_SHARED, archive_sources=INTAKE_SOURCES,
                          raw_cleanup: str = "off", shared_confirmed: bool = False,
@@ -522,6 +522,8 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
         intake["teams"] = [teams_raw.as_posix()]
     if mail_raw is not None:
         intake["mail"] = [mail_raw.as_posix()]
+    if meetings_raw is not None:
+        intake["meetings"] = [meetings_raw.as_posix()]
     if names and proposals:
         intake["me"] = list(names)
     if wiki is not None:
@@ -605,7 +607,7 @@ MODES = (
 ITEMS = (
     "root_dir", "hub", "sync", "dagu", "obsidian", "routines", "intake", "intake_me", "intake_allow", "feed",
     "teams_raw", "mail_raw", "artifacts", "roots", "stay", "wiki_dir", "test_request",
-    "today", "archive_shared", "archive_sources", "raw_cleanup",
+    "today", "archive_shared", "archive_sources", "raw_cleanup", "meetings_raw",
 )
 
 
@@ -639,6 +641,7 @@ class Options:
     intake_allow: list[str] | None = None
     teams_raw: str | None = None
     mail_raw: str | None = None
+    meetings_raw: str | None = None
     feed: str | None = None
     today: str | None = None
     archive_shared: list[str] | None = None
@@ -826,6 +829,12 @@ class Wizard:
                                       saved=self.settings.get("teams_raw"))
         self.mail_raw = self.setting("mail_raw", getattr(self.args, "mail_raw", None), None,
                                      saved=self.settings.get("mail_raw"))
+        configured_meetings = saved_intake.get("meetings", []) if isinstance(saved_intake, dict) else []
+        if not isinstance(configured_meetings, list) or len(configured_meetings) > 1:
+            raise ValueError("intake.meetings はウィザードで扱えるフォルダ1件以下の配列にしてください（設定は変更しません）")
+        existing_meetings = configured_meetings[0] if isinstance(configured_meetings, list) and len(configured_meetings) == 1 else None
+        self.meetings_raw = self.setting("meetings_raw", self.args.meetings_raw, None,
+                                         saved=self.settings.get("meetings_raw", existing_meetings))
         self.stay = self.copilot_stay()
         self.wiki_dir = self.resolve_wiki_dir()
         self.requested_roots = self.resolve_roots()
@@ -1003,6 +1012,8 @@ class Wizard:
                               self.sources["teams_raw"] if self.teams_raw else ""),
                 "mail_raw": ("メールのフォルダ", self.mail_raw.as_posix() if self.mail_raw else "未指定（変換しない）",
                              self.sources["mail_raw"] if self.mail_raw else ""),
+                "meetings_raw": ("Teams 会議 JSON", self.meetings_raw.as_posix() if self.meetings_raw else "未指定（取り込まない）",
+                                 self.sources["meetings_raw"] if self.meetings_raw else ""),
                 "artifacts": ("成果物", self.artifacts.as_posix(), self.sources["artifacts"]),
                 "roots": ("探索ルート", ", ".join(self.requested_roots), self.sources["roots"]),
                 "stay": ("Copilot の待機", self.stay_label(), self.sources["stay"]),
@@ -1087,6 +1098,8 @@ class Wizard:
             self.pick("teams_raw", "Teams の生データの inbox（goalie の inbox の外）", (), "使わない")
         elif key == "mail_raw":
             self.pick("mail_raw", "Outlook のメールをテキストで置いたフォルダ（goalie の inbox の外）", (), "使わない")
+        elif key == "meetings_raw":
+            self.pick("meetings_raw", "PAD の Teams 会議 JSON フォルダ（非共有・情報インテークの外）", (), "使わない")
         elif key == "artifacts":
             self.pick("artifacts", "成果物フォルダ", [self.root / "artifacts"])
         elif key == "roots":
@@ -1917,7 +1930,7 @@ class Wizard:
                 self.settings["archive_shared"] = self.archive_shared
                 self.settings["archive_sources"] = self.archive_sources
                 self.settings["raw_cleanup"] = self.raw_cleanup
-                for key in ("teams_raw", "mail_raw"):
+                for key in ("teams_raw", "mail_raw", "meetings_raw"):
                     if getattr(self, key) is not None:
                         self.settings[key] = str(getattr(self, key))
                     else:
@@ -1949,7 +1962,7 @@ class Wizard:
     def goalie_config(self) -> str:
         """取り込み（アダプタ）・印付け・原文の保管の設定を含めた goalie.json。"""
         raws = {}
-        for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ")):
+        for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ"), ("meetings_raw", "Teams 会議 JSON")):
             raw = getattr(self, key)
             if raw is None:
                 continue
@@ -1961,12 +1974,15 @@ class Wizard:
                 raws[key] = raw
         if not raws:
             self.note(f"取り込みは、確認画面の {item('teams_raw')} で Teams の生データの inbox か、"
-                      f"{item('mail_raw')} でメールのフォルダを指定すると動きます。")
+                      f"{item('mail_raw')} でメールのフォルダ、{item('meetings_raw')} で Teams 会議 JSON を指定すると動きます。")
         else:
-            names = "・".join(label for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ"))
+            names = "・".join(label for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ"), ("meetings_raw", "Teams 会議 JSON"))
                              if key in raws)
             self.note(f"取り込み（5 分ごと）: {names}を読み、共通形式の項目にして情報インテークに書きます"
                       "（元のファイルは書き換えません）。")
+        if "meetings_raw" in raws:
+            self.note("会議 JSON は常に非共有原文です。原文保管するソースに teams-meeting を加えてください。"
+                      "フィードの要約・提案で Copilot に渡す場合は社内の許可範囲を確認してください。")
         if not self.intake_me:
             self.note(f"印付けは、確認画面の {item('intake_me')} で本人の呼び名を指定すると動きます。")
         elif not supports_proposal_sync(self.hub):
@@ -1997,7 +2013,7 @@ class Wizard:
         except (OSError, ValueError, AttributeError):
             previous = None
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
-                                    mail_raw=raws.get("mail_raw"), names=self.intake_me, wiki=wiki,
+                                    mail_raw=raws.get("mail_raw"), meetings_raw=raws.get("meetings_raw"), names=self.intake_me, wiki=wiki,
                                     channels=self.intake_allow, feed=self.feed, today=self.today_block,
                                     archive_shared=self.archive_shared, archive_sources=self.archive_sources,
                                     raw_cleanup=self.raw_cleanup, shared_confirmed=self.shared_confirmed,
