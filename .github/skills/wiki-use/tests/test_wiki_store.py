@@ -55,6 +55,19 @@ class WikiStoreTest(unittest.TestCase):
     def snapshot(self, root):
         return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
+    def test_invalid_meta_link(self):
+        self.destination.mkdir()
+        try:
+            (self.destination / "meta").symlink_to(self.legacy, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        (self.legacy / "log.md").write_text("- 2026-12-01 12:00 hello\n" * 2, encoding="utf-8")
+        before = self.snapshot(self.legacy)
+        for command in (("log", "--message", "test"), ("distill",)):
+            with self.subTest(command=command):
+                self.run_cli("knowledge_store", "--root", str(self.destination), *command, status=2)
+                self.assertEqual(self.snapshot(self.legacy), before)
+
     def test_migrate_then_search_log_index_hot_and_lint_without_obsidian(self):
         before = self.snapshot(self.legacy)
         output = self.run_cli("wiki_migrate").stdout

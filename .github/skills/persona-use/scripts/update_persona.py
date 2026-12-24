@@ -43,7 +43,11 @@ def main() -> None:
         print(f"[SKIP] {e}", file=sys.stderr)
         sys.exit(0)
 
-    persona_home = resolve_persona_home(config)
+    try:
+        persona_home = resolve_persona_home(config)
+    except (RuntimeError, ValueError, OSError) as error:
+        print(f"[ERROR] {error}", file=sys.stderr)
+        sys.exit(1)
     if not persona_home.exists():
         print(f"[SKIP] persona_home が存在しません: {persona_home}", file=sys.stderr)
         sys.exit(0)

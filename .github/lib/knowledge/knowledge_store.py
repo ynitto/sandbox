@@ -570,6 +570,15 @@ def build_parser():
     return parser
 
 
+def checked_meta(root, *names):
+    meta = root / "meta"
+    for name in names:
+        path = meta / name
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            raise ValidationError(f"ストア外のパスまたはリンクは使用できません: {path}")
+    return meta
+
+
 def distill(args):
     if args.backend == "obsidian" and (args.root is None or not args.obsidian_wiki_root):
         raise ValidationError(
@@ -587,7 +596,7 @@ def distill(args):
         except ValueError:
             raise ValidationError("--since は有効な YYYY-MM-DD で指定してください") from None
 
-    meta = args.root.expanduser().resolve() / "meta"
+    meta = checked_meta(args.root.expanduser().resolve(), "log.md", "distill.md", "distill.lock")
     try:
         log = (meta / "log.md").read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -696,7 +705,7 @@ def run(args):
     if command == "put":
         return put(root, args)
     if command == "log":
-        path = root / "meta/log.md"
+        path = checked_meta(root, "log.md") / "log.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         entry = f"- {datetime.now():%Y-%m-%d %H:%M} {' '.join(args.message.split())}\n"
         with path.open("a+b") as stream:

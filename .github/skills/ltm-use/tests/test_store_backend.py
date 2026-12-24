@@ -102,6 +102,12 @@ class StoreBackendTests(IsolatedLtm):
                                      "--status", "active", "--summary", "changed", "--body", "changed")
         self.assertEqual(note.read_bytes(), original)
 
+    def test_invalid_obsidian_config(self):
+        for value in ({"vault": 123}, {"vault": str(self.root), "wiki_dir": ["bad"]}, "bad"):
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                store_backend.resolve_store_root({"backend": "obsidian"},
+                                                 {"skill_configs": {"obsidian-use": value}})
+
     def test_resolution(self):
         vault = self.root / "vault"
         self.configure(**{"obsidian-use": {"vault": str(vault)}})

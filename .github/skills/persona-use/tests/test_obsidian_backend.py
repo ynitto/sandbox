@@ -79,6 +79,18 @@ class PersonaObsidianTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(profile.read_text(encoding="utf-8"), "original")
 
+    def test_invalid_obsidian_config(self):
+        registry = json.loads(self.registry.read_text(encoding="utf-8"))
+        registry["skill_configs"]["obsidian-use"] = None
+        self.registry.write_text(json.dumps(registry), encoding="utf-8")
+        for args in (("init_persona.py", "--non-interactive"), ("load_persona.py", "--read-only"),
+                     ("update_persona.py", "--log", "dummy"), ("batch_update_persona.py",)):
+            with self.subTest(args=args):
+                result = self.call(*args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("obsidian-use", result.stderr)
+
     def test_date_cannot_escape_persona(self):
         self.persona.mkdir(parents=True)
         result = self.call("update_persona.py", "--log", "dummy", "--date", "../escape")
