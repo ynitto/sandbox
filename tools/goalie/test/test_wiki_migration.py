@@ -149,7 +149,7 @@ class WikiMigrationTests(unittest.TestCase):
         rewritten = target / "atom/新しい題.md"
         rewritten.write_bytes(rewritten.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         wm.migrate(wm.discover(self.hub, self.home), target, share=True)
-        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], str(target))
+        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], target.as_posix())
 
     def test_stop_after_receipt_write_recovers_original_bytes(self):
         ctx, target = self.context()
