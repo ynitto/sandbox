@@ -194,6 +194,12 @@ def accept(box: Path, ticket: str, content: "str | None", *, parse, apply, appli
         if resumed and applied(parsed):
             outcome = {"status": "resumed", "message": "前の報告の処理は済んでいました。受領だけを記録しました。"}
         else:
+            # 処理の証拠が無い再開は、新しい報告と同じく、いまの依頼（中身・試行）と照らし直す。
+            reason = still_valid(record) if (resumed and still_valid) else ""
+            if reason:
+                record["pending"] = None
+                _write(_path(box, ticket), record)
+                raise Refused("stale", reason)
             try:
                 outcome = apply(parsed)
             except Refused:

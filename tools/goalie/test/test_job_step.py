@@ -245,6 +245,7 @@ class StepTest(unittest.TestCase):
         self.assertIn("完了の記録をやり直します", out)
         self.assertIn(" report --dir ", out)
         self.assertEqual(self.state(job_id)["at"], 4)
+        self.write(job_id, "record", "なし\n")
         self.assertEqual(self.report(job_id)[0], 0)
         self.assertTrue(self.result(job_id).startswith("status: ok"))
         self.assertEqual(self.state(job_id)["at"], 5)
@@ -447,8 +448,12 @@ class StepTest(unittest.TestCase):
         parts = job.body_parts(body)
         self.assertEqual(len(parts), 3)
         self.assertTrue(all(len(part) <= job.BODY_PART_LIMIT for part in parts))
-        self.assertEqual("\n".join(parts), body)   # 中身は落とさない
-        self.assertEqual(job.body_parts("x" * 13000), ["x" * 6000, "x" * 6000, "x" * 1000])
+        self.assertEqual("".join(parts), body)   # 中身は落とさず、改行も足さない
+        for text in ("x" * 13000, "a\n" * 4000, ("y" * 7000 + "\n") * 2, "z\n\n" + "w" * 6001 + "\n"):
+            with self.subTest(size=len(text)):
+                pieces = job.body_parts(text)
+                self.assertEqual("".join(pieces), text)
+                self.assertTrue(all(len(piece) <= job.BODY_PART_LIMIT for piece in pieces))
         job_id = job.submit(self.box, body, to=str(self.dest))
         text = call("next", "--dir", str(self.hub))[1]
         handed = text.split("--- 依頼 ---", 1)[1]
@@ -467,6 +472,87 @@ class StepTest(unittest.TestCase):
         self.assertEqual(self.state(job_id)["at"], 1)   # 読むだけで手は進まない
         self.assertEqual(call("step", "--dir", str(self.hub), "--id", job_id, "--part", "4")[0], job.EXIT_USAGE)
         self.assertEqual(call("step", "--dir", str(self.hub), "--id", job_id)[0], job.EXIT_USAGE)
+
+    # ---- くもじろうの再現（2026-12-24）: 保存済みの状態を、再開・再送でそのまま信じない
+
+    def finish_work(self, job_id):
+        self.step(job_id, 1, "--words", "README")
+        self.write(job_id, "work", "OK\nした\n")
+        self.report(job_id)
+
+    def test_retry_of_the_last_step_accepts_only_the_saved_record(self):
+        job_id, _ = self.hand()
+        self.finish_work(job_id)
+        self.write(job_id, "record", "手順\n題\n要約\n")
+        ticket = self.state(job_id)["ticket"]
+        with patch.object(job, "_complete_steps", side_effect=ValueError("ロック中")):
+            self.assertEqual(self.report(job_id)[0], job.EXIT_USAGE)
+        self.assertEqual(self.state(job_id)["at"], 4)
+        self.write(job_id, "record", "手順\n別タイトル\n要約\n")
+        code, _, err = self.report(job_id)
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("別の内容で学びを保存済み", err)
+        self.assertEqual(self.state(job_id)["at"], 4)
+        self.answer(job_id).unlink()   # 答えのファイルが無くても、固定した報告で完了だけをやり直す
+        self.assertIn("この依頼は終わりました", self.report(job_id)[1])
+        receipt = report_ticket.lookup(self.box, ticket)["receipt"]
+        self.assertEqual(receipt["digest"], report_ticket.digest("手順\n題\n要約\n"))
+        self.assertIn("記録: ltm-use（題）", self.result(job_id))
+
+    def test_interrupted_completion_resumes_without_the_answer_file(self):
+        job_id, _ = self.hand()
+        self.finish_work(job_id)
+        self.write(job_id, "record", "なし\n")
+        with patch.object(job, "_complete_steps", side_effect=RuntimeError("止まった")):
+            with self.assertRaises(RuntimeError):
+                self.report(job_id)
+        self.assertIsNotNone(report_ticket.lookup(self.box, self.state(job_id)["ticket"])["pending"])
+        self.answer(job_id).unlink()
+        self.assertIn("この依頼は終わりました", self.report(job_id)[1])
+        self.assertTrue(self.result(job_id).startswith("status: ok"))
+
+    def test_resent_record_after_another_finish_reports_the_real_result(self):
+        job_id, _ = self.hand()
+        self.finish_work(job_id)
+        self.write(job_id, "record", "なし\n")
+        with patch.object(job, "_complete_steps", side_effect=ValueError("ロック中")):
+            self.report(job_id)
+        call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "failed", "--note", "取り消した")
+        code, out, _ = self.report(job_id)
+        self.assertEqual(code, 0, out)
+        self.assertIn("別の報告で書かれています（failed", out)
+        ticket = self.state(job_id)["accepted"][-1]
+        self.assertEqual(report_ticket.lookup(self.box, ticket)["receipt"]["status"], "already")
+        self.assertTrue(self.result(job_id).startswith("status: failed"))
+
+    def test_completion_is_not_assumed_when_finish_records_nothing(self):
+        job_id, _ = self.hand()
+        self.finish_work(job_id)
+        self.write(job_id, "record", "なし\n")
+        with patch.object(job, "finish", return_value=False):
+            code, out, _ = self.report(job_id)
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("完了を記録できませんでした", out)
+        self.assertEqual(self.state(job_id)["at"], 4)
+        self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
+
+    def test_resumed_work_report_is_checked_against_the_current_attempt(self):
+        job_id, _ = self.hand()
+        self.step(job_id, 1, "--words", "README")
+        self.write(job_id, "work", "OK\nした\n")
+        ticket = self.state(job_id)["ticket"]
+        with patch.object(job, "_judge_work", side_effect=RuntimeError("止まった")):
+            with self.assertRaises(RuntimeError):
+                self.report(job_id)
+        path = self.box / "dispatched" / f"{job_id}.md"
+        meta, body = job.split_meta(path.read_text(encoding="utf-8"))
+        meta["attempt"] = 2
+        job.store_engine_job(self.box, path, meta, body)
+        code, _, err = self.report(job_id, ticket=ticket)
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("前の試行", err)
+        self.assertEqual(self.state(job_id)["at"], 2)
+        self.assertIsNone(report_ticket.lookup(self.box, ticket)["pending"])
 
 if __name__ == "__main__":
     unittest.main()
