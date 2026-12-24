@@ -740,4 +740,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Machine-readable JSON and Markdown use UTF-8 even on Windows pipes.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())

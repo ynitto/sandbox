@@ -1,5 +1,6 @@
 """A disposable hub + Vault exercises the actual wizard migration backend."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -144,8 +145,39 @@ class WikiMigrationTests(unittest.TestCase):
         self.assertEqual((self.hub / wm.CONFIG).read_bytes(), original)
         self.assertFalse(wm.active(self.hub))
         self.assertTrue(target.is_dir())
+        # Reproduce a Windows CRLF destination even when run on Linux.
+        rewritten = target / "atom/新しい題.md"
+        rewritten.write_bytes(rewritten.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         wm.migrate(wm.discover(self.hub, self.home), target, share=True)
         self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], str(target))
+
+    def test_stop_after_receipt_write_recovers_original_bytes(self):
+        ctx, target = self.context()
+        self.text(target / "wiki/topics/target.md",
+                  "---\ntitle: 元の題\nsummary: 概要\n---\n旧内容\n")
+        before = {p: p.read_bytes() for p in (self.ledger, self.registry, self.hub / wm.CONFIG)}
+        old_target = wm.snapshot(target)
+        write = wm.runner.write_export_json
+
+        def stop_after_receipt(path, *args, **kwargs):
+            result = write(path, *args, **kwargs)
+            if path.parent == self.hub / ".goalie/backups":
+                raise SystemExit("synthetic stop after receipt write")
+            return result
+
+        with patch.object(wm.runner, "write_export_json", side_effect=stop_after_receipt):
+            with self.assertRaisesRegex(SystemExit, "after receipt"):
+                wm.migrate(ctx, target, share=True)
+        self.assertTrue(wm.active(self.hub))
+        self.assertNotEqual(self.ledger.read_bytes(), before[self.ledger])
+        wm.rollback(self.hub, self.home)
+        self.assertFalse(wm.active(self.hub))
+        self.assertEqual(wm.snapshot(target), old_target)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        wm.migrate(wm.discover(self.hub, self.home), target, share=True)
+        self.assertEqual(self.json(self.ledger)["archived"]["post"], {
+            "note": "private/sources/teams/teams_chat_x/old.md", "origin": "o", "section": "s"})
+        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], target.as_posix())
 
     def test_crash_marker_blocks_dagu_and_rollback_restores(self):
         path = self.hub / wm.CONFIG
@@ -221,7 +253,8 @@ class WikiMigrationTests(unittest.TestCase):
         backend = Path(__file__).resolve().parents[3] / ".github/skills/obsidian-use/scripts/vault.py"
         result = subprocess.run([sys.executable, str(script), "--backend", "obsidian", "--root", str(target),
                                  "--obsidian-wiki-root", "--vault-py", str(backend), "list", "--kind", "atom"],
-                                 capture_output=True, text=True)
+                                 capture_output=True, encoding="utf-8",
+                                 env={**os.environ, "PYTHONIOENCODING": "cp1252"})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("新しい題", result.stdout)
 

@@ -476,10 +476,13 @@ def build(ctx, target, stage, *, share):
         path = stage / relative
         text = path.read_text(encoding="utf-8-sig")
         updated = rewrite(relative, text)
-        if any(rewrite(relative, data.decode("utf-8-sig")) != updated for data in variants.get(relative, [])):
+        # read_text uses universal newlines; normalize the comparison copies
+        # too, without changing the original files or the chosen note bytes.
+        if any(rewrite(relative, data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")) != updated
+               for data in variants.get(relative, [])):
             raise ValueError(f"移行先で内容が衝突しています（上書きしません）: {relative}")
         if updated != text:
-            path.write_text(updated, encoding="utf-8")
+            path.write_bytes(updated.encode("utf-8"))
             entries[relative] = file_hash(path)
     # Preserve handwritten ignore rules, then add Goalie's private boundary.
     intake.ensure_gitignore(stage, intake.WIKI_IGNORE)
@@ -508,7 +511,7 @@ def build(ctx, target, stage, *, share):
                 "views:\n  - type: table\n    name: Wiki\n    order:\n"
                 "      - file.name\n      - kind\n      - summary\n      - updated\n"
                 "    sort:\n      - property: file.mtime\n        direction: DESC\n")
-    (stage / base).write_text(text, encoding="utf-8")
+    (stage / base).write_bytes(text.encode("utf-8"))
     entries[base] = file_hash(stage / base)
     return entries, original, mapping, must_ignore
 

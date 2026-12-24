@@ -78,6 +78,8 @@ Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定�
 書き込み先は既定で vault 内の `llm-wiki/` です。確認画面の 16 で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `llm-wiki/private/persona/`、個人用の長期記憶は `llm-wiki/memory/` です。どちらも Git 非共有です。
 既存の設定値は保持するため、旧フォルダ方式から切り替える場合はウィザード開始メニューの「Wiki の移行・保存先変更」を使います。データをコピー・照合した後で設定を切り替えます。
 
+Git 非共有は Obsidian Sync や他のクラウド同期からの除外を意味しません。社内資料を移行する前に、業務用 Vault と許可された同期先であることを確認してください。
+
 提案の同期と harvest は、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に動きます（`goalie run` がハブを見て決めます）。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
 ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
