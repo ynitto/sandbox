@@ -55,13 +55,25 @@ PLACES = {
 # 新しい台帳を足すときは、読み書きを place() で引くようにしてから、ここに足す（旧の場所に書き続けると移行後に二重になる）。
 
 
+class InvalidLayout(Migrating):
+    """配置の版を確定できない。旧配置に戻さず処理を止める。"""
+
+
 def migrated(root: Path) -> bool:
-    """このハブが新しい置き場所に移っているか（.goalie/layout.json の version が 2 以上）。"""
+    """マーカーが無いときだけ旧配置。破損・未対応版の場合は停止する。"""
+    marker = Path(root) / WORK / MARKER
+    hint = f"{marker} を確認してください。配置を確定できないため、旧・新のどちらにも書きません。"
+    if marker.is_symlink():
+        raise InvalidLayout(f"layout.json にリンクは使えません。{hint}")
     try:
-        data = json.loads((Path(root) / WORK / MARKER).read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+        data = json.loads(marker.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
         return False
-    return isinstance(data, dict) and isinstance(data.get("version"), int) and data["version"] >= VERSION
+    except (OSError, ValueError) as error:
+        raise InvalidLayout(f"layout.json を読めません: {error}。{hint}") from error
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != VERSION:
+        raise InvalidLayout(f"layout.json の版が不正または未対応です (対応版: {VERSION})。{hint}")
+    return True
 
 
 def old_path(root: Path, name: str) -> Path:

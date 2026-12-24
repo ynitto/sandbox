@@ -1282,7 +1282,7 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 | `queue/` | 外から入り、処理したら消す | `vault-decisions/`・`feed-inbox/` |
 
 - ワークスペースの中核（`state.json`・`state-events.jsonl`・`works/`・`archive/`・`discovery/`・routines・`runs/`・`prompt.md`・`hook.jsonl`）とロックは動かしません。`.copilot-jobs/` も変えません。
-- 移した後は `.goalie/layout.json` ができ、goalie は新しい場所だけを使います。無いハブは今の場所のままです。
+- 移した後は `.goalie/layout.json` ができ、goalie は新しい場所だけを使います。無いハブは今の場所のままです。 マーカーが読めない・壊れている・未対応の版なら旧配置に戻さず終了コード 3 で止まります。自動で作り直さず、控えと実際の配置を確認してください。
 - 移す前に Dagu の agent-cycle・agent-batch と Copilot の定期実行を止めます。ロックを握っている処理がある、移し先にも同じものがある、のどれかならウィザードは止めます。動かすものは `.goalie/backups/` に zip で控えます。
 - 移行台帳（`.goalie/layout-migrating.json`）があるあいだ、goalie は終了コード 3 で止まり、どちらの場所にも書きません。途中で止まったら、もう一度ウィザードで「最後まで移す」か「元に戻す」を選びます。
 - 移した後に旧の場所にファイルがあれば、`goalie run` が Dagu のログに出します（古い goalie が動いた跡のことがあります）。
