@@ -164,7 +164,7 @@ class JobScopeTest(unittest.TestCase):
         self.cli("report", "--ticket", ticket, "--token", token)
         self.assertFalse(running.exists())
         moved_meta, moved_body = job.split_meta(dispatched.read_text(encoding="utf-8"))
-        original_meta, original_body = job.split_meta(original.decode("utf-8"))
+        original_meta, original_body = job.split_meta(original.decode("utf-8").replace("\r\n", "\n"))
         self.assertEqual(moved_meta.pop("applied"), {"dispatch": ticket})
         self.assertEqual((moved_meta, moved_body), (original_meta, original_body))
 
