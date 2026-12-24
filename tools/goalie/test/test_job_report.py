@@ -83,9 +83,11 @@ class ReportTest(unittest.TestCase):
         self.assertEqual((code, out), (0, "なし\n"), err)
         self.assertTrue((self.box / "dispatched" / f"{job_id}.md").exists())
         self.assertEqual(self.receipt(dispatch)["status"], "dispatched")
-        # 同じ目印を送り直しても動かさず、前の受領を返す（次の依頼を出すだけ）。
+        # 同じ目印を送り直しても動かさず、前の受領と次の操作だけを返す。
         code, out, err = self.report(dispatch)
-        self.assertEqual((code, out), (0, "なし\n"), err)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[0], f"受領済み（再送・状態変更なし）: {job_id} を振り先に引き渡しました。")
+        self.assertRegex(out.splitlines()[1], r"^次の操作: .* next --dir ")
         self.assertEqual(self.receipt(dispatch)["status"], "dispatched")
 
     def test_same_content_returns_the_receipt_and_other_content_is_a_conflict(self):
@@ -100,7 +102,8 @@ class ReportTest(unittest.TestCase):
         self.assertFalse(report_ticket.answer_file(self.box, job_id, finish).exists())
         code, out, _ = self.report(finish)
         self.assertEqual(code, 0)
-        self.assertIn("終わりを記録しました", out)
+        self.assertIn("受領済み（再送・状態変更なし）", out)
+        self.assertIn("次の操作: なし", out)
         # 同じ内容を書き直して送っても前の受領。
         self.answer(job_id, finish, "OK\n直しました\n")
         self.assertEqual(self.report(finish)[0], 0)
@@ -113,7 +116,7 @@ class ReportTest(unittest.TestCase):
 
     def test_a_superseded_ticket_is_refused(self):
         job_id, _, (dispatch, finish) = self.hand()
-        newer = report_ticket.issue(self.box, job_id, "dispatch", body="README を直す", attempt=2)
+        newer = report_ticket.issue(self.box, job_id, "dispatch", body="README を直す")
         code, _, err = self.report(dispatch)
         self.assertEqual(code, job.EXIT_USAGE)
         self.assertIn("古くなっています", err)
@@ -166,8 +169,8 @@ class ReportTest(unittest.TestCase):
         with patch.object(job, "_write_result", side_effect=counted):
             threads = [threading.Thread(target=lambda: results.append(
                 report_ticket.accept(self.box, finish, "OK\n同時\n", parse=job._parse_finish,
-                                     apply=job._apply_finish(self.box, job_id, "")[0],
-                                     applied=job._apply_finish(self.box, job_id, "")[1])))
+                                     apply=job._apply_finish(self.box, job_id, "", finish)[0],
+                                     applied=job._apply_finish(self.box, job_id, "", finish)[1])))
                        for _ in range(4)]
             for thread in threads:
                 thread.start()
@@ -201,8 +204,10 @@ class ReportTest(unittest.TestCase):
         mark.assert_not_called()
         self.assertEqual(self.receipt(dispatch)["status"], "resumed")
         self.assert_invariant(job_id, dispatch, lambda: not running.exists())
-        # その後の送り直しは同じ受領。
-        self.assertEqual(self.report(dispatch)[0], 0)
+        # その後の送り直しは同じ受領（状態は変えない）。
+        code, out, _ = self.report(dispatch)
+        self.assertEqual(code, 0)
+        self.assertIn("受領済み（再送・状態変更なし）", out)
         self.assertEqual(self.receipt(dispatch)["status"], "resumed")
 
     def test_stop_before_the_state_change_applies_once_on_resume(self):
@@ -236,6 +241,56 @@ class ReportTest(unittest.TestCase):
         self.answer(job_id, finish, "OK\n前\n")
         self.assertEqual(self.report(finish)[0], 0)
         self.assertEqual(self.result(job_id), ("ok", "前"))
+
+    def test_replay_of_a_dispatch_receipt_does_not_take_the_next_job(self):
+        """くもじろうの再現 1: 受領の後の送り直しで、別の依頼を取ったり新しい目印を出したりしない。"""
+        job_id, _, (dispatch, _finish) = self.hand()
+        self.assertEqual(self.report(dispatch)[0], 0)
+        other = self.hub / "other"
+        other.mkdir()
+        self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(other), "--name", "other")[0], 0)
+        second = job.submit(self.box, "別の依頼", to=str(other))
+        tickets_before = sorted((self.box / report_ticket.DIR).glob("t*.json"))
+        code, out, err = self.report(dispatch, "--until", "100", "--chunk", "0", "--stale", "60")
+        self.assertEqual(code, 0, err)
+        self.assertIn("受領済み（再送・状態変更なし）", out)
+        self.assertIn("次の操作:", out)
+        self.assertIn("--until 100", out)
+        self.assertNotIn("--ticket", out)
+        self.assertTrue((self.box / "pending" / f"{second}.md").exists())
+        self.assertFalse((self.box / "running" / f"{second}.md").exists())
+        self.assertEqual(sorted((self.box / report_ticket.DIR).glob("t*.json")), tickets_before)
+
+    def test_old_attempt_report_is_refused_even_with_the_same_text(self):
+        """くもじろうの再現 2: 本文が同じでも、前の試行の目印では結果を確定しない。"""
+        job_id, _, (dispatch, finish) = self.hand()
+        self.report(dispatch)
+        path = self.box / "dispatched" / f"{job_id}.md"
+        meta, body = job.split_meta(path.read_text(encoding="utf-8"))
+        meta["attempt"] = 2
+        path.write_text(job.meta_line(meta) + body, encoding="utf-8")
+        self.answer(job_id, finish, "OK\nold report\n")
+        code, _, err = self.report(finish)
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("前の試行の報告", err)
+        self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
+
+    def test_resume_does_not_trust_a_state_another_path_changed(self):
+        """再開のとき、状態が変わっていても、この目印の処理の印が無ければ受領にしない。"""
+        job_id, _, (dispatch, finish) = self.hand()
+        self.report(dispatch)
+        self.answer(job_id, finish, "OK\n新\n")
+        with patch.object(job, "_stamp", side_effect=RuntimeError("止まった")):
+            with self.assertRaises(RuntimeError):
+                self.report(finish)
+        self.assertIsNotNone(report_ticket.lookup(self.box, finish)["pending"])
+        # 旧のコマンドが先に結果を書いた（この目印の印は無い）。
+        self.assertEqual(call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "ok", "--note", "旧")[0], 0)
+        code, out, _ = self.report(finish)
+        self.assertEqual(code, 0)
+        self.assertNotEqual(self.receipt(finish)["status"], "resumed")
+        self.assertIn("既に書かれています", out)
+        self.assertEqual(self.result(job_id), ("ok", "旧"))
 
     # ---- 3. 書式の直しの上限
 

@@ -163,7 +163,10 @@ class JobScopeTest(unittest.TestCase):
                 self.assertFalse((self.box / "results" / running.name).exists())
         self.cli("report", "--ticket", ticket, "--token", token)
         self.assertFalse(running.exists())
-        self.assertEqual(dispatched.read_bytes(), original)
+        moved_meta, moved_body = job.split_meta(dispatched.read_text(encoding="utf-8"))
+        original_meta, original_body = job.split_meta(original.decode("utf-8").replace("\r\n", "\n"))
+        self.assertEqual(moved_meta.pop("applied"), {"dispatch": ticket})
+        self.assertEqual((moved_meta, moved_body), (original_meta, original_body))
 
     def test_scoped_route_reject_writes_result(self):
         choices = {"configured_route": True, "choices": {"target": {"dir": str(self.work)}}}

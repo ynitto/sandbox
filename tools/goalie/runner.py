@@ -1310,7 +1310,7 @@ def report_command(base: str, ticket: str, until: float | None = None, chunk: fl
 
 
 def route(box: Path, job_id: str, name: "str | None", why: str = "", token: str = "", *,
-          engine_entry: dict | None = None) -> str:
+          engine_entry: dict | None = None, ticket: str = "") -> str:
     """選ばれた振り先に決め、依頼を待ち行列に戻す。だめなら理由を返す（依頼はそのまま）。"""
     running = box / "running" / f"{job_id}.md"
     try:
@@ -1348,6 +1348,8 @@ def route(box: Path, job_id: str, name: "str | None", why: str = "", token: str 
         return ""
     note = f"この依頼の振り先: {name}（ハブのセッションが選んだ" + (f"。理由: {why}" if why else "") + "）\n\n"
     header = {"to": str(Path(choice["dir"]).resolve()), "routed": name, "why": why}
+    if ticket:
+        header["applied"] = {"route": ticket}   # 振り先を選んだ報告の目印（再開のときの照合）
     import tool_directives
     if meta.get("configured_route") and choice.get("route_features"):
         header.update(route_features=choice["route_features"], route_candidates=list(meta["choices"]),
@@ -2794,13 +2796,44 @@ def _job_body(box: Path, job_id: str) -> "str | None":
     return None
 
 
+def _job_meta_any(box: Path, job_id: str, states=("running", "dispatched")) -> "dict | None":
+    for state in states:
+        meta = job_meta(box, state, job_id)
+        if meta:
+            return meta
+    return None
+
+
 def _still_valid(box: Path):
     def check(record: dict) -> str:
         body = _job_body(box, record["job_id"])
         if body is not None and report_ticket.digest(body) != record.get("input"):
             return "依頼の中身が変わっています（新しい手が出ています）。この報告は使いません。"
+        meta = _job_meta_any(box, record["job_id"])
+        if meta is not None and int(meta.get("attempt") or 1) != int(record.get("attempt") or 1):
+            return "依頼の試行が変わっています（前の試行の報告です）。この報告は使いません。"
         return ""
     return check
+
+
+def _stamp(box: Path, state: str, job_id: str, kind: str, ticket: str) -> None:
+    """状態を変える前に、依頼の印へ「この種類をこの目印で処理した」を書く（再開のとき、状態の有無だけで推さない）。"""
+    path = box / state / f"{job_id}.md"
+    meta, body = split_meta(path.read_text(encoding="utf-8"), strict=True)
+    applied = meta.get("applied") if isinstance(meta.get("applied"), dict) else {}
+    if applied.get(kind) != ticket:
+        meta["applied"] = {**applied, kind: ticket}
+        store_engine_job(box, path, meta, body)
+
+
+def _applied_by(box: Path, job_id: str, kind: str, ticket: str, states) -> bool:
+    """この目印の処理が状態に残っているか（印の applied の該当する種類が一致する）。"""
+    for state in states:
+        if (box / state / f"{job_id}.md").exists():
+            applied = job_meta(box, state, job_id).get("applied")
+            if isinstance(applied, dict) and applied.get(kind) == ticket:
+                return True
+    return False
 
 
 def _parse_failed_only(content: str) -> dict:
@@ -2840,7 +2873,7 @@ def _parse_finish(content: str) -> dict:
     return {"status": head.lower(), "report": "\n".join(report).strip(), "artifacts": artifacts}
 
 
-def _apply_dispatch(box: Path, job_id: str, work_dir: Path, token: str):
+def _apply_dispatch(box: Path, job_id: str, work_dir: Path, token: str, ticket: str):
     running = box / "running" / f"{job_id}.md"
     target = box / "dispatched" / running.name
     result = box / "results" / running.name
@@ -2848,6 +2881,7 @@ def _apply_dispatch(box: Path, job_id: str, work_dir: Path, token: str):
     def apply(parsed: dict) -> dict:
         if parsed["status"] == "failed":
             if running.exists():
+                _stamp(box, "running", job_id, "dispatch", ticket)
                 if not finish(box, job_id, "failed", f"振り先でセッションを起こせませんでした: {parsed['why']}", token=token):
                     raise report_ticket.Refused("invalid", f"{job_id} の失敗を記録できませんでした")
                 return {"status": "failed", "message": f"{job_id} は振れなかったと記録しました。"}
@@ -2862,6 +2896,7 @@ def _apply_dispatch(box: Path, job_id: str, work_dir: Path, token: str):
                 error = scope_error(meta, job_id, "finish", token)
                 if error:
                     raise report_ticket.Refused("invalid", error)
+                _stamp(box, "running", job_id, "dispatch", ticket)
                 os.utime(running, None)
                 os.replace(running, target)
                 write_job_mark(box, work_dir, job_id, meta)
@@ -2872,29 +2907,30 @@ def _apply_dispatch(box: Path, job_id: str, work_dir: Path, token: str):
 
     def applied(parsed: dict) -> bool:
         if parsed["status"] == "failed":
-            return result.exists()
-        return not running.exists() and (target.exists() or result.exists())
+            return result.exists() and _applied_by(box, job_id, "dispatch", ticket, ("done",))
+        return not running.exists() and _applied_by(box, job_id, "dispatch", ticket, ("dispatched", "done"))
 
     return apply, applied
 
 
-def _apply_route(box: Path, job_id: str, token: str):
+def _apply_route(box: Path, job_id: str, token: str, ticket: str):
     running = box / "running" / f"{job_id}.md"
 
     def apply(parsed: dict) -> dict:
-        why = route(box, job_id, parsed["name"], parsed["why"], token=token)
+        _stamp(box, "running", job_id, "route", ticket)
+        why = route(box, job_id, parsed["name"], parsed["why"], token=token, ticket=ticket)
         if why:
             raise report_ticket.Refused("invalid", why)
         chosen = parsed["name"] or "なし（振らない）"
         return {"status": "routed", "message": f"{job_id} の振り先を {chosen} にしました。"}
 
     def applied(parsed: dict) -> bool:
-        return not running.exists()
+        return not running.exists() and _applied_by(box, job_id, "route", ticket, ("pending", "done"))
 
     return apply, applied
 
 
-def _apply_finish(box: Path, job_id: str, token: str):
+def _apply_finish(box: Path, job_id: str, token: str, ticket: str):
     def apply(parsed: dict) -> dict:
         meta = job_meta(box, "dispatched", job_id) or job_meta(box, "running", job_id)
         status, report = parsed["status"], parsed.get("report") or ""
@@ -2908,6 +2944,8 @@ def _apply_finish(box: Path, job_id: str, token: str):
             if record:
                 report = (report + "\n\n" + record).strip()
         for state in ("running", "dispatched"):
+            if (box / state / f"{job_id}.md").exists():
+                _stamp(box, state, job_id, "finish", ticket)
             try:
                 completed = finish(box, job_id, status, report, state=state, token=token,
                                    artifacts=parsed.get("artifacts") or [])
@@ -2925,9 +2963,20 @@ def _apply_finish(box: Path, job_id: str, token: str):
         raise report_ticket.Refused("invalid", f"振った依頼に {job_id} はありません")
 
     def applied(parsed: dict) -> bool:
-        return not any((box / state / f"{job_id}.md").exists() for state in ("running", "dispatched"))
+        return (not any((box / state / f"{job_id}.md").exists() for state in ("running", "dispatched"))
+                and _applied_by(box, job_id, "finish", ticket, ("done", "pending")))
 
     return apply, applied
+
+
+def replay_next(args: argparse.Namespace, work_dir: Path, kind: str) -> str:
+    """送り直しの後に打つコマンド。終わりの報告なら「なし（ここで終了）」。"""
+    if kind == "finish":
+        return "なし（このセッションはここで終わります）"
+    command = self_command(args.python, work_dir, args.box).replace("<CMD>", "next", 1)
+    if args.until:
+        command += f" --until {args.until} --chunk {args.chunk} --python {args.python} --stale {args.stale}"
+    return command
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -2950,12 +2999,12 @@ def cmd_report(args: argparse.Namespace) -> int:
         print(f"{answer} を読めません（{error}）", file=sys.stderr)
         return EXIT_FAILED
     if kind == "dispatch":
-        parse, (apply, applied) = _parse_failed_only, _apply_dispatch(box, job_id, work_dir, args.token)
+        parse, (apply, applied) = _parse_failed_only, _apply_dispatch(box, job_id, work_dir, args.token, args.ticket)
         give_up = lambda error: {"status": "failed", "why": f"報告の書式が直りませんでした（{error}）"}
     elif kind == "route":
-        parse, (apply, applied), give_up = _parse_route, _apply_route(box, job_id, args.token), None
+        parse, (apply, applied), give_up = _parse_route, _apply_route(box, job_id, args.token, args.ticket), None
     else:
-        parse, (apply, applied) = _parse_finish, _apply_finish(box, job_id, args.token)
+        parse, (apply, applied) = _parse_finish, _apply_finish(box, job_id, args.token, args.ticket)
         give_up = lambda error: {"status": "failed", "report": f"報告の書式が直りませんでした（{error}）", "artifacts": []}
     try:
         receipt = report_ticket.accept(box, args.ticket, content, parse=parse, apply=apply, applied=applied,
@@ -2969,8 +3018,12 @@ def cmd_report(args: argparse.Namespace) -> int:
     except OSError as error:
         print(f"report: {error}", file=sys.stderr)
         return EXIT_FAILED
-    if not receipt["replay"]:
-        answer.unlink(missing_ok=True)
+    if receipt["replay"]:
+        # 送り直しは照会だけ。次の依頼を取らず、目印も出さない。次の操作は別の行で示す。
+        print(f"受領済み（再送・状態変更なし）: {receipt['message']}")
+        print(f"次の操作: {replay_next(args, work_dir, kind)}")
+        return EXIT_OK
+    answer.unlink(missing_ok=True)
     if kind == "finish":
         print(receipt["message"])
         return EXIT_OK
