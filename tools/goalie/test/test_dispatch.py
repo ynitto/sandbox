@@ -25,6 +25,16 @@ def call(*argv: str) -> "tuple[int, str, str]":
     return code, out.getvalue(), err.getvalue()
 
 
+def one_message(box: Path, *names: str) -> None:
+    """宛先を従来の 1 通で渡す形（"steps": false）にする。名前が無ければ全部。"""
+    path = box / job.TARGETS
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for name, spec in data["targets"].items():
+        if not names or name in names:
+            spec["steps"] = False
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -37,6 +47,7 @@ class Base(unittest.TestCase):
         self.box = self.hub / job.BOX_NAME
         for folder in (self.a, self.b):
             self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(folder))[0], 0)
+        one_message(self.box)   # ここのテストは従来の 1 通で渡す形（1 手ずつは test_job_step）
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -121,7 +132,7 @@ class DispatchTest(Base):
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(data["default"], "sandbox")
         self.assertEqual(data["targets"]["sandbox"], {"dir": str(self.a), "gitlab_project": "g/app", "mode": "issue",
-                                                      "description": "アプリ"})
+                                                      "steps": False, "description": "アプリ"})
         self.assertIn("アプリ", call("target", "list", "--dir", str(self.hub))[1])
         # 同じフォルダを別の名前では登録しない
         code, _, err = call("target", "add", "--dir", str(self.hub), "--to", str(self.a), "--name", "dup")

@@ -45,6 +45,12 @@ class ReportTest(unittest.TestCase):
             folder.mkdir()
         self.box = self.hub / job.BOX_NAME
         self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
+        self.one_message()   # 1 通で渡す形の報告（1 手ずつの報告は test_job_step）
+
+    def one_message(self, name="app"):
+        data = json.loads((self.box / job.TARGETS).read_text(encoding="utf-8"))
+        data["targets"][name]["steps"] = False
+        (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
 
     # ---- 準備
 

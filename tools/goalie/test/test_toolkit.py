@@ -109,6 +109,9 @@ class PromptTest(Home):
 
     def test_direct_and_dispatched_jobs_carry_the_guidance_before_the_request(self):
         self.skill("drawio", "playwright-cli")
+        data = json.loads((self.box / job.TARGETS).read_text(encoding="utf-8"))
+        data["targets"]["app"]["steps"] = False   # 1 手ずつ渡す形では 2 手目に載せる（下のテスト）
+        (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
         for to in (None, self.dest):
             with self.subTest(to=to):
                 job.submit(self.box, "構成を図にしてください", to=str(to) if to else "")
@@ -136,7 +139,7 @@ class PromptTest(Home):
         self.assertEqual(call("dispatched", "--dir", str(self.hub), "--id", job_id)[0], 0)
         code, out, err = call("step", "--dir", str(self.hub), "--id", job_id, "--at", "1", "--words", "README")
         self.assertEqual(code, 0, err)
-        self.assertIn("[2/4 実行]", out)
+        self.assertIn("[2/3 実行]", out)
         self.assertIn("- 日本語の推敲: yomiyasu（", out)
 
 

@@ -856,7 +856,7 @@ def e2e(args):
             box = runner.box_of(hub)
             runner.ensure_box(box)
             targets = box / runner.TARGETS
-            runner.save_targets(box, {"default": "test", "targets": {"test": {"dir": str(target), "mode": "result"}}})
+            runner.save_targets(box, {"default": "test", "targets": {"test": {"dir": str(target), "mode": "result", "steps": False}}})
             ledger = box / "submitted.json"
             runner.write_export_json(ledger, {})
             config = root / "watch.json"

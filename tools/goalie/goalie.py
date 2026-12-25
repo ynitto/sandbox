@@ -3772,6 +3772,11 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, 
             return False
         if record["kind"] == "finish" and workspace and not hub_report_job(d, job, include_done=True):
             return False
+        if record["kind"] in ("work", "record"):
+            import runner
+
+            if not (workspace and hub_report_job(d, job, include_done=True) and runner.load_steps(box, job)):
+                return False
         if record["kind"] == "route":
             import runner
 
@@ -3807,11 +3812,17 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, 
         elif action == "step":
             import runner
 
-            if not hub_report_job(d, job, include_done=True) or not runner.load_steps(box, job):
+            if not hub_report_job(d, job, include_done=True):
                 return False
-            if args.pop("--at", "") not in {str(i) for i in range(1, len(runner.STEP_NAMES) + 2)}:
-                return False
-            args.pop("--words", None)
+            if "--part" in args:   # 長い依頼文の続きを読む（状態は変えない）
+                if "--at" in args or "--words" in args or not re.fullmatch(r"[1-9][0-9]{0,3}", args.pop("--part")):
+                    return False
+            else:
+                if not runner.load_steps(box, job):
+                    return False
+                if args.pop("--at", "") not in {str(i) for i in range(1, len(runner.STEP_NAMES) + 2)}:
+                    return False
+                args.pop("--words", None)
         elif action == "route":
             import runner
 
@@ -3868,6 +3879,8 @@ def hub_report_path(d: Path, cwd: Path, raw: str) -> bool:
             return False
         if record["kind"] == "finish":
             return hub_report_job(d, ticketed[1])
+        if record["kind"] in ("work", "record"):
+            return hub_report_job(d, ticketed[1]) and report_ticket.is_current(box, ticketed[2])
         return (box / "running" / f"{ticketed[1]}.md").is_file() and report_ticket.is_current(box, ticketed[2])
     match = re.fullmatch(r"([a-zA-Z0-9_-]+)\.(report|work|record)\.md", path.name)
     if not (match and not path.is_symlink() and path.resolve() == expected / path.name

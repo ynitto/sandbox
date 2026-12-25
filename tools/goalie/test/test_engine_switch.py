@@ -72,7 +72,8 @@ class EngineSwitchTest(unittest.TestCase):
         return result.stdout.strip()
 
     def configure(self, mode="ok", *, force=False, limit=100, target_stages=None):
-        target = {"dir": str(self.target), "description": "Docs work", "handoff_prompt": "private handoff"}
+        target = {"dir": str(self.target), "description": "Docs work", "handoff_prompt": "private handoff",
+                  "steps": False}
         if target_stages is not None:
             target["stage_engines"] = target_stages
         (self.box / "targets.json").write_text(json.dumps({
