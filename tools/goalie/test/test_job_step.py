@@ -849,5 +849,41 @@ class StepTest(unittest.TestCase):
         flagged = json.loads((self.box / job.ATTENTION_DIR / f"{job_id}.json").read_text(encoding="utf-8"))
         self.assertTrue(flagged["notified"])
 
+    def test_attention_for_a_job_that_finished_is_resolved_without_a_notice(self):
+        job_id, _ = self.hand()
+        config = self.hub / "obsidian.json"
+        config.write_text("{}", encoding="utf-8")
+        import obsidian_frontend
+        with patch.object(job.layout, "place", lambda hub, name: config):
+            with patch.object(obsidian_frontend, "feed_link", return_value=None):
+                job.flag_job(self.box, job_id, "pinned-broken", "控えが欠けています")
+            call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "failed", "--note", "人が直した")
+            with patch.object(obsidian_frontend, "feed_link", return_value="feed/通知.md") as link:
+                call("next", "--dir", str(self.hub))
+            link.assert_not_called()   # 終わった依頼に「確認が必要です」を新しく出さない
+        self.assertFalse((self.box / job.ATTENTION_DIR / f"{job_id}.json").exists())
+
+    def test_completed_steps_clear_the_attention_record(self):
+        job_id, _ = self.hand()
+        job.flag_job(self.box, job_id, "steps-unreadable", "読めません")
+        self.finish_work(job_id)
+        self.write(job_id, "record", "なし\n")
+        self.assertIn("この依頼は終わりました", self.report(job_id)[1])
+        self.assertFalse((self.box / job.ATTENTION_DIR / f"{job_id}.json").exists())
+
+    def test_attention_is_not_resent_while_a_step_report_holds_the_lock(self):
+        job_id, _ = self.hand()
+        config = self.hub / "obsidian.json"
+        config.write_text("{}", encoding="utf-8")
+        import obsidian_frontend
+        with patch.object(job.layout, "place", lambda hub, name: config):
+            with patch.object(obsidian_frontend, "feed_link", return_value=None):
+                job.flag_job(self.box, job_id, "pinned-broken", "控えが欠けています")
+            with patch.object(obsidian_frontend, "feed_link", return_value="feed/通知.md") as link:
+                with job.step_job_lock(self.box, job_id):
+                    self.assertEqual(job.resend_attention(self.box), 0)
+                link.assert_not_called()
+                self.assertEqual(job.resend_attention(self.box), 1)
+
 if __name__ == "__main__":
     unittest.main()
