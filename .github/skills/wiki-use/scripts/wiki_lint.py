@@ -176,8 +176,15 @@ _RELATIVE = re.compile(
     r"rst|js|ts|css|xml|ini|cfg|png|jpe?g|svg|docx|xlsx|rs|go|tsx|jsx|vue|ipynb|gif|jsonl|gz|zip|tar|lock))", re.IGNORECASE)
 
 
-def path_candidates(text: str, *, frontmatter=False):
-    """フェンス内と移行履歴を除き、インラインコードも含めて調べる。"""
+_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+
+
+def path_candidates(text: str, *, frontmatter=False, exists=None):
+    """フェンス内と移行履歴を除き、インラインコードも含めて調べる。
+
+    exists を渡すと、インラインコードやフロントマターの値に書いた空白入りのパスが
+    丸ごと実在するとき、空白で分けた断片を候補にしない。
+    """
     fence = ""
     for line in text.splitlines():
         match = _FENCE.match(line)
@@ -192,6 +199,11 @@ def path_candidates(text: str, *, frontmatter=False):
         if _HISTORY.search(line):
             continue
         line = _INLINE_TAG.sub(" ", line).strip()
+        if exists is not None:
+            if frontmatter and _whole_path_exists(line.strip("`\"'"), exists):
+                continue
+            line = _INLINE_CODE.sub(
+                lambda m: " " if _whole_path_exists(m[1], exists) else m[0], line)
         # 値全体がパスなら、ファイル名中の空白を保持する。
         if frontmatter and re.fullmatch(r"""[^\s"'<>]+[\\/][^"'<>]*\s[^"'<>\\/]+""", line):
             tokens = [line]
@@ -213,9 +225,24 @@ def path_candidates(text: str, *, frontmatter=False):
             if _DOMAIN.match(normalized):
                 continue
             if (_WINDOWS_ABSOLUTE.fullmatch(normalized)
-                    or re.fullmatch(r"~/.+|/[^/]+/[^/].*", normalized)
+                    or re.fullmatch(r"~/.+", normalized)
+                    or (re.fullmatch(r"/[^/]+/[^/].*", normalized) and _top_folder_exists(normalized))
                     or _RELATIVE.fullmatch(normalized)):
                 yield path
+
+
+def _top_folder_exists(path):
+    """`/api/v1/users` のような URL パスを除くため、先頭のフォルダが実在するものだけを残す。"""
+    try:
+        return Path("/" + path.split("/")[1]).is_dir()
+    except OSError:
+        return False
+
+
+def _whole_path_exists(text, exists):
+    """空白を含むパスらしい文字列が丸ごと実在するか。"""
+    text = text.strip()
+    return bool(re.search(r"\s", text) and re.search(r"[\\/]", text) and exists(text))
 
 
 def string_values(value):
@@ -232,12 +259,25 @@ def string_values(value):
 def lint_paths(root, relative, meta, body, path_roots):
     """同じページの同じパスは一度だけ警告する。"""
     bases = (root, Path.cwd(), root / relative.parent, *path_roots)
-    candidates = list(path_candidates(body))
+
+    def whole_exists(path):
+        normalized = path.replace("\\", "/")
+        target = Path(normalized)
+        if normalized.startswith("~/"):
+            target = target.expanduser()
+        try:
+            if target.is_absolute() or path.startswith("/"):
+                return target.exists()
+            return any((base / target).exists() for base in bases)
+        except OSError:
+            return False
+
+    candidates = list(path_candidates(body, exists=whole_exists))
     if isinstance(meta, dict):
         for key, value in meta.items():
             if key != "sources":
                 for text in string_values(value):
-                    candidates.extend(path_candidates(text, frontmatter=True))
+                    candidates.extend(path_candidates(text, frontmatter=True, exists=whole_exists))
     warnings = []
     for path in dict.fromkeys(candidates):
         normalized = path.replace("\\", "/")
