@@ -108,11 +108,8 @@ def sha(text: str) -> str:
 
 
 def read_text(path: Path) -> str | None:
-    """UTF-16（BOM 付き）・UTF-8・Shift_JIS（cp932）の順に読む。バイナリは読まない。"""
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return None
+    """UTF-16（BOM 付き）・UTF-8・Shift_JIS（cp932）の順に読む。バイナリは読まない。開けなければ OSError。"""
+    raw = path.read_bytes()
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         try:
             return raw.decode("utf-16")
@@ -415,7 +412,12 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False
         seen[relative] = signature
         if known.get(relative) == signature:
             continue
-        item = convert_file(src, path)
+        try:
+            item = convert_file(src, path)
+        except OSError:   # ほかのアプリが開いている・同期の途中など。読み済みにせず次の回に読み直す
+            seen.pop(relative)
+            counts["読めない"] = counts.get("読めない", 0) + 1
+            continue
         if item is None:
             counts["メール以外"] += 1
         elif in_range(item, options.get("since"), options.get("until")):

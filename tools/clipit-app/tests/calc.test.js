@@ -23,6 +23,7 @@ test("arithmetic precedence, percentages, decimals and unary signs", () => {
 test("invalid expressions report the reason", () => {
   const cases = [
     ["1+a", /使用できない文字/],
+    ["0x10", /16進数/],
     ["(1+2", /括弧が対応/],
     ["1+2)", /括弧が対応/],
     ["1/0", /計算できない式/],

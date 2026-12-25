@@ -55,11 +55,8 @@ def sha(text: str) -> str:
 
 
 def read_text(path: Path) -> str | None:
-    """UTF-8 を先に、だめなら Shift_JIS（cp932）で読む。バイナリは読まない。"""
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return None
+    """UTF-8 を先に、だめなら Shift_JIS（cp932）で読む。バイナリは読まない。開けなければ OSError。"""
+    raw = path.read_bytes()
     if b"\0" in raw:
         return None
     for encoding in ENCODINGS:
@@ -270,7 +267,12 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False
         seen[relative] = signature
         if known.get(relative) == signature:
             continue
-        items, skipped = convert_file(src, path)
+        try:
+            items, skipped = convert_file(src, path)
+        except OSError:   # ほかのアプリが開いている・同期の途中など。読み済みにせず次の回に読み直す
+            seen.pop(relative)
+            counts["読めない"] = counts.get("読めない", 0) + 1
+            continue
         counts["ID なし"] += skipped
         items = [item for item in items if in_range(item, options.get("since"), options.get("until"))]
         if items:

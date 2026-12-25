@@ -110,7 +110,7 @@ const removeLeftovers = (text) => text
   .replace(/[ \t]?:?contentReference\[oaicite:\d+\](?:\{index=\d+\})?/g, "")
   .replace(/[^\n]*/g, "")
   .replace(/【\d+(?::\d+)?†[^】\n]*】/g, "")
-  .replace(/([?&])utm_source=(?:chatgpt\.com|openai|copilot\.com)(&?)/g, (_, start, more) => more ? start : "");
+  .replace(/([?&])utm_source=(?:chatgpt\.com|openai|copilot\.com)(?![\w%-]|\.\w)(&?)/g, (_, start, more) => more ? start : "");
 
 const removeInvisible = (text) => text.replace(/[​⁠﻿­]/g, "").replace(/[   ]/g, " ");
 

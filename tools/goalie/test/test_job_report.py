@@ -79,6 +79,28 @@ class ReportTest(unittest.TestCase):
 
     # ---- 1. 重複・古い目印
 
+    def test_dangling_lock_does_not_create_target(self):
+        job_id = self.hand()[0]
+        lock = self.box / report_ticket.DIR / f"{job_id}.lock"
+        lock.unlink(missing_ok=True)
+        target = self.hub / "outside"
+        try:
+            lock.symlink_to(target)
+        except OSError as error:
+            self.skipTest(str(error))
+        with self.assertRaises(OSError):
+            report_ticket.issue(self.box, job_id, "finish")
+        self.assertFalse(target.exists())
+
+    def test_missing_ticket_under_lock_is_not_applied(self):
+        _, _, tickets = self.hand()
+        ticket = tickets[-1]
+        record = report_ticket.lookup(self.box, ticket)
+        with patch.object(report_ticket, "lookup", side_effect=[record, None]):
+            with self.assertRaises(report_ticket.Refused):
+                report_ticket.accept(self.box, ticket, "OK", parse=str,
+                                     apply=lambda _: self.fail("消えた目印で処理した"), applied=lambda _: False)
+
     def test_next_hands_two_tickets_and_the_dispatch_report_moves_the_job_once(self):
         job_id, out, tickets = self.hand()
         self.assertEqual(len(tickets), 2)

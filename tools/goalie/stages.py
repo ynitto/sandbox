@@ -232,6 +232,9 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
             for source in intake.get("source") or []:
                 archive += ["--source", source]
             commands.append(archive)
+        if intake.get("wiki"):
+            # 外部アダプタが knowledge-notes で書いたノートを読む（.knowledge-notes が無ければ何もしない）。
+            commands.append(["knowledge_intake", "--dir", d, "--wiki", intake["wiki"], "run"])
         if intake.get("me"):
             mark = ["intake_mark", "--dir", d, "run"]
             for name in intake["me"]:
@@ -305,7 +308,8 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, tomorrow, f"毎日 {hour:02d}:{minute:02d}（猶予 {grace}）"
 
 
-ALLOWED = ("goalie", "intake_adapters", "intake_archive", "intake_mark", "feed_triage", "intake_cleanup", "raw_cleanup")
+ALLOWED = ("goalie", "intake_adapters", "intake_archive", "knowledge_intake", "intake_mark", "feed_triage",
+           "intake_cleanup", "raw_cleanup")
 
 
 def call(argv: list[str], g) -> int:
