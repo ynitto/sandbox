@@ -5,6 +5,7 @@
   const SKIPPED = new Set(["STYLE", "SCRIPT", "HEAD", "TITLE", "NOSCRIPT", "TEMPLATE", "SVG", "BUTTON"]);
   const BLOCKS = new Set(["P", "DIV", "SECTION", "ARTICLE", "MAIN", "HEADER", "FOOTER", "ASIDE", "NAV", "FIGURE", "FIGCAPTION",
     "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "LI", "PRE", "BLOCKQUOTE", "TABLE", "HR", "DL", "DT", "DD", "DETAILS", "SUMMARY", "BODY", "HTML"]);
+  const NO_EMPHASIS = new Set(["BR", "IMG", "INPUT", "CODE", "KBD", "SAMP"]);
   const tagOf = (node) => node.nodeType === 1 ? node.tagName.toUpperCase() : "";
   const styleOf = (node) => (node.getAttribute("style") ?? "").toLowerCase();
   const children = (node) => [...node.childNodes];
@@ -26,8 +27,34 @@
     };
   }
 
+  // The emphasis an element adds to what is around it: "bold,italic", or "" for none.
+  function addedMarks(node, active) {
+    const tag = tagOf(node);
+    if (!tag || SKIPPED.has(tag) || NO_EMPHASIS.has(tag)) return "";
+    const own = emphasis(node, tag);
+    return ["bold", "italic", "strike"].filter((name) => own[name] && !active[name]).join();
+  }
+
+  // Word and Teams split one bold phrase over several elements. Marked one by one they would read
+  // "**a****b**", which is not Markdown, so neighbours with the same emphasis share one mark.
+  function inlineAll(siblings, active) {
+    const nodes = siblings.filter((node) => node.nodeType === 1 || node.nodeType === 3); // not comments
+    let result = "";
+    for (let index = 0; index < nodes.length;) {
+      const marks = addedMarks(nodes[index], active);
+      let text = inline(nodes[index++], active);
+      while (marks && index < nodes.length && addedMarks(nodes[index], active) === marks) text += inline(nodes[index++], active);
+      if (marks.includes("bold")) text = wrap(text, "**");
+      if (marks.includes("italic")) text = wrap(text, "*");
+      if (marks.includes("strike")) text = wrap(text, "~~");
+      result += text;
+    }
+    return result;
+  }
+
+  // The text without the marks of the element itself, which inlineAll adds.
   // ponytail: symbols in ordinary text are not escaped; readable text matters more here than an exact round trip.
-  function inline(node, active = {}) {
+  function inline(node, active) {
     if (node.nodeType === 3) return node.textContent.replace(/[\s ]+/g, " ");
     const tag = tagOf(node);
     if (!tag || SKIPPED.has(tag) || /mso-list:\s*ignore|display:\s*none/.test(styleOf(node))) return "";
@@ -42,7 +69,7 @@
     }
     const own = emphasis(node, tag);
     const next = { bold: active.bold || own.bold, italic: active.italic || own.italic, strike: active.strike || own.strike };
-    let text = children(node).map((child) => inline(child, next)).join("");
+    let text = inlineAll(children(node), next);
     if (tag === "A") {
       const url = node.getAttribute("href") ?? "";
       const label = text.trim();
@@ -51,15 +78,12 @@
         text = label === url ? url : text.replace(label, () => `[${label.replace(/\n+/g, " ")}](${address})`);
       }
     }
-    if (own.bold && !active.bold) text = wrap(text, "**");
-    if (own.italic && !active.italic) text = wrap(text, "*");
-    if (own.strike && !active.strike) text = wrap(text, "~~");
     return text;
   }
 
   const tidy = (text) => text.replace(/ *\n */g, "\n").replace(/ {2,}/g, " ").trim();
   const heading = (node, level) => {
-    const text = tidy(inline(node, { bold: true })).replace(/\n+/g, " ");
+    const text = tidy(inlineAll([node], { bold: true })).replace(/\n+/g, " ");
     return text && "#".repeat(level) + " " + text;
   };
   const indent = (text, size) => text.replace(/\n(?=[^\n])/g, "\n" + " ".repeat(size));
@@ -73,15 +97,22 @@
     return code.trim() && `${fence}${language}\n${code}\n${fence}`;
   }
 
+  // Markdown has no negative list numbers, so those count as not given.
+  function listNumber(node, attribute) {
+    const value = Number.parseInt(node.getAttribute(attribute), 10);
+    return value >= 0 ? value : null;
+  }
+
   function list(node) {
     let width = 2; // of the marker above, which a nested list has to clear
-    let number = Number(node.getAttribute("start") ?? 1) || 1;
+    let number = listNumber(node, "start") ?? 1;
     const items = [];
     for (const child of children(node)) {
       const tag = tagOf(child);
       // Word and Google Docs put a nested list beside its item instead of inside it.
       if ((tag === "UL" || tag === "OL") && items.length) items.push(" ".repeat(width) + indent(list(child), width));
       else if (tag) {
+        number = listNumber(child, "value") ?? number;
         const marker = tagOf(node) === "OL" ? `${number++}. ` : "- ";
         const text = blocks(child).join("\n");
         if (text) {
@@ -144,7 +175,7 @@
     const level = Number(/mso-list:\s*l\d+\s+level(\d+)/.exec(styleOf(node))?.[1]);
     if (!level) return null;
     const number = /^\s*(\d+)[.)]/.exec(node.textContent)?.[1];
-    return { level, marker: number ? `${number}. ` : "- ", text: tidy(inline(node)) };
+    return { level, marker: number ? `${number}. ` : "- ", text: tidy(inlineAll([node], {})) };
   }
 
   // A sub-item has to clear the markers of the items above it, whose width depends on the number.
@@ -174,10 +205,11 @@
 
   function blocks(node, active = {}) {
     const result = [];
-    let text = "";
+    let pending = [];
     const flush = () => {
-      if (tidy(text)) result.push(tidy(text));
-      text = "";
+      const text = tidy(inlineAll(pending, active));
+      if (text) result.push(text);
+      pending = [];
     };
     for (const child of children(node)) {
       const tag = tagOf(child);
@@ -186,7 +218,7 @@
       if (BLOCKS.has(tag) || (tag && hasBlock(child))) {
         flush();
         result.push(...block(child, active));
-      } else text += inline(child, active);
+      } else pending.push(child);
     }
     flush();
     const joined = [];

@@ -147,3 +147,18 @@ test("table links preserve balanced parentheses and decode URL labels once", () 
   assert.equal(cell("[https://a.com/?a=1&amp;b=2](https://b.com)"),
     '<a href="https://b.com">https://a.com/?a=1&amp;b=2</a>');
 });
+
+test("emphasis split over neighbouring elements becomes one mark, and list numbers are kept", () => {
+  for (const [source, expected] of [
+    ['<p><span style="font-weight:700">重要</span><span style="font-weight:700">事項</span>です</p>', "**重要事項**です"],
+    ["<p><s>a</s><s>b</s></p>", "~~ab~~"],
+    ["<div><span><b>a</b><b><i>b</i></b></span></div>", "**a*b***"],
+    ["<p><b>a </b><b>b</b> <b>c</b></p>", "**a b** **c**"],
+    ["<p><b>a</b><code>x</code><b>b</b></p>", "**a**`x`**b**"],
+    ['<h2 style="font-style:italic">a</h2>', "## *a*"],
+    ['<p style="mso-list:l0 level1;font-weight:bold">a</p>', "- **a**"],
+    ['<ol start="0"><li>x</li><li>y</li></ol>', "0. x\n1. y"],
+    ['<ol><li>x</li><li value="5">y</li><li>z</li></ol>', "1. x\n5. y\n6. z"],
+    ['<ol start="-1"><li>x</li></ol>', "1. x"],
+  ]) assert.equal(markdown(source), expected, source);
+});
