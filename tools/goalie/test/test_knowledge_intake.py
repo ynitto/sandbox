@@ -13,6 +13,9 @@ import knowledge_intake as ki
 import knowledge_notes as kn
 
 
+NOW = dt.datetime(2026, 12, 25, 10, 30, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+
+
 def post(message_id, body="本文", thread="t1", **changes):
     data = {"message_id": message_id, "thread_id": thread, "posted_at": "2026-12-25T10:00:00+09:00",
             "author": "山田", "body": body, "url": "", "channel": "teams/開発/general",
@@ -40,7 +43,7 @@ class BridgeTests(unittest.TestCase):
         return {i["external_id"]: i for i in intake.scan(self.root)}
 
     def run_bridge(self, now=None):
-        return ki.run(self.hub, self.wiki, notices=[], now=now)
+        return ki.run(self.hub, self.wiki, notices=[], now=now or NOW)
 
     def test_does_nothing_without_knowledge_notes(self):
         self.assertFalse(any(self.run_bridge().values()))
@@ -118,6 +121,55 @@ class BridgeTests(unittest.TestCase):
         with redirect_stdout(out):
             self.assertEqual(ki.main(["--dir", str(self.hub), "run"]), 0)
         self.assertIn("基準 1", out.getvalue())
+
+    def test_backfill_older_than_watermark_is_not_new(self):
+        kn.write_batch(self.wiki, batch(post("m0")))
+        self.run_bridge()   # 基準。移行の時点は NOW
+        old = post("old", posted_at="2026-10-01T09:00:00+09:00")
+        late = post("late", posted_at="2026-12-24T23:00:00+09:00")   # GRACE の中で遅れて届いた
+        kn.write_batch(self.wiki, batch(old, late, observed="2026-12-25T11:00:00+09:00"))
+        counts = self.run_bridge(now=NOW + dt.timedelta(hours=1))
+        self.assertEqual((counts["過去分"], counts["新規"]), (1, 1))
+        self.assertEqual(set(self.items()), {"late"})
+        self.assertEqual(self.run_bridge(now=NOW + dt.timedelta(hours=2))["過去分"], 0)   # 二度数えない
+
+    def test_title_and_thread_rule_come_from_the_note(self):
+        kn.write_batch(self.wiki, batch(post("m0")))
+        self.run_bridge()
+        kn.write_batch(self.wiki, batch(post("m1", title="見積の件", thread_rule="subject")))
+        self.run_bridge()
+        item = self.items()["m1"]
+        self.assertEqual((item["title"], item["thread_rule"]), ("見積の件", "subject"))
+
+    def old_item(self, ident, body="本文", **fields):
+        base = {"thread_id": "t1", "channel": "teams/開発/general", "author": "山田",
+                "posted_at": "2026-12-25T10:00:00+09:00", "adapter": "teams_adapter/1"}
+        base.update(fields)
+        intake.write_item(self.root, "teams", source="teams", external_id=ident, title="開発/general · 2026-12-25 10:00 · 山田",
+                          body=body + "\n", fields=base)
+
+    def test_compare_counts_matches_and_differences(self):
+        kn.write_batch(self.wiki, batch(post("m0")))
+        self.run_bridge()
+        kn.write_batch(self.wiki, batch(post("same"), post("diff"), post("newonly"), observed="2026-12-25T10:40:00+09:00"))
+        self.run_bridge(now=NOW + dt.timedelta(minutes=20))
+        self.old_item("same")
+        self.old_item("diff", body="違う本文")
+        self.old_item("oldonly")
+        self.old_item("past", posted_at="2026-10-01T09:00:00+09:00")   # 移行前の過去分は比べない
+        result = ki.compare(self.hub)
+        self.assertEqual([result[k] for k in ("一致", "旧だけ", "新だけ", "違い")], [1, 1, 1, 1])
+        diff = next(row for row in result["例"] if row["kind"] == "違い")
+        self.assertEqual((diff["id"], diff["fields"]), ("teams:diff", ["body_hash"]))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(ki.main(["--dir", str(self.hub), "--wiki", str(self.wiki), "compare"]), 0)
+        self.assertIn("一致 1・旧だけ 1・新だけ 1・違い 1", out.getvalue())
+        self.assertNotIn("違う本文", out.getvalue())   # 本文は出さない
+
+    def test_compare_before_baseline_is_empty(self):
+        self.old_item("m1")
+        self.assertEqual(ki.compare(self.hub)["一致"], 0)
 
 
 if __name__ == "__main__":

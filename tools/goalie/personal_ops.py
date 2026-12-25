@@ -549,6 +549,20 @@ def doctor(args):
                 print(f"警告 Obsidian — {warning}")
 
         check("Obsidian agent", "Vault の権限を確認し wizard を再実行", check_obsidian)
+    import knowledge_intake
+    try:
+        knowledge_wiki = knowledge_intake.wiki_of(hub, None)
+    except ValueError:
+        knowledge_wiki = None   # goalie.json の不備は別の診断で扱う
+    if knowledge_wiki is not None and (knowledge_wiki / knowledge_intake.kn.STATE_DIR).is_dir():
+        def knowledge_compare():
+            result = knowledge_intake.compare(hub)
+            if result["旧だけ"] or result["新だけ"] or result["違い"]:
+                raise ValueError("旧アダプタと外部アダプタの結果が揃っていません: "
+                                 + knowledge_intake.compare_lines(result)[0])
+
+        check("新しい取り込みの比較", "goalie のフォルダで python knowledge_intake.py --dir <ハブ> compare を実行して違いの例を見て、"
+              "外部アダプタの --src と --scope が旧アダプタと同じ入力を指しているか確かめてください", knowledge_compare)
     settings = {}
 
     def read_settings():

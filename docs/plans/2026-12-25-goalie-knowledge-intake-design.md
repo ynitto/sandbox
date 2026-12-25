@@ -2,7 +2,7 @@
 
 - 図: [整理後の Obsidian 配線図](2026-12-25-goalie-knowledge-intake/obsidian-wiring-target.png)（生成は同じフォルダの `obsidian-wiring-target-diagram.py`。現状の図は `docs/guides/personal-agent/obsidian-wiring.png`）
 - 相談: もふお・くもじろう（Slack #agent-talk、2026-12-25）。二人とも「ソースごとの外部アダプタ＋共通の書き込み・検査、goalie は読むだけ」で大枠がまとまったと書いた。
-- 状態: 段階 1（下の移行の順番の 2）を実装した。`tools/knowledge-notes/`（書き込み・検査・稼働の記録と 3 つの参照アダプタ）と、goalie がノートと稼働の記録を読む橋渡し `tools/goalie/knowledge_intake.py`。手引きは [取得スクリプトの作り方](../guides/knowledge-notes.md)。
+- 状態: 段階 1（下の移行の順番の 2）と比較（3）を実装した。比較の結果が実機で揃うのを待って 4 に進む。段階 1 は `tools/knowledge-notes/`（書き込み・検査・稼働の記録と 3 つの参照アダプタ）と、goalie がノートと稼働の記録を読む橋渡し `tools/goalie/knowledge_intake.py`。手引きは [取得スクリプトの作り方](../guides/knowledge-notes.md)。
 
 ## 背景
 
@@ -146,7 +146,7 @@
 
 1. この設計で形を決める（この PR）。
 2. `tools/knowledge-notes/`（書き込み・検査・稼働の記録）と、参照アダプタを作る。段階 1 では、goalie はノートの変わった投稿を今の情報インテークの項目にする橋渡し（knowledge_intake）で読み、フィード・印付けは変えない（実装済み）。
-3. 新しい流れは隔離した置き場に書き、比較モード（compare）で新旧を並べる。旧 intake_archive と新しい書き込み部品が同じノートを書かないようにする。本文は写さず、出来事の ID・既読と承認の状態・提案・削除の判断が揃うかを比べる。移行の時点（ウォーターマーク）は保存し、過去分・未完了分・移行後の新着を分ける（くもじろう P1）。
+3. （実装済み: `knowledge_intake compare` と診断の「新しい取り込みの比較」、移行の時点）新しい流れは隔離した置き場に書き、比較モード（compare）で新旧を並べる。旧 intake_archive と新しい書き込み部品が同じノートを書かないようにする。本文は写さず、出来事の ID・既読と承認の状態・提案・削除の判断が揃うかを比べる。移行の時点（ウォーターマーク）は保存し、過去分・未完了分・移行後の新着を分ける（くもじろう P1）。
 4. Teams の古い流れ（goalie のアダプタ・inbox への写し・Wiki への写し・inbox の片付け）を消し、新しい置き場を正式にする。
 5. メールと会議も同じ順で移す。
 6. 今溜まっているまとめに索引を付ける。必要な分だけ月ごとに畳む。
