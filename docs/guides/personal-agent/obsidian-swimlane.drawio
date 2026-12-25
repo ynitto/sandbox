@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-24T12:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-26T08:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-swimlane" name="Obsidian 周りの時系列">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3490" pageHeight="12924" math="0" shadow="0">
       <root>
@@ -13,7 +13,7 @@
         <mxCell id="band0" value="（1）提案の判定 — ideas で承認 → vault 段が取り込む → 採否台帳 → cycle 段が登録 → vault 段がノートへ写す" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="260" width="3470" height="1058" as="geometry" />
         </mxCell>
-        <mxCell id="band1" value="（2）依頼・相談（通常レーン） — 受け箱に登録 → Copilot 定期実行が取得 → 別セッション作業 → job finish → goalie が返信を追記" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
+        <mxCell id="band1" value="（2）依頼・相談（通常レーン） — 受け箱に登録 → Copilot 定期実行が取得 → 別セッション作業（1 手ずつ） → job report → goalie が返信を追記" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="1336" width="3470" height="1328" as="geometry" />
         </mxCell>
         <mxCell id="band2" value="（3）高速レーン — スレッドの短い相談だけ Kiro CLI へ。条件を満たさない・Kiro が使えないときは通常レーン（2）へ戻る" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
@@ -343,7 +343,7 @@
         <mxCell id="b26" value="&lt;b&gt;github copilot&lt;/b&gt;&lt;br&gt;別セッションで作業&lt;br&gt;（ハブ／各フォルダ）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-C">
           <mxGeometry x="60" y="1893" width="260" height="162" as="geometry" />
         </mxCell>
-        <mxCell id="b27" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;report（目印で種類を決め&lt;br&gt;報告を記録・受領）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
+        <mxCell id="b27" value="&lt;b&gt;goalie job&lt;/b&gt;&lt;br&gt;step・report（検索を実行し&lt;br&gt;目印で受領・完了を記録）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="1983" width="290" height="162" as="geometry" />
         </mxCell>
         <mxCell id="b28" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;results/ に報告" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">
@@ -976,7 +976,7 @@
             <mxPoint x="2065" y="1889" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="e20" value="呼ぶ: job report で報告&lt;br&gt;（出力にある目印のまま）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b27" source="b26">
+        <mxCell id="e20" value="呼ぶ: job step・report で&lt;br&gt;1 手ずつ報告（出力のまま）" style="edgeStyle=none;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;entryX=1;entryY=0.2222;entryDx=0;entryDy=0;exitX=0;exitY=0.7778;exitDx=0;exitDy=0;" edge="1" parent="1" target="b27" source="b26">
           <mxGeometry relative="1" as="geometry">
             <mxPoint x="2430" y="2159" as="sourcePoint" />
             <mxPoint x="1575" y="2159" as="targetPoint" />

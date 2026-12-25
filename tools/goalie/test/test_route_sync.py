@@ -34,7 +34,8 @@ class RouteSyncTest(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
 
     def config(self, **values):
-        data = {"auto_routing": {"roots": [str(self.root)], "mode": "result", "statemachines": str(self.store)}, **values}
+        data = {"auto_routing": {"roots": [str(self.root)], "mode": "result", "statemachines": str(self.store)},
+                "hub_steps": False, **values}
         self.write(self.targets, json.dumps(data))
 
     def machine(self, name="monthly-report", text=None, *, store=None):

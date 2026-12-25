@@ -209,6 +209,11 @@ class CliTest(unittest.TestCase):
         self.work = Path(self.tmp.name).resolve()
         self.box = job.box_of(self.work)
 
+    def one_message(self) -> None:
+        """ハブ自身の作業を従来の 1 通で渡す（1 手ずつの形は test_workspace_hooks で見る）。"""
+        self.box.mkdir(parents=True, exist_ok=True)
+        (self.box / job.TARGETS).write_text(json.dumps({"targets": {}, "hub_steps": False}), encoding="utf-8")
+
     def run_cli(self, *argv: str) -> "tuple[int, str, str]":
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -226,6 +231,7 @@ class CliTest(unittest.TestCase):
         self.assertRegex(out, r"--until \d+(?:\.\d+)? --chunk 0\.1(?:\s|$)")
 
     def test_run_end_to_end_with_scheduler_and_separate_worker(self):
+        self.one_message()
         seen = []
 
         def app_cli(*argv: str) -> str:
@@ -330,6 +336,7 @@ class CliTest(unittest.TestCase):
                 self.assertEqual(list((self.box / "results").iterdir()), [])
 
     def test_job_prompts_include_artifact_declaration(self):
+        self.one_message()
         job_id = job.submit(self.box, "x")
         self.assertEqual(job.claim_next(self.box), job_id)
         direct = job.job_text(self.box, job_id, "<CMD>", 0, 0, "python")
@@ -339,6 +346,7 @@ class CliTest(unittest.TestCase):
             self.assertIn("1 行目: OK か FAILED", prompt)
 
     def test_statemachine_guidance_is_only_given_to_execution_sessions(self):
+        self.one_message()
         for target in ("", str(self.work), job.AUTO):
             with self.subTest(target=target):
                 job_id = job.submit(self.box, "定型業務の依頼", to=target)

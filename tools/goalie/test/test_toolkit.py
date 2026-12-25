@@ -111,6 +111,7 @@ class PromptTest(Home):
         self.skill("drawio", "playwright-cli")
         data = json.loads((self.box / job.TARGETS).read_text(encoding="utf-8"))
         data["targets"]["app"]["steps"] = False   # 1 手ずつ渡す形では 2 手目に載せる（下のテスト）
+        data["hub_steps"] = False   # ハブ自身の作業も同じ
         (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
         for to in (None, self.dest):
             with self.subTest(to=to):

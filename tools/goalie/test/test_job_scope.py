@@ -26,6 +26,9 @@ class JobScopeTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
         self.box = job.box_of(self.work)
+        # ハブ自身の作業は 1 通で渡す形（トークンの扱いを見るテスト。1 手ずつは test_workspace_hooks）
+        self.box.mkdir(parents=True, exist_ok=True)
+        (self.box / job.TARGETS).write_text(json.dumps({"targets": {}, "hub_steps": False}), encoding="utf-8")
 
     def cli(self, command, *args, goalie=False, code=0):
         prefix = [str(Path(job.__file__).with_name("goalie.py")), "job"] if goalie else [job.__file__]
