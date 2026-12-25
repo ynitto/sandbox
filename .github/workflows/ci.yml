@@ -254,10 +254,6 @@ jobs:
             suites: tools/change-watch/agents/redmine-ticket-agent/test
           - package: gitlab-idd
             suites: .github/skills/gitlab-idd/tests
-          # goalie の目標管理と受け箱を Windows でも検証する。合成 E2E（test_personal_ops の e2e）もここで走り、
-          # ジャンクション・大文字小文字を区別しないパス・コンソールのコードページは Windows でだけ確かめる。
-          - package: goalie
-            suites: tools/goalie/test
           # hookpack の作法フックを Windows でも検証する（パスの正規化と、goalie と同じキー）。
           - package: hookpack
             suites: tools/hookpack/test
@@ -276,9 +272,75 @@ jobs:
         run: python -m pip install pyyaml
       - name: unittest
         run: python -m unittest discover -s ${{ matrix.suites }}
+
+  # goalie の Windows 単体テストは、合成 E2E 拡充後に 20 分のジョブ上限で打ち切られる。
+  # Linux でも同じスイートが約 15.5 分かかるうえ、Windows はファイル同期（os.fsync）が遅く、
+  # 1 ジョブに全部載せると今後も上限に当たる。ファイル単位で 5 分割すると、重い
+  # test_setup_wizard / test_personal_ops が同じジョブに固まり、件数の多い shard でも
+  # 所要時間は予測できない（v1 の shard 1 は約 21 分）。そこで discover した全テストを
+  # テスト ID の順に平坦化し、順番にラウンドロビンで 5 ジョブへ振り分ける。同じファイルの
+  # 重いテストも各ジョブへ均等に散り、将来追加されるテストも ID の位置でどれか 1 ジョブに
+  # 入る。列挙や接頭辞に頼らないので、漏れも重複もない。
+  goalie-windows:
+    name: python (goalie-${{ matrix.shard }}, windows)
+    runs-on: windows-latest
+    # テスト単位の分割後は各ジョブ数分の見込み。shard 1 で続けて回す合成 E2E（上限 10 分）と
+    # Windows の遅さの余裕を見て 20 分にする。
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: 依存（YAML の設定の読み込み）
+        run: python -m pip install pyyaml
+      # 分割すると、先行テストが stdout を UTF-8 に付け替えていた副作用が消え、Windows 既定の
+      # cp1252 で日本語を print したテストが UnicodeEncodeError になる（v1 の shard 3/4）。
+      # 単体テストの stdout/stderr だけ UTF-8 にする（PYTHONUTF8=1）。合成 E2E には付けない——
+      # 利用者と同じ、PYTHONIOENCODING なしの Windows 既定環境で出力も確かめるため。
+      - name: unittest
+        shell: python
+        env:
+          GOALIE_SHARD: ${{ matrix.shard }}
+          PYTHONUTF8: "1"
+        run: |
+          import os
+          import sys
+          import unittest
+
+          SHARDS = 5
+          shard = int(os.environ["GOALIE_SHARD"])
+          root = os.path.join("tools", "goalie", "test")
+
+          def flatten(suite):
+              for item in suite:
+                  if isinstance(item, unittest.TestSuite):
+                      yield from flatten(item)
+                  else:
+                      yield item
+
+          loader = unittest.TestLoader()
+          discovered = list(flatten(loader.discover(root, pattern="test*.py")))
+          # テスト ID で並べてからラウンドロビンする。discover の走査順に依存せず、
+          # 全ジョブが同じ並びに同じ振り分けになる。
+          discovered.sort(key=lambda t: t.id())
+          selected = [t for i, t in enumerate(discovered) if i % SHARDS == shard - 1]
+          print("goalie windows shard %s: %s / %s tests" % (shard, len(selected), len(discovered)))
+          if not selected:
+              print("goalie shard %s にテストが 1 件も無い" % shard, file=sys.stderr)
+              sys.exit(1)
+          suite = unittest.TestSuite(selected)
+          result = unittest.TextTestRunner(verbosity=1).run(suite)
+          print("goalie windows shard %s: ran %s tests" % (shard, result.testsRun))
+          sys.exit(0 if result.wasSuccessful() else 1)
+      # ジャンクション・大文字小文字を区別しないパス・コンソールのコードページは Windows でだけ確かめる。
       # 利用者と同じ呼び方で合成 E2E を動かす（PYTHONIOENCODING を付けない Windows の既定の環境で、出力も確かめる）。
       - name: goalie の合成 E2E（利用者と同じ呼び方）
-        if: matrix.package == 'goalie'
+        if: matrix.shard == 1
         timeout-minutes: 10
         run: python tools/goalie/goalie.py e2e
 
