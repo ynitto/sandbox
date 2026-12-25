@@ -387,6 +387,27 @@ def result_export_lock(path: Path, *, blocking: bool = False):
         yield
 
 
+STEP_LOCK_WAIT = 60   # 1 手ずつの依頼の排他を待つ秒数。超えたら「処理中」で止め、送り直しに任せる
+
+
+@contextmanager
+def step_job_lock(box: Path, job_id: str, wait: "float | None" = None):
+    """1 手ずつの依頼の排他（手の報告と、取消・終了の記録をそろえる）。wait 秒で取れなければ TimeoutError。"""
+    path = box / "steps" / f"{job_id}.lock"
+    deadline = time.monotonic() + (STEP_LOCK_WAIT if wait is None else wait)
+    stack = ExitStack()
+    while True:
+        try:
+            stack.enter_context(result_export_lock(path))
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"{job_id} の前の処理が続いています") from None
+            time.sleep(0.2)
+    with stack:
+        yield
+
+
 def write_export_json(path: Path, data: dict, *, create: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -820,18 +841,35 @@ def expire_dispatched(box: Path, now: float, stale: float) -> None:
                 continue
         except FileNotFoundError:
             continue
-        meta = job_meta(box, "dispatched", path.stem)
-        record = "" if meta.get("hub_worker") else discipline_record(box, path.stem, meta)
-        steps = load_steps(box, path.stem)
-        if steps:
-            total = len(STEP_NAMES) - (1 if steps.get("version", 1) >= 2 else 0)
-            record = (f"1 手ずつ渡す依頼で、{min(steps['at'], total + 1) - 1}/{total} 手目まで終えていました。"
-                      "セッションが残っていれば、続きを頼むと同じ step から再開できます。" + (f"\n\n{record}" if record else ""))
-        _write_result(box, path.stem, "failed",
-               f"振り先のセッションから終わりの知らせが来ないまま {int(stale // 60)} 分たちました。"
-               "セッションの様子と、MR・issue を確かめてください。" + (f"\n\n{record}" if record else ""),
-               state="dispatched")
-        clear_job_mark(box, path.stem, meta)
+        if not steps_path(box, path.stem).exists():
+            _expire_one(box, path, now, stale)
+            continue
+        # 1 手ずつの依頼（記録が壊れていても）は、手の報告と同じ排他の中で、結果の確定と印の解除まで行う。
+        try:
+            with step_job_lock(box, path.stem, wait=0):
+                _expire_one(box, path, now, stale)
+        except TimeoutError:
+            continue   # 手の報告を処理中。次の回に見る
+
+
+def _expire_one(box: Path, path: Path, now: float, stale: float) -> None:
+    try:   # ロックを取った後に読み直す（その間に報告が来て、終わったり時計が進んだりしている）
+        if now - path.stat().st_mtime < stale:
+            return
+    except FileNotFoundError:
+        return
+    meta = job_meta(box, "dispatched", path.stem)
+    record = "" if meta.get("hub_worker") else discipline_record(box, path.stem, meta)
+    steps = load_steps(box, path.stem)
+    if steps:
+        total = len(STEP_NAMES) - (1 if steps.get("version", 1) >= 2 else 0)
+        record = (f"1 手ずつ渡す依頼で、{min(steps['at'], total + 1) - 1}/{total} 手目まで終えていました。"
+                  "セッションが残っていれば、続きを頼むと同じ step から再開できます。" + (f"\n\n{record}" if record else ""))
+    _write_result(box, path.stem, "failed",
+           f"振り先のセッションから終わりの知らせが来ないまま {int(stale // 60)} 分たちました。"
+           "セッションの様子と、MR・issue を確かめてください。" + (f"\n\n{record}" if record else ""),
+           state="dispatched")
+    clear_job_mark(box, path.stem, meta)
 
 
 def claim_next(box: Path, stale_sec: float = JOB_STALE, wall=time.time, dispatch_stale: float = DISPATCH_STALE,
@@ -993,7 +1031,14 @@ def finish(box: Path, job_id: str, status: str, report: str, state: str = "runni
     if steps:
         raise ValueError(f"{job_id} は 1 手ずつ渡す依頼です。いまは {steps['at']}/{len(STEP_NAMES)} 手目です。"
                          f"step --id {job_id} --at {steps['at']} を実行して続けます（やめるときは --status failed）")
-    return _write_result(box, job_id, status, report, state, artifacts=artifacts)
+    if from_steps or not steps_path(box, job_id).exists():
+        return _write_result(box, job_id, status, report, state, artifacts=artifacts)
+    # 1 手ずつの依頼の取消・終了は、手の報告と同じ排他の中で書く（記録の報告と並んでも、先に確定した方だけが効く）。
+    try:
+        with step_job_lock(box, job_id):
+            return _write_result(box, job_id, status, report, state, artifacts=artifacts)
+    except TimeoutError as error:
+        raise FinishLockError(f"{error}。少し待ってからやり直します") from None
 
 
 def _write_result(box: Path, job_id: str, status: str | None, report: str, state: str = "running",
@@ -3263,23 +3308,30 @@ def _stop_for_person(box: Path, job_id: str, reason: str, detail: str) -> int:
 
 
 def flag_job(box: Path, job_id: str, reason: str, detail: str) -> bool:
-    """確認が必要な依頼として記録し、Obsidian があればフィードに通知を出す。新しく知らせたら True。"""
+    """確認が必要な依頼として記録し、Obsidian があればフィードに通知を出す。新しく知らせたら True。
+
+    記録と通知の予約は別に持つ。予約が一時的に失敗したら、次に止まったときに同じ通知 ID で予約し直す
+    （ID が同じなので二重には出ない）。同じ依頼・同じ理由で予約済みなら何もしない。
+    """
     path = box / ATTENTION_DIR / f"{job_id}.json"
     try:
-        if read_export_json(path).get("reason") == reason:
-            return False
+        current = read_export_json(path)
     except (OSError, ValueError):
-        pass
+        current = {}
+    obsidian = layout.place(box.parent, "obsidian.json").is_file()
+    if current.get("reason") == reason and (current.get("notified") or not obsidian):
+        return False
     ident = "job-attention-" + hashlib.sha256(f"{norm(box)}\n{job_id}\n{reason}".encode()).hexdigest()
+    record = current if current.get("reason") == reason else {
+        "job_id": job_id, "reason": reason, "detail": detail, "detected_at": _now_iso(), "notification_id": ident}
+    if obsidian:
+        import obsidian_frontend
+        record["notified"] = bool(obsidian_frontend.feed_link(
+            box.parent, ident, "通知", f"依頼 {job_id} は確認が必要です: {detail}", str(steps_path(box, job_id))))
     try:
-        write_export_json(path, {"job_id": job_id, "reason": reason, "detail": detail,
-                                 "detected_at": _now_iso(), "notification_id": ident})
+        write_export_json(path, record)
     except OSError as error:
         print(f"確認が必要な依頼を記録できません: {error}", file=sys.stderr)
-    if layout.place(box.parent, "obsidian.json").is_file():
-        import obsidian_frontend
-        obsidian_frontend.feed_link(box.parent, ident, "通知",
-                                    f"依頼 {job_id} は確認が必要です: {detail}", str(steps_path(box, job_id)))
     return True
 
 
@@ -3374,10 +3426,17 @@ def _report_step(args: argparse.Namespace, work_dir: Path, box: Path, record: di
     token_arg = f" --token {args.token}" if args.token else ""
     with ExitStack() as stack:
         try:
-            stack.enter_context(result_export_lock(box / STEPS_DIR / f"{job_id}.lock"))
-        except OSError:
-            print("前の実行が続いています。前のコマンドの出力を、終了するまで読み直します。")
+            stack.enter_context(step_job_lock(box, job_id))
+        except TimeoutError:
+            print("前の処理が続いています（処理中）。少し待ってから、同じコマンドを実行します。")
             return EXIT_OK
+        # 壊れた記録を調べて人に知らせる前に、スコープ付きの依頼はトークンを確かめる（権限の無い報告で知らせを出さない）。
+        where = next((name for name in ("dispatched", "running", "done") if (box / name / f"{job_id}.md").exists()), None)
+        meta = job_meta(box, where, job_id) if where else {}
+        error = scope_error(meta, job_id, "finish", args.token) if "scope" in meta else ""
+        if error:
+            print(error, file=sys.stderr)
+            return EXIT_USAGE
         try:
             data = load_steps(box, job_id, strict=True)
         except ValueError as error:
