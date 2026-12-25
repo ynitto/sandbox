@@ -1295,12 +1295,12 @@ class SetupWizardTests(unittest.TestCase):
         # 生成した agent-batch の goalie batch で、取り込み・原文の保管・印付けがそのまま動く（情報インテークのルートは Vault の inbox）。
         post = vault / "inbox/teams/general/1.md"
         post.parent.mkdir(parents=True, exist_ok=True)
-        post.write_text("---\nsource: teams\nexternal_id: m1\nposted_at: 2026-12-01T09:00:00Z\n---\n本文\n",
+        post.write_text("---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-12-01T00:00:00Z\nsource: teams\nexternal_id: m1\nposted_at: 2026-12-01T09:00:00Z\n---\n本文\n",
                         encoding="utf-8")
         # メールの原文も、チャンネルを挙げれば写す。
         letter = vault / "inbox/手置き/1.md"
         letter.parent.mkdir(parents=True, exist_ok=True)
-        letter.write_text("---\nsource: mail\nexternal_id: e1\nchannel: mail/inbox\n"
+        letter.write_text("---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-12-01T00:00:00Z\nsource: mail\nexternal_id: e1\nchannel: mail/inbox\n"
                           "posted_at: 2026-12-01T10:00:00Z\n---\nメール本文\n", encoding="utf-8")
         (mail / "a.txt").write_text("差出人：\ttest <test@example.com>\n送信日時：\t2026年12月18日金曜日　10:54\n"
                                    "宛先：\ttest.user\n件名：\tテスト\n\n本文です。\n", encoding="utf-8")
@@ -1345,20 +1345,11 @@ class SetupWizardTests(unittest.TestCase):
         vault = self.root / "Vault"
         vault.mkdir()
         config = self.hub / setup_wizard.GOALIE_CONFIG
-        self.invoke("--yes", "--obsidian-vault", str(vault), "--archive-shared", "teams:*")
-        written = json.loads(config.read_text(encoding="utf-8"))
-        self.assertIs(written["intake"].pop("archive_shared_confirmed"), True)   # 明示して選んだ印
-        config.write_text(json.dumps(written), encoding="utf-8")   # 印の無い teams:* = 以前のウィザードが作った設定
-        state = json.loads(self.state.read_text(encoding="utf-8"))
-        state["generated"][str(config)] = setup_wizard.content_digest(config.read_text(encoding="utf-8"))
-        state["settings"].pop("archive_shared", None)
-        self.state.write_text(json.dumps(state), encoding="utf-8")
-        self.assertEqual(setup_wizard.intake_archive.archive_shared(self.hub), ())   # 再実行前でも共有しない
         output = self.invoke("--yes", "--obsidian-vault", str(vault))
         self.assertIn("すべてのチャンネル の原文", output)
         intake = json.loads(config.read_text(encoding="utf-8"))["intake"]
         self.assertEqual(intake["allow"], ["*"])   # 選ばなければすべて
-        self.assertEqual(intake["archive_shared"], [])   # 以前の既定 teams:* は共有なしに置き換える
+        self.assertEqual(intake["archive_shared"], [])
         self.assertNotIn("me", intake)
         self.assertNotIn("raw_cleanup", json.loads(config.read_text(encoding="utf-8")))   # 生データが無ければ使わない
 
@@ -1499,16 +1490,6 @@ class SetupWizardTests(unittest.TestCase):
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
         self.assertEqual(settings["obsidian"], str(self.vault))
 
-
-    def test_former_compare_feed_becomes_on(self):
-        self.invoke("--feed", "off")
-        state = json.loads(self.state.read_text(encoding="utf-8"))
-        state["settings"]["feed"] = "compare"
-        self.state.write_text(json.dumps(state), encoding="utf-8")
-        output = self.invoke()
-        self.assertIn("出来事のフィードを使います", output)
-        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "on")
-        self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True, "harvest": False}))
 
     def test_hub_becomes_a_workspace_by_default_and_keeps_its_policy(self):
         self.hub.mkdir()

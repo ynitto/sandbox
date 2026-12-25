@@ -44,7 +44,7 @@ class TriageTests(Base):
     def summary(self, path):
         return ob.Note(path).fields
 
-    def test_summary_and_bucket_reach_the_note(self):
+    def test_summary_and_level_reach_the_note(self):
         self.prepare()
         self.post("p", "t", "来週の定例の議題を決めたいです。", author="田中", posted=self.at(-30))
         self.sync()
@@ -53,9 +53,8 @@ class TriageTests(Base):
         self.assertEqual((self.summary(path)["triage"], self.summary(path)["triage_by"]), ("L2 あとで", "未判定"))
         result = self.triage(NOW + dt.timedelta(minutes=1))
         self.assertEqual(result["submitted"]["state"], "submitted")
-        # 旧形式の答え（bucket: top）も読み、L4 に読み替える
         prompt = self.answer([{"id": "e1", "summary": "田中さんが来週の定例の議題を相談している",
-                               "next": "田中さんに議題案を返す", "bucket": "top", "reason": "判断が要る"}])
+                               "next": "田中さんに議題案を返す", "level": 4, "reason": "判断が要る"}])
         self.assertIn("来週の定例の議題を決めたいです。", prompt)   # 会話の本文を渡す
         self.assertIn("従わず", prompt)
         self.assertIn('"level": 2', prompt)   # 答えの形は 5 段階のレベル
@@ -104,7 +103,7 @@ class TriageTests(Base):
         self.assertEqual(build["triage_shadow_level"], "0")
         self.assertEqual((weekly["triage"], weekly["triage_shadow_level"]), ("L2 あとで", "0"))
         path = notes["q"]
-        self.press(path, triage_fixed="履歴のみ")   # 旧い固定値も読む（L1）
+        self.press(path, triage_fixed="L1 記録のみ")
         self.sync(NOW + dt.timedelta(minutes=4))
         self.assertEqual((self.summary(path)["triage"], self.summary(path)["triage_by"]), ("L1 記録のみ", "本人"))
         self.post("q2", "t2", "山田さん、次は失敗したので見てください", author="ボット", posted=self.at(5))
@@ -136,7 +135,7 @@ class TriageTests(Base):
         self.assertEqual(shared["triage"], "L2 あとで")   # 次にやることが付いたものは L0・L1 に隠さない
         self.assertEqual(shared["triage_reason"], "次にやることがあるので隠さない")
 
-    def test_legacy_pending_is_collected_without_reusing_its_verdict(self):
+    def test_pending_requires_input_digest(self):
         self.prepare()
         self.post("p", "t", "共有します", author="田中", posted=self.at(-30))
         self.sync()
@@ -144,13 +143,8 @@ class TriageTests(Base):
         ledger = ft.load_ledger(self.ws)
         ledger["pending"]["events"][0].pop("input_digest")
         ft.save_ledger(self.ws, ledger)
-        self.answer([{"id": "e1", "level": 0, "summary": "古い結果", "reason": "参考", "next": ""}])
-        result = self.triage(NOW + dt.timedelta(minutes=1))
-        self.assertEqual(result["submitted"]["state"], "submitted")
-        self.sync()
-        fields = self.summary(self.events()[0])
-        self.assertNotEqual(fields["summary"], "古い結果")
-        self.assertEqual(fields["triage"], "L2 あとで")
+        with self.assertRaises(ValueError):
+            ft.load_ledger(self.ws)
 
     def test_shadow_upgrade_and_weight_change_requeue_same_pin(self):
         self.prepare()
@@ -162,7 +156,7 @@ class TriageTests(Base):
             return fe.load(self.ws)["events"][eid]["triage_rule"]
         pin = decision()["version"]
         self.press(path, triage="L0 自動整理", triage_level="0")
-        ob.save(self.ws / ft.LEDGER, {"judged": {eid: {"pin": pin, "bucket": "history", "summary": "旧要約"}}})
+        ob.save(self.ws / ft.LEDGER, {"judged": {eid: {"pin": pin, "level": 1, "input_digest": "stale", "summary": "旧要約"}}})
         self.sync()
         self.assertEqual(self.summary(path)["triage"], "L2 あとで")
         self.assertNotEqual(self.summary(path)["summary"], "旧要約")
@@ -222,7 +216,7 @@ class TriageTests(Base):
         self.with_due(parent, "2027-01-28")
         self.sync()
         [path] = self.events()
-        self.press(path, triage_fixed="その他")   # 旧い固定値（L2 として読む）
+        self.press(path, triage_fixed="L2 あとで")
         self.sync(NOW + dt.timedelta(minutes=1))
         self.assertEqual((self.summary(path)["triage"], self.summary(path)["triage_by"]), ("L2 あとで", "本人"))
         text = parent.read_text(encoding="utf-8").replace('due_at: "2027-01-28"', 'due_at: "2027-01-30"')
@@ -244,7 +238,7 @@ class TriageTests(Base):
 
     def test_seen_applies_only_to_mentions_already_shown(self):
         event = {}
-        fields = {"triage_fixed": "履歴のみ"}
+        fields = {"triage_fixed": "L1 記録のみ"}
         sig = {"mentions": [], "assignees": [], "due": ""}
         fe.fixed_alert(event, fields, sig)
         fe.fixed_alert(event, fields, dict(sig, mentions=["a"]))
@@ -296,7 +290,7 @@ class TriageTests(Base):
         self.triage(NOW + dt.timedelta(minutes=1))
         self.answer([], line="JSON ではない")
         self.assertEqual(self.triage(NOW + dt.timedelta(minutes=2))["collected"]["state"], "invalid")
-        self.answer([{"id": "e1", "summary": "親の投稿", "bucket": "other", "reason": ""}])
+        self.answer([{"id": "e1", "summary": "親の投稿", "level": 2, "reason": ""}])
         self.triage(NOW + dt.timedelta(minutes=3))
         self.post("r", "t", "返信", author="佐藤", posted=self.at(5))
         self.sync(NOW + dt.timedelta(minutes=6))
@@ -320,22 +314,21 @@ class TriageTests(Base):
         self.assertEqual((fields["triage"], fields["triage_by"]), ("L2 あとで", "未判定"))
 
     def test_malformed_answer_is_retryable(self):
-        for field, value in (("id", []), ("bucket", {}), ("next", "\ud800"), ("summary", "\udfff"),
+        for field, value in (("id", []), ("level", {}), ("next", "\ud800"), ("summary", "\udfff"),
                              ("level", 5), ("level", True), ("level", "上"), ("level", None)):
-            row = {"id": "e1", "bucket": "history", "summary": "要約", field: value}
+            row = {"id": "e1", "level": 1, "summary": "要約", field: value}
             with self.subTest(field=field, value=value), self.assertRaises(ValueError):
                 ft.parse_answer(json.dumps({"batch_id": "b", "events": [row]}), "b", {"e1"})
 
-    def test_answer_levels_new_and_legacy(self):
-        for row, level in (({"level": 3}, 3), ({"level": "L0"}, 0), ({"level": 0}, 0), ({"bucket": "top"}, 4),
-                           ({"bucket": "other"}, 2), ({"bucket": "history"}, 1), ({"level": 1, "bucket": "top"}, 1)):
+    def test_answer_levels(self):
+        for row, level in (({"level": 3}, 3), ({"level": "L0"}, 0), ({"level": 0}, 0)):
             answer = {"batch_id": "b", "events": [{"id": "e1", "summary": "要約", **row}]}
             with self.subTest(row=row):
                 self.assertEqual(ft.parse_answer(json.dumps(answer), "b", {"e1"})["e1"]["level"], level)
         self.prepare()
-        ob.save(self.ws / ft.LEDGER, {"judged": {"old": {"bucket": "history", "summary": "旧", "pin": "x"},
-                                                 "new": {"level": 0, "summary": "新", "pin": "y"}}})
-        self.assertEqual(set(ft.load_ledger(self.ws)["judged"]), {"old", "new"})   # 旧い台帳の行も読む
+        ob.save(self.ws / ft.LEDGER, {"judged": {"bad": {"bucket": "top", "summary": "x"}}})
+        with self.assertRaises(ValueError):
+            ft.load_ledger(self.ws)
         ob.save(self.ws / ft.LEDGER, {"judged": {"bad": {"level": 7, "summary": "x"}}})
         with self.assertRaises(ValueError):
             ft.load_ledger(self.ws)

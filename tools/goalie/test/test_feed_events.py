@@ -47,7 +47,7 @@ class FeedTests(unittest.TestCase):
         path = self.inbox / "teams/general" / f"{name}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         extra = (f'author: "{author}"\n' if author else "") + (f'posted_at: "{posted}"\n' if posted else "")
-        path.write_text(f'---\nsource: "teams"\nexternal_id: "{name}"\nthread_id: "{thread}"\ntitle: "{name}"\n'
+        path.write_text(f'---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-12-01T00:00:00Z\nsource: "teams"\nexternal_id: "{name}"\nthread_id: "{thread}"\ntitle: "{name}"\n'
                         f'status: "open"\nupdated_at: "{updated}"\n{extra}---\n{body}\n', encoding="utf-8")
         return path
 
@@ -181,6 +181,7 @@ class FeedTests(unittest.TestCase):
         self.post("r1", "t", "返信", posted=self.at(-20))
         self.sync()
         path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "removed"')
+                        .replace("operation: upsert", "operation: delete")
                         .replace("取り下げる内容", ""), encoding="utf-8")
         self.sync(NOW + dt.timedelta(minutes=1))
         text = self.events()[0].read_text(encoding="utf-8")

@@ -66,7 +66,7 @@ PANEL = """> [!info] 出来事
 
 `INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す ・ レベル `VIEW[{triage}]`（`VIEW[{triage_by}]`）・ `VIEW[{triage_reason}]`
 
-レベルを固定 `INPUT[inlineSelect(option(固定しない), option(L4 要判断), option(L3 要確認), option(L2 あとで), option(L1 記録のみ), option(L0 自動整理), option(上), option(その他), option(履歴のみ)):triage_fixed]`
+レベルを固定 `INPUT[inlineSelect(option(固定しない), option(L4 要判断), option(L3 要確認), option(L2 あとで), option(L1 記録のみ), option(L0 自動整理)):triage_fixed]`
 
 ```meta-bind-button
 label: 提案を作る
@@ -473,7 +473,7 @@ def fixed_alert(event: dict, note_fields: dict, sig: dict) -> tuple[str, bool]:
         event.pop("fixed", None)
         return "", False
     record = event.get("fixed")
-    if not record or fl.level_of(record.get("value")) != fixed:   # 旧値（その他・履歴のみ）の記録は同じ固定として読む
+    if not record or record.get("value") != fixed:
         event["fixed"] = {"value": fixed, **sig}
         return "", False
     reasons = []
@@ -515,8 +515,7 @@ def auto_level(rule: dict, verdict: dict | None, agg: dict | None = None, featur
     if rule["clear"]:
         out = dict(level=rule["level"], by="規則", reason=rule["reason"], score=rule["score"])
     elif verdict:
-        level = fl.level_of(verdict.get("level", verdict.get("bucket")))
-        out = dict(level=2 if level is None else level, by="AI", reason=verdict.get("reason", ""), score=rule["score"])
+        out = dict(level=verdict["level"], by="AI", reason=verdict.get("reason", ""), score=rule["score"])
     else:
         out = dict(level=rule["level"], by="未判定", reason=rule["reason"], score=rule["score"])
     if agg and features and (rule["clear"] or verdict) and not (rule["clear"] and rule["level"] == 4):

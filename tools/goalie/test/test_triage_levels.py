@@ -30,11 +30,10 @@ def prefilter(text, authors=("田中",), me=("山田",), conf=None, **kw):
 
 
 class LevelTests(unittest.TestCase):
-    def test_level_of_reads_new_and_legacy_values(self):
-        for value, level in ((4, 4), ("L3", 3), ("L3 要確認", 3), ("1", 1), ("上", 4), ("その他", 2), ("履歴のみ", 1),
-                             ("top", 4), ("other", 2), ("history", 1), ("L0 自動整理", 0)):
+    def test_level_of_reads_current_values(self):
+        for value, level in ((4, 4), ("L3", 3), ("L3 要確認", 3), ("1", 1), ("L0 自動整理", 0)):
             self.assertEqual(fl.level_of(value), level, value)
-        for value in (5, -1, True, "固定しない", "", None, "L9", [], "上の方"):
+        for value in (5, -1, True, "固定しない", "", None, "L9", [], "上", "その他", "履歴のみ", "top", "other", "history"):
             self.assertIsNone(fl.level_of(value), value)
         self.assertEqual(fl.FIXED_OPTIONS, ("L4 要判断", "L3 要確認", "L2 あとで", "L1 記録のみ", "L0 自動整理"))
 
@@ -1203,9 +1202,6 @@ class AssetTests(unittest.TestCase):
         for label in fl.LEVELS.values():
             if not label.startswith("L2"):
                 self.assertIn(f'"{label}"', level)   # L2 は既定（未判定・空も L2）
-        for legacy in fl.LEGACY:
-            if legacy != "その他":
-                self.assertIn(f'"{legacy}"', level)   # 旧い値のノートも同じ一覧に並ぶ
         self.assertIn("formula.level >= 2", json.dumps(views["出来事"]["filters"], ensure_ascii=False))   # 通常一覧から L1・L0 を外す
         self.assertIn("triage_audit == true", json.dumps(views["出来事（監査）"]["filters"], ensure_ascii=False))
         self.assertTrue({"triage_rule", "triage_audit_stratum", "triage_adopt", "triage_stop"} <= set(views["出来事（監査）"]["order"]))

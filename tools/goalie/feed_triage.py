@@ -10,7 +10,7 @@
 - 判定に出すのは、事前フィルター（feed_levels.py。毎分の同期で feed_events が版ごとに決める）で確定しなかった
   中間の出来事だけ。明らかに高い・低いもの（自分宛て・担当・期限、bot の成功通知・ミュート送信者など）は出さない。
   成功通知やミュート語など本文だけの減点は中間に残す。
-- Copilot が返すのは、要約 1〜2 行とレベル（4〜0。旧 top・other・history も読む）と理由の一言だけ。ノートへの反映と、
+- Copilot が返すのは、要約 1〜2 行とレベル（4〜0）と理由の一言だけ。ノートへの反映と、
   自分宛て・担当・期限を下げない・本人の固定を上書きしない、といった決まりは feed_events が持つ。
 - 同じ版（投稿と本文の組）は 1 回だけ判定する。版が変わったら、前の判定から MIN_REJUDGE 秒たってから判定し直す。
 - 1 日に判定へ出す出来事の数に上限を置く（max_per_day）。超えた分と失敗した分は、規則の仮の並び（未判定）のまま。
@@ -47,7 +47,6 @@ LOCK_STALE = 3600
 MAX_SUMMARY = 160
 MAX_REASON = 60
 MAX_NEXT = 60       # 次にやること（字）
-BUCKETS = {"top": "上", "other": "その他", "history": "履歴のみ"}   # 旧形式の答え（読むだけ。L4・L2・L1 に読み替える）
 EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
 
 
@@ -98,17 +97,14 @@ def load_ledger(hub: Path) -> dict:
                 or not isinstance(pending.get("job_id"), str) or not runner.JOB_ID.fullmatch(pending["job_id"])
                 or not isinstance(pending.get("batch_id"), str) or not isinstance(pending.get("submitted_at"), str)
                 or any(not isinstance(e, dict) or not isinstance(e.get(k), str)
-                       for e in events for k in ("id", "event", "pin"))
+                       for e in events for k in ("id", "event", "pin", "input_digest"))
                 or any(len({e[k] for e in events}) != len(events) for k in ("id", "event"))):
             raise ValueError(f"{path} の pending が不正です")
     return {"version": 1, "judged": judged, "attempts": attempts, "daily": daily, "pending": pending}
 
 
 def _level_ok(row: dict) -> bool:
-    """判定の行のレベル。新しい行は level（0〜4）、旧い行は bucket（top・other・history）。"""
-    if "level" in row:
-        return type(row["level"]) is int and 0 <= row["level"] <= 4
-    return isinstance(row.get("bucket"), str) and row["bucket"] in BUCKETS
+    return type(row.get("level")) is int and 0 <= row["level"] <= 4
 
 
 def save_ledger(hub: Path, ledger: dict) -> None:
@@ -277,15 +273,8 @@ def _clean(value, limit: int) -> str:
 
 
 def _answer_level(row: dict) -> int | None:
-    """答えのレベル。level（4〜0 の数値か "L3" などの文字列）を優先し、無ければ旧形式の bucket を読む。"""
     import feed_levels as fl
-    if "level" in row:
-        value = row["level"]
-        if type(value) is int or (isinstance(value, str) and value.strip() not in fl.LEGACY):
-            return fl.level_of(value)
-        return None
-    bucket = row.get("bucket")
-    return fl.BUCKETS[bucket] if isinstance(bucket, str) and bucket in fl.BUCKETS else None
+    return fl.level_of(row.get("level"))
 
 
 def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
@@ -337,7 +326,7 @@ def _result(box: Path, job_id: str):
 
 def _fail(ledger: dict, pending: dict) -> None:
     for event in pending["events"]:
-        key = f"{event['event']}:{event.get('input_digest', event['pin'])}"
+        key = f"{event['event']}:{event['input_digest']}"
         ledger["attempts"][key] = int(ledger["attempts"].get(key, 0)) + 1
     ledger["pending"] = None
 
@@ -379,10 +368,10 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
     for event in pending["events"]:
         answer = answers[event["id"]]
         ledger["judged"][event["event"]] = {
-            **answer, "pin": event["pin"], "input_digest": event.get("input_digest", ""),
+            **answer, "pin": event["pin"], "input_digest": event["input_digest"],
             "at": stamp, "batch_id": pending["batch_id"],
         }
-        ledger["attempts"].pop(f"{event['event']}:{event.get('input_digest', event['pin'])}", None)
+        ledger["attempts"].pop(f"{event['event']}:{event['input_digest']}", None)
     ledger["pending"] = None
     return {"state": "applied", "batch_id": pending["batch_id"], "events": len(pending["events"])}
 

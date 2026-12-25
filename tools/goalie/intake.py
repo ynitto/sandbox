@@ -5,7 +5,6 @@ write_item・delete_item で書き、goalie の読み手（フィード・印付
 必須: schema_version・source・external_id（変わらない ID）・operation（upsert か delete）・observed_at、
 upsert は本文も必須。任意: thread_id（source の中で解釈）・posted_at（不明なら空。取り込み時刻で埋めない）・author・url・
 channel、出どころの connection・adapter・origin・origin_hash・thread_rule（thread_id をどの決まりで作ったか）。
-schema_version の無い古い項目も upsert として読む。
 
 ルートは hub/.goalie/intake.json の {"root": "<絶対パス>"} だけで決まる。
 取り込み DAG（クローラ）と goalie は同じファイルを読む。ルート配下のフォルダ名と深さは自由で、
@@ -222,22 +221,23 @@ def _files(root: Path, suffixes: tuple[str, ...] = (".md",)):
 
 
 def problems(meta: dict, body: str) -> list[str]:
-    """共通形式に合わない点。schema_version の無い古い項目は source と external_id だけ確かめる。"""
+    """共通形式に合わない点。"""
     found = []
     version = meta.get("schema_version", "").strip()
-    if version and version != SCHEMA_VERSION:
+    if not version:
+        found.append("schema_version がありません")
+    elif version != SCHEMA_VERSION:
         found.append(f"schema_version {version} は読めません（{SCHEMA_VERSION} のみ）")
     for key in ("source", "external_id"):
         if not meta.get(key, "").strip():
             found.append(f"{key} がありません")
-    if version:
-        operation = meta.get("operation", "").strip()
-        if operation not in OPERATIONS:
-            found.append("operation は upsert か delete です")
-        if not meta.get("observed_at", "").strip():
-            found.append("observed_at がありません")
-        if operation == "upsert" and not body.strip():
-            found.append("upsert には本文が要ります")
+    operation = meta.get("operation", "").strip()
+    if operation not in OPERATIONS:
+        found.append("operation は upsert か delete です")
+    if not meta.get("observed_at", "").strip():
+        found.append("observed_at がありません")
+    if operation == "upsert" and not body.strip():
+        found.append("upsert には本文が要ります")
     return found
 
 
@@ -256,9 +256,9 @@ def scan(root: Path) -> list[dict]:
             continue
         content_hash = hashlib.sha256(raw).hexdigest()
         source, external_id = meta.get("source", ""), meta.get("external_id", "")
-        identity = f"{source}:{external_id}" if source and external_id else f"hash:{content_hash}"
-        if meta.get("schema_version") and problems(meta, body):
-            continue   # 共通形式を名乗るのに欠けがある項目は読まない（intake.py check で一覧できる）
+        identity = f"{source}:{external_id}"
+        if problems(meta, body):
+            continue   # 共通形式に欠けがある項目は読まない（intake.py check で一覧できる）
         deleted = meta.get("operation", "").strip() == "delete"
         item = {
             "identity": identity, "source": source, "external_id": external_id,
@@ -280,14 +280,14 @@ def scan(root: Path) -> list[dict]:
 
 
 def check(root: Path) -> list[tuple[str, list[str]]]:
-    """共通形式（schema_version のある項目）で欠けのあるファイル。"""
+    """共通形式で欠けのあるファイル。"""
     bad = []
     for path in _files(Path(root)):
         loaded = _read(path)
         if loaded is None:
             continue
         meta, body = parse_frontmatter(loaded[0])
-        if meta.get("schema_version") and (found := problems(meta, body)):
+        if not is_export(meta) and (found := problems(meta, body)):
             bad.append((str(path), found))
     return bad
 
@@ -326,21 +326,14 @@ def _kept_marks(old: dict, meta: dict) -> dict:
 
     本文が同じときだけ呼ぶ。本文が変わったら印は捨て、新しい本文として判定し直させる。
     残すのは marked_keys に記録された欄だけ（元の値が消えたのを印と取り違えない）。
-    marked_keys の無い古いファイルは、marked_by: copilot なら 3 つの欄を印とみなす。
     """
-    if "marked_keys" in old:
-        keys = [key for key in old["marked_keys"].split(",") if key in MARKS]
-    elif old.get("marked_by") == "copilot":
-        keys = [key for key in MARKS if key in old]
-    else:
-        return {}
+    keys = [key for key in old.get("marked_keys", "").split(",") if key in MARKS]
     kept = {key: old[key] for key in keys if old.get(key) and key not in meta}
     if not kept:
         return {}
     if "marked_by" in old:
         kept["marked_by"] = old["marked_by"]
-    if "marked_keys" in old:
-        kept["marked_keys"] = ",".join(kept_key for kept_key in MARKS if kept_key in kept)
+    kept["marked_keys"] = ",".join(kept_key for kept_key in MARKS if kept_key in kept)
     return kept
 
 
@@ -384,8 +377,7 @@ def version_hash(meta: dict, body: str) -> str:
     """写しの版。本文と、アダプタが書いた欄（題・担当・期限など）から作る。observed_at・印付けの印・状態は除く
     （状態は取り込んだ後に完了へ変わるので、同じ写しを取り込み直さないよう比べない）。
     退避した写しと同じ版かを比べるのに使う（片付けは写しの frontmatter から、write_item は今回の入力から）。"""
-    marked = set(meta.get("marked_keys", "").split(",")) if "marked_keys" in meta else (
-        set(MARKS) if meta.get("marked_by") == "copilot" else set())
+    marked = set(meta.get("marked_keys", "").split(","))
     keys = ("title",) + tuple(key for key in FIELDS if key not in ("observed_at", "status"))
     data = {key: str(meta[key]) for key in keys if key not in marked and str(meta.get(key, "")).strip()}
     data["body"] = body.replace("\r\n", "\n")

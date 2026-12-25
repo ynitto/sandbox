@@ -113,11 +113,12 @@ class SchemaTests(unittest.TestCase):
         [(_, found)] = intake.check(self.root)
         self.assertIn("schema_version 2 は読めません（1 のみ）", found)
 
-    def test_legacy_items_without_version_are_still_read(self):
+    def test_items_require_version(self):
         path = self.root / "old/a.md"
         path.parent.mkdir(parents=True)
         path.write_text('---\nsource: "teams"\nexternal_id: "old-1"\nstatus: "open"\n---\n本文\n', encoding="utf-8")
-        self.assertIn("teams:old-1", self.scan())
+        self.assertEqual(self.scan(), {})
+        self.assertIn("schema_version がありません", intake.check(self.root)[0][1])
 
     def test_cli_delete(self):
         ticket_adapter(self.root, self.tickets)

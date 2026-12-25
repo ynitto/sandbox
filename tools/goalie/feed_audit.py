@@ -35,7 +35,7 @@ def active_sample(event, today):
 def review(state, found, now, conf, logs, versions):
     """全件の訂正と失効を反映してから採用する。同一同期では停止が優先。"""
     requests = defaultdict(list)
-    # 旧設定・取得元未分離の台帳は参照用。古いノートで再採用できないようにする。
+    # 現在の設定の世代だけを監査し、過去のノートからの再採用を防ぐ。
     rules = {tag: rule for tag, rule in state.setdefault("rules", {}).items()
              if rule.get("epoch") == state.get("policy_epoch", 0)}
     for rule in rules.values():

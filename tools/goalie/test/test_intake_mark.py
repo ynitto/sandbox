@@ -208,27 +208,18 @@ class IntakeMarkTests(unittest.TestCase):
         self.assertEqual(result["submitted"]["state"], "submitted")
         self.assertEqual([item["path"] for item in self.pending()["items"]], [str(path)])
 
-    def test_marks_written_before_marked_keys_existed_are_kept(self):
-        path = self._crawl()
-        text = path.read_text(encoding="utf-8").replace(
-            "---\n", '---\nassignee: "self"\nneeds_reply: "true"\nmarked_by: "copilot"\n', 1)
-        path.write_text(text, encoding="utf-8")
-        self._crawl()
-        meta, _ = intake.parse_frontmatter(path.read_text(encoding="utf-8"))
-        self.assertEqual((meta["assignee"], meta["needs_reply"], meta["marked_by"]), ("self", "true", "copilot"))
-
     def test_marks_survive_crlf_line_endings(self):
         # Windows のエディタや write_text が改行を CRLF にしても、本文が同じなら印は残す。
         path = self._crawl()
         text = path.read_text(encoding="utf-8").replace(
-            "---\n", '---\nassignee: "self"\nneeds_reply: "true"\nmarked_by: "copilot"\n', 1)
+            "---\n", '---\nassignee: "self"\nneeds_reply: "true"\nmarked_keys: "assignee,needs_reply"\nmarked_by: "copilot"\n', 1)
         path.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
         self._crawl()
         meta, _ = intake.parse_frontmatter(path.read_text(encoding="utf-8"))
         self.assertEqual((meta["assignee"], meta["needs_reply"], meta["marked_by"]), ("self", "true", "copilot"))
 
     def test_human_values_win_and_only_empty_fields_are_filled(self):
-        path = self.write("mail/a.md", '---\nsource: "mail"\nexternal_id: "m-1"\nassignee: "suzuki"\n'
+        path = self.write("mail/a.md", '---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-12-01T00:00:00Z\nsource: "mail"\nexternal_id: "m-1"\nassignee: "suzuki"\n'
                                        'due_at: ""\ntitle: "確認"\n---\n本文\n')
         self.run_batch()
         pending = self.pending()
