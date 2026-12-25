@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -630,6 +631,96 @@ class StepTest(unittest.TestCase):
         self.assertIsNone(report_ticket.lookup(self.box, ticket)["receipt"])
         flagged = json.loads((self.box / job.ATTENTION_DIR / f"{job_id}.json").read_text(encoding="utf-8"))
         self.assertEqual(flagged["reason"], "steps-unreadable")
+
+    # ---- くもじろうの 3 回目のレビュー（2026-12-25）: 取消と記録の報告を同じ排他に、通知は届くまで
+
+    def test_cancel_waits_for_a_record_report_in_progress(self):
+        job_id, _ = self.hand()
+        self.finish_work(job_id)
+        self.write(job_id, "record", "手順\n題\n要約\n")
+        started, release, results = threading.Event(), threading.Event(), []
+        original = job._do_record
+
+        def slow(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return original(*args, **kwargs)
+
+        with patch.object(job, "_do_record", slow), patch.object(job, "STEP_LOCK_WAIT", 0.3):
+            worker = threading.Thread(target=lambda: results.append(job.main(
+                ["report", "--dir", str(self.hub), "--ticket", self.state(job_id)["ticket"]])))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                worker.start()
+                self.assertTrue(started.wait(5))
+                with self.assertRaises(job.FinishLockError):   # 記録の報告の途中では取消を書かない
+                    job.finish(self.box, job_id, "failed", "取り消した", state="dispatched")
+                release.set()
+                worker.join(10)
+        self.assertEqual(results, [0])
+        self.assertTrue(self.result(job_id).startswith("status: ok"))
+
+    def test_record_report_after_a_cancel_in_progress_has_no_effect(self):
+        job_id, _ = self.hand()
+        self.finish_work(job_id)
+        self.write(job_id, "record", "手順\n題\n要約\n")
+        started, release = threading.Event(), threading.Event()
+        original = job._write_result
+
+        def slow(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return original(*args, **kwargs)
+
+        with patch.object(job, "_write_result", slow), patch.object(job, "STEP_LOCK_WAIT", 0.3):
+            worker = threading.Thread(target=lambda: job.finish(self.box, job_id, "failed", "取り消した",
+                                                                state="dispatched"))
+            worker.start()
+            self.assertTrue(started.wait(5))
+            code, out, _ = self.report(job_id)   # 取消の確定を待ちきれなければ「処理中」で止まる
+            release.set()
+            worker.join(10)
+        self.assertEqual(code, 0)
+        self.assertIn("処理中", out)
+        code, out, _ = self.report(job_id)
+        self.assertIn("学びは保存していません", out)
+        self.assertFalse((self.home / "skills/ltm-use/scripts/saved.json").exists())
+        self.assertEqual(self.state(job_id)["at"], 3)
+        self.assertTrue(self.result(job_id).startswith("status: failed"))
+
+    def test_attention_notice_is_retried_until_reserved(self):
+        job_id, _ = self.hand()
+        ticket = self.stop_at_completion(job_id)
+        data = self.state(job_id)
+        data.pop("pinned")
+        job.save_steps(self.box, job_id, data)
+        config = self.hub / "obsidian.json"   # Obsidian を使うハブとみなす
+        config.write_text("{}", encoding="utf-8")
+        with patch.object(job.layout, "place", lambda hub, name: config):
+            import obsidian_frontend
+            with patch.object(obsidian_frontend, "feed_link", return_value=None) as link:
+                self.assertEqual(self.report(job_id)[0], job.EXIT_FAILED)
+            self.assertEqual(link.call_count, 1)
+            with patch.object(obsidian_frontend, "feed_link", return_value="feed/通知.md") as link:
+                self.assertEqual(self.report(job_id)[0], job.EXIT_FAILED)
+                self.assertEqual(self.report(job_id)[0], job.EXIT_FAILED)
+            self.assertEqual(link.call_count, 1)   # 予約できたら、それ以上は出さない
+            first = link.call_args.args[1]
+        flagged = json.loads((self.box / job.ATTENTION_DIR / f"{job_id}.json").read_text(encoding="utf-8"))
+        self.assertEqual((flagged["notified"], flagged["notification_id"]), (True, first))
+        self.assertIsNone(report_ticket.lookup(self.box, ticket)["receipt"])
+
+    def test_broken_steps_of_a_scoped_job_need_the_token_before_any_notice(self):
+        job_id = job.submit(self.box, "README を直す", to=str(self.dest), scoped=True)
+        text = call("next", "--dir", str(self.hub))[1]
+        token = text.split("--token ", 1)[1].split()[0]
+        call("dispatched", "--dir", str(self.hub), "--id", job_id, "--token", token)
+        self.step(job_id, 1, "--words", "README", "--token", token)
+        ticket = self.state(job_id)["ticket"]
+        job.steps_path(self.box, job_id).write_text("{", encoding="utf-8")
+        self.assertEqual(self.report(job_id, ticket=ticket)[0], job.EXIT_USAGE)
+        self.assertFalse((self.box / job.ATTENTION_DIR / f"{job_id}.json").exists())
+        self.assertEqual(self.report(job_id, "--token", token, ticket=ticket)[0], job.EXIT_FAILED)
+        self.assertTrue((self.box / job.ATTENTION_DIR / f"{job_id}.json").exists())
 
 if __name__ == "__main__":
     unittest.main()
