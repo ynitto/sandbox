@@ -225,9 +225,18 @@ def path_candidates(text: str, *, frontmatter=False, exists=None):
             if _DOMAIN.match(normalized):
                 continue
             if (_WINDOWS_ABSOLUTE.fullmatch(normalized)
-                    or re.fullmatch(r"~/.+|/[^/]+/[^/].*", normalized)
+                    or re.fullmatch(r"~/.+", normalized)
+                    or (re.fullmatch(r"/[^/]+/[^/].*", normalized) and _top_folder_exists(normalized))
                     or _RELATIVE.fullmatch(normalized)):
                 yield path
+
+
+def _top_folder_exists(path):
+    """`/api/v1/users` のような URL パスを除くため、先頭のフォルダが実在するものだけを残す。"""
+    try:
+        return Path("/" + path.split("/")[1]).is_dir()
+    except OSError:
+        return False
 
 
 def _whole_path_exists(text, exists):

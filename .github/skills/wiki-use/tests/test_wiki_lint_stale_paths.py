@@ -189,3 +189,10 @@ tools/.../file.py docs/… 2026/12/25 and/or
         # 実在しないときは今までどおり断片を警告する。
         gone = self.root / "Gone Dir/nodejs/node.exe"
         self.assert_paths(f"`{gone}`", [str(self.root / "Gone")])
+
+    def test_absolute_paths_need_existing_top_folder(self):
+        # `/api/v1/users` のような URL パスは、先頭のフォルダが実在しないので候補にしない。
+        top = Path(self.root.anchor) / self.root.parts[1]
+        gone = top / "surely-gone-wiki-lint/file.py"
+        self.assert_paths("API は `/api/v1/users` と /surely-missing-top/v2/items を呼ぶ。"
+                          f"設定は {gone.as_posix()}", [gone.as_posix()])
