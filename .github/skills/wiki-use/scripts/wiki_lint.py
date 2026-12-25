@@ -8,6 +8,7 @@ wiki_lint.py — Wiki の整合性チェック
 """
 
 import argparse
+import os
 import re
 import sys
 from collections import Counter, defaultdict
@@ -159,7 +160,105 @@ def lint_sources(root: Path) -> list:
     return warnings
 
 
-def lint_store(config: dict, fix: bool, stale_days: int = DEFAULT_STALE_DAYS) -> None:
+_HISTORY = re.compile(
+    r"移した|移動済み|移動した|削除済み|削除した|旧パス|旧配置|移動して|廃止|"
+    r"\b(?:obsolete|moved|deleted|formerly|renamed|removed|deprecated)\b", re.IGNORECASE)
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_URL = re.compile(r"[a-zA-Z][\w+.-]*://[^\s`「」、。，）)\]]+")
+# プレースホルダの前後だけをパスと誤認しないよう、候補全体を取り出して判定する。
+_INLINE_TAG = re.compile(r"</?(?:code|em|strong|del|s|span|b|i)(?:\s+[^>]*)?>", re.I)
+_DOMAIN = re.compile(r"^(?:www\.|(?:[a-z0-9-]+\.)+(?:com|org|net|io|jp|dev|edu|gov|co)(?=/))", re.I)
+_TOKEN = re.compile(r"""("[^"]+"|'[^']+'|(?:[A-Za-z]:(?=[\\/]))?[^\s`"'“”‘’「」『』【】〈〉《》()（）\[\]|,，、。;；:：=！!]+)""")
+_WINDOWS_ABSOLUTE = re.compile(r"(?:[A-Za-z]:/|//[^/]+/).+")
+_RELATIVE = re.compile(
+    r"(?:\.{1,2}/.+|(?:tools|\.github|\.goalie|atom|topic|sources|meta|wiki|docs|scripts|changelog)/.+"
+    r"|[^/]+/(?:[^/]+/)*[^/]+\.(?:md|markdown|py|json|ya?ml|toml|txt|sh|ps1|bat|csv|html?|pdf|"
+    r"rst|js|ts|css|xml|ini|cfg|png|jpe?g|svg|docx|xlsx|rs|go|tsx|jsx|vue|ipynb|gif|jsonl|gz|zip|tar|lock))", re.IGNORECASE)
+
+
+def path_candidates(text: str, *, frontmatter=False):
+    """フェンス内と移行履歴を除き、インラインコードも含めて調べる。"""
+    fence = ""
+    for line in text.splitlines():
+        match = _FENCE.match(line)
+        if fence:
+            if match and match[1].startswith(fence) and not match[2].strip():
+                fence = ""
+            continue
+        if match:
+            fence = match[1]
+            continue
+        line = _URL.sub(" ", _WIKILINK.sub(" ", line))
+        if _HISTORY.search(line):
+            continue
+        line = _INLINE_TAG.sub(" ", line).strip()
+        # 値全体がパスなら、ファイル名中の空白を保持する。
+        if frontmatter and re.fullmatch(r"""[^\s"'<>]+[\\/][^"'<>]*\s[^"'<>\\/]+""", line):
+            tokens = [line]
+        else:
+            tokens = _TOKEN.findall(line)
+        for token in tokens:
+            path = token.rstrip(".,:?").strip("\"'")
+            for marker in ("**", "*", "~~"):
+                if path.startswith(marker) and path.endswith(marker):
+                    path = path[len(marker):-len(marker)]
+                    break
+            path = path.partition("#")[0].rstrip(".,:?")
+            # ASCII パスに直結する日本語の説明だけを切り離す。
+            path = re.sub(r"^[ぁ-ヿ一-龯]+(?=[a-zA-Z.~-])", "", path)
+            path = re.sub(r"(?<=[a-zA-Z0-9_-])(?:です|[をにはがでへと])[ぁ-ヿ一-龯]*$", "", path)
+            if re.search(r"[<>{}$*?…]|%\w+%|\.{3}", path):
+                continue
+            normalized = path.replace("\\", "/")
+            if _DOMAIN.match(normalized):
+                continue
+            if (_WINDOWS_ABSOLUTE.fullmatch(normalized)
+                    or re.fullmatch(r"~/.+|/[^/]+/[^/].*", normalized)
+                    or _RELATIVE.fullmatch(normalized)):
+                yield path
+
+
+def string_values(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from string_values(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from string_values(item)
+
+
+def lint_paths(root, relative, meta, body, path_roots):
+    """同じページの同じパスは一度だけ警告する。"""
+    bases = (root, Path.cwd(), root / relative.parent, *path_roots)
+    candidates = list(path_candidates(body))
+    if isinstance(meta, dict):
+        for key, value in meta.items():
+            if key != "sources":
+                for text in string_values(value):
+                    candidates.extend(path_candidates(text, frontmatter=True))
+    warnings = []
+    for path in dict.fromkeys(candidates):
+        normalized = path.replace("\\", "/")
+        if _WINDOWS_ABSOLUTE.fullmatch(normalized) and os.name != "nt":
+            continue
+        target = Path(normalized)
+        if normalized.startswith("~/"):
+            target = target.expanduser()
+        if target.is_absolute() or path.startswith("/"):
+            exists = target.exists()
+        else:
+            exists = any((base / target).exists() for base in bases)
+        if exists:
+            continue
+        warnings.append(f"[WARN] 古いパス候補: {relative} → {path}"
+                        "（使う前に作業フォルダを一覧して現在の場所を確かめること。分からなければ作らずに聞くこと）")
+    return warnings
+
+
+def lint_store(config: dict, fix: bool, stale_days: int = DEFAULT_STALE_DAYS,
+               path_roots=()) -> None:
     root = require_store_root(config)
     pages = store_pages(config, include_unknown=True)
     index_links = get_index_links(root)
@@ -198,6 +297,7 @@ def lint_store(config: dict, fix: bool, stale_days: int = DEFAULT_STALE_DAYS) ->
         length = len(note["body"].strip())
         if length < EMPTY_PAGE_THRESHOLD:
             warnings.append(f"[WARN] 短小ページ: {path} (本文 {length} 文字)")
+        warnings.extend(lint_paths(root, path, note["frontmatter"], note["body"], path_roots))
         records.append((path, note["frontmatter"]))
     warnings.extend(lint_records(records, root, root / "SCHEMA.md", stale_days))
     warnings.extend(lint_sources(root))
@@ -228,13 +328,18 @@ def main() -> None:
     parser.add_argument("--fix", action="store_true", help="修正可能な問題を自動修正する")
     parser.add_argument("--stale-days", type=int, default=DEFAULT_STALE_DAYS,
                         help="陳腐化を警告するまでの日数（既定: 180）")
+    parser.add_argument("--path-root", type=Path, action="append", default=[], metavar="DIR",
+                        help="相対パスの確認先を追加する（複数指定可）")
     args = parser.parse_args()
+    for directory in args.path_root:
+        if not directory.is_dir():
+            parser.error(f"--path-root に実在するディレクトリを指定してください: {directory}")
 
     # 設定は引数を解釈したあとに読む（未初期化でも --help は出せるように）
     config = load_config_or_exit()
     if store_mode(config):
         try:
-            lint_store(config, args.fix, args.stale_days)
+            lint_store(config, args.fix, args.stale_days, args.path_root)
         except RuntimeError as exc:
             print(f"[ERROR] {exc}", file=sys.stderr)
             sys.exit(1)
@@ -271,6 +376,7 @@ def main() -> None:
             orphan_pages.append((cat, page_path))
         for link in sorted(set(outgoing_titles(body)) - all_stems):
             warnings.append(f"[WARN] リンク切れ: {relative} → [[{link}]] ({link}.md が存在しない)")
+        warnings.extend(lint_paths(wiki_root, relative, meta, body, args.path_root))
         length = len(body.strip())
         if length < EMPTY_PAGE_THRESHOLD:
             warnings.append(f"[WARN] 短小ページ: {relative} (本文 {length} 文字)")
