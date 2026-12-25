@@ -2810,7 +2810,11 @@ def migrate_layout(options: Options) -> int:
             return 130
         print("Dagu の agent-cycle と agent-batch、Copilot の定期実行を再開し、ダミー依頼を 1 件往復させて確かめてください。")
         return 0
-    back = layout.migrated(hub)
+    try:
+        back = layout.migrated(hub)
+    except layout.InvalidLayout as error:
+        print(error, file=sys.stderr)
+        return 1
     moves = layout.plan(hub, back=back)
     print("いまは新しい置き場所です。元の置き場所（.goalie 直下）に戻します。" if back else
           "いまは .goalie 直下の置き場所です。config・ledger・queue に分けます。")
@@ -2882,7 +2886,7 @@ def main(argv: list[str] | None = None) -> int:
     except (EOFError, KeyboardInterrupt):
         print("\n設定を中断しました。もう一度起動すると、前回のハブから再開できます。", file=sys.stderr)
         return 130
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, layout.InvalidLayout) as error:
         print(error, file=sys.stderr)
         return 1
 

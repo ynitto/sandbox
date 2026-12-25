@@ -92,6 +92,45 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             layout.place(self.ws, "state.json")
 
+    def test_invalid_marker_stops_run_batch_and_vault_without_recreating_old_ledgers(self):
+        self.install()
+        self.assertEqual(self.run_goalie()[0], 0)
+        self.migrate()
+        marker = self.ws / layout.WORK / layout.MARKER
+        before = {name: layout.digest(layout.new_path(self.ws, name)) for name in layout.PLACES
+                  if layout.new_path(self.ws, name).exists()}
+        for broken in (b"{", b"{}", b'{"version":1}', b'{"version":3}', b'{"version":true}', b'{"version":2.0}'):
+            with self.subTest(broken=broken):
+                marker.write_bytes(broken)
+                code, err = self.run_goalie()
+                self.assertEqual(code, 3, err)
+                self.assertIn("layout.json", err)
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(goalie.main(["batch", "--dir", str(self.ws)]), 3)
+                    self.assertEqual(goalie.main(["vault", "export", "--dir", str(self.ws)]), 3)
+                self.assertEqual(marker.read_bytes(), broken)
+                for name in layout.PLACES:
+                    self.assertFalse(layout.old_path(self.ws, name).exists(), name)
+                for name, digest in before.items():
+                    self.assertEqual(layout.digest(layout.new_path(self.ws, name)), digest, name)
+        marker.write_bytes(b'\xef\xbb\xbf{"version":2}\r\n')
+        self.assertEqual(self.run_goalie()[0], 0)
+
+    def test_wizard_refuses_unknown_marker_without_moving_files(self):
+        import setup_wizard
+        self.install()
+        self.migrate()
+        marker = self.ws / layout.WORK / layout.MARKER
+        marker.write_text('{"version":3}', encoding="utf-8")
+        with patch.object(setup_wizard, "ask_path", return_value=self.ws), \
+                patch("builtins.input", side_effect=AssertionError("must not offer migration")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(setup_wizard.migrate_layout(setup_wizard.Options()), 1)
+        self.assertIn("layout.json", err.getvalue())
+        self.assertTrue(layout.new_path(self.ws, "obsidian.json").exists())
+        self.assertFalse(layout.old_path(self.ws, "obsidian.json").exists())
+        self.assertEqual(marker.read_text(encoding="utf-8"), '{"version":3}')
+
     def test_migrated_hub_keeps_running_and_writes_only_the_new_places(self):
         import intake
         self.install()
