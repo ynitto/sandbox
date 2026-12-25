@@ -841,23 +841,35 @@ def expire_dispatched(box: Path, now: float, stale: float) -> None:
                 continue
         except FileNotFoundError:
             continue
-        meta = job_meta(box, "dispatched", path.stem)
-        record = "" if meta.get("hub_worker") else discipline_record(box, path.stem, meta)
-        steps = load_steps(box, path.stem)
-        if steps:
-            try:
-                with step_job_lock(box, path.stem, wait=0):
-                    pass
-            except TimeoutError:
-                continue   # 手の報告を処理中。次の回に見る
-            total = len(STEP_NAMES) - (1 if steps.get("version", 1) >= 2 else 0)
-            record = (f"1 手ずつ渡す依頼で、{min(steps['at'], total + 1) - 1}/{total} 手目まで終えていました。"
-                      "セッションが残っていれば、続きを頼むと同じ step から再開できます。" + (f"\n\n{record}" if record else ""))
-        _write_result(box, path.stem, "failed",
-               f"振り先のセッションから終わりの知らせが来ないまま {int(stale // 60)} 分たちました。"
-               "セッションの様子と、MR・issue を確かめてください。" + (f"\n\n{record}" if record else ""),
-               state="dispatched")
-        clear_job_mark(box, path.stem, meta)
+        if not steps_path(box, path.stem).exists():
+            _expire_one(box, path, now, stale)
+            continue
+        # 1 手ずつの依頼（記録が壊れていても）は、手の報告と同じ排他の中で、結果の確定と印の解除まで行う。
+        try:
+            with step_job_lock(box, path.stem, wait=0):
+                _expire_one(box, path, now, stale)
+        except TimeoutError:
+            continue   # 手の報告を処理中。次の回に見る
+
+
+def _expire_one(box: Path, path: Path, now: float, stale: float) -> None:
+    try:   # ロックを取った後に読み直す（その間に報告が来て、終わったり時計が進んだりしている）
+        if now - path.stat().st_mtime < stale:
+            return
+    except FileNotFoundError:
+        return
+    meta = job_meta(box, "dispatched", path.stem)
+    record = "" if meta.get("hub_worker") else discipline_record(box, path.stem, meta)
+    steps = load_steps(box, path.stem)
+    if steps:
+        total = len(STEP_NAMES) - (1 if steps.get("version", 1) >= 2 else 0)
+        record = (f"1 手ずつ渡す依頼で、{min(steps['at'], total + 1) - 1}/{total} 手目まで終えていました。"
+                  "セッションが残っていれば、続きを頼むと同じ step から再開できます。" + (f"\n\n{record}" if record else ""))
+    _write_result(box, path.stem, "failed",
+           f"振り先のセッションから終わりの知らせが来ないまま {int(stale // 60)} 分たちました。"
+           "セッションの様子と、MR・issue を確かめてください。" + (f"\n\n{record}" if record else ""),
+           state="dispatched")
+    clear_job_mark(box, path.stem, meta)
 
 
 def claim_next(box: Path, stale_sec: float = JOB_STALE, wall=time.time, dispatch_stale: float = DISPATCH_STALE,

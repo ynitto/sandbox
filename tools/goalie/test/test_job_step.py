@@ -722,5 +722,71 @@ class StepTest(unittest.TestCase):
         self.assertEqual(self.report(job_id, "--token", token, ticket=ticket)[0], job.EXIT_FAILED)
         self.assertTrue((self.box / job.ATTENTION_DIR / f"{job_id}.json").exists())
 
+    # ---- くもじろうの 4 回目のレビュー（2026-12-25）: 期限切れも同じ排他で結果を確定する
+
+    def test_expiry_holding_the_lock_makes_a_record_report_wait(self):
+        job_id, _ = self.hand()
+        self.finish_work(job_id)
+        self.write(job_id, "record", "手順\n題\n要約\n")
+        started, release = threading.Event(), threading.Event()
+        original = job._write_result
+
+        def slow(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return original(*args, **kwargs)
+
+        later = time.time() + job.DISPATCH_STALE + 60
+        with patch.object(job, "_write_result", slow), patch.object(job, "STEP_LOCK_WAIT", 0.3):
+            worker = threading.Thread(target=lambda: job.expire_dispatched(self.box, later, job.DISPATCH_STALE))
+            worker.start()
+            self.assertTrue(started.wait(5))
+            code, out, _ = self.report(job_id)
+            release.set()
+            worker.join(10)
+        self.assertEqual(code, 0)
+        self.assertIn("処理中", out)
+        self.assertIn("学びは保存していません", self.report(job_id)[1])
+        self.assertFalse((self.home / "skills/ltm-use/scripts/saved.json").exists())
+        self.assertEqual(self.state(job_id)["at"], 3)
+        self.assertTrue(self.result(job_id).startswith("status: failed"))
+
+    def test_record_report_holding_the_lock_keeps_the_job_from_expiring(self):
+        job_id, _ = self.hand()
+        self.finish_work(job_id)
+        self.write(job_id, "record", "手順\n題\n要約\n")
+        started, release, results = threading.Event(), threading.Event(), []
+        original = job._do_record
+
+        def slow(*args, **kwargs):
+            started.set()
+            release.wait(5)
+            return original(*args, **kwargs)
+
+        later = time.time() + job.DISPATCH_STALE + 60
+        with patch.object(job, "_do_record", slow):
+            worker = threading.Thread(target=lambda: results.append(job.main(
+                ["report", "--dir", str(self.hub), "--ticket", self.state(job_id)["ticket"]])))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                worker.start()
+                self.assertTrue(started.wait(5))
+                job.expire_dispatched(self.box, later, job.DISPATCH_STALE)   # 報告の処理中は次の回に回す
+                self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
+                release.set()
+                worker.join(10)
+        self.assertEqual(results, [0])
+        self.assertTrue(self.result(job_id).startswith("status: ok"))
+        self.assertTrue((self.home / "skills/ltm-use/scripts/saved.json").exists())
+
+    def test_expiry_also_waits_for_a_job_with_broken_steps(self):
+        job_id, _ = self.hand()
+        job.steps_path(self.box, job_id).write_text("{", encoding="utf-8")
+        later = time.time() + job.DISPATCH_STALE + 60
+        with job.step_job_lock(self.box, job_id):
+            job.expire_dispatched(self.box, later, job.DISPATCH_STALE)
+        self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
+        job.expire_dispatched(self.box, later, job.DISPATCH_STALE)
+        self.assertTrue(self.result(job_id).startswith("status: failed"))
+
 if __name__ == "__main__":
     unittest.main()
