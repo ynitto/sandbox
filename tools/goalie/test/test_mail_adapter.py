@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -49,6 +50,25 @@ class MailAdapterTests(unittest.TestCase):
 
     def fields(self, path):
         return intake.parse_frontmatter(Path(path).read_text(encoding="utf-8"))
+
+    def test_unreadable_file_is_retried(self):
+        """読み取りに一度失敗したファイル（別のアプリが開いている・同期の途中など）を、読み済みにしない。"""
+        locked = self.put("a.txt", SAMPLE)
+        self.put("b.txt", ENGLISH)
+        original = Path.read_bytes
+
+        def read_bytes(path):
+            if path == locked:
+                raise PermissionError(13, "使用中")
+            return original(path)
+
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            counts, _ = self.run_adapter()
+        self.assertEqual((counts["新規"], counts["読めない"]), (1, 1))
+        counts, rows = self.run_adapter()
+        self.assertEqual(counts["新規"], 1)
+        self.assertNotIn("読めない", counts)
+        self.assertEqual({row["file"] for row in rows}, {"a.txt"})
 
     def test_invalid_source_cache_is_ignored(self):
         self.put("a.txt", SAMPLE)

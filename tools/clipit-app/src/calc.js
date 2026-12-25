@@ -36,6 +36,8 @@ function tokenize(expression) {
 }
 
 function evaluate(expression) {
+  // "x" also means multiplication, so 0x10 would quietly become 0 * 10.
+  if (/(?<![\d.])0x[\da-f]/i.test(expression)) throw new Error("16進数は計算できません。");
   // Accept what people paste or type by habit: 1,500  2 x 3  1+2=
   const input = expression.trim().replace(/=$/, "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1")
     .replace(/[xX×]/g, "*").replaceAll("÷", "/").replaceAll("−", "-").trim().toLowerCase();

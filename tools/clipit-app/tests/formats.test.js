@@ -13,6 +13,10 @@ test("raw text is unchanged and JSON formatting is strict", () => {
   assert.throws(() => formatOutput("a", "unknown"), /不明/);
 });
 
+test("an unknown entity in a Markdown table stays as written", () => {
+  assert.equal(formatOutput("| a | b |\n|---|---|\n| &constructor; | &amp; |", "tsv"), "a\tb\r\n&constructor;\t&");
+});
+
 test("CSV with quoted commas, quotes and newlines converts to TSV", () => {
   const source = 'name,note\r\n"山田, A","a""b\nc"\r\n';
   assert.equal(formatOutput(source, "tsv"), 'name\tnote\r\n山田, A\t"a""b\nc"');

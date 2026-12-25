@@ -11,6 +11,12 @@ test("copied formulas and numbers are recognized but dates, phones and prose are
   assert.equal(analyzeClipboardMath("2026-12-04"), null);
   assert.equal(analyzeClipboardMath("090-1111-2222"), null);
   assert.equal(analyzeClipboardMath("report title"), null);
+  for (const text of ["1/5/2024", "5-1-2024", "+81-90-1111-2222", "+1-202-555-0123", "0x10", "0x10+1"]) {
+    assert.equal(analyzeClipboardMath(text), null, text);
+  }
+  for (const [text, value] of [["100/50*2", "4"], ["+5-3-1", "1"], ["10x10", "100"], ["0 x 10", "0"]]) {
+    assert.equal(analyzeClipboardMath(text).value, value, text);
+  }
 });
 test("table metrics distinguish sample and population and exclude nonnumeric cells", () => {
   const [col] = cols("担当\t金額\nA\t1\nB\t2\nC\t3\nD\t4\nE\tN/A");
