@@ -220,9 +220,10 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
     if intake:
         commands = []
         teams, mail = intake.get("teams") or [], intake.get("mail") or []
-        if teams or mail:
+        meetings = intake.get("meetings") or []
+        if teams or mail or meetings:
             commands.append(["intake_adapters", "--dir", d, *[f"--teams={x}" for x in teams],
-                             *[f"--mail={x}" for x in mail]])
+                             *[f"--mail={x}" for x in mail], *[f"--meetings={x}" for x in meetings]])
         if intake.get("wiki") and intake.get("source", ["teams"]):
             archive = ["intake_archive", "--dir", d, "--wiki", intake["wiki"]]
             # 写すチャンネルが無い・空の古い設定も、すべてを写す（共有するかは archive_shared が決め、既定は共有なし）。

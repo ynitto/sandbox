@@ -76,7 +76,8 @@ def old_default_left(hub: Path) -> bool:
 def private_item(item: dict) -> bool:
     """チャット・DM のしるしが一つでもあれば非共有（frontmatter の channel が誤っていても、フォルダや
     スレッドの鍵、書き出しの種類で非共有に倒す）。"""
-    return (intake.private_chat(item["source"], item["channel"]) or intake.private_chat(item["source"], item["folder"])
+    return (item["source"].casefold() == "teams-meeting"
+            or intake.private_chat(item["source"], item["channel"]) or intake.private_chat(item["source"], item["folder"])
             or (item["source"].casefold() == "teams" and (item["thread"].startswith("chat-") or item["kind"] == "teams-chat")))
 
 

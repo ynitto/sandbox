@@ -41,6 +41,7 @@ PLACES = {
     "feed": "ledger",                  # フィードノートの予約（feed/<sha>.json）
     "teams-adapter.json": "ledger",
     "mail-adapter.json": "ledger",
+    "meeting-adapter.json": "ledger",
     "knowledge-archive.json": "ledger",
     "schedule.json": "ledger",
     "batch.json": "ledger",
@@ -127,7 +128,7 @@ def rel(root: Path, name: str) -> Path:
 # 3. 新しい場所へ移すときは最後に layout.json を書き、台帳を消す。戻すときは layout.json を先に消す。
 # 途中で止まったら（強制終了など）、台帳を見て再開するか元に戻す。両方にある・中身が違うときは上書きしない。
 
-LOCKS = ("raw-cleanup.lock", "learning.jsonl.lock", ".obsidian.lock", "feed-triage.lock", "batch.lock", "cycle.lock", "lock")
+LOCKS = ("meeting-adapter.lock", "raw-cleanup.lock", "learning.jsonl.lock", ".obsidian.lock", "feed-triage.lock", "batch.lock", "cycle.lock", "lock")
 
 
 def plan(root: Path, *, back: bool = False) -> list[tuple[str, Path, Path]]:

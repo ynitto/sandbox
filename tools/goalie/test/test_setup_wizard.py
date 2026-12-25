@@ -1860,8 +1860,9 @@ class SetupWizardTests(unittest.TestCase):
         self.sync.mkdir()
         roots = [self.root / "projects", self.root / "extra"]
         mail = self.root / "Mail-raw"
+        meetings = self.root / "Meeting-raw"
         answers = ["12", str(mail), "13", str(self.root / "成果物"), "14", " ; ".join(map(str, roots)),
-                   "15", "50", "16", "../外", "16", "notes/wiki", "17", ""]
+                   "15", "50", "16", "../外", "16", "notes/wiki", "17", "22", str(meetings), ""]
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
                 patch("builtins.input", side_effect=answers) as prompt:
@@ -1875,10 +1876,12 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(wizard.goalie_path, self.root / "tools/goalie/goalie.py")
         self.assertEqual((wizard.stay, wizard.wiki_dir, wizard.test_request), (50, "notes/wiki", True))
         self.assertEqual(wizard.mail_raw, mail)
+        self.assertEqual(wizard.meetings_raw, meetings)
         output = screen.getvalue()
         self.assertIn("15. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）", output)
         self.assertIn("15. Copilot の待機: 50 分まで待つ（1 時間間隔で起動する場合）（変更）", output)
         self.assertIn("17. 疎通確認のダミー依頼: 置く", output)
+        self.assertIn("22. Teams 会議 JSON:", output)
         self.assertNotIn("ハブの種類", output)
         self.assertIn("vault 内の相対フォルダ", output)
         self.assertIn("Enter: この内容で設定", prompts)

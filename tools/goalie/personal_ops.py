@@ -1535,7 +1535,7 @@ def expected_files(hub, settings, dag=None, stay=None):
             hub, sync, artifacts, config, change_watch, goalie, python, watch_dir / wizard.BRIDGE.name)))
         items.append(("Dagu YAML（バッチ）", (dag or dagu / "agent-cycle.yaml").with_name("agent-batch.yaml"),
                       wizard.render_batch_dag(hub, goalie, python)))
-        raws = {key: Path(value) for key in ("teams_raw", "mail_raw")
+        raws = {key: Path(value) for key in ("teams_raw", "mail_raw", "meetings_raw")
                 if isinstance(value := settings.get(key), str) and value}
         names = settings.get("intake_me")
         names = wizard.split_names(names) if isinstance(names, list) else []
@@ -1543,7 +1543,7 @@ def expected_files(hub, settings, dag=None, stay=None):
         channels = settings.get("intake_allow")
         channels = wizard.split_names(channels) if isinstance(channels, list) else []
         items.append(("goalie の設定", hub / wizard.GOALIE_CONFIG, wizard.render_goalie_config(
-            hub, sync, artifacts, teams_raw=raws.get("teams_raw"), mail_raw=raws.get("mail_raw"), names=names,
+            hub, sync, artifacts, teams_raw=raws.get("teams_raw"), mail_raw=raws.get("mail_raw"), meetings_raw=raws.get("meetings_raw"), names=names,
             wiki=Path(wiki) if isinstance(wiki, str) and wiki else None, channels=channels,
             feed=settings.get("feed") if isinstance(settings.get("feed"), str) else "off",
             today=wizard.saved_today(hub),

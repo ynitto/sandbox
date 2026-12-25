@@ -1288,6 +1288,52 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 - 移した後に旧の場所にファイルがあれば、`goalie run` が Dagu のログに出します（古い goalie が動いた跡のことがあります）。
 - 実機の Windows・Dagu での移行は未検証です。
 
+## Teams 会議の取り込み（PAD の JSON）
+
+Power Automate Desktop で社内の権限内で取得した会議の文字起こし（VTT など）と AI 議事録を、既存の情報インテーク・フィード・提案に接続できます。会議アダプタはローカル JSON を読むだけで、Graph API やモデルを直接呼びません。取得側の権限・ライセンスは別途必要です。
+
+1. PAD が 1 資料につき 1 JSON を、情報インテークと重ならない社内許可済みの非共有フォルダへ保存します（Git 管理内なら事前に除外し、追跡中でないことを確認）。一時拡張子 `.tmp` から `.json` に名前を変えると読み込み途中の衝突を避けられます。
+2. ウィザードの確認画面「Teams 会議 JSON」(22) に保存先を指定します。原文保管するソース (20) に `teams-meeting` を追加し、原文を写すチャンネル (9) をすべて、または `teams-meeting` を含む設定にしてください。既存の共有パターンが `*:*` でも、会議の原文は強制的に `llm-wiki/private/sources/` へ写します。
+3. `agent-batch` の取り込み段で共通形式に変換し、次の `agent-cycle` でフィードに出ます。要約・提案は既存の処理。会議資料を Copilot に渡してよいかは、既存の印付け・フィード判定・提案設定を有効化する前に確認してください。`today_pilot.sources` で明示的に `teams-meeting` を追加した場合のみ「今日」の候補に使います。
+
+単発の確認（書き込みなし）:
+
+```powershell
+python intake_adapters.py --dir C:/work/hub --meetings C:/work/raw/meetings --dry-run
+```
+
+`--dry-run` を外すと取り込みます。過去分の記録だけなら `--status done`。定期実行の設定は `.goalie/config/goalie.json` の `intake.meetings: ["C:/work/raw/meetings"]` に相当します。ウィザードでは1フォルダを指定します。
+
+入力例（すべて合成データ）:
+
+```json
+{
+  "schema_version": 1,
+  "source": "teams-meeting",
+  "scope": "work-account-1",
+  "kind": "transcript",
+  "event_id": "outlook-occurrence-abc",
+  "outlook_event_id": "outlook-event-abc",
+  "meeting_id": "online-meeting-123",
+  "artifact_id": "transcript-123",
+  "call_id": "actual-call-123",
+  "title": "例：設計レビュー",
+  "start_at": "2026-12-24T09:00:00+09:00",
+  "end_at": "2026-12-24T09:30:00+09:00",
+  "artifact_created_at": "2026-12-24T09:25:00+09:00",
+  "url": "https://outlook.office.com/calendar/item/example",
+  "content": "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<v A>確認します</v>\n"
+}
+```
+
+- `scope` はアカウントごとに固定した名前、`event_id` は定例会議でも各回で異なる `iCalUId` などを使用。`meeting_id` は API の ID、`artifact_id` は資料 ID。AI 議事録は `kind: recap` とし、`artifact_id`・`call_id`・`artifact_created_at` には照合済みの AI insight 自身の id・callId・createdDateTime を使用、`content` を `{"meetingNotes": [...], "actionItems": [...]}` に変えます。開催回の情報は同じままです。
+- 文字起こしの個別取得が失敗する場合は、PAD の別フローで List meeting transcripts の一覧だけを使い、対象日時に一致する空でない callId を List AI insights の callId と照合します。個別取得・本文取得は省いて Get AI insight のみ試せます。照合できない、または曖昧な開催回は保留し、取得権限のない資料を無理に取得しません。
+- 同じ開催回の資料は1出来事にまとめます。資料 ID を使って重複を防ぎ、同じ callId が複数開催回に割り当てられた入力や壊れた JSON は保留します。開催回の固定は .goalie の meeting-adapter.json 台帳（新レイアウトでは ledger/ 内）にハッシュで記録し、元ファイル・inbox の退避後も維持します。台帳が壊れているときは取り込みを停止します。取得元ファイルの削除は情報の削除と見なさず、会議資料は生データ退避の対象にも入れません。
+- 時刻にはタイムゾーンが必要。フィードで VTT の発言が隠れないよう `<v 話者>` を話者名の表記に変換しますが、元の JSON は変更しません。会議 ID だけで開催回を推定しません。最大16MiB/資料。
+- 取得側の認証情報、参加パスコード、参加 URL は保存しない構成にしてください。Git 除外と職場のアクセス制御・Obsidian Sync の許可は別です。
+
+参考：[Microsoft 365 Developer Blog（2023-10-31）](https://devblogs.microsoft.com/microsoft365dev/microsoft-graph-apis-for-microsoft-teams-meeting-transcripts-now-generally-available/) は文字起こし API と VTT の取得を紹介し、[2025-05-19の記事](https://devblogs.microsoft.com/microsoft365dev/microsoft-365-copilot-apis/) は会議の要約・アクション項目の API を紹介しています。本機能は記事の API を直接呼ばず、既存の PAD で得た資料をローカルインテークに揃える応用です。
+
 ## 状態ストア（state-events.jsonl）
 
 目標の状態の正本は `.goalie/state-events.jsonl` です。1 行に 1 件のイベントを追記し、
