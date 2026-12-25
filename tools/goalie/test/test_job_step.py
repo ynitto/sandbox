@@ -364,18 +364,25 @@ class StepTest(unittest.TestCase):
 
     # ---- 段階 2: 1 手ずつを既定にし、2・3 手目の報告を目印で受ける
 
-    def test_registered_targets_hand_steps_by_default_except_replies(self):
+    def test_registered_targets_hand_steps_by_default_and_replies_return_only_the_body(self):
         self.configure(None)   # steps を書いていない宛先
         job_id, text = self.hand()
         self.assertIn("--at 1 --words", text.split("--- 渡す依頼 ---", 1)[1])
         self.assertEqual(self.state(job_id)["version"], 2)
         call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "failed", "--note", "x")
         reply = job.submit(self.box, "返信を書く", to=str(self.dest), job_id="ob-thread-1")
-        text = call("next", "--dir", str(self.hub))[1]
-        self.assertIn(reply, text)
-        self.assertNotIn("step --dir", text)   # スレッドへの返信は、宛先に steps を書いたときだけ 1 手ずつ
-        self.assertFalse(job.steps_path(self.box, reply).exists())
-        self.assertIsNone(job.start_steps(self.box, "x-1", str(self.dest), default_ok=False))
+        call("next", "--dir", str(self.hub))
+        call("dispatched", "--dir", str(self.hub), "--id", reply)
+        out = self.step(reply, 1, "--words", "返信")[1]
+        self.assertIn("2 行目から: 返信の本文", out)
+        self.write(reply, "work", "OK\nご連絡ありがとうございます。\n")
+        self.report(reply)
+        self.write(reply, "record", "なし\n")
+        self.report(reply)
+        result = self.result(reply)
+        self.assertIn("ご連絡ありがとうございます。", result)
+        self.assertNotIn("作業の記録", result)   # 返信の本文に作業の記録を混ぜない
+        self.assertIsNone(job.start_steps(self.box, "x-1", str(self.dest), default_ok=False))   # ハブ自身の作業
         self.configure({})
         self.assertIsNotNone(job.start_steps(self.box, "x-2", str(self.dest), default_ok=False))
 
@@ -814,6 +821,33 @@ class StepTest(unittest.TestCase):
         self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
         job.expire_dispatched(self.box, later, job.DISPATCH_STALE)
         self.assertTrue(self.result(job_id).startswith("status: failed"))
+
+    # ---- 段階 2 の後半（2026-12-26）
+
+    def test_propose_jobs_are_handed_as_write_and_report(self):
+        job_id = job.submit(self.box, "改善案を書く", to=str(self.dest), stage="candidate_generation", stage_approved=True)
+        handed = call("next", "--dir", str(self.hub))[1].split("--- 渡す依頼 ---", 1)[1]
+        self.assertIn("[1/2 書く]", handed)
+        self.assertIn("[2/2 報告]", handed)
+        self.assertIn(" report --dir ", handed)
+        self.assertNotIn("persona-use", handed)          # ナレッジの検索・記録は渡さない
+        self.assertNotIn("auto_routing.statemachines", handed)
+        self.assertFalse(job.steps_path(self.box, job_id).exists())
+
+    def test_unreserved_attention_notices_are_sent_again_by_the_next_claim(self):
+        job_id, _ = self.hand()
+        config = self.hub / "obsidian.json"
+        config.write_text("{}", encoding="utf-8")
+        import obsidian_frontend
+        with patch.object(job.layout, "place", lambda hub, name: config):
+            with patch.object(obsidian_frontend, "feed_link", return_value=None):
+                self.assertTrue(job.flag_job(self.box, job_id, "pinned-broken", "控えが欠けています"))
+            with patch.object(obsidian_frontend, "feed_link", return_value="feed/通知.md") as link:
+                call("next", "--dir", str(self.hub))       # セッションが止まったままでも、取得のついでに出し直す
+                call("next", "--dir", str(self.hub))
+            self.assertEqual(link.call_count, 1)
+        flagged = json.loads((self.box / job.ATTENTION_DIR / f"{job_id}.json").read_text(encoding="utf-8"))
+        self.assertTrue(flagged["notified"])
 
 if __name__ == "__main__":
     unittest.main()
