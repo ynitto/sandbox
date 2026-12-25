@@ -126,6 +126,9 @@ jobs:
           # goalie の目標管理と受け箱を検証する。アプリ・GitLab・Dagu は呼ばない。
           - package: goalie
             suites: tools/goalie/test
+          # 取り込みの共通の書き込み・検査（knowledge-notes）と参照アダプタ。Wiki は一時フォルダに作る。
+          - package: knowledge-notes
+            suites: tools/knowledge-notes/test
           # hookpack の作法フック。フックの入力 JSON を与えて、注入・台帳・finish の検証を見る（アプリは呼ばない）。
           - package: hookpack
             suites: tools/hookpack/test

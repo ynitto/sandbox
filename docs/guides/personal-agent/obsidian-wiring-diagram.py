@@ -31,7 +31,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1350
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-24T09:00:00+09:00'
+MODIFIED = '2026-12-26T09:00:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
@@ -47,7 +47,7 @@ GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki'
 
 BOX_SIZES = {
  'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
- 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 72),
+ 'inbox': (195, 75), 'raw': (220, 75), 'adapter': (180, 64), 'writer': (180, 64), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 72),
  'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
  'work': (160, 70), 'policy': (190, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
@@ -64,6 +64,9 @@ BOXES = {
  'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
  'inbox': ('vault', 'inbox/', '情報インテーク', 314, 680, 'storage'),
  'raw': ('local', 'Teams・メール等の原文', '新着・過去資料', 314, 900, 'storage'),
+ # 取り込み整理の段階 1: ソースごとの外部アダプタが共通の書き込み部品でスレッドノートを書き、goalie はそれを読む。
+ 'adapter': ('local', '外部アダプタ', 'ソースごと', 60, 830, 'program'),
+ 'writer': ('local', 'knowledge-notes', '書き込み・検査', 60, 975, 'program'),
  'wiki-public': ('wiki', 'public', '', 85, 1130, 'storage'),
  'wiki-private': ('wiki', 'private', '', 350, 1130, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
@@ -100,6 +103,10 @@ EDGES = [
  ('intake-inbox','intake','inbox','file','出来事',[(670,729),(509,729)],(589,752),False),
  ('raw-intake','raw','intake','file','',[(534,934),(565,934),(565,809),(745,809),(745,756)],None,False),
  ('intake-wiki','intake','wiki','file','',[(685,756),(685,782),(260,782),(260,1085)],None,False),
+ ('raw-adapter','raw','adapter','file','',[(314,915),(280,915),(280,862),(240,862)],None,False),
+ ('adapter-writer','adapter','writer','call','整えたデータ',[(150,894),(150,975)],(150,935),False),
+ ('writer-wiki','writer','wiki','file','',[(150,1039),(150,1085)],None,False),
+ ('wiki-intake','wiki','intake','file','ノートと稼働の記録',[(590,1085),(590,830),(760,830),(760,756)],(590,1000),False),
  ('cycle-run','dagu-cycle','run','call','毎分',[(1190,199),(1190,284)],(1190,241),False),
  ('cycle-cw','dagu-cycle','change-watch','call','受付',[(1325,157),(1768,157),(1768,550),(1855,550)],(1768,402),False),
  ('batch-dagu','dagu-batch','batch','call','毎分',[(785,1105),(785,974)],(785,1038),False),
@@ -144,7 +151,7 @@ EDGES = [
 
 # 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
 # vault・proposal・request が三角に結ばれ、request が job と台帳の両方に繋がるため、平面では避けられない。
-CROSSINGS = [('proposal-ledger', 'request-job'), ('batch-proposal', 'vault-request')]
+CROSSINGS = [('proposal-ledger', 'request-job'), ('batch-proposal', 'vault-request'), ('intake-wiki', 'raw-adapter')]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
