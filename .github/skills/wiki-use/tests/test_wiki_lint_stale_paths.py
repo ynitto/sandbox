@@ -40,6 +40,10 @@ class StalePathsTest(unittest.TestCase):
         self.assertEqual(self.page.read_text(encoding="utf-8"), content)
         return result.stdout + result.stderr
 
+    def test_long_path_does_not_stop_lint(self):
+        output = self.lint("atom/" + "a" * 300 + ".py tools/missing")
+        self.assertIn("→ tools/missing（", output)
+
     def test_fix_warns_once(self):
         output = self.lint("参照は `tools/missing`。 (tools/missing).", "--fix")
         self.assertEqual(output.count("古いパス候補"), 1)

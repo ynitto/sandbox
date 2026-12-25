@@ -246,14 +246,17 @@ def lint_paths(root, relative, meta, body, path_roots):
         target = Path(normalized)
         if normalized.startswith("~/"):
             target = target.expanduser()
-        if target.is_absolute() or path.startswith("/"):
-            exists = target.exists()
+        targets = [target] if target.is_absolute() or path.startswith("/") else [base / target for base in bases]
+        for candidate in targets:
+            try:
+                if candidate.exists():
+                    break
+            except OSError:
+                # 長すぎる名前などで確認できなくても、他の候補の検査を続ける。
+                continue
         else:
-            exists = any((base / target).exists() for base in bases)
-        if exists:
-            continue
-        warnings.append(f"[WARN] 古いパス候補: {relative} → {path}"
-                        "（使う前に作業フォルダを一覧して現在の場所を確かめること。分からなければ作らずに聞くこと）")
+            warnings.append(f"[WARN] 古いパス候補: {relative} → {path}"
+                            "（使う前に作業フォルダを一覧して現在の場所を確かめること。分からなければ作らずに聞くこと）")
     return warnings
 
 

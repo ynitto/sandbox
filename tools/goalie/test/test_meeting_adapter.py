@@ -46,6 +46,19 @@ class AdapterTests(unittest.TestCase):
         path.write_text(json.dumps(packet(**changes), ensure_ascii=False), encoding="utf-8-sig")
         return path
 
+    def test_linked_folder_does_not_bind_occurrence(self):
+        self.put("one.json")
+        target = self.root / "other"
+        target.mkdir(parents=True)
+        try:
+            (self.root / meeting.SOURCE).symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(str(error))
+        for dry_run in (True, False):
+            counts, _ = meeting.run(self.hub, self.src, dry_run=dry_run)
+            self.assertEqual(counts["保留"], 1)
+        self.assertFalse(layout.place(self.hub, meeting.STATE).exists())
+
     def test_transcript_and_recap_share_occurrence_not_recurring_series(self):
         self.put("one.json")
         self.put("recap.json", kind="recap", artifact_id="recap-1", content={"meetingNotes": [{"title": "合成", "text": "決定"}], "actionItems": [{"title": "対応"}]})
