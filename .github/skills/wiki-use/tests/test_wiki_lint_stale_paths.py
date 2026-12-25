@@ -176,3 +176,16 @@ tools/.../file.py docs/… 2026/12/25 and/or
         for path in paths:
             (self.root / path).touch()
         self.assert_paths(body, [], fields=fields)
+
+    def test_existing_path_with_spaces_is_not_split(self):
+        # `C:\Program Files\nodejs\node.exe` のように丸ごと実在するパスの断片を警告しない。
+        node = self.root / "Program Files/nodejs/node.exe"
+        node.parent.mkdir(parents=True)
+        node.touch()
+        (self.root / "docs/My Notes").mkdir(parents=True)
+        (self.root / "docs/My Notes/a.md").touch()
+        self.assert_paths(f"実行ファイルは `{node}`。メモは `docs/My Notes/a.md`。",
+                          [], fields=f"tool: {node}\n")
+        # 実在しないときは今までどおり断片を警告する。
+        gone = self.root / "Gone Dir/nodejs/node.exe"
+        self.assert_paths(f"`{gone}`", [str(self.root / "Gone")])
