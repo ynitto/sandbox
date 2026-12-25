@@ -120,8 +120,6 @@ Power Automate のフロー作成と許可リスト、Discovery の権限と収�
 
 ## 情報インテーク（一部実装）
 
-Teams・メール・会議などを新しく取り込むときは、ソースごとの取得スクリプトが共通の書き込み部品（knowledge-notes）で Wiki のスレッドノートを書き、goalie はそれを読むだけにする形に移しています（段階 1）。取得スクリプトに期待すること・設定・バッチの形は [取得スクリプトの作り方](../knowledge-notes.md)、配線は [Obsidian 周りの配線](obsidian-wiring.png) の左下を参照してください。
-
 外部の情報を Markdown で受け取るフォルダです。依頼 JSON の同期先とは別です。既定は Vault を設定した場合は `<Vault>/inbox`、それ以外は `<設定ルート>/info-intake` です。Obsidian は不要で、`hub/.goalie/intake.json` の `root` に任意の絶対パスを指定できます。
 
 配下のフォルダ名と深さは自由です。goalie は Markdown を再帰的に読み、frontmatter の `source`（チャネル）と `external_id`（元の ID）で同じ項目を見分けるため、移動・改名しても重複しません。既存の `info-store/` は変更せず、新規作成もしません。

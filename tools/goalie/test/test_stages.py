@@ -245,14 +245,12 @@ class SlowStageTests(unittest.TestCase):
                                "allow": ["teams/general"], "me": ["にっと"]})
         (key, name, commands, rule), = stages.slow_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual((key, rule), ("intake", {"every_min": 5}))
-        self.assertEqual([c[0] for c in commands], ["intake_adapters", "intake_archive", "knowledge_intake", "intake_mark"])
+        self.assertEqual([c[0] for c in commands], ["intake_adapters", "intake_archive", "intake_mark"])
         self.assertIn("--teams=C:/raw/teams", commands[0])
-        # 外部アダプタのノートは Wiki があれば読む（.knowledge-notes が無ければ何もしない）。
-        self.assertEqual(commands[2], ["knowledge_intake", "--dir", str(self.ws), "--wiki", "C:/Vault/llm-wiki", "run"])
-        self.assertEqual(commands[3][-2:], ["--me", "にっと"])
+        self.assertEqual(commands[2][-2:], ["--me", "にっと"])
         # 写すチャンネルが無い古い設定でも、すべてを写す（共有の既定はなし）。
         self.configure(intake={"wiki": "C:/Vault/llm-wiki", "allow": []})
-        (_, _, (archive, _knowledge), _), = stages.slow_stages(self.ws, stages.read_config(self.ws))
+        (_, _, (archive,), _), = stages.slow_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual(archive[archive.index("--allow") + 1], "*")
 
     def test_feed_limits_ignore_booleans(self):

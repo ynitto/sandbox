@@ -43,7 +43,6 @@ PLACES = {
     "mail-adapter.json": "ledger",
     "meeting-adapter.json": "ledger",
     "knowledge-archive.json": "ledger",
-    "knowledge-intake.json": "ledger",   # Wiki のスレッドノートから処理した投稿の版と知らせ（knowledge_intake.py）
     "schedule.json": "ledger",
     "batch.json": "ledger",
     "today-pilot": "ledger",
