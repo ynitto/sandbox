@@ -71,6 +71,14 @@ python <SKILLS_BASE>/skill-creator/scripts/verify_skill.py <URL またはロー�
 | `VERIFY_NETWORK: ok/warn` | 外部通信の可能性 | warn はユーザー確認必須 |
 | `VERIFY_RESULT: ok/warn/fail` | 総合判定 | フローを決定する |
 
+#### セキュリティ警告
+
+- SKILL.md の `allowed-tools` によるシェル事前承認、日英の実行を急かす指示、行頭の `!` や感嘆符に続くバッククォートによるコマンド埋め込みをファイル名・行番号付きで示す。
+- 危険なコードの検査に加え、スキル配下の `node_modules` と同梱スクリプト（`.mjs`・`.cjs` を含む）を列挙する。
+- 同じファイルに1,000字以上の Base64 様文字列と展開・実行パターン（`inflateRawSync`、`FromBase64String`、`base64 -d`、`curl ... | sh` など）があれば警告する。
+
+いずれも `VERIFY_SECURITY: warn` として提示し、取り込みの可否はユーザーに確認する。
+
 #### ライセンス判定基準
 
 | 判定 | ライセンス例 | 対応 |
