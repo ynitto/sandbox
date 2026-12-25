@@ -90,6 +90,33 @@ class StepTest(unittest.TestCase):
     def result(self, job_id: str) -> str:
         return (self.box / "results" / f"{job_id}.md").read_text(encoding="utf-8")
 
+    def test_dangling_lock_does_not_create_target(self):
+        job_id = self.hand()[0]
+        lock = self.box / job.STEPS_DIR / f"{job_id}.lock"
+        lock.unlink(missing_ok=True)
+        target = self.hub / "outside"
+        try:
+            lock.symlink_to(target)
+        except OSError as error:
+            self.skipTest(str(error))
+        self.assertEqual(self.step(job_id, 1, "--words", "test")[0], job.EXIT_FAILED)
+        self.assertFalse(target.exists())
+
+    def test_cancel_before_step_lock(self):
+        job_id, _ = self.hand()
+        original = job.result_export_lock
+
+        def cancel_first(path, **kwargs):
+            with patch.object(job, "result_export_lock", original):
+                job.finish(self.box, job_id, "failed", "取消", state="dispatched")
+            return original(path, **kwargs)
+
+        with patch.object(job, "result_export_lock", cancel_first):
+            code, out, _ = self.step(job_id, 1, "--words", "test")
+        self.assertEqual(code, 0)
+        self.assertIn("この依頼は終わりました", out)
+        self.assertEqual(self.state(job_id)["at"], 1)
+
     def test_dispatch_hands_only_the_first_step(self):
         job_id, text = self.hand()
         handed = text.split("--- 渡す依頼 ---", 1)[1]

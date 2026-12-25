@@ -88,6 +88,8 @@ def _write(path: Path, data: dict) -> None:
 def _lock(box: Path, job_id: str):
     path = Path(box) / DIR / f"{job_id}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent.is_symlink() or path.is_symlink() or (path.parent / "current").is_symlink():
+        raise OSError(f"報告の目印の保存先にリンクがあります: {path}")
     with path.open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
@@ -162,7 +164,9 @@ def accept(box: Path, ticket: str, content: "str | None", *, parse, apply, appli
     job_id = record["job_id"]
     key = digest(content)
     with _lock(box, job_id):
-        record = lookup(box, ticket) or record
+        record = lookup(box, ticket)
+        if record is None or record.get("job_id") != job_id:
+            raise Refused("unknown", f"報告の目印 {ticket} を再確認できません。")
         receipt = record.get("receipt")
         if receipt:
             if missing or receipt.get("digest") == key:

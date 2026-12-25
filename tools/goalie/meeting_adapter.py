@@ -163,7 +163,8 @@ def _run(hub: Path, src: Path, options: dict | None, dry_run: bool, state: Path,
             counts["保留"] += 1
             continue
         # 同じ資料が別の開催回のものとして入力された場合は先の写しを上書きしない。
-        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        if ((root / SOURCE).is_symlink() or path.parent.is_symlink() or path.is_symlink()
+                or not path.resolve().is_relative_to(root.resolve())):
             counts["保留"] += 1
             continue
         before = path.read_bytes() if path.is_file() else None

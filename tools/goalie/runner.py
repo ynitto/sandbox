@@ -393,7 +393,9 @@ STEP_LOCK_WAIT = 60   # 1 手ずつの依頼の排他を待つ秒数。超えた
 @contextmanager
 def step_job_lock(box: Path, job_id: str, wait: "float | None" = None):
     """1 手ずつの依頼の排他（手の報告と、取消・終了の記録をそろえる）。wait 秒で取れなければ TimeoutError。"""
-    path = box / "steps" / f"{job_id}.lock"
+    path = box / STEPS_DIR / f"{job_id}.lock"
+    if path.parent.is_symlink() or path.is_symlink():
+        raise FinishLockError(f"step のロックにリンクがあります: {path}")
     deadline = time.monotonic() + (STEP_LOCK_WAIT if wait is None else wait)
     stack = ExitStack()
     while True:
@@ -848,6 +850,9 @@ def expire_dispatched(box: Path, now: float, stale: float) -> None:
         try:
             with step_job_lock(box, path.stem, wait=0):
                 _expire_one(box, path, now, stale)
+        except FinishLockError as error:
+            print(error, file=sys.stderr)
+            continue
         except TimeoutError:
             continue   # 手の報告を処理中。次の回に見る
 
@@ -2004,11 +2009,23 @@ def cmd_step(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     with ExitStack() as stack:
         try:
-            stack.enter_context(result_export_lock(box / STEPS_DIR / f"{args.id}.lock"))
+            stack.enter_context(step_job_lock(box, args.id, wait=0))
+        except FinishLockError as error:
+            print(error, file=sys.stderr)
+            return EXIT_FAILED
         except OSError:
             print("前の実行が続いています。前のコマンドの出力を、終了するまで読み直します。")
             return EXIT_OK
-        data = load_steps(box, args.id) or data
+        # ロック取得までに取消・完了や再試行への移動が済んでいる場合がある。
+        if not (box / state / f"{args.id}.md").is_file():
+            if (box / "results" / f"{args.id}.md").is_file():
+                print(f"この依頼は終わりました（{args.id}）。このセッションはここで終わります。")
+                return EXIT_OK
+            print(f"依頼 {args.id} の状態が変わりました。", file=sys.stderr)
+            return EXIT_USAGE
+        data = load_steps(box, args.id)
+        if data is None:
+            return _stop_for_person(box, args.id, "steps-unreadable", "1 手ずつの記録を読めません")
         os.utime(box / state / f"{args.id}.md", None)   # 振ったまま止まったとみなす時計を進める
         if args.at != data["at"] or (data.get("version", 1) >= 2 and data["at"] >= 2):
             # version 2 の 2・3 手目は job report で受ける。step は今の手を出し直すだけ。
@@ -3427,6 +3444,9 @@ def _report_step(args: argparse.Namespace, work_dir: Path, box: Path, record: di
     with ExitStack() as stack:
         try:
             stack.enter_context(step_job_lock(box, job_id))
+        except FinishLockError as error:
+            print(error, file=sys.stderr)
+            return EXIT_FAILED
         except TimeoutError:
             print("前の処理が続いています（処理中）。少し待ってから、同じコマンドを実行します。")
             return EXIT_OK
