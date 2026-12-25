@@ -146,19 +146,19 @@ def posts_of(kind: str, src: Path, path: Path) -> tuple[list[tuple[str, str]], s
         before = digest(path)
     except OSError:
         return None
-    if kind == "teams":
-        items, skipped = teams_adapter.convert_file(src, path)
-        text = teams_adapter.read_text(path)
-        total = len(teams_adapter.split_posts(intake.parse_frontmatter(text)[1])) if text is not None else -1
-        if skipped or not items or total != len(items) or any(item.get("ambiguous") for item in items):
-            return None
-        rows = [(item["external_id"], item["fields"].get("origin_hash", "")) for item in items]
-    else:
-        item = mail_adapter.convert_file(src, path)
-        if not item:
-            return None
-        rows = [(item["external_id"], item["fields"].get("origin_hash", ""))]
     try:
+        if kind == "teams":
+            items, skipped = teams_adapter.convert_file(src, path)
+            text = teams_adapter.read_text(path)
+            total = len(teams_adapter.split_posts(intake.parse_frontmatter(text)[1])) if text is not None else -1
+            if skipped or not items or total != len(items) or any(item.get("ambiguous") for item in items):
+                return None
+            rows = [(item["external_id"], item["fields"].get("origin_hash", "")) for item in items]
+        else:
+            item = mail_adapter.convert_file(src, path)
+            if not item:
+                return None
+            rows = [(item["external_id"], item["fields"].get("origin_hash", ""))]
         if digest(path) != before:
             return None
     except OSError:

@@ -189,6 +189,7 @@ function analyzeClipboardMath(text, requestedHeader) {
   if (!/[\r\n\t]/.test(trimmed) && trimmed.length <= 500) {
     const expression = trimmed.normalize("NFKC");
     if (!/^pi$/i.test(expression) && !/^\d{2,4}[-/]\d{1,2}[-/]\d{1,4}$/.test(expression) &&
+        !/^\d{1,2}([-/])\d{1,2}\1\d{4}$/.test(expression) && !/^\+\d{1,3}(?:-\d{1,4}){1,3}-\d{4}$/.test(expression) &&
         !/^0\d{1,3}-\d{1,4}-\d{3,4}$/.test(expression)) {
       try {
         return { kind: "expression", expression, value: evaluateForDisplay(expression) };

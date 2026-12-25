@@ -54,6 +54,25 @@ class AdapterTests(unittest.TestCase):
     def snapshot(self):
         return {p: p.read_bytes() for p in self.raw.rglob("*.md")}
 
+    def test_unreadable_file_is_retried(self):
+        """読み取りに一度失敗したファイル（別のアプリが開いている・同期の途中など）を、読み済みにしない。"""
+        locked = self.put("b.md", DAY1)
+        self.put("a.md", DAY2)
+        original = Path.read_bytes
+
+        def read_bytes(path):
+            if path == locked:
+                raise PermissionError(13, "使用中")
+            return original(path)
+
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            counts, _ = self.run_adapter()
+        self.assertEqual((counts["新規"], counts["読めない"]), (1, 1))
+        counts, rows = self.run_adapter()
+        self.assertEqual(counts["新規"], 2)
+        self.assertNotIn("読めない", counts)
+        self.assertEqual({row["file"] for row in rows}, {"b.md"})
+
     @unittest.skipUnless(shutil.which("git"), "Git is required")
     def test_private_chat_excluded_from_git_for_both_past_and_new_intake(self):
         vault = self.root.parent
