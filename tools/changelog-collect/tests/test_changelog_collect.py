@@ -102,6 +102,38 @@ class ChangelogCollectTest(unittest.TestCase):
                 self.assertEqual(stderr, "")
                 self.assertEqual(self.read_changelog(), CHANGELOG)
 
+    def test_partial_changelog_write_preserves_original_and_fragments(self):
+        fragment = self.fragment("new.md", "### 新規")
+        original = self.changelog.read_bytes()
+        write_text = Path.write_text
+
+        def partial_write(path, text, **kwargs):
+            write_text(path, text[:12], **kwargs)
+            raise OSError("simulated disk full")
+
+        with patch.object(Path, "write_text", partial_write):
+            code, _, stderr = self.collect()
+
+        self.assertEqual(code, 1)
+        self.assertIn("simulated disk full", stderr)
+        self.assertEqual(self.changelog.read_bytes(), original)
+        self.assertTrue(fragment.exists())
+        self.assertEqual(set(self.changelog.parent.iterdir()), {self.changelog, self.fragments})
+        self.assertEqual(self.collect()[0], 0)
+        self.assertFalse(fragment.exists())
+        self.assertIn("### 新規", self.read_changelog())
+
+    def test_replace_failure_keeps_original_and_fragments(self):
+        fragment = self.fragment("new.md", "### 新規")
+        original = self.changelog.read_bytes()
+        with patch.object(Path, "replace", side_effect=PermissionError("file in use")):
+            code, _, stderr = self.collect()
+        self.assertEqual(code, 1)
+        self.assertIn("file in use", stderr)
+        self.assertEqual(self.changelog.read_bytes(), original)
+        self.assertTrue(fragment.exists())
+        self.assertEqual(set(self.changelog.parent.iterdir()), {self.changelog, self.fragments})
+
     def test_missing_unreleased_heading(self):
         original = CHANGELOG.replace("## [Unreleased]", "## [Unreleased draft]")
         self.changelog.write_text(original, encoding="utf-8")
@@ -181,10 +213,10 @@ class ChangelogCollectTest(unittest.TestCase):
         second = self.fragment("20-second.md", "### 二番目")
         unlink = Path.unlink
 
-        def unlink_with_failure(path):
+        def unlink_with_failure(path, **kwargs):
             if path == first:
                 raise PermissionError("permission denied")
-            unlink(path)
+            unlink(path, **kwargs)
 
         with patch.object(Path, "unlink", unlink_with_failure):
             code, _, stderr = self.collect()
