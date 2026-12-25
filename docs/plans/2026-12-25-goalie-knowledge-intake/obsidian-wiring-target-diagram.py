@@ -1,7 +1,8 @@
 """取り込み整理後の Obsidian 周りの配線図（設計案。obsidian-wiring-target.png / .drawio）を生成する。
 
 現状の図は docs/guides/personal-agent/obsidian-wiring-diagram.py。設計: ../2026-12-25-goalie-knowledge-intake-design.md
-変わる所: 生データ（JSON・メール）は外の変換が Wiki のスレッドノートに書き、goalie の intake はノートの差分を読むだけ。
+変わる所: ソースごとの外部アダプタが整えたデータを共通の書き込み部品（knowledge-notes）に渡し、Wiki のスレッドノートと稼働の記録を書く。
+goalie の intake はノートの差分と稼働の記録を読むだけ。
 goalie の inbox と、inbox から Wiki への写しは無くなる。
 
 全体の構成図（personal-agent-diagram.py）と同じ流儀で描く。
@@ -51,7 +52,7 @@ GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki'
 
 BOX_SIZES = {
  'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
- 'convert': (210, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 72),
+ 'convert': (210, 64), 'raw': (220, 64), 'writer': (210, 64), 'runlog': (220, 64), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 72),
  'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
  'work': (160, 70), 'policy': (190, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
@@ -66,8 +67,10 @@ BOXES = {
  'obsidian-app': ('local', 'Obsidian', '', 85, 254, 'program'),
  'today': ('vault', 'agent/today.md', '候補・承認・結果', 85, 445, 'storage'),
  'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
- 'raw': ('local', '生データ', 'JSON は上書き・メール', 314, 900, 'storage'),
- 'convert': ('local', '外の変換', 'スレッドノートを書く', 85, 900, 'program'),
+ 'raw': ('local', '取得・生データ', 'ソースごと', 314, 830, 'storage'),
+ 'convert': ('local', '外部アダプタ', 'ソースごと', 85, 830, 'program'),
+ 'writer': ('local', 'knowledge-notes', '書き込み・検査', 85, 960, 'program'),
+ 'runlog': ('local', '稼働の記録', '受領・最後の成功', 314, 960, 'storage'),
  'wiki-public': ('wiki', 'public', 'ノート・まとめ', 85, 1130, 'storage'),
  'wiki-private': ('wiki', 'private', 'ノート・まとめ', 350, 1130, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
@@ -100,9 +103,12 @@ EDGES = [
  ('app-today','obsidian-app','today','person','',[(255,336),(255,445)],None,False),
  ('today-vault','today','vault-cmd','file','提案・承認・結果',[(415,480),(670,480)],(544,464),True),
  ('notes-vault','vault-cmd','notes','file','',[(670,501),(565,501),(565,590),(415,590)],None,True),
- ('raw-convert','raw','convert','file','',[(314,937),(295,937)],None,False),
- ('convert-wiki','convert','wiki','file','書く',[(190,975),(190,1085)],(190,1030),False),
- ('wiki-intake','wiki','intake','file','差分を読む',[(590,1085),(590,809),(745,809),(745,756)],(590,1000),False),
+ ('raw-convert','raw','convert','file','',[(314,862),(295,862)],None,False),
+ ('convert-writer','convert','writer','call','整えたデータ',[(190,894),(190,960)],(190,927),False),
+ ('writer-wiki','writer','wiki','file','書く',[(190,1024),(190,1085)],(190,1055),False),
+ ('writer-runlog','writer','runlog','file','',[(295,992),(314,992)],None,False),
+ ('wiki-intake','wiki','intake','file','差分を読む',[(590,1085),(590,809),(745,809),(745,756)],(590,1040),False),
+ ('runlog-intake','runlog','intake','file','',[(534,992),(560,992),(560,790),(700,790),(700,756)],None,False),
  ('intake-vault','intake','vault-cmd','call','出来事',[(720,680),(720,515)],(720,620),False),
  ('cycle-run','dagu-cycle','run','call','毎分',[(1190,199),(1190,284)],(1190,241),False),
  ('cycle-cw','dagu-cycle','change-watch','call','受付',[(1325,157),(1768,157),(1768,550),(1855,550)],(1768,402),False),
