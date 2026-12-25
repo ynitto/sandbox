@@ -1,9 +1,11 @@
 """取り込み整理後の Obsidian 周りの配線図（設計案。obsidian-wiring-target.png / .drawio）を生成する。
 
 現状の図は docs/guides/personal-agent/obsidian-wiring-diagram.py。設計: ../2026-12-25-goalie-knowledge-intake-design.md
-変わる所: ソースごとの外部アダプタが整えたデータを共通の書き込み部品（knowledge-notes）に渡し、Wiki のスレッドノートと稼働の記録を書く。
-goalie の intake はノートの差分と稼働の記録を読むだけ。
-goalie の inbox と、inbox から Wiki への写しは無くなる。
+変わる所（薄いB）: ソースごとの外部アダプタが整えたデータを共通の書き込み部品（knowledge-notes）に渡す。
+knowledge-notes は Vault の外の原文の正本ストア（機械所有・追記、共有／非共有で別の置き場）に追記し、
+Wiki のスレッドノートを正本からの投影として作る。稼働の記録も書く。
+goalie の intake は投影の差分と稼働の記録を読むだけ。正本ストアは読まない。
+goalie の inbox は正本ストアへ移り、inbox から Wiki への写し（intake_archive）は投影の生成に置き換わる。
 
 全体の構成図（personal-agent-diagram.py）と同じ流儀で描く。
 青=プログラム、オレンジ=保存。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
@@ -36,23 +38,24 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "取り込み整理後の Obsidian 周りの配線（設計案）"
 W, H = 2220, 1350
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-25T21:00:00+09:00'
+MODIFIED = '2026-12-26T09:00:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
  'local': ('ローカルPC', (25, 75, 1760, 1245), '#f7fbf8', '#7ac79a'),
  'connectors': ('ローカルPC（連携）', (1810, 368, 380, 952), '#f7fbf8', '#7ac79a'),
  'vault': ('Vault', (45, 392, 498, 399), '#fffaf2', '#cc9a5a'),
- 'wiki': ('llm-wiki/', (56, 1085, 560, 110), STORAGE, '#cc7923'),
+ 'store': ('原文の正本（Vault外）', (45, 1085, 305, 185), STORAGE, '#cc7923'),
+ 'wiki': ('llm-wiki/', (362, 1085, 254, 185), STORAGE, '#cc7923'),
  'goalie': ('Goalie', (620, 230, 1090, 825), '#edf5ff', '#5384bf'),
  'hub': ('ハブ', (1020, 1090, 740, 140), '#fffaf2', '#cc9a5a'),
 }
 # MS365 とローカル連携の表示領域を分ける。
-GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki', 'goalie', 'hub')}
+GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'store', 'wiki', 'goalie', 'hub')}
 
 BOX_SIZES = {
  'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
- 'convert': (210, 64), 'raw': (220, 64), 'writer': (210, 64), 'runlog': (220, 64), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 72),
+ 'convert': (210, 64), 'raw': (220, 64), 'writer': (210, 64), 'runlog': (220, 64), 'wiki-public': (230, 58), 'wiki-private': (230, 58), 'store-public': (250, 58), 'store-private': (250, 58), 'ledger': (300, 72),
  'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
  'work': (160, 70), 'policy': (190, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
@@ -71,8 +74,10 @@ BOXES = {
  'convert': ('local', '外部アダプタ', 'ソースごと', 85, 830, 'program'),
  'writer': ('local', 'knowledge-notes', '書き込み・検査', 85, 960, 'program'),
  'runlog': ('local', '稼働の記録', '受領・最後の成功', 314, 960, 'storage'),
- 'wiki-public': ('wiki', 'public', 'ノート・まとめ', 85, 1130, 'storage'),
- 'wiki-private': ('wiki', 'private', 'ノート・まとめ', 350, 1130, 'storage'),
+ 'store-public': ('store', '共有', '投稿単位・追記', 65, 1130, 'storage'),
+ 'store-private': ('store', '非共有', '投稿単位・追記', 65, 1198, 'storage'),
+ 'wiki-public': ('wiki', 'public', '投影・まとめ', 374, 1130, 'storage'),
+ 'wiki-private': ('wiki', 'private', '投影・まとめ', 374, 1198, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
  'dagu-batch': ('local', 'Dagu: agent-batch', '', 650, 1105, 'program'),
  'run': ('goalie', 'run', '起動・順序', 1075, 284, 'program'),
@@ -105,9 +110,11 @@ EDGES = [
  ('notes-vault','vault-cmd','notes','file','',[(670,501),(565,501),(565,590),(415,590)],None,True),
  ('raw-convert','raw','convert','file','',[(314,862),(295,862)],None,False),
  ('convert-writer','convert','writer','call','整えたデータ',[(190,894),(190,960)],(190,927),False),
- ('writer-wiki','writer','wiki','file','書く',[(190,1024),(190,1085)],(190,1055),False),
+ # 正本へ追記し、正本を読み直して Wiki の投影を作る（投影は消しても正本から作り直せる）。
+ ('writer-store','writer','store','file','追記・読み直し',[(190,1024),(190,1085)],(190,1055),True),
+ ('writer-wiki','writer','wiki','file','正本から投影',[(270,1024),(270,1055),(440,1055),(440,1085)],(355,1055),False),
  ('writer-runlog','writer','runlog','file','',[(295,992),(314,992)],None,False),
- ('wiki-intake','wiki','intake','file','差分を読む',[(590,1085),(590,809),(745,809),(745,756)],(590,1040),False),
+ ('wiki-intake','wiki','intake','file','投影を読む',[(590,1085),(590,809),(745,809),(745,756)],(590,1040),False),
  ('runlog-intake','runlog','intake','file','',[(534,992),(560,992),(560,790),(700,790),(700,756)],None,False),
  ('intake-vault','intake','vault-cmd','call','出来事',[(720,680),(720,515)],(720,620),False),
  ('cycle-run','dagu-cycle','run','call','毎分',[(1190,199),(1190,284)],(1190,241),False),
@@ -142,7 +149,7 @@ EDGES = [
  ('copilot-session','copilot','session','call','',[(1950,937),(1950,1000)],None,False),
  ('session-skills','session','skills','call','',[(2000,1082),(2000,1150)],None,False),
  ('session-job','session','job','call','実行・結果',[(2145,1025),(2165,1025),(2165,710),(1690,710)],(2095,766),False),
- ('skills-wiki','skills','wiki','file','知識',[(2000,1232),(2000,1280),(300,1280),(300,1195)],(1040,1280),True),
+ ('skills-wiki','skills','wiki','file','知識',[(2000,1232),(2000,1280),(480,1280),(480,1270)],(1040,1280),True),
  ('session-policy','session','policy','call','制約',[(1855,1040),(1760,1040),(1760,935),(1705,935)],(1790,985),False),
  ('policy-running','jobs','policy','file','実行中の依頼',[(1500,1133),(1500,1015),(1540,1015),(1540,945)],(1568,1015),False),
  ('policy-config-read','policy-file','policy','file','',[(1640,1133),(1640,945)],None,False),
@@ -312,13 +319,13 @@ check_layout()
 text_center((W/2 - 400, 15, W/2 + 400, 80), TITLE, 34, True)
 for gid, (label, (x, y, w, h), fill, outline) in GROUPS.items():
     d.rounded_rectangle((x, y, x + w, y + h), radius=24, fill=fill, outline=outline, width=3)
-    d.text((x + 24, y + 12), label, font=font(25 if gid in ("vault", "wiki", "hub") else 27, True), fill="#333333")
+    d.text((x + 24, y + 12), label, font=font(25 if gid in ("vault", "store", "wiki", "hub") else 27, True), fill="#333333")
 
 box_font = {}
 for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     bw, bh = box_size(bid)
     fill = AUTONOMOUS_FILL if bid in AUTONOMOUS else {"program": PROGRAM, "storage": STORAGE}.get(kind, PERSON)
-    if bid in {"wiki-public", "wiki-private"}:
+    if bid in {"wiki-public", "wiki-private", "store-public", "store-private"}:
         fill = "#fffaf2"
     d.rounded_rectangle((x, y, x + bw, y + bh), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
@@ -392,7 +399,7 @@ def group_origin(parent):
     return x, y
 
 
-GROUP_PARENT = {"ms365": None, "local": None, "connectors": None, "vault": "local", "wiki": "local", "hub": "local", "goalie": "local"}
+GROUP_PARENT = {"ms365": None, "local": None, "connectors": None, "vault": "local", "store": "local", "wiki": "local", "hub": "local", "goalie": "local"}
 
 lines = [
     f'<mxfile host="app.diagrams.net" modified="{MODIFIED}" agent="Muse" version="24.0.0">',
@@ -423,7 +430,7 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
         style = f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize={font_size};spacing=7;"
     else:
         style = f"rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize={font_size};spacing=7;"
-    if bid in {"wiki-public", "wiki-private"}:
+    if bid in {"wiki-public", "wiki-private", "store-public", "store-private"}:
         style = style.replace("fillColor=#fff0db", "fillColor=#fffaf2")
     if bid in AUTONOMOUS:
         style = style.replace("fillColor=#e5f0ff", "fillColor=#a9c8f5") + "strokeWidth=3;"
