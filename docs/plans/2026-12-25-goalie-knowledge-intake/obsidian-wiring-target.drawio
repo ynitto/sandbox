@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-25T21:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-26T09:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-wiring" name="Obsidian 周りの配線">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2220" pageHeight="1350" math="0" shadow="0">
       <root>
@@ -19,8 +19,11 @@
         <mxCell id="vault" value="Vault" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#fffaf2;swimlaneFillColor=#fffaf2;strokeColor=#cc9a5a;fontColor=#172b4d;collapsible=0;" vertex="1" parent="local">
           <mxGeometry x="20" y="317" width="498" height="399" as="geometry" />
         </mxCell>
+        <mxCell id="store" value="原文の正本（Vault外）" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#fff0db;swimlaneFillColor=#fff0db;strokeColor=#cc7923;fontColor=#172b4d;collapsible=0;" vertex="1" parent="local">
+          <mxGeometry x="20" y="1010" width="305" height="185" as="geometry" />
+        </mxCell>
         <mxCell id="wiki" value="llm-wiki/" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#fff0db;swimlaneFillColor=#fff0db;strokeColor=#cc7923;fontColor=#172b4d;collapsible=0;" vertex="1" parent="local">
-          <mxGeometry x="31" y="1010" width="560" height="110" as="geometry" />
+          <mxGeometry x="337" y="1010" width="254" height="185" as="geometry" />
         </mxCell>
         <mxCell id="goalie" value="Goalie" style="swimlane;html=1;startSize=42;rounded=1;arcSize=12;fontStyle=1;fontSize=19;align=left;spacingLeft=18;fillColor=#edf5ff;swimlaneFillColor=#edf5ff;strokeColor=#5384bf;fontColor=#172b4d;collapsible=0;" vertex="1" parent="local">
           <mxGeometry x="595" y="155" width="1090" height="825" as="geometry" />
@@ -52,11 +55,17 @@
         <mxCell id="runlog" value="&lt;b&gt;稼働の記録&lt;/b&gt;&lt;br&gt;受領・最後の成功" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="289" y="885" width="220" height="64" as="geometry" />
         </mxCell>
-        <mxCell id="wiki-public" value="&lt;b&gt;public&lt;/b&gt;&lt;br&gt;ノート・まとめ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=7;" vertex="1" parent="wiki">
-          <mxGeometry x="29" y="45" width="220" height="54" as="geometry" />
+        <mxCell id="store-public" value="&lt;b&gt;共有&lt;/b&gt;&lt;br&gt;投稿単位・追記" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="store">
+          <mxGeometry x="20" y="45" width="250" height="58" as="geometry" />
         </mxCell>
-        <mxCell id="wiki-private" value="&lt;b&gt;private&lt;/b&gt;&lt;br&gt;ノート・まとめ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=7;" vertex="1" parent="wiki">
-          <mxGeometry x="294" y="45" width="230" height="54" as="geometry" />
+        <mxCell id="store-private" value="&lt;b&gt;非共有&lt;/b&gt;&lt;br&gt;投稿単位・追記" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="store">
+          <mxGeometry x="20" y="113" width="250" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="wiki-public" value="&lt;b&gt;public&lt;/b&gt;&lt;br&gt;投影・まとめ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=7;" vertex="1" parent="wiki">
+          <mxGeometry x="12" y="45" width="230" height="58" as="geometry" />
+        </mxCell>
+        <mxCell id="wiki-private" value="&lt;b&gt;private&lt;/b&gt;&lt;br&gt;投影・まとめ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=7;" vertex="1" parent="wiki">
+          <mxGeometry x="12" y="113" width="230" height="58" as="geometry" />
         </mxCell>
         <mxCell id="dagu-cycle" value="&lt;b&gt;Dagu: agent-cycle&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
           <mxGeometry x="1030" y="47" width="270" height="77" as="geometry" />
@@ -152,15 +161,23 @@
           <mxGeometry relative="1" x="0.0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="writer-wiki" value="書く" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.239286;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="writer" target="wiki">
+        <mxCell id="writer-store" value="追記・読み直し" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.47541;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="writer" target="store">
           <mxGeometry relative="1" x="0.016" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="writer-wiki" value="正本から投影" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.880952;exitY=1;entryX=0.307087;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="writer" target="wiki">
+          <mxGeometry relative="1" x="0.004" as="geometry">
+            <Array as="points">
+              <mxPoint x="270" y="1055" />
+              <mxPoint x="440" y="1055" />
+            </Array>
           </mxGeometry>
         </mxCell>
         <mxCell id="writer-runlog" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;entryX=0;entryY=0.5;jumpStyle=arc;" edge="1" parent="1" source="writer" target="runlog">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="wiki-intake" value="差分を読む" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.953571;exitY=0;entryX=0.357143;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="wiki" target="intake">
+        <mxCell id="wiki-intake" value="投影を読む" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.897638;exitY=0;entryX=0.357143;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="wiki" target="intake">
           <mxGeometry relative="1" x="-0.814" as="geometry">
             <Array as="points">
               <mxPoint x="590" y="809" />
@@ -336,11 +353,11 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="skills-wiki" value="知識" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.435714;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="skills" target="wiki">
-          <mxGeometry relative="1" x="0.1" as="geometry">
+        <mxCell id="skills-wiki" value="知識" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.464567;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="skills" target="wiki">
+          <mxGeometry relative="1" x="0.278" as="geometry">
             <Array as="points">
               <mxPoint x="2000" y="1280" />
-              <mxPoint x="300" y="1280" />
+              <mxPoint x="480" y="1280" />
             </Array>
           </mxGeometry>
         </mxCell>

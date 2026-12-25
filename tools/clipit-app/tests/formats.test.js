@@ -242,3 +242,18 @@ test("JSON Lines never silently drops a bad or non-object record", () => {
   assert.equal(formatOutput('{"id":1}', "tsv"), 'id\r\n1');
   assert.throws(() => require("../src/formats").readTable('{"id":1}\n{"id":2}'), /列数/);
 });
+
+
+test("unique TSV deduplicates whole data rows in first-seen order while retaining the header", () => {
+  assert.ok(FORMATS.some(({ id }) => id === "unique-tsv"));
+  const input = 'id,note,blank\r\n00123,"a""b\nc",\r\n2,"x\ty",\r\n00123,"a""b\nc",\r\n123,"a""b\nc",\r\n2,"x\ty",\r\nid,note,blank';
+  assert.equal(formatOutput(input, "unique-tsv"), 'id\tnote\tblank\r\n00123\t"a""b\nc"\t\r\n2\t"x\ty"\t\r\n123\t"a""b\nc"\t\r\nid\tnote\tblank');
+  assert.equal(formatOutput('x\ty\n"a\tb"\tc\na\t"b\tc"\n"a\tb"\tc', "unique-tsv"), 'x\ty\r\n"a\tb"\tc\r\na\t"b\tc"');
+  assert.equal(formatOutput("| A | B |\n| --- | --- |\n| a | 01 |\n| a | 01 |\n| A | 01 |", "unique-tsv"), "A\tB\r\na\t01\r\nA\t01");
+  assert.equal(formatOutput("a\tb\n\t\n\t", "unique-tsv"), "a\tb\r\n\t");
+  assert.equal(formatOutput("a\tb", "unique-tsv"), "a\tb");
+  assert.throws(() => formatOutput("a,b", "unique-tsv"), /表/);
+  assert.throws(() => formatOutput("a,b\nc,d,e", "unique-tsv"), /表/);
+  assert.throws(() => formatOutput('a,b\n"unfinished,c', "unique-tsv"), /表/);
+  assert.throws(() => formatOutput(Array(125_001).fill("a,b").join("\n"), "unique-tsv"), /セル数/);
+});

@@ -2095,6 +2095,7 @@ def _complete_steps(box: Path, job_id: str, data: dict, meta: dict, state: str, 
     clear_job_mark(box, job_id, meta)
     for kind in ("work", "record"):
         (box / "tmp" / f"{job_id}.{kind}.md").unlink(missing_ok=True)
+    (box / ATTENTION_DIR / f"{job_id}.json").unlink(missing_ok=True)   # 終わった依頼に確認待ちを残さない
     return "done"
 
 
@@ -3377,13 +3378,26 @@ def resend_attention(box: Path) -> int:
         return 0
     sent = 0
     for path in sorted(folder.glob("*.json")):
+        job_id = path.stem
+        if not JOB_ID.fullmatch(job_id):
+            continue
         try:
-            record = read_export_json(path)
+            # 手の報告と同じ排他の中で、記録と依頼の今の状態を読み直してから出す。
+            with step_job_lock(box, job_id, wait=0):
+                try:
+                    record = read_export_json(path)
+                except FileNotFoundError:
+                    continue
+                if record.get("notified") or record.get("job_id") != job_id:
+                    continue
+                if not any((box / state / f"{job_id}.md").exists() for state in ("running", "dispatched")):
+                    path.unlink(missing_ok=True)   # 依頼は終わっている。確認待ちは解消（新しく知らせない）
+                    continue
+                sent += flag_job(box, job_id, str(record.get("reason") or ""), str(record.get("detail") or ""))
+        except TimeoutError:
+            continue   # 手の報告を処理中。次の回に見る
         except (OSError, ValueError):
             continue
-        if record.get("notified") or not JOB_ID.fullmatch(str(record.get("job_id") or "")):
-            continue
-        sent += flag_job(box, record["job_id"], str(record.get("reason") or ""), str(record.get("detail") or ""))
     return sent
 
 

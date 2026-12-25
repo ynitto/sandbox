@@ -690,6 +690,21 @@ for (const available of [true, false]) {
       assert.equal(clips.find(({ id }) => id === selected.id).text, original);
     });
 
+    if (available) await t.test("selected table copies unique data rows without changing the original", async () => {
+      const original = 'id\tname\r\n00123\t山田\r\n00123\t山田\r\n123\t山田';
+      const selected = await api.addText(original);
+      const { formats } = await api.listTools();
+      assert.ok(formats.some(({ id }) => id === "unique-tsv"));
+      const expected = "id\tname\r\n00123\t山田\r\n123\t山田";
+      const output = await api.formatOutput(selected.text, "unique-tsv");
+      assert.equal(output, expected);
+      await api.copyOutput(output);
+      assert.equal(committedText, expected);
+      const { clips } = await api.getState();
+      assert.equal(clips[0].text, expected);
+      assert.equal(clips.find(({ id }) => id === selected.id).text, original);
+    });
+
     if (available) await t.test("selected JSON Lines logs convert to TSV through clipboard IPC", async () => {
       const original = '{"id":9007199254740993,"ms":12.30}\n{"id":2,"ms":15}';
       const selected = await api.addText(original);

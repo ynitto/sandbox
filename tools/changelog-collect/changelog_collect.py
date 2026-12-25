@@ -2,12 +2,33 @@
 """未リリースのフラグメントを CHANGELOG.md に取り込む。"""
 
 import argparse
+import os
+import stat
+import tempfile
 from pathlib import Path
 import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
 UNRELEASED = "## [Unreleased]"
+
+
+def replace_changelog(path: Path, body: str) -> None:
+    """Keep the existing changelog intact until the complete new file is ready."""
+    # Preserve the target of an explicitly supplied symlink, as write_text did.
+    path = path.resolve(strict=True)
+    mode = stat.S_IMODE(path.stat().st_mode)
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    os.close(fd)
+    temporary = Path(name)
+    try:
+        temporary.write_text(body, encoding="utf-8", newline="\n")
+        temporary.chmod(mode)
+        with temporary.open("r+b") as handle:
+            os.fsync(handle.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main(argv=None):
@@ -56,7 +77,7 @@ def main(argv=None):
         if args.dry_run:
             print(block, end="")
         else:
-            args.changelog.write_text(before + "\n" + block + after, encoding="utf-8", newline="\n")
+            replace_changelog(args.changelog, before + "\n" + block + after)
             for path in fragments:
                 try:
                     path.unlink()
