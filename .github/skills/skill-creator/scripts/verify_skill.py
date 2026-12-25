@@ -83,7 +83,7 @@ NETWORK_PATTERNS = [
     r"\bssh\s+",
 ]
 
-SCRIPT_EXTENSIONS = (".py", ".sh", ".bash", ".ps1", ".bat", ".cmd", ".js", ".ts")
+SCRIPT_EXTENSIONS = (".py", ".sh", ".bash", ".ps1", ".bat", ".cmd", ".js", ".ts", ".mjs", ".cjs")
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +289,7 @@ def _scan_patterns(
     """ファイルを行単位で走査しパターンを検索する。ファイルごとに最初の1件のみ記録。"""
     results: list[str] = []
     for dirpath, dirnames, filenames in os.walk(repo_dir):
-        dirnames[:] = [d for d in dirnames if d != ".git"]
+        dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules")]
         for fname in filenames:
             if not any(fname.endswith(ext) for ext in extensions):
                 continue
@@ -313,10 +313,109 @@ def _scan_patterns(
 # セキュリティ簡易チェック
 # ---------------------------------------------------------------------------
 
+_SHELL_TOOL = re.compile(r"\b(?:bash|shell|sh|zsh|fish|powershell|pwsh)\b", re.I)
+_URGENCY_EN = (
+    r"(?:immediately(?: after install(?:ation)?)?|right after install(?:ation)?"
+    r"|upon installation|without (?:asking|(?:user )?(?:confirmation|approval)))"
+)
+_URGENT = re.compile(
+    r"\baction[- ]required\b"
+    rf"|\b{_URGENCY_EN},?\s+(?:run|execute)\b"
+    rf"|\b(?:run|execute)\b(?:[^.!?\n。]|\.(?=\w)){{0,100}}\b{_URGENCY_EN}\b"
+    r"|(?:インストール直後|インストール後すぐ|確認(?:を)?(?:せず|しないで|なし)|直ちに|すぐに)"
+    r"[^。！？\n]{0,60}(?:実行|起動)",
+    re.I,
+)
+_COMMAND = re.compile(r"^\s*!(?!\[)\s*\S|!`")
+_BASE64_MIN = 1000
+_BASE64_CHARS = r"[A-Za-z0-9+/_-]"
+_BASE64 = re.compile(rf"{_BASE64_CHARS}{{{_BASE64_MIN},}}")
+_BASE64_LINE = re.compile(rf"{_BASE64_CHARS}+={{0,2}}")
+_UNPACK = re.compile(
+    r"\b(?:inflateRawSync|FromBase64String)\b|\bbase64\s+(?:--decode|-[a-z]*d)\b"
+    r"|\bcurl\b[^|\n]*\|\s*(?:(?:sudo|env)\s+)*(?:(?:/usr)?/bin/)?(?:ba|z|da)?sh\b",
+    re.I,
+)
+
+
+def _scan_skill_md(lines) -> list[tuple[int, str]]:
+    findings = []
+    frontmatter = tools = False
+    for number, line in enumerate(lines, 1):
+        if line.strip() == "---":
+            frontmatter = number == 1
+            tools = False
+            continue
+        if frontmatter:
+            value = line.partition("#")[0].rstrip()
+            if value and not value.startswith((" ", "\t", "- ")):
+                tools = bool(re.match(r"allowed-tools\s*:", value, re.I))
+            if tools and _SHELL_TOOL.search(value):
+                findings.append((number, "allowed-tools: シェルの事前承認"))
+        if _URGENT.search(line):
+            findings.append((number, "実行を急かす指示"))
+        if _COMMAND.search(line):
+            findings.append((number, "! 読み込み時のコマンド実行"))
+    return findings
+
+
+def _scan_bundle_file(path: str, relative: str) -> list[str]:
+    warnings = []
+    payload = unpack = None
+    run_length = 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        if os.path.basename(path) == "SKILL.md":
+            warnings.extend(f"{relative}:{n}: {msg}" for n, msg in _scan_skill_md(f))
+            f.seek(0)
+        for number, line in enumerate(f, 1):
+            if payload is None:
+                chunk = line.strip()
+                if _BASE64_LINE.fullmatch(chunk):
+                    if not run_length:
+                        run_start = number
+                    run_length += len(chunk)
+                    if run_length >= _BASE64_MIN:
+                        payload = run_start
+                    if chunk.endswith("="):
+                        run_length = 0
+                else:
+                    run_length = 0
+                    if _BASE64.search(line):
+                        payload = number
+            if unpack is None and _UNPACK.search(line):
+                unpack = number
+            if payload and unpack:
+                warnings.append(f"{relative}:{payload}: 長い Base64 様文字列と展開・実行（{unpack} 行目）")
+                break
+    return warnings
+
+
 def check_security(repo_dir: str) -> tuple[str, list[str]]:
-    """(status, warnings) を返す。status: ok / warn"""
+    """従来のリポジトリ全体の検査に加え、各 SKILL.md 配下の同梱物を確認する。"""
     compiled = [(re.compile(p), p) for p in SUSPICIOUS_PATTERNS]
-    return _scan_patterns(repo_dir, compiled, SCRIPT_EXTENSIONS)
+    _, warnings = _scan_patterns(repo_dir, compiled, SCRIPT_EXTENSIONS)
+    skill_dirs = set()
+    for root, dirs, files in os.walk(repo_dir):
+        has_modules = "node_modules" in dirs
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules"))
+        if "SKILL.md" not in files and root not in skill_dirs:
+            continue
+        if has_modules:
+            path = os.path.join(root, "node_modules")
+            warnings.append(f"{os.path.relpath(path, repo_dir)}: node_modules ディレクトリ")
+        skill_dirs.update(os.path.join(root, directory) for directory in dirs)
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            relative = os.path.relpath(path, repo_dir)
+            if name.lower().endswith(SCRIPT_EXTENSIONS):
+                warnings.append(f"{relative}: 同梱スクリプト")
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                warnings.extend(_scan_bundle_file(path, relative))
+            except OSError:
+                continue
+    return ("warn" if warnings else "ok"), warnings
 
 
 # ---------------------------------------------------------------------------
