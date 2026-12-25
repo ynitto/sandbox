@@ -45,6 +45,7 @@ def collect(args, state: dict) -> tuple[list[dict], dict, int]:
         fields = item["fields"]
         posts.append({"message_id": item["external_id"], "thread_id": fields["thread_id"], "posted_at": fields["posted_at"],
                       "author": fields["author"], "body": item["body"], "url": "", "channel": fields["channel"],
+                      "title": item["title"], "thread_rule": fields.get("thread_rule", ""),
                       "visibility": "shared" if common.shared(fields["channel"], args.share) else "private",
                       "operation": "upsert"})
     return posts, {"files": seen}, held

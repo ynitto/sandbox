@@ -56,6 +56,7 @@ def collect(args, state: dict) -> tuple[list[dict], dict, int]:
             bindings.setdefault(k, thread)
         posts.append({"message_id": ident, "thread_id": thread, "posted_at": item["fields"]["posted_at"],
                       "author": "", "body": item["body"], "url": item["fields"]["url"], "channel": "teams-meeting",
+                      "title": item["title"], "thread_rule": item["fields"].get("thread_rule", ""),
                       "visibility": "private", "operation": "upsert"})
     return posts, {"bindings": bindings}, held
 

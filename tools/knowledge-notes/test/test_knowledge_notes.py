@@ -131,6 +131,15 @@ class WriterTests(unittest.TestCase):
         (_, sections), = self.notes().values()
         self.assertEqual(len(sections), 1)
 
+    def test_title_and_thread_rule_are_kept(self):
+        kn.write_batch(self.wiki, batch(post("m1", title=" 見積  の件 ", thread_rule="subject")))
+        (fields, sections), = self.notes().values()
+        section, = sections.values()
+        self.assertEqual(fields["thread_rule"], "subject")
+        self.assertEqual((kn.title_of(section["heading"]), kn.author_of(section["heading"])), ("見積 の件", "山田"))
+        self.assertEqual(section["body"], "本文")
+        self.assertIn("thread_rule", "".join(kn.batch_problems(batch(post("m2", thread_rule="a b")))))
+
     def test_cli_write_prints_receipt_and_records_failure(self):
         path = self.wiki.parent / "b.json"
         path.write_text(json.dumps(batch(post("m1"))), encoding="utf-8")

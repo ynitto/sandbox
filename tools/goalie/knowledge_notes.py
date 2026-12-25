@@ -40,7 +40,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SCHEMA = "kn/1"
 SUPPORTED_SCHEMAS = (SCHEMA,)
 STATE_DIR = ".knowledge-notes"   # Wiki 直下。Git から外す
@@ -232,8 +232,10 @@ def batch_problems(batch) -> list[str]:
             problems.append(f"{where}.operation は upsert か delete です")
         if post.get("visibility", "private") not in VISIBILITIES:
             problems.append(f"{where}.visibility は shared か private です")
-        for name in ("author", "url", "channel"):
+        for name in ("author", "url", "channel", "title", "thread_rule"):
             _text(post.get(name), f"{where}.{name}", problems, required=False)
+        if post.get("thread_rule") and not re.fullmatch(r"[\w.-]+", post["thread_rule"]):
+            problems.append(f"{where}.thread_rule は英数字と . _ - だけにしてください")
         posted = _text(post.get("posted_at"), f"{where}.posted_at", problems, required=False)
         if posted and parse_time(posted) is None:
             problems.append(f"{where}.posted_at が日時として読めません")
@@ -308,8 +310,20 @@ def neutral(body: str) -> str:
     return re.sub(r"^(<!-- kn-post )", r"\\\1", body, flags=re.M)
 
 
+TITLE_LINE = "題: "
+
+
 def author_of(heading: str) -> str:
-    return heading.split(" · ", 1)[1].strip() if " · " in heading else ""
+    first = heading.split("\n", 1)[0]
+    return first.split(" · ", 1)[1].strip() if " · " in first else ""
+
+
+def title_of(heading: str) -> str:
+    """投稿の題（任意。メールの件名や会議名）。見出しの 2 行目に「題: 」で書く。"""
+    for line in heading.split("\n")[1:]:
+        if line.startswith(TITLE_LINE):
+            return line[len(TITLE_LINE):].strip()
+    return ""
 
 
 def render(fields: dict, sections: dict) -> str:
@@ -332,6 +346,9 @@ def section_of(post: dict, deleted: bool) -> dict:
     when = at[:16].replace("T", " ") or "日時不明"
     author = (post.get("author") or "").strip()
     heading = f"## {when}" + (f" · {author}" if author and not deleted else "")
+    title = " ".join((post.get("title") or "").split())
+    if title and not deleted:
+        heading += f"\n{TITLE_LINE}{neutral(title)}"
     text = DELETED if deleted else (neutral(post["body"].replace("\r\n", "\n").strip("\n")) or "（本文なし）")
     return {"version": "" if deleted else body_version(post["body"]), "at": at,
             "url": "" if deleted or re.search(r"\s|-->", post.get("url") or "") else (post.get("url") or ""),
@@ -389,7 +406,8 @@ def _read_note(path: Path) -> tuple[dict, dict]:
         return {}, {}
 
 
-def _fields_for(batch: dict, thread: str, visibility: str, sections: dict, old: dict, channel: str) -> dict:
+def _fields_for(batch: dict, thread: str, visibility: str, sections: dict, old: dict, channel: str,
+                rule: str = "") -> dict:
     times = sorted(v["at"] for v in sections.values() if parse_time(v["at"]))
     first = (times[0] if times else batch["observed_at"])[:10]
     alive = sum(1 for v in sections.values() if v["body"] != DELETED)
@@ -402,6 +420,7 @@ def _fields_for(batch: dict, thread: str, visibility: str, sections: dict, old: 
         "channel": channel, "created": old.get("created") or first,
         "updated": (times[-1] if times else first)[:10], "sources": urls,
         "written_by": f"knowledge-notes/{VERSION}",
+        **({"thread_rule": rule} if rule else {}),
     }
 
 
@@ -479,7 +498,8 @@ def write_batch(wiki: Path, batch: dict) -> dict:
                                     "version": section["version"], "observed_at": batch["observed_at"],
                                     "deleted": deleted}
             channel = fields.get("channel") or next((p.get("channel") for p in posts if p.get("channel")), "")
-            pending[path] = (_fields_for(batch, thread, visibility, sections, fields, channel), sections)
+            rule = next((p["thread_rule"] for p in reversed(posts) if p.get("thread_rule")), fields.get("thread_rule", ""))
+            pending[path] = (_fields_for(batch, thread, visibility, sections, fields, channel, rule), sections)
             threads_index[thread_key] = {"note": path.relative_to(wiki).as_posix(), "visibility": visibility}
         for path, (fields, sections) in pending.items():
             if not fields.get("schema"):
