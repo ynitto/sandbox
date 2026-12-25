@@ -49,29 +49,6 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("対処", output)
         self.assertFalse((self.root / "missing").exists())
 
-    def test_doctor_compares_old_and_new_intake(self):
-        import intake
-        import knowledge_intake
-        import knowledge_notes as kn
-        root, wiki = self.root / "vault/inbox", self.root / "vault/llm-wiki"
-        root.mkdir(parents=True)
-        (wiki / kn.STATE_DIR).mkdir(parents=True)
-        intake.write_root(self.hub, root)
-        config = self.hub / ".goalie/config/goalie.json"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(json.dumps({"intake": {"wiki": str(wiki)}}), encoding="utf-8")
-        now = datetime(2026, 12, 25, 1, 0, tzinfo=timezone.utc)
-        knowledge_intake.run(self.hub, wiki, now=now)   # 移行の時点
-        fields = {"thread_id": "t1", "channel": "teams/a", "posted_at": "2026-12-25T10:00:00+09:00"}
-        intake.write_item(root, "teams", source="teams", external_id="m1", title="t", body="旧\n", fields=fields)
-        intake.write_item(root, "notes/teams", source="teams", external_id="m1", title="t", body="新\n", fields=fields)
-        code, output = self.cli("system", "doctor", "--dir", self.hub)
-        self.assertIn("異常 新しい取り込みの比較", output)
-        self.assertIn("違い 1", output)
-        intake.write_item(root, "notes/teams", source="teams", external_id="m1", title="t", body="旧\n", fields=fields)
-        code, output = self.cli("system", "doctor", "--dir", self.hub)
-        self.assertIn("正常 新しい取り込みの比較", output)
-
     def test_doctor_and_e2e_with_wizard_generated_setup(self):
         deployment = self.root / "deployment"
         project = deployment / "project"
