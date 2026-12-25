@@ -10,14 +10,19 @@ import datetime as dt
 import hashlib
 import json
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import intake
+import layout
+import runner
 
 SOURCE = "teams-meeting"
 ADAPTER = "meeting_adapter/1"
 MAX_JSON = 16 * 1024 * 1024
+STATE = "meeting-adapter.json"
+LOCK = "meeting-adapter.lock"
 
 
 def key(*values: str) -> str:
@@ -78,7 +83,37 @@ def parse(packet: dict) -> dict:
                 folder=f"{SOURCE}/{key(scope)[:16]}")
 
 
+def read_bindings(path: Path) -> dict:
+    # 台帳は inbox の掃除や元ファイルの移動とは独立した開催回の正本。
+    # 破損した場合に空として扱うと別開催回を誤って取り込むので停止する。
+    if path.is_symlink():
+        raise ValueError("会議の開催回台帳にリンクがあります")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    if (not isinstance(data, dict) or type(data.get("version")) is not int
+            or data["version"] != 1 or not isinstance(data.get("bindings"), dict)
+            or not all(re.fullmatch(r"(?:call|artifact)-[0-9a-f]{64}", k)
+                       and isinstance(v, str) and re.fullmatch(r"meeting-[0-9a-f]{64}", v)
+                       for k, v in data["bindings"].items())):
+        raise ValueError("会議の開催回台帳が不正です")
+    return data["bindings"]
+
+
 def run(hub: Path, src: Path, options: dict | None = None, dry_run=False) -> tuple[dict, list]:
+    lock = layout.old_path(hub, LOCK)
+    if lock.is_symlink() or not lock.resolve().is_relative_to(hub.resolve()):
+        raise ValueError("会議アダプタのロックにリンクがあります")
+    # dry-run はロックファイルも台帳も作らない。実際の実行で必ず再確認する。
+    with nullcontext() if dry_run else runner.result_export_lock(lock):
+        state = layout.place(hub, STATE)
+        if not state.resolve().is_relative_to(hub.resolve()):
+            raise ValueError("会議の開催回台帳の場所が不正です")
+        return _run(hub, src, options, dry_run, state, read_bindings(state))
+
+
+def _run(hub: Path, src: Path, options: dict | None, dry_run: bool, state: Path, bindings: dict) -> tuple[dict, list]:
     root = intake.read_root(hub)
     if root is None:
         raise ValueError("情報インテークのルートが未設定です")
@@ -119,7 +154,12 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run=False) -> tup
     for ident, item in entries.items():
         path = root / item["folder"] / intake._filename(SOURCE, ident)
         fields = dict(item["fields"], status=status)
-        if ident in conflicts or (item["call"] and len(calls[item["call"]]) != 1):
+        binding_keys = [ident]
+        if item["call"]:
+            binding_keys.append("call-" + key(*item["call"]))
+        thread = fields["thread_id"]
+        if (ident in conflicts or (item["call"] and len(calls[item["call"]]) != 1)
+                or any(bindings.get(k, thread) != thread for k in binding_keys)):
             counts["保留"] += 1
             continue
         # 同じ資料が別の開催回のものとして入力された場合は先の写しを上書きしない。
@@ -134,6 +174,13 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run=False) -> tup
                 continue
             if status == "open" and old_body.replace("\r\n", "\n") == item["body"].replace("\r\n", "\n"):
                 fields["status"] = old.get("status", "open")
+        # 公開する前に開催回を固定する。停止で予約だけ残っても、同じ開催回なら再実行できる。
+        # 別開催回への付け替えは、元ファイル・inbox の写しを消しても許可しない。
+        additions = {k: thread for k in binding_keys if k not in bindings}
+        if additions:
+            bindings.update(additions)
+            if not dry_run:
+                runner.write_export_json(state, {"version": 1, "bindings": bindings})
         if not dry_run:
             path = intake.write_item(root, item["folder"], source=SOURCE, external_id=ident, title=item["title"], body=item["body"], fields=fields)
             after = path.read_bytes() if path.is_file() else None

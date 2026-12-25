@@ -1326,8 +1326,9 @@ python intake_adapters.py --dir C:/work/hub --meetings C:/work/raw/meetings --dr
 }
 ```
 
-- `scope` はアカウントごとに固定した名前、`event_id` は定例会議でも各回で異なる `iCalUId` などを使用。`meeting_id` は API の ID、`artifact_id` は資料 ID。AI 議事録は `kind: recap` とし、`content` を `{"meetingNotes": [...], "actionItems": [...]}` に変えます。
-- 同じ開催回の資料は1出来事にまとめます。資料 ID を使って重複を防ぎ、同じ callId が複数開催回に割り当てられた入力や壊れた JSON は保留します。取得元ファイルの削除は情報の削除と見なさず、会議資料は生データ退避の対象にも入れません。
+- `scope` はアカウントごとに固定した名前、`event_id` は定例会議でも各回で異なる `iCalUId` などを使用。`meeting_id` は API の ID、`artifact_id` は資料 ID。AI 議事録は `kind: recap` とし、`artifact_id`・`call_id`・`artifact_created_at` には照合済みの AI insight 自身の id・callId・createdDateTime を使用、`content` を `{"meetingNotes": [...], "actionItems": [...]}` に変えます。開催回の情報は同じままです。
+- 文字起こしの個別取得が失敗する場合は、PAD の別フローで List meeting transcripts の一覧だけを使い、対象日時に一致する空でない callId を List AI insights の callId と照合します。個別取得・本文取得は省いて Get AI insight のみ試せます。照合できない、または曖昧な開催回は保留し、取得権限のない資料を無理に取得しません。
+- 同じ開催回の資料は1出来事にまとめます。資料 ID を使って重複を防ぎ、同じ callId が複数開催回に割り当てられた入力や壊れた JSON は保留します。開催回の固定は .goalie の meeting-adapter.json 台帳（新レイアウトでは ledger/ 内）にハッシュで記録し、元ファイル・inbox の退避後も維持します。台帳が壊れているときは取り込みを停止します。取得元ファイルの削除は情報の削除と見なさず、会議資料は生データ退避の対象にも入れません。
 - 時刻にはタイムゾーンが必要。フィードで VTT の発言が隠れないよう `<v 話者>` を話者名の表記に変換しますが、元の JSON は変更しません。会議 ID だけで開催回を推定しません。最大16MiB/資料。
 - 取得側の認証情報、参加パスコード、参加 URL は保存しない構成にしてください。Git 除外と職場のアクセス制御・Obsidian Sync の許可は別です。
 

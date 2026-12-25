@@ -9,6 +9,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import intake
+import layout
+import runner
 import intake_adapters
 import intake_archive
 import meeting_adapter as meeting
@@ -74,6 +76,62 @@ class AdapterTests(unittest.TestCase):
         self.put("one.json", event_id="wrong")
         self.assertEqual(meeting.run(self.hub, self.src)[0]["保留"], 2)
         self.assertEqual(len(intake.scan(self.root)), 1)
+
+    def test_call_binding_survives_removed_raw_and_intake_copy(self):
+        original = self.put("one.json")
+        self.assertEqual(meeting.run(self.hub, self.src)[0]["新規"], 1)
+        original.unlink()
+        # The binding must outlive the raw file and intake cleanup.
+        for path in self.root.rglob("*.md"):
+            path.unlink()
+        wrong = self.put("wrong.json", kind="recap", artifact_id="recap-wrong", event_id="occ-2",
+                         content={"meetingNotes": [{"text": "別の開催回"}]})
+        self.assertEqual(meeting.run(self.hub, self.src)[0]["保留"], 1)
+        self.assertEqual(intake.scan(self.root), [])
+        wrong.unlink()
+        self.put("right.json", kind="recap", artifact_id="recap-right",
+                 content={"meetingNotes": [{"text": "元の開催回"}]})
+        self.assertEqual(meeting.run(self.hub, self.src)[0]["新規"], 1)
+        original_thread = meeting.parse(packet())["fields"]["thread_id"]
+        self.assertEqual(intake.scan(self.root)[0]["thread_id"], original_thread)
+
+    def test_binding_dry_run_and_migration(self):
+        self.put("one.json")
+        state = layout.place(self.hub, meeting.STATE)
+        self.assertEqual(meeting.run(self.hub, self.src, dry_run=True)[0]["新規"], 1)
+        self.assertFalse(state.exists())
+        self.assertFalse(layout.old_path(self.hub, meeting.LOCK).exists())
+        meeting.run(self.hub, self.src)
+        layout.apply(self.hub, layout.plan(self.hub))
+        self.assertFalse(state.exists())
+        migrated = layout.place(self.hub, meeting.STATE)
+        self.assertTrue(migrated.is_file())
+        (self.src / "one.json").unlink()
+        self.put("wrong.json", event_id="occ-2", artifact_id="vtt-2")
+        self.assertEqual(meeting.run(self.hub, self.src)[0]["保留"], 1)
+        self.assertEqual(len(intake.scan(self.root)), 1)
+
+    def test_corrupt_binding_fails_closed_and_parallel_import_is_locked(self):
+        self.put("one.json")
+        meeting.run(self.hub, self.src)
+        with runner.result_export_lock(layout.old_path(self.hub, meeting.LOCK)):
+            with self.assertRaises(OSError):
+                meeting.run(self.hub, self.src)
+        state = layout.place(self.hub, meeting.STATE)
+        state.write_text('{"version":1,"bindings":[]}', encoding="utf-8")
+        self.put("other.json", artifact_id="vtt-2", event_id="occ-2")
+        with self.assertRaises(ValueError):
+            meeting.run(self.hub, self.src)
+        self.assertEqual(len(intake.scan(self.root)), 1)
+
+    def test_artifact_binding_without_call_id_survives_cleanup(self):
+        self.put("one.json", call_id="")
+        meeting.run(self.hub, self.src)
+        for path in self.root.rglob("*.md"):
+            path.unlink()
+        self.put("one.json", call_id="", event_id="occ-2")
+        self.assertEqual(meeting.run(self.hub, self.src)[0]["保留"], 1)
+        self.assertEqual(intake.scan(self.root), [])
 
     def test_repeat_does_not_reopen_done_or_copy_same_artifact_twice(self):
         self.put("one.json")
