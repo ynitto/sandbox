@@ -157,6 +157,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("非共有に固定", screen)
         self.assertIn("teams=共有可、mail=非共有", screen)
         path = self.hub / setup_wizard.GOALIE_CONFIG
+        self.assertEqual(setup_wizard.read_object(path)["intake"]["sources"], {"teams": "public", "mail": "private"})
+        self.converse([""], *options)   # 選び直さない再実行では登録を変えない
         data = setup_wizard.read_object(path)
         self.assertEqual(data["intake"]["sources"], {"teams": "public", "mail": "private"})
         data["feed_triage"]["watch_keywords"] = ["保持"]
@@ -541,7 +543,7 @@ class SetupWizardTests(unittest.TestCase):
         original_hook = '{"custom": true}\n'
         hook.write_text(original_hook, encoding="utf-8")
         today = edit("today")[1]
-        code, screen, _ = self.converse(["6", today, "2", today, "0", "", ""], "--sync-dir", str(self.sync))
+        code, screen, _ = self.converse(["6", today, "3", today, "0", "", ""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
         self.assertIn(f"{today}. 今日のページ: 表示のみ", screen)
         self.assertIn(f'既存フック: {hook.as_posix()}', screen)
@@ -549,13 +551,60 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("実行を再開する前", screen)
         self.assertEqual(hook.read_text(encoding="utf-8"), original_hook)
         self.assertNotIn("today_pilot", screen.split("既存フック")[0])
-        self.assertIn("1 か 0 を入力してください", screen)
+        self.assertIn("1、2、0 のいずれかを入力してください", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
         # Enter だけの再実行では ON に戻らない。
         code, screen, _ = self.converse([""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
         self.assertIn("今日 停止", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
+
+    def test_today_delivery_is_chosen_with_confirmation_and_kept(self):
+        options = ("--sync-dir", str(self.sync))
+        self.converse([""], *options)
+        path, today = self.today_config()
+        self.assertIs(today["copilot_dispatch"], False)   # 既定は表示のみ
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["today_pilot"].update(sources=["teams"], link_hosts=["teams.example"])
+        path.write_text(json.dumps(config), encoding="utf-8")
+        # 配信ありは確認してから。やめれば変えない。
+        code, screen, _ = self.converse(edit("today", "2", "") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn("Copilot に渡す取得元: teams。", screen)
+        self.assertIn("配信の設定は変えませんでした", screen)
+        self.assertIs(self.today_config()[1]["copilot_dispatch"], False)
+        code, screen, _ = self.converse(edit("today", "2", "y") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn("今日のページ: Copilot配信あり（取得元 teams、本人専用ハブ）", screen)
+        saved = self.today_config()[1]
+        self.assertEqual((saved["copilot_dispatch"], saved["sources"], saved["link_hosts"], saved["private_hub"]),
+                         (True, ["teams"], ["teams.example"], True))
+        # Enter だけの再実行では変えない。表示のみを選ぶと配信だけを止め、手書きの値は残す。
+        code, screen, _ = self.converse([""], *options)
+        self.assertIn("今日 Copilot配信あり（取得元 teams、本人専用ハブ）", screen)
+        self.assertIs(self.today_config()[1]["copilot_dispatch"], True)
+        self.converse(edit("today", "1") + [""], *options)
+        saved = self.today_config()[1]
+        self.assertEqual((saved["copilot_dispatch"], saved["sources"], saved["enabled"]), (False, ["teams"], True))
+
+    def test_digest_row_matches_what_batch_runs(self):
+        import feed_switch
+        import stages
+        options = ("--sync-dir", str(self.sync))
+        self.converse([""], *options)
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        for disabled in (False, True):
+            with self.subTest(triage_disabled=disabled):
+                data = setup_wizard.read_object(path)
+                if disabled:
+                    data["feed_triage"]["enabled"] = False   # 一覧は使うが、振り分けだけ手で止めた
+                path.write_text(json.dumps(data), encoding="utf-8")
+                code, screen, _ = self.converse([""], *options)
+                self.assertEqual(code, 0)
+                running = any(key == "feed_triage" for key, *_ in stages.slow_stages(self.hub, stages.read_config(self.hub)))
+                self.assertIs(feed_switch.effective(self.hub)["digest"], running)
+                self.assertIs(running, not disabled)
+                self.assertIn("まとめ 一覧に追随（" + ("ON" if running else "OFF") + "）", screen)
 
     def test_today_pilot_modules_are_installed_and_hand_edits_are_kept(self):
         self.invoke("--yes", "--today", "off")
@@ -871,7 +920,7 @@ class SetupWizardTests(unittest.TestCase):
     def test_missing_sync_folder_is_not_created(self):
         dags = self.root / "live"
         _, screen, _ = self.converse([""], "--sync-dir", self.sync, dagu=dags)
-        self.assertIn("見つかりません", screen)
+        self.assertIn("同期フォルダを確認できません", screen)
         self.assertFalse(self.sync.exists())
         self.assertFalse(dags.exists())
         self.assertNotIn("sync", json.loads(self.state.read_text(encoding="utf-8"))["settings"])

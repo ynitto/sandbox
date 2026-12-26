@@ -675,7 +675,7 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 毎分の `goalie run` が情報インテークの新着を Vault の `feed/` に出来事ノートとして出し、人が「提案を作る」を押した出来事にだけ、ハブの Copilot が具体的な提案を下書きします。
 提案は毎朝の `harvest` を待たず、押してから次の自動実行（15 分間隔なら最長 15 分）と作業時間でできます。設計は [フィード起点の提案](../../docs/plans/2026-12-19-goalie-feed-first-proposal-design.md) の段階 1 です。
 
-一覧を止めると `feed_triage.enabled` も false になり、キーワードと台帳は残ります。`knowledge_digest.enabled` は未指定なら一覧の振り分けに追随し、`true` なら一覧が停止中でも独立して動き、`false` なら停止します。初期設定ウィザードの「Obsidianに出す機能／出来事の一覧」で選ぶと、ウィザードが以下の設定も書きます（既定は「使う」）。
+一覧を止めると `feed_triage.enabled` も false になり、キーワードと台帳は残ります。`knowledge_digest.enabled` は未指定なら一覧の振り分けに追随し、`true` なら一覧が停止中でも独立して動き、`false` なら停止します。この判定は段の選択・`feed_triage run`・`knowledge_digest run`・受け箱からの取り出しで共通です（`feed.intake` が false なら、`feed_triage` が残った古い設定でも振り分けは動かず、置いたままの振り分けの依頼は消さずに保留します）。初期設定ウィザードの「Obsidianに出す機能／出来事の一覧」で選ぶと、ウィザードが以下の設定も書きます（既定は「使う」）。
 
 | 「Obsidianに出す機能／出来事の一覧」 | `obsidian.json` の `feed.intake` | `policy.json` の `info_intake.harvest` |
 |---|---|---|

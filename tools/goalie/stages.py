@@ -26,6 +26,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import feed_switch
 import layout
 
 SCHEDULE = Path(".goalie/schedule.json")
@@ -224,9 +225,12 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         for name in intake["me"]:
             mark += ["--me", name]
         specs.append(("intake", "intake", [mark], rules.get("intake") or {"every_min": 5}))
-    triage = config.get("feed_triage") if isinstance(config.get("feed_triage"), dict) else None
+    # 振り分けとまとめを動かすかは feed_switch が一覧（obsidian.json）と goalie.json から決める。
+    # 各段の run と依頼の取り出しも同じ判定を使うので、ここで省いた段が別の経路で動くことはない。
+    state = feed_switch.effective(hub, config)
+    triage = config.get("feed_triage") if isinstance(config.get("feed_triage"), dict) else {}
     commands = []
-    if triage is not None and triage.get("enabled") is not False:
+    if state["triage"]:
         command = ["feed_triage", "--dir", d, "run"]
         for name in (intake or {}).get("me") or []:
             command += ["--me", name]
@@ -234,9 +238,7 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
             command += ["--max-per-day", str(triage["max_per_day"])]
         commands.append(command)
     # 同じ枠で独立に実行する。未指定のまとめだけが振り分けに追随する。
-    digest = config.get("knowledge_digest")
-    enabled = digest.get("enabled") if isinstance(digest, dict) else None
-    if enabled is True or (enabled is None and commands):
+    if state["digest"]:
         commands.append(["knowledge_digest", "--dir", d, "run"])
     if commands:
         specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage") or {"every_min": 15}))

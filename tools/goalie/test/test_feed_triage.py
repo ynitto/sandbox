@@ -7,6 +7,7 @@ from unittest import mock
 
 import test_feed_events as base
 import feed_events as fe
+import feed_switch
 import feed_triage as ft
 import intake
 import intake_fixtures as fixtures
@@ -16,10 +17,22 @@ import runner
 NOW = base.NOW
 
 
+def enable_triage(hub, **block):
+    """goalie.json に feed_triage を書く（一覧の ON と合わせて振り分けが実効になる）。"""
+    path = Path(hub) / fixtures.CONFIG
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["feed_triage"] = dict(block)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
 class Base(unittest.TestCase):
     setUp = base.FeedTests.setUp
     save_policy = base.FeedTests.save_policy
-    prepare = base.FeedTests.prepare
+
+    def prepare(self, **options):
+        base.FeedTests.prepare(self, **options)
+        enable_triage(self.ws)
+
     post = base.FeedTests.post
     sync = base.FeedTests.sync
     events = base.FeedTests.events
@@ -457,6 +470,62 @@ class TriageTests(Base):
         self.assertIn("親の話題です", text)   # 親投稿は必ず渡す
         self.assertIn("返信5 ", text)
         self.assertIn("件は省略", text)
+
+
+class SwitchTests(Base):
+    """一覧・振り分けの OFF が段の選択だけでなく、run と依頼の取り出しにも同じように効く。"""
+
+    def listing(self, on):
+        config = ob.read(self.ws / ob.CONFIG)
+        config["feed"]["intake"] = on
+        ob.save(self.ws / ob.CONFIG, config)
+
+    def placed(self):
+        self.prepare()
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        result = ft.run(self.ws, ["山田"], now=NOW)
+        self.assertEqual(result["submitted"]["state"], "submitted")
+        return result["submitted"]["job_id"]
+
+    def test_pending_job_is_kept_but_not_claimed_while_off(self):
+        job = self.placed()
+        before = ft.load_ledger(self.ws)["pending"]
+        other = runner.submit(self.box, "ふつうの依頼", "plain")
+        for turn_off in (lambda: self.listing(False), lambda: enable_triage(self.ws, enabled=False)):
+            with self.subTest(turn_off=turn_off):
+                turn_off()
+                # 未送信の依頼は消さずに残し、取り出さない。ほかの依頼は止めない（busy を塞がない）。
+                claimed = runner.claim_next(self.box)
+                self.assertNotEqual(claimed, job)
+                self.assertTrue((self.box / "pending" / f"{job}.md").is_file())
+                self.assertEqual(ft.run(self.ws, ["山田"], now=NOW),
+                                 {"collected": {"state": "disabled"}, "submitted": {"state": "disabled"}})
+                self.assertEqual(ft.load_ledger(self.ws)["pending"], before)
+                if claimed == other:
+                    runner.finish(self.box, other, "ok", "済み")
+                self.listing(True)
+                enable_triage(self.ws)
+        self.assertEqual(runner.claim_next(self.box), job)
+
+    def test_direct_run_does_not_place_jobs_while_off(self):
+        self.prepare()
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        self.listing(False)
+        self.assertEqual(ft.run(self.ws, ["山田"], now=NOW)["submitted"]["state"], "disabled")
+        self.assertFalse(list((self.box / "pending").glob(f"*-{ft.LABEL}.md")))
+        self.assertIsNone(ft.load_ledger(self.ws)["pending"])
+        self.assertEqual(ft.main(["--dir", str(self.ws), "run"]), 0)
+
+    def test_legacy_settings_after_turning_off(self):
+        # 旧設定: 一覧は止めたが feed_triage はそのまま（ウィザード未再実行）。
+        self.prepare()
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        self.listing(False)
+        self.assertEqual(feed_switch.effective(self.ws), {"feed": False, "triage": False, "digest": False})
+        self.assertEqual(ft.run(self.ws, ["山田"], now=NOW)["submitted"]["state"], "disabled")
 
 
 class SourceGoneTests(Base):

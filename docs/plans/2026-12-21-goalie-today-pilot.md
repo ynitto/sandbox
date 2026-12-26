@@ -40,7 +40,7 @@
 - `today_pilot.sources` は集約md の `source` から候補に使う取得元を絞る。一方、`intake.sources` は共有区分の上限を定める。候補に含めても共有の許可にはならない。
 - `link_hosts` は既存の設定から導けないため空。空でも候補は作れ、出典リンクだけが出ない。
 - 材料としてコピーする本文は資料1件あたり冒頭最大2,000字、1回に最大10件。
-- Copilot への自動の受け渡しには `copilot_dispatch: true` も必要。`prepare_candidates` を `false` にすると新しい候補作りだけが止まり、OK 済みの仕事は続く。
+- Copilot への自動の受け渡しには `copilot_dispatch: true` も必要。ウィザードの「Obsidianに出す機能／今日のページ」では `1`（表示のみ）・`2`（配信あり）・`0`（停止）から選ぶ。`2` は今の `sources` と `private_hub` の宣言を示して確認を取ってから `copilot_dispatch: true` と `private_hub: true` を書き、`1` は `copilot_dispatch` だけを `false` にする。どちらも `sources`・`link_hosts` などの手書きの値は変えず、選び直さない再実行では何も変えない。確認画面には配信の有無と、取得元・本人専用ハブの宣言を 1 行で出す。`prepare_candidates` を `false` にすると新しい候補作りだけが止まり、OK 済みの仕事は続く。
 - 人が行うのは元スレッドの確認と記録、`today.md` での OK、初期設定（Copilot 定期実行の 15 分 CRON とプロンプト、Dagu の登録と常駐、Obsidian のプラグイン、Teams・メールの書き出し）だけ。Copilot 定期実行が動いていなければ、依頼は受け箱で待ち続ける。
 
 ### 1 回の `sync` で行うこと

@@ -115,6 +115,9 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(commands, [["knowledge_curate", "--dir", str(self.ws), "run"]])
         self.assertIn("knowledge_curate", stages.ALLOWED)
         # 番は schedule.knowledge_curate で変えられる。振り分けの段には混ぜない。
+        # 振り分けの段は一覧（obsidian.json の feed.intake）を使うときだけ作られる。
+        (self.ws / ".goalie/obsidian.json").write_text(
+            json.dumps({"vault": str(self.vault), "feed": {"intake": True}}), encoding="utf-8")
         config = {"knowledge_curate": {"enabled": True}, "feed_triage": {},
                   "schedule": {"knowledge_curate": {"at": "05:00", "grace_hours": 2}}}
         specs = {key: (commands, rule) for key, _, commands, rule in stages.slow_stages(self.ws, config)}

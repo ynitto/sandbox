@@ -1,0 +1,68 @@
+"""出来事の一覧・振り分け・ナレッジのまとめが「いま動いてよいか」を 1 か所で決める。
+
+段の選択（stages.slow_stages）、各段の run（feed_triage.run・knowledge_digest.run）、依頼の取り出し直前
+（runner.claim_available）、ウィザードの確認画面が、同じ設定から同じ答えを得るために使う。
+
+- 一覧（feed）: obsidian.json の feed.intake が true のときだけ ON。
+- 振り分け（triage）: 一覧が ON で、goalie.json に feed_triage があり、feed_triage.enabled が false でないとき。
+  旧設定（一覧を止めたが feed_triage が残ったまま、ウィザード未再実行）でも動かさない。
+- まとめ（digest）: knowledge_digest.enabled が true なら一覧と関係なく動く。false なら止める。
+  未指定なら振り分けの実効状態に追随する。
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import layout
+
+CONFIG = Path(".goalie/config/goalie.json")
+OBSIDIAN = "obsidian.json"
+
+
+def effective_from(feed_on: bool, config: dict) -> dict:
+    """{"feed", "triage", "digest"} の実効状態（bool）。設定の読み込み済みの値から決める純粋関数。"""
+    config = config if isinstance(config, dict) else {}
+    triage_conf = config.get("feed_triage")
+    triage = bool(feed_on) and isinstance(triage_conf, dict) and triage_conf.get("enabled") is not False
+    digest_conf = config.get("knowledge_digest")
+    flag = digest_conf.get("enabled") if isinstance(digest_conf, dict) else None
+    digest = True if flag is True else False if flag is False else triage
+    return {"feed": bool(feed_on), "triage": triage, "digest": digest}
+
+
+def feed_on(hub: Path) -> bool:
+    """obsidian.json の feed.intake が true か。無い・読めない・形が違うときは OFF（動かさない側に倒す）。"""
+    try:
+        path = layout.place(Path(hub), OBSIDIAN)
+        if path.is_symlink() or not path.is_file():
+            return False
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError, layout.Migrating):
+        return False
+    section = data.get("feed") if isinstance(data, dict) else None
+    return isinstance(section, dict) and section.get("intake") is True
+
+
+def read_config(hub: Path) -> dict:
+    """goalie.json。無ければ空。読めない・形が違うときは ValueError。"""
+    path = layout.at(Path(hub), CONFIG)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as error:
+        raise ValueError(f"設定を読めません: {path}: {type(error).__name__}") from error
+    if not isinstance(data, dict):
+        raise ValueError(f"設定はオブジェクトにしてください: {path}")
+    return data
+
+
+def effective(hub: Path, config: dict | None = None) -> dict:
+    """ハブの今の設定での実効状態。goalie.json が読めないときは、振り分けとまとめを止める側に倒す。"""
+    if config is None:
+        try:
+            config = read_config(hub)
+        except (ValueError, layout.Migrating):
+            return {"feed": feed_on(hub), "triage": False, "digest": False}
+    return effective_from(feed_on(hub), config)

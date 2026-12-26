@@ -40,6 +40,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
+import feed_switch
 import intake
 import layout
 import runner
@@ -90,11 +91,11 @@ def _sha(text: str) -> str:
 # ---------------------------------------------------------------- 設定と書き先
 
 def settings(hub: Path) -> dict:
-    """goalie.json の knowledge_digest。既定は有効（フィードの振り分けを使う構成で、振り分けと同じ回に動く）。
+    """goalie.json の knowledge_digest。enabled は feed_switch の実効状態（段の選択と同じ判定）。
 
-    既定を有効にするのは、振り分け（feed_triage）がウィザードで明示的に選ぶ機能で、その上に乗るだけだから。
-    書き先は Wiki の digest/ と private/digest/ だけで、ほかのページや集約マークダウンには触れない。
-    止めるときは "knowledge_digest": {"enabled": false}。型が不正な項目は既定値に倒す（feed_levels と同じ）。"""
+    enabled が未指定なら振り分け（一覧が ON で feed_triage が有効）に追随し、true なら一覧が止まっていても
+    独立して動き、false なら止める。書き先は Wiki の digest/ と private/digest/ だけで、ほかのページや
+    集約マークダウンには触れない。型が不正な項目は既定値に倒す（feed_levels と同じ）。"""
     try:
         data = json.loads(layout.at(Path(hub), CONFIG).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -103,7 +104,7 @@ def settings(hub: Path) -> dict:
         raise ValueError(f"{CONFIG} を読めません ({type(exc).__name__})") from exc
     raw = data.get("knowledge_digest") if isinstance(data, dict) else None
     raw = raw if isinstance(raw, dict) else {}
-    out = {"enabled": raw.get("enabled") is not False}
+    out = {"enabled": feed_switch.effective(Path(hub), data if isinstance(data, dict) else {})["digest"]}
     for key, (default, low, high) in LIMITS.items():
         value = raw.get(key)
         out[key] = value if type(value) is int and low <= value <= high else default

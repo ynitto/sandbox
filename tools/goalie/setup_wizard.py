@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 
+import feed_switch
 import intake
 
 
@@ -36,7 +37,7 @@ GOALIE_MODULES = (
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "feed_events.py",
     "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
-    "knowledge_curate.py",
+    "knowledge_curate.py", "feed_switch.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
     "machine_steps.py", "check_gate.py",
 )
@@ -492,6 +493,16 @@ def today_active(block) -> bool:
     return isinstance(block, dict) and block.get("enabled") is True and block.get("private_hub") is True
 
 
+def today_label(mode: str, block) -> str:
+    """確認画面の「今日のページ」。配信の有無と、読む取得元・本人専用ハブの宣言を 1 行で示す。"""
+    if mode != "on" or not isinstance(block, dict):
+        return "停止"
+    sources = block.get("sources")
+    names = "・".join(str(name) for name in sources) if isinstance(sources, list) and sources else "なし"
+    hub = "本人専用ハブ" if block.get("private_hub") is True else "本人専用ハブの宣言なし"
+    return ("Copilot配信あり" if block.get("copilot_dispatch") is True else "表示のみ") + f"（取得元 {names}、{hub}）"
+
+
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_public=(), intake_private=(), names=(),
                          feed: str = "off", today: dict | None = None,
                          previous_triage: dict | None = None, feed_explicit: bool = False) -> str:
@@ -751,6 +762,7 @@ class Wizard:
         self.digest_choice = None
         self.picked_feed: str | None = None
         self.picked_today: str | None = None
+        self.picked_dispatch: bool | None = None   # 「今日」の Copilot 配信を画面で選び直したときだけ
         self.picked_places: dict[str, list[str]] = {}
         self.picked_roots: list[str] | None = None
         self.picked_stay: int | None = None
@@ -929,6 +941,9 @@ class Wizard:
                 self.sources["today"] = source
                 # 使わないときは enabled だけを変え、ほかの値は次に使うときのために残す。
                 switch = {"enabled": True, "private_hub": True} if value == "on" else {"enabled": False}
+                # 配信は画面で明示的に選んだときだけ変える（取得元などの手書きの値はそのまま）。
+                if value == "on" and source == "変更" and self.picked_dispatch is not None:
+                    switch["copilot_dispatch"] = self.picked_dispatch
                 return value, {"today_pilot": {**TODAY_DEFAULTS, **kept, **switch}}
         if saved is None:
             self.sources["today"] = "設定を読めないため変えません"
@@ -984,6 +999,17 @@ class Wizard:
         return [(root, hook) for root in roots
                 if (hook := root / ".github/hooks/goalie.json").is_file()]
 
+    def effective_features(self, config: dict) -> dict:
+        """反映した後の goalie.json で、batch が振り分けとまとめを動かすか（feed_switch と同じ判定）。"""
+        preview = json.loads(json.dumps(config if isinstance(config, dict) else {}))
+        if self.feed == "on" and not isinstance(preview.get("feed_triage"), dict):
+            preview["feed_triage"] = {}     # 一覧を使うときはウィザードが振り分けの設定を書く
+        try:
+            self.update_features(preview)
+        except ValueError:
+            pass
+        return feed_switch.effective_from(self.feed == "on", preview)
+
     def feature_rows(self) -> dict[str, str]:
         try:
             config = read_object(self.hub / GOALIE_CONFIG, {})
@@ -1001,14 +1027,13 @@ class Wizard:
         digest = config.get("knowledge_digest")
         flag = digest.get("enabled") if isinstance(digest, dict) else None
         mode = self.digest_choice or ("2" if flag is True else "0" if flag is False else "1")
-        today = self.today_block.get("today_pilot")
-        dispatch = isinstance(today, dict) and today.get("copilot_dispatch") is True
+        followed = self.effective_features(config)["digest"]
         return {
             "intake_sources": registered + "（未登録は非共有、チャット・DM・会議は非共有固定）",
             "intake_copilot": "渡す" if block.get("allow_private_copilot") is True else "渡さない",
             "feed": "使う" if self.feed == "on" else "使わない",
-            "digest": DIGEST_MODES[mode] + (("（ON）" if self.feed == "on" else "（OFF）") if mode == "1" else ""),
-            "today": "停止" if self.today != "on" else "Copilot配信あり" if dispatch else "表示のみ",
+            "digest": DIGEST_MODES[mode] + (("（ON）" if followed else "（OFF）") if mode == "1" else ""),
+            "today": today_label(self.today, self.today_block.get("today_pilot")),
         }
 
     def confirm_settings(self) -> bool:
@@ -1102,10 +1127,7 @@ class Wizard:
                 print("取得元名を重複なく指定し、値は public か private にしてください。")
                 return
             sources[name] = value
-        forced = any(value == "public" and ({"chat", "chats", "dm", "meeting", "meetings"}
-                                             & set(re.split(r"[^a-z0-9]+", name.casefold()))
-                                             or any(word in name for word in ("会議", "チャット")))
-                     for name, value in sources.items())
+        forced = any(value == "public" and intake.forced_private_source(name) for name, value in sources.items())
         try:
             if forced:
                 raise ValueError
@@ -1256,11 +1278,22 @@ class Wizard:
             self.picked_places[key] = paths
 
     def pick_today(self) -> None:
-        answer = input("「今日」（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
-        if answer in FEED_ANSWERS:
+        answer = input("「今日」（1: 使う・表示のみ、2: 使う・Copilot配信あり、0: 使わない、Enter: 変更しない） > ").strip()
+        if answer in ("1", "0"):
             self.picked_today = FEED_ANSWERS[answer]
+            self.picked_dispatch = False if answer == "1" else None
+        elif answer == "2":
+            current = (saved_today(self.hub) or {}).get("today_pilot")
+            block = {**TODAY_DEFAULTS, **(current if isinstance(current, dict) else {})}
+            sources = block.get("sources")
+            names = "・".join(str(name) for name in sources) if isinstance(sources, list) and sources else "なし"
+            print(f"Copilot に渡す取得元: {names}。このハブを他人と共有していない（本人専用ハブ）として扱います。")
+            if input("この内容で配信しますか（y: はい、Enter: やめる） > ").strip().lower() == "y":
+                self.picked_today, self.picked_dispatch = "on", True
+            else:
+                print("配信の設定は変えませんでした。")
         elif answer:
-            print("1 か 0 を入力してください。")
+            print("1、2、0 のいずれかを入力してください。")
 
     def note_external(self, label: str, path: Path) -> None:
         if not path.resolve().is_relative_to(self.root.resolve()):
