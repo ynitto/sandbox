@@ -968,7 +968,6 @@ def e2e(args):
 
 # ---------------------------------------------------------------- テストイベントの経路追跡
 
-TRACE_DEFAULT_ID = "setup-wizard-test"
 TRACE_STAGES = ("1. 同期 inbox", "2. 受付記録", "3. ハブ受け箱", "4. outbox")
 TRACE_JOB_STATES = ("pending", "running", "dispatched", "done")
 TRACE_PROMPT_COMMAND = re.compile(r'"(?P<script>[^"\n]+)" next --dir "(?P<dir>[^"\n]+)"')

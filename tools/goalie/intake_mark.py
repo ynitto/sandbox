@@ -62,14 +62,11 @@ def load_ledger(hub: Path) -> dict:
     try:
         data = runner.read_export_json(path)
     except FileNotFoundError:
-        data = {}
+        data = {"version": VERSION}
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path} を読めません ({type(exc).__name__})") from exc
-    if not isinstance(data, dict) or data.get("version", 1) not in (1, VERSION):
+    if not isinstance(data, dict) or data.get("version") != VERSION:
         raise ValueError(f"{path} の台帳の版が不正です")
-    if data and data.get("version", 1) == 1:
-        # 本文だけでは同文の別投稿を区別できない。旧ジョブも含め、照会用にそのまま残す。
-        data = {"legacy": data}
     if any(not isinstance(data.get(key, {}), dict) for key in ("processed", "attempts", "marks")):
         raise ValueError(f"{path} の形式が不正です")
     processed, attempts, pending = data.get("processed", {}), data.get("attempts", {}), data.get("pending")
@@ -87,10 +84,7 @@ def load_ledger(hub: Path) -> dict:
                        for item in items for key in ("id", "identity", "body_hash"))
                 or len({item["id"] for item in items}) != len(items)):
             raise ValueError(f"{path} の pending が不正です")
-    ledger = {"version": VERSION, "processed": processed, "attempts": attempts, "pending": pending, "marks": marks}
-    if "legacy" in data:
-        ledger["legacy"] = data["legacy"]
-    return ledger
+    return {"version": VERSION, "processed": processed, "attempts": attempts, "pending": pending, "marks": marks}
 
 
 def save_ledger(hub: Path, ledger: dict) -> None:

@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-23T07:53:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-26T09:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1730" math="0" shadow="0">
       <root>
@@ -88,6 +88,9 @@
         </mxCell>
         <mxCell id="intake" value="&lt;b&gt;intake&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="55" y="180" width="200" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="digest" value="&lt;b&gt;ナレッジまとめ&lt;/b&gt;&lt;br&gt;既定で有効" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="290" y="155" width="150" height="84" as="geometry" />
         </mxCell>
         <mxCell id="work" value="&lt;b&gt;work&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="625" y="180" width="200" height="54" as="geometry" />
@@ -186,11 +189,26 @@
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-run-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.12;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="vault-cmd">
+        <mxCell id="e-run-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.36;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="vault-cmd">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
-              <mxPoint x="1000" y="790" />
+              <mxPoint x="1060" y="790" />
               <mxPoint x="760" y="790" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-batch-digest" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.595238;entryX=0.166667;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="digest">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="920" y="580" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-digest-wiki" value="まとめ" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.233333;exitY=1;entryX=0.971831;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="digest" target="wiki">
+          <mxGeometry relative="1" x="-0.174" as="geometry">
+            <Array as="points">
+              <mxPoint x="930" y="745" />
+              <mxPoint x="455" y="745" />
             </Array>
           </mxGeometry>
         </mxCell>

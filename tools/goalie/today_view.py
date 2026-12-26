@@ -349,13 +349,6 @@ def managed_note(text):
     return split_control(text)[1].startswith(MARKER + "\n")
 
 
-def control_values(text):
-    header, body = split_control(text)
-    if not body.startswith(MARKER + "\n"):
-        return {}
-    return parse_controls(header)
-
-
 def parse_controls(header):
     values = {}
     for line in header.splitlines():
