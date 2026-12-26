@@ -1722,7 +1722,7 @@ sandbox フォルダのセッション
 - `"steps": false` の振り先は、従来の 1 通で渡す形です。ステートマシンを指名した依頼（`--machine`）、提案だけを許す
   依頼、指示ツールのある依頼、goalie の目標フォルダへの依頼、登録の無いフォルダにも使いません。
 - ハブ自身が作業する依頼も 1 手ずつ渡します。ハブの作業セッションの決まり（検索は読み取り専用、ナレッジに記録しない）
-  に合わせ、検索は `persona-use --read-only`・`ltm-use --no-track --scope all --no-hybrid`・`wiki-use search --no-graph`
+  に合わせ、検索は `persona-use --read-only`・`ltm-use --read-only --no-track --scope all --no-hybrid`（ltm-use 5.7.0 以降）・`wiki-use search --no-graph`
   だけで行い、記録の手を省いた 2 手（`[1/2 検索]`・`[2/2 実行]`）です。1 手目の文に `job start` を含め、
   `WORKER_STARTED` が出るまで検索も作業も進めません。工程のある依頼（`--stage`）と Today の依頼、goalie の目標フォルダの
   依頼は従来の形です。ハブだけ従来の形に戻すときは、受け箱の `targets.json` に `"hub_steps": false` を書きます。

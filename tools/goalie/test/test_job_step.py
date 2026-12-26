@@ -154,7 +154,8 @@ class StepTest(unittest.TestCase):
         self.assertIn("好み: 短く答える", out)
         self.assertIn(f"python \"{job.__file__}\" report --dir", out)
         self.assertIn("記憶: --no-track --limit 3 -- README 手順", out)
-        self.assertIn("wiki-use: 未導入", out)
+        self.assertIn("wiki-use: 検索未実施（未導入）", out)
+        self.assertIn("「該当なし」とは扱いません", out)
         self.assertIn(str(self.answer(job_id)), out)
         self.assertEqual(out.rstrip("\n").splitlines()[-1].split(" --ticket ")[1], self.state(job_id)["ticket"])
         artifact = self.dest / "README.md"
