@@ -32,6 +32,8 @@ def one_message(box: Path, *names: str) -> None:
     for name, spec in data["targets"].items():
         if not names or name in names:
             spec["steps"] = False
+    if not names:
+        data["hub_steps"] = False   # ハブ自身の作業も 1 通で渡す形
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
@@ -301,6 +303,7 @@ class DispatchTest(Base):
         code, out, err = call("run", *flags, "--prompt", "x", "--no-wait")
         self.assertEqual(code, 0, err)
         ident = out.strip()
+        (box / job.TARGETS).write_text(json.dumps({"targets": {}, "hub_steps": False}), encoding="utf-8")
         self.assertIn(f"ローカルフォルダ {self.hub}", call("next", *flags)[1])
         self.assertEqual(job.job_meta(box, "running", ident)["handoff_target"], str(self.hub))
         self.assertEqual(call("dispatched", *flags, "--id", ident)[0], 0)

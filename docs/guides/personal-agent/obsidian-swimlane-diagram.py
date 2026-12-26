@@ -19,7 +19,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-24T12:00:00+09:00"
+MODIFIED = "2026-12-26T08:00:00+09:00"
 TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
@@ -108,7 +108,7 @@ SCENARIOS = [
               B("V", "ideas/ 提案ノート", "status: 実行中・work"),
               A("V", "P", "person", "人:\n読む"), B("P", "経過を読む")]),
     ]),
-    ("（2）依頼・相談（通常レーン） — 受け箱に登録 → Copilot 定期実行が取得 → 別セッション作業 → job finish → goalie が返信を追記", [
+    ("（2）依頼・相談（通常レーン） — 受け箱に登録 → Copilot 定期実行が取得 → 別セッション作業（1 手ずつ） → job report → goalie が返信を追記", [
         ("人の都合で", [B("P", "依頼・相談を", "書いて送る"), A("P", "V", "person", "人:\n保存"),
                     B("V", "requests/・threads/", "submit・submit_seq", span=3)]),
         ("次の毎分", [DAGU(), CALL(), B("G", "vault 段 import", "依頼・相談の登録", span=3)]),
@@ -124,8 +124,8 @@ SCENARIOS = [
               B("H", ".copilot-jobs 受け箱", "dispatched に移す")]),
         ("", [VA("C", "call", "呼ぶ: 別セッション起動")]),
         ("作業中", [B("C", "github copilot", "別セッションで作業\n（ハブ／各フォルダ）", span=2)]),
-        ("", [A("C", "G", "call", "呼ぶ: job report で報告\n（出力にある目印のまま）"),
-              B("G", "goalie job", "report（目印で種類を決め\n報告を記録・受領）", span=2)]),
+        ("", [A("C", "G", "call", "呼ぶ: job step・report で\n1 手ずつ報告（出力のまま）"),
+              B("G", "goalie job", "step・report（検索を実行し\n目印で受領・完了を記録）", span=2)]),
         ("", [A("G", "H", "file", "ファイル: 報告を記録"), B("H", ".copilot-jobs 受け箱", "results/ に報告", span=3)]),
         ("数分〜\n数十分後", [DAGU(), CALL(), B("G", "vault 段 import", "返信・結果の転記", span=3)]),
         ("", [A("H", "G", "file", "ファイル: 報告を読む")]),

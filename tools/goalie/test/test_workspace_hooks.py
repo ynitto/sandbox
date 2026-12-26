@@ -24,9 +24,21 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.ws = Path(tmp.name) / "workspace"
         goalie.init_workspace(self.ws, "作業場", goalie.now_ts())
+        self.one_message()   # ここのテストはハブの作業を 1 通で渡す形（1 手ずつは test_hub_steps_*）
         self.w1 = self.add_work("最初の仕事")
         self.w2 = self.add_work("二番目の仕事")
         self.running = self.ws / ".copilot-jobs/running"
+
+    def one_message(self, on=True):
+        box = self.ws / goalie.JOB_BOX
+        box.mkdir(parents=True, exist_ok=True)
+        path = box / runner.TARGETS
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"targets": {}}
+        if on:
+            data["hub_steps"] = False
+        else:
+            data.pop("hub_steps", None)
+        path.write_text(json.dumps(data), encoding="utf-8")
 
     def add_work(self, request):
         work_id = goalie.register_work(self.ws, request, goalie.now_ts())
@@ -133,6 +145,81 @@ class WorkspaceHooksTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(runner.main(["step", "--dir", str(self.ws), "--id", ident, "--part", "2"]), 0)
         self.assertIn("0079 ", out.getvalue())
+
+    def test_hub_steps_search_read_only_and_finish_in_two_steps(self):
+        self.one_message(False)
+        box = self.ws / goalie.JOB_BOX
+        calls = []
+        ident = runner.submit(box, "ハブで調べる")
+        self.assertEqual(runner.claim_next(box), ident)
+        base = runner.self_command("python", self.ws, None)
+        worker = runner.job_text(box, ident, base, 0, 0, "python").split("--- 渡す依頼 ---\n", 1)[1]
+        self.assertIn("[1/2 検索]", worker)
+        start = next(line.strip() for line in worker.splitlines() if " start --dir " in line)
+        first = next(line.strip() for line in worker.splitlines() if " --at 1 " in line)
+        self.assertIsNone(self.hook("shell", start))
+        self.assertEqual(runner.main(["dispatched", "--dir", str(self.ws), "--id", ident]), 0)
+
+        def run_skill(box_, script, args):
+            calls.append((script, args))
+            return True, "参考"
+
+        out = io.StringIO()
+        with patch.object(runner, "run_skill", run_skill), contextlib.redirect_stdout(out):
+            runner.main(["step", "--dir", str(self.ws), "--id", ident, "--at", "1", "--words", "調査"])
+        self.assertIn("先に作業の開始を確かめます", out.getvalue())   # job start の前は検索もしない
+        self.assertEqual(calls, [])
+        self.assertEqual(runner.main(["start", "--dir", str(self.ws), "--id", ident]), 0)
+        out = io.StringIO()
+        with patch.object(runner, "run_skill", run_skill), contextlib.redirect_stdout(out):
+            runner.main(["step", "--dir", str(self.ws), "--id", ident, "--at", "1", "--words", "調査"])
+        self.assertIn("[2/2 実行]", out.getvalue())
+        self.assertEqual(dict(calls), {
+            "persona-use/scripts/load_persona.py": ["--read-only"],
+            "ltm-use/scripts/recall_memory.py": ["--no-track", "--scope", "all", "--no-hybrid", "--limit", "3", "--", "調査"],
+            "wiki-use/scripts/wiki_query.py": ["search", "--no-graph", "--", "調査"]})
+        report = out.getvalue().rstrip("\n").splitlines()[-1].strip()
+        ticket = report.split("--ticket ")[1].split()[0]
+        answer = box / "tmp" / f"{ident}.{ticket}.md"
+        self.assertIsNone(self.hook("edit", answer))
+        self.assertIsNone(self.hook("shell", report))
+        answer.write_text("OK\n調べた\n", encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(runner.main(["report", "--dir", str(self.ws), "--ticket", ticket]), 0)
+        self.assertIn("この依頼は終わりました", out.getvalue())   # 記録の手は無い
+        result = (box / "results" / f"{ident}.md").read_text(encoding="utf-8")
+        self.assertTrue(result.startswith("status: ok"))
+        self.assertIn("記録: なし（ハブの作業では記録しません）", result)
+        self.assertTrue(first.endswith('--words "<検索語を空白区切りで>"'))
+
+    def test_hub_steps_refuse_completion_without_a_started_worker(self):
+        self.one_message(False)
+        box = self.ws / goalie.JOB_BOX
+        ident = runner.submit(box, "ハブで調べる")
+        runner.claim_next(box)
+        runner.job_text(box, ident, runner.self_command("python", self.ws, None), 0, 0, "python")
+        runner.main(["dispatched", "--dir", str(self.ws), "--id", ident])
+        data = runner.load_steps(box, ident)
+        data.update(at=2, words=["x"])
+        runner.save_steps(box, ident, data)
+        with contextlib.redirect_stdout(io.StringIO()):
+            runner.main(["step", "--dir", str(self.ws), "--id", ident, "--at", "2"])
+        ticket = runner.load_steps(box, ident)["ticket"]
+        (box / "tmp" / f"{ident}.{ticket}.md").write_text("OK\nした\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(runner.main(["report", "--dir", str(self.ws), "--ticket", ticket]), runner.EXIT_USAGE)
+        self.assertIn("開始が確認されていません", out.getvalue())
+        self.assertFalse((box / "results" / f"{ident}.md").exists())
+
+    def test_goal_folders_keep_the_one_message_form(self):
+        goal = self.ws.parent / "goal"
+        goal.mkdir()
+        for name in ("state.json", "policy.json"):
+            (goal / name).write_text("{}", encoding="utf-8")
+        self.assertIsNone(runner.hub_steps_config(self.ws / goalie.JOB_BOX, str(goal)))
+        self.one_message(False)
+        self.assertEqual(runner.hub_steps_config(self.ws / goalie.JOB_BOX, str(self.ws))["hub"], True)
 
     def test_persona_read_only_keeps_pending_observation_files(self):
         repo = Path(__file__).resolve().parents[3]

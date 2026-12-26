@@ -56,6 +56,8 @@ class EngineSwitchTest(unittest.TestCase):
         self.hub = Path(temp.name)
         self.box = self.hub / ".copilot-jobs"
         self.box.mkdir()
+        # ハブ自身の作業は 1 通で渡す形（工程の切り替えを見るテスト）
+        (self.box / "targets.json").write_text(json.dumps({"targets": {}, "hub_steps": False}), encoding="utf-8")
         self.stub = self.hub / "kiro.py"
         self.stub.write_text(MOCK_KIRO, encoding="utf-8")
         self.calls = self.hub / "calls"
@@ -86,6 +88,7 @@ class EngineSwitchTest(unittest.TestCase):
             },
             "targets": {"docs": target},
             "routing": {"targets": ["docs"], "default": "docs"},
+            "hub_steps": False,
         }), encoding="utf-8")
 
     def submit(self, *args, stage="investigation", approved=True):
