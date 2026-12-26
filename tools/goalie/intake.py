@@ -40,6 +40,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from itertools import chain
 from pathlib import Path
 
@@ -96,16 +97,40 @@ MIXED_HUB_IGNORE = ("/intake-old/", "/intake-restored/", "/raw-old/", "/.goalie/
 # Teams の会議・チャットのソースと、Teams のうち channel・scope・フォルダがチャット／DM／会議の位置にあるもの。
 FORCED_PRIVATE_SOURCES = frozenset({"teams-chat", "teams-dm", "teams-meeting", "meeting"})
 FORCED_PRIVATE_PLACES = frozenset({"chat", "chats", "dm", "meeting", "meetings"})
+# 取得元の名前に含まれていたら常に非共有にする語（表記ゆれ: CamelCase・区切り文字・大文字小文字・全角を同じに扱う）。
+FORCED_PRIVATE_WORDS = frozenset({"chat", "chats", "dm", "dms", "meeting", "meetings"})
+FORCED_PRIVATE_TEXT = ("会議", "チャット", "ミーティング")
 
 
 def _source_name(source: str) -> str:
     return source.strip().casefold().replace("_", "-")
 
 
+def source_words(source: str) -> set[str]:
+    """取得元の名前を語に分ける（「MeetingNotes」→ meeting・notes、「Teams-DM」→ teams・dm）。
+
+    区切り文字で分けた語、CamelCase の境目でも分けた語、隣り合う語をつないだ語（「DMs」→ d・ms・dms）を返す。"""
+    text = unicodedata.normalize("NFKC", str(source or ""))
+    words = {part for part in re.split(r"[^0-9a-z]+", text.casefold()) if part}
+    camel = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text))
+    parts = [part for part in re.split(r"[^0-9a-z]+", camel.casefold()) if part]
+    words.update(parts)
+    words.update(a + b for a, b in zip(parts, parts[1:]))
+    return words
+
+
+def forced_private_source(source: str) -> bool:
+    """チャット・DM・会議の取得元か（設定でも public にできない）。ウィザードと読み取りが同じ判定を使う。"""
+    if _source_name(str(source or "")) in FORCED_PRIVATE_SOURCES:
+        return True
+    text = unicodedata.normalize("NFKC", str(source or ""))
+    return bool(FORCED_PRIVATE_WORDS & source_words(source)) or any(word in text for word in FORCED_PRIVATE_TEXT)
+
+
 def forced_private(source: str, *places: str) -> bool:
     """常に非共有の投稿か。places は channel・scope・フォルダ（「teams/chat/…」「chat/…」の形を見る）。"""
     name = _source_name(source)
-    if name in FORCED_PRIVATE_SOURCES:
+    if forced_private_source(source):
         return True
     if name != "teams":
         return False
@@ -226,7 +251,7 @@ def read_sources(block: dict) -> dict[str, str]:
     for name, ceiling in sources.items():
         if not isinstance(name, str) or not name.strip() or ceiling not in VISIBILITIES:
             raise ValueError("goalie.json の intake.sources の値は public か private にしてください")
-        if ceiling == "public" and _source_name(name) in FORCED_PRIVATE_SOURCES:
+        if ceiling == "public" and forced_private_source(name):
             raise ValueError(f"goalie.json の intake.sources: {name} は非共有に固定されています（public にできません）")
         key = _source_name(name)
         ceilings[key] = "private" if ceilings.get(key) == "private" else ceiling

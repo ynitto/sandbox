@@ -28,6 +28,7 @@ import sys
 import time
 from pathlib import Path
 
+import feed_switch
 import layout
 
 import intake
@@ -435,6 +436,10 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int,
 def run(hub: Path, me: list[str] | None = None, limit: int = MAX_EVENTS, per_day: int = MAX_PER_DAY,
         now: dt.datetime | None = None) -> dict:
     hub = Path(hub)
+    if not feed_switch.effective(hub)["triage"]:
+        # 一覧か振り分けが止まっている。台帳と置いた依頼は消さずに残し（再開時にそのまま続ける）、
+        # 結果の取り込みも新しい依頼も作らない。置いた依頼は runner が同じ判定で取り出さない。
+        return {"collected": {"state": "disabled"}, "submitted": {"state": "disabled"}}
     if intake.read_roots(hub) is None:
         return {"collected": {"state": "none"}, "submitted": {"state": "no-root"}}
     now = now or _now()
@@ -461,6 +466,8 @@ def describe(result: dict) -> str:
         out.append("今日の判定の上限に達しました。残りは未判定のまま規則で並べます")
     elif s["state"] == "no-root":
         out.append("集約マークダウンの置き場所がありません")
+    elif s["state"] == "disabled":
+        out.append("出来事の一覧か振り分けが止まっているため、何もしません")
     elif s["state"] == "empty" and c["state"] in ("none", "applied"):
         out.append("判定する出来事はありません")
     return "\n".join(out)

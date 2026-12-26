@@ -127,6 +127,20 @@ class IntakeTests(unittest.TestCase):
             self.assertEqual(key(row), key(dict(row, source="teams-chat")))
         self.assertEqual(fe.learning_scope(" Test_Feed ", "", "public"), "test-feed:public")
 
+    def test_forced_private_sources_ignore_spelling(self):
+        # ウィザードと読み取りが同じ判定を使う。CamelCase・区切り文字・大文字小文字・全角の表記ゆれでも public を拒む。
+        for name in ("chat", "Teams-DM", "my_DM", "MeetingNotes", "teams_meeting", "TeamsDMs", "ＭｅｅｔｉｎｇＮｏｔｅｓ",
+                     "週次会議", "社内チャット"):
+            with self.subTest(name=name):
+                self.assertTrue(intake.forced_private_source(name))
+                self.assertTrue(intake.forced_private(name))
+                with self.assertRaises(ValueError):
+                    intake.read_sources({"sources": {name: "public"}})
+                self.assertEqual(intake.read_sources({"sources": {name: "private"}}), {intake._source_name(name): "private"})
+        for name in ("teams", "mail", "gitlab"):
+            self.assertFalse(intake.forced_private_source(name))
+            self.assertEqual(intake.read_sources({"sources": {name: "public"}}), {name: "public"})
+
     def test_audit_nested_places(self):
         import feed_events as fe
         for segment in ("chat", "chats", "dm", "meeting", "meetings"):

@@ -6,7 +6,7 @@
 
 | 管理対象 | コマンド | 所有する責務 |
 |---|---|---|
-| 取り込んだ情報 | `intake` | 出来事の受付、取得・収集、原文の版。取り込みだけで依頼を承認しない |
+| 取り込んだ情報 | `intake` | 集約md の検査と印付け。取得・集約は外部で行う |
 | 提案 | `proposal` | 候補を確認し、採否を決める。Today の元資料確認・候補生成もここ |
 | 本人の依頼 | `request` | 承認済みの指示、実行待ち、取消、結果の確認。現在の CLI は調査・返信案の承認台帳を扱う |
 | 目標 | `goal` | 目的と完了条件を持つ目標、ワークスペースの初期化・状態 |
@@ -37,7 +37,7 @@
 `agent-cycle` は変更受付の後に `goalie run` を毎分呼ぶ。
 `run` は `vault import` → `proposal import-decisions/export` → `work cycle` → `job`（振り先の同期と結果・滞留）→ `vault export` → `vault today-sync`（有効時）を順に呼ぶ。`vault today-sync` は一度の排他内でノート操作を読み、候補・依頼サービスと受け箱を処理してから表示を書き戻す。候補を新しく作らせる頻度は既定15分、受付と結果反映は毎分。確認期限は緩めない。
 
-`agent-batch` は `goalie batch` を呼ぶ。情報の収集・印付け・原文保管、`intake harvest` 等を従来と同じ頻度で扱う。
+`agent-batch` は毎分 `goalie batch` を呼ぶ。印付け、振り分けとまとめ、朝の候補収集（harvest）のうち番が来た段を1件動かす。
 
 ## Copilot の実行境界
 

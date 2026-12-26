@@ -87,6 +87,8 @@ author: 佐藤
 - 投稿の `observed_at` → `updated_at` → `edited_at` → ファイルの `observed_at` → `updated_at` → 投稿の `posted_at` の順で最初にある時刻を版の日時とする。編集・削除時にはこの時刻を進める。古い版は無視し、同時刻の削除を優先する。稼働時刻だけの変更では更新扱いにならない。
 - 取得成功時にファイルの `updated_at` を更新する。投稿なしでも必須 4 項目と `updated_at`・`count: 0` のファイルを残す。既存の投稿は保持する。取得元と範囲ごとの最新時刻がない場合や 24 時間以上前の場合、標準エラーに警告が出る。詳細は `python3 goalie.py intake check --dir HUB` で確認する。
 - ハブの `.goalie/config/goalie.json` に例として `{"intake":{"public":["/data/shared"],"private":["/data/local"],"sources":{"teams":"public","mail":"public"},"me":["山田"],"allow_private_copilot":false}}` を指定する。共有側の private は読まず警告し、非共有側は常に private とする。フィード、要約、提案、結果にも厳しい方の区分を引き継ぐ。非共有を Copilot に送れるのはこの別設定が明示的に true の場合だけ。
+- 共有の集約mdはリンク用に Vault 内に置けます。非共有の原文は Vault・同期フォルダ・検索索引の外を推奨します。Wiki の `private/digest/` は非共有のまとめの出力先です。
+- `intake.sources` が未設定、または取得元が未登録なら非共有です。形式不正や強制非共有の取得元への `public` 指定は設定エラーです。
 - 初期設定ウィザードで共有の置き場所を指定しても、`intake.sources` は自動登録しない。共有するソースは本人が明示的に `public` で登録する。既存の設定は空の `{}` も含めて保持する。
 - `sources` はソースごとの共有の上限。`public` で登録したソースだけが共有になりうる。登録していないソースは、共有側に置いても非共有として扱う（`goalie intake check` に 1 行の注意が出る）。`private` で登録したソースが共有側にあれば、読まずに警告する。上限は厳しくする方にだけ働き、下の常に非共有のものを `public` で登録した設定は読み込みで拒否する。
 - 版（同じ投稿の新旧の判定）には、本文に加えて、goalie が判定や表示に使う有効な値を含める。題（投稿の `title`、無ければ見出し、さらに無ければファイルの `title`）、`channel`（無ければフォルダ）、`thread_id`、書き手、投稿日時、URL、担当・期限・返信待ち・状態、`thread_rule`、削除の印。これらを直したときも版の日時を進める。共有区分は版に含めず、厳しい方へだけ動く。

@@ -1,5 +1,7 @@
 # goalie 情報インテークの共通形式とアダプタ（2026-12-20）
 
+> **旧設計（現行仕様ではありません）。** 当時の手順は廃止・置換済みです。現行は[ドメイン別 CLI](2026-12-22-goalie-domain-cli.md)、[集約md とナレッジ](2026-12-25-goalie-knowledge-intake-design.md)、[設定と運用](../guides/personal-agent/README.md)を参照してください。本文のコマンド名・画面の番号・仕様は当時のまま残しています（例: 当時の `goalie obsidian` は現行の `goalie vault sync`、`proposals` は `proposal`、確認画面の番号は現行の7グループの項目名に置き換わっています）。
+
 ## 背景
 
 Teams の書き出し（1 スレッド 1 日 1 ファイル、投稿は `---` 区切り）を取り込んだ（PR #1324）。今後 Teams 以外の元も増える。

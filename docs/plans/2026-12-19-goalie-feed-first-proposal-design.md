@@ -1,5 +1,7 @@
 # goalie の提案をフィード起点にする
 
+> **旧設計（現行仕様ではありません）。** 当時の手順は廃止・置換済みです。現行は[ドメイン別 CLI](2026-12-22-goalie-domain-cli.md)、[集約md とナレッジ](2026-12-25-goalie-knowledge-intake-design.md)、[設定と運用](../guides/personal-agent/README.md)を参照してください。本文のコマンド名・画面の番号・仕様は当時のまま残しています（例: 当時の `goalie obsidian` は現行の `goalie vault sync`、`proposals` は `proposal`、確認画面の番号は現行の7グループの項目名に置き換わっています）。
+
 状態: フィード起点の提案は段階 1 を実装済み（既定は無効、実機未検証。[§段階 1 の実装](#段階-1-の実装)）。Teams の原文の保管は実装済み（[§原文をナレッジに写す](#teams-の原文をナレッジに写す実装済み)）。2026-12-19。[候補作成バッチ（PR #1299）](2026-12-09-information-intake-discovery-design.md#copilot-による候補作成バッチ実装済み2026-12-19)の上に積む。
 
 構成図: [構成図（PNG）](../guides/personal-agent/personal-agent.png)・[Obsidian 配線図（PNG）](../guides/personal-agent/obsidian-wiring.png)・[Obsidian 時系列図（PNG）](../guides/personal-agent/obsidian-swimlane.png) の（5）（6）。どれも `*-diagram.py` から生成する。

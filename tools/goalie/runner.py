@@ -916,6 +916,13 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
 
 
 INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-intake-mark")
+FEED_TRIAGE_LABEL = "-feed-triage"
+
+
+def _feed_triage_active(box: Path) -> bool:
+    """振り分けの依頼を取り出してよいか。段の選択・feed_triage.run と同じ feed_switch の判定を使う。"""
+    import feed_switch
+    return feed_switch.effective(box.parent)["triage"]
 
 
 def _work_state(box: Path, job_id: str) -> dict | None:
@@ -1152,6 +1159,8 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
         if (not can_claim_today(box, path.stem, now) or
                 (not is_today_job(path.stem) and engine_hold(meta, box, path))):
             continue
+        if path.stem.endswith(FEED_TRIAGE_LABEL) and not _feed_triage_active(box):
+            continue                        # 一覧か振り分けが止まっている。消さずに残し、再開したら取る
         if not _intake_ready(box, path, meta):
             continue
         target = box / "running" / path.name

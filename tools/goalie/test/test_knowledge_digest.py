@@ -27,9 +27,15 @@ class DigestTests(unittest.TestCase):
         for folder in (self.ws / ".goalie", self.vault, self.shared, self.private):
             folder.mkdir(parents=True)
         fixtures.configure(self.ws, public=[self.shared], private=[self.private])
-        (self.ws / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(self.vault)}), encoding="utf-8")
+        # 一覧と振り分けを使う構成（まとめの既定はこれに追随する）。
+        (self.ws / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(self.vault), "feed": {"intake": True}}),
+                                                       encoding="utf-8")
         self.wiki = self.vault / "llm-wiki"
         self.configure(min_units=2)
+        path = self.ws / fixtures.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["feed_triage"] = {}
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
     def configure(self, **block):
         path = self.ws / fixtures.CONFIG
@@ -965,15 +971,52 @@ class DigestTests(unittest.TestCase):
 
     def test_wiki_dir_comes_from_obsidian_config(self):
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "wiki_dir": "notes/wiki"}), encoding="utf-8")
+            json.dumps({"vault": str(self.vault), "wiki_dir": "notes/wiki", "feed": {"intake": True}}), encoding="utf-8")
         self.post("a1", "デプロイの件", day=1)
         self.post("a2", "デプロイの件", day=2)
         self.run_digest()
         self.assertTrue((self.vault / "notes/wiki/digest/デプロイ.md").is_file())
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "wiki_dir": "../outside"}), encoding="utf-8")
+            json.dumps({"vault": str(self.vault), "wiki_dir": "../outside", "feed": {"intake": True}}), encoding="utf-8")
         with self.assertRaises(ValueError):
             self.run_digest()
+
+    def listing(self, feed, triage=None):
+        (self.ws / ".goalie/obsidian.json").write_text(
+            json.dumps({"vault": str(self.vault), "feed": {"intake": feed}}), encoding="utf-8")
+        path = self.ws / fixtures.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if triage is None:
+            data.pop("feed_triage", None)
+        else:
+            data["feed_triage"] = triage
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def test_enabled_follows_the_effective_triage_unless_explicit(self):
+        self.post("a1", "デプロイの件", day=1)
+        self.post("a2", "デプロイの件", day=2)
+        # (一覧, feed_triage, knowledge_digest.enabled) → 動くか
+        cases = [
+            (False, None, None, False),            # 新規で一覧を使わない
+            (False, {}, None, False),              # 一覧を止めた旧設定（feed_triage が残ったまま）
+            (True, {"enabled": False}, None, False),  # 一覧は使うが振り分けを手で止めた
+            (True, {}, None, True),                # 未指定は振り分けに追随
+            (False, None, True, True),             # 明示 ON は一覧と関係なく動く
+            (True, {}, False, False),              # 明示 OFF
+        ]
+        for feed, triage, flag, expected in cases:
+            with self.subTest(feed=feed, triage=triage, flag=flag):
+                self.listing(feed, triage)
+                path = self.ws / fixtures.CONFIG
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if flag is None:
+                    data["knowledge_digest"].pop("enabled", None)
+                else:
+                    data["knowledge_digest"]["enabled"] = flag
+                path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+                self.assertIs(kd.settings(self.ws)["enabled"], expected)
+                state = self.run_digest()["state"]
+                self.assertEqual(state == "disabled", not expected, state)
 
     def test_cli(self):
         self.post("a1", "デプロイの件", day=1)

@@ -26,6 +26,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import feed_switch
 import layout
 
 SCHEDULE = Path(".goalie/schedule.json")
@@ -224,19 +225,22 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         for name in intake["me"]:
             mark += ["--me", name]
         specs.append(("intake", "intake", [mark], rules.get("intake") or {"every_min": 5}))
-    triage = config.get("feed_triage") if isinstance(config.get("feed_triage"), dict) else None
-    if triage is not None:
+    # 振り分けとまとめを動かすかは feed_switch が一覧（obsidian.json）と goalie.json から決める。
+    # 各段の run と依頼の取り出しも同じ判定を使うので、ここで省いた段が別の経路で動くことはない。
+    state = feed_switch.effective(hub, config)
+    triage = config.get("feed_triage") if isinstance(config.get("feed_triage"), dict) else {}
+    commands = []
+    if state["triage"]:
         command = ["feed_triage", "--dir", d, "run"]
         for name in (intake or {}).get("me") or []:
             command += ["--me", name]
         if type(triage.get("max_per_day")) is int:
             command += ["--max-per-day", str(triage["max_per_day"])]
-        commands = [command]
-        # ナレッジのまとめ（llm-wiki）は新しい段にせず、振り分けと同じ回の 2 つ目のコマンドとして少しずつ進める。
-        # 振り分けが失敗・ロック中でも呼ばれる（段の中のコマンドは独立）。止めるのは knowledge_digest.enabled: false。
-        digest = config.get("knowledge_digest")
-        if not (isinstance(digest, dict) and digest.get("enabled") is False):
-            commands.append(["knowledge_digest", "--dir", d, "run"])
+        commands.append(command)
+    # 同じ枠で独立に実行する。未指定のまとめだけが振り分けに追随する。
+    if state["digest"]:
+        commands.append(["knowledge_digest", "--dir", d, "run"])
+    if commands:
         specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage") or {"every_min": 15}))
     # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は日次の独立段。鮮度の要る振り分けの段には混ぜない。
     # knowledge_curate.enabled: false のときだけ段を省く。

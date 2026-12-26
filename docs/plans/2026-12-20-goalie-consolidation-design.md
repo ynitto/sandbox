@@ -1,5 +1,7 @@
 # goalie の呼び出しとファイルの置き場所をまとめる設計
 
+> **旧設計（現行仕様ではありません）。** 当時の手順は廃止・置換済みです。現行は[ドメイン別 CLI](2026-12-22-goalie-domain-cli.md)、[集約md とナレッジ](2026-12-25-goalie-knowledge-intake-design.md)、[設定と運用](../guides/personal-agent/README.md)を参照してください。本文のコマンド名・画面の番号・仕様は当時のまま残しています（例: 当時の `goalie obsidian` は現行の `goalie vault sync`、`proposals` は `proposal`、確認画面の番号は現行の7グループの項目名に置き換わっています）。
+
 - 状態: 設計（未実装）。2026-12-20 nitto の指摘で harvest も統合して Dagu を agent-cycle 1 本にし、tick を薄い起動係 run と書き手で分けた段に分け直した
 - 図: [統合後の構成図](2026-12-20-goalie-consolidation/personal-agent-target.png)・[統合後の Obsidian 配線図](2026-12-20-goalie-consolidation/obsidian-wiring-target.png)（生成は同じフォルダの `*-target-diagram.py`）
 - 現状の図: [構成図](../guides/personal-agent/personal-agent.png)・[Obsidian 配線図](../guides/personal-agent/obsidian-wiring.png)・[時系列図](../guides/personal-agent/obsidian-swimlane.png)。実装の PR でこの設計の図に置き換える。
