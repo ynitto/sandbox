@@ -39,12 +39,12 @@ FRAMES = {
     "skills": ("スキル", (600, 1340, 935, 145)),
 }
 
-SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 200, "request": 200}
+SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 110, "request": 200}
 WIDTHS = {"dagu-cycle": 265, "dagu-batch": 265, "exports": 320,
           "sync-data": 430, "config": 430, "jobs": 430, "run": 250, "batch": 250,
           "job": 230, "policy": 230, "policy-file": 240, "discipline-state": 280,
           "operator": 105, "obsidian-app": 250, "session": 230, "result": 265,
-          "wiki-public": 148, "wiki-private": 170, "digest": 150, **SMALL}
+          "wiki-public": 148, "wiki-private": 170, "triage": 140, "digest": 140, **SMALL}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
@@ -69,9 +69,10 @@ BOXES = {
     "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・運用ノート", 125, 865, "storage"),
     "batch": ("goalie", "batch", "", 635, 530, "program"),
     "run": ("goalie", "run", "", 970, 530, "program"),
-    "intake": ("goalie", "intake", "", 660, 665, "program"),
+    "intake": ("goalie", "intake", "", 620, 665, "program"),
     # 集約マークダウンの話題ごとのまとめ（振り分けと同じ番の 2 つ目）。既定で有効。
-    "digest": ("goalie", "ナレッジまとめ", "既定で有効", 895, 640, "program"),
+    "triage": ("goalie", "振り分け", "feed_triage", 745, 640, "program"),
+    "digest": ("goalie", "まとめ", "既定は一覧連動", 905, 640, "program"),
     "work": ("goalie", "work", "", 1230, 665, "program"),
     "vault-cmd": ("goalie", "vault", "", 660, 865, "program"),
     "proposal": ("goalie", "proposal", "", 1000, 865, "program"),
@@ -101,16 +102,18 @@ EDGES = [
     ("e-cycle-watch", "dagu-cycle", "change-watch", "", [(1235,392),(1500,392)], None, False),
     ("e-sync-watch", "sync-data", "change-watch", "", [(1870,392),(1820,392)], None, False),
     ("e-watch-job", "change-watch", "job", "run", [(1655,434),(1655,850)],(1684,490), False),
-    ("e-batch-intake", "batch", "intake", "", [(760,614),(760,665)], None, False),
+    ("e-batch-intake", "batch", "intake", "", [(675,614),(675,665)], None, False),
     ("e-run-vault", "run", "vault-cmd", "", [(1060,614),(1060,790),(760,790),(760,865)], None, False),
-    ("e-batch-digest", "batch", "digest", "", [(885,580),(920,580),(920,640)], None, False),
-    ("e-digest-wiki", "digest", "wiki", "まとめ", [(930,724),(930,745),(455,745),(455,730)], (740,745), False),
+    ("e-batch-triage", "batch", "triage", "", [(810,614),(810,640)], None, False),
+    ("e-batch-digest", "batch", "digest", "同段②", [(885,580),(940,580),(940,640)], (926,554), False),
+    ("e-md-digest", "exports", "digest", "", [(425,490),(595,490),(595,631),(915,631),(915,640)], None, False),
+    ("e-digest-wiki", "digest", "wiki", "まとめ", [(930,724),(930,745),(455,745),(455,730)], (740,755), False),
     ("e-run-proposal", "run", "proposal", "", [(1100,614),(1100,865)], None, False),
     ("e-run-work", "run", "work", "", [(1220,580),(1330,580),(1330,665)], None, False),
     ("e-work-job", "work", "job", "run", [(1430,692),(1490,692),(1490,810),(1560,810),(1560,850)], (1520,786), False),
     ("e-work-proposal", "work", "proposal", "候補・採択", [(1300,719),(1300,750),(1160,750),(1160,865)], (1230,770), True),
     ("e-run-job", "run", "job", "", [(1220,550),(1580,550),(1580,830),(1630,830),(1630,850)], None, False),
-    ("e-raw-intake", "exports", "intake", "", [(425,510),(580,510),(580,675),(660,675)], None, False),
+    ("e-raw-intake", "exports", "intake", "", [(425,510),(580,510),(580,675),(620,675)], None, False),
     ("e-md-vault", "exports", "vault-cmd", "", [(425,530),(550,530),(550,850),(700,850),(700,865)], None, False),
     ("e-feed-vault", "feed", "vault-cmd", "", [(445,805),(520,805),(520,877),(660,877)], None, True),
     ("e-today-vault", "today-note", "vault-cmd", "確認・OK", [(445,908),(660,908)], (515,927), True),
@@ -136,7 +139,7 @@ EDGES = [
 INTERNAL_FLOW = []
 # 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
 # Goalie のまとめから Vault 内の llm-wiki/ へは、集約マークダウンから vault への線を必ず跨ぐ。
-CROSSINGS = [("e-digest-wiki", "e-md-vault")]
+CROSSINGS = [("e-digest-wiki", "e-md-vault"), ("e-md-digest", "e-batch-intake"), ("e-md-digest", "e-batch-triage")]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)

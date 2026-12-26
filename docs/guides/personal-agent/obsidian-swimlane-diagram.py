@@ -41,8 +41,9 @@ LANES = {
     "G": ("goalie", "run（vault・ハブの段）\nbatch（バッチの段）・job", 400, 290, "program"),
     "K": ("Kiro CLI", "高速レーン", 380, 200, "program"),
     "H": ("台帳・受け箱", "採否台帳・.copilot-jobs", 360, 250, "storage"),
-    "C": ("github copilot", "定期実行・フォルダ作業", 380, 260, "program"),
-    "S": ("同期フォルダ", "outbox・proposal-inbox\n集約マークダウン", 360, 210, "storage"),
+    "C": ("Copilot 定期実行", "受付・振り分け", 380, 260, "program"),
+    "W": ("Copilot 作業セッション", "判断・作業・報告", 430, 260, "program"),
+    "S": ("同期・外部の置き場", "outbox・proposal-inbox\n集約マークダウン", 360, 210, "storage"),
     "T": ("Teams・Power Automate", "MS365内（通知・承認・収集）", 360, 220, "program"),
 }
 LANE_X = {}
@@ -81,10 +82,14 @@ def CALL():
 
 
 def COPILOT(work):
-    """Copilot の定期実行が受け箱の依頼を拾い、結果を返す行。次の行に goalie job の箱が続く。"""
-    return ("15分間隔\n（CRON）", [B("C", "github copilot", work, kind="autonomous"),
-                                A("C", "G", "call", "呼ぶ: goalie job next・report"),
-                                B("G", "goalie job", "依頼を取得・結果を記録", span=2)])
+    """定期実行から別の作業セッションへ依頼を渡す。"""
+    return [
+        ("15分間隔", [B("C", "受付・振り分け", "job next", kind="autonomous", span=2),
+                    A("C", "G", "call", "呼ぶ: job next"), B("G", "goalie job", "依頼を取得")]),
+        ("", [A("C", "W", "call", "起動"), B("W", "作業セッション", work, span=2)]),
+        ("作業中", [A("W", "G", "call", "呼ぶ: job start・step・report"),
+                  B("G", "goalie job", "結果を記録", span=2)]),
+    ]
 
 
 # (見出し, [(時間の目安, [項目…]), …])
@@ -122,9 +127,9 @@ SCENARIOS = [
                             B("G", "goalie job", "next（依頼を取得）", span=2)]),
         ("", [A("G", "H", "file", "ファイル: 依頼を取得", bidir=True),
               B("H", ".copilot-jobs 受け箱", "dispatched に移す")]),
-        ("", [VA("C", "call", "呼ぶ: 別セッション起動")]),
-        ("作業中", [B("C", "github copilot", "別セッションで作業\n（ハブ／各フォルダ）", span=2)]),
-        ("", [A("C", "G", "call", "呼ぶ: job step・report で\n1 手ずつ報告（出力のまま）"),
+        ("", [B("C", "振り分け", "別セッションへ"), A("C", "W", "call", "起動"), B("W", "作業開始", "job start")]),
+        ("作業中", [B("W", "github copilot", "別セッションで作業\n（ハブ／各フォルダ）", span=2)]),
+        ("", [A("W", "G", "call", "呼ぶ: job step・report で\n1 手ずつ報告（出力のまま）"),
               B("G", "goalie job", "step・report（検索を実行し\n目印で受領・完了を記録）", span=2)]),
         ("", [A("G", "H", "file", "ファイル: 報告を記録"), B("H", ".copilot-jobs 受け箱", "results/ に報告", span=3)]),
         ("数分〜\n数十分後", [DAGU(), CALL(), B("G", "vault 段", "返信・結果の転記", span=3)]),
@@ -174,7 +179,9 @@ SCENARIOS = [
         ("番が来たら\n（既定 15 分）", [B("D", "Dagu agent-batch", "毎分 goalie batch", kind="autonomous"), CALL(),
                    B("G", "feed_triage 段（batch）", "事前フィルターで決まらない中間だけ\n10件ずつ・1日の上限", span=2)]),
         ("", [A("G", "H", "file", "ファイル: 工程 candidate_generation\n（要約とレベル）"),
-              B("H", ".copilot-jobs 受け箱", "Copilot が判定を書く")]),
+              B("H", ".copilot-jobs 受け箱", "判定を依頼")]),
+        *COPILOT("要約・レベルを判定"),
+        ("", [A("G", "H", "file", "ファイル: 判定結果を記録"), B("H", ".copilot-jobs 受け箱", "results/ に判定")]),
         ("次の番", [B("G", "feed_triage 段（batch）", "判定を検証して記録"),
                   A("G", "H", "file", "ファイル: 要約・レベル・理由"),
                   B("H", "feed-triage.json", "L4〜L0")]),
@@ -194,9 +201,9 @@ SCENARIOS = [
                             B("G", "goalie job", "next（振り分け・確認）\n無ければ「なし」で終了", span=2)]),
         ("", [A("G", "H", "file", "ファイル: 依頼を取得", bidir=True),
               B("H", ".copilot-jobs 受け箱", "dispatched に移す")]),
-        ("", [VA("C", "call", "同じセッションで続ける")]),
-        ("作業中", [B("C", "github copilot", "ハブのフォルダで\n提案を下書き（実行しない）", span=2)]),
-        ("", [A("C", "G", "call", "呼ぶ: job report（提案JSON）"),
+        ("", [B("C", "振り分け", "ハブへ"), A("C", "W", "call", "起動"), B("W", "作業開始", "job start")]),
+        ("作業中", [B("W", "github copilot", "ハブのフォルダで\n提案を下書き（実行しない）", span=2)]),
+        ("", [A("W", "G", "call", "呼ぶ: job report（提案JSON）"),
               B("G", "goalie job", "report（報告を記録・受領）", span=2)]),
         ("", [A("G", "H", "file", "ファイル: 報告を記録"), B("H", ".copilot-jobs 受け箱", "results/ に報告", span=3)]),
         ("次の毎分", [DAGU(), CALL(), B("G", "vault 段", "提案JSONを検証\n元が同じ版なら提案キューへ", span=4)]),
@@ -220,7 +227,10 @@ SCENARIOS = [
                    B("G", "intake 段（batch）印付け", "非共有は明示許可時のみ\n未完了で未判定・同じ本文は1回", span=3)]),
         ("", [A("S", "G", "file", "ファイル: 読むだけ\n（書き換えない）"),
               B("S", "集約マークダウン", "印の無い投稿")]),
-        ("", [
+        ("", [A("G", "H", "file", "ファイル: 印付けを依頼"), B("H", ".copilot-jobs 受け箱", "pending に job")]),
+        *COPILOT("担当・期限・返信を判定"),
+        ("", [A("G", "H", "file", "ファイル: 印を記録"), B("H", ".copilot-jobs 受け箱", "results/ に印")]),
+        ("次の番", [B("G", "印付け", "判定を検証"),
               A("G", "H", "file", "ファイル: 印と本文の\nハッシュを記録"),
               B("H", "intake-marks.json", "印: 担当・期限・返信\n新しい5000件まで")]),
         ("毎分", [DAGU(), CALL(), B("G", "vault 段", "本文が同じなら印を重ねる\nファイルの値が優先", span=2)]),
@@ -253,7 +263,7 @@ SCENARIOS = [
         ("", [
               A("G", "H", "file", "ファイル: 候補の材料"), B("H", "today-pilot/", "pending.json")]),
         ("", [A("G", "H", "file", "ファイル: 候補作りの依頼を置く"), B("H", ".copilot-jobs 受け箱", "pending に job")]),
-        COPILOT("定期実行・候補を作る"),
+        *COPILOT("候補を作る"),
         ("", [A("G", "H", "file", "ファイル: 依頼を取得・候補を記録", bidir=True),
               B("H", ".copilot-jobs 受け箱", "results/ に候補")]),
         ("次の毎分", [DAGU(), CALL(), B("G", "goalie vault today-sync", "候補を検証\n元の投稿と版を照合", span=2),
@@ -272,7 +282,7 @@ SCENARIOS = [
         ("", [A("G", "H", "file", "ファイル: 承認・取り消しを記録"), B("H", "承認台帳 SQLite", "approvals.sqlite3")]),
         ("同じ回で", [B("G", "受け箱に渡す", "承認と配信許可が必要"),
                   A("G", "H", "file", "ファイル: 承認した依頼を置く"), B("H", ".copilot-jobs 受け箱", "pending に job")]),
-        COPILOT("定期実行・調査と返信案"),
+        *COPILOT("調査と返信案"),
         ("", [A("G", "H", "file", "ファイル: 依頼を取得・結果を記録", bidir=True),
               B("H", ".copilot-jobs 受け箱", "results/ に結果")]),
         ("次の毎分", [DAGU(), CALL(), B("G", "goalie vault today-sync", "版を照合して結果を記録"),
@@ -309,9 +319,11 @@ SCENARIOS = [
         ("番が来たら\n（既定 15 分）", [BATCH(), CALL(),
                    B("G", "feed_triage 段（batch）", "停止した規則の低レベルを再判定\n既存のキュー・1日の上限", span=2)]),
         ("", [A("G", "H", "file", "ファイル: 工程 candidate_generation\n（再判定）"),
-              B("H", ".copilot-jobs 受け箱", "Copilot が判定を書く")]),
+              B("H", ".copilot-jobs 受け箱", "判定を依頼")]),
+        *COPILOT("要約・レベルを判定"),
+        ("", [A("G", "H", "file", "ファイル: 判定結果を記録"), B("H", ".copilot-jobs 受け箱", "results/ に判定")]),
     ]),
-    ("（10）ナレッジのまとめ（既定で有効） — 振り分けと同じ番の 2 つ目で、集約マークダウンを話題ごとに Wiki の digest/ へ少しずつ。非共有は private/digest/ だけ。フィードを使わない構成では動かない", [
+    ("（10）ナレッジのまとめ（既定は一覧に追随） — 振り分けと同じ番の 2 つ目で、集約マークダウンを話題ごとに Wiki の digest/ へ少しずつ。非共有は private/digest/ だけ。明示 ON なら単独実行、OFF なら停止", [
         ("番が来たら\n（既定 15 分）", [BATCH(), CALL(),
                    B("G", "feed_triage 段（batch）", "1 つ目: 振り分け\n2 つ目: knowledge_digest\n（振り分けの成否によらない）", span=3)]),
         ("", [A("S", "G", "file", "ファイル: 読むだけ\n（過去分も・書き換えない）"),

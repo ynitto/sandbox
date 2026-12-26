@@ -4,10 +4,10 @@
 青=プログラム、オレンジ=保存。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
 矢印の色で種類を分ける: 青=呼び出し、橙=読み書き、灰=人の操作（文字の先頭に「手動」）。矢印の文字は意味で書く。
 
-goalie の箱はサブコマンド単位で、役割はドメインで書く:
-intake=投稿の読取・印付け、proposal=判断・提案（トリアージ・中間判定・学習を含む）、request=承認された意図、
+goalie の箱は責務単位で、役割はドメインで書く:
+intake=投稿の読取・印付け、proposal=判断・提案、request=承認された意図、
 job=実行・結果、work=継続案件、policy=判断・実行の制約、
-ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定で有効）。
+ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定は一覧に追随）。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
 """
@@ -54,7 +54,8 @@ BOX_SIZES = {
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
  'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
- 'feed': (210, 75), 'digest': (200, 96),
+ 'feed': (210, 75), 'digest': (200, 96), 'triage': (180, 72), 'harvest': (170, 70),
+ 'search': (195, 68), 'gate': (60, 68),
 }
 
 # id: (parent, 名前, 補足, x, y, kind)
@@ -75,7 +76,11 @@ BOXES = {
  'request': ('goalie', 'request', '承認された意図', 1100, 680, 'program'),
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
  'intake': ('goalie', 'intake', '投稿の読取・印付け', 670, 680, 'program'),
- 'digest': ('goalie', 'ナレッジまとめ', '話題ごと・既定で有効\n止める: enabled: false', 860, 772, 'program'),
+ 'triage': ('goalie', 'feed_triage', '振り分け', 970, 886, 'program'),
+ 'harvest': ('goalie', 'harvest', '朝の候補収集', 960, 970, 'program'),
+ 'search': ('goalie', 'ナレッジ検索', 'ハブは読取専用', 1460, 790, 'program'),
+ 'gate': ('goalie', '検査', 'judge', 1450, 870, 'program'),
+ 'digest': ('goalie', 'まとめ（内部処理）', '同じ段で振り分け後\n独立実行も可', 860, 772, 'program'),
  'job': ('goalie', 'job', '実行・結果', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '判断・実行の制約', 1515, 875, 'program'),
  'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習・まとめ台帳', 1050, 1133, 'storage'),
@@ -104,7 +109,10 @@ EDGES = [
  ('batch-dagu','dagu-batch','batch','call','毎分',[(785,1105),(785,974)],(785,1038),False),
  # run・batch は起動・順序・キューだけなので、出ていく矢印に段の名前を書かない。
  ('batch-intake','batch','intake','call','',[(785,890),(785,756)],None,False),
- ('batch-proposal','batch','proposal','call','',[(900,930),(1075,930),(1075,505),(1100,505)],None,False),
+ ('batch-triage','batch','triage','call','',[(900,930),(970,930)],None,False),
+ ('batch-harvest','batch','harvest','call','',[(900,958),(930,958),(930,1000),(960,1000)],None,False),
+ ('job-search','job','search','call','',[(1550,764),(1550,790)],None,False),
+ ('job-gate','job','gate','call','',[(1454,764),(1454,870)],None,False),
  # まとめは振り分けと同じ番の 2 つ目。投稿は intake の読み手から受け取り、Wiki の digest/・private/digest/ にだけ書く。
  ('batch-digest','batch','digest','call','',[(880,890),(880,868)],None,False),
  ('intake-digest','intake','digest','file','投稿',[(880,735),(960,735),(960,772)],(920,735),False),
@@ -115,15 +123,16 @@ EDGES = [
  ('run-job','run','job','call','振り先・結果',[(1270,284),(1270,265),(1660,265),(1660,670)],(1660,430),False),
  ('work-job','work','job','call','実行',[(1540,359),(1540,670)],(1540,525),False),
  ('work-proposal','work','proposal','file','候補・採択',[(1460,340),(1410,340),(1410,460),(1275,460)],(1345,462),True),
- # vault は採用チェックを読んで判断に渡すだけ。トリアージ・採用判定は proposal 側（出来事の判断）。
+ # vault は採用チェックを読んで判断に渡すだけ。中間判定の依頼は feed_triage が扱う。
  ('vault-proposal','vault-cmd','proposal','call','出来事・採否\n固定・採用・停止',[(880,460),(1100,460)],(990,425),False),
  ('vault-request','vault-cmd','request','call','取り消し',[(880,498),(1015,498),(1015,717),(1100,717)],(1015,614),False),
  ('proposal-request','proposal','request','call','承認',[(1188,515),(1188,680)],(1188,592),False),
- # 中間だけ Copilot に判定を頼む（判断の一部）。依頼と結果の受け取りは job の仕組みを使う。
- ('proposal-job','proposal','job','call','中間判定',[(1275,485),(1450,485),(1450,670)],(1450,580),False),
+ # 提案の下書きや中間判定には job の受け箱を使う。
+ ('proposal-job','proposal','job','call','提案依頼',[(1275,485),(1450,485),(1450,670)],(1450,580),False),
  # 判断が規則・監査・学習の台帳を読み書きする（学習は判断の内部の共通サービス）。
  ('proposal-ledger','proposal','ledger','file','規則・監査・学習',[(1275,500),(1300,500),(1300,1133)],(1300,640),True),
  ('request-job','request','job','file','許可時のみ',[(1275,721),(1430,721)],(1366,700),False),
+ ('triage-jobs','triage','jobs','file','中間判定',[(1140,958),(1140,1065),(1450,1065),(1450,1133)],(1240,1065),True),
  ('request-ledger','request','ledger','file','',[(1188,750),(1188,1133)],None,True),
  ('job-ledger','job','ledger','file','実行結果',[(1430,745),(1380,745),(1380,1160),(1350,1160)],(1380,950),False),
  ('teams-automate','teams','automate','person','',[(2000,210),(2000,245)],None,True),
@@ -135,7 +144,7 @@ EDGES = [
  ('copilot-session','copilot','session','call','',[(1950,937),(1950,1000)],None,False),
  ('session-skills','session','skills','call','',[(2000,1082),(2000,1150)],None,False),
  ('session-job','session','job','call','実行・結果',[(2145,1025),(2165,1025),(2165,710),(1690,710)],(2095,766),False),
- ('skills-wiki','skills','wiki','file','知識',[(2000,1232),(2000,1280),(300,1280),(300,1195)],(1040,1280),True),
+ ('skills-wiki','skills','wiki','file','wiki-use で検索・記録',[(2000,1232),(2000,1280),(300,1280),(300,1195)],(1040,1280),True),
  ('session-policy','session','policy','call','制約',[(1855,1040),(1760,1040),(1760,935),(1705,935)],(1790,985),False),
  ('policy-running','jobs','policy','file','実行中の依頼',[(1500,1133),(1500,1015),(1540,1015),(1540,945)],(1568,1015),False),
  ('policy-config-read','policy-file','policy','file','',[(1640,1133),(1640,945)],None,False),
@@ -147,8 +156,8 @@ EDGES = [
 
 # 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
 # vault・proposal・request が三角に結ばれ、request が job と台帳の両方に繋がるため、平面では避けられない。
-# まとめから Wiki への線は、batch から proposal への線を跨ぐ（Wiki が左下、まとめが batch の右上にあるため）。
-CROSSINGS = [('proposal-ledger', 'request-job'), ('batch-proposal', 'vault-request'), ('digest-wiki', 'batch-proposal')]
+# まとめから Wiki への線は、振り分けと朝の候補収集への線を跨ぐ（Wiki が左下、まとめが batch の右上にあるため）。
+CROSSINGS = [('triage-jobs', 'request-ledger'), ('triage-jobs', 'proposal-ledger'), ('triage-jobs', 'job-ledger'), ('triage-jobs', 'job-storage'), ('proposal-ledger', 'request-job'), ('digest-wiki', 'batch-triage'), ('digest-wiki', 'batch-harvest')]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)

@@ -87,10 +87,13 @@
           <mxGeometry x="365" y="45" width="250" height="84" as="geometry" />
         </mxCell>
         <mxCell id="intake" value="&lt;b&gt;intake&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="55" y="180" width="200" height="54" as="geometry" />
+          <mxGeometry x="15" y="180" width="110" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="digest" value="&lt;b&gt;ナレッジまとめ&lt;/b&gt;&lt;br&gt;既定で有効" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
-          <mxGeometry x="290" y="155" width="150" height="84" as="geometry" />
+        <mxCell id="triage" value="&lt;b&gt;振り分け&lt;/b&gt;&lt;br&gt;feed_triage" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="140" y="155" width="140" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="digest" value="&lt;b&gt;まとめ&lt;/b&gt;&lt;br&gt;既定は一覧連動" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="300" y="155" width="140" height="84" as="geometry" />
         </mxCell>
         <mxCell id="work" value="&lt;b&gt;work&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="625" y="180" width="200" height="54" as="geometry" />
@@ -185,7 +188,7 @@
           <mxGeometry relative="1" x="-0.731" as="geometry">
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-batch-intake" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="intake">
+        <mxCell id="e-batch-intake" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.16;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="intake">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
@@ -197,14 +200,27 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-batch-digest" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.595238;entryX=0.166667;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="digest">
+        <mxCell id="e-batch-triage" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.7;exitY=1;entryX=0.464286;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="triage">
           <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-batch-digest" value="同段②" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.595238;entryX=0.25;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="batch" target="digest">
+          <mxGeometry relative="1" x="-0.287" as="geometry">
             <Array as="points">
-              <mxPoint x="920" y="580" />
+              <mxPoint x="940" y="580" />
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-digest-wiki" value="まとめ" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.233333;exitY=1;entryX=0.971831;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="digest" target="wiki">
+        <mxCell id="e-md-digest" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.357143;entryX=0.0714286;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="exports" target="digest">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="595" y="490" />
+              <mxPoint x="595" y="631" />
+              <mxPoint x="915" y="631" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-digest-wiki" value="まとめ" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.178571;exitY=1;entryX=0.971831;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="digest" target="wiki">
           <mxGeometry relative="1" x="-0.174" as="geometry">
             <Array as="points">
               <mxPoint x="930" y="745" />
