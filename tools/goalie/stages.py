@@ -225,18 +225,20 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
             mark += ["--me", name]
         specs.append(("intake", "intake", [mark], rules.get("intake") or {"every_min": 5}))
     triage = config.get("feed_triage") if isinstance(config.get("feed_triage"), dict) else None
-    if triage is not None:
+    commands = []
+    if triage is not None and triage.get("enabled") is not False:
         command = ["feed_triage", "--dir", d, "run"]
         for name in (intake or {}).get("me") or []:
             command += ["--me", name]
         if type(triage.get("max_per_day")) is int:
             command += ["--max-per-day", str(triage["max_per_day"])]
-        commands = [command]
-        # ナレッジのまとめ（llm-wiki）は新しい段にせず、振り分けと同じ回の 2 つ目のコマンドとして少しずつ進める。
-        # 振り分けが失敗・ロック中でも呼ばれる（段の中のコマンドは独立）。止めるのは knowledge_digest.enabled: false。
-        digest = config.get("knowledge_digest")
-        if not (isinstance(digest, dict) and digest.get("enabled") is False):
-            commands.append(["knowledge_digest", "--dir", d, "run"])
+        commands.append(command)
+    # 同じ枠で独立に実行する。未指定のまとめだけが振り分けに追随する。
+    digest = config.get("knowledge_digest")
+    enabled = digest.get("enabled") if isinstance(digest, dict) else None
+    if enabled is True or (enabled is None and commands):
+        commands.append(["knowledge_digest", "--dir", d, "run"])
+    if commands:
         specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage") or {"every_min": 15}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:

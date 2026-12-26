@@ -493,7 +493,7 @@ def today_active(block) -> bool:
 
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_public=(), intake_private=(), names=(),
                          feed: str = "off", today: dict | None = None,
-                         previous_triage: dict | None = None) -> str:
+                         previous_triage: dict | None = None, feed_explicit: bool = False) -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
 
     today は {"today_pilot": 値}。手で変えた値を再実行で戻さないよう、呼び出し側が今の値を渡す。
@@ -551,7 +551,11 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
         if isinstance(saved.get("feed_triage"), dict):
             triage.update(saved["feed_triage"])
         triage.update(dict(previous_triage or {}))
+        if feed_explicit:
+            triage.pop("enabled", None)
         config["feed_triage"] = triage
+    elif isinstance(config.get("feed_triage"), dict):
+        config["feed_triage"]["enabled"] = False
     if proposals:
         config.setdefault("harvest", {})
     config.update(today or {})
@@ -580,7 +584,7 @@ def machine_store(routing: dict, default: Path) -> Path:
 
 # 出来事のフィード（obsidian.json の feed.intake）と、朝の候補収集（harvest）の情報インテークの扱い。
 FEED_MODES = {
-    "on": "使う（朝の候補収集は情報インテークを拾わない）",
+    "on": "使う（朝の候補収集では同じ投稿を扱いません）",
     "off": "使わない",
 }
 FEED_ANSWERS = {"1": "on", "0": "off"}
@@ -590,7 +594,7 @@ TODAY_MODES = {
     "off": "使わない",
 }
 # ワークスペースにできないハブ（読めない目標の state.json がある）では使えないもの。
-WORKSPACE_ONLY = "出来事のフィード・提案・朝の候補収集（harvest）"
+WORKSPACE_ONLY = "出来事の一覧・提案・朝の候補収集"
 DEFAULT_WIKI_DIR = "llm-wiki"
 # 前回のハブの場所。ハブの中の setup-state.json を見つけるために、ハブの外（ホーム）に置く。
 LAST_HUB_FILE = ".goalie-setup.json"
@@ -603,17 +607,48 @@ MODES = (
     ("approve-checks", "ステートマシンの検査を承認する"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
-ITEMS = (
-    "root_dir", "hub", "sync", "dagu", "obsidian", "routines", "intake_public", "intake_private", "intake_me", "feed",
-    "artifacts", "roots", "stay", "wiki_dir", "test_request", "today",
+GROUPS = (
+    ("保存場所", ("root_dir", "hub", "artifacts", "roots")),
+    ("Teamsとの受け渡し", ("sync", "test_request")),
+    ("自動実行", ("dagu", "stay")),
+    ("Obsidian", ("obsidian", "wiki_dir")),
+    ("Teams・メールの読み込み", ("intake_public", "intake_private", "intake_me", "intake_sources", "intake_copilot")),
+    ("Obsidianに出す機能", ("feed", "digest", "today")),
+    ("業務係", ("routines",)),
 )
+ITEMS = tuple(key for _, keys in GROUPS for key in keys)
+FIELDS = {
+    "root_dir": ("基準フォルダ", "ツールを置き、ほかの保存先の基準にします。"),
+    "hub": ("管理フォルダ", "依頼と設定を管理します。既定は基準フォルダの hub です。"),
+    "artifacts": ("成果物フォルダ", "作業結果を保存します。既定は基準フォルダの artifacts です。"),
+    "roots": ("依頼先を探す範囲", "この範囲で依頼先のプロジェクトを探します。"),
+    "sync": ("同期フォルダ", "Teams と依頼や結果を交換します。未定なら仮置きします。"),
+    "test_request": ("試しの依頼を1件置く", "受け渡しの確認用です。既定では置きません。"),
+    "dagu": ("定期実行の置き場所", "Dagu に登録すると定期実行が始まります。"),
+    "stay": ("Copilotの待ち時間", "次の依頼を待つ時間です。既定は待ちません。"),
+    "obsidian": ("使うvault", "依頼や出来事を表示する場所です。選択が必要です。"),
+    "wiki_dir": ("Wikiの置き場所", "まとめの保存先です。既定は vault 内の llm-wiki です。"),
+    "intake_public": ("共有の書き出しフォルダ", "共有用の集約文書を読みます。置くだけでは共有になりません。"),
+    "intake_private": ("非共有の書き出しフォルダ", "非共有の原文は vault・同期・検索索引の外に置きます。"),
+    "intake_me": ("自分の呼び名", "自分宛ての投稿に印を付けます。未設定なら印を付けません。"),
+    "intake_sources": ("取得元ごとの共有区分", "未登録は非共有です。チャット・DM・会議は共有できません。"),
+    "intake_copilot": ("非共有をCopilotに渡す", "既定では非共有の内容を Copilot に送りません。"),
+    "feed": ("出来事の一覧", "既定は使います。止めると一覧への追加と振り分けが止まります。"),
+    "digest": ("ナレッジのまとめ", "既定は一覧に追随します。止めると Wiki にまとめを追加しません。"),
+    "today": ("今日のページ", "既定は表示のみです。止めると表示の更新と候補の配信が止まります。"),
+    "routines": ("業務係を使う", "定型業務の管理場所を作ります。既定では作りません。"),
+}
+DIGEST_MODES = {"1": "一覧に追随", "2": "独立ON", "0": "OFF"}
 # 集約マークダウンの置き場所の項目 → goalie.json の intake の区分。
 INTAKE_PLACES = {"intake_public": "public", "intake_private": "private"}
 
 
-def item(key: str) -> int:
-    """確認画面での項目の番号。"""
-    return ITEMS.index(key) + 1
+def item(key: str) -> str:
+    for number, (name, keys) in enumerate(GROUPS, 1):
+        if key in keys:
+            return f"{number}「{name}」の{keys.index(key) + 1}"
+    raise ValueError(key)
+
 
 
 @dataclass
@@ -711,6 +746,8 @@ class Wizard:
         self.remaining: list[str] = []
         self.picked: dict[str, str | None] = {}
         self.picked_names: dict[str, list[str]] = {}
+        self.intake_changes = {}
+        self.digest_choice = None
         self.picked_feed: str | None = None
         self.picked_today: str | None = None
         self.picked_places: dict[str, list[str]] = {}
@@ -846,8 +883,14 @@ class Wizard:
 
     def feed_mode(self) -> str:
         """出来事のフィードを、画面での変更、渡された値、前回の値の順に決める。どれもなければ使う（on）。"""
+        try:
+            current = read_object(layout.place(self.hub, "obsidian.json"), {}).get("feed", {})
+        except (OSError, ValueError):
+            current = {}
+        flag = current.get("intake") if isinstance(current, dict) else None
+        previous = ("on" if flag else "off") if isinstance(flag, bool) else self.settings.get("feed")
         for source, value in (("変更", self.picked_feed), ("指定", self.args.feed),
-                              ("前回", self.settings.get("feed"))):
+                              ("前回", previous)):
             if value in FEED_MODES:
                 self.sources["feed"] = source
                 return value
@@ -940,53 +983,91 @@ class Wizard:
         return [(root, hook) for root in roots
                 if (hook := root / ".github/hooks/goalie.json").is_file()]
 
+    def feature_rows(self) -> dict[str, str]:
+        try:
+            config = read_object(self.hub / GOALIE_CONFIG, {})
+        except (ValueError, OSError):
+            self.note("管理フォルダの設定を読めません。以下は仮の値です。", alert=True)
+            config = {}
+        section = config.get("intake", {})
+        block = {**(section if isinstance(section, dict) else {}), **self.intake_changes}
+        try:
+            sources = intake.read_sources(block)
+            registered = "、".join(f"{key}={'共有可' if value == 'public' else '非共有'}"
+                                  for key, value in sources.items()) or "登録なし"
+        except (TypeError, ValueError):
+            registered = "登録エラー（共有区分を修正してください）"
+        digest = config.get("knowledge_digest")
+        flag = digest.get("enabled") if isinstance(digest, dict) else None
+        mode = self.digest_choice or ("2" if flag is True else "0" if flag is False else "1")
+        today = self.today_block.get("today_pilot")
+        dispatch = isinstance(today, dict) and today.get("copilot_dispatch") is True
+        return {
+            "intake_sources": registered + "（未登録は非共有、チャット・DM・会議は非共有固定）",
+            "intake_copilot": "渡す" if block.get("allow_private_copilot") is True else "渡さない",
+            "feed": "使う" if self.feed == "on" else "使わない",
+            "digest": DIGEST_MODES[mode] + (("（ON）" if self.feed == "on" else "（OFF）") if mode == "1" else ""),
+            "today": "停止" if self.today != "on" else "Copilot配信あり" if dispatch else "表示のみ",
+        }
+
     def confirm_settings(self) -> bool:
-        """設定を 1 画面で確認する。確定するまでファイルは変更しない。"""
+        group = None
         while True:
             self.resolve_settings()
             vault = self.select_obsidian_vault()
-            if self.sync is not None:
-                sync = self.sync.as_posix()
+            sync = f"{self.sync.as_posix()}（{self.sources['sync']}）" if self.sync else "未定（仮置き）"
+            if self.sync:
                 missing = [name for name in SYNC_DIRS if not (self.sync / name).is_dir()]
                 if missing:
-                    self.sources["sync"] += f"。{', '.join(missing)} を作成"
-            elif self.sync_path != self.root / "sync":
-                sync, self.sources["sync"] = self.sync_path.as_posix(), "見つかりません。仮設定で進めます"
-            else:
-                sync = "未定"
-                self.sources["sync"] = (f"候補 {len(self.sync_candidates)} 件から選択"
-                                        if self.sync_candidates else "仮のフォルダで進めます")
+                    sync += f"（{', '.join(missing)} を作成）"
+            elif self.sync_candidates:
+                sync += f"（候補 {len(self.sync_candidates)} 件から選択）"
             rows = {
-                "root_dir": ("ルート", self.root.as_posix(), self.sources["root_dir"]),
-                "hub": ("ハブ", self.hub.as_posix(), self.sources["hub"]),
-                "sync": ("同期先", sync, self.sources["sync"]),
-                "dagu": ("Dagu", self.dagu.as_posix(), self.sources["dagu"]),
-                "obsidian": ("Obsidian", vault.as_posix() if vault else "未選択（選んでください）", ""),
-                "routines": ("業務係", self.routine_folder.as_posix() if self.routine_folder else "使わない", ""),
-                "intake_public": ("集約マークダウン（共有）",
-                                  "; ".join(path.as_posix() for path in self.intake_places["intake_public"]) or "未指定",
-                                  self.sources["intake_public"]),
-                "intake_private": ("集約マークダウン（非共有）",
-                                   "; ".join(path.as_posix() for path in self.intake_places["intake_private"]) or "未指定",
-                                   self.sources["intake_private"]),
-                "intake_me": ("印付けの呼び名", ", ".join(self.intake_me) or "未設定（印付けをしない）",
-                              self.sources["intake_me"]),
-                "feed": ("出来事のフィード", FEED_MODES[self.feed], self.sources["feed"]),
-                "artifacts": ("成果物", self.artifacts.as_posix(), self.sources["artifacts"]),
-                "roots": ("探索ルート", ", ".join(self.requested_roots), self.sources["roots"]),
-                "stay": ("Copilot の待機", self.stay_label(), self.sources["stay"]),
-                "wiki_dir": ("Wiki フォルダ", self.wiki_dir, self.sources["wiki_dir"]),
-                "test_request": ("疎通確認のダミー依頼", ("置く" if self.test_request else "置かない")
-                                 if self.sync is not None else "同期先が未定のため置けない", ""),
-                "today": ("「今日」", TODAY_MODES[self.today], self.sources["today"]),
+                "root_dir": self.root.as_posix(), "hub": self.hub.as_posix(),
+                "artifacts": self.artifacts.as_posix(), "roots": ", ".join(self.requested_roots),
+                "sync": sync, "dagu": self.dagu.as_posix(), "stay": self.stay_label(),
+                "obsidian": vault.as_posix() if vault else "未選択（選んでください）",
+                "wiki_dir": self.wiki_dir,
+                "routines": self.routine_folder.as_posix() if self.routine_folder else "使わない",
+                "intake_me": ", ".join(self.intake_me) or "未設定（印付けをしない）",
+                **{key: "; ".join(path.as_posix() for path in self.intake_places[key]) or "未指定"
+                   for key in INTAKE_PLACES},
+                "test_request": ("置く" if self.test_request else "置かない") if self.sync else "同期先が未定のため置けない",
+                **self.feature_rows(),
             }
+            if group is not None:
+                name, keys = GROUPS[group]
+                print(f"\n{name}")
+                for number, key in enumerate(keys, 1):
+                    label, help_text = FIELDS[key]
+                    source = self.sources.get(key) if key != "sync" else None
+                    print(f"  {number}. {label}: {rows[key]}" + (f"（{source}）" if source else ""))
+                    print(f"     {help_text}")
+                answer = input("番号: 変更 / Enter: 戻る / q: 中止 > ").strip().lower()
+                if not answer:
+                    group = None
+                elif answer == "q":
+                    return False
+                elif answer.isdecimal() and 1 <= int(answer) <= len(keys):
+                    self.change(keys[int(answer) - 1])
+                else:
+                    print("表示された番号を入力してください。")
+                continue
             print("\n設定内容")
-            for number, key in enumerate(ITEMS, 1):
-                label, value, source = rows[key]
-                print(f"  {number:>2}. {label}: {value}{f'（{source}）' if source else ''}")
-            if self.today == "on":
-                print(f"  「今日」を止めるときは、{item('today')} で 0 を選ぶか、"
-                      f"{(self.hub / GOALIE_CONFIG).as_posix()} の today_pilot.enabled を false にします。")
+            summaries = [
+                f"基準 {rows['root_dir']}、管理 {rows['hub']}、成果物 {rows['artifacts']}、探索 {rows['roots']}",
+                f"{sync}、試しの依頼 {rows['test_request']}",
+                f"{rows['dagu']}、Copilot {rows['stay']}",
+                f"{rows['obsidian']}、Wiki {self.wiki_dir}",
+                f"共有用 {len(self.intake_places['intake_public'])}件、非共有用 {len(self.intake_places['intake_private'])}件、"
+                f"呼び名{'あり' if self.intake_me else 'なし'}、{rows['intake_sources']}、非共有をCopilotに{rows['intake_copilot']}",
+                f"一覧 {rows['feed']}、まとめ {rows['digest']}、今日 {rows['today']}",
+                rows["routines"],
+            ]
+            for number, ((name, _), summary) in enumerate(zip(GROUPS, summaries, strict=True), 1):
+                print(f"  {number}. {name}: {summary}")
+            if vault is None:
+                print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
             for root, hook in self.existing_goalie_hooks():
                 print(f'  既存フック: {hook.as_posix()}（上書きしません）。実行を再開する前に内容を確認し、'
                       f'新しい統合プラグインを有効にする前にこのファイルの Goalie フックの登録を外します。')
@@ -1003,11 +1084,35 @@ class Wizard:
                 return True
             if answer == "q":
                 return False
-            key = ITEMS[int(answer) - 1] if answer.isdecimal() and 1 <= int(answer) <= len(ITEMS) else None
-            if key is None:
-                print(f"Enter、1 から {len(ITEMS)} の番号、q のいずれかを入力してください。")
+            if answer.isdecimal() and 1 <= int(answer) <= len(GROUPS):
+                group = int(answer) - 1
             else:
-                self.change(key)
+                print(f"Enter、1 から {len(GROUPS)} の番号、q のいずれかを入力してください。")
+
+    def pick_sources(self) -> None:
+        answer = input("全登録を置換（teams=public, mail=private、0: 空の登録を保存して全て非共有、Enter: 変更しない） > ").strip()
+        if not answer:
+            return
+        sources = {}
+        for pair in [] if answer == "0" else answer.split(","):
+            name, _, value = pair.partition("=")
+            name, value = name.strip(), value.strip()
+            if not name or value not in ("public", "private") or name in sources:
+                print("取得元名を重複なく指定し、値は public か private にしてください。")
+                return
+            sources[name] = value
+        forced = any(value == "public" and ({"chat", "chats", "dm", "meeting", "meetings"}
+                                             & set(re.split(r"[^a-z0-9]+", name.casefold()))
+                                             or any(word in name for word in ("会議", "チャット")))
+                     for name, value in sources.items())
+        try:
+            if forced:
+                raise ValueError
+            intake.read_sources({"sources": sources})
+        except ValueError:
+            print("チャット・DM・会議には個人の会話が含まれるため非共有に固定されています。")
+            return
+        self.intake_changes["sources"] = sources
 
     def change(self, key: str) -> None:
         """確認画面で選んだ項目を変える。"""
@@ -1030,6 +1135,20 @@ class Wizard:
             self.pick_places(key, "集約マークダウンの非共有の置き場所（DM など。同期・Git の外）")
         elif key == "intake_me":
             self.pick_names("intake_me", "本人の呼び名（Teams の表示名・メンション名など）")
+        elif key == "intake_sources":
+            self.pick_sources()
+        elif key == "intake_copilot":
+            answer = input("非共有をCopilotに渡す（1: 渡す、0: 渡さない、Enter: 変更しない） > ").strip()
+            if answer in ("1", "0"):
+                self.intake_changes["allow_private_copilot"] = answer == "1"
+            elif answer:
+                print("1 か 0 を入力してください。")
+        elif key == "digest":
+            answer = input("まとめ（1: 一覧に追随、2: 独立に動かす、0: 止める、Enter: 変更しない） > ").strip()
+            if answer in DIGEST_MODES:
+                self.digest_choice = answer
+            elif answer:
+                print("1、2、0 のいずれかを入力してください。")
         elif key == "feed":
             self.pick_feed()
         elif key == "today":
@@ -1073,7 +1192,7 @@ class Wizard:
 
     def pick_roots(self) -> None:
         if self.sources.get("roots") == "targets.json":
-            print("探索ルートは targets.json の auto_routing.roots の値を使っています。変えるときは targets.json を編集します。")
+            print("依頼先を探す範囲は targets.json で指定済みです。変更はそのファイルで行います。")
             return
         answer = input("探索ルート（; 区切りで複数、Enter: 変更しない） > ").strip()
         roots = [part.strip().strip('"') for part in answer.split(";")]
@@ -1114,7 +1233,7 @@ class Wizard:
                 print(error)
 
     def pick_feed(self) -> None:
-        answer = input("出来事のフィード（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
+        answer = input("出来事の一覧（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
         if answer in FEED_ANSWERS:
             self.picked_feed = FEED_ANSWERS[answer]
         elif answer:
@@ -1370,8 +1489,18 @@ class Wizard:
         else:
             data = read_object(policy) if (enable or feed) and policy.is_file() and not policy.is_symlink() else {}
             if enable:
-                pending = not self.intake_collector_enabled(data)
-                if pending:
+                discovery = data.get("discovery") if isinstance(data.get("discovery"), dict) else {}
+                collectors = discovery.get("collectors") if isinstance(discovery.get("collectors"), dict) else {}
+                collector = collectors.get("info_intake", {})
+                if isinstance(collector, dict) and collector.get("enabled") is False:
+                    self.note("投稿の収集は停止したままにします（再開は設定ファイルで enabled を true にします）。")
+                    pending = False
+                else:
+                    pending = not self.intake_collector_enabled(data)
+                if pending and data.get("discovery", {}).get("enabled") is False:
+                    self.note("朝の候補収集は停止したまま、収集元だけを設定します。")
+                    pending = data["discovery"].get("collectors", {}).get("info_intake", {}).get("enabled") is not True
+                elif pending:
                     self.note(f"{policy} の discovery.enabled と discovery.collectors.info_intake.enabled を true にします。"
                               + ("出来事ノートから作った提案の出典を照合するのに使います。" if feeding
                                  else "印の付いた項目を harvest が提案の材料として拾います。"))
@@ -1404,7 +1533,7 @@ class Wizard:
                     data = read_object(policy)
                     if pending:
                         discovery = data.setdefault("discovery", {})
-                        discovery["enabled"] = True
+                        discovery.setdefault("enabled", True)
                         discovery.setdefault("collectors", {}).setdefault("info_intake", {})["enabled"] = True
                     self.intake_collector_enabled(data)
                     if harvest:
@@ -1442,9 +1571,9 @@ class Wizard:
         if self.feed == "off":
             self.note("出来事のフィードは使いません（obsidian.json の feed.intake を false にします）。")
             return "off"
-        self.note("出来事のフィードを使います。毎分の Dagu（依頼の巡回）の obsidian ステップが、情報インテークの新着を"
+        self.note("出来事のフィードを使います。毎分の goalie run の vault の段が、書き出しの新着を"
                   " Obsidian の feed/ に出来事ノートとして出し、「提案を作る」を押した出来事だけを提案の下書きに回します。")
-        self.note("下書きはハブの Copilot 自動実行（job next）が書き、ideas/ に提案ノートとして出ます。"
+        self.note("下書きは定期実行から依頼を受けたハブの Copilot 作業セッションが書き、ideas/ に提案ノートとして出ます。"
                   "1 日の下書きの上限などは obsidian.json の feed で変えられます。")
         if not self.intake_me:
             self.note(f"本人の呼び名（確認画面の {item('intake_me')}）が無いと印付けをしないため、出来事の方向性は"
@@ -1800,10 +1929,46 @@ class Wizard:
             self.generated[str(path)] = content_digest(content)
         self.note("集約マークダウンの置き場所を反映しました（ほかの項目はそのまま）。")
 
+    def update_features(self, data: dict) -> None:
+        if self.intake_changes:
+            section = data.setdefault("intake", {})
+            if not isinstance(section, dict):
+                raise ValueError("Teams・メールの読み込み設定を確認してください")
+            section.update(self.intake_changes)
+        if self.digest_choice:
+            digest = data.setdefault("knowledge_digest", {})
+            if not isinstance(digest, dict):
+                raise ValueError("ナレッジのまとめの設定を確認してください")
+            if self.digest_choice == "1":
+                digest.pop("enabled", None)
+            else:
+                digest["enabled"] = self.digest_choice == "2"
+        triage = data.get("feed_triage")
+        if isinstance(triage, dict):
+            if self.feed == "off":
+                triage["enabled"] = False
+            elif self.picked_feed == "on" or self.args.feed == "on":
+                triage.pop("enabled", None)
+
+    def apply_features(self) -> None:
+        path = self.hub / GOALIE_CONFIG
+        if not path.is_file() or path.is_symlink() or path.parent.resolve() != self.hub.resolve() / GOALIE_CONFIG.parent:
+            return
+        data = read_object(path)
+        before = json_text(data)
+        self.update_features(data)
+        content = json_text(data)
+        if before != content:
+            unedited = self.unedited(path)
+            replace_file(path, content)
+            if unedited:
+                self.generated[str(path)] = content_digest(content)
+
     def dag_setup(self) -> str:
         if not self.read_only:
             self.apply_today()
             self.apply_places()
+            self.apply_features()
         directory = self.dagu
         if directory == self.dagu_dags and not self.watch_ready:
             directory = self.root / "dagu"
@@ -1845,6 +2010,11 @@ class Wizard:
             self.todo(f"{directory.as_posix()} の {names} を Dagu に登録する", "Dagu", (
                 f"同期フォルダと設定を確認してから、生成した YAML（{names}）を Dagu の DAG ディレクトリへ登録します。",
             ))
+        # 新規作成・確認モードでも、画面で明示した値を生成内容に反映する。
+        if self.intake_changes or self.digest_choice:
+            rendered = json.loads(contents[settings])
+            self.update_features(rendered)
+            contents[settings] = json_text(rendered)
         submitted = self.box / "submitted.json"
 
         def create():
@@ -1932,7 +2102,8 @@ class Wizard:
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, intake_public=public,
                                     intake_private=private, names=self.intake_me, feed=self.feed,
                                     today=self.today_block,
-                                    previous_triage=previous if isinstance(previous, dict) else None)
+                                    previous_triage=previous if isinstance(previous, dict) else None,
+                                    feed_explicit=self.picked_feed == "on" or self.args.feed == "on")
 
     def resolve_knowledge_wiki(self) -> None:
         """スキルと同じ vault の Wiki（既定 llm-wiki/）。Git 除外の規則に使う。"""
@@ -1961,7 +2132,7 @@ class Wizard:
             "ローカル Automation を 1 つ作り、カスタム CRON でまず 15 分間隔（*/15 * * * *）を試します。分単位の指定が通るかは実機未確認です。",
             f"15 分間隔では待たない（0 分）、分単位の指定が通らなければ最短の 1 時間間隔で居座り（50 分）にします。今回の設定は {stay} 分です。違う場合はウィザードを再実行し、確認画面の {item('stay')} で間隔に合う待機を選びます。生成された {prompt.as_posix()} の内容をプロンプトに貼り付けます。",
             f"探索ルート {', '.join(self.roots)} 配下の宛先フォルダは、Git 管理外も含めてそれぞれ一度プロジェクトとして開きます。",
-            f"プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay 0 を実行し、出力で自動実行のプロンプトを置き換えます。1 時間間隔なら --stay 0 を --stay 50 に変更します。",
+            f"プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay {stay} を実行し、出力で自動実行のプロンプトを置き換えます。",
         ))
 
         content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", str(stay))

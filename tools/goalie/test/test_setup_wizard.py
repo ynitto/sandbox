@@ -28,6 +28,13 @@ import wizard_options  # noqa: E402
 import intake_fixtures as fixtures  # noqa: E402
 
 
+def edit(key, *answers):
+    for number, (_, keys) in enumerate(setup_wizard.GROUPS, 1):
+        if key in keys:
+            return [str(number), str(keys.index(key) + 1), *answers, ""]
+    raise ValueError(key)
+
+
 class RenderGoalieConfigTests(unittest.TestCase):
     def test_audit_render(self):
         import personal_ops
@@ -44,6 +51,7 @@ class RenderGoalieConfigTests(unittest.TestCase):
                 for key in kept.keys() - {"feed_triage"}:
                     self.assertEqual(data[key], kept[key])
                 self.assertFalse(data["feed_triage"]["learning"])
+                self.assertIs(data["feed_triage"].get("enabled", True), feed == "on")
                 self.assertEqual("max_per_day" in data["feed_triage"], feed == "on")
                 self.assertEqual(data["run"]["outbox"], (hub / "outbox").as_posix())
                 self.assertEqual(data["run"]["stuck_threshold_sec"], 77)
@@ -71,6 +79,7 @@ class RenderGoalieConfigTests(unittest.TestCase):
                 "unreadable": ("{", None),
                 "not an object": ([], None),
                 "intake not an object": ({"intake": "teams"}, None),
+                "empty": ({"intake": {"sources": {}}}, {}),
                 "sources wrong type": ({"intake": {"sources": ["teams"]}}, ["teams"]),
                 "explicit": ({"intake": {"sources": {"mail": "private"}}}, {"mail": "private"}),
                 "explicit public": ({"intake": {"sources": {"teams": "public"}}}, {"teams": "public"}),
@@ -126,6 +135,62 @@ class PersonaReaderUpgradeTest(unittest.TestCase):
 
 
 class SetupWizardTests(unittest.TestCase):
+    def test_rejected_sources_leave_previous_choices_untouched(self):
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
+        with patch("builtins.input", return_value="teams=public"):
+            wizard.pick_sources()
+        for answer in ("chat=public", "Teams-DM=public", "MeetingNotes=public",
+                       "mail=other", "teams=public, teams=private"):
+            with self.subTest(answer=answer), patch("builtins.input", return_value=answer), redirect_stdout(io.StringIO()):
+                wizard.pick_sources()
+                self.assertEqual(wizard.intake_changes, {"sources": {"teams": "public"}})
+
+    def test_groups_and_feature_choices(self):
+        self.assertEqual(len(setup_wizard.GROUPS), 7)
+        self.assertCountEqual(setup_wizard.ITEMS, setup_wizard.FIELDS.keys())
+        self.assertEqual(setup_wizard.item("today"), "6「Obsidianに出す機能」の3")
+        options = ("--sync-dir", str(self.sync))
+        answers = (edit("intake_sources", "my_DM=public") + edit("intake_sources", "teams=public, mail=private")
+                   + edit("intake_copilot", "1") + edit("digest", "2") + [""])
+        code, screen, _ = self.converse(answers, *options)
+        self.assertEqual(code, 0)
+        self.assertIn("非共有に固定", screen)
+        self.assertIn("teams=共有可、mail=非共有", screen)
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        data = setup_wizard.read_object(path)
+        self.assertEqual(data["intake"]["sources"], {"teams": "public", "mail": "private"})
+        data["feed_triage"]["watch_keywords"] = ["保持"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.converse(edit("feed", "0") + edit("intake_sources", "0") + [""], *options)
+        self.converse([""], *options)
+        data = setup_wizard.read_object(path)
+        self.assertEqual(data["intake"]["sources"], {})
+        self.assertIs(data["intake"]["allow_private_copilot"], True)
+        self.assertIs(data["knowledge_digest"]["enabled"], True)
+        self.assertIs(data["feed_triage"]["enabled"], False)
+        self.assertEqual(data["feed_triage"]["watch_keywords"], ["保持"])
+        self.converse(edit("digest", "1") + edit("intake_copilot", "0") + [""], *options)
+        data = setup_wizard.read_object(path)
+        self.assertNotIn("enabled", data["knowledge_digest"])
+        self.assertIs(data["intake"]["allow_private_copilot"], False)
+
+    def test_manual_switches_survive(self):
+        policy = self.make_workspace_hub()
+        options = ("--sync-dir", str(self.sync), "--intake-me", "山田")
+        self.invoke("--yes", *options)
+        obsidian = setup_wizard.layout.place(self.hub, "obsidian.json")
+        for path, section, key in ((policy, "discovery", "enabled"), (obsidian, "feed", "intake")):
+            data = setup_wizard.read_object(path)
+            data[section][key] = False
+            path.write_text(json.dumps(data), encoding="utf-8")
+        self.invoke("--yes", *options)
+        self.assertIs(setup_wizard.read_object(policy)["discovery"]["enabled"], False)
+        self.assertIs(setup_wizard.read_object(obsidian)["feed"]["intake"], False)
+        config = setup_wizard.read_object(self.hub / setup_wizard.GOALIE_CONFIG)
+        self.assertIs(config["feed_triage"]["enabled"], False)
+        self.assertNotIn("sources", config["intake"])
+        self.assertNotIn("allow_private_copilot", config["intake"])
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -475,21 +540,21 @@ class SetupWizardTests(unittest.TestCase):
         hook.parent.mkdir(parents=True)
         original_hook = '{"custom": true}\n'
         hook.write_text(original_hook, encoding="utf-8")
-        today = str(setup_wizard.item("today"))
-        code, screen, _ = self.converse([today, "2", today, "0", ""], "--sync-dir", str(self.sync))
+        today = edit("today")[1]
+        code, screen, _ = self.converse(["6", today, "2", today, "0", "", ""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn(f"{today}. 「今日」: 使う", screen)
+        self.assertIn(f"{today}. 今日のページ: 表示のみ", screen)
         self.assertIn(f'既存フック: {hook.as_posix()}', screen)
         self.assertIn("新しい統合プラグインを有効にする前にこのファイルの Goalie フックの登録を外します", screen)
         self.assertIn("実行を再開する前", screen)
         self.assertEqual(hook.read_text(encoding="utf-8"), original_hook)
-        self.assertIn("today_pilot.enabled を false", screen)
+        self.assertNotIn("today_pilot", screen.split("既存フック")[0])
         self.assertIn("1 か 0 を入力してください", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
         # Enter だけの再実行では ON に戻らない。
         code, screen, _ = self.converse([""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn(f"{today}. 「今日」: 使わない（前回）", screen)
+        self.assertIn("今日 停止", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
 
     def test_today_pilot_modules_are_installed_and_hand_edits_are_kept(self):
@@ -703,7 +768,7 @@ class SetupWizardTests(unittest.TestCase):
         library, dags = self.library(), self.root / "live dags"
         code, screen, _ = self.converse([""], libraries=[library, self.library("Other", False)], dagu=dags)
         self.assertEqual(code, 0)
-        self.assertIn(f"3. 同期先: {library.as_posix()}（検出", screen)
+        self.assertIn(f"2. Teamsとの受け渡し: {library.as_posix()}（検出", screen)
         self.assertIn("すぐに定期実行されます", screen)
         self.assertIn("プロンプトはコピー済み", screen)
         self.assertNotIn("往路 1.", screen)
@@ -713,15 +778,15 @@ class SetupWizardTests(unittest.TestCase):
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
         self.assertEqual((settings["sync"], settings["dagu"]), (str(library), str(dags)))
         _, screen, _ = self.converse([""], dagu=dags)
-        self.assertIn(f"3. 同期先: {library.as_posix()}（前回）", screen)
+        self.assertIn(f"2. Teamsとの受け渡し: {library.as_posix()}（前回）", screen)
 
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse([str(len(setup_wizard.ITEMS) + 1), "10", "5", "3", "7", "q"], libraries=[library],
+        code, screen, _ = self.converse([str(len(setup_wizard.GROUPS) + 1), "6", "1", "5", "", "2", "1", "7", "q"], libraries=[library],
                                         dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn(f"1 から {len(setup_wizard.ITEMS)} の番号", screen)
+        self.assertIn(f"1 から {len(setup_wizard.GROUPS)} の番号", screen)
         self.assertIn("1 か 0 を入力してください", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
@@ -730,15 +795,15 @@ class SetupWizardTests(unittest.TestCase):
         first, second = self.library("First"), self.library("Second")
         dags = self.root / "live"
         _, screen, _ = self.converse([""], libraries=[first, second], dagu=dags)
-        self.assertIn("未定（候補 2 件から選択）", screen)
+        self.assertIn("未定（仮置き）（候補 2 件から選択）", screen)
         self.assertFalse(dags.exists())
         self.assertTrue(self.dag.is_file())
         # 手編集があれば残し、差分を確かめるまで Dagu に置かない。
         config = self.root / "change-watch/change-watch.yaml"
         original = config.read_bytes()
         config.write_bytes(original + b"# manual\n")
-        _, screen, _ = self.converse(["3", "2", ""], libraries=[first, second], dagu=dags)
-        self.assertIn(f"3. 同期先: {second.as_posix()}（変更", screen)
+        _, screen, _ = self.converse(edit("sync", "2") + [""], libraries=[first, second], dagu=dags)
+        self.assertIn(f"2. Teamsとの受け渡し: {second.as_posix()}（変更", screen)
         self.assertIn("change-watch.yaml.new", screen)
         self.assertIn("DAG は Dagu に置かず", screen)
         self.assertEqual(config.read_bytes(), original + b"# manual\n")
@@ -768,7 +833,7 @@ class SetupWizardTests(unittest.TestCase):
         config = self.root / "change-watch/change-watch.yaml"
         config.write_bytes(config.read_bytes() + b"# manual\n")
 
-        _, screen, _ = self.converse(["3", "1", ""], libraries=[second], dagu=dags)
+        _, screen, _ = self.converse(edit("sync", "1") + [""], libraries=[second], dagu=dags)
 
         self.assertIn("DAG は Dagu に置かず", screen)
         self.assertEqual(live_dag.read_bytes(), before)
@@ -781,7 +846,7 @@ class SetupWizardTests(unittest.TestCase):
         config = self.root / "change-watch/change-watch.yaml"
         config.write_bytes(config.read_bytes() + b"# manual\n")
 
-        _, screen, _ = self.converse(["3", "1", ""], libraries=[second], dagu=self.dag.parent)
+        _, screen, _ = self.converse(edit("sync", "1") + [""], libraries=[second], dagu=self.dag.parent)
 
         self.assertIn("[要確認] 9. Dagu 設定", screen)
         self.assertEqual(self.dag.read_bytes(), before)
@@ -799,7 +864,7 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_picked_dagu_folder_waits_for_a_sync_folder(self):
         dags = self.root / "live"
-        self.converse(["4", "1", ""], dagu=dags)
+        self.converse(edit("dagu", "1") + [""], dagu=dags)
         self.assertFalse(dags.exists())
         self.assertTrue(self.dag.is_file())
 
@@ -816,7 +881,7 @@ class SetupWizardTests(unittest.TestCase):
         with patch.object(setup_wizard, "recommended_root", return_value=self.root / "default"):
             screen = io.StringIO()
             with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
-                    patch("builtins.input", side_effect=["1", f'"{other}"', ""]):
+                    patch("builtins.input", side_effect=edit("root_dir", f'"{other}"') + [""]):
                 wizard = self.make_wizard()
                 self.assertTrue(wizard.confirm_settings())
         self.assertEqual(wizard.root, other)
@@ -1423,23 +1488,23 @@ class SetupWizardTests(unittest.TestCase):
         vault = self.root / "Vault"
         vault.mkdir()
         public = self.root / "aggregated"
-        me, shared, private = (str(setup_wizard.item(key)) for key in ("intake_me", "intake_public", "intake_private"))
-        answers = [me, "${X}", me, "山田 太郎, @yamada", shared, "相対/パス", shared, f'"{public}"', ""]
+        me, shared, private = (edit(key)[1] for key in ("intake_me", "intake_public", "intake_private"))
+        answers = ["5", me, "${X}", me, "山田 太郎, @yamada", shared, "相対/パス", shared, f'"{public}"', "", ""]
         code, screen, _ = self.converse(answers, "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn(f"{me}. 印付けの呼び名: 未設定（印付けをしない）", screen)
-        self.assertIn(f"{shared}. 集約マークダウン（共有）: 未指定", screen)
-        self.assertIn(f"{private}. 集約マークダウン（非共有）: 未指定", screen)
+        self.assertIn(f"{me}. 自分の呼び名: 未設定（印付けをしない）", screen)
+        self.assertIn(f"{shared}. 共有の書き出しフォルダ: 未指定", screen)
+        self.assertIn(f"{private}. 非共有の書き出しフォルダ: 未指定", screen)
         self.assertIn("$ と制御文字は使えません", screen)
         self.assertIn("置き場所は絶対パスで入力してください", screen)
-        self.assertIn(f"{me}. 印付けの呼び名: 山田 太郎, @yamada（変更）", screen)
-        self.assertIn(f"{shared}. 集約マークダウン（共有）: {public.as_posix()}（変更）", screen)
+        self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（変更）", screen)
+        self.assertIn(f"{shared}. 共有の書き出しフォルダ: {public.as_posix()}（変更）", screen)
         intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"]
         self.assertEqual(intake, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"]})
-        _, screen, _ = self.converse([me, "0", shared, "0", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
-        self.assertIn(f"{me}. 印付けの呼び名: 山田 太郎, @yamada（前回）", screen)
-        self.assertIn(f"{me}. 印付けの呼び名: 未設定（印付けをしない）", screen)
-        self.assertIn(f"{shared}. 集約マークダウン（共有）: 未指定（変更）", screen)
+        _, screen, _ = self.converse(["5", me, "0", shared, "0", "", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（前回）", screen)
+        self.assertIn(f"{me}. 自分の呼び名: 未設定（印付けをしない）", screen)
+        self.assertIn(f"{shared}. 共有の書き出しフォルダ: 未指定（変更）", screen)
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
         self.assertEqual((settings["intake_me"], settings["intake_public"]), ([], []))
 
@@ -1523,10 +1588,10 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("Obsidian の vault が必要です", result.stderr)
         self.assertEqual(self.snapshot(), {})
         # 確認画面では、vault を選ぶまで Enter で進まない。
-        code, screen, wizard = self.converse(["", "5", f'"{self.vault}"', ""], "--sync-dir", str(self.sync))
+        code, screen, wizard = self.converse([""] + edit("obsidian", str(self.vault)) + [""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("5. Obsidian: 未選択（選んでください）", screen)
-        self.assertIn("Obsidian の vault を 5 で選んでください", screen)
+        self.assertIn("4. Obsidian: 未選択（選んでください）", screen)
+        self.assertIn("Obsidian の vault を 4「Obsidian」の1 で選んでください", screen)
         self.assertNotIn("0. 使わない", screen)
         self.assertEqual(wizard.vault, self.vault)
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
@@ -1570,15 +1635,15 @@ class SetupWizardTests(unittest.TestCase):
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
-        code, screen, _ = self.converse(["10", "2", "10", "0", ""], "--obsidian-vault", str(vault),
+        code, screen, _ = self.converse(["6", "1", "2", "1", "0", "", ""], "--obsidian-vault", str(vault),
                                         "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("10. 出来事のフィード: 使う（朝の候補収集は情報インテークを拾わない）（既定）", screen)
+        self.assertIn("1. 出来事の一覧: 使う（既定）", screen)
         self.assertIn("1 か 0 を入力してください", screen)
-        self.assertIn("10. 出来事のフィード: 使わない（変更）", screen)
+        self.assertIn("1. 出来事の一覧: 使わない（変更）", screen)
         self.assertFalse(json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8")).get("feed"))
-        _, screen, _ = self.converse(["10", "1", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
-        self.assertIn("10. 出来事のフィード: 使わない（前回）", screen)
+        _, screen, _ = self.converse(edit("feed", "1") + [""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertIn("1. 出来事の一覧: 使わない（前回）", screen)
         self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True, "harvest": False}))
 
     def write_obsidian_settings(self, vaults):
@@ -1661,16 +1726,16 @@ class SetupWizardTests(unittest.TestCase):
                     settings.write_bytes(content)
                 code, screen, _ = self.converse(["q"])
                 self.assertEqual(code, 130)
-                self.assertIn("5. Obsidian: 未選択（選んでください）", screen)
+                self.assertIn("4. Obsidian: 未選択（選んでください）", screen)
 
     def test_obsidian_choice_is_kept_for_the_next_run(self):
         vault = self.root / "Vault"
         vault.mkdir()
         self.write_obsidian_settings({"default": {"path": str(self.vault), "open": True},
                                       "vault": {"path": str(vault)}})
-        _, screen, _ = self.converse(["5", "2", ""])
-        self.assertIn(f"5. Obsidian: {self.vault.as_posix()}", screen)
-        self.assertIn(f"5. Obsidian: {vault.as_posix()}", screen)
+        _, screen, _ = self.converse(edit("obsidian", "2") + [""])
+        self.assertIn(f"4. Obsidian: {self.vault.as_posix()}", screen)
+        self.assertIn(f"4. Obsidian: {vault.as_posix()}", screen)
         self.assertTrue((vault / "llm-wiki").is_dir())
         self.invoke()
         registry = json.loads((self.home / ".copilot/skill-registry.json").read_text(encoding="utf-8"))
@@ -1759,7 +1824,7 @@ class SetupWizardTests(unittest.TestCase):
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
         options = ("--root", str(self.root), "--sync-dir", str(self.sync), "--feed", "off")
         self.sync.mkdir()
-        self.converse(["6", str(routines), ""], *options, "--test-request")
+        self.converse(edit("routines", str(routines)) + [""], *options, "--test-request")
         report = self.report.read_text(encoding="utf-8")
         self.assertIn("- [ ] 期限: YYYY-MM-DD", report)
         self.assertIn("[x] または [X] にすると対象から外れます", report)
@@ -1883,10 +1948,10 @@ class SetupWizardTests(unittest.TestCase):
         self.sync.mkdir()
         roots = [self.root / "projects", self.root / "extra"]
         private = self.root / "aggregated-private"
-        number = {key: str(setup_wizard.item(key)) for key in setup_wizard.ITEMS}
-        answers = [number["intake_private"], str(private), number["artifacts"], str(self.root / "成果物"),
-                   number["roots"], " ; ".join(map(str, roots)), number["stay"], "50", number["wiki_dir"], "../外",
-                   number["wiki_dir"], "notes/wiki", number["test_request"], ""]
+        number = {key: edit(key)[1] for key in setup_wizard.ITEMS}
+        answers = (edit("intake_private", str(private)) + edit("artifacts", str(self.root / "成果物"))
+                   + edit("roots", " ; ".join(map(str, roots))) + edit("stay", "50") + edit("wiki_dir", "../外")
+                   + edit("wiki_dir", "notes/wiki") + edit("test_request") + [""])
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
                 patch("builtins.input", side_effect=answers) as prompt:
@@ -1902,9 +1967,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(wizard.intake_places["intake_private"], [private])
         output = screen.getvalue()
         stay, test_request = number["stay"], number["test_request"]
-        self.assertIn(f"{stay}. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）", output)
-        self.assertIn(f"{stay}. Copilot の待機: 50 分まで待つ（1 時間間隔で起動する場合）（変更）", output)
-        self.assertIn(f"{test_request}. 疎通確認のダミー依頼: 置く", output)
+        self.assertIn(f"{stay}. Copilotの待ち時間: 待たない（15 分間隔で起動する場合）（既定）", output)
+        self.assertIn(f"{stay}. Copilotの待ち時間: 50 分まで待つ（1 時間間隔で起動する場合）（変更）", output)
+        self.assertIn(f"{test_request}. 試しの依頼を1件置く: 置く", output)
         for removed in ("Teams 会議 JSON", "原文を写すチャンネル", "生データの退避", "Teams の生データ"):
             self.assertNotIn(removed, output)
         self.assertNotIn("ハブの種類", output)
@@ -1915,11 +1980,11 @@ class SetupWizardTests(unittest.TestCase):
     def test_read_only_modes_use_the_same_screen(self):
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
-                patch("builtins.input", side_effect=[str(setup_wizard.item("test_request")), ""]) as prompt:
+                patch("builtins.input", side_effect=edit("test_request") + [""]) as prompt:
             wizard = self.make_wizard("--check", "--root-dir", self.root, "--hub", self.hub)
             self.assertTrue(wizard.confirm_settings())
         self.assertIn("Enter: この内容で確認", prompt.call_args.args[0])
-        self.assertIn("先に 3 で同期先を選んでください", screen.getvalue())
+        self.assertIn("先に 2「Teamsとの受け渡し」の1 で同期先を選んでください", screen.getvalue())
         self.assertFalse(wizard.test_request)
 
     def test_default_waits_nothing_and_the_hub_is_remembered(self):

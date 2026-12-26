@@ -272,11 +272,28 @@ class SlowStageTests(unittest.TestCase):
         self.assertEqual(digest, ["knowledge_digest", "--dir", str(self.ws), "run"])
         self.assertIn("knowledge_digest", stages.ALLOWED)
 
+    def test_digest_switches_in_one_slot(self):
+        for feed in (True, False):
+            for digest in (None, True, False):
+                with self.subTest(feed=feed, digest=digest):
+                    config = {"feed_triage": {"enabled": feed},
+                              "knowledge_digest": {} if digest is None else {"enabled": digest}}
+                    specs = stages.slow_stages(self.ws, config)
+                    expected = ["feed_triage"] if feed else []
+                    if digest is True or (digest is None and feed):
+                        expected.append("knowledge_digest")
+                    self.assertEqual(len(specs), int(bool(expected)))
+                    if specs:
+                        self.assertEqual([cmd[0] for cmd in specs[0][2]], expected)
+                        self.assertEqual(specs[0][3], {"every_min": 15})
+
     def test_knowledge_digest_follows_feed_triage_and_can_be_disabled(self):
         self.configure(feed_triage={}, knowledge_digest={"enabled": False})
         specs = {key: commands for key, _name, commands, _rule in stages.slow_stages(self.ws, stages.read_config(self.ws))}
         self.assertEqual([argv[0] for argv in specs["feed_triage"]], ["feed_triage"])
-        # 振り分けを使わない構成では段そのものが無く、まとめも動かない（壊れない）
+        # 振り分けの設定がなくても、まとめの明示 ON なら同じ枠で単独実行する。
+        specs = stages.slow_stages(self.ws, {"knowledge_digest": {"enabled": True}})
+        self.assertEqual([cmd[0] for cmd in specs[0][2]], ["knowledge_digest"])
         self.configure(knowledge_digest={})
         self.assertEqual(stages.slow_stages(self.ws, stages.read_config(self.ws)), [])
 
