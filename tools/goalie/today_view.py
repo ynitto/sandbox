@@ -78,6 +78,9 @@ def render(service, requests=None):
     inactive = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in rows)
     ready = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in verified)
     text = [MARKER, "# 今日", "", "許可済みの資料のみ。今の取得範囲を確認できない候補は保留します。", ""]
+    warnings = intake.warning_lines(service.hub)
+    if warnings:
+        text += ["## 集約の警告", "", *warnings, ""]
     if service.cfg.get("copilot_dispatch") is not True:
         text += ["Copilot への自動受け渡し: 停止中", ""]
     failures = [(job, reason) for job, reason in state.stops().items() if reason != "operator_cancelled"]

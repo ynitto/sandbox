@@ -585,7 +585,6 @@ def reconnect(state: dict, scanned: dict) -> set[str]:
             matches.setdefault(old, []).append(ident)
     backlog = set()
     for old, ids in matches.items():
-        backlog.update(ids)
         if len(ids) != 1 or ids[0] in items or old not in items or old in scanned:
             continue
         ident = ids[0]
@@ -604,6 +603,7 @@ def reconnect(state: dict, scanned: dict) -> set[str]:
                 if field in event:
                     event[field] = [ident if i == old else i for i in event[field]]
         items[ident] = items.pop(old)
+        backlog.add(ident)
         legacy.remove(old)
     state["legacy_items"] = sorted(legacy)
     return backlog
@@ -620,16 +620,26 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
     if not migration or (scanned and complete_scan):
         state["scoped"] = True
     backlog = reconnect(state, scanned) if state.get("legacy_items") and complete_scan else set()
-    if migration and not complete_scan:
-        return []
+    pending = set(state.get("legacy_items", ())) if migration and not complete_scan else set()
     first = "started_at" not in state
     if first:
         state["started_at"] = stamp(now)
     horizon = now.timestamp() - backfill_hours * 3600
+    # 版の式が変わったら、記録済みの投稿の版を通知せずに置き換える（全件が「変わった」として出ないように）。
+    if state.get("hash_version") != intake.HASH_VERSION:
+        # 欠落中の投稿も次に見えたときに一度だけ基準を更新する。部分走査が続いても以後の編集を抑えない。
+        for row in items.values():
+            row.pop("hash", None)
+        state["hash_version"] = intake.HASH_VERSION
     created = []
     for ident in sorted(scanned, key=lambda key: item_time(scanned[key])):
         item = scanned[ident]
+        if f"{item['source']}:{item['external_id']}" in pending and ident not in items:
+            continue  # 別の scope が欠けている可能性がある。旧 ID の照合だけ次の完全走査まで待つ。
         known = items.get(ident)
+        if known is not None and "hash" not in known and known.get("event") not in events:
+            known.update(hash=item["content_hash"], open=is_open(item))
+            continue
         if known and known.get("event") in events:
             known.update(hash=item["content_hash"], open=is_open(item))
             event = events[known["event"]]
@@ -639,8 +649,9 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         if known and known.get("hash") == item["content_hash"]:
             known["open"] = is_open(item)
             continue
-        if migration or ident in backlog or not is_open(item) or (first and item_time(item) < horizon):
-            # 完了済みは出さない。初回は既存の山を出さず、変化したときにだけ出す。
+        if ident in backlog or not is_open(item) or ((first or migration) and item_time(item) < horizon):
+            # 完了済みは出さない。初回は既存の山を出さず、変化したときにだけ出す。旧台帳からの切替では、旧 ID で
+            # 照合できた投稿だけを既知として抑え、照合できない投稿は初回と同じ範囲（backfill_hours）で新着にする。
             items[ident] = {"hash": item["content_hash"], "event": "", "open": is_open(item)}
             continue
         key = sha(event_key(item))[:32]

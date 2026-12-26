@@ -655,7 +655,8 @@ def feed_e2e(root, cli, run, stage):
     config["feed"] = {"intake": True}
     ob.save(path, config)
     runner.write_export_json(hub / stages.CONFIG, {
-        "intake": {"public": [str(shared)], "private": [str(private)]},
+        # 共有として扱うのは共有の上限を public で登録したソースだけ（Teams のチャット・会議は常に非共有）。
+        "intake": {"public": [str(shared)], "private": [str(private)], "sources": {"teams": "public"}},
         "feed_triage": {"learning": True},
         "knowledge_digest": {"min_units": 1, "max_topics": 10},   # 投稿が少ないので、1 スレッドの語からでもまとめを作る
     })
@@ -675,7 +676,8 @@ def feed_e2e(root, cli, run, stage):
         path.parent.mkdir(parents=True, exist_ok=True)
         visibility = "private" if folder == private else "public"
         lines = ["---", "schema_version: 1", "source: teams", f"scope: {channel}", f"visibility: {visibility}",
-                 f"thread_id: {thread}", f"updated_at: {clock[0].isoformat(timespec='seconds')}", "---", ""]
+                 f"thread_id: {thread}", f"updated_at: {clock[0].isoformat(timespec='seconds')}",
+                 f"count: {len(threads[key])}", "---", ""]
         for row in threads[key]:
             row = dict(row)
             text = row.pop("body")
@@ -701,6 +703,8 @@ def feed_e2e(root, cli, run, stage):
     leaked.write_text("---\nschema_version: 1\nsource: teams\nscope: dm\nvisibility: private\nid: 漏れ\n"
                       f"posted_at: {clock[0].isoformat(timespec='seconds')}\nauthor: 合成\n---\n非共有の本文\n",
                       encoding="utf-8")
+    # 共有の置き場に紛れた Teams のチャットは、visibility: public と書かれていても読まない（宣言の誤りでも送らない）。
+    post("漏れたDM", "チャットの本文", "chat-leak", "teams/chat/person")
 
     def snapshot():
         return {p: p.read_bytes() for folder in (shared, private) for p in folder.rglob("*.md")}
@@ -738,6 +742,7 @@ def feed_e2e(root, cli, run, stage):
     require(snapshot() == before, "goalie が集約マークダウンを書き換えました")
     feed_text = "".join(p.read_text(encoding="utf-8-sig") for p in (vault / "agent/feed").rglob("*.md"))
     require("非共有の本文" not in feed_text, "共有の置き場所にある非共有のファイルをフィードに出しました")
+    require("チャットの本文" not in feed_text, "共有の置き場所にある Teams のチャットをフィードに出しました")
     for title, level in (("期限", "4"), ("返信", "4"), ("連絡", "2")):
         require(notes[title].fields["triage_level"] == level, f"{title}: 初期判定が L{level} ではありません")
     batch(hold=[crlf_item])
