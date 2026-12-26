@@ -1686,6 +1686,19 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("端末で起動してください", result.stderr)
         self.assertEqual(self.snapshot(), {})
 
+    def test_curate_defaults_on_and_preserves_explicit_off_on_replay(self):
+        self.invoke("--yes")
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertNotIn("knowledge_curate", data)
+        self.assertIn("ナレッジの整理は既定で有効", self.report.read_text(encoding="utf-8"))
+        data["knowledge_curate"] = {"enabled": False, "max_pages": 8}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.invoke("--yes")
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["knowledge_curate"], data["knowledge_curate"])
+        self.assertIn("ナレッジの整理は設定で無効", self.report.with_name("setup-report.md.new").read_text(encoding="utf-8"))
+
     def test_knowledge_keeps_legacy_wiki_and_obsidian_backend(self):
         self.invoke("--yes")
         registry = self.home / ".copilot/skill-registry.json"

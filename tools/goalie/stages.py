@@ -238,6 +238,12 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         if not (isinstance(digest, dict) and digest.get("enabled") is False):
             commands.append(["knowledge_digest", "--dir", d, "run"])
         specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage") or {"every_min": 15}))
+    # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は日次の独立段。鮮度の要る振り分けの段には混ぜない。
+    # knowledge_curate.enabled: false のときだけ段を省く。
+    curate = config.get("knowledge_curate")
+    if not (isinstance(curate, dict) and curate.get("enabled") is False):
+        specs.append(("knowledge_curate", "knowledge_curate", [["knowledge_curate", "--dir", d, "run"]],
+                      rules.get("knowledge_curate") or {"at": "03:30", "grace_hours": 6}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
@@ -286,7 +292,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, tomorrow, f"毎日 {hour:02d}:{minute:02d}（猶予 {grace}）"
 
 
-ALLOWED = ("goalie", "intake_mark", "feed_triage", "knowledge_digest")
+ALLOWED = ("goalie", "intake_mark", "feed_triage", "knowledge_digest", "knowledge_curate")
 
 
 def call(argv: list[str], g) -> int:

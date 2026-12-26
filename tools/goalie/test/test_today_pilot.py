@@ -86,7 +86,7 @@ class TodayPilot(unittest.TestCase):
 
     def test_cycle6_opt_in_and_no_delta(self):
         tp.write_json(self.conf, {})
-        self.assertEqual(stages.slow_stages(self.hub, {}), [])
+        self.assertEqual([s[0] for s in stages.slow_stages(self.hub, {})], ["knowledge_curate"])
         with self.assertRaisesRegex(ValueError, "disabled"):
             tp.Pilot(self.hub, NOW)
         self.assertFalse(self.p.path.exists())
@@ -445,7 +445,7 @@ class TodayPilot(unittest.TestCase):
             return {path: path.read_bytes() for path in (self.p.catalog, self.p.pending, self.p.evidence,
                                                          self.p.db, self.note)}
         before = saved()
-        self.assertEqual(stages.slow_stages(self.hub, self.config), [])
+        self.assertEqual([s[0] for s in stages.slow_stages(self.hub, self.config)], ["knowledge_curate"])
         for action in (["vault", "today-sync"], ["proposal", "prepare", "--kind", "today"],
                        ["proposal", "model-prompt", "--kind", "today"], ["vault", "today"],
                        ["request", "start", job.job_id],
@@ -475,7 +475,7 @@ class TodayPilot(unittest.TestCase):
         edited = self.note.read_text(encoding="utf-8")
         self.assertTrue(edited.startswith("# 利用者のノート\n"))
         self.assertIn(tp.SECTION, edited)
-        self.assertEqual(stages.slow_stages(self.hub, self.config), [])
+        self.assertEqual([s[0] for s in stages.slow_stages(self.hub, self.config)], ["knowledge_curate"])
         self.assertEqual(goalie.main(["run", "--dir", str(self.hub)]), 0)
 
     # ---- sync: 受け箱（.copilot-jobs）との自動受け渡し

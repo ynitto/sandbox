@@ -171,6 +171,8 @@ class SlowStageTests(unittest.TestCase):
     save_policy = workspace.WorkspaceDiscoveryTests.save_policy
 
     def configure(self, **config):
+        # 各段の単独動作を検証するため、独立した日次の整理は除く。
+        config.setdefault("knowledge_curate", {"enabled": False})
         path = self.ws / stages.CONFIG
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")

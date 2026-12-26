@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-26T09:00:00+09:00"
+MODIFIED = "2026-12-26T15:00:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -70,8 +70,9 @@ BOXES = {
     "batch": ("goalie", "batch", "", 635, 530, "program"),
     "run": ("goalie", "run", "", 970, 530, "program"),
     "intake": ("goalie", "intake", "", 660, 665, "program"),
-    # 集約マークダウンの話題ごとのまとめ（振り分けと同じ番の 2 つ目）。既定で有効。
-    "digest": ("goalie", "ナレッジまとめ", "既定で有効", 895, 640, "program"),
+    # 集約マークダウンの話題ごとのまとめ（振り分けと同じ番の 2 つ目、既定で有効）と、
+    # Wiki の整理・記憶の昇華の提案（日次の独立段、既定で有効）。構成は変わらないので 1 つの箱で表す。
+    "digest": ("goalie", "ナレッジ", "まとめ・整理", 895, 640, "program"),
     "work": ("goalie", "work", "", 1230, 665, "program"),
     "vault-cmd": ("goalie", "vault", "", 660, 865, "program"),
     "proposal": ("goalie", "proposal", "", 1000, 865, "program"),
@@ -104,7 +105,7 @@ EDGES = [
     ("e-batch-intake", "batch", "intake", "", [(760,614),(760,665)], None, False),
     ("e-run-vault", "run", "vault-cmd", "", [(1060,614),(1060,790),(760,790),(760,865)], None, False),
     ("e-batch-digest", "batch", "digest", "", [(885,580),(920,580),(920,640)], None, False),
-    ("e-digest-wiki", "digest", "wiki", "まとめ", [(930,724),(930,745),(455,745),(455,730)], (740,745), False),
+    ("e-digest-wiki", "digest", "wiki", "まとめ・提案",[(930,724),(930,745),(455,745),(455,730)], (740,745), False),
     ("e-run-proposal", "run", "proposal", "", [(1100,614),(1100,865)], None, False),
     ("e-run-work", "run", "work", "", [(1220,580),(1330,580),(1330,665)], None, False),
     ("e-work-job", "work", "job", "run", [(1430,692),(1490,692),(1490,810),(1560,810),(1560,850)], (1520,786), False),
