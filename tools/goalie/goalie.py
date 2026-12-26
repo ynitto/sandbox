@@ -1831,7 +1831,10 @@ def work_source_status(state: dict) -> str:
         if not isinstance(row.get("evidence"), list) or not row["evidence"]:
             result = "missing"
             continue
-        if ident in versions and intake.proposal_hashes(row) != versions[ident]:
+        hashes = intake.proposal_hashes(row)
+        if hashes is None or (hashes and ident not in versions):
+            return "missing"
+        if ident in versions and hashes != versions[ident]:
             return "stale"
         visibility, status = proposal_sources(hub, row, cache)
         if visibility == "private" and intake.visibility(origin) != "private":
@@ -1973,7 +1976,7 @@ def run_work_job(ws: Path, d: Path) -> None:
             print(f"{d.name}: job run の終了コード {result.returncode}", file=sys.stderr)
 
 
-def evaluation_source_status(ws: Path) -> str:
+def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
     """評価資料の作成から受け箱での取得までに変わった出典も除く。"""
     import intake
     try:
@@ -1984,7 +1987,9 @@ def evaluation_source_status(ws: Path) -> str:
         if not inflight:
             # 評価は終わっている（時間切れで畳んだ等）。残った依頼の題は照合できないので取り下げる。
             return "stale"
-        evaluation = read_json(discovery.index_dir(ws) / "evaluation.json", {})
+        evaluation = snapshot if snapshot is not None else read_json(discovery.index_dir(ws) / "evaluation.json", {})
+        if snapshot is not None and evaluation.get("id") != inflight.get("evaluation_id"):
+            return "stale"
         if not inflight.get("evaluation_id") or evaluation.get("id") != inflight["evaluation_id"]:
             return "missing"
         if not isinstance(evaluation.get("work_ids"), list):
@@ -2011,11 +2016,13 @@ def evaluation_source_status(ws: Path) -> str:
         return "missing"
 
 
-def evaluation_ready(ws: Path) -> str:
+def evaluation_ready(ws: Path, snapshot: dict | None = None) -> str:
     """評価の依頼を出せるか。非共有・版違いなら旧題の残る prompt.md も消す。"""
-    status = evaluation_source_status(ws)
+    status = evaluation_source_status(ws, snapshot)
     if status in ("private", "stale") and is_workspace(ws):
-        (discovery.index_dir(ws) / "prompt.md").unlink(missing_ok=True)
+        folder = discovery.index_dir(ws)
+        if snapshot is None or read_json(folder / "evaluation.json", {}) == snapshot:
+            (folder / "prompt.md").unlink(missing_ok=True)
     return status
 
 
@@ -2093,14 +2100,22 @@ def cycle_discovery(ws: Path, policy: dict, ts: float) -> None:
                 record.setdefault("last_evaluation_ts", None)
                 write_json(path, workspace)
         auto_approved = set()
+        retry_unsent = False
+        box = ws / JOB_BOX
+        if any(sorted_files(box / state, "-goalie.md") for state in ("running", "dispatched")):
+            return
         if inflight := record["inflight"]:
             code = evaluation_code(ws, inflight)
-            if code is None and (job_busy(ws) or ts - inflight["since"] < INFLIGHT_STALE_SEC):
+            since = dt.datetime.fromtimestamp(inflight["since"]).strftime("%Y%m%d-%H%M%S%f")
+            retry_unsent = code is None and any(
+                job.name >= since and not (box / "results" / job.name).exists()
+                for job in sorted_files(box / "held" / "unguarded", "-goalie.md"))
+            if code is None and (job_busy(ws) or (not retry_unsent and ts - inflight["since"] < INFLIGHT_STALE_SEC)):
                 return
             finish_workspace_evaluation(ws, policy, inflight, code, ts, auto_approved)
 
         last = record["last_evaluation_ts"]
-        if last is not None and ts - last < DISCOVERY_EVALUATION_INTERVAL_SEC:
+        if not retry_unsent and last is not None and ts - last < DISCOVERY_EVALUATION_INTERVAL_SEC:
             return
         rows = proposal_queue(ws)
         remaining = proposal_remaining(config, rows, ts)
@@ -2120,14 +2135,18 @@ def cycle_discovery(ws: Path, policy: dict, ts: float) -> None:
         entries = [entry for entry in indexed_works(load_index(ws))
                    if (work := load_work_state(indexed_work_folder(ws, entry)))
                    and work_source_status(work) == "ok"]
-        write_json(folder / "evaluation.json", {"id": ident, "sources": sources, "remaining": remaining,
-                                                "work_ids": [entry["id"] for entry in entries]})
         works = "\n".join(" ".join(work_line(entry).splitlines()) for entry in entries) or "（なし）"
         header = (f"ワークスペース「{workspace['name']}」の Discovery 評価です。\n\n"
                   "既存の仕事の一覧です。出典が重なる仕事には追記として提案してください。\n"
                   f"{works}\n\n"
                   "提案 JSON はワークスペース直下の outbox/ に 1 件 1 ファイルで置いてください。\n\n")
-        (folder / "prompt.md").write_text(header + prompt, encoding="utf-8")
+        prompt = header + prompt
+        write_json(folder / "evaluation.json", {
+            "id": ident, "sources": sources, "remaining": remaining,
+            "work_ids": [entry["id"] for entry in entries],
+            "prompt_hash": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        })
+        (folder / "prompt.md").write_text(prompt, encoding="utf-8")
         (ws / "outbox").mkdir(exist_ok=True)
         inflight = {"evaluation_id": ident, "since": ts, "capability": "propose"}
         with locked(ws):
@@ -2135,7 +2154,7 @@ def cycle_discovery(ws: Path, policy: dict, ts: float) -> None:
             workspace["discovery"].update(inflight=inflight, last_evaluation_ts=ts)
             write_json(path, workspace)
         run_discovery_job(ws)
-        code = evaluation_code(ws, {"since": ts})
+        code = evaluation_code(ws, inflight)
         if code is not None:
             finish_workspace_evaluation(ws, policy, inflight, code, ts, auto_approved)
     except (discovery.SOURCE_ERRORS + (Busy,)) as e:
@@ -3047,6 +3066,21 @@ def evaluation_code(d: Path, inflight: dict) -> int | None:
     jobs.extend((job.name.removesuffix(".withdrawn.md") + ".md", True)
                 for job in sorted_files(box / "tmp", f"-{JOB_LABEL}.withdrawn.md"))
     current = [(name, withdrawn) for name, withdrawn in jobs if name[:len(since)] >= since]
+    if is_workspace(d):
+        import runner
+        for name, withdrawn in sorted(current, reverse=True):
+            job_id = Path(name).stem
+            meta = runner.job_meta(box, "tmp" if withdrawn else "done",
+                                   job_id + ".withdrawn" if withdrawn else job_id)
+            if not meta.get("evaluation_id") or meta["evaluation_id"] != inflight.get("evaluation_id"):
+                continue
+            if withdrawn or runner._intake_status(box, meta, job_id) != "ok":
+                return 3
+            inflight["evaluation"] = meta["evaluation"]
+            current = [(name, False)]
+            break
+        else:
+            return None
     if not current:
         return None
     name, withdrawn = max(current)
@@ -3069,7 +3103,9 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
         return denied("今回の評価の propose ではありません")
     try:
         folder = discovery.index_dir(d)
-        evaluation = read_json(folder / "evaluation.json", {})
+        evaluation = inflight.get("evaluation") or read_json(folder / "evaluation.json", {})
+        if workspace_mode and "evaluation" in inflight and evaluation_source_status(d, evaluation) != "ok":
+            return denied("評価時の出典を確認できません")
         if evaluation.get("id") != ident:
             return denied("対応する評価資料がありません")
         pid = "p" + hashlib.sha256(f"{ident}/{filename}".encode()).hexdigest()[:32]

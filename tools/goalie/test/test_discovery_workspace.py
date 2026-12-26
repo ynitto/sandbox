@@ -202,7 +202,10 @@ class WorkspaceDiscoveryTests(WorkspaceBase):
     def evaluation_result(self, ws, status="ok"):
         name = f'{dt.datetime.fromtimestamp(self.ts):%Y%m%d-%H%M%S%f}-{goalie.JOB_LABEL}.md'
         box = ws / goalie.JOB_BOX
-        (box / "done" / name).touch()
+        import runner
+        evaluation = goalie.read_json(self.folder / "evaluation.json", {})
+        (box / "done" / name).write_text(runner.meta_line(
+            {"evaluation_id": evaluation["id"], "evaluation": evaluation}), encoding="utf-8")
         (box / "results" / name).write_text(f"status: {status}\n", encoding="utf-8")
 
     def complete_evaluation(self, ws):
@@ -382,6 +385,61 @@ class IntakeRegistrationTests(IntakeBase):
         workspace = goalie.read_json(path, {})
         workspace["discovery"] = {"inflight": inflight}
         goalie.write_json(path, workspace)
+
+    def test_pending_evaluation_cannot_follow_new_evaluation(self):
+        import runner
+        box, ident = self.evaluation_job(work_ids=[])
+        goalie.write_json(self.folder / "evaluation.json", {"id": "e2", "sources": {}, "work_ids": []})
+        self.set_evaluation_inflight({"evaluation_id": "e2"})
+        (self.folder / "prompt.md").write_text("新題", encoding="utf-8")
+        self.move_private()
+        self.assertIsNone(runner.claim_next(box))
+        self.assertTrue((box / "tmp" / f"{ident}.withdrawn.md").exists())
+        self.assertEqual((self.folder / "prompt.md").read_text(), "新題")
+
+    def test_result_rechecks_pinned_sources(self):
+        import runner
+        box, ident = self.evaluation_job(work_ids=[])
+        name = ident + ".md"
+        (box / "pending" / name).rename(box / "done" / name)
+        (box / "results" / name).write_text("status: ok")
+        goalie.write_json(self.folder / "evaluation.json", {"id": "e1", "sources": {}, "work_ids": []})
+        self.move_private()
+        self.assertEqual(goalie.evaluation_code(self.ws, {"since": 0, "evaluation_id": "e1"}), 3)
+        self.assertIsNone(goalie.evaluation_code(self.ws, {"since": 0, "evaluation_id": "e2"}))
+
+    def test_legacy_evaluation_states(self):
+        import runner
+        box = runner.box_of(self.ws)
+        runner.ensure_box(box)
+        for state in ("pending", "running", "dispatched"):
+            with self.subTest(state=state):
+                name = runner.new_job_id("goalie") + ".md"
+                path = box / state / name
+                path.write_text("旧題", encoding="utf-8")
+                self.set_evaluation_inflight({"evaluation_id": "old", "since": self.ts})
+                self.assertIsNone(runner.claim_next(box, stale_sec=0, dispatch_stale=0))
+                reason = "unguarded" if state == "pending" else "unknown"
+                held = box / "held" / reason / name
+                self.assertTrue(held.exists())
+                with patch.object(goalie, "run_discovery_job") as job:
+                    goalie.cycle_discovery(self.ws, self.policy, self.ts + 1)
+                if state == "pending":
+                    job.assert_called_once()
+                    self.assertFalse(path.exists())
+                    self.assertNotEqual(goalie.read_json(self.folder / "evaluation.json", {})["id"], "old")
+                else:
+                    job.assert_not_called()
+                    self.assertTrue(path.exists())
+                    path.unlink()
+                held.unlink()
+
+    def test_registered_intake_work_without_versions_is_held(self):
+        self.intake_queue()
+        self.reconcile()
+        state = goalie.load_state(goalie.work_dir(self.ws, "w1"))
+        del state["discovery_origin"]["intake_versions"]
+        self.assertEqual(goalie.work_source_status(state), "missing")
 
     def test_pending_evaluation_rechecks_source(self):
         import runner

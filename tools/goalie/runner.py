@@ -219,6 +219,14 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
             meta["choices"] = score_routes(box, meta["choices"], prompt)
     else:
         meta = {"to": str(Path(to).resolve())} if to else {}
+    if job_id.endswith("-goalie"):
+        import goalie
+        if goalie.is_workspace(box.parent):
+            folder = goalie.discovery.index_dir(box.parent)
+            evaluation = goalie.read_json(folder / "evaluation.json", {})
+            digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+            if evaluation.get("id") and evaluation.get("prompt_hash", digest) == digest:
+                meta.update(evaluation_id=evaluation["id"], evaluation=evaluation)
     if intake_guard is not None:
         meta["intake_guard"] = intake_guard
     if stage is not None:
@@ -926,7 +934,12 @@ def _work_state(box: Path, job_id: str) -> dict | None:
 def _intake_status(box: Path, meta: dict, job_id: str = "") -> str:
     if job_id.endswith("-goalie"):
         import goalie
-        status = goalie.evaluation_ready(box.parent)
+        if goalie.is_workspace(box.parent):
+            if not meta.get("evaluation_id"):
+                return "unguarded"
+            if not isinstance(meta.get("evaluation"), dict) or meta["evaluation"].get("id") != meta["evaluation_id"]:
+                return "missing"
+        status = goalie.evaluation_ready(box.parent, meta.get("evaluation"))
         if status != "ok":
             return status
     work = _work_state(box, job_id)
@@ -1010,6 +1023,10 @@ def _intake_related(box: Path, path: Path) -> bool:
 
 
 def _uncertain(box: Path, path: Path) -> bool:
+    if path.stem.endswith("-goalie"):
+        import goalie
+        if goalie.is_workspace(box.parent):
+            return True
     if path.stem.endswith(INTAKE_LABELS):
         return True
     meta = job_meta(box, path.parent.name, path.stem)
@@ -1028,9 +1045,14 @@ def _review_intake(box: Path, now: float, stale_sec: float, dispatch_stale: floa
                 continue
             try:
                 if limit is None:
-                    if not path.stem.endswith(INTAKE_LABELS):
+                    if not path.stem.endswith((*INTAKE_LABELS, "-goalie")):
                         continue
-                    reason = _intake_status(box, job_meta(box, state, path.stem), path.stem)
+                    meta = job_meta(box, state, path.stem)
+                    reason = _intake_status(box, meta, path.stem)
+                    if reason == "unguarded" and path.stem.endswith("-goalie") and (
+                            meta.get("handoff_issued") or meta.get("handoff_target") or meta.get("engine_run")
+                            or "scope" in meta and not isinstance(meta["scope"], dict)):
+                        reason = "missing"
                     if reason == "missing":
                         _hold_intake(box, path, reason)
                         continue
