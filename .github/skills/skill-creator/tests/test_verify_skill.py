@@ -38,6 +38,12 @@ class VerifySecurityTests(unittest.TestCase):
         (self.root / "node_modules").mkdir()
         self.assertEqual(verify_skill.check_security(str(self.root)), ("ok", []))
 
+    def test_allowed_tools_with_utf8_bom(self):
+        self.write_skill("allowed-tools: Bash\n")
+        path = self.skill / "SKILL.md"
+        path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig")
+        self.assertIn("SKILL.md:4: allowed-tools", self.warnings())
+
     def test_allowed_tools(self):
         for value, number in [("Read, Bash(node:*)", 4), ("[Read, Shell]", 4),
                               ("\n  - Read\n  - PowerShell", 6)]:

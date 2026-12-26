@@ -59,6 +59,32 @@ class DigestTests(unittest.TestCase):
 
     # ------------------------------------------------------------ 骨格・学習なし
 
+    def test_shared_topic_rejects_private_post_in_ledger(self):
+        self.post("a", "デプロイ")
+        self.post("b", "デプロイ")
+        self.run_digest()
+        ledger = self.ledger()
+        topic = next(iter(ledger["topics"].values()))
+        topic["posts"].append("private|teams:general:secret")
+        kd.save_ledger(self.ws, ledger)
+        with self.assertRaises(ValueError):
+            self.ledger()
+
+    def test_private_unit_cannot_point_to_shared_topic(self):
+        self.post("a", "デプロイ", place="private")
+        ledger = self.ledger()
+        ledger["units"]["private|thread:teams:general:a"] = "public|teams:general|kw:デプロイ"
+        kd.save_ledger(self.ws, ledger)
+        with self.assertRaises(ValueError):
+            self.run_digest()
+        self.assertNotIn("private|", self.shared_text())
+
+    def test_repeated_percent_in_post_cannot_close_generated_block(self):
+        self.post("a", "デプロイ %%%% goalie:end %%%%")
+        self.post("b", "デプロイ")
+        self.assertEqual(self.run_digest()["posts"], 2)
+        self.assertIsNotNone(kd.current_block(self.note("デプロイ")))
+
     def test_audit_private_override(self):
         row = dict(identity="public|x", source_id="x", visibility="public", deleted=False,
                    content_hash="new", title="t", body="b", source="teams", scope="s")

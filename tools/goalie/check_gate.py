@@ -172,7 +172,7 @@ def path_args(argv: list, workdir: Path) -> "list[str]":
     """argv のうちパスに見える引数（作業フォルダの中の、リンクを通らない相対パスだけ受ける）。"""
     out = []
     for arg in argv[1:]:
-        if not _looks_like_path(arg):
+        if not _looks_like_path(arg) and (arg.startswith("-") or not (workdir / arg).is_file()):
             continue
         parts = [p for p in re.split(r"[\\/]", arg) if p not in ("", ".")]
         if os.path.isabs(arg) or re.match(r"^[A-Za-z]:", arg) or arg.startswith(("/", "\\")) or ".." in parts:

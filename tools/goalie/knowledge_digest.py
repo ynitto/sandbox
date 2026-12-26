@@ -167,10 +167,13 @@ def load_ledger(hub: Path) -> dict:
     posts, topics, units = (data.get(key, {}) for key in ("posts", "topics", "units"))
     if not all(isinstance(table, dict) for table in (posts, topics, units)):
         raise ValueError(f"{path} の形式が不正です")
-    for row in posts.values():
+    for ident, row in posts.items():
         if (not isinstance(row, dict) or not all(isinstance(row.get(k, ""), str) for k in ("hash", "topic", "posted_at"))
                 or row.get("visibility") not in intake.VISIBILITIES or type(row.get("deleted", False)) is not bool):
             raise ValueError(f"{path} の投稿の記録が不正です")
+        prefix = row["visibility"] + "|"
+        if not ident.startswith(prefix) or (row.get("topic") and not row["topic"].startswith(prefix)):
+            raise ValueError("投稿とまとめの区分が一致しません")
     for key, row in topics.items():
         if (not isinstance(row, dict) or row.get("visibility") not in intake.VISIBILITIES
                 or not all(isinstance(row.get(k), str) for k in ("label", "file"))
@@ -181,7 +184,10 @@ def load_ledger(hub: Path) -> dict:
         folder = Path("private/digest" if row["visibility"] == "private" else "digest")
         if Path(row["file"]).parent != folder or key.split("|", 1)[0] != row["visibility"]:
             raise ValueError("まとめの保存先と区分が一致しません")
-    if not all(isinstance(value, str) for value in units.values()):
+        if any(not ident.startswith(row["visibility"] + "|") for ident in row.get("posts", [])):
+            raise ValueError("まとめと出典の区分が一致しません")
+    if not all(isinstance(value, str) and value.startswith(unit.split("|", 1)[0] + "|")
+               for unit, value in units.items()):
         raise ValueError(f"{path} の束ねの記録が不正です")
     return {"version": VERSION, "posts": posts, "topics": topics, "units": units,
             "backlog_next": data.get("backlog_next") is True}
@@ -409,7 +415,7 @@ def feed_summaries(hub: Path, by_id: dict) -> dict[str, tuple[str, str, str, fro
 
 
 def _clean(text: str) -> str:
-    return text.replace("%%", "%").replace("\n", " ").strip()
+    return re.sub(r"%{2,}", "%", text).replace("\n", " ").strip()
 
 
 def _date(value: str) -> str:
