@@ -1776,8 +1776,10 @@ class NoteWriter:
             if not self.private_ready():
                 raise ValueError("非共有の置き場所を確認できません")
             intake.verify_private_git_path(path)
+        # old は replace_file の生バイト比較用。判定だけ BOM・CRLF を外す。
         old = path.read_bytes().decode() if path.exists() else None
-        if old is not None and not old.startswith(SUMMARY):
+        text = None if old is None else old.lstrip("\ufeff").replace("\r\n", "\n")
+        if text is not None and not text.startswith(SUMMARY):
             raise ValueError("手書きのまとめがあります")
         return path, old
 
@@ -1795,8 +1797,9 @@ class NoteWriter:
                     self.summaries[visibility] = path, None
                 else:
                     self.summaries[visibility] = path, old
-                checked = set(re.findall(r"^- \[[xX]\] (.+?)\s*$", old or "", re.M))
-                for key in re.findall(r"<!-- bulk (kp-[a-f0-9]{20}) -->", old or ""):
+                text = "" if not old else old.lstrip("\ufeff").replace("\r\n", "\n")
+                checked = set(re.findall(r"^- \[[xX]\] (.+?)\s*$", text, re.M))
+                for key in re.findall(r"<!-- bulk (kp-[a-f0-9]{20}) -->", text):
                     votes[visibility, key] = checked
                 if RELEASE in checked:
                     self.release_hold = True
