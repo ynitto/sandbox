@@ -37,6 +37,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import datetime as dt
 import errno
 import hashlib
@@ -1097,7 +1098,11 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
         ledger = load_ledger(hub)
     except ValueError:
         # 台帳を作り直すと却下の記録を失い、同じ提案を出し直す。壊れた台帳は残して止める。
-        return {"state": "error", "warnings": {"ledger": 1}, "failed": ["ledger"]}
+        result = {"state": "error", "failed": ["ledger"], "withdrawn": 0, "hold": ""}
+        found = [("ledger", LEDGER)]
+        audit_shared(hub, wiki, {}, {}, set(), found, result)
+        result["warnings"] = dict(Counter(kind for kind, _ in found))
+        return result
     stamp = now.isoformat(timespec="seconds")
     today = now.date()
     found: list[tuple[str, str]] = []
@@ -1150,10 +1155,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
             found.append(("failed", phase))
             result["failed"].append(phase)
     mark_missing(ledger, scanned, found, result)
-    try:
-        audit_shared(hub, wiki, ledger, tokens, found)
-    except OSError:
-        found.append(("unreadable", FOLDER))
+    audit_shared(hub, wiki, ledger["proposals"], pages, tokens, found, result)
     if any(kind == "withdraw_failed" for kind, _ in found):
         result["hold"] = "withdraw_failed"
         ledger["hold"] = {"reason": "withdraw_failed", "at": stamp, "mode": "shadow"}
@@ -1165,10 +1167,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
     prune(ledger, stamp)
     record_warnings(ledger, found, stamp)
     save_ledger(hub, ledger)
-    counts: dict[str, int] = {}
-    for kind, _ in found:
-        counts[kind] = counts.get(kind, 0) + 1
-    result["warnings"] = counts
+    result["warnings"] = dict(Counter(kind for kind, _ in found))
     return result
 
 
@@ -1578,33 +1577,84 @@ def mark_missing(ledger: dict, scanned: dict, found: list, result: dict) -> None
             row["missing"] = False
 
 
-def audit_shared(hub: Path, wiki: Path, ledger: dict, tokens: set[str], found: list) -> None:
-    """却下済み・手編集済みを含め、共有フォルダに残る提案も照合する。"""
+def verified_targets(text: str, meta: dict, pages: dict) -> bool:
+    """render_note の固定出典を全件照合し、版の全桁から提案キーも再現する。"""
+    kind = meta.get("proposal_kind")
+    if not isinstance(kind, str) or meta.get("visibility") != "public":
+        return False
+    # parse_front はリスト内の辞書を扱わないので、生成した形式だけを読む。
+    front = text.split("\n---", 1)[0].splitlines()
+    if front.count("targets:") != 1:
+        return False
+    lines = iter(front[front.index("targets:") + 1:])
+    targets = []
+    for line in lines:
+        if not line.startswith((" ", "\t")):
+            break
+        if not line.startswith("  - id: "):
+            return False
+        try:
+            ident = json.loads(line.removeprefix("  - id: "))
+        except ValueError:
+            return False
+        page = pages.get(ident) if isinstance(ident, str) else None
+        if not page or page["visibility"] != "public":
+            return False
+        if next(lines, None) != f'    version: "{page["version"][:16]}"':
+            return False
+        targets.append(page)
+    return bool(targets) and proposal_key(kind, targets) == meta.get("proposal")
+
+
+def audit_shared(hub: Path, wiki: Path, proposals: dict, pages: dict, tokens: set[str], found: list,
+                 result: dict) -> None:
+    """台帳保存前に中断した提案も照合する。台帳破損時は照合済みの対象がない。"""
     folder = wiki / FOLDER
     if folder.is_symlink():
         found.append(("note", FOLDER))
         return
     if not folder.is_dir():
         return
-    known = {r["note"] for r in ledger["proposals"].values()}
-    for path in folder.iterdir():
+    known = {r["note"]: key for key, r in proposals.items()}
+    try:
+        paths = list(folder.iterdir())
+    except OSError:
+        found.append(("unreadable", FOLDER))
+        result["hold"] = "withdraw_failed"
+        found.append(("withdraw_failed", FOLDER))
+        return
+    for path in paths:
         if path.suffix.lower() != ".md":
             continue
         read = _read(path) if path.is_file() and not path.is_symlink() else None
         if read is None:
             if path.relative_to(wiki).as_posix() not in known:
                 found.append(("unreadable", "note:" + path.name))
-        elif leaks(read[0], tokens):
-            owner = note_owner(read[0]) or path.name
-            found.append(("leak", owner))
-            if not quarantine_anywhere(wiki, path, hub):
-                found.append(("withdraw_failed", owner))
+            continue
+        text = read[0]
+        parsed = parse_front(text)
+        meta = parsed[0] if parsed else {}
+        key = meta.get("proposal")
+        owner = key if _ours(meta) and isinstance(key, str) else None
+        registered = owner and known.get(path.relative_to(wiki).as_posix()) == owner
+        unverified = (_ours(meta) and not registered and not verified_targets(text, meta, pages))
+        leak = bool(tokens) and leaks(text, tokens)
+        if leak:
+            found.append(("leak", owner or path.name))
+        if unverified or leak:
+            if not quarantine_anywhere(wiki, path, hub, allow_root=not unverified):
+                found.append(("withdraw_failed", owner or path.name))
+                result["hold"] = "withdraw_failed"
+            elif unverified:
+                found.append(("withdraw", owner or path.name))
+                result["withdrawn"] += 1
+                result["hold"] = result["hold"] or "withdraw"
 
 
-def quarantine_anywhere(wiki: Path, path: Path, hub: Path) -> bool:
+def quarantine_anywhere(wiki: Path, path: Path, hub: Path, *, allow_root: bool = True) -> bool:
     """提案フォルダが使えない場合も、Git 除外を確認できる非共有側へ退避する。退避できなければ False。"""
     private = wiki / "private"
-    for directory in (private / FOLDER, private):
+    for directory in ((private / FOLDER, private) if allow_root else (private / FOLDER,)):
         try:
             kd._no_links(wiki, directory)
             intake.ensure_gitignore(private, intake.INBOX_IGNORE)
@@ -1679,7 +1729,12 @@ def describe(result: dict) -> str:
     if state == "locked":
         return "ほかの整理の実行が動いています"
     if state == "error":
-        return "ナレッジの整理の台帳を読めません。台帳はそのまま残しています（Today の警告を見てください）"
+        message = "ナレッジの整理の台帳を読めません。台帳はそのまま残しています（Today の警告を見てください）"
+        if result.get("hold"):
+            message += f"。共有の提案を {result['withdrawn']} 件退避し、shadow を維持します"
+            if result["hold"] == "withdraw_failed":
+                message += "（要確認・共有停止未完了）"
+        return message
     made = result["proposals"]
     out = [f"整理: ページ {result['pages']} 件を確認、昇華: 記憶 {result['memories']} 件を確認、"
            f"提案 {made['public'] + made['private']} 件（共有 {made['public']}・非共有 {made['private']}）"
@@ -1698,7 +1753,7 @@ def describe(result: dict) -> str:
     elif result.get("hold") == "leak":
         out.append("非共有の漏れを見つけたので、shadow を維持する印を台帳に残しました")
     elif result.get("hold"):
-        out.append("共有の提案の対象が非共有になったか見つからないので、提案を非共有へ退避し、shadow を維持する印を台帳に残しました")
+        out.append("共有の提案の出典または版を確認できないため、提案を非共有へ退避し、shadow を維持する印を台帳に残しました")
     for kind, count in sorted(result.get("warnings", {}).items()):
         out.append(f"警告: {WARNING_LABELS[kind]} {count} 件")
     return "\n".join(out)

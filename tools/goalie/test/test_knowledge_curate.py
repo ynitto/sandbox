@@ -460,7 +460,9 @@ class CurateTests(unittest.TestCase):
         ledger = self.ledger()
         next(iter(ledger["proposals"].values()))["note"] = "curate/foreign.md"
         kc.save_ledger(self.ws, ledger)
-        self.assertEqual(self.run_curate()["warnings"], {"ledger": 1})
+        (self.wiki / "curate/foreign.md").write_text("手書き")
+        self.assertEqual(self.run_curate()["warnings"], {"ledger": 1, "withdraw": 1})
+        self.assertEqual(self.notes(), {"foreign.md": "手書き"})
 
     def test_cleanup_does_not_follow_redirected_folder(self):
         self.page("orphan")
@@ -537,6 +539,70 @@ class CurateTests(unittest.TestCase):
         text = today_view.render(service)
         self.assertIn("## ナレッジ整理の警告", text)
         self.assertIn("設定を読めません", text)
+
+    def interrupted_proposal(self):
+        source = self.page("orphan")
+        with unittest.mock.patch.object(kc, "save_ledger", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.run_curate()
+        self.assertFalse(self.ledger()["proposals"])
+        (name,) = self.notes()
+        return source, self.wiki / "curate" / name
+
+    def test_interrupted_proposal_moved_to_private(self):
+        source, note = self.interrupted_proposal()
+        edited = note.read_text() + "手編集"
+        note.write_text(edited)
+        (self.wiki / "private/atom").mkdir(parents=True)
+        source.replace(self.wiki / "private/atom" / source.name)
+        result = self.run_curate()
+        self.assertFalse(self.notes())
+        self.assertIn(edited, self.notes("private").values())
+        self.assertEqual(result["warnings"]["withdraw"], 1)
+        self.assertEqual(result["hold"], "withdraw")
+        self.assertEqual(self.ledger()["hold"]["reason"], "withdraw")
+
+    def test_interrupted_proposal_same_version(self):
+        _, note = self.interrupted_proposal()
+        original = note.read_bytes()
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertFalse(result["hold"])
+        self.assertEqual(note.read_bytes(), original)
+        self.assertIn(kc.note_owner(note.read_text()), self.ledger()["proposals"])
+
+    def test_interrupted_proposal_changed_version(self):
+        source, note = self.interrupted_proposal()
+        original = note.read_text()
+        source.write_text(source.read_text() + "変更")
+        self.assertEqual(self.run_curate()["hold"], "withdraw")
+        self.assertFalse(note.exists())
+        self.assertIn(original, self.notes("private").values())
+
+    def test_interrupted_proposal_invalid_pin_uses_hub_quarantine(self):
+        _, note = self.interrupted_proposal()
+        edited = note.read_text().replace('    version: "', '    version: "invalid')
+        note.write_text(edited)
+        private = self.wiki / "private"
+        private.mkdir(exist_ok=True)
+        (private / "curate").write_text("使用中")
+        self.assertEqual(self.run_curate()["hold"], "withdraw")
+        self.assertFalse(note.exists())
+        (saved,) = (self.ws / ".goalie/curate-quarantine").glob("*.md")
+        self.assertEqual(saved.read_text(), edited)
+
+    def test_corrupt_ledger_quarantines_generated_notes(self):
+        self.page("orphan")
+        self.run_curate()
+        (original,) = self.notes().values()
+        (self.wiki / "curate/manual.md").write_text("手書き")
+        ledger = kc.layout.at(self.ws, kc.LEDGER)
+        ledger.write_text("{broken")
+        result = self.run_curate()
+        self.assertEqual(ledger.read_text(), "{broken")
+        self.assertEqual(self.notes(), {"manual.md": "手書き"})
+        self.assertIn(original, self.notes("private").values())
+        self.assertEqual(result["warnings"], {"ledger": 1, "withdraw": 1})
+        self.assertEqual(result["hold"], "withdraw")
 
     def test_recover_note_after_ledger_loss(self):
         self.page("orphan")
