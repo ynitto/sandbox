@@ -16,6 +16,13 @@
 - 引数は型と範囲を明示する: パスの引数は規則の path_args（argv の位置）に書いたものだけ受け、作業フォルダの中の
   リンクを通らない相対パスに限る。宣言の無い引数がパスに見えたら（`--input=/x` の値も含む）受けない。
 - 起動できない・時間切れは「検査未実施」。通過にしない。
+- 作業先はデータだけ（2026-12-27 くもじろう・もふお）: 汎用の実行器（python など）の検査は、スクリプトを
+  作業先の専用のフォルダ（直下は不可）に置き、承認のときにそのフォルダ一式をハブ（受け箱の check-bundles/）へ
+  写して版を固定する。実行はハブの写しから（作業先の helper などは読まない）。作業先の同じフォルダが承認時と
+  違っても止める。作業先のコードを動かす汎用の実行器（make・npm・pytest など）と、スクリプトの前の
+  オプション（-m・-c など）は規則・承認として受けない（確認待ち）。
+- 実行の直前の照合は写しの後にもう一度: 作業フォルダとハブの写しを一時フォルダへ写したあと、承認台帳と同じ
+  排他の中で最新の承認・policy・deny・実行ファイル・固定した写しを照合し直し、違えば検査未実施にする。
 
 標準ライブラリだけで動く。
 """
@@ -36,8 +43,13 @@ POLICY_NAME = "check-policy.json"
 APPROVALS_NAME = "check-approvals.json"
 SCHEMA = 1
 # goalie の共通の制約の版。中身を変えたら上げる（規則のハッシュに入るので、既存の承認は確認待ちに戻る）。
-CONSTRAINTS = ("v2: no-shell, env=minimal, stdin=none, declared-path-args-inside-workdir, no-links, "
-               "output<=6000, run-in-workdir-copy")
+CONSTRAINTS = ("v3: no-shell, env=minimal, stdin=none, declared-path-args-inside-workdir, no-links, "
+               "output<=6000, run-in-workdir-copy, interpreter-script-from-hub-bundle, recheck-after-copy")
+BUNDLES_DIR = "check-bundles"
+LOCK_NAME = "check-gate.lock"
+BUNDLE_MAX_FILES = 2000
+BUNDLE_MAX_BYTES = 50 * 1024 * 1024
+BUNDLE_SKIP = {"__pycache__"}
 COPY_MAX_FILES = 20000
 COPY_MAX_BYTES = 500 * 1024 * 1024
 OUTPUT_LIMIT = 6000
@@ -45,6 +57,10 @@ MAX_TIMEOUT_SEC = 1800
 # 名前だけで許すと何でも実行できる汎用の実行器。規則の argv がこれだけなら規則として受けない。
 GENERIC = {"python", "python3", "py", "pythonw", "node", "deno", "bun", "bash", "sh", "zsh", "dash", "fish",
            "cmd", "powershell", "pwsh", "ruby", "perl", "php", "java", "dotnet", "env", "npx", "uv", "uvx"}
+# 作業先のコード（Makefile・package.json・テストなど）を動かす実行器。依存一式を固定できないので受けない。
+RUNNERS = {"make", "nmake", "gmake", "npm", "yarn", "pnpm", "pytest", "py.test", "tox", "nox", "cargo", "go",
+           "gradle", "gradlew", "mvn", "mvnw", "rake", "bundle", "just", "task", "invoke", "poetry", "pipenv",
+           "hatch", "msbuild", "ant", "ctest", "cmake", "ninja", "meson", "pip", "pip3"}
 ENV_KEEP = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "HOME", "USERPROFILE",
             "LANG", "LC_ALL")
 
@@ -103,6 +119,11 @@ def rule_problem(rule) -> str:
     if not (isinstance(paths, list) and all(type(i) is int and 1 <= i < len(argv) for i in paths)
             and len(set(paths)) == len(paths)):
         return f"規則 {rule['id']} の path_args は argv の位置（1 以上の整数）の配列にします"
+    if _exe_name(argv[0]) in RUNNERS:
+        return f"規則 {rule['id']} の {argv[0]} は作業先のコードを動かす実行器なので受けません（依存一式を固定できません）"
+    if _exe_name(argv[0]) in GENERIC and (argv[1].startswith("-") or 1 not in (rule.get("path_args") or [])):
+        return (f"規則 {rule['id']} の汎用の実行器 {argv[0]} は、argv の 2 番目をスクリプト（path_args に 1）に"
+                "します（スクリプトの前のオプションは受けません）")
     return ""
 
 
@@ -220,9 +241,66 @@ def fingerprint(spec: dict, workdir: Path, declared: list) -> dict:
     """承認に固定する検査の実体（argv・実行ファイルの実体とハッシュ・スクリプトのハッシュ・作業先・timeout）。"""
     argv = [spec["command"], *[str(a) for a in spec.get("args") or []]]
     exe = resolve_exe(argv[0])
-    return {"argv": argv, "exe": str(exe), "exe_sha256": _sha(exe.read_bytes()), "path_args": list(declared),
-            "files": file_digests(argv, workdir, declared), "workdir": str(workdir),
-            "timeout_sec": int(spec.get("timeout_sec") or 0)}
+    out = {"argv": argv, "exe": str(exe), "exe_sha256": _sha(exe.read_bytes()), "path_args": list(declared),
+           "files": file_digests(argv, workdir, declared), "workdir": str(workdir),
+           "timeout_sec": int(spec.get("timeout_sec") or 0)}
+    folder = script_dir(argv, workdir)
+    if folder is not None:
+        out["bundle"] = {"dir": folder, "digest": tree_digest(workdir / folder)}
+    return out
+
+
+def script_dir(argv: list, workdir: Path) -> "str | None":
+    """汎用の実行器なら、スクリプトの入ったフォルダ（作業先からの相対パス）。それ以外は None。"""
+    if _exe_name(argv[0]) not in GENERIC:
+        return None
+    if len(argv) < 2 or argv[1].startswith("-"):
+        raise GateError(f"汎用の実行器 {argv[0]} の検査は、2 番目にスクリプトを書きます（オプションは受けません）")
+    parts = [p for p in re.split(r"[\\/]", argv[1]) if p not in ("", ".")]
+    if len(parts) < 2:
+        raise GateError(f"検査のスクリプト {argv[1]} は作業先の直下でなく、専用のフォルダ（例 checks/）に置きます"
+                        "（そのフォルダ一式をハブに固定します）")
+    return "/".join(parts[:-1])
+
+
+def tree_digest(folder: Path) -> str:
+    """フォルダ一式（リンクは不可、__pycache__ は除く）の版。大きすぎる・リンクがあれば GateError。"""
+    if not _plain(folder) or not folder.is_dir():
+        raise GateError(f"検査のフォルダ {folder} がないか、リンクです")
+    entries, files, size = [], 0, 0
+    for root, dirs, names in os.walk(folder, followlinks=False):
+        here = Path(root)
+        dirs[:] = sorted(d for d in dirs if d not in BUNDLE_SKIP)
+        for name in [*dirs, *names]:
+            if not _plain(here / name):
+                raise GateError(f"検査のフォルダにリンクがあります: {here / name}")
+        for name in sorted(names):
+            path = here / name
+            if name.endswith(".pyc") or not path.is_file():
+                continue
+            files += 1
+            size += path.stat().st_size
+            if files > BUNDLE_MAX_FILES or size > BUNDLE_MAX_BYTES:
+                raise GateError(f"検査のフォルダが大きすぎます（{BUNDLE_MAX_FILES} 件・"
+                                f"{BUNDLE_MAX_BYTES // 1024 // 1024} MB まで）。検査だけのフォルダに分けます")
+            entries.append([path.relative_to(folder).as_posix(), _sha(path.read_bytes())])
+    return _sha(_canonical(entries))
+
+
+def _copy_tree(source: Path, target: Path) -> None:
+    for root, dirs, names in os.walk(source, followlinks=False):
+        here = Path(root)
+        dirs[:] = [d for d in dirs if d not in BUNDLE_SKIP and _plain(here / d)]
+        (target / here.relative_to(source)).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            path = here / name
+            if name.endswith(".pyc") or not _plain(path) or not path.is_file():
+                continue
+            shutil.copy2(path, target / path.relative_to(source))
+
+
+def bundle_path(box: Path, approval_id: str, state: str) -> Path:
+    return box / BUNDLES_DIR / approval_id / state
 
 
 # ---------------------------------------------------------------- 承認台帳
@@ -243,9 +321,25 @@ def save_approval(box: Path, entry: dict) -> None:
     """承認を台帳に足す（同じマシンと振り先の古い承認は置き換える）。人の承認（ウィザード）からだけ呼ぶ。"""
     import runner
 
-    items = [item for item in load_approvals(box)
-             if not (item.get("source") == entry["source"] and item.get("target") == entry["target"])]
-    runner.write_export_json(box / APPROVALS_NAME, {"approvals": [*items, entry]})
+    with runner.result_export_lock(box / LOCK_NAME, blocking=True):
+        old = [item for item in load_approvals(box)
+               if item.get("source") == entry["source"] and item.get("target") == entry["target"]]
+        for state, check in (entry.get("checks") or {}).items():
+            bundle = check.get("bundle")
+            if not bundle:
+                continue
+            target = bundle_path(box, entry["id"], state)
+            if target.exists():
+                shutil.rmtree(target)
+            _copy_tree(Path(check["workdir"]) / bundle["dir"], target)
+            if tree_digest(target) != bundle["digest"]:
+                shutil.rmtree(box / BUNDLES_DIR / entry["id"], ignore_errors=True)
+                raise GateError(f"ステート {state} の検査のフォルダが承認の案を作った後に変わりました（選び直します）")
+        items = [item for item in load_approvals(box) if item not in old]
+        runner.write_export_json(box / APPROVALS_NAME, {"approvals": [*items, entry]})
+        for item in old:
+            if item.get("id") and item.get("id") != entry["id"]:
+                shutil.rmtree(box / BUNDLES_DIR / str(item["id"]), ignore_errors=True)
 
 
 def propose(box: Path, *, machine: str, source: str, files_digest: str, target: str, workdir: Path,
@@ -262,7 +356,10 @@ def propose(box: Path, *, machine: str, source: str, files_digest: str, target: 
         argv = [str(spec.get("command") or ""), *[str(a) for a in spec.get("args") or []]]
         hit = match_rule(policy, argv, target)
         if hit is None:
-            out["problems"].append(f"ステート {state}: 検査 {' '.join(argv)} は policy に当たる規則がありません")
+            bad = [rule_problem(r) for r in policy.get("rules") or []
+                   if isinstance(r, dict) and r.get("argv") == argv and r.get("target") == target and rule_problem(r)]
+            out["problems"].append(f"ステート {state}: " + (bad[0] if bad else
+                                   f"検査 {' '.join(argv)} は policy に当たる規則がありません"))
             continue
         index, rule = hit
         try:
@@ -311,8 +408,22 @@ def effective(box: Path, approval: dict, state: str, spec: dict, target: str, wo
     declared = list(hit[1].get("path_args") or [])
     if declared != approved.get("path_args") or file_digests(argv, workdir, declared) != approved.get("files"):
         raise GateError(f"ステート {state} の検査のスクリプトが承認したときと変わりました")
+    bundle, code = approved.get("bundle"), None
+    if (script_dir(argv, workdir) is not None) != bool(bundle):
+        raise GateError(f"ステート {state} の検査の形が承認したときと違います（再承認が要ります）")
+    if bundle:
+        if script_dir(argv, workdir) != bundle.get("dir") or tree_digest(workdir / bundle["dir"]) != bundle.get("digest"):
+            raise GateError(f"ステート {state} の検査のフォルダ（{bundle.get('dir')}）が承認したときと変わりました")
+        code = bundle_path(box, str(approval.get("id")), state)
+        try:
+            same = tree_digest(code) == bundle["digest"]
+        except GateError:
+            same = False
+        if not same:
+            raise GateError(f"ステート {state} のハブに固定した検査のコードが承認したときと違います（再承認が要ります）")
     return {"argv": [str(exe), *argv[1:]], "timeout_sec": approved["timeout_sec"], "path_args": declared,
             "files": approved.get("files") or {},
+            "bundle": {"path": str(code), "dir": bundle["dir"], "digest": bundle["digest"]} if bundle else None,
             "rule_id": approved["rule_id"], "rule_hash": approved["rule_hash"],
             "policy_version": policy_version(policy), "approval_id": approval.get("id")}
 
@@ -337,12 +448,16 @@ def _copy_workdir(workdir: Path, target: Path) -> None:
             shutil.copy2(source, target / source.relative_to(workdir))
 
 
-def run(condition: dict, workdir: Path) -> dict:
+def run(condition: dict, workdir: Path, *, recheck=None, lock: "Path | None" = None) -> dict:
     """検査を作業フォルダの写しで実行する。{"status": passed|failed|not_run, "exit", "output", …記録の項目}。
 
     書き込みは写しと一時フォルダに閉じる（作業フォルダの中身は変えない）。写せないときは検査未実施。
+    汎用の実行器のスクリプトは、ハブに固定した写しを一時フォルダへ写して、そこから動かす。
+    recheck は写した後、起動の直前に呼ぶ照合（effective と同じ実行条件を返すか GateError）。lock の排他の中で
+    照合して起動し、承認台帳の書き換えと重ならないようにする。
     """
     import tempfile
+    from contextlib import nullcontext
 
     started = time.time()
     record = {key: condition[key] for key in ("rule_id", "rule_hash", "policy_version", "approval_id")}
@@ -352,25 +467,53 @@ def run(condition: dict, workdir: Path) -> dict:
                 "seconds": round(time.time() - started, 1)}
 
     with tempfile.TemporaryDirectory(prefix="goalie-check-") as tmp:
-        sandbox, home = Path(tmp) / "work", Path(tmp) / "home"
+        sandbox, home, code = Path(tmp) / "work", Path(tmp) / "home", Path(tmp) / "code"
         home.mkdir()
+        argv = list(condition["argv"])
         try:
             _copy_workdir(workdir, sandbox)
-            if file_digests(condition["argv"], sandbox, condition.get("path_args") or []) != condition.get("files", {}):
+            if file_digests(argv, sandbox, condition.get("path_args") or []) != condition.get("files", {}):
                 raise GateError("写した検査のスクリプトが承認したものと違います")
+            bundle = condition.get("bundle")
+            if bundle:
+                _copy_tree(Path(bundle["path"]), code)
+                if tree_digest(code) != bundle["digest"]:
+                    raise GateError("写した検査のコードがハブに固定したものと違います")
+                argv[1] = str(code / re.split(r"[\\/]", argv[1])[-1])
         except (OSError, GateError) as error:
             return not_run(f"作業フォルダを写せませんでした（{error}）")
         env = {key: os.environ[key] for key in ENV_KEEP if key in os.environ}
-        env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", HOME=str(home), USERPROFILE=str(home),
+        env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1",
+                   HOME=str(home), USERPROFILE=str(home),
                    TEMP=str(home), TMP=str(home), TMPDIR=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
                    XDG_CACHE_HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
+        if lock is not None:
+            import runner
+
+            guard = runner.result_export_lock(lock, blocking=True)
+        else:
+            guard = nullcontext()
         try:
-            done = subprocess.run(condition["argv"], cwd=str(sandbox), env=env, stdin=subprocess.DEVNULL,
-                                  capture_output=True, timeout=condition["timeout_sec"] or 60)
-        except subprocess.TimeoutExpired:
-            return not_run(f"{condition['timeout_sec']} 秒で打ち切りました")
+            with guard:
+                if recheck is not None:
+                    try:
+                        latest = recheck()
+                    except GateError as error:
+                        return not_run(f"起動の直前の照合で止めました: {error}")
+                    keys = ("argv", "timeout_sec", "path_args", "files", "bundle", "rule_id", "rule_hash", "approval_id")
+                    if any(latest.get(key) != condition.get(key) for key in keys):
+                        return not_run("起動の直前の照合で止めました: 承認か policy の規則が写している間に変わりました")
+                    record["policy_version"] = latest.get("policy_version", record["policy_version"])
+                process = subprocess.Popen(argv, cwd=str(sandbox), env=env, stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as error:
             return not_run(f"検査を起動できません: {error}")
-    output = (done.stdout + done.stderr).decode("utf-8", errors="replace").strip()
-    return {**record, "status": "passed" if done.returncode == 0 else "failed", "exit": done.returncode,
+        try:
+            stdout, stderr = process.communicate(timeout=condition["timeout_sec"] or 60)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            return not_run(f"{condition['timeout_sec']} 秒で打ち切りました")
+    output = (stdout + stderr).decode("utf-8", errors="replace").strip()
+    return {**record, "status": "passed" if process.returncode == 0 else "failed", "exit": process.returncode,
             "output": output[-OUTPUT_LIMIT:], "seconds": round(time.time() - started, 1)}

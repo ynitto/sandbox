@@ -2840,6 +2840,8 @@ def approve_checks(options: Options) -> int:
         for state, check in item["checks"].items():
             print(f"  - {state}: {' '.join(check['argv'])}")
             print(f"    実行ファイル {check['exe']}・規則 {check['rule_id']}・timeout {check['timeout_sec']} 秒")
+            if check.get("bundle"):
+                print(f"    検査のフォルダ {check['bundle']['dir']} の一式をハブに固定し、そこから動かします")
         for problem in item["problems"]:
             print(f"  × {problem}")
         if item["problems"]:
@@ -2856,7 +2858,11 @@ def approve_checks(options: Options) -> int:
             continue
         entry = {**item["proposal"], "approved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         entry.pop("problems", None)
-        check_gate.save_approval(box, entry)
+        try:
+            check_gate.save_approval(box, entry)
+        except (OSError, check_gate.GateError) as error:
+            print(f"  承認を記録できませんでした: {error}")
+            continue
         changed += 1
         print("  承認しました。")
     print(f"\n承認を {changed} 件記録しました（{box / check_gate.APPROVALS_NAME}）。")

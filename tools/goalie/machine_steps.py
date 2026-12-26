@@ -656,7 +656,8 @@ def _run_check(box: Path, data: dict, ticket: str, parsed: dict, found, token: s
         return _stop(box, data, ticket, "machine-check-blocked", str(error))
     machine["check_pending"] = {"ticket": ticket, "state": state, "at": runner._now_iso()}
     runner.save_steps(box, data["job_id"], data)   # 実行の前に、動かすことを残す
-    result = check_gate.run(condition, Path(data["dir"]))
+    result = check_gate.run(condition, Path(data["dir"]), lock=box / check_gate.LOCK_NAME,
+                            recheck=lambda: _check_condition(box, data, state)[1])   # 写した後、起動の直前にもう一度
     record = _record_check(machine, spec, state, ticket, result)
     machine.pop("check_pending", None)
     runner.save_steps(box, data["job_id"], data)   # 結果と扱いをこの報告の目印に固定する（1 回の保存で）
