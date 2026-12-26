@@ -472,6 +472,21 @@ class InboxTests(Base):
         self.assertIsNotNone(runner.claim_next(self.box))
 
 
+    def test_broken_inbox_blocks_proposal_approve_and_export(self):
+        a = self.post("a")
+        self.proposal("p1", identity=a, origin="feed")
+        self.assertEqual(goalie.proposal_sources(self.hub, self.read("p1")), ("public", "ok"))
+        folder = derivatives.inbox_path(self.hub)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "empty.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(goalie.proposal_sources(self.hub, self.read("p1")), ("public", "missing"))
+        code = quiet(goalie.main, ["proposal", "approve", "--dir", str(self.hub), "p1", "--reason", "確認"])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.read("p1")["status"], "pending")
+        (folder / "empty.json").unlink()
+        self.assertEqual(goalie.proposal_sources(self.hub, self.read("p1")), ("public", "ok"))
+
+
 class InventoryTests(Base):
     def test_chunks_resume_without_double_processing_and_requeue_changes(self):
         for n in range(5):

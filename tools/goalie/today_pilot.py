@@ -345,6 +345,10 @@ class Pilot:
         ids = row["source_revisions"]
         actual = self._current() if actual is None else actual
         match = self._matches(ids, actual)
+        if ids:
+            import derivatives
+            if derivatives.inbox_broken(self.hub):
+                match = False   # 壊れた受け口がある間は Today の承認・送信も保留
         record = self._read_evidence() if record is None else record
         proof = record.get("candidates")
         status = proof.get(row["candidate_id"]) if isinstance(proof, dict) else None

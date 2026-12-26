@@ -856,6 +856,17 @@ def _inbox_records(hub: Path) -> tuple[list[dict], list[Path], list[Path]]:
     return records, broken, read
 
 
+def inbox_broken(hub: Path) -> bool:
+    """受け口に読めない・形式不正のイベントがあるか。出典依存の直前照合は共通でこれを見る。
+
+    壊れた受け口がある間、厳格化の検知が取りこぼされているかもしれないので、出典依存の
+    承認・送信・書き出し・claim は保留する。撤回（逆引き・棚卸し）と通常依頼は止めない。"""
+    try:
+        return bool(_inbox_records(Path(hub))[1])
+    except Exception:              # noqa: BLE001 - 確認できないときも保留側に倒す
+        return True
+
+
 def _parse(value) -> dt.datetime | None:
     try:
         moment = dt.datetime.fromisoformat(value)

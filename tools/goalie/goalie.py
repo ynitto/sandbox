@@ -1853,6 +1853,8 @@ def work_source_status(state: dict) -> str:
     if found is None:
         return "missing"
     covered = {key for hashes in versions.values() if isinstance(hashes, dict) for key in hashes}
+    if found and result == "ok" and derivatives.inbox_broken(hub):
+        result = "missing"   # 壊れた受け口がある間は仕事の起動を保留
     uncovered = set(found) - covered
     if uncovered and result == "ok":
         verdict = intake.guard(hub, uncovered, recorded=intake.visibility(origin))
@@ -2035,6 +2037,8 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
             if status != "ok":
                 return status
             covered.update(derivatives.work_ids(work, derivatives._proposal_reader()) or [])
+        if eval_ids and derivatives.inbox_broken(ws):
+            return "missing"   # 壊れた受け口がある間は評価の受け入れを保留
         uncovered = set(eval_ids) - covered
         if uncovered:   # 共通欄だけにあって版を照合できない出典は保留（非共有・削除は先に止まる）
             verdict = intake.guard(ws, uncovered, recorded="public")
@@ -5196,6 +5200,8 @@ def proposal_sources(hub: Path, row: dict, cache: dict | None = None) -> tuple[s
         state = "stale"
     elif state == "ok" and set(known) != ids:
         state = "missing"   # 版の記録が無い出典 ID は保留
+    if state == "ok" and derivatives.inbox_broken(hub):
+        state = "missing"   # 壊れた受け口がある間は出典依存の承認・登録・書き出しを保留
     return ("private" if strict == "private" else recorded), state
 
 
