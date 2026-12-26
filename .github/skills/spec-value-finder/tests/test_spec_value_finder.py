@@ -4,7 +4,12 @@ Excel/Word を実際に生成し、extract → find → fill が一気通貫で�
 Neo4j も外部サーバも不要なため、CI でそのまま実行できる。
 """
 import json
+import sys
 from pathlib import Path
+
+# scripts/ は tests/ の兄弟ディレクトリ。conftest.py に頼らず、このファイルだけで読み込めるようにする
+# （どこから・どの起動のしかたで集めても comparer などが見つかるように）。
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import openpyxl
 import pytest
