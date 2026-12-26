@@ -3044,6 +3044,8 @@ def approve_checks(options: Options) -> int:
         for state, check in item["checks"].items():
             print(f"  - {state}: {' '.join(check['argv'])}")
             print(f"    実行ファイル {check['exe']}・規則 {check['rule_id']}・timeout {check['timeout_sec']} 秒")
+            if check.get("executor") == check_gate.DEDICATED:
+                print("    policy で検査専用の実行ファイルと宣言されています（中身は確かめず、実行ファイルの版を固定します）")
             if check.get("bundle"):
                 print(f"    検査のフォルダ {check['bundle']['dir']} の一式をハブに固定し、そこから動かします")
         for problem in item["problems"]:

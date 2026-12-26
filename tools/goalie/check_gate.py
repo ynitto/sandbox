@@ -6,7 +6,7 @@
 - 実効権限 = 人が承認した範囲 ∩ 最新の policy。承認には、定義と参照ファイルの版、検査の実体（実行ファイル・
   作業フォルダの中のスクリプト）の版、argv、作業先、timeout、policy の規則のハッシュを固定する。
 - policy の規則のハッシュは実効的な実行条件だけ（規則 ID・argv・振り先・timeout・読み取り専用の明示・
-  規則の順番・goalie の共通の制約の版）。説明文と JSON のキー順は含めない。argv の順番は並べ替えない。
+  path_args・executor の宣言・規則の順番・goalie の共通の制約の版）。説明文と JSON のキー順は含めない。argv の順番は並べ替えない。
   ハッシュが承認時と同じ規則だけ承認を保つ。違えば確認待ち（再承認）。
 - deny（policy の禁止）は承認のハッシュとは別に、実行の直前に毎回評価する。
 - 検査は読み取り専用と明示した規則だけ。実行の直前にも実行ファイルとスクリプトの実体とハッシュを照合する。
@@ -19,8 +19,14 @@
 - 作業先はデータだけ（2026-12-27 くもじろう・もふお）: 汎用の実行器（python など）の検査は、スクリプトを
   作業先の専用のフォルダ（直下は不可）に置き、承認のときにそのフォルダ一式をハブ（受け箱の check-bundles/）へ
   写して版を固定する。実行はハブの写しから（作業先の helper などは読まない）。作業先の同じフォルダが承認時と
-  違っても止める。作業先のコードを動かす汎用の実行器（make・npm・pytest など）と、スクリプトの前の
+  違っても止める。作業先のコードを動かす実行器（make・npm・pytest など）と、スクリプトの前の
   オプション（-m・-c など）は規則・承認として受けない（確認待ち）。
+- 実行器は名前の綴りでなく系統で分ける（2026-12-27 くもじろう・もふお）: 呼んだ名前と実体（PATH で探して
+  リンクを辿った先）の両方を、版の付いた名前（python3.12・node20・php8.2・pip3 など）も含めて系統にそろえて
+  分類する。どちらかが作業先のコードを動かす実行器なら受けない。どちらかが汎用の実行器なら汎用として扱う
+  （mycheck → python3.12 のような別名も汎用）。どちらでもない実行器は、規則に `"executor": "dedicated"`（検査
+  専用の実行ファイル）の宣言があるときだけ受ける。専用でも argv の 2 番目がコードのファイル（.py・.js など）なら、
+  汎用の実行器と同じく専用のフォルダ一式をハブに固定する。deny の先頭は名前・系統・実体のどれかが同じなら当たる。
 - 実行の直前の照合は写しの後にもう一度: 作業フォルダとハブの写しを一時フォルダへ写したあと、承認台帳と同じ
   排他の中で最新の承認・policy・deny・実行ファイル・固定した写しを照合し直し、違えば検査未実施にする。
 
@@ -43,8 +49,10 @@ POLICY_NAME = "check-policy.json"
 APPROVALS_NAME = "check-approvals.json"
 SCHEMA = 1
 # goalie の共通の制約の版。中身を変えたら上げる（規則のハッシュに入るので、既存の承認は確認待ちに戻る）。
-CONSTRAINTS = ("v3: no-shell, env=minimal, stdin=none, declared-path-args-inside-workdir, no-links, "
-               "output<=6000, run-in-workdir-copy, interpreter-script-from-hub-bundle, recheck-after-copy")
+CONSTRAINTS = ("v4: no-shell, env=minimal, stdin=none, declared-path-args-inside-workdir, no-links, "
+               "output<=6000, run-in-workdir-copy, interpreter-script-from-hub-bundle, recheck-after-copy, "
+               "executor-family-by-name-and-resolved-entity, unknown-executor-needs-dedicated-declaration, "
+               "dedicated-code-arg-from-hub-bundle")
 BUNDLES_DIR = "check-bundles"
 LOCK_NAME = "check-gate.lock"
 BUNDLE_MAX_FILES = 2000
@@ -54,13 +62,27 @@ COPY_MAX_FILES = 20000
 COPY_MAX_BYTES = 500 * 1024 * 1024
 OUTPUT_LIMIT = 6000
 MAX_TIMEOUT_SEC = 1800
-# 名前だけで許すと何でも実行できる汎用の実行器。規則の argv がこれだけなら規則として受けない。
-GENERIC = {"python", "python3", "py", "pythonw", "node", "deno", "bun", "bash", "sh", "zsh", "dash", "fish",
-           "cmd", "powershell", "pwsh", "ruby", "perl", "php", "java", "dotnet", "env", "npx", "uv", "uvx"}
+# 実行器の系統（版の付いた名前・別名は _family でそろえてから引く）。
+# 汎用の実行器（インタプリタ・起動器）: 名前だけで許すと何でも実行できる。スクリプトは専用のフォルダごとハブに固定する。
+GENERIC = {"python", "pypy", "node", "deno", "bun", "bash", "sh", "zsh", "dash", "ksh", "csh", "tcsh", "fish",
+           "busybox", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "osascript", "ruby", "perl", "php",
+           "lua", "luajit", "tclsh", "wish", "rscript", "julia", "java", "groovy", "kotlin", "scala", "dotnet",
+           "awk", "gawk", "mawk", "nawk", "env", "npx", "uv", "uvx", "pipx", "nice", "nohup", "timeout", "xargs",
+           "sudo", "doas", "runas", "stdbuf", "setsid", "taskset", "ionice", "chrt", "time", "watch"}
 # 作業先のコード（Makefile・package.json・テストなど）を動かす実行器。依存一式を固定できないので受けない。
-RUNNERS = {"make", "nmake", "gmake", "npm", "yarn", "pnpm", "pytest", "py.test", "tox", "nox", "cargo", "go",
-           "gradle", "gradlew", "mvn", "mvnw", "rake", "bundle", "just", "task", "invoke", "poetry", "pipenv",
-           "hatch", "msbuild", "ant", "ctest", "cmake", "ninja", "meson", "pip", "pip3"}
+RUNNERS = {"make", "npm", "yarn", "pnpm", "corepack", "pytest", "tox", "nox", "cargo", "go", "gradle", "mvn", "rake",
+           "bundle", "just", "task", "invoke", "poetry", "pipenv", "pdm", "rye", "hatch", "msbuild", "ant", "ctest",
+           "cmake", "ninja", "meson", "scons", "bazel", "sbt", "mix", "composer", "phpunit", "jest", "vitest",
+           "mocha", "rspec", "pip", "conda"}
+# 系統へそろえる別名（版の数字を落とした後にも引く）。
+FAMILY_ALIASES = {"py": "python", "pythonw": "python", "nodejs": "node", "py.test": "pytest", "gmake": "make",
+                  "nmake": "make", "bmake": "make", "gradlew": "gradle", "mvnw": "mvn", "bundler": "bundle",
+                  "bazelisk": "bazel", "powershell_ise": "powershell", "mamba": "conda", "micromamba": "conda"}
+# 検査専用の実行ファイルでも、argv の 2 番目がこれらのファイルならコードとして専用のフォルダごとハブに固定する。
+CODE_SUFFIXES = (".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".sh", ".ps1", ".psm1", ".bat",
+                 ".cmd", ".lua", ".r", ".jl", ".jar", ".vbs", ".groovy", ".kt", ".kts", ".scala", ".awk", ".tcl",
+                 ".exe", ".com", ".dll")
+DEDICATED = "dedicated"
 ENV_KEEP = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "HOME", "USERPROFILE",
             "LANG", "LC_ALL")
 
@@ -106,7 +128,8 @@ def rule_problem(rule) -> str:
     argv = rule.get("argv")
     if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a and "\x00" not in a for a in argv)):
         return f"規則 {rule.get('id')} の argv は空でない文字列の配列にします"
-    if len(argv) == 1 and _exe_name(argv[0]) in GENERIC:
+    kind = classify(argv[0])   # 規則は呼んだ名前で分ける（実体はこの PC で探すので fingerprint・effective で）
+    if len(argv) == 1 and kind == "generic":
         return f"規則 {rule['id']} は汎用の実行器 {argv[0]} を名前だけで許しています"
     if rule.get("read_only") is not True:
         return f"規則 {rule['id']} に read_only: true（読み取り専用の明示）がありません"
@@ -119,11 +142,20 @@ def rule_problem(rule) -> str:
     if not (isinstance(paths, list) and all(type(i) is int and 1 <= i < len(argv) for i in paths)
             and len(set(paths)) == len(paths)):
         return f"規則 {rule['id']} の path_args は argv の位置（1 以上の整数）の配列にします"
-    if _exe_name(argv[0]) in RUNNERS:
+    executor = rule.get("executor")
+    if executor is not None and executor != DEDICATED:
+        return f"規則 {rule['id']} の executor に書けるのは \"{DEDICATED}\"（検査専用の実行ファイルの宣言）だけです"
+    if kind == "runner":
         return f"規則 {rule['id']} の {argv[0]} は作業先のコードを動かす実行器なので受けません（依存一式を固定できません）"
-    if _exe_name(argv[0]) in GENERIC and (argv[1].startswith("-") or 1 not in (rule.get("path_args") or [])):
+    if kind == "generic" and executor == DEDICATED:
+        return (f"規則 {rule['id']} の {argv[0]} は汎用の実行器なので、検査専用の実行ファイル（executor: \"{DEDICATED}\"）"
+                "とは宣言できません")
+    if kind == "generic" and (argv[1].startswith("-") or 1 not in paths):
         return (f"規則 {rule['id']} の汎用の実行器 {argv[0]} は、argv の 2 番目をスクリプト（path_args に 1）に"
                 "します（スクリプトの前のオプションは受けません）")
+    if not kind and executor != DEDICATED:
+        return (f"規則 {rule['id']} の実行ファイル {argv[0]} は、汎用の実行器か検査専用かを名前で決められません。"
+                f"検査専用の実行ファイルなら規則に \"executor\": \"{DEDICATED}\" を書きます")
     return ""
 
 
@@ -132,12 +164,69 @@ def _exe_name(command: str) -> str:
     return re.sub(r"\.(exe|cmd|bat|com)$", "", name)
 
 
+def _family(command: str) -> str:
+    """実行器の系統（python3.12・pythonw・py → python、node20 → node、pip3 → pip など）。知らない名前なら空。"""
+    name = _exe_name(command)
+    for candidate in (name, re.sub(r"(?<=[a-z])[-_]?v?\d+(?:[._-]\d+)*[a-z]?(?:[-_].*)?$", "", name)):
+        candidate = FAMILY_ALIASES.get(candidate, candidate)
+        if candidate in GENERIC or candidate in RUNNERS:
+            return candidate
+    return ""
+
+
+def _kind_of(family: str) -> str:
+    return "runner" if family in RUNNERS else "generic" if family in GENERIC else ""
+
+
+def classify(command: str, real: "Path | None" = None) -> str:
+    """呼んだ名前と実体の系統で分ける（runner・generic・空 = 不明）。どちらかが当たれば厳しい方を取る。"""
+    kinds = {_kind_of(_family(command)), *([_kind_of(_family(real.name))] if real is not None else [])}
+    return "runner" if "runner" in kinds else "generic" if "generic" in kinds else ""
+
+
+def _real(command: str) -> "Path | None":
+    """実行ファイルの実体（deny の照合用。探せなければ None で、名前と系統だけで比べる）。"""
+    try:
+        found = shutil.which(command)
+        return Path(found).resolve() if found else None
+    except (OSError, ValueError):
+        return None
+
+
+def _same_exe(left: str, right: str) -> bool:
+    """deny の先頭の照合: 名前・系統（呼んだ名前か実体の名前）・実体のどれかが同じなら同じ実行器とみなす。"""
+    if _exe_name(left) == _exe_name(right):
+        return True
+    reals = (_real(left), _real(right))
+    families = [{f for f in (_family(command), _family(real.name) if real else "") if f}
+                for command, real in zip((left, right), reals)]
+    return bool(families[0] & families[1]) or (reals[0] is not None and reals[0] == reals[1])
+
+
+def executor_kind(command: str, declared: "str | None") -> "tuple[str, Path]":
+    """（"generic" か "dedicated", 実体）。作業先のコードを動かす実行器と、宣言の無い不明な実行器は GateError。
+
+    規則は呼んだ名前で分けるので、ここで実体も入れて分け直す（専用に見える別名で汎用・作業先の実行器を呼ぶのを止める）。
+    """
+    exe = resolve_exe(command)
+    kind = classify(command, exe)
+    if kind == "runner":
+        raise GateError(f"検査の実行ファイル {command}（実体 {exe.name}）は作業先のコードを動かす実行器なので受けません")
+    if kind == "generic":
+        return "generic", exe
+    if declared != DEDICATED:
+        raise GateError(f"検査の実行ファイル {command} は、汎用の実行器か検査専用かを決められません"
+                        f"（検査専用なら規則に \"executor\": \"{DEDICATED}\" を書きます）")
+    return DEDICATED, exe
+
+
 def rule_hash(policy: dict, index: int) -> str:
-    """規則の実効的な実行条件のハッシュ（説明文・キー順は含めない。argv と規則の順番は含める）。"""
+    """規則の実効的な実行条件のハッシュ（説明文・キー順は含めない。argv・規則の順番・executor の宣言は含める）。"""
     rule = policy["rules"][index]
     material = {"schema": policy.get("schema", SCHEMA), "constraints": CONSTRAINTS, "position": index,
                 "id": rule["id"], "argv": list(rule["argv"]), "target": rule["target"],
-                "timeout_sec": rule["timeout_sec"], "read_only": True, "path_args": list(rule.get("path_args") or [])}
+                "timeout_sec": rule["timeout_sec"], "read_only": True, "path_args": list(rule.get("path_args") or []),
+                "executor": rule.get("executor")}
     return _sha(_canonical(material))
 
 
@@ -163,11 +252,9 @@ def match_rule(policy: dict, argv: list, target: str) -> "tuple[int, dict] | Non
 
 
 def denied(policy: dict, argv: list) -> "list | None":
-    """deny の中で argv の先頭に当たるもの（実行ファイルは名前で比べる）。"""
-    names = [_exe_name(argv[0]), *argv[1:]]
+    """deny の中で argv の先頭に当たるもの（実行ファイルは名前・系統・実体のどれかが同じなら当たる。残りは完全一致）。"""
     for prefix in policy.get("deny") or []:
-        want = [_exe_name(prefix[0]), *prefix[1:]]
-        if names[:len(want)] == want:
+        if len(prefix) <= len(argv) and list(argv[1:len(prefix)]) == list(prefix[1:]) and _same_exe(argv[0], prefix[0]):
             return prefix
     return None
 
@@ -237,24 +324,34 @@ def file_digests(argv: list, workdir: Path, declared: "list[int] | None" = None)
     return digests
 
 
-def fingerprint(spec: dict, workdir: Path, declared: list) -> dict:
-    """承認に固定する検査の実体（argv・実行ファイルの実体とハッシュ・スクリプトのハッシュ・作業先・timeout）。"""
+def fingerprint(spec: dict, workdir: Path, declared: list, executor: "str | None" = None) -> dict:
+    """承認に固定する検査の実体（argv・実行ファイルの実体とハッシュと分類・スクリプトのハッシュ・作業先・timeout）。"""
     argv = [spec["command"], *[str(a) for a in spec.get("args") or []]]
-    exe = resolve_exe(argv[0])
-    out = {"argv": argv, "exe": str(exe), "exe_sha256": _sha(exe.read_bytes()), "path_args": list(declared),
-           "files": file_digests(argv, workdir, declared), "workdir": str(workdir),
+    kind, exe = executor_kind(argv[0], executor)
+    if kind == "generic" and 1 not in declared:
+        raise GateError(f"検査の実行ファイル {argv[0]}（実体 {exe.name}）は汎用の実行器なので、argv の 2 番目を"
+                        "スクリプト（path_args に 1）にします")
+    out = {"argv": argv, "exe": str(exe), "exe_sha256": _sha(exe.read_bytes()), "executor": kind,
+           "path_args": list(declared), "files": file_digests(argv, workdir, declared), "workdir": str(workdir),
            "timeout_sec": int(spec.get("timeout_sec") or 0)}
-    folder = script_dir(argv, workdir)
+    folder = script_dir(argv, workdir, kind, declared)
     if folder is not None:
         out["bundle"] = {"dir": folder, "digest": tree_digest(workdir / folder)}
     return out
 
 
-def script_dir(argv: list, workdir: Path) -> "str | None":
-    """汎用の実行器なら、スクリプトの入ったフォルダ（作業先からの相対パス）。それ以外は None。"""
-    if _exe_name(argv[0]) not in GENERIC:
+def script_dir(argv: list, workdir: Path, kind: str, declared: "list[int]") -> "str | None":
+    """ハブに固定するスクリプトのフォルダ（作業先からの相対パス）。固定しないなら None。
+
+    汎用の実行器は常に固定する。検査専用の実行ファイルでも、argv の 2 番目（path_args に 1）がコードのファイル
+    （.py・.js など）なら同じく固定する（データの引数なら固定しない）。
+    """
+    if kind == DEDICATED:
+        if len(argv) < 2 or 1 not in declared or not argv[1].lower().endswith(CODE_SUFFIXES):
+            return None
+    elif kind != "generic":
         return None
-    if len(argv) < 2 or argv[1].startswith("-"):
+    elif len(argv) < 2 or argv[1].startswith("-"):
         raise GateError(f"汎用の実行器 {argv[0]} の検査は、2 番目にスクリプトを書きます（オプションは受けません）")
     parts = [p for p in re.split(r"[\\/]", argv[1]) if p not in ("", ".")]
     if len(parts) < 2:
@@ -363,7 +460,7 @@ def propose(box: Path, *, machine: str, source: str, files_digest: str, target: 
             continue
         index, rule = hit
         try:
-            fp = fingerprint(spec, workdir, list(rule.get("path_args") or []))
+            fp = fingerprint(spec, workdir, list(rule.get("path_args") or []), rule.get("executor"))
         except GateError as error:
             out["problems"].append(f"ステート {state}: {error}")
             continue
@@ -402,17 +499,18 @@ def effective(box: Path, approval: dict, state: str, spec: dict, target: str, wo
     hit = match_rule(policy, argv, target)
     if hit is None or hit[1]["id"] != approved.get("rule_id") or rule_hash(policy, hit[0]) != approved.get("rule_hash"):
         raise GateError(f"ステート {state} の検査の policy の規則が承認したときと変わりました（再承認が要ります）")
-    exe = resolve_exe(argv[0])
+    kind, exe = executor_kind(argv[0], hit[1].get("executor"))
     if str(exe) != approved.get("exe") or _sha(exe.read_bytes()) != approved.get("exe_sha256"):
         raise GateError(f"ステート {state} の検査の実行ファイルが承認したときと変わりました")
     declared = list(hit[1].get("path_args") or [])
     if declared != approved.get("path_args") or file_digests(argv, workdir, declared) != approved.get("files"):
         raise GateError(f"ステート {state} の検査のスクリプトが承認したときと変わりました")
     bundle, code = approved.get("bundle"), None
-    if (script_dir(argv, workdir) is not None) != bool(bundle):
+    folder = script_dir(argv, workdir, kind, declared)
+    if kind != approved.get("executor") or (folder is not None) != bool(bundle):
         raise GateError(f"ステート {state} の検査の形が承認したときと違います（再承認が要ります）")
     if bundle:
-        if script_dir(argv, workdir) != bundle.get("dir") or tree_digest(workdir / bundle["dir"]) != bundle.get("digest"):
+        if folder != bundle.get("dir") or tree_digest(workdir / bundle["dir"]) != bundle.get("digest"):
             raise GateError(f"ステート {state} の検査のフォルダ（{bundle.get('dir')}）が承認したときと変わりました")
         code = bundle_path(box, str(approval.get("id")), state)
         try:
