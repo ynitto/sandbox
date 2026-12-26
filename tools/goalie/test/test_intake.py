@@ -47,6 +47,17 @@ class IntakeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "重ねられません"):
             intake.read_roots(self.hub)
 
+    def test_private_ids_include_rejected_duplicate_but_not_missing_post(self):
+        post_file(self.public, "same.md", id="same")
+        missing = post_file(self.public, "missing.md", id="missing")
+        self.assertEqual(len(self.load()[0]), 2)
+        missing.unlink()
+        post_file(self.public, "teams/chat/person/same.md", id="same",
+                  scope="general", channel="teams/chat/person")
+        items, _, private_ids = intake.load_with_private_ids(self.hub)
+        self.assertEqual(items, [])
+        self.assertEqual(private_ids, {"teams:general:same"})
+
     def test_misplaced_private_duplicate(self):
         stamp = "2026-12-19T09:00:00Z"
         post_file(self.public, "a.md", id="x", observed_at=stamp)

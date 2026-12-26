@@ -968,6 +968,15 @@ def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members
 
 # ---------------------------------------------------------------- 1 回の巡回
 
+def learning_scope(source: str, channel: str, visibility: str) -> str:
+    """学習を集計する範囲。取得元ごと、Teams はチャネル・DM・その他の非共有を分ける（knowledge_digest も使う）。"""
+    if source.casefold() != "teams":
+        return source
+    if visibility != "private":
+        return "teams:channel"
+    return "teams:dm" if intake.private_chat(source, channel) else "teams:private"
+
+
 def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime | None = None) -> None:
     """出来事ノートを作り・更新し、人の選択を取り込み、下書きの結果を提案キューに入れる。目標ロックの中で呼ぶ。"""
     options = settings(config)
@@ -1130,11 +1139,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         rule["incomplete"] = not complete
         source = rows[0].get("source", "")
         feats = fl.features(source=source, channel=channel, authors=authors, me=me, kws=rule["kws"], group=group)
-        scope = source
-        if source.casefold() == "teams":
-            scope = "teams:channel"
-            if event["visibility"] == "private":
-                scope = "teams:dm" if intake.private_chat(source, channel) else "teams:private"
+        scope = learning_scope(source, channel, event["visibility"])
         if scope not in aggregates:
             aggregates[scope] = learning.aggregate(history, "triage", now, scope=scope)
             # 減衰で毎分変わる重みではなく、集計に使う学習記録の版を識別する。

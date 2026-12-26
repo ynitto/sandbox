@@ -303,8 +303,11 @@ def redirect_stock_home(base):
         pass
 
 
-def install(hub, vault):
+def install(hub, vault, wiki_dir=None):
+    """wiki_dir はスキルと同じ Wiki の vault 内フォルダ（ナレッジのまとめ knowledge_digest の書き先）。"""
     config = {**read(layout.at(hub, CONFIG)), "vault": str(vault.resolve())}
+    if wiki_dir:
+        config["wiki_dir"] = wiki_dir
     base = root(config)
     for name in FILES:
         path = base / name
