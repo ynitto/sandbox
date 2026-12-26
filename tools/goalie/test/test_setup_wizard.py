@@ -1209,6 +1209,7 @@ class SetupWizardTests(unittest.TestCase):
             hub, self.sync, self.root / "artifacts", intake_public=[public], intake_private=[private],
             names=["山田 太郎", "@yamada"]))
         self.assertEqual(config["intake"], {
+            "sources": {"teams": "public", "mail": "public"},
             "public": [public.as_posix()], "private": [private.as_posix()], "me": ["山田 太郎", "@yamada"]})
         self.assertEqual(set(config["schedule"]), {"intake", "harvest", "feed_triage"})   # 旧の片付けの段は無い
         self.assertEqual(config["schedule"]["intake"], {"every_min": 5})
@@ -1224,6 +1225,18 @@ class SetupWizardTests(unittest.TestCase):
         for invalid in ("${HOME}", "a\nb"):
             with self.subTest(name=invalid), self.assertRaises(ValueError):
                 setup_wizard.split_names(invalid)
+
+    def test_intake_preserves_manual_sources_and_private_copilot(self):
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for sources in ({}, {"teams": "private"}):
+            with self.subTest(sources=sources):
+                kept = {"sources": sources, "allow_private_copilot": True}
+                path.write_text(json.dumps({"intake": kept}), encoding="utf-8")
+                config = json.loads(setup_wizard.render_goalie_config(
+                    self.hub, self.sync, self.root, intake_public=[self.root / "aggregated"]))
+                self.assertEqual(config["intake"]["sources"], sources)
+                self.assertIs(config["intake"]["allow_private_copilot"], True)
 
     def test_intake_marking_is_opt_in(self):
         policy = self.make_workspace_hub()
@@ -1257,6 +1270,7 @@ class SetupWizardTests(unittest.TestCase):
         goalie = self.root / "tools/goalie"
         config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["intake"], {
+            "sources": {"teams": "public", "mail": "public"},
             "public": [public.as_posix()], "private": [private.as_posix()], "me": ["山田 太郎", "@yamada"]})
         for name in ("stages.py", "intake.py", "intake_mark.py"):
             self.assertTrue((goalie / name).is_file(), name)
