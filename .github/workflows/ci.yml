@@ -32,6 +32,9 @@ name: CI
 #   5. table-spec-extractor … スキル同梱のテストも pytest 形式なので、上と同じ理由で
 #                独立したジョブにする。依存は requirements.txt（openpyxl・neo4j のドライバ）。
 #                Neo4j のサーバーは立てない（検索のテストはドライバを差し替えて回す）。
+#   6. skills-pytest … スキル同梱の pytest 形式のテスト（statemachine-use）。上と同じ理由で
+#                unittest の matrix とは分ける。依存は PyYAML だけ。スイートごとに pytest を
+#                別に起こす（スキルどうしで scripts/ のモジュール名がぶつかるため）。
 #
 # 各ジョブは独立に落ちてよい（fail-fast: false）——1 パッケージの失敗で他の結果が
 # 見えなくなると、直す順番を決める材料が減る。
@@ -150,7 +153,7 @@ jobs:
           # 区間分けと集計も同じ理由でここに入る（ollama を呼ぶ部分は CI では走らない）。
           - package: eval
             suites: tools/agent-tools/eval
-          # スキル同梱の unittest（wiki-use・ltm-use・obsidian-use・moltbook-use・doc-drift-detector・persona-use）。
+          # スキル同梱の unittest（wiki-use・ltm-use・obsidian-use・moltbook-use・doc-drift-detector・persona-use・skill-creator）。
           # Vault や記憶の置き場は一時フォルダに作る（外部サービスは呼ばない）。
           - package: skills-unittest
             suites: >-
@@ -160,6 +163,7 @@ jobs:
               .github/skills/moltbook-use/tests
               .github/skills/doc-drift-detector/tests
               .github/skills/persona-use/tests
+              .github/skills/skill-creator/tests
           # change-watch のエージェントのうち、上で個別に回していないもの（失敗したパイプラインの診断・通知・
           # マージ後の下書き・判断待ちの滞留・チケットのスモークテスト）。GitLab などは差し替えて回す。
           - package: change-watch-agents
@@ -513,6 +517,25 @@ jobs:
         run: python -m pip install --upgrade pip pytest -r .github/skills/table-spec-extractor/scripts/requirements.txt
       - name: pytest
         run: python -m pytest .github/skills/table-spec-extractor/tests -q
+
+  skills-pytest:
+    name: python (skills-pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: 依存（このスイートは pytest 形式。定義の読み込みに PyYAML）
+        run: python -m pip install --upgrade pip pytest pyyaml
+      - name: pytest
+        run: |
+          for suite in .github/skills/statemachine-use/tests; do
+            echo "::group::$suite"
+            python -m pytest "$suite" -q
+            echo "::endgroup::"
+          done
 
   docs:
     name: docs (R10 / スキル参照・品質検査)
