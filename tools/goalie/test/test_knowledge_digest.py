@@ -383,6 +383,29 @@ class DigestTests(unittest.TestCase):
         self.assertFalse(note.exists())
         self.assertEqual([p.read_text() for p in (self.ws / kd.BACKUP).glob("*.bak")], [handwritten])
 
+    def test_outside_handwriting_survives_update_then_last_source_removal(self):
+        # 区切りの外の手書きは更新のたびに記録へ取り込まれる。最後の出典を外すときも原本を確保してから消す。
+        self.configure(min_units=1)
+        moved = self.post("only", "デプロイの件", title="デプロイ", day=1)
+        self.run_digest()
+        note = self.wiki / "digest/デプロイ.md"
+        note.write_text(note.read_text() + "\n## 手書き\n残したいメモ\n")
+        self.post("reply", "了解しました", title="続報", thread="only", day=2)
+        self.assertEqual(self.run_digest()["posts"], 1)
+        self.assertIn("残したいメモ", note.read_text())
+        self.assertEqual(self.ledger()["topics"]["public|teams:general|kw:デプロイ"]["note_hash"],
+                         kd._sha(note.read_text()))      # 手書きごと記録に取り込まれている
+        before = note.read_text()
+        moved.unlink()
+        self.post("only", "デプロイの件", title="デプロイ", place="private", day=1)
+        self.post("reply", "了解しました", title="続報", thread="only", day=2, place="private")
+        (self.shared / "teams/reply.md").unlink()
+        with patch("knowledge_digest.prepare_private", return_value="除外を確認できません"):
+            result = self.run_digest()
+        self.assertEqual(result["removed"], 2)
+        self.assertFalse(note.exists())
+        self.assertEqual([p.read_text() for p in (self.ws / kd.BACKUP).glob("*.bak")], [before])
+
     # ------------------------------------------------------------ 生成節の中の手書き
 
     def test_updates_without_handwriting_keep_going(self):
@@ -429,6 +452,53 @@ class DigestTests(unittest.TestCase):
         text = path.read_text()
         self.assertIn("`a3`", text)
         self.assertIn("生成節の中の手書き", text)
+
+    def written_but_ledger_lost(self):
+        """続報をノートに書けたが、台帳を残す前に止まった状態を作る（台帳だけ前の回に戻す）。"""
+        self.post("a1", "デプロイの件", day=1)
+        self.post("a2", "デプロイの件", day=2)
+        self.run_digest()
+        path = self.wiki / "digest/デプロイ.md"
+        path.write_text(path.read_text() + "\n外の手書き\n")
+        self.run_digest()                      # 区切りの外の手書きを記録に取り込む
+        stale = (self.ws / kd.LEDGER).read_bytes()
+        self.post("a3", "デプロイを再開しました", day=3)
+        self.assertEqual(self.run_digest()["posts"], 1)
+        (self.ws / kd.LEDGER).write_bytes(stale)
+        return path
+
+    def test_note_written_before_ledger_save_resumes(self):
+        path = self.written_but_ledger_lost()
+        written = path.read_text()
+        result = self.run_digest()
+        self.assertEqual((result["posts"], result["held"]), (1, []))
+        self.assertNotIn("退避", kd.describe(result))
+        self.assertEqual(path.read_text(), written)
+        self.assertIn("外の手書き", written)
+        row = self.ledger()["topics"]["public|teams:general|kw:デプロイ"]
+        self.assertEqual(row["note_hash"], kd._sha(written))
+        self.assertIn("public|teams:general:a3", self.ledger()["posts"])
+        # 以後も通常どおり進む
+        self.post("a4", "デプロイの続報", day=4)
+        self.assertEqual(self.run_digest()["held"], [])
+        self.assertIn("`a4`", path.read_text())
+
+    def test_unchanged_note_is_rechecked_before_ledger_advances(self):
+        # 書かずに記録だけ進める場合も、確認の後にファイルが変わっていたら台帳を進めない。
+        path = self.written_but_ledger_lost()
+        stale = self.ledger()
+        original = kd.render_note
+
+        def edit_while_rendering(*args, **kwargs):
+            out = original(*args, **kwargs)
+            path.write_text(path.read_text().replace(kd.END, "直前の手書き\n" + kd.END))
+            return out
+        with patch.object(kd, "render_note", side_effect=edit_while_rendering):
+            result = self.run_digest()
+        self.assertEqual(result["held"], ["digest/デプロイ.md"])
+        self.assertIn("直前の手書き", path.read_text())
+        self.assertEqual(self.ledger()["topics"], stale["topics"])
+        self.assertNotIn("public|teams:general:a3", self.ledger()["posts"])
 
     def test_file_changed_after_check_is_not_overwritten(self):
         self.post("a1", "デプロイの件", day=1)
@@ -552,6 +622,91 @@ class DigestTests(unittest.TestCase):
         self.assertEqual([p.name for p in (self.wiki / "digest").glob("*.md")], ["ゼファー.md"])
         self.assertIn("直前の手書き", old.read_text())
         self.assertIn("public|teams:general:parent", self.ledger()["posts"])
+
+    def relabel_setup(self):
+        self.configure(min_units=1)
+        parent = self.post("parent", "ゼファー ゼファー", title="ゼファー")
+        self.post("reply", "デプロイの件", title="続報", thread="parent", day=2)
+        self.run_digest()
+        old = self.wiki / "digest/ゼファー.md"
+        old.write_text(old.read_text() + "\n区切りの外のメモ\n")
+        parent.unlink()
+        self.post("parent", "ゼファー ゼファー", title="ゼファー", place="private")
+        return old
+
+    def assert_relabeled_once(self):
+        notes = sorted(p.name for p in (self.wiki / "digest").glob("*.md"))
+        self.assertEqual(notes, ["デプロイ.md"])
+        self.assertEqual(self.ledger()["topics"]["public|teams:general|kw:ゼファー"]["file"], "digest/デプロイ.md")
+        self.assertNotIn("public|teams:general:parent", self.ledger()["posts"])
+        self.assertNotIn("ゼファー", self.shared_text())
+        self.assertIn("区切りの外のメモ", self.note("デプロイ"))
+
+    def test_relabel_resumes_after_stop_before_ledger_save(self):
+        # 新しい名前で書き、元のノートを消した後、台帳を残す前に止まった。次の回は自分の書き込みとして引き継ぐ。
+        old = self.relabel_setup()
+        stale = (self.ws / kd.LEDGER).read_bytes()
+        self.assertEqual(self.run_digest()["removed"], 1)
+        self.assertFalse(old.exists())
+        (self.ws / kd.LEDGER).write_bytes(stale)
+        self.assertEqual(self.ledger()["topics"]["public|teams:general|kw:ゼファー"]["file"], "digest/ゼファー.md")
+        result = self.run_digest()
+        self.assertEqual((result["removed"], result["held"]), (1, []))
+        self.assertNotIn("ゼファー", kd.describe(result))
+        self.assert_relabeled_once()
+        # 続報は新しいノートに続けて束ねる
+        self.post("reply2", "了解しました", title="続報二", thread="parent", day=3)
+        self.run_digest()
+        self.assertIn("`reply2`", self.note("デプロイ"))
+
+    def test_relabel_retries_old_removal_on_same_target(self):
+        # 元のノートを消せなかったら、次の回は別名を増やさず同じ移動先を使い、消すのをやり直す。
+        old = self.relabel_setup()
+        original = Path.unlink
+
+        def refuse_old(path, *args, **kwargs):
+            if path == old:
+                raise PermissionError(13, "Permission denied", str(path))
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "unlink", refuse_old):
+            result = self.run_digest()
+        self.assertEqual(result["removed"], 0)
+        self.assertNotIn("ゼファー", kd.describe(result))
+        self.assertTrue(old.exists())
+        result = self.run_digest()
+        self.assertEqual(result["removed"], 1)
+        self.assertNotIn("ゼファー", kd.describe(result))
+        self.assertFalse(old.exists())
+        self.assert_relabeled_once()
+
+    def test_relabel_does_not_adopt_other_notes(self):
+        # 改名先にあるのが前の回の自分の書き込みでなければ、引き継がずに別の名前で書く。
+        old = self.relabel_setup()
+        (self.wiki / "digest/デプロイ.md").write_text("# 人が書いたページ\n")
+        self.assertEqual(self.run_digest()["removed"], 1)
+        self.assertEqual((self.wiki / "digest/デプロイ.md").read_text(), "# 人が書いたページ\n")
+        self.assertFalse(old.exists())
+        self.assertEqual(len(list((self.wiki / "digest").glob("*.md"))), 2)
+        self.assertNotIn("ゼファー", self.shared_text())
+
+    def test_dropping_hold_does_not_name_removed_source(self):
+        # 最後の公開出典を外す処理を保留しても、外した出典の語を含む元の名前を結果に出さない。
+        self.configure(min_units=1)
+        only = self.post("only", "ゼファー ゼファー", title="ゼファー")
+        self.run_digest()
+        note = self.wiki / "digest/ゼファー.md"
+        self.assertTrue(note.is_file())
+        only.unlink()
+        self.post("only", "ゼファー ゼファー", title="ゼファー", place="private")
+        (self.ws / kd.BACKUP).parent.mkdir(parents=True, exist_ok=True)
+        (self.ws / kd.BACKUP).write_text("ファイルなので退避先にできない")
+        with patch("knowledge_digest.prepare_private", return_value="除外を確認できません"):
+            result = self.run_digest()
+        self.assertEqual(result["removed"], 0)
+        self.assertIn("保留", kd.describe(result))
+        self.assertNotIn("ゼファー", kd.describe(result))
+        self.assertNotIn("ゼファー", json.dumps(result, ensure_ascii=False))
+        self.assertTrue(note.is_file())
 
     def test_label_without_public_support_falls_back_to_generic_name(self):
         self.configure(min_units=1)

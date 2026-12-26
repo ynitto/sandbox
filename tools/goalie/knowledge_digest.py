@@ -252,11 +252,12 @@ def topic_file(key: str, ledger: dict, label: str | None = None, salt: str | Non
 GENERIC_LABEL = "話題"
 
 
-def relabel(ledger: dict, key: str, by_id: dict, exists) -> bool:
+def relabel(ledger: dict, key: str, by_id: dict, taken) -> bool:
     """共有範囲が縮んだあと、題とファイル名を残った公開出典から導き直す。変えたら True。
 
     題が残った公開出典に裏付けられない（外した出典にしか無い語・場所）なら、残った出典で多い語、無ければ汎用名にする。
-    明示の横断（cross_topics の別名）は利用者が決めた名前なので変えない。台帳のキーは非共有の台帳の中だけなので変えない。"""
+    明示の横断（cross_topics の別名）は利用者が決めた名前なので変えない。台帳のキーは非共有の台帳の中だけなので変えない。
+    taken(path, label) は、その名前が使えない（自分の前回の書き込みでないファイルがある）かどうか。"""
     topic = ledger["topics"][key]
     kind, _, value = key.split("|", 2)[2].partition(":")
     if topic["visibility"] != "public" or not topic["posts"] or kind == "cross":
@@ -275,7 +276,7 @@ def relabel(ledger: dict, key: str, by_id: dict, exists) -> bool:
     choice = min(words, key=lambda word: (-words[word], word)) if words else GENERIC_LABEL
     salt = ",".join(sorted(topic["posts"]))
     path = topic_file(key, ledger, label=choice, salt=salt)
-    if exists(path):
+    if taken(path, choice):
         stem = path[:-len(".md")]
         path = f"{stem}-{_sha(salt + path)[:6]}.md"
     topic["label"], topic["file"] = choice, path
@@ -575,6 +576,32 @@ def compose(existing: str | None, front: list[str], block: str, *, reset: tuple[
     return "---\n" + "\n".join(front + kept_front(meta, OWN_KEYS + tuple(reset))) + "\n---\n" + body
 
 
+def adoptable(text: str | None, label: str, visibility: str, known: set[str]) -> bool:
+    """改名先にあるノートが、この話題について前の回に自分が書いたもの（台帳を残す前に止まった）かどうか。
+
+    goalie の生成で区切りが生きており、題と区分が一致し、出典がすべてこの話題の出典であること。"""
+    if not text or current_block(text) is None:
+        return False
+    meta = split_front(text)[0]
+
+    def value(name: str):
+        raw = next((line.split(":", 1)[1].strip() for line in meta if line.startswith(name + ":")), None)
+        try:
+            return json.loads(raw) if raw is not None else None
+        except ValueError:
+            return raw
+    ids = []
+    for line in meta:
+        match = re.fullmatch(r"\s+- id:\s*(.+)", line)
+        if match:
+            try:
+                ids.append(json.loads(match.group(1)))
+            except ValueError:
+                return False
+    return (value("visibility") == visibility and value("topic") == label
+            and bool(ids) and set(ids) <= known)
+
+
 def note_state(text: str | None, row: dict) -> str:
     """いまのノートと、台帳に残した前回生成時のハッシュとの照合。
 
@@ -592,13 +619,22 @@ def note_state(text: str | None, row: dict) -> str:
     return "outside" if _sha(block) == row["block_hash"] else "edited"
 
 
+def _rendered_sources(topic: dict, by_id: dict, ledger: dict) -> dict:
+    # 同じ話題で上限待ちの編集分を、処理済みの旧版 ID と組み合わせて出力しない。
+    return {i: by_id[i] for i in topic["posts"] if i in by_id and not by_id[i]["deleted"]
+            and by_id[i]["visibility"] == topic["visibility"]
+            and by_id[i]["content_hash"] == ledger["posts"][i]["hash"]}
+
+
+def fresh_block(key: str, topic: dict, by_id: dict, ledger: dict, summaries: dict) -> str:
+    """この回の生成節（区切りを含む）。"""
+    return render_block(key, topic, _rendered_sources(topic, by_id, ledger), ledger, summaries)
+
+
 def render_note(key: str, topic: dict, by_id: dict, ledger: dict, summaries: dict, stamp: str,
                 existing: str | None, *, reset: tuple[str, ...] = ()) -> tuple[str, bool]:
     """書く全文と、中身（更新日時を除く）が existing と同じかどうか。"""
-    # 同じ話題で上限待ちの編集分を、処理済みの旧版 ID と組み合わせて出力しない。
-    by_id = {i: by_id[i] for i in topic["posts"] if i in by_id and not by_id[i]["deleted"]
-             and by_id[i]["visibility"] == topic["visibility"]
-             and by_id[i]["content_hash"] == ledger["posts"][i]["hash"]}
+    by_id = _rendered_sources(topic, by_id, ledger)
     block = render_block(key, topic, by_id, ledger, summaries)
     if existing is not None and not reset:
         old = split_front(existing)
@@ -851,7 +887,8 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
                 result["skipped"].append(private_block)
                 return False
         # 結果は Dagu のログに出るので、非共有のまとめの名前（非共有の語を含む）は出さない。
-        name = "非共有のまとめ" if private else topic["file"]
+        # 共有範囲の縮小では、題を導き直すまで元の名前（外した出典の語を含むことがある）を出さない。
+        name = shown = "非共有のまとめ" if private else "共有のまとめ" if shrink else topic["file"]
         try:
             source = wiki / (before.get("file") or topic["file"])
             _no_links(wiki, source)
@@ -866,45 +903,79 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
             if state == "damaged" and not shrink:
                 raise NotOurs("goalie が作ったまとめではない、または生成節の区切りが無いので書き換えません"
                               "（区切りを戻すか、ファイルを消すと作り直します）")
-            if state == "edited" and not shrink:
-                raise Held("edited")
-            moving = shrink and relabel(draft, key, by_id, lambda path: (wiki / path).exists())
-            target = wiki / topic["file"]
-            name = "非共有のまとめ" if private else topic["file"]
-            _no_links(wiki, target)
-            dropping = shrink and not topic["posts"]
-            text = None
-            if not dropping:
-                base = None if state == "damaged" else existing
-                text, same = render_note(key, topic, by_id, draft, summaries, stamp, base,
-                                         reset=("aliases",) if moving else ())
-                if same and not moving:
-                    # 中身が同じ＝生成節も今の生成と同じ。ハッシュの記録が無いノートもここで照合できる。
-                    topic["block_hash"] = _sha(current_block(text))
-                    topic["note_hash"] = _sha(text)
-                    ledger = draft
+            known = set(before.get("posts", [])) | set(topic["posts"])
+
+            def taken(path: str, label: str) -> bool:
+                candidate = wiki / path
+                if not candidate.exists():
+                    return False
+                try:
+                    text = candidate.read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
+                except (OSError, UnicodeDecodeError):
                     return True
-            # ハッシュの記録が無い（この修正より前に作った）ノートは、手書きの有無を照合できない。黙って消さないよう
-            # 原本を確保してから更新する（記録はこの回で残るので、確保が要るのは最初の 1 回だけ。毎回は止まらない）。
-            backup = raw is not None and (state in ("edited", "damaged", "unknown")
-                                          or (state == "outside" and (dropping or moving)))
-            if backup:
-                where = secure_copy(hub, wiki, raw)
+                return not adoptable(text, label, topic["visibility"], known)
+            moving = shrink and relabel(draft, key, by_id, taken)
+            target = wiki / topic["file"]
+            dropping = shrink and not topic["posts"]
+            # 最後の公開出典を外すときは題を導き直さないので、元の名前（外した出典の語を含むことがある）を出さない。
+            name = shown = "非共有のまとめ" if private else "出典が無くなった共有のまとめ" if dropping else topic["file"]
+            _no_links(wiki, target)
+            # 書き換えの元にするノート。ふつうは元のノート。改名先に前の回の自分の書き込みが残っていればそれを引き継ぐ
+            # （新しい名前で書いた後、台帳を残す前に止まった・元のノートを消せなかった）。
+            note, note_raw, note_text, adopted = source, raw, existing, False
+            if target != source and target.exists():
+                note_raw = target.read_bytes()
+                try:
+                    note_text = note_raw.decode("utf-8-sig").replace("\r\n", "\n")
+                except UnicodeDecodeError:
+                    note_text = ""
+                if not adoptable(note_text, topic["label"], topic["visibility"], known):
+                    raise ValueError("同じ名前のファイルがあるので書きません")
+                note, adopted = target, True
+                state = note_state(note_text, before)
+            text, same = None, False
+            if not dropping:
+                # 生成節が記録と違っても、この回の生成と同じなら前の回に書けていた（台帳を残す前に止まった）。
+                # 手書きではないので記録を進めて続ける。区切りの外の手書きは compose が残す。
+                if state == "edited" and current_block(note_text) == fresh_block(key, topic, by_id, draft, summaries):
+                    state = "outside"
+                if state == "edited" and not shrink:
+                    raise Held("edited")
+                base = None if state == "damaged" else note_text
+                text, same = render_note(key, topic, by_id, draft, summaries, stamp, base,
+                                         reset=("aliases",) if moving and not adopted else ())
+            removing_old = raw is not None and (dropping or target != source)
+            # 元のノートを消すとき（最後の出典を外す・改名）は、手書きの有無によらず原本を確保してから消す。区切りの
+            # 外の手書きは更新のたびに記録へ取り込まれ、ハッシュでは見分けられないため。生成節が記録と違う・記録が
+            # 無いノートを書き換えるときも確保する（記録はこの回で残るので、確保が要るのは最初の 1 回だけ）。
+            risky = ("edited", "damaged", "unknown")
+            copies = []
+            if removing_old or (text is not None and not same and not adopted and state in risky):
+                copies.append(raw)
+            if adopted and text is not None and not same and state in risky:
+                copies.append(note_raw)
+            for data in copies:
+                where = secure_copy(hub, wiki, data)
                 if not where:
                     raise Held("backup")
                 what = "共有から外しました" if shrink else "更新しました"
                 result["skipped"].append(f"警告: {name} の元のノート（手書きを含むことがあります）を{where}に退避してから"
                                          f"{what}。手書きは退避先に残っています")
             if text is not None:
-                write_note(target, text, source, raw)
+                if same:
+                    # 書かずに記録だけ進める場合も、確認したときから変わっていないことを確かめる。
+                    _unchanged(note, note_raw)
+                else:
+                    write_note(target, text, note, note_raw)
                 topic["block_hash"] = _sha(current_block(text))
                 topic["note_hash"] = _sha(text)
-            if raw is not None and (dropping or target != source):
+            if removing_old:
                 try:
                     _unchanged(source, raw)
                 except Held:
                     # 題を変えて書いた新しいノートを残すと、台帳に無い共有ファイルが増える。元のノートを優先して戻す。
-                    if text is not None and target != source:
+                    # 引き継いだノートは前の回からあるもので、次の回にまた引き継ぐので残す。
+                    if text is not None and not same and target != source and not adopted:
                         target.unlink(missing_ok=True)
                     raise
                 source.unlink()
@@ -914,11 +985,13 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
             message = {"edited": "生成節に手書きの変更があるので更新を保留しました（手書きを区切りの外へ移すか元に戻すと再開します）",
                        "backup": f"手書きを非共有の退避先に確保できないので{what}を保留しました",
                        "changed": f"確認の後にファイルが変わったので{what}を保留しました"}[str(reason)]
-            result["held"].append("（非共有）" if private else topic["file"])
+            result["held"].append("（非共有）" if private else shown)
             result["skipped"].append(f"{name}: {message}")
             return False
         except (OSError, ValueError) as exc:
-            result["skipped"].append("非共有のまとめを保存できません" if private else f"{topic['file']}: {exc}")
+            # 共有範囲の縮小では、例外の文言に元のパス（外した出典の語を含むことがある）が入りうるので出さない。
+            reason = "保存できませんでした（次の回にやり直します）" if shrink else exc
+            result["skipped"].append("非共有のまとめを保存できません" if private else f"{shown}: {reason}")
             return False
         ledger = draft
         return True
