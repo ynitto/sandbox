@@ -200,7 +200,8 @@ class DigestTests(unittest.TestCase):
         fixtures.configure(self.ws, public=[outside], private=[self.private])
         self.run_digest()
         text = self.note("デプロイ")
-        self.assertIn((outside / "teams/a1.md").as_posix(), text)
+        # Windows の短い名前（RUNNER~1 等）は解決後のパスで書かれる
+        self.assertIn((outside / "teams/a1.md").resolve().as_posix(), text)
         self.assertNotIn("[[", text)
 
     def test_private_failure_redacts_paths_and_retries(self):
@@ -665,7 +666,8 @@ class DigestTests(unittest.TestCase):
         original = Path.unlink
 
         def refuse_old(path, *args, **kwargs):
-            if path == old:
+            # Windows では短い名前・大小文字の違いで同じファイルが別表記になる
+            if path.resolve() == old.resolve():
                 raise PermissionError(13, "Permission denied", str(path))
             return original(path, *args, **kwargs)
         with patch.object(Path, "unlink", refuse_old):
