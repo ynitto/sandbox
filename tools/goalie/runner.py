@@ -202,7 +202,7 @@ def meta_line(meta: dict) -> str:
 def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict | None" = None,
            scoped: bool = False, stale_sec: float = JOB_STALE, *, stage: str | None = None,
            stage_approved: bool = False, target_name: str | None = None, machine: str | None = None,
-           job_id=None, directives=None) -> str:
+           job_id=None, directives=None, intake_guard=None) -> str:
     """依頼を置く。書きかけを拾われないよう、別の場所に書いてから移す。to があれば、そのフォルダのセッションに振る。
 
     to が auto なら choices（{"default": 名前, "choices": {名前: {dir, description, append}}}）を一緒に置く。
@@ -219,6 +219,8 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
             meta["choices"] = score_routes(box, meta["choices"], prompt)
     else:
         meta = {"to": str(Path(to).resolve())} if to else {}
+    if intake_guard is not None:
+        meta["intake_guard"] = intake_guard
     if stage is not None:
         if stage not in STAGES:
             raise ValueError("工程 ID が不正です")
@@ -897,17 +899,48 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
     return today_pilot.may_claim(box, job_id, now)
 
 
+def _intake_status(box: Path, meta: dict) -> str:
+    if "intake_guard" not in meta:
+        return "ok"
+    import intake
+    data = meta["intake_guard"]
+    try:
+        ids, hashes = data["identities"], data["hashes"]
+        if (not isinstance(ids, list) or not all(isinstance(key, str) and key for key in ids)
+                or not isinstance(hashes, dict) or data["visibility"] not in intake.VISIBILITIES
+                or not isinstance(data["shared"], bool)):
+            return "missing"
+        return intake.guard(box.parent, ids, recorded=data["visibility"], hashes=hashes, shared=data["shared"])
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError, OverflowError):
+        return "missing"
+
+
+def intake_held(box: Path, job_id: str) -> bool:
+    """照合待ちの依頼を回収側の時間切れで取り下げない。"""
+    return any(_intake_status(box, job_meta(box, state, job_id)) == "missing" for state in ("pending", "running"))
+
+
+def _intake_ready(box: Path, path: Path, meta: dict) -> bool:
+    verdict = _intake_status(box, meta)
+    if verdict in ("private", "stale"):
+        try:
+            os.replace(path, box / "tmp" / f"{path.stem}.withdrawn.md")
+        except OSError:
+            pass  # 退避できなくても送信しない
+    return verdict == "ok"
+
+
 def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: float,
                     skip: set[str], hub: str | None) -> "str | None":
     hub = norm(hub or box.parent)
     expire_dispatched(box, now, dispatch_stale)
     resend_attention(box)
-    abandoned_today = set()
+    ignore_busy = set()
     for path in (box / "dispatched").glob("*.md"):
         if is_today_job(path.stem):
             try:
                 if now - path.stat().st_mtime >= JOB_STALE:
-                    abandoned_today.add(path.stem)
+                    ignore_busy.add(path.stem)
             except FileNotFoundError:
                 pass
     for path in sorted((box / "running").glob("*.md")):
@@ -920,7 +953,7 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
                 # Today's work can be retried only after a reported failure.
                 # A lost worker might still be running and must not be started twice.
                 if age >= JOB_STALE:
-                    abandoned_today.add(path.stem)
+                    ignore_busy.add(path.stem)
                 continue
             if path.stem not in skip and age >= stale_sec:
                 meta = job_meta(box, "running", path.stem)
@@ -929,11 +962,14 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
                     _write_result(box, path.stem, "failed", "作業セッションの起動結果が不明です。セッションと成果物を確かめてください。")
                     clear_job_mark(box, path.stem, meta)
                     continue
+                if not _intake_ready(box, path, meta):
+                    ignore_busy.add(path.stem)
+                    continue
                 os.utime(path, (now, now))
                 return path.stem
         except FileNotFoundError:
             continue
-    busy = busy_targets(box, hub, ignore=abandoned_today)
+    busy = busy_targets(box, hub, ignore=ignore_busy)
     for path in sorted((box / "pending").glob("*.md")):
         if path.stem in skip:
             continue
@@ -967,6 +1003,8 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
                 continue
         if (not can_claim_today(box, path.stem, now) or
                 (not is_today_job(path.stem) and engine_hold(meta, box, path))):
+            continue
+        if not _intake_ready(box, path, meta):
             continue
         target = box / "running" / path.name
         try:

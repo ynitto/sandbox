@@ -35,6 +35,111 @@ class IntakeTests(unittest.TestCase):
     def load(self):
         return intake.load(self.hub)
 
+    def test_guard_priority_consent_and_snapshot(self):
+        post_file(self.public, "a.md", id="a")
+        post_file(self.private, "b.md", id="b")
+        post_file(self.public, "c.md", id="c", deleted=True)
+        a, b, c = ["teams:general:" + x for x in "abc"]
+        with patch.object(intake, "load_with_private_ids", wraps=intake.load_with_private_ids) as load:
+            snapshot = intake.guard_snapshot(self.hub)
+
+            def check(ids, **kwargs):
+                return intake.guard(self.hub, iter(ids), snapshot=snapshot, **kwargs)
+
+            self.assertEqual(check([a, "absent"]), "missing")
+            self.assertEqual(check([a, "absent"], hashes={a: "wrong"}), "stale")
+            self.assertEqual(check(["absent", c]), "stale")
+            self.assertEqual(check(["absent", c, b]), "private")
+            self.assertEqual(check([a], recorded="private"), "private")
+            for field in ("content_hash", "body_hash"):
+                self.assertEqual(check([a], hashes={a: snapshot["items"][a][field]}), "ok")
+            load.assert_called_once_with(self.hub)
+        config = self.hub / intake.CONFIG
+        data = json.loads(config.read_text())
+        data["intake"]["allow_private_copilot"] = True
+        config.write_text(json.dumps(data))
+        for key, recorded in [(a, "private"), (b, "public")]:
+            self.assertEqual(intake.guard(self.hub, [key], recorded=recorded), "ok")
+            self.assertEqual(intake.guard(self.hub, [key], recorded=recorded, shared=True), "private")
+        self.assertEqual(intake.guard(self.hub, [b], hashes={b: "wrong"}), "stale")
+
+    def test_guard_misplaced_and_private_ledger_without_items(self):
+        warnings = [{"identity": "x", "kind": "misplaced"}]
+        with patch.object(intake, "load_with_private_ids", return_value=([], warnings, {"y"})):
+            for key in ("x", "y"):
+                self.assertEqual(intake.guard(self.hub, [key]), "private")
+
+    def test_guard_unavailable_and_evidence(self):
+        self.assertEqual(intake.guard(self.base, ["x"]), "missing")
+        (self.hub / intake.CONFIG).write_text("{")
+        self.assertEqual(intake.guard(self.hub, ["x"]), "missing")
+        self.assertEqual(intake.guard(self.hub, [], recorded="private"), "ok")
+        row = {"evidence": [{"kind": "info_intake", "locations": ["a", "b"]},
+                            {"kind": "other", "locations": ["c"]}]}
+        self.assertEqual(intake.proposal_identities(row), ["a", "b"])
+
+    def test_audit_broken_private(self):
+        for i, attrs in enumerate([{"count": 2}, {"count": ""}, {"schema_version": 9},
+                                   {"visibility": "bad"}, {"scope": ""}, {}, {"author": ""}]):
+            key = str(i)
+            post_file(self.public, key + ".md", id=key)
+            if i < 5:
+                thread_file(self.private, key + ".md", [{"id": key, "heading": "HIDDEN", "body": "SECRET"}], **attrs)
+            else:
+                path = post_file(self.private, key + ".md", id=key, body="SECRET", **attrs)
+                if i == 5:
+                    path.write_text(path.read_text().replace("\n---\n", "\n"))
+        items, warnings, ids = intake.load_with_private_ids(self.hub)
+        self.assertEqual(ids, {f"teams:general:{i}" for i in range(7)})
+        self.assertFalse(items)
+        self.assertNotRegex(str(warnings), "HIDDEN|SECRET")
+        for path in self.private.glob("[0-9].md"):
+            path.unlink()
+        self.assertEqual({item["visibility"] for item in self.load()[0]}, {"private"})
+
+    def test_audit_unclosed_thread_and_invalid_encoding(self):
+        for name in ("unclosed", "invalid"):
+            post_file(self.public, name + ".md", id=name)
+        path = thread_file(self.private, "bad.md", [{"heading": "ONE", "id": "unclosed", "body": "SECRET"},
+                                                     {"heading": "TWO", "id": "second", "body": "SECRET"}])
+        path.write_text(path.read_text().replace("\n---\n", "\n"))
+        path = post_file(self.private, "invalid.md", id="invalid", title="TITLE")
+        path.write_bytes(path.read_bytes().replace(b"TITLE", b"\xff"))
+        items, warnings, ids = intake.load_with_private_ids(self.hub)
+        self.assertEqual(ids, {"teams:general:" + name for name in ("unclosed", "second", "invalid")})
+        self.assertFalse(items)
+        self.assertNotRegex(str(warnings), "ONE|TWO|SECRET")
+
+    def test_audit_sources(self):
+        import feed_events as fe
+        import knowledge_digest as kd
+        post_file(self.public, "p.md", source="Teams", id="a")
+        post_file(self.private, "p.md", source="TEAMS", id="a")
+        self.assertEqual([(i["identity"], i["visibility"]) for i in self.load()[0]],
+                         [("teams:general:a", "private")])
+        beats = {}
+        root = self.base / "Mixed_Case"
+        post_file(root, "x.md", source="Teams_Chat", id="a")
+        intake.read_places({"private": [root]}, beats=beats)
+        self.assertEqual(list(beats), [str(root).replace(":", "%3A") + ":teams-chat:general"])
+        row = dict(source=" Teams_Chat ", scope="X", thread_id="a", visibility="private")
+        for key in (fe.event_key, kd.unit_of):
+            self.assertEqual(key(row), key(dict(row, source="teams-chat")))
+        self.assertEqual(fe.learning_scope(" Test_Feed ", "", "public"), "test-feed:public")
+
+    def test_audit_nested_places(self):
+        import feed_events as fe
+        for segment in ("chat", "chats", "dm", "meeting", "meetings"):
+            channel = f"teams/project/{segment}/room"
+            self.assertTrue(intake.forced_private("Teams", channel))
+            self.assertFalse(intake.forced_private("mail", channel))
+            expected = "teams:private" if segment.startswith("meeting") else "teams:dm"
+            self.assertEqual(fe.learning_scope("teams", channel, "private"), expected)
+        self.assertFalse(intake.forced_private("teams", "a/chatroom/meeting-notes"))
+        for i, attrs in enumerate([{"channel": "project/chat/room"}, {"scope": "project/meeting/2026"}, {}]):
+            post_file(self.public, f"{i}.md" if attrs else "teams/general/chat/p.md", id=str(i), **attrs)
+        self.assertFalse(self.load()[0])
+
     def test_roots_come_from_goalie_json(self):
         self.assertEqual(intake.read_roots(self.hub), {"public": [self.public], "private": [self.private]})
         configure(self.hub, [], [])

@@ -1110,12 +1110,15 @@ def _vault_notes(root: Path) -> dict:
         raise ValueError("Vault のフォルダが必要です")
     notes = {}
     for path in files(root, (".md",)):
-        if path.relative_to(root).parts[0].casefold() == "agent":
+        parts = path.relative_to(root).parts
+        if parts[0].casefold() == "agent" or any(part.casefold() == "private" for part in parts[:-1]):
             continue
         raw = read_text(path)
         if raw is None:
             continue
         meta, offset = frontmatter(raw)
+        if str(meta.get("visibility", "")).strip().casefold() == "private":
+            continue
         body = "\n" * offset + "\n".join(raw.splitlines()[offset:])
         key = path.relative_to(root).as_posix()
         lines = list(markdown_lines(body))
@@ -1263,7 +1266,7 @@ def _vault_signals(notes: dict, now: dt.datetime, pending: set, backlinks: dict,
     found.extend(_group_matches("repeated_daily_task", repeat, "同じ未チェック項目が 3 日分以上に出現"))
     tagged = (rows for rows in tags.values() if len({path_key(path) for path, _ in rows}) >= 5)
     found.extend(_group_matches("vault_tag_cluster", tagged, "同一タグが 5 件以上のノートに出現"))
-    return combine(found)
+    return [dict(row, visibility="public") for row in combine(found)]
 
 
 def vault(paths: list[Path], now: dt.datetime, *, mode: str = "auto", vault_name: str = "",
@@ -1494,7 +1497,7 @@ def info_intake(paths: list[Path], now: dt.datetime, hub: Path | None = None) ->
         for kind, why in kinds:
             signal = candidate(kind, Path(item["path"]), [label],
                                f'{why}: {item["title"]}（{label}）', identity_key=label)
-            signals.append({**signal, "visibility": item["visibility"]})
+            signals.append({**signal, "visibility": item["visibility"], "content_hash": item["content_hash"]})
     return signals
 
 
@@ -1904,6 +1907,8 @@ def evaluation_material(goal: Path, config: dict, excluded: set, remaining: int)
                   "roots": [{"collector": name, "root": _root_key(root)} for name, root, _ in roots]}
         if "visibility" in row:
             record["visibility"] = row["visibility"]
+        if "content_hash" in row:
+            record["content_hash"] = row["content_hash"]
         verified.append((row, relative, root, record))
     if not verified:
         return None

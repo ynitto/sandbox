@@ -22,6 +22,42 @@ NOW = dt.datetime(2026, 11, 24, 12, tzinfo=dt.timezone.utc)
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_audit_vault(self):
+        import intake
+        vault = self.root / "vault"
+        hidden = ["llm-wiki/Private/a.md", "private/digest/b.md", "c.md", "agent/d.md"]
+        for name in hidden:
+            header = "---\nvisibility: private\n---\n" if name == "c.md" else ""
+            self.write("vault/" + name, header + "#hidden [[open]]")
+        self.write("vault/open.md", "---\nupdated: 2020-01-01\n---\n#hidden")
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args[2])
+            data = {"search": hidden, "tags": [{"tag": "#hidden", "count": 5}],
+                    "properties": {}, "backlinks": hidden}
+            output = "\n".join(hidden + ["open.md"]) if args[2] == "orphans" else json.dumps(data[args[2]])
+            return subprocess.CompletedProcess(args, 0, output)
+        for options in ({"mode": "files"}, {"vault_name": "Demo", "runner": run}):
+            with self.subTest(options=options):
+                rows = discovery.vault([vault], NOW, **options)
+                self.assertEqual([(Path(r["source_path"]).name, r["kind"], r.get("visibility")) for r in rows],
+                                 [("open.md", "vault_orphan", "public")])
+        self.assertIn("backlinks", calls)
+        old = dict(rows[0], source_path=str(vault / hidden[0]))
+        old.pop("visibility")
+        candidates = [*rows, old]
+        ids = {discovery.item_signal_id(row) for row in candidates}
+        discovery.merge_index(self.goal, {"vault": {discovery.path_key(vault): ids}}, candidates, NOW)
+        config = {"collectors": {"vault": {"enabled": True, "paths": [vault]}}}
+        prompt, mapping = discovery.evaluation_material(self.goal, config, set(), 5)
+        self.assertEqual(set(mapping), {"open.md"})
+        self.assertNotRegex(prompt, "Private|hidden|a\\.md")
+
+        self.assertFalse(intake.allowed(self.goal, old))
+        with patch.object(discovery, "active_signals", return_value=[old]):
+            self.assertIsNone(discovery.evaluation_material(self.goal, {}, set(), 5))
+
     def test_root_key_matches_resolved_path_key(self):
         root = self.root / "real"
         root.mkdir()
@@ -644,6 +680,7 @@ class DiscoveryTests(unittest.TestCase):
         prompt, mapping = discovery.evaluation_material(self.goal, config, set(), 1)
         self.assertIn("非共有の題", prompt)
         self.assertEqual(mapping["dm.md"][0]["visibility"], "private")
+        self.assertEqual(mapping["dm.md"][0]["content_hash"], signal["content_hash"])
 
     def test_info_intake_signal_survives_moving_the_file(self):
         root = (self.root / "inbox").resolve()

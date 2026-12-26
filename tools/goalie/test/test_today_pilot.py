@@ -552,6 +552,34 @@ class TodayPilot(unittest.TestCase):
             self.p.sync()
         self.assertFalse(self.waiting())
 
+    def test_candidate_missing_holds_then_resumes(self):
+        post = self.post(ref="a:%3A")
+        job = self.p.sync()["candidates"]["job_id"]
+        hidden = post.rename(post.with_suffix(".offline"))
+        self.p.sync()
+        self.assertIn(job, self.waiting())
+        self.assertFalse(tp.may_claim(self.p.box, job, NOW.timestamp()))
+        hidden.rename(post)
+        self.assertTrue(tp.may_claim(self.p.box, job, NOW.timestamp()))
+        fixtures.configure(self.hub, private=[self.inbox])
+        self.p.sync()
+        self.assertNotIn(job, self.waiting())
+
+    def test_private_before_execution(self):
+        _, job, box_id = self.running_job()
+        fixtures.configure(self.hub, private=[self.inbox])
+        self.p.sync()
+        self.assertNotIn(box_id, self.waiting())
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+
+    def test_private_before_candidate_claim(self):
+        self.post()
+        box_id = self.p.sync()["candidates"]["job_id"]
+        fixtures.configure(self.hub, private=[self.inbox])
+        self.p.sync()
+        self.assertNotIn(box_id, self.waiting())
+        self.assertFalse(self.p.pending.exists())
+
     def test_regression_sync_cancels_before_result_and_withdraws_pending(self):
         row, job, box_id = self.running_job(kind="reply")
         self.proof(row, replied=True)

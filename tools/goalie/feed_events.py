@@ -866,7 +866,7 @@ def evidence(g, roots: list[Path], members: list[dict]) -> list[dict]:
             continue
         rows.append({"visibility": item["visibility"], "signal_id": g.discovery.item_signal_id({"identity_key": item["identity"], "kind": EVIDENCE_KIND}),
                      "source_path": g.discovery.path_key(path), "identity": identity, "kind": EVIDENCE_KIND,
-                     "locations": [item["identity"]],
+                     "locations": [item["identity"]], "content_hash": item["content_hash"],
                      "roots": [{"collector": "info_intake", "root": g.discovery.path_key(root)}]})
     return rows
 
@@ -916,8 +916,10 @@ def request_draft(hub: Path, g, roots: list[Path], event_id: str, event: dict, m
     draft_id = f"fp-{event_id[3:13]}-{pinned[:10]}"
     attempt = prior.get("attempt", 0) + 1 if prior.get("draft_id") == draft_id else 1
     prompt = build_prompt(draft_id, event, members, note_text, secrets.token_hex(8))
-    job_id = runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE)
-    event["propose"] = {"status": WORKING, "draft_id": draft_id, "pinned": pinned, "job_id": job_id,
+    check = {"identities": list(event["identities"]), "visibility": intake.visibility(event, *members),
+             "hashes": {m["identity"]: m["content_hash"] for m in members}, "shared": False}
+    job_id = runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, intake_guard=check)
+    event["propose"] = {"status": WORKING, "intake_guard": check, "draft_id": draft_id, "pinned": pinned, "job_id": job_id,
                         "submitted_at": stamp(now), "attempt": attempt, "note": note_text}
     state["drafts"][today] = state["drafts"].get(today, 0) + 1
     return f"提案の依頼をハブに置いた（{job_id}）"
@@ -935,7 +937,8 @@ def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members
     path = box / "results" / f"{p['job_id']}.md"
     if not path.is_file() or path.is_symlink():
         since = parse_time(p.get("submitted_at", ""))
-        if _job_alive(box, p["job_id"]) and since and (now - since).total_seconds() <= DRAFT_STALE:
+        if _job_alive(box, p["job_id"]) and ((since and (now - since).total_seconds() <= DRAFT_STALE)
+                                             or runner.intake_held(box, p["job_id"])):
             return ""
         waiting = box / "pending" / f"{p['job_id']}.md"
         if waiting.is_file():
@@ -954,9 +957,22 @@ def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members
     except ValueError as exc:
         p.update(status=FAILED, reason=f"下書きが不正（{exc}）")
         return p["reason"]
-    if pin(event, scanned) != p["pinned"]:
+    # 旧下書きの版は投稿別のハッシュがないため、再読込した投稿から pin を照合する。
+    legacy = "intake_guard" not in p
+    check = p.get("intake_guard", {"identities": event["identities"], "hashes": None})
+    snapshot = intake.guard_snapshot(hub)
+    verdict = intake.guard(hub, check["identities"], recorded=intake.visibility(check, event),
+                           hashes=check["hashes"], shared=legacy, snapshot=snapshot)
+    if verdict == "missing":
+        return ""
+    if verdict == "private":
+        p.update(status=FAILED, reason="共有設定により下書きを採用しませんでした")
+        return p["reason"]
+    if verdict == "stale" or pin(event, snapshot["items"]) != p["pinned"]:
         p.update(status=OUTDATED)
         return "元のメモが更新されたため提案にしなかった。もう一度押すと新しい内容で作り直します"
+    members = [snapshot["items"][key] for key in check["identities"]]
+    event["visibility"] = intake.visibility(check, event, *members)
     try:
         p["proposal_id"] = enqueue_proposal(hub, g, roots, event_id, event, members, prop, now)
     except (OSError, ValueError) as exc:
@@ -969,12 +985,15 @@ def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members
 # ---------------------------------------------------------------- 1 回の巡回
 
 def learning_scope(source: str, channel: str, visibility: str) -> str:
-    """学習を集計する範囲。取得元ごと、Teams はチャネル・DM・その他の非共有を分ける（knowledge_digest も使う）。"""
-    if source.casefold() != "teams":
-        return source
+    """学習・規則採用を集計する範囲（knowledge_digest も使う）。取得元ごとに共有と非共有を分け、
+    Teams は共有のチャネル・DM・その他の非共有（会議など）を分ける。"""
+    source = intake._source_name(source)
+    if source != "teams":
+        return f"{source}:{'private' if visibility == 'private' else 'public'}"
     if visibility != "private":
         return "teams:channel"
-    return "teams:dm" if intake.private_chat(source, channel) else "teams:private"
+    parts = (channel or "").casefold().replace("\\", "/").split("/")
+    return "teams:dm" if {"chat", "chats", "dm"}.intersection(parts) else "teams:private"
 
 
 def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime | None = None) -> None:
@@ -1081,15 +1100,19 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     aggregates = {}
     learning_versions = {}
     contexts = {}
-    for event_id, note in found.items():
-        if note is None:
+    for event_id, event in events.items():
+        # 定型の鍵は毎回いまの投稿と共有区分から作り直す（台帳に残る古い鍵では数えない）。
+        listed = any(ident in scanned for ident in event["identities"])
+        if found.get(event_id) is None and not listed:
+            event.pop("group", None)
             continue
-        rows = members(events[event_id])
+        rows = members(event)
         posts = ordered(rows)
         head = posts[0] if posts else ({}, {"author": "", "body": ""})
-        events[event_id]["group"] = fl.group_key(head[0].get("source", ""), channel_of(head[0]),
-                                                 head[1]["author"], head[0].get("title", ""), head[1]["body"])
-        contexts[event_id] = (rows, posts)
+        event["group"] = fl.group_key(head[0].get("source", ""), channel_of(head[0]), head[1]["author"],
+                                      head[0].get("title", ""), head[1]["body"], visibility=event["visibility"])
+        if found.get(event_id) is not None:
+            contexts[event_id] = (rows, posts)
     open_groups: dict[str, int] = {}
     recent_groups: dict[str, int] = {}
     horizon = now - dt.timedelta(days=fl.GROUP_DAYS)

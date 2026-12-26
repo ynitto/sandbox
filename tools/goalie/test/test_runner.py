@@ -53,6 +53,27 @@ class BoxTest(unittest.TestCase):
     def write_result(self, job_id: str, text: str) -> None:
         (self.box / "results" / f"{job_id}.md").write_text(text, encoding="utf-8")
 
+    def test_intake_missing_does_not_block_next_job(self):
+        check = dict(identities=["x"], hashes={}, visibility="public", shared=False)
+        held = job.submit(self.box, "hold", intake_guard=check)
+        other = job.submit(self.box, "other")
+        self.assertEqual(job.claim_next(self.box), other)
+        self.assertTrue((self.box / "pending" / f"{held}.md").exists())
+        self.assertFalse(list((self.box / "results").iterdir()))
+
+    def test_intake_stale_and_running_reissue(self):
+        check = dict(identities=["x"], hashes={"x": "old"}, visibility="public", shared=False)
+        first = job.submit(self.box, "pending", intake_guard=check)
+        second = job.submit(self.box, "running", intake_guard=check)
+        self.claim(second)
+        with patch("intake.guard", side_effect=["missing", "stale"]):
+            self.assertIsNone(job.claim_next(self.box, stale_sec=0))
+        self.assertTrue((self.box / "running" / f"{second}.md").exists())
+        with patch("intake.guard", return_value="private"):
+            self.assertIsNone(job.claim_next(self.box, stale_sec=0))
+        for job_id in (first, second):
+            self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").exists())
+
     def test_submit_puts_prompt_in_pending_only_when_complete(self):
         job_id = job.submit(self.box, "README を直して", "nightly fix")
         self.assertTrue(job_id.endswith("-nightly-fix"))

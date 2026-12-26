@@ -728,6 +728,7 @@ def plan(ledger: dict, items: list[dict], conf: dict, private_ids: set[str]) -> 
     posts = ledger["posts"]
     forced: list[tuple[str, dict]] = []      # (外す先のトピック, 投稿)
     pending: list[dict] = []
+    items = [item for item in items if item["visibility"] == "private" or item["source_id"] not in private_ids]
     current = {item["identity"] for item in items}
     # 誤配置で取り込めない間も共有から外す。単なる欠落では外さず、今回読めた投稿は下で扱う。
     for source_id in sorted(private_ids.difference(item["source_id"] for item in items)):

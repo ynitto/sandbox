@@ -43,6 +43,58 @@ class TriageTests(Base):
     def summary(self, path):
         return ob.Note(path).fields
 
+    def test_pending_missing_only_skips_affected_event(self):
+        self.prepare()
+        source = self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.post("q", "u", "別の議題を共有します", posted=self.at(-25))
+        self.sync()
+        self.triage(NOW)
+        pending = ft.load_ledger(self.ws)["pending"]
+        events = pending["events"]
+        self.assertEqual(len(events), 2)
+        prompt = self.answer([dict(id=e["id"], summary="議題", level=2, reason="共有", next="") for e in events])
+        for e in events:
+            self.assertNotIn(e["identities"][0], prompt)
+            self.assertNotIn(next(iter(e["hashes"].values())), prompt)
+        hidden = source.rename(source.with_suffix(".offline"))
+        self.assertEqual(self.triage(NOW)["collected"]["events"], 1)
+        self.assertFalse(ft.load_ledger(self.ws)["attempts"])
+        hidden.rename(source)
+        self.assertEqual(self.triage(NOW)["submitted"]["events"], 1)
+
+    def test_legacy_pending(self):
+        self.prepare()
+        self.post("p", "t", "共有", posted=self.at(-30))
+        self.sync()
+        self.triage(NOW)
+        ledger = ft.load_ledger(self.ws)
+        for key in ('identities', 'hashes'):
+            del ledger["pending"]["events"][0][key]
+        ft.save_ledger(self.ws, ledger)
+        loaded = ft.load_ledger(self.ws)
+        self.assertIsNone(loaded["pending"])
+        self.assertEqual(loaded["attempts"], ledger["attempts"])
+
+    def test_private_before_claim(self):
+        self.prepare()
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        self.triage(NOW)
+        job = ft.load_ledger(self.ws)["pending"]["job_id"]
+        fixtures.configure(self.ws, private=[self.inbox])
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue((self.box / "tmp" / f"{job}.withdrawn.md").exists())
+
+    def test_private_before_collect(self):
+        self.prepare()
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        self.triage(NOW)
+        self.answer([dict(id="e1", summary="議題", level=2, reason="共有", next="")])
+        fixtures.configure(self.ws, private=[self.inbox])
+        self.triage(NOW)
+        self.assertFalse(ft.judged(self.ws))
+
     def test_private_summary_needs_consent_and_stays_private(self):
         self.prepare()
         config = fixtures.configure(self.ws, private=[self.inbox])

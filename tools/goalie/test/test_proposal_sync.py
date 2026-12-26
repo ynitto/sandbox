@@ -9,7 +9,7 @@ from unittest import mock
 from test_goalie_d2 import Base, run, goalie
 
 
-class ProposalSyncTests(Base):
+class SyncBase(Base):
     def setUp(self):
         super().setUp()
         self.queue = self.d / ".goalie" / "discovery" / "proposals"
@@ -57,6 +57,8 @@ class ProposalSyncTests(Base):
     def record(self, ident):
         return json.loads((self.queue / f"{ident}.json").read_text(encoding="utf-8"))
 
+
+class ProposalSyncTests(SyncBase):
     def test_private_result_stays_local(self):
         row = self.proposal("p1", visibility="private")
         self.assertEqual(self.sync("export")[1]["skipped"], ["p1"])
@@ -271,3 +273,123 @@ class ProposalSyncTests(Base):
         self.queue.symlink_to(moved, target_is_directory=True)
         for operation in ("export", "import-decisions"):
             self.assertEqual(self.sync(operation)[0], 1)
+
+
+class IntakeProposalSyncTests(SyncBase):
+    """非共有になった投稿に基づく提案は、記録済みの区分が共有でも共有先へ出さない。"""
+
+    def setUp(self):
+        super().setUp()
+        from intake_fixtures import configure, post_file, thread_file
+        self.post_file = post_file
+        self.public = self.tmp_path("aggregated")
+        self.private = self.tmp_path("aggregated-private")
+        self.public.mkdir()
+        self.private.mkdir()
+        thread_file(self.private, "heartbeat.md", [], count=0)
+        configure(self.d, [self.public], [self.private])
+        for key in ("a", "b"):
+            post_file(self.public, f"{key}.md", id=key)
+
+    def intake_proposal(self, ident, key, **changes):
+        import intake
+        digest = intake.guard_snapshot(self.d)["items"][f"teams:general:{key}"]["content_hash"]
+        evidence = [{"source_path": str(self.public / f"{key}.md"), "kind": "info_due_soon",
+                     "content_hash": digest, "locations": [f"teams:general:{key}"], "signal_id": "s" + key,
+                     "roots": [{"collector": "info_intake", "root": str(self.public)}]}]
+        return self.proposal(ident, evidence=evidence, visibility="public", **changes)
+
+    def make_private(self, key):
+        # 共有の置き場に非共有の宣言が入った（誤配置）。共有側のコピーは読まれない。
+        self.post_file(self.public, f"{key}.md", id=key, visibility="private")
+
+    def move_private(self, key):
+        (self.public / f"{key}.md").unlink()
+        self.post_file(self.private, f"{key}.md", id=key, visibility="private")
+
+    def test_version_and_incomplete_evidence(self):
+        row = self.intake_proposal("p1", "a")
+        self.post_file(self.public, "a.md", id="a", body="更新")
+        self.assertEqual(self.sync("export")[1]["skipped"], ["p1"])
+        del row["evidence"][0]["content_hash"]
+        self.assertEqual(goalie.proposal_sources(self.d, row)[1], "stale")
+        self.write_json(self.queue / "p1.json", row)
+        for action, expected in (("approve", 1), ("reject", 0)):
+            code, _ = run("proposal", action, "p1", "--dir", str(self.d), "--reason", "確認")
+            self.assertEqual(code, expected)
+        del row["evidence"][0]["locations"]
+        self.assertEqual(goalie.proposal_sources(self.d, row)[1], "missing")
+
+    def test_export_withdraws_proposal_after_post_turns_private(self):
+        self.intake_proposal("p1", "a")
+        self.intake_proposal("p2", "b")
+        self.assertEqual(self.sync("export")[1]["exported"], ["p1", "p2"])
+        self.make_private("a")
+        (self.public / "b.md").unlink()
+        code, report = self.sync("export")
+        self.assertEqual(report["exported"], [])
+        self.assertEqual(sorted(report["skipped"]), ["p1", "p2"])
+        self.assertFalse((self.outbox / "p1.proposal.json").exists())
+        self.assertEqual(self.record("p1")["visibility"], "private")
+        # 欠落は判定の保留。書き出し済みのファイルも区分も変えない。
+        self.assertTrue((self.outbox / "p2.proposal.json").exists())
+        self.assertEqual(self.record("p2")["visibility"], "public")
+        self.post_file(self.public, "b.md", id="b")
+        self.assertEqual(self.sync("export")[1]["skipped"], ["p1", "p2"])
+        self.assertFalse((self.outbox / "p1.proposal.json").exists())
+
+    def test_export_keeps_unrelated_outbox_file(self):
+        self.intake_proposal("p1", "a")
+        self.outbox.mkdir()
+        other = self.outbox / "p1.proposal.json"
+        other.write_text(json.dumps({"proposal_id": "p9"}), encoding="utf-8")
+        self.make_private("a")
+        self.assertEqual(self.sync("export")[1]["skipped"], ["p1"])
+        self.assertTrue(other.exists())
+
+    def test_teams_approval_is_not_applied_after_post_turns_private(self):
+        row = self.intake_proposal("p1", "a")
+        self.decision("team-1", row)
+        self.make_private("a")
+        self.assertEqual(self.sync("import-decisions")[1]["conflicts"], ["team-1"])
+        record = self.record("p1")
+        self.assertEqual((record["status"], record["visibility"]), ("pending", "private"))
+        self.assertNotIn("decision_conflict", record)
+
+    def test_teams_rejection_applies_and_records_private(self):
+        row = self.intake_proposal("p1", "a")
+        self.decision("team-1", row, decision="reject")
+        self.make_private("a")
+        self.assertEqual(self.sync("import-decisions")[1]["applied"], ["team-1"])
+        record = self.record("p1")
+        self.assertEqual((record["status"], record["visibility"]), ("rejected", "private"))
+
+    def test_teams_approval_waits_for_missing_post(self):
+        row = self.intake_proposal("p1", "a")
+        self.decision("team-1", row)
+        moved = (self.public / "a.md").read_bytes()
+        (self.public / "a.md").unlink()
+        self.assertEqual(self.sync("import-decisions")[1]["conflicts"], ["team-1"])
+        record = self.record("p1")
+        self.assertEqual(record["status"], "pending")
+        self.assertNotIn("decision_conflict", record)
+        (self.public / "a.md").write_bytes(moved)
+        self.assertEqual(self.sync("import-decisions")[1]["applied"], ["team-1"])
+        self.assertEqual(self.record("p1")["status"], "approved")
+
+    def test_local_decision_records_private(self):
+        self.intake_proposal("p1", "a")
+        self.intake_proposal("p2", "b")
+        self.move_private("a")
+        code, out = run("proposal", "approve", "p1", "--dir", str(self.d), "--reason", "確認")
+        self.assertEqual(code, 0)
+        self.assertIn("非共有", out)
+        record = self.record("p1")
+        self.assertEqual((record["status"], record["visibility"]), ("approved", "private"))
+        (self.public / "b.md").unlink()
+        code, _ = run("proposal", "approve", "p2", "--dir", str(self.d), "--reason", "確認")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.record("p2")["status"], "pending")
+        code, _ = run("proposal", "reject", "p2", "--dir", str(self.d), "--reason", "不要")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.record("p2")["status"], "rejected")

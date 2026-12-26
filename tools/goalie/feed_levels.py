@@ -23,6 +23,9 @@ FIXED_OPTIONS = tuple(LEVELS[n] for n in (4, 3, 2, 1, 0))
 CONFIG = Path(".goalie/config/goalie.json")
 LIST_KEYS = ("watch_keywords", "mute_keywords", "watch_senders", "mute_senders", "watch_channels", "mute_channels")
 AUDIT_PERCENT = 2.0
+# 採用ゲートの設計下限。設定ファイルの値でこれより緩めない（feed_audit.ready も同じ値で確かめる）。
+AUDIT_MIN_CONFIRMATIONS = 10
+AUDIT_L2_THRESHOLD = 2
 RULE_VERSION = 2
 MAX_WORDS = 100
 MAX_TEXT = 20000
@@ -100,19 +103,30 @@ def _weighted(value, default: int) -> dict[str, int]:
     return out
 
 
-def settings(raw) -> dict:
-    """feed_triage の設定。型が不正な項目は既定値（空・学習オン・監査 2%）に倒す。"""
+def _me(value) -> list[str]:
+    """本人の呼び名（intake.me）を規則の入力として比べる形にする。前後の空白・大小・重複・順序の違いは同じ。"""
+    if not isinstance(value, list):
+        return []
+    return sorted({name.strip().casefold() for name in value if isinstance(name, str) and name.strip()})
+
+
+def settings(raw, me=None) -> dict:
+    """feed_triage の設定。型が不正な項目は既定値（空・学習オン・監査 2%）に倒す。
+    監査の確認数・L2 閾値は設計下限（確認 10 件以上・L2 2 件で不採用）より緩めない。"""
     raw = raw if isinstance(raw, dict) else {}
     out = {key: _words(raw.get(key)) for key in LIST_KEYS}
     out["watch_keywords"] = _weighted(raw.get("watch_keywords"), 3)
     out["mute_keywords"] = _weighted(raw.get("mute_keywords"), -4)
+    out["me"] = _me(me)
     out["learning"] = raw["learning"] if type(raw.get("learning")) is bool else True
     for key in ("model_version", "learning_version"):
         out[key] = raw.get(key) if isinstance(raw.get(key), str) else ""
     threshold = raw.get("audit_l2_threshold")
-    out["audit_l2_threshold"] = threshold if type(threshold) is int and 1 <= threshold <= 10 else 2
+    ok = type(threshold) is int and threshold >= 1
+    out["audit_l2_threshold"] = min(threshold, AUDIT_L2_THRESHOLD) if ok else AUDIT_L2_THRESHOLD
     minimum = raw.get("audit_min_confirmations")
-    out["audit_min_confirmations"] = minimum if type(minimum) is int and minimum > 0 else 10
+    ok = type(minimum) is int and minimum > 0
+    out["audit_min_confirmations"] = max(minimum, AUDIT_MIN_CONFIRMATIONS) if ok else AUDIT_MIN_CONFIRMATIONS
     limit = raw.get("audit_max_per_day")
     out["audit_max_per_day"] = limit if type(limit) is int and limit >= 0 else 20
     percent = raw.get("audit_percent")
@@ -123,7 +137,8 @@ def settings(raw) -> dict:
 
 def rule_digest(conf: dict) -> str:
     # 学習と監査はモデル判定の後段。記録・抽出の設定変更では再送しない。
-    inputs = [RULE_VERSION, conf["model_version"], {key: conf[key] for key in LIST_KEYS}]
+    # 本人の呼び名は「自分の投稿だけ」の規則の入力なので、変われば規則も別物にする。
+    inputs = [RULE_VERSION, conf["model_version"], {key: conf[key] for key in LIST_KEYS}, conf.get("me", [])]
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -132,9 +147,11 @@ def load_settings(hub: Path) -> dict:
         data = json.loads((Path(hub) / CONFIG).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         data = {}
-    raw = data.get("feed_triage") if isinstance(data, dict) else None
-    result = settings(raw)
-    if isinstance(data, dict) and data.get("learning") is False:
+    data = data if isinstance(data, dict) else {}
+    raw = data.get("feed_triage")
+    block = data.get("intake")
+    result = settings(raw, block.get("me") if isinstance(block, dict) else None)
+    if data.get("learning") is False:
         result["learning"] = False
     return result
 
@@ -154,9 +171,11 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()[:300]
 
 
-def group_key(source: str, channel: str, author: str, title: str, body: str) -> str:
-    """同じ定型の鍵（送信者・取得元・場所・正規化した題と本文から。12 桁）。"""
-    parts = [source.lower(), channel.lower(), author.lower().strip(), normalize(title), normalize(body)]
+def group_key(source: str, channel: str, author: str, title: str, body: str, *, visibility: str) -> str:
+    """同じ定型の鍵（共有か非共有か・送信者・取得元・場所・正規化した題と本文から。12 桁）。
+    共有と非共有は別の定型として数え、件数や理由が互いに混ざらないようにする。"""
+    shared = "private" if visibility == "private" else "public"
+    parts = [shared, source.lower(), channel.lower(), author.lower().strip(), normalize(title), normalize(body)]
     return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:12]
 
 

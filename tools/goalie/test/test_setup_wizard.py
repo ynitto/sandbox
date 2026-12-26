@@ -28,6 +28,64 @@ import wizard_options  # noqa: E402
 import intake_fixtures as fixtures  # noqa: E402
 
 
+class RenderGoalieConfigTests(unittest.TestCase):
+    def test_audit_render(self):
+        import personal_ops
+
+        with tempfile.TemporaryDirectory() as root:
+            hub = Path(root)
+            path = fixtures.configure(hub)
+            kept = {"knowledge_digest": {"enabled": False, "extra": 1}, "learning": False,
+                    "feed_triage": {"learning": False}, "extra": [1]}
+            path.write_text(json.dumps(dict(kept, schedule={"intake": {"every_min": 9}, "extra": 2},
+                                            run={"stuck_threshold_sec": 77, "extra": 3, "outbox": "old"})))
+            for feed in ("off", "on"):
+                data = json.loads(setup_wizard.render_goalie_config(hub, hub, hub, feed=feed))
+                for key in kept.keys() - {"feed_triage"}:
+                    self.assertEqual(data[key], kept[key])
+                self.assertFalse(data["feed_triage"]["learning"])
+                self.assertEqual("max_per_day" in data["feed_triage"], feed == "on")
+                self.assertEqual(data["run"]["outbox"], (hub / "outbox").as_posix())
+                self.assertEqual(data["run"]["stuck_threshold_sec"], 77)
+                self.assertEqual(data["run"]["extra"], 3)
+                self.assertEqual(data["schedule"]["intake"]["every_min"], 9)
+                self.assertEqual(data["schedule"]["extra"], 2)
+                self.assertIn("harvest", data["schedule"])
+
+                settings = {"dagu": root, "sync": root, "artifacts": root, "feed": feed}
+                expected = next(text for _, dest, text in personal_ops.expected_files(hub, settings) if dest == path)
+                self.assertEqual(json.loads(expected), data)
+            path.write_text("{")
+            self.assertEqual(json.loads(setup_wizard.render_goalie_config(hub, hub, hub))["version"], 1)
+
+
+    def test_render_never_adds_source_ceilings(self):
+        # 未設定・設定不正のときに teams/mail の共有の上限を自動で足さない（足すと権限が広がる）。
+        with tempfile.TemporaryDirectory() as root:
+            hub = Path(root)
+            path = hub / setup_wizard.GOALIE_CONFIG
+            path.parent.mkdir(parents=True)
+            cases = {
+                "unset": ({"intake": {"public": ["x"]}}, None),
+                "missing file": (None, None),
+                "unreadable": ("{", None),
+                "not an object": ([], None),
+                "intake not an object": ({"intake": "teams"}, None),
+                "sources wrong type": ({"intake": {"sources": ["teams"]}}, ["teams"]),
+                "explicit": ({"intake": {"sources": {"mail": "private"}}}, {"mail": "private"}),
+                "explicit public": ({"intake": {"sources": {"teams": "public"}}}, {"teams": "public"}),
+            }
+            for name, (saved, expected) in cases.items():
+                with self.subTest(name):
+                    path.unlink(missing_ok=True)
+                    if saved is not None:
+                        path.write_text(saved if isinstance(saved, str) else json.dumps(saved), encoding="utf-8")
+                    data = json.loads(setup_wizard.render_goalie_config(
+                        hub, hub, hub, intake_public=[hub / "pub"], intake_private=[hub / "priv"]))
+                    # 型が不正な明示の値はそのまま残す（読む側が設定エラーとして全体を保留し、緩まない）。
+                    self.assertEqual(data["intake"].get("sources"), expected)
+
+
 class PersonaReaderUpgradeTest(unittest.TestCase):
     def test_upgrade_only_known_legacy_reader(self):
         import hashlib
@@ -294,6 +352,13 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         self.assertFalse(config.with_name(config.name + ".2.new").exists())
 
+    def register_sources(self, sources=None):
+        """本人が goalie.json の intake.sources に共有の上限を書いたことを模す（ウィザードは書かない）。"""
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.setdefault("intake", {})["sources"] = dict(fixtures.SHARED_SOURCES if sources is None else sources)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
     def today_config(self):
         path = self.hub / setup_wizard.GOALIE_CONFIG
         return path, json.loads(path.read_text(encoding="utf-8")).get("today_pilot")
@@ -345,6 +410,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("「今日」を使います", output)
         self.assertIn("today_pilot.enabled を false", output)
         self.assertNotIn("既存フック ", output)
+        # ウィザードはソースの共有の上限を書かない（未登録は非共有）。共有にするのは本人の明示の登録だけ。
+        self.assertNotIn("sources", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"])
+        self.register_sources()
         # 集約マークダウンの投稿が、書いた設定のまま候補の材料になる。
         fixtures.post_file(aggregated, "mail/inbox/m1.md", id="m1", source="mail", scope="inbox", title="見積りの件",
                            body="返事をください")
@@ -1272,6 +1340,8 @@ class SetupWizardTests(unittest.TestCase):
         original.get("discovery", {}).pop("enabled", None)
         self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})}})
 
+        # 共有の上限は本人が明示して登録する（ウィザードは自動で足さない）。
+        self.register_sources()
         # 生成した agent-batch の goalie batch で、集約マークダウンを読む印付けがそのまま動く。
         thread = fixtures.thread_file(public, "teams/開発/general.md", [
             dict(id="x1", posted_at="2026-12-01T09:00:00Z", author="田中", body="山田さん、確認をお願いします"),

@@ -191,6 +191,54 @@ class CheckTests(Base):
     def refresh(self, at=T0):
         goalie.refresh_proposal_checks(self.d, self.policy, at)
 
+    def test_private_intake_proposals_are_not_sent_or_adopted(self):
+        from intake_fixtures import configure, post_file, thread_file
+        public, private = self.root / "aggregated", self.root / "aggregated-private"
+        public.mkdir()
+        private.mkdir()
+        thread_file(private, "heartbeat.md", [], count=0)
+        config = configure(self.d, [public], [private])
+        for key in ("a", "b"):
+            post_file(public, f"{key}.md", id=key)
+
+        import intake
+        items = intake.guard_snapshot(self.d)["items"]
+
+        def evidence(key):
+            return [{"kind": "info_due_soon", "source_path": str(public / f"{key}.md"),
+                     "content_hash": items[f"teams:general:{key}"]["content_hash"],
+                     "locations": [f"teams:general:{key}"],
+                     "roots": [{"collector": "info_intake", "root": str(public)}]}]
+
+        self.proposal("p1", title="非共有になった題", evidence=evidence("a"), visibility="public", evaluation_id="e")
+        self.proposal("p2", title="あとで非共有", evidence=evidence("b"), visibility="public", evaluation_id="e")
+        self.proposal("p3", evaluation_id="e")
+        data = json.loads(config.read_text())
+        data["intake"]["allow_private_copilot"] = True
+        config.write_text(json.dumps(data))
+        (public / "a.md").unlink()
+        self.proposal("p4", evidence=evidence("a"), visibility="private", evaluation_id="e")
+        self.proposal("p5", evidence=[dict(evidence("b")[0], content_hash="old")], evaluation_id="e")
+        self.proposal("p6", evidence=[{"kind": "info_feed", "locations": ["teams:general:b"]}], evaluation_id="e")
+        self.proposal("p7", evidence=[{"kind": "info_feed"}], evaluation_id="e")
+        post_file(private, "a.md", id="a", visibility="private")
+        sent = []
+
+        def answer(box, job_id, stage, payload, *args, **kwargs):
+            sent.append(payload)
+            post_file(public, "b.md", id="b", visibility="private")
+            return {"checks": [dict(proposal_id=row["id"], verdict="pass", findings=[])
+                               for row in payload["proposals"]]}, "", None
+
+        with mock.patch.object(runner, "run_kiro", side_effect=answer):
+            self.refresh()
+        payload, = sent
+        self.assertEqual([row["id"] for row in payload["proposals"]], ["p2", "p3", "p4"])
+        self.assertNotIn("非共有になった題", json.dumps(payload, ensure_ascii=False))
+        self.assertNotIn("check", goalie.read_json(self.queue / "p1.json", {}))
+        self.assertEqual(self.check("p2")["state"], "queued")
+        self.assertEqual(self.check("p3")["state"], "passed")
+
     def test_zero_token_gate(self):
         row = self.proposal("p1")
         row["check"] = goalie.check_record("passed", goalie.proposal_digest(row), T0)

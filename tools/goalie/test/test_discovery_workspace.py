@@ -17,7 +17,7 @@ import goalie
 NOW = dt.datetime(2026, 11, 24, 12, tzinfo=dt.timezone.utc)
 
 
-class WorkspaceDiscoveryTests(unittest.TestCase):
+class WorkspaceBase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -63,6 +63,8 @@ class WorkspaceDiscoveryTests(unittest.TestCase):
     def history(self):
         return list(goalie.json_lines(self.folder / "history.jsonl"))
 
+
+class WorkspaceDiscoveryTests(WorkspaceBase):
     def test_register_new_work(self):
         path = self.queue()
         self.reconcile()
@@ -306,3 +308,137 @@ class WorkspaceDiscoveryTests(unittest.TestCase):
         inbox = goalie.work_dir(self.ws, work["id"]) / "inbox"
         events = [goalie.read_json(path, {}) for path in goalie.sorted_files(inbox, ".json")]
         self.assertEqual([event["text"] for event in events], ["最初の依頼", "追加の依頼"])
+
+
+class IntakeBase(WorkspaceBase):
+    """情報インテークの投稿を根拠にした提案（区分の照合を見るテストの土台）。"""
+
+    def setUp(self):
+        super().setUp()
+        from intake_fixtures import configure, post_file, thread_file
+        self.post_file = post_file
+        self.public = self.root / "aggregated"
+        self.private = self.root / "aggregated-private"
+        self.public.mkdir()
+        self.private.mkdir()
+        thread_file(self.private, "heartbeat.md", [], count=0)
+        configure(self.ws, [self.public], [self.private])
+        post_file(self.public, "a.md", id="a")
+        import intake
+        self.post_hash = intake.guard_snapshot(self.ws)["items"]["teams:general:a"]["content_hash"]
+        # 情報インテークの出典は現在の policy の照合を通る前提にする（ここでは区分の照合だけを見る）。
+        current = patch.object(discovery, "current_source", return_value=True)
+        current.start()
+        self.addCleanup(current.stop)
+
+    def intake_queue(self, ident="p1", *, by="tester", **changes):
+        path = self.queue(ident)
+        row = goalie.read_json(path, {})
+        row["evidence"] = row["evidence"] + [{
+            "signal_id": "sa", "source_path": str(self.public / "a.md"), "kind": "info_due_soon",
+            "content_hash": self.post_hash, "locations": ["teams:general:a"], "roots": [{"collector": "info_intake", "root": str(self.public)}]}]
+        row["visibility"] = "public"
+        row["decision"]["by"] = by
+        row.update(changes)
+        goalie.write_json(path, row)
+        return path
+
+    def move_private(self):
+        (self.public / "a.md").unlink()
+        self.post_file(self.private, "a.md", id="a", visibility="private")
+
+
+class IntakeRegistrationTests(IntakeBase):
+    """登録の直前に根拠の投稿の今の区分と版を照合する。"""
+
+    def test_old_approval_without_hash_waits(self):
+        path = self.intake_queue()
+        row = goalie.read_json(path, {})
+        del row["evidence"][-1]["content_hash"]
+        goalie.write_json(path, row)
+        self.reconcile()
+        self.assertEqual(goalie.read_proposal(path)["registration_reason"], goalie.SOURCE_HELD["stale"])
+        self.assertEqual(goalie.load_index(self.ws)["works"], {})
+
+    def test_local_approval_registers_as_private(self):
+        path = self.intake_queue()
+        self.move_private()
+        self.reconcile()
+        proposal = goalie.read_proposal(path)
+        self.assertEqual(proposal["visibility"], "private")
+        self.assertEqual(proposal["execution_ref"]["work_id"], "w1")
+        state = goalie.load_work_state(goalie.work_dir(self.ws, "w1"))
+        self.assertEqual(state["discovery_origin"]["visibility"], "private")
+
+    def test_shared_approval_waits_for_local_approval(self):
+        path = self.intake_queue(by="teams:user")
+        self.move_private()
+        self.reconcile()
+        proposal = goalie.read_proposal(path)
+        self.assertEqual((proposal["status"], proposal["visibility"]), ("approved", "private"))
+        self.assertNotIn("execution_ref", proposal)
+        self.assertEqual(proposal["registration_reason"], goalie.PRIVATE_SHARED_HELD)
+        self.assertEqual(goalie.load_index(self.ws)["works"], {})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(goalie.main(["proposal", "approve", "p1", "--dir", str(self.ws),
+                                          "--reason", "本人が確認"]), 0)
+        self.assertIn("非共有", out.getvalue())
+        self.reconcile()
+        proposal = goalie.read_proposal(path)
+        self.assertEqual(proposal["execution_ref"]["work_id"], "w1")
+        self.assertEqual(proposal["registration_reason"], "")
+
+    def test_auto_approval_is_withdrawn_when_private(self):
+        path = self.intake_queue(by="policy", auto="readonly")
+        self.move_private()
+        self.reconcile()
+        proposal = goalie.read_proposal(path)
+        self.assertEqual((proposal["status"], proposal["visibility"]), ("pending", "private"))
+        self.assertNotIn("auto", proposal)
+        self.assertEqual(goalie.load_index(self.ws)["works"], {})
+
+    def test_missing_post_waits_then_registers(self):
+        path = self.intake_queue()
+        body = (self.public / "a.md").read_bytes()
+        (self.public / "a.md").unlink()
+        self.reconcile()
+        proposal = goalie.read_proposal(path)
+        self.assertEqual(proposal["registration_reason"], goalie.SOURCE_HELD["missing"])
+        self.assertEqual(goalie.load_index(self.ws)["works"], {})
+        (self.public / "a.md").write_bytes(body)
+        self.reconcile()
+        self.assertEqual(goalie.read_proposal(path)["execution_ref"]["work_id"], "w1")
+
+    def receive_intake(self, filename, **policy):
+        item = {"signal_id": "sa", "source_path": str(self.public / "a.md"), "kind": "info_due_soon",
+                "content_hash": self.post_hash, "locations": ["teams:general:a"], "visibility": "public", "identity": [1],
+                "roots": [{"collector": "info_intake", "root": str(self.public)}]}
+        goalie.write_json(self.folder / "evaluation.json", {
+            "id": "evaluation-1", "sources": {"post-a": [item]}, "remaining": 5})
+        self.policy["discovery"].update(policy)
+        prop = {"kind": "propose", "title": "返信する", "why": "post-a の返信待ち", "sources": ["post-a"],
+                "size": "small", "risk": "readonly", "suggested_route": "goal"}
+        active = [{"id": "sa", "source_path": item["source_path"], "kind": item["kind"]}]
+        with patch.object(discovery, "active_signals", return_value=active):
+            return goalie.receive_discovery(self.ws, self.policy, {"evaluation_id": "evaluation-1"},
+                                            filename, prop, self.ts, workspace_mode=True)
+
+    def test_receive_checks_post_before_creating_proposal(self):
+        body = (self.public / "a.md").read_bytes()
+        (self.public / "a.md").unlink()
+        self.assertEqual(self.receive_intake("01.json")["result"], "denied")
+        (self.public / "a.md").write_bytes(body)
+        self.move_private()
+        receipt = self.receive_intake("02.json", auto_execute=["readonly"])
+        self.assertEqual(receipt, {"result": "denied", "why": "非共有の投稿に基づく提案は受け付けません"})
+        self.assertEqual(goalie.proposal_queue(self.ws), [])
+        config = self.ws / ".goalie/config/goalie.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["intake"]["allow_private_copilot"] = True
+        config.write_text(json.dumps(data), encoding="utf-8")
+        receipt = self.receive_intake("03.json", auto_execute=["readonly"])
+        self.assertEqual(receipt["result"], "accepted")
+        self.assertNotIn("auto", receipt)
+        proposal, = goalie.proposal_queue(self.ws)
+        self.assertEqual((proposal["status"], proposal["visibility"]), ("pending", "private"))

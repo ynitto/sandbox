@@ -18,9 +18,12 @@ def matches(fields, prior):
 
 
 def ready(rule, now, conf):
-    return (conf["audit_percent"] > 0 and conf["audit_max_per_day"] > 0
-            and not rule["severe"] and len(rule["confirmed"]) >= conf["audit_min_confirmations"]
-            and sum(eid in rule["mismatch"] for eid in rule["recent"]) < conf["audit_l2_threshold"]
+    # 設定の値が設計下限より緩くても、下限（抽出 2% 以上・確認 10 件以上・直近 L2 2 件で不採用）で判定する。
+    minimum = max(conf["audit_min_confirmations"], fl.AUDIT_MIN_CONFIRMATIONS)
+    threshold = min(conf["audit_l2_threshold"], fl.AUDIT_L2_THRESHOLD)
+    return (conf["audit_percent"] >= fl.AUDIT_PERCENT and conf["audit_max_per_day"] > 0
+            and not rule["severe"] and sum(e.get("sampled") is True for e in rule["confirmed"].values()) >= minimum
+            and sum(eid in rule["mismatch"] for eid in rule["recent"]) < threshold
             and now - dt.datetime.fromisoformat(rule["since"]) >= dt.timedelta(days=7))
 
 
@@ -67,10 +70,12 @@ def review(state, found, now, conf, logs, versions):
         known = previous.get("version") == prior["version"]
         if changed and fixed is not None and (prior["eligible"] or known) and eid not in rule["severe"]:
             evidence = dict(version=prior["version"], decision_id=prior["decision_id"])
-            audited = (known and previous.get("sampled", True)) or (
-                prior.get("sampled", False) and active_sample(event, now.date()))
-            evidence["sampled"] = audited
-            if fixed >= 2 or audited:
+            active = active_sample(event, now.date())
+            sampled = (known and previous.get("sampled") is True) or (prior.get("sampled", False) and active)
+            evidence["sampled"] = sampled
+            # 確認（L0・L1 のまま）として数えるのは抽出の有効期間内だけ。L2 以上の訂正は期限切れでも記録する。
+            confirm = sampled and active
+            if fixed >= 2 or confirm:
                 rule["confirmed"].pop(eid, None)
                 rule["mismatch"].pop(eid, None)
                 if fixed >= 3:
@@ -78,7 +83,7 @@ def review(state, found, now, conf, logs, versions):
                     requests[tag].append(("severe", eid))
                 elif fixed == 2:
                     rule["mismatch"][eid] = evidence
-                elif audited:
+                else:
                     rule["confirmed"][eid] = evidence
                 rule["recent"] = ([x for x in rule["recent"] if x != eid] + [eid])[-10:]
                 rule["history"].append(dict(at=now.isoformat(), event=eid, op="fix", level=fixed, **evidence))

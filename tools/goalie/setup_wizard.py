@@ -505,11 +505,24 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
             "proposal_inbox": (sync / "proposal-inbox").as_posix(),
             "ledger": (hub / ".copilot-jobs/submitted.json").as_posix(),
             "artifact_root": artifacts.as_posix(),
-            "stuck_threshold_sec": 3600,
         },
         "schedule": {"intake": {"every_min": 5}, "harvest": {"at": "08:00", "grace_hours": 6},
                      "feed_triage": {"every_min": 15}},
     }
+    try:
+        saved = read_object(hub / GOALIE_CONFIG, {})
+    except (OSError, ValueError, RecursionError):
+        saved = {}
+    run = saved.get("run")
+    config["run"] = {"stuck_threshold_sec": 3600, **(run if isinstance(run, dict) else {}), **config["run"]}
+    schedule = saved.get("schedule")
+    if isinstance(schedule, dict):
+        for name, value in schedule.items():
+            if isinstance(value, dict) and name in config["schedule"]:
+                config["schedule"][name].update(value)
+            else:
+                config["schedule"][name] = value
+    config = {**saved, **config}
     # 集約マークダウンの置き場所（共有・非共有）。goalie は読むだけで、取得と集約は外の仕組みが行う。
     places = {}
     if intake_public or intake_private:
@@ -518,24 +531,28 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
     if names and proposals:
         places["me"] = list(names)
     # ソースごとの共有の上限と非共有の Copilot 利用は本人が書く設定。やり直しても消さない（消すと緩む・変わるため）。
-    try:
-        kept = intake.read_config(hub)
-    except ValueError:
+    kept = saved.get("intake")
+    if not isinstance(kept, dict):
         kept = {}
     for key in ("sources", "allow_private_copilot"):
         if key in kept:
             places[key] = kept[key]
+    # 前回の位置のまま置き換える（再実行で並びが変わると差分として扱われる）。
     if places:
         config["intake"] = places
+    else:
+        config.pop("intake", None)
     if feed == "on":
         # 出来事の要約と振り分け（Copilot は事前フィルターで決まらない中間だけ）。キーワードは本人が足す。
         # ウィザードをやり直しても、本人が書いたキーワード・学習・監査の設定は残す。
         triage = {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [],
                   "watch_senders": [], "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20}
+        if isinstance(saved.get("feed_triage"), dict):
+            triage.update(saved["feed_triage"])
         triage.update(dict(previous_triage or {}))
         config["feed_triage"] = triage
     if proposals:
-        config["harvest"] = {}
+        config.setdefault("harvest", {})
     config.update(today or {})
     return json_text(config)
 
