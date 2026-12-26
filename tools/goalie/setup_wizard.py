@@ -35,7 +35,7 @@ GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "feed_events.py",
-    "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py",
+    "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
@@ -2140,7 +2140,7 @@ class Wizard:
                   "既存設定を優先して補います。未導入のプラグイン分はスキップします。")
         if not preview:
             import obsidian_frontend
-            result = obsidian_frontend.install(self.hub, vault)
+            result = obsidian_frontend.install(self.hub, vault, wiki_dir)
             self.note("Obsidian 雛形の更新（古い内容は .bak に退避） " + ("、".join(result["updated"]) or "なし"))
             self.note("Obsidian 設定の追加 " + ("、".join(result["written"]) or "なし"))
             self.note("Obsidian 設定のスキップ " + ("、".join(result["skipped"]) or "なし"))

@@ -737,6 +737,15 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
     ```
 
     語・送信者・場所は部分一致で、大文字小文字を区別しません。場所は投稿の `channel`（無ければ置き場所からのフォルダ。例 `teams/general`）です。本文に書かれた指示で規則や学習は変わりません。
+  - **ナレッジのまとめ。** 振り分けと同じバッチの回に、集約マークダウン（過去分も含む）から話題を見つけ、Obsidian の Wiki（既定 `llm-wiki`）の `digest/<話題>.md` に話題ごとのまとめを書きます。非共有の投稿の話題は `private/digest/` に分けて書きます。1 回に扱う話題と投稿の数に上限があり、残りは次の回に続けます（新着と最古の未処理に枠を分け、話題または投稿の上限が 1 なら交互に進めます）。まとめの本文は `%% goalie:begin … %%`〜`%% goalie:end %%` の間だけを書き換えるので、手書きはその外に書きます。止めるときや上限を変えるときは `goalie.json` に書きます。
+
+    集約md と Wiki を同じ Vault に置き、共有と非共有はフォルダを分けます。出典は `[[集約/teams/週報|週報]]` のように Vault 相対でリンクします。Vault 外やリンクに使えない名前はパスで表示します。`tags`（`goalie/digest` と `goalie/public` または `goalie/private`）と `aliases`（話題名）は編集できます。`keywords` は出典から自動更新します。
+
+    取得元・範囲が違う投稿は同じ語でも別の話題です。横断してまとめるときは、初回取り込み前に次の設定の中へ `"cross_topics": [{"visibility": "public", "alias": "配布計画", "ids": ["teams:general:a", "mail:project:b"]}]` を追加します。区分と投稿 ID が一意に一致する投稿だけが入ります。
+
+    ```jsonc
+    "knowledge_digest": {"enabled": true, "max_topics": 5, "max_posts": 100, "min_units": 3}  // min_units: 話題にする語が出てくるスレッドの最低数
+    ```
 - 段階 2・3 の判断に使う計測を `python feed_events.py --dir C:/work/hub stats`（`--days 14`、`--json` も可）で表示します。取り込みから表示までの時間、方向性あり・なし別の選択率（提案を作る・見送る・放置）、同じ内容が別の出来事になった重複、フィードから作った提案の承認率を、ハブの状態だけから集計します。本文・題・方向性の文面は使いません。直近 7 日の 1 行要約は `feed/計測.md` に書き、`today.md` の「未読の出来事」に出します。
 
 動作確認の手順（実機の Copilot app・Dagu では未検証）:
@@ -1185,7 +1194,7 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 | フォルダ | 書き手 | 中身 |
 | --- | --- | --- |
 | `config/` | 人とウィザード | `goalie.json`・`obsidian.json` |
-| `ledger/` | goalie | フィード（`feed-events.json`・`feed-recurrence.json`・`feed-triage.json`・`feed/`）、`tool-directives.jsonl`、トリアージの学習台帳 `learning.jsonl`、`schedule.json`・`batch.json`、`today-pilot/` |
+| `ledger/` | goalie | フィード（`feed-events.json`・`feed-recurrence.json`・`feed-triage.json`・`feed/`）、ナレッジのまとめ `knowledge-digest.json`、`tool-directives.jsonl`、トリアージの学習台帳 `learning.jsonl`、`schedule.json`・`batch.json`、`today-pilot/` |
 | `queue/` | 外から入り、処理したら消す | `vault-decisions/`・`feed-inbox/` |
 
 - ワークスペースの中核（`state.json`・`state-events.jsonl`・`works/`・`archive/`・`discovery/`・routines・`runs/`・`prompt.md`・`hook.jsonl`）とロックは動かしません。`.copilot-jobs/` も変えません。

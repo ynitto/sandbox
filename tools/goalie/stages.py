@@ -231,7 +231,13 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
             command += ["--me", name]
         if type(triage.get("max_per_day")) is int:
             command += ["--max-per-day", str(triage["max_per_day"])]
-        specs.append(("feed_triage", "feed_triage", [command], rules.get("feed_triage") or {"every_min": 15}))
+        commands = [command]
+        # ナレッジのまとめ（llm-wiki）は新しい段にせず、振り分けと同じ回の 2 つ目のコマンドとして少しずつ進める。
+        # 振り分けが失敗・ロック中でも呼ばれる（段の中のコマンドは独立）。止めるのは knowledge_digest.enabled: false。
+        digest = config.get("knowledge_digest")
+        if not (isinstance(digest, dict) and digest.get("enabled") is False):
+            commands.append(["knowledge_digest", "--dir", d, "run"])
+        specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage") or {"every_min": 15}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
@@ -280,7 +286,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, tomorrow, f"毎日 {hour:02d}:{minute:02d}（猶予 {grace}）"
 
 
-ALLOWED = ("goalie", "intake_mark", "feed_triage")
+ALLOWED = ("goalie", "intake_mark", "feed_triage", "knowledge_digest")
 
 
 def call(argv: list[str], g) -> int:

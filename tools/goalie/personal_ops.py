@@ -657,6 +657,7 @@ def feed_e2e(root, cli, run, stage):
     runner.write_export_json(hub / stages.CONFIG, {
         "intake": {"public": [str(shared)], "private": [str(private)]},
         "feed_triage": {"learning": True},
+        "knowledge_digest": {"min_units": 1, "max_topics": 10},   # 投稿が少ないので、1 スレッドの語からでもまとめを作る
     })
     windows_text(hub / stages.CONFIG)
     threads: dict[tuple, list] = {}
@@ -747,6 +748,19 @@ def feed_e2e(root, cli, run, stage):
     require(notes["相談"].fields["visibility"] == "private" and
             all(e["event"] != notes["相談"].fields["feed_id"] for e in pending["events"]),
             "非共有の投稿は既定で振り分け依頼に含めません")
+    stage("ナレッジのまとめ (batch feed_triage)")
+    # 振り分けと同じ回に、集約マークダウンから話題ごとのまとめを Wiki（既定 llm-wiki）に書く。
+    wiki = vault / "llm-wiki"
+    shared_notes = sorted((wiki / "digest").glob("*.md"))
+    private_notes = sorted((wiki / "private/digest").glob("*.md"))
+    require(shared_notes and private_notes,
+            f"まとめがありません（共有 {len(shared_notes)} 件・非共有 {len(private_notes)} 件）")
+    shared_digest = "".join(p.read_text(encoding="utf-8-sig") for p in shared_notes)
+    require("generated_by: goalie" in shared_digest and "見積書" in shared_digest, "共有のまとめの骨格が不正です")
+    require("定例の議題" not in shared_digest and "非共有の本文" not in shared_digest,
+            "共有のまとめに非共有の投稿が出ました")
+    require(any("定例の議題" in p.read_text(encoding="utf-8-sig") for p in private_notes),
+            "非共有の投稿のまとめが private/ にありません")
 
     def answer_job(job_id, payload):
         require(job_id in command("job", "next"), f"依頼 {job_id} を取得できません")
@@ -941,7 +955,7 @@ def e2e(args):
     except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as error:
         print(f"合成 E2E 不合格 ({phase}) — {error}", file=sys.stderr)
         return 1
-    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・集約マークダウンからのフィード・提案の方向性と下書き・非共有の扱い・固定・学習・再実行を確認し、テストフォルダを削除しました。")
+    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・集約マークダウンからのフィード・提案の方向性と下書き・ナレッジのまとめ・非共有の扱い・固定・学習・再実行を確認し、テストフォルダを削除しました。")
     print(f"Windows 条件: 空白と日本語を含むフォルダ（{E2E_FOLDER}）、BOM 付き・CRLF の入力、"
           "大文字小文字だけ違う名前、開いたままのファイル。")
     return 0

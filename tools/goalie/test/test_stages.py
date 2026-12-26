@@ -262,12 +262,23 @@ class SlowStageTests(unittest.TestCase):
         self.configure(intake={"me": ["にっと"]}, feed_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
         specs = {key: (commands, rule) for key, _name, commands, rule in stages.slow_stages(self.ws, stages.read_config(self.ws))}
         self.assertEqual(set(specs), {"feed_triage"})   # 旧の片付けの設定は読まない
-        (triage,), rule = specs["feed_triage"]
+        (triage, digest), rule = specs["feed_triage"]
         self.assertEqual(rule, {"every_min": 15})
         self.assertEqual(triage[:4], ["feed_triage", "--dir", str(self.ws), "run"])
         self.assertIn("にっと", triage)
         self.assertEqual(triage[-2:], ["--max-per-day", "50"])
         self.assertIn("feed_triage", stages.ALLOWED)
+        # ナレッジのまとめは新しい段にせず、振り分けと同じ回の 2 つ目のコマンドにする
+        self.assertEqual(digest, ["knowledge_digest", "--dir", str(self.ws), "run"])
+        self.assertIn("knowledge_digest", stages.ALLOWED)
+
+    def test_knowledge_digest_follows_feed_triage_and_can_be_disabled(self):
+        self.configure(feed_triage={}, knowledge_digest={"enabled": False})
+        specs = {key: commands for key, _name, commands, _rule in stages.slow_stages(self.ws, stages.read_config(self.ws))}
+        self.assertEqual([argv[0] for argv in specs["feed_triage"]], ["feed_triage"])
+        # 振り分けを使わない構成では段そのものが無く、まとめも動かない（壊れない）
+        self.configure(knowledge_digest={})
+        self.assertEqual(stages.slow_stages(self.ws, stages.read_config(self.ws)), [])
 
 
 if __name__ == "__main__":
