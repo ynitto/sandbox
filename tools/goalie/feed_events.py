@@ -620,8 +620,7 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
     if not migration or (scanned and complete_scan):
         state["scoped"] = True
     backlog = reconnect(state, scanned) if state.get("legacy_items") and complete_scan else set()
-    if migration and not complete_scan:
-        return []
+    pending = set(state.get("legacy_items", ())) if migration and not complete_scan else set()
     first = "started_at" not in state
     if first:
         state["started_at"] = stamp(now)
@@ -635,6 +634,8 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
     created = []
     for ident in sorted(scanned, key=lambda key: item_time(scanned[key])):
         item = scanned[ident]
+        if f"{item['source']}:{item['external_id']}" in pending and ident not in items:
+            continue  # 別の scope が欠けている可能性がある。旧 ID の照合だけ次の完全走査まで待つ。
         known = items.get(ident)
         if known is not None and "hash" not in known and known.get("event") not in events:
             known.update(hash=item["content_hash"], open=is_open(item))

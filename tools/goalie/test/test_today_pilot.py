@@ -44,6 +44,29 @@ class TodayPilot(unittest.TestCase):
         return fixtures.post_file(self.inbox, f"{source}/{ref}.md", id=ref, body=body, source=source,
                                   title="CSV", status="open", url=url)
 
+    def test_safe_intake_warning(self):
+        self.post()
+        bad = fixtures.post_file(self.inbox, "hidden-path.md", id="hidden-id", title="hidden-title",
+                                 body="hidden-body", visibility="private")
+        first = self.p.render()
+        self.assertIn("集約の警告", first)
+        bad.rename(self.inbox / "renamed.md")
+        self.assertEqual(first, self.p.render())
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def records():
+            return json.loads(ledger.read_text(encoding="utf-8"))["warnings"]
+
+        [key] = records()
+        self.assertEqual(first.count(key), 1)
+        self.assertNotIn("hidden-", first + str(records()))
+        (self.inbox / "renamed.md").unlink()
+        self.assertNotIn(key, self.p.render())
+        self.assertTrue(records()[key]["resolved_at"])
+        fixtures.post_file(self.inbox, "again.md", id="hidden-id", visibility="private")
+        self.assertIn(key, self.p.render())
+        self.assertEqual(records()[key]["alerts"], 2)
+
     def candidate(self, kind="investigate", prompt="ログを調べ、根拠付きで原因を報告。\n"):
         self.post()
         batch = self.p.prepare()["batch_id"]

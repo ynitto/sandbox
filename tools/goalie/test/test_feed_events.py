@@ -495,6 +495,40 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertEqual(self.note().fields["title"], "next")
 
+    def test_partial_after_migration(self):
+        self.prepare()
+        ob.save(self.ws / fe.STATE, {"started_at": NOW.isoformat(), "scoped": True,
+                                     "legacy_items": ["teams:p"], "items": {"teams:p": {"event": ""}}})
+        self.post("p", "t", "new")
+        (self.inbox / "bad.md").write_text("invalid")
+        self.sync()
+        self.assertEqual(len(self.events()), 1)
+
+    def test_partial_first_scan(self):
+        self.prepare(backfill_hours=24)
+        self.post("old", "old", "old", updated="2026-12-01T09:00:00+09:00")
+        self.post("new", "new", "new", posted=self.at(-1))
+        (self.inbox / "bad.md").write_text("invalid")
+        self.sync()
+        self.assertEqual([ob.Note(p).fields["title"] for p in self.events()], ["new"])
+        self.assertIn("started_at", fe.load(self.ws))
+
+    def test_partial_switch_processes_new_only(self):
+        self.prepare(backfill_hours=24)
+        ob.save(self.ws / fe.STATE, {"started_at": NOW.isoformat(), "items": {"teams:p": {"event": ""}}})
+        self.post("p", "t", "既読")
+        self.post("new", "t2", "返信依頼", posted=self.at(-1), needs_reply=True)
+        bad = self.inbox / "bad.md"
+        bad.write_text("invalid", encoding="utf-8")
+        for _ in range(2):
+            self.sync()
+            self.assertEqual([ob.Note(p).fields["title"] for p in self.events()], ["new"])
+            self.assertIn("teams:p", fe.load(self.ws)["items"])
+        bad.unlink()
+        self.sync()
+        self.assertEqual(len(self.events()), 1)
+        self.assertIn("teams:general:p", fe.load(self.ws)["items"])
+
     def test_switch_surfaces_unmatched_new_thread(self):
         """切替時に抑えるのは旧 ID で照合できた投稿だけ。直前の新しいスレッドは新着として出す。"""
         self.prepare(backfill_hours=24)

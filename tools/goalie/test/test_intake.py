@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import intake
@@ -45,6 +46,137 @@ class IntakeTests(unittest.TestCase):
         configure(self.hub, [self.public], [self.public / "dm"])
         with self.assertRaisesRegex(ValueError, "重ねられません"):
             intake.read_roots(self.hub)
+
+    def test_misplaced_private_duplicate(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp)
+        bad = post_file(self.public, "b.md", id="x", observed_at=stamp, visibility="private")
+        before = intake.model_items(self.hub)
+        bad.unlink()
+        self.assertEqual((before, intake.model_items(self.hub)), ([], []))
+
+    def test_private_header_precedes_invalid_body_and_later_public_copy(self):
+        bad = post_file(self.public, "bad.md", id="x", visibility="private")
+        bad.write_bytes(bad.read_bytes() + b"\xff\0")
+        items, warnings = self.load()
+        self.assertFalse(items)
+        self.assertIn("非共有", warnings[0]["reason"])
+        bad.unlink()
+        post_file(self.public, "a.md", id="x")
+        post_file(self.public, "other.md", id="x", scope="other")
+        self.assertEqual([item["scope"] for item in intake.model_items(self.hub)], ["other"])
+
+    def test_restricted_unclosed_eof(self):
+        post_file(self.public, "copy.md", id="x")
+        self.write(self.public, "bad.md", "---\nsource: teams\nscope: general\nid: x\nvisibility: private")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertIn("frontmatter", {w["kind"] for w in warnings})
+
+    def test_restricted_invalid_section_id(self):
+        post_file(self.public, "copy.md", id="x")
+        path = thread_file(self.public, "bad.md", [], visibility="private")
+        path.write_bytes(path.read_bytes() + b"## bad\nid: \xff\n\n## valid\nid: x\n")
+        self.assertEqual(intake.model_items(self.hub), [])
+
+    def test_restricted_private_copy(self):
+        post_file(self.public, "a.md", id="x", body="public")
+        post_file(self.public, "b.md", id="x", visibility="private")
+        post_file(self.private, "c.md", id="x", body="valid", observed_at="2026-01-01T00:00:00Z")
+        self.assertEqual(intake.model_items(self.hub), [])
+        config = self.hub / intake.CONFIG
+        data = json.loads(config.read_text())
+        data["intake"]["allow_private_copilot"] = True
+        config.write_text(json.dumps(data))
+        [item] = intake.model_items(self.hub)
+        self.assertEqual((item["body"], item["place"], item["visibility"]), ("valid", "private", "private"))
+
+    def test_restricted_sections(self):
+        for ident in "xyz":
+            post_file(self.public, ident + ".md", id=ident)
+        thread_file(self.public, "bad.md", [
+            dict(heading="dummy-heading", author="a", id="x", body="dummy-body\n~~~\n## example\nid: z\n~~~"),
+            dict(heading="second", id="y")], visibility="private")
+        items, warnings = self.load()
+        self.assertEqual([i["external_id"] for i in items], ["z"])
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        self.assertNotIn("dummy-", str(warnings) + ledger.read_text())
+
+    def test_restricted_open_header(self):
+        for ident in "xy":
+            post_file(self.public, ident + ".md", id=ident)
+        for n, filler in enumerate(["#\n" * 1000, "a" * 100000 + "\n"]):
+            self.write(self.public, f"bad{n}.md", "---\nsource: teams\nscope: general\nvisibility: private\nid: x\n"
+                       + filler + "id: y\n---\n")
+        items, warnings = self.load()
+        self.assertEqual([i["external_id"] for i in items], ["y"])
+        self.assertEqual(sum(w["kind"] == "frontmatter" for w in warnings), 2)
+
+    def test_restricted_partial_identity(self):
+        for source in ("teams", "mail"):
+            for ident in "xy":
+                post_file(self.public, source + ident + ".md", id=ident, source=source, scope="other")
+        post_file(self.public, "a.md", id="x", scope="", visibility="private")
+        post_file(self.public, "b.md", id="y", source="", scope="", visibility="private")
+        self.assertEqual([(i["source"], i["external_id"]) for i in intake.model_items(self.hub)], [("mail", "x")])
+
+    def test_warning_unknown_root(self):
+        records = {}
+        warning = dict(path=str(self.base / "outside"), kind="encoding", identity="")
+        self.assertTrue(intake._record_warnings(records, [warning], intake.read_roots(self.hub)))
+        self.assertFalse(next(iter(records.values()))["public"])
+
+    def test_warning_unchanged(self):
+        post_file(self.public, "bad.md", id="x", author="")
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        self.assertTrue(ledger.exists())
+        with patch.object(intake, "_atomic_write") as write:
+            self.load()
+        write.assert_not_called()
+
+    def test_warning_dedup_and_escalation(self):
+        thread_file(self.public, "heartbeat.md", [], count=0)
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def record():
+            self.load()
+            [entry] = json.loads(ledger.read_text(encoding="utf-8"))["warnings"].values()
+            return entry
+
+        bad = post_file(self.private, "bad.md", id="x", author="")
+        self.assertEqual(record()["alerts"], 1)
+        bad.rename(self.public / "bad.md")
+        self.assertEqual(record()["alerts"], 2)
+        post_file(self.public, "again.md", id="x", author="", body="変更")
+        row = record()
+        self.assertEqual((row["alerts"], row["count"]), (2, 2))
+        (self.public / "again.md").unlink()
+        self.assertEqual(record()["count"], 1)
+        self.assertEqual(len(intake.warning_lines(self.hub)), 1)
+
+    def test_conflict_alert_escalates_when_private_copy_appears(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", body="a", observed_at=stamp)
+        post_file(self.public, "b.md", id="x", body="b", observed_at=stamp)
+        _, [warning] = self.load()
+        post_file(self.private, "c.md", id="x", body="c", observed_at=stamp)
+        for _ in range(2):
+            self.load()
+            ledger = self.hub / ".goalie/discovery/intake-versions.json"
+            records = json.loads(ledger.read_text(encoding="utf-8"))["warnings"]
+            self.assertEqual(records[warning["warning_id"]]["alerts"], 2)
+
+    def test_warning_fallback_ignores_body_changes(self):
+        bad = self.write(self.public, "hidden-path.md", "hidden-body")
+        _, [first] = self.load()
+        bad.write_text("hidden-revision", encoding="utf-8")
+        _, [second] = self.load()
+        self.assertEqual(first["warning_id"], second["warning_id"])
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        records = json.loads(ledger.read_text(encoding="utf-8"))["warnings"]
+        self.assertNotIn("hidden-", str(records))
+        self.assertEqual(records[first["warning_id"]]["alerts"], 1)
 
     def test_multi_post_file(self):
         path = thread_file(self.public, "teams/general/2026-12-19.md", [

@@ -271,19 +271,6 @@ def _value(value: str) -> str:
     return value.encode("utf-8", "replace").decode("utf-8")
 
 
-def _read(path: Path) -> tuple[str, bytes] | None:
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return None
-    if b"\0" in raw:
-        return None
-    try:
-        return raw.decode("utf-8-sig"), raw
-    except UnicodeDecodeError:
-        return None
-
-
 def _private(name: str) -> bool:
     return bool(PRIVATE_NAME.search(name)) or any(s.lower() in PRIVATE_SUFFIXES for s in Path(name).suffixes)
 
@@ -331,13 +318,7 @@ def _moment(value: str) -> dt.datetime | None:
         return None
 
 
-def _sections(body: str) -> list[tuple[str, dict, str]]:
-    """本文の投稿節（見出し・属性・本文）。
-
-    区切りはコードフェンス（``` や ~~~）の外にある「## 見出し」の直後に投稿の属性行が続く行だけ。フェンスの中の
-    見出しや属性は本文に残す。属性行の続かない「## 見出し」、エスケープした「\\## 見出し」も本文。"""
-    lines = body.split("\n")
-    starts = []
+def _outside_fences(lines):
     fence = ""
     for number, line in enumerate(lines):
         if fence:
@@ -349,6 +330,30 @@ def _sections(body: str) -> list[tuple[str, dict, str]]:
         if opening and not (opening[1][0] == "`" and "`" in opening[2]):
             fence = opening[1]
             continue
+        yield number, line
+
+
+def _section_ids(stream):
+    """誤配置ファイルでは見出し直後の連続した属性だけを調べ、本文や見出しを保存しない。"""
+    following = -1
+    for number, line in _outside_fences(stream):
+        if SECTION.match(line):
+            following = number + 1
+        elif number == following and (pair := _attribute(line)):
+            if _key(pair[0]) == "id" and pair[1].strip():
+                yield pair[1].strip()
+            else:
+                following += 1
+
+
+def _sections(body: str) -> list[tuple[str, dict, str]]:
+    """本文の投稿節（見出し・属性・本文）。
+
+    区切りはコードフェンス（``` や ~~~）の外にある「## 見出し」の直後に投稿の属性行が続く行だけ。フェンスの中の
+    見出しや属性は本文に残す。属性行の続かない「## 見出し」、エスケープした「\\## 見出し」も本文。"""
+    lines = body.split("\n")
+    starts = []
+    for number, line in _outside_fences(lines):
         match = SECTION.match(line)
         if match and number + 1 < len(lines) and _attribute(lines[number + 1]):
             starts.append(number)
@@ -428,9 +433,27 @@ class _Collector:
         self.conflicts = set()
         self.sources = sources or {}
         self.unregistered = set()
+        self.restricted = set()
+        self.partial = set()
+        self.partial_identity = None
+        self.identity = ""
 
-    def warn(self, path: Path, reason: str, post: str = "", **flags) -> None:
-        self.warnings.append({"path": str(path), "post": post, "reason": reason, **flags})
+    def identify(self, meta: dict, ident: str) -> None:
+        self.identity = ""
+        self.partial_identity = None
+        if ident and ident.casefold().replace(" ", "") not in UNRESOLVED_IDS:
+            if meta.get("source") and meta.get("scope"):
+                self.identity = scoped_key(meta["source"], meta["scope"], ident)
+            else:
+                self.partial_identity = (meta.get("source", ""), ident)
+
+    def warn(self, kind: str, path: Path, reason: str, post: str = "", **flags) -> None:
+        if kind == "misplaced" and self.identity:
+            self.restricted.add(self.identity)
+        elif kind == "misplaced" and self.partial_identity:
+            self.partial.add(self.partial_identity)
+        self.warnings.append({"path": str(path), "post": post, "reason": reason, "kind": kind,
+                              "identity": self.identity, **flags})
 
     def ceiling(self, source: str) -> str:
         """ソースの共有の上限。未登録は非共有。"""
@@ -440,42 +463,92 @@ class _Collector:
 MISROUTED = "共有の置き場に非共有（{}）があります。読みません。集約側の振り分けを直してください"
 
 
+HEADER_LINES = 256
+HEADER_BYTES = 64 * 1024
+
+
 def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
-    loaded = _read(path)
-    if loaded is None:
-        out.warn(path, "読めません（UTF-8 のテキストではない）")
-        return
-    text = loaded[0].replace("\r\n", "\n").replace("\r", "\n")
-    raw_meta, body = parse_frontmatter(text)
+    out.identity = ""
+    try:
+        # 改行を統一し、共有区分を確認するまで本文を解析しない。不正な本文でも宣言は有効。
+        with path.open(encoding="utf-8-sig", errors="surrogateescape") as stream:
+            header = []
+            remaining = HEADER_BYTES
+            closed = False
+            for _ in range(HEADER_LINES):
+                line = stream.readline(remaining + 1)
+                remaining -= len(line.encode("utf-8", errors="surrogateescape"))
+                if not line or remaining < 0:
+                    break
+                header.append(line)
+                if len(header) == 1 and line.strip() != "---":
+                    break
+                if len(header) > 1 and line.strip() in ("---", "..."):
+                    closed = True
+                    break
+            text = "".join(header)
+            if header and header[0].strip() == "---" and not closed:
+                # 上限内の完全な行だけで共有上限を判定し、投稿としては受理しない。
+                fields, _ = parse_frontmatter(text + "\n---\n")
+                meta = _normalize(fields)
+                out.identify(meta, meta.get("id", ""))
+                if place == "public" and meta.get("visibility") == "private":
+                    out.warn("misplaced", path, "共有の置き場に非共有の宣言があります")
+                out.warn("frontmatter", path, "上限内に frontmatter の終端がありません")
+                return
+            _check_text(text)
+            raw_meta, _ = parse_frontmatter(text)
+            _read_posts(path, root, place, out, raw_meta, stream)
+    except (OSError, UnicodeError):
+        out.warn("encoding", path, "読めません（UTF-8 のテキストではない）")
+
+
+def _check_text(text: str) -> None:
+    if "\0" in text or re.search(r"[\udc80-\udcff]", text):
+        raise UnicodeError
+
+
+def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: dict, stream) -> None:
     if not raw_meta:
-        out.warn(path, "frontmatter がありません")
+        out.warn("frontmatter", path, "frontmatter がありません")
         return
     meta = _normalize(raw_meta)
-    missing = [key for key in FILE_KEYS if not meta.get(key)]
-    if missing:
-        out.warn(path, f"{'・'.join(missing)} がありません")
-        return
-    if meta["schema_version"] not in SCHEMA_VERSIONS:
-        out.warn(path, f"schema_version {meta['schema_version']} は読めません（{'・'.join(SCHEMA_VERSIONS)} のみ）")
-        return
-    visibility = meta["visibility"].lower()
-    if visibility not in VISIBILITIES:
-        out.warn(path, "visibility は public か private です")
-        return
-    if place == "public" and visibility == "private":
-        out.warn(path, "共有の置き場に非共有（visibility: private）のファイルがあります。読みません")
+    out.identify(meta, meta.get("id", ""))
+    if place == "public" and meta.get("visibility", "").lower() == "private":
+        reason = "共有の置き場に非共有（visibility: private）のファイルがあります。本文は取り込みません"
+        found = False
+        if "id" not in meta:
+            for ident in _section_ids(stream):
+                out.identify(meta, ident)
+                out.warn("misplaced", path, reason)
+                found = True
+        if not found:
+            out.warn("misplaced", path, reason)
         return
     try:
         folder = path.parent.relative_to(root).as_posix()
     except ValueError:
         folder = ""
     folder = "" if folder == "." else folder
-    if place == "public" and forced_private(meta["source"], meta.get("channel", ""), meta["scope"], folder):
-        out.warn(path, MISROUTED.format("Teams のチャット・会議"))
+    if place == "public" and forced_private(meta.get("source", ""), meta.get("channel", ""), meta.get("scope", ""), folder):
+        out.warn("misplaced", path, MISROUTED.format("Teams のチャット・会議"))
         return
-    if place == "public" and _source_name(meta["source"]) in out.sources and out.ceiling(meta["source"]) == "private":
-        out.warn(path, MISROUTED.format(f"共有の上限が非共有のソース {meta['source']}"))
+    if place == "public" and _source_name(meta.get("source", "")) in out.sources and out.ceiling(meta["source"]) == "private":
+        out.warn("misplaced", path, MISROUTED.format(f"共有の上限が非共有のソース {meta['source']}"))
         return
+    missing = [key for key in FILE_KEYS if not meta.get(key)]
+    if missing:
+        out.warn("fields", path, f"{'・'.join(missing)} がありません")
+        return
+    if meta["schema_version"] not in SCHEMA_VERSIONS:
+        out.warn("schema", path, f"schema_version {meta['schema_version']} は読めません（{'・'.join(SCHEMA_VERSIONS)} のみ）")
+        return
+    visibility = meta["visibility"].lower()
+    if visibility not in VISIBILITIES:
+        out.warn("visibility", path, "visibility は public か private です")
+        return
+    body = stream.read()
+    _check_text(body)
     source = (str(root), meta["source"], meta["scope"])
     beat = _moment(meta.get("updated_at", ""))
     if beat:
@@ -493,24 +566,24 @@ def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
     count = meta.get("count")
     if "id" in meta:   # 1 ファイル 1 投稿
         if count is not None and count != "1":
-            out.warn(path, f"count {count[:20]} が 1 投稿のファイルと合いません。このファイルは保留します")
+            out.warn("count", path, f"count {count[:20]} が 1 投稿のファイルと合いません。このファイルは保留します")
             return
         post = {key: meta[key] for key in POST_KEYS + VERSION_KEYS if key in meta}
         _add(out, path, place, base, post, body.strip("\n"), meta.get("title") or path.stem, "")
         return
     sections = _sections(body)
     if sections and count is None:
-        out.warn(path, "複数投稿のファイルに count（投稿の数）がありません。このファイルは保留します")
+        out.warn("count", path, "複数投稿のファイルに count（投稿の数）がありません。このファイルは保留します")
         return
     if sections and count != str(len(sections)):
         # 本文の引用（「## 見出し」＋属性行の例など）で区切りがずれた。投稿を作り足したり本文を切ったりしない。
-        out.warn(path, f"count {count[:20]} と投稿の区切り {len(sections)} 件が合いません。このファイルは保留します"
+        out.warn("count", path, f"count {count[:20]} と投稿の区切り {len(sections)} 件が合いません。このファイルは保留します"
                        "（本文の行頭の「## 」は「\\## 」にエスケープするか、コードフェンスに入れてください）")
         return
     if not sections:
         if meta.get("count") == "0" and beat and all(not line.strip() or line.startswith("# ") for line in body.splitlines()):
             return
-        out.warn(path, "投稿がありません（「## 見出し」の直後に id などの属性行を書きます）")
+        out.warn("empty", path, "投稿がありません（「## 見出し」の直後に id などの属性行を書きます）")
         return
     for heading, fields, text in sections:
         _add(out, path, place, base, _normalize(fields), text, heading, heading)
@@ -523,26 +596,27 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     for key in VERSION_KEYS:
         post.pop(key, None)
     ident = post.get("id", "")
+    out.identify(base, ident)
     where = label or ident
     if not ident:
-        out.warn(path, "投稿の ID がありません（ID 未確定）。goalie は採番しません", where)
+        out.warn("id", path, "投稿の ID がありません（ID 未確定）。goalie は採番しません", where)
         return
     if ident.casefold().replace(" ", "") in UNRESOLVED_IDS:
-        out.warn(path, "投稿の ID が未確定です。goalie は採番しません", where)
+        out.warn("id", path, "投稿の ID が未確定です。goalie は採番しません", where)
         return
     visibility = (post.get("visibility") or base["visibility"]).lower()
     if visibility not in VISIBILITIES:
-        out.warn(path, "visibility は public か private です", where)
+        out.warn("visibility", path, "visibility は public か private です", where)
         return
     if place == "public" and visibility == "private":
-        out.warn(path, "共有の置き場に非共有（visibility: private）の投稿があります。読みません", where)
+        out.warn("misplaced", path, "共有の置き場に非共有（visibility: private）の投稿があります。読みません", where)
         return
     if post.get("deleted", "false").lower() not in ("true", "false"):
-        out.warn(path, "deleted は true か false です", where)
+        out.warn("deleted", path, "deleted は true か false です", where)
         return
     deleted = post.get("deleted", "").lower() == "true"
     if not deleted and post.get("status", "").lower() == "removed":
-        out.warn(path, "削除には deleted: true が必要です", where)
+        out.warn("deleted", path, "削除には deleted: true が必要です", where)
         return
     if deleted:
         post.setdefault("author", "")
@@ -551,18 +625,18 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     if not deleted and not body.strip():
         missing.append("本文")
     if missing:
-        out.warn(path, f"{'・'.join(missing)} がありません", where)
+        out.warn("fields", path, f"{'・'.join(missing)} がありません", where)
         return
     moment = _moment(post["posted_at"])
     if moment is None:
-        out.warn(path, f"日時を読めません（タイムゾーン必須）: {post['posted_at'][:40]}", where)
+        out.warn("date", path, f"日時を読めません（タイムゾーン必須）: {post['posted_at'][:40]}", where)
         return
     if deleted:
         body = ""
     channel = post.get("channel") or base["channel"]
     if forced_private(base["source"], channel, base["scope"], base["folder"]):
         if place == "public":
-            out.warn(path, MISROUTED.format("Teams のチャット・会議"), where)
+            out.warn("misplaced", path, MISROUTED.format("Teams のチャット・会議"), where)
             return
         visibility = "private"
     if place == "private":
@@ -572,12 +646,13 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
         key = (base["root"], _source_name(base["source"]))
         if key not in out.unregistered:
             out.unregistered.add(key)
-            out.warn(path, f"ソース {base['source'][:40]} は共有の上限が未登録のため、非共有として扱います"
-                           "（goalie.json の intake.sources で登録できます）", heartbeat_only=True)
+            out.warn("unregistered", path, f"ソース {base['source'][:40]} は共有の上限が未登録のため、非共有として扱います"
+                     "（goalie.json の intake.sources で登録できます）", heartbeat_only=True,
+                     identity=scoped_key(base["source"], "", ""))
     identity = scoped_key(base["source"], base["scope"], ident)
     observed = _moment(version) if version else moment
     if not observed:
-        out.warn(path, "版の日時が不正です", where)
+        out.warn("date", path, "版の日時が不正です", where)
         return
     item = {
         "identity": identity, "source": base["source"], "external_id": ident, "scope": base["scope"],
@@ -596,7 +671,7 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     try:
         stamp = observed.timestamp()
     except (OSError, OverflowError, ValueError):
-        out.warn(path, "日時が範囲外です", where)
+        out.warn("date", path, "日時が範囲外です", where)
         return
     rank = (stamp, deleted)
     known = out.items.get(identity)
@@ -605,7 +680,7 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
             item["visibility"] = "private"   # 隔離を優先する
         if rank == known[0] and item["content_hash"] != known[1]["content_hash"]:
             out.conflicts.add(identity)
-            out.warn(path, "同じ版の内容が競合しています", identity)
+            out.warn("conflict", path, "同じ版の内容が競合しています", identity, sensitive=item["visibility"] == "private")
         if rank <= known[0]:
             if item["visibility"] == "private":
                 known[1]["visibility"] = "private"
@@ -618,28 +693,40 @@ def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
                 sources: dict[str, str] | None = None) -> tuple[list[dict], list[dict]]:
     """置き場所の集約マークダウンを読み、(項目, 警告) を返す。印は重ねない。
 
-    held を渡すと、同じ版で競合して保留した投稿の {同一性: {"rank", "visibility"}}（関わった版のうち最も厳しい区分）
-    を入れる。sources はソースごとの共有の上限（read_sources）。"""
+    held には保留した投稿の同一性ごとに共有上限と、判明した場合は版の順位を入れる。
+    sources はソースごとの共有の上限（read_sources）。"""
     out = _Collector(sources)
     for place in PLACES:
         for root in (places or {}).get(place, []):
             root = Path(root)
+            out.identity = ""
             if root.is_symlink() or not root.is_dir():
-                out.warn(root, "置き場所のフォルダがありません、またはリンクです")
+                out.warn("root", root, "置き場所のフォルダがありません、またはリンクです")
                 continue
             found = False
             for path in _files(root):
                 found = True
                 _read_file(path, root, place, out)
             if not found:
-                out.warn(root, "集約の稼働を確認できません（ファイルなし）")
+                out.warn("inactive", root, "集約の稼働を確認できません（ファイルなし）")
+        if place == "public":
+            # private 側との版比較より先に、誤配置に関わる public 側のコピーだけを保留する。
+            for key, (_, item) in out.items.items():
+                ident = item["external_id"]
+                if (item["source"], ident) in out.partial or ("", ident) in out.partial:
+                    out.restricted.add(key)
+            for key in out.restricted:
+                out.items.pop(key, None)
+                out.conflicts.discard(key)
+                if held is not None:
+                    held[key] = {"visibility": "private"}
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
     for (root, source, scope), (beat, path) in out.beats.items():
         if beats is not None:
             beats[scoped_key(root, source, scope)] = [root, source, scope]
         if not beat or beat <= cutoff:
-            out.warn(path, f"{source} / {scope} の稼働を確認できません（updated_at がないか24時間以上前）")
-            out.warnings[-1]["heartbeat_only"] = True
+            out.warn("heartbeat", path, f"{source} / {scope} の稼働を確認できません（updated_at がないか24時間以上前）",
+                     identity=scoped_key(source, scope, ""), heartbeat_only=True)
     if held is not None:
         for key in out.conflicts:
             rank, item = out.items[key]
@@ -679,6 +766,81 @@ def overlay_marks(items: list[dict], marks: dict) -> list[dict]:
     return items
 
 
+WARNING_LABELS = {
+    "encoding": "文字コード不正", "frontmatter": "frontmatter 欠落", "fields": "必須項目不足",
+    "schema": "未対応の形式", "visibility": "共有区分不正", "misplaced": "非共有の誤配置",
+    "count": "投稿数不正", "empty": "投稿なし", "id": "ID 未確定", "deleted": "削除指定不正",
+    "date": "日時不正", "unregistered": "共有上限未登録", "conflict": "同一版の競合",
+    "root": "置き場所不正", "inactive": "集約ファイルなし", "heartbeat": "更新未確認",
+    "missing": "集約欠落", "stale": "古い版",
+}
+
+
+def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
+    """同一走査内の件数をまとめる。検出時刻・ファイルの版は再警告の条件にしない。"""
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    current = {}
+    for warning in warnings:
+        path = Path(warning["path"])
+        place, root = next(((place, root) for place in PLACES for root in places.get(place, ())
+                            if path.is_relative_to(root)), ("private", path.parent))
+        kind = warning["kind"]
+        target = warning["identity"]
+        if not target:
+            relative = os.path.normcase(os.path.normpath(path.relative_to(root)))
+            target = json.dumps([os.path.normcase(os.path.normpath(root)), relative])
+        key = "iw-" + _hash(kind + "\0" + target)[:20]
+        warning["warning_id"] = key
+        try:
+            version = path.stat().st_mtime_ns if path != root else 0
+        except OSError:
+            version = 0
+        row = current.setdefault(key, dict(kind=kind, count=0, public=False, severity=0,
+                                           version=0, last_seen=now))
+        row["count"] += 1
+        row["public"] |= place == "public"
+        row["version"] = max(row["version"], version)
+        row["severity"] = max(row["severity"], 2 if kind == "misplaced" or warning.get("sensitive")
+                              else 0 if warning.get("heartbeat_only") else 1)
+
+    changed = False
+    for key, prior in records.items():
+        if key not in current and not prior.get("resolved_at"):
+            prior["resolved_at"] = now
+            changed = True
+    for key, row in current.items():
+        prior = records.get(key, {})
+        alert = (not prior or prior.get("resolved_at") or row["public"] > prior["public"]
+                 or row["severity"] > prior["severity"])
+        row["alerts"] = prior.get("alerts", 0) + int(bool(alert))
+        row["alerted_at"] = now if alert else prior["alerted_at"]
+        row["last_resolution"] = prior.get("resolved_at") or prior.get("last_resolution", "")
+        row["resolved_at"] = ""
+        if prior and all(prior.get(k) == v for k, v in row.items() if k != "last_seen"):
+            continue
+        records[key] = row
+        changed = True
+    return changed
+
+
+def warning_lines(hub: Path) -> list[str]:
+    """Today へは固定の種別名、警告 ID と現在の件数だけを渡す。"""
+    import runner
+    try:
+        ledger = runner.read_export_json(Path(hub) / ".goalie/discovery/intake-versions.json")
+    except FileNotFoundError:
+        return []
+    lines = []
+    for key, row in sorted(ledger.get("warnings", {}).items()):
+        if row.get("resolved_at") or not re.fullmatch(r"iw-[0-9a-f]{20}", key):
+            continue
+        label = WARNING_LABELS.get(row.get("kind"))
+        count = row.get("count")
+        if label and type(count) is int and count > 0:
+            lines.append(f"- `{key}` {label}（{count} 件）")
+    return lines
+
+
 def load(hub: Path) -> tuple[list[dict], list[dict]]:
     """ハブの置き場所から (項目, 警告) を返す。印付けの台帳の印を重ねる。置き場所が無ければ ([], [])。"""
     places = read_roots(hub)
@@ -704,7 +866,8 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
                 raise ValueError(f"{path} の取得元が不正です")
             root, source, scope = parts
             if root in roots and key not in beats:
-                warnings.append(dict(path=root, post="", reason=f"{source} / {scope} の集約が見つかりません"))
+                warnings.append(dict(path=root, post="", kind="missing", identity=scoped_key(source, scope, ""),
+                                     reason=f"{source} / {scope} の集約が見つかりません"))
                 beats[key] = [root, source, scope]
         changed = ledger["sources"] != beats
         ledger["sources"] = beats
@@ -720,14 +883,15 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
             prior = versions.get(key, {})
             prior = prior if isinstance(prior, dict) else {}
             record = dict(prior, visibility=visibility(prior, conflict))
-            record.setdefault("rank", conflict["rank"])
+            if "rank" in conflict:
+                record.setdefault("rank", conflict["rank"])
             if prior != record:
                 versions[key] = record
                 changed = True
         for item in items:
             key = item["identity"]
             prior = versions.get(key, {})
-            if key in versions:
+            if key in versions and prior != {"visibility": "private"}:
                 old = prior.get("rank") if isinstance(prior, dict) else None
                 if (not isinstance(old, list) or len(old) != 2 or type(old[0]) not in (float, int)
                         or type(old[1]) is not bool or prior.get("visibility") not in VISIBILITIES):
@@ -735,10 +899,11 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
             rank = [_moment(item["observed_at"]).timestamp(), item["deleted"]]
             item["visibility"] = visibility(prior, item)
             if rank == prior.get("rank") and prior.get("hash", item["content_hash"]) != item["content_hash"]:
-                warnings.append(dict(path=item["path"], post=key, reason="同じ版の内容が競合しています"))
+                warnings.append(dict(path=item["path"], post=key, kind="conflict", identity=key,
+                                     sensitive=item["visibility"] == "private", reason="同じ版の内容が競合しています"))
                 record = dict(prior, visibility=item["visibility"])
             elif rank < prior.get("rank", []):
-                warnings.append(dict(path=item["path"], post=key, reason="古い版を無視しました"))
+                warnings.append(dict(path=item["path"], post=key, kind="stale", identity=key, reason="古い版を無視しました"))
                 record = dict(prior, visibility=item["visibility"])
             else:
                 accepted.append(item)
@@ -746,7 +911,7 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
             if prior != record:
                 versions[key] = record
                 changed = True
-        if changed:
+        if _record_warnings(ledger.setdefault("warnings", {}), warnings, places) or changed:
             _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
     return overlay_marks(accepted, load_marks(hub)), warnings
 
@@ -787,7 +952,7 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
             report_warnings(warnings)
             return 0
         for warning in warnings:
-            print(describe_warning(warning))
+            print(warning["warning_id"], describe_warning(warning))
         return 1 if warnings else 0
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
