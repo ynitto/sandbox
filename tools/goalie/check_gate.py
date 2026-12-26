@@ -11,6 +11,10 @@
 - deny（policy の禁止）は承認のハッシュとは別に、実行の直前に毎回評価する。
 - 検査は読み取り専用と明示した規則だけ。実行の直前にも実行ファイルとスクリプトの実体とハッシュを照合する。
   シェルは通さず、環境変数は最小、標準入力は渡さず、出力は上限で切る。
+- 読み取り専用は宣言だけにしない: 検査は作業フォルダの写し（一時フォルダ、リンクは写さない）で動かし、HOME・
+  TEMP などの書き込み先も一時フォルダに向ける。写せない（大きすぎる・読めない）なら検査未実施で確認待ち。
+- 引数は型と範囲を明示する: パスの引数は規則の path_args（argv の位置）に書いたものだけ受け、作業フォルダの中の
+  リンクを通らない相対パスに限る。宣言の無い引数がパスに見えたら（`--input=/x` の値も含む）受けない。
 - 起動できない・時間切れは「検査未実施」。通過にしない。
 
 標準ライブラリだけで動く。
@@ -32,7 +36,10 @@ POLICY_NAME = "check-policy.json"
 APPROVALS_NAME = "check-approvals.json"
 SCHEMA = 1
 # goalie の共通の制約の版。中身を変えたら上げる（規則のハッシュに入るので、既存の承認は確認待ちに戻る）。
-CONSTRAINTS = "v1: no-shell, env=minimal, stdin=none, path-args-inside-workdir, no-links, output<=6000"
+CONSTRAINTS = ("v2: no-shell, env=minimal, stdin=none, declared-path-args-inside-workdir, no-links, "
+               "output<=6000, run-in-workdir-copy")
+COPY_MAX_FILES = 20000
+COPY_MAX_BYTES = 500 * 1024 * 1024
 OUTPUT_LIMIT = 6000
 MAX_TIMEOUT_SEC = 1800
 # 名前だけで許すと何でも実行できる汎用の実行器。規則の argv がこれだけなら規則として受けない。
@@ -92,6 +99,10 @@ def rule_problem(rule) -> str:
         return f"規則 {rule['id']} の timeout_sec は 1〜{MAX_TIMEOUT_SEC} の整数にします"
     if not isinstance(rule.get("target"), str) or not rule["target"].strip():
         return f"規則 {rule['id']} に target（振り先の名前）がありません"
+    paths = rule.get("path_args", [])
+    if not (isinstance(paths, list) and all(type(i) is int and 1 <= i < len(argv) for i in paths)
+            and len(set(paths)) == len(paths)):
+        return f"規則 {rule['id']} の path_args は argv の位置（1 以上の整数）の配列にします"
     return ""
 
 
@@ -105,7 +116,7 @@ def rule_hash(policy: dict, index: int) -> str:
     rule = policy["rules"][index]
     material = {"schema": policy.get("schema", SCHEMA), "constraints": CONSTRAINTS, "position": index,
                 "id": rule["id"], "argv": list(rule["argv"]), "target": rule["target"],
-                "timeout_sec": rule["timeout_sec"], "read_only": True}
+                "timeout_sec": rule["timeout_sec"], "read_only": True, "path_args": list(rule.get("path_args") or [])}
     return _sha(_canonical(material))
 
 
@@ -150,9 +161,9 @@ def _plain(path: Path) -> bool:
         getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
-def _looks_like_path(arg: str) -> bool:
-    return not arg.startswith("-") and ("/" in arg or "\\" in arg or arg.startswith(".") or
-                                        bool(re.search(r"\.[A-Za-z0-9]{1,5}$", arg)))
+def _looks_like_path(text: str) -> bool:
+    return bool(text) and ("/" in text or "\\" in text or text.startswith((".", "~")) or bool(re.match(r"^[A-Za-z]:", text))
+                           or bool(re.search(r"\.[A-Za-z0-9]{1,5}$", text)))
 
 
 def resolve_exe(command: str) -> Path:
@@ -168,41 +179,49 @@ def resolve_exe(command: str) -> Path:
     return real
 
 
-def path_args(argv: list, workdir: Path) -> "list[str]":
-    """argv のうちパスに見える引数（作業フォルダの中の、リンクを通らない相対パスだけ受ける）。"""
+def path_args(argv: list, workdir: Path, declared: "list[int] | None" = None) -> "list[str]":
+    """パスの引数（規則の path_args の位置）。作業フォルダの中の、リンクを通らない相対パスだけ受ける。
+
+    宣言の無い引数がパスに見えたら（`--opt=値` の値も含む）、型・範囲の明示が無いとして GateError。
+    declared が None（承認の案を作る前）なら、パスに見える引数をすべて調べて返す。
+    """
     out = []
-    for arg in argv[1:]:
-        if not _looks_like_path(arg) and (arg.startswith("-") or not (workdir / arg).is_file()):
+    for index, arg in enumerate(argv[1:], 1):
+        value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+        is_path = declared is None and _looks_like_path(value) or declared is not None and index in declared
+        if not is_path:
+            if _looks_like_path(value) or ".." in re.split(r"[\\/]", value):
+                raise GateError(f"検査の引数 {arg} はパスに見えますが、規則の path_args にありません（型・範囲の明示が要ります）")
             continue
-        parts = [p for p in re.split(r"[\\/]", arg) if p not in ("", ".")]
-        if os.path.isabs(arg) or re.match(r"^[A-Za-z]:", arg) or arg.startswith(("/", "\\")) or ".." in parts:
-            raise GateError(f"検査の引数 {arg} が作業フォルダの外を指しています")
+        parts = [p for p in re.split(r"[\\/]", value) if p not in ("", ".")]
+        if (os.path.isabs(value) or re.match(r"^[A-Za-z]:", value) or value.startswith(("/", "\\", "~"))
+                or ".." in parts or value != arg):
+            raise GateError(f"検査の引数 {arg} が作業フォルダの中の相対パスではありません")
         current = workdir
         for part in parts:
             current = current / part
-            if current.exists() or current.is_symlink():
-                if not _plain(current):
-                    raise GateError(f"検査の引数 {arg} がリンクを通っています")
+            if (current.exists() or current.is_symlink()) and not _plain(current):
+                raise GateError(f"検査の引数 {arg} がリンクを通っています")
         out.append(arg)
     return out
 
 
-def file_digests(argv: list, workdir: Path) -> dict:
+def file_digests(argv: list, workdir: Path, declared: "list[int] | None" = None) -> dict:
     """作業フォルダの中のファイルを指す引数（スクリプトなど）の実体のハッシュ。"""
     digests = {}
-    for arg in path_args(argv, workdir):
+    for arg in path_args(argv, workdir, declared):
         path = workdir / arg
         if path.is_file():
             digests[arg] = _sha(path.read_bytes())
     return digests
 
 
-def fingerprint(spec: dict, workdir: Path) -> dict:
+def fingerprint(spec: dict, workdir: Path, declared: list) -> dict:
     """承認に固定する検査の実体（argv・実行ファイルの実体とハッシュ・スクリプトのハッシュ・作業先・timeout）。"""
     argv = [spec["command"], *[str(a) for a in spec.get("args") or []]]
     exe = resolve_exe(argv[0])
-    return {"argv": argv, "exe": str(exe), "exe_sha256": _sha(exe.read_bytes()),
-            "files": file_digests(argv, workdir), "workdir": str(workdir),
+    return {"argv": argv, "exe": str(exe), "exe_sha256": _sha(exe.read_bytes()), "path_args": list(declared),
+            "files": file_digests(argv, workdir, declared), "workdir": str(workdir),
             "timeout_sec": int(spec.get("timeout_sec") or 0)}
 
 
@@ -240,17 +259,17 @@ def propose(box: Path, *, machine: str, source: str, files_digest: str, target: 
            "target": target, "policy_version": policy_version(policy), "checks": {}, "problems": [],
            "approved_at": None}
     for state, spec in checks.items():
+        argv = [str(spec.get("command") or ""), *[str(a) for a in spec.get("args") or []]]
+        hit = match_rule(policy, argv, target)
+        if hit is None:
+            out["problems"].append(f"ステート {state}: 検査 {' '.join(argv)} は policy に当たる規則がありません")
+            continue
+        index, rule = hit
         try:
-            fp = fingerprint(spec, workdir)
-            path_args(fp["argv"], workdir)
+            fp = fingerprint(spec, workdir, list(rule.get("path_args") or []))
         except GateError as error:
             out["problems"].append(f"ステート {state}: {error}")
             continue
-        hit = match_rule(policy, fp["argv"], target)
-        if hit is None:
-            out["problems"].append(f"ステート {state}: 検査 {' '.join(fp['argv'])} は policy に当たる規則がありません")
-            continue
-        index, rule = hit
         if fp["timeout_sec"] > rule["timeout_sec"]:
             out["problems"].append(f"ステート {state}: timeout {fp['timeout_sec']} 秒が規則 {rule['id']} の上限を超えます")
             continue
@@ -289,29 +308,69 @@ def effective(box: Path, approval: dict, state: str, spec: dict, target: str, wo
     exe = resolve_exe(argv[0])
     if str(exe) != approved.get("exe") or _sha(exe.read_bytes()) != approved.get("exe_sha256"):
         raise GateError(f"ステート {state} の検査の実行ファイルが承認したときと変わりました")
-    if file_digests(argv, workdir) != approved.get("files"):
+    declared = list(hit[1].get("path_args") or [])
+    if declared != approved.get("path_args") or file_digests(argv, workdir, declared) != approved.get("files"):
         raise GateError(f"ステート {state} の検査のスクリプトが承認したときと変わりました")
-    return {"argv": [str(exe), *argv[1:]], "timeout_sec": approved["timeout_sec"],
+    return {"argv": [str(exe), *argv[1:]], "timeout_sec": approved["timeout_sec"], "path_args": declared,
+            "files": approved.get("files") or {},
             "rule_id": approved["rule_id"], "rule_hash": approved["rule_hash"],
             "policy_version": policy_version(policy), "approval_id": approval.get("id")}
 
 
 # ---------------------------------------------------------------- 実行
+def _copy_workdir(workdir: Path, target: Path) -> None:
+    """作業フォルダを写す（リンク・junction は写さない）。大きすぎる・読めなければ GateError。"""
+    files = size = 0
+    for root, dirs, names in os.walk(workdir, followlinks=False):
+        here = Path(root)
+        dirs[:] = [d for d in dirs if _plain(here / d)]
+        (target / here.relative_to(workdir)).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            source = here / name
+            if not _plain(source) or not source.is_file():
+                continue
+            files += 1
+            size += source.stat().st_size
+            if files > COPY_MAX_FILES or size > COPY_MAX_BYTES:
+                raise GateError(f"作業フォルダが大きすぎて写せません（{COPY_MAX_FILES} 件・"
+                                f"{COPY_MAX_BYTES // 1024 // 1024} MB まで）。読み取り専用を保証できません")
+            shutil.copy2(source, target / source.relative_to(workdir))
+
+
 def run(condition: dict, workdir: Path) -> dict:
-    """検査を実行する。{"status": passed|failed|not_run, "exit", "output", …記録の項目}。"""
-    env = {key: os.environ[key] for key in ENV_KEEP if key in os.environ}
-    env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+    """検査を作業フォルダの写しで実行する。{"status": passed|failed|not_run, "exit", "output", …記録の項目}。
+
+    書き込みは写しと一時フォルダに閉じる（作業フォルダの中身は変えない）。写せないときは検査未実施。
+    """
+    import tempfile
+
     started = time.time()
     record = {key: condition[key] for key in ("rule_id", "rule_hash", "policy_version", "approval_id")}
-    try:
-        done = subprocess.run(condition["argv"], cwd=str(workdir), env=env, stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=condition["timeout_sec"] or 60)
-    except subprocess.TimeoutExpired:
-        return {**record, "status": "not_run", "exit": None, "output": f"{condition['timeout_sec']} 秒で打ち切りました",
+
+    def not_run(message: str) -> dict:
+        return {**record, "status": "not_run", "exit": None, "output": message,
                 "seconds": round(time.time() - started, 1)}
-    except OSError as error:
-        return {**record, "status": "not_run", "exit": None, "output": f"検査を起動できません: {error}",
-                "seconds": round(time.time() - started, 1)}
+
+    with tempfile.TemporaryDirectory(prefix="goalie-check-") as tmp:
+        sandbox, home = Path(tmp) / "work", Path(tmp) / "home"
+        home.mkdir()
+        try:
+            _copy_workdir(workdir, sandbox)
+            if file_digests(condition["argv"], sandbox, condition.get("path_args") or []) != condition.get("files", {}):
+                raise GateError("写した検査のスクリプトが承認したものと違います")
+        except (OSError, GateError) as error:
+            return not_run(f"作業フォルダを写せませんでした（{error}）")
+        env = {key: os.environ[key] for key in ENV_KEEP if key in os.environ}
+        env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", HOME=str(home), USERPROFILE=str(home),
+                   TEMP=str(home), TMP=str(home), TMPDIR=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
+                   XDG_CACHE_HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
+        try:
+            done = subprocess.run(condition["argv"], cwd=str(sandbox), env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=condition["timeout_sec"] or 60)
+        except subprocess.TimeoutExpired:
+            return not_run(f"{condition['timeout_sec']} 秒で打ち切りました")
+        except OSError as error:
+            return not_run(f"検査を起動できません: {error}")
     output = (done.stdout + done.stderr).decode("utf-8", errors="replace").strip()
     return {**record, "status": "passed" if done.returncode == 0 else "failed", "exit": done.returncode,
             "output": output[-OUTPUT_LIMIT:], "seconds": round(time.time() - started, 1)}

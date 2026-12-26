@@ -1,44 +1,17 @@
-"""Wiki（wiki-use）の整理と、長期記憶（ltm-use）からナレッジへの昇華の候補を、日次で少しずつ提案する（shadow）。
+"""Wiki の整理と長期記憶の昇華を日次で行う。
 
-設計: docs/plans/2026-12-26-goalie-knowledge-curate-design.md
-
-- バッチの独立段 knowledge_curate（stages.slow_stages、既定は毎日 03:30・猶予 6 時間）で動く。既定で有効。
-  goalie.json の "knowledge_curate": {"enabled": false} で停止する。新しい DAG・定期ジョブは作らない。
-- shadow だけ: 決定的な候補抽出と、人が確認できる差分案（Obsidian の提案ノート）の提示まで。Wiki のページ・index・
-  記憶には書き込まない（自動の統合・削除・昇華・index 修復はしない）。設定だけで自動採用を有効にする経路も持たない。
-- 段の中は (1) Wiki の整理、(2) 記憶の昇華 の順。片方が失敗しても、もう片方は動く。
-- 1 回の上限は整理 max_pages（既定 20 ページ）と昇華 max_memories（既定 10 件）。台帳（.goalie/knowledge-curate.json）に
-  対象の同一性（Wiki は Wiki 相対パス、記憶は記憶 ID）→ 版（content_hash）を残して続きから。枠の半分（切り上げ）は
-  新しい順、残りは最も古い未処理を含む順に配るので、過去分が永遠に後回しにならない。
-- 提案のキーは「同一性＋版＋種別」。却下（提案ノートの curate_reject: true）した提案は、対象の版が変わるまで出さない。
-- 学習は処理順の補助だけ（却下の履歴がある対象を後ろへ）。台帳が空でも決定的な順だけで動く。
-- 整理の判定（孤立・リンク切れ・題と別名の重複・kind と配置の不一致・出典パスの欠落・last_verified の陳腐化・
-  未登録タグ・短小・本文の完全一致と正規化一致）は goalie が決定的に持つ。wiki_lint.py の出力は取り込まない
-  （スキルのスクリプトはハブに配られず、出力が人向けの文で区分を分けられないため）。
-- sources/（原文）と knowledge_digest のまとめ（digest/・private/digest/・generated_by: goalie のノート）は
-  触らず、整理の判定の入力にもしない（区分の照合で frontmatter の visibility と sources を見るだけ）。
-- 昇華は移動ではなく切り出しの提案だけ。元の記憶は残す（削除・アーカイブ・recall から消す操作は一切しない）。
-  案には出典として記憶 ID と版を書く。候補は既存のメタ情報（重要度・参照回数・評価・修正回数・古さ・種別）と
-  Wiki の同じ主題のページの照合で決定的に選ぶ。
-- 非共有: 提案の区分は対象のうち最も厳しい区分。ページは visibility: public と明示したときだけ共有で、宣言が無い・
-  不明なものは非共有。さらに全出典の実効区分（出典のページは再帰的に、記憶・private/ などの置き場所・Git の除外・
-  循環・外部 URL・解決できない出典は非共有）のうち最も厳しい区分を継承する。Vault 内の記憶（memory/）は常に非共有。
-  既にある共有の提案は、毎回の作成前に対象が実在して共有かを照合し、そうでなければ private/curate/ へ退避する
-  （非共有化・欠落なら hold も残す）。版と区分が同じまま戻った一時的な欠落だけ、共有へ自動で戻す。
-  出典の区分を見るために、出典ファイルの frontmatter の visibility と sources を読む（本文は判定に使わない）。
-  非共有の提案は Wiki の private/curate/ にだけ書き、Git の除外を確かめられないときは書かない。共有側のノート・リンク・
-  タグ・ログ（標準出力・標準エラー）には非共有の本文・題・ID・ファイル名を出さない。書く前に非共有の語が混ざって
-  いないかを照合し、見つけたら書かずに shadow の維持（hold）を台帳に残す。
-- モデルへ渡してよいかは共有設定と分けて持つ（非共有は knowledge_curate.allow_private_model: true のときだけ）。
-  この段はまだモデルを呼ばず、提案に「モデル判断の入力にしてよいか」の印だけを残す。
-- 失敗・台帳の破損・対象の読み取り不能・形式不正は警告（警告 ID・種別・件数）として台帳に残し、終了コードを 1 にする。
-  Today には安全な警告 ID・種別・件数だけを出す。対象が消えた・読めないときは削除扱いにせず、印を残すだけ。
+可逆な追加は自動、定型の修正はまとめて承認、判断や共有範囲の確認が必要な案は個別に扱う。
+Obsidian の提案とまとめから回答を読み、版・区分を再確認して反映する。記憶、原文、digest は変更しない。
+承認実績と取り消し用の差分は台帳に残す。設定による自動承認はない。
+設計は docs/plans/2026-12-26-goalie-knowledge-curate-design.md を参照。
 """
 from __future__ import annotations
 
 import argparse
 from collections import Counter
+import copy
 import datetime as dt
+import difflib
 import errno
 import hashlib
 import os
@@ -74,7 +47,8 @@ LIMITS = {"max_pages": (MAX_PAGES, 1, 200), "max_memories": (MAX_MEMORIES, 1, 10
           "stale_days": (STALE_DAYS, 1, 3650), "recheck_days": (RECHECK_DAYS, 1, 365)}
 EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
 PAGE_DIRS = (("atom", Path("atom")), ("topic", Path("topic")),
-             ("atom", Path("wiki/atoms")), ("topic", Path("wiki/topics")))
+             ("atom", Path("wiki/atoms")), ("topic", Path("wiki/topics")),
+             ("atom", Path("private/atom")), ("topic", Path("private/topic")))
 INDEX_SECTIONS = {"atom": "atoms", "topic": "topics"}
 KINDS = {
     "orphan": "index 未登録", "broken_link": "リンク切れ", "duplicate_title": "題・別名の重複",
@@ -82,7 +56,24 @@ KINDS = {
     "unregistered_tag": "未登録タグ", "short": "短小ページ", "duplicate_body": "本文の重複候補",
     "sublimate_new": "昇華候補（新しいページ）", "sublimate_merge": "昇華候補（既存ページへ追記）",
 }
-STATES = ("open", "rejected", "resolved")
+MAX_OPEN = 30
+EXPIRE_DAYS = 14
+HISTORY_DAYS = 90               # 反映・判断・期限切れの履歴を残す日数（学習の連続判定に要る直近分は残す）
+GRADUATE_DAYS = 5               # まとめて承認を自動反映へ移す、承認だけが続いた実行日の数
+PAUSE_REJECTS = 3               # この件数の却下が続いた種類は休止する
+PAUSE_DAYS = 90
+CURATE_BEGIN = "%% goalie:curate:begin — 記憶から追記した節です。手書きは区切りの外に書いてください %%"
+CURATE_END = "%% goalie:curate:end %%"
+HOLD_LABELS = {
+    "withdraw_failed": "共有の提案を非共有へ退避できませんでした",
+    "leak": "共有側に非共有の名前が出そうになりました",
+    "withdraw": "共有の提案の対象が非共有になった、または見つからなくなりました",
+    "retract": "非共有になったページについて共有側に書いた行（index・タグ分類・統合の印など）を外せませんでした",
+    "journal": "前回の反映が途中で止まり、元に戻せないファイルがあります",
+}
+RELEASE = "保留を解除する"
+STATES = ("open", "rejected", "resolved", "expired", "manual", "applied")
+TIERS = ("auto", "bulk", "individual")
 WARNING_LABELS = {
     "ledger": "台帳破損", "unreadable": "読み取り不能", "invalid": "形式不正", "failed": "処理の失敗",
     "private": "非共有の置き場所を確認できない", "note": "提案ノートを書けない", "leak": "非共有の漏れを検出",
@@ -115,7 +106,7 @@ def settings(hub: Path) -> dict:
     """goalie.json の knowledge_curate。既定で有効（enabled が false のときだけ停止する）。
 
     型が不正な項目は既定値に倒す。
-    自動採用を有効にする項目は持たない（shadow → 監査 → 採用は、設定だけでは進めない）。"""
+    まとめて承認する種類の自動化は実績だけで決める。"""
     try:
         data = json.loads(layout.at(Path(hub), CONFIG).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -182,7 +173,7 @@ def parse_front(text: str) -> tuple[dict, str] | None:
             if line[0].isspace() or "visibility" in meta:
                 return None
             line = "visibility:" + line.split(":", 1)[1]
-        if not line[0].isspace():
+        if not line[0].isspace() and not (key == "sources" and line.startswith("- ")):
             match = re.match(r"^([\w.-]+|\"[^\"]+\")\s*:\s*(.*)$", line)
             if not match:
                 key = None
@@ -208,6 +199,12 @@ def parse_front(text: str) -> tuple[dict, str] | None:
                     meta[key] = current
                 current[match.group(1)] = _scalar(match.group(2))
     return meta, "\n".join(lines[end + 1:])
+
+
+def front(text: str) -> dict:
+    """frontmatter の辞書。閉じていない・読めない冒頭は空（呼び手を止めない）。"""
+    parsed = parse_front(text)
+    return parsed[0] if parsed else {}
 
 
 def texts(value) -> list[str]:
@@ -309,7 +306,7 @@ def effective_visibility(wiki: Path, pages: dict[str, dict], found: list[tuple[s
         ident = pending.pop()
         meta = metadata[ident]
         edges[ident] = set()
-        if _visibility(meta) != "public" or _private_copy(wiki, ident.removeprefix("wiki:")):
+        if ident.startswith("wiki:private/") or _visibility(meta) != "public" or _private_copy(wiki, ident.removeprefix("wiki:")):
             continue
         candidates.add(ident)
         raw = meta.get("sources")
@@ -415,6 +412,15 @@ def load_ledger(hub: Path) -> dict:
                 and withdrawn.get("reason") in WITHDRAW_REASONS and row["visibility"] == "private"):
             raise ValueError(f"{path} の退避の記録が不正です")
         targets_for_key = [{"identity": i, "version": v} for i, v in row["targets"]]
+        layers = sorted(i.partition(":")[0] for i, _ in row["targets"])
+        if row["kind"] in ("duplicate_body", "duplicate_title"):
+            valid = len(layers) >= 2 and set(layers) == {"wiki"}
+        elif row["kind"] == "sublimate_merge":
+            valid = layers == ["ltm", "wiki"]
+        else:
+            valid = layers == (["ltm"] if row["kind"] == "sublimate_new" else ["wiki"])
+        if not valid or len({i for i, _ in row["targets"]}) != len(layers):
+            raise ValueError("提案の対象が不正です")
         if (key != proposal_key(row["kind"], targets_for_key)
                 or row.get("note") != note_path(key, row["kind"], row["visibility"])
                 or (row["visibility"] == "public" and any(
@@ -431,13 +437,62 @@ def load_ledger(hub: Path) -> dict:
             raise ValueError(f"{path} の警告の記録が不正です")
     hold = data.get("hold")
     if hold is not None and not (isinstance(hold, dict) and all(isinstance(v, str) for v in hold.values())):
-        raise ValueError(f"{path} の shadow 維持の記録が不正です")
-    out = {"version": VERSION, "mode": "shadow", "targets": targets, "proposals": proposals, "warnings": warnings,
+        raise ValueError(f"{path} の反映保留の記録が不正です")
+    out = {"version": VERSION, "mode": "tiered", "targets": targets, "proposals": proposals, "warnings": warnings,
            "backlog_next": data.get("backlog_next") is True,
            "memory_backlog_next": data.get("memory_backlog_next") is True}
+    for row in proposals.values():
+        if "tier" not in row:
+            # 移行: 提案だけの旧台帳の承認待ちは、承認なしで反映しない（一度承認待ちに置く）。
+            tier = default_tier(row["kind"], row["visibility"])
+            row["tier"] = "bulk" if tier == "auto" and row["state"] == "open" else tier
+        if row["tier"] not in TIERS:
+            raise ValueError("提案の扱いが不正です")
+        if row["kind"] == "duplicate_body":
+            row.setdefault("keep", sorted(i for i, _ in row["targets"])[0])
+        if "keep" in row and (row["kind"] != "duplicate_body"
+                              or row["keep"] not in {i for i, _ in row["targets"]}):
+            raise ValueError("残すページの記録が不正です")
+        if not all(isinstance(row.get(k, ""), str) for k in ("approved_at", "error")):
+            raise ValueError(f"{path} の提案の記録が不正です")
+    out["decisions"] = data.get("decisions", {})
+    out["applied"] = data.get("applied", {})
+    out["counts"] = data.get("counts", {})
+    validate_history(out)
     if hold:
         out["hold"] = hold
+    journal = data.get("journal")
+    if journal is not None:
+        if not isinstance(journal, list) or not all(_journal_item(item) for item in journal):
+            raise ValueError(f"{path} の反映の記録（途中）が不正です")
+        out["journal"] = journal
+    conflicts = data.get("conflicts")
+    if conflicts is not None:
+        if not isinstance(conflicts, list) or not all(
+                _journal_item(item) and isinstance(item.get("at"), str) for item in conflicts):
+            raise ValueError(f"{path} の反映の記録（競合）が不正です")
+        out["conflicts"] = conflicts
     return out
+
+
+def _journal_item(item) -> bool:
+    if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+        return False
+    rel = Path(item["path"])
+    if not all(isinstance(item.get(k, ""), str) for k in ("at", "accepted_at")):
+        return False
+    if "key" in item and not (
+            isinstance(item["key"], str) and re.fullmatch(r"kp-[0-9a-f]{20}", item["key"])
+            and item.get("kind") in KINDS and isinstance(item.get("targets"), list) and item["targets"]
+            and all(isinstance(t, list) and len(t) == 2 and all(isinstance(v, str) for v in t)
+                    for t in item["targets"])):
+        return False
+    return (not rel.is_absolute() and ".." not in rel.parts and rel.suffix.lower() == ".md"
+            and all(isinstance(item.get(k), str) and (item[k] == "" or re.fullmatch("[0-9a-f]{64}", item[k]))
+                    for k in ("before", "after"))
+            and isinstance(item.get("patch"), list)
+            and all(isinstance(h, list) and len(h) == 3 and type(h[0]) is int and all(isinstance(v, str) for v in h[1:])
+                    for h in item["patch"]))
 
 
 def save_ledger(hub: Path, ledger: dict) -> None:
@@ -488,19 +543,23 @@ LEDGER_WARNING = warning_id("ledger", "ledger")
 
 
 def warning_lines(hub: Path) -> list[str]:
+    return today_status(hub)[1]
+
+
+def today_status(hub: Path) -> tuple[dict, list[str]]:
     """Today へは固定の種別名、警告 ID と現在の件数だけを渡す（対象の名前・パスは出さない）。"""
     if not settings(hub)["enabled"]:
-        return []
+        return {}, []
     try:
         ledger = load_ledger(hub)
     except ValueError:
-        return [f"- `{LEDGER_WARNING}` {WARNING_LABELS['ledger']}（1 件）"]
+        return {}, [f"- `{LEDGER_WARNING}` {WARNING_LABELS['ledger']}（1 件）"]
     lines = []
     for key, row in sorted(ledger["warnings"].items()):
         if row.get("resolved_at") or row["count"] <= 0:
             continue
         lines.append(f"- `{key}` {WARNING_LABELS[row['kind']]}（{row['count']} 件）")
-    return lines
+    return ledger["counts"], lines
 
 
 # ---------------------------------------------------------------- 読み取り
@@ -552,7 +611,7 @@ def scan_pages(wiki: Path, problems: list[tuple[str, str]]) -> dict[str, dict]:
 
 
 def index_links(wiki: Path) -> set[str] | None:
-    """index.md に載っている題（正規化）。index.md が無ければ None（孤立の判定をしない）。"""
+    """index.md に載っている題（正規化）。index.md が無ければ None。"""
     path = wiki / "index.md"
     if not path.exists() and not path.is_symlink():
         return None
@@ -572,7 +631,7 @@ def outgoing(body: str) -> list[str]:
 
 
 def registered_tags(wiki: Path) -> set[str]:
-    """SCHEMA.md の「## タグ分類」に挙げたタグ。節が無い・空なら空（未登録タグの判定をしない）。"""
+    """SCHEMA.md の「## タグ分類」に挙げたタグ。節が無い・空なら空集合。"""
     path = wiki / "SCHEMA.md"
     read = _read(path) if path.is_file() and not path.is_symlink() else None
     tags: set[str] = set()
@@ -730,7 +789,11 @@ def page_findings(page: dict, ctx: dict, conf: dict, today: dt.date) -> list[dic
     out = []
     meta, body = page["meta"], page["body"]
     index = ctx["index"]
-    if index is not None and normalize(page["stem"]) not in index and normalize(page["title"]) not in index:
+    if index is None:
+        index = set()
+    # private/ の下のページは共有の index に載せないので、未登録として数えない。
+    if (not page["rel"].startswith("private/")
+            and normalize(page["stem"]) not in index and normalize(page["title"]) not in index):
         out.append(_finding("orphan", [page]))
     broken = [link for link in outgoing(body)
               if normalize(link) not in ctx["names"] and normalize(link) not in ctx["titles"]]
@@ -754,7 +817,7 @@ def page_findings(page: dict, ctx: dict, conf: dict, today: dt.date) -> list[dic
     verified = _date(meta.get("last_verified")) if meta.get("last_verified") else None
     if verified and (today - verified).days > conf["stale_days"]:
         out.append(_finding("stale", [page], verified=verified.isoformat(), days=(today - verified).days))
-    if ctx["tags"]:
+    if meta.get("tags"):
         unknown = [tag for tag in texts(meta.get("tags")) if tag not in ctx["tags"]]
         if unknown:
             out.append(_finding("unregistered_tag", [page], tags=unknown))
@@ -839,9 +902,11 @@ def is_sublimated(memory: dict, done: dict[str, set[str]]) -> bool:
 
 
 def same_subject(memory: dict, pages: dict[str, dict]) -> dict | None:
-    """Wiki に同じ主題のページがあるか（題・別名・ファイル名の正規化一致）。"""
+    """Wiki に同じ主題の非共有ページがあるか（題・別名・ファイル名の正規化一致）。
+
+    記憶は非共有なので、同名の共有ページしかなければ追記先にせず、非共有の新規ページを案にする。"""
     wanted = normalize(memory["title"])
-    for ident in sorted(pages):
+    for ident in sorted(pages, key=lambda i: (not i.startswith("wiki:private/"), i)):
         page = pages[ident]
         if page["visibility"] == "public":
             continue
@@ -963,10 +1028,31 @@ def describe_finding(finding: dict, vault: Path) -> tuple[str, list[str]]:
         lines += [f"- 題・別名 `{_clean(detail['name'])}` が {len(targets)} ページで重なっています。",
                   "- 案: 1 つに統合して、残りの題は統合先の aliases へ寄せる（統合はモデル判断・人の確認の後）"]
     elif kind == "duplicate_body":
+        keep = next((t for t in targets if t["identity"] == detail.get("keep")), first)
+        merged = [t for t in targets if t is not keep]
+        link = "[[" + keep["rel"][:-3] + "]]"
         lines += [f"- 本文が{detail['how']}しています。",
-                  "- 案: 1 つに統合して、残りは統合先へのリンクにする（統合はモデル判断・人の確認の後）"]
+                  f"- 残すページ: {_link(vault, keep['path'], keep['title'])}",
+                  "- merged_into を付けるページ: " + "、".join(_link(vault, t["path"], t["title"]) for t in merged),
+                  "- 案（元の本文は残し、統合済みリンクを足す）:"]
+        for page in merged:
+            lines += _diff_block([f"--- {page['rel']}", f"+++ {page['rel']}",
+                                  f"+merged_into: {json.dumps(link, ensure_ascii=False)}", f"+統合済み → {link}"])
     title = f"整理案: {KINDS[kind]} — {_clean(first['title'])}" + (f" ほか {len(targets) - 1} 件" if len(targets) > 1 else "")
     return title, lines
+
+
+def new_atom(memory):
+    version = memory["version"][:16]
+    source = memory["identity"] + "@" + version
+    draft = memory_draft(memory)
+    name = re.sub(r"[^\w\-]+", "-", memory["title"]).strip("-")[:60] or memory["id"]
+    page_lines = ["---", f"title: {json.dumps(memory['title'], ensure_ascii=False)}", "kind: atom",
+                  "visibility: private", f"sources: [{json.dumps(source)}]",
+                  f"tags: {json.dumps(memory['tags'], ensure_ascii=False)}", "---", f"# {memory['title']}", "",
+                  "## 概要", memory["summary"] or "（要約なし）", "", "## 詳細", draft, "", "## 出典",
+                  f"- 記憶 {memory['id']}（版 {version[:8]}）"]
+    return name, page_lines
 
 
 def describe_sublimation(memory: dict, page: dict | None, vault: Path) -> tuple[str, list[str]]:
@@ -980,19 +1066,11 @@ def describe_sublimation(memory: dict, page: dict | None, vault: Path) -> tuple[
     if page is not None:
         lines += [f"- 同じ主題の Wiki のページ: {_link(vault, page['path'], page['title'])}", "- 案（追記）:",
                   *_diff_block([f"--- {page['rel']}", f"+++ {page['rel']}", "@@ 出典 @@", f"+  - \"{source}\"",
-                                "@@ ## 詳細 @@", *[f"+{line}" for line in draft.split("\n")]])]
+                                "@@ ## 記憶から追記 @@", *[f"+{line}" for line in draft.split("\n")]])]
     else:
-        name = re.sub(r"[^\w\-]+", "-", memory["title"]).strip("-")[:60] or memory["id"]
-        page_lines = ["---", f"title: {json.dumps(memory['title'], ensure_ascii=False)}", "kind: atom",
-                      "visibility: private", f"sources: [{json.dumps(source)}]",
-                      f"tags: {json.dumps(memory['tags'], ensure_ascii=False)}", "---", f"# {memory['title']}", "",
-                      "## 概要", memory["summary"] or "（要約なし）", "", "## 詳細", draft, "", "## 出典",
-                      f"- 記憶 {memory['id']}（版 {version[:8]}）"]
+        name, page_lines = new_atom(memory)
         lines += [f"- 案（新しいページ private/atom/{name}.md）:",
                   *_diff_block([f"+++ private/atom/{name}.md", *[f"+{line}" for line in page_lines]])]
-    lines += ["- 元の記憶の側の参照の案（`## 関連` に昇華先を足す）:",
-              *_diff_block([f"--- {memory['rel']}", f"+++ {memory['rel']}", "@@ ## 関連 @@",
-                            f"+- [[{page['title'] if page else memory['title']}]]"])]
     kind = "sublimate_merge" if page is not None else "sublimate_new"
     return f"昇華案: {KINDS[kind]} — {_clean(memory['title'])}", lines
 
@@ -1006,7 +1084,7 @@ def render_note(key: str, kind: str, visibility: str, targets: list[dict], title
             if word not in words:
                 words.append(word)
     front = ["kind: memo", "generated_by: goalie", f"proposal: {q(key)}", f"proposal_kind: {q(kind)}",
-             f"visibility: {visibility}", "mode: shadow", f"model_input: {'allowed' if model_input else 'blocked'}",
+             f"visibility: {visibility}", "curate_approve: false", f"model_input: {'allowed' if model_input else 'blocked'}",
              "targets:"]
     for target in targets:
         front += [f"  - id: {q(target['identity'])}", f"    version: {q(target['version'][:16])}"]
@@ -1014,7 +1092,7 @@ def render_note(key: str, kind: str, visibility: str, targets: list[dict], title
               f"tags: {q(['goalie/curate', 'goalie/' + visibility, 'goalie/curate/' + kind])}",
               f"aliases: {q([title])}"]
     body = [f"# {title}", "", *lines, "",
-            "shadow の提案です。goalie はこの案を書き込みません。要らなければ curate_reject を true にしてください"
+            "承認するには curate_approve を true にしてください。個別確認の案は承認後も手作業が必要です。要らなければ curate_reject を true にしてください"
             "（対象が変わるまで同じ案は出しません）。"]
     return "---\n" + "\n".join(front) + "\n---\n" + "\n".join(body) + "\n"
 
@@ -1118,7 +1196,9 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
         record_warnings(ledger, found, stamp)
         save_ledger(hub, ledger)
         return {**result, "warnings": {"private": 1}}
-    collect_rejections(wiki, ledger, stamp, result, found)
+    # 前回、ファイルを書いた後に台帳を保存できずに止まった反映は、版を照合して元に戻す。
+    journal_ok = reconcile_journal(wiki, ledger, found, stamp)
+    base = copy.deepcopy(ledger)
     # 読み取りに失敗した層は処理しない（片方の失敗でもう片方は止めない）。失敗した層の対象は欠落の印も付けない。
     scanned: dict[str, dict] = {}
     for phase, scan in (("wiki", scan_pages), ("ltm", scan_memories)):
@@ -1142,7 +1222,13 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
 
     # 共有の提案は、提案を作る・見直す前に、対象が今も共有と確かめられるかを照合して退避する。
     blocked = guard_shared(hub, wiki, ledger, pages, scanned, tokens, found, stamp, conf, result, private_ready)
-    writer = NoteWriter(wiki, vault, ledger, stamp, conf, tokens, found, result, private_ready, blocked)
+    writer = NoteWriter(wiki, vault, ledger, stamp, conf, tokens, found, result, private_ready, blocked,
+                        hub=hub, base=base)
+    writer.current = {**pages, **memories}
+    writer.read_answers()
+    if writer.release_hold and not journal_ok:
+        # 保留の解除は競合を消さない。解除済みの印を付け、非共有化の監査には引き続き使う。
+        journal_ok = accept_conflicts(ledger, stamp)
     bonus = learned_bonus(ledger)
     for phase, step in (("wiki", lambda: curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, result)),
                         ("ltm", lambda: curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, result))):
@@ -1158,64 +1244,425 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
     audit_shared(hub, wiki, ledger["proposals"], pages, tokens, found, result)
     if any(kind == "withdraw_failed" for kind, _ in found):
         result["hold"] = "withdraw_failed"
-        ledger["hold"] = {"reason": "withdraw_failed", "at": stamp, "mode": "shadow"}
+        ledger["hold"] = hold_record("withdraw_failed", stamp)
     elif any(kind == "leak" for kind, _ in found):
-        ledger["hold"] = {"reason": "leak", "at": stamp, "mode": "shadow"}
+        ledger["hold"] = hold_record("leak", stamp)
         result["hold"] = "leak"
+    elif not journal_ok:
+        ledger["hold"] = hold_record("journal", stamp)
+        result["hold"] = "journal"
     elif result["hold"] == "withdraw" and ledger.get("hold", {}).get("reason") != "leak":
-        ledger["hold"] = {"reason": "withdraw", "at": stamp, "mode": "shadow"}
-    prune(ledger, stamp)
-    record_warnings(ledger, found, stamp)
-    save_ledger(hub, ledger)
+        ledger["hold"] = hold_record("withdraw", stamp)
+    elif writer.release_hold and "hold" in ledger and not result["hold"]:
+        # 保留は人がまとめで解除したときだけ外す（この回に新しい保留の理由が出ていないこと）。
+        ledger.pop("hold")
+        result["released"] = True
+    elif "hold" in ledger:
+        ledger["hold"]["mode"] = "tiered"
+    try:
+        writer.finish()
+        prune(ledger, stamp, writer.gone)
+        record_warnings(ledger, found, stamp)
+        save_ledger(hub, ledger)
+    except Exception:
+        writer.rollback()
+        raise
     result["warnings"] = dict(Counter(kind for kind, _ in found))
     return result
 
 
-def collect_rejections(wiki: Path, ledger: dict, stamp: str, result: dict, found: list) -> None:
-    """提案ノートの curate_reject: true を台帳の却下にする。ノートが無い・読めないときは何もしない（却下扱いにしない）。"""
-    for key, row in ledger["proposals"].items():
-        if not row.get("note"):
+def default_tier(kind, visibility):
+    if kind == "sublimate_new" or (visibility == "public" and kind in ("orphan", "unregistered_tag")):
+        return "auto"
+    if kind in ("kind_mismatch", "sublimate_merge"):
+        return "bulk"
+    return "individual"
+
+
+def _events(ledger, kind, visibility):
+    """同じ種類・区分の判断（共有と非共有の実績は混ぜない。区分の無い旧い記録は数えない）。"""
+    return [e for e in ledger["decisions"].get(kind, []) if e.get("visibility") == visibility]
+
+
+def day_outcomes(events) -> dict[str, bool]:
+    """実行日ごとの結果。その日の判断がすべて「まとめて承認」なら True。
+
+    一度のチェックで何件承認しても 1 日は 1 回と数える。個別確認の承認はまとめて承認の実績に数えない。"""
+    days: dict[str, bool] = {}
+    for event in events:
+        if event["decision"] == "approve" and event["tier"] == "individual":
             continue
-        path = wiki / row["note"]
+        ok = event["decision"] == "approve" and event["tier"] == "bulk"
+        day = event["at"][:10]
+        days[day] = days.get(day, True) and ok
+    return days
+
+
+def graduated(ledger, kind, visibility) -> bool:
+    days = day_outcomes(_events(ledger, kind, visibility))
+    recent = sorted(days)[-GRADUATE_DAYS:]
+    return len(recent) == GRADUATE_DAYS and all(days[day] for day in recent)
+
+
+def paused_kind(ledger, kind, visibility, stamp) -> bool:
+    events = _events(ledger, kind, visibility)[-PAUSE_REJECTS:]
+    if len(events) < PAUSE_REJECTS or any(e["decision"] != "reject" for e in events):
+        return False
+    return _stamp_ts(stamp) - _stamp_ts(events[-1]["at"]) < PAUSE_DAYS * 86400
+
+
+def validate_history(ledger):
+    decisions, applied, counts = (ledger[k] for k in ("decisions", "applied", "counts"))
+    if not all(isinstance(table, dict) for table in (decisions, applied, counts)):
+        raise ValueError("履歴が不正です")
+    if any(type(v) is not int or v < 0 for v in counts.values()):
+        raise ValueError("件数が不正です")
+    for kind, history in decisions.items():
+        if kind not in KINDS or not isinstance(history, list):
+            raise ValueError("判断の種類が不正です")
+        for event in history:
+            if (not isinstance(event, dict) or event.get("decision") not in ("approve", "reject", "undo")
+                    or event.get("tier") not in TIERS or not _stamp_ts(event.get("at"))
+                    or not isinstance(event.get("key"), str)
+                    or event.get("visibility", "private") not in intake.VISIBILITIES):
+                raise ValueError("判断の記録が不正です")
+    for key, entry in applied.items():
+        row = ledger["proposals"].get(key)
+        if (not row or not isinstance(entry, dict) or entry.get("kind") != row["kind"]
+                or entry.get("targets") != row["targets"] or entry.get("visibility") not in intake.VISIBILITIES
+                or type(entry.get("sequence")) is not int or entry.get("tier") not in ("auto", "bulk")
+                or not _stamp_ts(entry.get("at")) or not isinstance(entry.get("error", ""), str)
+                or not isinstance(entry.get("files"), list) or not entry["files"]):
+            raise ValueError("反映の記録が不正です")
+        for change in entry["files"]:
+            if not isinstance(change, dict) or not isinstance(change.get("path"), str):
+                raise ValueError("反映先が不正です")
+            rel = Path(change["path"])
+            kind = row["kind"]
+            allowed = {"orphan": "index.md", "unregistered_tag": "SCHEMA.md"}.get(kind)
+            if allowed:
+                valid = (str(rel) == allowed and change.get("heading") in ("タグ分類", "atoms", "topics")
+                         and isinstance(change.get("addition"), str))
+            elif kind == "sublimate_new":
+                valid = rel.parent == Path("private/atom") and change.get("before") == ""
+            else:
+                valid = (kind in ("kind_mismatch", "duplicate_body", "sublimate_merge")
+                         and "wiki:" + rel.as_posix() in {i for i, _ in row["targets"]}
+                         and rel.parent in {folder for _, folder in PAGE_DIRS} and bool(change.get("before")))
+            if (not valid or rel.is_absolute() or ".." in rel.parts or rel.suffix.lower() != ".md"
+                    or not all(isinstance(change.get(k), str) and re.fullmatch("[0-9a-f]{64}", change[k])
+                               for k in ("before", "after") if k != "before" or change.get(k) != "")
+                    or change.get("created") is not (change["before"] == "")
+                    or not isinstance(change.get("patch"), list)
+                    or not all(isinstance(h, list) and len(h) == 3 and type(h[0]) is int
+                               and all(isinstance(v, str) for v in h[1:]) for h in change["patch"])):
+                raise ValueError("反映の差分が不正です")
+
+
+def counts_line(counts):
+    return (f"自動反映 {counts.get('auto', 0)} 件・まとめて承認待ち {counts.get('bulk', 0)} 件・"
+            f"個別確認 {counts.get('individual', 0)} 件")
+
+
+def add_section(text, heading, additions):
+    lines = text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if line.rstrip() == "## " + heading), None)
+    if start is None:
+        return text + ("\n" if text and not text.endswith("\n") else "") + f"## {heading}\n" + additions
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^#{1,2}\s", lines[i])), len(lines))
+    prefix = "".join(lines[:end])
+    return prefix + ("" if prefix.endswith("\n") else "\n") + additions + "".join(lines[end:])
+
+
+def set_field(text, field, value):
+    """対象のキーだけを変える。sources のブロック形式では末尾に一行足す。"""
+    lines = text.split("\n")
+    if lines[0].strip() != "---":
+        lines[:0] = ["---", "---"]
+    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    matches = [i for i in range(1, end) if re.match(rf"""^['"]?{field}['"]?\s*:""", lines[i])]
+    if len(matches) > 1:
+        raise ValueError("キーが重複しています")
+    if field == "sources":
+        if matches:
+            i = matches[0]
+            raw = lines[i].split(":", 1)[1].strip()
+            if not raw or raw.startswith("#"):
+                indent = "  "
+                while i + 1 < end:
+                    match = re.match(r"^( *)- ", lines[i + 1])
+                    if not match:
+                        break
+                    indent = match[1]
+                    i += 1
+                lines.insert(i + 1, indent + "- " + json.dumps(value))
+                return "\n".join(lines)
+            if raw.startswith("[") and raw.endswith("]"):
+                value = raw[:-1] + (", " if raw[1:-1].strip() else "") + json.dumps(value) + "]"
+            else:
+                value = json.dumps([_scalar(raw), value], ensure_ascii=False)
+        else:
+            value = json.dumps([value])
+    line = field + ": " + value
+    if matches:
+        lines[matches[0]] = line
+    else:
+        lines.insert(end, line)
+    return "\n".join(lines)
+
+
+def edits(wiki, kind, targets, keep=""):
+    first = targets[0]
+    if kind == "duplicate_body":
+        first = next((t for t in targets if t["identity"] == keep), first)
+    if kind == "sublimate_new":
+        name, lines = new_atom(first)
+        yield wiki / "private/atom" / (name + ".md"), None, "\n".join(lines) + "\n", {}
+        return
+    if kind in ("orphan", "unregistered_tag"):
+        path = wiki / ("index.md" if kind == "orphan" else "SCHEMA.md")
+        kd._no_links(wiki, path)
+        old = path.read_bytes().decode() if path.exists() else None
+        text = old or ""
+        if kind == "orphan":
+            if {normalize(first["stem"]), normalize(first["title"])} & (index_links(wiki) or set()):
+                return
+            heading, lines = INDEX_SECTIONS[first["kind_dir"]], [f"- [[{first['stem']}]]"]
+        else:
+            known = registered_tags(wiki)
+            heading = "タグ分類"
+            lines = [f"- `{tag}`" for tag in dict.fromkeys(texts(first["meta"].get("tags"))) if tag not in known]
+        if lines:
+            addition = "\n".join(lines) + "\n"
+            yield path, old, add_section(text, heading, addition), dict(heading=heading, addition=addition)
+        return
+    for page in targets if kind == "kind_mismatch" else [t for t in targets if t is not first]:
+        path = page["path"]
+        old = path.read_bytes().decode()
+        text = old.lstrip("\ufeff").replace("\r\n", "\n")
+        if _sha(text) != page["version"]:
+            raise ValueError("版が変わりました")
+        if kind == "kind_mismatch":
+            new = set_field(text, "kind", page["kind_dir"])
+        elif kind == "duplicate_body":
+            link = "[[" + first["rel"][:-3] + "]]"
+            new = set_field(text, "merged_into", json.dumps(link, ensure_ascii=False))
+            new += "\n統合済み → " + link + "\n"
+        elif kind == "sublimate_merge":
+            source = first["identity"] + "@" + first["version"][:16]
+            new = set_field(text, "sources", source)
+            if source not in texts(front(new).get("sources")):
+                raise ValueError("出典を追加できません")
+            # knowledge_digest の生成節は digest が作り直すので使わない。整理専用の区切りに足す。
+            if CURATE_BEGIN not in new and CURATE_END not in new:
+                new += "\n" + CURATE_BEGIN + "\n## 記憶から追記\n" + CURATE_END + "\n"
+            if (new.count(CURATE_BEGIN) != 1 or new.count(CURATE_END) != 1
+                    or new.index(CURATE_BEGIN) > new.index(CURATE_END)):
+                raise ValueError("生成節を確認できません")
+            new = new.replace(CURATE_END, "\n" + memory_draft(first) + "\n" + CURATE_END)
+        else:
+            raise ValueError("個別確認が必要です")
+        if "\r\n" in old:
+            new = new.replace("\n", "\r\n")
+        yield path, old, ("\ufeff" if old.startswith("\ufeff") else "") + new, {}
+
+
+def file_change(wiki, path, old, new):
+    before, after = (old or "").splitlines(True), new.splitlines(True)
+    patch = [[c, "".join(before[a:b]), "".join(after[c:d])]
+             for op, a, b, c, d in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+             if op != "equal"]
+    return {"path": path.relative_to(wiki).as_posix(), "before": "" if old is None else _sha(old),
+            "after": _sha(new), "patch": patch, "created": old is None}
+
+
+def hold_record(reason: str, stamp: str) -> dict:
+    return {"reason": reason, "at": stamp, "mode": "tiered"}
+
+
+def journal_item(wiki, path, old, new, owner=None) -> dict:
+    """書く前に台帳へ残す反映意図。"" は「ファイルが無い」。
+
+    反映（取り消しではない）の意図には提案キー・種類・対象（owner）を添え、競合したときも
+    非共有化の監査に使えるようにする。"""
+    before, after = (old or "").splitlines(True), (new or "").splitlines(True)
+    patch = [[c, "".join(before[a:b]), "".join(after[c:d])]
+             for op, a, b, c, d in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+             if op != "equal"]
+    return {"path": path.relative_to(wiki).as_posix(), "before": "" if old is None else _sha(old),
+            "after": "" if new is None else _sha(new), "patch": patch, **(owner or {})}
+
+
+def reconcile_journal(wiki: Path, ledger: dict, found: list, stamp: str = "") -> bool:
+    """台帳に残った反映意図を照合する。書いた後の版なら書く前に戻し、書く前の版なら何もしない。
+
+    どちらでもない（その後に手で編集された・読めない）ファイルは触らず、意図を競合（conflicts）として
+    残す。競合は解決（書く前の版に戻る・反映した行が消える）を確かめるまで保全し、反映の記録と同じく
+    非共有化の監査に使う。人が保留を解除した競合は accepted_at を付けて残す（保留の理由にはしない）。
+    まだ解除されていない競合があれば False を返す（反映を保留する）。"""
+    journal = ledger.pop("journal", None) or []
+    kept = []
+    for item in [*reversed(journal), *ledger.pop("conflicts", [])]:
         try:
-            kd._no_links(wiki, path)
-            if row["visibility"] == "private" and path.exists():
-                intake.verify_private_git_path(path)
-        except (OSError, ValueError):
-            found.append(("private" if row["visibility"] == "private" else "note", key))
-            continue
-        if not path.exists():
-            continue
-        read = _read(path)
-        if read is None:
-            found.append(("unreadable", "note:" + key))
-            continue
-        if note_owner(read[0]) != key:
-            found.append(("invalid", "note:" + key))
-        elif row["state"] == "open" and rejected(read[0]):
-            row.update(state="rejected", closed_at=stamp)
-            result["rejected"] += 1
+            settled = _settle_journal(wiki, item)
+        except (OSError, ValueError, UnicodeDecodeError):
+            settled = False
+        if not settled:
+            if not item.get("accepted_at"):
+                found.append(("failed", "journal"))
+            kept.append(item if item.get("at") else {**item, "at": stamp})
+    if kept:
+        ledger["conflicts"] = kept
+    return not any(not item.get("accepted_at") for item in kept)
+
+
+def _settle_journal(wiki: Path, item: dict) -> bool:
+    """反映意図を片付けられたら True。書いた後の版なら書く前に戻す（解除済みの競合は戻さない）。"""
+    path = wiki / item["path"]
+    kd._no_links(wiki, path)
+    current = path.read_bytes().decode() if path.exists() or path.is_symlink() else None
+    state = "" if current is None else _sha(current)
+    if state == item["before"]:
+        return True
+    if item.get("accepted_at") or state != item["after"]:
+        return False
+    if item["before"] == "":
+        restored = None
+    else:
+        lines = (current or "").splitlines(True)
+        for pos, removed, added in reversed(item["patch"]):
+            lines[pos:pos + len(added.splitlines(True))] = removed.splitlines(True)
+        restored = "".join(lines)
+        if _sha(restored) != item["before"]:
+            raise ValueError("差分が一致しません")
+    if current is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        intake._atomic_write(path, restored.encode())
+    else:
+        replace_file(path, current, restored)
+    return True
+
+
+def accept_conflicts(ledger: dict, stamp: str) -> bool:
+    """人が保留を解除したとき、それより前から残る競合を「解除済み」にする（消さない）。
+
+    取り消しの意図（提案キーが無い）は、反映の記録が監査を引き継ぐので外す。今回新しく出た競合は残す。"""
+    conflicts = ledger.get("conflicts", [])
+    for item in conflicts:
+        if not item.get("accepted_at") and _stamp_ts(item.get("at")) < _stamp_ts(stamp):
+            item["accepted_at"] = stamp
+    conflicts[:] = [item for item in conflicts if "key" in item or not item.get("accepted_at")]
+    if not conflicts:
+        ledger.pop("conflicts", None)
+    return not any(not item.get("accepted_at") for item in conflicts)
+
+
+def added_lines(change: dict) -> set[str]:
+    """反映で新たに足した行（前後で同じ行は除く）。"""
+    out = set()
+    for _, removed, added in change["patch"]:
+        before = {line.strip() for line in removed.splitlines()}
+        out.update(line.strip() for line in added.splitlines() if line.strip() and line.strip() not in before)
+    return out
+
+
+def remains(wiki: Path, change: dict, lines: set[str]) -> bool:
+    """反映先に、足した行のどれかがまだ残っているか（手で消された・ファイルが無いなら False）。"""
+    path = wiki / change["path"]
+    kd._no_links(wiki, path)
+    if not path.exists() and not path.is_symlink():
+        return False
+    current = {line.strip() for line in path.read_bytes().decode().splitlines()}
+    return bool(lines & current)
+
+
+def retained(entry: dict) -> bool:
+    """非共有化で共有側に名前が残りうる反映か（共有側のファイルに、そのファイル自身以外の対象の名前を書いたもの）。
+
+    こうした反映の記録（出典・逆差分）は、履歴の保持日数とは別に、撤回・取り消しか対象が消えるまで残す。"""
+    idents = {i for i, _ in entry["targets"]}
+    return any(not f["path"].startswith("private/") and idents - {"wiki:" + f["path"]} for f in entry["files"])
+
+
+def original_text(change, current):
+    if current is None or _sha(current) != change["after"]:
+        raise ValueError("反映後に編集されています")
+    if change["created"]:
+        return None
+    lines = current.splitlines(True)
+    for pos, removed, added in reversed(change["patch"]):
+        lines[pos:pos + len(added.splitlines(True))] = removed.splitlines(True)
+    text = "".join(lines)
+    if _sha(text) != change["before"]:
+        raise ValueError("差分が一致しません")
+    return text
+
+
+def replace_file(path, old, new):
+    if old is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            temp = Path(tmp.name)
+            try:
+                tmp.write(new.encode())
+                tmp.close()
+                os.link(temp, path)   # 同名ファイルが先にできたら失敗する
+            finally:
+                temp.unlink(missing_ok=True)
+    elif path.read_bytes() != old.encode():
+        raise ValueError("編集中です")
+    elif new is None:
+        path.unlink()
+    else:
+        intake._atomic_write(path, new.encode())
+
+
+SUMMARY = "---\nkind: memo\ncurate_summary: true\n"
+SUMMARY_PATHS = {"public": "curate/まとめ.md", "private": "private/curate/まとめ.md"}
 
 
 class NoteWriter:
     """提案を台帳に残し、提案ノートを書く。却下済みの同じキーは書かない。"""
 
-    def __init__(self, wiki, vault, ledger, stamp, conf, tokens, found, result, private_ready, blocked=frozenset()):
+    def __init__(self, wiki, vault, ledger, stamp, conf, tokens, found, result, private_ready, blocked=frozenset(),
+                 *, hub=None, base=None):
         self.wiki, self.vault, self.ledger, self.stamp, self.conf = wiki, vault, ledger, stamp, conf
         self.tokens, self.found, self.result, self.private_ready = tokens, found, result, private_ready
+        # 反映意図の保存先。台帳には読み込んだときの内容（base）に意図だけを重ねて保存する。
+        self.hub, self.base = hub, base
+        self.journal = []
         # 共有の提案を退避できなかった対象。台帳の対象の区分を進めない（共有の提案と食い違わせない）。
         self.blocked = set(blocked)
+        self.approved = set()
+        self.undo_ids = []
+        self.changes = []
+        self.deferred = set()
+        self.skipped = set()
+        self.automatic = set()
+        self.unverified = set()
+        self.release_hold = False
+        self.gone = set()
+        self.current = {}
+        self.result.setdefault("expired", 0)
+        self.result.setdefault("resolved", 0)
+        self.result.setdefault("rejected", 0)
         # 非共有語を収集しきれない回は共有の発行を保留し、既存の提案先を変更しない。
-        self.scan_complete = not any(kind in ("failed", "invalid", "unreadable") and not target.startswith("note:")
-                                    for kind, target in found)
+        self.scan_complete = not any(kind in ("failed", "invalid", "unreadable")
+                                     and not target.startswith(("note:", "journal")) for kind, target in found)
         self.wiki_ready = not any(target == "wiki" or target.startswith("wiki:") for _, target in found)
+        # 区分を確かめきれた回か（Git の除外を確かめられないと、すべて非共有に倒れている）。
+        self.visibility_ok = self.scan_complete and ("private", "git") not in found
 
-    def propose(self, kind: str, targets: list[dict], title: str, lines: list[str]) -> str:
-        """書けた・既にある・却下済みなら提案キー、書けなければ ""（対象の処理済みを進めない）。"""
+    def propose(self, kind: str, targets: list[dict], title: str, lines: list[str], keep: str = "") -> str:
+        """書けた・既にある・却下済み・休止中や上限で見送ったなら提案キー、書けなければ ""（対象の処理済みを進めない）。
+
+        見送った対象も処理済みにして、版が変わるか見直しの日数が来るまで毎回の枠を食わないようにする。"""
         key = proposal_key(kind, targets)
         visibility = strictest(targets)
+        if self.sensitive(kind, targets):
+            visibility = "private"
         row = self.ledger["proposals"].get(key)
-        if row and row["state"] == "rejected":
+        if row and row["state"] in ("rejected", "expired", "manual", "applied"):
             return key
         if row and row["state"] == "open":
             # 共有のまま残った提案を、非共有になった対象の提案として使い回さない。
@@ -1226,6 +1673,14 @@ class NoteWriter:
             return ""
         rel = note_path(key, kind, visibility)
         path = self.wiki / rel
+        tier = self.tier(kind, targets)
+        if self.paused(kind, visibility, targets):
+            self.skipped.add(key)
+            return key
+        if tier != "auto" and sum(r["state"] == "open" and r["tier"] != "auto"
+                                  for r in self.ledger["proposals"].values()) >= MAX_OPEN:
+            self.deferred.add(key)
+            return key
         created_at = self.stamp
         existing = None
         try:
@@ -1238,7 +1693,7 @@ class NoteWriter:
                     self.found.append(("note", key))
                     return ""
                 # 台帳保存前に中断した場合、元の作成日時で再現できる提案だけを取り込む。
-                created_at = parse_front(read[0])[0].get("created_at")
+                created_at = front(read[0]).get("created_at")
                 if not isinstance(created_at, str):
                     self.found.append(("note", key))
                     return ""
@@ -1246,24 +1701,555 @@ class NoteWriter:
                 existing = read[0]
             text = render_note(key, kind, visibility, targets, title, lines, created_at,
                                model_allowed(self.conf, visibility))
-            if visibility == "public" and leaks(text, self.tokens):
+            if visibility == "public" and tier != "auto" and leaks(text, self.tokens):
                 self.found.append(("leak", key))
                 return ""
             if existing is not None and existing != text:
                 self.found.append(("note", key))
                 return ""
-            if existing is None:
+            if existing is None and tier != "auto":
                 intake._atomic_write(path, text.encode("utf-8"))
         except (OSError, ValueError):
             self.found.append(("note", key))
             return ""
         self.ledger["proposals"][key] = {
-            "kind": kind, "state": "open", "visibility": visibility,
+            "kind": kind, "tier": tier, "state": "open", "visibility": visibility,
             "targets": sorted([t["identity"], t["version"]] for t in targets),
             "note": rel, "note_hash": _sha(text), "created_at": created_at, "closed_at": "",
             "model_input": "allowed" if model_allowed(self.conf, visibility) else "blocked"}
-        self.result["proposals"][visibility] += 1
+        if kind == "duplicate_body":
+            self.ledger["proposals"][key]["keep"] = keep or sorted(t["identity"] for t in targets)[0]
+        if tier != "auto":
+            self.result["proposals"][visibility] += 1
+        else:
+            self.automatic.add(key)
         return key
+
+    def sensitive(self, kind, targets):
+        if strictest(targets) != "public":
+            return False
+        words = [name for t in targets for name in (t["rel"], t["title"], *t["aliases"])]
+        if kind == "unregistered_tag":
+            words.extend(texts(targets[0]["meta"].get("tags")))
+        return any(leaks(word, self.tokens) for word in words)
+
+    def tier(self, kind, targets):
+        visibility = strictest(targets)
+        if self.sensitive(kind, targets):
+            return "individual"
+        if kind == "orphan" and re.search(r"[\r\n|#^\[\]]", targets[0]["stem"]):
+            return "individual"
+        if kind == "unregistered_tag" and any(re.search(r"[\r\n`]", tag)
+                                              for tag in texts(targets[0]["meta"].get("tags"))):
+            return "individual"
+        if kind == "sublimate_new":
+            name, _ = new_atom(targets[0])
+            path = self.wiki / "private/atom" / (name + ".md")
+            return "individual" if path.exists() or path.is_symlink() else "auto"
+        if visibility == "private" and (kind in ("orphan", "unregistered_tag")
+                                       or any(not t["rel"].startswith("private/") for t in targets if t["layer"] == "wiki")):
+            return "individual"
+        tier = default_tier(kind, visibility)
+        if kind == "duplicate_body":
+            keys = [_body_keys(t["body"], t["title"]) for t in targets]
+            if all(keys) and len({pair[0] for pair in keys}) == 1 and not any(t["meta"].get("merged_into") for t in targets):
+                tier = "bulk"
+        if tier == "bulk" and graduated(self.ledger, kind, visibility):
+            return "auto"
+        return tier
+
+    def paused(self, kind, visibility, targets=()):
+        """同じ種類・区分で却下が続いたら PAUSE_DAYS 休止する。休止中でも版が変わった対象は再開する。"""
+        if not paused_kind(self.ledger, kind, visibility, self.stamp):
+            return False
+        return not any(t["identity"] in self.ledger["targets"] and
+                       self.ledger["targets"][t["identity"]]["hash"] != t["version"] for t in targets)
+
+    def decide(self, key, row, decision):
+        self.ledger["decisions"].setdefault(row["kind"], []).append(
+            dict(key=key, at=self.stamp, decision=decision, tier=row["tier"], visibility=row["visibility"]))
+
+    def summary(self, visibility):
+        path = self.wiki / SUMMARY_PATHS[visibility]
+        kd._no_links(self.wiki, path)
+        if visibility == "private":
+            if not self.private_ready():
+                raise ValueError("非共有の置き場所を確認できません")
+            intake.verify_private_git_path(path)
+        old = path.read_bytes().decode() if path.exists() else None
+        if old is not None and not old.startswith(SUMMARY):
+            raise ValueError("手書きのまとめがあります")
+        return path, old
+
+    def read_answers(self):
+        """前回の同じ区分の一覧だけを採決し、今回の新規提案には回答を引き継がない。"""
+        votes = {}
+        self.summaries = {}
+        for visibility in SUMMARY_PATHS:
+            try:
+                path, old = self.summary(visibility)
+                # 古い共有一覧に今は非共有の名前がある場合は、台帳保存に失敗しても戻さない（漏れの検出に限る）。
+                # 走査が不完全なだけの回は消さず、finish で安全な内容に書き換える（changes に載せて戻せる）。
+                if visibility == "public" and old and leaks(old, self.tokens):
+                    replace_file(path, old, None)
+                    self.summaries[visibility] = path, None
+                else:
+                    self.summaries[visibility] = path, old
+                checked = set(re.findall(r"^- \[[xX]\] (.+?)\s*$", old or "", re.M))
+                for key in re.findall(r"<!-- bulk (kp-[a-f0-9]{20}) -->", old or ""):
+                    votes[visibility, key] = checked
+                if RELEASE in checked:
+                    self.release_hold = True
+                for action in checked:
+                    key = action.removeprefix("取り消す: ")
+                    if (action != key and key in self.ledger["applied"]
+                            and self.ledger["proposals"][key]["visibility"] == visibility):
+                        self.undo_ids.append(key)
+            except (ValueError, OSError):
+                self.found.append(("note", visibility))
+        for key, row in self.ledger["proposals"].items():
+            if row["state"] == "manual":
+                self.settle_manual(key, row)
+            if row["state"] != "open":
+                continue
+            path = self.wiki / row["note"]
+            try:
+                kd._no_links(self.wiki, path)
+                if row["visibility"] == "private" and path.exists():
+                    intake.verify_private_git_path(path)
+                raw = path.read_bytes() if path.exists() else b""
+                text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+                if path.exists() and note_owner(text) != key:
+                    raise ValueError("提案を確認できません")
+                targets = self.pinned(row, self.current)
+                bulk = row["tier"] == "bulk"
+                if targets:
+                    # 既にある提案は、学習で扱いを軽くしない（承認待ちのまま）。重くなる変化だけ反映する。
+                    tier = self.tier(row["kind"], targets)
+                    if TIERS.index(tier) > TIERS.index(row["tier"]):
+                        row["tier"] = tier
+                checked = votes.get((row["visibility"], key), set()) if bulk and targets else set()
+                if row["tier"] == "individual":
+                    checked = set()
+                    row.pop("approved_at", None)
+                if rejected(text) or "全部却下する" in checked:
+                    self.decide(key, row, "reject")
+                    row.update(state="rejected", closed_at=self.stamp)
+                    row.pop("approved_at", None)
+                    self.drop_note(key, row)
+                    self.result["rejected"] += 1
+                    continue
+                # 承認は期限切れより先に見る（期限の直前の承認を捨てない）。
+                approve = targets and (row.get("approved_at") or "全部承認する" in checked
+                                       or (text and str(front(text).get("curate_approve")).lower() == "true"))
+                if approve:
+                    self.approved.add(key)
+                    if bulk and "全部承認する" in checked:
+                        # 反映を飛ばす回（保留・走査不完全）でもチェックを失わないよう、承認を台帳に残す。
+                        row.setdefault("approved_at", self.stamp)
+                elif row["tier"] != "auto" and (
+                        _stamp_ts(self.stamp) - _stamp_ts(row.get("created_at")) >= EXPIRE_DAYS * 86400):
+                    # 自動反映の失敗は期限切れにせず、次の回に再試行する。
+                    self.drop_note(key, row)
+                    row.update(state="expired", closed_at=self.stamp)
+                    self.result["expired"] += 1
+            except (ValueError, OSError, TypeError, KeyError):
+                self.unverified.add(key)
+                self.found.append(("note", key))
+
+    def settle_manual(self, key, row):
+        """承認済み・手作業待ちは、対象の版が変わった（手作業が済んだ）・無くなったら片付ける。"""
+        if not self.scan_complete:
+            return
+        if all(i in self.current and self.current[i]["version"] == v for i, v in row["targets"]):
+            return
+        self.drop_note(key, row)
+        row.update(state="resolved", closed_at=self.stamp)
+        self.result["resolved"] += 1
+
+    def drop_note(self, key, row):
+        """片付いた提案ノートを消す。goalie が書いたまま（承認・却下の印だけの変更を含む）のときだけ。"""
+        path = self.wiki / row["note"]
+        try:
+            kd._no_links(self.wiki, path)
+            if not path.is_file() or path.is_symlink():
+                return
+            raw = path.read_bytes().decode()
+            text = raw.lstrip("\ufeff").replace("\r\n", "\n")
+            reset = re.sub(r"^(curate_(?:approve|reject)):[^\n]*$", r"\1: false", text, count=2, flags=re.M)
+            if note_owner(text) == key and _sha(reset) == row.get("note_hash"):
+                self.write(path, raw, None)
+        except (OSError, ValueError, UnicodeDecodeError):
+            self.found.append(("note", key))
+
+    def pinned(self, row, current):
+        pairs = sorted(row["targets"])
+        if any(i not in current or current[i]["version"] != v for i, v in pairs):
+            return []
+        targets = [current[i] for i, _ in pairs]
+        visibility = "private" if self.sensitive(row["kind"], targets) else strictest(targets)
+        if row.get("withdrawn") or visibility != row["visibility"]:
+            return []
+        return targets
+
+    def write(self, path, old, new):
+        kd._no_links(self.wiki, path)
+        if path.relative_to(self.wiki).parts[0] == "private":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            intake.verify_private_git_path(path)
+        replace_file(path, old, new)
+        self.changes.append((path, new, old))
+
+    def rollback(self, start=0):
+        while len(self.changes) > start:
+            path, new, old = self.changes.pop()
+            replace_file(path, new, old)
+
+    def apply(self, key, row):
+        """保存済みの差分案は実行せず、現在の出典グラフと版を照合して変更を組み立てる。"""
+        problems = []
+        pages = scan_pages(self.wiki, problems)
+        memories = scan_memories(self.wiki, problems)
+        effective_visibility(self.wiki, pages, problems)
+        targets = self.pinned(row, {**pages, **memories})
+        kind = row["kind"]
+        if problems or not targets:
+            return
+        self.tokens.update(private_tokens(pages, memories))
+        if row["visibility"] == "public" and self.sensitive(kind, targets):
+            self.found.append(("leak", key))
+            return
+        tier = self.tier(kind, targets)
+        if row["tier"] != tier and not (row["tier"] == "bulk" and tier == "auto"):
+            return
+        if kind in SUBLIMATE_KINDS:
+            memory = targets[0]
+            partner = same_subject(memory, pages)
+            if (memory["identity"] not in memory_candidates(memories, pages, dt.date.fromisoformat(self.stamp[:10]))
+                    or partner != (targets[1] if len(targets) > 1 else None)):
+                return
+        if row["tier"] == "individual":
+            self.decide(key, row, "approve")
+            row.update(state="manual", closed_at=self.stamp)
+            return
+        files, plan = [], []
+        for path, old, new, detail in edits(self.wiki, kind, targets, row.get("keep", "")):
+            change = {**file_change(self.wiki, path, old, new), **detail}
+            if not change["path"].startswith("private/"):
+                if row["visibility"] != "public" or leaks("".join(h[2] for h in change["patch"]),
+                                                         private_tokens(pages, memories)):
+                    raise ValueError("共有できません")
+            plan.append((path, old, new))
+            files.append(change)
+        self.commit(plan, dict(key=key, kind=kind, targets=row["targets"]))
+        if files:
+            sequence = max((e["sequence"] for e in self.ledger["applied"].values()), default=0) + 1
+            self.ledger["applied"][key] = dict(
+                kind=kind, targets=row["targets"], visibility=row["visibility"], tier=row["tier"],
+                at=self.stamp, sequence=sequence, files=files)
+            if row["tier"] == "bulk":
+                self.decide(key, row, "approve")
+            self.drop_note(key, row)
+        row.pop("error", None)
+        row.pop("approved_at", None)
+        row.update(state="applied" if files else "resolved", closed_at=self.stamp)
+
+    def commit(self, plan, owner=None):
+        """反映意図を台帳に保存してから書く。書いた後に台帳を保存できずに止まっても、次の回に照合して戻せる。"""
+        if not plan:
+            return
+        self.journal.extend(journal_item(self.wiki, path, old, new, owner) for path, old, new in plan)
+        if self.hub is not None and self.base is not None:
+            save_ledger(self.hub, {**self.base, "journal": self.journal})
+        for path, old, new in plan:
+            self.write(path, old, new)
+
+    def reverse(self, key, decision="undo", keep=()):
+        """差分を逆順に適用する。版が合わない場合は呼び出し側で全ファイルを戻す。
+
+        後続の反映の差分（台帳）は、この取り消しの全ファイルを書けた後にまとめて付け替える。
+        decision が None なら人の判断ではない取り消し（非共有になった対象の撤回）として学習に数えない。
+        keep はタグ分類の撤回で、ほかの共有ページが今も使うので残す行。残す行があれば反映は取り消さず、
+        その行だけを持つ最新の反映として付け替える（残した行も、根拠が無くなったら次の回に撤回する）。"""
+        entry = self.ledger["applied"][key]
+        if entry.get("undone_at"):
+            return
+        plan, updates, kept = [], [], []
+        for change in reversed(entry["files"]):
+            path = self.wiki / change["path"]
+            kd._no_links(self.wiki, path)
+            old = path.read_bytes().decode()
+            # 同じ目次やタグ分類に後から足した分は、版の連鎖が完全なときだけ積み直す。
+            later = []
+            if "addition" in change:
+                entries = sorted(self.ledger["applied"].values(), key=lambda e: e["sequence"])
+                later = [f for e in entries if e["sequence"] > entry["sequence"] and not e.get("undone_at")
+                         for f in e["files"] if f["path"] == change["path"]]
+            new = old
+            for item in reversed([change, *later]):
+                new = original_text(item, new)
+            for item in later:
+                updated = add_section(new or "", item["heading"], item["addition"])
+                updates.append((item, file_change(self.wiki, path, new, updated)))
+                new = updated
+            if keep and "addition" in change:
+                addition = "".join(line + "\n" for line in keep)
+                updated = add_section(new or "", change["heading"], addition)
+                kept.append((change, {**file_change(self.wiki, path, new, updated), "addition": addition}))
+                new = updated
+            plan.append((path, old, new))
+        self.commit(plan)
+        for item, patch in updates + kept:
+            item.setdefault("original", item.copy())
+            item.update(patch)
+        if kept:
+            entry["sequence"] = max(e["sequence"] for e in self.ledger["applied"].values()) + 1
+            return
+        entry["undone_at"] = self.stamp
+        entry.pop("error", None)
+        row = self.ledger["proposals"][key]
+        if decision is None:
+            row.update(state="resolved", closed_at=self.stamp)
+        else:
+            row.update(state="rejected", closed_at=self.stamp)
+            self.decide(key, row, decision)
+        if entry["tier"] == "auto" and entry["at"][:10] == self.stamp[:10]:
+            counts = self.ledger["counts"]
+            counts["auto"] = max(0, counts.get("auto", 0) - 1)
+
+    def hidden(self, targets) -> set[str]:
+        """対象のうち、今は非共有のもの（その場で非共有になった・private/ へ移した）。"""
+        out = set()
+        for ident, _ in targets:
+            page = self.current.get(ident)
+            if ((page is not None and page["visibility"] != "public")
+                    or (page is None and ident.startswith("wiki:") and _private_copy(self.wiki, ident[5:]))):
+                out.add(ident)
+        return out
+
+    def exposed(self, targets, paths) -> bool:
+        """共有側のファイルに、非共有になった対象の名前（出典・リンク）が残る反映か。
+
+        書き込んだファイル自身が非共有になった対象なら、そのファイルは共有側ではない。"""
+        hidden = self.hidden(targets)
+        return bool(hidden) and any(not path.startswith("private/") and hidden - {"wiki:" + path} for path in paths)
+
+    def still_shared_tags(self, hidden) -> set[str]:
+        return {tag for ident, page in self.current.items()
+                if page["layer"] == "wiki" and page["visibility"] == "public" and ident not in hidden
+                for tag in texts(page["meta"].get("tags"))}
+
+    def retractable(self) -> dict[str, list[str]]:
+        """共有側へ書いた反映（index・タグ分類の行、統合の印など）のうち、対象が非共有になったもの。
+
+        値はタグ分類で残す行（ほかの共有ページが同じタグを使う）。全部残るなら今回は撤回しない。"""
+        if not self.visibility_ok:
+            return {}
+        out = {}
+        for key, entry in self.ledger["applied"].items():
+            if entry.get("undone_at") or entry["visibility"] != "public":
+                continue
+            if not self.exposed(entry["targets"], [f["path"] for f in entry["files"]]):
+                continue
+            keep = []
+            if entry["kind"] == "unregistered_tag":
+                shared = self.still_shared_tags(self.hidden(entry["targets"]))
+                lines = [line for f in entry["files"] for line in f.get("addition", "").splitlines() if line]
+                keep = [line for line in lines if (m := re.fullmatch(r"- `(.+)`", line)) and m[1] in shared]
+                if lines and len(keep) == len(lines):
+                    continue
+            out[key] = keep
+        return out
+
+    def removed_by_hand(self, entry, keep=()) -> bool:
+        """撤回する行が、反映先から手で消されている（残す行は数えない）。"""
+        try:
+            return not any(remains(self.wiki, f, added_lines(f) - set(keep)) for f in entry["files"])
+        except (OSError, ValueError, UnicodeDecodeError):
+            return False
+
+    def audit_conflicts(self):
+        """途中で止まった反映（競合）も、反映の記録と同じく非共有化を監査する。
+
+        手で編集されたファイルなので自動では戻さない。足した行が残り、対象が非共有になったなら保留にする。
+        足した行が手で消された・ファイルが無い・対象がすべて消えた競合は片付ける。"""
+        conflicts = self.ledger.get("conflicts", [])
+        if not self.visibility_ok or not conflicts:
+            return
+        for item in list(conflicts):
+            if "key" not in item:
+                continue
+            try:
+                present = remains(self.wiki, item, added_lines(item))
+            except (OSError, ValueError, UnicodeDecodeError):
+                present = True
+            gone = all(i not in self.current and not (i.startswith("wiki:") and _private_copy(self.wiki, i[5:]))
+                       for i, _ in item["targets"])
+            if not present or gone:
+                conflicts.remove(item)
+            elif self.exposed(item["targets"], [item["path"]]):
+                self.found.append(("failed", "journal"))
+                self.ledger["hold"] = hold_record("retract", self.stamp)
+                self.result["hold"] = "retract"
+        if not conflicts:
+            self.ledger.pop("conflicts", None)
+
+    def finish(self):
+        """撤回・取り消し、反映、まとめの順に処理し、台帳保存まで逆操作を保持する。"""
+        applied = self.ledger["applied"]
+        proposals = self.ledger["proposals"]
+        retract = self.retractable()
+        for key in sorted(set(retract) | set(self.undo_ids), key=lambda k: applied[k]["sequence"], reverse=True):
+            start = len(self.changes)
+            try:
+                if key in retract:
+                    self.reverse(key, None, retract[key])
+                else:
+                    self.reverse(key, "undo")
+            except (OSError, ValueError, UnicodeDecodeError):
+                self.rollback(start)
+                if key in retract and self.removed_by_hand(applied[key], retract[key]):
+                    # 人が共有側から行を消し終えている。撤回済みとして片付ける。
+                    applied[key].update(undone_at=self.stamp)
+                    applied[key].pop("error", None)
+                    proposals[key].update(state="resolved", closed_at=self.stamp)
+                    continue
+                applied[key]["error"] = "編集済み、または反映先を確認できないため取り消せません"
+                self.found.append(("failed", key))
+                if key in retract:
+                    # 手で編集された反映先からは外せない。人が直すまで毎回確かめ、反映を止める。
+                    applied[key]["retract_error"] = self.stamp
+                    self.ledger["hold"] = hold_record("retract", self.stamp)
+                    self.result["hold"] = self.result.get("hold") or "retract"
+        self.result["retracted"] = sum(1 for key in retract if applied[key].get("undone_at"))
+        self.audit_conflicts()
+        # 対象がすべて消えた反映は、撤回の監査から外してよい（履歴の保持日数で片付ける）。
+        self.gone = set()
+        if self.visibility_ok:
+            self.gone = {key for key, entry in applied.items() if all(
+                i not in self.current and not (i.startswith("wiki:") and _private_copy(self.wiki, i[5:]))
+                for i, _ in entry["targets"])}
+        if self.scan_complete and not self.result.get("hold") and not self.ledger.get("hold"):
+            for key, row in sorted(proposals.items(), key=lambda item: item[1]["tier"] != "auto"):
+                if (key in self.unverified or row["state"] != "open"
+                        or (key not in self.approved and row["tier"] != "auto")):
+                    continue
+                start = len(self.changes)
+                try:
+                    self.apply(key, row)
+                except (OSError, ValueError, UnicodeDecodeError) as exc:
+                    self.rollback(start)
+                    self.found.append(("failed", key))
+                    if row["tier"] == "auto":
+                        # 失敗した自動反映は期限切れにせず、理由を残して次の回に再試行する。
+                        row["error"] = f"反映に失敗しました（{type(exc).__name__}）"
+                        self.automatic.discard(key)
+        # 反映直前の版変更・競合（失敗ではない）を承認待ちに数えず、次回は再走査する。
+        for key in self.automatic:
+            if proposals[key]["state"] == "open":
+                for ident, _ in proposals.pop(key)["targets"]:
+                    self.ledger["targets"].pop(ident, None)
+        counts = Counter(r["tier"] for r in proposals.values() if r["state"] == "open")
+        counts["auto"] = sum(e["tier"] == "auto" and e["at"][:10] == self.stamp[:10] and not e.get("undone_at")
+                             for e in applied.values())
+        self.ledger["counts"] = self.result["counts"] = dict(counts)
+        self.result["deferred"] = len(self.deferred)
+        self.result["skipped"] = len(self.skipped)
+        self.result["paused"] = [kind for kind in KINDS
+                                 if any(paused_kind(self.ledger, kind, v, self.stamp) for v in SUMMARY_PATHS)]
+        for visibility, (path, old) in self.summaries.items():
+            try:
+                new = self.report(visibility)
+                if visibility == "public" and leaks(new, self.tokens):
+                    self.found.append(("leak", "summary"))
+                    new = SUMMARY + "visibility: public\n---\n" + counts_line(counts) + "\n"
+                if new != old:
+                    self.write(path, old, new)
+            except (OSError, ValueError):
+                self.found.append(("note", visibility))
+
+    def report(self, visibility):
+        groups = {"bulk": [], "individual": [], "manual": [], "auto": []}
+        approved = []
+        for key, row in self.ledger["proposals"].items():
+            if visibility == "public" and (not self.scan_complete or any(i in self.blocked for i, _ in row["targets"])):
+                continue
+            if row["visibility"] != visibility or row["state"] not in ("manual", "open"):
+                continue
+            group = "manual" if row["state"] == "manual" else row["tier"]
+            names = "、".join(_clean(i.split(":", 1)[-1]) for i, _ in row["targets"])
+            if row["kind"] == "duplicate_body":
+                names += f"（残す: {_clean(row['keep'].split(':', 1)[-1])}、ほかに merged_into を付ける）"
+            if group == "auto":
+                groups["auto"].append(f"- {KINDS[row['kind']]} {names}（{row.get('error') or '反映待ち'}、次回再試行）")
+                continue
+            line = f"- [[{row['note'][:-3]}|{KINDS[row['kind']]}]] {names}"
+            if group == "bulk" and row.get("approved_at"):
+                approved.append(line + "（承認済み・反映待ち）")
+            elif group in groups:
+                groups[group].append(line + (f" <!-- bulk {key} -->" if group == "bulk" else ""))
+        hold = self.ledger.get("hold")
+        held = []
+        if hold:
+            held = ["## 反映を保留しています",
+                    f"{HOLD_LABELS.get(hold.get('reason'), '確認が必要な変更があります')}"
+                    f"（{str(hold.get('at', ''))[:10]}）。確認できたらチェックしてください。次の回から反映を再開します。",
+                    f"- [ ] {RELEASE}"]
+        recent, auto = [], []
+        for key, entry in sorted(self.ledger["applied"].items(), key=lambda p: -p[1]["sequence"]):
+            row = self.ledger["proposals"][key]
+            if visibility == "public" and (not self.scan_complete or any(i in self.blocked for i, _ in row["targets"])):
+                continue
+            # 履歴の表示は HISTORY_DAYS まで（撤回の監査のために残す古い反映は出さない。取り消しはコマンドで）。
+            if row["visibility"] != visibility or entry.get("undone_at") or _older(entry["at"], self.stamp, HISTORY_DAYS):
+                continue
+            target = "、".join(i.split(":", 1)[-1] for i, _ in entry["targets"])
+            label = KINDS[entry["kind"]] + " " + _clean(target)
+            if entry["tier"] == "auto" and entry["at"][:10] == self.stamp[:10]:
+                auto.append("- " + label)
+            recent.append(f"- [ ] 取り消す: {key}\n  {label}（{entry['at'][:10]}）" + entry.get("error", ""))
+        paused = "、".join(KINDS[k] for k in KINDS if paused_kind(self.ledger, k, visibility, self.stamp)) or "なし"
+        return "\n".join([SUMMARY + f"visibility: {visibility}\n---", "# ナレッジ整理 " + self.stamp[:10], *held,
+                          f"## 今日、自動で反映したもの（{len(auto)} 件）", *auto, *groups["auto"],
+                          f"## まとめて承認待ち（{len(groups['bulk'])} 件）",
+                          "- [ ] 全部承認する", "- [ ] 全部却下する", *groups["bulk"], *approved,
+                          f"## 1件ずつ確認が要るもの（{len(groups['individual'])} 件）",
+                          "提案の curate_approve または curate_reject を true にしてください。",
+                          *groups["individual"], "## 承認済み・手作業待ち", *groups["manual"],
+                          f"上限で見送った提案は全体で {len(self.deferred)} 件です。止めている種類は{paused}です。",
+                          "## 直近の反映", *recent[:30], ""])
+
+
+def undo(hub, key):
+    try:
+        with runner.result_export_lock(layout.at(hub, LOCK)):
+            ledger = load_ledger(hub)
+            paths = kd.wiki_paths(hub)
+            if not paths or key not in ledger["applied"] or ledger["applied"][key].get("undone_at"):
+                raise ValueError("反映を確認できません")
+            vault, wiki = paths
+            stamp = _now().isoformat()
+            if not reconcile_journal(wiki, ledger, [], stamp):
+                raise ValueError("前回の反映を照合できません")
+            writer = NoteWriter(wiki, vault, ledger, stamp, {}, set(), [], {}, lambda: prepare_private(wiki),
+                                hub=hub, base=copy.deepcopy(ledger))
+            try:
+                writer.reverse(key)
+            except (OSError, ValueError):
+                writer.rollback()
+                ledger["applied"][key]["error"] = "編集済み、または反映先を確認できないため取り消せません"
+                save_ledger(hub, ledger)
+                raise
+            try:
+                save_ledger(hub, ledger)
+            except Exception:
+                writer.rollback()
+                raise
+    except (ValueError, OSError):
+        print("取り消せません。台帳、反映先、反映後の編集を確認してください。", file=sys.stderr)
+        return EXIT_ERROR
+    print("取り消しました。")
+    return EXIT_OK
 
 
 def retag(text: str, visibility: str, model: str) -> str:
@@ -1289,14 +2275,14 @@ def guard_shared(hub: Path, wiki: Path, ledger: dict, pages: dict, scanned: dict
     """共有の提案のうち、対象が今回の走査で「実在して共有」と確かめられないものを、提案を作る前に非共有へ退避する。
 
     退避は提案ノートを private/curate/ へ移し、台帳の区分を非共有にする（却下・手書きは保つ）。対象が非共有になった・
-    private/ へ移動した・見つからないときは shadow の維持（hold）を残す。対象を確かめられない・見つからない
+    private/ へ移動した・見つからないときは反映保留（hold）を残す。対象を確かめられない・見つからない
     だけの退避は、版と区分（共有）が同じまま戻り、ノートが退避したときのままなら、共有へ自動で戻す。
     退避できなかった提案の対象を返す（台帳の対象の区分を進めない）。"""
     unseen = {target for kind, target in found if kind in ("unreadable", "invalid")}
     git_failed = ("private", "git") in found
     complete = ("wiki" in scanned and not git_failed
-                and not any(kind in ("failed", "invalid", "unreadable") and not target.startswith("note:")
-                            for kind, target in found))
+                and not any(kind in ("failed", "invalid", "unreadable")
+                            and not target.startswith(("note:", "journal")) for kind, target in found))
     blocked: set[str] = set()
     for key, row in sorted(ledger["proposals"].items()):
         moved = any(i.startswith("wiki:") and _private_copy(wiki, i[5:]) for i, _ in row["targets"])
@@ -1479,6 +2465,16 @@ def close_stale(ledger: dict, wiki: Path, ident: str, keep: set[str], stamp: str
     return len(found) == before
 
 
+def keeper(targets: list[dict], index: set[str]) -> str:
+    """本文が重複したページのうち残す側。統合済みでない・index に載っている・古い（作られた順）ものを先に。
+
+    一度決めたら台帳に固定する（提案ノートとまとめに書いた残す側と、反映する側を食い違わせない）。"""
+    def order(page):
+        listed = normalize(page["stem"]) in index or normalize(page["title"]) in index
+        return (bool(page["meta"].get("merged_into")), not listed, page["mtime"], page["identity"])
+    return min(targets, key=order)["identity"]
+
+
 def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, result) -> None:
     pending = [ident for ident, page in pages.items() if due(ledger, page, now, conf["recheck_days"])]
     latest = {i: pages[i]["mtime"] for i in pending}
@@ -1500,8 +2496,13 @@ def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, res
         findings += [f for f in groups if ident in {t["identity"] for t in f["targets"]}]
         keys, ok = set(), ident not in writer.blocked
         for finding in findings:
+            keep = ""
+            if finding["kind"] == "duplicate_body":
+                existing = ledger["proposals"].get(proposal_key(finding["kind"], finding["targets"]))
+                keep = (existing or {}).get("keep") or keeper(finding["targets"], ctx["index"] or set())
+                finding["detail"]["keep"] = keep
             title, lines = describe_finding(finding, vault)
-            key = writer.propose(finding["kind"], finding["targets"], title, lines)
+            key = writer.propose(finding["kind"], finding["targets"], title, lines, keep)
             if key:
                 keys.add(key)
             else:
@@ -1632,6 +2633,11 @@ def audit_shared(hub: Path, wiki: Path, proposals: dict, pages: dict, tokens: se
                 found.append(("unreadable", "note:" + path.name))
             continue
         text = read[0]
+        if path.name == "まとめ.md" and text.startswith(SUMMARY) and result["state"] == "error":
+            if not quarantine_anywhere(wiki, path, hub):
+                found.append(("withdraw_failed", FOLDER))
+                result["hold"] = "withdraw_failed"
+            continue
         parsed = parse_front(text)
         meta = parsed[0] if parsed else {}
         key = meta.get("proposal")
@@ -1703,16 +2709,42 @@ def quarantine_note(path: Path, directory: Path) -> None:
     path.unlink()
 
 
-def prune(ledger: dict, stamp: str) -> None:
-    """片付いた提案は KEEP_DAYS で外す。却下は、対象の版が変わって効かなくなったものだけを外す。"""
+def prune(ledger: dict, stamp: str, gone=frozenset()) -> None:
+    """片付いた提案は KEEP_DAYS で外す。却下は、対象の版が変わって効かなくなったものだけを外す。
+
+    反映・判断・期限切れ・手作業待ちの履歴は HISTORY_DAYS で外す。ただし学習の連続判定に要る、
+    種類・区分ごとの直近 GRADUATE_DAYS 日分と直近 PAUSE_REJECTS 件の判断は残す。
+    共有側に対象の名前を書いた反映（retained）は、撤回・取り消しが済むか対象が消える（gone）まで外さない。"""
+    applied = ledger["applied"]
+    for key in [k for k, e in applied.items() if _older(e.get("undone_at") or e["at"], stamp, HISTORY_DAYS)
+                and (e.get("undone_at") or k in gone or not retained(e))]:
+        del applied[key]
+    for kind in list(ledger["decisions"]):
+        events = ledger["decisions"][kind]
+        keep = set()
+        for visibility in {e.get("visibility", "") for e in events}:
+            group = [n for n, e in enumerate(events) if e.get("visibility", "") == visibility]
+            days = sorted({events[n]["at"][:10] for n in group})[-GRADUATE_DAYS:]
+            keep.update(n for n in group if events[n]["at"][:10] in days)
+            keep.update(group[-PAUSE_REJECTS:])
+        events[:] = [e for n, e in enumerate(events) if n in keep or not _older(e["at"], stamp, HISTORY_DAYS)]
+        if not events:
+            del ledger["decisions"][kind]
     current = {ident: row["hash"] for ident, row in ledger["targets"].items() if not row.get("missing")}
     for key in list(ledger["proposals"]):
         row = ledger["proposals"][key]
-        if row["state"] == "resolved" and _older(row.get("closed_at", ""), stamp):
+        if key in applied:
+            continue
+        closed = row.get("closed_at", "")
+        if row["state"] == "resolved" and _older(closed, stamp):
             del ledger["proposals"][key]
-        elif row["state"] == "rejected":
-            # 却下日ではなく、旧版になった日から保持期間を数える。
-            if any(current.get(i) != v for i, v in row["targets"]):
+        elif row["state"] in ("applied", "manual") and _older(closed, stamp, HISTORY_DAYS):
+            del ledger["proposals"][key]
+        elif row["state"] in ("rejected", "expired"):
+            # 却下日ではなく、旧版になった日から保持期間を数える。期限切れは HISTORY_DAYS でも外す。
+            if row["state"] == "expired" and _older(closed, stamp, HISTORY_DAYS):
+                del ledger["proposals"][key]
+            elif any(current.get(i) != v for i, v in row["targets"]):
                 if _older(row.setdefault("superseded_at", stamp), stamp):
                     del ledger["proposals"][key]
             else:
@@ -1731,29 +2763,39 @@ def describe(result: dict) -> str:
     if state == "error":
         message = "ナレッジの整理の台帳を読めません。台帳はそのまま残しています（Today の警告を見てください）"
         if result.get("hold"):
-            message += f"。共有の提案を {result['withdrawn']} 件退避し、shadow を維持します"
+            message += f"。共有の提案を {result['withdrawn']} 件退避し、反映を保留します"
             if result["hold"] == "withdraw_failed":
                 message += "（要確認・共有停止未完了）"
         return message
     made = result["proposals"]
     out = [f"整理: ページ {result['pages']} 件を確認、昇華: 記憶 {result['memories']} 件を確認、"
            f"提案 {made['public'] + made['private']} 件（共有 {made['public']}・非共有 {made['private']}）"
-           "（shadow: Wiki と記憶には書き込みません）"]
+           + "、" + counts_line(result.get("counts", {}))]
     rest = result["remaining"]
     if rest["pages"] or rest["memories"]:
         out.append(f"残り ページ {rest['pages']} 件・記憶 {rest['memories']} 件は次の回に続けます")
     if result["rejected"] or result["resolved"]:
         out.append(f"却下 {result['rejected']} 件・片付いた提案 {result['resolved']} 件")
+    if result.get("deferred"):
+        out.append(f"上限で見送った提案 {result['deferred']} 件")
+    if result.get("paused"):
+        out.append("止めている種類 " + "、".join(KINDS[k] for k in result["paused"]))
+    if result.get("retracted"):
+        out.append(f"非共有になったページの index・タグ分類の行を外しました {result['retracted']} 件")
+    if result.get("released"):
+        out.append("まとめの指示で反映の保留を解除しました")
     if result["missing"]:
         out.append(f"見つからなくなった対象 {result['missing']} 件（削除扱いにせず印だけ残しました）")
     if result.get("withdrawn") or result.get("restored"):
         out.append(f"共有の提案の退避 {result.get('withdrawn', 0)} 件・共有へ戻した提案 {result.get('restored', 0)} 件")
     if result.get("hold") == "withdraw_failed":
-        out.append("要確認・共有停止未完了のため shadow を維持します")
+        out.append("要確認・共有停止未完了のため 反映を保留します")
     elif result.get("hold") == "leak":
-        out.append("非共有の漏れを見つけたので、shadow を維持する印を台帳に残しました")
+        out.append("非共有の漏れを見つけたので、反映を保留する印を台帳に残しました")
+    elif result.get("hold") in ("journal", "retract"):
+        out.append(HOLD_LABELS[result["hold"]] + "。まとめで保留を解除するまで反映を止めます")
     elif result.get("hold"):
-        out.append("共有の提案の出典または版を確認できないため、提案を非共有へ退避し、shadow を維持する印を台帳に残しました")
+        out.append("共有の提案の出典または版を確認できないため、提案を非共有へ退避し、反映を保留する印を台帳に残しました")
     for kind, count in sorted(result.get("warnings", {}).items()):
         out.append(f"警告: {WARNING_LABELS[kind]} {count} 件")
     return "\n".join(out)
@@ -1765,14 +2807,21 @@ def failed(result: dict) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Wiki の整理と記憶の昇華の候補を少しずつ提案する（shadow）")
-    parser.add_argument("--dir", required=True, help="ハブのフォルダ")
+    parser = argparse.ArgumentParser(description="Wiki の整理と記憶の昇華の候補を確認・反映する")
+    parser.add_argument("--dir", help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="未処理のページと記憶を上限まで見て、提案ノートを書く")
     go.add_argument("--max-pages", type=int, help=f"1 回に見る Wiki のページ数（既定 {MAX_PAGES}）")
     go.add_argument("--max-memories", type=int, help=f"1 回に見る昇華候補の記憶の数（既定 {MAX_MEMORIES}）")
     go.add_argument("--json", action="store_true")
+    undo_cmd = commands.add_parser("undo", help="反映を取り消す")
+    undo_cmd.add_argument("id")
+    undo_cmd.add_argument("--dir", default=argparse.SUPPRESS, help="ハブのフォルダ")
     args = parser.parse_args(argv)
+    if args.command == "undo":
+        return undo(Path(args.dir or "."), args.id)
+    if not args.dir:
+        parser.error("run には --dir が必要です")
     try:
         for name, value in (("max_pages", args.max_pages), ("max_memories", args.max_memories)):
             _, low, high = LIMITS[name]

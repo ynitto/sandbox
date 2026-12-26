@@ -83,7 +83,9 @@ def render(service, requests=None):
         text += ["## 集約の警告", "", *warnings, ""]
     try:
         import knowledge_curate
-        curate = knowledge_curate.warning_lines(service.hub)
+        counts, curate = knowledge_curate.today_status(service.hub)
+        if counts:
+            text += ["- ナレッジ整理 " + knowledge_curate.counts_line(counts), ""]
     except (OSError, ValueError, layout.Migrating):
         curate = ["- ナレッジ整理の設定を読めません。"]
     if curate:
