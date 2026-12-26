@@ -351,6 +351,142 @@ class IntakeBase(WorkspaceBase):
 class IntakeRegistrationTests(IntakeBase):
     """登録の直前に根拠の投稿の今の区分と版を照合する。"""
 
+    def test_evaluation_rechecks_index(self):
+        config = discovery.parse_policy(self.policy, self.ws)
+        row = dict(discovery.active_signals(self.ws)[0], kind="info_assigned",
+                   locations=["teams:general:a"], visibility="public", content_hash=self.post_hash)
+        with patch.object(discovery, "active_signals", return_value=[row]):
+            self.assertIsNotNone(discovery.evaluation_material(self.ws, config, set(), 5))
+            row["content_hash"] = "old"
+            self.assertIsNone(discovery.evaluation_material(self.ws, config, set(), 5))
+            row["content_hash"] = self.post_hash
+            source = self.public / "a.md"
+            hidden = source.rename(source.with_suffix(".offline"))
+            self.assertIsNone(discovery.evaluation_material(self.ws, config, set(), 5))
+            hidden.rename(source)
+            self.move_private()
+            self.assertIsNone(discovery.evaluation_material(self.ws, config, set(), 5))
+
+    def evaluation_job(self, **evaluation):
+        import runner
+        proposal = goalie.read_proposal(self.intake_queue())
+        goalie.write_json(self.folder / "evaluation.json",
+                          {"id": "e1", "sources": {"post": proposal["evidence"]}, **evaluation})
+        (self.folder / "prompt.md").write_text("旧題", encoding="utf-8")
+        self.set_evaluation_inflight({"evaluation_id": "e1"})
+        box = runner.box_of(self.ws)
+        return box, runner.submit(box, "旧題", "goalie")
+
+    def set_evaluation_inflight(self, inflight):
+        path = self.ws / goalie.WORK / "workspace.json"
+        workspace = goalie.read_json(path, {})
+        workspace["discovery"] = {"inflight": inflight}
+        goalie.write_json(path, workspace)
+
+    def test_pending_evaluation_rechecks_source(self):
+        import runner
+        box, _ = self.evaluation_job(work_ids=[])
+        self.assertEqual(goalie.evaluation_source_status(self.ws), "ok")
+        self.move_private()
+        self.assertIsNone(runner.claim_next(box))
+        # 取り下げたら、旧題の残る評価資料も消す。
+        self.assertFalse((self.folder / "prompt.md").exists())
+
+    def test_legacy_evaluation_without_work_ids_is_held(self):
+        import runner
+        box, ident = self.evaluation_job()
+        self.assertEqual(goalie.evaluation_source_status(self.ws), "missing")
+        self.assertIsNone(runner.claim_next(box))
+        self.assertTrue((box / "pending" / f"{ident}.md").exists())
+        self.assertTrue((self.folder / "prompt.md").exists())
+
+    def test_evaluation_job_without_inflight_is_withdrawn(self):
+        import runner
+        box, ident = self.evaluation_job(work_ids=[])
+        self.set_evaluation_inflight(None)
+        self.assertIsNone(runner.claim_next(box))
+        self.assertTrue((box / "tmp" / f"{ident}.withdrawn.md").exists())
+        self.assertFalse((self.folder / "prompt.md").exists())
+
+    def test_evaluation_rechecks_source_version(self):
+        from intake_fixtures import revise
+        self.evaluation_job(work_ids=[])
+        source = self.public / "a.md"
+        revise(source, source.read_text().replace("本文です", "新版"))
+        self.assertEqual(goalie.evaluation_source_status(self.ws), "stale")
+
+    def test_evaluation_material_guard_gets_identities_and_survives_errors(self):
+        import intake
+        config = discovery.parse_policy(self.policy, self.ws)
+        row = dict(discovery.active_signals(self.ws)[0], kind="info_assigned",
+                   locations=["teams:general:a"], visibility="public", content_hash=self.post_hash)
+        with patch.object(discovery, "active_signals", return_value=[row]):
+            with patch.object(intake, "guard", wraps=intake.guard) as guard:
+                self.assertIsNotNone(discovery.evaluation_material(self.ws, config, set(), 5))
+            self.assertEqual(guard.call_args.args[1], ["teams:general:a"])
+            with patch.object(intake, "guard", side_effect=RuntimeError("broken")):
+                self.assertIsNone(discovery.evaluation_material(self.ws, config, set(), 5))
+
+    def test_work_with_missing_source_still_recovers_stale_inflight(self):
+        self.intake_queue()
+        self.reconcile()
+        d = goalie.work_dir(self.ws, "w1")
+        held = goalie.meta_path(d) / "inflight"
+        held.mkdir(parents=True, exist_ok=True)
+        goalie.write_json(held / "e1.json", {"text": "出来事"})
+        state = goalie.load_state(d)
+        state["inflight"] = {"since": self.ts, "reasons": ["events"]}
+        goalie.save_state(d, state)
+        source = self.public / "a.md"
+        source.rename(source.with_suffix(".offline"))
+        self.assertFalse(goalie._tick_work(d, self.ts + goalie.INFLIGHT_STALE_SEC + 1))
+        self.assertIsNone(goalie.load_state(d)["inflight"])
+        self.assertTrue((d / "inbox" / "e1.json").exists())
+
+    def test_registered_work_rechecks_source(self):
+        self.intake_queue()
+        self.reconcile()
+        self.move_private()
+        d = goalie.work_dir(self.ws, "w1")
+        self.assertFalse(goalie._tick_work(d, self.ts + 60))
+        self.assertFalse((goalie.meta_path(d) / "prompt.md").exists())
+
+    def test_work_missing_retains_prompt_but_new_version_stops_claim(self):
+        from intake_fixtures import revise
+        import runner
+        self.intake_queue()
+        self.reconcile()
+        d = goalie.work_dir(self.ws, "w1")
+        self.assertTrue(goalie._tick_work(d, self.ts + 60))
+        prompt = goalie.meta_path(d) / "prompt.md"
+        box = runner.box_of(self.ws)
+        ident = runner.submit(box, prompt.read_text(), "goalie-w1")
+        source = self.public / "a.md"
+        hidden = source.rename(source.with_suffix(".offline"))
+        self.assertFalse(goalie._tick_work(d, self.ts + 120))
+        self.assertTrue(prompt.exists())
+        self.assertIsNone(runner.claim_next(box))
+        hidden.rename(source)
+        revise(source, source.read_text().replace("本文です", "新版"))
+        self.assertIsNone(runner.claim_next(box))
+        self.assertTrue((box / "tmp" / f"{ident}.withdrawn.md").exists())
+        self.assertFalse(goalie._tick_work(d, self.ts + 180))
+        self.assertFalse(prompt.exists())
+
+    def test_related_titles_recheck_registered_work(self):
+        import runner
+        self.intake_queue(title="旧題")
+        self.reconcile()
+        self.move_private()
+        path = self.queue("p2", status="pending")
+        goalie.write_json(path, dict(goalie.read_json(path, {}), size="medium", title="別件"))
+        self.policy["discovery"]["check"] = {"enabled": True}
+        with patch.object(runner, "engine_choice", return_value=("", "kiro", "", {})), \
+                patch.object(runner, "run_kiro", return_value=(None, "failed", None)) as send:
+            goalie.run_proposal_checks(self.ws, self.policy, self.ts)
+        send.assert_called_once()
+        self.assertEqual(send.call_args.args[3]["proposals"][0]["related_titles"], [])
+
     def test_old_approval_without_hash_waits(self):
         path = self.intake_queue()
         row = goalie.read_json(path, {})

@@ -532,6 +532,14 @@ def doctor(args):
     box = hub / runner.BOX_NAME
     failed = False
 
+    from collections import Counter
+    holds = list(runner.intake_holds(box))
+    if holds:
+        oldest = min(path.stat().st_mtime for _, path in holds)
+        counts = Counter(reason for reason, _ in holds)
+        print(f"警告 集約投稿の保留 {len(holds)} 件 最古 {datetime.fromtimestamp(oldest, timezone.utc).isoformat()} "
+              + " ".join(f"{key}={value}" for key, value in sorted(counts.items())))
+
     def check(label, fix, action):
         nonlocal failed
         try:
@@ -1449,6 +1457,9 @@ def detect_stuck(args):
                 try:
                     since = path.stat().st_mtime
                     age = now - since
+                    # 集約投稿の確認待ちは claim 側でまとめて知らせる。欠落だけなら通知しない。
+                    if path.stem.endswith(runner.INTAKE_LABELS) or (box / "held" / "unknown" / name).exists():
+                        continue
                     if age < args.threshold_sec or (box / "results" / name).exists():
                         continue
                     meta = runner.job_meta(box, state, path.stem)

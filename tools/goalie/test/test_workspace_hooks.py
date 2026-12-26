@@ -412,8 +412,10 @@ class WorkspaceHooksTest(unittest.TestCase):
         outbox.mkdir(exist_ok=True)
         state_path = self.ws / ".goalie/workspace.json"
         state = goalie.read_json(state_path, {})
-        state["discovery"] = {"inflight": {"capability": "propose", "since": goalie.now_ts()}}
+        state["discovery"] = {"inflight": {"capability": "propose", "since": goalie.now_ts(), "evaluation_id": "e1"}}
         goalie.write_json(state_path, state)
+        # 受け箱は評価資料の出典と仕事の一覧を照合してから渡す。
+        goalie.write_json(goalie.discovery.index_dir(self.ws) / "evaluation.json", {"id": "e1", "sources": {}, "work_ids": []})
         self.assertIsNotNone(self.hook("edit", outbox / "candidate.json"))
         ident = runner.submit(box, "候補を作る", label="goalie")
         self.assertEqual(runner.claim_next(box), ident)

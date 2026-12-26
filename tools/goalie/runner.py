@@ -839,7 +839,15 @@ def expire_dispatched(box: Path, now: float, stale: float) -> None:
     """振ったまま finish の来ない依頼を、止まったものとして失敗にする（振り先を空ける。二重にならないよう振り直さない）。"""
     for path in sorted((box / "dispatched").glob("*.md")):
         if is_today_job(path.stem):
-            continue  # Today は結果不明として自分で扱う。失敗結果を作って自動再試行させない。
+            continue
+        if _uncertain(box, path):
+            if (box / "results" / path.name).exists():
+                # status=None は確定済みの結果を書き直さず、済みへ移すだけ。
+                try:
+                    _write_result(box, path.stem, None, "", state="dispatched")
+                except FinishLockError as error:
+                    print(error, file=sys.stderr)
+            continue  # 結果不明なら、失敗結果を作って自動再試行させない。
         try:
             if now - path.stat().st_mtime < stale:
                 continue
@@ -899,29 +907,91 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
     return today_pilot.may_claim(box, job_id, now)
 
 
-def _intake_status(box: Path, meta: dict) -> str:
+INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-intake-mark")
+
+
+def _work_state(box: Path, job_id: str) -> dict | None:
+    match = re.search(r"-goalie-(w[1-9][0-9]*)$", job_id)
+    if not match:
+        return None
+    import goalie
+    if not goalie.is_workspace(box.parent):
+        return None
+    try:
+        return goalie.load_work_state(goalie.work_dir(box.parent, match[1])) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _intake_status(box: Path, meta: dict, job_id: str = "") -> str:
+    if job_id.endswith("-goalie"):
+        import goalie
+        status = goalie.evaluation_ready(box.parent)
+        if status != "ok":
+            return status
+    work = _work_state(box, job_id)
+    if work is not None:
+        import goalie
+        return goalie.work_source_status(work) if work else "missing"
     if "intake_guard" not in meta:
-        return "ok"
+        return "unguarded" if job_id.endswith(INTAKE_LABELS) else "ok"
     import intake
     data = meta["intake_guard"]
     try:
         ids, hashes = data["identities"], data["hashes"]
-        if (not isinstance(ids, list) or not all(isinstance(key, str) and key for key in ids)
-                or not isinstance(hashes, dict) or data["visibility"] not in intake.VISIBILITIES
-                or not isinstance(data["shared"], bool)):
+        if (not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k.strip() for k in ids)
+                or not isinstance(hashes, dict)
+                or data["visibility"] not in intake.VISIBILITIES or not isinstance(data["shared"], bool)):
+            return "invalid"
+        known = {k: v for k, v in hashes.items() if k in ids and isinstance(v, str) and v.strip()}
+        verdict = intake.guard(box.parent, ids, recorded=data["visibility"], hashes=known, shared=data["shared"])
+        if verdict == "ok" and set(known) != set(ids):
+            # 版の記録が欠けた投稿は出典不明。本体を残して照合を待つ（非共有・削除・版違いは上で先に止まる）。
             return "missing"
-        return intake.guard(box.parent, ids, recorded=data["visibility"], hashes=hashes, shared=data["shared"])
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError, OverflowError):
+        return verdict
+    except (KeyError, TypeError, AttributeError):
+        return "invalid"
+    except (OSError, ValueError, RuntimeError, OverflowError):
         return "missing"
 
 
 def intake_held(box: Path, job_id: str) -> bool:
-    """照合待ちの依頼を回収側の時間切れで取り下げない。"""
-    return any(_intake_status(box, job_meta(box, state, job_id)) == "missing" for state in ("pending", "running"))
+    """結果不明の集約投稿の依頼を回収側の時間切れで再発行しない。通常の依頼は止めない。"""
+    for state in ("running", "dispatched"):
+        path = box / state / f"{job_id}.md"
+        if path.exists() and _intake_related(box, path):
+            return True
+    return _intake_status(box, job_meta(box, "pending", job_id), job_id) == "missing"
+
+
+def intake_unsent(box: Path, job_id: str) -> bool:
+    return any((box / "held" / reason / f"{job_id}.md").is_file() for reason in ("unguarded", "invalid"))
+
+
+def intake_holds(box: Path):
+    for reason in ("unguarded", "invalid"):
+        for path in (box / "held" / reason).glob("*.md"):
+            yield reason, path
+    for state, reason in (("pending", "missing"), ("running", "unknown"), ("dispatched", "unknown")):
+        for path in (box / state).glob("*.md"):
+            if (box / "held" / reason / path.name).exists() and not (box / "results" / path.name).exists():
+                yield reason, path
+
+
+def _hold_intake(box: Path, path: Path, reason: str) -> None:
+    folder = box / "held"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    target = folder / reason
+    target.mkdir(mode=0o700, exist_ok=True)
+    if reason in ("unknown", "missing"):
+        # 結果不明なら排他と finish、単なる欠落なら同じ版の再照合のために本体を残す。
+        (target / path.name).touch(exist_ok=False)
+    else:
+        os.replace(path, target / path.name)
 
 
 def _intake_ready(box: Path, path: Path, meta: dict) -> bool:
-    verdict = _intake_status(box, meta)
+    verdict = _intake_status(box, meta, path.stem)
     if verdict in ("private", "stale"):
         try:
             os.replace(path, box / "tmp" / f"{path.stem}.withdrawn.md")
@@ -930,9 +1000,63 @@ def _intake_ready(box: Path, path: Path, meta: dict) -> bool:
     return verdict == "ok"
 
 
+def _intake_related(box: Path, path: Path) -> bool:
+    """集約投稿に由来しうる依頼か（guard 付き・集約投稿のラベル・仕事・Discovery 評価）。"""
+    if path.stem.endswith(INTAKE_LABELS) or path.stem.endswith("-goalie"):
+        return True
+    if "intake_guard" in job_meta(box, path.parent.name, path.stem):
+        return True
+    return _work_state(box, path.stem) is not None
+
+
+def _uncertain(box: Path, path: Path) -> bool:
+    if path.stem.endswith(INTAKE_LABELS):
+        return True
+    meta = job_meta(box, path.parent.name, path.stem)
+    if "intake_guard" in meta and (path.parent.name == "dispatched" or meta.get("to")
+                                   or meta.get("handoff_target") or meta.get("handoff_issued")):
+        return True
+    work = _work_state(box, path.stem)
+    return work is not None and (not work or work.get("source") == "discovery")
+
+
+def _review_intake(box: Path, now: float, stale_sec: float, dispatch_stale: float) -> None:
+    new = False
+    for state, limit in (("pending", None), ("running", stale_sec), ("dispatched", dispatch_stale)):
+        for path in (box / state).glob("*.md"):
+            if (box / "results" / path.name).exists():
+                continue
+            try:
+                if limit is None:
+                    if not path.stem.endswith(INTAKE_LABELS):
+                        continue
+                    reason = _intake_status(box, job_meta(box, state, path.stem), path.stem)
+                    if reason == "missing":
+                        _hold_intake(box, path, reason)
+                        continue
+                    (box / "held" / "missing" / path.name).unlink(missing_ok=True)
+                    if reason in ("private", "stale"):
+                        os.replace(path, box / "tmp" / f"{path.stem}.withdrawn.md")
+                        continue
+                    if reason not in ("unguarded", "invalid"):
+                        continue
+                elif now - path.stat().st_mtime >= limit and _uncertain(box, path):
+                    reason = "unknown"
+                else:
+                    continue
+                _hold_intake(box, path, reason)
+                new = True
+            except OSError:
+                continue  # 移動できなくても claim 時の照合で止める
+    if new:
+        flag_job(box, "intake-review", "review-" + secrets.token_hex(8),
+                 "集約投稿の依頼に確認待ちがあります。system doctor で内訳を確認してください。")
+
+
 def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: float,
                     skip: set[str], hub: str | None) -> "str | None":
     hub = norm(hub or box.parent)
+    _review_intake(box, now, stale_sec, dispatch_stale)
     expire_dispatched(box, now, dispatch_stale)
     resend_attention(box)
     ignore_busy = set()
@@ -956,6 +1080,8 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
                     ignore_busy.add(path.stem)
                 continue
             if path.stem not in skip and age >= stale_sec:
+                if _uncertain(box, path):
+                    continue
                 meta = job_meta(box, "running", path.stem)
                 if meta.get("handoff_issued"):
                     # 既に起動指示を返している。起動直後に通知を失ったかもしれないので再発行しない。
@@ -2606,6 +2732,8 @@ def prepare_engine(box: Path, job_id: str) -> bool:
         meta, body = split_meta(running.read_text(encoding="utf-8-sig"), strict=True)
     except FileNotFoundError:
         return False
+    if _intake_status(box, meta, job_id) != "ok":
+        return False
     result = box / "results" / running.name
     stage, selected, reason, config = selected_engine(box, meta, job_id)
     if ("stage" not in meta and selected == "copilot" and not reason
@@ -3619,7 +3747,11 @@ def resend_attention(box: Path) -> int:
                     continue
                 if record.get("notified") or record.get("job_id") != job_id:
                     continue
-                if not any((box / state / f"{job_id}.md").exists() for state in ("running", "dispatched")):
+                if job_id == "intake-review":
+                    active = any(reason != "missing" for reason, _ in intake_holds(box))
+                else:
+                    active = any((box / state / f"{job_id}.md").exists() for state in ("running", "dispatched"))
+                if not active:
                     path.unlink(missing_ok=True)   # 依頼は終わっている。確認待ちは解消（新しく知らせない）
                     continue
                 sent += flag_job(box, job_id, str(record.get("reason") or ""), str(record.get("detail") or ""))

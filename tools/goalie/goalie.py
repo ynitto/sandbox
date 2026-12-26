@@ -1805,11 +1805,58 @@ def retry_work_wake(state: dict, ts: float) -> None:
         state["next_wake"] = ts
 
 
+def work_source_status(state: dict) -> str:
+    """追記も含め、登録元の各提案の版を元のワークスペースで照合する。"""
+    import intake
+    origin = state.get("discovery_origin")
+    if origin is None:
+        return "ok" if state.get("source") != "discovery" else "missing"
+    if (not isinstance(origin, dict) or not isinstance(origin.get("from_workspace"), str)
+            or not origin["from_workspace"] or not isinstance(origin.get("proposal_ids", []), list)):
+        return "missing"
+    versions = origin.get("intake_versions", {})
+    if not isinstance(versions, dict):
+        return "missing"
+    hub = Path(origin["from_workspace"])
+    cache = {}
+    result = "ok"
+    for ident in [origin.get("proposal_id"), *origin.get("proposal_ids", [])]:
+        if not isinstance(ident, str) or Path(ident).name != ident:
+            return "missing"
+        try:
+            row = read_proposal(discovery.index_dir(hub) / "proposals" / f"{ident}.json")
+        except (ValueError, OSError):
+            result = "missing"
+            continue
+        if not isinstance(row.get("evidence"), list) or not row["evidence"]:
+            result = "missing"
+            continue
+        if ident in versions and intake.proposal_hashes(row) != versions[ident]:
+            return "stale"
+        visibility, status = proposal_sources(hub, row, cache)
+        if visibility == "private" and intake.visibility(origin) != "private":
+            return "private"
+        if status == "stale":
+            return status
+        if status != "ok":
+            result = status
+    return result if intake.allowed(hub, origin) else "private"
+
+
+def work_ready(d: Path, state: dict) -> bool:
+    status = work_source_status(state)
+    if status in ("private", "stale"):
+        (meta_path(d) / "prompt.md").unlink(missing_ok=True)
+    return status == "ok"
+
+
 def _tick_work(d: Path, ts: float, *, prefix: str = "") -> bool:
     ws = workspace_root(d)
     with locked(ws), locked(d):
         state = load_state(d)
         policy = load_policy(d)
+        # 出典を照合できなくても、古くなった取りかかりの回復は止めない（起動だけを止める）。
+        ready = work_ready(d, state)
         if job_busy(d):
             return False
         if state.get("inflight") and not stale_work_wake(state, ts):
@@ -1826,6 +1873,8 @@ def _tick_work(d: Path, ts: float, *, prefix: str = "") -> bool:
         else:
             # 出来事を移した直後、state を保存する前に止まった回を拾い直す。
             restore_inflight(d, state)
+        if not ready:
+            return False
 
         reasons = work_wake_reasons(d, state, policy, ts)
         if not reasons:
@@ -1911,6 +1960,8 @@ def cycle_priority(d: Path, state: dict, policy: dict, ts: float) -> int:
 
 
 def run_work_job(ws: Path, d: Path) -> None:
+    if not work_ready(d, load_state(d)):
+        return
     args = [sys.executable, str(Path(__file__).resolve()), "job", "run", "--dir", str(ws),
             "--prompt-file", str(meta_path(d) / "prompt.md"), "--name", job_label_for(d.name), "--timeout", "5400"]
     try:
@@ -1920,6 +1971,52 @@ def run_work_job(ws: Path, d: Path) -> None:
     else:
         if result.returncode:
             print(f"{d.name}: job run の終了コード {result.returncode}", file=sys.stderr)
+
+
+def evaluation_source_status(ws: Path) -> str:
+    """評価資料の作成から受け箱での取得までに変わった出典も除く。"""
+    import intake
+    try:
+        if not is_workspace(ws):
+            return "ok"   # ワークスペースでない目標の依頼は Discovery 評価ではない
+        workspace = read_json(ws / WORK / "workspace.json", {})
+        inflight = workspace.get("discovery", {}).get("inflight") or {}
+        if not inflight:
+            # 評価は終わっている（時間切れで畳んだ等）。残った依頼の題は照合できないので取り下げる。
+            return "stale"
+        evaluation = read_json(discovery.index_dir(ws) / "evaluation.json", {})
+        if not inflight.get("evaluation_id") or evaluation.get("id") != inflight["evaluation_id"]:
+            return "missing"
+        if not isinstance(evaluation.get("work_ids"), list):
+            return "missing"   # 仕事の一覧を照合できない旧評価は保留する
+        cache = {}
+        for sources in evaluation["sources"].values():
+            for source in sources:
+                row = {"visibility": intake.visibility(source), "evidence": [source]}
+                visibility, status = proposal_sources(ws, row, cache)
+                if visibility != row["visibility"] or not intake.allowed(ws, source):
+                    return "private"
+                if status != "ok":
+                    return status
+        entries = load_index(ws)["works"] if evaluation["work_ids"] else {}
+        for ident in evaluation["work_ids"]:
+            if not WORK_ID_RE.fullmatch(ident):
+                return "missing"
+            work = load_work_state(indexed_work_folder(ws, entries[ident]))
+            status = work_source_status(work) if work else "missing"
+            if status != "ok":
+                return status
+        return "ok"
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return "missing"
+
+
+def evaluation_ready(ws: Path) -> str:
+    """評価の依頼を出せるか。非共有・版違いなら旧題の残る prompt.md も消す。"""
+    status = evaluation_source_status(ws)
+    if status in ("private", "stale") and is_workspace(ws):
+        (discovery.index_dir(ws) / "prompt.md").unlink(missing_ok=True)
+    return status
 
 
 def run_discovery_job(ws: Path) -> None:
@@ -2020,9 +2117,12 @@ def cycle_discovery(ws: Path, policy: dict, ts: float) -> None:
         prompt, sources = material
         ident = "e" + uuid.uuid4().hex
         folder = discovery.index_dir(ws)
-        write_json(folder / "evaluation.json", {"id": ident, "sources": sources, "remaining": remaining})
-        works = "\n".join(" ".join(work_line(entry).splitlines())
-                          for entry in indexed_works(load_index(ws))) or "（なし）"
+        entries = [entry for entry in indexed_works(load_index(ws))
+                   if (work := load_work_state(indexed_work_folder(ws, entry)))
+                   and work_source_status(work) == "ok"]
+        write_json(folder / "evaluation.json", {"id": ident, "sources": sources, "remaining": remaining,
+                                                "work_ids": [entry["id"] for entry in entries]})
+        works = "\n".join(" ".join(work_line(entry).splitlines()) for entry in entries) or "（なし）"
         header = (f"ワークスペース「{workspace['name']}」の Discovery 評価です。\n\n"
                   "既存の仕事の一覧です。出典が重なる仕事には追記として提案してください。\n"
                   f"{works}\n\n"
@@ -3475,6 +3575,10 @@ def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
     details = {"proposal_id": proposal["id"], "signal_ids": proposal["signal_ids"],
                "source_paths": [item["source_path"] for item in proposal["evidence"]],
                "from_workspace": str(source_ws)}
+    import intake
+    hashes = intake.proposal_hashes(proposal)
+    if hashes:
+        details["intake_versions"] = {proposal["id"]: hashes}
     if "visibility" in proposal:
         details["visibility"] = proposal["visibility"]
     d = discovery_work_append_target(target_ws, proposal)
@@ -3501,6 +3605,8 @@ def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
                     origin[key] = sorted(set(origin.get(key, [])) | set(details[key]))
                 if proposal.get("visibility") == "private":
                     origin["visibility"] = "private"
+                if hashes:
+                    origin.setdefault("intake_versions", {}).update(details["intake_versions"])
                 origin.setdefault("proposal_ids", []).append(proposal["id"])
                 save_state(d, state)
     else:
@@ -5175,7 +5281,8 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
                 work = load_work_state(indexed_work_folder(target, entry)) or {}
                 origin = work.get("discovery_origin")
                 title = work.get("request", "").partition("\n")[0]
-                if isinstance(origin, dict) and title and intake.allowed(d, origin):
+                if (isinstance(origin, dict) and title and intake.allowed(d, origin)
+                        and work_source_status(work) == "ok"):
                     snapshots.append({"id": entry["id"], "title": title,
                                       "signal_ids": origin.get("signal_ids", []),
                                       "evidence": [{"source_path": path} for path in origin.get("source_paths", [])]})

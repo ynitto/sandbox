@@ -74,6 +74,20 @@ class IntakeMarkTests(unittest.TestCase):
                                "needs_reply": needs_reply} for item in pending["items"]])
         return self.run_batch()
 
+    def test_unguarded_batch_is_regenerated_without_retrying_old_prompt(self):
+        self.post()
+        self.run_batch()
+        old = self.pending()["job_id"]
+        path = self.box / "pending" / f"{old}.md"
+        path.write_text("旧依頼", encoding="utf-8")
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertEqual(self.run_batch()["collected"]["state"], "unsent")
+        new = self.pending()["job_id"]
+        self.assertNotEqual(new, old)
+        self.assertEqual(runner.claim_next(self.box), new)
+        self.assertFalse(intake_mark.load_ledger(self.hub)["attempts"])
+        self.assertTrue(runner.intake_unsent(self.box, old))
+
     def test_missing_holds_even_after_timeout(self):
         source = self.post()
         self.run_batch()
