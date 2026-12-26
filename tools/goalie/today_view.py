@@ -85,7 +85,7 @@ def render(service, requests=None):
         import knowledge_curate
         curate = knowledge_curate.warning_lines(service.hub)
     except (OSError, ValueError, layout.Migrating):
-        curate = []
+        curate = ["- ナレッジ整理の設定を読めません。"]
     if curate:
         text += ["## ナレッジ整理の警告", "", *curate, ""]
     if service.cfg.get("copilot_dispatch") is not True:

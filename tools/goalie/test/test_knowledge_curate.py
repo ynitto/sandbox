@@ -335,13 +335,14 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(result["memories"], 2)
         self.assertEqual(keep.read_bytes(), raw)                     # 元の記憶は残す（書き換えない）
         notes = self.notes("private")
-        self.assertEqual(sorted(n.split("-", 1)[0] for n in notes), ["sublimate_merge", "sublimate_new"])
-        new = next(v for k, v in notes.items() if k.startswith("sublimate_new"))
+        self.assertEqual(sorted(n.split("-", 1)[0] for n in notes), ["sublimate_new", "sublimate_new"])
+        new = next(v for v in notes.values() if "mem-20261001-001" in v)
         self.assertIn('"ltm:mem-20261001-001@', new)                  # 出典は記憶 ID と版
         self.assertIn("切り出せる一般的な知識", new)
         self.assertIn("移動・削除・アーカイブはしません", new)
-        merge = next(v for k, v in notes.items() if k.startswith("sublimate_merge"))
-        self.assertIn("[[llm-wiki/atom/ok-page|ok-page]]", merge)
+        other = next(v for v in notes.values() if "mem-20261001-003" in v)
+        self.assertIn("+++ private/atom/ok-page.md", other)
+        self.assertNotIn("+++ atom/ok-page.md", other)
         self.assertNotIn("Kubernetes", "".join(self.notes().values()))   # 記憶は非共有
         self.assertNotIn("mem-2026", kc.describe(result))
         # 同じ版は出し直さない。既に出典になっている記憶は候補にしない。
@@ -406,11 +407,27 @@ class CurateTests(unittest.TestCase):
         path = next((self.wiki / "curate").glob("*.md"))
         path.write_text(path.read_text().replace("curate_reject: false", "curate_reject: true") + "mem-001")
         self.memory("mem-001", "非共有の記憶")
+        edited = path.read_bytes()
         self.assertEqual(self.run_curate()["hold"], "leak")
-        path.unlink()
+        self.assertFalse(path.exists())
+        self.assertIn(edited, [p.read_bytes() for p in (self.wiki / "private/curate").glob("*.md")])
         self.configure(auto_adopt=True, mode="adopt")
         self.run_curate()
         self.assertEqual(self.ledger()["hold"]["mode"], "shadow")
+
+    def test_leak_quarantine_when_private_curate_is_blocked(self):
+        self.page("orphan")
+        self.run_curate()
+        path = next((self.wiki / "curate").glob("*.md"))
+        edited = path.read_bytes() + "手編集 mem-001".encode()
+        path.write_bytes(edited)
+        self.memory("mem-001", "非共有の記憶")
+        private = self.wiki / "private"
+        private.mkdir(exist_ok=True)
+        (private / "curate").write_text("使用中")
+        self.assertEqual(self.run_curate()["hold"], "leak")
+        self.assertFalse(path.exists())
+        self.assertEqual(next(private.glob("leak-*.md")).read_bytes(), edited)
 
     def test_corrupt_note_path_cannot_redirect_cleanup(self):
         self.page("orphan")
@@ -439,10 +456,10 @@ class CurateTests(unittest.TestCase):
         self.memory("mem-001", "記憶の題")
         self.run_curate()
         self.assertEqual(self.kinds("private"), ["sublimate_new"])
-        self.page("ok-page", title="記憶の題")
+        self.page("ok-page", visibility="private", title="記憶の題")
         self.run_curate()
         self.assertEqual(self.kinds("private"), ["sublimate_merge"])
-        self.page("ok-page", title="記憶の題", sources=["ltm:mem-001"])
+        self.page("ok-page", visibility="private", title="記憶の題", sources=["ltm:mem-001"])
         self.run_curate()
         self.assertEqual(self.notes("private"), {})
 
@@ -453,6 +470,84 @@ class CurateTests(unittest.TestCase):
         result = kc.run(self.ws, now=NOW + dt.timedelta(days=40))
         self.assertTrue(kc.failed(result))
         self.assertEqual(self.kinds(), ["orphan"])
+
+    def test_visibility_key_case_and_duplicates(self):
+        self.page("hidden", Visibility="private")
+        self.run_curate()
+        self.assertFalse(self.notes())
+        self.assertIn("orphan", self.kinds("private"))
+        self.assertIsNone(kc.parse_front("---\nvisibility: public\n'VISIBILITY': private\n---\n"))
+
+    def test_short_and_shared_names_are_private_tokens(self):
+        self.page("xy", title="共通の長い題", aliases=["甲"], visibility="private")
+        self.page("common", title="共通の長い題")
+        tokens = kc.private_tokens(kc.scan_pages(self.wiki, []), {})
+        for name in ("XY", "甲", "共通の長い題"):
+            self.assertTrue(kc.leaks(f"[[{name}]]", tokens))
+
+    def test_incomplete_scans_defer_new_memory_and_preserve_warning(self):
+        self.memory("mem-001", "記憶")
+        bad = self.page("bad")
+        bad.write_bytes(b"\xff")
+        self.assertEqual(self.run_curate()["memories"], 0)
+        warning = kc.warning_lines(self.ws)[0]
+        bad.unlink()
+        with unittest.mock.patch.object(kc, "scan_pages", side_effect=OSError):
+            self.assertEqual(self.run_curate()["memories"], 0)
+        self.assertIn(warning, kc.warning_lines(self.ws))
+        bad = self.memory("mem-002", "破損")
+        bad.write_bytes(b"\xff")
+        self.assertEqual(self.run_curate()["memories"], 0)
+        self.assertFalse(self.notes("private"))
+        self.assertNotIn("ltm:mem-001", self.ledger()["targets"])
+        bad.unlink()
+        self.assertEqual(self.run_curate()["memories"], 1)
+
+    def test_today_warns_on_broken_config(self):
+        import today_view
+        (self.ws / kc.CONFIG).write_text("{broken")
+        service = unittest.mock.MagicMock(hub=self.ws, cfg={})
+        service._review_rows.return_value = ([], [], [], [], {})
+        service._offer_limit.return_value = 0
+        text = today_view.render(service)
+        self.assertIn("## ナレッジ整理の警告", text)
+        self.assertIn("設定を読めません", text)
+
+    def test_recover_note_after_ledger_loss(self):
+        self.page("orphan")
+        self.run_curate()
+        original = self.ledger()["proposals"]
+        path = next((self.wiki / "curate").glob("*.md"))
+        ledger = kc.layout.at(self.ws, kc.LEDGER)
+        ledger.unlink()
+        kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertEqual(self.ledger()["proposals"], original)
+        ledger.unlink()
+        path.write_text(path.read_text() + "編集")
+        self.assertIn("note", self.run_curate()["warnings"])
+        self.assertFalse(self.ledger()["proposals"])
+        self.assertTrue(path.read_text().endswith("編集"))
+
+    def test_rejection_expires_after_target_disappears(self):
+        self.page("orphan")
+        self.run_curate()
+        ledger = self.ledger()
+        row = next(iter(ledger["proposals"].values()))
+        row["state"] = "rejected"
+        ledger["targets"].clear()
+        kc.prune(ledger, NOW.isoformat())
+        self.assertEqual(row["superseded_at"], NOW.isoformat())
+        kc.prune(ledger, (NOW + dt.timedelta(days=kc.KEEP_DAYS + 1)).isoformat())
+        self.assertFalse(ledger["proposals"])
+
+    def test_public_proposal_cannot_target_private_version(self):
+        self.page("orphan")
+        self.run_curate()
+        ledger = self.ledger()
+        ledger["targets"]["wiki:atom/orphan.md"]["visibility"] = "private"
+        kc.save_ledger(self.ws, ledger)
+        with self.assertRaises(ValueError):
+            self.ledger()
 
     def test_frontmatter_reader(self):
         meta, body = kc.parse_front("---\ntitle: \"題\"\ntags: [a, 'b']\naliases:\n  - x\nltm:\n  importance: high  # 注\n---\n本文")

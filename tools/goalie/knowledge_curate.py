@@ -37,6 +37,7 @@ import hashlib
 import json
 import re
 import sys
+import tempfile
 import unicodedata
 from pathlib import Path
 
@@ -165,10 +166,10 @@ def parse_front(text: str) -> tuple[dict, str] | None:
     for line in lines[1:end]:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
-        if re.match(r"""^\s*['"]?visibility['"]?\s*:""", line):
+        if re.match(r"""^\s*['"]?visibility['"]?\s*:""", line, re.I):
             if line[0].isspace() or "visibility" in meta:
                 return None
-            line = re.sub(r"^'visibility'", "visibility", line)
+            line = "visibility:" + line.split(":", 1)[1]
         if not line[0].isspace():
             match = re.match(r"^([\w.-]+|\"[^\"]+\")\s*:\s*(.*)$", line)
             if not match:
@@ -261,11 +262,15 @@ def load_ledger(hub: Path) -> dict:
         targets_for_key = [{"identity": i, "version": v} for i, v in row["targets"]]
         if (key != proposal_key(row["kind"], targets_for_key)
                 or row.get("note") != note_path(key, row["kind"], row["visibility"])
-                or (row["visibility"] == "public" and any(i.startswith("ltm:") for i, _ in row["targets"]))):
+                or (row["visibility"] == "public" and any(
+                    i.startswith("ltm:") or (i in targets and targets[i]["hash"] == v
+                                              and targets[i]["visibility"] != "public")
+                    for i, v in row["targets"]))):
             raise ValueError("提案ノートの置き場所と区分が一致しません")
     for key, row in warnings.items():
         if (not isinstance(row, dict) or not re.fullmatch(r"kc-[0-9a-f]{20}", key)
                 or not isinstance(row.get("kind"), str) or row["kind"] not in WARNING_LABELS
+                or not isinstance(row.get("layer", ""), str)
                 or type(row.get("count")) is not int or row["count"] < 1
                 or not isinstance(row.get("resolved_at", ""), str)):
             raise ValueError(f"{path} の警告の記録が不正です")
@@ -294,12 +299,18 @@ def warning_id(kind: str, target: str) -> str:
 def record_warnings(ledger: dict, found: list[tuple[str, str]], stamp: str) -> None:
     """この回の警告（種別, 対象の同一性）を件数にまとめる。この回に出なかった警告は解消の印を付ける。"""
     current: dict[str, dict] = {}
+    failed_layers = {target for kind, target in found if kind == "failed"}
     for kind, target in found:
         key = warning_id(kind, target)
         row = current.setdefault(key, {"kind": kind, "count": 0})
         row["count"] += 1
+        if kind in ("invalid", "unreadable"):
+            row["layer"] = target.partition(":")[0].removesuffix("-path")
     table = ledger["warnings"]
     for key, row in table.items():
+        if failed_layers and row["kind"] in ("invalid", "unreadable") and (
+                "layer" not in row or row["layer"] in failed_layers):
+            continue
         if key not in current and not row.get("resolved_at"):
             row["resolved_at"] = stamp
     for key, row in current.items():
@@ -668,6 +679,8 @@ def same_subject(memory: dict, pages: dict[str, dict]) -> dict | None:
     wanted = normalize(memory["title"])
     for ident in sorted(pages):
         page = pages[ident]
+        if page["visibility"] == "public":
+            continue
         if wanted in {normalize(n) for n in [page["title"], page["stem"], *page["aliases"]] if n}:
             return page
     return None
@@ -876,22 +889,14 @@ def prepare_private(wiki: Path) -> bool:
 def private_tokens(pages: dict, memories: dict) -> set[str]:
     """共有側に出てはいけない語: 非共有の対象の ID・パス・ファイル名・題・別名。
 
-    ID（ltm:・wiki:・mem-）はいつも照合する。名前は、短すぎる語（4 文字未満）と、共有ページの名前と同じ語を除く（共有側に元から出ている語で、照合すると共有の提案が書けなくなるため）。"""
-    public = set()
-    for page in pages.values():
-        if page["visibility"] == "public":
-            public.update(normalize(n) for n in [page["title"], page["stem"], page["rel"], *page["aliases"]] if n)
+    短い語や共有名との重複も、漏れの見逃しを避けるため照合する。"""
     tokens = set()
     for target in [*(p for p in pages.values() if p["visibility"] != "public"), *memories.values()]:
         names = [target["identity"], target["rel"], Path(target["rel"]).stem, target["title"],
                  *target.get("aliases", []), target.get("id", "")]
         for name in names:
             name = normalize(name or "")
-            if not name:
-                continue
-            if name.startswith(("ltm:", "wiki:", "mem-")):
-                tokens.add(name)
-            elif len(name) >= 4 and name not in public:
+            if name:
                 tokens.add(name)
     return tokens
 
@@ -1029,7 +1034,7 @@ class NoteWriter:
         self.wiki, self.vault, self.ledger, self.stamp, self.conf = wiki, vault, ledger, stamp, conf
         self.tokens, self.found, self.result, self.private_ready = tokens, found, result, private_ready
         # 非共有語を収集しきれない回は共有の発行を保留し、既存の提案先を変更しない。
-        self.shared_ready = not any(kind in ("failed", "invalid", "unreadable") and not target.startswith("note:")
+        self.scan_complete = not any(kind in ("failed", "invalid", "unreadable") and not target.startswith("note:")
                                     for kind, target in found)
         self.wiki_ready = not any(target == "wiki" or target.startswith("wiki:") for _, target in found)
 
@@ -1042,18 +1047,14 @@ class NoteWriter:
             return key
         if row and row["state"] == "open":
             return key
-        if visibility == "public" and not self.shared_ready:
+        if visibility == "public" and not self.scan_complete:
             return ""
         if visibility == "private" and not self.private_ready():
             return ""
         rel = note_path(key, kind, visibility)
         path = self.wiki / rel
-        text = render_note(key, kind, visibility, targets, title, lines, self.stamp,
-                           model_allowed(self.conf, visibility))
-        if visibility == "public" and leaks(text, self.tokens):
-            # 共有側に非共有の語が混ざる。書かずに shadow の維持を残す（名前はログに出さない）。
-            self.found.append(("leak", key))
-            return ""
+        created_at = self.stamp
+        existing = None
         try:
             kd._no_links(self.wiki, path)
             if visibility == "private":
@@ -1063,11 +1064,22 @@ class NoteWriter:
                 if read is None or note_owner(read[0]) != key:
                     self.found.append(("note", key))
                     return ""
-                if read[0] != text:
-                    # 台帳と一致しない既存の編集を上書きしない。
+                # 台帳保存前に中断した場合、元の作成日時で再現できる提案だけを取り込む。
+                created_at = parse_front(read[0])[0].get("created_at")
+                if not isinstance(created_at, str):
                     self.found.append(("note", key))
                     return ""
-            else:
+                dt.datetime.fromisoformat(created_at)
+                existing = read[0]
+            text = render_note(key, kind, visibility, targets, title, lines, created_at,
+                               model_allowed(self.conf, visibility))
+            if visibility == "public" and leaks(text, self.tokens):
+                self.found.append(("leak", key))
+                return ""
+            if existing is not None and existing != text:
+                self.found.append(("note", key))
+                return ""
+            if existing is None:
                 intake._atomic_write(path, text.encode("utf-8"))
         except (OSError, ValueError):
             self.found.append(("note", key))
@@ -1075,7 +1087,7 @@ class NoteWriter:
         self.ledger["proposals"][key] = {
             "kind": kind, "state": "open", "visibility": visibility,
             "targets": sorted([t["identity"], t["version"]] for t in targets),
-            "note": rel, "note_hash": _sha(text), "created_at": self.stamp, "closed_at": "",
+            "note": rel, "note_hash": _sha(text), "created_at": created_at, "closed_at": "",
             "model_input": "allowed" if model_allowed(self.conf, visibility) else "blocked"}
         self.result["proposals"][visibility] += 1
         return key
@@ -1152,6 +1164,8 @@ def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, res
 
 
 def curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, result) -> None:
+    if not writer.scan_complete:
+        return
     candidates = memory_candidates(memories, pages, today)
     # 既に昇華された記憶、無効になった記憶の案は片付ける。入力が欠落した回は判断を保留する。
     inactive = (memories.keys() - candidates.keys()) & ledger["targets"].keys()
@@ -1162,8 +1176,6 @@ def curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, re
     pending = []
     partners = {}
     for key, memory in candidates.items():
-        if not writer.wiki_ready and key in ledger["targets"]:
-            continue
         page = same_subject(memory, pages)
         partners[key] = page
         subject = [page["identity"], page["version"]] if page else []
@@ -1231,19 +1243,45 @@ def audit_shared(wiki: Path, ledger: dict, tokens: set[str], found: list) -> Non
             if path.relative_to(wiki).as_posix() not in known:
                 found.append(("unreadable", "note:" + path.name))
         elif leaks(read[0], tokens):
-            found.append(("leak", note_owner(read[0]) or path.name))
+            owner = note_owner(read[0]) or path.name
+            found.append(("leak", owner))
+            private = wiki / "private"
+            # 提案フォルダが使えない場合も、Git 除外を確認できる非共有側へ退避する。
+            for directory in (private / FOLDER, private):
+                try:
+                    kd._no_links(wiki, directory)
+                    intake.ensure_gitignore(private, intake.INBOX_IGNORE)
+                    directory.mkdir(parents=True, exist_ok=True)
+                    quarantine_note(path, directory)
+                    break
+                except (OSError, ValueError):
+                    continue
+            else:
+                found.append(("private", owner))
+
+
+def quarantine_note(path: Path, directory: Path) -> None:
+    """既存の退避先を上書きせず、手編集・文字コードを含めファイルごと移す。"""
+    with tempfile.NamedTemporaryFile(dir=directory, prefix="leak-", suffix=".md", delete=False) as tmp:
+        dest = Path(tmp.name)
+    try:
+        intake.verify_private_git_path(dest)
+        path.replace(dest)
+    except (OSError, ValueError):
+        dest.unlink()
+        raise
 
 
 def prune(ledger: dict, stamp: str) -> None:
     """片付いた提案は KEEP_DAYS で外す。却下は、対象の版が変わって効かなくなったものだけを外す。"""
-    current = {ident: row["hash"] for ident, row in ledger["targets"].items()}
+    current = {ident: row["hash"] for ident, row in ledger["targets"].items() if not row.get("missing")}
     for key in list(ledger["proposals"]):
         row = ledger["proposals"][key]
         if row["state"] == "resolved" and _older(row.get("closed_at", ""), stamp):
             del ledger["proposals"][key]
         elif row["state"] == "rejected":
             # 却下日ではなく、旧版になった日から保持期間を数える。
-            if any(current.get(i, v) != v for i, v in row["targets"]):
+            if any(current.get(i) != v for i, v in row["targets"]):
                 if _older(row.setdefault("superseded_at", stamp), stamp):
                     del ledger["proposals"][key]
             else:
