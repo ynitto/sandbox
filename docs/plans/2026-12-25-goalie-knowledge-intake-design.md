@@ -27,13 +27,14 @@
 外（既存）  取得 ─→ 生データ ─→ 決定的集約 ─→ 集約md（Teams・メール・会議）
                                                  │  ← 共通資産。区分ごとに許可した読み手が利用
 goalie      集約md を読む ─→ 差分検出（ID＋本文ハッシュ）─→ フィード（L4〜L0）・提案
-            判断・既読・提案は goalie の台帳だけに書く（外へ書き戻さない）
+                         └─→ ナレッジのまとめ ─→ Wiki（digest/・private/digest/）
 ```
 
-1. **層は 2 つ。** 外が「取得＋決定的集約」、goalie が「読んでフィード・提案」。
-2. **集約md が共通資産。** 他のエージェント（wiki-use の検索、Luna の提案下書きなど）も集約md を直接読む。Wiki への写しは必要になったときだけ作る。
+1. **層は 2 つ。** 外が「取得＋決定的集約」、goalie が「読んでフィード・提案・ナレッジのまとめ」。
+2. **集約md が共通資産。** 他のエージェント（wiki-use の検索、Luna の提案下書きなど）も集約md を直接読む。
 3. **goalie はソースごとの形式を知らない。** 知るのは集約md の最小契約（下記）だけ。ソースを足すときは外で集約md を出せばよく、goalie は直さない。
-4. **goalie は外へ書かない。** 集約md は読み取り専用。既読・判断・提案・印は goalie の台帳だけが持つ。
+4. **goalie は集約md に書き戻さない。** 既読・判断・提案・印は goalie の台帳だけが持つ。
+5. **まとめは goalie が Wiki に書く。** `feed_triage` 段の 2 つ目のコマンド `knowledge_digest` が共有分を `digest/`、非共有分を `private/digest/` に書く。既定で有効。`goalie.json` の `"knowledge_digest": {"enabled": false}` で止める。
 
 前提は「集約md が投稿 ID・書き手・時刻・本文を保持し、過去分が失われない（または下記の最小対策で失われなくできる）」こと。棚卸しでこれが成り立たないソースは、外の集約側を直してから読み込む。
 
@@ -50,13 +51,13 @@ goalie      集約md を読む ─→ 差分検出（ID＋本文ハッシュ）�
 - 置き場所は絶対パスだけ。共有と非共有が重なる（同じか包含）設定は読み込みで拒否し、ウィザードは重なった値を書かない。
 - 非共有の置き場所から読んだ投稿は、書き方にかかわらず非共有。共有の置き場所で `visibility: private` のファイル・投稿は読まずに警告する。
 - `sources` はソースごとの共有の上限（2026-12-26 レビュー対応で追加）。`public` で登録したソースだけが共有になりうる。未登録のソースは共有の置き場所にあっても非共有として読み、check に注意を 1 行出す（取り込みの完了判定は妨げない）。`private` で登録したソースが共有の置き場所にあれば読まずに警告する。ウィザードはやり直しても `sources` と `allow_private_copilot` を消さない。
-- 読み手の最低限の契約として、Teams のチャット・DM・会議は常に非共有（`intake.forced_private`）。`source` が `teams-chat`・`teams-dm`・`teams-meeting`・`meeting`、または `source: teams` で `channel`・`scope`・置き場所内のフォルダの先頭（`teams/` の次）が `chat`・`chats`・`dm`・`meeting`・`meetings` のもの。宣言が `public` でも非共有の Copilot 利用には明示的な許可が必要。共有の置き場所にあれば集約側の振り分けの誤りとして読まずに警告する。設定は対象を厳しくする方にだけ働き、これらを `public` で登録した `sources` は読み込みで拒否する。
+- 読み手の最低限の契約として、Teams のチャット・DM・会議は常に非共有（`intake.forced_private`）。`source` が `teams-chat`・`teams-dm`・`teams-meeting`・`meeting`、または `source: teams` で `channel`・`scope`・置き場所内のフォルダの先頭（`teams/` の次）が `chat`・`chats`・`dm`・`meeting`・`meetings` のもの。宣言が `public` でも非共有の Copilot 利用には明示的な許可が必要。共有の置き場所にあれば集約側の振り分けの誤りとして読まずに警告する。設定は対象を厳しくする方にだけ働き、非共有に固定されたソース名を `public` で登録した `sources` は読み込みで拒否する。
 
 ### 書式
 
 1 ファイル複数投稿（スレッド単位など）と 1 ファイル 1 投稿の 2 形。UTF-8（BOM・CRLF 可）。
 
-ファイルの frontmatter（必須）: `schema_version`・`source`・`scope`・`visibility`（`public` / `private`）。任意で `thread_id`・`channel`・`title`。
+ファイルの frontmatter（必須）: `schema_version`・`source`・`scope`・`visibility`（`public` / `private`）。任意で `thread_id`・`channel`・`title`・`observed_at`・`updated_at`・`count`（複数投稿の形式では必須）。
 
 複数投稿の形では、投稿ごとに `## 見出し` を置き、直後に `key: value` の属性行、空行、本文の順で書く。1 投稿の形では属性を frontmatter に書き、本文はその後ろ。
 
@@ -76,11 +77,12 @@ goalie      集約md を読む ─→ 差分検出（ID＋本文ハッシュ）�
 
 - 同一性は `source:scope:id`。各要素の % と : はそれぞれ %25 と %3A に置き換える。スレッドも同じ範囲で束ねる。
 - 必須項目が欠けた投稿・ファイル、ID の無い投稿は読まずに警告を集める。goalie は ID を振らない。警告は標準エラーと `intake.py --dir HUB check` で見える。
+- 投稿の `observed_at` → `updated_at` → `edited_at` → ファイルの `observed_at` → `updated_at` → 投稿の `posted_at` の順で最初にある時刻を版の日時とする。編集・削除時にはこの時刻を進める。
 - 版（`content_hash`）は投稿ごとに本文と属性から作る。ファイル全体のハッシュにしない。属性は判定・表示に使う有効な値（`intake.VERSIONED`）: 題（投稿の `title` → 見出し → ファイルの `title`）、`channel`（無ければフォルダ）、`thread_id`・`thread_rule`・書き手・投稿日時・URL・担当・期限・返信待ち（宣言の有無を含む）・状態・削除・`source`・`scope`・ID。区分は含めない（厳しい方へだけ動き、版の台帳が持つ）。式を変えたら `intake.HASH_VERSION` を上げ、版の台帳とフィードの台帳は次の読み込みで記録済みの版を通知なしに置き換える。
 
 ### 印
 
-`intake_mark` の担当・期限・返信待ちは集約md に書き戻さず、`.goalie/discovery/intake-marks.json`（version 2）の `marks` に同一性 → `{body_hash, assignee, due_at, needs_reply, at, marked_by}` で記録する。読み込み時、本文のハッシュが同じ間だけ項目に重ね、集約md に値があればそちらを優先する。version 1 の台帳は捨てる。
+`intake_mark` の担当・期限・返信待ちは集約md に書き戻さず、`.goalie/discovery/intake-marks.json`（version 2）の `marks` に同一性 → `{body_hash, assignee, due_at, needs_reply, at, marked_by}` で記録する。読み込み時、本文のハッシュが同じ間だけ項目に重ね、集約md に値があればそちらを優先する。現行版（version 2）以外の台帳は受理せず、エラーにする（互換層なし。旧台帳が残っていれば消してから使う）。
 
 ### 削除したもの
 
@@ -89,7 +91,7 @@ goalie      集約md を読む ─→ 差分検出（ID＋本文ハッシュ）�
 ### 移行と版管理
 
 - 旧フィード台帳がある場合、全ルートの読み取りが揃うまで移行を保留する。切替時に再通知しないのは、旧 `source:id` で一意に照合して参照を移せた投稿だけ（曖昧な参照は旧台帳に残し、候補は未照合として扱う）。照合できない投稿は新規導入と同じく `backfill_hours` の範囲内なら新着として出し、範囲より古いものだけを既知として記録する（2026-12-26 レビュー対応。以前は切替時に全件を既知にしていたため、直前の返信要の新しいスレッドが埋もれた）。
-- 旧印台帳は本文だけを識別に使っていたため、同文の別投稿への誤適用を避ける。処理履歴・試行回数・未回収ジョブは新台帳の `legacy` に保存し、自動適用や旧ジョブの回収はしない。
+- 旧印台帳は本文だけを識別に使っていたため、同文の別投稿への誤適用を避ける。現行版以外の台帳は受理せずエラーにする（処理履歴・未回収ジョブの引き継ぎはしない）。
 - `.goalie/discovery/intake-versions.json` に投稿ごとの観測日時と削除の有無、内容のハッシュ、区分を保持する。古い版や同時刻の削除後の再掲は無視する。入力欠落や不正だけで完了にしない。同じ版の競合（共有と非共有の置き場所の食い違いを含む）で投稿を保留したときも、関わった版のうち最も厳しい区分を記録する。片方のファイルが一時的に欠けても、残った緩い版の区分には戻さない。
 - 非共有の Copilot 利用は `intake.allow_private_copilot: true` の場合だけ。非共有の提案は共有用の outbox に出さない。
 - Discovery の出典の同一性はファイル全体のハッシュのままなので、複数投稿のファイルに投稿が足されると承認済みの提案が「元が変わった」になりうる。
@@ -195,6 +197,7 @@ goalie      集約md を読む ─→ 差分検出（ID＋本文ハッシュ）�
 
 ## 非共有
 
+- `intake.forced_private` は `source` が `teams-chat`・`teams-dm`・`teams-meeting`・`meeting` のものと、`source: teams` で `channel`・`scope`・置き場所からのフォルダのいずれかの先頭（`teams/` があればその次）が `chat`・`chats`・`dm`・`meeting`・`meetings` のものを常に非共有とする。共有側にあれば読まずに警告する。
 - **保存先と索引の範囲で隔離する。** 非共有（Teams の DM など）の集約md は共有側とは別のルートに置き、共有側の同期・検索の索引・Git の対象にしない。frontmatter の共有区分は二重の検査に使うだけ。
 - goalie は両方を読めるが、非共有から作った提案・フィード項目は非共有として扱う。他のエージェントには既定で非共有の置き場を読ませない。
 - 非共有の投稿も、本人専用の Vault の出来事ノートには本文が、ハブの Discovery 索引や収穫結果には題名・パス・投稿 ID が残ります。ハブと Vault は共有同期・公開・Git の対象から外してください。これは Copilot への送信を許可していない場合も同じです。

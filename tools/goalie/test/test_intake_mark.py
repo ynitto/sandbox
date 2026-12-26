@@ -124,20 +124,14 @@ class IntakeMarkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             intake_mark.load_ledger(self.hub)
 
-    def test_old_ledger_is_preserved_without_applying_body_only_marks(self):
+    def test_ledger_other_than_current_version_is_rejected(self):
         path = self.hub / intake_mark.LEDGER
         path.parent.mkdir(parents=True, exist_ok=True)
-        old = {"version": 1, "processed": {"abc": {"at": "x"}}, "attempts": {"abc": 1},
-               "pending": {"items": [{"path": "old.md"}]}}
-        path.write_text(json.dumps(old), encoding="utf-8")
-        ledger = intake_mark.load_ledger(self.hub)
-        self.assertEqual(ledger["processed"], {})
-        self.assertIsNone(ledger["pending"])
-        intake_mark.save_ledger(self.hub, ledger)
-        self.assertEqual(intake_mark.load_ledger(self.hub)["legacy"], old)
-        path.write_text('{"version": 99}', encoding="utf-8")
-        with self.assertRaises(ValueError):
-            intake_mark.load_ledger(self.hub)
+        old = {"version": 1, "processed": {"abc": {"at": "x"}}, "attempts": {"abc": 1}}
+        for data in (old, {}, {"processed": {}}, {"version": 99}):
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                intake_mark.load_ledger(self.hub)
 
     def test_unmarked_posts_become_discovery_signals_without_touching_the_markdown(self):
         note = self.post("msg1", "山田さん、21日までに見積りを送ってもらえますか？", author="佐藤")

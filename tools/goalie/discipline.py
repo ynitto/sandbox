@@ -35,7 +35,6 @@ PACKS = RUNTIME / "setup_assets" / "discipline"
 PACK = "discipline"
 CLIENTS = ("copilot",)
 MODES = ("quiet", "active")
-RULE_IDS = ("E1", "E2", "E3", "E4", "E5")
 REPORT_MAX = 64 * 1024
 OUTPUT_MAX = 32 * 1024
 YAML_MAX = 256 * 1024
