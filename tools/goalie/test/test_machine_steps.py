@@ -17,9 +17,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import check_gate  # noqa: E402
 import machine_steps  # noqa: E402
 import report_ticket  # noqa: E402
 import runner as job  # noqa: E402
+import setup_wizard  # noqa: E402
 
 SKILL = Path(__file__).resolve().parents[3] / ".github" / "skills" / "statemachine-use"
 
@@ -171,6 +173,7 @@ class MachineStepsTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.box = self.hub / job.BOX_NAME
+        self.py = "python3" if shutil.which("python3") else "python"
         self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
 
     def other_target(self, name: str = "other") -> None:
@@ -530,13 +533,188 @@ class MachineStepsTest(unittest.TestCase):
         self.assertIn("statemachine-use が入っていないか古い", self.current(job_id))
         self.assertTrue((self.box / job.ATTENTION_DIR / f"{job_id}.json").exists())
 
-    def test_machines_with_checks_keep_the_one_message_form(self):
-        self.machine("checked", LINEAR.replace("    output_validator: \"startswith:OK,FAILED\"\n",
-                                               "    output_validator: \"startswith:OK,FAILED\"\n"
-                                               "    check:\n      command: python\n      args: [\"-c\", \"print(1)\"]\n"))
-        job_id, text = self.hand("checked")
-        self.assertFalse((self.box / "steps" / f"{job_id}.json").exists())
-        self.assertNotIn("ステートマシン checked の手順", text)
+    # ---- 検査（check）のあるマシン（check_gate）
+
+    def checked_machine(self, retries: int = 1, exhausted: str = "escalate", timeout: int = 30) -> Path:
+        (self.dest / "check.py").write_text(
+            "import pathlib, sys, time\n"
+            "pathlib.Path('ran.txt').write_text('ran', encoding='utf-8')\n"
+            "if pathlib.Path('slow.txt').exists():\n    time.sleep(5)\n"
+            "ok = pathlib.Path('state.txt').exists() and pathlib.Path('state.txt').read_text().strip() == 'ok'\n"
+            "print('state.txt が ok ではありません' if not ok else 'ok')\n"
+            "sys.exit(0 if ok else 1)\n", encoding="utf-8")
+        return self.machine("checked", f"""
+name: checked
+initial_state: work
+states:
+  work:
+    action: state.txt を作る
+    check: {{command: {self.py}, args: [check.py], timeout_sec: {timeout}}}
+    check_retries: {retries}
+    check_on_exhausted: {exhausted}
+  done:
+    terminal: true
+transitions:
+  - from: work
+    to: done
+    condition: ""
+""")
+
+    def policy(self, rules=None, deny=None, **extra) -> None:
+        rules = rules if rules is not None else [
+            {"id": "check-py", "argv": [self.py, "check.py"], "target": "app", "timeout_sec": 60,
+             "read_only": True, "description": "作業の検査"}]
+        (self.box / check_gate.POLICY_NAME).write_text(
+            json.dumps({"schema": 1, "rules": rules, "deny": deny or [], **extra}, ensure_ascii=False), encoding="utf-8")
+
+    def approve(self) -> dict:
+        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["machine"] == "checked"]
+        self.assertEqual(item["problems"], [])
+        entry = {**item["proposal"], "approved_at": "2026-12-26T00:00:00+00:00"}
+        entry.pop("problems")
+        check_gate.save_approval(self.box, entry)
+        return entry
+
+    def test_unapproved_checks_stop_before_the_machine_starts(self):
+        self.checked_machine()
+        self.policy()
+        job_id, _ = self.hand("checked")
+        text = self.current(job_id)
+        self.assertIn("人の確認が必要です", text)
+        self.assertIn("承認されていません", text)
+        self.assertFalse((self.dest / "ran.txt").exists())
+
+    def test_goalie_runs_the_approved_check_and_retries_with_its_output(self):
+        self.checked_machine()
+        self.policy()
+        approval = self.approve()
+        job_id, _ = self.hand("checked")
+        text = self.current(job_id)
+        self.assertIn("goalie がこのステートの検査を実行します", text)
+        out = self.report(self.answer(job_id, "作った\n"))
+        self.assertIn("検査に落ちました", out)
+        text = self.current(job_id)
+        self.assertIn("state.txt が ok ではありません", text)   # 検査の出力の末尾を渡す
+        (self.dest / "state.txt").write_text("ok", encoding="utf-8")
+        out = self.report(self.answer(job_id, "直した\n"))
+        self.assertIn("この依頼は終わりました", out)
+        result = self.result(job_id)
+        self.assertIn("検査 work: 通過", result)
+        runs = self.state(job_id)["machine"]["check_runs"]
+        self.assertEqual([r["status"] for r in runs], ["failed", "passed"])
+        policy = json.loads((self.box / check_gate.POLICY_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(runs[-1]["policy_version"], check_gate.policy_version(policy))   # 実行の記録に版・規則・承認
+        self.assertEqual(runs[-1]["rule_hash"], check_gate.rule_hash(policy, 0))
+        self.assertEqual(runs[-1]["approval_id"], approval["id"])
+
+    def test_exhausted_checks_follow_the_declaration(self):
+        for exhausted, expected in (("escalate", "人の確認が必要です"), ("error", "この依頼は終わりました"),
+                                    ("continue", "この依頼は終わりました")):
+            with self.subTest(exhausted=exhausted):
+                self.other_target(f"ex-{exhausted}")
+                self.checked_machine(retries=0, exhausted=exhausted)
+                self.policy([{"id": "check-py", "argv": [self.py, "check.py"], "target": f"ex-{exhausted}",
+                              "timeout_sec": 60, "read_only": True}])
+                (item,) = [c for c in setup_wizard.check_candidates(self.box)
+                           if c["machine"] == "checked" and c["target"] == f"ex-{exhausted}"]
+                check_gate.save_approval(self.box, {**item["proposal"], "approved_at": "x"})
+                job_id, _ = self.hand("checked")
+                self.assertIn(expected, self.report(self.answer(job_id, "作った\n")))
+                if exhausted == "error":
+                    self.assertTrue(self.result(job_id).startswith("status: failed"))
+                if exhausted == "continue":
+                    self.assertEqual(self.state(job_id)["machine"]["check_runs"][-1]["note"], "未合格のまま続行")
+                    self.assertIn("未合格のまま続行", self.result(job_id))
+
+    def test_description_and_key_order_changes_keep_the_approval(self):
+        self.checked_machine()
+        self.policy()
+        self.approve()
+        rule = {"description": "説明を書き換えた", "read_only": True, "timeout_sec": 60, "target": "app",
+                "argv": [self.py, "check.py"], "id": "check-py"}   # キーの順番も変える
+        self.policy([rule], description="policy の説明")
+        job_id, _ = self.hand("checked")
+        (self.dest / "state.txt").write_text("ok", encoding="utf-8")
+        self.assertIn("この依頼は終わりました", self.report(self.answer(job_id, "作った\n")))
+
+    def test_changed_rules_need_a_new_approval(self):
+        for name in ("timeout", "order", "argv", "target"):
+            with self.subTest(name=name):
+                target = f"rule-{name}"
+                self.other_target(target)
+                base = {"id": "check-py", "argv": [self.py, "check.py"], "target": target, "timeout_sec": 60,
+                        "read_only": True}
+                other = {**base, "id": "lint", "argv": [self.py, "lint.py"]}
+                changed = {"timeout": [{**base, "timeout_sec": 90}],
+                           "order": [other, base],                                  # 規則の順番
+                           "argv": [{**base, "argv": ["check.py", self.py]}],       # argv の順番
+                           "target": [{**base, "target": "other"}]}[name]
+                self.checked_machine()
+                self.policy([base])
+                (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["target"] == target]
+                self.assertEqual(item["problems"], [])
+                check_gate.save_approval(self.box, {**item["proposal"], "approved_at": "x"})
+                self.policy(changed)
+                job_id, _ = self.hand("checked")
+                text = self.current(job_id)
+                self.assertIn("人の確認が必要です", text)
+                self.assertFalse((self.dest / "ran.txt").exists())
+
+    def test_deny_added_after_the_approval_stops_right_before_running(self):
+        self.checked_machine()
+        self.policy()
+        self.approve()
+        job_id, _ = self.hand("checked")
+        self.current(job_id)
+        self.policy(deny=[[self.py, "check.py"]])   # 承認のハッシュとは別に、実行の直前に評価する
+        out = self.report(self.answer(job_id, "作った\n"))
+        self.assertIn("deny", out)
+        self.assertFalse((self.dest / "ran.txt").exists())
+
+    def test_changed_check_script_and_timeouts_are_not_passes(self):
+        self.checked_machine()
+        self.policy()
+        self.approve()
+        job_id, _ = self.hand("checked")
+        self.current(job_id)
+        (self.dest / "check.py").write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+        self.assertIn("スクリプトが承認したときと変わりました", self.report(self.answer(job_id, "作った\n")))
+
+        self.other_target("slow")
+        self.checked_machine(timeout=1)
+        self.policy([{"id": "check-py", "argv": [self.py, "check.py"], "target": "slow", "timeout_sec": 60,
+                      "read_only": True}])
+        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["target"] == "slow"]
+        check_gate.save_approval(self.box, {**item["proposal"], "approved_at": "x"})
+        (self.dest / "slow.txt").write_text("", encoding="utf-8")
+        job_id, _ = self.hand("checked")
+        self.assertIn("検査未実施", self.report(self.answer(job_id, "作った\n")))   # 時間切れは通過にしない
+
+    def test_rules_must_be_read_only_and_not_a_bare_interpreter(self):
+        self.assertIn("汎用の実行器", check_gate.rule_problem(
+            {"id": "x", "argv": ["python"], "target": "app", "timeout_sec": 5, "read_only": True}))
+        self.assertIn("read_only", check_gate.rule_problem(
+            {"id": "x", "argv": ["python", "t.py"], "target": "app", "timeout_sec": 5}))
+        self.checked_machine()
+        self.policy([{"id": "check-py", "argv": [self.py, "check.py"], "target": "app", "timeout_sec": 60}])
+        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["machine"] == "checked"]
+        self.assertIn("policy に当たる規則がありません", item["problems"][0])
+
+    def test_the_wizard_records_an_approval_only_when_a_person_says_yes(self):
+        self.checked_machine()
+        self.policy()
+        options = setup_wizard.Options(hub=str(self.hub))
+        with patch.object(setup_wizard, "interactive", lambda: False):
+            self.assertEqual(setup_wizard.approve_checks(options), 0)
+        self.assertEqual(check_gate.load_approvals(self.box), [])
+        with patch.object(setup_wizard, "interactive", lambda: True), \
+                patch("builtins.input", side_effect=["y"]), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(setup_wizard.approve_checks(options), 0)
+        (entry,) = check_gate.load_approvals(self.box)
+        self.assertEqual(entry["machine"], "checked")
+        self.assertIn("work", entry["checks"])
+        self.assertIn("machine_steps.py", setup_wizard.GOALIE_MODULES)   # ハブに配る
+        self.assertIn("check_gate.py", setup_wizard.GOALIE_MODULES)
 
 
 if __name__ == "__main__":

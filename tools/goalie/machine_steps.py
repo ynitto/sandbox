@@ -20,8 +20,10 @@
 - judge_required: true の作業のステートも、判定 AI が無ければ Luna に渡す前に確認待ち。
 - 必須の入力が依頼文に無ければ推測せず確認待ち。手の上限を超えたら確認待ち。
 
-この版で扱わないもの（従来の 1 通で渡す形のまま）: 検査（check）を宣言したステートがあるマシン。
-検査コマンドの実行の境界（登録・承認済みの定義、実行ファイル・引数・作業フォルダの検証）を決めてから足す。
+検査（check）を宣言したステートは、Luna の報告のあと goalie が実行する（check_gate）。人がウィザードの
+「検査の承認」で承認した版の定義だけ（実効権限 = 承認 ∩ 最新の policy）。承認が無い・変わった・deny に当たる・
+起動できない・時間切れは確認待ち。落ちたら check_retries まで同じステートをやり直し、尽きたら
+check_on_exhausted（escalate は確認待ち、error は失敗、continue は「未合格のまま続行」と記録して進む）。
 """
 from __future__ import annotations
 
@@ -51,6 +53,9 @@ class MachineError(Exception):
 
 class DefinitionChanged(MachineError):
     """固定した定義（写しか元）が変わった。"""
+
+
+from check_gate import GateError  # noqa: E402  検査を実行してよいと言えない（確認待ちの理由）
 
 
 # ---------------------------------------------------------------- 定義の場所と固定
@@ -263,8 +268,6 @@ def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
         return _stopped(box, data, "machine-invalid", f"マシンの定義を読めません（{error}）")
     if not isinstance(shape.get("references"), list):
         return _stopped(box, data, "machine-skill", old)
-    if any(state.get("check") for state in shape.get("states", [])):
-        return None
     try:
         _check_references(workflow.parent, shape["references"])
         files = definition_files(workflow, shape["references"])
@@ -283,6 +286,14 @@ def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
     machine["judge_only"] = {s["id"]: bool(s.get("judge_only")) for s in shape.get("states", [])}
     machine["terminal"] = {s["id"]: bool(s.get("terminal")) for s in shape.get("states", [])}
     machine["judge_required"] = {s["id"]: s.get("judge_required") for s in shape.get("states", [])}
+    machine["checked"] = sorted(s["id"] for s in shape.get("states", []) if s.get("check"))
+    machine["check_tries"], machine["check_runs"], machine["check_note"] = {}, [], ""
+    if machine["checked"]:
+        try:   # 検査のあるマシンは、始める前に承認を確かめる（途中まで進めてから止めない）
+            for state in machine["checked"]:
+                _check_condition(box, data, state)
+        except (MachineError, GateError) as error:
+            return _stopped(box, data, "machine-check-unapproved", str(error))
     inputs = shape.get("inputs") or []
     machine["input_decl"] = [{"key": i.get("key"), "label": i.get("label") or i.get("key"),
                               "required": i.get("required", True) is not False} for i in inputs if i.get("key")]
@@ -294,6 +305,33 @@ def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
     if machine["phase"] == "state":
         _enter_safely(box, data)
     return runner.load_steps(box, job_id)
+
+
+def _target_name(box: Path, to: str) -> str:
+    import runner
+
+    return next((name for name, folder in runner.targets(box).items() if runner.norm(folder) == runner.norm(to)), "")
+
+
+def _check_spec(box: Path, data: dict, state: str) -> dict:
+    spec = call_json(box, _workflow(data), "--state", state, "--state-check")
+    if not isinstance(spec.get("check"), dict):
+        raise MachineError(f"ステート {state} の検査の宣言を読めません")
+    return spec
+
+
+def _check_condition(box: Path, data: dict, state: str) -> "tuple[dict, dict]":
+    """（検査の宣言, 実行条件）。承認 ∩ 最新の policy を通らなければ GateError。"""
+    import check_gate
+
+    cfg = data["config"]["machine"]
+    spec = _check_spec(box, data, state)
+    target = _target_name(box, data["dir"])
+    approval = check_gate.find_approval(box, cfg["source"], cfg["digest"], target)
+    if approval is None:
+        raise check_gate.GateError(f"ステートマシン {cfg['name']} の検査はこの版で承認されていません"
+                                   "（ウィザードの「検査の承認」で承認します）")
+    return spec, check_gate.effective(box, approval, state, spec["check"], target, Path(data["dir"]))
 
 
 def _enter_safely(box: Path, data: dict) -> dict:
@@ -391,6 +429,11 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
                       "結論を変えてもかまいません。"]
         else:
             lines += [head, action.get("action") or "（このステートのアクション文はありません。依頼文に沿って進めます）"]
+        if machine["state"] in machine.get("checked", []) and machine["phase"] == "state":
+            lines += ["報告のあと、goalie がこのステートの検査を実行します。通らなければ、出力を付けてこの手をやり直します。"]
+            if machine.get("check_note"):
+                lines += [f"前の結果は検査に落ちました（{machine['check_tries'].get(machine['state'], 0)} 回目）。"
+                          "検査の出力の末尾:", *[f"  | {line}" for line in machine["check_note"].splitlines()[-20:]]]
         validator = action.get("output_validator") or ""
         first = (f"1 行目は {validator.split(':', 1)[1].replace(',', ' か ')} のどれか" if validator.startswith("startswith:")
                  else "1 行目から、このステートの出力")
@@ -581,6 +624,47 @@ def _transition(box: Path, data: dict, parsed: dict) -> "tuple[str | None, str]"
                   f"判定 AI: {machine['judge']['text']}）")
 
 
+def _run_check(box: Path, data: dict, ticket: str, parsed: dict, found, token: str = "") -> "dict | None":
+    """Luna の報告のあとに検査を実行する。None なら遷移へ進む。それ以外はこの報告の結末。"""
+    import check_gate
+    import runner
+
+    machine, state = data["machine"], data["machine"]["state"]
+    try:
+        spec, condition = _check_condition(box, data, state)   # 実行の直前にも照合する
+    except GateError as error:
+        return _stop(box, data, ticket, "machine-check-blocked", str(error))
+    result = check_gate.run(condition, Path(data["dir"]))
+    tries = machine["check_tries"].get(state, 0) + (result["status"] == "failed")
+    run = {"state": state, "at": runner._now_iso(), "try": tries, **{k: v for k, v in result.items() if k != "output"},
+           "output": result["output"][-1500:]}
+    machine["check_runs"].append(run)
+    if result["status"] == "passed":
+        machine["check_note"] = ""
+        return None
+    if result["status"] == "not_run":
+        return _stop(box, data, ticket, "machine-check-not-run",
+                     f"ステート {state} の検査を実行できませんでした（検査未実施: {result['output'][:200]}）")
+    machine["check_tries"][state] = tries
+    if tries <= int(spec.get("check_retries") or 0):
+        machine["check_note"] = result["output"]
+        _accept(data, ticket)
+        runner.save_steps(box, data["job_id"], data)
+        return {"status": "check_failed", "message": f"ステート {state} の検査に落ちました。直してこの手をやり直します。"}
+    exhausted = str(spec.get("check_on_exhausted") or "escalate")
+    if exhausted == "continue":
+        run["note"] = "未合格のまま続行"
+        machine["check_note"] = ""
+        return None
+    if exhausted == "error":
+        machine["history"].append({"state": state, "output": "検査が通りませんでした"})
+        _accept(data, ticket)
+        return _finish(box, data, f"FAILED ステート {state} の検査が {tries} 回とも通りませんでした\n"
+                                  f"{result['output'][-1500:]}", found, token)
+    return _stop(box, data, ticket, "machine-check-failed",
+                 f"ステート {state} の検査が {tries} 回とも通りませんでした")
+
+
 def _choice_text(choices: list, pick) -> str:
     if not pick or pick == UNKNOWN or not choices:
         return "分からない"
@@ -600,6 +684,10 @@ def _advance(box: Path, data: dict, ticket: str, parsed: dict, found, token: str
         machine["history"].append({"state": state, "output": parsed["output"].splitlines()[0][:200] if parsed["output"] else ""})
         _accept(data, ticket)
         return _finish(box, data, parsed["output"], found, token)
+    if state in machine.get("checked", []) and machine["phase"] == "state":
+        outcome = _run_check(box, data, ticket, parsed, found, token)
+        if outcome is not None:
+            return outcome
     next_state, reason = _transition(box, data, parsed)
     if next_state == "":
         machine["phase"], machine["evidence"] = "evidence", True
@@ -693,6 +781,11 @@ def _finish(box: Path, data: dict, output: str, found, token: str = "") -> dict:
     first = output.splitlines()[0].strip() if output else ""
     data["outcome"] = "failed" if first.upper().startswith("FAILED") else "ok"
     data["work"] = (output or "（最後のステートの出力なし）") + f"\n\nステートマシン {machine['name']}: {path}"
+    for run in machine.get("check_runs") or []:
+        status = {"passed": "通過", "failed": "不合格", "not_run": "未実施"}.get(run.get("status"), run.get("status"))
+        data["work"] += (f"\n検査 {run['state']}: {status}" + (f"（{run['note']}）" if run.get("note") else "")
+                         + f" 規則 {run.get('rule_id')}・規則ハッシュ {str(run.get('rule_hash'))[:12]}・"
+                         f"policy {run.get('policy_version')}・承認 {str(run.get('approval_id'))[:12]}")
     data["check"] = None
     if found is None:
         found = runner._step_job(box, data["job_id"], token)

@@ -37,6 +37,7 @@ GOALIE_MODULES = (
     "personal_ops.py", "intake.py", "intake_mark.py", "feed_events.py",
     "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
+    "machine_steps.py", "check_gate.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 DISCIPLINE_PLUGIN = "goalie"
@@ -584,6 +585,7 @@ MODES = (
     ("restore", "控えの zip から復元する"),
     ("migrate", "ハブの .goalie の置き場所を移す・戻す"),
     ("wiki-migrate", "Wiki の移行・保存先変更"),
+    ("approve-checks", "ステートマシンの検査を承認する"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 ITEMS = (
@@ -2735,6 +2737,99 @@ def migrate_layout(options: Options) -> int:
     return 0
 
 
+def check_candidates(box: Path) -> "list[dict]":
+    """振り先の .statemachine と共通フォルダにある、検査（check）のあるマシンの承認の案。"""
+    import check_gate
+    import machine_steps
+    import runner as job
+
+    out = []
+    if machine_steps._script(box) is None:
+        return out
+    try:
+        store = (job.load_targets(box).get("auto_routing") or {}).get("statemachines")
+    except (OSError, ValueError):
+        store = None
+    for target, folder in sorted(job.targets(box).items()):
+        names = set()
+        for root in [Path(folder) / ".statemachine", *([Path(store)] if isinstance(store, str) and store else [])]:
+            if root.is_dir():
+                names |= {child.name for child in root.iterdir() if (child / "workflow.yaml").is_file()}
+        for name in sorted(names):
+            workflow = machine_steps.find_workflow(box, folder, name)
+            if workflow is None:
+                continue
+            try:
+                shape = machine_steps.call_json(box, workflow, "--states")
+                checked = [s["id"] for s in shape.get("states", []) if s.get("check")]
+                if not checked:
+                    continue
+                files = machine_steps.definition_files(workflow, shape["references"])
+                digest = machine_steps.definition_digest(workflow, files)
+                checks = {state: machine_steps.call_json(box, workflow, "--state", state, "--state-check")["check"]
+                          for state in checked}
+                proposal = check_gate.propose(box, machine=name, source=str(workflow), files_digest=digest,
+                                              target=target, workdir=Path(folder), checks=checks)
+            except (OSError, KeyError, machine_steps.MachineError, check_gate.GateError) as error:
+                out.append({"machine": name, "target": target, "checks": {}, "problems": [str(error)], "proposal": None})
+                continue
+            current = check_gate.find_approval(box, str(workflow), digest, target)
+            same = current is not None and current.get("checks") == proposal["checks"] and not proposal["problems"]
+            out.append({"machine": name, "target": target, "checks": proposal["checks"],
+                        "problems": proposal["problems"], "proposal": proposal, "approved": same})
+    return out
+
+
+def approve_checks(options: Options) -> int:
+    """ステートマシンの検査を goalie が実行してよい版を、人が承認する（承認台帳に書くのはここだけ）。
+
+    マシンごとに検査の argv・実行ファイル・当たる policy の規則をまとめて見せ、変更のある承認だけを聞く。
+    policy（受け箱の check-policy.json）に当たらない検査は承認できない。
+    """
+    import check_gate
+    import runner as job
+
+    hub = path_for(options.hub) if options.hub else ask_path("ハブ", last_hub(setup_home()))
+    if hub is None:
+        return 130
+    box = hub / job.BOX_NAME
+    if not box.is_dir():
+        print(f"{hub} に受け箱がありません。ハブのフォルダを選んでください。", file=sys.stderr)
+        return 2
+    candidates = check_candidates(box)
+    if not candidates:
+        print("検査（check）のあるステートマシンはありません（statemachine-use が入っていない場合も含みます）。")
+        return 0
+    asked = interactive() and not options.yes
+    changed = 0
+    for item in candidates:
+        print(f"\n■ {item['machine']}（振り先 {item['target']}）")
+        for state, check in item["checks"].items():
+            print(f"  - {state}: {' '.join(check['argv'])}")
+            print(f"    実行ファイル {check['exe']}・規則 {check['rule_id']}・timeout {check['timeout_sec']} 秒")
+        for problem in item["problems"]:
+            print(f"  × {problem}")
+        if item["problems"]:
+            print(f"  承認できません。{check_gate.POLICY_NAME} に規則を足すか、定義を直してから選び直します。")
+            continue
+        if item.get("approved"):
+            print("  承認済み（変更なし）")
+            continue
+        if not asked:
+            print("  未承認（端末で起動したときだけ承認できます）")
+            continue
+        if input("  この版の検査を goalie が実行してよいですか [y/N] > ").strip().lower() != "y":
+            print("  承認しませんでした。")
+            continue
+        entry = {**item["proposal"], "approved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        entry.pop("problems", None)
+        check_gate.save_approval(box, entry)
+        changed += 1
+        print("  承認しました。")
+    print(f"\n承認を {changed} 件記録しました（{box / check_gate.APPROVALS_NAME}）。")
+    return 0
+
+
 def start(options: Options | None = None) -> int:
     """起動直後に何をするかを聞き、選んだ処理を進める。端末で起動する。
 
@@ -2756,6 +2851,8 @@ def start(options: Options | None = None) -> int:
             return migrate_layout(options)
         if mode == "wiki-migrate":
             return migrate_wiki(options)
+        if mode == "approve-checks":
+            return approve_checks(options)
         options = replaced(options, check=mode == "check")
     if options.restore is not None:
         return restore(options)
