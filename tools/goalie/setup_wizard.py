@@ -517,7 +517,7 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
         places["private"] = [Path(path).as_posix() for path in intake_private]
     if names and proposals:
         places["me"] = list(names)
-    # ソースごとの共有の上限と非共有の Copilot 利用は本人が書く設定。やり直しても消さない（消すと緩む・変わるため）。
+    # 空の sources も全ソースを非共有にする指定なので保持する。
     try:
         kept = intake.read_config(hub)
     except ValueError:
@@ -525,6 +525,8 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
     for key in ("sources", "allow_private_copilot"):
         if key in kept:
             places[key] = kept[key]
+    if (intake_public or intake_private) and "sources" not in kept:
+        places["sources"] = {"teams": "public", "mail": "public"}
     if places:
         config["intake"] = places
     if feed == "on":
