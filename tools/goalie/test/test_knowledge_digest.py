@@ -69,7 +69,7 @@ class DigestTests(unittest.TestCase):
         self.assertFalse((self.ws / ".goalie/learning.jsonl").exists())   # 学習台帳なしで動く
         text = self.note("デプロイ")
         self.assertIn("generated_by: goalie", text)
-        self.assertIn('id: "teams:general:a1"', text)
+        self.assertIn('id: "public|teams:general:a1"', text)
         self.assertIn("version: ", text)
         self.assertIn("updated_at: ", text)
         for part in ("# デプロイ", "## 要点", "## 時系列と出典", "書き手 2 人", "デプロイの手順を決めました。",
@@ -290,6 +290,109 @@ class DigestTests(unittest.TestCase):
 
     # ------------------------------------------------------------ 手書き・版・削除
 
+    def test_forced_removal_rebuilds_damaged_shared_notes(self):
+        for n, marker in enumerate(("generated_by: goalie", kd.BEGIN, kd.END)):
+            with self.subTest(marker=marker):
+                word = WORDS[n]
+                name = f"secret{n}"
+                self.post(f"keep{n}", word + "の件")
+                path = self.post(name, word + "の機密本文", title="機密件名", url="https://example.invalid/hidden")
+                self.run_digest()
+                note = self.wiki / f"digest/{word}.md"
+                damaged = note.read_text().replace(marker, "") + "手書き"
+                note.write_text(damaged)
+                if n == 2:
+                    self.post(name, "", deleted="true")
+                else:
+                    path.unlink()
+                    self.post(name, word + "の機密本文", place="private")
+                result = self.run_digest(max_posts=1)
+                self.assertEqual(result["removed"], 1)
+                self.assertIn("警告", kd.describe(result))
+                self.assertIn(damaged, [p.read_text() for p in (self.wiki / "private/digest").glob("*.bak")])
+                for token in (name, "機密本文", "機密件名", "example.invalid/hidden"):
+                    self.assertNotIn(token, self.shared_text())
+                self.assertIn(f"keep{n}", note.read_text())
+                self.assertEqual(self.run_digest()["removed"], 0)
+
+    def test_private_backup_failure_does_not_block_removal(self):
+        self.post("keep", "デプロイの件")
+        moved = self.post("hidden", "デプロイの機密本文")
+        self.run_digest()
+        note = self.wiki / "digest/デプロイ.md"
+        note.write_text(note.read_text().replace(kd.END, ""))
+        moved.unlink()
+        self.post("hidden", "デプロイの機密本文", place="private")
+        with patch("knowledge_digest.prepare_private", return_value="除外を確認できません"):
+            result = self.run_digest()
+        self.assertEqual(result["removed"], 1)
+        self.assertIn("退避に失敗", kd.describe(result))
+        self.assertNotIn("機密本文", self.shared_text())
+        self.assertFalse(list(self.wiki.rglob("*.bak")))
+
+    def test_cross_changes_and_edits_wait_for_their_slot(self):
+        self.configure(min_units=1)
+        self.post("a", "デプロイの旧本文")
+        self.run_digest()
+        self.configure(cross_topics=[{"visibility": "public", "alias": "別名", "ids": ["teams:general:a"]}])
+        self.post("a", "デプロイの新本文")
+        self.post("b", "ライセンス", day=3)
+        self.assertEqual(self.run_digest(max_topics=1)["remaining"], 1)
+        self.assertIn("旧本文", self.note("デプロイ"))
+        self.run_digest()
+        self.assertIn("新本文", self.note("デプロイ"))
+        self.assertNotIn("別名", self.shared_text())
+
+    def test_same_id_in_both_places(self):
+        self.configure(min_units=1)
+        public = self.post("same", "デプロイの公開分")
+        self.post("same", "セキュリティの機密本文", title="機密件名", place="private")
+        self.assertEqual(self.run_digest()["posts"], 2)
+        self.assertEqual(set(self.ledger()["posts"]), {"public|teams:general:same", "private|teams:general:same"})
+        self.assertIn("公開分", self.shared_text())
+        for token in ("private|", "機密", "非共有/"):
+            self.assertNotIn(token, self.shared_text())
+        self.assertIn("機密本文", next((self.wiki / "private/digest").glob("*.md")).read_text())
+        self.assertEqual(self.run_digest()["posts"], 0)
+        public.unlink()
+        self.assertEqual(self.run_digest()["removed"], 1)
+        self.assertNotIn("same", self.shared_text())
+
+    def test_single_slot_skips_unwritable_oldest(self):
+        self.configure(min_units=1)
+        self.post("a", "デプロイ", day=1)
+        self.post("b", "セキュリティ", day=2)
+        self.post("c", "バックアップ", day=3)
+        path = self.wiki / "digest/デプロイ.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("手書き")
+        self.run_digest(max_topics=1)
+        self.post("d", "ライセンス", day=4)
+        result = self.run_digest(max_posts=1)
+        self.assertTrue(result["skipped"])
+        self.assertEqual(result["topics"], ["digest/セキュリティ.md"])
+        self.assertEqual(path.read_text(), "手書き")
+
+    def test_learning_error_uses_newest(self):
+        self.configure(min_units=1)
+        self.post("a", "デプロイ")
+        self.post("b", "セキュリティ", day=2)
+        with patch("learning.load", side_effect=TypeError("broken")), patch("sys.stderr") as err:
+            result = self.run_digest(max_topics=1)
+        self.assertIn("学習", str(err.write.call_args_list))
+        self.assertEqual(result["topics"], ["digest/セキュリティ.md"])
+
+    def test_quoted_owner(self):
+        for quote in ("'", '"'):
+            old = kd.compose(None, [f"generated_by: {quote}goalie{quote}"], kd.BEGIN + kd.END)
+            self.assertIn("新版", kd.compose(old, [], "新版"))
+
+    def test_channel_threshold_is_normalized(self):
+        self.post("a", "今日", channel="General")
+        self.post("b", "明日", channel="GENERAL")
+        self.assertEqual(self.run_digest()["posts"], 2)
+        self.assertTrue(next(iter(self.ledger()["topics"])).endswith("|ch:general"))
+
     def test_keeps_handwritten_parts(self):
         self.post("a1", "デプロイの件", day=1)
         self.post("a2", "デプロイの件", day=2)
@@ -321,11 +424,11 @@ class DigestTests(unittest.TestCase):
         self.post("a1", "デプロイの件", day=1)
         self.post("a2", "デプロイの件", day=2)
         self.run_digest()
-        before = self.ledger()["posts"]["teams:general:a2"]["hash"]
+        before = self.ledger()["posts"]["public|teams:general:a2"]["hash"]
         self.post("a2", "デプロイは延期になりました", day=2)
         result = self.run_digest()
         self.assertEqual(result["posts"], 1)
-        self.assertNotEqual(self.ledger()["posts"]["teams:general:a2"]["hash"], before)
+        self.assertNotEqual(self.ledger()["posts"]["public|teams:general:a2"]["hash"], before)
         self.assertIn("延期", self.note("デプロイ"))
 
     def test_deleted_post_leaves_sources(self):
@@ -340,8 +443,8 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(result["removed"], 1)
         text = self.note("デプロイ")
         front = text.split("---")[1]
-        self.assertIn('deleted_sources:\n  - "teams:general:a2"', front)
-        self.assertNotIn('id: "teams:general:a2"', front)
+        self.assertIn("deleted_sources: 1", front)
+        self.assertNotIn("teams:general:a2", text)
         self.assertNotIn("秘密の手順", text)
         self.assertIn("削除された投稿 1 件", text)
 

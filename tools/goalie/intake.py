@@ -559,16 +559,25 @@ def overlay_marks(items: list[dict], marks: dict) -> list[dict]:
     return items
 
 
-def load(hub: Path) -> tuple[list[dict], list[dict]]:
+def load(hub: Path, *, separate_visibility: bool = False) -> tuple[list[dict], list[dict]]:
     """ハブの置き場所から (項目, 警告) を返す。印付けの台帳の印を重ねる。置き場所が無ければ ([], [])。"""
     places = read_roots(hub)
     if places is None:
         return [], []
     beats = {}
-    items, warnings = read_places(places, beats=beats)
+    if separate_visibility:
+        # まとめは区分別に採用する。通常のフィードの版管理とは混ぜない。
+        items, warnings = [], []
+        for place in PLACES:
+            batch, notices = read_places({place: places.get(place, [])}, beats=beats)
+            items.extend(batch)
+            warnings.extend(notices)
+    else:
+        items, warnings = read_places(places, beats=beats)
     # 本文は複製せず、過去に確認した版より古い投稿を欠落と同様に扱う。
     import runner
-    path = Path(hub) / ".goalie/discovery/intake-versions.json"
+    filename = "digest-versions.json" if separate_visibility else "intake-versions.json"
+    path = Path(hub) / ".goalie/discovery" / filename
     accepted = []
     with runner.result_export_lock(path.with_suffix(".lock"), blocking=True):
         try:
@@ -590,6 +599,8 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
         ledger["sources"] = beats
         for item in items:
             key = item["identity"]
+            if separate_visibility:
+                key = item["visibility"] + "|" + key
             prior = versions.get(key, {})
             if key in versions:
                 old = prior.get("rank") if isinstance(prior, dict) else None

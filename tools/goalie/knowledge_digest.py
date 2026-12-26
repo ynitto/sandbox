@@ -5,7 +5,7 @@
 - 独立した段・DAG・定期ジョブは持たない。バッチの feed_triage 段（既定 15 分ごと）の 2 つ目のコマンドとして、
   振り分けと同じ回に動く（stages.slow_stages）。振り分けの成否には依存せず、振り分けの台帳も必須ではない。
 - 入力は intake.load（集約マークダウンの読み手）。過去分も含め全投稿が対象。goalie は集約マークダウンに書き戻さない。
-- 処理済みは台帳（.goalie/knowledge-digest.json）に投稿の同一性（source:scope:id）→ 版（content_hash）で残し、
+- 処理済みは台帳（.goalie/knowledge-digest.json）に投稿の同一性（visibility|source:scope:id）→ 版（content_hash）で残し、
   次の回は続きから。版が変わった投稿は再処理、deleted: true の投稿はまとめの出典から外して削除印を残す。
 - 1 回に扱うトピック数と投稿数に上限がある。トピックの枠の半分は新しい順（学習の補助点が同じなら新しさ順）、
   残りは最も古い未処理を含む順に配るので、過去分が永遠に後回しにならない。投稿数の枠も選んだトピックに均等に配る。
@@ -20,7 +20,7 @@
 - まとめの本文は決定的な骨格（見出し・要点・時系列と出典）。モデルは新しく呼ばない。フィードの振り分け
   （feed_triage）が既に Copilot で作った要約があれば、同じ区分の範囲で「要約（フィードより）」として載せる。
 - 生成節は区切り（%% goalie:begin %% 〜 %% goalie:end %%）の間だけを差し替え、外側の手書きと、goalie が持たない
-  frontmatter の項目は残す。goalie が作っていない同名ファイルや区切りの消えたファイルは書き換えない。
+  frontmatter の項目は残す。goalie が作っていない同名ファイルや区切りの消えたファイルは通常更新しない。共有から外すときは退避して再生成する。
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ LOCK = Path(".goalie/knowledge-digest.lock")
 CONFIG = Path(".goalie/config/goalie.json")
 DEFAULT_WIKI_DIR = "llm-wiki"
 FOLDER = "digest"               # Wiki の中のまとめの置き場所（非共有は private/digest）
-VERSION = 1
+VERSION = 2
 MAX_TOPICS = 5                  # 1 回に更新するトピック数
 MAX_POSTS = 100                 # 1 回に取り込む投稿数（削除・非共有への切り替えで外す分は数えない）
 MIN_UNITS = 3                   # 新しいトピックにする語が出てくるスレッド（無ければ投稿）の最低数
@@ -246,8 +246,9 @@ def choose_topic(words: list[str], space: str, channel: str, known: set[str], df
     if strong:
         best = max(strong, key=lambda word: (counts[word], -words.index(word)))
         return f"{space}|kw:{best}"
+    channel = normalize(channel)
     if channel and cf.get(space, {}).get(channel, 0) >= min_units:
-        return f"{space}|ch:{normalize(channel)}"
+        return f"{space}|ch:{channel}"
     return None
 
 
@@ -263,6 +264,14 @@ def _moment(item: dict) -> float:
 def priorities(hub: Path, groups: dict[str, list[dict]], now: dt.datetime) -> dict[str, float]:
     """トピックごとの学習の補助点（-1〜1）。高いほど本人が L3・L4 にしてきた取得元・場所・送信者。
     学習が無効・台帳なし・空なら {}（全トピック 0 点。決定的な順だけで動く）。表示やレベルには使わない。"""
+    try:
+        return _learning_priorities(hub, groups, now)
+    except Exception as exc:
+        print(f"knowledge_digest: 学習の補助点を使えません ({type(exc).__name__})", file=sys.stderr)
+        return {}
+
+
+def _learning_priorities(hub: Path, groups: dict, now: dt.datetime) -> dict[str, float]:
     import feed_events as fe
     import feed_levels as fl
     import learning
@@ -296,8 +305,9 @@ def pick_topics(groups: dict[str, list[dict]], bonus: dict[str, float], limit: i
     oldest = {key: min(_moment(entry) for entry in entries) for key, entries in groups.items()}
     fresh = sorted(groups, key=lambda key: (-bonus.get(key, 0.0), -latest[key], key))
     backlog = sorted(groups, key=lambda key: (oldest[key], key))
-    if limit == 1 and backlog_first:
-        return backlog[:1]
+    if limit == 1:
+        # 保存に失敗したら同じ順で次の候補を試す。
+        return backlog if backlog_first else fresh
     chosen: list[str] = []
     for order, room in ((fresh, (limit + 1) // 2), (backlog, limit), (fresh, limit)):
         for key in order:
@@ -452,8 +462,7 @@ def render_front(key: str, topic: dict, ledger: dict, stamp: str, by_id: dict) -
         lines += [f"  - id: {q(ident)}", f"    note: {q(by_id[ident]['ref'] if ident in by_id else '')}",
                   f"    version: {q(ledger['posts'].get(ident, {}).get('hash', '')[:16])}"]
     if topic.get("deleted"):
-        lines.append("deleted_sources:")
-        lines += [f"  - {q(ident)}" for ident in topic["deleted"]]
+        lines.append(f"deleted_sources: {len(topic['deleted'])}")
     lines += [f"tags: {q(['goalie/digest', 'goalie/' + topic['visibility']])}", f"aliases: {q([label])}"]
     return lines
 
@@ -485,7 +494,7 @@ def compose(existing: str | None, front: list[str], block: str) -> str:
     if existing is None:
         return "---\n" + "\n".join(front) + "\n---\n" + block + "\n"
     parts = split_front(existing)
-    if parts is None or not any(line.strip() == "generated_by: goalie" for line in parts[0]):
+    if parts is None or not any(re.fullmatch(r"""generated_by:\s*(?:goalie|"goalie"|'goalie')\s*""", line) for line in parts[0]):
         raise NotOurs("goalie が作ったまとめではないので書き換えません")
     meta, body = parts
     # tags と aliases は初回だけ補い、以降は手書きのリストを優先する。
@@ -499,13 +508,14 @@ def compose(existing: str | None, front: list[str], block: str) -> str:
     return "---\n" + "\n".join(front + kept_front(meta)) + "\n---\n" + body
 
 
-def write_note(wiki: Path, key: str, topic: dict, by_id: dict, ledger: dict, summaries: dict, stamp: str) -> bool:
+def write_note(wiki: Path, key: str, topic: dict, by_id: dict, ledger: dict, summaries: dict, stamp: str,
+               *, rebuild: bool = False) -> bool:
     """ノートを書く。中身（更新日時を除く）が同じなら書かない。書いたら True。"""
     path = wiki / topic["file"]
     _no_links(wiki, path)
     if topic["visibility"] == "private":
         intake.verify_private_git_path(path)
-    existing = path.read_text(encoding="utf-8-sig") if path.is_file() else None
+    existing = path.read_text(encoding="utf-8-sig") if not rebuild and path.is_file() else None
     # 同じ話題で上限待ちの編集分を、処理済みの旧版 ID と組み合わせて出力しない。
     by_id = {i: by_id[i] for i in topic["posts"] if i in by_id and not by_id[i]["deleted"]
              and by_id[i]["visibility"] == topic["visibility"]
@@ -541,6 +551,22 @@ def prepare_private(wiki: Path) -> str:
     return ""
 
 
+def archive_shared(wiki: Path, path: Path, warnings: list[str]) -> None:
+    """安全に部分更新できない共有ノートを退避する。退避不能でも共有からの除去を優先する。"""
+    try:
+        if prepare_private(wiki):
+            raise ValueError
+        original = path.read_bytes()
+        backup = wiki / "private" / FOLDER / (hashlib.sha256(original).hexdigest() + ".bak")
+        _no_links(wiki, backup)
+        intake.verify_private_git_path(backup)
+        intake._atomic_write(backup, original)
+    except (OSError, ValueError):
+        warnings.append("警告: 共有まとめの退避に失敗しました。除去を優先するため手書き部分も失われます")
+    else:
+        warnings.append("警告: 出典が空または生成範囲が不明な共有まとめを private/digest/ に退避しました")
+
+
 # ---------------------------------------------------------------- 1 回の実行
 
 def plan(ledger: dict, items: list[dict], conf: dict) -> dict:
@@ -548,11 +574,13 @@ def plan(ledger: dict, items: list[dict], conf: dict) -> dict:
     posts = ledger["posts"]
     forced: list[tuple[str, dict]] = []      # (外す先のトピック, 投稿)
     pending: list[dict] = []
+    current = {item["identity"] for item in items}
     for item in items:
-        record = posts.get(item["identity"])
-        if record and record["visibility"] != item["visibility"] and record.get("topic"):
-            forced.append((record["topic"], item))
-            continue
+        ident = item["identity"]
+        other = ("public" if item["visibility"] == "private" else "private") + "|" + item["source_id"]
+        if other in posts and other not in current:
+            forced.append((posts[other]["topic"], {"identity": other, "moved": True}))
+        record = posts.get(ident)
         if item["deleted"]:
             if record is None:
                 forced.append(("", item))
@@ -573,7 +601,7 @@ def plan(ledger: dict, items: list[dict], conf: dict) -> dict:
     for unit, members in units.items():
         space = namespace(members[0])
         df[space].update(words[unit])
-        cf[space].update({channel for channel in (m.get("channel", "") for m in members) if channel})
+        cf[space].update({normalize(channel) for channel in (m.get("channel", "") for m in members) if channel})
     known = set(ledger["topics"])
     decided: dict[str, str | None] = {}
     groups: dict[str, list[dict]] = collections.defaultdict(list)
@@ -584,7 +612,7 @@ def plan(ledger: dict, items: list[dict], conf: dict) -> dict:
         if previous:
             groups[previous].append(item)
             continue
-        alias = conf["cross"].get((item["visibility"], item["identity"]))
+        alias = conf["cross"].get((item["visibility"], item["source_id"]))
         if alias:
             groups[f"{item['visibility']}|explicit|cross:{alias}"].append(item)
             continue
@@ -620,24 +648,20 @@ def apply(ledger: dict, key: str, rows: list[dict]) -> None:
 
 
 def detach(ledger: dict, key: str, item: dict) -> None:
-    """投稿をトピックから外す。削除なら削除印を残し、非共有への切り替えなら次に非共有として束ね直す。"""
+    """投稿をトピックから外す。削除なら削除印を残し、区分変更なら元の記録を消す。"""
     ident = item["identity"]
     topic = ledger["topics"].get(key)
-    if topic and topic["visibility"] != item["visibility"]:
-        if ident in topic["deleted"]:
-            topic["deleted"].remove(ident)
-        key = ""
     if topic and ident in topic["posts"]:
         topic["posts"].remove(ident)
-        if key and item["deleted"] and ident not in topic["deleted"]:
-            topic["deleted"].append(ident)
-    if item["deleted"]:
-        ledger["posts"][ident] = {"hash": item["content_hash"], "topic": key, "visibility": item["visibility"],
-                                  "posted_at": item["posted_at"], "deleted": True}
-    else:
-        ledger["posts"][ident] = {"hash": "", "topic": "", "visibility": item["visibility"],
-                                  "posted_at": item["posted_at"], "deleted": False, "ref": item["ref"],
-                                  "summary": item["summary"]}
+    if item.get("moved"):
+        if topic and ident in topic["deleted"]:
+            topic["deleted"].remove(ident)
+        del ledger["posts"][ident]
+        return
+    if topic and ident not in topic["deleted"]:
+        topic["deleted"].append(ident)
+    ledger["posts"][ident] = {"hash": item["content_hash"], "topic": key, "visibility": item["visibility"],
+                              "posted_at": item["posted_at"], "deleted": True}
 
 
 def run(hub: Path, *, max_topics: int | None = None, max_posts: int | None = None,
@@ -665,17 +689,29 @@ def run(hub: Path, *, max_topics: int | None = None, max_posts: int | None = Non
 
 
 def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_posts: int, now: dt.datetime) -> dict:
-    items, warnings = intake.load(hub)
+    items, warnings = intake.load(hub, separate_visibility=True)
     intake.report_warnings(warnings, "knowledge_digest")
-    for item in items:
-        item["ref"] = source_ref(vault, item)
-    by_id = {item["identity"]: item for item in items}
     ledger = load_ledger(hub)
     stamp = now.isoformat(timespec="seconds")
-    summaries = feed_summaries(hub, by_id)
-    for item in items:
-        summary = summaries.get(item["identity"])
-        item["summary"] = _sha(summary[1]) if summary else ""
+    # フィードの pin と横断設定には元の出典 ID、まとめには区分付き ID を使う。
+    summaries = {}
+    by_id = {}
+    for visibility in intake.PLACES:
+        scoped = {i["identity"]: i for i in items if i["visibility"] == visibility}
+        if not scoped:
+            continue
+        prefix = visibility + "|"
+        for ident, (event, text, vis, ids) in feed_summaries(hub, scoped).items():
+            summaries[prefix + ident] = (event, text, vis, frozenset(prefix + i for i in ids))
+        for ident, source in scoped.items():
+            item = source.copy()
+            item["ref"] = source_ref(vault, item)
+            item["source_id"] = ident
+            item["identity"] = prefix + ident
+            by_id[prefix + ident] = item
+            summary = summaries.get(prefix + ident)
+            item["summary"] = _sha(summary[1]) if summary else ""
+    items = list(by_id.values())
     work = plan(ledger, items, conf)
     result = {"state": "done", "topics": [], "posts": 0, "removed": 0, "waiting": work["waiting"],
               "remaining": 0, "skipped": []}
@@ -683,7 +719,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
     intake.ensure_gitignore(wiki, intake.WIKI_IGNORE)
     private_block = None
 
-    def commit(draft: dict, key: str) -> bool:
+    def commit(draft: dict, key: str, *, removing: bool = False) -> bool:
         """draft の状態でトピックのノートを書けたら台帳に反映する。書けなければ何も反映しない（次の回にやり直す）。"""
         nonlocal ledger, private_block
         topic = draft["topics"][key]
@@ -695,7 +731,21 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
                 result["skipped"].append(private_block)
                 return False
         try:
-            write_note(wiki, key, topic, by_id, draft, summaries, stamp)
+            path = wiki / topic["file"]
+            if removing and not private and not topic["posts"]:
+                # 話題名やファイル名そのものが最後の投稿の題・ID に由来することがある。
+                _no_links(wiki, path)
+                if path.is_file():
+                    archive_shared(wiki, path, result["skipped"])
+                    path.unlink()
+            else:
+                try:
+                    write_note(wiki, key, topic, by_id, draft, summaries, stamp)
+                except (NotOurs, UnicodeDecodeError):
+                    if not removing or private:
+                        raise
+                    archive_shared(wiki, path, result["skipped"])
+                    write_note(wiki, key, topic, by_id, draft, summaries, stamp, rebuild=True)
         except (OSError, ValueError) as exc:
             result["skipped"].append("非共有のまとめを保存できません" if private else f"{topic['file']}: {exc}")
             return False
@@ -713,7 +763,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
             detach(draft, key, item)
         if not key:            # まだまとめに入っていなかった削除は、台帳に印を残すだけ
             ledger = draft
-        elif commit(draft, key):
+        elif commit(draft, key, removing=True):
             result["removed"] += len(rows)
         else:
             failed.add(key)
@@ -722,16 +772,20 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
     chosen = pick_topics(groups, priorities(hub, groups, now), limit, ledger["backlog_next"])
     if limit == 1 and groups:
         ledger["backlog_next"] = not ledger["backlog_next"]
-    for key, rows in share_posts(chosen, groups, max_posts).items():
+    allocation = share_posts(chosen, groups, max_posts) if limit > 1 else {}
+    for key in chosen:
         if key in failed:
             continue
         draft = json.loads(json.dumps(ledger))
+        rows = allocation[key] if limit > 1 else share_posts([key], groups, max_posts)[key]
         apply(draft, key, rows)
         if commit(draft, key):
             topic = ledger["topics"][key]
             # 結果は Dagu のログに出るので、非共有のまとめの名前（非共有の語を含む）は出さない。
             result["topics"].append(topic["file"] if topic["visibility"] == "public" else "（非共有）")
             result["posts"] += len(rows)
+            if limit == 1:
+                break
     result["remaining"] = sum(len(rows) for rows in groups.values()) - result["posts"]
     save_ledger(hub, ledger)
     return result
