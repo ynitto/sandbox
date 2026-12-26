@@ -190,6 +190,7 @@ def load_corpus(memory_dir: str) -> dict:
 
 def save_corpus(memory_dir: str, corpus: dict) -> None:
     """コーパスをファイルに書き込む"""
+    memory_utils.ensure_writable("TF-IDF の索引")
     os.makedirs(os.path.dirname(get_corpus_path(memory_dir)) or ".", exist_ok=True)
     path = get_corpus_path(memory_dir)
     corpus["built_at"] = datetime.datetime.now().isoformat(timespec="seconds")
