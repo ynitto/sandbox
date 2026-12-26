@@ -4,13 +4,20 @@
 自分では遷移を作らない。Luna には「いまのステートでやること・答えの形・報告コマンド」だけを渡す。
 
 決まり（2026-12-26 にくもじろう・もふおと合意）:
-- 名前を指名して定義が見つからなければ、通常の依頼に戻さず確認待ちにする（工程を飛ばさない）。
-- 開始時にマシンの名前・定義のパス・定義一式のハッシュ・実行 ID を固定する。定義が変わったら止める。
+- 名前を指名して定義が見つからない・statemachine-use が無いか古いときは、通常の依頼に戻さず確認待ちにする
+  （工程を飛ばさない）。
+- 開始時にマシンの名前・定義のパス・定義一式のハッシュ・実行 ID を固定し、定義フォルダを受け箱へ写して
+  写しで回す。定義が参照するファイル（action_file など）は定義フォルダの中の実体だけ（外・リンクは拒否）。
+  提示・判定・報告の前ごとに、写しと元の定義が固定したハッシュのままか確かめ、変わっていたら止める。
+- 次のステートへの入場（選択肢の生成・判定だけのステートの判定）が済むまで報告の受領を確定しない。
+  途中で止まったら、同じ報告の送り直しで同じステートの入場からやり直す。
 - 遷移は報告の目印ごとに 1 回だけ（同じ報告の送り直しでは進まない）。
 - 機械で決まる条件（condition_rule）は先に決める。決まらない分岐は、Luna の「結果」と判定 AI の独立した
   答え（Luna の結論を見せない）を比べ、一致で遷移。割れたら根拠を足す手を 1 回だけ出し、なお割れたら
   両者の判断と根拠を残して確認待ち。判定 AI の確度不足・一致する遷移が無い（NONE）も確認待ち。
-- 判定だけのステートは判定 AI だけで決める（判定 AI が無ければ、定義の短い生成用の文で Luna が 1 語答える）。
+- 判定だけのステートは判定 AI だけで決める。判定 AI が無いとき、Luna が定義の短い生成用の文で 1 語答えるのは
+  そのステートに judge_required: false と明示したときだけ。true か未指定なら確認待ち。
+- judge_required: true の作業のステートも、判定 AI が無ければ Luna に渡す前に確認待ち。
 - 必須の入力が依頼文に無ければ推測せず確認待ち。手の上限を超えたら確認待ち。
 
 この版で扱わないもの（従来の 1 通で渡す形のまま）: 検査（check）を宣言したステートがあるマシン。
@@ -39,6 +46,10 @@ RESULT_LINE = re.compile(r"^\s*結果\s*[:：]\s*(\d+)\s*(?:根拠\s*[:：]\s*(.
 
 class MachineError(Exception):
     """マシンを回せない（定義・スキルの呼び出しの失敗）。人に知らせて止める理由になる。"""
+
+
+class DefinitionChanged(MachineError):
+    """固定した定義（写しか元）が変わった。"""
 
 
 # ---------------------------------------------------------------- 定義の場所と固定
@@ -82,6 +93,52 @@ def definition_digest(workflow: Path) -> str:
             digest.update(path.relative_to(folder).as_posix().encode() + b"\0")
             digest.update(path.read_bytes() + b"\0")
     return digest.hexdigest()
+
+
+def _check_references(root: Path, references: list) -> None:
+    """定義が読み込むファイルが、定義フォルダの中のリンクでない実体か。違えば MachineError。"""
+    real_root = root.resolve(strict=True)
+    for ref in references:
+        if not isinstance(ref, str) or not ref.strip():
+            raise MachineError("マシンの定義に空の参照ファイルがあります")
+        parts = re.split(r"[\\/]", ref)
+        if Path(ref).is_absolute() or re.match(r"^[A-Za-z]:", ref.strip()) or ".." in parts or ref.strip().startswith(("/", "\\")):
+            raise MachineError(f"マシンの定義が定義フォルダの外のファイルを参照しています: {ref}")
+        path = root / ref
+        chain = [path, *[parent for parent in path.parents if parent != root and parent.is_relative_to(root)]]
+        if any(_link(part) for part in chain):
+            raise MachineError(f"マシンの定義が参照するファイルにリンクがあります: {ref}")
+        if not path.is_file() or not path.resolve(strict=True).is_relative_to(real_root):
+            raise MachineError(f"マシンの定義が参照するファイルが定義フォルダの中にありません: {ref}")
+
+
+def snapshot_dir(box: Path, job_id: str) -> Path:
+    import runner
+
+    return box / runner.STEPS_DIR / f"{job_id}.machine"
+
+
+def _snapshot(box: Path, job_id: str, workflow: Path, digest: str) -> Path:
+    """定義フォルダを受け箱へ写す（以後の呼び出しは写しを読む）。写しのハッシュが合わなければ MachineError。"""
+    target = snapshot_dir(box, job_id)
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(workflow.parent, target, symlinks=True)
+    copied = target / workflow.name
+    if definition_digest(copied) != digest:
+        raise DefinitionChanged("写している間にステートマシンの定義が変わりました")
+    return copied.absolute()
+
+
+def _verify(data: dict) -> None:
+    """写しと元の定義が固定したハッシュのままか。違えば DefinitionChanged。"""
+    cfg = data["config"]["machine"]
+    try:
+        same = all(definition_digest(Path(cfg[key])) == cfg["digest"] for key in ("workflow", "source"))
+    except (OSError, MachineError, KeyError):
+        same = False
+    if not same:
+        raise DefinitionChanged("作業中にステートマシンの定義が変わりました")
 
 
 # ---------------------------------------------------------------- next_state.py と判定 AI
@@ -153,9 +210,10 @@ def run_judge(questions: dict, text: str) -> "str | None":
 
 # ---------------------------------------------------------------- 始める
 def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
-    """1 ステートずつの記録を作る。None なら従来の 1 通で渡す（スキルが無い・古い・検査のあるマシン）。
+    """1 ステートずつの記録を作る。None なら従来の 1 通で渡す（検査のあるマシン）。
 
-    名前を指名して定義が見つからない・定義が壊れているときは、止まった記録を作る（工程を飛ばさない）。
+    名前を指名して定義が見つからない・壊れている・statemachine-use が無いか古いときは、止まった記録を作る
+    （工程を飛ばさない）。
     """
     import runner
 
@@ -166,39 +224,62 @@ def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
             "times": {"2": runner._now_iso()}, "ticket": None, "accepted": [], "reply": False,
             "machine": {"name": name, "phase": "state", "state": None, "n": 0, "inputs": {}, "history": [],
                         "last_output": "", "choices": [], "luna": None, "judge": None, "evidence": False}}
+    old = f"statemachine-use が入っていないか古いため、指名されたステートマシン {name} を 1 ステートずつ回せません"
     if _script(box) is None:
-        return None   # statemachine-use が無い。従来の 1 通で渡す（セッションと作法フックが確かめる）
+        return _stopped(box, data, "machine-skill", old)
     workflow = find_workflow(box, to, name)
     if workflow is None:
         return _stopped(box, data, "machine-missing", f"指名されたステートマシン {name} の定義が見つかりません")
     try:
+        digest = definition_digest(workflow)
         shape = call_json(box, workflow, "--states")
     except MachineError as error:
         if "--states" in str(error) or "unrecognized" in str(error):
-            return None   # 古い statemachine-use。従来の形で渡す
+            return _stopped(box, data, "machine-skill", old)
         return _stopped(box, data, "machine-invalid", str(error))
+    except OSError as error:
+        return _stopped(box, data, "machine-invalid", f"マシンの定義を読めません（{error}）")
+    if not isinstance(shape.get("references"), list):
+        return _stopped(box, data, "machine-skill", old)
     if any(state.get("check") for state in shape.get("states", [])):
         return None
     try:
-        digest = definition_digest(workflow)
+        _check_references(workflow.parent, shape["references"])
+        copied = _snapshot(box, job_id, workflow, digest)
+        if definition_digest(workflow) != digest:
+            raise DefinitionChanged("写している間にステートマシンの定義が変わりました")
     except (OSError, MachineError) as error:
-        return _stopped(box, data, "machine-invalid", str(error))
-    data["config"] = {"machine": {"name": name, "workflow": str(workflow), "digest": digest,
+        return _stopped(box, data, "machine-invalid", str(error) if isinstance(error, MachineError)
+                        else f"マシンの定義を写せません（{error}）")
+    data["config"] = {"machine": {"name": name, "workflow": str(copied), "source": str(workflow), "digest": digest,
                                   "run_id": uuid.uuid4().hex, "judge": judge_available()},
                       "max_steps": min(MAX_STEPS, int(shape.get("max_steps") or MAX_STEPS))}
     machine = data["machine"]
     machine["state"] = shape["initial_state"]
     machine["judge_only"] = {s["id"]: bool(s.get("judge_only")) for s in shape.get("states", [])}
     machine["terminal"] = {s["id"]: bool(s.get("terminal")) for s in shape.get("states", [])}
+    machine["judge_required"] = {s["id"]: s.get("judge_required") for s in shape.get("states", [])}
     inputs = shape.get("inputs") or []
     machine["input_decl"] = [{"key": i.get("key"), "label": i.get("label") or i.get("key"),
                               "required": i.get("required", True) is not False} for i in inputs if i.get("key")]
     if machine["input_decl"]:
         machine["phase"] = "inputs"
+    else:
+        machine["entering"] = True
     runner.save_steps(box, job_id, data)
     if machine["phase"] == "state":
-        _enter(box, data)
+        _enter_safely(box, data)
     return runner.load_steps(box, job_id)
+
+
+def _enter_safely(box: Path, data: dict) -> dict:
+    """報告の外での入場（始めるとき・入場が途中で止まった後の step）。回せなければ止める。"""
+    try:
+        return _enter(box, data)
+    except DefinitionChanged as error:
+        return _stop(box, data, "", "machine-changed", str(error))
+    except MachineError as error:
+        return _stop(box, data, "", "machine-error", str(error))
 
 
 def _stopped(box: Path, data: dict, reason: str, detail: str) -> dict:
@@ -244,6 +325,22 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
                 "直したり送り直したりせず、このセッションはここで終わります。\n")
     if data["at"] > len(runner.STEP_NAMES):
         return f"この依頼は終わりました（{job_id}）。このセッションはここで終わります。\n"
+    try:
+        _verify(data)   # 提示の前に、固定した版のままか確かめる
+    except DefinitionChanged as error:
+        _stopped(box, data, "machine-changed", str(error))
+        return step_text(box, data, base, token_arg, note, python)
+    if machine.get("entering"):
+        record = report_ticket.lookup(box, data.get("ticket") or "")
+        if record and record.get("pending"):
+            command = runner.report_command(base, data["ticket"], token_arg=token_arg)
+            return ("前の報告の処理が途中で止まりました（次のステートへの入場の前）。"
+                    "答えのファイルを変えずに、次を実行します。\n" f"  {command}\n")
+        _enter_safely(box, data)   # 始めるときの入場が途中で止まっていた
+        data = runner.load_steps(box, job_id) or data
+        if data["machine"].get("entering"):
+            return f"この依頼（{job_id}）を進められません。このセッションはここで終わります。\n"
+        return step_text(box, data, base, token_arg, note, python)
     ticket = runner.step_ticket(box, data)
     answer = report_ticket.answer_file(box, job_id, ticket).resolve()
     command = runner.report_command(base, ticket, token_arg=token_arg)
@@ -361,11 +458,14 @@ def apply_report(box: Path, job_id: str, token: str, ticket: str):
         if "give_up" in parsed:
             return _stop(box, data, ticket, "machine-format", parsed["give_up"])
         try:
-            if definition_digest(_workflow(data)) != data["config"]["machine"]["digest"]:
-                return _stop(box, data, ticket, "machine-changed", "作業中にステートマシンの定義が変わりました")
+            _verify(data)
+            if machine.get("entering"):   # 前の送信で次のステートへの入場の前に止まった。入場からやり直す
+                return _enter(box, data, ticket, found, token)
             if machine["phase"] == "inputs":
                 return _take_inputs(box, data, ticket, parsed["inputs"], found, token)
             return _advance(box, data, ticket, parsed, found, token)
+        except DefinitionChanged as error:
+            return _stop(box, data, ticket, "machine-changed", str(error))
         except MachineError as error:
             return _stop(box, data, ticket, "machine-error", str(error))
         except (ValueError, runner.FinishLockError) as error:   # 完了の記録の前に止まった（状態は変えていない）
@@ -384,6 +484,7 @@ def _stop(box: Path, data: dict, ticket: str, reason: str, detail: str) -> dict:
     import runner
 
     _accept(data, ticket)
+    data["machine"].pop("entering", None)
     data["machine"]["stopped"] = {"reason": reason, "detail": detail}
     runner.save_steps(box, data["job_id"], data)
     runner.flag_job(box, data["job_id"], reason, detail)
@@ -410,7 +511,7 @@ def _take_inputs(box: Path, data: dict, ticket: str, values: dict, found, token:
         return _stop(box, data, ticket, "machine-inputs", f"必須の入力（{missing}）が依頼文にありません（推測で埋めません）")
     machine["inputs"] = {k: v for k, v in (resolved.get("values") or {}).items() if isinstance(v, (str, int, float))}
     machine["phase"] = "state"
-    _accept(data, ticket)
+    machine["entering"] = True   # 入場が済むまで受領を確定しない
     runner.save_steps(box, data["job_id"], data)
     return _enter(box, data, ticket, found, token)
 
@@ -419,6 +520,7 @@ def _transition(box: Path, data: dict, parsed: dict) -> "tuple[str | None, str]"
     """（次のステート, 止める理由）。次のステートが None なら止める。"""
     machine = data["machine"]
     workflow, state = _workflow(data), machine["state"]
+    _verify(data)   # 判定の前に、固定した版のままか確かめる
     first = parsed["output"].splitlines()[0].strip() if parsed["output"] else ""
     ctx = {**_context(box, data), "last_output": first}
     auto = call_json(box, workflow, "--state", state, "--auto-eval", context=ctx)
@@ -487,9 +589,9 @@ def _advance(box: Path, data: dict, ticket: str, parsed: dict, found, token: str
                                "luna": (machine.get("luna") or {}).get("text"), "judge": (machine.get("judge") or {}).get("text")})
     machine.update(state=next_state, last_output=first, phase="state", evidence=False, luna=None, judge=None)
     machine["n"] += 1
-    _accept(data, ticket)
     if machine["n"] >= data["config"]["max_steps"]:
         return _stop(box, data, ticket, "machine-steps", f"手の上限（{data['config']['max_steps']}）に達しました")
+    machine["entering"] = True   # 入場（選択肢の生成・判定だけのステート）が済むまで受領を確定しない
     runner.save_steps(box, data["job_id"], data)
     return _enter(box, data, ticket, found, token)
 
@@ -499,13 +601,26 @@ def _enter(box: Path, data: dict, ticket: str = "", found=None, token: str = "")
     import runner
 
     machine = data["machine"]
+    judge = data["config"]["machine"].get("judge")
     for _ in range(data["config"].get("max_steps", MAX_STEPS)):
         state = machine["state"]
+        _verify(data)   # 提示・判定の前に、固定した版のままか確かめる
         action = call_json(box, _workflow(data), "--state", state, "--state-action", context=_context(box, data))
         if action.get("terminal") and not action.get("action"):
             machine["history"].append({"state": state})
+            machine.pop("entering", None)
+            _accept(data, ticket)
             return _finish(box, data, machine.get("last_full", ""), found, token)
-        if action.get("judge_only") and data["config"]["machine"].get("judge"):
+        required = action.get("judge_required")
+        if not judge and action.get("judge_only") and required is not False:
+            detail = (f"ステート {state} は判定 AI が必須ですが、判定 AI が設定されていません" if required
+                      else f"判定だけのステート {state} に judge_required の指定がありません。判定 AI 無しで"
+                           "答えてよいなら false、判定 AI が必須なら true を定義に書きます")
+            return _stop(box, data, ticket, "machine-judge", detail)
+        if not judge and required is True:
+            return _stop(box, data, ticket, "machine-judge",
+                         f"ステート {state} は判定 AI が必須ですが、判定 AI が設定されていません")
+        if action.get("judge_only") and judge:
             spec = call_json(box, _workflow(data), "--state", state, "--state-judge")
             judged = _judge_state(spec, _context(box, data))
             if judged is None:
@@ -520,6 +635,8 @@ def _enter(box: Path, data: dict, ticket: str = "", found=None, token: str = "")
                 return _stop(box, data, ticket, "machine-steps", f"手の上限（{data['config']['max_steps']}）に達しました")
             continue
         machine["choices"] = [] if action.get("terminal") else _choices(box, data)
+        machine.pop("entering", None)
+        _accept(data, ticket)   # 入場が済んでから受領を確定する（この保存と一緒に）
         data["at"] = 2
         runner.save_steps(box, data["job_id"], data)
         return {"status": "worked", "message": f"ステート {state} に進みました。"}

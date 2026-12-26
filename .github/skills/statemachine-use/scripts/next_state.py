@@ -192,7 +192,9 @@ def main() -> None:
             "initial_state": wf.initial_state,
             "inputs": wf.inputs,
             "max_steps": wf.config.max_steps,
+            "references": wf.references,
             "states": [{"id": sid, "terminal": st.terminal, "judge_only": bool(st.judge),
+                        "judge_required": st.judge_required,
                         "check": bool(st.check), "has_action": bool(st.action)}
                        for sid, st in wf.states.items()],
         }, ensure_ascii=False, indent=2))
@@ -274,6 +276,7 @@ def main() -> None:
             "output_validator": state.output_validator,
             "output_key": state.output_key,
             "judge_only": bool(state.judge),
+            "judge_required": state.judge_required,
             "check": bool(state.check),
             "max_steps": wf.config.max_steps,
         }, ensure_ascii=False, indent=2))

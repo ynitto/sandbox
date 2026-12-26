@@ -266,3 +266,40 @@ def test_states_lists_the_shape_of_the_definition(tmp_path):
     assert {s["id"]: s["terminal"] for s in data["states"]} == {
         "classify": False, "bug": True, "feature": True, "ask": True}
     assert all(s["check"] is False for s in data["states"])
+
+
+# ── judge_required と参照ファイル: 外部ハーネスが版を固定し、判定 AI 抜きで進めない口 ──────
+
+def test_states_lists_references_and_judge_required(tmp_path):
+    (tmp_path / "actions").mkdir()
+    (tmp_path / "actions" / "work.md").write_text("作業する", encoding="utf-8")
+    (tmp_path / "cond.md").write_text("終わった", encoding="utf-8")
+    path = tmp_path / "workflow.yaml"
+    path.write_text(
+        "name: refs\ninitial_state: work\nstates:\n"
+        "  work:\n    judge_required: true\n"
+        "  kind:\n    judge:\n      question: どれか\n      choices: {A: a, B: b}\n    judge_required: false\n"
+        "  done:\n    terminal: true\n"
+        "transitions:\n  - from: work\n    to: kind\n    condition_file: cond.md\n"
+        "  - from: kind\n    to: done\n    condition_rule: \"startswith:last_output:A\"\n"
+        "  - from: kind\n    to: done\n    condition_rule: \"startswith:last_output:B\"\n",
+        encoding="utf-8")
+    data = json.loads(run(str(path), "--states"))
+    assert data["references"] == ["actions/work.md", "cond.md"]
+    assert {s["id"]: s["judge_required"] for s in data["states"]} == {"work": True, "kind": False, "done": None}
+    action = json.loads(run(str(path), "--state", "work", "--state-action"))
+    assert action["judge_required"] is True and action["action"] == "作業する"
+
+
+def test_judge_required_must_be_a_real_boolean(tmp_path):
+    from scripts.engine import load_workflow, validate_workflow
+
+    path = tmp_path / "workflow.yaml"
+    path.write_text(
+        "name: strict\ninitial_state: work\nstates:\n"
+        "  work:\n    action: 作業する\n    judge_required: \"yes\"\n"
+        "  done:\n    terminal: true\n"
+        "transitions:\n  - from: work\n    to: done\n    condition: \"\"\n",
+        encoding="utf-8")
+    errors = validate_workflow(load_workflow(path))
+    assert any("judge_required は true か false" in e for e in errors)

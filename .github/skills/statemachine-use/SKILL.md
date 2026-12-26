@@ -332,6 +332,12 @@ command -v agent-herd >/dev/null 2>&1 && agent-herd config --check judge >/dev/n
 > （開始ステート・入力の宣言・各ステートの性質）と `--state {id} --state-action --context '…'`
 > （そのステートで渡すアクション文と出力の形）で定義を読む。遷移は今までどおり `--auto-eval`・`--eval`・
 > `--judge-answers` で決める。
+> `--states` の `references` は定義が読み込むファイルの一覧（定義フォルダからの相対）。ハーネスはこれが定義フォルダの
+> 中の実体だけかを確かめて版を固定する。
+
+> ステートに `judge_required: true` を書くと、そのステートは判定 AI の独立した判定なしで進めない（判定 AI が無い・
+> 決めないときは生成へ落とさず上位の段へ回す）。値は `true` か `false` だけ。新しく書く判定だけのステートは
+> `judge_required: true` を推奨（判定 AI 無しで 1 語の生成に任せてよいときだけ `false`）。
 
 ### Step 1〜N: ステートループ（terminal まで繰り返す）
 

@@ -45,6 +45,14 @@ class StateConfig:
     # 判定 AI が無ければ `action` に入れた短い生成用プロンプト（1 語で答えよ）で回す。
     judge: "dict | None" = None          # judge_bridge.normalize_judge_state の形
     judge_error: str = ""
+    # このステートを判定 AI の独立した判定なしで進めないか（`judge_required: true|false`、型は厳密）。
+    # None は未指定。true で判定 AI が無ければ、生成や Luna の自己判断へ落とさず人に回す。
+    judge_required: "bool | None" = None
+    judge_required_error: str = ""
+
+
+class JudgeUndecided(Exception):
+    """判定 AI が必須のステートで、判定 AI が決めなかった（生成へ落とさず上位の段へ回す）。"""
 
 
 @dataclass
@@ -82,6 +90,9 @@ class WorkflowDefinition:
     # validate_workflow がほかのエラーと一緒に報告する。
     inputs: list[dict] = field(default_factory=list)
     inputs_errors: list[str] = field(default_factory=list)
+    # 定義が読み込んだ外部ファイル（action_file・condition_file・file:・自動探索）。定義フォルダから
+    # の相対で、書いたままの形。外部ハーネスが「定義フォルダの中の実体だけか」を確かめて版を固定する。
+    references: list[str] = field(default_factory=list)
 
 
 # ─────────────────────────────────────────────
@@ -392,6 +403,8 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
     with open(path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
 
+    references: list[str] = []
+
     # ステート
     states: dict[str, StateConfig] = {}
     for state_id, sdef in data.get("states", {}).items():
@@ -399,13 +412,22 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
         action = sdef.get("action", "")
         action_file = sdef.get("action_file", "")
         if action_file:
+            references.append(str(action_file))
             action = (base_dir / action_file).read_text(encoding="utf-8")
         elif action.startswith("file:"):
+            references.append(action[5:].strip())
             action = _load_text_from_file(action, base_dir)
         elif not action:
             auto = base_dir / "actions" / f"{state_id}.md"
             if auto.exists():
+                references.append(f"actions/{state_id}.md")
                 action = auto.read_text(encoding="utf-8")
+
+        judge_required = sdef.get("judge_required")
+        judge_required_error = ""
+        if judge_required is not None and not isinstance(judge_required, bool):
+            judge_required_error = f"ステート '{state_id}' の judge_required は true か false で書きます"
+            judge_required = None
 
         # 決定的検査。宣言が壊れていても load では落とさず、validate_workflow が
         # 全部の理由をまとめて報告する（他のエラーと同じ扱いにする）。
@@ -456,6 +478,8 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
             check_error=check_error,
             judge=judge_spec,
             judge_error=judge_error,
+            judge_required=judge_required,
+            judge_required_error=judge_required_error,
         )
 
     # トランジション（priority 順にソート）
@@ -466,13 +490,16 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
         condition = t.get("condition", "")
         condition_file = t.get("condition_file", "")
         if condition_file:
+            references.append(str(condition_file))
             condition = (base_dir / condition_file).read_text(encoding="utf-8")
         elif condition.startswith("file:"):
+            references.append(condition[5:].strip())
             condition = _load_text_from_file(condition, base_dir)
         elif not condition:
             from_id = t["from"].replace("*", "wildcard")
             auto = base_dir / "conditions" / f"{from_id}_to_{t['to']}.md"
             if auto.exists():
+                references.append(f"conditions/{from_id}_to_{t['to']}.md")
                 condition = auto.read_text(encoding="utf-8")
         outcome = str(t.get("outcome", "") or "").strip()
         if not condition and outcome:
@@ -512,6 +539,7 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
         config=config,
         inputs=inputs,
         inputs_errors=inputs_errors,
+        references=references,
     )
 
 
@@ -541,6 +569,8 @@ def validate_workflow(wf: WorkflowDefinition) -> list[str]:
             errors.append(state.check_error)
         if state.judge_error:
             errors.append(state.judge_error)
+        if state.judge_required_error:
+            errors.append(state.judge_required_error)
         if state.judge and state.terminal:
             errors.append(f"終端ステート '{state_id}' は judge を持てません")
         if state.judge and state.check:
@@ -771,9 +801,24 @@ class StateMachineEngine:
             self._log(verbose, f"\n{'─'*50}")
             self._log(verbose, f"[ステップ {step_idx+1}] ステートに入りました: {current_state_id} ({state.description})")
 
+            # 判定 AI が必須のステート。判定 AI が無いまま生成や YES/NO の自己判断で進めない。
+            if state.judge_required and not self.judge:
+                self._log(verbose, "  ✗ 判定 AI が必須のステートですが、判定 AI がありません（上位の段へ回す）")
+                return ExecutionResult(
+                    success=False, final_state=current_state_id, output="", context=ctx, steps=steps,
+                    error=f"ステート '{current_state_id}' は判定 AI が必須ですが、判定 AI がありません",
+                    escalate=True,
+                )
+
             # ステートアクションを実行し、宣言があれば決定的検査を通す。
             # 検査が落ちたら同じステートをやり直す（自己申告ではなく測った事実で決める）。
-            output, gate = await self._execute_gated(state, ctx, verbose)
+            try:
+                output, gate = await self._execute_gated(state, ctx, verbose)
+            except JudgeUndecided as undecided:
+                return ExecutionResult(
+                    success=False, final_state=current_state_id, output="", context=ctx, steps=steps,
+                    error=str(undecided), escalate=True,
+                )
             ctx["last_output"] = output
             ctx["history"][current_state_id] = output
             ctx["step_count"] = step_idx + 1
@@ -945,6 +990,8 @@ class StateMachineEngine:
         answers = self.judge.evaluate(text, judge_bridge.judge_state_question(state.judge))
         output = judge_bridge.judge_state_output(state.judge, answers)
         if output is None:
+            if state.judge_required:
+                raise JudgeUndecided(f"判定 AI がステート '{state.id}' を決めませんでした（判定 AI が必須）")
             self._log(verbose, "  判定 AI が決めなかったため、生成で答えます")
             return None
         self._log(verbose, f"  判定 AI（judge）の答え: {output}")

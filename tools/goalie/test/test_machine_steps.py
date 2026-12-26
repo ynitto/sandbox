@@ -73,6 +73,59 @@ transitions:
     priority: 2
 """
 
+STAGED = """
+name: staged
+initial_state: prep
+states:
+  prep:
+    action: 材料を集める
+  review:
+    action: 変更を見直し、結論を書く
+  approve:
+    terminal: true
+  revise:
+    terminal: true
+    action: 直す点をまとめる
+transitions:
+  - from: prep
+    to: review
+    condition: ""
+  - from: review
+    to: approve
+    outcome: 指摘なしで承認できる
+    priority: 1
+  - from: review
+    to: revise
+    outcome: 直すべき指摘がある
+    priority: 2
+"""
+
+JUDGED = """
+name: triage
+initial_state: kind
+states:
+  kind:
+    judge:
+      question: どの種類か
+      choices: {BUG: 不具合, FEATURE: 要望}
+    # required
+  fix:
+    terminal: true
+    action: 直す
+  plan:
+    terminal: true
+    action: 計画する
+transitions:
+  - from: kind
+    to: fix
+    condition_rule: "startswith:last_output:BUG"
+    priority: 1
+  - from: kind
+    to: plan
+    condition_rule: "startswith:last_output:FEATURE"
+    priority: 2
+"""
+
 INPUTS = """
 name: monthly
 initial_state: run
@@ -309,12 +362,142 @@ class MachineStepsTest(unittest.TestCase):
         ticket = self.answer(other, "month: 2026-12\n")
         self.assertIn("2026-12 の集計をする", self.report(ticket))
 
-    def test_definition_changed_during_the_work_stops(self):
+    def test_definition_changed_before_the_step_is_shown_is_not_handed(self):
         path = self.machine("linear", LINEAR)
         job_id, _ = self.hand("linear")
-        path.write_text(LINEAR.replace("下書きを見直す", "全部やり直す"), encoding="utf-8")
+        path.write_text(LINEAR.replace("{{input}} の下書きを作る", "全部消す"), encoding="utf-8")
+        text = self.current(job_id)
+        self.assertIn("定義が変わりました", text)
+        self.assertNotIn("全部消す", text)   # 変わった文は渡さない
+        self.assertTrue((self.box / job.ATTENTION_DIR / f"{job_id}.json").exists())
+
+    def test_definition_changed_after_the_step_is_shown_stops_the_report(self):
+        path = self.machine("linear", LINEAR.replace('    action: "{{input}} の下書きを作る"\n',
+                                                     "    action_file: actions/draft.md\n"))
+        (path.parent / "actions").mkdir()
+        (path.parent / "actions" / "draft.md").write_text("下書きを作る", encoding="utf-8")
+        job_id, _ = self.hand("linear")
+        self.assertIn("下書きを作る", self.current(job_id))
+        (path.parent / "actions" / "draft.md").write_text("全部消す", encoding="utf-8")   # 参照ファイルも版に入る
         ticket = self.answer(job_id, "OK\nできた\n")
         self.assertIn("定義が変わりました", self.report(ticket))
+        self.assertEqual(self.state(job_id)["machine"]["state"], "draft")
+
+    def test_the_machine_runs_from_the_pinned_copy(self):
+        path = self.machine("linear", LINEAR)
+        job_id, _ = self.hand("linear")
+        config = self.state(job_id)["config"]["machine"]
+        self.assertEqual(Path(config["source"]), path)
+        self.assertTrue(Path(config["workflow"]).is_relative_to(self.box))
+        Path(config["workflow"]).write_text(LINEAR.replace("下書きを見直す", "全部消す"), encoding="utf-8")
+        self.assertIn("定義が変わりました", self.current(job_id))   # 写しが変わっても止まる
+
+    def test_references_outside_the_definition_folder_are_refused(self):
+        root = self.dest / ".statemachine"
+        root.mkdir()
+        (root / "outside.md").write_text("外の文", encoding="utf-8")
+        cases = {"up": "../outside.md", "absolute": str((root / "outside.md").resolve()),
+                 "prefix": "file:../outside.md"}
+        for name, ref in cases.items():
+            with self.subTest(name=name):
+                self.other_target(f"ref-{name}")
+                key = "action" if ref.startswith("file:") else "action_file"
+                self.machine("outref", LINEAR.replace('    action: "{{input}} の下書きを作る"\n',
+                                                      f'    {key}: "{ref}"\n'))
+                (self.dest / ".statemachine" / "outside.md").write_text("外の文", encoding="utf-8")
+                job_id, _ = self.hand("outref")
+                text = self.current(job_id)
+                self.assertIn("人の確認が必要です", text)
+                self.assertIn("外のファイル", text)
+                self.assertNotIn("外の文", text)
+
+    def test_linked_reference_files_are_refused(self):
+        path = self.machine("linked", LINEAR.replace('    action: "{{input}} の下書きを作る"\n',
+                                                     "    action_file: draft.md\n"))
+        (self.dest / "real.md").write_text("外の文", encoding="utf-8")
+        try:
+            (path.parent / "draft.md").symlink_to(self.dest / "real.md")
+        except (OSError, NotImplementedError):
+            self.skipTest("リンクを作れない")
+        job_id, _ = self.hand("linked")
+        text = self.current(job_id)
+        self.assertIn("リンク", text)
+        self.assertNotIn("外の文", text)
+
+    def test_entry_interrupted_resumes_from_the_same_state(self):
+        real_save = job.save_steps
+
+        def after_choices(box, job_id, data):
+            machine = data.get("machine") or {}
+            if machine.get("choices") and not machine.get("entering"):
+                raise OSError("disk")
+            return real_save(box, job_id, data)
+
+        points = {"saved": patch.object(machine_steps, "_enter", side_effect=OSError("disk")),
+                  "before-choices": patch.object(machine_steps, "_choices", side_effect=OSError("disk")),
+                  "after-choices": patch.object(job, "save_steps", after_choices)}
+        for name, injector in points.items():
+            with self.subTest(point=name):
+                self.other_target(f"enter-{name}")
+                self.machine("staged", STAGED)
+                job_id, _ = self.hand("staged")
+                ticket = self.answer(job_id, "集めた\n")
+                with injector:
+                    self.report(ticket, job.EXIT_FAILED)
+                data = self.state(job_id)
+                self.assertTrue(data["machine"].get("entering"))
+                self.assertNotIn(ticket, data["accepted"])   # 入場が済むまで受領を確定しない
+                self.assertIn("途中で止まりました", self.current(job_id))
+                out = self.report(ticket)                    # 同じ内容の送り直しで同じステートの入場から
+                self.assertIn("1. 指摘なしで承認できる", out)
+                data = self.state(job_id)
+                self.assertEqual(data["machine"]["state"], "review")
+                self.assertEqual(len(data["machine"]["choices"]), 2)
+                self.assertIn(ticket, data["accepted"])
+                self.assertEqual([h["state"] for h in data["machine"]["history"]], ["prep"])
+
+    def test_judge_only_state_needs_an_explicit_choice_without_a_judge(self):
+        cases = {"unset": ("", "judge_required の指定がありません"),
+                 "required": ("    judge_required: true\n", "判定 AI が必須"),
+                 "wrong-type": ('    judge_required: "yes"\n', "true か false")}
+        for name, (line, expected) in cases.items():
+            with self.subTest(name=name):
+                self.other_target(f"judge-{name}")
+                self.machine("triage", JUDGED.replace("    # required\n", line))
+                job_id, _ = self.hand("triage")
+                text = self.current(job_id)
+                self.assertIn("人の確認が必要です", text)
+                self.assertIn(expected, text)
+
+        self.other_target("judge-false")
+        self.machine("triage", JUDGED.replace("    # required\n", "    judge_required: false\n"))
+        job_id, _ = self.hand("triage")
+        self.assertIn("BUG", self.current(job_id))   # 明示したときだけ Luna が 1 語で答える
+        self.assertIn("直す", self.report(self.answer(job_id, "BUG\n")))
+
+    def test_working_state_that_requires_a_judge_is_not_handed_without_one(self):
+        self.machine("linear", LINEAR.replace("    output_validator: \"startswith:OK,FAILED\"\n",
+                                              "    output_validator: \"startswith:OK,FAILED\"\n"
+                                              "    judge_required: true\n", 1))
+        job_id, _ = self.hand("linear")
+        text = self.current(job_id)
+        self.assertIn("判定 AI が必須", text)
+        self.assertNotIn("下書きを作る", text)
+
+    def test_targets_with_steps_false_keep_the_one_message_form(self):
+        data = json.loads((self.box / job.TARGETS).read_text(encoding="utf-8"))
+        data["targets"]["app"]["steps"] = False
+        (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
+        self.machine("linear", LINEAR)
+        job_id, text = self.hand("linear")
+        self.assertFalse((self.box / "steps" / f"{job_id}.json").exists())
+        self.assertNotIn("1 ステートずつ進めます", text)
+
+    def test_missing_skill_stops_instead_of_the_one_message_form(self):
+        shutil.rmtree(self.home / "skills" / "statemachine-use")
+        self.machine("linear", LINEAR)
+        job_id, text = self.hand("linear")
+        self.assertIn("statemachine-use が入っていないか古い", self.current(job_id))
         self.assertTrue((self.box / job.ATTENTION_DIR / f"{job_id}.json").exists())
 
     def test_machines_with_checks_keep_the_one_message_form(self):

@@ -1724,6 +1724,8 @@ def start_steps(box: Path, job_id: str, to: str, *, default_ok: bool = True, rep
     meta = job_meta(box, "running", job_id) or job_meta(box, "dispatched", job_id)
     if (meta.get("machine") and not hub and not reply and not meta.get("tool_directives")
             and meta.get("capability") != "propose" and not ("scope" in meta and not isinstance(meta["scope"], dict))):
+        if steps_config(box, to) is None:
+            return None   # "steps": false・登録の無い宛先は、マシンの依頼も従来の 1 通で渡す
         import machine_steps   # マシンを正本にして 1 ステートずつ渡す。渡せない形なら従来の 1 通
 
         return machine_steps.start(box, job_id, to, meta)

@@ -134,7 +134,8 @@ class StepTest(unittest.TestCase):
         self.assertNotIn("step --dir", text)
         call("finish", "--dir", str(self.hub), "--id", old, "--status", "failed", "--note", "x")
         self.configure({})
-        for meta in ({"machine": "monthly"}, {"stage": "candidate_generation"}):
+        # マシンを指名した依頼は 1 ステートずつ渡す（test_machine_steps）。
+        for meta in ({"stage": "candidate_generation"},):
             with self.subTest(meta=meta):
                 job_id, text = self.hand(**meta)
                 self.assertNotIn("step --dir", text)

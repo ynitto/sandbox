@@ -611,3 +611,62 @@ class CheckTriageEngineTests(unittest.TestCase):
         weak = FakeJudge({judge_bridge.CHECK_TRIAGE_QUESTION: {"value": False, "confidence": 0.5}})
         result, calls = self._run(wf, judge=weak)
         self.assertEqual(len(calls), 4)
+
+
+class JudgeRequiredRunTest(unittest.TestCase):
+    """judge_required: true のステートは、判定 AI が無い・決めないとき生成へ落とさず上位の段へ回す。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="sm-required-")
+        self.addCleanup(self._tmp.cleanup)
+
+    def _run(self, required: str, judge=None):
+        wf = Path(self._tmp.name, "workflow.yaml")
+        wf.write_text(textwrap.dedent(f"""
+            name: required
+            initial_state: kind
+            states:
+              kind:
+                judge:
+                  question: どの種類か
+                  choices: {{BUG: 不具合, FEATURE: 要望}}
+                judge_required: {required}
+              bug:
+                terminal: true
+              feature:
+                terminal: true
+            transitions:
+              - from: kind
+                to: bug
+                condition_rule: "startswith:last_output:BUG"
+              - from: kind
+                to: feature
+                condition_rule: "startswith:last_output:FEATURE"
+        """), encoding="utf-8")
+        calls = []
+
+        async def llm_fn(prompt):
+            calls.append(prompt)
+            return "BUG"
+
+        engine = StateMachineEngine(llm_fn=llm_fn, judge=judge)
+        return asyncio.run(engine.run(load_workflow(wf))), calls
+
+    def test_required_without_judge_escalates_without_generating(self):
+        result, calls = self._run("true")
+        self.assertFalse(result.success)
+        self.assertTrue(result.escalate)
+        self.assertEqual(calls, [])
+
+    def test_not_required_keeps_the_generation_fallback(self):
+        result, calls = self._run("false")
+        self.assertTrue(result.success)
+        self.assertEqual(result.final_state, "bug")
+        self.assertEqual(len(calls), 1)
+
+    def test_required_and_judge_undecided_escalates(self):
+        undecided = FakeJudge({})
+        result, calls = self._run("true", judge=undecided)
+        self.assertFalse(result.success)
+        self.assertTrue(result.escalate)
+        self.assertEqual(calls, [])
