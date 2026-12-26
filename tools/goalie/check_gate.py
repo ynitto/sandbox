@@ -1,0 +1,317 @@
+"""ステートマシンの検査（check）を goalie が実行してよいかの照合と、実行（Luna 向けの段階 2 の残り）。
+
+2026-12-26 にくもじろう・もふおと合意した形:
+- 実行できるコマンドの上限はハブの policy（受け箱の check-policy.json）。人の承認はハブの承認台帳
+  （受け箱の check-approvals.json。ウィザードの「検査の承認」でだけ書く）。業務係の routine の ready とは別。
+- 実効権限 = 人が承認した範囲 ∩ 最新の policy。承認には、定義と参照ファイルの版、検査の実体（実行ファイル・
+  作業フォルダの中のスクリプト）の版、argv、作業先、timeout、policy の規則のハッシュを固定する。
+- policy の規則のハッシュは実効的な実行条件だけ（規則 ID・argv・振り先・timeout・読み取り専用の明示・
+  規則の順番・goalie の共通の制約の版）。説明文と JSON のキー順は含めない。argv の順番は並べ替えない。
+  ハッシュが承認時と同じ規則だけ承認を保つ。違えば確認待ち（再承認）。
+- deny（policy の禁止）は承認のハッシュとは別に、実行の直前に毎回評価する。
+- 検査は読み取り専用と明示した規則だけ。実行の直前にも実行ファイルとスクリプトの実体とハッシュを照合する。
+  シェルは通さず、環境変数は最小、標準入力は渡さず、出力は上限で切る。
+- 起動できない・時間切れは「検査未実施」。通過にしない。
+
+標準ライブラリだけで動く。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+POLICY_NAME = "check-policy.json"
+APPROVALS_NAME = "check-approvals.json"
+SCHEMA = 1
+# goalie の共通の制約の版。中身を変えたら上げる（規則のハッシュに入るので、既存の承認は確認待ちに戻る）。
+CONSTRAINTS = "v1: no-shell, env=minimal, stdin=none, path-args-inside-workdir, no-links, output<=6000"
+OUTPUT_LIMIT = 6000
+MAX_TIMEOUT_SEC = 1800
+# 名前だけで許すと何でも実行できる汎用の実行器。規則の argv がこれだけなら規則として受けない。
+GENERIC = {"python", "python3", "py", "pythonw", "node", "deno", "bun", "bash", "sh", "zsh", "dash", "fish",
+           "cmd", "powershell", "pwsh", "ruby", "perl", "php", "java", "dotnet", "env", "npx", "uv", "uvx"}
+ENV_KEEP = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "HOME", "USERPROFILE",
+            "LANG", "LC_ALL")
+
+
+class GateError(Exception):
+    """検査を実行してよいと言えない（確認待ちの理由）。"""
+
+
+# ---------------------------------------------------------------- policy
+def _canonical(value) -> str:
+    """辞書のキー順だけをそろえる（配列の順番は意味があるので並べ替えない）。"""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _sha(text: "str | bytes") -> str:
+    return hashlib.sha256(text.encode("utf-8") if isinstance(text, str) else text).hexdigest()
+
+
+def load_policy(box: Path) -> dict:
+    """受け箱の check-policy.json。無ければ規則なし（検査のあるマシンは確認待ちになる）。形が違えば GateError。"""
+    try:
+        data = json.loads((box / POLICY_NAME).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {"schema": SCHEMA, "rules": [], "deny": []}
+    except (OSError, ValueError) as error:
+        raise GateError(f"検査の policy（{POLICY_NAME}）を読めません: {error}") from None
+    if not isinstance(data, dict) or data.get("schema", SCHEMA) != SCHEMA:
+        raise GateError(f"検査の policy（{POLICY_NAME}）の形か schema の版が違います")
+    rules, deny = data.get("rules", []), data.get("deny", [])
+    if not isinstance(rules, list) or not isinstance(deny, list):
+        raise GateError(f"検査の policy（{POLICY_NAME}）の rules と deny は配列にします")
+    if not all(isinstance(d, list) and d and all(isinstance(a, str) and a for a in d) for d in deny):
+        raise GateError(f"検査の policy（{POLICY_NAME}）の deny は argv の先頭の並び（文字列の配列）の配列にします")
+    return data
+
+
+def rule_problem(rule) -> str:
+    """規則として受けない理由（空なら受ける）。"""
+    if not isinstance(rule, dict):
+        return "規則がオブジェクトではありません"
+    if not isinstance(rule.get("id"), str) or not rule["id"].strip():
+        return "規則に id がありません"
+    argv = rule.get("argv")
+    if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a and "\x00" not in a for a in argv)):
+        return f"規則 {rule.get('id')} の argv は空でない文字列の配列にします"
+    if len(argv) == 1 and _exe_name(argv[0]) in GENERIC:
+        return f"規則 {rule['id']} は汎用の実行器 {argv[0]} を名前だけで許しています"
+    if rule.get("read_only") is not True:
+        return f"規則 {rule['id']} に read_only: true（読み取り専用の明示）がありません"
+    timeout = rule.get("timeout_sec")
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not 0 < timeout <= MAX_TIMEOUT_SEC:
+        return f"規則 {rule['id']} の timeout_sec は 1〜{MAX_TIMEOUT_SEC} の整数にします"
+    if not isinstance(rule.get("target"), str) or not rule["target"].strip():
+        return f"規則 {rule['id']} に target（振り先の名前）がありません"
+    return ""
+
+
+def _exe_name(command: str) -> str:
+    name = re.split(r"[\\/]", command)[-1].lower()
+    return re.sub(r"\.(exe|cmd|bat|com)$", "", name)
+
+
+def rule_hash(policy: dict, index: int) -> str:
+    """規則の実効的な実行条件のハッシュ（説明文・キー順は含めない。argv と規則の順番は含める）。"""
+    rule = policy["rules"][index]
+    material = {"schema": policy.get("schema", SCHEMA), "constraints": CONSTRAINTS, "position": index,
+                "id": rule["id"], "argv": list(rule["argv"]), "target": rule["target"],
+                "timeout_sec": rule["timeout_sec"], "read_only": True}
+    return _sha(_canonical(material))
+
+
+def policy_version(policy: dict) -> str:
+    """policy 全体の版（実行の記録に残す。説明文は含めない）。"""
+    def strip(value):
+        if isinstance(value, dict):
+            return {k: strip(v) for k, v in value.items() if k != "description"}
+        if isinstance(value, list):
+            return [strip(v) for v in value]
+        return value
+    return _sha(_canonical(strip(policy)))[:16]
+
+
+def match_rule(policy: dict, argv: list, target: str) -> "tuple[int, dict] | None":
+    """検査の argv と振り先に当たる最初の規則（受けない規則は飛ばす）。"""
+    for index, rule in enumerate(policy.get("rules") or []):
+        if rule_problem(rule):
+            continue
+        if list(rule["argv"]) == list(argv) and rule["target"] == target:
+            return index, rule
+    return None
+
+
+def denied(policy: dict, argv: list) -> "list | None":
+    """deny の中で argv の先頭に当たるもの（実行ファイルは名前で比べる）。"""
+    names = [_exe_name(argv[0]), *argv[1:]]
+    for prefix in policy.get("deny") or []:
+        want = [_exe_name(prefix[0]), *prefix[1:]]
+        if names[:len(want)] == want:
+            return prefix
+    return None
+
+
+# ---------------------------------------------------------------- 実体
+def _plain(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return not stat.S_ISLNK(info.st_mode) and not (
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _looks_like_path(arg: str) -> bool:
+    return not arg.startswith("-") and ("/" in arg or "\\" in arg or arg.startswith(".") or
+                                        bool(re.search(r"\.[A-Za-z0-9]{1,5}$", arg)))
+
+
+def resolve_exe(command: str) -> Path:
+    """実行ファイルの実体（PATH で探し、リンクは辿った先）。相対パス・見つからなければ GateError。"""
+    if "/" in command or "\\" in command:
+        raise GateError(f"検査の実行ファイルはパスでなく名前で書きます: {command}")
+    found = shutil.which(command)
+    if not found:
+        raise GateError(f"検査の実行ファイル {command} が見つかりません")
+    real = Path(found).resolve()
+    if not real.is_file():
+        raise GateError(f"検査の実行ファイル {command} の実体がありません")
+    return real
+
+
+def path_args(argv: list, workdir: Path) -> "list[str]":
+    """argv のうちパスに見える引数（作業フォルダの中の、リンクを通らない相対パスだけ受ける）。"""
+    out = []
+    for arg in argv[1:]:
+        if not _looks_like_path(arg):
+            continue
+        parts = [p for p in re.split(r"[\\/]", arg) if p not in ("", ".")]
+        if os.path.isabs(arg) or re.match(r"^[A-Za-z]:", arg) or arg.startswith(("/", "\\")) or ".." in parts:
+            raise GateError(f"検査の引数 {arg} が作業フォルダの外を指しています")
+        current = workdir
+        for part in parts:
+            current = current / part
+            if current.exists() or current.is_symlink():
+                if not _plain(current):
+                    raise GateError(f"検査の引数 {arg} がリンクを通っています")
+        out.append(arg)
+    return out
+
+
+def file_digests(argv: list, workdir: Path) -> dict:
+    """作業フォルダの中のファイルを指す引数（スクリプトなど）の実体のハッシュ。"""
+    digests = {}
+    for arg in path_args(argv, workdir):
+        path = workdir / arg
+        if path.is_file():
+            digests[arg] = _sha(path.read_bytes())
+    return digests
+
+
+def fingerprint(spec: dict, workdir: Path) -> dict:
+    """承認に固定する検査の実体（argv・実行ファイルの実体とハッシュ・スクリプトのハッシュ・作業先・timeout）。"""
+    argv = [spec["command"], *[str(a) for a in spec.get("args") or []]]
+    exe = resolve_exe(argv[0])
+    return {"argv": argv, "exe": str(exe), "exe_sha256": _sha(exe.read_bytes()),
+            "files": file_digests(argv, workdir), "workdir": str(workdir),
+            "timeout_sec": int(spec.get("timeout_sec") or 0)}
+
+
+# ---------------------------------------------------------------- 承認台帳
+def load_approvals(box: Path) -> list:
+    try:
+        data = json.loads((box / APPROVALS_NAME).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as error:
+        raise GateError(f"検査の承認台帳（{APPROVALS_NAME}）を読めません: {error}") from None
+    items = data.get("approvals") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise GateError(f"検査の承認台帳（{APPROVALS_NAME}）の形が違います")
+    return [item for item in items if isinstance(item, dict)]
+
+
+def save_approval(box: Path, entry: dict) -> None:
+    """承認を台帳に足す（同じマシンと振り先の古い承認は置き換える）。人の承認（ウィザード）からだけ呼ぶ。"""
+    import runner
+
+    items = [item for item in load_approvals(box)
+             if not (item.get("source") == entry["source"] and item.get("target") == entry["target"])]
+    runner.write_export_json(box / APPROVALS_NAME, {"approvals": [*items, entry]})
+
+
+def propose(box: Path, *, machine: str, source: str, files_digest: str, target: str, workdir: Path,
+            checks: dict) -> dict:
+    """承認の案（ウィザードが人に見せて、承認されたら save_approval する）。
+
+    checks は {ステート: --state-check の check}。policy に当たらない検査があれば problems に理由を入れる。
+    """
+    policy = load_policy(box)
+    out = {"id": uuid.uuid4().hex, "machine": machine, "source": source, "files_digest": files_digest,
+           "target": target, "policy_version": policy_version(policy), "checks": {}, "problems": [],
+           "approved_at": None}
+    for state, spec in checks.items():
+        try:
+            fp = fingerprint(spec, workdir)
+            path_args(fp["argv"], workdir)
+        except GateError as error:
+            out["problems"].append(f"ステート {state}: {error}")
+            continue
+        hit = match_rule(policy, fp["argv"], target)
+        if hit is None:
+            out["problems"].append(f"ステート {state}: 検査 {' '.join(fp['argv'])} は policy に当たる規則がありません")
+            continue
+        index, rule = hit
+        if fp["timeout_sec"] > rule["timeout_sec"]:
+            out["problems"].append(f"ステート {state}: timeout {fp['timeout_sec']} 秒が規則 {rule['id']} の上限を超えます")
+            continue
+        if denied(policy, fp["argv"]):
+            out["problems"].append(f"ステート {state}: 検査 {' '.join(fp['argv'])} は policy の deny に当たります")
+            continue
+        out["checks"][state] = {**fp, "rule_id": rule["id"], "rule_hash": rule_hash(policy, index)}
+    return out
+
+
+def find_approval(box: Path, source: str, files_digest: str, target: str) -> "dict | None":
+    for item in reversed(load_approvals(box)):
+        if (item.get("source") == source and item.get("files_digest") == files_digest
+                and item.get("target") == target and item.get("approved_at")):
+            return item
+    return None
+
+
+def effective(box: Path, approval: dict, state: str, spec: dict, target: str, workdir: Path) -> dict:
+    """実行の直前の照合（実効権限 = 承認 ∩ 最新の policy）。通れば実行条件、通らなければ GateError。"""
+    approved = (approval.get("checks") or {}).get(state)
+    if not isinstance(approved, dict):
+        raise GateError(f"ステート {state} の検査は承認されていません")
+    argv = [spec["command"], *[str(a) for a in spec.get("args") or []]]
+    if argv != approved.get("argv") or int(spec.get("timeout_sec") or 0) != approved.get("timeout_sec"):
+        raise GateError(f"ステート {state} の検査が承認した形と違います")
+    if str(workdir) != approved.get("workdir"):
+        raise GateError(f"ステート {state} の検査の作業先が承認したものと違います")
+    policy = load_policy(box)
+    blocked = denied(policy, argv)
+    if blocked:
+        raise GateError(f"ステート {state} の検査は policy の deny（{' '.join(blocked)}）に当たります")
+    hit = match_rule(policy, argv, target)
+    if hit is None or hit[1]["id"] != approved.get("rule_id") or rule_hash(policy, hit[0]) != approved.get("rule_hash"):
+        raise GateError(f"ステート {state} の検査の policy の規則が承認したときと変わりました（再承認が要ります）")
+    exe = resolve_exe(argv[0])
+    if str(exe) != approved.get("exe") or _sha(exe.read_bytes()) != approved.get("exe_sha256"):
+        raise GateError(f"ステート {state} の検査の実行ファイルが承認したときと変わりました")
+    if file_digests(argv, workdir) != approved.get("files"):
+        raise GateError(f"ステート {state} の検査のスクリプトが承認したときと変わりました")
+    return {"argv": [str(exe), *argv[1:]], "timeout_sec": approved["timeout_sec"],
+            "rule_id": approved["rule_id"], "rule_hash": approved["rule_hash"],
+            "policy_version": policy_version(policy), "approval_id": approval.get("id")}
+
+
+# ---------------------------------------------------------------- 実行
+def run(condition: dict, workdir: Path) -> dict:
+    """検査を実行する。{"status": passed|failed|not_run, "exit", "output", …記録の項目}。"""
+    env = {key: os.environ[key] for key in ENV_KEEP if key in os.environ}
+    env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+    started = time.time()
+    record = {key: condition[key] for key in ("rule_id", "rule_hash", "policy_version", "approval_id")}
+    try:
+        done = subprocess.run(condition["argv"], cwd=str(workdir), env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=condition["timeout_sec"] or 60)
+    except subprocess.TimeoutExpired:
+        return {**record, "status": "not_run", "exit": None, "output": f"{condition['timeout_sec']} 秒で打ち切りました",
+                "seconds": round(time.time() - started, 1)}
+    except OSError as error:
+        return {**record, "status": "not_run", "exit": None, "output": f"検査を起動できません: {error}",
+                "seconds": round(time.time() - started, 1)}
+    output = (done.stdout + done.stderr).decode("utf-8", errors="replace").strip()
+    return {**record, "status": "passed" if done.returncode == 0 else "failed", "exit": done.returncode,
+            "output": output[-OUTPUT_LIMIT:], "seconds": round(time.time() - started, 1)}
