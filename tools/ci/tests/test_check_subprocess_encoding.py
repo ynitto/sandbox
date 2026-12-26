@@ -32,6 +32,7 @@ COPIES = (
     ".github/skills/outlook-use/scripts/auth.py",
     ".github/skills/teams-use/scripts/auth.py",
     ".github/skills/skill-creator/scripts/extract-copilot-history.py",
+    ".github/skills/skill-creator/scripts/verify_skill.py",
     "tools/agent-tools/agentcore/agentcore/harness/toolloop.py",
     "tools/kiro-log-exporter/kiro_log_exporter.py",
     "tools/terminal-launcher/install.py",

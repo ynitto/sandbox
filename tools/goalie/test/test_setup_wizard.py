@@ -1287,7 +1287,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         output = result.stdout + result.stderr
         self.assertIn("batch: intake 開始", output)   # まだ一度も動いていなければ、印付けが先
-        self.assertIn("3 件を判定に出しました", output)   # 共有の 2 投稿と非共有の 1 投稿
+        # 共有の 2 投稿だけ。非共有の投稿は intake.allow_private_copilot の同意が無い限り Copilot に出さない
+        self.assertIn("2 件を判定に出しました", output)
         self.assertEqual({path: path.read_bytes() for path in originals}, originals)   # 集約マークダウンは書き換えない
         self.assertFalse((vault / "inbox").exists())
         self.assertFalse((vault / "llm-wiki/sources").exists())   # 原文を Wiki に写さない

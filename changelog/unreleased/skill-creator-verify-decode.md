@@ -1,0 +1,1 @@
+- skill-creator: verify_skill.py の git clone の出力を bytes で受けて decode_cli_output() で読むようにしました（Windows の CP932 と WSL の UTF-8 のどちらでも読める。文書検査の R10 が main で落ちていた原因）。
