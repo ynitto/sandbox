@@ -378,8 +378,58 @@ class JustInTimeUnionTests(Base):
             self.assertIn("停止・隔離の失敗 1 件", line)
         self.assertEqual(self.inventory()["state"], "complete")   # 受け口を取り込んで止め直す
         self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
-        self.assertFalse(derivatives.inbox_path(self.hub).exists())
+        self.assertEqual(derivatives._inbox_files(self.hub), [])
         self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+
+
+class InboxTests(Base):
+    def test_inbox_save_failure_does_not_commit_version_ledger(self):
+        a = self.post("a")
+        job_id = self.guarded_job(a)
+        quiet(intake.load, self.hub)
+        self.restrict(a)
+        with patch.object(derivatives, "_append_inbox", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                intake.load(self.hub)
+        ledger = json.loads((self.hub / ".goalie/discovery/intake-versions.json").read_text(encoding="utf-8"))
+        self.assertEqual(ledger["versions"][a]["visibility"], "public")   # 版の台帳は進んでいない
+        self.assertTrue((self.box / "pending" / f"{job_id}.md").exists())
+        self.assertIsNone(runner.claim_next(self.box))                     # 出典依存の処理は止まる
+        quiet(intake.load, self.hub)                                       # 保存できるようになれば逆引きする
+        self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
+
+    def test_event_files_survive_inventory_during_publish(self):
+        derivatives.record_restricted(self.hub, ["teams:general:a"])
+        real_replace = derivatives.os.replace
+        done = []
+
+        def interleaved(src, dst):
+            if not done:
+                done.append(True)
+                self.inventory()                       # 公開の直前に棚卸しが割り込む
+            return real_replace(src, dst)
+
+        with patch.object(derivatives.os, "replace", side_effect=interleaved):
+            derivatives.record_restricted(self.hub, ["teams:general:b"])
+        records, broken = derivatives._inbox_records(self.hub)
+        self.assertEqual(broken, [])
+        self.assertEqual([row["restricted"] for row in records], [["teams:general:b"]])   # 2 件目は消えない
+        self.assertTrue(derivatives.due(self.state(), NOW, self.hub))
+        self.inventory()
+        self.assertEqual(derivatives._inbox_files(self.hub), [])
+
+    def test_broken_inbox_is_held_not_completed(self):
+        folder = derivatives.inbox_path(self.hub)
+        folder.mkdir(parents=True, exist_ok=True)
+        broken = folder / "broken.json"
+        broken.write_text("{壊れた", encoding="utf-8")
+        self.assertEqual(self.inventory()["state"], "partial")
+        self.assertTrue(broken.exists())               # 未処理として残す
+        self.assertEqual(self.state()["last_complete_at"], "")
+        line, = derivatives.today_lines(self.hub, NOW)
+        self.assertIn("停止・隔離の失敗 1 件", line)
+        broken.unlink()
+        self.assertEqual(self.inventory()["state"], "complete")
 
 
 class InventoryTests(Base):

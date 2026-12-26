@@ -1026,8 +1026,6 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             if prior != record:
                 versions[key] = record
                 changed = True
-        if _record_warnings(ledger.setdefault("warnings", {}), warnings, places) or changed:
-            _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
         private_ids = {key for key, record in versions.items()
                        if isinstance(record, dict) and record.get("visibility") == "private"}
         restricted = {key for key in private_ids if before.get(key, (None,))[0] == "public"}
@@ -1036,6 +1034,13 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             if prior and prior[0] == "public" and (
                     (item["deleted"] and not prior[2]) or (prior[1] and prior[1] != item["content_hash"])):
                 restricted.add(item["identity"])
+        if restricted:
+            # 受け口への保存 → 版の確定 → 逆引き、の順。保存に失敗したら版の台帳を進めずに止める
+            # （台帳だけ進むと次回は厳格化の差分が出ず、派生物が残る）。
+            import derivatives
+            derivatives.record_restricted(hub, restricted)
+        if _record_warnings(ledger.setdefault("warnings", {}), warnings, places) or changed:
+            _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
     rows = overlay_marks(accepted, load_marks(hub))
     if restricted:
         _restricted(hub, restricted, rows, warnings, private_ids)
@@ -1045,13 +1050,10 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
 def _restricted(hub: Path, identities: set[str], rows: list[dict], warnings: list[dict], private_ids: set[str]) -> None:
     """共有→非共有・削除・版違いになった投稿の派生物を逆引きして止める（derivatives.on_restricted）。
 
-    読み取りは止めない。逆引きに失敗しても、毎日の全出典 ID 棚卸しが同じ派生物を回収する。"""
-    try:
-        import derivatives
-        derivatives.on_restricted(hub, identities, _snapshot(hub, rows, warnings, private_ids))
-    except Exception as error:  # noqa: BLE001 - 読み手（フィード・まとめ・Today）を止めない
-        print(f"intake: 非共有になった投稿の派生物を止められませんでした（棚卸しで再確認します）: {type(error).__name__}",
-              file=sys.stderr)
+    検知は版の確定前に受け口へ保存済み。逆引きや失敗記録の保存に失敗したら例外を上げて fail-closed にする
+    （受け口に残るので、棚卸しが必ず再処理する）。"""
+    import derivatives
+    derivatives.on_restricted(hub, identities, _snapshot(hub, rows, warnings, private_ids), recorded=True)
 
 
 def _snapshot(hub: Path, rows: list[dict], warnings: list[dict], restricted: set[str]) -> dict:

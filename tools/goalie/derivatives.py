@@ -36,7 +36,7 @@ import layout
 import runner
 
 INVENTORY = Path(".goalie/derivative-inventory.json")
-INBOX = Path(".goalie/derivative-restricted.jsonl")
+INBOX = Path(".goalie/derivative-restricted")   # イベントごとのファイル置き場（共有 jsonl への追記は競合に弱い）
 VERSION = 1
 CHUNK = 200                      # 1 回の run で照合する派生物の数
 DUE_HOURS = 24                   # 最終完了からこれを超えたら毎分の段でも新しい棚卸しを始める
@@ -794,37 +794,54 @@ def inbox_path(hub: Path) -> Path:
 
 
 def _append_inbox(hub: Path, record: dict) -> None:
-    """厳格化の検知と逆引き失敗を、ロックを取らずに追記する受け口へ残す。
+    """厳格化の検知と逆引き失敗を、ロックを取らずに受け口へ残す。失敗したら例外を上げる（握りつぶさない）。
 
     版の台帳は既に更新されるので、状態ファイルのロック競合で記録を失うと次回は差分が出ない。
-    棚卸しがこの受け口を取り込んでから消す（取り込み前に消さない）。"""
-    path = inbox_path(hub)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    共有ファイルへの追記は、棚卸しの rename・削除と競合して消える。イベントごとに一意の一時ファイルへ
+    全量を書いて fsync し、原子的に公開する。棚卸しは取得できたファイルだけを、状態の保存後に消す。"""
+    folder = inbox_path(hub)
+    folder.mkdir(parents=True, exist_ok=True)
+    name = uuid.uuid4().hex
+    temporary = folder / f".{name}.tmp"
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
         os.write(fd, (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
         os.fsync(fd)
     finally:
         os.close(fd)
+    os.replace(temporary, folder / f"{name}.json")
 
 
-def _inbox_records(hub: Path) -> list[dict]:
-    """受け口と取り込み途中のファイルの中身（読むだけ）。"""
-    path = inbox_path(hub)
-    records = []
-    for file in [path, *sorted(path.parent.glob("derivative-restricted.processing-*.jsonl"))]:
+def record_restricted(hub: Path, identities) -> None:
+    """厳格化の検知を受け口へ保存する。intake は版の台帳を確定する前にこれを呼ぶ（保存できなければ進めない）。"""
+    _append_inbox(Path(hub), {"restricted": sorted(identities),
+                              "at": _now().isoformat(timespec="seconds")})
+
+
+def _inbox_files(hub: Path) -> list[Path]:
+    folder = inbox_path(hub)
+    files = sorted(folder.glob("*.json")) if folder.is_dir() else []
+    legacy = folder.parent / "derivative-restricted.jsonl"   # 旧形式（共有 jsonl）が残っていれば取り込む
+    if legacy.is_file():
+        files.append(legacy)
+    files += sorted(folder.parent.glob("derivative-restricted.processing-*.jsonl"))
+    return files
+
+
+def _inbox_records(hub: Path) -> tuple[list[dict], list[Path]]:
+    """受け口の中身と、読めない・壊れたファイル（未処理として残し、止める）。"""
+    records, broken = [], []
+    for file in _inbox_files(hub):
         try:
             lines = file.read_text(encoding="utf-8-sig").splitlines()
-        except (OSError, UnicodeError):
+            rows = [json.loads(line) for line in lines if line.strip()]
+            if not rows or not all(isinstance(row, dict) for row in rows):
+                raise ValueError("inbox record is not an object")
+        except (OSError, UnicodeError, ValueError):
+            broken.append(file)
             continue
-        for line in lines:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict):
-                records.append(row)
-    return records
+        records.extend(rows)
+    return records, broken
 
 
 def _parse(value) -> dt.datetime | None:
@@ -839,7 +856,7 @@ def due(data: dict, now: dt.datetime, hub: Path | None = None) -> bool:
     """毎分の段が進めるべきか: 未完走の実行・逆引きの差分・受け口の未処理がある、または最終完了から 24 時間超。"""
     if data.get("run") or data.get("dirty"):
         return True
-    if hub is not None and _inbox_records(hub):
+    if hub is not None and _inbox_files(hub):
         return True
     last = _parse(data.get("last_complete_at"))
     return last is None or now - last >= dt.timedelta(hours=DUE_HOURS)
@@ -931,19 +948,15 @@ def _advance(hub: Path, data: dict, chunk: int, now: dt.datetime) -> dict:
         queue.extend(key for key in sorted(prints) if key not in known)
         run["order"] = [key for key in run["order"] if key in prints]
         run["queue"] = [key for key in queue if key in prints]
-    # 逆引きの受け口を取り込む。受け口は処理中の名前に移し、状態の保存後に消す（run が消す）。
-    inbox = inbox_path(hub)
-    processing = sorted(inbox.parent.glob("derivative-restricted.processing-*.jsonl"))
-    if inbox.exists():
-        target = inbox.with_name(f"derivative-restricted.processing-{uuid.uuid4().hex}.jsonl")
-        try:
-            os.replace(inbox, target)
-            processing.append(target)
-        except OSError:
-            pass
-    if processing:
-        data["_inbox_done"] = [str(file) for file in processing]
-        for record in _inbox_records(hub):
+    # 逆引きの受け口を取り込む。取得できたファイルだけを、状態の保存後に消す（run が消す）。
+    # 読めない・壊れた受け口は未処理として残し、完走扱いにしない。
+    inbox_records, inbox_broken = _inbox_records(hub)
+    if inbox_broken:
+        errors["inbox"] = "inbox_unreadable"
+    if inbox_records:
+        broken = set(inbox_broken)
+        data["_inbox_done"] = [str(file) for file in _inbox_files(hub) if file not in broken]
+        for record in inbox_records:
             restricted = set(record.get("restricted") or [])
             for key, rec in records.items():
                 if rec.ids and restricted.intersection(rec.ids):
@@ -1043,7 +1056,8 @@ def _fail(data: dict, key: str, reason: str, stamp: str) -> None:
 
 # ---------------------------------------------------------------- 厳格化の逆引き
 
-def on_restricted(hub: Path, identities: Iterable[str], snapshot: dict | None = None) -> list[str]:
+def on_restricted(hub: Path, identities: Iterable[str], snapshot: dict | None = None,
+                  recorded: bool = False) -> list[str]:
     """投稿が共有→非共有に厳しくなった時点で、その出典 ID を持つ派生物を探して止める。
 
     intake.load_with_private_ids が版の台帳を更新した直後に呼ぶ。ロックを待たない（使用中なら棚卸しの差分に
@@ -1053,10 +1067,8 @@ def on_restricted(hub: Path, identities: Iterable[str], snapshot: dict | None = 
     if not restricted:
         return []
     hub = Path(hub)
-    try:
-        _append_inbox(hub, {"restricted": sorted(restricted), "at": _now().isoformat(timespec="seconds")})
-    except OSError:
-        pass                                    # 受け口に書けなくても逆引き自体は試みる
+    if not recorded:
+        record_restricted(hub, restricted)      # 保存できなければ例外（握りつぶさない）
     if _ACTIVE:
         _PENDING_RESTRICTED.update(restricted)   # 棚卸しの完走判定で差分に戻す
         return []
@@ -1073,10 +1085,7 @@ def on_restricted(hub: Path, identities: Iterable[str], snapshot: dict | None = 
                 failed.append(rec.key)                  # 止められなかった。成功扱いにせず記録して棚卸しへ回す
         keys = [rec.key for rec in hits]
         if failed:
-            try:
-                _append_inbox(hub, {"failed": failed, "at": ctx.iso()})
-            except OSError:
-                pass
+            _append_inbox(hub, {"failed": failed, "at": ctx.iso()})   # 保存できなければ例外
         if keys:
             try:
                 with runner.result_export_lock(_lock_path(hub)):
@@ -1102,9 +1111,9 @@ def summary(hub: Path, now: dt.datetime | None = None) -> dict:
     run = data.get("run") or {}
     unverified = len({key for key in run.get("order", []) + run.get("queue", []) + data.get("dirty", [])
                       if key not in run.get("done", {})})
-    inbox = _inbox_records(hub)
-    inbox_failed = sum(len(record.get("failed") or []) for record in inbox)
-    unverified += len(inbox)
+    inbox, inbox_broken = _inbox_records(hub)
+    inbox_failed = sum(len(record.get("failed") or []) for record in inbox) + len(inbox_broken)
+    unverified += len(inbox) + len(inbox_broken)
     reasons = Counter(row.get("reason", "missing") for row in data["holds"].values() if isinstance(row, dict))
     last = _parse(data.get("last_complete_at"))
     started = _parse(run.get("started_at")) if run else None
