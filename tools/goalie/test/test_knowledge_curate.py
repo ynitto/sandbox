@@ -1,5 +1,6 @@
 """ナレッジの整理（knowledge_curate）を確かめる。Wiki のページと記憶はテストが手書きの役で置く。"""
 import datetime as dt
+import errno
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import unittest
 import unittest.mock
 from contextlib import redirect_stdout
 import sys
+import subprocess
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -592,7 +594,7 @@ class CurateTests(unittest.TestCase):
         (self.wiki / "sources/raw.pdf").write_bytes(b"%PDF")
         (self.wiki / "sources/closed.md").write_text("---\nvisibility: private\n---\n原文", encoding="utf-8")
         self.page("ok-page")
-        self.page("cites-raw", sources=["sources/raw.md", "sources/raw.pdf", "https://example.invalid/a"])
+        self.page("cites-raw", sources=["sources/raw.md", "sources/raw.pdf"])
         self.page("cites-private", sources=["sources/raw.md", "private/sources/memo.md"])
         self.page("cites-closed", sources=["sources/closed.md"])
         self.page("cites-unknown", sources=["どこかの資料"])
@@ -619,6 +621,27 @@ class CurateTests(unittest.TestCase):
         self.assertNotIn("cites-raw", "".join(self.notes().values()))
         self.assertEqual(result["withdrawn"], 1)
         self.assertEqual(self.ledger()["targets"]["wiki:atom/cites-raw.md"]["visibility"], "private")
+
+    def test_unverified_source_graph_is_private(self):
+        (self.wiki / "sources").mkdir()
+        (self.wiki / "private/sources").mkdir(parents=True)
+        (self.wiki / "private/sources/secret.md").write_text("秘密", encoding="utf-8")
+        for name, source in (("alias", "private/sources/secret.md"), ("loop", "atom/mixed.md"),
+                             ("remote", "https://example.invalid/a"), ("verified", "atom/ok-page.md")):
+            (self.wiki / f"sources/{name}.md").write_text(
+                f"---\nvisibility: public\nsources: [{source}]\n---\n", encoding="utf-8")
+        self.page("ok-page")
+        self.page("safe", sources=["sources/verified.md"])
+        for name, source in (("cycle-a", "cycle-b"), ("cycle-b", "cycle-a"), ("parent", "cycle-a"),
+                             ("mixed", "sources/loop.md"), ("indirect", "sources/alias.md"),
+                             ("external", "sources/remote.md"), ("direct", "https://example.invalid/a")):
+            self.page(name, sources=[source])
+        self.run_curate()
+        targets = self.ledger()["targets"]
+        self.assertEqual({k for k, v in targets.items() if v["visibility"] == "public"},
+                         {"wiki:atom/ok-page.md", "wiki:atom/safe.md"})
+        self.assertEqual(len(self.notes()), 1)
+        self.assertIn("safe", next(iter(self.notes().values())))
 
     def test_git_ignored_source_is_private(self):
         import shutil
@@ -655,10 +678,12 @@ class CurateTests(unittest.TestCase):
         ledger = self.ledger()                      # 読み直せる（区分の食い違いで台帳を壊さない）
         self.assertTrue(ledger["targets"]["wiki:atom/orphan.md"]["missing"])
         row, = ledger["proposals"].values()
-        self.assertEqual((row["visibility"], row["withdrawn"]["reason"]), ("private", "missing"))
+        self.assertEqual((row["visibility"], row["withdrawn"]["reason"]), ("private", "private"))
         self.assertEqual((ledger["hold"]["reason"], ledger["hold"]["mode"]), ("withdraw", "shadow"))
-        # 次の回も共有へは戻さない
-        self.run_curate()
+        # 古い共有版が復活しても非共有版が残っている。
+        path.write_bytes((self.wiki / "private/atom/orphan.md").read_bytes())
+        self.assertEqual(self.run_curate()["restored"], 0)
+        self.assertEqual(self.ledger()["targets"]["wiki:atom/orphan.md"]["visibility"], "private")
         self.assertEqual(self.notes(), {})
 
     def test_public_proposal_is_withdrawn_when_target_becomes_private_in_place(self):
@@ -674,7 +699,8 @@ class CurateTests(unittest.TestCase):
         self.assertEqual((result["hold"], self.ledger()["hold"]["mode"]), ("withdraw", "shadow"))
         self.assertEqual(self.ledger()["targets"]["wiki:atom/orphan.md"]["visibility"], "private")
 
-    def test_no_private_destination_removes_shared_note_immediately(self):
+    def test_hub_quarantine_preserves_edits(self):
+        subprocess.run(["git", "init", "-q", str(self.ws)], check=True)
         self.page("ok-page")
         self.page("orphan")
         self.run_curate()
@@ -683,11 +709,44 @@ class CurateTests(unittest.TestCase):
         self.page("orphan", visibility="private")
         blocker = self.wiki / "private"
         blocker.write_text("使用中", encoding="utf-8")
-        result = self.run_curate()
+        replace = Path.replace
+
+        def separate_filesystems(path, dest):
+            if path == self.wiki / "curate" / name:
+                raise OSError(errno.EXDEV, "cross-device")
+            return replace(path, dest)
+
+        with unittest.mock.patch.object(Path, "replace", separate_filesystems):
+            result = self.run_curate()
         self.assertIn("private", result["warnings"])
         self.assertEqual(self.notes(), {})
         self.assertEqual(blocker.read_text(encoding="utf-8"), "使用中")
         self.assertEqual(self.ledger()["hold"]["mode"], "shadow")
+
+        saved, = (self.ws / ".goalie/curate-quarantine").glob("*.md")
+        self.assertEqual(saved.read_text(encoding="utf-8"), text + "人のメモ")
+        kc.intake.verify_private_git_path(saved)
+
+    def test_failed_withdrawal_preserves_edits_and_retries(self):
+        self.page("ok-page")
+        self.page("orphan")
+        self.run_curate()
+        (name, text), = self.notes().items()
+        original = (text + "手書き").encode()
+        shared = self.wiki / "curate" / name
+        shared.write_bytes(original)
+        self.page("orphan", visibility="private")
+        (self.wiki / "private").write_text("使用中", encoding="utf-8")
+        with unittest.mock.patch.object(kc.intake, "verify_private_git_path", side_effect=ValueError):
+            result = self.run_curate()
+        self.assertEqual(shared.read_bytes(), original)
+        self.assertIn("共有停止", kc.describe(result))
+        self.assertIn("withdraw_failed", result["warnings"])
+        self.assertEqual(self.ledger()["hold"]["reason"], "withdraw_failed")
+        self.assertEqual(self.run_curate()["withdrawn"], 1)
+        self.assertFalse(shared.exists())
+        saved, = (self.ws / ".goalie/curate-quarantine").glob("*.md")
+        self.assertEqual(saved.read_bytes(), original)
 
     def test_git_failure_is_unverified_and_reversible(self):
         self.page("ok-page")
