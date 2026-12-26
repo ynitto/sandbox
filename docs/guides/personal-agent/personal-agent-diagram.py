@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-26T09:00:00+09:00"
+MODIFIED = "2026-12-26T18:00:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -70,9 +70,10 @@ BOXES = {
     "batch": ("goalie", "batch", "", 635, 530, "program"),
     "run": ("goalie", "run", "", 970, 530, "program"),
     "intake": ("goalie", "intake", "", 620, 665, "program"),
-    # 集約マークダウンの話題ごとのまとめ（振り分けと同じ番の 2 つ目）。既定で有効。
     "triage": ("goalie", "振り分け", "feed_triage", 745, 640, "program"),
-    "digest": ("goalie", "まとめ", "既定は一覧連動", 905, 640, "program"),
+    # 集約マークダウンの話題ごとのまとめ（振り分けと同じ番の 2 つ目、既定は振り分けに追随）と、
+    # Wiki の整理・記憶の昇華の提案（日次の独立段、既定で有効・提案のみ）。どちらもナレッジの責務なので 1 つの箱で表す。
+    "digest": ("goalie", "ナレッジ", "まとめ・整理", 905, 640, "program"),
     "work": ("goalie", "work", "", 1230, 665, "program"),
     "vault-cmd": ("goalie", "vault", "", 660, 865, "program"),
     "proposal": ("goalie", "proposal", "", 1000, 865, "program"),
@@ -105,9 +106,9 @@ EDGES = [
     ("e-batch-intake", "batch", "intake", "", [(675,614),(675,665)], None, False),
     ("e-run-vault", "run", "vault-cmd", "", [(1060,614),(1060,790),(760,790),(760,865)], None, False),
     ("e-batch-triage", "batch", "triage", "", [(810,614),(810,640)], None, False),
-    ("e-batch-digest", "batch", "digest", "同段②", [(885,580),(940,580),(940,640)], (926,554), False),
+    ("e-batch-digest", "batch", "digest", "", [(885,580),(940,580),(940,640)], None, False),
     ("e-md-digest", "exports", "digest", "", [(425,490),(595,490),(595,631),(915,631),(915,640)], None, False),
-    ("e-digest-wiki", "digest", "wiki", "まとめ", [(930,724),(930,745),(455,745),(455,730)], (740,755), False),
+    ("e-digest-wiki", "digest", "wiki", "まとめ・提案", [(930,724),(930,745),(455,745),(455,730)], (740,755), False),
     ("e-run-proposal", "run", "proposal", "", [(1100,614),(1100,865)], None, False),
     ("e-run-work", "run", "work", "", [(1220,580),(1330,580),(1330,665)], None, False),
     ("e-work-job", "work", "job", "run", [(1430,692),(1490,692),(1490,810),(1560,810),(1560,850)], (1520,786), False),

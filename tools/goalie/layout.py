@@ -38,6 +38,7 @@ PLACES = {
     "feed-recurrence.json": "ledger",
     "feed-triage.json": "ledger",
     "knowledge-digest.json": "ledger",   # ナレッジのまとめの処理済み（knowledge_digest.py）
+    "knowledge-curate.json": "ledger",   # ナレッジの整理の処理済み・提案・警告（knowledge_curate.py）
     "feed": "ledger",                  # フィードノートの予約（feed/<sha>.json）
     "schedule.json": "ledger",
     "batch.json": "ledger",

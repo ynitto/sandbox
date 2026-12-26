@@ -8,6 +8,8 @@ goalie の箱は責務単位で、役割はドメインで書く:
 intake=投稿の読取・印付け、proposal=判断・提案、request=承認された意図、
 job=実行・結果、work=継続案件、policy=判断・実行の制約、
 ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定は一覧に追随）。
+ナレッジ整理=日次の段で Wiki の整理と記憶の昇華の候補を読み、提案ノートだけを curate/（非共有は private/curate/）へ
+（既定で有効。shadow の間は Wiki のページと記憶には書き込まないので、Wiki への矢印は「提案」だけ）。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
 """
@@ -32,7 +34,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1350
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-26T09:00:00+09:00'
+MODIFIED = '2026-12-26T18:00:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
@@ -40,7 +42,7 @@ GROUPS = {
  'connectors': ('ローカルPC（連携）', (1810, 368, 380, 952), '#f7fbf8', '#7ac79a'),
  'vault': ('Vault', (45, 392, 498, 399), '#fffaf2', '#cc9a5a'),
  'wiki': ('llm-wiki/', (56, 1085, 560, 110), STORAGE, '#cc7923'),
- 'goalie': ('Goalie', (620, 230, 1090, 825), '#edf5ff', '#5384bf'),
+ 'goalie': ('Goalie', (620, 230, 1090, 832), '#edf5ff', '#5384bf'),
  'hub': ('ハブ', (1020, 1090, 740, 140), '#fffaf2', '#cc9a5a'),
 }
 # MS365 とローカル連携の表示領域を分ける。
@@ -54,7 +56,7 @@ BOX_SIZES = {
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
  'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
- 'feed': (210, 75), 'digest': (200, 96), 'triage': (180, 72), 'harvest': (170, 70),
+ 'feed': (210, 75), 'digest': (200, 90), 'triage': (170, 56), 'harvest': (170, 56), 'curate': (170, 62),
  'search': (195, 68), 'gate': (60, 68),
 }
 
@@ -65,8 +67,8 @@ BOXES = {
  'today': ('vault', 'agent/today.md', '候補・承認・結果', 85, 445, 'storage'),
  'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
  'aggregates': ('local', '集約マークダウン', 'public・private', 314, 900, 'storage'),
- 'wiki-public': ('wiki', 'public', 'まとめ digest/', 85, 1130, 'storage'),
- 'wiki-private': ('wiki', 'private', 'まとめ private/digest/', 350, 1130, 'storage'),
+ 'wiki-public': ('wiki', 'public', 'digest/・curate/', 85, 1130, 'storage'),
+ 'wiki-private': ('wiki', 'private', 'private/digest・curate', 350, 1130, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
  'dagu-batch': ('local', 'Dagu: agent-batch', '', 650, 1105, 'program'),
  'run': ('goalie', 'run', '起動・順序', 1075, 284, 'program'),
@@ -76,14 +78,16 @@ BOXES = {
  'request': ('goalie', 'request', '承認された意図', 1100, 680, 'program'),
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
  'intake': ('goalie', 'intake', '投稿の読取・印付け', 670, 680, 'program'),
- 'triage': ('goalie', 'feed_triage', '振り分け', 970, 886, 'program'),
- 'harvest': ('goalie', 'harvest', '朝の候補収集', 960, 970, 'program'),
+ 'triage': ('goalie', 'feed_triage', '振り分け', 970, 866, 'program'),
+ 'harvest': ('goalie', 'harvest', '朝の候補収集', 970, 928, 'program'),
+ # Wiki の整理と記憶の昇華の提案（日次の独立段）。既定で有効。
+ 'curate': ('goalie', 'ナレッジ整理', '日次・提案のみ', 970, 990, 'program'),
  'search': ('goalie', 'ナレッジ検索', 'ハブは読取専用', 1460, 790, 'program'),
  'gate': ('goalie', '検査', 'judge', 1450, 870, 'program'),
- 'digest': ('goalie', 'まとめ（内部処理）', '同じ段で振り分け後\n独立実行も可', 860, 772, 'program'),
+ 'digest': ('goalie', 'ナレッジまとめ', '振り分けの後に同じ段\n独立実行も可', 860, 768, 'program'),
  'job': ('goalie', 'job', '実行・結果', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '判断・実行の制約', 1515, 875, 'program'),
- 'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習・まとめ台帳', 1050, 1133, 'storage'),
+ 'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習・まとめ・整理台帳', 1050, 1133, 'storage'),
  'teams': ('ms365', 'Teams', '', 1855, 140, 'program'),
  'automate': ('ms365', 'Power Automate', '', 1855, 245, 'program'),
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
@@ -109,14 +113,18 @@ EDGES = [
  ('batch-dagu','dagu-batch','batch','call','毎分',[(785,1105),(785,974)],(785,1038),False),
  # run・batch は起動・順序・キューだけなので、出ていく矢印に段の名前を書かない。
  ('batch-intake','batch','intake','call','',[(785,890),(785,756)],None,False),
- ('batch-triage','batch','triage','call','',[(900,930),(970,930)],None,False),
- ('batch-harvest','batch','harvest','call','',[(900,958),(930,958),(930,1000),(960,1000)],None,False),
+ ('batch-triage','batch','triage','call','',[(900,906),(970,906)],None,False),
+ ('batch-harvest','batch','harvest','call','',[(900,956),(970,956)],None,False),
+ # 整理は日次の独立段。Wiki のページと記憶は読むだけで、書くのは提案ノート（curate/）と台帳だけ。
+ ('batch-curate','batch','curate','call','',[(860,974),(860,1021),(970,1021)],None,False),
+ ('curate-wiki','curate','wiki','file','提案',[(1000,1052),(1000,1262),(560,1262),(560,1195)],(1000,1160),True),
+ ('curate-ledger','curate','ledger','file','',[(1110,1052),(1110,1133)],None,True),
  ('job-search','job','search','call','',[(1550,764),(1550,790)],None,False),
  ('job-gate','job','gate','call','',[(1454,764),(1454,870)],None,False),
  # まとめは振り分けと同じ番の 2 つ目。投稿は intake の読み手から受け取り、Wiki の digest/・private/digest/ にだけ書く。
- ('batch-digest','batch','digest','call','',[(880,890),(880,868)],None,False),
- ('intake-digest','intake','digest','file','投稿',[(880,735),(960,735),(960,772)],(920,735),False),
- ('digest-wiki','digest','wiki','file','まとめ',[(950,868),(950,1240),(590,1240),(590,1195)],(770,1240),False),
+ ('batch-digest','batch','digest','call','',[(880,890),(880,858)],None,False),
+ ('intake-digest','intake','digest','file','投稿',[(880,735),(960,735),(960,768)],(920,735),False),
+ ('digest-wiki','digest','wiki','file','まとめ',[(950,858),(950,1240),(590,1240),(590,1195)],(770,1240),False),
  ('run-vault','run','vault-cmd','call','',[(1075,313),(772,313),(772,445)],None,False),
  ('run-proposal','run','proposal','call','',[(1190,364),(1190,445)],None,False),
  ('run-work','run','work','call','',[(1305,308),(1460,308)],None,False),
@@ -132,7 +140,7 @@ EDGES = [
  # 判断が規則・監査・学習の台帳を読み書きする（学習は判断の内部の共通サービス）。
  ('proposal-ledger','proposal','ledger','file','規則・監査・学習',[(1275,500),(1300,500),(1300,1133)],(1300,640),True),
  ('request-job','request','job','file','許可時のみ',[(1275,721),(1430,721)],(1366,700),False),
- ('triage-jobs','triage','jobs','file','中間判定',[(1140,958),(1140,1065),(1450,1065),(1450,1133)],(1240,1065),True),
+ ('triage-jobs','triage','jobs','file','中間判定',[(1140,894),(1162,894),(1162,1072),(1450,1072),(1450,1133)],(1240,1072),True),
  ('request-ledger','request','ledger','file','',[(1188,750),(1188,1133)],None,True),
  ('job-ledger','job','ledger','file','実行結果',[(1430,745),(1380,745),(1380,1160),(1350,1160)],(1380,950),False),
  ('teams-automate','teams','automate','person','',[(2000,210),(2000,245)],None,True),
@@ -156,8 +164,9 @@ EDGES = [
 
 # 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
 # vault・proposal・request が三角に結ばれ、request が job と台帳の両方に繋がるため、平面では避けられない。
-# まとめから Wiki への線は、振り分けと朝の候補収集への線を跨ぐ（Wiki が左下、まとめが batch の右上にあるため）。
-CROSSINGS = [('triage-jobs', 'request-ledger'), ('triage-jobs', 'proposal-ledger'), ('triage-jobs', 'job-ledger'), ('triage-jobs', 'job-storage'), ('proposal-ledger', 'request-job'), ('digest-wiki', 'batch-triage'), ('digest-wiki', 'batch-harvest')]
+# まとめから Wiki への線は、振り分け・朝の候補収集・整理への線を跨ぐ（Wiki が左下、まとめが batch の右上にあるため）。
+CROSSINGS = [('triage-jobs', 'request-ledger'), ('triage-jobs', 'proposal-ledger'), ('triage-jobs', 'job-ledger'), ('triage-jobs', 'job-storage'), ('proposal-ledger', 'request-job'), ('digest-wiki', 'batch-triage'), ('digest-wiki', 'batch-harvest'),
+             ('digest-wiki', 'batch-curate')]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
