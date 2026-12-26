@@ -4,7 +4,8 @@ batch_update_persona.py — YYYY-MM-DD-update.md の内容を管理ファイル�
 
 persona_home 内の YYYY-MM-DD-update.md ファイルを読み込んでエージェントに渡す。
 エージェントはその内容を profile.md / preferences.md / expertise.md に反映した後、
-スクリプトが更新ファイルを削除する。
+スクリプトが更新ファイルを削除する。表示したあとに別のセッションが観察を追記した
+ファイルは、追記分がまだ反映されていないので消さずに次回へ回す。
 
 使い方:
   python scripts/batch_update_persona.py            # 更新ファイルを表示して削除
@@ -46,17 +47,28 @@ def run_batch_update(persona_home: Path, dry_run: bool = False) -> bool:
     )
     print()
 
+    shown: dict[Path, str] = {}
     for path in update_files:
+        content = path.read_text(encoding="utf-8")
+        shown[path] = content
         print(f"--- {path.name} ---")
-        print(path.read_text(encoding="utf-8"))
+        print(content)
         print()
 
     if dry_run:
         print("[DRY-RUN] ファイルは削除されませんでした。")
         return True
 
-    for path in update_files:
-        path.unlink()
+    for path, content in shown.items():
+        try:
+            current = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        if current != content:
+            # 表示後に別セッションが追記した観察は、まだ誰にも渡していないので残す。
+            print(f"[保留] {path.name}（表示後に観察が追記されたため、次回の一括更新で反映します）")
+            continue
+        path.unlink(missing_ok=True)
         print(f"[削除] {path.name}")
 
     print("[OK] 一括更新完了\n")

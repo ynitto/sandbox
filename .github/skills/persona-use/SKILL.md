@@ -148,7 +148,7 @@ python {skill_home}/persona-use/scripts/load_persona.py --section expertise
 ## update（観察ログ追記）
 
 エージェントが自律的に呼び出す。ユーザーへの表示は不要。
-観察は当日の `YYYY-MM-DD-update.md` に追記される。
+観察は当日の `YYYY-MM-DD-update.md` に追記される。改行を含む観察は 1 行の箇条にまとめ、空の観察は記録しない。
 
 ```bash
 python {skill_home}/persona-use/scripts/update_persona.py \
@@ -160,7 +160,7 @@ python {skill_home}/persona-use/scripts/update_persona.py \
 ## batch-update（一括更新）
 
 `YYYY-MM-DD-update.md` の観察ログを読み込み、管理ファイルに反映する。
-反映後、処理済みの更新ファイルは削除される。
+反映後、処理済みの更新ファイルは削除される。表示したあとに別のセッションが観察を追記したファイルは消さずに残し、次回の一括更新で反映する。
 
 ```bash
 python {skill_home}/persona-use/scripts/batch_update_persona.py
