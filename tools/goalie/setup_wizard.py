@@ -1779,20 +1779,20 @@ class Wizard:
                   "Copilot だけ止めるには copilot_dispatch を false にします。未取得の依頼は保留され、着手済みの処理は止まりません。")
 
     def note_curate(self) -> None:
-        """ナレッジの整理（knowledge_curate）は既定で止めたまま、使い方だけ案内する（ウィザードでは有効にしない）。"""
+        """ナレッジの整理の設定は変更せず、現在の状態を案内する。"""
         if self.knowledge_wiki is None:
             return
         try:
             saved = read_object(self.hub / GOALIE_CONFIG, {}).get("knowledge_curate")
         except (OSError, ValueError, RecursionError, AttributeError):
-            saved = None
-        if isinstance(saved, dict) and saved.get("enabled") is True:
-            self.note("ナレッジの整理（Wiki の整理と記憶の昇華の提案）を使っています。毎日 03:30 ごろ、"
-                      f"{self.knowledge_wiki.as_posix()}/curate/（非共有は private/curate/）に提案ノートを書きます。")
+            self.note("ナレッジの整理の設定を確認できませんでした。")
             return
-        self.note("ナレッジの整理（Wiki の整理と記憶の昇華の提案）は止めてあります。使うときは "
-                  f"{(self.hub / GOALIE_CONFIG).as_posix()} に \"knowledge_curate\": {{\"enabled\": true}} を書きます"
-                  "（提案ノートを書くだけで、Wiki と記憶には書き込みません）。")
+        if isinstance(saved, dict) and saved.get("enabled") is False:
+            self.note("ナレッジの整理は設定で無効です（knowledge_curate.enabled: false）。")
+            return
+        self.note("ナレッジの整理は既定で有効です。既定では毎日 03:30 ごろ、"
+                  f"{self.knowledge_wiki.as_posix()}/curate/（非共有は private/curate/）に提案ノートだけを書きます。"
+                  f"無効にするには {(self.hub / GOALIE_CONFIG).as_posix()} で knowledge_curate.enabled を false にします。")
 
     def apply_places(self) -> None:
         """明示的に選んだ集約マークダウンの置き場所だけ、手編集した設定にも反映する。"""

@@ -335,7 +335,7 @@ SCENARIOS = [
                     B("G", "feed_triage 段（batch）", "まとめを呼ばない\n（振り分けは続く）"),
                     B("H", "knowledge-digest.json", "台帳もまとめも残る\n止めた後は追随しない")]),
     ]),
-    ("（11）ナレッジの整理（既定で停止・提案のみ） — 日次の独立段で Wiki の整理と記憶の昇華の候補を少しずつ見て、提案ノートを curate/ へ。Wiki のページと記憶には書き込まない。非共有は private/curate/ だけ", [
+    ("（11）ナレッジの整理（既定で有効・提案のみ） — 日次の独立段で Wiki の整理と記憶の昇華の候補を少しずつ見て、提案ノートを curate/ へ。Wiki のページと記憶には書き込まない。非共有は private/curate/ だけ", [
         ("毎日 03:30\n（猶予 6 時間）", [BATCH(), CALL(),
                    B("G", "knowledge_curate 段（batch）", "1) Wiki の整理 2) 記憶の昇華\n（片方の失敗で止めない）\nモデルは呼ばない", span=3)]),
         ("", [A("V", "G", "file", "ファイル: 読むだけ\n（atom・topic・memory）"),

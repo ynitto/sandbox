@@ -239,9 +239,9 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
             commands.append(["knowledge_digest", "--dir", d, "run"])
         specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage") or {"every_min": 15}))
     # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は日次の独立段。鮮度の要る振り分けの段には混ぜない。
-    # 既定は止めてあり、knowledge_curate.enabled: true のときだけ段を作る。
+    # knowledge_curate.enabled: false のときだけ段を省く。
     curate = config.get("knowledge_curate")
-    if isinstance(curate, dict) and curate.get("enabled") is True:
+    if not (isinstance(curate, dict) and curate.get("enabled") is False):
         specs.append(("knowledge_curate", "knowledge_curate", [["knowledge_curate", "--dir", d, "run"]],
                       rules.get("knowledge_curate") or {"at": "03:30", "grace_hours": 6}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None

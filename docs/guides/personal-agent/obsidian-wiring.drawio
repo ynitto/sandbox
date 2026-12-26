@@ -79,7 +79,7 @@
         <mxCell id="digest" value="&lt;b&gt;ナレッジまとめ&lt;/b&gt;&lt;br&gt;話題ごと・既定で有効&lt;br&gt;止める: enabled: false" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="240" y="542" width="200" height="96" as="geometry" />
         </mxCell>
-        <mxCell id="curate" value="&lt;b&gt;ナレッジ整理&lt;/b&gt;&lt;br&gt;日次・既定で停止&lt;br&gt;提案のみ（shadow）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="curate" value="&lt;b&gt;ナレッジ整理&lt;/b&gt;&lt;br&gt;日次・既定で有効&lt;br&gt;提案のみ（shadow）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="340" y="715" width="200" height="96" as="geometry" />
         </mxCell>
         <mxCell id="job" value="&lt;b&gt;job&lt;/b&gt;&lt;br&gt;実行・結果" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">

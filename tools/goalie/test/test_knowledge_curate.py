@@ -31,7 +31,6 @@ class CurateTests(unittest.TestCase):
         self.wiki = self.vault / "llm-wiki"
         (self.wiki / "atom").mkdir(parents=True)
         (self.wiki / "topic").mkdir()
-        self.configure(enabled=True)
         self.index(["ok-page"])
 
     # ------------------------------------------------------------ 道具
@@ -89,13 +88,23 @@ class CurateTests(unittest.TestCase):
 
     # ------------------------------------------------------------ 段と設定
 
-    def test_disabled_by_default_and_stage_only_when_enabled(self):
-        (self.ws / kc.CONFIG).write_text("{}", encoding="utf-8")
-        self.assertEqual(kc.run(self.ws, now=NOW), {"state": "disabled"})
+    def test_explicit_false_disables_run_and_stage(self):
+        self.configure(enabled=False)
+        self.assertEqual(self.run_curate(), {"state": "disabled"})
         self.assertFalse((self.wiki / "curate").exists())
-        self.assertEqual(stages.slow_stages(self.ws, {}), [])
-        self.assertEqual(stages.slow_stages(self.ws, {"knowledge_curate": {"enabled": "true"}}), [])
-        (key, name, commands, rule), = stages.slow_stages(self.ws, {"knowledge_curate": {"enabled": True}})
+        self.assertEqual(stages.slow_stages(self.ws, {"knowledge_curate": {"enabled": False}}), [])
+
+    def test_enabled_by_default(self):
+        self.assertTrue(kc.settings(self.ws)["enabled"])
+        for config in ({}, {"knowledge_curate": {}}, {"knowledge_curate": {"enabled": "false"}},
+                       {"knowledge_curate": {"enabled": 0}}, {"knowledge_curate": {"enabled": True}}):
+            with self.subTest(config=config):
+                (self.ws / kc.CONFIG).write_text(json.dumps(config), encoding="utf-8")
+                self.assertTrue(kc.settings(self.ws)["enabled"])
+                self.assertEqual([s[0] for s in stages.slow_stages(self.ws, config)], ["knowledge_curate"])
+
+    def test_daily_stage(self):
+        (key, name, commands, rule), = stages.slow_stages(self.ws, {})
         self.assertEqual((key, name, rule), ("knowledge_curate", "knowledge_curate", {"at": "03:30", "grace_hours": 6}))
         self.assertEqual(commands, [["knowledge_curate", "--dir", str(self.ws), "run"]])
         self.assertIn("knowledge_curate", stages.ALLOWED)
@@ -383,7 +392,7 @@ class CurateTests(unittest.TestCase):
         self.page("broken").write_bytes(b"\xff")
         self.run_curate()
         self.assertTrue(kc.warning_lines(self.ws))
-        self.configure(enabled="true")
+        self.configure(enabled=False)
         self.assertEqual(kc.warning_lines(self.ws), [])
         self.assertEqual(self.run_curate()["state"], "disabled")
 

@@ -40,7 +40,7 @@
         <mxCell id="band9" value="（10）ナレッジのまとめ（既定で有効） — 振り分けと同じ番の 2 つ目で、集約マークダウンを話題ごとに Wiki の digest/ へ少しずつ。非共有は private/digest/ だけ。フィードを使わない構成では動かない" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f9f6f0;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="11834" width="3470" height="968" as="geometry" />
         </mxCell>
-        <mxCell id="band10" value="（11）ナレッジの整理（既定で停止・提案のみ） — 日次の独立段で Wiki の整理と記憶の昇華の候補を少しずつ見て、提案ノートを curate/ へ。Wiki のページと記憶には書き込まない。非共有は private/curate/ だけ" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
+        <mxCell id="band10" value="（11）ナレッジの整理（既定で有効・提案のみ） — 日次の独立段で Wiki の整理と記憶の昇華の候補を少しずつ見て、提案ノートを curate/ へ。Wiki のページと記憶には書き込まない。非共有は private/curate/ だけ" style="rounded=1;arcSize=3;html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacingLeft=18;spacingTop=8;fontSize=17;fontStyle=1;fontColor=#1f3550;fillColor=#f3f7fc;strokeColor=#b8c4d4;" vertex="1" parent="1">
           <mxGeometry x="10" y="12820" width="3470" height="698" as="geometry" />
         </mxCell>
         <mxCell id="time-head" value="時間の目安" style="rounded=1;html=1;whiteSpace=wrap;fontSize=16;fontStyle=1;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">

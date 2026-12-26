@@ -2,8 +2,8 @@
 
 設計: docs/plans/2026-12-26-goalie-knowledge-curate-design.md
 
-- バッチの独立段 knowledge_curate（stages.slow_stages、既定は毎日 03:30・猶予 6 時間）で動く。既定は止めてあり、
-  goalie.json の "knowledge_curate": {"enabled": true} で動く。新しい DAG・定期ジョブは作らない。
+- バッチの独立段 knowledge_curate（stages.slow_stages、既定は毎日 03:30・猶予 6 時間）で動く。既定で有効。
+  goalie.json の "knowledge_curate": {"enabled": false} で停止する。新しい DAG・定期ジョブは作らない。
 - shadow だけ: 決定的な候補抽出と、人が確認できる差分案（Obsidian の提案ノート）の提示まで。Wiki のページ・index・
   記憶には書き込まない（自動の統合・削除・昇華・index 修復はしない）。設定だけで自動採用を有効にする経路も持たない。
 - 段の中は (1) Wiki の整理、(2) 記憶の昇華 の順。片方が失敗しても、もう片方は動く。
@@ -100,9 +100,9 @@ def normalize(text: str) -> str:
 # ---------------------------------------------------------------- 設定
 
 def settings(hub: Path) -> dict:
-    """goalie.json の knowledge_curate。既定は止める（enabled が true のときだけ動く）。
+    """goalie.json の knowledge_curate。既定で有効（enabled が false のときだけ停止する）。
 
-    既定で止めるのは、対象が手書きの Wiki・記憶で、実環境で確かめていないため。型が不正な項目は既定値に倒す。
+    型が不正な項目は既定値に倒す。
     自動採用を有効にする項目は持たない（shadow → 監査 → 採用は、設定だけでは進めない）。"""
     try:
         data = json.loads(layout.at(Path(hub), CONFIG).read_text(encoding="utf-8-sig"))
@@ -112,7 +112,7 @@ def settings(hub: Path) -> dict:
         raise ValueError(f"{CONFIG} を読めません ({type(exc).__name__})") from exc
     raw = data.get("knowledge_curate") if isinstance(data, dict) else None
     raw = raw if isinstance(raw, dict) else {}
-    out = {"enabled": raw.get("enabled") is True,
+    out = {"enabled": raw.get("enabled") is not False,
            # 非共有をモデルに渡してよいかは、集約の intake.allow_private_copilot とは別に、明示した場合だけ。
            "allow_private_model": raw.get("allow_private_model") is True}
     for key, (default, low, high) in LIMITS.items():
@@ -1292,7 +1292,7 @@ def describe(result: dict) -> str:
     """結果の要約。標準出力は Dagu のログに残るので、件数と種別だけにする（対象の名前・パスは出さない）。"""
     state = result["state"]
     if state == "disabled":
-        return "ナレッジの整理は止めています（knowledge_curate.enabled が true ではありません）"
+        return "ナレッジの整理は無効です（knowledge_curate.enabled が false）"
     if state == "no-wiki":
         return "Obsidian の vault・Wiki が無いので、ナレッジの整理はしません"
     if state == "locked":

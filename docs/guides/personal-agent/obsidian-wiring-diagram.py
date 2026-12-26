@@ -9,7 +9,7 @@ intake=投稿の読取・印付け、proposal=判断・提案（トリアージ�
 job=実行・結果、work=継続案件、policy=判断・実行の制約、
 ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定で有効）。
 ナレッジ整理=日次の段で Wiki の整理と記憶の昇華の候補を読み、提案ノートだけを curate/（非共有は private/curate/）へ
-（既定で停止。shadow の間は Wiki のページと記憶には書き込まないので、Wiki への矢印は「提案」だけ）。
+（既定で有効。shadow の間は Wiki のページと記憶には書き込まないので、Wiki への矢印は「提案」だけ）。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
 """
@@ -78,8 +78,8 @@ BOXES = {
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
  'intake': ('goalie', 'intake', '投稿の読取・印付け', 670, 680, 'program'),
  'digest': ('goalie', 'ナレッジまとめ', '話題ごと・既定で有効\n止める: enabled: false', 860, 772, 'program'),
- # Wiki の整理と記憶の昇華の提案（日次の独立段）。既定で停止。
- 'curate': ('goalie', 'ナレッジ整理', '日次・既定で停止\n提案のみ（shadow）', 960, 945, 'program'),
+ # Wiki の整理と記憶の昇華の提案（日次の独立段）。既定で有効。
+ 'curate': ('goalie', 'ナレッジ整理', '日次・既定で有効\n提案のみ（shadow）', 960, 945, 'program'),
  'job': ('goalie', 'job', '実行・結果', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '判断・実行の制約', 1515, 875, 'program'),
  'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習・まとめ・整理台帳', 1050, 1133, 'storage'),
