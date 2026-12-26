@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import intake
@@ -45,6 +46,261 @@ class IntakeTests(unittest.TestCase):
         configure(self.hub, [self.public], [self.public / "dm"])
         with self.assertRaisesRegex(ValueError, "重ねられません"):
             intake.read_roots(self.hub)
+
+    def test_misplaced_private_duplicate(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp)
+        bad = post_file(self.public, "b.md", id="x", observed_at=stamp, visibility="private")
+        before = intake.model_items(self.hub)
+        bad.unlink()
+        self.assertEqual((before, intake.model_items(self.hub)), ([], []))
+
+    def test_forced_private_section_holds_public_copy(self):
+        post_file(self.public, "a.md", id="x")
+        bad = thread_file(self.public, "teams/chat/new.md", [{"heading": "投稿", "id": "x"}],
+                          channel="teams/chat/person")
+        before = intake.model_items(self.hub)
+        bad.unlink()
+        self.assertEqual((before, intake.model_items(self.hub)), ([], []))
+
+    def test_private_ceiling_section_holds_returning_copy(self):
+        copy = post_file(self.public, "a.md", id="x")
+        self.assertEqual(len(intake.model_items(self.hub)), 1)
+        copy.unlink()
+        configure(self.hub, [self.public], [self.private], sources={"teams": "private"})
+        bad = thread_file(self.public, "new.md", [{"heading": "投稿", "id": "x"}])
+        self.load()
+        bad.unlink()
+        configure(self.hub, [self.public], [self.private])
+        post_file(self.public, "a.md", id="x")
+        self.assertEqual(intake.model_items(self.hub), [])
+
+    def test_private_header_precedes_invalid_body_and_later_public_copy(self):
+        bad = post_file(self.public, "bad.md", id="x", visibility="private")
+        bad.write_bytes(bad.read_bytes() + b"\xff\0")
+        items, warnings = self.load()
+        self.assertFalse(items)
+        self.assertIn("非共有", warnings[0]["reason"])
+        bad.unlink()
+        post_file(self.public, "a.md", id="x")
+        post_file(self.public, "other.md", id="x", scope="other")
+        self.assertEqual([item["scope"] for item in intake.model_items(self.hub)], ["other"])
+
+    def test_restricted_unclosed_eof(self):
+        post_file(self.public, "copy.md", id="x")
+        self.write(self.public, "bad.md", "---\nsource: teams\nscope: general\nid: x\nvisibility: private")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertIn("frontmatter", {w["kind"] for w in warnings})
+
+    def test_restricted_invalid_section_id(self):
+        post_file(self.public, "copy.md", id="x")
+        path = thread_file(self.public, "bad.md", [], visibility="private")
+        path.write_bytes(path.read_bytes() + b"## bad\nid: \xff\n\n## valid\nid: x\n")
+        self.assertEqual(intake.model_items(self.hub), [])
+
+    def test_restricted_private_copy(self):
+        post_file(self.public, "a.md", id="x", body="public")
+        post_file(self.public, "b.md", id="x", visibility="private")
+        post_file(self.private, "c.md", id="x", body="valid", observed_at="2026-01-01T00:00:00Z")
+        self.assertEqual(intake.model_items(self.hub), [])
+        config = self.hub / intake.CONFIG
+        data = json.loads(config.read_text())
+        data["intake"]["allow_private_copilot"] = True
+        config.write_text(json.dumps(data))
+        [item] = intake.model_items(self.hub)
+        self.assertEqual((item["body"], item["place"], item["visibility"]), ("valid", "private", "private"))
+
+    def test_restricted_sections(self):
+        for ident in "xyz":
+            post_file(self.public, ident + ".md", id=ident)
+        thread_file(self.public, "bad.md", [
+            dict(heading="dummy-heading", author="a", id="x", body="dummy-body\n~~~\n## example\nid: z\n~~~"),
+            dict(heading="second", id="y")], visibility="private")
+        items, warnings = self.load()
+        self.assertEqual([i["external_id"] for i in items], ["z"])
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        self.assertNotIn("dummy-", str(warnings) + ledger.read_text())
+
+    def test_restricted_open_header(self):
+        for ident in "xy":
+            post_file(self.public, ident + ".md", id=ident)
+        for n, filler in enumerate(["#\n" * 1000, "a" * 100000 + "\n"]):
+            self.write(self.public, f"bad{n}.md", "---\nsource: teams\nscope: general\nvisibility: private\nid: x\n"
+                       + filler + "id: y\n---\n")
+        items, warnings = self.load()
+        self.assertEqual([i["external_id"] for i in items], ["y"])
+        self.assertEqual(sum(w["kind"] == "frontmatter" for w in warnings), 2)
+
+    def test_restricted_partial_identity(self):
+        for source in ("teams", "mail"):
+            for ident in "xy":
+                post_file(self.public, source + ident + ".md", id=ident, source=source, scope="other")
+        post_file(self.public, "a.md", id="x", scope="", visibility="private")
+        post_file(self.public, "b.md", id="y", source="", scope="", visibility="private")
+        self.assertEqual([(i["source"], i["external_id"]) for i in intake.model_items(self.hub)], [("mail", "x")])
+
+    def test_warning_unknown_root(self):
+        records = {}
+        warning = dict(path=str(self.base / "outside"), kind="encoding", identity="")
+        self.assertTrue(intake._record_warnings(records, [warning], intake.read_roots(self.hub)))
+        self.assertFalse(next(iter(records.values()))["public"])
+
+    def test_warning_without_root_ids_waits_for_complete_scan(self):
+        records = {}
+        places = intake.read_roots(self.hub)
+        bad = dict(path=str(self.public / "bad.md"), kind="encoding", identity="")
+        root = dict(path=str(self.public), kind="root", identity="")
+        missing = dict(path=str(self.public), kind="missing", identity="dummy")
+        intake._record_warnings(records, [bad], places)
+        prior = records[bad["warning_id"]]
+        prior.pop("root_ids", None)
+        intake._record_warnings(records, [root, missing], places)
+        self.assertFalse(prior["resolved_at"])
+        intake._record_warnings(records, [], places)
+        self.assertTrue(prior["resolved_at"])
+        intake._record_warnings(records, [root, missing], places)
+        for warning in (root, missing):
+            self.assertEqual(records[warning["warning_id"]]["alerts"], 2)
+
+    def test_warning_unchanged(self):
+        post_file(self.public, "bad.md", id="x", author="")
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        self.assertTrue(ledger.exists())
+        with patch.object(intake, "_atomic_write") as write:
+            self.load()
+        write.assert_not_called()
+
+    def test_warning_dedup_and_escalation(self):
+        thread_file(self.public, "heartbeat.md", [], count=0)
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def record():
+            self.load()
+            [entry] = json.loads(ledger.read_text(encoding="utf-8"))["warnings"].values()
+            return entry
+
+        bad = post_file(self.private, "bad.md", id="x", author="")
+        self.assertEqual(record()["alerts"], 1)
+        bad.rename(self.public / "bad.md")
+        self.assertEqual(record()["alerts"], 2)
+        post_file(self.public, "again.md", id="x", author="", body="変更")
+        row = record()
+        self.assertEqual((row["alerts"], row["count"]), (2, 2))
+        (self.public / "again.md").unlink()
+        self.assertEqual(record()["count"], 1)
+        self.assertEqual(len(intake.warning_lines(self.hub)), 1)
+
+    def test_warning_resolution_requires_readable_root(self):
+        self.write(self.public, "bad.md", "dummy")
+        other = self.write(self.private, "other.md", "dummy")
+        _, warnings = self.load()
+        keys = {Path(w["path"]).name: w["warning_id"] for w in warnings}
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def records():
+            return json.loads(ledger.read_text(encoding="utf-8"))["warnings"]
+
+        away = self.public.rename(self.base / "away")
+        other.unlink()
+        _, warnings = self.load()
+        root_key = next(w["warning_id"] for w in warnings if w["kind"] == "root")
+        self.assertTrue(records()[keys["other.md"]]["resolved_at"])
+        self.assertFalse(records()[keys["bad.md"]]["resolved_at"])
+        away.rename(self.public)
+        self.load()
+        self.assertTrue(records()[root_key]["resolved_at"])
+        row = records()[keys["bad.md"]]
+        self.assertEqual(row["alerts"], 1)
+        self.assertFalse(row["last_resolution"])
+        (self.public / "bad.md").unlink()
+        self.load()
+        self.assertTrue(records()[keys["bad.md"]]["resolved_at"])
+        self.write(self.public, "bad.md", "dummy")
+        self.load()
+        self.assertEqual(records()[keys["bad.md"]]["alerts"], 2)
+
+    def test_missing_warning_survives_root_outage(self):
+        heartbeat = thread_file(self.public, "heartbeat.md", [], count=0)
+        self.load()
+        heartbeat.unlink()
+        _, warnings = self.load()
+        key = next(w["warning_id"] for w in warnings if w["kind"] == "missing")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def row():
+            return json.loads(ledger.read_text(encoding="utf-8"))["warnings"][key]
+
+        self.assertEqual(row()["alerts"], 1)
+        away = self.public.rename(self.base / "away")
+        self.load()   # 取得不能の間も欠落は警告として残り、解消扱いにならない
+        self.assertFalse(row()["resolved_at"])
+        away.rename(self.public)
+        self.load()
+        self.assertEqual((row()["alerts"], row()["resolved_at"]), (1, ""))
+        thread_file(self.public, "heartbeat.md", [], count=0)
+        self.load()
+        self.assertTrue(row()["resolved_at"])
+
+    def test_warning_in_two_roots_waits_for_both(self):
+        records = {}
+        places = intake.read_roots(self.hub)
+        both = [dict(path=str(root / "bad.md"), kind="encoding", identity="dummy") for root in (self.public, self.private)]
+        intake._record_warnings(records, both, places)
+        key = both[0]["warning_id"]
+        self.assertEqual(len(records[key]["root_ids"]), 2)
+        root = dict(path=str(self.private), kind="root", identity="")
+        intake._record_warnings(records, [both[0], root], places)
+        self.assertEqual(len(records[key]["root_ids"]), 2)   # 未確認の private 側を忘れない
+        intake._record_warnings(records, [root], places)
+        self.assertFalse(records[key]["resolved_at"])
+        intake._record_warnings(records, [both[1]], places)
+        self.assertEqual(records[key]["alerts"], 1)
+
+    def test_unwalkable_root_is_unavailable_not_resolved(self):
+        self.write(self.public, "bad.md", "dummy")
+        _, warnings = self.load()
+        key = warnings[0]["warning_id"]
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def row():
+            return json.loads(ledger.read_text(encoding="utf-8"))["warnings"][key]
+
+        def failing_walk(root, onerror=None):
+            if onerror:
+                onerror(OSError("dummy"))
+            return iter(())
+
+        with patch.object(intake.os, "walk", failing_walk):
+            _, warnings = self.load()
+        self.assertIn("root", {w["kind"] for w in warnings})
+        self.assertFalse(row()["resolved_at"])
+        self.load()
+        self.assertEqual(row()["alerts"], 1)
+
+    def test_conflict_alert_escalates_when_private_copy_appears(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", body="a", observed_at=stamp)
+        post_file(self.public, "b.md", id="x", body="b", observed_at=stamp)
+        _, [warning] = self.load()
+        post_file(self.private, "c.md", id="x", body="c", observed_at=stamp)
+        for _ in range(2):
+            self.load()
+            ledger = self.hub / ".goalie/discovery/intake-versions.json"
+            records = json.loads(ledger.read_text(encoding="utf-8"))["warnings"]
+            self.assertEqual(records[warning["warning_id"]]["alerts"], 2)
+
+    def test_warning_fallback_ignores_body_changes(self):
+        bad = self.write(self.public, "hidden-path.md", "hidden-body")
+        _, [first] = self.load()
+        bad.write_text("hidden-revision", encoding="utf-8")
+        _, [second] = self.load()
+        self.assertEqual(first["warning_id"], second["warning_id"])
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        records = json.loads(ledger.read_text(encoding="utf-8"))["warnings"]
+        self.assertNotIn("hidden-", str(records))
+        self.assertEqual(records[first["warning_id"]]["alerts"], 1)
 
     def test_multi_post_file(self):
         path = thread_file(self.public, "teams/general/2026-12-19.md", [
@@ -181,7 +437,7 @@ class IntakeTests(unittest.TestCase):
         self.assertTrue(all("採番しません" in warning["reason"] for warning in warnings))
 
     def test_format_variations(self):
-        text = ("---\r\nschema_version: \"1\"\r\nsource: teams\r\nscope: general\r\nvisibility: public\r\nupdated_at: 2099-01-01T00:00:00Z\r\n---\r\n"
+        text = ("---\r\nschema_version: \"1\"\r\nsource: teams\r\nscope: general\r\nvisibility: public\r\nupdated_at: 2099-01-01T00:00:00Z\r\ncount: 2\r\n---\r\n"
                 "## 投稿\r\nPost-ID: m1\r\n日時: 2026-12-19T09:00:00Z\r\nAuthor: 田中\r\n\r\n本文\r\n二行目\r\n"
                 "## 次\r\nmessage_id: m2\r\ndate: 2026-12-19T09:01:00+09:00\r\nauthor: 佐藤\r\n\r\n返信\r\n")
         self.write(self.public, "bom.md", "", raw=b"\xef\xbb\xbf" + text.encode("utf-8"))
@@ -269,6 +525,139 @@ class IntakeTests(unittest.TestCase):
             self.assertEqual(intake.main(["--dir", str(self.hub), "check"]), 1)
         self.assertIn("bad.md", out.getvalue())
         self.assertIn("source・scope・visibility がありません", out.getvalue())
+
+    # ------------------------------------------------------------ 非共有の境界（レビュー P1）
+
+    def test_teams_chat_and_meeting_never_reach_the_model_even_if_declared_public(self):
+        post_file(self.public, "dm.md", id="d1", source="teams", channel="teams/chat/person", body="DM の本文")
+        post_file(self.public, "meeting.md", id="m1", source="teams-meeting", scope="定例", body="会議の本文")
+        thread_file(self.public, "chat.md", [
+            {"id": "c1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "channel": "chat/田中",
+             "body": "投稿だけチャット"},
+            {"id": "ok", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": "共有"},
+        ])
+        items, warnings = self.load()
+        self.assertEqual([item["external_id"] for item in items], ["ok"])
+        self.assertEqual([item["external_id"] for item in intake.model_items(self.hub)], ["ok"])
+        self.assertEqual(len([w for w in warnings if "非共有" in w["reason"]]), 3)
+        self.assertNotIn("本文", json.dumps(warnings, ensure_ascii=False))
+        # 非共有の置き場では読めて、非共有として扱う。
+        post_file(self.private, "dm.md", id="d2", source="teams", channel="teams/chat/person", visibility="public")
+        post_file(self.private, "meeting.md", id="m2", source="meeting", visibility="public")
+        private = {item["external_id"]: item["visibility"] for item in self.load()[0]}
+        self.assertEqual((private["d2"], private["m2"]), ("private", "private"))
+
+    def test_source_ceiling_can_be_tightened_but_not_loosened(self):
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "teams-meeting": "public"})
+        with self.assertRaisesRegex(ValueError, "非共有に固定"):
+            self.load()
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "chat": "maybe"})
+        with self.assertRaisesRegex(ValueError, "public か private"):
+            self.load()
+        configure(self.hub, [self.public], [self.private], sources={"teams": "private"})
+        post_file(self.public, "a.md", id="x", body="共有の上限が非共有")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertIn("非共有", warnings[0]["reason"])
+
+    def test_unregistered_source_is_private(self):
+        post_file(self.public, "wiki.md", id="w1", source="wiki", body="未登録")
+        post_file(self.public, "ok.md", id="ok")
+        items, warnings = self.load()
+        self.assertEqual({item["external_id"]: item["visibility"] for item in items}, {"w1": "private", "ok": "public"})
+        self.assertEqual([item["external_id"] for item in intake.model_items(self.hub)], ["ok"])
+        [warning] = warnings
+        self.assertIn("未登録", warning["reason"])
+        self.assertTrue(warning.get("heartbeat_only"))   # 取り込みは止めない（移行・完了の判定を妨げない）
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "wiki": "public"})
+        self.assertEqual({item["visibility"] for item in self.load()[0]}, {"private", "public"})   # 一度非共有なら戻さない
+
+    def test_equal_version_conflict_keeps_the_strictest_visibility(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp, body="共有の版")
+        post_file(self.private, "b.md", id="x", observed_at=stamp, body="非共有の版")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertIn("競合", warnings[-1]["reason"])
+        (self.private / "b.md").unlink()   # 非共有のファイルが一時的に欠けた
+        [item], _ = self.load()
+        self.assertEqual(item["visibility"], "private")
+        self.assertEqual(intake.model_items(self.hub), [])
+
+    # ------------------------------------------------------------ 投稿の境界（レビュー P1）
+
+    def test_heading_and_attributes_inside_code_fence_stay_in_the_body(self):
+        body = ("例を貼ります。\n\n```markdown\n## Example\nid: fake\nauthor: 誰か\n"
+                "posted_at: 2026-12-19T09:10:00+09:00\n\n偽の本文\n```\n\n~~~~\n## 2\nid: fake2\n```\n~~~~\n\n以上です。")
+        thread_file(self.public, "t.md", [
+            {"id": "m1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": body},
+            {"id": "m2", "posted_at": "2026-12-19T09:05:00+09:00", "author": "佐藤", "body": "返信"},
+        ])
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual([item["external_id"] for item in items], ["m1", "m2"])
+        self.assertEqual(items[0]["body"], body)
+
+    def test_count_mismatch_holds_the_whole_file(self):
+        body = "引用します。\n\n## Example\nid: fake\nauthor: 誰か\nposted_at: 2026-12-19T09:10:00+09:00\n\n偽の本文"
+        thread_file(self.public, "t.md", [
+            {"id": "m1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": body},
+        ], count=1)
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        [warning] = warnings
+        self.assertIn("count", warning["reason"])
+        self.assertNotIn("fake", json.dumps(items, ensure_ascii=False))
+        # 集約側が行頭の「##」を「\##」にエスケープすれば 1 投稿のまま、本文は書かれたとおりに読む。
+        escaped = body.replace("\n## Example", "\n\\## Example")
+        thread_file(self.public, "t.md", [
+            {"id": "m1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": escaped},
+        ], count=1)
+        [item], warnings = self.load()
+        self.assertEqual((item["body"], warnings), (escaped, []))
+
+    def test_multi_post_file_requires_count(self):
+        thread_file(self.public, "t.md", [
+            {"id": "m1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": "本文"},
+        ], count="")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertIn("count", warnings[0]["reason"])
+
+    # ------------------------------------------------------------ 版に含める属性（レビュー P2）
+
+    def test_version_includes_effective_title_and_channel(self):
+        posts = [{"id": "m1", "heading": "題A", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": "本文"}]
+
+        def version(**meta):
+            thread_file(self.public, "t.md", posts, **meta)
+            [item], warnings = self.load()
+            self.assertEqual(warnings, [])
+            return item["content_hash"]
+
+        first = version(channel="teams/a")
+        posts[0]["heading"] = "題B"
+        second = version(channel="teams/a")
+        self.assertNotEqual(first, second)   # 表示に使う題（見出し）が変われば版も変わる
+        self.assertNotEqual(second, version(channel="teams/b"))
+        post_file(self.public, "x/a.md", id="s1")
+        before = {i["external_id"]: i["content_hash"] for i in self.load()[0]}["s1"]
+        (self.public / "x/a.md").unlink()
+        post_file(self.public, "y/a.md", id="s1")   # channel が無ければフォルダが channel になる
+        after = {i["external_id"]: i["content_hash"] for i in self.load()[0]}["s1"]
+        self.assertNotEqual(before, after)
+
+    def test_version_formula_change_rebaselines_the_ledger(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp)
+        self.assertTrue(self.load()[0])
+        path = self.hub / ".goalie/discovery/intake-versions.json"
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+        ledger.pop("hash_version", None)
+        ledger["versions"]["teams:general:x"]["hash"] = "旧式のハッシュ"
+        path.write_text(json.dumps(ledger), encoding="utf-8")
+        items, warnings = self.load()
+        self.assertEqual(([item["external_id"] for item in items], warnings), (["x"], []))   # 競合として保留しない
 
 
 if __name__ == "__main__":

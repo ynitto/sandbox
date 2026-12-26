@@ -648,7 +648,9 @@ class DiscoveryTests(unittest.TestCase):
     def test_info_intake_signal_survives_moving_the_file(self):
         root = (self.root / "inbox").resolve()
         fixtures.configure(self.goal, public=[root])
-        path = fixtures.post_file(root, "teams/a.md", id="m1", assignee="self", posted_at="2026-11-01T09:00:00+09:00")
+        # 移動だけを検証する。題と channel を省くとファイル名・フォルダが変わり、同じ版の内容が競合する。
+        path = fixtures.post_file(root, "teams/a.md", id="m1", assignee="self", title="担当", channel="teams/general",
+                                  posted_at="2026-11-01T09:00:00+09:00")
         self.policy({"info_intake": {"enabled": True}, "skill_feedback": {"enabled": False}})
         self.assertEqual(self.harvest()[0], 0)
         [first] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "info_assigned"]

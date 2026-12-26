@@ -9,6 +9,7 @@ import test_obsidian_frontend as base_tests
 import discovery
 import feed_events as fe
 import goalie
+import intake
 import intake_fixtures as fixtures
 import obsidian_frontend as ob
 import runner
@@ -494,6 +495,75 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertEqual(self.note().fields["title"], "next")
 
+    def test_partial_after_migration(self):
+        self.prepare()
+        ob.save(self.ws / fe.STATE, {"started_at": NOW.isoformat(), "scoped": True,
+                                     "legacy_items": ["teams:p"], "items": {"teams:p": {"event": ""}}})
+        self.post("p", "t", "new")
+        (self.inbox / "bad.md").write_text("invalid")
+        self.sync()
+        self.assertEqual(len(self.events()), 1)
+
+    def test_partial_first_scan(self):
+        self.prepare(backfill_hours=24)
+        self.post("old", "old", "old", updated="2026-12-01T09:00:00+09:00")
+        self.post("new", "new", "new", posted=self.at(-1))
+        (self.inbox / "bad.md").write_text("invalid")
+        self.sync()
+        self.assertEqual([ob.Note(p).fields["title"] for p in self.events()], ["new"])
+        self.assertIn("started_at", fe.load(self.ws))
+
+    def test_partial_switch_processes_new_only(self):
+        self.prepare(backfill_hours=24)
+        ob.save(self.ws / fe.STATE, {"started_at": NOW.isoformat(), "items": {"teams:p": {"event": ""}}})
+        self.post("p", "t", "既読")
+        self.post("new", "t2", "返信依頼", posted=self.at(-1), needs_reply=True)
+        bad = self.inbox / "bad.md"
+        bad.write_text("invalid", encoding="utf-8")
+        for _ in range(2):
+            self.sync()
+            self.assertEqual([ob.Note(p).fields["title"] for p in self.events()], ["new"])
+            self.assertIn("teams:p", fe.load(self.ws)["items"])
+        bad.unlink()
+        self.sync()
+        self.assertEqual(len(self.events()), 1)
+        self.assertIn("teams:general:p", fe.load(self.ws)["items"])
+
+    def test_switch_surfaces_unmatched_new_thread(self):
+        """切替時に抑えるのは旧 ID で照合できた投稿だけ。直前の新しいスレッドは新着として出す。"""
+        self.prepare(backfill_hours=24)
+        ob.save(self.ws / fe.STATE, {"started_at": NOW.isoformat(), "items": {"teams:p": {"event": ""}}})
+        self.post("p", "t", "既読")
+        self.post("new", "t2", "至急返信をお願いします", posted=self.at(-1), needs_reply=True)
+        self.post("old", "t3", "旧経路でも見ていない古い投稿", posted=(NOW - dt.timedelta(days=3)).isoformat())
+        self.sync()
+        self.assertEqual([ob.Note(p).fields["title"] for p in self.events()], ["new"])
+        state = fe.load(self.ws)
+        self.assertTrue(state.get("scoped"))
+        self.assertEqual(state["items"]["teams:general:p"]["event"], "")
+
+    def test_hash_upgrade_rebases_once_per_item_during_partial_scans(self):
+        self.prepare()
+        self.post("p", "t", "既読")
+        [item] = intake.scan(self.ws)
+        ident = item["identity"]
+        state = fe.load(self.ws)
+        state.update(started_at=NOW.isoformat(), scoped=True, items={ident: {"hash": "旧式", "event": ""}})
+        self.assertEqual(fe.assign(state, {ident: item}, [], NOW, 24, complete_scan=False), [])
+        self.assertEqual(state["items"][ident]["hash"], item["content_hash"])
+        self.post("p", "t", "変更")
+        [edited] = intake.scan(self.ws)
+        self.assertEqual(len(fe.assign(state, {ident: edited}, [], NOW, 24, complete_scan=False)), 1)
+
+    def test_switch_does_not_suppress_ambiguous_ids(self):
+        self.prepare()
+        ob.save(self.ws / fe.STATE, {"started_at": NOW.isoformat(), "items": {"teams:p": {"event": ""}}})
+        self.post("p", "t", "投稿")
+        fixtures.post_file(self.inbox, "other.md", id="p", scope="other", thread_id="t")
+        self.sync()
+        self.assertEqual(len(self.events()), 2)
+        self.assertIn("teams:p", fe.load(self.ws)["legacy_items"])
+
     def test_scope_isolates_threads_and_private_proposal_requires_opt_in(self):
         self.prepare()
         private = self.inbox.parent / "dm"
@@ -519,7 +589,7 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(ob.Note(idea).fields["visibility"], "private")
 
     def test_legacy_event_reconnects_after_partial_scan(self):
-        self.prepare()
+        self.prepare(backfill_hours=24)
         self.post("p", "t", "親")
         self.sync()
         state = fe.load(self.ws)
@@ -535,7 +605,8 @@ class FeedTests(unittest.TestCase):
         fixtures.configure(self.ws, [self.inbox], [private])
         self.sync()
         self.assertFalse(fe.load(self.ws).get("scoped"))
-        fixtures.post_file(private, "old.md", id="backlog")
+        # 旧台帳で照合できない投稿は、取り込みの範囲（backfill_hours）より古ければ再通知しない。
+        fixtures.post_file(private, "old.md", id="backlog", posted_at=(NOW - dt.timedelta(days=3)).isoformat())
         self.sync()
         self.post("r", "t", "続報")
         self.sync()

@@ -33,7 +33,8 @@ class TodayPilot(unittest.TestCase):
         self.conf = self.hub / stages.CONFIG
         self.config = {"today_pilot": {"enabled": True, "private_hub": True,
                    "sources": ["teams"], "prepare_candidates": True, "write_vault": True, "copilot_dispatch": True},
-                       "intake": {"public": [str(self.inbox.resolve())], "private": []}}
+                       "intake": {"public": [str(self.inbox.resolve())], "private": [],
+                                  "sources": dict(fixtures.SHARED_SOURCES)}}
         tp.write_json(self.conf, self.config)
         tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault)})
         self.p = tp.Pilot(self.hub, NOW)
@@ -42,6 +43,29 @@ class TodayPilot(unittest.TestCase):
     def post(self, body="CSVの空欄が欠ける。調べてください。", source="teams", *, ref="test", url=""):
         return fixtures.post_file(self.inbox, f"{source}/{ref}.md", id=ref, body=body, source=source,
                                   title="CSV", status="open", url=url)
+
+    def test_safe_intake_warning(self):
+        self.post()
+        bad = fixtures.post_file(self.inbox, "hidden-path.md", id="hidden-id", title="hidden-title",
+                                 body="hidden-body", visibility="private")
+        first = self.p.render()
+        self.assertIn("集約の警告", first)
+        bad.rename(self.inbox / "renamed.md")
+        self.assertEqual(first, self.p.render())
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def records():
+            return json.loads(ledger.read_text(encoding="utf-8"))["warnings"]
+
+        [key] = records()
+        self.assertEqual(first.count(key), 1)
+        self.assertNotIn("hidden-", first + str(records()))
+        (self.inbox / "renamed.md").unlink()
+        self.assertNotIn(key, self.p.render())
+        self.assertTrue(records()[key]["resolved_at"])
+        fixtures.post_file(self.inbox, "again.md", id="hidden-id", visibility="private")
+        self.assertIn(key, self.p.render())
+        self.assertEqual(records()[key]["alerts"], 2)
 
     def candidate(self, kind="investigate", prompt="ログを調べ、根拠付きで原因を報告。\n"):
         self.post()
