@@ -226,7 +226,8 @@ class CurateTests(unittest.TestCase):
         later = NOW + dt.timedelta(days=40)
         kc.run(self.ws, now=later)
         self.assertEqual([row["state"] for row in self.ledger()["proposals"].values()], ["rejected"])
-        self.assertEqual(len(self.notes()), 1)
+        # 却下の印だけを付けた生成ノートは片付ける（却下の記録は台帳に残る）
+        self.assertEqual(len(self.notes()), 0)
         # 版が変わると新しいキーで出し直す
         self.pending_page(LONG + "追記しました")
         kc.run(self.ws, now=later)
@@ -358,17 +359,18 @@ class CurateTests(unittest.TestCase):
         raw = keep.read_bytes()
         self.memory("mem-20261001-002", "低い記憶", importance="low", memory_type="episodic", access_count=0,
                     user_rating=0)
-        self.memory("mem-20261001-003", "ok-page")                   # Wiki に同じ主題がある
+        self.memory("mem-20261001-003", "ok-page")                   # 同じ題は共有ページだけにある
+        shared_page = (self.wiki / "atom/ok-page.md").read_bytes()
         result = self.run_curate()
         self.assertEqual(result["memories"], 2)
         self.assertEqual(keep.read_bytes(), raw)                     # 元の記憶は残す（書き換えない）
-        notes = self.notes("private")
-        self.assertEqual(self.kinds("private"), ["sublimate_merge"])
+        self.assertEqual(self.kinds("private"), [])
         new = (self.wiki / "private/atom/Kubernetes-の名前空間.md").read_text()
         self.assertIn('"ltm:mem-20261001-001@', new)
         self.assertIn("切り出せる一般的な知識", new)
-        self.assertIn("mem-20261001-003", next(iter(notes.values())))
-        self.assertFalse((self.wiki / "private/atom/ok-page.md").exists())
+        # 同名の共有ページへは追記せず、非共有の新しいページを作る
+        self.assertIn('"ltm:mem-20261001-003@', (self.wiki / "private/atom/ok-page.md").read_text())
+        self.assertEqual((self.wiki / "atom/ok-page.md").read_bytes(), shared_page)
         self.assertNotIn("Kubernetes", "".join(self.notes().values()))   # 記憶は非共有
         self.assertNotIn("mem-2026", kc.describe(result))
         # 同じ版は出し直さない。既に出典になっている記憶は候補にしない。
@@ -440,7 +442,8 @@ class CurateTests(unittest.TestCase):
         self.assertIn(edited, [p.read_bytes() for p in (self.wiki / "private/curate").glob("*.md")])
         self.configure(auto_adopt=True, mode="adopt")
         self.run_curate()
-        self.assertEqual(self.ledger()["hold"]["mode"], "shadow")
+        # 保留は現行の扱い（tiered）で残る。設定では解除されない。
+        self.assertEqual(self.ledger()["hold"]["mode"], "tiered")
 
     def test_leak_quarantine_when_private_curate_is_blocked(self):
         self.pending_page()
@@ -751,7 +754,7 @@ class CurateTests(unittest.TestCase):
         self.assertTrue(ledger["targets"]["wiki:atom/orphan.md"]["missing"])
         row = next(r for r in ledger["proposals"].values() if r.get("withdrawn"))
         self.assertEqual((row["visibility"], row["withdrawn"]["reason"]), ("private", "private"))
-        self.assertEqual((ledger["hold"]["reason"], ledger["hold"]["mode"]), ("withdraw", "shadow"))
+        self.assertEqual((ledger["hold"]["reason"], ledger["hold"]["mode"]), ("withdraw", "tiered"))
         # 古い共有版が復活しても非共有版が残っている。
         path.write_bytes((self.wiki / "private/atom/orphan.md").read_bytes())
         self.assertEqual(self.run_curate()["restored"], 0)
@@ -768,7 +771,7 @@ class CurateTests(unittest.TestCase):
         result = self.run_curate()
         self.assertEqual(self.notes(), {})
         self.assertTrue(self.notes("private")[name].endswith("人のメモ\n"))
-        self.assertEqual((result["hold"], self.ledger()["hold"]["mode"]), ("withdraw", "shadow"))
+        self.assertEqual((result["hold"], self.ledger()["hold"]["mode"]), ("withdraw", "tiered"))
         self.assertEqual(self.ledger()["targets"]["wiki:atom/orphan.md"]["visibility"], "private")
 
     def test_hub_quarantine_preserves_edits(self):
@@ -794,7 +797,7 @@ class CurateTests(unittest.TestCase):
         self.assertIn("private", result["warnings"])
         self.assertEqual(self.notes(), {})
         self.assertEqual(blocker.read_text(encoding="utf-8"), "使用中")
-        self.assertEqual(self.ledger()["hold"]["mode"], "shadow")
+        self.assertEqual(self.ledger()["hold"]["mode"], "tiered")
 
         saved, = (self.ws / ".goalie/curate-quarantine").glob("*.md")
         self.assertEqual(saved.read_text(encoding="utf-8"), text + "人のメモ")
@@ -926,26 +929,52 @@ class CurateTests(unittest.TestCase):
 
     def test_bulk_learning_and_undo(self):
         self.configure(auto=True, auto_apply=True, adoption="auto")
-        paths = [self.page(f"bulk-{i}", kind="topic") for i in range(5)]
-        self.index([p.stem for p in paths])
-        self.run_curate()
-        self.assertFalse(self.ledger()["applied"])
-        self.check_summary("全部承認する")
-        self.run_curate()
-        self.assertTrue(all("kind: atom" in p.read_text() for p in paths))
+        names = ["bulk-0", "bulk-1", "bulk-2", "bulk-3", "bulk-4", "sixth", "seventh"]
+        self.index(names)
+        day = lambda n: NOW + dt.timedelta(days=n)  # noqa: E731
+        # 承認だけが続いた異なる 5 実行日で、自動反映に移る
+        for n in range(5):
+            path = self.page(names[n], kind="topic")
+            kc.run(self.ws, now=day(n))
+            self.assertNotIn("kind: atom", path.read_text())
+            self.check_summary("全部承認する")
+            kc.run(self.ws, now=day(n) + dt.timedelta(hours=1))
+            self.assertIn("kind: atom", path.read_text())
         self.assertEqual(len(self.ledger()["decisions"]["kind_mismatch"]), 5)
         sixth = self.page("sixth", kind="topic")
-        self.run_curate()
+        kc.run(self.ws, now=day(5))
         self.assertIn("kind: atom", sixth.read_text())
         key = next(k for k, e in self.ledger()["applied"].items()
                    if e["kind"] == "kind_mismatch" and e["tier"] == "auto")
         self.check_summary("取り消す: " + key)
-        self.run_curate()
+        kc.run(self.ws, now=day(5) + dt.timedelta(hours=1))
         self.assertIn('kind: "topic"', sixth.read_text())
         seventh = self.page("seventh", kind="topic")
-        self.run_curate()
+        kc.run(self.ws, now=day(5) + dt.timedelta(hours=2))
         self.assertIn('kind: "topic"', seventh.read_text())
         self.assertEqual(self.ledger()["counts"]["bulk"], 1)
+
+    def test_one_check_of_many_does_not_graduate(self):
+        names = [f"many-{i}" for i in range(7)]
+        self.index(names)
+        for name in names[:6]:
+            self.page(name, kind="topic")
+        self.run_curate()
+        self.check_summary("全部承認する")
+        self.run_curate()
+        self.assertEqual(len(self.ledger()["decisions"]["kind_mismatch"]), 6)
+        fresh = self.page(names[6], kind="topic")
+        kc.run(self.ws, now=NOW + dt.timedelta(days=1))
+        self.assertIn('kind: "topic"', fresh.read_text())      # 1 回のチェックでは自動反映へ移らない
+        event = lambda day, decision="approve", tier="bulk": {  # noqa: E731
+            "key": "k", "at": (NOW + dt.timedelta(days=day)).isoformat(), "decision": decision, "tier": tier,
+            "visibility": "public"}
+        for events, expected in (([event(0)] * 5, False), ([event(d) for d in range(5)], True),
+                                 ([event(d) for d in range(5)] + [event(4, "reject")], False),
+                                 ([event(d) for d in range(5)] + [event(4, tier="individual")], True)):
+            with self.subTest(events=len(events), expected=expected):
+                self.assertEqual(kc.graduated({"decisions": {"kind_mismatch": events}}, "kind_mismatch", "public"),
+                                 expected)
 
     def test_reject_pause_and_resume(self):
         for i in range(3):
@@ -989,8 +1018,11 @@ class CurateTests(unittest.TestCase):
             del ledger[name]
         kc.save_ledger(self.ws, ledger)
         self.assertEqual(kc.run(self.ws, now=NOW + dt.timedelta(days=14))["expired"], 30)
-        self.assertEqual(len(self.notes()), 2)
+        # 上限で見送った対象は処理済みにしてあるので、見直しの日数が来るまで毎回の枠を食わない
+        self.assertEqual(len(self.notes()), 0)
         kc.run(self.ws, now=NOW + dt.timedelta(days=45), max_pages=40)
+        self.assertEqual(len(self.notes()), 2)
+        kc.run(self.ws, now=NOW + dt.timedelta(days=60), max_pages=40)
         self.assertTrue(all(r["state"] == "expired" for r in self.ledger()["proposals"].values()))
         self.assertFalse(self.notes())
 
@@ -1004,7 +1036,9 @@ class CurateTests(unittest.TestCase):
         before = public.read_bytes()
         self.run_curate()
         merges = [r for r in self.ledger()["proposals"].values() if r["kind"] == "sublimate_merge"]
-        self.assertEqual(sorted(r["tier"] for r in merges), ["bulk", "individual"])
+        # 同名の共有ページしかない記憶（mem-other）は追記案にせず、非共有の新規作成になる
+        self.assertEqual(sorted(r["tier"] for r in merges), ["bulk"])
+        self.assertTrue((self.wiki / "private/atom/ok-page.md").exists())
         self.check_summary("全部承認する", private=True)
         self.run_curate()
         self.assertIn("ltm:mem-hidden@", private.read_text())
@@ -1149,6 +1183,356 @@ class CurateTests(unittest.TestCase):
         kc.save_ledger(self.ws, ledger)
         self.assertEqual(self.run_curate()["state"], "error")
         self.assertIn('kind: "topic"', path.read_text())
+
+    # ------------------------------------------------------------ レビュー指摘の回帰
+
+    def seed(self, kind, visibility, decision="approve", days=kc.GRADUATE_DAYS):
+        """種類・区分ごとの判断の実績を、過去の異なる実行日に置く。"""
+        ledger = self.ledger()
+        events = ledger["decisions"].setdefault(kind, [])
+        for n in range(days):
+            events.append({"key": f"kp-{n:020x}", "at": (NOW - dt.timedelta(days=days - n)).isoformat(),
+                           "decision": decision, "tier": "bulk", "visibility": visibility})
+        kc.save_ledger(self.ws, ledger)
+
+    def test_learning_is_per_visibility(self):
+        (self.wiki / "private/atom").mkdir(parents=True)
+        self.index(["pub-wrong"])
+        self.seed("kind_mismatch", "public")
+        public = self.page("pub-wrong", kind="topic")
+        private = self.page("hidden-wrong", folder="private/atom", kind="topic")
+        self.run_curate()
+        self.assertIn("kind: atom", public.read_text())          # 共有側の実績で共有側だけ自動反映
+        self.assertIn('kind: "topic"', private.read_text())      # 非共有側は承認待ちのまま
+        rows = {r["visibility"]: r for r in self.ledger()["proposals"].values() if r["kind"] == "kind_mismatch"}
+        self.assertEqual((rows["public"]["state"], rows["private"]["tier"]), ("applied", "bulk"))
+
+    def test_private_learning_does_not_graduate_shared(self):
+        self.index(["pub-wrong"])
+        self.seed("kind_mismatch", "private")
+        public = self.page("pub-wrong", kind="topic")
+        self.run_curate()
+        self.assertIn('kind: "topic"', public.read_text())
+        self.assertEqual(self.ledger()["counts"]["bulk"], 1)
+
+    def test_pause_is_per_visibility(self):
+        (self.wiki / "private/atom").mkdir(parents=True)
+        self.index(["pub-wrong"])
+        self.seed("kind_mismatch", "public", "reject", days=3)
+        self.page("pub-wrong", kind="topic")
+        self.page("hidden-wrong", folder="private/atom", kind="topic")
+        result = self.run_curate()
+        self.assertEqual(result["paused"], ["kind_mismatch"])
+        rows = [r for r in self.ledger()["proposals"].values() if r["kind"] == "kind_mismatch"]
+        self.assertEqual([r["visibility"] for r in rows], ["private"])
+        self.assertIn("止めている種類はなし", (self.wiki / "private/curate/まとめ.md").read_text())
+        self.assertIn("止めている種類はkind と配置の不一致", (self.wiki / "curate/まとめ.md").read_text())
+
+    def test_paused_target_does_not_consume_budget_until_version_changes(self):
+        self.index(["pub-wrong"])
+        self.seed("kind_mismatch", "public", "reject", days=3)
+        path = self.page("pub-wrong", kind="topic")
+        self.assertEqual(self.run_curate()["skipped"], 1)
+        self.assertIn("wiki:atom/pub-wrong.md", self.ledger()["targets"])
+        self.assertEqual(self.run_curate()["pages"], 0)            # 毎回は選ばない
+        path.write_text(path.read_text() + "追記")
+        self.assertEqual(self.run_curate()["counts"]["bulk"], 1)   # 版が変われば再開する
+
+    def test_undo_keeps_later_ledger_diffs_when_a_file_fails(self):
+        for name in ("older", "newer"):
+            self.page(name)
+            self.run_curate()
+        ledger = self.ledger()
+        older = next(k for k, e in ledger["applied"].items() if e["targets"][0][0] == "wiki:atom/older.md")
+        newer = next(k for k, e in ledger["applied"].items() if e["targets"][0][0] == "wiki:atom/newer.md")
+        bad = {"path": "atom/older.md", "before": "0" * 64, "after": "1" * 64, "created": False, "patch": []}
+        ledger["applied"][older]["files"].insert(0, bad)    # 逆順の 2 番目で失敗する
+        later = json.loads(json.dumps(ledger["applied"][newer]))
+        index = (self.wiki / "index.md").read_bytes()
+        writer = kc.NoteWriter(self.wiki, self.vault, ledger, NOW.isoformat(), {}, set(), [], {}, lambda: True)
+        with self.assertRaises(ValueError):
+            writer.reverse(older)
+        writer.rollback()
+        self.assertEqual(ledger["applied"][newer], later)
+        self.assertEqual((self.wiki / "index.md").read_bytes(), index)
+        self.assertNotIn("undone_at", ledger["applied"][older])
+
+    def hold(self, reason="leak"):
+        ledger = self.ledger()
+        ledger["hold"] = {"reason": reason, "at": NOW.isoformat(), "mode": "shadow"}
+        kc.save_ledger(self.ws, ledger)
+
+    def test_ledger_hold_stops_applying_until_released(self):
+        path = self.pending_page()
+        self.run_curate()
+        self.hold()
+        self.page("new-page")                                     # 自動反映の候補
+        self.check_summary("全部承認する")
+        self.run_curate()
+        self.assertIn('kind: "topic"', path.read_text())
+        self.assertNotIn("new-page", (self.wiki / "index.md").read_text())
+        summary = (self.wiki / "curate/まとめ.md").read_text()
+        self.assertIn("## 反映を保留しています", summary)
+        self.assertIn(kc.HOLD_LABELS["leak"], summary)
+        self.assertIn("（承認済み・反映待ち）", summary)            # 飛ばした回でも承認は失わない
+        self.assertEqual(self.ledger()["hold"]["mode"], "tiered")
+        kc.run(self.ws, now=NOW + dt.timedelta(hours=1))           # 解除しない限り保留のまま
+        self.assertIn('kind: "topic"', path.read_text())
+        self.check_summary(kc.RELEASE)
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=2))
+        self.assertTrue(result["released"])
+        self.assertNotIn("hold", self.ledger())
+        self.assertIn("kind: atom", path.read_text())
+        self.assertIn("- [[new-page]]", (self.wiki / "index.md").read_text())
+        self.assertNotIn("反映を保留しています", (self.wiki / "curate/まとめ.md").read_text())
+
+    def test_approval_survives_incomplete_scan(self):
+        path = self.pending_page()
+        self.run_curate()
+        self.check_summary("全部承認する")
+        bad = self.memory("mem-bad", "壊れた記憶")
+        bad.write_bytes(b"\xff")
+        self.run_curate()
+        self.assertIn('kind: "topic"', path.read_text())
+        row, = self.ledger()["proposals"].values()
+        self.assertTrue(row["approved_at"])
+        bad.unlink()
+        self.run_curate()
+        self.assertIn("kind: atom", path.read_text())
+
+    def test_existing_bulk_rows_are_not_graduated(self):
+        path = self.pending_page()
+        self.run_curate()
+        self.seed("kind_mismatch", "public")
+        self.index(["ok-page", "orphan", "fresh"])
+        fresh = self.page("fresh", kind="topic")
+        self.run_curate()
+        self.assertIn("kind: atom", fresh.read_text())            # 新しい提案は自動反映
+        self.assertIn('kind: "topic"', path.read_text())          # 既にある承認待ちは確認なしに反映しない
+        row = next(r for r in self.ledger()["proposals"].values() if r["state"] == "open")
+        self.assertEqual(row["tier"], "bulk")
+
+    def test_approval_on_expiry_day_is_applied(self):
+        path = self.pending_page()
+        self.page("tiny", "短文")
+        self.index(["ok-page", "orphan", "tiny"])
+        self.run_curate()
+        self.check_summary("全部承認する")
+        note = next(self.wiki / "curate" / n for n in self.notes() if n.startswith("short"))
+        note.write_text(note.read_text().replace("curate_approve: false", "curate_approve: true"))
+        result = kc.run(self.ws, now=NOW + dt.timedelta(days=kc.EXPIRE_DAYS))
+        self.assertEqual(result["expired"], 0)
+        self.assertIn("kind: atom", path.read_text())
+        states = sorted(r["state"] for r in self.ledger()["proposals"].values())
+        self.assertEqual(states, ["applied", "manual"])
+
+    def test_manual_is_resolved_when_target_changes(self):
+        path = self.page("tiny", "短文")
+        self.index(["ok-page", "tiny"])
+        self.run_curate()
+        (name, text), = self.notes().items()
+        (self.wiki / "curate" / name).write_text(text.replace("curate_approve: false", "curate_approve: true"))
+        self.run_curate()
+        self.assertEqual([r["state"] for r in self.ledger()["proposals"].values()], ["manual"])
+        path.write_text(path.read_text().replace("短文", LONG))       # 手作業が済んだ
+        result = self.run_curate()
+        self.assertGreaterEqual(result["resolved"], 1)
+        self.assertNotIn("manual", [r["state"] for r in self.ledger()["proposals"].values()])
+        self.assertEqual(self.notes(), {})
+        self.assertNotIn("tiny", (self.wiki / "curate/まとめ.md").read_text().split("## 承認済み・手作業待ち")[1])
+
+    def test_auto_index_line_is_retracted_when_page_becomes_private(self):
+        original = (self.wiki / "index.md").read_bytes()
+        self.page("will-hide")
+        self.run_curate()
+        self.assertIn("- [[will-hide]]", (self.wiki / "index.md").read_text())
+        self.page("will-hide", visibility="private")
+        result = self.run_curate()
+        self.assertEqual(result["retracted"], 1)
+        self.assertEqual((self.wiki / "index.md").read_bytes(), original)
+        self.assertNotIn("will-hide", (self.wiki / "curate/まとめ.md").read_text())
+        self.assertNotIn("hold", self.ledger())
+        entry, = self.ledger()["applied"].values()
+        self.assertTrue(entry["undone_at"])
+        self.assertNotIn("decisions", {k for k, v in self.ledger().items() if v})   # 人の取り消しに数えない
+
+    def test_retract_failure_holds(self):
+        self.page("will-hide")
+        self.run_curate()
+        index = self.wiki / "index.md"
+        index.write_text(index.read_text() + "\n手で足した行\n")
+        self.page("will-hide", visibility="private")
+        result = self.run_curate()
+        self.assertEqual(result["hold"], "retract")
+        self.assertEqual(self.ledger()["hold"]["reason"], "retract")
+        self.assertIn("手で足した行", index.read_text())
+        self.assertIn(kc.HOLD_LABELS["retract"], (self.wiki / "private/curate/まとめ.md").read_text())
+
+    def test_duplicate_keep_is_pinned_and_described(self):
+        self.index(["z-dup"])
+        self.page("a-dup", LONG)
+        kept = self.page("z-dup", LONG)
+        self.run_curate()
+        row = next(r for r in self.ledger()["proposals"].values() if r["kind"] == "duplicate_body")
+        self.assertEqual(row["keep"], "wiki:atom/z-dup.md")         # index に載っている方を残す
+        note = next(t for n, t in self.notes().items() if n.startswith("duplicate_body"))
+        self.assertIn("- 残すページ: [[llm-wiki/atom/z-dup|z-dup]]", note)
+        self.assertIn('+merged_into: "[[atom/z-dup]]"', note)
+        summary = (self.wiki / "curate/まとめ.md").read_text()
+        self.assertIn("残す: atom/z-dup.md", summary)
+        self.check_summary("全部承認する")
+        self.run_curate()
+        self.assertIn('merged_into: "[[atom/z-dup]]"', (self.wiki / "atom/a-dup.md").read_text())
+        self.assertNotIn("merged_into", kept.read_text())
+
+    def test_private_pages_are_not_orphans(self):
+        (self.wiki / "private/atom").mkdir(parents=True)
+        for n in range(3):
+            self.page(f"hidden-{n}", folder="private/atom")
+        self.run_curate()
+        self.assertNotIn("orphan", self.kinds("private"))
+        self.assertNotIn("orphan", [r["kind"] for r in self.ledger()["proposals"].values()])
+
+    def test_legacy_open_auto_rows_wait_for_approval(self):
+        self.page("legacy")
+        self.index(["ok-page", "legacy"])
+        self.run_curate()
+        self.index(["ok-page"])
+        page = kc.scan_pages(self.wiki, [])["wiki:atom/legacy.md"]
+        key = kc.proposal_key("orphan", [page])
+        ledger = self.ledger()
+        ledger["proposals"][key] = {"kind": "orphan", "state": "open", "visibility": "public",
+                                    "targets": [["wiki:atom/legacy.md", page["version"]]],
+                                    "note": kc.note_path(key, "orphan", "public"), "note_hash": "",
+                                    "created_at": NOW.isoformat(), "closed_at": ""}
+        kc.save_ledger(self.ws, ledger)
+        self.assertEqual(self.ledger()["proposals"][key]["tier"], "bulk")
+        self.run_curate()
+        self.assertNotIn("legacy", (self.wiki / "index.md").read_text())   # 承認なしに反映しない
+        self.check_summary("全部承認する")
+        self.run_curate()
+        self.assertIn("- [[legacy]]", (self.wiki / "index.md").read_text())
+
+    def test_failed_auto_apply_is_retried_not_expired(self):
+        self.page("retry-me")
+        original = kc.intake._atomic_write
+
+        def fail_index(path, data):
+            if path.name == "index.md":
+                raise OSError("busy")
+            original(path, data)
+
+        with unittest.mock.patch.object(kc.intake, "_atomic_write", side_effect=fail_index):
+            result = self.run_curate()
+        self.assertIn("failed", result["warnings"])
+        row, = [r for r in self.ledger()["proposals"].values() if r["kind"] == "orphan"]
+        self.assertEqual((row["state"], row["tier"]), ("open", "auto"))
+        self.assertIn("OSError", row["error"])
+        result = kc.run(self.ws, now=NOW + dt.timedelta(days=kc.EXPIRE_DAYS + 1))
+        self.assertEqual(result["expired"], 0)
+        self.assertIn("- [[retry-me]]", (self.wiki / "index.md").read_text())
+
+    def test_incomplete_scan_keeps_shared_summary_reversible(self):
+        self.pending_page()
+        self.run_curate()
+        summary = self.wiki / "curate/まとめ.md"
+        original = summary.read_bytes()
+        bad = self.memory("mem-bad", "壊れた記憶")
+        bad.write_bytes(b"\xff")
+        with unittest.mock.patch.object(kc, "save_ledger", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.run_curate()
+        self.assertEqual(summary.read_bytes(), original)           # 台帳を保存できなければ戻る
+        self.run_curate()
+        self.assertTrue(summary.exists())                          # 消さずに安全な内容へ書き換える
+        self.assertNotIn("orphan", summary.read_text())
+
+    def crash_after_write(self):
+        original = kc.save_ledger
+
+        def save(hub, ledger):
+            if "journal" not in ledger:
+                raise KeyboardInterrupt        # 書いた後、台帳を保存する前に止まる（後始末なし）
+            original(hub, ledger)
+
+        with unittest.mock.patch.object(kc, "save_ledger", side_effect=save):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_curate()
+
+    def test_journal_reverts_unrecorded_writes(self):
+        self.page("crash-page")
+        self.crash_after_write()
+        self.assertIn("- [[crash-page]]", (self.wiki / "index.md").read_text())
+        self.assertTrue(json.loads(kc.layout.at(self.ws, kc.LEDGER).read_text())["journal"])
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertFalse(result["hold"])
+        self.assertEqual((self.wiki / "index.md").read_text().count("- [[crash-page]]"), 1)
+        ledger = self.ledger()
+        self.assertNotIn("journal", ledger)
+        self.assertEqual([e["kind"] for e in ledger["applied"].values()], ["orphan"])
+
+    def test_journal_conflict_holds_without_touching_file(self):
+        self.page("crash-page")
+        self.crash_after_write()
+        index = self.wiki / "index.md"
+        index.write_text(index.read_text() + "手編集\n")
+        edited = index.read_bytes()
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertEqual(result["hold"], "journal")
+        self.assertEqual(index.read_bytes(), edited)
+        self.assertEqual(self.ledger()["hold"]["reason"], "journal")
+
+    def test_broken_note_frontmatter_is_a_warning(self):
+        self.pending_page()
+        self.run_curate()
+        (name, _), = self.notes().items()
+        (self.wiki / "curate" / name).write_text("---\nproposal: 壊れた\n本文だけ")
+        self.page("next-page")
+        result = self.run_curate()
+        self.assertEqual(result["state"], "done")
+        self.assertIn("note", result["warnings"])
+        self.assertIn("- [[next-page]]", (self.wiki / "index.md").read_text())
+        self.assertEqual(kc.front("---\nproposal: x\n"), {})
+
+    def test_closed_notes_are_removed_and_history_is_pruned(self):
+        path = self.pending_page()
+        self.page("tiny", "短文")
+        self.index(["ok-page", "orphan", "tiny"])
+        self.run_curate()
+        notes = {n.split("-", 1)[0]: self.wiki / "curate" / n for n in self.notes()}
+        notes["short"].write_text(notes["short"].read_text().replace("curate_reject: false", "curate_reject: true")
+                                  + "\n人のメモ\n")
+        self.check_summary("全部承認する")
+        self.run_curate()
+        self.assertIn("kind: atom", path.read_text())
+        self.assertFalse(notes["kind_mismatch"].exists())          # 反映した生成ノートは消す
+        self.assertTrue(notes["short"].exists())                   # 人の編集があれば残す
+        ledger = self.ledger()
+        later = (NOW + dt.timedelta(days=kc.HISTORY_DAYS + 1)).isoformat()
+        kc.prune(ledger, later)
+        self.assertFalse(ledger["applied"])
+        self.assertNotIn("applied", [r["state"] for r in ledger["proposals"].values()])
+        # 学習の連続判定に要る直近分（直近の実行日と件数）は残す
+        self.assertEqual(len(ledger["decisions"]["kind_mismatch"]), 1)
+        events = [{"key": "k", "at": (NOW - dt.timedelta(days=200 - n)).isoformat(), "decision": "approve",
+                   "tier": "bulk", "visibility": "public"} for n in range(10)]
+        history = {"decisions": {"kind_mismatch": events}, "applied": {}, "proposals": {}, "targets": {}}
+        kc.prune(history, NOW.isoformat())
+        self.assertEqual(len(history["decisions"]["kind_mismatch"]), kc.GRADUATE_DAYS)
+
+    def test_merge_goes_outside_digest_block(self):
+        (self.wiki / "private/atom").mkdir(parents=True)
+        body = "\n".join([LONG, kc.kd.BEGIN, "# digest", "digest が書いた節", kc.kd.END])
+        private = self.page("secret-name", body, folder="private/atom", kind="atom")
+        self.memory("mem-hidden", "secret-name")
+        self.run_curate()
+        self.check_summary("全部承認する", private=True)
+        self.run_curate()
+        text = private.read_text()
+        block = text[text.index(kc.kd.BEGIN):text.index(kc.kd.END)]
+        self.assertNotIn("切り出せる一般的な知識", block)
+        merged = text[text.index(kc.CURATE_BEGIN):text.index(kc.CURATE_END)]
+        self.assertIn("切り出せる一般的な知識", merged)
 
     def test_frontmatter_reader(self):
         meta, body = kc.parse_front("---\ntitle: \"題\"\ntags: [a, 'b']\naliases:\n  - x\nltm:\n  importance: high  # 注\n---\n本文")
