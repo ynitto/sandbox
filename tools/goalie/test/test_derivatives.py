@@ -411,7 +411,7 @@ class InboxTests(Base):
 
         with patch.object(derivatives.os, "replace", side_effect=interleaved):
             derivatives.record_restricted(self.hub, ["teams:general:b"])
-        records, broken = derivatives._inbox_records(self.hub)
+        records, broken, _read = derivatives._inbox_records(self.hub)
         self.assertEqual(broken, [])
         self.assertEqual([row["restricted"] for row in records], [["teams:general:b"]])   # 2 件目は消えない
         self.assertTrue(derivatives.due(self.state(), NOW, self.hub))
@@ -430,6 +430,46 @@ class InboxTests(Base):
         self.assertIn("停止・隔離の失敗 1 件", line)
         broken.unlink()
         self.assertEqual(self.inventory()["state"], "complete")
+
+
+    def test_inbox_published_after_read_is_not_deleted_unread(self):
+        derivatives.record_restricted(self.hub, ["teams:general:a"])
+        real_records = derivatives._inbox_records
+        done = []
+
+        def interleaved(hub):
+            result = real_records(hub)
+            if not done:
+                done.append(True)
+                derivatives.record_restricted(self.hub, ["teams:general:b"])   # 読み込み直後に公開
+            return result
+
+        with patch.object(derivatives, "_inbox_records", side_effect=interleaved):
+            result = self.inventory()
+        self.assertEqual(result["state"], "partial")                            # 未処理が残るので完走しない
+        records, broken, _read = real_records(self.hub)
+        self.assertEqual([row["restricted"] for row in records], [["teams:general:b"]])
+        self.assertEqual(self.inventory()["state"], "complete")
+        self.assertEqual(derivatives._inbox_files(self.hub), [])
+
+    def test_broken_or_malformed_inbox_blocks_source_dependent_claim(self):
+        a = self.post("a")
+        self.guarded_job(a)
+        ordinary = runner.submit(self.box, "通常の依頼")
+        folder = derivatives.inbox_path(self.hub)
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, body in (("broken.json", "{broken"), ("empty.json", "{}")):
+            file = folder / name
+            file.write_text(body, encoding="utf-8")
+            claimed = runner.claim_next(self.box)
+            self.assertEqual(claimed, ordinary)          # 通常依頼は進む
+            runner.finish(self.box, ordinary, "done", "ok")
+            self.assertIsNone(runner.claim_next(self.box))  # 出典依存の依頼は返らない
+            self.assertEqual(self.inventory()["state"], "partial")
+            self.assertTrue(file.exists())                  # 不正な受け口は残して確認待ち
+            file.unlink()
+            ordinary = runner.submit(self.box, "通常の依頼2")
+        self.assertIsNotNone(runner.claim_next(self.box))
 
 
 class InventoryTests(Base):

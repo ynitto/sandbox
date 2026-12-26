@@ -990,6 +990,9 @@ def _intake_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | Non
             known = {k: v for k, v in hashes.items() if k in ids and isinstance(v, str) and v.strip()}
         if not ids:
             return "unguarded" if job_id.endswith(INTAKE_LABELS) else "ok"
+        import derivatives
+        if derivatives._inbox_records(Path(box).parent)[1]:
+            return "missing"   # 壊れた受け口がある間は出典依存の依頼を進めない（通常依頼は上で ok）
         verdict = intake.guard(box.parent, ids, recorded=recorded, hashes=known, shared=shared,
                                snapshot=snapshot)
         if verdict == "ok" and set(known) != ids:

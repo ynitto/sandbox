@@ -828,20 +828,32 @@ def _inbox_files(hub: Path) -> list[Path]:
     return files
 
 
-def _inbox_records(hub: Path) -> tuple[list[dict], list[Path]]:
-    """受け口の中身と、読めない・壊れたファイル（未処理として残し、止める）。"""
-    records, broken = [], []
+def _valid_inbox_record(row) -> bool:
+    if not isinstance(row, dict):
+        return False
+    keys = [key for key in ("restricted", "failed") if key in row]
+    return (len(keys) == 1 and isinstance(row[keys[0]], list)
+            and all(isinstance(value, str) and value for value in row[keys[0]]))
+
+
+def _inbox_records(hub: Path) -> tuple[list[dict], list[Path], list[Path]]:
+    """受け口の中身・読めない/形式不正のファイル・実際に読み込んだファイル。
+
+    削除対象は読み込んだ集合そのものに固定する（再列挙すると、読み込み後に公開された
+    イベントを読まずに消してしまう）。形式不正（{} など）も未処理として残す。"""
+    records, broken, read = [], [], []
     for file in _inbox_files(hub):
         try:
             lines = file.read_text(encoding="utf-8-sig").splitlines()
             rows = [json.loads(line) for line in lines if line.strip()]
-            if not rows or not all(isinstance(row, dict) for row in rows):
-                raise ValueError("inbox record is not an object")
+            if not rows or not all(_valid_inbox_record(row) for row in rows):
+                raise ValueError("inbox record is malformed")
         except (OSError, UnicodeError, ValueError):
             broken.append(file)
             continue
         records.extend(rows)
-    return records, broken
+        read.append(file)
+    return records, broken, read
 
 
 def _parse(value) -> dt.datetime | None:
@@ -950,12 +962,11 @@ def _advance(hub: Path, data: dict, chunk: int, now: dt.datetime) -> dict:
         run["queue"] = [key for key in queue if key in prints]
     # 逆引きの受け口を取り込む。取得できたファイルだけを、状態の保存後に消す（run が消す）。
     # 読めない・壊れた受け口は未処理として残し、完走扱いにしない。
-    inbox_records, inbox_broken = _inbox_records(hub)
+    inbox_records, inbox_broken, inbox_read = _inbox_records(hub)
     if inbox_broken:
         errors["inbox"] = "inbox_unreadable"
     if inbox_records:
-        broken = set(inbox_broken)
-        data["_inbox_done"] = [str(file) for file in _inbox_files(hub) if file not in broken]
+        data["_inbox_done"] = [str(file) for file in inbox_read]
         for record in inbox_records:
             restricted = set(record.get("restricted") or [])
             for key, rec in records.items():
@@ -1033,6 +1044,9 @@ def _advance(hub: Path, data: dict, chunk: int, now: dt.datetime) -> dict:
                 if key not in run["queue"]:
                     run["queue"].append(key)
         _PENDING_RESTRICTED.clear()
+    done_files = set(data.get("_inbox_done", []))
+    if any(str(file) not in done_files for file in _inbox_files(hub)):
+        errors["inbox"] = "inbox_pending"      # 実行中に公開された受け口は次回。完走扱いにしない
     remaining = [key for key in run["order"] + run["queue"] if key not in run["done"]]
     data["last_attempt_at"] = stamp
     if not remaining and not run["queue"] and not errors:
@@ -1111,7 +1125,7 @@ def summary(hub: Path, now: dt.datetime | None = None) -> dict:
     run = data.get("run") or {}
     unverified = len({key for key in run.get("order", []) + run.get("queue", []) + data.get("dirty", [])
                       if key not in run.get("done", {})})
-    inbox, inbox_broken = _inbox_records(hub)
+    inbox, inbox_broken, _read = _inbox_records(hub)
     inbox_failed = sum(len(record.get("failed") or []) for record in inbox) + len(inbox_broken)
     unverified += len(inbox) + len(inbox_broken)
     reasons = Counter(row.get("reason", "missing") for row in data["holds"].values() if isinstance(row, dict))
