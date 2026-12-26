@@ -1367,6 +1367,67 @@ class CurateTests(unittest.TestCase):
         row = next(r for r in self.ledger()["proposals"].values() if r["state"] == "open")
         self.assertEqual(row["tier"], "bulk")
 
+    # ------------------------------------------------------------ 昇格の失敗見本セルフチェック
+
+    def test_graduation_selfcheck_passes_for_all_targets(self):
+        for kind, visibility in kc.GRADUATION_TARGETS:
+            with self.subTest(kind=kind, visibility=visibility):
+                report = kc.graduation_selfcheck(kind, visibility)
+                self.assertTrue(report["ok"])
+                self.assertEqual(report["passed"], report["total"])
+                self.assertGreater(report["failures"], 0)
+                self.assertEqual(report["total"], report["failures"] + 3)
+
+    def test_graduation_selfcheck_rejects_other_targets(self):
+        for kind, visibility in (("sublimate_merge", "public"), ("orphan", "public"), ("sublimate_new", "private")):
+            with self.subTest(kind=kind, visibility=visibility):
+                self.assertFalse(kc.graduation_selfcheck(kind, visibility)["ok"])
+
+    def test_graduation_selfcheck_does_not_call_writer_tier(self):
+        with unittest.mock.patch.object(kc.NoteWriter, "tier", side_effect=AssertionError("再帰")):
+            self.assertTrue(kc.graduation_selfcheck("kind_mismatch", "public")["ok"])
+
+    def test_failed_selfcheck_keeps_graduated_kind_bulk(self):
+        self.seed("kind_mismatch", "public")
+        self.index(["ok-page", "fresh", "other"])
+        fresh = self.page("fresh", kind="topic")
+        other = self.page("other", kind="topic")
+        failing = {"kind": "kind_mismatch", "visibility": "public", "failures": 1, "total": 3, "passed": 2, "ok": False}
+        with unittest.mock.patch.object(kc, "graduation_selfcheck", return_value=failing):
+            result = self.run_curate()
+        self.assertIn('kind: "topic"', fresh.read_text())          # 自動反映せず、まとめて承認止まり
+        self.assertIn('kind: "topic"', other.read_text())
+        rows = [r for r in self.ledger()["proposals"].values() if r["kind"] == "kind_mismatch"]
+        self.assertEqual([(r["tier"], r["state"]) for r in rows], [("bulk", "open")] * 2)
+        self.assertEqual(result["warnings"].get("selfcheck"), 1)   # 同じ種類・区分では 1 回だけ
+        self.assertIn(kc.WARNING_LABELS["selfcheck"], kc.describe(result))
+        warning, = [w for w in self.ledger()["warnings"].values() if w["kind"] == "selfcheck"]
+        self.assertEqual(warning["count"], 1)
+        self.assertTrue(any(kc.WARNING_LABELS["selfcheck"] in line for line in kc.warning_lines(self.ws)))
+        self.assertNotIn("fresh", json.dumps(self.ledger()["warnings"], ensure_ascii=False))
+
+    def test_default_auto_kinds_are_not_gated(self):
+        self.page("new-page")
+        with unittest.mock.patch.object(kc, "graduation_selfcheck", side_effect=AssertionError("呼ばない")):
+            result = self.run_curate()
+        self.assertNotIn("selfcheck", result["warnings"])
+        self.assertIn("- [[new-page]]", (self.wiki / "index.md").read_text())
+
+    def test_cli_selfcheck(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(kc.main(["selfcheck"]), kc.EXIT_OK)
+        lines = out.getvalue().strip().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("失敗見本", lines[0])
+        self.assertIn("状態: 合格", lines[0])
+        failing = {"kind": "kind_mismatch", "visibility": "public", "failures": 1, "total": 3, "passed": 2, "ok": False}
+        out = io.StringIO()
+        with unittest.mock.patch.object(kc, "graduation_selfcheck", return_value=failing), redirect_stdout(out):
+            self.assertNotEqual(kc.main(["selfcheck"]), kc.EXIT_OK)
+        self.assertIn("状態: 不合格", out.getvalue())
+        self.assertIn("kind_mismatch/public", out.getvalue())
+
     def test_approval_on_expiry_day_is_applied(self):
         path = self.pending_page()
         self.page("tiny", "短文")

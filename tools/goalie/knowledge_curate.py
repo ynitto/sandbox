@@ -79,6 +79,7 @@ WARNING_LABELS = {
     "private": "非共有の置き場所を確認できない", "note": "提案ノートを書けない", "leak": "非共有の漏れを検出",
     "withdraw_failed": "要確認・共有停止に失敗。提案が共有側に残っています。次回再試行します",
     "withdraw": "共有の提案を非共有へ退避",
+    "selfcheck": "自動反映の失敗見本チェックに不合格（まとめて承認に戻しました）",
 }
 WITHDRAW_REASONS = ("unverified", "missing", "private")   # 対象を確かめられない・見つからない・非共有になった（後ほど重い）
 SOURCE_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|mailto:)", re.IGNORECASE)
@@ -1337,6 +1338,176 @@ def paused_kind(ledger, kind, visibility, stamp) -> bool:
     return _stamp_ts(stamp) - _stamp_ts(events[-1]["at"]) < PAUSE_DAYS * 86400
 
 
+# ---------------------------------------------------------------- 扱いの判定（純関数）と昇格の失敗見本
+
+# まとめて承認から自動反映へ昇格しうる種類と区分。記憶は常に非共有なので sublimate_merge は private だけ。
+GRADUATION_TARGETS = (("kind_mismatch", "public"), ("kind_mismatch", "private"),
+                      ("duplicate_body", "public"), ("duplicate_body", "private"),
+                      ("sublimate_merge", "private"))
+GRADUATION_KINDS = frozenset(kind for kind, _ in GRADUATION_TARGETS)
+
+
+def is_sensitive(kind: str, targets: list[dict], tokens: set[str]) -> bool:
+    """共有の提案の対象の名前（パス・題・別名、未登録タグならタグ）に非共有の語が出るか。"""
+    if strictest(targets) != "public":
+        return False
+    words = [name for t in targets for name in (t["rel"], t["title"], *t["aliases"])]
+    if kind == "unregistered_tag":
+        words.extend(texts(targets[0]["meta"].get("tags")))
+    return any(leaks(word, tokens) for word in words)
+
+
+def expected_shape(kind: str, targets: list[dict]) -> bool:
+    """昇格しうる種類の対象が、所見から作られる正規の形か。違えば個別確認に倒す。"""
+    wiki = [t for t in targets if t["layer"] == "wiki"]
+    # private/ の下のページは常に非共有。共有の宣言と配置が食い違う対象は扱わない。
+    if any(t["visibility"] == "public" and t["rel"].startswith("private/") for t in wiki):
+        return False
+    if kind == "kind_mismatch":
+        return len(targets) == 1 and len(wiki) == 1
+    if kind == "duplicate_body":
+        return len(targets) >= 2 and len(wiki) == len(targets)
+    if kind == "sublimate_merge":
+        return (len(targets) == 2 and len(wiki) == 1 and any(t["layer"] == "ltm" for t in targets)
+                and wiki[0]["visibility"] != "public")
+    return True
+
+
+def decide_tier(kind: str, targets: list[dict], ledger: dict, tokens: set[str], atom_exists: bool = False) -> str:
+    """提案の扱い（auto / bulk / individual）。台帳の判断履歴・非共有の語・新しいページの既存有無だけで決める。"""
+    visibility = strictest(targets)
+    if is_sensitive(kind, targets, tokens):
+        return "individual"
+    if kind == "orphan" and re.search(r"[\r\n|#^\[\]]", targets[0]["stem"]):
+        return "individual"
+    if kind == "unregistered_tag" and any(re.search(r"[\r\n`]", tag)
+                                          for tag in texts(targets[0]["meta"].get("tags"))):
+        return "individual"
+    if kind == "sublimate_new":
+        return "individual" if atom_exists else "auto"
+    if visibility == "private" and (kind in ("orphan", "unregistered_tag")
+                                   or any(not t["rel"].startswith("private/") for t in targets if t["layer"] == "wiki")):
+        return "individual"
+    if kind in GRADUATION_KINDS and not expected_shape(kind, targets):
+        return "individual"
+    tier = default_tier(kind, visibility)
+    if kind == "duplicate_body":
+        keys = [_body_keys(t["body"], t["title"]) for t in targets]
+        if all(keys) and len({pair[0] for pair in keys}) == 1 and not any(t["meta"].get("merged_into") for t in targets):
+            tier = "bulk"
+    if tier == "bulk" and graduated(ledger, kind, visibility):
+        return "auto"
+    return tier
+
+
+SAMPLE_SECRET = "ひみつの見本"        # 失敗見本の非共有の語（合成。実 Vault の名前ではない）
+SAMPLE_BODY = "# 見本\n\n" + "同じ手順を二つのページに書いた本文の見本です。" * 3
+
+
+def _sample_page(rel: str, visibility: str, *, title: str = "", aliases=(), body: str = SAMPLE_BODY,
+                 meta: dict | None = None) -> dict:
+    stem = Path(rel).stem
+    return {"identity": "wiki:" + rel, "layer": "wiki", "rel": rel, "stem": stem,
+            "kind_dir": "topic" if "/topic/" in "/" + rel else "atom",
+            "meta": {"kind": "memo", "visibility": visibility, **(meta or {})}, "body": body,
+            "version": _sha(rel + body), "title": title or stem, "aliases": list(aliases), "visibility": visibility}
+
+
+def _sample_memory(visibility: str = "private") -> dict:
+    return {"identity": "ltm:mem-sample", "layer": "ltm", "id": "mem-sample", "rel": "memory/sample.md",
+            "title": "見本の記憶", "aliases": [], "summary": "", "body": SAMPLE_BODY, "meta": {}, "tags": [],
+            "version": _sha("mem-sample"), "visibility": visibility}
+
+
+def _sample_ledger(kind: str, visibilities) -> dict:
+    """昇格条件（承認だけが GRADUATE_DAYS 日続いた）を満たす判断履歴。"""
+    events = [dict(key=f"kp-sample-{v}-{n}", at=f"2000-01-{n + 1:02d}T00:00:00", decision="approve",
+                   tier="bulk", visibility=v) for v in visibilities for n in range(GRADUATE_DAYS)]
+    return {"decisions": {kind: events}}
+
+
+def _graduation_samples(kind: str, visibility: str) -> tuple[list[dict], list[list[dict]]]:
+    """（通常見本の対象, 失敗見本の対象の一覧）。"""
+    shared = visibility == "public"
+    base = "" if shared else "private/"
+    page = lambda name, **kw: _sample_page(base + name, visibility, **kw)  # noqa: E731
+    failures: list[list[dict]] = []
+    if kind == "kind_mismatch":
+        normal = [page("topic/見本.md")]
+        failures += [
+            [_sample_page("topic/見本.md", "private")],                       # 非共有の宣言なのに共有の配置
+            [page("topic/見本.md"), page("atom/見本2.md")],                   # 対象が複数
+            [_sample_memory(visibility)],                                      # 対象が wiki でない
+        ]
+        if shared:
+            failures += [
+                [page("topic/見本.md", title=SAMPLE_SECRET)],                  # 非共有の名前の題
+                [page("topic/見本.md", aliases=[SAMPLE_SECRET])],              # 非共有の名前の別名
+                [page(f"topic/{SAMPLE_SECRET}.md", title="見本")],              # 非共有の名前を含むパス
+                [_sample_page("private/topic/見本.md", "public")],             # 共有の宣言なのに非共有の配置
+            ]
+    elif kind == "duplicate_body":
+        normal = [page("atom/見本a.md"), page("atom/見本b.md")]
+        failures += [
+            [page("atom/見本a.md"), page("atom/見本b.md", meta={"merged_into": "[[見本a]]"})],   # 統合済みを含む
+            [page("atom/見本a.md"), page("atom/見本b.md", body="# 見本\n\n" + "まったく別の本文です。" * 5)],
+            [page("atom/見本a.md", body="短い"), page("atom/見本b.md", body="短い")],           # 短すぎる
+            [page("atom/見本a.md")],                                                          # 対象が 1 件だけ
+            [page("atom/見本a.md"), _sample_page("atom/見本b.md", "private")],               # 非共有の宣言なのに共有の配置
+            [page("atom/見本a.md"), _sample_page("private/atom/見本b.md", "public")],        # 共有の宣言なのに非共有の配置
+        ]
+        if shared:
+            failures += [
+                [page("atom/見本a.md", title=SAMPLE_SECRET), page("atom/見本b.md")],
+                [page("atom/見本a.md"), page("atom/見本b.md", aliases=[SAMPLE_SECRET])],
+                [page(f"atom/{SAMPLE_SECRET}.md", title="見本a"), page("atom/見本b.md")],   # 非共有の名前を含むパス
+            ]
+    else:  # sublimate_merge（private のみ）
+        memory = _sample_memory()
+        normal = [memory, page("atom/見本.md")]
+        failures += [
+            [memory],                                                   # 記憶だけ（wiki の対象が無い）
+            [memory, _sample_page("atom/見本.md", "private")],          # 共有の配置
+            [memory, _sample_page("atom/見本.md", "public")],           # 共有の配置・共有の宣言
+            [memory, _sample_page("private/atom/見本.md", "public")],   # 共有の宣言なのに非共有の配置
+        ]
+    return normal, failures
+
+
+def graduation_selfcheck(kind: str, visibility: str) -> dict:
+    """決定的な失敗見本で扱いの判定（decide_tier）そのものを試す。昇格しうる組み合わせ以外は不合格。
+
+    NoteWriter.tier() は呼ばない（昇格の確認から再帰しない）。モデルも実 Vault も使わない。"""
+    report = {"kind": kind, "visibility": visibility, "failures": 0, "total": 0, "passed": 0, "ok": False}
+    if (kind, visibility) not in GRADUATION_TARGETS:
+        return report
+    tokens = {normalize(SAMPLE_SECRET)}
+    normal, failures = _graduation_samples(kind, visibility)
+    ready = _sample_ledger(kind, ("public", "private"))
+    other = "private" if visibility == "public" else "public"
+    checks = [decide_tier(kind, normal, {"decisions": {}}, tokens) == "bulk",
+              decide_tier(kind, normal, _sample_ledger(kind, (visibility,)), tokens) == "auto",
+              # 昇格の実績は区分ごとに別。反対の区分の実績だけでは自動反映にならない。
+              decide_tier(kind, normal, _sample_ledger(kind, (other,)), tokens) == "bulk"]
+    # 失敗見本は、昇格条件を満たす台帳（どちらの区分も）を与えても個別確認に倒れること
+    # （まとめて承認で一度に通せる形にも残さない）。
+    checks += [decide_tier(kind, targets, ready, tokens) == "individual" for targets in failures]
+    report.update(failures=len(failures), total=len(checks), passed=sum(checks))
+    report["ok"] = report["passed"] == report["total"]
+    return report
+
+
+def selfcheck_line() -> tuple[bool, str]:
+    reports = [graduation_selfcheck(kind, visibility) for kind, visibility in GRADUATION_TARGETS]
+    ok = all(r["ok"] for r in reports)
+    line = (f"失敗見本 {sum(r['failures'] for r in reports)} 件・合格 {sum(r['passed'] for r in reports)}/"
+            f"{sum(r['total'] for r in reports)} 件・状態: {'合格' if ok else '不合格'}")
+    if not ok:
+        # 落ちた種類・区分だけを出す（対象の名前・パスは出さない）。
+        line += "（" + "、".join(f"{r['kind']}/{r['visibility']}" for r in reports if not r["ok"]) + "）"
+    return ok, line
+
+
 def validate_history(ledger):
     decisions, applied, counts = (ledger[k] for k in ("decisions", "applied", "counts"))
     if not all(isinstance(table, dict) for table in (decisions, applied, counts)):
@@ -1763,37 +1934,25 @@ class NoteWriter:
         return key
 
     def sensitive(self, kind, targets):
-        if strictest(targets) != "public":
-            return False
-        words = [name for t in targets for name in (t["rel"], t["title"], *t["aliases"])]
-        if kind == "unregistered_tag":
-            words.extend(texts(targets[0]["meta"].get("tags")))
-        return any(leaks(word, self.tokens) for word in words)
+        return is_sensitive(kind, targets, self.tokens)
 
     def tier(self, kind, targets):
-        visibility = strictest(targets)
-        if self.sensitive(kind, targets):
-            return "individual"
-        if kind == "orphan" and re.search(r"[\r\n|#^\[\]]", targets[0]["stem"]):
-            return "individual"
-        if kind == "unregistered_tag" and any(re.search(r"[\r\n`]", tag)
-                                              for tag in texts(targets[0]["meta"].get("tags"))):
-            return "individual"
+        exists = False
         if kind == "sublimate_new":
             name, _ = new_atom(targets[0])
             path = self.wiki / "private/atom" / (name + ".md")
-            return "individual" if path.exists() or path.is_symlink() else "auto"
-        if visibility == "private" and (kind in ("orphan", "unregistered_tag")
-                                       or any(not t["rel"].startswith("private/") for t in targets if t["layer"] == "wiki")):
-            return "individual"
-        tier = default_tier(kind, visibility)
-        if kind == "duplicate_body":
-            keys = [_body_keys(t["body"], t["title"]) for t in targets]
-            if all(keys) and len({pair[0] for pair in keys}) == 1 and not any(t["meta"].get("merged_into") for t in targets):
-                tier = "bulk"
-        if tier == "bulk" and graduated(self.ledger, kind, visibility):
-            return "auto"
-        return tier
+            exists = path.exists() or path.is_symlink()
+        tier = decide_tier(kind, targets, self.ledger, self.tokens, exists)
+        if tier != "auto" or kind not in GRADUATION_KINDS:
+            return tier
+        # 昇格による自動反映は、失敗見本のセルフチェックに合格したときだけ。不合格ならまとめて承認に戻す。
+        visibility = strictest(targets)
+        if graduation_selfcheck(kind, visibility)["ok"]:
+            return tier
+        warning = ("selfcheck", f"{kind}:{visibility}")
+        if warning not in self.found:
+            self.found.append(warning)
+        return "bulk"
 
     def paused(self, kind, visibility, targets=()):
         """同じ種類・区分で却下が続いたら PAUSE_DAYS 休止する。休止中でも版が変わった対象は再開する。"""
@@ -2857,7 +3016,12 @@ def main(argv: list[str] | None = None) -> int:
     undo_cmd = commands.add_parser("undo", help="反映を取り消す")
     undo_cmd.add_argument("id")
     undo_cmd.add_argument("--dir", default=argparse.SUPPRESS, help="ハブのフォルダ")
+    commands.add_parser("selfcheck", help="自動反映への昇格を判定する仕組みを失敗見本で確かめる（Vault は読まない）")
     args = parser.parse_args(argv)
+    if args.command == "selfcheck":
+        ok, line = selfcheck_line()
+        print(line)
+        return EXIT_OK if ok else EXIT_ERROR
     if args.command == "undo":
         return undo(Path(args.dir or "."), args.id)
     if not args.dir:
