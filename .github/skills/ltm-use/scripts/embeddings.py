@@ -55,6 +55,7 @@ def load_embeddings(memory_dir: str) -> dict:
 
 
 def save_embeddings(memory_dir: str, store: dict) -> None:
+    memory_utils.ensure_writable("埋め込みの索引")
     os.makedirs(os.path.dirname(get_embeddings_path(memory_dir)) or ".", exist_ok=True)
     store["built_at"] = datetime.datetime.now().isoformat(timespec="seconds")
     with open(get_embeddings_path(memory_dir), "w", encoding="utf-8") as f:

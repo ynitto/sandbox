@@ -265,6 +265,37 @@ class WorkspaceHooksTest(unittest.TestCase):
         receipt = runner.report_ticket.lookup(box, ticket)["receipt"]
         self.assertEqual(receipt["digest"], runner.report_ticket.digest("OK\noriginal\n"))
 
+    def test_hub_completion_with_a_lost_or_broken_pin_stops_for_a_person(self):
+        for broken in (None, "x", {"ticket": "other"}):
+            with self.subTest(broken=broken):
+                self.setUp()
+                box, ident, ticket = self.hub_at_work()
+                answer = box / "tmp" / f"{ident}.{ticket}.md"
+                answer.write_text("OK\noriginal\n", encoding="utf-8")
+                with patch.object(runner, "clear_job_mark", side_effect=OSError("disk")):
+                    self.report(ticket, runner.EXIT_FAILED)
+                data = runner.load_steps(box, ident)
+                if broken is None:
+                    del data["pinned"]
+                else:
+                    data["pinned"] = broken
+                runner.save_steps(box, ident, data)
+                self.assertIn("人の確認が必要", self.report(ticket, runner.EXIT_FAILED))
+                self.assertTrue((box / runner.ATTENTION_DIR / f"{ident}.json").exists())
+                self.assertIsNone(runner.report_ticket.lookup(box, ticket).get("receipt"))
+
+    def test_skill_output_that_skipped_the_search_is_not_a_finished_search(self):
+        box = self.ws / goalie.JOB_BOX
+        home = self.ws.parent / "agent-home-skip"
+        script = home / "skills" / "persona-use" / "scripts" / "load_persona.py"
+        script.parent.mkdir(parents=True)
+        for output in ("(ペルソナ未設定 — スキップ)", "(persona_home が存在しません: x — init_persona.py を実行してください)"):
+            with self.subTest(output=output):
+                script.write_text(f"print({output!r})\n", encoding="utf-8")
+                with patch.object(runner, "skill_home", lambda b: home):
+                    _, searches = runner.search_knowledge(box, ["x"], read_only=True)
+                self.assertEqual(searches["persona-use"], "検索未実施（未設定）")
+
     def test_hub_search_does_not_run_a_skill_through_a_link(self):
         box = self.ws / goalie.JOB_BOX
         home = self.ws.parent / "agent-home"

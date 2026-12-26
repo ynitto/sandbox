@@ -21,6 +21,20 @@ from knowledge_store import LTM_FIELDS, parse_note, render_note, write_atomic
 
 # ─── パス定数 ────────────────────────────────────────────────
 
+
+# 読み取り専用の検索（recall_memory.py --read-only）では、書き込みの入口すべてで止める。
+_READ_ONLY = False
+
+
+def set_read_only(value: bool = True) -> None:
+    global _READ_ONLY
+    _READ_ONLY = value
+
+
+def ensure_writable(what: str) -> None:
+    if _READ_ONLY:
+        raise RuntimeError(f"読み取り専用の検索では書き込みません（{what}）")
+
 def get_skill_dir() -> str:
     """このファイルの2階層上 = SKILL_DIR"""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -283,6 +297,7 @@ def apply_memory_fields(meta: dict, updates: dict) -> None:
 
 
 def update_frontmatter_fields(filepath: str, updates: dict, *, add_missing: bool = False) -> None:
+    ensure_writable(filepath)
     """フロントマター内の特定フィールドを上書きする（型を保持）"""
     with open(filepath, "r", encoding="utf-8") as f:
         text = f.read()
@@ -314,6 +329,7 @@ def update_frontmatter_fields(filepath: str, updates: dict, *, add_missing: bool
 
 
 def update_file_with_body(filepath: str, meta_updates: dict, new_body: str) -> None:
+    ensure_writable(filepath)
     """フロントマターと本文を同時に更新する（修正ログ追記などに使用）"""
     with open(filepath, "r", encoding="utf-8") as f:
         text = f.read()
@@ -547,6 +563,7 @@ def load_index(memory_dir: str) -> dict:
 
 def save_index(memory_dir: str, index: dict) -> None:
     """インデックスをファイルに書き込む"""
+    ensure_writable("索引")
     path = get_index_path(memory_dir)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     index["built_at"] = datetime.datetime.now().isoformat(timespec="seconds")

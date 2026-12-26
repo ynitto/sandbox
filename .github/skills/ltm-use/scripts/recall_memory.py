@@ -330,7 +330,7 @@ def fallback_search(keywords: list[str], limit: int,
 
 # ─── ID 指定取得（マルチホップ展開用） ────────────────────────
 
-def fetch_by_ids(ids: list[str], scope: str) -> list[dict]:
+def fetch_by_ids(ids: list[str], scope: str, read_only: bool = False) -> list[dict]:
     """記憶IDを指定して直接取得する（agentic search のマルチホップ展開で使用）。
 
     related / consolidated_from / consolidated_to で得た関連IDを次ステップで
@@ -344,7 +344,7 @@ def fetch_by_ids(ids: list[str], scope: str) -> list[dict]:
             continue
         index = memory_utils.load_index(memory_dir)
         if not index.get("entries"):
-            index = memory_utils.refresh_index(memory_dir)
+            index = memory_utils.refresh_index(memory_dir, save=not read_only)
         for entry in index.get("entries", []):
             mem_id = entry.get("id", "")
             if mem_id not in wanted or mem_id in seen:
@@ -721,6 +721,7 @@ def main():
         print(msg, file=sys.stderr if args.json else sys.stdout)
 
     if args.read_only:
+        memory_utils.set_read_only(True)   # 書き込みの入口で止める（入口の数え漏れを防ぐ）
         args.no_track = True
         args.federate = False
         args.rate_after = False
@@ -730,7 +731,7 @@ def main():
 
     # ── マルチホップ展開: ID 指定取得（agentic search の expand ステップ） ──
     if ids:
-        results = fetch_by_ids(ids, args.scope if args.scope != "home" else "all")
+        results = fetch_by_ids(ids, args.scope if args.scope != "home" else "all", read_only=args.read_only)
         if not results:
             if not args.json:
                 info(f"指定ID {args.ids} に該当する記憶が見つかりませんでした。")
