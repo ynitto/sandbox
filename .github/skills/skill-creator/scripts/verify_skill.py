@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import subprocess
+import stat
 import sys
 import tempfile
 
@@ -84,6 +85,33 @@ NETWORK_PATTERNS = [
 ]
 
 SCRIPT_EXTENSIONS = (".py", ".sh", ".bash", ".ps1", ".bat", ".cmd", ".js", ".ts", ".mjs", ".cjs")
+
+
+def _linked(path: str) -> bool:
+    """symlink と Windows の junction/reparse point を辿らない。"""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _plain_inside(root: str, path: str) -> bool:
+    """明示された検証ルートから対象までにリンクがないことを確かめる。"""
+    try:
+        root, path = os.path.abspath(root), os.path.abspath(path)
+        if os.path.commonpath([root, path]) != root:
+            return False
+        current = root
+        relative = os.path.relpath(path, root)
+        for part in relative.split(os.sep):
+            current = os.path.join(current, part)
+            if _linked(current):
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -200,7 +228,7 @@ def detect_license(repo_dir: str) -> tuple[str, str]:
     """
     for fname in _LICENSE_FILENAMES:
         path = os.path.join(repo_dir, fname)
-        if not os.path.isfile(path):
+        if _linked(path) or not os.path.isfile(path):
             continue
 
         try:
@@ -251,15 +279,15 @@ def check_skill_md(repo_dir: str, skill_root: str) -> tuple[str, str, str]:
 
     # skill_root 以下のサブディレクトリにある SKILL.md を探す
     root_path = os.path.join(repo_dir, skill_root)
-    if os.path.isdir(root_path):
+    if _plain_inside(repo_dir, root_path) and os.path.isdir(root_path):
         for entry in os.listdir(root_path):
             md = os.path.join(root_path, entry, "SKILL.md")
-            if os.path.isfile(md):
+            if _plain_inside(repo_dir, md) and os.path.isfile(md):
                 candidates.append(md)
 
     # リポジトリ直下の SKILL.md もチェック（単体スキルリポジトリ対応）
     root_md = os.path.join(repo_dir, "SKILL.md")
-    if os.path.isfile(root_md):
+    if _plain_inside(repo_dir, root_md) and os.path.isfile(root_md):
         candidates.append(root_md)
 
     if not candidates:
@@ -318,11 +346,14 @@ def _scan_patterns(
     """ファイルを行単位で走査しパターンを検索する。ファイルごとに最初の1件のみ記録。"""
     results: list[str] = []
     for dirpath, dirnames, filenames in os.walk(repo_dir):
-        dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules")]
+        dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules")
+                       and not _linked(os.path.join(dirpath, d))]
         for fname in filenames:
             if not any(fname.endswith(ext) for ext in extensions):
                 continue
             fpath = os.path.join(dirpath, fname)
+            if _linked(fpath) or not os.path.isfile(fpath):
+                continue
             try:
                 with open(fpath, encoding="utf-8", errors="ignore") as f:
                     for line in f:
@@ -426,7 +457,13 @@ def check_security(repo_dir: str) -> tuple[str, list[str]]:
     skill_dirs = set()
     for root, dirs, files in os.walk(repo_dir):
         has_modules = "node_modules" in dirs
-        dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules"))
+        # リンク先は未検証なので明示的な警告にする。ディレクトリも辿らない。
+        linked = {name for name in [*dirs, *files]
+                  if name != ".git" and _linked(os.path.join(root, name))}
+        for name in sorted(linked):
+            relative = os.path.relpath(os.path.join(root, name), repo_dir)
+            warnings.append(f"{relative}: リンク（参照先は未検証）")
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules") and d not in linked)
         if "SKILL.md" not in files and root not in skill_dirs:
             continue
         if has_modules:
@@ -438,7 +475,7 @@ def check_security(repo_dir: str) -> tuple[str, list[str]]:
             relative = os.path.relpath(path, repo_dir)
             if name.lower().endswith(SCRIPT_EXTENSIONS):
                 warnings.append(f"{relative}: 同梱スクリプト")
-            if os.path.islink(path) or not os.path.isfile(path):
+            if name in linked or not os.path.isfile(path):
                 continue
             try:
                 warnings.extend(_scan_bundle_file(path, relative))

@@ -2,6 +2,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -37,6 +38,40 @@ class VerifySecurityTests(unittest.TestCase):
         (self.root / "build.js").touch()
         (self.root / "node_modules").mkdir()
         self.assertEqual(verify_skill.check_security(str(self.root)), ("ok", []))
+
+    def test_linked_bundle_is_warned_without_reading_target(self):
+        outside = self.root.parent / (self.root.name + "-outside")
+        outside.mkdir()
+        self.addCleanup(outside.rmdir)
+        script = outside / "outside.py"
+        script.write_text("os.system('dummy')", encoding="utf-8")
+        self.addCleanup(script.unlink)
+        try:
+            (self.skill / "scripts").symlink_to(outside, target_is_directory=True)
+            (self.skill / "note.txt").symlink_to(script)
+            (self.skill / "file.py").symlink_to(script)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink unavailable")
+        with patch("builtins.open", wraps=open) as opened:
+            status, warnings = verify_skill.check_security(str(self.root))
+            verify_skill.check_network(str(self.root))
+        self.assertEqual(status, "warn")
+        for name in ("scripts", "note.txt", "file.py"):
+            self.assertTrue(any(str(Path("skills/demo") / name) in w and "未検証" in w for w in warnings))
+        self.assertFalse(any(r"os\.system" in w for w in warnings))
+        self.assertFalse(any(Path(call.args[0]).name in {"file.py", "note.txt", "outside.py"}
+                             for call in opened.call_args_list))
+
+    def test_linked_skill_metadata_is_not_validated(self):
+        original = self.skill / "SKILL.md"
+        external = self.root / "external.md"
+        original.rename(external)
+        try:
+            original.symlink_to(external)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink unavailable")
+        self.assertEqual(verify_skill.check_skill_md(str(self.root), "skills")[0], "fail")
+        self.assertIn("未検証", self.warnings())
 
     def test_allowed_tools_with_utf8_bom(self):
         self.write_skill("allowed-tools: Bash\n")

@@ -74,6 +74,7 @@ python <SKILLS_BASE>/skill-creator/scripts/verify_skill.py <URL またはロー�
 #### セキュリティ警告
 
 - SKILL.md の `allowed-tools` によるシェル事前承認、日英の実行を急かす指示、行頭の `!` や感嘆符に続くバッククォートによるコマンド埋め込みをファイル名・行番号付きで示す。
+- シンボリックリンクや Windows のジャンクション等は辿らず、参照先が未検証であることを警告する。リンク先の SKILL.md を妥当性の根拠にしない。
 - 危険なコードの検査に加え、スキル配下の `node_modules` と同梱スクリプト（`.mjs`・`.cjs` を含む）を列挙する。
 - 同じファイルに1,000字以上の Base64 様文字列と展開・実行パターン（`inflateRawSync`、`FromBase64String`、`base64 -d`、`curl ... | sh` など）があれば警告する。
 
