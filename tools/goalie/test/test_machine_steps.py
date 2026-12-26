@@ -262,6 +262,35 @@ class MachineStepsTest(unittest.TestCase):
         self.assertTrue((self.box / job.ATTENTION_DIR / f"{other}.json").exists())
         self.assertIn("人の確認が必要です", self.current(other))
 
+    def test_zero_written_in_other_forms_is_still_undecided(self):
+        """全角の ０ や 00 も「決められない」。最後の選択肢として進めない。"""
+        for index, zero in enumerate(("０", "00")):
+            with self.subTest(zero=zero):
+                self.other_target(f"zero-{index}")
+                self.machine("choose", CHOICE)
+                job_id, _ = self.hand("choose")
+                ticket = self.answer(job_id, f"見直した\n結果: {zero} 根拠: 判断材料が足りない\n")
+                self.assertIn("人の確認が必要です", self.report(ticket))
+                self.assertEqual(self.state(job_id)["machine"]["state"], "review")
+
+    def test_failed_judge_is_not_taken_as_an_unsure_answer(self):
+        """判定 AI の失敗・読めない答えは確認待ち。確度不足の答え（unsure）だけが unsure の遷移へ進む。"""
+        text = JUDGED.replace("要望}\n", "要望}\n      unsure: UNSURE\n      min_confidence: 0.6\n") + (
+            "  - from: kind\n    to: plan\n    condition_rule: \"startswith:last_output:UNSURE\"\n    priority: 3\n")
+
+        def answer(choice, confidence):
+            return json.dumps({"answers": {"answer": {"choice": choice, "confidence": confidence}}})
+        cases = {"failed": (None, False), "list": ("[]", False), "unknown": (answer("OTHERS", 0.1), False),
+                 "text": (answer("BUG", "high"), False), "nan": (answer("BUG", float("nan")), False),
+                 "low": (answer("BUG", 0.1), True), "other": (answer("other", 0.9), True)}
+        for name, (raw, moves) in cases.items():
+            with self.subTest(name=name), patch.object(machine_steps, "judge_available", lambda: True), \
+                    patch.object(machine_steps, "run_judge", lambda questions, text: raw):
+                self.other_target(f"judge-{name}")
+                self.machine("triage", text)
+                job_id, _ = self.hand("triage")
+                self.assertIn("計画する" if moves else "判定 AI がステート kind を決めませんでした", self.current(job_id))
+
     def judge(self, *choices):
         """判定 AI の答えを順に返す（遷移の choice の index。None は確度不足）。"""
         answers = iter(choices)

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -484,7 +485,7 @@ def parse(box: Path, job_id: str):
             match = RESULT_LINE.match(lines[-1])
             if not match:
                 raise report_ticket.FormatError("最後の行を「結果: <番号> 根拠: <1 文>」にします")
-            choice, reason = match[1], (match[2] or "").strip()
+            choice, reason = str(int(match[1])), (match[2] or "").strip()   # 全角や 00 も同じ番号にする
             if int(choice) > len(machine["choices"]):
                 raise report_ticket.FormatError(f"結果の番号は 0〜{len(machine['choices'])} のどれかにします")
             lines = lines[:-1]
@@ -809,20 +810,24 @@ def _enter(box: Path, data: dict, ticket: str = "", found=None, token: str = "")
 
 
 def _judge_state(spec: dict, ctx: dict) -> "str | None":
-    """判定だけのステートを判定 AI で決める（statemachine-use の judge_state_output と同じ読み方）。"""
+    """判定だけのステートを判定 AI で決める（statemachine-use の judge_state_output と同じ読み方）。
+
+    判定 AI の失敗・読めない答え・選択肢に無い答えは None（確認待ち）。確度不足の答え（unsure）とは分ける。"""
     judge = spec.get("judge") or {}
     text = re.sub(r"\{\{([^}]+)\}\}", lambda m: str(ctx.get(m[1].strip(), m[0])), str(judge.get("input") or ""))
     raw = run_judge(spec.get("question") or {}, text)
     try:
         answer = (json.loads(raw or "{}").get("answers") or {}).get("answer") or {}
-    except (ValueError, AttributeError):
+        picked, confidence = str(answer.get("choice") or ""), float(answer.get("confidence") or 0)
+    except (ValueError, TypeError, AttributeError):
         return None
     keys = [str(k) for k in (judge.get("choices") or {})] if isinstance(judge.get("choices"), dict) \
         else [str(c[0]) for c in judge.get("choices") or []]
-    picked = str(answer.get("choice") or "")
-    if picked == "other" or float(answer.get("confidence") or 0) < float(judge.get("min_confidence") or 0):
+    if not math.isfinite(confidence) or (picked != "other" and picked not in keys):
+        return None
+    if picked == "other" or confidence < float(judge.get("min_confidence") or 0):
         return judge.get("unsure") or None
-    return picked if picked in keys else None
+    return picked
 
 
 def _finish(box: Path, data: dict, output: str, found, token: str = "") -> dict:

@@ -247,6 +247,20 @@ class RouteSyncTest(unittest.TestCase):
                 self.assertEqual(targets["docs"]["description"], "代替の見出し")
                 self.assertEqual(targets["ops"]["description"], "運用")
 
+    def test_description_skips_frontmatter(self):
+        cases = {"heading": ("---\ntitle: 内部\ntags: [a]\n---\n\n# 見出し\n", "見出し"),
+                 "list": ("---\ntags:\n  - a\n# メモ\n---\n見出し\n===\n", "見出し"),
+                 "only": ("---\ntitle: 内部\n---\n本文\n", ""),
+                 "crlf": ("---\r\ntitle: 内部\r\n---\r\n# 見出し\r\n", "見出し"),
+                 "rule": ("---\n# 見出し\n---\n# 次\n", "見出し"),
+                 "unclosed": ("---\ntitle: 内部\n\n# 見出し\n", "見出し")}
+        for name, (text, expected) in cases.items():
+            with self.subTest(name=name):
+                folder = self.root / name
+                folder.mkdir()
+                (folder / "README.md").write_bytes(text.encode("utf-8"))
+                self.assertEqual(route_sync.description(folder, []), expected)
+
     def test_metadata_size_limit(self):
         docs = self.root / "docs"
         self.config()
