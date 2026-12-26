@@ -2,7 +2,7 @@
 name: statemachine-use
 description: 「ステートマシンを実行して」「ステートマシンを作成/作って」「YAMLワークフローを動かして」「ワークフローを回して」「エージェントループを起動して」「このYAMLを実行して」などで発動。作成モード（手順を.statemachine/{名前}/に生成）と実行モード（YAMLをLLM駆動で実行）を持つ。
 metadata:
-  version: 2.3.0
+  version: 2.4.0
   tier: experimental
   category: workflow
   tags:
@@ -327,6 +327,11 @@ command -v agent-herd >/dev/null 2>&1 && agent-herd config --check judge >/dev/n
 > `agent-herd harness statemachine --workflow …` が使える環境では、この手順をすべて
 > ハーネスに任せる方が確実（ハーネスは同じ判定 AI を自分で呼ぶ）。会話の中で 1 ステートずつ
 > 回すときだけ、以下の手順に従う。
+
+> 外部のハーネス（goalie など）が 1 ステートずつ人やモデルに渡すときは、`next_state.py {名前} --states`
+> （開始ステート・入力の宣言・各ステートの性質）と `--state {id} --state-action --context '…'`
+> （そのステートで渡すアクション文と出力の形）で定義を読む。遷移は今までどおり `--auto-eval`・`--eval`・
+> `--judge-answers` で決める。
 
 ### Step 1〜N: ステートループ（terminal まで繰り返す）
 

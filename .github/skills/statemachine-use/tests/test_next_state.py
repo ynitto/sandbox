@@ -236,3 +236,33 @@ def test_legacy_fills_key_missing_from_context(workflow):
     assert run(workflow, "--state", "classify", "--eval", "{}",
                "--output", "kind=FEATURE req",
                "--context", json.dumps({"last_output": "unclear"})) == "feature"
+
+
+# ── --state-action: 外部ハーネスが 1 ステートずつ渡す文 ────────────────
+
+def test_state_action_renders_the_action_and_its_contract(tmp_path):
+    path = tmp_path / "workflow.yaml"
+    path.write_text(
+        "name: act\ninitial_state: write\nstates:\n"
+        "  write:\n    description: 書く\n    action: \"{{topic}} について書く\"\n"
+        "    output_validator: \"startswith:OK,FAILED\"\n"
+        "  done:\n    terminal: true\n    action: 仕上げる\n"
+        "transitions:\n  - from: write\n    to: done\n    condition: \"\"\n",
+        encoding="utf-8")
+    data = json.loads(run(str(path), "--state", "write", "--state-action",
+                          "--context", '{"topic":"検索"}'))
+    assert data["action"] == "検索 について書く"
+    assert data["output_validator"] == "startswith:OK,FAILED"
+    assert data["terminal"] is False and data["judge_only"] is False
+    done = json.loads(run(str(path), "--state", "done", "--state-action"))
+    assert done["terminal"] is True and done["action"] == "仕上げる"
+
+
+def test_states_lists_the_shape_of_the_definition(tmp_path):
+    path = tmp_path / "workflow.yaml"
+    path.write_text(WORKFLOW, encoding="utf-8")
+    data = json.loads(run(str(path), "--states"))
+    assert data["initial_state"] == "classify"
+    assert {s["id"]: s["terminal"] for s in data["states"]} == {
+        "classify": False, "bug": True, "feature": True, "ask": True}
+    assert all(s["check"] is False for s in data["states"])

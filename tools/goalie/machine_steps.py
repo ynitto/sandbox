@@ -1,0 +1,564 @@
+"""ステートマシンを指名した依頼を、マシンの 1 ステートずつ Luna に渡す（Luna 向けの段階 2 の残り）。
+
+マシンが正本。goalie は statemachine-use の next_state.py で開始ステート・アクション文・遷移を出し、
+自分では遷移を作らない。Luna には「いまのステートでやること・答えの形・報告コマンド」だけを渡す。
+
+決まり（2026-12-26 にくもじろう・もふおと合意）:
+- 名前を指名して定義が見つからなければ、通常の依頼に戻さず確認待ちにする（工程を飛ばさない）。
+- 開始時にマシンの名前・定義のパス・定義一式のハッシュ・実行 ID を固定する。定義が変わったら止める。
+- 遷移は報告の目印ごとに 1 回だけ（同じ報告の送り直しでは進まない）。
+- 機械で決まる条件（condition_rule）は先に決める。決まらない分岐は、Luna の「結果」と判定 AI の独立した
+  答え（Luna の結論を見せない）を比べ、一致で遷移。割れたら根拠を足す手を 1 回だけ出し、なお割れたら
+  両者の判断と根拠を残して確認待ち。判定 AI の確度不足・一致する遷移が無い（NONE）も確認待ち。
+- 判定だけのステートは判定 AI だけで決める（判定 AI が無ければ、定義の短い生成用の文で Luna が 1 語答える）。
+- 必須の入力が依頼文に無ければ推測せず確認待ち。手の上限を超えたら確認待ち。
+
+この版で扱わないもの（従来の 1 通で渡す形のまま）: 検査（check）を宣言したステートがあるマシン。
+検査コマンドの実行の境界（登録・承認済みの定義、実行ファイル・引数・作業フォルダの検証）を決めてから足す。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+SCRIPT = "statemachine-use/scripts/next_state.py"
+MAX_STEPS = 30            # マシンの max_steps より小さければこちら
+CALL_TIMEOUT = 60
+JUDGE_TIMEOUT = 120
+OUTPUT_LIMIT = 6000       # 1 ステートの出力として持つ量（判定・次のアクションの {{last_output}} に使う）
+UNKNOWN = "0"             # 「分からない」の選択肢
+RESULT_LINE = re.compile(r"^\s*結果\s*[:：]\s*(\d+)\s*(?:根拠\s*[:：]\s*(.*))?$")
+
+
+class MachineError(Exception):
+    """マシンを回せない（定義・スキルの呼び出しの失敗）。人に知らせて止める理由になる。"""
+
+
+# ---------------------------------------------------------------- 定義の場所と固定
+def find_workflow(box: Path, to: str, name: str) -> "Path | None":
+    """依頼が指名したマシンの workflow.yaml。作業フォルダの .statemachine と、共通フォルダ（auto_routing.statemachines）。"""
+    import runner
+
+    roots = [Path(to) / ".statemachine"] if to else []
+    try:
+        store = (runner.load_targets(box).get("auto_routing") or {}).get("statemachines")
+    except (OSError, ValueError, AttributeError):
+        store = None
+    if isinstance(store, str) and store.strip():
+        roots.append(Path(store))
+    candidates = [root / name / "workflow.yaml" for root in roots]
+    try:   # 受け箱の索引（route-sync）に載った共通フォルダのマシン
+        index = json.loads((box / runner.route_sync.INDEX_NAME).read_text(encoding="utf-8-sig"))
+        for item in (index.get("machines") if isinstance(index, dict) else None) or []:
+            if isinstance(item, dict) and item.get("name") == name and isinstance(item.get("path"), str):
+                candidates.append(Path(item["path"]) / "workflow.yaml")
+    except (OSError, ValueError, AttributeError):
+        pass
+    for path in candidates:
+        if path.is_file() and not any(_link(p) for p in (path, path.parent)):
+            return path.absolute()
+    return None
+
+
+def _link(path: Path) -> bool:
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def definition_digest(workflow: Path) -> str:
+    """定義一式（workflow.yaml と同じフォルダの下のファイル）のハッシュ。リンクがあれば MachineError。"""
+    folder = workflow.parent
+    digest = hashlib.sha256()
+    for path in sorted(folder.rglob("*")):
+        if _link(path):
+            raise MachineError(f"マシンの定義にリンクがあります: {path.relative_to(folder)}")
+        if path.is_file():
+            digest.update(path.relative_to(folder).as_posix().encode() + b"\0")
+            digest.update(path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+# ---------------------------------------------------------------- next_state.py と判定 AI
+def _script(box: Path) -> "Path | None":
+    import runner
+
+    return runner.installed_skill(box, SCRIPT)
+
+
+def call(box: Path, workflow: Path, *args: str, context: "dict | None" = None) -> "tuple[int, str]":
+    """next_state.py を呼ぶ。（終了コード, 標準出力）。起動できなければ MachineError。"""
+    script = _script(box)
+    if script is None:
+        raise MachineError("statemachine-use が入っていません")
+    argv = [sys.executable, str(script), str(workflow), *args]
+    if context is not None:
+        argv += ["--context", json.dumps(context, ensure_ascii=False)]
+    try:
+        done = subprocess.run(argv, capture_output=True, timeout=CALL_TIMEOUT, stdin=subprocess.DEVNULL,
+                              cwd=str(workflow.parent), env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    except (OSError, subprocess.SubprocessError) as error:
+        raise MachineError(f"next_state.py を実行できません（{error}）") from None
+    out = done.stdout.decode("utf-8", errors="replace").strip()
+    if done.returncode not in (0, 3, 4):
+        err = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
+        raise MachineError(f"next_state.py が失敗しました（{(err or ['終了コード ' + str(done.returncode)])[-1][:200]}）")
+    return done.returncode, out
+
+
+def call_json(box: Path, workflow: Path, *args: str, context: "dict | None" = None) -> dict:
+    code, out = call(box, workflow, *args, context=context)
+    try:
+        data = json.loads(out)
+    except ValueError:
+        raise MachineError(f"next_state.py の出力を読めません（{' '.join(args)}）") from None
+    if not isinstance(data, dict):
+        raise MachineError("next_state.py の出力が JSON オブジェクトではありません")
+    data["_code"] = code
+    return data
+
+
+def judge_available() -> bool:
+    """agent-herd の判定 AI が設定済みか（statemachine-use の judge_bridge.judge_configured と同じ確かめ方）。"""
+    exe = shutil.which("agent-herd")
+    if not exe:
+        return False
+    try:
+        done = subprocess.run([exe, "config", "--check", "judge"], capture_output=True, timeout=20,
+                              stdin=subprocess.DEVNULL)
+        info = json.loads(done.stdout.decode("utf-8", errors="replace").strip() or "{}")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+    return done.returncode == 0 and isinstance(info, dict) and info.get("mode") == "pinned"
+
+
+def run_judge(questions: dict, text: str) -> "str | None":
+    """agent-herd judge の標準出力（{"answers": …}）。使えない・失敗なら None。"""
+    exe = shutil.which("agent-herd")
+    if not exe:
+        return None
+    try:
+        done = subprocess.run([exe, "judge", "--questions", json.dumps(questions, ensure_ascii=False)],
+                              input=text.encode("utf-8"), capture_output=True, timeout=JUDGE_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = done.stdout.decode("utf-8", errors="replace").strip()
+    return out if done.returncode in (0, 1) and out else None
+
+
+# ---------------------------------------------------------------- 始める
+def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
+    """1 ステートずつの記録を作る。None なら従来の 1 通で渡す（スキルが無い・古い・検査のあるマシン）。
+
+    名前を指名して定義が見つからない・定義が壊れているときは、止まった記録を作る（工程を飛ばさない）。
+    """
+    import runner
+
+    name = meta["machine"]
+    data = {"version": 2, "kind": "machine", "job_id": job_id, "dir": to, "at": 2, "config": {},
+            "words": [], "references": "", "searches": {}, "check": None, "check_tries": 0, "check_output": "",
+            "outcome": None, "work": "", "artifacts": [], "record": "なし（ステートマシンの依頼）",
+            "times": {"2": runner._now_iso()}, "ticket": None, "accepted": [], "reply": False,
+            "machine": {"name": name, "phase": "state", "state": None, "n": 0, "inputs": {}, "history": [],
+                        "last_output": "", "choices": [], "luna": None, "judge": None, "evidence": False}}
+    if _script(box) is None:
+        return None   # statemachine-use が無い。従来の 1 通で渡す（セッションと作法フックが確かめる）
+    workflow = find_workflow(box, to, name)
+    if workflow is None:
+        return _stopped(box, data, "machine-missing", f"指名されたステートマシン {name} の定義が見つかりません")
+    try:
+        shape = call_json(box, workflow, "--states")
+    except MachineError as error:
+        if "--states" in str(error) or "unrecognized" in str(error):
+            return None   # 古い statemachine-use。従来の形で渡す
+        return _stopped(box, data, "machine-invalid", str(error))
+    if any(state.get("check") for state in shape.get("states", [])):
+        return None
+    try:
+        digest = definition_digest(workflow)
+    except (OSError, MachineError) as error:
+        return _stopped(box, data, "machine-invalid", str(error))
+    data["config"] = {"machine": {"name": name, "workflow": str(workflow), "digest": digest,
+                                  "run_id": uuid.uuid4().hex, "judge": judge_available()},
+                      "max_steps": min(MAX_STEPS, int(shape.get("max_steps") or MAX_STEPS))}
+    machine = data["machine"]
+    machine["state"] = shape["initial_state"]
+    machine["judge_only"] = {s["id"]: bool(s.get("judge_only")) for s in shape.get("states", [])}
+    machine["terminal"] = {s["id"]: bool(s.get("terminal")) for s in shape.get("states", [])}
+    inputs = shape.get("inputs") or []
+    machine["input_decl"] = [{"key": i.get("key"), "label": i.get("label") or i.get("key"),
+                              "required": i.get("required", True) is not False} for i in inputs if i.get("key")]
+    if machine["input_decl"]:
+        machine["phase"] = "inputs"
+    runner.save_steps(box, job_id, data)
+    if machine["phase"] == "state":
+        _enter(box, data)
+    return runner.load_steps(box, job_id)
+
+
+def _stopped(box: Path, data: dict, reason: str, detail: str) -> dict:
+    import runner
+
+    data["machine"]["stopped"] = {"reason": reason, "detail": detail}
+    runner.save_steps(box, data["job_id"], data)
+    runner.flag_job(box, data["job_id"], reason, detail)
+    return data
+
+
+# ---------------------------------------------------------------- 渡す文
+def _context(box: Path, data: dict) -> dict:
+    import runner
+
+    machine = data["machine"]
+    body = runner._job_body(box, data["job_id"]) or ""
+    return {**machine.get("inputs", {}), "input": body, "last_output": machine.get("last_output", "")}
+
+
+def _workflow(data: dict) -> Path:
+    return Path(data["config"]["machine"]["workflow"])
+
+
+def _choices(box: Path, data: dict) -> list:
+    """いまのステートから出る遷移のうち、機械で決まらないかもしれないもの（Luna に番号で答えさせる）。"""
+    machine = data["machine"]
+    ctx = {**_context(box, data), "last_output": ""}
+    auto = call_json(box, _workflow(data), "--state", machine["state"], "--auto-eval", context=ctx)
+    if auto.get("auto_advance"):
+        return []
+    return [{"index": c["index"], "text": c.get("outcome") or c.get("condition") or c.get("to")}
+            for c in auto.get("conditions", []) if c.get("needs_llm_eval")]
+
+
+def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", python: str = "python") -> str:
+    import report_ticket
+    import runner
+
+    job_id, machine = data["job_id"], data["machine"]
+    if machine.get("stopped"):
+        return (f"この依頼（{job_id}）は人の確認が必要です: {machine['stopped']['detail']}。"
+                "直したり送り直したりせず、このセッションはここで終わります。\n")
+    if data["at"] > len(runner.STEP_NAMES):
+        return f"この依頼は終わりました（{job_id}）。このセッションはここで終わります。\n"
+    ticket = runner.step_ticket(box, data)
+    answer = report_ticket.answer_file(box, job_id, ticket).resolve()
+    command = runner.report_command(base, ticket, token_arg=token_arg)
+    name = machine["name"]
+    lines = [note] if note else []
+    if machine["phase"] == "inputs":
+        lines += [f"[入力] ステートマシン {name} を始める前に、入力の値を依頼文から書き出します。推測で埋めません。"
+                  "依頼文に無い値は空のままにします。",
+                  *[f"  {i['key']}: {i['label']}{'（必須）' if i['required'] else ''}" for i in machine["input_decl"]],
+                  f"{answer} に 1 行 1 つ「キー: 値」で書きます。"]
+    else:
+        n = machine["n"] + 1
+        try:
+            action = call_json(box, _workflow(data), "--state", machine["state"], "--state-action",
+                               context=_context(box, data))
+        except MachineError as error:
+            return f"この依頼（{job_id}）を進められません: {error}。このセッションはここで終わります。\n"
+        head = f"[{n}] ステート {machine['state']}" + (f"（{action.get('description')}）" if action.get("description") else "")
+        if machine["phase"] == "evidence":
+            luna, judge = machine["luna"], machine["judge"]
+            lines += [f"{head} の結果の根拠を足します。あなたの答えは「{luna['text']}」、"
+                      f"判定 AI の答えは「{judge['text']}」で、分かれました。",
+                      "確かめた事実（読んだファイル、出力、依頼文の該当箇所）を書き、もう一度結果を選びます。"
+                      "結論を変えてもかまいません。"]
+        else:
+            lines += [head, action.get("action") or "（このステートのアクション文はありません。依頼文に沿って進めます）"]
+        validator = action.get("output_validator") or ""
+        first = (f"1 行目は {validator.split(':', 1)[1].replace(',', ' か ')} のどれか" if validator.startswith("startswith:")
+                 else "1 行目から、このステートの出力")
+        lines += [f"結果を {answer} に書きます。", f"  {first}"]
+        choices = machine.get("choices") or []
+        if choices and machine["phase"] in ("state", "evidence"):
+            lines += ["  最後の行: 結果: <番号> 根拠: <1 文>（番号は次のどれか。決められなければ 0）",
+                      *[f"    {i + 1}. {c['text']}" for i, c in enumerate(choices)]]
+    lines += ["書いたら次を実行します。", f"  {command}"]
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- 報告を受ける
+def parse(box: Path, job_id: str):
+    """報告の答えの書式を確かめる。違えば FormatError（直す点）。"""
+    import report_ticket
+    import runner
+
+    def parse_content(content: str) -> dict:
+        data = runner.load_steps(box, job_id) or {}
+        machine = data.get("machine") or {}
+        text = content.replace("\r\n", "\n").strip()
+        if not text:
+            raise report_ticket.FormatError("答えが空です")
+        if machine.get("phase") == "inputs":
+            values = {}
+            keys = {i["key"] for i in machine.get("input_decl", [])}
+            for line in text.splitlines():
+                key, sep, value = line.partition(":") if ":" in line else line.partition("：")
+                if sep and key.strip() in keys and value.strip():
+                    values[key.strip()] = value.strip()
+            return {"inputs": values}
+        lines = text.splitlines()
+        choice, reason = None, ""
+        if machine.get("choices"):
+            match = RESULT_LINE.match(lines[-1])
+            if not match:
+                raise report_ticket.FormatError("最後の行を「結果: <番号> 根拠: <1 文>」にします")
+            choice, reason = match[1], (match[2] or "").strip()
+            if int(choice) > len(machine["choices"]):
+                raise report_ticket.FormatError(f"結果の番号は 0〜{len(machine['choices'])} のどれかにします")
+            lines = lines[:-1]
+        output = "\n".join(lines).strip()
+        if not output and machine.get("phase") == "state":
+            raise report_ticket.FormatError("1 行目からこのステートの出力を書きます")
+        if machine.get("phase") == "state" and data.get("config", {}).get("machine"):
+            try:
+                error = _validator_error(box, data, output)
+            except MachineError:
+                error = ""   # 定義を読めないときは受けてから止める（apply が理由を残す）
+            if error:
+                raise report_ticket.FormatError(error)
+        return {"output": output[:OUTPUT_LIMIT], "choice": choice, "reason": reason[:300]}
+
+    return parse_content
+
+
+def _validator_error(box: Path, data: dict, output: str) -> str:
+    action = call_json(box, _workflow(data), "--state", data["machine"]["state"], "--state-action",
+                       context=_context(box, data))
+    validator = action.get("output_validator") or ""
+    if validator.startswith("startswith:") and output:
+        allowed = [v.strip() for v in validator.split(":", 1)[1].split(",") if v.strip()]
+        first = output.splitlines()[0].strip()
+        if allowed and not any(first.startswith(v) for v in allowed):
+            return f"1 行目は {' か '.join(allowed)} で始めます"
+    return ""
+
+
+def apply_report(box: Path, job_id: str, token: str, ticket: str):
+    """（apply, applied）。step のロックの中で呼ばれる（_report_step）。"""
+    import report_ticket
+    import runner
+
+    def apply(parsed: dict) -> dict:
+        found = runner._step_job(box, job_id, token)
+        data = runner._step_data(box, job_id, ticket, (2,))
+        machine = data["machine"]
+        if found is None:
+            if runner._applied_by(box, job_id, "record", ticket, ("done",)):
+                runner._finish_cleanup(box, job_id)   # この報告で完了を記録した直後に止まっていた
+                data["at"] = len(runner.STEP_NAMES) + 1
+                _accept(data, ticket)
+                runner.save_steps(box, job_id, data)
+                return {"status": "done", "message": f"この依頼は終わりました（{job_id}）。このセッションはここで終わります。"}
+            return {"status": "already", "message": f"{job_id} は別の経路で終わっています。このセッションはここで終わります。"}
+        if machine.get("stopped"):
+            return _stop_receipt(data)
+        if "give_up" in parsed:
+            return _stop(box, data, ticket, "machine-format", parsed["give_up"])
+        try:
+            if definition_digest(_workflow(data)) != data["config"]["machine"]["digest"]:
+                return _stop(box, data, ticket, "machine-changed", "作業中にステートマシンの定義が変わりました")
+            if machine["phase"] == "inputs":
+                return _take_inputs(box, data, ticket, parsed["inputs"], found, token)
+            return _advance(box, data, ticket, parsed, found, token)
+        except MachineError as error:
+            return _stop(box, data, ticket, "machine-error", str(error))
+        except (ValueError, runner.FinishLockError) as error:   # 完了の記録の前に止まった（状態は変えていない）
+            raise report_ticket.Refused("invalid", f"完了を記録できませんでした: {error}") from None
+        # OSError は処理中のまま残す（同じ内容の送り直しで再開する）
+
+    return apply, runner._step_applied(box, job_id, ticket)
+
+
+def _accept(data: dict, ticket: str) -> None:
+    if ticket and ticket not in data.get("accepted", []):
+        data["accepted"] = [*data.get("accepted", []), ticket]
+
+
+def _stop(box: Path, data: dict, ticket: str, reason: str, detail: str) -> dict:
+    import runner
+
+    _accept(data, ticket)
+    data["machine"]["stopped"] = {"reason": reason, "detail": detail}
+    runner.save_steps(box, data["job_id"], data)
+    runner.flag_job(box, data["job_id"], reason, detail)
+    return _stop_receipt(data)
+
+
+def _stop_receipt(data: dict) -> dict:
+    return {"status": "stopped", "message": f"この依頼は人の確認が必要です: {data['machine']['stopped']['detail']}。"
+                                            "このセッションはここで終わります。"}
+
+
+def _take_inputs(box: Path, data: dict, ticket: str, values: dict, found, token: str = "") -> dict:
+    import runner
+
+    machine = data["machine"]
+    code, out = call(box, _workflow(data), "--inputs", context=values)
+    try:
+        resolved = json.loads(out)
+    except ValueError:
+        raise MachineError("入力の確認の出力を読めません") from None
+    if code == 4 or resolved.get("missing"):
+        labels = {i["key"]: i["label"] for i in machine["input_decl"]}
+        missing = "・".join(labels.get(k, k) for k in resolved.get("missing", []))
+        return _stop(box, data, ticket, "machine-inputs", f"必須の入力（{missing}）が依頼文にありません（推測で埋めません）")
+    machine["inputs"] = {k: v for k, v in (resolved.get("values") or {}).items() if isinstance(v, (str, int, float))}
+    machine["phase"] = "state"
+    _accept(data, ticket)
+    runner.save_steps(box, data["job_id"], data)
+    return _enter(box, data, ticket, found, token)
+
+
+def _transition(box: Path, data: dict, parsed: dict) -> "tuple[str | None, str]":
+    """（次のステート, 止める理由）。次のステートが None なら止める。"""
+    machine = data["machine"]
+    workflow, state = _workflow(data), machine["state"]
+    first = parsed["output"].splitlines()[0].strip() if parsed["output"] else ""
+    ctx = {**_context(box, data), "last_output": first}
+    auto = call_json(box, workflow, "--state", state, "--auto-eval", context=ctx)
+    if auto.get("auto_advance"):
+        return auto["next_state"], ""
+    if auto.get("resolved") is not None:
+        resolved = auto["resolved"]
+        return (None, f"ステート {state} から進める遷移がありません") if resolved == "NONE" else (resolved, "")
+    choices = machine.get("choices") or []
+    pick = parsed.get("choice")
+    luna_next = None
+    if pick and pick != UNKNOWN and choices:
+        index = choices[int(pick) - 1]["index"]
+        _, out = call(box, workflow, "--state", state, "--eval", json.dumps({str(index): True}), context=ctx)
+        luna_next = out.strip() if out.strip() not in ("", "NONE") else None
+    if not data["config"]["machine"].get("judge"):
+        if luna_next is None:
+            return None, f"ステート {state} の結果を決められませんでした（Luna の答え: 分からない）"
+        return luna_next, ""
+    # 判定 AI は Luna の結論（結果の行）を見ずに、出力と根拠の材料だけから独立に判定する。
+    material = parsed["output"] + (f"\n\n根拠:\n{parsed['evidence']}" if parsed.get("evidence") else "")
+    raw = run_judge(auto.get("judge_questions") or {}, material)
+    judge_next = None
+    if raw:
+        code, out = call(box, workflow, "--state", state, "--judge-answers", raw, context=ctx)
+        judge_next = out.strip() if code == 0 and out.strip() not in ("", "NONE") else None
+    machine["luna"] = {"next": luna_next, "text": _choice_text(choices, pick), "reason": parsed.get("reason", "")}
+    machine["judge"] = {"next": judge_next, "text": judge_next or "決めていない（確度不足）"}
+    if luna_next is not None and luna_next == judge_next:
+        return luna_next, ""
+    if not machine.get("evidence"):
+        return "", ""   # 根拠を足す手を 1 回だけ出す
+    return None, (f"ステート {state} の結果が分かれました（Luna: {machine['luna']['text']}・根拠「{machine['luna']['reason']}」、"
+                  f"判定 AI: {machine['judge']['text']}）")
+
+
+def _choice_text(choices: list, pick) -> str:
+    if not pick or pick == UNKNOWN or not choices:
+        return "分からない"
+    return choices[int(pick) - 1]["text"]
+
+
+def _advance(box: Path, data: dict, ticket: str, parsed: dict, found, token: str = "") -> dict:
+    import runner
+
+    machine = data["machine"]
+    if machine["phase"] == "evidence":
+        parsed = {**parsed, "evidence": parsed["output"], "output": machine["last_full"]}
+    else:
+        machine["last_full"] = parsed["output"]
+    state = machine["state"]
+    if machine["terminal"].get(state):
+        machine["history"].append({"state": state, "output": parsed["output"].splitlines()[0][:200] if parsed["output"] else ""})
+        _accept(data, ticket)
+        return _finish(box, data, parsed["output"], found, token)
+    next_state, reason = _transition(box, data, parsed)
+    if next_state == "":
+        machine["phase"], machine["evidence"] = "evidence", True
+        _accept(data, ticket)
+        runner.save_steps(box, data["job_id"], data)
+        return {"status": "evidence", "message": "結果が判定 AI と分かれました。根拠を足します。"}
+    if next_state is None:
+        return _stop(box, data, ticket, "machine-undecided", reason)
+    first = parsed["output"].splitlines()[0][:200] if parsed["output"] else ""
+    machine["history"].append({"state": state, "output": first, "to": next_state,
+                               "luna": (machine.get("luna") or {}).get("text"), "judge": (machine.get("judge") or {}).get("text")})
+    machine.update(state=next_state, last_output=first, phase="state", evidence=False, luna=None, judge=None)
+    machine["n"] += 1
+    _accept(data, ticket)
+    if machine["n"] >= data["config"]["max_steps"]:
+        return _stop(box, data, ticket, "machine-steps", f"手の上限（{data['config']['max_steps']}）に達しました")
+    runner.save_steps(box, data["job_id"], data)
+    return _enter(box, data, ticket, found, token)
+
+
+def _enter(box: Path, data: dict, ticket: str = "", found=None, token: str = "") -> dict:
+    """次のステートに入る。判定だけのステートは判定 AI で決め、出力の要らない終端は完了する。"""
+    import runner
+
+    machine = data["machine"]
+    for _ in range(data["config"].get("max_steps", MAX_STEPS)):
+        state = machine["state"]
+        action = call_json(box, _workflow(data), "--state", state, "--state-action", context=_context(box, data))
+        if action.get("terminal") and not action.get("action"):
+            machine["history"].append({"state": state})
+            return _finish(box, data, machine.get("last_full", ""), found, token)
+        if action.get("judge_only") and data["config"]["machine"].get("judge"):
+            spec = call_json(box, _workflow(data), "--state", state, "--state-judge")
+            judged = _judge_state(spec, _context(box, data))
+            if judged is None:
+                return _stop(box, data, ticket, "machine-undecided", f"判定 AI がステート {state} を決めませんでした")
+            nxt, reason = _transition(box, data, {"output": judged, "choice": None})
+            if not nxt:
+                return _stop(box, data, ticket, "machine-undecided", reason or f"ステート {state} から進めません")
+            machine["history"].append({"state": state, "output": judged, "to": nxt, "judge": judged})
+            machine.update(state=nxt, last_output=judged, last_full=judged)
+            machine["n"] += 1
+            if machine["n"] >= data["config"]["max_steps"]:
+                return _stop(box, data, ticket, "machine-steps", f"手の上限（{data['config']['max_steps']}）に達しました")
+            continue
+        machine["choices"] = [] if action.get("terminal") else _choices(box, data)
+        data["at"] = 2
+        runner.save_steps(box, data["job_id"], data)
+        return {"status": "worked", "message": f"ステート {state} に進みました。"}
+    return _stop(box, data, ticket, "machine-steps", "手の上限に達しました")
+
+
+def _judge_state(spec: dict, ctx: dict) -> "str | None":
+    """判定だけのステートを判定 AI で決める（statemachine-use の judge_state_output と同じ読み方）。"""
+    judge = spec.get("judge") or {}
+    text = re.sub(r"\{\{([^}]+)\}\}", lambda m: str(ctx.get(m[1].strip(), m[0])), str(judge.get("input") or ""))
+    raw = run_judge(spec.get("question") or {}, text)
+    try:
+        answer = (json.loads(raw or "{}").get("answers") or {}).get("answer") or {}
+    except (ValueError, AttributeError):
+        return None
+    keys = [str(k) for k in (judge.get("choices") or {})] if isinstance(judge.get("choices"), dict) \
+        else [str(c[0]) for c in judge.get("choices") or []]
+    picked = str(answer.get("choice") or "")
+    if picked == "other" or float(answer.get("confidence") or 0) < float(judge.get("min_confidence") or 0):
+        return judge.get("unsure") or None
+    return picked if picked in keys else None
+
+
+def _finish(box: Path, data: dict, output: str, found, token: str = "") -> dict:
+    """終端に着いた。通ったステートの列を残して完了を記録する。"""
+    import runner
+
+    machine = data["machine"]
+    path = " → ".join(h["state"] for h in machine["history"])
+    first = output.splitlines()[0].strip() if output else ""
+    data["outcome"] = "failed" if first.upper().startswith("FAILED") else "ok"
+    data["work"] = (output or "（最後のステートの出力なし）") + f"\n\nステートマシン {machine['name']}: {path}"
+    data["check"] = None
+    if found is None:
+        found = runner._step_job(box, data["job_id"], token)
+    outcome = runner._complete_steps(box, data["job_id"], data, found[1], found[0], token, data.get("ticket") or "")
+    if outcome == "retry":
+        runner.save_steps(box, data["job_id"], data)
+        return {"status": "retry", "message": f"{data['job_id']} は証拠が不足したため再試行待ちです。このセッションはここで終わります。"}
+    data["at"] = len(runner.STEP_NAMES) + 1
+    runner.save_steps(box, data["job_id"], data)
+    return {"status": data["outcome"], "message": f"この依頼は終わりました（{data['job_id']}）。このセッションはここで終わります。"}
