@@ -50,7 +50,8 @@ def help_main():
 機械用入口:
   job        実行キュー（Copilot の機械用入口）
   run        定期の軽い処理
-  batch      バッチ実行""")
+  batch      バッチ実行
+  derivatives 派生物の出典IDの棚卸し（run・status）""")
     return 0
 
 

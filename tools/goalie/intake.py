@@ -970,6 +970,11 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
         if not isinstance(ledger, dict) or not all(isinstance(ledger.get(k), dict) for k in ("sources", "versions")):
             raise ValueError(f"{path} の版管理台帳が不正です")
         versions = ledger["versions"]
+        # 厳格化（共有→非共有）・削除・版違いの検知に使う、この回の更新前の区分・版・削除。
+        before = {key: (record.get("visibility"), record.get("hash"),
+                        record.get("rank", [0, False])[1] if isinstance(record.get("rank"), list)
+                        and len(record["rank"]) == 2 else False)
+                  for key, record in versions.items() if isinstance(record, dict)}
         roots = {str(root) for root in all_roots(places)}
         for key, parts in ledger["sources"].items():
             if not isinstance(parts, list) or len(parts) != 3 or not all(isinstance(s, str) for s in parts):
@@ -1021,11 +1026,42 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             if prior != record:
                 versions[key] = record
                 changed = True
-        if _record_warnings(ledger.setdefault("warnings", {}), warnings, places) or changed:
-            _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
         private_ids = {key for key, record in versions.items()
                        if isinstance(record, dict) and record.get("visibility") == "private"}
-    return overlay_marks(accepted, load_marks(hub)), warnings, private_ids
+        restricted = {key for key in private_ids if before.get(key, (None,))[0] == "public"}
+        for item in accepted:   # 削除・版違いも、未送信の派生物を止める対象（直前照合の stale と同じ）
+            prior = before.get(item["identity"])
+            if prior and prior[0] == "public" and (
+                    (item["deleted"] and not prior[2]) or (prior[1] and prior[1] != item["content_hash"])):
+                restricted.add(item["identity"])
+        if restricted:
+            # 受け口への保存 → 版の確定 → 逆引き、の順。保存に失敗したら版の台帳を進めずに止める
+            # （台帳だけ進むと次回は厳格化の差分が出ず、派生物が残る）。
+            import derivatives
+            derivatives.record_restricted(hub, restricted)
+        if _record_warnings(ledger.setdefault("warnings", {}), warnings, places) or changed:
+            _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
+    rows = overlay_marks(accepted, load_marks(hub))
+    if restricted:
+        _restricted(hub, restricted, rows, warnings, private_ids)
+    return rows, warnings, private_ids
+
+
+def _restricted(hub: Path, identities: set[str], rows: list[dict], warnings: list[dict], private_ids: set[str]) -> None:
+    """共有→非共有・削除・版違いになった投稿の派生物を逆引きして止める（derivatives.on_restricted）。
+
+    検知は版の確定前に受け口へ保存済み。逆引きや失敗記録の保存に失敗したら例外を上げて fail-closed にする
+    （受け口に残るので、棚卸しが必ず再処理する）。"""
+    import derivatives
+    derivatives.on_restricted(hub, identities, _snapshot(hub, rows, warnings, private_ids), recorded=True)
+
+
+def _snapshot(hub: Path, rows: list[dict], warnings: list[dict], restricted: set[str]) -> dict:
+    private = set(restricted)
+    private.update(w["identity"] for w in warnings if w.get("kind") == "misplaced" and w.get("identity"))
+    private.update(row["identity"] for row in rows if row["visibility"] == "private")
+    return {"items": {row["identity"]: row for row in rows}, "private_ids": private,
+            "allow_private": read_config(hub).get("allow_private_copilot") is True}
 
 
 def guard_snapshot(hub: Path) -> dict:
@@ -1034,11 +1070,7 @@ def guard_snapshot(hub: Path) -> dict:
         rows, warnings, restricted = load_with_private_ids(hub)
         if read_roots(hub) is None:
             return {}
-        private = set(restricted)
-        private.update(w["identity"] for w in warnings if w.get("kind") == "misplaced" and w.get("identity"))
-        private.update(row["identity"] for row in rows if row["visibility"] == "private")
-        return {"items": {row["identity"]: row for row in rows}, "private_ids": private,
-                "allow_private": read_config(hub).get("allow_private_copilot") is True}
+        return _snapshot(hub, rows, warnings, restricted)
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
         return {}
 

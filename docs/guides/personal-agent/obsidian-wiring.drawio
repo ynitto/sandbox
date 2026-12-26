@@ -73,7 +73,7 @@
         <mxCell id="work" value="&lt;b&gt;work&lt;/b&gt;&lt;br&gt;継続案件" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="840" y="59" width="160" height="70" as="geometry" />
         </mxCell>
-        <mxCell id="intake" value="&lt;b&gt;intake&lt;/b&gt;&lt;br&gt;投稿の読取・印付け" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="intake" value="&lt;b&gt;intake&lt;/b&gt;&lt;br&gt;投稿の読取・印付け&lt;br&gt;派生物の出典照合" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="50" y="450" width="210" height="76" as="geometry" />
         </mxCell>
         <mxCell id="triage" value="&lt;b&gt;feed_triage&lt;/b&gt;&lt;br&gt;振り分け" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">

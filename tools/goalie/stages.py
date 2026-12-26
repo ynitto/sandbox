@@ -5,7 +5,8 @@
   - 実行の記録（ハブの .goalie/schedule.json。段ごとの状態・開始・終了・最後の成功・連続失敗）
   - 段ごとの結果の 1 行（成功・対象なし・再試行・失敗）
 
-毎分の段は固定の順で呼ぶ: vault import → proposals → cycle → jobs → vault export → vault today-sync（有効時）。
+毎分の段は固定の順で呼ぶ: vault import → derivatives（派生物の出典 ID の棚卸し。番のときだけ進む）→ proposals →
+cycle → jobs → vault export → vault today-sync（有効時）。
 遅い段（intake・harvest など、バッチの段）は run では動かさない。別の DAG（agent-batch）が毎分呼ぶ
 goalie batch が、番を決めて 1 回に 1 件だけ動かす（記録はハブの .goalie/batch.json、書くのは batch だけ）。
 番の決め方は decide() 1 つに閉じ込める。当面は設定の固定の規則で、将来はこの関数だけを差し替えて動的にする。
@@ -146,6 +147,9 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
     table = [
         ("vault-import", [["vault", "import", "--dir", d, *settle]] if vault else None,
          "Obsidian を使っていない"),
+        # 派生物の出典 ID の棚卸し。未完走・期限超過（最終完了から 24 時間超）・逆引きの差分があるときだけ
+        # 1 区切り進める（安全機構なので設定では止めない。集約マークダウン未設定のハブでも旧形式は確かめる）。
+        ("derivatives", [["derivatives", "run", "--dir", d, "--if-due"]], ""),
         ("proposals", proposals or None, "提案の同期を使っていない"),
         ("cycle", [["work", "cycle", "--dir", d]] if g.is_workspace(hub) else None, "ワークスペースではない"),
         ("jobs", jobs, ""),
@@ -255,6 +259,17 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
             specs.append((key, "harvest", [["goalie", "intake", "harvest", "--dir", goal]],
                           rules.get("harvest") or {"at": "08:00", "grace_hours": 6}))
     return specs
+
+
+def batch_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]], dict]]:
+    """batch が番を決める段の全体: 設定に書いた段（slow_stages）と、設定によらず常に置く安全機構の日次段。
+
+    派生物の出典 ID の棚卸し（derivatives）は毎日 1 回、新しい全件照合を始める（続きは毎分の derivatives 段が
+    進める）。時刻は knowledge_curate（03:30）と重ならない 04:30。schedule.derivatives で番だけ変えられる。"""
+    rules = config.get("schedule") if isinstance(config.get("schedule"), dict) else {}
+    daily = ("derivatives", "derivatives", [["goalie", "derivatives", "run", "--dir", str(hub)]],
+             rules.get("derivatives") or {"at": "04:30", "grace_hours": 6})
+    return [*slow_stages(hub, config), daily]
 
 
 def parse_time(value: str | None) -> dt.datetime | None:
@@ -371,7 +386,7 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
     limits = {**DEFAULT_LIMITS, **{k: v for k, v in (config.get("schedule") or {}).items()
                                     if k in DEFAULT_LIMITS}}
     candidates = []
-    for key, name, commands, rule in slow_stages(hub, config):
+    for key, name, commands, rule in batch_stages(hub, config):
         row = data["stages"].setdefault(key, {})
         due, slot, next_at, reason = decide(rule, row, now, limits)
         if due:

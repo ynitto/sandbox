@@ -5,7 +5,8 @@
 矢印の色で種類を分ける: 青=呼び出し、橙=読み書き、灰=人の操作（文字の先頭に「手動」）。矢印の文字は意味で書く。
 
 goalie の箱は責務単位で、役割はドメインで書く:
-intake=投稿の読取・印付け、proposal=判断・提案、request=承認された意図、
+intake=投稿の読取・印付け・派生物の出典照合（非共有化の逆引きと日次の棚卸し。派生物の各台帳に出典 ID を持たせ、
+非共有・削除になった投稿の未送信分を止める。新しい矢印は増やさず intake の責務に含める）、proposal=判断・提案、request=承認された意図、
 job=実行・結果、work=継続案件、policy=判断・実行の制約、
 ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定は一覧に追随）。
 ナレッジ整理=日次の段で Wiki の整理と記憶の昇華の候補を読み、提案ノートだけを curate/（非共有は private/curate/）へ
@@ -77,7 +78,7 @@ BOXES = {
  'proposal': ('goalie', 'proposal', '判断・提案', 1100, 445, 'program'),
  'request': ('goalie', 'request', '承認された意図', 1100, 680, 'program'),
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
- 'intake': ('goalie', 'intake', '投稿の読取・印付け', 670, 680, 'program'),
+ 'intake': ('goalie', 'intake', '投稿の読取・印付け\n派生物の出典照合', 670, 680, 'program'),
  'triage': ('goalie', 'feed_triage', '振り分け', 970, 866, 'program'),
  'harvest': ('goalie', 'harvest', '朝の候補収集', 970, 928, 'program'),
  # Wiki の整理と記憶の昇華の提案（日次の独立段）。既定で有効。

@@ -24,6 +24,7 @@ import secrets
 import sys
 from pathlib import Path
 
+import derivatives
 import feed_levels as fl
 import feed_audit
 import layout
@@ -574,6 +575,11 @@ def recurrence_text(rows: list[dict], key: str) -> str:
     return text + "・前回は見送り" if prior[-1].get("dismissed") else text
 
 
+def sync_source_ids(event: dict) -> None:
+    """出来事の共通出典ID欄を identities と同じ集合にする（派生物の不変条件。derivatives が読む）。"""
+    event["source_ids"] = derivatives.stamp_ids("event", event["identities"], aggregated=True)
+
+
 def reconnect(state: dict, scanned: dict) -> set[str]:
     """旧 source:id に対応する投稿が一意なら、既読と出来事の参照を移す。"""
     items, events = state["items"], state["events"]
@@ -602,6 +608,7 @@ def reconnect(state: dict, scanned: dict) -> set[str]:
             for field in ("identities", "read", "visible"):
                 if field in event:
                     event[field] = [ident if i == old else i for i in event[field]]
+            sync_source_ids(event)
         items[ident] = items.pop(old)
         backlog.add(ident)
         legacy.remove(old)
@@ -661,6 +668,7 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
             # 開き直す（日をまたぐスレッドの返信など）。続報の時刻は別に残し、再発の数には入れない。
             # 見送った出来事と、台帳から外した（完了から 30 日）出来事は、別の発生として新しいノートにする。
             current["identities"].append(ident)
+            sync_source_ids(current)
             current["changed"] = True
             if current["status"] == DONE:
                 current["followups"] = (current.get("followups", []) + [stamp(now)])[-MAX_FOLLOWUPS:]
@@ -672,7 +680,7 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         # 台帳から外した後もノートは残るため、過去の番号を再利用しない。
         number = state["pruned"].get(key, 0) + sum(1 for event in events.values() if event["key"] == key) + 1
         event_id = "fe-" + sha(f"{key}\0{number}")[:24]
-        events[event_id] = {"key": key, "kind": KIND, "identities": [ident], "status": OPEN,
+        events[event_id] = {"key": key, "kind": KIND, "identities": [ident], "source_ids": [ident], "status": OPEN,
                             "created": stamp(now), "note": "", "direction": "", "direction_at": "",
                             "direction_expired": False,
                             "recurrence": "" if conversation(item) else recurrence_text(recurrence, key),
@@ -888,6 +896,8 @@ def enqueue_proposal(hub: Path, g, roots: list[Path], event_id: str, event: dict
               "suggested_route": prop["route"], "received_at": stamp(now), "status": "pending", "revision": 1,
               "decision": None, "append_target": None, "sources": [label],
               "signal_ids": sorted({row["signal_id"] for row in rows}), "evidence": rows,
+              "source_ids": derivatives.stamp_ids("proposal", intake.proposal_identities({"evidence": rows}),
+                                                  aggregated=True),
               "origin": "feed", "feed_event": event_id, "feed_note": event.get("note", ""),
               "steps": prop["steps"], "done_when": prop["done_when"]}
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1027,6 +1037,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         return rows or [missing_item(ident) for ident in event["identities"][:1]]
 
     for event_id, event in events.items():
+        sync_source_ids(event)   # 旧台帳の出来事にも共通欄を刻む（identities から。推測はしない）
         event["visibility"] = intake.visibility(event, *members(event))
         line = refresh(event, members(event), state["items"], now, options["direction_days"])
         if event.pop("reopened", False):

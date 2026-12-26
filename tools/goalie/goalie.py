@@ -1716,7 +1716,8 @@ def _tick(d: Path, ts: float) -> int:
                     return EXIT_OK
                 prompt, sources = material
                 ident = "e" + uuid.uuid4().hex
-                evaluation = {"id": ident, "sources": sources, "remaining": remaining}
+                evaluation = {"id": ident, "sources": sources, "remaining": remaining,
+                              "source_ids": evaluation_source_ids(sources)}
                 write_json(discovery.index_dir(d) / "evaluation.json", evaluation)
         except discovery.SOURCE_ERRORS as e:
             append_journal(d, {"kind": "tick", "result": "discovery-error",
@@ -1808,6 +1809,10 @@ def retry_work_wake(state: dict, ts: float) -> None:
 def work_source_status(state: dict) -> str:
     """追記も含め、登録元の各提案の版を元のワークスペースで照合する。"""
     import intake
+    if isinstance(state.get("source_held"), dict):
+        import derivatives
+        if not derivatives.work_ids(state, derivatives._proposal_reader()):
+            return "missing"   # 出典 ID の無い旧形式として棚卸しが保留した仕事。起動しない（正しい source_ids が入れば復旧）
     origin = state.get("discovery_origin")
     if origin is None:
         return "ok" if state.get("source") != "discovery" else "missing"
@@ -1843,6 +1848,17 @@ def work_source_status(state: dict) -> str:
             return status
         if status != "ok":
             result = status
+    import derivatives
+    found = derivatives.work_ids(state, derivatives._proposal_reader())
+    if found is None:
+        return "missing"
+    covered = {key for hashes in versions.values() if isinstance(hashes, dict) for key in hashes}
+    if found and result == "ok" and derivatives.inbox_broken(hub):
+        result = "missing"   # 壊れた受け口がある間は仕事の起動を保留
+    uncovered = set(found) - covered
+    if uncovered and result == "ok":
+        verdict = intake.guard(hub, uncovered, recorded=intake.visibility(origin))
+        result = verdict if verdict in ("private", "stale") else "missing"
     return result if intake.allowed(hub, origin) else "private"
 
 
@@ -1992,8 +2008,10 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
             return "stale"
         if not inflight.get("evaluation_id") or evaluation.get("id") != inflight["evaluation_id"]:
             return "missing"
-        if not isinstance(evaluation.get("work_ids"), list):
-            return "missing"   # 仕事の一覧を照合できない旧評価は保留する
+        import derivatives
+        if not isinstance(evaluation.get("work_ids"), list) or (
+                isinstance(evaluation.get("source_held"), dict) and not derivatives.evaluation_ids(evaluation)):
+            return "missing"   # 仕事の一覧を照合できない旧評価・出典 ID の無い旧形式は保留する
         cache = {}
         for sources in evaluation["sources"].values():
             for source in sources:
@@ -2003,6 +2021,13 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
                     return "private"
                 if status != "ok":
                     return status
+        import derivatives
+        eval_ids = derivatives.evaluation_ids(evaluation)
+        if eval_ids is None:
+            return "missing"
+        covered = set()
+        for sources in evaluation["sources"].values():
+            covered.update(intake.proposal_hashes({"evidence": sources}) or {})
         entries = load_index(ws)["works"] if evaluation["work_ids"] else {}
         for ident in evaluation["work_ids"]:
             if not WORK_ID_RE.fullmatch(ident):
@@ -2011,9 +2036,27 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
             status = work_source_status(work) if work else "missing"
             if status != "ok":
                 return status
+            covered.update(derivatives.work_ids(work, derivatives._proposal_reader()) or [])
+        if eval_ids and derivatives.inbox_broken(ws):
+            return "missing"   # 壊れた受け口がある間は評価の受け入れを保留
+        uncovered = set(eval_ids) - covered
+        if uncovered:   # 共通欄だけにあって版を照合できない出典は保留（非共有・削除は先に止まる）
+            verdict = intake.guard(ws, uncovered, recorded="public")
+            return verdict if verdict in ("private", "stale") else "missing"
         return "ok"
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return "missing"
+
+
+def evaluation_source_ids(sources: dict, works: list | None = None) -> list[str]:
+    """Discovery 評価の共通出典ID欄。資料の根拠（locations）と、一覧に載せる仕事の出典。"""
+    import derivatives
+    import intake
+    rows = [source for values in sources.values() for source in values] if isinstance(sources, dict) else list(sources or [])
+    ids = set(intake.proposal_identities({"evidence": rows}))
+    for work in works or []:
+        ids.update(derivatives.work_ids(work) or [])
+    return derivatives.stamp_ids("evaluation", ids)
 
 
 def evaluation_ready(ws: Path, snapshot: dict | None = None) -> str:
@@ -2145,6 +2188,9 @@ def cycle_discovery(ws: Path, policy: dict, ts: float) -> None:
             "id": ident, "sources": sources, "remaining": remaining,
             "work_ids": [entry["id"] for entry in entries],
             "prompt_hash": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            # 評価の資料と、依頼文に一覧として載る仕事の出典（仕事の題は登録元の投稿に由来する）。
+            "source_ids": evaluation_source_ids(sources, [load_work_state(indexed_work_folder(ws, entry))
+                                                          for entry in entries]),
         })
         (folder / "prompt.md").write_text(prompt, encoding="utf-8")
         (ws / "outbox").mkdir(exist_ok=True)
@@ -3167,6 +3213,8 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
             record["visibility"] = "private"
         record.update(id=pid, evaluation_id=ident, signal_ids=sorted(evidence), evidence=list(evidence.values()),
                       status="pending", received_at=iso(ts), decision=None, append_target=None)
+        import derivatives
+        record["source_ids"] = derivatives.stamp_ids("proposal", intake_identities(record))
         if not workspace_mode:
             record["append_target"] = discovery_append_target(config, record)
         # 自動承認の効力は登録まで。実行は登録先の policy・フック・done_check に従う。
@@ -3293,6 +3341,10 @@ def register_discovery(plan: dict, proposal: dict, ts: float) -> dict:
         text = f'{proposal["title"]}\n\n{proposal["why"]}'
         details = {"signal_ids": proposal["signal_ids"],
                    "source_paths": [source["source_path"] for source in proposal["evidence"]]}
+        import derivatives
+        found = derivatives.proposal_ids(proposal)
+        if found is not None:
+            details["source_ids"] = found
         if "visibility" in proposal:
             details["visibility"] = proposal["visibility"]
         ref = {"kind": plan["kind"], "dir": str(target), "event_id": plan["event_id"]}
@@ -3611,7 +3663,10 @@ def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
     details = {"proposal_id": proposal["id"], "signal_ids": proposal["signal_ids"],
                "source_paths": [item["source_path"] for item in proposal["evidence"]],
                "from_workspace": str(source_ws)}
+    import derivatives
     import intake
+    # 共通出典ID欄。提案に刻んだ値（旧提案は根拠の locations）から決める。追記では和集合にする。
+    details["source_ids"] = derivatives.stamp_ids("work", derivatives.proposal_ids(proposal) or [])
     hashes = intake.proposal_hashes(proposal)
     if hashes:
         details["intake_versions"] = {proposal["id"]: hashes}
@@ -3639,6 +3694,9 @@ def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
                 put_event(d, state, {"from": "discovery", "proposal_id": proposal["id"], "text": text}, ts)
                 for key in ("signal_ids", "source_paths"):
                     origin[key] = sorted(set(origin.get(key, [])) | set(details[key]))
+                prior_ids = derivatives.work_ids(state, derivatives._proposal_reader())
+                if prior_ids is not None:   # 旧形式で出典を決められない仕事には推測で刻まない（棚卸しが保留する）
+                    origin["source_ids"] = sorted(set(prior_ids) | set(details["source_ids"]))
                 if proposal.get("visibility") == "private":
                     origin["visibility"] = "private"
                 if hashes:
@@ -5114,12 +5172,21 @@ def proposal_sources(hub: Path, row: dict, cache: dict | None = None) -> tuple[s
     なった提案は戻さない。状態は区分と切り離して判定する（本人のローカル操作は非共有でも進められる）。"""
     import intake
     recorded = "private" if row.get("visibility") == "private" else "public"
+    if isinstance(row.get("source_held"), dict):
+        import derivatives
+        if not derivatives.proposal_ids(row):
+            # 出典 ID の無い旧形式として棚卸しが保留した提案。推測で出典を補わず、承認・登録・書き出しを止める。
+            return recorded, "missing"
     hashes = intake.proposal_hashes(row)
     if hashes is None:
         return recorded, "missing"
-    if not hashes:
+    import derivatives
+    found = derivatives.proposal_ids(row)   # 共通欄と旧欄の和集合。source_ids だけでは許可にしない
+    if found is None:
+        return recorded, "missing"
+    if not found:
         return recorded, "ok"
-    ids = hashes.keys()
+    ids = set(found)
     cache = {} if cache is None else cache
     if "snapshot" not in cache:
         cache["snapshot"] = intake.guard_snapshot(hub)
@@ -5127,10 +5194,21 @@ def proposal_sources(hub: Path, row: dict, cache: dict | None = None) -> tuple[s
     if not snap:
         return recorded, "missing" if all(hashes.values()) else "stale"
     strict = intake.guard(hub, ids, recorded=recorded, shared=True, snapshot=snap)
-    state = intake.guard(hub, ids, hashes=hashes, snapshot=dict(snap, allow_private=True))
-    if not all(hashes.values()):
+    known = {k: v for k, v in hashes.items() if v}
+    state = intake.guard(hub, ids, hashes=known, snapshot=dict(snap, allow_private=True))
+    if hashes and not all(hashes.values()):
         state = "stale"
+    elif state == "ok" and set(known) != ids:
+        state = "missing"   # 版の記録が無い出典 ID は保留
+    if state == "ok" and derivatives.inbox_broken(hub):
+        state = "missing"   # 壊れた受け口がある間は出典依存の承認・登録・書き出しを保留
     return ("private" if strict == "private" else recorded), state
+
+
+def intake_identities(row: dict) -> list[str]:
+    """提案・登録元の根拠のうち集約投稿の出典 ID（共通の source_ids 欄に刻む値）。"""
+    import intake
+    return intake.proposal_identities(row)
 
 
 def mark_private(row: dict, visibility: str) -> bool:
@@ -6332,7 +6410,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vault")
     p.set_defaults(func=cmd_vault)
 
-    p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → proposal → work cycle → job → vault export → vault today-sync）")
+    p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → derivatives → proposal → work cycle → job → vault export → vault today-sync）")
     p.add_argument("--dir", required=True, help="ハブフォルダ")
     p.add_argument("--outbox", help="同期 outbox（結果・提案・滞留の通知の書き出し先）")
     p.add_argument("--proposal-inbox", help="Teams の採否 JSON が届く同期フォルダ")
@@ -6590,6 +6668,10 @@ def _route(argv) -> int:
         import runner
 
         return runner.main(argv[1:])
+    if argv[0] == "derivatives":
+        import derivatives
+
+        return derivatives.main(argv[1:])
     if argv[0] in {"run", "batch", "vault", "e2e"}:
         return _dispatch(argv)
     return domain_cli.fail("", f"unknown command: {argv[0]}")

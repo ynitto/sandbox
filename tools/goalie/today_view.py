@@ -81,6 +81,11 @@ def render(service, requests=None):
     warnings = intake.warning_lines(service.hub)
     if warnings:
         text += ["## 集約の警告", "", *warnings, ""]
+    # 派生物の出典確認は期限超過・連続失敗・保留のときだけ 1 行（件数だけ。正常な分割処理の途中は出さない）。
+    import derivatives
+    alert = derivatives.today_lines(service.hub)
+    if alert:
+        text += [*alert, ""]
     try:
         import knowledge_curate
         counts, curate = knowledge_curate.today_status(service.hub)

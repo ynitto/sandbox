@@ -56,10 +56,11 @@ class RunTests(unittest.TestCase):
                     ["run", "--dir", str(self.ws), "--outbox", str(self.outbox),
                      "--proposal-inbox", str(self.inbox), "--settle-sec", "0"]), goalie)
         self.assertEqual(code, 0, stderr.getvalue())
-        self.assertEqual(calls, ["vault import", "proposal import-decisions", "proposal export", "work cycle",
-                                 "job route-sync", "job detect-stuck", "vault export"])
+        self.assertEqual(calls, ["vault import", "derivatives run", "proposal import-decisions", "proposal export",
+                                 "work cycle", "job route-sync", "job detect-stuck", "vault export"])
         data = json.loads((self.ws / stages.SCHEDULE).read_text(encoding="utf-8"))
-        self.assertEqual(list(data["stages"]), ["vault-import", "proposals", "cycle", "jobs", "vault-export"])
+        self.assertEqual(list(data["stages"]), ["vault-import", "derivatives", "proposals", "cycle", "jobs",
+                                                "vault-export"])
         for row in data["stages"].values():
             self.assertEqual((row["state"], row["failures"]), ("成功", 0))
 
@@ -191,7 +192,9 @@ class SlowStageTests(unittest.TestCase):
 
     def batch(self, now, main=None):
         calls = []
-        with patch.object(goalie, "main", side_effect=main or (lambda argv: calls.append(argv) or 0)):
+        # 設定に書いた段の番を検証するため、常設の日次の棚卸し（時刻次第で番になる）は除く（test_derivatives で検証）。
+        with patch.object(goalie, "main", side_effect=main or (lambda argv: calls.append(argv) or 0)), \
+                patch.object(stages, "batch_stages", stages.slow_stages):
             code = self.quiet(stages.batch, self.ws, goalie, now)
         return code, calls
 
@@ -216,7 +219,8 @@ class SlowStageTests(unittest.TestCase):
         seen = []
         for minute in range(4):
             with patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[0] if argv[0] != "goalie"
-                                                                                     else argv[-1]) or 0):
+                                                                                     else argv[-1]) or 0), \
+                    patch.object(stages, "batch_stages", stages.slow_stages):
                 self.quiet(stages.batch, self.ws, goalie, now + dt.timedelta(minutes=minute * 2))
         # 1 回 1 件、取り込みと harvest を交互に。harvest は目標ごとに 1 件。
         self.assertEqual(seen, ["intake_mark", str(self.ws), "intake_mark", str(other)])
