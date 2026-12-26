@@ -841,26 +841,19 @@ def warning_lines(hub: Path) -> list[str]:
     return lines
 
 
-def load(hub: Path, *, separate_visibility: bool = False) -> tuple[list[dict], list[dict]]:
-    """ハブの置き場所から (項目, 警告) を返す。印付けの台帳の印を重ねる。置き場所が無ければ ([], [])。"""
+def load(hub: Path) -> tuple[list[dict], list[dict]]:
+    """ハブの置き場所から (項目, 警告) を返す。印付けの台帳の印を重ねる。置き場所が無ければ ([], [])。
+
+    同じ投稿の区分は、両方の置き場所と過去に確認した版のうち最も厳しいものになる（フィードもまとめもこれを正本にする）。"""
     places = read_roots(hub)
     if places is None:
         return [], []
     beats, held = {}, {}
     sources = read_sources(read_config(hub))
-    if separate_visibility:
-        # まとめは区分別に採用する。通常のフィードの版管理とは混ぜない。
-        items, warnings = [], []
-        for place in PLACES:
-            batch, notices = read_places({place: places.get(place, [])}, beats=beats, held=held, sources=sources)
-            items.extend(batch)
-            warnings.extend(notices)
-    else:
-        items, warnings = read_places(places, beats=beats, held=held, sources=sources)
+    items, warnings = read_places(places, beats=beats, held=held, sources=sources)
     # 本文は複製せず、過去に確認した版より古い投稿を欠落と同様に扱う。
     import runner
-    filename = "digest-versions.json" if separate_visibility else "intake-versions.json"
-    path = Path(hub) / ".goalie/discovery" / filename
+    path = Path(hub) / ".goalie/discovery/intake-versions.json"
     accepted = []
     with runner.result_export_lock(path.with_suffix(".lock"), blocking=True):
         try:
@@ -900,8 +893,6 @@ def load(hub: Path, *, separate_visibility: bool = False) -> tuple[list[dict], l
                 changed = True
         for item in items:
             key = item["identity"]
-            if separate_visibility:
-                key = item["visibility"] + "|" + key
             prior = versions.get(key, {})
             if key in versions and prior != {"visibility": "private"}:
                 old = prior.get("rank") if isinstance(prior, dict) else None

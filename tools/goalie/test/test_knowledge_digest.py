@@ -315,20 +315,296 @@ class DigestTests(unittest.TestCase):
                 self.assertIn(f"keep{n}", note.read_text())
                 self.assertEqual(self.run_digest()["removed"], 0)
 
-    def test_private_backup_failure_does_not_block_removal(self):
+    def damaged_then_moved(self):
+        """手書きで区切りが壊れた共有まとめの、出典の 1 件を非共有へ移す。壊れたノートの全文を返す。"""
         self.post("keep", "デプロイの件")
         moved = self.post("hidden", "デプロイの機密本文")
         self.run_digest()
         note = self.wiki / "digest/デプロイ.md"
-        note.write_text(note.read_text().replace(kd.END, ""))
+        damaged = note.read_text().replace(kd.END, "") + "\n手書きの大事なメモ\n"
+        note.write_text(damaged)
         moved.unlink()
         self.post("hidden", "デプロイの機密本文", place="private")
+        return note, damaged
+
+    def test_private_backup_failure_falls_back_to_hub(self):
+        # Wiki の private/ を使えなくても、ハブ側の退避先に確保できたら共有から外す。
+        note, damaged = self.damaged_then_moved()
         with patch("knowledge_digest.prepare_private", return_value="除外を確認できません"):
             result = self.run_digest()
         self.assertEqual(result["removed"], 1)
-        self.assertIn("退避に失敗", kd.describe(result))
+        self.assertIn("退避", kd.describe(result))
         self.assertNotIn("機密本文", self.shared_text())
         self.assertFalse(list(self.wiki.rglob("*.bak")))
+        backups = [p.read_text() for p in (self.ws / kd.BACKUP).glob("*.bak")]
+        self.assertEqual(backups, [damaged])
+        self.assertIn("keep", note.read_text())
+
+    def test_removal_waits_when_no_backup_place_is_safe(self):
+        # どこにも確保できない間は、手書きのある共有まとめを消さずに保留する（台帳も進めない）。
+        note, damaged = self.damaged_then_moved()
+        (self.ws / kd.BACKUP).parent.mkdir(parents=True, exist_ok=True)
+        (self.ws / kd.BACKUP).write_text("ファイルなので退避先にできない")
+        with patch("knowledge_digest.prepare_private", return_value="除外を確認できません"):
+            result = self.run_digest()
+        self.assertEqual(result["removed"], 0)
+        self.assertIn("保留", kd.describe(result))
+        self.assertEqual(note.read_text(), damaged)
+        self.assertIn("public|teams:general:hidden", self.ledger()["posts"])
+        # 退避先が使えるようになれば、次の回に外す
+        (self.ws / kd.BACKUP).unlink()
+        self.assertEqual(self.run_digest()["removed"], 1)
+        self.assertNotIn("機密本文", self.shared_text())
+
+    def test_backup_place_inside_wiki_is_refused(self):
+        # ハブ側の退避先がリンクで共有 Wiki の中を指していたら使わない。
+        note, damaged = self.damaged_then_moved()
+        target = self.wiki / "digest/退避"
+        target.mkdir(parents=True)
+        (self.ws / kd.BACKUP).parent.mkdir(parents=True, exist_ok=True)
+        (self.ws / kd.BACKUP).symlink_to(target, target_is_directory=True)
+        with patch("knowledge_digest.prepare_private", return_value="除外を確認できません"):
+            result = self.run_digest()
+        self.assertEqual(result["removed"], 0)
+        self.assertEqual(note.read_text(), damaged)
+        self.assertFalse(list(target.iterdir()))
+
+    def test_last_public_source_with_handwriting_is_backed_up_before_unlink(self):
+        self.configure(min_units=1)
+        moved = self.post("only", "デプロイの件", title="デプロイ")
+        self.run_digest()
+        note = self.wiki / "digest/デプロイ.md"
+        handwritten = note.read_text() + "\n## 手書き\n残したいメモ\n"
+        note.write_text(handwritten)
+        moved.unlink()
+        self.post("only", "デプロイの件", title="デプロイ", place="private")
+        with patch("knowledge_digest.prepare_private", return_value="除外を確認できません"):
+            self.assertEqual(self.run_digest()["removed"], 1)
+        self.assertFalse(note.exists())
+        self.assertEqual([p.read_text() for p in (self.ws / kd.BACKUP).glob("*.bak")], [handwritten])
+
+    # ------------------------------------------------------------ 生成節の中の手書き
+
+    def test_updates_without_handwriting_keep_going(self):
+        # 手書きが無い・区切りの外だけ手書きなら、従来どおり毎回進む（保留も退避もしない）。
+        self.post("a1", "デプロイの件", day=1)
+        self.post("a2", "デプロイの件", day=2)
+        self.run_digest()
+        path = self.wiki / "digest/デプロイ.md"
+        row = self.ledger()["topics"]["public|teams:general|kw:デプロイ"]
+        self.assertEqual(row["note_hash"], kd._sha(path.read_text()))
+        self.post("a3", "デプロイを再開しました", day=3)
+        result = self.run_digest()
+        self.assertEqual((result["posts"], result["held"]), (1, []))
+        path.write_text(path.read_text() + "\n外の手書き\n")
+        self.post("a4", "デプロイの続報", day=4)
+        result = self.run_digest()
+        self.assertEqual((result["posts"], result["held"]), (1, []))
+        self.assertNotIn("退避", kd.describe(result))
+        self.assertIn("外の手書き", path.read_text())
+        self.assertIn("`a4`", path.read_text())
+        self.assertFalse((self.wiki / "private/digest").exists() and list((self.wiki / "private/digest").glob("*.bak")))
+
+    def test_handwriting_inside_generated_block_holds_update(self):
+        self.post("a1", "デプロイの件", day=1)
+        self.post("a2", "デプロイの件", day=2)
+        self.run_digest()
+        path = self.wiki / "digest/デプロイ.md"
+        edited = path.read_text().replace(kd.END, "生成節の中の手書き\n" + kd.END)
+        path.write_text(edited)
+        before = self.ledger()
+        self.post("a3", "デプロイを再開しました", day=3)
+        result = self.run_digest()
+        self.assertEqual(path.read_text(), edited)
+        self.assertEqual(result["posts"], 0)
+        self.assertEqual(result["held"], ["digest/デプロイ.md"])
+        self.assertIn("保留", kd.describe(result))
+        self.assertEqual(self.ledger()["posts"], before["posts"])
+        self.assertEqual(self.ledger()["topics"], before["topics"])
+        # 次の回も同じ判定になる
+        self.assertEqual(self.run_digest()["held"], ["digest/デプロイ.md"])
+        # 手書きを区切りの外へ移せば再開する
+        path.write_text(edited.replace("生成節の中の手書き\n", "") + "\n生成節の中の手書き\n")
+        self.assertEqual(self.run_digest()["posts"], 1)
+        text = path.read_text()
+        self.assertIn("`a3`", text)
+        self.assertIn("生成節の中の手書き", text)
+
+    def test_file_changed_after_check_is_not_overwritten(self):
+        self.post("a1", "デプロイの件", day=1)
+        self.post("a2", "デプロイの件", day=2)
+        self.run_digest()
+        path = self.wiki / "digest/デプロイ.md"
+        self.post("a3", "デプロイを再開しました", day=3)
+        original = kd.render_note
+
+        def edit_while_rendering(*args, **kwargs):
+            out = original(*args, **kwargs)
+            path.write_text(path.read_text() + "\n直前の手書き\n")
+            return out
+        with patch.object(kd, "render_note", side_effect=edit_while_rendering):
+            result = self.run_digest()
+        self.assertEqual(result["held"], ["digest/デプロイ.md"])
+        self.assertIn("直前の手書き", path.read_text())
+        self.assertNotIn("`a3`", path.read_text())
+
+    def test_note_without_recorded_hash_is_backed_up_before_update(self):
+        # この修正より前に作ったノート（台帳にハッシュが無い）は、原本を確保してから更新する。
+        self.post("a1", "デプロイの件", day=1)
+        self.post("a2", "デプロイの件", day=2)
+        self.run_digest()
+        ledger = json.loads((self.ws / kd.LEDGER).read_text())
+        for row in ledger["topics"].values():
+            row.pop("block_hash", None)
+            row.pop("note_hash", None)
+        (self.ws / kd.LEDGER).write_text(json.dumps(ledger, ensure_ascii=False))
+        path = self.wiki / "digest/デプロイ.md"
+        edited = path.read_text().replace(kd.END, "古いノートの中の手書き\n" + kd.END)
+        path.write_text(edited)
+        self.post("a3", "デプロイを再開しました", day=3)
+        result = self.run_digest()
+        self.assertEqual(result["posts"], 1)
+        self.assertIn("退避", kd.describe(result))
+        self.assertIn(edited, [p.read_text() for p in (self.wiki / "private/digest").glob("*.bak")])
+        self.assertIn("`a3`", path.read_text())
+        self.assertTrue(self.ledger()["topics"]["public|teams:general|kw:デプロイ"].get("block_hash"))
+        # 確保できないときは保留する
+        self.post("a4", "デプロイの続報", day=4)
+        ledger = json.loads((self.ws / kd.LEDGER).read_text())
+        for row in ledger["topics"].values():
+            row.pop("block_hash", None)
+            row.pop("note_hash", None)
+        (self.ws / kd.LEDGER).write_text(json.dumps(ledger, ensure_ascii=False))
+        path.write_text(path.read_text().replace(kd.END, "また手書き\n" + kd.END))
+        (self.ws / kd.BACKUP).parent.mkdir(parents=True, exist_ok=True)
+        (self.ws / kd.BACKUP).write_text("ファイル")
+        with patch("knowledge_digest.prepare_private", return_value="除外を確認できません"):
+            result = self.run_digest()
+        self.assertEqual(result["held"], ["digest/デプロイ.md"])
+        self.assertIn("また手書き", path.read_text())
+
+    def test_removal_overrides_hold_after_backup(self):
+        # 共有範囲の縮小は保留より優先する。生成節の手書きは退避先に残す。
+        self.post("keep", "デプロイの件")
+        moved = self.post("hidden", "デプロイの機密本文")
+        self.run_digest()
+        path = self.wiki / "digest/デプロイ.md"
+        edited = path.read_text().replace(kd.END, "生成節の中の手書き\n" + kd.END)
+        path.write_text(edited)
+        moved.unlink()
+        self.post("hidden", "デプロイの機密本文", place="private")
+        result = self.run_digest()
+        self.assertEqual(result["removed"], 1)
+        self.assertIn("退避", kd.describe(result))
+        self.assertNotIn("機密本文", self.shared_text())
+        self.assertIn(edited, [p.read_text() for p in (self.wiki / "private/digest").glob("*.bak")])
+
+    # ------------------------------------------------------------ 共有範囲の縮小と題
+
+    def test_label_from_private_parent_is_rederived(self):
+        self.configure(min_units=1)
+        parent = self.post("parent", "ゼファー ゼファー", title="ゼファー")
+        self.post("reply", "デプロイの件", title="続報", thread="parent", day=2)
+        self.run_digest()
+        old = self.wiki / "digest/ゼファー.md"
+        self.assertTrue(old.is_file())
+        old.write_text(old.read_text() + "\n区切りの外のメモ\n")
+        parent.unlink()
+        self.post("parent", "ゼファー ゼファー", title="ゼファー", place="private")
+        result = self.run_digest()
+        self.assertEqual(result["removed"], 1)
+        self.assertNotIn("ゼファー", kd.describe(result))
+        shared = [p for p in self.wiki.rglob("*") if "private" not in p.relative_to(self.wiki).parts]
+        self.assertFalse([p for p in shared if "ゼファー" in p.name])
+        self.assertNotIn("ゼファー", self.shared_text())
+        notes = [p for p in shared if p.suffix == ".md"]
+        self.assertEqual(len(notes), 1)
+        text = notes[0].read_text()
+        self.assertIn("区切りの外のメモ", text)     # 区切りの外の手書きは新しいノートに引き継ぐ
+        self.assertIn("デプロイの件", text)
+        self.assertIn('topic: "デプロイ"', text)
+        self.assertIn('aliases: ["デプロイ"]', text)
+        self.assertIn("# デプロイ", text)
+        # 続報は新しいノートに続けて束ねる
+        self.post("reply2", "了解しました", title="続報二", thread="parent", day=3)
+        self.run_digest()
+        self.assertIn("`reply2`", notes[0].read_text())
+        self.assertNotIn("ゼファー", self.shared_text())
+
+    def test_relabel_rolls_back_when_old_note_changes_before_removal(self):
+        # 新しい名前で書いた後に元のノートが変わったら、新しいノートを残さず元を優先して保留する。
+        self.configure(min_units=1)
+        parent = self.post("parent", "ゼファー ゼファー", title="ゼファー")
+        self.post("reply", "デプロイの件", title="続報", thread="parent", day=2)
+        self.run_digest()
+        old = self.wiki / "digest/ゼファー.md"
+        parent.unlink()
+        self.post("parent", "ゼファー ゼファー", title="ゼファー", place="private")
+        original = kd.write_note
+
+        def edit_after_write(path, text, source, raw):
+            original(path, text, source, raw)
+            source.write_text(source.read_text() + "\n直前の手書き\n")
+        with patch.object(kd, "write_note", side_effect=edit_after_write):
+            result = self.run_digest()
+        self.assertEqual(result["removed"], 0)
+        self.assertTrue(result["held"])
+        self.assertEqual([p.name for p in (self.wiki / "digest").glob("*.md")], ["ゼファー.md"])
+        self.assertIn("直前の手書き", old.read_text())
+        self.assertIn("public|teams:general:parent", self.ledger()["posts"])
+
+    def test_label_without_public_support_falls_back_to_generic_name(self):
+        self.configure(min_units=1)
+        parent = self.post("parent", "ゼファー ゼファー", title="ゼファー")
+        self.post("reply", "了解", title="了解", thread="parent", day=2)
+        self.run_digest()
+        parent.unlink()
+        self.post("parent", "ゼファー", title="ゼファー", place="private")
+        self.run_digest()
+        self.assertNotIn("ゼファー", self.shared_text())
+        names = [p.name for p in (self.wiki / "digest").glob("*.md")]
+        self.assertEqual(len(names), 1)
+        self.assertNotIn("ゼファー", names[0])
+
+    # ------------------------------------------------------------ 区分の正本
+
+    def test_same_id_in_both_places_stays_private(self):
+        self.configure(min_units=1)
+        self.post("same", "デプロイの公開分")
+        self.post("same", "セキュリティの機密本文", title="機密件名", place="private")
+        self.run_digest()
+        self.assertEqual(set(self.ledger()["posts"]), {"private|teams:general:same"})
+        for token in ("same", "公開分", "機密", "非共有/", "private|"):
+            self.assertNotIn(token, self.shared_text())
+        self.assertIn("same", next((self.wiki / "private/digest").glob("*.md")).read_text())
+
+    def test_private_arrival_removes_and_never_returns(self):
+        self.configure(min_units=1)
+        self.post("keep", "デプロイの件")
+        self.post("same", "デプロイの公開分", day=2)
+        self.run_digest()
+        self.assertIn("公開分", self.shared_text())
+        private = self.post("same", "デプロイの機密本文", place="private", day=2)
+        self.assertEqual(self.run_digest()["removed"], 1)
+        self.assertNotIn("same", self.shared_text())
+        private.unlink()
+        self.post("same", "デプロイの公開分", day=2)
+        self.run_digest()
+        self.run_digest()
+        for token in ("same", "公開分", "機密"):
+            self.assertNotIn(token, self.shared_text())
+
+    def test_forced_private_sources_never_reach_shared_notes(self):
+        self.configure(min_units=1)
+        self.post("c1", "デプロイの雑談", scope="chat")
+        fixtures.post_file(self.shared, "teams/chat/person/c2.md", id="c2", body="デプロイの雑談", scope="person",
+                           posted_at="2026-12-02T09:00:00+09:00")
+        fixtures.post_file(self.shared, "meeting/m1.md", id="m1", body="デプロイの会議", source="teams-meeting",
+                           posted_at="2026-12-03T09:00:00+09:00")
+        self.run_digest()
+        for token in ("c1", "c2", "m1", "雑談", "会議"):
+            self.assertNotIn(token, self.shared_text())
+        self.assertFalse(list((self.wiki / "digest").glob("*.md")) if (self.wiki / "digest").exists() else [])
 
     def test_cross_changes_and_edits_wait_for_their_slot(self):
         self.configure(min_units=1)
@@ -342,21 +618,6 @@ class DigestTests(unittest.TestCase):
         self.run_digest()
         self.assertIn("新本文", self.note("デプロイ"))
         self.assertNotIn("別名", self.shared_text())
-
-    def test_same_id_in_both_places(self):
-        self.configure(min_units=1)
-        public = self.post("same", "デプロイの公開分")
-        self.post("same", "セキュリティの機密本文", title="機密件名", place="private")
-        self.assertEqual(self.run_digest()["posts"], 2)
-        self.assertEqual(set(self.ledger()["posts"]), {"public|teams:general:same", "private|teams:general:same"})
-        self.assertIn("公開分", self.shared_text())
-        for token in ("private|", "機密", "非共有/"):
-            self.assertNotIn(token, self.shared_text())
-        self.assertIn("機密本文", next((self.wiki / "private/digest").glob("*.md")).read_text())
-        self.assertEqual(self.run_digest()["posts"], 0)
-        public.unlink()
-        self.assertEqual(self.run_digest()["removed"], 1)
-        self.assertNotIn("same", self.shared_text())
 
     def test_single_slot_skips_unwritable_oldest(self):
         self.configure(min_units=1)
