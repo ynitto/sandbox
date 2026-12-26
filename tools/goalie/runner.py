@@ -965,6 +965,8 @@ def _intake_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | Non
     if work is not None:
         import goalie
         return goalie.work_source_status(work) if work else "missing"
+    if job_id.endswith("-goalie"):
+        return "ok"   # 評価の依頼は上の evaluation_ready が出典を照合済み（共通欄だけでは版を照合できない）
     if is_today_job(job_id):
         return "ok"   # Today の依頼は may_claim が候補の出典を直前に照合する（取り下げると実行不明になる）
     import intake

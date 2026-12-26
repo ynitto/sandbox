@@ -128,7 +128,9 @@ def evaluation_ids(evaluation: dict) -> list[str] | None:
     hashes = intake.proposal_hashes({"evidence": rows})
     if hashes is None:
         return None
-    return normalize_ids(set(hashes) | set(stored if stored is not ... else []))
+    # locations には集約投稿でない根拠（L3 など）も混ざる。出典IDは集約投稿の identity だけ。
+    return normalize_ids(set(intake.proposal_identities({"evidence": rows}))
+                         | set(stored if stored is not ... else []))
 
 
 def event_ids(event: dict) -> list[str] | None:

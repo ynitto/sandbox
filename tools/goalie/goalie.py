@@ -2052,7 +2052,7 @@ def evaluation_source_ids(sources: dict, works: list | None = None) -> list[str]
     """Discovery 評価の共通出典ID欄。資料の根拠（locations）と、一覧に載せる仕事の出典。"""
     import derivatives
     import intake
-    rows = [source for values in sources.values() for source in values]
+    rows = [source for values in sources.values() for source in values] if isinstance(sources, dict) else list(sources or [])
     ids = set(intake.proposal_identities({"evidence": rows}))
     for work in works or []:
         ids.update(derivatives.work_ids(work) or [])
