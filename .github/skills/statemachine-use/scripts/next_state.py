@@ -155,6 +155,20 @@ def main() -> None:
         "（question は agent-herd judge に渡せる形。fallback_action は判定 AI が無いときの生成用）"
     )
     parser.add_argument(
+        "--states", dest="list_states", action="store_true",
+        help="開始ステート・入力の宣言・各ステートの性質（終端・判定だけ・検査の有無）を JSON で表示して終了"
+    )
+    parser.add_argument(
+        "--state-action", dest="state_action", action="store_true",
+        help="そのステートで渡すアクション文（--context の値で {{キー}} を展開）と出力の形を JSON で表示して終了"
+        "（外部ハーネスが 1 ステートずつ人やモデルに渡す口。遷移は計算しない）"
+    )
+    parser.add_argument(
+        "--strict-refs", dest="strict_refs", action="store_true",
+        help="定義が読み込むファイルを定義フォルダの中のリンクでない実体に限る（外・リンクは読む前に拒否）"
+        "。外部ハーネスが版を固定するときに使う"
+    )
+    parser.add_argument(
         "--context", default=None, metavar="JSON",
         help='コンテキスト変数の JSON オブジェクト。'
         ' 例: \'{"last_output":"BUG","result":"PASS"}\''
@@ -170,7 +184,30 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    wf = load_workflow(resolve_workflow_path(args.workflow))
+    try:
+        wf = load_workflow(resolve_workflow_path(args.workflow), strict_references=args.strict_refs)
+    except ValueError as error:   # strict_references の拒否（読む前に止めた）
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(1)
+
+    # --states: 外部ハーネスが回す前に、定義の形をまとめて知る口
+    if args.list_states:
+        errors = validate_workflow(wf)
+        if errors:
+            print("ERROR: " + "\n".join(errors), file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps({
+            "name": wf.name,
+            "initial_state": wf.initial_state,
+            "inputs": wf.inputs,
+            "max_steps": wf.config.max_steps,
+            "references": wf.references,
+            "states": [{"id": sid, "terminal": st.terminal, "judge_only": bool(st.judge),
+                        "judge_required": st.judge_required,
+                        "check": bool(st.check), "has_action": bool(st.action)}
+                       for sid, st in wf.states.items()],
+        }, ensure_ascii=False, indent=2))
+        return
 
     # --initial-state: 開始ステートを返して終了
     if args.initial_state:
@@ -230,6 +267,27 @@ def main() -> None:
             "question": judge_bridge.judge_state_question(spec) if spec else None,
             "fallback_action": state.action if spec else "",
             "output_validator": state.output_validator,
+        }, ensure_ascii=False, indent=2))
+        return
+
+    # --state-action: 渡すアクション文を返す（終端でも返す — 外部ハーネスが完了を知るため）
+    if args.state_action:
+        errors = [e for e in validate_workflow(wf) if args.state in e]
+        if errors:
+            print("ERROR: " + "\n".join(errors), file=sys.stderr)
+            sys.exit(1)
+        ctx = _build_ctx(args.context, "", []) if args.context else {}
+        print(json.dumps({
+            "state": args.state,
+            "description": state.description,
+            "terminal": state.terminal,
+            "action": render_template(state.action, ctx) if state.action else "",
+            "output_validator": state.output_validator,
+            "output_key": state.output_key,
+            "judge_only": bool(state.judge),
+            "judge_required": state.judge_required,
+            "check": bool(state.check),
+            "max_steps": wf.config.max_steps,
         }, ensure_ascii=False, indent=2))
         return
 

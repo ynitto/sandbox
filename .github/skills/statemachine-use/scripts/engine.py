@@ -5,8 +5,10 @@ LLM駆動 YAML ワークフロー向けのコア非同期ステートマシン�
 
 from __future__ import annotations
 
+import os
 import re
 import json
+import stat
 import shlex
 import subprocess
 from datetime import datetime
@@ -45,6 +47,14 @@ class StateConfig:
     # 判定 AI が無ければ `action` に入れた短い生成用プロンプト（1 語で答えよ）で回す。
     judge: "dict | None" = None          # judge_bridge.normalize_judge_state の形
     judge_error: str = ""
+    # このステートを判定 AI の独立した判定なしで進めないか（`judge_required: true|false`、型は厳密）。
+    # None は未指定。true で判定 AI が無ければ、生成や Luna の自己判断へ落とさず人に回す。
+    judge_required: "bool | None" = None
+    judge_required_error: str = ""
+
+
+class JudgeUndecided(Exception):
+    """判定 AI が必須のステートで、判定 AI が決めなかった（生成へ落とさず上位の段へ回す）。"""
 
 
 @dataclass
@@ -82,6 +92,9 @@ class WorkflowDefinition:
     # validate_workflow がほかのエラーと一緒に報告する。
     inputs: list[dict] = field(default_factory=list)
     inputs_errors: list[str] = field(default_factory=list)
+    # 定義が読み込んだ外部ファイル（action_file・condition_file・file:・自動探索）。定義フォルダから
+    # の相対で、書いたままの形。外部ハーネスが「定義フォルダの中の実体だけか」を確かめて版を固定する。
+    references: list[str] = field(default_factory=list)
 
 
 # ─────────────────────────────────────────────
@@ -375,22 +388,62 @@ def resolve_workflow_path(path_or_name: str | Path) -> Path:
     return p / "workflow.yaml"
 
 
-def _load_text_from_file(value: str, base_dir: Path) -> str:
+class UnsafeReference(ValueError):
+    """strict_references で、定義フォルダの外・リンクを通る参照を読む前に拒んだ。"""
+
+
+def _plain(path: Path) -> bool:
+    """リンク（symlink・Windows の junction などの再解析ポイント）でない実体か。"""
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return not stat.S_ISLNK(info.st_mode) and not (
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _ref_path(base_dir: Path, ref: str, strict: bool) -> Path:
+    """参照ファイルのパス。strict なら、定義フォルダの中のリンクでない実体だけを返す（読む前に確かめる）。"""
+    path = base_dir / ref
+    if not strict:
+        return path
+    text = str(ref)
+    if (os.path.isabs(text) or re.match(r"^[A-Za-z]:", text) or text.startswith(("/", "\\"))
+            or ".." in re.split(r"[\\/]", text)):
+        raise UnsafeReference(f"マシンの定義が定義フォルダの外のファイルを参照しています: {ref}")
+    current = base_dir
+    for part in [p for p in re.split(r"[\\/]", text) if p not in ("", ".")]:
+        current = current / part
+        if not _plain(current):
+            raise UnsafeReference(f"マシンの定義が参照するファイルが無いか、リンクを通っています: {ref}")
+    if not current.is_file():
+        raise UnsafeReference(f"マシンの定義が参照するファイルがありません: {ref}")
+    return current
+
+
+def _load_text_from_file(value: str, base_dir: Path, strict: bool = False) -> str:
     """file: プレフィックスまたはファイルパスからテキストを読み込む。"""
     if value.startswith("file:"):
-        file_path = base_dir / value[5:].strip()
+        file_path = _ref_path(base_dir, value[5:].strip(), strict)
         return file_path.read_text(encoding="utf-8")
     return value
 
 
-def load_workflow(path: str | Path) -> WorkflowDefinition:
+def load_workflow(path: str | Path, *, strict_references: bool = False) -> WorkflowDefinition:
     """YAML ワークフローファイルを WorkflowDefinition にパースする。
-    名前を渡した場合は .statemachine/{name}/workflow.yaml を解決する。"""
+    名前を渡した場合は .statemachine/{name}/workflow.yaml を解決する。
+
+    strict_references=True なら、定義が読み込むファイル（action_file・condition_file・file:・自動探索）は
+    定義フォルダの中のリンクでない実体だけを受け、外・リンクを通る参照は読む前に UnsafeReference で拒む。
+    """
     path = resolve_workflow_path(path)
     base_dir = path.parent
+    strict = strict_references
 
     with open(path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
+
+    references: list[str] = []
 
     # ステート
     states: dict[str, StateConfig] = {}
@@ -399,13 +452,22 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
         action = sdef.get("action", "")
         action_file = sdef.get("action_file", "")
         if action_file:
-            action = (base_dir / action_file).read_text(encoding="utf-8")
+            references.append(str(action_file))
+            action = _ref_path(base_dir, str(action_file), strict).read_text(encoding="utf-8")
         elif action.startswith("file:"):
-            action = _load_text_from_file(action, base_dir)
+            references.append(action[5:].strip())
+            action = _load_text_from_file(action, base_dir, strict)
         elif not action:
             auto = base_dir / "actions" / f"{state_id}.md"
-            if auto.exists():
-                action = auto.read_text(encoding="utf-8")
+            if auto.exists() or auto.is_symlink():
+                references.append(f"actions/{state_id}.md")
+                action = _ref_path(base_dir, f"actions/{state_id}.md", strict).read_text(encoding="utf-8")
+
+        judge_required = sdef.get("judge_required")
+        judge_required_error = ""
+        if judge_required is not None and not isinstance(judge_required, bool):
+            judge_required_error = f"ステート '{state_id}' の judge_required は true か false で書きます"
+            judge_required = None
 
         # 決定的検査。宣言が壊れていても load では落とさず、validate_workflow が
         # 全部の理由をまとめて報告する（他のエラーと同じ扱いにする）。
@@ -456,6 +518,8 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
             check_error=check_error,
             judge=judge_spec,
             judge_error=judge_error,
+            judge_required=judge_required,
+            judge_required_error=judge_required_error,
         )
 
     # トランジション（priority 順にソート）
@@ -466,14 +530,17 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
         condition = t.get("condition", "")
         condition_file = t.get("condition_file", "")
         if condition_file:
-            condition = (base_dir / condition_file).read_text(encoding="utf-8")
+            references.append(str(condition_file))
+            condition = _ref_path(base_dir, str(condition_file), strict).read_text(encoding="utf-8")
         elif condition.startswith("file:"):
-            condition = _load_text_from_file(condition, base_dir)
+            references.append(condition[5:].strip())
+            condition = _load_text_from_file(condition, base_dir, strict)
         elif not condition:
             from_id = t["from"].replace("*", "wildcard")
             auto = base_dir / "conditions" / f"{from_id}_to_{t['to']}.md"
-            if auto.exists():
-                condition = auto.read_text(encoding="utf-8")
+            if auto.exists() or auto.is_symlink():
+                references.append(f"conditions/{from_id}_to_{t['to']}.md")
+                condition = _ref_path(base_dir, f"conditions/{from_id}_to_{t['to']}.md", strict).read_text(encoding="utf-8")
         outcome = str(t.get("outcome", "") or "").strip()
         if not condition and outcome:
             # outcome だけの遷移は無条件ではない。judge が無い経路（YES/NO 生成）でも
@@ -512,6 +579,7 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
         config=config,
         inputs=inputs,
         inputs_errors=inputs_errors,
+        references=references,
     )
 
 
@@ -541,6 +609,8 @@ def validate_workflow(wf: WorkflowDefinition) -> list[str]:
             errors.append(state.check_error)
         if state.judge_error:
             errors.append(state.judge_error)
+        if state.judge_required_error:
+            errors.append(state.judge_required_error)
         if state.judge and state.terminal:
             errors.append(f"終端ステート '{state_id}' は judge を持てません")
         if state.judge and state.check:
@@ -771,9 +841,24 @@ class StateMachineEngine:
             self._log(verbose, f"\n{'─'*50}")
             self._log(verbose, f"[ステップ {step_idx+1}] ステートに入りました: {current_state_id} ({state.description})")
 
+            # 判定 AI が必須のステート。判定 AI が無いまま生成や YES/NO の自己判断で進めない。
+            if state.judge_required and not self.judge:
+                self._log(verbose, "  ✗ 判定 AI が必須のステートですが、判定 AI がありません（上位の段へ回す）")
+                return ExecutionResult(
+                    success=False, final_state=current_state_id, output="", context=ctx, steps=steps,
+                    error=f"ステート '{current_state_id}' は判定 AI が必須ですが、判定 AI がありません",
+                    escalate=True,
+                )
+
             # ステートアクションを実行し、宣言があれば決定的検査を通す。
             # 検査が落ちたら同じステートをやり直す（自己申告ではなく測った事実で決める）。
-            output, gate = await self._execute_gated(state, ctx, verbose)
+            try:
+                output, gate = await self._execute_gated(state, ctx, verbose)
+            except JudgeUndecided as undecided:
+                return ExecutionResult(
+                    success=False, final_state=current_state_id, output="", context=ctx, steps=steps,
+                    error=str(undecided), escalate=True,
+                )
             ctx["last_output"] = output
             ctx["history"][current_state_id] = output
             ctx["step_count"] = step_idx + 1
@@ -945,6 +1030,8 @@ class StateMachineEngine:
         answers = self.judge.evaluate(text, judge_bridge.judge_state_question(state.judge))
         output = judge_bridge.judge_state_output(state.judge, answers)
         if output is None:
+            if state.judge_required:
+                raise JudgeUndecided(f"判定 AI がステート '{state.id}' を決めませんでした（判定 AI が必須）")
             self._log(verbose, "  判定 AI が決めなかったため、生成で答えます")
             return None
         self._log(verbose, f"  判定 AI（judge）の答え: {output}")

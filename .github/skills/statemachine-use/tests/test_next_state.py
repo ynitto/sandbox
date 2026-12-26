@@ -236,3 +236,95 @@ def test_legacy_fills_key_missing_from_context(workflow):
     assert run(workflow, "--state", "classify", "--eval", "{}",
                "--output", "kind=FEATURE req",
                "--context", json.dumps({"last_output": "unclear"})) == "feature"
+
+
+# ── --state-action: 外部ハーネスが 1 ステートずつ渡す文 ────────────────
+
+def test_state_action_renders_the_action_and_its_contract(tmp_path):
+    path = tmp_path / "workflow.yaml"
+    path.write_text(
+        "name: act\ninitial_state: write\nstates:\n"
+        "  write:\n    description: 書く\n    action: \"{{topic}} について書く\"\n"
+        "    output_validator: \"startswith:OK,FAILED\"\n"
+        "  done:\n    terminal: true\n    action: 仕上げる\n"
+        "transitions:\n  - from: write\n    to: done\n    condition: \"\"\n",
+        encoding="utf-8")
+    data = json.loads(run(str(path), "--state", "write", "--state-action",
+                          "--context", '{"topic":"検索"}'))
+    assert data["action"] == "検索 について書く"
+    assert data["output_validator"] == "startswith:OK,FAILED"
+    assert data["terminal"] is False and data["judge_only"] is False
+    done = json.loads(run(str(path), "--state", "done", "--state-action"))
+    assert done["terminal"] is True and done["action"] == "仕上げる"
+
+
+def test_states_lists_the_shape_of_the_definition(tmp_path):
+    path = tmp_path / "workflow.yaml"
+    path.write_text(WORKFLOW, encoding="utf-8")
+    data = json.loads(run(str(path), "--states"))
+    assert data["initial_state"] == "classify"
+    assert {s["id"]: s["terminal"] for s in data["states"]} == {
+        "classify": False, "bug": True, "feature": True, "ask": True}
+    assert all(s["check"] is False for s in data["states"])
+
+
+# ── judge_required と参照ファイル: 外部ハーネスが版を固定し、判定 AI 抜きで進めない口 ──────
+
+def test_states_lists_references_and_judge_required(tmp_path):
+    (tmp_path / "actions").mkdir()
+    (tmp_path / "actions" / "work.md").write_text("作業する", encoding="utf-8")
+    (tmp_path / "cond.md").write_text("終わった", encoding="utf-8")
+    path = tmp_path / "workflow.yaml"
+    path.write_text(
+        "name: refs\ninitial_state: work\nstates:\n"
+        "  work:\n    judge_required: true\n"
+        "  kind:\n    judge:\n      question: どれか\n      choices: {A: a, B: b}\n    judge_required: false\n"
+        "  done:\n    terminal: true\n"
+        "transitions:\n  - from: work\n    to: kind\n    condition_file: cond.md\n"
+        "  - from: kind\n    to: done\n    condition_rule: \"startswith:last_output:A\"\n"
+        "  - from: kind\n    to: done\n    condition_rule: \"startswith:last_output:B\"\n",
+        encoding="utf-8")
+    data = json.loads(run(str(path), "--states"))
+    assert data["references"] == ["actions/work.md", "cond.md"]
+    assert {s["id"]: s["judge_required"] for s in data["states"]} == {"work": True, "kind": False, "done": None}
+    action = json.loads(run(str(path), "--state", "work", "--state-action"))
+    assert action["judge_required"] is True and action["action"] == "作業する"
+
+
+def test_judge_required_must_be_a_real_boolean(tmp_path):
+    from scripts.engine import load_workflow, validate_workflow
+
+    path = tmp_path / "workflow.yaml"
+    path.write_text(
+        "name: strict\ninitial_state: work\nstates:\n"
+        "  work:\n    action: 作業する\n    judge_required: \"yes\"\n"
+        "  done:\n    terminal: true\n"
+        "transitions:\n  - from: work\n    to: done\n    condition: \"\"\n",
+        encoding="utf-8")
+    errors = validate_workflow(load_workflow(path))
+    assert any("judge_required は true か false" in e for e in errors)
+
+
+def test_strict_refs_refuses_outside_and_linked_files_before_reading(tmp_path):
+    from scripts.engine import UnsafeReference, load_workflow
+
+    root = tmp_path / "m"
+    root.mkdir()
+    (tmp_path / "outside.md").write_text("外の文", encoding="utf-8")
+    path = root / "workflow.yaml"
+    body = ("name: refs\ninitial_state: work\nstates:\n  work:\n    action_file: {ref}\n"
+            "  done:\n    terminal: true\ntransitions:\n  - from: work\n    to: done\n    condition: \"\"\n")
+    path.write_text(body.format(ref="../outside.md"), encoding="utf-8")
+    assert load_workflow(path).states["work"].action == "外の文"   # 既定は従来どおり
+    with pytest.raises(UnsafeReference):
+        load_workflow(path, strict_references=True)
+    out = subprocess.run([sys.executable, str(SCRIPT), str(path), "--states", "--strict-refs"],
+                         capture_output=True, text=True, encoding="utf-8")
+    assert out.returncode == 1 and "外のファイル" in out.stderr and "外の文" not in out.stdout
+    try:
+        (root / "linked.md").symlink_to(tmp_path / "outside.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("リンクを作れない")
+    path.write_text(body.format(ref="linked.md"), encoding="utf-8")
+    with pytest.raises(UnsafeReference):
+        load_workflow(path, strict_references=True)

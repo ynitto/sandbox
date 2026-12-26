@@ -284,6 +284,23 @@ transitions:
 `unsure` の語は `condition_rule` で拾える（例: `startswith:classification:UNSURE` で人へ回す）。
 どの候補にも当たらなければ優先度の低い無条件トランジションへ落ちる。
 
+#### 判定 AI が必須のステート (judge_required)
+
+`judge_required: true` を書いたステートは、判定 AI の独立した判定なしで進めない。判定 AI が無い、または
+判定だけのステートで判定 AI が決めなかったときは、生成へ落とさず上位の段へ回す（`run_machine.py` は
+escalate、goalie の 1 ステートずつの依頼は確認待ち）。値は `true` か `false` だけで、ほかの値は検証で落とす。
+
+```yaml
+states:
+  classify:
+    judge: { question: "種類はどれか", choices: { BUG: "不具合", FEATURE: "要望" } }
+    judge_required: true     # 判定 AI 無しの 1 語の生成に任せない
+```
+
+未指定は従来どおり（判定 AI が無ければ生成で答える）。新しく書く判定だけのステートは `true` を推奨する。
+goalie のように外部のハーネスが 1 ステートずつ回すときは、判定だけのステートに未指定のまま判定 AI が
+無ければ止めて、どちらかを書いてもらう（判定 AI 無しで答えてよいときは `false` と明示する）。
+
 ### 出力契約の正規化と検査失敗の選別（実行系の動き）
 
 定義に書く項目ではないが、実行系はステートの中で次の順に動く。どれも「決定的な手段 →
