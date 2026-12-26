@@ -1,5 +1,7 @@
 # goalie の呼び出しとファイルの置き場所をまとめる設計
 
+> **旧設計（現行仕様ではありません）。** 当時の手順は廃止・置換済みです。現行は[ドメイン別 CLI](2026-12-22-goalie-domain-cli.md)、[集約md とナレッジ](2026-12-25-goalie-knowledge-intake-design.md)、[設定と運用](../guides/personal-agent/README.md)を参照してください。
+
 - 状態: 設計（未実装）。2026-12-20 nitto の指摘で harvest も統合して Dagu を agent-cycle 1 本にし、tick を薄い起動係 run と書き手で分けた段に分け直した
 - 図: [統合後の構成図](2026-12-20-goalie-consolidation/personal-agent-target.png)・[統合後の Obsidian 配線図](2026-12-20-goalie-consolidation/obsidian-wiring-target.png)（生成は同じフォルダの `*-target-diagram.py`）
 - 現状の図: [構成図](../guides/personal-agent/personal-agent.png)・[Obsidian 配線図](../guides/personal-agent/obsidian-wiring.png)・[時系列図](../guides/personal-agent/obsidian-swimlane.png)。実装の PR でこの設計の図に置き換える。
@@ -10,7 +12,7 @@
 
 | 種類 | いま |
 | --- | --- |
-| 毎分の DAG（agent-cycle） | change-watch の受付 5 段 ＋ goalie を 7 回: `job route-sync`・`job export-results`・`job detect-stuck`・`obsidian`・`proposals export`・`proposals import-decisions`・`cycle` |
+| 毎分の DAG（agent-cycle） | change-watch の受付 5 段 ＋ goalie を 7 回: `job route-sync`・`job export-results`・`job detect-stuck`・`obsidian`・`proposal export`・`proposal import-decisions`・`cycle` |
 | 取り込みの DAG | `intake-adapters`（5 分）・`intake-mark`（15 分）・`intake-archive`（30 分）の 3 本。それぞれ別のスクリプト（`intake_adapters.py`・`intake_mark.py`・`intake_archive.py`）を直接呼び、設定を引数で持つ |
 | harvest の DAG | `goalie-harvest`（毎朝 8 時）。目標ごとに 1 本置く |
 | Vault | `<Vault>/inbox/`（取り込みのルート）と `<Vault>/agent/`（feed・ideas・requests・threads）が別 |
@@ -47,8 +49,8 @@ C は主方式にせず、A の上に「早めに起こす合図」として後�
 | --- | --- | --- | --- |
 | `goalie run`（agent-cycle の ②） | 起動係。段の表で毎分の段を `vault import → proposals → cycle → jobs → vault export` の順に呼ぶ。バッチの段は待たない | `ledger/schedule.json` | 毎分の 7 ステップ |
 | `goalie batch`（agent-batch） | バッチの段の番を決め、1 回に 1 件だけ前景で動かす。取り込みと harvest を交互に、harvest は目標ごと。ほかの batch が動いていれば何もしない | `ledger/batch.json` | intake 3 本・harvest の DAG |
-| 段 `vault` | import: 人の欄・判定・依頼・相談・inbox を読み、台帳と受け口へ。export: 台帳の状態をノートへ（提案・フィード・結果・返信） | Vault の運用ノート（ここだけ）・`queue/` | `goalie obsidian`、proposals export の提案ノート、export-results のフィードノート |
-| 段 `proposals` | 採否の正本。Vault の判定と Teams の採否を取り込み、書き出す | 採否台帳・同期フォルダ | `proposals export`・`import-decisions` |
+| 段 `vault` | import: 人の欄・判定・依頼・相談・inbox を読み、台帳と受け口へ。export: 台帳の状態をノートへ（提案・フィード・結果・返信） | Vault の運用ノート（ここだけ）・`queue/` | `goalie vault sync`、proposal export の提案ノート、export-results のフィードノート |
+| 段 `proposals` | 採否の正本。Vault の判定と Teams の採否を取り込み、書き出す | 採否台帳・同期フォルダ | `proposal export`・`import-decisions` |
 | 段 `cycle` | 承認済みの提案を仕事にし、巡回・評価する | 仕事の台帳・受け箱 | `cycle` |
 | 段 `jobs` | 受け箱の振り先・結果の回収・滞留の点検、成果物のコピー | 受け箱・同期フォルダ | `job route-sync`・`export-results`・`detect-stuck` |
 | 段 `intake`（バッチ） | アダプタ（Teams・メール・今後の Redmine）→ inbox、原文の保管、印付け（フィードを切ったときだけ） | `agent/inbox/`（intake の持ち物）・`llm-wiki/sources/` | intake の 3 本 |
@@ -87,7 +89,7 @@ Dagu は 1 回分の DAG が終わるまで次の回を始めない（実行中�
 
 ### 3.8 そのほか
 
-- 旧サブコマンド（`goalie obsidian`・`proposals export`・`harvest` など）は手で動かす用に残し、中身は段と同じ関数にする。
+- 旧サブコマンド（`goalie vault sync`・`proposal export`・`harvest` など）は手で動かす用に残し、中身は段と同じ関数にする。
 - 高速レーン（Kiro CLI）は vault 段の import から呼ぶ。いまと同じ。
 
 ## 4. 統合後の置き場所
@@ -167,7 +169,7 @@ inbox の移動（`agent/inbox/`）は今回はしない（くもじろうの意
 
 - 構成図: Dagu から goalie への線は run（agent-cycle）と batch（agent-batch）の 2 本。run から vault 段とハブの段（proposals・cycle・jobs）へ、batch から intake・harvest へ。Vault の運用ノートに矢印が入るのは vault 段だけ。
 - Obsidian 配線図: run の下に vault 段とハブの段を並べ、ハブの台帳を `.goalie/` の 4 箱で示す。batch は `ledger/batch.json` で番を決めて取り込み・harvest を動かす。
-- 時系列図: 列「goalie obsidian・proposals・job・cycle」が「goalie run／vault・ハブの段」になる。実装の PR で直す。
+- 時系列図: 列「goalie vault sync・proposals・job・cycle」が「goalie run／vault・ハブの段」になる。実装の PR で直す。
 
 ## 8. 相談した内容
 

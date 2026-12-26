@@ -90,7 +90,7 @@ flowchart LR
 - 運用ノートは `kind` を持たず、種別は `note_type`（`goalie-feed` / `goalie-proposal` / `goalie-request` / `goalie-thread`）で表す。Vault 全体を検索するツールが知識ノートと取り違えないようにするため。
 - 完了した仕事から得た再利用できる学びは、これまでどおりフォルダセッションが `ltm-use` / `wiki-use` で `<wiki_dir>` に記録する。提案ノートそのものを知識へ移したり複製したりはしない。必要なら提案ノートの `## メモ` から知識ノートへ `[[リンク]]` を張る。
 
-ナレッジのまとめは `agent/` とは別に、`<wiki_dir>/digest/`（非共有は `<wiki_dir>/private/digest/`）に置く。goalie が集約マークダウンから話題を見つけ、フィードの振り分けと同じ回（既定 15 分ごと）に少しずつ書く。wiki-use の `atom/`・`topic/` とも分ける。既定で有効で、止めるときはハブの `.goalie/config/goalie.json` に `"knowledge_digest": {"enabled": false}` を書く（フィードを使わない構成では動かない）。[パーソナルエージェントの「ナレッジのまとめ」](README.md#ナレッジのまとめ)
+ナレッジのまとめは `agent/` とは別に、`<wiki_dir>/digest/`（非共有は `<wiki_dir>/private/digest/`）に置く。goalie が集約マークダウンから話題を見つけ、フィードの振り分けと同じ回（既定 15 分ごと）に少しずつ書く。wiki-use の `atom/`・`topic/` とも分ける。`knowledge_digest.enabled` は未指定なら一覧の振り分けに追随し、`true` なら一覧が停止中でも独立して動き、`false` なら停止します。[パーソナルエージェントの「ナレッジのまとめ」](README.md#ナレッジのまとめ)
 - Discovery の `vault` コレクタは `agent/` を読まない（自分の出力を候補として拾い直さないため）。実装時に除外する。
 - Vault は goalie と同じ PC のローカルフォルダに置く。OneDrive などの同期対象フォルダに Vault を置くと、goalie と Obsidian の書き込みが別々の複製を作ることがあるため推奨しない。
 - 同期の競合解決はテキストのマージであり、承認の整合性を保証しない。機密情報の共有や外部操作は、同期ノートの編集だけでは承認せず、本人と対象の版を検証できる経路で別途承認を得る。
@@ -214,7 +214,7 @@ flowchart LR
 
 ### 5.1 提案を書き出す
 
-- goalie（`proposals export` と同じ回）が、承認待ちの提案ごとに提案ノートを作る。書き出し済みの `proposal_id` と `revision` の組はハブ側の書き出し台帳（例 `.goalie/discovery/vault-export.json`）に記録し、**人が消したノートは作り直さない**（「見ない」という意思表示として扱う）。
+- goalie（`proposal export` と同じ回）が、承認待ちの提案ごとに提案ノートを作る。書き出し済みの `proposal_id` と `revision` の組はハブ側の書き出し台帳（例 `.goalie/discovery/vault-export.json`）に記録し、**人が消したノートは作り直さない**（「見ない」という意思表示として扱う）。
 - 同じ ID・版のノートだけを更新する。改訂時はファイル名に版を添えて判定欄が空の新しいノートを作る。旧版の本文や判定を残したまま版やハッシュだけを更新しない。
 
 ### 5.2 Obsidian で判定する（取り込み）
@@ -224,7 +224,7 @@ flowchart LR
    - 置き場所は goalie だけが書くローカルの採否 inbox（例 `<ハブ>/.goalie/vault-decisions/`）。
    - `proposal_id` と `revision` を転記し、`decision_id` は `ob-<proposal_id>-r<revision>-approve`（却下は末尾を `reject`。128 文字を超える場合は提案 ID 部分をその SHA-256 の 16 進表記に置き換える）とする。同じ判断の再読込では初回の JSON を再利用し、日時も ID も振り直さない。
    - `proposal_hash` はノートの goalie 欄の値、`reason` は `decision_reason`（承認で空なら「Obsidian で承認」）、`decided_by` は `obsidian:<OS のユーザー名>`、`decided_at` は初めて読んだ時刻。
-3. 既存の `proposals import-decisions` に取り込み元（`obsidian:` / `teams:`）と版の照合を追加する。ローカルのキューで両経路の入力を同じ採否台帳（`.goalie/discovery/proposal-decisions.json`）と照合し、二重判定を防ぐ。
+3. 既存の `proposal import-decisions` に取り込み元（`obsidian:` / `teams:`）と版の照合を追加する。ローカルのキューで両経路の入力を同じ採否台帳（`.goalie/discovery/proposal-decisions.json`）と照合し、二重判定を防ぐ。
    - 現行の `proposal_id`・`revision`・`proposal_hash` が一致する場合だけ新規の判断を適用する。旧版や版が不明な入力は保留し、自動実行しない。
    - 同じ `decision_id`・同じ内容の再処理や、別経路からの同じ版への同じ判断は読み飛ばし、仕事を再登録しない。同じ ID で内容が異なる場合や同じ版への逆の判断は衝突とし、確定済みの採否を変えず、自動実行せずに人の確認を待つ。
 4. 新たに確定した場合だけ、ノートの `status` を `承認` / `却下` に、`decided_via` を `Obsidian` にし、`## 経過` に 1 行足す。
@@ -430,7 +430,7 @@ SORT received_at ASC
 | Phase 1 | 提案ノートの書き出し（[§5.1](#51-提案を書き出す)）、`ideas.base` と `feed.base` の雛形、frontmatter の判定の読み取りと既存 `import-decisions` による取り込み（[§5.2](#52-obsidian-で判定する取り込み)）、Teams の判定のノートへの反映（[§5.3](#53-teams-で判定した場合)）。プラグインなしで成り立つことをテストで確かめる | `import-decisions` に取り込み元の引数と版の照合を足す。毎分の Dagu 例に書き出しと取り込みのステップを足す |
 | Phase 2 | フィードノート（結果・詰まり・期限）、Meta Bind の判定パネル、状態の追従（[§5.4](#54-状態の追従)）、通知 JSON への `note`（[§7.4](#74-teams-の通知からノートへ)） | Power Automate のカードに「Obsidian で開く」とパスを足す |
 | Phase 3 | 依頼ノート（QuickAdd・Templater）からの提出、確認事項と回答の照合、結果の書き戻し、続き依頼（[§5.5](#55-依頼を出す)） | 提出の記録を既存の提出台帳と同じ規則で持つ |
-| Phase 4 | 設定ウィザードで `agent/` の雛形（`.base`、テンプレート、`today.md`）を置き、`doctor` で Vault の書き込み権限と雛形の有無を点検する。`today.md` の Tasks 連携 | ウィザードの確認画面は既存の「5. Obsidian」の項目に含め、項目を増やさない |
+| Phase 4 | 設定ウィザードで `agent/` の雛形（`.base`、テンプレート、`today.md`）を置き、`doctor` で Vault の書き込み権限と雛形の有無を点検する。`today.md` の Tasks 連携 | ウィザードの確認画面は「Obsidian／使うvault」に含め、項目を増やさない |
 
 Phase 1 の受け入れ条件には、§11 の事前検証を実装後にも再現し、全項目を満たすことを含める。
 

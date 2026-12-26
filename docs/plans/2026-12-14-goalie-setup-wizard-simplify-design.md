@@ -1,5 +1,7 @@
 # goalie 初期設定ウィザードの質問を減らす
 
+> **旧設計（現行仕様ではありません）。** 当時の手順は廃止・置換済みです。現行は[ドメイン別 CLI](2026-12-22-goalie-domain-cli.md)、[集約md とナレッジ](2026-12-25-goalie-knowledge-intake-design.md)、[設定と運用](../guides/personal-agent/README.md)を参照してください。
+
 状態: 承認済み（2026-12-14）。Windows 実機と Dagu 実物での確認は未実施。
 
 ## 目的

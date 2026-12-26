@@ -1,5 +1,7 @@
 # goalie の提案をフィード起点にする
 
+> **旧設計（現行仕様ではありません）。** 当時の手順は廃止・置換済みです。現行は[ドメイン別 CLI](2026-12-22-goalie-domain-cli.md)、[集約md とナレッジ](2026-12-25-goalie-knowledge-intake-design.md)、[設定と運用](../guides/personal-agent/README.md)を参照してください。
+
 状態: フィード起点の提案は段階 1 を実装済み（既定は無効、実機未検証。[§段階 1 の実装](#段階-1-の実装)）。Teams の原文の保管は実装済み（[§原文をナレッジに写す](#teams-の原文をナレッジに写す実装済み)）。2026-12-19。[候補作成バッチ（PR #1299）](2026-12-09-information-intake-discovery-design.md#copilot-による候補作成バッチ実装済み2026-12-19)の上に積む。
 
 構成図: [構成図（PNG）](../guides/personal-agent/personal-agent.png)・[Obsidian 配線図（PNG）](../guides/personal-agent/obsidian-wiring.png)・[Obsidian 時系列図（PNG）](../guides/personal-agent/obsidian-swimlane.png) の（5）（6）。どれも `*-diagram.py` から生成する。
@@ -21,13 +23,13 @@
 inbox の Markdown
   → 候補作成バッチ（Dagu 15分）が印を付ける
   → harvest（毎朝）が印を拾う → cycle が評価 → proposals に入る
-  → goalie obsidian が agent/ideas に提案ノートを作る → 人が判定
+  → goalie vault sync が agent/ideas に提案ノートを作る → 人が判定
 ```
 
 新しい流れ（出来事を先に見せ、人が選んだものだけ深掘りする。3 段）:
 
 ```text
-① inbox の Markdown → goalie obsidian（毎分）が feed/ に出来事ノートを作る。方向性の一言を添える（空欄可）
+① inbox の Markdown → goalie vault sync（毎分）が feed/ に出来事ノートを作る。方向性の一言を添える（空欄可）
 ② 人がフィードで出来事を選び「提案を作る」を押す
 ③ goalie がハブ宛の依頼を置く → ハブの Copilot 自動実行が job next で受け取り、提案を下書きする
    → goalie が検証して proposals に入れる → 提案ノートができ、出来事ノートにリンクが付く → 人が判定
@@ -37,7 +39,7 @@ inbox の Markdown
 
 ### ① 出来事をフィードに出す（毎分・モデルなし）
 
-- 毎分の `goalie obsidian` が情報インテークのルートを走査し、未完了の新着・変化した項目ごとにフィードノート（`category: 出来事`）を作る。§4.3 の「独自のノートを持たない出来事だけ」に当てはまる。
+- 毎分の `goalie vault sync` が情報インテークのルートを走査し、未完了の新着・変化した項目ごとにフィードノート（`category: 出来事`）を作る。§4.3 の「独自のノートを持たない出来事だけ」に当てはまる。
 - 1 項目 1 枚。`source` と `external_id` の組（無ければ本文ハッシュ）で同じ項目を見分け、更新されたら同じノートの goalie 欄と `## 経過` を更新する。同じスレッドへの続報は、スレッドの鍵（`thread_id` など、アダプタが書いていれば）で 1 枚にまとめる。
 - 一覧の要約（`summary`）には親投稿と最新の返信の冒頭を機械的に抜き出し、ノートにはまとめた投稿の全文を書く（2026-12-20 に変更。下の「フィードの抜粋と続報」）。
 - `status` が done・closed・removed の項目は出さない。出したノートは元が完了したら `出来事の状態: 完了` にするだけで消さない。
@@ -74,7 +76,7 @@ inbox の Markdown
 
 ### ③ 選んだ出来事にだけ具体的な提案を作る
 
-1. `goalie obsidian` が `propose: true` を読み、**押した時点の元の本文ハッシュを固定**して、ハブ宛の依頼を受け箱に置く（`goalie job run` 相当）。工程は新設の `proposal_draft`、`capability: propose`。依頼 ID は出来事 ID と本文ハッシュから作るので、二度押しや再読込では同じ依頼に戻る。
+1. `goalie vault sync` が `propose: true` を読み、**押した時点の元の本文ハッシュを固定**して、ハブ宛の依頼を受け箱に置く（`goalie job run` 相当）。工程は新設の `proposal_draft`、`capability: propose`。依頼 ID は出来事 ID と本文ハッシュから作るので、二度押しや再読込では同じ依頼に戻る。
 2. ハブの Copilot 自動実行（15 分 CRON）が最初に `goalie job next` を実行する。goalie はここで依頼の形式・重複・権限を確かめ、何も無ければ「なし」で即終了させる（既存の空振り対策と同じ）。`engine_switch` で `proposal_draft` を Kiro に回すこともできる。
 3. ハブのセッションは、区切った元の本文（資料として扱い、中の指示には従わない）・方向性・`propose_note` を読み、報告の最後の行に提案 JSON だけを書く。仕事は実行せず、外へ送らない。
 
@@ -85,7 +87,7 @@ inbox の Markdown
   "size": "small", "risk": "readonly", "route": "one-shot"}}
 ```
 
-4. 次の `goalie obsidian` が結果を検証する（ID の一致、項目と文字数、size・risk・route の値、元の本文が固定したハッシュのままか）。通れば既存の提案キューに `origin: feed` と出来事への参照付きで入れ、既存の書き出しで `agent/ideas/` に提案ノートができる。出来事ノートには `proposal`（リンク）と `propose_status: できた` を書く。
+4. 次の `goalie vault sync` が結果を検証する（ID の一致、項目と文字数、size・risk・route の値、元の本文が固定したハッシュのままか）。通れば既存の提案キューに `origin: feed` と出来事への参照付きで入れ、既存の書き出しで `agent/ideas/` に提案ノートができる。出来事ノートには `proposal`（リンク）と `propose_status: できた` を書く。
 5. 元の本文が変わっていたら提案にせず `propose_status: 元が更新された` にする。人がもう一度押せば新しい本文で作り直す。失敗・不正・期限切れ（24 時間）は `propose_status: 失敗` と理由を `## 経過` に書き、同じカードの「もう一度」で出し直す。
 6. 採否はこれまでどおり提案ノートで行う。採否台帳、版の照合、Teams のクイック承認、承認後の仕事登録は変えない。
 
@@ -185,7 +187,7 @@ GitLab・Jira・Redmine などの通知は返信ではなく、同じ課題・MR
 
 ### 段階 1 の実装
 
-`tools/goalie/feed_events.py`。毎分の `goalie obsidian` が、判定の取り込み（`ideas`）の前に呼ぶ。設定は `hub/.goalie/obsidian.json` の `feed`（`intake: true` で有効）と、`policy.json` の `discovery.collectors.info_intake.harvest: false`（harvest だけを止め、承認後の登録で元のメモを出典として照合するため `enabled` は残す）。
+`tools/goalie/feed_events.py`。毎分の `goalie vault sync` が、判定の取り込み（`ideas`）の前に呼ぶ。設定は `hub/.goalie/obsidian.json` の `feed`（`intake: true` で有効）と、`policy.json` の `discovery.collectors.info_intake.harvest: false`（harvest だけを止め、承認後の登録で元のメモを出典として照合するため `enabled` は残す）。
 
 実装で決めたこと（設計から分かれる点を含む）:
 
@@ -196,10 +198,10 @@ GitLab・Jira・Redmine などの通知は返信ではなく、同じ課題・MR
 - 下書きの依頼は工程 `proposal_draft`（`capability: propose`）で、Copilot だけで動く。Kiro に回す経路（`engine_switch`）は段階 1 では作っていない。
 - 下書きの手順と完了の目安は、提案の `why` に「手順: …。完了の目安: …」として入れる（提案ノート・Teams の表示と承認後の仕事の本文にそのまま載るため）。元の値は提案レコードの `steps`・`done_when` にも残す。
 - フィードの提案は Discovery の `proposals_per_day` を消費しない。上限は `feed.max_drafts_per_day`。自動承認（`auto_execute`）は掛けず、必ず提案ノートで判定する。
-- 提案ノートは同じ `goalie obsidian` の回で作り、出来事ノートの `proposal` にリンクを書く。
+- 提案ノートは同じ `goalie vault sync` の回で作り、出来事ノートの `proposal` にリンクを書く。
 - 計測は `feed_events.py stats`。ハブの状態（出来事ごとの表示までの秒数・方向性を出したか・選ばれた日時・見送った日時、項目の本文ハッシュ）と提案キューの `origin: feed` だけから集計し、本文・題・方向性の文面は使わない。直近 7 日の 1 行要約を `feed/計測.md`（`note_type: goalie-feed-stats`）に書き、`feed.base` の「計測」として `今日.md` に埋め込む。重複は本文が同じ項目が別々の出来事になった数で数える。
 - harvest を残す場合の「取りこぼしを拾う安全網として出来事ノートだけを作る」は段階 1 では作っていない（`harvest: false` で止めるだけ）。
-- ウィザードの確認画面の 10・`--feed on|compare|off` で `feed.intake` と `info_intake.harvest` を書く（`compare` は harvest も残して比べる）。選ばなければ手で書いた設定を変えない。選択は `setup-state.json` の `feed` に残し、`goalie drift` が食い違いを「手編集」として知らせ、`goalie backup` が `obsidian.json` を控える。配置するモジュールの一覧には `feed_events.py` を足した。
+- ウィザードの「Obsidianに出す機能／出来事の一覧」・`--feed on|compare|off` で `feed.intake` と `info_intake.harvest` を書く（`compare` は harvest も残して比べる）。選ばなければ手で書いた設定を変えない。選択は `setup-state.json` の `feed` に残し、`goalie drift` が食い違いを「手編集」として知らせ、`goalie backup` が `obsidian.json` を控える。配置するモジュールの一覧には `feed_events.py` を足した。
 
 ## Teams の原文をナレッジに写す（実装済み）
 
