@@ -164,6 +164,11 @@ def main() -> None:
         "（外部ハーネスが 1 ステートずつ人やモデルに渡す口。遷移は計算しない）"
     )
     parser.add_argument(
+        "--strict-refs", dest="strict_refs", action="store_true",
+        help="定義が読み込むファイルを定義フォルダの中のリンクでない実体に限る（外・リンクは読む前に拒否）"
+        "。外部ハーネスが版を固定するときに使う"
+    )
+    parser.add_argument(
         "--context", default=None, metavar="JSON",
         help='コンテキスト変数の JSON オブジェクト。'
         ' 例: \'{"last_output":"BUG","result":"PASS"}\''
@@ -179,7 +184,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    wf = load_workflow(resolve_workflow_path(args.workflow))
+    try:
+        wf = load_workflow(resolve_workflow_path(args.workflow), strict_references=args.strict_refs)
+    except ValueError as error:   # strict_references の拒否（読む前に止めた）
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(1)
 
     # --states: 外部ハーネスが回す前に、定義の形をまとめて知る口
     if args.list_states:

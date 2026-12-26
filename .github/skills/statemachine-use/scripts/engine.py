@@ -5,8 +5,10 @@ LLM駆動 YAML ワークフロー向けのコア非同期ステートマシン�
 
 from __future__ import annotations
 
+import os
 import re
 import json
+import stat
 import shlex
 import subprocess
 from datetime import datetime
@@ -386,19 +388,57 @@ def resolve_workflow_path(path_or_name: str | Path) -> Path:
     return p / "workflow.yaml"
 
 
-def _load_text_from_file(value: str, base_dir: Path) -> str:
+class UnsafeReference(ValueError):
+    """strict_references で、定義フォルダの外・リンクを通る参照を読む前に拒んだ。"""
+
+
+def _plain(path: Path) -> bool:
+    """リンク（symlink・Windows の junction などの再解析ポイント）でない実体か。"""
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return not stat.S_ISLNK(info.st_mode) and not (
+        getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _ref_path(base_dir: Path, ref: str, strict: bool) -> Path:
+    """参照ファイルのパス。strict なら、定義フォルダの中のリンクでない実体だけを返す（読む前に確かめる）。"""
+    path = base_dir / ref
+    if not strict:
+        return path
+    text = str(ref)
+    if (os.path.isabs(text) or re.match(r"^[A-Za-z]:", text) or text.startswith(("/", "\\"))
+            or ".." in re.split(r"[\\/]", text)):
+        raise UnsafeReference(f"マシンの定義が定義フォルダの外のファイルを参照しています: {ref}")
+    current = base_dir
+    for part in [p for p in re.split(r"[\\/]", text) if p not in ("", ".")]:
+        current = current / part
+        if not _plain(current):
+            raise UnsafeReference(f"マシンの定義が参照するファイルが無いか、リンクを通っています: {ref}")
+    if not current.is_file():
+        raise UnsafeReference(f"マシンの定義が参照するファイルがありません: {ref}")
+    return current
+
+
+def _load_text_from_file(value: str, base_dir: Path, strict: bool = False) -> str:
     """file: プレフィックスまたはファイルパスからテキストを読み込む。"""
     if value.startswith("file:"):
-        file_path = base_dir / value[5:].strip()
+        file_path = _ref_path(base_dir, value[5:].strip(), strict)
         return file_path.read_text(encoding="utf-8")
     return value
 
 
-def load_workflow(path: str | Path) -> WorkflowDefinition:
+def load_workflow(path: str | Path, *, strict_references: bool = False) -> WorkflowDefinition:
     """YAML ワークフローファイルを WorkflowDefinition にパースする。
-    名前を渡した場合は .statemachine/{name}/workflow.yaml を解決する。"""
+    名前を渡した場合は .statemachine/{name}/workflow.yaml を解決する。
+
+    strict_references=True なら、定義が読み込むファイル（action_file・condition_file・file:・自動探索）は
+    定義フォルダの中のリンクでない実体だけを受け、外・リンクを通る参照は読む前に UnsafeReference で拒む。
+    """
     path = resolve_workflow_path(path)
     base_dir = path.parent
+    strict = strict_references
 
     with open(path, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
@@ -413,15 +453,15 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
         action_file = sdef.get("action_file", "")
         if action_file:
             references.append(str(action_file))
-            action = (base_dir / action_file).read_text(encoding="utf-8")
+            action = _ref_path(base_dir, str(action_file), strict).read_text(encoding="utf-8")
         elif action.startswith("file:"):
             references.append(action[5:].strip())
-            action = _load_text_from_file(action, base_dir)
+            action = _load_text_from_file(action, base_dir, strict)
         elif not action:
             auto = base_dir / "actions" / f"{state_id}.md"
-            if auto.exists():
+            if auto.exists() or auto.is_symlink():
                 references.append(f"actions/{state_id}.md")
-                action = auto.read_text(encoding="utf-8")
+                action = _ref_path(base_dir, f"actions/{state_id}.md", strict).read_text(encoding="utf-8")
 
         judge_required = sdef.get("judge_required")
         judge_required_error = ""
@@ -491,16 +531,16 @@ def load_workflow(path: str | Path) -> WorkflowDefinition:
         condition_file = t.get("condition_file", "")
         if condition_file:
             references.append(str(condition_file))
-            condition = (base_dir / condition_file).read_text(encoding="utf-8")
+            condition = _ref_path(base_dir, str(condition_file), strict).read_text(encoding="utf-8")
         elif condition.startswith("file:"):
             references.append(condition[5:].strip())
-            condition = _load_text_from_file(condition, base_dir)
+            condition = _load_text_from_file(condition, base_dir, strict)
         elif not condition:
             from_id = t["from"].replace("*", "wildcard")
             auto = base_dir / "conditions" / f"{from_id}_to_{t['to']}.md"
-            if auto.exists():
+            if auto.exists() or auto.is_symlink():
                 references.append(f"conditions/{from_id}_to_{t['to']}.md")
-                condition = auto.read_text(encoding="utf-8")
+                condition = _ref_path(base_dir, f"conditions/{from_id}_to_{t['to']}.md", strict).read_text(encoding="utf-8")
         outcome = str(t.get("outcome", "") or "").strip()
         if not condition and outcome:
             # outcome だけの遷移は無条件ではない。judge が無い経路（YES/NO 生成）でも

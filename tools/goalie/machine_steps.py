@@ -30,6 +30,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
@@ -64,17 +65,21 @@ def find_workflow(box: Path, to: str, name: str) -> "Path | None":
         store = None
     if isinstance(store, str) and store.strip():
         roots.append(Path(store))
-    candidates = [root / name / "workflow.yaml" for root in roots]
-    try:   # 受け箱の索引（route-sync）に載った共通フォルダのマシン
+    try:   # 受け箱の索引（route-sync）に載った共通フォルダのマシン（索引のフォルダを登録の起点にする）
         index = json.loads((box / runner.route_sync.INDEX_NAME).read_text(encoding="utf-8-sig"))
         for item in (index.get("machines") if isinstance(index, dict) else None) or []:
-            if isinstance(item, dict) and item.get("name") == name and isinstance(item.get("path"), str):
-                candidates.append(Path(item["path"]) / "workflow.yaml")
+            if (isinstance(item, dict) and item.get("name") == name and isinstance(item.get("folder"), str)
+                    and isinstance(item.get("path"), str) and Path(item["path"]) == Path(item["folder"]) / name):
+                roots.append(Path(item["folder"]))
     except (OSError, ValueError, AttributeError):
         pass
-    for path in candidates:
-        if path.is_file() and not any(_link(p) for p in (path, path.parent)):
-            return path.absolute()
+    if not re.fullmatch(r"[^\\/:*?\"<>|\x00]+", name) or name in (".", ".."):
+        return None
+    for root in roots:
+        # 登録の起点（.statemachine・共通フォルダ）から workflow.yaml まで、どの要素もリンクでない実体か
+        chain = (root, root / name, root / name / "workflow.yaml")
+        if all(_plain(part) for part in chain) and chain[-1].is_file():
+            return chain[-1].absolute()
     return None
 
 
@@ -82,16 +87,31 @@ def _link(path: Path) -> bool:
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
-def definition_digest(workflow: Path) -> str:
-    """定義一式（workflow.yaml と同じフォルダの下のファイル）のハッシュ。リンクがあれば MachineError。"""
+def _plain(path: Path) -> bool:
+    """リンク（symlink・junction などの再解析ポイント）でない実体か（無ければ False）。"""
+    import runner
+
+    return runner.route_sync.plain_path(path, lambda mode: stat.S_ISDIR(mode) or stat.S_ISREG(mode))
+
+
+def definition_files(workflow: Path, references: list) -> list:
+    """版に入れるファイル（workflow.yaml と参照ファイル）の定義フォルダからの相対パス。"""
+    names = {workflow.name, *[str(ref).replace("\\", "/").strip() for ref in references]}
+    return sorted(name[2:] if name.startswith("./") else name for name in names)
+
+
+def definition_digest(workflow: Path, files: list) -> str:
+    """定義一式（workflow.yaml と参照ファイル）のハッシュ。無い・リンクを通るファイルがあれば MachineError。"""
     folder = workflow.parent
     digest = hashlib.sha256()
-    for path in sorted(folder.rglob("*")):
-        if _link(path):
-            raise MachineError(f"マシンの定義にリンクがあります: {path.relative_to(folder)}")
-        if path.is_file():
-            digest.update(path.relative_to(folder).as_posix().encode() + b"\0")
-            digest.update(path.read_bytes() + b"\0")
+    for name in files:
+        current = folder
+        for part in [p for p in name.split("/") if p not in ("", ".")]:
+            current = current / part
+            if not _plain(current):
+                raise MachineError(f"マシンの定義のファイルが無いか、リンクを通っています: {name}")
+        digest.update(name.encode() + b"\0")
+        digest.update(current.read_bytes() + b"\0")
     return digest.hexdigest()
 
 
@@ -118,14 +138,17 @@ def snapshot_dir(box: Path, job_id: str) -> Path:
     return box / runner.STEPS_DIR / f"{job_id}.machine"
 
 
-def _snapshot(box: Path, job_id: str, workflow: Path, digest: str) -> Path:
-    """定義フォルダを受け箱へ写す（以後の呼び出しは写しを読む）。写しのハッシュが合わなければ MachineError。"""
+def _snapshot(box: Path, job_id: str, workflow: Path, files: list, digest: str) -> Path:
+    """版に入れるファイルだけを受け箱へ写す（以後の呼び出しは写しを読む）。写しのハッシュが合わなければ MachineError。"""
     target = snapshot_dir(box, job_id)
     if target.exists():
         shutil.rmtree(target)
-    shutil.copytree(workflow.parent, target, symlinks=True)
+    for name in files:
+        destination = target / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes((workflow.parent / name).read_bytes())
     copied = target / workflow.name
-    if definition_digest(copied) != digest:
+    if definition_digest(copied, files) != digest:
         raise DefinitionChanged("写している間にステートマシンの定義が変わりました")
     return copied.absolute()
 
@@ -134,7 +157,7 @@ def _verify(data: dict) -> None:
     """写しと元の定義が固定したハッシュのままか。違えば DefinitionChanged。"""
     cfg = data["config"]["machine"]
     try:
-        same = all(definition_digest(Path(cfg[key])) == cfg["digest"] for key in ("workflow", "source"))
+        same = all(definition_digest(Path(cfg[key]), cfg["files"]) == cfg["digest"] for key in ("workflow", "source"))
     except (OSError, MachineError, KeyError):
         same = False
     if not same:
@@ -153,7 +176,7 @@ def call(box: Path, workflow: Path, *args: str, context: "dict | None" = None) -
     script = _script(box)
     if script is None:
         raise MachineError("statemachine-use が入っていません")
-    argv = [sys.executable, str(script), str(workflow), *args]
+    argv = [sys.executable, str(script), str(workflow), *args, "--strict-refs"]
     if context is not None:
         argv += ["--context", json.dumps(context, ensure_ascii=False)]
     try:
@@ -231,8 +254,7 @@ def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
     if workflow is None:
         return _stopped(box, data, "machine-missing", f"指名されたステートマシン {name} の定義が見つかりません")
     try:
-        digest = definition_digest(workflow)
-        shape = call_json(box, workflow, "--states")
+        shape = call_json(box, workflow, "--states")   # 参照ファイルは next_state.py が読む前に確かめる（--strict-refs）
     except MachineError as error:
         if "--states" in str(error) or "unrecognized" in str(error):
             return _stopped(box, data, "machine-skill", old)
@@ -245,13 +267,15 @@ def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
         return None
     try:
         _check_references(workflow.parent, shape["references"])
-        copied = _snapshot(box, job_id, workflow, digest)
-        if definition_digest(workflow) != digest:
+        files = definition_files(workflow, shape["references"])
+        digest = definition_digest(workflow, files)
+        copied = _snapshot(box, job_id, workflow, files, digest)
+        if definition_digest(workflow, files) != digest:
             raise DefinitionChanged("写している間にステートマシンの定義が変わりました")
     except (OSError, MachineError) as error:
         return _stopped(box, data, "machine-invalid", str(error) if isinstance(error, MachineError)
                         else f"マシンの定義を写せません（{error}）")
-    data["config"] = {"machine": {"name": name, "workflow": str(copied), "source": str(workflow), "digest": digest,
+    data["config"] = {"machine": {"name": name, "workflow": str(copied), "source": str(workflow), "digest": digest, "files": files,
                                   "run_id": uuid.uuid4().hex, "judge": judge_available()},
                       "max_steps": min(MAX_STEPS, int(shape.get("max_steps") or MAX_STEPS))}
     machine = data["machine"]

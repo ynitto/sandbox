@@ -303,3 +303,28 @@ def test_judge_required_must_be_a_real_boolean(tmp_path):
         encoding="utf-8")
     errors = validate_workflow(load_workflow(path))
     assert any("judge_required は true か false" in e for e in errors)
+
+
+def test_strict_refs_refuses_outside_and_linked_files_before_reading(tmp_path):
+    from scripts.engine import UnsafeReference, load_workflow
+
+    root = tmp_path / "m"
+    root.mkdir()
+    (tmp_path / "outside.md").write_text("外の文", encoding="utf-8")
+    path = root / "workflow.yaml"
+    body = ("name: refs\ninitial_state: work\nstates:\n  work:\n    action_file: {ref}\n"
+            "  done:\n    terminal: true\ntransitions:\n  - from: work\n    to: done\n    condition: \"\"\n")
+    path.write_text(body.format(ref="../outside.md"), encoding="utf-8")
+    assert load_workflow(path).states["work"].action == "外の文"   # 既定は従来どおり
+    with pytest.raises(UnsafeReference):
+        load_workflow(path, strict_references=True)
+    out = subprocess.run([sys.executable, str(SCRIPT), str(path), "--states", "--strict-refs"],
+                         capture_output=True, text=True, encoding="utf-8")
+    assert out.returncode == 1 and "外のファイル" in out.stderr and "外の文" not in out.stdout
+    try:
+        (root / "linked.md").symlink_to(tmp_path / "outside.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("リンクを作れない")
+    path.write_text(body.format(ref="linked.md"), encoding="utf-8")
+    with pytest.raises(UnsafeReference):
+        load_workflow(path, strict_references=True)

@@ -403,13 +403,43 @@ class MachineStepsTest(unittest.TestCase):
                 self.other_target(f"ref-{name}")
                 key = "action" if ref.startswith("file:") else "action_file"
                 self.machine("outref", LINEAR.replace('    action: "{{input}} の下書きを作る"\n',
-                                                      f'    {key}: "{ref}"\n'))
+                                                      f"    {key}: '{ref}'\n"))
                 (self.dest / ".statemachine" / "outside.md").write_text("外の文", encoding="utf-8")
                 job_id, _ = self.hand("outref")
                 text = self.current(job_id)
                 self.assertIn("人の確認が必要です", text)
                 self.assertIn("外のファイル", text)
                 self.assertNotIn("外の文", text)
+
+    def test_linked_definition_roots_are_not_used(self):
+        outside = self.dest.parent / "elsewhere"
+        (outside / "linear").mkdir(parents=True)
+        (outside / "linear" / "workflow.yaml").write_text(LINEAR, encoding="utf-8")
+        (outside / "secret.txt").write_text("無関係", encoding="utf-8")
+        cases = {"root": outside, "machine": outside / "linear"}
+        for name, real in cases.items():
+            with self.subTest(name=name):
+                self.other_target(f"link-{name}")
+                link = self.dest / ".statemachine" if name == "root" else self.dest / ".statemachine" / "linear"
+                link.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    link.symlink_to(real, target_is_directory=True)
+                except (OSError, NotImplementedError):
+                    self.skipTest("リンクを作れない")
+                job_id, _ = self.hand("linear")
+                self.assertIn("見つかりません", self.current(job_id))
+                self.assertFalse(machine_steps.snapshot_dir(self.box, job_id).exists())   # 外のファイルを写さない
+
+    def test_the_copy_holds_only_the_definition_and_its_references(self):
+        path = self.machine("linear", LINEAR.replace('    action: "{{input}} の下書きを作る"\n',
+                                                     "    action_file: actions/draft.md\n"))
+        (path.parent / "actions").mkdir()
+        (path.parent / "actions" / "draft.md").write_text("下書きを作る", encoding="utf-8")
+        (path.parent / "notes.txt").write_text("無関係", encoding="utf-8")
+        job_id, _ = self.hand("linear")
+        copied = machine_steps.snapshot_dir(self.box, job_id)
+        self.assertEqual(sorted(p.relative_to(copied).as_posix() for p in copied.rglob("*") if p.is_file()),
+                         ["actions/draft.md", "workflow.yaml"])
 
     def test_linked_reference_files_are_refused(self):
         path = self.machine("linked", LINEAR.replace('    action: "{{input}} の下書きを作る"\n',
