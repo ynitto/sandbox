@@ -181,7 +181,7 @@ class IntakeTests(unittest.TestCase):
         self.assertTrue(all("採番しません" in warning["reason"] for warning in warnings))
 
     def test_format_variations(self):
-        text = ("---\r\nschema_version: \"1\"\r\nsource: teams\r\nscope: general\r\nvisibility: public\r\nupdated_at: 2099-01-01T00:00:00Z\r\n---\r\n"
+        text = ("---\r\nschema_version: \"1\"\r\nsource: teams\r\nscope: general\r\nvisibility: public\r\nupdated_at: 2099-01-01T00:00:00Z\r\ncount: 2\r\n---\r\n"
                 "## 投稿\r\nPost-ID: m1\r\n日時: 2026-12-19T09:00:00Z\r\nAuthor: 田中\r\n\r\n本文\r\n二行目\r\n"
                 "## 次\r\nmessage_id: m2\r\ndate: 2026-12-19T09:01:00+09:00\r\nauthor: 佐藤\r\n\r\n返信\r\n")
         self.write(self.public, "bom.md", "", raw=b"\xef\xbb\xbf" + text.encode("utf-8"))
@@ -269,6 +269,139 @@ class IntakeTests(unittest.TestCase):
             self.assertEqual(intake.main(["--dir", str(self.hub), "check"]), 1)
         self.assertIn("bad.md", out.getvalue())
         self.assertIn("source・scope・visibility がありません", out.getvalue())
+
+    # ------------------------------------------------------------ 非共有の境界（レビュー P1）
+
+    def test_teams_chat_and_meeting_never_reach_the_model_even_if_declared_public(self):
+        post_file(self.public, "dm.md", id="d1", source="teams", channel="teams/chat/person", body="DM の本文")
+        post_file(self.public, "meeting.md", id="m1", source="teams-meeting", scope="定例", body="会議の本文")
+        thread_file(self.public, "chat.md", [
+            {"id": "c1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "channel": "chat/田中",
+             "body": "投稿だけチャット"},
+            {"id": "ok", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": "共有"},
+        ])
+        items, warnings = self.load()
+        self.assertEqual([item["external_id"] for item in items], ["ok"])
+        self.assertEqual([item["external_id"] for item in intake.model_items(self.hub)], ["ok"])
+        self.assertEqual(len([w for w in warnings if "非共有" in w["reason"]]), 3)
+        self.assertNotIn("本文", json.dumps(warnings, ensure_ascii=False))
+        # 非共有の置き場では読めて、非共有として扱う。
+        post_file(self.private, "dm.md", id="d2", source="teams", channel="teams/chat/person", visibility="public")
+        post_file(self.private, "meeting.md", id="m2", source="meeting", visibility="public")
+        private = {item["external_id"]: item["visibility"] for item in self.load()[0]}
+        self.assertEqual((private["d2"], private["m2"]), ("private", "private"))
+
+    def test_source_ceiling_can_be_tightened_but_not_loosened(self):
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "teams-meeting": "public"})
+        with self.assertRaisesRegex(ValueError, "非共有に固定"):
+            self.load()
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "chat": "maybe"})
+        with self.assertRaisesRegex(ValueError, "public か private"):
+            self.load()
+        configure(self.hub, [self.public], [self.private], sources={"teams": "private"})
+        post_file(self.public, "a.md", id="x", body="共有の上限が非共有")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertIn("非共有", warnings[0]["reason"])
+
+    def test_unregistered_source_is_private(self):
+        post_file(self.public, "wiki.md", id="w1", source="wiki", body="未登録")
+        post_file(self.public, "ok.md", id="ok")
+        items, warnings = self.load()
+        self.assertEqual({item["external_id"]: item["visibility"] for item in items}, {"w1": "private", "ok": "public"})
+        self.assertEqual([item["external_id"] for item in intake.model_items(self.hub)], ["ok"])
+        [warning] = warnings
+        self.assertIn("未登録", warning["reason"])
+        self.assertTrue(warning.get("heartbeat_only"))   # 取り込みは止めない（移行・完了の判定を妨げない）
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "wiki": "public"})
+        self.assertEqual({item["visibility"] for item in self.load()[0]}, {"private", "public"})   # 一度非共有なら戻さない
+
+    def test_equal_version_conflict_keeps_the_strictest_visibility(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp, body="共有の版")
+        post_file(self.private, "b.md", id="x", observed_at=stamp, body="非共有の版")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertIn("競合", warnings[-1]["reason"])
+        (self.private / "b.md").unlink()   # 非共有のファイルが一時的に欠けた
+        [item], _ = self.load()
+        self.assertEqual(item["visibility"], "private")
+        self.assertEqual(intake.model_items(self.hub), [])
+
+    # ------------------------------------------------------------ 投稿の境界（レビュー P1）
+
+    def test_heading_and_attributes_inside_code_fence_stay_in_the_body(self):
+        body = ("例を貼ります。\n\n```markdown\n## Example\nid: fake\nauthor: 誰か\n"
+                "posted_at: 2026-12-19T09:10:00+09:00\n\n偽の本文\n```\n\n~~~~\n## 2\nid: fake2\n```\n~~~~\n\n以上です。")
+        thread_file(self.public, "t.md", [
+            {"id": "m1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": body},
+            {"id": "m2", "posted_at": "2026-12-19T09:05:00+09:00", "author": "佐藤", "body": "返信"},
+        ])
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual([item["external_id"] for item in items], ["m1", "m2"])
+        self.assertEqual(items[0]["body"], body)
+
+    def test_count_mismatch_holds_the_whole_file(self):
+        body = "引用します。\n\n## Example\nid: fake\nauthor: 誰か\nposted_at: 2026-12-19T09:10:00+09:00\n\n偽の本文"
+        thread_file(self.public, "t.md", [
+            {"id": "m1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": body},
+        ], count=1)
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        [warning] = warnings
+        self.assertIn("count", warning["reason"])
+        self.assertNotIn("fake", json.dumps(items, ensure_ascii=False))
+        # 集約側が行頭の「##」を「\##」にエスケープすれば 1 投稿のまま、本文は書かれたとおりに読む。
+        escaped = body.replace("\n## Example", "\n\\## Example")
+        thread_file(self.public, "t.md", [
+            {"id": "m1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": escaped},
+        ], count=1)
+        [item], warnings = self.load()
+        self.assertEqual((item["body"], warnings), (escaped, []))
+
+    def test_multi_post_file_requires_count(self):
+        thread_file(self.public, "t.md", [
+            {"id": "m1", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": "本文"},
+        ], count="")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertIn("count", warnings[0]["reason"])
+
+    # ------------------------------------------------------------ 版に含める属性（レビュー P2）
+
+    def test_version_includes_effective_title_and_channel(self):
+        posts = [{"id": "m1", "heading": "題A", "posted_at": "2026-12-19T09:00:00+09:00", "author": "田中", "body": "本文"}]
+
+        def version(**meta):
+            thread_file(self.public, "t.md", posts, **meta)
+            [item], warnings = self.load()
+            self.assertEqual(warnings, [])
+            return item["content_hash"]
+
+        first = version(channel="teams/a")
+        posts[0]["heading"] = "題B"
+        second = version(channel="teams/a")
+        self.assertNotEqual(first, second)   # 表示に使う題（見出し）が変われば版も変わる
+        self.assertNotEqual(second, version(channel="teams/b"))
+        post_file(self.public, "x/a.md", id="s1")
+        before = {i["external_id"]: i["content_hash"] for i in self.load()[0]}["s1"]
+        (self.public / "x/a.md").unlink()
+        post_file(self.public, "y/a.md", id="s1")   # channel が無ければフォルダが channel になる
+        after = {i["external_id"]: i["content_hash"] for i in self.load()[0]}["s1"]
+        self.assertNotEqual(before, after)
+
+    def test_version_formula_change_rebaselines_the_ledger(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp)
+        self.assertTrue(self.load()[0])
+        path = self.hub / ".goalie/discovery/intake-versions.json"
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+        ledger.pop("hash_version", None)
+        ledger["versions"]["teams:general:x"]["hash"] = "旧式のハッシュ"
+        path.write_text(json.dumps(ledger), encoding="utf-8")
+        items, warnings = self.load()
+        self.assertEqual(([item["external_id"] for item in items], warnings), (["x"], []))   # 競合として保留しない
 
 
 if __name__ == "__main__":

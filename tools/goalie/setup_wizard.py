@@ -511,14 +511,22 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
                      "feed_triage": {"every_min": 15}},
     }
     # 集約マークダウンの置き場所（共有・非共有）。goalie は読むだけで、取得と集約は外の仕組みが行う。
-    intake = {}
+    places = {}
     if intake_public or intake_private:
-        intake["public"] = [Path(path).as_posix() for path in intake_public]
-        intake["private"] = [Path(path).as_posix() for path in intake_private]
+        places["public"] = [Path(path).as_posix() for path in intake_public]
+        places["private"] = [Path(path).as_posix() for path in intake_private]
     if names and proposals:
-        intake["me"] = list(names)
-    if intake:
-        config["intake"] = intake
+        places["me"] = list(names)
+    # ソースごとの共有の上限と非共有の Copilot 利用は本人が書く設定。やり直しても消さない（消すと緩む・変わるため）。
+    try:
+        kept = intake.read_config(hub)
+    except ValueError:
+        kept = {}
+    for key in ("sources", "allow_private_copilot"):
+        if key in kept:
+            places[key] = kept[key]
+    if places:
+        config["intake"] = places
     if feed == "on":
         # 出来事の要約と振り分け（Copilot は事前フィルターで決まらない中間だけ）。キーワードは本人が足す。
         # ウィザードをやり直しても、本人が書いたキーワード・学習・監査の設定は残す。
@@ -1885,6 +1893,8 @@ class Wizard:
         if public or private:
             self.note("集約マークダウン: フィード・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
                       "（書き換えません）。非共有の投稿を Copilot に渡すのは intake.allow_private_copilot が true の場合だけです。")
+            self.note("共有として扱うのは intake.sources に public で登録したソースだけです（未登録は非共有。"
+                      "Teams のチャット・会議は登録にかかわらず非共有）。")
         if private:
             self.note("非共有投稿の本文は出来事ノートに、題名・パスはハブの索引や収穫結果に残ります。"
                       "本人専用の Vault とハブを使い、共有同期・公開・Git の対象から外してください。")

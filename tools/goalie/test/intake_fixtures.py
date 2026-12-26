@@ -9,8 +9,12 @@ from pathlib import Path
 CONFIG = Path(".goalie/config/goalie.json")
 
 
-def configure(hub: Path, public=(), private=(), me=None) -> Path:
-    """ハブの goalie.json の intake に置き場所を書く（ほかの設定は残す）。"""
+# テストで共有として扱うソース（共有の上限を public で登録する）。未登録のソースは非共有になる。
+SHARED_SOURCES = {"teams": "public", "mail": "public"}
+
+
+def configure(hub: Path, public=(), private=(), me=None, sources=None) -> Path:
+    """ハブの goalie.json の intake に置き場所とソースの共有の上限を書く（ほかの設定は残す）。"""
     path = Path(hub) / CONFIG
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -21,6 +25,7 @@ def configure(hub: Path, public=(), private=(), me=None) -> Path:
     block["private"] = [str(Path(root)) for root in private]
     if me is not None:
         block["me"] = list(me)
+    block["sources"] = dict(SHARED_SOURCES if sources is None else sources)
     data["intake"] = block
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -52,7 +57,10 @@ def post_file(root: Path, relative: str, *, id: str, body: str = "本文です",
 
 def thread_file(root: Path, relative: str, posts: list[dict], *, source: str = "teams", scope: str = "general",
                 visibility: str = "public", **meta) -> Path:
-    """1 ファイル複数投稿の集約マークダウン。posts の各要素は属性（id など）と body。"""
+    """1 ファイル複数投稿の集約マークダウン。posts の各要素は属性（id など）と body。
+
+    count は既定で投稿の数（count="" で省く）。"""
+    meta.setdefault("count", len(posts))
     path = Path(root) / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     fields = {"schema_version": "1", "source": source, "scope": scope, "visibility": visibility, **meta}

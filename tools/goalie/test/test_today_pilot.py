@@ -33,7 +33,8 @@ class TodayPilot(unittest.TestCase):
         self.conf = self.hub / stages.CONFIG
         self.config = {"today_pilot": {"enabled": True, "private_hub": True,
                    "sources": ["teams"], "prepare_candidates": True, "write_vault": True, "copilot_dispatch": True},
-                       "intake": {"public": [str(self.inbox.resolve())], "private": []}}
+                       "intake": {"public": [str(self.inbox.resolve())], "private": [],
+                                  "sources": dict(fixtures.SHARED_SOURCES)}}
         tp.write_json(self.conf, self.config)
         tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault)})
         self.p = tp.Pilot(self.hub, NOW)

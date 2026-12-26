@@ -3,14 +3,19 @@
 goalie は読むだけで、集約マークダウンへ書き戻さない。判断・既読・印は goalie の台帳だけが持つ。
 置き場所はハブの .goalie/config/goalie.json の intake に書く:
 
-    "intake": {"public": ["<絶対パス>", ...], "private": ["<絶対パス>", ...], "me": ["呼び名", ...]}
+    "intake": {"public": ["<絶対パス>", ...], "private": ["<絶対パス>", ...],
+               "sources": {"teams": "public", ...}, "me": ["呼び名", ...]}
+
+sources はソースごとの共有の上限。未登録のソースは非共有として読む。Teams のチャット・DM・会議
+（forced_private）は設定・宣言にかかわらず常に非共有で、共有の置き場にあれば読まずに警告する。
 
 ファイルの frontmatter（必須）: schema_version・source・scope・visibility（public か private）。
-任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count。
+任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count（複数投稿の形では必須）。
 
 投稿は 2 つの形を読む。
-1. 1 ファイル複数投稿: 本文中の「## 見出し」の直後に属性行（key: value）が続く節が 1 投稿。属性行の後の
-   空行から次の節の見出しまでが本文。属性行の続かない「## 見出し」は投稿の本文の一部として扱う。
+1. 1 ファイル複数投稿: コードフェンスの外の「## 見出し」の直後に属性行（key: value）が続く節が 1 投稿。
+   属性行の後の空行から次の節の見出しまでが本文。属性行の続かない「## 見出し」、フェンスの中の見出し、
+   エスケープした「\\## 見出し」は本文の一部。count と節の数が合わないファイルは丸ごと保留する。
 2. 1 ファイル 1 投稿: frontmatter に投稿の ID がある。本文全体が投稿の本文。
 
 投稿の必須: ID（id・post_id・external_id・message_id）・日時（posted_at・日時）・author・本文
@@ -63,6 +68,7 @@ PRIVATE_NAME = re.compile(
 PRIVATE_SUFFIXES = {".pem", ".key", ".pfx", ".p12", ".kdbx"}
 ATTRIBUTE = re.compile(r"^\s*([A-Za-z][\w-]*|日時)\s*[:：]\s*(.*?)\s*$")
 SECTION = re.compile(r"^##(?!#)\s+(.*?)\s*#*\s*$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")   # コードフェンスの開き・閉じ（CommonMark と同じ）
 
 
 # ---------------------------------------------------------------- 書き込みの部品（ほかのモジュールも使う）
@@ -85,9 +91,35 @@ MIXED_VAULT_IGNORE = ("/agent/",)
 MIXED_HUB_IGNORE = ("/intake-old/", "/intake-restored/", "/raw-old/", "/.goalie/", "/.copilot-jobs/")
 
 
+# 読み手の最低限の契約として常に非共有にするもの（設定で緩められない。宣言の誤りでもモデルへ送らない）。
+# Teams の会議・チャットのソースと、Teams のうち channel・scope・フォルダがチャット／DM／会議の位置にあるもの。
+FORCED_PRIVATE_SOURCES = frozenset({"teams-chat", "teams-dm", "teams-meeting", "meeting"})
+FORCED_PRIVATE_PLACES = frozenset({"chat", "chats", "dm", "meeting", "meetings"})
+
+
+def _source_name(source: str) -> str:
+    return source.strip().casefold().replace("_", "-")
+
+
+def forced_private(source: str, *places: str) -> bool:
+    """常に非共有の投稿か。places は channel・scope・フォルダ（「teams/chat/…」「chat/…」の形を見る）。"""
+    name = _source_name(source)
+    if name in FORCED_PRIVATE_SOURCES:
+        return True
+    if name != "teams":
+        return False
+    for place in places:
+        parts = [part for part in str(place or "").casefold().replace("\\", "/").split("/") if part]
+        if parts[:1] == ["teams"]:
+            parts = parts[1:]
+        if parts and parts[0] in FORCED_PRIVATE_PLACES:
+            return True
+    return False
+
+
 def private_chat(source: str, channel: str) -> bool:
     """旧 Teams のチャットの位置か（Wiki の移行で、過去の写しを共有側へ出さないために使う）。"""
-    return source.casefold() == "teams" and channel.casefold().startswith(("teams/chat/", "chat/"))
+    return forced_private(source, channel)
 
 
 def gitignore_content(root: Path, rules: tuple[str, ...]) -> tuple[Path, bytes, bytes]:
@@ -175,12 +207,31 @@ def read_roots(hub: Path) -> dict[str, list[Path]] | None:
         places[place] = list(dict.fromkeys(Path(value) for value in values))
     if not places["public"] and not places["private"]:
         return None
+    read_sources(block)
     for shared in places["public"]:
         for private in places["private"]:
             shared, private = shared.resolve(), private.resolve()
             if shared == private or shared.is_relative_to(private) or private.is_relative_to(shared):
                 raise ValueError("集約マークダウンの共有と非共有の置き場所は重ねられません（別のフォルダにしてください）")
     return places
+
+
+def read_sources(block: dict) -> dict[str, str]:
+    """ソースごとの共有の上限（intake.sources: {"teams": "public", ...}）。未登録のソースは非共有として読む。
+
+    上限は厳しくする方向にだけ働く。常に非共有のソース（Teams の会議・チャット）を public で登録した設定は拒否する。"""
+    sources = block.get("sources", {})
+    if not isinstance(sources, dict):
+        raise ValueError("goalie.json の intake.sources は {\"ソース名\": \"public\" か \"private\"} にしてください")
+    ceilings = {}
+    for name, ceiling in sources.items():
+        if not isinstance(name, str) or not name.strip() or ceiling not in VISIBILITIES:
+            raise ValueError("goalie.json の intake.sources の値は public か private にしてください")
+        if ceiling == "public" and _source_name(name) in FORCED_PRIVATE_SOURCES:
+            raise ValueError(f"goalie.json の intake.sources: {name} は非共有に固定されています（public にできません）")
+        key = _source_name(name)
+        ceilings[key] = "private" if ceilings.get(key) == "private" else ceiling
+    return ceilings
 
 
 def all_roots(places: dict[str, list[Path]] | None) -> list[Path]:
@@ -281,10 +332,23 @@ def _moment(value: str) -> dt.datetime | None:
 
 
 def _sections(body: str) -> list[tuple[str, dict, str]]:
-    """本文の投稿節（見出し・属性・本文）。属性行の続かない「## 見出し」は直前の投稿の本文に含める。"""
+    """本文の投稿節（見出し・属性・本文）。
+
+    区切りはコードフェンス（``` や ~~~）の外にある「## 見出し」の直後に投稿の属性行が続く行だけ。フェンスの中の
+    見出しや属性は本文に残す。属性行の続かない「## 見出し」、エスケープした「\\## 見出し」も本文。"""
     lines = body.split("\n")
     starts = []
+    fence = ""
     for number, line in enumerate(lines):
+        if fence:
+            closing = FENCE.match(line)
+            if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
+                fence = ""
+            continue
+        opening = FENCE.match(line)
+        if opening and not (opening[1][0] == "`" and "`" in opening[2]):
+            fence = opening[1]
+            continue
         match = SECTION.match(line)
         if match and number + 1 < len(lines) and _attribute(lines[number + 1]):
             starts.append(number)
@@ -323,6 +387,13 @@ def body_hash(body: str) -> str:
     return _hash(body.strip())
 
 
+# 版（content_hash）に含める項目。判定・表示に使う有効な値（見出しやファイルから継いだ題、フォルダから決まる
+# channel を含む）。区分は含めない（厳しい方へだけ動き、版の台帳が別に持つ）。式を変えたら HASH_VERSION を上げる。
+VERSIONED = ("source", "scope", "external_id", "title", "status", "assignee", "due_at", "needs_reply",
+             "reply_declared", "thread_id", "thread_rule", "channel", "author", "posted_at", "url", "deleted")
+HASH_VERSION = 2
+
+
 def version_hash(post: dict, body: str) -> str:
     """投稿の版。本文と投稿の属性から作る（ファイル全体ではない。1 投稿の編集で他の投稿が更新扱いにならない）。"""
     data = {key: value for key, value in sorted(post.items())}
@@ -350,14 +421,23 @@ def model_items(hub: Path) -> list[dict]:
 
 
 class _Collector:
-    def __init__(self):
+    def __init__(self, sources: dict[str, str] | None = None):
         self.items: dict[str, tuple[tuple, dict]] = {}
         self.warnings: list[dict] = []
         self.beats = {}
         self.conflicts = set()
+        self.sources = sources or {}
+        self.unregistered = set()
 
-    def warn(self, path: Path, reason: str, post: str = "") -> None:
-        self.warnings.append({"path": str(path), "post": post, "reason": reason})
+    def warn(self, path: Path, reason: str, post: str = "", **flags) -> None:
+        self.warnings.append({"path": str(path), "post": post, "reason": reason, **flags})
+
+    def ceiling(self, source: str) -> str:
+        """ソースの共有の上限。未登録は非共有。"""
+        return self.sources.get(_source_name(source), "private")
+
+
+MISROUTED = "共有の置き場に非共有（{}）があります。読みません。集約側の振り分けを直してください"
 
 
 def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
@@ -385,6 +465,17 @@ def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
     if place == "public" and visibility == "private":
         out.warn(path, "共有の置き場に非共有（visibility: private）のファイルがあります。読みません")
         return
+    try:
+        folder = path.parent.relative_to(root).as_posix()
+    except ValueError:
+        folder = ""
+    folder = "" if folder == "." else folder
+    if place == "public" and forced_private(meta["source"], meta.get("channel", ""), meta["scope"], folder):
+        out.warn(path, MISROUTED.format("Teams のチャット・会議"))
+        return
+    if place == "public" and _source_name(meta["source"]) in out.sources and out.ceiling(meta["source"]) == "private":
+        out.warn(path, MISROUTED.format(f"共有の上限が非共有のソース {meta['source']}"))
+        return
     source = (str(root), meta["source"], meta["scope"])
     beat = _moment(meta.get("updated_at", ""))
     if beat:
@@ -395,18 +486,27 @@ def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
     previous = out.beats.get(source)
     if not previous or (beat and (not previous[0] or beat > previous[0])):
         out.beats[source] = (beat, path)
-    try:
-        folder = path.parent.relative_to(root).as_posix()
-    except ValueError:
-        folder = ""
     base = {"source": meta["source"], "scope": meta["scope"], "thread_id": meta.get("thread_id", ""),
-            "channel": meta.get("channel", ""), "folder": "" if folder == "." else folder, "title": meta.get("title", ""),
-            "visibility": visibility, "version": meta.get("observed_at") or meta.get("updated_at")}
+            "channel": meta.get("channel", ""), "folder": folder, "title": meta.get("title", ""),
+            "visibility": visibility, "version": meta.get("observed_at") or meta.get("updated_at"),
+            "root": str(root)}
+    count = meta.get("count")
     if "id" in meta:   # 1 ファイル 1 投稿
+        if count is not None and count != "1":
+            out.warn(path, f"count {count[:20]} が 1 投稿のファイルと合いません。このファイルは保留します")
+            return
         post = {key: meta[key] for key in POST_KEYS + VERSION_KEYS if key in meta}
         _add(out, path, place, base, post, body.strip("\n"), meta.get("title") or path.stem, "")
         return
     sections = _sections(body)
+    if sections and count is None:
+        out.warn(path, "複数投稿のファイルに count（投稿の数）がありません。このファイルは保留します")
+        return
+    if sections and count != str(len(sections)):
+        # 本文の引用（「## 見出し」＋属性行の例など）で区切りがずれた。投稿を作り足したり本文を切ったりしない。
+        out.warn(path, f"count {count[:20]} と投稿の区切り {len(sections)} 件が合いません。このファイルは保留します"
+                       "（本文の行頭の「## 」は「\\## 」にエスケープするか、コードフェンスに入れてください）")
+        return
     if not sections:
         if meta.get("count") == "0" and beat and all(not line.strip() or line.startswith("# ") for line in body.splitlines()):
             return
@@ -459,9 +559,21 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
         return
     if deleted:
         body = ""
-    effective = {**post, "thread_id": post.get("thread_id") or base["thread_id"],
-                 "channel": post.get("channel") or base["channel"], "visibility": "private" if place == "private" else visibility}
-    effective.pop("title", None)
+    channel = post.get("channel") or base["channel"]
+    if forced_private(base["source"], channel, base["scope"], base["folder"]):
+        if place == "public":
+            out.warn(path, MISROUTED.format("Teams のチャット・会議"), where)
+            return
+        visibility = "private"
+    if place == "private":
+        visibility = "private"
+    elif out.ceiling(base["source"]) == "private":
+        visibility = "private"   # 共有の上限が未登録のソースは非共有として読む
+        key = (base["root"], _source_name(base["source"]))
+        if key not in out.unregistered:
+            out.unregistered.add(key)
+            out.warn(path, f"ソース {base['source'][:40]} は共有の上限が未登録のため、非共有として扱います"
+                           "（goalie.json の intake.sources で登録できます）", heartbeat_only=True)
     identity = scoped_key(base["source"], base["scope"], ident)
     observed = _moment(version) if version else moment
     if not observed:
@@ -475,12 +587,12 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
         "observed_at": observed.isoformat(), "updated_at": post["posted_at"], "url": post.get("url", ""),
         "reply_declared": "needs_reply" in post,
         "needs_reply": post.get("needs_reply", "").lower() in TRUE,
-        "thread_id": effective["thread_id"], "thread_rule": post.get("thread_rule", ""),
-        "channel": effective["channel"] or base["folder"], "author": post["author"], "posted_at": post["posted_at"],
-        "visibility": effective["visibility"], "place": place, "deleted": deleted,
+        "thread_id": post.get("thread_id") or base["thread_id"], "thread_rule": post.get("thread_rule", ""),
+        "channel": channel or base["folder"], "author": post["author"], "posted_at": post["posted_at"],
+        "visibility": visibility, "place": place, "deleted": deleted,
         "path": str(path), "body": body.strip("\n"), "body_hash": body_hash(body),
-        "content_hash": version_hash({**effective, "title": post.get("title", ""), "scope": base["scope"]}, body),
     }
+    item["content_hash"] = version_hash({key: item[key] for key in VERSIONED}, body)
     try:
         stamp = observed.timestamp()
     except (OSError, OverflowError, ValueError):
@@ -502,9 +614,13 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     out.items[identity] = (rank, item)
 
 
-def read_places(places: dict[str, list[Path]] | None, *, beats=None) -> tuple[list[dict], list[dict]]:
-    """置き場所の集約マークダウンを読み、(項目, 警告) を返す。印は重ねない。"""
-    out = _Collector()
+def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
+                sources: dict[str, str] | None = None) -> tuple[list[dict], list[dict]]:
+    """置き場所の集約マークダウンを読み、(項目, 警告) を返す。印は重ねない。
+
+    held を渡すと、同じ版で競合して保留した投稿の {同一性: {"rank", "visibility"}}（関わった版のうち最も厳しい区分）
+    を入れる。sources はソースごとの共有の上限（read_sources）。"""
+    out = _Collector(sources)
     for place in PLACES:
         for root in (places or {}).get(place, []):
             root = Path(root)
@@ -524,6 +640,10 @@ def read_places(places: dict[str, list[Path]] | None, *, beats=None) -> tuple[li
         if not beat or beat <= cutoff:
             out.warn(path, f"{source} / {scope} の稼働を確認できません（updated_at がないか24時間以上前）")
             out.warnings[-1]["heartbeat_only"] = True
+    if held is not None:
+        for key in out.conflicts:
+            rank, item = out.items[key]
+            held[key] = {"rank": [rank[0], rank[1]], "visibility": item["visibility"]}
     return [out.items[key][1] for key in sorted(out.items.keys() - out.conflicts)], out.warnings
 
 
@@ -564,8 +684,8 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
     places = read_roots(hub)
     if places is None:
         return [], []
-    beats = {}
-    items, warnings = read_places(places, beats=beats)
+    beats, held = {}, {}
+    items, warnings = read_places(places, beats=beats, held=held, sources=read_sources(read_config(hub)))
     # 本文は複製せず、過去に確認した版より古い投稿を欠落と同様に扱う。
     import runner
     path = Path(hub) / ".goalie/discovery/intake-versions.json"
@@ -588,6 +708,22 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
                 beats[key] = [root, source, scope]
         changed = ledger["sources"] != beats
         ledger["sources"] = beats
+        if ledger.get("hash_version") != HASH_VERSION:
+            # 版の式が変わった。古い式のハッシュと比べると全投稿が「同じ版の競合」になるので、版の日時と区分だけ残す。
+            for record in versions.values():
+                if isinstance(record, dict):
+                    record.pop("hash", None)
+            ledger["hash_version"] = HASH_VERSION
+            changed = True
+        for key, conflict in held.items():
+            # 同じ版の競合は保留しても、関わった版のうち最も厳しい区分を残す（片方が欠けても緩い方へ戻さない）。
+            prior = versions.get(key, {})
+            prior = prior if isinstance(prior, dict) else {}
+            record = dict(prior, visibility=visibility(prior, conflict))
+            record.setdefault("rank", conflict["rank"])
+            if prior != record:
+                versions[key] = record
+                changed = True
         for item in items:
             key = item["identity"]
             prior = versions.get(key, {})
