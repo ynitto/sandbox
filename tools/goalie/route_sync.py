@@ -77,6 +77,15 @@ def target_slug(root: Path, folder: Path) -> str:
     return slug if slug and slug != "auto" else f"target-{short_hash(folder)}"
 
 
+def skip_frontmatter(lines: list[str]) -> list[str]:
+    """冒頭の frontmatter（--- で囲んだ「キー: 値」）を除く。閉じていない・区切り線だけなら、そのまま返す。"""
+    if not lines or lines[0].rstrip() != "---":
+        return lines
+    end = next((n for n, line in enumerate(lines[1:], 1) if line.rstrip() in ("---", "...")), None)
+    first = next((line for line in lines[1:end] if line.strip() and not line.startswith("#")), "")
+    return lines[end + 1:] if end is not None and re.match(r"[^\s:#-][^:]*:(?:\s|$)", first) else lines
+
+
 def description(folder: Path, conflicts: list[str]) -> str:
     for filename in ("goal.md", "README.md"):
         path = folder / filename
@@ -91,7 +100,7 @@ def description(folder: Path, conflicts: list[str]) -> str:
             with io.StringIO(raw.decode("utf-8-sig"), newline=None) as content:
                 previous = ""
                 fence = ""
-                for line in content:
+                for line in skip_frontmatter(content.readlines()):
                     marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
                     if marker:
                         if not fence:
