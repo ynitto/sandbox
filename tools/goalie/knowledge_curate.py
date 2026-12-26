@@ -96,6 +96,32 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _text_variants(text: str) -> list[str]:
+    """同じ内容のまま、改行（LF/CRLF）と BOM の有無だけを変えた形。"""
+    bomless = text.removeprefix("\ufeff")
+    lf = bomless.replace("\r\n", "\n")
+    crlf = lf.replace("\n", "\r\n")
+    out = []
+    for item in (text, lf, crlf, "\ufeff" + lf, "\ufeff" + crlf, bomless):
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def _match_hash(text: str | None, digest: str) -> str | None:
+    """記録したハッシュに合う本文。ファイル無しは digest が空のとき ""。合わなければ None。
+
+    改行と BOM だけが違う同じ内容は、書いた後／書く前の版として認める。"""
+    if text is None:
+        return "" if digest == "" else None
+    if digest == "":
+        return None
+    for item in _text_variants(text):
+        if _sha(item) == digest:
+            return item
+    return None
+
+
 def normalize(text: str) -> str:
     return unicodedata.normalize("NFKC", text).casefold().strip()
 
@@ -1365,13 +1391,22 @@ def counts_line(counts):
 
 
 def add_section(text, heading, additions):
-    lines = text.splitlines(keepends=True)
+    bom = text.startswith("\ufeff")
+    body = text[1:] if bom else text
+    nl = "\r\n" if "\r\n" in body else "\n"
+    body = body.replace("\r\n", "\n")
+    additions = additions.replace("\r\n", "\n")
+    lines = body.splitlines(keepends=True)
     start = next((i for i, line in enumerate(lines) if line.rstrip() == "## " + heading), None)
     if start is None:
-        return text + ("\n" if text and not text.endswith("\n") else "") + f"## {heading}\n" + additions
-    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^#{1,2}\s", lines[i])), len(lines))
-    prefix = "".join(lines[:end])
-    return prefix + ("" if prefix.endswith("\n") else "\n") + additions + "".join(lines[end:])
+        result = body + ("\n" if body and not body.endswith("\n") else "") + f"## {heading}\n" + additions
+    else:
+        end = next((i for i in range(start + 1, len(lines)) if re.match(r"^#{1,2}\s", lines[i])), len(lines))
+        prefix = "".join(lines[:end])
+        result = prefix + ("" if prefix.endswith("\n") else "\n") + additions + "".join(lines[end:])
+    if nl == "\r\n":
+        result = result.replace("\n", "\r\n")
+    return ("\ufeff" if bom else "") + result
 
 
 def set_field(text, field, value):
@@ -1521,15 +1556,15 @@ def _settle_journal(wiki: Path, item: dict) -> bool:
     path = wiki / item["path"]
     kd._no_links(wiki, path)
     current = path.read_bytes().decode() if path.exists() or path.is_symlink() else None
-    state = "" if current is None else _sha(current)
-    if state == item["before"]:
+    if _match_hash(current, item["before"]) is not None:
         return True
-    if item.get("accepted_at") or state != item["after"]:
+    after = _match_hash(current, item["after"])
+    if item.get("accepted_at") or after is None:
         return False
     if item["before"] == "":
         restored = None
     else:
-        lines = (current or "").splitlines(True)
+        lines = after.splitlines(True)
         for pos, removed, added in reversed(item["patch"]):
             lines[pos:pos + len(added.splitlines(True))] = removed.splitlines(True)
         restored = "".join(lines)
@@ -1539,6 +1574,7 @@ def _settle_journal(wiki: Path, item: dict) -> bool:
         path.parent.mkdir(parents=True, exist_ok=True)
         intake._atomic_write(path, restored.encode())
     else:
+        # 生バイト比較は今のファイル。復元は記録した書く前の版（改行・BOM を含む）。
         replace_file(path, current, restored)
     return True
 
@@ -1585,11 +1621,12 @@ def retained(entry: dict) -> bool:
 
 
 def original_text(change, current):
-    if current is None or _sha(current) != change["after"]:
+    after = None if current is None else _match_hash(current, change["after"])
+    if after is None:
         raise ValueError("反映後に編集されています")
     if change["created"]:
         return None
-    lines = current.splitlines(True)
+    lines = after.splitlines(True)
     for pos, removed, added in reversed(change["patch"]):
         lines[pos:pos + len(added.splitlines(True))] = removed.splitlines(True)
     text = "".join(lines)
@@ -1776,8 +1813,10 @@ class NoteWriter:
             if not self.private_ready():
                 raise ValueError("非共有の置き場所を確認できません")
             intake.verify_private_git_path(path)
+        # old は replace_file の生バイト比較用。判定だけ BOM・CRLF を外す。
         old = path.read_bytes().decode() if path.exists() else None
-        if old is not None and not old.startswith(SUMMARY):
+        text = None if old is None else old.lstrip("\ufeff").replace("\r\n", "\n")
+        if text is not None and not text.startswith(SUMMARY):
             raise ValueError("手書きのまとめがあります")
         return path, old
 
@@ -1795,8 +1834,9 @@ class NoteWriter:
                     self.summaries[visibility] = path, None
                 else:
                     self.summaries[visibility] = path, old
-                checked = set(re.findall(r"^- \[[xX]\] (.+?)\s*$", old or "", re.M))
-                for key in re.findall(r"<!-- bulk (kp-[a-f0-9]{20}) -->", old or ""):
+                text = "" if not old else old.lstrip("\ufeff").replace("\r\n", "\n")
+                checked = set(re.findall(r"^- \[[xX]\] (.+?)\s*$", text, re.M))
+                for key in re.findall(r"<!-- bulk (kp-[a-f0-9]{20}) -->", text):
                     votes[visibility, key] = checked
                 if RELEASE in checked:
                     self.release_hold = True

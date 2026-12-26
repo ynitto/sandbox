@@ -908,6 +908,58 @@ class CurateTests(unittest.TestCase):
         self.assertIn("- [ ] " + action, text)
         path.write_text(text.replace("- [ ] " + action, "- [x] " + action))
 
+    def test_crlf_summary_bulk_approve_reject_and_undo(self):
+        # Windows の write_text や Obsidian 保存で CRLF になっても、まとめのチェックを落とさない。
+        def crlf_check(action, private=False):
+            path = self.wiki / kc.SUMMARY_PATHS["private" if private else "public"]
+            text = path.read_bytes().decode("utf-8").lstrip("\ufeff").replace("\r\n", "\n")
+            self.assertIn("- [ ] " + action, text)
+            path.write_bytes(b"\xef\xbb\xbf" + text.replace("- [ ] " + action, "- [x] " + action)
+                             .replace("\n", "\r\n").encode("utf-8"))
+
+        path = self.pending_page()
+        self.run_curate()
+        crlf_check("全部承認する")
+        self.run_curate()
+        self.assertIn("kind: atom", path.read_text())
+        key, = self.ledger()["applied"]
+        crlf_check("取り消す: " + key)
+        self.run_curate()
+        self.assertIn('kind: "topic"', path.read_text())
+        self.assertNotIn(key, {k for k, e in self.ledger()["applied"].items() if not e.get("undone_at")})
+
+        self.page("reject-crlf", kind="topic")
+        self.index(["ok-page", "orphan", "reject-crlf"])
+        self.run_curate()
+        crlf_check("全部却下する")
+        result = self.run_curate()
+        self.assertGreaterEqual(result["rejected"], 1)
+        self.assertIn("kind_mismatch", {r["kind"] for r in self.ledger()["proposals"].values()
+                                        if r["state"] == "rejected"})
+
+        self.hold()
+        self.run_curate()
+        crlf_check(kc.RELEASE)
+        released = self.run_curate()
+        self.assertTrue(released["released"])
+        self.assertNotIn("hold", self.ledger())
+
+        summary = self.wiki / "curate/まとめ.md"
+        leaked = summary.read_bytes().decode("utf-8").replace("\r\n", "\n") + "mem-crlf-leak\n"
+        summary.write_bytes(b"\xef\xbb\xbf" + leaked.replace("\n", "\r\n").encode("utf-8"))
+        self.memory("mem-crlf-leak", "非共有の題")
+        self.run_curate()
+        self.assertTrue(summary.exists())
+        self.assertNotIn("mem-crlf-leak", summary.read_text())
+
+        handwritten = "---\r\nkind: memo\r\n手書きです\r\n".encode("utf-8")
+        summary.write_bytes(handwritten)
+        self.page("after-hand", kind="topic")
+        self.index(["ok-page", "orphan", "reject-crlf", "after-hand"])
+        warned = self.run_curate()
+        self.assertEqual(summary.read_bytes(), handwritten)
+        self.assertIn("note", warned["warnings"])
+
     def test_auto_undo_and_ledger_rollback(self):
         self.page("new-topic", tags=["new-tag"])
         memory = self.memory("mem-auto", "新規記憶")
@@ -1605,6 +1657,25 @@ class CurateTests(unittest.TestCase):
         result = kc.run(self.ws, now=NOW + dt.timedelta(hours=2))
         self.assertNotEqual(result["hold"], "journal")
         self.assertNotIn("conflicts", self.ledger())
+
+    def test_journal_conflict_resolved_by_reverting_crlf_index_by_hand(self):
+        # Windows の write_text と同様に index を CRLF にし、書いた後の版も CRLF のまま戻す。
+        index = self.wiki / "index.md"
+        index.write_bytes(index.read_bytes().replace(b"\n", b"\r\n"))
+        self.page("crash-page")
+        self.crash_after_write()
+        written = index.read_bytes()
+        self.assertIn(b"- [[crash-page]]\r\n", written)
+        self.assertNotIn(b"\n", written.replace(b"\r\n", b""))
+        index.write_bytes(written + "手編集\r\n".encode())
+        kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertTrue(self.ledger()["conflicts"])
+        index.write_bytes(written)
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=2))
+        self.assertNotEqual(result["hold"], "journal")
+        self.assertNotIn("conflicts", self.ledger())
+        restored = index.read_bytes()
+        self.assertEqual(restored, written.replace(b"- [[crash-page]]\r\n", b""))
 
     def test_broken_note_frontmatter_is_a_warning(self):
         self.pending_page()
