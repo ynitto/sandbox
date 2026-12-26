@@ -174,6 +174,9 @@ def candidates(root: Path, ledger: dict, limit: int = MAX_ITEMS) -> list[dict]:
             continue
         keys = _keys(lines, close)
         meta, _ = intake.parse_frontmatter(text)
+        if any(k in meta for k in ("source", "external_id", "schema_version", "operation", "observed_at")) and (
+                intake.problems(meta, body) or meta.get("operation", "").strip() != "upsert"):
+            continue
         if intake.is_export(meta):
             continue   # 変換前の Teams の書き出しは判定に出さず、書き換えない（変換した投稿に印を付ける）
         if meta.get("status", "").strip().lower() in ("done", "closed", "removed"):
@@ -316,6 +319,9 @@ def apply_marks(path: Path, root: Path, expected_hash: str, mark: dict) -> str:
         return "none"
     # 提案の出典が移動・改名で重複しないよう、識別子が無ければ補う。
     fill = {}
+    if "schema_version" not in keys:
+        fill.update(schema_version=intake.SCHEMA_VERSION, operation="upsert",
+                    observed_at=dt.datetime.now().astimezone().isoformat(timespec="seconds"))
     if not _is_set(keys, "source"):
         first = Path(path).relative_to(root).parts
         fill["source"] = first[0].lower() if len(first) > 1 else "inbox"

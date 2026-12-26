@@ -22,8 +22,8 @@ formulas:
   pin_mark: 'if(pinned == true, "優先", "")'
   gist: 'if(progress, progress, summary)'
   level: >-
-    if(triage == "L4 要判断" || triage == "上", 4, if(triage == "L3 要確認", 3,
-    if(triage == "L1 記録のみ" || triage == "履歴のみ", 1, if(triage == "L0 自動整理", 0, 2))))
+    if(triage == "L4 要判断", 4, if(triage == "L3 要確認", 3,
+    if(triage == "L1 記録のみ", 1, if(triage == "L0 自動整理", 0, 2))))
 properties:
   note.triage:
     displayName: "レベル"

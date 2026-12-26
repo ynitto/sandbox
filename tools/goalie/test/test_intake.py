@@ -14,6 +14,7 @@ import intake
 
 
 def note(**fields):
+    fields.update(schema_version="1", operation="upsert", observed_at="2026-12-01T00:00:00Z")
     return "---\n" + "".join(f"{k}: {v}\n" for k, v in fields.items()) + "---\nbody\n"
 
 
@@ -56,15 +57,12 @@ class IntakeTests(unittest.TestCase):
         outside.write_text(note(source="x", external_id="3"), encoding="utf-8")
         (self.root / "link.md").symlink_to(outside)
         items = intake.scan(self.root)
-        self.assertEqual(len(items), 2)
+        self.assertEqual(len(items), 1)
         teams = next(item for item in items if item["source"] == "teams")
         self.assertEqual(teams["identity"], "teams:m1")
         self.assertEqual(teams["title"], "会議: 準備")
         self.assertTrue(teams["needs_reply"])
         self.assertEqual(teams["assignee"], "self")
-        manual = next(item for item in items if item["source"] == "")
-        self.assertTrue(manual["identity"].startswith("hash:"))
-        self.assertEqual(manual["identity"], "hash:" + manual["content_hash"])
         self.assertEqual(items, sorted(items, key=lambda item: item["identity"]))
         self.assertEqual(intake.scan(self.base / "missing"), [])
 
@@ -141,11 +139,9 @@ class IntakeTests(unittest.TestCase):
         self.write("notes.md", note(source="x", external_id="5"))
         self.assertEqual([item["identity"] for item in intake.scan(self.root)], ["x:5"])
 
-    def test_unclosed_frontmatter_falls_back_to_hash(self):
+    def test_unclosed_frontmatter_is_rejected(self):
         self.write("open.md", "---\nsource: teams\nexternal_id: m1\nbody without closing\n")
-        [item] = intake.scan(self.root)
-        self.assertEqual(item["identity"], "hash:" + item["content_hash"])
-        self.assertEqual((item["source"], item["title"]), ("", "open"))
+        self.assertEqual(intake.scan(self.root), [])
 
     def test_cli_write_and_list(self):
         body = self.base / "body.txt"

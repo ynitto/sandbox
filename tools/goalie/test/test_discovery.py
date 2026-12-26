@@ -612,7 +612,7 @@ class DiscoveryTests(unittest.TestCase):
             ("d.md", "mine", "assignee: self\nneeds_reply: true\n"),
             ("e.md", "closed", "assignee: self\nstatus: done\n"),
         ):
-            self.write(f"inbox/{name}", f"---\nsource: teams\nexternal_id: {external_id}\ntitle: 件名{external_id}\n"
+            self.write(f"inbox/{name}", f"---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-11-01T00:00:00Z\nsource: teams\nexternal_id: {external_id}\ntitle: 件名{external_id}\n"
                                         f"{extra}---\n本文\n")
         rows = discovery.info_intake([root], NOW)
         self.assertEqual(sorted((row["identity_key"], row["kind"]) for row in rows), [
@@ -627,7 +627,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_info_intake_signal_survives_moving_the_file(self):
         root = self.root / "inbox"
         intake.write_root(self.goal, root)
-        path = self.write("inbox/teams/a.md", "---\nsource: teams\nexternal_id: m1\nassignee: self\n---\n")
+        path = self.write("inbox/teams/a.md", "---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-11-01T00:00:00Z\nsource: teams\nexternal_id: m1\nassignee: self\n---\n本文\n")
         self.policy({"info_intake": {"enabled": True}, "skill_feedback": {"enabled": False}})
         self.assertEqual(self.harvest()[0], 0)
         [first] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "info_assigned"]

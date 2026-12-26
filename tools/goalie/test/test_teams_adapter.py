@@ -93,7 +93,7 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("# user rule", (self.root / ".gitignore").read_text(encoding="utf-8"))
         config = self.hub / intake_archive.ARCHIVE_CONFIG
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('{"intake": {"archive_shared": ["teams:*"], "archive_shared_confirmed": true}}',
+        config.write_text('{"intake": {"archive_shared": ["teams:*"]}}',
                           encoding="utf-8")   # チャンネルを共有すると明示した設定
         intake_archive.run(self.hub, wiki, {"teams/開発/general", "teams/chat/general"}, {"teams"})
         subprocess.run(["git", "-C", str(vault), "add", "-A"], check=True)
@@ -170,20 +170,12 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(intake_archive.run(self.hub, wiki, {"teams/開発/general"}, {"teams"})["新規"], 1)
         self.assertEqual(len(intake_mark.candidates(self.root, intake_mark.load_ledger(self.hub))), 2)
 
-    def test_old_exports_without_reply_ids_fall_back_and_hold_ambiguous(self):
+    def test_posts_without_ids_are_skipped(self):
         old = HEAD.format(day="2026-11-05").replace('message_id: "m1"', 'message_id: "p1"')
         self.put("t.md", old + "山田 10:00\nA\n---\n田中 10:05\nB\n---\n佐藤 10:10\nC\n"
                  "---\n鈴木 11:00\nD1\n---\n鈴木 11:00\nD2\n---\nただの段落\n")
         counts, rows = self.run_adapter()
-        self.assertEqual((counts["新規"], counts["ID なし"]), (5, 1))   # 時刻の無い節は書かない
-        ids = {r["author"] + r["posted_at"][11:16]: r["external_id"] for r in rows}
-        self.assertTrue(all(value.startswith("arc-") for value in ids.values()))
-        self.put("t.md", old + "山田 10:00\nA\n---\n佐藤 10:10\nC 直し\n---\n鈴木 11:00\nD1\n---\n鈴木 11:00\nD2\n")
-        counts, rows = self.run_adapter()
-        # B が消えても C の ID は変わらず同じ項目を更新する。同じ時刻・書き手の 2 件は保留、B の写しは消さない。
-        self.assertEqual(next(r["external_id"] for r in rows if r["author"] == "佐藤"), ids["佐藤10:10"])
-        self.assertEqual(counts, {"新規": 0, "更新": 1, "変更なし": 1, "保留": 2, "ID なし": 0})
-        self.assertEqual(len(list(self.root.rglob("*.md"))), 5)
+        self.assertEqual((counts["ID なし"], rows), (6, []))
 
     def test_chat_shift_jis_and_non_export_files(self):
         self.put("chat/2026-11-07.md", '---\ntype: "teams-chat"\nchannel: "田中さん"\nchannel_id: "X"\n'

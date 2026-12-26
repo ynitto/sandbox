@@ -1620,9 +1620,6 @@ def targets_drift(box, settings):
 def feed_drift(hub, settings):
     """出来事のフィードの選択（ウィザードの記録）と、obsidian.json・policy.json の今の値の食い違い。"""
     mode = settings.get("feed")
-    if mode == "compare":
-        # 以前の「比べる」は、ウィザードの再実行で「使う」にそろう。
-        mode = "on"
     if mode not in ("on", "off"):
         return []
     findings = []

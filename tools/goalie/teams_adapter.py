@@ -8,10 +8,9 @@ team・channel・date・team_id・channel_id・message_id（スレッドの親�
 各投稿の先頭の行に時刻と書き手がある（「山田 太郎 10:03」「10:03 · 山田」「**山田** 2026/11/05 10:03」など）。
 投稿の中の「message_id: 123」の行が返信ごとの ID。
 
-- external_id（同一性）は返信ごとの message_id。無い古い書き出しだけ「arc-」とファイルの ID・時刻・書き手の短いハッシュにし、
-  同じ時刻・書き手の投稿が複数あれば既存の写しは書き換えず保留する。時刻か書き手が読めない投稿は書かない。本文は ID に使わない。
+- external_id は投稿ごとの message_id。無ければ書かず「ID なし」に数える。
 - thread_id はチャンネルなら frontmatter の message_id（親投稿）。日をまたぐスレッドも同じ ID で 1 つにまとまる。
-  チャット（teams-chat）には返信の構造が無いので「チャット ID＋投稿日（手元のタイムゾーン）」にし、1 チャット 1 日で 1 つにまとめる。
+  チャット（teams-chat）には返信の構造が無いので「チャット ID＋投稿日（投稿に記載のタイムゾーン）」にし、1 チャット 1 日で 1 つにまとめる。
   投稿日は投稿の時刻で決めるので、遅れて取り込んだ発言も元の日に入る。
 - channel は teams/<team>/<channel>（チャットは teams/chat/<channel>）。書き先は <goalie の inbox>/teams/<team>/<channel>/。
 - 出どころとして adapter・connection（team_id）・origin（生データからの相対パス）・origin_hash（投稿の原文のハッシュ）を書く。
@@ -147,11 +146,6 @@ def split_posts(body: str) -> list[dict]:
     return posts
 
 
-def file_key(fields: dict) -> str:
-    """生データのファイルの同一性（type・team_id・channel_id・message_id・date）。置き場所や名前には依らない。"""
-    return "\0".join(fields.get(key, "").strip() for key in ("type", "team_id", "channel_id", "message_id", "date"))
-
-
 def channel_of(fields: dict) -> str:
     team, name = fields.get("team", "").strip(), fields.get("channel", "").strip()
     if fields.get("type", "").strip() == "teams-chat":
@@ -182,30 +176,22 @@ def convert_file(src: Path, path: Path) -> tuple[list[dict], int]:
     chat = fields.get("type", "").strip() == "teams-chat"
     chat_key = (fields.get("channel_id") or fields.get("channel") or "").strip() or channel
     connection = (fields.get("team_id") or fields.get("channel_id") or "").strip()
-    items, counts, skipped = [], {}, 0
+    items, skipped = [], 0
     for post in split_posts(body):
         if not post["body"].strip():
             continue   # 本文の無い投稿は書かない（共通形式の upsert は本文が必須）
         moment = parse_moment(post["at"]) or (parse_moment(f"{day} {post['at']}") if day and post["at"] else None)
-        if post["id"]:
-            external_id, signature = post["id"], ""
-        elif moment and post["author"]:
-            signature = f"{iso(moment)}\0{post['author']}"
-            counts[signature] = counts.get(signature, 0) + 1
-            external_id = "arc-" + sha(f"{file_key(fields)}\0{signature}\0{counts[signature]}")[:16]
-        else:
-            skipped += 1   # ID も時刻・書き手も無い投稿は見分けられないので書かない
+        if not post["id"]:
+            skipped += 1
             continue
         when = iso(moment)[:16].replace("T", " ")
         title = " · ".join(part for part in (channel.split("/", 1)[-1], when or day, post["author"]) if part)
-        items.append({"external_id": external_id, "signature": signature, "title": title,
+        items.append({"external_id": post["id"], "title": title,
                       "body": post["body"].strip("\n") + "\n", "channel": channel, "file": relative,
                       "fields": {"thread_id": chat_thread(chat_key, moment, day) if chat else thread,
                                  "channel": channel, "author": post["author"],
                                  "posted_at": iso(moment), "connection": connection, "adapter": ADAPTER,
                                  "origin": relative, "origin_hash": sha(post["raw"])}})
-    for item in items:
-        item["ambiguous"] = bool(item["signature"]) and counts.get(item.pop("signature"), 0) > 1
     return items, skipped
 
 
@@ -256,7 +242,7 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False
     states = load_state(hub)
     known = {} if filtered or options.get("full") else states.get(str(src.resolve()), {})
     seen, threads = {}, []
-    counts = {"新規": 0, "更新": 0, "変更なし": 0, "保留": 0, "ID なし": 0}
+    counts = {"新規": 0, "更新": 0, "変更なし": 0, "ID なし": 0}
     for path in intake._files(src):
         relative = path.relative_to(src).as_posix()
         try:
@@ -289,8 +275,6 @@ def run(hub: Path, src: Path, options: dict | None = None, dry_run: bool = False
             fields = {"status": options.get("status", "open"), **item["fields"]}
             if options.get("status") == "done" and before is not None:
                 state = "変更なし"   # 過去分で既存の新着や編集を上書きしない
-            elif item["ambiguous"] and before is not None:
-                state = "保留"   # 同じ時刻・書き手の投稿は取り違えるおそれがあるので書き換えない
             elif dry_run:
                 state = "新規" if before is None else "既存"
             else:

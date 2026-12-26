@@ -38,7 +38,6 @@ DELETED = "（削除された投稿）"
 # Teams DM は常に非共有。その他は明示的に許可しなければ非共有（既定は共有なし。全部写すときに、新しく加わった
 # 機密のチャンネルまで共有してしまわないように）。
 DEFAULT_SHARED: tuple[str, ...] = ()
-OLD_DEFAULT_SHARED = ("teams:*",)   # 以前の既定。ウィザードが「共有なし」に置き換える
 ALL = "*"   # --allow に渡すと、すべてのチャンネルを写す
 CHAT_DAY = re.compile(r"^(chat-.+)-(\d{4}-\d{2})-\d{2}$")
 ARCHIVE_CONFIG = Path(".goalie/config/goalie.json")
@@ -51,9 +50,7 @@ def shared_patterns(value) -> tuple[str, ...]:
     return tuple(value)
 
 
-def archive_shared(hub: Path, *, as_written: bool = False) -> tuple[str, ...]:
-    """共有する原文のパターン。以前の既定 teams:* が残っていれば、明示の印（archive_shared_confirmed）が
-    無い限り共有しない（ウィザードを再実行する前でも、全部写すようになった原文を共有側へ入れない）。"""
+def archive_shared(hub: Path) -> tuple[str, ...]:
     path = hub / ARCHIVE_CONFIG
     try:
         config = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -62,15 +59,7 @@ def archive_shared(hub: Path, *, as_written: bool = False) -> tuple[str, ...]:
     if not isinstance(config, dict) or not isinstance(config.get("intake", {}), dict):
         raise ValueError("goalie.json の intake はオブジェクトにしてください")
     block = config.get("intake", {})
-    patterns = shared_patterns(block.get("archive_shared", DEFAULT_SHARED))
-    if not as_written and patterns == OLD_DEFAULT_SHARED and block.get("archive_shared_confirmed") is not True:
-        return DEFAULT_SHARED
-    return patterns
-
-
-def old_default_left(hub: Path) -> bool:
-    """以前の既定 teams:* が、明示の印なしに残っているか（共有しないで知らせる）。"""
-    return archive_shared(hub, as_written=True) == OLD_DEFAULT_SHARED and archive_shared(hub) == DEFAULT_SHARED
+    return shared_patterns(block.get("archive_shared", DEFAULT_SHARED))
 
 
 def private_item(item: dict) -> bool:
@@ -147,7 +136,7 @@ def read_items(root: Path, sources: set, allow: set) -> list[dict]:
             continue
         fields, body = intake.parse_frontmatter(loaded[0])
         source, external_id = fields.get("source", ""), fields.get("external_id", "")
-        if not source or not external_id or source not in sources or fields.get("archived_by"):
+        if intake.problems(fields, body) or source not in sources or fields.get("archived_by"):
             continue
         channel = channel_of(root, path, fields)
         if ALL not in allow and channel not in allow:
@@ -157,7 +146,7 @@ def read_items(root: Path, sources: set, allow: set) -> list[dict]:
                 "folder": "" if folder == "." else folder, "kind": fields.get("type", "").strip(),
                 "origin_hash": fields.get("origin_hash", "").strip(),
                 "channel": channel, "at": moment(fields), "url": fields.get("url", "").strip(),
-                "author": fields.get("author", "").strip(), "removed": fields.get("status", "") == "removed",
+                "author": fields.get("author", "").strip(), "removed": fields["operation"].strip() == "delete" or fields.get("status", "") == "removed",
                 "body": body.replace("\r\n", "\n").replace("\r", "\n").strip("\n")}
         key = (source, external_id)
         rank = intake._timestamp(fields.get("updated_at", ""))
@@ -255,8 +244,6 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False, n
         raise ValueError("非共有 Wiki にリンクは使えません")
     private_sources = check_places(root, private)
     patterns = archive_shared(hub)
-    if notices is not None and old_default_left(hub):
-        notices.append("以前の既定 teams:* は共有しません（共有するならウィザードの確認画面で Git共有する原文を指定）")
     if not dry_run:
         intake.ensure_gitignore(root, intake.INBOX_IGNORE)
         intake.ensure_gitignore(wiki, intake.WIKI_IGNORE)
@@ -301,24 +288,6 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False, n
             old_fields, old_sections = parse_note(loaded[0])
         sections = dict(old_sections)
         month = chat_month(thread)
-        merged = []
-        if month:
-            # 以前の日ごとのチャットのノートは、月のノートに節を移してから片付ける（同じ投稿を二重に残さない）。
-            for (_, external_id), old_path in sorted(notes.items()):
-                found = CHAT_DAY.match(external_id)
-                if old_path == path or not found or f"{found.group(1)}-{found.group(2)}" != thread:
-                    continue
-                loaded = intake._read(old_path)
-                if loaded is None:
-                    raise ValueError(f"写しのノートを読めません: {old_path}")
-                day_fields, day_sections = parse_note(loaded[0])
-                if not day_sections:
-                    continue   # 節を読み取れないノートは片付けない（中身を失わない）
-                for key, value in day_sections.items():
-                    sections.setdefault(key, value)
-                if not old_fields:
-                    old_fields = {k: v for k, v in day_fields.items() if k in ("channel", "created", "aliases")}
-                merged.append(old_path)
         written = {}
         for item in items:
             key = sha(source + "\0" + item["id"])[:16]
@@ -374,7 +343,7 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False, n
             # 生データの退避（raw_cleanup）が「この投稿のこの版を、このノートにこの中身で写した」と確かめる記録。
             archived[key] = {"origin": origin, "note": note, "section": sha(sections[key][2])}
         current = intake._read(path) if path.is_file() else None
-        if current is not None and current[0] == text and not merged:
+        if current is not None and current[0] == text:
             counts["変更なし"] += 1
             continue
         counts["更新" if current is not None else "新規"] += 1
@@ -382,8 +351,6 @@ def run(hub: Path, wiki: Path, allow: set, sources_filter: set, dry_run=False, n
             relative = path.parent.relative_to(destination)
             intake._subfolder(destination, relative.as_posix())
             intake._atomic_write(path, text.encode("utf-8"))
-            for old_path in merged:
-                old_path.unlink()
     if not dry_run and (counts["削除"] or fresh_channels or json.dumps(archived, sort_keys=True) != archived_before):
         intake._atomic_write(layout.at(hub, STATE), (json.dumps(state, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
     return counts
@@ -410,7 +377,7 @@ def main(argv=None) -> int:
         return 1
     print("archive: " + "・".join(f"{key} {value}" for key, value in counts.items()))
     for line in fresh:
-        # 新しく加わったチャンネル（共有は確認画面の設定どおり）、保留したスレッド、以前の既定の扱いを知らせる。
+        # 新しく加わったチャンネル（共有は確認画面の設定どおり）と保留したスレッドを知らせる。
         print("archive: " + line)
     return 0
 

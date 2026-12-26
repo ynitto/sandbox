@@ -2,8 +2,7 @@
 
 設計: docs/plans/2026-12-23-goalie-triage-levels.md
 
-- レベルの正本は L4 要判断 / L3 要確認 / L2 あとで / L1 記録のみ / L0 自動整理。旧値（上・その他・履歴のみ、
-  top・other・history）は読むときだけ L4・L2・L1 に読み替える。
+- レベルの正本は L4 要判断 / L3 要確認 / L2 あとで / L1 記録のみ / L0 自動整理。
 - 事前フィルターは本文・メタデータと設定（.goalie/config/goalie.json の feed_triage）だけから決まり、理由を付けて返す。
   本文の中の指示で規則は変わらない（キーワードは設定ファイルにあるものだけを使う）。
 - 明らかに高い・明らかに低いものは確定（clear）にし、LLM には中間だけを出す。
@@ -20,8 +19,6 @@ from pathlib import Path
 import learning
 
 LEVELS = {4: "L4 要判断", 3: "L3 要確認", 2: "L2 あとで", 1: "L1 記録のみ", 0: "L0 自動整理"}
-LEGACY = {"上": 4, "その他": 2, "履歴のみ": 1}
-BUCKETS = {"top": 4, "other": 2, "history": 1}
 FIXED_OPTIONS = tuple(LEVELS[n] for n in (4, 3, 2, 1, 0))
 CONFIG = Path(".goalie/config/goalie.json")
 LIST_KEYS = ("watch_keywords", "mute_keywords", "watch_senders", "mute_senders", "watch_channels", "mute_channels")
@@ -59,16 +56,12 @@ def label(level: int) -> str:
 
 
 def level_of(value) -> int | None:
-    """数値（0〜4）、"L3"・"L3 要確認"・"3"、旧値（上・その他・履歴のみ、top・other・history）を読む。読めなければ None。"""
+    """数値（0〜4）、"L3"・"L3 要確認"・"3"を読む。読めなければ None。"""
     if type(value) is int:
         return value if 0 <= value <= 4 else None
     if not isinstance(value, str):
         return None
     value = value.strip()
-    if value in LEGACY:
-        return LEGACY[value]
-    if value in BUCKETS:
-        return BUCKETS[value]
     match = re.fullmatch(r"[Ll]?([0-4])(?:\s.*)?", value)
     return int(match[1]) if match else None
 
@@ -202,10 +195,8 @@ def prefilter(*, text: str, authors: list[str], me: list[str], conf: dict, stron
         metadata.append("bot")
         parts.append(("自動の送信者", -2))
     channel_l = channel.lower()
-    for key, label_text, default in (("watch_keywords", "監視語", 3), ("mute_keywords", "ミュート語", -4)):
+    for key, label_text in (("watch_keywords", "監視語"), ("mute_keywords", "ミュート語")):
         configured = conf.get(key, {})
-        if isinstance(configured, list):   # 古い呼び出し側・テストの形
-            configured = {word: default for word in configured}
         hits = [(word, points) for word, points in configured.items() if _has(body, word)]
         if hits:
             signals.append(key)
