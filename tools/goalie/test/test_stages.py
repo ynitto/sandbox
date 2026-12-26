@@ -200,7 +200,7 @@ class SlowStageTests(unittest.TestCase):
 
     def test_batch_alternates_kinds_and_runs_harvest_per_goal(self):
         other = self.ws.parent / "goal-b"
-        self.configure(intake={"teams": ["C:/raw"]}, harvest={"goals": [str(self.ws), str(other)]},
+        self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={"goals": [str(self.ws), str(other)]},
                        schedule={"intake": {"every_min": 1}, "harvest": {"every_min": 60}})
         now = dt.datetime.now().astimezone()
         seen = []
@@ -209,7 +209,7 @@ class SlowStageTests(unittest.TestCase):
                                                                                      else argv[-1]) or 0):
                 self.quiet(stages.batch, self.ws, goalie, now + dt.timedelta(minutes=minute * 2))
         # 1 回 1 件、取り込みと harvest を交互に。harvest は目標ごとに 1 件。
-        self.assertEqual(seen, ["intake_adapters", str(self.ws), "intake_adapters", str(other)])
+        self.assertEqual(seen, ["intake_mark", str(self.ws), "intake_mark", str(other)])
 
     def test_batch_stopped_midway_becomes_unknown_on_the_next_run(self):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
@@ -240,37 +240,34 @@ class SlowStageTests(unittest.TestCase):
         with runner.result_export_lock(self.ws / stages.BATCH_LOCK):
             self.assertEqual(self.batch(dt.datetime.now().astimezone()), (0, []))
 
-    def test_intake_commands_come_from_config(self):
-        self.configure(intake={"teams": ["C:/raw/teams"], "mail": [], "wiki": "C:/Vault/llm-wiki",
-                               "allow": ["teams/general"], "me": ["にっと"]})
+    def test_intake_stage_is_only_the_marking_batch(self):
+        # 取得と集約マークダウンづくりは外の仕組み。goalie の取り込みの段は印付けだけ。
+        self.configure(intake={"public": ["C:/aggregated"], "private": ["C:/aggregated-private"], "me": ["にっと"]})
         (key, name, commands, rule), = stages.slow_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual((key, rule), ("intake", {"every_min": 5}))
-        self.assertEqual([c[0] for c in commands], ["intake_adapters", "intake_archive", "intake_mark"])
-        self.assertIn("--teams=C:/raw/teams", commands[0])
-        self.assertEqual(commands[2][-2:], ["--me", "にっと"])
-        # 写すチャンネルが無い古い設定でも、すべてを写す（共有の既定はなし）。
-        self.configure(intake={"wiki": "C:/Vault/llm-wiki", "allow": []})
-        (_, _, (archive,), _), = stages.slow_stages(self.ws, stages.read_config(self.ws))
-        self.assertEqual(archive[archive.index("--allow") + 1], "*")
+        self.assertEqual(commands, [["intake_mark", "--dir", str(self.ws), "run", "--me", "にっと"]])
+        # 置き場所か本人の呼び名が無ければ段を作らない。旧の取り込み設定（teams など）は読まない。
+        for intake in ({"me": ["にっと"]}, {"public": ["C:/aggregated"]}, {"teams": ["C:/raw"], "me": ["にっと"]}):
+            self.configure(intake=intake)
+            self.assertEqual(stages.slow_stages(self.ws, stages.read_config(self.ws)), [], intake)
+        for old in ("intake_adapters", "intake_archive", "intake_cleanup", "raw_cleanup"):
+            self.assertNotIn(old, stages.ALLOWED)
 
     def test_feed_limits_ignore_booleans(self):
-        config = {"feed_triage": {"max_per_day": True}, "intake_cleanup": {"days": True}}
+        config = {"feed_triage": {"max_per_day": True}}
         commands = {key: cmds[0] for key, _, cmds, _ in stages.slow_stages(self.ws, config)}
         self.assertNotIn("--max-per-day", commands["feed_triage"])
-        self.assertEqual(commands["intake_cleanup"][-1], "30")
 
-    def test_feed_triage_and_cleanup_stages_come_from_config(self):
+    def test_feed_triage_stage_comes_from_config(self):
         self.configure(intake={"me": ["にっと"]}, feed_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
         specs = {key: (commands, rule) for key, _name, commands, rule in stages.slow_stages(self.ws, stages.read_config(self.ws))}
+        self.assertEqual(set(specs), {"feed_triage"})   # 旧の片付けの設定は読まない
         (triage,), rule = specs["feed_triage"]
         self.assertEqual(rule, {"every_min": 15})
         self.assertEqual(triage[:4], ["feed_triage", "--dir", str(self.ws), "run"])
         self.assertIn("にっと", triage)
         self.assertEqual(triage[-2:], ["--max-per-day", "50"])
-        (cleanup,), rule = specs["intake_cleanup"]
-        self.assertEqual((cleanup[-2:], rule), (["--days", "14"], {"at": "03:00", "grace_hours": 12}))
         self.assertIn("feed_triage", stages.ALLOWED)
-        self.assertIn("intake_cleanup", stages.ALLOWED)
 
 
 if __name__ == "__main__":

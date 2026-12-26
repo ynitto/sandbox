@@ -217,28 +217,13 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
     d = str(hub)
     specs = []
     intake = config.get("intake") if isinstance(config.get("intake"), dict) else None
-    if intake:
-        commands = []
-        teams, mail = intake.get("teams") or [], intake.get("mail") or []
-        meetings = intake.get("meetings") or []
-        if teams or mail or meetings:
-            commands.append(["intake_adapters", "--dir", d, *[f"--teams={x}" for x in teams],
-                             *[f"--mail={x}" for x in mail], *[f"--meetings={x}" for x in meetings]])
-        if intake.get("wiki") and intake.get("source", ["teams"]):
-            archive = ["intake_archive", "--dir", d, "--wiki", intake["wiki"]]
-            # 写すチャンネルが無い・空の古い設定も、すべてを写す（共有するかは archive_shared が決め、既定は共有なし）。
-            for channel in intake.get("allow") or ["*"]:
-                archive += ["--allow", channel]
-            for source in intake.get("source") or []:
-                archive += ["--source", source]
-            commands.append(archive)
-        if intake.get("me"):
-            mark = ["intake_mark", "--dir", d, "run"]
-            for name in intake["me"]:
-                mark += ["--me", name]
-            commands.append(mark)
-        if commands:
-            specs.append(("intake", "intake", commands, rules.get("intake") or {"every_min": 5}))
+    # 取り込み（取得と集約マークダウンづくり）は外の仕組みが行う。goalie の段は、集約マークダウンを読んで
+    # 担当・期限・返信待ちの印を台帳に付ける印付けだけ（本人の呼び名があるとき）。
+    if intake and (intake.get("public") or intake.get("private")) and intake.get("me"):
+        mark = ["intake_mark", "--dir", d, "run"]
+        for name in intake["me"]:
+            mark += ["--me", name]
+        specs.append(("intake", "intake", [mark], rules.get("intake") or {"every_min": 5}))
     triage = config.get("feed_triage") if isinstance(config.get("feed_triage"), dict) else None
     if triage is not None:
         command = ["feed_triage", "--dir", d, "run"]
@@ -247,16 +232,6 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         if type(triage.get("max_per_day")) is int:
             command += ["--max-per-day", str(triage["max_per_day"])]
         specs.append(("feed_triage", "feed_triage", [command], rules.get("feed_triage") or {"every_min": 15}))
-    cleanup = config.get("intake_cleanup") if isinstance(config.get("intake_cleanup"), dict) else None
-    if cleanup is not None:
-        days = cleanup.get("days") if type(cleanup.get("days")) is int and cleanup["days"] > 0 else 30
-        specs.append(("intake_cleanup", "intake_cleanup", [["intake_cleanup", "--dir", d, "run", "--days", str(days)]],
-                      rules.get("intake_cleanup") or {"at": "03:00", "grace_hours": 12}))
-    raw = config.get("raw_cleanup") if isinstance(config.get("raw_cleanup"), dict) else None
-    if raw is not None and raw.get("mode") in ("dry-run", "move"):
-        days = raw.get("days") if type(raw.get("days")) is int and raw["days"] > 0 else 30
-        command = ["raw_cleanup", "--dir", d, "run", "--days", str(days)] + (["--move"] if raw["mode"] == "move" else [])
-        specs.append(("raw_cleanup", "raw_cleanup", [command], rules.get("raw_cleanup") or {"at": "03:30", "grace_hours": 12}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
@@ -305,7 +280,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, tomorrow, f"毎日 {hour:02d}:{minute:02d}（猶予 {grace}）"
 
 
-ALLOWED = ("goalie", "intake_adapters", "intake_archive", "intake_mark", "feed_triage", "intake_cleanup", "raw_cleanup")
+ALLOWED = ("goalie", "intake_mark", "feed_triage")
 
 
 def call(argv: list[str], g) -> int:

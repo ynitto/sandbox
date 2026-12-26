@@ -5,7 +5,7 @@
 矢印の色で種類を分ける: 青=呼び出し、橙=読み書き、灰=人の操作（文字の先頭に「手動」）。矢印の文字は意味で書く。
 
 goalie の箱はサブコマンド単位で、役割はドメインで書く:
-intake=出来事の取り込み、proposal=判断・提案（トリアージ・中間判定・学習を含む）、request=承認された意図、
+intake=投稿の読取・印付け、proposal=判断・提案（トリアージ・中間判定・学習を含む）、request=承認された意図、
 job=実行・結果、work=継続案件、policy=判断・実行の制約。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
@@ -47,7 +47,7 @@ GROUPS = {k: GROUPS[k] for k in ('local', 'ms365', 'connectors', 'vault', 'wiki'
 
 BOX_SIZES = {
  'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
- 'inbox': (195, 75), 'raw': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 72),
+ 'aggregates': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 72),
  'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
  'work': (160, 70), 'policy': (190, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
@@ -62,8 +62,7 @@ BOXES = {
  'obsidian-app': ('local', 'Obsidian', '', 85, 254, 'program'),
  'today': ('vault', 'agent/today.md', '候補・承認・結果', 85, 445, 'storage'),
  'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
- 'inbox': ('vault', 'inbox/', '情報インテーク', 314, 680, 'storage'),
- 'raw': ('local', 'Teams・メール等の原文', '新着・過去資料', 314, 900, 'storage'),
+ 'aggregates': ('local', '集約マークダウン', 'public・private', 314, 900, 'storage'),
  'wiki-public': ('wiki', 'public', '', 85, 1130, 'storage'),
  'wiki-private': ('wiki', 'private', '', 350, 1130, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
@@ -74,7 +73,7 @@ BOXES = {
  'proposal': ('goalie', 'proposal', '判断・提案', 1100, 445, 'program'),
  'request': ('goalie', 'request', '承認された意図', 1100, 680, 'program'),
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
- 'intake': ('goalie', 'intake', '出来事の取り込み', 670, 680, 'program'),
+ 'intake': ('goalie', 'intake', '投稿の読取・印付け', 670, 680, 'program'),
  'job': ('goalie', 'job', '実行・結果', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '判断・実行の制約', 1515, 875, 'program'),
  'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習台帳', 1050, 1133, 'storage'),
@@ -96,10 +95,8 @@ EDGES = [
  ('app-today','obsidian-app','today','person','',[(255,336),(255,445)],None,False),
  ('today-vault','today','vault-cmd','file','提案・承認・結果',[(415,480),(670,480)],(544,464),True),
  ('notes-vault','vault-cmd','notes','file','',[(670,501),(565,501),(565,590),(415,590)],None,True),
- ('inbox-vault','inbox','vault-cmd','file','',[(509,702),(600,702),(600,550),(720,550),(720,515)],None,False),
- ('intake-inbox','intake','inbox','file','出来事',[(670,729),(509,729)],(589,752),False),
- ('raw-intake','raw','intake','file','',[(534,934),(565,934),(565,809),(745,809),(745,756)],None,False),
- ('intake-wiki','intake','wiki','file','',[(685,756),(685,782),(260,782),(260,1085)],None,False),
+ ('md-intake','aggregates','intake','file','',[(534,934),(565,934),(565,809),(745,809),(745,756)],None,False),
+ ('md-vault','aggregates','vault-cmd','file','投稿',[(424,900),(424,702),(600,702),(600,550),(720,550),(720,515)],(520,702),False),
  ('cycle-run','dagu-cycle','run','call','毎分',[(1190,199),(1190,284)],(1190,241),False),
  ('cycle-cw','dagu-cycle','change-watch','call','受付',[(1325,157),(1768,157),(1768,550),(1855,550)],(1768,402),False),
  ('batch-dagu','dagu-batch','batch','call','毎分',[(785,1105),(785,974)],(785,1038),False),

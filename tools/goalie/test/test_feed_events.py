@@ -9,7 +9,7 @@ import test_obsidian_frontend as base_tests
 import discovery
 import feed_events as fe
 import goalie
-import intake
+import intake_fixtures as fixtures
 import obsidian_frontend as ob
 import runner
 
@@ -24,7 +24,7 @@ class FeedTests(unittest.TestCase):
         base_tests.VaultTests.install(self)
         self.inbox = self.base.parent / "inbox"
         self.inbox.mkdir()
-        intake.write_root(self.ws, self.inbox)
+        fixtures.configure(self.ws, public=[self.inbox])
         config = ob.read(self.ws / ob.CONFIG)
         config["feed"] = {"intake": True, "backfill_hours": 24 * 365, **feed}
         ob.save(self.ws / ob.CONFIG, config)
@@ -33,23 +33,18 @@ class FeedTests(unittest.TestCase):
             self.save_policy()
 
     def item(self, external_id, body="本文です", **fields):
-        return intake.write_item(self.inbox, "teams/general", source="teams", external_id=external_id,
-                                 title=fields.pop("title", f"件名 {external_id}"), body=body, fields=fields)
+        fields.setdefault("status", "open")
+        return fixtures.post_file(self.inbox, f"teams/general/{external_id}.md", id=external_id, body=body,
+                                  title=fields.pop("title", f"件名 {external_id}"), **fields)
 
     def notice(self, name, thread, body, **kwargs):
         """同じ鍵で何度も来る通知（GitLab の課題など）。"""
-        path = self.post(name, thread, body, **kwargs)
-        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"\n', 'status: "open"\nthread_rule: "gitlab"\n', 1),
-                        encoding="utf-8")
-        return path
+        return self.post(name, thread, body, thread_rule="gitlab", **kwargs)
 
-    def post(self, name, thread, body, updated="2026-12-19T09:00:00+09:00", author="", posted=""):
-        path = self.inbox / "teams/general" / f"{name}.md"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        extra = (f'author: "{author}"\n' if author else "") + (f'posted_at: "{posted}"\n' if posted else "")
-        path.write_text(f'---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-12-01T00:00:00Z\nsource: "teams"\nexternal_id: "{name}"\nthread_id: "{thread}"\ntitle: "{name}"\n'
-                        f'status: "open"\nupdated_at: "{updated}"\n{extra}---\n{body}\n', encoding="utf-8")
-        return path
+    def post(self, name, thread, body, updated="2026-12-19T09:00:00+09:00", author="書き手", posted="", **attrs):
+        """1 ファイル 1 投稿の集約マークダウン（スレッドは thread_id でまとめる）。"""
+        return fixtures.post_file(self.inbox, f"teams/general/{name}.md", id=name, body=body, author=author,
+                                  posted_at=posted or updated, thread_id=thread, title=name, status="open", **attrs)
 
     def sync(self, now=None):
         with goalie.locked(self.ws):
@@ -101,6 +96,21 @@ class FeedTests(unittest.TestCase):
         self.assertTrue(heads[0].endswith("田中 · [[inbox/teams/general/p|元]]"))
         self.assertIn("見積りの締切を決めたいです。", posts)
         self.assertLess(posts.index("返信 1 です"), posts.index("返信 5 です"))
+
+    def test_thread_file_with_many_posts_is_one_event(self):
+        """1 ファイル複数投稿の集約マークダウン。非共有のファイルが共有の置き場にあれば読まない。"""
+        self.prepare()
+        posts = [dict(id="m1", posted_at=self.at(-60), author="田中", body="見積りの件です。"),
+                 dict(id="m2", posted_at=self.at(-50), author="佐藤", body="金曜までに出します。")]
+        fixtures.thread_file(self.inbox, "teams/営業/見積り.md", posts, scope="営業", thread_id="th-1", title="見積り")
+        fixtures.thread_file(self.inbox, "teams/営業/秘密.md", [dict(id="x1", posted_at=self.at(-40), author="鈴木",
+                                                                    body="漏れてはいけない本文")],
+                             scope="営業", visibility="private", thread_id="th-2")
+        self.sync()
+        [path] = self.events()
+        note = ob.Note(path)
+        self.assertEqual(note.fields["summary"], "田中：見積りの件です。 ／ 返信 1 件・最新 佐藤：金曜までに出します。")
+        self.assertNotIn("漏れてはいけない", "".join(p.read_text(encoding="utf-8") for p in self.events()))
 
     def test_full_text_is_safe_and_capped(self):
         self.prepare()
@@ -155,7 +165,7 @@ class FeedTests(unittest.TestCase):
         [path] = self.events()
         self.press(path, seen=True)
         self.sync(NOW + dt.timedelta(minutes=1))
-        reply.write_text(reply.read_text(encoding="utf-8").replace("返信\n", "返信（編集）\n"), encoding="utf-8")
+        fixtures.revise(reply, reply.read_text(encoding="utf-8").replace("返信\n", "返信（編集）\n"))
         self.post("old", "t", "過去分の補完", author="鈴木", posted=self.at(-25))   # 読んだ投稿より古い
         self.sync(NOW + dt.timedelta(minutes=2))
         note = ob.Note(path)
@@ -180,9 +190,8 @@ class FeedTests(unittest.TestCase):
         path = self.post("p", "t", "取り下げる内容", author="田中", posted=self.at(-30))
         self.post("r1", "t", "返信", posted=self.at(-20))
         self.sync()
-        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "removed"')
-                        .replace("operation: upsert", "operation: delete")
-                        .replace("取り下げる内容", ""), encoding="utf-8")
+        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'deleted: "true"')
+                        .replace("取り下げる内容", ""), encoding="utf-8")   # 削除は deleted: true でだけ伝わる
         self.sync(NOW + dt.timedelta(minutes=1))
         text = self.events()[0].read_text(encoding="utf-8")
         self.assertNotIn("取り下げる内容", text)
@@ -206,18 +215,18 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertEqual(len(self.events()), 2)
         done = self.inbox / "teams/general/d.md"
-        done.write_text(done.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        fixtures.revise(done, done.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'))
         self.sync(NOW + dt.timedelta(minutes=1))
         shutil.rmtree(self.base / "feed")
         self.post("q", "t2", "新しいスレッド", posted=self.at(2))
         self.sync(NOW + dt.timedelta(minutes=2))
-        self.assertEqual([ob.Note(p).fields["summary"] for p in self.events()], ["新しいスレッド"])   # feed/ が無くても書ける
+        self.assertEqual([ob.Note(p).fields["summary"] for p in self.events()], ["書き手：新しいスレッド"])   # feed/ が無くても書ける
         self.assertTrue((self.base / fe.STATS_NOTE).exists())
         self.sync(NOW + dt.timedelta(minutes=5))
         self.assertEqual(len(self.events()), 1)   # 消えてすぐは作り直さない（同期の入れ替えを待つ）
         self.sync(NOW + dt.timedelta(minutes=13))
         summaries = sorted(ob.Note(p).fields["summary"] for p in self.events())
-        self.assertEqual(summaries, ["新しいスレッド", "親"])   # 未完了だけ作り直し、完了した出来事は戻さない
+        self.assertEqual(summaries, ["書き手：新しいスレッド", "書き手：親"])   # 未完了だけ作り直し、完了した出来事は戻さない
         self.sync(NOW + dt.timedelta(minutes=30))
         self.assertEqual(len(self.events()), 2)   # 作り直しは一度だけ
 
@@ -225,7 +234,7 @@ class FeedTests(unittest.TestCase):
         self.prepare()
         path = self.post("a", "thread", "最初")
         self.sync()
-        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        fixtures.revise(path, path.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'))
         self.sync()
         later = NOW + dt.timedelta(days=31)
         self.sync(later)
@@ -237,7 +246,7 @@ class FeedTests(unittest.TestCase):
         self.prepare()
         path = self.post("a", "thread", "最初")
         self.sync()
-        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        fixtures.revise(path, path.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'))
         self.sync()
         self.assertEqual(self.note().fields["status"], fe.DONE)
         later = NOW + dt.timedelta(days=2)
@@ -325,7 +334,7 @@ class FeedTests(unittest.TestCase):
 
     def test_feed_pick_draft_and_approve(self):
         self.prepare()
-        source = self.item("m1", "田中です。金曜までに見積りをください。", needs_reply=True)
+        source = self.item("m1", "田中です。金曜までに見積りをください。", needs_reply=True, author="田中")
         self.item("m2", "全体連絡です。", status="done")
         ob.sync(self.ws, goalie, 0)   # 毎分の巡回の入口からも動く
         [path] = self.events()
@@ -333,7 +342,7 @@ class FeedTests(unittest.TestCase):
         self.assertEqual((note.fields["category"], note.fields["direction"], note.fields["status"]),
                          ("出来事", "返信案", "未完了"))
         self.assertIn("|元]]", note.body)   # 元のメモへのリンク
-        self.assertEqual(note.fields["summary"], "田中です。金曜までに見積りをください。")   # 一覧には冒頭だけ
+        self.assertEqual(note.fields["summary"], "田中：田中です。金曜までに見積りをください。")   # 一覧には冒頭だけ
         self.assertIn("\n田中です。金曜までに見積りをください。\n", note.body)   # ノートには全文
         self.assertIn("label: 提案を作る", note.body)
         self.assertEqual(self.jobs(), [])   # 押すまでモデルは動かない
@@ -381,7 +390,7 @@ class FeedTests(unittest.TestCase):
         self.press(path, propose=True)
         self.sync()
         [job] = self.jobs()
-        source.write_text(source.read_text(encoding="utf-8").replace("最初の本文", "直した本文"), encoding="utf-8")
+        fixtures.revise(source, source.read_text(encoding="utf-8").replace("最初の本文", "直した本文"))
         self.answer(job)
         self.sync()
         self.assertEqual(ob.Note(path).fields["propose_status"], "元が更新された")
@@ -469,10 +478,98 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(note.fields["direction"], "")
         self.assertIn("方向性を外した", note.body)
         self.assertTrue(notes["件名 due"].exists())   # ノートは消さない
-        plain.write_text(plain.read_text(encoding="utf-8").replace('"status": "open"', '"status": "done"')
-                         .replace('status: "open"', 'status: "done"'), encoding="utf-8")
+        fixtures.revise(plain, plain.read_text(encoding="utf-8").replace('"status": "open"', '"status": "done"')
+                         .replace('status: "open"', 'status: "done"'))
         self.sync(NOW + dt.timedelta(days=8))
         self.assertEqual(ob.Note(notes["件名 mine"]).fields["status"], "完了")
+
+    def test_switch_from_unscoped_ledger_does_not_resurface_backlog(self):
+        self.prepare()
+        ob.save(self.ws / fe.STATE, {"started_at": NOW.isoformat(), "items": {"teams:p": {"event": ""}}})
+        self.sync()
+        self.post("p", "t", "既読")
+        self.sync()
+        self.assertFalse(self.events())
+        self.post("next", "t", "続報")
+        self.sync()
+        self.assertEqual(self.note().fields["title"], "next")
+
+    def test_scope_isolates_threads_and_private_proposal_requires_opt_in(self):
+        self.prepare()
+        private = self.inbox.parent / "dm"
+        config = fixtures.configure(self.ws, [self.inbox], [private])
+        self.post("p", "t", "親")
+        fixtures.post_file(private, "reply.md", id="r", thread_id="t", body="非共有")
+        fixtures.post_file(self.inbox, "other.md", id="p", thread_id="t", scope="other", title="別件")
+        self.sync()
+        self.assertEqual(len(self.events()), 2)
+        [note] = [ob.Note(p) for p in self.events() if ob.Note(p).fields["visibility"] == "private"]
+        self.press(note.path, propose=True)
+        self.sync()
+        self.assertFalse(self.jobs())
+        data = ob.read(config)
+        data["intake"]["allow_private_copilot"] = True
+        ob.save(config, data)
+        self.press(note.path, propose=True)
+        self.sync()
+        [job] = self.jobs()
+        self.answer(job)
+        self.sync()
+        [idea] = (self.base / "ideas").glob("*.md")
+        self.assertEqual(ob.Note(idea).fields["visibility"], "private")
+
+    def test_legacy_event_reconnects_after_partial_scan(self):
+        self.prepare()
+        self.post("p", "t", "親")
+        self.sync()
+        state = fe.load(self.ws)
+        state.pop("scoped")
+        [event] = state["events"].values()
+        old = "teams:p"
+        state["items"][old] = state["items"].pop(event["identities"][0])
+        event["identities"] = event["read"] = event["visible"] = [old]
+        state["keys"] = {"legacy": next(iter(state["events"]))}
+        event["key"] = "legacy"
+        ob.save(self.ws / fe.STATE, state)
+        private = self.inbox.parent / "later"
+        fixtures.configure(self.ws, [self.inbox], [private])
+        self.sync()
+        self.assertFalse(fe.load(self.ws).get("scoped"))
+        fixtures.post_file(private, "old.md", id="backlog")
+        self.sync()
+        self.post("r", "t", "続報")
+        self.sync()
+        [event] = fe.load(self.ws)["events"].values()
+        self.assertEqual(event["read"], ["teams:general:p"])
+        self.assertEqual(event["identities"], ["teams:general:p", "teams:general:r"])
+        self.assertEqual(len(self.events()), 1)
+
+    def test_stale_input_preserves_note(self):
+        self.prepare()
+        self.item("a", "直前本文", observed_at="2026-12-21T00:00:00Z")
+        self.sync()
+        visible = next(iter(fe.load(self.ws)["events"].values()))["visible"]
+        self.item("a", "巻き戻し", observed_at="2026-12-20T00:00:00Z")
+        self.sync()
+        self.assertEqual(next(iter(fe.load(self.ws)["events"].values()))["visible"], visible)
+        self.assertEqual(self.note().fields["title"], "件名 a")
+        self.assertIn("直前本文", self.events()[0].read_text(encoding="utf-8"))
+
+    def test_invalid_missing_and_late_post_do_not_change_status(self):
+        self.prepare()
+        path = self.item("a", observed_at="2026-12-21T00:00:00Z")
+        self.sync()
+        path.write_text("bad", encoding="utf-8")
+        self.sync()
+        self.assertEqual(self.note().fields["status"], fe.OPEN)
+        path.unlink()
+        self.sync()
+        self.assertEqual(self.note().fields["status"], fe.OPEN)
+        self.item("a", deleted=True, observed_at="2026-12-22T00:00:00Z")
+        self.sync()
+        self.item("a", observed_at="2026-12-21T00:00:00Z")
+        self.sync()
+        self.assertEqual(self.note().fields["status"], fe.DONE)
 
     def test_first_run_does_not_flood_old_items(self):
         self.prepare(backfill_hours=24)
@@ -480,7 +577,7 @@ class FeedTests(unittest.TestCase):
         self.post("new", "t-new", "今朝の投稿", updated="2026-12-19T09:00:00+09:00")
         self.sync()
         self.assertEqual([ob.Note(p).fields["title"] for p in self.events()], ["new"])
-        old.write_text(old.read_text(encoding="utf-8").replace("昔の投稿", "昔の投稿に変化"), encoding="utf-8")
+        fixtures.revise(old, old.read_text(encoding="utf-8").replace("昔の投稿", "昔の投稿に変化"))
         self.sync()
         self.assertEqual(len(self.events()), 2)
 

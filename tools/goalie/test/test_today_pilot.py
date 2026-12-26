@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 GOALIE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(GOALIE))
 import goalie
-import intake
+import intake_fixtures as fixtures
 import runner
 import request_ops
 import stages
@@ -32,16 +32,16 @@ class TodayPilot(unittest.TestCase):
         self.vault.mkdir()
         self.conf = self.hub / stages.CONFIG
         self.config = {"today_pilot": {"enabled": True, "private_hub": True,
-                   "sources": ["teams"], "prepare_candidates": True, "write_vault": True, "copilot_dispatch": True}}
+                   "sources": ["teams"], "prepare_candidates": True, "write_vault": True, "copilot_dispatch": True},
+                       "intake": {"public": [str(self.inbox.resolve())], "private": []}}
         tp.write_json(self.conf, self.config)
-        tp.write_json(self.hub / intake.CONFIG, {"root": str(self.inbox)})
         tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault)})
         self.p = tp.Pilot(self.hub, NOW)
         self.note = self.vault / "agent" / tp.NOTE
 
     def post(self, body="CSVの空欄が欠ける。調べてください。", source="teams", *, ref="test", url=""):
-        return intake.write_item(self.inbox, source, source=source, external_id=ref,
-                                 title="CSV", body=body, fields={"status": "open", "url": url})
+        return fixtures.post_file(self.inbox, f"{source}/{ref}.md", id=ref, body=body, source=source,
+                                  title="CSV", status="open", url=url)
 
     def candidate(self, kind="investigate", prompt="ログを調べ、根拠付きで原因を報告。\n"):
         self.post()
@@ -68,6 +68,25 @@ class TodayPilot(unittest.TestCase):
         self.post(source="mail")
         self.assertEqual(self.p.prepare()["state"], "no_new_items")
         self.assertFalse(self.p.pending.exists())
+
+    def test_partial_roots_and_linked_input(self):
+        path = self.post()
+        self.config["intake"]["private"] = [str(self.hub / "absent")]
+        tp.write_json(self.conf, self.config)
+        self.assertTrue(self.p._intake_ready())
+        outside = self.inbox.with_name(self.inbox.name + "-other.md")
+        path.rename(outside)
+        path.symlink_to(outside)
+        self.assertEqual(self.p._items(excerpts=True), [])
+
+    def test_private_items_require_separate_consent(self):
+        self.config["intake"] = {"private": [str(self.inbox)]}
+        tp.write_json(self.conf, self.config)
+        self.post()
+        self.assertEqual(self.p.prepare()["state"], "no_new_items")
+        self.config["intake"]["allow_private_copilot"] = True
+        tp.write_json(self.conf, self.config)
+        self.assertEqual(self.candidate()["visibility"], "private")
 
     def test_cycle6_source_links_require_exact_approved_https_host(self):
         hosts = {"teams.example"}
@@ -542,6 +561,16 @@ class TodayPilot(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.p.sync()
         self.assertFalse(self.waiting())
+
+    def test_dispatch_link_rejected_for_read_and_write(self):
+        self.p.path.mkdir(parents=True)
+        target = self.vault / "dispatch.json"
+        self.p.dispatch.symlink_to(target)
+        with self.assertRaises(ValueError):
+            tp.read_json(self.p.dispatch)
+        with self.assertRaises(ValueError):
+            tp.write_json(self.p.dispatch, {})
+        self.assertFalse(target.exists())
 
     def test_regression_no_write_through_links(self):
         self.post()

@@ -46,6 +46,7 @@ JOB_RULES = """---
 
 
 def read_json(path: Path, default=None):
+    reject_link(path.absolute())
     if not path.exists():
         return default
     with path.open("rb") as stream:
@@ -62,6 +63,7 @@ def read_json(path: Path, default=None):
 
 
 def write_json(path, value):
+    reject_link(path.absolute())
     data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
     if len(data) > MAX_BYTES:
         raise ValueError(f"{path.name} exceeds Today size limit")
@@ -148,25 +150,18 @@ class Pilot:
         return cat
 
     def _items(self, excerpts=False):
-        root = intake.read_root(self.hub)
-        if root is None or not root.is_dir():
+        if intake.read_roots(self.hub) is None:
             return []
         allowed = self.cfg.get("sources")
         if not isinstance(allowed, list) or not all(isinstance(x, str) for x in allowed):
             raise ValueError("today_pilot.sources must be an explicit list")
         rows = []
-        for item in intake.scan(root):
+        for item in intake.model_items(self.hub):
             if item["source"] not in allowed or not item["external_id"]:
                 continue
-            path = Path(item["path"])
-            if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
-                continue
             if excerpts:
-                loaded = intake._read(path)
-                if not loaded or hashlib.sha256(loaded[1]).hexdigest() != item["content_hash"]:
-                    continue
-                _, body = intake.parse_frontmatter(loaded[0])
-                item["excerpt"] = body[:candidates.MAX_EXCERPT]
+                # 集約マークダウンは 1 ファイルに複数投稿があるので、ファイルを読み直さず投稿の本文を使う。
+                item["excerpt"] = item["body"][:candidates.MAX_EXCERPT]
             rows.append(item)
         return rows
 
@@ -299,7 +294,8 @@ class Pilot:
             same = [k for k, r in before.items() if r["kind"] == row["kind"]
                     and r["source_ids"] == row["source_ids"]]
             if not same:
-                before[row["candidate_id"]] = {**row, "version": prompt_version(row)}
+                before[row["candidate_id"]] = {**row, "version": prompt_version(row),
+                                               "visibility": intake.visibility(*(current[k] for k in row["source_ids"]))}
                 added += 1
         if len(before) > MAX_LIVE:
             raise ValueError("too many live candidates; stop instead of dropping unseen items")
@@ -366,6 +362,7 @@ class Pilot:
             row = self._catalog()["rows"].get(job.candidate_id)
             if (row and (row["version"], row["kind"], row["prompt"]) == (job.version, job.kind, job.prompt)
                     and self._source_status(row).eligible(job.kind)):
+                detail["visibility"] = intake.visibility(row)
                 detail["result"] = job.result
         return detail
 
@@ -509,11 +506,15 @@ class Pilot:
 
     def _intake_ready(self):
         try:
-            root = intake.read_root(self.hub)
-            if root is None:
-                return False
-            with os.scandir(root):
-                return True
+            roots = intake.all_roots(intake.read_roots(self.hub))
+            for root in roots:
+                try:
+                    if not root.is_symlink():
+                        with os.scandir(root):
+                            return True
+                except OSError:
+                    continue
+            return False
         except (OSError, ValueError):
             return False
 

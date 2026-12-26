@@ -1,6 +1,7 @@
 """初期設定ウィザードの動作を検証する。"""
 
 from contextlib import redirect_stdout
+import datetime as dt
 import io
 import json
 import re
@@ -24,6 +25,7 @@ sys.path.insert(0, str(WIZARD.parent))
 import setup_wizard  # noqa: E402
 import runner  # noqa: E402
 import wizard_options  # noqa: E402
+import intake_fixtures as fixtures  # noqa: E402
 
 
 class PersonaReaderUpgradeTest(unittest.TestCase):
@@ -332,7 +334,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(wizard.resolve_today()[0], "off")
 
     def test_today_pilot_is_on_for_a_new_setup_and_runs_as_configured(self):
-        output = self.invoke("--yes")
+        aggregated = self.root / "aggregated"
+        aggregated.mkdir()
+        output = self.invoke("--yes", "--intake-public", str(aggregated))
         path, today = self.today_config()
         self.assertEqual(today, {
             "max_unacted_offers": 5,
@@ -341,11 +345,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("「今日」を使います", output)
         self.assertIn("today_pilot.enabled を false", output)
         self.assertNotIn("既存フック ", output)
-        # 取り込みと同じ取得元の投稿が、書いた設定のまま候補の材料になる。
-        subprocess.run([sys.executable, "-B", str(WIZARD.with_name("intake.py")), "--dir", str(self.hub), "write",
-                        "--subfolder", "mail/inbox", "--source", "mail", "--external-id", "m1",
-                        "--title", "見積りの件", "--body-file", "-"],
-                       input="返事をください\n", check=True, capture_output=True, encoding="utf-8")
+        # 集約マークダウンの投稿が、書いた設定のまま候補の材料になる。
+        fixtures.post_file(aggregated, "mail/inbox/m1.md", id="m1", source="mail", scope="inbox", title="見積りの件",
+                           body="返事をください")
         command = [sys.executable, "-B", str(WIZARD.with_name("goalie.py"))]
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         prepared = subprocess.run([*command, "proposal", "prepare", "--kind", "today", "--dir", str(self.hub)],
@@ -405,9 +407,10 @@ class SetupWizardTests(unittest.TestCase):
         hook.parent.mkdir(parents=True)
         original_hook = '{"custom": true}\n'
         hook.write_text(original_hook, encoding="utf-8")
-        code, screen, _ = self.converse(["18", "2", "18", "0", ""], "--sync-dir", str(self.sync))
+        today = str(setup_wizard.item("today"))
+        code, screen, _ = self.converse([today, "2", today, "0", ""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("18. 「今日」: 使う", screen)
+        self.assertIn(f"{today}. 「今日」: 使う", screen)
         self.assertIn(f'既存フック: {hook.as_posix()}', screen)
         self.assertIn("新しい統合プラグインを有効にする前にこのファイルの Goalie フックの登録を外します", screen)
         self.assertIn("実行を再開する前", screen)
@@ -418,7 +421,7 @@ class SetupWizardTests(unittest.TestCase):
         # Enter だけの再実行では ON に戻らない。
         code, screen, _ = self.converse([""], "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("18. 「今日」: 使わない（前回）", screen)
+        self.assertIn(f"{today}. 「今日」: 使わない（前回）", screen)
         self.assertFalse(self.today_config()[1]["enabled"])
 
     def test_today_pilot_modules_are_installed_and_hand_edits_are_kept(self):
@@ -1156,45 +1159,38 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         self.assertEqual(self.targets.read_bytes(), before)
 
-    def test_intake_records_root_without_fixed_folders_or_watchers(self):
-        config_path = self.hub / ".goalie/intake.json"
-        store = self.root / "info-store/mail"
-        store.mkdir(parents=True)
-        self.invoke("--feed", "off")
-        intake_root = self.root / "info-intake"
-        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(intake_root)})
-        self.assertEqual([p.name for p in intake_root.iterdir()], [".gitignore"])
-        self.assertIn("/*", (intake_root / ".gitignore").read_text(encoding="utf-8"))
-        self.assertEqual([p.name for p in (self.root / "info-store").iterdir()], ["mail"])
-        self.assertNotIn("info-intake", self.dag.read_text(encoding="utf-8"))
-        raw = intake_root / "mail/example.md"
-        raw.parent.mkdir()
-        raw.write_text("Subject: test", encoding="utf-8")
-        self.invoke("--feed", "off")
-        self.assertEqual(raw.read_text(encoding="utf-8"), "Subject: test")
+    def test_intake_places_are_recorded_and_the_markdown_is_not_touched(self):
+        config_path = self.hub / setup_wizard.GOALIE_CONFIG
+        public, private = self.root / "aggregated", self.root / "aggregated-private"
+        public.mkdir()
+        private.mkdir()
+        (public / "teams.md").write_text("---\nschema_version: 1\n---\n", encoding="utf-8")
+        before = (public / "teams.md").read_bytes()
+        output = self.invoke("--feed", "off", "--intake-public", str(public), "--intake-private", str(private))
+        self.assertIn("本人専用の Vault", output)
+        intake = json.loads(config_path.read_text(encoding="utf-8"))["intake"]
+        self.assertEqual(intake, {"public": [public.as_posix()], "private": [private.as_posix()]})
+        self.assertEqual([p.name for p in public.iterdir()], ["teams.md"])   # 共有の置き場所には何も足さない
+        self.assertEqual((public / "teams.md").read_bytes(), before)
+        self.assertIn("/*", (private / ".gitignore").read_text(encoding="utf-8"))   # 非共有は全件を Git から外す
+        self.assertFalse((self.hub / ".goalie/intake.json").exists())
+        self.assertFalse((self.hub / ".goalie/config/intake.json").exists())
         config = yaml.safe_load((self.root / "change-watch/change-watch.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(config["sources"]), {"teams-requests"})
-
-        # --intake-dir はどこでもよく、前回の値より優先する。
-        custom = self.root / "elsewhere/取り込み"
-        self.invoke("--intake-dir", str(custom))
-        self.assertTrue(custom.is_dir())
-        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(custom)})
+        # 再実行は goalie.json の今の値を使う。
         self.invoke("--feed", "off")
-        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8")), {"root": str(custom)})
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["intake"], intake)
+        # 重なった置き場所は記録しない（要確認）。
+        output = self.invoke("--feed", "off", "--intake-private", str(public / "dm"), check=False)
+        self.assertIn("重なっています", output)
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["intake"], intake)
 
-    def test_intake_defaults_to_vault_inbox(self):
-        vault = self.root / "Vault"
-        vault.mkdir()
-        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--obsidian-vault", vault)
-        wizard.resolve_settings()
-        self.assertEqual(wizard.intake_root, vault / "inbox")
-        self.assertEqual(wizard.intake_candidates, [vault / "inbox", self.root / "info-intake"])
-        (self.hub / ".goalie").mkdir(parents=True)
-        (self.hub / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(vault)}), encoding="utf-8")
+    def test_intake_has_no_place_by_default(self):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.resolve_settings()
-        self.assertEqual(wizard.intake_root, vault / "inbox")
+        self.assertEqual(wizard.intake_places, {"intake_public": [], "intake_private": []})
+        self.invoke("--feed", "off")
+        self.assertNotIn("intake", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")))
 
     def make_workspace_hub(self):
         subprocess.run(
@@ -1204,19 +1200,21 @@ class SetupWizardTests(unittest.TestCase):
         )
         return self.hub / "policy.json"
 
-    def test_goalie_config_renders_names_and_channels(self):
-        hub, wiki = self.root / "ハブ", self.root / "Vault/llm-wiki"
+    def test_goalie_config_renders_places_and_names(self):
+        hub = self.root / "ハブ"
         hub.mkdir()
         (hub / "state.json").write_text("{}", encoding="utf-8")
+        public, private = self.root / "aggregated", self.root / "aggregated-private"
         config = json.loads(setup_wizard.render_goalie_config(
-            hub, self.sync, self.root / "artifacts", teams_raw=self.root / "raw", names=["山田 太郎", "@yamada"],
-            wiki=wiki, channels=["teams/general", "teams/開発"]))
+            hub, self.sync, self.root / "artifacts", intake_public=[public], intake_private=[private],
+            names=["山田 太郎", "@yamada"]))
         self.assertEqual(config["intake"], {
-            "teams": [(self.root / "raw").as_posix()], "me": ["山田 太郎", "@yamada"], "wiki": wiki.as_posix(),
-            "allow": ["teams/general", "teams/開発"], "source": ["teams", "mail"],
-            "archive_shared": []})
+            "public": [public.as_posix()], "private": [private.as_posix()], "me": ["山田 太郎", "@yamada"]})
+        self.assertEqual(set(config["schedule"]), {"intake", "harvest", "feed_triage"})   # 旧の片付けの段は無い
         self.assertEqual(config["schedule"]["intake"], {"every_min": 5})
         self.assertEqual(config["run"]["ledger"], (hub / ".copilot-jobs/submitted.json").as_posix())
+        for old in ("intake_cleanup", "raw_cleanup"):
+            self.assertNotIn(old, config)
         # 目標形式でないハブでは、呼び名があっても印付けはしない。
         (hub / "state.json").unlink()
         config = json.loads(setup_wizard.render_goalie_config(hub, self.sync, self.root, names=["山田"]))
@@ -1227,46 +1225,28 @@ class SetupWizardTests(unittest.TestCase):
             with self.subTest(name=invalid), self.assertRaises(ValueError):
                 setup_wizard.split_names(invalid)
 
-    def test_archive_routing_wizard_preserves_custom_sources_and_rules(self):
-        self.invoke("--archive-shared", "teams:teams/開発/*", "--archive-shared", "slack:slack/project",
-                    "--archive-sources", "teams", "--archive-sources", "slack", "--intake-allow", "slack/project")
-        config = self.hub / setup_wizard.GOALIE_CONFIG
-        settings = json.loads(config.read_text(encoding="utf-8"))["intake"]
-        self.assertEqual(settings["archive_shared"], ["teams:teams/開発/*", "slack:slack/project"])
-        self.assertEqual(settings["source"], ["teams", "slack"])
-        wiki = Path(settings["wiki"])
-        self.assertIn("/private/", (wiki / ".gitignore").read_text(encoding="utf-8"))
-        self.assertIn("/*", (wiki / "private/.gitignore").read_text(encoding="utf-8"))
-        self.invoke("--yes")
-        self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["intake"]["archive_shared"],
-                         settings["archive_shared"])
-        self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["intake"]["source"], settings["source"])
-
-    def test_intake_dags_are_opt_in(self):
+    def test_intake_marking_is_opt_in(self):
         policy = self.make_workspace_hub()
         before = policy.read_bytes()
         output = self.invoke("--feed", "off")
-        self.assertIn("確認画面の 8 で本人の呼び名を指定すると動きます", output)
-        self.assertIn("確認画面の 11 で Teams の生データの inbox か、12 でメールのフォルダ", output)
-        self.assertIn("すべてのチャンネル の原文", output)
+        self.assertIn(f"確認画面の {setup_wizard.item('intake_me')} で本人の呼び名を指定すると動きます", output)
+        self.assertIn(f"確認画面の {setup_wizard.item('intake_public')}・{setup_wizard.item('intake_private')} で指定する",
+                      output)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
-        intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")).get("intake", {})
-        self.assertNotIn("me", intake)
-        self.assertNotIn("teams", intake)
+        self.assertNotIn("intake", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")))
         self.assertEqual(policy.read_bytes(), before)
 
-    def test_intake_mark_archive_and_collector_are_configured(self):
+    def test_intake_mark_and_collector_are_configured(self):
         policy = self.make_workspace_hub()
         original = json.loads(policy.read_text(encoding="utf-8"))
         vault = self.root / "Vault"
         vault.mkdir()
-        raw = self.root / "Teams-raw"   # Teams の生データ（goalie の inbox の外）
-        raw.mkdir()
-        mail = self.root / "Mail-raw"   # Outlook のメールをテキストで置いたフォルダ（goalie の inbox の外）
-        mail.mkdir()
+        public = self.root / "aggregated"   # 外の仕組みが集約マークダウンを書く（goalie は読むだけ）
+        private = self.root / "aggregated-private"
+        public.mkdir()
+        private.mkdir()
         options = ("--obsidian-vault", str(vault), "--intake-me", "山田 太郎", "--intake-me", "@yamada",
-                   "--intake-allow", "teams/general", "--intake-allow", "mail/inbox",
-                   "--teams-raw", str(raw), "--mail-raw", str(mail))
+                   "--intake-public", str(public), "--intake-private", str(private))
         before = self.snapshot()
         for mode in ("--check",):
             output = self.invoke(mode, *options)
@@ -1277,12 +1257,12 @@ class SetupWizardTests(unittest.TestCase):
         goalie = self.root / "tools/goalie"
         config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["intake"], {
-            "teams": [raw.as_posix()], "mail": [mail.as_posix()], "me": ["山田 太郎", "@yamada"],
-            "wiki": (vault / "llm-wiki").as_posix(), "allow": ["teams/general", "mail/inbox"],
-            "source": ["teams", "mail"], "archive_shared": []})
-        for name in ("stages.py", "intake_mark.py", "intake_archive.py", "intake_adapters.py", "intake_import.py",
-                     "teams_adapter.py", "mail_adapter.py"):
+            "public": [public.as_posix()], "private": [private.as_posix()], "me": ["山田 太郎", "@yamada"]})
+        for name in ("stages.py", "intake.py", "intake_mark.py"):
             self.assertTrue((goalie / name).is_file(), name)
+        for name in ("intake_archive.py", "intake_adapters.py", "intake_import.py", "intake_cleanup.py",
+                     "raw_cleanup.py", "teams_adapter.py", "mail_adapter.py", "meeting_adapter.py"):
+            self.assertFalse((goalie / name).exists(), name)   # 取得・集約は外の仕組み。旧のアダプタは配らない
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         data = json.loads(policy.read_text(encoding="utf-8"))
         self.assertTrue(data["discovery"]["enabled"])
@@ -1292,23 +1272,12 @@ class SetupWizardTests(unittest.TestCase):
         original.get("discovery", {}).pop("enabled", None)
         self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})}})
 
-        # 生成した agent-batch の goalie batch で、取り込み・原文の保管・印付けがそのまま動く（情報インテークのルートは Vault の inbox）。
-        post = vault / "inbox/teams/general/1.md"
-        post.parent.mkdir(parents=True, exist_ok=True)
-        post.write_text("---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-12-01T00:00:00Z\nsource: teams\nexternal_id: m1\nposted_at: 2026-12-01T09:00:00Z\n---\n本文\n",
-                        encoding="utf-8")
-        # メールの原文も、チャンネルを挙げれば写す。
-        letter = vault / "inbox/手置き/1.md"
-        letter.parent.mkdir(parents=True, exist_ok=True)
-        letter.write_text("---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-12-01T00:00:00Z\nsource: mail\nexternal_id: e1\nchannel: mail/inbox\n"
-                          "posted_at: 2026-12-01T10:00:00Z\n---\nメール本文\n", encoding="utf-8")
-        (mail / "a.txt").write_text("差出人：\ttest <test@example.com>\n送信日時：\t2026年12月18日金曜日　10:54\n"
-                                   "宛先：\ttest.user\n件名：\tテスト\n\n本文です。\n", encoding="utf-8")
-        export = raw / "2026-12-01.md"
-        export.write_text('---\ntype: "teams-channel"\nteam: "開発"\nchannel: "general"\nchannel_id: "C1"\n'
-                          'message_id: "x1"\ndate: "2026-12-01"\n---\n山田 09:00\nmessage_id: x1\n親\n',
-                          encoding="utf-8")
-        original_export = export.read_bytes()
+        # 生成した agent-batch の goalie batch で、集約マークダウンを読む印付けがそのまま動く。
+        thread = fixtures.thread_file(public, "teams/開発/general.md", [
+            dict(id="x1", posted_at="2026-12-01T09:00:00Z", author="田中", body="山田さん、確認をお願いします"),
+            dict(id="x2", posted_at="2026-12-01T09:05:00Z", author="佐藤", body="補足です")], scope="開発")
+        dm = fixtures.post_file(private, "teams/dm.md", id="d1", visibility="private", body="山田さん、今日話せますか")
+        originals = {path: path.read_bytes() for path in (thread, dm)}
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         batch = yaml.safe_load(self.dag.with_name("agent-batch.yaml").read_text(encoding="utf-8"))
         step = batch["steps"][0]["with"]
@@ -1317,22 +1286,16 @@ class SetupWizardTests(unittest.TestCase):
         result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8", env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         output = result.stdout + result.stderr
-        self.assertIn("batch: intake 開始", output)   # まだ一度も動いていなければ、取り込みが先
-        self.assertIn("teams 結果: 新規 1", output)
-        self.assertIn("mail 結果: 新規 1", output)
-        self.assertIn("新規 2", output)
-        self.assertEqual(export.read_bytes(), original_export)
-        self.assertEqual(len(list((vault / "inbox/teams/開発/general").glob("*.md"))), 1)
-        self.assertEqual(len(list((vault / "inbox/mail").rglob("*.md"))), 1)
-        self.assertFalse(list((vault / "llm-wiki/sources").rglob("*.md")))   # 既定は共有しない
-        self.assertEqual(len(list((vault / "llm-wiki/private/sources/teams").rglob("*.md"))), 1)
-        self.assertGreaterEqual(len(list((vault / "llm-wiki/private/sources/mail").rglob("*.md"))), 1)
+        self.assertIn("batch: intake 開始", output)   # まだ一度も動いていなければ、印付けが先
+        self.assertIn("3 件を判定に出しました", output)   # 共有の 2 投稿と非共有の 1 投稿
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)   # 集約マークダウンは書き換えない
+        self.assertFalse((vault / "inbox").exists())
+        self.assertFalse((vault / "llm-wiki/sources").exists())   # 原文を Wiki に写さない
 
-        # 再実行は前回の呼び名とチャンネルを使い、何も変えない。
+        # 再実行は前回の呼び名と置き場所を使い、何も変えない。
         state = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
-        self.assertEqual((state["intake_me"], state["intake_allow"], state["intake_wiki"]),
-                         (["山田 太郎", "@yamada"], ["teams/general", "mail/inbox"], str(vault / "llm-wiki")))
-        self.assertEqual((state["teams_raw"], state["mail_raw"]), (str(raw), str(mail)))
+        self.assertEqual((state["intake_me"], state["intake_public"], state["intake_private"]),
+                         (["山田 太郎", "@yamada"], [str(public)], [str(private)]))
         output = self.invoke("--check", "--obsidian-vault", str(vault))
         self.assertIn("Dagu 設定（済）", output)
         self.assertIn("情報インテーク（済）", output)
@@ -1341,28 +1304,19 @@ class SetupWizardTests(unittest.TestCase):
             capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"一致 goalie の設定 ({self.hub / setup_wizard.GOALIE_CONFIG})", drift)
 
-    def test_intake_archive_without_channels_copies_everything_privately(self):
-        vault = self.root / "Vault"
-        vault.mkdir()
-        config = self.hub / setup_wizard.GOALIE_CONFIG
-        output = self.invoke("--yes", "--obsidian-vault", str(vault))
-        self.assertIn("すべてのチャンネル の原文", output)
-        intake = json.loads(config.read_text(encoding="utf-8"))["intake"]
-        self.assertEqual(intake["allow"], ["*"])   # 選ばなければすべて
-        self.assertEqual(intake["archive_shared"], [])
-        self.assertNotIn("me", intake)
-        self.assertNotIn("raw_cleanup", json.loads(config.read_text(encoding="utf-8")))   # 生データが無ければ使わない
-
-    def test_raw_cleanup_defaults_to_dry_run_and_can_move(self):
-        raw = self.root / "Teams-raw"
-        raw.mkdir()
-        self.invoke("--yes", "--teams-raw", str(raw))
-        config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
-        self.assertEqual(config["raw_cleanup"], {"mode": "dry-run", "days": 30})   # 既定は候補だけ記録
-        self.assertEqual(config["schedule"]["raw_cleanup"], {"at": "03:30", "grace_hours": 12})
-        self.invoke("--yes", "--teams-raw", str(raw), "--raw-cleanup", "move")
-        config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
-        self.assertEqual(config["raw_cleanup"]["mode"], "move")
+    def test_old_intake_settings_are_not_carried_over(self):
+        # 旧の取り込み（アダプタ・原文の保管・片付け）の設定は引き継がない。置き場所は選び直す。
+        self.invoke("--yes")
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["intake"] = {"teams": ["C:/raw"], "wiki": "C:/Vault/llm-wiki", "archive_shared": []}
+        config["raw_cleanup"] = {"mode": "move", "days": 30}
+        path.write_text(json.dumps(config), encoding="utf-8")
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
+        wizard.resolve_settings()
+        self.assertEqual(wizard.intake_places, {"intake_public": [], "intake_private": []})
+        self.assertFalse(hasattr(setup_wizard, "RAW_CLEANUP_MODES"))
+        self.assertNotIn("import", dict(setup_wizard.MODES))
 
 
     def test_intake_mark_needs_a_workspace_and_hub_policy(self):
@@ -1381,25 +1335,30 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("情報インテーク（未設定）", output)
         self.assertFalse(policy.exists())
 
-    def test_confirm_screen_asks_names_and_channels(self):
+    def test_confirm_screen_asks_places_and_names(self):
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
-        answers = ["8", "${X}", "8", "山田 太郎, @yamada", "9", "teams/general", ""]
+        public = self.root / "aggregated"
+        me, shared, private = (str(setup_wizard.item(key)) for key in ("intake_me", "intake_public", "intake_private"))
+        answers = [me, "${X}", me, "山田 太郎, @yamada", shared, "相対/パス", shared, f'"{public}"', ""]
         code, screen, _ = self.converse(answers, "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("8. 印付けの呼び名: 未設定（印付けをしない）", screen)
-        self.assertIn("9. 原文を写すチャンネル: すべて", screen)
+        self.assertIn(f"{me}. 印付けの呼び名: 未設定（印付けをしない）", screen)
+        self.assertIn(f"{shared}. 集約マークダウン（共有）: 未指定", screen)
+        self.assertIn(f"{private}. 集約マークダウン（非共有）: 未指定", screen)
         self.assertIn("$ と制御文字は使えません", screen)
-        self.assertIn("8. 印付けの呼び名: 山田 太郎, @yamada（変更）", screen)
-        self.assertIn("9. 原文を写すチャンネル: teams/general（変更）", screen)
+        self.assertIn("置き場所は絶対パスで入力してください", screen)
+        self.assertIn(f"{me}. 印付けの呼び名: 山田 太郎, @yamada（変更）", screen)
+        self.assertIn(f"{shared}. 集約マークダウン（共有）: {public.as_posix()}（変更）", screen)
         intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"]
-        self.assertEqual(intake["me"], ["山田 太郎", "@yamada"])
-        _, screen, _ = self.converse(["8", "0", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
-        self.assertIn("8. 印付けの呼び名: 山田 太郎, @yamada（前回）", screen)
-        self.assertIn("8. 印付けの呼び名: 未設定（印付けをしない）", screen)
+        self.assertEqual(intake, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"]})
+        _, screen, _ = self.converse([me, "0", shared, "0", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertIn(f"{me}. 印付けの呼び名: 山田 太郎, @yamada（前回）", screen)
+        self.assertIn(f"{me}. 印付けの呼び名: 未設定（印付けをしない）", screen)
+        self.assertIn(f"{shared}. 集約マークダウン（共有）: 未指定（変更）", screen)
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
-        self.assertEqual(settings["intake_me"], [])
+        self.assertEqual((settings["intake_me"], settings["intake_public"]), ([], []))
 
     def feed_files(self):
         obsidian = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
@@ -1410,7 +1369,9 @@ class SetupWizardTests(unittest.TestCase):
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
-        options = ("--obsidian-vault", str(vault), "--feed", "on")
+        aggregated = self.root / "aggregated"
+        aggregated.mkdir()
+        options = ("--obsidian-vault", str(vault), "--feed", "on", "--intake-public", str(aggregated))
         before = self.snapshot()
         for mode in ("--check",):
             output = self.invoke(mode, *options)
@@ -1426,10 +1387,8 @@ class SetupWizardTests(unittest.TestCase):
 
         # ウィザードの設定のまま、情報インテークの新着が出来事ノートになる。
         goalie = WIZARD.with_name("goalie.py")
-        subprocess.run([sys.executable, "-B", str(WIZARD.with_name("intake.py")), "--dir", str(self.hub), "write",
-                        "--subfolder", "teams/general", "--source", "teams", "--external-id", "m1",
-                        "--title", "見積りの件", "--needs-reply", "--body-file", "-"],
-                       input="返事をください\n", check=True, capture_output=True, encoding="utf-8")
+        fixtures.post_file(aggregated, "teams/general/m1.md", id="m1", title="見積りの件", needs_reply=True,
+                           posted_at=dt.datetime.now(dt.timezone.utc).isoformat(), body="返事をください")
         subprocess.run([sys.executable, "-B", str(goalie), "vault", "sync", "--dir", str(self.hub), "--settle-sec", "0"],
                        check=True, capture_output=True, encoding="utf-8")
         notes = list((vault / "agent/feed").rglob("*出来事*.md"))
@@ -1840,10 +1799,11 @@ class SetupWizardTests(unittest.TestCase):
     def test_screen_rows_replace_the_former_options(self):
         self.sync.mkdir()
         roots = [self.root / "projects", self.root / "extra"]
-        mail = self.root / "Mail-raw"
-        meetings = self.root / "Meeting-raw"
-        answers = ["12", str(mail), "13", str(self.root / "成果物"), "14", " ; ".join(map(str, roots)),
-                   "15", "50", "16", "../外", "16", "notes/wiki", "17", "22", str(meetings), ""]
+        private = self.root / "aggregated-private"
+        number = {key: str(setup_wizard.item(key)) for key in setup_wizard.ITEMS}
+        answers = [number["intake_private"], str(private), number["artifacts"], str(self.root / "成果物"),
+                   number["roots"], " ; ".join(map(str, roots)), number["stay"], "50", number["wiki_dir"], "../外",
+                   number["wiki_dir"], "notes/wiki", number["test_request"], ""]
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
                 patch("builtins.input", side_effect=answers) as prompt:
@@ -1856,13 +1816,14 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(wizard.change_watch, self.root / "tools/change-watch" / launcher)
         self.assertEqual(wizard.goalie_path, self.root / "tools/goalie/goalie.py")
         self.assertEqual((wizard.stay, wizard.wiki_dir, wizard.test_request), (50, "notes/wiki", True))
-        self.assertEqual(wizard.mail_raw, mail)
-        self.assertEqual(wizard.meetings_raw, meetings)
+        self.assertEqual(wizard.intake_places["intake_private"], [private])
         output = screen.getvalue()
-        self.assertIn("15. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）", output)
-        self.assertIn("15. Copilot の待機: 50 分まで待つ（1 時間間隔で起動する場合）（変更）", output)
-        self.assertIn("17. 疎通確認のダミー依頼: 置く", output)
-        self.assertIn("22. Teams 会議 JSON:", output)
+        stay, test_request = number["stay"], number["test_request"]
+        self.assertIn(f"{stay}. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）", output)
+        self.assertIn(f"{stay}. Copilot の待機: 50 分まで待つ（1 時間間隔で起動する場合）（変更）", output)
+        self.assertIn(f"{test_request}. 疎通確認のダミー依頼: 置く", output)
+        for removed in ("Teams 会議 JSON", "原文を写すチャンネル", "生データの退避", "Teams の生データ"):
+            self.assertNotIn(removed, output)
         self.assertNotIn("ハブの種類", output)
         self.assertIn("vault 内の相対フォルダ", output)
         self.assertIn("Enter: この内容で設定", prompts)
@@ -1871,7 +1832,7 @@ class SetupWizardTests(unittest.TestCase):
     def test_read_only_modes_use_the_same_screen(self):
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
-                patch("builtins.input", side_effect=["17", ""]) as prompt:
+                patch("builtins.input", side_effect=[str(setup_wizard.item("test_request")), ""]) as prompt:
             wizard = self.make_wizard("--check", "--root-dir", self.root, "--hub", self.hub)
             self.assertTrue(wizard.confirm_settings())
         self.assertIn("Enter: この内容で確認", prompt.call_args.args[0])

@@ -1,6 +1,5 @@
-"""出来事の要約・振り分け（feed_triage）と、情報インテークの片付け（intake_cleanup）を確かめる。Copilot は受け箱の結果で模擬する。"""
+"""出来事の要約・振り分け（feed_triage）を確かめる。Copilot は受け箱の結果で模擬する。"""
 import datetime as dt
-import hashlib
 import json
 from pathlib import Path
 import unittest
@@ -10,7 +9,7 @@ import test_feed_events as base
 import feed_events as fe
 import feed_triage as ft
 import intake
-import intake_cleanup as ic
+import intake_fixtures as fixtures
 import obsidian_frontend as ob
 import runner
 
@@ -44,6 +43,22 @@ class TriageTests(Base):
     def summary(self, path):
         return ob.Note(path).fields
 
+    def test_private_summary_needs_consent_and_stays_private(self):
+        self.prepare()
+        config = fixtures.configure(self.ws, private=[self.inbox])
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        self.triage(NOW)
+        self.assertIsNone(ft.load_ledger(self.ws)["pending"])
+        data = ob.read(config)
+        data["intake"]["allow_private_copilot"] = True
+        ob.save(config, data)
+        self.triage(NOW)
+        [event] = ft.load_ledger(self.ws)["pending"]["events"]
+        self.answer([dict(id=event["id"], summary="議題", level=2, reason="共有", next="")])
+        self.triage(NOW)
+        self.assertEqual(ft.judged(self.ws)[event["event"]]["visibility"], "private")
+
     def test_summary_and_level_reach_the_note(self):
         self.prepare()
         self.post("p", "t", "来週の定例の議題を決めたいです。", author="田中", posted=self.at(-30))
@@ -76,9 +91,8 @@ class TriageTests(Base):
         self.assertIn("議題は決まりました", fields["summary"])
 
     def me(self, **triage):
-        config = self.ws / ".goalie/config/goalie.json"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        data = {"intake": {"me": ["山田"]}}
+        config = fixtures.configure(self.ws, public=[self.inbox], me=["山田"])
+        data = json.loads(config.read_text(encoding="utf-8"))
         if triage:
             data["feed_triage"] = triage
         config.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -141,6 +155,9 @@ class TriageTests(Base):
         self.sync()
         self.triage(NOW)
         ledger = ft.load_ledger(self.ws)
+        ledger["pending"]["events"][0].pop("visibility")
+        ft.save_ledger(self.ws, ledger)
+        self.assertEqual(ft.load_ledger(self.ws)["pending"]["events"][0]["visibility"], "private")
         ledger["pending"]["events"][0].pop("input_digest")
         ft.save_ledger(self.ws, ledger)
         with self.assertRaises(ValueError):
@@ -209,9 +226,7 @@ class TriageTests(Base):
 
     def test_fixed_event_raises_only_new_signals(self):
         self.prepare()
-        config = self.ws / ".goalie/config/goalie.json"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(json.dumps({"intake": {"me": ["山田"]}}), encoding="utf-8")
+        fixtures.configure(self.ws, public=[self.inbox], me=["山田"])
         parent = self.post("p", "t", "リリースの準備です", author="田中", posted=self.at(-30))
         self.with_due(parent, "2027-01-28")
         self.sync()
@@ -220,7 +235,7 @@ class TriageTests(Base):
         self.sync(NOW + dt.timedelta(minutes=1))
         self.assertEqual((self.summary(path)["triage"], self.summary(path)["triage_by"]), ("L2 あとで", "本人"))
         text = parent.read_text(encoding="utf-8").replace('due_at: "2027-01-28"', 'due_at: "2027-01-30"')
-        parent.write_text(text, encoding="utf-8")   # 延期は知らせない
+        fixtures.revise(parent, text)   # 延期は知らせない
         self.sync(NOW + dt.timedelta(minutes=2))
         self.assertEqual(self.summary(path)["triage"], "L2 あとで")
         self.post("r", "t", "山田さん、確認お願いします", author="佐藤", posted=self.at(3))   # 期限が既にあっても新しい自分宛ては拾う
@@ -231,7 +246,7 @@ class TriageTests(Base):
         self.sync(NOW + dt.timedelta(minutes=5))
         self.assertEqual(self.summary(path)["triage"], "L2 あとで")
         text = parent.read_text(encoding="utf-8").replace('due_at: "2027-01-30"', 'due_at: "2027-01-28"')
-        parent.write_text(text, encoding="utf-8")   # 延期の後に戻った（基準の 30 日より前）
+        fixtures.revise(parent, text)   # 延期の後に戻った（基準の 30 日より前）
         self.sync(NOW + dt.timedelta(minutes=6))
         fields = self.summary(path)
         self.assertEqual((fields["triage"], fields["triage_reason"]), ("L4 要判断", "期限の前倒し: 2027-01-30 → 2027-01-28"))
@@ -266,7 +281,7 @@ class TriageTests(Base):
 
         def change_due(before, after):
             txt = parent.read_text(encoding="utf-8")
-            parent.write_text(txt.replace(f'due_at: "{before}"', f'due_at: "{after}"'), encoding="utf-8")
+            fixtures.revise(parent, txt.replace(f'due_at: "{before}"', f'due_at: "{after}"'))
 
         date_only = "2027-01-28"
         change_due(original, date_only)
@@ -384,7 +399,7 @@ class TriageTests(Base):
         self.sync()
         state = fe.load(self.ws)
         [event] = state["events"].values()
-        scanned = {item["identity"]: item for item in intake.scan(self.inbox)}
+        scanned = {item["identity"]: item for item in intake.scan(self.ws)}
         text = ft.conversation(fe, [scanned[ident] for ident in event["identities"]])
         self.assertLessEqual(len(text), ft.MAX_BODY + 100)
         self.assertIn("親の話題です", text)   # 親投稿は必ず渡す
@@ -392,203 +407,19 @@ class TriageTests(Base):
         self.assertIn("件は省略", text)
 
 
-class CleanupTests(Base):
-    def item_file(self, external_id):
-        return next(self.inbox.rglob(f"{external_id}-*.md"))
-
-    def test_done_items_move_after_days_and_are_not_rewritten(self):
-        self.prepare()
-        old = NOW - dt.timedelta(days=40)
-        path = intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1", title="t",
-                                 body="終わった話\n", fields={"thread_id": "t1"})
-        keep = intake.write_item(self.inbox, "teams/general", source="teams", external_id="m2", title="t",
-                                 body="まだ続く話\n", fields={"thread_id": "t2"})
-        self.sync(old)
-        for target in (path, keep):
-            text = target.read_text(encoding="utf-8")
-            target.write_text(text.replace(text.split("updated_at: ", 1)[1].split("\n", 1)[0],
-                                           json.dumps(old.isoformat())), encoding="utf-8")
-        path.write_text(path.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
-        self.sync(old + dt.timedelta(minutes=1))   # 出来事が完了になる
-        state = fe.load(self.ws)
-        for event in state["events"].values():
-            if event["status"] == fe.DONE:
-                event["ended_at"] = old.isoformat()
-        ob.save(self.ws / fe.STATE, state)
-        dry = ic.run(self.ws, 30, dry_run=True, now=NOW)
-        self.assertEqual([row["relative"] for row in dry["rows"]], [path.relative_to(self.inbox).as_posix()])
-        self.assertTrue(path.exists())   # 試しでは動かさない
-        result = ic.run(self.ws, 30, now=NOW)
-        self.assertEqual(result["moved"], 1)
-        self.assertFalse(path.exists())
-        self.assertTrue(keep.exists())   # 未完了の出来事は残す
-        moved = self.ws / ic.OLD / NOW.strftime("%Y-%m") / path.relative_to(self.inbox)
-        self.assertTrue(moved.exists())
-        # 同じ版はアダプタが書き直さない。本文が変われば新しい写しとして書く
-        intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1", title="t",
-                          body="終わった話\n", fields={"thread_id": "t1"})
-        self.assertFalse(path.exists())
-        intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1", title="t",
-                          body="終わった話\n", fields={"thread_id": "t1", "assignee": "nitto"})
-        self.assertTrue(path.exists())   # 本文が同じでも担当が付けば取り込み直す
-        path.unlink()
-        intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1", title="t",
-                          body="終わった話（編集）\n", fields={"thread_id": "t1"})
-        self.assertTrue(path.exists())
-        path.unlink()
-        self.assertEqual(ic.restore(self.ws), 1)   # 戻せる
-        self.assertTrue(path.exists())
-        self.assertEqual(intake.moved(self.inbox), {})
-
-    def test_version_ignores_marks_status_and_observed_at(self):
-        base = {"title": "t", "thread_id": "t1", "status": "open", "observed_at": "a"}
-        marked = dict(base, status="done", observed_at="b", assignee="nitto", marked_keys="assignee")
-        self.assertEqual(intake.version_hash(base, "本文\n"), intake.version_hash(marked, "本文\r\n"))
+class SourceGoneTests(Base):
+    def test_version_ignores_newlines_but_not_attributes(self):
+        base = {"title": "t", "thread_id": "t1"}
+        self.assertEqual(intake.version_hash(base, "本文\n"), intake.version_hash(base, "本文\r\n"))
         self.assertNotEqual(intake.version_hash(base, "本文\n"), intake.version_hash(dict(base, due_at="2027-01-05"), "本文\n"))
 
-    def move(self, path, now):
-        meta, body = intake.parse_frontmatter(intake._read(path)[0])
-        row = {"content_hash": hashlib.sha256(path.read_bytes()).hexdigest(), "identity": f"teams:{meta['external_id']}", "path": path,
-               "relative": path.relative_to(self.inbox).as_posix(), "version": intake.version_hash(meta, body), "why": "試験"}
-        with mock.patch.object(ic, "candidates", return_value=[row]):
-            self.assertEqual(ic.run(self.ws, 30, now=now)["moved"], 1)
-
-    def test_cleanup_skips_changed_candidate(self):
-        self.prepare()
-        path = self.post("p", "t", "元", updated=self.at(-60000))
-        path.write_text(path.read_text(encoding="utf-8").replace('"open"', '"done"'), encoding="utf-8")
-        rows = ic.candidates(self.ws, self.inbox, 30, NOW)
-        self.assertEqual(len(rows), 1)
-        self.post("p", "t", "再開")
-        with mock.patch.object(ic, "candidates", return_value=rows):
-            self.assertEqual(ic.run(self.ws, now=NOW)["moved"], 0)
-        self.assertTrue(path.exists())
-
-    def test_restore_only_latest_when_paths_differ(self):
-        self.prepare()
-        path = self.post("p", "t", "旧版")
-        self.move(path, NOW)
-        newer = self.inbox / "new.md"
-        self.post("p", "t", "新版").rename(newer)
-        self.move(newer, NOW + dt.timedelta(days=1))
-        record = ic._load_moved(self.inbox)
-        rows = sorted(record["items"].items(), key=lambda pair: pair[1]["at"], reverse=True)
-        with mock.patch.object(ic, "_load_moved", return_value={"items": dict(rows)}):
-            ic.restore(self.ws)
-        self.assertTrue(newer.exists())
-        self.assertFalse(path.exists())
-
-    def test_invalid_pending_does_not_move_items(self):
-        self.prepare()
-        ob.save(self.ws / ft.LEDGER, {"pending": [1]})
-        with self.assertRaises(ValueError):
-            ic.run(self.ws, now=NOW)
-
-    def test_archive_rejects_link_and_restore_rejects_escape(self):
-        self.prepare()
-        path = self.post("p", "t", "親")
-        outside = self.ws / "outside"
-        outside.mkdir()
-        link = self.ws / ic.OLD
-        link.symlink_to(outside, target_is_directory=True)
-        with self.assertRaises(ValueError):
-            self.move(path, NOW)
-        self.assertTrue(path.exists())
-        link.unlink()
-        self.move(path, NOW)
-        record = ic._load_moved(self.inbox)
-        [row] = record["items"].values()
-        row["relative"] = "../escape.md"
-        ic._save_moved(self.inbox, record)
-        with self.assertRaises(ValueError):
-            ic.restore(self.ws)
-        self.assertTrue((self.ws / row["moved_to"]).exists())
-
-    def test_archived_replay_does_not_replace_live_edit(self):
-        self.prepare()
-        def write(body):
-            return intake.write_item(self.inbox, "teams", source="teams", external_id="p", title="t", body=body)
-        path = write("旧版")
-        self.move(path, NOW)
-        write("新版")
-        write("旧版")
-        self.assertIn("新版", path.read_text(encoding="utf-8"))
-
-    def test_three_moves_in_same_second_keep_all_versions(self):
-        self.prepare()
-        for body in ("一", "二", "三"):
-            self.move(self.post("p", "t", body), NOW)
-        self.assertEqual(len(list((self.ws / ic.OLD).rglob("*.md"))), 3)
-        latest = intake.latest_moved(intake.moved(self.inbox), "teams:p")
-        self.assertIn("三", (self.ws / latest["moved_to"]).read_text(encoding="utf-8"))
-
-    def test_two_versions_archived_restore_month_extracts_history(self):
-        self.prepare()
-        write = lambda body: intake.write_item(self.inbox, "teams/general", source="teams", external_id="m1",
-                                               title="t", body=body, fields={"thread_id": "t1"})
-        path = write("A 版\n")
-        self.move(path, dt.datetime(2027, 1, 10, 9, 0).astimezone())
-        write("B 版\n")
-        self.move(path, dt.datetime(2027, 2, 10, 9, 0).astimezone())
-        self.assertEqual(len(intake.moved(self.inbox)), 2)   # 版ごとに記録し、B が A を上書きしない
-        write("A 版\n")
-        self.assertFalse(path.exists())   # 古い A の再送も取り込み直さない
-        self.assertEqual(ic.restore(self.ws, "2027-01"), 1)
-        self.assertFalse(path.exists())   # 新しい B を退避しているので、A は inbox に戻さない
-        [history] = (self.ws / ic.RESTORED / "2027-01").rglob("*.md")
-        self.assertIn("A 版", history.read_text(encoding="utf-8"))   # 履歴として取り出せる
-        self.assertEqual(len(intake.moved(self.inbox)), 2)   # 再取り込みを止める記録は残す
-        write("A 版\n")
-        self.assertFalse(path.exists())
-        self.assertEqual(ic.restore(self.ws, "2027-02"), 1)
-        self.assertIn("B 版", path.read_text(encoding="utf-8"))   # いちばん新しい版で今の写しが無ければ inbox に戻す
-
-    def test_reply_after_cleanup_keeps_old_text_and_open_backlog_stays(self):
-        self.prepare()
-        old = NOW - dt.timedelta(days=40)
-        first = self.post("p", "t", "退避される親投稿", author="田中", posted=(old - dt.timedelta(minutes=5)).isoformat(),
-                          updated=old.isoformat())
-        self.sync(old)
-        first.write_text(first.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'), encoding="utf-8")
-        self.sync(old + dt.timedelta(minutes=1))
-        state = fe.load(self.ws)
-        [event] = state["events"].values()
-        event["ended_at"] = old.isoformat()
-        ob.save(self.ws / fe.STATE, state)
-        backlog = self.post("b", "other", "古い未完了の山", updated=old.isoformat())
-        state = fe.load(self.ws)
-        state["items"]["teams:b"] = {"hash": "x", "event": "", "open": True}   # 初回より古くて出来事にしなかった
-        ob.save(self.ws / fe.STATE, state)
-        import os
-        os.utime(first, (old.timestamp(), old.timestamp()))
-        os.utime(backlog, (old.timestamp(), old.timestamp()))
-        self.assertEqual(ic.run(self.ws, 30, now=NOW)["moved"], 1)
-        self.assertFalse(first.exists())
-        self.assertTrue(backlog.exists())   # 未完了の写しは出来事になっていなくても残す
-        self.post("r", "t", "片付けの後の返信", author="佐藤", posted=self.at(1))
-        self.sync(NOW + dt.timedelta(minutes=2))
-        [note] = [p for p in self.events() if "退避される親投稿" in p.read_text(encoding="utf-8")]
-        text = note.read_text(encoding="utf-8")
-        self.assertIn("片付けの後の返信", text)   # 開き直した出来事に続報が載り、退避した親投稿の全文も残る
-        self.assertIn("退避される親投稿", text)
-        self.assertIn("· 退避済み", text)   # 「元」の代わりに退避済みと書く
-        self.assertNotIn(str(self.ws), text)   # 同期されるノートに PC のパスを出さない
-        self.assertEqual(ob.Note(note).fields["status"], fe.OPEN)
-        # 開き直した出来事を判定に出すときも、退避した親投稿を会話に含める（続報だけでは要約できない）
-        self.assertEqual(ft.run(self.ws, ["山田"], now=NOW + dt.timedelta(minutes=3))["submitted"]["state"], "submitted")
-        [job] = sorted((self.box / "pending").glob(f"*-{ft.LABEL}.md"))
-        prompt = job.read_text(encoding="utf-8")
-        self.assertIn("片付けの後の返信", prompt)
-        self.assertIn("退避される親投稿", prompt)
-        self.assertNotIn(str(self.ws), prompt)
-
-    def test_feed_note_keeps_full_text_after_cleanup(self):
+    def test_feed_note_keeps_full_text_after_source_is_gone(self):
         self.prepare()
         self.post("p", "t", "残しておきたい全文", author="田中", posted=self.at(-30))
         self.post("r", "t", "返信", author="佐藤", posted=self.at(-20))
         self.sync()
         [note] = self.events()
-        (self.inbox / "teams/general/p.md").rename(self.ws / "away.md")   # 写しが退避された状態
+        (self.inbox / "teams/general/p.md").rename(self.ws / "away.md")   # 外の仕組みが集約マークダウンを片付けた
         self.sync(NOW + dt.timedelta(minutes=1))
         self.assertIn("残しておきたい全文", note.read_text(encoding="utf-8"))
 

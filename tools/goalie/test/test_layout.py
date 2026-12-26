@@ -57,10 +57,10 @@ class LayoutTests(unittest.TestCase):
         self.assertTrue(source.exists())
 
     def test_resume_rejects_unrelated_target(self):
-        source = layout.old_path(self.ws, "intake.json")
+        source = layout.old_path(self.ws, "schedule.json")
         source.parent.mkdir(exist_ok=True)
         source.write_bytes(b"{}")
-        entry = {"name": source.name, "source": ".goalie/intake.json", "target": "unrelated", "done": False,
+        entry = {"name": source.name, "source": ".goalie/schedule.json", "target": "unrelated", "done": False,
                  "digest": layout.digest(source)}
         layout._write_json(source.parent / layout.MIGRATING, {"version": 1, "back": False, "entries": [entry]})
         with self.assertRaises(ValueError):
@@ -133,15 +133,16 @@ class LayoutTests(unittest.TestCase):
 
     def test_migrated_hub_keeps_running_and_writes_only_the_new_places(self):
         import intake
+        import intake_fixtures as fixtures
         self.install()
-        inbox_root = self.root / "Vault/inbox"
+        inbox_root = (self.root / "aggregated").resolve()
         inbox_root.mkdir(parents=True)
-        intake.write_root(self.ws, inbox_root)
+        fixtures.configure(self.ws, public=[inbox_root])
         note = ob.feed_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています")
         code, err = self.run_goalie()
         self.assertEqual(code, 0, err)
         before = {name for name in layout.PLACES if (self.ws / ".goalie" / name).exists()}
-        self.assertTrue({"obsidian.json", "intake.json", "schedule.json", "feed", "feed-inbox"} <= before, before)
+        self.assertTrue({"obsidian.json", "schedule.json", "feed", "feed-inbox"} <= before, before)
         moved = self.migrate()
         self.assertEqual(len(moved), len(before))
         for name in before:
@@ -149,7 +150,7 @@ class LayoutTests(unittest.TestCase):
             self.assertTrue(layout.new_path(self.ws, name).exists(), name)
         # 移した後も同じハブとして動き、旧の場所にファイルを作り直さない。
         self.assertEqual(ob.feed_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています"), note)
-        self.assertEqual(intake.read_root(self.ws), inbox_root.resolve())
+        self.assertEqual(intake.read_roots(self.ws), {"public": [inbox_root], "private": []})   # goalie.json は動かさない
         code, err = self.run_goalie()
         self.assertEqual(code, 0, err)
         self.assertIn("run: vault-import 成功", err)

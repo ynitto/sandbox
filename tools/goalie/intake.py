@@ -1,14 +1,27 @@
-"""情報インテークの置き場（ルート）を読み書きし、配下の Markdown を項目として扱う。
+"""集約マークダウン（外の仕組みが取得して決定的に集約した .md）を読み、投稿を項目として返す。
 
-項目は共通形式（schema_version 1）の frontmatter を持つ。アダプタ（取り込み DAG・teams_adapter など）が
-write_item・delete_item で書き、goalie の読み手（フィード・印付け・原文の保管・候補収集）はこの形式だけを読む。
-必須: schema_version・source・external_id（変わらない ID）・operation（upsert か delete）・observed_at、
-upsert は本文も必須。任意: thread_id（source の中で解釈）・posted_at（不明なら空。取り込み時刻で埋めない）・author・url・
-channel、出どころの connection・adapter・origin・origin_hash・thread_rule（thread_id をどの決まりで作ったか）。
+goalie は読むだけで、集約マークダウンへ書き戻さない。判断・既読・印は goalie の台帳だけが持つ。
+置き場所はハブの .goalie/config/goalie.json の intake に書く:
 
-ルートは hub/.goalie/intake.json の {"root": "<絶対パス>"} だけで決まる。
-取り込み DAG（クローラ）と goalie は同じファイルを読む。ルート配下のフォルダ名と深さは自由で、
-項目の同一性はパスではなく frontmatter の source と external_id で決める。
+    "intake": {"public": ["<絶対パス>", ...], "private": ["<絶対パス>", ...], "me": ["呼び名", ...]}
+
+ファイルの frontmatter（必須）: schema_version・source・scope・visibility（public か private）。
+任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count。
+
+投稿は 2 つの形を読む。
+1. 1 ファイル複数投稿: 本文中の「## 見出し」の直後に属性行（key: value）が続く節が 1 投稿。属性行の後の
+   空行から次の節の見出しまでが本文。属性行の続かない「## 見出し」は投稿の本文の一部として扱う。
+2. 1 ファイル 1 投稿: frontmatter に投稿の ID がある。本文全体が投稿の本文。
+
+投稿の必須: ID（id・post_id・external_id・message_id）・日時（posted_at・日時）・author・本文
+（deleted: true のときは本文なしでよい）。thread_id・channel・title はファイルの frontmatter から継ぐ。
+任意: url・visibility・deleted・assignee・due_at・needs_reply・status・title・channel・thread_rule
+（gitlab・jira・system のとき、同じ鍵で何度も来る通知として扱う）。
+
+必須が欠けたファイル・投稿、ID 未確定の投稿、共有の置き場にある非共有のファイル・投稿は読まずに警告にする
+（load の戻り値・check コマンド）。非共有の置き場にある投稿は、区分の記載にかかわらず非共有として扱う。
+削除は deleted: true の明示だけ。入力に無い投稿は消えたとみなさない（出来事の台帳側はそのまま残す）。
+goalie は ID を採番しない。
 """
 from __future__ import annotations
 
@@ -24,46 +37,35 @@ import sys
 import tempfile
 from pathlib import Path
 
-import layout
-
-CONFIG = Path(".goalie/intake.json")
-SCHEMA_VERSION = "1"
-OPERATIONS = ("upsert", "delete")
-FIELDS = ("status", "assignee", "due_at", "url", "needs_reply", "thread_id", "channel", "author", "posted_at",
-          "observed_at", "connection", "adapter", "origin", "origin_hash", "thread_rule")
-MARKS = ("assignee", "due_at", "needs_reply")   # 印付け（intake_mark.py）が書く欄
-TRUE = {"true", "yes"}
+CONFIG = Path(".goalie/config/goalie.json")
+SCHEMA_VERSIONS = ("1",)
+VISIBILITIES = ("public", "private")
+PLACES = ("public", "private")
+MARKS_VERSION = 2
+MARKS = ("assignee", "due_at", "needs_reply")              # 印付け（intake_mark.py）が台帳に持つ欄
+MARKS_LEDGER = Path(".goalie/discovery/intake-marks.json")  # 印付けの台帳（集約マークダウンには書かない）
+TRUE = {"true", "yes", "1"}
+# 投稿の属性名。別名は左の名前に読み替える（大文字小文字と - / _ の違いは区別しない）。
+ALIASES = {
+    "post_id": "id", "external_id": "id", "message_id": "id",
+    "日時": "posted_at", "date": "posted_at", "datetime": "posted_at",
+}
+POST_KEYS = ("id", "thread_id", "posted_at", "author", "url", "visibility", "deleted", "assignee", "due_at",
+             "needs_reply", "status", "title", "channel", "thread_rule")
+VERSION_KEYS = ("observed_at", "updated_at", "edited_at")
+FILE_KEYS = ("schema_version", "source", "scope", "visibility")
+UNRESOLVED_IDS = {"未確定", "id未確定", "unresolved", "undetermined", "unknown", "tbd", "?"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
 PRIVATE_NAME = re.compile(
     r"(?:^|[._ -])(?:credentials?|secrets?|passwords?|tokens?|private[-_ ]key|api[-_ ]key|id_rsa|id_ed25519)(?:$|[._ -])",
     re.I,
 )
 PRIVATE_SUFFIXES = {".pem", ".key", ".pfx", ".p12", ".kdbx"}
-# Teams の生データ（1 スレッド 1 日 1 ファイル）の type。生データは goalie の inbox の外に置き、teams_adapter が
-# 共通形式に変換して書く。誤って inbox に置かれても項目としては読まない。
-EXPORT_TYPES = ("teams-channel", "teams-chat")
+ATTRIBUTE = re.compile(r"^\s*([A-Za-z][\w-]*|日時)\s*[:：]\s*(.*?)\s*$")
+SECTION = re.compile(r"^##(?!#)\s+(.*?)\s*#*\s*$")
 
 
-def is_export(meta: dict) -> bool:
-    """変換前の Teams の書き出しか。source のあるファイルは取り込み済みの項目として扱う。"""
-    return meta.get("type", "").strip() in EXPORT_TYPES and not meta.get("source", "").strip()
-
-
-def read_root(hub: Path) -> Path | None:
-    path = layout.at(Path(hub), CONFIG)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"{path} を読めません ({type(exc).__name__})") from exc
-    root = data.get("root") if isinstance(data, dict) else None
-    if not isinstance(root, str) or not root.strip():
-        raise ValueError(f"{path} には {{\"root\": \"<絶対パス>\"}} を指定してください")
-    if not Path(root).is_absolute():
-        raise ValueError(f"{path} の root は絶対パスで指定してください")
-    return Path(root)
-
+# ---------------------------------------------------------------- 書き込みの部品（ほかのモジュールも使う）
 
 def _atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +78,6 @@ def _atomic_write(path: Path, data: bytes) -> None:
         temp.unlink(missing_ok=True)
 
 
-# 情報インテークは共有する前の作業領域。チャネルを含めて全件を除外する。
 # Wiki は private/ を非共有領域とし、旧 Teams チャットの位置も保護する。
 INBOX_IGNORE = ("/*", "!/.gitignore")
 WIKI_IGNORE = ("/private/", "/memory/", "/persona/", "/sources/teams/teams_chat_*/", "/sources/teams/teams_chat/")
@@ -85,6 +86,7 @@ MIXED_HUB_IGNORE = ("/intake-old/", "/intake-restored/", "/raw-old/", "/.goalie/
 
 
 def private_chat(source: str, channel: str) -> bool:
+    """旧 Teams のチャットの位置か（Wiki の移行で、過去の写しを共有側へ出さないために使う）。"""
     return source.casefold() == "teams" and channel.casefold().startswith(("teams/chat/", "chat/"))
 
 
@@ -143,15 +145,52 @@ def verify_private_git_path(path: Path) -> None:
         raise ValueError("非共有データの保存先が Git で除外されていません（既存追跡・再包含も確認してください）")
 
 
-def write_root(hub: Path, root: Path | str) -> Path:
-    path = layout.at(Path(hub), CONFIG)
-    text = json.dumps({"root": str(Path(root).absolute())}, ensure_ascii=False, indent=2) + "\n"
-    _atomic_write(path, text.encode("utf-8"))
-    return path
+# ---------------------------------------------------------------- 置き場所
 
+def read_config(hub: Path) -> dict:
+    """goalie.json の intake（無ければ {}）。"""
+    path = Path(hub) / CONFIG
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path} を読めません ({type(exc).__name__})") from exc
+    block = data.get("intake", {}) if isinstance(data, dict) else None
+    if not isinstance(block, dict):
+        raise ValueError(f"{path} の intake はオブジェクトにしてください")
+    return block
+
+
+def read_roots(hub: Path) -> dict[str, list[Path]] | None:
+    """集約マークダウンの置き場所 {"public": [...], "private": [...]}。どちらも無ければ None。"""
+    block = read_config(hub)
+    places: dict[str, list[Path]] = {}
+    for place in PLACES:
+        values = block.get(place, [])
+        if not isinstance(values, list) or any(not isinstance(value, str) or not value.strip() for value in values):
+            raise ValueError(f"goalie.json の intake.{place} は絶対パスの配列にしてください")
+        if any(not Path(value).is_absolute() for value in values):
+            raise ValueError(f"goalie.json の intake.{place} は絶対パスで指定してください")
+        places[place] = list(dict.fromkeys(Path(value) for value in values))
+    if not places["public"] and not places["private"]:
+        return None
+    for shared in places["public"]:
+        for private in places["private"]:
+            shared, private = shared.resolve(), private.resolve()
+            if shared == private or shared.is_relative_to(private) or private.is_relative_to(shared):
+                raise ValueError("集約マークダウンの共有と非共有の置き場所は重ねられません（別のフォルダにしてください）")
+    return places
+
+
+def all_roots(places: dict[str, list[Path]] | None) -> list[Path]:
+    return [root for place in PLACES for root in (places or {}).get(place, [])]
+
+
+# ---------------------------------------------------------------- 読み取り
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:
-    """--- で囲んだ冒頭の key: value（文字列のみ）と本文を返す。"""
+    """--- で囲んだ冒頭の key: value（文字列のみ）と本文を返す。閉じていなければ ({}, text)。"""
     lines = text.splitlines(keepends=True)
     if not lines or lines[0].strip() != "---":
         return {}, text
@@ -163,16 +202,22 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
         if not match or not match[2]:
             continue
         key, value = match.groups()
-        if value.startswith('"'):
-            try:
-                value = json.loads(value)
-            except ValueError:
-                value = value.strip('"')
-        elif value.startswith("'") and value.endswith("'") and len(value) > 1:
-            value = value[1:-1]
-        if isinstance(value, str):
-            fields[key] = value.encode("utf-8", "replace").decode("utf-8")
+        if _key(key) == "visibility" and fields.get(key, "").strip().lower() == "private":
+            continue
+        fields[key] = _value(value)
     return {}, text
+
+
+def _value(value: str) -> str:
+    if value.startswith('"'):
+        try:
+            loaded = json.loads(value)
+            value = loaded if isinstance(loaded, str) else str(loaded)
+        except ValueError:
+            value = value.strip('"')
+    elif value.startswith("'") and value.endswith("'") and len(value) > 1:
+        value = value[1:-1]
+    return value.encode("utf-8", "replace").decode("utf-8")
 
 
 def _read(path: Path) -> tuple[str, bytes] | None:
@@ -186,17 +231,6 @@ def _read(path: Path) -> tuple[str, bytes] | None:
         return raw.decode("utf-8-sig"), raw
     except UnicodeDecodeError:
         return None
-
-
-def _timestamp(value: str) -> float:
-    try:
-        moment = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (AttributeError, ValueError):
-        return float("-inf")
-    try:
-        return moment.astimezone().timestamp()
-    except (OSError, OverflowError, ValueError):
-        return float("-inf")
 
 
 def _private(name: str) -> bool:
@@ -216,313 +250,409 @@ def _files(root: Path, suffixes: tuple[str, ...] = (".md",)):
                 real = path.resolve()
             except (OSError, RuntimeError):
                 continue
-            if real.is_relative_to(base) and real.is_file():
+            if not path.is_symlink() and real.is_relative_to(base) and real.is_file():
                 yield path
 
 
-def problems(meta: dict, body: str) -> list[str]:
-    """共通形式に合わない点。"""
-    found = []
-    version = meta.get("schema_version", "").strip()
-    if not version:
-        found.append("schema_version がありません")
-    elif version != SCHEMA_VERSION:
-        found.append(f"schema_version {version} は読めません（{SCHEMA_VERSION} のみ）")
-    for key in ("source", "external_id"):
-        if not meta.get(key, "").strip():
-            found.append(f"{key} がありません")
-    operation = meta.get("operation", "").strip()
-    if operation not in OPERATIONS:
-        found.append("operation は upsert か delete です")
-    if not meta.get("observed_at", "").strip():
-        found.append("observed_at がありません")
-    if operation == "upsert" and not body.strip():
-        found.append("upsert には本文が要ります")
-    return found
+def _key(name: str) -> str:
+    key = name.strip().replace("-", "_")
+    key = key if key == "日時" else key.lower()
+    return ALIASES.get(key, key)
 
 
-def scan(root: Path) -> list[dict]:
-    root = Path(root)
-    if not root.is_dir():
-        return []
-    best: dict[str, tuple[tuple[float, float], dict]] = {}
-    for path in _files(root):
-        loaded = _read(path)
-        if loaded is None:
-            continue
-        text, raw = loaded
-        meta, body = parse_frontmatter(text)
-        if is_export(meta):
-            continue
-        content_hash = hashlib.sha256(raw).hexdigest()
-        source, external_id = meta.get("source", ""), meta.get("external_id", "")
-        identity = f"{source}:{external_id}"
-        if problems(meta, body):
-            continue   # 共通形式に欠けがある項目は読まない（intake.py check で一覧できる）
-        deleted = meta.get("operation", "").strip() == "delete"
-        item = {
-            "identity": identity, "source": source, "external_id": external_id,
-            "title": meta.get("title") or path.stem, "status": "removed" if deleted else meta.get("status", ""),
-            "assignee": meta.get("assignee", ""), "due_at": meta.get("due_at", ""),
-            "updated_at": meta.get("updated_at", ""), "url": meta.get("url", ""),
-            "needs_reply": meta.get("needs_reply", "").strip().lower() in TRUE,
-            "thread_id": meta.get("thread_id", ""), "thread_rule": meta.get("thread_rule", ""),
-            "path": str(path), "content_hash": content_hash,
-        }
+def _normalize(fields: dict) -> dict:
+    """属性名を読み替える。同じ欄が別名で 2 回あれば先のものを使う。"""
+    out = {}
+    for name, value in fields.items():
+        key = _key(name)
+        if key == "visibility" and str(value).strip().lower() == "private":
+            out[key] = "private"
+        elif key not in out and str(value).strip():
+            out[key] = str(value).strip()
+    return out
+
+
+def _moment(value: str) -> dt.datetime | None:
+    try:
+        moment = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return moment if moment.tzinfo else None
+    except (AttributeError, ValueError):
+        return None
+
+
+def _sections(body: str) -> list[tuple[str, dict, str]]:
+    """本文の投稿節（見出し・属性・本文）。属性行の続かない「## 見出し」は直前の投稿の本文に含める。"""
+    lines = body.split("\n")
+    starts = []
+    for number, line in enumerate(lines):
+        match = SECTION.match(line)
+        if match and number + 1 < len(lines) and _attribute(lines[number + 1]):
+            starts.append(number)
+    posts = []
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(lines)
+        heading = SECTION.match(lines[start])[1]
+        fields, cursor = {}, start + 1
+        while cursor < end and (pair := _attribute(lines[cursor])):
+            if _key(pair[0]) == "visibility" and pair[1].strip().lower() == "private":
+                fields[pair[0]] = "private"
+            else:
+                fields.setdefault(pair[0], pair[1])
+            cursor += 1
+        text = "\n".join(lines[cursor:end])
+        posts.append((heading, fields, text.strip("\n")))
+    return posts
+
+
+def _attribute(line: str) -> tuple[str, str] | None:
+    match = ATTRIBUTE.match(line)
+    if not match:
+        return None
+    key = _key(match[1])
+    if key not in POST_KEYS and key not in VERSION_KEYS:
+        return None
+    return match[1], _value(match[2])
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def body_hash(body: str) -> str:
+    """本文のハッシュ（前後の空白を除く）。印付けの台帳と、計測の重複判定に使う。"""
+    return _hash(body.strip())
+
+
+def version_hash(post: dict, body: str) -> str:
+    """投稿の版。本文と投稿の属性から作る（ファイル全体ではない。1 投稿の編集で他の投稿が更新扱いにならない）。"""
+    data = {key: value for key, value in sorted(post.items())}
+    data["body"] = body.replace("\r\n", "\n").strip()
+    return _hash(json.dumps(data, ensure_ascii=False, sort_keys=True))
+
+
+def scoped_key(source: str, scope: str, ident: str) -> str:
+    return ":".join(part.replace("%", "%25").replace(":", "%3A") for part in (source, scope, ident))
+
+
+def visibility(*rows: dict) -> str:
+    return "private" if any(row.get("visibility") == "private" for row in rows) else "public"
+
+
+def allowed(hub: Path, *rows: dict) -> bool:
+    return visibility(*rows) == "public" or read_config(hub).get("allow_private_copilot") is True
+
+
+def model_items(hub: Path) -> list[dict]:
+    items = scan(hub)
+    if read_config(hub).get("allow_private_copilot") is True:
+        return items
+    return [item for item in items if item["visibility"] == "public"]
+
+
+class _Collector:
+    def __init__(self):
+        self.items: dict[str, tuple[tuple, dict]] = {}
+        self.warnings: list[dict] = []
+        self.beats = {}
+        self.conflicts = set()
+
+    def warn(self, path: Path, reason: str, post: str = "") -> None:
+        self.warnings.append({"path": str(path), "post": post, "reason": reason})
+
+
+def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
+    loaded = _read(path)
+    if loaded is None:
+        out.warn(path, "読めません（UTF-8 のテキストではない）")
+        return
+    text = loaded[0].replace("\r\n", "\n").replace("\r", "\n")
+    raw_meta, body = parse_frontmatter(text)
+    if not raw_meta:
+        out.warn(path, "frontmatter がありません")
+        return
+    meta = _normalize(raw_meta)
+    missing = [key for key in FILE_KEYS if not meta.get(key)]
+    if missing:
+        out.warn(path, f"{'・'.join(missing)} がありません")
+        return
+    if meta["schema_version"] not in SCHEMA_VERSIONS:
+        out.warn(path, f"schema_version {meta['schema_version']} は読めません（{'・'.join(SCHEMA_VERSIONS)} のみ）")
+        return
+    visibility = meta["visibility"].lower()
+    if visibility not in VISIBILITIES:
+        out.warn(path, "visibility は public か private です")
+        return
+    if place == "public" and visibility == "private":
+        out.warn(path, "共有の置き場に非共有（visibility: private）のファイルがあります。読みません")
+        return
+    source = (str(root), meta["source"], meta["scope"])
+    beat = _moment(meta.get("updated_at", ""))
+    if beat:
         try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            continue
-        rank = (_timestamp(item["updated_at"]), mtime)
-        if identity not in best or rank > best[identity][0]:
-            best[identity] = (rank, item)
-    return [best[key][1] for key in sorted(best)]
-
-
-def check(root: Path) -> list[tuple[str, list[str]]]:
-    """共通形式で欠けのあるファイル。"""
-    bad = []
-    for path in _files(Path(root)):
-        loaded = _read(path)
-        if loaded is None:
-            continue
-        meta, body = parse_frontmatter(loaded[0])
-        if not is_export(meta) and (found := problems(meta, body)):
-            bad.append((str(path), found))
-    return bad
-
-
-def _subfolder(root: Path, subfolder: str) -> Path:
-    """ルート配下のフォルダを 1 段ずつ作り、シンボリックリンクやルート外への逃げを拒む。"""
-    relative = Path(subfolder or ".")
-    if relative.is_absolute() or relative.anchor or ".." in relative.parts:
-        raise ValueError("subfolder にはルートからの相対フォルダを指定してください")
-    root.mkdir(parents=True, exist_ok=True)
-    folder = root
-    for part in relative.parts:
-        folder = folder / part
-        if folder.is_symlink():
-            raise ValueError(f"subfolder にシンボリックリンクは使えません: {folder}")
-        folder.mkdir(exist_ok=True)
-    if not folder.resolve().is_relative_to(root.resolve()):
-        raise ValueError("subfolder がルートの外を指しています")
-    return folder
-
-
-def _filename(source: str, external_id: str) -> str:
-    """読める ID に source と external_id の短いハッシュを足す。AAM/1 と AAM_1 が同じ名前にならない。"""
-    digest = hashlib.sha256((source + "\0" + external_id).encode("utf-8")).hexdigest()
-    name = re.sub(r"[^\w.-]+", "_", external_id).strip("._")[:100]
-    return (f"{name}-{digest[:8]}" if name else digest[:16]) + ".md"
-
-
-def _render(fields: dict) -> str:
-    lines = [f"{key}: {json.dumps(value, ensure_ascii=False)}" for key, value in fields.items()]
-    return "---\n" + "\n".join(lines) + "\n---\n"
-
-
-def _kept_marks(old: dict, meta: dict) -> dict:
-    """印付け（intake_mark.py）が足した印のうち、今回の入力に無い欄を書き直し後も残す。
-
-    本文が同じときだけ呼ぶ。本文が変わったら印は捨て、新しい本文として判定し直させる。
-    残すのは marked_keys に記録された欄だけ（元の値が消えたのを印と取り違えない）。
-    """
-    keys = [key for key in old.get("marked_keys", "").split(",") if key in MARKS]
-    kept = {key: old[key] for key in keys if old.get(key) and key not in meta}
-    if not kept:
-        return {}
-    if "marked_by" in old:
-        kept["marked_by"] = old["marked_by"]
-    kept["marked_keys"] = ",".join(kept_key for kept_key in MARKS if kept_key in kept)
-    return kept
-
-
-def write_item(root: Path, subfolder: str, *, source: str, external_id: str, title: str, body: str,
-               fields: dict | None = None) -> Path:
-    """1 項目を書き出す。同じ入力なら同じパスに置き、内容が同じなら書き換えない。
-
-    本文が同じなら、印付けが足した印は今回の入力に無い欄だけ残す（_kept_marks）。
-    """
-    if not source.strip():
-        raise ValueError("source を指定してください")
-    folder = _subfolder(Path(root), subfolder)
-    path = folder / _filename(source, external_id)
-    if not body.strip():
-        raise ValueError("本文が空です（消すときは delete_item を使います）")
-    meta = {"schema_version": SCHEMA_VERSION, "source": source, "external_id": external_id, "operation": "upsert",
-            "title": title, "status": "open"}
-    for key, value in (fields or {}).items():
-        if key not in FIELDS:
-            raise ValueError(f"未対応の項目です: {key}")
-        if key == "needs_reply":
-            if value:
-                meta[key] = "true"
-        elif value:
-            meta[key] = str(value)
-    meta = {key: " ".join(str(value).splitlines()) for key, value in meta.items()}
-    ensure_gitignore(Path(root), INBOX_IGNORE)
-    verify_private_git_path(path)
-    existing = _read(path) if path.is_file() else None
-    old, old_body = parse_frontmatter(existing[0]) if existing is not None else ({}, None)
-    # Windows のエディタが改行を CRLF にしても同じ本文とみなす（書き直すと LF に戻る）。
-    if old_body is not None and old_body.replace("\r\n", "\n") == body.replace("\r\n", "\n"):
-        meta.update(_kept_marks(old, meta))
-    meta["body_hash"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
-    if moved_key(f"{source}:{external_id}", version_hash(meta, body)) in moved(Path(root)):
-        return path   # 片付けで退避した同じ版は書き直さない（intake_cleanup）。本文・担当・期限などが変われば新しい写しとして書く
-    return _store(path, meta, body, existing, old, old_body)
-
-
-def version_hash(meta: dict, body: str) -> str:
-    """写しの版。本文と、アダプタが書いた欄（題・担当・期限など）から作る。observed_at・印付けの印・状態は除く
-    （状態は取り込んだ後に完了へ変わるので、同じ写しを取り込み直さないよう比べない）。
-    退避した写しと同じ版かを比べるのに使う（片付けは写しの frontmatter から、write_item は今回の入力から）。"""
-    marked = set(meta.get("marked_keys", "").split(","))
-    keys = ("title",) + tuple(key for key in FIELDS if key not in ("observed_at", "status"))
-    data = {key: str(meta[key]) for key in keys if key not in marked and str(meta.get(key, "")).strip()}
-    data["body"] = body.replace("\r\n", "\n")
-    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
-
-
-MOVED = ".goalie-moved.json"      # 片付けで退避した写しの記録（ルート直下。名前が . で始まるので項目としては読まない）
-_moved_cache: dict = {}
-
-
-def moved_key(identity: str, version: str) -> str:
-    """退避の記録のキー。同じ投稿の版ごとに 1 件（A 版と編集後の B 版を別々に退避しても上書きしない）。"""
-    return f"{identity}#{version}"
-
-
-def checked_path(root: Path, relative: str) -> Path:
-    """退避・復元でリンクや親ディレクトリを経由しない。"""
-    path = Path(relative)
-    if not path.parts or path.anchor or ".." in path.parts or root.is_symlink() or "\0" in relative:
-        raise ValueError("退避・復元のパスが不正です")
-    for part in path.parts:
-        root = root / part
-        if root.is_symlink():
-            raise ValueError("退避・復元にリンクは使えません")
-    return root
-
-
-def latest_moved(entries: dict, identity: str) -> dict | None:
-    """その投稿の、いちばん新しく退避した版の記録。"""
-    rows = [row for row in entries.values() if isinstance(row, dict) and row.get("identity") == identity]
-    return max(rows, key=lambda row: (str(row.get("at", "")), row.get("order") if type(row.get("order")) is int else 0), default=None)
-
-
-def moved(root: Path) -> dict:
-    """退避した写し（同一性＋版 → 同一性・版・退避先・日時）。intake_cleanup が書き、write_item が読む。"""
-    path = Path(root) / MOVED
+            beat = beat.astimezone(dt.timezone.utc)
+        except (ValueError, OSError, OverflowError):
+            beat = None
+    previous = out.beats.get(source)
+    if not previous or (beat and (not previous[0] or beat > previous[0])):
+        out.beats[source] = (beat, path)
     try:
-        stamp = path.stat().st_mtime_ns
-    except OSError:
-        return {}
-    cached = _moved_cache.get(str(path))
-    if cached and cached[0] == stamp:
-        return cached[1]
+        folder = path.parent.relative_to(root).as_posix()
+    except ValueError:
+        folder = ""
+    base = {"source": meta["source"], "scope": meta["scope"], "thread_id": meta.get("thread_id", ""),
+            "channel": meta.get("channel", ""), "folder": "" if folder == "." else folder, "title": meta.get("title", ""),
+            "visibility": visibility, "version": meta.get("observed_at") or meta.get("updated_at")}
+    if "id" in meta:   # 1 ファイル 1 投稿
+        post = {key: meta[key] for key in POST_KEYS + VERSION_KEYS if key in meta}
+        _add(out, path, place, base, post, body.strip("\n"), meta.get("title") or path.stem, "")
+        return
+    sections = _sections(body)
+    if not sections:
+        if meta.get("count") == "0" and beat and all(not line.strip() or line.startswith("# ") for line in body.splitlines()):
+            return
+        out.warn(path, "投稿がありません（「## 見出し」の直後に id などの属性行を書きます）")
+        return
+    for heading, fields, text in sections:
+        _add(out, path, place, base, _normalize(fields), text, heading, heading)
+
+
+def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: str, fallback_title: str,
+         label: str) -> None:
+    post = {key: value for key, value in post.items() if key in POST_KEYS + VERSION_KEYS}
+    version = next((post[key] for key in VERSION_KEYS if key in post), base["version"])
+    for key in VERSION_KEYS:
+        post.pop(key, None)
+    ident = post.get("id", "")
+    where = label or ident
+    if not ident:
+        out.warn(path, "投稿の ID がありません（ID 未確定）。goalie は採番しません", where)
+        return
+    if ident.casefold().replace(" ", "") in UNRESOLVED_IDS:
+        out.warn(path, "投稿の ID が未確定です。goalie は採番しません", where)
+        return
+    visibility = (post.get("visibility") or base["visibility"]).lower()
+    if visibility not in VISIBILITIES:
+        out.warn(path, "visibility は public か private です", where)
+        return
+    if place == "public" and visibility == "private":
+        out.warn(path, "共有の置き場に非共有（visibility: private）の投稿があります。読みません", where)
+        return
+    if post.get("deleted", "false").lower() not in ("true", "false"):
+        out.warn(path, "deleted は true か false です", where)
+        return
+    deleted = post.get("deleted", "").lower() == "true"
+    if not deleted and post.get("status", "").lower() == "removed":
+        out.warn(path, "削除には deleted: true が必要です", where)
+        return
+    if deleted:
+        post.setdefault("author", "")
+        post.setdefault("posted_at", version or "")
+    missing = [key for key in (("posted_at",) if deleted else ("posted_at", "author")) if not post.get(key)]
+    if not deleted and not body.strip():
+        missing.append("本文")
+    if missing:
+        out.warn(path, f"{'・'.join(missing)} がありません", where)
+        return
+    moment = _moment(post["posted_at"])
+    if moment is None:
+        out.warn(path, f"日時を読めません（タイムゾーン必須）: {post['posted_at'][:40]}", where)
+        return
+    if deleted:
+        body = ""
+    effective = {**post, "thread_id": post.get("thread_id") or base["thread_id"],
+                 "channel": post.get("channel") or base["channel"], "visibility": "private" if place == "private" else visibility}
+    effective.pop("title", None)
+    identity = scoped_key(base["source"], base["scope"], ident)
+    observed = _moment(version) if version else moment
+    if not observed:
+        out.warn(path, "版の日時が不正です", where)
+        return
+    item = {
+        "identity": identity, "source": base["source"], "external_id": ident, "scope": base["scope"],
+        "title": post.get("title") or fallback_title or base["title"] or path.stem,
+        "status": "removed" if deleted else post.get("status", ""),
+        "assignee": post.get("assignee", ""), "due_at": post.get("due_at", ""),
+        "observed_at": observed.isoformat(), "updated_at": post["posted_at"], "url": post.get("url", ""),
+        "reply_declared": "needs_reply" in post,
+        "needs_reply": post.get("needs_reply", "").lower() in TRUE,
+        "thread_id": effective["thread_id"], "thread_rule": post.get("thread_rule", ""),
+        "channel": effective["channel"] or base["folder"], "author": post["author"], "posted_at": post["posted_at"],
+        "visibility": effective["visibility"], "place": place, "deleted": deleted,
+        "path": str(path), "body": body.strip("\n"), "body_hash": body_hash(body),
+        "content_hash": version_hash({**effective, "title": post.get("title", ""), "scope": base["scope"]}, body),
+    }
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        stamp = observed.timestamp()
+    except (OSError, OverflowError, ValueError):
+        out.warn(path, "日時が範囲外です", where)
+        return
+    rank = (stamp, deleted)
+    known = out.items.get(identity)
+    if known:
+        if known[1]["visibility"] == "private" or item["visibility"] == "private":
+            item["visibility"] = "private"   # 隔離を優先する
+        if rank == known[0] and item["content_hash"] != known[1]["content_hash"]:
+            out.conflicts.add(identity)
+            out.warn(path, "同じ版の内容が競合しています", identity)
+        if rank <= known[0]:
+            if item["visibility"] == "private":
+                known[1]["visibility"] = "private"
+            return
+    out.conflicts.discard(identity)
+    out.items[identity] = (rank, item)
+
+
+def read_places(places: dict[str, list[Path]] | None, *, beats=None) -> tuple[list[dict], list[dict]]:
+    """置き場所の集約マークダウンを読み、(項目, 警告) を返す。印は重ねない。"""
+    out = _Collector()
+    for place in PLACES:
+        for root in (places or {}).get(place, []):
+            root = Path(root)
+            if root.is_symlink() or not root.is_dir():
+                out.warn(root, "置き場所のフォルダがありません、またはリンクです")
+                continue
+            found = False
+            for path in _files(root):
+                found = True
+                _read_file(path, root, place, out)
+            if not found:
+                out.warn(root, "集約の稼働を確認できません（ファイルなし）")
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
+    for (root, source, scope), (beat, path) in out.beats.items():
+        if beats is not None:
+            beats[scoped_key(root, source, scope)] = [root, source, scope]
+        if not beat or beat <= cutoff:
+            out.warn(path, f"{source} / {scope} の稼働を確認できません（updated_at がないか24時間以上前）")
+            out.warnings[-1]["heartbeat_only"] = True
+    return [out.items[key][1] for key in sorted(out.items.keys() - out.conflicts)], out.warnings
+
+
+def load_marks(hub: Path) -> dict:
+    """印付けの台帳の印（同一性 → 本文ハッシュと印）。読めなければ空。"""
+    try:
+        data = json.loads((Path(hub) / MARKS_LEDGER).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
-    entries = data.get("items", {}) if isinstance(data, dict) else {}
-    entries = entries if isinstance(entries, dict) else {}
-    _moved_cache[str(path)] = (stamp, entries)
-    return entries
+    marks = data.get("marks", {}) if isinstance(data, dict) and data.get("version") == MARKS_VERSION else {}
+    return marks if isinstance(marks, dict) else {}
 
 
-def _store(path: Path, meta: dict, body: str, existing, old: dict, old_body) -> Path:
-    """内容（updated_at・observed_at を除く）が同じなら書かない。observed_at は無ければ書いた時刻。"""
-    now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
-    observed = meta.pop("observed_at", "") or now
-    if existing is not None:
-        old.pop("updated_at", None)
-        old.pop("observed_at", None)
-        if old == meta and old_body == body:
-            return path
-    meta["observed_at"] = observed
-    meta["updated_at"] = now
-    _atomic_write(path, (_render(meta) + body).encode("utf-8"))
-    return path
+def overlay_marks(items: list[dict], marks: dict) -> list[dict]:
+    """台帳の印を、本文が同じ投稿にだけ重ねる。集約マークダウンに値があればそちらを優先する。"""
+    for item in items:
+        mark = marks.get(item["identity"])
+        if not isinstance(mark, dict) or mark.get("body_hash") != item["body_hash"]:
+            continue
+        item["visibility"] = visibility(item, mark)
+        marked = []
+        for key in MARKS:
+            value = mark.get(key)
+            if key == "needs_reply":
+                if value is True and not item["needs_reply"] and not item.get("reply_declared"):
+                    item["needs_reply"] = True
+                    marked.append(key)
+            elif isinstance(value, str) and value and not item[key]:
+                item[key] = value
+                marked.append(key)
+        if marked:
+            item["marked_keys"] = marked
+    return items
 
 
-def delete_item(root: Path, subfolder: str, *, source: str, external_id: str, observed_at: str = "") -> Path:
-    """元で消えたと分かった項目を operation: delete にする（明示の削除だけ。入力に無いだけでは呼ばない）。
+def load(hub: Path) -> tuple[list[dict], list[dict]]:
+    """ハブの置き場所から (項目, 警告) を返す。印付けの台帳の印を重ねる。置き場所が無ければ ([], [])。"""
+    places = read_roots(hub)
+    if places is None:
+        return [], []
+    beats = {}
+    items, warnings = read_places(places, beats=beats)
+    # 本文は複製せず、過去に確認した版より古い投稿を欠落と同様に扱う。
+    import runner
+    path = Path(hub) / ".goalie/discovery/intake-versions.json"
+    accepted = []
+    with runner.result_export_lock(path.with_suffix(".lock"), blocking=True):
+        try:
+            ledger = runner.read_export_json(path)
+        except FileNotFoundError:
+            ledger = {"versions": {}, "sources": {}}
+        if not isinstance(ledger, dict) or not all(isinstance(ledger.get(k), dict) for k in ("sources", "versions")):
+            raise ValueError(f"{path} の版管理台帳が不正です")
+        versions = ledger["versions"]
+        roots = {str(root) for root in all_roots(places)}
+        for key, parts in ledger["sources"].items():
+            if not isinstance(parts, list) or len(parts) != 3 or not all(isinstance(s, str) for s in parts):
+                raise ValueError(f"{path} の取得元が不正です")
+            root, source, scope = parts
+            if root in roots and key not in beats:
+                warnings.append(dict(path=root, post="", reason=f"{source} / {scope} の集約が見つかりません"))
+                beats[key] = [root, source, scope]
+        changed = ledger["sources"] != beats
+        ledger["sources"] = beats
+        for item in items:
+            key = item["identity"]
+            prior = versions.get(key, {})
+            if key in versions:
+                old = prior.get("rank") if isinstance(prior, dict) else None
+                if (not isinstance(old, list) or len(old) != 2 or type(old[0]) not in (float, int)
+                        or type(old[1]) is not bool or prior.get("visibility") not in VISIBILITIES):
+                    raise ValueError(f"{path} の版情報が不正です")
+            rank = [_moment(item["observed_at"]).timestamp(), item["deleted"]]
+            item["visibility"] = visibility(prior, item)
+            if rank == prior.get("rank") and prior.get("hash", item["content_hash"]) != item["content_hash"]:
+                warnings.append(dict(path=item["path"], post=key, reason="同じ版の内容が競合しています"))
+                record = dict(prior, visibility=item["visibility"])
+            elif rank < prior.get("rank", []):
+                warnings.append(dict(path=item["path"], post=key, reason="古い版を無視しました"))
+                record = dict(prior, visibility=item["visibility"])
+            else:
+                accepted.append(item)
+                record = dict(rank=rank, visibility=item["visibility"], hash=item["content_hash"])
+            if prior != record:
+                versions[key] = record
+                changed = True
+        if changed:
+            _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
+    return overlay_marks(accepted, load_marks(hub)), warnings
 
-    ファイルは消さず、本文を除いて残す。印付けの印も外す。無ければ削除の記録だけを書く。
-    """
-    if not source.strip() or not external_id.strip():
-        raise ValueError("source と external_id を指定してください")
-    folder = _subfolder(Path(root), subfolder)
-    path = folder / _filename(source, external_id)
-    ensure_gitignore(Path(root), INBOX_IGNORE)
-    verify_private_git_path(path)
-    existing = _read(path) if path.is_file() else None
-    old, old_body = parse_frontmatter(existing[0]) if existing is not None else ({}, None)
-    keep = ("thread_id", "channel", "author", "posted_at", "url")
-    meta = {"schema_version": SCHEMA_VERSION, "source": source, "external_id": external_id, "operation": "delete",
-            "title": old.get("title") or external_id, "status": "removed"}
-    meta.update({key: old[key] for key in keep if old.get(key)})
-    if observed_at:
-        meta["observed_at"] = " ".join(str(observed_at).splitlines())
-    return _store(path, meta, "", existing, dict(old), old_body)
+
+def scan(hub: Path) -> list[dict]:
+    """ハブの置き場所の投稿（印を重ねたもの）。"""
+    items, warnings = load(hub)
+    report_warnings(warnings)
+    return items
+
+
+def report_warnings(warnings: list[dict], prefix: str = "intake") -> None:
+    """警告を標準エラーに 1 行でまとめる（一覧は check コマンド）。"""
+    if warnings:
+        print(f"{prefix}: 集約マークダウンの警告が {len(warnings)} 件あります"
+              "（goalie intake check で一覧できます）", file=sys.stderr)
+
+
+def describe_warning(warning: dict) -> str:
+    where = f"{warning['path']}" + (f" [{warning['post']}]" if warning.get("post") else "")
+    return f"{where}: {warning['reason']}"
 
 
 def main(argv: list[str] | None = None, *, prog=None) -> int:
-    parser = argparse.ArgumentParser(prog=prog, description="情報インテークの項目を一覧・書き込みする")
+    parser = argparse.ArgumentParser(prog=prog, description="集約マークダウンの投稿を一覧・検査する（読むだけ）")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("list", help="ルート配下の項目を JSON で表示")
-    write = commands.add_parser("write", help="1 項目を書き込み、パスを表示")
-    write.add_argument("--subfolder", default="")
-    write.add_argument("--source", required=True)
-    write.add_argument("--external-id", required=True)
-    write.add_argument("--title", required=True)
-    write.add_argument("--status", default="open")
-    write.add_argument("--assignee", default="")
-    write.add_argument("--due-at", default="")
-    write.add_argument("--url", default="")
-    write.add_argument("--needs-reply", action="store_true")
-    write.add_argument("--thread-id", default="", help="同じスレッドの投稿をまとめる ID（親投稿の external_id など）")
-    write.add_argument("--channel", default="", help="チャンネル名（無ければルートからのフォルダ）")
-    write.add_argument("--author", default="")
-    write.add_argument("--posted-at", default="", help="投稿日時（ISO 8601、タイムゾーン付き）。不明なら付けない")
-    write.add_argument("--observed-at", default="", help="アダプタが元で見た日時（既定は書いた時刻）")
-    delete = commands.add_parser("delete", help="元で消えた項目を operation: delete にする（明示の削除だけ）")
-    delete.add_argument("--subfolder", default="")
-    delete.add_argument("--source", required=True)
-    delete.add_argument("--external-id", required=True)
-    delete.add_argument("--observed-at", default="")
-    commands.add_parser("check", help="共通形式に合わない項目を一覧する（合わない項目は読み手が読まない）")
-    write.add_argument("--body-file", required=True, help="本文のファイル。- で標準入力")
+    listing = commands.add_parser("list", help="共有投稿を JSON で表示")
+    listing.add_argument("--include-private", action="store_true", help="非共有投稿も本文を含めて表示")
+    commands.add_parser("check", help="読まなかったファイル・投稿とその理由を一覧する")
     args = parser.parse_args(argv)
     try:
-        root = read_root(Path(args.dir))
+        items, warnings = load(Path(args.dir))
         if args.command == "list":
-            print(json.dumps(scan(root) if root else [], ensure_ascii=False, indent=2))
+            if not args.include_private:
+                items = [item for item in items if item["visibility"] == "public"]
+            print(json.dumps(items, ensure_ascii=False, indent=2))
+            report_warnings(warnings)
             return 0
-        if args.command == "check":
-            bad = check(root) if root else []
-            for path, found in bad:
-                print(f"{path}: {'・'.join(found)}")
-            return 1 if bad else 0
-        if root is None:
-            raise ValueError(f"{layout.at(Path(args.dir), CONFIG)} がありません。初期設定で情報インテークのルートを決めてください")
-        if args.command == "delete":
-            print(delete_item(root, args.subfolder, source=args.source, external_id=args.external_id,
-                              observed_at=args.observed_at))
-            return 0
-        if args.body_file == "-":
-            body = sys.stdin.buffer.read().decode("utf-8-sig")
-        else:
-            body = Path(args.body_file).read_text(encoding="utf-8-sig")
-        fields = {"status": args.status, "assignee": args.assignee, "due_at": args.due_at,
-                  "url": args.url, "needs_reply": args.needs_reply, "thread_id": args.thread_id,
-                  "channel": args.channel, "author": args.author, "posted_at": args.posted_at,
-                  "observed_at": args.observed_at}
-        print(write_item(root, args.subfolder, source=args.source, external_id=args.external_id,
-                         title=args.title, body=body, fields=fields))
-        return 0
+        for warning in warnings:
+            print(describe_warning(warning))
+        return 1 if warnings else 0
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1

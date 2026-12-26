@@ -1,0 +1,73 @@
+"""テスト用に集約マークダウンを書く（外の仕組みの役）。goalie 本体は集約マークダウンを書かない。"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+from pathlib import Path
+
+CONFIG = Path(".goalie/config/goalie.json")
+
+
+def configure(hub: Path, public=(), private=(), me=None) -> Path:
+    """ハブの goalie.json の intake に置き場所を書く（ほかの設定は残す）。"""
+    path = Path(hub) / CONFIG
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        data = {}
+    block = data.get("intake") if isinstance(data.get("intake"), dict) else {}
+    block["public"] = [str(Path(root)) for root in public]
+    block["private"] = [str(Path(root)) for root in private]
+    if me is not None:
+        block["me"] = list(me)
+    data["intake"] = block
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _line(key: str, value) -> str:
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    return f"{key}: {json.dumps(str(value), ensure_ascii=False)}"
+
+
+def front(fields: dict) -> str:
+    fields.setdefault("updated_at", dt.datetime.now(dt.timezone.utc).isoformat())
+    return "---\n" + "".join(_line(key, value) + "\n" for key, value in fields.items() if value not in (None, "")) + "---\n"
+
+
+def post_file(root: Path, relative: str, *, id: str, body: str = "本文です", posted_at: str = "2026-12-19T09:00:00+09:00",
+              author: str = "書き手", source: str = "teams", scope: str = "general", visibility: str = "public",
+              **attrs) -> Path:
+    """1 ファイル 1 投稿の集約マークダウン。"""
+    path = Path(root) / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = {"schema_version": "1", "source": source, "scope": scope, "visibility": visibility,
+              "id": id, "posted_at": posted_at, "author": author, **attrs}
+    path.write_text(front(fields) + body + ("\n" if body else ""), encoding="utf-8")
+    return path
+
+
+def thread_file(root: Path, relative: str, posts: list[dict], *, source: str = "teams", scope: str = "general",
+                visibility: str = "public", **meta) -> Path:
+    """1 ファイル複数投稿の集約マークダウン。posts の各要素は属性（id など）と body。"""
+    path = Path(root) / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = {"schema_version": "1", "source": source, "scope": scope, "visibility": visibility, **meta}
+    parts = [front(fields), f"# {meta.get('title') or scope}\n"]
+    for post in posts:
+        post = dict(post)
+        body = post.pop("body", "")
+        heading = post.pop("heading", None) or f"{post.get('posted_at', '')} {post.get('author', '')}".strip()
+        parts.append(f"\n## {heading}\n" + "".join(f"{key}: {value}\n" for key, value in post.items() if value not in (None, ""))
+                     + ("\n" + body + "\n" if body else ""))
+    path.write_text("".join(parts), encoding="utf-8")
+    return path
+
+def revise(path: Path, text: str) -> None:
+    """外部の集約側が編集内容と版の日時を一緒に更新する。"""
+    stamp = dt.datetime.now(dt.timezone.utc).isoformat()
+    path.write_text(re.sub(r"(?m)^updated_at: .*?$", _line("updated_at", stamp), text, count=1),
+                    encoding="utf-8")

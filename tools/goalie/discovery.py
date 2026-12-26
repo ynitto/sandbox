@@ -172,6 +172,7 @@ def parse_policy(policy: dict, goal: Path) -> dict:
         source = {"enabled": on, "paths": list(dict.fromkeys(paths)), "resolved": resolved}
         if name == "info_intake":
             source["harvest"] = harvest
+            source["hub"] = goal   # 印付けの台帳の印を重ねて読むため
         if name == "vault":
             mode = _field(raw_source, "mode", "auto", str, label)
             if mode not in ("auto", "files"):
@@ -186,17 +187,17 @@ def parse_policy(policy: dict, goal: Path) -> dict:
 
 
 def _intake_paths(goal: Path, values: list, on: bool, label: str) -> list[str]:
-    """情報インテークのルートは .goalie/intake.json だけで決める。"""
+    """情報インテークのルートは goalie.json の intake（集約マークダウンの共有・非共有の置き場所）だけで決める。"""
     if values:
-        raise DiscoveryConfigError(f"{label}.paths は使えません。ルートは .goalie/intake.json に指定してください")
+        raise DiscoveryConfigError(f"{label}.paths は使えません。置き場所は goalie.json の intake.public・intake.private に指定してください")
     if not on:
         return []
     import intake
     try:
-        root = intake.read_root(goal)
+        roots = intake.all_roots(intake.read_roots(goal))
     except ValueError as exc:
         raise DiscoveryConfigError(str(exc)) from exc
-    return [str(root)] if root else []
+    return [str(root) for root in roots]
 
 
 def approval_requirement(config: dict, prop: dict) -> str | None:
@@ -1466,27 +1467,34 @@ INTAKE_CLOSED = {"done", "closed", "removed"}
 INTAKE_DUE_DAYS = 3
 
 
-def info_intake(paths: list[Path], now: dt.datetime) -> list[dict]:
-    """情報インテークの未完了項目から、期限・担当・未返信の事実を拾う。"""
+def info_intake(paths: list[Path], now: dt.datetime, hub: Path | None = None) -> list[dict]:
+    """集約マークダウンの未完了の投稿から、期限・担当・未返信の事実を拾う（印付けの台帳の印も重ねる）。"""
     import intake
     signals = []
     today = now.astimezone().date()
-    for root in paths:
-        for item in intake.scan(root):
-            if item["status"].strip().lower() in INTAKE_CLOSED:
-                continue
-            label = f'{item["source"]}:{item["external_id"]}' if item["source"] else item["identity"]
-            kinds = []
-            due = _date(item["due_at"][:10])
-            if due is not None and (due - today).days <= INTAKE_DUE_DAYS:
-                kinds.append(("info_due_soon", f"期限 {due.isoformat()}"))
-            if item["assignee"].strip().lower() == "self":
-                kinds.append(("info_assigned", "自分の担当"))
-            if item["needs_reply"]:
-                kinds.append(("info_unanswered", "返信待ち"))
-            for kind, why in kinds:
-                signals.append(candidate(kind, Path(item["path"]), [item["identity"]],
-                                         f'{why}: {item["title"]}（{label}）', identity_key=item["identity"]))
+    wanted = {Path(path).resolve() for path in paths}
+    if hub is not None:
+        # 全ルートで重複を解消し、非共有の区分と記録済みの版を反映してから絞る。
+        items = [row for row in intake.scan(hub)
+                 if any(Path(row["path"]).resolve().is_relative_to(root) for root in wanted)]
+    else:
+        raise ValueError("info_intake には置き場所の区分を確認できるハブが必要です")
+    for item in items:
+        if item["status"].strip().lower() in INTAKE_CLOSED:
+            continue
+        label = item["identity"]
+        kinds = []
+        due = _date(item["due_at"][:10])
+        if due is not None and (due - today).days <= INTAKE_DUE_DAYS:
+            kinds.append(("info_due_soon", f"期限 {due.isoformat()}"))
+        if item["assignee"].strip().lower() == "self":
+            kinds.append(("info_assigned", "自分の担当"))
+        if item["needs_reply"]:
+            kinds.append(("info_unanswered", "返信待ち"))
+        for kind, why in kinds:
+            signal = candidate(kind, Path(item["path"]), [label],
+                               f'{why}: {item["title"]}（{label}）', identity_key=label)
+            signals.append({**signal, "visibility": item["visibility"]})
     return signals
 
 
@@ -1543,11 +1551,13 @@ def harvest_sources(config: dict, now: dt.datetime, *, runner=None) -> tuple[dic
             kwargs.update(mode=source["mode"], vault_name=source["vault"], runner=runner, on_fallback=fallback)
         if name == "prompt_assets":
             kwargs["session_paths"] = usable_sessions
+        if name == "info_intake":
+            kwargs["hub"] = source.get("hub")
         return COLLECTORS[name](roots, now, **kwargs)
 
     # スニペットの照合には読めたセッションルートだけを使う。
     order = ("session_logs", *(name for name in COLLECTOR_NAMES if name != "session_logs"))
-    cross_root = {"session_logs", "prompt_assets", "codd_retro", "ltm_use"}
+    cross_root = {"info_intake", "session_logs", "prompt_assets", "codd_retro", "ltm_use"}
     for name in order:
         source = sources[name]
         if not source["enabled"] or not source["paths"] or source.get("harvest") is False:
@@ -1866,7 +1876,8 @@ def current_source(config: dict, source: dict, *, unchanged: bool, coverage: dic
 
 
 def evaluation_material(goal: Path, config: dict, excluded: set, remaining: int):
-    signals = active_signals(goal)
+    import intake
+    signals = [row for row in active_signals(goal) if intake.allowed(goal, row)]
     coverage = _decode_coverage(_index_bytes(index_dir(goal) / "coverage.json", b"{}"))["roots"] if signals else {}
     signals.sort(key=lambda row: row["id"])
     signals.sort(key=lambda row: (row["count"], _timestamp(row["last_seen"])), reverse=True)
@@ -1891,6 +1902,8 @@ def evaluation_material(goal: Path, config: dict, excluded: set, remaining: int)
         record = {"signal_id": row["id"], "source_path": row["source_path"], "identity": identity,
                   "kind": row["kind"], "locations": row["locations"],
                   "roots": [{"collector": name, "root": _root_key(root)} for name, root, _ in roots]}
+        if "visibility" in row:
+            record["visibility"] = row["visibility"]
         verified.append((row, relative, root, record))
     if not verified:
         return None

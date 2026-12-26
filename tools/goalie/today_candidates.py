@@ -58,7 +58,7 @@ def _excerpt(value, limit: int, *, multiline: bool = False) -> str:
 
 
 def source_key(item: Mapping) -> str:
-    return "src-" + _hash([item["source"], item["external_id"]])
+    return "src-" + _hash([item["source"], item.get("scope", ""), item["external_id"]])
 
 
 def changed_snapshot(items: Iterable[Mapping], prior_revisions: Mapping, *,

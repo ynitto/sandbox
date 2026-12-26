@@ -33,16 +33,11 @@ class Migrating(RuntimeError):
 PLACES = {
     # 設定（人とウィザードが書く）
     "obsidian.json": "config",
-    "intake.json": "config",
     # 状態（goalie だけが書く）
     "feed-events.json": "ledger",
     "feed-recurrence.json": "ledger",
     "feed-triage.json": "ledger",
     "feed": "ledger",                  # フィードノートの予約（feed/<sha>.json）
-    "teams-adapter.json": "ledger",
-    "mail-adapter.json": "ledger",
-    "meeting-adapter.json": "ledger",
-    "knowledge-archive.json": "ledger",
     "schedule.json": "ledger",
     "batch.json": "ledger",
     "today-pilot": "ledger",
@@ -51,7 +46,6 @@ PLACES = {
     "feed-inbox": "queue",
     "tool-directives.jsonl": "ledger",   # ツール指示の実績の正本（診断ログではない）
     "learning.jsonl": "ledger",          # トリアージの学習台帳（learning.py）
-    "raw-cleanup.json": "ledger",        # 原文の退避の確認と移動の記録（raw_cleanup.py）。退避先の raw-old/ はハブ直下で動かさない
 }
 # 新しい台帳を足すときは、読み書きを place() で引くようにしてから、ここに足す（旧の場所に書き続けると移行後に二重になる）。
 
@@ -128,7 +122,7 @@ def rel(root: Path, name: str) -> Path:
 # 3. 新しい場所へ移すときは最後に layout.json を書き、台帳を消す。戻すときは layout.json を先に消す。
 # 途中で止まったら（強制終了など）、台帳を見て再開するか元に戻す。両方にある・中身が違うときは上書きしない。
 
-LOCKS = ("meeting-adapter.lock", "raw-cleanup.lock", "learning.jsonl.lock", ".obsidian.lock", "feed-triage.lock", "batch.lock", "cycle.lock", "lock")
+LOCKS = ("learning.jsonl.lock", ".obsidian.lock", "feed-triage.lock", "batch.lock", "cycle.lock", "lock")
 
 
 def plan(root: Path, *, back: bool = False) -> list[tuple[str, Path, Path]]:

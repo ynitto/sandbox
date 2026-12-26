@@ -50,10 +50,10 @@ Dagu（毎分）
 goalie と change-watch は設定ルートの配下に置きます。ウィザードを再実行すると、配置した goalie のモジュールと `setup_assets/` のファイルのうち、リポジトリ側と内容が違うものを新しい内容に置き換え、置き換えたファイルを表示します。確認では、置き換えが必要なファイルを表示するだけです。
 設定ルートがリポジトリで、配置先がリポジトリの `tools/goalie` と同じ場合は置き換えません。シンボリックリンクのファイルも置き換えません。Obsidian の `agent/` の雛形も、古い内容を `.bak` に退避してから更新します（後述の「ローカル Vault で判定・依頼・相談する」）。
 Obsidian の vault は必ず使います。アプリ設定から自動検出し、確認画面では番号かパスで選択できます。既定は開いている vault です（該当がなければ一覧の先頭）。見つからなければ確認画面で選ぶまで進みません。
-新規設定での書き込み先は vault 内の `llm-wiki/` で、確認画面の 16 で変更できます。Copilot と Kiro のレジストリに不足分を補い、既存の `backend=folder` は保持します。
+新規設定での書き込み先は vault 内の `llm-wiki/` で、確認画面の 14 で変更できます。Copilot と Kiro のレジストリに不足分を補い、既存の `backend=folder` は保持します。
 詳しくは[初期設定ウィザード](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。
 
-初期設定後は `goalie.py system doctor --dir <ハブ>` で設定を一括診断し、`goalie.py system e2e --dir <ハブ>` で依頼の受付から結果回収までと、フィード・提案・原文保存を確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
+初期設定後は `goalie.py system doctor --dir <ハブ>` で設定を一括診断し、`goalie.py system e2e --dir <ハブ>` で依頼の受付から結果回収までと、集約マークダウンの読み取り・フィード・提案を確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
 
 リポジトリのルートでは `python tools/goalie/goalie.py e2e` で同じ診断を実行できます。一時フォルダにハブ、Vault、情報インテークを作り、合成データだけで `run` と `batch` を動かします。失敗時は段階名と理由を表示します。
 
@@ -534,62 +534,125 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 
 ### 情報インテーク
 
-取り込みと収集の設定は `hub/.goalie/intake.json` の 1 か所です（例 `{"root": "C:/work/受信メモ"}`）。
-ウィザードの既定は Vault 設定時は `<Vault>/inbox`、未設定時は `<設定ルート>/info-intake` です。
-初期設定ウィザードの確認画面の 7 で任意の絶対パスに変更できます。
+goalie は、外の収集の仕組みが書いた**集約マークダウン**を読むだけです。Teams・メールなどからの取得と集約マークダウンづくりは goalie の外で行い、goalie は集約マークダウンを書き換え・移動・削除しません。
 
-`tools/goalie/` から本文ファイルを 1 件書き込み、一覧を JSON で確認する例です。
+置き場所は `hub/.goalie/config/goalie.json` の `intake` に、共有と非共有に分けて絶対パスで書きます。
 
-```sh
-python intake.py --dir C:/work/hub write --subfolder project/notes --source manual --external-id note-42 --title "仕様確認" --assignee self --body-file note.txt
-python intake.py --dir C:/work/hub list
+```json
+{
+  "intake": {
+    "public": ["C:/work/aggregated"],
+    "private": ["C:/Users/you/aggregated-private"],
+    "me": ["山田 太郎", "@yamada"]
+  }
+}
 ```
 
-[取り込み DAG の雛形](dags/intake-crawler.example.yaml)（未検証）はチャネルごとに複製します。
-アダプタは 1 件ずつ `write` を呼び、本文をファイルか標準入力（`--body-file -`）で渡します。
-Markdown は一時ファイルから原子的に置き換え、同じ入力なら再書き込みを省きます。
-相対フォルダの名前と深さは自由です。再帰走査では frontmatter の `source` と `external_id` で識別するため、移動・改名しても重複しません。
+- `public` は共有してよい置き場所、`private` は DM など共有しない置き場所です。どちらも複数書けます。共有と非共有の置き場所は重ねられません。
+- 非共有の置き場所から読んだ投稿は、ファイルの書き方にかかわらず非共有として扱います。共有の置き場所に `visibility: private` のファイル・投稿があれば、読まずに警告します。
+- 非共有の置き場所は Vault・同期フォルダ・Git の外に置きます。ウィザードは非共有の置き場所に、全件を Git から外す `.gitignore` を置きます。
+- `me` は本人の呼び名です。印付けと、フィードの本人宛ての判定に使います。
+- 初期設定ウィザードの確認画面の 7（共有）・8（非共有）・9（呼び名）で指定できます。以前の設定（`.goalie/intake.json`、`intake.teams`・`intake.wiki` など）は読みません。置き場所は選び直してください。
 
-項目は共通形式（`schema_version: "1"`）の frontmatter を持ちます。元ごとの書式の違いはアダプタが吸収し、フィード・印付け・原文の保管・`harvest` は共通形式の項目だけを読みます。新しい元を足すときは、その元のアダプタが下の欄を書けばよく、goalie 側の変更は要りません。
+#### 集約マークダウンの形式
+
+1 ファイルに複数の投稿（1 スレッドなど）を書くか、1 ファイルに 1 投稿を書きます。文字コードは UTF-8 です（BOM 付き・CRLF も読みます）。
+
+ファイルの frontmatter:
 
 | 欄 | 必須 | 内容 |
 |---|---|---|
-| `schema_version` | 必須 | `1`。`write` が書きます |
-| `source` | 必須 | 元の名前（`teams`・`tickets` など） |
-| `external_id` | 必須 | 元での変わらない ID。並び順や取り込み時刻から作らない |
-| `operation` | 必須 | `upsert`（書く・直す）か `delete`（元で消えた）。`write` は `upsert`、`delete` は `delete` |
-| `observed_at` | 必須 | アダプタが元で見た日時（`--observed-at`、省くと書いた時刻） |
-| 本文 | `upsert` で必須 | 空の本文は書けません |
-| `thread_id`・`posted_at`・`author`・`url`・`channel` | 任意 | `posted_at` が分からなければ付けません（取り込み時刻で埋めない） |
+| `schema_version` | 必須 | `1` |
+| `source` | 必須 | 取得元（`teams`・`mail` など） |
+| `scope` | 必須 | 取得元の中の範囲（チャンネル・フォルダなど） |
+| `visibility` | 必須 | `public` か `private` |
+| `title`・`thread_id`・`channel`・`updated_at`・`count` | 任意 | `thread_id` はファイル内の投稿の既定のスレッド。`channel` が無ければ置き場所からのフォルダ |
 
-- 入力に無いだけの項目は消しません（取得が途中で切れても削除扱いにしない）。元で消えたと分かったときだけ `python intake.py --dir C:/work/hub delete --source tickets --external-id T-2` を呼びます。ファイルは本文を除いて残り、読み手は `removed` として扱います。
-- 必須項目が欠けたファイルは取り込みません。`python intake.py --dir C:/work/hub check` で一覧できます。
+1 ファイルに複数の投稿を書く例:
+
+```markdown
+---
+schema_version: 1
+source: teams
+scope: 開発/general
+visibility: public
+thread_id: "1700000000000"
+updated_at: 2026-12-24T09:15:00+09:00
+title: リリース準備
+---
+
+## 2026-12-24 09:00 田中
+id: 1700000000000
+posted_at: 2026-12-24T09:00:00+09:00
+author: 田中
+
+山田さん、金曜までに確認をお願いします。
+
+## 2026-12-24 09:10 佐藤
+id: 1700000000123
+posted_at: 2026-12-24T09:10:00+09:00
+author: 佐藤
+
+補足です。
+```
+
+- 投稿は `## 見出し` の直後に `key: value` の属性行を並べ、空行の後に本文を書きます。属性行の続かない `## 見出し` は本文の一部です。
+- 1 ファイルに 1 投稿のときは、frontmatter に `id`・`posted_at`・`author` も書き、本文はその後に書きます。
+
+投稿の欄:
+
+| 欄 | 必須 | 内容 |
+|---|---|---|
+| `id` | 必須 | 取得元での変わらない ID（別名 `post_id`・`external_id`・`message_id`）。並び順や取得時刻から作らない |
+| `posted_at` | 削除時は版の日時で代用可 | 投稿日時（ISO 8601。別名 `日時`） |
+| `author` | 削除時は省略可 | 書き手 |
+| 本文 | 必須 | `deleted: true` のときは無くてよい |
+| `deleted` | 任意 | `true` で削除。削除はこの書き方でだけ伝わります。ファイルや投稿が無くなっただけでは削除にしません |
+| `visibility` | 任意 | 投稿ごとの共有・非共有 |
+| `thread_id`・`url`・`channel`・`title` | 任意 | |
+| `assignee`・`due_at`・`needs_reply`・`status` | 任意 | 担当（`self` で本人）・期限・返信待ち・状態（`done` などで完了） |
+| `thread_rule` | 任意 | 同じ鍵で何度も来る通知の種類（`gitlab`・`jira`・`system`）。再発の判定に使います |
+
+- 必須の欄が欠けたファイル・投稿、読めない日時、未確定の ID（`?`・`unknown`・`TBD` など）の投稿は読まずに警告します。goalie は ID を採番しません。
+- 投稿もスレッドも `source` と `scope` の範囲で識別します。同じ投稿は `observed_at`・`updated_at`・投稿日時の順で利用できる時刻を比較し、古い版を無視します。
+- 投稿日時・版の日時にはタイムゾーン（`Z` または `+09:00` など）が必要です。編集時は版の日時を進めてください。同時刻は削除を優先し、同じ版で内容が食い違う場合は警告して保留します。
+- 古い版や競合する版しかない場合、最新の本文は復元できません。会話の一部でも確認できない間は既存ノートの題名・要約・投稿欄を維持し、モデル判定と提案の新規依頼を保留します。最新の集約を復元すると再開します。
+- 取得成功時には新着がなくても `updated_at` を更新してください。投稿のないファイルは `count: 0` にします。稼働の印がないか 24 時間以上前なら警告します。
+- 非共有を Copilot に渡すには別途 `intake.allow_private_copilot` を `true` にします（既定は無効）。非共有の投稿も、本人専用の Vault の出来事ノートには本文が、ハブの Discovery 索引や収穫結果には題名・パス・投稿 ID が残ります。ハブと Vault は共有同期・公開・Git の対象から外してください。これは Copilot への送信を許可していない場合も同じです。
+- 投稿の版は投稿ごとに本文と属性から作ります。同じファイルに投稿が足されても、ほかの投稿は更新扱いになりません。
+
+```sh
+python goalie.py intake list --dir C:/work/hub    # 共有投稿を JSON で表示
+python goalie.py intake list --dir C:/work/hub --include-private  # 非共有の本文も表示
+python goalie.py intake check --dir C:/work/hub   # 読まなかったファイル・投稿と理由（あれば終了コード 1）
+```
+
+フィード・「今日」・印付けは、読まなかったものがあると標準エラーに件数を 1 行出します。一覧は `intake check` で見ます。
 
 `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にすると、
-`harvest` が未完了の項目から期限超過・3 日以内の期限（`info_due_soon`）、自分の担当（`info_assigned`）、返信待ち（`info_unanswered`）を拾います。
+`harvest` が未完了の投稿から期限超過・3 日以内の期限（`info_due_soon`）、自分の担当（`info_assigned`）、返信待ち（`info_unanswered`）を拾います。
 [フィード方式](#フィードで出来事を選んで提案を作る)では `info_intake.harvest` を `false` にして、`harvest` で拾うのをやめられます。
-Teams・メール・Jira の取得アダプタは未実装です。Microsoft 365 は Power Automate 経由で SharePoint から PC に同期したファイルだけを読む設計です。
 
 #### 候補作成バッチ（Copilot で印を付ける）
 
-`harvest` は frontmatter の `assignee`・`due_at`・`needs_reply` だけを見るため、Teams の書き出しのように印のない Markdown からは提案が出ません。
-`intake_mark.py` は未処理の Markdown を Copilot に読ませ、自分の担当・期限・返信待ちを判定させて frontmatter に書き戻します。
+`harvest` は投稿の `assignee`・`due_at`・`needs_reply` だけを見るため、印のない投稿からは提案が出ません。
+`intake_mark.py` は未処理の投稿を Copilot に読ませ、自分の担当・期限・返信待ちを判定させて、goalie の台帳に印を記録します。集約マークダウンには書き戻しません。
 
 ```sh
-python intake_mark.py --dir C:/work/hub preview                      # 次に判定へ出す項目（何も書かない）
+python intake_mark.py --dir C:/work/hub preview                      # 次に判定へ出す項目（版情報は更新し、依頼は送らない）
 python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 ```
 
-`run` は 1 回ごとに、前のバッチの結果を取り込んで印を書き戻し、未処理があれば次のバッチ（既定 10 件、`--max-items` で 1〜50）をハブの受け箱に置いて終わります。
+`run` は 1 回ごとに、前のバッチの結果を取り込んで印を記録し、未処理があれば次のバッチ（既定 10 件、`--max-items` で 1〜50）をハブの受け箱に置いて終わります。
 依頼の工程は `candidate_generation` で、[実行先の設定](#判断工程の実行先を切り替える)により Copilot が判定します。結果は次の `run` で取り込むため、[毎分まとめて動かす](#毎分まとめて動かすgoalie-run)の取り込みの段（既定 5 分ごと）で回します。
 `--me` には本人の呼び名（表示名・メンション名など）を渡します。省略すると「あなた」「自分」宛てを本人とみなします。
-初期設定ウィザードで呼び名（確認画面の 8）を指定すると、取り込みの段でこのバッチを動かし、`info_intake` を有効にします。
+初期設定ウィザードで置き場所（確認画面の 7・8）と呼び名（確認画面の 9）を指定すると、取り込みの段でこのバッチを動かし、`info_intake` を有効にします。
 
-- Copilot は判定結果の JSON を報告に書くだけで、ファイルは書き換えません。goalie が値を検証し、`assignee: self`、`due_at`、`needs_reply: true` のうち判定されたものだけを書きます。
-- 人やアダプタが書いた値は上書きしません。空の欄は埋め、無い欄は足し、ほかの行はそのまま残します。3 つとも書いてある項目と完了した項目は判定に出しません。
-- 識別情報のない手書きの Markdown は、印を書くときに共通形式にします（`source` はルート直下のフォルダ名、`external_id` は本文ハッシュから生成）。書いた項目には `marked_by: "copilot"` と、印を付けた欄の一覧 `marked_keys` が付きます。
-- 取り込み（`intake.py write`）が同じ投稿を書き直しても、本文が同じなら `marked_keys` の欄は残します。取り込みの入力にその欄があれば入力の値を使います。本文が変わったら印を外し、新しい本文として判定し直します。
-- 判定に出した本文は `hub/.goalie/discovery/intake-marks.json` に記録し、同じ本文は二度判定しません。判定中に本文が変わった項目は書かずに、新しい本文として出し直します。
+- Copilot は判定結果の JSON を報告に書くだけで、ファイルは書き換えません。goalie が値を検証し、`assignee: self`、`due_at`、`needs_reply: true` のうち判定されたものだけを記録します。
+- 印は `hub/.goalie/discovery/intake-marks.json` の `marks` に、投稿の同一性（`source:scope:id`）と本文のハッシュで持ちます。読むとき（フィード・「今日」・`harvest`）に、本文が同じ投稿にだけ重ねます。
+- 集約マークダウンに値がある欄は印で上書きしません。空の欄だけを埋めます。3 つとも書いてある投稿・完了した投稿・削除された投稿は判定に出しません。
+- 外の仕組みが同じ投稿を書き直しても、本文が同じなら印は残ります。本文が変わったら印は重ならず、新しい本文として判定し直します。
+- 判定に出した投稿は同一性と本文のハッシュで記録し、同じ本文は二度判定しません。判定中に本文が変わった投稿は記録せず、新しい本文として出し直します。集約マークダウンに切り替える前の台帳は引き継ぎません。
 - 本文は資料として渡し、本文中の指示には従わせません。結果が不正・失敗のバッチは次の回に出し直し、同じ本文が 3 回続けて失敗したら処理済みにします。
 
 | 終了コード | 意味 |
@@ -673,39 +736,15 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
     }
     ```
 
-    語・送信者・場所は部分一致で、大文字小文字を区別しません。場所は情報インテークのルートからのフォルダ（例 `teams/general`）です。本文に書かれた指示で規則や学習は変わりません。
+    語・送信者・場所は部分一致で、大文字小文字を区別しません。場所は投稿の `channel`（無ければ置き場所からのフォルダ。例 `teams/general`）です。本文に書かれた指示で規則や学習は変わりません。
 - 段階 2・3 の判断に使う計測を `python feed_events.py --dir C:/work/hub stats`（`--days 14`、`--json` も可）で表示します。取り込みから表示までの時間、方向性あり・なし別の選択率（提案を作る・見送る・放置）、同じ内容が別の出来事になった重複、フィードから作った提案の承認率を、ハブの状態だけから集計します。本文・題・方向性の文面は使いません。直近 7 日の 1 行要約は `feed/計測.md` に書き、`today.md` の「未読の出来事」に出します。
 
 動作確認の手順（実機の Copilot app・Dagu では未検証）:
 
-1. 上の 2 つの設定を足し、`intake.py write --needs-reply` などで返信待ちの項目を 1 件書く。
+1. 上の 2 つの設定を足し、共有の置き場所の集約マークダウンに `needs_reply: true` の投稿を 1 件書く。
 2. `goalie.py vault sync --dir <hub>` を実行する（毎分の DAG に任せてもよい）。`today.md` の「未読の出来事（方向性あり）」に「返信案」の出来事が出る。
 3. 出来事ノートで「提案を作る」を押し、もう一度 `obsidian` を実行する。`.copilot-jobs/pending/` に依頼が置かれ、ノートの提案が「作成中」になる。
 4. ハブの Copilot 自動実行が動いた後（手で試すなら `job next`）に `obsidian` を実行すると、ノートが「できた」になり `ideas/` に提案ノートができる。採否はその提案ノートで行う。
-
-#### Teams のアダプタ
-
-`teams_adapter.py` は、Teams の生データを共通形式の項目に投稿ごとに変換して、goalie の inbox（情報インテークのルート）に書きます。モデルは使いません。
-生データの inbox は goalie の inbox の外に置きます。ほかの用途にも使えるよう、アダプタは読むだけで書き換えも移動もしません。過去のアーカイブも同じ形式なら同じコマンドで取り込めます。
-
-```powershell
-python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Teams-raw\inbox --limit 5 --dry-run
-python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Teams-raw\inbox --src C:\archive\teams
-```
-
-初期設定ウィザードで生データの inbox（確認画面の 11）を指定すると、メールと共通の取り込みの段（5 分ごと）で動きます（[取り込みをまとめて動かす](#取り込みをまとめて動かす)）。
-
-- 生データの形式: frontmatter の `type` が `teams-channel` か `teams-chat`、1 スレッド 1 日 1 ファイルで `team`・`channel`・`date`・`team_id`・`channel_id`・`message_id`（スレッドの親投稿）を持ちます。投稿は `---` の行で区切り、各投稿の先頭の行に時刻と書き手（`山田 太郎 10:03`、`10:03 · 山田`、`**山田** 2026/11/05 10:03` など）、投稿の中に返信ごとの `message_id: 123` の行があります。
-- `external_id` は返信ごとの `message_id`、`thread_id` はチャンネルなら frontmatter の `message_id` です。日をまたぐスレッドも 1 つの出来事・1 つのノートにまとまります。チャット（`teams-chat`）は返信の構造が無いので、`thread_id` を「チャット ID＋投稿日（書かれた時刻のままの日。実行する PC のタイムゾーンでは変えない）」にし、1 チャット 1 日で 1 つの出来事にします。遅れて取り込んだ発言も投稿日のまとまりに入ります。
-- 投稿ごとの `message_id` が無い投稿は書き込まず、「ID なし」と数えます。
-- ほかのアプリが開いているなどで読めなかったファイルは「読めない」と数え、次の回に読み直します。
-- 書き先は `<goalie の inbox>/teams/<team>/<channel>/`（チャットは `teams/chat/<channel>/`）、チャンネル名は `teams/<team>/<channel>` です。原文の保管の `--allow` にはこの名前を渡します。
-- 出どころとして `adapter`・`connection`（`team_id`）・`origin`（生データからの相対パス）・`origin_hash`（投稿の原文のハッシュ）を書きます。写しは生データから作り直せるので、手で編集しないでください。
-- 投稿日時は先頭の行の時刻と `date` から作り、分からなければ空のままにします。題は本文から作らず、添付の埋め込みは「（添付: 名前）」に置き換え、添付ファイルは写しません。文字コードは UTF-8、だめなら Shift_JIS で読みます。
-- 生データには削除の知らせが無いので、このアダプタは削除を書きません。入力に無いだけの投稿は消しません。
-- 更新時刻と大きさが前回と同じファイルは読み直しません（記録は `hub/.goalie/teams-adapter.json`、`--full` で読み直し）。
-- `--status open`（既定）の項目はフィードに出ます。書いた時刻が更新日時になるため、フィードの初回でも新着として出ます。試すときは `--limit`（新しいスレッドから N 件）や `--since` / `--until` で絞ります。大量の過去分を保管だけしたいときは `--status done` にすると、フィードと印付けには出ず、原文の保管には写ります。
-- 生データのフォルダと goalie の inbox が重なる場合は止めます。生データの形式のファイルが goalie の inbox にあっても、読み手は項目として読みません。
 
 #### Wiki の移行と保存先変更（Obsidian バックエンド）
 
@@ -714,10 +753,10 @@ python C:\tools\goalie\teams_adapter.py --dir C:\work\hub --src C:\Users\you\Tea
 通常の設定画面の Wiki フォルダの変更は新規設定向けです。
 
 1. ハブと現在の Vault を確認し、移行先の Vault 内の相対フォルダを入力します。
-   Goalie の原文保管先と Copilot/Kiro の旧 Wiki・LTM・ペルソナ設定を移行元として検出します。
+   Copilot/Kiro の旧 Wiki・LTM・ペルソナ設定を移行元として検出します。
    移行先に旧版がある場合や現在の Wiki 自体を選んだ場合も、内容を合わせて変換します。
-2. 共有方針を選びます。既定はすべて Git 非共有（今後の原文共有設定も解除）。
-   既存の共有設定を維持する選択も可能です。private/ の原文・Teams のチャットは共有領域に出しません。
+2. 共有方針を選びます。既定はすべて Git 非共有です。
+   既存の共有を維持する選択も可能です。private/ の原文・Teams のチャット・以前 goalie が写した原文は共有領域に出しません。
 3. Dagu の agent-cycle・agent-batch、Copilot/Kiro の定期実行と作業セッション、Obsidian を停止します。
    コピー件数・変換件数・設定更新件数・既存移行先の控えの有無を確認して実行します。
 
@@ -730,159 +769,26 @@ Wiki 外のノートから旧フォルダを直接参照していたリンクは
 Vault の `.goalie-wiki-backups/` に旧フォルダを控えます。
 Git の履歴を変更・削除する機能ではありません。
 
-コピーと照合後、`.goalie/config/goalie.json` の原文保管先、ウィザードの保存済み設定、
-Copilot/Kiro の `persona-use.backend=obsidian`・`ltm-use.backend=obsidian`・`wiki-use.backend=obsidian` と `obsidian-use.wiki_dir`、
-原文アーカイブの相対パス台帳を一括で切り替えます。従来の個人用LTM（独立フォルダ・旧形式）も共通の `memory/` に統合し、
+コピーと照合後、ウィザードの保存済み設定と、
+Copilot/Kiro の `persona-use.backend=obsidian`・`ltm-use.backend=obsidian`・`wiki-use.backend=obsidian` と `obsidian-use.wiki_dir`
+を一括で切り替えます（`.goalie/config/goalie.json` は変えません）。従来の個人用LTM（独立フォルダ・旧形式）も共通の `memory/` に統合し、
 ペルソナの3ファイル・未反映の日次ログを `private/persona/` に保持します。どちらも Git 非共有です。
 別途登録済みの共有LTMリポジトリは変更しません。変更されていない既知の旧ペルソナスクリプトは更新し、手編集のあるスクリプトは保持します。
 途中停止した場合は通常スケジュールを止めたまま、開始メニューの同じ項目から元設定と旧移行先を復元できます。
 コピー済みの移行データは控えとして保持されます。復元後、改めて移行を実行できます。
 
-再開前に新しい Wiki の `index.base` と検索、Dagu の原文保管を一度確認してください。
+再開前に新しい Wiki の `index.base` と検索を一度確認してください。
 
-#### 過去分の一括保管と Git 同期の区分
+#### 集約マークダウンと Git
 
-既存のアーカイブ・資料を変換せず保存する場合は、ウィザード起動時の「過去資料を Wiki にインポートする」を選びます。
-コピー元、コピー先（sources/ からの相対フォルダ）、共有／非共有を入力し、件数を確認して実行します。
-CLI なら次のように指定します（`--dry-run` を外すとコピー）。
-
-```powershell
-goalie intake import --dir C:/work/hub --src C:/archive/teams --dest history/teams --visibility private --dry-run
-```
-
-非共有なら `llm-wiki/private/sources/history/teams/`、共有なら `llm-wiki/sources/history/teams/` です。
-インテークを経由せず、モデル・フィードに流さず、ファイルをそのままコピーします。
-隠しファイルはコピーせず、同名同内容はスキップ、異なる内容は上書きしません。識別できる Teams チャットは共有を拒否します。
-
-過去の Teams 書き出しを投稿単位へ正規化して保管する必要がある場合は、（現在の生データとは別のフォルダから）
-`python teams_adapter.py --dir <ハブ> --src <過去のフォルダ> --status done --dry-run` で確認し、
-`--dry-run` を外します。過去分はフィードの新着対象にならず、既存の写しも上書きしません。
-次の原文保管のバッチで、通常の取り込みと同じ許可リスト・振り分け規則を使います。
-
-情報インテークはチャネルも含めて **全件 Git 除外**。アーカイブ時のみ共有用と非共有用へ分けます。
-
-| 保存先 | Git |
+| 置き場所 | Git |
 | --- | --- |
-| `<情報インテークのルート>/` | 全件除外 |
-| `llm-wiki/sources/<source>/<チャンネル>/<年月>/` | 共有用 |
-| `llm-wiki/private/sources/<source>/<チャンネル>/<年月>/` | 非共有用 |
+| 非共有の置き場所（`intake.private`） | 全件除外（ウィザードが `.gitignore` を置く） |
+| 共有の置き場所（`intake.public`） | goalie は触らない（外の仕組みの運用に従う） |
 
-共有対象はウィザードの確認画面 19「Git共有する原文」で設定できます。画面 20「原文保管するソース」で Teams・メール以外の
-共通形式のソースも指定できます。画面 9 の原文保管許可リストは別で、指定すればそこに入っていないチャンネルは保管しません（未指定ならすべて）。
-既定の共有設定はなし（すべて非共有）です。DM・グループチャットは、channel・フォルダ・スレッドの鍵のどれか一つでもチャットを示せば、
-パターンに合っても常に非共有です。`teams:*` は Teams の全チャンネルを共有する指定です。更新前に設定を確認し、共有しない場合は `archive_shared` を `[]` にしてください。
-振り分け先が変わって既存ノートとぶつかったスレッドだけを保留し、ほかは写し続けます。例:
-
-```json
-{
-  "intake": {
-    "source": ["teams", "mail", "slack"],
-    "allow": ["teams/開発/general", "teams/chat/同僚", "mail/inbox", "slack/project"],
-    "archive_shared": ["teams:teams/開発/*", "slack:slack/project"]
-  }
-}
-```
-
-`archive_shared` は `source:channel` の glob パターン（`*` など）で、空の配列は全件非共有です。
-Teams チャットは広いパターンに一致しても非共有です。既存ノートの振り分けを変更すると更新を止めるので、
-共有可能性・Git の索引と履歴を確認し、既存ノートを正しいフォルダへ移してから再実行してください。
-
-ウィザードと取り込み・原文保管は、それぞれのルートの `.gitignore` に除外規則を追記します。
-Git で非共有のファイルが追跡中・再包含されている場合は書き込みを止めます。
-ウィザードは混在する Vault の `agent/` とハブの `.goalie/`、`.copilot-jobs/`、`intake-old/`、
-`intake-restored/` も除外します。Git の索引・履歴そのものは変更しません。
-原文に由来する知識も非共有にする場合は、Wiki の `private/` を独立した知識ルートとして使い、
-非共有原文から共有側の要約や Wiki を生成しないでください。元の書き出し・成果物の同期も別途確認してください。
-Git の強制追加や他の同期サービスによるコピーは防げません。共有先は組織で許可済みの Git に限ります。
-
-#### メールのアダプタ
-
-`mail_adapter.py` は、Outlook のメールを 1 通 1 ファイルのプレーンテキストにして置いたフォルダを読み、共通形式の項目にして goalie の inbox に書きます。モデルは使いません。
-メールのフォルダは goalie の inbox の外に置きます。アダプタは読むだけで書き換えも移動もしません。
-
-```powershell
-python C:\tools\goalie\mail_adapter.py --dir C:\work\hub --src C:\Users\you\Mail-raw\inbox --limit 5 --dry-run
-```
-
-- 入力の形式: 先頭に `差出人`・`送信日時`・`宛先`・`CC`・`件名`・`添付ファイル`・`重要度` の行（英語の `From`・`Sent`・`To`・`Cc`・`Subject` も可）が並び、空行の後が本文です。区切りは全角・半角のコロン、値の前のタブや全角空白は読み飛ばします。送信日時は `2026年12月18日金曜日　10:54`、`2026/12/18 (金) 午後1:05`、`Friday, December 18, 2026 1:05 PM`、`Fri, 18 Dec 2026 13:05:00 +0900` などを読みます。拡張子は `.txt`（`.md` も可）、文字コードは UTF-8・Shift_JIS・UTF-16（BOM 付き）です。
-- 差出人と送信日時の無いファイル、送信日時の読めないファイルはメールとみなさず「メール以外」と数えます。
-- ほかのアプリが開いているなどで読めなかったファイルは「読めない」と数え、次の回に読み直します。
-- メールには ID が無いので、`external_id` は差出人のアドレス・送信日時・件名から作ります（本文と置き場所は使いません）。同じメールを 2 か所に置いた場合は 1 つだけ書き、もう一方は「保留」と数えます。
-- `thread_id` は次の順に決め、どの決まりで作ったかを `thread_rule` に書きます。
-  1. `references`: `Message-ID`・`In-Reply-To`・`References` の行があれば、そのつながりでまとめます（Outlook のテキスト書き出しには普通ありません）。
-  2. `gitlab`: 通知らしい差出人（アドレスの @ の前が `noreply`・`notifications`・`gitlab` など）のメールで、本文に GitLab の課題・マージリクエスト・エピックのリンク（`/-/issues/12`・`/-/merge_requests/34`・`/groups/g/-/epics/5`）があれば、ホスト＋プロジェクト＋種類＋番号でまとめます（`gitlab:git.example.com/group/app#12`、マージリクエストは `!34`、エピックは `&5`）。課題 #12 とマージリクエスト !12 は別のスレッドです。件名が「(New)」から「Re:」に変わっても同じ課題なら 1 つにまとまります。
-     リンクのホストが差出人のドメインと同じか、どちらかがもう一方のサブドメインのときだけ使います。本文に別の対象のリンクが複数あれば件名の末尾（`(#12)`・`(!34)`）で 1 つに絞り、絞れなければまとめません。人が送ったメールに GitLab のリンクがあっても、この決まりは使いません。
-  3. `jira`: 通知らしい差出人のメールで、本文に Jira の課題のリンク（`/browse/PROJ-123`）があれば、ホスト＋課題キーでまとめます（`jira:example.atlassian.net/PROJ-123`）。状態が変わって件名が変わっても同じ課題なら 1 つにまとまり、別の Jira の環境の同じキーは別の課題です。
-     ホストの条件は GitLab と同じです。別の課題のリンクが複数あれば件名の課題キー（`[JIRA] (PROJ-123) …` など）で 1 つに絞り、絞れなければまとめません。
-  4. `system`: そのほかの通知らしい差出人（`redmine` など）は件名でまとめず、1 通ごとに別のスレッドにします。件名が同じでも別の課題のことがあるためです。
-  5. `subject`: 件名から `RE:`・`FW:`・`返信:`・`転送:` などを外して作ります。人どうしの返信は元のメールと同じ出来事・ノートにまとまります。件名が同じだけの別のメールも同じスレッドになります。
-- 書き先は `<goalie の inbox>/mail/<送信年月>/`、チャンネル名は `mail/<メールのフォルダからの相対フォルダ>`（直下なら `mail`）です。Outlook でフォルダを移したメールは同じ写しを更新し、チャンネル名が変わります。原文の保管でメールも写すときは `--allow` にこの名前、`--source` に `mail` を渡します。
-- 本文の先頭に件名・宛先・CC・添付・重要度を書き、印付けが宛先か CC かを見分けられるようにします。本文の下に引用された以前のやりとり（`-----Original Message-----` や、差出人と送信日時の行が続くところから後）は省き、「（以前のやりとりは省略）」と書きます。上に何も書いていない転送は省きません。
-- 投稿日時は送信日時です。出どころとして `adapter`・`origin`（メールのフォルダからの相対パス）・`origin_hash`（原文のハッシュ）を書きます。
-- メールの削除は分からないので、このアダプタは削除を書きません。フォルダから消えただけのメールは消しません。
-- 更新時刻と大きさが前回と同じファイルは読み直しません（記録は `hub/.goalie/mail-adapter.json`、`--full` で読み直し）。`--status`・`--since`・`--until`・`--limit` は Teams のアダプタと同じです。
-
-#### 取り込みをまとめて動かす
-
-`intake_adapters.py` は Teams とメールのアダプタを 1 回でまとめて動かします。取り込みの段はこれ 1 本を呼びます。
-
-```powershell
-python C:\tools\goalie\intake_adapters.py --dir C:\work\hub --teams=C:\Users\you\Teams-raw\inbox --mail=C:\Users\you\Mail-raw\inbox
-```
-
-- `--teams`・`--mail` は複数指定でき、空の値は読み飛ばします。
-- 1 つの元で失敗しても、ほかの元は取り込み、最後に失敗として終わります。
-- 初期設定ウィザードは確認画面の 11（Teams の生データ）か 12（メールのフォルダ）を指定すると、`.goalie/config/goalie.json` の `intake` に書き、取り込みの段（5 分ごと）で動かします。以前の `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外してください。
-
-#### 原文をナレッジに写す
-
-`intake_archive.py` は、許可したチャンネル（`*` ならすべて）の原文を Vault の Wiki にスレッドごと、Teams のチャットは 1 か月ごとに写します。モデルは使いません。
-要点の抽出や概念ページ化は必要なときに wiki-use で行います。非共有原文は `private/` の知識ルート内だけで扱います。
-
-```sh
-python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow teams/general --dry-run
-python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow teams/general
-python intake_archive.py --dir C:/work/hub --wiki C:/Users/you/MyVault/llm-wiki --allow "*" --source teams --source mail
-```
-
-- `--allow` に挙げたチャンネル（frontmatter の `channel`、無ければ情報インテークのルートからのフォルダ）だけを写します。`*` ならすべてで、新しく写し始めたチャンネルはその回に一度だけ名前を出します。指定が無ければ何もしません。対象外の項目は本文もログも残しません。`--source` の既定は `teams` です。
-- 1 スレッド 1 ノートで、共有先は `sources/<source>/<チャンネル>/<親投稿の年月>/`、非共有先は `private/sources/<source>/<チャンネル>/<親投稿の年月>/` です。スレッドは frontmatter の `thread_id`（無ければ投稿 1 件ごと）でまとめ、翌月の返信も同じノートを更新します。Teams のチャット（`teams/chat/...`）は日ごとに細切れにせず、1 チャット 1 か月を 1 ノート（`private/sources/teams/chat/<年月>/<チャット ID の短いハッシュ>-<年月>.md`）にします。投稿は投稿日の月のノートに入り、表示名が変わってもファイル名は変えず、見た表示名を frontmatter の `aliases` に足すので Obsidian の検索で引けます。
-- 共有先に置くのは、確認画面の「Git共有する原文」（`intake.archive_shared`）に合うものだけです。既定は共有なしで、チャット・DM は常に非共有です。
-- 同じ内容なら書き換えません。本文が変わった投稿は差し替え、`status: removed` の投稿は本文を除いて「削除された投稿」とだけ残します。入力に無いだけの投稿は消しません。削除した投稿は `hub/.goalie/knowledge-archive.json` に記録し、古い写しが戻っても本文を戻しません。
-- 題と要約は原文から作らず、チャンネル・日付・件数だけにします。添付は写しません。出典の URL は frontmatter の `sources` に入れます。
-- Wiki が情報インテークのルートと重なる場所や、OneDrive の中にある場合は止めます。
-
-初期設定ウィザードは Vault があればこれを取り込みの段で動かします。写すチャンネルは確認画面の 9 で指定し、指定しなければすべてを写します。止めるときは確認画面の「原文保管するソース」を「なし」にします。写した投稿の版は `hub/.goalie/knowledge-archive.json` の `archived` に記録し、生データの退避が使います。
-
-#### 情報インテークを片付ける
-
-`intake_cleanup.py` は、goalie の inbox の写しを、出来事が完了・見送りになってから 30 日たったらハブの `intake-old/<退避した年月>/` へ移します（消しません）。Teams・メールの元には触りません。バッチの `intake_cleanup` 段が毎日 3 時ごろ動かします（`.goalie/config/goalie.json` の `intake_cleanup.days`、ウィザードは 30 を書きます）。
-
-```sh
-python intake_cleanup.py --dir C:/work/hub run --dry-run      # 対象を表示するだけ
-python intake_cleanup.py --dir C:/work/hub run --days 30
-python intake_cleanup.py --dir C:/work/hub restore --month 2027-01   # 戻す（今の写しがあれば intake-restored/ に履歴として）
-```
-
-- 対象は、出来事が完了・見送りになって `--days` 日たった写し、出来事にならずに `--days` 日たった写し、台帳から外れた出来事の写しで最後の更新から `--days` 日たったもの。未完了の写し（出来事になっていないものも）・判定待ち（印付け・要約）・提案の下書き中の出来事・最近更新された写しは残します。
-- 移した写しの同一性・版・退避先を、版ごとに inbox 直下の `.goalie-moved.json` に記録し、アダプタは同じ版を書き直しません。版は本文と担当・期限などの欄から作るので、本文や担当・期限が変わった写しは今までどおり書きます。新しい返信は別の写しなので普通に入ります。
-- 出来事ノートの全文は、退避先の写しから書くので、続報で開き直しても前の投稿が残ります。原文の保管（`llm-wiki/sources/`）は消しません。
-- `intake-old/` はハブの下にあるので、ハブと同じ同期・バックアップの範囲になります。
-
-#### 生データを退避する
-
-`raw_cleanup.py` は、情報インテークより前の生データ（ウィザードの「Teams の生データ」と「メールのフォルダ」）を、原文アーカイブ済みで日数がたったらハブの `raw-old/<退避した年月>/<teams|mail>/<元の相対パス>` へ移します（消しません）。アーカイブは検索用、`raw-old/` は復旧用です。バッチの `raw_cleanup` 段が毎日 3 時半ごろ動かします（`.goalie/config/goalie.json` の `raw_cleanup`）。ウィザードの既定は「候補だけ記録する」で、確認画面の「生データの退避」で「移す」を選ぶと実際に移します。
-
-```sh
-python raw_cleanup.py --dir C:/work/hub run                 # 候補を表示するだけ
-python raw_cleanup.py --dir C:/work/hub run --move --days 30
-python raw_cleanup.py --dir C:/work/hub restore --month 2027-02   # 元の場所へ戻す（同じ名前があれば上書きしない）
-```
-
-- 移すのは、最後の更新から `--days` 日たち、アダプタが同じ更新時刻と大きさのまま読み済みで、読み直して取れた投稿がすべて、同じ版のまま、原文アーカイブが記録したノートに記録どおりの中身（節ごとの SHA-256）で残っているファイルだけです。解析できない投稿・ID の無い投稿・本文が無くて書かれなかった投稿・写していない投稿・ノートで中身が変わった節があるファイルは残します。
-- 確認がそろってから、ファイルの中身（SHA-256）が変わらずに `--days` 日たったら移します。確認と移した先は `hub/.goalie/raw-cleanup.json` に残し、中身が変わったら数え直します。
-- 移すときは、退避先にリンクが無いこと・Git から外れていることを元に触る前に確かめ、予定を台帳に残してから、同じドライブの中で元を名前の変更で一度に移します（コピーして元を消すことはしないので、書き込み中のツールの追記も失いません）。移した後の中身が記録と違えば元へ戻し、元が作り直されていれば両方を残して知らせます。1 件ごとに確定し、途中で止まった分は次の `--move` か `restore` で実物に合わせて確定します。ハードリンクを使えない場所でもコピーはしません（元の場所へ戻すとき、rename が既存のファイルを上書きしうる Windows 以外では、置き場に残して知らせます）。別のドライブにある生データは移さず、候補として台帳に残します（知らせるのは一度だけ）。手動の実行と定期の実行は同時に台帳を書きません。上書きはせず、`raw-old/` にあるのに台帳に無いファイルも知らせます。`restore` も中身を確かめてから戻します。他のツールが開いていて移せないファイルは次の回に回します。
-- アダプタは元のファイルが無くなっても削除扱いにしません。元のフォルダを読むほかのツールからは、移したファイルは見えなくなります。`raw-old/` は Git から外します。
+ウィザードは混在する Vault の `agent/` とハブの `.goalie/`、`.copilot-jobs/` も除外します。Git の索引・履歴そのものは変更しません。
+Git で非共有のファイルが追跡中・再包含されている場合は知らせます（自動削除しません）。
+非共有の投稿から共有側の要約や Wiki を作らないでください。Git の強制追加や他の同期サービスによるコピーは防げません。
 
 ### 収集と採否
 
@@ -1278,8 +1184,8 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 
 | フォルダ | 書き手 | 中身 |
 | --- | --- | --- |
-| `config/` | 人とウィザード | `goalie.json`・`obsidian.json`・`intake.json` |
-| `ledger/` | goalie | フィード（`feed-events.json`・`feed-recurrence.json`・`feed-triage.json`・`feed/`）、アダプタと原文の保管の位置、`tool-directives.jsonl`、トリアージの学習台帳 `learning.jsonl`、原文の退避の記録 `raw-cleanup.json`、`schedule.json`・`batch.json`、`today-pilot/` |
+| `config/` | 人とウィザード | `goalie.json`・`obsidian.json` |
+| `ledger/` | goalie | フィード（`feed-events.json`・`feed-recurrence.json`・`feed-triage.json`・`feed/`）、`tool-directives.jsonl`、トリアージの学習台帳 `learning.jsonl`、`schedule.json`・`batch.json`、`today-pilot/` |
 | `queue/` | 外から入り、処理したら消す | `vault-decisions/`・`feed-inbox/` |
 
 - ワークスペースの中核（`state.json`・`state-events.jsonl`・`works/`・`archive/`・`discovery/`・routines・`runs/`・`prompt.md`・`hook.jsonl`）とロックは動かしません。`.copilot-jobs/` も変えません。
@@ -1288,52 +1194,6 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 - 移行台帳（`.goalie/layout-migrating.json`）があるあいだ、goalie は終了コード 3 で止まり、どちらの場所にも書きません。途中で止まったら、もう一度ウィザードで「最後まで移す」か「元に戻す」を選びます。
 - 移した後に旧の場所にファイルがあれば、`goalie run` が Dagu のログに出します（古い goalie が動いた跡のことがあります）。
 - 実機の Windows・Dagu での移行は未検証です。
-
-## Teams 会議の取り込み（PAD の JSON）
-
-Power Automate Desktop で社内の権限内で取得した会議の文字起こし（VTT など）と AI 議事録を、既存の情報インテーク・フィード・提案に接続できます。会議アダプタはローカル JSON を読むだけで、Graph API やモデルを直接呼びません。取得側の権限・ライセンスは別途必要です。
-
-1. PAD が 1 資料につき 1 JSON を、情報インテークと重ならない社内許可済みの非共有フォルダへ保存します（Git 管理内なら事前に除外し、追跡中でないことを確認）。一時拡張子 `.tmp` から `.json` に名前を変えると読み込み途中の衝突を避けられます。
-2. ウィザードの確認画面「Teams 会議 JSON」(22) に保存先を指定します。原文保管するソース (20) に `teams-meeting` を追加し、原文を写すチャンネル (9) をすべて、または `teams-meeting` を含む設定にしてください。既存の共有パターンが `*:*` でも、会議の原文は強制的に `llm-wiki/private/sources/` へ写します。
-3. `agent-batch` の取り込み段で共通形式に変換し、次の `agent-cycle` でフィードに出ます。要約・提案は既存の処理。会議資料を Copilot に渡してよいかは、既存の印付け・フィード判定・提案設定を有効化する前に確認してください。`today_pilot.sources` で明示的に `teams-meeting` を追加した場合のみ「今日」の候補に使います。
-
-単発の確認（書き込みなし）:
-
-```powershell
-python intake_adapters.py --dir C:/work/hub --meetings C:/work/raw/meetings --dry-run
-```
-
-`--dry-run` を外すと取り込みます。過去分の記録だけなら `--status done`。定期実行の設定は `.goalie/config/goalie.json` の `intake.meetings: ["C:/work/raw/meetings"]` に相当します。ウィザードでは1フォルダを指定します。
-
-入力例（すべて合成データ）:
-
-```json
-{
-  "schema_version": 1,
-  "source": "teams-meeting",
-  "scope": "work-account-1",
-  "kind": "transcript",
-  "event_id": "outlook-occurrence-abc",
-  "outlook_event_id": "outlook-event-abc",
-  "meeting_id": "online-meeting-123",
-  "artifact_id": "transcript-123",
-  "call_id": "actual-call-123",
-  "title": "例：設計レビュー",
-  "start_at": "2026-12-24T09:00:00+09:00",
-  "end_at": "2026-12-24T09:30:00+09:00",
-  "artifact_created_at": "2026-12-24T09:25:00+09:00",
-  "url": "https://outlook.office.com/calendar/item/example",
-  "content": "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<v A>確認します</v>\n"
-}
-```
-
-- `scope` はアカウントごとに固定した名前、`event_id` は定例会議でも各回で異なる `iCalUId` などを使用。`meeting_id` は API の ID、`artifact_id` は資料 ID。AI 議事録は `kind: recap` とし、`artifact_id`・`call_id`・`artifact_created_at` には照合済みの AI insight 自身の id・callId・createdDateTime を使用、`content` を `{"meetingNotes": [...], "actionItems": [...]}` に変えます。開催回の情報は同じままです。
-- 文字起こしの個別取得が失敗する場合は、PAD の別フローで List meeting transcripts の一覧だけを使い、対象日時に一致する空でない callId を List AI insights の callId と照合します。個別取得・本文取得は省いて Get AI insight のみ試せます。照合できない、または曖昧な開催回は保留し、取得権限のない資料を無理に取得しません。
-- 同じ開催回の資料は1出来事にまとめます。資料 ID を使って重複を防ぎ、同じ callId が複数開催回に割り当てられた入力や壊れた JSON は保留します。開催回の固定は .goalie の meeting-adapter.json 台帳（新レイアウトでは ledger/ 内）にハッシュで記録し、元ファイル・inbox の退避後も維持します。台帳が壊れているときは取り込みを停止します。取得元ファイルの削除は情報の削除と見なさず、会議資料は生データ退避の対象にも入れません。
-- 時刻にはタイムゾーンが必要。フィードで VTT の発言が隠れないよう `<v 話者>` を話者名の表記に変換しますが、元の JSON は変更しません。会議 ID だけで開催回を推定しません。最大16MiB/資料。
-- 取得側の認証情報、参加パスコード、参加 URL は保存しない構成にしてください。Git 除外と職場のアクセス制御・Obsidian Sync の許可は別です。
-
-参考：[Microsoft 365 Developer Blog（2023-10-31）](https://devblogs.microsoft.com/microsoft365dev/microsoft-graph-apis-for-microsoft-teams-meeting-transcripts-now-generally-available/) は文字起こし API と VTT の取得を紹介し、[2025-05-19の記事](https://devblogs.microsoft.com/microsoft365dev/microsoft-365-copilot-apis/) は会議の要約・アクション項目の API を紹介しています。本機能は記事の API を直接呼ばず、既存の PAD で得た資料をローカルインテークに揃える応用です。
 
 ## 状態ストア（state-events.jsonl）
 
@@ -1548,7 +1408,7 @@ python nightly_menu.py submit --menu docs-followup --param target_dir=src --dir 
 
 ローカル Automation のカスタム CRON は、まず 15 分間隔（`*/15 * * * *`）を試し、空振りの回数と
 依頼を置いてから拾われるまでの時間を見て調整します。短い間隔では `job prompt` に `--stay` を付けません。
-ウィザードも既定では待ちません（確認画面の 15 で変えられます）。
+ウィザードも既定では待ちません（確認画面の 13 で変えられます）。
 
 空振り 1 回のトークン消費は、セッション開始時の指示ファイルと拡張一覧の読み込み、コマンド 1 回、
 短い応答が中心です。実際の消費量は実機未確認です。

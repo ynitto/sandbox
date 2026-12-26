@@ -166,7 +166,7 @@ def parse_time(value: str) -> dt.datetime | None:
 def event_key(item: dict) -> str:
     """同じ出来事の鍵。スレッドの ID があればスレッド単位、無ければ項目単位。"""
     if item.get("thread_id"):
-        return f"thread:{item['source']}:{item['thread_id']}"
+        return "thread:" + intake.scoped_key(item["source"], item["scope"], item["thread_id"])
     return f"item:{item['identity']}"
 
 
@@ -178,6 +178,8 @@ def item_time(item: dict) -> float:
     moment = parse_time(item.get("updated_at", ""))
     if moment is not None:
         return moment.timestamp()
+    if not item.get("path"):
+        return 0.0
     try:
         return Path(item["path"]).stat().st_mtime
     except OSError:
@@ -185,9 +187,8 @@ def item_time(item: dict) -> float:
 
 
 def body_hash(item: dict) -> str:
-    """本文（frontmatter を除く）のハッシュ。計測で、同じ内容が別の出来事になった重複を数えるために使う。"""
-    loaded = intake._read(Path(item["path"]))
-    return sha(intake.parse_frontmatter(loaded[0])[1].strip()) if loaded else ""
+    """投稿の本文のハッシュ。計測で、同じ内容が別の出来事になった重複を数えるために使う。"""
+    return item.get("body_hash", "")
 
 
 def due_soon(item: dict, today: dt.date) -> bool:
@@ -198,7 +199,7 @@ def due_soon(item: dict, today: dt.date) -> bool:
     return (due - today).days <= DUE_DAYS
 
 
-NOTICE_RULES = ("gitlab", "jira", "system")   # 同じ鍵で何度も来る通知（mail_adapter の thread_rule）
+NOTICE_RULES = ("gitlab", "jira", "system")   # 同じ鍵で何度も来る通知（集約マークダウンの任意の属性 thread_rule）
 
 
 def conversation(item: dict) -> bool:
@@ -256,18 +257,17 @@ def excerpt(body: str, limit: int = EXCERPT) -> str:
 
 
 def post_of(item: dict) -> dict:
-    """抜粋と埋め込みに使う投稿の事実。削除された投稿は本文を使わない。"""
-    loaded = intake._read(Path(item["path"])) if item.get("path") else None
-    meta, body = intake.parse_frontmatter(loaded[0]) if loaded else ({}, "")
-    removed = item.get("status", "").strip().lower() == "removed" or not loaded
-    moment = parse_time(meta.get("posted_at", ""))
-    # mail_adapter.compose_body の先頭ブロックだけを使う。引用や本文中の CC 行は無視する。
+    """抜粋と埋め込みに使う投稿の事実（集約マークダウンの投稿の本文と属性）。削除された・見つからない投稿は本文を使わない。"""
+    body = item.get("body", "")
+    removed = item.get("status", "").strip().lower() == "removed"
+    moment = parse_time(item.get("posted_at", ""))
+    # 本文の先頭が「件名:」で始まるメールの見出しブロックだけを使う。引用や本文中の CC 行は無視する。
     headers = {}
     if item.get("source") == "mail" and not removed:
         top = body.lstrip().split("\n\n", 1)[0]
         if top.startswith("件名:"):
             headers = dict(re.findall(r"^(宛先|CC): (.*)$", top, re.M))
-    return {"channel": meta.get("channel", ""), "mail_headers": headers, "author": ob.safe(meta.get("author", "")).replace("\n", " ").strip()[:40],
+    return {"channel": item.get("channel", ""), "mail_headers": headers, "author": ob.safe(item.get("author", "")).replace("\n", " ").strip()[:40],
             "at": moment.timestamp() if moment else item_time(item),
             "when": moment.astimezone().strftime("%m-%d %H:%M") if moment else "",
             "text": "" if removed else excerpt(body), "body": "" if removed else full_text(body),
@@ -321,8 +321,6 @@ def posts_section(base: Path, posts: list[tuple[dict, dict]]) -> str:
         head = " ".join(part for part in (post["when"], post["author"] or "（書き手不明）") if part)
         if link.startswith("[["):
             head += f" · {link[:-2]}|元]]"
-        elif item.get("archived"):
-            head += " · 退避済み"
         text = "（削除された投稿）" if post["removed"] else post["body"] or "（本文なし）"
         if len(text) > MAX_FULL:   # 1 件だけで上限を超える投稿は先頭だけ書く
             lines = text[:MAX_FULL].split("\n")
@@ -348,37 +346,15 @@ def posts_section(base: Path, posts: list[tuple[dict, dict]]) -> str:
     return "\n".join(lines) + "\n\n".join(blocks)
 
 
-def archived(hub: Path, entry: dict | None, ident: str) -> dict | None:
-    """片付け（intake_cleanup）でハブの intake-old/ へ移した写しを、出来事の投稿として読む。全文や続報の表示を崩さないため。"""
-    if not entry or not isinstance(entry.get("moved_to"), str):
-        return None
-    try:
-        path = intake.checked_path(hub, entry["moved_to"])
-    except (ValueError, OSError):
-        return None
-    if not path.is_relative_to(hub / "intake-old") or not path.is_file():
-        return None
-    loaded = intake._read(path)
-    if loaded is None:
-        return None
-    meta, _ = intake.parse_frontmatter(loaded[0])
-    return {"identity": ident, "source": meta.get("source", ""), "title": meta.get("title") or path.stem,
-            "status": meta.get("status", ""), "assignee": meta.get("assignee", ""), "due_at": meta.get("due_at", ""),
-            "updated_at": meta.get("updated_at", ""), "needs_reply": False, "thread_id": meta.get("thread_id", ""),
-            "path": str(path), "content_hash": "", "archived": True}
+def channel_of(item: dict) -> str:
+    """チャンネル相当（集約マークダウンの channel、無ければ置き場所からのフォルダ。例 teams/general）。"""
+    return item.get("channel", "")
 
 
-def channel_of(root: Path, item: dict) -> str:
-    """チャンネル相当（情報インテークのルートからのフォルダ。例 teams/general）。退避済み・外なら空。"""
-    if not item.get("path") or item.get("archived"):
-        return ""
-    try:
-        return Path(item["path"]).parent.relative_to(root).as_posix()
-    except ValueError:
-        try:
-            return Path(item["path"]).resolve().parent.relative_to(Path(root).resolve()).as_posix()
-        except (ValueError, OSError):
-            return ""
+def missing_item(ident: str) -> dict:
+    """台帳にあるが集約マークダウンに見当たらない投稿（本文なしで表示する。消えたとはみなさない）。"""
+    return {"identity": ident, "title": "（元のメモが見つかりません）", "status": "", "path": "", "content_hash": "",
+            "needs_reply": False, "due_at": "", "assignee": "", "source": ident.split(":", 1)[0], "updated_at": ""}
 
 
 def cc_only(posts: list[tuple[dict, dict]], me: list[str]) -> bool:
@@ -578,12 +554,14 @@ def lessons_of(event_id: str, event: dict, fields: dict, decision: dict,
 
 
 def source_link(base: Path, item: dict) -> str:
-    """元のメモへのリンク。Vault の外なら、同期されるノートに PC のパスを出さないようファイル名だけ（退避済みはそう書く）。"""
+    """元のメモへのリンク。Vault の外なら、同期されるノートに PC のパスを出さないようファイル名だけ。"""
+    if not item.get("path"):
+        return "（見つかりません）"
     path = Path(item["path"])
     try:
         relative = path.resolve().relative_to(base.parent.resolve()).with_suffix("").as_posix()
     except ValueError:
-        return "（退避済み）" if item.get("archived") else f"`{path.name}`"
+        return f"`{path.name}`"
     return f"[[{relative}]]"
 
 
@@ -596,10 +574,54 @@ def recurrence_text(rows: list[dict], key: str) -> str:
     return text + "・前回は見送り" if prior[-1].get("dismissed") else text
 
 
+def reconnect(state: dict, scanned: dict) -> set[str]:
+    """旧 source:id に対応する投稿が一意なら、既読と出来事の参照を移す。"""
+    items, events = state["items"], state["events"]
+    legacy = set(state["legacy_items"])
+    matches = {}
+    for ident, item in scanned.items():
+        old = f"{item['source']}:{item['external_id']}"
+        if old in legacy:
+            matches.setdefault(old, []).append(ident)
+    backlog = set()
+    for old, ids in matches.items():
+        backlog.update(ids)
+        if len(ids) != 1 or ids[0] in items or old not in items or old in scanned:
+            continue
+        ident = ids[0]
+        row = items[old]
+        eid = row.get("event")
+        event = events.get(eid)
+        if event:
+            key = sha(event_key(scanned[ident]))[:32]
+            if state["keys"].get(key, eid) != eid:
+                continue
+            if state["keys"].get(event["key"]) == eid:
+                del state["keys"][event["key"]]
+            state["keys"][key] = eid
+            event["key"] = key
+            for field in ("identities", "read", "visible"):
+                if field in event:
+                    event[field] = [ident if i == old else i for i in event[field]]
+        items[ident] = items.pop(old)
+        legacy.remove(old)
+    state["legacy_items"] = sorted(legacy)
+    return backlog
+
+
 def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
-           backfill_hours: int) -> list[str]:
+           backfill_hours: int, *, complete_scan: bool = True) -> list[str]:
     """新着と変化を出来事に振り分ける。新しく作る出来事の ID を返す。"""
     items, keys, events = state["items"], state["keys"], state["events"]
+    # 旧台帳は残し、切替時に既存の投稿を再通知しない。空・不正入力では移行を消費しない。
+    migration = bool(items) and not state.get("scoped") and "started_at" in state
+    if migration:
+        state.setdefault("legacy_items", sorted(items))
+    if not migration or (scanned and complete_scan):
+        state["scoped"] = True
+    backlog = reconnect(state, scanned) if state.get("legacy_items") and complete_scan else set()
+    if migration and not complete_scan:
+        return []
     first = "started_at" not in state
     if first:
         state["started_at"] = stamp(now)
@@ -617,7 +639,7 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         if known and known.get("hash") == item["content_hash"]:
             known["open"] = is_open(item)
             continue
-        if not is_open(item) or (first and item_time(item) < horizon):
+        if migration or ident in backlog or not is_open(item) or (first and item_time(item) < horizon):
             # 完了済みは出さない。初回は既存の山を出さず、変化したときにだけ出す。
             items[ident] = {"hash": item["content_hash"], "event": "", "open": is_open(item)}
             continue
@@ -702,7 +724,7 @@ def create_note(base: Path, event_id: str, event: dict, members: list[dict], now
     posts = ordered(members)
     event["visible"] = [item["identity"] for item, _ in posts]
     ob.create(path, dict(
-        note_type="goalie-feed", feed_id=event_id, category="出来事", title=title, summary=summary_of(posts),
+        visibility=event["visibility"], note_type="goalie-feed", feed_id=event_id, category="出来事", title=title, summary=summary_of(posts),
         created=stamp(now), updated_at=stamp(now), ref=source_link(base, members[0]), status=event["status"],
         direction=event["direction"], recurrence=event["recurrence"], propose_status="", proposal="",
         propose=False, propose_note="", dismiss=False, seen=False, pinned=False, surfaced_at="",
@@ -744,8 +766,7 @@ def build_prompt(draft_id: str, event: dict, members: list[dict], note: str, non
         "",
     ]
     for number, item in enumerate(sorted(members, key=item_time)[-MAX_PROMPT_ITEMS:], 1):
-        loaded = intake._read(Path(item["path"]))
-        body = intake.parse_frontmatter(loaded[0])[1].strip() if loaded else "（読めません）"
+        body = item.get("body", "").strip() or "（本文なし）"
         if len(body) > MAX_BODY:
             body = body[:MAX_BODY] + "\n（以下省略）"
         header = json.dumps({"title": item["title"], "source": item["source"], "due_at": item["due_at"],
@@ -796,37 +817,50 @@ def parse_answer(report: str, draft_id: str) -> dict:
     return result
 
 
-def policy_ready(hub: Path, g, root: Path) -> str:
+def policy_ready(hub: Path, g, roots: list[Path]) -> str:
     """承認後の登録で出典を照合できるか。できなければ理由を返す。"""
     try:
         config = g.discovery.parse_policy(g.load_policy(hub), hub)
     except (ValueError, OSError, SystemExit) as exc:
         return f"ハブの policy を読めません（{type(exc).__name__}）"
     source = config["collectors"]["info_intake"]
-    roots = {g.discovery.path_key(path) for path in source["paths"]}
-    if not config["enabled"] or not source["enabled"] or g.discovery.path_key(root) not in roots:
+    known = {g.discovery.path_key(path) for path in source["paths"]}
+    if (not config["enabled"] or not source["enabled"]
+            or any(g.discovery.path_key(root) not in known for root in roots)):
         return "ハブの policy で discovery と情報インテーク（info_intake）を有効にしてください"
     return ""
 
 
-def evidence(g, root: Path, members: list[dict]) -> list[dict]:
+def root_of(roots: list[Path], path: Path) -> Path | None:
+    """投稿のファイルがある置き場所。"""
+    try:
+        real = path.resolve()
+        return next((root for root in roots if real.is_relative_to(Path(root).resolve())), None)
+    except (OSError, RuntimeError):
+        return None
+
+
+def evidence(g, roots: list[Path], members: list[dict]) -> list[dict]:
     rows = []
     for item in members:
+        if not item.get("path"):
+            continue
         path = Path(item["path"])
+        root = root_of(roots, path)
         try:
-            identity = g.discovery.source_identity("info_intake", root, path.resolve())
+            identity = g.discovery.source_identity("info_intake", root, path.resolve()) if root else None
         except (OSError, RuntimeError):
             identity = None
         if identity is None:
             continue
-        rows.append({"signal_id": g.discovery.item_signal_id({"identity_key": item["identity"], "kind": EVIDENCE_KIND}),
+        rows.append({"visibility": item["visibility"], "signal_id": g.discovery.item_signal_id({"identity_key": item["identity"], "kind": EVIDENCE_KIND}),
                      "source_path": g.discovery.path_key(path), "identity": identity, "kind": EVIDENCE_KIND,
                      "locations": [item["identity"]],
                      "roots": [{"collector": "info_intake", "root": g.discovery.path_key(root)}]})
     return rows
 
 
-def enqueue_proposal(hub: Path, g, root: Path, event_id: str, event: dict, members: list[dict],
+def enqueue_proposal(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: list[dict],
                      prop: dict, now: dt.datetime) -> str:
     """検証済みの下書きを既存の提案キューに入れる。採否・版照合・Teams 承認はそのまま使う。"""
     draft_id = event["propose"]["draft_id"]
@@ -834,12 +868,12 @@ def enqueue_proposal(hub: Path, g, root: Path, event_id: str, event: dict, membe
     path = g.discovery.index_dir(hub) / "proposals" / f"{pid}.json"
     if path.exists():
         return pid
-    rows = evidence(g, root, members)
+    rows = evidence(g, roots, members)
     if not rows:
         raise ValueError("元のメモを読めません")
     why = f"{prop['why']}（手順: {' → '.join(prop['steps'])}。完了の目安: {prop['done_when']}）"
     label = "出来事 " + event_id
-    record = {"id": pid, "title": prop["title"], "why": why, "size": prop["size"], "risk": prop["risk"],
+    record = {"visibility": intake.visibility(event, *members), "id": pid, "title": prop["title"], "why": why, "size": prop["size"], "risk": prop["risk"],
               "suggested_route": prop["route"], "received_at": stamp(now), "status": "pending", "revision": 1,
               "decision": None, "append_target": None, "sources": [label],
               "signal_ids": sorted({row["signal_id"] for row in rows}), "evidence": rows,
@@ -850,16 +884,20 @@ def enqueue_proposal(hub: Path, g, root: Path, event_id: str, event: dict, membe
     return pid
 
 
-def request_draft(hub: Path, g, root: Path, event_id: str, event: dict, members: list[dict], scanned: dict,
+def request_draft(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: list[dict], scanned: dict,
                   state: dict, limit: int, note_text: str, now: dt.datetime) -> str:
     """提案の依頼をハブの受け箱に置く。戻り値は経過に書く 1 行。"""
+    if not intake.allowed(hub, event, *members) or not all(i in scanned for i in event["identities"]):
+        reason = "非共有の送信が無効か、投稿が不足しているため提案を作れません"
+        event["propose"] = {"status": FAILED, "reason": reason}
+        return reason
     today = now.date().isoformat()
     state["drafts"] = {day: count for day, count in state["drafts"].items() if day >= today}
     prior = event["propose"]
     if state["drafts"].get(today, 0) >= limit:
         event["propose"] = {**prior, "status": CAPPED, "note": note_text}
         return f"今日の提案の上限（{limit} 件）に達したため、明日に回します"
-    reason = policy_ready(hub, g, root)
+    reason = policy_ready(hub, g, roots)
     if reason:
         event["propose"] = {**prior, "status": FAILED, "reason": reason}
         return reason
@@ -878,7 +916,7 @@ def _job_alive(box: Path, job_id: str) -> bool:
     return any((box / name / f"{job_id}.md").exists() for name in ("pending", "running", "dispatched", "done"))
 
 
-def collect(hub: Path, g, root: Path, event_id: str, event: dict, members: list[dict], scanned: dict,
+def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: list[dict], scanned: dict,
             now: dt.datetime) -> str:
     """置いた依頼の結果を取り込む。まだなら空文字。"""
     p = event["propose"]
@@ -909,7 +947,7 @@ def collect(hub: Path, g, root: Path, event_id: str, event: dict, members: list[
         p.update(status=OUTDATED)
         return "元のメモが更新されたため提案にしなかった。もう一度押すと新しい内容で作り直します"
     try:
-        p["proposal_id"] = enqueue_proposal(hub, g, root, event_id, event, members, prop, now)
+        p["proposal_id"] = enqueue_proposal(hub, g, roots, event_id, event, members, prop, now)
     except (OSError, ValueError) as exc:
         p.update(status=FAILED, reason=f"提案キューに入れられません（{exc}）")
         return p["reason"]
@@ -924,29 +962,30 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     options = settings(config)
     if options is None:
         return
-    root = intake.read_root(hub)
-    if root is None:
-        print("obsidian: フィードには情報インテークのルート（.goalie/intake.json）が必要です", file=sys.stderr)
+    places = intake.read_roots(hub)
+    if places is None:
+        print("obsidian: フィードには集約マークダウンの置き場所（goalie.json の intake.public・intake.private）が必要です",
+              file=sys.stderr)
         return
+    roots = intake.all_roots(places)
     now = now or dt.datetime.now().astimezone()
     state = load(hub)
     recurrence = load_recurrence(hub, now)
-    scanned = {item["identity"]: item for item in intake.scan(root)}
-    assign(state, scanned, recurrence, now, options["backfill_hours"])
+    found_items, warnings = intake.load(hub)
+    intake.report_warnings(warnings, "obsidian")
+    scanned = {item["identity"]: item for item in found_items}
+    assign(state, scanned, recurrence, now, options["backfill_hours"],
+           complete_scan=all(w.get("heartbeat_only") for w in warnings))
     events = state["events"]
     logs: dict[str, list[str]] = {}
 
-    moved = intake.moved(root)
-
     def members(event):
-        rows = [scanned[ident] if ident in scanned else archived(hub, intake.latest_moved(moved, ident), ident)
-                for ident in event["identities"]]
-        rows = [row for row in rows if row]
-        return rows or [{"identity": ident, "title": "（元のメモが見つかりません）", "status": "", "path": "",
-                         "content_hash": "", "needs_reply": False, "due_at": "", "source": "", "updated_at": ""}
-                        for ident in event["identities"][:1]]
+        # 集約マークダウンに見当たらない投稿は消えたとはみなさず、会話から外して表示する（全部無ければ本文なしの 1 件）。
+        rows = [scanned[ident] for ident in event["identities"] if ident in scanned]
+        return rows or [missing_item(ident) for ident in event["identities"][:1]]
 
     for event_id, event in events.items():
+        event["visibility"] = intake.visibility(event, *members(event))
         line = refresh(event, members(event), state["items"], now, options["direction_days"])
         if event.pop("reopened", False):
             logs.setdefault(event_id, []).append("完了の後に続報が来たので開き直した")
@@ -998,7 +1037,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
                 logs.setdefault(event_id, []).append("提案は作成済み")
             else:
                 logs.setdefault(event_id, []).append(request_draft(
-                    hub, g, root, event_id, event, members(event), scanned, state,
+                    hub, g, roots, event_id, event, members(event), scanned, state,
                     options["max_drafts_per_day"], text, now))
 
     for event_id, event in events.items():
@@ -1007,10 +1046,10 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             today = now.date().isoformat()
             if state["drafts"].get(today, 0) < options["max_drafts_per_day"]:
                 logs.setdefault(event_id, []).append(request_draft(
-                    hub, g, root, event_id, event, members(event), scanned, state,
+                    hub, g, roots, event_id, event, members(event), scanned, state,
                     options["max_drafts_per_day"], p.get("note", ""), now))
         elif p.get("status") == WORKING:
-            line = collect(hub, g, root, event_id, event, members(event), scanned, now)
+            line = collect(hub, g, roots, event_id, event, members(event), scanned, now)
             if line:
                 logs.setdefault(event_id, []).append(line)
 
@@ -1028,7 +1067,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         rows = members(events[event_id])
         posts = ordered(rows)
         head = posts[0] if posts else ({}, {"author": "", "body": ""})
-        events[event_id]["group"] = fl.group_key(head[0].get("source", ""), channel_of(root, head[0]),
+        events[event_id]["group"] = fl.group_key(head[0].get("source", ""), channel_of(head[0]),
                                                  head[1]["author"], head[0].get("title", ""), head[1]["body"])
         contexts[event_id] = (rows, posts)
     open_groups: dict[str, int] = {}
@@ -1071,7 +1110,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         version = versions.get(event_id) or pin(event, scanned)
         important = bool(complete and needs_me(event, rows, posts, me, today))
         authors = [post["author"] for _, post in posts]
-        channel = channel_of(root, rows[0])
+        channel = channel_of(rows[0])
         text = "\n".join([title_of(rows)] + [post["body"] for _, post in posts if not post["removed"]])
         group = event["group"]
         rule = fl.prefilter(text=text, authors=authors, me=me, conf=conf, strong=important, channel=channel,
@@ -1082,9 +1121,9 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         feats = fl.features(source=source, channel=channel, authors=authors, me=me, kws=rule["kws"], group=group)
         scope = source
         if source.casefold() == "teams":
-            chat = intake.private_chat(source, channel) or any(
-                intake.private_chat(source, post.get("channel") or "") for _, post in posts)
-            scope = "teams:dm" if chat else "teams:channel"
+            scope = "teams:channel"
+            if event["visibility"] == "private":
+                scope = "teams:dm" if intake.private_chat(source, channel) else "teams:private"
         if scope not in aggregates:
             aggregates[scope] = learning.aggregate(history, "triage", now, scope=scope)
             # 減衰で毎分変わる重みではなく、集計に使う学習記録の版を識別する。
@@ -1175,7 +1214,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         elif note.fields.get("seen") != "true":
             event.pop("read_at", None)
         fresh = []
-        if "read" in event:
+        if complete and "read" in event:
             # 読んだ投稿より新しい投稿だけを続報に数える。編集・再取り込みは ID が増えず、過去分の補完は古いので数えない。
             latest = max((post["at"] for item, post in posts if item["identity"] in event["read"]), default=0.0)
             fresh = [item for item, post in posts[1:] if item["identity"] not in event["read"] and post["at"] > latest]
@@ -1184,10 +1223,14 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             extra.update(seen=False, surfaced_at=stamp(now))
             event.pop("read_at", None)
             logs.setdefault(event_id, []).append("読んだ後に続報が来たので新着に戻した")
-        event["visible"] = [item["identity"] for item, _ in posts]
-        fields = dict(status=event["status"], direction=event["direction"], recurrence=event["recurrence"],
+        if complete:
+            event["visible"] = [item["identity"] for item, _ in posts]
+        fields = dict(visibility=event["visibility"], status=event["status"], direction=event["direction"], recurrence=event["recurrence"],
                       propose_status=event["propose"].get("status", ""), title=title_of(rows),
                       summary=summary_of(posts, len(fresh)), **extra)
+        if not complete:
+            for field in ("title", "summary"):
+                fields.pop(field)
         fields["next_action"] = verdict.get("next", "") if verdict else ""   # 前の版の「次にやること」は残さない
         if verdict:
             fields["summary"] = verdict["summary"]   # 同じ版を要約したときだけ。続報が来たら次の判定まで抜粋に戻す
@@ -1195,7 +1238,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             fields["dismiss"] = False   # 作成中・作成済み・完了では見送りを受け付けない
         if event.pop("changed", False):
             logs.setdefault(event_id, []).insert(0, "続報があった")
-        # 写しが片付け（intake_cleanup）で退避された投稿があるときは、全文の節を書き直さない（消えないように）。
+        # 集約マークダウンに見当たらない投稿があるときは、全文の節を書き直さない（消えないように）。
         updates[event_id] = (note, fields, posts, complete)
     selected = feed_audit.sample(state, audits, today, conf)
     for event_id, (note, fields, posts, complete) in updates.items():
