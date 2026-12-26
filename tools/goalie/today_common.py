@@ -28,5 +28,14 @@ def fresh_timestamp(value, now, limit=FRESH):
 
 
 def reject_link(path):
-    if path.is_symlink() or path.resolve() != path:
+    """パスのどこかにリンク（symlink・junction）があれば断る。
+
+    resolve() との比較は使わない。Windows の短い名前（RUNNER~1 など）や subst のドライブは、リンクが無くても
+    resolve() で別の綴りになり、正しいパスまで断ってしまう。
+    """
+    path = Path(path)
+    if ".." in path.parts:
         raise ValueError(f"{path.name} must not be a symlink")
+    for part in (path, *path.parents):
+        if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
+            raise ValueError(f"{path.name} must not be a symlink")
