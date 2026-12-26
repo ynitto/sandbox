@@ -392,7 +392,7 @@ def _scan_bundle_file(path: str, relative: str) -> list[str]:
     warnings = []
     payload = unpack = None
     run_length = 0
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
         if os.path.basename(path) == "SKILL.md":
             warnings.extend(f"{relative}:{n}: {msg}" for n, msg in _scan_skill_md(f))
             f.seek(0)

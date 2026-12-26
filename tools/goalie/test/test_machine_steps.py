@@ -575,6 +575,19 @@ transitions:
         check_gate.save_approval(self.box, entry)
         return entry
 
+    def test_extensionless_check_is_pinned(self):
+        script = self.dest / "check"
+        script.write_text("print(1)", encoding="utf-8")
+        argv = [self.py, "check"]
+        self.policy([{"id": "check", "argv": argv, "target": "app", "timeout_sec": 60, "read_only": True}])
+        spec = {"command": self.py, "args": ["check"], "timeout_sec": 30}
+        entry = check_gate.propose(self.box, machine="checked", source="workflow.yaml", files_digest="v1",
+                                   target="app", workdir=self.dest, checks={"work": spec})
+        check_gate.effective(self.box, entry, "work", spec, "app", self.dest)
+        script.write_text("print(2)", encoding="utf-8")
+        with self.assertRaises(check_gate.GateError):
+            check_gate.effective(self.box, entry, "work", spec, "app", self.dest)
+
     def test_unapproved_checks_stop_before_the_machine_starts(self):
         self.checked_machine()
         self.policy()
