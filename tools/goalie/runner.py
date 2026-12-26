@@ -1780,6 +1780,10 @@ def installed_skill(box: Path, script: str) -> "Path | None":
     return expected
 
 
+# 終了コード 0 でも検索していない出力（旧版を含む）。検索完了と読ませない。
+SKILL_SKIP_MARKS = ("[SKIP]", "ペルソナ未設定", "persona_home が存在しません")
+
+
 def run_skill(box: Path, script: str, args: list[str]) -> "tuple[bool, str]":
     """（成功したか、出力または失敗の理由）。未導入・時間切れ・失敗でも例外にしない。"""
     if not (skill_home(box) / "skills" / script).exists():
@@ -1798,7 +1802,7 @@ def run_skill(box: Path, script: str, args: list[str]) -> "tuple[bool, str]":
     output = (done.stdout or "").strip()
     if done.returncode != 0:
         return False, f"終了コード {done.returncode}"
-    if "[SKIP]" in output or "[SKIP]" in (done.stderr or ""):
+    if any(mark in output or mark in (done.stderr or "") for mark in SKILL_SKIP_MARKS):
         return False, "未設定"
     return True, output
 
@@ -3402,7 +3406,9 @@ def _apply_work(box: Path, job_id: str, token: str, ticket: str, content: str = 
             raise report_ticket.Refused("conflict", f"この報告（{ticket}）は別の内容で完了の記録を始めています。"
                                                     "前と同じ内容で送り直します。")
         if found is None:
-            if hub and pinned and _applied_by(box, job_id, "record", ticket, ("done",)):
+            if hub and _applied_by(box, job_id, "record", ticket, ("done",)):
+                if not pinned:   # 控えが無いのに「済んでいる」とは推測しない（_report_step が先に止める）
+                    raise report_ticket.Refused("invalid", "完了の記録を始めた報告の控えが欠けています")
                 _finish_cleanup(box, job_id)   # 完了の記録の直後に止まっていた。片付けからやり直す
                 return _closed(box, job_id, data, ticket)
             actual = (parse_result((box / "results" / f"{job_id}.md").read_text(encoding="utf-8"))
@@ -3692,10 +3698,12 @@ def _report_step(args: argparse.Namespace, work_dir: Path, box: Path, record: di
                       "答えのファイルが無ければ、何も書かずにそのまま同じコマンドを実行します。", file=sys.stderr)
                 return EXIT_USAGE
             apply, applied = _apply_record(box, job_id, args.token, args.ticket, content)
-        if kind == "work" and data and data.get("config", {}).get("hub") and "pinned" in data \
-                and isinstance(data["pinned"], dict) and data["pinned"].get("ticket") == args.ticket \
-                and args.ticket not in data.get("accepted", []):
+        if (kind == "work" and data and data.get("config", {}).get("hub")
+                and args.ticket not in data.get("accepted", [])
+                and (isinstance(data.get("pinned"), dict) and data["pinned"].get("ticket") == args.ticket
+                     or _applied_by(box, job_id, "record", args.ticket, ("running", "dispatched", "done")))):
             # ハブ自身の作業で、完了の記録を始めた報告。固定した内容と同じものだけを受ける。
+            # 依頼の印にこの目印の完了があるのに控えが無い・合わないときは、推測せず人に知らせて止まる。
             pinned = _pinned_for(data, args.ticket)
             if pinned is None:
                 return _stop_for_person(box, job_id, "pinned-broken", "完了の記録を始めた報告の控えが欠けているか、合いません")

@@ -275,9 +275,9 @@ def _private(name: str) -> bool:
     return bool(PRIVATE_NAME.search(name)) or any(s.lower() in PRIVATE_SUFFIXES for s in Path(name).suffixes)
 
 
-def _files(root: Path, suffixes: tuple[str, ...] = (".md",)):
+def _files(root: Path, suffixes: tuple[str, ...] = (".md",), *, onerror=None):
     base = root.resolve()
-    for folder, dirs, names in os.walk(root):
+    for folder, dirs, names in os.walk(root, onerror=onerror):
         dirs[:] = sorted(d for d in dirs
                          if not d.startswith(".") and not _private(d) and not Path(folder, d).is_symlink())
         for name in sorted(names):
@@ -508,6 +508,18 @@ def _check_text(text: str) -> None:
         raise UnicodeError
 
 
+def _warn_misplaced(path: Path, out: _Collector, meta: dict, stream, reason: str) -> None:
+    """ファイルごと拒否するときも、識別できる投稿は共有側のコピーを保留する。"""
+    found = False
+    if "id" not in meta:
+        for ident in _section_ids(stream):
+            out.identify(meta, ident)
+            out.warn("misplaced", path, reason)
+            found = True
+    if not found:
+        out.warn("misplaced", path, reason)
+
+
 def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: dict, stream) -> None:
     if not raw_meta:
         out.warn("frontmatter", path, "frontmatter がありません")
@@ -516,14 +528,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: d
     out.identify(meta, meta.get("id", ""))
     if place == "public" and meta.get("visibility", "").lower() == "private":
         reason = "共有の置き場に非共有（visibility: private）のファイルがあります。本文は取り込みません"
-        found = False
-        if "id" not in meta:
-            for ident in _section_ids(stream):
-                out.identify(meta, ident)
-                out.warn("misplaced", path, reason)
-                found = True
-        if not found:
-            out.warn("misplaced", path, reason)
+        _warn_misplaced(path, out, meta, stream, reason)
         return
     try:
         folder = path.parent.relative_to(root).as_posix()
@@ -531,10 +536,11 @@ def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: d
         folder = ""
     folder = "" if folder == "." else folder
     if place == "public" and forced_private(meta.get("source", ""), meta.get("channel", ""), meta.get("scope", ""), folder):
-        out.warn("misplaced", path, MISROUTED.format("Teams のチャット・会議"))
+        _warn_misplaced(path, out, meta, stream, MISROUTED.format("Teams のチャット・会議"))
         return
     if place == "public" and _source_name(meta.get("source", "")) in out.sources and out.ceiling(meta["source"]) == "private":
-        out.warn("misplaced", path, MISROUTED.format(f"共有の上限が非共有のソース {meta['source']}"))
+        reason = MISROUTED.format(f"共有の上限が非共有のソース {meta['source']}")
+        _warn_misplaced(path, out, meta, stream, reason)
         return
     missing = [key for key in FILE_KEYS if not meta.get(key)]
     if missing:
@@ -704,10 +710,14 @@ def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
                 out.warn("root", root, "置き場所のフォルダがありません、またはリンクです")
                 continue
             found = False
-            for path in _files(root):
+            errors = []
+            for path in _files(root, onerror=errors.append):
                 found = True
                 _read_file(path, root, place, out)
-            if not found:
+            if errors:
+                out.identity = ""
+                out.warn("root", root, "置き場所のフォルダを走査できません")
+            elif not found:
                 out.warn("inactive", root, "集約の稼働を確認できません（ファイルなし）")
         if place == "public":
             # private 側との版比較より先に、誤配置に関わる public 側のコピーだけを保留する。
@@ -780,6 +790,7 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
     """同一走査内の件数をまとめる。検出時刻・ファイルの版は再警告の条件にしない。"""
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     current = {}
+    unavailable = set()
     for warning in warnings:
         path = Path(warning["path"])
         place, root = next(((place, root) for place in PLACES for root in places.get(place, ())
@@ -797,6 +808,10 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
             version = 0
         row = current.setdefault(key, dict(kind=kind, count=0, public=False, severity=0,
                                            version=0, last_seen=now))
+        root_id = _hash(os.path.normcase(os.path.normpath(root)))
+        row.setdefault("root_ids", set()).add(root_id)
+        if kind == "root":
+            unavailable.add(root_id)
         row["count"] += 1
         row["public"] |= place == "public"
         row["version"] = max(row["version"], version)
@@ -806,10 +821,16 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
     changed = False
     for key, prior in records.items():
         if key not in current and not prior.get("resolved_at"):
+            # 取得不能と解消を区別する。置き場所が分からない旧記録は全て読めるまで待つ。
+            if unavailable and prior["kind"] not in ("root", "missing") and (
+                    not prior.get("root_ids") or unavailable.intersection(prior["root_ids"])):
+                continue
             prior["resolved_at"] = now
             changed = True
     for key, row in current.items():
         prior = records.get(key, {})
+        # 同じ警告が別の置き場所にも残っているとき、未確認の分を忘れない。
+        row["root_ids"] = sorted(row["root_ids"] | unavailable.intersection(prior.get("root_ids", ())))
         alert = (not prior or prior.get("resolved_at") or row["public"] > prior["public"]
                  or row["severity"] > prior["severity"])
         row["alerts"] = prior.get("alerts", 0) + int(bool(alert))

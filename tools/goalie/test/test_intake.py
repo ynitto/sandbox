@@ -55,6 +55,26 @@ class IntakeTests(unittest.TestCase):
         bad.unlink()
         self.assertEqual((before, intake.model_items(self.hub)), ([], []))
 
+    def test_forced_private_section_holds_public_copy(self):
+        post_file(self.public, "a.md", id="x")
+        bad = thread_file(self.public, "teams/chat/new.md", [{"heading": "投稿", "id": "x"}],
+                          channel="teams/chat/person")
+        before = intake.model_items(self.hub)
+        bad.unlink()
+        self.assertEqual((before, intake.model_items(self.hub)), ([], []))
+
+    def test_private_ceiling_section_holds_returning_copy(self):
+        copy = post_file(self.public, "a.md", id="x")
+        self.assertEqual(len(intake.model_items(self.hub)), 1)
+        copy.unlink()
+        configure(self.hub, [self.public], [self.private], sources={"teams": "private"})
+        bad = thread_file(self.public, "new.md", [{"heading": "投稿", "id": "x"}])
+        self.load()
+        bad.unlink()
+        configure(self.hub, [self.public], [self.private])
+        post_file(self.public, "a.md", id="x")
+        self.assertEqual(intake.model_items(self.hub), [])
+
     def test_private_header_precedes_invalid_body_and_later_public_copy(self):
         bad = post_file(self.public, "bad.md", id="x", visibility="private")
         bad.write_bytes(bad.read_bytes() + b"\xff\0")
@@ -126,6 +146,23 @@ class IntakeTests(unittest.TestCase):
         self.assertTrue(intake._record_warnings(records, [warning], intake.read_roots(self.hub)))
         self.assertFalse(next(iter(records.values()))["public"])
 
+    def test_warning_without_root_ids_waits_for_complete_scan(self):
+        records = {}
+        places = intake.read_roots(self.hub)
+        bad = dict(path=str(self.public / "bad.md"), kind="encoding", identity="")
+        root = dict(path=str(self.public), kind="root", identity="")
+        missing = dict(path=str(self.public), kind="missing", identity="dummy")
+        intake._record_warnings(records, [bad], places)
+        prior = records[bad["warning_id"]]
+        prior.pop("root_ids", None)
+        intake._record_warnings(records, [root, missing], places)
+        self.assertFalse(prior["resolved_at"])
+        intake._record_warnings(records, [], places)
+        self.assertTrue(prior["resolved_at"])
+        intake._record_warnings(records, [root, missing], places)
+        for warning in (root, missing):
+            self.assertEqual(records[warning["warning_id"]]["alerts"], 2)
+
     def test_warning_unchanged(self):
         post_file(self.public, "bad.md", id="x", author="")
         self.load()
@@ -154,6 +191,93 @@ class IntakeTests(unittest.TestCase):
         (self.public / "again.md").unlink()
         self.assertEqual(record()["count"], 1)
         self.assertEqual(len(intake.warning_lines(self.hub)), 1)
+
+    def test_warning_resolution_requires_readable_root(self):
+        self.write(self.public, "bad.md", "dummy")
+        other = self.write(self.private, "other.md", "dummy")
+        _, warnings = self.load()
+        keys = {Path(w["path"]).name: w["warning_id"] for w in warnings}
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def records():
+            return json.loads(ledger.read_text(encoding="utf-8"))["warnings"]
+
+        away = self.public.rename(self.base / "away")
+        other.unlink()
+        _, warnings = self.load()
+        root_key = next(w["warning_id"] for w in warnings if w["kind"] == "root")
+        self.assertTrue(records()[keys["other.md"]]["resolved_at"])
+        self.assertFalse(records()[keys["bad.md"]]["resolved_at"])
+        away.rename(self.public)
+        self.load()
+        self.assertTrue(records()[root_key]["resolved_at"])
+        row = records()[keys["bad.md"]]
+        self.assertEqual(row["alerts"], 1)
+        self.assertFalse(row["last_resolution"])
+        (self.public / "bad.md").unlink()
+        self.load()
+        self.assertTrue(records()[keys["bad.md"]]["resolved_at"])
+        self.write(self.public, "bad.md", "dummy")
+        self.load()
+        self.assertEqual(records()[keys["bad.md"]]["alerts"], 2)
+
+    def test_missing_warning_survives_root_outage(self):
+        heartbeat = thread_file(self.public, "heartbeat.md", [], count=0)
+        self.load()
+        heartbeat.unlink()
+        _, warnings = self.load()
+        key = next(w["warning_id"] for w in warnings if w["kind"] == "missing")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def row():
+            return json.loads(ledger.read_text(encoding="utf-8"))["warnings"][key]
+
+        self.assertEqual(row()["alerts"], 1)
+        away = self.public.rename(self.base / "away")
+        self.load()   # 取得不能の間も欠落は警告として残り、解消扱いにならない
+        self.assertFalse(row()["resolved_at"])
+        away.rename(self.public)
+        self.load()
+        self.assertEqual((row()["alerts"], row()["resolved_at"]), (1, ""))
+        thread_file(self.public, "heartbeat.md", [], count=0)
+        self.load()
+        self.assertTrue(row()["resolved_at"])
+
+    def test_warning_in_two_roots_waits_for_both(self):
+        records = {}
+        places = intake.read_roots(self.hub)
+        both = [dict(path=str(root / "bad.md"), kind="encoding", identity="dummy") for root in (self.public, self.private)]
+        intake._record_warnings(records, both, places)
+        key = both[0]["warning_id"]
+        self.assertEqual(len(records[key]["root_ids"]), 2)
+        root = dict(path=str(self.private), kind="root", identity="")
+        intake._record_warnings(records, [both[0], root], places)
+        self.assertEqual(len(records[key]["root_ids"]), 2)   # 未確認の private 側を忘れない
+        intake._record_warnings(records, [root], places)
+        self.assertFalse(records[key]["resolved_at"])
+        intake._record_warnings(records, [both[1]], places)
+        self.assertEqual(records[key]["alerts"], 1)
+
+    def test_unwalkable_root_is_unavailable_not_resolved(self):
+        self.write(self.public, "bad.md", "dummy")
+        _, warnings = self.load()
+        key = warnings[0]["warning_id"]
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def row():
+            return json.loads(ledger.read_text(encoding="utf-8"))["warnings"][key]
+
+        def failing_walk(root, onerror=None):
+            if onerror:
+                onerror(OSError("dummy"))
+            return iter(())
+
+        with patch.object(intake.os, "walk", failing_walk):
+            _, warnings = self.load()
+        self.assertIn("root", {w["kind"] for w in warnings})
+        self.assertFalse(row()["resolved_at"])
+        self.load()
+        self.assertEqual(row()["alerts"], 1)
 
     def test_conflict_alert_escalates_when_private_copy_appears(self):
         stamp = "2026-12-19T09:00:00Z"

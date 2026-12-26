@@ -38,8 +38,21 @@ def _line(key: str, value) -> str:
     return f"{key}: {json.dumps(str(value), ensure_ascii=False)}"
 
 
+_LAST = [dt.datetime.min.replace(tzinfo=dt.timezone.utc)]
+
+
+def _now() -> dt.datetime:
+    """書くたびに必ず進む時刻。Windows の時計は続けて読むと同じ値を返すことがあり、
+    続けて書いた 2 つのファイルが「同じ版で中身が違う」（競合）になってしまう。"""
+    now = dt.datetime.now(dt.timezone.utc)
+    if now <= _LAST[0]:
+        now = _LAST[0] + dt.timedelta(milliseconds=1)
+    _LAST[0] = now
+    return now
+
+
 def front(fields: dict) -> str:
-    fields.setdefault("updated_at", dt.datetime.now(dt.timezone.utc).isoformat())
+    fields.setdefault("updated_at", _now().isoformat())
     return "---\n" + "".join(_line(key, value) + "\n" for key, value in fields.items() if value not in (None, "")) + "---\n"
 
 
