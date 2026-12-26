@@ -359,7 +359,9 @@ def _context(box: Path, data: dict) -> dict:
 
     machine = data["machine"]
     body = runner._job_body(box, data["job_id"]) or ""
-    return {**machine.get("inputs", {}), "input": body, "last_output": machine.get("last_output", "")}
+    check = machine.get("check_ctx") if (machine.get("check_ctx") or {}).get("state") == machine.get("state") else None
+    extra = {k: v for k, v in (check or {}).items() if k != "state"}
+    return {**machine.get("inputs", {}), "input": body, "last_output": machine.get("last_output", ""), **extra}
 
 
 def _workflow(data: dict) -> Path:
@@ -370,11 +372,21 @@ def _choices(box: Path, data: dict) -> list:
     """いまのステートから出る遷移のうち、機械で決まらないかもしれないもの（Luna に番号で答えさせる）。"""
     machine = data["machine"]
     ctx = {**_context(box, data), "last_output": ""}
-    auto = call_json(box, _workflow(data), "--state", machine["state"], "--auto-eval", context=ctx)
-    if auto.get("auto_advance"):
-        return []
-    return [{"index": c["index"], "text": c.get("outcome") or c.get("condition") or c.get("to")}
-            for c in auto.get("conditions", []) if c.get("needs_llm_eval")]
+    # 検査のあるステートは、検査の結果（check_ok・check_status・check_output）で決まる分岐を Luna に聞かない。
+    # 検査が通った・落ちたのどちらでも機械で決まらない分岐だけを選択肢にする。
+    contexts = ([{**ctx, "check_ok": ok, "check_status": status, "check_output": ""}
+                 for ok, status in (("true", "0"), ("false", "1"))]
+                if machine["state"] in machine.get("checked", []) else [ctx])
+    pending: dict = {}
+    for each in contexts:
+        auto = call_json(box, _workflow(data), "--state", machine["state"], "--auto-eval", context=each)
+        if auto.get("auto_advance"):
+            continue
+        for c in auto.get("conditions", []):
+            if c.get("needs_llm_eval"):
+                pending.setdefault(c["index"], {"index": c["index"],
+                                                "text": c.get("outcome") or c.get("condition") or c.get("to")})
+    return [pending[index] for index in sorted(pending)]
 
 
 def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", python: str = "python") -> str:
@@ -630,39 +642,79 @@ def _run_check(box: Path, data: dict, ticket: str, parsed: dict, found, token: s
     import runner
 
     machine, state = data["machine"], data["machine"]["state"]
+    done = machine.get("check_result") or {}
+    if done.get("ticket") == ticket and done.get("state") == state:
+        return _act_on_check(box, data, ticket, done, found, token)   # この報告で実行済み。もう一度は動かさない
+    if (machine.get("check_pending") or {}).get("ticket") == ticket:
+        # 前の送信で検査を動かし、結果を保存する前に止まった。成否が分からないので通過にも再実行にもしない
+        machine.pop("check_pending", None)
+        return _stop(box, data, ticket, "machine-check-unknown",
+                     f"ステート {state} の検査の結果を保存する前に止まりました（成否不明。もう一度は実行しません）")
     try:
         spec, condition = _check_condition(box, data, state)   # 実行の直前にも照合する
     except GateError as error:
         return _stop(box, data, ticket, "machine-check-blocked", str(error))
+    machine["check_pending"] = {"ticket": ticket, "state": state, "at": runner._now_iso()}
+    runner.save_steps(box, data["job_id"], data)   # 実行の前に、動かすことを残す
     result = check_gate.run(condition, Path(data["dir"]))
+    record = _record_check(machine, spec, state, ticket, result)
+    machine.pop("check_pending", None)
+    runner.save_steps(box, data["job_id"], data)   # 結果と扱いをこの報告の目印に固定する（1 回の保存で）
+    return _act_on_check(box, data, ticket, record, found, token)
+
+
+def _record_check(machine: dict, spec: dict, state: str, ticket: str, result: dict) -> dict:
+    """検査の結果を記録し、扱い（pass・retry・continue・error・escalate・not_run）を決める。保存は呼び出し側。"""
+    import runner
+
+    output = result.get("output") or ""
     tries = machine["check_tries"].get(state, 0) + (result["status"] == "failed")
-    run = {"state": state, "at": runner._now_iso(), "try": tries, **{k: v for k, v in result.items() if k != "output"},
-           "output": result["output"][-1500:]}
-    machine["check_runs"].append(run)
+    run = {"state": state, "at": runner._now_iso(), "try": tries,
+           **{k: v for k, v in result.items() if k != "output"}, "output": output[-1500:]}
     if result["status"] == "passed":
-        machine["check_note"] = ""
+        decision = "pass"
+    elif result["status"] == "not_run":
+        decision = "not_run"
+    elif tries <= int(spec.get("check_retries") or 0):
+        decision = "retry"
+    else:
+        decision = {"continue": "continue", "error": "error"}.get(str(spec.get("check_on_exhausted") or ""), "escalate")
+    if decision == "continue":
+        run["note"] = "未合格のまま続行"
+    if result["status"] == "failed":
+        machine["check_tries"][state] = tries
+    machine["check_runs"].append(run)
+    machine["check_note"] = output if decision == "retry" else ""
+    machine["check_ctx"] = {"state": state, "check_ok": "true" if result["status"] == "passed" else "false",
+                            "check_status": str(result["exit"]) if result.get("exit") is not None else "error",
+                            "check_output": output.strip().splitlines()[0][:300] if output.strip() else ""}
+    record = {"ticket": ticket, "state": state, "decision": decision, "tries": tries,
+              "output": output[-1500:], "status": result["status"]}
+    machine["check_result"] = record
+    return record
+
+
+def _act_on_check(box: Path, data: dict, ticket: str, record: dict, found, token: str = "") -> "dict | None":
+    """固定した扱いに従う。None なら遷移へ進む（検査の結果は遷移の材料にもなる）。"""
+    import runner
+
+    machine, state, decision = data["machine"], record["state"], record["decision"]
+    if decision in ("pass", "continue"):
         return None
-    if result["status"] == "not_run":
+    if decision == "not_run":
         return _stop(box, data, ticket, "machine-check-not-run",
-                     f"ステート {state} の検査を実行できませんでした（検査未実施: {result['output'][:200]}）")
-    machine["check_tries"][state] = tries
-    if tries <= int(spec.get("check_retries") or 0):
-        machine["check_note"] = result["output"]
+                     f"ステート {state} の検査を実行できませんでした（検査未実施: {record['output'][:200]}）")
+    if decision == "retry":
         _accept(data, ticket)
         runner.save_steps(box, data["job_id"], data)
         return {"status": "check_failed", "message": f"ステート {state} の検査に落ちました。直してこの手をやり直します。"}
-    exhausted = str(spec.get("check_on_exhausted") or "escalate")
-    if exhausted == "continue":
-        run["note"] = "未合格のまま続行"
-        machine["check_note"] = ""
-        return None
-    if exhausted == "error":
+    if decision == "error":
         machine["history"].append({"state": state, "output": "検査が通りませんでした"})
         _accept(data, ticket)
-        return _finish(box, data, f"FAILED ステート {state} の検査が {tries} 回とも通りませんでした\n"
-                                  f"{result['output'][-1500:]}", found, token)
+        return _finish(box, data, f"FAILED ステート {state} の検査が {record['tries']} 回とも通りませんでした\n"
+                                  f"{record['output']}", found, token)
     return _stop(box, data, ticket, "machine-check-failed",
-                 f"ステート {state} の検査が {tries} 回とも通りませんでした")
+                 f"ステート {state} の検査が {record['tries']} 回とも通りませんでした")
 
 
 def _choice_text(choices: list, pick) -> str:
@@ -699,7 +751,8 @@ def _advance(box: Path, data: dict, ticket: str, parsed: dict, found, token: str
     first = parsed["output"].splitlines()[0][:200] if parsed["output"] else ""
     machine["history"].append({"state": state, "output": first, "to": next_state,
                                "luna": (machine.get("luna") or {}).get("text"), "judge": (machine.get("judge") or {}).get("text")})
-    machine.update(state=next_state, last_output=first, phase="state", evidence=False, luna=None, judge=None)
+    machine.update(state=next_state, last_output=first, phase="state", evidence=False, luna=None, judge=None,
+                   check_ctx=None)
     machine["n"] += 1
     if machine["n"] >= data["config"]["max_steps"]:
         return _stop(box, data, ticket, "machine-steps", f"手の上限（{data['config']['max_steps']}）に達しました")
