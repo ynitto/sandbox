@@ -133,12 +133,88 @@ class LevelTests(unittest.TestCase):
 
     def test_group_key_ignores_numbers_ids_dates_and_urls(self):
         one = fl.group_key("teams", "teams/ci", "ボット", "ビルド #123",
-                           "ジョブ 4567 が 2026-12-20 10:00 に成功 https://ci/1 commit a1b2c3d4e5")
+                           "ジョブ 4567 が 2026-12-20 10:00 に成功 https://ci/1 commit a1b2c3d4e5", visibility="public")
         two = fl.group_key("teams", "teams/ci", "ボット", "ビルド #124",
-                           "ジョブ 4568 が 2026-12-21 11:30 に成功 https://ci/2 commit 99ffee0011")
+                           "ジョブ 4568 が 2026-12-21 11:30 に成功 https://ci/2 commit 99ffee0011", visibility="public")
         self.assertEqual(one, two)
         self.assertEqual(len(one), 12)
-        self.assertNotEqual(one, fl.group_key("teams", "teams/ci", "田中", "ビルド #123", "ジョブ 4567 が成功"))
+        self.assertNotEqual(one, fl.group_key("teams", "teams/ci", "田中", "ビルド #123", "ジョブ 4567 が成功",
+                                              visibility="public"))
+        # 共有と非共有は同じ定型でも別に数える
+        self.assertNotEqual(one, fl.group_key("teams", "teams/ci", "ボット", "ビルド #123",
+                                              "ジョブ 4567 が 2026-12-20 10:00 に成功 https://ci/1 commit a1b2c3d4e5",
+                                              visibility="private"))
+
+    def test_learning_scope_splits_shared_and_private_for_every_source(self):
+        self.assertEqual(fe.learning_scope("mail", "mail/general", "public"), "mail:public")
+        self.assertEqual(fe.learning_scope("Mail", "mail/general", "private"), "mail:private")
+        self.assertEqual(fe.learning_scope(" Test_Feed ", "", "private"), "test-feed:private")
+        self.assertEqual(fe.learning_scope("teams", "teams/general", "public"), "teams:channel")
+        self.assertEqual(fe.learning_scope("teams", "teams/chat/person", "private"), "teams:dm")
+        self.assertEqual(fe.learning_scope("teams", "teams/meeting/2026", "private"), "teams:private")
+        # 共有メールで学んだ重みは非共有メールの集計に入らない
+        rows = [fl.feedback(str(i), "v", ["sender:部長"], 2, "dismiss", 1, NOW,
+                            scope=fe.learning_scope("mail", "", "public")) for i in range(3)]
+        self.assertIn("L1", learning.aggregate(rows, "triage", NOW, scope="mail:public"))
+        self.assertEqual(learning.aggregate(rows, "triage", NOW, scope="mail:private"), {})
+
+    def test_legacy_confirmations_do_not_count(self):
+        rule = feed_audit.rule_for({}, "x", NOW - dt.timedelta(days=8))
+        rule["confirmed"] = {str(i): {"sampled": True} for i in range(9)}
+        rule["confirmed"].update(expired={"sampled": False}, legacy={})
+        self.assertFalse(feed_audit.ready(rule, NOW, fl.settings({"audit_percent": 2})))
+
+    def test_audit_floors_cannot_be_relaxed_by_settings(self):
+        loose = fl.settings({"audit_min_confirmations": 1, "audit_l2_threshold": 10, "audit_percent": 0.5})
+        self.assertEqual((loose["audit_min_confirmations"], loose["audit_l2_threshold"]), (10, 2))
+        self.assertEqual(fl.settings({"audit_min_confirmations": 15})["audit_min_confirmations"], 15)
+        self.assertEqual(fl.settings({"audit_l2_threshold": 1})["audit_l2_threshold"], 1)
+        self.assertEqual(fl.settings({"audit_max_per_day": 0})["audit_max_per_day"], 0)
+        rule = {"severe": {}, "confirmed": {str(n): {"sampled": True} for n in range(9)}, "mismatch": {}, "recent": [],
+                "since": (NOW - dt.timedelta(days=8)).isoformat()}
+        strict = fl.settings({"audit_percent": 2})
+        # settings を通らない設定でも採用ゲートは下限で判定する
+        raw = dict(strict, audit_min_confirmations=1, audit_l2_threshold=10)
+        for conf in (strict, raw):
+            self.assertFalse(feed_audit.ready(rule, NOW, conf))   # 確認 9 件では採用しない
+        rule["confirmed"]["9"] = {"sampled": True}
+        for conf in (strict, raw):
+            self.assertTrue(feed_audit.ready(rule, NOW, conf))
+            self.assertFalse(feed_audit.ready(rule, NOW, dict(conf, audit_percent=0.5)))   # 抽出 2% 未満は採用しない
+            self.assertFalse(feed_audit.ready(rule, NOW, dict(conf, audit_percent=0)))
+            self.assertFalse(feed_audit.ready(rule, NOW, dict(conf, audit_max_per_day=0)))
+            self.assertFalse(feed_audit.ready(dict(rule, since=(NOW - dt.timedelta(days=6)).isoformat()), NOW, conf))
+        rule.update(mismatch={"a": {}, "b": {}}, recent=["a", "b"])
+        for conf in (strict, raw):
+            self.assertFalse(feed_audit.ready(rule, NOW, conf))   # 直近の L2 が 2 件あれば不採用
+        rule.update(severe={"c": {}}, mismatch={}, recent=[])
+        self.assertFalse(feed_audit.ready(rule, NOW, strict))
+
+    def test_me_is_a_rule_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hub = Path(tmp)
+            config = hub / fl.CONFIG
+            config.parent.mkdir(parents=True)
+
+            def load(intake, **triage):
+                config.write_text(json.dumps({"intake": intake, "feed_triage": triage}, ensure_ascii=False),
+                                  encoding="utf-8")
+                return fl.load_settings(hub)
+
+            base_conf = load({"me": ["山田", "Yamada"]})
+            self.assertEqual(base_conf["me"], sorted(["山田", "yamada"]))
+            digest = fl.rule_digest(base_conf)
+            # 空白・大小・重複・順序の違いは同じ本人
+            self.assertEqual(fl.rule_digest(load({"me": [" yamada ", "山田", "YAMADA"]})), digest)
+            # 学習・監査の設定は規則の入力ではない
+            self.assertEqual(fl.rule_digest(load({"me": ["山田", "Yamada"]}, learning=False, audit_percent=100,
+                                                 audit_min_confirmations=20)), digest)
+            self.assertNotEqual(fl.rule_digest(load({"me": ["鈴木"]})), digest)
+            self.assertNotEqual(fl.rule_digest(load({"me": ["山田"]})), digest)
+            # 無い・型が不正でも落ちない
+            for intake in ({}, {"me": "山田"}, {"me": [1, None, " "]}, "壊れた", None):
+                self.assertEqual(load(intake)["me"], [])
+            self.assertEqual(fl.settings({})["me"], [])
 
     def test_duplicate_template_lowers_only_without_strong_signals(self):
         self.assertEqual(prefilter("資料を共有します", group_count=3)["level"], 2)   # 人の定型だけでは隠さない
@@ -449,8 +525,9 @@ class FeedLearningTests(unittest.TestCase):
 
     def test_adoption_requires_fresh_request_age_and_independent_reviews(self):
         self.prepare()
-        self.configure(audit_percent=100, audit_min_confirmations=2, enabled=True)
-        for name in ("a", "b", "c", "d"):
+        self.configure(audit_percent=100, enabled=True)
+        others = list("efghijkm")   # 題が別の定型になるよう数字で区別しない
+        for name in ("a", "b", "c", "d", *others):
             self.post(name, name, "成功しました", author="ボット")
         self.sync()
         self.press(self.path("a"), triage_fixed="L0", triage_adopt=True)
@@ -461,8 +538,10 @@ class FeedLearningTests(unittest.TestCase):
         self.sync(NOW + dt.timedelta(days=7))
         self.assertEqual(self.fields("c")["triage_confirmed"], "1")
         self.assertEqual(self.fields("c")["triage_level"], "2")
-        self.press(self.path("b"), triage_fixed="L0")
+        for name in ("b", *others):
+            self.press(self.path(name), triage_fixed="L0")
         self.sync(NOW + dt.timedelta(days=8))
+        self.assertEqual(self.fields("c")["triage_confirmed"], "10")
         self.assertEqual(self.fields("c")["triage_rule_status"], "shadow")
         self.press(self.path("b"), triage_adopt=True)
         self.sync(NOW + dt.timedelta(days=9))
@@ -488,13 +567,14 @@ class FeedLearningTests(unittest.TestCase):
 
     def test_enabled_learning_and_stop_preserve_higher_ai_verdict(self):
         self.prepare()
-        self.configure(audit_percent=100, audit_min_confirmations=1)
+        self.configure(audit_percent=100)
         self.dismissed_series(3)
-        for name in ("a", "b", "c"):
+        others = list("defghijkm")   # 題が別の定型になるよう数字で区別しない
+        for name in ("a", "b", "c", *others):
             self.post(name, name, "共有", author="鈴木")
         self.sync(NOW + dt.timedelta(hours=1))
         judged = {}
-        for name in ("a", "b", "c"):
+        for name in ("a", "b", "c", *others):
             eid = self.fields(name)["feed_id"]
             decision = fe.load(self.ws)["events"][eid]["triage_rule"]
             judged[eid] = dict(pin=decision["version"], input_digest=decision["input_digest"],
@@ -505,7 +585,10 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual(self.fields("b")["triage_shadow_level"], "1")
         self.sync(NOW + dt.timedelta(days=7))
         self.press(self.path("a"), triage_fixed="L1", triage_adopt=True)
+        for name in others:
+            self.press(self.path(name), triage_fixed="L1")
         self.sync(NOW + dt.timedelta(days=8))
+        self.assertEqual(self.fields("b")["triage_confirmed"], "10")
         self.assertEqual(self.fields("b")["triage_rule_status"], "enabled")
         self.assertEqual(self.fields("b")["triage_level"], "2")
         self.assertEqual(self.fields("b")["triage_shadow_level"], "1")
@@ -521,8 +604,9 @@ class FeedLearningTests(unittest.TestCase):
 
     def test_enabled_ai_low_stays_in_shadow(self):
         self.prepare()
-        self.configure(audit_percent=100, audit_min_confirmations=1, learning=False)
-        for name in ("a", "b"):
+        self.configure(audit_percent=100, learning=False)
+        others = list("cdefghijk")   # 題が別の定型になるよう数字で区別しない
+        for name in ("a", "b", *others):
             self.post(name, name, "共有", author="鈴木")
         self.sync()
         judged = {}
@@ -532,8 +616,10 @@ class FeedLearningTests(unittest.TestCase):
                                level=0, summary="共有")
         ob.save(self.ws / ft.LEDGER, {"judged": judged})
         self.sync()
-        self.press(self.path("a"), triage_fixed="L0")
+        for name in ("a", *others):
+            self.press(self.path(name), triage_fixed="L0")
         self.sync(NOW + dt.timedelta(days=1))
+        self.assertEqual(self.fields("b")["triage_confirmed"], "10")
         self.press(self.path("a"), triage_adopt=True)
         self.sync(NOW + dt.timedelta(days=7))
         fields = self.fields("b")
@@ -542,23 +628,24 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual(fields["triage_level"], "2")
 
     def test_missing_pin_expires_confirmation_even_without_note(self):
-        self.low_series(3, audit_min_confirmations=1)
-        self.press(self.path("x0"), triage_fixed="L0")
+        self.low_series(12)
+        for n in (0, *range(2, 11)):
+            self.press(self.path(f"x{n}"), triage_fixed="L0")
         self.sync(NOW + dt.timedelta(days=1))
         self.press(self.path("x1"), triage_fixed="L0", triage_adopt=True)
         self.sync(NOW + dt.timedelta(days=7))
-        # x1 の抽出は期限切れ。期限内に確認した x0 だけが有効。
-        self.assertEqual(self.fields("x2")["triage_confirmed"], "1")
-        self.assertEqual(self.fields("x2")["triage_level"], "0")
+        # x1 の抽出は期限切れ。期限内に確認した 10 件だけが有効。
+        self.assertEqual(self.fields("x11")["triage_confirmed"], "10")
+        self.assertEqual(self.fields("x11")["triage_level"], "0")
         self.path("x0").rename(self.base / "pending.md")
         self.sync(NOW + dt.timedelta(days=8))
-        self.assertEqual(self.fields("x2")["triage_confirmed"], "1")
+        self.assertEqual(self.fields("x11")["triage_confirmed"], "10")
         (self.inbox / "teams/general/x0.md").unlink()
         self.sync(NOW + dt.timedelta(days=8, seconds=1))
         self.assertFalse(any(ob.Note(p).fields["title"] == "x0" for p in self.events()))
-        self.assertEqual(self.fields("x2")["triage_confirmed"], "0")
-        self.assertEqual(self.fields("x2")["triage_rule_status"], "shadow")
-        self.assertEqual(self.fields("x2")["triage_level"], "2")
+        self.assertEqual(self.fields("x11")["triage_confirmed"], "9")
+        self.assertEqual(self.fields("x11")["triage_rule_status"], "shadow")
+        self.assertEqual(self.fields("x11")["triage_level"], "2")
 
     def low_series(self, count, **config):
         self.prepare()
@@ -579,7 +666,7 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual(fields["triage_reviewed"], "10")
 
     def test_channel_adoption_does_not_enable_dm(self):
-        self.low_series(2, audit_min_confirmations=1)
+        self.low_series(12)
         self.sync(NOW + dt.timedelta(days=7))
         dm = self.post("dm", "dm", "成功しました", author="ボット")
         private = self.inbox.parent / "private"
@@ -587,20 +674,21 @@ class FeedLearningTests(unittest.TestCase):
         dm.rename(private / dm.name)
         fixtures.post_file(private, "team.md", id="team", title="team", channel="teams/project", author="鈴木")
         fixtures.configure(self.ws, public=[self.inbox], private=[private])
-        self.press(self.path("x0"), triage_fixed="L0", triage_adopt=True)
+        for n in range(10):
+            self.press(self.path(f"x{n}"), triage_fixed="L0", triage_adopt=n == 0)
         self.sync(NOW + dt.timedelta(days=7))
-        self.assertEqual(self.fields("x1")["triage_rule_status"], "enabled")
+        self.assertEqual(self.fields("x11")["triage_rule_status"], "enabled")
         self.assertEqual(self.fields("dm")["triage_rule_status"], "shadow")
         self.assertEqual(self.fields("dm")["triage_level"], "2")
         self.press(self.path("dm"), triage_fixed="L3")
         self.sync(NOW + dt.timedelta(days=8))
         self.assertEqual(self.fields("dm")["triage_rule_status"], "stopped")
-        self.assertEqual(self.fields("x1")["triage_rule_status"], "enabled")
+        self.assertEqual(self.fields("x11")["triage_rule_status"], "enabled")
 
     def test_stale_note_and_changed_input_cannot_confirm(self):
-        self.low_series(4, audit_min_confirmations=1)
+        self.low_series(13)
         old = self.fields("x0")
-        self.configure(audit_percent=100, learning=False, audit_min_confirmations=1, model_version="v2")
+        self.configure(audit_percent=100, learning=False, model_version="v2")
         self.sync(NOW + dt.timedelta(days=1))
         self.press(self.path("x0"), triage_fixed="L0", triage_rule=old["triage_rule"],
                    triage_shadow_decision_id=old["triage_shadow_decision_id"])
@@ -609,12 +697,13 @@ class FeedLearningTests(unittest.TestCase):
         self.sync(NOW + dt.timedelta(days=2))
         self.assertEqual(self.fields("x3")["triage_confirmed"], "0")
         self.sync(NOW + dt.timedelta(days=8))
-        self.press(self.path("x3"), triage_fixed="L0", triage_adopt=True)
+        for n in range(3, 13):
+            self.press(self.path(f"x{n}"), triage_fixed="L0", triage_adopt=n == 3)
         self.sync(NOW + dt.timedelta(days=8))
         self.assertEqual(self.fields("x3")["triage_rule_status"], "enabled")
         self.post("x3", "x3", "再度成功しました", author="ボット")
         self.sync(NOW + dt.timedelta(days=9))
-        self.assertEqual(self.fields("x0")["triage_confirmed"], "0")
+        self.assertEqual(self.fields("x0")["triage_confirmed"], "9")
         self.assertEqual(self.fields("x0")["triage_rule_status"], "shadow")
         rule = fe.load(self.ws)["rules"][self.fields("x0")["triage_rule"]]
         self.assertIn("expired", [row["op"] for row in rule["history"]])
@@ -631,56 +720,110 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual(self.fields("x")["triage_confirmed"], "0")
 
     def test_custom_l2_threshold_and_zero_budget(self):
-        self.low_series(3, audit_min_confirmations=1, audit_l2_threshold=1)
+        # 閾値は設計値より厳しく（1 件で不採用に）はできる。確認は 11 件にして、L2 1 件後も 10 件残す。
+        self.low_series(13, audit_l2_threshold=1)
         self.sync(NOW + dt.timedelta(days=7))
-        self.press(self.path("x0"), triage_fixed="L0", triage_adopt=True)
+        for n in range(11):
+            self.press(self.path(f"x{n}"), triage_fixed="L0", triage_adopt=n == 0)
         self.sync(NOW + dt.timedelta(days=7))
-        self.assertEqual(self.fields("x2")["triage_rule_status"], "enabled")
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "enabled")
         self.press(self.path("x1"), triage_fixed="L2")
         self.sync(NOW + dt.timedelta(days=8))
-        self.assertEqual(self.fields("x2")["triage_rule_status"], "shadow")
+        self.assertEqual(self.fields("x12")["triage_confirmed"], "10")
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "shadow")
+        # 抽出の有効期間内に L2 を L0 に戻すのは確認として数える
         self.press(self.path("x1"), triage_fixed="L0", triage_adopt=True)
         self.sync(NOW + dt.timedelta(days=9))
-        self.assertEqual(self.fields("x2")["triage_rule_status"], "enabled")
-        self.configure(audit_percent=100, learning=False, audit_min_confirmations=1,
-                       audit_l2_threshold=1, audit_max_per_day=0)
+        self.assertEqual(self.fields("x12")["triage_confirmed"], "11")
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "enabled")
+        self.configure(audit_percent=100, learning=False, audit_l2_threshold=1, audit_max_per_day=0)
         self.sync(NOW + dt.timedelta(days=10))
-        self.assertEqual(self.fields("x2")["triage_rule_status"], "shadow")
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "shadow")
 
     def test_two_recent_l2_even_with_enough_approvals(self):
-        self.low_series(12, audit_min_confirmations=8)
+        # 確認は 12 件。L2 2 件の後も下限の 10 件が残り、不採用の理由は L2 の数だけになる。
+        self.low_series(14)
         self.sync(NOW + dt.timedelta(days=7))
-        for n in range(10):
+        for n in range(12):
             self.press(self.path(f"x{n}"), triage_fixed="L0")
         self.press(self.path("x0"), triage_adopt=True)
         self.sync(NOW + dt.timedelta(days=7))
         for n, status in enumerate(("enabled", "shadow")):
             self.press(self.path(f"x{n}"), triage_fixed="L2")
             self.sync(NOW + dt.timedelta(days=8+n))
-            self.assertEqual(self.fields("x11")["triage_rule_status"], status)
-        self.assertEqual(self.fields("x11")["triage_confirmed"], "8")
-        self.assertEqual(self.fields("x11")["triage_reviewed"], "10")
+            self.assertEqual(self.fields("x13")["triage_rule_status"], status)
+        self.assertEqual(self.fields("x13")["triage_confirmed"], "10")
+        self.assertEqual(self.fields("x13")["triage_reviewed"], "12")
         self.press(self.path("x0"), triage_fixed="L1")
         self.sync(NOW + dt.timedelta(days=10))
-        self.assertEqual(self.fields("x11")["triage_rule_status"], "shadow")
+        self.assertEqual(self.fields("x13")["triage_rule_status"], "shadow")
         self.press(self.path("x0"), triage_adopt=True)
         self.sync(NOW + dt.timedelta(days=11))
-        self.assertEqual(self.fields("x11")["triage_rule_status"], "enabled")
+        self.assertEqual(self.fields("x13")["triage_rule_status"], "enabled")
 
-    def test_minor_correction_retains_other_approvals_and_requires_readoption(self):
-        self.low_series(4, audit_min_confirmations=2)
+    def test_loose_audit_settings_cannot_lower_the_adoption_gate(self):
+        # 設定に確認 1 件・L2 閾値 10 を書いても、確認 10 件・7 日・本人採用が要り、L2 2 件で不採用。
+        self.low_series(13, audit_min_confirmations=1, audit_l2_threshold=10)
+        for n in range(9):
+            self.press(self.path(f"x{n}"), triage_fixed="L0")
+        self.sync(NOW + dt.timedelta(days=1))
+        self.press(self.path("x0"), triage_adopt=True)
         self.sync(NOW + dt.timedelta(days=7))
-        for name in ("x0", "x1"):
-            self.press(self.path(name), triage_fixed="L1", triage_adopt=True)
-        self.sync(NOW + dt.timedelta(days=7))
+        self.assertEqual(self.fields("x12")["triage_confirmed"], "9")
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "shadow")   # 9 件では採用しない
+        for n in (9, 10, 11):
+            self.press(self.path(f"x{n}"), triage_fixed="L0", triage_adopt=n == 9)
+        self.sync(NOW + dt.timedelta(days=7, minutes=1))
+        self.assertEqual(self.fields("x12")["triage_confirmed"], "12")
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "enabled")
         self.press(self.path("x0"), triage_fixed="L2")
         self.sync(NOW + dt.timedelta(days=8))
-        self.assertEqual(self.fields("x3")["triage_rule_status"], "shadow")
-        self.assertEqual(self.fields("x3")["triage_confirmed"], "1")
-        self.press(self.path("x2"), triage_fixed="L0")
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "enabled")
+        self.press(self.path("x1"), triage_fixed="L2")
         self.sync(NOW + dt.timedelta(days=9))
-        self.assertEqual(self.fields("x3")["triage_confirmed"], "2")
-        self.assertEqual(self.fields("x3")["triage_rule_status"], "shadow")
+        self.assertEqual(self.fields("x12")["triage_confirmed"], "10")
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "shadow")   # 閾値 10 の設定でも L2 2 件で戻す
+
+    def test_expired_sample_l2_reverted_to_low_is_not_an_approval(self):
+        self.low_series(3)
+        for name in ("x0", "x1"):
+            self.press(self.path(name), triage_fixed="L2")
+        self.sync(NOW + dt.timedelta(days=1))
+        self.assertEqual(self.fields("x2")["triage_mismatch"], "2")
+        # 期限内（抽出から 3 日）の戻しは確認として数える
+        self.press(self.path("x1"), triage_fixed="L0")
+        self.sync(NOW + dt.timedelta(days=3))
+        self.assertEqual(self.fields("x2")["triage_confirmed"], "1")
+        self.assertEqual(self.fields("x2")["triage_mismatch"], "1")
+        # 抽出から 7 日を過ぎた戻しは承認にしない。L2 の記録も消さない
+        self.press(self.path("x0"), triage_fixed="L0")
+        self.sync(NOW + dt.timedelta(days=8))
+        self.assertEqual(self.fields("x2")["triage_confirmed"], "1")
+        self.assertEqual(self.fields("x2")["triage_mismatch"], "1")
+        rule = fe.load(self.ws)["rules"][self.fields("x2")["triage_rule"]]
+        self.assertIn(self.fields("x0")["feed_id"], rule["mismatch"])
+        self.assertNotIn(self.fields("x0")["feed_id"], rule["confirmed"])
+        # 期限切れでも L3 以上は重大として記録し、停止する
+        self.press(self.path("x0"), triage_fixed="L3")
+        self.sync(NOW + dt.timedelta(days=9))
+        self.assertEqual(self.fields("x2")["triage_rule_status"], "stopped")
+        self.assertEqual(self.fields("x2")["triage_severe"], "1")
+
+    def test_minor_correction_retains_other_approvals_and_requires_readoption(self):
+        self.low_series(13)
+        self.sync(NOW + dt.timedelta(days=7))
+        for n in range(10):
+            self.press(self.path(f"x{n}"), triage_fixed="L1", triage_adopt=n < 2)
+        self.sync(NOW + dt.timedelta(days=7))
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "enabled")
+        self.press(self.path("x0"), triage_fixed="L2")
+        self.sync(NOW + dt.timedelta(days=8))
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "shadow")
+        self.assertEqual(self.fields("x12")["triage_confirmed"], "9")
+        self.press(self.path("x10"), triage_fixed="L0")
+        self.sync(NOW + dt.timedelta(days=9))
+        self.assertEqual(self.fields("x12")["triage_confirmed"], "10")
+        self.assertEqual(self.fields("x12")["triage_rule_status"], "shadow")
 
     def test_open_sample_does_not_spend_tomorrows_budget(self):
         self.low_series(2, audit_max_per_day=1)
@@ -690,16 +833,17 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual(len(fe.load(self.ws)["audit"]["ids"]), 1)
 
     def test_disabling_audit_resets_adoption_even_after_restore(self):
-        self.low_series(2, audit_min_confirmations=1)
+        self.low_series(12)
         self.sync(NOW + dt.timedelta(days=7))
-        self.press(self.path("x0"), triage_fixed="L0", triage_adopt=True)
+        for n in range(10):
+            self.press(self.path(f"x{n}"), triage_fixed="L0", triage_adopt=n == 0)
         self.sync(NOW + dt.timedelta(days=7))
-        self.assertEqual(self.fields("x1")["triage_rule_status"], "enabled")
+        self.assertEqual(self.fields("x11")["triage_rule_status"], "enabled")
         for day, percent in enumerate((0, 100), 8):
-            self.configure(audit_percent=percent, learning=False, audit_min_confirmations=1)
+            self.configure(audit_percent=percent, learning=False)
             self.sync(NOW + dt.timedelta(days=day))
-            self.assertEqual(self.fields("x1")["triage_rule_status"], "shadow")
-            self.assertEqual(self.fields("x1")["triage_confirmed"], "0")
+            self.assertEqual(self.fields("x11")["triage_rule_status"], "shadow")
+            self.assertEqual(self.fields("x11")["triage_confirmed"], "0")
 
     def test_weekly_minimum_per_stratum_and_manual_stop(self):
         self.prepare()
@@ -824,6 +968,98 @@ class FeedLearningTests(unittest.TestCase):
         self.assertTrue(all("同じ定型 3 件" in row["triage_reason"] for row in rows))
         state = fe.load(self.ws)
         self.assertTrue(all(not event["triage_rule"]["clear"] for event in state["events"].values()))
+
+    def private_post(self, root, name, body, *, source="teams", folder="teams/general", **attrs):
+        attrs.setdefault("author", "鈴木")
+        return fixtures.post_file(root, f"{folder}/{name}.md", id=name, body=body, source=source, visibility="private",
+                                  thread_id=name, title=name, status="open", **attrs)
+
+    def test_template_counts_do_not_mix_shared_and_private(self):
+        self.prepare()
+        self.configure()
+        private = self.inbox.parent / "private"
+        # 共有 1 件と非共有 2 件が同じ定型（題・本文・送信者・場所が同じ）
+        self.post("b0", "b0", "ジョブ 100 の結果を置きました", author="鈴木", posted=self.at(-30))
+        for index in (1, 2):
+            self.private_post(private, f"b{index}", f"ジョブ {100 + index} の結果を置きました",
+                              posted_at=self.at(-30 + index))
+        fixtures.configure(self.ws, public=[self.inbox], private=[private])
+        self.sync()
+        shared, *hidden = [self.fields(f"b{index}") for index in range(3)]
+        self.assertEqual(shared["triage_group_count"], "1")
+        self.assertEqual(shared["triage_group_7d"], "1")
+        self.assertNotIn("同じ定型", shared["triage_reason"])
+        self.assertEqual({row["triage_group_count"] for row in hidden}, {"2"})
+        self.assertEqual(len({row["triage_group"] for row in hidden}), 1)
+        self.assertNotEqual(shared["triage_group"], hidden[0]["triage_group"])
+        queued = ft.candidates(self.ws, ft.load_ledger(self.ws), NOW, 10)
+        self.assertEqual([row["event"] for row in queued], [shared["feed_id"]])   # 非共有は渡さない
+        self.assertNotIn("同じ定型", queued[0]["decision"]["reason"])
+        # 逆向き: 共有が増えても非共有側の件数と判定は変わらない。台帳に残った古い鍵は次の同期で作り直す。
+        for index in (3, 4):
+            self.post(f"b{index}", f"b{index}", f"ジョブ {100 + index} の結果を置きました", author="鈴木",
+                      posted=self.at(-20 + index))
+        state = fe.load(self.ws)
+        for event in state["events"].values():
+            event["group"] = "stale"
+        ob.save(fe.layout.at(self.ws, fe.STATE), state)
+        self.sync(NOW + dt.timedelta(minutes=1))
+        self.assertEqual({self.fields(f"b{index}")["triage_group_count"] for index in (0, 3, 4)}, {"3"})
+        self.assertEqual({self.fields(f"b{index}")["triage_group_count"] for index in (1, 2)}, {"2"})
+        self.assertTrue(all("同じ定型" not in self.fields(f"b{index}")["triage_reason"] for index in (1, 2)))
+        self.assertNotIn("stale", {event.get("group") for event in fe.load(self.ws)["events"].values()})
+
+    def test_mail_learning_and_rules_are_split_by_visibility(self):
+        self.prepare()
+        self.configure()
+        private = self.inbox.parent / "private"
+        fixtures.post_file(self.inbox, "mail/general/m1.md", id="m1", source="mail", body="資料を送ります",
+                           author="部長", title="m1", thread_id="m1", status="open")
+        self.private_post(private, "m2", "資料を送ります", source="mail", folder="mail/general", author="部長")
+        fixtures.configure(self.ws, public=[self.inbox], private=[private])
+        self.sync()
+        shared, hidden = self.fields("m1"), self.fields("m2")
+        self.assertTrue(shared["triage_rule"].endswith(":mail:public"), shared["triage_rule"])
+        self.assertTrue(hidden["triage_rule"].endswith(":mail:private"), hidden["triage_rule"])
+        for name in ("m1", "m2"):
+            self.press(self.path(name), triage_fixed=fl.label(4))
+        self.sync(NOW + dt.timedelta(minutes=1))
+        rows = self.ledger()
+        self.assertCountEqual([row["scope"] for row in rows], ["mail:public", "mail:private"])
+        state = fe.load(self.ws)
+        self.assertEqual({rule.split(":", 1)[0] for rule in state["rules"]}, {"middle"})
+        self.assertEqual(len([tag for tag in state["rules"] if tag.endswith(":mail:public")]), 1)
+        self.assertEqual(len([tag for tag in state["rules"] if tag.endswith(":mail:private")]), 1)
+
+    def test_changing_me_returns_adopted_own_post_rule_to_shadow(self):
+        self.prepare()
+        self.configure(audit_percent=100, learning=False)
+        for n in range(12):
+            self.post(f"y{n}", f"y{n}", "設定を変えました", author="山田")
+        self.post("p", "p", "資料を共有します", author="田中")
+        self.sync()
+        self.assertTrue(self.fields("y11")["triage_rule"].startswith("own-post@"))
+        for n in range(10):
+            self.press(self.path(f"y{n}"), triage_fixed="L0")
+        self.sync(NOW + dt.timedelta(days=1))
+        self.press(self.path("y0"), triage_adopt=True)
+        self.sync(NOW + dt.timedelta(days=7))
+        adopted = self.fields("y11")
+        self.assertEqual((adopted["triage_rule_status"], adopted["triage_level"]), ("enabled", "0"))
+        self.assertEqual(len(ft.candidates(self.ws, ft.load_ledger(self.ws), NOW + dt.timedelta(days=7), 10)), 1)
+        # 本人の呼び名を変えると、同期前でも古い判定は判定に出さず、同期後は別の規則として影判定から
+        fixtures.configure(self.ws, public=[self.inbox], me=[" 鈴木 "])
+        self.assertEqual(ft.candidates(self.ws, ft.load_ledger(self.ws), NOW + dt.timedelta(days=7), 10), [])
+        self.post("z", "z", "設定を変えました", author="鈴木")
+        self.sync(NOW + dt.timedelta(days=8))
+        moved = self.fields("z")
+        self.assertTrue(moved["triage_rule"].startswith("own-post@"))
+        self.assertNotEqual(moved["triage_rule"], adopted["triage_rule"])
+        self.assertEqual((moved["triage_rule_status"], moved["triage_level"]), ("shadow", "2"))
+        self.assertFalse(self.fields("y11")["triage_rule"].startswith("own-post@"))   # 前の本人の投稿はもう自分のものではない
+        self.assertEqual(fe.load(self.ws)["rules"][adopted["triage_rule"]]["status"], "shadow")
+        queued = ft.candidates(self.ws, ft.load_ledger(self.ws), NOW + dt.timedelta(days=8), 20)
+        self.assertIn(self.fields("p")["feed_id"], [row["event"] for row in queued])
 
 
 class ToolSelectionTests(unittest.TestCase):

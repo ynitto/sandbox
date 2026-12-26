@@ -82,6 +82,8 @@ def load_ledger(hub: Path) -> dict:
                 or not isinstance(pending.get("batch_id"), str) or not isinstance(pending.get("submitted_at"), str)
                 or any(not isinstance(item, dict) or not isinstance(item.get(key), str)
                        for item in items for key in ("id", "identity", "body_hash"))
+                or any(not item["identity"] or item.get("visibility") not in intake.VISIBILITIES
+                       for item in items)
                 or len({item["id"] for item in items}) != len(items)):
             raise ValueError(f"{path} の pending が不正です")
     return {"version": VERSION, "processed": processed, "attempts": attempts, "pending": pending, "marks": marks}
@@ -284,10 +286,18 @@ def _job_alive(box: Path, job_id: str) -> bool:
     return any((box / state / f"{job_id}.md").exists() for state in ("pending", "running", "dispatched", "done"))
 
 
-def _fail(ledger: dict, pending: dict, reason: str, stamp: str) -> int:
+def _check(hub, item, snapshot):
+    key = item["identity"]
+    return intake.guard(hub, [key], recorded=item["visibility"], hashes={key: item["body_hash"]}, snapshot=snapshot)
+
+
+def _fail(hub, ledger: dict, pending: dict, reason: str, stamp: str) -> int:
     """失敗したバッチの項目は次の回に出し直す。同じ本文が続けて失敗したら諦めて処理済みにする。"""
     given_up = 0
+    snapshot = intake.guard_snapshot(hub)
     for item in pending["items"]:
+        if _check(hub, item, snapshot) != "ok":
+            continue
         key = key_of(item["identity"], item["body_hash"])
         count = int(ledger["attempts"].get(key, 0)) + 1
         if count >= MAX_ATTEMPTS:
@@ -299,12 +309,6 @@ def _fail(ledger: dict, pending: dict, reason: str, stamp: str) -> int:
             ledger["attempts"][key] = count
     ledger["pending"] = None
     return given_up
-
-
-def _current(hub: Path) -> dict:
-    """今の投稿（印を重ねる前の、集約マークダウンの値）。"""
-    items = intake.scan(hub)
-    return {item["identity"]: item for item in items}
 
 
 def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
@@ -328,7 +332,7 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
             age = now.timestamp() - dt.datetime.fromisoformat(pending["submitted_at"]).timestamp()
         except (KeyError, ValueError):
             age = PENDING_STALE + 1
-        if not _job_alive(box, pending["job_id"]) or age > PENDING_STALE:
+        if not _job_alive(box, pending["job_id"]) or (age > PENDING_STALE and not runner.intake_held(box, pending["job_id"])):
             # まだ拾われていない古い依頼は取り下げる（出し直しと二重にならないように）。
             waiting = box / "pending" / f"{pending['job_id']}.md"
             if waiting.is_file():
@@ -336,21 +340,26 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
                     os.replace(waiting, box / "tmp" / f"{pending['job_id']}.withdrawn.md")
                 except OSError:
                     pass
-            gave_up = _fail(ledger, pending, "結果が出ないまま依頼が無くなった・古くなった", stamp)
+            gave_up = _fail(hub, ledger, pending, "結果が出ないまま依頼が無くなった・古くなった", stamp)
             return {"state": "expired", "batch_id": pending["batch_id"], "gave_up": gave_up}
         return {"state": "waiting", "batch_id": pending["batch_id"], "job_id": pending["job_id"]}
     status, report = parsed
     if status != "ok":
-        gave_up = _fail(ledger, pending, "Copilot が失敗を報告した", stamp)
+        gave_up = _fail(hub, ledger, pending, "Copilot が失敗を報告した", stamp)
         return {"state": "failed", "batch_id": pending["batch_id"], "gave_up": gave_up}
     try:
         marks = parse_answer(report, pending["batch_id"], {item["id"] for item in pending["items"]})
     except ValueError as exc:
-        gave_up = _fail(ledger, pending, str(exc), stamp)
+        gave_up = _fail(hub, ledger, pending, str(exc), stamp)
         return {"state": "invalid", "batch_id": pending["batch_id"], "reason": str(exc), "gave_up": gave_up}
     counts = {"marked": 0, "none": 0, "changed": 0, "gone": 0}
-    current = _current(hub)
+    snapshot = intake.guard_snapshot(hub)
+    current = snapshot.get("items", {})
     for item in pending["items"]:
+        verdict = _check(hub, item, snapshot)
+        if verdict != "ok":
+            counts["gone" if verdict == "missing" else "changed"] += 1
+            continue
         mark = marks[item["id"]]
         outcome = apply_marks(ledger, current, item, mark, stamp)
         counts[outcome] += 1
@@ -382,7 +391,9 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int)
     }
     # 送る前に「この ID で送る」を残す。送った直後に止められても、次の回は受け箱を照合してから決める。
     save_ledger(hub, ledger)
-    runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id)
+    hashes = {item["identity"]: item["body_hash"] for item in items}
+    check = {"identities": list(hashes), "hashes": hashes, "visibility": intake.visibility(*items), "shared": False}
+    runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id, intake_guard=check)
     ledger["pending"].pop("sending")
     return {"state": "submitted", "batch_id": batch_id, "job_id": job_id, "items": len(items)}
 

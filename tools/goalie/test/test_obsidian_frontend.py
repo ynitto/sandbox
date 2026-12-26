@@ -1068,3 +1068,44 @@ class BundledSampleTests(unittest.TestCase):
         panel = (ob.SAMPLES / "templates/判定.md").read_text(encoding="utf-8")
         sample = (examples / "ideas/p123 計画を確認する.md").read_text(encoding="utf-8")
         self.assertIn(panel, sample)
+
+
+class IntakeIdeaTests(workspace.IntakeBase):
+    """提案ノートの作成・更新・判定の直前に根拠の投稿を照合する。"""
+    install = VaultTests.install
+    sync = VaultTests.sync
+
+    def decide_in_note(self, note):
+        note.write_text(note.read_text(encoding="utf-8").replace('decision: ""', "decision: 承認"), encoding="utf-8")
+
+    def test_local_approval_of_private_proposal_registers_privately(self):
+        self.install()
+        path = self.intake_queue(status="pending", decision=None)
+        self.sync()
+        note, = (self.base / "ideas").glob("*.md")
+        self.assertEqual(ob.Note(note).fields["visibility"], "public")
+        self.move_private()
+        self.decide_in_note(note)
+        self.sync()
+        row = ob.read(path)
+        self.assertEqual((row["status"], row["visibility"]), ("approved", "private"))
+        self.assertEqual(ob.Note(note).fields["visibility"], "private")
+        self.reconcile()
+        state = goalie.load_work_state(goalie.work_dir(self.ws, "w1"))
+        self.assertEqual(state["discovery_origin"]["visibility"], "private")
+
+    def test_missing_post_holds_decision(self):
+        self.install()
+        path = self.intake_queue(status="pending", decision=None)
+        self.sync()
+        note, = (self.base / "ideas").glob("*.md")
+        body = (self.public / "a.md").read_bytes()
+        (self.public / "a.md").unlink()
+        self.decide_in_note(note)
+        self.sync()
+        self.assertEqual(ob.read(path)["status"], "pending")
+        self.assertEqual(ob.Note(note).fields["status"], "保留")
+        (self.public / "a.md").write_bytes(body)
+        self.sync()
+        self.assertEqual(ob.read(path)["status"], "approved")
+        self.assertEqual(ob.Note(note).fields["status"], "承認")

@@ -637,6 +637,7 @@ def ideas(hub, g, base, settle, *, export_only=False):
             found[key] = None if key in found else note
     outcomes = {r.get("proposal_id"): r for r in g.json_lines(index / "history.jsonl")
                 if r.get("event") == "result"}
+    cache = {}
     for path in sorted(queue.glob("*.json")):
         try:
             row, digest = g.read_sync_proposal(path)
@@ -648,9 +649,17 @@ def ideas(hub, g, base, settle, *, export_only=False):
             # Leave decided revisions intact for reconciliation during a full sync.
             continue
         prev, rev = revise(path, row, digest, exports)
+        # ノートを作る・更新する・判定する直前に根拠の投稿を照合し、今の厳格な区分を提案とノートに写す。
+        visibility, state = g.proposal_sources(hub, row, cache)
+        if g.mark_private(row, visibility):
+            save(path, row)
+        held = state != "ok" and row["status"] == "pending"
         key = pid, str(rev)
         note = found.get(key)
         if key not in found and prev.get("revision") != rev and row["status"] == "pending":
+            if held:
+                # 根拠を確かめられない提案は、確かめられるまでノートを作らない。
+                continue
             dest = idea_create(base, row, digest, rev)
             exports[pid] = dict(hash=digest, revision=rev, note=link(base, dest))
             save(registry, exports)
@@ -664,7 +673,13 @@ def ideas(hub, g, base, settle, *, export_only=False):
         if prev != entry:
             exports[pid] = entry
             save(registry, exports)
+        if row.get("visibility") == "private" and note.fields.get("visibility") != "private":
+            note.update(dict(visibility="private"), "根拠が非共有になったため、非共有の提案として扱う")
         if export_only:
+            continue
+        if held:
+            # 既存の衝突表示と同じく status で分かるようにし、判定は根拠が戻るまで台帳へ渡さない。
+            note.update(dict(status="保留"), g.SOURCE_HELD[state])
             continue
         conflict = decide(hub, g, queue, row, digest, note)
         row = read(path)

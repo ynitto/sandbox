@@ -149,14 +149,18 @@ class Pilot:
                 raise ValueError("invalid candidate version")
         return cat
 
-    def _items(self, excerpts=False):
+    def _items(self, excerpts=False, *, snapshot=None):
         if intake.read_roots(self.hub) is None:
             return []
         allowed = self.cfg.get("sources")
         if not isinstance(allowed, list) or not all(isinstance(x, str) for x in allowed):
             raise ValueError("today_pilot.sources must be an explicit list")
         rows = []
-        for item in intake.model_items(self.hub):
+        if snapshot is None:
+            snapshot = intake.guard_snapshot(self.hub)
+        for item in snapshot.get("items", {}).values():
+            if intake.guard(self.hub, [item["identity"]], snapshot=snapshot) == "private":
+                continue
             if item["source"] not in allowed or not item["external_id"]:
                 continue
             if excerpts:
@@ -167,7 +171,17 @@ class Pilot:
 
     def _current(self):
         # Same source-ID function as candidate extraction, including tombstones for comparison.
-        return {candidates.source_key(r): r for r in self._items()}
+        snapshot = intake.guard_snapshot(self.hub)
+        current = {candidates.source_key(r): r for r in self._items(snapshot=snapshot)}
+        if snapshot and not snapshot["allow_private"]:
+            # Reverse intake._joined_key before hashing. None means explicitly restricted,
+            # while an absent key may simply be a temporary gap in the scan.
+            for key in snapshot["private_ids"]:
+                parts = key.split(":")
+                if len(parts) == 3:
+                    source, scope, ident = (v.replace("%3A", ":").replace("%25", "%") for v in parts)
+                    current[candidates.source_key(dict(source=source, scope=scope, external_id=ident))] = None
+        return current
 
     @locked
     def prepare(self):
@@ -191,8 +205,10 @@ class Pilot:
         if old:
             previous = candidates.revisions(old["snapshot"])
             current = self._current()
-            if (self._known_change(previous, current) or
-                    not fresh_timestamp(old.get("prepared_at"), self.now, BATCH_TTL)):
+            changed = self._known_change(previous, current)
+            if not changed and previous.keys() - current.keys():
+                return {"state": "held", "batch_id": old["batch_id"]}
+            if changed or not fresh_timestamp(old.get("prepared_at"), self.now, BATCH_TTL):
                 self._withdraw("today-cand-" + old["batch_id"].removeprefix("today-batch-"))
                 self.pending.unlink()
                 return {"state": "stale_batch_retired", "batch_id": old["batch_id"]}
@@ -252,7 +268,7 @@ class Pilot:
 
     @staticmethod
     def _matches(revisions, current):
-        return bool(revisions) and all(ref in current and current[ref]["content_hash"] == revision
+        return bool(revisions) and all(current.get(ref) is not None and current[ref]["content_hash"] == revision
                                        and current[ref]["status"].strip().lower() not in {"removed", "closed", "done"}
                                        for ref, revision in revisions.items())
 
@@ -606,6 +622,8 @@ class Pilot:
         if scheduled and not self.pending.exists() and not self._candidate_due(ledger):
             return {"state": "not_due"}
         prepared = self._prepare()
+        if prepared["state"] == "held":
+            return prepared
         data = read_json(self.pending)
         if not data:
             if ledger["batch"]:

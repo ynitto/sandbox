@@ -333,6 +333,80 @@ class FeedTests(unittest.TestCase):
         ob.sync(self.ws, goalie, 0)
         self.assertEqual(self.events(), [])
 
+    def private_draft(self):
+        self.prepare()
+        self.item("m1", "確認願います", needs_reply=True)
+        self.sync()
+        [path] = self.events()
+        self.press(path, propose=True)
+        self.sync()
+        [job] = self.jobs()
+        return job
+
+    def legacy_draft(self):
+        job = self.private_draft()
+        self.answer(job)
+        state = fe.load(self.ws)
+        event, = state["events"].values()
+        del event["propose"]["intake_guard"]
+        ob.save(self.ws / fe.STATE, state)
+        return self.inbox / "teams/general/m1.md"
+
+    def test_legacy_draft_private(self):
+        self.legacy_draft()
+        fixtures.configure(self.ws, private=[self.inbox])
+        self.sync()
+        self.assertFalse(list((self.folder / "proposals").glob("pf*.json")))
+
+    def test_legacy_draft_changed(self):
+        source = self.legacy_draft()
+        fixtures.revise(source, source.read_text().replace("確認願います", "更新"))
+        self.sync()
+        event, = fe.load(self.ws)["events"].values()
+        self.assertEqual(event["propose"]["status"], fe.OUTDATED)
+
+    def test_legacy_draft(self):
+        source = self.legacy_draft()
+        hidden = source.rename(source.with_suffix(".offline"))
+        self.sync()
+        event, = fe.load(self.ws)["events"].values()
+        self.assertEqual(event["propose"]["status"], fe.WORKING)
+        hidden.rename(source)
+        self.sync()
+        path, = (self.folder / "proposals").glob("pf*.json")
+        self.assertTrue(json.loads(path.read_text())["evidence"][0]["content_hash"])
+
+    def test_missing_draft_waits_for_same_version(self):
+        job = self.private_draft()
+        self.answer(job)
+        source = self.inbox / "teams/general/m1.md"
+        hidden = source.rename(source.with_suffix(".offline"))
+        self.sync()
+        self.assertFalse(list((self.folder / "proposals").glob("pf*.json")))
+        hidden.rename(source)
+        self.sync()
+        self.assertEqual(len(list((self.folder / "proposals").glob("pf*.json"))), 1)
+
+    def test_changed_draft_withdrawn_before_claim(self):
+        job = self.private_draft()
+        source = self.inbox / "teams/general/m1.md"
+        fixtures.revise(source, source.read_text(encoding="utf-8").replace("確認願います", "内容を更新"))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue((self.box / "tmp" / f"{job.stem}.withdrawn.md").exists())
+
+    def test_private_before_claim(self):
+        job = self.private_draft()
+        fixtures.configure(self.ws, private=[self.inbox])
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertFalse(job.exists())
+
+    def test_private_before_collect(self):
+        job = self.private_draft()
+        self.answer(job)
+        fixtures.configure(self.ws, private=[self.inbox])
+        self.sync()
+        self.assertFalse(list((self.folder / "proposals").glob("pf*.json")))
+
     def test_feed_pick_draft_and_approve(self):
         self.prepare()
         source = self.item("m1", "田中です。金曜までに見積りをください。", needs_reply=True, author="田中")
@@ -391,8 +465,8 @@ class FeedTests(unittest.TestCase):
         self.press(path, propose=True)
         self.sync()
         [job] = self.jobs()
-        fixtures.revise(source, source.read_text(encoding="utf-8").replace("最初の本文", "直した本文"))
         self.answer(job)
+        fixtures.revise(source, source.read_text(encoding="utf-8").replace("最初の本文", "直した本文"))
         self.sync()
         self.assertEqual(ob.Note(path).fields["propose_status"], "元が更新された")
         self.assertEqual(list((self.folder / "proposals").glob("pf*.json")), [])

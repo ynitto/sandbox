@@ -100,10 +100,20 @@ def load_ledger(hub: Path) -> dict:
                        for e in events for k in ("id", "event", "pin", "input_digest"))
                 or any(not isinstance(e.get("visibility", "private"), str) or e.get("visibility", "private") not in intake.VISIBILITIES
                        for e in events)
+                or any(not isinstance(e.get("identities"), list) or not e["identities"]
+                       or not all(isinstance(key, str) and key for key in e["identities"])
+                       or not isinstance(e.get("hashes"), dict) or set(e["identities"]) != e["hashes"].keys()
+                       for e in events if "identities" in e or "hashes" in e)
                 or any(len({e[k] for e in events}) != len(events) for k in ("id", "event"))):
             raise ValueError(f"{path} の pending が不正です")
-        for event in events:
-            event.setdefault("visibility", "private")
+        # 旧バッチは送信時の版を検証できない。失敗回数を増やさず再判定する。
+        if all("identities" not in e for e in events):
+            pending = None
+        elif any("identities" not in e for e in events):
+            raise ValueError(f"{path} の pending が不正です")
+        else:
+            for event in events:
+                event.setdefault("visibility", "private")
     return {"version": 1, "judged": judged, "attempts": attempts, "daily": daily, "pending": pending}
 
 
@@ -196,6 +206,8 @@ def candidates(hub: Path, ledger: dict, now: dt.datetime, limit: int) -> list[di
     for _, _, event_id, event, members, version in rows[:limit]:
         rule = event.get("triage_rule", {})
         out.append({"visibility": intake.visibility(event, *members), "id": f"e{len(out) + 1}", "event": event_id, "pin": version, "input_digest": rule["input_digest"],
+                    "identities": list(event["identities"]),
+                    "hashes": {m["identity"]: m["content_hash"] for m in members},
                     "title": fe.title_of(members), "text": conversation(fe, members),
                     "decision": {"rule_id": rule.get("rule_id", ""), "score": rule.get("score", 0),
                                  "provisional_level": rule.get("rule_level", 2), "reason": rule.get("rule_reason", "")}})
@@ -324,8 +336,16 @@ def _result(box: Path, job_id: str):
     return runner.parse_result(path.read_text(encoding="utf-8", errors="replace"))
 
 
-def _fail(ledger: dict, pending: dict) -> None:
+def _check(hub, event, snapshot):
+    return intake.guard(hub, event["identities"], recorded=event["visibility"],
+                        hashes=event["hashes"], snapshot=snapshot)
+
+
+def _fail(hub, ledger: dict, pending: dict) -> None:
+    snapshot = intake.guard_snapshot(hub)
     for event in pending["events"]:
+        if _check(hub, event, snapshot) != "ok":
+            continue
         key = f"{event['event']}:{event['input_digest']}"
         ledger["attempts"][key] = int(ledger["attempts"].get(key, 0)) + 1
     ledger["pending"] = None
@@ -345,35 +365,41 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
     parsed = _result(box, pending["job_id"])
     if parsed is None:
         age = now.timestamp() - (_parse(pending["submitted_at"]) or now - dt.timedelta(seconds=PENDING_STALE + 1)).timestamp()
-        if not _job_alive(box, pending["job_id"]) or age > PENDING_STALE:
+        if not _job_alive(box, pending["job_id"]) or (age > PENDING_STALE and not runner.intake_held(box, pending["job_id"])):
             waiting = box / "pending" / f"{pending['job_id']}.md"
             if waiting.is_file():
                 try:
                     os.replace(waiting, box / "tmp" / f"{pending['job_id']}.withdrawn.md")
                 except OSError:
                     pass
-            _fail(ledger, pending)
+            _fail(hub, ledger, pending)
             return {"state": "expired", "batch_id": pending["batch_id"]}
         return {"state": "waiting", "batch_id": pending["batch_id"], "job_id": pending["job_id"]}
     status, report = parsed
     if status != "ok":
-        _fail(ledger, pending)
+        _fail(hub, ledger, pending)
         return {"state": "failed", "batch_id": pending["batch_id"]}
     try:
         answers = parse_answer(report, pending["batch_id"], {event["id"] for event in pending["events"]})
     except ValueError as exc:
-        _fail(ledger, pending)
+        _fail(hub, ledger, pending)
         return {"state": "invalid", "batch_id": pending["batch_id"], "reason": str(exc)}
     stamp = _stamp(now)
+    snapshot = intake.guard_snapshot(hub)
+    applied = 0
     for event in pending["events"]:
+        if _check(hub, event, snapshot) != "ok":
+            continue
+        applied += 1
+        members = [snapshot["items"][key] for key in event["identities"]]
         answer = answers[event["id"]]
         ledger["judged"][event["event"]] = {
-            **answer, "visibility": intake.visibility(event), "pin": event["pin"], "input_digest": event["input_digest"],
+            **answer, "visibility": intake.visibility(event, *members), "pin": event["pin"], "input_digest": event["input_digest"],
             "at": stamp, "batch_id": pending["batch_id"],
         }
         ledger["attempts"].pop(f"{event['event']}:{event['input_digest']}", None)
     ledger["pending"] = None
-    return {"state": "applied", "batch_id": pending["batch_id"], "events": len(pending["events"])}
+    return {"state": "applied", "batch_id": pending["batch_id"], "events": applied}
 
 
 def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int, per_day: int) -> dict:
@@ -390,10 +416,13 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int,
     batch_id = f"feed-{now.strftime('%Y%m%d')}-{digest}"
     prompt = build_prompt(batch_id, events, me, now.date(), secrets.token_hex(8))
     job_id = runner.new_job_id(LABEL)
+    fields = ("id", "event", "pin", "input_digest", "visibility", "identities", "hashes")
     ledger["pending"] = {"batch_id": batch_id, "job_id": job_id, "submitted_at": _stamp(now), "sending": True,
-                         "events": [{key: e[key] for key in ("id", "event", "pin", "input_digest", "visibility")} for e in events]}
+                         "events": [{key: e[key] for key in fields} for e in events]}
     save_ledger(hub, ledger)
-    runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id)
+    hashes = {key: value for event in events for key, value in event["hashes"].items()}
+    check = {"identities": list(hashes), "hashes": hashes, "visibility": intake.visibility(*events), "shared": False}
+    runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id, intake_guard=check)
     ledger["pending"].pop("sending")
     ledger["daily"][today] = int(ledger["daily"].get(today, 0)) + len(events)
     return {"state": "submitted", "batch_id": batch_id, "job_id": job_id, "events": len(events)}

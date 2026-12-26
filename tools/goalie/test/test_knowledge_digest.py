@@ -59,6 +59,14 @@ class DigestTests(unittest.TestCase):
 
     # ------------------------------------------------------------ 骨格・学習なし
 
+    def test_audit_private_override(self):
+        row = dict(identity="public|x", source_id="x", visibility="public", deleted=False,
+                   content_hash="new", title="t", body="b", source="teams", scope="s")
+        ledger = {"posts": {"public|x": {"topic": "a"}, "public|missing": {"topic": "b"}}, "topics": {}}
+        work = kd.plan(ledger, [row], {}, {"x"})
+        self.assertEqual(work["forced"], [("a", {"identity": "public|x", "moved": True})])
+        self.assertFalse(work["groups"])
+
     def test_builds_topic_skeleton_without_learning(self):
         self.post("a1", "デプロイの手順を決めました。明日デプロイします。", day=1, author="田中",
                   url="https://example.invalid/a1")
@@ -255,6 +263,18 @@ class DigestTests(unittest.TestCase):
         self.post("new1", "デプロイの件", day=10, author="同僚")
         self.post("new2", "デプロイの件", day=11, author="同僚")
         self.assertEqual(self.run_digest(max_topics=1)["topics"], ["digest/デプロイ.md"])
+
+    def test_learning_priority_is_split_by_visibility_for_non_teams(self):
+        # 共有メールで学んだ送信者の重みを、同じ送信者の非共有メールの優先度に使わない（逆も同じ）。
+        rows = [learning.feedback("triage", learning.subject("event", f"e{n}", "v"), ["sender:部長"], "L4",
+                                  "adopted", key=f"triage:e{n}:pin", now=NOW, scope="mail:public",
+                                  evidence="human", op="pin") for n in range(4)]
+        self.assertEqual(learning.record(self.ws, rows), 4)
+        entry = dict(source="mail", channel="mail/general", author="部長", deleted=False)
+        groups = {"shared": [dict(entry, visibility="public")], "private": [dict(entry, visibility="private")]}
+        bonus = kd._learning_priorities(self.ws, groups, NOW)
+        self.assertGreater(bonus["shared"], 0)
+        self.assertEqual(bonus["private"], 0)
 
     # ------------------------------------------------------------ 非共有
 

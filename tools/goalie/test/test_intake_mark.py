@@ -74,6 +74,41 @@ class IntakeMarkTests(unittest.TestCase):
                                "needs_reply": needs_reply} for item in pending["items"]])
         return self.run_batch()
 
+    def test_missing_holds_even_after_timeout(self):
+        source = self.post()
+        self.run_batch()
+        job = self.pending()["job_id"]
+        hidden = source.rename(source.with_suffix(".offline"))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertEqual(self.run_batch(now=NOW + dt.timedelta(hours=25))["collected"]["state"], "waiting")
+        hidden.rename(source)
+        self.assertEqual(runner.claim_next(self.box), job)
+
+    def test_reject_pending_without_visibility(self):
+        self.post()
+        self.run_batch()
+        ledger = intake_mark.load_ledger(self.hub)
+        del ledger["pending"]["items"][0]["visibility"]
+        intake_mark.save_ledger(self.hub, ledger)
+        with self.assertRaisesRegex(ValueError, "pending"):
+            intake_mark.load_ledger(self.hub)
+
+    def test_private_before_claim(self):
+        self.post()
+        self.run_batch()
+        job = self.pending()["job_id"]
+        fixtures.configure(self.hub, private=[self.root])
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue((self.box / "tmp" / f"{job}.withdrawn.md").exists())
+
+    def test_private_before_collect(self):
+        self.post()
+        self.run_batch()
+        self.answer(self.pending(), [{"id": "i1", "assignee": "self"}])
+        fixtures.configure(self.hub, private=[self.root])
+        self.run_batch()
+        self.assertFalse(intake_mark.load_ledger(self.hub)["marks"])
+
     def test_private_requires_explicit_opt_in(self):
         path = fixtures.configure(self.hub, private=[self.root])
         self.post()

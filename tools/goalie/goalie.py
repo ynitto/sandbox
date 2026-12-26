@@ -3020,12 +3020,21 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
         if any("visibility" in source for source in evidence.values()):
             import intake
             record["visibility"] = intake.visibility(*evidence.values())
+        # 提案を作る直前に根拠の投稿の今の区分と版を照合する（理由には本文やパスを出さない）。
+        cache = {}
+        visibility, state = proposal_sources(d, dict(record, evidence=list(evidence.values())), cache)
+        if state != "ok":
+            return denied("根拠の投稿を確認できないか、変更されています")
+        if visibility == "private":
+            if not (cache.get("snapshot") or {}).get("allow_private"):
+                return denied("非共有の投稿に基づく提案は受け付けません")
+            record["visibility"] = "private"
         record.update(id=pid, evaluation_id=ident, signal_ids=sorted(evidence), evidence=list(evidence.values()),
                       status="pending", received_at=iso(ts), decision=None, append_target=None)
         if not workspace_mode:
             record["append_target"] = discovery_append_target(config, record)
         # 自動承認の効力は登録まで。実行は登録先の policy・フック・done_check に従う。
-        if discovery.approval_requirement(config, record) is None:
+        if record.get("visibility") != "private" and discovery.approval_requirement(config, record) is None:
             auto = discovery.auto_execute_match(config, record)
             if auto is not None:
                 record.update(status="approved", auto=auto, decision={
@@ -3306,6 +3315,35 @@ def reconcile_tool_change(hub, path, proposal, ts):
     return True
 
 
+PRIVATE_SHARED_HELD = "根拠が非共有になったため、共有経由の承認では登録しません。本人の承認で進めてください"
+PRIVATE_AUTO_HELD = "根拠が非共有になったため、自動承認では登録しません。本人の承認で進めてください"
+
+
+def registration_held(hub: Path, path: Path, proposal: dict) -> str:
+    """承認済みの提案を登録する直前の照合。登録してよければ空、自動承認を取り消すなら "revert"、
+    止めるなら利用者向けの汎用の理由を返す。記録の区分は今の厳格な区分に合わせて保存する。"""
+    if proposal.get("status") != "approved" or proposal.get("execution_ref") or proposal.get("decision_conflict"):
+        return ""
+    visibility, state = proposal_sources(hub, proposal)
+    if mark_private(proposal, visibility):
+        write_json(path, proposal)
+    private = proposal.get("visibility") == "private"
+    if private and proposal.get("auto"):
+        return PRIVATE_AUTO_HELD if proposal.get("registration") else "revert"
+    if state != "ok":
+        return SOURCE_HELD[state]
+    by = (proposal.get("decision") or {}).get("by", "")
+    if private and isinstance(by, str) and by.startswith("teams:"):
+        return PRIVATE_SHARED_HELD
+    return ""
+
+
+def hold_registration(path: Path, proposal: dict, reason: str) -> None:
+    if proposal.get("registration_reason") != reason:
+        proposal["registration_reason"] = reason
+        write_json(path, proposal)
+
+
 def reconcile_discovery(d: Path, ts: float, auto_approved: set[str]) -> None:
     if not (work_path(d) / "discovery" / "proposals").is_dir():
         return
@@ -3328,6 +3366,16 @@ def reconcile_discovery(d: Path, ts: float, auto_approved: set[str]) -> None:
                 continue
             decision = proposal.get("decision") or {}
             if not isinstance(decision, dict):
+                continue
+            held = registration_held(d, path, proposal)
+            if held == "revert":
+                proposal.update(status="pending", decision=None)
+                for key in ("auto", "registration_reason"):
+                    proposal.pop(key, None)
+                write_json(path, proposal)
+                continue
+            if held:
+                hold_registration(path, proposal, held)
                 continue
             if status == "approved" and proposal.get("auto") and not proposal.get("registration") and not proposal.get("execution_ref"):
                 try:
@@ -3500,6 +3548,16 @@ def reconcile_workspace_discovery(ws: Path, ts: float, auto_approved=frozenset()
             status = proposal.get("status")
             decision = proposal.get("decision")
             if status not in ("rejected", "approved") or not isinstance(decision, dict):
+                continue
+            held = registration_held(ws, path, proposal)
+            if held == "revert":
+                proposal["status"] = "pending"
+                del proposal["decision"], proposal["auto"]
+                proposal.pop("registration_reason", None)
+                write_json(path, proposal)
+                continue
+            if held:
+                hold_registration(path, proposal, held)
                 continue
             if status == "approved" and proposal.get("auto") and not proposal.get("registration") and not proposal.get("execution_ref"):
                 try:
@@ -4903,6 +4961,59 @@ def proposal_digest(row: dict) -> str:
     return proposal_sync_hash({key: row[key] for key in PROPOSAL_HASH_FIELDS})
 
 
+SOURCE_HELD = {"missing": "根拠の投稿を今の置き場所で確認できないため保留しています",
+               "stale": "根拠の投稿が変更または削除されたため保留しています"}
+
+
+def proposal_sources(hub: Path, row: dict, cache: dict | None = None) -> tuple[str, str]:
+    """根拠の投稿の今の厳格な区分（public/private）と状態（ok/missing/stale）。
+
+    区分は共有先へ出す前提（shared）で判定し、非共有の Copilot 利用の許可では緩めない。一度非共有に
+    なった提案は戻さない。状態は区分と切り離して判定する（本人のローカル操作は非共有でも進められる）。"""
+    import intake
+    recorded = "private" if row.get("visibility") == "private" else "public"
+    hashes = intake.proposal_hashes(row)
+    if hashes is None:
+        return recorded, "missing"
+    if not hashes:
+        return recorded, "ok"
+    ids = hashes.keys()
+    cache = {} if cache is None else cache
+    if "snapshot" not in cache:
+        cache["snapshot"] = intake.guard_snapshot(hub)
+    snap = cache["snapshot"]
+    if not snap:
+        return recorded, "missing" if all(hashes.values()) else "stale"
+    strict = intake.guard(hub, ids, recorded=recorded, shared=True, snapshot=snap)
+    state = intake.guard(hub, ids, hashes=hashes, snapshot=dict(snap, allow_private=True))
+    if not all(hashes.values()):
+        state = "stale"
+    return ("private" if strict == "private" else recorded), state
+
+
+def mark_private(row: dict, visibility: str) -> bool:
+    """提案の記録を厳格な区分に合わせる。非共有になったときだけ書き換え、変わったかを返す。"""
+    if visibility != "private" or row.get("visibility") == "private":
+        return False
+    row["visibility"] = "private"
+    return True
+
+
+def withdraw_exported(outbox: Path, ident: str) -> bool:
+    """書き出し済みの当該提案ファイルを消す。中身の proposal_id が一致したものだけ。"""
+    destination = outbox / f"{ident}.proposal.json"
+    try:
+        if destination.is_symlink() or not destination.is_file():
+            return False
+        previous = read_proposal_sync_json(destination)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(previous, dict) or previous.get("proposal_id") != ident:
+        return False
+    destination.unlink(missing_ok=True)
+    return True
+
+
 def check_record(state, digest, ts, *, job_id="", reason="", findings=()):
     return {"state": state, "hash": digest, "engine": "kiro", "job_id": job_id,
             "at": iso(ts), "findings": list(findings), "reason": reason}
@@ -5027,6 +5138,12 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
     if not queue.is_dir() or queue.is_symlink():
         return
     box = d / JOB_BOX
+    def sendable(row, cache):
+        # 送る直前・結果を採用する直前に根拠の投稿を照合する。非共有・欠落・版違いは送らず採用もしない。
+        visibility, state = proposal_sources(d, row, cache)
+        return state == "ok" and visibility == intake.visibility(row)
+
+    sent = {}
     with locked(d):
         snapshots = []
         batches = {}
@@ -5035,7 +5152,7 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
                 row, digest = read_sync_proposal(path)
             except ValueError:
                 continue
-            if not intake.allowed(d, row):
+            if not intake.allowed(d, row) or not sendable(row, sent):
                 continue
             snapshots.append(row)
             gate = proposal_check_gate(row, digest, config, ts)
@@ -5062,7 +5179,8 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
                     snapshots.append({"id": entry["id"], "title": title,
                                       "signal_ids": origin.get("signal_ids", []),
                                       "evidence": [{"source_path": path} for path in origin.get("source_paths", [])]})
-    signals = {row["id"]: row["summary"] for row in discovery.active_signals(d) if intake.allowed(d, row)}
+    signals = {row["id"]: row["summary"] for row in discovery.active_signals(d)
+               if intake.allowed(d, row) and sendable({"visibility": intake.visibility(row), "evidence": [row]}, sent)}
     meta = {"stage": "proposal_evaluation", "to": str(d.resolve()), "stage_approved": True}
     _, engine, engine_reason, kiro = runner.engine_choice(box, meta)
     for batch in batches.values():
@@ -5096,6 +5214,7 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
             # Store only the validated checks. The runner ledger also retains its original response for reuse.
             save_proposal_check_result(result_path, valid)
 
+        adopting = {}
         with locked(d):
             for path, snapshot, digest in batch:
                 try:
@@ -5105,6 +5224,10 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
                 if row["status"] != "pending" or current != digest:
                     append_journal(d, {"kind": "proposal-check", "id": snapshot["id"], "job_id": job_id,
                                        "result": "superseded"}, ts)
+                    continue
+                if not intake.allowed(d, row) or not sendable(row, adopting):
+                    append_journal(d, {"kind": "proposal-check", "id": snapshot["id"], "job_id": job_id,
+                                       "result": "held"}, ts)
                     continue
                 if row["id"] in valid:
                     state, findings = valid[row["id"]]
@@ -5148,6 +5271,7 @@ def proposal_check_export(row, digest):
 def export_proposals(queue: Path, outbox: Path, report: dict, *, settings=None) -> None:
     outbox.mkdir(parents=True, exist_ok=True)
     paths = sorted(queue.iterdir()) if queue.exists() else []
+    hub, cache = queue.parents[2], {}
     for path in paths:
         if path.suffix != ".json":
             continue
@@ -5158,7 +5282,17 @@ def export_proposals(queue: Path, outbox: Path, report: dict, *, settings=None) 
             continue
         if row["status"] != "pending":
             continue
+        # 書き出す直前に根拠の投稿の今の区分を照合する。記録が共有のままでも非共有なら出さない。
+        visibility, state = proposal_sources(hub, row, cache)
+        if mark_private(row, visibility):
+            write_proposal_sync_json(path, row)
         if row.get("visibility") == "private":
+            # 書き出し済みで未送信の分も残さない。
+            withdraw_exported(outbox, row["id"])
+            report["skipped"].append(row["id"])
+            continue
+        if state != "ok":
+            # 欠落・版違いは判定の保留。書き出し済みのファイルは消さず、戻れば次回また書き出す。
             report["skipped"].append(row["id"])
             continue
         ident = row["id"]
@@ -5268,6 +5402,22 @@ def read_decision_ledger(path: Path) -> dict:
     return ledger
 
 
+def sync_decision_held(hub: Path, path: Path, row: dict, decision: str, source: str) -> str:
+    """採否を適用する直前の照合。適用しないなら結果（conflicts）を、適用してよければ空を返す。
+
+    記録の区分は今の厳格な区分に合わせる。共有経由（teams）の承認は非共有・欠落・版違いのとき適用しない。
+    本人のローカル（obsidian）の承認は非共有でも適用し、欠落・版違いのときは保留する。却下は安全側なので
+    どの経由でも適用する。"""
+    visibility, state = proposal_sources(hub, row)
+    if mark_private(row, visibility):
+        write_proposal_sync_json(path, row)
+    if decision != "approve":
+        return ""
+    if state != "ok" or (source != "obsidian" and row.get("visibility") == "private"):
+        return "conflicts"
+    return ""
+
+
 def apply_sync_decision(queue: Path, ledger_path: Path, ledger: dict, value: dict, source="teams") -> str:
     ident = value["decision_id"]
     entry = {"hash": proposal_sync_hash(value), "proposal_id": value["proposal_id"],
@@ -5313,6 +5463,9 @@ def apply_sync_decision(queue: Path, ledger_path: Path, ledger: dict, value: dic
             and item["proposal_id"] == row["id"] and item["result"] in ("applying", "applied")
             for other, item in ledger.items()):
         result = "conflicts"
+    elif held := sync_decision_held(queue.parents[2], path, row, value["decision"], source):
+        # 採否の衝突ではないので decision_conflict は付けない。欠落・版違いは戻れば同じ採否を再適用できる。
+        result = held
     else:
         # 先に ID と内容を確保し、中断後も同じ採否だけを再開できるようにする。
         ledger[ident] = dict(entry, result="applying")
@@ -5465,6 +5618,13 @@ def cmd_batch(args):
     return stages.batch(hub, sys.modules[__name__])
 
 
+def shared_approval_held(row: dict, desired: str | None) -> bool:
+    """共有経由の承認が、根拠の非共有化で登録を止めている（本人のローカル承認で進められる）。"""
+    by = (row.get("decision") or {}).get("by", "") if isinstance(row.get("decision"), dict) else ""
+    return (desired == "approved" and row.get("status") == "approved" and row.get("visibility") == "private"
+            and by.startswith("teams:") and not row.get("execution_ref") and not row.get("decision_conflict"))
+
+
 def cmd_proposals(a) -> int:
     try:
         d = Path(a.dir).resolve()
@@ -5501,17 +5661,26 @@ def cmd_proposals(a) -> int:
                     print(json.dumps(row, ensure_ascii=False, indent=2))
                 else:
                     show_proposal(row)
-            elif row["status"] == desired:
+            elif row["status"] == desired and not shared_approval_held(row, desired):
                 decision = row["decision"]
                 print(f'{a.id} {desired}（{decision["at"]} {decision["by"]}: {decision["reason"]}）')
-            elif row["status"] == "pending":
+            elif row["status"] == "pending" or shared_approval_held(row, desired):
                 if path.with_name(path.name + ".tmp").is_symlink():
                     raise ValueError(f"一時ファイルにシンボリックリンクは使えません: {path}")
+                # 判定の直前に根拠の投稿を照合し、記録の区分を今の厳格な区分に合わせる。
+                visibility, state = proposal_sources(d, row)
+                if mark_private(row, visibility):
+                    write_json(path, row)
+                if desired == "approved" and state != "ok":
+                    # 共有経由・Obsidian と同じく、根拠を確かめられない承認は受け付けない（却下はできる）。
+                    raise ValueError(f"{a.id}: {SOURCE_HELD[state]}。投稿が戻ってから承認してください")
                 row.update(status=desired, decision={"at": iso(now_ts()), "by": getpass.getuser(),
                                                      "reason": a.reason.strip()})
+                row.pop("registration_reason", None)
                 write_json(path, row)
                 command = "work cycle" if workspace else "goal act"
-                print(f"{a.id} {desired}（次の {command} で{'登録' if desired == 'approved' else '却下'}を確認）")
+                note = "。非共有の投稿に基づく提案です（共有先へは出しません）" if row.get("visibility") == "private" else ""
+                print(f"{a.id} {desired}（次の {command} で{'登録' if desired == 'approved' else '却下'}を確認{note}）")
             else:
                 raise ValueError(f'{a.id} は {row["status"]} として記録済みです')
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
