@@ -40,6 +40,19 @@ class PersonalOpsTest(unittest.TestCase):
             code = goalie.main(list(map(str, args)))
         return code, out.getvalue() + err.getvalue()
 
+    def test_doctor_and_notice_for_held_intake(self):
+        for label in ("feed-draft", "intake-mark"):
+            runner.submit(self.box, "旧題", label)
+        runner.submit(self.box, "旧題", "feed-triage", intake_guard={})
+        with patch.object(runner, "flag_job") as notice:
+            for _ in range(2):
+                self.assertIsNone(runner.claim_next(self.box))
+            notice.assert_called_once()
+        _, output = self.cli("system", "doctor", "--dir", self.hub)
+        for part in ("保留 3 件", "最古", "unguarded=2", "invalid=1"):
+            self.assertIn(part, output)
+        self.assertNotIn("旧題", output)
+
     def test_doctor_reports_all_categories_for_missing_setup(self):
         code, output = self.cli("system", "doctor", "--dir", self.root / "missing")
         self.assertEqual(code, 1)

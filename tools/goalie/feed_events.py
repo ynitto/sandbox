@@ -934,6 +934,9 @@ def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members
     """置いた依頼の結果を取り込む。まだなら空文字。"""
     p = event["propose"]
     box = runner.box_of(hub)
+    if runner.intake_unsent(box, p["job_id"]):
+        p.update(status=OUTDATED)
+        return "出典と版を確認できない下書きを保留しました。もう一度押すと現在の投稿から作り直します"
     path = box / "results" / f"{p['job_id']}.md"
     if not path.is_file() or path.is_symlink():
         since = parse_time(p.get("submitted_at", ""))

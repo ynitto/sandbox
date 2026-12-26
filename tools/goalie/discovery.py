@@ -1880,7 +1880,28 @@ def current_source(config: dict, source: dict, *, unchanged: bool, coverage: dic
 
 def evaluation_material(goal: Path, config: dict, excluded: set, remaining: int):
     import intake
-    signals = [row for row in active_signals(goal) if intake.allowed(goal, row)]
+    signals = []
+    snapshot = None
+    for row in active_signals(goal):
+        if not intake.allowed(goal, row):
+            continue
+        hashes = intake.proposal_hashes({"evidence": [row]})
+        if hashes is None:
+            continue
+        if hashes:   # 集約投稿でない信号（版なし）は照合せずに残す
+            if not all(hashes.values()):
+                continue   # 版の欠けた・矛盾した投稿は採用しない
+            if snapshot is None:
+                snapshot = intake.guard_snapshot(goal)
+            try:
+                verdict = intake.guard(goal, list(hashes), hashes=hashes, recorded=intake.visibility(row),
+                                       # 共有として記録した信号は、受け箱での照合（厳格）と同じ基準で除く
+                                       shared=intake.visibility(row) == "public", snapshot=snapshot)
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
+                continue
+            if verdict != "ok":
+                continue
+        signals.append(row)
     coverage = _decode_coverage(_index_bytes(index_dir(goal) / "coverage.json", b"{}"))["roots"] if signals else {}
     signals.sort(key=lambda row: row["id"])
     signals.sort(key=lambda row: (row["count"], _timestamp(row["last_seen"])), reverse=True)

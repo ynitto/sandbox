@@ -7,10 +7,12 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 GOALIE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(GOALIE))
 import goalie
+import intake
 import intake_fixtures as fixtures
 import runner
 import request_ops
@@ -41,7 +43,7 @@ class TodayPilot(unittest.TestCase):
         self.note = self.vault / "agent" / tp.NOTE
 
     def post(self, body="CSVの空欄が欠ける。調べてください。", source="teams", *, ref="test", url=""):
-        return fixtures.post_file(self.inbox, f"{source}/{ref}.md", id=ref, body=body, source=source,
+        return fixtures.post_file(self.inbox, f"{source}/{quote(ref, safe='')}.md", id=ref, body=body, source=source,
                                   title="CSV", status="open", url=url)
 
     def test_safe_intake_warning(self):
@@ -554,6 +556,9 @@ class TodayPilot(unittest.TestCase):
 
     def test_candidate_missing_holds_then_resumes(self):
         post = self.post(ref="a:%3A")
+        self.assertNotIn(":", post.name)
+        fields, _ = intake.parse_frontmatter(post.read_text(encoding="utf-8"))
+        self.assertEqual(fields["id"], "a:%3A")
         job = self.p.sync()["candidates"]["job_id"]
         hidden = post.rename(post.with_suffix(".offline"))
         self.p.sync()

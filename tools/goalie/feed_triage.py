@@ -356,6 +356,10 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
     if not pending:
         return {"state": "none"}
     box = runner.box_of(hub)
+    if runner.intake_unsent(box, pending["job_id"]):
+        # 未送信なので失敗回数を増やさず、現在の投稿から作り直す。
+        ledger["pending"] = None
+        return {"state": "unsent", "batch_id": pending["batch_id"]}
     if pending.get("sending"):
         if _job_alive(box, pending["job_id"]) or (box / "results" / f"{pending['job_id']}.md").exists():
             pending.pop("sending")

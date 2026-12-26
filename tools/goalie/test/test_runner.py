@@ -53,6 +53,68 @@ class BoxTest(unittest.TestCase):
     def write_result(self, job_id: str, text: str) -> None:
         (self.box / "results" / f"{job_id}.md").write_text(text, encoding="utf-8")
 
+    def test_legacy_intake_never_claimed(self):
+        for label in ("feed-draft", "feed-triage", "intake-mark"):
+            job.submit(self.box, "old", label)
+        for ids in ([], ["x", "y"]):
+            job.submit(self.box, "old", "feed-draft", intake_guard=dict(
+                identities=ids, hashes={"x": "old"}, visibility="public", shared=False))
+        other = job.submit(self.box, "other")
+        with patch("intake.guard", return_value="ok"):
+            self.assertEqual(job.claim_next(self.box), other)
+        self.assertEqual(len(list((self.box / "held").rglob("*.md"))), 5)
+
+    def test_intake_unknown_execution_keeps_target(self):
+        old = job.submit(self.box, "old", "feed-triage")
+        self.claim(old)
+        job.submit(self.box, "other")
+        self.assertIsNone(job.claim_next(self.box, stale_sec=0))
+        (self.box / "running" / f"{old}.md").rename(self.box / "dispatched" / f"{old}.md")
+        self.assertIsNone(job.claim_next(self.box, dispatch_stale=0))
+        self.write_result(old, "status: ok\n\n確認済み")
+        self.assertIsNotNone(job.claim_next(self.box, dispatch_stale=0))
+        self.assertFalse(list(job.intake_holds(self.box)))
+
+    def test_intake_without_hash_waits_as_missing_but_empty_identities_is_invalid(self):
+        check = dict(identities=["x"], hashes={}, visibility="public", shared=False)
+        waiting = job.submit(self.box, "old", "feed-draft", intake_guard=check)
+        broken = job.submit(self.box, "old", "feed-draft", intake_guard=dict(check, identities=[]))
+        with patch("intake.guard", return_value="ok"):
+            self.assertIsNone(job.claim_next(self.box))
+            self.assertTrue(job.intake_held(self.box, waiting))
+        # 版の欠けた依頼は本体を残して再照合を待ち、識別子のない依頼は送らずに保留する。
+        self.assertTrue((self.box / "pending" / f"{waiting}.md").exists())
+        self.assertTrue((self.box / "held" / "missing" / f"{waiting}.md").exists())
+        self.assertFalse(job.intake_unsent(self.box, waiting))
+        self.assertTrue((self.box / "held" / "invalid" / f"{broken}.md").exists())
+        # 非共有になれば版の欠けた依頼も取り下げる。
+        with patch("intake.guard", return_value="private"):
+            self.assertIsNone(job.claim_next(self.box))
+        self.assertTrue((self.box / "tmp" / f"{waiting}.withdrawn.md").exists())
+
+    def test_intake_guard_uses_recorded_shared(self):
+        check = dict(identities=["x"], hashes={"x": "h"}, visibility="public", shared=False)
+        ident = job.submit(self.box, "old", intake_guard=check)
+        with patch("intake.guard", return_value="ok") as guard:
+            self.assertEqual(job.claim_next(self.box), ident)
+        self.assertIs(guard.call_args.kwargs["shared"], False)
+
+    def test_intake_held_ignores_ordinary_running_job(self):
+        plain = job.submit(self.box, "plain", "nightly")
+        feed = job.submit(self.box, "feed", "feed-triage")
+        for ident in (plain, feed):
+            self.claim(ident)
+        self.assertFalse(job.intake_held(self.box, plain))
+        self.assertTrue(job.intake_held(self.box, feed))
+
+    def test_uncertain_dispatched_keeps_existing_result(self):
+        old = job.submit(self.box, "old", "feed-triage")
+        (self.box / "pending" / f"{old}.md").rename(self.box / "dispatched" / f"{old}.md")
+        self.write_result(old, "status: ok\n\n確認済み")
+        job.expire_dispatched(self.box, time.time() + 10 ** 6, 0)
+        self.assertEqual((self.box / "results" / f"{old}.md").read_text(encoding="utf-8"), "status: ok\n\n確認済み")
+        self.assertTrue((self.box / "done" / f"{old}.md").exists())
+
     def test_intake_missing_does_not_block_next_job(self):
         check = dict(identities=["x"], hashes={}, visibility="public", shared=False)
         held = job.submit(self.box, "hold", intake_guard=check)
