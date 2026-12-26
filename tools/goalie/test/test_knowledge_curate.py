@@ -3,6 +3,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -49,6 +50,9 @@ class CurateTests(unittest.TestCase):
         body = LONG + f"（{name}）" if body is None else body    # 既定はページごとに違う本文（重複にしない）
         meta.setdefault("title", name)
         meta.setdefault("kind", folder)
+        if not any(k.casefold() == "visibility" for k in meta):
+            meta["visibility"] = "public"                      # 共有は明示したときだけ（visibility=None で宣言なし）
+        meta = {k: v for k, v in meta.items() if v is not None}
         lines = ["---"] + [f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in meta.items()] + ["---", body]
         path = self.wiki / folder / f"{name}.md"
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -157,9 +161,12 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(result["state"], "done")
         self.assertEqual(result["pages"], 10)
         kinds = self.kinds()
-        for kind in ("orphan", "broken_link", "kind_mismatch", "missing_source", "stale", "unregistered_tag",
+        for kind in ("orphan", "broken_link", "kind_mismatch", "stale", "unregistered_tag",
                      "short", "duplicate_title", "duplicate_body"):
             self.assertIn(kind, kinds, kind)
+        # 見つからない出典は区分を確かめられないので、そのページの提案は非共有
+        self.assertIn("missing_source", self.kinds("private"))
+        self.assertNotIn("missing_source", kinds)
         # 正常なページ・URL の出典・最近の last_verified は所見にしない
         text = "".join(self.notes().values())
         self.assertNotIn("example.invalid", text)
@@ -252,19 +259,25 @@ class CurateTests(unittest.TestCase):
         self.page("ok-page")
         broken = self.page("orphan")
         self.run_curate()
+        (name, original), = self.notes().items()
         broken.write_bytes(b"---\ntitle: x\n---\n\xff\xfe broken")
         result = self.run_curate()
-        self.assertEqual(result["warnings"], {"unreadable": 1})
+        # 区分を確かめられない対象の共有の提案は退避する（確認不能だけなので hold は残さない）
+        self.assertEqual(result["warnings"], {"unreadable": 1, "withdraw": 1})
+        self.assertEqual(result["hold"], "")
+        self.assertEqual(self.notes(), {})
         self.assertTrue(kc.failed(result))
         self.assertFalse(self.ledger()["targets"]["wiki:atom/orphan.md"]["missing"])
         lines = kc.warning_lines(self.ws)
-        self.assertEqual(len(lines), 1)
-        self.assertRegex(lines[0], r"^- `kc-[0-9a-f]{20}` 読み取り不能（1 件）$")
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(any(re.fullmatch(r"- `kc-[0-9a-f]{20}` 読み取り不能（1 件）", line) for line in lines))
         self.assertNotIn("orphan", "".join(lines))
-        # 直ると警告は解消扱いになり、Today から消える
+        # 直ると警告は解消扱いになり、Today から消える。版も区分も同じなので提案は共有へ戻る
         self.page("orphan")
         result = self.run_curate()
         self.assertFalse(kc.failed(result))
+        self.assertEqual(result["restored"], 1)
+        self.assertEqual(self.notes(), {name: original})
         self.assertEqual(kc.warning_lines(self.ws), [])
 
     def test_broken_ledger_is_kept_and_reported(self):
@@ -356,7 +369,8 @@ class CurateTests(unittest.TestCase):
         self.assertNotIn("mem-2026", kc.describe(result))
         # 同じ版は出し直さない。既に出典になっている記憶は候補にしない。
         self.assertEqual(self.run_curate()["memories"], 0)
-        self.page("k8s", LONG, sources=["ltm:mem-20261001-001@abc"])
+        version = kc.scan_memories(self.wiki, [])["ltm:mem-20261001-001"]["version"][:16]
+        self.page("k8s", LONG, sources=[f"ltm:mem-20261001-001@{version}"])
         self.assertNotIn("ltm:mem-20261001-001", kc.memory_candidates(
             kc.scan_memories(self.wiki, []), kc.scan_pages(self.wiki, []), NOW.date()))
 
@@ -557,6 +571,200 @@ class CurateTests(unittest.TestCase):
         kc.save_ledger(self.ws, ledger)
         with self.assertRaises(ValueError):
             self.ledger()
+
+    # ------------------------------------------------------------ 共有境界の回帰
+
+    def test_undeclared_visibility_is_private(self):
+        self.page("ok-page")
+        self.page("undeclared", visibility=None)
+        self.run_curate()
+        self.assertEqual(self.notes(), {})
+        self.assertIn("orphan", self.kinds("private"))
+        self.assertEqual(self.ledger()["targets"]["wiki:atom/undeclared.md"]["visibility"], "private")
+        self.assertEqual(kc._visibility({}), "private")
+        self.assertEqual(kc._visibility({"visibility": "public"}), "public")
+
+    def test_public_page_inherits_strictest_source_visibility(self):
+        (self.wiki / "private/sources").mkdir(parents=True)
+        (self.wiki / "private/sources/memo.md").write_text("秘密の原文", encoding="utf-8")
+        (self.wiki / "sources").mkdir()
+        (self.wiki / "sources/raw.md").write_text("---\ntitle: raw\n---\n原文", encoding="utf-8")
+        (self.wiki / "sources/raw.pdf").write_bytes(b"%PDF")
+        (self.wiki / "sources/closed.md").write_text("---\nvisibility: private\n---\n原文", encoding="utf-8")
+        self.page("ok-page")
+        self.page("cites-raw", sources=["sources/raw.md", "sources/raw.pdf", "https://example.invalid/a"])
+        self.page("cites-private", sources=["sources/raw.md", "private/sources/memo.md"])
+        self.page("cites-closed", sources=["sources/closed.md"])
+        self.page("cites-unknown", sources=["どこかの資料"])
+        self.page("cites-memory", sources=["ltm:mem-001"])
+        self.page("cites-other-scheme", sources=["file:///c/secret.md"])
+        # 再帰: 共有の宣言のページを 2 段たどって非共有の出典に届く（循環しても収束する）
+        self.page("chain-a", sources=["atom/chain-b.md"])
+        self.page("chain-b", sources=["chain-c", "chain-a"])
+        self.page("chain-c", sources=["private/sources/memo.md"])
+        self.run_curate()
+        shared = "".join(self.notes().values())
+        private_names = ("cites-private", "cites-closed", "cites-unknown", "cites-memory", "cites-other-scheme",
+                         "chain-a", "chain-b", "chain-c")
+        for name in private_names:
+            self.assertNotIn(name, shared)
+        self.assertIn("cites-raw", shared)
+        targets = self.ledger()["targets"]
+        self.assertEqual(targets["wiki:atom/cites-raw.md"]["visibility"], "public")
+        for name in private_names:
+            self.assertEqual(targets[f"wiki:atom/{name}.md"]["visibility"], "private", name)
+        # 版が同じでも、出典の区分が変われば見直して共有の提案を退避する
+        (self.wiki / "sources/raw.md").write_text("---\nvisibility: private\n---\n原文", encoding="utf-8")
+        result = self.run_curate()
+        self.assertNotIn("cites-raw", "".join(self.notes().values()))
+        self.assertEqual(result["withdrawn"], 1)
+        self.assertEqual(self.ledger()["targets"]["wiki:atom/cites-raw.md"]["visibility"], "private")
+
+    def test_git_ignored_source_is_private(self):
+        import shutil
+        import subprocess
+        if not shutil.which("git"):
+            self.skipTest("git unavailable")
+        subprocess.run(["git", "init", "-q", str(self.wiki)], check=True)
+        (self.wiki / "sources/secret").mkdir(parents=True)
+        (self.wiki / "sources/secret/a.pdf").write_bytes(b"%PDF")
+        (self.wiki / "sources/open.pdf").write_bytes(b"%PDF")
+        (self.wiki / ".gitignore").write_text("/sources/secret/\n", encoding="utf-8")
+        self.page("ok-page")
+        self.page("cites-ignored", sources=["sources/secret/a.pdf"])
+        self.page("cites-open", sources=["sources/open.pdf"])
+        self.run_curate()
+        shared = "".join(self.notes().values())
+        self.assertNotIn("cites-ignored", shared)
+        self.assertIn("cites-open", shared)
+
+    def test_public_proposal_is_withdrawn_when_target_moves_to_private(self):
+        self.page("ok-page")
+        path = self.page("orphan")
+        self.run_curate()
+        (name, _), = self.notes().items()
+        (self.wiki / "private/atom").mkdir(parents=True)
+        path.replace(self.wiki / "private/atom/orphan.md")
+        result = self.run_curate()
+        self.assertEqual(self.notes(), {})
+        moved = self.notes("private")[name]
+        for part in ("visibility: private", "model_input: blocked", '"goalie/private"'):
+            self.assertIn(part, moved)
+        self.assertEqual((result["withdrawn"], result["hold"], result["missing"]), (1, "withdraw", 1))
+        self.assertIn("withdraw", result["warnings"])
+        ledger = self.ledger()                      # 読み直せる（区分の食い違いで台帳を壊さない）
+        self.assertTrue(ledger["targets"]["wiki:atom/orphan.md"]["missing"])
+        row, = ledger["proposals"].values()
+        self.assertEqual((row["visibility"], row["withdrawn"]["reason"]), ("private", "missing"))
+        self.assertEqual((ledger["hold"]["reason"], ledger["hold"]["mode"]), ("withdraw", "shadow"))
+        # 次の回も共有へは戻さない
+        self.run_curate()
+        self.assertEqual(self.notes(), {})
+
+    def test_public_proposal_is_withdrawn_when_target_becomes_private_in_place(self):
+        self.page("ok-page")
+        self.page("orphan")
+        self.run_curate()
+        (name, text), = self.notes().items()
+        (self.wiki / "curate" / name).write_text(text + "\n人のメモ\n", encoding="utf-8")   # 手書きも共有に残さない
+        self.page("orphan", visibility="private")
+        result = self.run_curate()
+        self.assertEqual(self.notes(), {})
+        self.assertTrue(self.notes("private")[name].endswith("人のメモ\n"))
+        self.assertEqual((result["hold"], self.ledger()["hold"]["mode"]), ("withdraw", "shadow"))
+        self.assertEqual(self.ledger()["targets"]["wiki:atom/orphan.md"]["visibility"], "private")
+
+    def test_no_private_destination_removes_shared_note_immediately(self):
+        self.page("ok-page")
+        self.page("orphan")
+        self.run_curate()
+        (name, text), = self.notes().items()
+        (self.wiki / "curate" / name).write_text(text + "人のメモ", encoding="utf-8")
+        self.page("orphan", visibility="private")
+        blocker = self.wiki / "private"
+        blocker.write_text("使用中", encoding="utf-8")
+        result = self.run_curate()
+        self.assertIn("private", result["warnings"])
+        self.assertEqual(self.notes(), {})
+        self.assertEqual(blocker.read_text(encoding="utf-8"), "使用中")
+        self.assertEqual(self.ledger()["hold"]["mode"], "shadow")
+
+    def test_git_failure_is_unverified_and_reversible(self):
+        self.page("ok-page")
+        self.page("orphan")
+        self.run_curate()
+        original = self.notes()
+        with unittest.mock.patch.object(kc, "_git_ignored", side_effect=ValueError):
+            self.run_curate()
+        self.assertEqual(self.notes(), {})
+        row, = self.ledger()["proposals"].values()
+        self.assertEqual(row["withdrawn"]["reason"], "unverified")
+        self.assertEqual(self.run_curate()["restored"], 1)
+        self.assertEqual(self.notes(), original)
+        self.ledger()
+
+    def test_interrupted_restore_rechecks_public_copy(self):
+        self.page("ok-page")
+        path = self.page("orphan")
+        self.run_curate()
+        (name, original), = self.notes().items()
+        raw = path.read_bytes()
+        path.unlink()
+        self.run_curate()
+        private = self.wiki / "private/curate" / name
+        public = self.wiki / "curate" / name
+        private.unlink()
+        public.write_text(original, encoding="utf-8")
+        self.run_curate()
+        self.assertFalse(public.exists())
+        self.assertTrue(private.exists())
+        path.write_bytes(raw)
+        private.unlink()
+        public.write_text(original, encoding="utf-8")
+        result = self.run_curate()
+        self.assertEqual((result["restored"], result["withdrawn"]), (1, 0))
+        self.assertEqual(self.notes(), {name: original})
+        row, = self.ledger()["proposals"].values()
+        self.assertEqual(row["visibility"], "public")
+
+    def test_temporarily_missing_target_is_restored_only_with_same_version(self):
+        self.page("ok-page")
+        path = self.page("orphan")
+        self.run_curate()
+        (name, original), = self.notes().items()
+        raw = path.read_bytes()
+        path.unlink()
+        self.run_curate()
+        self.assertEqual(self.notes(), {})
+        path.write_bytes(raw)
+        result = self.run_curate()
+        self.assertEqual(result["restored"], 1)
+        self.assertEqual(self.notes(), {name: original})
+        row, = self.ledger()["proposals"].values()
+        self.assertEqual(row["visibility"], "public")
+        self.assertNotIn("withdrawn", row)
+        # 版が変わって戻ったら旧提案は共有へ戻さない（新しい版の提案を出し直す）
+        path.unlink()
+        self.run_curate()
+        self.page("orphan", LONG + "追記")
+        self.run_curate()
+        self.assertNotIn(name, self.notes())
+        self.assertNotIn(name, self.notes("private"))       # 手を入れていない旧提案は片付く
+        self.assertEqual(self.kinds(), ["orphan"])
+
+    def test_old_version_source_does_not_hide_new_memory_version(self):
+        path = self.memory("mem-001", "記憶の題")
+        old = kc.scan_memories(self.wiki, [])["ltm:mem-001"]["version"][:16]
+        self.page("ok-page", visibility="private", title="別の題", sources=[f"ltm:mem-001@{old}"])
+        self.run_curate()
+        self.assertEqual(self.kinds("private"), [])
+        path.write_text(path.read_text(encoding="utf-8") + "\n新しい学びを足しました。\n", encoding="utf-8")
+        self.run_curate()
+        self.assertEqual(self.kinds("private"), ["sublimate_new"])
+        memory = kc.scan_memories(self.wiki, [])["ltm:mem-001"]
+        self.assertFalse(kc.is_sublimated(memory, {"mem-001": {old}}))
+        self.assertTrue(kc.is_sublimated(memory, {"mem-001": {memory["version"][:16]}}))
+        self.assertTrue(kc.is_sublimated(memory, {"mem-001": {""}}))      # 版の無い出典はどの版も昇華済み
 
     def test_frontmatter_reader(self):
         meta, body = kc.parse_front("---\ntitle: \"題\"\ntags: [a, 'b']\naliases:\n  - x\nltm:\n  importance: high  # 注\n---\n本文")

@@ -16,11 +16,16 @@
   未登録タグ・短小・本文の完全一致と正規化一致）は goalie が決定的に持つ。wiki_lint.py の出力は取り込まない
   （スキルのスクリプトはハブに配られず、出力が人向けの文で区分を分けられないため）。
 - sources/（原文）と knowledge_digest のまとめ（digest/・private/digest/・generated_by: goalie のノート）は
-  触らず、判定の入力にもしない。
+  触らず、整理の判定の入力にもしない（区分の照合で frontmatter の visibility を見るだけ）。
 - 昇華は移動ではなく切り出しの提案だけ。元の記憶は残す（削除・アーカイブ・recall から消す操作は一切しない）。
   案には出典として記憶 ID と版を書く。候補は既存のメタ情報（重要度・参照回数・評価・修正回数・古さ・種別）と
   Wiki の同じ主題のページの照合で決定的に選ぶ。
-- 非共有: 提案の区分は対象のうち最も厳しい区分。区分が不明なものは非共有。Vault 内の記憶（memory/）は常に非共有。
+- 非共有: 提案の区分は対象のうち最も厳しい区分。ページは visibility: public と明示したときだけ共有で、宣言が無い・
+  不明なものは非共有。さらに全出典の実効区分（出典のページは再帰的に、記憶・private/ などの置き場所・Git の除外・
+  見つからない・解決できない出典は非共有）のうち最も厳しい区分を継承する。Vault 内の記憶（memory/）は常に非共有。
+  既にある共有の提案は、毎回の作成前に対象が実在して共有かを照合し、そうでなければ private/curate/ へ退避する
+  （非共有化・欠落なら hold も残す）。版と区分が同じまま戻った一時的な欠落だけ、共有へ自動で戻す。
+  出典の区分を見るために、出典ファイルの frontmatter の visibility だけを読む（本文は判定に使わない）。
   非共有の提案は Wiki の private/curate/ にだけ書き、Git の除外を確かめられないときは書かない。共有側のノート・リンク・
   タグ・ログ（標準出力・標準エラー）には非共有の本文・題・ID・ファイル名を出さない。書く前に非共有の語が混ざって
   いないかを照合し、見つけたら書かずに shadow の維持（hold）を台帳に残す。
@@ -36,6 +41,7 @@ import datetime as dt
 import hashlib
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unicodedata
@@ -77,7 +83,9 @@ STATES = ("open", "rejected", "resolved")
 WARNING_LABELS = {
     "ledger": "台帳破損", "unreadable": "読み取り不能", "invalid": "形式不正", "failed": "処理の失敗",
     "private": "非共有の置き場所を確認できない", "note": "提案ノートを書けない", "leak": "非共有の漏れを検出",
+    "withdraw": "共有の提案を非共有へ退避",
 }
+WITHDRAW_REASONS = ("unverified", "missing", "private")   # 対象を確かめられない・見つからない・非共有になった（後ほど重い）
 SOURCE_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|mailto:)", re.IGNORECASE)
 SOURCE_SUFFIXES = {".md", ".markdown", ".pdf", ".txt", ".rst", ".html", ".htm", ".docx"}
 WIKILINK = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]]*|\\?\|[^\]]*)?\]\]")
@@ -217,11 +225,129 @@ def _date(value) -> dt.date | None:
 
 
 def _visibility(meta: dict) -> str:
-    """ページの区分。宣言が無い・public なら共有、それ以外（private・不明な値）は非共有。"""
-    declared = meta.get("visibility")
-    if "visibility" not in meta or declared == "public":
-        return "public"
-    return "private"
+    """ページ自身の宣言の区分。visibility: public と明示したときだけ共有。宣言が無い・private・不明な値は非共有。
+
+    実効区分は、ここに出典の区分を重ねたもの（effective_visibility）。"""
+    return "public" if meta.get("visibility") == "public" else "private"
+
+
+MEMORY_REF = re.compile(r"(?:ltm:)?(mem-[\w-]+)(?:@(\w+))?")
+PUBLIC_URL = re.compile(r"^https?://", re.IGNORECASE)
+PRIVATE_DIRS = {"private", "memory", "persona"}       # intake.WIKI_IGNORE と同じ、Wiki の非共有の置き場所
+
+
+def _git_ignored(wiki: Path, rels: set[str]) -> set[str]:
+    """Git で除外されている Wiki 相対パス。追跡中のファイルは除外扱いにしない（共有されている）。
+
+    Git 管理外なら空。Git があるのに確かめられなければ ValueError。"""
+    git = intake.git_for(wiki)
+    if not git or not rels:
+        return set()
+    proc = subprocess.run([git, "-C", str(wiki), "check-ignore", "-z", "--stdin"],
+                          input="".join(f"{rel}\0" for rel in sorted(rels)).encode("utf-8"),
+                          capture_output=True, check=False)
+    if proc.returncode not in (0, 1):
+        raise ValueError("Git の除外を確かめられません")
+    return {part for part in proc.stdout.decode("utf-8", "replace").split("\0") if part}
+
+
+def _file_visibility(wiki: Path, rel: str) -> str:
+    """ページ以外の出典ファイルの区分（Git の除外は呼び手が重ねる）。
+
+    sources/ の下の実在する通常ファイルは共有の原文。Markdown で区分を宣言していればそれに従う（本文は読まない）。
+    sources/ の外は visibility: public を明示した Markdown だけ共有。無い・リンク・非共有の置き場所は非共有。"""
+    parts = Path(rel).parts
+    if not parts or parts[0] in PRIVATE_DIRS or rel.startswith(("sources/teams/teams_chat_", "sources/teams/teams_chat/")):
+        return "private"
+    path = wiki / rel
+    try:
+        kd._no_links(wiki, path)
+    except (OSError, ValueError):
+        return "private"
+    if path.is_symlink() or not path.is_file():
+        return "private"
+    raw_source = parts[0] == "sources" and len(parts) > 1
+    if path.suffix.lower() not in (".md", ".markdown"):
+        return "public" if raw_source else "private"
+    read = _read(path)
+    parsed = parse_front(read[0]) if read else None
+    if parsed is None:
+        return "private"
+    meta = parsed[0]
+    if "visibility" in meta:
+        return _visibility(meta)
+    return "public" if raw_source else "private"
+
+
+def effective_visibility(wiki: Path, pages: dict[str, dict], found: list[tuple[str, str]]) -> None:
+    """ページの実効区分を決めて page["visibility"] に入れる。
+
+    自身の宣言・置き場所の Git 除外・全出典の実効区分のうち、最も厳しい区分を継承する。出典が Wiki のページなら
+    そのページの実効区分を再帰的に（循環しても収束するまで）照合する。記憶（ltm:）・非共有の置き場所・見つからない
+    パス・解決できない名前・http(s) 以外の URL は非共有。区分を確かめられないものは非共有に倒す。"""
+    by_name: dict[str, set[str]] = {}
+    for ident, page in pages.items():
+        for name in {page["stem"], page["title"], *page["aliases"]}:
+            if name:
+                by_name.setdefault(normalize(name), set()).add(ident)
+    vis = {ident: _visibility(page["meta"]) for ident, page in pages.items()}
+    edges: dict[str, set[str]] = {ident: set() for ident in pages}
+    files: dict[str, set[str]] = {}            # 出典ファイル → それを引くページ
+    for ident, page in pages.items():
+        raw = page["meta"].get("sources")
+        if raw in (None, "", []):
+            continue
+        items = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else [None]
+        for item in items:
+            if not isinstance(item, str):
+                vis[ident] = "private"         # 読めない形の出典は未検証
+                continue
+            source = item.strip()
+            if not source:
+                continue
+            if PUBLIC_URL.match(source):
+                continue
+            if source.startswith("ltm:") or MEMORY_REF.fullmatch(source) or SOURCE_URL.match(source):
+                vis[ident] = "private"
+                continue
+            normalized = source.replace("\\", "/")
+            relative = Path(normalized)
+            if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+                vis[ident] = "private"
+                continue
+            rel = relative.as_posix()
+            page_ident = next((c for c in ("wiki:" + rel, "wiki:" + rel + ".md") if c in pages), None)
+            if page_ident:
+                edges[ident].add(page_ident)
+            elif "/" in normalized or relative.suffix:
+                files.setdefault(rel, set()).add(ident)
+            elif normalize(source) in by_name:
+                edges[ident].update(by_name[normalize(source)])
+            else:
+                vis[ident] = "private"         # 解決できない名前は未知
+    file_vis = {rel: _file_visibility(wiki, rel) for rel in files}
+    try:
+        ignored = _git_ignored(wiki, {p["rel"] for p in pages.values()}
+                               | {rel for rel, v in file_vis.items() if v == "public"})
+    except (OSError, ValueError):
+        found.append(("private", "git"))
+        ignored = {p["rel"] for p in pages.values()} | set(files)
+    for rel, idents in files.items():
+        if file_vis[rel] != "public" or rel in ignored:
+            for ident in idents:
+                vis[ident] = "private"
+    for ident, page in pages.items():
+        if page["rel"] in ignored:
+            vis[ident] = "private"
+    changed = True
+    while changed:
+        changed = False
+        for ident, cited in edges.items():
+            if vis[ident] == "public" and any(vis[c] != "public" for c in cited):
+                vis[ident] = "private"
+                changed = True
+    for ident, page in pages.items():
+        page["visibility"] = vis[ident]
 
 
 def _ours(meta: dict) -> bool:
@@ -259,6 +385,11 @@ def load_ledger(hub: Path) -> dict:
                            for t in row["targets"])
                 or not all(isinstance(row.get(k, ""), str) for k in ("note", "note_hash", "created_at", "closed_at"))):
             raise ValueError(f"{path} の提案の記録が不正です")
+        withdrawn = row.get("withdrawn")
+        if withdrawn is not None and not (
+                isinstance(withdrawn, dict) and all(isinstance(v, str) for v in withdrawn.values())
+                and withdrawn.get("reason") in WITHDRAW_REASONS and row["visibility"] == "private"):
+            raise ValueError(f"{path} の退避の記録が不正です")
         targets_for_key = [{"identity": i, "version": v} for i, v in row["targets"]]
         if (key != proposal_key(row["kind"], targets_for_key)
                 or row.get("note") != note_path(key, row["kind"], row["visibility"])
@@ -558,7 +689,8 @@ def _stamp_ts(value: str) -> float:
 
 def due(ledger: dict, target: dict, now: dt.datetime, recheck_days: int) -> bool:
     row = ledger["targets"].get(target["identity"])
-    if row is None or row["hash"] != target["version"] or row.get("missing"):
+    if (row is None or row["hash"] != target["version"] or row.get("missing")
+            or row["visibility"] != target["visibility"]):     # 出典の区分が変われば版が同じでも見直す
         return True
     return _stamp_ts(row.get("checked_at", "")) < (now - dt.timedelta(days=recheck_days)).timestamp()
 
@@ -663,15 +795,23 @@ def memory_score(memory: dict, today: dt.date) -> float:
     return round(score, 2)
 
 
-def sublimated(pages: dict[str, dict]) -> set[str]:
-    """既に Wiki のページの出典になっている記憶 ID（ltm:<ID>@<版> か ID そのもの）。"""
-    out = set()
+def sublimated(pages: dict[str, dict]) -> dict[str, set[str]]:
+    """既に Wiki のページの出典になっている記憶 ID → 出典に書かれた版の集合。
+
+    ltm:<ID>@<版> は版まで、版の無い ltm:<ID>・<ID> は "" （どの版も昇華済み）として残す。"""
+    out: dict[str, set[str]] = {}
     for page in pages.values():
         for source in texts(page["meta"].get("sources")):
-            match = re.fullmatch(r"(?:ltm:)?(mem-[\w-]+)(?:@\w+)?", source.strip())
+            match = MEMORY_REF.fullmatch(source.strip())
             if match:
-                out.add(match.group(1))
+                out.setdefault(match.group(1), set()).add((match.group(2) or "").lower())
     return out
+
+
+def is_sublimated(memory: dict, done: dict[str, set[str]]) -> bool:
+    """出典の版が今の版と一致する（版の先頭 8 文字以上の一致）か、版の無い出典があれば昇華済み。"""
+    versions = done.get(memory["id"], set())
+    return "" in versions or any(len(v) >= 8 and memory["version"].startswith(v) for v in versions)
 
 
 def same_subject(memory: dict, pages: dict[str, dict]) -> dict | None:
@@ -690,7 +830,7 @@ def memory_candidates(memories: dict, pages: dict, today: dt.date) -> dict[str, 
     done = sublimated(pages)
     out = {}
     for key, memory in memories.items():
-        if memory["status"] != "active" or memory["consolidated_to"] or memory["id"] in done:
+        if memory["status"] != "active" or memory["consolidated_to"] or is_sublimated(memory, done):
             continue
         if len(memory["body"].strip()) < MIN_MEMORY_BODY:
             continue
@@ -940,7 +1080,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
     found: list[tuple[str, str]] = []
     result = {"state": "done", "pages": 0, "memories": 0, "proposals": {"public": 0, "private": 0},
               "rejected": 0, "resolved": 0, "remaining": {"pages": 0, "memories": 0}, "failed": [],
-              "missing": 0, "hold": ""}
+              "missing": 0, "withdrawn": 0, "restored": 0, "hold": ""}
     if not wiki.is_dir():
         return {**result, "state": "no-wiki"}
     try:
@@ -961,6 +1101,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
             found.append(("failed", phase))
             result["failed"].append(phase)
     pages, memories = scanned.get("wiki", {}), scanned.get("ltm", {})
+    effective_visibility(wiki, pages, found)
     tokens = private_tokens(pages, memories)
     private_ok: list[bool | None] = [None]
 
@@ -971,7 +1112,9 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
                 found.append(("private", "private/" + FOLDER))
         return private_ok[0]
 
-    writer = NoteWriter(wiki, vault, ledger, stamp, conf, tokens, found, result, private_ready)
+    # 共有の提案は、提案を作る・見直す前に、対象が今も共有と確かめられるかを照合して退避する。
+    blocked = guard_shared(wiki, ledger, pages, scanned, tokens, found, stamp, conf, result, private_ready)
+    writer = NoteWriter(wiki, vault, ledger, stamp, conf, tokens, found, result, private_ready, blocked)
     bonus = learned_bonus(ledger)
     for phase, step in (("wiki", lambda: curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, result)),
                         ("ltm", lambda: curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, result))):
@@ -991,6 +1134,8 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
     if any(kind == "leak" for kind, _ in found):
         ledger["hold"] = {"reason": "leak", "at": stamp, "mode": "shadow"}
         result["hold"] = "leak"
+    elif result["hold"] == "withdraw" and ledger.get("hold", {}).get("reason") != "leak":
+        ledger["hold"] = {"reason": "withdraw", "at": stamp, "mode": "shadow"}
     prune(ledger, stamp)
     record_warnings(ledger, found, stamp)
     save_ledger(hub, ledger)
@@ -1030,9 +1175,11 @@ def collect_rejections(wiki: Path, ledger: dict, stamp: str, result: dict, found
 class NoteWriter:
     """提案を台帳に残し、提案ノートを書く。却下済みの同じキーは書かない。"""
 
-    def __init__(self, wiki, vault, ledger, stamp, conf, tokens, found, result, private_ready):
+    def __init__(self, wiki, vault, ledger, stamp, conf, tokens, found, result, private_ready, blocked=frozenset()):
         self.wiki, self.vault, self.ledger, self.stamp, self.conf = wiki, vault, ledger, stamp, conf
         self.tokens, self.found, self.result, self.private_ready = tokens, found, result, private_ready
+        # 共有の提案を退避できなかった対象。台帳の対象の区分を進めない（共有の提案と食い違わせない）。
+        self.blocked = set(blocked)
         # 非共有語を収集しきれない回は共有の発行を保留し、既存の提案先を変更しない。
         self.scan_complete = not any(kind in ("failed", "invalid", "unreadable") and not target.startswith("note:")
                                     for kind, target in found)
@@ -1046,7 +1193,8 @@ class NoteWriter:
         if row and row["state"] == "rejected":
             return key
         if row and row["state"] == "open":
-            return key
+            # 共有のまま残った提案を、非共有になった対象の提案として使い回さない。
+            return "" if row["visibility"] == "public" and visibility != "public" else key
         if visibility == "public" and not self.scan_complete:
             return ""
         if visibility == "private" and not self.private_ready():
@@ -1091,6 +1239,186 @@ class NoteWriter:
             "model_input": "allowed" if model_allowed(self.conf, visibility) else "blocked"}
         self.result["proposals"][visibility] += 1
         return key
+
+
+def retag(text: str, visibility: str, model: str) -> str:
+    """提案ノートの frontmatter の区分・モデル入力の印・区分タグだけを付け替える（本文と手書きはそのまま）。"""
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return text
+    other = "private" if visibility == "public" else "public"
+    for number, line in enumerate(lines[1:], 1):
+        if line.strip() == "---":
+            break
+        if re.fullmatch(r"visibility:\s*\w+\s*", line):
+            lines[number] = f"visibility: {visibility}"
+        elif re.fullmatch(r"model_input:\s*\w+\s*", line):
+            lines[number] = f"model_input: {model}"
+        elif line.startswith("tags:"):
+            lines[number] = line.replace(f'"goalie/{other}"', f'"goalie/{visibility}"')
+    return "\n".join(lines)
+
+
+def guard_shared(wiki: Path, ledger: dict, pages: dict, scanned: dict, tokens: set[str], found: list,
+                 stamp: str, conf: dict, result: dict, private_ready) -> set[str]:
+    """共有の提案のうち、対象が今回の走査で「実在して共有」と確かめられないものを、提案を作る前に非共有へ退避する。
+
+    退避は提案ノートを private/curate/ へ移し、台帳の区分を非共有にする（却下・手書きは保つ）。対象が非共有になった・
+    見つからない（private/ への移動を含む）ときは shadow の維持（hold）を残す。対象を確かめられない・見つからない
+    だけの退避は、版と区分（共有）が同じまま戻り、ノートが退避したときのままなら、共有へ自動で戻す。
+    退避できなかった提案の対象を返す（台帳の対象の区分を進めない）。"""
+    unseen = {target for kind, target in found if kind in ("unreadable", "invalid")}
+    git_failed = ("private", "git") in found
+    complete = ("wiki" in scanned and not git_failed
+                and not any(kind in ("failed", "invalid", "unreadable") and not target.startswith("note:")
+                            for kind, target in found))
+    blocked: set[str] = set()
+    for key, row in sorted(ledger["proposals"].items()):
+        if row.get("withdrawn"):
+            if complete and row["state"] in ("open", "rejected"):
+                restore_note(wiki, key, row, pages, tokens, found, result)
+                if row["visibility"] == "public":
+                    continue
+            # 復帰の書き込み後、台帳保存前に中断した場合は公開側も再照合する。
+            public_rel = note_path(key, row["kind"], "public")
+            public = wiki / public_rel
+            try:
+                kd._no_links(wiki, public)
+                present = public.exists()
+            except (OSError, ValueError):
+                found.append(("note", key))
+                continue
+            if present:
+                record = row["withdrawn"]
+                pending = dict(row, note=public_rel)
+                reason = record["reason"]
+                if not git_failed and any(i in pages and pages[i]["visibility"] != "public"
+                                          for i, _ in row["targets"]):
+                    reason = "private"
+                if not withdraw_note(wiki, key, pending, reason, stamp, conf, private_ready, found, result):
+                    blocked.update(i for i, _ in row["targets"])
+                    continue
+                # 退避時のハッシュを保ち、中断後の編集を自動で公開しない。
+                record["reason"] = reason
+        if row["visibility"] == "public":
+            reasons = []
+            for ident, _ in row["targets"]:
+                page = pages.get(ident)
+                if git_failed or "wiki" not in scanned or ident in unseen or not ident.startswith("wiki:"):
+                    reasons.append("unverified")
+                elif page is None:
+                    reasons.append("missing")
+                elif page["visibility"] != "public":
+                    reasons.append("private")
+            if reasons:
+                reason = max(reasons, key=WITHDRAW_REASONS.index)
+                if not withdraw_note(wiki, key, row, reason, stamp, conf, private_ready, found, result):
+                    blocked.update(ident for ident, _ in row["targets"])
+    return blocked
+
+
+def withdraw_note(wiki: Path, key: str, row: dict, reason: str, stamp: str, conf: dict, private_ready,
+                  found: list, result: dict) -> bool:
+    model = "allowed" if conf.get("allow_private_model") is True else "blocked"
+    src = wiki / row["note"]
+    dest_rel = note_path(key, row["kind"], "private")
+    dest = wiki / dest_rel
+    record = {"reason": reason, "at": stamp, "hash": ""}
+    try:
+        kd._no_links(wiki, src)
+        present = src.exists() or src.is_symlink()
+    except (OSError, ValueError):
+        found.append(("private", key))      # リンクを通った先は動かさない。共有のまま残る提案として止める
+        return False
+    if present:
+        try:
+            if not private_ready():
+                raise ValueError("private")
+            kd._no_links(wiki, dest)
+            intake.verify_private_git_path(dest)
+            if dest.exists() or dest.is_symlink() or src.is_symlink() or not src.is_file():
+                raise ValueError("note")
+            src.replace(dest)
+        except (OSError, ValueError):
+            # 決まった置き場所へ移せないときは、追跡をあきらめてでも共有側から外す（自動では戻さない）。
+            if not quarantine_anywhere(wiki, src):
+                # どの退避先も使えない場合は内容保全より共有境界を優先する。
+                try:
+                    src.unlink(missing_ok=True)
+                except OSError:
+                    found.append(("private", key))
+                    return False
+            row.update(state="resolved", closed_at=row.get("closed_at") or stamp)
+        else:
+            read = _read(dest)
+            if read is not None:
+                text = retag(read[0], "private", model)
+                try:
+                    if text != read[0]:
+                        intake._atomic_write(dest, text.encode("utf-8"))
+                except OSError:
+                    text = read[0]
+                record["hash"] = _sha(text)
+                if _sha(read[0]) == row.get("note_hash"):
+                    row["note_hash"] = _sha(text)
+            else:
+                record["hash"] = "unreadable"
+        found.append(("withdraw", key))
+        result["withdrawn"] += 1
+        if reason != "unverified":
+            result["hold"] = result["hold"] or "withdraw"
+    row.update(visibility="private", note=dest_rel, model_input=model, withdrawn=record)
+    return True
+
+
+def restore_note(wiki: Path, key: str, row: dict, pages: dict, tokens: set[str], found: list, result: dict) -> None:
+    """一時的な欠落・確認不能で退避した提案だけを、版と区分が退避前と同じなら共有へ戻す。"""
+    record = row["withdrawn"]
+    if record["reason"] not in ("missing", "unverified"):
+        return
+    for ident, version in row["targets"]:
+        page = pages.get(ident)
+        if page is None or page["version"] != version or page["visibility"] != "public":
+            return
+    src = wiki / row["note"]
+    dest_rel = note_path(key, row["kind"], "public")
+    dest = wiki / dest_rel
+    written = False
+    try:
+        kd._no_links(wiki, src)
+        kd._no_links(wiki, dest)
+        if dest.exists() or dest.is_symlink():
+            # 公開側だけ残った場合は退避時の区分に戻して内容を照合し、台帳の更新を完了する。
+            if src.exists() or src.is_symlink() or dest.is_symlink() or not dest.is_file():
+                return
+            read = _read(dest)
+            if (read is None or note_owner(read[0]) != key or leaks(read[0], tokens)
+                    or _sha(retag(read[0], "private", row.get("model_input", "blocked"))) != record["hash"]):
+                return
+            if row.get("note_hash") == record["hash"]:
+                row["note_hash"] = _sha(read[0])
+        elif record["hash"]:
+            read = _read(src) if src.is_file() and not src.is_symlink() else None
+            if read is None or _sha(read[0]) != record["hash"] or note_owner(read[0]) != key:
+                return                       # 退避の後に手が入ったノートは非共有のまま
+            text = retag(read[0], "public", "allowed")
+            if leaks(text, tokens):
+                return
+            intake._atomic_write(dest, text.encode("utf-8"))
+            written = True
+            src.unlink()
+            if row.get("note_hash") == record["hash"]:
+                row["note_hash"] = _sha(text)
+        elif src.exists() or src.is_symlink():
+            return
+    except (OSError, ValueError):
+        if written:
+            dest.unlink(missing_ok=True)
+        found.append(("note", key))
+        return
+    row.update(visibility="public", note=dest_rel, model_input="allowed")
+    row.pop("withdrawn")
+    result["restored"] += 1
 
 
 WIKI_KINDS = tuple(kind for kind in KINDS if not kind.startswith("sublimate_"))
@@ -1147,7 +1475,7 @@ def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, res
         page = pages[ident]
         findings = page_findings(page, ctx, conf, today)
         findings += [f for f in groups if ident in {t["identity"] for t in f["targets"]}]
-        keys, ok = set(), True
+        keys, ok = set(), ident not in writer.blocked
         for finding in findings:
             title, lines = describe_finding(finding, vault)
             key = writer.propose(finding["kind"], finding["targets"], title, lines)
@@ -1245,19 +1573,23 @@ def audit_shared(wiki: Path, ledger: dict, tokens: set[str], found: list) -> Non
         elif leaks(read[0], tokens):
             owner = note_owner(read[0]) or path.name
             found.append(("leak", owner))
-            private = wiki / "private"
-            # 提案フォルダが使えない場合も、Git 除外を確認できる非共有側へ退避する。
-            for directory in (private / FOLDER, private):
-                try:
-                    kd._no_links(wiki, directory)
-                    intake.ensure_gitignore(private, intake.INBOX_IGNORE)
-                    directory.mkdir(parents=True, exist_ok=True)
-                    quarantine_note(path, directory)
-                    break
-                except (OSError, ValueError):
-                    continue
-            else:
+            if not quarantine_anywhere(wiki, path):
                 found.append(("private", owner))
+
+
+def quarantine_anywhere(wiki: Path, path: Path) -> bool:
+    """提案フォルダが使えない場合も、Git 除外を確認できる非共有側へ退避する。退避できなければ False。"""
+    private = wiki / "private"
+    for directory in (private / FOLDER, private):
+        try:
+            kd._no_links(wiki, directory)
+            intake.ensure_gitignore(private, intake.INBOX_IGNORE)
+            directory.mkdir(parents=True, exist_ok=True)
+            quarantine_note(path, directory)
+            return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def quarantine_note(path: Path, directory: Path) -> None:
@@ -1310,8 +1642,12 @@ def describe(result: dict) -> str:
         out.append(f"却下 {result['rejected']} 件・片付いた提案 {result['resolved']} 件")
     if result["missing"]:
         out.append(f"見つからなくなった対象 {result['missing']} 件（削除扱いにせず印だけ残しました）")
-    if result.get("hold"):
+    if result.get("withdrawn") or result.get("restored"):
+        out.append(f"共有の提案の退避 {result.get('withdrawn', 0)} 件・共有へ戻した提案 {result.get('restored', 0)} 件")
+    if result.get("hold") == "leak":
         out.append("非共有の漏れを見つけたので、shadow を維持する印を台帳に残しました")
+    elif result.get("hold"):
+        out.append("共有の提案の対象が非共有になったか見つからないので、提案を非共有へ退避し、shadow を維持する印を台帳に残しました")
     for kind, count in sorted(result.get("warnings", {}).items()):
         out.append(f"警告: {WARNING_LABELS[kind]} {count} 件")
     return "\n".join(out)
