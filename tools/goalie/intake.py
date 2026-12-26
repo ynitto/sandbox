@@ -1095,7 +1095,7 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="共有投稿を JSON で表示")
     listing.add_argument("--include-private", action="store_true", help="非共有投稿も本文を含めて表示")
-    commands.add_parser("check", help="読まなかったファイル・投稿とその理由を一覧する")
+    commands.add_parser("check", help="設定や集約マークダウンの警告を一覧する")
     args = parser.parse_args(argv)
     try:
         items, warnings = load(Path(args.dir))
@@ -1107,7 +1107,11 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
             return 0
         for warning in warnings:
             print(warning["warning_id"], describe_warning(warning))
-        return 1 if warnings else 0
+        known = {"public", "private", "sources", "me", "allow_private_copilot"}
+        unknown = read_config(Path(args.dir)).keys() - known
+        for key in sorted(unknown):
+            print(f"goalie.json の intake に未知のキーがあります: {key!r}")
+        return 1 if warnings or unknown else 0
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1

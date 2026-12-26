@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-23T07:53:00+09:00"
+MODIFIED = "2026-12-26T09:00:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -44,7 +44,7 @@ WIDTHS = {"dagu-cycle": 265, "dagu-batch": 265, "exports": 320,
           "sync-data": 430, "config": 430, "jobs": 430, "run": 250, "batch": 250,
           "job": 230, "policy": 230, "policy-file": 240, "discipline-state": 280,
           "operator": 105, "obsidian-app": 250, "session": 230, "result": 265,
-          "wiki-public": 148, "wiki-private": 170, **SMALL}
+          "wiki-public": 148, "wiki-private": 170, "digest": 150, **SMALL}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
@@ -70,6 +70,8 @@ BOXES = {
     "batch": ("goalie", "batch", "", 635, 530, "program"),
     "run": ("goalie", "run", "", 970, 530, "program"),
     "intake": ("goalie", "intake", "", 660, 665, "program"),
+    # 集約マークダウンの話題ごとのまとめ（振り分けと同じ番の 2 つ目）。既定で有効。
+    "digest": ("goalie", "ナレッジまとめ", "既定で有効", 895, 640, "program"),
     "work": ("goalie", "work", "", 1230, 665, "program"),
     "vault-cmd": ("goalie", "vault", "", 660, 865, "program"),
     "proposal": ("goalie", "proposal", "", 1000, 865, "program"),
@@ -100,7 +102,9 @@ EDGES = [
     ("e-sync-watch", "sync-data", "change-watch", "", [(1870,392),(1820,392)], None, False),
     ("e-watch-job", "change-watch", "job", "run", [(1655,434),(1655,850)],(1684,490), False),
     ("e-batch-intake", "batch", "intake", "", [(760,614),(760,665)], None, False),
-    ("e-run-vault", "run", "vault-cmd", "", [(1000,614),(1000,790),(760,790),(760,865)], None, False),
+    ("e-run-vault", "run", "vault-cmd", "", [(1060,614),(1060,790),(760,790),(760,865)], None, False),
+    ("e-batch-digest", "batch", "digest", "", [(885,580),(920,580),(920,640)], None, False),
+    ("e-digest-wiki", "digest", "wiki", "まとめ", [(930,724),(930,745),(455,745),(455,730)], (740,745), False),
     ("e-run-proposal", "run", "proposal", "", [(1100,614),(1100,865)], None, False),
     ("e-run-work", "run", "work", "", [(1220,580),(1330,580),(1330,665)], None, False),
     ("e-work-job", "work", "job", "run", [(1430,692),(1490,692),(1490,810),(1560,810),(1560,850)], (1520,786), False),
@@ -130,6 +134,9 @@ EDGES = [
     ("e-session-gitlab", "session", "gitlab-box", "", [(1680,1290),(1910,1290),(1910,1585)], None, False),
 ]
 INTERNAL_FLOW = []
+# 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
+# Goalie のまとめから Vault 内の llm-wiki/ へは、集約マークダウンから vault への線を必ず跨ぐ。
+CROSSINGS = [("e-digest-wiki", "e-md-vault")]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -227,6 +234,8 @@ def check_routes():
                 a, b, c, d = c, d, a, b
             x, y = c[0], a[1]
             if min(a[0], b[0]) <= x <= max(a[0], b[0]) and min(c[1], d[1]) <= y <= max(c[1], d[1]):
+                if {left, right} in [set(pair) for pair in CROSSINGS]:
+                    continue
                 point = (x, y)
                 assert point in (first_a, last_a) and point in (first_b, last_b), f"矢印が交差しています: {left} と {right}"
 
@@ -294,6 +303,35 @@ check_new_elements()
 check_routes()
 for eid, source, target, label, points, label_pos, bidirectional in EDGES:
     draw_arrow(points, bidirectional, edge_color(source,target))
+
+
+def draw_jump(eid, other):
+    """跨ぐ側の線を交点の前後で切り、半円で跨がせる。"""
+    edges = {e[0]: e for e in EDGES}
+    for a, b in zip(edges[eid][4], edges[eid][4][1:]):
+        for c, e in zip(edges[other][4], edges[other][4][1:]):
+            if (a[0] == b[0]) == (c[0] == e[0]):
+                continue
+            vertical = a[0] == b[0]
+            x, y = (a[0], c[1]) if vertical else (c[0], a[1])
+            if (min(a[0], b[0]) <= x <= max(a[0], b[0]) and min(a[1], b[1]) <= y <= max(a[1], b[1])
+                    and min(c[0], e[0]) <= x <= max(c[0], e[0]) and min(c[1], e[1]) <= y <= max(c[1], e[1])):
+                r = 11
+                mine, theirs = edge_color(*edges[eid][1:3]), edge_color(*edges[other][1:3])
+                if vertical:
+                    d.line([(x, y - r), (x, y + r)], fill="white", width=7)
+                    d.line([(x - r - 2, y), (x + r + 2, y)], fill=theirs, width=3)
+                    d.arc((x - r, y - r, x + r, y + r), -90, 90, fill=mine, width=3)
+                else:
+                    d.line([(x - r, y), (x + r, y)], fill="white", width=7)
+                    d.line([(x, y - r - 2), (x, y + r + 2)], fill=theirs, width=3)
+                    d.arc((x - r, y - r, x + r, y + r), 180, 360, fill=mine, width=3)
+                return
+    raise AssertionError(f"交わっていません: {eid} と {other}")
+
+
+for eid, other in CROSSINGS:
+    draw_jump(eid, other)
 for _, _, _, label, points, label_pos, bidirectional in EDGES:
     if label and label_pos:
         draw_label(label, label_pos)

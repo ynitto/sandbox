@@ -6,7 +6,8 @@
 
 goalie の箱はサブコマンド単位で、役割はドメインで書く:
 intake=投稿の読取・印付け、proposal=判断・提案（トリアージ・中間判定・学習を含む）、request=承認された意図、
-job=実行・結果、work=継続案件、policy=判断・実行の制約。
+job=実行・結果、work=継続案件、policy=判断・実行の制約、
+ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定で有効）。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
 """
@@ -31,7 +32,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1350
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-24T09:00:00+09:00'
+MODIFIED = '2026-12-26T09:00:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
@@ -53,7 +54,7 @@ BOX_SIZES = {
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
  'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
- 'feed': (210, 75),
+ 'feed': (210, 75), 'digest': (200, 96),
 }
 
 # id: (parent, 名前, 補足, x, y, kind)
@@ -63,8 +64,8 @@ BOXES = {
  'today': ('vault', 'agent/today.md', '候補・承認・結果', 85, 445, 'storage'),
  'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
  'aggregates': ('local', '集約マークダウン', 'public・private', 314, 900, 'storage'),
- 'wiki-public': ('wiki', 'public', '', 85, 1130, 'storage'),
- 'wiki-private': ('wiki', 'private', '', 350, 1130, 'storage'),
+ 'wiki-public': ('wiki', 'public', 'まとめ digest/', 85, 1130, 'storage'),
+ 'wiki-private': ('wiki', 'private', 'まとめ private/digest/', 350, 1130, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
  'dagu-batch': ('local', 'Dagu: agent-batch', '', 650, 1105, 'program'),
  'run': ('goalie', 'run', '起動・順序', 1075, 284, 'program'),
@@ -74,9 +75,10 @@ BOXES = {
  'request': ('goalie', 'request', '承認された意図', 1100, 680, 'program'),
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
  'intake': ('goalie', 'intake', '投稿の読取・印付け', 670, 680, 'program'),
+ 'digest': ('goalie', 'ナレッジまとめ', '話題ごと・既定で有効\n止める: enabled: false', 860, 772, 'program'),
  'job': ('goalie', 'job', '実行・結果', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '判断・実行の制約', 1515, 875, 'program'),
- 'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習台帳', 1050, 1133, 'storage'),
+ 'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習・まとめ台帳', 1050, 1133, 'storage'),
  'teams': ('ms365', 'Teams', '', 1855, 140, 'program'),
  'automate': ('ms365', 'Power Automate', '', 1855, 245, 'program'),
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
@@ -103,6 +105,10 @@ EDGES = [
  # run・batch は起動・順序・キューだけなので、出ていく矢印に段の名前を書かない。
  ('batch-intake','batch','intake','call','',[(785,890),(785,756)],None,False),
  ('batch-proposal','batch','proposal','call','',[(900,930),(1075,930),(1075,505),(1100,505)],None,False),
+ # まとめは振り分けと同じ番の 2 つ目。投稿は intake の読み手から受け取り、Wiki の digest/・private/digest/ にだけ書く。
+ ('batch-digest','batch','digest','call','',[(880,890),(880,868)],None,False),
+ ('intake-digest','intake','digest','file','投稿',[(880,735),(960,735),(960,772)],(920,735),False),
+ ('digest-wiki','digest','wiki','file','まとめ',[(950,868),(950,1240),(590,1240),(590,1195)],(770,1240),False),
  ('run-vault','run','vault-cmd','call','',[(1075,313),(772,313),(772,445)],None,False),
  ('run-proposal','run','proposal','call','',[(1190,364),(1190,445)],None,False),
  ('run-work','run','work','call','',[(1305,308),(1460,308)],None,False),
@@ -141,7 +147,8 @@ EDGES = [
 
 # 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
 # vault・proposal・request が三角に結ばれ、request が job と台帳の両方に繋がるため、平面では避けられない。
-CROSSINGS = [('proposal-ledger', 'request-job'), ('batch-proposal', 'vault-request')]
+# まとめから Wiki への線は、batch から proposal への線を跨ぐ（Wiki が左下、まとめが batch の右上にあるため）。
+CROSSINGS = [('proposal-ledger', 'request-job'), ('batch-proposal', 'vault-request'), ('digest-wiki', 'batch-proposal')]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)

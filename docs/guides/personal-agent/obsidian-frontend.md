@@ -29,7 +29,7 @@
 
 ## 2. 全体の流れ
 
-Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。Dagu が毎分呼ぶ goalie のサブコマンド、Copilot の定期実行（15 分間隔）、Vault のノートごとの人の欄と goalie の欄、Teams のクイック承認が同じ採否台帳に入ることを示す。矢印の文字の先頭で「呼ぶ」（プログラムの起動）・「ファイル」「同期」（読み書き・受け渡し）・「人」（人の操作）を分ける。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認と、出来事から提案（フィード起点）、Teams の原文をナレッジに写す流れの 6 つの場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
+Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。Dagu が毎分呼ぶ goalie のサブコマンド、Copilot の定期実行（15 分間隔）、Vault のノートごとの人の欄と goalie の欄、Teams のクイック承認が同じ採否台帳に入ることを示す。矢印の文字の先頭で「呼ぶ」（プログラムの起動）・「ファイル」「同期」（読み書き・受け渡し）・「人」（人の操作）を分ける。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認・出来事から提案（フィード起点）・集約マークダウンを置く・集約マークダウンと記録の一生・今日・フィードの規則の監査と採用・ナレッジのまとめの 10 の場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
 
 次の mermaid 図は配線図の要約。Obsidian と goalie が互いを呼び出す矢印は存在せず、受け渡しはファイルで行う（高速レーンの Kiro 起動だけは goalie が直接呼ぶ）。
 
@@ -89,6 +89,8 @@ flowchart LR
 - `<wiki_dir>` の外に置くので、`knowledge_store.py` の `list`・`index`、`vault.py migrate-kind`・`lint` の対象に入らない。ナレッジの `kind` の値（persona / memory / atom / topic / memo / shared）は増やさない。
 - 運用ノートは `kind` を持たず、種別は `note_type`（`goalie-feed` / `goalie-proposal` / `goalie-request` / `goalie-thread`）で表す。Vault 全体を検索するツールが知識ノートと取り違えないようにするため。
 - 完了した仕事から得た再利用できる学びは、これまでどおりフォルダセッションが `ltm-use` / `wiki-use` で `<wiki_dir>` に記録する。提案ノートそのものを知識へ移したり複製したりはしない。必要なら提案ノートの `## メモ` から知識ノートへ `[[リンク]]` を張る。
+
+ナレッジのまとめは `agent/` とは別に、`<wiki_dir>/digest/`（非共有は `<wiki_dir>/private/digest/`）に置く。goalie が集約マークダウンから話題を見つけ、フィードの振り分けと同じ回（既定 15 分ごと）に少しずつ書く。wiki-use の `atom/`・`topic/` とも分ける。既定で有効で、止めるときはハブの `.goalie/config/goalie.json` に `"knowledge_digest": {"enabled": false}` を書く（フィードを使わない構成では動かない）。[パーソナルエージェントの「ナレッジのまとめ」](README.md#ナレッジのまとめ)
 - Discovery の `vault` コレクタは `agent/` を読まない（自分の出力を候補として拾い直さないため）。実装時に除外する。
 - Vault は goalie と同じ PC のローカルフォルダに置く。OneDrive などの同期対象フォルダに Vault を置くと、goalie と Obsidian の書き込みが別々の複製を作ることがあるため推奨しない。
 - 同期の競合解決はテキストのマージであり、承認の整合性を保証しない。機密情報の共有や外部操作は、同期ノートの編集だけでは承認せず、本人と対象の版を検証できる経路で別途承認を得る。
@@ -184,7 +186,7 @@ flowchart LR
 
 本文には報告の全文ではなく、要約と結果ファイル・成果物への参照を書く（報告の正本はハブの `.copilot-jobs/results/` にある）。
 
-情報インテークの出来事をフィードに出し、方向性を添えて、人が選んだ出来事にだけ提案を作る形（`category: 出来事`）は段階 1 を実装済み（既定は無効、実機未検証）。出来事ノートには「提案を作る」（`propose`）と「見送る」（`dismiss`）のボタンを置き、goalie は `status`・`direction`・`recurrence`・`propose_status`・`proposal` を書く。設定と流れは [goalie の README](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)、設計は [フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)。
+情報インテークの出来事をフィードに出し、方向性を添えて、人が選んだ出来事にだけ提案を作る形（`category: 出来事`）は段階 1 を実装済み（ウィザードの既定は「使う」、実機未検証）。出来事ノートには「提案を作る」（`propose`）と「見送る」（`dismiss`）のボタンを置き、goalie は `status`・`direction`・`recurrence`・`propose_status`・`proposal` を書く。設定と流れは [goalie の README](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)、設計は [フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)。
 
 ### 4.4 依頼ノート
 

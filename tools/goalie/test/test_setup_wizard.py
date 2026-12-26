@@ -1293,6 +1293,18 @@ class SetupWizardTests(unittest.TestCase):
             with self.subTest(name=invalid), self.assertRaises(ValueError):
                 setup_wizard.split_names(invalid)
 
+    def test_intake_preserves_manual_sources_and_private_copilot(self):
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for sources in ({}, {"teams": "private"}, {"mail": "public"}):
+            with self.subTest(sources=sources):
+                kept = {"sources": sources, "allow_private_copilot": True}
+                path.write_text(json.dumps({"intake": kept}), encoding="utf-8")
+                config = json.loads(setup_wizard.render_goalie_config(
+                    self.hub, self.sync, self.root, intake_public=[self.root / "aggregated"]))
+                self.assertEqual(config["intake"]["sources"], sources)
+                self.assertIs(config["intake"]["allow_private_copilot"], True)
+
     def test_intake_marking_is_opt_in(self):
         policy = self.make_workspace_hub()
         before = policy.read_bytes()

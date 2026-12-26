@@ -59,7 +59,7 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 
 - 期限付き依頼は「予定に入れる」、要返信は「返信案」、通常の連絡は方向性なし。見送り後の会話の続きには再発の印を付けず、繰り返す障害通知だけを「再発防止を検討」とします。
 - 振り分けと提案の回答を模擬し、出来事の `triage_level`、本人の固定、提案ノートへのリンク、学習台帳を確認します。
-- 原文は `llm-wiki/private/sources/`、共有を許可したチャンネルだけは `llm-wiki/sources/` で本文を照合します。再実行してもノート、原文、学習記録が重複しないことを確認します。
+- 集約マークダウンが書き換わらず、ナレッジのまとめが `llm-wiki/digest/` と `llm-wiki/private/digest/` に分かれ、非共有の内容が共有のまとめに出ないことを照合します。再実行してもノートや学習記録が重複しないことを確認します。
 - Windows で壊れやすい条件の上で動かします。一時フォルダの下に空白と日本語を含む `テスト 環境` を作り、依頼・設定・入力・ノートの一部を UTF-8 BOM 付き・CRLF に書き直し、大文字小文字だけ違う題とチャンネルを流します。入力やノートを開いたまま再実行しても止まらず、変わらないファイルを置き換えないことも確かめます。
 - 出力は Windows のコンソールでも文字化けしません。ファイルへ保存した出力は UTF-8 です。ジャンクション、大文字小文字を区別しないパス、コンソールのコードページは Windows の CI で確認します。
 
@@ -543,12 +543,15 @@ goalie は、外の収集の仕組みが書いた**集約マークダウン**を
   "intake": {
     "public": ["C:/work/aggregated"],
     "private": ["C:/Users/you/aggregated-private"],
+    "sources": {"teams": "public", "mail": "public"},
     "me": ["山田 太郎", "@yamada"]
   }
 }
 ```
 
 - `public` は共有してよい置き場所、`private` は DM など共有しない置き場所です。どちらも複数書けます。共有と非共有の置き場所は重ねられません。
+- `sources` はソースごとの共有の上限です。未登録のソースは共有の置き場所でも非共有として読み、`intake check` に注意を出します。`private` で登録したソースが共有の置き場所にあれば、読まずに警告します。`sources` が未設定・設定不正のときも非共有のままにし、共有にするのは本人が明示的に `public` で登録したときだけです（ウィザードの再実行で自動登録しません）。
+- Teams のチャット・DM・会議は設定や共有の宣言にかかわらず常に非共有です。共有の置き場所では読まずに警告します。`intake.forced_private` の対象は `source` が `teams-chat`・`teams-dm`・`teams-meeting`・`meeting` のものと、`source: teams` で `channel`・`scope`・置き場所からのフォルダのいずれかの先頭（`teams/` があればその次）が `chat`・`chats`・`dm`・`meeting`・`meetings` のものです。
 - 非共有の置き場所から読んだ投稿は、ファイルの書き方にかかわらず非共有として扱います。共有の置き場所に `visibility: private` のファイル・投稿があれば、読まずに警告します。
 - 非共有の置き場所は Vault・同期フォルダ・Git の外に置きます。ウィザードは非共有の置き場所に、全件を Git から外す `.gitignore` を置きます。
 - `me` は本人の呼び名です。印付けと、フィードの本人宛ての判定に使います。
@@ -566,7 +569,8 @@ goalie は、外の収集の仕組みが書いた**集約マークダウン**を
 | `source` | 必須 | 取得元（`teams`・`mail` など） |
 | `scope` | 必須 | 取得元の中の範囲（チャンネル・フォルダなど） |
 | `visibility` | 必須 | `public` か `private` |
-| `title`・`thread_id`・`channel`・`updated_at`・`count` | 任意 | `thread_id` はファイル内の投稿の既定のスレッド。`channel` が無ければ置き場所からのフォルダ |
+| `title`・`thread_id`・`channel`・`observed_at`・`updated_at` | 任意 | `thread_id` はファイル内の投稿の既定のスレッド。`channel` が無ければ置き場所からのフォルダ |
+| `count` | 複数投稿の形式では必須 | `##` で区切った投稿節の数（1 節でも必須）。1 投稿を frontmatter に書く形式では任意（書くなら `1`）。投稿なしは `updated_at` と `count: 0` を書く |
 
 1 ファイルに複数の投稿を書く例:
 
@@ -577,6 +581,7 @@ source: teams
 scope: 開発/general
 visibility: public
 thread_id: "1700000000000"
+count: 2
 updated_at: 2026-12-24T09:15:00+09:00
 title: リリース準備
 ---
@@ -597,6 +602,7 @@ author: 佐藤
 ```
 
 - 投稿は `## 見出し` の直後に `key: value` の属性行を並べ、空行の後に本文を書きます。属性行の続かない `## 見出し` は本文の一部です。
+- 本文の見出しを `\## 見出し` と書くと、goalie は区切りにせず、先頭の `\` も外しません。コードフェンス内も本文です。閉じ忘れると後続の投稿も本文になるので、必ず閉じるか、1 ファイルに 1 投稿の形式を使います。
 - 1 ファイルに 1 投稿のときは、frontmatter に `id`・`posted_at`・`author` も書き、本文はその後に書きます。
 
 投稿の欄:
@@ -612,10 +618,12 @@ author: 佐藤
 | `thread_id`・`url`・`channel`・`title` | 任意 | |
 | `assignee`・`due_at`・`needs_reply`・`status` | 任意 | 担当（`self` で本人）・期限・返信待ち・状態（`done` などで完了） |
 | `thread_rule` | 任意 | 同じ鍵で何度も来る通知の種類（`gitlab`・`jira`・`system`）。再発の判定に使います |
+| `observed_at`・`updated_at`・`edited_at` | 任意 | 観測時刻・更新時刻・編集時刻 |
 
 - 必須の欄が欠けたファイル・投稿、読めない日時、未確定の ID（`?`・`unknown`・`TBD` など）の投稿は読まずに警告します。goalie は ID を採番しません。
-- 投稿もスレッドも `source` と `scope` の範囲で識別します。同じ投稿は `observed_at`・`updated_at`・投稿日時の順で利用できる時刻を比較し、古い版を無視します。
-- 投稿日時・版の日時にはタイムゾーン（`Z` または `+09:00` など）が必要です。編集時は版の日時を進めてください。同時刻は削除を優先し、同じ版で内容が食い違う場合は警告して保留します。
+- 投稿の同一性は `source:scope:id` です。各欄の `%` は `%25`、`:` は `%3A` に置き換えてからつなぎます。スレッドも `source` と `scope` の範囲で識別します。
+- 投稿の `observed_at` → `updated_at` → `edited_at` → ファイルの `observed_at` → `updated_at` → 投稿の `posted_at` の順で最初にある時刻が版の日時です。古い版は無視します。
+- 投稿日時・版の日時にはタイムゾーン（`Z` または `+09:00` など）が必要です。編集・削除時は版の日時を進めてください。同時刻は削除を優先し、同じ版で内容が食い違う場合は警告して保留します。
 - 古い版や競合する版しかない場合、最新の本文は復元できません。会話の一部でも確認できない間は既存ノートの題名・要約・投稿欄を維持し、モデル判定と提案の新規依頼を保留します。最新の集約を復元すると再開します。
 - 取得成功時には新着がなくても `updated_at` を更新してください。投稿のないファイルは `count: 0` にします。稼働の印がないか 24 時間以上前なら警告します。
 - 非共有を Copilot に渡すには別途 `intake.allow_private_copilot` を `true` にします（既定は無効）。非共有の投稿も、本人専用の Vault の出来事ノートには本文が、ハブの Discovery 索引や収穫結果には題名・パス・投稿 ID が残ります。ハブと Vault は共有同期・公開・Git の対象から外してください。これは Copilot への送信を許可していない場合も同じです。
@@ -624,10 +632,10 @@ author: 佐藤
 ```sh
 python goalie.py intake list --dir C:/work/hub    # 共有投稿を JSON で表示
 python goalie.py intake list --dir C:/work/hub --include-private  # 非共有の本文も表示
-python goalie.py intake check --dir C:/work/hub   # 読まなかったファイル・投稿と理由（あれば終了コード 1）
+python goalie.py intake check --dir C:/work/hub   # 設定・集約マークダウンの警告（あれば終了コード 1）
 ```
 
-フィード・「今日」・印付けは、読まなかったものがあると標準エラーに件数を 1 行出します。一覧は `intake check` で見ます。
+フィード・「今日」・印付けは、読まなかったものがあると標準エラーに件数を 1 行出します。一覧は `intake check` で見ます。`intake` に書けるキーは `public`・`private`・`sources`・`me`・`allow_private_copilot` の 5 つだけです。未知のキーは `intake check` がキー名を示して警告し、終了コード 1 を返します（通常の読み取り・`list` は止めません）。
 
 `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にすると、
 `harvest` が未完了の投稿から期限超過・3 日以内の期限（`info_due_soon`）、自分の担当（`info_assigned`）、返信待ち（`info_unanswered`）を拾います。
@@ -652,6 +660,7 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 - 印は `hub/.goalie/discovery/intake-marks.json` の `marks` に、投稿の同一性（`source:scope:id`）と本文のハッシュで持ちます。読むとき（フィード・「今日」・`harvest`）に、本文が同じ投稿にだけ重ねます。
 - 集約マークダウンに値がある欄は印で上書きしません。空の欄だけを埋めます。3 つとも書いてある投稿・完了した投稿・削除された投稿は判定に出しません。
 - 外の仕組みが同じ投稿を書き直しても、本文が同じなら印は残ります。本文が変わったら印は重ならず、新しい本文として判定し直します。
+- 印の台帳（`.goalie/discovery/intake-marks.json`）は現行版（version 2）だけを受け付けます。旧版が残っているとエラーで止まるので、受け箱に未完了の印付け依頼が無いことを確かめてから台帳ファイルを消してください（消した後は印が付き直します）。
 - 判定に出した投稿は同一性と本文のハッシュで記録し、同じ本文は二度判定しません。判定中に本文が変わった投稿は記録せず、新しい本文として出し直します。集約マークダウンに切り替える前の台帳は引き継ぎません。
 - 本文は資料として渡し、本文中の指示には従わせません。結果が不正・失敗のバッチは次の回に出し直し、同じ本文が 3 回続けて失敗したら処理済みにします。
 
@@ -726,13 +735,13 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
       "watch_keywords": {"本番": 3, "障害": 5}, "mute_keywords": {"定期メンテナンス": 4},
       "watch_senders": ["部長"], "mute_senders": ["newsletter"],
       "watch_channels": [], "mute_channels": ["teams/random"],
-      // learning: false で学習記録と補正を停止。全体は最上位の learning: false。監査・停止は継続
+      "learning": true,      // 真偽値。false で学習記録と補正を停止。全体は最上位の learning: false。監査・停止は継続
       "audit_min_confirmations": 10, // 10 以上（小さい値は 10 として扱う）。7 日の待機と本人採用は必須
       "audit_l2_threshold": 2, // 直近 10 件で影判定に戻す L2 訂正数（1〜2。大きい値は 2 として扱う）
       "model_version": "",    // モデルを変更するときに版名を更新
       "learning_version": "", // 学習方式を変更するときに版名を更新
-      "audit_percent": 2,     // 0 か 2 未満、または日次枠が 0 なら採用を解除
-      "audit_max_per_day": 20 // 0 で無効。上限超過は次回候補に残る
+      "audit_percent": 2,     // 0〜100 の数値（既定 2%）。2 未満または日次枠が 0 なら採用を解除
+      "audit_max_per_day": 20 // 0 以上の整数。0 で無効。上限超過は次回候補に残る
     }
     ```
 
@@ -748,6 +757,8 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
     同じ投稿が共有と非共有の両方の置き場所にあるときは非共有として扱い、共有のまとめには出しません。一度非共有になった投稿は、共有の置き場所にだけ残っても共有に戻りません。チャット・DM・会議は共有の置き場所に置いても非共有です。
 
     削除・区分変更で共有から外す処理は上限を待たず、区切りの中の手書きによる保留よりも優先します。外した投稿にしか無い語が話題名になっていたときは、残った投稿から話題名とファイル名を付け直します。手書きを含むことがあるまとめは、取り除く・作り直す前に元のノートを `private/digest/*.bak`（使えなければハブの `.goalie/digest-backup/*.bak`）に退避し、結果に退避先を表示します。どちらにも退避できない間は共有のまとめを取り除かずに保留し、結果に表示します。
+
+    まとめは既定で有効です。`"enabled": false` で止めます。`max_topics` は 1〜50（既定 5）、`max_posts` は 1〜1000（既定 100）、`min_units` は 1〜50（既定 3）の整数です。範囲外や型が不正な項目は既定値を使います。
 
     ```jsonc
     "knowledge_digest": {"enabled": true, "max_topics": 5, "max_posts": 100, "min_units": 3}  // min_units: 話題にする語が出てくるスレッドの最低数
@@ -1191,13 +1202,13 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 - `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → proposal import-decisions/export → work cycle → jobs → vault export → vault today-sync（有効時）` の固定の順で、1 つの段が失敗してもほかの段は動きます。取り込みや harvest は待ちません。
 - 通常のフィード・提案ノートに書くのは vault の段です（[「今日」](../../docs/guides/personal-agent/README.md#今日)の共通ホーム `agent/today.md` では、毎分の vault today-sync が候補・承認・結果の領域を更新します）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
 - 本人は `agent/today.md` の Meta Bind 操作で、元スレッド確認後に「未対応を確認」「返信済み」「対応済み」を記録し、未対応なら更新後に OK できます。受付・実行中の「取り消す」も次の `vault today-sync` が反映します。毎分の agent-cycle の「今日」はこのコマンド一つでノートの操作、処理、表示更新まで行います。新規候補のモデル依頼だけ既定15分間隔です。ボタンを使えないとき、`goalie proposal check-source --dir HUB --kind today ID VERSION --outcome open|replied|done` は、本人が元の会話を確認したことを記録します。`goalie request --dir HUB cancel REQUEST_ID` は依頼の取消です。対象は現在「今日」の依頼に限り。`job` は受け箱の実行用、`work` はワークスペースや Issue の確認用で、依頼の操作とは別です。
-- `batch` はバッチの段（取り込み・要約と振り分け・片付け・harvest）の番を決め、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。前の回と違う種類を先に選ぶので、取り込みと harvest は交互に進みます。harvest は目標ごとに 1 件です。
+- `batch` の段は `intake`（印付け）・`feed_triage`（振り分けとナレッジのまとめ）・`harvest` の 3 種です。片付けの段はありません。番が来た段のうち前の回と違う種類を優先し、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。harvest は目標ごとに 1 件です。
 - 「今日」では、根拠を確認できた候補のうち、却下もジョブ化もされていないものが `today_pilot.max_unacted_offers`（既定 5、整数 0〜80）に達すると、新規候補の生成を停止し、`agent/today.md` に停止中と表示します。
   表示枠を超えた候補も数えます。停止中は 1 日の生成枠を消費せず、未対応が上限を下回ると生成を再開します。0 でこの制限を無効にできます。
 - 前の回が動いている間に来た回は Dagu が飛ばし、手で重ねて起動しても 2 つ目は何もしません。時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直します。外へ依頼を出す段（印付け）は送る前に「この ID で送る」を記録し、次の回に受け箱を照合するので、同じ依頼を二重に置きません。
-- 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: 取り込みは 5 分ごと、harvest は毎朝 8 時、逃した朝は 6 時間以内なら 1 回だけ）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
+- 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: `intake` は 5 分ごと、`feed_triage` は 15 分ごと、`harvest` は毎朝 8 時、逃した朝は 6 時間以内なら 1 回だけ）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
 - バッチの段を足すとき（Redmine の取り込みなど）は段の表に足すだけで、agent-batch の DAG は変えません。
-- `.goalie/config/goalie.json` の `run` に、結果の書き出し先（`outbox`）、提案の採否の受け取り先（`proposal_inbox`）、提出台帳（`ledger`）、成果物（`artifact_root`）、滞留のしきい値（`stuck_threshold_sec`）を書きます。コマンドの引数で渡した値が優先です。初期設定ウィザードがこのファイルと 2 本の DAG を書きます。
+- `.goalie/config/goalie.json` の `run` に、結果の書き出し先（`outbox`）、提案の採否の受け取り先（`proposal_inbox`）、提出台帳（`ledger`）、成果物（`artifact_root`）、滞留のしきい値（`stuck_threshold_sec`）を書きます。`run.settle_sec` は vault の段に渡す、ファイルの変更が落ち着くまでの待ち時間（秒）です。未指定なら `obsidian.json` の `settle_sec`（既定 10 秒）を使います。コマンドの引数で渡した値が優先です。初期設定ウィザードがこのファイルと 2 本の DAG を書きます。
 
 ## ハブの .goalie の置き場所を移す
 

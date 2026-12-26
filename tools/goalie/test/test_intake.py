@@ -628,6 +628,27 @@ class IntakeTests(unittest.TestCase):
         self.assertTrue(row["deleted"])
         self.assertFalse(warnings)
 
+    def test_unknown_intake_keys_warn_only_on_check(self):
+        post_file(self.public, "ok.md", id="ok")
+        block = dict(intake.read_config(self.hub), me=["山田"], allow_private_copilot=False)
+        path = self.hub / intake.CONFIG
+        path.write_text(json.dumps({"intake": block}), encoding="utf-8")
+        args = ["--dir", str(self.hub)]
+        self.assertEqual(intake.main([*args, "check"]), 0)
+
+        block.update(soruces={}, extra=True)
+        path.write_text(json.dumps({"intake": block}), encoding="utf-8")
+        self.assertEqual(self.load()[1], [])
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(intake.main([*args, "list"]), 0)
+        self.assertEqual(json.loads(out.getvalue())[0]["identity"], "teams:general:ok")
+        self.assertEqual(err.getvalue(), "")
+        with redirect_stdout(io.StringIO()) as warnings:
+            self.assertEqual(intake.main([*args, "check"]), 1)
+        self.assertIn("soruces", warnings.getvalue())
+        self.assertIn("extra", warnings.getvalue())
+
     def test_cli_list_and_check(self):
         post_file(self.public, "ok.md", id="ok")
         self.write(self.public, "bad.md", "---\nschema_version: 1\n---\n")
