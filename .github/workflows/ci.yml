@@ -504,6 +504,23 @@ jobs:
       - name: 拡張のテスト（node:test、依存なし）
         run: node --test tools/vscode-copilot/extension/test/extension.test.js
 
+  # spec-value-finder … スキル同梱のテストは pytest 形式なので独立したジョブにする。依存は requirements.txt
+  # （openpyxl・python-docx・python-pptx・pypdfium2・PyYAML）。scripts/ に table-spec-extractor と
+  # 同じ名前のモジュール（models）があるので、同じ pytest の起動で一緒に集めない。
+  spec-value-finder:
+    name: python (spec-value-finder)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: 依存（このスイートは pytest 形式）
+        run: python -m pip install --upgrade pip pytest -r .github/skills/spec-value-finder/scripts/requirements.txt
+      - name: pytest
+        run: python -m pytest .github/skills/spec-value-finder/tests -q
+
   table-spec-extractor:
     name: python (table-spec-extractor)
     runs-on: ubuntu-latest
