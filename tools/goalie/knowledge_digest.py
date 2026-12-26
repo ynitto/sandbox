@@ -4,7 +4,7 @@
 
 - 独立した段・DAG・定期ジョブは持たない。バッチの feed_triage 段（既定 15 分ごと）の 2 つ目のコマンドとして、
   振り分けと同じ回に動く（stages.slow_stages）。振り分けの成否には依存せず、振り分けの台帳も必須ではない。
-- 入力は intake.load（集約マークダウンの読み手）。過去分も含め全投稿が対象。goalie は集約マークダウンに書き戻さない。
+- 入力は intake.load_with_private_ids（集約マークダウンの読み手）。過去分も含め全投稿が対象。goalie は集約マークダウンに書き戻さない。
   区分はフィードと同じ正本（両方の置き場所と過去の版のうち最も厳しい区分）だけを使い、まとめ用に別の判定は持たない。
 - 処理済みは台帳（.goalie/knowledge-digest.json）に投稿の同一性（visibility|source:scope:id）→ 版（content_hash）で残し、
   次の回は続きから。版が変わった投稿は再処理、deleted: true の投稿はまとめの出典から外して削除印を残す。
@@ -723,12 +723,17 @@ def secure_copy(hub: Path, wiki: Path, data: bytes) -> str:
 
 # ---------------------------------------------------------------- 1 回の実行
 
-def plan(ledger: dict, items: list[dict], conf: dict) -> dict:
+def plan(ledger: dict, items: list[dict], conf: dict, private_ids: set[str]) -> dict:
     """この回にやること。forced（上限を待たずにまとめから外す）、groups（未処理をトピックごと）、waiting（足切りで保留）。"""
     posts = ledger["posts"]
     forced: list[tuple[str, dict]] = []      # (外す先のトピック, 投稿)
     pending: list[dict] = []
     current = {item["identity"] for item in items}
+    # 誤配置で取り込めない間も共有から外す。単なる欠落では外さず、今回読めた投稿は下で扱う。
+    for source_id in sorted(private_ids.difference(item["source_id"] for item in items)):
+        ident = "public|" + source_id
+        if ident in posts:
+            forced.append((posts[ident]["topic"], {"identity": ident, "moved": True}))
     for item in items:
         ident = item["identity"]
         other = ("public" if item["visibility"] == "private" else "private") + "|" + item["source_id"]
@@ -844,7 +849,7 @@ def run(hub: Path, *, max_topics: int | None = None, max_posts: int | None = Non
 
 def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_posts: int, now: dt.datetime) -> dict:
     # 区分はフィードと同じ正本（最も厳しい区分）。まとめ用に別の区分判定や版の台帳は持たない。
-    items, warnings = intake.load(hub)
+    items, warnings, private_ids = intake.load_with_private_ids(hub)
     intake.report_warnings(warnings, "knowledge_digest")
     ledger = load_ledger(hub)
     stamp = now.isoformat(timespec="seconds")
@@ -863,7 +868,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
         item["summary"] = _sha(summary[1]) if summary else ""
         by_id[item["identity"]] = item
     items = list(by_id.values())
-    work = plan(ledger, items, conf)
+    work = plan(ledger, items, conf, private_ids)
     result = {"state": "done", "topics": [], "posts": 0, "removed": 0, "waiting": work["waiting"],
               "remaining": 0, "skipped": [], "held": []}
     wiki.mkdir(parents=True, exist_ok=True)

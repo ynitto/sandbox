@@ -866,9 +866,15 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
     """ハブの置き場所から (項目, 警告) を返す。印付けの台帳の印を重ねる。置き場所が無ければ ([], [])。
 
     同じ投稿の区分は、両方の置き場所と過去に確認した版のうち最も厳しいものになる（フィードもまとめもこれを正本にする）。"""
+    items, warnings, _ = load_with_private_ids(hub)
+    return items, warnings
+
+
+def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
+    """項目・警告に加え、この回の版台帳で非共有と確かめた投稿 ID を返す。誤配置で取り込めなかった投稿も含む。"""
     places = read_roots(hub)
     if places is None:
-        return [], []
+        return [], [], set()
     beats, held = {}, {}
     sources = read_sources(read_config(hub))
     items, warnings = read_places(places, beats=beats, held=held, sources=sources)
@@ -937,7 +943,9 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
                 changed = True
         if _record_warnings(ledger.setdefault("warnings", {}), warnings, places) or changed:
             _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
-    return overlay_marks(accepted, load_marks(hub)), warnings
+        private_ids = {key for key, record in versions.items()
+                       if isinstance(record, dict) and record.get("visibility") == "private"}
+    return overlay_marks(accepted, load_marks(hub)), warnings, private_ids
 
 
 def scan(hub: Path) -> list[dict]:

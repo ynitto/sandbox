@@ -725,6 +725,46 @@ class DigestTests(unittest.TestCase):
 
     # ------------------------------------------------------------ 区分の正本
 
+    def test_misplaced_duplicate_removes_shared_post_permanently(self):
+        self.post("keep", "デプロイの手順")
+        self.post("same", "デプロイの公開分")
+        self.run_digest()
+        self.assertIn("公開分", self.shared_text())
+        bad = fixtures.post_file(self.shared, "teams/chat/person/same.md", id="same",
+                                 scope="general", channel="teams/chat/person")
+
+        def check(removed):
+            result = self.run_digest()
+            self.assertEqual(result["removed"], removed)
+            for token in ("same", "公開分", "private|"):
+                self.assertNotIn(token, json.dumps(result, ensure_ascii=False) + kd.describe(result))
+            shared = self.shared_text()
+            self.assertIn("keep", shared)
+            self.assertNotIn("same", shared)
+            self.assertNotIn("公開分", shared)
+
+        check(1)
+        check(0)
+        bad.unlink()
+        self.configure(min_units=1)
+        check(0)
+        check(0)
+        # 誤配置が解けても共有には戻らず、非共有のまとめに入る
+        private = "".join(p.read_text(encoding="utf-8") for p in (self.wiki / "private/digest").glob("*.md"))
+        self.assertIn("same", private)
+
+    def test_missing_public_file_keeps_shared_post(self):
+        self.post("keep", "デプロイの手順")
+        path = self.post("same", "デプロイの公開分")
+        self.run_digest()
+        path.unlink()
+        self.assertEqual(self.run_digest()["removed"], 0)
+        self.assertIn("公開分", self.shared_text())
+        # 置き場所そのものが読めない回も、欠落と同様に共有から外さない
+        self.shared.rename(self.vault / "集約-away")
+        self.assertEqual(self.run_digest()["removed"], 0)
+        self.assertIn("公開分", self.shared_text())
+
     def test_same_id_in_both_places_stays_private(self):
         self.configure(min_units=1)
         self.post("same", "デプロイの公開分")
