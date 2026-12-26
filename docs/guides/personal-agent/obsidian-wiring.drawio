@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-26T09:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-26T15:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-wiring" name="Obsidian 周りの配線">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2220" pageHeight="1350" math="0" shadow="0">
       <root>
@@ -43,10 +43,10 @@
         <mxCell id="aggregates" value="&lt;b&gt;集約マークダウン&lt;/b&gt;&lt;br&gt;public・private" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="local">
           <mxGeometry x="289" y="825" width="220" height="75" as="geometry" />
         </mxCell>
-        <mxCell id="wiki-public" value="&lt;b&gt;public&lt;/b&gt;&lt;br&gt;まとめ digest/" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
+        <mxCell id="wiki-public" value="&lt;b&gt;public&lt;/b&gt;&lt;br&gt;digest/・curate/" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
           <mxGeometry x="29" y="45" width="220" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="wiki-private" value="&lt;b&gt;private&lt;/b&gt;&lt;br&gt;まとめ private/digest/" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
+        <mxCell id="wiki-private" value="&lt;b&gt;private&lt;/b&gt;&lt;br&gt;private/digest・curate" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
           <mxGeometry x="294" y="45" width="230" height="54" as="geometry" />
         </mxCell>
         <mxCell id="dagu-cycle" value="&lt;b&gt;Dagu: agent-cycle&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">
@@ -79,13 +79,16 @@
         <mxCell id="digest" value="&lt;b&gt;ナレッジまとめ&lt;/b&gt;&lt;br&gt;話題ごと・既定で有効&lt;br&gt;止める: enabled: false" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="240" y="542" width="200" height="96" as="geometry" />
         </mxCell>
+        <mxCell id="curate" value="&lt;b&gt;ナレッジ整理&lt;/b&gt;&lt;br&gt;日次・既定で停止&lt;br&gt;提案のみ（shadow）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
+          <mxGeometry x="340" y="715" width="200" height="96" as="geometry" />
+        </mxCell>
         <mxCell id="job" value="&lt;b&gt;job&lt;/b&gt;&lt;br&gt;実行・結果" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="810" y="440" width="260" height="94" as="geometry" />
         </mxCell>
         <mxCell id="policy" value="&lt;b&gt;policy&lt;/b&gt;&lt;br&gt;判断・実行の制約" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="895" y="645" width="190" height="70" as="geometry" />
         </mxCell>
-        <mxCell id="ledger" value="&lt;b&gt;.goalie/&lt;/b&gt;&lt;br&gt;依頼・規則・監査・学習・まとめ台帳" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="hub">
+        <mxCell id="ledger" value="&lt;b&gt;.goalie/&lt;/b&gt;&lt;br&gt;依頼・規則・監査・学習・まとめ・整理台帳" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="30" y="43" width="300" height="72" as="geometry" />
         </mxCell>
         <mxCell id="teams" value="&lt;b&gt;Teams&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="ms365">
@@ -202,6 +205,22 @@
               <mxPoint x="950" y="1240" />
               <mxPoint x="590" y="1240" />
             </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="batch-curate" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.833333;entryX=0;entryY=0.15625;jumpStyle=arc;" edge="1" parent="1" source="batch" target="curate">
+          <mxGeometry relative="1" x="0" as="geometry">
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="curate-wiki" value="提案" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.2;exitY=1;entryX=0.9;entryY=1;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="curate" target="wiki">
+          <mxGeometry relative="1" x="-0.704" as="geometry">
+            <Array as="points">
+              <mxPoint x="1000" y="1266" />
+              <mxPoint x="560" y="1266" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="curate-ledger" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a8621c;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.85;exitY=1;entryX=0.266667;entryY=0;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="curate" target="ledger">
+          <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>
         <mxCell id="run-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0;exitY=0.3625;entryX=0.485714;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="vault-cmd">

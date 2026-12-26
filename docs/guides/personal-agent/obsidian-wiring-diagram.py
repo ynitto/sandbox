@@ -8,6 +8,8 @@ goalie の箱はサブコマンド単位で、役割はドメインで書く:
 intake=投稿の読取・印付け、proposal=判断・提案（トリアージ・中間判定・学習を含む）、request=承認された意図、
 job=実行・結果、work=継続案件、policy=判断・実行の制約、
 ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定で有効）。
+ナレッジ整理=日次の段で Wiki の整理と記憶の昇華の候補を読み、提案ノートだけを curate/（非共有は private/curate/）へ
+（既定で停止。shadow の間は Wiki のページと記憶には書き込まないので、Wiki への矢印は「提案」だけ）。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
 """
@@ -32,7 +34,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1350
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-26T09:00:00+09:00'
+MODIFIED = '2026-12-26T15:00:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
@@ -54,7 +56,7 @@ BOX_SIZES = {
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
  'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
- 'feed': (210, 75), 'digest': (200, 96),
+ 'feed': (210, 75), 'digest': (200, 96), 'curate': (200, 96),
 }
 
 # id: (parent, 名前, 補足, x, y, kind)
@@ -64,8 +66,8 @@ BOXES = {
  'today': ('vault', 'agent/today.md', '候補・承認・結果', 85, 445, 'storage'),
  'notes': ('vault', '運用ノート', '', 85, 566, 'storage'),
  'aggregates': ('local', '集約マークダウン', 'public・private', 314, 900, 'storage'),
- 'wiki-public': ('wiki', 'public', 'まとめ digest/', 85, 1130, 'storage'),
- 'wiki-private': ('wiki', 'private', 'まとめ private/digest/', 350, 1130, 'storage'),
+ 'wiki-public': ('wiki', 'public', 'digest/・curate/', 85, 1130, 'storage'),
+ 'wiki-private': ('wiki', 'private', 'private/digest・curate', 350, 1130, 'storage'),
  'dagu-cycle': ('local', 'Dagu: agent-cycle', '', 1055, 122, 'program'),
  'dagu-batch': ('local', 'Dagu: agent-batch', '', 650, 1105, 'program'),
  'run': ('goalie', 'run', '起動・順序', 1075, 284, 'program'),
@@ -76,9 +78,11 @@ BOXES = {
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
  'intake': ('goalie', 'intake', '投稿の読取・印付け', 670, 680, 'program'),
  'digest': ('goalie', 'ナレッジまとめ', '話題ごと・既定で有効\n止める: enabled: false', 860, 772, 'program'),
+ # Wiki の整理と記憶の昇華の提案（日次の独立段）。既定で停止。
+ 'curate': ('goalie', 'ナレッジ整理', '日次・既定で停止\n提案のみ（shadow）', 960, 945, 'program'),
  'job': ('goalie', 'job', '実行・結果', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '判断・実行の制約', 1515, 875, 'program'),
- 'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習・まとめ台帳', 1050, 1133, 'storage'),
+ 'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習・まとめ・整理台帳', 1050, 1133, 'storage'),
  'teams': ('ms365', 'Teams', '', 1855, 140, 'program'),
  'automate': ('ms365', 'Power Automate', '', 1855, 245, 'program'),
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
@@ -109,6 +113,10 @@ EDGES = [
  ('batch-digest','batch','digest','call','',[(880,890),(880,868)],None,False),
  ('intake-digest','intake','digest','file','投稿',[(880,735),(960,735),(960,772)],(920,735),False),
  ('digest-wiki','digest','wiki','file','まとめ',[(950,868),(950,1240),(590,1240),(590,1195)],(770,1240),False),
+ # 整理は日次の独立段。Wiki のページと記憶は読むだけで、書くのは提案ノート（curate/）と台帳だけ。
+ ('batch-curate','batch','curate','call','',[(900,960),(960,960)],None,False),
+ ('curate-wiki','curate','wiki','file','提案',[(1000,1041),(1000,1266),(560,1266),(560,1195)],(1000,1150),True),
+ ('curate-ledger','curate','ledger','file','',[(1130,1041),(1130,1133)],None,True),
  ('run-vault','run','vault-cmd','call','',[(1075,313),(772,313),(772,445)],None,False),
  ('run-proposal','run','proposal','call','',[(1190,364),(1190,445)],None,False),
  ('run-work','run','work','call','',[(1305,308),(1460,308)],None,False),
@@ -148,7 +156,9 @@ EDGES = [
 # 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
 # vault・proposal・request が三角に結ばれ、request が job と台帳の両方に繋がるため、平面では避けられない。
 # まとめから Wiki への線は、batch から proposal への線を跨ぐ（Wiki が左下、まとめが batch の右上にあるため）。
-CROSSINGS = [('proposal-ledger', 'request-job'), ('batch-proposal', 'vault-request'), ('digest-wiki', 'batch-proposal')]
+# batch から整理への線は、まとめから Wiki への縦の線を跨ぐ（整理がまとめの真下・右にあるため）。
+CROSSINGS = [('proposal-ledger', 'request-job'), ('batch-proposal', 'vault-request'), ('digest-wiki', 'batch-proposal'),
+             ('digest-wiki', 'batch-curate')]
 
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)

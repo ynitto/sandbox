@@ -1,0 +1,465 @@
+"""ナレッジの整理（knowledge_curate）を確かめる。Wiki のページと記憶はテストが手書きの役で置く。"""
+import datetime as dt
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+import unittest.mock
+from contextlib import redirect_stdout
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import knowledge_curate as kc
+import stages
+
+NOW = dt.datetime(2026, 12, 26, 3, 30, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+LONG = "この段落は十分な長さの本文です。" * 10
+
+
+class CurateTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.ws, self.vault = root / "hub", root / "vault"
+        (self.ws / ".goalie/config").mkdir(parents=True)
+        self.vault.mkdir()
+        (self.ws / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(self.vault)}), encoding="utf-8")
+        self.wiki = self.vault / "llm-wiki"
+        (self.wiki / "atom").mkdir(parents=True)
+        (self.wiki / "topic").mkdir()
+        self.configure(enabled=True)
+        self.index(["ok-page"])
+
+    # ------------------------------------------------------------ 道具
+
+    def configure(self, **block):
+        path = self.ws / kc.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        data.setdefault("knowledge_curate", {}).update(block)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def index(self, names):
+        lines = ["# Wiki インデックス", "", "## atoms", *[f"- [[{n}]]" for n in names], "", "## topics", ""]
+        (self.wiki / "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def page(self, name, body=None, *, folder="atom", mtime=None, **meta):
+        body = LONG + f"（{name}）" if body is None else body    # 既定はページごとに違う本文（重複にしない）
+        meta.setdefault("title", name)
+        meta.setdefault("kind", folder)
+        lines = ["---"] + [f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in meta.items()] + ["---", body]
+        path = self.wiki / folder / f"{name}.md"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def memory(self, ident, title, body=None, **ltm):
+        fields = {"memory_type": "semantic", "importance": "high", "access_count": 5, "user_rating": 1}
+        fields.update(ltm)
+        lines = ["---", "kind: memory", f"id: {ident}", f"title: {json.dumps(title, ensure_ascii=False)}",
+                 "status: active", "category: general", "summary: 要点の要約です。", "created: 2026-10-01",
+                 "updated: 2026-11-01", "tags: [infra]", "ltm:"] + [f"  {k}: {v}" for k, v in fields.items()]
+        lines += ["---", f"# {title}", "", "## コンテキスト", "経緯です。", "", "## 学び・結論",
+                  body or ("切り出せる一般的な知識の本文です。" * 6)]
+        path = self.wiki / "memory" / f"{title}.md"     # ストア経由の記憶は題のファイル名
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def run_curate(self, **options):
+        return kc.run(self.ws, now=NOW, **options)
+
+    def ledger(self):
+        return kc.load_ledger(self.ws)
+
+    def notes(self, place="public"):
+        folder = self.wiki / ("private/curate" if place == "private" else "curate")
+        return {p.name: p.read_text(encoding="utf-8") for p in sorted(folder.glob("*.md"))} if folder.is_dir() else {}
+
+    def kinds(self, place="public"):
+        return sorted(name.split("-", 1)[0] for name in self.notes(place))
+
+    def wiki_snapshot(self):
+        return {p: p.read_bytes() for p in self.wiki.rglob("*")
+                if p.is_file() and "curate" not in p.relative_to(self.wiki).parts and p.name != ".gitignore"}
+
+    # ------------------------------------------------------------ 段と設定
+
+    def test_disabled_by_default_and_stage_only_when_enabled(self):
+        (self.ws / kc.CONFIG).write_text("{}", encoding="utf-8")
+        self.assertEqual(kc.run(self.ws, now=NOW), {"state": "disabled"})
+        self.assertFalse((self.wiki / "curate").exists())
+        self.assertEqual(stages.slow_stages(self.ws, {}), [])
+        self.assertEqual(stages.slow_stages(self.ws, {"knowledge_curate": {"enabled": "true"}}), [])
+        (key, name, commands, rule), = stages.slow_stages(self.ws, {"knowledge_curate": {"enabled": True}})
+        self.assertEqual((key, name, rule), ("knowledge_curate", "knowledge_curate", {"at": "03:30", "grace_hours": 6}))
+        self.assertEqual(commands, [["knowledge_curate", "--dir", str(self.ws), "run"]])
+        self.assertIn("knowledge_curate", stages.ALLOWED)
+        # 番は schedule.knowledge_curate で変えられる。振り分けの段には混ぜない。
+        config = {"knowledge_curate": {"enabled": True}, "feed_triage": {},
+                  "schedule": {"knowledge_curate": {"at": "05:00", "grace_hours": 2}}}
+        specs = {key: (commands, rule) for key, _, commands, rule in stages.slow_stages(self.ws, config)}
+        self.assertEqual(specs["knowledge_curate"][1], {"at": "05:00", "grace_hours": 2})
+        self.assertNotIn("knowledge_curate", [argv[0] for argv in specs["feed_triage"][0]])
+
+    def test_daily_rule_fits_decide(self):
+        rule = {"at": "03:30", "grace_hours": 6}
+        due, slot, _, _ = stages.decide(rule, {}, NOW, stages.DEFAULT_LIMITS)
+        self.assertEqual((due, slot), (True, "2026-12-26"))
+        self.assertFalse(stages.decide(rule, {"last_success_slot": "2026-12-26"}, NOW, stages.DEFAULT_LIMITS)[0])
+        self.assertFalse(stages.decide(rule, {}, NOW.replace(hour=2), stages.DEFAULT_LIMITS)[0])
+
+    def test_settings_ignore_bad_types_and_have_no_adoption_switch(self):
+        self.configure(max_pages=True, max_memories=0, stale_days="9", auto_adopt=True, allow_private_model="yes")
+        conf = kc.settings(self.ws)
+        self.assertEqual((conf["max_pages"], conf["max_memories"], conf["stale_days"]), (20, 10, 180))
+        self.assertFalse(conf["allow_private_model"])
+        self.assertNotIn("auto_adopt", conf)
+        # 非共有をモデルへ渡す許可は、集約の allow_private_copilot とは別（明示したときだけ）
+        data = json.loads((self.ws / kc.CONFIG).read_text(encoding="utf-8"))
+        data["intake"] = {"allow_private_copilot": True}
+        (self.ws / kc.CONFIG).write_text(json.dumps(data), encoding="utf-8")
+        self.assertFalse(kc.model_allowed(kc.settings(self.ws), "private"))
+        self.assertTrue(kc.model_allowed(kc.settings(self.ws), "public"))
+        self.configure(allow_private_model=True)
+        self.assertTrue(kc.model_allowed(kc.settings(self.ws), "private"))
+
+    # ------------------------------------------------------------ Wiki の整理
+
+    def test_wiki_findings_are_deterministic_and_wiki_is_untouched(self):
+        self.page("ok-page", LONG + " [[ok-page]]", last_verified="2026-12-01")
+        self.page("orphan", LONG)
+        self.page("linker", LONG + " [[nowhere]]")
+        self.page("wrong-kind", LONG, kind="topic")
+        self.page("cited", LONG, sources=["sources/missing.md", "https://example.invalid/a"])
+        self.page("old", LONG, last_verified="2025-01-01")
+        self.page("tagged", LONG, tags=["unknown-tag"])
+        self.page("tiny", "短い")
+        self.page("twin-a", LONG + "同じ本文。")
+        self.page("twin-b", LONG + "同じ本文。", aliases=["twin-a"])
+        (self.wiki / "SCHEMA.md").write_text("# スキーマ\n\n## タグ分類\n\n- `infra`\n\n## 運用\n", encoding="utf-8")
+        self.index(["ok-page", "linker", "wrong-kind", "cited", "old", "tagged", "tiny", "twin-a", "twin-b"])
+        before = self.wiki_snapshot()
+        result = self.run_curate()
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(result["pages"], 10)
+        kinds = self.kinds()
+        for kind in ("orphan", "broken_link", "kind_mismatch", "missing_source", "stale", "unregistered_tag",
+                     "short", "duplicate_title", "duplicate_body"):
+            self.assertIn(kind, kinds, kind)
+        # 正常なページ・URL の出典・最近の last_verified は所見にしない
+        text = "".join(self.notes().values())
+        self.assertNotIn("example.invalid", text)
+        self.assertFalse(any("ok-page" in name for name in self.notes()))
+        # shadow: Wiki のページ・index・SCHEMA は書き換えない
+        self.assertEqual(self.wiki_snapshot(), before)
+        orphan = next(v for k, v in self.notes().items() if k.startswith("orphan"))
+        for part in ("generated_by: goalie", "mode: shadow", "curate_reject: false", "[[llm-wiki/atom/orphan|orphan]]",
+                     "+- [[orphan]]", '"goalie/curate"', "aliases: ", "keywords: ", 'id: "wiki:atom/orphan.md"'):
+            self.assertIn(part, orphan)
+
+    def test_sources_and_digest_are_not_inputs(self):
+        (self.wiki / "sources").mkdir()
+        (self.wiki / "sources/raw.md").write_text("---\ntitle: raw\n---\n短い", encoding="utf-8")
+        (self.wiki / "digest").mkdir()
+        (self.wiki / "digest/まとめ.md").write_text("---\ngenerated_by: goalie\nkind: topic\n---\n短い", encoding="utf-8")
+        self.page("digest-like", "短い", folder="atom", generated_by="goalie")
+        self.page("ok-page")
+        result = self.run_curate()
+        self.assertEqual(result["pages"], 1)
+        self.assertEqual(set(self.ledger()["targets"]), {"wiki:atom/ok-page.md"})
+        self.assertEqual(self.notes(), {})
+
+    def test_budget_splits_fresh_and_backlog_and_continues(self):
+        base = NOW.timestamp() - 10 * 86400
+        for n in range(6):
+            self.page(f"p{n}", mtime=base + n * 3600)
+        self.index([f"p{n}" for n in range(6)])
+        result = self.run_curate(max_pages=4)
+        self.assertEqual((result["pages"], result["remaining"]["pages"]), (4, 2))
+        # 新しい順に 2 件（p5・p4）、最も古い未処理の順に 2 件（p0・p1）
+        self.assertEqual(set(self.ledger()["targets"]), {f"wiki:atom/p{n}.md" for n in (5, 4, 0, 1)})
+        result = self.run_curate(max_pages=4)
+        self.assertEqual((result["pages"], result["remaining"]["pages"]), (2, 0))
+        self.assertEqual(self.run_curate()["pages"], 0)      # 版が同じなら見直さない
+        self.page("p2", LONG + "追記")                         # 版が変わったら見直す
+        self.assertEqual(self.run_curate()["pages"], 1)
+
+    def test_rejected_proposal_is_not_reproposed_until_version_changes(self):
+        self.page("ok-page")
+        self.page("orphan")
+        self.run_curate()
+        (name, text), = self.notes().items()
+        path = self.wiki / "curate" / name
+        path.write_text(text.replace("curate_reject: false", "curate_reject: true"), encoding="utf-8")
+        result = self.run_curate()
+        self.assertEqual(result["rejected"], 1)
+        rows = self.ledger()["proposals"]
+        self.assertEqual([row["state"] for row in rows.values()], ["rejected"])
+        # 見直しの日数を過ぎても、版が同じなら同じ案は出さない
+        later = NOW + dt.timedelta(days=40)
+        kc.run(self.ws, now=later)
+        self.assertEqual([row["state"] for row in self.ledger()["proposals"].values()], ["rejected"])
+        self.assertEqual(len(self.notes()), 1)
+        # 版が変わると新しいキーで出し直す
+        self.page("orphan", LONG + "追記しました")
+        kc.run(self.ws, now=later)
+        states = sorted(row["state"] for row in self.ledger()["proposals"].values())
+        self.assertEqual(states, ["open", "rejected"])
+
+    def test_resolved_proposal_note_is_removed_only_if_untouched(self):
+        self.page("ok-page")
+        self.page("orphan")
+        self.page("short-one", "短い")
+        self.index(["ok-page", "short-one"])
+        self.run_curate()
+        self.assertEqual(self.kinds(), ["orphan", "short"])
+        short_note = next(self.wiki / "curate" / n for n in self.notes() if n.startswith("short"))
+        short_note.write_text(short_note.read_text(encoding="utf-8") + "\n人のメモ\n", encoding="utf-8")
+        self.index(["ok-page", "short-one", "orphan"])
+        self.page("short-one", LONG)
+        self.page("orphan", LONG + "追記")
+        result = self.run_curate()
+        self.assertEqual(result["resolved"], 2)
+        self.assertEqual(self.kinds(), ["short"])          # 人が手を入れたノートは残す
+        self.assertEqual(sorted(r["state"] for r in self.ledger()["proposals"].values()), ["resolved", "resolved"])
+
+    def test_missing_target_is_only_marked(self):
+        self.page("ok-page")
+        gone = self.page("orphan")
+        self.run_curate()
+        gone.unlink()
+        result = self.run_curate()
+        self.assertEqual(result["missing"], 1)
+        ledger = self.ledger()
+        self.assertTrue(ledger["targets"]["wiki:atom/orphan.md"]["missing"])
+        self.assertEqual([r["state"] for r in ledger["proposals"].values()], ["open"])   # 提案も消さない
+
+    def test_unreadable_page_is_a_warning_not_a_deletion(self):
+        self.page("ok-page")
+        broken = self.page("orphan")
+        self.run_curate()
+        broken.write_bytes(b"---\ntitle: x\n---\n\xff\xfe broken")
+        result = self.run_curate()
+        self.assertEqual(result["warnings"], {"unreadable": 1})
+        self.assertTrue(kc.failed(result))
+        self.assertFalse(self.ledger()["targets"]["wiki:atom/orphan.md"]["missing"])
+        lines = kc.warning_lines(self.ws)
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r"^- `kc-[0-9a-f]{20}` 読み取り不能（1 件）$")
+        self.assertNotIn("orphan", "".join(lines))
+        # 直ると警告は解消扱いになり、Today から消える
+        self.page("orphan")
+        result = self.run_curate()
+        self.assertFalse(kc.failed(result))
+        self.assertEqual(kc.warning_lines(self.ws), [])
+
+    def test_broken_ledger_is_kept_and_reported(self):
+        path = kc.layout.at(self.ws, kc.LEDGER)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{broken", encoding="utf-8")
+        self.page("orphan")
+        result = self.run_curate()
+        self.assertEqual(result["state"], "error")
+        self.assertTrue(kc.failed(result))
+        self.assertEqual(path.read_text(encoding="utf-8"), "{broken")       # 作り直さない（却下の記録を失わない）
+        self.assertEqual(self.notes(), {})
+        self.assertEqual(kc.warning_lines(self.ws), [f"- `{kc.LEDGER_WARNING}` 台帳破損（1 件）"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(kc.main(["--dir", str(self.ws), "run"]), kc.EXIT_ERROR)
+
+    # ------------------------------------------------------------ 非共有
+
+    def test_private_pages_go_only_to_private_notes(self):
+        self.page("ok-page")
+        self.page("secret-plan", LONG, visibility="private")
+        self.page("odd-label", LONG, visibility="team-only")      # 不明な区分は非共有
+        self.page("public-twin", LONG + "ふたご", aliases=["secret-plan"])
+        result = self.run_curate()
+        shared = "".join(self.notes().values())
+        for word in ("secret-plan", "odd-label", "team-only"):
+            self.assertNotIn(word, shared)
+        private = "".join(self.notes("private").values())
+        self.assertIn("secret-plan", private)
+        self.assertIn("visibility: private", private)
+        self.assertIn("model_input: blocked", private)
+        # 共有と非共有にまたがる重複は、最も厳しい区分（非共有）の提案になる
+        self.assertIn("duplicate_title", self.kinds("private"))
+        self.assertNotIn("duplicate_title", self.kinds())
+        self.assertGreater(result["proposals"]["private"], 0)
+        self.assertIn("/private/", (self.wiki / ".gitignore").read_text(encoding="utf-8"))
+        self.assertTrue((self.wiki / "private/.gitignore").is_file())
+        # ログ（describe）には名前を出さない
+        self.assertNotIn("secret", kc.describe(result))
+
+    def test_leak_is_not_written_and_hold_is_recorded(self):
+        # 共有ページの壊れたリンクの文字が、非共有の記憶の ID と同じ（共有側に非共有の ID が出る）
+        self.page("ok-page")
+        self.page("linker", LONG + " [[mem-20261201-001]]")
+        self.index(["ok-page", "linker"])
+        self.memory("mem-20261201-001", "非共有の題")
+        result = self.run_curate()
+        self.assertEqual(result["hold"], "leak")
+        self.assertIn("leak", result["warnings"])
+        self.assertTrue(kc.failed(result))
+        self.assertNotIn("mem-20261201-001", "".join(self.notes().values()))
+        ledger = self.ledger()
+        self.assertEqual((ledger["mode"], ledger["hold"]["reason"]), ("shadow", "leak"))
+        self.assertNotIn("wiki:atom/linker.md", ledger["targets"])     # 書けなかった対象は進めない
+        self.assertRegex(kc.warning_lines(self.ws)[0], r"非共有の漏れを検出")
+
+    def test_private_notes_are_skipped_when_git_exclusion_cannot_be_verified(self):
+        self.page("ok-page")
+        self.page("secret-plan", LONG, visibility="private")
+        with unittest.mock.patch.object(kc, "prepare_private", return_value=False):
+            result = self.run_curate()
+        self.assertIn("private", result["warnings"])
+        self.assertEqual(self.notes("private"), {})
+        self.assertNotIn("wiki:atom/secret-plan.md", self.ledger()["targets"])
+
+    # ------------------------------------------------------------ 記憶の昇華
+
+    def test_sublimation_is_proposed_without_touching_memory(self):
+        self.page("ok-page")
+        keep = self.memory("mem-20261001-001", "Kubernetes の名前空間")
+        raw = keep.read_bytes()
+        self.memory("mem-20261001-002", "低い記憶", importance="low", memory_type="episodic", access_count=0,
+                    user_rating=0)
+        self.memory("mem-20261001-003", "ok-page")                   # Wiki に同じ主題がある
+        result = self.run_curate()
+        self.assertEqual(result["memories"], 2)
+        self.assertEqual(keep.read_bytes(), raw)                     # 元の記憶は残す（書き換えない）
+        notes = self.notes("private")
+        self.assertEqual(sorted(n.split("-", 1)[0] for n in notes), ["sublimate_merge", "sublimate_new"])
+        new = next(v for k, v in notes.items() if k.startswith("sublimate_new"))
+        self.assertIn('"ltm:mem-20261001-001@', new)                  # 出典は記憶 ID と版
+        self.assertIn("切り出せる一般的な知識", new)
+        self.assertIn("移動・削除・アーカイブはしません", new)
+        merge = next(v for k, v in notes.items() if k.startswith("sublimate_merge"))
+        self.assertIn("[[llm-wiki/atom/ok-page|ok-page]]", merge)
+        self.assertNotIn("Kubernetes", "".join(self.notes().values()))   # 記憶は非共有
+        self.assertNotIn("mem-2026", kc.describe(result))
+        # 同じ版は出し直さない。既に出典になっている記憶は候補にしない。
+        self.assertEqual(self.run_curate()["memories"], 0)
+        self.page("k8s", LONG, sources=["ltm:mem-20261001-001@abc"])
+        self.assertNotIn("ltm:mem-20261001-001", kc.memory_candidates(
+            kc.scan_memories(self.wiki, []), kc.scan_pages(self.wiki, []), NOW.date()))
+
+    def test_memory_budget_and_learning_is_only_an_order_aid(self):
+        for n in range(4):
+            self.memory(f"mem-2026100{n}-001", f"記憶{n}", access_count=n)
+        result = self.run_curate(max_memories=2)
+        self.assertEqual((result["memories"], result["remaining"]["memories"]), (2, 2))
+        self.assertEqual(kc.learned_bonus({"proposals": {}}), {})
+        order = kc.allocate(["a", "b", "c"], {"a": 3, "b": 2, "c": 1}, {"a": 3, "b": 2, "c": 1}, {"a": -1.0}, 1, False)
+        self.assertEqual(order, ["b"])
+
+    def test_invalid_memory_is_warned_and_not_marked_missing(self):
+        self.memory("mem-20261001-001", "記憶")
+        self.run_curate()
+        path = self.wiki / "memory/記憶.md"
+        path.write_text(path.read_text(encoding="utf-8").replace("id: mem-20261001-001", "id: 壊れた"), encoding="utf-8")
+        result = self.run_curate()
+        self.assertEqual(result["warnings"], {"invalid": 1})
+        self.assertFalse(self.ledger()["targets"]["ltm:mem-20261001-001"]["missing"])
+
+    def test_one_phase_failure_does_not_stop_the_other(self):
+        self.page("ok-page")
+        self.page("orphan")
+        self.memory("mem-20261001-001", "記憶")
+        with unittest.mock.patch.object(kc, "curate_wiki", side_effect=OSError("boom")):
+            result = self.run_curate()
+        self.assertEqual(result["failed"], ["wiki"])
+        self.assertEqual(result["memories"], 1)
+        self.assertTrue(kc.failed(result))
+
+    def test_disabled_does_not_project_old_warnings(self):
+        self.page("broken").write_bytes(b"\xff")
+        self.run_curate()
+        self.assertTrue(kc.warning_lines(self.ws))
+        self.configure(enabled="true")
+        self.assertEqual(kc.warning_lines(self.ws), [])
+        self.assertEqual(self.run_curate()["state"], "disabled")
+
+    def test_uncertain_visibility_and_incomplete_scan(self):
+        self.page("secret-name", visibility="")
+        self.page("another-secret", visibility="private")
+        self.page("orphan")
+        bad = self.memory("mem-001", "記憶")
+        bad.write_bytes(b"\xff")
+        result = self.run_curate()
+        self.assertEqual(result["warnings"], {"unreadable": 1})
+        self.assertFalse(self.notes())
+        self.assertIn("secret-name", "".join(self.notes("private").values()))
+        bad.unlink()
+        self.run_curate()
+        self.assertEqual(self.kinds(), ["orphan"])
+
+    def test_rejected_note_is_audited_and_hold_persists(self):
+        self.page("orphan")
+        self.run_curate()
+        path = next((self.wiki / "curate").glob("*.md"))
+        path.write_text(path.read_text().replace("curate_reject: false", "curate_reject: true") + "mem-001")
+        self.memory("mem-001", "非共有の記憶")
+        self.assertEqual(self.run_curate()["hold"], "leak")
+        path.unlink()
+        self.configure(auto_adopt=True, mode="adopt")
+        self.run_curate()
+        self.assertEqual(self.ledger()["hold"]["mode"], "shadow")
+
+    def test_corrupt_note_path_cannot_redirect_cleanup(self):
+        self.page("orphan")
+        self.run_curate()
+        ledger = self.ledger()
+        next(iter(ledger["proposals"].values()))["note"] = "curate/foreign.md"
+        kc.save_ledger(self.ws, ledger)
+        self.assertEqual(self.run_curate()["warnings"], {"ledger": 1})
+
+    def test_cleanup_does_not_follow_redirected_folder(self):
+        self.page("orphan")
+        self.run_curate()
+        folder = self.wiki / "curate"
+        other = self.vault / "other"
+        folder.rename(other)
+        try:
+            folder.symlink_to(other, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlink unavailable")
+        self.index(["orphan"])
+        result = kc.run(self.ws, now=NOW + dt.timedelta(days=40))
+        self.assertIn("note", result["warnings"])
+        self.assertTrue(list(other.glob("*.md")))
+
+    def test_new_partner_and_completed_memory(self):
+        self.memory("mem-001", "記憶の題")
+        self.run_curate()
+        self.assertEqual(self.kinds("private"), ["sublimate_new"])
+        self.page("ok-page", title="記憶の題")
+        self.run_curate()
+        self.assertEqual(self.kinds("private"), ["sublimate_merge"])
+        self.page("ok-page", title="記憶の題", sources=["ltm:mem-001"])
+        self.run_curate()
+        self.assertEqual(self.notes("private"), {})
+
+    def test_bad_index_does_not_resolve_orphan(self):
+        self.page("orphan")
+        self.run_curate()
+        (self.wiki / "index.md").write_bytes(b"\xff")
+        result = kc.run(self.ws, now=NOW + dt.timedelta(days=40))
+        self.assertTrue(kc.failed(result))
+        self.assertEqual(self.kinds(), ["orphan"])
+
+    def test_frontmatter_reader(self):
+        meta, body = kc.parse_front("---\ntitle: \"題\"\ntags: [a, 'b']\naliases:\n  - x\nltm:\n  importance: high  # 注\n---\n本文")
+        self.assertEqual(meta, {"title": "題", "tags": ["a", "b"], "aliases": ["x"], "ltm": {"importance": "high"}})
+        self.assertEqual(body, "本文")
+        self.assertIsNone(kc.parse_front("---\ntitle: x\n本文"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -81,6 +81,13 @@ def render(service, requests=None):
     warnings = intake.warning_lines(service.hub)
     if warnings:
         text += ["## 集約の警告", "", *warnings, ""]
+    try:
+        import knowledge_curate
+        curate = knowledge_curate.warning_lines(service.hub)
+    except (OSError, ValueError, layout.Migrating):
+        curate = []
+    if curate:
+        text += ["## ナレッジ整理の警告", "", *curate, ""]
     if service.cfg.get("copilot_dispatch") is not True:
         text += ["Copilot への自動受け渡し: 停止中", ""]
     failures = [(job, reason) for job, reason in state.stops().items() if reason != "operator_cancelled"]

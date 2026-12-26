@@ -36,6 +36,7 @@ GOALIE_MODULES = (
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "feed_events.py",
     "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
+    "knowledge_curate.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
     "machine_steps.py", "check_gate.py",
 )
@@ -1777,6 +1778,22 @@ class Wizard:
         self.note(f"全体を止めるときは、確認画面の {item('today')} で 0 を選ぶか、{path} の today_pilot.enabled を false にします。"
                   "Copilot だけ止めるには copilot_dispatch を false にします。未取得の依頼は保留され、着手済みの処理は止まりません。")
 
+    def note_curate(self) -> None:
+        """ナレッジの整理（knowledge_curate）は既定で止めたまま、使い方だけ案内する（ウィザードでは有効にしない）。"""
+        if self.knowledge_wiki is None:
+            return
+        try:
+            saved = read_object(self.hub / GOALIE_CONFIG, {}).get("knowledge_curate")
+        except (OSError, ValueError, RecursionError, AttributeError):
+            saved = None
+        if isinstance(saved, dict) and saved.get("enabled") is True:
+            self.note("ナレッジの整理（Wiki の整理と記憶の昇華の提案）を使っています。毎日 03:30 ごろ、"
+                      f"{self.knowledge_wiki.as_posix()}/curate/（非共有は private/curate/）に提案ノートを書きます。")
+            return
+        self.note("ナレッジの整理（Wiki の整理と記憶の昇華の提案）は止めてあります。使うときは "
+                  f"{(self.hub / GOALIE_CONFIG).as_posix()} に \"knowledge_curate\": {{\"enabled\": true}} を書きます"
+                  "（提案ノートを書くだけで、Wiki と記憶には書き込みません）。")
+
     def apply_places(self) -> None:
         """明示的に選んだ集約マークダウンの置き場所だけ、手編集した設定にも反映する。"""
         selected = {INTAKE_PLACES[key]: [str(path) for path in self.intake_places[key]] for key in INTAKE_PLACES
@@ -1925,6 +1942,7 @@ class Wizard:
             self.note(f"印付け（5 分ごと）: 呼び名 {', '.join(self.intake_me)} への担当・期限・返信待ちを"
                       "Copilot が判定し、goalie の台帳に記録します（集約マークダウンには書きません）。")
         self.note_today()
+        self.note_curate()
         try:
             previous = json.loads((self.hub / GOALIE_CONFIG).read_text(encoding="utf-8-sig")).get("feed_triage")
         except (OSError, ValueError, AttributeError):

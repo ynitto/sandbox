@@ -91,6 +91,8 @@ flowchart LR
 - 完了した仕事から得た再利用できる学びは、これまでどおりフォルダセッションが `ltm-use` / `wiki-use` で `<wiki_dir>` に記録する。提案ノートそのものを知識へ移したり複製したりはしない。必要なら提案ノートの `## メモ` から知識ノートへ `[[リンク]]` を張る。
 
 ナレッジのまとめは `agent/` とは別に、`<wiki_dir>/digest/`（非共有は `<wiki_dir>/private/digest/`）に置く。goalie が集約マークダウンから話題を見つけ、フィードの振り分けと同じ回（既定 15 分ごと）に少しずつ書く。wiki-use の `atom/`・`topic/` とも分ける。既定で有効で、止めるときはハブの `.goalie/config/goalie.json` に `"knowledge_digest": {"enabled": false}` を書く（フィードを使わない構成では動かない）。[パーソナルエージェントの「ナレッジのまとめ」](README.md#ナレッジのまとめ)
+
+ナレッジの整理の提案ノートは `<wiki_dir>/curate/`（非共有は `<wiki_dir>/private/curate/`）に置く。Wiki のページと記憶には書き込まず、提案だけを置く。タグ `goalie/curate` で一覧でき、要らない提案は `curate_reject: true` で却下する。既定で止めてあり、ハブの `.goalie/config/goalie.json` に `"knowledge_curate": {"enabled": true}` を書くと毎日動く。[パーソナルエージェントの「ナレッジの整理」](README.md#ナレッジの整理)
 - Discovery の `vault` コレクタは `agent/` を読まない（自分の出力を候補として拾い直さないため）。実装時に除外する。
 - Vault は goalie と同じ PC のローカルフォルダに置く。OneDrive などの同期対象フォルダに Vault を置くと、goalie と Obsidian の書き込みが別々の複製を作ることがあるため推奨しない。
 - 同期の競合解決はテキストのマージであり、承認の整合性を保証しない。機密情報の共有や外部操作は、同期ノートの編集だけでは承認せず、本人と対象の版を検証できる経路で別途承認を得る。
