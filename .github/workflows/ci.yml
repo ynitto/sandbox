@@ -150,7 +150,7 @@ jobs:
           # 区間分けと集計も同じ理由でここに入る（ollama を呼ぶ部分は CI では走らない）。
           - package: eval
             suites: tools/agent-tools/eval
-          # スキル同梱の unittest（wiki-use・ltm-use・obsidian-use・moltbook-use・doc-drift-detector）。
+          # スキル同梱の unittest（wiki-use・ltm-use・obsidian-use・moltbook-use・doc-drift-detector・persona-use）。
           # Vault や記憶の置き場は一時フォルダに作る（外部サービスは呼ばない）。
           - package: skills-unittest
             suites: >-
@@ -159,6 +159,7 @@ jobs:
               .github/skills/obsidian-use/tests
               .github/skills/moltbook-use/tests
               .github/skills/doc-drift-detector/tests
+              .github/skills/persona-use/tests
           # change-watch のエージェントのうち、上で個別に回していないもの（失敗したパイプラインの診断・通知・
           # マージ後の下書き・判断待ちの滞留・チケットのスモークテスト）。GitLab などは差し替えて回す。
           - package: change-watch-agents
