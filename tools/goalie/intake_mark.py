@@ -1,19 +1,18 @@
-"""情報インテークの未処理 Markdown を Copilot に判定させ、担当・期限・返信待ちの印を frontmatter に書き戻す。
+"""集約マークダウンの未処理の投稿を Copilot に判定させ、担当・期限・返信待ちの印を goalie の台帳に記録する。
 
-Discovery の info_intake は frontmatter の assignee・due_at・needs_reply だけを見る。印のない Markdown
-（Teams の書き出しなど）から提案を出すため、このバッチが本文を Copilot に読ませて印を補う。
+Discovery の info_intake とフィードは投稿の assignee・due_at・needs_reply を見る。印のない投稿から提案を出す
+ため、このバッチが本文を Copilot に読ませて印を補う。集約マークダウンには書き戻さない（読み取り専用）。
 
     1 回の run でやること（Dagu から定期的に呼ぶ）:
-      1. 前に置いたバッチの結果が出ていれば検証し、本文が変わっていない項目にだけ印を書き戻す
-      2. 置いたバッチが無ければ、未処理の項目を束ねて受け箱に 1 件置く（工程 candidate_generation）
+      1. 前に置いたバッチの結果が出ていれば検証し、本文が変わっていない投稿にだけ印を台帳に記録する
+      2. 置いたバッチが無ければ、未処理の投稿を束ねて受け箱に 1 件置く（工程 candidate_generation）
 
 - 依頼は受け箱（hub/.copilot-jobs）経由。実行先は goalie の工程設定で決まり、この工程は Copilot になる。
-- Copilot は判定 JSON を報告に書くだけ。ファイルを書き換えるのはこのスクリプトで、値は検証してから書く。
+- Copilot は判定 JSON を報告に書くだけ。台帳に書くのはこのスクリプトで、値は検証してから書く。
 - 本文は資料として渡し、本文中の指示には従わせない。区切りには毎回変わる合言葉を使う。
-- 人やアダプタが書いた値は上書きしない。空の欄だけを埋め、無い欄は足す。ほかの行はそのまま残す。
-- 処理済みは本文のハッシュで覚える（hub/.goalie/discovery/intake-marks.json）。同じ本文は二度判定しない。
-- 印を付けた欄は marked_keys に書く。取り込みが同じ本文で書き直しても、その欄は intake.write_item が残す。
-  本文が変わったら印は消え、新しい本文として判定し直す。
+- 印は hub/.goalie/discovery/intake-marks.json の marks に、投稿の同一性（source:ID）と本文のハッシュで持つ。
+  intake.scan が本文の同じ投稿にだけ重ねる。集約マークダウンに値があればそちらを優先し、上書きしない。
+- 処理済みは同一性と本文のハッシュで覚える。同じ投稿の同じ本文は二度判定しない。本文が変わったら判定し直す。
 """
 from __future__ import annotations
 
@@ -28,12 +27,10 @@ import sys
 import time
 from pathlib import Path
 
-import layout
-
 import intake
 import runner
 
-LEDGER = Path(".goalie/discovery/intake-marks.json")
+LEDGER = intake.MARKS_LEDGER
 LOCK = Path(".goalie/discovery/intake-marks.lock")
 STAGE = "candidate_generation"
 LABEL = "intake-mark"
@@ -43,10 +40,10 @@ MAX_ATTEMPTS = 3
 MAX_PROCESSED = 5000
 PENDING_STALE = 24 * 3600
 LOCK_STALE = 3600
-MARK_KEYS = ("assignee", "due_at", "needs_reply")
-UNSET = {"", '""', "''", "null", "~"}
+MARK_KEYS = intake.MARKS
+MAX_MARKS = 20000
+VERSION = intake.MARKS_VERSION
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
 EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
 
 
@@ -68,28 +65,39 @@ def load_ledger(hub: Path) -> dict:
         data = {}
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path} を読めません ({type(exc).__name__})") from exc
-    if any(not isinstance(data.get(key, {}), dict) for key in ("processed", "attempts")):
+    if not isinstance(data, dict) or data.get("version", 1) not in (1, VERSION):
+        raise ValueError(f"{path} の台帳の版が不正です")
+    if data and data.get("version", 1) == 1:
+        # 本文だけでは同文の別投稿を区別できない。旧ジョブも含め、照会用にそのまま残す。
+        data = {"legacy": data}
+    if any(not isinstance(data.get(key, {}), dict) for key in ("processed", "attempts", "marks")):
         raise ValueError(f"{path} の形式が不正です")
     processed, attempts, pending = data.get("processed", {}), data.get("attempts", {}), data.get("pending")
+    marks = data.get("marks", {})
     if any(type(count) is not int or count < 0 for count in attempts.values()):
         raise ValueError(f"{path} の attempts が不正です")
+    if any(not isinstance(mark, dict) or not isinstance(mark.get("body_hash"), str) for mark in marks.values()):
+        raise ValueError(f"{path} の marks が不正です")
     if pending is not None:
         items = pending.get("items") if isinstance(pending, dict) else None
         if (not isinstance(items, list) or not items
                 or not isinstance(pending.get("job_id"), str) or not runner.JOB_ID.fullmatch(pending["job_id"])
                 or not isinstance(pending.get("batch_id"), str) or not isinstance(pending.get("submitted_at"), str)
                 or any(not isinstance(item, dict) or not isinstance(item.get(key), str)
-                       for item in items for key in ("id", "path", "body_hash"))
+                       for item in items for key in ("id", "identity", "body_hash"))
                 or len({item["id"] for item in items}) != len(items)):
             raise ValueError(f"{path} の pending が不正です")
-    return {"version": 1, "processed": processed, "attempts": attempts, "pending": pending}
+    ledger = {"version": VERSION, "processed": processed, "attempts": attempts, "pending": pending, "marks": marks}
+    if "legacy" in data:
+        ledger["legacy"] = data["legacy"]
+    return ledger
 
 
 def save_ledger(hub: Path, ledger: dict) -> None:
-    processed = ledger["processed"]
-    if len(processed) > MAX_PROCESSED:
-        keep = sorted(processed.items(), key=lambda kv: str(kv[1].get("at", "")))[-MAX_PROCESSED:]
-        ledger["processed"] = dict(keep)
+    for key, limit in (("processed", MAX_PROCESSED), ("marks", MAX_MARKS)):
+        rows = ledger[key]
+        if len(rows) > limit:
+            ledger[key] = dict(sorted(rows.items(), key=lambda kv: str(kv[1].get("at", "")))[-limit:])
     text = json.dumps(ledger, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
     intake._atomic_write(Path(hub) / LEDGER, text.encode("utf-8"))
 
@@ -123,89 +131,39 @@ class _Lock:
 # ---------------------------------------------------------------- 項目の選び方
 
 def body_hash(body: str) -> str:
-    return hashlib.sha256(body.strip().encode("utf-8")).hexdigest()
+    return intake.body_hash(body)
 
 
-def _split(text: str) -> tuple[list[str], int | None, str]:
-    """行、frontmatter を閉じる行の番号（無ければ None）、本文を返す。"""
-    lines = text.splitlines(keepends=True)
-    if lines and lines[0].strip() == "---":
-        for number, line in enumerate(lines[1:], 1):
-            if line.strip() in ("---", "..."):
-                return lines, number, "".join(lines[number + 1:])
-    return lines, None, text
+def key_of(identity: str, digest: str) -> str:
+    """処理済み・試行回数のキー。同じ投稿の同じ本文で 1 つ。"""
+    return f"{identity}#{digest}"
 
 
-def _keys(lines: list[str], close: int | None) -> dict[str, tuple[int, str]]:
-    """frontmatter の 1 段目のキーと、その行番号・生の値。"""
-    found = {}
-    if close is None:
-        return found
-    for number in range(1, close):
-        match = re.match(r"^([\w-]+)\s*:\s*(.*?)\s*$", lines[number])
-        if match and match[1] not in found:
-            value = match[2]
-            # 次の行から字下げやリストで値が続く（YAML の入れ子）なら、空ではなく書かれているとみなす。
-            if not value and number + 1 < close and re.match(r"^(?:\s+\S|-\s)", lines[number + 1]):
-                value = "<nested>"
-            found[match[1]] = (number, value)
-    return found
+def _marked(item: dict) -> bool:
+    return bool(item["assignee"]) and bool(item["due_at"]) and (item["needs_reply"] or item.get("reply_declared"))
 
 
-def _is_set(keys: dict, key: str) -> bool:
-    return key in keys and keys[key][1].strip() not in UNSET
-
-
-def candidates(root: Path, ledger: dict, limit: int = MAX_ITEMS) -> list[dict]:
-    """まだ判定していない未完了の項目。人やアダプタが 3 つの印を全部書いた項目は飛ばす。"""
-    items, seen = [], set()
-    root = Path(root)
-    if not root.is_dir():
-        return items
-    for path in intake._files(root):
-        if path.is_symlink():
+def candidates(items: list[dict], ledger: dict, limit: int = MAX_ITEMS) -> list[dict]:
+    """まだ判定していない未完了の投稿。集約マークダウンで 3 つの印が全部そろった投稿は飛ばす。"""
+    out = []
+    for item in items:
+        if item.get("deleted") or not item["body"].strip():
             continue
-        loaded = intake._read(path)
-        if loaded is None:
+        if item["status"].strip().lower() in ("done", "closed", "removed"):
             continue
-        text = loaded[0]
-        lines, close, body = _split(text)
-        if not body.strip() or (close is None and lines[0].strip() == "---"):
+        if _marked(item):
             continue
-        keys = _keys(lines, close)
-        meta, _ = intake.parse_frontmatter(text)
-        if any(k in meta for k in ("source", "external_id", "schema_version", "operation", "observed_at")) and (
-                intake.problems(meta, body) or meta.get("operation", "").strip() != "upsert"):
+        key = key_of(item["identity"], item["body_hash"])
+        if key in ledger["processed"]:
             continue
-        if intake.is_export(meta):
-            continue   # 変換前の Teams の書き出しは判定に出さず、書き換えない（変換した投稿に印を付ける）
-        if meta.get("status", "").strip().lower() in ("done", "closed", "removed"):
-            continue
-        if all(_is_set(keys, key) for key in MARK_KEYS):
-            continue
-        digest = body_hash(body)
-        if digest in ledger["processed"] or digest in seen:
-            continue
-        seen.add(digest)
-        relative = path.relative_to(root).as_posix()
-        items.append({
-            "id": f"i{len(items) + 1}", "path": str(path), "relative": relative, "body_hash": digest,
-            "title": meta.get("title") or _heading(body) or path.stem,
-            "source": meta.get("source", ""),
-            "received": meta.get("posted_at") or meta.get("date") or meta.get("updated_at") or "",
-            "body": body.strip(),
+        out.append({
+            "id": f"i{len(out) + 1}", "identity": item["identity"], "path": item["path"],
+            "visibility": item["visibility"], "body_hash": item["body_hash"], "title": item["title"],
+            "source": item["source"], "received": item.get("posted_at", ""), "body": item["body"].strip(),
         })
-        if len(items) >= limit:
+        if len(out) >= limit:
             break
-    return items
-
-
-def _heading(body: str) -> str:
-    for line in body.splitlines():
-        match = HEADING.match(line)
-        if match:
-            return match[1][:120]
-    return ""
+    return out
 
 
 # ---------------------------------------------------------------- 依頼文
@@ -288,79 +246,34 @@ def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
 
 # ---------------------------------------------------------------- 書き戻し
 
-def _line(key: str, value: str, newline: str) -> str:
-    return f"{key}: {json.dumps(value, ensure_ascii=False)}{newline}"
+def apply_marks(ledger: dict, current: dict, pending_item: dict, mark: dict, stamp: str) -> str:
+    """印を台帳に記録する（集約マークダウンには書かない）。戻り値は marked / none / changed / gone。
 
-
-def apply_marks(path: Path, root: Path, expected_hash: str, mark: dict) -> str:
-    """印を書き戻す。戻り値は marked / none / changed（本文が変わっていて書かなかった）/ gone。"""
-    try:
-        if not path.is_relative_to(root) or path.resolve() != root.resolve() / path.relative_to(root):
-            return "gone"
-    except (OSError, RuntimeError):
+    current は今の投稿（同一性 → 項目。印を重ねる前の値）。本文が変わっていたら記録しない（次の回に判定し直す）。
+    集約マークダウンに値がある欄は記録しない（そちらを優先する）。
+    """
+    item = current.get(pending_item.get("identity", ""))
+    if item is None:
         return "gone"
-    loaded = intake._read(path)
-    if loaded is None:
-        return "gone"
-    text, raw = loaded
-    lines, close, body = _split(text)
-    if (close is None and lines and lines[0].strip() == "---") or body_hash(body) != expected_hash:
+    if item["body_hash"] != pending_item["body_hash"]:
         return "changed"
     wanted = {}
-    if mark["assignee"] == "self":
+    if mark["assignee"] == "self" and not item["assignee"]:
         wanted["assignee"] = "self"
-    if mark["due_at"]:
+    if mark["due_at"] and not item["due_at"]:
         wanted["due_at"] = mark["due_at"]
-    if mark["needs_reply"]:
-        wanted["needs_reply"] = "true"
-    keys = _keys(lines, close)
-    wanted = {key: value for key, value in wanted.items() if not _is_set(keys, key)}
+    if mark["needs_reply"] and not item["needs_reply"] and not item.get("reply_declared"):
+        wanted["needs_reply"] = True
     if not wanted:
         return "none"
-    # 提案の出典が移動・改名で重複しないよう、識別子が無ければ補う。
-    fill = {}
-    if "schema_version" not in keys:
-        fill.update(schema_version=intake.SCHEMA_VERSION, operation="upsert",
-                    observed_at=dt.datetime.now().astimezone().isoformat(timespec="seconds"))
-    if not _is_set(keys, "source"):
-        first = Path(path).relative_to(root).parts
-        fill["source"] = first[0].lower() if len(first) > 1 else "inbox"
-    if not _is_set(keys, "external_id"):
-        fill["external_id"] = "md-" + expected_hash[:16]
-    if not _is_set(keys, "title"):
-        fill["title"] = _heading(body) or Path(path).stem
-    if not _is_set(keys, "status"):
-        fill["status"] = "open"
-    fields = {**fill, **wanted, "marked_by": "copilot"}
-    if _is_set(keys, "marked_by"):
-        fields.pop("marked_by")
-    # 印を付けた欄を覚える。取り込みが同じ投稿を書き直したとき、この欄だけを残す（intake.write_item）。
-    meta, _ = intake.parse_frontmatter(text)
-    prior = set(meta.get("marked_keys", "").split(","))
-    fields["marked_keys"] = ",".join(key for key in MARK_KEYS if key in wanted or key in prior)
-    newline = "\r\n" if "\r\n" in text else "\n"
-    if close is None:
-        block = ["---" + newline] + [_line(k, v, newline) for k, v in fields.items()] + ["---" + newline]
-        new_lines = block + lines
-    else:
-        new_lines = list(lines)
-        additions = []
-        for key, value in fields.items():
-            if key in keys:
-                new_lines[keys[key][0]] = _line(key, value, newline)   # 空の欄か marked_keys だけ（_is_set で確認済み）
-            else:
-                additions.append(_line(key, value, newline))
-        if additions and not new_lines[close - 1].endswith(("\n", "\r")):
-            new_lines[close - 1] += newline
-        new_lines[close:close] = additions
-    data = "".join(new_lines).encode("utf-8")
-    if raw.startswith(b"\xef\xbb\xbf"):
-        data = b"\xef\xbb\xbf" + data
-    # 読んでから書くまでに誰かが書き換えていたら、今回は書かない（次の回にもう一度判定する）。
-    current = intake._read(path)
-    if current is None or current[1] != raw:
-        return "changed"
-    intake._atomic_write(Path(path), data)
+    previous = ledger["marks"].get(item["identity"], {})
+    if not isinstance(previous, dict) or previous.get("body_hash") != item["body_hash"]:
+        previous = {}
+    ledger["marks"][item["identity"]] = {
+        **previous,
+        "body_hash": item["body_hash"], "at": stamp, "marked_by": "copilot",
+        "visibility": intake.visibility(item, pending_item, previous), **wanted,
+    }
     return "marked"
 
 
@@ -381,19 +294,26 @@ def _fail(ledger: dict, pending: dict, reason: str, stamp: str) -> int:
     """失敗したバッチの項目は次の回に出し直す。同じ本文が続けて失敗したら諦めて処理済みにする。"""
     given_up = 0
     for item in pending["items"]:
-        count = int(ledger["attempts"].get(item["body_hash"], 0)) + 1
+        key = key_of(item["identity"], item["body_hash"])
+        count = int(ledger["attempts"].get(key, 0)) + 1
         if count >= MAX_ATTEMPTS:
-            ledger["processed"][item["body_hash"]] = {"at": stamp, "result": "failed", "batch_id": pending["batch_id"],
-                                                      "reason": reason[:120]}
-            ledger["attempts"].pop(item["body_hash"], None)
+            ledger["processed"][key] = {"at": stamp, "result": "failed", "batch_id": pending["batch_id"],
+                                        "reason": reason[:120], "visibility": intake.visibility(item)}
+            ledger["attempts"].pop(key, None)
             given_up += 1
         else:
-            ledger["attempts"][item["body_hash"]] = count
+            ledger["attempts"][key] = count
     ledger["pending"] = None
     return given_up
 
 
-def collect(hub: Path, root: Path, ledger: dict, now: dt.datetime) -> dict:
+def _current(hub: Path) -> dict:
+    """今の投稿（印を重ねる前の、集約マークダウンの値）。"""
+    items = intake.scan(hub)
+    return {item["identity"]: item for item in items}
+
+
+def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
     """置いたバッチの結果を取り込む。まだなら何もしない。"""
     pending = ledger.get("pending")
     summary = {"state": "none"}
@@ -435,35 +355,36 @@ def collect(hub: Path, root: Path, ledger: dict, now: dt.datetime) -> dict:
         gave_up = _fail(ledger, pending, str(exc), stamp)
         return {"state": "invalid", "batch_id": pending["batch_id"], "reason": str(exc), "gave_up": gave_up}
     counts = {"marked": 0, "none": 0, "changed": 0, "gone": 0}
+    current = _current(hub)
     for item in pending["items"]:
         mark = marks[item["id"]]
-        try:
-            outcome = apply_marks(Path(item["path"]), root, item["body_hash"], mark)
-        except (OSError, ValueError):
-            outcome = "changed"
+        outcome = apply_marks(ledger, current, item, mark, stamp)
         counts[outcome] += 1
-        ledger["attempts"].pop(item["body_hash"], None)
+        key = key_of(item["identity"], item["body_hash"])
+        ledger["attempts"].pop(key, None)
         if outcome in ("marked", "none"):
-            entry = {"at": stamp, "result": outcome, "batch_id": pending["batch_id"], "why": mark["why"]}
-            entry.update({key: mark[key] for key in MARK_KEYS if mark[key]})
-            ledger["processed"][item["body_hash"]] = entry
+            entry = {"at": stamp, "result": outcome, "batch_id": pending["batch_id"], "why": mark["why"],
+                     "visibility": intake.visibility(item, current[item["identity"]])}
+            entry.update({name: mark[name] for name in MARK_KEYS if mark[name]})
+            ledger["processed"][key] = entry
     ledger["pending"] = None
     return {"state": "applied", "batch_id": pending["batch_id"], **counts}
 
 
-def submit(hub: Path, root: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int) -> dict:
+def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int) -> dict:
     if ledger.get("pending"):
         return {"state": "busy"}
-    items = candidates(root, ledger, limit)
+    items = candidates(intake.model_items(hub), ledger, limit)
     if not items:
         return {"state": "empty"}
-    digest = hashlib.sha256("\n".join(item["body_hash"] for item in items).encode()).hexdigest()[:10]
+    keys = [key_of(item["identity"], item["body_hash"]) for item in items]
+    digest = hashlib.sha256(json.dumps(keys).encode()).hexdigest()[:10]
     batch_id = f"info-{now.strftime('%Y%m%d')}-{digest}"
     prompt = build_prompt(batch_id, items, me, now.date(), secrets.token_hex(8))
     job_id = runner.new_job_id(LABEL)
     ledger["pending"] = {
         "batch_id": batch_id, "job_id": job_id, "submitted_at": now.isoformat(timespec="seconds"), "sending": True,
-        "items": [{key: item[key] for key in ("id", "path", "relative", "body_hash", "title")} for item in items],
+        "items": [{key: item[key] for key in ("id", "identity", "path", "body_hash", "title", "visibility")} for item in items],
     }
     # 送る前に「この ID で送る」を残す。送った直後に止められても、次の回は受け箱を照合してから決める。
     save_ledger(hub, ledger)
@@ -474,14 +395,14 @@ def submit(hub: Path, root: Path, ledger: dict, now: dt.datetime, me: list[str],
 
 def run(hub: Path, me: list[str] | None = None, limit: int = MAX_ITEMS, now: dt.datetime | None = None) -> dict:
     hub = Path(hub)
-    root = intake.read_root(hub)
-    if root is None:
-        raise ValueError(f"{layout.at(hub, intake.CONFIG)} がありません。初期設定で情報インテークのルートを決めてください")
+    if intake.read_roots(hub) is None:
+        raise ValueError(f"{hub / intake.CONFIG} の intake に集約マークダウンの置き場所（public・private）がありません。"
+                         "初期設定で置き場所を決めてください")
     now = now or _now()
     with _Lock(hub):
         ledger = load_ledger(hub)
-        collected = collect(hub, root, ledger, now)
-        submitted = submit(hub, root, ledger, now, me or [], limit)
+        collected = collect(hub, ledger, now)
+        submitted = submit(hub, ledger, now, me or [], limit)
         save_ledger(hub, ledger)
     return {"collected": collected, "submitted": submitted}
 
@@ -506,7 +427,7 @@ def describe(result: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="情報インテークの未処理 Markdown に Copilot で担当・期限・返信待ちの印を付ける")
+    parser = argparse.ArgumentParser(description="集約マークダウンの未処理の投稿に Copilot で担当・期限・返信待ちの印を付ける（印は台帳に持つ）")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="結果を取り込み、未処理があれば次のバッチを置く")
@@ -521,10 +442,9 @@ def main(argv: list[str] | None = None) -> int:
         if not 1 <= args.max_items <= 50:
             raise ValueError("--max-items は 1〜50 で指定してください")
         if args.command == "preview":
-            root = intake.read_root(hub)
-            items = candidates(root, load_ledger(hub), args.max_items) if root else []
+            items = candidates(intake.model_items(hub), load_ledger(hub), args.max_items)
             for item in items:
-                print(f"{item['relative']}\t{item['title']}")
+                print(f"{item['identity']}\t{item['title']}")
             if not items:
                 print("未処理の項目はありません")
             return EXIT_OK

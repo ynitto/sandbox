@@ -627,23 +627,22 @@ def feed_e2e(root, cli, run, stage):
     """合成ハブで毎分の run と、別の周期で動く batch を順に進める。"""
     import feed_events
     import feed_triage
-    import intake
     import learning
     import obsidian_frontend as ob
     import stages
 
     stage("フィード環境の準備")
-    hub, vault, inbox = root / "feed-hub", root / "vault", root / "intake"
-    wiki = vault / "llm-wiki"
+    hub, vault = root / "feed-hub", root / "vault"
+    shared, private = root / "aggregated", root / "aggregated-private"   # 集約マークダウンの共有・非共有の置き場所
     vault.mkdir()
-    inbox.mkdir()
+    shared.mkdir()
+    private.mkdir()
 
     def command(*args):
         return run(cli, *args, "--dir", hub)
 
     command("goal", "init", "--workspace")
     command("vault", "setup", "--vault", vault)
-    intake.write_root(hub, inbox)
     policy = runner.read_export_json(hub / "policy.json")
     policy["discovery"] = {"enabled": True, "collectors": {
         "info_intake": {"enabled": True, "harvest": False},
@@ -656,28 +655,54 @@ def feed_e2e(root, cli, run, stage):
     config["feed"] = {"intake": True}
     ob.save(path, config)
     runner.write_export_json(hub / stages.CONFIG, {
-        "intake": {"wiki": str(wiki), "archive_shared": ["teams:teams/public"]},
+        "intake": {"public": [str(shared)], "private": [str(private)]},
         "feed_triage": {"learning": True},
     })
     windows_text(hub / stages.CONFIG)
-    originals = {}
+    threads: dict[tuple, list] = {}
+    clock = [datetime.now().astimezone() - timedelta(hours=1)]
 
-    def post(title, body, thread, channel="teams/general", **fields):
-        originals[body] = channel
-        return intake.write_item(inbox, channel, source="teams", external_id=title, title=title, body=body,
-                                 fields=dict(thread_id=thread, channel=channel, **fields))
+    def post(title, body, thread, channel="teams/general", place=None, **fields):
+        """外の仕組みの役: スレッドごとの集約マークダウン（1 ファイル複数投稿）に投稿を足して書き直す。"""
+        folder = place or shared
+        clock[0] += timedelta(minutes=1)
+        key = (folder, thread)
+        threads.setdefault(key, []).append(dict(id=title, posted_at=clock[0].isoformat(timespec="seconds"),
+                                                author="合成", channel=channel, title=title, body=body, **fields))
+        digest = hashlib.sha256(f"{channel}\0{thread}".encode("utf-8")).hexdigest()[:8]
+        path = folder / "teams" / f"{thread}-{digest}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        visibility = "private" if folder == private else "public"
+        lines = ["---", "schema_version: 1", "source: teams", f"scope: {channel}", f"visibility: {visibility}",
+                 f"thread_id: {thread}", f"updated_at: {clock[0].isoformat(timespec='seconds')}", "---", ""]
+        for row in threads[key]:
+            row = dict(row)
+            text = row.pop("body")
+            lines += [f"## {row['posted_at']} {row['author']}"]
+            lines += [f"{name}: {'true' if value is True else value}" for name, value in row.items()]
+            lines += ["", text, ""]
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
 
     tomorrow = datetime.now().date() + timedelta(days=1)
     post("期限", "見積書を提出してください", "due", due_at=tomorrow.isoformat())
     post("連絡", "資料を置きました", "general", "teams/public")
-    # Windows の同期クライアントが書き直した形（BOM 付き・CRLF）の項目。
+    # Windows の同期クライアントが書き直した形（BOM 付き・CRLF）の集約マークダウン。
     crlf_item = windows_text(post("案内", "会場が決まりました", "venue"))
     post("返信", "参加可否を返信してください", "reply", needs_reply=True)
-    post("相談", "定例の議題について", "meeting")
+    post("相談", "定例の議題について", "meeting", "teams/chat/dm", place=private)   # 非共有の置き場所（DM）
     post("通知", "監視で障害を検出しました", "alarm", thread_rule="system")
     # 大文字小文字だけ違う題・スレッド・チャンネル。Windows で同じファイルに畳まれず、別の出来事のまま残ること。
     post("Deploy", "本番へ反映しました", "Deploy", "teams/General")
     post("deploy", "検証環境へ反映しました", "deploy")
+    # 共有の置き場所に紛れた非共有のファイルは読まない（フィードに出ない）。
+    leaked = shared / "teams" / "leaked.md"
+    leaked.write_text("---\nschema_version: 1\nsource: teams\nscope: dm\nvisibility: private\nid: 漏れ\n"
+                      f"posted_at: {clock[0].isoformat(timespec='seconds')}\nauthor: 合成\n---\n非共有の本文\n",
+                      encoding="utf-8")
+
+    def snapshot():
+        return {p: p.read_bytes() for folder in (shared, private) for p in folder.rglob("*.md")}
 
     def sync(expected, hold=()):
         with held_open(hold):
@@ -694,34 +719,34 @@ def feed_e2e(root, cli, run, stage):
                     f"{title}: 方向性 {fields.get('direction')!r}、期待値 {wanted!r}")
         return by_title
 
-    def archive(hold=()):
-        stage("原文アーカイブ (batch intake)")
-        # 待ち時間だけを省き、原文・判定・学習の台帳は残す。
+    def batch(hold=()):
+        stage("バッチの段 (batch)")
+        # 待ち時間だけを省き、判定・学習の台帳は残す。goalie は集約マークダウンを書き換えない。
         layout.at(hub, stages.BATCH).unlink(missing_ok=True)
+        before = snapshot()
         with held_open(hold):
             command("batch")
-        copies = {}
-        for folder in ("private/sources", "sources"):
-            copies[folder] = {p: p.read_text(encoding="utf-8-sig") for p in (wiki / folder).rglob("*.md")}
-        for body, channel in originals.items():
-            wanted = "sources" if channel == "teams/public" else "private/sources"
-            for folder, files in copies.items():
-                count = sum(content.count(body) for content in files.values())
-                require(count == int(folder == wanted), f"{folder}: {body} が {count} 件（保存先 {wanted}）")
-        return copies
+        require(snapshot() == before, "goalie が集約マークダウンを書き換えました")
 
     stage("フィード生成・提案の方向性 (run)")
     expected = {"案内": "", "期限": "予定に入れる", "連絡": "", "返信": "返信案", "相談": "", "通知": "",
                 "Deploy": "", "deploy": ""}
-    # 同期クライアントが入力を開いたままでも、読むだけの run と原文の写しは止まらない。
+    # 同期クライアントが入力を開いたままでも、読むだけの run は止まらない。
+    before = snapshot()
     notes = sync(expected, hold=[crlf_item])
+    require(snapshot() == before, "goalie が集約マークダウンを書き換えました")
+    feed_text = "".join(p.read_text(encoding="utf-8-sig") for p in (vault / "agent/feed").rglob("*.md"))
+    require("非共有の本文" not in feed_text, "共有の置き場所にある非共有のファイルをフィードに出しました")
     for title, level in (("期限", "4"), ("返信", "4"), ("連絡", "2")):
         require(notes[title].fields["triage_level"] == level, f"{title}: 初期判定が L{level} ではありません")
-    archive(hold=[crlf_item])
+    batch(hold=[crlf_item])
     stage("振り分けの模擬実行 (batch feed_triage)")
     command("batch")
     pending = ob.read(layout.at(hub, feed_triage.LEDGER)).get("pending")
     require(pending, "振り分け依頼が台帳にありません")
+    require(notes["相談"].fields["visibility"] == "private" and
+            all(e["event"] != notes["相談"].fields["feed_id"] for e in pending["events"]),
+            "非共有の投稿は既定で振り分け依頼に含めません")
 
     def answer_job(job_id, payload):
         require(job_id in command("job", "next"), f"依頼 {job_id} を取得できません")
@@ -738,7 +763,7 @@ def feed_e2e(root, cli, run, stage):
     windows_text(notes["連絡"].path)   # 固定した後、メモ帳で開いて保存した
     notes["相談"].update(dict(dismiss=True))
     notes["通知"].update(dict(dismiss=True))
-    archive()
+    batch()
     stage("振り分けの回収・固定・見送り")
     command("batch")
     notes = sync(expected)
@@ -748,7 +773,7 @@ def feed_e2e(root, cli, run, stage):
         require(notes[name].fields["status"] == "見送り", f"{name}: 見送りが未反映です")
 
     stage("見送り後の会話と通知の再発")
-    post("続報", "議題を追加しました", "meeting")
+    post("続報", "議題を追加しました", "meeting", "teams/chat/dm", place=private)
     post("再通知", "同じ障害を再検出しました", "alarm", thread_rule="system")
     expected.update({"続報": "", "再通知": "再発防止を検討"})
     notes = sync(expected)
@@ -794,20 +819,19 @@ def feed_e2e(root, cli, run, stage):
     for entry in wanted:
         require(feedback.count(entry) == 1, f"学習の記録 {entry} が不正です {feedback}")
     require(len(feedback) == len(set(feedback)), f"学習が重複しました {feedback}")
-    copies = archive()
+    batch()
     stage("再実行・固定の維持")
-    # 変わらないノートと原文は置き換えない。Windows で開いたままのファイルを置き換えようとすると失敗するため、
-    # 開いたまま再実行し、ファイルの実体（inode・ファイル番号）が変わらないことも確かめる。
-    kept = [*(vault / "agent/feed").rglob("*出来事*.md"), *(vault / "agent/ideas").glob("*.md"),
-            *(wiki / "sources").rglob("*.md"), *(wiki / "private/sources").rglob("*.md")]
+    # 変わらないノートと集約マークダウンは置き換えない。Windows で開いたままのファイルを置き換えようとすると
+    # 失敗するため、開いたまま再実行し、ファイルの実体（inode・ファイル番号）が変わらないことも確かめる。
+    kept = [*(vault / "agent/feed").rglob("*出来事*.md"), *(vault / "agent/ideas").glob("*.md"), *snapshot()]
     identity = {p: p.stat().st_ino for p in kept}
     check_result(sync(expected, hold=kept))
     require(ledger.read_text(encoding="utf-8-sig").splitlines() == lessons, "学習が重複しました")
-    require(archive(hold=kept) == copies, "再実行で原文が変わりました")
+    batch(hold=kept)
     changed = [p.name for p in kept if p.stat().st_ino != identity[p]]
     require(not changed, f"再実行で変わらないファイルを置き換えました {changed}")
     stage("大文字小文字だけ違う名前")
-    clashes = case_collisions(hub, vault, inbox)
+    clashes = case_collisions(hub, vault, shared, private)
     require(not clashes, "Windows で同じ名前になるファイルがあります "
             + ", ".join(f"{a.relative_to(root)} / {b.relative_to(root)}" for a, b in clashes))
 
@@ -917,7 +941,7 @@ def e2e(args):
     except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as error:
         print(f"合成 E2E 不合格 ({phase}) — {error}", file=sys.stderr)
         return 1
-    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・フィード・提案の方向性と下書き・原文アーカイブ・固定・学習・再実行を確認し、テストフォルダを削除しました。")
+    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・集約マークダウンからのフィード・提案の方向性と下書き・非共有の扱い・固定・学習・再実行を確認し、テストフォルダを削除しました。")
     print(f"Windows 条件: 空白と日本語を含むフォルダ（{E2E_FOLDER}）、BOM 付き・CRLF の入力、"
           "大文字小文字だけ違う名前、開いたままのファイル。")
     return 0
@@ -1535,21 +1559,15 @@ def expected_files(hub, settings, dag=None, stay=None):
             hub, sync, artifacts, config, change_watch, goalie, python, watch_dir / wizard.BRIDGE.name)))
         items.append(("Dagu YAML（バッチ）", (dag or dagu / "agent-cycle.yaml").with_name("agent-batch.yaml"),
                       wizard.render_batch_dag(hub, goalie, python)))
-        raws = {key: Path(value) for key in ("teams_raw", "mail_raw", "meetings_raw")
-                if isinstance(value := settings.get(key), str) and value}
         names = settings.get("intake_me")
         names = wizard.split_names(names) if isinstance(names, list) else []
-        wiki = settings.get("intake_wiki")
-        channels = settings.get("intake_allow")
-        channels = wizard.split_names(channels) if isinstance(channels, list) else []
+        places = {key: [Path(value) for value in values]
+                  if isinstance(values := settings.get(key), list) and all(isinstance(value, str) and value for value in values)
+                  else [] for key in wizard.INTAKE_PLACES}
         items.append(("goalie の設定", hub / wizard.GOALIE_CONFIG, wizard.render_goalie_config(
-            hub, sync, artifacts, teams_raw=raws.get("teams_raw"), mail_raw=raws.get("mail_raw"), meetings_raw=raws.get("meetings_raw"), names=names,
-            wiki=Path(wiki) if isinstance(wiki, str) and wiki else None, channels=channels,
-            feed=settings.get("feed") if isinstance(settings.get("feed"), str) else "off",
-            today=wizard.saved_today(hub),
-            archive_shared=settings.get("archive_shared", wizard.intake_archive.DEFAULT_SHARED),
-            archive_sources=settings.get("archive_sources", wizard.INTAKE_SOURCES),
-            raw_cleanup=settings.get("raw_cleanup") if isinstance(settings.get("raw_cleanup"), str) else "off")))
+            hub, sync, artifacts, intake_public=places["intake_public"], intake_private=places["intake_private"],
+            names=names, feed=settings.get("feed") if isinstance(settings.get("feed"), str) else "off",
+            today=wizard.saved_today(hub))))
     if "copilot" in settings:
         items.append(("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt"),
                       expected_prompt(hub, settings, stay)))

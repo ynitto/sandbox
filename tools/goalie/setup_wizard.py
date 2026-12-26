@@ -23,7 +23,6 @@ import sys
 import time
 
 import intake
-import intake_archive
 
 
 HERE = Path(__file__).resolve().parent
@@ -35,10 +34,8 @@ GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
-    "personal_ops.py", "intake.py", "intake_mark.py", "intake_archive.py", "teams_adapter.py", "feed_events.py",
-    "raw_cleanup.py",
-    "mail_adapter.py", "meeting_adapter.py", "intake_adapters.py", "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py",
-    "intake_cleanup.py", "intake_import.py",
+    "personal_ops.py", "intake.py", "intake_mark.py", "feed_events.py",
+    "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
@@ -470,7 +467,7 @@ GOALIE_CONFIG = Path(".goalie/config/goalie.json")
 OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "intake-archive.yaml")
 
 
-# 取り込みのアダプタ（Teams・メール）が投稿に付ける取得元の名前。
+# 集約マークダウンの取得元（source）のうち、「今日」が既定で読むもの。
 INTAKE_SOURCES = ("teams", "mail")
 # 「今日」（today_pilot）の既定。enabled だけを false にすれば全体が止まる。
 TODAY_DEFAULTS = {
@@ -493,11 +490,8 @@ def today_active(block) -> bool:
     return isinstance(block, dict) and block.get("enabled") is True and block.get("private_hub") is True
 
 
-def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: Path | None = None,
-                         mail_raw: Path | None = None, meetings_raw: Path | None = None, names=(), wiki: Path | None = None, channels=(),
+def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_public=(), intake_private=(), names=(),
                          feed: str = "off", today: dict | None = None,
-                         archive_shared=intake_archive.DEFAULT_SHARED, archive_sources=INTAKE_SOURCES,
-                         raw_cleanup: str = "off",
                          previous_triage: dict | None = None) -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
 
@@ -514,22 +508,15 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
             "stuck_threshold_sec": 3600,
         },
         "schedule": {"intake": {"every_min": 5}, "harvest": {"at": "08:00", "grace_hours": 6},
-                     "feed_triage": {"every_min": 15}, "intake_cleanup": {"at": "03:00", "grace_hours": 12},
-                     "raw_cleanup": {"at": "03:30", "grace_hours": 12}},
+                     "feed_triage": {"every_min": 15}},
     }
+    # 集約マークダウンの置き場所（共有・非共有）。goalie は読むだけで、取得と集約は外の仕組みが行う。
     intake = {}
-    if teams_raw is not None:
-        intake["teams"] = [teams_raw.as_posix()]
-    if mail_raw is not None:
-        intake["mail"] = [mail_raw.as_posix()]
-    if meetings_raw is not None:
-        intake["meetings"] = [meetings_raw.as_posix()]
+    if intake_public or intake_private:
+        intake["public"] = [Path(path).as_posix() for path in intake_public]
+        intake["private"] = [Path(path).as_posix() for path in intake_private]
     if names and proposals:
         intake["me"] = list(names)
-    if wiki is not None:
-        # 写すチャンネルを選んでいなければすべて（*）。止めるときは「原文保管するソース」をなしにする。
-        intake.update(wiki=wiki.as_posix(), allow=list(channels) or [intake_archive.ALL], source=list(archive_sources),
-                      archive_shared=list(intake_archive.shared_patterns(archive_shared)))
     if intake:
         config["intake"] = intake
     if feed == "on":
@@ -539,10 +526,6 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, teams_raw: P
                   "watch_senders": [], "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20}
         triage.update(dict(previous_triage or {}))
         config["feed_triage"] = triage
-    config["intake_cleanup"] = {"days": 30}            # 完了・見送りから 30 日で写しを intake-old/ へ退避
-    if raw_cleanup in RAW_CLEANUP_MODES and raw_cleanup != "off" and (teams_raw is not None or mail_raw is not None):
-        # アーカイブ済みで 30 日たった生データを raw-old/ へ退避（dry-run は候補を記録するだけ）
-        config["raw_cleanup"] = {"mode": raw_cleanup, "days": 30}
     if proposals:
         config["harvest"] = {}
     config.update(today or {})
@@ -575,13 +558,6 @@ FEED_MODES = {
     "off": "使わない",
 }
 FEED_ANSWERS = {"1": "on", "0": "off"}
-# 情報インテークより前の生データ（Teams の書き出し・メールのフォルダ）の退避（goalie.json の raw_cleanup）。
-RAW_CLEANUP_MODES = {
-    "dry-run": "候補だけ記録する（移さない）",
-    "move": "アーカイブ済みで 30 日たったら raw-old/ へ移す",
-    "off": "しない",
-}
-RAW_CLEANUP_ANSWERS = {"1": "dry-run", "2": "move", "0": "off"}
 # 「今日」（goalie.json の today_pilot）。
 TODAY_MODES = {
     "on": "使う（Copilot への受け渡しは別設定、依頼の OK は人）",
@@ -596,16 +572,16 @@ MODES = (
     ("setup", "設定する"),
     ("check", "ファイルを変えずに確認する"),
     ("restore", "控えの zip から復元する"),
-    ("import", "過去資料を Wiki にインポートする"),
     ("migrate", "ハブの .goalie の置き場所を移す・戻す"),
     ("wiki-migrate", "Wiki の移行・保存先変更"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 ITEMS = (
-    "root_dir", "hub", "sync", "dagu", "obsidian", "routines", "intake", "intake_me", "intake_allow", "feed",
-    "teams_raw", "mail_raw", "artifacts", "roots", "stay", "wiki_dir", "test_request",
-    "today", "archive_shared", "archive_sources", "raw_cleanup", "meetings_raw",
+    "root_dir", "hub", "sync", "dagu", "obsidian", "routines", "intake_public", "intake_private", "intake_me", "feed",
+    "artifacts", "roots", "stay", "wiki_dir", "test_request", "today",
 )
+# 集約マークダウンの置き場所の項目 → goalie.json の intake の区分。
+INTAKE_PLACES = {"intake_public": "public", "intake_private": "private"}
 
 
 def item(key: str) -> int:
@@ -633,17 +609,11 @@ class Options:
     artifact_dir: str | None = None
     dagu_dir: str | None = None
     root: list[str] | None = None
-    intake_dir: str | None = None
+    intake_public: list[str] | None = None
+    intake_private: list[str] | None = None
     intake_me: list[str] | None = None
-    intake_allow: list[str] | None = None
-    teams_raw: str | None = None
-    mail_raw: str | None = None
-    meetings_raw: str | None = None
     feed: str | None = None
     today: str | None = None
-    archive_shared: list[str] | None = None
-    archive_sources: list[str] | None = None
-    raw_cleanup: str | None = None
 
 
 def setup_home() -> Path:
@@ -716,7 +686,7 @@ class Wizard:
         self.picked_names: dict[str, list[str]] = {}
         self.picked_feed: str | None = None
         self.picked_today: str | None = None
-        self.picked_raw_cleanup: str | None = None
+        self.picked_places: dict[str, list[str]] = {}
         self.picked_roots: list[str] | None = None
         self.picked_stay: int | None = None
         self.picked_wiki: str | None = None
@@ -791,40 +761,10 @@ class Wizard:
         self.artifacts = self.setting("artifacts", self.args.artifact_dir, self.root / "artifacts",
                                       saved=self.settings.get("artifacts"))
         self.routine_folder = self.setting("routines", None, None, saved=self.settings.get("routines"))
-        vault = self.known_vault()
-        saved = self.settings.get("information_intake")
-        if not saved:
-            try:
-                saved = intake.read_root(self.hub)
-            except ValueError:
-                saved = None
-        self.intake_candidates = [*([vault / "inbox"] if vault else []), self.root / "info-intake"]
-        self.intake_root = self.setting("intake", self.args.intake_dir, self.intake_candidates[0], saved=saved)
+        self.intake_places = {key: self.places(key) for key in INTAKE_PLACES}
         self.intake_me = self.names("intake_me", self.args.intake_me)
-        self.intake_allow = self.names("intake_allow", self.args.intake_allow)
-        selected = self.picked_names.get("archive_shared", self.args.archive_shared)
-        self.archive_shared = list(intake_archive.shared_patterns(selected)) if selected is not None else list(
-            intake_archive.archive_shared(self.hub))
-        self.sources["archive_shared"] = "指定" if selected is not None else "設定"
-        saved_intake = read_object(self.hub / GOALIE_CONFIG, {}).get("intake", {})
-        self.archive_sources = self.picked_names.get("archive_sources", self.args.archive_sources)
-        if self.archive_sources is None:
-            self.archive_sources = saved_intake.get("source", list(INTAKE_SOURCES)) if isinstance(saved_intake, dict) else list(INTAKE_SOURCES)
-        if not isinstance(self.archive_sources, list) or not all(isinstance(x, str) for x in self.archive_sources):
-            raise ValueError("intake.source はソース名の配列にしてください")
         self.feed = self.feed_mode()
-        self.raw_cleanup = self.raw_cleanup_mode()
         self.today, self.today_block = self.resolve_today()
-        self.teams_raw = self.setting("teams_raw", getattr(self.args, "teams_raw", None), None,
-                                      saved=self.settings.get("teams_raw"))
-        self.mail_raw = self.setting("mail_raw", getattr(self.args, "mail_raw", None), None,
-                                     saved=self.settings.get("mail_raw"))
-        configured_meetings = saved_intake.get("meetings", []) if isinstance(saved_intake, dict) else []
-        if not isinstance(configured_meetings, list) or len(configured_meetings) > 1:
-            raise ValueError("intake.meetings はウィザードで扱えるフォルダ1件以下の配列にしてください（設定は変更しません）")
-        existing_meetings = configured_meetings[0] if isinstance(configured_meetings, list) and len(configured_meetings) == 1 else None
-        self.meetings_raw = self.setting("meetings_raw", self.args.meetings_raw, None,
-                                         saved=self.settings.get("meetings_raw", existing_meetings))
         self.stay = self.copilot_stay()
         self.wiki_dir = self.resolve_wiki_dir()
         self.requested_roots = self.resolve_roots()
@@ -887,15 +827,22 @@ class Wizard:
         self.sources["feed"] = "既定"
         return "on"
 
-    def raw_cleanup_mode(self) -> str:
-        """生データの退避を、画面での変更、渡された値、前回の値の順に決める。どれもなければ候補だけ記録する。"""
-        for source, value in (("変更", self.picked_raw_cleanup), ("指定", getattr(self.args, "raw_cleanup", None)),
-                              ("前回", self.settings.get("raw_cleanup"))):
-            if value in RAW_CLEANUP_MODES:
-                self.sources["raw_cleanup"] = source
-                return value
-        self.sources["raw_cleanup"] = "既定"
-        return "dry-run"
+    def places(self, key: str) -> list[Path]:
+        """集約マークダウンの置き場所（共有・非共有）。画面での変更、渡された値、goalie.json の今の値の順。既定はなし。"""
+        try:
+            saved = intake.read_config(self.hub).get(INTAKE_PLACES[key])
+        except ValueError:
+            saved = None
+        for source, value in (("変更", self.picked_places.get(key)), ("指定", getattr(self.args, key, None)),
+                              ("前回", saved)):
+            if source == "変更" and key in self.picked_places:
+                self.sources[key] = source
+                return [path_for(path) for path in value]
+            if isinstance(value, list) and value and all(isinstance(path, str) and path for path in value):
+                self.sources[key] = source
+                return [path_for(path) for path in value]
+        self.sources[key] = ""
+        return []
 
     def resolve_today(self) -> tuple[str, dict]:
         """「今日」を使うかと、goalie.json に書く {"today_pilot": 値}。
@@ -989,18 +936,15 @@ class Wizard:
                 "dagu": ("Dagu", self.dagu.as_posix(), self.sources["dagu"]),
                 "obsidian": ("Obsidian", vault.as_posix() if vault else "未選択（選んでください）", ""),
                 "routines": ("業務係", self.routine_folder.as_posix() if self.routine_folder else "使わない", ""),
-                "intake": ("情報インテーク", self.intake_root.as_posix(), self.sources["intake"]),
+                "intake_public": ("集約マークダウン（共有）",
+                                  "; ".join(path.as_posix() for path in self.intake_places["intake_public"]) or "未指定",
+                                  self.sources["intake_public"]),
+                "intake_private": ("集約マークダウン（非共有）",
+                                   "; ".join(path.as_posix() for path in self.intake_places["intake_private"]) or "未指定",
+                                   self.sources["intake_private"]),
                 "intake_me": ("印付けの呼び名", ", ".join(self.intake_me) or "未設定（印付けをしない）",
                               self.sources["intake_me"]),
-                "intake_allow": ("原文を写すチャンネル", ", ".join(self.intake_allow) or "すべて",
-                                 self.sources["intake_allow"]),
                 "feed": ("出来事のフィード", FEED_MODES[self.feed], self.sources["feed"]),
-                "teams_raw": ("Teams の生データ", self.teams_raw.as_posix() if self.teams_raw else "未指定（変換しない）",
-                              self.sources["teams_raw"] if self.teams_raw else ""),
-                "mail_raw": ("メールのフォルダ", self.mail_raw.as_posix() if self.mail_raw else "未指定（変換しない）",
-                             self.sources["mail_raw"] if self.mail_raw else ""),
-                "meetings_raw": ("Teams 会議 JSON", self.meetings_raw.as_posix() if self.meetings_raw else "未指定（取り込まない）",
-                                 self.sources["meetings_raw"] if self.meetings_raw else ""),
                 "artifacts": ("成果物", self.artifacts.as_posix(), self.sources["artifacts"]),
                 "roots": ("探索ルート", ", ".join(self.requested_roots), self.sources["roots"]),
                 "stay": ("Copilot の待機", self.stay_label(), self.sources["stay"]),
@@ -1008,12 +952,6 @@ class Wizard:
                 "test_request": ("疎通確認のダミー依頼", ("置く" if self.test_request else "置かない")
                                  if self.sync is not None else "同期先が未定のため置けない", ""),
                 "today": ("「今日」", TODAY_MODES[self.today], self.sources["today"]),
-                "archive_shared": ("Git共有する原文", ", ".join(self.archive_shared) or "なし（すべて非共有）",
-                                   self.sources["archive_shared"]),
-                "archive_sources": ("原文保管するソース", ", ".join(self.archive_sources) or "なし（写さない）", ""),
-                "raw_cleanup": ("生データの退避", RAW_CLEANUP_MODES[self.raw_cleanup]
-                                if self.teams_raw or self.mail_raw else "生データの指定が無いため使わない",
-                                self.sources["raw_cleanup"] if self.teams_raw or self.mail_raw else ""),
             }
             print("\n設定内容")
             for number, key in enumerate(ITEMS, 1):
@@ -1059,34 +997,16 @@ class Wizard:
                       [path for path, _ in detect_obsidian_vaults(obsidian_settings_path(self.home))])
         elif key == "routines":
             self.pick("routines", "業務係ワークスペース", [self.root / "routines"], "使わない")
-        elif key == "intake":
-            self.pick("intake", "情報インテークのルート", self.intake_candidates)
+        elif key == "intake_public":
+            self.pick_places(key, "集約マークダウンの共有の置き場所")
+        elif key == "intake_private":
+            self.pick_places(key, "集約マークダウンの非共有の置き場所（DM など。同期・Git の外）")
         elif key == "intake_me":
             self.pick_names("intake_me", "本人の呼び名（Teams の表示名・メンション名など）")
-        elif key == "intake_allow":
-            self.pick_names("intake_allow", "原文を写すチャンネル（例 teams/general、mail/inbox。0 ですべて）")
         elif key == "feed":
             self.pick_feed()
         elif key == "today":
             self.pick_today()
-        elif key == "raw_cleanup":
-            self.pick_raw_cleanup()
-        elif key == "archive_shared":
-            self.pick_names("archive_shared", "Git共有する原文（source:channel のパターン。例 teams:teams/開発/*、未指定は全件非共有）")
-            if key in self.picked_names:
-                try:
-                    intake_archive.shared_patterns(self.picked_names[key])
-                except ValueError as error:
-                    print(error)
-                    del self.picked_names[key]
-        elif key == "archive_sources":
-            self.pick_names("archive_sources", "原文保管するソース（例 teams,mail,slack）")
-        elif key == "teams_raw":
-            self.pick("teams_raw", "Teams の生データの inbox（goalie の inbox の外）", (), "使わない")
-        elif key == "mail_raw":
-            self.pick("mail_raw", "Outlook のメールをテキストで置いたフォルダ（goalie の inbox の外）", (), "使わない")
-        elif key == "meetings_raw":
-            self.pick("meetings_raw", "PAD の Teams 会議 JSON フォルダ（非共有・情報インテークの外）", (), "使わない")
         elif key == "artifacts":
             self.pick("artifacts", "成果物フォルダ", [self.root / "artifacts"])
         elif key == "roots":
@@ -1173,12 +1093,20 @@ class Wizard:
         elif answer:
             print("1 か 0 を入力してください。")
 
-    def pick_raw_cleanup(self) -> None:
-        answer = input("生データの退避（1: 候補だけ記録、2: 移す、0: しない、Enter: 変更しない） > ").strip()
-        if answer in RAW_CLEANUP_ANSWERS:
-            self.picked_raw_cleanup = RAW_CLEANUP_ANSWERS[answer]
-        elif answer:
-            print("1、2、0 のいずれかを入力してください。")
+    def pick_places(self, key: str, label: str) -> None:
+        answer = input(f"{label}（絶対パス。; 区切りで複数、0: 使わない、Enter: 変更しない） > ").strip()
+        if answer == "0":
+            self.picked_places[key] = []
+            return
+        paths = [part.strip().strip('"') for part in answer.split(";")]
+        paths = [path for path in paths if path]
+        if not paths:
+            return
+        relative = [path for path in paths if not Path(path).expanduser().is_absolute()]
+        if relative:
+            print(f"置き場所は絶対パスで入力してください（{', '.join(relative)}）。")
+        else:
+            self.picked_places[key] = paths
 
     def pick_today(self) -> None:
         answer = input("「今日」（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
@@ -1369,12 +1297,28 @@ class Wizard:
         return self.configured("engine_switch", str(path), ready, configure)
 
     def information_intake(self) -> str:
-        root = self.intake_root
-        self.note(f"情報インテークのルート {root}（{self.sources['intake']}）を {layout.rel(self.hub, 'intake.json').as_posix()} に記録します。")
-        self.note("ルート配下のフォルダ名と深さは自由で、取り込み DAG が自分のフォルダを作ります。依頼受付の inbox/ とは別経路です。")
-        self.note("索引と処理済みの状態は goalie の内部に持ちます。既存の info-store フォルダは触りません。")
-        # Git 管理する Vault と Wiki の両方で効くよう、各ルートの相対規則にする。
-        privacy_rules = {root: intake.INBOX_IGNORE}
+        public, private = self.intake_places["intake_public"], self.intake_places["intake_private"]
+        if public or private:
+            self.note(f"集約マークダウンの置き場所（共有 {'; '.join(p.as_posix() for p in public) or 'なし'}、"
+                      f"非共有 {'; '.join(p.as_posix() for p in private) or 'なし'}）を {GOALIE_CONFIG.as_posix()} の intake に記録します。")
+            self.note("goalie は集約マークダウンを読むだけで、書き換えません。取得と集約は外の仕組みが行います。")
+        else:
+            self.note(f"集約マークダウンの置き場所が未指定です。確認画面の {item('intake_public')}・{item('intake_private')} で指定すると、"
+                      "フィード・「今日」・印付けが集約マークダウンを読みます。")
+        for path in [*public, *private]:
+            if not path.is_dir():
+                self.note(f"{path.as_posix()} はまだありません（外の仕組みが作ります）。")
+        overlap = self.places_overlap()
+        if overlap:
+            self.note("集約マークダウンの共有と非共有の置き場所が重なっています。別のフォルダにしてください"
+                      "（重なった置き場所は goalie.json に書きません）。", alert=True)
+        for path in private:
+            for label, place in (("Obsidian の vault", self.vault), ("同期先", self.sync)):
+                if place is not None and path.resolve().is_relative_to(place.resolve()):
+                    self.note(f"非共有の置き場所 {path.as_posix()} が{label}の中にあります。同期・検索の索引の外に置いてください。",
+                              alert=True)
+        # Git 管理する Vault と Wiki の両方で効くよう、各ルートの相対規則にする。非共有の置き場所は全件を Git から外す。
+        privacy_rules = {path: intake.INBOX_IGNORE for path in private if path.is_dir()}
         for place, rules in ((self.knowledge_wiki, intake.WIKI_IGNORE),
                              (self.knowledge_wiki / "private" if self.knowledge_wiki else None, intake.INBOX_IGNORE),
                              (self.vault, intake.MIXED_VAULT_IGNORE),
@@ -1383,18 +1327,9 @@ class Wizard:
                 privacy_rules[place] = privacy_rules.get(place, ()) + rules
         privacy_ready = all(before == after for _, before, after in (
             intake.gitignore_content(place, rules) for place, rules in privacy_rules.items()))
-        self.note("Git 除外: 情報インテークは全件を除外します。原文保管は設定した共有パターンだけ Wiki/sources/、"
-                  "その他は Wiki/private/sources/ に保管します。Teams チャットは常に非共有です。"
-                  "私的な内容が混ざる agent/・ハブの台帳・退避先も除外します。")
-        self.note("既に Git で追跡・コミットしたデータは自動削除しません。同期前に索引・履歴を確認し、"
-                  "チャットから作った Wiki の要約や知識、生データも共有可能か確認してください。")
-        self.note("過去分を保管するには teams_adapter.py --dir <ハブ> --src <過去のフォルダ> --status done を一度実行します。"
-                  "現在の生データとは別に指定し、許可済みチャンネルは次の原文保管で写します。")
-        self.note(f"取り込み DAG の雛形は {DAG_TEMPLATES / 'intake-crawler.example.yaml'} です（未検証）。")
-        try:
-            current = intake.read_root(self.hub)
-        except ValueError:
-            current = None
+        self.note("Git 除外: 非共有の集約マークダウンは全件を除外します。"
+                  "私的な内容が混ざる agent/・ハブの台帳も除外します。")
+        self.note("既に Git で追跡・コミットしたデータは自動削除しません。同期前に索引・履歴を確認してください。")
 
         policy = self.hub / "policy.json"
         sync = supports_proposal_sync(self.hub)
@@ -1430,7 +1365,6 @@ class Wizard:
                 # 再実行と goalie system drift が同じ選択を使えるように残す（選んだものは使える条件が揃う前でも残す。
                 # 既定の「使う」は、実際に反映したときだけ残す）。
                 self.settings["feed"] = self.feed
-            root.mkdir(parents=True, exist_ok=True)
             tracked = False
             for place, rules in privacy_rules.items():
                 intake.ensure_gitignore(place, rules)
@@ -1438,8 +1372,6 @@ class Wizard:
                     tracked = True
                     self.note(f"{place} に除外対象で既に Git 追跡中のファイルがあります。"
                               "Git 同期前に索引と履歴を確認してください（自動削除しません）。", alert=True)
-            if current != root:
-                intake.write_root(self.hub, root)
             if pending or harvest:
                 with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                     data = read_object(policy)
@@ -1468,10 +1400,11 @@ class Wizard:
                 section["intake"] = feeding
                 self.runner.write_export_json(obsidian, config)
             # policy.json が無くても、出来事のフィードの切り替え（obsidian.json）は済ませてから未設定と返す。
-            return "要確認" if tracked else ("未設定" if missing else None)
+            return "要確認" if tracked or overlap else ("未設定" if missing else None)
 
-        ready = root.is_dir() and current == root and not missing and not pending and not harvest and not switch and privacy_ready
-        return self.configured("information_intake", str(root), ready, create)
+        value = json.dumps({"public": [str(p) for p in public], "private": [str(p) for p in private]}, ensure_ascii=False)
+        ready = not overlap and not missing and not pending and not harvest and not switch and privacy_ready
+        return self.configured("information_intake", value, ready, create)
 
     def feed_plan(self, sync: bool) -> str:
         """出来事のフィードの選択を、使える条件と今の設定に照らして説明し、反映する値を返す。"""
@@ -1817,18 +1750,15 @@ class Wizard:
         self.note(f"全体を止めるときは、確認画面の {item('today')} で 0 を選ぶか、{path} の today_pilot.enabled を false にします。"
                   "Copilot だけ止めるには copilot_dispatch を false にします。未取得の依頼は保留され、着手済みの処理は止まりません。")
 
-    def apply_archive_settings(self) -> None:
-        """明示的に選んだ振り分けだけ、手編集した設定にも反映する。"""
-        selected = {}
-        if "archive_shared" in self.picked_names or self.args.archive_shared is not None:
-            selected["archive_shared"] = self.archive_shared
-        if "archive_sources" in self.picked_names or self.args.archive_sources is not None:
-            selected["source"] = self.archive_sources
+    def apply_places(self) -> None:
+        """明示的に選んだ集約マークダウンの置き場所だけ、手編集した設定にも反映する。"""
+        selected = {INTAKE_PLACES[key]: [str(path) for path in self.intake_places[key]] for key in INTAKE_PLACES
+                    if key in self.picked_places or getattr(self.args, key, None) is not None}
         path = self.hub / GOALIE_CONFIG
-        if not selected or not path.is_file():
+        if not selected or not path.is_file() or self.places_overlap():
             return
         if path.is_symlink():
-            raise ValueError("原文保管の設定ファイルにリンクは使えません")
+            raise ValueError("goalie の設定ファイルにリンクは使えません")
         data = read_object(path)
         section = data.setdefault("intake", {})
         if not isinstance(section, dict):
@@ -1841,12 +1771,12 @@ class Wizard:
         replace_file(path, content)
         if unedited:
             self.generated[str(path)] = content_digest(content)
-        self.note("原文の共有設定を反映しました（ほかの項目はそのまま）。")
+        self.note("集約マークダウンの置き場所を反映しました（ほかの項目はそのまま）。")
 
     def dag_setup(self) -> str:
         if not self.read_only:
             self.apply_today()
-            self.apply_archive_settings()
+            self.apply_places()
         directory = self.dagu
         if directory == self.dagu_dags and not self.watch_ready:
             directory = self.root / "dagu"
@@ -1911,21 +1841,10 @@ class Wizard:
             status = "未設定"
         else:
             if not self.read_only:
-                # goalie system drift が同じ DAG を作り直せるように、印付けと原文の保管の設定を残す。
+                # goalie system drift が同じ設定を作り直せるように、印付けの呼び名と置き場所を残す。
                 self.settings["intake_me"] = self.intake_me
-                self.settings["intake_allow"] = self.intake_allow
-                self.settings["archive_shared"] = self.archive_shared
-                self.settings["archive_sources"] = self.archive_sources
-                self.settings["raw_cleanup"] = self.raw_cleanup
-                for key in ("teams_raw", "mail_raw", "meetings_raw"):
-                    if getattr(self, key) is not None:
-                        self.settings[key] = str(getattr(self, key))
-                    else:
-                        self.settings.pop(key, None)
-                if self.knowledge_wiki is not None:
-                    self.settings["intake_wiki"] = str(self.knowledge_wiki)
-                else:
-                    self.settings.pop("intake_wiki", None)
+                for key, paths in zip(INTAKE_PLACES, self.written_places()):
+                    self.settings[key] = [str(path) for path in paths]
             status = self.configured("dagu", str(directory), matches and submitted.is_file(), create)
         return status
 
@@ -1946,68 +1865,48 @@ class Wizard:
                               "Dagu から外してください。", alert=True)
         return removable
 
+    def places_overlap(self) -> bool:
+        public, private = self.intake_places["intake_public"], self.intake_places["intake_private"]
+        return any(a == b or a.is_relative_to(b) or b.is_relative_to(a) for a in public for b in private)
+
+    def written_places(self) -> tuple[list[Path], list[Path]]:
+        """goalie.json に書く置き場所。重なっていれば書かず、今の値のままにする（読み手が止まる設定を書かない）。"""
+        if not self.places_overlap():
+            return self.intake_places["intake_public"], self.intake_places["intake_private"]
+        try:
+            places = intake.read_roots(self.hub) or {}
+        except ValueError:
+            places = {}
+        return list(places.get("public", [])), list(places.get("private", []))
+
     def goalie_config(self) -> str:
-        """取り込み（アダプタ）・印付け・原文の保管の設定を含めた goalie.json。"""
-        raws = {}
-        for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ"), ("meetings_raw", "Teams 会議 JSON")):
-            raw = getattr(self, key)
-            if raw is None:
-                continue
-            if raw.resolve().is_relative_to(self.intake_root.resolve()) or \
-                    self.intake_root.resolve().is_relative_to(raw.resolve()):
-                self.note(f"{label} {raw.as_posix()} が情報インテークのルートと重なるため、取り込みません。"
-                          f"goalie の inbox の外に置き、確認画面の {item(key)} で指定し直してください。", alert=True)
-            else:
-                raws[key] = raw
-        if not raws:
-            self.note(f"取り込みは、確認画面の {item('teams_raw')} で Teams の生データの inbox か、"
-                      f"{item('mail_raw')} でメールのフォルダ、{item('meetings_raw')} で Teams 会議 JSON を指定すると動きます。")
-        else:
-            names = "・".join(label for key, label in (("teams_raw", "Teams の生データ"), ("mail_raw", "メールのフォルダ"), ("meetings_raw", "Teams 会議 JSON"))
-                             if key in raws)
-            self.note(f"取り込み（5 分ごと）: {names}を読み、共通形式の項目にして情報インテークに書きます"
-                      "（元のファイルは書き換えません）。")
-        if "meetings_raw" in raws:
-            self.note("会議 JSON は常に非共有原文です。原文保管するソースに teams-meeting を加えてください。"
-                      "フィードの要約・提案で Copilot に渡す場合は社内の許可範囲を確認してください。")
+        """集約マークダウンの置き場所・印付けの設定を含めた goalie.json。"""
+        public, private = self.written_places()
+        if public or private:
+            self.note("集約マークダウン: フィード・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
+                      "（書き換えません）。非共有の投稿を Copilot に渡すのは intake.allow_private_copilot が true の場合だけです。")
+        if private:
+            self.note("非共有投稿の本文は出来事ノートに、題名・パスはハブの索引や収穫結果に残ります。"
+                      "本人専用の Vault とハブを使い、共有同期・公開・Git の対象から外してください。")
         if not self.intake_me:
             self.note(f"印付けは、確認画面の {item('intake_me')} で本人の呼び名を指定すると動きます。")
         elif not supports_proposal_sync(self.hub):
             self.note("印付けは、ハブがワークスペースになってから動きます。")
-        else:
-            self.note(f"印付け（取り込みと同じ回）: 呼び名 {', '.join(self.intake_me)} への担当・期限・返信待ちを"
-                      "Copilot が判定し、情報インテークの Markdown に印を付けます。")
-        wiki = self.knowledge_wiki
-        if wiki is not None:
-            if not self.archive_sources:
-                self.note(f"原文の保管: 保管するソースが無いため、何も写しません（確認画面の {item('archive_sources')}）。")
-            else:
-                where = f"チャンネル {', '.join(self.intake_allow)}" if self.intake_allow else "すべてのチャンネル"
-                self.note(f"原文の保管（取り込みと同じ回）: {where} の原文（{', '.join(self.archive_sources)}）を"
-                          f" {wiki.as_posix()} の sources/（共有）か private/sources/（非共有）に、スレッドごと、"
-                          "チャットは 1 か月ごとに写します。共有するのは確認画面の"
-                          f" {item('archive_shared')} に合うものだけです。")
-        if self.teams_raw or self.mail_raw:
-            if self.raw_cleanup == "dry-run":
-                self.note(f"生データの退避: 候補だけ {(self.hub / '.goalie/raw-cleanup.json').as_posix()} に記録します。"
-                          f"移すときは確認画面の {item('raw_cleanup')} で「移す」を選びます。")
-            elif self.raw_cleanup == "move":
-                self.note("生データの退避: アーカイブ済みで 30 日たった Teams の書き出し・メールを、ハブの raw-old/ へ移します"
-                          "（消しません。raw_cleanup.py restore で戻せます）。元のフォルダを読むほかのツールからは見えなくなります。")
+        elif public or private:
+            self.note(f"印付け（5 分ごと）: 呼び名 {', '.join(self.intake_me)} への担当・期限・返信待ちを"
+                      "Copilot が判定し、goalie の台帳に記録します（集約マークダウンには書きません）。")
         self.note_today()
         try:
             previous = json.loads((self.hub / GOALIE_CONFIG).read_text(encoding="utf-8-sig")).get("feed_triage")
         except (OSError, ValueError, AttributeError):
             previous = None
-        return render_goalie_config(self.hub, self.sync_path, self.artifacts, teams_raw=raws.get("teams_raw"),
-                                    mail_raw=raws.get("mail_raw"), meetings_raw=raws.get("meetings_raw"), names=self.intake_me, wiki=wiki,
-                                    channels=self.intake_allow, feed=self.feed, today=self.today_block,
-                                    archive_shared=self.archive_shared, archive_sources=self.archive_sources,
-                                    raw_cleanup=self.raw_cleanup,
+        return render_goalie_config(self.hub, self.sync_path, self.artifacts, intake_public=public,
+                                    intake_private=private, names=self.intake_me, feed=self.feed,
+                                    today=self.today_block,
                                     previous_triage=previous if isinstance(previous, dict) else None)
 
     def resolve_knowledge_wiki(self) -> None:
-        """原文の保管先。スキルと同じ vault の Wiki（既定 llm-wiki/）を使う。"""
+        """スキルと同じ vault の Wiki（既定 llm-wiki/）。Git 除外の規則に使う。"""
         offset = len(self.lines)
         try:
             vault = self.select_obsidian_vault()
@@ -2018,10 +1917,10 @@ class Wizard:
         # vault の検出結果はスキルのインストールで記録する。
         del self.lines[offset:]
         if wiki is not None:
-            intake_root = self.intake_root.resolve()
-            if wiki.resolve().is_relative_to(intake_root) or intake_root.is_relative_to(wiki.resolve()):
-                self.note(f"Wiki {wiki} と情報インテークのルートが重なるため、原文の保管の DAG は生成しません。", alert=True)
-                wiki = None
+            for path in [*self.intake_places["intake_public"], *self.intake_places["intake_private"]]:
+                if wiki.resolve().is_relative_to(path.resolve()) or path.resolve().is_relative_to(wiki.resolve()):
+                    self.note(f"Wiki {wiki} と集約マークダウンの置き場所 {path.as_posix()} が重なっています。"
+                              "集約マークダウンは Wiki の外（人が編集しない場所）に置いてください。", alert=True)
         self.knowledge_wiki = wiki
 
     def copilot(self) -> str:
@@ -2232,7 +2131,7 @@ class Wizard:
         wiki_dir = self.wiki_dir
         wiki = obsidian_wiki_path(vault, wiki_dir)
         if not preview:
-            # 原文の保管の DAG と再実行が同じ Wiki フォルダを使えるように残す。
+            # 再実行でも同じ Wiki フォルダを使う。
             self.settings["obsidian_wiki_dir"] = wiki_dir
         self.note(f"選んだ Obsidian 接続先{'（予定）' if preview else ''} {vault}。"
                   f"新規設定の書き込み先フォルダ {wiki}。")
@@ -2504,7 +2403,7 @@ class Wizard:
             drift_command = "& " + drift_command
         self.note(f'一括診断は {command} system doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
-        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・フィード・提案・原文保存を確認し、終了時に削除します。')
+        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・フィード・提案・集約マークダウンの読み取りを確認し、終了時に削除します。')
         for root, hook in self.existing_goalie_hooks():
             self.note(f'既存フック {hook.as_posix()} は上書きしません。統合プラグインを有効にする前に控えを取り、'
                       'Goalie のフック登録だけを外します（手編集した他のフックは残す）。')
@@ -2711,32 +2610,6 @@ def restore(options: Options) -> int:
     )
 
 
-def import_wiki(options: Options) -> int:
-    import intake_import
-    hub = ask_path("ハブ", path_for(options.hub) if options.hub else last_hub(setup_home()))
-    if hub is None:
-        return 130
-    wiki = intake_import.wiki_for(hub)
-    src = ask_path("コピー元のファイルまたはフォルダ")
-    if src is None:
-        return 130
-    dest = input("コピー先（sources/ からの相対フォルダ、Enter: 中止） > ").strip()
-    if not dest:
-        return 130
-    visibility = {"1": "shared", "2": "private"}.get(input("1. 共有  2. 非共有（Enter: 中止） > ").strip())
-    if not visibility:
-        return 130
-    target = intake_import.destination(wiki, dest, visibility)
-    counts = intake_import.run(hub, src, dest, visibility, dry_run=True)
-    print(f"コピー先: {target}（{visibility}）・新規 {counts['新規']} 件・同一 {counts['変更なし']} 件")
-    if input("コピーを実行しますか？（y: 実行、その他: 中止） > ").strip().lower() != "y":
-        return 130
-    result = intake_import.run(hub, src, dest, visibility)
-    print(f"コピー完了: {result['新規']} 件、変更なし {result['変更なし']} 件")
-    return 0
-
-
-
 def migrate_wiki(options: Options) -> int:
     import wiki_migration
     home = setup_home()
@@ -2778,7 +2651,7 @@ def migrate_wiki(options: Options) -> int:
         return 130
     wiki_migration.migrate(ctx, target, share=share == "2")
     print("Wiki の移行と参照先変更が完了しました。旧フォルダは控えとして残りました。")
-    print("Dagu と Copilot を再開する前に新しい Wiki で検索・原文の保管を確認してください。")
+    print("Dagu と Copilot を再開する前に新しい Wiki で検索と非共有領域を確認してください。")
     return 0
 
 
@@ -2867,8 +2740,6 @@ def start(options: Options | None = None) -> int:
         print()
         if mode == "restore":
             return restore(options)
-        if mode == "import":
-            return import_wiki(options)
         if mode == "migrate":
             return migrate_layout(options)
         if mode == "wiki-migrate":

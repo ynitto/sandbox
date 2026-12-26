@@ -3017,6 +3017,9 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
                    for row in rows):
                 return denied("運用改善の提案は1日1件までです")
         record = {key: prop[key] for key in ("title", "why", "sources", "size", "risk", "suggested_route")}
+        if any("visibility" in source for source in evidence.values()):
+            import intake
+            record["visibility"] = intake.visibility(*evidence.values())
         record.update(id=pid, evaluation_id=ident, signal_ids=sorted(evidence), evidence=list(evidence.values()),
                       status="pending", received_at=iso(ts), decision=None, append_target=None)
         if not workspace_mode:
@@ -3122,6 +3125,8 @@ def discovery_history(d: Path, proposal: dict, event: str, status: str, reason: 
     row = {"event_id": event_id, "at": iso(ts), "proposal_id": proposal["id"],
            "signal_ids": proposal.get("signal_ids", []), "event": event, "status": status,
            "reason": reason, "execution_ref": ref}
+    if "visibility" in proposal:
+        row["visibility"] = proposal["visibility"]
     if event == "decision" and proposal.get("auto"):
         row["decision"] = proposal["decision"]
     with path.open("a", encoding="utf-8") as stream:
@@ -3143,6 +3148,8 @@ def register_discovery(plan: dict, proposal: dict, ts: float) -> dict:
         text = f'{proposal["title"]}\n\n{proposal["why"]}'
         details = {"signal_ids": proposal["signal_ids"],
                    "source_paths": [source["source_path"] for source in proposal["evidence"]]}
+        if "visibility" in proposal:
+            details["visibility"] = proposal["visibility"]
         ref = {"kind": plan["kind"], "dir": str(target), "event_id": plan["event_id"]}
         if creating:
             work = work_path(target)
@@ -3420,6 +3427,8 @@ def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
     details = {"proposal_id": proposal["id"], "signal_ids": proposal["signal_ids"],
                "source_paths": [item["source_path"] for item in proposal["evidence"]],
                "from_workspace": str(source_ws)}
+    if "visibility" in proposal:
+        details["visibility"] = proposal["visibility"]
     d = discovery_work_append_target(target_ws, proposal)
     append = d is not None
     if d is not None:
@@ -3442,6 +3451,8 @@ def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
                 put_event(d, state, {"from": "discovery", "proposal_id": proposal["id"], "text": text}, ts)
                 for key in ("signal_ids", "source_paths"):
                     origin[key] = sorted(set(origin.get(key, [])) | set(details[key]))
+                if proposal.get("visibility") == "private":
+                    origin["visibility"] = "private"
                 origin.setdefault("proposal_ids", []).append(proposal["id"])
                 save_state(d, state)
     else:
@@ -5010,6 +5021,7 @@ def save_proposal_check_result(path, valid):
 
 
 def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
+    import intake
     import runner
 
     config = discovery.parse_policy(policy, d)
@@ -5025,6 +5037,8 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
             try:
                 row, digest = read_sync_proposal(path)
             except ValueError:
+                continue
+            if not intake.allowed(d, row):
                 continue
             snapshots.append(row)
             gate = proposal_check_gate(row, digest, config, ts)
@@ -5047,11 +5061,11 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
                 work = load_work_state(indexed_work_folder(target, entry)) or {}
                 origin = work.get("discovery_origin")
                 title = work.get("request", "").partition("\n")[0]
-                if isinstance(origin, dict) and title:
+                if isinstance(origin, dict) and title and intake.allowed(d, origin):
                     snapshots.append({"id": entry["id"], "title": title,
                                       "signal_ids": origin.get("signal_ids", []),
                                       "evidence": [{"source_path": path} for path in origin.get("source_paths", [])]})
-    signals = {row["id"]: row["summary"] for row in discovery.active_signals(d)}
+    signals = {row["id"]: row["summary"] for row in discovery.active_signals(d) if intake.allowed(d, row)}
     meta = {"stage": "proposal_evaluation", "to": str(d.resolve()), "stage_approved": True}
     _, engine, engine_reason, kiro = runner.engine_choice(box, meta)
     for batch in batches.values():
@@ -5146,6 +5160,9 @@ def export_proposals(queue: Path, outbox: Path, report: dict, *, settings=None) 
             report["invalid"].append(path.name)
             continue
         if row["status"] != "pending":
+            continue
+        if row.get("visibility") == "private":
+            report["skipped"].append(row["id"])
             continue
         ident = row["id"]
         check = row.get("check") or {}
@@ -6029,7 +6046,7 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
                         help="テストイベントが同期 inbox から outbox までどこで止まったかを追う（既定 setup-wizard-test）")
 
-    e2e = sub.add_parser("e2e", help="合成データで依頼・フィード・提案の方向性・原文保存を確認する")
+    e2e = sub.add_parser("e2e", help="合成データで依頼・フィード・提案の方向性・集約マークダウンの読み取りを確認する")
     e2e.add_argument("--dir", help="ハブフォルダ（ウィザードのツールパスを参照する場合）")
     e2e.add_argument("--change-watch", help="change-watch の実行ファイル、.pyz または .py")
     e2e.add_argument("--bridge", help="teams_bridge.py のパス")

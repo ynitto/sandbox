@@ -529,6 +529,8 @@ LABELS = dict(small="小", medium="中", large="大", readonly="読むだけ", l
 def idea_fields(row):
     data = {key: safe(LABELS.get(row[key], row[key])).replace("\n", " ")
             for key in ("title", "why", "size", "risk", "suggested_route", "received_at")}
+    if "visibility" in row:
+        data["visibility"] = row["visibility"]
     data["route"] = data.pop("suggested_route")
     return data
 

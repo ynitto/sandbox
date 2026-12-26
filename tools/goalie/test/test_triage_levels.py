@@ -14,6 +14,7 @@ import feed_audit
 import feed_events as fe
 import feed_levels as fl
 import feed_triage as ft
+import intake_fixtures as fixtures
 import learning
 import obsidian_frontend as ob
 import runner
@@ -110,14 +111,12 @@ class LevelTests(unittest.TestCase):
         for value in (-1, True, "0"):
             self.assertEqual(fl.settings({"audit_max_per_day": value})["audit_max_per_day"], 20)
 
-    def test_cc_uses_only_adapter_headers_without_rereading(self):
-        item = dict(source="mail", path="mail.md", identity="m", updated_at="")
+    def test_cc_uses_only_mail_headers_of_the_post(self):
         for body, expected in (("件名: a\nCC: 山田\n\n本文", True),
                                ("件名: a\n宛先: 山田\nCC: 山田", False),
                                ("件名: a\n\n本文\nCC: 山田", False)):
-            with mock.patch.object(fe.intake, "_read", return_value=(body, None)) as read:
-                self.assertEqual(fe.cc_only(fe.ordered([item]), ["山田"]), expected)
-                read.assert_called_once()
+            item = dict(source="mail", path="mail.md", identity="m", updated_at="", body=body)
+            self.assertEqual(fe.cc_only(fe.ordered([item]), ["山田"]), expected)
 
     def test_configured_keywords_senders_and_channels(self):
         watch = prefilter("本番の切替日程です", conf={"watch_keywords": ["本番"]})
@@ -303,10 +302,9 @@ class FeedLearningTests(unittest.TestCase):
     at = base.FeedTests.at
 
     def configure(self, **triage):
-        config = self.ws / ".goalie/config/goalie.json"
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(json.dumps({"intake": {"me": ["山田"]}, "feed_triage": triage}, ensure_ascii=False),
-                          encoding="utf-8")
+        config = fixtures.configure(self.ws, public=[self.inbox], me=["山田"])
+        data = json.loads(config.read_text(encoding="utf-8"))
+        config.write_text(json.dumps({**data, "feed_triage": triage}, ensure_ascii=False), encoding="utf-8")
 
     def ledger(self):
         path = self.ws / learning.LEDGER
@@ -333,14 +331,18 @@ class FeedLearningTests(unittest.TestCase):
         self.prepare()
         self.configure()
         self.post("room", "a", "共有", author="鈴木")
-        dm = self.post("dm", "b", "共有", author="鈴木")
-        dm.write_text(dm.read_text(encoding="utf-8").replace('status:', 'channel: "chat/鈴木"\nstatus:'), encoding="utf-8")
+        dm = self.post("dm", "b", "共有", author="鈴木", channel="teams/chat/b")
+        private = self.inbox.parent / "private"
+        private.mkdir()
+        dm.rename(private / dm.name)
+        fixtures.post_file(private, "team.md", id="team", title="team", channel="teams/project", author="鈴木")
+        fixtures.configure(self.ws, public=[self.inbox], private=[private])
         self.sync()
-        for name in ("room", "dm"):
+        for name in ("room", "dm", "team"):
             self.press(self.path(name), triage_fixed=fl.label(4))
         self.sync(NOW + dt.timedelta(minutes=1))
         rows = self.ledger()
-        self.assertCountEqual([r["scope"] for r in rows], ["teams:dm", "teams:channel"])
+        self.assertCountEqual([r["scope"] for r in rows], ["teams:dm", "teams:channel", "teams:private"])
         for scope in ("teams:dm", "teams:channel"):
             agg = learning.aggregate(rows, "triage", NOW, scope=scope)
             self.assertEqual(agg["L4"]["sender:鈴木"]["n"], 1)
@@ -473,7 +475,7 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual(self.fields("c")["triage_rule_status"], "stopped")
         self.assertEqual(self.fields("c")["triage_severe"], "1")
         self.assertEqual(self.fields("c")["triage_level"], "2")
-        queued = ft.candidates(self.ws, self.inbox, ft.load_ledger(self.ws), later, 10)
+        queued = ft.candidates(self.ws, ft.load_ledger(self.ws), later, 10)
         row = next(r for r in queued if r["event"] == self.fields("c")["feed_id"])
         ob.save(self.ws / ft.LEDGER, {"judged": {row["event"]: {
             "pin": row["pin"], "input_digest": row["input_digest"], "level": 0, "summary": "共有"}}})
@@ -580,7 +582,11 @@ class FeedLearningTests(unittest.TestCase):
         self.low_series(2, audit_min_confirmations=1)
         self.sync(NOW + dt.timedelta(days=7))
         dm = self.post("dm", "dm", "成功しました", author="ボット")
-        dm.write_text(dm.read_text(encoding="utf-8").replace('status:', 'channel: "chat/鈴木"\nstatus:'), encoding="utf-8")
+        private = self.inbox.parent / "private"
+        private.mkdir()
+        dm.rename(private / dm.name)
+        fixtures.post_file(private, "team.md", id="team", title="team", channel="teams/project", author="鈴木")
+        fixtures.configure(self.ws, public=[self.inbox], private=[private])
         self.press(self.path("x0"), triage_fixed="L0", triage_adopt=True)
         self.sync(NOW + dt.timedelta(days=7))
         self.assertEqual(self.fields("x1")["triage_rule_status"], "enabled")

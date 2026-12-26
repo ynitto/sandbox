@@ -20,14 +20,13 @@ def parse(argv) -> setup_wizard.Options:
     for flag in ("--check", "--yes", "--test-request"):
         parser.add_argument(flag, action="store_true")
     parser.add_argument("--stay", type=int)
-    for flag in ("--root", "--intake-me", "--intake-allow", "--archive-shared", "--archive-sources"):
+    for flag in ("--root", "--intake-me", "--intake-public", "--intake-private"):
         parser.add_argument(flag, action="append")
     for flag in ("--restore", "--obsidian-vault", "--obsidian-wiki-dir", "--root-dir", "--hub", "--sync-dir",
-                 "--artifact-dir", "--dagu-dir", "--intake-dir", "--teams-raw", "--mail-raw", "--meetings-raw"):
+                 "--artifact-dir", "--dagu-dir"):
         parser.add_argument(flag)
     parser.add_argument("--feed", choices=tuple(setup_wizard.FEED_MODES))
     parser.add_argument("--today", choices=tuple(setup_wizard.TODAY_MODES))
-    parser.add_argument("--raw-cleanup", choices=tuple(setup_wizard.RAW_CLEANUP_MODES))
     return setup_wizard.Options(**vars(parser.parse_args([str(value) for value in argv])))
 
 

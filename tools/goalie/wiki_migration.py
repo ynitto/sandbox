@@ -21,7 +21,6 @@ import tempfile
 import uuid
 
 import intake
-import intake_archive
 import layout
 import runner
 
@@ -120,7 +119,6 @@ class Context:
     home: Path
     vault: Path
     roots: list[Path]
-    archive_root: Path | None
     config: dict
     registries: dict
     personal: dict[Path, str]
@@ -139,9 +137,6 @@ def discover(hub: Path, home: Path) -> Context:
     vault_config = object_at(layout.place(hub, "obsidian.json"), {})
     vault = Path(vault_config["vault"]).expanduser() if vault_config.get("vault") else None
     registries, roots, personal = {}, [], {}
-    archive_root = safe(Path(section["wiki"]).expanduser(), stat.S_ISDIR) if section.get("wiki") else None
-    if archive_root:
-        roots.append(archive_root)
     for agent in AGENTS:
         path = home / agent / "skill-registry.json"
         registry = object_at(path, {})
@@ -203,7 +198,7 @@ def discover(hub: Path, home: Path) -> Context:
             raise ValueError("ペルソナまたは記憶の保存先が Wiki 全体を含みます")
         if not any(path.is_relative_to(root) for root in roots):
             roots.append(path)
-    return Context(hub, home, vault, roots, archive_root, config, registries, personal)
+    return Context(hub, home, vault, roots, config, registries, personal)
 
 
 def destination(ctx, value):
@@ -216,13 +211,13 @@ def destination(ctx, value):
     for source in ctx.roots:
         if source != target and (source.is_relative_to(target) or target.is_relative_to(source)):
             raise ValueError("Wiki が入れ子になる保存先は指定できません")
-    root = intake.read_root(ctx.hub)
+    roots = intake.all_roots(intake.read_roots(ctx.hub))
     if target.is_relative_to(ctx.hub / ".goalie") or target.is_relative_to(ctx.hub / ".copilot-jobs"):
         raise ValueError("ハブの管理領域は Wiki にできません")
     if (target / ".git").exists() or (target / ".obsidian").exists():
         raise ValueError("移行先は別のリポジトリや Vault にできません")
-    if root and (target.is_relative_to(root) or root.is_relative_to(target)):
-        raise ValueError("情報インテークと Wiki の保存先は重ねられません")
+    if any(target.is_relative_to(root) or root.is_relative_to(target) for root in roots):
+        raise ValueError("集約マークダウンの置き場所と Wiki の保存先は重ねられません")
     if any(part.lower().startswith("onedrive") for part in target.parts):
         raise ValueError("OneDrive 内への移行はできません")
     return target
@@ -273,7 +268,7 @@ def helpers():
         sys.path.remove(str(scripts))
 
 
-def source_location(relative, text, patterns, *, share):
+def source_location(relative, text, *, share):
     """Known legacy chat locations must never be re-published in a shared tree."""
     parts = relative.parts
     if parts[0] != "sources":
@@ -286,10 +281,8 @@ def source_location(relative, text, patterns, *, share):
     private = (not share or fields.get("type") == "teams-chat" or intake.private_chat(source, channel)
                or (source.casefold() == "teams" and thread.startswith("chat-"))
                or ("teams" in low and any(p == "chat" or p.startswith("teams_chat") for p in low)))
-    if fields.get("archived_by") == "goalie" and source:
-        private = private or not intake_archive.is_shared(
-            {"source": source, "channel": channel, "thread": thread, "kind": fields.get("type", ""),
-             "folder": relative.parent.as_posix()}, patterns)
+    # 廃止した原文の保管（goalie が写した写し）は、共有の判定に使った設定が無くなったので非共有に倒す。
+    private = private or (fields.get("archived_by") == "goalie" and bool(source))
     return Path("private") / relative if private else relative
 
 
@@ -331,7 +324,6 @@ def legacy_memory(text, knowledge):
 
 def build(ctx, target, stage, *, share):
     migrate, knowledge = helpers()
-    patterns = intake_archive.archive_shared(ctx.hub)
     original = {}
     mapping = {}
     entries = {}
@@ -352,7 +344,7 @@ def build(ctx, target, stage, *, share):
             info = runner.artifact_stat(file, stat.S_ISREG)
             if relative.suffix.lower() != ".md" and relative.name not in {".gitignore", "index.base"}:
                 dest = (Path("private/persona" if role[0] == "persona" else "memory") / role[1]
-                        if role else source_location(relative, None, patterns, share=share))
+                        if role else source_location(relative, None, share=share))
                 if dest.parts[:2] == ("wiki", "meta"):
                     dest = Path("meta", *dest.parts[2:])
                 key = dest.as_posix().casefold()
@@ -381,7 +373,7 @@ def build(ctx, target, stage, *, share):
                 data = tmp.read()
             original[file] = sha
             md = data.decode("utf-8-sig") if relative.suffix.lower() == ".md" else None
-            dest = source_location(relative, md, patterns, share=share)
+            dest = source_location(relative, md, share=share)
             if role:
                 kind, relpath = role
                 if kind == "persona":
@@ -518,15 +510,9 @@ def build(ctx, target, stage, *, share):
 
 def changes_for(ctx, target, mapping, *, share=True):
     changes = {}
-    old_config = read_bytes(ctx.hub / CONFIG)
     config = object_at(ctx.hub / CONFIG)
     if config != ctx.config:
         raise ValueError("Goalie の設定が変わりました。最初から確認してください")
-    config.setdefault("intake", {})["wiki"] = target.as_posix()
-    if not share:
-        config["intake"]["archive_shared"] = []
-        config["intake"].pop("archive_shared_confirmed", None)
-    changes[ctx.hub / CONFIG] = (old_config, json_bytes(config))
     wiki_dir = target.relative_to(ctx.vault).as_posix()
     # Only clients configured by Goalie. Preserve independent LTM stores.
     for path, registry in ctx.registries.items():
@@ -570,35 +556,13 @@ def changes_for(ctx, target, mapping, *, share=True):
     setup = ctx.hub / SETUP
     before_setup = read_bytes(setup)
     data = object_at(setup, {})
-    data.setdefault("settings", {}).update(obsidian_wiki_dir=wiki_dir, intake_wiki=str(target))
-    if not share:
-        data["settings"]["archive_shared"] = []
-    generated = data.get("generated", {})
-    if isinstance(generated, dict) and old_config is not None:
-        before = old_config.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-        key = str(ctx.hub / CONFIG)
-        if generated.get(key) == digest(before.encode("utf-8")):
-            generated[key] = digest(changes[ctx.hub / CONFIG][1])
+    data.setdefault("settings", {}).update(obsidian_wiki_dir=wiki_dir)
     changes[setup] = (before_setup, json_bytes(data))
-    receipt = layout.at(ctx.hub, intake_archive.STATE)
-    if receipt.exists():
-        before_receipt = read_bytes(receipt)
-        ledger = intake_archive.load_state(ctx.hub)
-        for row in ledger.get("archived", {}).values():
-            if not isinstance(row, dict) or not isinstance(row.get("note"), str):
-                continue
-            old = Path(row["note"])
-            if old.anchor or ".." in old.parts:
-                raise ValueError("原文アーカイブ台帳のパスが不正です")
-            dest = mapping.get((ctx.archive_root, old))
-            if dest is not None:
-                row["note"] = dest.as_posix()
-        changes[receipt] = (before_receipt, json_bytes(ledger))
     return changes
 
 
 def allowed_settings(hub, home):
-    return {hub / CONFIG, hub / SETUP, layout.at(hub, intake_archive.STATE),
+    return {hub / CONFIG, hub / SETUP,
             *(home / agent / "skill-registry.json" for agent in AGENTS),
             *(home / agent / "skills/persona-use/scripts" / name for agent in AGENTS for name in PERSONA_UPGRADES),
             *(home / agent / "skills/ltm-use/scripts/store_backend.py" for agent in AGENTS)}
@@ -756,7 +720,7 @@ def migrate(ctx, target, *, dry_run=False, share=True):
             require_idle(ctx.hub)
             if layout.problems(ctx.hub, []):
                 raise ValueError("実行中の処理があります。停止後に再実行してください")
-            for name in ("batch.lock", "raw-cleanup.lock"):
+            for name in ("batch.lock",):
                 lock = safe(ctx.hub / ".goalie" / name, stat.S_ISREG)
                 locks.enter_context(runner.result_export_lock(lock))
             intake.ensure_gitignore(ctx.hub, intake.MIXED_HUB_IGNORE)

@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import intake
-import intake_archive
 import layout
 import stages
 import wiki_migration as wm
@@ -29,10 +28,9 @@ class WikiMigrationTests(unittest.TestCase):
         self.vault.mkdir()
         self.old = self.base / "old-wiki"
         self.archive = self.vault / "llm-wiki"
-        self.write(self.hub / wm.CONFIG, {"intake": {
-            "wiki": str(self.archive), "archive_shared": ["teams:teams/開発/*"]}, "keep": 7})
+        self.write(self.hub / wm.CONFIG, {"keep": 7})
         self.write(layout.place(self.hub, "obsidian.json"), {"vault": str(self.vault)})
-        self.write(self.hub / wm.SETUP, {"settings": {"intake_wiki": str(self.archive)}, "generated": {}})
+        self.write(self.hub / wm.SETUP, {"settings": {"obsidian_wiki_dir": "llm-wiki"}, "generated": {}})
         self.registry = self.home / ".copilot/skill-registry.json"
         self.write(self.registry, {"repositories": {"unchanged": {}}, "skill_configs": {
             "wiki-use": {"wiki_root": str(self.old)},
@@ -41,7 +39,10 @@ class WikiMigrationTests(unittest.TestCase):
         self.source = self.archive / "sources/teams/teams_chat_x/old.md"
         self.text(self.source, "---\nsource: teams\nchannel: teams/chat/x\nexternal_id: chat-x-2026-12-23\narchived_by: goalie\n---\n秘密の原文\n")
         self.shared = self.archive / "sources/teams/channel/2026-12/thread.md"
-        self.text(self.shared, "---\nsource: teams\nchannel: teams/開発/general\nexternal_id: thread\narchived_by: goalie\n---\nチャンネル原文\n")
+        self.text(self.shared, "---\nsource: teams\nchannel: teams/開発/general\nexternal_id: thread\n---\nチャンネル原文\n")
+        # 廃止した原文の保管が写したもの。共有の判定に使った設定が無いので、チャンネルでも非共有に移す。
+        self.archived = self.archive / "sources/teams/channel/2026-12/archived.md"
+        self.text(self.archived, "---\nsource: teams\nchannel: teams/開発/general\nexternal_id: a\narchived_by: goalie\n---\n写し\n")
         self.private = self.archive / "private/sources/mail/a.txt"
         self.text(self.private, "メール本文")
         self.legacy = self.old / "wiki/atoms/old.md"
@@ -49,9 +50,6 @@ class WikiMigrationTests(unittest.TestCase):
         self.text(self.old / "wiki/atoms/other.md", "---\ntitle: 他の題\nsummary: 概要\n---\n本文\n")
         (self.old / "sources/assets").mkdir(parents=True)
         (self.old / "sources/assets/a.bin").write_bytes(b"\x00\xff")
-        self.ledger = layout.at(self.hub, intake_archive.STATE)
-        self.write(self.ledger, {"deleted": {}, "archived": {"post": {
-            "note": self.source.relative_to(self.archive).as_posix(), "origin": "o", "section": "s"}}})
 
     def text(self, path, contents):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -83,18 +81,16 @@ class WikiMigrationTests(unittest.TestCase):
         self.assertEqual((target / self.shared.relative_to(self.archive)).read_bytes(), self.shared.read_bytes())
         self.assertEqual((target / self.private.relative_to(self.archive)).read_bytes(), self.private.read_bytes())
         self.assertEqual((target / "sources/assets/a.bin").read_bytes(), b"\x00\xff")
-        self.assertEqual(self.json(self.ledger)["archived"]["post"], {
-            "note": "private/sources/teams/teams_chat_x/old.md", "origin": "o", "section": "s"})
-        config = self.json(self.hub / wm.CONFIG)
-        self.assertEqual(config["intake"]["wiki"], target.as_posix())
-        self.assertEqual(config["keep"], 7)
-        self.assertEqual(config["intake"]["archive_shared"], ["teams:teams/開発/*"])
+        self.assertEqual((target / "private" / self.archived.relative_to(self.archive)).read_bytes(),
+                         self.archived.read_bytes())
+        self.assertFalse((target / self.archived.relative_to(self.archive)).exists())
+        self.assertEqual(self.json(self.hub / wm.CONFIG), {"keep": 7})   # goalie.json は書き換えない
         for agent in wm.AGENTS:
             registry = self.json(self.home / agent / "skill-registry.json")
             self.assertEqual(registry["skill_configs"]["wiki-use"], {"backend": "obsidian"})
             self.assertEqual(registry["skill_configs"]["obsidian-use"]["wiki_dir"], "notes/wiki")
         self.assertEqual(self.json(self.registry)["repositories"], {"unchanged": {}})
-        self.assertEqual(self.json(self.hub / wm.SETUP)["settings"]["intake_wiki"], str(target))
+        self.assertEqual(self.json(self.hub / wm.SETUP)["settings"], {"obsidian_wiki_dir": "notes/wiki"})
         self.assertFalse(wm.active(self.hub))
         self.assertTrue(list((self.hub / ".goalie/backups").glob("wiki-migration-*.json")))
 
@@ -116,7 +112,6 @@ class WikiMigrationTests(unittest.TestCase):
         wm.migrate(ctx, target, share=False)
         self.assertFalse((target / "sources").exists())
         self.assertTrue((target / "private" / self.shared.relative_to(self.archive)).is_file())
-        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["archive_shared"], [])
         self.assertEqual(subprocess.run(["git", "-C", str(self.vault), "check-ignore", "-q",
             str((target / "atom/新しい題.md").relative_to(self.vault))]).returncode, 0)
 
@@ -125,12 +120,12 @@ class WikiMigrationTests(unittest.TestCase):
         self.text(target / "atom/新しい題.md", "別内容")
         with self.assertRaisesRegex(ValueError, "上書きしません"):
             wm.migrate(ctx, target)
-        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], str(self.archive))
+        self.assertEqual(self.json(self.registry)["skill_configs"]["wiki-use"], {"wiki_root": str(self.old)})
         self.assertEqual((target / "atom/新しい題.md").read_text(encoding="utf-8"), "別内容")
 
     def test_switch_failure_rolls_back_settings_and_retries(self):
         ctx, target = self.context()
-        original = (self.hub / wm.CONFIG).read_bytes()
+        original = (self.hub / wm.SETUP).read_bytes()
         setter = intake._atomic_write
         failed = False
         def fail_once(path, data):
@@ -142,20 +137,21 @@ class WikiMigrationTests(unittest.TestCase):
         with patch.object(intake, "_atomic_write", side_effect=fail_once):
             with self.assertRaisesRegex(OSError, "switch failure"):
                 wm.migrate(ctx, target, share=True)
-        self.assertEqual((self.hub / wm.CONFIG).read_bytes(), original)
+        self.assertEqual((self.hub / wm.SETUP).read_bytes(), original)
         self.assertFalse(wm.active(self.hub))
         self.assertTrue(target.is_dir())
         # Reproduce a Windows CRLF destination even when run on Linux.
         rewritten = target / "atom/新しい題.md"
         rewritten.write_bytes(rewritten.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         wm.migrate(wm.discover(self.hub, self.home), target, share=True)
-        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], target.as_posix())
+        self.assertEqual(self.json(self.registry)["skill_configs"]["obsidian-use"]["wiki_dir"], "notes/wiki")
 
     def test_stop_after_receipt_write_recovers_original_bytes(self):
         ctx, target = self.context()
         self.text(target / "wiki/topics/target.md",
                   "---\ntitle: 元の題\nsummary: 概要\n---\n旧内容\n")
-        before = {p: p.read_bytes() for p in (self.ledger, self.registry, self.hub / wm.CONFIG)}
+        setup = self.hub / wm.SETUP
+        before = {p: p.read_bytes() for p in (setup, self.registry, self.hub / wm.CONFIG)}
         old_target = wm.snapshot(target)
         write = wm.runner.write_export_json
 
@@ -169,20 +165,18 @@ class WikiMigrationTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "after receipt"):
                 wm.migrate(ctx, target, share=True)
         self.assertTrue(wm.active(self.hub))
-        self.assertNotEqual(self.ledger.read_bytes(), before[self.ledger])
+        self.assertNotEqual(setup.read_bytes(), before[setup])
         wm.rollback(self.hub, self.home)
         self.assertFalse(wm.active(self.hub))
         self.assertEqual(wm.snapshot(target), old_target)
         self.assertEqual({p: p.read_bytes() for p in before}, before)
         wm.migrate(wm.discover(self.hub, self.home), target, share=True)
-        self.assertEqual(self.json(self.ledger)["archived"]["post"], {
-            "note": "private/sources/teams/teams_chat_x/old.md", "origin": "o", "section": "s"})
-        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], target.as_posix())
+        self.assertEqual(self.json(setup)["settings"]["obsidian_wiki_dir"], "notes/wiki")
 
     def test_crash_marker_blocks_dagu_and_rollback_restores(self):
         path = self.hub / wm.CONFIG
         old = path.read_bytes()
-        new = wm.json_bytes({"intake": {"wiki": "new"}})
+        new = wm.json_bytes({"keep": 1})
         state = {"version": 1, "settings": [{"path": str(path), "before": wm.encode(old), "after": wm.encode(new)}]}
         self.write(wm.marker(self.hub), state)
         path.write_bytes(new)
@@ -234,7 +228,7 @@ class WikiMigrationTests(unittest.TestCase):
         self.assertEqual(old.read_bytes(), original)
         self.assertFalse((target / "atom/移行先の元ノート.md").exists())
         self.assertFalse(wm.active(self.hub))
-        self.assertEqual(self.json(self.hub / wm.CONFIG)["intake"]["wiki"], str(self.archive))
+        self.assertEqual(self.json(self.registry)["skill_configs"]["obsidian-use"]["wiki_dir"], "llm-wiki")
         self.assertTrue(list((self.vault / ".goalie-wiki-backups").glob("migration-*/partial-*")))
 
     def test_in_place_migration_of_current_vault_folder(self):
@@ -330,7 +324,7 @@ class WikiMigrationTests(unittest.TestCase):
     def test_wizard_start_menu_switches_backend(self):
         with patch.object(setup_wizard, "setup_home", return_value=self.home), \
              patch.object(setup_wizard, "interactive", return_value=True), \
-             patch("builtins.input", side_effect=["6", str(self.hub), "new-wiki", "", "y", "y"]):
+             patch("builtins.input", side_effect=["5", str(self.hub), "new-wiki", "", "y", "y"]):
             self.assertEqual(setup_wizard.start(), 0)
         registry = self.json(self.registry)
         self.assertEqual(registry["skill_configs"]["wiki-use"]["backend"], "obsidian")

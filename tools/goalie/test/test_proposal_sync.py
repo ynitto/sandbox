@@ -57,6 +57,14 @@ class ProposalSyncTests(Base):
     def record(self, ident):
         return json.loads((self.queue / f"{ident}.json").read_text(encoding="utf-8"))
 
+    def test_private_result_stays_local(self):
+        row = self.proposal("p1", visibility="private")
+        self.assertEqual(self.sync("export")[1]["skipped"], ["p1"])
+        self.assertFalse(list(self.outbox.iterdir()))
+        goalie.discovery_history(self.d, row, "result", "done", "", 1)
+        [result] = goalie.json_lines(self.queue.parent / "history.jsonl")
+        self.assertEqual(result["visibility"], "private")
+
     def test_export_pending_public_fields_and_idempotency(self):
         row = self.proposal("p1")
         self.proposal("p2", status="approved")

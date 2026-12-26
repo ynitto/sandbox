@@ -98,8 +98,12 @@ def load_ledger(hub: Path) -> dict:
                 or not isinstance(pending.get("batch_id"), str) or not isinstance(pending.get("submitted_at"), str)
                 or any(not isinstance(e, dict) or not isinstance(e.get(k), str)
                        for e in events for k in ("id", "event", "pin", "input_digest"))
+                or any(not isinstance(e.get("visibility", "private"), str) or e.get("visibility", "private") not in intake.VISIBILITIES
+                       for e in events)
                 or any(len({e[k] for e in events}) != len(events) for k in ("id", "event"))):
             raise ValueError(f"{path} の pending が不正です")
+        for event in events:
+            event.setdefault("visibility", "private")
     return {"version": 1, "judged": judged, "attempts": attempts, "daily": daily, "pending": pending}
 
 
@@ -151,28 +155,24 @@ class _Lock:
 
 # ---------------------------------------------------------------- 判定に出す出来事
 
-def candidates(hub: Path, root: Path, ledger: dict, now: dt.datetime, limit: int) -> list[dict]:
+def candidates(hub: Path, ledger: dict, now: dt.datetime, limit: int) -> list[dict]:
     """未完了の出来事のうち、判定がまだか、版が変わって MIN_REJUDGE 秒たったもの。判定がまだの方を先に。"""
     import feed_events as fe
     import feed_levels as fl
     digest = fl.rule_digest(fl.load_settings(hub))
     state = fe.load(hub)
     events = state.get("events", {})
-    scanned = {item["identity"]: item for item in intake.scan(root)}
-    moved = intake.moved(root)
+    scanned = {item["identity"]: item for item in intake.model_items(hub)}
     rows = []
     for event_id, event in events.items():
         if event.get("status") != fe.OPEN:
             continue
         identities = event.get("identities", [])
-        if not any(ident in scanned for ident in identities):
+        if not identities or not all(ident in scanned for ident in identities):
+            continue   # 集約マークダウンに見当たらない投稿がある会話は、続報だけで判定しない
+        members = [scanned[ident] for ident in identities]
+        if not intake.allowed(hub, event, *members):
             continue
-        # 片付け（intake_cleanup）で退避した投稿も会話に含める。完了後の続報で開き直した出来事が
-        # 続報だけで判定されないように（出来事ノートの全文と同じく feed_events.archived で読む）。
-        members = [scanned[ident] if ident in scanned else fe.archived(hub, intake.latest_moved(moved, ident), ident)
-                   for ident in identities]
-        if any(item is None for item in members):
-            continue   # 投稿が欠けた会話の判定を、退避先が復旧した後に使わない
         version = fe.pin(event, scanned)
         rule = event.get("triage_rule")
         if (not isinstance(rule, dict) or rule.get("version") != version
@@ -195,7 +195,7 @@ def candidates(hub: Path, root: Path, ledger: dict, now: dt.datetime, limit: int
     out = []
     for _, _, event_id, event, members, version in rows[:limit]:
         rule = event.get("triage_rule", {})
-        out.append({"id": f"e{len(out) + 1}", "event": event_id, "pin": version, "input_digest": rule["input_digest"],
+        out.append({"visibility": intake.visibility(event, *members), "id": f"e{len(out) + 1}", "event": event_id, "pin": version, "input_digest": rule["input_digest"],
                     "title": fe.title_of(members), "text": conversation(fe, members),
                     "decision": {"rule_id": rule.get("rule_id", ""), "score": rule.get("score", 0),
                                  "provisional_level": rule.get("rule_level", 2), "reason": rule.get("rule_reason", "")}})
@@ -368,7 +368,7 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
     for event in pending["events"]:
         answer = answers[event["id"]]
         ledger["judged"][event["event"]] = {
-            **answer, "pin": event["pin"], "input_digest": event["input_digest"],
+            **answer, "visibility": intake.visibility(event), "pin": event["pin"], "input_digest": event["input_digest"],
             "at": stamp, "batch_id": pending["batch_id"],
         }
         ledger["attempts"].pop(f"{event['event']}:{event['input_digest']}", None)
@@ -376,14 +376,14 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
     return {"state": "applied", "batch_id": pending["batch_id"], "events": len(pending["events"])}
 
 
-def submit(hub: Path, root: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int, per_day: int) -> dict:
+def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int, per_day: int) -> dict:
     if ledger.get("pending"):
         return {"state": "busy"}
     today = now.date().isoformat()
     room = per_day - int(ledger["daily"].get(today, 0))
     if room <= 0:
         return {"state": "capped"}
-    events = candidates(hub, root, ledger, now, min(limit, room))
+    events = candidates(hub, ledger, now, min(limit, room))
     if not events:
         return {"state": "empty"}
     digest = hashlib.sha256("\n".join(e["event"] + e["input_digest"] for e in events).encode()).hexdigest()[:10]
@@ -391,7 +391,7 @@ def submit(hub: Path, root: Path, ledger: dict, now: dt.datetime, me: list[str],
     prompt = build_prompt(batch_id, events, me, now.date(), secrets.token_hex(8))
     job_id = runner.new_job_id(LABEL)
     ledger["pending"] = {"batch_id": batch_id, "job_id": job_id, "submitted_at": _stamp(now), "sending": True,
-                         "events": [{key: e[key] for key in ("id", "event", "pin", "input_digest")} for e in events]}
+                         "events": [{key: e[key] for key in ("id", "event", "pin", "input_digest", "visibility")} for e in events]}
     save_ledger(hub, ledger)
     runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id)
     ledger["pending"].pop("sending")
@@ -402,14 +402,13 @@ def submit(hub: Path, root: Path, ledger: dict, now: dt.datetime, me: list[str],
 def run(hub: Path, me: list[str] | None = None, limit: int = MAX_EVENTS, per_day: int = MAX_PER_DAY,
         now: dt.datetime | None = None) -> dict:
     hub = Path(hub)
-    root = intake.read_root(hub)
-    if root is None:
+    if intake.read_roots(hub) is None:
         return {"collected": {"state": "none"}, "submitted": {"state": "no-root"}}
     now = now or _now()
     with _Lock(hub):
         ledger = load_ledger(hub)
         collected = collect(hub, ledger, now)
-        submitted = submit(hub, root, ledger, now, me or [], limit, per_day)
+        submitted = submit(hub, ledger, now, me or [], limit, per_day)
         save_ledger(hub, ledger)
     return {"collected": collected, "submitted": submitted}
 
@@ -428,7 +427,7 @@ def describe(result: dict) -> str:
     elif s["state"] == "capped":
         out.append("今日の判定の上限に達しました。残りは未判定のまま規則で並べます")
     elif s["state"] == "no-root":
-        out.append("情報インテークのルートがありません")
+        out.append("集約マークダウンの置き場所がありません")
     elif s["state"] == "empty" and c["state"] in ("none", "applied"):
         out.append("判定する出来事はありません")
     return "\n".join(out)

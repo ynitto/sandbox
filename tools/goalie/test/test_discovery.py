@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import discovery
 import goalie
-import intake
+import intake_fixtures as fixtures
 
 
 NOW = dt.datetime(2026, 11, 24, 12, tzinfo=dt.timezone.utc)
@@ -587,17 +587,18 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(discovery.active_signals(self.goal), [])
         self.assertEqual(len((index / "signals.jsonl").read_text(encoding="utf-8").splitlines()), 2)
 
-    def test_info_intake_root_comes_only_from_intake_json(self):
+    def test_info_intake_root_comes_only_from_goalie_json(self):
         source = discovery.parse_policy({}, self.goal)["collectors"]["info_intake"]
         self.assertEqual((source["enabled"], source["paths"]), (False, []))
         on = {"discovery": {"collectors": {"info_intake": {"enabled": True}}}}
         self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["info_intake"]["paths"], [])
-        with self.assertRaisesRegex(discovery.DiscoveryConfigError, "intake.json"):
+        with self.assertRaisesRegex(discovery.DiscoveryConfigError, "intake.public"):
             discovery.parse_policy({"discovery": {"collectors": {"info_intake": {"paths": ["../inbox"]}}}}, self.goal)
-        root = self.root / "inbox"
-        intake.write_root(self.goal, root)
-        self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["info_intake"]["paths"], [root])
-        self.write("goal/.goalie/intake.json", "[]")
+        root = (self.root / "inbox").resolve()
+        private = (self.root / "private-inbox").resolve()
+        fixtures.configure(self.goal, public=[root], private=[private])
+        self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["info_intake"]["paths"], [root, private])
+        self.write("goal/.goalie/config/goalie.json", '{"intake": []}')
         with self.assertRaises(discovery.DiscoveryConfigError):
             discovery.parse_policy(on, self.goal)
         # 無効のときは壊れた設定を読まない。
@@ -606,28 +607,48 @@ class DiscoveryTests(unittest.TestCase):
     def test_info_intake_due_assigned_and_unanswered(self):
         root = self.root / "inbox"
         for name, external_id, extra in (
-            ("teams/a.md", "soon", "due_at: 2026-11-26\n"),
-            ("mail/x/b.md", "late", "due_at: 2026-11-01T09:00:00+09:00\n"),
-            ("c.md", "later", "due_at: 2026-12-10\n"),
-            ("d.md", "mine", "assignee: self\nneeds_reply: true\n"),
-            ("e.md", "closed", "assignee: self\nstatus: done\n"),
+            ("teams/a.md", "soon", {"due_at": "2026-11-26"}),
+            ("mail/x/b.md", "late", {"due_at": "2026-11-01T09:00:00+09:00"}),
+            ("c.md", "later", {"due_at": "2026-12-10"}),
+            ("d.md", "mine", {"assignee": "self", "needs_reply": "true"}),
+            ("e.md", "closed", {"assignee": "self", "status": "done"}),
         ):
-            self.write(f"inbox/{name}", f"---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-11-01T00:00:00Z\nsource: teams\nexternal_id: {external_id}\ntitle: 件名{external_id}\n"
-                                        f"{extra}---\n本文\n")
-        rows = discovery.info_intake([root], NOW)
+            fixtures.post_file(root, name, id=external_id, title=f"件名{external_id}", posted_at="2026-11-01T09:00:00+09:00",
+                               **extra)
+        with self.assertRaises(ValueError):
+            discovery.info_intake([root], NOW)
+        fixtures.configure(self.goal, public=[root])
+        rows = discovery.info_intake([root], NOW, self.goal)
         self.assertEqual(sorted((row["identity_key"], row["kind"]) for row in rows), [
-            ("teams:late", "info_due_soon"), ("teams:mine", "info_assigned"),
-            ("teams:mine", "info_unanswered"), ("teams:soon", "info_due_soon"),
+            ("teams:general:late", "info_due_soon"), ("teams:general:mine", "info_assigned"),
+            ("teams:general:mine", "info_unanswered"), ("teams:general:soon", "info_due_soon"),
         ])
-        soon = next(row for row in rows if row["identity_key"] == "teams:soon")
+        soon = next(row for row in rows if row["identity_key"] == "teams:general:soon")
         self.assertIn("件名soon", soon["summary"])
-        self.assertIn("teams:soon", soon["summary"])
-        self.assertEqual(soon["locations"], ["teams:soon"])
+        self.assertIn("teams:general:soon", soon["summary"])
+        self.assertEqual(soon["locations"], ["teams:general:soon"])
+
+    def test_private_signal_is_local_unless_explicitly_allowed(self):
+        root = self.root / "private"
+        path = fixtures.configure(self.goal, private=[root])
+        fixtures.post_file(root, "dm.md", id="m", assignee="self", title="非共有の題")
+        policy = self.policy({"info_intake": {"enabled": True}, "skill_feedback": {"enabled": False}})
+        config = discovery.parse_policy(json.loads(policy.read_text(encoding="utf-8")), self.goal)
+        self.assertEqual(self.harvest()[0], 0)
+        [signal] = discovery.active_signals(self.goal)
+        self.assertEqual(signal["visibility"], "private")
+        self.assertIsNone(discovery.evaluation_material(self.goal, config, set(), 1))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["intake"]["allow_private_copilot"] = True
+        path.write_text(json.dumps(data), encoding="utf-8")
+        prompt, mapping = discovery.evaluation_material(self.goal, config, set(), 1)
+        self.assertIn("非共有の題", prompt)
+        self.assertEqual(mapping["dm.md"][0]["visibility"], "private")
 
     def test_info_intake_signal_survives_moving_the_file(self):
-        root = self.root / "inbox"
-        intake.write_root(self.goal, root)
-        path = self.write("inbox/teams/a.md", "---\nschema_version: 1\noperation: upsert\nobserved_at: 2026-11-01T00:00:00Z\nsource: teams\nexternal_id: m1\nassignee: self\n---\n本文\n")
+        root = (self.root / "inbox").resolve()
+        fixtures.configure(self.goal, public=[root])
+        path = fixtures.post_file(root, "teams/a.md", id="m1", assignee="self", posted_at="2026-11-01T09:00:00+09:00")
         self.policy({"info_intake": {"enabled": True}, "skill_feedback": {"enabled": False}})
         self.assertEqual(self.harvest()[0], 0)
         [first] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "info_assigned"]

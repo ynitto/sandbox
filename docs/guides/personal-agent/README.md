@@ -15,12 +15,12 @@
   1. 設定する
   2. ファイルを変えずに確認する
   3. 控えの zip から復元する
-  4. 過去資料を Wiki にインポートする
-  5. ハブの .goalie の置き場所を移す・戻す
+  4. ハブの .goalie の置き場所を移す・戻す
+  5. Wiki の移行・保存先変更
 番号（Enter: 1、q: 中止） >
 ```
 
-5 はハブの `.goalie/` に平置きしていた Obsidian・取り込み・フィード・起動まわりのファイルを `config/`・`ledger/`・`queue/` に分けます（移した後に選ぶと元に戻します）。移す前に Dagu の agent-cycle・agent-batch と Copilot の定期実行を止めてください。詳しくは [置き場所を移す](../../../tools/goalie/README.md#ハブの-goalie-の置き場所を移す) を参照してください。
+4 はハブの `.goalie/` に平置きしていた Obsidian・取り込み・フィード・起動まわりのファイルを `config/`・`ledger/`・`queue/` に分けます（移した後に選ぶと元に戻します）。移す前に Dagu の agent-cycle・agent-batch と Copilot の定期実行を止めてください。詳しくは [置き場所を移す](../../../tools/goalie/README.md#ハブの-goalie-の置き場所を移す) を参照してください。
 
 1 と 2 では、使う設定を 1 画面に表示します。Enter で確定、番号で変更、`q` で中止します。確定するまでファイルは変更しません。2 も同じ画面でハブなどを選び、各ステップで何をするか（済・未設定）を表示します。
 
@@ -32,37 +32,32 @@
    4. Dagu: C:/Users/you/.config/dagu/dags（検出）
    5. Obsidian: C:/Users/you/MyVault
    6. 業務係: 使わない
-   7. 情報インテーク: C:/Users/you/MyVault/inbox（既定）
-   8. 印付けの呼び名: 未設定（印付けをしない）
-   9. 原文を写すチャンネル: すべて
+   7. 集約マークダウン（共有）: C:/Users/you/Example Org/Intake/aggregated
+   8. 集約マークダウン（非共有）: C:/work/intake-private
+   9. 印付けの呼び名: 未設定（印付けをしない）
   10. 出来事のフィード: 使う（朝の候補収集は情報インテークを拾わない）（既定）
-  11. Teams の生データ: 未指定（変換しない）
-  12. メールのフォルダ: 未指定（変換しない）
-  13. 成果物: C:/work/artifacts（既定）
-  14. 探索ルート: C:/work（既定）
-  15. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）
-  16. Wiki フォルダ: llm-wiki（既定）
-  17. 疎通確認のダミー依頼: 置かない
-  18. 今日: 実機未確認。Copilot への配信は別設定、OK は人
-  19. Git共有する原文: なし（すべて非共有）（設定）
-  20. 原文保管するソース: teams, mail
-  21. 生データの退避: 生データの指定が無いため使わない
-  今日を止めるときは、18 で 0 を選ぶか、C:/work/hub/.goalie/config/goalie.json の today_pilot.enabled を false にします。
+  11. 成果物: C:/work/artifacts（既定）
+  12. 探索ルート: C:/work（既定）
+  13. Copilot の待機: 待たない（15 分間隔で起動する場合）（既定）
+  14. Wiki フォルダ: llm-wiki（既定）
+  15. 疎通確認のダミー依頼: 置かない
+  16. 「今日」: 実機未確認。Copilot への配信は別設定、OK は人
+  「今日」を止めるときは、16 で 0 を選ぶか、C:/work/hub/.goalie/config/goalie.json の today_pilot.enabled を false にします。
   Dagu が動いている場合、4 に置いた DAG はすぐに定期実行されます。
 Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 ```
 
 同期先は OneDrive に登録済みの SharePoint ライブラリから、Dagu の DAG フォルダは `dagu config` から検出します。同期先の候補が複数あって 1 つに決められない場合は、3 で選びます。
 設定ルートの既定は Linux では `~/work`、Windows では `C:/work` です。新規設定では設定ルートの配下の `hub` と `artifacts` を使います。設定したハブの場所はホームの `.goalie-setup.json` に覚え、次回は 2 の既定（前回）にします。
-13 で成果物フォルダ、14 で探索ルート（`;` 区切りで複数）を選びます。ハブの `targets.json` に `auto_routing.roots` があるときは、その値を使います（変えるときは `targets.json` を編集します）。
+11 で成果物フォルダ、12 で探索ルート（`;` 区切りで複数）を選びます。ハブの `targets.json` に `auto_routing.roots` があるときは、その値を使います（変えるときは `targets.json` を編集します）。
 change-watch と goalie は、いつも設定ルートの配下（`tools/change-watch/`、`tools/goalie/`）に置きます。
-15 は Copilot 自動実行のプロンプトの待機時間（分）です。15 分間隔で起動するなら `0`（既定）、分単位の指定が通らず 1 時間間隔にするなら `50` を入力します。
-16 は vault 内の Wiki フォルダ（既定 `llm-wiki`）です。17 は同期先の inbox に疎通確認のダミー依頼を置くかで、選ぶたびに切り替わります（その回だけ有効）。
+13 は Copilot 自動実行のプロンプトの待機時間（分）です。15 分間隔で起動するなら `0`（既定）、分単位の指定が通らず 1 時間間隔にするなら `50` を入力します。
+14 は vault 内の Wiki フォルダ（既定 `llm-wiki`）です。15 は同期先の inbox に疎通確認のダミー依頼を置くかで、選ぶたびに切り替わります（その回だけ有効）。
 ハブは、ワークスペースでも目標でもなければワークスペースにします（`goalie goal init --workspace` と同じ構成を足し、既存の `policy.json` はそのまま）。ハブが既にワークスペースか目標なら、そのまま使います。読めない目標の `state.json` があるハブはワークスペースにできないため、出来事のフィード・提案・朝の候補収集（harvest）は使えず、確認画面にその旨を表示します。
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
-Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、確認画面の 17 で「置く」を選ぶと同期 inbox に置きます。
-Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。取り込み・印付け・原文の保管・朝の候補収集（harvest）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml` は、手編集が無ければウィザードが消します。
+Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、確認画面の 6 でワークスペースを選ぶと作成します。ダミー依頼は、確認画面の 15 で「置く」を選ぶと同期 inbox に置きます。
+Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。印付け・朝の候補収集（harvest）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml` は、手編集が無ければウィザードが消します。
 change-watch と個人用スキルはリポジトリ内の各ツールからコピーします。権限と作法のフックは Goalie の配布物に含まれます。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
 検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。
@@ -75,7 +70,7 @@ change-watch と個人用スキルはリポジトリ内の各ツールからコ�
 Obsidian の vault は必ず使います。確認画面の 5 で vault を番号かパスで選びます。選んだ内容は次回も使います。既定は開いている vault、開いているものがなければ一覧の先頭です。vault が見つからなければ「未選択」と表示し、選ぶまで Enter では進みません。
 
 Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定の `persona-use`・`ltm-use`・`wiki-use` に Obsidian backend を設定します。
-書き込み先は既定で vault 内の `llm-wiki/` です。確認画面の 16 で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `llm-wiki/private/persona/`、個人用の長期記憶は `llm-wiki/memory/` です。どちらも Git 非共有です。
+書き込み先は既定で vault 内の `llm-wiki/` です。確認画面の 14 で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `llm-wiki/private/persona/`、個人用の長期記憶は `llm-wiki/memory/` です。どちらも Git 非共有です。
 既存の設定値は保持するため、旧フォルダ方式から切り替える場合はウィザード開始メニューの「Wiki の移行・保存先変更」を使います。データをコピー・照合した後で設定を切り替えます。
 
 Git 非共有は Obsidian Sync や他のクラウド同期からの除外を意味しません。社内資料を移行する前に、業務用 Vault と許可された同期先であることを確認してください。
@@ -83,15 +78,11 @@ Git 非共有は Obsidian Sync や他のクラウド同期からの除外を意�
 提案の同期と harvest は、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に動きます（`goalie run` がハブを見て決めます）。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
 ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
-情報インテークの保存先は確認画面の 7 で指定できます。ウィザードはルートだけを作成します。
-確認画面の 8 で本人の呼び名（Teams の表示名・メンション名など）を指定すると、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)を取り込みの段（5 分ごと）で動かし、ハブの `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にします。呼び名を指定しなければ、どちらも行いません。ハブがワークスペースまたは目標で、`policy.json` がある場合に限ります。
-[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)も取り込みの段で動かします。写し先は vault 内の Wiki フォルダ（既定 `llm-wiki/`、確認画面の 16 で変更）です。写すチャンネルは確認画面の 9 で指定し、指定しなければすべてを写します（止めるときは 20 を「なし」に）。Teams（`teams/...`）とメール（`mail/...`）のどちらのチャンネルも挙げられます。
-過去の原文をそのままコピーする場合はウィザードの開始画面「過去資料を Wiki にインポートする」でコピー元・先・共有／非共有を指定できます。投稿単位への変換が必要な Teams アーカイブはアダプタで `--status done` を指定して保管できます。情報インテークは全件 Git 除外。原文保管時に確認画面 19 の共有パターンと 20 のソース設定で共有用・非共有用に分けます。Teams チャットは常に非共有です。ウィザードが `.gitignore` を追加します（既に追跡済みのファイルは要確認）。[過去分の一括保管と Git 同期の区分](../../../tools/goalie/README.md#過去分の一括保管と-git-同期の区分) を参照してください。
-
-Teams の生データの inbox を確認画面の 11 で、Outlook のメールをテキストで置いたフォルダを 12 で指定すると（どちらも goalie の inbox の外）、[Teams](../../../tools/goalie/README.md#teams-のアダプタ)と[メール](../../../tools/goalie/README.md#メールのアダプタ)を取り込みの段（5 分ごと）でまとめて取り込みます。元のファイルは読むだけで書き換えません。以前のウィザードが作った `intake-teams.yaml` が残っていれば、二重に動かないよう手で Dagu から外して消してください（ウィザードはもう消しません）。
-確認画面の 8 と 9 はカンマ区切りで入力し、`0` で空にします。入力した値は次回も使います。
+[集約マークダウン](../../../tools/goalie/README.md#情報インテーク)の置き場所は、確認画面の 7（共有）と 8（非共有）で指定します。どちらも `;` 区切りで複数指定でき、`0` で空にします。共有と非共有の置き場所は重ねられません。goalie は置き場所を読むだけで、ファイルを作ったり書き換えたりしません。非共有の置き場所には、全件を Git から外す `.gitignore` を置きます。
+確認画面の 9 で本人の呼び名（Teams の表示名・メンション名など）をカンマ区切りで指定すると、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)を取り込みの段（5 分ごと）で動かし、ハブの `policy.json` の `discovery.enabled` と `discovery.collectors.info_intake.enabled` を `true` にします。置き場所か呼び名が無ければ、どちらも行いません。ハブがワークスペースまたは目標で、`policy.json` がある場合に限ります。
+以前の設定（情報インテークの保存先、Teams の生データ・メールのフォルダ、原文の保管、生データの退避）は引き継ぎません。置き場所を選び直してください。Teams やメールを集約マークダウンに書き出すのは、goalie の外の収集の仕組みの役目です。
 確認画面の 10 で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`0` は使いません。前回の選択がなければ `1`（使う）です。以前の「比べる」（`compare`）は「使う」として扱います。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` では `discovery.enabled` と `info_intake.enabled` も `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の `goalie run` の vault の段が作り、選んだ出来事の下書きはハブを作業先とする Copilot セッションが書くため、ほかに足す DAG はありません。
-確認画面の 18 は[今日](#今日)の設定です。ローカルでの表示と Copilot への自動配信は別設定です。
+確認画面の 16 は[今日](#今日)の設定です。ローカルでの表示と Copilot への自動配信は別設定です。
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
@@ -111,26 +102,28 @@ Power Automate のフロー作成と許可リスト、Discovery の権限と収�
 | Power Automate | フロー作成、許可リスト | 手動 |
 | Obsidian アプリ | プラグイン（QuickAdd・Templater・Tasks、Meta Bind は任意）の導入・有効化 | 手動（設定のマージはウィザード） |
 | Dagu | `agent-cycle.yaml` / `agent-batch.yaml` の登録、常駐起動 | 手動（YAML 生成はウィザード） |
-| Teams・メールの書き出し | 確認画面 11・12 で指定した場所へファイルを置く（取り込み先の既定は Vault の `inbox/`） | 手動 |
+| Teams・メールの書き出し | goalie の外の収集の仕組みが、確認画面 7・8 で指定した置き場所へ集約マークダウンを置く | 手動 |
 | github copilot 定期実行 | 15 分 CRON の設定、プロンプトの貼り付け | 手動（プロンプト生成はウィザード） |
 | Kiro CLI | 有効化（既定は Copilot 固定） | 手動 |
 | 今日 | `agent/today.md` での人の OK | 手動（候補作り、Copilot への受け渡し、結果の取り込み、投稿の版の照合、ノート更新は自動。記録はハブの `.goalie/today-pilot/`） |
 
-ウィザードが既定で置くもの: ハブ `C:/work/hub` 配下の `.goalie/config/goalie.json`（設定）・`.goalie/`（台帳・記録）・`.copilot-jobs/`（受け箱）、Vault 配下の `agent/`・`agent/today.md`・`inbox/`・`llm-wiki/`、成果物 `C:/work/artifacts`。
+ウィザードが既定で置くもの: ハブ `C:/work/hub` 配下の `.goalie/config/goalie.json`（設定）・`.goalie/`（台帳・記録）・`.copilot-jobs/`（受け箱）、Vault 配下の `agent/`・`agent/today.md`・`llm-wiki/`、成果物 `C:/work/artifacts`。
 
-## 情報インテーク（一部実装）
+## 情報インテーク
 
-外部の情報を Markdown で受け取るフォルダです。依頼 JSON の同期先とは別です。既定は Vault を設定した場合は `<Vault>/inbox`、それ以外は `<設定ルート>/info-intake` です。Obsidian は不要で、`hub/.goalie/intake.json` の `root` に任意の絶対パスを指定できます。
+goalie の外の収集の仕組みが書いた集約マークダウンを、goalie が読むだけの入口です。依頼 JSON の同期先とは別です。置き場所はハブの `.goalie/config/goalie.json` の `intake.public`（共有）と `intake.private`（非共有）に絶対パスで書きます（ウィザードの確認画面 7・8）。goalie は置き場所のファイルを作らず、書き換えず、移しません。形式は [集約マークダウンの形式](../../../tools/goalie/README.md#集約マークダウンの形式) を参照してください。
 
-配下のフォルダ名と深さは自由です。goalie は Markdown を再帰的に読み、frontmatter の `source`（チャネル）と `external_id`（元の ID）で同じ項目を見分けるため、移動・改名しても重複しません。既存の `info-store/` は変更せず、新規作成もしません。
+1 ファイルに 1 スレッドの複数の投稿を書いても、1 投稿ずつ書いてもかまいません。配下のフォルダ名と深さは自由です。goalie は `source` と投稿の `id` で同じ投稿を見分けるため、移動・改名しても重複しません。ID の無い投稿は読まずに警告します（goalie が ID を振ることはありません）。
 
-[Discovery の情報インテーク](../../../tools/goalie/README.md#情報インテーク)を有効にすると、未完了の項目から期限が 3 日以内のもの（超過を含む）、自分の担当、返信待ちを拾います。既定では無効です。
+[Discovery の情報インテーク](../../../tools/goalie/README.md#情報インテーク)を有効にすると、未完了の投稿から期限が 3 日以内のもの（超過を含む）、自分の担当、返信待ちを拾います。既定では無効です。
 
-Teams の書き出しのように担当・期限・返信待ちの印がない Markdown は、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)が Copilot に本文を読ませて印を付けます。印の付いた項目を harvest が拾い、cycle を経て Obsidian の `agent/ideas` に判定待ちの提案ノートとして並びます（[構成図](personal-agent.png)の `batch → intake` と `run → vault`）。人が書いた値は上書きせず、同じ本文は二度判定しません。
+非共有の内容を表示する Vault とハブは共有せず、同期対象から外してください。非共有の投稿を Copilot に渡すには `intake.allow_private_copilot` を `true` にします。既定では渡しません。
 
-提案までの段を減らし、出来事をすぐフィードに出して方向性だけ添え、人が選んだ出来事にだけハブの Copilot で提案を作る形を段階的に実装しています（既定オフ）。構成図の `intake → inbox → vault`、[Obsidian 時系列図](obsidian-swimlane.png)の（5）を参照。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
+担当・期限・返信待ちの印がない投稿のうち、共有分と明示的に許可した非共有分は、[候補作成バッチ](../../../tools/goalie/README.md#候補作成バッチcopilot-で印を付ける)が Copilot に本文を読ませて印を付けます。印は集約マークダウンには書かず、ハブの台帳（`.goalie/discovery/intake-marks.json`）に本文のハッシュと一緒に残します。印の付いた投稿を harvest が拾い、cycle を経て Obsidian の `agent/ideas` に判定待ちの提案ノートとして並びます（[構成図](personal-agent.png)の `batch → intake` と `run → vault`）。集約マークダウンに書かれた値が優先で、同じ本文は二度判定しません。
 
-許可したソースの原文は、[原文の保管](../../../tools/goalie/README.md#原文をナレッジに写す)で Vault の `llm-wiki/sources/`（Public: 許可された社内共有）または `llm-wiki/private/sources/`（Private: Git 除外）にスレッドごと（Teams のチャットは 1 か月ごと）に写せます（構成図の `intake → llm-wiki`、時系列図の（6））。共有側に置くのは確認画面 19 に合うものだけで、既定は共有なしです。モデルは使いません。
+提案までの段を減らし、出来事をすぐフィードに出して方向性だけ添え、人が選んだ出来事にだけハブの Copilot で提案を作る形を段階的に実装しています（既定オフ）。[Obsidian 時系列図](obsidian-swimlane.png)の（5）を参照。[フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)
+
+原文を Wiki に残したいときは、収集の仕組みが集約マークダウンを置く場所を共有・非共有に分けてください。goalie は原文を写しません。
 
 
 **Goalieを外から呼ぶ入口**（構成図の大きい箱）
@@ -154,27 +147,25 @@ Teams の書き出しのように担当・期限・返信待ちの印がない M
 - ボタンの操作は次の毎分の `vault today-sync` が読み、候補・許可済みの配信・結果を処理して同じ回にノートを更新します。新規候補のモデル依頼は既定15分間隔のままです。元資料の確認と本人の OK が揃わなければ、その依頼は実行へ送りません。Copilot に送るには別の配信設定も必要です。ボタンが使えない環境では `goalie proposal list --dir HUB --kind today` で ID と版を確認し、`goalie proposal check-source --dir HUB --kind today ID VERSION --outcome open` を使います。実 Obsidian での押下は未確認です。
 - 候補や結果は、元資料の版と取得の鮮度を確認してから表示・受け付けします。確認は20分間有効。資料が古い、または取得範囲の証拠が不足する場合は保留します。ローカルで同期済みという情報だけでは最新性を証明できません。返信する前に本人が元のスレッドを確認してください。
 - Copilot が失敗した依頼は合計 3 回まで試します。再試行の上限や実行の有無を確認できない場合は「要確認の実行」に表示し、自動再送しません。
-- 止めるときは、ウィザードの確認画面の 18 で `0` を選ぶか、ハブの `.goalie/config/goalie.json` の `today_pilot.enabled` を `false` にします。新しい受け渡しと結果の取り込みが止まり、書いた記録とノートは残ります。配信だけを止めるときは `today_pilot.copilot_dispatch` を `false` にします。登録済みの個別依頼は、Obsidian の「取り消す」または `goalie request --dir HUB cancel REQUEST_ID` で止めます。配信 OFF または確認期限切れなら未着手の依頼は取得時点で保留します。すでに実行中の場合は強制終了しません。
+- 止めるときは、ウィザードの確認画面の 16 で `0` を選ぶか、ハブの `.goalie/config/goalie.json` の `today_pilot.enabled` を `false` にします。新しい受け渡しと結果の取り込みが止まり、書いた記録とノートは残ります。配信だけを止めるときは `today_pilot.copilot_dispatch` を `false` にします。登録済みの個別依頼は、Obsidian の「取り消す」または `goalie request --dir HUB cancel REQUEST_ID` で止めます。配信 OFF または確認期限切れなら未着手の依頼は取得時点で保留します。すでに実行中の場合は強制終了しません。
 - ハブを他人と共有している場合は使わないでください。ウィザードは共有の有無を検査しません。
 
-### inbox のファイルの一生（いつ消える・いつ写る）
+### 集約マークダウンと記録の一生（いつ消える）
 
-goalie は inbox の投稿を、出来事が完了・見送りになってから 30 日でハブの `intake-old/` へ退避します（消さずに移すだけで、`intake_cleanup.py restore` で戻せます）。出来事ノートと原文の写しは消しません。情報インテークより前の生データ（Teams の書き出し・メールのフォルダ）は、原文アーカイブ済みで 30 日たったらハブの `raw-old/` へ移します（確認画面 21。既定は候補だけ記録）。期限で消えるのはハブの台帳の行と、出来事ノートの方向性だけです。消したいときは人が手で消します（[Obsidian 時系列図](obsidian-swimlane.png)の（7））。
+goalie は集約マークダウンを消しも移しもしません。片付けは収集の仕組みの運用で行います。出来事ノートも消しません。期限で消えるのはハブの台帳の行と、出来事ノートの方向性だけです。消したいときは人が手で消します（[Obsidian 時系列図](obsidian-swimlane.png)の（7））。
 
 | もの | 置き場所 | できる・変わるとき | 消えるとき |
 |---|---|---|---|
-| inbox の投稿 | `<Vault>/inbox/` 配下 | 取り込みのたびに 1 件 1 ファイルで作り、内容が変わったら上書き。15 分ごとに未完了で未判定のものへ担当・期限・返信の印を足す。上書きしても本文が同じなら印は残り、本文が変わったら印を外して判定し直す。元が完了・削除されたら `status: done`・`removed` に書き直す | 消さない。出来事が完了・見送りから 30 日（出来事にならなかったものは 30 日）で `hub/intake-old/<年月>/` へ移す。同じ版は取り込み直さない |
+| 集約マークダウン | 確認画面 7・8 の置き場所 | 収集の仕組みが書く。goalie は読むだけ。投稿を消すときは `deleted: true` を書く | goalie は消さない。ファイルから消えた投稿は、出来事では元が無くなったものとして扱う |
 | 出来事ノート | `<Vault>/agent/feed/<年月>/` | 毎分、未完了の新着から作る（初回は直近 7 日間（既定））。同じスレッドの続報は同じノートに足し、会話の全文を書く。毎分、規則でレベル（L4 要判断・L3 要確認・L2 あとで・L1 記録のみ・L0 自動整理。影判定の規則は表示をL2以上に留め、規則版・取得元別（Teams はチャネルと DM 別）に本人が採用した場合だけ L1・L0 を一覧から隠す）を付け、規則で決まらないものだけ 15 分ごとに Copilot が要約・次にやること・レベルを付ける。元が全部閉じたら「完了」。方向性は 7 日選ばれなければ外す。フィードの「出来事」の一覧には 14 日だけ出る | 消さない |
 | 提案ノート | `<Vault>/agent/ideas/` | 出来事で「提案を作る」を押すとハブの Copilot に依頼し、検証できたら同じ分のうちに作る。24 時間結果が無ければ「失敗」 | 消さない（採否で状態だけ変わる） |
-| 原文の写し | 共有: `<Vault>/llm-wiki/sources/<source>/<チャンネル>/<年月>/`、非共有: `<Vault>/llm-wiki/private/sources/<source>/<チャンネル>/<年月>/` | 許可したチャンネル（既定はすべて）を取り込みの回に 1 スレッド 1 ノート、Teams のチャットは 1 チャット 1 か月 1 ノートで写す。本文が変わった投稿は差し替え、`removed` の投稿は本文を除く | 消さない。inbox から投稿が消えても写しは残る |
-| 生データ | Teams の書き出し・メールのフォルダ（goalie の外） | 書き出すツールが作る。goalie は読むだけ | 原文アーカイブ済みで 30 日たったら `hub/raw-old/<年月>/` へ移す（確認画面 21 で「移す」を選んだとき。既定は候補だけ記録）。`raw_cleanup.py restore` で戻せる |
 | 通知のフィードノート | `<Vault>/agent/feed/<年月>/` | ハブの `.goalie/feed-inbox/` の JSON（期限・通知・結果）から 1 回だけ作る | ノートも JSON も消さない |
-| ハブの台帳 | `hub/.goalie/` | 出来事（`feed-events.json`）、再発の事実（`feed-recurrence.json`）、判定済みの本文（`discovery/intake-marks.json`）、削除した投稿（`knowledge-archive.json`） | 完了した出来事は完了から 30 日で外す（見送りは残す）。再発の事実は 30 日。判定済みの本文は新しい 5000 件まで。削除した投稿の記録は消さない |
+| ハブの台帳 | `hub/.goalie/` | 出来事（`feed-events.json`）、再発の事実（`feed-recurrence.json`）、判定済みの本文と印（`discovery/intake-marks.json`） | 完了した出来事は完了から 30 日で外す（見送りは残す）。再発の事実は 30 日。判定済みの本文は新しい 5000 件まで |
 
 - 出来事が台帳から外れた後に同じ投稿がまた開くと、古いノートは戻さず新しい出来事ノートを作ります。
-- 取り込みが印の付いた投稿を書き直しても、本文が同じなら印は残ります。元に担当や期限が書かれたら、その欄は元の値を使います。本文が変わった投稿は印を外し、新しい本文として次の印付けで判定し直します。
+- 印は本文のハッシュが同じ間だけ使います。集約マークダウンに担当や期限が書かれたら、その欄はファイルの値を使います。本文が変わった投稿は、新しい本文として次の印付けで判定し直します。
 
-チャネル別の取り込み DAG は雛形のみです。Teams・メール・Jira の取得アダプタは未実装です。Microsoft 365 の情報は Power Automate と SharePoint を経由し、PC に同期したファイルだけを読む設計です。[実装範囲と今後の設計](../../plans/2026-12-09-information-intake-discovery-design.md)
+Teams・メール・Jira から集約マークダウンを書く収集の仕組みは goalie に含みません。[実装範囲と今後の設計](../../plans/2026-12-25-goalie-knowledge-intake-design.md)
 
 ## Obsidian で見る・決める
 
@@ -196,9 +187,8 @@ C:/work/
   knowledge/                    ナレッジの正本
   knowledge.knowledge-index/    知識ストア CLI の再構築可能な索引
   knowledge.ltm-index/          ltm-use の再構築可能な索引
-  hub/.goalie/intake.json       情報インテークのルート設定
-  hub/.goalie/discovery/        索引・処理済みの状態
-  info-intake/                  Markdown の保存先（Vault 未設定時の既定）
+  hub/.goalie/config/goalie.json  集約マークダウンの置き場所（intake）
+  hub/.goalie/discovery/        索引・処理済みの状態・印の台帳
 C:/Users/you/Example Org/Muse/
   inbox/                        <request_id>.json
   proposal-inbox/               <decision_id>.decision.json
@@ -415,7 +405,7 @@ python -B tools/goalie/goalie.py system doctor --dir "<ハブ>" --trace-test-eve
 
 Copilot アプリの自動実行の登録・有効化・実行履歴、Dagu のスケジューラの稼働、OneDrive の保持設定はこの PC のファイルから読めないため、「未確認」として確かめる内容を表示する。依頼本文・報告本文は表示せず、エラー文中のトークンらしき値は伏せる。ファイルは変更しない。終了コードは outbox まで届いていれば 0、途中で止まっていれば 1。
 
-`e2e` は change-watch の検出・提出・確定、Goalie の取得・振り分け・模擬完了、結果 JSON と成果物の回収、再出力の抑止をローカルで確認する。さらに、合成の出来事から振り分け、提案の方向性と下書き、見送り後の再発判定、本人の固定、学習記録、Wiki への原文保存と再実行を確認する。Windows で壊れやすい条件として、空白と日本語を含むフォルダ（`テスト 環境`）、メモ帳で保存した形（UTF-8 BOM 付き・CRLF）の依頼・設定・ノート、大文字小文字だけ違う名前、開いたままのファイルの上で動かす。失敗時は段階名と理由を表示する。Windows のコンソールでもそのまま読める。出力をファイルへ保存すると UTF-8 になる。短縮形は `goalie.py e2e`。ウィザードのハブを指定するとインストール済みツールを使用する。リポジトリで `--dir` を省略すると同梱のツールを使用する。ハブの代わりに専用の一時フォルダを使い、成功・失敗ともに終了時に削除する。終了コードは合格が 0、失敗が 1。
+`e2e` は change-watch の検出・提出・確定、Goalie の取得・振り分け・模擬完了、結果 JSON と成果物の回収、再出力の抑止をローカルで確認する。さらに、合成の出来事から振り分け、提案の方向性と下書き、見送り後の再発判定、本人の固定、学習記録、集約マークダウンの読み取りと再実行を確認する。Windows で壊れやすい条件として、空白と日本語を含むフォルダ（`テスト 環境`）、メモ帳で保存した形（UTF-8 BOM 付き・CRLF）の依頼・設定・ノート、大文字小文字だけ違う名前、開いたままのファイルの上で動かす。失敗時は段階名と理由を表示する。Windows のコンソールでもそのまま読める。出力をファイルへ保存すると UTF-8 になる。短縮形は `goalie.py e2e`。ウィザードのハブを指定するとインストール済みツールを使用する。リポジトリで `--dir` を省略すると同梱のツールを使用する。ハブの代わりに専用の一時フォルダを使い、成功・失敗ともに終了時に削除する。終了コードは合格が 0、失敗が 1。
 
 既存のウィザード環境を更新する場合は `goalie.py`、`runner.py`、`personal_ops.py` を同じ版にそろえ、ウィザードを再実行する。`agent-cycle.yaml.new` が生成された場合は、その変更を稼働中の DAG に反映する。
 
@@ -439,7 +429,7 @@ Power Automate では同期 outbox のファイル作成をトリガーに、末
 python -B tools/goalie/goalie.py system drift --dir "<ハブ>"
 ```
 
-対象は change-watch 設定、Dagu YAML（依頼の巡回・候補の収集・印付け・原文の保管）、Copilot 自動実行のプロンプト、作法フックのプラグイン一式、`targets.json`、出来事のフィードの設定（ウィザードで選んだ場合。`obsidian.json` の `feed.intake` と `policy.json` の `info_intake.harvest` が選択と違えば「手編集」）。ファイルごとに状態と対処を表示し、内容に違いがあれば差分（`-` が現在、`+` がウィザードの生成物）を添える。
+対象は change-watch 設定、Dagu YAML（依頼の巡回・候補の収集・印付け）、Copilot 自動実行のプロンプト、作法フックのプラグイン一式、`targets.json`、出来事のフィードの設定（ウィザードで選んだ場合。`obsidian.json` の `feed.intake` と `policy.json` の `info_intake.harvest` が選択と違えば「手編集」）。ファイルごとに状態と対処を表示し、内容に違いがあれば差分（`-` が現在、`+` がウィザードの生成物）を添える。
 
 | 状態 | 意味 |
 | --- | --- |
