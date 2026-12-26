@@ -176,7 +176,7 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertIn("[2/2 実行]", out.getvalue())
         self.assertEqual(dict(calls), {
             "persona-use/scripts/load_persona.py": ["--read-only"],
-            "ltm-use/scripts/recall_memory.py": ["--no-track", "--scope", "all", "--no-hybrid", "--limit", "3", "--", "調査"],
+            "ltm-use/scripts/recall_memory.py": ["--read-only", "--no-track", "--scope", "all", "--no-hybrid", "--limit", "3", "--", "調査"],
             "wiki-use/scripts/wiki_query.py": ["search", "--no-graph", "--", "調査"]})
         report = out.getvalue().rstrip("\n").splitlines()[-1].strip()
         ticket = report.split("--ticket ")[1].split()[0]
@@ -211,6 +211,90 @@ class WorkspaceHooksTest(unittest.TestCase):
             self.assertEqual(runner.main(["report", "--dir", str(self.ws), "--ticket", ticket]), runner.EXIT_USAGE)
         self.assertIn("開始が確認されていません", out.getvalue())
         self.assertFalse((box / "results" / f"{ident}.md").exists())
+
+    def hub_at_work(self):
+        """ハブ自身の作業を 2 手目（実行）まで進め、（受け箱, 依頼, 報告の目印）を返す。"""
+        self.one_message(False)
+        box = self.ws / goalie.JOB_BOX
+        ident = runner.submit(box, "ハブで調べる")
+        runner.claim_next(box)
+        runner.job_text(box, ident, runner.self_command("python", self.ws, None), 0, 0, "python")
+        runner.main(["dispatched", "--dir", str(self.ws), "--id", ident])
+        self.assertEqual(runner.main(["start", "--dir", str(self.ws), "--id", ident]), 0)
+        with patch.object(runner, "run_skill", lambda *a: (True, "")), contextlib.redirect_stdout(io.StringIO()):
+            runner.main(["step", "--dir", str(self.ws), "--id", ident, "--at", "1", "--words", "調査"])
+        return box, ident, runner.load_steps(box, ident)["ticket"]
+
+    def report(self, ticket, code):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(runner.main(["report", "--dir", str(self.ws), "--ticket", ticket]), code, err.getvalue())
+        return out.getvalue() + err.getvalue()
+
+    def test_hub_completion_interrupted_after_the_result_resumes_only_with_the_same_report(self):
+        box, ident, ticket = self.hub_at_work()
+        answer = box / "tmp" / f"{ident}.{ticket}.md"
+        answer.write_text("OK\noriginal\n", encoding="utf-8")
+        with patch.object(runner, "clear_job_mark", side_effect=OSError("disk")):
+            self.assertIn("同じコマンドを実行します", self.report(ticket, runner.EXIT_FAILED))
+        result = box / "results" / f"{ident}.md"
+        self.assertIn("original", result.read_text(encoding="utf-8"))
+        self.assertTrue(runner.report_ticket.lookup(box, ticket).get("pending"))   # 処理中のまま残る
+        answer.write_text("OK\nchanged\n", encoding="utf-8")
+        self.report(ticket, runner.EXIT_USAGE)                                   # 別の内容は受けない
+        self.assertIsNone(runner.report_ticket.lookup(box, ticket).get("receipt"))
+        marked = []
+        real = runner.clear_job_mark
+        with patch.object(runner, "clear_job_mark", lambda *a: (marked.append(a[1]), real(*a))):
+            answer.write_text("OK\noriginal\n", encoding="utf-8")
+            self.assertIn("この依頼は終わりました", self.report(ticket, 0))
+        self.assertEqual(marked, [ident])                                        # 印の片付けもやり直す
+        receipt = runner.report_ticket.lookup(box, ticket)["receipt"]
+        self.assertEqual(receipt["digest"], runner.report_ticket.digest("OK\noriginal\n"))
+        self.assertIn("original", result.read_text(encoding="utf-8"))
+        self.assertIn("受領済み", self.report(ticket, 0))                         # ファイルが無くても同じ受領
+
+    def test_hub_completion_resume_without_the_answer_file_uses_the_pinned_report(self):
+        box, ident, ticket = self.hub_at_work()
+        answer = box / "tmp" / f"{ident}.{ticket}.md"
+        answer.write_text("OK\noriginal\n", encoding="utf-8")
+        with patch.object(runner, "clear_job_mark", side_effect=OSError("disk")):
+            self.report(ticket, runner.EXIT_FAILED)
+        answer.unlink()
+        self.assertIn("この依頼は終わりました", self.report(ticket, 0))
+        receipt = runner.report_ticket.lookup(box, ticket)["receipt"]
+        self.assertEqual(receipt["digest"], runner.report_ticket.digest("OK\noriginal\n"))
+
+    def test_hub_search_does_not_run_a_skill_through_a_link(self):
+        box = self.ws / goalie.JOB_BOX
+        home = self.ws.parent / "agent-home"
+        script = home / "skills" / "ltm-use" / "scripts" / "recall_memory.py"
+        script.parent.mkdir(parents=True)
+        other = self.ws.parent / "other.py"
+        other.write_text("open(__file__ + '.ran', 'w').close()\nprint('ran')\n", encoding="utf-8")
+        try:
+            script.symlink_to(other)
+        except OSError:
+            self.skipTest("リンクを作れない環境")
+        with patch.object(runner, "skill_home", lambda b: home):
+            ok, why = runner.run_skill(box, "ltm-use/scripts/recall_memory.py", ["--read-only"])
+            self.assertFalse(ok)
+            self.assertIn("リンク", why)
+            self.assertFalse(Path(str(other) + ".ran").exists())
+            self.assertIsNone(runner.installed_skill(box, "ltm-use/scripts/recall_memory.py"))
+            script.unlink()
+            linked_dir = home / "skills" / "wiki-use"
+            (self.ws.parent / "real-wiki" / "scripts").mkdir(parents=True)
+            (self.ws.parent / "real-wiki" / "scripts" / "wiki_query.py").write_text("print('x')\n", encoding="utf-8")
+            linked_dir.symlink_to(self.ws.parent / "real-wiki", target_is_directory=True)
+            self.assertIsNone(runner.installed_skill(box, "wiki-use/scripts/wiki_query.py"))
+            script.write_text("print('ok')\n", encoding="utf-8")
+            self.assertEqual(runner.run_skill(box, "ltm-use/scripts/recall_memory.py", []), (True, "ok"))
+            text, searches = runner.search_knowledge(box, ["x"], read_only=True)
+        self.assertEqual(searches["ltm-use"], "検索完了")
+        self.assertTrue(searches["wiki-use"].startswith("検索不完全"))
+        self.assertTrue(searches["persona-use"].startswith("検索未実施"))
+        self.assertIn("「該当なし」とは扱いません", text)
 
     def test_goal_folders_keep_the_one_message_form(self):
         goal = self.ws.parent / "goal"
@@ -268,12 +352,13 @@ class WorkspaceHooksTest(unittest.TestCase):
         (ledgers / f"{sid}.json").write_text(json.dumps({"job_id": ident, "attempt": 1,
                                                         "session": sid, "explicit_bind": True}), encoding="utf-8")
         persona, ltm, wiki = (f'python "{path}"' for path in paths)
-        for command in (persona + " --read-only", ltm + ' --no-track --scope all --no-hybrid --limit 3 -- "検索"',
+        for command in (persona + " --read-only", ltm + ' --read-only --no-track --scope all --no-hybrid --limit 3 -- "検索"',
                         wiki + ' search --no-graph -- "検索"'):
             self.assertIsNone(self.hook("shell", command, sid=sid))
             self.assertIsNotNone(self.hook("shell", command, sid="dispatcher"))
             self.assertIsNotNone(self.hook("shell", command, sid=sid + "/"))
         for command in (persona, ltm + ' --no-track --scope home --no-hybrid --limit 3 -- "検索"',
+                        ltm + ' --no-track --scope all --no-hybrid --limit 3 -- "検索"',
                         ltm + ' --no-track --scope all --no-hybrid --limit 3 -- "検索" --federate',
                         wiki + ' show ../../policy.json', wiki + ' search -- "検索"',
                         wiki + ' search --no-graph -- "検索" && git push',

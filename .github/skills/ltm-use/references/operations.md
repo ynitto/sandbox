@@ -93,6 +93,9 @@ python scripts/recall_memory.py "[キーワード1] [キーワード2]"
 # v4.0.0 ハイブリッドランキング（デフォルト有効）
 --no-hybrid            # v3 互換モード（キーワード一致のみ）
 
+# 読み取り専用（何も書かない。索引はメモリ上で作る。--no-track を含み、shared の同期と共有検索をしない）
+--read-only
+
 # 表示オプション
 --full                 # 全文表示（summary だけでなく body も）
 --limit 10             # 表示件数（デフォルト5）

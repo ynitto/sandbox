@@ -144,7 +144,8 @@ def search_with_index(memory_dir: str, keywords: list[str],
                       category: str | None = None,
                       use_hybrid: bool = True,
                       context_text: str = "",
-                      memory_type_filter: str = "") -> list[dict]:
+                      memory_type_filter: str = "",
+                      read_only: bool = False) -> list[dict]:
     """インデックス優先の2段階検索（v5: 4軸ハイブリッドランキング対応）。
 
     1. インデックスで title/summary/tags をスコアリング（ファイル読み込みなし）
@@ -160,7 +161,7 @@ def search_with_index(memory_dir: str, keywords: list[str],
     """
     index = memory_utils.load_index(memory_dir)
     if not index.get("entries"):
-        index = memory_utils.refresh_index(memory_dir)
+        index = memory_utils.refresh_index(memory_dir, save=not read_only)
     entries = index.get("entries", [])
 
     corpus = None
@@ -281,7 +282,8 @@ def search_all_scopes(scope: str, keywords: list[str], status_filter: str | None
                       limit: int, category: str | None,
                       context_text: str = "",
                       memory_type_filter: str = "",
-                      use_hybrid: bool = True) -> list[dict]:
+                      use_hybrid: bool = True,
+                      read_only: bool = False) -> list[dict]:
     """スコープ横断検索（all の場合は全スコープの結果をマージ）"""
     all_results = []
     for memory_dir in memory_utils.get_memory_dirs(scope):
@@ -290,7 +292,8 @@ def search_all_scopes(scope: str, keywords: list[str], status_filter: str | None
         results = search_with_index(memory_dir, keywords, status_filter, limit,
                                     category, use_hybrid=use_hybrid,
                                     context_text=context_text,
-                                    memory_type_filter=memory_type_filter)
+                                    memory_type_filter=memory_type_filter,
+                                    read_only=read_only)
         all_results.extend(results)
     all_results.sort(key=lambda r: r["score"], reverse=True)
     return all_results[:limit]
@@ -695,6 +698,8 @@ def main():
     parser.add_argument("--memory-type",
                         choices=["episodic", "semantic", "procedural"],
                         help="記憶タイプでフィルタリング")
+    parser.add_argument("--read-only", action="store_true",
+                        help="何も書かない検索（索引はメモリ上で作る。--no-track を含み、shared の同期と共有検索をしない）")
     parser.add_argument("--no-hybrid", action="store_true",
                         help="TF-IDF/コンテキストを無効化しキーワード一致のみで検索（v3互換モード）")
     # v5.4.0 Agentic Search（反復探索）
@@ -715,6 +720,10 @@ def main():
     def info(msg: str) -> None:
         print(msg, file=sys.stderr if args.json else sys.stdout)
 
+    if args.read_only:
+        args.no_track = True
+        args.federate = False
+        args.rate_after = False
     keywords = args.query.split() if args.query else []
     status = None if args.status == "all" else args.status
     use_hybrid = not args.no_hybrid
@@ -738,11 +747,12 @@ def main():
     results = search_all_scopes(args.scope, keywords, status, args.limit, args.category,
                                 context_text=context_text,
                                 memory_type_filter=args.memory_type or "",
-                                use_hybrid=use_hybrid)
+                                use_hybrid=use_hybrid,
+                                read_only=args.read_only)
 
-    # home で0件ならフォールバック
+    # home で0件ならフォールバック（読み取り専用では shared を同期しない）
     synced = False
-    if not results and args.scope == "home":
+    if not results and args.scope == "home" and not args.read_only:
         query_label = args.query or "(auto-context)"
         info(f"「{query_label}」: home に記憶なし → shared を検索します...\n")
         results, synced = fallback_search(keywords, args.limit,

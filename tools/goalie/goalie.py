@@ -3946,14 +3946,10 @@ def bound_hub_search(d: Path, cwd: Path, command: str, payload: dict) -> bool:
             not Path(python).is_absolute() or Path(python).resolve() != Path(sys.executable).resolve()):
         return False
     actual = cwd / script
-    skills = runner.skill_home(box).absolute() / "skills"
 
     def installed(relative):
-        expected = skills / relative
-        components = [expected, *[parent for parent in expected.parents
-                                  if parent == skills or parent.is_relative_to(skills)]]
-        return (expected.is_file()
-                and not any(p.is_symlink() or (hasattr(p, "is_junction") and p.is_junction()) for p in components)
+        expected = runner.installed_skill(box, relative)   # goalie の検索（runner.run_skill）と同じ検査
+        return (expected is not None
                 and os.path.normcase(os.path.abspath(actual)) == os.path.normcase(os.path.abspath(expected))
                 and actual.resolve() == expected.resolve())
 
@@ -3961,9 +3957,10 @@ def bound_hub_search(d: Path, cwd: Path, command: str, payload: dict) -> bool:
         return (args == ["--read-only"] or len(args) == 3 and args[:2] == ["--read-only", "--section"]
                 and args[2] in ("profile", "preferences", "expertise"))
     if installed("ltm-use/scripts/recall_memory.py"):
-        return (len(args) == 8 and args[:5] == ["--no-track", "--scope", "all", "--no-hybrid", "--limit"]
-                and re.fullmatch(r"[1-9]|10", args[5]) is not None and args[6] == "--"
-                and 0 < len(args[7]) <= 300)
+        # --read-only が無いと、索引の無い記憶で索引ファイルを作る（読み取り専用にならない）
+        return (len(args) == 9 and args[:6] == ["--read-only", "--no-track", "--scope", "all", "--no-hybrid", "--limit"]
+                and re.fullmatch(r"[1-9]|10", args[6]) is not None and args[7] == "--"
+                and 0 < len(args[8]) <= 300)
     if installed("wiki-use/scripts/wiki_query.py"):
         return (args == ["list-pages"] or len(args) == 4 and args[:3] == ["search", "--no-graph", "--"]
                 and 0 < len(args[3]) <= 300)

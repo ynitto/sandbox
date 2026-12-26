@@ -555,11 +555,12 @@ def save_index(memory_dir: str, index: dict) -> None:
         json.dump(index, f, ensure_ascii=False, indent=2)
 
 
-def refresh_index(memory_dir: str) -> dict:
+def refresh_index(memory_dir: str, save: bool = True) -> dict:
     """インデックスを増分更新して返す（mtime が変わったファイルのみ再読み込み）
 
     ファイルのstat比較のみで変更を検出し、変更分だけ読み直す。
     通常のフルスキャンより大幅に高速。
+    save=False（読み取り専用の検索）はメモリ上で作るだけで、索引ファイルを書かない。
     """
     index = load_index(memory_dir)
     entries_by_rel = {e["filepath"]: e for e in index.get("entries", [])}
@@ -589,7 +590,7 @@ def refresh_index(memory_dir: str) -> dict:
         needs_save = True
 
     index["entries"] = list(entries_by_rel.values())
-    if needs_save or not index.get("built_at"):
+    if save and (needs_save or not index.get("built_at")):
         save_index(memory_dir, index)
     return index
 
