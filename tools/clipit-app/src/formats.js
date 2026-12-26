@@ -6,6 +6,7 @@ const FORMATS = Object.freeze([
   { id: "raw", label: "そのまま" },
   { id: "json", label: "JSON（整形）" },
   { id: "json-one-line", label: "JSON（1行）" },
+  { id: "json-string", label: "JSON文字列（エスケープ）" },
   { id: "jsonl", label: "JSON Lines（1件／行）" },
   { id: "tsv", label: "TSV（表計算向け）" },
   { id: "transpose-tsv", label: "行と列を入れ替え（TSV）" },
@@ -207,6 +208,8 @@ function asciidocTable(rows) {
 function formatOutput(text, format, command) {
   if (typeof text !== "string" || text.includes("\0")) throw new Error("コピーできるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("変換するテキストが大きすぎます。");
+  // Treat the entire copy as text, not as an existing JSON value.
+  if (format === "json-string") return JSON.stringify(text).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   if (format === "markdown-code") return markdownCode(text);
   if (format === "markdown-collapsible-code") {
     return `<details>\n\n<summary>ログ・コード</summary>\n\n${markdownCode(text)}\n\n</details>`;

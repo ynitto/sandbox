@@ -675,6 +675,21 @@ for (const available of [true, false]) {
       assert.ok((await api.getState()).clips.some((clip) => clip.text === expected));
     });
 
+    if (available) await t.test("JSON string conversion copies only on request and keeps original clip", async () => {
+      const original = '  "引用"\r\nC:\\work\n';
+      const selected = await api.addText(original);
+      const { formats } = await api.listTools();
+      assert.ok(formats.some(({ id }) => id === "json-string"));
+      const before = committedText;
+      const output = await api.formatOutput(selected.text, "json-string");
+      assert.equal(JSON.parse(output), original);
+      assert.equal(committedText, before);
+      await api.copyOutput(output);
+      assert.equal(committedText, output);
+      const { clips } = await api.getState();
+      assert.equal(clips.find(({ id }) => id === selected.id).text, original);
+    });
+
     if (available) await t.test("selected table transpose uses the format and clipboard IPC", async () => {
       const original = "id\tname\r\n00123\t山田";
       const selected = await api.addText(original);

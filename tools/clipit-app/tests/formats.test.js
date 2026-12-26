@@ -257,3 +257,16 @@ test("unique TSV deduplicates whole data rows in first-seen order while retainin
   assert.throws(() => formatOutput('a,b\n"unfinished,c', "unique-tsv"), /表/);
   assert.throws(() => formatOutput(Array(125_001).fill("a,b").join("\n"), "unique-tsv"), /セル数/);
 });
+
+test("JSON string conversion preserves the whole copied text", () => {
+  const source = '  日本語 "引用"\r\nC:\\work\t😀\n\u2028\u2029 ';
+  const output = formatOutput(source, "json-string");
+  assert.equal(output, '"  日本語 \\"引用\\"\\r\\nC:\\\\work\\t😀\\n\\u2028\\u2029 "');
+  assert.equal(JSON.parse(output), source);
+  for (const copy of ["00123", "false", '{"id":1}', '"already quoted"', "", "\uFEFFtext", "x\uD800"]) {
+    assert.equal(JSON.parse(formatOutput(copy, "json-string")), copy);
+    assert.equal(formatOutput(copy, "raw"), copy);
+  }
+  assert.throws(() => formatOutput("binary\0", "json-string"), /テキスト/);
+  assert.throws(() => formatOutput("a".repeat(4 * 1024 * 1024 + 1), "json-string"), /大きすぎ/);
+});
