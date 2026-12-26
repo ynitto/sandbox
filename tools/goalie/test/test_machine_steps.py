@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -927,6 +928,190 @@ transitions:
         self.policy([{"id": "check-py", "argv": [self.py, "checks/check.py"], "target": "app", "timeout_sec": 60}])
         (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["machine"] == "checked"]
         self.assertIn("read_only", item["problems"][0])   # 当たらない理由（規則の不備）を見せる
+
+    # ---- 実行器の分類（呼んだ名前と実体の系統。くもじろうの再現: python3.12 が専用の実行ファイル扱いだった）
+
+    def bin_dir(self) -> Path:
+        """PATH の先頭に足す一時フォルダ。"""
+        folder = self.hub.parent / "bin"
+        if not folder.is_dir():
+            folder.mkdir()
+            patcher = patch.dict(os.environ, {"PATH": str(folder) + os.pathsep + os.environ.get("PATH", "")})
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return folder
+
+    def fake_exe(self, name: str, link: bool = False) -> Path:
+        """name の名前で今の python を PATH に置く（リンク。作れなければ写し。link=True なら作れないとき飛ばす）。"""
+        path = self.bin_dir() / (name + (".exe" if os.name == "nt" else ""))
+        try:
+            path.symlink_to(sys.executable)
+        except (OSError, NotImplementedError):
+            if link:
+                self.skipTest("シンボリックリンクを作れない")
+            shutil.copy2(sys.executable, path)
+        return path
+
+    def dedicated_exe(self, name: str = "my-check") -> Path:
+        """検査専用の実行ファイルの見立て（引数のファイルがあれば 0 で終わる）。"""
+        if os.name == "nt":
+            path = self.bin_dir() / f"{name}.bat"
+            path.write_text('@if exist "%~1" (exit /b 0) else (exit /b 1)\r\n', encoding="ascii")
+        else:
+            path = self.bin_dir() / name
+            path.write_text('#!/bin/sh\ntest -f "$1"\n', encoding="ascii")
+            path.chmod(0o755)
+        return path
+
+    @staticmethod
+    def rule(argv: list, paths: list, **extra) -> dict:
+        return {"id": "r", "argv": argv, "target": "app", "timeout_sec": 30, "read_only": True, "path_args": paths,
+                **extra}
+
+    def propose(self, argv: list) -> dict:
+        spec = {"command": argv[0], "args": argv[1:], "timeout_sec": 10}
+        return check_gate.propose(self.box, machine="checked", source="w", files_digest="v",
+                                  target="app", workdir=self.dest, checks={"work": spec})
+
+    def test_versioned_and_aliased_names_are_sorted_by_family(self):
+        for name in ("python3.12", "python3.13t", "python3.12-dbg", "Python3.11.EXE", "pythonw", "py", "node20", "nodejs", "php8.2",
+                     "ruby3.2", "perl5.36", "bash5"):
+            self.assertEqual(check_gate.classify(name), "generic", name)
+        for name in ("go1.21", "pip3", "pip3.12", "py.test", "gmake", "mvnw"):
+            self.assertEqual(check_gate.classify(name), "runner", name)
+        self.assertEqual(check_gate.classify("my-check"), "")
+        # 厳しい方を取る: 呼んだ名前が専用に見えても、実体が汎用なら汎用、作業先の実行器なら作業先の実行器
+        self.assertEqual(check_gate.classify("mycheck", Path("/usr/bin/python3.12")), "generic")
+        self.assertEqual(check_gate.classify("mycheck", Path("/usr/bin/make")), "runner")
+        self.assertEqual(check_gate.classify("python3", Path("/opt/bin/pytest")), "runner")
+
+    def test_versioned_interpreter_names_are_rules_for_a_generic_interpreter(self):
+        self.assertIn("名前だけ", check_gate.rule_problem(self.rule(["python3.12"], [])))
+        self.assertIn("スクリプトの前のオプション", check_gate.rule_problem(self.rule(["python3.12", "-c", "print(1)"], [])))
+        self.assertIn("スクリプト", check_gate.rule_problem(self.rule(["python3.12", "checks/check.py"], [])))
+        self.assertIn("汎用の実行器", check_gate.rule_problem(
+            self.rule(["python3.12", "checks/check.py"], [1], executor="dedicated")))   # 宣言で抜けられない
+        self.assertEqual(check_gate.rule_problem(self.rule(["python3.12", "checks/check.py"], [1])), "")
+        for runner in ("go1.21", "pip3", "py.test"):
+            self.assertIn("作業先のコード", check_gate.rule_problem(
+                self.rule([runner, "x"], [], executor="dedicated")))
+        self.fake_exe("python3.12")
+        (self.dest / "check.py").write_text("print(1)", encoding="utf-8")
+        self.policy([self.rule(["python3.12", "check.py"], [1])])
+        entry = self.propose(["python3.12", "check.py"])
+        self.assertEqual(entry["checks"], {})
+        self.assertIn("専用のフォルダ", " ".join(entry["problems"]))
+
+    def test_a_versioned_interpreter_name_runs_from_the_hub_bundle(self):
+        self.fake_exe("python3.12")
+        self.py = "python3.12"
+        self.helper_machine(ok=False)
+        self.policy()
+        entry = self.approve()
+        self.assertEqual(entry["checks"]["work"]["executor"], "generic")
+        self.assertEqual(entry["checks"]["work"]["bundle"]["dir"], "checks")
+        job_id, _ = self.hand("checked")
+        ticket = self.answer(job_id, "作った\n")
+        (self.dest / "checks" / "helper.py").write_text("def ok():\n    return True\n", encoding="utf-8")
+        out = self.report(ticket)
+        self.assertIn("承認したときと変わりました", out)
+        self.assertNotIn("passed", [r["status"] for r in self.state(job_id)["machine"].get("check_runs", [])])
+
+    def test_an_alias_of_an_interpreter_is_generic_even_if_declared_dedicated(self):
+        self.fake_exe("mycheck", link=True)
+        self.py = "mycheck"
+        self.helper_machine(ok=False)
+        rule = self.rule(["mycheck", "checks/check.py"], [1], executor="dedicated")
+        self.assertEqual(check_gate.rule_problem(rule), "")   # 名前だけでは汎用と分からない
+        self.policy([rule])
+        entry = self.approve()
+        self.assertEqual(entry["checks"]["work"]["executor"], "generic")   # 実体で分け直す
+        self.assertEqual(entry["checks"]["work"]["bundle"]["dir"], "checks")
+        job_id, _ = self.hand("checked")
+        ticket = self.answer(job_id, "作った\n")
+        (self.dest / "checks" / "helper.py").write_text("def ok():\n    return True\n", encoding="utf-8")
+        self.assertIn("承認したときと変わりました", self.report(ticket))
+        self.assertNotIn("passed", [r["status"] for r in self.state(job_id)["machine"].get("check_runs", [])])
+
+        if os.name == "nt":
+            return   # 拡張子の無いリンクは Windows の PATH で探せない
+        target = self.hub.parent / "tools" / "make"   # 作業先の実行器への別名は、宣言があっても受けない
+        target.parent.mkdir()
+        target.write_text("#!/bin/sh\n", encoding="ascii")
+        target.chmod(0o755)
+        (self.bin_dir() / "mybuild").symlink_to(target)
+        self.policy([self.rule(["mybuild", "check"], [], executor="dedicated")])
+        out = self.propose(["mybuild", "check"])
+        self.assertEqual(out["checks"], {})
+        self.assertIn("作業先のコード", " ".join(out["problems"]))
+
+    def test_unknown_executors_need_a_dedicated_declaration(self):
+        self.dedicated_exe("my-check")
+        (self.dest / "report.md").write_text("ok", encoding="utf-8")
+        base = self.rule(["my-check", "report.md"], [1])
+        self.assertIn('"executor": "dedicated"', check_gate.rule_problem(base))
+        self.assertIn("executor", check_gate.rule_problem({**base, "executor": "trusted"}))
+        self.policy([base])
+        entry = self.propose(["my-check", "report.md"])
+        self.assertEqual(entry["checks"], {})
+        self.assertIn("executor", entry["problems"][0])
+
+        declared = {**base, "executor": "dedicated"}
+        self.assertNotEqual(check_gate.rule_hash({"rules": [base]}, 0), check_gate.rule_hash({"rules": [declared]}, 0))
+        self.policy([declared])
+        entry = self.propose(["my-check", "report.md"])
+        self.assertEqual(entry["problems"], [])
+        self.assertEqual(entry["checks"]["work"]["executor"], "dedicated")
+        self.assertNotIn("bundle", entry["checks"]["work"])   # データの引数なら固定しない
+        check_gate.save_approval(self.box, {**entry, "approved_at": "x"})
+        spec = {"command": "my-check", "args": ["report.md"], "timeout_sec": 10}
+        condition = check_gate.effective(self.box, entry, "work", spec, "app", self.dest)
+        if os.name != "nt":   # Windows の .bat の起動は CI の環境に左右されるので、照合までにする
+            self.assertEqual(check_gate.run(condition, self.dest)["status"], "passed")
+        self.policy([base])   # 宣言を外したら止まる
+        with self.assertRaises(check_gate.GateError):
+            check_gate.effective(self.box, entry, "work", spec, "app", self.dest)
+
+    def test_a_dedicated_binary_given_code_pins_its_folder(self):
+        self.dedicated_exe("my-check")
+        (self.dest / "check.py").write_text("print(1)", encoding="utf-8")
+        (self.dest / "checks").mkdir()
+        (self.dest / "checks" / "check.py").write_text("import helper\n", encoding="utf-8")
+        (self.dest / "checks" / "helper.py").write_text("OK = False\n", encoding="utf-8")
+        self.policy([self.rule(["my-check", "check.py"], [1], executor="dedicated")])
+        entry = self.propose(["my-check", "check.py"])
+        self.assertEqual(entry["checks"], {})
+        self.assertIn("専用のフォルダ", " ".join(entry["problems"]))
+
+        self.policy([self.rule(["my-check", "checks/check.py"], [1], executor="dedicated")])
+        entry = self.propose(["my-check", "checks/check.py"])
+        self.assertEqual(entry["problems"], [])
+        self.assertEqual(entry["checks"]["work"]["bundle"]["dir"], "checks")
+        check_gate.save_approval(self.box, {**entry, "approved_at": "x"})
+        spec = {"command": "my-check", "args": ["checks/check.py"], "timeout_sec": 10}
+        check_gate.effective(self.box, entry, "work", spec, "app", self.dest)
+        (self.dest / "checks" / "helper.py").write_text("OK = True\n", encoding="utf-8")
+        with self.assertRaisesRegex(check_gate.GateError, "承認したときと変わりました"):
+            check_gate.effective(self.box, entry, "work", spec, "app", self.dest)
+
+    def test_deny_matches_versioned_names_and_aliases(self):
+        deny = {"deny": [["python", "checks/check.py"]]}
+        self.assertEqual(check_gate.denied(deny, ["python3.12", "checks/check.py"]), ["python", "checks/check.py"])
+        self.assertIsNotNone(check_gate.denied({"deny": [["python3.12", "x.py"]]}, ["python", "x.py"]))
+        self.assertIsNotNone(check_gate.denied({"deny": [["py"]]}, ["pythonw", "x.py"]))
+        self.assertIsNone(check_gate.denied(deny, ["python3.12", "checks/other.py"]))   # 残りは完全一致
+        self.assertIsNone(check_gate.denied({"deny": [["node", "x.py"]]}, ["python", "x.py"]))
+
+        self.fake_exe("python3.12")
+        (self.dest / "checks").mkdir()
+        (self.dest / "checks" / "check.py").write_text("print(1)", encoding="utf-8")
+        self.policy([self.rule(["python3.12", "checks/check.py"], [1])], deny=deny["deny"])
+        entry = self.propose(["python3.12", "checks/check.py"])
+        self.assertEqual(entry["checks"], {})
+        self.assertIn("deny", entry["problems"][0])
+
+        self.fake_exe("mycheck", link=True)   # 別名は実体が同じ（実体の名前の系統が同じ）なので当たる
+        self.assertIsNotNone(check_gate.denied(deny, ["mycheck", "checks/check.py"]))
 
     def test_the_wizard_records_an_approval_only_when_a_person_says_yes(self):
         self.checked_machine()
