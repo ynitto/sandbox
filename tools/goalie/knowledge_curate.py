@@ -68,7 +68,7 @@ HOLD_LABELS = {
     "withdraw_failed": "共有の提案を非共有へ退避できませんでした",
     "leak": "共有側に非共有の名前が出そうになりました",
     "withdraw": "共有の提案の対象が非共有になった、または見つからなくなりました",
-    "retract": "非共有になったページの index・タグ分類の行を外せませんでした",
+    "retract": "非共有になったページについて共有側に書いた行（index・タグ分類・統合の印など）を外せませんでした",
     "journal": "前回の反映が途中で止まり、元に戻せないファイルがあります",
 }
 RELEASE = "保留を解除する"
@@ -466,6 +466,12 @@ def load_ledger(hub: Path) -> dict:
         if not isinstance(journal, list) or not all(_journal_item(item) for item in journal):
             raise ValueError(f"{path} の反映の記録（途中）が不正です")
         out["journal"] = journal
+    conflicts = data.get("conflicts")
+    if conflicts is not None:
+        if not isinstance(conflicts, list) or not all(
+                _journal_item(item) and isinstance(item.get("at"), str) for item in conflicts):
+            raise ValueError(f"{path} の反映の記録（競合）が不正です")
+        out["conflicts"] = conflicts
     return out
 
 
@@ -473,6 +479,14 @@ def _journal_item(item) -> bool:
     if not isinstance(item, dict) or not isinstance(item.get("path"), str):
         return False
     rel = Path(item["path"])
+    if not all(isinstance(item.get(k, ""), str) for k in ("at", "accepted_at")):
+        return False
+    if "key" in item and not (
+            isinstance(item["key"], str) and re.fullmatch(r"kp-[0-9a-f]{20}", item["key"])
+            and item.get("kind") in KINDS and isinstance(item.get("targets"), list) and item["targets"]
+            and all(isinstance(t, list) and len(t) == 2 and all(isinstance(v, str) for v in t)
+                    for t in item["targets"])):
+        return False
     return (not rel.is_absolute() and ".." not in rel.parts and rel.suffix.lower() == ".md"
             and all(isinstance(item.get(k), str) and (item[k] == "" or re.fullmatch("[0-9a-f]{64}", item[k]))
                     for k in ("before", "after"))
@@ -1183,7 +1197,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
         save_ledger(hub, ledger)
         return {**result, "warnings": {"private": 1}}
     # 前回、ファイルを書いた後に台帳を保存できずに止まった反映は、版を照合して元に戻す。
-    journal_ok = reconcile_journal(wiki, ledger, found)
+    journal_ok = reconcile_journal(wiki, ledger, found, stamp)
     base = copy.deepcopy(ledger)
     # 読み取りに失敗した層は処理しない（片方の失敗でもう片方は止めない）。失敗した層の対象は欠落の印も付けない。
     scanned: dict[str, dict] = {}
@@ -1212,6 +1226,9 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
                         hub=hub, base=base)
     writer.current = {**pages, **memories}
     writer.read_answers()
+    if writer.release_hold and not journal_ok:
+        # 保留の解除は競合を消さない。解除済みの印を付け、非共有化の監査には引き続き使う。
+        journal_ok = accept_conflicts(ledger, stamp)
     bonus = learned_bonus(ledger)
     for phase, step in (("wiki", lambda: curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, result)),
                         ("ltm", lambda: curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, result))):
@@ -1244,7 +1261,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
         ledger["hold"]["mode"] = "tiered"
     try:
         writer.finish()
-        prune(ledger, stamp)
+        prune(ledger, stamp, writer.gone)
         record_warnings(ledger, found, stamp)
         save_ledger(hub, ledger)
     except Exception:
@@ -1463,50 +1480,108 @@ def hold_record(reason: str, stamp: str) -> dict:
     return {"reason": reason, "at": stamp, "mode": "tiered"}
 
 
-def journal_item(wiki, path, old, new) -> dict:
-    """書く前に台帳へ残す反映意図。"" は「ファイルが無い」。"""
+def journal_item(wiki, path, old, new, owner=None) -> dict:
+    """書く前に台帳へ残す反映意図。"" は「ファイルが無い」。
+
+    反映（取り消しではない）の意図には提案キー・種類・対象（owner）を添え、競合したときも
+    非共有化の監査に使えるようにする。"""
     before, after = (old or "").splitlines(True), (new or "").splitlines(True)
     patch = [[c, "".join(before[a:b]), "".join(after[c:d])]
              for op, a, b, c, d in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
              if op != "equal"]
     return {"path": path.relative_to(wiki).as_posix(), "before": "" if old is None else _sha(old),
-            "after": "" if new is None else _sha(new), "patch": patch}
+            "after": "" if new is None else _sha(new), "patch": patch, **(owner or {})}
 
 
-def reconcile_journal(wiki: Path, ledger: dict, found: list) -> bool:
+def reconcile_journal(wiki: Path, ledger: dict, found: list, stamp: str = "") -> bool:
     """台帳に残った反映意図を照合する。書いた後の版なら書く前に戻し、書く前の版なら何もしない。
 
-    どちらでもない（その後に手で編集された・読めない）ファイルは触らず、False を返す（反映を保留する）。"""
+    どちらでもない（その後に手で編集された・読めない）ファイルは触らず、意図を競合（conflicts）として
+    残す。競合は解決（書く前の版に戻る・反映した行が消える）を確かめるまで保全し、反映の記録と同じく
+    非共有化の監査に使う。人が保留を解除した競合は accepted_at を付けて残す（保留の理由にはしない）。
+    まだ解除されていない競合があれば False を返す（反映を保留する）。"""
     journal = ledger.pop("journal", None) or []
-    ok = True
-    for item in reversed(journal):
-        path = wiki / item["path"]
+    kept = []
+    for item in [*reversed(journal), *ledger.pop("conflicts", [])]:
         try:
-            kd._no_links(wiki, path)
-            current = path.read_bytes().decode() if path.exists() or path.is_symlink() else None
-            state = "" if current is None else _sha(current)
-            if state == item["before"]:
-                continue
-            if state != item["after"]:
-                raise ValueError("反映の後に編集されています")
-            if item["before"] == "":
-                restored = None
-            else:
-                lines = (current or "").splitlines(True)
-                for pos, removed, added in reversed(item["patch"]):
-                    lines[pos:pos + len(added.splitlines(True))] = removed.splitlines(True)
-                restored = "".join(lines)
-                if _sha(restored) != item["before"]:
-                    raise ValueError("差分が一致しません")
-            if current is None:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                intake._atomic_write(path, restored.encode())
-            else:
-                replace_file(path, current, restored)
+            settled = _settle_journal(wiki, item)
         except (OSError, ValueError, UnicodeDecodeError):
-            ok = False
-            found.append(("failed", "journal"))
-    return ok
+            settled = False
+        if not settled:
+            if not item.get("accepted_at"):
+                found.append(("failed", "journal"))
+            kept.append(item if item.get("at") else {**item, "at": stamp})
+    if kept:
+        ledger["conflicts"] = kept
+    return not any(not item.get("accepted_at") for item in kept)
+
+
+def _settle_journal(wiki: Path, item: dict) -> bool:
+    """反映意図を片付けられたら True。書いた後の版なら書く前に戻す（解除済みの競合は戻さない）。"""
+    path = wiki / item["path"]
+    kd._no_links(wiki, path)
+    current = path.read_bytes().decode() if path.exists() or path.is_symlink() else None
+    state = "" if current is None else _sha(current)
+    if state == item["before"]:
+        return True
+    if item.get("accepted_at") or state != item["after"]:
+        return False
+    if item["before"] == "":
+        restored = None
+    else:
+        lines = (current or "").splitlines(True)
+        for pos, removed, added in reversed(item["patch"]):
+            lines[pos:pos + len(added.splitlines(True))] = removed.splitlines(True)
+        restored = "".join(lines)
+        if _sha(restored) != item["before"]:
+            raise ValueError("差分が一致しません")
+    if current is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        intake._atomic_write(path, restored.encode())
+    else:
+        replace_file(path, current, restored)
+    return True
+
+
+def accept_conflicts(ledger: dict, stamp: str) -> bool:
+    """人が保留を解除したとき、それより前から残る競合を「解除済み」にする（消さない）。
+
+    取り消しの意図（提案キーが無い）は、反映の記録が監査を引き継ぐので外す。今回新しく出た競合は残す。"""
+    conflicts = ledger.get("conflicts", [])
+    for item in conflicts:
+        if not item.get("accepted_at") and _stamp_ts(item.get("at")) < _stamp_ts(stamp):
+            item["accepted_at"] = stamp
+    conflicts[:] = [item for item in conflicts if "key" in item or not item.get("accepted_at")]
+    if not conflicts:
+        ledger.pop("conflicts", None)
+    return not any(not item.get("accepted_at") for item in conflicts)
+
+
+def added_lines(change: dict) -> set[str]:
+    """反映で新たに足した行（前後で同じ行は除く）。"""
+    out = set()
+    for _, removed, added in change["patch"]:
+        before = {line.strip() for line in removed.splitlines()}
+        out.update(line.strip() for line in added.splitlines() if line.strip() and line.strip() not in before)
+    return out
+
+
+def remains(wiki: Path, change: dict, lines: set[str]) -> bool:
+    """反映先に、足した行のどれかがまだ残っているか（手で消された・ファイルが無いなら False）。"""
+    path = wiki / change["path"]
+    kd._no_links(wiki, path)
+    if not path.exists() and not path.is_symlink():
+        return False
+    current = {line.strip() for line in path.read_bytes().decode().splitlines()}
+    return bool(lines & current)
+
+
+def retained(entry: dict) -> bool:
+    """非共有化で共有側に名前が残りうる反映か（共有側のファイルに、そのファイル自身以外の対象の名前を書いたもの）。
+
+    こうした反映の記録（出典・逆差分）は、履歴の保持日数とは別に、撤回・取り消しか対象が消えるまで残す。"""
+    idents = {i for i, _ in entry["targets"]}
+    return any(not f["path"].startswith("private/") and idents - {"wiki:" + f["path"]} for f in entry["files"])
 
 
 def original_text(change, current):
@@ -1566,6 +1641,7 @@ class NoteWriter:
         self.automatic = set()
         self.unverified = set()
         self.release_hold = False
+        self.gone = set()
         self.current = {}
         self.result.setdefault("expired", 0)
         self.result.setdefault("resolved", 0)
@@ -1865,7 +1941,7 @@ class NoteWriter:
                     raise ValueError("共有できません")
             plan.append((path, old, new))
             files.append(change)
-        self.commit(plan)
+        self.commit(plan, dict(key=key, kind=kind, targets=row["targets"]))
         if files:
             sequence = max((e["sequence"] for e in self.ledger["applied"].values()), default=0) + 1
             self.ledger["applied"][key] = dict(
@@ -1878,25 +1954,27 @@ class NoteWriter:
         row.pop("approved_at", None)
         row.update(state="applied" if files else "resolved", closed_at=self.stamp)
 
-    def commit(self, plan):
+    def commit(self, plan, owner=None):
         """反映意図を台帳に保存してから書く。書いた後に台帳を保存できずに止まっても、次の回に照合して戻せる。"""
         if not plan:
             return
-        self.journal.extend(journal_item(self.wiki, path, old, new) for path, old, new in plan)
+        self.journal.extend(journal_item(self.wiki, path, old, new, owner) for path, old, new in plan)
         if self.hub is not None and self.base is not None:
             save_ledger(self.hub, {**self.base, "journal": self.journal})
         for path, old, new in plan:
             self.write(path, old, new)
 
-    def reverse(self, key, decision="undo"):
+    def reverse(self, key, decision="undo", keep=()):
         """差分を逆順に適用する。版が合わない場合は呼び出し側で全ファイルを戻す。
 
         後続の反映の差分（台帳）は、この取り消しの全ファイルを書けた後にまとめて付け替える。
-        decision が None なら人の判断ではない取り消し（非共有になった対象の撤回）として学習に数えない。"""
+        decision が None なら人の判断ではない取り消し（非共有になった対象の撤回）として学習に数えない。
+        keep はタグ分類の撤回で、ほかの共有ページが今も使うので残す行。残す行があれば反映は取り消さず、
+        その行だけを持つ最新の反映として付け替える（残した行も、根拠が無くなったら次の回に撤回する）。"""
         entry = self.ledger["applied"][key]
         if entry.get("undone_at"):
             return
-        plan, updates = [], []
+        plan, updates, kept = [], [], []
         for change in reversed(entry["files"]):
             path = self.wiki / change["path"]
             kd._no_links(self.wiki, path)
@@ -1914,11 +1992,19 @@ class NoteWriter:
                 updated = add_section(new or "", item["heading"], item["addition"])
                 updates.append((item, file_change(self.wiki, path, new, updated)))
                 new = updated
+            if keep and "addition" in change:
+                addition = "".join(line + "\n" for line in keep)
+                updated = add_section(new or "", change["heading"], addition)
+                kept.append((change, {**file_change(self.wiki, path, new, updated), "addition": addition}))
+                new = updated
             plan.append((path, old, new))
         self.commit(plan)
-        for item, patch in updates:
+        for item, patch in updates + kept:
             item.setdefault("original", item.copy())
             item.update(patch)
+        if kept:
+            entry["sequence"] = max(e["sequence"] for e in self.ledger["applied"].values()) + 1
+            return
         entry["undone_at"] = self.stamp
         entry.pop("error", None)
         row = self.ledger["proposals"][key]
@@ -1931,42 +2017,118 @@ class NoteWriter:
             counts = self.ledger["counts"]
             counts["auto"] = max(0, counts.get("auto", 0) - 1)
 
-    def retractable(self) -> list[str]:
-        """共有の index・タグ分類に自動で足した行のうち、対象のページが非共有になったもの。"""
-        if not self.visibility_ok:
-            return []
-        out = []
-        for key, entry in self.ledger["applied"].items():
-            if (entry.get("undone_at") or entry.get("retract_error") or entry["visibility"] != "public"
-                    or entry["kind"] not in ("orphan", "unregistered_tag")):
-                continue
-            for ident, _ in entry["targets"]:
-                page = self.current.get(ident)
-                if ((page is not None and page["visibility"] != "public")
-                        or (page is None and ident.startswith("wiki:") and _private_copy(self.wiki, ident[5:]))):
-                    out.append(key)
-                    break
+    def hidden(self, targets) -> set[str]:
+        """対象のうち、今は非共有のもの（その場で非共有になった・private/ へ移した）。"""
+        out = set()
+        for ident, _ in targets:
+            page = self.current.get(ident)
+            if ((page is not None and page["visibility"] != "public")
+                    or (page is None and ident.startswith("wiki:") and _private_copy(self.wiki, ident[5:]))):
+                out.add(ident)
         return out
+
+    def exposed(self, targets, paths) -> bool:
+        """共有側のファイルに、非共有になった対象の名前（出典・リンク）が残る反映か。
+
+        書き込んだファイル自身が非共有になった対象なら、そのファイルは共有側ではない。"""
+        hidden = self.hidden(targets)
+        return bool(hidden) and any(not path.startswith("private/") and hidden - {"wiki:" + path} for path in paths)
+
+    def still_shared_tags(self, hidden) -> set[str]:
+        return {tag for ident, page in self.current.items()
+                if page["layer"] == "wiki" and page["visibility"] == "public" and ident not in hidden
+                for tag in texts(page["meta"].get("tags"))}
+
+    def retractable(self) -> dict[str, list[str]]:
+        """共有側へ書いた反映（index・タグ分類の行、統合の印など）のうち、対象が非共有になったもの。
+
+        値はタグ分類で残す行（ほかの共有ページが同じタグを使う）。全部残るなら今回は撤回しない。"""
+        if not self.visibility_ok:
+            return {}
+        out = {}
+        for key, entry in self.ledger["applied"].items():
+            if entry.get("undone_at") or entry["visibility"] != "public":
+                continue
+            if not self.exposed(entry["targets"], [f["path"] for f in entry["files"]]):
+                continue
+            keep = []
+            if entry["kind"] == "unregistered_tag":
+                shared = self.still_shared_tags(self.hidden(entry["targets"]))
+                lines = [line for f in entry["files"] for line in f.get("addition", "").splitlines() if line]
+                keep = [line for line in lines if (m := re.fullmatch(r"- `(.+)`", line)) and m[1] in shared]
+                if lines and len(keep) == len(lines):
+                    continue
+            out[key] = keep
+        return out
+
+    def removed_by_hand(self, entry, keep=()) -> bool:
+        """撤回する行が、反映先から手で消されている（残す行は数えない）。"""
+        try:
+            return not any(remains(self.wiki, f, added_lines(f) - set(keep)) for f in entry["files"])
+        except (OSError, ValueError, UnicodeDecodeError):
+            return False
+
+    def audit_conflicts(self):
+        """途中で止まった反映（競合）も、反映の記録と同じく非共有化を監査する。
+
+        手で編集されたファイルなので自動では戻さない。足した行が残り、対象が非共有になったなら保留にする。
+        足した行が手で消された・ファイルが無い・対象がすべて消えた競合は片付ける。"""
+        conflicts = self.ledger.get("conflicts", [])
+        if not self.visibility_ok or not conflicts:
+            return
+        for item in list(conflicts):
+            if "key" not in item:
+                continue
+            try:
+                present = remains(self.wiki, item, added_lines(item))
+            except (OSError, ValueError, UnicodeDecodeError):
+                present = True
+            gone = all(i not in self.current and not (i.startswith("wiki:") and _private_copy(self.wiki, i[5:]))
+                       for i, _ in item["targets"])
+            if not present or gone:
+                conflicts.remove(item)
+            elif self.exposed(item["targets"], [item["path"]]):
+                self.found.append(("failed", "journal"))
+                self.ledger["hold"] = hold_record("retract", self.stamp)
+                self.result["hold"] = "retract"
+        if not conflicts:
+            self.ledger.pop("conflicts", None)
 
     def finish(self):
         """撤回・取り消し、反映、まとめの順に処理し、台帳保存まで逆操作を保持する。"""
         applied = self.ledger["applied"]
         proposals = self.ledger["proposals"]
-        retract = set(self.retractable())
-        for key in sorted(retract | set(self.undo_ids), key=lambda k: applied[k]["sequence"], reverse=True):
+        retract = self.retractable()
+        for key in sorted(set(retract) | set(self.undo_ids), key=lambda k: applied[k]["sequence"], reverse=True):
             start = len(self.changes)
             try:
-                self.reverse(key, None if key in retract else "undo")
+                if key in retract:
+                    self.reverse(key, None, retract[key])
+                else:
+                    self.reverse(key, "undo")
             except (OSError, ValueError, UnicodeDecodeError):
                 self.rollback(start)
+                if key in retract and self.removed_by_hand(applied[key], retract[key]):
+                    # 人が共有側から行を消し終えている。撤回済みとして片付ける。
+                    applied[key].update(undone_at=self.stamp)
+                    applied[key].pop("error", None)
+                    proposals[key].update(state="resolved", closed_at=self.stamp)
+                    continue
                 applied[key]["error"] = "編集済み、または反映先を確認できないため取り消せません"
                 self.found.append(("failed", key))
                 if key in retract:
-                    # 手で編集された目次からは外せない。人が直して保留を解除するまで反映を止める。
+                    # 手で編集された反映先からは外せない。人が直すまで毎回確かめ、反映を止める。
                     applied[key]["retract_error"] = self.stamp
                     self.ledger["hold"] = hold_record("retract", self.stamp)
                     self.result["hold"] = self.result.get("hold") or "retract"
         self.result["retracted"] = sum(1 for key in retract if applied[key].get("undone_at"))
+        self.audit_conflicts()
+        # 対象がすべて消えた反映は、撤回の監査から外してよい（履歴の保持日数で片付ける）。
+        self.gone = set()
+        if self.visibility_ok:
+            self.gone = {key for key, entry in applied.items() if all(
+                i not in self.current and not (i.startswith("wiki:") and _private_copy(self.wiki, i[5:]))
+                for i, _ in entry["targets"])}
         if self.scan_complete and not self.result.get("hold") and not self.ledger.get("hold"):
             for key, row in sorted(proposals.items(), key=lambda item: item[1]["tier"] != "auto"):
                 if (key in self.unverified or row["state"] != "open"
@@ -2038,7 +2200,8 @@ class NoteWriter:
             row = self.ledger["proposals"][key]
             if visibility == "public" and (not self.scan_complete or any(i in self.blocked for i, _ in row["targets"])):
                 continue
-            if row["visibility"] != visibility or entry.get("undone_at"):
+            # 履歴の表示は HISTORY_DAYS まで（撤回の監査のために残す古い反映は出さない。取り消しはコマンドで）。
+            if row["visibility"] != visibility or entry.get("undone_at") or _older(entry["at"], self.stamp, HISTORY_DAYS):
                 continue
             target = "、".join(i.split(":", 1)[-1] for i, _ in entry["targets"])
             label = KINDS[entry["kind"]] + " " + _clean(target)
@@ -2065,9 +2228,10 @@ def undo(hub, key):
             if not paths or key not in ledger["applied"] or ledger["applied"][key].get("undone_at"):
                 raise ValueError("反映を確認できません")
             vault, wiki = paths
-            if not reconcile_journal(wiki, ledger, []):
+            stamp = _now().isoformat()
+            if not reconcile_journal(wiki, ledger, [], stamp):
                 raise ValueError("前回の反映を照合できません")
-            writer = NoteWriter(wiki, vault, ledger, _now().isoformat(), {}, set(), [], {}, lambda: prepare_private(wiki),
+            writer = NoteWriter(wiki, vault, ledger, stamp, {}, set(), [], {}, lambda: prepare_private(wiki),
                                 hub=hub, base=copy.deepcopy(ledger))
             try:
                 writer.reverse(key)
@@ -2545,13 +2709,15 @@ def quarantine_note(path: Path, directory: Path) -> None:
     path.unlink()
 
 
-def prune(ledger: dict, stamp: str) -> None:
+def prune(ledger: dict, stamp: str, gone=frozenset()) -> None:
     """片付いた提案は KEEP_DAYS で外す。却下は、対象の版が変わって効かなくなったものだけを外す。
 
     反映・判断・期限切れ・手作業待ちの履歴は HISTORY_DAYS で外す。ただし学習の連続判定に要る、
-    種類・区分ごとの直近 GRADUATE_DAYS 日分と直近 PAUSE_REJECTS 件の判断は残す。"""
+    種類・区分ごとの直近 GRADUATE_DAYS 日分と直近 PAUSE_REJECTS 件の判断は残す。
+    共有側に対象の名前を書いた反映（retained）は、撤回・取り消しが済むか対象が消える（gone）まで外さない。"""
     applied = ledger["applied"]
-    for key in [k for k, e in applied.items() if _older(e.get("undone_at") or e["at"], stamp, HISTORY_DAYS)]:
+    for key in [k for k, e in applied.items() if _older(e.get("undone_at") or e["at"], stamp, HISTORY_DAYS)
+                and (e.get("undone_at") or k in gone or not retained(e))]:
         del applied[key]
     for kind in list(ledger["decisions"]):
         events = ledger["decisions"][kind]

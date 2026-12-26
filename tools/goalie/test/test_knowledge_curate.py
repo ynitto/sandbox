@@ -1368,6 +1368,89 @@ class CurateTests(unittest.TestCase):
         self.assertIn("手で足した行", index.read_text())
         self.assertIn(kc.HOLD_LABELS["retract"], (self.wiki / "private/curate/まとめ.md").read_text())
 
+    def test_live_index_line_record_outlives_history_prune(self):
+        # 公開ページに index 行を自動追加 → 91 日後に台帳整理 → 92 日後に非共有化。行は撤回される。
+        original = (self.wiki / "index.md").read_bytes()
+        self.page("will-hide")
+        self.run_curate()
+        self.assertIn("- [[will-hide]]", (self.wiki / "index.md").read_text())
+        kc.run(self.ws, now=NOW + dt.timedelta(days=kc.HISTORY_DAYS + 1))
+        entry, = self.ledger()["applied"].values()                 # 履歴の保持日数を過ぎても残す
+        self.assertFalse(entry.get("undone_at"))
+        self.page("will-hide", visibility="private")
+        result = kc.run(self.ws, now=NOW + dt.timedelta(days=kc.HISTORY_DAYS + 2))
+        self.assertEqual(result["retracted"], 1)
+        self.assertEqual((self.wiki / "index.md").read_bytes(), original)
+        self.assertNotIn("hold", self.ledger())
+
+    def test_history_prune_still_drops_records_without_shared_names(self):
+        ledger = {"applied": {"kp-" + "0" * 20: {
+            "kind": "kind_mismatch", "targets": [["wiki:topic/x.md", "v"]], "visibility": "public", "tier": "bulk",
+            "at": NOW.isoformat(), "sequence": 1, "files": [{"path": "topic/x.md"}]}},
+            "decisions": {}, "proposals": {}, "targets": {}}
+        kc.prune(ledger, (NOW + dt.timedelta(days=kc.HISTORY_DAYS + 1)).isoformat())
+        self.assertFalse(ledger["applied"])                        # 自分のページだけを書いた反映は外す
+
+    def test_duplicate_merge_is_retracted_when_kept_page_becomes_private(self):
+        # 公開 2 ページを統合承認 → 残す側だけ非共有化。他方の merged_into と本文リンクを外す。
+        self.index(["left", "right"])
+        self.page("left", LONG)
+        right = self.page("right", LONG)
+        before = right.read_bytes()
+        self.run_curate()
+        self.check_summary("全部承認する")
+        self.run_curate()
+        self.assertIn('merged_into: "[[atom/left]]"', right.read_text())
+        self.page("left", LONG, visibility="private")
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertEqual(result["retracted"], 1)
+        self.assertEqual(right.read_bytes(), before)
+        self.assertNotIn("hold", self.ledger())
+        self.assertNotIn("atom/left", (self.wiki / "curate/まとめ.md").read_text())
+
+    def test_duplicate_merge_edited_after_apply_holds_without_leaking(self):
+        self.index(["left", "right"])
+        self.page("left", LONG)
+        right = self.page("right", LONG)
+        self.run_curate()
+        self.check_summary("全部承認する")
+        self.run_curate()
+        right.write_text(right.read_text() + "\n手書きの追記\n")
+        self.page("left", LONG, visibility="private")
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertEqual(result["hold"], "retract")
+        self.assertEqual(self.ledger()["hold"]["reason"], "retract")
+        self.assertIn("手書きの追記", right.read_text())               # 手の入ったページは自動で書き換えない
+        summary = (self.wiki / "curate/まとめ.md").read_text()
+        self.assertIn(kc.HOLD_LABELS["retract"], summary)
+        self.assertNotIn("atom/left", summary)                       # 非共有の名前を共有側に新たに出さない
+        # 人が統合の印を消したら、撤回済みとして片付ける（保留は人が解除するまで残る）。
+        right.write_text(right.read_text().replace('merged_into: "[[atom/left]]"\n', "")
+                         .replace("統合済み → [[atom/left]]\n", ""))
+        kc.run(self.ws, now=NOW + dt.timedelta(hours=2))
+        entry, = self.ledger()["applied"].values()
+        self.assertTrue(entry["undone_at"])
+
+    def test_shared_tag_stays_while_another_public_page_uses_it(self):
+        # 公開 A/B が同じタグを使い、A だけ非共有化。B が使うタグ行は残し、A だけのタグ行は外す。
+        self.index(["ok-page", "tag-a", "tag-b"])
+        self.page("tag-a", tags=["shared-tag", "only-a"])
+        self.run_curate()
+        self.page("tag-b", tags=["shared-tag"])
+        self.run_curate()
+        schema = self.wiki / "SCHEMA.md"
+        self.assertIn("- `shared-tag`", schema.read_text())
+        self.page("tag-a", tags=["shared-tag", "only-a"], visibility="private")
+        kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertIn("- `shared-tag`", schema.read_text())
+        self.assertNotIn("only-a", schema.read_text())
+        self.assertNotIn("hold", self.ledger())
+        # B も非共有になれば、根拠が無くなったタグ行も撤回する。
+        self.page("tag-b", tags=["shared-tag"], visibility="private")
+        kc.run(self.ws, now=NOW + dt.timedelta(hours=2))
+        self.assertFalse(schema.exists() and "shared-tag" in schema.read_text())
+        self.assertNotIn("hold", self.ledger())
+
     def test_duplicate_keep_is_pinned_and_described(self):
         self.index(["z-dup"])
         self.page("a-dup", LONG)
@@ -1481,6 +1564,47 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(result["hold"], "journal")
         self.assertEqual(index.read_bytes(), edited)
         self.assertEqual(self.ledger()["hold"]["reason"], "journal")
+
+    def test_journal_conflict_is_kept_until_resolved_and_audited_on_private(self):
+        # 反映後に停止 → index に手書き追記 → 再開で保留。競合した意図は台帳に残す。
+        self.page("crash-page")
+        self.crash_after_write()
+        index = self.wiki / "index.md"
+        index.write_text(index.read_text() + "手編集\n")
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertEqual(result["hold"], "journal")
+        conflict, = self.ledger()["conflicts"]
+        self.assertEqual(conflict["targets"][0][0], "wiki:atom/crash-page.md")
+        # 保留の解除チェックだけでは競合を消さない（解除済みの印を付けて監査に残す）。
+        self.check_summary(kc.RELEASE)
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=2))
+        self.assertTrue(result.get("released"))
+        self.assertNotIn("hold", self.ledger())
+        conflict, = self.ledger()["conflicts"]
+        self.assertTrue(conflict["accepted_at"])
+        # その後に非共有化すると、手の入った index は自動で書き換えず保留にする。
+        self.page("crash-page", visibility="private")
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=3))
+        self.assertEqual(result["hold"], "retract")
+        self.assertEqual(self.ledger()["hold"]["reason"], "retract")
+        self.assertIn("手編集", index.read_text())
+        # 人が行を消したら競合を片付ける。
+        index.write_text(index.read_text().replace("- [[crash-page]]\n", ""))
+        kc.run(self.ws, now=NOW + dt.timedelta(hours=4))
+        self.assertNotIn("conflicts", self.ledger())
+
+    def test_journal_conflict_resolved_by_reverting_by_hand(self):
+        self.page("crash-page")
+        self.crash_after_write()
+        index = self.wiki / "index.md"
+        written = index.read_text()
+        index.write_text(written + "手編集\n")
+        kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertTrue(self.ledger()["conflicts"])
+        index.write_text(written)                                    # 書いた後の版に戻した → 照合して戻す
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=2))
+        self.assertNotEqual(result["hold"], "journal")
+        self.assertNotIn("conflicts", self.ledger())
 
     def test_broken_note_frontmatter_is_a_warning(self):
         self.pending_page()
