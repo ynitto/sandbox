@@ -1,6 +1,7 @@
 """Discovery の提案をワークスペースの仕事へ登録する。"""
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -374,7 +375,8 @@ class IntakeRegistrationTests(IntakeBase):
         import runner
         proposal = goalie.read_proposal(self.intake_queue())
         goalie.write_json(self.folder / "evaluation.json",
-                          {"id": "e1", "sources": {"post": proposal["evidence"]}, **evaluation})
+                          {"id": "e1", "sources": {"post": proposal["evidence"]},
+                           "prompt_hash": hashlib.sha256("旧題".encode()).hexdigest(), **evaluation})
         (self.folder / "prompt.md").write_text("旧題", encoding="utf-8")
         self.set_evaluation_inflight({"evaluation_id": "e1"})
         box = runner.box_of(self.ws)
@@ -385,6 +387,29 @@ class IntakeRegistrationTests(IntakeBase):
         workspace = goalie.read_json(path, {})
         workspace["discovery"] = {"inflight": inflight}
         goalie.write_json(path, workspace)
+
+    def test_legacy_evaluation_without_prompt_hash_is_unguarded(self):
+        import runner
+        box = runner.box_of(self.ws)
+        goalie.write_json(self.folder / "evaluation.json", {"id": "e2", "sources": {}, "work_ids": []})
+        self.set_evaluation_inflight({"evaluation_id": "e2"})
+        (self.folder / "prompt.md").write_text("新題", encoding="utf-8")
+        for prompt in ("旧題", "新題"):
+            with self.subTest(prompt=prompt):
+                ident = runner.submit(box, prompt, "goalie")
+                meta = runner.job_meta(box, "pending", ident)
+                self.assertNotIn("evaluation_id", meta)
+                self.assertNotIn("evaluation", meta)
+                self.assertIsNone(runner.claim_next(box))
+                self.assertTrue((box / "held" / "unguarded" / f"{ident}.md").exists())
+
+    def test_matching_prompt_hash_binds_and_claims_evaluation(self):
+        import runner
+        box, ident = self.evaluation_job(work_ids=[])
+        meta = runner.job_meta(box, "pending", ident)
+        self.assertEqual(meta["evaluation_id"], "e1")
+        self.assertEqual(meta["evaluation"], goalie.read_json(self.folder / "evaluation.json", {}))
+        self.assertEqual(runner.claim_next(box), ident)
 
     def test_pending_evaluation_cannot_follow_new_evaluation(self):
         import runner

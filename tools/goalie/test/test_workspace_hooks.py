@@ -1,6 +1,7 @@
 """ワークスペースの担当判定とフックの書き込み範囲を確かめる。"""
 
 import contextlib
+import hashlib
 import io
 import os
 import json
@@ -415,9 +416,12 @@ class WorkspaceHooksTest(unittest.TestCase):
         state["discovery"] = {"inflight": {"capability": "propose", "since": goalie.now_ts(), "evaluation_id": "e1"}}
         goalie.write_json(state_path, state)
         # 受け箱は評価資料の出典と仕事の一覧を照合してから渡す。
-        goalie.write_json(goalie.discovery.index_dir(self.ws) / "evaluation.json", {"id": "e1", "sources": {}, "work_ids": []})
+        prompt = "候補を作る"
+        goalie.write_json(goalie.discovery.index_dir(self.ws) / "evaluation.json", {
+            "id": "e1", "sources": {}, "work_ids": [], "prompt_hash": hashlib.sha256(prompt.encode()).hexdigest(),
+        })
         self.assertIsNotNone(self.hook("edit", outbox / "candidate.json"))
-        ident = runner.submit(box, "候補を作る", label="goalie")
+        ident = runner.submit(box, prompt, label="goalie")
         self.assertEqual(runner.claim_next(box), ident)
         runner.job_text(box, ident, "<CMD>", 0, 0, "python")
         self.assertEqual(runner.main(["dispatched", "--dir", str(self.ws), "--id", ident]), 0)

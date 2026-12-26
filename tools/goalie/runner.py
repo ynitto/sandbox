@@ -225,7 +225,7 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
             folder = goalie.discovery.index_dir(box.parent)
             evaluation = goalie.read_json(folder / "evaluation.json", {})
             digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-            if evaluation.get("id") and evaluation.get("prompt_hash", digest) == digest:
+            if evaluation.get("id") and evaluation.get("prompt_hash") == digest:
                 meta.update(evaluation_id=evaluation["id"], evaluation=evaluation)
     if intake_guard is not None:
         meta["intake_guard"] = intake_guard
