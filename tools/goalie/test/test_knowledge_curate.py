@@ -1658,6 +1658,25 @@ class CurateTests(unittest.TestCase):
         self.assertNotEqual(result["hold"], "journal")
         self.assertNotIn("conflicts", self.ledger())
 
+    def test_journal_conflict_resolved_by_reverting_crlf_index_by_hand(self):
+        # Windows の write_text と同様に index を CRLF にし、書いた後の版も CRLF のまま戻す。
+        index = self.wiki / "index.md"
+        index.write_bytes(index.read_bytes().replace(b"\n", b"\r\n"))
+        self.page("crash-page")
+        self.crash_after_write()
+        written = index.read_bytes()
+        self.assertIn(b"- [[crash-page]]\r\n", written)
+        self.assertNotIn(b"\n", written.replace(b"\r\n", b""))
+        index.write_bytes(written + "手編集\r\n".encode())
+        kc.run(self.ws, now=NOW + dt.timedelta(hours=1))
+        self.assertTrue(self.ledger()["conflicts"])
+        index.write_bytes(written)
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=2))
+        self.assertNotEqual(result["hold"], "journal")
+        self.assertNotIn("conflicts", self.ledger())
+        restored = index.read_bytes()
+        self.assertEqual(restored, written.replace(b"- [[crash-page]]\r\n", b""))
+
     def test_broken_note_frontmatter_is_a_warning(self):
         self.pending_page()
         self.run_curate()
