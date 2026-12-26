@@ -1848,6 +1848,15 @@ def work_source_status(state: dict) -> str:
             return status
         if status != "ok":
             result = status
+    import derivatives
+    found = derivatives.work_ids(state, derivatives._proposal_reader())
+    if found is None:
+        return "missing"
+    covered = {key for hashes in versions.values() if isinstance(hashes, dict) for key in hashes}
+    uncovered = set(found) - covered
+    if uncovered and result == "ok":
+        verdict = intake.guard(hub, uncovered, recorded=intake.visibility(origin))
+        result = verdict if verdict in ("private", "stale") else "missing"
     return result if intake.allowed(hub, origin) else "private"
 
 
@@ -2010,6 +2019,13 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
                     return "private"
                 if status != "ok":
                     return status
+        import derivatives
+        eval_ids = derivatives.evaluation_ids(evaluation)
+        if eval_ids is None:
+            return "missing"
+        covered = set()
+        for sources in evaluation["sources"].values():
+            covered.update(intake.proposal_hashes({"evidence": sources}) or {})
         entries = load_index(ws)["works"] if evaluation["work_ids"] else {}
         for ident in evaluation["work_ids"]:
             if not WORK_ID_RE.fullmatch(ident):
@@ -2018,6 +2034,11 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
             status = work_source_status(work) if work else "missing"
             if status != "ok":
                 return status
+            covered.update(derivatives.work_ids(work, derivatives._proposal_reader()) or [])
+        uncovered = set(eval_ids) - covered
+        if uncovered:   # 共通欄だけにあって版を照合できない出典は保留（非共有・削除は先に止まる）
+            verdict = intake.guard(ws, uncovered, recorded="public")
+            return verdict if verdict in ("private", "stale") else "missing"
         return "ok"
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return "missing"
@@ -5155,9 +5176,13 @@ def proposal_sources(hub: Path, row: dict, cache: dict | None = None) -> tuple[s
     hashes = intake.proposal_hashes(row)
     if hashes is None:
         return recorded, "missing"
-    if not hashes:
+    import derivatives
+    found = derivatives.proposal_ids(row)   # 共通欄と旧欄の和集合。source_ids だけでは許可にしない
+    if found is None:
+        return recorded, "missing"
+    if not found:
         return recorded, "ok"
-    ids = hashes.keys()
+    ids = set(found)
     cache = {} if cache is None else cache
     if "snapshot" not in cache:
         cache["snapshot"] = intake.guard_snapshot(hub)
@@ -5165,9 +5190,12 @@ def proposal_sources(hub: Path, row: dict, cache: dict | None = None) -> tuple[s
     if not snap:
         return recorded, "missing" if all(hashes.values()) else "stale"
     strict = intake.guard(hub, ids, recorded=recorded, shared=True, snapshot=snap)
-    state = intake.guard(hub, ids, hashes=hashes, snapshot=dict(snap, allow_private=True))
-    if not all(hashes.values()):
+    known = {k: v for k, v in hashes.items() if v}
+    state = intake.guard(hub, ids, hashes=known, snapshot=dict(snap, allow_private=True))
+    if hashes and not all(hashes.values()):
         state = "stale"
+    elif state == "ok" and set(known) != ids:
+        state = "missing"   # 版の記録が無い出典 ID は保留
     return ("private" if strict == "private" else recorded), state
 
 

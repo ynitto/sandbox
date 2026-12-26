@@ -36,6 +36,7 @@ import layout
 import runner
 
 INVENTORY = Path(".goalie/derivative-inventory.json")
+INBOX = Path(".goalie/derivative-restricted.jsonl")
 VERSION = 1
 CHUNK = 200                      # 1 回の run で照合する派生物の数
 DUE_HOURS = 24                   # 最終完了からこれを超えたら毎分の段でも新しい棚卸しを始める
@@ -788,6 +789,44 @@ def _lock_path(hub: Path) -> Path:
     return state_path(hub).with_suffix(".lock")
 
 
+def inbox_path(hub: Path) -> Path:
+    return layout.at(Path(hub), INBOX)
+
+
+def _append_inbox(hub: Path, record: dict) -> None:
+    """厳格化の検知と逆引き失敗を、ロックを取らずに追記する受け口へ残す。
+
+    版の台帳は既に更新されるので、状態ファイルのロック競合で記録を失うと次回は差分が出ない。
+    棚卸しがこの受け口を取り込んでから消す（取り込み前に消さない）。"""
+    path = inbox_path(hub)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _inbox_records(hub: Path) -> list[dict]:
+    """受け口と取り込み途中のファイルの中身（読むだけ）。"""
+    path = inbox_path(hub)
+    records = []
+    for file in [path, *sorted(path.parent.glob("derivative-restricted.processing-*.jsonl"))]:
+        try:
+            lines = file.read_text(encoding="utf-8-sig").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                records.append(row)
+    return records
+
+
 def _parse(value) -> dt.datetime | None:
     try:
         moment = dt.datetime.fromisoformat(value)
@@ -796,9 +835,11 @@ def _parse(value) -> dt.datetime | None:
         return None
 
 
-def due(data: dict, now: dt.datetime) -> bool:
-    """毎分の段が進めるべきか: 未完走の実行・逆引きの差分がある、または最終完了から 24 時間を超えた。"""
+def due(data: dict, now: dt.datetime, hub: Path | None = None) -> bool:
+    """毎分の段が進めるべきか: 未完走の実行・逆引きの差分・受け口の未処理がある、または最終完了から 24 時間超。"""
     if data.get("run") or data.get("dirty"):
+        return True
+    if hub is not None and _inbox_records(hub):
         return True
     last = _parse(data.get("last_complete_at"))
     return last is None or now - last >= dt.timedelta(hours=DUE_HOURS)
@@ -835,14 +876,17 @@ def run(hub: Path, *, chunk: int = CHUNK, now: dt.datetime | None = None, if_due
     try:
         with runner.result_export_lock(_lock_path(hub)):
             data = load_state(hub)
-            if if_due and not due(data, now):
+            if if_due and not due(data, now, hub):
                 return {"state": "not_due"}
             _ACTIVE = True
             try:
                 result = _advance(hub, data, max(1, int(chunk)), now)
             finally:
                 _ACTIVE = False
+            inbox_done = data.pop("_inbox_done", [])
             save_state(hub, data)
+            for name in inbox_done:   # 状態を保存してから受け口を消す（途中で止まっても再取り込みできる）
+                Path(name).unlink(missing_ok=True)
             return result
     except OSError as error:
         if isinstance(error, BlockingIOError) or getattr(error, "errno", None) in (11, 13, 33, 35):
@@ -887,6 +931,31 @@ def _advance(hub: Path, data: dict, chunk: int, now: dt.datetime) -> dict:
         queue.extend(key for key in sorted(prints) if key not in known)
         run["order"] = [key for key in run["order"] if key in prints]
         run["queue"] = [key for key in queue if key in prints]
+    # 逆引きの受け口を取り込む。受け口は処理中の名前に移し、状態の保存後に消す（run が消す）。
+    inbox = inbox_path(hub)
+    processing = sorted(inbox.parent.glob("derivative-restricted.processing-*.jsonl"))
+    if inbox.exists():
+        target = inbox.with_name(f"derivative-restricted.processing-{uuid.uuid4().hex}.jsonl")
+        try:
+            os.replace(inbox, target)
+            processing.append(target)
+        except OSError:
+            pass
+    if processing:
+        data["_inbox_done"] = [str(file) for file in processing]
+        for record in _inbox_records(hub):
+            restricted = set(record.get("restricted") or [])
+            for key, rec in records.items():
+                if rec.ids and restricted.intersection(rec.ids):
+                    run["done"].pop(key, None)
+                    if key not in run["queue"]:
+                        run["queue"].insert(0, key)
+            for key in record.get("failed") or []:
+                if isinstance(key, str) and key in records:
+                    _fail(data, key, "stop_failed", stamp)
+                    run["done"].pop(key, None)
+                    if key not in run["queue"]:
+                        run["queue"].insert(0, key)
     for key in data.get("dirty", []):                  # 逆引きで見つけた派生物は優先して照合し直す
         if key in prints:
             run["done"].pop(key, None)
@@ -983,12 +1052,16 @@ def on_restricted(hub: Path, identities: Iterable[str], snapshot: dict | None = 
     restricted = {ident for ident in identities if isinstance(ident, str) and ident}
     if not restricted:
         return []
+    hub = Path(hub)
+    try:
+        _append_inbox(hub, {"restricted": sorted(restricted), "at": _now().isoformat(timespec="seconds")})
+    except OSError:
+        pass                                    # 受け口に書けなくても逆引き自体は試みる
     if _ACTIVE:
         _PENDING_RESTRICTED.update(restricted)   # 棚卸しの完走判定で差分に戻す
         return []
     _ACTIVE = True
     try:
-        hub = Path(hub)
         ctx = Context(hub, _now(), snapshot=snapshot)
         records, _ = collect(hub, ctx)
         hits = [rec for rec in records.values() if rec.ids and restricted.intersection(rec.ids)]
@@ -999,6 +1072,11 @@ def on_restricted(hub: Path, identities: Iterable[str], snapshot: dict | None = 
             except (Failure, OSError, ValueError, KeyError, TypeError, AttributeError):
                 failed.append(rec.key)                  # 止められなかった。成功扱いにせず記録して棚卸しへ回す
         keys = [rec.key for rec in hits]
+        if failed:
+            try:
+                _append_inbox(hub, {"failed": failed, "at": ctx.iso()})
+            except OSError:
+                pass
         if keys:
             try:
                 with runner.result_export_lock(_lock_path(hub)):
@@ -1024,6 +1102,9 @@ def summary(hub: Path, now: dt.datetime | None = None) -> dict:
     run = data.get("run") or {}
     unverified = len({key for key in run.get("order", []) + run.get("queue", []) + data.get("dirty", [])
                       if key not in run.get("done", {})})
+    inbox = _inbox_records(hub)
+    inbox_failed = sum(len(record.get("failed") or []) for record in inbox)
+    unverified += len(inbox)
     reasons = Counter(row.get("reason", "missing") for row in data["holds"].values() if isinstance(row, dict))
     last = _parse(data.get("last_complete_at"))
     started = _parse(run.get("started_at")) if run else None
@@ -1033,7 +1114,7 @@ def summary(hub: Path, now: dt.datetime | None = None) -> dict:
             "running": bool(run), "holds": sum(reasons.values()), "reasons": dict(sorted(reasons.items())),
             "failures": len(data["failures"]),
             "stop_failures": sum(1 for row in data["failures"].values()
-                                 if isinstance(row, dict) and row.get("reason") == "stop_failed"),
+                                 if isinstance(row, dict) and row.get("reason") == "stop_failed") + inbox_failed,
             "max_failure_count": max((int(row.get("count") or 0) for row in data["failures"].values()
                                       if isinstance(row, dict)), default=0),
             "consecutive_failures": int(data.get("consecutive_failures") or 0),

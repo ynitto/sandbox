@@ -965,21 +965,34 @@ def _intake_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | Non
     if work is not None:
         import goalie
         return goalie.work_source_status(work) if work else "missing"
-    if "intake_guard" not in meta:
-        return "unguarded" if job_id.endswith(INTAKE_LABELS) else "ok"
+    if is_today_job(job_id):
+        return "ok"   # Today の依頼は may_claim が候補の出典を直前に照合する（取り下げると実行不明になる）
     import intake
-    data = meta["intake_guard"]
+    # 共通欄 source_ids と旧欄 intake_guard の和集合を直前に照合する。source_ids だけでは許可にしない
+    # （版の記録が無い ID は保留。非共有・削除・版違いは先に止まる）。
     try:
-        ids, hashes = data["identities"], data["hashes"]
-        if (not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k.strip() for k in ids)
-                or not isinstance(hashes, dict)
-                or data["visibility"] not in intake.VISIBILITIES or not isinstance(data["shared"], bool)):
+        stored = meta.get("source_ids")
+        if stored is not None and (not isinstance(stored, list)
+                                   or not all(isinstance(k, str) and k.strip() for k in stored)):
             return "invalid"
-        known = {k: v for k, v in hashes.items() if k in ids and isinstance(v, str) and v.strip()}
-        verdict = intake.guard(box.parent, ids, recorded=data["visibility"], hashes=known, shared=data["shared"],
+        ids = set(stored or [])
+        recorded, shared, known = "public", False, {}
+        if "intake_guard" in meta:
+            data = meta["intake_guard"]
+            guard_ids, hashes = data["identities"], data["hashes"]
+            if (not isinstance(guard_ids, list) or not guard_ids
+                    or not all(isinstance(k, str) and k.strip() for k in guard_ids)
+                    or not isinstance(hashes, dict)
+                    or data["visibility"] not in intake.VISIBILITIES or not isinstance(data["shared"], bool)):
+                return "invalid"
+            ids.update(guard_ids)
+            recorded, shared = data["visibility"], data["shared"]
+            known = {k: v for k, v in hashes.items() if k in ids and isinstance(v, str) and v.strip()}
+        if not ids:
+            return "unguarded" if job_id.endswith(INTAKE_LABELS) else "ok"
+        verdict = intake.guard(box.parent, ids, recorded=recorded, hashes=known, shared=shared,
                                snapshot=snapshot)
-        if verdict == "ok" and set(known) != set(ids):
-            # 版の記録が欠けた投稿は出典不明。本体を残して照合を待つ（非共有・削除・版違いは上で先に止まる）。
+        if verdict == "ok" and set(known) != ids:
             return "missing"
         return verdict
     except (KeyError, TypeError, AttributeError):

@@ -342,6 +342,46 @@ class CursorReviewTests(Base):
         self.assertEqual(self.read("pa")["visibility"], "private")
 
 
+class JustInTimeUnionTests(Base):
+    def test_source_ids_only_job_and_proposal_are_stopped_before_inventory(self):
+        a = self.post("a")
+        job_id = runner.submit(self.box, "sensitive text", source_ids=[a])   # intake_guard なし
+        self.proposal("pa", origin="feed", source_ids=[a], evidence=[], signal_ids=[])
+        # 版の記録が無いので、公開のままでも許可にせず保留する。
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertEqual(goalie.proposal_sources(self.hub, self.read("pa"))[1], "missing")
+        self.restrict(a)
+        quiet(intake.load, self.hub)                 # 逆引きで止まる（棚卸しを待たない）
+        self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertEqual(goalie.proposal_sources(self.hub, self.read("pa")), ("private", "missing"))
+        self.inventory()
+        self.assertEqual(self.read("pa")["visibility"], "private")
+
+    def test_reverse_lookup_failure_survives_lock_contention(self):
+        a = self.post("a")
+        job_id = self.guarded_job(a)
+        self.inventory()
+        self.restrict(a)
+        real_check = derivatives._check
+
+        def fail(ctx, rec):
+            raise derivatives.Failure("stop_failed")
+
+        # 状態ファイルのロックが競合していても、受け口に残って次回必ず処理される。
+        with runner.result_export_lock(derivatives._lock_path(self.hub)):
+            with patch.object(derivatives, "_check", side_effect=fail):
+                quiet(intake.load, self.hub)
+            self.assertTrue(derivatives.inbox_path(self.hub).exists())
+            self.assertTrue(derivatives.due(self.state(), NOW, self.hub))
+            line, = derivatives.today_lines(self.hub, NOW)
+            self.assertIn("停止・隔離の失敗 1 件", line)
+        self.assertEqual(self.inventory()["state"], "complete")   # 受け口を取り込んで止め直す
+        self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
+        self.assertFalse(derivatives.inbox_path(self.hub).exists())
+        self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+
+
 class InventoryTests(Base):
     def test_chunks_resume_without_double_processing_and_requeue_changes(self):
         for n in range(5):
