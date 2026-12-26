@@ -39,6 +39,7 @@ PLACES = {
     "feed-triage.json": "ledger",
     "knowledge-digest.json": "ledger",   # ナレッジのまとめの処理済み（knowledge_digest.py）
     "knowledge-curate.json": "ledger",   # ナレッジの整理の処理済み・提案・警告（knowledge_curate.py）
+    "derivative-inventory.json": "ledger",  # 派生物の出典ID棚卸しの状態（derivatives.py）
     "feed": "ledger",                  # フィードノートの予約（feed/<sha>.json）
     "schedule.json": "ledger",
     "batch.json": "ledger",
@@ -124,7 +125,8 @@ def rel(root: Path, name: str) -> Path:
 # 3. 新しい場所へ移すときは最後に layout.json を書き、台帳を消す。戻すときは layout.json を先に消す。
 # 途中で止まったら（強制終了など）、台帳を見て再開するか元に戻す。両方にある・中身が違うときは上書きしない。
 
-LOCKS = ("learning.jsonl.lock", ".obsidian.lock", "feed-triage.lock", "batch.lock", "cycle.lock", "lock")
+LOCKS = ("learning.jsonl.lock", ".obsidian.lock", "feed-triage.lock", "batch.lock", "cycle.lock", "lock",
+         "derivative-inventory.lock")
 
 
 def plan(root: Path, *, back: bool = False) -> list[tuple[str, Path, Path]]:

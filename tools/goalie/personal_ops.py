@@ -539,6 +539,14 @@ def doctor(args):
         counts = Counter(reason for reason, _ in holds)
         print(f"警告 集約投稿の保留 {len(holds)} 件 最古 {datetime.fromtimestamp(oldest, timezone.utc).isoformat()} "
               + " ".join(f"{key}={value}" for key, value in sorted(counts.items())))
+    # 派生物の出典 ID の棚卸しは常に 1 行出す（件数だけ。出典 ID・題・ファイル名は出さない）。
+    # 保留があるだけでは異常にしない。期限超過・連続失敗は警告（doctor の合否には数えない）。
+    import derivatives
+    try:
+        for line in derivatives.doctor_lines(hub):
+            print(line)
+    except (OSError, ValueError, layout.Migrating) as error:
+        print(f"警告 派生物の出典照合 — 状態を読めません（{type(error).__name__}）")
 
     def check(label, fix, action):
         nonlocal failed
@@ -863,6 +871,84 @@ def feed_e2e(root, cli, run, stage):
             + ", ".join(f"{a.relative_to(root)} / {b.relative_to(root)}" for a, b in clashes))
 
 
+def derivatives_e2e(root, cli, run, stage):
+    """公開の投稿から派生物を作る → 投稿を非共有にする → 棚卸しで止まる。旧形式は保留し、doctor は件数だけ。"""
+    import derivatives
+    import discovery
+    import intake
+    import stages
+
+    stage("派生物の出典照合の準備")
+    hub, shared, private = root / "derivative-hub", root / "derivative-shared", root / "derivative-private"
+    shared.mkdir()
+    private.mkdir()
+    run(cli, "goal", "init", "--workspace", "--dir", hub)
+    runner.write_export_json(hub / stages.CONFIG, {"intake": {"public": [str(shared)], "private": [str(private)],
+                                                             "sources": {"teams": "public"}}})
+    windows_text(hub / stages.CONFIG)
+    title = "共有から外れる題"
+
+    def post(folder):
+        stamp = datetime.now().astimezone().isoformat(timespec="microseconds")
+        path = folder / "teams" / "d1.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(["---", "schema_version: 1", "source: teams", "scope: general",
+                                   f"visibility: {'private' if folder == private else 'public'}", "id: d1",
+                                   "posted_at: 2026-12-26T09:00:00+09:00", "author: 合成", f"title: {title}",
+                                   f"updated_at: {stamp}", "---", "見積りの相談です", ""]), encoding="utf-8")
+        return path
+
+    post(shared)
+    identity = intake.scoped_key("teams", "general", "d1")
+    item = {row["identity"]: row for row in intake.load(hub)[0]}[identity]
+    box = runner.box_of(hub)
+    job = runner.submit(box, f"{title} の下書き", "feed-draft", intake_guard={
+        "identities": [identity], "visibility": "public", "hashes": {identity: item["content_hash"]}, "shared": False})
+    folder = discovery.index_dir(hub)
+    (folder / "proposals").mkdir(parents=True, exist_ok=True)
+    evidence = [{"kind": "info_feed", "source_path": str(shared), "signal_id": "s-d1", "visibility": "public",
+                 "locations": [identity], "content_hash": item["content_hash"],
+                 "roots": [{"collector": "info_intake", "root": str(shared)}]}]
+    proposal = dict(id="pf-e2e", status="pending", title=title, why="相談が来た", size="small", risk="readonly",
+                    suggested_route="one-shot", received_at=datetime.now().astimezone().isoformat(),
+                    evidence=evidence, signal_ids=["s-d1"], decision=None, append_target=None, origin="feed",
+                    source_ids=[identity])
+    runner.write_export_json(folder / "proposals" / "pf-e2e.json", proposal)
+    runner.write_export_json(folder / "evaluation.json", {"id": "e-e2e", "sources": {"出典1": evidence},
+                                                          "remaining": 1, "work_ids": [], "source_ids": [identity]})
+    prompt = folder / "prompt.md"
+    prompt.write_text(f"{title} を評価する", encoding="utf-8")
+    run(cli, "derivatives", "run", "--dir", hub)
+    require(derivatives.summary(hub)["holds"] == 0, "公開のままの派生物が保留になりました")
+
+    stage("非共有化と棚卸しでの停止")
+    (shared / "teams" / "d1.md").unlink()
+    post(private)
+    run(cli, "derivatives", "run", "--dir", hub)
+    run(cli, "derivatives", "run", "--dir", hub)   # 2 回目で照合し直しても結果は同じ（冪等）
+    require((box / "tmp" / f"{job}.withdrawn.md").is_file() and not (box / "pending" / f"{job}.md").exists(),
+            "非共有になった投稿の依頼が取り下げられていません")
+    require(not prompt.exists(), "非共有になった投稿の prompt.md が残っています")
+    require(runner.read_export_json(folder / "proposals" / "pf-e2e.json").get("visibility") == "private",
+            "非共有になった投稿の提案が非共有になっていません")
+
+    stage("旧形式の保留")
+    legacy = runner.submit(box, "出典のない旧い下書き", "feed-draft")
+    run(cli, "derivatives", "run", "--dir", hub)
+    first = derivatives.load_state(hub)["holds"].get(f"job:{legacy}", {}).get("since")
+    run(cli, "derivatives", "run", "--dir", hub)
+    require((box / "held" / "unguarded" / f"{legacy}.md").is_file() and first
+            and derivatives.load_state(hub)["holds"][f"job:{legacy}"]["since"] == first,
+            "出典 ID のない旧形式の依頼が一度だけ保留になっていません")
+
+    stage("派生物の出典照合の表示")
+    shown = run(cli, "system", "doctor", "--dir", hub, ok=(0, 1))
+    line = next((text for text in shown.splitlines() if "派生物の出典照合" in text), "")
+    require("保留 1 件" in line, f"doctor の派生物の行が不正です: {line!r}")
+    require(all(secret not in shown for secret in (identity, title, "d1.md", "pf-e2e")),
+            "doctor に非共有の題・ID・ファイル名が出ました")
+
+
 def e2e(args):
     hub = Path(args.dir).expanduser().resolve() if args.dir else None
     phase = "テスト環境の準備"
@@ -891,12 +977,12 @@ def e2e(args):
             for key in ("TEAMS_BRIDGE_GOALIE_JOB", "TEAMS_BRIDGE_LEDGER"):
                 env.pop(key, None)
 
-            def run(command, *options):
+            def run(command, *options, ok=(0,)):
                 # 子は UTF-8 で出す約束だが、exe 版の change-watch や OS のエラーが cp932 で混ざっても
                 # 読み取りで落とさず、不合格の理由として表示する。
                 result = subprocess.run([*command, *map(str, options)], cwd=root, env=env,
                                         capture_output=True, encoding="utf-8", errors="replace", timeout=60)
-                require(result.returncode == 0,
+                require(result.returncode in ok,
                         f"終了コード {result.returncode} {result.stderr.strip() or result.stdout.strip()}")
                 return result.stdout.strip()
 
@@ -965,10 +1051,11 @@ def e2e(args):
                 phase = name
 
             feed_e2e(root, [*python, str(args.goalie)], run, stage)
-    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as error:
+            derivatives_e2e(root, [*python, str(args.goalie)], run, stage)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration, subprocess.SubprocessError) as error:
         print(f"合成 E2E 不合格 ({phase}) — {error}", file=sys.stderr)
         return 1
-    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・集約マークダウンからのフィード・提案の方向性と下書き・ナレッジのまとめ・非共有の扱い・固定・学習・再実行を確認し、テストフォルダを削除しました。")
+    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・集約マークダウンからのフィード・提案の方向性と下書き・ナレッジのまとめ・非共有の扱い・固定・学習・再実行・派生物の出典照合（非共有化での停止・旧形式の保留）を確認し、テストフォルダを削除しました。")
     print(f"Windows 条件: 空白と日本語を含むフォルダ（{E2E_FOLDER}）、BOM 付き・CRLF の入力、"
           "大文字小文字だけ違う名前、開いたままのファイル。")
     return 0

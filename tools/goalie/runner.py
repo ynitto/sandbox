@@ -202,7 +202,7 @@ def meta_line(meta: dict) -> str:
 def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict | None" = None,
            scoped: bool = False, stale_sec: float = JOB_STALE, *, stage: str | None = None,
            stage_approved: bool = False, target_name: str | None = None, machine: str | None = None,
-           job_id=None, directives=None, intake_guard=None) -> str:
+           job_id=None, directives=None, intake_guard=None, source_ids=None) -> str:
     """依頼を置く。書きかけを拾われないよう、別の場所に書いてから移す。to があれば、そのフォルダのセッションに振る。
 
     to が auto なら choices（{"default": 名前, "choices": {名前: {dir, description, append}}}）を一緒に置く。
@@ -229,6 +229,18 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
                 meta.update(evaluation_id=evaluation["id"], evaluation=evaluation)
     if intake_guard is not None:
         meta["intake_guard"] = intake_guard
+    # 派生物の共通出典ID欄。intake_guard・評価・仕事の出典から決め、集約投稿に由来しない依頼は []。
+    # 出典を決められない（旧形式の評価・仕事）なら書かず、照合（_intake_status）と棚卸しが保留する。
+    # 印の無い通常の依頼（本文だけのファイル）に印を足すと形式が変わるので、[] は他の印があるときだけ書く
+    # （印の無い依頼は derivatives.job_ids が [] として読む）。
+    import derivatives
+    if source_ids is not None:
+        source_ids = derivatives.stamp_ids("job", source_ids)
+    else:
+        source_ids = derivatives.job_source_ids(box, job_id, meta)
+    if source_ids is not None and (source_ids or meta or stage is not None or target_name or machine
+                                   or directives or scoped):
+        meta["source_ids"] = source_ids
     if stage is not None:
         if stage not in STAGES:
             raise ValueError("工程 ID が不正です")
@@ -938,7 +950,7 @@ def _work_state(box: Path, job_id: str) -> dict | None:
         return {}
 
 
-def _intake_status(box: Path, meta: dict, job_id: str = "") -> str:
+def _intake_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | None = None) -> str:
     if job_id.endswith("-goalie"):
         import goalie
         if goalie.is_workspace(box.parent):
@@ -964,7 +976,8 @@ def _intake_status(box: Path, meta: dict, job_id: str = "") -> str:
                 or data["visibility"] not in intake.VISIBILITIES or not isinstance(data["shared"], bool)):
             return "invalid"
         known = {k: v for k, v in hashes.items() if k in ids and isinstance(v, str) and v.strip()}
-        verdict = intake.guard(box.parent, ids, recorded=data["visibility"], hashes=known, shared=data["shared"])
+        verdict = intake.guard(box.parent, ids, recorded=data["visibility"], hashes=known, shared=data["shared"],
+                               snapshot=snapshot)
         if verdict == "ok" and set(known) != set(ids):
             # 版の記録が欠けた投稿は出典不明。本体を残して照合を待つ（非共有・削除・版違いは上で先に止まる）。
             return "missing"

@@ -63,7 +63,8 @@ LIMITS = {"max_topics": (MAX_TOPICS, 1, 50), "max_posts": (MAX_POSTS, 1, 1000), 
 EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
 BEGIN = "%% goalie:begin — この区切りの間は goalie が書き換えます。手書きは区切りの外に書いてください %%"
 END = "%% goalie:end %%"
-OWN_KEYS = ("kind", "generated_by", "topic", "visibility", "updated_at", "sources", "deleted_sources", "keywords")
+OWN_KEYS = ("kind", "generated_by", "topic", "visibility", "updated_at", "source_ids", "sources", "deleted_sources",
+            "keywords")
 # 話題の語にしない、会話によく出る語（tool_directives の STOP_WORDS に足す）
 STOP = set("""
 本日 今日 明日 昨日 今週 来週 先週 以下 上記 下記 資料 連絡 共有 報告 質問 相談 件名 宛先 添付 返信 予定 参加
@@ -511,8 +512,13 @@ def render_front(key: str, topic: dict, ledger: dict, stamp: str, by_id: dict) -
     words = collections.Counter(word for i in topic["posts"] if i in by_id
                                 for word in keywords(by_id[i]["title"] + "\n" + by_id[i]["body"]))
     common = sorted(words, key=lambda w: (-words[w], w))[:6]
+    # 派生物の共通出典ID欄（区分の接頭辞を外した投稿の同一性）。トピックのキーに区分を含めるので、共有の
+    # まとめには共有の投稿だけが載り、非共有の投稿 ID は private/digest の側にしか書かれない。
+    import derivatives
+    source_ids = derivatives.stamp_ids("digest", [ident.split("|", 1)[1] for ident in topic["posts"]])
     lines = ["kind: topic", f"keywords: {q(common)}", "generated_by: goalie", f"topic: {q(label)}",
-             f"visibility: {topic['visibility']}", f"updated_at: {q(stamp)}", "sources:"]
+             f"visibility: {topic['visibility']}", f"updated_at: {q(stamp)}", f"source_ids: {q(source_ids)}",
+             "sources:"]
     if not topic["posts"]:
         lines[-1] = "sources: []"
     for ident in topic["posts"]:

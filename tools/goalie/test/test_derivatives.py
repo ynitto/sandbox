@@ -1,0 +1,494 @@
+"""派生物の共通出典ID欄（source_ids）・旧形式の保留・厳格化の逆引き・全出典 ID 棚卸しを確かめる。"""
+import contextlib
+import datetime as dt
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import derivatives
+import feed_events
+import goalie
+import intake
+import knowledge_digest
+import runner
+import setup_wizard
+import stages
+from intake_fixtures import configure, post_file
+
+NOW = dt.datetime(2026, 12, 26, 9, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+TITLE = "非共有になる題名"
+
+
+def quiet(function, *args, **kwargs):
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        return function(*args, **kwargs)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.base = Path(directory.name).resolve()
+        self.hub = self.base / "hub"
+        self.public = self.base / "aggregated"
+        self.private = self.base / "aggregated-private"
+        for folder in (self.public, self.private):
+            folder.mkdir()
+        self.assertEqual(quiet(goalie.main, ["goal", "init", "--workspace", "--dir", str(self.hub)]), 0)
+        configure(self.hub, [self.public], [self.private])
+        self.box = runner.box_of(self.hub)
+        self.queue = goalie.discovery.index_dir(self.hub) / "proposals"
+        self.queue.mkdir(parents=True, exist_ok=True)
+
+    # 外の仕組みの役: 投稿を共有の置き場に書く・非共有の置き場へ移す。
+    def post(self, ident, root=None, body="本文です"):
+        post_file(root or self.public, f"{ident}.md", id=ident, body=body, title=TITLE)
+        return intake.scoped_key("teams", "general", ident)
+
+    def restrict(self, identity):
+        ident = identity.rsplit(":", 1)[-1].replace("%3A", ":").replace("%25", "%")
+        (self.public / f"{ident}.md").unlink()
+        return self.post(ident, self.private)
+
+    def item(self, identity):
+        items, _ = quiet(intake.load, self.hub)
+        return {row["identity"]: row for row in items}[identity]
+
+    def guarded_job(self, identity, label="feed-draft"):
+        item = self.item(identity)
+        check = {"identities": [identity], "visibility": "public", "hashes": {identity: item["content_hash"]},
+                 "shared": False}
+        return runner.submit(self.box, f"{TITLE} の下書き", label, intake_guard=check)
+
+    def proposal(self, pid, identity=None, **changes):
+        evidence = []
+        if identity:
+            evidence = [{"kind": "info_feed", "source_path": "/x", "signal_id": "s" + pid, "visibility": "public",
+                         "locations": [identity], "content_hash": self.item(identity)["content_hash"],
+                         "roots": [{"collector": "info_intake", "root": "/x"}]}]
+        row = dict(id=pid, status="pending", title=TITLE, why="理由", size="small", risk="readonly",
+                   suggested_route="one-shot", received_at="2026-12-26T00:00:00+00:00", evidence=evidence,
+                   signal_ids=[e["signal_id"] for e in evidence], decision=None, append_target=None,
+                   source_ids=[identity] if identity else [])
+        row.update(changes)
+        (self.queue / f"{pid}.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+        return row
+
+    def read(self, pid):
+        return json.loads((self.queue / f"{pid}.json").read_text(encoding="utf-8"))
+
+    def evaluation(self, identity=None, **changes):
+        folder = goalie.discovery.index_dir(self.hub)
+        source = {"kind": "info_feed", "source_path": "/x", "signal_id": "s1", "visibility": "public"}
+        if identity:
+            source.update(locations=[identity], content_hash=self.item(identity)["content_hash"])
+        data = {"id": "e1", "sources": {"出典1": [source]}, "remaining": 1, "work_ids": []}
+        if identity:
+            data["source_ids"] = [identity]
+        data.update(changes)
+        goalie.write_json(folder / "evaluation.json", data)
+        (folder / "prompt.md").write_text(f"{TITLE} を評価する", encoding="utf-8")
+        return folder / "prompt.md"
+
+    def inventory(self, **kwargs):
+        kwargs.setdefault("now", NOW)
+        return quiet(derivatives.run, self.hub, **kwargs)
+
+    def state(self):
+        return derivatives.load_state(self.hub)
+
+
+class RegistryTests(Base):
+    """不変条件: 全 kind に取り出し方があり、作成経路を通したサンプルが source_ids を持つ。"""
+
+    def samples(self):
+        a = self.post("a")
+        item = self.item(a)
+        roots = intake.all_roots(intake.read_roots(self.hub))
+        job_id = self.guarded_job(a)
+        event = {"propose": {"draft_id": "fp-1"}, "visibility": "public", "note": ""}
+        prop = dict(title="返信する", why="依頼が来た", steps=["確認"], done_when="返信案", size="small",
+                    risk="readonly", route="one-shot")
+        pid = feed_events.enqueue_proposal(self.hub, goalie, roots, "fe-1", event, [item], prop, NOW)
+        feed_state = {"items": {}, "keys": {}, "events": {}, "drafts": {}, "pruned": {},
+                      "started_at": "2026-12-01T00:00:00+09:00", "scoped": True}
+        feed_events.assign(feed_state, {a: item}, [], NOW, 24 * 365)
+        work = quiet(goalie.register_discovery_work, self.hub, self.read(pid), NOW.timestamp())
+        state = goalie.load_work_state(goalie.work_dir(self.hub, work["work_id"]))
+        sources = {"出典1": self.read(pid)["evidence"]}
+        evaluation = {"id": "e1", "sources": sources, "source_ids": goalie.evaluation_source_ids(sources, [state])}
+        topic = {"label": "話題", "visibility": "public", "posts": ["public|" + a]}
+        front = knowledge_digest.render_front("public|x|kw:話題", topic, {"posts": {}}, "2026-12-26", {})
+        return a, {
+            "job": (runner.job_meta(self.box, "pending", job_id), lambda m: derivatives.job_ids(self.box, job_id, m)),
+            "proposal": (self.read(pid), derivatives.proposal_ids),
+            "event": (next(iter(feed_state["events"].values())), derivatives.event_ids),
+            "evaluation": (evaluation, derivatives.evaluation_ids),
+            "work": (state["discovery_origin"], lambda origin: derivatives.work_ids(dict(state, discovery_origin=origin))),
+            "digest": ({"source_ids": json.loads(next(l for l in front if l.startswith("source_ids:"))[11:])},
+                       lambda _row, lines=front: derivatives.digest_ids(lines)),
+            # Today の候補は today_candidates.validate_proposals が source_ids を必須の欄として検証して作る。
+            "today_candidate": ({"source_ids": ["today-key"]}, derivatives.today_ids),
+        }
+
+    def test_every_kind_has_extractor_and_stamped_sample(self):
+        identity, samples = self.samples()
+        # kind を足して作成経路の刻印（とこのサンプル）を忘れると、ここで落ちる。
+        self.assertEqual(set(samples), set(derivatives.KINDS))
+        for name, kind in derivatives.KINDS.items():
+            with self.subTest(kind=name):
+                self.assertTrue(callable(kind.extract) and kind.where and kind.stop and kind.stamped_by)
+                if kind.inventory:
+                    self.assertTrue(callable(kind.collect) and callable(kind.check))
+                else:
+                    self.assertTrue(kind.reason)
+                record, extract = samples[name]
+                self.assertIn("source_ids", record)
+                self.assertEqual(record["source_ids"], derivatives.normalize_ids(record["source_ids"]))
+                if name != "today_candidate":
+                    self.assertEqual(record["source_ids"], [identity])
+                    self.assertEqual(extract(record), [identity])
+
+    def test_module_is_shipped_to_the_hub(self):
+        self.assertIn("derivatives.py", setup_wizard.GOALIE_MODULES)
+
+    def test_normalize_and_stamp(self):
+        self.assertEqual(derivatives.normalize_ids(["b", "a", "b"]), ["a", "b"])
+        for bad in ("a", [""], [1], None):
+            with self.assertRaises(ValueError):
+                derivatives.normalize_ids(bad)
+        self.assertEqual(derivatives.stamp_ids("job", []), [])
+        with self.assertRaises(ValueError):
+            derivatives.stamp_ids("event", [], aggregated=True)
+
+    def test_ordinary_job_is_out_of_scope_and_keeps_its_format(self):
+        job_id = runner.submit(self.box, "README を直して")
+        self.assertEqual((self.box / "pending" / f"{job_id}.md").read_text(encoding="utf-8"), "README を直して\n")
+        self.assertEqual(derivatives.job_ids(self.box, job_id, {}), [])
+        staged = runner.submit(self.box, "整える", stage="proposal_draft")
+        self.assertEqual(runner.job_meta(self.box, "pending", staged)["source_ids"], [])
+
+    def test_stages_run_inventory_every_minute_and_daily(self):
+        table = stages.stage_table(self.hub, {"settle_sec": None, "outbox": None, "proposal_inbox": None,
+                                              "ledger": None, "artifact_root": None, "stuck_threshold_sec": 3600}, goalie)
+        self.assertIn(("derivatives", [["derivatives", "run", "--dir", str(self.hub), "--if-due"]], ""), table)
+        for config in ({}, {"knowledge_curate": {"enabled": False}}):     # 設定では止められない
+            specs = {key: (commands, rule) for key, _, commands, rule in stages.batch_stages(self.hub, config)}
+            self.assertEqual(specs["derivatives"], ([["goalie", "derivatives", "run", "--dir", str(self.hub)]],
+                                                    {"at": "04:30", "grace_hours": 6}))
+        self.assertNotIn("derivatives", [spec[0] for spec in stages.slow_stages(self.hub, {})])
+
+
+class LegacyTests(Base):
+    def test_legacy_records_are_held_once_and_do_not_proceed(self):
+        job_id = runner.submit(self.box, "旧形式の下書き", "feed-draft")       # 照合情報も出典 ID もない
+        self.assertNotIn("source_ids", runner.job_meta(self.box, "pending", job_id))
+        self.proposal("pold", origin="feed", source_ids=None)
+        row = self.read("pold")
+        del row["source_ids"]
+        (self.queue / "pold.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+        self.proposal("pappr", origin="feed", status="approved", decision={"at": "x", "by": "u", "reason": "r"})
+        row = self.read("pappr")
+        del row["source_ids"]
+        (self.queue / "pappr.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+        prompt = self.evaluation()                                          # 根拠の locations がない旧評価
+        self.assertEqual(self.inventory()["state"], "complete")
+        self.assertTrue((self.box / "held" / "unguarded" / f"{job_id}.md").is_file())
+        self.assertFalse((self.box / "pending" / f"{job_id}.md").exists())
+        self.assertTrue(prompt.exists(), "出典不明の保留は削除しない")
+        first = self.state()
+        held = {key: row["since"] for key, row in first["holds"].items()}
+        self.assertEqual({row["reason"] for row in first["holds"].values()}, {"legacy_unknown"})
+        self.assertEqual(len(first["holds"]), 4)                            # 依頼・提案 2 件・評価
+        marks = {pid: self.read(pid)["source_held"] for pid in ("pold", "pappr")}
+        evaluation = goalie.read_json(goalie.discovery.index_dir(self.hub) / "evaluation.json", {})
+        self.assertEqual(evaluation["source_held"]["reason"], "legacy_unknown")
+        # 2 回目（次の日の棚卸し）でも隔離・刻印は一度だけ。初回時刻は変わらない。
+        later = NOW + dt.timedelta(days=1)
+        self.assertEqual(self.inventory(now=later)["state"], "complete")
+        second = self.state()
+        self.assertEqual({key: row["since"] for key, row in second["holds"].items()}, held)
+        self.assertEqual(second["quarantined"], first["quarantined"])
+        self.assertEqual({pid: self.read(pid)["source_held"] for pid in ("pold", "pappr")}, marks)
+        self.assertEqual(len(list((self.box / "held" / "unguarded").glob("*.md"))), 1)
+        # 送信・承認・claim に進まない。
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertEqual(goalie.proposal_sources(self.hub, self.read("pold"))[1], "missing")
+        path = self.queue / "pappr.json"
+        self.assertEqual(goalie.registration_held(self.hub, path, self.read("pappr")), goalie.SOURCE_HELD["missing"])
+        code = quiet(goalie.main, ["proposal", "approve", "--dir", str(self.hub), "pold", "--reason", "ok"])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.read("pold")["status"], "pending")
+
+    def test_legacy_work_is_held_and_not_started(self):
+        work_id = quiet(goalie.register_work, self.hub, "旧い仕事", NOW.timestamp(), source="discovery")
+        folder = goalie.work_dir(self.hub, work_id)
+        self.assertEqual(self.inventory()["state"], "complete")
+        state = goalie.load_work_state(folder)
+        self.assertEqual(state["source_held"]["reason"], "legacy_unknown")
+        self.assertEqual(goalie.work_source_status(state), "missing")
+        since = state["source_held"]["since"]
+        self.inventory(now=NOW + dt.timedelta(days=1))
+        self.assertEqual(goalie.load_work_state(folder)["source_held"]["since"], since)
+
+
+class RestrictionTests(Base):
+    def test_restricting_post_stops_job_prompt_and_proposal(self):
+        a = self.post("a")
+        job_id = self.guarded_job(a)
+        self.proposal("pa", a)
+        prompt = self.evaluation(a)
+        self.assertEqual(self.inventory()["state"], "complete")
+        self.assertEqual(self.state()["holds"], {})
+        self.restrict(a)
+        # 逆引き: 版の台帳が非共有になった投稿を検知した時点で止める（棚卸しを待たない）。
+        quiet(intake.load, self.hub)
+        self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
+        self.assertFalse((self.box / "pending" / f"{job_id}.md").exists())
+        self.assertFalse(prompt.exists())
+        self.assertEqual(self.read("pa")["visibility"], "private")
+        self.assertIn("proposal:pa", self.state()["dirty"])
+        # 棚卸しで検証して記録する。共有側の表示には題・出典 ID を出さない。
+        self.assertEqual(self.inventory(now=NOW + dt.timedelta(minutes=1))["state"], "complete")
+        shown = "\n".join(derivatives.doctor_lines(self.hub, NOW) + derivatives.today_lines(self.hub, NOW))
+        for secret in (a, "a.md", TITLE, "pa", job_id):
+            self.assertNotIn(secret, shown)
+
+    def test_inventory_recovers_when_reverse_lookup_was_missed(self):
+        a = self.post("a")
+        job_id = self.guarded_job(a)
+        self.proposal("pa", a)
+        self.restrict(a)
+        with patch.object(derivatives, "on_restricted", return_value=[]):   # 検知を取りこぼした
+            quiet(intake.load, self.hub)
+        self.assertTrue((self.box / "pending" / f"{job_id}.md").exists())
+        self.assertEqual(self.inventory()["state"], "complete")
+        self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
+        self.assertEqual(self.read("pa")["visibility"], "private")
+
+    def test_running_job_is_not_withdrawn_or_reissued(self):
+        a = self.post("a")
+        job_id = self.guarded_job(a)
+        (self.box / "pending" / f"{job_id}.md").replace(self.box / "running" / f"{job_id}.md")
+        self.restrict(a)
+        with patch.object(derivatives, "on_restricted", return_value=[]):
+            quiet(intake.load, self.hub)
+        self.inventory()
+        self.assertTrue((self.box / "running" / f"{job_id}.md").is_file())
+        self.assertEqual(self.state()["holds"][f"job:{job_id}"]["reason"], "sent")
+
+    def test_shared_digest_with_restricted_source_is_counted_not_rewritten(self):
+        vault = self.base / "vault"
+        (vault / "llm-wiki" / "digest").mkdir(parents=True)
+        layout_path = goalie.layout.place(self.hub, "obsidian.json")
+        layout_path.parent.mkdir(parents=True, exist_ok=True)
+        layout_path.write_text(json.dumps({"vault": str(vault)}), encoding="utf-8")
+        a = self.post("a")
+        topic = {"label": "話題", "visibility": "public", "posts": ["public|" + a]}
+        front = knowledge_digest.render_front("public|x|kw:話題", topic, {"posts": {}}, "2026-12-26", {})
+        note = vault / "llm-wiki" / "digest" / "話題.md"
+        text = "---\n" + "\n".join(front) + "\n---\n" + knowledge_digest.BEGIN + "\n" + knowledge_digest.END + "\n"
+        note.write_text(text, encoding="utf-8")
+        self.restrict(a)
+        with patch.object(derivatives, "on_restricted", return_value=[]):
+            quiet(intake.load, self.hub)
+        self.inventory()
+        self.assertEqual(note.read_text(encoding="utf-8"), text)
+        self.assertEqual([row["reason"] for row in self.state()["holds"].values()], ["shared_residual"])
+        self.assertIn("確認待ち 1 件", "\n".join(derivatives.today_lines(self.hub, NOW)))
+
+
+class CursorReviewTests(Base):
+    def test_restriction_during_chunked_inventory_is_not_completed(self):
+        a = self.post("a")
+        job_id = self.guarded_job(a)
+        self.proposal("pa", a)
+        self.proposal("pb")
+        self.assertEqual(self.inventory(chunk=2)["state"], "partial")   # 依頼・提案が照合済みになる
+        self.restrict(a)
+        while self.inventory(chunk=2)["state"] != "complete":
+            pass
+        self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
+        self.assertEqual(self.read("pa")["visibility"], "private")
+        self.assertEqual(self.state()["holds"], {})
+
+    def test_deletion_and_version_change_are_reverse_looked_up(self):
+        a = self.post("a")
+        job_id = self.guarded_job(a)
+        quiet(intake.load, self.hub)
+        post_file(self.public, "a.md", id="a", body="書き換えた本文", title=TITLE)   # 版違い
+        quiet(intake.load, self.hub)
+        self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
+
+    def test_empty_source_ids_does_not_hide_evidence(self):
+        a = self.post("a")
+        row = self.proposal("pa", a, source_ids=[])
+        self.assertEqual(derivatives.proposal_ids(row), [a])
+        self.assertEqual(derivatives.evaluation_ids(
+            {"source_ids": [], "sources": {"x": row["evidence"]}}), [a])
+        work = {"discovery_origin": {"source_ids": [], "intake_versions": {"pa": {a: "h"}}}}
+        self.assertEqual(derivatives.work_ids(work), [a])
+        meta = {"source_ids": [], "intake_guard": {"identities": [a]}}
+        self.assertEqual(derivatives.job_ids(self.box, "x-feed-draft", meta), [a])
+        self.restrict(a)
+        with patch.object(derivatives, "on_restricted", return_value=[]):
+            quiet(intake.load, self.hub)
+        self.inventory()
+        self.assertEqual(self.read("pa")["visibility"], "private")
+
+
+class InventoryTests(Base):
+    def test_chunks_resume_without_double_processing_and_requeue_changes(self):
+        for n in range(5):
+            self.proposal(f"p{n}")
+        seen = []
+        real = derivatives._check
+
+        def counting(ctx, rec):
+            seen.append(rec.key)
+            return real(ctx, rec)
+
+        with patch.object(derivatives, "_check", side_effect=counting):
+            self.assertEqual(self.inventory(chunk=2)["state"], "partial")
+            self.assertEqual(self.state()["last_complete_at"], "")
+            self.assertEqual(self.inventory(chunk=2)["state"], "partial")
+            # 処理済みの 1 件が途中で変わった → 差分キューに戻る。
+            self.proposal("p0", status="rejected")
+            result = self.inventory(chunk=1)
+            self.assertEqual(result["state"], "partial")
+            self.assertEqual(seen[-1], "proposal:p0")
+            self.assertEqual(self.state()["last_complete_at"], "")
+            self.proposal("p9")                                  # 増えた対象も同じ実行で照合する
+            while self.inventory(chunk=2)["state"] != "complete":
+                pass
+        self.assertEqual(sorted(seen), sorted([f"proposal:p{n}" for n in range(5)] + ["proposal:p0", "proposal:p9"]))
+        data = self.state()
+        self.assertEqual(data["last_complete_at"], NOW.isoformat(timespec="seconds"))
+        self.assertIsNone(data["run"])
+        self.assertEqual(data["last_result"]["total"], 6)
+
+    def test_missing_source_is_held_not_deleted(self):
+        a = self.post("a")
+        job_id = self.guarded_job(a)
+        self.proposal("pa", a)
+        (self.public / "a.md").unlink()                          # 欠落（削除の明示ではない）
+        self.inventory()
+        self.assertTrue((self.box / "pending" / f"{job_id}.md").is_file())
+        self.assertTrue((self.queue / "pa.json").is_file())
+        self.assertEqual({row["reason"] for row in self.state()["holds"].values()}, {"missing"})
+
+    def test_failures_are_recorded_and_counted_until_complete(self):
+        a = self.post("a")
+        self.proposal("pa", a)
+        config = self.hub / ".goalie/config/goalie.json"
+        good = config.read_text(encoding="utf-8")
+        config.write_text(json.dumps({"intake": {"public": "壊れた値"}}), encoding="utf-8")
+        for expected in (1, 2):
+            self.assertEqual(self.inventory()["state"], "partial")
+            data = self.state()
+            self.assertEqual(data["failures"]["proposal:pa"]["reason"], "intake_config")
+            self.assertEqual(data["consecutive_failures"], expected)
+            self.assertEqual(data["last_complete_at"], "")
+        config.write_text(good, encoding="utf-8")
+        self.assertEqual(self.inventory()["state"], "complete")
+        data = self.state()
+        self.assertEqual((data["failures"], data["consecutive_failures"]), ({}, 0))
+
+    def test_due_and_cli(self):
+        self.assertTrue(derivatives.due(self.state(), NOW))
+        self.inventory()
+        self.assertFalse(derivatives.due(self.state(), NOW + dt.timedelta(hours=1)))
+        self.assertTrue(derivatives.due(self.state(), NOW + dt.timedelta(hours=25)))
+        self.assertEqual(quiet(derivatives.run, self.hub, if_due=True, now=NOW + dt.timedelta(hours=1)),
+                         {"state": "not_due"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(goalie.main(["derivatives", "status", "--dir", str(self.hub)]), 0)
+        self.assertIn("未照合 0 件", out.getvalue())
+
+
+class StopFailureTests(Base):
+    def test_quarantine_failure_is_not_success_and_shows_in_today_at_once(self):
+        a = self.post("a")
+        job_id = self.guarded_job(a)
+        self.restrict(a)
+        with patch.object(derivatives, "on_restricted", return_value=[]):
+            quiet(intake.load, self.hub)
+        real_replace = derivatives.os.replace
+
+        def refuse(src, dst):
+            if str(dst).endswith(".withdrawn.md"):
+                raise OSError("locked")
+            return real_replace(src, dst)
+
+        with patch.object(derivatives.os, "replace", side_effect=refuse):
+            result = self.inventory()
+        self.assertEqual(result["state"], "partial")          # 止められなかった回を成功にしない
+        self.assertTrue((self.box / "pending" / f"{job_id}.md").exists())
+        self.assertEqual(self.state()["failures"][f"job:{job_id}"]["reason"], "stop_failed")
+        line, = derivatives.today_lines(self.hub, NOW)        # 連続失敗を待たず即時、件数だけ
+        self.assertIn("停止・隔離の失敗 1 件", line)
+        self.assertNotIn(job_id, line)
+        self.assertTrue(derivatives.doctor_lines(self.hub, NOW)[0].startswith("警告 "))
+        self.assertEqual(self.inventory()["state"], "complete")   # 次の回に止め直せる
+        self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+
+    def test_held_record_recovers_when_source_ids_are_supplied(self):
+        a = self.post("a")
+        self.proposal("pold", origin="feed", source_ids=None)
+        row = self.read("pold")
+        del row["source_ids"]
+        (self.queue / "pold.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+        self.inventory()
+        self.assertEqual(goalie.proposal_sources(self.hub, self.read("pold"))[1], "missing")
+        row = self.read("pold")                               # 人が正しい出典 ID を入れた場合だけ復旧する
+        row["source_ids"] = [a]
+        row["evidence"] = [{"kind": "info_feed", "locations": [a],
+                            "content_hash": self.item(a)["content_hash"]}]
+        (self.queue / "pold.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(goalie.proposal_sources(self.hub, self.read("pold"))[1], "ok")
+        self.inventory(now=NOW + dt.timedelta(days=1))
+        self.assertEqual(self.state()["holds"], {})
+
+
+class DisplayTests(Base):
+    def edit(self, **changes):
+        data = self.state()
+        data.update(changes)
+        derivatives.save_state(self.hub, data)
+
+    def test_doctor_always_and_today_only_when_needed(self):
+        self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+        line, = derivatives.doctor_lines(self.hub, NOW)
+        self.assertTrue(line.startswith("正常 派生物の出典照合"))
+        self.assertIn("未完走", line)
+        self.proposal("p1")
+        self.proposal("p2")
+        self.inventory(chunk=1)
+        self.assertEqual(derivatives.today_lines(self.hub, NOW), [], "正常な分割処理の途中は出さない")
+        self.assertIn("未照合 1 件", derivatives.doctor_lines(self.hub, NOW)[0])
+        self.inventory()
+        self.edit(holds={"proposal:p1": {"kind": "proposal", "reason": "missing", "since": "x"}})
+        line, = derivatives.today_lines(self.hub, NOW)
+        self.assertIn("確認待ち 1 件", line)
+        self.assertNotIn("p1", line)
+        self.assertTrue(derivatives.doctor_lines(self.hub, NOW)[0].startswith("正常 "), "保留だけでは異常にしない")
+        self.edit(holds={}, consecutive_failures=3)
+        self.assertIn("連続失敗 3 回", derivatives.today_lines(self.hub, NOW)[0])
+        self.assertTrue(derivatives.doctor_lines(self.hub, NOW)[0].startswith("警告 "))
+        self.edit(consecutive_failures=2)
+        self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+        self.edit(consecutive_failures=0, last_complete_at=(NOW - dt.timedelta(hours=49)).isoformat())
+        self.assertIn("期限超過", derivatives.today_lines(self.hub, NOW)[0])
+        self.assertTrue(derivatives.doctor_lines(self.hub, NOW)[0].startswith("警告 "))
+        self.edit(last_complete_at=(NOW - dt.timedelta(hours=30)).isoformat())
+        self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

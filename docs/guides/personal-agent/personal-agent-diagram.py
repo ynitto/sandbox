@@ -69,7 +69,9 @@ BOXES = {
     "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・運用ノート", 125, 865, "storage"),
     "batch": ("goalie", "batch", "", 635, 530, "program"),
     "run": ("goalie", "run", "", 970, 530, "program"),
-    "intake": ("goalie", "intake", "", 620, 665, "program"),
+    # intake は投稿の読取・印付けに加え、派生物（依頼・提案・出来事・評価・作業・まとめ・今日の候補）の
+    # 出典 ID の照合（非共有化の逆引きと日次の棚卸し）も受け持つ。
+    "intake": ("goalie", "intake", "派生物照合", 620, 665, "program"),
     "triage": ("goalie", "振り分け", "feed_triage", 745, 640, "program"),
     # 集約マークダウンの話題ごとのまとめ（振り分けと同じ番の 2 つ目、既定は振り分けに追随）と、
     # Wiki の整理・記憶の昇華の提案（日次の独立段、既定で有効・提案のみ）。どちらもナレッジの責務なので 1 つの箱で表す。

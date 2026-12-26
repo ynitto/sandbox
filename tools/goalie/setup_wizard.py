@@ -37,7 +37,7 @@ GOALIE_MODULES = (
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "feed_events.py",
     "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
-    "knowledge_curate.py", "feed_switch.py",
+    "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
     "machine_steps.py", "check_gate.py",
 )
@@ -1482,6 +1482,8 @@ class Wizard:
             self.note(f"集約マークダウンの置き場所（共有 {'; '.join(p.as_posix() for p in public) or 'なし'}、"
                       f"非共有 {'; '.join(p.as_posix() for p in private) or 'なし'}）を {GOALIE_CONFIG.as_posix()} の intake に記録します。")
             self.note("goalie は集約マークダウンを読むだけで、書き換えません。取得と集約は外の仕組みが行います。")
+            self.note("投稿から作った依頼・提案・まとめは毎日の棚卸しで照合し、非共有になった投稿の分は止めます。"
+                      "結果は一括診断（system doctor）の「派生物の出典照合」の行で確かめます。")
         else:
             self.note(f"集約マークダウンの置き場所が未指定です。確認画面の {item('intake_public')}・{item('intake_private')} で指定すると、"
                       "フィード・「今日」・印付けが集約マークダウンを読みます。")
@@ -2654,7 +2656,7 @@ class Wizard:
             drift_command = "& " + drift_command
         self.note(f'一括診断は {command} system doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
-        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・フィード・提案・集約マークダウンの読み取りを確認し、終了時に削除します。')
+        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・フィード・提案・集約マークダウンの読み取り・派生物の出典照合を確認し、終了時に削除します。')
         for root, hook in self.existing_goalie_hooks():
             self.note(f'既存フック {hook.as_posix()} は上書きしません。統合プラグインを有効にする前に控えを取り、'
                       'Goalie のフック登録だけを外します（手編集した他のフックは残す）。')

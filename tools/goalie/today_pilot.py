@@ -566,7 +566,21 @@ class Pilot:
             return self.now.timestamp() - started >= runner.JOB_STALE
         return False
 
-    def _hand_over(self, ledger, entry, prompt, label, stage):
+    def _intake_ids(self, today_keys):
+        """Today の出典キー（src-…）を intake の同一性（source:scope:id）へ変換する。
+        依頼の共通欄 source_ids には intake の同一性を刻む（Today キーのままでは逆引きに当たらない）。"""
+        snapshot = intake.guard_snapshot(self.hub)
+        mapping = {candidates.source_key(item): item["identity"]
+                   for item in snapshot.get("items", {}).values()}
+        for identity in snapshot.get("private_ids", ()):
+            parts = identity.split(":")
+            if len(parts) == 3:
+                source, scope, ident = (v.replace("%3A", ":").replace("%25", "%") for v in parts)
+                mapping.setdefault(candidates.source_key(
+                    dict(source=source, scope=scope, external_id=ident)), identity)
+        return [mapping[key] for key in today_keys if key in mapping]
+
+    def _hand_over(self, ledger, entry, prompt, label, stage, source_ids=()):
         """Record, submit, then clear `sending`. The fixed ID makes an interrupted pass repeatable."""
         send = not self._in_box(entry["job_id"])
         if send:
@@ -574,7 +588,8 @@ class Pilot:
             entry["sending"] = True
             write_json(self.dispatch, ledger)
             reject_link(self.box / "tmp" / f"{entry['job_id']}.md")
-            runner.submit(self.box, text, label, stage=stage, job_id=entry["job_id"])
+            runner.submit(self.box, text, label, stage=stage, job_id=entry["job_id"],
+                          source_ids=self._intake_ids(source_ids))
         entry.pop("sending", None)
         entry["submitted"] = True
         write_json(self.dispatch, ledger)
@@ -640,7 +655,9 @@ class Pilot:
         try:
             if (entry.get("submitted") is True or entry.get("sending") is True) and not self._in_box(entry["job_id"]):
                 raise ValueError("candidate job missing; discarded without replaying it")
-            sent = self._hand_over(ledger, entry, self._model_prompt, "today-candidates", "candidate_generation")
+            sent = self._hand_over(ledger, entry, self._model_prompt, "today-candidates", "candidate_generation",
+                                   [row["source_id"] for row in data.get("snapshot", [])
+                                    if isinstance(row, dict) and row.get("source_id")])
             answer = self._answer(entry["job_id"])
             if answer is None:
                 return {"state": "submitted" if sent else "waiting", "batch_id": batch_id, "job_id": entry["job_id"]}
@@ -698,7 +715,8 @@ class Pilot:
                 continue
             entry = entries.setdefault(job.job_id, {"attempts": 0})
             entry["job_id"] = box_job_id(job.job_id, entry["attempts"])
-            self._hand_over(ledger, entry, lambda: f"{job.prompt}\n\n{JOB_RULES}", "today-job", JOB_STAGES[job.kind])
+            self._hand_over(ledger, entry, lambda: f"{job.prompt}\n\n{JOB_RULES}", "today-job",
+                            JOB_STAGES[job.kind], (rows.get(job.candidate_id) or {}).get("source_ids", []))
             state.start(job.job_id)
             note(job, "submitted")
         submitted = {row["job_id"] for row in report if row["state"] == "submitted"}
