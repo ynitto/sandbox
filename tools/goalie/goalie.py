@@ -70,7 +70,7 @@ if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in (*PERSONAL_OPS, "
 
 import discovery
 import routines
-from check_gate import configured_argv_problem
+from check_gate import argv_file_digests, configured_argv_problem
 import state_store
 from discovery import WORK, meta_path, work_path
 from runner import REQUEST_ID, safe_export_id
@@ -2306,7 +2306,14 @@ def act_approval_hash(entry: dict, policy: "dict | None" = None) -> str:
     action = entry["action"]
     if action == "run":
         name = str(proposal.get("name") or "")
-        content = {"name": name, "input": str(proposal.get("input") or ""), "argv": registered_argv(policy, name)}
+        spec = ((policy or {}).get("commands") or {}).get(name)
+        spec = spec if isinstance(spec, dict) else {}
+        argv = registered_argv(policy, name)
+        # 実効条件（level・timeout）と、実行ファイル・スクリプトの内容の指紋も固定する。
+        # 承認の後で deny に変えたり、外部スクリプトを差し替えたりしたら、同じ承認では実行しない
+        content = {"name": name, "input": str(proposal.get("input") or ""), "argv": argv,
+                   "level": spec.get("level", "ask"), "timeout": spec.get("timeout", 600),
+                   "digests": argv_file_digests(argv)}
     elif action == "hub.comment":
         content = {"body": str(proposal.get("body") or "").strip()}
     else:
@@ -2881,12 +2888,14 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
                                    "actual_hash": actual, "result": "match" if actual == expected else "mismatch"}, ts)
             # 承認した内容（コマンドは policy に登録された argv も）と違えば実行しない。コマンドの実行で承認の
             # 内容の記録が無いもの（この版より前の承認）も、何を承認したか確かめられないので実行しない（fail-closed）
-            if (expected and actual != expected) or (not expected and entry.get("action") == "run"):
+            denied_now = entry.get("action") == "run" and level_of(policy, "run", entry.get("proposal") or {}) == "deny"
+            if denied_now or (expected and actual != expected) or (not expected and entry.get("action") == "run"):
                 to_run.remove(entry)
                 entry["status"] = "failed"
                 entry["finished"] = iso(ts)
-                why = ("承認した内容と今の内容（policy.json に登録されたコマンドを含む）が違う" if expected
-                       else "承認した内容の記録が無い")
+                why = ("今の policy でこのコマンドは deny になっている" if denied_now else
+                       "承認した内容と今の内容（policy.json に登録されたコマンド・level・timeout・スクリプトの版を含む）が違う"
+                       if expected else "承認した内容の記録が無い")
                 text = f"{entry['id']}（{entry.get('summary', '')}）は{why}ので実行しませんでした。必要ならもう一度提案してください"
                 put_event(d, state, {"from": "goalie", "approval": entry["id"], "text": text}, ts)
                 comments.append(text)

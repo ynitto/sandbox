@@ -124,7 +124,8 @@ def _arg_path(arg: str, cwd: Path) -> Path:
     return Path(value) if os.path.isabs(value) else cwd / value
 
 
-def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = None) -> str:
+def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = None,
+                            extra_workdirs=()) -> str:
     """人が書いた設定（policy.json の done_check・commands[].run、targets.json の steps.check・Kiro の command）
     の argv を、LLM が書き込める作業フォルダ workdir の近くで実行してよいか。実行しない理由（空なら実行してよい）。
 
@@ -141,6 +142,8 @@ def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = N
     外の実行ファイルは「設定を書いた人の登録」として扱う。検査と違い承認台帳・ハブの写しは持たないので、例外登録の
     経路も作らない。止まったら、スクリプトを作業フォルダの外に置くか、専用の実行ファイルに直すのが解消法。
 
+    extra_workdirs は workdir 以外の LLM が書ける場所（登録した全ての振り先・ハブ・受け箱など）。
+    そこにあるファイルを指す argv も同じく止める（作業先 A の検査が作業先 B のスクリプトを実行しない）。
     workdir が None（作業フォルダが決まらない経路）でも、相対パスと実行器の形は判定する。cwd は相対パスを読む起点
     （既定は workdir）。理由の文には argv と実行器の名前だけを入れる（作業の題名などは入れない）。
     """
@@ -149,6 +152,7 @@ def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = N
         return "コマンドは先頭が空でない文字列の配列にします（NUL は使えません）"
     argv = list(argv)
     base = cwd if cwd is not None else workdir
+    folders = [f for f in (workdir, *extra_workdirs) if f is not None]
     head = argv[0]
     has_sep = "/" in head or "\\" in head
     if has_sep:
@@ -169,10 +173,10 @@ def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = N
                         present = local.exists() or local.is_symlink()
                     except (OSError, ValueError):
                         present = True   # 確かめられないならあるとみなす（fail-closed）
-                    if present and _inside(local, workdir):
+                    if present and any(_inside(local, f) for f in folders):
                         return f"実行ファイル {head} が作業フォルダの中にあります（作業フォルダのファイルは実行しません）"
         exe = _real(head)
-    if exe is not None and workdir is not None and _inside(exe, workdir):
+    if exe is not None and any(_inside(exe, f) for f in folders):
         return f"実行ファイル {head} が作業フォルダの中にあります（作業フォルダのファイルは実行しません）"
     real = None
     if exe is not None:
@@ -188,7 +192,7 @@ def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = N
         value = os.path.expanduser(arg)
         if not os.path.isabs(value) and not re.match(r"^[A-Za-z]:", value):
             return f"{what} {arg} が相対パスです（作業フォルダのファイルは実行しません。作業フォルダの外の絶対パスにします）"
-        if workdir is not None and _inside(_arg_path(arg, base or workdir), workdir):
+        if folders and any(_inside(_arg_path(arg, base or folders[0]), f) for f in folders):
             return f"{what} {arg} が作業フォルダの中にあります（作業フォルダのファイルは実行しません）"
         return ""
 
@@ -211,12 +215,36 @@ def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = N
             problem = script_problem(value, "コードのファイル")
             if problem:
                 return problem
-        elif workdir is not None and (os.path.isabs(os.path.expanduser(value))
+        elif folders and (os.path.isabs(os.path.expanduser(value))
                                       or re.match(r"^[A-Za-z]:[\\/]", value)) \
-                and _inside(_arg_path(value, base or workdir), workdir):
+                and any(_inside(_arg_path(value, base or folders[0]), f) for f in folders):
             return f"引数 {value} が作業フォルダの中にあります（作業フォルダのファイルは実行しません）"
     return ""
 
+
+
+def argv_file_digests(argv) -> dict:
+    """argv が指す実行ファイル・コードのファイルの内容の指紋（承認・開始時点で固定し、差し替えを検知する）。
+
+    argv[0]（PATH で探した実体）と、コードの拡張子を持つ絶対パスの引数が対象。読めないものは
+    空文字で記録する（後で読めるようになったら指紋が変わるので、固定した版とは一致しない）。
+    """
+    out = {}
+    if not (isinstance(argv, (list, tuple)) and argv and all(isinstance(a, str) for a in argv)):
+        return out
+    head = argv[0]
+    exe = Path(os.path.expanduser(head)) if ("/" in head or "\\" in head) else _real(head)
+    candidates = [exe] if exe is not None else []
+    for arg in argv[1:]:
+        value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+        if value.lower().endswith((*CODE_SUFFIXES, ".sed")) and os.path.isabs(os.path.expanduser(value)):
+            candidates.append(Path(os.path.expanduser(value)))
+    for path in candidates:
+        try:
+            out[str(path)] = _sha(path.read_bytes())
+        except OSError:
+            out[str(path)] = ""
+    return out
 
 # ---------------------------------------------------------------- policy
 def _canonical(value) -> str:

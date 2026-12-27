@@ -1876,6 +1876,20 @@ def save_steps(box: Path, job_id: str, data: dict) -> None:
     write_export_json(steps_path(box, job_id), data)
 
 
+
+def llm_writable_dirs(box: Path) -> list:
+    """LLM が書ける場所の一覧（受け箱・ハブ・登録した全ての振り先）。検査や Kiro の argv が
+    ここのファイルを指していたら実行しない（作業先 A の検査が作業先 B のスクリプトを実行しない）。"""
+    dirs = [box, box.parent]
+    try:
+        table = load_targets(box).get("targets") or {}
+    except (OSError, ValueError):
+        table = {}
+    for spec in table.values():
+        if isinstance(spec, dict) and isinstance(spec.get("dir"), str) and spec["dir"].strip():
+            dirs.append(Path(spec["dir"]))
+    return dirs
+
 def steps_config(box: Path, to: str) -> "dict | None":
     """宛先の steps 設定。登録した宛先は既定で 1 手ずつ渡す（"default": True）。
 
@@ -1904,7 +1918,10 @@ def steps_config(box: Path, to: str) -> "dict | None":
         if any((parent / "state.json").is_file() and (parent / "policy.json").is_file()
                for parent in (folder, *folder.parents)):
             return None
-        return {"check": check, "check_timeout_min": minutes, "default": "steps" not in spec}
+        import check_gate
+
+        return {"check": check, "check_timeout_min": minutes, "default": "steps" not in spec,
+                "check_digests": check_gate.argv_file_digests(check) if check else {}}
     return None
 
 
@@ -1934,7 +1951,10 @@ def hub_steps_config(box: Path, hub: str) -> "dict | None":
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not 0 < minutes <= 240:
         return None
     # ハブの作業セッションは、読み取り専用の検索だけを許し、ナレッジに記録しない。goalie も代わりに記録しない（2 手）。
-    return {"check": check, "check_timeout_min": minutes, "hub": True}
+    import check_gate
+
+    return {"check": check, "check_timeout_min": minutes, "hub": True,
+            "check_digests": check_gate.argv_file_digests(check) if check else {}}
 
 
 def start_steps(box: Path, job_id: str, to: str, *, default_ok: bool = True, reply: bool = False,
@@ -2257,10 +2277,10 @@ def _do_work(box, data) -> str:
         artifacts = declared_artifacts(artifacts)
     except ValueError as error:
         return f"{error}。成果物の行を直します。"
-    return _judge_work(data, head.lower(), "\n".join(report).strip(), artifacts)
+    return _judge_work(data, head.lower(), "\n".join(report).strip(), artifacts, box)
 
 
-def _judge_work(data: dict, status: str, report: str, artifacts: list) -> str:
+def _judge_work(data: dict, status: str, report: str, artifacts: list, box: "Path | None" = None) -> str:
     """作業の答えを受け、検査を回す。空なら次の手へ。検査に落ちてやり直すときは直す点を返す。"""
     data["work"], data["artifacts"] = report, artifacts
     check = data["config"].get("check")
@@ -2272,7 +2292,12 @@ def _judge_work(data: dict, status: str, report: str, artifacts: list) -> str:
         return ""
     import check_gate
 
-    blocked = check_gate.configured_argv_problem(check, Path(data["dir"]))
+    extra = llm_writable_dirs(box) if box is not None else []
+    blocked = check_gate.configured_argv_problem(check, Path(data["dir"]), extra_workdirs=extra)
+    pinned = data["config"].get("check_digests")
+    if not blocked and pinned is not None and check_gate.argv_file_digests(check) != pinned:
+        # 振り分けの時点で固定した検査のファイルが差し替わっている。固定した版ではないので実行しない
+        blocked = "検査のファイルが振り分けの時点から変わっています（固定した版ではないので実行しません）"
     if blocked:
         # 宛先（LLM の作業先）のファイルを実行する形の検査は動かさず、不合格にする（通過にしない）。
         # 設定の問題なので直させ直しても通らない。やり直しの回数は使わずに終える
@@ -2671,7 +2696,8 @@ def kiro_commands(config, box: "Path | None" = None) -> tuple[list[str], list[st
             or not reserve or not timeout or timeout > 3600
             or not valid_command(command) or not valid_command(usage)):
         return None
-    if any(check_gate.configured_argv_problem(argv, box) for argv in (command, usage)):
+    extra = llm_writable_dirs(box) if box is not None else []
+    if any(check_gate.configured_argv_problem(argv, box, extra_workdirs=extra) for argv in (command, usage)):
         return None
     return command, usage
 
@@ -3686,7 +3712,7 @@ def _apply_work(box: Path, job_id: str, token: str, ticket: str, content: str = 
                     "message": f"{job_id} の結果は既に別の報告で書かれています（{actual}。そのままにします）。"
                                "このセッションはここで終わります。"}
         note = "" if pinned else _judge_work(data, parsed["status"], parsed.get("report") or "",
-                                             parsed.get("artifacts") or [])   # 固定済みなら検査をやり直さない
+                                             parsed.get("artifacts") or [], box)   # 固定済みなら検査をやり直さない
         if note:
             data["accepted"] = [*data.get("accepted", []), ticket]
             save_steps(box, job_id, data)

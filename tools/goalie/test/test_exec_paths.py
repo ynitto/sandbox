@@ -251,6 +251,36 @@ class CommandsTest(GoalBase):
         self.assertFalse((self.d / "ran").exists())
 
 
+    def test_deny_and_timeout_change_after_approval_are_not_run(self):
+        # くもじろう再確認 P1: 承認後に level=deny・timeout 変更（argv 同一）でも実行しない
+        script = self.file(self.outside, "tool.py", "open('ran', 'w').write('1')\n")
+        self.set_policy(commands={"probe": {"level": "ask", "run": [PY, str(script)], "timeout": 1}})
+        self.propose({"kind": "act", "action": "run", "name": "probe", "why": "確かめる"})
+        self.act()
+        state = self.state()
+        state["approvals"][-1]["status"] = "approved"
+        goalie.save_state(self.d, state)
+        self.set_policy(commands={"probe": {"level": "deny", "run": [PY, str(script)], "timeout": 300}})
+        comment = self.act()
+        self.assertEqual(self.approvals()[-1]["status"], "failed")
+        self.assertIn("deny", comment)
+        self.assertFalse((self.d / "ran").exists())
+
+    def test_script_swapped_after_approval_is_not_run(self):
+        # argv が同一でも外部スクリプトの中身が差し替わったら、固定した版ではないので実行しない
+        script = self.file(self.outside, "tool.py", "open('ran', 'w').write('1')\n")
+        self.set_policy(commands={"probe": {"level": "ask", "run": [PY, str(script)]}})
+        self.propose({"kind": "act", "action": "run", "name": "probe", "why": "確かめる"})
+        self.act()
+        state = self.state()
+        state["approvals"][-1]["status"] = "approved"
+        goalie.save_state(self.d, state)
+        script.write_text("open('ran', 'w').write('2')\n", encoding="utf-8")
+        self.act()
+        self.assertEqual(self.approvals()[-1]["status"], "failed")
+        self.assertFalse((self.d / "ran").exists())
+
+
 class StepsCheckTest(Folders):
     def judge(self, check):
         data = {"config": {"check": check, "check_timeout_min": 1}, "dir": str(self.work), "check_tries": 0}
@@ -275,6 +305,36 @@ class StepsCheckTest(Folders):
         self.assertEqual((data["outcome"], data["check"]), ("ok", "通過"))
         self.assertTrue((self.work / "ran").exists())
 
+    def test_check_in_other_registered_target_fails_without_running(self):
+        # くもじろう再確認 P1: 作業先 A の検査が、登録した別の作業先 B のスクリプトを実行しない
+        hub = self.root / "hub"
+        box = hub / ".copilot-jobs"
+        box.mkdir(parents=True)
+        other = self.root / "other"
+        script = self.file(other, "check.py", "open('ran', 'w').write('1')\n")
+        runner.save_targets(box, {"targets": {
+            "a": {"dir": str(self.work)}, "b": {"dir": str(other)}}})
+        data = {"config": {"check": [PY, str(script)], "check_timeout_min": 1},
+                "dir": str(self.work), "check_tries": 0}
+        with mock.patch.object(runner, "run_check") as run_check:
+            self.assertEqual(runner._judge_work(data, "ok", "した", [], box), "")
+        run_check.assert_not_called()
+        self.assertEqual(data["outcome"], "failed")
+        self.assertIn("実行せず", data["check"])
+
+    def test_check_script_swapped_after_dispatch_fails_without_running(self):
+        script = self.file(self.outside, "check.py", "open('ran', 'w').write('1')\n")
+        check = [PY, str(script)]
+        data = {"config": {"check": check, "check_timeout_min": 1,
+                           "check_digests": check_gate.argv_file_digests(check)},
+                "dir": str(self.work), "check_tries": 0}
+        script.write_text("open('ran', 'w').write('2')\n", encoding="utf-8")
+        with mock.patch.object(runner, "run_check") as run_check:
+            self.assertEqual(runner._judge_work(data, "ok", "した", []), "")
+        run_check.assert_not_called()
+        self.assertEqual(data["outcome"], "failed")
+        self.assertIn("変わっています", data["check"])
+
 
 class KiroCommandsTest(Folders):
     def config(self, command, usage=None):
@@ -285,9 +345,13 @@ class KiroCommandsTest(Folders):
         return config
 
     def test_kiro_commands(self):
-        box = self.work   # 受け箱（LLM が報告を書く）を基準にする
+        box = self.work   # 受け箱（LLM が報告を書く）を基準にする。ハブ（box の親）も除外する
         inside = self.file(box, "tmp/kiro.py")
-        outside = self.file(self.outside, "kiro.py")
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        outside = self.file(Path(other.name).resolve(), "kiro.py")
+        in_hub = self.file(self.outside, "kiro.py")   # ハブの中（受け箱の外）も実行しない
+        self.assertIsNone(runner.kiro_commands(self.config([PY, str(in_hub)]), box))
         self.assertIsNotNone(runner.kiro_commands(self.config(["kiro-cli", "chat"]), box))
         self.assertIsNotNone(runner.kiro_commands(self.config([PY, str(outside)]), box))
         self.assertIsNone(runner.kiro_commands(self.config([PY, str(inside)]), box))
