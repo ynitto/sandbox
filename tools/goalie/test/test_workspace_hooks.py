@@ -717,6 +717,75 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertEqual(external.read_text(encoding="utf-8"), "外部のファイル\n")
         self.assertFalse((hooks / "goalie.json.2.new").exists())
 
+    def test_hook_that_becomes_a_link_after_the_check_is_not_read(self):
+        folder = self.ws.parent / "race-link"
+        hook = folder / ".github/hooks/goalie.json"
+        content = '{"hooks": {}}\n'
+        external = self.ws.parent / "external.json"
+        external.write_text(content, encoding="utf-8")            # リンク先は同じ内容
+        real = goalie._write_new_exclusive
+
+        def lose_the_race(path, text):
+            if Path(path) == hook:                                 # 排他作成の直前に本体をリンクで作られる
+                Path(path).symlink_to(external)
+                raise FileExistsError(path)
+            return real(path, text)
+
+        probe = self.ws.parent / "probe"
+        try:
+            probe.symlink_to(external)
+        except OSError:
+            self.skipTest("シンボリックリンクを作れません")
+        probe.unlink()
+        with patch.object(goalie, "_write_new_exclusive", side_effect=lose_the_race):
+            actual, problem = goalie.place_folder_hook(hook, content)
+        self.assertIsNone(actual)
+        self.assertIn("リンク", problem)
+        self.assertEqual(external.read_text(encoding="utf-8"), content)
+        self.assertFalse(hook.with_name("goalie.json.new").exists())
+        # 読み取りもリンクをたどらない
+        self.assertIsNone(goalie._read_regular_text(hook))
+        self.assertFalse(goalie._hook_text_matches(hook, content))
+
+    def test_replace_cleanup_keeps_a_file_made_later_with_the_temporary_name(self):
+        folder = self.ws.parent / "tmp-reuse"
+        hook = folder / ".github/hooks/goalie.json"
+        hook.parent.mkdir(parents=True)
+        hook.write_text("old\n", encoding="utf-8")
+        real = os.replace
+        made = []
+
+        def replace_then_reuse(source, target):
+            real(source, target)
+            Path(source).write_text("別のもの\n", encoding="utf-8")   # 置き換え直後に同じ一時名で作られる
+            made.append(Path(source))
+
+        with patch.object(goalie.os, "replace", side_effect=replace_then_reuse):
+            goalie._replace_hook_file(hook, "new\n")
+        self.assertEqual(hook.read_text(encoding="utf-8"), "new\n")
+        self.assertEqual(len(made), 1)
+        self.assertEqual(made[0].read_text(encoding="utf-8"), "別のもの\n")
+        # 置き換えに失敗したときは、自分が作った一時ファイルを消す
+        with patch.object(goalie.os, "replace", side_effect=OSError("失敗")):
+            with self.assertRaises(OSError):
+                goalie._replace_hook_file(hook, "newer\n")
+        self.assertEqual(sorted(p.name for p in hook.parent.iterdir()), sorted(["goalie.json", made[0].name]))
+
+    def test_wildcard_folder_name_is_passed_to_git_literally(self):
+        repo = self.git_repo()
+        other = repo / "x/.github/hooks/goalie.json"              # [x] をワイルドカードとして読むと当たる別フォルダ
+        other.parent.mkdir(parents=True)
+        other.write_text("{}\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-f", "x/.github/hooks/goalie.json"], check=True)
+        folder = repo / "[x]"
+        code, output = self.hooks_cli(folder)
+        self.assertEqual(code, 0, output)
+        self.assertTrue((folder / ".github/hooks/goalie.json").is_file())
+        self.assertIsNone(goalie.hook_file_problem(folder / ".github/hooks/goalie.json"))
+        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, encoding="utf-8", check=True).stdout
+        self.assertNotIn("[x]/.github", status)
+
     def test_japanese_folder_name_in_git_is_checked_by_real_path(self):
         repo = self.git_repo()
         folder = repo / "振り先 日本語"

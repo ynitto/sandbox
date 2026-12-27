@@ -4940,12 +4940,16 @@ def legacy_folder_hook(data) -> bool:
 _REPARSE_LINKS = (0xA0000003, 0xA000000C)       # Windows のジャンクションとシンボリックリンク
 
 
+def _is_link_info(info: os.stat_result) -> bool:
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _REPARSE_LINKS
+
+
 def _is_link(path: Path) -> bool:
     try:
         info = os.lstat(path)
     except FileNotFoundError:
         return False
-    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _REPARSE_LINKS
+    return _is_link_info(info)
 
 
 def _git_work_tree(folder: Path) -> "tuple[Path, Path] | None":
@@ -5002,6 +5006,10 @@ def _hook_git_problem(path: Path, names: "list[Path]", fix: bool) -> "str | None
 
     出力は -z（NUL 区切り）で受け、引用・八進表記に変わる日本語名なども実パスのまま比べる。
     check-ignore は -z に --stdin が要るため、パスを NUL 区切りで標準入力から渡す。
+    ls-files は --literal-pathspecs で渡し、フォルダ名の [ * ? や先頭の : をワイルドカード・指定子として読ませない。
+    check-ignore は pathspec の指定子に対応しておらず（--literal-pathspecs を付けると fatal）、--stdin のパスは
+    pathspec ではなくそのままのパスとして扱われるので付けない。
+    check-ignore は --no-index で除外だけを見る（付けないと index のワイルドカード一致で [x]/… が x/… の追跡扱いになり返らない）。
     """
     folder = path.parent.parent.parent
     try:
@@ -5017,7 +5025,7 @@ def _hook_git_problem(path: Path, names: "list[Path]", fix: bool) -> "str | None
     except ValueError:
         return f"{path} の Git 作業ツリー {root} の中での位置を決められないため書きません"
     try:
-        tracked = _git(root, "ls-files", "-z", "--", *others)
+        tracked = _git(root, "--literal-pathspecs", "ls-files", "-z", "--", *others)
         if tracked.returncode != 0:
             return f"Git で追跡状態を確かめられないため書きません（{tracked.stderr.strip()}）"
         listed = [name for name in tracked.stdout.split("\0") if name]
@@ -5032,7 +5040,7 @@ def _hook_git_problem(path: Path, names: "list[Path]", fix: bool) -> "str | None
                 with exclude.open("a", encoding="utf-8", newline="\n") as output:
                     output.write(("" if not text or text.endswith("\n") else "\n") + pattern + "\n")
         # check-ignore の -z は --stdin と組でしか使えない（引数で渡すと fatal）。パスも NUL 区切りで標準入力から渡す
-        ignored = _git(root, "check-ignore", "-z", "--stdin", stdin="".join(name + "\0" for name in others))
+        ignored = _git(root, "check-ignore", "--no-index", "-z", "--stdin", stdin="".join(name + "\0" for name in others))
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         return f"Git の追跡と除外を確かめられないため書きません（{error}）"
     if ignored.returncode not in (0, 1):
@@ -5062,26 +5070,63 @@ def hook_file_problem(path: Path, fix: bool = False) -> "str | None":
     return _hook_git_problem(path, names, fix)
 
 
-def _hook_text_matches(path: Path, content: str) -> bool:
+def _read_regular_text(path: Path) -> "str | None":
+    """リンクをたどらず、通常のファイルとして開けたときだけ本文を返す。リンク・読めない・UTF-8 でないなら None。
+
+    開く前の lstat と開いた後の fstat が同じ実体かを比べ、確かめた後に差し替えられたものは読まない。
+    """
     try:
-        text = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
+        before = os.lstat(path)
+    except OSError:
+        return None
+    if _is_link_info(before) or not stat.S_ISREG(before.st_mode):
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as source:
+        opened = os.fstat(source.fileno())
+        if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            return None
+        data = source.read()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+
+
+def _same_text(text: "str | None", content: str) -> bool:
+    return text is not None and \
+        text.replace("\r\n", "\n").replace("\r", "\n") == content.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _hook_text_matches(path: Path, content: str) -> bool:
+    return _same_text(_read_regular_text(path), content)
+
+
+def _is_same_file(path: Path, identity: "tuple[int, int]") -> bool:
+    """path がリンクでない通常のファイルで、(st_dev, st_ino) が identity と同じか。"""
+    try:
+        found = os.lstat(path)
+    except OSError:
         return False
-    return text.replace("\r\n", "\n").replace("\r", "\n") == content.replace("\r\n", "\n").replace("\r", "\n")
+    return stat.S_ISREG(found.st_mode) and not _is_link_info(found) and (found.st_dev, found.st_ino) == identity
 
 
-def _write_new_exclusive(path: Path, content: str) -> None:
-    """path をまだ無い通常のファイルとして排他作成して書く（既にあれば、リンクでも FileExistsError）。"""
+def _write_new_exclusive(path: Path, content: str) -> "tuple[int, int]":
+    """path をまだ無い通常のファイルとして排他作成して書く（既にあれば、リンクでも FileExistsError）。
+
+    戻り値は作ったファイルの (st_dev, st_ino)。後始末で自分が作ったものかを見分けるのに使う。
+    """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o644)
     opened = os.fstat(fd)
+    identity = (opened.st_dev, opened.st_ino)
 
     def ours() -> bool:
-        try:
-            found = os.lstat(path)
-        except OSError:
-            return False
-        return stat.S_ISREG(found.st_mode) and (found.st_dev, found.st_ino) == (opened.st_dev, opened.st_ino)
+        return _is_same_file(path, identity)
 
     try:
         if not ours():
@@ -5098,6 +5143,7 @@ def _write_new_exclusive(path: Path, content: str) -> None:
             with contextlib.suppress(OSError):
                 path.unlink()
         raise
+    return identity
 
 
 def _replace_hook_file(path: Path, content: str) -> None:
@@ -5105,19 +5151,23 @@ def _replace_hook_file(path: Path, content: str) -> None:
     for _ in range(20):
         temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:16]}.tmp")
         try:
-            _write_new_exclusive(temporary, content)
+            identity = _write_new_exclusive(temporary, content)
         except FileExistsError:
             continue
         break
     else:
         raise OSError(f"{path.parent} に一時ファイルを作れません")
     try:
-        if _is_link(temporary) or not temporary.is_file() or _is_link(path):
-            raise OSError(f"{temporary} または {path} がリンクに差し替えられました")
+        problem = _hook_links_problem(path)         # 書く直前にフォルダと本体のリンクを確かめ直す
+        if problem:
+            raise OSError(problem)
+        if not _is_same_file(temporary, identity):
+            raise OSError(f"{temporary} が作った後に別のものに差し替えられました")
         os.replace(temporary, path)
     finally:
-        with contextlib.suppress(FileNotFoundError):
-            if not _is_link(temporary):
+        # 置き換えた後に同じ名前で作られた別のファイルは消さない。自分が作った実体のときだけ消す
+        if _is_same_file(temporary, identity):
+            with contextlib.suppress(OSError):
                 temporary.unlink()
 
 
@@ -5139,18 +5189,26 @@ def place_folder_hook(path: Path, content: str, replace=None) -> "tuple[Path | N
         return None, problem
     if os.path.lexists(path) and not path.is_file():
         return None, f"{path} が通常のファイルではないため書きません"
-    if not path.exists():
+    if not os.path.lexists(path):
         try:
             _write_new_exclusive(path, content)
             return path, None
         except FileExistsError:
             pass                                    # 確かめた後に作られたものは既存として扱う
-    if _hook_text_matches(path, content):
-        return path, None
+    # 読む前に確かめ直す（排他作成に負けた本体がリンクだったときにリンク先を読んで同じと判断しない）。
+    # 読み取り自体もリンクをたどらず、開いた実体が確かめたものと同じときだけ本文を使う
+    problem = _hook_links_problem(path)
+    if problem:
+        return None, problem
     try:
-        current = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeDecodeError):
-        current = None
+        regular = stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        regular = False
+    if not regular:
+        return None, f"{path} が通常のファイルではないため書きません"
+    current = _read_regular_text(path)
+    if _same_text(current, content):
+        return path, None
     if current is not None and replace is not None and replace(current):
         _replace_hook_file(path, content)
         return path, None
@@ -5164,6 +5222,9 @@ def place_folder_hook(path: Path, content: str, replace=None) -> "tuple[Path | N
             return spare, None
         if os.path.lexists(spare):
             continue                                # 手編集の退避先は残し、次の名前へ
+        problem = _hook_links_problem(spare)        # 書く直前にフォルダのリンクを確かめ直す
+        if problem:
+            return None, problem
         try:
             _write_new_exclusive(spare, content)
         except FileExistsError:
