@@ -25,8 +25,10 @@
   保留する。書き込み直前にもファイルを読み直し、確認の後に変わっていたら保留する。goalie が作っていない同名ファイルや
   区切りの消えたファイルは通常更新しない。
 - 共有範囲が縮むとき（削除・非共有への切り替え）は保留より優先する。題・ファイル名を残った公開出典から導き直し、
-  手書きのあるノートを消す・作り直す前に原本を非共有の退避先（Wiki の private/digest/、使えなければハブの
-  .goalie/digest-backup/）に確保する。どこにも確保できない間は共有側を消さずに保留する（手書きを失わない）。
+  原本は手書きの有無によらず非共有の退避先（Wiki の private/digest/、使えなければハブの
+  .goalie/digest-backup/）に確保する。新しい共有ノートは残った公開出典だけから作り、区切りの外の手書きや
+  独自の frontmatter は出典不明なので公開側に継承しない（退避先に残る）。どこにも確保できない間は共有側を
+  消さずに保留する（手書きを失わない）。
 - 生成を止めていても撤回（retract）は止めない。新規トピックや新規投稿は取り込まず、共有範囲の縮小と、台帳と
   実体がずれた共有ノートの照合だけを行う。
 """
@@ -1025,7 +1027,8 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
                     state = "outside"
                 if state == "edited" and not shrink:
                     raise Held("edited")
-                base = None if state == "damaged" else note_text
+                # 共有範囲が縮むときは、区切りの外の手書き・独自欄を公開側に継承しない（原本は退避する）。
+                base = None if state == "damaged" or shrink else note_text
                 text, same = render_note(key, topic, by_id, draft, summaries, stamp, base,
                                          reset=("aliases",) if moving and not adopted else ())
             removing_old = raw is not None and (dropping or target != source)
@@ -1034,9 +1037,11 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
             # 無いノートを書き換えるときも確保する（記録はこの回で残るので、確保が要るのは最初の 1 回だけ）。
             risky = ("edited", "damaged", "unknown")
             copies = []
-            if removing_old or (text is not None and not same and not adopted and state in risky):
+            if shrink and raw is not None:
+                copies.append(raw)          # 縮小時は手書きの有無によらず原本を確保する
+            elif removing_old or (text is not None and not same and not adopted and state in risky):
                 copies.append(raw)
-            if adopted and text is not None and not same and state in risky:
+            if adopted and note_raw is not None and note_raw != raw and (shrink or (text is not None and not same and state in risky)):
                 copies.append(note_raw)
             for data in copies:
                 where = secure_copy(hub, wiki, data)

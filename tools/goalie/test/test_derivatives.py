@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -906,6 +907,63 @@ class RetractionAuditTests(Base):
         line, = derivatives.today_lines(self.hub, NOW)
         self.assertIn("停止・隔離の失敗 1 件", line)
         self.assert_no_secrets(line, hidden, "秘密の題ABC")
+
+    def seed_event(self, note_rel="agent/feed/event.md", note_bytes=None):
+        self.prepare_wiki()
+        hidden = self.post("hide", body="秘密の本文XYZ", title="秘密の題ABC")
+        event_id = "fe-hide1"
+        note = self.vault / note_rel
+        note.parent.mkdir(parents=True, exist_ok=True)
+        if note_bytes is not None:
+            note.write_bytes(note_bytes)
+        state = {"version": 1, "items": {}, "keys": {}, "drafts": {}, "pruned": {},
+                 "events": {event_id: {"identities": [hidden], "source_ids": [hidden], "visibility": "public",
+                                       "note": note_rel, "propose": {}, "status": "未完了"}}}
+        path = goalie.layout.at(self.hub, feed_events.STATE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        self.restrict(hidden)
+        return hidden, event_id, note, path
+
+    def event_note_bytes(self, event_id="fe-hide1"):
+        return ("---\nvisibility: public\nnote_type: goalie-feed\nfeed_id: %s\n"
+                "title: 秘密の題ABC\n---\n秘密の本文XYZ\n" % event_id).encode("utf-8")
+
+    def test_git_tracked_event_note_is_not_counted_as_retracted(self):
+        hidden, event_id, note, _path = self.seed_event(note_bytes=self.event_note_bytes())
+        subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
+        subprocess.run(["git", "-C", str(self.vault), "add", "agent/feed/event.md"], check=True)
+        result = self.inventory()
+        self.assertEqual(result["state"], "partial")
+        line, = derivatives.today_lines(self.hub, NOW)
+        self.assertIn("停止・隔離の失敗 1 件", line)
+        self.assert_no_secrets(line, hidden, "秘密の題ABC", "秘密の本文XYZ")
+        # 除外を実効にして追跡を外せば、次の回に解消する（履歴の回収とは扱わない）。
+        (self.vault / ".gitignore").write_text("/agent/\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.vault), "rm", "-q", "-f", "--cached", "agent/feed/event.md"], check=True)
+        self.assertEqual(self.inventory(now=NOW + dt.timedelta(minutes=1))["state"], "complete")
+        self.assertIn("visibility: private", note.read_text(encoding="utf-8"))
+        self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+
+    def test_event_note_symlink_or_unreadable_is_not_retracted(self):
+        for kind in ("symlink", "unreadable", "outside"):
+            with self.subTest(kind=kind):
+                if kind == "outside":
+                    hidden, event_id, note, _p = self.seed_event(
+                        note_rel="agent/other.md", note_bytes=self.event_note_bytes())
+                else:
+                    hidden, event_id, note, _p = self.seed_event()
+                    if kind == "symlink":
+                        target = self.base / "shared-event.md"
+                        target.write_bytes(self.event_note_bytes())
+                        note.symlink_to(target)
+                    else:
+                        note.write_bytes(b"\xff\xfe\x00bad")
+                result = self.inventory()
+                self.assertEqual(result["state"], "partial")
+                line, = derivatives.today_lines(self.hub, NOW)
+                self.assertIn("停止・隔離の失敗", line)
+                self.assert_no_secrets(line, hidden, "秘密の題ABC")
 
     def test_on_restricted_retriggers_digest_retraction(self):
         hidden, = self.seed_digest(("only", "デプロイの件", "秘密の題ABC"), enabled=False)[0]

@@ -27,6 +27,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import uuid
 from collections import Counter
@@ -533,7 +535,7 @@ def collect_events(hub: Path, ctx: Context) -> Iterable[Record]:
         note = base.parent / event["note"] if base is not None and isinstance(event.get("note"), str) and event["note"] else None
         yield Record("event", f"event:{event_id}", path, event, event_ids(event),
                      sig=[event.get("visibility"), (event.get("propose") or {}).get("status")],
-                     extra={"note": note})
+                     extra={"note": note, "base": base})
 
 
 def _note_visibility(path: Path | None) -> str:
@@ -598,6 +600,8 @@ def _privatize_event_note(path: Path, event_id: str) -> None:
     if note_type != "goalie-feed" or feed_id != event_id:
         raise Failure("stop_failed")
     vis = str(fields.get("visibility", "")).strip().strip('"').lower()
+    if vis not in ("public", "private"):
+        raise Failure("stop_failed")
     if vis == "private":
         return
     head, count = re.subn(r"(?m)^visibility:\s*.*$", "visibility: private", norm[4:end], count=1)
@@ -614,6 +618,56 @@ def _privatize_event_note(path: Path, event_id: str) -> None:
         raise Failure("stop_failed") from error
 
 
+def _event_note_path(rec: Record) -> Path | None:
+    """出来事ノートの実体。台帳の note が feed の範囲外を指す・リンクを通る場合は Failure。
+
+    実体が無い場合だけ None（除去済み）。リンク・読めない・範囲外は完了にしない。"""
+    note, base = rec.extra.get("note"), rec.extra.get("base")
+    if note is None:
+        return None
+    if base is None or not note.is_relative_to(base / "feed"):
+        raise Failure("stop_failed")
+    current = base / "feed"
+    for part in note.relative_to(current).parts:
+        current = current / part
+        if current.is_symlink():
+            raise Failure("stop_failed")
+    if not os.path.lexists(note):
+        return None
+    if not note.is_file() or note.resolve().parent != note.parent:
+        raise Failure("stop_failed")
+    return note
+
+
+def _event_note_git_excluded(ctx: Context, note: Path) -> bool:
+    """Git 管理下なら、出来事ノートが実際に除外され追跡もされていないか。
+
+    追跡中・再包含・除外なしでは visibility を変えても非共有にならない。Git 管理外なら True。"""
+    cache = ctx.cache.setdefault("event_git", {})
+    if str(note) in cache:
+        return cache[str(note)]
+    root = next((folder for folder in (note.parent, *note.parents)
+                 if (folder / ".git").is_file() or (folder / ".git/HEAD").is_file()), None)
+    if root is None:
+        cache[str(note)] = True
+        return True
+    git = shutil.which("git")
+    if not git:
+        raise Failure("stop_failed")
+    relative = note.relative_to(root).as_posix()
+    try:
+        tracked = subprocess.run([git, "-C", str(root), "ls-files", "--error-unmatch", "-z", "--", relative],
+                                 capture_output=True, check=False)
+        ignored = subprocess.run([git, "-C", str(root), "check-ignore", "-q", "--", relative],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except OSError as error:
+        raise Failure("stop_failed") from error
+    if tracked.returncode not in (0, 1) or ignored.returncode not in (0, 1):
+        raise Failure("stop_failed")
+    cache[str(note)] = ignored.returncode == 0 and tracked.returncode != 0
+    return cache[str(note)]
+
+
 def check_event(ctx: Context, rec: Record) -> tuple[str, str]:
     if rec.ids is None:
         return HELD, "legacy_unknown"                 # 台帳は同期が持つので書き換えない
@@ -622,19 +676,24 @@ def check_event(ctx: Context, rec: Record) -> tuple[str, str]:
     # 一覧が止まっていても、非共有になった出典の出来事は state とノートの区分を自分で直す。
     # 下書きの依頼は依頼の種類（job）が取り下げる。欠落はフィードの通常の状態なので保留にしない。
     verdict = ctx.guard(rec.ids, recorded=intake.visibility(rec.data), shared=True)
-    note = rec.extra.get("note")
     if verdict != "private" and rec.data.get("visibility") != "private":
         return OK, ""
+    note = _event_note_path(rec)      # リンク・範囲外・実体でないものは完了にしない
     changed = False
     if rec.data.get("visibility") != "private":
         held = _privatize_event_state(ctx, rec)
         if held:
             return HELD, held
         changed = True
-    if note is not None and note.is_file() and not note.is_symlink() and _note_visibility(note) == "public":
-        _privatize_event_note(note, _event_id(rec))
-        changed = True
-    if rec.data.get("visibility") != "private" or _note_visibility(note) == "public":
+    if note is not None:
+        before = _note_visibility(note)
+        _privatize_event_note(note, _event_id(rec))   # 読めない・不正・別ノートは Failure
+        changed = changed or before != "private"
+        if not _event_note_git_excluded(ctx, note):
+            # Git 追跡中・再包含・除外なしでは区分だけでは非共有にならない。消さずに確認待ちにする
+            # （履歴・同期済みの過去分は回収できない。除外を直せば次の回に解消する）。
+            raise Failure("stop_failed")
+    if rec.data.get("visibility") != "private":
         raise Failure("stop_failed")
     return (STOPPED, "") if changed else (OK, "")
 
