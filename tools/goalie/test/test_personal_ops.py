@@ -80,7 +80,7 @@ class PersonalOpsTest(unittest.TestCase):
         path = self.write_intake({"sources": {}})
         before = path.read_bytes()
         _, output = self.cli("system", "doctor", "--dir", self.hub)
-        self.assertIn("共有する取得元：登録なし（すべて非共有として記録済み）", output)
+        self.assertIn("共有する取得元：登録なし（すべて非共有として記録済み。共有の置き場の投稿も非共有で処理します）", output)
         self.assertNotIn("共有する取得元：未登録", output)
         self.assertEqual(path.read_bytes(), before)
 

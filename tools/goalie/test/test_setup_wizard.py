@@ -1,6 +1,6 @@
 """初期設定ウィザードの動作を検証する。"""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import datetime as dt
 import io
 import json
@@ -201,7 +201,7 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes", *options)
         path = self.write_intake({"sources": {}})
         _, screen, _ = self.confirm_screen(*options)
-        self.assertIn("共有する取得元：登録なし（すべて非共有として記録済み）", screen)
+        self.assertIn("共有する取得元：登録なし（すべて非共有として記録済み。共有の置き場の投稿も非共有で処理します）", screen)
         self.assertNotIn("共有する取得元：未登録", screen)
         self.write_intake({"sources": {"teams": "public", "mail": "private"}})
         _, screen, _ = self.confirm_screen(*options)
@@ -252,6 +252,13 @@ class SetupWizardTests(unittest.TestCase):
         confirmed, _, wizard = self.confirm_screen(*options, answer="")
         self.assertTrue(confirmed)
         self.assertNotIn("sources", wizard.intake_changes)
+        self.assertEqual(path.read_bytes(), before)
+        # 破損した設定で保存まで進んでも、例外ではなく修復の案内と非ゼロ終了で止まる。
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            code, _, _ = self.converse([""], *options)
+        self.assertEqual(code, 1)
+        self.assertIn("設定を修復してから再実行", errors.getvalue())
         self.assertEqual(path.read_bytes(), before)
 
     def test_manual_switches_survive(self):

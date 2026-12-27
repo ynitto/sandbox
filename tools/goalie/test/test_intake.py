@@ -863,9 +863,16 @@ class IntakeTests(unittest.TestCase):
 
     def test_explicit_empty_sources_do_not_warn(self):
         configure(self.hub, [self.public], [self.private], sources={})
+        # 共有の置き場に実際の投稿があっても、明示の {} は意図した全非共有なので未登録の注意を出さない。
+        post_file(self.public, "a.md", id="a")
+        items, warnings = self.load()
+        self.assertEqual([(item["external_id"], item["visibility"]) for item in items], [("a", "private")])
+        self.assertFalse(any(item["kind"] in ("sources_unset", "unregistered") for item in warnings))
+        self.assertFalse(any("未登録" in line for line in intake.warning_lines(self.hub)))
+        # 誤配置（非共有の宣言が共有の置き場にある）は抑制しない。
+        post_file(self.public, "b.md", id="b", visibility="private")
         _, warnings = self.load()
-        self.assertFalse(any(item["kind"] == "sources_unset" for item in warnings))
-        self.assertFalse(any("共有する取得元が未登録" in line for line in intake.warning_lines(self.hub)))
+        self.assertTrue(any(item["kind"] == "misplaced" for item in warnings))
 
 
 if __name__ == "__main__":

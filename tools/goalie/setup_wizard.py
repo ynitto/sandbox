@@ -2771,7 +2771,12 @@ class Wizard:
         if (self.hub / ".goalie/wiki-migration.json").exists():
             print("Wiki の移行中です。開始メニューの「Wiki の移行・保存先変更」で復元してください。", file=sys.stderr)
             return 1
-        current = read_object(self.hub / GOALIE_CONFIG, {}).get("intake", {})
+        try:
+            current = read_object(self.hub / GOALIE_CONFIG, {}).get("intake", {})
+        except (ValueError, OSError):
+            print(f"管理フォルダの設定 {(self.hub / GOALIE_CONFIG).as_posix()} を読めません。"
+                  "設定を修復してから再実行してください。ファイルは変更していません。", file=sys.stderr)
+            return 1
         old_wiki = current.get("wiki") if isinstance(current, dict) else None
         if old_wiki and self.knowledge_wiki and path_for(old_wiki) != self.knowledge_wiki and not self.read_only:
             print("設定済み Wiki の保存先変更は開始メニューの「Wiki の移行・保存先変更」を使ってください。", file=sys.stderr)

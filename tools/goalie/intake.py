@@ -290,7 +290,7 @@ def sources_line(block, *, doctor: bool = False) -> str:
                 "共有したい取得元はウィザードの「Teams・メールの読み込み」で登録してください。"
                 "このまま保存を確定すると「すべて非共有」として記録され、警告は出なくなります")
     if state == "empty":
-        return "共有する取得元：登録なし（すべて非共有として記録済み）"
+        return "共有する取得元：登録なし（すべて非共有として記録済み。共有の置き場の投稿も非共有で処理します）"
     if state == "invalid":
         return ("共有する取得元：登録エラーです。共有としては扱いません。"
                 "ウィザードの「Teams・メールの読み込み」で共有区分を直してください")
@@ -501,7 +501,9 @@ def model_items(hub: Path) -> list[dict]:
 
 
 class _Collector:
-    def __init__(self, sources: dict[str, str] | None = None):
+    def __init__(self, sources: dict[str, str] | None = None, *, all_private_declared: bool = False):
+        # 明示の {}（すべて非共有と記録済み）では、未登録の注意を出さない（本人の意図どおりのため）。
+        self.all_private_declared = all_private_declared
         self.items: dict[str, tuple[tuple, dict]] = {}
         self.warnings: list[dict] = []
         self.beats = {}
@@ -769,7 +771,7 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     elif out.ceiling(base["source"]) == "private":
         visibility = "private"   # 共有の上限が未登録のソースは非共有として読む
         key = (base["root"], _source_name(base["source"]))
-        if key not in out.unregistered:
+        if not out.all_private_declared and key not in out.unregistered:
             out.unregistered.add(key)
             out.warn("unregistered", path, f"ソース {base['source'][:40]} は共有の上限が未登録のため、非共有として扱います"
                      "（goalie.json の intake.sources で登録できます）", heartbeat_only=True,
@@ -815,12 +817,14 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
 
 
 def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
-                sources: dict[str, str] | None = None) -> tuple[list[dict], list[dict]]:
+                sources: dict[str, str] | None = None,
+                all_private_declared: bool = False) -> tuple[list[dict], list[dict]]:
     """置き場所の集約マークダウンを読み、(項目, 警告) を返す。印は重ねない。
 
     held には保留した投稿の同一性ごとに共有上限と、判明した場合は版の順位を入れる。
-    sources はソースごとの共有の上限（read_sources）。"""
-    out = _Collector(sources)
+    sources はソースごとの共有の上限（read_sources）。
+    all_private_declared は明示の {}（すべて非共有と記録済み）で、未登録の注意だけを抑える。"""
+    out = _Collector(sources, all_private_declared=all_private_declared)
     for place in PLACES:
         for root in (places or {}).get(place, []):
             root = Path(root)
@@ -999,7 +1003,8 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
     beats, held = {}, {}
     block = read_config(hub)
     sources = read_sources(block)
-    items, warnings = read_places(places, beats=beats, held=held, sources=sources)
+    items, warnings = read_places(places, beats=beats, held=held, sources=sources,
+                                  all_private_declared=sources_state(block) == "empty")
     if sources_state(block) == "unset":
         # heartbeat_only は「走査自体は完了した」印（未登録の注意と同じ）。feed の complete_scan を壊さず、
         # 台帳の alerts が解消→再発の世代管理になる。置き場所が無い回は台帳を更新しない（既存の警告と同じ）。
