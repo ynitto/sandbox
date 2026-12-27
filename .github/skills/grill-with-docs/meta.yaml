@@ -21,3 +21,7 @@ io_contract:
       format: file
       schema: "docs/adr/NNNN-slug.md。戻しにくい・驚かれる・トレードオフの3条件を満たす決定のみ"
       required: false
+    - name: judgment_criterion
+      format: file
+      schema: "docs/judgment/<題>.md。聞き出しモードだけが生成する、本人が確かめた判断基準（条件・例外・根拠・未確認）"
+      required: false

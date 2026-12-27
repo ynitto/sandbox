@@ -573,6 +573,7 @@ def format_result(result: dict, index: int, full: bool = False) -> str:
         f"[{index}] [{scope}] {meta.get('title', '')} "
         f"(match={result['score']}, share={meta.get('share_score', 0)}, "
         f"rating={meta.get('user_rating', 0)}, corrections={meta.get('correction_count', 0)})",
+        f"    ID: {meta.get('id', '')}",
         f"    Path: {rel_path}",
         f"    Created: {meta.get('created', '')} | Updated: {meta.get('updated', '')} "
         f"| Status: {meta.get('status', '')}",

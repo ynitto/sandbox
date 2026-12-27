@@ -60,10 +60,17 @@ def main(argv, dispatch):
     if domain == "proposal":
         return proposal(arguments, dispatch)
     if domain == "policy":
-        if usage("policy", ("simulate", "report", "hook", "ack"), arguments):
+        if usage("policy", ("simulate", "report", "criteria", "hook", "ack"), arguments):
             return 0
         if arguments[0] in {"report", "hook", "ack"}:
             return dispatch([{"report": "approval-report", "hook": "hook", "ack": "policy-ack"}[arguments[0]], *arguments[1:]], f"policy {arguments[0]}")
+        if arguments[0] == "criteria":
+            if usage("policy criteria", ("candidates", "list", "show", "approve", "reject", "import"), arguments[1:]):
+                return 0
+            path, remaining = _split_dir(arguments[1:])
+            if not remaining:
+                return fail("policy criteria", "an action is required")
+            return dispatch(["criteria", *remaining, *path], f"policy criteria {remaining[0]}")
         if arguments[0] == "simulate":
             return dispatch(argv)
         return fail(domain, "unknown action")

@@ -2327,7 +2327,7 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
         lines += [f"結果を {box / 'tmp' / f'{job_id}.work.md'} に書きます。",
                   "  1 行目: OK か FAILED",
                   "  2 行目から: やったこと、変えたファイル。できなかったときは理由",
-                  "  成果物があれば 1 件 1 行: 成果物: <絶対パス>"]
+                  "  成果物があれば 1 件 1 行: 成果物: <絶対パス>", *_used_guidance(data)]
         check = data["config"].get("check")
         wait = (f"検査で最大 {data['config']['check_timeout_min']:g} 分何も出力しないことがあります。"
                 "実行中と表示されたら、終了するまで出力を読み直します。") if check else ""
@@ -2383,7 +2383,7 @@ def _step_text_v2(box: Path, data: dict, base: str, token_arg: str, note: str, p
         lines += [f"結果を {answer} に書きます。",
                   "  1 行目: OK か FAILED",
                   f"  2 行目から: {what}",
-                  "  成果物があれば 1 件 1 行: 成果物: <絶対パス>"]
+                  "  成果物があれば 1 件 1 行: 成果物: <絶対パス>", *_used_guidance(data)]
         check = data["config"].get("check")
         wait = (f"検査で最大 {data['config']['check_timeout_min']:g} 分何も出力しないことがあります。"
                 "実行中と表示されたら、終了するまで出力を読み直します。") if check else ""
@@ -2412,6 +2412,42 @@ def _read_answer(box: Path, job_id: str, kind: str) -> "tuple[list[str] | None, 
     return text.strip().splitlines(), ""
 
 
+MEMORY_ID_LINE = re.compile(r"^\s*ID: (mem-[\w-]+)\s*$", re.M)
+USED_LINE = re.compile(r"\s*役に立った参考\s*[:：]\s*(.*?)\s*$")
+
+
+def _used_guidance(data: dict) -> list[str]:
+    return ["  参考の記憶が実際に役に立ったら 1 行: 役に立った参考: <ID>（複数は読点で区切る。無ければ書かない）"
+            ] if data.get("memory_ids") else []
+
+
+def _take_used(data: dict, report: str) -> str:
+    """報告から「役に立った参考」の行を外し、検索結果にあった記憶の ID だけを残す。"""
+    shown = data.get("memory_ids")
+    if not shown:
+        return report
+    kept, used = [], []
+    for line in report.splitlines():
+        found = USED_LINE.fullmatch(line)
+        if not found:
+            kept.append(line)
+            continue
+        used += [ident for ident in re.findall(r"mem-[\w-]+", found[1], re.A) if ident in shown]
+    data["used"] = list(dict.fromkeys(used))
+    return "\n".join(kept).strip()
+
+
+def _track_used(box: Path, data: dict) -> None:
+    """役に立ったと報告された記憶だけを参照済みにする。失敗しても作業の結果は変えない。"""
+    if not data.get("used") or data.get("used_tracked"):
+        return
+    data["used_tracked"] = True
+    save_steps(box, data["job_id"], data)   # 落ちても 2 重に数えない
+    ok, why = run_skill(box, "ltm-use/scripts/recall_memory.py", ["--scope", "all", "--ids", ",".join(data["used"])])
+    if not ok:
+        data["used_error"] = why
+
+
 def _do_search(box, data, words_arg) -> str:
     words = []
     for word in words_arg.split():
@@ -2422,6 +2458,8 @@ def _do_search(box, data, words_arg) -> str:
         return "検索語がありません。"
     data["references"], data["searches"] = search_knowledge(box, words, read_only=bool(data["config"].get("hub")))
     data["words"] = words
+    if not data["config"].get("hub"):   # ハブ自身の作業は読み取り専用なので、参照も記録しない
+        data["memory_ids"] = list(dict.fromkeys(MEMORY_ID_LINE.findall(data["references"])))
     return ""
 
 
@@ -2451,7 +2489,7 @@ def _do_work(box, data) -> str:
 
 def _judge_work(data: dict, status: str, report: str, artifacts: list, box: "Path | None" = None) -> str:
     """作業の答えを受け、検査を回す。空なら次の手へ。検査に落ちてやり直すときは直す点を返す。"""
-    data["work"], data["artifacts"] = report, artifacts
+    data["work"], data["artifacts"] = _take_used(data, report), artifacts
     check = data["config"].get("check")
     if status == "failed":
         data["outcome"], data["check"] = "failed", "実行せず" if check else None
@@ -2515,6 +2553,7 @@ def _do_record(box, data, parsed: "dict | None" = None) -> str:
             parsed = _parse_record_lines(lines)
         except ValueError as error:
             return str(error)
+    _track_used(box, data)
     kind = parsed["kind"]
     if kind == "なし":
         data["record"] = "なし"
@@ -2542,6 +2581,9 @@ def _step_report(data: dict) -> str:
              f"- 検索: {' '.join(data.get('words') or [])}（{searches}）",
              f"- 検査: {data.get('check') or 'なし'}",
              f"- 記録: {data.get('record') or 'なし'}"]
+    if data.get("used"):
+        failed = f"（参照を記録できませんでした: {data['used_error']}）" if data.get("used_error") else ""
+        lines.append(f"- 参考: {'、'.join(data['used'])}{failed}")
     return "\n".join(lines)
 
 
