@@ -37,7 +37,8 @@ class CurateTests(unittest.TestCase):
         (self.wiki / "topic").mkdir()
         self.index(["ok-page"])
         # 仕組みの検証は 1 回で多くを見る前提にする（既定の 2 ページ・1 件は test_default_limits_are_small で確かめる）。
-        self.configure(max_pages=20, max_memories=10)
+        # 1 日の上限（既定 20 ページ・10 件）は test_daily_* で確かめるので、ここでは十分大きくする。
+        self.configure(max_pages=20, max_memories=10, max_pages_per_day=5000, max_memories_per_day=2000)
 
     # ------------------------------------------------------------ 道具
 
@@ -391,6 +392,105 @@ class CurateTests(unittest.TestCase):
         self.page("k8s", LONG, sources=[f"ltm:mem-20261001-001@{version}"])
         self.assertNotIn("ltm:mem-20261001-001", kc.memory_candidates(
             kc.scan_memories(self.wiki, []), kc.scan_pages(self.wiki, []), NOW.date()))
+
+    def test_daily_limits_default_and_bad_types(self):
+        (self.ws / kc.CONFIG).write_text(json.dumps({"knowledge_curate": {}}), encoding="utf-8")
+        conf = kc.settings(self.ws)
+        self.assertEqual((conf["max_pages_per_day"], conf["max_memories_per_day"]), (20, 10))
+        self.configure(max_pages_per_day="30", max_memories_per_day=0)
+        conf = kc.settings(self.ws)
+        self.assertEqual((conf["max_pages_per_day"], conf["max_memories_per_day"]), (20, 10))
+        self.configure(max_pages_per_day=7, max_memories_per_day=3)
+        conf = kc.settings(self.ws)
+        self.assertEqual((conf["max_pages_per_day"], conf["max_memories_per_day"]), (7, 3))
+
+    def test_daily_page_limit_holds_across_15_minute_runs_and_resets_next_day(self):
+        # 既定（1 回 2 ページ・1 日 20 ページ）で 15 分ごとに回しても、1 日に新しく見るのは 20 ページまで。
+        (self.ws / kc.CONFIG).write_text(json.dumps({"knowledge_curate": {}}), encoding="utf-8")
+        names = [f"p{n:02d}" for n in range(30)]
+        for name in names:
+            self.page(name)
+        self.index(names)
+        seen = 0
+        for n in range(15):
+            result = kc.run(self.ws, now=NOW + dt.timedelta(minutes=15 * n))
+            self.assertLessEqual(result["pages"], 2)
+            seen += result["pages"]
+        self.assertEqual(seen, 20)
+        daily = self.ledger()["daily"]
+        self.assertEqual(daily, {"date": NOW.date().isoformat(), "pages": 20, "memories": 0})
+        self.assertEqual(len(self.ledger()["targets"]), 20)
+        self.assertEqual(result["daily"]["pages"], {"done": 20, "limit": 20})
+        self.assertIn("1 日の上限", kc.describe(result))
+        # 翌日は数え直して再開する。
+        result = kc.run(self.ws, now=NOW + dt.timedelta(days=1))
+        self.assertEqual(result["pages"], 2)
+        self.assertEqual(self.ledger()["daily"], {"date": (NOW + dt.timedelta(days=1)).date().isoformat(),
+                                                  "pages": 2, "memories": 0})
+
+    def test_daily_limit_trims_the_last_run_and_counts_chosen_targets(self):
+        self.configure(max_pages=4, max_pages_per_day=6, max_memories=2, max_memories_per_day=3)
+        names = [f"p{n}" for n in range(10)]
+        for name in names:
+            self.page(name)
+        self.index(names)
+        for n in range(5):
+            self.memory(f"mem-2026100{n}-001", f"記憶{n}", access_count=n)
+        first = self.run_curate()
+        self.assertEqual((first["pages"], first["memories"]), (4, 2))
+        second = kc.run(self.ws, now=NOW + dt.timedelta(minutes=15))
+        self.assertEqual((second["pages"], second["memories"]), (2, 1))     # 残り枠の分だけ
+        third = kc.run(self.ws, now=NOW + dt.timedelta(minutes=30))
+        self.assertEqual((third["pages"], third["memories"]), (0, 0))       # 残り 0 なら新しくは見ない
+        self.assertEqual(third["state"], "done")
+        # 選んだのに確認済みにならなかった対象（失敗して次に再試行する対象）も総量に数える。
+        self.configure(max_pages_per_day=8)
+        with unittest.mock.patch.object(kc, "page_findings", side_effect=ValueError("見本の失敗")), \
+                unittest.mock.patch("sys.stderr", io.StringIO()):
+            failed = kc.run(self.ws, now=NOW + dt.timedelta(minutes=45))
+        self.assertEqual((failed["pages"], failed["failed"]), (0, ["wiki"]))
+        self.assertEqual(self.ledger()["daily"]["pages"], 8)
+        self.assertEqual(kc.run(self.ws, now=NOW + dt.timedelta(hours=1))["pages"], 0)
+
+    def test_daily_limit_does_not_stop_reading_answers(self):
+        self.page("ok-page")
+        self.pending_page()
+        self.run_curate()
+        (name, text), = self.notes().items()
+        # 上限に達した日でも、却下の回答は読み取って反映する。
+        self.configure(max_pages_per_day=1)
+        ledger = self.ledger()
+        self.assertGreaterEqual(ledger["daily"]["pages"], 1)
+        (self.wiki / "curate" / name).write_text(text.replace("curate_reject: false", "curate_reject: true"),
+                                                 encoding="utf-8")
+        result = kc.run(self.ws, now=NOW + dt.timedelta(minutes=15))
+        self.assertEqual(result["rejected"], 1)
+
+    def test_daily_limit_applies_to_manual_runs(self):
+        self.configure(max_pages_per_day=3)
+        names = [f"p{n}" for n in range(6)]
+        for name in names:
+            self.page(name)
+        self.index(names)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(kc.main(["--dir", str(self.ws), "run", "--max-pages", "5"]), 0)
+        self.assertEqual(self.ledger()["daily"]["pages"], 3)
+        self.assertEqual(len(self.ledger()["targets"]), 3)
+
+    def test_old_ledger_without_daily_is_filled_and_bad_daily_is_rejected(self):
+        self.page("ok-page")
+        self.run_curate()
+        path = kc.layout.at(self.ws, kc.LEDGER)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.pop("daily")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.ledger()["daily"], {"date": "", "pages": 0, "memories": 0})
+        for bad in ({"date": "x", "pages": 0, "memories": 0}, {"date": "2026-12-26", "pages": -1, "memories": 0},
+                    {"date": "2026-12-26", "pages": True, "memories": 0}, [], {"date": "2026-12-26"}):
+            with self.subTest(daily=bad):
+                path.write_text(json.dumps(dict(data, daily=bad)), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    self.ledger()
 
     def test_memory_budget_and_learning_is_only_an_order_aid(self):
         for n in range(4):

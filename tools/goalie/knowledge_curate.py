@@ -1,6 +1,8 @@
 """Wiki の整理と長期記憶の昇華を 15 分ごとに少しずつ行う。
 
 1 回に見るのは既定で Wiki 2 ページ・記憶 1 件だけ。続きは台帳（各ページの確認日時や次の読み始め）から再開する。
+1 日に新しく見る総量は既定で 20 ページ・10 件まで（台帳の daily に当日の件数を残す。手動の実行でも効く）。
+上限に達しても、回答の読み取り・退避・監査・まとめの更新は止めない。
 
 可逆な追加は自動、定型の修正はまとめて承認、判断や共有範囲の確認が必要な案は個別に扱う。
 Obsidian の提案とまとめから回答を読み、版・区分を再確認して反映する。記憶、原文、digest は変更しない。
@@ -37,6 +39,8 @@ FOLDER = "curate"               # 提案ノートの置き場所（Wiki の中�
 VERSION = 1
 MAX_PAGES = 2                   # 1 回（15 分ごと）に見る Wiki のページ数
 MAX_MEMORIES = 1                # 1 回に見る昇華候補の記憶の数
+MAX_PAGES_PER_DAY = 20          # 1 日に新しく見る Wiki のページ数の上限（15 分ごとに回しても総量はこれまでの日次と同じ）
+MAX_MEMORIES_PER_DAY = 10       # 1 日に新しく見る昇華候補の記憶の数の上限
 STALE_DAYS = 180
 RECHECK_DAYS = 30               # 版が同じでも、この日数を過ぎたページは見直す（index やほかのページが変わるため）
 SHORT_CHARS = 100               # 本文がこれ未満なら短小（wiki_lint と同じ）
@@ -46,6 +50,7 @@ MIN_DUPLICATE = 30              # 本文の一致を見る最低文字数（空�
 KEEP_DAYS = 30                  # 片付いた提案を台帳に残す日数
 DRAFT_CHARS = 1200
 LIMITS = {"max_pages": (MAX_PAGES, 1, 200), "max_memories": (MAX_MEMORIES, 1, 100),
+          "max_pages_per_day": (MAX_PAGES_PER_DAY, 1, 5000), "max_memories_per_day": (MAX_MEMORIES_PER_DAY, 1, 2000),
           "stale_days": (STALE_DAYS, 1, 3650), "recheck_days": (RECHECK_DAYS, 1, 365)}
 EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
 PAGE_DIRS = (("atom", Path("atom")), ("topic", Path("topic")),
@@ -467,9 +472,15 @@ def load_ledger(hub: Path) -> dict:
     hold = data.get("hold")
     if hold is not None and not (isinstance(hold, dict) and all(isinstance(v, str) for v in hold.values())):
         raise ValueError(f"{path} の反映保留の記録が不正です")
+    daily = data.get("daily", {"date": "", "pages": 0, "memories": 0})
+    if not (isinstance(daily, dict) and set(daily) == {"date", "pages", "memories"}
+            and isinstance(daily["date"], str) and (daily["date"] == "" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", daily["date"]))
+            and all(type(daily[k]) is int and daily[k] >= 0 for k in ("pages", "memories"))):
+        raise ValueError(f"{path} の日次の件数の記録が不正です")
     out = {"version": VERSION, "mode": "tiered", "targets": targets, "proposals": proposals, "warnings": warnings,
            "backlog_next": data.get("backlog_next") is True,
-           "memory_backlog_next": data.get("memory_backlog_next") is True}
+           "memory_backlog_next": data.get("memory_backlog_next") is True,
+           "daily": dict(daily)}
     for row in proposals.values():
         if "tier" not in row:
             # 移行: 提案だけの旧台帳の承認待ちは、承認なしで反映しない（一度承認待ちに置く）。
@@ -1267,6 +1278,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
         return {**result, "warnings": {"private": 1}}
     # 前回、ファイルを書いた後に台帳を保存できずに止まった反映は、版を照合して元に戻す。
     journal_ok = reconcile_journal(wiki, ledger, found, stamp)
+    start_day(ledger, today)
     base = copy.deepcopy(ledger)
     # 読み取りに失敗した層は処理しない（片方の失敗でもう片方は止めない）。失敗した層の対象は欠落の印も付けない。
     scanned: dict[str, dict] = {}
@@ -1309,6 +1321,10 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
             print(f"knowledge_curate: {phase} の処理に失敗しました ({type(exc).__name__})", file=sys.stderr)
             found.append(("failed", phase))
             result["failed"].append(phase)
+    # 1 日の上限で新しい整理・昇華を止めても、回答の読み取り・退避・監査・まとめの更新は続ける。
+    result["daily"] = {"date": ledger["daily"]["date"],
+                       **{kind: {"done": ledger["daily"][kind], "limit": conf[f"max_{kind}_per_day"]}
+                          for kind in ("pages", "memories")}}
     mark_missing(ledger, scanned, found, result)
     audit_shared(hub, wiki, ledger["proposals"], pages, tokens, found, result)
     if any(kind == "withdraw_failed" for kind, _ in found):
@@ -2716,6 +2732,18 @@ def keeper(targets: list[dict], index: set[str]) -> str:
     return min(targets, key=order)["identity"]
 
 
+def start_day(ledger: dict, today: dt.date) -> None:
+    """日次の件数を今日のものにする（日付が変われば数え直す）。"""
+    if ledger["daily"].get("date") != today.isoformat():
+        ledger["daily"] = {"date": today.isoformat(), "pages": 0, "memories": 0}
+
+
+def daily_limit(ledger: dict, conf: dict, kind: str) -> int:
+    """この回に新しく見てよい数。1 回の上限と、1 日の上限の残りの小さい方（残りが無ければ 0）。"""
+    room = max(0, conf[f"max_{kind}_per_day"] - ledger["daily"][kind])
+    return min(conf[f"max_{kind}"], room)
+
+
 def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, result) -> None:
     pending = [ident for ident, page in pages.items() if due(ledger, page, now, conf["recheck_days"])]
     latest = {i: pages[i]["mtime"] for i in pending}
@@ -2724,8 +2752,11 @@ def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, res
         row = ledger["targets"].get(ident)
         oldest[ident] = (_stamp_ts(row.get("checked_at", "")) if row and row["hash"] == pages[ident]["version"]
                          else pages[ident]["mtime"])
-    limit = conf["max_pages"]
-    chosen = allocate(pending, latest, oldest, bonus, limit, ledger["backlog_next"])
+    limit = daily_limit(ledger, conf, "pages")
+    chosen = allocate(pending, latest, oldest, bonus, limit, ledger["backlog_next"]) if limit > 0 else []
+    ledger["daily"]["pages"] += len(chosen)   # 選んだ数を数える（失敗して次に再試行する対象も総量に入れる）
+    if pending and len(chosen) < min(conf["max_pages"], len(pending)):
+        result["daily_capped"] = True
     if limit == 1 and pending:
         ledger["backlog_next"] = not ledger["backlog_next"]
     ctx = {"wiki": wiki, "index": index_links(wiki), "tags": registered_tags(wiki), "names": vault_names(vault),
@@ -2780,8 +2811,11 @@ def curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, re
     oldest = {k: epoch(candidates[k]["created"]) or candidates[k]["mtime"] for k in pending}
     # 同点なら点の高い記憶を先に。学習の補助点（却下の履歴）は処理順だけに使う。
     order_bonus = {k: bonus.get(k, 0.0) * 100 + candidates[k]["score"] for k in pending}
-    limit = conf["max_memories"]
-    chosen = allocate(pending, latest, oldest, order_bonus, limit, ledger["memory_backlog_next"])
+    limit = daily_limit(ledger, conf, "memories")
+    chosen = allocate(pending, latest, oldest, order_bonus, limit, ledger["memory_backlog_next"]) if limit > 0 else []
+    ledger["daily"]["memories"] += len(chosen)
+    if pending and len(chosen) < min(conf["max_memories"], len(pending)):
+        result["daily_capped"] = True
     if limit == 1 and pending:
         ledger["memory_backlog_next"] = not ledger["memory_backlog_next"]
     for key in chosen:
@@ -3015,6 +3049,10 @@ def describe(result: dict) -> str:
     rest = result["remaining"]
     if rest["pages"] or rest["memories"]:
         out.append(f"残り ページ {rest['pages']} 件・記憶 {rest['memories']} 件は次の回に続けます")
+    if result.get("daily_capped"):
+        daily = result["daily"]
+        out.append(f"1 日の上限（ページ {daily['pages']['limit']} 件・記憶 {daily['memories']['limit']} 件）に"
+                   "達したので、新しい整理と昇華は明日続けます")
     if result["rejected"] or result["resolved"]:
         out.append(f"却下 {result['rejected']} 件・片付いた提案 {result['resolved']} 件")
     if result.get("deferred"):
@@ -3052,8 +3090,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dir", help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="未処理のページと記憶を上限まで見て、提案ノートを書く")
-    go.add_argument("--max-pages", type=int, help=f"1 回に見る Wiki のページ数（既定 {MAX_PAGES}）")
-    go.add_argument("--max-memories", type=int, help=f"1 回に見る昇華候補の記憶の数（既定 {MAX_MEMORIES}）")
+    go.add_argument("--max-pages", type=int, help=f"1 回に見る Wiki のページ数（既定 {MAX_PAGES}。"
+                                                  f"1 日の上限 既定 {MAX_PAGES_PER_DAY} は手動の実行でも効く）")
+    go.add_argument("--max-memories", type=int, help=f"1 回に見る昇華候補の記憶の数（既定 {MAX_MEMORIES}。"
+                                                     f"1 日の上限 既定 {MAX_MEMORIES_PER_DAY} は手動の実行でも効く）")
     go.add_argument("--json", action="store_true")
     undo_cmd = commands.add_parser("undo", help="反映を取り消す")
     undo_cmd.add_argument("id")

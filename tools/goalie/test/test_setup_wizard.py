@@ -1558,11 +1558,27 @@ class SetupWizardTests(unittest.TestCase):
         for saved, expected in (({"at": "08:00", "grace_hours": 6}, new),
                                 ({"at": "08:00", "grace_hours": 3}, {"at": "08:00", "grace_hours": 3}),
                                 ({"at": "07:00", "grace_hours": 6}, {"at": "07:00", "grace_hours": 6}),
-                                ({"every_min": 60}, dict(new, every_min=60))):
+                                ({"every_min": 60}, {"every_min": 60}),   # 分ごとに既定の時刻を足さない
+                                ({"grace_hours": 2}, dict(new, grace_hours=2))):
             with self.subTest(saved=saved):
                 path.write_text(json.dumps({"schedule": {"harvest": saved}}), encoding="utf-8")
                 config = json.loads(setup_wizard.render_goalie_config(hub, self.sync, self.root / "artifacts"))
                 self.assertEqual(config["schedule"]["harvest"], expected)
+
+    def test_goalie_config_never_mixes_every_min_and_at(self):
+        hub = self.root / "ハブ"
+        (hub / ".goalie/config").mkdir(parents=True)
+        path = hub / setup_wizard.GOALIE_CONFIG
+        # 保存済みが時刻なら既定の every_min を足さず、分ごとなら既定の at・grace_hours を足さない。
+        path.write_text(json.dumps({"schedule": {"marking": {"at": "09:00"}, "feed_triage": {"at": ["07:00"]},
+                                                 "harvest": {"every_min": 30}}}), encoding="utf-8")
+        schedule = json.loads(setup_wizard.render_goalie_config(hub, self.sync, self.root / "artifacts"))["schedule"]
+        self.assertEqual(schedule["marking"], {"at": "09:00"})
+        self.assertEqual(schedule["feed_triage"], {"at": ["07:00"]})
+        self.assertEqual(schedule["harvest"], {"every_min": 30})
+        for name, rule in schedule.items():
+            with self.subTest(name=name):
+                self.assertFalse("every_min" in rule and "at" in rule)
 
     def test_goalie_config_renders_places_and_names(self):
         hub = self.root / "ハブ"

@@ -282,15 +282,81 @@ def parse_time(value: str | None) -> dt.datetime | None:
         return None
 
 
+def _number(rule: dict, key: str, default):
+    value = rule.get(key, default)
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or value != value or value < 0 or value == float("inf")):   # NaN・負・無限大も不正
+        raise ValueError(f"番の規則 {key} は 0 以上の数で書いてください: {value!r}")
+    return value
+
+
+def _at_times(at) -> list[tuple[int, int]]:
+    """番の規則の at（"08:00" か ["06:00", "13:00"]）を (時, 分) の並びにする。不正なら ValueError。"""
+    listed = list(at) if isinstance(at, (list, tuple)) else [at]
+    if not listed:
+        raise ValueError("番の規則 at が不正です: 時刻が 1 つもありません")
+    times = set()
+    for value in listed:
+        hour, sep, minute = value.partition(":") if isinstance(value, str) else ("", "", "")
+        if (not sep or not (hour.isascii() and hour.isdigit() and 1 <= len(hour) <= 2)
+                or not (minute.isascii() and minute.isdigit() and len(minute) == 2)
+                or not (0 <= int(hour) <= 23 and 0 <= int(minute) <= 59)):
+            raise ValueError(f"番の規則 at が不正です: {value!r}（\"HH:MM\"、時は 0〜23、分は 0〜59）")
+        times.add((int(hour), int(minute)))
+    return sorted(times)
+
+
+def at_rule(rule: dict) -> bool:
+    """時刻の規則か（every_min があればそちらを優先するので時刻の規則ではない）。"""
+    return "at" in rule and "every_min" not in rule
+
+
+SLOT = "%Y-%m-%dT%H:%M"
+
+
+def _wall(value: dt.datetime, now: dt.datetime) -> dt.datetime:
+    """now と同じ地方時の、時差を持たない時刻にする（予定枠は地方時の壁時計で比べる）。"""
+    if value.tzinfo is not None and now.tzinfo is not None:
+        value = value.astimezone(now.tzinfo)
+    return value.replace(tzinfo=None)
+
+
+def watermark(row: dict, now: dt.datetime) -> dt.datetime | None:
+    """成功の記録から「ここまでの予定枠は済んだ」時刻を求める（時差を持たない地方時）。
+
+    last_success_slot が "YYYY-MM-DDTHH:MM" ならその時刻。日付だけ（単一時刻の台帳）なら、その日以降の
+    last_success_at があればその時刻、無ければその日の終わり。規則を変えた直後や時計を戻したときに、
+    済んだ時刻より前の枠をやり直さないために使う。"""
+    slot = row.get("last_success_slot")
+    if not isinstance(slot, str) or not slot:
+        return None
+    try:
+        return dt.datetime.strptime(slot, SLOT)
+    except ValueError:
+        pass
+    try:
+        day = dt.date.fromisoformat(slot)
+    except ValueError:
+        return None
+    success = parse_time(row.get("last_success_at")) if isinstance(row.get("last_success_at"), str) else None
+    if success is not None:
+        success = _wall(success, now)
+        if success.date() >= day:
+            return success
+    return dt.datetime.combine(day, dt.time(23, 59, 59))
+
+
 def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool, str, str, str]:
     """番かどうかを決める。(番か, 予定枠, 次の予定, 理由)。将来はこの関数だけを差し替えて動的にする。
 
-    どう決めても、最短・最長の間隔（limits）の中に収める。
+    どう決めても、最短・最長の間隔（limits）の中に収める。規則が不正なら ValueError（呼ぶ側がその段だけ失敗にする）。
     """
+    if not isinstance(rule, dict):
+        raise ValueError(f"番の規則はオブジェクトで書いてください: {rule!r}")
     low = max(1, int(limits.get("min_interval_min", 1)))
     high = max(low, int(limits.get("max_interval_min", 24 * 60)))
     if "every_min" in rule:
-        every = min(max(int(rule["every_min"]), low), high)
+        every = min(max(int(_number(rule, "every_min", 0)), low), high)
         last = parse_time(row.get("ended_at")) or parse_time(row.get("started_at"))
         slot = now.strftime("%Y-%m-%dT%H:%M")
         if last is None or (now - last).total_seconds() >= every * 60:
@@ -298,11 +364,12 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
         return False, "", (last + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), f"{every} 分ごと"
     # at は "08:00" か ["06:00", "13:00", "20:00"]。予定枠は単一時刻なら日付（従来の台帳と同じ）、
     # 複数時刻なら "YYYY-MM-DDTHH:MM"。
-    at = rule.get("at", "08:00")
-    listed = at if isinstance(at, (list, tuple)) else [at]
-    times = sorted({tuple(int(x) for x in str(t).split(":")) for t in listed})
+    times = _at_times(rule.get("at", "08:00"))
     multi = len(times) > 1
-    grace = dt.timedelta(hours=float(rule.get("grace_hours", 6)))
+    hours = _number(rule, "grace_hours", 6)
+    if hours > 24 * 7:
+        raise ValueError(f"番の規則 grace_hours は 168 時間以下で書いてください: {hours!r}")
+    grace = dt.timedelta(hours=float(hours))
     label = "・".join(f"{hour:02d}:{minute:02d}" for hour, minute in times)
     # 昨日・今日・明日の枠を並べ、now 以前で最も新しい枠だけを対象にする（逃した枠を重ねて回さない）。
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -310,13 +377,17 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
              for day in (-1, 0, 1) for hour, minute in times]
     latest = max(t for t in slots if t <= now)
     upcoming = min(t for t in slots if t > now).isoformat(timespec="seconds")
-    slot = latest.strftime("%Y-%m-%dT%H:%M") if multi else latest.date().isoformat()
+    slot = latest.strftime(SLOT) if multi else latest.date().isoformat()
     if multi:
         which = f"{latest:%H:%M} の枠"
     else:
         which = "今日の分" if latest.date() == now.date() else "前の日の分"
     if row.get("last_success_slot") == slot:
         return False, "", upcoming, f"{which}は済んだ（毎日 {label}）"
+    # 済んだ時刻（水位）以前の枠はやり直さない（規則を変えた直後・時計を戻したとき）。
+    mark = watermark(row, now)
+    if mark is not None and _wall(latest, now) <= mark:
+        return False, "", upcoming, f"{which}は済んだ（{mark:%Y-%m-%d %H:%M} までの枠は成功済み。毎日 {label}）"
     if now > latest + grace:
         return False, "", upcoming, f"猶予を過ぎたので{which}は飛ばした（逃した枠はまとめて回さない。毎日 {label}）"
     if row.get("attempt_slot") == slot and int(row.get("attempts") or 0) >= DAILY_ATTEMPTS:
@@ -386,6 +457,33 @@ def batch(hub: Path, g, now: dt.datetime | None = None) -> int:
         raise
 
 
+def config_error(row: dict, reason: str, stamp: str) -> None:
+    """規則が不正な段を「失敗」として残す。同じ理由が続く間は連続失敗を毎分は数えない（理由が変わったら数える）。
+
+    直る前の状態は before_config_error に控え、直ったら戻す（設定の誤りで段の実行の記録を上書きしたままにしない）。"""
+    if row.get("state") == FAILED and row.get("reason") == reason:
+        return
+    if "before_config_error" not in row:
+        row["before_config_error"] = {k: row[k] for k in ("state", "reason", "failures", "next_at", "next_reason")
+                                      if k in row}
+    row.update(state=FAILED, reason=reason, failures=int(row.get("failures") or 0) + 1,
+               config_error_at=stamp, next_reason=reason)
+    row.pop("next_at", None)
+
+
+def config_recovered(row: dict) -> None:
+    """規則が直ったら、設定不正の前の記録に戻す（あとは通常どおり番を決める）。"""
+    before = row.pop("before_config_error", None)
+    if before is None:
+        return
+    row.pop("config_error_at", None)
+    for key in ("state", "reason", "failures", "next_at", "next_reason"):
+        if key in before:
+            row[key] = before[key]
+        else:
+            row.pop(key, None)
+
+
 def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
     data = load(hub, BATCH)
     stamp = now.isoformat(timespec="seconds")
@@ -401,7 +499,14 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
     candidates = []
     for key, name, commands, rule in batch_stages(hub, config):
         row = data["stages"].setdefault(key, {})
-        due, slot, next_at, reason = decide(rule, row, now, limits)
+        try:
+            due, slot, next_at, reason = decide(rule, row, now, limits)
+        except ValueError as error:
+            # 規則が不正な段だけ失敗として残し、ほかの段の判定と実行は続ける。
+            config_error(row, f"設定不正: {error}", stamp)
+            print(f"batch: {key} {FAILED}（設定不正: {error}）", file=sys.stderr)
+            continue
+        config_recovered(row)
         if due:
             candidates.append((key, name, commands, rule, dict(row, _slot=slot, _reason=reason, _next=next_at,
                                                                _due=row.get("next_at"))))
@@ -415,7 +520,7 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
     key, name, commands, rule, chosen = pick(candidates, data.get("last_kind"))
     row = data["stages"][key]
     slot = chosen["_slot"]
-    if "at" in rule:
+    if at_rule(rule):   # 時刻の規則だけ枠ごとの試行回数を数える（every_min があればそちらが優先）
         if row.get("attempt_slot") != slot:
             row.update(attempt_slot=slot, attempts=0)
         row["attempts"] = int(row.get("attempts") or 0) + 1
@@ -443,7 +548,7 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
     row.update(state=outcome, ended_at=ended, seconds=seconds)
     if outcome == OK:
         row.update(last_success_at=ended, failures=0)
-        if slot and "at" in rule:   # 時刻の規則の枠だけ（every_min の枠は記録しない）
+        if slot and at_rule(rule):   # 時刻の規則の枠だけ（every_min の枠は記録しない。併存時も every_min が優先）
             row["last_success_slot"] = slot
         row.pop("reason", None)
     else:

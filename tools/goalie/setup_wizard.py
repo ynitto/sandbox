@@ -538,7 +538,13 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
             if name == "harvest" and value == OLD_HARVEST_SCHEDULE:
                 continue   # ウィザードが前に書いた既定値は新しい既定へ追随する（本人が変えた値は残す）
             if isinstance(value, dict) and name in config["schedule"]:
-                config["schedule"][name].update(value)
+                # 分ごとと時刻の規則を併存させない。保存済みの書き方に合わない既定の項目は残さない。
+                base = config["schedule"][name]
+                if "every_min" in value:
+                    base = {k: v for k, v in base.items() if k not in ("at", "grace_hours")}
+                if "at" in value:
+                    base = {k: v for k, v in base.items() if k != "every_min"}
+                config["schedule"][name] = {**base, **value}
             else:
                 config["schedule"][name] = value
     config = {**saved, **config}
