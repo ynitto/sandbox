@@ -156,7 +156,10 @@ def _empty() -> dict:
 
 def load_ledger(box: Path) -> dict:
     try:
-        data = json.loads((box / LEDGER_NAME).read_text(encoding="utf-8-sig"))
+        path = box / LEDGER_NAME
+        if not _plain_file(path.lstat()) or not check_gate._plain(path):
+            raise check_gate.GateError(f"{LEDGER_NAME} が単独の通常ファイルではありません", "ledger-unreadable")
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return _empty()
     except (OSError, ValueError) as error:
@@ -209,6 +212,9 @@ def record_hold(box: Path, approval: dict) -> str:
         return "exception-unconfirmed"
     if record.get("revoke_requested_at") or record.get("revoked_at"):
         return "exception-revoked"
+    if any(record.get(key) != exception.get(key) for key in
+           ("id", "fingerprint", "version", "visibility", "registered_at", "expires_at")):
+        return "exception-unconfirmed"
     return ""
 
 
@@ -649,10 +655,9 @@ def _revoke(box: Path, exception_id: str, now: "datetime | None" = None,
             record["revoke_requested_at"] = stamp
             _save(box, ledger)
             progressed = True
-    approval_ids = {str(record.get("approval_id") or "")} | ({str(live[0].get("id"))} if live else set())
-    for approval_id in sorted(a for a in approval_ids if a):   # 3. 正本から削除
-        if check_gate.remove_approval(box, approval_id):
-            progressed = True
+    # 3. 削除対象は正本からだけ決める。控えの承認 ID は書き換えられる。
+    if live is not None and check_gate.remove_approval(box, live[0]["id"]):
+        progressed = True
     if broken is not None:   # 承認は消えた。控えを直せないことは伝える
         raise broken
     with _locked(box):   # 4. 取り消し済み
@@ -937,6 +942,7 @@ def _clean(text) -> str:
 def _exception_matches(item: dict, block: dict) -> bool:
     return (item.get("state") == STATE_ACTIVE and item.get("source") == block.get("source")
             and item.get("files_digest") == block.get("files_digest") and item.get("target") == block.get("target")
+            and item.get("visibility") == block.get("visibility")
             and item.get("fingerprint") == block.get("fingerprint"))
 
 
@@ -1036,7 +1042,7 @@ def write_note(hub: Path, box: Path, now: "datetime | None" = None) -> "Path | N
     return chain[1]
 
 
-_CHECKED = re.compile(r"^- \[[xX]\].*<!--\s*goalie-(exception|reject|revoke):([0-9a-f]+)(?::([0-9a-f]+))?(?::(\d+))?\s*-->")
+_CHECKED = re.compile(r"^- \[[xX]\].*<!--\s*goalie-(exception|reject|revoke):([0-9a-f]+)(?::([0-9a-f]+))?(?::([0-9]{1,2}))?\s*-->")
 _REASON = re.compile(r"^- 登録の理由:\s*(.*?)\s*<!--\s*goalie-reason:([0-9a-f]+)\s*-->")
 
 

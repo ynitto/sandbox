@@ -761,6 +761,40 @@ class ExecutionExceptionsTest(unittest.TestCase):
                          "期限切れ（確認待ちに戻っています）")
         self.assertEqual(item["days"], 7)
 
+    def test_revoke_ignores_approval_id_from_untrusted_record(self):
+        item = self.register()
+        other = self.proposal(source="other.yaml")
+        check_gate.save_approval(self.box, other)
+        self.edit_ledger(lambda data: data["exceptions"][item["id"]].update(approval_id=other["id"]))
+        self.assertTrue(ee.revoke_exception(self.box, item["id"], NOW))
+        self.assertEqual([a["id"] for a in check_gate.load_approvals(self.box)], [other["id"]])
+
+    def test_other_visibility_does_not_hide_request(self):
+        self.register(visibility="public")
+        self.block(visibility="private")
+        self.assertIn(SEVEN, ee.render_note(self.box, NOW))
+
+    def test_oversized_days_do_not_prevent_other_actions(self):
+        text = "- [x] <!-- goalie-exception:a:b:" + "9" * 5000 + " -->\n- [x] <!-- goalie-reject:a:b -->"
+        self.assertEqual([a["kind"] for a in ee.parse_note(text)["actions"]], ["reject"])
+
+    def test_linked_ledger_cannot_confirm_execution(self):
+        self.register()
+        approval = check_gate.load_approvals(self.box)[0]
+        path = self.box / ee.LEDGER_NAME
+        outside = path.rename(self.root / "outside.json")
+        try:
+            path.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink unavailable")
+        self.assertEqual(ee.record_hold(self.box, approval), "exception-unconfirmed")
+
+    def test_incomplete_record_is_not_confirmation(self):
+        item = self.register()
+        approval = check_gate.load_approvals(self.box)[0]
+        self.edit_ledger(lambda data: data["exceptions"].update({item["id"]: {"approval_id": approval["id"]}}))
+        self.assertEqual(ee.record_hold(self.box, approval), "exception-unconfirmed")
+
     def test_revoke_removes_approval(self):
         item = self.register()
         self.assertTrue(ee.revoke_exception(self.box, item["id"], NOW))
