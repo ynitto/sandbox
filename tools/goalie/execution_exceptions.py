@@ -10,11 +10,17 @@
   例外登録でも実行できるようにならない。
 - 承認の境界: 詳細ノート（Vault）のチェックは「申請」だけ。Vault は LLM が書けるので、チェックだけでは
   承認にしない。確定はウィザードの「ステートマシンの検査を承認する」を端末で開いたときの対話だけで行い、
-  人に対象・コード一式の指紋・許可規則・期限・理由を同じ画面で一度だけ見せ、確定の直前に照合し直す。
+  人に対象・区分・コード一式の指紋・許可規則・期限・理由を同じ画面で一度だけ見せる。
   doctor・非対話・--yes・job 経由では確定しない。
+- 人に見せた内容と確定する内容を一致させる: 表示の時点で申請全体（使い切りの申請 ID・対象・区分・期限・
+  理由・指紋）のスナップショットを固定し、確定の直前に「決定の排他」の中で今の控えと比べる。少しでも
+  違えば何も書かずに拒否し、今の内容で表示し直す（控えの日数や理由を後から書き換えても、見せていない
+  内容では確定しない）。申請・確定・却下・取り下げ・取り消しは同じ排他の中で行い、どちらか一方だけが
+  成立する（後から来た方は「もう済んでいる」で何もしない）。
 - 同じ OS ユーザーで動く LLM と人を端末だけでは見分けられないため、承認台帳と policy を LLM が書けない
-  運用・権限が前提。policy に "exceptions_enabled": true と人が書いた環境でだけ有効にする（無ければ申請・
-  確定・例外での実行をしない）。
+  運用・権限が前提。policy に "exceptions_enabled": true と人が書いた環境でだけ確定と例外での実行をする。
+  無い環境でも申請だけは受けて残す（確定・実行はしないと明示する）。登録済みの例外も、無い環境では
+  一覧で「無効」と出し、実行しない。
 - 承認台帳が正本。登録中の例外は承認台帳から数える。取り消しは「取り消しの印（承認台帳の例外の中）→
   控えにも印 → 承認台帳から削除 → 取り消し済み」の順で、途中で止まっても承認台帳の印があれば実行しない。
   やり直せば続きから終わる（冪等）。控え（この台帳）は LLM も書けるので、実行の可否は控えの印だけに頼らない。
@@ -51,6 +57,7 @@ from pathlib import Path
 import check_gate
 
 LEDGER_NAME = "execution-exceptions.json"
+DECIDE_LOCK_NAME = "execution-exceptions-decide.lock"   # 申請・確定・却下・取り下げ・取り消しの排他
 SCHEMA = 1
 DEFAULT_DAYS = 30
 DAY_CHOICES = (7, 30, 90)
@@ -78,6 +85,16 @@ REASON_LABELS = {
 }
 # 例外登録では解消しない理由（policy・宣言の手当てが要る）。ノートでその旨を明示する。
 NOT_FIXABLE = {"deny", "executor-runner", "executor-unknown"}
+
+STATE_ACTIVE = "有効"
+STATE_DISABLED = "無効（この環境では例外登録を使えないので実行しません）"
+# 取り消しを出す状態（有効・取り消し中・確かめられない・この環境では無効）
+REVOCABLE_PREFIXES = ("取り消し中", "確かめられません", "無効（この環境")
+
+
+def revocable(state: str) -> bool:
+    """一覧の状態が、取り消しの操作を出すものか。"""
+    return state == STATE_ACTIVE or str(state).startswith(REVOCABLE_PREFIXES)
 
 
 def _now(now: "datetime | None" = None) -> datetime:
@@ -162,6 +179,16 @@ def _locked(box: Path):
     import runner
 
     return runner.result_export_lock(box / check_gate.LOCK_NAME, blocking=True)
+
+
+def _deciding(box: Path):
+    """決定の排他（申請・確定・却下・取り下げ・取り消しを1つずつにする）。
+
+    台帳・承認台帳の排他（_locked・check_gate）とは別のファイルで、必ずこちらを外側で取る
+    （中で _locked・check_gate の排他を取ってよい。逆順では取らない）。"""
+    import runner
+
+    return runner.result_export_lock(box / DECIDE_LOCK_NAME, blocking=True)
 
 
 def record_hold(box: Path, approval: dict) -> str:
@@ -263,7 +290,7 @@ def resolve_blocks(box: Path, *, source: str, files_digest: str, target: str, st
             and block.get("state") == state]
     if not keys:
         return 0
-    with _locked(box):
+    with _deciding(box), _locked(box):
         ledger = load_ledger(box)
         for key in keys:
             if key in ledger["blocks"]:
@@ -283,11 +310,27 @@ def _open_block(ledger: dict, key: str, ticket: str) -> "dict | None":
     return block
 
 
+def _rejectable_request(ledger: dict, key: str, ticket: str) -> "dict | None":
+    """申請中のブロックで、票が申請の却下票と合うもの。合わなければ None。
+
+    申請で表示のブロックの票は使い終わるので、申請中の却下は申請ごとの使い切りの却下票で受ける
+    （例外登録を使えない環境でも、有効化を待たずに申請を取り消せるようにする）。確定・取り下げ・却下・
+    解消で申請ごと消えるので、古いノートの却下行を戻しても通らない。"""
+    request = ledger["requests"].get(key)
+    block = ledger["blocks"].get(key)
+    if (not request or not block or block.get("resolved_at") or not ticket
+            or request.get("reject_ticket") != ticket or block.get("version") != request.get("version")):
+        return None
+    return block
+
+
 def reject_block(box: Path, key: str, ticket: str, now: "datetime | None" = None) -> bool:
-    """明示の却下（票は使い終わり。同じチェックを戻しても二度は通らない）。"""
-    with _locked(box):
+    """明示の却下（票は使い終わり。同じチェックを戻しても二度は通らない）。
+
+    申請中なら申請の却下票で受け、申請も一緒に消す（確定・実行はしない）。"""
+    with _deciding(box), _locked(box):
         ledger = load_ledger(box)
-        block = _open_block(ledger, key, ticket)
+        block = _open_block(ledger, key, ticket) or _rejectable_request(ledger, key, ticket)
         if block is None:
             return False
         ledger["rejections"][key] = {"version": block["version"], "at": _iso(_now(now))}
@@ -303,37 +346,61 @@ def request_exception(box: Path, key: str, ticket: str, *, days: int = DEFAULT_D
     """例外登録の申請（承認ではない）。確定はウィザードの対話で行う。
 
     票が今のもので、ブロックに指紋があり、渡された今の指紋（分かる場合）が表示したものと同じときだけ
-    受ける。受けたら票は使い終わる。
+    受ける。受けたら票は使い終わる。例外登録を使えない環境（enabled が False）でも申請は受けて残す
+    （確定と実行はしない。confirm_request と check_gate.effective が止める）。
+    申請ごとに使い切りの申請 ID を付ける（確定は表示した申請 ID と同じときだけ）。申請中にノートから
+    却下できるよう、申請ごとに使い切りの却下票も付ける（申請の票とは別。申請を消すと一緒に消える）。
     """
-    if days not in DAY_CHOICES or not enabled(box):
+    if days not in DAY_CHOICES:
         return False
-    with _locked(box):
+    with _deciding(box), _locked(box):
         ledger = load_ledger(box)
         block = _open_block(ledger, key, ticket)
         if (block is None or block.get("reason_code") in NOT_FIXABLE or not block.get("fingerprint")
                 or (current_fingerprint is not None and current_fingerprint != block["fingerprint"])):
             return False
         ledger["requests"][key] = {
-            "key": key, "version": block["version"], "fingerprint": block["fingerprint"], "days": days,
-            "reason": (reason or "").strip(), "at": _iso(_now(now))}
+            "key": key, "request_id": uuid.uuid4().hex, "version": block["version"],
+            "fingerprint": block["fingerprint"], "days": days,
+            "reason": (reason or "").strip(), "reject_ticket": _ticket(), "at": _iso(_now(now))}
         block["ticket"] = ""
         _save(box, ledger)
         return True
 
 
+def request_snapshot(request: "dict | None", block: "dict | None") -> dict:
+    """人に見せる申請全体のスナップショット（使い切りの申請 ID・対象・区分・期限・理由・指紋）。
+
+    ウィザードは表示の時点でこれを固定して表示に使い、確定のときに渡す。confirm_request は今の控えから
+    作り直したものと1項目でも違えば確定しない。"""
+    request, block = request or {}, block or {}
+    return {
+        "request_id": request.get("request_id") or "", "key": request.get("key") or "",
+        "machine": block.get("machine"), "target": block.get("target"), "state": block.get("state"),
+        "source": block.get("source"), "files_digest": block.get("files_digest"),
+        "argv": list(block.get("argv") or []), "reason_code": block.get("reason_code"),
+        "version": block.get("version"), "request_version": request.get("version"),
+        "visibility": block.get("visibility"), "days": request.get("days"), "reason": request.get("reason"),
+        "fingerprint": request.get("fingerprint"), "block_fingerprint": block.get("fingerprint"),
+    }
+
+
 def pending_requests(box: Path) -> list:
-    """確定を待つ申請（ブロックが解消されていない・版が同じものだけ）。"""
+    """確定を待つ申請（ブロックが解消されていない・版が同じ・申請 ID のあるものだけ）。
+
+    各要素の "snapshot" が表示に使うスナップショット（request_snapshot）。"""
     ledger = load_ledger(box)
     out = []
     for key, request in ledger["requests"].items():
         block = ledger["blocks"].get(key)
-        if block and not block.get("resolved_at") and block.get("version") == request.get("version"):
-            out.append({**request, "block": dict(block)})
+        if (block and not block.get("resolved_at") and block.get("version") == request.get("version")
+                and request.get("request_id")):
+            out.append({**request, "block": dict(block), "snapshot": request_snapshot(request, block)})
     return sorted(out, key=lambda r: r.get("at") or "")
 
 
-def drop_request(box: Path, key: str) -> bool:
-    """申請を取り下げる（内容が変わったときなど）。ブロックには新しい票を付け、確認し直せるようにする。"""
+def _drop(box: Path, key: str) -> bool:
+    """申請を取り下げる本体（決定の排他の中から呼ぶ）。"""
     with _locked(box):
         ledger = load_ledger(box)
         if ledger["requests"].pop(key, None) is None:
@@ -345,49 +412,85 @@ def drop_request(box: Path, key: str) -> bool:
         return True
 
 
-def confirm_request(box: Path, key: str, *, proposal: dict, shown_fingerprint: str,
+def drop_request(box: Path, key: str) -> bool:
+    """申請を取り下げる（内容が変わったときなど）。ブロックには新しい票を付け、確認し直せるようにする。"""
+    with _deciding(box):
+        return _drop(box, key)
+
+
+def reject_request(box: Path, key: str, request_id: str, now: "datetime | None" = None) -> bool:
+    """表示した申請を却下する（ウィザードの対話から）。版が変わるまで再表示しない。
+
+    表示した申請 ID が今の申請と同じときだけ。確定・取り下げ・却下が先に済んでいれば何もせず False。"""
+    with _deciding(box), _locked(box):
+        ledger = load_ledger(box)
+        request = ledger["requests"].get(key)
+        block = ledger["blocks"].get(key)
+        if not request or not request_id or request.get("request_id") != request_id or not block:
+            return False
+        ledger["rejections"][key] = {"version": block.get("version"), "at": _iso(_now(now))}
+        ledger["requests"].pop(key, None)
+        block["ticket"] = ""
+        _save(box, ledger)
+        return True
+
+
+def confirm_request(box: Path, key: str, *, snapshot: dict, proposal: "dict | None",
                     now: "datetime | None" = None) -> dict:
     """申請を確定する（ウィザードの対話で人が承認した直後だけ呼ぶ）。
 
-    proposal は確定の直前に作り直した承認の案。人に見せた指紋・申請の指紋・ブロックの指紋・今の案の
-    指紋がすべて同じときだけ登録する。違えば申請を取り下げて GateError（新しい確認に戻す）。
+    snapshot は人に見せた申請全体（request_snapshot）。決定の排他の中で今の控えから作り直したものと
+    比べ、1項目でも違えば何も書かずに GateError（"request-changed"。今の内容で表示し直す）。申請が
+    もう無い（確定・却下・取り下げが先に済んだ）ときも何もせず GateError（"request-missing"）。
+    例外登録を使えない環境では何もせず GateError（"exception-disabled"。申請は残る）。
+    proposal は確定の直前に作り直した承認の案。人に見せた指紋と違えば申請を取り下げて GateError
+    （"fingerprint-changed"。詳細ノートで確認し直す）。登録する日数・理由・区分は snapshot のもの
+    （= 人に見せたもの）だけを使う。
     """
-    ledger = load_ledger(box)
-    request = ledger["requests"].get(key)
-    block = ledger["blocks"].get(key)
-    if not request or not block or block.get("resolved_at") or block.get("version") != request.get("version"):
-        raise check_gate.GateError("確定できる申請がありません（詳細ノートで申請し直します）", "request-missing")
-    if not isinstance(proposal, dict):   # 確定の直前に案を作り直せなかった（マシンが消えた等）
-        drop_request(box, key)
-        raise check_gate.GateError("確定の直前に今の検査の内容を確かめられませんでした。"
-                                   "詳細ノートで確認し直します", "fingerprint-changed")
-    current = proposal_fingerprint(proposal)
-    same_target = (proposal.get("source") == block.get("source")
-                   and proposal.get("files_digest") == block.get("files_digest")
-                   and proposal.get("target") == block.get("target"))
-    if not (same_target and current and current == shown_fingerprint == request.get("fingerprint")
-            == block.get("fingerprint")):
-        drop_request(box, key)
-        raise check_gate.GateError("表示した後に検査の内容（コード一式・規則・policy）が変わりました。"
-                                   "詳細ノートで確認し直します", "fingerprint-changed")
-    record = register_exception(box, proposal=proposal, reason=request.get("reason") or "",
-                                days=int(request.get("days") or DEFAULT_DAYS),
-                                visibility=block.get("visibility", "private"), fingerprint=current, now=now)
-    with _locked(box):
+    if not isinstance(snapshot, dict) or not snapshot.get("request_id") or snapshot.get("key") != key:
+        raise check_gate.GateError("人に見せた申請の内容が分からないので確定しません。もう一度表示します",
+                                   "request-changed")
+    with _deciding(box):
         ledger = load_ledger(box)
-        ledger["requests"].pop(key, None)
-        _save(box, ledger)
-    return record
+        request = ledger["requests"].get(key)
+        block = ledger["blocks"].get(key)
+        if not request or not block or block.get("resolved_at") or block.get("version") != request.get("version"):
+            raise check_gate.GateError("確定できる申請がありません（確定・却下・取り下げのどれかが先に済んでいます）",
+                                       "request-missing")
+        if request_snapshot(request, block) != snapshot:
+            raise check_gate.GateError("表示した後に申請の内容（対象・区分・期限・理由・指紋）が変わったので"
+                                       "確定しませんでした。今の内容でもう一度表示します", "request-changed")
+        if not enabled(box):
+            raise check_gate.GateError("この環境では例外登録を確定できません（申請は残っています）",
+                                       "exception-disabled")
+        if not isinstance(proposal, dict):   # 確定の直前に案を作り直せなかった（マシンが消えた等）
+            _drop(box, key)
+            raise check_gate.GateError("確定の直前に今の検査の内容を確かめられませんでした。"
+                                       "詳細ノートで確認し直します", "fingerprint-changed")
+        current = proposal_fingerprint(proposal)
+        same_target = (proposal.get("source") == snapshot["source"]
+                       and proposal.get("files_digest") == snapshot["files_digest"]
+                       and proposal.get("target") == snapshot["target"])
+        if not (same_target and current and current == snapshot["fingerprint"] == snapshot["block_fingerprint"]):
+            _drop(box, key)
+            raise check_gate.GateError("表示した後に検査の内容（コード一式・規則・policy）が変わりました。"
+                                       "詳細ノートで確認し直します", "fingerprint-changed")
+        return register_exception(box, proposal=proposal, reason=snapshot.get("reason") or "",
+                                  days=snapshot.get("days"), visibility=snapshot.get("visibility") or "private",
+                                  fingerprint=current, now=now, request=snapshot)
 
 
 # ---------------------------------------------------------------- 例外登録
 def register_exception(box: Path, *, proposal: dict, reason: str, days: int = DEFAULT_DAYS,
-                       visibility: str = "private", fingerprint: str, now: "datetime | None" = None) -> dict:
+                       visibility: str = "private", fingerprint: str, now: "datetime | None" = None,
+                       request: "dict | None" = None) -> dict:
     """例外を名指しで登録する（承認台帳へ期限・理由・区分・版・指紋付きで入れる）。
 
     proposal は check_gate.propose の結果。problems がある案（policy に当たらない・deny・runner・
     dedicated 宣言なし等）は登録できない（二重の許可経路を作らない）。fingerprint は人に見せた指紋で、
     案の指紋と違えば登録しない。人の対話承認（confirm_request）からだけ呼ぶ。
+    request（申請のスナップショット）が渡されたら、控えを書くのと同じ書き込みで申請を使い終わる。
+    そのときに申請が見せたものと違っていれば（排他を守らない書き換え）、承認台帳の登録を戻して失敗にする。
     """
     if not enabled(box):
         raise check_gate.GateError("この環境では例外登録を使えません（承認台帳と policy を LLM が書けない環境で、"
@@ -413,9 +516,17 @@ def register_exception(box: Path, *, proposal: dict, reason: str, days: int = DE
               "target": proposal["target"], "source": proposal["source"],
               "files_digest": proposal["files_digest"], "revoked_at": None,
               "revoke_ticket": _ticket()}   # 詳細ノートの「取り消す」用の票（取り消しで使い終わる）
+    changed = None
     try:   # 控えが無い例外は実行しない（record_hold）ので、書けなければ登録を戻して失敗にする
         with _locked(box):
             ledger = load_ledger(box)
+            if request is not None:   # 申請を使い終わるのは控えを書くのと同じ書き込みで
+                key = request.get("key")
+                if request_snapshot(ledger["requests"].get(key), ledger["blocks"].get(key)) != request:
+                    changed = check_gate.GateError("表示した後に申請の内容が変わったので確定しませんでした。"
+                                                   "今の内容でもう一度表示します", "request-changed")
+                    raise changed
+                ledger["requests"].pop(key, None)
             ledger["exceptions"][exception["id"]] = record
             _save(box, ledger)
     except (OSError, check_gate.GateError) as error:
@@ -423,6 +534,8 @@ def register_exception(box: Path, *, proposal: dict, reason: str, days: int = DE
             check_gate.remove_approval(box, entry["id"])
         except (OSError, check_gate.GateError):
             pass   # 戻せなくても控えが無いので実行には使われない
+        if error is changed:
+            raise
         raise check_gate.GateError(f"例外登録の控え（{LEDGER_NAME}）を書けなかったので登録しませんでした: "
                                    f"{error}", "exception-record-failed") from None
     return record
@@ -442,6 +555,7 @@ def list_exceptions(box: Path, now: "datetime | None" = None) -> list:
     """例外の一覧（状態は承認台帳と取り消しの印から決める）。"""
     moment = _now(now)
     live = _live_exceptions(box)
+    usable = enabled(box)
     try:
         records = load_ledger(box)["exceptions"]
     except check_gate.GateError:
@@ -461,8 +575,10 @@ def list_exceptions(box: Path, now: "datetime | None" = None) -> list:
                 state = "取り消し中（実行しません。もう一度取り消すと終わります）"
             elif hold:
                 state = "確かめられません（控えが無いか読めないので実行しません。取り消すか登録し直します）"
+            elif not usable:
+                state = STATE_DISABLED   # 期限内でも、この環境では実行しない（有効と見せない）
             elif expires and expires > moment:
-                state = "有効"
+                state = STATE_ACTIVE
             else:
                 state = "期限切れ（確認待ちに戻っています）"
         else:
@@ -474,6 +590,13 @@ def list_exceptions(box: Path, now: "datetime | None" = None) -> list:
 
 def revoke_exception(box: Path, exception_id: str, now: "datetime | None" = None,
                      ticket: "str | None" = None) -> bool:
+    """例外を取り消す（決定の排他の中で。確定と同時には走らない）。手順は _revoke。"""
+    with _deciding(box):
+        return _revoke(box, exception_id, now, ticket)
+
+
+def _revoke(box: Path, exception_id: str, now: "datetime | None" = None,
+            ticket: "str | None" = None) -> bool:
     """例外を取り消す。冪等で、途中で止まってもやり直せば続きから終わる。
 
     1. 承認台帳（正本）の例外に取り消しの印（以後、控えがどうなっていてもこの承認では実行しない）
@@ -810,7 +933,7 @@ def _clean(text) -> str:
 
 
 def _exception_matches(item: dict, block: dict) -> bool:
-    return (item.get("state") == "有効" and item.get("source") == block.get("source")
+    return (item.get("state") == STATE_ACTIVE and item.get("source") == block.get("source")
             and item.get("files_digest") == block.get("files_digest") and item.get("target") == block.get("target")
             and item.get("fingerprint") == block.get("fingerprint"))
 
@@ -825,7 +948,8 @@ def render_note(box: Path, now: "datetime | None" = None) -> str:
              "goalie が止めた検査です。チェックは申請で、確定はウィザードの「ステートマシンの検査を承認する」で行います。",
              ""]
     if not usable:
-        lines += ["この環境では例外登録を使えません（設定の手順は README を見てください）。却下だけできます。", ""]
+        lines += ["この環境では例外登録を使えません。申請は残せますが、確定も実行もしません"
+                  "（設定の手順は README を見てください）。", ""]
     lines += [f"## 確認待ち（{len(blocks)} 件）", ""]
     if not blocks:
         lines += ["確認待ちはありません。", ""]
@@ -847,7 +971,9 @@ def render_note(box: Path, now: "datetime | None" = None) -> str:
         if int(block.get("count") or 0) >= SUGGEST_AT and fixable and usable:
             lines.append(f"- おすすめ: {block['count']} 回止まっています。問題なければ例外登録を検討してください"
                          "（自動では登録しません）。")
-        if key in ledger["requests"]:
+        if key in ledger["requests"] and not usable:
+            lines.append("- 申請済みです。この環境では確定も実行もしません。")
+        elif key in ledger["requests"]:
             lines.append("- 申請済みです。ウィザードの「ステートマシンの検査を承認する」で確定します。")
         elif any(_exception_matches(item, block) for item in exceptions_now):
             lines.append("- 例外として登録済みです。依頼を再開すると、実行の直前にもう一度照合します。")
@@ -856,18 +982,20 @@ def render_note(box: Path, now: "datetime | None" = None) -> str:
                          "検査の定義を直してください。")
         elif not block.get("fingerprint"):
             lines.append("- 今の検査の内容を確かめられないので申請できません。もう一度止まったときに選べます。")
-        elif usable and ticket:
+        elif ticket:
             for days in DAY_CHOICES:
                 mark = "（既定）" if days == DEFAULT_DAYS else ""
                 lines.append(f"- [ ] 例外登録を申請する（{days} 日{mark}）"
                              f" <!-- goalie-exception:{key}:{ticket}:{days} -->")
             lines.append(f"- 登録の理由: {_clean(block.get('machine'))} の検査をこの版で実行してよい"
                          f" <!-- goalie-reason:{key} -->")
-        if ticket and key not in ledger["requests"]:
-            lines.append(f"- [ ] 却下する（版が変わるまで表示しない） <!-- goalie-reject:{key}:{ticket} -->")
+        # 申請中は申請の却下票（無効の環境でも有効化を待たずに却下できる）、そうでなければブロックの票
+        request = ledger["requests"].get(key)
+        reject_ticket = (request.get("reject_ticket") or "") if request else ticket
+        if reject_ticket:
+            lines.append(f"- [ ] 却下する（版が変わるまで表示しない） <!-- goalie-reject:{key}:{reject_ticket} -->")
         lines.append("")
-    active = [item for item in exceptions_now
-              if item["state"] == "有効" or item["state"].startswith(("取り消し中", "確かめられません"))]
+    active = [item for item in exceptions_now if revocable(item["state"])]
     lines += [f"## 登録中の例外（{len(active)} 件）", ""]
     if not active:
         lines += ["登録中の例外はありません。", ""]

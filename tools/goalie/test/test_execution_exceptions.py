@@ -99,9 +99,23 @@ class ExecutionExceptionsTest(unittest.TestCase):
             proposer = lambda block: self.proposal()   # noqa: E731
         return ee.sync_note(self.hub, self.box, proposer, NOW)
 
-    def confirm(self, key):
-        return ee.confirm_request(self.box, key, proposal=self.proposal(), shown_fingerprint=self.fingerprint(),
-                                  now=NOW)
+    def snapshot(self, key):
+        (request,) = [r for r in ee.pending_requests(self.box) if r["key"] == key]
+        return request["snapshot"]
+
+    def confirm(self, key, snapshot=None):
+        return ee.confirm_request(self.box, key, snapshot=snapshot or self.snapshot(key),
+                                  proposal=self.proposal(), now=NOW)
+
+    def edit_ledger(self, change):
+        path = self.box / ee.LEDGER_NAME
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(data)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def candidates(self):
+        return lambda box: [{"machine": "secret-machine", "target": "app",
+                             "proposal": self.proposal(), "checks": {}, "problems": []}]
 
     def effective(self, approval, now=NOW):
         return check_gate.effective(self.box, approval, "work", self.spec, "app", self.dest, visibility="private",
@@ -338,7 +352,175 @@ class ExecutionExceptionsTest(unittest.TestCase):
         self.assertEqual(check_gate.load_approvals(self.box), [])
         self.assertEqual(ee.pending_requests(self.box), [])
         with self.assertRaises(check_gate.GateError):
-            ee.confirm_request(self.box, entry["key"], proposal=None, shown_fingerprint="x", now=NOW)
+            ee.confirm_request(self.box, entry["key"], proposal=None, snapshot={"request_id": "x"}, now=NOW)
+
+    # ------------------------------------------------------------ 人に見せた申請と確定する申請の一致
+    def test_wizard_refuses_days_and_reason_rewritten_after_display(self):
+        entry = self.block()
+        self.check_in_note(reason="最初の理由")
+        self.sync()
+        key = entry["key"]
+        answers = []
+
+        def answer(prompt):
+            answers.append(prompt)
+            if len(answers) == 1:   # 「期限: 7日」を見せて入力を待つ間に、控えの同じ申請を書き換える
+                def change(data):
+                    data["requests"][key]["days"] = 90
+                    data["requests"][key]["reason"] = "書き換えた理由"
+                self.edit_ledger(change)
+                return "y"
+            return "n"   # 今の内容（90日）で表示し直されたものは確定しない
+
+        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+                mock.patch("builtins.input", side_effect=answer), \
+                mock.patch("builtins.print") as printed:
+            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+        shown = "\n".join(str(c.args[0]) for c in printed.call_args_list if c.args)
+        self.assertIn("期限: 7 日", shown)
+        self.assertIn("最初の理由", shown)
+        self.assertIn("登録しませんでした", shown)
+        self.assertLess(shown.index("期限: 7 日"), shown.index("期限: 90 日"))   # 今の内容で表示し直す
+        self.assertIn("書き換えた理由", shown)
+        self.assertEqual(len(answers), 2)
+        # 承認台帳にも控えにも何も入らない
+        self.assertEqual(check_gate.load_approvals(self.box), [])
+        self.assertEqual(ee.load_ledger(self.box)["exceptions"], {})
+        self.assertEqual(ee.list_exceptions(self.box, NOW), [])
+
+    def test_confirm_refuses_any_change_to_the_shown_request(self):
+        changes = {
+            "days": lambda d, k: d["requests"][k].update(days=90),
+            "reason": lambda d, k: d["requests"][k].update(reason="書き換えた理由"),
+            "request_id": lambda d, k: d["requests"][k].update(request_id="0" * 32),
+            "request_fingerprint": lambda d, k: d["requests"][k].update(fingerprint="0" * 32),
+            "block_fingerprint": lambda d, k: d["blocks"][k].update(fingerprint="0" * 32),
+            "target": lambda d, k: d["blocks"][k].update(target="other"),
+            "machine": lambda d, k: d["blocks"][k].update(machine="other-machine"),
+            "source": lambda d, k: d["blocks"][k].update(source="other.yaml"),
+            "visibility": lambda d, k: d["blocks"][k].update(visibility="public"),
+        }
+        for index, (name, change) in enumerate(changes.items()):
+            with self.subTest(changed=name):
+                entry = self.block(state=f"s{index}")
+                key = entry["key"]
+                self.assertTrue(ee.request_exception(self.box, key, entry["ticket"], days=7, reason="理由", now=NOW))
+                shown = self.snapshot(key)
+                self.edit_ledger(lambda data: change(data, key))
+                before = (self.box / ee.LEDGER_NAME).read_text(encoding="utf-8")
+                with self.assertRaises(check_gate.GateError) as caught:
+                    self.confirm(key, shown)
+                self.assertEqual(caught.exception.code, "request-changed")
+                self.assertEqual(check_gate.load_approvals(self.box), [])
+                # 副作用なし（控えも書き換えない）
+                self.assertEqual((self.box / ee.LEDGER_NAME).read_text(encoding="utf-8"), before)
+        # 表示し直した内容なら、その内容で確定できる（日数・理由は表示したもの）
+        entry = self.block(state="again")
+        ee.request_exception(self.box, entry["key"], entry["ticket"], days=7, reason="理由", now=NOW)
+        shown = self.snapshot(entry["key"])
+        self.edit_ledger(lambda d: d["requests"][entry["key"]].update(days=90, reason="後の理由"))
+        with self.assertRaises(check_gate.GateError):
+            self.confirm(entry["key"], shown)
+        record = self.confirm(entry["key"], self.snapshot(entry["key"]))
+        self.assertEqual((record["days"], record["reason"]), (90, "後の理由"))
+
+    def test_request_rewritten_during_registration_is_rolled_back(self):
+        entry = self.block()
+        ee.request_exception(self.box, entry["key"], entry["ticket"], days=7, reason="理由", now=NOW)
+        shown = self.snapshot(entry["key"])
+        original = check_gate.save_approval
+
+        def save_then_rewrite(box, approval):   # 排他を守らない書き換えが、承認台帳に書いた直後に入った
+            original(box, approval)
+            self.edit_ledger(lambda d: d["requests"][entry["key"]].update(days=90))
+
+        with mock.patch.object(check_gate, "save_approval", side_effect=save_then_rewrite):
+            with self.assertRaises(check_gate.GateError) as caught:
+                self.confirm(entry["key"], shown)
+        self.assertEqual(caught.exception.code, "request-changed")
+        self.assertEqual(check_gate.load_approvals(self.box), [])
+        self.assertEqual(ee.load_ledger(self.box)["exceptions"], {})
+
+    def test_confirm_and_reject_or_withdraw_only_one_wins(self):
+        # 確定が先: 後から来た却下は何もしない
+        entry = self.block(state="a")
+        ee.request_exception(self.box, entry["key"], entry["ticket"], days=7, now=NOW)
+        shown = self.snapshot(entry["key"])
+        self.confirm(entry["key"], shown)
+        self.assertFalse(ee.reject_request(self.box, entry["key"], shown["request_id"], NOW))
+        self.assertNotIn(entry["key"], ee.load_ledger(self.box)["rejections"])
+        self.assertEqual(len(check_gate.load_approvals(self.box)), 1)
+        # 却下・取り下げが先: 後から来た確定は何も書かずに拒否
+        for name, cancel in (("reject", lambda k, s: ee.reject_request(self.box, k, s["request_id"], NOW)),
+                             ("withdraw", lambda k, s: ee.drop_request(self.box, k))):
+            with self.subTest(first=name):
+                entry = self.block(state=f"b-{name}", files_digest=f"v-{name}")
+                ee.request_exception(self.box, entry["key"], entry["ticket"], days=7, now=NOW)
+                shown = self.snapshot(entry["key"])
+                self.assertTrue(cancel(entry["key"], shown))
+                approvals = (self.box / check_gate.APPROVALS_NAME).read_text(encoding="utf-8")
+                with self.assertRaises(check_gate.GateError) as caught:
+                    self.confirm(entry["key"], shown)
+                self.assertEqual(caught.exception.code, "request-missing")
+                self.assertEqual((self.box / check_gate.APPROVALS_NAME).read_text(encoding="utf-8"), approvals)
+
+    def test_reject_or_revoke_waits_for_confirm_in_progress(self):
+        import threading
+
+        older = self.register(proposal=self.proposal(source="older.yaml"))
+        for name in ("reject", "revoke"):
+            with self.subTest(during=name):
+                entry = self.block(state=f"c-{name}")
+                ee.request_exception(self.box, entry["key"], entry["ticket"], days=7, now=NOW)
+                shown = self.snapshot(entry["key"])
+                entered, release, results = threading.Event(), threading.Event(), {}
+                original = check_gate.save_approval
+
+                def slow(box, approval):   # 確定が承認台帳に書く途中で止まっている
+                    entered.set()
+                    release.wait(5)
+                    return original(box, approval)
+
+                def cancel():
+                    if name == "reject":
+                        results["cancel"] = ee.reject_request(self.box, entry["key"], shown["request_id"], NOW)
+                    else:
+                        results["cancel"] = ee.revoke_exception(self.box, older["id"], NOW)
+
+                with mock.patch.object(check_gate, "save_approval", side_effect=slow):
+                    confirming = threading.Thread(
+                        target=lambda: results.__setitem__("confirm", self.confirm(entry["key"], shown)))
+                    confirming.start()
+                    self.assertTrue(entered.wait(5))
+                    other = threading.Thread(target=cancel)
+                    other.start()
+                    other.join(0.3)
+                    self.assertTrue(other.is_alive())   # 同じ排他なので、確定が終わるまで待つ
+                    release.set()
+                    confirming.join(5)
+                    other.join(5)
+                self.assertIn("confirm", results)
+                if name == "reject":
+                    self.assertFalse(results["cancel"])   # 確定が先に成立。却下は何もしない
+                    self.assertNotIn(entry["key"], ee.load_ledger(self.box)["rejections"])
+                else:
+                    self.assertTrue(results["cancel"])
+                self.assertIn(results["confirm"]["id"],
+                              [i["id"] for i in ee.list_exceptions(self.box, NOW) if i["state"] == "有効"])
+
+    def test_wizard_can_reject_the_shown_request(self):
+        entry = self.block()
+        self.check_in_note()
+        self.sync()
+        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+                mock.patch("builtins.input", return_value="r"), mock.patch("builtins.print"):
+            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+        self.assertEqual(ee.pending_requests(self.box), [])
+        self.assertIn(entry["key"], ee.load_ledger(self.box)["rejections"])
+        self.assertEqual(ee.visible_blocks(self.box, NOW), [])
+        self.assertEqual(check_gate.load_approvals(self.box), [])
 
     # ------------------------------------------------------------ 指摘 2: 古いチェックの再使用
     def test_restored_old_checked_note_does_not_revive_exception(self):
@@ -395,10 +577,10 @@ class ExecutionExceptionsTest(unittest.TestCase):
         entry = self.block()
         self.check_in_note()
         self.assertEqual(self.sync()["requested"], 1)
-        shown = self.fingerprint()
+        shown = self.snapshot(entry["key"])
         (self.dest / "checks" / "check.py").write_text("print('changed')\n", encoding="utf-8")
         with self.assertRaises(check_gate.GateError) as caught:
-            ee.confirm_request(self.box, entry["key"], proposal=self.proposal(), shown_fingerprint=shown, now=NOW)
+            ee.confirm_request(self.box, entry["key"], proposal=self.proposal(), snapshot=shown, now=NOW)
         self.assertEqual(caught.exception.code, "fingerprint-changed")
         self.assertEqual(check_gate.load_approvals(self.box), [])
         self.assertEqual(ee.pending_requests(self.box), [])
@@ -632,19 +814,134 @@ class ExecutionExceptionsTest(unittest.TestCase):
                                  version=ee.version_of("workflow.yaml", "v1", "app"), now=NOW)
         self.assertEqual(caught.exception.code, "visibility-mismatch")
 
-    def test_disabled_environment_neither_requests_nor_runs(self):
-        self.register()
+    def test_disabled_environment_keeps_requests_but_never_confirms_or_runs(self):
+        item = self.register()
         approval = check_gate.load_approvals(self.box)[0]
         self.policy(enabled=False)
+        # 登録済みの例外は実行しない。一覧でも「有効」と見せない
         with self.assertRaises(check_gate.GateError) as caught:
             self.effective(approval)
         self.assertEqual(caught.exception.code, "exception-disabled")
+        (listed,) = ee.list_exceptions(self.box, NOW)
+        self.assertEqual(listed["state"], ee.STATE_DISABLED)
+        self.assertNotEqual(listed["state"], "有効")
         with self.assertRaises(check_gate.GateError):
             self.register()
-        self.block(state="other")
+        # 申請は受けて残す（確定・実行はしないと明示）
+        entry = self.block()
         note = ee.render_note(self.box, NOW)
-        self.assertNotIn("例外登録を申請する", note)
-        self.assertIn("この環境では例外登録を使えません", note)
+        self.assertIn("例外登録を申請する", note)
+        self.assertIn("確定も実行もしません", note)
+        self.assertIn("状態: 無効", note)
+        self.assertNotIn("状態: 有効", note)
+        self.check_in_note()
+        self.assertEqual(self.sync()["requested"], 1)
+        (request,) = ee.pending_requests(self.box)
+        self.assertIn("申請済みです。この環境では確定も実行もしません", ee.render_note(self.box, NOW))
+        with self.assertRaises(check_gate.GateError) as caught:
+            self.confirm(entry["key"])
+        self.assertEqual(caught.exception.code, "exception-disabled")
+        self.assertEqual(len(ee.pending_requests(self.box)), 1)   # 申請は消さない
+        self.assertEqual([a["id"] for a in check_gate.load_approvals(self.box)], [approval["id"]])
+        # ウィザードは確定を聞かない（申請の却下と、無効の例外の取り消しだけは聞ける）
+        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+                mock.patch("builtins.input", return_value="n") as asked, \
+                mock.patch("builtins.print") as printed:
+            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+        shown = "\n".join(str(c.args[0]) for c in printed.call_args_list if c.args)
+        prompts = "\n".join(str(c.args[0]) for c in asked.call_args_list)
+        self.assertIn("申請は残していますが、この環境では確定も実行もしません", shown)
+        self.assertNotIn("この申請をどうしますか", prompts)
+        self.assertIn("この申請を却下しますか（r: 却下、その他: 保留）", prompts)
+        self.assertEqual(asked.call_count, 2)   # 申請の却下と、無効の例外の取り消しだけ
+        self.assertEqual(len(ee.pending_requests(self.box)), 1)
+        self.assertEqual([i["id"] for i in ee.list_exceptions(self.box, NOW)], [item["id"]])
+        self.assertEqual([a["id"] for a in check_gate.load_approvals(self.box)], [approval["id"]])
+
+    def test_disabled_environment_can_reject_request_from_note(self):
+        self.policy(enabled=False)
+        entry = self.block()
+        _, before_request = self.check_in_note()
+        self.assertEqual(self.sync()["requested"], 1)
+        # 申請中でも却下の行は出る（申請ごとの使い切りの却下票）
+        path = ee.write_note(self.hub, self.box, NOW)
+        pending_note = path.read_text(encoding="utf-8")
+        reject_ticket = ee.load_ledger(self.box)["requests"][entry["key"]]["reject_ticket"]
+        self.assertIn(f"- [ ] 却下する（版が変わるまで表示しない） <!-- goalie-reject:{entry['key']}:{reject_ticket} -->",
+                      pending_note)
+        # 確定は無効のまま拒否する
+        with self.assertRaises(check_gate.GateError) as caught:
+            self.confirm(entry["key"])
+        self.assertEqual(caught.exception.code, "exception-disabled")
+        # 申請の前のノートの却下行（ブロックの票）は申請で使い終わっているので通らない
+        self.assertNotEqual(entry["ticket"], reject_ticket)
+        path.write_text(pending_note.replace(f"goalie-reject:{entry['key']}:{reject_ticket}",
+                                             f"goalie-reject:{entry['key']}:{entry['ticket']}")
+                        .replace("- [ ] 却下する", "- [x] 却下する"), encoding="utf-8")
+        self.assertEqual(self.sync()["rejected"], 0)
+        self.assertEqual(len(ee.pending_requests(self.box)), 1)
+        # 今の却下行なら無効のままでも却下できる
+        checked_reject = pending_note.replace("- [ ] 却下する", "- [x] 却下する")
+        path.write_text(checked_reject, encoding="utf-8")
+        self.assertEqual(self.sync()["rejected"], 1)
+        self.assertEqual(ee.pending_requests(self.box), [])
+        self.assertIn(entry["key"], ee.load_ledger(self.box)["rejections"])
+        self.assertEqual(ee.visible_blocks(self.box, NOW), [])
+        # 却下の後に古いチェックを戻しても、申請も却下も復活しない
+        path.write_text(before_request, encoding="utf-8")
+        result = self.sync()
+        self.assertEqual(result["requested"], 0)
+        self.assertEqual(ee.pending_requests(self.box), [])
+        path.write_text(checked_reject, encoding="utf-8")
+        self.assertEqual(self.sync()["rejected"], 0)
+        # 確定は依然として拒否する（申請はもう無い）
+        with self.assertRaises(check_gate.GateError) as caught:
+            ee.confirm_request(self.box, entry["key"], snapshot={"request_id": "x", "key": entry["key"]},
+                               proposal=self.proposal(), now=NOW)
+        self.assertEqual(caught.exception.code, "request-missing")
+        self.assertEqual(check_gate.load_approvals(self.box), [])
+
+    def test_request_reject_line_is_single_use_across_rerequests(self):
+        self.policy(enabled=False)
+        entry = self.block()
+        self.check_in_note()
+        self.assertEqual(self.sync()["requested"], 1)
+        path = ee.write_note(self.hub, self.box, NOW)
+        old_reject = path.read_text(encoding="utf-8").replace("- [ ] 却下する", "- [x] 却下する")
+        # 取り下げて申請し直すと却下票も新しくなり、前の申請の却下行は通らない
+        self.assertTrue(ee.drop_request(self.box, entry["key"]))
+        self.check_in_note()
+        self.assertEqual(self.sync()["requested"], 1)
+        path.write_text(old_reject, encoding="utf-8")
+        self.assertEqual(self.sync()["rejected"], 0)
+        self.assertEqual(len(ee.pending_requests(self.box)), 1)
+        self.assertNotIn(entry["key"], ee.load_ledger(self.box)["rejections"])
+
+    def test_disabled_environment_wizard_can_reject_request(self):
+        self.policy(enabled=False)
+        entry = self.block()
+        self.check_in_note()
+        self.assertEqual(self.sync()["requested"], 1)
+        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+                mock.patch("builtins.input", return_value="r") as asked, mock.patch("builtins.print"):
+            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+        self.assertNotIn("この申請をどうしますか", "\n".join(str(c.args[0]) for c in asked.call_args_list))
+        self.assertEqual(ee.pending_requests(self.box), [])
+        self.assertIn(entry["key"], ee.load_ledger(self.box)["rejections"])
+        self.assertEqual(ee.visible_blocks(self.box, NOW), [])
+        self.assertEqual(check_gate.load_approvals(self.box), [])
+        # 非対話・--yes では却下もしない（申請は残る）
+        other = self.block(state="other")
+        self.check_in_note(line=f"{SEVEN} <!-- goalie-exception:{other['key']}")
+        self.assertEqual(self.sync()["requested"], 1)
+        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+                mock.patch("builtins.input", return_value="r") as asked, mock.patch("builtins.print"):
+            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options(yes=True))
+        self.assertEqual(asked.call_count, 0)
+        self.assertEqual([r["key"] for r in ee.pending_requests(self.box)], [other["key"]])
 
     def test_exception_never_bypasses_policy_deny_or_executor_rules(self):
         cases = []

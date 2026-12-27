@@ -642,10 +642,13 @@ def doctor(args):
         blocks = execution_exceptions.visible_blocks(box)
         print(f"実行の確認待ち {len(blocks)} 件（詳細は専用ノート「{execution_exceptions.NOTE_NAME}」）")
         requests = execution_exceptions.pending_requests(box)
-        if requests:
+        usable = execution_exceptions.enabled(box)
+        if requests and usable:
             print(f"例外登録の確定待ち {len(requests)} 件（ウィザードの「ステートマシンの検査を承認する」を端末で開いて確定します）")
+        elif requests:
+            print(f"例外登録の申請 {len(requests)} 件（残していますが、この環境では確定も実行もしません）")
         items = execution_exceptions.list_exceptions(box)
-        if (requests or items) and not execution_exceptions.enabled(box):
+        if (requests or items) and not usable:
             print("例外登録はこの環境では使えません（承認台帳と policy を LLM が書けない環境でだけ有効にします）")
         for item in items:
             print(f"例外 {item['state']}: {item.get('machine')}（振り先 {item.get('target')}）"
