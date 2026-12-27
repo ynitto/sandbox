@@ -537,6 +537,17 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
                       "結論を変えてもかまいません。"]
         else:
             lines += [head, action.get("action") or "（このステートのアクション文はありません。依頼文に沿って進めます）"]
+            retry = action.get("effect_retry")
+            verify = action.get("effect_verify")
+            if isinstance(verify, str) and verify.strip():
+                if retry == "never":
+                    lines += [f"実行前に {verify} を読み、現在の状態を控えます。実行は1回だけ。"
+                              f"実行後に {verify} を読み直し、変わっていなければ押し直さず、"
+                              "実行回数・読み直した状態・入力値を報告に書いて止めます。"]
+                elif retry == "once_after_verify":
+                    lines += [f"実行前に {verify} を読み、現在の状態を控えます。"
+                              f"実行後に {verify} を読み直し、変わっていなければ同じ入力でもう1回だけ実行し、"
+                              "それでも変わらなければ、実行回数・読み直した状態・入力値を報告に書いて止めます。"]
         if machine["state"] in machine.get("checked", []) and machine["phase"] == "state":
             lines += ["報告のあと、goalie がこのステートの検査を実行します。通らなければ、出力を付けてこの手をやり直します。"]
             if machine.get("check_note"):

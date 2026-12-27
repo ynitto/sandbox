@@ -256,6 +256,25 @@ class MachineStepsTest(unittest.TestCase):
         self.assertEqual((env["PYTHONNOUSERSITE"], env["PYTHONSAFEPATH"]), ("1", "1"))
         self.assertNotIn(str(planted), env["PATH"])
 
+    def test_effect_retry_never(self):
+        self.machine("linear", LINEAR.replace("    description: 下書き",
+                                              "    effect_retry: never\n    effect_verify: 登録一覧"))
+        job_id, _ = self.hand("linear")
+        text = self.current(job_id)
+        self.assertIn("実行前に 登録一覧 を読み、現在の状態を控えます。実行は1回だけ。実行後に 登録一覧 を読み直し、変わっていなければ押し直さず", text)
+        self.assertIn("実行回数・読み直した状態・入力値を報告に書いて止めます", text)
+        self.assertNotIn("もう1回だけ", text)
+
+    def test_effect_retry_once_after_verify(self):
+        self.machine("linear", LINEAR.replace("    description: 下書き",
+                                              "    effect_retry: once_after_verify\n    effect_verify: 保存先"))
+        job_id, _ = self.hand("linear")
+        text = self.current(job_id)
+        self.assertIn("実行前に 保存先 を読み、現在の状態を控えます。実行後に 保存先 を読み直し、"
+                      "変わっていなければ同じ入力でもう1回だけ実行し、それでも変わらなければ、"
+                      "実行回数・読み直した状態・入力値を報告に書いて止めます", text)
+        self.assertNotIn("実行は1回だけ", text)
+
     def test_states_are_handed_one_by_one_and_rules_decide_the_way(self):
         self.machine("linear", LINEAR)
         job_id, text = self.hand("linear", "README を直す")
@@ -264,6 +283,8 @@ class MachineStepsTest(unittest.TestCase):
         first = self.current(job_id)
         self.assertIn("[1] ステート draft（下書き）", first)
         self.assertIn("README を直す の下書きを作る", first)
+        self.assertNotIn("実行は1回だけ", first)
+        self.assertNotIn("もう1回だけ", first)
         self.assertIn("1 行目は OK か FAILED のどれか", first)
         self.assertNotIn("結果: <番号>", first)   # 機械で決まる分岐は Luna に訊かない
         ticket = self.answer(job_id, "ちがう\n")

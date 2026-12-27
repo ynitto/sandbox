@@ -328,3 +328,68 @@ def test_strict_refs_refuses_outside_and_linked_files_before_reading(tmp_path):
     path.write_text(body.format(ref="linked.md"), encoding="utf-8")
     with pytest.raises(UnsafeReference):
         load_workflow(path, strict_references=True)
+
+
+@pytest.mark.parametrize("retry,verify,field", [
+    ("always", "一覧", "effect_retry"),
+    (True, "一覧", "effect_retry"),
+    (None, "一覧", "effect_retry"),
+    ("never", None, "effect_verify"),
+    ("once_after_verify", None, "effect_verify"),
+    ("never", "", "effect_verify"),
+    ("once_after_verify", "   ", "effect_verify"),
+    ("never", 42, "effect_verify"),
+])
+def test_invalid_effect_retry(tmp_path, retry, verify, field):
+    from scripts.engine import load_workflow, validate_workflow
+
+    path = tmp_path / "workflow.yaml"
+    fields = f"effect_retry: {json.dumps(retry)}"
+    if verify is not None:
+        fields += f"\n    effect_verify: {json.dumps(verify, ensure_ascii=False)}"
+    path.write_text(WORKFLOW.replace("output_key: kind", fields), encoding="utf-8")
+    wf = load_workflow(path)
+    error = wf.states["classify"].effect_retry_error
+    assert field in error and error in validate_workflow(wf)
+    result = subprocess.run([sys.executable, str(SCRIPT), str(path), "--states"],
+                            capture_output=True, text=True)
+    assert result.returncode != 0 and error in result.stderr
+
+
+@pytest.mark.parametrize("retry", ["never", "once_after_verify", ""])
+def test_effect_retry_payload(tmp_path, retry):
+    from scripts.engine import load_workflow, validate_workflow
+
+    path = tmp_path / "workflow.yaml"
+    fields = f"effect_retry: {retry}\n    effect_verify: 登録一覧" if retry else "output_key: kind"
+    path.write_text(WORKFLOW.replace("output_key: kind", fields), encoding="utf-8")
+    wf = load_workflow(path)
+    assert not validate_workflow(wf)
+    state = wf.states["classify"]
+    assert state.effect_retry == retry
+    assert state.effect_verify == ("登録一覧" if retry else "")
+    for flag in ("--state-action", "--state-check"):
+        payload = json.loads(run(str(path), "--state", "classify", flag))
+        if retry:
+            assert payload["effect_retry"] == retry
+            assert payload["effect_verify"] == "登録一覧"
+        else:
+            assert "effect_retry" not in payload and "effect_verify" not in payload
+
+
+@pytest.mark.parametrize("fields", [
+    "effect_verify: 登録一覧",
+    "effect_retry: never\n    effect_verify: 登録一覧\n    check_retries: 1",
+    "effect_retry: once_after_verify\n    effect_verify: 登録一覧\n    max_retries: 1",
+    "effect_retry: never\n    effect_verify: \"一覧\\n詳細\"",
+])
+def test_effect_retry_conflicts_and_lone_verify(tmp_path, fields):
+    from scripts.engine import load_workflow, validate_workflow
+    path = tmp_path / "workflow.yaml"
+    path.write_text(WORKFLOW.replace("output_key: kind", fields), encoding="utf-8")
+    assert validate_workflow(load_workflow(path))
+    for flag in ("--state-action", "--state-check"):
+        result = subprocess.run([sys.executable, str(SCRIPT), str(path),
+                                 "--state", "classify", flag],
+                                capture_output=True, text=True)
+        assert result.returncode != 0

@@ -236,6 +236,9 @@ def main() -> None:
         print(f"ERROR: ステート '{args.state}' が見つかりません", file=sys.stderr)
         sys.exit(1)
 
+    effect = ({"effect_retry": state.effect_retry, "effect_verify": state.effect_verify}
+              if state.effect_retry else {})
+
     # --state-check: 検査の宣言を正規化して返す（終端判定より前 — 宣言の照会であって遷移ではない）
     if args.state_check:
         errors = [e for e in validate_workflow(wf) if args.state in e]
@@ -246,6 +249,7 @@ def main() -> None:
             "state": args.state,
             "check": state.check,
             "check_retries": state.check_retries,
+            **effect,
             "check_on_exhausted": state.check_on_exhausted,
             "check_feedback": state.check_feedback,
             "max_tool_rounds": state.max_tool_rounds,
@@ -286,6 +290,7 @@ def main() -> None:
             "output_key": state.output_key,
             "judge_only": bool(state.judge),
             "judge_required": state.judge_required,
+            **effect,
             "check": bool(state.check),
             "max_steps": wf.config.max_steps,
         }, ensure_ascii=False, indent=2))
