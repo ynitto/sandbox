@@ -33,7 +33,7 @@ DAG_TEMPLATES = HERE / "dags"
 CHANGE_WATCH = REPO / "tools/change-watch"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
-    "goalie.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
+    "goalie.py", "setup_wizard.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "intake.py", "intake_mark.py", "feed_events.py",
     "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
@@ -466,7 +466,8 @@ def split_names(values) -> list[str]:
 
 GOALIE_CONFIG = Path(".goalie/config/goalie.json")
 # agent-batch（goalie batch）にまとめる前に別の DAG だったもの。手編集が無ければウィザードが消す。
-OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "intake-archive.yaml")
+OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "intake-archive.yaml",
+            "intake-teams.yaml", "intake-crawler.yaml")
 
 
 # 集約マークダウンの取得元（source）のうち、「今日」が既定で読むもの。
@@ -643,6 +644,7 @@ MODES = (
     ("migrate", "ハブの .goalie の置き場所を移す・戻す"),
     ("wiki-migrate", "Wiki の移行・保存先変更"),
     ("approve-checks", "ステートマシンの検査を承認する"),
+    ("legacy", "旧設定・旧経路の点検と削除"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 GROUPS = (
@@ -2123,6 +2125,14 @@ class Wizard:
                 # 一度書いたことを残す。次に項目が無ければ、人が消したとみなして足し直さない。
                 self.settings["today_pilot"] = self.today
             for path in old:
+                try:
+                    check_unlinked(path)
+                except (OSError, ValueError):
+                    self.note(f"リンクまたは読取不可のため保持 {path}", alert=True)
+                    continue
+                if not self.unedited(path):
+                    self.note(f"変更されたため保持 {path}", alert=True)
+                    continue
                 path.unlink(missing_ok=True)
                 self.generated.pop(str(path), None)
                 self.note(f"手編集のない {path} を消しました（agent-batch の goalie batch が引き継ぎます）。")
@@ -2148,6 +2158,11 @@ class Wizard:
         for name in OLD_DAGS:
             for folder in dict.fromkeys(f for f in (directory, self.dagu_dags, self.root / "dagu") if f):
                 path = folder / name
+                try:
+                    check_unlinked(path)
+                except (OSError, ValueError):
+                    self.note(f"リンクまたは読取不可のため保持 {path}", alert=True)
+                    continue
                 if not path.exists() and not path.is_symlink():
                     continue
                 if self.unedited(path):
@@ -2156,7 +2171,7 @@ class Wizard:
                         self.note(f"手編集のない {path} を消します（agent-batch の goalie batch が引き継ぎます）。")
                 else:
                     self.note(f"{path} は手編集があるため残します。agent-batch と同じ仕事を二重に動かすので、"
-                              "Dagu から外してください。", alert=True)
+                              "開始メニューの「旧設定・旧経路の点検と削除」で確認してください。", alert=True)
         return removable
 
     def places_overlap(self) -> bool:
@@ -2811,6 +2826,9 @@ class Wizard:
             return "未設定"
         result = self.run_goalie("system", "doctor", "--dir", str(self.hub))
         lines = result.stdout.splitlines()
+        for line in lines:
+            if line.startswith("旧経路点検 "):
+                self.note(line + "。稼働し得る経路・判定不能があれば更新未完了です。開始メニューの旧経路点検を開いてください。")
         problems = [line for line in lines if line.startswith("異常 ")]
         if result.returncode and not problems:
             problems = (result.stderr.strip().splitlines() or ["doctor を実行できませんでした。"])[-1:]
@@ -3292,6 +3310,477 @@ def approve_checks(options: Options) -> int:
     return 0
 
 
+OLD_MODULES = ("intake_adapters", "intake_archive", "intake_cleanup", "intake_import", "mail_adapter",
+               "meeting_adapter", "raw_cleanup", "teams_adapter", "knowledge_intake", "knowledge_notes")
+OLD_SCRIPTS = {m + ".py" for m in OLD_MODULES}
+# 旧 DAG が呼ぶ現役のスクリプトと外部アダプターも参照だけ点検する。
+DAG_SCRIPTS = OLD_SCRIPTS | {"goalie.py", "intake_mark.py", "intake.py", "teams_export.py"}
+OLD_KEYS = {"intake": ("wiki", "allow", "source", "archive_shared", "teams", "mail", "meetings"),
+            "": ("intake_cleanup", "raw_cleanup"), "schedule": ("intake_cleanup", "raw_cleanup")}
+ACTIVE, INERT, UNKNOWN = "旧経路が稼働し得る", "残っているだけで稼働経路は無い", "判定不能"
+OLD_REF = re.compile(r"(?<![\w-])(?:" + "|".join((*OLD_MODULES, *(Path(n).stem for n in OLD_DAGS))) + r")(?![\w-])")
+NEW_SUFFIX = re.compile(r"(?:\.\d+)?\.new$")
+
+
+@dataclass(frozen=True)
+class LegacyItem:
+    path: Path
+    impact: str
+    status: str
+    digest: str = ""
+    key: str = ""
+    edited: str = ""
+
+    @property
+    def selectable(self):
+        return bool(self.digest)
+
+
+def legacy_summary(items):
+    return "旧経路点検 " + "、".join(f"{status} {sum(i.status == status for i in items)} 件"
+                                   for status in (ACTIVE, INERT, UNKNOWN))
+
+
+def check_unlinked(path):
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("リンクは点検・削除しません")
+
+
+def legacy_bytes(path):
+    check_unlinked(path)
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("通常ファイルではありません")
+    return path.read_bytes()
+
+
+def legacy_json(data):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("重複キー")
+        return obj
+
+    obj = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique)
+    if not isinstance(obj, dict):
+        raise ValueError("設定形式が不正です")
+    json.dumps(obj, allow_nan=False)
+    return obj
+
+
+def without_legacy_keys(data, keys):
+    config = legacy_json(data)
+    for dotted in keys:
+        section, _, key = dotted.rpartition(".")
+        if key not in OLD_KEYS.get(section, ()):
+            raise ValueError("廃止キーではありません")
+        del (config[section] if section else config)[key]
+    return json_text(config)
+
+
+def legacy_commands(path):
+    """Dagu の実行ステップだけを見る。説明・コメント・未使用の環境変数は参照に数えない。"""
+    import personal_ops
+    check_unlinked(path)
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("通常ファイルではありません")
+    doc = personal_ops.yaml_object(path)
+    env = {}
+    entries = doc.get("env", [])
+    for entry in entries if isinstance(entries, list) else [entries]:
+        if isinstance(entry, dict):
+            env.update(entry)
+    commands = []
+    for step in doc.get("steps", []):
+        if not isinstance(step, dict):
+            raise ValueError("steps")
+        action = step.get("with", step)
+        if not isinstance(action, dict):
+            continue
+        command = action.get("command")
+        if not isinstance(command, str):
+            continue
+        args = action.get("args", [])
+        if not isinstance(args, list):
+            raise ValueError("args")
+        values = [str(env.get(v[2:-1], v)) if v.startswith("${") and v.endswith("}") else v
+                  for v in map(str, args)]
+        if not values and " " in command:
+            import shlex
+            parts = [part.strip("\"'") for part in shlex.split(command, posix=False)]
+            if not parts:
+                continue
+            command, *values = parts
+        while values and values[0] in ("-B", "-u", "-I", "-O"):
+            values.pop(0)
+        commands.append((command, values))
+    return commands
+
+
+def inspect_legacy(hub):
+    """読み取り専用。配置記録と実際の登録を区別し、削除可能な既知ファイルだけに指紋を付ける。"""
+    import runner
+    items = []
+    box = hub / runner.BOX_NAME
+
+    def issue(path, label, status=UNKNOWN):
+        item = LegacyItem(path, label, status)
+        if item not in items:
+            items.append(item)
+
+    snapshots = {}
+
+    def read(path):
+        if path in snapshots:
+            return snapshots[path]
+        try:
+            snapshots[path] = legacy_bytes(path)
+            return snapshots[path]
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            issue(path, "読取不可・リンク")
+            return None
+
+    def obj(path):
+        data = read(path)
+        try:
+            return legacy_json(data) if data is not None else {}
+        except (ValueError, RecursionError):
+            issue(path, "JSON 不正")
+            return {}
+
+    def children(folder):
+        try:
+            check_unlinked(folder)
+            return sorted(folder.iterdir())
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError):
+            issue(folder, "配置先を確認できません")
+            return []
+
+    record = box / "setup-state.json"
+    state = obj(record)
+    settings = state.get("settings")
+    if not isinstance(settings, dict):
+        issue(record, "配置記録なし")
+        settings = {}
+    generated = state.get("generated", {})
+
+    def setting(name, default):
+        value = settings.get(name)
+        if value is None:
+            return default
+        if isinstance(value, str) and "\0" not in value and Path(value).is_absolute():
+            return Path(value)
+        issue(record, name + " 不正")
+        return default
+
+    def candidate(path, impact, status, key=""):
+        data = read(path)
+        if data is None:
+            return
+        edited = "手編集あり・記録なし"
+        try:
+            if isinstance(generated, dict) and generated.get(str(path)) == content_digest(data.decode("utf-8-sig")):
+                edited = "手編集なし"
+        except UnicodeError:
+            pass
+        items.append(LegacyItem(path, impact, status, hashlib.sha256(data).hexdigest(), key, edited))
+
+    goalie = setting("goalie_path", GOALIE)
+    if goalie.name != "goalie.py" or read(goalie) is None:
+        issue(goalie, "記録された goalie.py を確認できません")
+    python = setting("python", None)
+    live = detect_dagu_dags()
+    staging = setting("root_dir", hub.parent) / "dagu"
+    saved = setting("dagu", staging)
+    if live is None:
+        issue(saved, "Dagu 登録先不明")
+    elif os.path.normcase(str(live.resolve())) != os.path.normcase(str(saved.resolve())):
+        issue(live, f"Dagu 登録先が記録 {saved} と異なります")
+    references = {}
+
+    def reference(path, status, managed=True):
+        if not path.is_absolute() or ".." in path.parts or "\0" in str(path):
+            issue(path, "実行先を特定できません")
+            return
+        if read(path) is None:
+            issue(path, "実行先を読めません")
+            status = UNKNOWN
+        if path.name in ("goalie.py", "runner.py"):
+            expected = goalie.with_name(path.name)
+            if path != expected:
+                issue(path, f"別の {path.name}（記録 {expected}）", status)
+        elif path.stem in OLD_MODULES and path.suffix == ".py":
+            if not managed:
+                issue(path, "管理外の旧モジュール参照を手で確認")
+            elif references.get(path) != ACTIVE and status != INERT:
+                references[path] = status
+
+    def folder_key(folder):
+        try:
+            return os.path.normcase(str(folder.resolve()))
+        except (OSError, RuntimeError):
+            return os.path.normcase(os.path.abspath(folder))
+
+    folders = {}
+    for folder in (live, saved, staging):   # 同じ実体の別表記は1回だけ。登録先の表記を優先する
+        if folder is not None:
+            folders.setdefault(folder_key(folder), folder)
+    for folder in folders.values():
+        paths = children(folder)
+        if live and folder_key(folder) == folder_key(live):
+            for name in ("agent-cycle.yaml", "agent-batch.yaml"):
+                if folder / name not in paths:
+                    issue(folder / name, "現行 DAG がありません")
+        for path in paths:
+            base = NEW_SUFFIX.sub("", path.name)
+            old = base in OLD_DAGS
+            current = base in ("agent-cycle.yaml", "agent-batch.yaml")
+            if not (old or current or (live and folder_key(folder) == folder_key(live) and path.suffix in (".yaml", ".yml"))):
+                continue
+            status = INERT if base != path.name or (live and folder_key(folder) != folder_key(live)) else UNKNOWN
+            if current and base != path.name:
+                issue(path, "未反映の現行 DAG 案", INERT)
+            if old and status == INERT:
+                candidate(path, "旧 DAG を削除", status)
+                continue
+            try:
+                commands = legacy_commands(path)
+                if (old or current) and not commands:
+                    raise ValueError("実行ステップ不明")
+                verified = False
+                for command, args in commands:
+                    if not args or Path(args[0]).name not in DAG_SCRIPTS:
+                        if OLD_REF.search(command + " " + " ".join(args)) or "goalie.py" in command:
+                            issue(path, "DAG の実行形式を確認してください")
+                        continue
+                    script = Path(args[0])
+                    executable = shutil.which(command)
+                    ok = executable and re.fullmatch(r"(?:python[0-9.]*|py)(?:\.exe)?", Path(executable).name, re.I)
+                    if python and executable and Path(executable) != python:
+                        issue(path, f"Python {executable} が記録 {python} と異なります")
+                    route = status
+                    if (status != INERT and live and folder_key(folder) == folder_key(live) and ok and script.is_absolute()
+                            and ".." not in script.parts and read(script) is not None):
+                        route = ACTIVE
+                        verified = True
+                    elif status != INERT:
+                        issue(path, "Python・実行先不明")
+                    if not ok:
+                        continue
+                    reference(script, route)
+                    if not old and script.name in OLD_SCRIPTS:
+                        issue(path, "旧モジュール参照を修正", route)
+                if current and not verified and status != INERT:
+                    issue(path, "現行 DAG の実行先未確認")
+                if old and verified:
+                    status = ACTIVE
+            except (OSError, ValueError, TypeError, RecursionError, ImportError):
+                issue(path, "DAG を解析できません")
+            if old:
+                candidate(path, "旧 DAG を削除", status)
+
+    # アプリに貼り付けた登録値は、生成ファイルからは取得できない。
+    prompt = hub / "copilot-automation-prompt.txt"
+    issue(prompt, "Copilot の有効な登録はアプリで照合してください")
+    for path in dict.fromkeys([prompt, setting("copilot", prompt)] + [
+            p for p in children(hub) if NEW_SUFFIX.sub("", p.name) == prompt.name]):
+        data = read(path)
+        if data is None:
+            issue(path, "プロンプトを確認できません")
+            continue
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeError:
+            issue(path, "プロンプト読取不可")
+            continue
+        draft = path != prompt and NEW_SUFFIX.sub("", path.name) == prompt.name and path.parent == hub
+        if OLD_REF.search(text):
+            if draft:
+                candidate(path, "旧プロンプト案を削除", INERT)
+            else:
+                issue(path, "旧参照を手で修正")
+        for match in re.finditer(r"""["']([^"'\n]+\.py)["']|(?:^|\s)(\S+\.py)(?=\s|$)""", text):
+            script = Path(match[1] or match[2])
+            if script.name in ("goalie.py", "runner.py") or script.name in OLD_SCRIPTS:
+                reference(script, INERT if draft else UNKNOWN, managed=script.parent == goalie.parent)
+
+    for path in children(goalie.parent):
+        if NEW_SUFFIX.sub("", path.name) in OLD_SCRIPTS:
+            references.setdefault(path, INERT if NEW_SUFFIX.search(path.name) else UNKNOWN)
+    for path, status in references.items():
+        candidate(path, "旧 Python モジュールを削除", status)
+    caches = {goalie.parent / "__pycache__": set(OLD_MODULES)}
+    for path in references:
+        if path.suffix == ".py":
+            caches.setdefault(path.parent / "__pycache__", set()).add(path.stem)
+    for folder, stems in caches.items():
+        for path in children(folder):
+            if path.name.split(".")[0] in stems and re.fullmatch(r"\w+(?:\.[\w-]+(?:\.opt-\d+)?)?\.pyc", path.name):
+                candidate(path, "旧キャッシュを削除", INERT)
+
+    config = hub / GOALIE_CONFIG
+    if read(config) is None:
+        issue(config, "現行設定を確認できません")
+    settings_json = obj(config)
+    for section, keys in OLD_KEYS.items():
+        block = settings_json.get(section, {}) if section else settings_json
+        if not isinstance(block, dict):
+            issue(config, section + " の形式不正")
+            continue
+        for key in keys:
+            if key in block:
+                candidate(config, "旧設定のみ削除", UNKNOWN,
+                          f"{section}.{key}" if section else key)
+
+    home = setup_home()
+    installed = home / ".copilot/installed-plugins/goalie"
+    if installed in children(installed.parent):
+        issue(installed, "Copilot で goalie を手動アンインストール")
+    targets = box / "targets.json"
+    discipline = obj(targets).get("discipline", {})
+    location = discipline.get("state_dir") if isinstance(discipline, dict) else None
+    if location is None:
+        base = home / ("AppData/Local" if os.name == "nt" else ".local/state")
+        locations = [base / "goalie", base / "hookpack"]
+    elif isinstance(location, str) and "\0" not in location and Path(location).is_absolute():
+        locations = [Path(location)]
+    else:
+        issue(targets, "作法の配置先不明")
+        locations = []
+    for location in locations:
+        market = location / "plugin-marketplace"
+        manifest_path = market / ".github/plugin/marketplace.json"
+        shared = False
+        if read(manifest_path) is not None:
+            manifest = obj(manifest_path)
+            plugins = manifest.get("plugins")
+            shared = not (manifest.get("name") == "goalie" and isinstance(plugins, list) and len(plugins) == 1
+                          and isinstance(plugins[0], dict) and plugins[0].get("name") == "goalie")
+        for name in ("plugins/goalie/hooks.json", "plugins/goalie/plugin.json", ".github/plugin/marketplace.json"):
+            path = market / name
+            if shared:
+                if read(path) is not None:
+                    issue(path, "専用の配布定義と確認できません")
+                continue
+            candidate(path, "旧プラグイン配布ファイルを削除", UNKNOWN)
+    return items
+
+
+def remove_legacy(hub, selected):
+    """選択と停止確認の後だけ呼ぶ。全件を保存し、閉じた控えを検証してから変更する。"""
+    import zipfile
+    current = set(inspect_legacy(hub))
+    groups = {}
+    for item in selected:
+        if item.selectable and item in current:
+            groups.setdefault(item.path, []).append(item)
+        else:
+            print(f"変更・対象外のため保持 {item.path} {item.key}")
+    if not groups:
+        return
+    folder = hub / ".goalie/backups"
+    check_unlinked(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    backup = folder / f"legacy-{time.time_ns()}.zip"
+    manifest = {}
+    with os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output, \
+            zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for index, (path, items) in enumerate(groups.items()):
+            data = legacy_bytes(path)
+            if any(hashlib.sha256(data).hexdigest() != item.digest for item in items):
+                raise ValueError(f"控え作成中に変更されたため中止 {path}")
+            name = f"{index}/{path.name}"
+            manifest[name] = str(path)
+            archive.writestr(name, data)
+        archive.writestr("paths.json", json_text(manifest))
+    with zipfile.ZipFile(backup) as archive:
+        if archive.testzip() is not None:
+            raise ValueError("控えの検証に失敗しました")
+    print(f"控え {backup}")
+    for path, items in groups.items():
+        try:
+            data = legacy_bytes(path)
+        except (ValueError, OSError):
+            print(f"読取不可・変更のため保持 {path}")
+            continue
+        if hashlib.sha256(data).hexdigest() != items[0].digest:
+            print(f"変更されたため保持 {path}")
+            continue
+        if items[0].key:
+            import tempfile
+            content = without_legacy_keys(data, [item.key for item in items])
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+                temporary = Path(output.name)
+                try:
+                    output.write(content.encode("utf-8"))
+                    output.close()
+                    if legacy_bytes(path) != data:
+                        print(f"変更されたため保持 {path}")
+                        continue
+                    os.replace(temporary, path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        else:
+            path.unlink()
+
+
+def cleanup_legacy(options):
+    if options.check or options.yes or not interactive() or not sys.stdout.isatty():
+        return 2
+    hub = path_for(options.hub) if options.hub else ask_path("ハブ", last_hub(setup_home()))
+    if hub is None:
+        return 130
+    import runner
+    try:
+        check_unlinked(hub / runner.BOX_NAME)
+    except (OSError, ValueError):
+        print("ハブへのリンク経由では点検しません。実体のフォルダを指定してください。")
+        return 2
+    if not (hub / runner.BOX_NAME).is_dir():
+        print("受け箱のあるハブを指定してください。")
+        return 2
+    items = inspect_legacy(hub)
+    print("現行は agent-cycle.yaml / agent-batch.yaml と明示登録の intake.sources。")
+    print(legacy_summary(items))
+    choices = []
+    for item in items:
+        if item.selectable:
+            choices.append(item)
+        number = str(len(choices)) if item.selectable else "案内"
+        print(f"[{number}] {item.impact} {str(item.path)!r} {item.key} {item.edited}（{item.status}）")
+    if choices:
+        print(f"控えは {hub / '.goalie/backups'} の legacy-*.zip（設定は全文・実パスを含むため共有禁止）")
+        answer = input("削除番号（カンマ区切り、全部、既定はなし）> ").strip()
+        if answer in ("全部", "all"):
+            selected = choices
+        elif re.fullmatch(r"[1-9]\d*(?:[,、 ]+[1-9]\d*)*", answer):
+            numbers = sorted(set(map(int, re.split("[,、 ]+", answer))))
+            if numbers[-1] > len(choices):
+                print("範囲外のため中止")
+                return 2
+            selected = [choices[n - 1] for n in numbers]
+        else:
+            selected = []
+        if selected and input("Dagu と Copilot の両方を停止しましたか [y/N] > ").strip().lower() == "y":
+            try:
+                remove_legacy(hub, selected)
+            finally:
+                items = inspect_legacy(hub)
+                print("再診断", legacy_summary(items))
+    if any(item.status != INERT for item in items):
+        print("更新未完了。登録と参照先を確認してください。")
+        return 1
+    return 0
+
+
 def start(options: Options | None = None) -> int:
     """起動直後に何をするかを聞き、選んだ処理を進める。端末で起動する。
 
@@ -3313,6 +3802,8 @@ def start(options: Options | None = None) -> int:
             return migrate_layout(options)
         if mode == "wiki-migrate":
             return migrate_wiki(options)
+        if mode == "legacy":
+            return cleanup_legacy(options)
         if mode == "approve-checks":
             return approve_checks(options)
         options = replaced(options, check=mode == "check")

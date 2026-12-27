@@ -818,16 +818,19 @@ class SetupWizardTests(unittest.TestCase):
     def test_old_dags_are_removed_unless_edited(self):
         self.invoke("--yes")
         old, edited = self.dag.with_name("intake-mark.yaml"), self.harvest
-        old.write_text("x: 1\n", encoding="utf-8")
+        extra = [self.dag.with_name(name) for name in ("intake-teams.yaml", "intake-crawler.yaml")]
+        for path in [old, *extra]:
+            path.write_text("x: 1\n", encoding="utf-8")
         edited.write_text("y: 1\n", encoding="utf-8")
         state = json.loads(self.state.read_text(encoding="utf-8"))
-        state["generated"][str(old)] = setup_wizard.content_digest("x: 1\n")
+        for path in [old, *extra]:
+            state["generated"][str(path)] = setup_wizard.content_digest("x: 1\n")
         self.state.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         output = self.invoke("--check")
         self.assertIn(f"手編集のない {old} を消します", output)
         self.assertTrue(old.exists())
         output = self.invoke("--yes")
-        self.assertFalse(old.exists())
+        self.assertFalse(any(path.exists() for path in [old, *extra]))
         self.assertTrue(edited.exists())
         self.assertIn(f"{edited} は手編集があるため残します", output)
         self.assertNotIn(str(old), json.loads(self.state.read_text(encoding="utf-8"))["generated"])
@@ -2228,6 +2231,161 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual((wizard.hub, wizard.sources["hub"]), (self.hub, "前回"))
         self.assertEqual(wizard.root, self.root)
         self.assertEqual(wizard.stay, 0)
+
+
+class LegacyCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.hub = self.root / "hub"
+        self.dags = self.root / "dagu"
+        self.dags.mkdir()
+        self.goalie = self.root / "tools/goalie/goalie.py"
+        self.goalie.parent.mkdir(parents=True)
+        self.goalie.touch()
+        self.config = self.hub / setup_wizard.GOALIE_CONFIG
+        self.config.parent.mkdir(parents=True)
+        record = self.hub / runner.BOX_NAME / "setup-state.json"
+        record.parent.mkdir()
+        record.write_text(json.dumps({"settings": {"goalie_path": str(self.goalie), "dagu": str(self.dags)}}))
+        self.enterContext(patch.object(setup_wizard, "setup_home", return_value=self.root))
+        self.live = self.enterContext(patch.object(setup_wizard, "detect_dagu_dags", return_value=self.dags))
+
+    def scan(self):
+        return setup_wizard.inspect_legacy(self.hub)
+
+    def dialog(self, *answers):
+        output = io.StringIO()
+        with redirect_stdout(output), patch.object(output, "isatty", return_value=True), \
+                patch.object(setup_wizard, "interactive", return_value=True), patch("builtins.input", side_effect=answers):
+            setup_wizard.cleanup_legacy(setup_wizard.Options(hub=str(self.hub)))
+        return output.getvalue()
+
+    def test_plugin_keeps_unknown_and_installed_files(self):
+        state = self.root / "custom"
+        (self.hub / runner.BOX_NAME / "targets.json").write_text(
+            json.dumps({"discipline": {"state_dir": str(state)}}))
+        market = state / "plugin-marketplace"
+        plugin = market / "plugins/goalie"
+        plugin.mkdir(parents=True)
+        installed = self.root / ".copilot/installed-plugins/goalie"
+        installed.mkdir(parents=True)
+        manifest = market / ".github/plugin/marketplace.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"name": "goalie", "plugins": [{"name": "goalie"}]}))
+        keep = [plugin / "notes.md", installed / "hooks.json", state / "ledger.json"]
+        remove = [plugin / "hooks.json", plugin / "plugin.json"]
+        for path in keep + remove:
+            path.write_text("{}")
+        output = self.dialog("全部", "y")
+        self.assertIn("手動アンインストール", output)
+        self.assertTrue(all(path.exists() for path in keep))
+        self.assertFalse(any(path.exists() for path in remove + [manifest]))
+
+    def test_missing_python_and_unregistered_dag(self):
+        path = self.dags / "intake-mark.yaml"
+        script = self.goalie.with_name("intake_mark.py")
+        script.touch()
+        path.write_text(yaml.safe_dump({"steps": [{"command": "no-such-python", "args": [str(script)]}]}))
+        self.assertFalse(any(i.status == setup_wizard.ACTIVE for i in self.scan()))
+        self.live.return_value = self.root / "elsewhere"
+        self.live.return_value.mkdir()
+        self.assertTrue(any(i.path == path and i.status == setup_wizard.INERT for i in self.scan()))
+
+    def test_noninteractive_modes_cannot_select(self):
+        with patch("builtins.input", side_effect=AssertionError):
+            for opts in ({"yes": True}, {"check": True}, {}):
+                with patch.object(setup_wizard, "interactive", return_value=bool(opts)):
+                    self.assertEqual(setup_wizard.cleanup_legacy(setup_wizard.Options(**opts)), 2)
+
+    def test_routes_and_drafts(self):
+        module = self.root / "intake_archive.py"
+        module.touch()
+        dag = self.dags / "intake-teams.yaml"
+        dag.write_text(yaml.safe_dump({"steps": [{"with": {"command": sys.executable, "args": [str(module)]}}]}))
+        draft = self.dags / "intake-crawler.yaml.2.new"
+        draft.touch()
+        cache = self.goalie.parent / "__pycache__/mail_adapter.cpython-312.pyc"
+        cache.parent.mkdir()
+        cache.touch()
+        prompt = self.hub / "copilot-automation-prompt.txt"
+        prompt.write_text("intake_archive")
+        proposal = prompt.with_suffix(".txt.new")
+        proposal.write_text("intake-archive.yaml")
+        safe = prompt.with_suffix(".txt.2.new")
+        safe.write_text("runner.py")
+        found = {i.path: i for i in self.scan() if i.selectable}
+        for path in (module, dag):
+            self.assertEqual(found[path].status, setup_wizard.ACTIVE)
+        for path in (draft, proposal, cache):
+            self.assertEqual(found[path].status, setup_wizard.INERT)
+        self.assertNotIn(prompt, found)
+        self.assertNotIn(safe, found)
+        self.live.return_value = None
+        self.assertTrue(any(i.path == dag and i.status == setup_wizard.UNKNOWN for i in self.scan()))
+
+    def test_selection_stop_and_backup(self):
+        import zipfile
+        dag = self.dags / "intake-teams.yaml"
+        dag.write_bytes(b"# manually edited")
+        other = self.goalie.with_name("meeting_adapter.py.new")
+        other.touch()
+        self.dialog("")
+        self.dialog("全部", "n")
+        self.assertTrue(dag.exists())
+        self.assertFalse((self.hub / ".goalie/backups").exists())
+        output = self.dialog("1", "y")
+        self.assertIn("再診断", output)
+        self.assertIn("更新未完了", output)
+        self.assertFalse(dag.exists())
+        self.assertTrue(other.exists())
+        with zipfile.ZipFile(next(self.hub.glob(".goalie/backups/*.zip"))) as archive:
+            self.assertEqual(archive.read("0/intake-teams.yaml"), b"# manually edited")
+
+    def test_config_and_normal_render(self):
+        import zipfile
+        kept = {"intake": {"sources": [], "allow_private_copilot": False}, "feed_triage": {"enabled": False},
+                "today_pilot": {"enabled": False}, "schedule": {"intake": {"enabled": False}}}
+        data = json.loads(json.dumps(kept))
+        data["intake"].update(wiki="secret", archive_shared=True)
+        data["schedule"]["raw_cleanup"] = {}
+        data["intake_cleanup"] = False
+        self.config.write_text(json.dumps(data))
+        rendered = json.loads(setup_wizard.render_goalie_config(self.hub, self.root, self.root))
+        self.assertEqual(rendered["intake"], kept["intake"])
+        self.assertIn("raw_cleanup", rendered["schedule"])
+        self.assertIn("intake_cleanup", rendered)
+        self.dialog("全部", "y")
+        self.assertEqual(json.loads(self.config.read_text()), kept)
+        with zipfile.ZipFile(next(self.hub.glob(".goalie/backups/*.zip"))) as archive:
+            self.assertEqual(json.loads(archive.read("0/goalie.json")), data)
+
+    def test_changed_and_links_and_invalid_json(self):
+        self.config.write_text("{")
+        link = self.goalie.with_name("raw_cleanup.py")
+        link.symlink_to(self.config)
+        dag = self.dags / "intake-crawler.yaml"
+        dag.touch()
+        items = self.scan()
+        for path in (link, self.config):
+            self.assertTrue(any(i.path == path and i.status == setup_wizard.UNKNOWN and not i.selectable for i in items))
+        dag.write_text("changed")
+        with redirect_stdout(io.StringIO()):
+            setup_wizard.remove_legacy(self.hub, [i for i in items if i.selectable])
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.config.read_text(), "{")
+        self.assertEqual(dag.read_text(), "changed")
+
+    def test_backup_failure_and_alternate_execution(self):
+        old = self.root / "goalie.py"
+        old.touch()
+        dag = self.dags / "agent-batch.yaml"
+        dag.write_text(setup_wizard.render_batch_dag(self.hub, old))
+        self.assertTrue(any(i.path == old and i.status == setup_wizard.ACTIVE and not i.selectable for i in self.scan()))
+        module = self.goalie.with_name("intake_import.py")
+        module.touch()
+        with patch("zipfile.ZipFile", side_effect=OSError), self.assertRaises(OSError):
+            self.dialog("全部", "y")
+        self.assertTrue(module.exists())
 
 
 if __name__ == "__main__":
