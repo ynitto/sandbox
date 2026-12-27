@@ -119,8 +119,10 @@ class CurateTests(unittest.TestCase):
                 self.assertEqual([s[0] for s in stages.slow_stages(self.ws, config)], ["knowledge_curate"])
 
     def test_stage_runs_every_15_minutes(self):
+        # 台帳が無い（未処理の件数が不明 = 導入期）うちは 15 分ごと。
         (key, name, commands, rule), = stages.slow_stages(self.ws, {})
-        self.assertEqual((key, name, rule), ("knowledge_curate", "knowledge_curate", {"every_min": 15}))
+        self.assertEqual((key, name, rule["every_min"]), ("knowledge_curate", "knowledge_curate", 15))
+        self.assertIn("導入期", rule["reason"])
         self.assertEqual(commands, [["knowledge_curate", "--dir", str(self.ws), "run"]])
         self.assertIn("knowledge_curate", stages.ALLOWED)
         # 番は schedule.knowledge_curate で変えられる。振り分けの段には混ぜない。
@@ -139,6 +141,299 @@ class CurateTests(unittest.TestCase):
         row = {"ended_at": NOW.isoformat()}
         self.assertFalse(stages.decide(rule, row, NOW + dt.timedelta(minutes=14), stages.DEFAULT_LIMITS)[0])
         self.assertTrue(stages.decide(rule, row, NOW + dt.timedelta(minutes=15), stages.DEFAULT_LIMITS)[0])
+
+    # ------------------------------------------------------------ 未処理の件数による番の間隔
+
+    @staticmethod
+    def backlog(pages, memories=0, zero_since=""):
+        return {"pages": pages, "memories": memories, "at": NOW.isoformat(), "zero_since": zero_since}
+
+    def save_backlog(self, backlog):
+        kc.save_ledger(self.ws, {"version": kc.VERSION, "targets": {}, "proposals": {}, "warnings": {},
+                                 "backlog": backlog})
+
+    def test_interval_follows_backlog(self):
+        conf = kc.default_settings()
+        ago = lambda **kw: (NOW - dt.timedelta(**kw)).isoformat()   # noqa: E731
+        cases = [
+            ("不明", None, 15),
+            ("100 件以上", self.backlog(80, 20), 15),
+            ("21 件", self.backlog(21), 15),
+            ("20 件", self.backlog(15, 5), 30),
+            ("1 件", self.backlog(0, 1), 30),
+            ("0 件になった直後", self.backlog(0, zero_since=ago(minutes=1)), 60),
+            ("0 件で 1 日", self.backlog(0, zero_since=ago(days=1)), 360),
+            ("0 件で 3 日の手前", self.backlog(0, zero_since=ago(days=3, seconds=-1)), 360),
+            ("0 件で 3 日", self.backlog(0, zero_since=ago(days=3)), 1440),
+        ]
+        for name, backlog, minutes in cases:
+            with self.subTest(name):
+                rule = kc.interval_rule(backlog, conf, NOW)
+                self.assertEqual(rule["every_min"], minutes)
+                self.assertTrue(rule["reason"])
+                # 理由は batch の次回の理由（next_reason・開始のログ）に入る。
+                self.assertEqual(stages.decide(rule, {}, NOW, stages.DEFAULT_LIMITS)[3],
+                                 f"{rule['reason']}ため {minutes} 分ごと")
+        self.assertIn("未処理＋再訪待ち 100 件", kc.interval_rule(self.backlog(80, 20), conf, NOW)["reason"])
+        # 0 件が続いても日次（1440 分）より広げない（安定期も再訪の巡回は止めない）。
+        years = kc.interval_rule(self.backlog(0, zero_since=ago(days=400)), conf, NOW)
+        self.assertEqual(years["every_min"], 1440)
+        self.assertIn("未処理・再訪待ちとも 0 件", years["reason"])
+
+    def test_interval_thresholds_come_from_settings_and_bad_values_fall_back(self):
+        self.configure(backlog_busy=50, small_backlog=5, interval_small_min=45, interval_daily_min=720,
+                       idle_days_to_daily=True, interval_idle_min="90", interval_busy_min=0)
+        conf = kc.settings(self.ws)
+        self.assertEqual((conf["backlog_busy"], conf["small_backlog"], conf["interval_small_min"]), (50, 5, 45))
+        # 型・範囲の不正は既定に倒す。
+        self.assertEqual((conf["idle_days_to_daily"], conf["interval_idle_min"], conf["interval_busy_min"]), (3, 60, 15))
+        self.assertEqual(kc.interval_rule(self.backlog(6), conf, NOW)["every_min"], 15)
+        self.assertEqual(kc.interval_rule(self.backlog(5), conf, NOW)["every_min"], 45)
+        self.assertTrue(kc.busy(self.backlog(50), conf))
+        old = self.backlog(0, zero_since=(NOW - dt.timedelta(days=4)).isoformat())
+        self.assertEqual(kc.interval_rule(old, conf, NOW)["every_min"], 720)
+
+    def test_run_records_backlog_and_zero_since(self):
+        self.configure(max_pages=1)
+        self.index(["ok-page", "p0", "p1", "p2", "p3"])
+        self.page("p0")
+        self.page("p1")
+        self.assertNotIn("backlog", self.ledger())   # 数える前（旧台帳も同じ）は不明
+        first = self.run_curate()
+        self.assertEqual(self.ledger()["backlog"], {"pages": 1, "memories": 0, "at": NOW.isoformat(timespec="seconds"),
+                                                    "zero_since": "", "recheck": {"pages": 0, "memories": 0}})
+        self.assertEqual(first["backlog"]["interval_min"], 30)
+        self.assertIn("未処理 ページ 1・記憶 0、再訪待ち ページ 0・記憶 0。次の回はおよそ 30 分後", kc.describe(first))
+        later = NOW + dt.timedelta(minutes=30)
+        kc.run(self.ws, now=later)
+        drained = later.isoformat(timespec="seconds")
+        self.assertEqual(self.ledger()["backlog"]["zero_since"], drained)
+        # 0 件が続く間は、0 件になった時刻を動かさない。
+        result = kc.run(self.ws, now=later + dt.timedelta(hours=1))
+        self.assertEqual(self.ledger()["backlog"]["zero_since"], drained)
+        self.assertEqual(result["backlog"]["interval_min"], 60)
+        # 0 件でなくなったら消す。
+        self.page("p2")
+        self.page("p3")
+        kc.run(self.ws, now=later + dt.timedelta(hours=2))
+        backlog = self.ledger()["backlog"]
+        self.assertEqual((backlog["pages"], backlog["zero_since"]), (1, ""))
+        # 形の違う記録は台帳全体を不正にせず、不明として外す。
+        path = kc.layout.at(self.ws, kc.LEDGER)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["backlog"] = {"pages": 0, "memories": 0, "at": "x", "zero_since": ""}
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        self.assertNotIn("backlog", self.ledger())
+
+    def test_busy_backlog_doubles_per_run_limit_but_keeps_daily_cap(self):
+        self.configure(max_pages=2, max_pages_per_day=5, backlog_busy=3)
+        names = [f"p{n}" for n in range(8)]
+        self.index(["ok-page", *names])
+        for name in names:
+            self.page(name)
+        first = self.run_curate()                      # 未処理が不明のうちは広げない
+        self.assertEqual(first["pages"], 2)
+        self.assertNotIn("widened", first)
+        second = kc.run(self.ws, now=NOW + dt.timedelta(minutes=15))
+        self.assertEqual(second["widened"]["pages"], 4)   # 1 回の上限 2 → 4
+        self.assertEqual(second["pages"], 3)              # 1 日の上限 5 の残り 3 で止まる
+        self.assertTrue(second.get("daily_capped"))
+        self.assertIn("広げました（1 日の上限は変えません）", kc.describe(second))
+        self.assertEqual(kc.run(self.ws, now=NOW + dt.timedelta(minutes=30))["pages"], 0)
+        self.assertEqual(self.ledger()["daily"]["pages"], 5)
+        # 引数で 1 回の上限を明示した手動の実行は広げない。
+        manual = kc.run(self.ws, now=NOW + dt.timedelta(days=1), max_pages=1)
+        self.assertNotIn("widened", manual)
+        self.assertEqual(manual["pages"], 1)
+
+    def test_explicit_schedule_fixes_the_interval(self):
+        self.save_backlog(self.backlog(0, zero_since=(NOW - dt.timedelta(days=5)).isoformat()))
+        (_, _, _, rule), = stages.slow_stages(self.ws, {}, NOW)
+        self.assertEqual(rule["every_min"], 1440)
+        fixed = {"schedule": {"knowledge_curate": {"every_min": 15}}}
+        (_, _, _, rule), = stages.slow_stages(self.ws, fixed, NOW)
+        self.assertEqual(rule, {"every_min": 15})
+        path = self.ws / kc.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**data, **fixed}, ensure_ascii=False), encoding="utf-8")
+        result = self.run_curate()
+        self.assertTrue(result["backlog"]["fixed"])
+        self.assertIn("次の回は設定（schedule）の間隔どおり", kc.describe(result))
+        self.assertIn("固定", kc.doctor_lines(self.ws, NOW)[-1])
+
+    def test_broken_ledger_uses_15_minutes_and_other_stages_continue(self):
+        kc.layout.at(self.ws, kc.LEDGER).parent.mkdir(parents=True, exist_ok=True)
+        kc.layout.at(self.ws, kc.LEDGER).write_text("{", encoding="utf-8")
+        (_, _, _, rule), = stages.slow_stages(self.ws, {}, NOW)
+        self.assertEqual(rule["every_min"], 15)
+        self.assertIn("台帳を読めない", rule["reason"])
+        path = self.ws / kc.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.update(harvest={}, schedule={"harvest": {"every_min": 60}})
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        seen = []
+        with unittest.mock.patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[0]) or 0), \
+                unittest.mock.patch.object(stages, "batch_stages", stages.slow_stages), \
+                redirect_stdout(io.StringIO()), unittest.mock.patch("sys.stderr", io.StringIO()):
+            for minute in (0, 1):
+                self.assertEqual(stages.batch(self.ws, None, NOW + dt.timedelta(minutes=minute)), 0)
+        self.assertEqual(seen, ["knowledge_curate", "goalie"])
+        row = stages.load(self.ws, stages.BATCH)["stages"]["knowledge_curate"]
+        self.assertIn("台帳を読めない", row["next_reason"])
+        self.assertIn("15 分ごと", row["next_reason"])
+
+    def test_doctor_line_shows_backlog_and_interval_without_names(self):
+        self.save_backlog(self.backlog(3, 2))
+        [line] = kc.doctor_lines(self.ws, NOW)
+        self.assertTrue(line.startswith("正常 ナレッジの整理 — 未処理＋再訪待ち 5 件（未処理 ページ 3・記憶 2、"
+                                        "再訪待ち ページ 0・記憶 0"), line)
+        self.assertIn("いまは 30 分ごと（未処理＋再訪待ち 5 件と少ないため）", line)
+        self.save_backlog({**self.backlog(3, 2), "recheck": {"pages": 2, "memories": 1}})
+        [line] = kc.doctor_lines(self.ws, NOW)
+        self.assertIn("未処理 ページ 1・記憶 1、再訪待ち ページ 2・記憶 1", line)
+        for secret in (str(self.ws), str(self.vault)):
+            self.assertNotIn(secret, line)
+        # 未処理を数えていない台帳（旧台帳）では出さない。
+        kc.save_ledger(self.ws, {"version": kc.VERSION, "targets": {}, "proposals": {}, "warnings": {}})
+        self.assertEqual(kc.doctor_lines(self.ws, NOW), [])
+
+    # ------------------------------------------------------------ 処理済みの再訪
+
+    def test_memory_is_revisited_without_duplicating_its_proposal(self):
+        # 処理済みの記憶も recheck_days ごとに再訪する。同じ案なら提案は重複させず、確認日時だけを進める。
+        self.configure(recheck_days=1)
+        self.page("ok-page", visibility="private", title="記憶の題")
+        self.memory("mem-001", "記憶の題")
+        self.run_curate()
+        proposals = self.ledger()["proposals"]
+        self.assertEqual([r["kind"] for r in proposals.values()], ["sublimate_merge"])
+        notes = self.notes("private")
+        self.assertEqual(kc.run(self.ws, now=NOW + dt.timedelta(hours=12))["memories"], 0)   # 期限前は見ない
+        for days, state in ((2, "open"), (40, "expired"), (kc.HISTORY_DAYS + 10, "expired"),
+                            (kc.HISTORY_DAYS + 12, "expired")):
+            with self.subTest(days=days):
+                later = NOW + dt.timedelta(days=days)
+                result = kc.run(self.ws, now=later)
+                self.assertEqual(result["memories"], 1)                          # 再訪した
+                self.assertEqual(result["proposals"], {"public": 0, "private": 0})  # 新しい提案は出さない
+                ledger = self.ledger()
+                self.assertEqual(set(ledger["proposals"]), set(proposals))
+                self.assertEqual([r["state"] for r in ledger["proposals"].values()], [state])
+                self.assertEqual(ledger["targets"]["ltm:mem-001"]["checked_at"], later.isoformat(timespec="seconds"))
+                if state == "open":
+                    self.assertEqual(self.notes("private"), notes)
+                else:
+                    # 期限切れは版が変わるまで出し直さない（保持日数を過ぎても、版が今のままなら記録を残す）。
+                    self.assertEqual(self.kinds("private"), [])
+
+    def test_rejected_or_sublimated_memory_is_not_reproposed_on_revisit(self):
+        # 切り出したページは記憶のタグ（infra）を持つので、タグ分類に載せておく（未登録タグの案を混ぜない）。
+        (self.wiki / "SCHEMA.md").write_text("# スキーマ\n\n## タグ分類\n\n- `infra`\n\n## 運用\n", encoding="utf-8")
+        self.page("ok-page", visibility="private", title="却下する題")
+        self.memory("mem-001", "却下する題")
+        self.memory("mem-002", "昇華される題")          # 同じ主題のページが無いので、新しいページとして自動で切り出す
+        self.run_curate()
+        self.assertIn('"ltm:mem-002@', (self.wiki / "private/atom/昇華される題.md").read_text(encoding="utf-8"))
+        (name, text), = self.notes("private").items()
+        (self.wiki / "private/curate" / name).write_text(text.replace("curate_reject: false", "curate_reject: true"),
+                                                          encoding="utf-8")
+        self.assertEqual(self.run_curate()["rejected"], 1)
+        before = self.ledger()["proposals"]
+        later = NOW + dt.timedelta(days=kc.RECHECK_DAYS + 1)
+        result = kc.run(self.ws, now=later)
+        # 却下した記憶は再訪しても同じ案を出さない。昇華済みの記憶は候補にならない（再訪の対象にもならない）。
+        self.assertEqual(result["memories"], 1)
+        self.assertEqual(result["proposals"], {"public": 0, "private": 0})
+        self.assertEqual({k: r["state"] for k, r in self.ledger()["proposals"].items()},
+                         {k: r["state"] for k, r in before.items()})
+        self.assertEqual(self.notes("private"), {})
+        self.assertEqual(self.ledger()["targets"]["ltm:mem-001"]["checked_at"], later.isoformat(timespec="seconds"))
+
+    def test_page_is_revisited_early_when_its_surroundings_change(self):
+        (self.wiki / "SCHEMA.md").write_text("# スキーマ\n\n## タグ分類\n\n- `infra`\n\n## 運用\n", encoding="utf-8")
+        self.index(["linker", "plain", "tagged"])
+        self.page("linker", LONG + " [[target]]")
+        self.page("plain")
+        self.page("tagged", visibility="private", tags=["ops"])
+        self.run_curate()
+        self.assertEqual(sorted(r["kind"] for r in self.ledger()["proposals"].values()),
+                         ["broken_link", "unregistered_tag"])
+        self.assertEqual(kc.run(self.ws, now=NOW + dt.timedelta(hours=1))["pages"], 0)
+        # リンク先のページができた → リンクしているページを版が同じでも再訪し、リンク切れの案を片付ける。
+        self.index(["linker", "plain", "tagged", "target"])
+        self.page("target")
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=2))
+        self.assertEqual(result["pages"], 2)                       # 新しい target と、周囲が変わった linker
+        self.assertEqual(result["resolved"], 1)
+        self.assertEqual(result["backlog"]["recheck"], {"pages": 0, "memories": 0})   # 期限切れの再訪ではない
+        # 同じ題（別名）のページが増えた → 関係するページを再訪し、重複の案を出す。
+        self.index(["linker", "plain", "tagged", "target", "twin"])
+        self.page("twin", aliases=["plain"])
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=3))
+        self.assertEqual(result["pages"], 2)                       # 新しい twin と、題が重なった plain
+        self.assertIn("duplicate_title", [r["kind"] for r in self.ledger()["proposals"].values()])
+        # SCHEMA.md のタグ分類が変わった → そのタグを使うページを再訪し、未登録タグの案を片付ける。
+        (self.wiki / "SCHEMA.md").write_text("# スキーマ\n\n## タグ分類\n\n- `infra`\n- `ops`\n\n## 運用\n",
+                                             encoding="utf-8")
+        result = kc.run(self.ws, now=NOW + dt.timedelta(hours=4))
+        self.assertEqual(result["pages"], 1)
+        self.assertEqual(result["resolved"], 1)
+        self.assertEqual(kc.run(self.ws, now=NOW + dt.timedelta(hours=5))["pages"], 0)   # 落ち着けば見ない
+        # 周囲の要約を持たない旧台帳の行は、周囲の変化では戻さない（導入時に全ページが一度に戻らない）。
+        ledger = self.ledger()
+        for row in ledger["targets"].values():
+            row.pop("context", None)
+        kc.save_ledger(self.ws, ledger)
+        (self.wiki / "atom/target.md").unlink()
+        self.index(["linker", "plain", "tagged", "twin"])
+        self.assertEqual(kc.run(self.ws, now=NOW + dt.timedelta(hours=6))["pages"], 0)
+
+    def test_revisits_are_counted_and_bring_the_interval_back(self):
+        names = ["p0", "p1", "p2"]
+        self.index(names)
+        for name in names:
+            self.page(name)
+        self.run_curate()
+        idle = kc.run(self.ws, now=NOW + dt.timedelta(days=3))
+        self.assertEqual(idle["backlog"]["interval_min"], 1440)    # 安定期でも日次より広げない（巡回は続く）
+        later = NOW + dt.timedelta(days=kc.RECHECK_DAYS + 1)
+        result = kc.run(self.ws, now=later, max_pages=1)
+        self.assertEqual(result["pages"], 1)
+        backlog = self.ledger()["backlog"]
+        self.assertEqual((backlog["pages"], backlog["recheck"], backlog["zero_since"]),
+                         (2, {"pages": 2, "memories": 0}, ""))
+        self.assertEqual(result["backlog"]["interval_min"], 30)    # 再訪待ちが溜まったので間隔が戻る
+        self.assertIn("未処理 ページ 0・記憶 0、再訪待ち ページ 2・記憶 0", kc.describe(result))
+        (_, _, _, rule), = stages.slow_stages(self.ws, {}, later)
+        self.assertEqual(rule["every_min"], 30)
+        self.assertIn("未処理＋再訪待ち 2 件", rule["reason"])
+        self.assertIn("再訪待ち ページ 2", kc.doctor_lines(self.ws, later)[-1])
+        # 再訪待ちが「少ない」の閾値を超えれば最短の間隔に戻る。
+        config = {"knowledge_curate": {"small_backlog": 1}}
+        self.assertEqual(stages.slow_stages(self.ws, config, later)[0][3]["every_min"], 15)
+
+    def test_new_pages_do_not_starve_revisits(self):
+        # 新規・変更が続いても、古い順の枠（最も前に見た順）で再訪が進む。
+        old = [f"old{n}" for n in range(4)]
+        self.index(old)
+        for name in old:
+            self.page(name, mtime=NOW.timestamp() - 86400)
+        self.run_curate()
+        names = list(old)
+        start = NOW + dt.timedelta(days=kc.RECHECK_DAYS + 1)
+        for n in range(4):
+            moment = start + dt.timedelta(minutes=15 * n)
+            for suffix in ("a", "b"):                             # 毎回、再訪より新しいページが 2 件ずつ増える
+                names.append(f"new{n}{suffix}")
+                self.page(names[-1], mtime=moment.timestamp())
+            self.index(names)
+            result = kc.run(self.ws, now=moment, max_pages=2)
+            self.assertEqual(result["pages"], 2)
+            self.assertEqual(result["backlog"]["recheck"]["pages"], 3 - n)
+        targets = self.ledger()["targets"]
+        self.assertTrue(all(targets[f"wiki:atom/{name}.md"]["checked_at"] > NOW.isoformat() for name in old))
+        # 1 回に 1 件のときは、新しい順と古い順を交互に選ぶ。
+        self.assertEqual(kc.allocate(["new", "old"], {"new": 2, "old": 1}, {"new": 2, "old": 1}, {}, 1, True), ["old"])
 
     def test_default_limits_are_small(self):
         # 15 分ごとに少しずつ: 既定は 1 回 2 ページ・1 件。

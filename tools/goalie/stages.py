@@ -217,7 +217,21 @@ def run(hub: Path, args, g) -> int:
 
 # ---- バッチの段（marking（印付け）・harvest など）: goalie batch が番を決めて 1 回に 1 件動かす ----
 
-def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]], dict]]:
+def curate_rule(hub: Path, config: dict, now: dt.datetime | None = None) -> dict:
+    """ナレッジの整理の番の規則（schedule.knowledge_curate を書いていないとき）。
+
+    未処理＋再訪待ちの件数（knowledge_curate の台帳）から決める。規則と既定値は knowledge_curate.interval_rule だけが持つ
+    （循環を避けて、ここで遅延して読み込む）。台帳の異常は knowledge_curate 側で導入期の間隔に倒す。"""
+    try:
+        import knowledge_curate
+        return knowledge_curate.schedule_rule(hub, config, now)
+    except Exception as error:  # noqa: BLE001 - 読み込みに失敗しても batch のほかの段は止めない
+        print(f"batch: ナレッジの整理の間隔を決められないので 15 分ごとにします（{type(error).__name__}）",
+              file=sys.stderr)
+        return {"every_min": 15, "reason": "間隔を決められない"}
+
+
+def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list[tuple[str, str, list[list[str]], dict]]:
     """(実行のキー, 段の名前, 呼ぶコマンド, 番の規則)。設定に書いた段だけ。"""
     rules = config.get("schedule") if isinstance(config.get("schedule"), dict) else {}
     d = str(hub)
@@ -247,12 +261,13 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
         commands.append(["knowledge_digest", "--dir", d, "run"])
     if commands:
         specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage") or {"every_min": 15}))
-    # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は 15 分ごとに少しずつ進める独立段。
-    # 鮮度の要る振り分けの段には混ぜない。knowledge_curate.enabled: false のときだけ段を省く。
+    # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は少しずつ進める独立段。間隔は未処理＋再訪待ちの件数で決める
+    # （多い・不明なら 15 分、少なければ 30 分、0 件が続けば 60 分→360 分→日次）。schedule.knowledge_curate を
+    # 書けばそれで固定する。鮮度の要る振り分けの段には混ぜない。knowledge_curate.enabled: false のときだけ段を省く。
     curate = config.get("knowledge_curate")
     if not (isinstance(curate, dict) and curate.get("enabled") is False):
         specs.append(("knowledge_curate", "knowledge_curate", [["knowledge_curate", "--dir", d, "run"]],
-                      rules.get("knowledge_curate") or {"every_min": 15}))
+                      rules.get("knowledge_curate") or curate_rule(hub, config, now)))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
@@ -262,7 +277,7 @@ def slow_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]]
     return specs
 
 
-def batch_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]], dict]]:
+def batch_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list[tuple[str, str, list[list[str]], dict]]:
     """batch が番を決める段の全体: 設定に書いた段（slow_stages）と、設定によらず常に置く安全機構の日次段。
 
     派生物の出典 ID の棚卸し（derivatives）は毎日 1 回、新しい全件照合を始める（続きは毎分の derivatives 段が
@@ -270,7 +285,7 @@ def batch_stages(hub: Path, config: dict) -> list[tuple[str, str, list[list[str]
     rules = config.get("schedule") if isinstance(config.get("schedule"), dict) else {}
     daily = ("derivatives", "derivatives", [["goalie", "derivatives", "run", "--dir", str(hub)]],
              rules.get("derivatives") or {"at": "04:30", "grace_hours": 6})
-    return [*slow_stages(hub, config), daily]
+    return [*slow_stages(hub, config, now), daily]
 
 
 def parse_time(value: str | None) -> dt.datetime | None:
@@ -359,9 +374,12 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
         every = min(max(int(_number(rule, "every_min", 0)), low), high)
         last = parse_time(row.get("ended_at")) or parse_time(row.get("started_at"))
         slot = now.strftime("%Y-%m-%dT%H:%M")
+        # 間隔を件数などから決めた規則は、その理由（「未処理＋再訪待ち N 件の」など）を添える。
+        why = rule.get("reason") if isinstance(rule.get("reason"), str) and rule.get("reason") else ""
+        label = f"{why}ため {every} 分ごと" if why else f"{every} 分ごと"
         if last is None or (now - last).total_seconds() >= every * 60:
-            return True, slot, (now + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), f"{every} 分ごと"
-        return False, "", (last + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), f"{every} 分ごと"
+            return True, slot, (now + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), label
+        return False, "", (last + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), label
     # at は "08:00" か ["06:00", "13:00", "20:00"]。予定枠は単一時刻なら日付（従来の台帳と同じ）、
     # 複数時刻なら "YYYY-MM-DDTHH:MM"。
     times = _at_times(rule.get("at", "08:00"))
@@ -497,7 +515,7 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
     limits = {**DEFAULT_LIMITS, **{k: v for k, v in (config.get("schedule") or {}).items()
                                     if k in DEFAULT_LIMITS}}
     candidates = []
-    for key, name, commands, rule in batch_stages(hub, config):
+    for key, name, commands, rule in batch_stages(hub, config, now):
         row = data["stages"].setdefault(key, {})
         try:
             due, slot, next_at, reason = decide(rule, row, now, limits)

@@ -1681,7 +1681,7 @@ class SetupWizardTests(unittest.TestCase):
         result = subprocess.run([step["command"], "-B", *args], capture_output=True, encoding="utf-8", env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         output = result.stdout + result.stderr
-        self.assertIn("batch: intake 開始", output)   # まだ一度も動いていなければ、印付けが先
+        self.assertIn("batch: marking 開始", output)   # まだ一度も動いていなければ、印付けが先
         # 共有の 2 投稿だけ。非共有の投稿は intake.allow_private_copilot の同意が無い限り Copilot に出さない
         self.assertIn("2 件を判定に出しました", output)
         self.assertEqual({path: path.read_bytes() for path in originals}, originals)   # 集約マークダウンは書き換えない

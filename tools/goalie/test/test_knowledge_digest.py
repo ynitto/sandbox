@@ -146,6 +146,9 @@ class DigestTests(unittest.TestCase):
         # 枠の半分は新しい話題、残りは最も古い未処理の話題。投稿の枠はトピックに均等に配る。
         self.assertEqual(first["topics"], ["digest/ライセンス.md", "digest/デプロイ.md"])
         self.assertEqual((first["posts"], first["remaining"]), (3, 5))
+        # 未処理の投稿数は台帳にも残る（まとめは振り分けと同じ段なので、間隔は変えず件数を見えるようにするだけ）。
+        self.assertEqual(self.ledger()["backlog"]["posts"], 5)
+        self.assertIn("残り 5 件", kd.describe(first))
         processed = len(self.ledger()["posts"])
         runs = 1
         while self.run_digest(max_topics=2, max_posts=3)["remaining"]:
@@ -158,6 +161,39 @@ class DigestTests(unittest.TestCase):
             self.assertIn(f"`{word}1`", text)
             self.assertIn(f"`{word}2`", text)
         self.assertEqual(self.run_digest()["posts"], 0)
+        self.assertEqual(self.ledger()["backlog"]["posts"], 0)
+        # 旧台帳（記録なし）や形の違う記録は「不明」として外し、台帳全体は不正にしない。
+        path = self.ws / kd.LEDGER
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["backlog"] = {"posts": -1, "at": ""}
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        self.assertNotIn("backlog", self.ledger())
+        # 話題待ちの内訳を持たない前の形式は、話題待ち 0 件として読む。
+        data["backlog"] = {"posts": 3, "at": NOW.isoformat()}
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(self.ledger()["backlog"], {"posts": 3, "waiting": 0, "at": NOW.isoformat()})
+
+    def test_processed_posts_and_waiting_return_to_backlog(self):
+        # 処理済みは永久に外さない: 版が変われば未処理に戻り、話題待ちは同じ話題が増えれば対象になる。
+        self.post("a1", "デプロイの件", day=1)
+        self.post("a2", "デプロイの件", day=2)
+        self.post("z1", "週末の天気", day=3, channel="random")
+        first = self.run_digest()
+        self.assertEqual((first["posts"], first["remaining"], first["waiting"]), (2, 0, 1))
+        self.assertEqual({k: self.ledger()["backlog"][k] for k in ("posts", "waiting")}, {"posts": 0, "waiting": 1})
+        self.assertEqual(self.run_digest(max_topics=1, max_posts=1)["posts"], 0)
+        self.post("a1", "デプロイの件を直しました", day=1)          # 処理済みの投稿の版が変わる
+        self.post("z2", "週末の天気", day=4, channel="random")     # 話題待ちと同じ話題が増える
+        backlog = self.run_digest(max_topics=1, max_posts=1)
+        self.assertEqual(backlog["posts"], 1)
+        self.assertEqual(backlog["remaining"] + backlog["posts"], 3)   # 変わった 1 件＋話題が決まった 2 件
+        self.assertEqual(self.ledger()["backlog"]["posts"], backlog["remaining"])
+        for _ in range(5):
+            if not self.run_digest(max_topics=1, max_posts=1)["remaining"]:
+                break
+        self.assertEqual(self.ledger()["backlog"]["posts"], 0)
+        self.assertTrue(any(ident.endswith(":z2") for ident in self.ledger()["posts"]))
+        self.assertEqual(self.ledger()["backlog"]["waiting"], 0)
 
     def test_new_posts_do_not_starve_old_topics(self):
         self.topics()
