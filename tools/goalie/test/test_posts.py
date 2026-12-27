@@ -59,6 +59,19 @@ class PostsTests(unittest.TestCase):
         (self.hub / posts.CONFIG).write_text(json.dumps({"intake": old, "posts": current}))
         self.assertEqual(posts.model_items(self.hub), [])
 
+    def test_mixed_explicit_empty_names_stop_marking(self):
+        # 呼び名の明示の空配列は停止指定。和集合で失わない（どちら向きでも、移行時も）。
+        import stages
+        places = {"public": ["/pub"], "private": ["/priv"]}
+        for empty, named in (("intake", "posts"), ("posts", "intake")):
+            data = {empty: dict(places, me=[]), named: dict(places, me=["A"])}
+            for migrate in (False, True):
+                self.assertEqual(posts.config_block(data, migrate=migrate)["me"], [])
+            self.assertNotIn("marking", [spec[0] for spec in stages.slow_stages(self.hub, data)])
+        # 片方に me が無いだけなら、もう一方の呼び名を使う。
+        data = {"intake": dict(places), "posts": dict(places, me=["A"])}
+        self.assertEqual(posts.config_block(data)["me"], ["A"])
+
     def test_unmigrated_check_and_list(self):
         for data in ({"intake": {}}, {"intake": {}, "posts": {}}):
             (self.hub / posts.CONFIG).write_text(json.dumps(data))

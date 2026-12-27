@@ -2252,10 +2252,11 @@ def restore_backup(source, hub, confirm=None, overwrite=False, dry_run=False):
                     data, lost = carry_secrets(data, current, redacted)
                 else:
                     lost = []
-                if (destination.name in ("agent-cycle.yaml", "agent-batch.yaml")
-                        and load_wizard().OLD_REF.search(data.decode("utf-8-sig", errors="replace"))):
+                legacy = (destination.name in ("agent-cycle.yaml", "agent-batch.yaml")
+                          and load_wizard().legacy_dag_text(data.decode("utf-8-sig", errors="replace")))
+                if legacy:
                     counts["保持"] += 1
-                    print(f"保持 {label} ({destination}) — 廃止した経路への参照があります。内容を確認してください。")
+                    print(f"保持 {label} ({destination}) — {legacy}。内容を確認してください。")
                     continue
                 if current == data:
                     counts["一致"] += 1

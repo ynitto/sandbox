@@ -934,6 +934,18 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
 
 INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-posts-mark", "-intake-mark")
 FEED_TRIAGE_LABEL = "-feed-triage"
+POSTS_MARK_LABELS = ("-posts-mark", "-intake-mark")
+
+
+def _marks_split(box: Path) -> bool:
+    """新旧の印台帳（posts-marks.json と intake-marks.json）が併存しているか。
+
+    併存中はどちらの pending が正か分からないので、印付けの依頼を取り出さない（人が整理するまで待たせる）。
+    """
+    import posts
+    hub = box.parent
+    return all((hub / ledger).exists() or (hub / ledger).is_symlink()
+               for ledger in (posts.MARKS_LEDGER, posts.OLD_MARKS_LEDGER))
 
 
 def _feed_triage_active(box: Path) -> bool:
@@ -1197,6 +1209,8 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
             continue
         if path.stem.endswith(FEED_TRIAGE_LABEL) and not _feed_triage_active(box):
             continue                        # 一覧か振り分けが止まっている。消さずに残し、再開したら取る
+        if path.stem.endswith(POSTS_MARK_LABELS) and _marks_split(box):
+            continue                        # 新旧の印台帳が併存。整理するまで消さずに残す
         if not _posts_ready(box, path, meta):
             continue
         target = box / "running" / path.name

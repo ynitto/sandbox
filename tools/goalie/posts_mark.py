@@ -57,8 +57,20 @@ def _now() -> dt.datetime:
     return dt.datetime.now().astimezone()
 
 
+def ledgers_split(hub: Path) -> bool:
+    """新旧の印台帳が併存しているか。旧台帳の pending・attempts を見ずに進めると依頼が重複する。"""
+    hub = Path(hub)
+    new, old = hub / LEDGER, hub / posts.OLD_MARKS_LEDGER
+    return (new.exists() or new.is_symlink()) and (old.exists() or old.is_symlink())
+
+
 def check_legacy_ledger(hub: Path) -> None:
-    if not (hub / LEDGER).exists() and (hub / posts.OLD_MARKS_LEDGER).exists():
+    hub = Path(hub)
+    old = hub / posts.OLD_MARKS_LEDGER
+    if ledgers_split(hub):
+        raise ValueError(f"新旧の印台帳があります（{old.name} と {LEDGER.name}）。"
+                         "旧設定・旧経路の点検で確認し、片方に整理するまで印付けを止めます")
+    if old.exists() or old.is_symlink():
         raise ValueError("旧印台帳があります。初期設定ウィザードを再実行してください")
 
 

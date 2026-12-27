@@ -75,6 +75,28 @@ class BoxTest(unittest.TestCase):
             self.assertEqual(job.claim_next(self.box), other)
         self.assertEqual(len(list((self.box / "held").rglob("*.md"))), 6)
 
+    def test_split_mark_ledgers_hold_mark_jobs_only(self):
+        # 新旧の印台帳が併存する間は、印付けの依頼を取り出さない（消さずに残す）。通常の依頼は止めない。
+        import posts
+        self.assertEqual(self.box.parent, self.work)
+        new, old = self.work / posts.MARKS_LEDGER, self.work / posts.OLD_MARKS_LEDGER
+        new.parent.mkdir(parents=True, exist_ok=True)
+        new.write_text("{}")
+        old.write_text("{}")
+        check = dict(identities=["x"], hashes={"x": "h"}, visibility="public", shared=False)
+        marks = [job.submit(self.box, "mark", label, intake_guard=check) for label in ("posts-mark", "intake-mark")]
+        other = job.submit(self.box, "other")
+        with patch("posts.guard", return_value="ok"):
+            self.assertEqual(job.claim_next(self.box), other)
+            self.assertIsNone(job.claim_next(self.box))
+            for mark in marks:
+                self.assertTrue((self.box / "pending" / f"{mark}.md").exists())
+            self.assertFalse(list((self.box / "held").rglob("*.md")))
+            # 片方に整理したら取り出す。
+            self.assertTrue(job.finish(self.box, other, "ok", "done"))
+            old.unlink()
+            self.assertIn(job.claim_next(self.box), marks)
+
     def test_intake_unknown_execution_keeps_target(self):
         old = job.submit(self.box, "old", "feed-triage")
         self.claim(old)

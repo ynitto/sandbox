@@ -1761,6 +1761,40 @@ class SetupWizardTests(unittest.TestCase):
             self.assertEqual(setup_wizard.read_object(path)["posts"], dict(block, public=[public]))
         self.assertEqual((old.read_text(), new.read_text()), ("other", "original"))
 
+    def test_mixed_explicit_empty_names_survive_migration(self):
+        # 混在 → 移行 → 再生成 → slow_stages まで、明示の空の呼び名（印付けの停止）を保つ。両方向。
+        import posts
+        import stages
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        public, private = str(self.root / "shared"), str(self.root / "private")
+        places = {"public": [public], "private": [private]}
+        for empty, named in (("intake", "posts"), ("posts", "intake")):
+            with self.subTest(empty=empty):
+                data = {empty: dict(places, me=[]), named: dict(places, me=["A"])}
+                path.write_text(json.dumps(data))
+                self.assertNotIn("marking", [s[0] for s in stages.slow_stages(self.hub, data)])
+                wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
+                wizard.resolve_settings()
+                self.assertEqual(wizard.names("posts_me", None), [])
+                wizard.migrate_post_settings()
+                saved = setup_wizard.read_object(path)
+                self.assertNotIn("intake", saved)
+                self.assertEqual(saved["posts"]["me"], [])
+                self.assertNotIn("marking", [s[0] for s in stages.slow_stages(self.hub, saved)])
+                rendered = json.loads(setup_wizard.render_goalie_config(
+                    self.hub, self.root, self.root, posts_public=[Path(public)], posts_private=[Path(private)],
+                    names=wizard.names("posts_me", None)))
+                self.assertFalse(rendered["posts"].get("me"))
+                self.assertNotIn("marking", [s[0] for s in stages.slow_stages(self.hub, rendered)])
+                # 移行前の混在のまま再生成しても、旧設定を消した後に ["A"] を残さない。
+                path.write_text(json.dumps(data))
+                rendered = json.loads(setup_wizard.render_goalie_config(
+                    self.hub, self.root, self.root, names=wizard.names("posts_me", None)))
+                self.assertNotIn("intake", rendered)
+                self.assertEqual(rendered["posts"]["me"], [])
+                self.assertNotIn("marking", [s[0] for s in stages.slow_stages(self.hub, rendered)])
+
     def test_old_intake_settings_are_not_carried_over(self):
         # 旧の取り込み（アダプタ・原文の保管・片付け）の設定は引き継がない。置き場所は選び直す。
         self.invoke("--yes")
@@ -2420,6 +2454,29 @@ class LegacyCleanupTests(unittest.TestCase):
             for exe in (r'"C:\Program Files\goalie.cmd"', "'/a b/goalie.py'", "goalie.cmd"):
                 dag.write_text(yaml.safe_dump({"steps": [{"command": f"{exe} {name}"}]}))
                 self.assertTrue(any(i.path == dag and "旧 goalie" in i.impact for i in self.scan()), exe)
+
+    def test_old_cli_judgment_is_shared_with_restore(self):
+        # 点検（inspect_legacy）と復元（legacy_dag_text）は同じ構造解析で旧 CLI を判定する。
+        dag = self.dags / "custom.yaml"
+        goalie = str(self.goalie)
+        cases = [
+            ({"command": sys.executable, "args": [goalie, "derivatives", "run"]}, True),
+            ({"command": sys.executable, "args": [goalie, "intake", "check"]}, True),
+            ({"command": f"{sys.executable} -B {goalie} derivatives run"}, True),
+            ({"command": f"{sys.executable} '/a b/goalie.py' derivatives run"}, True),
+            ({"command": r'"C:\Program Files\goalie.cmd" derivatives run'}, True),
+            ({"command": "goalie.cmd intake list"}, True),
+            ({"command": sys.executable, "args": [goalie, "system", "derivatives", "run"]}, False),
+            ({"command": f"{sys.executable} -B {goalie} posts check"}, False),
+            ({"command": "goalie.cmd system derivatives run"}, False),
+        ]
+        for step, retired in cases:
+            with self.subTest(step=step):
+                text = yaml.safe_dump({"steps": [step]})
+                dag.write_text(text)
+                flagged = any(i.path == dag and "旧 goalie" in i.impact for i in self.scan())
+                self.assertEqual(flagged, retired)
+                self.assertEqual(bool(setup_wizard.legacy_dag_text(text)), retired)
 
     def test_doctor_reports_post_migration_and_mixed_keys_keep_stops(self):
         import personal_ops

@@ -5,7 +5,7 @@
 import datetime as dt
 import io
 import json
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import sys
 import tempfile
@@ -39,6 +39,19 @@ class PostsMarkTests(unittest.TestCase):
         self.assertFalse((self.hub / posts.MARKS_LEDGER).exists())
 
         new = self.hub / posts.MARKS_LEDGER
+        # 新旧が併存する間も、旧台帳の pending を見ずに新規の判定依頼を出さない（run も preview も止まる）。
+        write(old, "public")
+        write(new, "public")
+        box = runner.box_of(self.hub)
+        with self.assertRaisesRegex(ValueError, "新旧の印台帳"):
+            posts_mark.run(self.hub, ["A"])
+        with self.assertRaisesRegex(ValueError, "新旧の印台帳"):
+            posts_mark.load_ledger(self.hub)
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertNotEqual(posts_mark.main(["--dir", str(self.hub), "preview"]), 0)
+        self.assertIn("新旧の印台帳", err.getvalue())
+        self.assertFalse(list((box / "pending").glob("*.md")))
         for prior, current in (("private", "public"), ("public", "private")):
             write(old, prior)
             write(new, current)

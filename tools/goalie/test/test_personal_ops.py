@@ -908,6 +908,45 @@ class PersonalOpsTest(unittest.TestCase):
                     self.assertIn("保持", output)
                     self.assertFalse(target.exists())
 
+    def test_restore_holds_retired_goalie_cli(self):
+        # 旧 derivatives・旧 intake の呼び出しは書き戻さずに保持し、新 system derivatives・posts は作成する。
+        import hashlib
+        import zipfile
+
+        archive = self.root / "cli.zip"
+        retired = [
+            "steps:\n  - command: python3\n    args: [goalie.py, derivatives, run]\n",
+            "steps:\n  - command: python3\n    args: [/opt/goalie/goalie.py, intake, check]\n",
+            "steps:\n  - command: python3 -B /opt/goalie/goalie.py derivatives run\n",
+            "steps:\n  - command: python3 \"/opt/a b/goalie.py\" derivatives run\n",
+            "steps:\n  - command: '\"C:\\Program Files\\goalie.cmd\" derivatives run'\n",
+            "steps:\n  - command: goalie.cmd intake list\n",
+        ]
+        current = [
+            "steps:\n  - command: python3\n    args: [goalie.py, system, derivatives, run]\n",
+            "steps:\n  - command: python3 -B /opt/goalie/goalie.py posts check\n",
+            "steps:\n  - command: goalie.cmd system derivatives run\n",
+        ]
+        target = self.hub / "agent-cycle.yaml"
+        for body, allowed in [*((b, False) for b in retired), *((b, True) for b in current)]:
+            with self.subTest(body=body):
+                target.unlink(missing_ok=True)
+                data = body.encode()
+                entry = {"archive": "files/01", "path": str(target), "hub_relative": target.name,
+                         "sha256": hashlib.sha256(data).hexdigest()}
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    bundle.writestr("files/01", data)
+                    bundle.writestr("manifest.json", json.dumps(
+                        {"type": personal_ops.BACKUP_TYPE, "version": 1, "files": [entry]}))
+                code, output = self.cli("system", "restore", "--dir", self.hub, "--input", archive, "--overwrite")
+                self.assertEqual(code, 0, output)
+                if allowed:
+                    self.assertEqual(target.read_bytes(), data)
+                    self.assertIn("作成", output)
+                else:
+                    self.assertIn("保持", output)
+                    self.assertFalse(target.exists())
+
     def test_restore_rejects_unknown_destinations(self):
         import zipfile
 

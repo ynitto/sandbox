@@ -317,7 +317,9 @@ def config_block(data: dict, *, migrate=False) -> dict:
         if key not in old and key not in current:
             continue
         if key == "me":
-            merged[key] = list(dict.fromkeys(new + prior))
+            # 明示の空配列は「印付けをしない」という停止指定。片方でも空なら和集合にせず空を残す。
+            stopped = (key in current and not new) or (key in old and not prior)
+            merged[key] = [] if stopped else list(dict.fromkeys(new + prior))
             continue
         # 非共有側のコピーを見落とさないように両方の置き場所を読む。
         paths = {}

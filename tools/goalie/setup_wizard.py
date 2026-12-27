@@ -3631,7 +3631,41 @@ def legacy_commands(path):
     check_unlinked(path)
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("通常ファイルではありません")
-    doc = personal_ops.yaml_object(path)
+    return dag_commands(personal_ops.yaml_object(path))
+
+
+# 廃止した goalie の CLI（旧 intake・旧 derivatives）。新しい system derivatives と posts は該当しない。
+OLD_GOALIE_CLI = re.compile(r"(?:^|[/\\\s])goalie(?:\.(?:py|cmd))?\s+(?:intake|derivatives)(?:\s|$)", re.I)
+
+
+def old_cli_invocation(command, args) -> bool:
+    """実行ステップ 1 つが廃止した goalie の CLI を呼ぶか。引用符の有無・goalie.cmd 形式も同じに扱う。"""
+    invocation = " ".join([command, *args]).replace('"', "").replace("'", "")
+    return bool(OLD_GOALIE_CLI.search(invocation))
+
+
+def legacy_dag_text(text: str) -> str:
+    """DAG の本文に廃止した経路があれば理由を返す（無ければ空）。読めないものは止める側に倒す。
+
+    inspect_legacy と同じ構造解析（dag_commands・old_cli_invocation）を使う。restore の書き戻し判定用。
+    """
+    if OLD_REF.search(text):
+        return "廃止した経路への参照があります"
+    try:
+        import yaml
+        doc = yaml.safe_load(text)
+        if not isinstance(doc, dict):
+            raise ValueError("最上位")
+        commands = dag_commands(doc)
+    except Exception:   # YAML の例外・構造の不正は、どれも内容を確かめられないので止める
+        return "DAG を解析できません"
+    if any(old_cli_invocation(command, args) for command, args in commands):
+        return "廃止した goalie コマンドを呼んでいます"
+    return ""
+
+
+def dag_commands(doc):
+    """解析済みの DAG から (コマンド, 引数) の一覧を取り出す。"""
     env = {}
     entries = doc.get("env", [])
     for entry in entries if isinstance(entries, list) else [entries]:
@@ -3800,8 +3834,7 @@ def inspect_legacy(hub):
                     raise ValueError("実行ステップ不明")
                 verified = False
                 for command, args in commands:
-                    invocation = " ".join([command, *args]).replace('"', "").replace("'", "")
-                    if re.search(r"(?:^|[/\\\s])goalie(?:\.(?:py|cmd))?\s+(?:intake|derivatives)(?:\s|$)", invocation, re.I):
+                    if old_cli_invocation(command, args):
                         issue(path, "旧 goalie コマンドを手で確認")
                     if not args or Path(args[0]).name not in DAG_SCRIPTS:
                         if OLD_REF.search(command + " " + " ".join(args)) or "goalie.py" in command:
