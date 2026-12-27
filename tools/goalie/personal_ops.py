@@ -587,6 +587,28 @@ def doctor(args):
             print(f"警告 {line}")
         else:
             print(line)
+        # 読まないキー（旧設定の archive_shared など）はキー名だけ。表示だけで設定は書き換えず、合否にも数えない。
+        unknown = intake.unknown_config_keys(block)
+        if unknown:
+            print(f"警告 集約マークダウンの読み込み設定に読まれないキーがあります（{'、'.join(unknown)}）。"
+                  "これらは読みません。未登録の取得元は非共有のままで、共有の範囲は広がりません。"
+                  "共有したい取得元は初期設定ウィザードの「Teams・メールの読み込み」で登録し直してください")
+        # 書式の棚卸しは置き場所があるときだけ 1 行（件数だけ）。走査できなくても合否は変えない。
+        try:
+            report = intake.inventory(hub)
+        except (OSError, ValueError, TypeError, RecursionError) as error:
+            print(f"警告 集約マークダウンの棚卸し — 走査できません（{type(error).__name__}）")
+        else:
+            if report is not None:
+                print(intake.inventory_summary(report))
+
+    # ナレッジの整理の反映保留・未解消の警告（理由の種別・件数・時刻だけ）。台帳が読めなくても合否は変えない。
+    import knowledge_curate
+    try:
+        for line in knowledge_curate.doctor_lines(hub):
+            print(line)
+    except (OSError, ValueError, TypeError, layout.Migrating) as error:
+        print(f"警告 ナレッジの整理 — 状態を読めません（{type(error).__name__}）")
 
     def check(label, fix, action):
         nonlocal failed
