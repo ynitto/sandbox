@@ -99,6 +99,25 @@ class InitTest(VaultTestBase):
                 self.assertEqual(cfg, {"custom": "preserved", "vault": root,
                                        "vault_name": root.name, "wiki_dir": "", "wiki_root": root})
 
+    def test_wiki_root_finds_enclosing_vault_without_config(self):
+        (self.home / vault.REGISTRY).write_text("{}", encoding="utf-8")
+        other = self.vault_dir.parent / "Other"
+        root = other / "notes/wiki"
+        root.mkdir(parents=True)
+        (other / ".obsidian").mkdir()
+        with patch.object(vault, "list_wiki_notes", wraps=vault.list_wiki_notes) as listing:
+            self.run_main("--wiki-root", str(root), "list")
+        self.assertEqual(listing.call_args.args[0], {"vault": other.resolve(), "vault_name": "Other",
+                                                     "wiki_dir": "notes/wiki", "wiki_root": root.resolve()})
+
+    def test_init_without_config_leaves_settings(self):
+        registry = self.home / vault.REGISTRY
+        before = registry.read_bytes()
+        code, _ = self.run_main("init", "--vault", str(self.vault_dir), "--wiki-dir", "second", "--no-config")
+        self.assertEqual(code, 0)
+        self.assertTrue((self.vault_dir / "second/knowledge").is_dir())
+        self.assertEqual(registry.read_bytes(), before)
+
     def test_init_creates_layout_and_config(self):
         root = self.vault_dir / "llm-wiki"
         for d in ("knowledge", "projects", "envs", "meta"):

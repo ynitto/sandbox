@@ -11,7 +11,7 @@
 | `--backend folder\|obsidian` | コマンド名の前に指定する。既定は folder |
 | `--root DIR` | folder の保存ルート。obsidian では Vault パスの上書きに使う。省略時は vault.py の Vault 設定を使う |
 | `--index-dir DIR` | folder の索引ディレクトリ。コマンド名の前に指定する |
-| `--obsidian-wiki-root` | obsidian の `--root` を Vault 内の Wiki ディレクトリとして渡す |
+| `--obsidian-wiki-root` | obsidian の `--root` を Vault 内の Wiki ディレクトリとして渡す。obsidian-use に Vault の設定が無いときは、`.obsidian` を持つ一番近い上位フォルダを Vault とみなす |
 | `--vault-py PATH` | 委譲先。省略時は `KNOWLEDGE_STORE_VAULT_PY`、リポジトリ内の `.github/skills/obsidian-use/scripts/vault.py`、インストール済みの兄弟スキルの順に解決する |
 
 ## フォルダバックエンド

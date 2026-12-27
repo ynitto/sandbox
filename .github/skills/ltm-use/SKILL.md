@@ -2,7 +2,7 @@
 name: ltm-use
 description: セッションをまたいで知識・決定事項を継続させたいときのスキル。「覚えておいて」でsave、「思い出して」でrecall、「記憶一覧」でlist、「忘れて」でarchive、「共有して」でshare、「整理して」でcleanup、「役立った／間違ってた」でrate、「固定化して」でconsolidate。重要な知見を発見したら自律的にsaveを実行すること。
 metadata:
-  version: 5.7.1
+  version: 5.8.0
   tier: core
   category: meta
   tags:
@@ -42,7 +42,7 @@ MCPサーバーやClaude Code専用機能を使わず、**Markdownファイル�
 
 `skill_configs.ltm-use` に `backend` または `store_root` があるとストア経由になる。明示した `backend` を優先し、省略時は Vault の設定があれば Obsidian、無ければフォルダを選ぶ。両キーが未設定の環境では従来の保存先を使う。保存先と索引の詳細は [設定リファレンス](references/configuration.md) を参照。
 
-既存の home は `python scripts/ltm_migrate.py --dry-run` で変換を検証し、`python scripts/ltm_migrate.py` でコピー後に設定を切り替える。移行先は `--backend folder --to DIR` または `--backend obsidian` で選べる。旧ファイルは元の場所に残る。移行元で記憶 ID が重複するか、移行先に同名ファイルや同じ記憶 ID のノートがある場合は、ドライランと本実行のどちらでも設定を切り替えず停止する。移行先の記憶 ID は大文字小文字と前後の空白を無視して照合する。
+既存の home は `python scripts/ltm_migrate.py --dry-run` で変換を検証し、`python scripts/ltm_migrate.py` でコピー後に設定を切り替える。移行先は `--backend folder --to DIR` または `--backend obsidian --vault DIR` で選べる（`--vault` は obsidian-use に Vault の設定があれば省略できる）。旧ファイルは元の場所に残る。移行元で記憶 ID が重複するか、移行先に同名ファイルや同じ記憶 ID のノートがある場合は、ドライランと本実行のどちらでも設定を切り替えず停止する。移行先の記憶 ID は大文字小文字と前後の空白を無視して照合する。
 
 ---
 
@@ -367,4 +367,4 @@ save 時に 1 件ずつ足されるので、作るのは最初の 1 回でよい
 
 ### Obsidian バックエンドの個人用記憶
 
-`backend: obsidian` の home 記憶は `<Vault>/<wiki_dir>/memory/` に置き、Git非共有を確認して保存する。独立した共有記憶リポジトリは従来どおり使用する。旧ローカル記憶からの移行は Goalie の「Wiki の移行・保存先変更」を使える。
+`skill_configs.ltm-use` に `backend: obsidian` と `vault` を書けば使える（`vault` を省略すると obsidian-use の設定を使う）。home 記憶は `<Vault>/<wiki_dir>/memory/` に置き、Git非共有を確認して保存する。独立した共有記憶リポジトリは従来どおり使用する。旧ローカル記憶からの移行は Goalie の「Wiki の移行・保存先変更」を使える。

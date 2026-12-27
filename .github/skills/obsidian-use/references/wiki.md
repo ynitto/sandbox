@@ -44,6 +44,7 @@ wiki-use（Karpathy LLM Wiki パターン）と同じく、エージェントが
 
 - `vault`: ボルトのフォルダ。`vault_name`: Obsidian に登録したボルト名（CLI の `vault=` に渡す。既定はフォルダ名）
 - `wiki_dir`: ボルトの中の wiki のフォルダ（既定 `llm-wiki`）。ボルトの他のノートには触らない
+- wiki-use / ltm-use / persona-use は、自分の設定に `vault` があればそちらを使い、無ければここの設定を使う
 - 確認: `python scripts/vault.py config`（プロジェクト名・環境名・Obsidian CLI が使えるかも出る）
 
 ## wiki の構造

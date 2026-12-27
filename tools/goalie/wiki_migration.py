@@ -104,6 +104,11 @@ def current_root(config, obsidian, *, wiki=True):
         path = Path(path).expanduser()
         return safe(path, stat.S_ISDIR)
     if config.get("backend") == "obsidian" or (wiki and not config):
+        # スキル自身の vault を優先し、無ければ obsidian-use の設定を使う（各スキルの解決と同じ）。
+        if config.get("vault"):
+            obsidian = config
+        elif config.get("wiki_dir"):
+            obsidian = {**obsidian, "wiki_dir": config["wiki_dir"]}
         if obsidian.get("vault"):
             vault = Path(obsidian["vault"]).expanduser()
             folder = Path(obsidian.get("wiki_dir") or "llm-wiki")
@@ -157,8 +162,9 @@ def discover(hub: Path, home: Path) -> Context:
         persona = skills.get("persona-use", {})
         if not isinstance(persona, dict):
             raise ValueError("persona-use の設定が不正です")
-        if persona.get("backend") == "obsidian" and obsidian.get("vault"):
-            persona_root = current_root({"backend": "obsidian"}, obsidian) / "private/persona"
+        persona_wiki = current_root(persona, obsidian, wiki=False) if persona.get("backend") == "obsidian" else None
+        if persona_wiki:
+            persona_root = persona_wiki / "private/persona"
         else:
             value = persona.get("persona_home")
             persona_root = Path(value).expanduser() if isinstance(value, str) and value else home / agent / "persona"
@@ -535,6 +541,10 @@ def changes_for(ctx, target, mapping, *, share=True):
         # Derived index is rebuilt against the new Vault, never carried over.
         ltm.pop("index_dir", None)
         ltm["backend"] = "obsidian"
+        # 移行後の保存先は obsidian-use にそろえる。スキル自身の古い Vault 設定が残ると、そちらが優先される。
+        for skill in (wiki, persona, ltm):
+            for key in ("vault", "vault_name", "wiki_dir"):
+                skill.pop(key, None)
         changes[path] = (before, json_bytes(registry))
         scripts = path.parent / "skills/persona-use/scripts"
         source_scripts = Path(__file__).resolve().parents[2] / ".github/skills/persona-use/scripts"

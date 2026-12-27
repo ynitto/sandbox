@@ -14,11 +14,14 @@ def store_mode(config: dict) -> bool:
     return "backend" in config or "store_root" in config
 
 
-def _obsidian_config(registry: dict) -> dict:
+def _obsidian_config(config: dict, registry: dict) -> dict:
+    """自分の設定に vault があればそれだけを使い、無ければ obsidian-use の設定を借りる。"""
+    if config.get("vault"):
+        return config
     settings = registry.get("skill_configs", {}).get("obsidian-use", {})
     if not isinstance(settings, dict):
         raise RuntimeError("obsidian-use の設定が不正です")
-    return settings
+    return {**settings, "wiki_dir": config["wiki_dir"]} if config.get("wiki_dir") else settings
 
 
 def resolve_backend(config: dict, registry: dict) -> str:
@@ -29,7 +32,7 @@ def resolve_backend(config: dict, registry: dict) -> str:
         return backend
     if "store_root" in config:
         return "folder"
-    obsidian = _obsidian_config(registry)
+    obsidian = _obsidian_config(config, registry)
     return "obsidian" if obsidian.get("vault") else "folder"
 
 
@@ -38,15 +41,15 @@ def resolve_store_root(config: dict, registry: dict) -> Path:
         if not config.get("store_root"):
             raise RuntimeError("folder バックエンドには store_root が必要です")
         return Path(config["store_root"]).expanduser().resolve()
-    obsidian = _obsidian_config(registry)
+    obsidian = _obsidian_config(config, registry)
     if not obsidian.get("vault"):
-        raise RuntimeError("obsidian-use の vault を設定してください")
+        raise RuntimeError("vault を設定してください（このスキルの設定、または obsidian-use の設定）")
     if not isinstance(obsidian["vault"], str) or not isinstance(obsidian.get("wiki_dir") or "llm-wiki", str):
-        raise RuntimeError("obsidian-use の Vault 設定が不正です")
+        raise RuntimeError("Vault の設定（vault・wiki_dir）が不正です")
     vault = Path(obsidian["vault"]).expanduser()
     folder = Path(obsidian.get("wiki_dir") or "llm-wiki")
     if not vault.is_absolute() or not folder.parts or folder.anchor or ".." in folder.parts:
-        raise RuntimeError("obsidian-use の Vault 設定が不正です")
+        raise RuntimeError("Vault の設定（vault・wiki_dir）が不正です")
     root = vault / folder
     if root.resolve() != root:
         raise RuntimeError("Obsidian の記憶保存先にリンクは使えません")

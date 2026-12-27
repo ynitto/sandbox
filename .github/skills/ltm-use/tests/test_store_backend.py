@@ -108,6 +108,28 @@ class StoreBackendTests(IsolatedLtm):
                 store_backend.resolve_store_root({"backend": "obsidian"},
                                                  {"skill_configs": {"obsidian-use": value}})
 
+    def test_own_vault_works_without_obsidian_use(self):
+        own, shared = self.root / "own", self.root / "shared"
+        registry = {"skill_configs": {"obsidian-use": {"vault": str(shared), "wiki_dir": "custom"}}}
+        for config, settings, expected in (
+                ({"vault": str(own)}, {}, own / "llm-wiki"),
+                ({"vault": str(own)}, registry, own / "llm-wiki"),
+                ({"vault": str(own), "wiki_dir": "w"}, registry, own / "w"),
+                ({"wiki_dir": "w"}, registry, shared / "w"),
+                ({}, registry, shared / "custom")):
+            with self.subTest(config=config, settings=settings):
+                self.assertEqual(store_backend.resolve_backend(config, settings), "obsidian")
+                self.assertEqual(store_backend.resolve_store_root(config, settings), expected)
+
+    def test_save_and_recall_with_ltm_settings_only(self):
+        vault = self.root / "vault"
+        vault.mkdir()
+        self.configure(**{"ltm-use": {"backend": "obsidian", "vault": str(vault)}})
+        path = Path(save_memory.save_memory("auth", "認証手順", "認証の要点", "認証の記録", ["auth"]))
+        self.assertEqual(path, vault / "llm-wiki/memory/認証手順.md")
+        output, _ = self.run_main(recall_memory, "認証", "--json")
+        self.assertEqual(json.loads(output)["count"], 1)
+
     def test_resolution(self):
         vault = self.root / "vault"
         self.configure(**{"obsidian-use": {"vault": str(vault)}})

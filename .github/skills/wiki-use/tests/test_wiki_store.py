@@ -204,6 +204,57 @@ class WikiStoreTest(unittest.TestCase):
         self.run_cli("wiki_ingest", "update-index")
         self.assertIn("[[題]]", (wiki / "index.md").read_text(encoding="utf-8"))
 
+    def test_obsidian_works_with_wiki_use_settings_only(self):
+        vault = self.root / "vault"
+        (vault / ".obsidian").mkdir(parents=True)
+        (vault / "Wiki の外.md").write_text("本文", encoding="utf-8")
+        log = self.root / "cli.log"
+        cli = self.root / "obsidian"
+        cli.write_text(f'#!/bin/sh\necho "$1" >> "{log}"\nexit 1\n', encoding="utf-8")
+        cli.chmod(0o755)
+        self.env.update(KNOWLEDGE_STORE_VAULT_PY=str(VAULT),
+                        OBSIDIAN_USE_AGENT_HOME=str(self.agent), OBSIDIAN_CLI=str(cli))
+        self.run_cli("wiki_init", "--backend", "obsidian", "--vault", str(vault), "--wiki-dir", "notes/wiki")
+        configs = json.loads(self.registry.read_text(encoding="utf-8"))["skill_configs"]
+        self.assertNotIn("obsidian-use", configs)
+        self.assertEqual({key: configs["wiki-use"][key] for key in ("backend", "vault", "wiki_dir")},
+                         {"backend": "obsidian", "vault": str(vault.resolve()), "wiki_dir": "notes/wiki"})
+        wiki = vault.resolve() / "notes/wiki"
+        store = ("--backend", "obsidian", "--root", str(wiki), "--obsidian-wiki-root")
+        self.run_cli("knowledge_store", *store, "put", "--title", "題", "--kind", "atom",
+                     "--summary", "要点", "--body", "Obsidian 本文 [[Wiki の外]]")
+        result = json.loads(self.run_cli("wiki_query", "search", "Obsidian", "--json").stdout)
+        self.assertEqual(result["results"][0]["id"], "knowledge/題")
+        self.run_cli("wiki_ingest", "update-index")
+        self.assertIn("[[題]]", (wiki / "index.md").read_text(encoding="utf-8"))
+        self.run_cli("wiki_lint")
+        # Vault 全体を見るので、Wiki の外のノートへのリンクは切れていない。
+        links = json.loads(self.run_cli("knowledge_store", *store, "links", "--title", "題").stdout)
+        self.assertEqual(links["broken"], [])
+        if os.name != "nt":
+            self.run_cli("knowledge_store", *store, "search", "--query", "Obsidian")
+            self.assertEqual(set(log.read_text(encoding="utf-8").split()), {"vault=vault"})
+
+    def test_own_vault_takes_precedence_over_obsidian_use(self):
+        own, shared = self.root / "own", self.root / "shared"
+        configs = self.settings["skill_configs"]
+        configs["obsidian-use"] = {"vault": str(shared), "wiki_dir": "custom"}
+        for extra, expected in (({"vault": str(own)}, own / "llm-wiki"),
+                                ({"vault": str(own), "wiki_dir": "w"}, own / "w"),
+                                ({"wiki_dir": "w"}, shared / "w"), ({}, shared / "custom")):
+            with self.subTest(extra=extra):
+                configs["wiki-use"] = {"backend": "obsidian", **extra}
+                self.registry.write_text(json.dumps(self.settings), encoding="utf-8")
+                self.assertIn(f"store_root    : {expected.resolve()}\n", self.run_cli("wiki_utils", "config").stdout)
+
+    def test_obsidian_init_rejects_bad_arguments(self):
+        before = self.registry.read_bytes()
+        self.run_cli("wiki_init", "--backend", "obsidian", status=2)
+        self.run_cli("wiki_init", "--backend", "obsidian", "--vault", str(self.root / "missing"), status=1)
+        self.run_cli("wiki_init", "--backend", "obsidian", "--vault", str(self.legacy),
+                     "--wiki-dir", "../outside", status=1)
+        self.assertEqual(self.registry.read_bytes(), before)
+
     def test_store_search_coverage_display_and_weak_neighbors(self):
         self.run_cli("wiki_init", "--backend", "folder", "--store-root", str(self.destination))
         for title, body in (("Alpha", "内容 beta gamma"), ("Beta", "内容 alpha")):

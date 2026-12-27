@@ -150,8 +150,10 @@ git-skill-manager と共通のリポジトリ設定を使用する。
 
 | キー | 設定 |
 |---|---|
-| `backend` | `folder` または `obsidian`。明示値を優先し、省略時は `skill_configs.obsidian-use.vault` があれば `obsidian`、無ければ `folder`。 |
+| `backend` | `folder` または `obsidian`。明示値を優先し、省略時は ltm-use か obsidian-use に `vault` があれば `obsidian`、無ければ `folder`。 |
 | `store_root` | フォルダストアのルート。ノートは `<store_root>/memory/` に置く。Obsidian のノートは `<vault>/<wiki_dir>/memory/` に置く。既定の `wiki_dir` は `llm-wiki`。 |
+| `vault` | obsidian で使う Vault のフォルダ（絶対パスか `~/`）。省略時は obsidian-use の `vault` と `wiki_dir` を使う。 |
+| `wiki_dir` | Vault 内の Wiki のフォルダ。既定は `llm-wiki`。 |
 | `index_dir` | ストア外の派生索引ディレクトリ。省略時は `LTM_USE_INDEX_DIR` を参照する。 |
 
 ストア経由の既定の索引ディレクトリは、フォルダ版では `<store_root の親>/<store_root 名>.ltm-index`、Obsidian 版では `{agent_home}/.ltm-use/index/<memory ディレクトリの絶対パスの SHA-1 先頭12桁>`。キーワード索引、TF-IDF コーパス、埋め込み索引をここへ置く。従来の保存モードでは記憶ディレクトリ内に置く。
