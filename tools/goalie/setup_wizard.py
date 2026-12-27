@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass, replace as replaced
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import json
@@ -39,7 +39,7 @@ GOALIE_MODULES = (
     "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
-    "machine_steps.py", "check_gate.py",
+    "machine_steps.py", "check_gate.py", "execution_exceptions.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 DISCIPLINE_PLUGIN = "goalie"
@@ -3019,6 +3019,125 @@ def check_candidates(box: Path) -> "list[dict]":
     return out
 
 
+def review_exceptions(hub: Path, box: Path, options: Options) -> None:
+    """詳細ノート（非共有）の申請を取り込み、端末で人が確定する。登録中の例外の確認と取り消しもここ。
+
+    Vault のチェックは申請だけ。確定は端末の対話だけで行い、非対話・--yes では確定しない。
+    人には対象・区分・コード一式の指紋・許可規則・期限・理由を同じ画面に一度だけ見せる。表示に使った
+    申請全体のスナップショットをそのまま確定に渡し、控えが表示の後に変わっていれば確定せず今の内容で
+    表示し直す。確定の直前には案も作り直して指紋を照合し直す（違えば申請を取り下げて確認し直してもらう）。
+    例外登録を使えない環境では、申請は残したまま確定しない（却下だけは聞く）。
+    通常の設定（ウィザード再実行）では例外登録を消したり増やしたりしない。
+    """
+    import check_gate
+    import execution_exceptions as ee
+    import machine_steps
+
+    cache: dict = {}
+
+    def proposals(fresh: bool = False) -> dict:
+        if fresh or "all" not in cache:
+            cache["all"] = {(c["machine"], c["target"]): c.get("proposal") for c in check_candidates(box)}
+        return cache["all"]
+
+    def proposer(block: dict, fresh: bool = False):
+        return proposals(fresh).get((block.get("machine"), block.get("target")))
+
+    synced = ee.sync_note(hub, box, proposer)
+    if synced["requested"] or synced["rejected"] or synced["revoked"]:
+        print(f"詳細ノートから取り込みました（申請 {synced['requested']} 件・"
+              f"却下 {synced['rejected']} 件・取り消し {synced['revoked']} 件）。")
+    blocks = ee.visible_blocks(box)
+    if blocks:
+        print(f"実行の確認待ち {len(blocks)} 件（詳細は専用ノート「{ee.NOTE_NAME}」）。")
+    requests = ee.pending_requests(box)
+    usable = ee.enabled(box)
+    asked = interactive() and not options.yes
+    if requests and not usable:
+        print(f"例外登録の申請が {len(requests)} 件あります。申請は残していますが、この環境では確定も実行もしません"
+              f"（承認台帳と policy を LLM が書けない環境で、policy に \"{ee.ENABLE_KEY}\": true を書くと確定できます）。")
+    elif requests and not asked:
+        print(f"例外登録の申請が {len(requests)} 件あります（端末で起動したときだけ確定できます）。")
+
+    def current(key: str):
+        return next((item for item in ee.pending_requests(box) if item["key"] == key), None)
+
+    def review(request: dict):
+        """申請を1件見せて聞く。今の内容で表示し直すときはその申請、終わりなら None を返す。"""
+        key = request["key"]
+        snapshot = request["snapshot"]   # 表示も確定もこの固定した内容だけを使う
+        proposal = proposer(snapshot)
+        shown = ee.proposal_fingerprint(proposal)
+        print(f"\n■ 例外登録の申請: {snapshot['machine']}（振り先 {snapshot['target']}・"
+              f"止まったステート {snapshot['state']}）")
+        if not shown or shown != snapshot["fingerprint"]:
+            ee.drop_request(box, key)
+            print("  申請の後に検査の内容（コード一式・規則・policy）が変わりました。詳細ノートで確認し直してください。")
+            return None
+        days = snapshot["days"]
+        until = (datetime.now(timezone.utc) + timedelta(days=int(days or 0))).date().isoformat()
+        for state, check in proposal["checks"].items():
+            print(f"  対象: {state}: {' '.join(check['argv'])}（作業先 {check['workdir']}）")
+            print(f"    許可規則 {check['rule_id']}・実行ファイル {check['exe']}"
+                  + (f"・固定するフォルダ {check['bundle']['dir']}" if check.get("bundle") else ""))
+        print(f"  区分: {'共有' if snapshot['visibility'] == 'public' else '非共有'}")
+        print(f"  コード一式の指紋: {shown[:12]}（詳細ノートの表示と同じか確かめてください）")
+        print(f"  期限: {days} 日（{until} まで）")
+        print(f"  理由: {snapshot['reason'] or '（書かれていません）'}")
+        answer = input("  この申請をどうしますか（y: 確定して例外として登録、r: 却下、その他: 保留） > ").strip().lower()
+        if answer == "r":
+            if ee.reject_request(box, key, snapshot["request_id"]):
+                print("  却下しました（版が変わるまで表示しません）。")
+            else:
+                print("  却下しませんでした（確定・却下・取り下げのどれかが先に済んでいます）。")
+            return None
+        if answer != "y":
+            print("  確定しませんでした（申請は残ります）。")
+            return None
+        try:   # 見せた申請全体と、作り直した案の指紋を、確定の直前に照合し直す
+            ee.confirm_request(box, key, snapshot=snapshot, proposal=proposer(snapshot, fresh=True))
+        except (OSError, check_gate.GateError, machine_steps.MachineError) as error:
+            print(f"  登録しませんでした: {error}")
+            if getattr(error, "code", "") == "request-changed":
+                return current(key)   # 何も書いていない。今の内容でもう一度見せる
+            return None
+        print("  例外として登録しました。依頼を再開すると、実行の直前にもう一度照合します。")
+        return None
+
+    def review_disabled(request: dict) -> None:
+        """使えない環境の申請を1件見せて、却下だけを聞く（確定は聞かない。申請は保留なら残る）。"""
+        snapshot = request["snapshot"]
+        print(f"\n■ 例外登録の申請: {snapshot['machine']}（振り先 {snapshot['target']}・"
+              f"止まったステート {snapshot['state']}）")
+        print(f"  期限: {snapshot['days']} 日／理由: {snapshot['reason'] or '（書かれていません）'}")
+        answer = input("  この申請を却下しますか（r: 却下、その他: 保留） > ").strip().lower()
+        if answer != "r":
+            print("  申請は残します（この環境では確定も実行もしません）。")
+        elif ee.reject_request(box, request["key"], snapshot["request_id"]):
+            print("  却下しました（版が変わるまで表示しません）。")
+        else:
+            print("  却下しませんでした（確定・却下・取り下げのどれかが先に済んでいます）。")
+
+    for request in requests if asked else []:
+        if not usable:
+            review_disabled(request)
+            continue
+        while request is not None:
+            request = review(request)
+    for item in ee.list_exceptions(box):
+        print(f"例外 {item['state']}: {item.get('machine')}（振り先 {item.get('target')}）"
+              f"期限 {str(item.get('expires_at'))[:10]} まで 理由: {item.get('reason')}")
+        if ee.revocable(item["state"]) and asked:
+            if input("  この例外を取り消しますか [y/N] > ").strip().lower() == "y":
+                try:
+                    ee.revoke_exception(box, item["id"])
+                except (OSError, check_gate.GateError) as error:
+                    print(f"  取り消しを終えられませんでした。もう一度取り消すと続きから終わります: {error}")
+                    continue
+                print("  取り消しました（以後は確認待ちに戻ります）。")
+    ee.write_note(hub, box)
+
+
 def approve_checks(options: Options) -> int:
     """ステートマシンの検査を goalie が実行してよい版を、人が承認する（承認台帳に書くのはここだけ）。
 
@@ -3035,6 +3154,10 @@ def approve_checks(options: Options) -> int:
     if not box.is_dir():
         print(f"{hub} に受け箱がありません。ハブのフォルダを選んでください。", file=sys.stderr)
         return 2
+    try:
+        review_exceptions(hub, box, options)
+    except Exception as error:
+        print(f"実行の例外登録を確認できませんでした: {error}")
     candidates = check_candidates(box)
     if not candidates:
         print("検査（check）のあるステートマシンはありません（statemachine-use が入っていない場合も含みます）。")

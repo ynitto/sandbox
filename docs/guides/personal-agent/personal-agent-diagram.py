@@ -64,9 +64,9 @@ BOXES = {
     "sync-data": ("sync", "inbox / proposal-inbox / outbox", "依頼・採否・結果", 1870, 375, "storage"),
     "exports": ("local", "集約マークダウン", "public・private", 105, 460, "storage"),
     "wiki-public": ("wiki", "public", "", 120, 650, "storage"),
-    "wiki-private": ("wiki", "private", "", 280, 650, "storage"),
+    "wiki-private": ("wiki", "private", "実行の確認待ち", 280, 650, "storage"),
     "feed": ("vault", "agent/feed/", "出来事・判断結果", 125, 740, "storage"),
-    "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・運用ノート", 125, 865, "storage"),
+    "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・確認待ち件数", 125, 865, "storage"),
     "batch": ("goalie", "batch", "", 635, 530, "program"),
     "run": ("goalie", "run", "", 970, 530, "program"),
     # intake は投稿の読取・印付けに加え、派生物（依頼・提案・出来事・評価・作業・まとめ・今日の候補）の

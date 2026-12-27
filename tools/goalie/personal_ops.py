@@ -634,6 +634,28 @@ def doctor(args):
           lambda: engine_check(box))
     check("Kiro クレジット台帳", "kiro-credits.json をバックアップし、形式や権限を修復してください。",
           lambda: credit_check(box))
+
+    def exceptions_check():
+        # 診断と件数の表示だけ（申請の確定・取り消しはしない）。確定と取り消しはウィザードの検査承認で。
+        import execution_exceptions
+
+        blocks = execution_exceptions.visible_blocks(box)
+        print(f"実行の確認待ち {len(blocks)} 件（詳細は専用ノート「{execution_exceptions.NOTE_NAME}」）")
+        requests = execution_exceptions.pending_requests(box)
+        usable = execution_exceptions.enabled(box)
+        if requests and usable:
+            print(f"例外登録の確定待ち {len(requests)} 件（ウィザードの「ステートマシンの検査を承認する」を端末で開いて確定します）")
+        elif requests:
+            print(f"例外登録の申請 {len(requests)} 件（残していますが、この環境では確定も実行もしません）")
+        items = execution_exceptions.list_exceptions(box)
+        if (requests or items) and not usable:
+            print("例外登録はこの環境では使えません（承認台帳と policy を LLM が書けない環境でだけ有効にします）")
+        for item in items:
+            print(f"例外 {item['state']}: {item.get('machine')}（振り先 {item.get('target')}）"
+                  f"期限 {str(item.get('expires_at'))[:10]} まで 理由: {item.get('reason')}")
+
+    check("実行の例外登録", "台帳を確認し、ウィザードの「ステートマシンの検査を承認する」で取り消してください。",
+          exceptions_check)
     if not failed:
         print("ローカル診断合格。同期・アプリへの貼り付けとプラグイン有効化は実機で確認してください。")
     return int(failed)
