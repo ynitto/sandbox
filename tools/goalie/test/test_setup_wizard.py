@@ -268,13 +268,13 @@ class SetupWizardTests(unittest.TestCase):
         options = ("--sync-dir", str(self.sync), "--intake-me", "山田")
         self.invoke("--yes", *options)
         obsidian = setup_wizard.layout.place(self.hub, "obsidian.json")
-        for path, section, key in ((policy, "discovery", "enabled"), (obsidian, "feed", "intake")):
+        for path, section, key in ((policy, "discovery", "enabled"), (obsidian, "feed", "events")):
             data = setup_wizard.read_object(path)
             data[section][key] = False
             path.write_text(json.dumps(data), encoding="utf-8")
         self.invoke("--yes", *options)
         self.assertIs(setup_wizard.read_object(policy)["discovery"]["enabled"], False)
-        self.assertIs(setup_wizard.read_object(obsidian)["feed"]["intake"], False)
+        self.assertIs(setup_wizard.read_object(obsidian)["feed"]["events"], False)
         config = setup_wizard.read_object(self.hub / setup_wizard.GOALIE_CONFIG)
         self.assertIs(config["feed_triage"]["enabled"], False)
         self.assertNotIn("sources", config["intake"])
@@ -1643,7 +1643,7 @@ class SetupWizardTests(unittest.TestCase):
         before = self.snapshot()
         for mode in ("--check",):
             output = self.invoke(mode, *options)
-            self.assertIn("discovery.collectors.info_intake.enabled を true", output)
+            self.assertIn("discovery.collectors.posts.enabled を true", output)
             self.assertEqual(self.snapshot(), before)
         output = self.invoke("--yes", *options)
         self.assertIn("Teams・メールの読み込み（済）", output)
@@ -1659,7 +1659,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         data = json.loads(policy.read_text(encoding="utf-8"))
         self.assertTrue(data["discovery"]["enabled"])
-        self.assertTrue(data["discovery"]["collectors"]["info_intake"]["enabled"])
+        self.assertTrue(data["discovery"]["collectors"]["posts"]["enabled"])
         data["discovery"].pop("enabled")
         data["discovery"].pop("collectors")
         original.get("discovery", {}).pop("enabled", None)
@@ -1727,7 +1727,7 @@ class SetupWizardTests(unittest.TestCase):
         policy = self.make_workspace_hub()
         policy.unlink()
         output = self.invoke("--intake-me", "山田")
-        self.assertIn("info_intake）は未設定", output)
+        self.assertIn("posts）は未設定", output)
         self.assertIn("Teams・メールの読み込み（未設定）", output)
         self.assertFalse(policy.exists())
 
@@ -1761,7 +1761,32 @@ class SetupWizardTests(unittest.TestCase):
     def feed_files(self):
         obsidian = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
         policy = json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))
-        return obsidian.get("feed"), policy["discovery"]["collectors"]["info_intake"]
+        return obsidian.get("feed"), policy["discovery"]["collectors"]["posts"]
+
+    def test_migrate_post_settings_keeps_stops(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        obsidian = self.hub / ".goalie/obsidian.json"
+        policy = self.hub / "policy.json"
+        config = setup_wizard.read_object(obsidian)
+        config["feed"] = {"intake": False, "max_drafts_per_day": 3}
+        obsidian.write_text(json.dumps(config), encoding="utf-8")
+        data = setup_wizard.read_object(policy)
+        collectors = data["discovery"]["collectors"]
+        collectors["info_intake"] = collectors.pop("posts")
+        collectors["info_intake"]["enabled"] = False
+        policy.write_text(json.dumps(data), encoding="utf-8")
+        issues = [x for x in setup_wizard.inspect_legacy(self.hub) if x.impact.startswith("旧設定 ")]
+        self.assertEqual({x.path for x in issues}, {policy, obsidian})
+        self.assertFalse(any(x.selectable for x in issues))
+        for _ in range(2):
+            self.invoke(*options)
+            self.assertEqual(self.feed_files(), ({"events": False, "max_drafts_per_day": 3},
+                                                 {"enabled": False, "harvest": False}))
+            self.assertNotIn("info_intake", setup_wizard.read_object(policy)["discovery"]["collectors"])
 
     def test_feed_is_configured_and_switched(self):
         self.make_workspace_hub()
@@ -1779,11 +1804,11 @@ class SetupWizardTests(unittest.TestCase):
         output = self.invoke("--yes", *options)
         self.assertIn("Teams・メールの読み込み（済）", output)
         feed, collector = self.feed_files()
-        self.assertEqual(feed, {"intake": True})
+        self.assertEqual(feed, {"events": True})
         self.assertEqual(collector, {"enabled": True, "harvest": False})
         self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "on")
 
-        # ウィザードの設定のまま、情報インテークの新着が出来事ノートになる。
+        # ウィザードの設定のまま、新しい投稿が出来事ノートになる。
         goalie = WIZARD.with_name("goalie.py")
         fixtures.post_file(aggregated, "teams/general/m1.md", id="m1", title="見積りの件", needs_reply=True,
                            posted_at=dt.datetime.now(dt.timezone.utc).isoformat(), body="返事をください")
@@ -1804,10 +1829,10 @@ class SetupWizardTests(unittest.TestCase):
 
         output = self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "off")
         self.assertIn("出来事のフィードは使いません（obsidian.json", output)
-        self.assertEqual(self.feed_files(), ({"intake": False, "max_drafts_per_day": 3}, {"enabled": True}))
+        self.assertEqual(self.feed_files(), ({"events": False, "max_drafts_per_day": 3}, {"enabled": True}))
 
         # 手で戻したら drift が知らせる。
-        config["feed"]["intake"] = True
+        config["feed"]["events"] = True
         obsidian.write_text(json.dumps(config), encoding="utf-8")
         output = subprocess.run(drift, capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"手編集 出来事のフィード ({obsidian})", output)
@@ -1822,11 +1847,11 @@ class SetupWizardTests(unittest.TestCase):
         vault.mkdir()
         output = self.invoke("--yes", "--obsidian-vault", str(vault))
         self.assertIn("出来事のフィードを使います", output)
-        self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True, "harvest": False}))
+        self.assertEqual(self.feed_files(), ({"events": True}, {"enabled": True, "harvest": False}))
         self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "on")
         self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "off")
         self.invoke("--yes", "--obsidian-vault", str(vault))
-        self.assertEqual(self.feed_files(), ({"intake": False}, {"enabled": True}))
+        self.assertEqual(self.feed_files(), ({"events": False}, {"enabled": True}))
         self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "off")
 
 
@@ -1878,7 +1903,7 @@ class SetupWizardTests(unittest.TestCase):
         output = self.invoke("--yes", "--obsidian-vault", str(vault), check=False)
         self.assertIn("Teams・メールの読み込み（未設定）", output)
         config = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
-        self.assertEqual(config["feed"], {"intake": True})
+        self.assertEqual(config["feed"], {"events": True})
 
 
     def test_confirm_screen_asks_feed(self):
@@ -1894,7 +1919,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse(json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8")).get("feed"))
         _, screen, _ = self.converse(edit("feed", "1") + [""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertIn("1. 出来事の一覧: 使わない（前回）", screen)
-        self.assertEqual(self.feed_files(), ({"intake": True}, {"enabled": True, "harvest": False}))
+        self.assertEqual(self.feed_files(), ({"events": True}, {"enabled": True, "harvest": False}))
 
     def write_obsidian_settings(self, vaults):
         settings = setup_wizard.obsidian_settings_path(self.home)
@@ -2295,6 +2320,25 @@ class LegacyCleanupTests(unittest.TestCase):
                 patch.object(setup_wizard, "interactive", return_value=True), patch("builtins.input", side_effect=answers):
             setup_wizard.cleanup_legacy(setup_wizard.Options(hub=str(self.hub)))
         return output.getvalue()
+
+    def test_doctor_reports_post_migration_and_mixed_keys_keep_stops(self):
+        import personal_ops
+        policy = self.hub / "policy.json"
+        collectors = {setup_wizard.OLD_POSTS: {"enabled": False, "harvest": True},
+                      "posts": {"enabled": True, "harvest": False}}
+        data = {"discovery": {"collectors": collectors}}
+        policy.write_text(json.dumps(data))
+        obsidian = self.hub / ".goalie/obsidian.json"
+        obsidian.write_text(json.dumps({"feed": {"intake": True}}))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            personal_ops.print_legacy_summary(self.hub)
+        self.assertIn("feed.intake → feed.events", output.getvalue())
+        self.assertIn("discovery.collectors.info_intake → discovery.collectors.posts", output.getvalue())
+        self.assertEqual(setup_wizard.read_object(policy), data)
+        self.assertTrue(setup_wizard.migrate_posts(data))
+        self.assertEqual(collectors, {"posts": {"enabled": False, "harvest": False}})
+        self.assertFalse(setup_wizard.migrate_posts(data))
 
     def test_legacy_schedules_pins_and_state_are_report_only(self):
         self.config.write_text(json.dumps({"schedule": {

@@ -477,7 +477,7 @@ class SwitchTests(Base):
 
     def listing(self, on):
         config = ob.read(self.ws / ob.CONFIG)
-        config["feed"]["intake"] = on
+        config["feed"]["events"] = on
         ob.save(self.ws / ob.CONFIG, config)
 
     def placed(self):

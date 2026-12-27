@@ -27,10 +27,10 @@ class FeedTests(unittest.TestCase):
         self.inbox.mkdir()
         fixtures.configure(self.ws, public=[self.inbox])
         config = ob.read(self.ws / ob.CONFIG)
-        config["feed"] = {"intake": True, "backfill_hours": 24 * 365, **feed}
+        config["feed"] = {"events": True, "backfill_hours": 24 * 365, **feed}
         ob.save(self.ws / ob.CONFIG, config)
         if policy:
-            self.policy["discovery"]["collectors"]["info_intake"] = {"enabled": True, "harvest": False}
+            self.policy["discovery"]["collectors"]["posts"] = {"enabled": True, "harvest": False}
             self.save_policy()
 
     def item(self, external_id, body="本文です", **fields):
@@ -447,7 +447,7 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(note.fields["propose_status"], "できた")
         self.assertEqual(note.fields["proposal"], f"[[{idea.relative_to(self.base.parent).with_suffix('').as_posix()}]]")
 
-        # 採否は今の提案ノートで行い、承認後は既存の登録で仕事になる（出典は情報インテークのメモ）。
+        # 採否は今の提案ノートで行い、承認後は既存の登録で仕事になる（出典は集約マークダウン）。
         idea.write_text(idea.read_text(encoding="utf-8").replace('decision: ""', "decision: 承認"), encoding="utf-8")
         self.sync()
         self.assertEqual(ob.read(queued)["status"], "approved")
@@ -740,7 +740,7 @@ class FeedTests(unittest.TestCase):
         self.sync(NOW + dt.timedelta(days=1))
         self.assertEqual(len(self.jobs()), 2)
 
-    def test_policy_without_intake_collector_explains(self):
+    def test_policy_without_posts_collector_explains(self):
         self.prepare(policy=False)
         self.item("a", needs_reply=True)
         self.sync()
@@ -749,21 +749,21 @@ class FeedTests(unittest.TestCase):
         self.sync()
         note = ob.Note(path)
         self.assertEqual(note.fields["propose_status"], "失敗")
-        self.assertIn("info_intake", note.body)
+        self.assertIn("posts", note.body)
         self.assertEqual(self.jobs(), [])
 
     def test_harvest_switch_keeps_sources_verifiable(self):
         self.prepare()
         self.item("a", needs_reply=True)
         config = discovery.parse_policy(self.policy, self.ws)
-        self.assertFalse(config["collectors"]["info_intake"]["harvest"])
+        self.assertFalse(config["collectors"]["posts"]["harvest"])
         coverage, candidates, _ = discovery.harvest_sources(config, NOW)
-        self.assertNotIn("info_intake", coverage)
-        self.assertFalse(any(c["kind"].startswith("info_") for c in candidates))
-        self.policy["discovery"]["collectors"]["info_intake"]["harvest"] = True
+        self.assertNotIn("posts", coverage)
+        self.assertFalse(any(c["kind"].startswith("post_") for c in candidates))
+        self.policy["discovery"]["collectors"]["posts"]["harvest"] = True
         coverage, candidates, _ = discovery.harvest_sources(discovery.parse_policy(self.policy, self.ws), NOW)
-        self.assertIn("info_unanswered", {c["kind"] for c in candidates})
-        self.policy["discovery"]["collectors"]["info_intake"]["harvest"] = "no"
+        self.assertIn("post_unanswered", {c["kind"] for c in candidates})
+        self.policy["discovery"]["collectors"]["posts"]["harvest"] = "no"
         with self.assertRaises(discovery.DiscoveryConfigError):
             discovery.parse_policy(self.policy, self.ws)
 

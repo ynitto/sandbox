@@ -550,7 +550,11 @@ def outbox_secret_check(sync):
 def print_legacy_summary(hub):
     try:
         wizard = load_wizard()
-        print(wizard.legacy_summary(wizard.inspect_legacy(hub)))
+        items = wizard.inspect_legacy(hub)
+        print(wizard.legacy_summary(items))
+        for item in items:
+            if item.impact.startswith("旧設定 "):
+                print(f"警告 {item.path.name} の{item.impact}")
     except (OSError, ValueError, TypeError, RecursionError, AttributeError, ImportError):
         print("旧経路点検 判定不能 1 件")
 
@@ -775,14 +779,14 @@ def feed_e2e(root, cli, run, stage):
     command("vault", "setup", "--vault", vault)
     policy = runner.read_export_json(hub / "policy.json")
     policy["discovery"] = {"enabled": True, "collectors": {
-        "info_intake": {"enabled": True, "harvest": False},
+        "posts": {"enabled": True, "harvest": False},
     }}
     # 人がメモ帳で直した設定（BOM 付き・CRLF）でも読めること。
     runner.write_export_json(hub / "policy.json", policy)
     windows_text(hub / "policy.json")
     path = layout.at(hub, ob.CONFIG)
     config = ob.read(path)
-    config["feed"] = {"intake": True}
+    config["feed"] = {"events": True}
     ob.save(path, config)
     runner.write_export_json(hub / stages.CONFIG, {
         # 共有として扱うのは共有の上限を public で登録したソースだけ（Teams のチャット・会議は常に非共有）。
@@ -1020,9 +1024,9 @@ def derivatives_e2e(root, cli, run, stage):
         "identities": [identity], "visibility": "public", "hashes": {identity: item["content_hash"]}, "shared": False})
     folder = discovery.index_dir(hub)
     (folder / "proposals").mkdir(parents=True, exist_ok=True)
-    evidence = [{"kind": "info_feed", "source_path": str(shared), "signal_id": "s-d1", "visibility": "public",
+    evidence = [{"kind": "post_feed", "source_path": str(shared), "signal_id": "s-d1", "visibility": "public",
                  "locations": [identity], "content_hash": item["content_hash"],
-                 "roots": [{"collector": "info_intake", "root": str(shared)}]}]
+                 "roots": [{"collector": "posts", "root": str(shared)}]}]
     proposal = dict(id="pf-e2e", status="pending", title=title, why="相談が来た", size="small", risk="readonly",
                     suggested_route="one-shot", received_at=datetime.now().astimezone().isoformat(),
                     evidence=evidence, signal_ids=["s-d1"], decision=None, append_target=None, origin="feed",
@@ -1885,19 +1889,19 @@ def feed_drift(hub, settings):
     if obsidian.is_file():
         config = runner.read_export_json(obsidian)
         feed = config.get("feed", {})
-        enabled = isinstance(feed, dict) and feed.get("intake") is True
+        enabled = isinstance(feed, dict) and feed.get("events") is True
         if enabled != (mode != "off"):
-            findings.append((obsidian, f"feed.intake が {json.dumps(enabled)} です（ウィザードの記録は「{mode}」）。"
+            findings.append((obsidian, f"feed.events が {json.dumps(enabled)} です（ウィザードの記録は「{mode}」）。"
                              "意図した変更なら、ウィザードの確認画面の 10 で選び直すと記録も合います。"))
     policy = hub / "policy.json"
     if mode != "off" and policy.is_file():
         data = runner.read_export_json(policy)
         discovery = data.get("discovery", {}) if isinstance(data.get("discovery", {}), dict) else {}
         collectors = discovery.get("collectors", {}) if isinstance(discovery.get("collectors", {}), dict) else {}
-        collector = collectors.get("info_intake", {}) if isinstance(collectors.get("info_intake", {}), dict) else {}
+        collector = collectors.get("posts", {}) if isinstance(collectors.get("posts", {}), dict) else {}
         stopped = collector.get("harvest") is False
         if stopped != (mode == "on"):
-            findings.append((policy, f"候補収集（harvest、既定は 6・13・20 時）の情報インテークが{'止まっています' if stopped else '動いています'}"
+            findings.append((policy, f"投稿からの候補収集（harvest、既定は 6・13・20 時）が{'止まっています' if stopped else '動いています'}"
                              f"（ウィザードの記録は「{mode}」）。"
                              "意図した変更なら、ウィザードの確認画面の 10 で選び直すと記録も合います。"))
     return findings
@@ -1984,10 +1988,13 @@ SECRET_VALUE = re.compile(
 # 復元先に書いてよいファイル名。控えの manifest を書き換えても、任意の場所には書かせない。
 BACKUP_NAMES = {
     "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml", "agent-batch.yaml",
-    "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "intake-teams.yaml", "intake-adapters.yaml", "intake-crawler.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
+    "change-watch.yaml", "profile.json",
     "obsidian.json", "goalie.json",
     "skill-registry.json",
 }
+# 廃止した経路のファイル。古い控えにあっても書き戻さず、表示だけする（旧経路を復活させない）。
+OLD_BACKUP_NAMES = {"goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "intake-teams.yaml",
+                    "intake-adapters.yaml", "intake-crawler.yaml", "hooks.json", "plugin.json", "marketplace.json"}
 BACKUP_EXCLUDED = ("待ち行列と結果、提出台帳、Kiro クレジット台帳、ルーティング索引、成果物、ログ、"
                    "秘密情報らしき項目（トークン・パスワード・API キーなど）")
 
@@ -2186,12 +2193,12 @@ def backup_manifest(archive):
     for entry in files:
         require(isinstance(entry, dict) and isinstance(entry.get("archive"), str)
                 and isinstance(entry.get("path"), str) and Path(entry["path"]).is_absolute()
-                and "\x00" not in entry["path"] and Path(entry["path"]).name in BACKUP_NAMES
+                and "\x00" not in entry["path"] and Path(entry["path"]).name in BACKUP_NAMES | OLD_BACKUP_NAMES
                 and isinstance(entry.get("redacted", []), list),
                 f"バックアップの項目が不正です ({entry!r:.80})")
         relative = entry.get("hub_relative")
         require(relative is None or (isinstance(relative, str) and not Path(relative).anchor and "\x00" not in relative
-                                     and ".." not in Path(relative).parts and Path(relative).name in BACKUP_NAMES),
+                                     and ".." not in Path(relative).parts and Path(relative).name in BACKUP_NAMES | OLD_BACKUP_NAMES),
                 f"バックアップの項目が不正です ({entry!r:.80})")
     return files, manifest.get("home")
 
@@ -2227,6 +2234,10 @@ def restore_backup(source, hub, confirm=None, overwrite=False, dry_run=False):
                 destination, external = restore_destination(entry, hub, old_home, home)
                 verified.append((entry, data, destination, external))
             for entry, data, destination, external in verified:
+                if destination.name in OLD_BACKUP_NAMES:
+                    counts["保持"] += 1
+                    print(f"保持 {entry.get('label') or destination.name} ({destination}) — 廃止した経路のファイルなので書き戻しません。")
+                    continue
                 redacted = [keys for keys in entry.get("redacted", []) if isinstance(keys, list) and keys]
                 label = entry.get("label") or destination.name
                 exists = destination.exists() or destination.is_symlink()

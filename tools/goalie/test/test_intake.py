@@ -74,7 +74,7 @@ class IntakeTests(unittest.TestCase):
         (self.hub / intake.CONFIG).write_text("{")
         self.assertEqual(intake.guard(self.hub, ["x"]), "missing")
         self.assertEqual(intake.guard(self.hub, [], recorded="private"), "ok")
-        row = {"evidence": [{"kind": "info_intake", "locations": ["a", "b"]},
+        row = {"evidence": [{"kind": "post_assigned", "locations": ["a", "b"]},
                             {"kind": "other", "locations": ["c"]}]}
         self.assertEqual(intake.proposal_identities(row), ["a", "b"])
 

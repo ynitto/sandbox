@@ -29,7 +29,7 @@
 
 ## 2. 全体の流れ
 
-Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。Dagu が毎分呼ぶ goalie のサブコマンド、Copilot の定期実行（15 分間隔）、Vault のノートごとの人の欄と goalie の欄、Teams のクイック承認が同じ採否台帳に入ることを示す。矢印の文字の先頭で「呼ぶ」（プログラムの起動）・「ファイル」「同期」（読み書き・受け渡し）・「人」（人の操作）を分ける。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認・出来事から提案（フィード起点）・集約マークダウンを置く・集約マークダウンと記録の一生・今日・フィードの規則の監査と採用・ナレッジのまとめの 10 の場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
+Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。Dagu が毎分呼ぶ goalie のサブコマンド、Copilot の定期実行（15 分間隔）、Vault のノートごとの人の欄と goalie の欄、Teams のクイック承認が同じ採否台帳に入ることを示す。矢印の文字の先頭で「呼ぶ」（プログラムの起動）・「ファイル」「同期」（読み書き・受け渡し）・「人」（人の操作）を分ける。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認・出来事から提案（フィード起点）・集約マークダウンを置く・集約マークダウンと記録の一生・今日・フィードの規則の監査と採用・ナレッジのまとめ・ナレッジの整理・候補収集・フックと検査の例外登録の 13 の場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
 
 次の mermaid 図は配線図の要約。Obsidian と goalie が互いを呼び出す矢印は存在せず、受け渡しはファイルで行う（高速レーンの Kiro 起動だけは goalie が直接呼ぶ）。
 
@@ -188,7 +188,7 @@ flowchart LR
 
 本文には報告の全文ではなく、要約と結果ファイル・成果物への参照を書く（報告の正本はハブの `.copilot-jobs/results/` にある）。
 
-情報インテークの出来事をフィードに出し、方向性を添えて、人が選んだ出来事にだけ提案を作る形（`category: 出来事`）は段階 1 を実装済み（ウィザードの既定は「使う」、実機未検証）。出来事ノートには「提案を作る」（`propose`）と「見送る」（`dismiss`）のボタンを置き、goalie は `status`・`direction`・`recurrence`・`propose_status`・`proposal` を書く。設定と流れは [goalie の README](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)、設計は [フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)。
+投稿に基づく出来事をフィードに出し、方向性を添えて、人が選んだ出来事にだけ提案を作る形（`category: 出来事`）は段階 1 を実装済み（ウィザードの既定は「使う」、実機未検証）。出来事ノートには「提案を作る」（`propose`）と「見送る」（`dismiss`）のボタンを置き、goalie は `status`・`direction`・`recurrence`・`propose_status`・`proposal` を書く。設定と流れは [goalie の README](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)、設計は [フィード起点の提案の設計](../../plans/2026-12-19-goalie-feed-first-proposal-design.md)。
 
 ### 4.4 依頼ノート
 

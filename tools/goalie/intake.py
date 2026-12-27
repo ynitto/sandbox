@@ -1288,13 +1288,14 @@ def guard(hub, identities, *, recorded="public", hashes=None, shared=False, snap
 
 
 def _intake_evidence(evidence) -> bool:
-    # 根拠の kind は info_due_soon などの信号名やフィードの info_feed。どれも出所の収集元は info_intake。
+    # 旧台帳の根拠も版・共有区分の照合と撤回の対象にする。
+    # 根拠の kind は post_due_soon などの信号名やフィードの post_feed。どれも出所の収集元は posts。
     if not isinstance(evidence, dict):
         return False
     kind = evidence.get("kind")
     roots = evidence.get("roots")
-    return (isinstance(kind, str) and kind.startswith("info_")) or (isinstance(roots, list) and any(
-        isinstance(root, dict) and root.get("collector") == "info_intake" for root in roots))
+    return (isinstance(kind, str) and kind.startswith(("post_", "info_"))) or (isinstance(roots, list) and any(
+        isinstance(root, dict) and root.get("collector") in ("posts", "info_intake") for root in roots))
 
 
 def proposal_identities(row) -> list[str]:

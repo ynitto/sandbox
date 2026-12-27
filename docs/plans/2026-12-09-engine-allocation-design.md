@@ -19,7 +19,7 @@ Kiro は「判断の質が結果を左右し、入力を小さく絞れる工程
 | 定型業務（ステートマシン実行） | Copilot | 手順が固定されている |
 | ステートマシン作成・改善の設計 | Kiro | 手順の抽象化は判断そのもの |
 | 返信案・資料の下書き | Copilot | 量が出る。最終判断は人 |
-| 情報インテーク候補作成 | Copilot | バッチ処理。採否は proposals で人が判断 |
+| 投稿への印付け | Copilot | バッチ処理。採否は proposals で人が判断 |
 | Discovery 提案の評価 | Kiro | 候補の要約だけ渡す |
 | 実装・修正（ファクトリー） | Copilot | 量が出る。CI が検証する |
 | レビュー（ファクトリー） | Kiro | 差分だけ渡す。[重要] の見落としを減らす |
@@ -82,7 +82,7 @@ Kiro は「判断の質が結果を左右し、入力を小さく絞れる工程
 | `routine_execution` | 登録済みステートマシンの実行 | Copilot |
 | `statemachine_design` | ステートマシンの作成・改善設計 | Kiro。手順・入力・完了条件・例外の要約を渡す |
 | `reply_draft` | 返信案・資料の下書き | Copilot |
-| `candidate_generation` | 情報インテーク候補作成 | Copilot |
+| `candidate_generation` | 投稿への印付け | Copilot |
 | `proposal_evaluation` | Discovery 提案評価 | Kiro。候補要約を渡し、評価結果を既存の proposals の採否・承認に戻す |
 | `investigation` | 難しい調査・原因分析 | Kiro。失敗ログの抜粋と判明事項を渡す |
 

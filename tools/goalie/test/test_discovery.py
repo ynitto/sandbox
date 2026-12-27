@@ -624,24 +624,37 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(discovery.active_signals(self.goal), [])
         self.assertEqual(len((index / "signals.jsonl").read_text(encoding="utf-8").splitlines()), 2)
 
-    def test_info_intake_root_comes_only_from_goalie_json(self):
-        source = discovery.parse_policy({}, self.goal)["collectors"]["info_intake"]
+    def test_posts_root_comes_only_from_goalie_json(self):
+        source = discovery.parse_policy({}, self.goal)["collectors"]["posts"]
         self.assertEqual((source["enabled"], source["paths"]), (False, []))
-        on = {"discovery": {"collectors": {"info_intake": {"enabled": True}}}}
-        self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["info_intake"]["paths"], [])
+        on = {"discovery": {"collectors": {"posts": {"enabled": True}}}}
+        self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["posts"]["paths"], [])
         with self.assertRaisesRegex(discovery.DiscoveryConfigError, "intake.public"):
-            discovery.parse_policy({"discovery": {"collectors": {"info_intake": {"paths": ["../inbox"]}}}}, self.goal)
+            discovery.parse_policy({"discovery": {"collectors": {"posts": {"paths": ["../inbox"]}}}}, self.goal)
         root = (self.root / "inbox").resolve()
         private = (self.root / "private-inbox").resolve()
         fixtures.configure(self.goal, public=[root], private=[private])
-        self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["info_intake"]["paths"], [root, private])
+        self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["posts"]["paths"], [root, private])
         self.write("goal/.goalie/config/goalie.json", '{"intake": []}')
         with self.assertRaises(discovery.DiscoveryConfigError):
             discovery.parse_policy(on, self.goal)
         # 無効のときは壊れた設定を読まない。
-        self.assertEqual(discovery.parse_policy({}, self.goal)["collectors"]["info_intake"]["paths"], [])
+        self.assertEqual(discovery.parse_policy({}, self.goal)["collectors"]["posts"]["paths"], [])
 
-    def test_info_intake_due_assigned_and_unanswered(self):
+    def test_saved_post_source_requires_current_enabled_root(self):
+        root = (self.root / "inbox").resolve()
+        fixtures.post_file(root, "a.md", id="a")
+        collector = {"enabled": True, "paths": [root]}
+        config = {"collectors": {"posts": collector}}
+        source = {"source_path": str(root / "a.md"), "signal_id": "old",
+                  "roots": [{"collector": "info_intake", "root": discovery.path_key(root)}]}
+        self.assertTrue(discovery.current_source(config, source, unchanged=False))
+        collector["enabled"] = False
+        self.assertFalse(discovery.current_source(config, source, unchanged=False))
+        collector.update(enabled=True, paths=[self.root])
+        self.assertFalse(discovery.current_source(config, source, unchanged=False))
+
+    def test_posts_due_assigned_and_unanswered(self):
         root = self.root / "inbox"
         for name, external_id, extra in (
             ("teams/a.md", "soon", {"due_at": "2026-11-26"}),
@@ -653,12 +666,12 @@ class DiscoveryTests(unittest.TestCase):
             fixtures.post_file(root, name, id=external_id, title=f"件名{external_id}", posted_at="2026-11-01T09:00:00+09:00",
                                **extra)
         with self.assertRaises(ValueError):
-            discovery.info_intake([root], NOW)
+            discovery.posts([root], NOW)
         fixtures.configure(self.goal, public=[root])
-        rows = discovery.info_intake([root], NOW, self.goal)
+        rows = discovery.posts([root], NOW, self.goal)
         self.assertEqual(sorted((row["identity_key"], row["kind"]) for row in rows), [
-            ("teams:general:late", "info_due_soon"), ("teams:general:mine", "info_assigned"),
-            ("teams:general:mine", "info_unanswered"), ("teams:general:soon", "info_due_soon"),
+            ("teams:general:late", "post_due_soon"), ("teams:general:mine", "post_assigned"),
+            ("teams:general:mine", "post_unanswered"), ("teams:general:soon", "post_due_soon"),
         ])
         soon = next(row for row in rows if row["identity_key"] == "teams:general:soon")
         self.assertIn("件名soon", soon["summary"])
@@ -669,7 +682,7 @@ class DiscoveryTests(unittest.TestCase):
         root = self.root / "private"
         path = fixtures.configure(self.goal, private=[root])
         fixtures.post_file(root, "dm.md", id="m", assignee="self", title="非共有の題")
-        policy = self.policy({"info_intake": {"enabled": True}, "skill_feedback": {"enabled": False}})
+        policy = self.policy({"posts": {"enabled": True}, "skill_feedback": {"enabled": False}})
         config = discovery.parse_policy(json.loads(policy.read_text(encoding="utf-8")), self.goal)
         self.assertEqual(self.harvest()[0], 0)
         [signal] = discovery.active_signals(self.goal)
@@ -683,20 +696,20 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(mapping["dm.md"][0]["visibility"], "private")
         self.assertEqual(mapping["dm.md"][0]["content_hash"], signal["content_hash"])
 
-    def test_info_intake_signal_survives_moving_the_file(self):
+    def test_posts_signal_survives_moving_the_file(self):
         root = (self.root / "inbox").resolve()
         fixtures.configure(self.goal, public=[root])
         # 移動だけを検証する。題と channel を省くとファイル名・フォルダが変わり、同じ版の内容が競合する。
         path = fixtures.post_file(root, "teams/a.md", id="m1", assignee="self", title="担当", channel="teams/general",
                                   posted_at="2026-11-01T09:00:00+09:00")
-        self.policy({"info_intake": {"enabled": True}, "skill_feedback": {"enabled": False}})
+        self.policy({"posts": {"enabled": True}, "skill_feedback": {"enabled": False}})
         self.assertEqual(self.harvest()[0], 0)
-        [first] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "info_assigned"]
+        [first] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "post_assigned"]
         moved = root / "archive/2026/renamed.md"
         moved.parent.mkdir(parents=True)
         path.rename(moved)
         self.assertEqual(self.harvest(NOW + dt.timedelta(days=1))[0], 0)
-        [second] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "info_assigned"]
+        [second] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "post_assigned"]
         self.assertEqual(second["id"], first["id"])
         self.assertEqual(second["count"], 2)
         self.assertEqual(second["source_path"], discovery.path_key(moved))

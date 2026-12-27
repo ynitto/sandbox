@@ -1,6 +1,6 @@
 """集約マークダウンの未処理の投稿を Copilot に判定させ、担当・期限・返信待ちの印を goalie の台帳に記録する。
 
-Discovery の info_intake とフィードは投稿の assignee・due_at・needs_reply を見る。印のない投稿から提案を出す
+Discovery の posts とフィードは投稿の assignee・due_at・needs_reply を見る。印のない投稿から提案を出す
 ため、このバッチが本文を Copilot に読ませて印を補う。集約マークダウンには書き戻さない（読み取り専用）。
 
     1 回の run でやること（Dagu から定期的に呼ぶ）:
@@ -167,7 +167,7 @@ def candidates(items: list[dict], ledger: dict, limit: int = MAX_ITEMS) -> list[
 def build_prompt(batch_id: str, items: list[dict], me: list[str], today: dt.date, nonce: str) -> str:
     who = "、".join(json.dumps(name, ensure_ascii=False) for name in me) if me else "（名前の指定なし。宛先が「あなた」「自分」なら本人とみなす）"
     out = [
-        "情報インテークの候補作成（印付け）です。下の各項目を読み、本人にとっての次の 3 点だけを判定してください。",
+        "投稿の候補作成（印付け）です。下の各項目を読み、本人にとっての次の 3 点だけを判定してください。",
         "",
         f"- 本人の呼び名: {who}",
         f"- 今日の日付: {today.isoformat()}",

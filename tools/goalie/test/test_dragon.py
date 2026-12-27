@@ -217,10 +217,10 @@ class CheckTests(Base):
         items = intake.guard_snapshot(self.d)["items"]
 
         def evidence(key):
-            return [{"kind": "info_due_soon", "source_path": str(public / f"{key}.md"),
+            return [{"kind": "post_due_soon", "source_path": str(public / f"{key}.md"),
                      "content_hash": items[f"teams:general:{key}"]["content_hash"],
                      "locations": [f"teams:general:{key}"],
-                     "roots": [{"collector": "info_intake", "root": str(public)}]}]
+                     "roots": [{"collector": "posts", "root": str(public)}]}]
 
         self.proposal("p1", title="非共有になった題", evidence=evidence("a"), visibility="public", evaluation_id="e")
         self.proposal("p2", title="あとで非共有", evidence=evidence("b"), visibility="public", evaluation_id="e")
@@ -231,8 +231,8 @@ class CheckTests(Base):
         (public / "a.md").unlink()
         self.proposal("p4", evidence=evidence("a"), visibility="private", evaluation_id="e")
         self.proposal("p5", evidence=[dict(evidence("b")[0], content_hash="old")], evaluation_id="e")
-        self.proposal("p6", evidence=[{"kind": "info_feed", "locations": ["teams:general:b"]}], evaluation_id="e")
-        self.proposal("p7", evidence=[{"kind": "info_feed"}], evaluation_id="e")
+        self.proposal("p6", evidence=[{"kind": "post_feed", "locations": ["teams:general:b"]}], evaluation_id="e")
+        self.proposal("p7", evidence=[{"kind": "post_feed"}], evaluation_id="e")
         post_file(private, "a.md", id="a", visibility="private")
         sent = []
 

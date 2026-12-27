@@ -289,10 +289,10 @@ class SlowStageTests(unittest.TestCase):
         path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
 
     def feed(self, on=True, **extra):
-        """obsidian.json の feed.intake（出来事の一覧）。振り分けとまとめの実効はこれと goalie.json で決まる。"""
+        """obsidian.json の feed.events（出来事の一覧）。振り分けとまとめの実効はこれと goalie.json で決まる。"""
         path = layout.place(self.ws, "obsidian.json")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"feed": {"intake": on}, **extra}), encoding="utf-8")
+        path.write_text(json.dumps({"feed": {"events": on}, **extra}), encoding="utf-8")
 
     def quiet(self, fn, *args):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -442,7 +442,7 @@ class SlowStageTests(unittest.TestCase):
                 self.assertEqual(row["failures"], 1)
 
     def test_at_is_required_for_every_stage(self):
-        # 時刻の既定（08:00）は harvest 以外の段にも無い。every_min も at も無ければその段だけ設定不正。
+        # 時刻の既定（harvest の 6・13・20 時）はほかの段には無い。every_min も at も無ければその段だけ設定不正。
         tz = dt.timezone(dt.timedelta(hours=9))
         now = dt.datetime(2026, 12, 20, 9, 0, tzinfo=tz)
         self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, knowledge_curate={},
