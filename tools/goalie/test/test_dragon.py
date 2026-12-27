@@ -58,7 +58,7 @@ PRIVATE_REPORT
         self.set_policy(discovery={"enabled": True, "collectors": {
             "operations": {"enabled": True, "paths": [str(self.d)]}, "goalie": {"enabled": False}, "skill_feedback": {"enabled": False},
         }})
-        self.assertEqual(run("intake", "harvest", "--dir", str(self.d), "--now", str(T0))[0], 0)
+        self.assertEqual(run("posts", "harvest", "--dir", str(self.d), "--now", str(T0))[0], 0)
         material = discovery.evaluation_material(self.d, discovery.parse_policy(goalie.load_policy(self.d), self.d),
                                                  set(), 5)
         self.assertIsNotNone(material)
@@ -204,7 +204,7 @@ class CheckTests(Base):
         goalie.refresh_proposal_checks(self.d, self.policy, at)
 
     def test_private_intake_proposals_are_not_sent_or_adopted(self):
-        from intake_fixtures import configure, post_file, thread_file
+        from posts_fixtures import configure, post_file, thread_file
         public, private = self.root / "aggregated", self.root / "aggregated-private"
         public.mkdir()
         private.mkdir()
@@ -213,8 +213,8 @@ class CheckTests(Base):
         for key in ("a", "b"):
             post_file(public, f"{key}.md", id=key)
 
-        import intake
-        items = intake.guard_snapshot(self.d)["items"]
+        import posts
+        items = posts.guard_snapshot(self.d)["items"]
 
         def evidence(key):
             return [{"kind": "post_due_soon", "source_path": str(public / f"{key}.md"),
@@ -226,7 +226,7 @@ class CheckTests(Base):
         self.proposal("p2", title="あとで非共有", evidence=evidence("b"), visibility="public", evaluation_id="e")
         self.proposal("p3", evaluation_id="e")
         data = json.loads(config.read_text())
-        data["intake"]["allow_private_copilot"] = True
+        data["posts"]["allow_private_copilot"] = True
         config.write_text(json.dumps(data))
         (public / "a.md").unlink()
         self.proposal("p4", evidence=evidence("a"), visibility="private", evaluation_id="e")

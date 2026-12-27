@@ -124,7 +124,7 @@ class RoutineTest(unittest.TestCase):
     def reply(self, text: str) -> str:
         change = json.dumps({"kind": "appeared", "key": "1", "record": {
             "id": 1, "body": f"【業務】{text}", "system": False, "author": {"username": "me"}}}, ensure_ascii=False)
-        code, out = run("intake", "event", "--root", str(self.root / "goals"), "--change", change)
+        code, out = run("posts", "event", "--root", str(self.root / "goals"), "--change", change)
         self.assertEqual(code, 0)
         return out
 

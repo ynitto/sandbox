@@ -36,7 +36,7 @@ import tempfile
 import unicodedata
 from pathlib import Path
 
-import intake
+import posts
 import knowledge_digest as kd
 import layout
 import runner
@@ -180,7 +180,7 @@ def settings_from(data) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     schedule = data.get("schedule") if isinstance(data.get("schedule"), dict) else {}
     out = {"enabled": raw.get("enabled") is not False,
-           # 非共有をモデルに渡してよいかは、集約の intake.allow_private_copilot とは別に、明示した場合だけ。
+           # 非共有をモデルに渡してよいかは、集約の posts.allow_private_copilot とは別に、明示した場合だけ。
            "allow_private_model": raw.get("allow_private_model") is True,
            # 本人が schedule.knowledge_curate を書いたら、その固定の番を使う（未処理の件数で間隔を変えない）。
            # 判定は stages.slow_stages（規則が空でなければ採用）と同じ。
@@ -431,14 +431,14 @@ def _visibility(meta: dict) -> str:
 
 
 MEMORY_REF = re.compile(r"(?:ltm:)?(mem-[\w-]+)(?:@(\w+))?")
-PRIVATE_DIRS = {"private", "memory", "persona"}       # intake.WIKI_IGNORE と同じ、Wiki の非共有の置き場所
+PRIVATE_DIRS = {"private", "memory", "persona"}       # posts.WIKI_IGNORE と同じ、Wiki の非共有の置き場所
 
 
 def _git_ignored(wiki: Path, rels: set[str]) -> set[str]:
     """Git で除外されている Wiki 相対パス。追跡中のファイルは除外扱いにしない（共有されている）。
 
     Git 管理外なら空。Git があるのに確かめられなければ ValueError。"""
-    git = intake.git_for(wiki)
+    git = posts.git_for(wiki)
     if not git or not rels:
         return set()
     proc = subprocess.run([git, "-C", str(wiki), "check-ignore", "-z", "--stdin"],
@@ -592,14 +592,14 @@ def load_ledger(hub: Path) -> dict:
         raise ValueError(f"{path} の形式が不正です")
     for ident, row in targets.items():
         if (not isinstance(row, dict) or not re.match(r"^(wiki|ltm):.", ident)
-                or not isinstance(row.get("hash"), str) or row.get("visibility") not in intake.VISIBILITIES
+                or not isinstance(row.get("hash"), str) or row.get("visibility") not in posts.VISIBILITIES
                 or not isinstance(row.get("checked_at", ""), str) or type(row.get("missing", False)) is not bool
                 or not isinstance(row.get("context", ""), str)):
             raise ValueError(f"{path} の対象の記録が不正です")
     for key, row in proposals.items():
         if (not isinstance(row, dict) or not re.fullmatch(r"kp-[0-9a-f]{20}", key)
                 or not isinstance(row.get("kind"), str) or row.get("kind") not in KINDS or row.get("state") not in STATES
-                or row.get("visibility") not in intake.VISIBILITIES
+                or row.get("visibility") not in posts.VISIBILITIES
                 or not isinstance(row.get("targets"), list) or not row["targets"]
                 or not all(isinstance(t, list) and len(t) == 2 and all(isinstance(v, str) for v in t)
                            for t in row["targets"])
@@ -712,7 +712,7 @@ def save_ledger(hub: Path, ledger: dict) -> None:
     text = json.dumps(ledger, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
     path = layout.at(Path(hub), LEDGER)
     if not path.exists() or path.read_text(encoding="utf-8") != text:
-        intake._atomic_write(path, text.encode("utf-8"))
+        posts._atomic_write(path, text.encode("utf-8"))
 
 
 def warning_id(kind: str, target: str) -> str:
@@ -1432,10 +1432,10 @@ def prepare_private(wiki: Path) -> bool:
     """非共有の提案の置き場所（private/curate）を Git から外す。確かめられなければ False（書かない）。"""
     try:
         kd._no_links(wiki, wiki / "private" / FOLDER)
-        intake.ensure_gitignore(wiki / "private", intake.INBOX_IGNORE)
+        posts.ensure_gitignore(wiki / "private", posts.INBOX_IGNORE)
         folder = wiki / "private" / FOLDER
         folder.mkdir(parents=True, exist_ok=True)
-        intake.verify_private_git_path(folder / "probe.md")
+        posts.verify_private_git_path(folder / "probe.md")
     except (OSError, ValueError):
         return False
     return True
@@ -1520,7 +1520,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime, audit
         save_ledger(hub, ledger)
         return {**result, "state": "no-wiki"}
     try:
-        intake.ensure_gitignore(wiki, intake.WIKI_IGNORE)
+        posts.ensure_gitignore(wiki, posts.WIKI_IGNORE)
     except (OSError, ValueError):
         found.append(("private", "wiki"))
         # 数えられなかった回は不明にする（直前の成功計測は区別して残す）。
@@ -1853,12 +1853,12 @@ def validate_history(ledger):
             if (not isinstance(event, dict) or event.get("decision") not in ("approve", "reject", "undo")
                     or event.get("tier") not in TIERS or not _stamp_ts(event.get("at"))
                     or not isinstance(event.get("key"), str)
-                    or event.get("visibility", "private") not in intake.VISIBILITIES):
+                    or event.get("visibility", "private") not in posts.VISIBILITIES):
                 raise ValueError("判断の記録が不正です")
     for key, entry in applied.items():
         row = ledger["proposals"].get(key)
         if (not row or not isinstance(entry, dict) or entry.get("kind") != row["kind"]
-                or entry.get("targets") != row["targets"] or entry.get("visibility") not in intake.VISIBILITIES
+                or entry.get("targets") != row["targets"] or entry.get("visibility") not in posts.VISIBILITIES
                 or type(entry.get("sequence")) is not int or entry.get("tier") not in ("auto", "bulk")
                 or not _stamp_ts(entry.get("at")) or not isinstance(entry.get("error", ""), str)
                 or not isinstance(entry.get("files"), list) or not entry["files"]):
@@ -2075,7 +2075,7 @@ def _settle_journal(wiki: Path, item: dict) -> bool:
             raise ValueError("差分が一致しません")
     if current is None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        intake._atomic_write(path, restored.encode())
+        posts._atomic_write(path, restored.encode())
     else:
         # 生バイト比較は今のファイル。復元は記録した書く前の版（改行・BOM を含む）。
         replace_file(path, current, restored)
@@ -2154,7 +2154,7 @@ def replace_file(path, old, new):
     elif new is None:
         path.unlink()
     else:
-        intake._atomic_write(path, new.encode())
+        posts._atomic_write(path, new.encode())
 
 
 SUMMARY = "---\nkind: memo\ncurate_summary: true\n"
@@ -2243,7 +2243,7 @@ class NoteWriter:
         try:
             kd._no_links(self.wiki, path)
             if visibility == "private":
-                intake.verify_private_git_path(path)
+                posts.verify_private_git_path(path)
             if path.exists():
                 read = _read(path)
                 if read is None or note_owner(read[0]) != key:
@@ -2265,7 +2265,7 @@ class NoteWriter:
                 self.found.append(("note", key))
                 return ""
             if existing is None and tier != "auto":
-                intake._atomic_write(path, text.encode("utf-8"))
+                posts._atomic_write(path, text.encode("utf-8"))
         except (OSError, ValueError):
             self.found.append(("note", key))
             return ""
@@ -2320,7 +2320,7 @@ class NoteWriter:
         if visibility == "private":
             if not self.private_ready():
                 raise ValueError("非共有の置き場所を確認できません")
-            intake.verify_private_git_path(path)
+            posts.verify_private_git_path(path)
         # old は replace_file の生バイト比較用。判定だけ BOM・CRLF を外す。
         old = path.read_bytes().decode() if path.exists() else None
         text = None if old is None else old.lstrip("\ufeff").replace("\r\n", "\n")
@@ -2389,7 +2389,7 @@ class NoteWriter:
             try:
                 kd._no_links(self.wiki, path)
                 if row["visibility"] == "private" and path.exists():
-                    intake.verify_private_git_path(path)
+                    posts.verify_private_git_path(path)
                 raw = path.read_bytes() if path.exists() else b""
                 text = raw.decode("utf-8-sig").replace("\r\n", "\n")
                 if path.exists() and note_owner(text) != key:
@@ -2469,7 +2469,7 @@ class NoteWriter:
         kd._no_links(self.wiki, path)
         if path.relative_to(self.wiki).parts[0] == "private":
             path.parent.mkdir(parents=True, exist_ok=True)
-            intake.verify_private_git_path(path)
+            posts.verify_private_git_path(path)
         replace_file(path, old, new)
         self.changes.append((path, new, old))
 
@@ -2926,7 +2926,7 @@ def withdraw_note(hub: Path, wiki: Path, key: str, row: dict, reason: str, stamp
             if not private_ready():
                 raise ValueError("private")
             kd._no_links(wiki, dest)
-            intake.verify_private_git_path(dest)
+            posts.verify_private_git_path(dest)
             if dest.exists() or dest.is_symlink() or src.is_symlink() or not src.is_file():
                 raise ValueError("note")
             src.replace(dest)
@@ -2941,7 +2941,7 @@ def withdraw_note(hub: Path, wiki: Path, key: str, row: dict, reason: str, stamp
                 text = retag(read[0], "private", model)
                 try:
                     if text != read[0]:
-                        intake._atomic_write(dest, text.encode("utf-8"))
+                        posts._atomic_write(dest, text.encode("utf-8"))
                 except OSError:
                     text = read[0]
                 record["hash"] = _sha(text)
@@ -2990,7 +2990,7 @@ def restore_note(wiki: Path, key: str, row: dict, pages: dict, tokens: set[str],
             text = retag(read[0], "public", "allowed")
             if leaks(text, tokens):
                 return
-            intake._atomic_write(dest, text.encode("utf-8"))
+            posts._atomic_write(dest, text.encode("utf-8"))
             written = True
             src.unlink()
             if row.get("note_hash") == record["hash"]:
@@ -3027,7 +3027,7 @@ def close_stale(ledger: dict, wiki: Path, ident: str, keep: set[str], stamp: str
             kd._no_links(wiki, path)
             if path.exists():
                 if row["visibility"] == "private":
-                    intake.verify_private_git_path(path)
+                    posts.verify_private_git_path(path)
                 read = _read(path)
                 if read is None:
                     found.append(("unreadable", "note:" + key))
@@ -3332,7 +3332,7 @@ def quarantine_anywhere(wiki: Path, path: Path, hub: Path, *, allow_root: bool =
     for directory in ((private / FOLDER, private) if allow_root else (private / FOLDER,)):
         try:
             kd._no_links(wiki, directory)
-            intake.ensure_gitignore(private, intake.INBOX_IGNORE)
+            posts.ensure_gitignore(private, posts.INBOX_IGNORE)
             directory.mkdir(parents=True, exist_ok=True)
             quarantine_note(path, directory)
             return True
@@ -3342,7 +3342,7 @@ def quarantine_anywhere(wiki: Path, path: Path, hub: Path, *, allow_root: bool =
     try:
         kd._no_links(hub, directory)
         directory.mkdir(parents=True, exist_ok=True)
-        intake.ensure_gitignore(directory, intake.INBOX_IGNORE)
+        posts.ensure_gitignore(directory, posts.INBOX_IGNORE)
         quarantine_note(path, directory)
         return True
     except (OSError, ValueError):
@@ -3355,7 +3355,7 @@ def quarantine_note(path: Path, directory: Path) -> None:
     with tempfile.NamedTemporaryFile(dir=directory, prefix="leak-", suffix=".md", delete=False) as tmp:
         dest = Path(tmp.name)
     try:
-        intake.verify_private_git_path(dest)
+        posts.verify_private_git_path(dest)
         try:
             path.replace(dest)
             return

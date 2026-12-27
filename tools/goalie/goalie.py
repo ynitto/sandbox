@@ -1894,7 +1894,7 @@ def retry_work_wake(state: dict, ts: float) -> None:
 
 def work_source_status(state: dict) -> str:
     """追記も含め、登録元の各提案の版を元のワークスペースで照合する。"""
-    import intake
+    import posts
     if isinstance(state.get("source_held"), dict):
         import derivatives
         if not derivatives.work_ids(state, derivatives._proposal_reader()):
@@ -1922,13 +1922,13 @@ def work_source_status(state: dict) -> str:
         if not isinstance(row.get("evidence"), list) or not row["evidence"]:
             result = "missing"
             continue
-        hashes = intake.proposal_hashes(row)
+        hashes = posts.proposal_hashes(row)
         if hashes is None or (hashes and ident not in versions):
             return "missing"
         if ident in versions and hashes != versions[ident]:
             return "stale"
         visibility, status = proposal_sources(hub, row, cache)
-        if visibility == "private" and intake.visibility(origin) != "private":
+        if visibility == "private" and posts.visibility(origin) != "private":
             return "private"
         if status == "stale":
             return status
@@ -1943,9 +1943,9 @@ def work_source_status(state: dict) -> str:
         result = "missing"   # 壊れた受け口がある間は仕事の起動を保留
     uncovered = set(found) - covered
     if uncovered and result == "ok":
-        verdict = intake.guard(hub, uncovered, recorded=intake.visibility(origin))
+        verdict = posts.guard(hub, uncovered, recorded=posts.visibility(origin))
         result = verdict if verdict in ("private", "stale") else "missing"
-    return result if intake.allowed(hub, origin) else "private"
+    return result if posts.allowed(hub, origin) else "private"
 
 
 def work_ready(d: Path, state: dict) -> bool:
@@ -2081,7 +2081,7 @@ def run_work_job(ws: Path, d: Path) -> None:
 
 def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
     """評価資料の作成から受け箱での取得までに変わった出典も除く。"""
-    import intake
+    import posts
     try:
         if not is_workspace(ws):
             return "ok"   # ワークスペースでない目標の依頼は Discovery 評価ではない
@@ -2102,9 +2102,9 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
         cache = {}
         for sources in evaluation["sources"].values():
             for source in sources:
-                row = {"visibility": intake.visibility(source), "evidence": [source]}
+                row = {"visibility": posts.visibility(source), "evidence": [source]}
                 visibility, status = proposal_sources(ws, row, cache)
-                if visibility != row["visibility"] or not intake.allowed(ws, source):
+                if visibility != row["visibility"] or not posts.allowed(ws, source):
                     return "private"
                 if status != "ok":
                     return status
@@ -2114,7 +2114,7 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
             return "missing"
         covered = set()
         for sources in evaluation["sources"].values():
-            covered.update(intake.proposal_hashes({"evidence": sources}) or {})
+            covered.update(posts.proposal_hashes({"evidence": sources}) or {})
         entries = load_index(ws)["works"] if evaluation["work_ids"] else {}
         for ident in evaluation["work_ids"]:
             if not WORK_ID_RE.fullmatch(ident):
@@ -2133,7 +2133,7 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
             return "missing"   # 壊れた受け口がある間は評価の受け入れを保留
         uncovered = set(eval_ids) - covered
         if uncovered:   # 共通欄だけにあって版を照合できない出典は保留（非共有・削除は先に止まる）
-            verdict = intake.guard(ws, uncovered, recorded="public")
+            verdict = posts.guard(ws, uncovered, recorded="public")
             return verdict if verdict in ("private", "stale") else "missing"
         return "ok"
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -2171,9 +2171,9 @@ def rejected_section(d: Path, sources: dict) -> tuple[str, list[str]]:
 def evaluation_source_ids(sources: dict, works: list | None = None, rejected: list | None = None) -> list[str]:
     """Discovery 評価の共通出典ID欄。資料の根拠（locations）と、一覧に載せる仕事・見送った提案の出典。"""
     import derivatives
-    import intake
+    import posts
     rows = [source for values in sources.values() for source in values] if isinstance(sources, dict) else list(sources or [])
-    ids = set(intake.proposal_identities({"evidence": rows}))
+    ids = set(posts.proposal_identities({"evidence": rows}))
     for work in works or []:
         ids.update(derivatives.work_ids(work) or [])
     for row in rejected or []:
@@ -3396,7 +3396,7 @@ def evaluation_code(d: Path, inflight: dict) -> int | None:
                                    job_id + ".withdrawn" if withdrawn else job_id)
             if not meta.get("evaluation_id") or meta["evaluation_id"] != inflight.get("evaluation_id"):
                 continue
-            if withdrawn or runner._intake_status(box, meta, job_id) != "ok":
+            if withdrawn or runner._posts_status(box, meta, job_id) != "ok":
                 return 3
             inflight["evaluation"] = meta["evaluation"]
             current = [(name, False)]
@@ -3476,8 +3476,8 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
                 return denied("運用改善の提案は1日1件までです")
         record = {key: prop[key] for key in ("title", "why", "sources", "size", "risk", "suggested_route")}
         if any("visibility" in source for source in evidence.values()):
-            import intake
-            record["visibility"] = intake.visibility(*evidence.values())
+            import posts
+            record["visibility"] = posts.visibility(*evidence.values())
         # 提案を作る直前に根拠の投稿の今の区分と版を照合する（理由には本文やパスを出さない）。
         cache = {}
         visibility, state = proposal_sources(d, dict(record, evidence=list(evidence.values())), cache)
@@ -3490,7 +3490,7 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
         record.update(id=pid, evaluation_id=ident, signal_ids=sorted(evidence), evidence=list(evidence.values()),
                       status="pending", received_at=iso(ts), decision=None, append_target=None)
         import derivatives
-        record["source_ids"] = derivatives.stamp_ids("proposal", intake_identities(record))
+        record["source_ids"] = derivatives.stamp_ids("proposal", posts_identities(record))
         if not workspace_mode:
             record["append_target"] = discovery_append_target(config, record)
         # 自動承認の効力は登録まで。実行は登録先の policy・フック・done_check に従う。
@@ -3943,10 +3943,10 @@ def register_discovery_work(source_ws: Path, proposal: dict, ts: float) -> dict:
                "source_paths": [item["source_path"] for item in proposal["evidence"]],
                "from_workspace": str(source_ws)}
     import derivatives
-    import intake
+    import posts
     # 共通出典ID欄。提案に刻んだ値（旧提案は根拠の locations）から決める。追記では和集合にする。
     details["source_ids"] = derivatives.stamp_ids("work", derivatives.proposal_ids(proposal) or [])
-    hashes = intake.proposal_hashes(proposal)
+    hashes = posts.proposal_hashes(proposal)
     if hashes:
         details["intake_versions"] = {proposal["id"]: hashes}
     if "visibility" in proposal:
@@ -5824,14 +5824,14 @@ def proposal_sources(hub: Path, row: dict, cache: dict | None = None) -> tuple[s
 
     区分は共有先へ出す前提（shared）で判定し、非共有の Copilot 利用の許可では緩めない。一度非共有に
     なった提案は戻さない。状態は区分と切り離して判定する（本人のローカル操作は非共有でも進められる）。"""
-    import intake
+    import posts
     recorded = "private" if row.get("visibility") == "private" else "public"
     if isinstance(row.get("source_held"), dict):
         import derivatives
         if not derivatives.proposal_ids(row):
             # 出典 ID の無い旧形式として棚卸しが保留した提案。推測で出典を補わず、承認・登録・書き出しを止める。
             return recorded, "missing"
-    hashes = intake.proposal_hashes(row)
+    hashes = posts.proposal_hashes(row)
     if hashes is None:
         return recorded, "missing"
     import derivatives
@@ -5843,13 +5843,13 @@ def proposal_sources(hub: Path, row: dict, cache: dict | None = None) -> tuple[s
     ids = set(found)
     cache = {} if cache is None else cache
     if "snapshot" not in cache:
-        cache["snapshot"] = intake.guard_snapshot(hub)
+        cache["snapshot"] = posts.guard_snapshot(hub)
     snap = cache["snapshot"]
     if not snap:
         return recorded, "missing" if all(hashes.values()) else "stale"
-    strict = intake.guard(hub, ids, recorded=recorded, shared=True, snapshot=snap)
+    strict = posts.guard(hub, ids, recorded=recorded, shared=True, snapshot=snap)
     known = {k: v for k, v in hashes.items() if v}
-    state = intake.guard(hub, ids, hashes=known, snapshot=dict(snap, allow_private=True))
+    state = posts.guard(hub, ids, hashes=known, snapshot=dict(snap, allow_private=True))
     if hashes and not all(hashes.values()):
         state = "stale"
     elif state == "ok" and set(known) != ids:
@@ -5859,10 +5859,10 @@ def proposal_sources(hub: Path, row: dict, cache: dict | None = None) -> tuple[s
     return ("private" if strict == "private" else recorded), state
 
 
-def intake_identities(row: dict) -> list[str]:
+def posts_identities(row: dict) -> list[str]:
     """提案・登録元の根拠のうち集約投稿の出典 ID（共通の source_ids 欄に刻む値）。"""
-    import intake
-    return intake.proposal_identities(row)
+    import posts
+    return posts.proposal_identities(row)
 
 
 def mark_private(row: dict, visibility: str) -> bool:
@@ -6003,7 +6003,7 @@ def save_proposal_check_result(path, valid):
 
 
 def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
-    import intake
+    import posts
     import runner
 
     config = discovery.parse_policy(policy, d)
@@ -6015,7 +6015,7 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
     def sendable(row, cache):
         # 送る直前・結果を採用する直前に根拠の投稿を照合する。非共有・欠落・版違いは送らず採用もしない。
         visibility, state = proposal_sources(d, row, cache)
-        return state == "ok" and visibility == intake.visibility(row)
+        return state == "ok" and visibility == posts.visibility(row)
 
     sent = {}
     with locked(d):
@@ -6026,7 +6026,7 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
                 row, digest = read_sync_proposal(path)
             except ValueError:
                 continue
-            if not intake.allowed(d, row) or not sendable(row, sent):
+            if not posts.allowed(d, row) or not sendable(row, sent):
                 continue
             snapshots.append(row)
             gate = proposal_check_gate(row, digest, config, ts)
@@ -6049,13 +6049,13 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
                 work = load_work_state(indexed_work_folder(target, entry)) or {}
                 origin = work.get("discovery_origin")
                 title = work.get("request", "").partition("\n")[0]
-                if (isinstance(origin, dict) and title and intake.allowed(d, origin)
+                if (isinstance(origin, dict) and title and posts.allowed(d, origin)
                         and work_source_status(work) == "ok"):
                     snapshots.append({"id": entry["id"], "title": title,
                                       "signal_ids": origin.get("signal_ids", []),
                                       "evidence": [{"source_path": path} for path in origin.get("source_paths", [])]})
     signals = {row["id"]: row["summary"] for row in discovery.active_signals(d)
-               if intake.allowed(d, row) and sendable({"visibility": intake.visibility(row), "evidence": [row]}, sent)}
+               if posts.allowed(d, row) and sendable({"visibility": posts.visibility(row), "evidence": [row]}, sent)}
     meta = {"stage": "proposal_evaluation", "to": str(d.resolve()), "stage_approved": True}
     _, engine, engine_reason, kiro = runner.engine_choice(box, meta)
     for batch in batches.values():
@@ -6100,7 +6100,7 @@ def run_proposal_checks(d: Path, policy: dict, ts: float) -> None:
                     append_journal(d, {"kind": "proposal-check", "id": snapshot["id"], "job_id": job_id,
                                        "result": "superseded"}, ts)
                     continue
-                if not intake.allowed(d, row) or not sendable(row, adopting):
+                if not posts.allowed(d, row) or not sendable(row, adopting):
                     append_journal(d, {"kind": "proposal-check", "id": snapshot["id"], "job_id": job_id,
                                        "result": "held"}, ts)
                     continue
@@ -7394,7 +7394,7 @@ def _route(argv) -> int:
 
     if not argv or argv in (["--help"], ["-h"]):
         return domain_cli.help_main()
-    if argv[0] in {"intake", "proposal", "goal", "system", "work", "policy"}:
+    if argv[0] in {"posts", "knowledge", "proposal", "goal", "system", "work", "policy"}:
         return domain_cli.main(argv, _dispatch)
     if argv[0] == "request":
         import request_ops
@@ -7404,10 +7404,6 @@ def _route(argv) -> int:
         import runner
 
         return runner.main(argv[1:])
-    if argv[0] == "derivatives":
-        import derivatives
-
-        return derivatives.main(argv[1:])
     if argv[0] in {"run", "batch", "vault", "e2e"}:
         return _dispatch(argv)
     return domain_cli.fail("", f"unknown command: {argv[0]}")

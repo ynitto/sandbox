@@ -734,7 +734,7 @@ def _note_chain(hub: Path) -> "tuple[Path, Path] | None":
 def _checked_note(vault: Path, path: Path, *, prepare: bool = False) -> bool:
     """private_note の検査（経路のリンク・junction・実体・ハードリンク・Git 除外）。"""
     try:
-        import intake
+        import posts
 
         current = vault
         for part in path.relative_to(vault).parts:
@@ -748,14 +748,14 @@ def _checked_note(vault: Path, path: Path, *, prepare: bool = False) -> bool:
             return False
         if prepare:
             folder.mkdir(parents=True, exist_ok=True)
-            intake.ensure_gitignore(folder, intake.INBOX_IGNORE)
+            posts.ensure_gitignore(folder, posts.INBOX_IGNORE)
             if folder.resolve() != folder or not check_gate._plain(folder):
                 return False
         if not folder.is_dir():
             return False
         if not (folder / ".gitignore").is_file():
             return False   # 除外の設定が無い private/ は読まない（書く前に用意する）
-        intake.verify_private_git_path(path)
+        posts.verify_private_git_path(path)
     except Exception:
         return False
     return True

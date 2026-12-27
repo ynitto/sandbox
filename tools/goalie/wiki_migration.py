@@ -20,7 +20,7 @@ import sys
 import tempfile
 import uuid
 
-import intake
+import posts
 import layout
 import runner
 
@@ -136,9 +136,9 @@ def discover(hub: Path, home: Path) -> Context:
     if layout.migrating(hub):
         raise ValueError(".goalie の配置移行を先に完了してください")
     config = object_at(hub / CONFIG)
-    section = config.get("intake", {})
+    section = posts.config_block(config)
     if not isinstance(section, dict):
-        raise ValueError("goalie.json の intake が不正です")
+        raise ValueError("goalie.json の posts が不正です")
     vault_config = object_at(layout.place(hub, "obsidian.json"), {})
     vault = Path(vault_config["vault"]).expanduser() if vault_config.get("vault") else None
     registries, roots, personal = {}, [], {}
@@ -217,7 +217,7 @@ def destination(ctx, value):
     for source in ctx.roots:
         if source != target and (source.is_relative_to(target) or target.is_relative_to(source)):
             raise ValueError("Wiki が入れ子になる保存先は指定できません")
-    roots = intake.all_roots(intake.read_roots(ctx.hub))
+    roots = posts.all_roots(posts.read_roots(ctx.hub))
     if target.is_relative_to(ctx.hub / ".goalie") or target.is_relative_to(ctx.hub / ".copilot-jobs"):
         raise ValueError("ハブの管理領域は Wiki にできません")
     if (target / ".git").exists() or (target / ".obsidian").exists():
@@ -244,7 +244,7 @@ def walk(root):
 
 
 def ignored_files(root, files):
-    git = intake.git_for(root)
+    git = posts.git_for(root)
     if not git or not files:
         return set()
     raw = b"".join(os.fsencode(str(relative)) + b"\0" for _, relative in files)
@@ -280,11 +280,11 @@ def source_location(relative, text, *, share):
     if parts[0] != "sources":
         return relative
     low = [p.casefold() for p in parts]
-    fields = intake.parse_frontmatter(text)[0] if text is not None else {}
+    fields = posts.parse_frontmatter(text)[0] if text is not None else {}
     source = str(fields.get("source", ""))
     channel = str(fields.get("channel", ""))
     thread = str(fields.get("external_id", fields.get("thread_id", "")))
-    private = (not share or fields.get("type") == "teams-chat" or intake.private_chat(source, channel)
+    private = (not share or fields.get("type") == "teams-chat" or posts.private_chat(source, channel)
                or (source.casefold() == "teams" and thread.startswith("chat-"))
                or ("teams" in low and any(p == "chat" or p.startswith("teams_chat") for p in low)))
     # 廃止した原文の保管（goalie が写した写し）は、共有の判定に使った設定が無くなったので非共有に倒す。
@@ -483,10 +483,10 @@ def build(ctx, target, stage, *, share):
             path.write_bytes(updated.encode("utf-8"))
             entries[relative] = file_hash(path)
     # Preserve handwritten ignore rules, then add Goalie's private boundary.
-    intake.ensure_gitignore(stage, intake.WIKI_IGNORE)
-    intake.ensure_gitignore(stage / "private", intake.INBOX_IGNORE)
-    intake.ensure_gitignore(stage / "memory", intake.INBOX_IGNORE)
-    intake.ensure_gitignore(stage / "private/persona", intake.INBOX_IGNORE)
+    posts.ensure_gitignore(stage, posts.WIKI_IGNORE)
+    posts.ensure_gitignore(stage / "private", posts.INBOX_IGNORE)
+    posts.ensure_gitignore(stage / "memory", posts.INBOX_IGNORE)
+    posts.ensure_gitignore(stage / "private/persona", posts.INBOX_IGNORE)
     for p in (Path(".gitignore"), Path("private/.gitignore"), Path("memory/.gitignore"), Path("private/persona/.gitignore")):
         entries[p] = file_hash(stage / p)
     base = Path("index.base")
@@ -603,7 +603,7 @@ def restore_settings(hub, home, state):
         if before is None:
             path.unlink(missing_ok=True)
         elif read_bytes(path) != before:
-            intake._atomic_write(path, before)
+            posts._atomic_write(path, before)
 
 
 def snapshot(root):
@@ -625,7 +625,7 @@ def restore_destination(state):
         if target.is_dir() and snapshot(target) == state["old_destination"]:
             return  # journal was written, but rename had not occurred (or it was restored)
         raise ValueError("旧移行先の控えがありません。移行台帳を残します")
-    intake.verify_private_git_path(backup)
+    posts.verify_private_git_path(backup)
     if snapshot(backup) != state["old_destination"]:
         raise ValueError("旧移行先の控えが変化しています")
     if target.exists():
@@ -634,7 +634,7 @@ def restore_destination(state):
                for p, value in seen.items()):
             raise ValueError("移行先に新たな変更があります。両方を残して停止します")
         failed = backup.parent / ("partial-" + uuid.uuid4().hex)
-        intake.verify_private_git_path(failed)
+        posts.verify_private_git_path(failed)
         target.rename(failed)
     if target.exists():
         raise ValueError("復元先が既に存在します")
@@ -674,7 +674,7 @@ def publish(target, stage, entries, *, share=True, must_ignore=()):
         out.parent.mkdir(parents=True, exist_ok=True)
         private = not share or relative.parts[0] in {"private", "memory", "persona"} or relative in must_ignore
         if private and relative.name != ".gitignore":
-            intake.verify_private_git_path(out)
+            posts.verify_private_git_path(out)
         if out.exists():
             if file_hash(out) != entries[relative]:
                 raise ValueError("コピー先が変化しました")
@@ -682,7 +682,7 @@ def publish(target, stage, entries, *, share=True, must_ignore=()):
         # For ignored paths, put temporary data only in the already ignored private area.
         temp_dir = target / "private" if private and relative.name != ".gitignore" else out.parent
         if temp_dir != out.parent:
-            intake.verify_private_git_path(temp_dir / ".goalie-wiki-check")
+            posts.verify_private_git_path(temp_dir / ".goalie-wiki-check")
         with tempfile.NamedTemporaryFile(dir=temp_dir, prefix=".goalie-wiki-", delete=False) as stream:
             temp = Path(stream.name)
         try:
@@ -713,7 +713,7 @@ def migrate(ctx, target, *, dry_run=False, share=True):
         stage.mkdir()
         entries, original, mapping, must_ignore = build(ctx, target, stage, share=share)
         if not share:
-            intake.ensure_gitignore(stage, intake.INBOX_IGNORE)
+            posts.ensure_gitignore(stage, posts.INBOX_IGNORE)
             entries[Path(".gitignore")] = file_hash(stage / ".gitignore")
         old_destination = snapshot(target) if target.exists() else {}
         new_destination = {relative.as_posix(): sha for relative, sha in entries.items()}
@@ -733,15 +733,15 @@ def migrate(ctx, target, *, dry_run=False, share=True):
             for name in ("batch.lock",):
                 lock = safe(ctx.hub / ".goalie" / name, stat.S_ISREG)
                 locks.enter_context(runner.result_export_lock(lock))
-            intake.ensure_gitignore(ctx.hub, intake.MIXED_HUB_IGNORE)
-            intake.verify_private_git_path(marker(ctx.hub))
+            posts.ensure_gitignore(ctx.hub, posts.MIXED_HUB_IGNORE)
+            posts.verify_private_git_path(marker(ctx.hub))
             backup = None
             if replacing:
                 backup_root = safe(ctx.vault / ".goalie-wiki-backups", stat.S_ISDIR)
-                intake.ensure_gitignore(backup_root, intake.INBOX_IGNORE)
+                posts.ensure_gitignore(backup_root, posts.INBOX_IGNORE)
                 parent = Path(tempfile.mkdtemp(prefix="migration-", dir=backup_root))
                 backup = parent / "old"
-                intake.verify_private_git_path(backup)
+                posts.verify_private_git_path(backup)
             state = {"version": 1, "vault": str(ctx.vault), "target": str(target),
                      "backup": str(backup) if backup else None, "old_destination": old_destination,
                      "new_destination": new_destination, "settings": [
@@ -770,7 +770,7 @@ def migrate(ctx, target, *, dry_run=False, share=True):
                     path = Path(row["path"])
                     if read_bytes(path) != decode(row["before"]):
                         raise ValueError("コピー中に設定が変化しました")
-                    intake._atomic_write(path, decode(row["after"]))
+                    posts._atomic_write(path, decode(row["after"]))
             except BaseException:
                 restore_settings(ctx.hub, ctx.home, state)
                 restore_destination(state)
@@ -779,7 +779,7 @@ def migrate(ctx, target, *, dry_run=False, share=True):
             receipt = ctx.hub / ".goalie/backups" / ("wiki-migration-" + uuid.uuid4().hex + ".json")
             safe(receipt, stat.S_ISREG)
             receipt.parent.mkdir(parents=True, exist_ok=True)
-            intake.verify_private_git_path(receipt)
+            posts.verify_private_git_path(receipt)
             runner.write_export_json(receipt, state, create=True)
             marker(ctx.hub).unlink()
     return count

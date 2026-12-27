@@ -14,7 +14,7 @@ import feed_audit
 import feed_events as fe
 import feed_levels as fl
 import feed_triage as ft
-import intake_fixtures as fixtures
+import posts_fixtures as fixtures
 import learning
 import obsidian_frontend as ob
 import runner
@@ -196,8 +196,8 @@ class LevelTests(unittest.TestCase):
             config = hub / fl.CONFIG
             config.parent.mkdir(parents=True)
 
-            def load(intake, **triage):
-                config.write_text(json.dumps({"intake": intake, "feed_triage": triage}, ensure_ascii=False),
+            def load(posts, **triage):
+                config.write_text(json.dumps({"posts": posts, "feed_triage": triage}, ensure_ascii=False),
                                   encoding="utf-8")
                 return fl.load_settings(hub)
 
@@ -212,8 +212,8 @@ class LevelTests(unittest.TestCase):
             self.assertNotEqual(fl.rule_digest(load({"me": ["鈴木"]})), digest)
             self.assertNotEqual(fl.rule_digest(load({"me": ["山田"]})), digest)
             # 無い・型が不正でも落ちない
-            for intake in ({}, {"me": "山田"}, {"me": [1, None, " "]}, "壊れた", None):
-                self.assertEqual(load(intake)["me"], [])
+            for posts in ({}, {"me": "山田"}, {"me": [1, None, " "]}, "壊れた", None):
+                self.assertEqual(load(posts)["me"], [])
             self.assertEqual(fl.settings({})["me"], [])
 
     def test_duplicate_template_lowers_only_without_strong_signals(self):

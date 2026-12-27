@@ -569,7 +569,7 @@ def doctor(args):
     failed = False
 
     from collections import Counter
-    holds = list(runner.intake_holds(box))
+    holds = list(runner.posts_holds(box))
     if holds:
         oldest = min(path.stat().st_mtime for _, path in holds)
         counts = Counter(reason for reason, _ in holds)
@@ -585,11 +585,11 @@ def doctor(args):
         print(f"警告 派生物の出典照合 — 状態を読めません（{type(error).__name__}）")
 
     # 共有する取得元の登録状態は常に 1 行出す。未設定は安全側なので合否には数えない。表示だけでは設定を書かない。
-    import intake
+    import posts as post_store
     try:
-        block = intake.read_config(hub)
-        state = intake.sources_state(block)
-        line = intake.sources_line(block, doctor=True)
+        block = post_store.read_config(hub)
+        state = post_store.sources_state(block)
+        line = post_store.sources_line(block, doctor=True)
     except (OSError, ValueError, TypeError) as error:
         failed = True
         print(f"警告 共有する取得元 — 設定を読めません（{error}）。goalie.json の読み込み設定を直してください")
@@ -602,19 +602,19 @@ def doctor(args):
         else:
             print(line)
         # 読まないキー（旧設定の archive_shared など）はキー名だけ。表示だけで設定は書き換えず、合否にも数えない。
-        unknown = intake.unknown_config_keys(block)
+        unknown = post_store.unknown_config_keys(block)
         if unknown:
             print(f"警告 集約マークダウンの読み込み設定に読まれないキーがあります（{'、'.join(unknown)}）。"
                   "これらは読みません。未登録の取得元は非共有のままで、共有の範囲は広がりません。"
                   "共有したい取得元は初期設定ウィザードの「Teams・メールの読み込み」で登録し直してください")
         # 書式の棚卸しは置き場所があるときだけ 1 行（件数だけ）。走査できなくても合否は変えない。
         try:
-            report = intake.inventory(hub)
+            report = post_store.inventory(hub)
         except (OSError, ValueError, TypeError, RecursionError) as error:
             print(f"警告 集約マークダウンの棚卸し — 走査できません（{type(error).__name__}）")
         else:
             if report is not None:
-                print(intake.inventory_summary(report))
+                print(post_store.inventory_summary(report))
 
     # ナレッジの整理の反映保留・未解消の警告（理由の種別・件数・時刻だけ）。台帳が読めなくても合否は変えない。
     try:
@@ -791,7 +791,7 @@ def feed_e2e(root, cli, run, stage):
     ob.save(path, config)
     runner.write_export_json(hub / stages.CONFIG, {
         # 共有として扱うのは共有の上限を public で登録したソースだけ（Teams のチャット・会議は常に非共有）。
-        "intake": {"public": [str(shared)], "private": [str(private)], "sources": {"teams": "public"}},
+        "posts": {"public": [str(shared)], "private": [str(private)], "sources": {"teams": "public"}},
         "feed_triage": {"learning": True},
         "knowledge_digest": {"min_units": 1, "max_topics": 10},   # 投稿が少ないので、1 スレッドの語からでもまとめを作る
     })
@@ -994,7 +994,7 @@ def derivatives_e2e(root, cli, run, stage):
     """公開の投稿から派生物を作る → 投稿を非共有にする → 棚卸しで止まる。旧形式は保留し、doctor は件数だけ。"""
     import derivatives
     import discovery
-    import intake
+    import posts as post_store
     import stages
 
     stage("派生物の出典照合の準備")
@@ -1002,7 +1002,7 @@ def derivatives_e2e(root, cli, run, stage):
     shared.mkdir()
     private.mkdir()
     run(cli, "goal", "init", "--workspace", "--dir", hub)
-    runner.write_export_json(hub / stages.CONFIG, {"intake": {"public": [str(shared)], "private": [str(private)],
+    runner.write_export_json(hub / stages.CONFIG, {"posts": {"public": [str(shared)], "private": [str(private)],
                                                              "sources": {"teams": "public"}}})
     windows_text(hub / stages.CONFIG)
     title = "共有から外れる題"
@@ -1018,8 +1018,8 @@ def derivatives_e2e(root, cli, run, stage):
         return path
 
     post(shared)
-    identity = intake.scoped_key("teams", "general", "d1")
-    item = {row["identity"]: row for row in intake.load(hub)[0]}[identity]
+    identity = post_store.scoped_key("teams", "general", "d1")
+    item = {row["identity"]: row for row in post_store.load(hub)[0]}[identity]
     box = runner.box_of(hub)
     job = runner.submit(box, f"{title} の下書き", "feed-draft", intake_guard={
         "identities": [identity], "visibility": "public", "hashes": {identity: item["content_hash"]}, "shared": False})
@@ -1037,14 +1037,14 @@ def derivatives_e2e(root, cli, run, stage):
                                                           "remaining": 1, "work_ids": [], "source_ids": [identity]})
     prompt = folder / "prompt.md"
     prompt.write_text(f"{title} を評価する", encoding="utf-8")
-    run(cli, "derivatives", "run", "--dir", hub)
+    run(cli, "system", "derivatives", "run", "--dir", hub)
     require(derivatives.summary(hub)["holds"] == 0, "公開のままの派生物が保留になりました")
 
     stage("非共有化と棚卸しでの停止")
     (shared / "teams" / "d1.md").unlink()
     post(private)
-    run(cli, "derivatives", "run", "--dir", hub)
-    run(cli, "derivatives", "run", "--dir", hub)   # 2 回目で照合し直しても結果は同じ（冪等）
+    run(cli, "system", "derivatives", "run", "--dir", hub)
+    run(cli, "system", "derivatives", "run", "--dir", hub)   # 2 回目で照合し直しても結果は同じ（冪等）
     require((box / "tmp" / f"{job}.withdrawn.md").is_file() and not (box / "pending" / f"{job}.md").exists(),
             "非共有になった投稿の依頼が取り下げられていません")
     require(not prompt.exists(), "非共有になった投稿の prompt.md が残っています")
@@ -1053,9 +1053,9 @@ def derivatives_e2e(root, cli, run, stage):
 
     stage("旧形式の保留")
     legacy = runner.submit(box, "出典のない旧い下書き", "feed-draft")
-    run(cli, "derivatives", "run", "--dir", hub)
+    run(cli, "system", "derivatives", "run", "--dir", hub)
     first = derivatives.load_state(hub)["holds"].get(f"job:{legacy}", {}).get("since")
-    run(cli, "derivatives", "run", "--dir", hub)
+    run(cli, "system", "derivatives", "run", "--dir", hub)
     require((box / "held" / "unguarded" / f"{legacy}.md").is_file() and first
             and derivatives.load_state(hub)["holds"][f"job:{legacy}"]["since"] == first,
             "出典 ID のない旧形式の依頼が一度だけ保留になっていません")
@@ -1175,9 +1175,9 @@ def e2e(args):
             phase = "旧設定の選択削除"
             wizard = load_wizard()
             sample = root / "legacy-goalie.json"
-            kept = {"intake": {"sources": [], "allow_private_copilot": False}, "today_pilot": {"enabled": False}}
-            sample.write_text(json.dumps({**kept, "intake": {**kept["intake"], "wiki": "old"}}), encoding="utf-8")
-            wizard.replace_file(sample, wizard.without_legacy_keys(sample.read_bytes(), ["intake.wiki"]))
+            kept = {"posts": {"sources": [], "allow_private_copilot": False}, "today_pilot": {"enabled": False}}
+            sample.write_text(json.dumps({**kept, "posts": {**kept["posts"], "wiki": "old"}}), encoding="utf-8")
+            wizard.replace_file(sample, wizard.without_legacy_keys(sample.read_bytes(), ["posts.wiki"]))
             require(json.loads(sample.read_text(encoding="utf-8")) == kept, "旧設定以外が変わりました")
     except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration, subprocess.SubprocessError) as error:
         print(f"合成 E2E 不合格 ({phase}) — {error}", file=sys.stderr)
@@ -1802,13 +1802,13 @@ def expected_files(hub, settings, dag=None, stay=None):
             hub, sync, artifacts, config, change_watch, goalie, python, watch_dir / wizard.BRIDGE.name)))
         items.append(("Dagu YAML（バッチ）", (dag or dagu / "agent-cycle.yaml").with_name("agent-batch.yaml"),
                       wizard.render_batch_dag(hub, goalie, python)))
-        names = settings.get("intake_me")
+        names = settings.get("posts_me")
         names = wizard.split_names(names) if isinstance(names, list) else []
         places = {key: [Path(value) for value in values]
                   if isinstance(values := settings.get(key), list) and all(isinstance(value, str) and value for value in values)
-                  else [] for key in wizard.INTAKE_PLACES}
+                  else [] for key in wizard.POSTS_PLACES}
         items.append(("goalie の設定", hub / wizard.GOALIE_CONFIG, wizard.render_goalie_config(
-            hub, sync, artifacts, intake_public=places["intake_public"], intake_private=places["intake_private"],
+            hub, sync, artifacts, posts_public=places["posts_public"], posts_private=places["posts_private"],
             names=names, feed=settings.get("feed") if isinstance(settings.get("feed"), str) else "off",
             today=wizard.saved_today(hub))))
     if "copilot" in settings:
@@ -2252,10 +2252,11 @@ def restore_backup(source, hub, confirm=None, overwrite=False, dry_run=False):
                     data, lost = carry_secrets(data, current, redacted)
                 else:
                     lost = []
-                if (destination.name in ("agent-cycle.yaml", "agent-batch.yaml")
-                        and load_wizard().OLD_REF.search(data.decode("utf-8-sig", errors="replace"))):
+                legacy = (destination.name in ("agent-cycle.yaml", "agent-batch.yaml")
+                          and load_wizard().legacy_dag_text(data.decode("utf-8-sig", errors="replace")))
+                if legacy:
                     counts["保持"] += 1
-                    print(f"保持 {label} ({destination}) — 廃止した経路への参照があります。内容を確認してください。")
+                    print(f"保持 {label} ({destination}) — {legacy}。内容を確認してください。")
                     continue
                 if current == data:
                     counts["一致"] += 1

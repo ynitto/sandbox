@@ -280,7 +280,7 @@ class IntakeProposalSyncTests(SyncBase):
 
     def setUp(self):
         super().setUp()
-        from intake_fixtures import configure, post_file, thread_file
+        from posts_fixtures import configure, post_file, thread_file
         self.post_file = post_file
         self.public = self.tmp_path("aggregated")
         self.private = self.tmp_path("aggregated-private")
@@ -292,8 +292,8 @@ class IntakeProposalSyncTests(SyncBase):
             post_file(self.public, f"{key}.md", id=key)
 
     def intake_proposal(self, ident, key, **changes):
-        import intake
-        digest = intake.guard_snapshot(self.d)["items"][f"teams:general:{key}"]["content_hash"]
+        import posts
+        digest = posts.guard_snapshot(self.d)["items"][f"teams:general:{key}"]["content_hash"]
         evidence = [{"source_path": str(self.public / f"{key}.md"), "kind": "post_due_soon",
                      "content_hash": digest, "locations": [f"teams:general:{key}"], "signal_id": "s" + key,
                      "roots": [{"collector": "posts", "root": str(self.public)}]}]

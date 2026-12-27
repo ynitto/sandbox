@@ -132,8 +132,8 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(marker.read_text(encoding="utf-8"), '{"version":3}')
 
     def test_migrated_hub_keeps_running_and_writes_only_the_new_places(self):
-        import intake
-        import intake_fixtures as fixtures
+        import posts
+        import posts_fixtures as fixtures
         self.install()
         inbox_root = (self.root / "aggregated").resolve()
         inbox_root.mkdir(parents=True)
@@ -150,7 +150,7 @@ class LayoutTests(unittest.TestCase):
             self.assertTrue(layout.new_path(self.ws, name).exists(), name)
         # 移した後も同じハブとして動き、旧の場所にファイルを作り直さない。
         self.assertEqual(ob.feed_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています"), note)
-        self.assertEqual(intake.read_roots(self.ws), {"public": [inbox_root], "private": []})   # goalie.json は動かさない
+        self.assertEqual(posts.read_roots(self.ws), {"public": [inbox_root], "private": []})   # goalie.json は動かさない
         code, err = self.run_goalie()
         self.assertEqual(code, 0, err)
         self.assertIn("run: vault-import 成功", err)

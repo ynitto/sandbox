@@ -51,7 +51,7 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertNotIn("private-value", lines[0])
 
     def test_doctor_and_notice_for_held_intake(self):
-        for label in ("feed-draft", "intake-mark"):
+        for label in ("feed-draft", "posts-mark"):
             runner.submit(self.box, "旧題", label)
         runner.submit(self.box, "旧題", "feed-triage", intake_guard={})
         with patch.object(runner, "flag_job") as notice:
@@ -72,10 +72,10 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("対処", output)
         self.assertFalse((self.root / "missing").exists())
 
-    def write_intake(self, intake):
+    def write_intake(self, posts):
         path = self.hub / ".goalie/config/goalie.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"intake": intake}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        path.write_text(json.dumps({"posts": posts}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return path
 
     def test_doctor_reports_unset_sources_without_changing_files(self):
@@ -904,6 +904,45 @@ class PersonalOpsTest(unittest.TestCase):
                 self.assertEqual(code, 0, output)
                 if allowed:
                     self.assertEqual(target.read_bytes(), data)
+                else:
+                    self.assertIn("保持", output)
+                    self.assertFalse(target.exists())
+
+    def test_restore_holds_retired_goalie_cli(self):
+        # 旧 derivatives・旧 intake の呼び出しは書き戻さずに保持し、新 system derivatives・posts は作成する。
+        import hashlib
+        import zipfile
+
+        archive = self.root / "cli.zip"
+        retired = [
+            "steps:\n  - command: python3\n    args: [goalie.py, derivatives, run]\n",
+            "steps:\n  - command: python3\n    args: [/opt/goalie/goalie.py, intake, check]\n",
+            "steps:\n  - command: python3 -B /opt/goalie/goalie.py derivatives run\n",
+            "steps:\n  - command: python3 \"/opt/a b/goalie.py\" derivatives run\n",
+            "steps:\n  - command: '\"C:\\Program Files\\goalie.cmd\" derivatives run'\n",
+            "steps:\n  - command: goalie.cmd intake list\n",
+        ]
+        current = [
+            "steps:\n  - command: python3\n    args: [goalie.py, system, derivatives, run]\n",
+            "steps:\n  - command: python3 -B /opt/goalie/goalie.py posts check\n",
+            "steps:\n  - command: goalie.cmd system derivatives run\n",
+        ]
+        target = self.hub / "agent-cycle.yaml"
+        for body, allowed in [*((b, False) for b in retired), *((b, True) for b in current)]:
+            with self.subTest(body=body):
+                target.unlink(missing_ok=True)
+                data = body.encode()
+                entry = {"archive": "files/01", "path": str(target), "hub_relative": target.name,
+                         "sha256": hashlib.sha256(data).hexdigest()}
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    bundle.writestr("files/01", data)
+                    bundle.writestr("manifest.json", json.dumps(
+                        {"type": personal_ops.BACKUP_TYPE, "version": 1, "files": [entry]}))
+                code, output = self.cli("system", "restore", "--dir", self.hub, "--input", archive, "--overwrite")
+                self.assertEqual(code, 0, output)
+                if allowed:
+                    self.assertEqual(target.read_bytes(), data)
+                    self.assertIn("作成", output)
                 else:
                     self.assertIn("保持", output)
                     self.assertFalse(target.exists())

@@ -320,7 +320,7 @@ class IntakeBase(WorkspaceBase):
 
     def setUp(self):
         super().setUp()
-        from intake_fixtures import configure, post_file, thread_file
+        from posts_fixtures import configure, post_file, thread_file
         self.post_file = post_file
         self.public = self.root / "aggregated"
         self.private = self.root / "aggregated-private"
@@ -329,8 +329,8 @@ class IntakeBase(WorkspaceBase):
         thread_file(self.private, "heartbeat.md", [], count=0)
         configure(self.ws, [self.public], [self.private])
         post_file(self.public, "a.md", id="a")
-        import intake
-        self.post_hash = intake.guard_snapshot(self.ws)["items"]["teams:general:a"]["content_hash"]
+        import posts
+        self.post_hash = posts.guard_snapshot(self.ws)["items"]["teams:general:a"]["content_hash"]
         # 集約マークダウンの読み込みの出典は現在の policy の照合を通る前提にする（ここでは区分の照合だけを見る）。
         current = patch.object(discovery, "current_source", return_value=True)
         current.start()
@@ -494,22 +494,22 @@ class IntakeRegistrationTests(IntakeBase):
         self.assertFalse((self.folder / "prompt.md").exists())
 
     def test_evaluation_rechecks_source_version(self):
-        from intake_fixtures import revise
+        from posts_fixtures import revise
         self.evaluation_job(work_ids=[])
         source = self.public / "a.md"
         revise(source, source.read_text().replace("本文です", "新版"))
         self.assertEqual(goalie.evaluation_source_status(self.ws), "stale")
 
     def test_evaluation_material_guard_gets_identities_and_survives_errors(self):
-        import intake
+        import posts
         config = discovery.parse_policy(self.policy, self.ws)
         row = dict(discovery.active_signals(self.ws)[0], kind="post_assigned",
                    locations=["teams:general:a"], visibility="public", content_hash=self.post_hash)
         with patch.object(discovery, "active_signals", return_value=[row]):
-            with patch.object(intake, "guard", wraps=intake.guard) as guard:
+            with patch.object(posts, "guard", wraps=posts.guard) as guard:
                 self.assertIsNotNone(discovery.evaluation_material(self.ws, config, set(), 5))
             self.assertEqual(guard.call_args.args[1], ["teams:general:a"])
-            with patch.object(intake, "guard", side_effect=RuntimeError("broken")):
+            with patch.object(posts, "guard", side_effect=RuntimeError("broken")):
                 self.assertIsNone(discovery.evaluation_material(self.ws, config, set(), 5))
 
     def test_work_with_missing_source_still_recovers_stale_inflight(self):
@@ -537,7 +537,7 @@ class IntakeRegistrationTests(IntakeBase):
         self.assertFalse((goalie.meta_path(d) / "prompt.md").exists())
 
     def test_work_missing_retains_prompt_but_new_version_stops_claim(self):
-        from intake_fixtures import revise
+        from posts_fixtures import revise
         import runner
         self.intake_queue()
         self.reconcile()
@@ -656,7 +656,7 @@ class IntakeRegistrationTests(IntakeBase):
         self.assertEqual(goalie.proposal_queue(self.ws), [])
         config = self.ws / ".goalie/config/goalie.json"
         data = json.loads(config.read_text(encoding="utf-8"))
-        data["intake"]["allow_private_copilot"] = True
+        data["posts"]["allow_private_copilot"] = True
         config.write_text(json.dumps(data), encoding="utf-8")
         receipt = self.receive_intake("03.json", auto_execute=["readonly"])
         self.assertEqual(receipt["result"], "accepted")

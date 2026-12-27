@@ -1,4 +1,4 @@
-"""集約マークダウンのリーダー（intake.py）を確かめる。goalie は読むだけで、集約マークダウンに書き戻さない。"""
+"""集約マークダウンのリーダー（posts.py）を確かめる。goalie は読むだけで、集約マークダウンに書き戻さない。"""
 import io
 import json
 from contextlib import redirect_stderr, redirect_stdout
@@ -9,11 +9,11 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import intake
-from intake_fixtures import configure, post_file, thread_file
+import posts
+from posts_fixtures import configure, post_file, thread_file
 
 
-class IntakeTests(unittest.TestCase):
+class PostsTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -26,6 +26,65 @@ class IntakeTests(unittest.TestCase):
         thread_file(self.private, "heartbeat.md", [], count=0)
         configure(self.hub, [self.public], [self.private])
 
+    def test_legacy_config_does_not_enable_reading_or_sharing(self):
+        path = self.hub / posts.CONFIG
+        old = {"public": [str(self.public)], "sources": {"teams": "private"},
+               "me": ["A"], "allow_private_copilot": True, "unused": 1}
+        path.write_text(json.dumps({"intake": old}))
+        self.assertIsNone(posts.read_roots(self.hub))
+        self.assertFalse(posts.allowed(self.hub, {"visibility": "private"}))
+        self.assertEqual(posts.read_config(self.hub), {"me": ["A"], "sources": {"teams": "private"}})
+        for a, b in ((True, False), (False, True), (True, True)):
+            old["allow_private_copilot"] = a
+            current = {"public": [str(self.public), "/extra"], "private": ["/private"],
+                       "sources": {"teams": "public", "mail": "public"}, "allow_private_copilot": b}
+            path.write_text(json.dumps({"intake": old, "posts": current}))
+            block = posts.read_config(self.hub)
+            self.assertEqual(block["public"], [str(self.public)])
+            self.assertEqual(block["private"], ["/private"])
+            self.assertEqual(block["sources"], {"teams": "private", "mail": "private"})
+            self.assertIs(block["allow_private_copilot"], a and b)
+
+    def test_mixed_places_normalize_and_keep_private_copies(self):
+        data = {"posts": {"public": ["C:/A", "C:/B"], "private": ["C:/P", "C:/Q"]},
+                "intake": {"public": [r"C:\A", "C:/C"], "private": ["C:/P/", "C:/R"]}}
+        for migrate in (False, True):
+            block = posts.config_block(data, migrate=migrate)
+            self.assertEqual(block["public"], ["C:/A"])
+            self.assertEqual(block["private"], ["C:/P", "C:/Q", "C:/R"])
+        post_file(self.public, "a.md", id="x")
+        post_file(self.private, "b.md", id="x")
+        old = posts.read_config(self.hub)
+        current = dict(old, private=[], public=[self.public.as_posix() + "/"])
+        (self.hub / posts.CONFIG).write_text(json.dumps({"intake": old, "posts": current}))
+        self.assertEqual(posts.model_items(self.hub), [])
+
+    def test_mixed_explicit_empty_names_stop_marking(self):
+        # 呼び名の明示の空配列は停止指定。和集合で失わない（どちら向きでも、移行時も）。
+        import stages
+        places = {"public": ["/pub"], "private": ["/priv"]}
+        for empty, named in (("intake", "posts"), ("posts", "intake")):
+            data = {empty: dict(places, me=[]), named: dict(places, me=["A"])}
+            for migrate in (False, True):
+                self.assertEqual(posts.config_block(data, migrate=migrate)["me"], [])
+            self.assertNotIn("marking", [spec[0] for spec in stages.slow_stages(self.hub, data)])
+        # 片方に me が無いだけなら、もう一方の呼び名を使う。
+        data = {"intake": dict(places), "posts": dict(places, me=["A"])}
+        self.assertEqual(posts.config_block(data)["me"], ["A"])
+
+    def test_unmigrated_check_and_list(self):
+        for data in ({"intake": {}}, {"intake": {}, "posts": {}}):
+            (self.hub / posts.CONFIG).write_text(json.dumps(data))
+            for command in ("check", "list"):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    self.assertEqual(posts.main(["--dir", str(self.hub), command]), int(command == "check"))
+                warning = (out if command == "check" else err).getvalue()
+                self.assertIn("intake", warning)
+                self.assertIn("ウィザードを再実行", warning)
+                if command == "list":
+                    self.assertEqual(json.loads(out.getvalue()), [])
+
     def write(self, root, relative, text, *, encoding="utf-8", raw=None):
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -33,18 +92,18 @@ class IntakeTests(unittest.TestCase):
         return path
 
     def load(self):
-        return intake.load(self.hub)
+        return posts.load(self.hub)
 
     def test_guard_priority_consent_and_snapshot(self):
         post_file(self.public, "a.md", id="a")
         post_file(self.private, "b.md", id="b")
         post_file(self.public, "c.md", id="c", deleted=True)
         a, b, c = ["teams:general:" + x for x in "abc"]
-        with patch.object(intake, "load_with_private_ids", wraps=intake.load_with_private_ids) as load:
-            snapshot = intake.guard_snapshot(self.hub)
+        with patch.object(posts, "load_with_private_ids", wraps=posts.load_with_private_ids) as load:
+            snapshot = posts.guard_snapshot(self.hub)
 
             def check(ids, **kwargs):
-                return intake.guard(self.hub, iter(ids), snapshot=snapshot, **kwargs)
+                return posts.guard(self.hub, iter(ids), snapshot=snapshot, **kwargs)
 
             self.assertEqual(check([a, "absent"]), "missing")
             self.assertEqual(check([a, "absent"], hashes={a: "wrong"}), "stale")
@@ -54,29 +113,29 @@ class IntakeTests(unittest.TestCase):
             for field in ("content_hash", "body_hash"):
                 self.assertEqual(check([a], hashes={a: snapshot["items"][a][field]}), "ok")
             load.assert_called_once_with(self.hub)
-        config = self.hub / intake.CONFIG
+        config = self.hub / posts.CONFIG
         data = json.loads(config.read_text())
-        data["intake"]["allow_private_copilot"] = True
+        data["posts"]["allow_private_copilot"] = True
         config.write_text(json.dumps(data))
         for key, recorded in [(a, "private"), (b, "public")]:
-            self.assertEqual(intake.guard(self.hub, [key], recorded=recorded), "ok")
-            self.assertEqual(intake.guard(self.hub, [key], recorded=recorded, shared=True), "private")
-        self.assertEqual(intake.guard(self.hub, [b], hashes={b: "wrong"}), "stale")
+            self.assertEqual(posts.guard(self.hub, [key], recorded=recorded), "ok")
+            self.assertEqual(posts.guard(self.hub, [key], recorded=recorded, shared=True), "private")
+        self.assertEqual(posts.guard(self.hub, [b], hashes={b: "wrong"}), "stale")
 
     def test_guard_misplaced_and_private_ledger_without_items(self):
         warnings = [{"identity": "x", "kind": "misplaced"}]
-        with patch.object(intake, "load_with_private_ids", return_value=([], warnings, {"y"})):
+        with patch.object(posts, "load_with_private_ids", return_value=([], warnings, {"y"})):
             for key in ("x", "y"):
-                self.assertEqual(intake.guard(self.hub, [key]), "private")
+                self.assertEqual(posts.guard(self.hub, [key]), "private")
 
     def test_guard_unavailable_and_evidence(self):
-        self.assertEqual(intake.guard(self.base, ["x"]), "missing")
-        (self.hub / intake.CONFIG).write_text("{")
-        self.assertEqual(intake.guard(self.hub, ["x"]), "missing")
-        self.assertEqual(intake.guard(self.hub, [], recorded="private"), "ok")
+        self.assertEqual(posts.guard(self.base, ["x"]), "missing")
+        (self.hub / posts.CONFIG).write_text("{")
+        self.assertEqual(posts.guard(self.hub, ["x"]), "missing")
+        self.assertEqual(posts.guard(self.hub, [], recorded="private"), "ok")
         row = {"evidence": [{"kind": "post_assigned", "locations": ["a", "b"]},
                             {"kind": "other", "locations": ["c"]}]}
-        self.assertEqual(intake.proposal_identities(row), ["a", "b"])
+        self.assertEqual(posts.proposal_identities(row), ["a", "b"])
 
     def test_audit_broken_private(self):
         for i, attrs in enumerate([{"count": 2}, {"count": ""}, {"schema_version": 9},
@@ -89,7 +148,7 @@ class IntakeTests(unittest.TestCase):
                 path = post_file(self.private, key + ".md", id=key, body="SECRET", **attrs)
                 if i == 5:
                     path.write_text(path.read_text().replace("\n---\n", "\n"))
-        items, warnings, ids = intake.load_with_private_ids(self.hub)
+        items, warnings, ids = posts.load_with_private_ids(self.hub)
         self.assertEqual(ids, {f"teams:general:{i}" for i in range(7)})
         self.assertFalse(items)
         self.assertNotRegex(str(warnings), "HIDDEN|SECRET")
@@ -105,7 +164,7 @@ class IntakeTests(unittest.TestCase):
         path.write_text(path.read_text().replace("\n---\n", "\n"))
         path = post_file(self.private, "invalid.md", id="invalid", title="TITLE")
         path.write_bytes(path.read_bytes().replace(b"TITLE", b"\xff"))
-        items, warnings, ids = intake.load_with_private_ids(self.hub)
+        items, warnings, ids = posts.load_with_private_ids(self.hub)
         self.assertEqual(ids, {"teams:general:" + name for name in ("unclosed", "second", "invalid")})
         self.assertFalse(items)
         self.assertNotRegex(str(warnings), "ONE|TWO|SECRET")
@@ -120,7 +179,7 @@ class IntakeTests(unittest.TestCase):
         beats = {}
         root = self.base / "Mixed_Case"
         post_file(root, "x.md", source="Teams_Chat", id="a")
-        intake.read_places({"private": [root]}, beats=beats)
+        posts.read_places({"private": [root]}, beats=beats)
         self.assertEqual(list(beats), [str(root).replace(":", "%3A") + ":teams-chat:general"])
         row = dict(source=" Teams_Chat ", scope="X", thread_id="a", visibility="private")
         for key in (fe.event_key, kd.unit_of):
@@ -132,39 +191,39 @@ class IntakeTests(unittest.TestCase):
         for name in ("chat", "Teams-DM", "my_DM", "MeetingNotes", "teams_meeting", "TeamsDMs", "ＭｅｅｔｉｎｇＮｏｔｅｓ",
                      "週次会議", "社内チャット"):
             with self.subTest(name=name):
-                self.assertTrue(intake.forced_private_source(name))
-                self.assertTrue(intake.forced_private(name))
+                self.assertTrue(posts.forced_private_source(name))
+                self.assertTrue(posts.forced_private(name))
                 with self.assertRaises(ValueError):
-                    intake.read_sources({"sources": {name: "public"}})
-                self.assertEqual(intake.read_sources({"sources": {name: "private"}}), {intake._source_name(name): "private"})
+                    posts.read_sources({"sources": {name: "public"}})
+                self.assertEqual(posts.read_sources({"sources": {name: "private"}}), {posts._source_name(name): "private"})
         for name in ("teams", "mail", "gitlab"):
-            self.assertFalse(intake.forced_private_source(name))
-            self.assertEqual(intake.read_sources({"sources": {name: "public"}}), {name: "public"})
+            self.assertFalse(posts.forced_private_source(name))
+            self.assertEqual(posts.read_sources({"sources": {name: "public"}}), {name: "public"})
 
     def test_audit_nested_places(self):
         import feed_events as fe
         for segment in ("chat", "chats", "dm", "meeting", "meetings"):
             channel = f"teams/project/{segment}/room"
-            self.assertTrue(intake.forced_private("Teams", channel))
-            self.assertFalse(intake.forced_private("mail", channel))
+            self.assertTrue(posts.forced_private("Teams", channel))
+            self.assertFalse(posts.forced_private("mail", channel))
             expected = "teams:private" if segment.startswith("meeting") else "teams:dm"
             self.assertEqual(fe.learning_scope("teams", channel, "private"), expected)
-        self.assertFalse(intake.forced_private("teams", "a/chatroom/meeting-notes"))
+        self.assertFalse(posts.forced_private("teams", "a/chatroom/meeting-notes"))
         for i, attrs in enumerate([{"channel": "project/chat/room"}, {"scope": "project/meeting/2026"}, {}]):
             post_file(self.public, f"{i}.md" if attrs else "teams/general/chat/p.md", id=str(i), **attrs)
         self.assertFalse(self.load()[0])
 
     def test_roots_come_from_goalie_json(self):
-        self.assertEqual(intake.read_roots(self.hub), {"public": [self.public], "private": [self.private]})
+        self.assertEqual(posts.read_roots(self.hub), {"public": [self.public], "private": [self.private]})
         configure(self.hub, [], [])
-        self.assertIsNone(intake.read_roots(self.hub))
+        self.assertIsNone(posts.read_roots(self.hub))
         self.assertEqual(self.load(), ([], []))
         configure(self.hub, ["relative/path"], [])
         with self.assertRaisesRegex(ValueError, "絶対パス"):
-            intake.read_roots(self.hub)
+            posts.read_roots(self.hub)
         configure(self.hub, [self.public], [self.public / "dm"])
         with self.assertRaisesRegex(ValueError, "重ねられません"):
-            intake.read_roots(self.hub)
+            posts.read_roots(self.hub)
 
     def test_private_ids_include_rejected_duplicate_but_not_missing_post(self):
         post_file(self.public, "same.md", id="same")
@@ -173,7 +232,7 @@ class IntakeTests(unittest.TestCase):
         missing.unlink()
         post_file(self.public, "teams/chat/person/same.md", id="same",
                   scope="general", channel="teams/chat/person")
-        items, _, private_ids = intake.load_with_private_ids(self.hub)
+        items, _, private_ids = posts.load_with_private_ids(self.hub)
         self.assertEqual(items, [])
         self.assertEqual(private_ids, {"teams:general:same"})
 
@@ -181,21 +240,21 @@ class IntakeTests(unittest.TestCase):
         stamp = "2026-12-19T09:00:00Z"
         post_file(self.public, "a.md", id="x", observed_at=stamp)
         bad = post_file(self.public, "b.md", id="x", observed_at=stamp, visibility="private")
-        before = intake.model_items(self.hub)
+        before = posts.model_items(self.hub)
         bad.unlink()
-        self.assertEqual((before, intake.model_items(self.hub)), ([], []))
+        self.assertEqual((before, posts.model_items(self.hub)), ([], []))
 
     def test_forced_private_section_holds_public_copy(self):
         post_file(self.public, "a.md", id="x")
         bad = thread_file(self.public, "teams/chat/new.md", [{"heading": "投稿", "id": "x"}],
                           channel="teams/chat/person")
-        before = intake.model_items(self.hub)
+        before = posts.model_items(self.hub)
         bad.unlink()
-        self.assertEqual((before, intake.model_items(self.hub)), ([], []))
+        self.assertEqual((before, posts.model_items(self.hub)), ([], []))
 
     def test_private_ceiling_section_holds_returning_copy(self):
         copy = post_file(self.public, "a.md", id="x")
-        self.assertEqual(len(intake.model_items(self.hub)), 1)
+        self.assertEqual(len(posts.model_items(self.hub)), 1)
         copy.unlink()
         configure(self.hub, [self.public], [self.private], sources={"teams": "private"})
         bad = thread_file(self.public, "new.md", [{"heading": "投稿", "id": "x"}])
@@ -203,7 +262,7 @@ class IntakeTests(unittest.TestCase):
         bad.unlink()
         configure(self.hub, [self.public], [self.private])
         post_file(self.public, "a.md", id="x")
-        self.assertEqual(intake.model_items(self.hub), [])
+        self.assertEqual(posts.model_items(self.hub), [])
 
     def test_private_header_precedes_invalid_body_and_later_public_copy(self):
         bad = post_file(self.public, "bad.md", id="x", visibility="private")
@@ -214,7 +273,7 @@ class IntakeTests(unittest.TestCase):
         bad.unlink()
         post_file(self.public, "a.md", id="x")
         post_file(self.public, "other.md", id="x", scope="other")
-        self.assertEqual([item["scope"] for item in intake.model_items(self.hub)], ["other"])
+        self.assertEqual([item["scope"] for item in posts.model_items(self.hub)], ["other"])
 
     def test_restricted_unclosed_eof(self):
         post_file(self.public, "copy.md", id="x")
@@ -227,18 +286,18 @@ class IntakeTests(unittest.TestCase):
         post_file(self.public, "copy.md", id="x")
         path = thread_file(self.public, "bad.md", [], visibility="private")
         path.write_bytes(path.read_bytes() + b"## bad\nid: \xff\n\n## valid\nid: x\n")
-        self.assertEqual(intake.model_items(self.hub), [])
+        self.assertEqual(posts.model_items(self.hub), [])
 
     def test_restricted_private_copy(self):
         post_file(self.public, "a.md", id="x", body="public")
         post_file(self.public, "b.md", id="x", visibility="private")
         post_file(self.private, "c.md", id="x", body="valid", observed_at="2026-01-01T00:00:00Z")
-        self.assertEqual(intake.model_items(self.hub), [])
-        config = self.hub / intake.CONFIG
+        self.assertEqual(posts.model_items(self.hub), [])
+        config = self.hub / posts.CONFIG
         data = json.loads(config.read_text())
-        data["intake"]["allow_private_copilot"] = True
+        data["posts"]["allow_private_copilot"] = True
         config.write_text(json.dumps(data))
-        [item] = intake.model_items(self.hub)
+        [item] = posts.model_items(self.hub)
         self.assertEqual((item["body"], item["place"], item["visibility"]), ("valid", "private", "private"))
 
     def test_restricted_sections(self):
@@ -268,28 +327,28 @@ class IntakeTests(unittest.TestCase):
                 post_file(self.public, source + ident + ".md", id=ident, source=source, scope="other")
         post_file(self.public, "a.md", id="x", scope="", visibility="private")
         post_file(self.public, "b.md", id="y", source="", scope="", visibility="private")
-        self.assertEqual([(i["source"], i["external_id"]) for i in intake.model_items(self.hub)], [("mail", "x")])
+        self.assertEqual([(i["source"], i["external_id"]) for i in posts.model_items(self.hub)], [("mail", "x")])
 
     def test_warning_unknown_root(self):
         records = {}
         warning = dict(path=str(self.base / "outside"), kind="encoding", identity="")
-        self.assertTrue(intake._record_warnings(records, [warning], intake.read_roots(self.hub)))
+        self.assertTrue(posts._record_warnings(records, [warning], posts.read_roots(self.hub)))
         self.assertFalse(next(iter(records.values()))["public"])
 
     def test_warning_without_root_ids_waits_for_complete_scan(self):
         records = {}
-        places = intake.read_roots(self.hub)
+        places = posts.read_roots(self.hub)
         bad = dict(path=str(self.public / "bad.md"), kind="encoding", identity="")
         root = dict(path=str(self.public), kind="root", identity="")
         missing = dict(path=str(self.public), kind="missing", identity="dummy")
-        intake._record_warnings(records, [bad], places)
+        posts._record_warnings(records, [bad], places)
         prior = records[bad["warning_id"]]
         prior.pop("root_ids", None)
-        intake._record_warnings(records, [root, missing], places)
+        posts._record_warnings(records, [root, missing], places)
         self.assertFalse(prior["resolved_at"])
-        intake._record_warnings(records, [], places)
+        posts._record_warnings(records, [], places)
         self.assertTrue(prior["resolved_at"])
-        intake._record_warnings(records, [root, missing], places)
+        posts._record_warnings(records, [root, missing], places)
         for warning in (root, missing):
             self.assertEqual(records[warning["warning_id"]]["alerts"], 2)
 
@@ -298,7 +357,7 @@ class IntakeTests(unittest.TestCase):
         self.load()
         ledger = self.hub / ".goalie/discovery/intake-versions.json"
         self.assertTrue(ledger.exists())
-        with patch.object(intake, "_atomic_write") as write:
+        with patch.object(posts, "_atomic_write") as write:
             self.load()
         write.assert_not_called()
 
@@ -320,7 +379,7 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual((row["alerts"], row["count"]), (2, 2))
         (self.public / "again.md").unlink()
         self.assertEqual(record()["count"], 1)
-        self.assertEqual(len(intake.warning_lines(self.hub)), 1)
+        self.assertEqual(len(posts.warning_lines(self.hub)), 1)
 
     def test_warning_resolution_requires_readable_root(self):
         self.write(self.public, "bad.md", "dummy")
@@ -375,17 +434,17 @@ class IntakeTests(unittest.TestCase):
 
     def test_warning_in_two_roots_waits_for_both(self):
         records = {}
-        places = intake.read_roots(self.hub)
+        places = posts.read_roots(self.hub)
         both = [dict(path=str(root / "bad.md"), kind="encoding", identity="dummy") for root in (self.public, self.private)]
-        intake._record_warnings(records, both, places)
+        posts._record_warnings(records, both, places)
         key = both[0]["warning_id"]
         self.assertEqual(len(records[key]["root_ids"]), 2)
         root = dict(path=str(self.private), kind="root", identity="")
-        intake._record_warnings(records, [both[0], root], places)
+        posts._record_warnings(records, [both[0], root], places)
         self.assertEqual(len(records[key]["root_ids"]), 2)   # 未確認の private 側を忘れない
-        intake._record_warnings(records, [root], places)
+        posts._record_warnings(records, [root], places)
         self.assertFalse(records[key]["resolved_at"])
-        intake._record_warnings(records, [both[1]], places)
+        posts._record_warnings(records, [both[1]], places)
         self.assertEqual(records[key]["alerts"], 1)
 
     def test_unwalkable_root_is_unavailable_not_resolved(self):
@@ -402,7 +461,7 @@ class IntakeTests(unittest.TestCase):
                 onerror(OSError("dummy"))
             return iter(())
 
-        with patch.object(intake.os, "walk", failing_walk):
+        with patch.object(posts.os, "walk", failing_walk):
             _, warnings = self.load()
         self.assertIn("root", {w["kind"] for w in warnings})
         self.assertFalse(row()["resolved_at"])
@@ -516,7 +575,7 @@ class IntakeTests(unittest.TestCase):
     def test_scope_and_delimiters(self):
         for n, (scope, ident) in enumerate([("a", "x"), ("b", "x"), ("a:c", "x"), ("a", "c:x")]):
             post_file(self.public, f"{n}.md", scope=scope, id=ident)
-        self.assertEqual(len({i["identity"] for i in intake.scan(self.hub)}), 4)
+        self.assertEqual(len({i["identity"] for i in posts.scan(self.hub)}), 4)
 
     def test_older_observation_cannot_undo_edit_or_deletion(self):
         def write(day, **attrs):
@@ -590,26 +649,26 @@ class IntakeTests(unittest.TestCase):
         post_file(self.public, "a.md", id="m1", body="来週までにお願いします")
         post_file(self.public, "b.md", id="m2", body="確認ください", due_at="2026-12-31")
         [first, second] = self.load()[0]
-        ledger = self.hub / intake.MARKS_LEDGER
+        ledger = self.hub / posts.MARKS_LEDGER
         ledger.parent.mkdir(parents=True, exist_ok=True)
         ledger.write_text(json.dumps({"version": 2, "marks": {
             "teams:general:m1": {"body_hash": first["body_hash"], "assignee": "self", "due_at": "2026-12-25", "needs_reply": True},
             "teams:general:m2": {"body_hash": second["body_hash"], "due_at": "2026-12-20", "assignee": "self"},
         }}), encoding="utf-8")
         before = (self.public / "a.md").read_bytes()
-        first, second = intake.scan(self.hub)
+        first, second = posts.scan(self.hub)
         self.assertEqual((first["assignee"], first["due_at"], first["needs_reply"]), ("self", "2026-12-25", True))
         self.assertEqual((second["due_at"], second["assignee"]), ("2026-12-31", "self"))   # 集約側の値が優先
         self.assertEqual((self.public / "a.md").read_bytes(), before)                      # 書き戻さない
         post_file(self.public, "a.md", id="m1", body="来週までにお願いします（訂正）")
-        first = intake.scan(self.hub)[0]
+        first = posts.scan(self.hub)[0]
         self.assertEqual((first["assignee"], first["due_at"], first["needs_reply"]), ("", "", False))   # 本文が変われば外す
 
     def test_private_names_and_hidden_folders_are_skipped(self):
         post_file(self.public, "secrets.md", id="s1")
         post_file(self.public, ".hidden/a.md", id="h1")
         post_file(self.public, "ok.md", id="ok")
-        self.assertEqual([item["external_id"] for item in intake.scan(self.hub)], ["ok"])
+        self.assertEqual([item["external_id"] for item in posts.scan(self.hub)], ["ok"])
 
     def test_duplicate_visibility_and_private_list(self):
         path = post_file(self.public, "bad.md", id="x")
@@ -621,7 +680,7 @@ class IntakeTests(unittest.TestCase):
         for flags in ([], ["--include-private"]):
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(io.StringIO()):
-                self.assertEqual(intake.main(["--dir", str(self.hub), "list", *flags]), 0)
+                self.assertEqual(posts.main(["--dir", str(self.hub), "list", *flags]), 0)
             self.assertEqual("秘密" in out.getvalue(), bool(flags))
 
     def test_equal_rank_conflict_and_naive_time(self):
@@ -644,22 +703,22 @@ class IntakeTests(unittest.TestCase):
 
     def test_unknown_intake_keys_warn_only_on_check(self):
         post_file(self.public, "ok.md", id="ok")
-        block = dict(intake.read_config(self.hub), me=["山田"], allow_private_copilot=False)
-        path = self.hub / intake.CONFIG
-        path.write_text(json.dumps({"intake": block}), encoding="utf-8")
+        block = dict(posts.read_config(self.hub), me=["山田"], allow_private_copilot=False)
+        path = self.hub / posts.CONFIG
+        path.write_text(json.dumps({"posts": block}), encoding="utf-8")
         args = ["--dir", str(self.hub)]
-        self.assertEqual(intake.main([*args, "check"]), 0)
+        self.assertEqual(posts.main([*args, "check"]), 0)
 
         block.update(soruces={}, extra=True)
-        path.write_text(json.dumps({"intake": block}), encoding="utf-8")
+        path.write_text(json.dumps({"posts": block}), encoding="utf-8")
         self.assertEqual(self.load()[1], [])
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(intake.main([*args, "list"]), 0)
+            self.assertEqual(posts.main([*args, "list"]), 0)
         self.assertEqual(json.loads(out.getvalue())[0]["identity"], "teams:general:ok")
         self.assertEqual(err.getvalue(), "")
         with redirect_stdout(io.StringIO()) as warnings:
-            self.assertEqual(intake.main([*args, "check"]), 1)
+            self.assertEqual(posts.main([*args, "check"]), 1)
         self.assertIn("soruces", warnings.getvalue())
         self.assertIn("extra", warnings.getvalue())
 
@@ -668,12 +727,12 @@ class IntakeTests(unittest.TestCase):
         self.write(self.public, "bad.md", "---\nschema_version: 1\n---\n")
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(intake.main(["--dir", str(self.hub), "list"]), 0)
+            self.assertEqual(posts.main(["--dir", str(self.hub), "list"]), 0)
         self.assertEqual([item["identity"] for item in json.loads(out.getvalue())], ["teams:general:ok"])
         self.assertIn("1 件", err.getvalue())
         out = io.StringIO()
         with redirect_stdout(out):
-            self.assertEqual(intake.main(["--dir", str(self.hub), "check"]), 1)
+            self.assertEqual(posts.main(["--dir", str(self.hub), "check"]), 1)
         self.assertIn("bad.md", out.getvalue())
         self.assertIn("source・scope・visibility がありません", out.getvalue())
 
@@ -682,7 +741,7 @@ class IntakeTests(unittest.TestCase):
     def check_output(self):
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
-            code = intake.main(["--dir", str(self.hub), "check"])
+            code = posts.main(["--dir", str(self.hub), "check"])
         return code, out.getvalue()
 
     def test_inventory_counts_format_drift_without_private_details(self):
@@ -708,13 +767,13 @@ class IntakeTests(unittest.TestCase):
         except (OSError, NotImplementedError):
             pass
 
-        report = intake.inventory(self.hub)
+        report = posts.inventory(self.hub)
         self.assertEqual(report["other"], {".txt": 1, ".csv": 1})
         self.assertEqual((report["unreadable"], report["bom"], report["crlf"]), (1, 1, 1))
         self.assertEqual(report["duplicates"], {"title": 1})
         self.assertEqual(report["unknown_front"], {"extra_key": 1})
         # 非共有の置き場の未知のキーは名前を出さず、区分の件数だけ。
-        self.assertEqual(report["unknown_attributes"], {intake.PRIVATE_NAMES: 1})
+        self.assertEqual(report["unknown_attributes"], {posts.PRIVATE_NAMES: 1})
         self.assertEqual(report["aliases"], {"post_id": 1, "date": 1})
         self.assertEqual(report["kinds"], {"channel": 1, "(非共有固定)": 2, "(なし)": 1})
         self.assertEqual(report["sources"], {"teams": 3, "mail": 1})
@@ -722,15 +781,15 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(report["shapes"], {"1ファイル1投稿": 2, "複数投稿": 1, "投稿なし": 1})
         self.assertEqual([(row["label"], row["files"], row["posts"]) for row in report["roots"]],
                          [("共有1", 3, 2), ("非共有1", 2, 2)])
-        text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
+        text = "\n".join(posts.inventory_lines(report) + [posts.inventory_summary(report)])
         for secret in ("秘密", "secret-id", "p-1", "共有の題", "general", "書き手", "memo", "data",
                        str(self.base), "credentials", "hidden", "link", "reaction"):
             self.assertNotIn(secret, text)
         self.assertIn("extra_key=1", text)
         self.assertIn(".txt=1", text)
-        self.assertIn("未知のキー 2 種", intake.inventory_summary(report))
+        self.assertIn("未知のキー 2 種", posts.inventory_summary(report))
         configure(self.hub)
-        self.assertIsNone(intake.inventory(self.hub))   # 置き場所が無ければ棚卸ししない
+        self.assertIsNone(posts.inventory(self.hub))   # 置き場所が無ければ棚卸ししない
 
     def test_inventory_does_not_parse_body_of_misplaced_shared_file(self):
         # 共有の置き場の visibility: private は、読み取りと同じく本文の節・属性を解析しない。
@@ -738,17 +797,17 @@ class IntakeTests(unittest.TestCase):
             {"heading": "秘密の見出し", "id": "secret-id-1", "posted_at": "2026-12-19T09:00:00+09:00",
              "author": "秘密の書き手", "secret_reaction": "like", "body": "秘密の本文"},
         ], visibility="private", scope="秘密のscope", title="秘密の題")
-        report = intake.inventory(self.hub)
+        report = posts.inventory(self.hub)
         self.assertEqual(report["unknown_attributes"], {})
         self.assertEqual(report["shapes"], {"誤配置（本文は読まない）": 1, "投稿なし": 1})   # 投稿なしは heartbeat
         self.assertEqual(report["kinds"], {})
         self.assertEqual(report["sources"], {"teams": 2})
         self.assertEqual([(row["label"], row["files"], row["posts"]) for row in report["roots"]],
                          [("共有1", 1, 0), ("非共有1", 1, 0)])
-        text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
+        text = "\n".join(posts.inventory_lines(report) + [posts.inventory_summary(report)])
         for secret in ("secret_reaction", "秘密", "secret-id", "general"):
             self.assertNotIn(secret, text)
-        self.assertIn("共有側の誤配置 1 件", intake.inventory_summary(report))
+        self.assertIn("共有側の誤配置 1 件", posts.inventory_summary(report))
 
     def test_inventory_keeps_private_when_visibility_is_repeated_with_other_case(self):
         # visibility: private の後に綴りの違う Visibility: public が来ても緩めず、本文を解析しない。
@@ -757,11 +816,11 @@ class IntakeTests(unittest.TestCase):
             "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: private\nVisibility: public\n"
             f"VISIBILITY: public\ncount: 1\n---\n\n## 見出し\nid: secret-id-1\nposted_at: {stamp}\nauthor: a\n"
             "secret_reaction: like\n\n本文\n"))
-        report = intake.inventory(self.hub)
+        report = posts.inventory(self.hub)
         self.assertEqual(report["unknown_attributes"], {})
         self.assertEqual(report["kinds"], {})
         self.assertEqual(report["shapes"]["誤配置（本文は読まない）"], 1)
-        self.assertNotIn("secret_reaction", "\n".join(intake.inventory_lines(report)))
+        self.assertNotIn("secret_reaction", "\n".join(posts.inventory_lines(report)))
 
     def test_inventory_counts_only_the_line_that_ends_the_attribute_run(self):
         stamp = "2026-12-19T09:00:00+09:00"
@@ -774,9 +833,9 @@ class IntakeTests(unittest.TestCase):
             f"\n## b\nid: p2\nposted_at: {stamp}\nauthor: a\n\nsecret-id-2: x\nnote-secret: y\n"
             # 3: 直後に既知の属性が来ない見出しは本文（後ろに既知のキーがあっても数えない）
             f"\n## c\nsecret-id-3: x\nid: p3\nposted_at: {stamp}\nauthor: a\n"))
-        report = intake.inventory(self.hub)
+        report = posts.inventory(self.hub)
         self.assertEqual(report["unknown_attributes"], {"reaction": 1})
-        text = "\n".join(intake.inventory_lines(report))
+        text = "\n".join(posts.inventory_lines(report))
         for secret in ("secret-id", "note-secret"):
             self.assertNotIn(secret, text)
 
@@ -785,15 +844,15 @@ class IntakeTests(unittest.TestCase):
         post_file(self.private, "b.md", id="b1", source="mail.v2", kind="ＭＡＩＬ")
         post_file(self.private, "c.md", id="c1", source="x" * 41, kind="secret-dm-room")
         post_file(self.private, "d.md", id="d1", kind="Email")
-        report = intake.inventory(self.hub)
+        report = posts.inventory(self.hub)
         # 未登録の source は識別子の形（mail.v2 など）でも名前を出さない。teams の 1 件は heartbeat。
         self.assertEqual(report["sources"], {"(未登録)": 3, "teams": 2})
         self.assertEqual(report["schema"], {"(その他)": 1, "1": 4})
         self.assertEqual(report["kinds"], {"(未知・非共有として扱う)": 1, "mail": 1, "(非共有固定)": 1, "email": 1})
-        text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
+        text = "\n".join(posts.inventory_lines(report) + [posts.inventory_summary(report)])
         for secret in ("秘密", "版", "whiteboard", "secret", "x" * 41, "mail.v2"):
             self.assertNotIn(secret, text)
-        self.assertIn("未知の種類 1 件", intake.inventory_summary(report))
+        self.assertIn("未知の種類 1 件", posts.inventory_summary(report))
 
     def test_check_exit_code_ignores_format_drift_but_not_unknown_settings(self):
         post_file(self.public, "ok.md", id="ok", extra_key="揺れ")
@@ -807,15 +866,15 @@ class IntakeTests(unittest.TestCase):
             self.assertIn(part, tail)
         self.assertNotIn(str(self.base), tail)
 
-        path = self.hub / intake.CONFIG
+        path = self.hub / posts.CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["intake"].update(archive_shared=[str(self.public)], teams={"x": "public"})
+        data["posts"].update(archive_shared=[str(self.public)], teams={"x": "public"})
         path.write_text(json.dumps(data), encoding="utf-8")
         code, output = self.check_output()
         self.assertEqual(code, 1)
         self.assertIn("'archive_shared'", output)
         self.assertIn("棚卸し", output)
-        self.assertEqual(intake.unknown_config_keys(data["intake"]), ["archive_shared", "teams"])
+        self.assertEqual(posts.unknown_config_keys(data["posts"]), ["archive_shared", "teams"])
         # 旧キーで共有は広がらない（teams 以外の未登録ソースは非共有のまま）。
         post_file(self.public, "wiki.md", id="w1", source="wiki")
         items = {item["external_id"]: item["visibility"] for item in self.load()[0]}
@@ -838,7 +897,7 @@ class IntakeTests(unittest.TestCase):
                     kind="dm")
         items, warnings = self.load()
         self.assertEqual(sorted(item["external_id"] for item in items), ["ok", "plain", "s1"])
-        self.assertEqual(sorted(item["external_id"] for item in intake.model_items(self.hub)), ["ok", "plain", "s1"])
+        self.assertEqual(sorted(item["external_id"] for item in posts.model_items(self.hub)), ["ok", "plain", "s1"])
         misplaced = [w for w in warnings if w["kind"] == "misplaced"]
         self.assertEqual(len(misplaced), 6)
         self.assertEqual(len([w for w in misplaced if "未知の種類" in w["reason"]]), 1)
@@ -850,16 +909,16 @@ class IntakeTests(unittest.TestCase):
         post_file(self.private, "odd.md", id="u2", kind="whiteboard", visibility="public")
         private = {item["external_id"]: item["visibility"] for item in self.load()[0]}
         self.assertEqual((private["m2"], private["u2"]), ("private", "private"))
-        self.assertEqual(intake.kind_state("Meeting_Minutes"), "private")
-        self.assertEqual(intake.kind_state("ミーティング"), "private")
-        self.assertEqual(intake.kind_state("Announcement"), "known")
-        self.assertEqual(intake.kind_state(""), "")
+        self.assertEqual(posts.kind_state("Meeting_Minutes"), "private")
+        self.assertEqual(posts.kind_state("ミーティング"), "private")
+        self.assertEqual(posts.kind_state("Announcement"), "known")
+        self.assertEqual(posts.kind_state(""), "")
         # chat・dm・meeting は既知の集合に入れず、正規化した値が一致すれば明示的に非共有。
         for kind in ("chat", "meeting", "dm", "CHAT", "ＤＭ", " Meeting "):
-            self.assertEqual(intake.kind_state(kind), "private", kind)
-        self.assertFalse(intake.PRIVATE_KINDS & intake.KINDS)
+            self.assertEqual(posts.kind_state(kind), "private", kind)
+        self.assertFalse(posts.PRIVATE_KINDS & posts.KINDS)
         for kind in ("mail", "email", "EMAIL"):
-            self.assertEqual(intake.kind_state(kind), "known", kind)
+            self.assertEqual(posts.kind_state(kind), "known", kind)
 
     def test_chat_kind_moved_to_shared_place_as_channel_stays_private(self):
         # kind: chat で非共有に置いた投稿を、同じ ID・同じ版のまま kind: channel として共有へ移しても戻さない。
@@ -872,7 +931,7 @@ class IntakeTests(unittest.TestCase):
         post_file(self.public, "moved.md", id="x", kind="channel", observed_at=newer, updated_at=newer)
         [item], _ = self.load()
         self.assertEqual(item["visibility"], "private")
-        self.assertEqual(intake.model_items(self.hub), [])
+        self.assertEqual(posts.model_items(self.hub), [])
 
     def test_duplicate_kind_keeps_the_strictest_declaration(self):
         # 共有の置き場・source=teams（public 登録）・visibility: public でも、kind を重ねたら厳しい方が効く。
@@ -892,7 +951,7 @@ class IntakeTests(unittest.TestCase):
             f"kind: meeting\ncount: 1\n---\n\n## a\nid: d4\nposted_at: {at}\nauthor: a\nkind: channel\n\n秘密の本文\n"))
         items, warnings = self.load()
         self.assertEqual([item["external_id"] for item in items], ["ok"])
-        self.assertEqual([item["external_id"] for item in intake.model_items(self.hub)], ["ok"])
+        self.assertEqual([item["external_id"] for item in posts.model_items(self.hub)], ["ok"])
         misplaced = [w for w in warnings if w["kind"] == "misplaced"]
         self.assertEqual(len(misplaced), 4)
         self.assertTrue(all("チャット・DM・会議" in w["reason"] for w in misplaced))
@@ -904,44 +963,44 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(private["p4"], "private")
 
         # 棚卸しも同じ判定で数える（frontmatter の重複は誤配置、投稿節の重複は厳しい方の区分）。
-        report = intake.inventory(self.hub)
-        self.assertEqual(report["shapes"][intake.SHAPES["misplaced"]], 3)
+        report = posts.inventory(self.hub)
+        self.assertEqual(report["shapes"][posts.SHAPES["misplaced"]], 3)
         self.assertEqual(report["kinds"], {"(非共有固定)": 2, "channel": 1})   # 投稿節 d3 と非共有側の p4
 
-        self.assertEqual(intake.strictest("kind", "meeting", "channel"), "meeting")
-        self.assertEqual(intake.strictest("kind", "channel", "Kind-less"), "Kind-less")   # 未知は既知より厳しい
-        self.assertEqual(intake.strictest("kind", "whiteboard", "dm"), "dm")
-        self.assertEqual(intake.strictest("kind", "", "channel"), "channel")
-        self.assertEqual(intake.strictest("visibility", "public", "Private"), "Private")
-        self.assertEqual(intake.strictest("visibility", "private", "public"), "private")
+        self.assertEqual(posts.strictest("kind", "meeting", "channel"), "meeting")
+        self.assertEqual(posts.strictest("kind", "channel", "Kind-less"), "Kind-less")   # 未知は既知より厳しい
+        self.assertEqual(posts.strictest("kind", "whiteboard", "dm"), "dm")
+        self.assertEqual(posts.strictest("kind", "", "channel"), "channel")
+        self.assertEqual(posts.strictest("visibility", "public", "Private"), "Private")
+        self.assertEqual(posts.strictest("visibility", "private", "public"), "private")
 
     def test_duplicate_kind_added_later_removes_a_shared_post_from_the_model(self):
         # すでに共有で取り込んだ投稿に、後から重複の kind: meeting が付いたら、再読み込みでモデル対象から外れる
         # （識別子が非共有の照合に入り、既存の共有の派生物を止める入口になる）。
         path = post_file(self.public, "a.md", id="x", kind="channel")
         identity = "teams:general:x"
-        self.assertEqual([item["identity"] for item in intake.model_items(self.hub)], [identity])
-        self.assertEqual(intake.guard(self.hub, [identity]), "ok")
+        self.assertEqual([item["identity"] for item in posts.model_items(self.hub)], [identity])
+        self.assertEqual(posts.guard(self.hub, [identity]), "ok")
         path.write_text(path.read_text(encoding="utf-8").replace('kind: "channel"\n', 'kind: "channel"\nkind: meeting\n'),
                         encoding="utf-8")
         items, warnings = self.load()
         self.assertEqual(items, [])
-        self.assertEqual(intake.model_items(self.hub), [])
+        self.assertEqual(posts.model_items(self.hub), [])
         self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])
-        self.assertEqual(intake.guard(self.hub, [identity]), "private")
+        self.assertEqual(posts.guard(self.hub, [identity]), "private")
 
     def test_private_declaration_with_incomplete_post_still_stops_shared_copy(self):
         # 公開で取り込んだ投稿を、同じ ID のまま kind: dm にして author を欠落させても、欠落ではなく非共有で止める。
         at = "2026-12-19T09:00:00+09:00"
         identity = "teams:general:sec"
         path = thread_file(self.public, "t.md", [{"id": "sec", "posted_at": at, "author": "a", "body": "共有"}])
-        self.assertEqual(intake.guard(self.hub, [identity]), "ok")
+        self.assertEqual(posts.guard(self.hub, [identity]), "ok")
         thread_file(self.public, "t.md", [{"id": "sec", "posted_at": at, "kind": "dm", "body": "秘密の本文"}])
         items, warnings = self.load()
         self.assertEqual(items, [])
         self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])
         self.assertNotIn("秘密の本文", json.dumps(warnings, ensure_ascii=False))
-        self.assertEqual(intake.guard(self.hub, [identity]), "private")
+        self.assertEqual(posts.guard(self.hub, [identity]), "private")
         path.unlink()
 
     def test_private_declaration_in_invalid_frontmatter_file_still_stops_shared_copy(self):
@@ -967,13 +1026,13 @@ class IntakeTests(unittest.TestCase):
                 ident = f"sec-{name}"
                 identity = f"teams:general:{ident}"
                 path = post_file(self.public, f"{name}.md", id=ident)
-                self.assertEqual(intake.guard(self.hub, [identity]), "ok")
+                self.assertEqual(posts.guard(self.hub, [identity]), "ok")
                 self.write(self.public, f"{name}.md", template.format(id=ident))
                 items, warnings = self.load()
                 self.assertNotIn(identity, [item["identity"] for item in items])
                 self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])
                 self.assertNotIn("秘密の本文", json.dumps(warnings, ensure_ascii=False))
-                self.assertEqual(intake.guard(self.hub, [identity]), "private")
+                self.assertEqual(posts.guard(self.hub, [identity]), "private")
                 path.unlink()
 
     def test_private_declaration_without_resolved_id_only_warns(self):
@@ -986,7 +1045,7 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual([item["external_id"] for item in items], ["ok"])
         self.assertEqual([w for w in warnings if w["kind"] == "misplaced"], [])
         self.assertIn("fields", [w["kind"] for w in warnings])
-        self.assertEqual(intake.guard(self.hub, ["teams:general:ok"]), "ok")
+        self.assertEqual(posts.guard(self.hub, ["teams:general:ok"]), "ok")
 
     def test_inventory_uses_effective_visibility_not_the_place(self):
         # 共有の置き場でも、実効的に共有でないファイル・投稿の未知のキー名と、非共有で登録した source 名は出さない。
@@ -1007,12 +1066,12 @@ class IntakeTests(unittest.TestCase):
             "---\nschema_version: 1\nsource: open-src\nscope: general\nvisibility: public\ncount: 2\n---\n"
             f"\n## a\nid: p1\nposted_at: {at}\nauthor: a\nvisibility: private\nsectionsecretkey: x\n\n本文\n"
             f"\n## b\nid: p2\nposted_at: {at}\nauthor: a\nshownkey: x\n\n本文\n"))
-        report = intake.inventory(self.hub)
-        self.assertEqual(report["unknown_front"], {intake.PRIVATE_NAMES: 3})
-        self.assertEqual(report["unknown_attributes"], {intake.PRIVATE_NAMES: 1, "shownkey": 1})
+        report = posts.inventory(self.hub)
+        self.assertEqual(report["unknown_front"], {posts.PRIVATE_NAMES: 3})
+        self.assertEqual(report["unknown_attributes"], {posts.PRIVATE_NAMES: 1, "shownkey": 1})
         self.assertEqual(report["sources"], {"teams": 3, "open-src": 1, "(未登録)": 1,
-                                             intake.PRIVATE_SOURCE_VALUE: 2})   # teams の 1 件は heartbeat
-        text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
+                                             posts.PRIVATE_SOURCE_VALUE: 2})   # teams の 1 件は heartbeat
+        text = "\n".join(posts.inventory_lines(report) + [posts.inventory_summary(report)])
         for secret in ("misplacedkey", "unregkey", "badviskey", "sectionsecretkey", "秘密", "secret-src",
                        "unknown-src", "mail="):
             self.assertNotIn(secret, text)
@@ -1030,14 +1089,14 @@ class IntakeTests(unittest.TestCase):
         self.write(self.public, "z.txt", "x")
         post_file(self.public, "pub.md", id="p2", source="registered-src", pubkey="x")
         configure(self.hub, [self.public], [self.private], sources={"teams": "public", "registered-src": "public"})
-        report = intake.inventory(self.hub)
-        self.assertEqual(report["unknown_front"], {intake.PRIVATE_NAMES: 2, "pubkey": 1})   # 重ねた 2 行分
-        self.assertEqual(report["unknown_attributes"], {intake.PRIVATE_NAMES: 1})
-        self.assertEqual(report["duplicates"], {intake.PRIVATE_NAMES: 1})
-        self.assertEqual(report["other"], {intake.PRIVATE_NAMES: 1, ".txt": 1})
+        report = posts.inventory(self.hub)
+        self.assertEqual(report["unknown_front"], {posts.PRIVATE_NAMES: 2, "pubkey": 1})   # 重ねた 2 行分
+        self.assertEqual(report["unknown_attributes"], {posts.PRIVATE_NAMES: 1})
+        self.assertEqual(report["duplicates"], {posts.PRIVATE_NAMES: 1})
+        self.assertEqual(report["other"], {posts.PRIVATE_NAMES: 1, ".txt": 1})
         self.assertEqual(report["sources"], {"(未登録)": 1, "registered-src": 1, "teams": 1})   # teams は heartbeat
         self.assertEqual(report["schema"], {"(その他)": 1, "1": 2})
-        text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
+        text = "\n".join(posts.inventory_lines(report) + [posts.inventory_summary(report)])
         for secret in ("acme", "secretfrontkey", "secretattrkey", "secretext"):
             self.assertNotIn(secret, text)
         for shown in ("pubkey=1", ".txt=1", "registered-src=1"):
@@ -1055,7 +1114,7 @@ class IntakeTests(unittest.TestCase):
         ])
         items, warnings = self.load()
         self.assertEqual([item["external_id"] for item in items], ["ok"])
-        self.assertEqual([item["external_id"] for item in intake.model_items(self.hub)], ["ok"])
+        self.assertEqual([item["external_id"] for item in posts.model_items(self.hub)], ["ok"])
         self.assertEqual(len([w for w in warnings if "非共有" in w["reason"]]), 3)
         self.assertNotIn("本文", json.dumps(warnings, ensure_ascii=False))
         # 非共有の置き場では読めて、非共有として扱う。
@@ -1082,7 +1141,7 @@ class IntakeTests(unittest.TestCase):
         post_file(self.public, "ok.md", id="ok")
         items, warnings = self.load()
         self.assertEqual({item["external_id"]: item["visibility"] for item in items}, {"w1": "private", "ok": "public"})
-        self.assertEqual([item["external_id"] for item in intake.model_items(self.hub)], ["ok"])
+        self.assertEqual([item["external_id"] for item in posts.model_items(self.hub)], ["ok"])
         [warning] = warnings
         self.assertIn("未登録", warning["reason"])
         self.assertTrue(warning.get("heartbeat_only"))   # 取り込みは止めない（移行・完了の判定を妨げない）
@@ -1099,7 +1158,7 @@ class IntakeTests(unittest.TestCase):
         (self.private / "b.md").unlink()   # 非共有のファイルが一時的に欠けた
         [item], _ = self.load()
         self.assertEqual(item["visibility"], "private")
-        self.assertEqual(intake.model_items(self.hub), [])
+        self.assertEqual(posts.model_items(self.hub), [])
 
     # ------------------------------------------------------------ 投稿の境界（レビュー P1）
 
@@ -1177,9 +1236,9 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(([item["external_id"] for item in items], warnings), (["x"], []))   # 競合として保留しない
 
     def unset_sources(self):
-        path = self.hub / intake.CONFIG
+        path = self.hub / posts.CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["intake"].pop("sources", None)
+        data["posts"].pop("sources", None)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def sources_unset_row(self):
@@ -1189,20 +1248,20 @@ class IntakeTests(unittest.TestCase):
         return rows[0]
 
     def test_sources_state_distinguishes_unset_empty_registered_and_invalid(self):
-        self.assertEqual(intake.sources_state({}), "unset")
-        self.assertEqual(intake.sources_state({"sources": {}}), "empty")
-        self.assertEqual(intake.sources_state({"sources": {"teams": "public"}}), "registered")
-        self.assertEqual(intake.sources_state({"sources": ["teams"]}), "invalid")
-        self.assertEqual(intake.sources_state("teams"), "invalid")
-        self.assertIn("未登録", intake.sources_line({}))
-        self.assertIn("登録なし", intake.sources_line({"sources": {}}))
-        self.assertIn("teams=共有可", intake.sources_line({"sources": {"teams": "public"}}))
-        self.assertIn("登録エラー", intake.sources_line({"sources": ["teams"]}))
+        self.assertEqual(posts.sources_state({}), "unset")
+        self.assertEqual(posts.sources_state({"sources": {}}), "empty")
+        self.assertEqual(posts.sources_state({"sources": {"teams": "public"}}), "registered")
+        self.assertEqual(posts.sources_state({"sources": ["teams"]}), "invalid")
+        self.assertEqual(posts.sources_state("teams"), "invalid")
+        self.assertIn("未登録", posts.sources_line({}))
+        self.assertIn("登録なし", posts.sources_line({"sources": {}}))
+        self.assertIn("teams=共有可", posts.sources_line({"sources": {"teams": "public"}}))
+        self.assertIn("登録エラー", posts.sources_line({"sources": ["teams"]}))
         # チャット・DM・会議への public 指定は登録エラー（強制非共有は緩まない）。
-        self.assertEqual(intake.sources_state({"sources": {"teams-dm": "public"}}), "invalid")
-        self.assertIn("登録エラー", intake.sources_line({"sources": {"MeetingNotes": "public"}}))
+        self.assertEqual(posts.sources_state({"sources": {"teams-dm": "public"}}), "invalid")
+        self.assertIn("登録エラー", posts.sources_line({"sources": {"MeetingNotes": "public"}}))
         # doctor には保存操作が無いので、直し方はウィザードを対話で開く形で出す。
-        doctor_line = intake.sources_line({}, doctor=True)
+        doctor_line = posts.sources_line({}, doctor=True)
         self.assertIn("ウィザードを対話で開いて保存を確定", doctor_line)
         self.assertNotIn("このまま保存を確定", doctor_line)
 
@@ -1211,16 +1270,16 @@ class IntakeTests(unittest.TestCase):
         _, warnings = self.load()
         warning = next(item for item in warnings if item["kind"] == "sources_unset")
         self.assertTrue(warning.get("heartbeat_only"))
-        self.assertEqual(warning["identity"], "intake.sources")
+        self.assertEqual(warning["identity"], "posts.sources")
         self.assertEqual(self.sources_unset_row()["alerts"], 1)
         self.load()
         self.assertEqual(self.sources_unset_row()["alerts"], 1)
-        self.assertTrue(any("共有する取得元が未登録" in line for line in intake.warning_lines(self.hub)))
+        self.assertTrue(any("共有する取得元が未登録" in line for line in posts.warning_lines(self.hub)))
         configure(self.hub, [self.public], [self.private], sources={"teams": "public"})
         _, warnings = self.load()
         self.assertFalse(any(item["kind"] == "sources_unset" for item in warnings))
         self.assertTrue(self.sources_unset_row()["resolved_at"])
-        self.assertFalse(any("共有する取得元が未登録" in line for line in intake.warning_lines(self.hub)))
+        self.assertFalse(any("共有する取得元が未登録" in line for line in posts.warning_lines(self.hub)))
         self.unset_sources()
         self.load()
         self.assertEqual(self.sources_unset_row()["alerts"], 2)
@@ -1234,7 +1293,7 @@ class IntakeTests(unittest.TestCase):
         items, warnings = self.load()
         self.assertEqual([(item["external_id"], item["visibility"]) for item in items], [("a", "private")])
         self.assertFalse(any(item["kind"] in ("sources_unset", "unregistered") for item in warnings))
-        self.assertFalse(any("未登録" in line for line in intake.warning_lines(self.hub)))
+        self.assertFalse(any("未登録" in line for line in posts.warning_lines(self.hub)))
         # 誤配置（非共有の宣言が共有の置き場にある）は抑制しない。
         post_file(self.public, "b.md", id="b", visibility="private")
         _, warnings = self.load()

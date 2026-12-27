@@ -5,13 +5,13 @@
 矢印の色で種類を分ける: 青=呼び出し、橙=読み書き、灰=人の操作（文字の先頭に「手動」）。矢印の文字は意味で書く。
 箱の右上の「手動」の印は、全体の構成図と同じく「人の設定・操作が必要」の意味（凡例を右上に出す）。
 
-goalie の箱は責務単位で、役割はドメインで書く:
-marking=投稿の印付け、proposal=判断・提案、request=承認された意図、
+goalie の箱は責務単位で、見出しはドメインの責任、2 行目にコマンド名を小さく書く:
+印付け=posts mark、候補収集=posts harvest、proposal=判断・提案、request=承認された意図、
 job=実行・結果、work=継続案件、policy=判断・実行の制約、
-ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定は振り分けに追随）。
-ナレッジ整理=batch の 2 段。探索・再訪は既定 ON で未処理と再訪待ちに応じた間隔（schedule で固定可）。
-共有境界の監査と回答処理は 15 分固定。探索を OFF にしても共有の撤回・監査は続く。
-derivatives=派生物の出典 ID の照合（run の毎分の段が続きを進め、batch の毎日 04:30 の段が全件照合を始める）。
+ナレッジまとめ=knowledge digest。集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定は振り分けに追随）。
+ナレッジ整理=batch の 2 段。探索・再訪（knowledge curate）は既定 ON で未処理と再訪待ちに応じた間隔（schedule で固定可）。
+共有境界の監査と回答処理（knowledge audit）は 15 分固定。探索を OFF にしても共有の撤回・監査は続く。
+出典照合=system derivatives。派生物の出典 ID の照合（run の毎分の段が続きを進め、batch の毎日 04:30 の段が全件照合を始める）。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
 検査=実行可否の照合（承認∩policy・例外登録、設定コマンドは人の明示登録と依存一式の固定コピー、照合から起動までは同じ排他。LLM の書けるファイルは実行しない。ブロック詳細は Wiki private/ の専用ノート、「今日」は件数だけ）。
@@ -86,16 +86,17 @@ BOXES = {
  'proposal': ('goalie', 'proposal', '判断・提案', 1100, 445, 'program'),
  'request': ('goalie', 'request', '承認された意図', 1100, 680, 'program'),
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
- 'marking': ('goalie', 'marking', '投稿の印付け', 670, 680, 'program'),
- 'triage': ('goalie', 'feed_triage', '振り分け', 970, 866, 'program'),
- 'harvest': ('goalie', 'harvest', '候補収集 既定6・13・20時', 970, 928, 'program'),
- # 派生物の出典 ID の照合。続きは run の毎分の段、全件照合の開始は batch の毎日 04:30（既定）の段。
- 'derivatives': ('goalie', 'derivatives', '出典照合\n毎分継続\n04:30 棚卸し開始', 728, 563, 'program'),
- # 探索・再訪と監査の 2 段をまとめて表示。
- 'curate': ('goalie', 'ナレッジ整理', '探索は適応間隔（既定ON）\n15分監査・OFFでも撤回', 965, 990, 'program'),
+ # 箱の見出しはドメインの責任、2 行目に実際のコマンド名を小さく書く（段名・箱の ID は内部名のまま）。
+ 'marking': ('goalie', '印付け', 'posts mark', 670, 680, 'program'),
+ 'triage': ('goalie', '振り分け', 'feed_triage', 970, 866, 'program'),
+ 'harvest': ('goalie', '候補収集 6・13・20時', 'posts harvest', 970, 928, 'program'),
+ # 派生物の出典 ID の照合（system 配下の保守の仕事）。続きは run の毎分の段、全件照合の開始は batch の毎日 04:30（既定）の段。
+ 'derivatives': ('goalie', '出典照合', 'system derivatives\n毎分継続\n04:30 棚卸し開始', 728, 563, 'program'),
+ # 探索・再訪（knowledge curate）と監査（knowledge audit）の 2 段をまとめて表示。
+ 'curate': ('goalie', 'ナレッジ整理（既定ON）', 'knowledge curate・audit\n15分監査・OFFでも撤回', 965, 990, 'program'),
  'search': ('goalie', 'ナレッジ検索', 'ハブは読取専用', 1460, 790, 'program'),
  'gate': ('goalie', '検査', '照合', 1450, 870, 'program'),
- 'digest': ('goalie', 'ナレッジまとめ', '振り分けの後に同じ段\n独立実行も可', 860, 768, 'program'),
+ 'digest': ('goalie', 'ナレッジまとめ', 'knowledge digest\n振り分けの後・独立も可', 860, 768, 'program'),
  'job': ('goalie', 'job', '実行・結果', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '判断・実行の制約', 1515, 875, 'program'),
  'ledger': ('hub', '.goalie/', '依頼・規則・監査・学習・まとめ・整理台帳', 1050, 1133, 'storage'),

@@ -1,9 +1,9 @@
 """集約マークダウン（外の仕組みが取得して決定的に集約した .md）を読み、投稿を項目として返す。
 
 goalie は読むだけで、集約マークダウンへ書き戻さない。判断・既読・印は goalie の台帳だけが持つ。
-置き場所はハブの .goalie/config/goalie.json の intake に書く:
+置き場所はハブの .goalie/config/goalie.json の posts に書く:
 
-    "intake": {"public": ["<絶対パス>", ...], "private": ["<絶対パス>", ...],
+    "posts": {"public": ["<絶対パス>", ...], "private": ["<絶対パス>", ...],
                "sources": {"teams": "public", ...}, "me": ["呼び名", ...]}
 
 sources はソースごとの共有の上限。未登録のソースは非共有として読む。キーが無い（未設定）ときも
@@ -13,7 +13,7 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 ファイルの frontmatter（必須）: schema_version・source・scope・visibility（public か private）。
 任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count（複数投稿の形では必須）・
 kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind がチャット・DM・会議の種類なら、
-取得元・visibility・intake.sources にかかわらず常に非共有。未知の kind も安全側で非共有として扱う
+取得元・visibility・posts.sources にかかわらず常に非共有。未知の kind も安全側で非共有として扱う
 （どちらも共有の置き場にあれば読まずに警告する）。kind の無いファイルは従来どおり。
 kind・visibility は重複キー・大文字小文字の違うキーで重ねても、ファイルと投稿の両方にあっても、最も厳しい値
 （private・チャット/DM/会議・未知の種類）を効かせる。投稿の緩い値でファイルの値を上書きしない。
@@ -50,15 +50,16 @@ import sys
 import tempfile
 import unicodedata
 from itertools import chain
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 CONFIG = Path(".goalie/config/goalie.json")
 SCHEMA_VERSIONS = ("1",)
 VISIBILITIES = ("public", "private")
 PLACES = ("public", "private")
 MARKS_VERSION = 2
-MARKS = ("assignee", "due_at", "needs_reply")              # 印付け（intake_mark.py）が台帳に持つ欄
-MARKS_LEDGER = Path(".goalie/discovery/intake-marks.json")  # 印付けの台帳（集約マークダウンには書かない）
+MARKS = ("assignee", "due_at", "needs_reply")              # 印付け（posts_mark.py）が台帳に持つ欄
+OLD_MARKS_LEDGER = Path(".goalie/discovery/intake-marks.json")
+MARKS_LEDGER = Path(".goalie/discovery/posts-marks.json")  # 印付けの台帳（集約マークダウンには書かない）
 TRUE = {"true", "yes", "1"}
 # 投稿の属性名。別名は左の名前に読み替える（大文字小文字と - / _ の違いは区別しない）。
 ALIASES = {
@@ -71,7 +72,7 @@ VERSION_KEYS = ("observed_at", "updated_at", "edited_at")
 FILE_KEYS = ("schema_version", "source", "scope", "visibility")
 # frontmatter の任意項目（必須の FILE_KEYS・投稿の属性・版の日時と合わせて「既知のキー」とする。棚卸しで使う）。
 FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind")
-# goalie.json の intake で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
+# goalie.json の posts で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
 CONFIG_KEYS = frozenset({"public", "private", "sources", "me", "allow_private_copilot"})
 # 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。PRIVATE_KINDS（チャット・DM・会議）は既知の集合に
 # 入れず、正規化した値が一致すれば常に非共有。未知の値は安全側で非共有として扱う。
@@ -274,8 +275,7 @@ def verify_private_git_path(path: Path) -> None:
 
 # ---------------------------------------------------------------- 置き場所
 
-def read_config(hub: Path) -> dict:
-    """goalie.json の intake（無ければ {}）。"""
+def _read_settings(hub: Path) -> dict:
     path = Path(hub) / CONFIG
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -283,22 +283,71 @@ def read_config(hub: Path) -> dict:
         return {}
     except (OSError, ValueError) as exc:
         raise ValueError(f"{path} を読めません ({type(exc).__name__})") from exc
-    block = data.get("intake", {}) if isinstance(data, dict) else None
-    if not isinstance(block, dict):
-        raise ValueError(f"{path} の intake はオブジェクトにしてください")
-    return block
+    return data
 
 
-def read_roots(hub: Path) -> dict[str, list[Path]] | None:
+def read_config(hub: Path) -> dict:
+    return config_block(_read_settings(hub))
+
+
+def _place_key(value: str):
+    windows = PureWindowsPath(value)
+    return windows if windows.drive else Path(value)
+
+
+def config_block(data: dict, *, migrate=False) -> dict:
+    """旧設定が残る間は両方で許可された共有だけを使う。旧単独の置き場所は移行時だけ復元する。"""
+    current = data.get("posts", {}) if isinstance(data, dict) else None
+    if not isinstance(current, dict):
+        raise ValueError("goalie.json の posts はオブジェクトにしてください")
+    if "intake" not in data:
+        return current
+    old = data["intake"]
+    if not isinstance(old, dict):
+        raise ValueError("goalie.json の intake はオブジェクトにしてください")
+    if "posts" not in data:
+        keys = CONFIG_KEYS if migrate else ("sources", "me")
+        return {k: v for k, v in old.items() if k in keys}
+
+    merged = dict(current)
+    for key in ("public", "private", "me"):
+        new, prior = current.get(key, []), old.get(key, [])
+        if not all(isinstance(seq, list) and all(isinstance(x, str) for x in seq) for seq in (new, prior)):
+            raise ValueError(f"goalie.json の posts・intake の {key} は文字列の配列にしてください")
+        if key not in old and key not in current:
+            continue
+        if key == "me":
+            # 明示の空配列は「印付けをしない」という停止指定。片方でも空なら和集合にせず空を残す。
+            stopped = (key in current and not new) or (key in old and not prior)
+            merged[key] = [] if stopped else list(dict.fromkeys(new + prior))
+            continue
+        # 非共有側のコピーを見落とさないように両方の置き場所を読む。
+        paths = {}
+        prior_keys = {_place_key(x) for x in prior}
+        for value in (new + prior if key == "private" else new):
+            normalized = _place_key(value)
+            if key == "private" or normalized in prior_keys:
+                paths.setdefault(normalized, value)
+        merged[key] = list(paths.values())
+    if "sources" in old or "sources" in current:
+        a, b = read_sources(current), read_sources(old)
+        merged["sources"] = {k: "public" if a.get(k) == b.get(k) == "public" else "private"
+                             for k in dict.fromkeys([*a, *b])}
+    flag = "allow_private_copilot"
+    merged[flag] = current.get(flag) is True and old.get(flag) is True
+    return merged
+
+
+def read_roots(hub: Path, *, migrate=False) -> dict[str, list[Path]] | None:
     """集約マークダウンの置き場所 {"public": [...], "private": [...]}。どちらも無ければ None。"""
-    block = read_config(hub)
+    block = config_block(_read_settings(hub), migrate=migrate)
     places: dict[str, list[Path]] = {}
     for place in PLACES:
         values = block.get(place, [])
         if not isinstance(values, list) or any(not isinstance(value, str) or not value.strip() for value in values):
-            raise ValueError(f"goalie.json の intake.{place} は絶対パスの配列にしてください")
+            raise ValueError(f"goalie.json の posts.{place} は絶対パスの配列にしてください")
         if any(not Path(value).is_absolute() for value in values):
-            raise ValueError(f"goalie.json の intake.{place} は絶対パスで指定してください")
+            raise ValueError(f"goalie.json の posts.{place} は絶対パスで指定してください")
         places[place] = list(dict.fromkeys(Path(value) for value in values))
     if not places["public"] and not places["private"]:
         return None
@@ -312,25 +361,25 @@ def read_roots(hub: Path) -> dict[str, list[Path]] | None:
 
 
 def read_sources(block: dict) -> dict[str, str]:
-    """ソースごとの共有の上限（intake.sources: {"teams": "public", ...}）。未登録のソースは非共有として読む。
+    """ソースごとの共有の上限（posts.sources: {"teams": "public", ...}）。未登録のソースは非共有として読む。
 
     上限は厳しくする方向にだけ働く。常に非共有のソース（Teams の会議・チャット）を public で登録した設定は拒否する。"""
     sources = block.get("sources", {})
     if not isinstance(sources, dict):
-        raise ValueError("goalie.json の intake.sources は {\"ソース名\": \"public\" か \"private\"} にしてください")
+        raise ValueError("goalie.json の posts.sources は {\"ソース名\": \"public\" か \"private\"} にしてください")
     ceilings = {}
     for name, ceiling in sources.items():
         if not isinstance(name, str) or not name.strip() or ceiling not in VISIBILITIES:
-            raise ValueError("goalie.json の intake.sources の値は public か private にしてください")
+            raise ValueError("goalie.json の posts.sources の値は public か private にしてください")
         if ceiling == "public" and forced_private_source(name):
-            raise ValueError(f"goalie.json の intake.sources: {name} は非共有に固定されています（public にできません）")
+            raise ValueError(f"goalie.json の posts.sources: {name} は非共有に固定されています（public にできません）")
         key = _source_name(name)
         ceilings[key] = "private" if ceilings.get(key) == "private" else ceiling
     return ceilings
 
 
 def sources_state(block) -> str:
-    """intake.sources の状態。unset（キーなし）と empty（明示の {}）を区別する。"""
+    """posts.sources の状態。unset（キーなし）と empty（明示の {}）を区別する。"""
     if not isinstance(block, dict):
         return "invalid"
     if "sources" not in block:
@@ -909,7 +958,7 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
         if not out.all_private_declared and key not in out.unregistered:
             out.unregistered.add(key)
             out.warn("unregistered", path, f"ソース {base['source'][:40]} は共有の上限が未登録のため、非共有として扱います"
-                     "（goalie.json の intake.sources で登録できます）", heartbeat_only=True,
+                     "（goalie.json の posts.sources で登録できます）", heartbeat_only=True,
                      identity=scoped_key(base["source"], "", ""))
     identity = scoped_key(base["source"], base["scope"], ident)
     observed = _moment(version) if version else moment
@@ -1005,19 +1054,35 @@ def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
 
 
 def load_marks(hub: Path) -> dict:
-    """印付けの台帳の印（同一性 → 本文ハッシュと印）。読めなければ空。"""
-    try:
-        data = json.loads((Path(hub) / MARKS_LEDGER).read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    marks = data.get("marks", {}) if isinstance(data, dict) and data.get("version") == MARKS_VERSION else {}
-    return marks if isinstance(marks, dict) else {}
+    """移動中も見落とさないよう旧台帳から読み、同一投稿の共有制限を引き継ぐ。"""
+    merged = {}
+    for ledger in (OLD_MARKS_LEDGER, MARKS_LEDGER):
+        path = Path(hub) / ledger
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            continue
+        if (not isinstance(data, dict) or data.get("version") != MARKS_VERSION
+                or not isinstance(data.get("marks", {}), dict)):
+            raise ValueError(f"{path} の印台帳が不正です")
+        for identity, mark in data.get("marks", {}).items():
+            if not isinstance(mark, dict) or not isinstance(mark.get("body_hash"), str):
+                raise ValueError(f"{path} の印が不正です")
+            previous = merged.get(identity)
+            if previous and visibility(previous, mark) == "private":
+                mark["visibility"] = "private"
+                if previous["body_hash"] != mark["body_hash"]:
+                    mark["_private_hashes"] = (previous["body_hash"], mark["body_hash"])
+            merged[identity] = mark
+    return merged
 
 
 def overlay_marks(items: list[dict], marks: dict) -> list[dict]:
     """台帳の印を、本文が同じ投稿にだけ重ねる。集約マークダウンに値があればそちらを優先する。"""
     for item in items:
         mark = marks.get(item["identity"])
+        if isinstance(mark, dict) and item["body_hash"] in mark.get("_private_hashes", ()):
+            item["visibility"] = "private"
         if not isinstance(mark, dict) or mark.get("body_hash") != item["body_hash"]:
             continue
         item["visibility"] = visibility(item, mark)
@@ -1145,7 +1210,7 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
         # 台帳の alerts が解消→再発の世代管理になる。置き場所が無い回は台帳を更新しない（既存の警告と同じ）。
         warnings.append({
             "path": str(Path(hub).resolve() / CONFIG), "post": "", "kind": "sources_unset",
-            "identity": "intake.sources", "heartbeat_only": True,
+            "identity": "posts.sources", "heartbeat_only": True,
             "reason": "共有する取得元が未登録のため、すべて非共有として扱います。"
                       "共有したい取得元は初期設定ウィザードの「Teams・メールの読み込み」で登録してください",
         })
@@ -1287,7 +1352,7 @@ def guard(hub, identities, *, recorded="public", hashes=None, shared=False, snap
     return result
 
 
-def _intake_evidence(evidence) -> bool:
+def _posts_evidence(evidence) -> bool:
     # 旧台帳の根拠も版・共有区分の照合と撤回の対象にする。
     # 根拠の kind は post_due_soon などの信号名やフィードの post_feed。どれも出所の収集元は posts。
     if not isinstance(evidence, dict):
@@ -1300,7 +1365,7 @@ def _intake_evidence(evidence) -> bool:
 
 def proposal_identities(row) -> list[str]:
     evidence = row.get("evidence") if isinstance(row, dict) else None
-    return [key for item in evidence if _intake_evidence(item)
+    return [key for item in evidence if _posts_evidence(item)
             for key in (item.get("locations") or []) if isinstance(key, str) and key] if isinstance(evidence, list) else []
 
 
@@ -1308,7 +1373,7 @@ def proposal_hashes(row) -> dict[str, str] | None:
     """投稿別の版。識別不能なら None、版が欠けるか矛盾する投稿は空文字で保留する。"""
     hashes = {}
     for item in row.get("evidence") or []:
-        if not _intake_evidence(item):
+        if not _posts_evidence(item):
             continue
         keys = item.get("locations")
         if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k.strip() for k in keys):
@@ -1326,11 +1391,11 @@ def scan(hub: Path) -> list[dict]:
     return items
 
 
-def report_warnings(warnings: list[dict], prefix: str = "intake") -> None:
+def report_warnings(warnings: list[dict], prefix: str = "posts") -> None:
     """警告を標準エラーに 1 行でまとめる（一覧は check コマンド）。"""
     if warnings:
         print(f"{prefix}: 集約マークダウンの警告が {len(warnings)} 件あります"
-              "（goalie intake check で一覧できます）", file=sys.stderr)
+              "（goalie posts check で一覧できます）", file=sys.stderr)
 
 
 def describe_warning(warning: dict) -> str:
@@ -1340,12 +1405,12 @@ def describe_warning(warning: dict) -> str:
 
 # ---------------------------------------------------------------- 書式の棚卸し（読むだけ・集計だけ）
 # 実物の集約マークダウンが想定の書式とどれだけ違うかを、件数・種別・キー名だけで見せる。
-# 題・投稿 ID・書き手・scope・パス・本文は出さない。source は登録済み（intake.sources）か teams・mail の名前だけ、
+# 題・投稿 ID・書き手・scope・パス・本文は出さない。source は登録済み（posts.sources）か teams・mail の名前だけ、
 # schema_version は読める版だけ、kind は既知の種類の名前と区分（非共有固定・未知）の件数だけ出す。未知のキー名と
 # .md 以外の拡張子は共有の置き場の分だけ名前を出し、非共有の置き場の分は区分の件数だけにする。投稿の属性の
 # 未知のキーは、投稿節の属性の並びを終わらせた 1 行だけを数える（空行・本文の行は数えない）。kind・visibility の
 # 重複は読み取りと同じく最も厳しい値で判定する。走査の規則（ドットファイル・資格情報らしい名前・
-# リンクをたどらない）は読み取りと同じ。揺れは警告にしない（intake check の終了コードを変えない）。
+# リンクをたどらない）は読み取りと同じ。揺れは警告にしない（posts check の終了コードを変えない）。
 
 INVENTORY_LIMIT = 20   # 名前ごとの内訳を出す上限（超えた分は「ほか N 種」）
 GENERIC_ATTRIBUTE = re.compile(r"^\s*([A-Za-z][\w-]*|日時)\s*[:：]\s*(.*?)\s*$")
@@ -1358,7 +1423,7 @@ INVENTORY_LINE_CHARS = 64 * 1024   # 1 回に読む行の長さの上限（超�
 META_KEYS = frozenset({"id", "kind", "schema_version", "source", "scope", "channel", "visibility"})
 # kind の内訳は既知の種類だけ名前を出し、非共有固定・未知は区分の件数だけにする（生の値は出さない）。
 KIND_GROUPS = {"private": "(非共有固定)", "unknown": "(未知・非共有として扱う)"}
-# source の名前を出すのは intake.sources に public で登録済みか、この既知の取得元のときだけ。どちらも非共有で
+# source の名前を出すのは posts.sources に public で登録済みか、この既知の取得元のときだけ。どちらも非共有で
 # 登録したものは除く（「(非共有の取得元)」の件数）。ほかは「(未登録)」の件数。
 KNOWN_SOURCES = frozenset({"teams", "mail"})
 OTHER_VALUE = "(その他)"
@@ -1409,7 +1474,7 @@ def _schema_label(value) -> str:
 
 
 def _source_label(value, sources: dict[str, str]) -> str:
-    """棚卸しに出す source。共有可（intake.sources に public で登録）か既知の取得元（teams・mail）で、かつ
+    """棚卸しに出す source。共有可（posts.sources に public で登録）か既知の取得元（teams・mail）で、かつ
     非共有で登録していないものだけ正規化した名前を出す。非共有で登録した取得元は「(非共有の取得元)」、
     それ以外は「(未登録)」（無ければ「(なし)」）。識別子の形でも未登録の名前は出さない（秘密でない保証がない）。"""
     if not str(value or "").strip():
@@ -1631,7 +1696,7 @@ def inventory(hub: Path) -> dict | None:
 
 
 def unknown_config_keys(block) -> list[str]:
-    """goalie.json の intake で読まないキーの名前（旧設定の archive_shared・teams・wiki などを含む）。"""
+    """goalie.json の posts で読まないキーの名前（旧設定の archive_shared・teams・wiki などを含む）。"""
     if not isinstance(block, dict):
         return []
     return sorted(_label(key) for key in block.keys() - CONFIG_KEYS)
@@ -1646,7 +1711,7 @@ def _tally(counter) -> str:
 
 
 def inventory_lines(report: dict) -> list[str]:
-    """intake check の末尾に出す棚卸し（件数・種別・キー名だけ）。"""
+    """posts check の末尾に出す棚卸し（件数・種別・キー名だけ）。"""
     roots = "、".join(f"{row['label']} ファイル {row['files']} 件・投稿 {row['posts']} 件"
                       + (f"（{row['state']}）" if row["state"] else "") for row in report["roots"])
     return [
@@ -1686,7 +1751,7 @@ def inventory_summary(report: dict) -> str:
     broken = sum(1 for row in report["roots"] if row["state"])
     if broken:
         parts.append(f"走査できない置き場所 {broken} か所")
-    return "集約マークダウンの棚卸し：" + "・".join(parts) + "（内訳は goalie intake check）"
+    return "集約マークダウンの棚卸し：" + "・".join(parts) + "（内訳は goalie posts check）"
 
 
 def main(argv: list[str] | None = None, *, prog=None) -> int:
@@ -1698,6 +1763,11 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
     commands.add_parser("check", help="設定や集約マークダウンの警告を一覧する")
     args = parser.parse_args(argv)
     try:
+        settings = _read_settings(Path(args.dir))
+        legacy = isinstance(settings, dict) and "intake" in settings
+        if legacy:
+            print("旧設定 intake が未移行です。初期設定ウィザードを再実行してください。",
+                  file=sys.stderr if args.command == "list" else sys.stdout)
         items, warnings = load(Path(args.dir))
         if args.command == "list":
             if not args.include_private:
@@ -1709,7 +1779,7 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
             print(warning["warning_id"], describe_warning(warning))
         unknown = read_config(Path(args.dir)).keys() - CONFIG_KEYS
         for key in sorted(unknown):
-            print(f"goalie.json の intake に未知のキーがあります: {key!r}")
+            print(f"goalie.json の posts に未知のキーがあります: {key!r}")
         # 棚卸しは集計だけ。書式の揺れでは終了コードを変えない（警告・未知の設定キーは従来どおり 1）。
         try:
             report = inventory(Path(args.dir))
@@ -1718,7 +1788,7 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
         else:
             for line in inventory_lines(report) if report is not None else ():
                 print(line)
-        return 1 if warnings or unknown else 0
+        return 1 if legacy or warnings or unknown else 0
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1

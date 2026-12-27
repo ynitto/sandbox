@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import intake
+import posts
 import layout
 import stages
 import wiki_migration as wm
@@ -148,7 +148,7 @@ class WikiMigrationTests(unittest.TestCase):
     def test_switch_failure_rolls_back_settings_and_retries(self):
         ctx, target = self.context()
         original = (self.hub / wm.SETUP).read_bytes()
-        setter = intake._atomic_write
+        setter = posts._atomic_write
         failed = False
         def fail_once(path, data):
             nonlocal failed
@@ -156,7 +156,7 @@ class WikiMigrationTests(unittest.TestCase):
                 failed = True
                 raise OSError("synthetic switch failure")
             return setter(path, data)
-        with patch.object(intake, "_atomic_write", side_effect=fail_once):
+        with patch.object(posts, "_atomic_write", side_effect=fail_once):
             with self.assertRaisesRegex(OSError, "switch failure"):
                 wm.migrate(ctx, target, share=True)
         self.assertEqual((self.hub / wm.SETUP).read_bytes(), original)
@@ -236,7 +236,7 @@ class WikiMigrationTests(unittest.TestCase):
         old = target / "wiki/atoms/target.md"
         self.text(old, "---\ntitle: 移行先の元ノート\nsummary: 概要\n---\n旧版\n")
         original = old.read_bytes()
-        setter = intake._atomic_write
+        setter = posts._atomic_write
         failed = False
         def fail_once(path, data):
             nonlocal failed
@@ -244,7 +244,7 @@ class WikiMigrationTests(unittest.TestCase):
                 failed = True
                 raise OSError("synthetic switch failure")
             return setter(path, data)
-        with patch.object(intake, "_atomic_write", side_effect=fail_once):
+        with patch.object(posts, "_atomic_write", side_effect=fail_once):
             with self.assertRaisesRegex(OSError, "switch failure"):
                 wm.migrate(ctx, target, share=True)
         self.assertEqual(old.read_bytes(), original)

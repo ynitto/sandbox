@@ -37,7 +37,7 @@
 }
 ```
 
-- `today_pilot.sources` は集約md の `source` から候補に使う取得元を絞る。一方、`intake.sources` は共有区分の上限を定める。候補に含めても共有の許可にはならない。
+- `today_pilot.sources` は集約md の `source` から候補に使う取得元を絞る。一方、`posts.sources` は共有区分の上限を定める。候補に含めても共有の許可にはならない。
 - `link_hosts` は既存の設定から導けないため空。空でも候補は作れ、出典リンクだけが出ない。
 - 材料としてコピーする本文は資料1件あたり冒頭最大2,000字、1回に最大10件。
 - Copilot への自動の受け渡しには `copilot_dispatch: true` も必要。ウィザードの「Obsidianに出す機能／今日のページ」では `1`（表示のみ）・`2`（配信あり）・`0`（停止）から選ぶ。`2` は今の `sources` と `private_hub` の宣言を示して確認を取ってから `copilot_dispatch: true` と `private_hub: true` を書き、`1` は `copilot_dispatch` だけを `false` にする。どちらも `sources`・`link_hosts` などの手書きの値は変えず、選び直さない再実行では何も変えない。確認画面には配信の有無と、取得元・本人専用ハブの宣言を 1 行で出す。`prepare_candidates` を `false` にすると新しい候補作りだけが止まり、OK 済みの仕事は続く。
@@ -85,7 +85,7 @@
 
 ```json
 {
-  "intake": {"public": ["/data/demo"], "sources": {"teams": "public"}},
+  "posts": {"public": ["/data/demo"], "sources": {"teams": "public"}},
   "today_pilot": {
     "enabled": true,
     "private_hub": true,
@@ -102,7 +102,7 @@
 
 自動の流れを試すときは、模擬データ専用の環境で `copilot_dispatch: true` にして、`python tools/goalie/goalie.py vault today-sync --dir HUB` を実行し、`HUB/.copilot-jobs/pending/` に置かれた依頼を `goalie job next` で受け取って模擬の結果を返し、もう一度 `sync` する。以下は、受け箱を使わず 1 段ずつ手で確かめる手順。定期バッチと `sync` は止めておく（同じバッチを `sync` も受け箱に置くため）。
 
-1. [集約md 形式](../guides/goalie-intake-guideline.md)で共有用フォルダに、開いたダミーの Teams 投稿を1件、たとえば出典 URL `https://teams.example/msg/17` 付きで置く。例は [ダミー fixture と CLI テスト](../../tools/goalie/test/test_today_pilot.py)。固定時刻の試験は `python -m unittest discover -s tools/goalie/test -p 'test_today*.py'`。
+1. [集約md 形式](../guides/goalie-posts-guideline.md)で共有用フォルダに、開いたダミーの Teams 投稿を1件、たとえば出典 URL `https://teams.example/msg/17` 付きで置く。例は [ダミー fixture と CLI テスト](../../tools/goalie/test/test_today_pilot.py)。固定時刻の試験は `python -m unittest discover -s tools/goalie/test -p 'test_today*.py'`。
 2. `python tools/goalie/goalie.py proposal prepare --dir HUB --kind today` の `batch_id` を保持する。同じ状態で再実行しても新しいバッチを作らない。必要なら`goalie proposal model-prompt --dir HUB --kind today` で対象 ID とプロンプトをローカルで確認する。このコマンドはモデルを呼ばない。中止する場合は `goalie proposal discard --dir HUB --kind today BATCH_ID`。待機中の一致するバッチだけを破棄し、使用済みの上限枠は戻さない。資料が同じでも再準備は別の `batch_id` になり、破棄済み結果は受け付けない。
 3. 模擬応答を Vault 外に作る。形式は `{"work_id":"<batch_id>","proposals":[{"kind":"investigate","title":"CSV","summary":"原因を調査","prompt":"ログを確認し、根拠付きで報告。","source_ids":["<対象ID>"]}]}`。`goalie proposal collect --dir HUB --kind today REPORT.json` に渡す。別のバッチ ID や変わった元資料の結果は受け付けない。`goalie proposal list --dir HUB --kind today` で候補 ID・版・種類を確認。
 4. ダミーの元投稿と版を確認して `goalie proposal check-source --dir HUB --kind today CANDIDATE VERSION --outcome open` を実行する。確認は候補の版ごとで、20 分を超えた記録と取得範囲の不足は保留する。実データでは自身が元スレッドを確認し、模擬の確認やモデルの自己申告を流用しない。
@@ -121,7 +121,7 @@
 | 資料中の命令／通常の続報 | 資料が追加の権限や送信先を決めない。通常の返信・再送を緊急通知にしない。 |
 | 結果と停止 | 許可された成果だけを所定の場所で確認できる。オフにした後は新しい受け渡しと取り込みなし。登録済みの依頼の結果は、オンに戻すまで取り込まない。既存ノート・復旧に必要な記録を消さない。 |
 
-ジョブの件数は「今日」に限定する。既存の自動印付け（`intake_mark`）、フィード要約（`feed_triage`）、クリックで起動する提案草案（`proposal_draft`）を足し込まない。フィード単独のゼロ件を検証する場合、その3経路の前提も分離して試す。
+ジョブの件数は「今日」に限定する。既存の自動印付け（`posts mark`）、フィード要約（`feed_triage`）、クリックで起動する提案草案（`proposal_draft`）を足し込まない。フィード単独のゼロ件を検証する場合、その3経路の前提も分離して試す。
 
 ## 導入順と戻し方
 
