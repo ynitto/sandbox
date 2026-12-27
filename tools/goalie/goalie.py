@@ -5008,8 +5008,8 @@ def cmd_hook(a) -> int:
         if why:
             print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": why}, ensure_ascii=False))
             return EXIT_OK
-    # Global plugin explicitly passes --state; old project-local registrations
-    # only run the permission guard so discipline is not recorded twice.
+    # The folder hook (.github/hooks/goalie.json) passes --state when the discipline profile exists;
+    # without --state only the permission guard runs, so discipline is not recorded twice.
     state = getattr(a, "state", None)
     if state:
         try:
@@ -5054,7 +5054,7 @@ def hooks_json(python: str, state=None, script=None) -> dict:
 
 
 def folder_hooks(python, script=None, state=None) -> dict:
-    """フォルダの .github/hooks/goalie.json。Copilot アプリはプラグインのほかにこのファイルを読む。
+    """フォルダの .github/hooks/goalie.json。Copilot アプリはこのファイルを読む（goalie はプラグインを使わない）。
 
     状態フォルダを渡さないときは既定の状態フォルダを使い、profile.json が無ければ権限判定だけにする。
     """

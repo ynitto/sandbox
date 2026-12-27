@@ -316,7 +316,7 @@ class WorkspaceDiscoveryTests(WorkspaceBase):
 
 
 class IntakeBase(WorkspaceBase):
-    """情報インテークの投稿を根拠にした提案（区分の照合を見るテストの土台）。"""
+    """投稿を根拠にした提案（区分の照合を見るテストの土台）。"""
 
     def setUp(self):
         super().setUp()
@@ -331,7 +331,7 @@ class IntakeBase(WorkspaceBase):
         post_file(self.public, "a.md", id="a")
         import intake
         self.post_hash = intake.guard_snapshot(self.ws)["items"]["teams:general:a"]["content_hash"]
-        # 情報インテークの出典は現在の policy の照合を通る前提にする（ここでは区分の照合だけを見る）。
+        # 集約マークダウンの読み込みの出典は現在の policy の照合を通る前提にする（ここでは区分の照合だけを見る）。
         current = patch.object(discovery, "current_source", return_value=True)
         current.start()
         self.addCleanup(current.stop)
@@ -340,8 +340,8 @@ class IntakeBase(WorkspaceBase):
         path = self.queue(ident)
         row = goalie.read_json(path, {})
         row["evidence"] = row["evidence"] + [{
-            "signal_id": "sa", "source_path": str(self.public / "a.md"), "kind": "info_due_soon",
-            "content_hash": self.post_hash, "locations": ["teams:general:a"], "roots": [{"collector": "info_intake", "root": str(self.public)}]}]
+            "signal_id": "sa", "source_path": str(self.public / "a.md"), "kind": "post_due_soon",
+            "content_hash": self.post_hash, "locations": ["teams:general:a"], "roots": [{"collector": "posts", "root": str(self.public)}]}]
         row["visibility"] = "public"
         row["decision"]["by"] = by
         row.update(changes)
@@ -358,7 +358,7 @@ class IntakeRegistrationTests(IntakeBase):
 
     def test_evaluation_rechecks_index(self):
         config = discovery.parse_policy(self.policy, self.ws)
-        row = dict(discovery.active_signals(self.ws)[0], kind="info_assigned",
+        row = dict(discovery.active_signals(self.ws)[0], kind="post_assigned",
                    locations=["teams:general:a"], visibility="public", content_hash=self.post_hash)
         with patch.object(discovery, "active_signals", return_value=[row]):
             self.assertIsNotNone(discovery.evaluation_material(self.ws, config, set(), 5))
@@ -503,7 +503,7 @@ class IntakeRegistrationTests(IntakeBase):
     def test_evaluation_material_guard_gets_identities_and_survives_errors(self):
         import intake
         config = discovery.parse_policy(self.policy, self.ws)
-        row = dict(discovery.active_signals(self.ws)[0], kind="info_assigned",
+        row = dict(discovery.active_signals(self.ws)[0], kind="post_assigned",
                    locations=["teams:general:a"], visibility="public", content_hash=self.post_hash)
         with patch.object(discovery, "active_signals", return_value=[row]):
             with patch.object(intake, "guard", wraps=intake.guard) as guard:
@@ -632,9 +632,9 @@ class IntakeRegistrationTests(IntakeBase):
         self.assertEqual(goalie.read_proposal(path)["execution_ref"]["work_id"], "w1")
 
     def receive_intake(self, filename, **policy):
-        item = {"signal_id": "sa", "source_path": str(self.public / "a.md"), "kind": "info_due_soon",
+        item = {"signal_id": "sa", "source_path": str(self.public / "a.md"), "kind": "post_due_soon",
                 "content_hash": self.post_hash, "locations": ["teams:general:a"], "visibility": "public", "identity": [1],
-                "roots": [{"collector": "info_intake", "root": str(self.public)}]}
+                "roots": [{"collector": "posts", "root": str(self.public)}]}
         goalie.write_json(self.folder / "evaluation.json", {
             "id": "evaluation-1", "sources": {"post-a": [item]}, "remaining": 5})
         self.policy["discovery"].update(policy)

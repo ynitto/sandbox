@@ -3,7 +3,7 @@
 > 2026-12-23 更新: 権限判定と作法確認の失敗時の扱いは引き続き分離するが、Goalie 内の単一の Copilot フック入口に統合する。現行の設定は[ドメイン別CLI設計](2026-12-22-goalie-domain-cli.md)を参照。
 
 > 作成 2026-12-14 ／ 状態：設計案（実装は本書の範囲外。コードは変更しない）
-> 前提資料: [パーソナルエージェント](../guides/personal-agent/README.md)、[goalie README](../../tools/goalie/README.md)、[情報インテークと Discovery の接続案](./2026-12-09-information-intake-discovery-design.md)、[Copilot / Kiro 使い分け設計](./2026-12-09-engine-allocation-design.md)、[フックでナレッジ系スキルとステートマシンを使わせる設計](./2026-12-10-hooks-knowledge-statemachine-design.md)
+> 前提資料: [パーソナルエージェント](../guides/personal-agent/README.md)、[goalie README](../../tools/goalie/README.md)、[投稿と Discovery の接続案（旧設計）](./2026-12-09-information-intake-discovery-design.md)、[Copilot / Kiro 使い分け設計](./2026-12-09-engine-allocation-design.md)、[フックでナレッジ系スキルとステートマシンを使わせる設計](./2026-12-10-hooks-knowledge-statemachine-design.md)
 > 出典: Qiita『プロンプトを毎回書くのをやめて、AIの仕事を「設計」してみた』（https://qiita.com/himorish/items/36dd54a38e006baea2fc）。本書の作成時は記事本文を取得できなかったため、依頼者の要約（6 段の名前、26 処理中 AI 担当 3 つ、書き込みはすべてプログラム、承認カード、別プロセス分離、承認内容ハッシュ照合、自己改善ループ、「承認なし実行モードを作らない」）を前提にしている。記事の 26 処理の内訳には踏み込まず、段単位で対応を取る。
 
 ## TL;DR
@@ -32,7 +32,7 @@
 
 - **既存の部品で組む。** 新しい段は、既存の段の間に挟む形で足す。データの置き場、承認カード、Kiro の起動、予算台帳は既存のものを使う。
 - **事前認可の自動実行を残す。** 記事は承認なし実行モードを持たないが、goalie は `auto_execute`（`readonly`・`small/local-write`）と `policy.json` の `auto` で、人が前もって決めた範囲の自動実行を認めている。これを維持する。取り込むのは「自動実行の条件を厳しくする材料」（チェック済み・ハッシュ一致）であり、自動実行をやめることではない。
-- **判定は決定的に、意味の判断だけを AI に。** 情報インテーク設計の原則 5 と、使い分け設計の zero-token ゲートを引き継ぐ。
+- **判定は決定的に、意味の判断だけを AI に。** 旧設計の原則 5 と、使い分け設計の zero-token ゲートを引き継ぐ。
 - **セキュリティの止め役は goalie のフック（fail-closed）だけ。** hookpack の作法フック（fail-open）には、書き込みを止める責務を持たせない（フック設計 §7.1 の結論を引き継ぐ）。
 
 ## 2. DRAGON 6 段と goalie 既存要素の対応
@@ -41,9 +41,9 @@
 
 | 段 | DRAGON の担当（要約） | goalie の既存要素 | 判定 | 足りないもの |
 |---|---|---|---|---|
-| 検知 Detect | プログラム | `harvest` のコレクタ群（`goalie`・`plans`・`skill_feedback`・`knowledge` の期限・`vault`・`session_logs` ほか）、`job detect-stuck`、change-watch の変化検出、`review` の決定的検査、`repeated_action_failure`・`routine_failure` シグナル | ◎ | 情報インテークの事実シグナル（`info_*`）は設計段階（△）。運用そのもの（失敗・滞留・却下）を見るシグナルが薄い → §3.3 |
+| 検知 Detect | プログラム | `harvest` のコレクタ群（`goalie`・`plans`・`skill_feedback`・`knowledge` の期限・`vault`・`session_logs` ほか）、`job detect-stuck`、change-watch の変化検出、`review` の決定的検査、`repeated_action_failure`・`routine_failure` シグナル | ◎ | 投稿の事実シグナル（`post_*`）は設計段階（△）。運用そのもの（失敗・滞留・却下）を見るシグナルが薄い → §3.3 |
 | 収集 Retrieve | **AI（材料選び）** | `evaluation_material` が評価資料を決定的に組む（受付枠に応じた件数、TF-IDF の関連候補最大 10 件、出典の現存確認）。Kiro へは要約・候補一覧・ログ抜粋だけを渡す | ◎（ただし AI ではなくプログラム） | AI による材料選びは無い。本書でも足さない（§4） |
-| 提案 Assess | **AI（提案作成）** | 手の空いた時間の評価で Copilot が `propose` を outbox に書く。`receive_discovery` が出典・重複・受付枠を検証して proposals に入れる。情報インテークの候補作成（`candidate_generation`）は設計段階 | ◎ | 提案を作るセッションが書き込み権限も持ちうる（proactive の回は `notes/`・`outbox/` に限定済み、ほかの経路は未限定）→ §3.1 |
+| 提案 Assess | **AI（提案作成）** | 手の空いた時間の評価で Copilot が `propose` を outbox に書く。`receive_discovery` が出典・重複・受付枠を検証して proposals に入れる。投稿の候補作成（`candidate_generation`）は設計段階 | ◎ | 提案を作るセッションが書き込み権限も持ちうる（proactive の回は `notes/`・`outbox/` に限定済み、ほかの経路は未限定）→ §3.1 |
 | 関門 Gate | **AI（提案チェック）＋人（承認カード）** | `require_approval` / `auto_execute`、`policy.json` の `auto`/`ask`/`deny`、`proposals approve/reject`、Teams 承認カード（Power Automate）と `proposal_hash`、返信文案の SHA-256 照合、業務係の「承認した中身の指紋」、Kiro 起動前の zero-token ゲート | △ | **提案を別 AI がチェックする段が無い** → §3.2。`act` の承認は ID 参照で、承認時に見せた文面と実行内容のハッシュ結合は無い（内容は goalie だけが書く状態に固定されるので改ざん経路は狭い）→ §3.1.5 |
 | 実行 Operate | プログラム | `act` が登録済みコマンドを policy の段で動かす。`export-results`・`proposals export` は goalie が書き、Teams への投稿は Power Automate（MS365 側）、GitLab は software-factory のコントローラー | △ | フォルダセッションが作業の中で直接書く経路が残る（成果物ファイル、`gitlab-idd` などのスキル、`git push`、業務係の `write_skills`）→ §3.1 |
 | 記録 Note | プログラム | `journal.jsonl`、`.goalie/discovery/history.jsonl`、`results/<job_id>.md`、`.goalie/runs/`、`.goalie/hook.jsonl`、作法フックの台帳、`kiro-credits.json`、`approval-report`、`routines-review.json` | ◎ | 記録は十分にある。**記録から改善提案へ戻す経路**が業務係の `review` と返信パターンの卒業以外に無い → §3.3 |
@@ -72,7 +72,7 @@
 
 proactive の回で動いている制限を、役割として一般化する。
 
-1. **役割の付与は信頼された提出経路だけ。** goalie が自分で作る依頼（Discovery の評価、情報インテークのバッチ、チェック）と、`job run --stage candidate_generation` には、受け箱のメタに `capability: "propose"` を付ける。Teams 由来の依頼本文から役割は決めない（本文に「propose で動いて」と書いても効かない）。
+1. **役割の付与は信頼された提出経路だけ。** goalie が自分で作る依頼（Discovery の評価、印付けのバッチ、チェック）と、`job run --stage candidate_generation` には、受け箱のメタに `capability: "propose"` を付ける。Teams 由来の依頼本文から役割は決めない（本文に「propose で動いて」と書いても効かない）。
 2. **フックが役割を引く。** goalie の `preToolUse` は、既存のジョブラベル照合（`running/` のラベルと仕事索引）と同じ手順で、そのセッションの job のメタを読む。`capability` が `propose` なら次の表で判定する。役割を一意に決められないときは propose とみなす（fail-closed。ワークスペースの「担当を一意に特定できないときは読み取りに制限」と同じ扱い）。
 
 | ツール | propose で通すもの |
@@ -102,7 +102,7 @@ proactive の回で動いている制限を、役割として一般化する。
 | 実現できる | 限界 |
 |---|---|
 | goalie の `preToolUse` で、書き込み先・コマンド・Web・MCP を role ごとに止める（proactive で実績のある方式） | **OS のプロセス分離ではない。** 同じユーザー・同じ Copilot app のセッションで、ツール呼び出しを止めているだけ。Copilot app には自動実行ごとにツールや権限を絞る設定口が無い |
-| 判定に失敗したら止める（fail-closed）。`.goalie/hook.jsonl` に通した・止めたを残す | **フックが読まれていなければ何も効かない。** 振り先のフォルダにはプロジェクトのフックが無いことが多く、プラグイン導入が前提になる。導入確認は README の「C:\Windows に test.txt」手順と `doctor` で行う |
+| 判定に失敗したら止める（fail-closed）。`.goalie/hook.jsonl` に通した・止めたを残す | **フックが読まれていなければ何も効かない。** 振り先のフォルダにはプロジェクトのフックが無いことが多いので、ウィザードがハブ・業務係・各振り先に `.github/hooks/goalie.json` を置く（プラグインは使わない）。導入確認は README の「C:\Windows に test.txt」手順と `doctor` で行う |
 | job メタから役割を決めるので、本文に何が書かれても役割は変わらない | **許可したコマンドの中までは見ない。** `goalie.py job finish` の報告ファイルに何を書くかは止められない（報告は結果として外へ出る）。報告は既存の `doctor` の「outbox秘密情報」検査と、Power Automate 側の整形に任せる |
 | Kiro は一時フォルダ・ツールなしで起動するため、判断役の分離は Copilot より強い | **読み取りは止めない。** 環境変数・資格情報ファイルを読める環境では、提案 JSON に混ぜて持ち出す経路は残る。トークンをアプリから見える場所に置かない運用（README「目標管理で気をつけること」）が前提 |
 | | Copilot app の版でツール名が変わると、知らないツールは止まる（既存の挙動）。propose でも同じ |
@@ -288,7 +288,7 @@ history.jsonl に結果 → 次の集計で「直ったか」を見る
 
 #### 3.3.3 既存 harvest / proposals への接続
 
-- **収集**: 既存の [harvest の DAG 例](../../tools/goalie/dags/goalie-harvest.example.yaml)（毎朝）に乗る。`collectors.operations.paths` にハブを指定する。新しい DAG は作らない。
+- **収集**: 既存の `goalie batch` の harvest の段（既定は 6・13・20 時。[バッチの DAG 例](../../tools/goalie/dags/agent-batch.example.yaml)）に乗る。`collectors.operations.paths` にハブを指定する。新しい DAG は作らない。
 - **評価と提案**: 既存の評価（手の空いた時間、propose モード）がシグナルを読み、`propose` を書く。改善提案に新しい種類は足さない。題・理由・出典・規模・リスク・推奨ルートの既存の項目で表す。
 - **リスク区分の固定**: `operations` 由来の提案のうち、`policy.json`・`targets.json`・フック・許可リスト・Dagu の設定に触れるものは、提案の `risk` によらず `require_approval` 扱いにする（`auto_execute` の対象にしない）。ルーティング自動同期が「権限・承認・フック・許可リストは人が管理する」としているのと同じ線を引く。
 - **登録先**: ステートマシンの失敗に関わるものは既存どおり業務係（`routine_dir`）へ。設定の見直しは、仕事として登録し、変更案（差分）を成果物にする。**適用は人が行う**（Phase 5 まで、goalie は設定ファイルを書き換えない）。
@@ -305,7 +305,7 @@ history.jsonl に結果 → 次の集計で「直ったか」を見る
 | OS レベルの別プロセス・別アカウントでの分離 | 会社の PC では、Copilot app のセッションを別アカウントや別サンドボックスで動かす手段が無い（エージェントは Copilot app と Kiro CLI だけ）。Kiro の判断工程は一時フォルダ・ツールなしで分離済みであり、Copilot はフックによる分離で代える（限界は §3.1.4） |
 | `git push` 全般のプログラム化 | 開発の仕事は software-factory のコントローラーがすでに担う。それ以外の push は `tools.git_push_hosts` の送信先検査で足りる範囲に留める |
 | 改善提案による設定・プロンプトの自動書き換え | 権限・承認・フックの設定は人が管理する方針（ルーティング自動同期の線引き）を崩さない。改善は提案と差分までにする |
-| 新しい常駐エージェント・サービス | Dagu・goalie・Copilot の定期実行・Kiro の headless 起動で足りる。情報インテーク設計・使い分け設計と同じ結論 |
+| 新しい常駐エージェント・サービス | Dagu・goalie・Copilot の定期実行・Kiro の headless 起動で足りる。旧設計・使い分け設計と同じ結論 |
 
 ## 5. 段階導入計画
 
@@ -336,7 +336,7 @@ history.jsonl に結果 → 次の集計で「直ったか」を見る
 
 本書の設計は、実装前であり、以下は実機で確かめていない。既存部分の未検証事項（README・使い分け設計・フック設計に記載のもの）はそのまま残る。
 
-- Copilot app で、goalie のフックが job メタの役割（`capability`）を引いて、propose の回だけ書き込みを止められること。特に振り先フォルダのセッションでプラグイン経由のフックが読まれること。
+- Copilot app で、goalie のフックが job メタの役割（`capability`）を引いて、propose の回だけ書き込みを止められること。特に振り先フォルダのセッションで `.github/hooks/goalie.json` のフックが読まれること。
 - Copilot app で、goalie と作法フックの 2 つの `preToolUse` が並んだときの合成（フック設計 §11-3 と同じ未確認事項）。
 - Kiro CLI の headless 起動でのチェック 1 回あたりのクレジット消費（`/usage` の非対話出力は未検証）と、5 件まとめて見るときの出力の安定性（最終行 JSON の形を守るか）。
 - Power Automate の承認カードに、チェックの 1 行を足したときの表示と、既存の採否 JSON の書き出しが変わらないこと。

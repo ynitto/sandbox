@@ -294,9 +294,9 @@ class IntakeProposalSyncTests(SyncBase):
     def intake_proposal(self, ident, key, **changes):
         import intake
         digest = intake.guard_snapshot(self.d)["items"][f"teams:general:{key}"]["content_hash"]
-        evidence = [{"source_path": str(self.public / f"{key}.md"), "kind": "info_due_soon",
+        evidence = [{"source_path": str(self.public / f"{key}.md"), "kind": "post_due_soon",
                      "content_hash": digest, "locations": [f"teams:general:{key}"], "signal_id": "s" + key,
-                     "roots": [{"collector": "info_intake", "root": str(self.public)}]}]
+                     "roots": [{"collector": "posts", "root": str(self.public)}]}]
         return self.proposal(ident, evidence=evidence, visibility="public", **changes)
 
     def make_private(self, key):

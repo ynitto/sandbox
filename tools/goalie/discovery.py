@@ -31,7 +31,7 @@ DEFAULT_ENABLED = {"goalie", "plans", "skill_feedback"}
 COLLECTOR_NAMES = (
     "goalie", "plans", "skill_feedback", "prompt_assets", "session_logs",
     "knowledge", "git_todo", "codd_retro", "ltm_use", "moltbook", "vault", "operations", "tool_directives",
-    "info_intake",
+    "posts",
 )
 CHECKBOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*?)\s*$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
@@ -138,6 +138,14 @@ def parse_policy(policy: dict, goal: Path) -> dict:
         raise DiscoveryConfigError("discovery.check の回数は 0 以上、待ち時間は正の整数にしてください")
 
     settings = _object(raw.get("collectors", {}), "discovery.collectors")
+    if "info_intake" in settings and "posts" in settings:
+        settings = dict(settings)
+        old = _object(settings.pop("info_intake"), "discovery.collectors.info_intake")
+        posts = dict(_object(settings["posts"], "discovery.collectors.posts"))
+        for key in ("enabled", "harvest"):
+            if not _field(old, key, True, bool, "discovery.collectors.info_intake"):
+                posts[key] = False
+        settings["posts"] = posts
     unknown = settings.keys() - set(COLLECTOR_NAMES)
     if unknown:
         raise DiscoveryConfigError(f"未知のコレクタ: {', '.join(sorted(unknown))}")
@@ -157,8 +165,8 @@ def parse_policy(policy: dict, goal: Path) -> dict:
         values = _field(raw_source, "paths", defaults, list, label)
         if any(not isinstance(v, str) for v in values):
             raise DiscoveryConfigError(f"{label}.paths は文字列配列で指定してください")
-        if name == "info_intake":
-            values = _intake_paths(goal, values, on, label)
+        if name == "posts":
+            values = _post_paths(goal, values, on, label)
             # フィード方式では harvest だけを止める。出典の照合（承認後の登録）には有効なルートを使い続ける。
             harvest = _field(raw_source, "harvest", True, bool, label)
         paths =[_policy_path(goal, v, label) for v in values]
@@ -170,7 +178,7 @@ def parse_policy(policy: dict, goal: Path) -> dict:
             except (OSError, RuntimeError):
                 resolved.append(None)
         source = {"enabled": on, "paths": list(dict.fromkeys(paths)), "resolved": resolved}
-        if name == "info_intake":
+        if name == "posts":
             source["harvest"] = harvest
             source["hub"] = goal   # 印付けの台帳の印を重ねて読むため
         if name == "vault":
@@ -186,8 +194,8 @@ def parse_policy(policy: dict, goal: Path) -> dict:
     return result
 
 
-def _intake_paths(goal: Path, values: list, on: bool, label: str) -> list[str]:
-    """情報インテークのルートは goalie.json の intake（集約マークダウンの共有・非共有の置き場所）だけで決める。"""
+def _post_paths(goal: Path, values: list, on: bool, label: str) -> list[str]:
+    """集約マークダウンの置き場所は goalie.json の intake（集約マークダウンの共有・非共有の置き場所）だけで決める。"""
     if values:
         raise DiscoveryConfigError(f"{label}.paths は使えません。置き場所は goalie.json の intake.public・intake.private に指定してください")
     if not on:
@@ -227,14 +235,20 @@ def _hash(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+# 採否・除外・観測回数を引き継ぐため、ハッシュの入力だけは改名前の名前に固定する。
+_SIGNAL_HASH_KINDS = {f"post_{suffix}": f"info_{suffix}" for suffix in ("assigned", "due_soon", "unanswered", "feed")}
+
+
 def signal_id(source_path: Path | str, kind: str) -> str:
+    kind = _SIGNAL_HASH_KINDS.get(kind, kind)
     return _hash((path_key(Path(source_path)) + "\0" + kind).encode("utf-8"))
 
 
 def item_signal_id(item: dict) -> str:
     """identity_key を持つ候補は、ファイルを移動しても同じ ID になる。"""
     if item.get("identity_key"):
-        return _hash(("identity\0" + item["identity_key"] + "\0" + item["kind"]).encode("utf-8"))
+        kind = _SIGNAL_HASH_KINDS.get(item["kind"], item["kind"])
+        return _hash(("identity\0" + item["identity_key"] + "\0" + kind).encode("utf-8"))
     return signal_id(item["source_path"], item["kind"])
 
 
@@ -1470,7 +1484,7 @@ INTAKE_CLOSED = {"done", "closed", "removed"}
 INTAKE_DUE_DAYS = 3
 
 
-def info_intake(paths: list[Path], now: dt.datetime, hub: Path | None = None) -> list[dict]:
+def posts(paths: list[Path], now: dt.datetime, hub: Path | None = None) -> list[dict]:
     """集約マークダウンの未完了の投稿から、期限・担当・未返信の事実を拾う（印付けの台帳の印も重ねる）。"""
     import intake
     signals = []
@@ -1481,7 +1495,7 @@ def info_intake(paths: list[Path], now: dt.datetime, hub: Path | None = None) ->
         items = [row for row in intake.scan(hub)
                  if any(Path(row["path"]).resolve().is_relative_to(root) for root in wanted)]
     else:
-        raise ValueError("info_intake には置き場所の区分を確認できるハブが必要です")
+        raise ValueError("posts には置き場所の区分を確認できるハブが必要です")
     for item in items:
         if item["status"].strip().lower() in INTAKE_CLOSED:
             continue
@@ -1489,11 +1503,11 @@ def info_intake(paths: list[Path], now: dt.datetime, hub: Path | None = None) ->
         kinds = []
         due = _date(item["due_at"][:10])
         if due is not None and (due - today).days <= INTAKE_DUE_DAYS:
-            kinds.append(("info_due_soon", f"期限 {due.isoformat()}"))
+            kinds.append(("post_due_soon", f"期限 {due.isoformat()}"))
         if item["assignee"].strip().lower() == "self":
-            kinds.append(("info_assigned", "自分の担当"))
+            kinds.append(("post_assigned", "自分の担当"))
         if item["needs_reply"]:
-            kinds.append(("info_unanswered", "返信待ち"))
+            kinds.append(("post_unanswered", "返信待ち"))
         for kind, why in kinds:
             signal = candidate(kind, Path(item["path"]), [label],
                                f'{why}: {item["title"]}（{label}）', identity_key=label)
@@ -1504,7 +1518,7 @@ def info_intake(paths: list[Path], now: dt.datetime, hub: Path | None = None) ->
 COLLECTORS = dict(zip(COLLECTOR_NAMES, (
     goalie, plans, skill_feedback, prompt_assets, session_logs, knowledge,
     git_todo, codd_retro, ltm_use, moltbook, vault, operations, tool_directives,
-    info_intake,
+    posts,
 ), strict=True))
 
 
@@ -1554,13 +1568,13 @@ def harvest_sources(config: dict, now: dt.datetime, *, runner=None) -> tuple[dic
             kwargs.update(mode=source["mode"], vault_name=source["vault"], runner=runner, on_fallback=fallback)
         if name == "prompt_assets":
             kwargs["session_paths"] = usable_sessions
-        if name == "info_intake":
+        if name == "posts":
             kwargs["hub"] = source.get("hub")
         return COLLECTORS[name](roots, now, **kwargs)
 
     # スニペットの照合には読めたセッションルートだけを使う。
     order = ("session_logs", *(name for name in COLLECTOR_NAMES if name != "session_logs"))
-    cross_root = {"info_intake", "session_logs", "prompt_assets", "codd_retro", "ltm_use"}
+    cross_root = {"posts", "session_logs", "prompt_assets", "codd_retro", "ltm_use"}
     for name in order:
         source = sources[name]
         if not source["enabled"] or not source["paths"] or source.get("harvest") is False:
@@ -1870,7 +1884,10 @@ def source_identity(name: str, root: Path, path: Path) -> list | None:
 def current_source(config: dict, source: dict, *, unchanged: bool, coverage: dict | None = None) -> bool:
     path = Path(source["source_path"])
     for name, root in source_roots(config, {"id": source["signal_id"]}, coverage):
-        if not any(item["collector"] == name and item["root"] == _root_key(root) for item in source["roots"]):
+        # 保存済みの提案も現在有効な投稿の置き場所と照合する。
+        # 走査記録は信号 ID が変わるため引き継がず、次の harvest で再生成する。
+        names = ("posts", "info_intake") if name == "posts" else (name,)
+        if not any(item["collector"] in names and item["root"] == _root_key(root) for item in source["roots"]):
             continue
         identity = source_identity(name, root, path)
         if identity is not None and (not unchanged or identity == source["identity"]):

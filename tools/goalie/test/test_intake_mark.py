@@ -1,4 +1,4 @@
-"""情報インテークの候補作成バッチ（Copilot による印付け）を確かめる。Copilot は結果ファイルで模擬する。
+"""投稿の候補作成バッチ（Copilot による印付け）を確かめる。Copilot は結果ファイルで模擬する。
 
 印は goalie の台帳に持ち、集約マークダウンには書き戻さない。intake.scan が本文の同じ投稿にだけ重ねる。
 """
@@ -186,7 +186,7 @@ class IntakeMarkTests(unittest.TestCase):
         note = self.post("msg1", "山田さん、21日までに見積りを送ってもらえますか？", author="佐藤")
         fyi = self.post("fyi", "全体連絡です。来週は休業日があります。")
         before = (note.read_bytes(), fyi.read_bytes())
-        self.assertEqual(discovery.info_intake([self.root], NOW, hub=self.hub), [])
+        self.assertEqual(discovery.posts([self.root], NOW, hub=self.hub), [])
 
         first = self.run_batch()
         self.assertEqual(first["submitted"]["state"], "submitted")
@@ -223,8 +223,8 @@ class IntakeMarkTests(unittest.TestCase):
         mark = intake_mark.load_ledger(self.hub)["marks"]["teams:general:msg1"]
         self.assertEqual((mark["marked_by"], mark["body_hash"]), ("copilot", intake.body_hash(item["body"])))
 
-        kinds = sorted(signal["kind"] for signal in discovery.info_intake([self.root], NOW, hub=self.hub))
-        self.assertEqual(kinds, ["info_assigned", "info_due_soon", "info_unanswered"])
+        kinds = sorted(signal["kind"] for signal in discovery.posts([self.root], NOW, hub=self.hub))
+        self.assertEqual(kinds, ["post_assigned", "post_due_soon", "post_unanswered"])
 
         # 処理済みの本文は印を付けた後も付けなかった項目も、二度と判定に出さない。
         self.assertEqual(self.run_batch(now=NOW + dt.timedelta(hours=1))["submitted"]["state"], "empty")

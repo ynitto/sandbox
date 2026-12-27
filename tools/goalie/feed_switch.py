@@ -3,7 +3,7 @@
 段の選択（stages.slow_stages）、各段の run（feed_triage.run・knowledge_digest.run）、依頼の取り出し直前
 （runner.claim_available）、ウィザードの確認画面が、同じ設定から同じ答えを得るために使う。
 
-- 一覧（feed）: obsidian.json の feed.intake が true のときだけ ON。
+- 一覧（feed）: obsidian.json の feed.events が true のときだけ ON。
 - 振り分け（triage）: 一覧が ON で、goalie.json に feed_triage があり、feed_triage.enabled が false でないとき。
   旧設定（一覧を止めたが feed_triage が残ったまま、ウィザード未再実行）でも動かさない。
 - まとめ（digest）: knowledge_digest.enabled が true なら一覧と関係なく動く。false なら止める。
@@ -31,8 +31,14 @@ def effective_from(feed_on: bool, config: dict) -> dict:
     return {"feed": bool(feed_on), "triage": triage, "digest": digest}
 
 
+def events_enabled(section: object) -> bool:
+    """移行中は新旧の両方が明示的に true のときだけ動かす。"""
+    return (isinstance(section, dict) and section.get("events") is True
+            and section.get("intake", True) is True)
+
+
 def feed_on(hub: Path) -> bool:
-    """obsidian.json の feed.intake が true か。無い・読めない・形が違うときは OFF（動かさない側に倒す）。"""
+    """obsidian.json の feed.events が true か。無い・読めない・形が違うときは OFF（動かさない側に倒す）。"""
     try:
         path = layout.place(Path(hub), OBSIDIAN)
         if path.is_symlink() or not path.is_file():
@@ -41,7 +47,7 @@ def feed_on(hub: Path) -> bool:
     except (OSError, ValueError, RecursionError, layout.Migrating):
         return False
     section = data.get("feed") if isinstance(data, dict) else None
-    return isinstance(section, dict) and section.get("intake") is True
+    return events_enabled(section)
 
 
 def read_config(hub: Path) -> dict:

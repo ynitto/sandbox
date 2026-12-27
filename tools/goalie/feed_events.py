@@ -1,4 +1,4 @@
-"""情報インテークの新着を Obsidian のフィードに「出来事ノート」として出し、人が選んだ出来事にだけ提案を下書きさせる。
+"""新しい投稿を Obsidian のフィードに「出来事ノート」として出し、人が選んだ出来事にだけ提案を下書きさせる。
 
 毎分の `goalie vault import` から呼ぶ（設計: docs/plans/2026-12-19-goalie-feed-first-proposal-design.md の段階 1）。
 
@@ -28,6 +28,7 @@ from pathlib import Path
 import derivatives
 import feed_levels as fl
 import feed_audit
+import feed_switch
 import layout
 import intake
 import learning
@@ -38,8 +39,8 @@ STATE = Path(".goalie/feed-events.json")
 RECURRENCE = Path(".goalie/feed-recurrence.json")
 STAGE = "proposal_draft"
 LABEL = "feed-draft"
-KIND = "info_thread"          # 再発の判定に使う出来事の種類（情報インテークのスレッド・項目）
-EVIDENCE_KIND = "info_feed"
+KIND = "post_thread"          # 再発の判定に使う出来事の種類（投稿のスレッド・項目）
+EVIDENCE_KIND = "post_feed"
 CLOSED = {"done", "closed", "removed"}
 DUE_DAYS = 3
 RECURRENCE_DAYS = 30
@@ -59,7 +60,7 @@ ROUTES = ("routine", "goal", "one-shot")
 EXCERPT = 120                 # 一覧に出す冒頭の文字数（親投稿・最新の返信それぞれ）
 MAX_FULL = 20000              # ノートに書く会話の全文の上限（文字）。超えたら古い投稿からリンクだけにする
 SKIP_LABELS = ("宛先", "CC", "BCC", "添付", "重要度", "message_id")   # 抜粋に使わない見出し行（メールの頭など）
-DEFAULTS = dict(intake=False, max_drafts_per_day=10, direction_days=7, backfill_hours=24 * 7)
+DEFAULTS = dict(events=False, max_drafts_per_day=10, direction_days=7, backfill_hours=24 * 7)
 
 PANEL = """> [!info] 出来事
 > 方向性 `VIEW[{direction}]` ・ 再発 `VIEW[{recurrence}]` ・ 提案 `VIEW[{propose_status}]` ・ 状態 `VIEW[{status}]`
@@ -99,17 +100,17 @@ actions:
 # ---------------------------------------------------------------- 設定と台帳
 
 def settings(config: dict) -> dict | None:
-    """obsidian.json の feed。intake が true のときだけ動かす（段階 1 は既定で無効）。"""
+    """obsidian.json の feed。events が true のときだけ動かす（段階 1 は既定で無効）。"""
     raw = config.get("feed", {})
     if not isinstance(raw, dict):
         raise ValueError("obsidian.json の feed はオブジェクトで指定してください")
     result = {**DEFAULTS, **raw}
-    if type(result["intake"]) is not bool:
-        raise ValueError("feed.intake は true か false で指定してください")
+    if type(result["events"]) is not bool:
+        raise ValueError("feed.events は true か false で指定してください")
     for key, low in (("max_drafts_per_day", 0), ("direction_days", 1), ("backfill_hours", 0)):
         if type(result[key]) is not int or result[key] < low:
             raise ValueError(f"feed.{key} は {low} 以上の整数で指定してください")
-    return result if result["intake"] else None
+    return result if feed_switch.events_enabled(raw) else None
 
 
 def sha(text: str) -> str:
@@ -125,7 +126,7 @@ def load(hub: Path) -> dict:
             raise ValueError(f"{STATE} の {key} の形式が不正です")
     if (any(not isinstance(row, dict) or not isinstance(row.get("event", ""), str) for row in data["items"].values())
             or any(type(n) is not int or n < 0 for n in data["pruned"].values())):
-        raise ValueError(f"{STATE} の項目または退避件数が不正です")
+        raise ValueError(f"{STATE} の項目または台帳から外した件数が不正です")
     for event in data["events"].values():
         ids = event.get("identities") if isinstance(event, dict) else None
         if (not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids)
@@ -568,7 +569,7 @@ def source_link(base: Path, item: dict) -> str:
 
 
 def recurrence_text(rows: list[dict], key: str) -> str:
-    prior = sorted((row for row in rows if row.get("kind") == KIND and row.get("key") == key),
+    prior = sorted((row for row in rows if row.get("kind") in (KIND, "info_thread") and row.get("key") == key),
                    key=lambda row: row["at"])
     if not prior:
         return ""
@@ -843,11 +844,11 @@ def policy_ready(hub: Path, g, roots: list[Path]) -> str:
         config = g.discovery.parse_policy(g.load_policy(hub), hub)
     except (ValueError, OSError, SystemExit) as exc:
         return f"ハブの policy を読めません（{type(exc).__name__}）"
-    source = config["collectors"]["info_intake"]
+    source = config["collectors"]["posts"]
     known = {g.discovery.path_key(path) for path in source["paths"]}
     if (not config["enabled"] or not source["enabled"]
             or any(g.discovery.path_key(root) not in known for root in roots)):
-        return "ハブの policy で discovery と情報インテーク（info_intake）を有効にしてください"
+        return "ハブの policy で discovery と投稿（posts）を有効にしてください"
     return ""
 
 
@@ -868,7 +869,7 @@ def evidence(g, roots: list[Path], members: list[dict]) -> list[dict]:
         path = Path(item["path"])
         root = root_of(roots, path)
         try:
-            identity = g.discovery.source_identity("info_intake", root, path.resolve()) if root else None
+            identity = g.discovery.source_identity("posts", root, path.resolve()) if root else None
         except (OSError, RuntimeError):
             identity = None
         if identity is None:
@@ -876,7 +877,7 @@ def evidence(g, roots: list[Path], members: list[dict]) -> list[dict]:
         rows.append({"visibility": item["visibility"], "signal_id": g.discovery.item_signal_id({"identity_key": item["identity"], "kind": EVIDENCE_KIND}),
                      "source_path": g.discovery.path_key(path), "identity": identity, "kind": EVIDENCE_KIND,
                      "locations": [item["identity"]], "content_hash": item["content_hash"],
-                     "roots": [{"collector": "info_intake", "root": g.discovery.path_key(root)}]})
+                     "roots": [{"collector": "posts", "root": g.discovery.path_key(root)}]})
     return rows
 
 

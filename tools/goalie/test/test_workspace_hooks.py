@@ -674,7 +674,7 @@ class WorkspaceHooksTest(unittest.TestCase):
                          goalie.hooks_json(sys.executable))
         self.assertIn("権限判定だけを置きました", out.getvalue())
 
-    def test_hooks_dir_matches_plugin_events_with_state(self):
+    def test_hooks_dir_places_all_copilot_events_with_state(self):
         state = self.ws.parent / "hook-state"
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(goalie.main(["system", "hooks", "--dir", str(self.ws), "--state", str(state)]), 0)

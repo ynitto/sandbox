@@ -28,7 +28,7 @@ class DigestTests(unittest.TestCase):
             folder.mkdir(parents=True)
         fixtures.configure(self.ws, public=[self.shared], private=[self.private])
         # 一覧と振り分けを使う構成（まとめの既定はこれに追随する）。
-        (self.ws / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(self.vault), "feed": {"intake": True}}),
+        (self.ws / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(self.vault), "feed": {"events": True}}),
                                                        encoding="utf-8")
         self.wiki = self.vault / "llm-wiki"
         self.configure(min_units=2)
@@ -1008,19 +1008,19 @@ class DigestTests(unittest.TestCase):
 
     def test_wiki_dir_comes_from_obsidian_config(self):
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "wiki_dir": "notes/wiki", "feed": {"intake": True}}), encoding="utf-8")
+            json.dumps({"vault": str(self.vault), "wiki_dir": "notes/wiki", "feed": {"events": True}}), encoding="utf-8")
         self.post("a1", "デプロイの件", day=1)
         self.post("a2", "デプロイの件", day=2)
         self.run_digest()
         self.assertTrue((self.vault / "notes/wiki/digest/デプロイ.md").is_file())
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "wiki_dir": "../outside", "feed": {"intake": True}}), encoding="utf-8")
+            json.dumps({"vault": str(self.vault), "wiki_dir": "../outside", "feed": {"events": True}}), encoding="utf-8")
         with self.assertRaises(ValueError):
             self.run_digest()
 
     def listing(self, feed, triage=None):
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "feed": {"intake": feed}}), encoding="utf-8")
+            json.dumps({"vault": str(self.vault), "feed": {"events": feed}}), encoding="utf-8")
         path = self.ws / fixtures.CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
         if triage is None:

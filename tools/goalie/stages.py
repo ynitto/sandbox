@@ -309,7 +309,7 @@ def _number(rule: dict, key: str, default):
 
 
 def _at_times(at) -> list[tuple[int, int]]:
-    """番の規則の at（"08:00" か ["06:00", "13:00"]）を (時, 分) の並びにする。不正なら ValueError。"""
+    """番の規則の at（"04:30" か ["06:00", "13:00"]）を (時, 分) の並びにする。不正なら ValueError。"""
     listed = list(at) if isinstance(at, (list, tuple)) else [at]
     if not listed:
         raise ValueError("番の規則 at が不正です: 時刻が 1 つもありません")
@@ -384,7 +384,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
         if last is None or last > now or (now - last).total_seconds() >= every * 60:
             return True, slot, (now + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), label
         return False, "", (last + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), label
-    # at は "08:00" か ["06:00", "13:00", "20:00"]。予定枠は単一時刻なら日付（従来の台帳と同じ）、
+    # at は "04:30" か ["06:00", "13:00", "20:00"]。予定枠は単一時刻なら日付（従来の台帳と同じ）、
     # 複数時刻なら "YYYY-MM-DDTHH:MM"。
     times = _at_times(rule.get("at"))
     multi = len(times) > 1

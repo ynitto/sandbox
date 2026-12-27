@@ -633,7 +633,29 @@ def machine_store(routing: dict, default: Path) -> Path:
     return Path(store)
 
 
-# 出来事のフィード（obsidian.json の feed.intake）と、候補収集（harvest、既定は 6・13・20 時）の情報インテークの扱い。
+# 出来事のフィード（obsidian.json の feed.events）と、候補収集（harvest、既定は 6・13・20 時）の投稿の扱い。
+OLD_POSTS = "info_intake"
+OLD_FEED = "intake"
+
+
+def migrate_posts(data: dict) -> bool:
+    """旧設定を移す。新旧が混在した場合はどちらの停止指定も優先する。"""
+    discovery = data.get("discovery")
+    collectors = discovery.get("collectors") if isinstance(discovery, dict) else None
+    if not isinstance(collectors, dict) or OLD_POSTS not in collectors:
+        return False
+    old, new = collectors[OLD_POSTS], collectors.get("posts", {})
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        raise ValueError("投稿の収集元はオブジェクトにしてください")
+    merged = {**old, **new}
+    for key in ("enabled", "harvest"):
+        if old.get(key) is False or new.get(key) is False:
+            merged[key] = False
+    collectors["posts"] = merged
+    del collectors[OLD_POSTS]
+    return True
+
+
 FEED_MODES = {
     "on": "使う（既定 6・13・20 時の候補収集では同じ投稿を扱いません）",
     "off": "使わない",
@@ -940,7 +962,9 @@ class Wizard:
             current = read_object(layout.place(self.hub, "obsidian.json"), {}).get("feed", {})
         except (OSError, ValueError):
             current = {}
-        flag = current.get("intake") if isinstance(current, dict) else None
+        flag = current.get("events") if isinstance(current, dict) else None
+        if isinstance(current, dict) and OLD_FEED in current:
+            flag = current[OLD_FEED] is True and current.get("events", True) is True
         previous = ("on" if flag else "off") if isinstance(flag, bool) else self.settings.get("feed")
         for source, value in (("変更", self.picked_feed), ("指定", self.args.feed),
                               ("前回", previous)):
@@ -1535,7 +1559,7 @@ class Wizard:
             self.note(f"現在の force_copilot は {json.dumps(config.get('force_copilot', False))}、ハブの工程指定は {json.dumps(config.get('stage_engines', {}), ensure_ascii=False)} です。")
         return self.configured("engine_switch", str(path), ready, configure)
 
-    def information_intake(self) -> str:
+    def aggregate_markdown(self) -> str:
         public, private = self.intake_places["intake_public"], self.intake_places["intake_private"]
         if public or private:
             self.note(f"集約マークダウンの置き場所（共有 {'; '.join(p.as_posix() for p in public) or 'なし'}、"
@@ -1578,38 +1602,40 @@ class Wizard:
         feeding = feed == "on"
         enable = (bool(self.intake_me) or feeding) and sync
         missing = enable and (policy.is_symlink() or not policy.is_file())
-        pending = harvest = False
+        pending = harvest = migrate = False
         if missing:
-            self.note(f"{policy} が無いため、harvest の情報インテーク（info_intake）は未設定です。", alert=True)
+            self.note(f"{policy} が無いため、harvest の投稿（posts）は未設定です。", alert=True)
         else:
             data = read_object(policy) if (enable or feed) and policy.is_file() and not policy.is_symlink() else {}
+            migrate = migrate_posts(data)
             if enable:
                 discovery = data.get("discovery") if isinstance(data.get("discovery"), dict) else {}
                 collectors = discovery.get("collectors") if isinstance(discovery.get("collectors"), dict) else {}
-                collector = collectors.get("info_intake", {})
+                collector = collectors.get("posts", {})
                 if isinstance(collector, dict) and collector.get("enabled") is False:
                     self.note("投稿の収集は停止したままにします（再開は設定ファイルで enabled を true にします）。")
                     pending = False
                 else:
-                    pending = not self.intake_collector_enabled(data)
+                    pending = not self.posts_collector_enabled(data)
                 if pending and data.get("discovery", {}).get("enabled") is False:
                     self.note("候補収集（既定は 6・13・20 時）は停止したまま、収集元だけを設定します。")
-                    pending = data["discovery"].get("collectors", {}).get("info_intake", {}).get("enabled") is not True
+                    pending = data["discovery"].get("collectors", {}).get("posts", {}).get("enabled") is not True
                 elif pending:
-                    self.note(f"{policy} の discovery.enabled と discovery.collectors.info_intake.enabled を true にします。"
+                    self.note(f"{policy} の discovery.enabled と discovery.collectors.posts.enabled を true にします。"
                               + ("出来事ノートから作った提案の出典を照合するのに使います。" if feeding
                                  else "印の付いた項目を harvest が提案の材料として拾います。"))
                     self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
             if feed:
-                harvest = self.harvest_stopped(data) != (feed == "on")
+                harvest = self.harvest_stopped(data) != feeding and (
+                    feeding or self.sources["feed"] in ("変更", "指定"))
                 if harvest and feed == "on":
-                    self.note(f"{policy} の discovery.collectors.info_intake.harvest を false にし、"
-                              "候補収集（harvest、既定は 6・13・20 時）が情報インテークを拾わないようにします。同じ出来事が再び提案になるのを防ぎます。")
+                    self.note(f"{policy} の discovery.collectors.posts.harvest を false にし、"
+                              "候補収集（harvest、既定は 6・13・20 時）が投稿を拾わないようにします。同じ出来事が再び提案になるのを防ぎます。")
                 elif harvest:
-                    self.note(f"{policy} の discovery.collectors.info_intake.harvest を外し、候補収集（harvest、既定は 6・13・20 時）が"
-                              "情報インテークをまた拾うようにします。")
+                    self.note(f"{policy} の discovery.collectors.posts.harvest を外し、候補収集（harvest、既定は 6・13・20 時）が"
+                              "投稿をまた拾うようにします。")
         obsidian = layout.place(self.hub, "obsidian.json")
-        switch = bool(feed) and self.feed_enabled(obsidian) != feeding
+        switch = bool(feed) and self.feed_enabled(obsidian) is not feeding
 
         def create():
             if feed or self.sources.get("feed") != "既定":
@@ -1623,17 +1649,18 @@ class Wizard:
                     tracked = True
                     self.note(f"{place} に除外対象で既に Git 追跡中のファイルがあります。"
                               "Git 同期前に索引と履歴を確認してください（自動削除しません）。", alert=True)
-            if pending or harvest:
+            if pending or harvest or migrate:
                 with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                     data = read_object(policy)
+                    migrate_posts(data)
                     if pending:
                         discovery = data.setdefault("discovery", {})
                         discovery.setdefault("enabled", True)
-                        discovery.setdefault("collectors", {}).setdefault("info_intake", {})["enabled"] = True
-                    self.intake_collector_enabled(data)
+                        discovery.setdefault("collectors", {}).setdefault("posts", {})["enabled"] = True
+                    self.posts_collector_enabled(data)
                     if harvest:
                         collector = data.setdefault("discovery", {}).setdefault("collectors", {}).setdefault(
-                            "info_intake", {})
+                            "posts", {})
                         if feed == "on":
                             collector["harvest"] = False
                         else:
@@ -1648,14 +1675,15 @@ class Wizard:
                 section = config.setdefault("feed", {})
                 if not isinstance(section, dict):
                     raise ValueError("obsidian.json の feed はオブジェクトにしてください")
-                section["intake"] = feeding
+                section.pop(OLD_FEED, None)
+                section["events"] = feeding
                 self.runner.write_export_json(obsidian, config)
             # policy.json が無くても、出来事のフィードの切り替え（obsidian.json）は済ませてから未設定と返す。
             return "要確認" if tracked or overlap else ("未設定" if missing else None)
 
         value = json.dumps({"public": [str(p) for p in public], "private": [str(p) for p in private]}, ensure_ascii=False)
-        ready = not overlap and not missing and not pending and not harvest and not switch and privacy_ready
-        return self.configured("information_intake", value, ready, create)
+        ready = not overlap and not missing and not pending and not migrate and not harvest and not switch and privacy_ready
+        return self.configured("aggregate_markdown", value, ready, create)
 
     def feed_plan(self, sync: bool) -> str:
         """出来事のフィードの選択を、使える条件と今の設定に照らして説明し、反映する値を返す。"""
@@ -1664,7 +1692,7 @@ class Wizard:
                 self.note("ハブをワークスペースにできないため、出来事のフィードは使えません。", alert=True)
             return ""
         if self.feed == "off":
-            self.note("出来事のフィードは使いません（obsidian.json の feed.intake を false にします）。")
+            self.note("出来事のフィードは使いません（obsidian.json の feed.events を false にします）。")
             return "off"
         self.note("出来事のフィードを使います。毎分の goalie run の vault の段が、書き出しの新着を"
                   " Obsidian の feed/ に出来事ノートとして出し、「提案を作る」を押した出来事だけを提案の下書きに回します。")
@@ -1676,30 +1704,30 @@ class Wizard:
         return self.feed
 
     @staticmethod
-    def feed_enabled(path: Path) -> bool:
+    def feed_enabled(path: Path) -> bool | None:
         config = read_object(path, {}) if path.is_file() and not path.is_symlink() else {}
         section = config.get("feed", {})
         if not isinstance(section, dict):
             raise ValueError("obsidian.json の feed はオブジェクトにしてください")
-        return section.get("intake") is True
+        return None if OLD_FEED in section else section.get("events") is True
 
     @staticmethod
     def harvest_stopped(data: dict) -> bool:
-        """候補収集（harvest、既定は 6・13・20 時）が情報インテークを拾わない設定か。"""
-        Wizard.intake_collector_enabled(data)
-        return data.get("discovery", {}).get("collectors", {}).get("info_intake", {}).get("harvest") is False
+        """候補収集（harvest、既定は 6・13・20 時）が投稿を拾わない設定か。"""
+        Wizard.posts_collector_enabled(data)
+        return data.get("discovery", {}).get("collectors", {}).get("posts", {}).get("harvest") is False
 
     @staticmethod
-    def intake_collector_enabled(data: dict) -> bool:
+    def posts_collector_enabled(data: dict) -> bool:
         discovery = data.get("discovery", {})
         if not isinstance(discovery, dict):
             raise ValueError("policy.json の discovery はオブジェクトにしてください")
         collectors = discovery.get("collectors", {})
         if not isinstance(collectors, dict):
             raise ValueError("policy.json の discovery.collectors はオブジェクトにしてください")
-        collector = collectors.get("info_intake", {})
+        collector = collectors.get("posts", {})
         if not isinstance(collector, dict):
-            raise ValueError("policy.json の discovery.collectors.info_intake はオブジェクトにしてください")
+            raise ValueError("policy.json の discovery.collectors.posts はオブジェクトにしてください")
         return discovery.get("enabled") is True and collector.get("enabled") is True
 
     @property
@@ -2914,7 +2942,7 @@ class Wizard:
         self.step("12. スキルのインストール", self.install_skills)
         self.step("13. 業務係・Discovery", self.routines)
         self.step("14. 実行先切替・Kiro 判断工程", self.engine_setup)
-        self.step("15. Teams・メールの読み込み", self.information_intake)
+        self.step("15. Teams・メールの読み込み", self.aggregate_markdown)
         self.step("16. 作法フック", self.discipline)
         self.step("17. 疎通確認", self.connectivity)
         self.step("18. 診断", self.diagnose)
@@ -3806,6 +3834,15 @@ def inspect_legacy(hub):
     for path in states:
         if "done_check_pin" in obj(path):
             issue(path, "旧 done_check_pin", INERT)
+    # 移行前に削除すると停止指定が消えるため、削除候補にはしない。
+    for path, parts, replacement in (
+            (layout.place(hub, "obsidian.json"), ("feed", OLD_FEED), "feed.events"),
+            (hub / "policy.json", ("discovery", "collectors", OLD_POSTS), "discovery.collectors.posts")):
+        block = obj(path)
+        for part in parts[:-1]:
+            block = block.get(part) if isinstance(block, dict) else None
+        if isinstance(block, dict) and parts[-1] in block:
+            issue(path, f"旧設定 {'.'.join(parts)} → {replacement}（初期設定ウィザードを再実行）")
     for section, keys in OLD_KEYS.items():
         block = settings_json.get(section, {}) if section else settings_json
         if not isinstance(block, dict):

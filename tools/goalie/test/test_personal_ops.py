@@ -880,6 +880,34 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("バックアップの内容が壊れています", output)
         self.assertEqual(self.snapshot(), before)
 
+    def test_restore_checks_dag_names_and_references(self):
+        import hashlib
+        import zipfile
+
+        archive = self.root / "dags.zip"
+        for name, command, allowed in [
+            ("intake-archive.yaml", "goalie.py", False),
+            ("agent-batch.yaml", "intake_archive.py", False),
+            ("agent-cycle.yaml", "intake-mark.yaml", False),
+            ("agent-batch.yaml", "goalie.py", True),
+        ]:
+            with self.subTest(name=name, command=command):
+                data = f"steps:\n  - command: python3\n    args: [{command}]\n".encode()
+                target = self.hub / name
+                entry = {"archive": "files/01", "path": str(target), "hub_relative": name,
+                         "sha256": hashlib.sha256(data).hexdigest()}
+                with zipfile.ZipFile(archive, "w") as bundle:
+                    bundle.writestr("files/01", data)
+                    bundle.writestr("manifest.json", json.dumps(
+                        {"type": personal_ops.BACKUP_TYPE, "version": 1, "files": [entry]}))
+                code, output = self.cli("system", "restore", "--dir", self.hub, "--input", archive, "--overwrite")
+                self.assertEqual(code, 0, output)
+                if allowed:
+                    self.assertEqual(target.read_bytes(), data)
+                else:
+                    self.assertIn("保持", output)
+                    self.assertFalse(target.exists())
+
     def test_restore_rejects_unknown_destinations(self):
         import zipfile
 

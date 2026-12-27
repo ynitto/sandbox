@@ -69,9 +69,9 @@ class Base(unittest.TestCase):
     def proposal(self, pid, identity=None, **changes):
         evidence = []
         if identity:
-            evidence = [{"kind": "info_feed", "source_path": "/x", "signal_id": "s" + pid, "visibility": "public",
+            evidence = [{"kind": "post_feed", "source_path": "/x", "signal_id": "s" + pid, "visibility": "public",
                          "locations": [identity], "content_hash": self.item(identity)["content_hash"],
-                         "roots": [{"collector": "info_intake", "root": "/x"}]}]
+                         "roots": [{"collector": "posts", "root": "/x"}]}]
         row = dict(id=pid, status="pending", title=TITLE, why="理由", size="small", risk="readonly",
                    suggested_route="one-shot", received_at="2026-12-26T00:00:00+00:00", evidence=evidence,
                    signal_ids=[e["signal_id"] for e in evidence], decision=None, append_target=None,
@@ -85,7 +85,7 @@ class Base(unittest.TestCase):
 
     def evaluation(self, identity=None, **changes):
         folder = goalie.discovery.index_dir(self.hub)
-        source = {"kind": "info_feed", "source_path": "/x", "signal_id": "s1", "visibility": "public"}
+        source = {"kind": "post_feed", "source_path": "/x", "signal_id": "s1", "visibility": "public"}
         if identity:
             source.update(locations=[identity], content_hash=self.item(identity)["content_hash"])
         data = {"id": "e1", "sources": {"出典1": [source]}, "remaining": 1, "work_ids": []}
@@ -108,7 +108,7 @@ class Base(unittest.TestCase):
         (vault / "agent" / "feed").mkdir(parents=True, exist_ok=True)
         layout_path = goalie.layout.place(self.hub, "obsidian.json")
         layout_path.parent.mkdir(parents=True, exist_ok=True)
-        layout_path.write_text(json.dumps({"vault": str(vault), "feed": {"intake": False}}), encoding="utf-8")
+        layout_path.write_text(json.dumps({"vault": str(vault), "feed": {"events": False}}), encoding="utf-8")
         self.vault = vault
         self.wiki = vault / "llm-wiki"
         return vault
@@ -371,6 +371,19 @@ class CursorReviewTests(Base):
         post_file(self.public, "a.md", id="a", body="書き換えた本文", title=TITLE)   # 版違い
         quiet(intake.load, self.hub)
         self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
+
+    def test_old_post_evidence_is_restricted_without_source_ids(self):
+        a = self.post("a")
+        for pid, source in (("pa", {"kind": "info_feed"}),
+                            ("pb", {"roots": [{"collector": "info_intake"}]})):
+            evidence = dict(source, locations=[a], content_hash=self.item(a)["content_hash"])
+            row = self.proposal(pid, a, source_ids=[], evidence=[evidence])
+            self.assertEqual(intake.proposal_hashes(row), {a: evidence["content_hash"]})
+            self.assertEqual(derivatives.proposal_ids(row), [a])
+        self.restrict(a)
+        self.inventory()
+        for pid in ("pa", "pb"):
+            self.assertEqual(self.read(pid)["visibility"], "private")
 
     def test_empty_source_ids_does_not_hide_evidence(self):
         a = self.post("a")
@@ -640,7 +653,7 @@ class StopFailureTests(Base):
         self.assertEqual(goalie.proposal_sources(self.hub, self.read("pold"))[1], "missing")
         row = self.read("pold")                               # 人が正しい出典 ID を入れた場合だけ復旧する
         row["source_ids"] = [a]
-        row["evidence"] = [{"kind": "info_feed", "locations": [a],
+        row["evidence"] = [{"kind": "post_feed", "locations": [a],
                             "content_hash": self.item(a)["content_hash"]}]
         (self.queue / "pold.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
         self.assertEqual(goalie.proposal_sources(self.hub, self.read("pold"))[1], "ok")

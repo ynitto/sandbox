@@ -477,7 +477,7 @@ class SwitchTests(Base):
 
     def listing(self, on):
         config = ob.read(self.ws / ob.CONFIG)
-        config["feed"]["intake"] = on
+        config["feed"]["events"] = on
         ob.save(self.ws / ob.CONFIG, config)
 
     def placed(self):
@@ -517,6 +517,16 @@ class SwitchTests(Base):
         self.assertFalse(list((self.box / "pending").glob(f"*-{ft.LABEL}.md")))
         self.assertIsNone(ft.load_ledger(self.ws)["pending"])
         self.assertEqual(ft.main(["--dir", str(self.ws), "run"]), 0)
+
+    def test_mixed_feed_switch(self):
+        self.prepare()
+        for old, new, enabled in [(False, True, False), (True, False, False), (True, True, True), (1, True, False)]:
+            config = {"feed": {"intake": old, "events": new}}
+            ob.save(self.ws / ob.CONFIG, config)
+            self.assertIs(fe.settings(config) is not None, enabled)
+            self.assertIs(feed_switch.feed_on(self.ws), enabled)
+            self.assertIs(feed_switch.effective(self.ws)["triage"], enabled)
+            self.assertIs(runner._feed_triage_active(self.box), enabled)
 
     def test_legacy_settings_after_turning_off(self):
         # 旧設定: 一覧は止めたが feed_triage はそのまま（ウィザード未再実行）。
