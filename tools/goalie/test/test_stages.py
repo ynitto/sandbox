@@ -324,6 +324,33 @@ class SlowStageTests(unittest.TestCase):
             code = self.quiet(stages.batch, self.ws, goalie, now)
         return code, calls
 
+    def test_only_missing_schedule_keys_use_defaults(self):
+        self.feed()
+        now = dt.datetime(2026, 12, 20, 9, tzinfo=dt.timezone.utc)
+        config = dict(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, feed_triage={},
+                      knowledge_curate={}, harvest={})
+        rules = {key: rule for key, _, _, rule in stages.batch_stages(self.ws, config, now)}
+        self.assertEqual(rules, {
+            "marking": {"every_min": 5},
+            "feed_triage": {"every_min": 15},
+            "knowledge_curate": stages.curate_rule(self.ws, config, now),
+            "harvest": {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6},
+            "derivatives": {"at": "04:30", "grace_hours": 6},
+        })
+        for key in rules:
+            for bad in ([], None, False, {}):
+                with self.subTest(stage=key, rule=bad):
+                    layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)
+                    self.configure(**config, schedule={key: bad})
+                    with patch.object(stages, "call", return_value=0):
+                        for minute in range(len(rules) - 1):
+                            self.assertEqual(self.quiet(stages.batch, self.ws, goalie,
+                                                       now + dt.timedelta(minutes=minute)), 0)
+                    rows = stages.load(self.ws, stages.BATCH)["stages"]
+                    self.assertTrue(rows[key]["reason"].startswith("設定不正:"))
+                    for name in rules:
+                        self.assertEqual(rows[name]["state"], stages.FAILED if name == key else stages.OK)
+
     def test_batch_runs_one_due_stage_and_records_it(self):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
         now = dt.datetime.now().astimezone()

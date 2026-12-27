@@ -2311,12 +2311,17 @@ class LegacyCleanupTests(unittest.TestCase):
         self.assertTrue(any(i.path == old for i in items))
         self.assertFalse(any(i.selectable for i in items))
 
-    def test_legacy_schedule_list_forms_are_in_use(self):
-        self.config.write_text(json.dumps({"schedule": {
-            "knowledge_curate": {"at": ["03:30"]}, "harvest": {"at": ["08:00"]}}}))
-        items = [i for i in self.scan() if i.status == setup_wizard.IN_USE]
-        self.assertEqual(len(items), 2)
-        self.assertIn("現行設定として使用中", setup_wizard.legacy_summary(items))
+    def test_legacy_schedule_forms_are_in_use(self):
+        for name, hour in (("knowledge_curate", "03:30"), ("harvest", "08:00")):
+            for at in (hour, [hour]):
+                for grace in ({}, {"grace_hours": 6}):
+                    rule = {"at": at, **grace}
+                    with self.subTest(stage=name, rule=rule):
+                        self.config.write_text(json.dumps({"schedule": {name: rule}}))
+                        items = [i for i in self.scan() if i.path == self.config]
+                        self.assertEqual([i.status for i in items], [setup_wizard.IN_USE])
+                        self.assertFalse(items[0].selectable)
+                        self.assertIn("現行設定として使用中", setup_wizard.legacy_summary(items))
 
     def test_hookpack_home_is_never_a_removal_candidate(self):
         self.config.write_text("{}")

@@ -3790,11 +3790,10 @@ def inspect_legacy(hub):
     # 時刻は現在も有効な指定。本人の設定と区別できないため、削除候補にはしない。
     schedule = settings_json.get("schedule")
     if isinstance(schedule, dict):
-        if schedule.get("knowledge_curate") in ({"at": "03:30"}, {"at": ["03:30"]}):
-            issue(config, "schedule.knowledge_curate の旧既定（毎日 03:30 に固定して実行中）", IN_USE)
-        if schedule.get("harvest") in (OLD_HARVEST_SCHEDULE, {"at": "08:00"}, {"at": ["08:00"]},
-                                       dict(OLD_HARVEST_SCHEDULE, at=["08:00"])):
-            issue(config, "schedule.harvest の旧既定（毎日 08:00 に固定して実行中）", IN_USE)
+        for name, hour in (("knowledge_curate", "03:30"), ("harvest", OLD_HARVEST_SCHEDULE["at"])):
+            if schedule.get(name) in ({"at": hour}, {"at": [hour]},
+                                      {"at": hour, "grace_hours": 6}, {"at": [hour], "grace_hours": 6}):
+                issue(config, f"schedule.{name} の旧既定（毎日 {hour} に固定して実行中）", IN_USE)
     pin = box / "kiro-command-pin.json"
     if read(pin) is not None:
         issue(pin, "旧 Kiro 固定記録", INERT)
