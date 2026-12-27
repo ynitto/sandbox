@@ -6739,6 +6739,8 @@ def cmd_criteria(a) -> int:
             with locked(ws, name="criteria.lock"):
                 criteria.decide(ws, a.id, status, a.reason.strip(), getpass.getuser(), iso(now_ts()))
             print(f"{a.id} {criteria.LABELS[status]}")
+            if status == "approved" and criteria.read(criteria.card_path(ws, a.id))["visibility"] == "private":
+                print(criteria.PRIVATE_NOTE)
             return EXIT_OK
         if a.operation == "candidates":
             return show_split_pairs(ws, a, criteria)
@@ -6755,7 +6757,9 @@ def cmd_criteria(a) -> int:
             return EXIT_OK
         for row in rows:
             title = row["card"]["title"] if row["card"] else "（読めないカード）"
-            print(f"{row['id']} {criteria.LABELS[row['status']]} {title}" + (f"（{row['note']}）" if row["note"] else ""))
+            private = row["card"] and row["card"]["visibility"] == "private"
+            notes = [note for note in (row["note"], criteria.PRIVATE_NOTE if private else "") if note]
+            print(f"{row['id']} {criteria.LABELS[row['status']]} {title}" + "".join(f"（{note}）" for note in notes))
         return EXIT_OK
     except (OSError, ValueError, RuntimeError) as e:
         print(f"criteria: {e}", file=sys.stderr)

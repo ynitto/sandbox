@@ -21,6 +21,7 @@ KIND = "judgment-criterion"
 SECTIONS = ("条件", "例外", "根拠", "未確認")
 STATUSES = ("hypothesis", "approved", "retired")
 LABELS = {"hypothesis": "仮説", "approved": "承認済み", "retired": "不使用", "error": "読めません"}
+PRIVATE_NOTE = "非共有の基準なので、非共有の仕事だけに載ります"
 CARD_LIMIT = 2000        # 1 枚の文字数。承認した全文を依頼文に載せられる長さに抑える
 PROMPT_LIMIT = 3
 OVERRIDE_LIMIT = 2       # 従った推奨がこの件数だけ覆されたら使わない

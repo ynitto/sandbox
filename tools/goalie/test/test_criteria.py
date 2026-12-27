@@ -224,6 +224,14 @@ class CardTest(JudgmentBase):
         self.assertNotIn(ident, self.shown()[0])
         self.assertIn(ident, self.shown(self.work("A社への返信で納期を伝える", private=True))[0])
 
+    def test_private_cards_say_where_they_are_used(self):
+        note = "非共有の仕事だけに載ります"
+        private, _ = self.add(CARD.replace("visibility: public", "visibility: private"))
+        self.assertIn(note, self.status())
+        self.assertIn(note, self.cli("approve", private, "--dir", str(self.ws), "--reason", "x")[1])
+        public, _ = self.add()
+        self.assertNotIn(note, self.cli("approve", public, "--dir", str(self.ws), "--reason", "x")[1])
+
     def test_two_overridden_recommendations_stop_the_card_until_reapproved(self):
         ident, _ = self.add()
         folder = self.work()
