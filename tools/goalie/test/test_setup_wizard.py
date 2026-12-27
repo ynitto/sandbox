@@ -7,6 +7,7 @@ import json
 import re
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1296,10 +1297,19 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_discipline_hooks_go_to_each_target_folder(self):
         import goalie
+        if shutil.which("git") is None:
+            self.skipTest("git がありません")
         plain, edited, repo = self.root / "振り先 a", self.root / "振り先 b", self.root / "repo"
         target = repo / "work"
-        for folder in (plain, edited, target, repo / ".git/info"):
+        for folder in (plain, edited, target):
             folder.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        tracked_repo = self.root / "tracked"
+        subprocess.run(["git", "init", "-q", str(tracked_repo)], check=True)
+        tracked = tracked_repo / ".github/hooks/goalie.json"
+        tracked.parent.mkdir(parents=True)
+        tracked.write_text("{}\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(tracked_repo), "add", "-f", ".github/hooks/goalie.json"], check=True)
         missing = self.root / "まだ無い振り先"
         old = plain / ".github/hooks/goalie.json"
         old.parent.mkdir(parents=True)
@@ -1310,7 +1320,7 @@ class SetupWizardTests(unittest.TestCase):
         self.box.mkdir(parents=True)
         self.targets.write_text(json.dumps({"targets": {
             "a": {"dir": str(plain)}, "b": {"dir": str(edited)}, "c": {"dir": str(target)},
-            "d": {"dir": str(missing)}, "e": {"dir": "relative"}}}), encoding="utf-8")
+            "d": {"dir": str(missing)}, "e": {"dir": "relative"}, "f": {"dir": str(tracked_repo)}}}), encoding="utf-8")
         output = self.invoke("--yes")
         state = self.home / ("AppData/Local/goalie" if os.name == "nt" else ".local/state/goalie")
         for folder in (self.hub, plain, target):
@@ -1323,7 +1333,12 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse((missing / ".github").exists())
         self.assertIn("/work/.github/hooks/goalie.json", (repo / ".git/info/exclude").read_text(encoding="utf-8"))
         self.assertIn("相対パスの振り先 relative にはフックを置きません", output)
-        self.assertIn("16. 作法フック（差分確認）", self.report.read_text(encoding="utf-8"))
+        self.assertEqual(tracked.read_text(encoding="utf-8"), "{}\n")      # Git で追跡済みのものは書かない
+        self.assertFalse(tracked.with_name("goalie.json.new").exists())
+        self.assertIn("Git で追跡されている", output)
+        self.assertIn("配置済み。稼働はまだ確かめていません", output)
+        self.assertIn("確かめる前には外しません", output)
+        self.assertIn("16. 作法フック（要確認）", self.report.read_text(encoding="utf-8"))
 
     def test_preserves_existing_machine_store_setting(self):
         self.box.mkdir(parents=True)

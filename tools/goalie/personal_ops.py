@@ -237,18 +237,30 @@ def discipline_check(box):
     except ValueError:
         settings = {}
     routines = setting_path(settings, "routines", None)
-    folders = [folder for folder in wizard.hook_folders(hub, routines, wizard.target_dirs(box)) if folder.is_dir()]
+    targets = wizard.target_dirs(box)
+    for target in targets:
+        if not Path(target).is_absolute():
+            print(f"警告 作法フック — 相対パスの振り先 {target} にはフックを置けません。この振り先では効きません。"
+                  "targets.json で絶対パスにしてください。")
+        elif not Path(target).is_dir():
+            print(f"警告 作法フック — 振り先 {target} が無いため、フックがありません。この振り先では効きません。")
+    folders = [folder for folder in wizard.hook_folders(hub, routines, targets) if folder.is_dir()]
     require(folders, "フックを置くフォルダが見つかりません")
-    installed = setup_home() / ".copilot/installed-plugins/goalie/goalie"
-    if installed.exists():
-        print(f"警告 作法フック — 旧 goalie プラグインが残っています ({installed})。"
-              "フォルダのフックと二重に動くため copilot plugin uninstall goalie@goalie で外してください。")
+    from goalie import hook_file_problem
     for folder in folders:
         hook_file = folder / wizard.HOOK_FILE
         require(hook_file.is_file(), f"{hook_file} がありません。ウィザードを再実行してフックを置いてください")
+        problem = hook_file_problem(hook_file)
+        require(problem is None, f"{hook_file}: {problem}")
         hooks = runner.read_export_json(hook_file).get("hooks")
         require(isinstance(hooks, dict), f"{hook_file} に hooks がありません")
         discipline_hook_commands(hooks, state)
+    print(f"情報 作法フック — {len(folders)} フォルダに配置済み。稼働済みかは、各フォルダの Copilot セッションで"
+          "禁止したダミー操作が断られ deny が記録されることで確かめてください。")
+    installed = setup_home() / ".copilot/installed-plugins/goalie/goalie"
+    if installed.exists():
+        print(f"情報 作法フック — 旧 goalie プラグインが入っています ({installed})。各フォルダで deny を確かめた後に、"
+              "copilot plugin uninstall goalie@goalie で外してください（二重に動くため）。")
 
 
 def discipline_hook_commands(hooks, state):

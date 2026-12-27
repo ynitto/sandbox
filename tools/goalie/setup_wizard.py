@@ -2643,9 +2643,11 @@ class Wizard:
         self.note("Copilot アプリのプラグインは使わず、ハブ・業務係・振り先の各フォルダに .github/hooks/goalie.json を置きます"
                   "（アプリはそのフォルダで開いたセッションだけでフックを使います）。")
         self.show_steps("Goalie フック", (
-            "以前 goalie プラグインを入れていたら、ターミナルで copilot plugin uninstall goalie@goalie を実行して外します（二重に動くため）。",
-            "続けて copilot plugin marketplace remove goalie でマーケットプレイスの登録も外します。",
-            f"使わなくなった {(state / 'plugin-marketplace').as_posix()} は消してかまいません。",
+            "置いただけでは効いているか分かりません（配置済みと稼働済みは別です）。各フォルダで Copilot アプリのセッションを開き、"
+            "禁止したダミー操作が断られて deny が記録されることを確かめます。",
+            "すべてのフォルダで deny を確かめてから、以前入れた goalie プラグインを copilot plugin uninstall goalie@goalie で外し、"
+            "copilot plugin marketplace remove goalie で登録も外します（二重に動くため）。確かめる前には外しません。",
+            f"使わなくなった {(state / 'plugin-marketplace').as_posix()} は、プラグインを外した後に消してかまいません。",
             "振り先を足したら、このウィザードをもう一度実行してフックを置きます。",
         ))
         self.note("Copilot アプリでの開始時の注入・セッションの識別は実機では未検証です。Kiro CLI には未対応です。")
@@ -2667,26 +2669,22 @@ class Wizard:
                 self.note(f"既存のプロファイルを使います ({profile})。")
             statuses = []
             for path, content in files.items():
-                if path.is_symlink():
-                    raise ValueError(f"フックのファイルにリンクは使えません: {path}")
+                problem = goalie.hook_file_problem(path, fix=True)
+                if problem:
+                    self.note(f"{path} にフックを置けません: {problem}", alert=True)
+                    statuses.append("要確認")
+                    continue
                 path.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     legacy = goalie.legacy_folder_hook(json.loads(path.read_text(encoding="utf-8-sig")))
                 except (OSError, ValueError):
                     legacy = False
-                if legacy:                  # 以前の system hooks --dir が置いた権限判定だけのフック
+                if legacy:                  # 以前の system hooks --dir が置いたまま、手を加えていないフック
                     replace_file(path, content)
                     self.note(f"権限判定だけだった {path} を作法フックも含む内容に更新しました。")
-                status = self.generated_file(path, content)
-                statuses.append(status)
-                if status == "済":
-                    try:
-                        exclude = goalie.exclude_from_git(path)
-                    except OSError as error:
-                        self.note(f"{path} を Git の除外設定に足せませんでした。コミットしないでください ({error})。", alert=True)
-                    else:
-                        if exclude is not None:
-                            self.note(f"{path} が Git にコミットされないよう {exclude} に足しました。")
+                statuses.append(self.generated_file(path, content))
+                if path.is_file():
+                    self.note(f"{path} に置きました（配置済み。稼働はまだ確かめていません）。")
             with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                 data = read_object(targets)
                 current = state_dir_of(data)
@@ -2695,13 +2693,16 @@ class Wizard:
                     self.runner.save_targets(self.box, data)
                 elif Path(current) != state:
                     raise ValueError("discipline.state_dir が設定中に変更されたため再実行してください")
-            return "差分確認" if "差分確認" in statuses else "済"
+            for status in ("要確認", "差分確認"):
+                if status in statuses:
+                    return status
+            return "済"
 
         current = state_dir_of(read_object(targets, {}))
         ready = (hook.is_file() and profile.is_file() and current == str(state)
                  and all(generated_matches(path, content) for path, content in files.items()))
         status = self.configured("discipline", str(state), ready, create)
-        self.todo("以前 goalie プラグインを入れていたら copilot plugin uninstall goalie@goalie で外す")
+        self.todo("各フォルダの Copilot セッションでフックの deny が記録されるのを確かめ、その後に旧 goalie プラグインを外す")
         return status
 
     def connectivity(self) -> str:
