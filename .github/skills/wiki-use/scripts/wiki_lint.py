@@ -50,6 +50,20 @@ def get_index_links(wiki_root: Path) -> set:
     return set(outgoing_titles(index_path.read_text(encoding="utf-8")))
 
 
+def index_text_of(wiki_root: Path) -> str:
+    index_path = wiki_root / "index.md"
+    return index_path.read_text(encoding="utf-8") if index_path.exists() else ""
+
+
+def in_index(title: str, index_links: set, index_text: str) -> bool:
+    """題が index.md に登録済みか。
+
+    `C# 入門` のように # を含む題は、リンクとして読むと見出し指定と区別できず題が途中で切れる。
+    --fix や update-index が書いた [[題]] そのものがあれば登録済みとする。
+    """
+    return title in index_links or f"[[{title}]]" in index_text
+
+
 def registered_tags(schema: Path) -> set:
     """SCHEMA.md のタグ分類から登録済みのタグを集める。"""
     tags = set()
@@ -305,6 +319,7 @@ def lint_store(config: dict, fix: bool, stale_days: int = DEFAULT_STALE_DAYS,
     root = require_store_root(config)
     pages = store_pages(config, include_unknown=True)
     index_links = get_index_links(root)
+    index_text = index_text_of(root)
     warnings = []
     unlisted = []
     records = []
@@ -314,7 +329,7 @@ def lint_store(config: dict, fix: bool, stale_days: int = DEFAULT_STALE_DAYS,
         title = page["title"]
         path = Path(page["path"]).relative_to(root)
         selector = note_selector(page)
-        if title not in index_links:
+        if not in_index(title, index_links, index_text):
             warnings.append(f"[WARN] 孤立ページ: {path} (index.mdに未登録)")
             unlisted.append(page)
 
@@ -391,6 +406,7 @@ def main() -> None:
 
     pages = collect_wiki_pages(wiki_root)
     index_links = get_index_links(wiki_root)
+    registered_text = index_text_of(wiki_root)
 
     # 解析に失敗したページもリンク先として扱う。
     all_stems = {path.stem for _, _, path in pages}
@@ -414,7 +430,7 @@ def main() -> None:
         except (ValueError, UnicodeError, OSError):
             warnings.append(f"[WARN] フロントマターを解析できません: {relative}")
             continue
-        if page_path.stem not in index_links:
+        if not in_index(page_path.stem, index_links, registered_text):
             warnings.append(f"[WARN] 孤立ページ: {relative} (index.mdに未登録)")
             orphan_pages.append((cat, page_path))
         for link in sorted(set(outgoing_titles(body)) - all_stems):

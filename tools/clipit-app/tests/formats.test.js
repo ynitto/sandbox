@@ -22,6 +22,15 @@ test("CSV with quoted commas, quotes and newlines converts to TSV", () => {
   assert.equal(formatOutput(source, "tsv"), 'name\tnote\r\n山田, A\t"a""b\nc"');
 });
 
+test("a quote inside a TSV cell is an ordinary character, as a spreadsheet copies it", () => {
+  const source = '品名\tサイズ\r\nモニター\t27" ワイド\r\n';
+  assert.equal(formatOutput(source, "csv"), '品名,サイズ\r\nモニター,"27"" ワイド"');
+  assert.equal(formatOutput(source, "jsonl"), '{"品名":"モニター","サイズ":"27\\" ワイド"}\n');
+  assert.equal(formatOutput('a\tb\n"x\ty"\t5"', "csv"), 'a,b\r\nx\ty,"5"""');
+  // CSV stays strict: a stray quote there means the text is not a table.
+  assert.throws(() => formatOutput('a,b\n1,5" x', "tsv"), /列数/);
+});
+
 test("JSON records, jagged tables and Markdown escaping", () => {
   assert.equal(formatOutput('[{"a":1},{"b":[2,3]}]', "csv"), 'a,b\r\n1,\r\n,"[2,3]"');
   assert.equal(formatOutput('a\tb\r\nx|y\t<z>', "markdown-table"), '| a | b |\n| --- | --- |\n| x\\|y | &lt;z&gt; |');

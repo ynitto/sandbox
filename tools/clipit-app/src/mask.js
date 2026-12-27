@@ -16,7 +16,11 @@ const isPhoneNumber = (text) => {
   return digits.length === 10 || digits.length === 11;
 };
 
-const ASSIGNMENT = /((?:(?<![a-z])(?:password|passwd|pwd|secret|token|(?:api|access|secret)[_-]?key)|パスワード|暗証番号)["']?[ \t]{0,5}[:=：][ \t]{0,5}["']?)([^\s"',;[][^\s"',;]{3,})/gi;
+// "Basic" is followed by "user:password" in Base64.
+const isCredentials = (text) => Buffer.from(text, "base64").toString("latin1").includes(":");
+
+// A quoted value ends at its closing quote; without one, at a space or a separator.
+const ASSIGNMENT = /((?:(?<![a-z])(?:password|passwd|pwd|secret|token|(?:api|access|secret)[_-]?key)|パスワード|暗証番号)["']?[ \t]{0,5}[:=：][ \t]{0,5}["']?)((?<=(["']))(?!\[[^\s\]"']+\d\]\3)(?:(?!\3)[^\\\r\n]|\\.){4,1000}(?=\3)|[^\s"',;[][^\s"',;]{3,})/gi;
 
 // The last group, if any, is the part to hide. Order matters: an address inside a URL is not an e-mail address.
 const RULES = [
@@ -24,6 +28,7 @@ const RULES = [
   ["キー", /(\b[a-z][a-z\d+.-]{0,20}:\/\/[^\s:/@]{1,200}:)([^\s/@]{1,200})(?=@)/gi],
   ["キー", /(?<![\w-])(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abeprs]-[\w-]{10,}|A(?:KIA|SIA)[A-Z\d]{16}|AIza[\w-]{30,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)/g],
   ["キー", /(\bBearer[ ]+)([\w.~+/=-]{12,})/gi],
+  ["キー", /(\bAuthorization["']?[ \t]{0,5}[:=][ \t]{0,5}["']?Basic[ ]+)([\w+/=-]{4,})/gi, isCredentials],
   ["キー", ASSIGNMENT],
   ["メール", /(?<![\w.+-])[\w.+-]{1,64}@[A-Za-z\d-]{1,63}(?:\.[A-Za-z\d-]{1,63}){1,8}/g],
   ["カード", /(?<![\d-])\d(?:[ -]?\d){12,15}(?![\d-])/g, isCardNumber],
@@ -48,11 +53,17 @@ function maskSecrets(text) {
   return text;
 }
 
+// Only the first word counts, so that a quoted sentence such as "enter 8 letters" is not a key.
+const looksLikeKey = (secret) => {
+  const [word] = secret.split(/[\s"',;]/);
+  return word.length >= 4 && /\d/.test(word) && !/[()[\]{}$]/.test(word);
+};
+
 // Stricter than masking: a mark on ordinary code such as "password: string" would soon be ignored.
 function hasSecret(text) {
   return RULES.some(([label, pattern, accepts = () => true]) => (label === "キー" || label === "カード") &&
     [...text.matchAll(pattern)].some(([match, , secret]) =>
-      pattern === ASSIGNMENT ? /\d/.test(secret) && !/[()[\]{}$]/.test(secret) : accepts(match)));
+      pattern === ASSIGNMENT ? looksLikeKey(secret) : accepts(secret ?? match)));
 }
 
 module.exports = { maskSecrets, hasSecret };

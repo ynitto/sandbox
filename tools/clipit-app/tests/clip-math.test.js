@@ -14,6 +14,10 @@ test("copied formulas and numbers are recognized but dates, phones and prose are
   for (const text of ["1/5/2024", "5-1-2024", "+81-90-1111-2222", "+1-202-555-0123", "0x10", "0x10+1"]) {
     assert.equal(analyzeClipboardMath(text), null, text);
   }
+  for (const text of ["2026-12", "2026-01", "123-4567", "〒123-4567", "１２３－４５６７"]) assert.equal(analyzeClipboardMath(text), null, text);
+  for (const [text, value] of [["2026-13", "2013"], ["2026/12", "168.833333333333"], ["1234-567", "667"], ["123 - 4567", "-4444"]]) {
+    assert.equal(analyzeClipboardMath(text).value, value, text);
+  }
   for (const [text, value] of [["100/50*2", "4"], ["+5-3-1", "1"], ["10x10", "100"], ["0 x 10", "0"]]) {
     assert.equal(analyzeClipboardMath(text).value, value, text);
   }

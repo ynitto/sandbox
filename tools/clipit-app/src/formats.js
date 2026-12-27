@@ -121,7 +121,8 @@ function delimitedRows(text, separator) {
     } else if (ch === '"' && !value && !afterQuote) {
       quoted = true;
     } else {
-      if (afterQuote || ch === '"') return null;
+      // Spreadsheets copy 27" as it is, so inside a TSV cell a quote is an ordinary character.
+      if (afterQuote || (ch === '"' && separator !== "\t")) return null;
       value += ch;
     }
   }
