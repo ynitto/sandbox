@@ -2642,6 +2642,9 @@ class Wizard:
         self.note(f"1 週間ほど結果の「作業の記録」を見てから、{profile.as_posix()} の packs.discipline.mode を active にすると、足りない完了報告を止めます。")
         self.note("Copilot アプリのプラグインは使わず、ハブ・業務係・振り先の各フォルダに .github/hooks/goalie.json を置きます"
                   "（アプリはそのフォルダで開いたセッションだけでフックを使います）。")
+        self.note("フックを置く前に、対象フォルダの Copilot セッションを閉じ、ほかの人や別のツールによる同時の編集と"
+                  "Git の操作（pull・checkout・merge など）を止めてください。置き換える直前にも確かめますが、"
+                  "その直後のごくわずかな間の変更までは防げず、OS のアクセス権の代わりにもなりません。", alert=True)
         self.show_steps("Goalie フック", (
             "置いただけでは効いているか分かりません（配置済みと稼働済みは別です）。各フォルダで Copilot アプリのセッションを開き、"
             "禁止したダミー操作が断られて deny が記録されることを確かめます。",
@@ -2669,22 +2672,35 @@ class Wizard:
                 self.note(f"既存のプロファイルを使います ({profile})。")
             statuses = []
             for path, content in files.items():
-                problem = goalie.hook_file_problem(path, fix=True)
+                legacy = []
+
+                def replace(text, path=path, legacy=legacy):
+                    # ウィザードが書いたまま・以前の system hooks --dir が置いたまま（手を加えていない）なら更新する
+                    try:
+                        old = goalie.legacy_folder_hook(json.loads(text))
+                    except ValueError:
+                        old = False
+                    legacy.append(old)
+                    return old or self.unedited(path)
+
+                # system hooks --dir と同じ処理で書く（書く名前ごとにリンク・追跡・除外を確かめ、手編集の .new も残す）
+                try:
+                    actual, problem = goalie.place_folder_hook(path, content, replace)
+                except OSError as error:
+                    actual, problem = None, f"書き込みに失敗しました（{error}）"
                 if problem:
                     self.note(f"{path} にフックを置けません: {problem}", alert=True)
                     statuses.append("要確認")
                     continue
-                path.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    legacy = goalie.legacy_folder_hook(json.loads(path.read_text(encoding="utf-8-sig")))
-                except (OSError, ValueError):
-                    legacy = False
-                if legacy:                  # 以前の system hooks --dir が置いたまま、手を加えていないフック
-                    replace_file(path, content)
+                if any(legacy):
                     self.note(f"権限判定だけだった {path} を作法フックも含む内容に更新しました。")
-                statuses.append(self.generated_file(path, content))
-                if path.is_file():
+                if actual == path.absolute():
+                    self.generated[str(path)] = content_digest(content)
+                    statuses.append("済")
                     self.note(f"{path} に置きました（配置済み。稼働はまだ確かめていません）。")
+                else:
+                    self.note(f"既存の {path} を保持し、差分のある生成物を {actual} に保存しました。", alert=True)
+                    statuses.append("差分確認")
             with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                 data = read_object(targets)
                 current = state_dir_of(data)
