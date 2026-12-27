@@ -45,7 +45,7 @@ class ApprovalRecommendationTest(unittest.TestCase):
         return str(path)
 
     def command(self, name, *args):
-        group, action = {"event": ("intake", "event"), "approval-report": ("policy", "report")}.get(name, ("goal", name))
+        group, action = {"event": ("posts", "event"), "approval-report": ("policy", "report")}.get(name, ("goal", name))
         code, out = run(group, action, "--dir", str(self.d), *args)
         self.assertEqual(code, 0)
         return out

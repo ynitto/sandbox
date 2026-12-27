@@ -51,7 +51,7 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertNotIn("private-value", lines[0])
 
     def test_doctor_and_notice_for_held_intake(self):
-        for label in ("feed-draft", "intake-mark"):
+        for label in ("feed-draft", "posts-mark"):
             runner.submit(self.box, "旧題", label)
         runner.submit(self.box, "旧題", "feed-triage", intake_guard={})
         with patch.object(runner, "flag_job") as notice:
@@ -72,10 +72,10 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("対処", output)
         self.assertFalse((self.root / "missing").exists())
 
-    def write_intake(self, intake):
+    def write_intake(self, posts):
         path = self.hub / ".goalie/config/goalie.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"intake": intake}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        path.write_text(json.dumps({"posts": posts}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return path
 
     def test_doctor_reports_unset_sources_without_changing_files(self):

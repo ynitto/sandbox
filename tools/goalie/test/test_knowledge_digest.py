@@ -1,4 +1,4 @@
-"""ナレッジのまとめ（knowledge_digest）を確かめる。集約マークダウンは intake_fixtures が外の仕組みの役で書く。"""
+"""ナレッジのまとめ（knowledge_digest）を確かめる。集約マークダウンは posts_fixtures が外の仕組みの役で書く。"""
 import datetime as dt
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import intake_fixtures as fixtures
+import posts_fixtures as fixtures
 import knowledge_digest as kd
 import learning
 
@@ -247,7 +247,7 @@ class DigestTests(unittest.TestCase):
         self.post("a", "デプロイの件")
         self.post("b", "デプロイの続き")
         event = {"identities": ["teams:general:a", "teams:general:b"]}
-        items, _ = kd.intake.load(self.ws)
+        items, _ = kd.post_store.load(self.ws)
         verdict = {"summary": "当初の要約", "visibility": "public",
                    "pin": fe.pin(event, {i["identity"]: i for i in items})}
         self.run_digest()  # 判定が次の回で届いても反映する
@@ -258,7 +258,7 @@ class DigestTests(unittest.TestCase):
             self.post("b", "デプロイは延期")
             self.run_digest()
             self.assertNotIn("当初の要約", self.note("デプロイ"))
-            items, _ = kd.intake.load(self.ws)
+            items, _ = kd.post_store.load(self.ws)
             current = {i["identity"]: i for i in items}
             verdict.update(pin=fe.pin(event, current), visibility="private")
             self.assertFalse(kd.feed_summaries(self.ws, current))

@@ -88,12 +88,12 @@ class ProactiveTest(Base):
         self.assertEqual(self.tick(T0 + 3 * 3601 + 100), "")   # 1 日 2 回まで
 
     def test_recent_reply_delays(self):
-        run("intake", "event", "--dir", str(self.d), "--text", "続けて")
+        run("posts", "event", "--dir", str(self.d), "--text", "続けて")
         self.assertEqual(self.tick(T0 + 60), "wake: events")
         self.propose({"kind": "note", "body": "x"})
         self.act(T0 + 60)
         with mock.patch.object(goalie, "now_ts", return_value=T0 + 3000):
-            run("intake", "event", "--dir", str(self.d), "--text", "もう一つ")
+            run("posts", "event", "--dir", str(self.d), "--text", "もう一つ")
         state = self.state()
         state["last_event_ts"] = T0 + 3000
         with goalie.locked(self.d):

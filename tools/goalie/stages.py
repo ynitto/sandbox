@@ -29,6 +29,7 @@ from pathlib import Path
 
 import feed_switch
 import layout
+import posts
 
 SCHEDULE = Path(".goalie/schedule.json")
 CONFIG = Path(".goalie/config/goalie.json")
@@ -150,7 +151,7 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
         # 派生物の出典 ID の棚卸し。未完走・期限超過（最終完了から 24 時間超）・逆引きの差分・
         # 共有側の残存や反映待ち・停止失敗があるとき 1 区切り進める（安全機構なので設定では止めない。
         # 集約マークダウン未設定のハブでも旧形式は確かめる）。
-        ("derivatives", [["derivatives", "run", "--dir", d, "--if-due"]], ""),
+        ("derivatives", [["system", "derivatives", "run", "--dir", d, "--if-due"]], ""),
         ("proposals", proposals or None, "提案の同期を使っていない"),
         ("cycle", [["work", "cycle", "--dir", d]] if g.is_workspace(hub) else None, "ワークスペースではない"),
         ("jobs", jobs, ""),
@@ -236,12 +237,16 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
     rules = config.get("schedule") if isinstance(config.get("schedule"), dict) else {}
     d = str(hub)
     specs = []
-    intake = config.get("intake") if isinstance(config.get("intake"), dict) else None
+    try:
+        block = posts.config_block(config)
+    except ValueError:
+        # 投稿設定が壊れても、日次の棚卸しと共有境界の監査は止めない。
+        block = {}
     # 取り込み（取得と集約マークダウンづくり）は外の仕組みが行う。goalie の段は、集約マークダウンを読んで
     # 担当・期限・返信待ちの印を台帳に付ける印付け（marking の段）だけ（本人の呼び名があるとき）。
-    if intake and (intake.get("public") or intake.get("private")) and intake.get("me"):
-        mark = ["intake_mark", "--dir", d, "run"]
-        for name in intake["me"]:
+    if (block.get("public") or block.get("private")) and block.get("me"):
+        mark = ["posts_mark", "--dir", d, "run"]
+        for name in block["me"]:
             mark += ["--me", name]
         specs.append(("marking", "marking", [mark], rules.get("marking", {"every_min": 5})))
     # 振り分けとまとめを動かすかは feed_switch が一覧（obsidian.json）と goalie.json から決める。
@@ -251,14 +256,14 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
     commands = []
     if state["triage"]:
         command = ["feed_triage", "--dir", d, "run"]
-        for name in (intake or {}).get("me") or []:
+        for name in block.get("me") or []:
             command += ["--me", name]
         if type(triage.get("max_per_day")) is int:
             command += ["--max-per-day", str(triage["max_per_day"])]
         commands.append(command)
     # 同じ枠で独立に実行する。未指定のまとめだけが振り分けに追随する。
     if state["digest"]:
-        commands.append(["knowledge_digest", "--dir", d, "run"])
+        commands.append(["goalie", "knowledge", "digest", "--dir", d])
     if commands:
         specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage", {"every_min": 15})))
     # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は少しずつ進める独立段。間隔は未処理＋再訪待ちの件数で決める
@@ -266,16 +271,16 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
     # 書けば探索だけ固定する。共有の撤回と回答は安定期も 15 分ごとに確かめる。無効でも共有の撤回・監査は続ける。
     curate = config.get("knowledge_curate")
     if not (isinstance(curate, dict) and curate.get("enabled") is False):
-        specs.append(("knowledge_curate", "knowledge_curate", [["knowledge_curate", "--dir", d, "run"]],
+        specs.append(("knowledge_curate", "knowledge_curate", [["goalie", "knowledge", "curate", "--dir", d]],
                       rules["knowledge_curate"] if "knowledge_curate" in rules else curate_rule(hub, config, now)))
     specs.append(("knowledge_curate_audit", "knowledge_curate_audit",
-                  [["knowledge_curate", "--dir", d, "run", "--audit-only"]],
+                  [["goalie", "knowledge", "audit", "--dir", d]],
                   {"every_min": 15, "max_every_min": 15, "reason": "共有境界の監査の"}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
             key = "harvest" if goal == d else "harvest@" + hashlib.sha256(goal.encode()).hexdigest()[:8]
-            specs.append((key, "harvest", [["goalie", "intake", "harvest", "--dir", goal]],
+            specs.append((key, "harvest", [["goalie", "posts", "harvest", "--dir", goal]],
                           rules.get("harvest", {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6})))
     return specs
 
@@ -286,7 +291,7 @@ def batch_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> lis
     派生物の出典 ID の棚卸し（derivatives）は毎日 1 回、新しい全件照合を始める（続きは毎分の derivatives 段が
     進める）。時刻は harvest の朝の枠（06:00）より前の 04:30。schedule.derivatives で番だけ変えられる。"""
     rules = config.get("schedule") if isinstance(config.get("schedule"), dict) else {}
-    daily = ("derivatives", "derivatives", [["goalie", "derivatives", "run", "--dir", str(hub)]],
+    daily = ("derivatives", "derivatives", [["goalie", "system", "derivatives", "run", "--dir", str(hub)]],
              rules.get("derivatives", {"at": "04:30", "grace_hours": 6}))
     return [*slow_stages(hub, config, now), daily]
 
@@ -417,7 +422,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, upcoming, f"毎日 {label}（猶予 {grace}）"
 
 
-ALLOWED = ("goalie", "intake_mark", "feed_triage", "knowledge_digest", "knowledge_curate")
+ALLOWED = ("goalie", "posts_mark", "feed_triage")
 
 
 def call(argv: list[str], g) -> int:

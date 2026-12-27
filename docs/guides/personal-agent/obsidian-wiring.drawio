@@ -88,19 +88,19 @@
         <mxCell id="work" value="&lt;b&gt;work&lt;/b&gt;&lt;br&gt;継続案件" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="840" y="59" width="160" height="70" as="geometry" />
         </mxCell>
-        <mxCell id="marking" value="&lt;b&gt;marking&lt;/b&gt;&lt;br&gt;投稿の印付け" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="marking" value="&lt;b&gt;印付け&lt;/b&gt;&lt;br&gt;posts mark" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="50" y="450" width="210" height="76" as="geometry" />
         </mxCell>
-        <mxCell id="triage" value="&lt;b&gt;feed_triage&lt;/b&gt;&lt;br&gt;振り分け" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="triage" value="&lt;b&gt;振り分け&lt;/b&gt;&lt;br&gt;feed_triage" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="350" y="636" width="170" height="56" as="geometry" />
         </mxCell>
-        <mxCell id="harvest" value="&lt;b&gt;harvest&lt;/b&gt;&lt;br&gt;候補収集 既定6・13・20時" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="harvest" value="&lt;b&gt;候補収集 6・13・20時&lt;/b&gt;&lt;br&gt;posts harvest" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="350" y="698" width="185" height="56" as="geometry" />
         </mxCell>
-        <mxCell id="derivatives" value="&lt;b&gt;derivatives&lt;/b&gt;&lt;br&gt;出典照合&lt;br&gt;毎分継続&lt;br&gt;04:30 棚卸し開始" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="derivatives" value="&lt;b&gt;出典照合&lt;/b&gt;&lt;br&gt;system derivatives&lt;br&gt;毎分継続&lt;br&gt;04:30 棚卸し開始" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="108" y="333" width="150" height="104" as="geometry" />
         </mxCell>
-        <mxCell id="curate" value="&lt;b&gt;ナレッジ整理&lt;/b&gt;&lt;br&gt;探索は適応間隔（既定ON）&lt;br&gt;15分監査・OFFでも撤回" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="curate" value="&lt;b&gt;ナレッジ整理（既定ON）&lt;/b&gt;&lt;br&gt;knowledge curate・audit&lt;br&gt;15分監査・OFFでも撤回" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="345" y="760" width="190" height="62" as="geometry" />
         </mxCell>
         <mxCell id="search" value="&lt;b&gt;ナレッジ検索&lt;/b&gt;&lt;br&gt;ハブは読取専用" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
@@ -109,7 +109,7 @@
         <mxCell id="gate" value="&lt;b&gt;検査&lt;/b&gt;&lt;br&gt;照合" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="830" y="640" width="60" height="68" as="geometry" />
         </mxCell>
-        <mxCell id="digest" value="&lt;b&gt;ナレッジまとめ&lt;/b&gt;&lt;br&gt;振り分けの後に同じ段&lt;br&gt;独立実行も可" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="digest" value="&lt;b&gt;ナレッジまとめ&lt;/b&gt;&lt;br&gt;knowledge digest&lt;br&gt;振り分けの後・独立も可" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="240" y="538" width="200" height="90" as="geometry" />
         </mxCell>
         <mxCell id="job" value="&lt;b&gt;job&lt;/b&gt;&lt;br&gt;実行・結果" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">

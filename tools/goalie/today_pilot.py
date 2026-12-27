@@ -18,7 +18,7 @@ import re
 import sqlite3
 from uuid import uuid4
 
-import intake
+import posts
 import runner
 import stages
 import today_candidates as candidates
@@ -67,7 +67,7 @@ def write_json(path, value):
     data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
     if len(data) > MAX_BYTES:
         raise ValueError(f"{path.name} exceeds Today size limit")
-    intake._atomic_write(path, data)
+    posts._atomic_write(path, data)
 
 
 def prompt_version(row):
@@ -150,16 +150,16 @@ class Pilot:
         return cat
 
     def _items(self, excerpts=False, *, snapshot=None):
-        if intake.read_roots(self.hub) is None:
+        if posts.read_roots(self.hub) is None:
             return []
         allowed = self.cfg.get("sources")
         if not isinstance(allowed, list) or not all(isinstance(x, str) for x in allowed):
             raise ValueError("today_pilot.sources must be an explicit list")
         rows = []
         if snapshot is None:
-            snapshot = intake.guard_snapshot(self.hub)
+            snapshot = posts.guard_snapshot(self.hub)
         for item in snapshot.get("items", {}).values():
-            if intake.guard(self.hub, [item["identity"]], snapshot=snapshot) == "private":
+            if posts.guard(self.hub, [item["identity"]], snapshot=snapshot) == "private":
                 continue
             if item["source"] not in allowed or not item["external_id"]:
                 continue
@@ -171,10 +171,10 @@ class Pilot:
 
     def _current(self):
         # Same source-ID function as candidate extraction, including tombstones for comparison.
-        snapshot = intake.guard_snapshot(self.hub)
+        snapshot = posts.guard_snapshot(self.hub)
         current = {candidates.source_key(r): r for r in self._items(snapshot=snapshot)}
         if snapshot and not snapshot["allow_private"]:
-            # Reverse intake._joined_key before hashing. None means explicitly restricted,
+            # Reverse posts._joined_key before hashing. None means explicitly restricted,
             # while an absent key may simply be a temporary gap in the scan.
             for key in snapshot["private_ids"]:
                 parts = key.split(":")
@@ -311,7 +311,7 @@ class Pilot:
                     and r["source_ids"] == row["source_ids"]]
             if not same:
                 before[row["candidate_id"]] = {**row, "version": prompt_version(row),
-                                               "visibility": intake.visibility(*(current[k] for k in row["source_ids"]))}
+                                               "visibility": posts.visibility(*(current[k] for k in row["source_ids"]))}
                 added += 1
         if len(before) > MAX_LIVE:
             raise ValueError("too many live candidates; stop instead of dropping unseen items")
@@ -382,7 +382,7 @@ class Pilot:
             row = self._catalog()["rows"].get(job.candidate_id)
             if (row and (row["version"], row["kind"], row["prompt"]) == (job.version, job.kind, job.prompt)
                     and self._source_status(row).eligible(job.kind)):
-                detail["visibility"] = intake.visibility(row)
+                detail["visibility"] = posts.visibility(row)
                 detail["result"] = job.result
         return detail
 
@@ -509,7 +509,7 @@ class Pilot:
         return result
 
     def _exchange(self, *, scheduled=False):
-        if not self._intake_ready():
+        if not self._posts_ready():
             waiting = {"state": "intake_unavailable"}
             return {"candidates": waiting, "source_check": waiting, "jobs": [], "failed": []}
         if self.cfg.get("copilot_dispatch") is not True:
@@ -524,9 +524,9 @@ class Pilot:
         return {"candidates": handed, "source_check": checked, "jobs": jobs,
                 "failed": [row["job_id"] for row in jobs if row["state"] == "failed"]}
 
-    def _intake_ready(self):
+    def _posts_ready(self):
         try:
-            roots = intake.all_roots(intake.read_roots(self.hub))
+            roots = posts.all_roots(posts.read_roots(self.hub))
             for root in roots:
                 try:
                     if not root.is_symlink():
@@ -573,7 +573,7 @@ class Pilot:
     def _intake_ids(self, today_keys):
         """Today の出典キー（src-…）を intake の同一性（source:scope:id）へ変換する。
         依頼の共通欄 source_ids には intake の同一性を刻む（Today キーのままでは逆引きに当たらない）。"""
-        snapshot = intake.guard_snapshot(self.hub)
+        snapshot = posts.guard_snapshot(self.hub)
         mapping = {candidates.source_key(item): item["identity"]
                    for item in snapshot.get("items", {}).values()}
         for identity in snapshot.get("private_ids", ()):
@@ -678,7 +678,7 @@ class Pilot:
         return outcome
 
     def _verify_sources(self):
-        """Record that each candidate still matches the local intake.
+        """Record that each candidate still matches the local posts.
 
         This cannot prove that the upstream fetch into the intake was complete.
         """
@@ -802,7 +802,7 @@ def may_claim(box, box_id, now):
     """Read-only claim guard. Unavailable config/evidence holds only Today's own jobs."""
     try:
         p = Pilot(box.absolute().parent, datetime.fromtimestamp(now, timezone.utc))
-        if p.box.resolve() != box.resolve() or p.cfg.get("copilot_dispatch") is not True or not p._intake_ready():
+        if p.box.resolve() != box.resolve() or p.cfg.get("copilot_dispatch") is not True or not p._posts_ready():
             return False
         ledger = p._ledger()
         if box_id.startswith("today-cand-"):

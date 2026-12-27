@@ -4,10 +4,10 @@
 ナレッジまとめ・Today 候補）を「派生物」と呼ぶ。新しい汎用台帳は作らず、派生物それぞれに共通の欄 source_ids
 （出典 ID の昇順・重複なし）を持たせ、作成経路で必ず刻む。空のリストは「集約投稿に由来しない」の明示。
 
-直前照合（intake.guard・runner._intake_status・goalie.proposal_sources・work_source_status・evaluation_ready）は
+直前照合（posts.guard・runner._posts_status・goalie.proposal_sources・work_source_status・evaluation_ready）は
 そのまま使い、ここでは足りない 2 つだけを足す。
 
-1. 厳格化（共有→非共有）を検知した時点の逆引き停止（on_restricted。intake.load_with_private_ids から呼ぶ）
+1. 厳格化（共有→非共有）を検知した時点の逆引き停止（on_restricted。posts.load_with_private_ids から呼ぶ）
 2. 起動時＋毎日 1 回の全出典 ID 棚卸し（run。分割・再開可能。状態はハブの .goalie/derivative-inventory.json）
 
 出典 ID の無い旧形式は推測せず（本文の類似から出典を探さない）、削除もせず、一度だけ保留にする（fail-closed）。
@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable
 
-import intake
+import posts
 import layout
 import runner
 
@@ -110,9 +110,9 @@ def proposal_ids(row: dict) -> list[str] | None:
     stored = _stored(row)
     if stored is None:
         return None
-    if intake.proposal_hashes(row) is None:
+    if posts.proposal_hashes(row) is None:
         return None
-    ids = set(intake.proposal_identities(row))
+    ids = set(posts.proposal_identities(row))
     if stored is not ...:
         ids.update(stored)
     if ids:
@@ -130,11 +130,11 @@ def evaluation_ids(evaluation: dict) -> list[str] | None:
     if not isinstance(sources, dict):
         return None
     rows = [source for values in sources.values() if isinstance(values, list) for source in values]
-    hashes = intake.proposal_hashes({"evidence": rows})
+    hashes = posts.proposal_hashes({"evidence": rows})
     if hashes is None:
         return None
     # locations には集約投稿でない根拠（L3 など）も混ざる。出典IDは集約投稿の identity だけ。
-    return normalize_ids(set(intake.proposal_identities({"evidence": rows}))
+    return normalize_ids(set(posts.proposal_identities({"evidence": rows}))
                          | set(stored if stored is not ... else []))
 
 
@@ -321,10 +321,10 @@ class Context:
         照合できないときは Failure（削除も共有可の推定もしない）。"""
         if self._snapshot is None:
             try:
-                configured = intake.read_roots(self.hub) is not None
+                configured = posts.read_roots(self.hub) is not None
             except (OSError, ValueError) as error:
                 raise Failure("intake_config") from error
-            snap = intake.guard_snapshot(self.hub) if configured else {}
+            snap = posts.guard_snapshot(self.hub) if configured else {}
             if configured and not snap:
                 raise Failure("intake_unreadable")
             self._snapshot = snap
@@ -332,7 +332,7 @@ class Context:
         return self._snapshot
 
     def guard(self, ids, **kwargs) -> str:
-        return intake.guard(self.hub, ids, snapshot=self.snapshot(), **kwargs)
+        return posts.guard(self.hub, ids, snapshot=self.snapshot(), **kwargs)
 
     def iso(self) -> str:
         return self.now.isoformat(timespec="seconds")
@@ -399,11 +399,11 @@ def check_job(ctx: Context, rec: Record) -> tuple[str, str]:
         if rec.ids and state == "pending" and ctx.guard(rec.ids, recorded="public") in ("private", "stale"):
             return HELD, "awaiting_sync"
         return OK, ""
-    if rec.ids == [] and not runner._intake_related(box, rec.path):
+    if rec.ids == [] and not runner._posts_related(box, rec.path):
         return OK, ""
     if rec.ids:
         ctx.snapshot()                                # 照合できないときは失敗として記録し、再試行する
-    verdict = runner._intake_status(box, rec.data, job_id, snapshot=ctx.snapshot() if rec.ids else None)
+    verdict = runner._posts_status(box, rec.data, job_id, snapshot=ctx.snapshot() if rec.ids else None)
     if rec.ids is None and verdict == "ok":
         verdict = "unguarded"
     if verdict == "ok":
@@ -545,7 +545,7 @@ def _note_visibility(path: Path | None) -> str:
         head = path.read_text(encoding="utf-8-sig")[:4096]
     except (OSError, UnicodeError):
         return ""
-    fields, _ = intake.parse_frontmatter(head)
+    fields, _ = posts.parse_frontmatter(head)
     return str(fields.get("visibility", "")).strip().strip('"').lower()
 
 
@@ -594,7 +594,7 @@ def _privatize_event_note(path: Path, event_id: str) -> None:
     end = norm.find("\n---", 4)
     if end < 0:
         raise Failure("stop_failed")
-    fields, _ = intake.parse_frontmatter(norm)
+    fields, _ = posts.parse_frontmatter(norm)
     note_type = str(fields.get("note_type", "")).strip().strip('"')
     feed_id = str(fields.get("feed_id", "")).strip().strip('"')
     if note_type != "goalie-feed" or feed_id != event_id:
@@ -675,7 +675,7 @@ def check_event(ctx: Context, rec: Record) -> tuple[str, str]:
         return OK, ""
     # 一覧が止まっていても、非共有になった出典の出来事は state とノートの区分を自分で直す。
     # 下書きの依頼は依頼の種類（job）が取り下げる。欠落はフィードの通常の状態なので保留にしない。
-    verdict = ctx.guard(rec.ids, recorded=intake.visibility(rec.data), shared=True)
+    verdict = ctx.guard(rec.ids, recorded=posts.visibility(rec.data), shared=True)
     if verdict != "private" and rec.data.get("visibility") != "private":
         return OK, ""
     if rec.data.get("note") and rec.extra.get("base") is None:
@@ -754,8 +754,8 @@ def check_evaluation(ctx: Context, rec: Record) -> tuple[str, str]:
     if not rec.ids:
         return OK, ""
     sources = [s for values in (rec.data.get("sources") or {}).values() for s in values if isinstance(s, dict)]
-    hashes = intake.proposal_hashes({"evidence": sources}) or {}
-    verdict = ctx.guard(rec.ids, recorded=intake.visibility(*sources) if sources else "public",
+    hashes = posts.proposal_hashes({"evidence": sources}) or {}
+    verdict = ctx.guard(rec.ids, recorded=posts.visibility(*sources) if sources else "public",
                         hashes={k: v for k, v in hashes.items() if v})
     if verdict in ("private", "stale"):
         if prompt is not None and prompt.is_file() and _evaluation_current(ctx.hub, rec.data.get("id")):
@@ -986,7 +986,7 @@ def load_state(hub: Path) -> dict:
 
 
 def save_state(hub: Path, data: dict) -> None:
-    intake._atomic_write(state_path(hub), (json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode("utf-8"))
+    posts._atomic_write(state_path(hub), (json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode("utf-8"))
 
 
 def _lock_path(hub: Path) -> Path:
@@ -1360,7 +1360,7 @@ def on_restricted(hub: Path, identities: Iterable[str], snapshot: dict | None = 
                   recorded: bool = False) -> list[str]:
     """投稿が共有→非共有に厳しくなった時点で、その出典 ID を持つ派生物を探して止める。
 
-    intake.load_with_private_ids が版の台帳を更新した直後に呼ぶ。ロックを待たない（使用中なら棚卸しの差分に
+    posts.load_with_private_ids が版の台帳を更新した直後に呼ぶ。ロックを待たない（使用中なら棚卸しの差分に
     回す）。逆引きの索引は持たず、その都度派生物の共通欄を読む（索引が消えても棚卸しで復元できる）。"""
     global _ACTIVE
     restricted = {ident for ident in identities if isinstance(ident, str) and ident}
@@ -1480,7 +1480,7 @@ def today_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
 # ---------------------------------------------------------------- CLI
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="goalie derivatives", description="派生物の出典IDの棚卸し（分割・再開可能）")
+    parser = argparse.ArgumentParser(prog="goalie system derivatives", description="派生物の出典IDの棚卸し（分割・再開可能）")
     commands = parser.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="棚卸しを chunk 件まで進める（続きは次の回）")
     go.add_argument("--dir", required=True, help="ハブのフォルダ")

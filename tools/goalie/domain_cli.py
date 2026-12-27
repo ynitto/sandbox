@@ -36,7 +36,8 @@ def help_main():
     print("""usage: goalie <command> [options]
 
 管理対象:
-  intake     取り込んだ資料・出来事
+  posts      投稿・出来事（event・harvest・list・check・mark preview/run）
+  knowledge  ナレッジ（curate・digest・audit・undo・selfcheck）
   proposal   候補・提案の確認と採否
   request    承認済みの依頼
   goal       目標の初期化・表示
@@ -45,13 +46,13 @@ def help_main():
 
 設定・表示:
   system     診断・設定保守
+  system derivatives  派生物の出典IDの棚卸し（run・status）
   vault      Vault の表示・同期
 
 機械用入口:
   job        実行キュー（Copilot の機械用入口）
   run        定期の軽い処理
-  batch      バッチ実行
-  derivatives 派生物の出典IDの棚卸し（run・status）""")
+  batch      バッチ実行""")
     return 0
 
 
@@ -83,8 +84,9 @@ def main(argv, dispatch):
         return dispatch(["patterns", *remaining, *path], f"work pattern {remaining[0]}")
     actions = {
         "goal": {"init": "init", "show": "status", "tick": "tick", "act": "act", "review": "review"},
-        "intake": {"event": "event", "harvest": "harvest", "list": None, "check": None},
-        "system": {key: key for key in sorted(SYSTEM)},
+        "posts": {"event": "event", "harvest": "harvest", "list": None, "check": None, "mark": None},
+        "knowledge": dict.fromkeys(("curate", "digest", "audit", "undo", "selfcheck")),
+        "system": {**{key: key for key in sorted(SYSTEM)}, "derivatives": None},
     }[domain]
     if usage(domain, actions, arguments):
         return 0
@@ -96,9 +98,26 @@ def main(argv, dispatch):
         return fail(domain, f"unknown action: {action}")
     if actions[action]:
         return dispatch([actions[action], *path, *rest], f"{domain} {action}")
-    import intake
+    if domain == "knowledge":
+        if action == "digest":
+            import knowledge_digest
+            return knowledge_digest.main([*path, "run", *rest])
+        import knowledge_curate
+        command = {"curate": ["run"], "audit": ["run", "--audit-only"]}.get(action, [action])
+        return knowledge_curate.main([*path, *command, *rest])
+    if domain == "system":
+        import derivatives
+        if usage("system derivatives", ("run", "status"), rest):
+            return 0
+        return derivatives.main([rest[0], *path, *rest[1:]])
+    if action == "mark":
+        import posts_mark
+        if usage("posts mark", ("preview", "run"), rest):
+            return 0
+        return posts_mark.main([*path, *rest])
+    import posts
 
-    return intake.main([*path, action, *rest], prog="goalie intake")
+    return posts.main([*path, action, *rest], prog="goalie posts")
 
 
 def fail(domain, error):

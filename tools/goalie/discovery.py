@@ -195,14 +195,14 @@ def parse_policy(policy: dict, goal: Path) -> dict:
 
 
 def _post_paths(goal: Path, values: list, on: bool, label: str) -> list[str]:
-    """集約マークダウンの置き場所は goalie.json の intake（集約マークダウンの共有・非共有の置き場所）だけで決める。"""
+    """集約マークダウンの置き場所は goalie.json の posts（集約マークダウンの共有・非共有の置き場所）だけで決める。"""
     if values:
-        raise DiscoveryConfigError(f"{label}.paths は使えません。置き場所は goalie.json の intake.public・intake.private に指定してください")
+        raise DiscoveryConfigError(f"{label}.paths は使えません。置き場所は goalie.json の posts.public・posts.private に指定してください")
     if not on:
         return []
-    import intake
+    import posts as post_store
     try:
-        roots = intake.all_roots(intake.read_roots(goal))
+        roots = post_store.all_roots(post_store.read_roots(goal))
     except ValueError as exc:
         raise DiscoveryConfigError(str(exc)) from exc
     return [str(root) for root in roots]
@@ -1486,13 +1486,13 @@ INTAKE_DUE_DAYS = 3
 
 def posts(paths: list[Path], now: dt.datetime, hub: Path | None = None) -> list[dict]:
     """集約マークダウンの未完了の投稿から、期限・担当・未返信の事実を拾う（印付けの台帳の印も重ねる）。"""
-    import intake
+    import posts as post_store
     signals = []
     today = now.astimezone().date()
     wanted = {Path(path).resolve() for path in paths}
     if hub is not None:
         # 全ルートで重複を解消し、非共有の区分と記録済みの版を反映してから絞る。
-        items = [row for row in intake.scan(hub)
+        items = [row for row in post_store.scan(hub)
                  if any(Path(row["path"]).resolve().is_relative_to(root) for root in wanted)]
     else:
         raise ValueError("posts には置き場所の区分を確認できるハブが必要です")
@@ -1896,24 +1896,24 @@ def current_source(config: dict, source: dict, *, unchanged: bool, coverage: dic
 
 
 def evaluation_material(goal: Path, config: dict, excluded: set, remaining: int):
-    import intake
+    import posts as post_store
     signals = []
     snapshot = None
     for row in active_signals(goal):
-        if not intake.allowed(goal, row):
+        if not post_store.allowed(goal, row):
             continue
-        hashes = intake.proposal_hashes({"evidence": [row]})
+        hashes = post_store.proposal_hashes({"evidence": [row]})
         if hashes is None:
             continue
         if hashes:   # 集約投稿でない信号（版なし）は照合せずに残す
             if not all(hashes.values()):
                 continue   # 版の欠けた・矛盾した投稿は採用しない
             if snapshot is None:
-                snapshot = intake.guard_snapshot(goal)
+                snapshot = post_store.guard_snapshot(goal)
             try:
-                verdict = intake.guard(goal, list(hashes), hashes=hashes, recorded=intake.visibility(row),
+                verdict = post_store.guard(goal, list(hashes), hashes=hashes, recorded=post_store.visibility(row),
                                        # 共有として記録した信号は、受け箱での照合（厳格）と同じ基準で除く
-                                       shared=intake.visibility(row) == "public", snapshot=snapshot)
+                                       shared=post_store.visibility(row) == "public", snapshot=snapshot)
             except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
                 continue
             if verdict != "ok":

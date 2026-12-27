@@ -124,9 +124,9 @@ class CurateTests(unittest.TestCase):
         (key, name, commands, rule), audit = stages.slow_stages(self.ws, {})
         self.assertEqual((key, name, rule["every_min"]), ("knowledge_curate", "knowledge_curate", 15))
         self.assertIn("導入期", rule["reason"])
-        self.assertEqual(commands, [["knowledge_curate", "--dir", str(self.ws), "run"]])
-        self.assertEqual(audit[2], [commands[0] + ["--audit-only"]])
-        self.assertIn("knowledge_curate", stages.ALLOWED)
+        self.assertEqual(commands, [["goalie", "knowledge", "curate", "--dir", str(self.ws)]])
+        self.assertEqual(audit[2], [["goalie", "knowledge", "audit", "--dir", str(self.ws)]])
+        self.assertNotIn("knowledge_curate", stages.ALLOWED)
         # 番は schedule.knowledge_curate で変えられる。振り分けの段には混ぜない。
         # 振り分けの段は一覧（obsidian.json の feed.events）を使うときだけ作られる。
         (self.ws / ".goalie/obsidian.json").write_text(
@@ -498,7 +498,7 @@ class CurateTests(unittest.TestCase):
         for row in ledger["warnings"].values():
             del row["scope"]
         kc.save_ledger(self.ws, ledger)
-        with unittest.mock.patch.object(kc.intake, "ensure_gitignore", side_effect=OSError):
+        with unittest.mock.patch.object(kc.posts, "ensure_gitignore", side_effect=OSError):
             self.run_curate(audit_only=True)
         self.assertFalse(any(r["resolved_at"] for r in self.ledger()["warnings"].values()))
         self.run_curate(audit_only=True)
@@ -684,12 +684,12 @@ class CurateTests(unittest.TestCase):
         data.update(harvest={}, schedule={"harvest": {"every_min": 60}})
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         seen = []
-        with unittest.mock.patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[0]) or 0), \
+        with unittest.mock.patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[1:3]) or 0), \
                 unittest.mock.patch.object(stages, "batch_stages", stages.slow_stages), \
                 redirect_stdout(io.StringIO()), unittest.mock.patch("sys.stderr", io.StringIO()):
             for minute in (0, 1, 2):
                 self.assertEqual(stages.batch(self.ws, None, NOW + dt.timedelta(minutes=minute)), 0)
-        self.assertEqual(seen, ["knowledge_curate", "knowledge_curate", "goalie"])
+        self.assertEqual(seen, [["knowledge", "curate"], ["knowledge", "audit"], ["posts", "harvest"]])
         row = stages.load(self.ws, stages.BATCH)["stages"]["knowledge_curate"]
         self.assertIn("台帳を読めない", row["next_reason"])
         self.assertIn("15 分ごと", row["next_reason"])
@@ -862,7 +862,7 @@ class CurateTests(unittest.TestCase):
         self.assertNotIn("auto_adopt", conf)
         # 非共有をモデルへ渡す許可は、集約の allow_private_copilot とは別（明示したときだけ）
         data = json.loads((self.ws / kc.CONFIG).read_text(encoding="utf-8"))
-        data["intake"] = {"allow_private_copilot": True}
+        data["posts"] = {"allow_private_copilot": True}
         (self.ws / kc.CONFIG).write_text(json.dumps(data), encoding="utf-8")
         self.assertFalse(kc.model_allowed(kc.settings(self.ws), "private"))
         self.assertTrue(kc.model_allowed(kc.settings(self.ws), "public"))
@@ -1621,7 +1621,7 @@ class CurateTests(unittest.TestCase):
 
         saved, = (self.ws / ".goalie/curate-quarantine").glob("*.md")
         self.assertEqual(saved.read_text(encoding="utf-8"), text + "人のメモ")
-        kc.intake.verify_private_git_path(saved)
+        kc.posts.verify_private_git_path(saved)
 
     def test_failed_withdrawal_preserves_edits_and_retries(self):
         self.page("ok-page")
@@ -1634,7 +1634,7 @@ class CurateTests(unittest.TestCase):
         self.page("orphan", visibility="private")
         shutil.rmtree(self.wiki / "private")
         (self.wiki / "private").write_text("使用中", encoding="utf-8")
-        with unittest.mock.patch.object(kc.intake, "verify_private_git_path", side_effect=ValueError):
+        with unittest.mock.patch.object(kc.posts, "verify_private_git_path", side_effect=ValueError):
             result = self.run_curate()
         self.assertEqual(shared.read_bytes(), original)
         self.assertIn("共有停止", kc.describe(result))
@@ -2019,14 +2019,14 @@ class CurateTests(unittest.TestCase):
         self.run_curate()
         self.check_summary("全部承認する")
         before = self.wiki_snapshot()
-        original = kc.intake._atomic_write
+        original = kc.posts._atomic_write
 
         def fail_last(path, data):
             if path.name == "copy-3.md":
                 raise OSError("disk full")
             original(path, data)
 
-        with unittest.mock.patch.object(kc.intake, "_atomic_write", side_effect=fail_last):
+        with unittest.mock.patch.object(kc.posts, "_atomic_write", side_effect=fail_last):
             result = self.run_curate()
         self.assertIn("failed", result["warnings"])
         self.assertEqual(before, self.wiki_snapshot())
@@ -2431,14 +2431,14 @@ class CurateTests(unittest.TestCase):
 
     def test_failed_auto_apply_is_retried_not_expired(self):
         self.page("retry-me")
-        original = kc.intake._atomic_write
+        original = kc.posts._atomic_write
 
         def fail_index(path, data):
             if path.name == "index.md":
                 raise OSError("busy")
             original(path, data)
 
-        with unittest.mock.patch.object(kc.intake, "_atomic_write", side_effect=fail_index):
+        with unittest.mock.patch.object(kc.posts, "_atomic_write", side_effect=fail_index):
             result = self.run_curate()
         self.assertIn("failed", result["warnings"])
         row, = [r for r in self.ledger()["proposals"].values() if r["kind"] == "orphan"]

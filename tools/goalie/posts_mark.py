@@ -10,8 +10,8 @@ Discovery の posts とフィードは投稿の assignee・due_at・needs_reply 
 - 依頼は受け箱（hub/.copilot-jobs）経由。実行先は goalie の工程設定で決まり、この工程は Copilot になる。
 - Copilot は判定 JSON を報告に書くだけ。台帳に書くのはこのスクリプトで、値は検証してから書く。
 - 本文は資料として渡し、本文中の指示には従わせない。区切りには毎回変わる合言葉を使う。
-- 印は hub/.goalie/discovery/intake-marks.json の marks に、投稿の同一性（source:ID）と本文のハッシュで持つ。
-  intake.scan が本文の同じ投稿にだけ重ねる。集約マークダウンに値があればそちらを優先し、上書きしない。
+- 印は hub/.goalie/discovery/posts-marks.json の marks に、投稿の同一性（source:ID）と本文のハッシュで持つ。
+  posts.scan が本文の同じ投稿にだけ重ねる。集約マークダウンに値があればそちらを優先し、上書きしない。
 - 処理済みは同一性と本文のハッシュで覚える。同じ投稿の同じ本文は二度判定しない。本文が変わったら判定し直す。
 """
 from __future__ import annotations
@@ -27,27 +27,27 @@ import sys
 import time
 from pathlib import Path
 
-import intake
+import posts
 import runner
 
-LEDGER = intake.MARKS_LEDGER
-LOCK = Path(".goalie/discovery/intake-marks.lock")
+LEDGER = posts.MARKS_LEDGER
+LOCK = Path(".goalie/discovery/posts-marks.lock")
 STAGE = "candidate_generation"
-LABEL = "intake-mark"
+LABEL = "posts-mark"
 MAX_ITEMS = 10
 MAX_BODY = 4000
 MAX_ATTEMPTS = 3
 MAX_PROCESSED = 5000
 PENDING_STALE = 24 * 3600
 LOCK_STALE = 3600
-MARK_KEYS = intake.MARKS
+MARK_KEYS = posts.MARKS
 MAX_MARKS = 20000
-VERSION = intake.MARKS_VERSION
+VERSION = posts.MARKS_VERSION
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
 
 
-class Locked(Exception):
+class Locked(ValueError):
     pass
 
 
@@ -57,7 +57,13 @@ def _now() -> dt.datetime:
     return dt.datetime.now().astimezone()
 
 
+def check_legacy_ledger(hub: Path) -> None:
+    if not (hub / LEDGER).exists() and (hub / posts.OLD_MARKS_LEDGER).exists():
+        raise ValueError("旧印台帳があります。初期設定ウィザードを再実行してください")
+
+
 def load_ledger(hub: Path) -> dict:
+    check_legacy_ledger(Path(hub))
     path = Path(hub) / LEDGER
     try:
         data = runner.read_export_json(path)
@@ -82,7 +88,7 @@ def load_ledger(hub: Path) -> dict:
                 or not isinstance(pending.get("batch_id"), str) or not isinstance(pending.get("submitted_at"), str)
                 or any(not isinstance(item, dict) or not isinstance(item.get(key), str)
                        for item in items for key in ("id", "identity", "body_hash"))
-                or any(not item["identity"] or item.get("visibility") not in intake.VISIBILITIES
+                or any(not item["identity"] or item.get("visibility") not in posts.VISIBILITIES
                        for item in items)
                 or len({item["id"] for item in items}) != len(items)):
             raise ValueError(f"{path} の pending が不正です")
@@ -95,12 +101,13 @@ def save_ledger(hub: Path, ledger: dict) -> None:
         if len(rows) > limit:
             ledger[key] = dict(sorted(rows.items(), key=lambda kv: str(kv[1].get("at", "")))[-limit:])
     text = json.dumps(ledger, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
-    intake._atomic_write(Path(hub) / LEDGER, text.encode("utf-8"))
+    posts._atomic_write(Path(hub) / LEDGER, text.encode("utf-8"))
 
 
-class _Lock:
-    def __init__(self, hub: Path):
-        self.path = Path(hub) / LOCK
+class LedgerLock:
+    def __init__(self, hub: Path, *, lock=LOCK, recover_stale=True):
+        self.path = Path(hub) / lock
+        self.recover_stale = recover_stale
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,7 +116,7 @@ class _Lock:
                 fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             except FileExistsError:
                 try:
-                    if time.time() - self.path.stat().st_mtime > LOCK_STALE:
+                    if self.recover_stale and time.time() - self.path.stat().st_mtime > LOCK_STALE:
                         self.path.unlink(missing_ok=True)
                         continue
                 except OSError:
@@ -127,7 +134,7 @@ class _Lock:
 # ---------------------------------------------------------------- 項目の選び方
 
 def body_hash(body: str) -> str:
-    return intake.body_hash(body)
+    return posts.body_hash(body)
 
 
 def key_of(identity: str, digest: str) -> str:
@@ -268,7 +275,7 @@ def apply_marks(ledger: dict, current: dict, pending_item: dict, mark: dict, sta
     ledger["marks"][item["identity"]] = {
         **previous,
         "body_hash": item["body_hash"], "at": stamp, "marked_by": "copilot",
-        "visibility": intake.visibility(item, pending_item, previous), **wanted,
+        "visibility": posts.visibility(item, pending_item, previous), **wanted,
     }
     return "marked"
 
@@ -288,13 +295,13 @@ def _job_alive(box: Path, job_id: str) -> bool:
 
 def _check(hub, item, snapshot):
     key = item["identity"]
-    return intake.guard(hub, [key], recorded=item["visibility"], hashes={key: item["body_hash"]}, snapshot=snapshot)
+    return posts.guard(hub, [key], recorded=item["visibility"], hashes={key: item["body_hash"]}, snapshot=snapshot)
 
 
 def _fail(hub, ledger: dict, pending: dict, reason: str, stamp: str) -> int:
     """失敗したバッチの項目は次の回に出し直す。同じ本文が続けて失敗したら諦めて処理済みにする。"""
     given_up = 0
-    snapshot = intake.guard_snapshot(hub)
+    snapshot = posts.guard_snapshot(hub)
     for item in pending["items"]:
         if _check(hub, item, snapshot) != "ok":
             continue
@@ -302,7 +309,7 @@ def _fail(hub, ledger: dict, pending: dict, reason: str, stamp: str) -> int:
         count = int(ledger["attempts"].get(key, 0)) + 1
         if count >= MAX_ATTEMPTS:
             ledger["processed"][key] = {"at": stamp, "result": "failed", "batch_id": pending["batch_id"],
-                                        "reason": reason[:120], "visibility": intake.visibility(item)}
+                                        "reason": reason[:120], "visibility": posts.visibility(item)}
             ledger["attempts"].pop(key, None)
             given_up += 1
         else:
@@ -319,7 +326,7 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
         return summary
     box = runner.box_of(hub)
     stamp = now.isoformat(timespec="seconds")
-    if runner.intake_unsent(box, pending["job_id"]):
+    if runner.posts_unsent(box, pending["job_id"]):
         # 未送信なので失敗回数を増やさず、現在の投稿から作り直す。
         ledger["pending"] = None
         return {"state": "unsent", "batch_id": pending["batch_id"]}
@@ -336,7 +343,7 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
             age = now.timestamp() - dt.datetime.fromisoformat(pending["submitted_at"]).timestamp()
         except (KeyError, ValueError):
             age = PENDING_STALE + 1
-        if not _job_alive(box, pending["job_id"]) or (age > PENDING_STALE and not runner.intake_held(box, pending["job_id"])):
+        if not _job_alive(box, pending["job_id"]) or (age > PENDING_STALE and not runner.posts_held(box, pending["job_id"])):
             # まだ拾われていない古い依頼は取り下げる（出し直しと二重にならないように）。
             waiting = box / "pending" / f"{pending['job_id']}.md"
             if waiting.is_file():
@@ -357,7 +364,7 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
         gave_up = _fail(hub, ledger, pending, str(exc), stamp)
         return {"state": "invalid", "batch_id": pending["batch_id"], "reason": str(exc), "gave_up": gave_up}
     counts = {"marked": 0, "none": 0, "changed": 0, "gone": 0}
-    snapshot = intake.guard_snapshot(hub)
+    snapshot = posts.guard_snapshot(hub)
     current = snapshot.get("items", {})
     for item in pending["items"]:
         verdict = _check(hub, item, snapshot)
@@ -371,7 +378,7 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
         ledger["attempts"].pop(key, None)
         if outcome in ("marked", "none"):
             entry = {"at": stamp, "result": outcome, "batch_id": pending["batch_id"], "why": mark["why"],
-                     "visibility": intake.visibility(item, current[item["identity"]])}
+                     "visibility": posts.visibility(item, current[item["identity"]])}
             entry.update({name: mark[name] for name in MARK_KEYS if mark[name]})
             ledger["processed"][key] = entry
     ledger["pending"] = None
@@ -381,7 +388,7 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
 def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int) -> dict:
     if ledger.get("pending"):
         return {"state": "busy"}
-    items = candidates(intake.model_items(hub), ledger, limit)
+    items = candidates(posts.model_items(hub), ledger, limit)
     if not items:
         return {"state": "empty"}
     keys = [key_of(item["identity"], item["body_hash"]) for item in items]
@@ -396,7 +403,7 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int)
     # 送る前に「この ID で送る」を残す。送った直後に止められても、次の回は受け箱を照合してから決める。
     save_ledger(hub, ledger)
     hashes = {item["identity"]: item["body_hash"] for item in items}
-    check = {"identities": list(hashes), "hashes": hashes, "visibility": intake.visibility(*items), "shared": False}
+    check = {"identities": list(hashes), "hashes": hashes, "visibility": posts.visibility(*items), "shared": False}
     runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id, intake_guard=check)
     ledger["pending"].pop("sending")
     return {"state": "submitted", "batch_id": batch_id, "job_id": job_id, "items": len(items)}
@@ -404,11 +411,12 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int)
 
 def run(hub: Path, me: list[str] | None = None, limit: int = MAX_ITEMS, now: dt.datetime | None = None) -> dict:
     hub = Path(hub)
-    if intake.read_roots(hub) is None:
-        raise ValueError(f"{hub / intake.CONFIG} の intake に集約マークダウンの置き場所（public・private）がありません。"
+    check_legacy_ledger(hub)
+    if posts.read_roots(hub) is None:
+        raise ValueError(f"{hub / posts.CONFIG} の posts に集約マークダウンの置き場所（public・private）がありません。"
                          "初期設定で置き場所を決めてください")
     now = now or _now()
-    with _Lock(hub):
+    with LedgerLock(hub):
         ledger = load_ledger(hub)
         collected = collect(hub, ledger, now)
         submitted = submit(hub, ledger, now, me or [], limit)
@@ -451,7 +459,8 @@ def main(argv: list[str] | None = None) -> int:
         if not 1 <= args.max_items <= 50:
             raise ValueError("--max-items は 1〜50 で指定してください")
         if args.command == "preview":
-            items = candidates(intake.model_items(hub), load_ledger(hub), args.max_items)
+            ledger = load_ledger(hub)
+            items = candidates(posts.model_items(hub), ledger, args.max_items)
             for item in items:
                 print(f"{item['identity']}\t{item['title']}")
             if not items:

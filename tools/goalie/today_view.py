@@ -13,7 +13,7 @@ import layout
 import re
 from urllib.parse import urlsplit
 
-import intake
+import posts
 import today_candidates as candidates
 from today_common import MAX_BYTES, bounded_text, fresh_timestamp, reject_link
 from today_state import CancelledApprovalError
@@ -87,7 +87,7 @@ def render(service, requests=None):
         line = ""
     if line:
         text += [line, ""]
-    warnings = intake.warning_lines(service.hub)
+    warnings = posts.warning_lines(service.hub)
     if warnings:
         text += ["## 集約の警告", "", *warnings, ""]
     # 派生物の出典確認は期限超過・連続失敗・保留のときだけ 1 行（件数だけ。正常な分割処理の途中は出さない）。
@@ -232,7 +232,7 @@ def render_note(service, snapshot, requests):
     if (bounded_text(path) if path.exists() else None) != before:
         raise ValueError("The note changed while reading; retry on the next cycle")
     if text != before:
-        intake._atomic_write(path, text.encode("utf-8"))
+        posts._atomic_write(path, text.encode("utf-8"))
     ob.redirect_stock_home(snapshot.base)
     redirect_old_notes(snapshot.base)
     return {"state": "unchanged" if text == before else "rendered", "note": NOTE}
@@ -258,7 +258,7 @@ def redirect_old_notes(base):
                     if bounded_text(backup) != old:
                         continue
                 if bounded_text(old_path) == old:
-                    intake._atomic_write(old_path, stub.encode("utf-8"))
+                    posts._atomic_write(old_path, stub.encode("utf-8"))
         except (OSError, ValueError):
             continue  # Unreadable old notes must not block the current one.
 

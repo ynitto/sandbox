@@ -40,8 +40,8 @@ class JobDelegationTests(unittest.TestCase):
         report.write_text(body, encoding="utf-8")
         before = {path.name: path.read_bytes() for path in legacy.iterdir()}
 
-        for command in (("goal", "init"), ("goal", "show"), ("intake", "event", "--text", "test"),
-                        ("intake", "harvest"), ("proposal", "list")):
+        for command in (("goal", "init"), ("goal", "show"), ("posts", "event", "--text", "test"),
+                        ("posts", "harvest"), ("proposal", "list")):
             with self.subTest(command=command):
                 result = self.call(GOALIE, *command, *args)
                 self.assertEqual(result.returncode, 2)
@@ -52,7 +52,7 @@ class JobDelegationTests(unittest.TestCase):
         self.assertEqual({path.name: path.read_bytes() for path in legacy.iterdir()}, before)
         legacy.rename(current)
         self.assert_ok(self.call(GOALIE, "goal", "show", *args))
-        self.assert_ok(self.call(GOALIE, "intake", "event", *args, "--text", "test"))
+        self.assert_ok(self.call(GOALIE, "posts", "event", *args, "--text", "test"))
         self.assertEqual((current / report.name).read_text(encoding="utf-8"), body)
 
     def test_hook_denies_tool_until_work_directory_is_renamed(self):

@@ -1,7 +1,7 @@
 # agent-batch.yaml として Dagu の DAG ディレクトリに配置する。agent-cycle.yaml と同じハブ・同じ goalie.py を指す。
 # バッチの段（印付け、候補収集（harvest、既定は 6・13・20 時）、ナレッジ整理 など）をまとめて動かす DAG。
 # 毎分起動し、goalie batch が番の段を 1 件だけ前景で動かす。番が無ければすぐ終わる。
-# 何をいつ動かすかはハブの .goalie/config/goalie.json（schedule・intake・harvest）で決め、この DAG は変えない。
+# 何をいつ動かすかはハブの .goalie/config/goalie.json（schedule・posts・harvest）で決め、この DAG は変えない。
 # 段を足すとき（Redmine の取り込みなど）も goalie の段の表に足すだけで、この DAG は変えない。
 # 前の回が動いている間に来た回は Dagu が飛ばす。取り逃した予定枠などは goalie の記録（.goalie/batch.json）が補う。
 # 時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直す。

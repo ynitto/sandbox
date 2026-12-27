@@ -56,7 +56,7 @@ class RunTests(unittest.TestCase):
                     ["run", "--dir", str(self.ws), "--outbox", str(self.outbox),
                      "--proposal-inbox", str(self.inbox), "--settle-sec", "0"]), goalie)
         self.assertEqual(code, 0, stderr.getvalue())
-        self.assertEqual(calls, ["vault import", "derivatives run", "proposal import-decisions", "proposal export",
+        self.assertEqual(calls, ["vault import", "system derivatives", "proposal import-decisions", "proposal export",
                                  "work cycle", "job route-sync", "job detect-stuck", "vault export"])
         data = json.loads((self.ws / stages.SCHEDULE).read_text(encoding="utf-8"))
         self.assertEqual(list(data["stages"]), ["vault-import", "derivatives", "proposals", "cycle", "jobs",
@@ -302,7 +302,7 @@ class SlowStageTests(unittest.TestCase):
         # 常設の監査段を確認してから、各段の単独動作を検証する。
         specs = stages.slow_stages(hub, config, now)
         audit, = [spec for spec in specs if spec[0] == "knowledge_curate_audit"]
-        self.assertEqual(audit[2], [["knowledge_curate", "--dir", str(hub), "run", "--audit-only"]])
+        self.assertEqual(audit[2], [["goalie", "knowledge", "audit", "--dir", str(hub)]])
         return [spec for spec in specs if spec != audit]
 
     def test_audit_interval_caps_global_minimum(self):
@@ -327,7 +327,7 @@ class SlowStageTests(unittest.TestCase):
     def test_only_missing_schedule_keys_use_defaults(self):
         self.feed()
         now = dt.datetime(2026, 12, 20, 9, tzinfo=dt.timezone.utc)
-        config = dict(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, feed_triage={},
+        config = dict(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, feed_triage={},
                       knowledge_curate={}, harvest={})
         rules = {key: rule for key, _, _, rule in stages.batch_stages(self.ws, config, now)}
         self.assertEqual(rules, {
@@ -356,7 +356,7 @@ class SlowStageTests(unittest.TestCase):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
         now = dt.datetime.now().astimezone()
         code, calls = self.batch(now)
-        self.assertEqual((code, calls), (0, [["intake", "harvest", "--dir", str(self.ws)]]))
+        self.assertEqual((code, calls), (0, [["posts", "harvest", "--dir", str(self.ws)]]))
         row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
         self.assertEqual((row["state"], row["failures"]), ("成功", 0))
         self.assertNotIn("last_success_slot", row)   # 分ごとの規則の枠は記録しない（"T" を含んでも時刻の枠ではない）
@@ -368,7 +368,7 @@ class SlowStageTests(unittest.TestCase):
 
     def test_batch_alternates_kinds_and_runs_harvest_per_goal(self):
         other = self.ws.parent / "goal-b"
-        self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={"goals": [str(self.ws), str(other)]},
+        self.configure(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={"goals": [str(self.ws), str(other)]},
                        schedule={"marking": {"every_min": 1}, "harvest": {"every_min": 60}})
         now = dt.datetime.now().astimezone()
         seen = []
@@ -378,7 +378,7 @@ class SlowStageTests(unittest.TestCase):
                     patch.object(stages, "batch_stages", self.configured_stages):
                 self.quiet(stages.batch, self.ws, goalie, now + dt.timedelta(minutes=minute * 2))
         # 1 回 1 件、印付けと harvest を交互に。harvest は目標ごとに 1 件。
-        self.assertEqual(seen, ["intake_mark", str(self.ws), "intake_mark", str(other)])
+        self.assertEqual(seen, ["posts_mark", str(self.ws), "posts_mark", str(other)])
 
     def test_harvest_runs_once_per_slot_of_the_default_times(self):
         self.configure(harvest={})
@@ -400,17 +400,17 @@ class SlowStageTests(unittest.TestCase):
             with self.subTest(at=bad):
                 layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)
                 # 時刻の欠落・不正は既定に倒さず、不正として扱う。
-                self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={},
+                self.configure(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={},
                                knowledge_curate={}, schedule={"harvest": bad})
                 seen = []
-                main = lambda argv: seen.append(argv[0]) or 0   # noqa: E731
+                main = lambda argv: seen.append(argv[2] if argv[0] == "goalie" else argv[0]) or 0   # noqa: E731
                 with patch.object(stages, "call", side_effect=lambda argv, g: main(argv)):
                     for minute in range(3):
                         self.assertEqual(self.batch(now + dt.timedelta(minutes=minute * 20))[0], 0)
                 # harvest の規則が不正でも、印付けと整理は動く。
-                self.assertIn("intake_mark", seen)
-                self.assertIn("knowledge_curate", seen)
-                self.assertNotIn("goalie", seen)
+                self.assertIn("posts_mark", seen)
+                self.assertIn("curate", seen)
+                self.assertNotIn("harvest", seen)
                 row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
                 self.assertEqual(row["state"], "失敗")
                 self.assertTrue(row["reason"].startswith("設定不正: 番の規則 at が不正です"), row["reason"])
@@ -425,16 +425,16 @@ class SlowStageTests(unittest.TestCase):
             with self.subTest(rule=bad):
                 layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)
                 # オブジェクトでない規則も既定に倒さず、その段だけ不正として扱う。
-                self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={},
+                self.configure(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={},
                                knowledge_curate={}, schedule={"harvest": bad})
                 seen = []
-                main = lambda argv: seen.append(argv[0]) or 0   # noqa: E731
+                main = lambda argv: seen.append(argv[2] if argv[0] == "goalie" else argv[0]) or 0   # noqa: E731
                 with patch.object(stages, "call", side_effect=lambda argv, g: main(argv)):
                     for minute in range(3):
                         self.assertEqual(self.batch(now + dt.timedelta(minutes=minute * 20))[0], 0)
-                self.assertIn("intake_mark", seen)
-                self.assertIn("knowledge_curate", seen)
-                self.assertNotIn("goalie", seen)
+                self.assertIn("posts_mark", seen)
+                self.assertIn("curate", seen)
+                self.assertNotIn("harvest", seen)
                 row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
                 self.assertEqual(row["state"], "失敗")
                 self.assertTrue(row["reason"].startswith("設定不正: 番の規則はオブジェクトで書いてください"),
@@ -445,13 +445,13 @@ class SlowStageTests(unittest.TestCase):
         # 時刻の既定（harvest の 6・13・20 時）はほかの段には無い。every_min も at も無ければその段だけ設定不正。
         tz = dt.timezone(dt.timedelta(hours=9))
         now = dt.datetime(2026, 12, 20, 9, 0, tzinfo=tz)
-        self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, knowledge_curate={},
+        self.configure(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, knowledge_curate={},
                        schedule={"marking": {"grace_hours": 6}})
         seen = []
-        with patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[0]) or 0):
+        with patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[2] if argv[0] == "goalie" else argv[0]) or 0):
             self.assertEqual(self.batch(now)[0], 0)
-        self.assertNotIn("intake_mark", seen)
-        self.assertIn("knowledge_curate", seen)
+        self.assertNotIn("posts_mark", seen)
+        self.assertIn("curate", seen)
         row = stages.load(self.ws, stages.BATCH)["stages"]["marking"]
         self.assertTrue(row["reason"].startswith("設定不正: 番の規則 at が不正です"), row["reason"])
 
@@ -515,24 +515,35 @@ class SlowStageTests(unittest.TestCase):
         with runner.result_export_lock(self.ws / stages.BATCH_LOCK):
             self.assertEqual(self.batch(dt.datetime.now().astimezone()), (0, []))
 
-    def test_intake_stage_is_only_the_marking_batch(self):
+    def test_marking_uses_only_common_locations_and_keeps_audit(self):
+        block = {"public": ["/shared"], "me": ["new"]}
+        for prior in ({"public": ["/other"]}, {"sources": []}):
+            config = {"posts": block, "intake": prior}
+            names = {spec[0] for spec in stages.batch_stages(self.ws, config)}
+            self.assertNotIn("marking", names)
+            self.assertTrue({"derivatives", "knowledge_curate_audit"} <= names)
+        config = {"posts": block, "intake": {"public": ["/shared"], "me": ["old"]}}
+        mark = next(spec for spec in stages.slow_stages(self.ws, config) if spec[0] == "marking")
+        self.assertEqual(mark[2][0][-4:], ["--me", "new", "--me", "old"])
+
+    def test_posts_stage_is_only_the_marking_batch(self):
         # 取得と集約マークダウンづくりは外の仕組み。goalie の段は印付け（marking）だけ。
-        self.configure(intake={"public": ["C:/aggregated"], "private": ["C:/aggregated-private"], "me": ["にっと"]})
+        self.configure(posts={"public": ["C:/aggregated"], "private": ["C:/aggregated-private"], "me": ["にっと"]})
         (key, name, commands, rule), = self.configured_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual((key, name, rule), ("marking", "marking", {"every_min": 5}))
         # 旧名の schedule.intake は読まない（互換層は無い）。
-        self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]},
+        self.configure(posts={"public": ["C:/aggregated"], "me": ["にっと"]},
                        schedule={"intake": {"every_min": 1}, "marking": {"every_min": 7}})
         (_, _, _, rule), = self.configured_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual(rule, {"every_min": 7})
-        self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, schedule={"intake": {"every_min": 1}})
+        self.configure(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, schedule={"intake": {"every_min": 1}})
         (_, _, _, rule), = self.configured_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual(rule, {"every_min": 5})
-        self.assertEqual(commands, [["intake_mark", "--dir", str(self.ws), "run", "--me", "にっと"]])
+        self.assertEqual(commands, [["posts_mark", "--dir", str(self.ws), "run", "--me", "にっと"]])
         # 置き場所か本人の呼び名が無ければ段を作らない。旧の取り込み設定（teams など）は読まない。
-        for intake in ({"me": ["にっと"]}, {"public": ["C:/aggregated"]}, {"teams": ["C:/raw"], "me": ["にっと"]}):
-            self.configure(intake=intake)
-            self.assertEqual(self.configured_stages(self.ws, stages.read_config(self.ws)), [], intake)
+        for posts in ({"me": ["にっと"]}, {"public": ["C:/aggregated"]}, {"teams": ["C:/raw"], "me": ["にっと"]}):
+            self.configure(posts=posts)
+            self.assertEqual(self.configured_stages(self.ws, stages.read_config(self.ws)), [], posts)
         for old in ("intake_adapters", "intake_archive", "intake_cleanup", "raw_cleanup"):
             self.assertNotIn(old, stages.ALLOWED)
 
@@ -544,7 +555,7 @@ class SlowStageTests(unittest.TestCase):
 
     def test_feed_triage_stage_comes_from_config(self):
         self.feed()
-        self.configure(intake={"me": ["にっと"]}, feed_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
+        self.configure(posts={"me": ["にっと"]}, feed_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
         specs = {key: (commands, rule) for key, _name, commands, rule in self.configured_stages(self.ws, stages.read_config(self.ws))}
         self.assertEqual(set(specs), {"feed_triage"})   # 旧の片付けの設定は読まない
         (triage, digest), rule = specs["feed_triage"]
@@ -554,8 +565,8 @@ class SlowStageTests(unittest.TestCase):
         self.assertEqual(triage[-2:], ["--max-per-day", "50"])
         self.assertIn("feed_triage", stages.ALLOWED)
         # ナレッジのまとめは新しい段にせず、振り分けと同じ回の 2 つ目のコマンドにする
-        self.assertEqual(digest, ["knowledge_digest", "--dir", str(self.ws), "run"])
-        self.assertIn("knowledge_digest", stages.ALLOWED)
+        self.assertEqual(digest, ["goalie", "knowledge", "digest", "--dir", str(self.ws)])
+        self.assertNotIn("knowledge_digest", stages.ALLOWED)
 
     def test_digest_switches_in_one_slot(self):
         for listing in (True, False):
@@ -569,7 +580,7 @@ class SlowStageTests(unittest.TestCase):
                         triage = listing and feed
                         expected = ["feed_triage"] if triage else []
                         if digest is True or (digest is None and triage):
-                            expected.append("knowledge_digest")
+                            expected.append("goalie")
                         self.assertEqual(len(specs), int(bool(expected)))
                         if specs:
                             self.assertEqual([cmd[0] for cmd in specs[0][2]], expected)
@@ -582,7 +593,7 @@ class SlowStageTests(unittest.TestCase):
         self.assertEqual([argv[0] for argv in specs["feed_triage"]], ["feed_triage"])
         # 振り分けの設定がなくても、まとめの明示 ON なら同じ枠で単独実行する。
         specs = self.configured_stages(self.ws, {"knowledge_digest": {"enabled": True}})
-        self.assertEqual([cmd[0] for cmd in specs[0][2]], ["knowledge_digest"])
+        self.assertEqual([cmd[0] for cmd in specs[0][2]], ["goalie"])
         self.configure(knowledge_digest={})
         self.assertEqual(self.configured_stages(self.ws, stages.read_config(self.ws)), [])
 
@@ -610,7 +621,7 @@ class SlowStageTests(unittest.TestCase):
                 # まとめを明示 ON にすると、一覧が止まっていても単独で動く。
                 self.configure(**config, knowledge_digest={"enabled": True})
                 specs = self.configured_stages(self.ws, stages.read_config(self.ws))
-                self.assertEqual([cmd[0] for cmd in specs[0][2]], ["knowledge_digest"])
+                self.assertEqual([cmd[0] for cmd in specs[0][2]], ["goalie"])
                 self.assertIs(knowledge_digest.settings(self.ws)["enabled"], True)
 
 

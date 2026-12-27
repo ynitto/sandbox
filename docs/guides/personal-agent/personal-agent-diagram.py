@@ -71,11 +71,12 @@ BOXES = {
     "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・確認待ち件数", 125, 865, "storage"),
     "batch": ("goalie", "batch", "番の段を 1 件実行", 635, 530, "program"),
     "run": ("goalie", "run", "毎分の巡回", 970, 530, "program"),
-    "marking": ("goalie", "marking", "投稿の印付け", 620, 645, "program"),
-    "harvest": ("goalie", "harvest・候補収集", "既定 6・13・20 時", 620, 716, "program"),
-    "triage": ("goalie", "feed_triage", "振り分け→まとめ", 775, 640, "program"),
-    "curate": ("goalie", "ナレッジ整理 既定ON", "探索は適応間隔\n監査は15分ごと\nOFFでも撤回", 910, 640, "program"),
-    "derivatives": ("goalie", "derivatives", "出典照合・毎分継続", 1350, 597, "program"),
+    # 箱の見出しはドメインの責任、2 行目に実際のコマンド名を小さく書く（段名・箱の ID は内部名のまま）。
+    "marking": ("goalie", "印付け", "posts mark", 620, 645, "program"),
+    "harvest": ("goalie", "候補収集", "posts harvest", 620, 716, "program"),
+    "triage": ("goalie", "振り分け→まとめ", "feed_triage\nknowledge digest", 775, 640, "program"),
+    "curate": ("goalie", "ナレッジ整理 既定ON", "knowledge curate\naudit 15分ごと\nOFFでも撤回", 910, 640, "program"),
+    "derivatives": ("goalie", "出典照合・毎分継続", "system derivatives", 1350, 597, "program"),
     "kiro": ("local", "Kiro CLI", "設定した工程のみ", 1220, 1120, "program"),
     "work": ("goalie", "work", "継続案件", 1230, 665, "program"),
     "vault-cmd": ("goalie", "vault", "入出力・投影", 660, 865, "program"),
@@ -153,7 +154,7 @@ CROSSINGS = [("e-job-kiro", "e-copilot-job"), ("e-run-derivatives", "e-run-work"
              ("e-curate-wiki", "e-md-vault"), ("e-curate-wiki", "e-digest-wiki"),
              ("e-md-triage", "e-batch-harvest"), ("e-digest-wiki", "e-md-vault"), ("e-md-triage", "e-batch-marking"), ("e-md-triage", "e-batch-triage")]
 
-MAINTENANCE = "ウィザード既定（Windows）：C:/work/hub　｜　04:30 棚卸し開始　｜　まとめ＝knowledge_digest（振り分けに追随）　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
+MAINTENANCE = "ウィザード既定（Windows）：C:/work/hub　｜　候補収集 6・13・20 時、04:30 棚卸し開始　｜　まとめ（knowledge digest）は振り分けに追随　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → 停止 → 控えを作成・削除 → 再診断"
 H += 54
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)

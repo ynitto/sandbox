@@ -86,19 +86,19 @@
         <mxCell id="run" value="&lt;b&gt;run&lt;/b&gt;&lt;br&gt;毎分の巡回" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="365" y="45" width="250" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="marking" value="&lt;b&gt;marking&lt;/b&gt;&lt;br&gt;投稿の印付け" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="marking" value="&lt;b&gt;印付け&lt;/b&gt;&lt;br&gt;posts mark" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="15" y="160" width="115" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="harvest" value="&lt;b&gt;harvest・候補収集&lt;/b&gt;&lt;br&gt;既定 6・13・20 時" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="harvest" value="&lt;b&gt;候補収集&lt;/b&gt;&lt;br&gt;posts harvest" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="15" y="231" width="150" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="triage" value="&lt;b&gt;feed_triage&lt;/b&gt;&lt;br&gt;振り分け→まとめ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="triage" value="&lt;b&gt;振り分け→まとめ&lt;/b&gt;&lt;br&gt;feed_triage&lt;br&gt;knowledge digest" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="170" y="155" width="130" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="curate" value="&lt;b&gt;ナレッジ整理 既定ON&lt;/b&gt;&lt;br&gt;探索は適応間隔&lt;br&gt;監査は15分ごと&lt;br&gt;OFFでも撤回" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="curate" value="&lt;b&gt;ナレッジ整理 既定ON&lt;/b&gt;&lt;br&gt;knowledge curate&lt;br&gt;audit 15分ごと&lt;br&gt;OFFでも撤回" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="305" y="155" width="140" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="derivatives" value="&lt;b&gt;derivatives&lt;/b&gt;&lt;br&gt;出典照合・毎分継続" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="derivatives" value="&lt;b&gt;出典照合・毎分継続&lt;/b&gt;&lt;br&gt;system derivatives" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="745" y="112" width="215" height="54" as="geometry" />
         </mxCell>
         <mxCell id="kiro" value="&lt;b&gt;Kiro CLI&lt;/b&gt;&lt;br&gt;設定した工程のみ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
@@ -441,7 +441,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="maintenance" value="ウィザード既定（Windows）：C:/work/hub　｜　04:30 棚卸し開始　｜　まとめ＝knowledge_digest（振り分けに追随）　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">
+        <mxCell id="maintenance" value="ウィザード既定（Windows）：C:/work/hub　｜　候補収集 6・13・20 時、04:30 棚卸し開始　｜　まとめ（knowledge digest）は振り分けに追随　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → 停止 → 控えを作成・削除 → 再診断" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">
           <mxGeometry x="0" y="1730" width="2420" height="54" as="geometry"/>
         </mxCell>
       </root>

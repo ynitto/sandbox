@@ -30,7 +30,7 @@ import feed_levels as fl
 import feed_audit
 import feed_switch
 import layout
-import intake
+import posts as post_store
 import learning
 import obsidian_frontend as ob
 import runner
@@ -169,7 +169,7 @@ def parse_time(value: str) -> dt.datetime | None:
 def event_key(item: dict) -> str:
     """同じ出来事の鍵。スレッドの ID があればスレッド単位、無ければ項目単位。"""
     if item.get("thread_id"):
-        return "thread:" + intake.scoped_key(item["source"], item["scope"], item["thread_id"])
+        return "thread:" + post_store.scoped_key(item["source"], item["scope"], item["thread_id"])
     return f"item:{item['identity']}"
 
 
@@ -373,10 +373,10 @@ def cc_only(posts: list[tuple[dict, dict]], me: list[str]) -> bool:
 
 
 def config_me(hub: Path) -> list[str]:
-    """本人の呼び名（.goalie/config/goalie.json の intake.me）。メンションを規則で拾うのに使う。"""
+    """本人の呼び名（.goalie/config/goalie.json の posts.me）。メンションを規則で拾うのに使う。"""
     try:
         data = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8-sig"))
-        names = (data.get("intake") or {}).get("me") or []
+        names = post_store.config_block(data).get("me") or []
     except (OSError, ValueError, AttributeError):
         return []
     return [name.strip() for name in names if isinstance(name, str) and name.strip()] if isinstance(names, list) else []
@@ -635,11 +635,11 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         state["started_at"] = stamp(now)
     horizon = now.timestamp() - backfill_hours * 3600
     # 版の式が変わったら、記録済みの投稿の版を通知せずに置き換える（全件が「変わった」として出ないように）。
-    if state.get("hash_version") != intake.HASH_VERSION:
+    if state.get("hash_version") != post_store.HASH_VERSION:
         # 欠落中の投稿も次に見えたときに一度だけ基準を更新する。部分走査が続いても以後の編集を抑えない。
         for row in items.values():
             row.pop("hash", None)
-        state["hash_version"] = intake.HASH_VERSION
+        state["hash_version"] = post_store.HASH_VERSION
     created = []
     for ident in sorted(scanned, key=lambda key: item_time(scanned[key])):
         item = scanned[ident]
@@ -894,11 +894,11 @@ def enqueue_proposal(hub: Path, g, roots: list[Path], event_id: str, event: dict
         raise ValueError("元のメモを読めません")
     why = f"{prop['why']}（手順: {' → '.join(prop['steps'])}。完了の目安: {prop['done_when']}）"
     label = "出来事 " + event_id
-    record = {"visibility": intake.visibility(event, *members), "id": pid, "title": prop["title"], "why": why, "size": prop["size"], "risk": prop["risk"],
+    record = {"visibility": post_store.visibility(event, *members), "id": pid, "title": prop["title"], "why": why, "size": prop["size"], "risk": prop["risk"],
               "suggested_route": prop["route"], "received_at": stamp(now), "status": "pending", "revision": 1,
               "decision": None, "append_target": None, "sources": [label],
               "signal_ids": sorted({row["signal_id"] for row in rows}), "evidence": rows,
-              "source_ids": derivatives.stamp_ids("proposal", intake.proposal_identities({"evidence": rows}),
+              "source_ids": derivatives.stamp_ids("proposal", post_store.proposal_identities({"evidence": rows}),
                                                   aggregated=True),
               "origin": "feed", "feed_event": event_id, "feed_note": event.get("note", ""),
               "steps": prop["steps"], "done_when": prop["done_when"]}
@@ -910,7 +910,7 @@ def enqueue_proposal(hub: Path, g, roots: list[Path], event_id: str, event: dict
 def request_draft(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: list[dict], scanned: dict,
                   state: dict, limit: int, note_text: str, now: dt.datetime) -> str:
     """提案の依頼をハブの受け箱に置く。戻り値は経過に書く 1 行。"""
-    if not intake.allowed(hub, event, *members) or not all(i in scanned for i in event["identities"]):
+    if not post_store.allowed(hub, event, *members) or not all(i in scanned for i in event["identities"]):
         reason = "非共有の送信が無効か、投稿が不足しているため提案を作れません"
         event["propose"] = {"status": FAILED, "reason": reason}
         return reason
@@ -928,7 +928,7 @@ def request_draft(hub: Path, g, roots: list[Path], event_id: str, event: dict, m
     draft_id = f"fp-{event_id[3:13]}-{pinned[:10]}"
     attempt = prior.get("attempt", 0) + 1 if prior.get("draft_id") == draft_id else 1
     prompt = build_prompt(draft_id, event, members, note_text, secrets.token_hex(8))
-    check = {"identities": list(event["identities"]), "visibility": intake.visibility(event, *members),
+    check = {"identities": list(event["identities"]), "visibility": post_store.visibility(event, *members),
              "hashes": {m["identity"]: m["content_hash"] for m in members}, "shared": False}
     job_id = runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, intake_guard=check)
     event["propose"] = {"status": WORKING, "intake_guard": check, "draft_id": draft_id, "pinned": pinned, "job_id": job_id,
@@ -946,14 +946,14 @@ def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members
     """置いた依頼の結果を取り込む。まだなら空文字。"""
     p = event["propose"]
     box = runner.box_of(hub)
-    if runner.intake_unsent(box, p["job_id"]):
+    if runner.posts_unsent(box, p["job_id"]):
         p.update(status=OUTDATED)
         return "出典と版を確認できない下書きを保留しました。もう一度押すと現在の投稿から作り直します"
     path = box / "results" / f"{p['job_id']}.md"
     if not path.is_file() or path.is_symlink():
         since = parse_time(p.get("submitted_at", ""))
         if _job_alive(box, p["job_id"]) and ((since and (now - since).total_seconds() <= DRAFT_STALE)
-                                             or runner.intake_held(box, p["job_id"])):
+                                             or runner.posts_held(box, p["job_id"])):
             return ""
         waiting = box / "pending" / f"{p['job_id']}.md"
         if waiting.is_file():
@@ -975,8 +975,8 @@ def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members
     # 旧下書きの版は投稿別のハッシュがないため、再読込した投稿から pin を照合する。
     legacy = "intake_guard" not in p
     check = p.get("intake_guard", {"identities": event["identities"], "hashes": None})
-    snapshot = intake.guard_snapshot(hub)
-    verdict = intake.guard(hub, check["identities"], recorded=intake.visibility(check, event),
+    snapshot = post_store.guard_snapshot(hub)
+    verdict = post_store.guard(hub, check["identities"], recorded=post_store.visibility(check, event),
                            hashes=check["hashes"], shared=legacy, snapshot=snapshot)
     if verdict == "missing":
         return ""
@@ -987,7 +987,7 @@ def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members
         p.update(status=OUTDATED)
         return "元のメモが更新されたため提案にしなかった。もう一度押すと新しい内容で作り直します"
     members = [snapshot["items"][key] for key in check["identities"]]
-    event["visibility"] = intake.visibility(check, event, *members)
+    event["visibility"] = post_store.visibility(check, event, *members)
     try:
         p["proposal_id"] = enqueue_proposal(hub, g, roots, event_id, event, members, prop, now)
     except (OSError, ValueError) as exc:
@@ -1002,7 +1002,7 @@ def collect(hub: Path, g, roots: list[Path], event_id: str, event: dict, members
 def learning_scope(source: str, channel: str, visibility: str) -> str:
     """学習・規則採用を集計する範囲（knowledge_digest も使う）。取得元ごとに共有と非共有を分け、
     Teams は共有のチャネル・DM・その他の非共有（会議など）を分ける。"""
-    source = intake._source_name(source)
+    source = post_store._source_name(source)
     if source != "teams":
         return f"{source}:{'private' if visibility == 'private' else 'public'}"
     if visibility != "private":
@@ -1016,17 +1016,17 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     options = settings(config)
     if options is None:
         return
-    places = intake.read_roots(hub)
+    places = post_store.read_roots(hub)
     if places is None:
-        print("obsidian: フィードには集約マークダウンの置き場所（goalie.json の intake.public・intake.private）が必要です",
+        print("obsidian: フィードには集約マークダウンの置き場所（goalie.json の posts.public・posts.private）が必要です",
               file=sys.stderr)
         return
-    roots = intake.all_roots(places)
+    roots = post_store.all_roots(places)
     now = now or dt.datetime.now().astimezone()
     state = load(hub)
     recurrence = load_recurrence(hub, now)
-    found_items, warnings = intake.load(hub)
-    intake.report_warnings(warnings, "obsidian")
+    found_items, warnings = post_store.load(hub)
+    post_store.report_warnings(warnings, "obsidian")
     scanned = {item["identity"]: item for item in found_items}
     assign(state, scanned, recurrence, now, options["backfill_hours"],
            complete_scan=all(w.get("heartbeat_only") for w in warnings))
@@ -1040,7 +1040,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
 
     for event_id, event in events.items():
         sync_source_ids(event)   # 旧台帳の出来事にも共通欄を刻む（identities から。推測はしない）
-        event["visibility"] = intake.visibility(event, *members(event))
+        event["visibility"] = post_store.visibility(event, *members(event))
         line = refresh(event, members(event), state["items"], now, options["direction_days"])
         if event.pop("reopened", False):
             logs.setdefault(event_id, []).append("完了の後に続報が来たので開き直した")

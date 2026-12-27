@@ -9,8 +9,8 @@ import test_obsidian_frontend as base_tests
 import discovery
 import feed_events as fe
 import goalie
-import intake
-import intake_fixtures as fixtures
+import posts
+import posts_fixtures as fixtures
 import obsidian_frontend as ob
 import runner
 
@@ -619,14 +619,14 @@ class FeedTests(unittest.TestCase):
     def test_hash_upgrade_rebases_once_per_item_during_partial_scans(self):
         self.prepare()
         self.post("p", "t", "既読")
-        [item] = intake.scan(self.ws)
+        [item] = posts.scan(self.ws)
         ident = item["identity"]
         state = fe.load(self.ws)
         state.update(started_at=NOW.isoformat(), scoped=True, items={ident: {"hash": "旧式", "event": ""}})
         self.assertEqual(fe.assign(state, {ident: item}, [], NOW, 24, complete_scan=False), [])
         self.assertEqual(state["items"][ident]["hash"], item["content_hash"])
         self.post("p", "t", "変更")
-        [edited] = intake.scan(self.ws)
+        [edited] = posts.scan(self.ws)
         self.assertEqual(len(fe.assign(state, {ident: edited}, [], NOW, 24, complete_scan=False)), 1)
 
     def test_switch_does_not_suppress_ambiguous_ids(self):
@@ -652,7 +652,7 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertFalse(self.jobs())
         data = ob.read(config)
-        data["intake"]["allow_private_copilot"] = True
+        data["posts"]["allow_private_copilot"] = True
         ob.save(config, data)
         self.press(note.path, propose=True)
         self.sync()

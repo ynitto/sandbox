@@ -9,8 +9,8 @@ import test_feed_events as base
 import feed_events as fe
 import feed_switch
 import feed_triage as ft
-import intake
-import intake_fixtures as fixtures
+import posts
+import posts_fixtures as fixtures
 import obsidian_frontend as ob
 import runner
 
@@ -116,7 +116,7 @@ class TriageTests(Base):
         self.triage(NOW)
         self.assertIsNone(ft.load_ledger(self.ws)["pending"])
         data = ob.read(config)
-        data["intake"]["allow_private_copilot"] = True
+        data["posts"]["allow_private_copilot"] = True
         ob.save(config, data)
         self.triage(NOW)
         [event] = ft.load_ledger(self.ws)["pending"]["events"]
@@ -464,7 +464,7 @@ class TriageTests(Base):
         self.sync()
         state = fe.load(self.ws)
         [event] = state["events"].values()
-        scanned = {item["identity"]: item for item in intake.scan(self.ws)}
+        scanned = {item["identity"]: item for item in posts.scan(self.ws)}
         text = ft.conversation(fe, [scanned[ident] for ident in event["identities"]])
         self.assertLessEqual(len(text), ft.MAX_BODY + 100)
         self.assertIn("親の話題です", text)   # 親投稿は必ず渡す
@@ -541,8 +541,8 @@ class SwitchTests(Base):
 class SourceGoneTests(Base):
     def test_version_ignores_newlines_but_not_attributes(self):
         base = {"title": "t", "thread_id": "t1"}
-        self.assertEqual(intake.version_hash(base, "本文\n"), intake.version_hash(base, "本文\r\n"))
-        self.assertNotEqual(intake.version_hash(base, "本文\n"), intake.version_hash(dict(base, due_at="2027-01-05"), "本文\n"))
+        self.assertEqual(posts.version_hash(base, "本文\n"), posts.version_hash(base, "本文\r\n"))
+        self.assertNotEqual(posts.version_hash(base, "本文\n"), posts.version_hash(dict(base, due_at="2027-01-05"), "本文\n"))
 
     def test_feed_note_keeps_full_text_after_source_is_gone(self):
         self.prepare()

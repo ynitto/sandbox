@@ -14,19 +14,19 @@ SHARED_SOURCES = {"teams": "public", "mail": "public"}
 
 
 def configure(hub: Path, public=(), private=(), me=None, sources=None) -> Path:
-    """ハブの goalie.json の intake に置き場所とソースの共有の上限を書く（ほかの設定は残す）。"""
+    """ハブの goalie.json の posts に置き場所とソースの共有の上限を書く（ほかの設定は残す）。"""
     path = Path(hub) / CONFIG
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         data = {}
-    block = data.get("intake") if isinstance(data.get("intake"), dict) else {}
+    block = data.get("posts") if isinstance(data.get("posts"), dict) else {}
     block["public"] = [str(Path(root)) for root in public]
     block["private"] = [str(Path(root)) for root in private]
     if me is not None:
         block["me"] = list(me)
     block["sources"] = dict(SHARED_SOURCES if sources is None else sources)
-    data["intake"] = block
+    data["posts"] = block
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
     return path
