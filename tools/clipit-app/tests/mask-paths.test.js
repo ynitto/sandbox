@@ -21,6 +21,30 @@ test("known kinds of secrets are hidden and equal values share a name", () => {
   ]) assert.equal(maskSecrets(source), expected, source);
 });
 
+test("a quoted secret is hidden up to its closing quote", () => {
+  for (const [source, expected] of [
+    ['"password": "abcd,efgh ij;kl"', '"password": "[キー1]"'],
+    ["password='abcd efgh', user='x'", "password='[キー1]', user='x'"],
+    [String.raw`{"secret":"ab\"cd efgh","n":1}`, '{"secret":"[キー1]","n":1}'],
+    ['password="abcd efgh', 'password="[キー1] efgh'],
+    ['password="" note="abcdef"', 'password="" note="abcdef"'],
+    ['password="[a1] bcde"', 'password="[キー1]"'],
+    [`"token": "${key("ghp_", 36)}"`, '"token": "[キー1]"'],
+  ]) {
+    assert.equal(maskSecrets(source), expected, source);
+    assert.equal(maskSecrets(expected.replace(" efgh", "")), expected.replace(" efgh", ""), "masking twice changes nothing");
+  }
+  assert.equal(hasSecret('password: "enter at least 8 letters"'), false);
+  assert.equal(hasSecret('password: "hunter22 abc"'), true);
+});
+
+test("Basic credentials are hidden, but words after Basic are not", () => {
+  const header = "Authorization: Basic " + Buffer.from("user:pass").toString("base64");
+  assert.equal(maskSecrets(`curl -H "${header}"`), 'curl -H "Authorization: Basic [キー1]"');
+  assert.equal(hasSecret(header), true);
+  assert.equal(maskSecrets("Authorization: Basic authentication"), "Authorization: Basic authentication");
+});
+
 test("ordinary numbers, dates and code are not hidden", () => {
   for (const text of ["2026-12-14 10:20:30", "注文 1234567890123456", "v1.2.3", "03-12-2026", "0.12345", "token を渡す", "@types/node",
     "550e8400-e29b-41d4-a716-446655440000", "password: "]) assert.equal(maskSecrets(text), text);

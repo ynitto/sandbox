@@ -68,6 +68,21 @@ class WikiStoreTest(unittest.TestCase):
                 self.run_cli("knowledge_store", "--root", str(self.destination), *command, status=2)
                 self.assertEqual(self.snapshot(self.legacy), before)
 
+    def test_lint_fix_registers_titles_with_link_symbols_only_once(self):
+        titles = ("C# 入門", "F# の型")
+        for number, title in enumerate(titles):
+            (self.legacy / f"wiki/atoms/symbol-{number}.md").write_text(
+                f"---\ntitle: '{title}'\nsummary: 概要\n---\n本文\n", encoding="utf-8")
+        self.run_cli("wiki_migrate")
+        self.run_cli("wiki_lint", "--fix")
+        index = self.destination / "index.md"
+        first = index.read_text(encoding="utf-8")
+        output = self.run_cli("wiki_lint", "--fix").stdout
+        self.assertNotIn("孤立ページ", output)
+        self.assertEqual(index.read_text(encoding="utf-8"), first)
+        for title in titles:
+            self.assertEqual(first.count(f"[[{title}]]"), 1)
+
     def test_migrate_then_search_log_index_hot_and_lint_without_obsidian(self):
         before = self.snapshot(self.legacy)
         output = self.run_cli("wiki_migrate").stdout

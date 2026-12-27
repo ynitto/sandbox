@@ -185,12 +185,13 @@ function describeChart(data, parsed, index, headings, column, findDates, findCat
 function analyzeClipboardMath(text, requestedHeader) {
   if (typeof text !== "string" || text.length > 1024 * 1024 || !text.trim()) return null;
   const trimmed = text.trim();
-  // Preserve dates and phone numbers as ordinary clips rather than minus expressions.
+  // Preserve dates, months, postal codes and phone numbers as ordinary clips rather than minus expressions.
   if (!/[\r\n\t]/.test(trimmed) && trimmed.length <= 500) {
     const expression = trimmed.normalize("NFKC");
     if (!/^pi$/i.test(expression) && !/^\d{2,4}[-/]\d{1,2}[-/]\d{1,4}$/.test(expression) &&
         !/^\d{1,2}([-/])\d{1,2}\1\d{4}$/.test(expression) && !/^\+\d{1,3}(?:-\d{1,4}){1,3}-\d{4}$/.test(expression) &&
-        !/^0\d{1,3}-\d{1,4}-\d{3,4}$/.test(expression)) {
+        !/^0\d{1,3}-\d{1,4}-\d{3,4}$/.test(expression) &&
+        !/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(expression) && !/^\d{3}-\d{4}$/.test(expression)) {
       try {
         return { kind: "expression", expression, value: evaluateForDisplay(expression) };
       } catch {}
