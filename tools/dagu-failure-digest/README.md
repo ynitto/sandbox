@@ -8,7 +8,12 @@ Dagu v2 の `dagu history <DAG名>` は指定した DAG の履歴を返す。`--
 
 既定の実行履歴は `~/.local/share/dagu/data/dag-runs/` 配下に保存される。環境に応じて、履歴ファイルを読んで全 DAG 分の JSON を標準出力に出すラッパーを用意し、`{dag}` を含まない `history_command` として設定できる。[Dagu 設定リファレンス](https://docs.dagu.sh/server-admin/reference)
 
-**実 Dagu での動作は未検証。** `dagu history --format json` の正確なフィールド名は実機で確認する。パーサは配列または `runs` / `history` / `dagRuns` / `items` に配列を持つオブジェクトを読み、DAG 名、実行 ID、日時、ステップ配列のフィールド名の揺れを吸収する。実行とステップは、文字列のステータスが `failed`、`error`、`partially_succeeded`、`partial_success` のいずれかなら失敗と判定する。実行全体が `succeeded` でも、失敗ステップが 1 件以上あれば失敗として扱う。大文字小文字は区別しない。
+**実 Dagu での動作は未検証。** `dagu history --format json` の正確なフィールド名は実機で確認する。パーサは配列または `runs` / `history` / `dagRuns` / `items` に配列を持つオブジェクトを読み、DAG 名、実行 ID、日時、ステップ配列のフィールド名の揺れを吸収する。実行とステップは、文字列のステータスが `failed`、`error`、`partially_succeeded`、`partial_success` のいずれかなら失敗と判定する。ステータスが数値の形式では、`statusLabel` の文字列で判定する。実行全体が `succeeded` でも、失敗ステップが 1 件以上あれば失敗として扱う。大文字小文字は区別しない。
+
+形式が想定と違う履歴を「失敗なし」と報告しないため、次の場合は「未確認」として報告する。
+
+- 履歴に行はあるのに、実行 ID と日時を持つ実行として 1 件も読めない場合は、その source の履歴取得の失敗として扱う。
+- 実行のステータスを文字列で読めない場合は、その実行を「ステータスを読めない実行」に載せる。失敗と同じく、基準時刻と報告済みの実行 ID で重複を除く。
 
 ## 設定と実行
 

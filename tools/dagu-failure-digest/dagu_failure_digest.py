@@ -42,6 +42,11 @@ class Run:
             self.status == "succeeded" and bool(self.failed_steps)
         )
 
+    @property
+    def is_unconfirmed(self):
+        """ステータスを文字列で読めず、成否を判定できない。"""
+        return not self.status
+
 
 def valid_text(value):
     return isinstance(value, str) and bool(value.strip()) and "\0" not in value
@@ -117,6 +122,11 @@ def first_list(row, *keys):
     return next((row[key] for key in keys if isinstance(row.get(key), list)), None)
 
 
+def status_text(row):
+    # ステータスが数値の形式では、文字列の呼び名を statusLabel に持つ。
+    return first_text(row, "status", "statusLabel").casefold()
+
+
 def normalize(row, dag):
     if not isinstance(row, dict):
         return None
@@ -129,10 +139,10 @@ def normalize(row, dag):
     steps = first_list(row, "nodes", "steps") or []
     failed_steps = [
         first_text(step, "name") or "ステップ不明" for step in steps
-        if isinstance(step, dict) and first_text(step, "status").casefold() in FAILURE_STATUSES
+        if isinstance(step, dict) and status_text(step) in FAILURE_STATUSES
     ]
     return Run(first_text(row, "name", "dag", "dagName") or dag or "DAG 名不明",
-               run_id, first_text(row, "status").casefold(), started, finished, timestamp,
+               run_id, status_text(row), started, finished, timestamp,
                failed_steps)
 
 
@@ -160,6 +170,9 @@ def read_history(command, source, cwd, timeout):
         raise HistoryError("履歴の JSON に実行の配列がありません")
     dag = None if source == ALL else source
     runs = [run for row in rows if (run := normalize(row, dag)) is not None]
+    if rows and not runs:
+        # 形式が想定と違うだけの履歴を「失敗なし」と報告しない。
+        raise HistoryError(f"履歴に {len(rows)} 行ありますが、実行として読める行がありません")
     return runs, len(rows)
 
 
@@ -202,7 +215,7 @@ def pending_runs(runs, entry, since):
     seen = set(previous_ids)
     pending = []
     for run in sorted(runs, key=lambda run: run.timestamp, reverse=True):
-        if (run.is_failure and run.run_id not in seen
+        if ((run.is_failure or run.is_unconfirmed) and run.run_id not in seen
                 and (run.finished is None or run.timestamp >= watermark)):
             pending.append(run)
             seen.add(run.run_id)
@@ -218,7 +231,7 @@ def markdown(text):
                   lambda match: f"&#{ord(match[0])};", line)
 
 
-def render(runs, errors, limited_sources, history_limit, day):
+def render(runs, unconfirmed, errors, limited_sources, history_limit, day):
     lines = [f"<!-- dagu-failure-digest {day} -->", f"## Dagu 実行失敗サマリ（{day}）", ""]
     for run in sorted(runs, key=lambda run: run.timestamp, reverse=True):
         started = run.started.isoformat() if run.started else "開始時刻不明"
@@ -232,7 +245,13 @@ def render(runs, errors, limited_sources, history_limit, day):
         for source, reason in errors.items():
             label = "全体" if source == ALL else markdown(source)
             lines.append(f"- {label} — {markdown(reason)}")
-    if not runs and not errors:
+    if unconfirmed:
+        if runs or errors:
+            lines.append("")
+        lines.extend(["### ❓ 未確認（ステータスを読めない実行）", ""])
+        for run in sorted(unconfirmed, key=lambda run: run.timestamp, reverse=True):
+            lines.append(f"- {markdown(run.dag)} — 実行 ID: {markdown(run.run_id)}")
+    if not runs and not unconfirmed and not errors:
         lines.append("✅ Dagu の実行失敗はありません")
     if limited_sources:
         lines.extend(["", "### ⚠️ 注意（履歴の上限）", ""])
@@ -290,6 +309,7 @@ def run(config, cwd, day, dry_run):
         state = load_state(path)
         sources = state["sources"]
         failures = []
+        unconfirmed = []
         errors = {}
         limited_sources = []
         history_limit = config["history_limit"]
@@ -303,7 +323,8 @@ def run(config, cwd, day, dry_run):
             if limited:
                 limited_sources.append(source)
             pending, previous_ids = pending_runs(runs, sources.get(source), config["since"])
-            failures.extend(pending)
+            failures.extend(run for run in pending if run.is_failure)
+            unconfirmed.extend(run for run in pending if not run.is_failure)
             if runs:
                 watermark = min if limited else max
                 sources[source] = {
@@ -311,12 +332,12 @@ def run(config, cwd, day, dry_run):
                     "reported_ids": ([run.run_id for run in pending] + previous_ids)[:1000],
                 }
 
-        report = render(failures, errors, limited_sources, history_limit, day)
+        report = render(failures, unconfirmed, errors, limited_sources, history_limit, day)
         sys.stdout.write(report)
         posted = False
         if dry_run:
             print("dry-run のため投稿しません", file=sys.stderr)
-        elif failures or errors or limited_sources:
+        elif failures or unconfirmed or errors or limited_sources:
             post(report, timeout)
             posted = True
             print("GitLab ハブ issue に投稿しました", file=sys.stderr)
