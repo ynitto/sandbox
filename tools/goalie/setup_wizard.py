@@ -3374,7 +3374,11 @@ def show_configured(item: dict) -> None:
     print(f"  起動するフォルダ: {plan['cwd']}・打ち切り {plan['timeout']:g} 秒"
           + (f"・条件 {', '.join(f'{k}={v}' for k, v in plan['conditions'].items())}" if plan["conditions"] else ""))
     print(f"  実行ファイル: {executor['path']}（実体 {executor['real']}・指紋 {executor['sha256'][:12]}・"
-          f"{'汎用の実行器' if executor['kind'] == 'generic' else '専用の実行ファイル'}）")
+          f"{'汎用の実行器' if executor['kind'] == 'generic' else '専用の実行ファイル'}・"
+          f"{'バイナリ' if executor.get('nature') == 'binary' else 'スクリプト'}）")
+    if plan.get("exe_bundle"):
+        print(f"  実行ファイルのフォルダ: {plan['exe_bundle']['source']} のフォルダ一式（指紋 "
+              f"{plan['exe_bundle']['digest'][:12]}）を受け箱に固定し、写しの実行ファイルを起動します")
     if plan["bundle"]:
         print(f"  依存一式: {plan['bundle']['source']} のフォルダ一式（指紋 {plan['bundle']['digest'][:12]}）を"
               "受け箱に固定し、その写しから動かします")

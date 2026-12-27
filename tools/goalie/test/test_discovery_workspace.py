@@ -4,6 +4,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -442,6 +443,7 @@ class IntakeRegistrationTests(IntakeBase):
                 name = runner.new_job_id("goalie") + ".md"
                 path = box / state / name
                 path.write_text("旧題", encoding="utf-8")
+                os.utime(path, (self.ts - 3600, self.ts - 3600))   # Windows の mtime の粒度で stale 判定が揺れないように
                 self.set_evaluation_inflight({"evaluation_id": "old", "since": self.ts})
                 self.assertIsNone(runner.claim_next(box, stale_sec=0, dispatch_stale=0))
                 reason = "unguarded" if state == "pending" else "unknown"

@@ -177,17 +177,30 @@ def _script(box: Path) -> "Path | None":
     return runner.installed_skill(box, SCRIPT)
 
 
+def runner_env(script: Path) -> dict:
+    """next_state.py の起動の環境変数（runner.run_skill と同じ最小の形。PYTHONPATH などは継承しない）。"""
+    import runner
+
+    return runner.skill_env(script)
+
+
 def call(box: Path, workflow: Path, *args: str, context: "dict | None" = None) -> "tuple[int, str]":
     """next_state.py を呼ぶ。（終了コード, 標準出力）。起動できなければ MachineError。"""
+    import runner
+
     script = _script(box)
     if script is None:
         raise MachineError("statemachine-use が入っていません")
+    # 起動先（workflow のフォルダ）がスキルの置き場の中にある・置き場を含むなら動かさない
+    problem = runner.skill_place_problem(runner.skill_home(box).absolute() / "skills", [workflow.parent])
+    if problem:
+        raise MachineError(f"next_state.py を実行しません（{problem}）")
     argv = [sys.executable, str(script), str(workflow), *args, "--strict-refs"]
     if context is not None:
         argv += ["--context", json.dumps(context, ensure_ascii=False)]
     try:
         done = subprocess.run(argv, capture_output=True, timeout=CALL_TIMEOUT, stdin=subprocess.DEVNULL,
-                              cwd=str(workflow.parent), env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                              cwd=str(workflow.parent), env=runner_env(script))
     except (OSError, subprocess.SubprocessError) as error:
         raise MachineError(f"next_state.py を実行できません（{error}）") from None
     out = done.stdout.decode("utf-8", errors="replace").strip()

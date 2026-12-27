@@ -1036,5 +1036,373 @@ class MachineCheckLockTest(Folders):
         self.assertFalse((self.work / "ran").exists())
 
 
+# スクリプトの実行ファイル: 同じフォルダの helper.sh を読み、cwd に $0 と helper の値を書く
+MY_CHECK = ('#!/bin/sh\nhere=$(dirname "$0")\n. "$here/helper.sh"\n'
+            'printf "%s\\n%s\\n" "$0" "$VALUE" > where.txt\n')
+
+
+class ExeNatureTest(Folders):
+    """実行ファイルの実体の判定（バイナリ・スクリプト・不明）。"""
+
+    def test_nature(self):
+        self.assertEqual(check_gate.exe_nature(Path(PY).resolve()), "binary")
+        for name, body in (("tool", b"#!/bin/sh\n"), ("kiro.cmd", b"@echo off\r\nnode x.js\r\n"),
+                           ("run.ps1", b"Write-Host 1"), ("plain", "echo 日本語\n".encode("utf-8"))):
+            with self.subTest(name=name):
+                path = self.outside / name
+                path.write_bytes(body)
+                self.assertEqual(check_gate.exe_nature(path), "script")
+        for name, body in (("garbage", b"\x00\x01\x02\x03binary?"), ("fake.exe", b"MZ" + b"\x00" * 100)):
+            with self.subTest(name=name):
+                path = self.outside / name
+                path.write_bytes(body)
+                self.assertEqual(check_gate.exe_nature(path), "unknown")
+        self.assertEqual(check_gate.exe_nature(self.outside / "missing"), "unknown")
+
+    def test_binary_is_judged_for_this_os(self):
+        """Windows は PE だけ、POSIX は ELF・Mach-O だけをバイナリとみなす（別の OS のバイナリは不明）。"""
+        pe = bytearray(b"MZ" + b"\x00" * 62)
+        pe[60:64] = (64).to_bytes(4, "little")
+        (self.outside / "real.exe").write_bytes(bytes(pe) + b"PE\x00\x00" + b"\x00" * 16)
+        (self.outside / "elf").write_bytes(b"\x7fELF\x02\x01\x01" + b"\x00" * 64)
+        (self.outside / "macho").write_bytes(b"\xcf\xfa\xed\xfe" + b"\x00" * 64)
+        for windows, expected in ((True, {"real.exe": "binary", "elf": "unknown", "macho": "unknown"}),
+                                  (False, {"real.exe": "unknown", "elf": "binary", "macho": "binary"})):
+            with mock.patch.object(check_gate, "_windows", lambda: windows):
+                for name, nature in expected.items():
+                    with self.subTest(windows=windows, name=name):
+                        self.assertEqual(check_gate.exe_nature(self.outside / name), nature)
+
+    def test_called_name_with_script_suffix_is_a_script(self):
+        """リンクの名前（呼んだ名前）が .cmd などなら、実体がバイナリの名前・中身でもスクリプトとみなす。"""
+        real = Path(PY).resolve()
+        self.assertEqual(check_gate.exe_nature(real), "binary")
+        self.assertEqual(check_gate.exe_nature(real, "kiro.cmd"), "script")
+        self.assertEqual(check_gate.exe_nature(real, "tool", str(self.outside / "bin" / "tool.bat")), "script")
+        self.assertEqual(check_gate.exe_nature(real, "python3", ""), "binary")
+
+
+class ScriptExecutablePlanTest(Folders):
+    """専用の実行ファイルの実体がスクリプトなら、そのフォルダ一式を固定する（バイナリだけが単体で登録できる）。"""
+
+    def plan(self, argv, **extra):
+        return check_gate.configured_plan(key="t", argv=argv, cwd=str(self.work), timeout=60,
+                                          workdir=self.work, **extra)
+
+    def test_script_executable_pins_its_folder_and_binary_does_not(self):
+        exe = write(self.outside / "tool" / "my-check.sh", MY_CHECK)
+        write(self.outside / "tool" / "helper.sh", "VALUE=ok\n")
+        plan = self.plan([str(exe)])
+        self.assertEqual(plan["executor"]["nature"], "script")
+        self.assertEqual(plan["exe_bundle"]["source"], str(exe.parent))
+        self.assertEqual(plan["exe_bundle"]["name"], "my-check.sh")
+        self.assertIsNone(plan["bundle"])
+        self.assertNotIn(str(exe.parent), plan["env_path"].split(os.pathsep))   # 元のフォルダで helper を探させない
+        binary = self.plan([PY, str(write(self.outside / "checks" / "check.py"))])
+        self.assertEqual(binary["executor"]["nature"], "binary")
+        self.assertIsNone(binary["exe_bundle"])
+
+    def test_windows_cmd_shim_is_pinned_as_a_folder(self):
+        shim = write(self.outside / "npm" / "kiro-cli.cmd", '@echo off\r\nnode "%~dp0\\kiro.js" %*\r\n')
+        write(self.outside / "npm" / "kiro.js", "console.log(1)\n")
+        with mock.patch.object(check_gate, "_windows", lambda: True):   # Windows の起動の作法で判定する
+            plan = self.plan([str(shim), "chat", "--no-interactive"])
+        self.assertEqual(plan["executor"]["kind"], "dedicated")
+        self.assertEqual(plan["exe_bundle"]["name"], "kiro-cli.cmd")
+        self.assertEqual(plan["home"], "keep")   # 認証のため HOME は引き継ぐ（README の残余リスク）
+
+    def test_helper_linked_to_workdir_or_unknown_entity_is_not_registered(self):
+        exe = write(self.outside / "tool" / "my-check.sh", MY_CHECK)
+        evil = write(self.work / "helper.sh", "VALUE=work\n")
+        self.link(self.outside / "tool" / "helper.sh", evil)
+        with self.assertRaises(check_gate.GateError):
+            self.plan([str(exe)])
+        garbage = self.outside / "bin" / "mystery"
+        garbage.parent.mkdir()
+        garbage.write_bytes(b"\x00\x01\x02\x03???")
+        with self.assertRaises(check_gate.GateError) as caught:
+            self.plan([str(garbage)])
+        self.assertEqual(caught.exception.code, "exe-unknown")
+
+    def test_script_folder_overlapping_the_workdir_is_not_registered(self):
+        exe = write(self.root / "my-check.sh", "#!/bin/sh\nexit 0\n")   # フォルダが作業フォルダを含む
+        with self.assertRaises(check_gate.GateError):
+            self.plan([str(exe)])
+
+    @unittest.skipIf(os.name == "nt", "shebang は POSIX の起動の作法（Windows の一時フォルダのパスは空白を含みうる）")
+    def test_shebang_in_workdir_is_not_registered(self):
+        interp = write(self.work / "interp", "#!/bin/sh\n")
+        exe = write(self.outside / "tool" / "x.sh", f"#!{interp}\n")
+        with self.assertRaises(check_gate.GateError) as caught:
+            self.plan([str(exe)])
+        self.assertIn("shebang", str(caught.exception))
+        exe.write_text("#!./interp\n", encoding="utf-8")
+        with self.assertRaises(check_gate.GateError):
+            self.plan([str(exe)])
+
+    @unittest.skipIf(os.name == "nt", "shebang は POSIX の起動の作法")
+    def test_shebang_words_after_the_interpreter_are_checked(self):
+        """env -S <作業先>/interp・sh <作業先>/interp・VAR=<作業先>/x の形は登録しない。通常の env python3 は通す。"""
+        interp = write(self.work / "interp", "#!/bin/sh\n")
+        exe = write(self.outside / "tool" / "x.sh", "")
+        for line in (f"#!/usr/bin/env -S {interp} --flag", f"#!/bin/sh {interp}", f"#!/usr/bin/env -S{interp}",
+                     f"#!/usr/bin/env PYTHONPATH={self.work} python3", "#!/usr/bin/env -S ./interp",
+                     "#!/bin/sh sub/interp"):
+            with self.subTest(line=line):
+                exe.write_text(line + "\nexit 0\n", encoding="utf-8")
+                with self.assertRaises(check_gate.GateError) as caught:
+                    self.plan([str(exe)])
+                self.assertIn("shebang", str(caught.exception))
+        for line in ("#!/usr/bin/env python3", "#!/bin/sh -e", "#!/usr/bin/env -S python3 -X utf8"):
+            with self.subTest(line=line):
+                exe.write_text(line + "\nexit 0\n", encoding="utf-8")
+                self.assertEqual(self.plan([str(exe)])["executor"]["nature"], "script")
+
+    @unittest.skipIf(os.name == "nt", "shebang は POSIX の起動の作法")
+    def test_helper_shebang_pointing_into_workdir_is_not_registered(self):
+        """固定するフォルダ一式の helper の shebang が作業先を指すなら、実行ファイル・スクリプトのどちらでも登録しない。"""
+        interp = write(self.work / "interp", "#!/bin/sh\n")
+        exe = write(self.outside / "tool" / "my-check.sh", "#!/bin/sh\n\"$(dirname \"$0\")/helper\"\n")
+        helper = write(self.outside / "tool" / "helper", f"#!{interp}\n")
+        with self.assertRaises(check_gate.GateError) as caught:
+            self.plan([str(exe)])
+        self.assertIn("helper", str(caught.exception))
+        helper.write_text("#!/usr/bin/env -S ./interp\n", encoding="utf-8")
+        with self.assertRaises(check_gate.GateError):
+            self.plan([str(exe)])
+        helper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.assertEqual(self.plan([str(exe)])["executor"]["nature"], "script")
+        script = write(self.outside / "checks" / "check.py")
+        write(self.outside / "checks" / "run-helper", f"#!/usr/bin/env -S {interp}\n")
+        with self.assertRaises(check_gate.GateError):
+            self.plan([PY, str(script)])
+
+    @unittest.skipIf(os.name == "nt", "POSIX の起動の作法")
+    def test_text_executable_without_shebang_is_not_registered_on_posix(self):
+        """POSIX は #! の無いテキストを直接起動できない（ENOEXEC）ので登録しない。.cmd なども同じ。"""
+        for name, body in (("tool", "echo hi\n"), ("tool.sh", "echo hi\n"), ("kiro.cmd", "@echo off\r\n")):
+            with self.subTest(name=name):
+                exe = write(self.outside / "bin" / name, body)
+                with self.assertRaises(check_gate.GateError) as caught:
+                    self.plan([str(exe)])
+                self.assertIn("#!", str(caught.exception))
+
+    def test_launch_env_stops_cmd_searching_the_launch_folder(self):
+        """cmd.exe が起動先のフォルダの同名の helper.cmd を PATH より先に探さないよう、起動の環境で止める。"""
+        entry = {"env_path": "/usr/bin", "home": "keep"}
+        for home in ("keep", "temp"):
+            with self.subTest(home=home):
+                env = check_gate.configured_env({**entry, "home": home}, self.root, None)
+                self.assertEqual(env.get("NoDefaultCurrentDirectoryInExePath"), "1")
+        self.assertEqual(runner.skill_env(self.outside / "x.py").get("NoDefaultCurrentDirectoryInExePath"), "1")
+
+    def test_generic_interpreter_whose_entity_is_a_script_is_not_registered(self):
+        shim = write(self.outside / "shims" / "python3", "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n")
+        shim.chmod(0o755)
+        script = write(self.outside / "checks" / "check.py")
+        with self.assertRaises(check_gate.GateError) as caught:
+            self.plan([str(shim), str(script)])
+        self.assertEqual(caught.exception.code, "exe-script")
+
+
+class RoutineDryRunTest(Folders):
+    """業務の試運転（run_machine.py --dry-run）: 除外先は検査と同じ全ての LLM が書ける場所。スキルのフォルダ
+    一式のリンク・読めないフォルダ・置き場の外の実体（junction）なら動かさない。"""
+
+    def setUp(self):
+        super().setUp()
+        import routines
+
+        self.routines = routines
+        self.draft = self.work / "drafts" / "d1"
+        write(self.draft / "workflow.yaml", "name: x\n")
+
+    def skills(self, base: Path) -> Path:
+        sm = base / "skills" / "statemachine-use"
+        write(sm / "scripts" / "next_state.py", "")
+        self.marker = base / "dry.ran"
+        write(sm / "scripts" / "run_machine.py",
+              f"import helper\nopen({str(self.marker)!r}, 'w').write(helper.WHERE)\n")
+        write(sm / "scripts" / "helper.py", "WHERE = 'skill'\n")
+        return base / "skills"
+
+    def dry(self, skills: Path) -> "tuple[bool, str]":
+        return self.routines.dry_run_in(self.work, {"routines": {"skills_dirs": [str(skills)]}}, self.draft)
+
+    def test_runs_from_a_plain_skill_place_outside(self):
+        ok, out = self.dry(self.skills(self.outside))
+        self.assertTrue(ok, out)
+        self.assertEqual(self.marker.read_text(encoding="utf-8"), "skill")
+
+    def test_skill_place_inside_another_registered_target_is_not_run(self):
+        """登録した別の作業先・ハブの受け箱の中の run_machine.py は、目標フォルダ・下書きと重ならなくても動かさない。"""
+        other = self.root / "other-target"
+        box = self.work / runner.BOX_NAME
+        box.mkdir()
+        runner.write_export_json(box / runner.TARGETS, {"targets": {"t": {"dir": str(other)}}})
+        for base in (other, box):
+            with self.subTest(base=base):
+                ok, out = self.dry(self.skills(base))
+                self.assertFalse(ok)
+                self.assertFalse(self.marker.exists())
+        (box / runner.TARGETS).write_text("{broken", encoding="utf-8")   # 確かめられないなら動かさない
+        ok, out = self.dry(self.skills(self.outside))
+        self.assertFalse(ok)
+        self.assertFalse(self.marker.exists())
+
+    def test_link_in_the_skill_folder_is_not_run(self):
+        """スクリプトと同じフォルダのリンク先モジュール（helper.py → 作業先）は PYTHONPATH 経由で読まれるので動かさない。"""
+        skills = self.skills(self.outside)
+        helper = skills / "statemachine-use" / "scripts" / "helper.py"
+        helper.unlink()
+        self.link(helper, write(self.work / "helper.py", "WHERE = 'work'\n"))
+        ok, out = self.dry(skills)
+        self.assertFalse(ok)
+        self.assertIn("リンク", out)
+        self.assertFalse(self.marker.exists())
+
+    def test_script_resolved_outside_the_skill_place_is_not_run(self):
+        """リンクとして見えない junction で置き場の外を指していても、解決後の実体が置き場の外なら動かさない。"""
+        real = self.skills(self.root / "elsewhere") / "statemachine-use"
+        skills = self.outside / "skills"
+        skills.mkdir()
+        self.link(skills / "statemachine-use", real)
+        with mock.patch.object(runner, "_is_link", lambda path: False):   # junction はリンクの検査をすり抜ける想定
+            ok, out = self.dry(skills)
+        self.assertFalse(ok)
+        self.assertIn("置き場の外", out)
+        self.assertFalse(self.marker.exists())
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "読めないフォルダを chmod で作る（root では読めてしまう）")
+    def test_unreadable_folder_in_the_skill_folder_is_not_run(self):
+        skills = self.skills(self.outside)
+        locked = skills / "statemachine-use" / "data"
+        locked.mkdir()
+        locked.chmod(0o000)
+        self.addCleanup(locked.chmod, 0o755)
+        ok, out = self.dry(skills)
+        self.assertFalse(ok)
+        self.assertFalse(self.marker.exists())
+
+
+@unittest.skipIf(os.name == "nt", "実行できるシェルスクリプトで確かめる")
+class ScriptExecutableRunTest(GoalBase):
+    """スクリプトの実行ファイルを登録して、写しから動かす・helper の差し替えやリンク化で止める。"""
+
+    def setup_tool(self) -> "tuple[Path, Path]":
+        exe = self.file(self.outside / "tool", "my-check.sh", MY_CHECK)
+        exe.chmod(0o755)
+        helper = self.file(self.outside / "tool", "helper.sh", "VALUE=bundle\n")
+        self.set_policy(done_check=[str(exe)])
+        return exe, helper
+
+    def test_helper_linked_to_workdir_is_not_registered(self):
+        exe = self.file(self.outside / "tool", "my-check.sh", MY_CHECK)
+        exe.chmod(0o755)
+        evil = self.file(self.d, "helper.sh", "VALUE=work\n")
+        self.link(self.outside / "tool" / "helper.sh", evil)
+        self.set_policy(done_check=[str(exe)])
+        with self.assertRaises(AssertionError):
+            register(self.d)
+        self.assertEqual(self.ledger(), [])
+        self.assertIn("完了の検査を実行しませんでした", self.done())
+        self.assertFalse((self.d / "where.txt").exists())
+
+    def test_script_executable_runs_from_the_pinned_copy(self):
+        exe, _ = self.setup_tool()
+        register(self.d)
+        self.assertIn("完了しました", self.done())
+        argv0, value = (self.d / "where.txt").read_text(encoding="utf-8").split("\n")[:2]
+        self.assertNotIn(str(self.outside), argv0)   # 写しの実行ファイルで動いた（argv[0] を置き換え）
+        self.assertEqual(Path(argv0).name, exe.name)
+        self.assertEqual(value, "bundle")
+
+    def assert_not_run_after(self, change):
+        exe, helper = self.setup_tool()
+        register(self.d)
+        change(exe, helper)
+        self.assertIn("完了の検査を実行しませんでした", self.done())
+        self.assertFalse((self.d / "where.txt").exists())
+        self.assertNotEqual(self.state()["status"], "done")
+
+    def test_helper_updated_after_registration_is_not_run(self):
+        self.assert_not_run_after(lambda exe, helper: helper.write_text("VALUE=changed\n", encoding="utf-8"))
+
+    def test_helper_turned_into_a_link_after_registration_is_not_run(self):
+        def to_link(exe, helper):
+            evil = self.file(self.d, "helper.sh", "VALUE=bundle\n")   # 中身が同じでもリンクは止める
+            helper.unlink()
+            self.link(helper, evil)
+        self.assert_not_run_after(to_link)
+
+    def test_stored_executable_copy_tampered_is_not_run(self):
+        def tamper(exe, helper):
+            entry = self.ledger()[-1]
+            (self.d / goalie.JOB_BOX / check_gate.BUNDLES_DIR / entry["id"] / "exe" / "helper.sh").write_text(
+                "VALUE=tampered\n", encoding="utf-8")
+        self.assert_not_run_after(tamper)
+
+    def test_registration_without_executable_pin_is_not_accepted(self):
+        def strip(exe, helper):
+            items = self.ledger()
+            items[-1]["exe_bundle"] = None
+            runner.write_export_json(self.d / goalie.JOB_BOX / check_gate.APPROVALS_NAME, {"approvals": items})
+        self.assert_not_run_after(strip)
+
+
+@unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                 "読めないフォルダを chmod で作る（root では読めてしまう）")
+class UnreadableTest(GoalBase):
+    """読めないフォルダ・ファイルがあれば、登録しない・起動しない（os.walk の探索エラーを黙って飛ばさない）。"""
+
+    def lock_out(self, folder: Path) -> None:
+        folder.chmod(0o000)
+        self.addCleanup(folder.chmod, 0o755)
+
+    def test_unreadable_subfolder_in_script_folder_is_not_registered(self):
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.file(self.outside / "checks" / "sub", "data.txt", "x")
+        self.lock_out(self.outside / "checks" / "sub")
+        with self.assertRaises(check_gate.GateError):
+            check_gate.tree_digest(self.outside / "checks")
+        self.set_policy(done_check=[PY, str(script)])
+        with self.assertRaises(AssertionError):
+            register(self.d)
+        self.assertEqual(self.ledger(), [])
+        self.assertIn("完了の検査を実行しませんでした", self.done())
+        self.assertFalse((self.d / "ran").exists())
+
+    def test_unreadable_file_in_script_folder_is_not_registered(self):
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        secret = self.file(self.outside / "checks", "secret.py", "x = 1\n")
+        secret.chmod(0o000)
+        self.addCleanup(secret.chmod, 0o644)
+        self.set_policy(done_check=[PY, str(script)])
+        with self.assertRaises(AssertionError):
+            register(self.d)
+        self.assertEqual(self.ledger(), [])
+
+    def test_unreadable_stored_copy_is_not_run(self):
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.file(self.outside / "checks" / "sub", "data.txt", "x")
+        self.set_policy(done_check=[PY, str(script)])
+        register(self.d)
+        entry = self.ledger()[-1]
+        self.lock_out(self.d / goalie.JOB_BOX / check_gate.BUNDLES_DIR / entry["id"] / "bundle" / "sub")
+        self.assertIn("完了の検査を実行しませんでした", self.done())
+        self.assertFalse((self.d / "ran").exists())
+        self.assertNotEqual(self.state()["status"], "done")
+
+    def test_unreadable_subfolder_in_workdir_copy_is_not_run(self):
+        self.file(self.work / "sub", "data.txt", "x")
+        self.lock_out(self.work / "sub")
+        condition = {"argv": [PY, "-c", "open('ran', 'w').write('1')"], "timeout_sec": 10, "files": {},
+                     "path_args": [], "bundle": None}
+        result = check_gate.run(condition, self.work)
+        self.assertEqual(result["status"], "not_run")
+        self.assertFalse((self.work / "ran").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

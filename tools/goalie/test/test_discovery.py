@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import discovery
 import goalie
 import intake_fixtures as fixtures
+from registration import register as register_configured
 
 
 NOW = dt.datetime(2026, 11, 24, 12, tzinfo=dt.timezone.utc)
@@ -1198,13 +1199,21 @@ class DiscoveryActTests(unittest.TestCase):
         state = goalie.load_state(target)
         self.assertEqual(state["status"], "active")
         self.assertEqual(self.call("tick", self.ts, target), "wake: start\n")
+        checks = self.root / "checks"
+        checks.mkdir()
         for outcome in ("progress", "pending", "success"):
             policy = goalie.load_policy(target)
-            policy["done_check"] = [] if outcome == "pending" else ["check"]
+            if outcome == "pending":
+                policy["done_check"] = []
+            else:
+                script = checks / "done.py"
+                script.write_text(f"raise SystemExit({1 if outcome == 'progress' else 0})\n", encoding="utf-8")
+                policy["done_check"] = [sys.executable, str(script)]
             goalie.write_json(target / "policy.json", policy)
+            if outcome != "pending":
+                register_configured(target, "done_check")   # 人の明示登録（ウィザードで y と同じ）
             goalie.write_json(target / "outbox" / "done.json", {"kind": "done"})
-            with patch.object(goalie, "run_command", return_value=(1 if outcome == "progress" else 0, "")):
-                self.call("act", self.ts, target)
+            self.call("act", self.ts, target)
             self.call("act")
             self.assertEqual(self.history()[-1]["status"], outcome)
             self.assertEqual(self.history()[-1]["proposal_id"], approved["id"])

@@ -79,12 +79,15 @@ REASON_LABELS = {
     "shape-changed": "検査の形が承認したときと変わりました",
     "executor-runner": "作業先のコードを動かす実行器なので受けません",
     "executor-unknown": "検査専用の実行ファイルかどうか決められません（dedicated 宣言が要ります）",
+    "exe-script": "実行ファイルの実体がスクリプトです（汎用の実行器と検査のフォルダの形にします）",
+    "exe-unknown": "実行ファイルの実体がバイナリかスクリプトか決められません",
+    "unreadable": "読めないファイル・フォルダがあり、一式を確かめられません",
     "visibility-mismatch": "共有/非共有の区分が登録のときと違います",
     "version-mismatch": "版が登録のときと違います",
     "blocked": "検査を実行してよいと言えません",
 }
 # 例外登録では解消しない理由（policy・宣言の手当てが要る）。ノートでその旨を明示する。
-NOT_FIXABLE = {"deny", "executor-runner", "executor-unknown"}
+NOT_FIXABLE = {"deny", "executor-runner", "executor-unknown", "exe-script", "exe-unknown"}
 
 STATE_ACTIVE = "有効"
 STATE_DISABLED = "無効（この環境では例外登録を使えないので実行しません）"

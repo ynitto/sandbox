@@ -3587,6 +3587,7 @@ def register_discovery_routine(target: Path, state: dict, plan: dict,
     if result["result"] == "asked" and result.get("id"):
         approval = find_approval(state, result["id"])
         approval["proposal"]["discovery_id"] = pid
+        approval["approved_hash"] = act_approval_hash(approval, policy)   # 人の承認の前の内部の付与なので固定し直す
         state["held"].extend(comments)
         save_state(target, state)
         raise ValueError("既存マシンの版の承認を待っています")

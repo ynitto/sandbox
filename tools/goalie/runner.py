@@ -2092,9 +2092,63 @@ def _is_link(path: Path) -> bool:
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
 
+def skill_place_problem(skills: Path, excluded) -> str:
+    """スキルの置き場（skills フォルダ）を実行に使えない理由（使えるなら空）。置き場の実体を確かめられない、
+    または LLM が書ける場所（登録した全ての作業先・ハブ・受け箱）の中にある／それらを含むなら使わない。"""
+    import check_gate
+
+    try:
+        real = skills.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        return "スキルの置き場の実体を確かめられません"
+    for folder in excluded:
+        if any(check_gate._inside(place, Path(folder)) or check_gate._inside(Path(folder), place)
+               for place in (Path(os.path.abspath(skills)), real)):
+            return f"スキルの置き場 {skills} が LLM の書ける場所と重なっています"
+    return ""
+
+
+SKILL_TREE_MAX_ENTRIES = 20000   # スキルのフォルダ一式を確かめる上限（超えたら確かめられないとして動かさない）
+
+
+def skill_folder(skills: Path, script: Path) -> Path:
+    """スキルのフォルダ一式の根（skills の直下のフォルダ。スクリプトが skills の直下なら skills 自体）。
+    skills/<スキル>/scripts/x.py ならスクリプトのフォルダ（scripts）とその親（<スキル>）を含む。"""
+    rel = script.relative_to(skills)
+    return skills / rel.parts[0] if len(rel.parts) >= 2 else skills
+
+
+def skill_tree_problem(folder: Path) -> str:
+    """スキルのフォルダ一式にリンク（symlink・junction）がある・読めないフォルダがある・大きすぎるなら理由
+    （無ければ空）。スクリプトのフォルダは PYTHONPATH になり、同じフォルダの memory_utils.py などや
+    __pycache__ を読み込むので、根だけでなく一式を見る（走査のエラーも黙って飛ばさない）。"""
+    def failed(error: OSError) -> None:
+        raise error
+
+    count = 0
+    try:
+        if _is_link(folder) or not folder.is_dir():
+            return f"スキルのフォルダ {folder} がないか、リンクです"
+        for root, dirs, names in os.walk(folder, followlinks=False, onerror=failed):
+            here = Path(root)
+            for name in (*dirs, *names):
+                count += 1
+                if count > SKILL_TREE_MAX_ENTRIES:
+                    return f"スキルのフォルダ {folder} が大きすぎて確かめられません"
+                if _is_link(here / name):
+                    return f"スキルのフォルダにリンクがあります（{here / name}）"
+    except (OSError, ValueError) as error:
+        return f"スキルのフォルダを確かめられません（{error}）"
+    return ""
+
+
 def installed_skill(box: Path, script: str) -> "Path | None":
     """設置済みのナレッジ系スキルのスクリプト。skills より下のどこにもリンク（symlink・junction）が無く、
-    実体が skills の中にあるときだけ返す（ハブの作業セッションのフックと goalie の検索の共通の検査）。"""
+    実体が skills の中にあり、skills の置き場が LLM の書ける場所（全ての作業先・ハブ・受け箱）と重ならない
+    ときだけ返す（ハブの作業セッションのフックと goalie の検索・ステートマシンの共通の検査）。
+    LLM の書ける場所を確かめられない（targets.json が読めない）ときも None。"""
+    import check_gate
+
     skills = skill_home(box).absolute() / "skills"
     expected = skills / script
     chain = [expected, *[parent for parent in expected.parents if parent == skills or parent.is_relative_to(skills)]]
@@ -2104,9 +2158,44 @@ def installed_skill(box: Path, script: str) -> "Path | None":
         real = expected.resolve(strict=True)
         if not real.is_relative_to(skills.resolve(strict=True)) or real != expected.resolve():
             return None
-    except (OSError, ValueError):
+        # スクリプトのフォルダ（PYTHONPATH）と同じスキルの中のリンク・読めないフォルダ
+        if skill_tree_problem(skill_folder(skills, expected)):
+            return None
+        # 受け箱・ハブ・全ての振り先と、ハブの祖先にある別のハブの受け箱とその振り先
+        excluded = check_gate._all_excluded({"workdir": box.parent, "boxes": [str(box)]})
+    except (OSError, ValueError, check_gate.GateError):
+        return None
+    if skill_place_problem(skills, excluded):
         return None
     return expected
+
+
+def skill_env(script: Path) -> dict:
+    """設置済みスキルを sys.executable で起動するときの最小の環境変数。
+
+    PYTHONPATH・PYTHONHOME・PYTHONSTARTUP などの継承を止め、探索先はスキル自身のフォルダ（スクリプトの
+    フォルダ）だけにする（PYTHONSAFEPATH で cwd を探さない・PYTHONNOUSERSITE でユーザーの site を読まない）。
+    PATH は実行器の置き場と OS の置き場に固定する。HOME などはスキルの設定・認証を読むので引き継ぐ
+    （README の残余リスク）。スクリプトのフォルダのパスに os.pathsep が含まれるときは PYTHONPATH に入れない。"""
+    import check_gate
+
+    keep = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE", "USERNAME", "LANG", "LC_ALL",
+            "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "TEMP", "TMP", "TMPDIR")
+    env = {key: os.environ[key] for key in keep if key in os.environ}
+    dirs = []
+    for folder in (Path(sys.executable).parent, *check_gate._system_dirs()):
+        if str(folder) not in dirs:
+            dirs.append(str(folder))
+    env.update(PATH=os.pathsep.join(dirs), PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONNOUSERSITE="1",
+               NoDefaultCurrentDirectoryInExePath="1")
+    if os.pathsep in str(script.parent):
+        # PYTHONPATH は os.pathsep で分けて読まれ、切れ端が相対の探索先（起動先からの相対）になるので入れない。
+        # 代わりに PYTHONSAFEPATH を立てず、Python 自身がスクリプトのフォルダ（1 つのパス）を sys.path[0] にする
+        # （リンクの無いことは installed_skill・dry_run が確かめているので同じフォルダになる）
+        return env
+    env.update(PYTHONPATH=str(script.parent), PYTHONSAFEPATH="1")
+    return env
 
 
 # 終了コード 0 でも検索していない出力（旧版を含む）。検索完了と読ませない。
@@ -2119,11 +2208,11 @@ def run_skill(box: Path, script: str, args: list[str]) -> "tuple[bool, str]":
         return False, "未導入"
     path = installed_skill(box, script)   # 実行の直前に検査する（検査と実行の間の差し替えを狭める）
     if path is None:
-        return False, "設置場所を確かめられません（リンク・置き場所の外）"
+        return False, "設置場所を確かめられません（リンク・置き場所の外・作業先と重なる置き場）"
     try:
         done = subprocess.run([sys.executable, str(path), *args], capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=STEP_SKILL_TIMEOUT, stdin=subprocess.DEVNULL,
-                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                              env=skill_env(path))
     except subprocess.TimeoutExpired:
         return False, f"{STEP_SKILL_TIMEOUT} 秒で打ち切り"
     except OSError as error:

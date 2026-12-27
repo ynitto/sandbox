@@ -34,6 +34,17 @@
   kind: "configured"。依存一式は同じ check-bundles/）だけを動かす。起動は共通の口（run_configured）で、同じ
   check-gate.lock の中で最新の設定・登録を照合してから Popen し、起動を確定したら排他を外す。排他は待機の上限つきで、
   取れなければ確認待ち（ステートマシンの検査も同じ）。
+- 実行ファイルの実体の判定（2026-12-27 くもじろう再確認）: 単体で固定できるのはバイナリ（ELF・Mach-O・PE）と
+  確かめたものだけ（exe_nature）。設定コマンドの実行ファイルの実体がスクリプトなら、そのフォルダ一式を
+  check-bundles/<id>/exe に固定し、写しの実行ファイルを argv[0] にして起動する（元のフォルダは PATH に入れない）。
+  ステートマシンの検査では専用の実行ファイルの実体がスクリプトなら受けない（汎用の実行器 + 検査のフォルダの形）。
+  汎用の実行器の実体がスクリプト（pyenv などのシム）・中身を決められない実体は、どちらの経路も受けない。
+- フォルダの走査（tree_digest・_copy_tree・_copy_workdir）は読めないフォルダ・ファイルを飛ばさず GateError にする。
+- Cursor 独立レビューの指摘（2026-12-27）: バイナリは OS に合わせて判定する（Windows は PE だけ、POSIX は
+  ELF・Mach-O だけ。呼んだ名前がスクリプトの拡張子ならスクリプト）。POSIX で #! の無いスクリプトは起動できない
+  ので登録しない。shebang は実行器だけでなく後ろの語（env -S・sh <パス>）と、固定するフォルダの helper の
+  shebang も見る。起動の環境に NoDefaultCurrentDirectoryInExePath=1 を入れ、cmd.exe が起動先のフォルダの
+  同名の helper を PATH より先に探すのを止める。
 
 不変条件（長期方針）: goalie は LLM が書き込める場所のファイルを実行しない。制限の対象は goalie が
 実行時に LLM の書けるファイルを実行する経路だけであり、コーディング作業自体は制限しない。既定は厳格で、
@@ -64,10 +75,11 @@ POLICY_NAME = "check-policy.json"
 APPROVALS_NAME = "check-approvals.json"
 SCHEMA = 1
 # goalie の共通の制約の版。中身を変えたら上げる（規則のハッシュに入るので、既存の承認は確認待ちに戻る）。
-CONSTRAINTS = ("v4: no-shell, env=minimal, stdin=none, declared-path-args-inside-workdir, no-links, "
+CONSTRAINTS = ("v6: no-shell, env=minimal, stdin=none, declared-path-args-inside-workdir, no-links, "
                "output<=6000, run-in-workdir-copy, interpreter-script-from-hub-bundle, recheck-after-copy, "
                "executor-family-by-name-and-resolved-entity, unknown-executor-needs-dedicated-declaration, "
-               "dedicated-code-arg-from-hub-bundle")
+               "dedicated-code-arg-from-hub-bundle, executor-entity-must-be-binary-for-this-os, walk-errors-fail, "
+               "no-cwd-exe-search")
 BUNDLES_DIR = "check-bundles"
 LOCK_NAME = "check-gate.lock"
 BUNDLE_MAX_FILES = 2000
@@ -98,6 +110,11 @@ CODE_SUFFIXES = (".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ph
                  ".cmd", ".lua", ".r", ".jl", ".jar", ".vbs", ".groovy", ".kt", ".kts", ".scala", ".awk", ".tcl",
                  ".exe", ".com", ".dll")
 DEDICATED = "dedicated"
+# 実行ファイルの実体がスクリプトかを決めるコードの拡張子（.exe・.com・.dll・.jar は除く）。
+SCRIPT_SUFFIXES = tuple(s for s in CODE_SUFFIXES if s not in (".exe", ".com", ".dll", ".jar"))
+# POSIX でバイナリと確かめられる先頭のマジック（ELF・Mach-O・Mach-O fat）。Windows は PE（MZ と PE\0\0）だけ。
+BINARY_MAGIC = (b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+                b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
 ENV_KEEP = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "HOME", "USERPROFILE",
             "LANG", "LC_ALL")
 
@@ -123,6 +140,115 @@ def _inside(path: Path, folder: Path) -> bool:
     except (OSError, RuntimeError):
         return True
     return any(c == base or base in c.parents for c in candidates)
+
+
+def _windows() -> bool:
+    """Windows の起動の作法で判定するか（テストで差し替える）。"""
+    return os.name == "nt"
+
+
+def exe_nature(path: Path, *names: str) -> str:
+    """実行ファイルの実体の種類: "binary"（この OS で直接起動できるバイナリと確かめられた。Windows は PE だけ、
+    POSIX は ELF・Mach-O だけ）・"script"（コードの拡張子・shebang・テキスト）・"unknown"（読めない・
+    どちらとも決められない・別の OS のバイナリ）。
+
+    names は呼んだ名前（argv[0]・PATH で見つけた場所）。Windows は呼んだ名前の拡張子で起動の仕方を決める
+    （x.cmd というリンクの実体がバイナリでも cmd.exe が読む）ので、どれかの名前がスクリプトの拡張子なら
+    実体の名前によらずスクリプトとみなす。
+    バイナリだけが単体で固定できる（SHA-256 で中身が決まる）。スクリプトは同じフォルダの helper などを読むので、
+    フォルダ一式を固定して写しから動かす。不明なものは登録しない（fail-closed）。"""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(8192)
+            pe = False
+            if head[:2] == b"MZ" and len(head) >= 64:
+                handle.seek(int.from_bytes(head[60:64], "little"))
+                pe = handle.read(4) == b"PE\x00\x00"
+    except (OSError, ValueError, OverflowError):
+        return "unknown"
+    called = [path.name, *(re.split(r"[\\/]", str(n))[-1] for n in names if n)]
+    if any(n.lower().endswith(SCRIPT_SUFFIXES) for n in called) or head.startswith(b"#!"):
+        return "script"
+    if (pe if _windows() else head.startswith(BINARY_MAGIC)):
+        return "binary"
+    if pe or head.startswith(BINARY_MAGIC) or b"\x00" in head:   # 別の OS のバイナリ・中身の分からないもの
+        return "unknown"
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as error:
+        if error.start < len(head) - 3:   # 末尾で切れた多バイト文字だけはテキストとみなす
+            return "unknown"
+    return "script"
+
+
+def _abs_like(value: str) -> bool:
+    """shebang の中のパスが絶対パスか（/ で始まるものは Windows の Python 3.13 以降でも絶対とみなす）。"""
+    return value.startswith("/") or os.path.isabs(value) or bool(re.match(r"^[A-Za-z]:[\\/]", value))
+
+
+def _shebang_line_problem(name: str, first: bytes, folders) -> str:
+    """shebang の行（#! で始まる 1 行目）が、相対パスか LLM の書ける場所を指すなら理由（無ければ空）。
+
+    実行器（先頭）だけでなく後ろの語も見る（#!/usr/bin/env -S <作業先>/interp・#!/bin/sh <作業先>/interp・
+    VAR=<作業先>/x・-S<作業先>/x の形）。パスの形の語（/ か \\ を含む）は絶対パスで LLM の書ける場所の外に限る。
+    名前だけの語（#!/usr/bin/env python3 の python3）は PATH で探される（README の残余・制約）。"""
+    if not first.startswith(b"#!"):
+        return ""
+    parts = first[2:].decode("utf-8", errors="replace").split()
+    if not parts:
+        return f"実行ファイル {name} の shebang に実行器がありません"
+    if not _abs_like(parts[0]):
+        return f"実行ファイル {name} の shebang の実行器 {parts[0]} が相対パスです"
+    for word in parts:
+        values = [word]
+        if "=" in word:
+            values.append(word.split("=", 1)[1])
+        if word.startswith("-S") and len(word) > 2:
+            values.append(word[2:])
+        for value in values:
+            if "/" not in value and "\\" not in value:
+                continue
+            if not _abs_like(value):
+                return f"実行ファイル {name} の shebang の {value} が相対パスです"
+            if any(_inside(Path(value), f) for f in folders):
+                return f"実行ファイル {name} の shebang の {value} が LLM の書ける場所にあります"
+    return ""
+
+
+def _starts_with_shebang(path: Path) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def _shebang_problem(real: Path, folders) -> str:
+    """スクリプトの実行ファイルの shebang が、相対パスか LLM の書ける場所を指すなら理由（無ければ空）。"""
+    try:
+        with open(real, "rb") as handle:
+            first = handle.readline(1024)
+    except OSError as error:
+        return f"実行ファイル {real.name} を読めません: {error}"
+    return _shebang_line_problem(real.name, first, folders)
+
+
+def _tree_shebang_problem(folder: Path, folders) -> str:
+    """固定するフォルダ一式の中の helper の shebang が LLM の書ける場所などを指すなら理由（無ければ空）。
+    写しの実行ファイルが helper を名前・パスで起動すると、その shebang の実行器が動くため。"""
+    for root, dirs, names in os.walk(folder, followlinks=False, onerror=_walk_failed):
+        dirs[:] = [d for d in dirs if d not in BUNDLE_SKIP]
+        for name in names:
+            path = Path(root) / name
+            try:
+                with open(path, "rb") as handle:
+                    first = handle.readline(1024)
+            except OSError as error:
+                return f"{path} を読めません: {error}"
+            problem = _shebang_line_problem(str(path.relative_to(folder).as_posix()), first, folders)
+            if problem:
+                return problem
+    return ""
 
 
 def _arg_path(arg: str, cwd: Path) -> Path:
@@ -403,7 +529,9 @@ def configured_plan(*, key: str, argv, cwd, timeout, conditions: "dict | None" =
     スクリプトのフォルダ一式（依存の固定コピーの元・版・argv の中の位置）、固定する PATH、HOME の扱いを持つ。
     - 汎用の実行器（python・node など）と、専用の実行ファイルにコードのファイルの引数があるときは、そのフォルダ
       一式を固定する。リンク・上限超過・読めない・LLM が書ける場所を含む/の中にあるフォルダは登録しない。
-    - 専用の実行ファイル単体（Kiro CLI など）は、実体を絶対パスで起動し SHA-256 を照合する。HOME の設定・認証を
+    - 実行ファイルの実体がスクリプト（.sh・.cmd・shebang・テキスト）なら、そのフォルダ一式を exe_bundle に固定する。
+      実体を決められないもの・汎用の実行器で実体がスクリプトのものは登録しない。
+    - 専用の実行ファイル（バイナリは単体、Kiro CLI など）は、実体を絶対パスで起動し SHA-256 を照合する。HOME の設定・認証を
       読む前提があるので HOME は人の管理下として引き継ぐ（home: keep。README の残余リスク）。
     - 作業先のコードを動かす実行器（make・npm・pytest など）と、スクリプトの前のオプション（-c・-m）は登録しない。
     静的な解析で動的な読み込みをすべて見つけられるわけではない（固定するのはフォルダ一式と実行器の実体まで）。
@@ -443,6 +571,36 @@ def configured_plan(*, key: str, argv, cwd, timeout, conditions: "dict | None" =
     if kind == "runner":
         raise GateError(f"{head} は作業先のコードを動かす実行器なので登録しません", "executor-runner")
     kind = kind or DEDICATED
+    nature = exe_nature(real, head, str(found))
+    if nature == "unknown":
+        raise GateError(f"実行ファイル {head} の実体がバイナリかスクリプトか決められません（登録しません）", "exe-unknown")
+    if kind == "generic" and nature != "binary":
+        # pyenv などのシムは cwd の版指定や別の置き場を読むので、フォルダ一式でも依存を確定できない
+        raise GateError(f"汎用の実行器 {head} の実体がスクリプト（シムなど）です。依存を確定できないので登録しません"
+                        "（実行器の本体を絶対パスで書きます）", "exe-script")
+    exe_bundle = None
+    if nature == "script":
+        if not _windows() and not _starts_with_shebang(real):
+            # POSIX は #! の無いテキストを直接起動できない（ENOEXEC。シェルに読ませる経路は作らない）
+            raise GateError(f"実行ファイル {head} はスクリプトですが #! がありません（起動できないので登録しません）",
+                            "argv-blocked")
+        problem = _shebang_problem(real, folders)
+        if problem:
+            raise GateError(problem, "argv-blocked")
+        exe_folder = real.parent
+        for other in folders:
+            if _inside(exe_folder, other) or _inside(other, exe_folder):
+                raise GateError(f"実行ファイルのフォルダ {exe_folder} が LLM の書ける場所と重なっています"
+                                "（スクリプトの実行ファイルはフォルダ一式を固定します）", "argv-blocked")
+        try:
+            exe_digest = tree_digest(exe_folder)
+            problem = _tree_shebang_problem(exe_folder, folders)
+        except OSError as error:
+            raise GateError(f"実行ファイルのフォルダ {exe_folder} を読めません（指紋を作れないので登録しません）: {error}",
+                            "bundle-unreadable") from None
+        if problem:
+            raise GateError(f"実行ファイルのフォルダの helper を登録しません: {problem}", "argv-blocked")
+        exe_bundle = {"source": str(exe_folder), "digest": exe_digest, "name": real.name}
     code_args = []
     for index, arg in enumerate(argv[1:], 1):
         if arg.lower().endswith((*CODE_SUFFIXES, ".sed")):
@@ -470,21 +628,29 @@ def configured_plan(*, key: str, argv, cwd, timeout, conditions: "dict | None" =
             args[str(index)] = path.relative_to(folder).as_posix()
         try:
             digest = tree_digest(folder)
+            problem = _tree_shebang_problem(folder, folders)
+        except GateError as error:
+            raise GateError(f"スクリプトのフォルダ {folder} を固定できません（登録しません）: {error}",
+                            error.code if error.code != "blocked" else "bundle-unknown") from None
         except OSError as error:
             raise GateError(f"スクリプトのフォルダ {folder} を読めません（指紋を作れないので登録しません）: {error}",
                             "bundle-unreadable") from None
+        if problem:
+            raise GateError(f"スクリプトのフォルダの helper を登録しません: {problem}", "argv-blocked")
         bundle = {"source": str(folder), "digest": digest, "args": args}
     elif code_args:
         raise GateError("コードのファイルの引数の依存一式を確定できません", "bundle-unknown")
     path_dirs = []
-    for folder in (found.parent, real.parent, *_system_dirs()):
+    # スクリプトの実行ファイルは元のフォルダを PATH に入れない（名前で呼ぶ helper も写しから探させる。
+    # 起動のときに写しのフォルダを先頭に足す）
+    for folder in ((*(() if exe_bundle else (found.parent, real.parent)), *_system_dirs())):
         text = str(folder)
         if folder.is_dir() and text not in path_dirs and not any(_inside(folder, f) for f in folders):
             path_dirs.append(text)
     return {"kind": CONFIGURED, "key": key, "argv": argv, "cwd": str(cwd), "timeout": timeout,
             "conditions": dict(conditions or {}),
-            "executor": {"path": str(found), "real": str(real), "sha256": exe_sha, "kind": kind},
-            "bundle": bundle, "env_path": os.pathsep.join(path_dirs),
+            "executor": {"path": str(found), "real": str(real), "sha256": exe_sha, "kind": kind, "nature": nature},
+            "bundle": bundle, "exe_bundle": exe_bundle, "env_path": os.pathsep.join(path_dirs),
             "home": "keep" if bundle is None and kind == DEDICATED else "temp",
             "boxes": [str(b) for b in boxes]}
 
@@ -513,9 +679,11 @@ def save_configured(box: Path, plan: dict, wait: "float | None" = None) -> dict:
     entry = {**plan, "id": uuid.uuid4().hex,
              "approved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     with gate_lock(box, wait):
-        bundle = entry.get("bundle")
-        if bundle:
-            target = box / BUNDLES_DIR / entry["id"] / "bundle"
+        for field, place in (("bundle", "bundle"), ("exe_bundle", "exe")):
+            bundle = entry.get(field)
+            if not bundle:
+                continue
+            target = box / BUNDLES_DIR / entry["id"] / place
             try:
                 _copy_tree(Path(bundle["source"]), target)
                 same = tree_digest(target) == bundle["digest"]
@@ -544,8 +712,20 @@ def _registration_problem(entry: dict) -> str:
     if not (isinstance(executor, dict) and isinstance(executor.get("path"), str) and executor["path"]
             and isinstance(executor.get("real"), str) and executor["real"]
             and isinstance(executor.get("sha256"), str) and _HEX64.fullmatch(executor["sha256"])
-            and executor.get("kind") in ("generic", DEDICATED)):
+            and executor.get("kind") in ("generic", DEDICATED) and executor.get("nature") in ("binary", "script")):
         return "登録の実行器の指紋がありません"
+    exe_bundle = entry.get("exe_bundle")
+    if executor["nature"] == "script":
+        if executor["kind"] == "generic":
+            return "汎用の実行器の実体がスクリプトの登録は受けません"
+        if not (isinstance(exe_bundle, dict) and isinstance(exe_bundle.get("source"), str) and exe_bundle["source"]
+                and isinstance(exe_bundle.get("digest"), str) and _HEX64.fullmatch(exe_bundle["digest"])
+                and isinstance(exe_bundle.get("name"), str) and exe_bundle["name"]
+                and exe_bundle["name"] not in (".", "..") and not re.search(r"[\\/:\x00]", exe_bundle["name"])
+                and Path(executor["real"]).name == exe_bundle["name"]):
+            return "スクリプトの実行ファイルの登録にフォルダ一式の固定がありません"
+    elif exe_bundle is not None:
+        return "登録の実行ファイルのフォルダの固定の形が違います"
     bundle = entry.get("bundle")
     if bundle is not None and not (
             isinstance(bundle, dict) and isinstance(bundle.get("source"), str) and bundle["source"]
@@ -613,20 +793,33 @@ def verify_configured(box: Path, key: str, spec: dict) -> dict:
         raise GateError(f"実行ファイル {head} が LLM の書ける場所にあります", "argv-blocked")
     if classify(head, real) == "runner":
         raise GateError(f"{head} は作業先のコードを動かす実行器なので実行しません", "executor-runner")
-    bundle = entry.get("bundle")
-    if bundle:
+    if exe_nature(real, head, str(found)) != executor["nature"]:
+        raise GateError(f"実行ファイル {head} の実体の種類が登録したときと違います", "exe-changed")
+    if executor["nature"] == "script":
+        problem = _shebang_problem(real, folders)
+        if problem:
+            raise GateError(problem, "argv-blocked")
+    for field, place in (("exe_bundle", "exe"), ("bundle", "bundle")):
+        bundle = entry.get(field)
+        if not bundle:
+            continue
         source = Path(bundle["source"])
+        if field == "exe_bundle" and _norm(source) != _norm(Path(executor["real"]).parent):
+            raise GateError("実行ファイルのフォルダが登録の実体と合いません（ウィザードで登録し直します）", "registration-invalid")
         if any(_inside(source, f) or _inside(f, source) for f in folders):
             raise GateError(f"スクリプトのフォルダ {source} が LLM の書ける場所と重なっています", "argv-blocked")
         try:
             same = tree_digest(source) == bundle["digest"]
+            problem = _tree_shebang_problem(source, folders) if same else ""
         except (OSError, GateError):
-            same = False
+            same, problem = False, ""
+        if problem:
+            raise GateError(f"固定したフォルダの helper を実行しません: {problem}", "argv-blocked")
         if not same:
             raise GateError(f"スクリプトのフォルダ {source} が登録したときと変わりました（ウィザードで登録し直します）",
                             "script-changed")
         try:
-            kept = tree_digest(box / BUNDLES_DIR / entry["id"] / "bundle") == bundle["digest"]
+            kept = tree_digest(box / BUNDLES_DIR / entry["id"] / place) == bundle["digest"]
         except (OSError, GateError):
             kept = False
         if not kept:
@@ -665,8 +858,10 @@ def configured_env(entry: dict, home: Path, code: "Path | None") -> dict:
         env.update({key: os.environ[key] for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
                                                      "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
                     if key in os.environ})
+    # cmd.exe（.cmd・.bat の実行ファイル）は名前で呼ぶ helper を PATH より先に起動先のフォルダから探すので、
+    # その探し方を止める（写しのフォルダを PATH の先頭に置いても、作業先の同名の helper.cmd が先に当たるため）
     env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1",
-               PYTHONDONTWRITEBYTECODE="1")
+               PYTHONDONTWRITEBYTECODE="1", NoDefaultCurrentDirectoryInExePath="1")
     if code is not None:
         env["PYTHONPATH"] = str(code)
     return env
@@ -727,7 +922,18 @@ def run_configured(box: Path, key: str, reload, *, stdin: "bytes | None" = None,
                         raise GateError("写したスクリプトのフォルダが登録したものと違います", "bundle-changed")
                     for index, rel in bundle["args"].items():
                         argv[int(index)] = str(code.joinpath(*rel.split("/")))
+                exe_bundle = entry.get("exe_bundle")
                 env = configured_env(entry, home, code if bundle else None)
+                if exe_bundle:
+                    # スクリプトの実行ファイルは固定したフォルダ一式の写しから動かす（作業先の helper を読まない）
+                    exe_dir = Path(tmp) / "exe"
+                    _copy_tree(box / BUNDLES_DIR / entry["id"] / "exe", exe_dir)
+                    copied = exe_dir / exe_bundle["name"]
+                    if (tree_digest(exe_dir) != exe_bundle["digest"] or not copied.is_file()
+                            or _sha(copied.read_bytes()) != entry["executor"]["sha256"]):
+                        raise GateError("写した実行ファイルのフォルダが登録したものと違います", "bundle-changed")
+                    argv[0] = str(copied)
+                    env["PATH"] = os.pathsep.join(p for p in (str(exe_dir), env["PATH"]) if p)
                 cwd = _launch_folder(entry, spec, launch_cwd)
                 process = subprocess.Popen(argv, cwd=cwd, env=env,
                                            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
@@ -870,11 +1076,22 @@ def executor_kind(command: str, declared: "str | None") -> "tuple[str, Path]":
     kind = classify(command, exe)
     if kind == "runner":
         raise GateError(f"検査の実行ファイル {command}（実体 {exe.name}）は作業先のコードを動かす実行器なので受けません", "executor-runner")
+    nature = exe_nature(exe, command, shutil.which(command) or "")
     if kind == "generic":
+        if nature != "binary":
+            raise GateError(f"検査の汎用の実行器 {command}（実体 {exe.name}）の実体がバイナリと確かめられません"
+                            "（シムなどのスクリプトは依存を確定できないので受けません）", "exe-script")
         return "generic", exe
     if declared != DEDICATED:
         raise GateError(f"検査の実行ファイル {command} は、汎用の実行器か検査専用かを決められません"
                         f"（検査専用なら規則に \"executor\": \"{DEDICATED}\" を書きます）", "executor-unknown")
+    if nature == "script":
+        # 検査の経路では専用の実行ファイルは単体のバイナリだけ。スクリプトは sh・python などの汎用の実行器で
+        # 作業先の専用のフォルダから呼ぶ形（フォルダ一式をハブに固定する）にする
+        raise GateError(f"検査専用の実行ファイル {command} の実体がスクリプトです（同じフォルダの helper などを固定できない"
+                        "ので受けません。sh・python などの汎用の実行器と検査のフォルダの形にします）", "exe-script")
+    if nature != "binary":
+        raise GateError(f"検査専用の実行ファイル {command} の実体がバイナリかスクリプトか決められません", "exe-unknown")
     return DEDICATED, exe
 
 
@@ -1018,12 +1235,18 @@ def script_dir(argv: list, workdir: Path, kind: str, declared: "list[int]") -> "
     return "/".join(parts[:-1])
 
 
+def _walk_failed(error: OSError) -> None:
+    """os.walk の探索エラー（読めないフォルダなど）を黙って飛ばさず、確認待ちにする（fail-closed）。"""
+    raise GateError(f"読めないフォルダがあります（一式を確かめられないので扱いません）: "
+                    f"{getattr(error, 'filename', '') or error}", "unreadable")
+
+
 def tree_digest(folder: Path) -> str:
-    """フォルダ一式（リンクは不可、__pycache__ は除く）の版。大きすぎる・リンクがあれば GateError。"""
+    """フォルダ一式（リンクは不可、__pycache__ は除く）の版。大きすぎる・リンクがある・読めないものがあれば GateError。"""
     if not _plain(folder) or not folder.is_dir():
         raise GateError(f"検査のフォルダ {folder} がないか、リンクです")
     entries, files, size = [], 0, 0
-    for root, dirs, names in os.walk(folder, followlinks=False):
+    for root, dirs, names in os.walk(folder, followlinks=False, onerror=_walk_failed):
         here = Path(root)
         dirs[:] = sorted(d for d in dirs if d not in BUNDLE_SKIP)
         for name in [*dirs, *names]:
@@ -1038,12 +1261,20 @@ def tree_digest(folder: Path) -> str:
             if files > BUNDLE_MAX_FILES or size > BUNDLE_MAX_BYTES:
                 raise GateError(f"検査のフォルダが大きすぎます（{BUNDLE_MAX_FILES} 件・"
                                 f"{BUNDLE_MAX_BYTES // 1024 // 1024} MB まで）。検査だけのフォルダに分けます")
-            entries.append([path.relative_to(folder).as_posix(), _sha(path.read_bytes())])
+            try:
+                content = path.read_bytes()
+            except OSError as error:
+                raise GateError(f"読めないファイルがあります（一式を確かめられないので扱いません）: {path}: {error}",
+                                "unreadable") from None
+            entries.append([path.relative_to(folder).as_posix(), _sha(content)])
     return _sha(_canonical(entries))
 
 
 def _copy_tree(source: Path, target: Path) -> None:
-    for root, dirs, names in os.walk(source, followlinks=False):
+    """フォルダ一式を写す（リンク・__pycache__・.pyc は写さない）。読めないフォルダ・ファイルがあれば失敗にする。"""
+    if not _plain(source) or not source.is_dir():
+        raise GateError(f"写すフォルダ {source} がないか、リンクです", "unreadable")
+    for root, dirs, names in os.walk(source, followlinks=False, onerror=_walk_failed):
         here = Path(root)
         dirs[:] = [d for d in dirs if d not in BUNDLE_SKIP and _plain(here / d)]
         (target / here.relative_to(source)).mkdir(parents=True, exist_ok=True)
@@ -1305,7 +1536,7 @@ def effective(box: Path, approval: dict, state: str, spec: dict, target: str, wo
 def _copy_workdir(workdir: Path, target: Path) -> None:
     """作業フォルダを写す（リンク・junction は写さない）。大きすぎる・読めなければ GateError。"""
     files = size = 0
-    for root, dirs, names in os.walk(workdir, followlinks=False):
+    for root, dirs, names in os.walk(workdir, followlinks=False, onerror=_walk_failed):
         here = Path(root)
         dirs[:] = [d for d in dirs if _plain(here / d)]
         (target / here.relative_to(workdir)).mkdir(parents=True, exist_ok=True)
@@ -1359,7 +1590,7 @@ def run(condition: dict, workdir: Path, *, recheck=None, lock: "Path | None" = N
             return not_run(f"作業フォルダを写せませんでした（{error}）")
         env = {key: os.environ[key] for key in ENV_KEEP if key in os.environ}
         env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1",
-                   HOME=str(home), USERPROFILE=str(home),
+                   NoDefaultCurrentDirectoryInExePath="1", HOME=str(home), USERPROFILE=str(home),
                    TEMP=str(home), TMP=str(home), TMPDIR=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
                    XDG_CACHE_HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
         # 排他は待機の上限つき。取れなければ検査未実施（確認待ち）にし、古い照合結果で起動しない

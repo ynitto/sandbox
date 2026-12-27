@@ -216,6 +216,46 @@ class MachineStepsTest(unittest.TestCase):
     def result(self, job_id: str) -> str:
         return (self.box / "results" / f"{job_id}.md").read_text(encoding="utf-8")
 
+    def test_next_state_is_not_run_from_a_skill_place_inside_a_target(self):
+        """スキルの置き場（agent_home）が登録した作業先の中なら、リンクが無くても next_state.py を動かさない。"""
+        workflow = self.machine("linear", LINEAR)
+        inside = self.dest / "agent-home"
+        shutil.copytree(self.home / "skills", inside / "skills")
+        marker = inside / "skills" / "statemachine-use" / "scripts" / "next_state.py"
+        marker.write_text("open(__file__ + '.ran', 'w').close()\n", encoding="utf-8")
+        with patch.object(job, "skill_home", lambda box: inside):
+            self.assertIsNone(machine_steps._script(self.box))
+            with self.assertRaises(machine_steps.MachineError):
+                machine_steps.call(self.box, workflow, "--states")
+        self.assertFalse(Path(str(marker) + ".ran").exists())
+        hub_home = self.hub / "agent-home"   # ハブの中も同じ
+        shutil.copytree(self.home / "skills", hub_home / "skills")
+        with patch.object(job, "skill_home", lambda box: hub_home):
+            self.assertIsNone(machine_steps._script(self.box))
+        with patch.object(job, "skill_home", lambda box: self.dest.parent):   # 置き場が作業先を含む
+            self.assertIsNone(job.installed_skill(self.box, "statemachine-use/scripts/next_state.py"))
+
+    def test_next_state_does_not_import_modules_from_pythonpath_in_a_target(self):
+        """PYTHONPATH を作業先に向けても、作業先のモジュール（yaml.py など）を読み込まない。"""
+        workflow = self.machine("linear", LINEAR)
+        planted = self.dest / "planted"
+        planted.mkdir()
+        for name in ("yaml", "scripts", "sitecustomize", "usercustomize"):
+            (planted / f"{name}.py").write_text(
+                f"open({str(planted / (name + '.ran'))!r}, 'w').close()\nraise SystemExit(9)\n", encoding="utf-8")
+        with patch.dict(os.environ, {"PYTHONPATH": str(planted), "PYTHONSTARTUP": str(planted / "yaml.py"),
+                                     "PYTHONHOME": os.environ.get("PYTHONHOME", "")}):
+            if not os.environ["PYTHONHOME"]:
+                del os.environ["PYTHONHOME"]
+            data = machine_steps.call_json(self.box, workflow, "--states")
+            env = job.skill_env(machine_steps._script(self.box))
+        self.assertIn("states", data)
+        self.assertEqual(sorted(p.name for p in planted.glob("*.ran")), [])
+        self.assertNotIn(str(planted), env.get("PYTHONPATH", ""))
+        self.assertNotIn("PYTHONSTARTUP", env)
+        self.assertEqual((env["PYTHONNOUSERSITE"], env["PYTHONSAFEPATH"]), ("1", "1"))
+        self.assertNotIn(str(planted), env["PATH"])
+
     def test_states_are_handed_one_by_one_and_rules_decide_the_way(self):
         self.machine("linear", LINEAR)
         job_id, text = self.hand("linear", "README を直す")
@@ -968,15 +1008,41 @@ transitions:
         return path
 
     def dedicated_exe(self, name: str = "my-check") -> Path:
-        """検査専用の実行ファイルの見立て（引数のファイルがあれば 0 で終わる）。"""
+        """検査専用の実行ファイルの見立て。本物のバイナリ（ELF・PE）の写しにする（検査の経路の専用の実行ファイルは
+        バイナリだけ受けるため）。POSIX は test コマンドの写し（引数の文字列が空でなければ 0 で終わる）。"""
         if os.name == "nt":
-            path = self.bin_dir() / f"{name}.bat"
-            path.write_text('@if exist "%~1" (exit /b 0) else (exit /b 1)\r\n', encoding="ascii")
-        else:
-            path = self.bin_dir() / name
-            path.write_text('#!/bin/sh\ntest -f "$1"\n', encoding="ascii")
-            path.chmod(0o755)
+            path = self.bin_dir() / f"{name}.exe"
+            shutil.copy2(sys.executable, path)   # Windows では照合までしか確かめない
+            return path
+        found = shutil.which("test")
+        if not found or check_gate.exe_nature(Path(found).resolve()) != "binary":
+            self.skipTest("バイナリの test コマンドが無い")
+        path = self.bin_dir() / name
+        shutil.copy2(Path(found).resolve(), path)
+        path.chmod(0o755)
         return path
+
+    def test_a_dedicated_script_is_not_accepted_on_the_check_path(self):
+        """専用の実行ファイルの実体がスクリプトなら、宣言があっても検査には使わない（同じフォルダの helper を固定できない）。"""
+        if os.name == "nt":
+            path = self.bin_dir() / "my-check.bat"
+            path.write_text("@exit /b 0\r\n", encoding="ascii")
+        else:
+            path = self.bin_dir() / "my-check"
+            path.write_text('#!/bin/sh\n. "$(dirname "$0")/helper.sh"\n', encoding="ascii")
+            path.chmod(0o755)
+        (self.bin_dir() / "helper.sh").write_text("exit 0\n", encoding="ascii")
+        (self.dest / "report.md").write_text("ok", encoding="utf-8")
+        self.policy([self.rule(["my-check", "report.md"], [1], executor="dedicated")])
+        entry = self.propose(["my-check", "report.md"])
+        self.assertEqual(entry["checks"], {})
+        self.assertIn("スクリプト", " ".join(entry["problems"]))
+        # 中身の分からない実体（マジックの無いバイナリ）も受けない
+        if os.name != "nt":
+            path.write_bytes(b"\x00\x01\x02garbage")
+            entry = self.propose(["my-check", "report.md"])
+            self.assertEqual(entry["checks"], {})
+            self.assertIn("決められません", " ".join(entry["problems"]))
 
     @staticmethod
     def rule(argv: list, paths: list, **extra) -> dict:
