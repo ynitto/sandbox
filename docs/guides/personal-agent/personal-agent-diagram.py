@@ -74,7 +74,7 @@ BOXES = {
     "marking": ("goalie", "marking", "投稿の印付け", 620, 645, "program"),
     "harvest": ("goalie", "harvest・候補収集", "既定 6・13・20 時", 620, 716, "program"),
     "triage": ("goalie", "feed_triage", "振り分け→まとめ", 775, 640, "program"),
-    "curate": ("goalie", "ナレッジ整理", "適応間隔・既定ON", 910, 640, "program"),
+    "curate": ("goalie", "ナレッジ整理 既定ON", "探索は適応間隔\n監査は15分ごと\nOFFでも撤回", 910, 640, "program"),
     "derivatives": ("goalie", "derivatives", "出典照合・毎分継続", 1350, 597, "program"),
     "kiro": ("local", "Kiro CLI", "設定した工程のみ", 1220, 1120, "program"),
     "work": ("goalie", "work", "継続案件", 1230, 665, "program"),
@@ -308,10 +308,11 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     bw, bh = width(bid), height(bid)
     d.rounded_rectangle((x, y, x + bw, y + bh), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
-    lines = [line1, line2] if line2 else [line1]
-    size = fit_size(lines, bw, bh)
+    lines = [line1] + line2.splitlines()
+    spacing = 3 if len(lines) > 2 else 7
+    size = fit_size(lines, bw, bh, size=13 if bid == "curate" else 23, spacing=spacing)
     box_font[bid] = size
-    text_center((x, y, x + bw, y + bh), "\n".join(lines), size)
+    text_center((x, y, x + bw, y + bh), "\n".join(lines), size, spacing=spacing)
     if bid in MANUAL:
         draw_badge(badge_rect(bid))
 
@@ -435,7 +436,7 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     if bid in SMALL:
         style = style.replace("fillColor=#e5f0ff", "fillColor=#f2f7fe")
     mark = f"［{MANUAL_MARK}］" if bid in MANUAL else ""
-    value = escape(f"<b>{line1}{mark}</b>" + (f"<br>{line2}" if line2 else ""))
+    value = escape((f"<b>{line1}{mark}</b>" + (f"<br>{line2}" if line2 else "")).replace("\n", "<br>"))
     lines += [
         f'        <mxCell id="{bid}" value="{value}" style="{style}" vertex="1" parent="{parent}">',
         f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{width(bid)}" height="{height(bid)}" as="geometry" />',

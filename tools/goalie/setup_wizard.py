@@ -2014,8 +2014,9 @@ class Wizard:
             self.note("ナレッジの整理は設定で無効です（knowledge_curate.enabled: false。"
                       "探索と反映は停止し、既存の共有提案の撤回・監査だけ続けます）。")
             return
-        self.note("ナレッジの整理は既定で有効です。未処理＋再訪待ちに応じて 15 分〜1 日の間隔で動き、"
+        self.note("ナレッジの整理は既定で有効です。探索・再訪は未処理＋再訪待ちに応じて 15 分〜1 日の間隔で動き、"
                   f"{self.knowledge_wiki.as_posix()}/curate/（非共有は private/curate/）に提案を置きます。自動反映・まとめて承認・個別確認に分けます。"
+                  "共有境界の監査と回答処理は 15 分ごとです（無効にしても共有の撤回・監査は続きます）。"
                   f"無効にするには {(self.hub / GOALIE_CONFIG).as_posix()} で knowledge_curate.enabled を false にします。")
 
     def apply_places(self) -> None:

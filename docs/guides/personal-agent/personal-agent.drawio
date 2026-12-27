@@ -95,7 +95,7 @@
         <mxCell id="triage" value="&lt;b&gt;feed_triage&lt;/b&gt;&lt;br&gt;振り分け→まとめ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="170" y="155" width="130" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="curate" value="&lt;b&gt;ナレッジ整理&lt;/b&gt;&lt;br&gt;適応間隔・既定ON" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="curate" value="&lt;b&gt;ナレッジ整理 既定ON&lt;/b&gt;&lt;br&gt;探索は適応間隔&lt;br&gt;監査は15分ごと&lt;br&gt;OFFでも撤回" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="305" y="155" width="140" height="84" as="geometry" />
         </mxCell>
         <mxCell id="derivatives" value="&lt;b&gt;derivatives&lt;/b&gt;&lt;br&gt;出典照合・毎分継続" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=7;" vertex="1" parent="goalie">

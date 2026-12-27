@@ -334,10 +334,11 @@ class SlowStageTests(unittest.TestCase):
             "marking": {"every_min": 5},
             "feed_triage": {"every_min": 15},
             "knowledge_curate": stages.curate_rule(self.ws, config, now),
+            "knowledge_curate_audit": {"every_min": 15, "max_every_min": 15, "reason": "共有境界の監査の"},
             "harvest": {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6},
             "derivatives": {"at": "04:30", "grace_hours": 6},
         })
-        for key in rules:
+        for key in rules.keys() - {"knowledge_curate_audit"}:  # 監査は schedule の対象外
             for bad in ([], None, False, {}):
                 with self.subTest(stage=key, rule=bad):
                     layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)

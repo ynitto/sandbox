@@ -2006,7 +2006,10 @@ class SetupWizardTests(unittest.TestCase):
         path = self.hub / setup_wizard.GOALIE_CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertNotIn("knowledge_curate", data)
-        self.assertIn("ナレッジの整理は既定で有効", self.report.read_text(encoding="utf-8"))
+        report = self.report.read_text(encoding="utf-8")
+        self.assertIn("ナレッジの整理は既定で有効", report)
+        self.assertIn("共有境界の監査と回答処理は 15 分ごと", report)
+        self.assertIn("無効にしても共有の撤回・監査は続きます", report)
         data["knowledge_curate"] = {"enabled": False, "max_pages": 8}
         path.write_text(json.dumps(data), encoding="utf-8")
         self.invoke("--yes")
