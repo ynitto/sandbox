@@ -6,7 +6,9 @@
 処理済みも永久には外さない。版が同じでも recheck_days（既定 30 日）ごとにページも記憶も再訪し（繰り返し見ると
 新しい発見がある）、周囲（index.md・SCHEMA.md・リンク先・同じ題や本文のページ、記憶なら同じ主題のページ）が変わって
 所見が変わるページは期限を待たずに再訪する。再訪で同じ案になれば提案は重複させず、確認日時だけを進める。
-各回の終わりに残りの未処理（新規・変更・周囲の変化）と再訪待ち（期限切れの再訪）の件数を台帳の backlog に残し、
+共有境界の監査と回答処理は探索と別に 15 分ごとにも行う。日付が戻った間は新規候補を保留する。
+所見の詳細が変われば別版として提案する。計測できなければ不明として探索を既定 15 分に戻す。
+探索の終わりに残りの未処理（新規・変更・周囲の変化）と再訪待ち（期限切れの再訪）の件数を台帳の backlog に残し、
 batch の番の間隔をその合計から決める（interval_rule。多い・不明なら 15 分、少なければ 30 分、0 件が続けば
 60 分→360 分→日次。日次より広げないので安定期も再訪の巡回は続く）。
 合計が backlog_busy 件以上の回は、1 回の上限を 2 倍まで広げる（1 日の上限はそのまま）。
@@ -205,7 +207,7 @@ def record_backlog(ledger: dict, remaining: dict, stamp: str, recheck: dict | No
     recheck = recheck or {}
     zero = ""
     if total == 0:
-        kept = prior.get("zero_since") if prior and prior["pages"] + prior["memories"] == 0 else ""
+        kept = (prior or {}).get("zero_since", "")
         zero = kept or stamp
     ledger["backlog"] = {"pages": remaining["pages"], "memories": remaining["memories"], "at": stamp,
                          "zero_since": zero,
@@ -217,6 +219,15 @@ def _backlog(value) -> dict | None:
     """台帳の backlog の検証。形が違えば None（不明。間隔は導入期と同じ扱いになる）。
 
     再訪待ちの内訳（recheck）を持たない記録（この版より前の台帳）は、再訪待ち 0 件として読む。"""
+    if isinstance(value, dict) and "unknown" in value:
+        if (value["unknown"] is not True or not isinstance(value.get("unknown_at"), str)
+                or not _stamp_ts(value["unknown_at"])):
+            return None
+        last = {k: v for k, v in value.items() if k not in ("unknown", "unknown_at")}
+        if not last:
+            return dict(value)
+        measured = _backlog(last)
+        return {**value, **measured} if measured else None
     if not (isinstance(value, dict) and set(value) in ({"pages", "memories", "at", "zero_since"},
                                                        {"pages", "memories", "at", "zero_since", "recheck"})
             and all(type(value[k]) is int and value[k] >= 0 for k in ("pages", "memories"))
@@ -234,7 +245,8 @@ def _backlog(value) -> dict | None:
 
 def busy(backlog: dict | None, conf: dict) -> bool:
     """未処理＋再訪待ちが多いか（不明は多いとみなさない。1 回の上限を広げるのは数えた後だけ）。"""
-    return backlog is not None and backlog["pages"] + backlog["memories"] >= conf["backlog_busy"]
+    return (backlog is not None and not backlog.get("unknown")
+            and backlog["pages"] + backlog["memories"] >= conf["backlog_busy"])
 
 
 def interval_rule(backlog: dict | None, conf: dict, now: dt.datetime, *, unreadable: bool = False) -> dict:
@@ -246,6 +258,8 @@ def interval_rule(backlog: dict | None, conf: dict, now: dt.datetime, *, unreada
     if backlog is None:
         why = "台帳を読めない（導入期と同じ扱い）" if unreadable else "未処理の件数がまだ分からない（導入期）"
         return {"every_min": conf["interval_busy_min"], "reason": why}
+    if backlog.get("unknown"):
+        return {"every_min": conf["interval_busy_min"], "reason": "未処理を数えられなかった（不明）"}
     total = backlog["pages"] + backlog["memories"]
     if total >= conf["backlog_busy"]:
         return {"every_min": conf["interval_busy_min"], "reason": f"未処理＋再訪待ち {total} 件と多い"}
@@ -273,10 +287,20 @@ def backlog_counts(backlog: dict) -> str:
             f"再訪待ち ページ {recheck['pages']}・記憶 {recheck['memories']}")
 
 
+def unknown_line(backlog: dict) -> str:
+    line = f"未処理＋再訪待ちは不明（{_stamp(backlog['unknown_at'])} 時点）"
+    if "at" in backlog:
+        line += f"。最後の成功計測（{_stamp(backlog['at'])} 時点）は{backlog_counts(backlog)}"
+    return line
+
+
 def backlog_line(backlog: dict, conf: dict, now: dt.datetime) -> str:
     """doctor と結果の要約に出す 1 行。件数・間隔・理由だけ（対象の名前・パスは出さない）。"""
-    total = backlog["pages"] + backlog["memories"]
-    line = f"未処理＋再訪待ち {total} 件（{backlog_counts(backlog)}、{_stamp(backlog['at'])} 時点）。"
+    if backlog.get("unknown"):
+        line = unknown_line(backlog) + "。"
+    else:
+        total = backlog["pages"] + backlog["memories"]
+        line = f"未処理＋再訪待ち {total} 件（{backlog_counts(backlog)}、{_stamp(backlog['at'])} 時点）。"
     if conf.get("fixed_schedule"):
         return line + "間隔は設定（schedule）で固定しています"
     rule = interval_rule(backlog, conf, now)
@@ -596,7 +620,9 @@ def load_ledger(hub: Path) -> dict:
             valid = layers == (["ltm"] if row["kind"] == "sublimate_new" else ["wiki"])
         if not valid or len({i for i, _ in row["targets"]}) != len(layers):
             raise ValueError("提案の対象が不正です")
-        if (key != proposal_key(row["kind"], targets_for_key)
+        if (not isinstance(row.get("finding", ""), str)
+                or not isinstance(row.get("seen_finding", ""), str)
+                or key != proposal_key(row["kind"], targets_for_key, row.get("finding", ""))
                 or row.get("note") != note_path(key, row["kind"], row["visibility"])
                 or (row["visibility"] == "public" and any(
                     i.startswith("ltm:") or (i in targets and targets[i]["hash"] == v
@@ -606,6 +632,7 @@ def load_ledger(hub: Path) -> dict:
     for key, row in warnings.items():
         if (not isinstance(row, dict) or not re.fullmatch(r"kc-[0-9a-f]{20}", key)
                 or not isinstance(row.get("kind"), str) or row["kind"] not in WARNING_LABELS
+                or ("scope" in row and row["scope"] not in ("audit", "explore"))
                 or not isinstance(row.get("layer", ""), str)
                 or type(row.get("count")) is not int or row["count"] < 1
                 or not isinstance(row.get("resolved_at", ""), str)):
@@ -692,13 +719,16 @@ def warning_id(kind: str, target: str) -> str:
     return "kc-" + _sha(kind + "\0" + target)[:20]
 
 
-def record_warnings(ledger: dict, found: list[tuple[str, str]], stamp: str) -> None:
-    """この回の警告（種別, 対象の同一性）を件数にまとめる。この回に出なかった警告は解消の印を付ける。"""
+def record_warnings(ledger: dict, found: list[tuple[str, str]], stamp: str,
+                    *, audit_only: bool = False, resolve: bool = True) -> None:
+    """監査だけの回は、対象まで含めて監査で確認できる警告だけ解消する。"""
     current: dict[str, dict] = {}
     failed_layers = {target for kind, target in found if kind == "failed"}
     for kind, target in found:
         key = warning_id(kind, target)
-        row = current.setdefault(key, {"kind": kind, "count": 0})
+        explore = (kind in ("failed", "note", "selfcheck", "ledger") or target.startswith("note:")
+                   or (kind in ("leak", "private") and target.startswith("kp-")))
+        row = current.setdefault(key, {"kind": kind, "count": 0, "scope": "explore" if explore else "audit"})
         row["count"] += 1
         if kind in ("invalid", "unreadable"):
             row["layer"] = target.partition(":")[0].removesuffix("-path")
@@ -707,7 +737,9 @@ def record_warnings(ledger: dict, found: list[tuple[str, str]], stamp: str) -> N
         if failed_layers and row["kind"] in ("invalid", "unreadable") and (
                 "layer" not in row or row["layer"] in failed_layers):
             continue
-        if key not in current and not row.get("resolved_at"):
+        auditable = row.get("scope") == "audit" or (
+            "scope" not in row and row["kind"] in ("withdraw", "withdraw_failed"))
+        if resolve and (not audit_only or auditable) and key not in current and not row.get("resolved_at"):
             row["resolved_at"] = stamp
     for key, row in current.items():
         prior = table.get(key, {})
@@ -771,6 +803,11 @@ def doctor_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
         cause = error.__cause__ or error
         return [f"警告 ナレッジの整理 — 台帳を読めません（{type(cause).__name__}）。台帳の形式を確認してください"]
     lines = []
+    now = now or _now()
+    daily_date = ledger["daily"]["date"]
+    if daily_date > now.date().isoformat():
+        lines.append(f"警告 ナレッジの整理 — 台帳の日付（{daily_date}）が今日より先のため新規候補を保留しています"
+                     "（回答・監査は続けます）。時計を確認してください")
     hold = ledger.get("hold")
     if hold:
         reason = HOLD_LABELS.get(hold.get("reason"), "確認が必要な変更があります")
@@ -793,7 +830,8 @@ def doctor_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
             conf = settings(hub)
         except ValueError:
             conf = default_settings()
-        lines.append("正常 ナレッジの整理 — " + backlog_line(backlog, conf, now or _now()))
+        status = "警告" if backlog.get("unknown") else "正常"
+        lines.append(status + " ナレッジの整理 — " + backlog_line(backlog, conf, now))
     return lines
 
 
@@ -1075,6 +1113,12 @@ def page_findings(page: dict, ctx: dict, conf: dict, today: dt.date) -> list[dic
     return out
 
 
+def finding_detail(finding: dict) -> dict:
+    """経過日数・本文長・残すページを除き、周囲の変化の判定には従来の並び順を保つ。"""
+    return {k: v for k, v in finding["detail"].items()
+            if k not in ("days", "length", "keep")}
+
+
 def context_signature(findings: list[dict]) -> str:
     """ページの所見のうち、周囲（index.md・SCHEMA.md・リンク先・同じ題や本文のページ・出典の有無）で変わりうる部分の要約。
 
@@ -1083,7 +1127,7 @@ def context_signature(findings: list[dict]) -> str:
     （検証期限切れの経過日数のように毎日変わる値は入れない。期限を越えたかどうかは種類の有無で表れる）。"""
     parts = []
     for finding in findings:
-        detail = {k: v for k, v in finding["detail"].items() if k not in ("days", "length", "keep")}
+        detail = finding_detail(finding)
         parts.append([finding["kind"], sorted(t["identity"] for t in finding["targets"]), detail])
     parts.sort(key=lambda part: json.dumps(part, ensure_ascii=False, sort_keys=True))
     return _sha(json.dumps(parts, ensure_ascii=False, sort_keys=True))[:16]
@@ -1217,8 +1261,19 @@ def memory_draft(memory: dict) -> str:
 
 # ---------------------------------------------------------------- 提案ノート
 
-def proposal_key(kind: str, targets: list[dict]) -> str:
+def finding_signature(finding: dict) -> str:
+    """対象の版が同じでも、所見の詳細が変われば別の提案にする。"""
+    detail = finding_detail(finding)
+    for key, value in detail.items():
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            detail[key] = sorted(value)
+    return _sha(json.dumps(detail, ensure_ascii=False, sort_keys=True))[:16]
+
+
+def proposal_key(kind: str, targets: list[dict], finding: str = "") -> str:
     pairs = sorted((t["identity"], t["version"]) for t in targets)
+    if finding:
+        kind += "\0" + finding
     return "kp-" + _sha(kind + "\0" + "\n".join(f"{i}@{v}" for i, v in pairs))[:20]
 
 
@@ -1338,7 +1393,7 @@ def describe_sublimation(memory: dict, page: dict | None, vault: Path) -> tuple[
 
 
 def render_note(key: str, kind: str, visibility: str, targets: list[dict], title: str, lines: list[str],
-                stamp: str, model_input: bool) -> str:
+                stamp: str, model_input: bool, finding: str = "") -> str:
     q = lambda value: json.dumps(value, ensure_ascii=False)  # noqa: E731
     words = []
     for target in targets:
@@ -1347,7 +1402,7 @@ def render_note(key: str, kind: str, visibility: str, targets: list[dict], title
                 words.append(word)
     front = ["kind: memo", "generated_by: goalie", f"proposal: {q(key)}", f"proposal_kind: {q(kind)}",
              f"visibility: {visibility}", "curate_approve: false", f"model_input: {'allowed' if model_input else 'blocked'}",
-             "targets:"]
+             *([f"finding: {q(finding)}"] if finding else []), "targets:"]
     for target in targets:
         front += [f"  - id: {q(target['identity'])}", f"    version: {q(target['version'][:16])}"]
     front += [f"created_at: {q(stamp)}", f"keywords: {q(words[:6])}", "curate_reject: false",
@@ -1413,14 +1468,12 @@ def leaks(text: str, tokens: set[str]) -> bool:
 # ---------------------------------------------------------------- 1 回の実行
 
 def run(hub: Path, *, max_pages: int | None = None, max_memories: int | None = None,
-        now: dt.datetime | None = None) -> dict:
+        now: dt.datetime | None = None, audit_only: bool = False) -> dict:
     hub = Path(hub)
     conf = settings(hub)
     if not conf["enabled"]:
         return {"state": "disabled"}
     paths = kd.wiki_paths(hub)
-    if paths is None:
-        return {"state": "no-wiki"}
     now = now or _now()
     # 1 回の上限を引数で明示した手動の実行では、未処理が多くても上限を広げない。
     conf = dict(conf, max_pages=max_pages or conf["max_pages"], max_memories=max_memories or conf["max_memories"],
@@ -1428,19 +1481,27 @@ def run(hub: Path, *, max_pages: int | None = None, max_memories: int | None = N
     lock = layout.at(hub, LOCK)
     try:
         with runner.result_export_lock(lock):
-            return _run(hub, *paths, conf, now)
+            if paths is None:
+                try:
+                    ledger = load_ledger(hub)
+                except ValueError:
+                    return {"state": "no-wiki"}  # 壊れた台帳は上書きしない。
+                ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=now.isoformat(timespec="seconds"))
+                save_ledger(hub, ledger)
+                return {"state": "no-wiki"}
+            return _run(hub, *paths, conf, now, audit_only)
     except OSError as error:
         if isinstance(error, BlockingIOError) or error.errno in (11, 33, 35):
             return {"state": "locked"}
         raise
 
 
-def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> dict:
+def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime, audit_only: bool = False) -> dict:
     try:
         ledger = load_ledger(hub)
     except ValueError:
         # 台帳を作り直すと却下の記録を失い、同じ提案を出し直す。壊れた台帳は残して止める。
-        result = {"state": "error", "failed": ["ledger"], "withdrawn": 0, "hold": ""}
+        result = {"state": "error", "audit_only": audit_only, "failed": ["ledger"], "withdrawn": 0, "hold": ""}
         found = [("ledger", LEDGER)]
         audit_shared(hub, wiki, {}, {}, set(), found, result)
         result["warnings"] = dict(Counter(kind for kind, _ in found))
@@ -1448,27 +1509,34 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
     stamp = now.isoformat(timespec="seconds")
     today = now.date()
     found: list[tuple[str, str]] = []
-    result = {"state": "done", "pages": 0, "memories": 0, "proposals": {"public": 0, "private": 0},
+    result = {"state": "done", "audit_only": audit_only, "pages": 0, "memories": 0, "proposals": {"public": 0, "private": 0},
               "rejected": 0, "resolved": 0, "remaining": {"pages": 0, "memories": 0},
               "recheck": {"pages": 0, "memories": 0}, "failed": [],
               "missing": 0, "withdrawn": 0, "restored": 0, "hold": ""}
-    if conf.get("widen") and busy(ledger.get("backlog"), conf):
-        # 未処理が多い（導入期で過去の分が多い）回は、1 回の上限を 2 倍まで広げる。1 日の上限（daily_limit）は
-        # そのまま効くので、1 日に新しく見る総量は増えない。
-        conf = dict(conf, **{key: min(conf[key] * BUSY_FACTOR, LIMITS[key][2]) for key in ("max_pages", "max_memories")})
-        result["widened"] = {"pages": conf["max_pages"], "memories": conf["max_memories"]}
     if not wiki.is_dir():
+        ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=stamp)
+        save_ledger(hub, ledger)
         return {**result, "state": "no-wiki"}
     try:
         intake.ensure_gitignore(wiki, intake.WIKI_IGNORE)
     except (OSError, ValueError):
         found.append(("private", "wiki"))
-        record_warnings(ledger, found, stamp)
+        # 数えられなかった回は不明にする（直前の成功計測は区別して残す）。
+        ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=stamp)
+        record_warnings(ledger, found, stamp, resolve=False)
         save_ledger(hub, ledger)
         return {**result, "warnings": {"private": 1}}
     # 前回、ファイルを書いた後に台帳を保存できずに止まった反映は、版を照合して元に戻す。
     journal_ok = reconcile_journal(wiki, ledger, found, stamp)
-    start_day(ledger, today)
+    if not audit_only:
+        result["clock_held"] = start_day(ledger, today)
+        if result["clock_held"]:
+            conf = dict(conf, max_pages=0, max_memories=0)
+        elif conf.get("widen") and busy(ledger.get("backlog"), conf):
+            # 未処理が多い（導入期で過去の分が多い）回は、1 回の上限を 2 倍まで広げる。1 日の上限（daily_limit）は
+            # そのまま効くので、1 日に新しく見る総量は増えない。
+            conf = dict(conf, **{key: min(conf[key] * BUSY_FACTOR, LIMITS[key][2]) for key in ("max_pages", "max_memories")})
+            result["widened"] = {"pages": conf["max_pages"], "memories": conf["max_memories"]}
     base = copy.deepcopy(ledger)
     # 読み取りに失敗した層は処理しない（片方の失敗でもう片方は止めない）。失敗した層の対象は欠落の印も付けない。
     scanned: dict[str, dict] = {}
@@ -1500,26 +1568,30 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
     if writer.release_hold and not journal_ok:
         # 保留の解除は競合を消さない。解除済みの印を付け、非共有化の監査には引き続き使う。
         journal_ok = accept_conflicts(ledger, stamp)
-    bonus = learned_bonus(ledger)
-    for phase, step in (("wiki", lambda: curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, result)),
-                        ("ltm", lambda: curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, result))):
-        if phase not in scanned:
-            continue
-        try:
-            step()
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            print(f"knowledge_curate: {phase} の処理に失敗しました ({type(exc).__name__})", file=sys.stderr)
-            found.append(("failed", phase))
-            result["failed"].append(phase)
-    # 1 日の上限で新しい整理・昇華を止めても、回答の読み取り・退避・監査・まとめの更新は続ける。
-    result["daily"] = {"date": ledger["daily"]["date"],
-                       **{kind: {"done": ledger["daily"][kind], "limit": conf[f"max_{kind}_per_day"]}
-                          for kind in ("pages", "memories")}}
+    if not audit_only:
+        bonus = learned_bonus(ledger)
+        for phase, step in (("wiki", lambda: curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, result)),
+                            ("ltm", lambda: curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, result))):
+            if phase not in scanned:
+                continue
+            try:
+                step()
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                print(f"knowledge_curate: {phase} の処理に失敗しました ({type(exc).__name__})", file=sys.stderr)
+                found.append(("failed", phase))
+                result["failed"].append(phase)
+        # 1 日の上限で新しい整理・昇華を止めても、回答の読み取り・退避・監査・まとめの更新は続ける。
+        result["daily"] = {"date": ledger["daily"]["date"],
+                           **{kind: {"done": ledger["daily"][kind], "limit": conf[f"max_{kind}_per_day"]}
+                              for kind in ("pages", "memories")}}
     # 未処理＋再訪待ちの件数は、両方の層を数えきれた回だけ残す（読めなかった層を 0 件と取り違えて間隔を延ばさない）。
-    if not result["failed"]:
+    if result["failed"] or not writer.visibility_ok or result.get("findings_incomplete"):
+        ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=stamp)
+    elif not audit_only:
         record_backlog(ledger, result["remaining"], stamp, result["recheck"])
+    if not audit_only or ledger.get("backlog", {}).get("unknown"):
         rule = interval_rule(ledger["backlog"], conf, now)
-        result["backlog"] = {**result["remaining"], "recheck": dict(ledger["backlog"]["recheck"]),
+        result["backlog"] = {**ledger["backlog"],
                              "fixed": conf.get("fixed_schedule") is True,
                              "interval_min": rule["every_min"], "reason": rule["reason"]}
     mark_missing(ledger, scanned, found, result)
@@ -1544,7 +1616,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
     try:
         writer.finish()
         prune(ledger, stamp, writer.gone)
-        record_warnings(ledger, found, stamp)
+        record_warnings(ledger, found, stamp, audit_only=audit_only)
         save_ledger(hub, ledger)
     except Exception:
         writer.rollback()
@@ -2116,16 +2188,24 @@ class NoteWriter:
         # 区分を確かめきれた回か（Git の除外を確かめられないと、すべて非共有に倒れている）。
         self.visibility_ok = self.scan_complete and ("private", "git") not in found
 
-    def propose(self, kind: str, targets: list[dict], title: str, lines: list[str], keep: str = "") -> str:
+    def propose(self, kind: str, targets: list[dict], title: str, lines: list[str], keep: str = "",
+                finding: str = "") -> str:
         """書けた・既にある・却下済み・休止中や上限で見送ったなら提案キー、書けなければ ""（対象の処理済みを進めない）。
 
         見送った対象も処理済みにして、版が変わるか見直しの日数が来るまで毎回の枠を食わないようにする。"""
-        key = proposal_key(kind, targets)
+        key = proposal_key(kind, targets, finding)
         visibility = strictest(targets)
         if self.sensitive(kind, targets):
             visibility = "private"
         row = self.ledger["proposals"].get(key)
-        if row and row["state"] in ("rejected", "expired", "manual", "applied"):
+        closed = ("rejected", "expired", "manual", "applied")
+        if row is None and finding:
+            legacy_key = proposal_key(kind, targets)
+            legacy = self.ledger["proposals"].get(legacy_key)
+            # 旧版では詳細が不明なので、最初の再訪を以後の比較基準にする。
+            if legacy and legacy["state"] in closed and legacy.setdefault("seen_finding", finding) == finding:
+                return legacy_key
+        if row and row["state"] in closed:
             return key
         if row and row["state"] == "open":
             # 共有のまま残った提案を、非共有になった対象の提案として使い回さない。
@@ -2137,6 +2217,14 @@ class NoteWriter:
         rel = note_path(key, kind, visibility)
         path = self.wiki / rel
         tier = self.tier(kind, targets)
+        if finding and tier == "auto":
+            # 詳細だけの変更で承認待ちを自動反映に変えない。
+            pairs = sorted([t["identity"], t["version"]] for t in targets)
+            for prior in self.ledger["proposals"].values():
+                if (prior["kind"] == kind and prior["state"] == "open" and prior["tier"] != "auto"
+                        and sorted(prior["targets"]) == pairs):
+                    tier = prior["tier"]
+                    break
         if self.paused(kind, visibility, targets):
             self.skipped.add(key)
             return key
@@ -2163,7 +2251,7 @@ class NoteWriter:
                 dt.datetime.fromisoformat(created_at)
                 existing = read[0]
             text = render_note(key, kind, visibility, targets, title, lines, created_at,
-                               model_allowed(self.conf, visibility))
+                               model_allowed(self.conf, visibility), finding)
             if visibility == "public" and tier != "auto" and leaks(text, self.tokens):
                 self.found.append(("leak", key))
                 return ""
@@ -2176,7 +2264,7 @@ class NoteWriter:
             self.found.append(("note", key))
             return ""
         self.ledger["proposals"][key] = {
-            "kind": kind, "tier": tier, "state": "open", "visibility": visibility,
+            "kind": kind, "finding": finding, "tier": tier, "state": "open", "visibility": visibility,
             "targets": sorted([t["identity"], t["version"]] for t in targets),
             "note": rel, "note_hash": _sha(text), "created_at": created_at, "closed_at": "",
             "model_input": "allowed" if model_allowed(self.conf, visibility) else "blocked"}
@@ -2909,11 +2997,14 @@ def close_stale(ledger: dict, wiki: Path, ident: str, keep: set[str], stamp: str
                 if read is None:
                     found.append(("unreadable", "note:" + key))
                     continue
-                if note_owner(read[0]) == key and _sha(read[0]) == row.get("note_hash"):
+                # 承認の印だけなら旧版と一緒に片付ける。追記など人の編集があれば残す。
+                reset = re.sub(r"^curate_approve: true$", "curate_approve: false", read[0], count=1, flags=re.M)
+                if note_owner(read[0]) == key and _sha(reset) == row.get("note_hash"):
                     path.unlink()
         except (OSError, ValueError):
             found.append(("note", key))
             continue
+        row.pop("approved_at", None)
         row.update(state="resolved", closed_at=stamp)
         result["resolved"] += 1
     return len(found) == before
@@ -2929,10 +3020,11 @@ def keeper(targets: list[dict], index: set[str]) -> str:
     return min(targets, key=order)["identity"]
 
 
-def start_day(ledger: dict, today: dt.date) -> None:
-    """日次の件数を今日のものにする（日付が変われば数え直す）。"""
-    if ledger["daily"].get("date") != today.isoformat():
+def start_day(ledger: dict, today: dt.date) -> bool:
+    """日付が進んだときだけ数え直す。戻った間は件数を保ち、新規候補を保留する。"""
+    if ledger["daily"]["date"] < today.isoformat():
         ledger["daily"] = {"date": today.isoformat(), "pages": 0, "memories": 0}
+    return ledger["daily"]["date"] > today.isoformat()
 
 
 def daily_limit(ledger: dict, conf: dict, kind: str) -> int:
@@ -2958,6 +3050,7 @@ def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, res
         except (OSError, ValueError):
             # 所見を出せないページは、この回は周囲の変化を判断しない（版と期限だけで決める）。選ばれたら下で
             # もう一度出し、失敗はその層の失敗として扱う（選んだ数は 1 日の総量に数えてから）。
+            result["findings_incomplete"] = True
             continue
     contexts = {ident: context_signature(found) for ident, found in findings_of.items()}
     kinds = {ident: due_kind(ledger, page, now, conf["recheck_days"], contexts.get(ident))
@@ -2989,11 +3082,13 @@ def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, res
         for finding in findings:
             keep = ""
             if finding["kind"] == "duplicate_body":
-                existing = ledger["proposals"].get(proposal_key(finding["kind"], finding["targets"]))
-                keep = (existing or {}).get("keep") or keeper(finding["targets"], ctx["index"] or set())
+                pairs = sorted([t["identity"], t["version"]] for t in finding["targets"])
+                keep = next((row.get("keep") for row in ledger["proposals"].values()
+                             if row["kind"] == "duplicate_body" and sorted(row["targets"]) == pairs), "")
+                keep = keep or keeper(finding["targets"], ctx["index"] or set())
                 finding["detail"]["keep"] = keep
             title, lines = describe_finding(finding, vault)
-            key = writer.propose(finding["kind"], finding["targets"], title, lines, keep)
+            key = writer.propose(finding["kind"], finding["targets"], title, lines, keep, finding_signature(finding))
             if key:
                 keys.add(key)
             else:
@@ -3118,7 +3213,8 @@ def verified_targets(text: str, meta: dict, pages: dict) -> bool:
         if next(lines, None) != f'    version: "{page["version"][:16]}"':
             return False
         targets.append(page)
-    return bool(targets) and proposal_key(kind, targets) == meta.get("proposal")
+    finding = meta.get("finding", "")
+    return bool(targets) and isinstance(finding, str) and proposal_key(kind, targets, finding) == meta.get("proposal")
 
 
 def audit_shared(hub: Path, wiki: Path, proposals: dict, pages: dict, tokens: set[str], found: list,
@@ -3281,19 +3377,25 @@ def describe(result: dict) -> str:
             if result["hold"] == "withdraw_failed":
                 message += "（要確認・共有停止未完了）"
         return message
-    made = result["proposals"]
-    out = [f"整理: ページ {result['pages']} 件を確認、昇華: 記憶 {result['memories']} 件を確認、"
-           f"提案 {made['public'] + made['private']} 件（共有 {made['public']}・非共有 {made['private']}）"
-           + "、" + counts_line(result.get("counts", {}))]
+    if result.get("audit_only"):
+        out = ["共有境界の監査と回答処理のみ、" + counts_line(result.get("counts", {}))]
+    else:
+        made = result["proposals"]
+        out = [f"整理: ページ {result['pages']} 件を確認、昇華: 記憶 {result['memories']} 件を確認、"
+               f"提案 {made['public'] + made['private']} 件（共有 {made['public']}・非共有 {made['private']}）"
+               + "、" + counts_line(result.get("counts", {}))]
+    if result.get("clock_held"):
+        out.append("日付が戻っているため新規候補の処理を保留し、回答・監査は続けます")
     rest = result["remaining"]
     backlog = result.get("backlog")
     if backlog:
         # 未処理を数えきれた回は、未処理と再訪待ちの件数と次の回の目安を 1 行で出す（「残り」の行と同じことを 2 回言わない）。
-        line = backlog_counts(backlog)
+        line = unknown_line(backlog) if backlog.get("unknown") else backlog_counts(backlog)
+        next_run = "次の探索" if result.get("audit_only") else "次の回"
         if backlog["fixed"]:
-            line += "。次の回は設定（schedule）の間隔どおり"
+            line += f"。{next_run}は設定（schedule）の間隔どおり"
         else:
-            line += f"。次の回はおよそ {backlog['interval_min']} 分後（{backlog['reason']}ため）"
+            line += f"。{next_run}はおよそ {backlog['interval_min']} 分後（{backlog['reason']}ため）"
         out.append(line)
     elif rest["pages"] or rest["memories"]:
         out.append(f"残り ページ {rest['pages']} 件・記憶 {rest['memories']} 件は次の回に続けます")
@@ -3346,6 +3448,7 @@ def main(argv: list[str] | None = None) -> int:
                                                   f"1 日の上限 既定 {MAX_PAGES_PER_DAY} は手動の実行でも効く）")
     go.add_argument("--max-memories", type=int, help=f"1 回に見る昇華候補の記憶の数（既定 {MAX_MEMORIES}。"
                                                      f"1 日の上限 既定 {MAX_MEMORIES_PER_DAY} は手動の実行でも効く）")
+    go.add_argument("--audit-only", action="store_true", help="共有境界の監査と回答処理だけを行う")
     go.add_argument("--json", action="store_true")
     undo_cmd = commands.add_parser("undo", help="反映を取り消す")
     undo_cmd.add_argument("id")
@@ -3365,7 +3468,8 @@ def main(argv: list[str] | None = None) -> int:
             _, low, high = LIMITS[name]
             if value is not None and not low <= value <= high:
                 raise ValueError(f"--{name.replace('_', '-')} は {low}〜{high} で指定してください")
-        result = run(Path(args.dir), max_pages=args.max_pages, max_memories=args.max_memories)
+        result = run(Path(args.dir), max_pages=args.max_pages, max_memories=args.max_memories,
+                     audit_only=args.audit_only)
         print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else describe(result))
         if result["state"] == "locked":
             return EXIT_LOCKED

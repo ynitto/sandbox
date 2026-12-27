@@ -147,6 +147,12 @@ class DecideTests(unittest.TestCase):
         self.assertFalse(stages.decide(rule, row, self.at(9, 4), self.limits)[0])
         self.assertTrue(stages.decide(rule, row, self.at(9, 5), self.limits)[0])
 
+    def test_every_minutes_after_clock_rollback(self):
+        row = {"ended_at": self.at(10).isoformat()}
+        self.assertTrue(stages.decide({"every_min": 15}, row, self.at(9), self.limits)[0])
+        row["ended_at"] = self.at(9).isoformat()
+        self.assertFalse(stages.decide({"every_min": 15}, row, self.at(9, 1), self.limits)[0])
+
     def test_interval_is_kept_within_limits(self):
         row = {"ended_at": self.at(9).isoformat()}
         due, _, next_at, _ = stages.decide({"every_min": 0}, row, self.at(9), {"min_interval_min": 3,
