@@ -41,12 +41,12 @@ FRAMES = {
     "skills": ("スキル", (600, 1340, 935, 145)),
 }
 
-SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "intake": 110, "request": 200}
+SMALL = {"vault-cmd": 200, "proposal": 200, "work": 200, "marking": 115, "harvest": 150, "derivatives": 215, "request": 200}
 WIDTHS = {"dagu-cycle": 265, "dagu-batch": 265, "exports": 320,
           "sync-data": 430, "config": 430, "jobs": 430, "run": 250, "batch": 250,
           "job": 230, "policy": 230, "policy-file": 240, "discipline-state": 280,
           "operator": 105, "obsidian-app": 250, "session": 230, "result": 265,
-          "wiki-public": 148, "wiki-private": 170, "triage": 140, "digest": 140, **SMALL}
+          "wiki-public": 148, "wiki-private": 170, "triage": 130, "curate": 140, "kiro": 170, **SMALL}
 
 def width(box_id):
     return WIDTHS.get(box_id, BOX_W)
@@ -69,27 +69,26 @@ BOXES = {
     "wiki-private": ("wiki", "private", "実行の確認待ち", 280, 650, "storage"),
     "feed": ("vault", "agent/feed/", "出来事・判断結果", 125, 740, "storage"),
     "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・確認待ち件数", 125, 865, "storage"),
-    "batch": ("goalie", "batch", "", 635, 530, "program"),
-    "run": ("goalie", "run", "", 970, 530, "program"),
-    # intake は投稿の読取・印付けに加え、派生物（依頼・提案・出来事・評価・作業・まとめ・今日の候補）の
-    # 出典 ID の照合（非共有化の逆引きと日次の棚卸し。生成や一覧が止まっていても共有側の撤回は続ける）も受け持つ。
-    "intake": ("goalie", "intake", "派生物照合", 620, 665, "program"),
-    "triage": ("goalie", "振り分け", "feed_triage", 745, 640, "program"),
-    # 集約マークダウンの話題ごとのまとめ（振り分けと同じ番の 2 つ目、既定は振り分けに追随）と、
-    # Wiki の整理・記憶の昇華の提案（日次の独立段、既定で有効・提案のみ）。どちらもナレッジの責務なので 1 つの箱で表す。
-    "digest": ("goalie", "ナレッジ", "まとめ・整理", 905, 640, "program"),
-    "work": ("goalie", "work", "", 1230, 665, "program"),
-    "vault-cmd": ("goalie", "vault", "", 660, 865, "program"),
-    "proposal": ("goalie", "proposal", "", 1000, 865, "program"),
-    "request": ("goalie", "request", "", 1310, 865, "program"),
-    "job": ("goalie", "job", "", 1550, 850, "program"),
+    "batch": ("goalie", "batch", "番の段を 1 件実行", 635, 530, "program"),
+    "run": ("goalie", "run", "毎分の巡回", 970, 530, "program"),
+    "marking": ("goalie", "marking", "投稿の印付け", 620, 645, "program"),
+    "harvest": ("goalie", "harvest・候補収集", "既定 6・13・20 時", 620, 716, "program"),
+    "triage": ("goalie", "feed_triage", "振り分け→まとめ", 775, 640, "program"),
+    "curate": ("goalie", "ナレッジ整理 既定ON", "探索は適応間隔\n監査は15分ごと\nOFFでも撤回", 910, 640, "program"),
+    "derivatives": ("goalie", "derivatives", "出典照合・毎分継続", 1350, 597, "program"),
+    "kiro": ("local", "Kiro CLI", "設定した工程のみ", 1220, 1120, "program"),
+    "work": ("goalie", "work", "継続案件", 1230, 665, "program"),
+    "vault-cmd": ("goalie", "vault", "入出力・投影", 660, 865, "program"),
+    "proposal": ("goalie", "proposal", "判断・提案", 1000, 865, "program"),
+    "request": ("goalie", "request", "承認済みの依頼", 1310, 865, "program"),
+    "job": ("goalie", "job", "実行・結果", 1550, 850, "program"),
     "policy": ("goalie", "policy", "権限・作法", 1550, 1000, "program"),
     "config": ("hub", ".goalie/", "config・ledger・queue・中核", 1870, 620, "storage"),
-    "policy-file": ("hub", "policy.json", "権限・設定コマンド", 1870, 1000, "storage"),
+    "policy-file": ("hub", "policy.json", "権限・例外登録の可否", 1870, 1000, "storage"),
     # 受け箱は承認台帳（検査の承認・設定コマンドの登録）と依存一式の固定コピーも持つ。起動は同じ排他の中で照合してから。
-    "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先・承認台帳", 1870, 850, "storage"),
+    "jobs": ("hub", ".copilot-jobs/", "依頼・結果・承認台帳（例外登録）", 1870, 850, "storage"),
     "copilot": ("local", "GitHub Copilot 定期実行", "", 1000, 1220, "program"),
-    "session": ("local", "Copilot 作業先", "ハブ／各フォルダ", 1450, 1220, "program"),
+    "session": ("local", "Copilot 作業先", ".github/hooks/goalie.json", 1450, 1220, "program"),
     "knowledge": ("skills", "ナレッジ系スキル", "persona / ltm / wiki", 630, 1382, "program"),
     "other-skills": ("skills", "業務・補助スキル", "statemachine-use 等", 1100, 1382, "program"),
     "discipline-state": ("local", "Goalie 状態領域", "作法設定・job印・台帳", 1870, 1133, "storage"),
@@ -108,18 +107,23 @@ EDGES = [
     ("e-cycle-watch", "dagu-cycle", "change-watch", "", [(1235,392),(1500,392)], None, False),
     ("e-sync-watch", "sync-data", "change-watch", "", [(1870,392),(1820,392)], None, False),
     ("e-watch-job", "change-watch", "job", "run", [(1655,434),(1655,850)],(1684,490), False),
-    ("e-batch-intake", "batch", "intake", "", [(675,614),(675,665)], None, False),
-    ("e-run-vault", "run", "vault-cmd", "", [(1060,614),(1060,790),(760,790),(760,865)], None, False),
+    ("e-batch-marking", "batch", "marking", "", [(675,614),(675,645)], None, False),
+    ("e-run-vault", "run", "vault-cmd", "", [(1060,614),(1060,812),(760,812),(760,865)], None, False),
     ("e-batch-triage", "batch", "triage", "", [(810,614),(810,640)], None, False),
-    ("e-batch-digest", "batch", "digest", "", [(885,580),(940,580),(940,640)], None, False),
-    ("e-md-digest", "exports", "digest", "", [(425,490),(595,490),(595,631),(915,631),(915,640)], None, False),
-    ("e-digest-wiki", "digest", "wiki", "まとめ・提案", [(930,724),(930,745),(455,745),(455,730)], (740,755), False),
+    ("e-batch-harvest", "batch", "harvest", "", [(753,614),(753,716)], None, False),
+    ("e-run-derivatives", "run", "derivatives", "", [(1220,605),(1350,605)], None, False),
+    ("e-batch-derivatives", "batch", "derivatives", "", [(865,530),(865,506),(1450,506),(1450,597)], None, False),
+    ("e-job-kiro", "job", "kiro", "", [(1550,925),(1430,925),(1430,1080),(1340,1080),(1340,1120)], None, False),
+    ("e-batch-curate", "batch", "curate", "", [(885,580),(940,580),(940,640)], None, False),
+    ("e-md-triage", "exports", "triage", "", [(425,490),(595,490),(595,631),(880,631),(880,640)], None, False),
+    ("e-digest-wiki", "triage", "wiki", "", [(820,724),(820,778),(455,778),(455,730)], None, False),
+    ("e-curate-wiki", "curate", "wiki", "", [(970,724),(970,795),(480,795),(480,720),(465,720)], None, True),
     ("e-run-proposal", "run", "proposal", "", [(1100,614),(1100,865)], None, False),
     ("e-run-work", "run", "work", "", [(1220,580),(1330,580),(1330,665)], None, False),
     ("e-work-job", "work", "job", "run", [(1430,692),(1490,692),(1490,810),(1560,810),(1560,850)], (1520,786), False),
     ("e-work-proposal", "work", "proposal", "候補・採択", [(1300,719),(1300,750),(1160,750),(1160,865)], (1230,770), True),
     ("e-run-job", "run", "job", "", [(1220,550),(1580,550),(1580,830),(1630,830),(1630,850)], None, False),
-    ("e-raw-intake", "exports", "intake", "", [(425,510),(580,510),(580,675),(620,675)], None, False),
+    ("e-raw-marking", "exports", "marking", "", [(425,510),(580,510),(580,675),(620,675)], None, False),
     ("e-md-vault", "exports", "vault-cmd", "", [(425,530),(550,530),(550,850),(700,850),(700,865)], None, False),
     ("e-feed-vault", "feed", "vault-cmd", "", [(445,805),(520,805),(520,877),(660,877)], None, True),
     ("e-today-vault", "today-note", "vault-cmd", "確認・OK", [(445,908),(660,908)], (515,927), True),
@@ -131,9 +135,9 @@ EDGES = [
     ("e-hub-state", "goalie", "config", "", [(1805,662),(1870,662)], None, True),
     ("e-sync-proposals", "sync-data", "goalie", "採否", [(1870,448),(1840,448),(1840,474),(1790,474),(1790,485)], (1840,474), True),
     ("e-job-sync", "job", "sync-data", "結果", [(1755,850),(1755,520),(2080,520),(2080,459)], (1840,520), False),
-    ("e-copilot-job", "copilot", "job", "next / report", [(1160,1220),(1160,965),(1555,965),(1555,934)], (1160,1125), False),
+    ("e-copilot-job", "copilot", "job", "next / report", [(1160,1220),(1160,965),(1555,965),(1555,934)], (1160,1030), False),
     ("e-copilot-session", "copilot", "session", "", [(1320,1262),(1450,1262)], None, False),
-    ("e-session-finish", "session", "job", "start / step / report", [(1500,1220),(1500,985),(1580,985),(1580,934)], (1500,1125), False),
+    ("e-session-finish", "session", "job", "start / step / report", [(1500,1220),(1500,985),(1580,985),(1580,934)], (1500,1150), False),
     ("e-session-policy", "session", "policy", "hook", [(1650,1220),(1650,1084)], (1684,1115), False),
     ("e-policy-file", "policy-file", "policy", "", [(1870,1042),(1780,1042)], None, False),
     ("e-session-skills", "session", "skills", "", [(1470,1304),(1470,1340)], None, False),
@@ -145,9 +149,11 @@ EDGES = [
 INTERNAL_FLOW = []
 # 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
 # Goalie のまとめから Vault 内の llm-wiki/ へは、集約マークダウンから vault への線を必ず跨ぐ。
-CROSSINGS = [("e-digest-wiki", "e-md-vault"), ("e-md-digest", "e-batch-intake"), ("e-md-digest", "e-batch-triage")]
+CROSSINGS = [("e-job-kiro", "e-copilot-job"), ("e-run-derivatives", "e-run-work"), ("e-batch-derivatives", "e-cycle-run"), ("e-batch-derivatives", "e-run-job"),
+             ("e-curate-wiki", "e-md-vault"), ("e-curate-wiki", "e-digest-wiki"),
+             ("e-md-triage", "e-batch-harvest"), ("e-digest-wiki", "e-md-vault"), ("e-md-triage", "e-batch-marking"), ("e-md-triage", "e-batch-triage")]
 
-MAINTENANCE = "更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
+MAINTENANCE = "ウィザード既定（Windows）：C:/work/hub　｜　04:30 棚卸し開始　｜　まとめ＝knowledge_digest（振り分けに追随）　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
 H += 54
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -302,10 +308,11 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     bw, bh = width(bid), height(bid)
     d.rounded_rectangle((x, y, x + bw, y + bh), radius=18, fill=fill, outline="#666666",
                         width=6 if bid in AUTONOMOUS else 2)
-    lines = [line1, line2] if line2 else [line1]
-    size = fit_size(lines, bw, bh)
+    lines = [line1] + line2.splitlines()
+    spacing = 3 if len(lines) > 2 else 7
+    size = fit_size(lines, bw, bh, size=13 if bid == "curate" else 23, spacing=spacing)
     box_font[bid] = size
-    text_center((x, y, x + bw, y + bh), "\n".join(lines), size)
+    text_center((x, y, x + bw, y + bh), "\n".join(lines), size, spacing=spacing)
     if bid in MANUAL:
         draw_badge(badge_rect(bid))
 
@@ -429,7 +436,7 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     if bid in SMALL:
         style = style.replace("fillColor=#e5f0ff", "fillColor=#f2f7fe")
     mark = f"［{MANUAL_MARK}］" if bid in MANUAL else ""
-    value = escape(f"<b>{line1}{mark}</b>" + (f"<br>{line2}" if line2 else ""))
+    value = escape((f"<b>{line1}{mark}</b>" + (f"<br>{line2}" if line2 else "")).replace("\n", "<br>"))
     lines += [
         f'        <mxCell id="{bid}" value="{value}" style="{style}" vertex="1" parent="{parent}">',
         f'          <mxGeometry x="{x-gx}" y="{y-gy}" width="{width(bid)}" height="{height(bid)}" as="geometry" />',

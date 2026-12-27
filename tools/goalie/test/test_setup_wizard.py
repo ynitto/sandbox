@@ -1646,7 +1646,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertIn("discovery.collectors.info_intake.enabled を true", output)
             self.assertEqual(self.snapshot(), before)
         output = self.invoke("--yes", *options)
-        self.assertIn("情報インテーク（済）", output)
+        self.assertIn("Teams・メールの読み込み（済）", output)
         goalie = self.root / "tools/goalie"
         config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["intake"], {
@@ -1694,7 +1694,7 @@ class SetupWizardTests(unittest.TestCase):
                          (["山田 太郎", "@yamada"], [str(public)], [str(private)]))
         output = self.invoke("--check", "--obsidian-vault", str(vault))
         self.assertIn("Dagu 設定（済）", output)
-        self.assertIn("情報インテーク（済）", output)
+        self.assertIn("Teams・メールの読み込み（済）", output)
         drift = subprocess.run(
             [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "system", "drift", "--dir", str(self.hub)],
             capture_output=True, encoding="utf-8").stdout
@@ -1728,7 +1728,7 @@ class SetupWizardTests(unittest.TestCase):
         policy.unlink()
         output = self.invoke("--intake-me", "山田")
         self.assertIn("info_intake）は未設定", output)
-        self.assertIn("情報インテーク（未設定）", output)
+        self.assertIn("Teams・メールの読み込み（未設定）", output)
         self.assertFalse(policy.exists())
 
     def test_confirm_screen_asks_places_and_names(self):
@@ -1777,7 +1777,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertIn("harvest を false にし", output)
             self.assertEqual(self.snapshot(), before)
         output = self.invoke("--yes", *options)
-        self.assertIn("情報インテーク（済）", output)
+        self.assertIn("Teams・メールの読み込み（済）", output)
         feed, collector = self.feed_files()
         self.assertEqual(feed, {"intake": True})
         self.assertEqual(collector, {"enabled": True, "harvest": False})
@@ -1798,7 +1798,7 @@ class SetupWizardTests(unittest.TestCase):
         config = json.loads(obsidian.read_text(encoding="utf-8"))
         config["feed"]["max_drafts_per_day"] = 3
         obsidian.write_text(json.dumps(config), encoding="utf-8")
-        self.assertIn("情報インテーク（済）", self.invoke("--check", "--obsidian-vault", str(vault)))
+        self.assertIn("Teams・メールの読み込み（済）", self.invoke("--check", "--obsidian-vault", str(vault)))
         drift = [sys.executable, "-B", str(goalie), "system", "drift", "--dir", str(self.hub)]
         self.assertNotIn("出来事のフィード", subprocess.run(drift, capture_output=True, encoding="utf-8").stdout)
 
@@ -1876,7 +1876,7 @@ class SetupWizardTests(unittest.TestCase):
         vault = self.root / "Vault"
         vault.mkdir()
         output = self.invoke("--yes", "--obsidian-vault", str(vault), check=False)
-        self.assertIn("情報インテーク（未設定）", output)
+        self.assertIn("Teams・メールの読み込み（未設定）", output)
         config = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
         self.assertEqual(config["feed"], {"intake": True})
 
@@ -2006,7 +2006,10 @@ class SetupWizardTests(unittest.TestCase):
         path = self.hub / setup_wizard.GOALIE_CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertNotIn("knowledge_curate", data)
-        self.assertIn("ナレッジの整理は既定で有効", self.report.read_text(encoding="utf-8"))
+        report = self.report.read_text(encoding="utf-8")
+        self.assertIn("ナレッジの整理は既定で有効", report)
+        self.assertIn("共有境界の監査と回答処理は 15 分ごと", report)
+        self.assertIn("無効にしても共有の撤回・監査は続きます", report)
         data["knowledge_curate"] = {"enabled": False, "max_pages": 8}
         path.write_text(json.dumps(data), encoding="utf-8")
         self.invoke("--yes")
@@ -2292,6 +2295,63 @@ class LegacyCleanupTests(unittest.TestCase):
                 patch.object(setup_wizard, "interactive", return_value=True), patch("builtins.input", side_effect=answers):
             setup_wizard.cleanup_legacy(setup_wizard.Options(hub=str(self.hub)))
         return output.getvalue()
+
+    def test_legacy_schedules_pins_and_state_are_report_only(self):
+        self.config.write_text(json.dumps({"schedule": {
+            "knowledge_curate": {"at": "03:30"}, "harvest": setup_wizard.OLD_HARVEST_SCHEDULE}}))
+        (self.hub / "state.json").write_text('{"done_check_pin": null}')
+        (self.hub / runner.BOX_NAME / "kiro-command-pin.json").write_text("{}")
+        old = self.root / ("AppData/Local" if os.name == "nt" else ".local/state") / "hookpack"
+        old.mkdir(parents=True)
+        items = self.scan()
+        inert = [i for i in items if i.status == setup_wizard.INERT]
+        self.assertCountEqual([i.path for i in inert], [self.hub / "state.json",
+                                                       self.hub / runner.BOX_NAME / "kiro-command-pin.json"])
+        # 旧既定の時刻は今も実行時刻を決めている現行の設定。残骸とは区別して表示だけにする。
+        in_use = [i for i in items if i.status == setup_wizard.IN_USE]
+        self.assertEqual([i.path for i in in_use], [self.config, self.config])
+        self.assertTrue(all("実行中" in i.impact for i in in_use))
+        self.assertTrue(any(i.path == old for i in items))
+        self.assertFalse(any(i.selectable for i in items))
+
+    def test_legacy_schedule_forms_are_in_use(self):
+        for name, hour in (("knowledge_curate", "03:30"), ("harvest", "08:00")):
+            for at in (hour, [hour]):
+                for grace in ({}, {"grace_hours": 6}):
+                    rule = {"at": at, **grace}
+                    with self.subTest(stage=name, rule=rule):
+                        self.config.write_text(json.dumps({"schedule": {name: rule}}))
+                        items = [i for i in self.scan() if i.path == self.config]
+                        self.assertEqual([i.status for i in items], [setup_wizard.IN_USE])
+                        self.assertFalse(items[0].selectable)
+                        self.assertIn("現行設定として使用中", setup_wizard.legacy_summary(items))
+
+    def test_hookpack_home_is_never_a_removal_candidate(self):
+        self.config.write_text("{}")
+        old = self.root / "custom-state"
+        old.mkdir()
+        with patch.dict(os.environ, {"HOOKPACK_HOME": str(old)}):
+            items = [i for i in self.scan() if i.path == old]
+        self.assertEqual(len(items), 1)
+        self.assertFalse(items[0].selectable)
+
+    def test_work_pin_and_custom_schedules(self):
+        self.config.write_text(json.dumps({"schedule": {
+            "knowledge_curate": {"at": "04:00"}, "harvest": {"at": "08:00", "grace_hours": 1}}}))
+        state = self.hub / ".goalie/works/w1/state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text('{"done_check_pin": {}}')
+        items = self.scan()
+        self.assertEqual([i.path for i in items if i.status == setup_wizard.INERT], [state])
+
+    def test_external_export_is_reported_without_selecting_script(self):
+        script = self.root / "teams_export.py"
+        script.touch()
+        dag = self.dags / "custom.yaml"
+        dag.write_text(yaml.safe_dump({"steps": [{"command": sys.executable, "args": [str(script)]}]}))
+        items = self.scan()
+        self.assertTrue(any(i.path == dag and i.status == setup_wizard.ACTIVE for i in items))
+        self.assertFalse(any(i.path == script and i.selectable for i in items))
 
     def test_plugin_keeps_unknown_and_installed_files(self):
         state = self.root / "custom"

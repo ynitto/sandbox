@@ -633,9 +633,9 @@ def machine_store(routing: dict, default: Path) -> Path:
     return Path(store)
 
 
-# 出来事のフィード（obsidian.json の feed.intake）と、朝の候補収集（harvest）の情報インテークの扱い。
+# 出来事のフィード（obsidian.json の feed.intake）と、候補収集（harvest、既定は 6・13・20 時）の情報インテークの扱い。
 FEED_MODES = {
-    "on": "使う（朝の候補収集では同じ投稿を扱いません）",
+    "on": "使う（既定 6・13・20 時の候補収集では同じ投稿を扱いません）",
     "off": "使わない",
 }
 FEED_ANSWERS = {"1": "on", "0": "off"}
@@ -645,7 +645,7 @@ TODAY_MODES = {
     "off": "使わない",
 }
 # ワークスペースにできないハブ（読めない目標の state.json がある）では使えないもの。
-WORKSPACE_ONLY = "出来事の一覧・提案・朝の候補収集"
+WORKSPACE_ONLY = "出来事の一覧・提案・候補収集（既定は 6・13・20 時）"
 DEFAULT_WIKI_DIR = "llm-wiki"
 # 前回のハブの場所。ハブの中の setup-state.json を見つけるために、ハブの外（ホーム）に置く。
 LAST_HUB_FILE = ".goalie-setup.json"
@@ -1593,7 +1593,7 @@ class Wizard:
                 else:
                     pending = not self.intake_collector_enabled(data)
                 if pending and data.get("discovery", {}).get("enabled") is False:
-                    self.note("朝の候補収集は停止したまま、収集元だけを設定します。")
+                    self.note("候補収集（既定は 6・13・20 時）は停止したまま、収集元だけを設定します。")
                     pending = data["discovery"].get("collectors", {}).get("info_intake", {}).get("enabled") is not True
                 elif pending:
                     self.note(f"{policy} の discovery.enabled と discovery.collectors.info_intake.enabled を true にします。"
@@ -1604,9 +1604,9 @@ class Wizard:
                 harvest = self.harvest_stopped(data) != (feed == "on")
                 if harvest and feed == "on":
                     self.note(f"{policy} の discovery.collectors.info_intake.harvest を false にし、"
-                              "朝の候補収集（harvest）が情報インテークを拾わないようにします。同じ出来事が朝にもう一度提案になるのを防ぎます。")
+                              "候補収集（harvest、既定は 6・13・20 時）が情報インテークを拾わないようにします。同じ出来事が再び提案になるのを防ぎます。")
                 elif harvest:
-                    self.note(f"{policy} の discovery.collectors.info_intake.harvest を外し、朝の候補収集（harvest）が"
+                    self.note(f"{policy} の discovery.collectors.info_intake.harvest を外し、候補収集（harvest、既定は 6・13・20 時）が"
                               "情報インテークをまた拾うようにします。")
         obsidian = layout.place(self.hub, "obsidian.json")
         switch = bool(feed) and self.feed_enabled(obsidian) != feeding
@@ -1685,7 +1685,7 @@ class Wizard:
 
     @staticmethod
     def harvest_stopped(data: dict) -> bool:
-        """朝の候補収集（harvest）が情報インテークを拾わない設定か。"""
+        """候補収集（harvest、既定は 6・13・20 時）が情報インテークを拾わない設定か。"""
         Wizard.intake_collector_enabled(data)
         return data.get("discovery", {}).get("collectors", {}).get("info_intake", {}).get("harvest") is False
 
@@ -2014,8 +2014,9 @@ class Wizard:
             self.note("ナレッジの整理は設定で無効です（knowledge_curate.enabled: false。"
                       "探索と反映は停止し、既存の共有提案の撤回・監査だけ続けます）。")
             return
-        self.note("ナレッジの整理は既定で有効です。既定では 15 分ごとに少しずつ、"
-                  f"{self.knowledge_wiki.as_posix()}/curate/（非共有は private/curate/）に提案ノートだけを書きます。"
+        self.note("ナレッジの整理は既定で有効です。探索・再訪は未処理＋再訪待ちに応じて 15 分〜1 日の間隔で動き、"
+                  f"{self.knowledge_wiki.as_posix()}/curate/（非共有は private/curate/）に提案を置きます。自動反映・まとめて承認・個別確認に分けます。"
+                  "共有境界の監査と回答処理は 15 分ごとです（無効にしても共有の撤回・監査は続きます）。"
                   f"無効にするには {(self.hub / GOALIE_CONFIG).as_posix()} で knowledge_curate.enabled を false にします。")
 
     def apply_places(self) -> None:
@@ -2111,7 +2112,7 @@ class Wizard:
             self.note("ハブをワークスペースにした後、提案の同期と harvest を設定に入れます。")
         else:
             self.note("ハブをワークスペースにできないため、提案の同期と harvest は動かしません。")
-        self.note(f"goalie の設定 {settings}（同期フォルダ・成果物・取り込み・harvest・番の規則）。")
+        self.note(f"goalie の設定 {settings}（同期フォルダ・成果物・印付け・harvest・番の規則）。")
         contents[settings] = self.goalie_config()
         old = self.old_dags(directory)
         names = "、".join(path.name for path in contents if path.suffix == ".yaml")
@@ -2913,7 +2914,7 @@ class Wizard:
         self.step("12. スキルのインストール", self.install_skills)
         self.step("13. 業務係・Discovery", self.routines)
         self.step("14. 実行先切替・Kiro 判断工程", self.engine_setup)
-        self.step("15. 情報インテーク", self.information_intake)
+        self.step("15. Teams・メールの読み込み", self.information_intake)
         self.step("16. 作法フック", self.discipline)
         self.step("17. 疎通確認", self.connectivity)
         self.step("18. 診断", self.diagnose)
@@ -3473,7 +3474,10 @@ DAG_SCRIPTS = OLD_SCRIPTS | {"goalie.py", "intake_mark.py", "intake.py", "teams_
 OLD_KEYS = {"intake": ("wiki", "allow", "source", "archive_shared", "teams", "mail", "meetings"),
             "": ("intake_cleanup", "raw_cleanup"), "schedule": ("intake_cleanup", "raw_cleanup", "intake")}
 ACTIVE, INERT, UNKNOWN = "旧経路が稼働し得る", "残っているだけで稼働経路は無い", "判定不能"
-OLD_REF = re.compile(r"(?<![\w-])(?:" + "|".join((*OLD_MODULES, *(Path(n).stem for n in OLD_DAGS))) + r")(?![\w-])")
+# 旧版の既定値だが、今も実行時刻などを決めている現行の設定。本人の指定と区別できないので表示だけ（更新は止めない）。
+IN_USE = "現行設定として使用中"
+SETTLED = (INERT, IN_USE)   # 更新未完了に数えない区分
+OLD_REF = re.compile(r"(?<![\w-])(?:" + "|".join((*OLD_MODULES, "teams_export", *(Path(n).stem for n in OLD_DAGS))) + r")(?![\w-])")
 NEW_SUFFIX = re.compile(r"(?:\.\d+)?\.new$")
 
 
@@ -3493,7 +3497,7 @@ class LegacyItem:
 
 def legacy_summary(items):
     return "旧経路点検 " + "、".join(f"{status} {sum(i.status == status for i in items)} 件"
-                                   for status in (ACTIVE, INERT, UNKNOWN))
+                                   for status in (ACTIVE, INERT, IN_USE, UNKNOWN))
 
 
 def check_unlinked(path):
@@ -3728,6 +3732,8 @@ def inspect_legacy(hub):
                         verified = True
                     elif status != INERT:
                         issue(path, "Python・実行先不明")
+                    if script.name == "teams_export.py":
+                        issue(path, "旧 teams_export.py 参照を手で確認", route)
                     if not ok:
                         continue
                     reference(script, route, managed=script.parent == goalie.parent)
@@ -3782,6 +3788,24 @@ def inspect_legacy(hub):
     if read(config) is None:
         issue(config, "現行設定を確認できません")
     settings_json = obj(config)
+    # 時刻は現在も有効な指定。本人の設定と区別できないため、削除候補にはしない。
+    schedule = settings_json.get("schedule")
+    if isinstance(schedule, dict):
+        for name, hour in (("knowledge_curate", "03:30"), ("harvest", OLD_HARVEST_SCHEDULE["at"])):
+            if schedule.get(name) in ({"at": hour}, {"at": [hour]},
+                                      {"at": hour, "grace_hours": 6}, {"at": [hour], "grace_hours": 6}):
+                issue(config, f"schedule.{name} の旧既定（毎日 {hour} に固定して実行中）", IN_USE)
+    pin = box / "kiro-command-pin.json"
+    if read(pin) is not None:
+        issue(pin, "旧 Kiro 固定記録", INERT)
+    # 目標直下とワークスペースの仕事だけを調べ、無関係な state.json は開かない。
+    states = [hub / "state.json"]
+    for area in ("works", "archive"):
+        states.extend(folder / "state.json" for folder in children(hub / layout.WORK / area)
+                      if re.fullmatch(r"w[1-9][0-9]*", folder.name))
+    for path in states:
+        if "done_check_pin" in obj(path):
+            issue(path, "旧 done_check_pin", INERT)
     for section, keys in OLD_KEYS.items():
         block = settings_json.get(section, {}) if section else settings_json
         if not isinstance(block, dict):
@@ -3799,14 +3823,23 @@ def inspect_legacy(hub):
     targets = box / "targets.json"
     discipline = obj(targets).get("discipline", {})
     location = discipline.get("state_dir") if isinstance(discipline, dict) else None
+    base = home / ("AppData/Local" if os.name == "nt" else ".local/state")
     if location is None:
-        base = home / ("AppData/Local" if os.name == "nt" else ".local/state")
         locations = [base / "goalie", base / "hookpack"]
     elif isinstance(location, str) and "\0" not in location and Path(location).is_absolute():
         locations = [Path(location)]
     else:
         issue(targets, "作法の配置先不明")
         locations = []
+    legacy_states = {base / "hookpack", *(path for path in locations if path.name == "hookpack")}
+    state_base = os.environ.get("LOCALAPPDATA" if os.name == "nt" else "XDG_STATE_HOME")
+    if state_base:
+        legacy_states.add(Path(state_base).absolute() / "hookpack")
+    if os.environ.get("HOOKPACK_HOME"):
+        legacy_states.add(Path(os.environ["HOOKPACK_HOME"]).absolute())
+    for path in sorted(legacy_states):
+        if path in children(path.parent):
+            issue(path, "旧 hookpack 状態フォルダ（作法の台帳を使用中の可能性あり・保持）")
     for location in locations:
         market = location / "plugin-marketplace"
         manifest_path = market / ".github/plugin/marketplace.json"
@@ -3951,7 +3984,7 @@ def cleanup_legacy(options):
             finally:
                 items = inspect_legacy(hub)
                 print("再診断", legacy_summary(items))
-    if any(item.status != INERT for item in items):
+    if any(item.status not in SETTLED for item in items):
         print("更新未完了。登録と参照先を確認してください。")
         return 1
     return 0

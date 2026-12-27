@@ -5429,34 +5429,8 @@ def place_folder_hook(path: Path, content: str, replace=None) -> "tuple[Path | N
                   "内容を統合して不要な退避先を消してから再実行してください")
 
 
-def hook_plugin_files(python, script, state, root):
-    """ウィザードと system hooks が同じ一式を生成する。"""
-    plugin = root / "plugins" / "goalie"
-    return {
-        plugin / "hooks.json": hooks_json(str(python), state, script),
-        plugin / "plugin.json": {"name": "goalie", "version": "2.0.0", "hooks": "hooks.json",
-                                  "description": "Goalie の権限・作法フック"},
-        root / ".github" / "plugin" / "marketplace.json": {
-            "name": "goalie", "owner": {"name": "goalie"},
-            "plugins": [{"name": "goalie", "source": "./plugins/goalie", "strict": False}]},
-    }
-
-
 def cmd_hooks(a) -> int:
     python = a.python or sys.executable
-    if a.plugin:
-        import discipline
-        root = Path(a.plugin)
-        state = (Path(a.state) if a.state else discipline.default_state()).expanduser().resolve()
-        for path, data in hook_plugin_files(python, Path(__file__).resolve(), state, root).items():
-            write_json(path, data)
-        print(f"プラグインを置きました: {root}")
-        print("Copilot アプリではプラグインを有効にしても自動で無効に戻ることがあります。通常は --dir でフォルダにフックを置いてください。")
-        print("旧 hookpack-discipline を入れていた場合は無効化してください。作法フックは profile.json で有効にします。")
-        return EXIT_OK
-    if not a.dir:
-        print("--dir か --plugin を指定してください", file=sys.stderr)
-        return EXIT_USAGE
     state = Path(a.state).expanduser().resolve() if a.state else None
     data = folder_hooks(python, state=state)
     d = Path(a.dir)
@@ -6970,7 +6944,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show", action="store_true", help="段ごとの状態・最後の成功・次回の予定を表示する（何も動かさない）")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("batch", help="バッチの段（取り込み・harvest など）の番を決め、1 件だけ動かす（agent-batch が毎分呼ぶ）")
+    p = sub.add_parser("batch", help="バッチの段（印付け・harvest など）の番を決め、1 件だけ動かす（agent-batch が毎分呼ぶ）")
     p.add_argument("--dir", required=True, help="ハブフォルダ")
     p.set_defaults(func=cmd_batch)
 
@@ -7090,8 +7064,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_policy_ack)
 
     p = sub.add_parser("hooks", help="フックの設定を置く")
-    p.add_argument("--dir", help="目標またはワークスペースのフォルダ（.github/hooks/ に置く）")
-    p.add_argument("--plugin", help="Copilot アプリのプラグインとして置くフォルダ")
+    p.add_argument("--dir", required=True, help="目標またはワークスペースのフォルダ（.github/hooks/ に置く）")
     p.add_argument("--python", help="フックを動かす Python（既定はこのコマンドを動かした Python）")
     p.add_argument("--state", help="作法フックの状態フォルダ（既定は profile.json のある既定の状態フォルダ）")
     p.set_defaults(func=cmd_hooks)

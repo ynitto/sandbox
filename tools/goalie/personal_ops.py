@@ -1897,7 +1897,7 @@ def feed_drift(hub, settings):
         collector = collectors.get("info_intake", {}) if isinstance(collectors.get("info_intake", {}), dict) else {}
         stopped = collector.get("harvest") is False
         if stopped != (mode == "on"):
-            findings.append((policy, f"朝の候補収集（harvest）の情報インテークが{'止まっています' if stopped else '動いています'}"
+            findings.append((policy, f"候補収集（harvest、既定は 6・13・20 時）の情報インテークが{'止まっています' if stopped else '動いています'}"
                              f"（ウィザードの記録は「{mode}」）。"
                              "意図した変更なら、ウィザードの確認画面の 10 で選び直すと記録も合います。"))
     return findings
@@ -1984,7 +1984,7 @@ SECRET_VALUE = re.compile(
 # 復元先に書いてよいファイル名。控えの manifest を書き換えても、任意の場所には書かせない。
 BACKUP_NAMES = {
     "targets.json", "setup-state.json", "policy.json", "copilot-automation-prompt.txt", "agent-cycle.yaml", "agent-batch.yaml",
-    "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "intake-teams.yaml", "intake-adapters.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
+    "goalie-harvest.yaml", "intake-mark.yaml", "intake-archive.yaml", "intake-teams.yaml", "intake-adapters.yaml", "intake-crawler.yaml", "change-watch.yaml", "profile.json", "hooks.json", "plugin.json", "marketplace.json",
     "obsidian.json", "goalie.json",
     "skill-registry.json",
 }

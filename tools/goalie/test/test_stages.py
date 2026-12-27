@@ -324,6 +324,34 @@ class SlowStageTests(unittest.TestCase):
             code = self.quiet(stages.batch, self.ws, goalie, now)
         return code, calls
 
+    def test_only_missing_schedule_keys_use_defaults(self):
+        self.feed()
+        now = dt.datetime(2026, 12, 20, 9, tzinfo=dt.timezone.utc)
+        config = dict(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, feed_triage={},
+                      knowledge_curate={}, harvest={})
+        rules = {key: rule for key, _, _, rule in stages.batch_stages(self.ws, config, now)}
+        self.assertEqual(rules, {
+            "marking": {"every_min": 5},
+            "feed_triage": {"every_min": 15},
+            "knowledge_curate": stages.curate_rule(self.ws, config, now),
+            "knowledge_curate_audit": {"every_min": 15, "max_every_min": 15, "reason": "共有境界の監査の"},
+            "harvest": {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6},
+            "derivatives": {"at": "04:30", "grace_hours": 6},
+        })
+        for key in rules.keys() - {"knowledge_curate_audit"}:  # 監査は schedule の対象外
+            for bad in ([], None, False, {}):
+                with self.subTest(stage=key, rule=bad):
+                    layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)
+                    self.configure(**config, schedule={key: bad})
+                    with patch.object(stages, "call", return_value=0):
+                        for minute in range(len(rules) - 1):
+                            self.assertEqual(self.quiet(stages.batch, self.ws, goalie,
+                                                       now + dt.timedelta(minutes=minute)), 0)
+                    rows = stages.load(self.ws, stages.BATCH)["stages"]
+                    self.assertTrue(rows[key]["reason"].startswith("設定不正:"))
+                    for name in rules:
+                        self.assertEqual(rows[name]["state"], stages.FAILED if name == key else stages.OK)
+
     def test_batch_runs_one_due_stage_and_records_it(self):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
         now = dt.datetime.now().astimezone()
@@ -368,12 +396,12 @@ class SlowStageTests(unittest.TestCase):
     def test_bad_rule_fails_only_that_stage(self):
         tz = dt.timezone(dt.timedelta(hours=9))
         now = dt.datetime(2026, 12, 20, 9, 0, tzinfo=tz)
-        for bad in ([], ["06:00", "24:00"]):
+        for bad in ({}, {"grace_hours": 6}, {"at": []}, {"at": ["06:00", "24:00"]}):
             with self.subTest(at=bad):
                 layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)
-                # 空の at は既定に倒さず、不正として扱う。
+                # 時刻の欠落・不正は既定に倒さず、不正として扱う。
                 self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={},
-                               knowledge_curate={}, schedule={"harvest": {"at": bad, "grace_hours": 6}})
+                               knowledge_curate={}, schedule={"harvest": bad})
                 seen = []
                 main = lambda argv: seen.append(argv[0]) or 0   # noqa: E731
                 with patch.object(stages, "call", side_effect=lambda argv, g: main(argv)):
@@ -389,6 +417,43 @@ class SlowStageTests(unittest.TestCase):
                 # 同じ理由が続く間は連続失敗を毎分は数えない。
                 self.assertEqual(row["failures"], 1)
                 self.assertNotIn("last_success_slot", row)
+
+    def test_non_object_rule_fails_only_that_stage(self):
+        tz = dt.timezone(dt.timedelta(hours=9))
+        now = dt.datetime(2026, 12, 20, 9, 0, tzinfo=tz)
+        for bad in (None, [], "", "08:00", 0):
+            with self.subTest(rule=bad):
+                layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)
+                # オブジェクトでない規則も既定に倒さず、その段だけ不正として扱う。
+                self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={},
+                               knowledge_curate={}, schedule={"harvest": bad})
+                seen = []
+                main = lambda argv: seen.append(argv[0]) or 0   # noqa: E731
+                with patch.object(stages, "call", side_effect=lambda argv, g: main(argv)):
+                    for minute in range(3):
+                        self.assertEqual(self.batch(now + dt.timedelta(minutes=minute * 20))[0], 0)
+                self.assertIn("intake_mark", seen)
+                self.assertIn("knowledge_curate", seen)
+                self.assertNotIn("goalie", seen)
+                row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+                self.assertEqual(row["state"], "失敗")
+                self.assertTrue(row["reason"].startswith("設定不正: 番の規則はオブジェクトで書いてください"),
+                                row["reason"])
+                self.assertEqual(row["failures"], 1)
+
+    def test_at_is_required_for_every_stage(self):
+        # 時刻の既定（08:00）は harvest 以外の段にも無い。every_min も at も無ければその段だけ設定不正。
+        tz = dt.timezone(dt.timedelta(hours=9))
+        now = dt.datetime(2026, 12, 20, 9, 0, tzinfo=tz)
+        self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, knowledge_curate={},
+                       schedule={"marking": {"grace_hours": 6}})
+        seen = []
+        with patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[0]) or 0):
+            self.assertEqual(self.batch(now)[0], 0)
+        self.assertNotIn("intake_mark", seen)
+        self.assertIn("knowledge_curate", seen)
+        row = stages.load(self.ws, stages.BATCH)["stages"]["marking"]
+        self.assertTrue(row["reason"].startswith("設定不正: 番の規則 at が不正です"), row["reason"])
 
     def test_bad_rule_counts_again_when_the_reason_changes_and_recovers(self):
         tz = dt.timezone(dt.timedelta(hours=9))

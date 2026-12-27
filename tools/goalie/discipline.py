@@ -74,6 +74,8 @@ def write_json(path: Path, data) -> None:
 def default_state() -> Path:
     if os.environ.get("GOALIE_HOOK_HOME"):
         return Path(os.environ["GOALIE_HOOK_HOME"])
+    # setup_wizard.discipline_state と同じく、稼働中の作法プロファイル・台帳・job 印を
+    # 分断しない。旧配置や明示した状態フォルダを無視すると作法ガードが外れ得る。
     if os.environ.get("HOOKPACK_HOME"):
         return Path(os.environ["HOOKPACK_HOME"])
     if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
@@ -1238,10 +1240,10 @@ def main(argv=None) -> int:
         ap.add_argument("--reason", required=True)
         a = ap.parse_args(argv[1:])
         return cmd_ack(a.kind, a.reason)
-    ap = argparse.ArgumentParser(description="hookpack のフック（作法ガード）")
+    ap = argparse.ArgumentParser(description="Goalie のフック（作法ガード）")
     ap.add_argument("event", choices=["start", "pre", "post"])
     ap.add_argument("--client", choices=CLIENTS, default="copilot")
-    ap.add_argument("--state", help="状態フォルダ（既定は HOOKPACK_HOME か OS ごとの場所）")
+    ap.add_argument("--state", help="状態フォルダ（既定は GOALIE_HOOK_HOME、HOOKPACK_HOME の順、または OS ごとの場所）")
     try:
         a = ap.parse_args(argv)
     except SystemExit:

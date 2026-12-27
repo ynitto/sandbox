@@ -243,7 +243,7 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
         mark = ["intake_mark", "--dir", d, "run"]
         for name in intake["me"]:
             mark += ["--me", name]
-        specs.append(("marking", "marking", [mark], rules.get("marking") or {"every_min": 5}))
+        specs.append(("marking", "marking", [mark], rules.get("marking", {"every_min": 5})))
     # 振り分けとまとめを動かすかは feed_switch が一覧（obsidian.json）と goalie.json から決める。
     # 各段の run と依頼の取り出しも同じ判定を使うので、ここで省いた段が別の経路で動くことはない。
     state = feed_switch.effective(hub, config)
@@ -260,14 +260,14 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
     if state["digest"]:
         commands.append(["knowledge_digest", "--dir", d, "run"])
     if commands:
-        specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage") or {"every_min": 15}))
+        specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage", {"every_min": 15})))
     # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は少しずつ進める独立段。間隔は未処理＋再訪待ちの件数で決める
     # （多い・不明なら 15 分、少なければ 30 分、0 件が続けば 60 分→360 分→日次）。schedule.knowledge_curate を
     # 書けば探索だけ固定する。共有の撤回と回答は安定期も 15 分ごとに確かめる。無効でも共有の撤回・監査は続ける。
     curate = config.get("knowledge_curate")
     if not (isinstance(curate, dict) and curate.get("enabled") is False):
         specs.append(("knowledge_curate", "knowledge_curate", [["knowledge_curate", "--dir", d, "run"]],
-                      rules.get("knowledge_curate") or curate_rule(hub, config, now)))
+                      rules["knowledge_curate"] if "knowledge_curate" in rules else curate_rule(hub, config, now)))
     specs.append(("knowledge_curate_audit", "knowledge_curate_audit",
                   [["knowledge_curate", "--dir", d, "run", "--audit-only"]],
                   {"every_min": 15, "max_every_min": 15, "reason": "共有境界の監査の"}))
@@ -276,7 +276,7 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
         for goal in harvest.get("goals") or [d]:
             key = "harvest" if goal == d else "harvest@" + hashlib.sha256(goal.encode()).hexdigest()[:8]
             specs.append((key, "harvest", [["goalie", "intake", "harvest", "--dir", goal]],
-                          rules.get("harvest") or {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6}))
+                          rules.get("harvest", {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6})))
     return specs
 
 
@@ -287,7 +287,7 @@ def batch_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> lis
     進める）。時刻は harvest の朝の枠（06:00）より前の 04:30。schedule.derivatives で番だけ変えられる。"""
     rules = config.get("schedule") if isinstance(config.get("schedule"), dict) else {}
     daily = ("derivatives", "derivatives", [["goalie", "derivatives", "run", "--dir", str(hub)]],
-             rules.get("derivatives") or {"at": "04:30", "grace_hours": 6})
+             rules.get("derivatives", {"at": "04:30", "grace_hours": 6}))
     return [*slow_stages(hub, config, now), daily]
 
 
@@ -386,7 +386,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
         return False, "", (last + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), label
     # at は "08:00" か ["06:00", "13:00", "20:00"]。予定枠は単一時刻なら日付（従来の台帳と同じ）、
     # 複数時刻なら "YYYY-MM-DDTHH:MM"。
-    times = _at_times(rule.get("at", "08:00"))
+    times = _at_times(rule.get("at"))
     multi = len(times) > 1
     hours = _number(rule, "grace_hours", 6)
     if hours > 24 * 7:

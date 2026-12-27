@@ -53,6 +53,17 @@ class BoxTest(unittest.TestCase):
     def write_result(self, job_id: str, text: str) -> None:
         (self.box / "results" / f"{job_id}.md").write_text(text, encoding="utf-8")
 
+    def test_retired_intake_stage_is_rejected_before_claim(self):
+        with self.assertRaises(ValueError):
+            job.submit(self.box, "new", stage="intake")
+        old = job.submit(self.box, "old")
+        path = self.box / "pending" / f"{old}.md"
+        path.write_text(job.meta_line({"stage": "intake"}) + "old", encoding="utf-8")
+        self.assertIsNone(job.claim_next(self.box))
+        result = (self.box / "results" / path.name).read_text(encoding="utf-8")
+        self.assertIn("failed", result)
+        self.assertIn("工程 ID", result)
+
     def test_legacy_intake_never_claimed(self):
         for label in ("feed-draft", "feed-triage", "intake-mark"):
             job.submit(self.box, "old", label)
