@@ -185,7 +185,9 @@ def load_state(path):
         for entry in state["sources"].values():
             if (not isinstance(entry, dict) or not valid_text(entry.get("watermark"))
                     or not isinstance(entry.get("reported_ids"), list)
-                    or not all(map(valid_text, entry["reported_ids"]))):
+                    or not all(map(valid_text, entry["reported_ids"]))
+                    or not isinstance(entry.get("unconfirmed_ids", []), list)
+                    or not all(map(valid_text, entry.get("unconfirmed_ids", [])))):
                 raise ValueError("source の状態が不正です")
             parse_time(entry["watermark"])
         return state
@@ -211,15 +213,38 @@ def save_state(path, state):
 
 def pending_runs(runs, entry, since):
     watermark = parse_time(entry["watermark"]) if entry else since
-    previous_ids = entry["reported_ids"] if entry else []
-    seen = set(previous_ids)
+    previous_ids = list(entry["reported_ids"]) if entry else []
+    unknown = list(entry.get("unconfirmed_ids", [])) if entry else []
+    # 旧台帳では未確認も reported_ids に入っていた。まだ未確認だと判る分だけ
+    # 移し替え、判明済みの失敗を一律に再報告することはしない。
+    if entry and "unconfirmed_ids" not in entry:
+        retained = {run.run_id for run in runs if run.is_unconfirmed}
+        unknown = [ident for ident in previous_ids if ident in retained]
+        previous_ids = [ident for ident in previous_ids if ident not in retained]
+    seen, waiting = set(previous_ids), set(unknown)
     pending = []
+    observed = set()
     for run in sorted(runs, key=lambda run: run.timestamp, reverse=True):
-        if ((run.is_failure or run.is_unconfirmed) and run.run_id not in seen
-                and (run.finished is None or run.timestamp >= watermark)):
-            pending.append(run)
-            seen.add(run.run_id)
-    return pending, previous_ids
+        ident = run.run_id
+        if ident in observed:
+            continue
+        observed.add(ident)
+        eligible = run.finished is None or run.timestamp >= watermark or ident in waiting
+        if run.is_failure:
+            if ident not in seen and eligible:
+                pending.append(run)
+                seen.add(ident)
+            waiting.discard(ident)
+        elif run.is_unconfirmed:
+            if ident not in seen and ident not in waiting and eligible:
+                pending.append(run)
+                waiting.add(ident)
+        elif run.status in ("succeeded", "cancelled", "canceled"):
+            waiting.discard(ident)
+    new_failures = [run.run_id for run in pending if run.is_failure]
+    new_unknown = [run.run_id for run in pending if run.is_unconfirmed]
+    return (pending, (new_failures + previous_ids)[:1000],
+            list(dict.fromkeys(ident for ident in new_unknown + unknown if ident in waiting))[:1000])
 
 
 def markdown(text):
@@ -231,7 +256,7 @@ def markdown(text):
                   lambda match: f"&#{ord(match[0])};", line)
 
 
-def render(runs, unconfirmed, errors, limited_sources, history_limit, day):
+def render(runs, unconfirmed, errors, limited_sources, history_limit, day, unresolved=0):
     lines = [f"<!-- dagu-failure-digest {day} -->", f"## Dagu 実行失敗サマリ（{day}）", ""]
     for run in sorted(runs, key=lambda run: run.timestamp, reverse=True):
         started = run.started.isoformat() if run.started else "開始時刻不明"
@@ -251,7 +276,9 @@ def render(runs, unconfirmed, errors, limited_sources, history_limit, day):
         lines.extend(["### ❓ 未確認（ステータスを読めない実行）", ""])
         for run in sorted(unconfirmed, key=lambda run: run.timestamp, reverse=True):
             lines.append(f"- {markdown(run.dag)} — 実行 ID: {markdown(run.run_id)}")
-    if not runs and not unconfirmed and not errors:
+    if unresolved:
+        lines.extend(["", f"❓ 既報の未確認実行: {unresolved} 件（成否はまだ未確認）"])
+    if not runs and not unconfirmed and not errors and not unresolved:
         lines.append("✅ Dagu の実行失敗はありません")
     if limited_sources:
         lines.extend(["", "### ⚠️ 注意（履歴の上限）", ""])
@@ -322,17 +349,20 @@ def run(config, cwd, day, dry_run):
             limited = count >= history_limit
             if limited:
                 limited_sources.append(source)
-            pending, previous_ids = pending_runs(runs, sources.get(source), config["since"])
+            pending, reported_ids, unconfirmed_ids = pending_runs(runs, sources.get(source), config["since"])
             failures.extend(run for run in pending if run.is_failure)
             unconfirmed.extend(run for run in pending if not run.is_failure)
             if runs:
                 watermark = min if limited else max
                 sources[source] = {
                     "watermark": watermark(run.timestamp for run in runs).isoformat(),
-                    "reported_ids": ([run.run_id for run in pending] + previous_ids)[:1000],
+                    "reported_ids": reported_ids,
+                    "unconfirmed_ids": unconfirmed_ids,
                 }
 
-        report = render(failures, unconfirmed, errors, limited_sources, history_limit, day)
+        unresolved = max(0, sum(len(sources.get(source, {}).get("unconfirmed_ids", []))
+                                for source in config["commands"]) - len(unconfirmed))
+        report = render(failures, unconfirmed, errors, limited_sources, history_limit, day, unresolved)
         sys.stdout.write(report)
         posted = False
         if dry_run:
