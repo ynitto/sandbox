@@ -1,6 +1,7 @@
 """goalie run（薄い起動係）と、Vault に書くのは vault 段だけという決まりを確かめる。Dagu・Obsidian は使わない。"""
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 import unittest
@@ -514,6 +515,236 @@ class SlowStageTests(unittest.TestCase):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
         with runner.result_export_lock(self.ws / stages.BATCH_LOCK):
             self.assertEqual(self.batch(dt.datetime.now().astimezone()), (0, []))
+
+    def history_lines(self):
+        folder = layout.at(self.ws, stages.RUNS)
+        return [json.loads(line) for path in sorted(folder.glob("*.jsonl"))
+                for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def show_text(self, now):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(stages.show(self.ws, now), 0)
+        return out.getvalue()
+
+    def test_batch_appends_start_and_end_to_the_history(self):
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
+        now = dt.datetime.now().astimezone()
+        self.assertEqual(len(self.batch(now)[1]), 1)
+        start, end = self.history_lines()
+        run_id = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]["run_id"]
+        self.assertEqual(start, {"run_id": run_id, "stage": "harvest", "event": "start",
+                                 "at": now.isoformat(timespec="seconds")})
+        self.assertEqual({k: end[k] for k in ("run_id", "stage", "event", "state", "reason_code")},
+                         {"run_id": run_id, "stage": "harvest", "event": "end", "state": "成功", "reason_code": "ok"})
+        self.assertIsInstance(end["seconds"], float)
+        self.assertTrue(layout.at(self.ws, stages.RUNS / f"{now.date().isoformat()}.jsonl").is_file())
+        # ルーチンの実行記録（.goalie/runs/）とは混ぜない。
+        self.assertTrue((self.ws / ".goalie" / "batch-runs" / f"{now.date().isoformat()}.jsonl").is_file())
+        # 番がない毎分の呼び出しは記録しない。
+        self.assertEqual(self.batch(now + dt.timedelta(minutes=1)), (0, []))
+        self.assertEqual(len(self.history_lines()), 2)
+
+    def test_history_goes_to_log_after_layout_migration(self):
+        marker = self.ws / layout.WORK / layout.MARKER
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"version": layout.VERSION}), encoding="utf-8")
+        self.assertEqual(layout.at(self.ws, stages.RUNS), self.ws / ".goalie" / "log" / "batch-runs")
+
+    def test_no_due_stage_writes_no_history(self):
+        self.configure(harvest={}, schedule={"harvest": {"at": "08:00", "grace_hours": 1}})
+        now = dt.datetime(2026, 12, 20, 15, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+        self.assertEqual(self.batch(now), (0, []))
+        self.assertFalse(layout.at(self.ws, stages.RUNS).exists())
+
+    def test_config_error_is_recorded_once_per_reason(self):
+        tz = dt.timezone(dt.timedelta(hours=9))
+        at = lambda hour, minute=0: dt.datetime(2026, 12, 20, hour, minute, tzinfo=tz)   # noqa: E731
+        self.configure(harvest={}, schedule={"harvest": {"at": "25:00"}})
+        for minute in range(3):
+            self.assertEqual(self.batch(at(9, minute)), (0, []))
+        line, = self.history_lines()
+        self.assertEqual(line, {"run_id": "harvest-20261220T090000", "stage": "harvest", "event": "end",
+                                "at": at(9).isoformat(timespec="seconds"), "state": "失敗",
+                                "reason_code": "config_error"})
+        # 理由が変われば数え直すのと同じく、もう 1 行残す。
+        self.configure(harvest={}, schedule={"harvest": {"at": "08:00", "grace_hours": "6"}})
+        self.batch(at(9, 3))
+        self.batch(at(9, 4))
+        self.assertEqual([line["reason_code"] for line in self.history_lines()], ["config_error", "config_error"])
+
+    def test_history_files_older_than_30_days_are_removed(self):
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
+        now = dt.datetime.now().astimezone()
+        folder = layout.at(self.ws, stages.RUNS)
+        folder.mkdir(parents=True)
+        old = folder / f"{(now.date() - dt.timedelta(days=31)).isoformat()}.jsonl"
+        kept = folder / f"{(now.date() - dt.timedelta(days=30)).isoformat()}.jsonl"
+        other = folder / "notes.jsonl"
+        # 日付として読めても、ここで書く YYYY-MM-DD の綴りでない名前は消さない。
+        compact = folder / f"{(now.date() - dt.timedelta(days=40)).strftime('%Y%m%d')}.jsonl"
+        for path in (old, kept, other, compact):
+            path.write_text("", encoding="utf-8")
+        nested = folder / "some-folder" / "r1.json"   # 履歴のフォルダの下に置かれた別のものにも触らない
+        nested.parent.mkdir()
+        nested.write_text("{}", encoding="utf-8")
+        self.batch(now)
+        self.assertFalse(old.exists())
+        for path in (kept, other, compact, nested):
+            self.assertTrue(path.exists(), path)
+
+    def test_history_records_the_stage_name_not_the_goal_key(self):
+        other = self.ws.parent / "goal-b"
+        self.configure(harvest={"goals": [str(other)]}, schedule={"harvest": {"every_min": 60}})
+        key = "harvest@" + hashlib.sha256(str(other).encode()).hexdigest()[:8]
+        now = dt.datetime.now().astimezone()
+        self.assertEqual(len(self.batch(now)[1]), 1)
+        start, end = self.history_lines()
+        run_id = stages.load(self.ws, stages.BATCH)["stages"][key]["run_id"]
+        self.assertTrue(run_id.startswith(key + "-"))   # run_id は batch.json と照合するのでキーのまま
+        self.assertEqual((start["stage"], end["stage"]), ("harvest", "harvest"))
+        self.assertEqual((start["run_id"], end["run_id"]), (run_id, run_id))
+        # 設定不正の行も段名で残す。
+        self.configure(harvest={"goals": [str(other)]}, schedule={"harvest": {"at": "25:00"}})
+        self.batch(now + dt.timedelta(minutes=1))
+        error = self.history_lines()[-1]
+        self.assertEqual((error["stage"], error["reason_code"]), ("harvest", "config_error"))
+        self.assertTrue(error["run_id"].startswith(key + "-"))
+
+    def test_show_counts_harvest_goals_under_one_stage_name(self):
+        other, third = self.ws.parent / "goal-b", self.ws.parent / "goal-c"
+        self.configure(harvest={"goals": [str(other), str(third)]}, schedule={"harvest": {"every_min": 60}})
+        now = dt.datetime.now().astimezone().replace(microsecond=0)
+        self.batch(now)
+        self.batch(now + dt.timedelta(minutes=1))
+        text = self.show_text(now + dt.timedelta(minutes=2))
+        self.assertIn("  harvest: 成功 2 / 対象なし 0 / 再試行 0 / 失敗 0 / 結果不明 0\n", text)
+        self.assertNotIn("harvest@", text.split("直近24時間のバッチ:", 1)[1])
+
+    def test_unexpected_outcome_is_recorded_as_failed(self):
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
+        with patch.object(stages, "outcome_of", return_value="想定外"):
+            self.batch(dt.datetime.now().astimezone())
+        end = self.history_lines()[-1]
+        self.assertEqual((end["event"], end["reason_code"]), ("end", "failed"))
+
+    def test_history_write_failure_does_not_stop_batch(self):
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
+        folder = layout.at(self.ws, stages.RUNS)
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        folder.write_text("", encoding="utf-8")   # フォルダを作れない
+        calls, err = [], io.StringIO()
+        with patch.object(goalie, "main", side_effect=lambda argv: calls.append(argv) or 0), \
+                patch.object(stages, "batch_stages", self.configured_stages), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = stages.batch(self.ws, goalie, dt.datetime.now().astimezone())
+        self.assertEqual((code, len(calls)), (0, 1))
+        self.assertEqual(stages.load(self.ws, stages.BATCH)["stages"]["harvest"]["state"], "成功")
+        self.assertIn("実行履歴を書けませんでした", err.getvalue())
+
+    def test_history_holds_no_free_text(self):
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60}, "marking": {"at": "25:00"}},
+                       intake={"public": ["C:/aggregated"], "me": ["にっと"]})
+        self.assertEqual(self.batch(dt.datetime.now().astimezone(), lambda argv: 1)[0], 1)
+        lines = self.history_lines()
+        self.assertEqual({line["reason_code"] for line in lines if line["event"] == "end"},
+                         {"failed", "config_error"})
+        allowed = {"run_id", "stage", "event", "at", "state", "seconds", "reason_code"}
+        for line in lines:
+            self.assertLessEqual(set(line), allowed)
+            if "reason_code" in line:
+                self.assertIn(line["reason_code"], (*stages.REASON_CODES.values(), stages.CONFIG_ERROR_CODE))
+        text = "".join(path.read_text(encoding="utf-8")
+                       for path in layout.at(self.ws, stages.RUNS).glob("*.jsonl"))
+        for word in ("終了コード", "設定不正", "25:00", "goalie が", str(self.ws), "C:/aggregated"):
+            self.assertNotIn(word, text)
+
+    def test_show_summarizes_the_last_24_hours(self):
+        tz = dt.timezone(dt.timedelta(hours=9))
+        now = dt.datetime(2026, 12, 20, 12, tzinfo=tz)
+        folder = layout.at(self.ws, stages.RUNS)
+        folder.mkdir(parents=True)
+
+        def run(rid, stage, start, state=None, seconds=None):
+            lines = [{"run_id": rid, "stage": stage, "event": "start", "at": start.isoformat()}]
+            if state:
+                lines.append({"run_id": rid, "stage": stage, "event": "end", "at": start.isoformat(),
+                              "state": state, "seconds": seconds, "reason_code": "ok"})
+            return lines
+        rows = [*run("old", "harvest", now - dt.timedelta(hours=25), "失敗", 1.0),        # 24 時間より前
+                *run("h1", "harvest", now - dt.timedelta(hours=20), "成功", 3.5),
+                *run("h2", "harvest", now - dt.timedelta(hours=2)),                       # 途中で落ちた
+                *run("m1", "marking", now - dt.timedelta(hours=1), "対象なし", 0.2),
+                *run("m2", "marking", now - dt.timedelta(minutes=30), "対象なし", 0.1),
+                *run("m3", "marking", now - dt.timedelta(minutes=1))]                     # いま動いている
+        for line in rows:
+            day = dt.datetime.fromisoformat(line["at"]).date().isoformat()
+            with (folder / f"{day}.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(line, ensure_ascii=False) + "\n")
+        with (folder / "2026-12-20.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write("壊れた行\n")
+        stages.save(self.ws, {"version": 1, "stages": {"marking": {"state": "実行中", "run_id": "m3"}}}, stages.BATCH)
+        text = self.show_text(now)
+        self.assertIn("  harvest: 成功 1 / 対象なし 0 / 再試行 0 / 失敗 0 / 結果不明 1\n", text)
+        self.assertIn("  marking: 成功 0 / 対象なし 2 / 再試行 0 / 失敗 0 / 結果不明 0\n", text)
+        recent = text.split("  直近の実行:\n", 1)[1].splitlines()
+        self.assertEqual(recent, [
+            f"    {(now - dt.timedelta(minutes=1)).isoformat()} marking 実行中 -",
+            f"    {(now - dt.timedelta(minutes=30)).isoformat()} marking 対象なし 0.1 秒",
+            f"    {(now - dt.timedelta(hours=1)).isoformat()} marking 対象なし 0.2 秒",
+            f"    {(now - dt.timedelta(hours=2)).isoformat()} harvest 結果不明 -",
+            f"    {(now - dt.timedelta(hours=20)).isoformat()} harvest 成功 3.5 秒",
+        ])
+        self.assertEqual(text, self.show_text(now))   # 決定的
+        # batch が前の実行を「結果不明」にした後も、同じ判定になる。
+        stages.save(self.ws, {"version": 1, "stages": {"marking": {"state": "結果不明", "run_id": "m3"}}},
+                    stages.BATCH)
+        self.assertIn("  marking: 成功 0 / 対象なし 2 / 再試行 0 / 失敗 0 / 結果不明 1\n", self.show_text(now))
+
+    def test_show_without_history_says_so(self):
+        self.assertIn("直近24時間のバッチ: 実行の記録はありません", self.show_text(dt.datetime.now().astimezone()))
+
+    def write_history(self, day, *lines):
+        folder = layout.at(self.ws, stages.RUNS)
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / f"{day}.jsonl").open("a", encoding="utf-8") as stream:
+            for line in lines:
+                stream.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+    def test_recent_runs_read_files_dated_in_another_time_zone(self):
+        # 書いた側の地方時の日付でファイルが分かれる。読む側の日付の範囲の外のファイルにある 24 時間以内の実行も拾う。
+        tz = lambda hours: dt.timezone(dt.timedelta(hours=hours))   # noqa: E731
+        # 西の書き手: 12-19（-10:00）のファイル。読む側（+09:00）の範囲 12-20 09:00〜12-21 09:00 の前日。
+        west = dt.datetime(2026, 12, 19, 20, tzinfo=tz(-10))            # = 12-20 15:00 +09:00
+        # 東の書き手: 12-21（+14:00）のファイル。読む側（-10:00）の範囲 12-19 20:00〜12-20 20:00 の翌日。
+        east = dt.datetime(2026, 12, 21, 10, tzinfo=tz(14))             # = 12-20 10:00 -10:00
+        for rid, at in (("w1", west), ("e1", east)):
+            self.write_history(at.date().isoformat(),
+                               {"run_id": rid, "stage": "harvest", "event": "start", "at": at.isoformat()},
+                               {"run_id": rid, "stage": "harvest", "event": "end", "at": at.isoformat(),
+                                "state": "成功", "seconds": 1.0, "reason_code": "ok"})
+        for now, expected in ((dt.datetime(2026, 12, 21, 9, tzinfo=tz(9)), "w1"),
+                              (dt.datetime(2026, 12, 20, 20, tzinfo=tz(-10)), "e1")):
+            self.assertIn(expected, [run["run_id"] for run in stages.recent_runs(self.ws, now)], now)
+
+    def test_show_survives_broken_history_values(self):
+        tz = dt.timezone(dt.timedelta(hours=9))
+        now = dt.datetime(2026, 12, 20, 12, tzinfo=tz)
+        at = (now - dt.timedelta(hours=1)).isoformat()
+        self.write_history("2026-12-20",
+                           {"run_id": "b1", "stage": "harvest", "event": "start", "at": at},
+                           {"run_id": "b1", "stage": "harvest", "event": "end", "at": at, "state": ["成功"],
+                            "seconds": 1.0, "reason_code": "ok"},
+                           {"run_id": "b2", "stage": "marking", "event": "start", "at": at},
+                           {"run_id": ["b3"], "stage": "marking", "event": "start", "at": at},
+                           {"run_id": "b4", "stage": {"x": 1}, "event": "start", "at": at})
+        stages.save(self.ws, {"version": 1, "stages": {
+            "harvest": {"state": "実行中", "run_id": ["b1"]},
+            "marking": {"state": ["実行中"], "run_id": "b2"},
+        }}, stages.BATCH)
+        text = self.show_text(now)
+        self.assertIn("  harvest: 成功 0 / 対象なし 0 / 再試行 0 / 失敗 0 / 結果不明 1\n", text)
+        self.assertIn("  marking: 成功 0 / 対象なし 0 / 再試行 0 / 失敗 0 / 結果不明 1\n", text)
 
     def test_intake_stage_is_only_the_marking_batch(self):
         # 取得と集約マークダウンづくりは外の仕組み。goalie の段は印付け（marking）だけ。
