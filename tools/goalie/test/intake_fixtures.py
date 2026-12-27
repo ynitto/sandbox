@@ -64,7 +64,7 @@ def post_file(root: Path, relative: str, *, id: str, body: str = "本文です",
     path.parent.mkdir(parents=True, exist_ok=True)
     fields = {"schema_version": "1", "source": source, "scope": scope, "visibility": visibility,
               "id": id, "posted_at": posted_at, "author": author, **attrs}
-    path.write_text(front(fields) + body + ("\n" if body else ""), encoding="utf-8", newline="")
+    path.write_text(front(fields) + body + ("\n" if body else ""), encoding="utf-8", newline="")  # Windowsでも改行を変換しない
     return path
 
 
@@ -84,7 +84,7 @@ def thread_file(root: Path, relative: str, posts: list[dict], *, source: str = "
         heading = post.pop("heading", None) or f"{post.get('posted_at', '')} {post.get('author', '')}".strip()
         parts.append(f"\n## {heading}\n" + "".join(f"{key}: {value}\n" for key, value in post.items() if value not in (None, ""))
                      + ("\n" + body + "\n" if body else ""))
-    path.write_text("".join(parts), encoding="utf-8", newline="")
+    path.write_text("".join(parts), encoding="utf-8", newline="")  # Windowsでも改行を変換しない
     return path
 
 def revise(path: Path, text: str) -> None:

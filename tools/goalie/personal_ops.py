@@ -547,10 +547,19 @@ def outbox_secret_check(sync):
     require(not (findings or issues), "\n  " + "\n  ".join(findings + issues))
 
 
+def print_legacy_summary(hub):
+    try:
+        wizard = load_wizard()
+        print(wizard.legacy_summary(wizard.inspect_legacy(hub)))
+    except (OSError, ValueError, TypeError, RecursionError, AttributeError, ImportError):
+        print("旧経路点検 判定不能 1 件")
+
+
 def doctor(args):
     if getattr(args, "trace_test_event", None):
         return trace_test_event(args)
     hub = Path(args.dir).expanduser().resolve()
+    print_legacy_summary(hub)
     box = hub / runner.BOX_NAME
     failed = False
 
@@ -1157,10 +1166,18 @@ def e2e(args):
 
             feed_e2e(root, [*python, str(args.goalie)], run, stage)
             derivatives_e2e(root, [*python, str(args.goalie)], run, stage)
+
+            phase = "旧設定の選択削除"
+            wizard = load_wizard()
+            sample = root / "legacy-goalie.json"
+            kept = {"intake": {"sources": [], "allow_private_copilot": False}, "today_pilot": {"enabled": False}}
+            sample.write_text(json.dumps({**kept, "intake": {**kept["intake"], "wiki": "old"}}), encoding="utf-8")
+            wizard.replace_file(sample, wizard.without_legacy_keys(sample.read_bytes(), ["intake.wiki"]))
+            require(json.loads(sample.read_text(encoding="utf-8")) == kept, "旧設定以外が変わりました")
     except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration, subprocess.SubprocessError) as error:
         print(f"合成 E2E 不合格 ({phase}) — {error}", file=sys.stderr)
         return 1
-    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・集約マークダウンからのフィード・提案の方向性と下書き・ナレッジのまとめ・非共有の扱い・固定・学習・再実行・派生物の出典照合（非共有化での停止・旧形式の保留）を確認し、テストフォルダを削除しました。")
+    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・集約マークダウンからのフィード・提案の方向性と下書き・ナレッジのまとめ・非共有の扱い・固定・学習・再実行・旧設定の選択削除・派生物の出典照合（非共有化での停止・旧形式の保留）を確認し、テストフォルダを削除しました。")
     print(f"Windows 条件: 空白と日本語を含むフォルダ（{E2E_FOLDER}）、BOM 付き・CRLF の入力、"
           "大文字小文字だけ違う名前、開いたままのファイル。")
     return 0
@@ -1888,6 +1905,7 @@ def feed_drift(hub, settings):
 
 def drift(args):
     hub = Path(args.dir).expanduser().resolve()
+    print_legacy_summary(hub)
     box = hub / runner.BOX_NAME
     try:
         settings, generated = wizard_state(hub)

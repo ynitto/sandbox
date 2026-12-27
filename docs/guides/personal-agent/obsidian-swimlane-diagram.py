@@ -446,6 +446,8 @@ for v in varrows:
     v.update(points=[(x, above["rect"][3]), (x, below["rect"][1])], source=above, target=below)
 
 # ---- PNG -----------------------------------------------------------------
+MAINTENANCE = "更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
+H += 54
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
 
@@ -569,11 +571,11 @@ for i, (title, y1, y2) in enumerate(bands):
 # 列の境目と中心線（ライフライン）
 for lid, (name, role, lw, bw, kind) in LANES.items():
     x = LANE_X[lid]
-    d.line([(x, HEADER_Y), (x, H - 15)], fill="#d5dbe3", width=1)
+    d.line([(x, HEADER_Y), (x, H - 54 - 15)], fill="#d5dbe3", width=1)
     cx = lane_center(lid)
     for _, y1, y2 in bands:
         dashed_line((cx, y1 + HEAD_H - 4), (cx, y2 - 4), "#b9c2cc", width=2, dash=8, gap=8)
-d.line([(W - 20, HEADER_Y), (W - 20, H - 15)], fill="#d5dbe3", width=1)
+d.line([(W - 20, HEADER_Y), (W - 20, H - 54 - 15)], fill="#d5dbe3", width=1)
 
 # 列の見出し
 header_font = {}
@@ -648,6 +650,7 @@ for label, pos, _ in label_items:
     draw_label(label, pos)
 
 png_path = OUTPUT_DIR / "obsidian-swimlane.png"
+d.text((W / 2, H - 27), MAINTENANCE, anchor="mm", font=font(21), fill="#172b4d")
 img.save(png_path)
 
 
@@ -679,7 +682,7 @@ def cell(cid, value, style, x, y, w, h, parent="1"):
 
 
 lane_top = HEADER_Y
-lane_height = H - 15 - HEADER_Y
+lane_height = H - 54 - 15 - HEADER_Y
 lines = [
     f'<mxfile host="app.diagrams.net" modified="{MODIFIED}" agent="Muse" version="24.0.0">',
     '  <diagram id="obsidian-swimlane" name="Obsidian 周りの時系列">',
@@ -754,6 +757,11 @@ for a in arrows + varrows:
         '          </mxGeometry>',
         '        </mxCell>',
     ]
+lines += [
+    f'        <mxCell id="maintenance" value="{escape(MAINTENANCE)}" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">',
+    f'          <mxGeometry x="0" y="{H - 54}" width="{W}" height="54" as="geometry"/>',
+    '        </mxCell>',
+]
 lines += ['      </root>', '    </mxGraphModel>', '  </diagram>', '</mxfile>', '']
 
 drawio_path = OUTPUT_DIR / "obsidian-swimlane.drawio"

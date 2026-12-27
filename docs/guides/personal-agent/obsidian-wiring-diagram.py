@@ -170,6 +170,8 @@ EDGES = [
 CROSSINGS = [('triage-jobs', 'request-ledger'), ('triage-jobs', 'proposal-ledger'), ('triage-jobs', 'job-ledger'), ('triage-jobs', 'job-storage'), ('proposal-ledger', 'request-job'), ('digest-wiki', 'batch-triage'), ('digest-wiki', 'batch-harvest'),
              ('digest-wiki', 'batch-curate')]
 
+MAINTENANCE = "更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
+H += 54
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
 
@@ -359,6 +361,7 @@ for label, pos in labels:
     draw_label(label, pos)
 
 png_path = OUTPUT_DIR / "obsidian-wiring.png"
+d.text((W / 2, H - 27), MAINTENANCE, anchor="mm", font=font(21), fill="#172b4d")
 img.save(png_path)
 
 
@@ -468,6 +471,11 @@ for eid, source, target, kind, label, points, label_pos, bidirectional in EDGES:
             lines.append(f'              <mxPoint x="{px}" y="{py}" />')
         lines.append('            </Array>')
     lines += ['          </mxGeometry>', '        </mxCell>']
+lines += [
+    f'        <mxCell id="maintenance" value="{escape(MAINTENANCE)}" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">',
+    f'          <mxGeometry x="0" y="{H - 54}" width="{W}" height="54" as="geometry"/>',
+    '        </mxCell>',
+]
 lines += ['      </root>', '    </mxGraphModel>', '  </diagram>', '</mxfile>', '']
 
 drawio_path = OUTPUT_DIR / "obsidian-wiring.drawio"

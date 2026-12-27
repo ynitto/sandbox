@@ -55,7 +55,8 @@ jobs:
   python:
     name: python (${{ matrix.package }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # goalie の Linux 全テストが 30 分の上限で 2 回打ち切られたため、余裕を見て 45 分にする。
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

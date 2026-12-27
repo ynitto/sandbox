@@ -147,6 +147,8 @@ INTERNAL_FLOW = []
 # Goalie のまとめから Vault 内の llm-wiki/ へは、集約マークダウンから vault への線を必ず跨ぐ。
 CROSSINGS = [("e-digest-wiki", "e-md-vault"), ("e-md-digest", "e-batch-intake"), ("e-md-digest", "e-batch-triage")]
 
+MAINTENANCE = "更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
+H += 54
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
 
@@ -349,6 +351,7 @@ for i, line in enumerate(INTERNAL_FLOW):
     d.text((645, 1139 + 25 * i), line, font=font(22), fill="#173858")
 
 png_path = OUTPUT_DIR / "personal-agent.png"
+d.text((W / 2, H - 27), MAINTENANCE, anchor="mm", font=font(21), fill="#172b4d")
 img.save(png_path)
 
 # draw.io, using the same absolute layout.
@@ -458,6 +461,11 @@ for eid, source, target, label, points, label_pos, bidirectional in EDGES:
             lines.append(f'              <mxPoint x="{px}" y="{py}" />')
         lines.append('            </Array>')
     lines += ['          </mxGeometry>', '        </mxCell>']
+lines += [
+    f'        <mxCell id="maintenance" value="{escape(MAINTENANCE)}" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">',
+    f'          <mxGeometry x="0" y="{H - 54}" width="{W}" height="54" as="geometry"/>',
+    '        </mxCell>',
+]
 lines += ['      </root>', '    </mxGraphModel>', '  </diagram>', '</mxfile>', '']
 
 drawio_path = OUTPUT_DIR / "personal-agent.drawio"
