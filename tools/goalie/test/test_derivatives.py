@@ -946,11 +946,16 @@ class RetractionAuditTests(Base):
         self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
 
     def test_event_note_symlink_or_unreadable_is_not_retracted(self):
-        for kind in ("symlink", "unreadable", "outside"):
+        for kind in ("symlink", "unreadable", "outside", "dirlink"):
             with self.subTest(kind=kind):
                 if kind == "outside":
                     hidden, event_id, note, _p = self.seed_event(
                         note_rel="agent/other.md", note_bytes=self.event_note_bytes())
+                elif kind == "dirlink":
+                    hidden, event_id, note, _p = self.seed_event(note_bytes=self.event_note_bytes())
+                    shared = self.base / "shared-feed"
+                    (self.vault / "agent" / "feed").rename(shared)
+                    (self.vault / "agent" / "feed").symlink_to(shared, target_is_directory=True)
                 else:
                     hidden, event_id, note, _p = self.seed_event()
                     if kind == "symlink":

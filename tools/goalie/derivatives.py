@@ -678,6 +678,10 @@ def check_event(ctx: Context, rec: Record) -> tuple[str, str]:
     verdict = ctx.guard(rec.ids, recorded=intake.visibility(rec.data), shared=True)
     if verdict != "private" and rec.data.get("visibility") != "private":
         return OK, ""
+    if rec.data.get("note") and rec.extra.get("base") is None:
+        # 台帳にノートの指定があるのに Vault/agent/feed を特定できない（未設定・読み取り失敗・
+        # ディレクトリ自体のリンク等）。「実体なし」と誤認せず確認待ちにする。
+        raise Failure("stop_failed")
     note = _event_note_path(rec)      # リンク・範囲外・実体でないものは完了にしない
     changed = False
     if rec.data.get("visibility") != "private":
