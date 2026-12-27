@@ -643,7 +643,8 @@ class DigestTests(unittest.TestCase):
         notes = [p for p in shared if p.suffix == ".md"]
         self.assertEqual(len(notes), 1)
         text = notes[0].read_text()
-        self.assertIn("区切りの外のメモ", text)     # 区切りの外の手書きは新しいノートに引き継ぐ
+        self.assertNotIn("区切りの外のメモ", text)  # 縮小時は手書きを公開側に継承しない（退避先に残る）
+        self.assertTrue(any("区切りの外のメモ" in q.read_text() for q in (self.wiki / "private/digest").glob("*.bak")))
         self.assertIn("デプロイの件", text)
         self.assertIn('topic: "デプロイ"', text)
         self.assertIn('aliases: ["デプロイ"]', text)
@@ -693,7 +694,7 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(self.ledger()["topics"]["public|teams:general|kw:ゼファー"]["file"], "digest/デプロイ.md")
         self.assertNotIn("public|teams:general:parent", self.ledger()["posts"])
         self.assertNotIn("ゼファー", self.shared_text())
-        self.assertIn("区切りの外のメモ", self.note("デプロイ"))
+        self.assertNotIn("区切りの外のメモ", self.note("デプロイ"))
 
     def test_relabel_resumes_after_stop_before_ledger_save(self):
         # 新しい名前で書き、元のノートを消した後、台帳を残す前に止まった。次の回は自分の書き込みとして引き継ぐ。
@@ -1023,6 +1024,44 @@ class DigestTests(unittest.TestCase):
         self.post("a2", "デプロイの件", day=2)
         self.assertEqual(kd.main(["--dir", str(self.ws), "run"]), 0)
         self.assertEqual(kd.main(["--dir", str(self.ws), "run", "--max-topics", "0"]), 1)
+
+    def test_shrink_does_not_inherit_outside_handwriting_to_shared_note(self):
+        self.post("keep", "デプロイの件")
+        moved = self.post("hide", "デプロイの機密本文", title="機密件名")
+        self.run_digest()
+        note = self.wiki / "digest/デプロイ.md"
+        edited = note.read_text().replace("---\n", "---\ncustom: 機密タグ\n", 1)
+        note.write_text(edited + "\n機密本文のメモ\n")
+        moved.unlink()
+        self.post("hide", "デプロイの機密本文", place="private", title="機密件名")
+        result = kd.retract(self.ws, now=NOW)
+        self.assertEqual(result["removed"], 1)
+        shared = self.shared_text()
+        for secret in ("機密本文", "機密件名", "機密タグ", "hide"):
+            self.assertNotIn(secret, shared)
+        self.assertIn("keep", shared)
+        backups = [q.read_text() for q in (self.wiki / "private/digest").glob("*.bak")]
+        self.assertTrue(any("機密本文のメモ" in q and "機密タグ" in q for q in backups))
+
+    def test_retract_runs_when_generation_is_disabled(self):
+        self.post("keep", "デプロイの件")
+        moved = self.post("hide", "デプロイの機密本文", title="機密件名")
+        self.run_digest()
+        self.configure(enabled=False)
+        self.assertEqual(self.run_digest()["state"], "disabled")
+        moved.unlink()
+        self.post("hide", "デプロイの機密本文", place="private", title="機密件名")
+        result = kd.retract(self.ws, now=NOW)
+        self.assertEqual(result["state"], "done")
+        self.assertGreaterEqual(result["removed"], 1)
+        shared = self.shared_text()
+        self.assertNotIn("機密本文", shared)
+        self.assertNotIn("機密件名", shared)
+        self.assertIn("keep", shared)
+        self.post("fresh", "新しい話題")
+        kd.retract(self.ws, now=NOW)
+        self.assertNotIn("新しい話題", self.shared_text())
+        self.assertEqual(kd.run(self.ws, now=NOW)["state"], "disabled")
 
 
 if __name__ == "__main__":
