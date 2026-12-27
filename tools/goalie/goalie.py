@@ -4970,30 +4970,40 @@ def _git_work_tree(folder: Path) -> "tuple[Path, Path] | None":
     return None
 
 
-def _git(root: Path, *args: str) -> "subprocess.CompletedProcess":
+def _git(root: Path, *args: str, stdin: "str | None" = None) -> "subprocess.CompletedProcess":
     import shutil
     git = shutil.which("git")
     if git is None:
         raise ValueError("git コマンドが見つかりません")
-    return subprocess.run([git, "-C", str(root), *args], capture_output=True, encoding="utf-8",
+    return subprocess.run([git, "-C", str(root), *args], input=stdin, capture_output=True, encoding="utf-8",
                           errors="replace", timeout=30)
 
 
 HOOK_SPARE_SUFFIXES = (".new", ".2.new")          # ウィザードが手編集を残すときの退避先（代表）
+HOOK_SPARE_LIMIT = 5                              # 退避先は .new … .5.new まで。埋まっていたら書かずに止める
 
 
-def hook_file_problem(path: Path, fix: bool = False) -> "str | None":
-    """フックのファイル（と .new などの退避先）を書いてよいか。書けないときは理由を返す。
+def hook_spare_names(path: Path) -> "list[Path]":
+    """手編集のフックを残すときの退避先の候補（上限つき。これより先は探さない）。"""
+    return [path.with_name(path.name + (".new" if number == 1 else f".{number}.new"))
+            for number in range(1, HOOK_SPARE_LIMIT + 1)]
 
-    .github・hooks フォルダとファイルがリンク（ジャンクションを含む）なら止める。Git 作業ツリーの中なら、
-    fix のときは info/exclude に足し、追跡されていないことと除外が実際に効くことを Git 自身で確かめる。
-    追跡済み・否定規則などで除外が効かない・確かめられないときは止める（追跡の解除は人が行う）。
-    """
-    path = Path(path).absolute()
+
+def _hook_links_problem(path: Path) -> "str | None":
     folder = path.parent.parent.parent
     for item in (folder / ".github", folder / ".github" / "hooks", path):
         if _is_link(item):
             return f"{item} がリンク（ジャンクションを含む）のため書きません。通常のフォルダ・ファイルにしてください"
+    return None
+
+
+def _hook_git_problem(path: Path, names: "list[Path]", fix: bool) -> "str | None":
+    """names（path と同じフォルダのファイル）が Git で追跡されておらず、除外が実際に効くか。
+
+    出力は -z（NUL 区切り）で受け、引用・八進表記に変わる日本語名なども実パスのまま比べる。
+    check-ignore は -z に --stdin が要るため、パスを NUL 区切りで標準入力から渡す。
+    """
+    folder = path.parent.parent.parent
     try:
         found = _git_work_tree(folder)
     except (OSError, ValueError) as error:
@@ -5003,16 +5013,16 @@ def hook_file_problem(path: Path, fix: bool = False) -> "str | None":
     root, exclude = found
     try:
         relative = path.relative_to(root.absolute()).as_posix()
+        others = [name.relative_to(root.absolute()).as_posix() for name in names]
     except ValueError:
         return f"{path} の Git 作業ツリー {root} の中での位置を決められないため書きません"
-    names = [relative] + [relative + suffix for suffix in HOOK_SPARE_SUFFIXES]
     try:
-        tracked = _git(root, "ls-files", "--", *names)
+        tracked = _git(root, "ls-files", "-z", "--", *others)
         if tracked.returncode != 0:
             return f"Git で追跡状態を確かめられないため書きません（{tracked.stderr.strip()}）"
-        if tracked.stdout.strip():
-            first = tracked.stdout.splitlines()[0]
-            return (f"{root / first} は Git で追跡されているため、機械ごとのパスが入るフックを書きません。"
+        listed = [name for name in tracked.stdout.split("\0") if name]
+        if listed:
+            return (f"{root / listed[0]} は Git で追跡されているため、機械ごとのパスが入るフックを書きません。"
                     "git rm --cached で追跡を外してから再実行してください")
         if fix:
             pattern = "/" + re.sub(r"([\\\[\]*?!# ])", r"\\\1", relative) + "*"
@@ -5021,17 +5031,147 @@ def hook_file_problem(path: Path, fix: bool = False) -> "str | None":
                 exclude.parent.mkdir(parents=True, exist_ok=True)
                 with exclude.open("a", encoding="utf-8", newline="\n") as output:
                     output.write(("" if not text or text.endswith("\n") else "\n") + pattern + "\n")
-        ignored = _git(root, "check-ignore", "--", *names)
+        # check-ignore の -z は --stdin と組でしか使えない（引数で渡すと fatal）。パスも NUL 区切りで標準入力から渡す
+        ignored = _git(root, "check-ignore", "-z", "--stdin", stdin="".join(name + "\0" for name in others))
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         return f"Git の追跡と除外を確かめられないため書きません（{error}）"
     if ignored.returncode not in (0, 1):
         return f"Git の除外を確かめられないため書きません（{ignored.stderr.strip()}）"
-    listed = set(ignored.stdout.splitlines())
-    missing = [name for name in names if name not in listed]
+    listed = set(name for name in ignored.stdout.split("\0") if name)
+    missing = [name for name in others if name not in listed]
     if missing:
         return (f"{root / missing[0]} が Git の除外設定で除外されません（.gitignore の否定規則など）。"
                 "コミットされないよう除外を直してから再実行してください")
     return None
+
+
+def hook_file_problem(path: Path, fix: bool = False) -> "str | None":
+    """フックのファイル（と .new などの退避先）を書いてよいか。書けないときは理由を返す。
+
+    .github・hooks フォルダとファイルがリンク（ジャンクションを含む）なら止める。Git 作業ツリーの中なら、
+    fix のときは info/exclude に足し、追跡されていないことと除外が実際に効くことを Git 自身で確かめる。
+    追跡済み・否定規則などで除外が効かない・確かめられないときは止める（追跡の解除は人が行う）。
+    実際に書く退避先は place_folder_hook が書く直前に名前ごとに確かめ直す。
+    """
+    path = Path(path).absolute()
+    problem = _hook_links_problem(path)
+    if problem:
+        return problem
+    names = [path] + [path.with_name(path.name + suffix) for suffix in HOOK_SPARE_SUFFIXES]
+    names += [name for name in hook_spare_names(path)[len(HOOK_SPARE_SUFFIXES):] if os.path.lexists(name)]
+    return _hook_git_problem(path, names, fix)
+
+
+def _hook_text_matches(path: Path, content: str) -> bool:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return text.replace("\r\n", "\n").replace("\r", "\n") == content.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _write_new_exclusive(path: Path, content: str) -> None:
+    """path をまだ無い通常のファイルとして排他作成して書く（既にあれば、リンクでも FileExistsError）。"""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o644)
+    opened = os.fstat(fd)
+
+    def ours() -> bool:
+        try:
+            found = os.lstat(path)
+        except OSError:
+            return False
+        return stat.S_ISREG(found.st_mode) and (found.st_dev, found.st_ino) == (opened.st_dev, opened.st_ino)
+
+    try:
+        if not ours():
+            raise OSError(f"{path} を作った直後に別のものに差し替えられました")
+        with os.fdopen(fd, "wb") as output:
+            fd = None
+            output.write(content.encode("utf-8"))
+            output.flush()
+            os.fsync(output.fileno())
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        if ours():                                  # 自分が作ったものだけを消す
+            with contextlib.suppress(OSError):
+                path.unlink()
+        raise
+
+
+def _replace_hook_file(path: Path, content: str) -> None:
+    """同じフォルダに一意な名前で排他作成し、実体を確かめてから置き換える（固定の .tmp 名は使わない）。"""
+    for _ in range(20):
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:16]}.tmp")
+        try:
+            _write_new_exclusive(temporary, content)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise OSError(f"{path.parent} に一時ファイルを作れません")
+    try:
+        if _is_link(temporary) or not temporary.is_file() or _is_link(path):
+            raise OSError(f"{temporary} または {path} がリンクに差し替えられました")
+        os.replace(temporary, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            if not _is_link(temporary):
+                temporary.unlink()
+
+
+def place_folder_hook(path: Path, content: str, replace=None) -> "tuple[Path | None, str | None]":
+    """フォルダの .github/hooks/goalie.json を置く。ウィザードと system hooks --dir の共通処理。
+
+    無ければ作り、同じ内容ならそのまま、replace(現在の本文) が真なら置き換える。それ以外は手編集として残し、
+    .new・.2.new … .5.new のうち同じ内容のものを使うか、まだ無いものに書く（手編集の .new も上書きしない）。
+    書く名前ごとに直前でリンク・追跡・除外を確かめ、通らない名前があれば別の名前を探さず止める。
+    戻り値は (書いた・使ったファイル, 止めた理由)。止めたときファイルは None。
+    """
+    path = Path(path).absolute()
+    problem = hook_file_problem(path, fix=True)
+    if problem:
+        return None, problem
+    path.parent.mkdir(parents=True, exist_ok=True)
+    problem = _hook_links_problem(path)
+    if problem:
+        return None, problem
+    if os.path.lexists(path) and not path.is_file():
+        return None, f"{path} が通常のファイルではないため書きません"
+    if not path.exists():
+        try:
+            _write_new_exclusive(path, content)
+            return path, None
+        except FileExistsError:
+            pass                                    # 確かめた後に作られたものは既存として扱う
+    if _hook_text_matches(path, content):
+        return path, None
+    try:
+        current = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        current = None
+    if current is not None and replace is not None and replace(current):
+        _replace_hook_file(path, content)
+        return path, None
+    for spare in hook_spare_names(path):
+        problem = _hook_links_problem(spare) or _hook_git_problem(path, [spare], fix=False)
+        if problem:
+            return None, problem
+        if os.path.lexists(spare) and not spare.is_file():
+            return None, f"{spare} が通常のファイルではないため書きません"
+        if _hook_text_matches(spare, content):
+            return spare, None
+        if os.path.lexists(spare):
+            continue                                # 手編集の退避先は残し、次の名前へ
+        try:
+            _write_new_exclusive(spare, content)
+        except FileExistsError:
+            continue
+        return spare, None
+    last = hook_spare_names(path)[-1]
+    return None, (f"{path.name}.new から {last.name} までがすべて手編集で残っているため、これ以上は書きません。"
+                  "内容を統合して不要な退避先を消してから再実行してください")
 
 
 def hook_plugin_files(python, script, state, root):
@@ -5067,23 +5207,28 @@ def cmd_hooks(a) -> int:
     d = Path(a.dir)
     if not (is_workspace(d) and (d / "policy.json").is_file()):
         load_state(d)
+    def replace(text: str) -> bool:
+        # 内容が同じもの（書式だけ違う）と、手を加えていない旧生成物だけを置き換える。読めないものは手編集
+        try:
+            current = json.loads(text)
+        except ValueError:
+            return False
+        return current == data or legacy_folder_hook(current)
+
     with locked(d):
         path = hook_path(d)
-        problem = hook_file_problem(path, fix=True)
+        try:
+            actual, problem = place_folder_hook(
+                path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", replace)
+        except OSError as error:
+            actual, problem = None, f"書き込みに失敗しました（{error}）"
         if problem:
             print(f"フックを置けません: {problem}", file=sys.stderr)
             return 1
-        try:
-            current = read_json(path, None)
-        except (OSError, ValueError):
-            current = False                     # 読めないものは手編集として扱う
-        if current is not None and current != data and not legacy_folder_hook(current):
-            spare = path.with_name(path.name + ".new")
-            write_json(spare, data)
-            print(f"既存の {path} は手編集されているため上書きせず、{spare} に保存しました。"
+        if actual != path.absolute():
+            print(f"既存の {path} は手編集されているため上書きせず、{actual} に保存しました。"
                   "内容を見比べて統合してください。", file=sys.stderr)
             return 1
-        write_json(path, data)
     print(f"フックを置きました（配置済み）: {path}")
     if len(data["hooks"]) == 1:
         print("作法の状態フォルダが見つからないため、権限判定だけを置きました。作法も使うときは --state を指定します。")

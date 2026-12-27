@@ -1340,6 +1340,37 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("確かめる前には外しません", output)
         self.assertIn("16. 作法フック（要確認）", self.report.read_text(encoding="utf-8"))
 
+    def test_discipline_hooks_check_each_spare_name_and_japanese_paths(self):
+        if shutil.which("git") is None:
+            self.skipTest("git がありません")
+        repo = self.root / "リポジトリ"
+        negated, japanese = repo / "neg", repo / "日本語の振り先"
+        for folder in (negated, japanese):
+            folder.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        hooks = negated / ".github/hooks"
+        hooks.mkdir(parents=True)
+        edited = ("goalie.json", "goalie.json.new", "goalie.json.2.new")
+        for name in edited:
+            (hooks / name).write_text(json.dumps({"custom": name}) + "\n", encoding="utf-8")
+        (repo / ".gitignore").write_text("!/neg/.github/hooks/goalie.json.3.new\n", encoding="utf-8")
+        self.box.mkdir(parents=True)
+        self.targets.write_text(json.dumps({"targets": {
+            "n": {"dir": str(negated)}, "j": {"dir": str(japanese)}}}), encoding="utf-8")
+        output = self.invoke("--yes")
+        # 書く直前に名前ごとに確かめ、否定規則で除外が負ける .3.new は書かない（別の名前も探さない）
+        self.assertFalse((hooks / "goalie.json.3.new").exists())
+        self.assertFalse((hooks / "goalie.json.4.new").exists())
+        for name in edited:
+            self.assertEqual(json.loads((hooks / name).read_text(encoding="utf-8")), {"custom": name})
+        self.assertIn("goalie.json.3.new が Git の除外設定で除外されません", output)
+        # 日本語名の振り先は、除外されていれば通る
+        self.assertTrue((japanese / ".github/hooks/goalie.json").is_file())
+        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, encoding="utf-8", check=True).stdout
+        self.assertNotIn(".github", status)
+        self.assertIn("16. 作法フック（要確認）", self.report.read_text(encoding="utf-8"))
+
     def test_preserves_existing_machine_store_setting(self):
         self.box.mkdir(parents=True)
         configured_store = self.root / "existing-machines"

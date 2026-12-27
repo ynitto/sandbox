@@ -647,6 +647,91 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertEqual(self.hooks_cli(folder)[0], 0)
         self.assertEqual(set(json.loads(hook.read_text(encoding="utf-8"))["hooks"]), set(goalie.COPILOT_HOOK_EVENTS))
 
+    def test_hooks_dir_keeps_hand_edited_spare_files(self):
+        folder = self.ws.parent / "spares"
+        hooks = folder / ".github/hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "goalie.json").write_text('{"custom": "main"}\n', encoding="utf-8")
+        (hooks / "goalie.json.new").write_text('{"custom": "new"}\n', encoding="utf-8")
+        code, output = self.hooks_cli(folder)
+        self.assertEqual(code, 1, output)
+        # 手編集の .new は上書きせず、.2.new に保存する（ウィザードと同じ）
+        self.assertEqual((hooks / "goalie.json.new").read_text(encoding="utf-8"), '{"custom": "new"}\n')
+        self.assertIn("goalie.json.2.new", output)
+        generated = (hooks / "goalie.json.2.new").read_text(encoding="utf-8")
+        self.assertEqual(set(json.loads(generated)["hooks"]), set(goalie.COPILOT_HOOK_EVENTS))
+        # 再実行は同じ内容の .2.new を使い、名前を増やさない
+        self.assertEqual(self.hooks_cli(folder)[0], 1)
+        self.assertFalse((hooks / "goalie.json.3.new").exists())
+        # 退避先が上限まで手編集で埋まっていたら、それ以上は探さずに止める
+        for spare in goalie.hook_spare_names(hooks / "goalie.json"):
+            spare.write_text('{"custom": "spare"}\n', encoding="utf-8")
+        code, output = self.hooks_cli(folder)
+        self.assertEqual(code, 1)
+        self.assertIn("これ以上は書きません", output)
+        self.assertFalse((hooks / f"goalie.json.{goalie.HOOK_SPARE_LIMIT + 1}.new").exists())
+
+    def test_negated_rule_for_a_later_spare_name_stops_before_writing(self):
+        repo = self.git_repo()
+        hooks = repo / ".github/hooks"
+        hooks.mkdir(parents=True)
+        for name in ("goalie.json", "goalie.json.new", "goalie.json.2.new"):
+            (hooks / name).write_text(json.dumps({"custom": name}) + "\n", encoding="utf-8")
+        (repo / ".gitignore").write_text("!/.github/hooks/goalie.json.3.new\n", encoding="utf-8")
+        code, output = self.hooks_cli(repo)
+        self.assertEqual(code, 1)
+        self.assertIn("goalie.json.3.new が Git の除外設定で除外されません", output)
+        self.assertFalse((hooks / "goalie.json.3.new").exists())
+        self.assertFalse((hooks / "goalie.json.4.new").exists())      # 別の名前を探して迂回しない
+        for name in ("goalie.json", "goalie.json.new", "goalie.json.2.new"):
+            self.assertEqual(json.loads((hooks / name).read_text(encoding="utf-8")), {"custom": name})
+        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, encoding="utf-8", check=True).stdout
+        self.assertNotIn(".github/hooks", status)
+
+    def test_temporary_name_link_does_not_redirect_the_write(self):
+        folder = self.ws.parent / "tmp-link"
+        hooks = folder / ".github/hooks"
+        hooks.mkdir(parents=True)
+        hook = hooks / "goalie.json"
+        hook.write_text(json.dumps(goalie.hooks_json("C:/Python/python.exe")), encoding="utf-8")   # 更新される旧生成物
+        external = self.ws.parent / "external.txt"
+        external.write_text("外部のファイル\n", encoding="utf-8")
+        try:
+            (hooks / "goalie.json.tmp").symlink_to(external)
+        except OSError:
+            self.skipTest("シンボリックリンクを作れません")
+        code, output = self.hooks_cli(folder)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(external.read_text(encoding="utf-8"), "外部のファイル\n")
+        self.assertTrue((hooks / "goalie.json.tmp").is_symlink())
+        self.assertFalse(hook.is_symlink())
+        self.assertEqual(set(json.loads(hook.read_text(encoding="utf-8"))["hooks"]), set(goalie.COPILOT_HOOK_EVENTS))
+        self.assertEqual(sorted(path.name for path in hooks.iterdir()), ["goalie.json", "goalie.json.tmp"])
+        # 退避先がリンクなら、たどらずに止める
+        hook.write_text('{"custom": true}\n', encoding="utf-8")
+        (hooks / "goalie.json.new").symlink_to(external)
+        code, output = self.hooks_cli(folder)
+        self.assertEqual(code, 1)
+        self.assertIn("リンク", output)
+        self.assertEqual(external.read_text(encoding="utf-8"), "外部のファイル\n")
+        self.assertFalse((hooks / "goalie.json.2.new").exists())
+
+    def test_japanese_folder_name_in_git_is_checked_by_real_path(self):
+        repo = self.git_repo()
+        folder = repo / "振り先 日本語"
+        code, output = self.hooks_cli(folder)
+        self.assertEqual(code, 0, output)
+        hook = folder / ".github/hooks/goalie.json"
+        self.assertTrue(hook.is_file())
+        self.assertIsNone(goalie.hook_file_problem(hook))
+        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, encoding="utf-8", check=True).stdout
+        self.assertNotIn(".github", status)
+        # 否定規則で除外が負けるときは、日本語名でも止める
+        (repo / ".gitignore").write_text("!/振り先 日本語/.github/hooks/goalie.json\n", encoding="utf-8")
+        self.assertIn("除外されません", goalie.hook_file_problem(hook))
+
     def test_worktree_uses_common_exclude(self):
         main = self.ws.parent / "main-repo"
         (main / ".git/worktrees/wt").mkdir(parents=True)
