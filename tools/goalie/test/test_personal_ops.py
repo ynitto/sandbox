@@ -62,6 +62,41 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("対処", output)
         self.assertFalse((self.root / "missing").exists())
 
+    def write_intake(self, intake):
+        path = self.hub / ".goalie/config/goalie.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"intake": intake}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return path
+
+    def test_doctor_reports_unset_sources_without_changing_files(self):
+        path = self.write_intake({"public": [], "private": []})
+        before = path.read_bytes()
+        code, output = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertIn("警告 共有する取得元：未登録", output)
+        self.assertIn("ウィザードを対話で開いて保存を確定", output)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertNotEqual(code, 0)   # ほかの未設定項目で不合格。未登録そのものは合否に数えない
+
+        path = self.write_intake({"sources": {}})
+        before = path.read_bytes()
+        _, output = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertIn("共有する取得元：登録なし（すべて非共有として記録済み）", output)
+        self.assertNotIn("共有する取得元：未登録", output)
+        self.assertEqual(path.read_bytes(), before)
+
+        path = self.write_intake({"sources": ["teams"]})
+        before = path.read_bytes()
+        code, output = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertEqual(code, 1)
+        self.assertIn("警告 共有する取得元：登録エラー", output)
+        self.assertEqual(path.read_bytes(), before)
+
+        path.write_text("{", encoding="utf-8")
+        code, output = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertEqual(code, 1)
+        self.assertIn("警告 共有する取得元 — 設定を読めません", output)
+        self.assertEqual(path.read_text(encoding="utf-8"), "{")
+
     def test_doctor_and_e2e_with_wizard_generated_setup(self):
         deployment = self.root / "deployment"
         project = deployment / "project"
@@ -78,6 +113,7 @@ class PersonalOpsTest(unittest.TestCase):
         with patch.object(personal_ops.shutil, "which", side_effect=lambda name: sys.executable if name == "dagu" else which(name)):
             code, output = self.cli("system", "doctor", "--dir", self.hub)
             self.assertEqual(code, 0, output)
+            self.assertIn("警告 共有する取得元：未登録", output)
             self.assertIn("正常 不可視指示", output)
             self.assertIn("正常 outbox秘密情報", output)
             self.assertIn("正常 作法フック", output)

@@ -6,7 +6,8 @@ goalie は読むだけで、集約マークダウンへ書き戻さない。判�
     "intake": {"public": ["<絶対パス>", ...], "private": ["<絶対パス>", ...],
                "sources": {"teams": "public", ...}, "me": ["呼び名", ...]}
 
-sources はソースごとの共有の上限。未登録のソースは非共有として読む。Teams のチャット・DM・会議
+sources はソースごとの共有の上限。未登録のソースは非共有として読む。キーが無い（未設定）ときも
+非共有として読むが、空の {}（すべて非共有として記録済み）とは区別する。Teams のチャット・DM・会議
 （forced_private）は設定・宣言にかかわらず常に非共有で、共有の置き場にあれば読まずに警告する。
 
 ファイルの frontmatter（必須）: schema_version・source・scope・visibility（public か private）。
@@ -256,6 +257,46 @@ def read_sources(block: dict) -> dict[str, str]:
         key = _source_name(name)
         ceilings[key] = "private" if ceilings.get(key) == "private" else ceiling
     return ceilings
+
+
+def sources_state(block) -> str:
+    """intake.sources の状態。unset（キーなし）と empty（明示の {}）を区別する。"""
+    if not isinstance(block, dict):
+        return "invalid"
+    if "sources" not in block:
+        return "unset"
+    sources = block["sources"]
+    if not isinstance(sources, dict):
+        return "invalid"
+    if not sources:
+        return "empty"
+    try:
+        read_sources(block)
+    except (TypeError, ValueError):
+        return "invalid"
+    return "registered"
+
+
+def sources_line(block, *, doctor: bool = False) -> str:
+    """ウィザードと診断で使う、共有する取得元の 1 行。doctor には保存操作が無いので直し方を分ける。"""
+    state = sources_state(block)
+    if state == "unset":
+        if doctor:
+            return ("共有する取得元：未登録（すべて非共有として扱います）。"
+                    "共有したい取得元は初期設定ウィザードの「Teams・メールの読み込み」で登録してください。"
+                    "すべて非共有のままでよければ、ウィザードを対話で開いて保存を確定すると記録され、"
+                    "この警告は出なくなります（Teams・メールの読み込みを使っていない場合は対応不要です）")
+        return ("共有する取得元：未登録（すべて非共有として扱います）。"
+                "共有したい取得元はウィザードの「Teams・メールの読み込み」で登録してください。"
+                "このまま保存を確定すると「すべて非共有」として記録され、警告は出なくなります")
+    if state == "empty":
+        return "共有する取得元：登録なし（すべて非共有として記録済み）"
+    if state == "invalid":
+        return ("共有する取得元：登録エラーです。共有としては扱いません。"
+                "ウィザードの「Teams・メールの読み込み」で共有区分を直してください")
+    registered = "、".join(f"{key}={'共有可' if value == 'public' else '非共有'}"
+                          for key, value in read_sources(block).items())
+    return registered + "（未登録は非共有、チャット・DM・会議は非共有固定）"
 
 
 def all_roots(places: dict[str, list[Path]] | None) -> list[Path]:
@@ -862,7 +903,7 @@ WARNING_LABELS = {
     "count": "投稿数不正", "empty": "投稿なし", "id": "ID 未確定", "deleted": "削除指定不正",
     "date": "日時不正", "unregistered": "共有上限未登録", "conflict": "同一版の競合",
     "root": "置き場所不正", "inactive": "集約ファイルなし", "heartbeat": "更新未確認",
-    "missing": "集約欠落", "stale": "古い版",
+    "missing": "集約欠落", "stale": "古い版", "sources_unset": "共有する取得元が未登録",
 }
 
 
@@ -956,8 +997,18 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
     if places is None:
         return [], [], set()
     beats, held = {}, {}
-    sources = read_sources(read_config(hub))
+    block = read_config(hub)
+    sources = read_sources(block)
     items, warnings = read_places(places, beats=beats, held=held, sources=sources)
+    if sources_state(block) == "unset":
+        # heartbeat_only は「走査自体は完了した」印（未登録の注意と同じ）。feed の complete_scan を壊さず、
+        # 台帳の alerts が解消→再発の世代管理になる。置き場所が無い回は台帳を更新しない（既存の警告と同じ）。
+        warnings.append({
+            "path": str(Path(hub).resolve() / CONFIG), "post": "", "kind": "sources_unset",
+            "identity": "intake.sources", "heartbeat_only": True,
+            "reason": "共有する取得元が未登録のため、すべて非共有として扱います。"
+                      "共有したい取得元は初期設定ウィザードの「Teams・メールの読み込み」で登録してください",
+        })
     # 本文は複製せず、過去に確認した版より古い投稿を欠落と同様に扱う。
     import runner
     path = Path(hub) / ".goalie/discovery/intake-versions.json"
