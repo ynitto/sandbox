@@ -713,7 +713,8 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual((report["unreadable"], report["bom"], report["crlf"]), (1, 1, 1))
         self.assertEqual(report["duplicates"], {"title": 1})
         self.assertEqual(report["unknown_front"], {"extra_key": 1})
-        self.assertEqual(report["unknown_attributes"], {"reaction": 1})
+        # 非共有の置き場の未知のキーは名前を出さず、区分の件数だけ。
+        self.assertEqual(report["unknown_attributes"], {intake.PRIVATE_NAMES: 1})
         self.assertEqual(report["aliases"], {"post_id": 1, "date": 1})
         self.assertEqual(report["kinds"], {"channel": 1, "(非共有固定)": 2, "(なし)": 1})
         self.assertEqual(report["sources"], {"teams": 3, "mail": 1})
@@ -723,7 +724,7 @@ class IntakeTests(unittest.TestCase):
                          [("共有1", 3, 2), ("非共有1", 2, 2)])
         text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
         for secret in ("秘密", "secret-id", "p-1", "共有の題", "general", "書き手", "memo", "data",
-                       str(self.base), "credentials", "hidden", "link"):
+                       str(self.base), "credentials", "hidden", "link", "reaction"):
             self.assertNotIn(secret, text)
         self.assertIn("extra_key=1", text)
         self.assertIn(".txt=1", text)
@@ -764,8 +765,9 @@ class IntakeTests(unittest.TestCase):
 
     def test_inventory_counts_only_the_line_that_ends_the_attribute_run(self):
         stamp = "2026-12-19T09:00:00+09:00"
-        self.write(self.private, "runs.md", (
-            "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: private\ncount: 3\n---\n"
+        # キー名を出すのは共有の置き場の分だけなので、共有の置き場で確かめる。
+        self.write(self.public, "runs.md", (
+            "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\ncount: 3\n---\n"
             # 1: 属性の並びを終わらせた行だけ数え、続く key: value の行（本文）は数えない
             f"\n## a\nid: p1\nposted_at: {stamp}\nauthor: a\nreaction: like\nsecret-id-1: x\n\n本文\n"
             # 2: 空行の後の本文の key: value は数えない
@@ -784,11 +786,12 @@ class IntakeTests(unittest.TestCase):
         post_file(self.private, "c.md", id="c1", source="x" * 41, kind="secret-dm-room")
         post_file(self.private, "d.md", id="d1", kind="Email")
         report = intake.inventory(self.hub)
-        self.assertEqual(report["sources"], {"(その他)": 2, "mail.v2": 1, "teams": 2})   # teams の 1 件は heartbeat
+        # 未登録の source は識別子の形（mail.v2 など）でも名前を出さない。teams の 1 件は heartbeat。
+        self.assertEqual(report["sources"], {"(未登録)": 3, "teams": 2})
         self.assertEqual(report["schema"], {"(その他)": 1, "1": 4})
         self.assertEqual(report["kinds"], {"(未知・非共有として扱う)": 1, "mail": 1, "(非共有固定)": 1, "email": 1})
         text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
-        for secret in ("秘密", "版", "whiteboard", "secret", "x" * 41):
+        for secret in ("秘密", "版", "whiteboard", "secret", "x" * 41, "mail.v2"):
             self.assertNotIn(secret, text)
         self.assertIn("未知の種類 1 件", intake.inventory_summary(report))
 
@@ -870,6 +873,86 @@ class IntakeTests(unittest.TestCase):
         [item], _ = self.load()
         self.assertEqual(item["visibility"], "private")
         self.assertEqual(intake.model_items(self.hub), [])
+
+    def test_duplicate_kind_keeps_the_strictest_declaration(self):
+        # 共有の置き場・source=teams（public 登録）・visibility: public でも、kind を重ねたら厳しい方が効く。
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public"})
+        at = "2026-12-19T09:00:00+09:00"
+        front = "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\n"
+        # 1: frontmatter の同じキーの重複（後の緩い値で上書きしない）
+        self.write(self.public, "dup.md", front + f"kind: meeting\nkind: channel\nid: d1\nposted_at: {at}\nauthor: a\n---\n秘密の本文\n")
+        # 2: 大文字小文字の違うキー
+        self.write(self.public, "case.md", front + f"kind: channel\nKind: dm\nid: d2\nposted_at: {at}\nauthor: a\n---\n秘密の本文\n")
+        # 3: 投稿節の重複（同じファイルの重複の無い投稿は読む）
+        self.write(self.public, "section.md", front + (
+            f"count: 2\n---\n\n## a\nid: d3\nposted_at: {at}\nauthor: a\nkind: channel\nkind: dm\n\n秘密の本文\n"
+            f"\n## b\nid: ok\nposted_at: {at}\nauthor: a\nkind: channel\n\n共有\n"))
+        # 4: ファイルの kind=meeting と投稿の kind=channel（投稿の緩い値でファイルの値を上書きしない）
+        self.write(self.public, "inherit.md", front + (
+            f"kind: meeting\ncount: 1\n---\n\n## a\nid: d4\nposted_at: {at}\nauthor: a\nkind: channel\n\n秘密の本文\n"))
+        items, warnings = self.load()
+        self.assertEqual([item["external_id"] for item in items], ["ok"])
+        self.assertEqual([item["external_id"] for item in intake.model_items(self.hub)], ["ok"])
+        misplaced = [w for w in warnings if w["kind"] == "misplaced"]
+        self.assertEqual(len(misplaced), 4)
+        self.assertTrue(all("チャット・DM・会議" in w["reason"] for w in misplaced))
+        self.assertNotIn("秘密の本文", json.dumps(warnings, ensure_ascii=False))
+        # 非共有の置き場でも、ファイルの kind と投稿の kind の厳しい方で非共有になる。
+        self.write(self.private, "inherit.md", front + (
+            f"kind: meeting\ncount: 1\n---\n\n## a\nid: p4\nposted_at: {at}\nauthor: a\nkind: channel\n\n本文\n"))
+        private = {item["external_id"]: item["visibility"] for item in self.load()[0]}
+        self.assertEqual(private["p4"], "private")
+
+        # 棚卸しも同じ判定で数える（frontmatter の重複は誤配置、投稿節の重複は厳しい方の区分）。
+        report = intake.inventory(self.hub)
+        self.assertEqual(report["shapes"][intake.SHAPES["misplaced"]], 3)
+        self.assertEqual(report["kinds"], {"(非共有固定)": 2, "channel": 1})   # 投稿節 d3 と非共有側の p4
+
+        self.assertEqual(intake.strictest("kind", "meeting", "channel"), "meeting")
+        self.assertEqual(intake.strictest("kind", "channel", "Kind-less"), "Kind-less")   # 未知は既知より厳しい
+        self.assertEqual(intake.strictest("kind", "whiteboard", "dm"), "dm")
+        self.assertEqual(intake.strictest("kind", "", "channel"), "channel")
+        self.assertEqual(intake.strictest("visibility", "public", "Private"), "Private")
+        self.assertEqual(intake.strictest("visibility", "private", "public"), "private")
+
+    def test_duplicate_kind_added_later_removes_a_shared_post_from_the_model(self):
+        # すでに共有で取り込んだ投稿に、後から重複の kind: meeting が付いたら、再読み込みでモデル対象から外れる
+        # （識別子が非共有の照合に入り、既存の共有の派生物を止める入口になる）。
+        path = post_file(self.public, "a.md", id="x", kind="channel")
+        identity = "teams:general:x"
+        self.assertEqual([item["identity"] for item in intake.model_items(self.hub)], [identity])
+        self.assertEqual(intake.guard(self.hub, [identity]), "ok")
+        path.write_text(path.read_text(encoding="utf-8").replace('kind: "channel"\n', 'kind: "channel"\nkind: meeting\n'),
+                        encoding="utf-8")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertEqual(intake.model_items(self.hub), [])
+        self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])
+        self.assertEqual(intake.guard(self.hub, [identity]), "private")
+
+    def test_inventory_hides_raw_names_from_the_private_place(self):
+        # 非共有の置き場の未登録の source・未知のキー・拡張子は、識別子の形でも棚卸しに名前を出さない。
+        stamp = "2026-12-19T09:00:00+09:00"
+        self.write(self.private, "x.md", (
+            "---\nschema_version: 2\nsource: acme-secret-project\nscope: s\nvisibility: private\n"
+            "secretfrontkey: v\nsecretfrontkey: w\ncount: 1\n---\n"
+            f"\n## a\nid: p1\nposted_at: {stamp}\nauthor: a\nsecretattrkey: x\n本文\n"))
+        self.write(self.private, "y.secretext", "x")
+        self.write(self.public, "z.txt", "x")
+        post_file(self.public, "pub.md", id="p2", source="registered-src", pubkey="x")
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "registered-src": "public"})
+        report = intake.inventory(self.hub)
+        self.assertEqual(report["unknown_front"], {intake.PRIVATE_NAMES: 2, "pubkey": 1})   # 重ねた 2 行分
+        self.assertEqual(report["unknown_attributes"], {intake.PRIVATE_NAMES: 1})
+        self.assertEqual(report["duplicates"], {intake.PRIVATE_NAMES: 1})
+        self.assertEqual(report["other"], {intake.PRIVATE_NAMES: 1, ".txt": 1})
+        self.assertEqual(report["sources"], {"(未登録)": 1, "registered-src": 1, "teams": 1})   # teams は heartbeat
+        self.assertEqual(report["schema"], {"(その他)": 1, "1": 2})
+        text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
+        for secret in ("acme", "secretfrontkey", "secretattrkey", "secretext"):
+            self.assertNotIn(secret, text)
+        for shown in ("pubkey=1", ".txt=1", "registered-src=1"):
+            self.assertIn(shown, text)
 
     # ------------------------------------------------------------ 非共有の境界（レビュー P1）
 

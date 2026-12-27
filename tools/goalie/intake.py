@@ -15,6 +15,8 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind がチャット・DM・会議の種類なら、
 取得元・visibility・intake.sources にかかわらず常に非共有。未知の kind も安全側で非共有として扱う
 （どちらも共有の置き場にあれば読まずに警告する）。kind の無いファイルは従来どおり。
+kind・visibility は重複キー・大文字小文字の違うキーで重ねても、ファイルと投稿の両方にあっても、最も厳しい値
+（private・チャット/DM/会議・未知の種類）を効かせる。投稿の緩い値でファイルの値を上書きしない。
 
 check コマンドは警告の一覧の後に書式の棚卸し（inventory。件数・種別・キー名だけ）を出す。
 
@@ -171,6 +173,43 @@ def kind_state(kind: str) -> str:
 
 
 KIND_REASONS = {"private": "種類がチャット・DM・会議", "unknown": "未知の種類（kind）のため安全側で非共有"}
+
+# 共有区分を決める宣言（visibility・kind）。重複キー・大文字小文字の違うキー・ファイルと投稿の両方にあっても、
+# 最も厳しい値を効かせる（後の緩い値で上書きしない）。前置き・投稿節・棚卸しが同じ規則を使う。
+STRICT_KEYS = ("visibility", "kind")
+_KIND_STRICTNESS = {"private": 3, "unknown": 2, "known": 1}
+
+
+def _strictness(key: str, value) -> int:
+    text = str(value or "").strip()
+    if not text:
+        return 0
+    if key == "visibility":
+        lowered = text.lower()
+        return 3 if lowered == "private" else 1 if lowered == "public" else 2   # 不正な値は読まない側へ
+    return _KIND_STRICTNESS[kind_state(text)]
+
+
+def strictest(key: str, *values) -> str:
+    """visibility・kind の宣言のうち最も厳しい値（同じ強さなら先の値。無ければ ""）。
+    visibility は private ＞ 不正な値 ＞ public、kind はチャット・DM・会議 ＞ 未知 ＞ 既知。"""
+    best = ""
+    for value in values:
+        if _strictness(key, value) > _strictness(key, best):
+            best = str(value).strip()
+    return best
+
+
+def _put(fields: dict, name: str, value: str, *, first: bool = False) -> None:
+    """属性を 1 つ貯める。visibility・kind は同じ名前で重ねても厳しい方を残し、それ以外は first なら先、
+    でなければ後の値を使う。"""
+    key = _key(name)
+    if key in STRICT_KEYS:
+        fields[name] = strictest(key, fields.get(name, ""), value) or value
+    elif first:
+        fields.setdefault(name, value)
+    else:
+        fields[name] = value
 
 
 def private_chat(source: str, channel: str) -> bool:
@@ -349,9 +388,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
         if not match or not match[2]:
             continue
         key, value = match.groups()
-        if _key(key) == "visibility" and fields.get(key, "").strip().lower() == "private":
-            continue
-        fields[key] = _value(value)
+        _put(fields, key, _value(value))   # visibility・kind は重ねても厳しい方を残す
     return {}, text
 
 
@@ -397,12 +434,14 @@ def _key(name: str) -> str:
 
 
 def _normalize(fields: dict) -> dict:
-    """属性名を読み替える。同じ欄が別名で 2 回あれば先のものを使う。"""
+    """属性名を読み替える。同じ欄が別名で 2 回あれば先のものを使う。visibility・kind は綴り（大文字小文字・
+    区切り）の違うキーで重ねても最も厳しい値を使う。"""
     out = {}
     for name, value in fields.items():
         key = _key(name)
-        if key == "visibility" and str(value).strip().lower() == "private":
-            out[key] = "private"
+        if key in STRICT_KEYS:
+            if picked := strictest(key, out.get(key, ""), value):
+                out[key] = "private" if key == "visibility" and picked.lower() == "private" else picked
         elif key not in out and str(value).strip():
             out[key] = str(value).strip()
     return out
@@ -461,10 +500,7 @@ def _sections(body: str) -> list[tuple[str, dict, str]]:
         heading = SECTION.match(lines[start])[1]
         fields, cursor = {}, start + 1
         while cursor < end and (pair := _attribute(lines[cursor])):
-            if _key(pair[0]) == "visibility" and pair[1].strip().lower() == "private":
-                fields[pair[0]] = "private"
-            else:
-                fields.setdefault(pair[0], pair[1])
+            _put(fields, pair[0], pair[1], first=True)   # visibility・kind は重ねても厳しい方を残す
             cursor += 1
         text = "\n".join(lines[cursor:end])
         posts.append((heading, fields, text.strip("\n")))
@@ -780,7 +816,8 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     if ident.casefold().replace(" ", "") in UNRESOLVED_IDS:
         invalid("id", "投稿の ID が未確定です。goalie は採番しません")
         return
-    visibility = (post.get("visibility") or base["visibility"]).lower()
+    # 投稿の宣言はファイルの宣言を緩めない（厳しい方を効かせる）。
+    visibility = strictest("visibility", post.get("visibility", ""), base["visibility"]).lower()
     if visibility not in VISIBILITIES:
         invalid("visibility", "visibility は public か private です")
         return
@@ -815,8 +852,9 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
             out.warn("misplaced", path, MISROUTED.format("Teams のチャット・会議"), where)
             return
         visibility = "private"
-    # 投稿の種類はファイルの kind を継ぐ。チャット・DM・会議と未知の種類は、取得元の登録にかかわらず非共有。
-    kind = kind_state(post.get("kind") or base.get("kind", ""))
+    # 投稿の種類はファイルの kind を継ぎ、両方あれば厳しい方を効かせる（投稿の緩い値でファイルの値を上書きしない）。
+    # チャット・DM・会議と未知の種類は、取得元の登録にかかわらず非共有。
+    kind = kind_state(strictest("kind", post.get("kind", ""), base.get("kind", "")))
     if kind in KIND_REASONS:
         if place == "public":
             out.warn("misplaced", path, MISROUTED.format(KIND_REASONS[kind]), where)
@@ -1260,9 +1298,11 @@ def describe_warning(warning: dict) -> str:
 
 # ---------------------------------------------------------------- 書式の棚卸し（読むだけ・集計だけ）
 # 実物の集約マークダウンが想定の書式とどれだけ違うかを、件数・種別・キー名だけで見せる。
-# 題・投稿 ID・書き手・scope・パス・本文は出さない。source・schema_version は識別子の形の値だけ、kind は既知の
-# 種類の名前と区分（非共有固定・未知）の件数だけ出す。投稿の属性の未知のキーは、投稿節の属性の並びを終わらせた
-# 1 行だけを数える（空行・本文の行は数えない）。走査の規則（ドットファイル・資格情報らしい名前・
+# 題・投稿 ID・書き手・scope・パス・本文は出さない。source は登録済み（intake.sources）か teams・mail の名前だけ、
+# schema_version は読める版だけ、kind は既知の種類の名前と区分（非共有固定・未知）の件数だけ出す。未知のキー名と
+# .md 以外の拡張子は共有の置き場の分だけ名前を出し、非共有の置き場の分は区分の件数だけにする。投稿の属性の
+# 未知のキーは、投稿節の属性の並びを終わらせた 1 行だけを数える（空行・本文の行は数えない）。kind・visibility の
+# 重複は読み取りと同じく最も厳しい値で判定する。走査の規則（ドットファイル・資格情報らしい名前・
 # リンクをたどらない）は読み取りと同じ。揺れは警告にしない（intake check の終了コードを変えない）。
 
 INVENTORY_LIMIT = 20   # 名前ごとの内訳を出す上限（超えた分は「ほか N 種」）
@@ -1276,9 +1316,12 @@ INVENTORY_LINE_CHARS = 64 * 1024   # 1 回に読む行の長さの上限（超�
 META_KEYS = frozenset({"id", "kind", "schema_version", "source", "scope", "channel", "visibility"})
 # kind の内訳は既知の種類だけ名前を出し、非共有固定・未知は区分の件数だけにする（生の値は出さない）。
 KIND_GROUPS = {"private": "(非共有固定)", "unknown": "(未知・非共有として扱う)"}
-# source・schema_version の値をそのまま出すのは、この形（英数字と ._- だけ・40 文字まで）のときだけ。
-SAFE_VALUE = re.compile(r"[A-Za-z0-9._-]{1,40}")
+# source の名前を出すのは intake.sources に登録済みか、この既知の取得元のときだけ（ほかは「(未登録)」の件数）。
+KNOWN_SOURCES = frozenset({"teams", "mail"})
 OTHER_VALUE = "(その他)"
+UNREGISTERED_VALUE = "(未登録)"
+# 非共有の置き場の未知のキー名・拡張子は名前を出さず、この区分の件数だけにする。
+PRIVATE_NAMES = "(非共有の置き場・名前は出しません)"
 
 
 def _label(value, limit: int = 40) -> str:
@@ -1312,13 +1355,26 @@ def _new_inventory() -> dict:
     return report
 
 
-def _safe_value(value) -> str:
-    """棚卸しに出す source・schema_version の値。識別子の形のものだけそのまま、それ以外（日本語の名前など）は
-    「(その他)」にまとめる（無ければ「(なし)」）。"""
+def _schema_label(value) -> str:
+    """棚卸しに出す schema_version。読める版（SCHEMA_VERSIONS）だけそのまま、それ以外は「(その他)」（無ければ「(なし)」）。"""
     text = str(value or "").strip()
     if not text:
         return "(なし)"
-    return text if SAFE_VALUE.fullmatch(text) else OTHER_VALUE
+    return text if text in SCHEMA_VERSIONS else OTHER_VALUE
+
+
+def _source_label(value, sources: dict[str, str]) -> str:
+    """棚卸しに出す source。intake.sources に登録済みか既知の取得元（teams・mail）だけ正規化した名前、
+    それ以外は「(未登録)」（無ければ「(なし)」）。識別子の形でも未登録の名前は出さない（秘密でない保証がない）。"""
+    if not str(value or "").strip():
+        return "(なし)"
+    name = _source_name(str(value))
+    return _label(name) if name in sources or name in KNOWN_SOURCES else UNREGISTERED_VALUE
+
+
+def _name_label(name: str, place: str) -> str:
+    """棚卸しに出す未知のキー名・拡張子。共有の置き場の分だけ名前を出し、非共有の置き場の分は 1 つの区分にまとめる。"""
+    return _label(name) if place == "public" else PRIVATE_NAMES
 
 
 def _kind_group(kind: str) -> str:
@@ -1355,7 +1411,7 @@ def _stream_lines(stream, seen: dict):
 def _new_run() -> dict:
     from collections import Counter
     # 見出しの直後から続く投稿の属性（既知のキー）の並び。section: 見出しの直後が既知の属性＝投稿節（読み取りと同じ）。
-    return {"section": False, "kind": {}, "aliases": Counter(), "unknown": Counter()}
+    return {"section": False, "kind": [], "aliases": Counter(), "unknown": Counter()}
 
 
 def _finish_run(run: dict, local: dict, section_kinds, meta: dict) -> int:
@@ -1363,8 +1419,8 @@ def _finish_run(run: dict, local: dict, section_kinds, meta: dict) -> int:
         return 0
     local["aliases"].update(run["aliases"])
     local["unknown_attributes"].update(run["unknown"])
-    kind = next((value.strip() for value in run["kind"].values() if value.strip()), "")
-    section_kinds[kind or meta.get("kind", "")] += 1
+    # 読み取りと同じく、投稿節の kind（重複・綴り違いを含む）とファイルの kind のうち最も厳しい値で数える。
+    section_kinds[strictest("kind", *run["kind"], meta.get("kind", ""))] += 1
     return 1
 
 
@@ -1376,7 +1432,6 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         local["shapes"][SHAPES["no_frontmatter"]] += 1
         return 0
     keys, aliases, unknown, fields = Counter(), Counter(), Counter(), {}
-    private = False   # visibility: private を見たか（キーの大文字小文字・区切りを正規化して判定する）
     for line in lines:
         if line.strip() in ("---", "..."):
             break
@@ -1388,27 +1443,22 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         if _raw_key(name) in ALIASES:
             aliases[_raw_key(name)] += 1
         if key not in KNOWN_FRONT_KEYS:
-            unknown[_label(name)] += 1
-        # parse_frontmatter と同じ規則（空の値は読まない・visibility: private は後から緩めない）。集計に使う欄だけ持つ。
-        # visibility は「visibility」「Visibility」など綴りの違うキーで重ねても、private を一度見たら緩めない。
-        if not value or key not in META_KEYS or (key == "visibility" and private):
-            continue
-        fields[name] = _value(value)
-        if key == "visibility" and fields[name].strip().lower() == "private":
-            private = True
+            unknown[_name_label(name, place)] += 1
+        # parse_frontmatter と同じ規則（空の値は読まない・visibility・kind は重ねても厳しい方を残す）。
+        # 綴りの違うキー（Visibility・Kind など）で重ねた分は _normalize が厳しい方にまとめる。集計に使う欄だけ持つ。
+        if value and key in META_KEYS:
+            _put(fields, name, _value(value))
     else:
         local["shapes"][SHAPES["unclosed"]] += 1
         return 0
     for key, count in keys.items():
         if count > 1:
-            local["duplicates"][_label(key)] += 1
+            local["duplicates"][_label(key) if key in KNOWN_FRONT_KEYS else _name_label(key, place)] += 1
     local["aliases"].update(aliases)
     local["unknown_front"].update(unknown)
     meta = _normalize(fields)
-    if private:
-        meta["visibility"] = "private"
-    local["schema"][_safe_value(meta.get("schema_version"))] += 1
-    local["sources"][_safe_value(meta.get("source"))] += 1
+    local["schema"][_schema_label(meta.get("schema_version"))] += 1
+    local["sources"][_source_label(meta.get("source"), sources)] += 1
     if place == "public" and misplaced_reason(meta, folder, sources):
         # 読み取りと同じく、共有区分が非共有と分かったファイルの本文（節・属性・投稿）は解析しない。
         local["shapes"][SHAPES["misplaced"]] += 1
@@ -1420,14 +1470,14 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
             if (pair := _attribute(line)) is not None:
                 run["section"] = True
                 if _key(pair[0]) == "kind":
-                    run["kind"].setdefault(pair[0], pair[1])
+                    run["kind"].append(pair[1])
                 if _raw_key(pair[0]) in ALIASES:
                     run["aliases"][_raw_key(pair[0])] += 1
                 continue
             # 属性の並びはここで終わる（読み取りと同じ）。数える未知のキーは、投稿節の属性の並びを終わらせた
             # 「key: value の形の行」1 つだけ。空行・本文に入った後の行は数えない（本文の語をキー名として出さない）。
             if run["section"] and (generic := GENERIC_ATTRIBUTE.match(line)):
-                run["unknown"][_label(generic[1])] += 1
+                run["unknown"][_name_label(generic[1], place)] += 1
             sections += _finish_run(run, local, section_kinds, meta)
             run = None
         # コードフェンスの扱いは _outside_fences と同じ（フェンスの中の見出しや属性は本文）。
@@ -1501,7 +1551,7 @@ def inventory_places(places: dict[str, list[Path]] | None, sources: dict[str, st
             errors = []
             for path in _files(root, None, onerror=errors.append):
                 if not path.name.lower().endswith(".md"):
-                    report["other"][_extension(path.name)] += 1
+                    report["other"][_name_label(_extension(path.name), place)] += 1
                     continue
                 row["files"] += 1
                 row["posts"] += _inventory_file(path, root, place, report, sources)
