@@ -823,7 +823,7 @@ class VaultTests(unittest.TestCase):
         with (self.ws / tools.LOG).open("w", encoding="utf-8") as stream:
             for i in range(3):
                 stream.write(json.dumps(dict(job=str(i), name="check", correction="照合", outcome="成功")) + "\n")
-        self.assertEqual(goalie.main(["intake", "harvest", "--dir", str(self.ws)]), 0)
+        self.assertEqual(goalie.main(["posts", "harvest", "--dir", str(self.ws)]), 0)
         self.sync()
         idea, = (self.base / "ideas").glob("*別名*.md")
         self.assertFalse((self.box / tools.LOCAL).exists())

@@ -2,7 +2,8 @@
 
 - 状態: 2026-12-26 実装済み（goalie の読み手・印の台帳・ウィザード）。旧経路（アダプタ・inbox・原文の保管・片付け・退避・一括インポート）は削除済み。並走の比較と台帳の引き継ぎは行わず、置き換えで切り替えた（下の「実装（2026-12-26）」）。
 - 図: [Obsidian 時系列図](../guides/personal-agent/obsidian-swimlane.png)の（6）（7）。
-- 外の仕組みへの要求事項: [goalie 外部取り込みガイドライン](../guides/goalie-intake-guideline.md)（LLM に読ませる用）。
+- 2026-12-27 の [CLI ドメイン再編](2026-12-27-goalie-cli-domain-reorg-design.md)で、本文中の `intake.py`・`intake_mark`・`goalie intake`・設定の `intake` ブロック・`intake-marks.json` はそれぞれ `posts.py`・`posts_mark`（`goalie posts mark`）・`goalie posts`・`posts` ブロック・`posts-marks.json` に改名した。本文は当時の名前のまま残す。
+- 外の仕組みへの要求事項: [goalie 集約マークダウンの書き出しガイドライン](../guides/goalie-posts-guideline.md)（LLM に読ませる用）。
 
 ## 経緯（短く）
 

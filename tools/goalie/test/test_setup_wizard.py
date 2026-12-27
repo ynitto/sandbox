@@ -26,7 +26,7 @@ sys.path.insert(0, str(WIZARD.parent))
 import setup_wizard  # noqa: E402
 import runner  # noqa: E402
 import wizard_options  # noqa: E402
-import intake_fixtures as fixtures  # noqa: E402
+import posts_fixtures as fixtures  # noqa: E402
 
 
 def edit(key, *answers):
@@ -76,15 +76,15 @@ class RenderGoalieConfigTests(unittest.TestCase):
             path = hub / setup_wizard.GOALIE_CONFIG
             path.parent.mkdir(parents=True)
             cases = {
-                "unset": ({"intake": {"public": ["x"]}}, None),
+                "unset": ({"posts": {"public": ["x"]}}, None),
                 "missing file": (None, None),
                 "unreadable": ("{", None),
                 "not an object": ([], None),
-                "intake not an object": ({"intake": "teams"}, None),
-                "empty": ({"intake": {"sources": {}}}, {}),
-                "sources wrong type": ({"intake": {"sources": ["teams"]}}, ["teams"]),
-                "explicit": ({"intake": {"sources": {"mail": "private"}}}, {"mail": "private"}),
-                "explicit public": ({"intake": {"sources": {"teams": "public"}}}, {"teams": "public"}),
+                "posts not an object": ({"posts": "teams"}, None),
+                "empty": ({"posts": {"sources": {}}}, {}),
+                "sources wrong type": ({"posts": {"sources": ["teams"]}}, ["teams"]),
+                "explicit": ({"posts": {"sources": {"mail": "private"}}}, {"mail": "private"}),
+                "explicit public": ({"posts": {"sources": {"teams": "public"}}}, {"teams": "public"}),
             }
             for name, (saved, expected) in cases.items():
                 with self.subTest(name):
@@ -92,9 +92,9 @@ class RenderGoalieConfigTests(unittest.TestCase):
                     if saved is not None:
                         path.write_text(saved if isinstance(saved, str) else json.dumps(saved), encoding="utf-8")
                     data = json.loads(setup_wizard.render_goalie_config(
-                        hub, hub, hub, intake_public=[hub / "pub"], intake_private=[hub / "priv"]))
+                        hub, hub, hub, posts_public=[hub / "pub"], posts_private=[hub / "priv"]))
                     # 型が不正な明示の値はそのまま残す（読む側が設定エラーとして全体を保留し、緩まない）。
-                    self.assertEqual(data["intake"].get("sources"), expected)
+                    self.assertEqual(data["posts"].get("sources"), expected)
 
 
 class PersonaReaderUpgradeTest(unittest.TestCase):
@@ -145,38 +145,38 @@ class SetupWizardTests(unittest.TestCase):
                        "mail=other", "teams=public, teams=private"):
             with self.subTest(answer=answer), patch("builtins.input", return_value=answer), redirect_stdout(io.StringIO()):
                 wizard.pick_sources()
-                self.assertEqual(wizard.intake_changes, {"sources": {"teams": "public"}})
+                self.assertEqual(wizard.posts_changes, {"sources": {"teams": "public"}})
 
     def test_groups_and_feature_choices(self):
         self.assertEqual(len(setup_wizard.GROUPS), 7)
         self.assertCountEqual(setup_wizard.ITEMS, setup_wizard.FIELDS.keys())
         self.assertEqual(setup_wizard.item("today"), "6「Obsidianに出す機能」の3")
         options = ("--sync-dir", str(self.sync))
-        answers = (edit("intake_sources", "my_DM=public") + edit("intake_sources", "teams=public, mail=private")
-                   + edit("intake_copilot", "1") + edit("digest", "2") + [""])
+        answers = (edit("posts_sources", "my_DM=public") + edit("posts_sources", "teams=public, mail=private")
+                   + edit("posts_copilot", "1") + edit("digest", "2") + [""])
         code, screen, _ = self.converse(answers, *options)
         self.assertEqual(code, 0)
         self.assertIn("非共有に固定", screen)
         self.assertIn("teams=共有可、mail=非共有", screen)
         path = self.hub / setup_wizard.GOALIE_CONFIG
-        self.assertEqual(setup_wizard.read_object(path)["intake"]["sources"], {"teams": "public", "mail": "private"})
+        self.assertEqual(setup_wizard.read_object(path)["posts"]["sources"], {"teams": "public", "mail": "private"})
         self.converse([""], *options)   # 選び直さない再実行では登録を変えない
         data = setup_wizard.read_object(path)
-        self.assertEqual(data["intake"]["sources"], {"teams": "public", "mail": "private"})
+        self.assertEqual(data["posts"]["sources"], {"teams": "public", "mail": "private"})
         data["feed_triage"]["watch_keywords"] = ["保持"]
         path.write_text(json.dumps(data), encoding="utf-8")
-        self.converse(edit("feed", "0") + edit("intake_sources", "0") + [""], *options)
+        self.converse(edit("feed", "0") + edit("posts_sources", "0") + [""], *options)
         self.converse([""], *options)
         data = setup_wizard.read_object(path)
-        self.assertEqual(data["intake"]["sources"], {})
-        self.assertIs(data["intake"]["allow_private_copilot"], True)
+        self.assertEqual(data["posts"]["sources"], {})
+        self.assertIs(data["posts"]["allow_private_copilot"], True)
         self.assertIs(data["knowledge_digest"]["enabled"], True)
         self.assertIs(data["feed_triage"]["enabled"], False)
         self.assertEqual(data["feed_triage"]["watch_keywords"], ["保持"])
-        self.converse(edit("digest", "1") + edit("intake_copilot", "0") + [""], *options)
+        self.converse(edit("digest", "1") + edit("posts_copilot", "0") + [""], *options)
         data = setup_wizard.read_object(path)
         self.assertNotIn("enabled", data["knowledge_digest"])
-        self.assertIs(data["intake"]["allow_private_copilot"], False)
+        self.assertIs(data["posts"]["allow_private_copilot"], False)
 
     def confirm_screen(self, *options, answer="q"):
         screen = io.StringIO()
@@ -186,11 +186,11 @@ class SetupWizardTests(unittest.TestCase):
             confirmed = wizard.confirm_settings()
         return confirmed, screen.getvalue(), wizard
 
-    def write_intake(self, intake):
+    def write_intake(self, posts):
         path = self.hub / setup_wizard.GOALIE_CONFIG
         path.parent.mkdir(parents=True, exist_ok=True)
         data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        data["intake"] = intake
+        data["posts"] = posts
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return path
 
@@ -199,7 +199,7 @@ class SetupWizardTests(unittest.TestCase):
         _, screen, wizard = self.confirm_screen(*options)
         self.assertIn("共有する取得元：未登録", screen)
         self.assertNotIn("共有する取得元：登録なし", screen)
-        self.assertNotIn("sources", wizard.intake_changes)
+        self.assertNotIn("sources", wizard.posts_changes)
         self.invoke("--yes", *options)
         path = self.write_intake({"sources": {}})
         _, screen, _ = self.confirm_screen(*options)
@@ -209,26 +209,26 @@ class SetupWizardTests(unittest.TestCase):
         _, screen, _ = self.confirm_screen(*options)
         self.assertIn("teams=共有可、mail=非共有", screen)
         self.assertNotIn("共有する取得元：未登録", screen)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["intake"]["sources"],
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"]["sources"],
                          {"teams": "public", "mail": "private"})
 
     def test_saving_records_empty_sources_only_after_interactive_confirm(self):
         options = ("--sync-dir", str(self.sync))
         self.invoke("--yes", *options)
         path = self.hub / setup_wizard.GOALIE_CONFIG
-        intake = json.loads(path.read_text(encoding="utf-8")).get("intake") or {}
-        self.assertNotIn("sources", intake)
+        posts = json.loads(path.read_text(encoding="utf-8")).get("posts") or {}
+        self.assertNotIn("sources", posts)
         before = path.read_bytes()
         code, _, _ = self.converse(["q"], *options)
         self.assertEqual(code, 130)
         self.assertEqual(path.read_bytes(), before)
         self.converse([""], "--check", *options)
         self.assertEqual(path.read_bytes(), before)
-        intake = json.loads(path.read_text(encoding="utf-8")).get("intake") or {}
-        self.assertNotIn("sources", intake)
+        posts = json.loads(path.read_text(encoding="utf-8")).get("posts") or {}
+        self.assertNotIn("sources", posts)
         code, _, _ = self.converse([""], *options)
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["intake"]["sources"], {})
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"]["sources"], {})
 
     def test_confirm_does_not_overwrite_registered_or_invalid_sources(self):
         options = ("--sync-dir", str(self.sync))
@@ -240,20 +240,20 @@ class SetupWizardTests(unittest.TestCase):
                 before = path.read_bytes()
                 confirmed, _, wizard = self.confirm_screen(*options, answer="")
                 self.assertTrue(confirmed)
-                self.assertNotIn("sources", wizard.intake_changes)
+                self.assertNotIn("sources", wizard.posts_changes)
                 self.assertEqual(path.read_bytes(), before)
-                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["intake"]["sources"], sources)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"]["sources"], sources)
         self.write_intake("teams")
         confirmed, screen, wizard = self.confirm_screen(*options, answer="")
         self.assertTrue(confirmed)
         self.assertIn("登録エラー", screen)
-        self.assertNotIn("sources", wizard.intake_changes)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["intake"], "teams")
+        self.assertNotIn("sources", wizard.posts_changes)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"], "teams")
         path.write_text("{", encoding="utf-8")
         before = path.read_bytes()
         confirmed, _, wizard = self.confirm_screen(*options, answer="")
         self.assertTrue(confirmed)
-        self.assertNotIn("sources", wizard.intake_changes)
+        self.assertNotIn("sources", wizard.posts_changes)
         self.assertEqual(path.read_bytes(), before)
         # 破損した設定で保存まで進んでも、例外ではなく修復の案内と非ゼロ終了で止まる。
         errors = io.StringIO()
@@ -265,7 +265,7 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_manual_switches_survive(self):
         policy = self.make_workspace_hub()
-        options = ("--sync-dir", str(self.sync), "--intake-me", "山田")
+        options = ("--sync-dir", str(self.sync), "--posts-me", "山田")
         self.invoke("--yes", *options)
         obsidian = setup_wizard.layout.place(self.hub, "obsidian.json")
         for path, section, key in ((policy, "discovery", "enabled"), (obsidian, "feed", "events")):
@@ -277,8 +277,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIs(setup_wizard.read_object(obsidian)["feed"]["events"], False)
         config = setup_wizard.read_object(self.hub / setup_wizard.GOALIE_CONFIG)
         self.assertIs(config["feed_triage"]["enabled"], False)
-        self.assertNotIn("sources", config["intake"])
-        self.assertNotIn("allow_private_copilot", config["intake"])
+        self.assertNotIn("sources", config["posts"])
+        self.assertNotIn("allow_private_copilot", config["posts"])
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -507,10 +507,10 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse(config.with_name(config.name + ".2.new").exists())
 
     def register_sources(self, sources=None):
-        """本人が goalie.json の intake.sources に共有の上限を書いたことを模す（ウィザードは書かない）。"""
+        """本人が goalie.json の posts.sources に共有の上限を書いたことを模す（ウィザードは書かない）。"""
         path = self.hub / setup_wizard.GOALIE_CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
-        data.setdefault("intake", {})["sources"] = dict(fixtures.SHARED_SOURCES if sources is None else sources)
+        data.setdefault("posts", {})["sources"] = dict(fixtures.SHARED_SOURCES if sources is None else sources)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def today_config(self):
@@ -555,7 +555,7 @@ class SetupWizardTests(unittest.TestCase):
     def test_today_pilot_is_on_for_a_new_setup_and_runs_as_configured(self):
         aggregated = self.root / "aggregated"
         aggregated.mkdir()
-        output = self.invoke("--yes", "--intake-public", str(aggregated))
+        output = self.invoke("--yes", "--posts-public", str(aggregated))
         path, today = self.today_config()
         self.assertEqual(today, {
             "max_unacted_offers": 5,
@@ -565,7 +565,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("today_pilot.enabled を false", output)
         self.assertNotIn("既存フック ", output)
         # ウィザードはソースの共有の上限を書かない（未登録は非共有）。共有にするのは本人の明示の登録だけ。
-        self.assertNotIn("sources", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"])
+        self.assertNotIn("sources", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["posts"])
         self.register_sources()
         # 集約マークダウンの投稿が、書いた設定のまま候補の材料になる。
         fixtures.post_file(aggregated, "mail/inbox/m1.md", id="m1", source="mail", scope="inbox", title="見積りの件",
@@ -1515,31 +1515,31 @@ class SetupWizardTests(unittest.TestCase):
         private.mkdir()
         (public / "teams.md").write_text("---\nschema_version: 1\n---\n", encoding="utf-8")
         before = (public / "teams.md").read_bytes()
-        output = self.invoke("--feed", "off", "--intake-public", str(public), "--intake-private", str(private))
+        output = self.invoke("--feed", "off", "--posts-public", str(public), "--posts-private", str(private))
         self.assertIn("本人専用の Vault", output)
-        intake = json.loads(config_path.read_text(encoding="utf-8"))["intake"]
-        self.assertEqual(intake, {"public": [public.as_posix()], "private": [private.as_posix()]})
+        posts = json.loads(config_path.read_text(encoding="utf-8"))["posts"]
+        self.assertEqual(posts, {"public": [public.as_posix()], "private": [private.as_posix()]})
         self.assertEqual([p.name for p in public.iterdir()], ["teams.md"])   # 共有の置き場所には何も足さない
         self.assertEqual((public / "teams.md").read_bytes(), before)
         self.assertIn("/*", (private / ".gitignore").read_text(encoding="utf-8"))   # 非共有は全件を Git から外す
-        self.assertFalse((self.hub / ".goalie/intake.json").exists())
-        self.assertFalse((self.hub / ".goalie/config/intake.json").exists())
+        self.assertFalse((self.hub / ".goalie/posts.json").exists())
+        self.assertFalse((self.hub / ".goalie/config/posts.json").exists())
         config = yaml.safe_load((self.root / "change-watch/change-watch.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(config["sources"]), {"teams-requests"})
         # 再実行は goalie.json の今の値を使う。
         self.invoke("--feed", "off")
-        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["intake"], intake)
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["posts"], posts)
         # 重なった置き場所は記録しない（要確認）。
-        output = self.invoke("--feed", "off", "--intake-private", str(public / "dm"), check=False)
+        output = self.invoke("--feed", "off", "--posts-private", str(public / "dm"), check=False)
         self.assertIn("重なっています", output)
-        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["intake"], intake)
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["posts"], posts)
 
     def test_intake_has_no_place_by_default(self):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.resolve_settings()
-        self.assertEqual(wizard.intake_places, {"intake_public": [], "intake_private": []})
+        self.assertEqual(wizard.posts_places, {"posts_public": [], "posts_private": []})
         self.invoke("--feed", "off")
-        self.assertNotIn("intake", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")))
+        self.assertNotIn("posts", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")))
 
     def make_workspace_hub(self):
         subprocess.run(
@@ -1586,9 +1586,9 @@ class SetupWizardTests(unittest.TestCase):
         (hub / "state.json").write_text("{}", encoding="utf-8")
         public, private = self.root / "aggregated", self.root / "aggregated-private"
         config = json.loads(setup_wizard.render_goalie_config(
-            hub, self.sync, self.root / "artifacts", intake_public=[public], intake_private=[private],
+            hub, self.sync, self.root / "artifacts", posts_public=[public], posts_private=[private],
             names=["山田 太郎", "@yamada"]))
-        self.assertEqual(config["intake"], {
+        self.assertEqual(config["posts"], {
             "public": [public.as_posix()], "private": [private.as_posix()], "me": ["山田 太郎", "@yamada"]})
         self.assertEqual(set(config["schedule"]), {"marking", "harvest", "feed_triage"})   # 旧の片付けの段は無い
         self.assertEqual(config["schedule"]["marking"], {"every_min": 5})
@@ -1599,7 +1599,7 @@ class SetupWizardTests(unittest.TestCase):
         # 目標形式でないハブでは、呼び名があっても印付けはしない。
         (hub / "state.json").unlink()
         config = json.loads(setup_wizard.render_goalie_config(hub, self.sync, self.root, names=["山田"]))
-        self.assertNotIn("intake", config)
+        self.assertNotIn("posts", config)
         self.assertNotIn("harvest", config)
         self.assertEqual(setup_wizard.split_names(["山田, @yamada、山田", " "]), ["山田", "@yamada"])
         for invalid in ("${HOME}", "a\nb"):
@@ -1612,24 +1612,24 @@ class SetupWizardTests(unittest.TestCase):
         for sources in ({}, {"teams": "private"}, {"mail": "public"}):
             with self.subTest(sources=sources):
                 kept = {"sources": sources, "allow_private_copilot": True}
-                path.write_text(json.dumps({"intake": kept}), encoding="utf-8")
+                path.write_text(json.dumps({"posts": kept}), encoding="utf-8")
                 config = json.loads(setup_wizard.render_goalie_config(
-                    self.hub, self.sync, self.root, intake_public=[self.root / "aggregated"]))
-                self.assertEqual(config["intake"]["sources"], sources)
-                self.assertIs(config["intake"]["allow_private_copilot"], True)
+                    self.hub, self.sync, self.root, posts_public=[self.root / "aggregated"]))
+                self.assertEqual(config["posts"]["sources"], sources)
+                self.assertIs(config["posts"]["allow_private_copilot"], True)
 
-    def test_intake_marking_is_opt_in(self):
+    def test_posts_marking_is_opt_in(self):
         policy = self.make_workspace_hub()
         before = policy.read_bytes()
         output = self.invoke("--feed", "off")
-        self.assertIn(f"確認画面の {setup_wizard.item('intake_me')} で本人の呼び名を指定すると動きます", output)
-        self.assertIn(f"確認画面の {setup_wizard.item('intake_public')}・{setup_wizard.item('intake_private')} で指定する",
+        self.assertIn(f"確認画面の {setup_wizard.item('posts_me')} で本人の呼び名を指定すると動きます", output)
+        self.assertIn(f"確認画面の {setup_wizard.item('posts_public')}・{setup_wizard.item('posts_private')} で指定する",
                       output)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
-        self.assertNotIn("intake", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")))
+        self.assertNotIn("posts", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")))
         self.assertEqual(policy.read_bytes(), before)
 
-    def test_intake_mark_and_collector_are_configured(self):
+    def test_posts_mark_and_collector_are_configured(self):
         policy = self.make_workspace_hub()
         original = json.loads(policy.read_text(encoding="utf-8"))
         vault = self.root / "Vault"
@@ -1638,8 +1638,8 @@ class SetupWizardTests(unittest.TestCase):
         private = self.root / "aggregated-private"
         public.mkdir()
         private.mkdir()
-        options = ("--obsidian-vault", str(vault), "--intake-me", "山田 太郎", "--intake-me", "@yamada",
-                   "--intake-public", str(public), "--intake-private", str(private))
+        options = ("--obsidian-vault", str(vault), "--posts-me", "山田 太郎", "--posts-me", "@yamada",
+                   "--posts-public", str(public), "--posts-private", str(private))
         before = self.snapshot()
         for mode in ("--check",):
             output = self.invoke(mode, *options)
@@ -1649,9 +1649,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("Teams・メールの読み込み（済）", output)
         goalie = self.root / "tools/goalie"
         config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
-        self.assertEqual(config["intake"], {
+        self.assertEqual(config["posts"], {
             "public": [public.as_posix()], "private": [private.as_posix()], "me": ["山田 太郎", "@yamada"]})
-        for name in ("stages.py", "intake.py", "intake_mark.py"):
+        for name in ("stages.py", "posts.py", "posts_mark.py"):
             self.assertTrue((goalie / name).is_file(), name)
         for name in ("intake_archive.py", "intake_adapters.py", "intake_import.py", "intake_cleanup.py",
                      "raw_cleanup.py", "teams_adapter.py", "mail_adapter.py", "meeting_adapter.py"):
@@ -1682,7 +1682,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         output = result.stdout + result.stderr
         self.assertIn("batch: marking 開始", output)   # まだ一度も動いていなければ、印付けが先
-        # 共有の 2 投稿だけ。非共有の投稿は intake.allow_private_copilot の同意が無い限り Copilot に出さない
+        # 共有の 2 投稿だけ。非共有の投稿は posts.allow_private_copilot の同意が無い限り Copilot に出さない
         self.assertIn("2 件を判定に出しました", output)
         self.assertEqual({path: path.read_bytes() for path in originals}, originals)   # 集約マークダウンは書き換えない
         self.assertFalse((vault / "inbox").exists())
@@ -1690,7 +1690,7 @@ class SetupWizardTests(unittest.TestCase):
 
         # 再実行は前回の呼び名と置き場所を使い、何も変えない。
         state = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
-        self.assertEqual((state["intake_me"], state["intake_public"], state["intake_private"]),
+        self.assertEqual((state["posts_me"], state["posts_public"], state["posts_private"]),
                          (["山田 太郎", "@yamada"], [str(public)], [str(private)]))
         output = self.invoke("--check", "--obsidian-vault", str(vault))
         self.assertIn("Dagu 設定（済）", output)
@@ -1699,6 +1699,67 @@ class SetupWizardTests(unittest.TestCase):
             [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "system", "drift", "--dir", str(self.hub)],
             capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"一致 goalie の設定 ({self.hub / setup_wizard.GOALIE_CONFIG})", drift)
+
+    def test_legacy_places_overrides_and_empty_sources(self):
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
+        wizard.resolve_settings()
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path.parent.mkdir(parents=True)
+        old = {"public": [str(self.root / "pub")], "private": [str(self.root / "priv")], "me": ["old"]}
+        path.write_text(json.dumps({"intake": old}))
+        wizard.posts_places = {"posts_public": [self.root], "posts_private": [self.root]}
+        self.assertEqual(wizard.written_places(), ([self.root / "pub"], [self.root / "priv"]))
+        wizard.record_empty_sources_if_unset()
+        self.assertEqual(wizard.posts_changes, {"sources": {}})
+        wizard.posts_changes.clear()
+        old.update(sources={"teams": "private"}, allow_private_copilot=True)
+        path.write_text(json.dumps({"intake": old, "posts": {"sources": {"teams": "public"}}}))
+        wizard.record_empty_sources_if_unset()
+        self.assertEqual(wizard.posts_changes, {})
+        rendered = setup_wizard.render_goalie_config(self.hub, self.root, self.root,
+                                                     posts_public=[self.root / "new"], posts_private=[], names=["A"])
+        self.assertEqual(json.loads(rendered)["posts"], {"public": [(self.root / "new").as_posix()],
+                         "private": [], "me": ["A"], "sources": {"teams": "private"}, "allow_private_copilot": False})
+
+    def test_migrate_post_settings_and_marks(self):
+        import posts
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
+        wizard.resolve_settings()
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path.parent.mkdir(parents=True)
+        data = {}
+        public, private = str(self.root / "shared"), str(self.root / "private")
+        data["intake"] = {"public": [public], "private": [private], "me": ["old"], "unused": 1,
+                          "sources": {"teams": "private", "mail": "public"}}
+        data["posts"] = {"public": [public, "/other"], "private": [private, "/extra"], "me": ["new"],
+                         "sources": {"teams": "public", "mail": "public"}, "allow_private_copilot": True}
+        path.write_text(json.dumps(data))
+        old, new = self.hub / posts.OLD_MARKS_LEDGER, self.hub / posts.MARKS_LEDGER
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("original")
+        for lock in (old.with_suffix(".lock"), new.with_suffix(".lock")):
+            lock.touch()
+            os.utime(lock, (1, 1))
+            with self.assertRaisesRegex(ValueError, "使用中"):
+                wizard.migrate_post_settings()
+            self.assertEqual(setup_wizard.read_object(path), data)
+            self.assertTrue(old.exists())
+            self.assertFalse(new.exists())
+            lock.unlink()
+        wizard.migrate_post_settings()
+        saved = setup_wizard.read_object(path)
+        self.assertNotIn("intake", saved)
+        self.assertEqual(saved["posts"], {"public": [public], "private": [private, "/extra"], "me": ["new", "old"],
+                                         "sources": {"teams": "private", "mail": "public"},
+                                         "allow_private_copilot": False})
+        self.assertFalse(old.exists())
+        self.assertEqual(new.read_text(), "original")
+        old.write_text("other")
+        for block in ({}, {"sources": {}}):
+            path.write_text(json.dumps({"intake": dict(block, public=[public], extra=True)}))
+            wizard.migrate_post_settings()
+            self.assertEqual(setup_wizard.read_object(path)["posts"], dict(block, public=[public]))
+        self.assertEqual((old.read_text(), new.read_text()), ("other", "original"))
 
     def test_old_intake_settings_are_not_carried_over(self):
         # 旧の取り込み（アダプタ・原文の保管・片付け）の設定は引き継がない。置き場所は選び直す。
@@ -1710,23 +1771,23 @@ class SetupWizardTests(unittest.TestCase):
         path.write_text(json.dumps(config), encoding="utf-8")
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.resolve_settings()
-        self.assertEqual(wizard.intake_places, {"intake_public": [], "intake_private": []})
+        self.assertEqual(wizard.posts_places, {"posts_public": [], "posts_private": []})
         self.assertFalse(hasattr(setup_wizard, "RAW_CLEANUP_MODES"))
         self.assertNotIn("import", dict(setup_wizard.MODES))
 
 
-    def test_intake_mark_needs_a_workspace_and_hub_policy(self):
+    def test_posts_mark_needs_a_workspace_and_hub_policy(self):
         self.hub.mkdir()
         (self.hub / "state.json").write_text("壊れた", encoding="utf-8")
-        output = self.invoke("--intake-me", "山田")
+        output = self.invoke("--posts-me", "山田")
         self.assertIn("ハブがワークスペースになってから動きます", output)
         self.assertNotIn("me", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
-                         .get("intake", {}))
+                         .get("posts", {}))
         self.assertFalse((self.hub / "policy.json").exists())
         (self.hub / "state.json").unlink()
         policy = self.make_workspace_hub()
         policy.unlink()
-        output = self.invoke("--intake-me", "山田")
+        output = self.invoke("--posts-me", "山田")
         self.assertIn("posts）は未設定", output)
         self.assertIn("Teams・メールの読み込み（未設定）", output)
         self.assertFalse(policy.exists())
@@ -1736,7 +1797,7 @@ class SetupWizardTests(unittest.TestCase):
         vault = self.root / "Vault"
         vault.mkdir()
         public = self.root / "aggregated"
-        me, shared, private = (edit(key)[1] for key in ("intake_me", "intake_public", "intake_private"))
+        me, shared, private = (edit(key)[1] for key in ("posts_me", "posts_public", "posts_private"))
         answers = ["5", me, "${X}", me, "山田 太郎, @yamada", shared, "相対/パス", shared, f'"{public}"', "", ""]
         code, screen, _ = self.converse(answers, "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
@@ -1747,16 +1808,16 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("置き場所は絶対パスで入力してください", screen)
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（変更）", screen)
         self.assertIn(f"{shared}. 共有の書き出しフォルダ: {public.as_posix()}（変更）", screen)
-        intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"]
+        posts = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["posts"]
         # 対話で保存を確定したので、未設定の取得元は「すべて非共有」として {} で記録される。
-        self.assertEqual(intake, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"],
+        self.assertEqual(posts, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"],
                                   "sources": {}})
         _, screen, _ = self.converse(["5", me, "0", shared, "0", "", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（前回）", screen)
         self.assertIn(f"{me}. 自分の呼び名: 未設定（印付けをしない）", screen)
         self.assertIn(f"{shared}. 共有の書き出しフォルダ: 未指定（変更）", screen)
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
-        self.assertEqual((settings["intake_me"], settings["intake_public"]), ([], []))
+        self.assertEqual((settings["posts_me"], settings["posts_public"]), ([], []))
 
     def feed_files(self):
         obsidian = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
@@ -1794,7 +1855,7 @@ class SetupWizardTests(unittest.TestCase):
         vault.mkdir()
         aggregated = self.root / "aggregated"
         aggregated.mkdir()
-        options = ("--obsidian-vault", str(vault), "--feed", "on", "--intake-public", str(aggregated))
+        options = ("--obsidian-vault", str(vault), "--feed", "on", "--posts-public", str(aggregated))
         before = self.snapshot()
         for mode in ("--check",):
             output = self.invoke(mode, *options)
@@ -2240,7 +2301,7 @@ class SetupWizardTests(unittest.TestCase):
         roots = [self.root / "projects", self.root / "extra"]
         private = self.root / "aggregated-private"
         number = {key: edit(key)[1] for key in setup_wizard.ITEMS}
-        answers = (edit("intake_private", str(private)) + edit("artifacts", str(self.root / "成果物"))
+        answers = (edit("posts_private", str(private)) + edit("artifacts", str(self.root / "成果物"))
                    + edit("roots", " ; ".join(map(str, roots))) + edit("stay", "50") + edit("wiki_dir", "../外")
                    + edit("wiki_dir", "notes/wiki") + edit("test_request") + [""])
         screen = io.StringIO()
@@ -2255,7 +2316,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(wizard.change_watch, self.root / "tools/change-watch" / launcher)
         self.assertEqual(wizard.goalie_path, self.root / "tools/goalie/goalie.py")
         self.assertEqual((wizard.stay, wizard.wiki_dir, wizard.test_request), (50, "notes/wiki", True))
-        self.assertEqual(wizard.intake_places["intake_private"], [private])
+        self.assertEqual(wizard.posts_places["posts_private"], [private])
         output = screen.getvalue()
         stay, test_request = number["stay"], number["test_request"]
         self.assertIn(f"{stay}. Copilotの待ち時間: 待たない（15 分間隔で起動する場合）（既定）", output)
@@ -2320,6 +2381,45 @@ class LegacyCleanupTests(unittest.TestCase):
                 patch.object(setup_wizard, "interactive", return_value=True), patch("builtins.input", side_effect=answers):
             setup_wizard.cleanup_legacy(setup_wizard.Options(hub=str(self.hub)))
         return output.getvalue()
+
+    def test_old_post_paths_and_commands(self):
+        data = {"intake": {"sources": {"teams": "private"}}}
+        self.config.write_text(json.dumps(data))
+        items = [i for i in self.scan() if i.path == self.config]
+        self.assertTrue(any("intake → posts" in i.impact for i in items))
+        self.assertFalse(any(i.selectable for i in items))
+        data["posts"] = {"sources": {"teams": "public"}}
+        self.config.write_text(json.dumps(data))
+        import zipfile
+        selected = [i for i in self.scan() if i.key == "intake" and i.selectable]
+        self.assertEqual(len(selected), 1)
+        with redirect_stdout(io.StringIO()):
+            setup_wizard.remove_legacy(self.hub, selected)
+        with zipfile.ZipFile(next(self.hub.glob(".goalie/backups/*.zip"))) as backup:
+            self.assertEqual(json.loads(backup.read("0/goalie.json")), data)
+        cleaned = setup_wizard.read_object(self.config)
+        self.assertEqual(cleaned["posts"]["sources"], {"teams": "private"})
+        self.assertNotIn("intake", cleaned)
+        import posts
+        old, new = self.hub / posts.OLD_MARKS_LEDGER, self.hub / posts.MARKS_LEDGER
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.touch()
+        new.touch()
+        self.assertTrue(any(i.path == old and "新旧" in i.impact and not i.selectable for i in self.scan()))
+        for name in ("intake.py", "intake_mark.py"):
+            module = self.goalie.with_name(name)
+            module.touch()
+            self.assertTrue(any(i.path == module and i.selectable for i in self.scan()))
+        dag = self.dags / "custom.yaml"
+        dag.write_text(yaml.safe_dump({"steps": [{"command": sys.executable, "args": [str(module)]}]}))
+        self.assertTrue(any(i.path == dag and "旧モジュール" in i.impact for i in self.scan()))
+        for name in ("intake", "derivatives"):
+            dag.write_text(yaml.safe_dump({"steps": [{"command": sys.executable, "args": [str(self.goalie), name]}]}))
+            self.assertTrue(any(i.path == dag and "旧 goalie" in i.impact for i in self.scan()))
+
+            for exe in (r'"C:\Program Files\goalie.cmd"', "'/a b/goalie.py'", "goalie.cmd"):
+                dag.write_text(yaml.safe_dump({"steps": [{"command": f"{exe} {name}"}]}))
+                self.assertTrue(any(i.path == dag and "旧 goalie" in i.impact for i in self.scan()), exe)
 
     def test_doctor_reports_post_migration_and_mixed_keys_keep_stops(self):
         import personal_ops
@@ -2420,7 +2520,7 @@ class LegacyCleanupTests(unittest.TestCase):
 
     def test_missing_python_and_unregistered_dag(self):
         path = self.dags / "intake-mark.yaml"
-        script = self.goalie.with_name("intake_mark.py")
+        script = self.goalie.with_name("posts_mark.py")
         script.touch()
         path.write_text(yaml.safe_dump({"steps": [{"command": "no-such-python", "args": [str(script)]}]}))
         self.assertFalse(any(i.status == setup_wizard.ACTIVE for i in self.scan()))
@@ -2490,16 +2590,16 @@ class LegacyCleanupTests(unittest.TestCase):
 
     def test_config_and_normal_render(self):
         import zipfile
-        kept = {"intake": {"sources": [], "allow_private_copilot": False}, "feed_triage": {"enabled": False},
+        kept = {"posts": {"sources": [], "allow_private_copilot": False}, "feed_triage": {"enabled": False},
                 "today_pilot": {"enabled": False}, "schedule": {"marking": {"enabled": False}}}
         data = json.loads(json.dumps(kept))
-        data["intake"].update(wiki="secret", archive_shared=True)
+        data["posts"].update(wiki="secret", archive_shared=True)
         data["schedule"]["raw_cleanup"] = {}
         data["schedule"]["intake"] = {"every_min": 9}   # 印付けの段の旧名
         data["intake_cleanup"] = False
         self.config.write_text(json.dumps(data))
         rendered = json.loads(setup_wizard.render_goalie_config(self.hub, self.root, self.root))
-        self.assertEqual(rendered["intake"], kept["intake"])
+        self.assertEqual(rendered["posts"], kept["posts"])
         self.assertIn("raw_cleanup", rendered["schedule"])
         # 通常の設定は旧 schedule.intake を勝手に消さない。点検で旧設定として拾う。
         self.assertEqual(rendered["schedule"]["intake"], {"every_min": 9})
@@ -2527,7 +2627,7 @@ class LegacyCleanupTests(unittest.TestCase):
         self.assertEqual(dag.read_text(), "changed")
 
     def test_backup_requires_git_exclusion(self):
-        self.config.write_text(json.dumps({"intake": {"wiki": "secret"}}))
+        self.config.write_text(json.dumps({"posts": {"wiki": "secret"}}))
         subprocess.run(["git", "init", "-q", str(self.hub)], check=True)
         output = self.dialog("全部", "y")
         self.assertIn("Git で除外されていない", output)
@@ -2543,7 +2643,7 @@ class LegacyCleanupTests(unittest.TestCase):
         self.assertTrue(list(self.hub.glob(".goalie/backups/*.zip")))
 
     def test_backup_stops_when_ancestor_git_unconfirmed(self):
-        self.config.write_text(json.dumps({"intake": {"wiki": "secret"}}))
+        self.config.write_text(json.dumps({"posts": {"wiki": "secret"}}))
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)   # hub の祖先が Git 管理
         real_run = setup_wizard.subprocess.run
         def broken(*args, **kwargs):

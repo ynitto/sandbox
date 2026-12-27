@@ -14,12 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import derivatives
 import feed_events
 import goalie
-import intake
+import posts
 import knowledge_digest
 import runner
 import setup_wizard
 import stages
-from intake_fixtures import configure, post_file
+from posts_fixtures import configure, post_file
 
 NOW = dt.datetime(2026, 12, 26, 9, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))
 TITLE = "非共有になる題名"
@@ -49,7 +49,7 @@ class Base(unittest.TestCase):
     # 外の仕組みの役: 投稿を共有の置き場に書く・非共有の置き場へ移す。
     def post(self, ident, root=None, body="本文です", title=TITLE):
         post_file(root or self.public, f"{ident}.md", id=ident, body=body, title=title)
-        return intake.scoped_key("teams", "general", ident)
+        return posts.scoped_key("teams", "general", ident)
 
     def restrict(self, identity):
         ident = identity.rsplit(":", 1)[-1].replace("%3A", ":").replace("%25", "%")
@@ -57,7 +57,7 @@ class Base(unittest.TestCase):
         return self.post(ident, self.private)
 
     def item(self, identity):
-        items, _ = quiet(intake.load, self.hub)
+        items, _ = quiet(posts.load, self.hub)
         return {row["identity"]: row for row in items}[identity]
 
     def guarded_job(self, identity, label="feed-draft"):
@@ -150,7 +150,7 @@ class RegistryTests(Base):
     def samples(self):
         a = self.post("a")
         item = self.item(a)
-        roots = intake.all_roots(intake.read_roots(self.hub))
+        roots = posts.all_roots(posts.read_roots(self.hub))
         job_id = self.guarded_job(a)
         event = {"propose": {"draft_id": "fp-1"}, "visibility": "public", "note": ""}
         prop = dict(title="返信する", why="依頼が来た", steps=["確認"], done_when="返信案", size="small",
@@ -217,10 +217,10 @@ class RegistryTests(Base):
     def test_stages_run_inventory_every_minute_and_daily(self):
         table = stages.stage_table(self.hub, {"settle_sec": None, "outbox": None, "proposal_inbox": None,
                                               "ledger": None, "artifact_root": None, "stuck_threshold_sec": 3600}, goalie)
-        self.assertIn(("derivatives", [["derivatives", "run", "--dir", str(self.hub), "--if-due"]], ""), table)
+        self.assertIn(("derivatives", [["system", "derivatives", "run", "--dir", str(self.hub), "--if-due"]], ""), table)
         for config in ({}, {"knowledge_curate": {"enabled": False}}):     # 設定では止められない
             specs = {key: (commands, rule) for key, _, commands, rule in stages.batch_stages(self.hub, config)}
-            self.assertEqual(specs["derivatives"], ([["goalie", "derivatives", "run", "--dir", str(self.hub)]],
+            self.assertEqual(specs["derivatives"], ([["goalie", "system", "derivatives", "run", "--dir", str(self.hub)]],
                                                     {"at": "04:30", "grace_hours": 6}))
         self.assertNotIn("derivatives", [spec[0] for spec in stages.slow_stages(self.hub, {})])
 
@@ -288,7 +288,7 @@ class RestrictionTests(Base):
         self.assertEqual(self.state()["holds"], {})
         self.restrict(a)
         # 逆引き: 版の台帳が非共有になった投稿を検知した時点で止める（棚卸しを待たない）。
-        quiet(intake.load, self.hub)
+        quiet(posts.load, self.hub)
         self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
         self.assertFalse((self.box / "pending" / f"{job_id}.md").exists())
         self.assertFalse(prompt.exists())
@@ -306,7 +306,7 @@ class RestrictionTests(Base):
         self.proposal("pa", a)
         self.restrict(a)
         with patch.object(derivatives, "on_restricted", return_value=[]):   # 検知を取りこぼした
-            quiet(intake.load, self.hub)
+            quiet(posts.load, self.hub)
         self.assertTrue((self.box / "pending" / f"{job_id}.md").exists())
         self.assertEqual(self.inventory()["state"], "complete")
         self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
@@ -318,7 +318,7 @@ class RestrictionTests(Base):
         (self.box / "pending" / f"{job_id}.md").replace(self.box / "running" / f"{job_id}.md")
         self.restrict(a)
         with patch.object(derivatives, "on_restricted", return_value=[]):
-            quiet(intake.load, self.hub)
+            quiet(posts.load, self.hub)
         self.inventory()
         self.assertTrue((self.box / "running" / f"{job_id}.md").is_file())
         self.assertEqual(self.state()["holds"][f"job:{job_id}"]["reason"], "sent")
@@ -335,7 +335,7 @@ class RestrictionTests(Base):
         note.write_text(edited + "\n## 手書き\n残したいメモ\n", encoding="utf-8")
         self.restrict(hidden)
         with patch.object(derivatives, "on_restricted", return_value=[]):
-            quiet(intake.load, self.hub)
+            quiet(posts.load, self.hub)
         self.inventory()
         shared = self.shared_wiki_text()
         kept = shared + "".join(path.read_text(encoding="utf-8") for path in self.backups())
@@ -367,9 +367,9 @@ class CursorReviewTests(Base):
     def test_deletion_and_version_change_are_reverse_looked_up(self):
         a = self.post("a")
         job_id = self.guarded_job(a)
-        quiet(intake.load, self.hub)
+        quiet(posts.load, self.hub)
         post_file(self.public, "a.md", id="a", body="書き換えた本文", title=TITLE)   # 版違い
-        quiet(intake.load, self.hub)
+        quiet(posts.load, self.hub)
         self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
 
     def test_old_post_evidence_is_restricted_without_source_ids(self):
@@ -378,7 +378,7 @@ class CursorReviewTests(Base):
                             ("pb", {"roots": [{"collector": "info_intake"}]})):
             evidence = dict(source, locations=[a], content_hash=self.item(a)["content_hash"])
             row = self.proposal(pid, a, source_ids=[], evidence=[evidence])
-            self.assertEqual(intake.proposal_hashes(row), {a: evidence["content_hash"]})
+            self.assertEqual(posts.proposal_hashes(row), {a: evidence["content_hash"]})
             self.assertEqual(derivatives.proposal_ids(row), [a])
         self.restrict(a)
         self.inventory()
@@ -397,7 +397,7 @@ class CursorReviewTests(Base):
         self.assertEqual(derivatives.job_ids(self.box, "x-feed-draft", meta), [a])
         self.restrict(a)
         with patch.object(derivatives, "on_restricted", return_value=[]):
-            quiet(intake.load, self.hub)
+            quiet(posts.load, self.hub)
         self.inventory()
         self.assertEqual(self.read("pa")["visibility"], "private")
 
@@ -411,7 +411,7 @@ class JustInTimeUnionTests(Base):
         self.assertIsNone(runner.claim_next(self.box))
         self.assertEqual(goalie.proposal_sources(self.hub, self.read("pa"))[1], "missing")
         self.restrict(a)
-        quiet(intake.load, self.hub)                 # 逆引きで止まる（棚卸しを待たない）
+        quiet(posts.load, self.hub)                 # 逆引きで止まる（棚卸しを待たない）
         self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
         self.assertIsNone(runner.claim_next(self.box))
         self.assertEqual(goalie.proposal_sources(self.hub, self.read("pa")), ("private", "missing"))
@@ -431,7 +431,7 @@ class JustInTimeUnionTests(Base):
         # 状態ファイルのロックが競合していても、受け口に残って次回必ず処理される。
         with runner.result_export_lock(derivatives._lock_path(self.hub)):
             with patch.object(derivatives, "_check", side_effect=fail):
-                quiet(intake.load, self.hub)
+                quiet(posts.load, self.hub)
             self.assertTrue(derivatives.inbox_path(self.hub).exists())
             self.assertTrue(derivatives.due(self.state(), NOW, self.hub))
             line, = derivatives.today_lines(self.hub, NOW)
@@ -446,16 +446,16 @@ class InboxTests(Base):
     def test_inbox_save_failure_does_not_commit_version_ledger(self):
         a = self.post("a")
         job_id = self.guarded_job(a)
-        quiet(intake.load, self.hub)
+        quiet(posts.load, self.hub)
         self.restrict(a)
         with patch.object(derivatives, "_append_inbox", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
-                intake.load(self.hub)
+                posts.load(self.hub)
         ledger = json.loads((self.hub / ".goalie/discovery/intake-versions.json").read_text(encoding="utf-8"))
         self.assertEqual(ledger["versions"][a]["visibility"], "public")   # 版の台帳は進んでいない
         self.assertTrue((self.box / "pending" / f"{job_id}.md").exists())
         self.assertIsNone(runner.claim_next(self.box))                     # 出典依存の処理は止まる
-        quiet(intake.load, self.hub)                                       # 保存できるようになれば逆引きする
+        quiet(posts.load, self.hub)                                       # 保存できるようになれば逆引きする
         self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").is_file())
 
     def test_event_files_survive_inventory_during_publish(self):
@@ -592,7 +592,7 @@ class InventoryTests(Base):
         self.proposal("pa", a)
         config = self.hub / ".goalie/config/goalie.json"
         good = config.read_text(encoding="utf-8")
-        config.write_text(json.dumps({"intake": {"public": "壊れた値"}}), encoding="utf-8")
+        config.write_text(json.dumps({"posts": {"public": "壊れた値"}}), encoding="utf-8")
         for expected in (1, 2):
             self.assertEqual(self.inventory()["state"], "partial")
             data = self.state()
@@ -613,7 +613,7 @@ class InventoryTests(Base):
                          {"state": "not_due"})
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(goalie.main(["derivatives", "status", "--dir", str(self.hub)]), 0)
+            self.assertEqual(goalie.main(["system", "derivatives", "status", "--dir", str(self.hub)]), 0)
         self.assertIn("未照合 0 件", out.getvalue())
 
 
@@ -623,7 +623,7 @@ class StopFailureTests(Base):
         job_id = self.guarded_job(a)
         self.restrict(a)
         with patch.object(derivatives, "on_restricted", return_value=[]):
-            quiet(intake.load, self.hub)
+            quiet(posts.load, self.hub)
         real_replace = derivatives.os.replace
 
         def refuse(src, dst):
@@ -987,7 +987,7 @@ class RetractionAuditTests(Base):
         hidden, = self.seed_digest(("only", "デプロイの件", "秘密の題ABC"), enabled=False)[0]
         note = next((self.wiki / "digest").glob("*.md"))
         self.restrict(hidden)
-        quiet(intake.load, self.hub)
+        quiet(posts.load, self.hub)
         self.assertFalse(note.exists())
         self.assert_no_secrets(self.shared_wiki_text() + self.shown(), hidden, "秘密の題ABC")
 

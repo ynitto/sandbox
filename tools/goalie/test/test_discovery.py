@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import discovery
 import goalie
-import intake_fixtures as fixtures
+import posts_fixtures as fixtures
 from registration import register as register_configured
 
 
@@ -24,7 +24,7 @@ NOW = dt.datetime(2026, 11, 24, 12, tzinfo=dt.timezone.utc)
 
 class DiscoveryTests(unittest.TestCase):
     def test_audit_vault(self):
-        import intake
+        import posts
         vault = self.root / "vault"
         hidden = ["llm-wiki/Private/a.md", "private/digest/b.md", "c.md", "agent/d.md"]
         for name in hidden:
@@ -55,7 +55,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(set(mapping), {"open.md"})
         self.assertNotRegex(prompt, "Private|hidden|a\\.md")
 
-        self.assertFalse(intake.allowed(self.goal, old))
+        self.assertFalse(posts.allowed(self.goal, old))
         with patch.object(discovery, "active_signals", return_value=[old]):
             self.assertIsNone(discovery.evaluation_material(self.goal, {}, set(), 5))
 
@@ -91,7 +91,7 @@ class DiscoveryTests(unittest.TestCase):
 
     def harvest(self, now=NOW):
         with contextlib.redirect_stderr(io.StringIO()) as err:
-            code = goalie.main(["intake", "harvest", "--dir", str(self.goal), "--now", str(now.timestamp())])
+            code = goalie.main(["posts", "harvest", "--dir", str(self.goal), "--now", str(now.timestamp())])
         return code, err.getvalue()
 
     def policy(self, collectors=None):
@@ -629,13 +629,13 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual((source["enabled"], source["paths"]), (False, []))
         on = {"discovery": {"collectors": {"posts": {"enabled": True}}}}
         self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["posts"]["paths"], [])
-        with self.assertRaisesRegex(discovery.DiscoveryConfigError, "intake.public"):
+        with self.assertRaisesRegex(discovery.DiscoveryConfigError, "posts.public"):
             discovery.parse_policy({"discovery": {"collectors": {"posts": {"paths": ["../inbox"]}}}}, self.goal)
         root = (self.root / "inbox").resolve()
         private = (self.root / "private-inbox").resolve()
         fixtures.configure(self.goal, public=[root], private=[private])
         self.assertEqual(discovery.parse_policy(on, self.goal)["collectors"]["posts"]["paths"], [root, private])
-        self.write("goal/.goalie/config/goalie.json", '{"intake": []}')
+        self.write("goal/.goalie/config/goalie.json", '{"posts": []}')
         with self.assertRaises(discovery.DiscoveryConfigError):
             discovery.parse_policy(on, self.goal)
         # 無効のときは壊れた設定を読まない。
@@ -689,7 +689,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(signal["visibility"], "private")
         self.assertIsNone(discovery.evaluation_material(self.goal, config, set(), 1))
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["intake"]["allow_private_copilot"] = True
+        data["posts"]["allow_private_copilot"] = True
         path.write_text(json.dumps(data), encoding="utf-8")
         prompt, mapping = discovery.evaluation_material(self.goal, config, set(), 1)
         self.assertIn("非共有の題", prompt)
@@ -805,7 +805,7 @@ class DiscoveryActTests(unittest.TestCase):
     def call(self, command, ts=None, goal=None, *args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            argv = ["intake" if command == "harvest" else "goal", command, "--dir", str(goal or self.goal)]
+            argv = ["posts" if command == "harvest" else "goal", command, "--dir", str(goal or self.goal)]
             if command in ("tick", "act", "harvest"):
                 argv += ["--now", str(self.ts if ts is None else ts)]
             self.assertEqual(goalie.main([*argv, *args]), 0)

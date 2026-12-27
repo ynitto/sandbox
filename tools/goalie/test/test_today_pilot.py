@@ -12,8 +12,8 @@ from urllib.parse import quote
 GOALIE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(GOALIE))
 import goalie
-import intake
-import intake_fixtures as fixtures
+import posts
+import posts_fixtures as fixtures
 import runner
 import request_ops
 import stages
@@ -35,7 +35,7 @@ class TodayPilot(unittest.TestCase):
         self.conf = self.hub / stages.CONFIG
         self.config = {"today_pilot": {"enabled": True, "private_hub": True,
                    "sources": ["teams"], "prepare_candidates": True, "write_vault": True, "copilot_dispatch": True},
-                       "intake": {"public": [str(self.inbox.resolve())], "private": [],
+                       "posts": {"public": [str(self.inbox.resolve())], "private": [],
                                   "sources": dict(fixtures.SHARED_SOURCES)}}
         tp.write_json(self.conf, self.config)
         tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault)})
@@ -97,20 +97,20 @@ class TodayPilot(unittest.TestCase):
 
     def test_partial_roots_and_linked_input(self):
         path = self.post()
-        self.config["intake"]["private"] = [str(self.hub / "absent")]
+        self.config["posts"]["private"] = [str(self.hub / "absent")]
         tp.write_json(self.conf, self.config)
-        self.assertTrue(self.p._intake_ready())
+        self.assertTrue(self.p._posts_ready())
         outside = self.inbox.with_name(self.inbox.name + "-other.md")
         path.rename(outside)
         path.symlink_to(outside)
         self.assertEqual(self.p._items(excerpts=True), [])
 
     def test_private_items_require_separate_consent(self):
-        self.config["intake"] = {"private": [str(self.inbox)]}
+        self.config["posts"] = {"private": [str(self.inbox)]}
         tp.write_json(self.conf, self.config)
         self.post()
         self.assertEqual(self.p.prepare()["state"], "no_new_items")
-        self.config["intake"]["allow_private_copilot"] = True
+        self.config["posts"]["allow_private_copilot"] = True
         tp.write_json(self.conf, self.config)
         self.assertEqual(self.candidate()["visibility"], "private")
 
@@ -557,7 +557,7 @@ class TodayPilot(unittest.TestCase):
     def test_candidate_missing_holds_then_resumes(self):
         post = self.post(ref="a:%3A")
         self.assertNotIn(":", post.name)
-        fields, _ = intake.parse_frontmatter(post.read_text(encoding="utf-8"))
+        fields, _ = posts.parse_frontmatter(post.read_text(encoding="utf-8"))
         self.assertEqual(fields["id"], "a:%3A")
         job = self.p.sync()["candidates"]["job_id"]
         hidden = post.rename(post.with_suffix(".offline"))

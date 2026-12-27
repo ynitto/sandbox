@@ -296,8 +296,8 @@ def redirect_stock_home(base):
         expected = home_template(base)
         # Never replace a manually modified legacy home.
         if template_matches(legacy, expected):
-            import intake
-            intake._atomic_write(legacy, f"[[{base.name}/today|今日]] に移動しました。\n".encode("utf-8"))
+            import posts
+            posts._atomic_write(legacy, f"[[{base.name}/today|今日]] に移動しました。\n".encode("utf-8"))
     except OSError:
         # The new home is valid even if sync locks the old file.
         pass

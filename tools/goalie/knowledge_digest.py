@@ -4,7 +4,7 @@
 
 - 独立した段・DAG・定期ジョブは持たない。バッチの feed_triage 段（既定 15 分ごと）の 2 つ目のコマンドとして、
   振り分けと同じ回に動く（stages.slow_stages）。振り分けの成否には依存せず、振り分けの台帳も必須ではない。
-- 入力は intake.load_with_private_ids（集約マークダウンの読み手）。過去分も含め全投稿が対象。goalie は集約マークダウンに書き戻さない。
+- 入力は post_store.load_with_private_ids（集約マークダウンの読み手）。過去分も含め全投稿が対象。goalie は集約マークダウンに書き戻さない。
   区分はフィードと同じ正本（両方の置き場所と過去の版のうち最も厳しい区分）だけを使い、まとめ用に別の判定は持たない。
 - 処理済みは台帳（.goalie/knowledge-digest.json）に投稿の同一性（visibility|source:scope:id）→ 版（content_hash）で残し、
   次の回は続きから。版が変わった投稿は再処理、deleted: true の投稿はまとめの出典から外して削除印を残す。
@@ -45,7 +45,7 @@ import unicodedata
 from pathlib import Path
 
 import feed_switch
-import intake
+import posts as post_store
 import layout
 import runner
 
@@ -175,13 +175,13 @@ def load_ledger(hub: Path) -> dict:
         raise ValueError(f"{path} の形式が不正です")
     for ident, row in posts.items():
         if (not isinstance(row, dict) or not all(isinstance(row.get(k, ""), str) for k in ("hash", "topic", "posted_at"))
-                or row.get("visibility") not in intake.VISIBILITIES or type(row.get("deleted", False)) is not bool):
+                or row.get("visibility") not in post_store.VISIBILITIES or type(row.get("deleted", False)) is not bool):
             raise ValueError(f"{path} の投稿の記録が不正です")
         prefix = row["visibility"] + "|"
         if not ident.startswith(prefix) or (row.get("topic") and not row["topic"].startswith(prefix)):
             raise ValueError("投稿とまとめの区分が一致しません")
     for key, row in topics.items():
-        if (not isinstance(row, dict) or row.get("visibility") not in intake.VISIBILITIES
+        if (not isinstance(row, dict) or row.get("visibility") not in post_store.VISIBILITIES
                 or not all(isinstance(row.get(k), str) for k in ("label", "file"))
                 or not all(isinstance(row.get(k, ""), str) for k in ("block_hash", "note_hash"))
                 or not all(isinstance(row.get(k, []), list) and all(isinstance(i, str) for i in row.get(k, []))
@@ -211,7 +211,7 @@ def save_ledger(hub: Path, ledger: dict) -> None:
     text = json.dumps(ledger, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
     path = layout.at(Path(hub), LEDGER)
     if not path.exists() or path.read_text(encoding="utf-8") != text:
-        intake._atomic_write(path, text.encode("utf-8"))
+        post_store._atomic_write(path, text.encode("utf-8"))
 
 
 # ---------------------------------------------------------------- 束ね（モデルなし）
@@ -219,7 +219,7 @@ def save_ledger(hub: Path, ledger: dict) -> None:
 def unit_of(item: dict) -> str:
     """トピックを決める単位。区分＋スレッド（無ければ投稿）。区分が変われば別の単位になる。"""
     if item.get("thread_id"):
-        unit = "thread:" + intake.scoped_key(item["source"], item["scope"], item["thread_id"])
+        unit = "thread:" + post_store.scoped_key(item["source"], item["scope"], item["thread_id"])
     else:
         unit = "post:" + item["identity"]
     return f"{item['visibility']}|{unit}"
@@ -241,7 +241,7 @@ def keywords(text: str) -> list[str]:
 
 
 def namespace(item: dict) -> str:
-    scope = intake.scoped_key(item["source"], item["scope"], "")[:-1].replace("|", "%7C")
+    scope = post_store.scoped_key(item["source"], item["scope"], "")[:-1].replace("|", "%7C")
     return f"{item['visibility']}|{scope}"
 
 
@@ -688,17 +688,17 @@ def write_note(path: Path, text: str, source: Path, raw: bytes | None) -> None:
     _unchanged(source, raw)
     if path != source and path.exists():
         raise ValueError("同じ名前のファイルがあるので書きません")
-    intake._atomic_write(path, text.encode("utf-8"))
+    post_store._atomic_write(path, text.encode("utf-8"))
 
 
 def prepare_private(wiki: Path) -> str:
     """非共有のまとめの置き場所を Git から外す。確かめられなければ理由（空なら書いてよい）。"""
     try:
         _no_links(wiki, wiki / "private" / FOLDER)
-        intake.ensure_gitignore(wiki / "private", intake.INBOX_IGNORE)
+        post_store.ensure_gitignore(wiki / "private", post_store.INBOX_IGNORE)
         folder = wiki / "private" / FOLDER
         folder.mkdir(parents=True, exist_ok=True)
-        intake.verify_private_git_path(folder / "probe.md")
+        post_store.verify_private_git_path(folder / "probe.md")
     except (OSError, ValueError):
         return "非共有のまとめの Git 除外を確認できません"
     return ""
@@ -729,15 +729,15 @@ def secure_copy(hub: Path, wiki: Path, data: bytes) -> str:
         resolved = folder.resolve()
         if resolved.is_relative_to(wiki.resolve()) or wiki.resolve().is_relative_to(resolved):
             raise ValueError("backup")
-        intake.ensure_gitignore(folder, intake.INBOX_IGNORE)
+        post_store.ensure_gitignore(folder, post_store.INBOX_IGNORE)
         return folder / name
 
     for label, place in (("Wiki の private/digest/", in_wiki), ("ハブの .goalie/digest-backup/", in_hub)):
         try:
             target = place()
-            intake.verify_private_git_path(target)
+            post_store.verify_private_git_path(target)
             if not (target.is_file() and not target.is_symlink() and target.read_bytes() == data):
-                intake._atomic_write(target, data)
+                post_store._atomic_write(target, data)
             if target.is_symlink() or hashlib.sha256(target.read_bytes()).digest() != digest:
                 raise ValueError("backup")
             return label
@@ -866,7 +866,7 @@ def run(hub: Path, *, max_topics: int | None = None, max_posts: int | None = Non
     conf = settings(hub)
     if not conf["enabled"]:
         return {"state": "disabled"}
-    if intake.read_roots(hub) is None:
+    if post_store.read_roots(hub) is None:
         return {"state": "no-root"}
     paths = wiki_paths(hub)
     if paths is None:
@@ -880,7 +880,7 @@ def run(hub: Path, *, max_topics: int | None = None, max_posts: int | None = Non
 def retract(hub: Path, now: dt.datetime | None = None) -> dict:
     """生成の enabled に関係なく、共有まとめから非共有・削除の出典だけを外す。新規取り込みはしない。"""
     hub = Path(hub)
-    if intake.read_roots(hub) is None:
+    if post_store.read_roots(hub) is None:
         return {"state": "no-root"}
     paths = wiki_paths(hub)
     if paths is None:
@@ -938,8 +938,8 @@ def _drop_shared_note(hub: Path, wiki: Path, path: Path, result: dict) -> bool:
 def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_posts: int, now: dt.datetime,
          *, retract_only: bool = False) -> dict:
     # 区分はフィードと同じ正本（最も厳しい区分）。まとめ用に別の区分判定や版の台帳は持たない。
-    items, warnings, private_ids = intake.load_with_private_ids(hub)
-    intake.report_warnings(warnings, "knowledge_digest")
+    items, warnings, private_ids = post_store.load_with_private_ids(hub)
+    post_store.report_warnings(warnings, "knowledge_digest")
     ledger = load_ledger(hub)
     stamp = now.isoformat(timespec="seconds")
     # フィードの pin と横断設定には元の出典 ID、まとめには区分付き ID を使う。
@@ -961,7 +961,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
     result = {"state": "done", "topics": [], "posts": 0, "removed": 0, "waiting": work["waiting"],
               "remaining": 0, "skipped": [], "held": []}
     wiki.mkdir(parents=True, exist_ok=True)
-    intake.ensure_gitignore(wiki, intake.WIKI_IGNORE)
+    post_store.ensure_gitignore(wiki, post_store.WIKI_IGNORE)
     private_block = None
 
     def commit(draft: dict, key: str, *, removing: bool = False) -> bool:
@@ -987,7 +987,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
             source = wiki / (before.get("file") or topic["file"])
             _no_links(wiki, source)
             if private:
-                intake.verify_private_git_path(source)
+                post_store.verify_private_git_path(source)
             raw = source.read_bytes() if source.is_file() else None
             try:
                 existing = None if raw is None else raw.decode("utf-8-sig").replace("\r\n", "\n")

@@ -235,7 +235,7 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
     if intake_guard is not None:
         meta["intake_guard"] = intake_guard
     # 派生物の共通出典ID欄。intake_guard・評価・仕事の出典から決め、集約投稿に由来しない依頼は []。
-    # 出典を決められない（旧形式の評価・仕事）なら書かず、照合（_intake_status）と棚卸しが保留する。
+    # 出典を決められない（旧形式の評価・仕事）なら書かず、照合（_posts_status）と棚卸しが保留する。
     # 印の無い通常の依頼（本文だけのファイル）に印を足すと形式が変わるので、[] は他の印があるときだけ書く
     # （印の無い依頼は derivatives.job_ids が [] として読む）。
     import derivatives
@@ -932,7 +932,7 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
     return today_pilot.may_claim(box, job_id, now)
 
 
-INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-intake-mark")
+INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-posts-mark", "-intake-mark")
 FEED_TRIAGE_LABEL = "-feed-triage"
 
 
@@ -955,7 +955,7 @@ def _work_state(box: Path, job_id: str) -> dict | None:
         return {}
 
 
-def _intake_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | None = None) -> str:
+def _posts_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | None = None) -> str:
     if job_id.endswith("-goalie"):
         import goalie
         if goalie.is_workspace(box.parent):
@@ -974,7 +974,7 @@ def _intake_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | Non
         return "ok"   # 評価の依頼は上の evaluation_ready が出典を照合済み（共通欄だけでは版を照合できない）
     if is_today_job(job_id):
         return "ok"   # Today の依頼は may_claim が候補の出典を直前に照合する（取り下げると実行不明になる）
-    import intake
+    import posts
     # 共通欄 source_ids と旧欄 intake_guard の和集合を直前に照合する。source_ids だけでは許可にしない
     # （版の記録が無い ID は保留。非共有・削除・版違いは先に止まる）。
     try:
@@ -990,7 +990,7 @@ def _intake_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | Non
             if (not isinstance(guard_ids, list) or not guard_ids
                     or not all(isinstance(k, str) and k.strip() for k in guard_ids)
                     or not isinstance(hashes, dict)
-                    or data["visibility"] not in intake.VISIBILITIES or not isinstance(data["shared"], bool)):
+                    or data["visibility"] not in posts.VISIBILITIES or not isinstance(data["shared"], bool)):
                 return "invalid"
             ids.update(guard_ids)
             recorded, shared = data["visibility"], data["shared"]
@@ -1000,7 +1000,7 @@ def _intake_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | Non
         import derivatives
         if derivatives.inbox_broken(Path(box).parent):
             return "missing"   # 壊れた受け口がある間は出典依存の依頼を進めない（通常依頼は上で ok）
-        verdict = intake.guard(box.parent, ids, recorded=recorded, hashes=known, shared=shared,
+        verdict = posts.guard(box.parent, ids, recorded=recorded, hashes=known, shared=shared,
                                snapshot=snapshot)
         if verdict == "ok" and set(known) != ids:
             return "missing"
@@ -1011,20 +1011,20 @@ def _intake_status(box: Path, meta: dict, job_id: str = "", snapshot: dict | Non
         return "missing"
 
 
-def intake_held(box: Path, job_id: str) -> bool:
+def posts_held(box: Path, job_id: str) -> bool:
     """結果不明の集約投稿の依頼を回収側の時間切れで再発行しない。通常の依頼は止めない。"""
     for state in ("running", "dispatched"):
         path = box / state / f"{job_id}.md"
-        if path.exists() and _intake_related(box, path):
+        if path.exists() and _posts_related(box, path):
             return True
-    return _intake_status(box, job_meta(box, "pending", job_id), job_id) == "missing"
+    return _posts_status(box, job_meta(box, "pending", job_id), job_id) == "missing"
 
 
-def intake_unsent(box: Path, job_id: str) -> bool:
+def posts_unsent(box: Path, job_id: str) -> bool:
     return any((box / "held" / reason / f"{job_id}.md").is_file() for reason in ("unguarded", "invalid"))
 
 
-def intake_holds(box: Path):
+def posts_holds(box: Path):
     for reason in ("unguarded", "invalid"):
         for path in (box / "held" / reason).glob("*.md"):
             yield reason, path
@@ -1046,8 +1046,8 @@ def _hold_intake(box: Path, path: Path, reason: str) -> None:
         os.replace(path, target / path.name)
 
 
-def _intake_ready(box: Path, path: Path, meta: dict) -> bool:
-    verdict = _intake_status(box, meta, path.stem)
+def _posts_ready(box: Path, path: Path, meta: dict) -> bool:
+    verdict = _posts_status(box, meta, path.stem)
     if verdict in ("private", "stale"):
         try:
             os.replace(path, box / "tmp" / f"{path.stem}.withdrawn.md")
@@ -1056,7 +1056,7 @@ def _intake_ready(box: Path, path: Path, meta: dict) -> bool:
     return verdict == "ok"
 
 
-def _intake_related(box: Path, path: Path) -> bool:
+def _posts_related(box: Path, path: Path) -> bool:
     """集約投稿に由来しうる依頼か（guard 付き・集約投稿のラベル・仕事・Discovery 評価）。"""
     if path.stem.endswith(INTAKE_LABELS) or path.stem.endswith("-goalie"):
         return True
@@ -1091,7 +1091,7 @@ def _review_intake(box: Path, now: float, stale_sec: float, dispatch_stale: floa
                     if not path.stem.endswith((*INTAKE_LABELS, "-goalie")):
                         continue
                     meta = job_meta(box, state, path.stem)
-                    reason = _intake_status(box, meta, path.stem)
+                    reason = _posts_status(box, meta, path.stem)
                     if reason == "unguarded" and path.stem.endswith("-goalie") and (
                             meta.get("handoff_issued") or meta.get("handoff_target") or meta.get("engine_run")
                             or "scope" in meta and not isinstance(meta["scope"], dict)):
@@ -1153,7 +1153,7 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
                     _write_result(box, path.stem, "failed", "作業セッションの起動結果が不明です。セッションと成果物を確かめてください。")
                     clear_job_mark(box, path.stem, meta)
                     continue
-                if not _intake_ready(box, path, meta):
+                if not _posts_ready(box, path, meta):
                     ignore_busy.add(path.stem)
                     continue
                 os.utime(path, (now, now))
@@ -1197,7 +1197,7 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
             continue
         if path.stem.endswith(FEED_TRIAGE_LABEL) and not _feed_triage_active(box):
             continue                        # 一覧か振り分けが止まっている。消さずに残し、再開したら取る
-        if not _intake_ready(box, path, meta):
+        if not _posts_ready(box, path, meta):
             continue
         target = box / "running" / path.name
         try:
@@ -3116,7 +3116,7 @@ def prepare_engine(box: Path, job_id: str) -> bool:
         meta, body = split_meta(running.read_text(encoding="utf-8-sig"), strict=True)
     except FileNotFoundError:
         return False
-    if _intake_status(box, meta, job_id) != "ok":
+    if _posts_status(box, meta, job_id) != "ok":
         return False
     result = box / "results" / running.name
     stage, selected, reason, config = selected_engine(box, meta, job_id)
@@ -4132,7 +4132,7 @@ def resend_attention(box: Path) -> int:
                 if record.get("notified") or record.get("job_id") != job_id:
                     continue
                 if job_id == "intake-review":
-                    active = any(reason != "missing" for reason, _ in intake_holds(box))
+                    active = any(reason != "missing" for reason, _ in posts_holds(box))
                 else:
                     active = any((box / state / f"{job_id}.md").exists() for state in ("running", "dispatched"))
                 if not active:

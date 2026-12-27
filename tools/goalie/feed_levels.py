@@ -104,7 +104,7 @@ def _weighted(value, default: int) -> dict[str, int]:
 
 
 def _me(value) -> list[str]:
-    """本人の呼び名（intake.me）を規則の入力として比べる形にする。前後の空白・大小・重複・順序の違いは同じ。"""
+    """本人の呼び名（posts.me）を規則の入力として比べる形にする。前後の空白・大小・重複・順序の違いは同じ。"""
     if not isinstance(value, list):
         return []
     return sorted({name.strip().casefold() for name in value if isinstance(name, str) and name.strip()})
@@ -149,7 +149,11 @@ def load_settings(hub: Path) -> dict:
         data = {}
     data = data if isinstance(data, dict) else {}
     raw = data.get("feed_triage")
-    block = data.get("intake")
+    import posts
+    try:
+        block = posts.config_block(data)
+    except ValueError:
+        block = {}
     result = settings(raw, block.get("me") if isinstance(block, dict) else None)
     if data.get("learning") is False:
         result["learning"] = False

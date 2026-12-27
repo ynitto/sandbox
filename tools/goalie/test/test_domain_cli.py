@@ -23,6 +23,37 @@ class DomainCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
+    def test_new_domains_and_retired_commands(self):
+        for command in ("intake", "derivatives"):
+            result = run(command, "--help")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("unknown command", result.stderr)
+        self.okay("knowledge", "selfcheck")
+        with tempfile.TemporaryDirectory() as hub:
+            self.okay("posts", "mark", "preview", "--dir", hub)
+            self.okay("posts", "--dir", hub, "mark", "preview")
+            self.okay("system", "derivatives", "status", "--dir", hub)
+            self.okay("system", "--dir", hub, "derivatives", "status")
+
+    def test_knowledge_and_mark_arguments(self):
+        import domain_cli
+        from unittest.mock import patch
+        for module, args, expected in (
+            ("knowledge_curate", ["knowledge", "curate", "--max-pages", "4", "--max-memories", "2"],
+             ["run", "--max-pages", "4", "--max-memories", "2"]),
+            ("knowledge_digest", ["knowledge", "digest", "--max-topics", "2", "--max-posts", "5"],
+             ["run", "--max-topics", "2", "--max-posts", "5"]),
+            ("knowledge_curate", ["knowledge", "audit"], ["run", "--audit-only"]),
+            ("knowledge_curate", ["knowledge", "undo", "abc"], ["undo", "abc"]),
+            ("posts_mark", ["posts", "mark", "run"], ["run"]),
+        ):
+            flags = [] if "undo" in args else ["--json"]
+            for index in (1, len(args)):
+                with patch(module + ".main", return_value=0) as main:
+                    path = ["--dir", "hub"]
+                    domain_cli.main(args[:index] + path + args[index:] + flags, None)
+                    main.assert_called_once_with(path + expected + flags)
+
     def test_today_approval_replay_uses_the_same_request(self):
         fixture = test_today_pilot.TodayPilot()
         fixture.setUp()
@@ -66,7 +97,7 @@ class DomainCliTests(unittest.TestCase):
             self.assertEqual(run("proposals", "list", "--dir", hub).returncode, 2)
             self.assertEqual(run("today", "--dir", hub).returncode, 2)
             self.assertIn("--reservation-file", self.okay("work", "pattern", "revise", "--help"))
-            self.assertEqual(self.okay("intake", "list", "--dir", hub).strip(), "[]")
-            self.assertEqual(self.okay("intake", "--dir", hub, "check"), "")
+            self.assertEqual(self.okay("posts", "list", "--dir", hub).strip(), "[]")
+            self.assertEqual(self.okay("posts", "--dir", hub, "check"), "")
             self.assertIn("usage: goalie system doctor", self.okay("system", "doctor", "--help"))
             self.assertNotIn("batch", self.okay("system", "--help"))
