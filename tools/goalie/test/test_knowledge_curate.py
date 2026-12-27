@@ -107,7 +107,8 @@ class CurateTests(unittest.TestCase):
         self.configure(enabled=False)
         self.assertEqual(self.run_curate(), {"state": "disabled"})
         self.assertFalse((self.wiki / "curate").exists())
-        self.assertEqual(stages.slow_stages(self.ws, {"knowledge_curate": {"enabled": False}}), [])
+        audit, = stages.slow_stages(self.ws, {"knowledge_curate": {"enabled": False}})
+        self.assertEqual(audit[0], "knowledge_curate_audit")
 
     def test_enabled_by_default(self):
         self.assertTrue(kc.settings(self.ws)["enabled"])
@@ -116,14 +117,15 @@ class CurateTests(unittest.TestCase):
             with self.subTest(config=config):
                 (self.ws / kc.CONFIG).write_text(json.dumps(config), encoding="utf-8")
                 self.assertTrue(kc.settings(self.ws)["enabled"])
-                self.assertEqual([s[0] for s in stages.slow_stages(self.ws, config)], ["knowledge_curate"])
+                self.assertEqual([s[0] for s in stages.slow_stages(self.ws, config)], ["knowledge_curate", "knowledge_curate_audit"])
 
     def test_stage_runs_every_15_minutes(self):
         # 台帳が無い（未処理の件数が不明 = 導入期）うちは 15 分ごと。
-        (key, name, commands, rule), = stages.slow_stages(self.ws, {})
+        (key, name, commands, rule), audit = stages.slow_stages(self.ws, {})
         self.assertEqual((key, name, rule["every_min"]), ("knowledge_curate", "knowledge_curate", 15))
         self.assertIn("導入期", rule["reason"])
         self.assertEqual(commands, [["knowledge_curate", "--dir", str(self.ws), "run"]])
+        self.assertEqual(audit[2], [commands[0] + ["--audit-only"]])
         self.assertIn("knowledge_curate", stages.ALLOWED)
         # 番は schedule.knowledge_curate で変えられる。振り分けの段には混ぜない。
         # 振り分けの段は一覧（obsidian.json の feed.intake）を使うときだけ作られる。
@@ -133,10 +135,11 @@ class CurateTests(unittest.TestCase):
                   "schedule": {"knowledge_curate": {"at": "05:00", "grace_hours": 2}}}
         specs = {key: (commands, rule) for key, _, commands, rule in stages.slow_stages(self.ws, config)}
         self.assertEqual(specs["knowledge_curate"][1], {"at": "05:00", "grace_hours": 2})
+        self.assertEqual(specs["knowledge_curate_audit"][1]["every_min"], 15)
         self.assertNotIn("knowledge_curate", [argv[0] for argv in specs["feed_triage"][0]])
 
     def test_default_rule_fits_decide(self):
-        (_, _, _, rule), = stages.slow_stages(self.ws, {})
+        (_, _, _, rule), audit = stages.slow_stages(self.ws, {})
         self.assertTrue(stages.decide(rule, {}, NOW, stages.DEFAULT_LIMITS)[0])
         row = {"ended_at": NOW.isoformat()}
         self.assertFalse(stages.decide(rule, row, NOW + dt.timedelta(minutes=14), stages.DEFAULT_LIMITS)[0])
@@ -151,6 +154,415 @@ class CurateTests(unittest.TestCase):
     def save_backlog(self, backlog):
         kc.save_ledger(self.ws, {"version": kc.VERSION, "targets": {}, "proposals": {}, "warnings": {},
                                  "backlog": backlog})
+
+    def test_audit_withdraws_between_daily_visits(self):
+        self.pending_page()
+        self.run_curate()
+        self.assertEqual(self.kinds(), ["kind_mismatch"])
+        ledger = self.ledger()
+        ledger["backlog"]["zero_since"] = (NOW - dt.timedelta(days=4)).isoformat()
+        kc.save_ledger(self.ws, ledger)
+        later = NOW + dt.timedelta(minutes=15)
+        specs = stages.slow_stages(self.ws, {}, later)
+        self.assertEqual([rule["every_min"] for *_, rule in specs], [1440, 15])
+        row = {"ended_at": NOW.isoformat()}
+        self.assertEqual([key for key, _, _, rule in specs if stages.decide(rule, row, later, {})[0]],
+                         ["knowledge_curate_audit"])
+        self.page("orphan", kind="topic", visibility="private")
+        result = kc.run(self.ws, now=later, audit_only=True)
+        self.assertTrue(result["audit_only"])
+        self.assertIn("監査", kc.describe(result))
+        self.assertEqual(self.notes(), {})
+        self.assertEqual(self.kinds("private"), ["kind_mismatch"])
+        after = self.ledger()
+        for field in ("daily", "backlog"):
+            self.assertEqual(after[field], ledger[field])
+        ident = "wiki:atom/orphan.md"
+        self.assertEqual(after["targets"][ident]["checked_at"], ledger["targets"][ident]["checked_at"])
+
+    def test_audit_cli_reports_unknown_with_fixed_schedule(self):
+        path = self.ws / kc.CONFIG
+        path.write_text(json.dumps({"schedule": {"knowledge_curate": {"every_min": 90}}}), encoding="utf-8")
+        self.page("ok-page").write_bytes(bytes([255]))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            kc.main(["--dir", str(self.ws), "run", "--audit-only"])
+        self.assertIn("監査と回答処理のみ", output.getvalue())
+        self.assertIn("不明", output.getvalue())
+        self.assertIn("次の探索は設定（schedule）", output.getvalue())
+        self.assertNotIn("ページ 0 件を確認", output.getvalue())
+        self.assertIn("固定", kc.doctor_lines(self.ws, NOW)[-1])
+
+    def test_unknown_backlog_recovers_after_complete_scan(self):
+        last = self.backlog(0, zero_since=(NOW - dt.timedelta(days=4)).isoformat())
+        self.save_backlog(last)
+        self.assertEqual(kc.schedule_rule(self.ws, now=NOW)["every_min"], 1440)
+        later = NOW + dt.timedelta(minutes=15)
+        with unittest.mock.patch.object(kc, "scan_pages", side_effect=OSError):
+            result = kc.run(self.ws, now=later)
+        backlog = self.ledger()["backlog"]
+        self.assertTrue(backlog["unknown"])
+        self.assertEqual(backlog["unknown_at"], later.isoformat())
+        for key, value in last.items():
+            self.assertEqual(backlog[key], value)
+        self.assertEqual(kc.schedule_rule(self.ws, now=later)["every_min"], 15)
+        self.assertIn("不明", kc.describe(result))
+        line = kc.doctor_lines(self.ws, later)[-1]
+        self.assertIn("不明", line)
+        self.assertIn("最後の成功計測", line)
+        self.assertIn("ページ 0", line)
+        kc.run(self.ws, now=later)
+        self.assertNotIn("unknown", self.ledger()["backlog"])
+        self.assertEqual(kc.schedule_rule(self.ws, now=later)["every_min"], 1440)
+
+    def test_unreadable_page_or_memory_marks_even_audit_unknown(self):
+        for path in (self.wiki / "atom/bad.md", self.wiki / "memory/bad.md"):
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(bytes([255]))
+            self.save_backlog(self.backlog(0, zero_since=(NOW - dt.timedelta(days=4)).isoformat()))
+            for audit in (True, False):
+                self.assertTrue(self.run_curate(audit_only=audit)["backlog"]["unknown"])
+                self.assertEqual(kc.schedule_rule(self.ws, now=NOW)["every_min"], 15)
+            path.unlink()
+
+    def test_unknown_before_first_measurement(self):
+        with unittest.mock.patch.object(kc, "scan_pages", side_effect=OSError):
+            self.run_curate()
+        self.assertEqual(self.ledger()["backlog"], {"unknown": True, "unknown_at": NOW.isoformat()})
+        self.assertFalse(kc.busy({**self.backlog(500), "unknown": True}, kc.default_settings()))
+        self.assertEqual(self.run_curate()["backlog"]["pages"], 0)
+
+    def test_finding_signature_ignores_order_and_volatile_values(self):
+        signature = kc.finding_signature
+        self.assertEqual(signature({"detail": {"links": ["a", "b"]}}),
+                         signature({"detail": {"links": ["b", "a"]}}))
+        for field in ("days", "length", "keep"):
+            self.assertEqual(signature({"detail": {field: 1}}), signature({"detail": {field: 2}}))
+
+    def test_unsigned_open_note_is_replaced_once(self):
+        self.pending_page()
+        self.configure(recheck_days=1)
+        pages = kc.scan_pages(self.wiki, [])
+        page, = pages.values()
+        kind = "kind_mismatch"
+        key = kc.proposal_key(kind, [page])
+        text = kc.render_note(key, kind, "public", [page], "旧提案", [], NOW.isoformat(), False)
+        self.assertTrue(kc.verified_targets(text, kc.front(text), pages))
+        path = self.wiki / kc.note_path(key, kind, "public")
+        path.parent.mkdir()
+        path.write_text(text, encoding="utf-8")
+        ledger = self.ledger()
+        ledger["proposals"][key] = {"kind": kind, "state": "open", "visibility": "public",
+                                    "targets": [[page["identity"], page["version"]]],
+                                    "note": path.relative_to(self.wiki).as_posix(), "note_hash": kc._sha(text),
+                                    "created_at": NOW.isoformat(), "closed_at": ""}
+        kc.save_ledger(self.ws, ledger)
+        self.run_curate()
+        self.assertEqual(self.ledger()["proposals"][key]["state"], "resolved")
+        self.assertFalse(path.exists())
+        notes = self.notes()
+        self.assertEqual(len(notes), 1)
+        kc.run(self.ws, now=NOW + dt.timedelta(days=2))
+        self.assertEqual(self.notes(), notes)
+
+    def test_incomplete_findings_without_selection_mark_backlog_unknown(self):
+        self.page("ok-page")
+        self.run_curate()
+        with unittest.mock.patch.object(kc, "page_findings", side_effect=OSError):
+            result = self.run_curate()
+        self.assertEqual(result["failed"], [])
+        self.assertTrue(result["backlog"]["unknown"])
+
+    def test_audit_does_not_resolve_exploration_warnings(self):
+        # 探索でしか出ない警告（index.md を読めない等）は、監査だけの回では解消扱いにしない。
+        self.page("ok-page")
+        with unittest.mock.patch.object(kc, "index_links", side_effect=OSError), \
+                unittest.mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(self.run_curate()["failed"], ["wiki"])
+        open_kinds = lambda: [r["kind"] for r in self.ledger()["warnings"].values() if not r["resolved_at"]]  # noqa: E731
+        self.assertIn("failed", open_kinds())
+        self.run_curate(audit_only=True)
+        self.assertIn("failed", open_kinds())
+        self.run_curate()
+        self.assertNotIn("failed", open_kinds())
+
+    def test_legacy_rejection_waits_for_changed_broken_links(self):
+        self.configure(recheck_days=1)
+        self.index(["linker", "old-target", "new-target"])
+        self.page("linker", LONG + " [[old-target]] [[new-target]]")
+        old = self.page("old-target")
+        self.run_curate()
+        ledger = self.ledger()
+        _, row = ledger["proposals"].popitem()
+        (self.wiki / row["note"]).unlink()
+        signature = row.pop("finding")
+        targets = [{"identity": i, "version": v} for i, v in row["targets"]]
+        key = kc.proposal_key("broken_link", targets)
+        row.update(state="rejected", note=kc.note_path(key, "broken_link", row["visibility"]),
+                   closed_at=NOW.isoformat())
+        ledger["proposals"][key] = row
+        kc.save_ledger(self.ws, ledger)
+        for days in (2, 4):
+            later = NOW + dt.timedelta(days=days)
+            self.assertGreater(kc.run(self.ws, now=later)["pages"], 0)
+            proposals = self.ledger()["proposals"]
+            self.assertEqual(list(proposals), [key])
+            self.assertEqual(proposals[key]["seen_finding"], signature)
+            self.assertFalse(self.notes())
+        old.unlink()
+        self.page("new-target")
+        kc.run(self.ws, now=later)
+        proposals = self.ledger()["proposals"]
+        new, = set(proposals) - {key}
+        self.assertEqual(proposals[new]["state"], "open")
+        self.assertNotEqual(proposals[new]["finding"], signature)
+        self.assertIn("ありません: `old-target`", (self.wiki / proposals[new]["note"]).read_text())
+
+    def test_warning_scope_survives_audit(self):
+        ledger = self.ledger()
+        found = [("leak", "kp-" + "a" * 20), ("unreadable", "note:abc"), ("private", "wiki")]
+        kc.record_warnings(ledger, found, NOW.isoformat())
+        keys = [kc.warning_id(*pair) for pair in found]
+        self.assertEqual([ledger["warnings"][k]["scope"] for k in keys], ["explore", "explore", "audit"])
+        kc.save_ledger(self.ws, ledger)
+        self.run_curate(audit_only=True)
+        self.assertEqual([bool(self.ledger()["warnings"][k]["resolved_at"]) for k in keys], [False, False, True])
+        self.run_curate()
+        self.assertTrue(all(self.ledger()["warnings"][k]["resolved_at"] for k in keys))
+
+    def test_doctor_warns_about_future_daily_date(self):
+        ledger = self.ledger()
+        ledger["daily"]["date"] = "2026-12-27"
+        kc.save_ledger(self.ws, ledger)
+        self.assertEqual(kc.doctor_lines(self.ws, NOW), [
+            "警告 ナレッジの整理 — 台帳の日付（2026-12-27）が今日より先のため新規候補を保留しています"
+            "（回答・監査は続けます）。時計を確認してください"])
+        self.assertEqual(kc.doctor_lines(self.ws, NOW + dt.timedelta(days=1)), [])
+
+    def test_no_wiki_keeps_last_measurement_as_unknown(self):
+        last = dict(self.backlog(3), recheck={"pages": 1, "memories": 0})
+        self.wiki.rename(self.vault / "offline")
+        later = NOW + dt.timedelta(hours=1)
+        for configured in (True, False):
+            if not configured:
+                (self.ws / ".goalie/obsidian.json").unlink()
+            self.save_backlog(last)
+            self.assertEqual(kc.run(self.ws, now=later)["state"], "no-wiki")
+            self.assertEqual(self.ledger()["backlog"], dict(last, unknown=True, unknown_at=later.isoformat()))
+
+    def approved_link_note(self):
+        self.index(["linker", "old-target", "new-target"])
+        self.page("linker", LONG + " [[old-target]] [[new-target]]")
+        old = self.page("old-target")
+        self.run_curate()
+        (key, row), = self.ledger()["proposals"].items()
+        path = self.wiki / row["note"]
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("ありません: `new-target`", text)
+        path.write_text(text.replace("curate_approve: false", "curate_approve: true"), encoding="utf-8")
+        return old, key, path
+
+    def test_audit_discards_obsolete_approval_before_exploration(self):
+        old, key, path = self.approved_link_note()
+        old.unlink()
+        self.page("new-target")
+        later = NOW + dt.timedelta(minutes=15)
+        kc.run(self.ws, now=later, audit_only=True)
+        ledger = self.ledger()
+        self.assertEqual(ledger["proposals"][key]["state"], "resolved")
+        self.assertNotIn("approved_at", ledger["proposals"][key])
+        self.assertFalse(ledger["decisions"])
+        self.assertFalse(path.exists())
+        kc.run(self.ws, now=later)
+        new, = [r for r in self.ledger()["proposals"].values() if r["state"] == "open"]
+        text = (self.wiki / new["note"]).read_text(encoding="utf-8")
+        self.assertIn("ありません: `old-target`", text)
+        self.assertIn("curate_approve: false", text)
+
+    def test_audit_waits_for_known_findings(self):
+        _, key, _ = self.approved_link_note()
+        with unittest.mock.patch.object(kc, "index_links", side_effect=OSError):
+            self.run_curate(audit_only=True)
+        self.assertEqual(self.ledger()["proposals"][key]["state"], "open")
+        self.assertFalse(self.ledger()["decisions"])
+        self.run_curate(audit_only=True)
+        self.assertEqual(self.ledger()["proposals"][key]["state"], "manual")
+
+    def test_audit_waits_for_signed_proposal(self):
+        with unittest.mock.patch.object(kc, "finding_signature", return_value=""):
+            _, key, _ = self.approved_link_note()
+        self.run_curate(audit_only=True)
+        self.assertEqual(self.ledger()["proposals"][key]["state"], "open")
+        self.assertFalse(self.ledger()["decisions"])
+
+    def test_apply_rechecks_finding_after_answer(self):
+        old, key, _ = self.approved_link_note()
+        apply = kc.NoteWriter.apply
+
+        def change(writer, key, row):
+            old.unlink()
+            self.page("new-target")
+            apply(writer, key, row)
+
+        with unittest.mock.patch.object(kc.NoteWriter, "apply", change):
+            self.run_curate(audit_only=True)
+        self.assertFalse(old.exists())
+        self.assertEqual(self.ledger()["proposals"][key]["state"], "open")
+        self.assertFalse(self.ledger()["decisions"])
+
+    def test_unknown_finding_does_not_save_bulk_vote_or_expire(self):
+        self.pending_page()
+        self.run_curate()
+        self.check_summary("全部承認する")
+        with unittest.mock.patch.object(kc, "vault_names", side_effect=OSError):
+            kc.run(self.ws, now=NOW + dt.timedelta(days=kc.EXPIRE_DAYS + 1), audit_only=True)
+        row, = self.ledger()["proposals"].values()
+        self.assertEqual(row["state"], "open")
+        self.assertNotIn("approved_at", row)
+        self.assertFalse(self.ledger()["decisions"])
+
+    def test_disabled_audit_retracts_applied_lines_and_keeps_backlog(self):
+        original = (self.wiki / "index.md").read_bytes()
+        self.page("will-hide")
+        self.run_curate()
+        before = self.ledger()["backlog"]
+        self.configure(enabled=False)
+        self.page("will-hide", visibility="private")
+        self.assertEqual(self.run_curate(audit_only=True)["retracted"], 1)
+        self.assertEqual((self.wiki / "index.md").read_bytes(), original)
+        with unittest.mock.patch.object(kc, "scan_pages", side_effect=OSError):
+            self.assertEqual(self.run_curate(audit_only=True)["failed"], ["wiki"])
+        self.assertEqual(self.ledger()["backlog"], before)
+
+    def test_disabled_audit_does_not_restore(self):
+        path = self.pending_page()
+        self.run_curate()
+        original = path.read_bytes()
+        self.configure(enabled=False)
+        path.unlink()
+        self.assertEqual(self.run_curate(audit_only=True)["withdrawn"], 1)
+        path.write_bytes(original)
+        self.assertEqual(self.run_curate(audit_only=True)["restored"], 0)
+        self.assertEqual(self.notes(), {})
+        self.assertEqual(self.kinds("private"), ["kind_mismatch"])
+
+    def test_disabled_audit_only_withdraws(self):
+        self.pending_page()
+        other = self.page("ok-page", kind="topic")
+        self.run_curate()
+        self.check_summary("全部承認する")
+        before = self.ledger()
+        self.configure(enabled=False)
+        self.page("orphan", kind="topic", visibility="private")
+        self.page("fresh", kind="topic")
+        result = self.run_curate(audit_only=True)
+        self.assertIn("撤回・監査のみ", kc.describe(result))
+        self.assertEqual(result["withdrawn"], 1)
+        self.assertEqual(self.kinds("private"), ["kind_mismatch"])
+        self.assertEqual(self.kinds(), ["kind_mismatch"])
+        self.assertNotIn("orphan.md", (self.wiki / kc.SUMMARY_PATHS["public"]).read_text(encoding="utf-8"))
+        self.assertIn('kind: "topic"', other.read_text(encoding="utf-8"))
+        after = self.ledger()
+        self.assertEqual(after["backlog"], before["backlog"])
+        self.assertEqual(set(after["proposals"]), set(before["proposals"]))
+        self.assertFalse(any(r.get("approved_at") for r in after["proposals"].values()))
+        self.assertFalse(after["decisions"])
+        self.assertEqual(self.run_curate(), {"state": "disabled"})
+
+    def test_changed_signed_finding_keeps_review_tier(self):
+        self.index(["linker", "old-target", "new-target"])
+        self.page("linker", LONG + " [[old-target]] [[new-target]]")
+        old = self.page("old-target")
+        self.run_curate()
+        prior, = self.ledger()["proposals"].values()
+        self.assertTrue(prior["finding"])
+        self.assertNotEqual(prior["tier"], "auto")
+        old.unlink()
+        self.page("new-target")
+        with unittest.mock.patch.object(kc.NoteWriter, "tier", return_value="auto"):
+            self.run_curate()
+        current, = [r for r in self.ledger()["proposals"].values() if r["state"] == "open"]
+        self.assertNotEqual(current["finding"], prior["finding"])
+        self.assertEqual(current["tier"], prior["tier"])
+
+    def test_only_finding_signature_sorts_string_lists(self):
+        first = {"kind": "broken_link", "targets": [], "detail": {"links": ["b", "a"]}}
+        second = dict(first, detail={"links": ["a", "b"]})
+        self.assertEqual(kc.finding_signature(first), kc.finding_signature(second))
+        self.assertNotEqual(kc.context_signature([first]), kc.context_signature([second]))
+
+    def test_legacy_warning_resolution_and_incomplete_audit(self):
+        ledger = self.ledger()
+        found = [("leak", "wiki"), ("withdraw", "wiki"), ("withdraw_failed", "wiki")]
+        kc.record_warnings(ledger, found, NOW.isoformat())
+        for row in ledger["warnings"].values():
+            del row["scope"]
+        kc.save_ledger(self.ws, ledger)
+        with unittest.mock.patch.object(kc.intake, "ensure_gitignore", side_effect=OSError):
+            self.run_curate(audit_only=True)
+        self.assertFalse(any(r["resolved_at"] for r in self.ledger()["warnings"].values()))
+        self.run_curate(audit_only=True)
+        warnings = self.ledger()["warnings"]
+        for kind, target in found:
+            self.assertEqual(bool(warnings[kc.warning_id(kind, target)]["resolved_at"]), kind != "leak")
+
+    def test_changed_broken_links_replace_even_approved_proposal(self):
+        self.configure(recheck_days=1)
+        self.index(["linker", "old-target", "new-target"])
+        self.page("linker", LONG + " [[old-target]] [[new-target]]")
+        old = self.page("old-target")
+        self.run_curate()
+        (key, row), = self.ledger()["proposals"].items()
+        path = self.wiki / row["note"]
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("ありません: `new-target`", text)
+        path.write_text(text.replace("curate_approve: false", "curate_approve: true"), encoding="utf-8")
+        old.unlink()
+        self.page("new-target")
+        result = self.run_curate()
+        self.assertEqual(result["backlog"]["pages"], 0)
+        proposals = self.ledger()["proposals"]
+        self.assertEqual(proposals[key]["state"], "resolved")
+        self.assertNotIn("approved_at", proposals[key])
+        new, = set(proposals) - {key}
+        self.assertEqual(proposals[new]["state"], "open")
+        self.assertFalse(path.exists())
+        self.assertEqual(self.kinds(), ["broken_link"])
+        note = self.wiki / proposals[new]["note"]
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("ありません: `old-target`", text)
+        self.assertIn("curate_approve: false", text)
+        self.assertEqual(kc.front(text)["finding"], proposals[new]["finding"])
+        self.assertGreater(kc.run(self.ws, now=NOW + dt.timedelta(days=2))["pages"], 0)
+        self.assertEqual(self.ledger()["proposals"], proposals)
+        self.assertEqual(note.read_text(encoding="utf-8"), text)
+
+    def test_clock_rollback_keeps_daily_count_and_processes_answers(self):
+        self.configure(max_pages_per_day=20)
+        names = [f"page-{n}" for n in range(45)]
+        self.index(names)
+        for name in names[:20]:
+            self.page(name, kind="topic")
+        self.assertEqual(self.run_curate()["pages"], 20)
+        for name in names[20:]:
+            self.page(name)
+        tomorrow = NOW + dt.timedelta(days=1)
+        self.assertEqual(kc.run(self.ws, now=tomorrow, max_pages=2)["pages"], 2)
+        self.page(names[0], kind="topic", visibility="private")
+        row = next(r for r in self.ledger()["proposals"].values() if r["targets"][0][0] == "wiki:atom/page-1.md")
+        path = self.wiki / row["note"]
+        path.write_text(path.read_text().replace("curate_reject: false", "curate_reject: true"))
+        for count, room in ((2, 18), (20, 0)):
+            held = self.run_curate()
+            self.assertTrue(held["clock_held"])
+            self.assertNotIn("daily_capped", held)
+            self.assertEqual(held["pages"], 0)
+            self.assertEqual(self.ledger()["daily"], {"date": "2026-12-27", "pages": count, "memories": 0})
+            if count == 2:
+                self.assertEqual(held["rejected"], 1)
+                self.assertEqual(self.kinds("private"), ["kind_mismatch"])
+            self.assertEqual(kc.run(self.ws, now=tomorrow)["pages"], room)
+            self.assertEqual(self.ledger()["daily"]["pages"], 20)
 
     def test_interval_follows_backlog(self):
         conf = kc.default_settings()
@@ -248,10 +660,10 @@ class CurateTests(unittest.TestCase):
 
     def test_explicit_schedule_fixes_the_interval(self):
         self.save_backlog(self.backlog(0, zero_since=(NOW - dt.timedelta(days=5)).isoformat()))
-        (_, _, _, rule), = stages.slow_stages(self.ws, {}, NOW)
+        (_, _, _, rule), audit = stages.slow_stages(self.ws, {}, NOW)
         self.assertEqual(rule["every_min"], 1440)
         fixed = {"schedule": {"knowledge_curate": {"every_min": 15}}}
-        (_, _, _, rule), = stages.slow_stages(self.ws, fixed, NOW)
+        (_, _, _, rule), audit = stages.slow_stages(self.ws, fixed, NOW)
         self.assertEqual(rule, {"every_min": 15})
         path = self.ws / kc.CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -264,7 +676,7 @@ class CurateTests(unittest.TestCase):
     def test_broken_ledger_uses_15_minutes_and_other_stages_continue(self):
         kc.layout.at(self.ws, kc.LEDGER).parent.mkdir(parents=True, exist_ok=True)
         kc.layout.at(self.ws, kc.LEDGER).write_text("{", encoding="utf-8")
-        (_, _, _, rule), = stages.slow_stages(self.ws, {}, NOW)
+        (_, _, _, rule), audit = stages.slow_stages(self.ws, {}, NOW)
         self.assertEqual(rule["every_min"], 15)
         self.assertIn("台帳を読めない", rule["reason"])
         path = self.ws / kc.CONFIG
@@ -275,9 +687,9 @@ class CurateTests(unittest.TestCase):
         with unittest.mock.patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[0]) or 0), \
                 unittest.mock.patch.object(stages, "batch_stages", stages.slow_stages), \
                 redirect_stdout(io.StringIO()), unittest.mock.patch("sys.stderr", io.StringIO()):
-            for minute in (0, 1):
+            for minute in (0, 1, 2):
                 self.assertEqual(stages.batch(self.ws, None, NOW + dt.timedelta(minutes=minute)), 0)
-        self.assertEqual(seen, ["knowledge_curate", "goalie"])
+        self.assertEqual(seen, ["knowledge_curate", "knowledge_curate", "goalie"])
         row = stages.load(self.ws, stages.BATCH)["stages"]["knowledge_curate"]
         self.assertIn("台帳を読めない", row["next_reason"])
         self.assertIn("15 分ごと", row["next_reason"])
@@ -404,7 +816,7 @@ class CurateTests(unittest.TestCase):
                          (2, {"pages": 2, "memories": 0}, ""))
         self.assertEqual(result["backlog"]["interval_min"], 30)    # 再訪待ちが溜まったので間隔が戻る
         self.assertIn("未処理 ページ 0・記憶 0、再訪待ち ページ 2・記憶 0", kc.describe(result))
-        (_, _, _, rule), = stages.slow_stages(self.ws, {}, later)
+        (_, _, _, rule), audit = stages.slow_stages(self.ws, {}, later)
         self.assertEqual(rule["every_min"], 30)
         self.assertIn("未処理＋再訪待ち 2 件", rule["reason"])
         self.assertIn("再訪待ち ページ 2", kc.doctor_lines(self.ws, later)[-1])
@@ -815,12 +1227,13 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(result["memories"], 1)
         self.assertTrue(kc.failed(result))
 
-    def test_disabled_does_not_project_old_warnings(self):
+    def test_disabled_projects_only_unresolved_warnings(self):
         self.page("broken").write_bytes(b"\xff")
         self.run_curate()
-        self.assertTrue(kc.warning_lines(self.ws))
+        warnings = kc.warning_lines(self.ws)
+        self.assertTrue(warnings)
         self.configure(enabled=False)
-        self.assertEqual(kc.warning_lines(self.ws), [])
+        self.assertEqual(kc.today_status(self.ws), ({}, warnings))
         self.assertEqual(self.run_curate()["state"], "disabled")
 
     def test_uncertain_visibility_and_incomplete_scan(self):
@@ -2216,7 +2629,7 @@ class CurateTests(unittest.TestCase):
                      resolved_at="2026-12-02T03:00:00+09:00"),
         }, "hold": kc.hold_record("leak", "2026-12-25T03:30:00+09:00")}
         kc.save_ledger(self.ws, ledger)
-        # 無効化されていても、台帳に保留が残っていれば出す。Today の表示は従来どおり（無効なら出さない）。
+        # 無効化されていても、台帳に保留が残っていれば出す。Today には未解消の警告だけを出す。
         (self.ws / ".goalie/config/goalie.json").write_text(json.dumps({"knowledge_curate": {"enabled": False}}),
                                                             encoding="utf-8")
         lines = kc.doctor_lines(self.ws)
@@ -2227,7 +2640,10 @@ class CurateTests(unittest.TestCase):
         text = "\n".join(lines)
         for secret in ("秘密の題", "別の題", "atom", str(self.ws), str(self.vault)):
             self.assertNotIn(secret, text)
-        self.assertEqual(kc.today_status(self.ws), ({}, []))
+        counts, warnings = kc.today_status(self.ws)
+        self.assertEqual(counts, {})
+        self.assertEqual(len(warnings), 2)
+        self.assertNotIn(kc.warning_id("invalid", "wiki:atom/解消済み.md"), str(warnings))
 
         ledger.pop("hold")
         for value in ledger["warnings"].values():

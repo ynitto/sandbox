@@ -147,6 +147,12 @@ class DecideTests(unittest.TestCase):
         self.assertFalse(stages.decide(rule, row, self.at(9, 4), self.limits)[0])
         self.assertTrue(stages.decide(rule, row, self.at(9, 5), self.limits)[0])
 
+    def test_every_minutes_after_clock_rollback(self):
+        row = {"ended_at": self.at(10).isoformat()}
+        self.assertTrue(stages.decide({"every_min": 15}, row, self.at(9), self.limits)[0])
+        row["ended_at"] = self.at(9).isoformat()
+        self.assertFalse(stages.decide({"every_min": 15}, row, self.at(9, 1), self.limits)[0])
+
     def test_interval_is_kept_within_limits(self):
         row = {"ended_at": self.at(9).isoformat()}
         due, _, next_at, _ = stages.decide({"every_min": 0}, row, self.at(9), {"min_interval_min": 3,
@@ -292,11 +298,29 @@ class SlowStageTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return fn(*args)
 
+    def configured_stages(self, hub, config, now=None):
+        # 常設の監査段を確認してから、各段の単独動作を検証する。
+        specs = stages.slow_stages(hub, config, now)
+        audit, = [spec for spec in specs if spec[0] == "knowledge_curate_audit"]
+        self.assertEqual(audit[2], [["knowledge_curate", "--dir", str(hub), "run", "--audit-only"]])
+        return [spec for spec in specs if spec != audit]
+
+    def test_audit_interval_caps_global_minimum(self):
+        now = dt.datetime.now().astimezone()
+        explore, audit = stages.slow_stages(self.ws, {})
+        row = {"ended_at": now.isoformat()}
+        for minutes, expected in ((14, [False, False]), (15, [False, True]), (59, [False, True]), (60, [True, True])):
+            later = now + dt.timedelta(minutes=minutes)
+            self.assertEqual([stages.decide(spec[3], row, later, {"min_interval_min": 60})[0]
+                              for spec in (explore, audit)], expected)
+        with self.assertRaises(ValueError):
+            stages.decide(dict(audit[3], max_every_min=True), row, now, {})
+
     def batch(self, now, main=None):
         calls = []
         # 設定に書いた段の番を検証するため、常設の日次の棚卸し（時刻次第で番になる）は除く（test_derivatives で検証）。
         with patch.object(goalie, "main", side_effect=main or (lambda argv: calls.append(argv) or 0)), \
-                patch.object(stages, "batch_stages", stages.slow_stages):
+                patch.object(stages, "batch_stages", self.configured_stages):
             code = self.quiet(stages.batch, self.ws, goalie, now)
         return code, calls
 
@@ -323,7 +347,7 @@ class SlowStageTests(unittest.TestCase):
         for minute in range(4):
             with patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[0] if argv[0] != "goalie"
                                                                                      else argv[-1]) or 0), \
-                    patch.object(stages, "batch_stages", stages.slow_stages):
+                    patch.object(stages, "batch_stages", self.configured_stages):
                 self.quiet(stages.batch, self.ws, goalie, now + dt.timedelta(minutes=minute * 2))
         # 1 回 1 件、印付けと harvest を交互に。harvest は目標ごとに 1 件。
         self.assertEqual(seen, ["intake_mark", str(self.ws), "intake_mark", str(other)])
@@ -429,34 +453,34 @@ class SlowStageTests(unittest.TestCase):
     def test_intake_stage_is_only_the_marking_batch(self):
         # 取得と集約マークダウンづくりは外の仕組み。goalie の段は印付け（marking）だけ。
         self.configure(intake={"public": ["C:/aggregated"], "private": ["C:/aggregated-private"], "me": ["にっと"]})
-        (key, name, commands, rule), = stages.slow_stages(self.ws, stages.read_config(self.ws))
+        (key, name, commands, rule), = self.configured_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual((key, name, rule), ("marking", "marking", {"every_min": 5}))
         # 旧名の schedule.intake は読まない（互換層は無い）。
         self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]},
                        schedule={"intake": {"every_min": 1}, "marking": {"every_min": 7}})
-        (_, _, _, rule), = stages.slow_stages(self.ws, stages.read_config(self.ws))
+        (_, _, _, rule), = self.configured_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual(rule, {"every_min": 7})
         self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, schedule={"intake": {"every_min": 1}})
-        (_, _, _, rule), = stages.slow_stages(self.ws, stages.read_config(self.ws))
+        (_, _, _, rule), = self.configured_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual(rule, {"every_min": 5})
         self.assertEqual(commands, [["intake_mark", "--dir", str(self.ws), "run", "--me", "にっと"]])
         # 置き場所か本人の呼び名が無ければ段を作らない。旧の取り込み設定（teams など）は読まない。
         for intake in ({"me": ["にっと"]}, {"public": ["C:/aggregated"]}, {"teams": ["C:/raw"], "me": ["にっと"]}):
             self.configure(intake=intake)
-            self.assertEqual(stages.slow_stages(self.ws, stages.read_config(self.ws)), [], intake)
+            self.assertEqual(self.configured_stages(self.ws, stages.read_config(self.ws)), [], intake)
         for old in ("intake_adapters", "intake_archive", "intake_cleanup", "raw_cleanup"):
             self.assertNotIn(old, stages.ALLOWED)
 
     def test_feed_limits_ignore_booleans(self):
         self.feed()
         config = {"feed_triage": {"max_per_day": True}}
-        commands = {key: cmds[0] for key, _, cmds, _ in stages.slow_stages(self.ws, config)}
+        commands = {key: cmds[0] for key, _, cmds, _ in self.configured_stages(self.ws, config)}
         self.assertNotIn("--max-per-day", commands["feed_triage"])
 
     def test_feed_triage_stage_comes_from_config(self):
         self.feed()
         self.configure(intake={"me": ["にっと"]}, feed_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
-        specs = {key: (commands, rule) for key, _name, commands, rule in stages.slow_stages(self.ws, stages.read_config(self.ws))}
+        specs = {key: (commands, rule) for key, _name, commands, rule in self.configured_stages(self.ws, stages.read_config(self.ws))}
         self.assertEqual(set(specs), {"feed_triage"})   # 旧の片付けの設定は読まない
         (triage, digest), rule = specs["feed_triage"]
         self.assertEqual(rule, {"every_min": 15})
@@ -476,7 +500,7 @@ class SlowStageTests(unittest.TestCase):
                     with self.subTest(listing=listing, feed=feed, digest=digest):
                         config = {"feed_triage": {"enabled": feed}, "knowledge_curate": {"enabled": False},
                                   "knowledge_digest": {} if digest is None else {"enabled": digest}}
-                        specs = stages.slow_stages(self.ws, config)
+                        specs = self.configured_stages(self.ws, config)
                         triage = listing and feed
                         expected = ["feed_triage"] if triage else []
                         if digest is True or (digest is None and triage):
@@ -489,13 +513,13 @@ class SlowStageTests(unittest.TestCase):
     def test_knowledge_digest_follows_feed_triage_and_can_be_disabled(self):
         self.feed()
         self.configure(feed_triage={}, knowledge_digest={"enabled": False})
-        specs = {key: commands for key, _name, commands, _rule in stages.slow_stages(self.ws, stages.read_config(self.ws))}
+        specs = {key: commands for key, _name, commands, _rule in self.configured_stages(self.ws, stages.read_config(self.ws))}
         self.assertEqual([argv[0] for argv in specs["feed_triage"]], ["feed_triage"])
         # 振り分けの設定がなくても、まとめの明示 ON なら同じ枠で単独実行する。
-        specs = stages.slow_stages(self.ws, {"knowledge_digest": {"enabled": True}})
+        specs = self.configured_stages(self.ws, {"knowledge_digest": {"enabled": True}})
         self.assertEqual([cmd[0] for cmd in specs[0][2]], ["knowledge_digest"])
         self.configure(knowledge_digest={})
-        self.assertEqual(stages.slow_stages(self.ws, stages.read_config(self.ws)), [])
+        self.assertEqual(self.configured_stages(self.ws, stages.read_config(self.ws)), [])
 
     def test_off_is_shared_by_stage_selection_and_runs(self):
         import feed_triage
@@ -514,13 +538,13 @@ class SlowStageTests(unittest.TestCase):
                     self.feed(listing)
                 self.configure(**config)
                 read = stages.read_config(self.ws)
-                self.assertEqual(stages.slow_stages(self.ws, read), [])
+                self.assertEqual(self.configured_stages(self.ws, read), [])
                 self.assertEqual(feed_switch.effective(self.ws)["triage"], False)
                 self.assertIs(knowledge_digest.settings(self.ws)["enabled"], False)
                 self.assertEqual(feed_triage.run(self.ws)["submitted"]["state"], "disabled")
                 # まとめを明示 ON にすると、一覧が止まっていても単独で動く。
                 self.configure(**config, knowledge_digest={"enabled": True})
-                specs = stages.slow_stages(self.ws, stages.read_config(self.ws))
+                specs = self.configured_stages(self.ws, stages.read_config(self.ws))
                 self.assertEqual([cmd[0] for cmd in specs[0][2]], ["knowledge_digest"])
                 self.assertIs(knowledge_digest.settings(self.ws)["enabled"], True)
 
