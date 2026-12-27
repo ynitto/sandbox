@@ -117,6 +117,7 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertIn("正常 不可視指示", output)
             self.assertIn("正常 outbox秘密情報", output)
             self.assertIn("正常 作法フック", output)
+            self.assertIn("フォルダに配置済み。稼働済みかは", output)
             prompt = self.hub / "copilot-automation-prompt.txt"
             prompt.write_text("古いプロンプト", encoding="utf-8")
             (self.box / runner.ENGINE_LEDGER).write_text('{"invalid": {}}', encoding="utf-8")
@@ -133,14 +134,22 @@ class PersonalOpsTest(unittest.TestCase):
         with zipfile.ZipFile(archive) as bundle:
             files = bundle.namelist()
             self.assertTrue(any(name.endswith("profile.json") for name in files), files)
-            self.assertTrue(any(name.endswith("hooks.json") for name in files), files)
-            manifests = [name for name in files if name.endswith("plugin.json")]
-            self.assertTrue(any(json.loads(bundle.read(name)).get("name") == "goalie" for name in manifests), files)
+            hooks = [json.loads(bundle.read(name)).get("hooks") for name in files if name.endswith("goalie.json")]
+            self.assertTrue(any(isinstance(item, dict) and "sessionStart" in item for item in hooks), files)
+            self.assertFalse(any(name.endswith("plugin.json") for name in files), files)
         code, output = self.cli("system", "e2e", "--dir", self.hub)
         self.assertEqual(code, 0, output)
         self.assertIn("合成 E2E 合格", output)
         self.assertEqual(list((deployment / "sync/outbox").iterdir()), [])
         self.assertEqual(list((self.box / "pending").iterdir()), [])
+        # 無い振り先・相対パスの振り先は、フックが効かないことを警告する
+        targets = json.loads((self.box / runner.TARGETS).read_text(encoding="utf-8"))
+        targets["targets"].update({"gone": {"dir": str(self.root / "gone")}, "rel": {"dir": "relative"}})
+        runner.save_targets(self.box, targets)
+        with patch.object(personal_ops.shutil, "which", side_effect=lambda name: sys.executable if name == "dagu" else which(name)):
+            _, output = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertIn(f"振り先 {self.root / 'gone'} が無いため、フックがありません", output)
+        self.assertIn("相対パスの振り先 relative にはフックを置けません", output)
 
     def test_doctor_accepts_local_default_only_when_teams_unused(self):
         targets = {"dev": {"dir": str(self.hub)}}
@@ -653,7 +662,7 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("一致 Dagu YAML（依頼の巡回）", output)
         self.assertIn("一致 Copilot プロンプト", output)
-        self.assertIn("一致 作法フック hooks.json", output)
+        self.assertIn(f"一致 作法フック（{self.hub}）", output)
         code, output = self.cli("system", "drift", "--dir", self.hub, "--stay", "50")
         self.assertEqual(code, 1, output)
         self.assertIn("Copilot プロンプト", output)

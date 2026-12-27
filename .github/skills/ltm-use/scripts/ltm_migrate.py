@@ -115,6 +115,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", choices=["folder", "obsidian"])
     parser.add_argument("--to", type=Path, help="folder の移行先（既定: memory/home-store）")
+    parser.add_argument("--vault", type=Path, help="obsidian の移行先の Vault（既定: 設定済みの Vault）")
+    parser.add_argument("--wiki-dir", help="Vault 内の Wiki のフォルダ（既定: llm-wiki）")
     parser.add_argument("--dry-run", action="store_true", help="変換と検証のみ")
     args = parser.parse_args()
     try:
@@ -128,9 +130,18 @@ def main():
             raise RuntimeError(f"移行元がありません: {source}")
         if args.backend:
             config["backend"] = args.backend
+        if args.vault:
+            vault = args.vault.expanduser().resolve()
+            if not vault.is_dir():
+                raise RuntimeError(f"Vault のフォルダがありません: {vault}")
+            config["vault"] = str(vault)
+        if args.wiki_dir:
+            config["wiki_dir"] = args.wiki_dir
         backend = store_backend.resolve_backend(config, registry)
         config["backend"] = backend
         if backend == "folder":
+            if args.vault or args.wiki_dir:
+                raise RuntimeError("--vault と --wiki-dir は obsidian バックエンド専用です")
             config["store_root"] = str((args.to or source.with_name("home-store")).expanduser().resolve())
         elif args.to:
             raise RuntimeError("--to は folder バックエンド専用です")

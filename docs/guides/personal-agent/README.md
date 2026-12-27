@@ -21,6 +21,8 @@
 番号（Enter: 1、q: 中止） >
 ```
 
+6 の「ステートマシンの検査を承認する」では、例外登録（期限・理由付きの名指し承認）の申請の確定と、登録中の例外の確認・取り消しもできます。goalie は LLM が書き込める場所のファイルを実行しません（制限は goalie が実行時に実行する経路だけで、コーディング作業自体は制限しません）。止まった検査は「今日」に件数だけ出て、詳細は Wiki の `private/実行の確認待ち.md` に出ます。ノートのチェックは申請・却下・取り消しで、申請は 6 を端末で開いたときに、対象・区分・コード一式の指紋・許可規則・期限・理由を見て確定します（確定されるのは画面に出した内容そのもので、表示の後に書き換えられていたら登録せずに表示し直します）。確定と例外での実行は、承認台帳と policy を LLM が書けないようにした環境で、人が policy に有効化を書いたときだけできます。書いていない環境でも申請は残せますが、確定も実行もしません（残した申請の却下はできます）。全体を緩めるスイッチはありません。詳しくは [不変条件と、止まった実行の通知・例外登録](../../../tools/goalie/README.md#不変条件と止まった実行の通知例外登録) を参照してください。
+
 本文の `.goalie/obsidian.json` と `.goalie/feed-events.json` は未移行時の例です。移行後はそれぞれ `.goalie/config/obsidian.json` と `.goalie/ledger/feed-events.json` を参照します。`.goalie/today-pilot/` は `.goalie/ledger/today-pilot/`、`.goalie/feed-inbox/` は `.goalie/queue/feed-inbox/` に移ります。
 
 4 はハブの `.goalie/` に平置きしていた Obsidian・取り込み・フィード・起動まわりのファイルを `config/`・`ledger/`・`queue/` に分けます（移した後に選ぶと元に戻します）。移す前に Dagu の agent-cycle・agent-batch と Copilot の定期実行を止めてください。詳しくは [置き場所を移す](../../../tools/goalie/README.md#ハブの-goalie-の置き場所を移す) を参照してください。
@@ -413,7 +415,7 @@ Teams から定型業務を受けたフォルダセッションは、作業フ�
 
 ### 作法を確かめるフック
 
-ウィザードは権限と作法の確認を一つの Goalie プラグインに設定する。Copilot の開始時・ツール実行前後から `goalie policy hook --event <イベント>` を呼ぶ。作法の規則はナレッジ検索・記録、指名されたマシンの終端、完了報告を確認する。quiet では記録のみ、active では不足を一定回数止める。他の振り先の対象依頼では作法確認の報告を結果に追加する。ハブの作業では結果の形式を変えないようにし、作法の記録は台帳に分ける。Copilot アプリへのプラグイン適用と既存フックからの切り替えはウィザードの案内に従う。旧 hookpack を新規に別途入れる必要はない。依頼が使うマシンを指名するときは `goalie.py job run` に `--machine <名前>` を付ける。Copilot アプリでの動作は未検証。
+ウィザードは権限と作法の確認を、ハブ・業務係・各振り先のフォルダの `.github/hooks/goalie.json` に設定する（Copilot アプリのプラグインは使わない）。Copilot の開始時・ツール実行前後から `goalie policy hook --event <イベント>` を呼ぶ。作法の規則はナレッジ検索・記録、指名されたマシンの終端、完了報告を確認する。quiet では記録のみ、active では不足を一定回数止める。他の振り先の対象依頼では作法確認の報告を結果に追加する。ハブの作業では結果の形式を変えないようにし、作法の記録は台帳に分ける。以前入れた goalie プラグインの取り外しと既存フックからの切り替えはウィザードの案内に従う。旧 hookpack を新規に別途入れる必要はない。依頼が使うマシンを指名するときは `goalie.py job run` に `--machine <名前>` を付ける。Copilot アプリでの動作は未検証。
 
 開発仕事は software-factory の `factory.json` に対象プロジェクト・作業フォルダ・`label`（例 `factory`）・`goalie_py` を設定し、`GITLAB_URL` と `GITLAB_TOKEN` を実行環境から渡す。対象ラベルと進捗ラベルを GitLab に用意し、[factory-controller DAG 例](../../../tools/software-factory/dags/factory-controller.example.yaml) のパスを置き換える。コントローラーがブランチ・MR・CI を扱い、人が MR を確認してマージする。
 
@@ -438,7 +440,7 @@ python -B tools/goalie/goalie.py system doctor --dir "<ハブ>"
 python -B tools/goalie/goalie.py system e2e --dir "<ハブ>"
 ```
 
-`doctor` は Dagu の PATH・DAG と change-watch 設定の参照先、同期フォルダ、宛先表、生成プロンプトとの差分、作法フック、実行ユーザーのアクセス権、エンジン設定と Kiro クレジット台帳を点検する。共有する取得元が未登録なら警告を 1 行出す。すべて非共有として扱う安全側なので、この警告だけでは不合格にしない。終了コードは合格が 0、指摘ありが 1。各指摘に対処を表示する。同期先が仮の場所のままで、`mode` か `gitlab_project` を持つ宛先も無いときは、Teams を使っていないものとして Teams 用の宛先を点検せず「未使用」と表示する。OneDrive の実同期、Copilot アプリ内のプロンプト貼り付けとプラグイン有効化、Kiro の実残量は実機で確認する。
+`doctor` は Dagu の PATH・DAG と change-watch 設定の参照先、同期フォルダ、宛先表、生成プロンプトとの差分、作法フック、実行ユーザーのアクセス権、エンジン設定と Kiro クレジット台帳を点検する。共有する取得元が未登録なら警告を 1 行出す。すべて非共有として扱う安全側なので、この警告だけでは不合格にしない。終了コードは合格が 0、指摘ありが 1。各指摘に対処を表示する。同期先が仮の場所のままで、`mode` か `gitlab_project` を持つ宛先も無いときは、Teams を使っていないものとして Teams 用の宛先を点検せず「未使用」と表示する。OneDrive の実同期、Copilot アプリ内のプロンプト貼り付けとフックの効き目、Kiro の実残量は実機で確認する。
 
 #### テストイベントの経路追跡
 
@@ -484,7 +486,7 @@ Power Automate では同期 outbox のファイル作成をトリガーに、末
 python -B tools/goalie/goalie.py system drift --dir "<ハブ>"
 ```
 
-対象は change-watch 設定、Dagu YAML（依頼の巡回・候補の収集・印付け）、Copilot 自動実行のプロンプト、作法フックのプラグイン一式、`targets.json`、出来事のフィードの設定（ウィザードで選んだ場合。`obsidian.json` の `feed.intake` と `policy.json` の `info_intake.harvest` が選択と違えば「手編集」）。ファイルごとに状態と対処を表示し、内容に違いがあれば差分（`-` が現在、`+` がウィザードの生成物）を添える。
+対象は change-watch 設定、Dagu YAML（依頼の巡回・候補の収集・印付け）、Copilot 自動実行のプロンプト、各フォルダの作法フック（`.github/hooks/goalie.json`）、`targets.json`、出来事のフィードの設定（ウィザードで選んだ場合。`obsidian.json` の `feed.intake` と `policy.json` の `info_intake.harvest` が選択と違えば「手編集」）。ファイルごとに状態と対処を表示し、内容に違いがあれば差分（`-` が現在、`+` がウィザードの生成物）を添える。
 
 | 状態 | 意味 |
 | --- | --- |
@@ -507,7 +509,7 @@ python -B tools/goalie/goalie.py system backup --dir "<ハブ>"
 python -B tools/goalie/goalie.py system restore --dir "<ハブ>" --input "<zip>"
 ```
 
-控えるもの: `targets.json`、ウィザードの記録、ハブと業務係の `policy.json`、ハブの `.goalie/obsidian.json`（Obsidian の接続とフィードの設定）、Copilot 自動実行のプロンプト、Dagu YAML、change-watch 設定、作法フックのプロファイルとプラグイン一式、Copilot と Kiro のスキル設定。
+控えるもの: `targets.json`、ウィザードの記録、ハブと業務係の `policy.json`、ハブの `.goalie/obsidian.json`（Obsidian の接続とフィードの設定）、Copilot 自動実行のプロンプト、Dagu YAML、change-watch 設定、作法フックのプロファイルと各フォルダのフック、Copilot と Kiro のスキル設定。
 
 含めないもの: 待ち行列と結果、提出台帳、Kiro クレジット台帳、ルーティング索引、成果物、ログ、秘密情報。JSON ではトークン・パスワード・API キーなどの名前の項目を取り除いて控える。認証情報付き URL や既知の形式のトークンなど、値から検出できる秘密情報も除去し、該当項目名を表示する。YAML とテキストでは、そうした項目に値が直接書かれていればファイルごと控えから外す（`${GITLAB_TOKEN}` のような環境変数の参照は控える）。
 

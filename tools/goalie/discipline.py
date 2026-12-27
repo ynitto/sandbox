@@ -283,7 +283,7 @@ def knowledge_skills(profile: dict) -> tuple[list[tuple[str, str]], list[str]]:
             continue
         cfg = configs.get(name)
         cfg = cfg if isinstance(cfg, dict) else {}
-        # backend=obsidian は書き込み先を obsidian-use の vault から読むので、store_root を持たない。
+        # backend=obsidian は書き込み先を 自身または obsidian-use の vault から読むので、store_root を持たない。
         if (any(isinstance(cfg.get(k), str) and cfg[k] for k in ("persona_home", "store_root", "vault", "wiki_root"))
                 or (cfg.get("backend") == "obsidian" and vault)):
             backend = cfg.get("backend") if isinstance(cfg.get("backend"), str) else ""

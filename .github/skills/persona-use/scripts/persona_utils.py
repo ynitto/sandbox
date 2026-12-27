@@ -101,6 +101,16 @@ def _regular_path(path: Path) -> None:
                 raise RuntimeError("ペルソナの保存先にジャンクションは使えません")
 
 
+def _obsidian_settings(config: dict) -> dict:
+    """自分の設定に vault があればそれだけを使い、無ければ obsidian-use の設定を借りる。"""
+    if config.get("vault"):
+        return config
+    shared = _load_registry().get("skill_configs", {}).get("obsidian-use", {})
+    if not isinstance(shared, dict):
+        raise RuntimeError("obsidian-use の設定が不正です")
+    return {**shared, "wiki_dir": config["wiki_dir"]} if config.get("wiki_dir") else shared
+
+
 def resolve_persona_home(config: dict) -> Path:
     """Obsidian backend uses the same Vault/Wiki selection as wiki-use."""
     backend = config.get("backend", "folder")
@@ -108,17 +118,15 @@ def resolve_persona_home(config: dict) -> Path:
         return Path(os.path.expanduser(config["persona_home"]))
     if backend != "obsidian":
         raise RuntimeError(f"未対応の persona-use backend: {backend}")
-    obsidian = _load_registry().get("skill_configs", {}).get("obsidian-use", {})
-    if not isinstance(obsidian, dict):
-        raise RuntimeError("obsidian-use の設定が不正です")
+    obsidian = _obsidian_settings(config)
     vault_value = obsidian.get("vault")
     folder_value = obsidian.get("wiki_dir") or "llm-wiki"
     if not isinstance(vault_value, str) or not isinstance(folder_value, str):
-        raise RuntimeError("obsidian-use の vault と wiki_dir を設定してください")
+        raise RuntimeError("vault を設定してください（persona-use の設定、または obsidian-use の設定）")
     vault = Path(vault_value).expanduser()
     folder = Path(folder_value)
     if not vault.is_absolute() or not vault.is_dir() or not folder.parts or folder.anchor or ".." in folder.parts:
-        raise RuntimeError("obsidian-use の Vault 設定が不正です")
+        raise RuntimeError("Vault の設定（vault・wiki_dir）が不正です")
     target = vault / folder / "private/persona"
     _regular_path(target)
     if target.exists():
@@ -169,10 +177,15 @@ def prepare_persona_home(config: dict, *, notice_file: str | None = None) -> Pat
     return home
 
 
-def configured_backend(existing: dict, backend: str, persona_home: str | None = None) -> dict:
+def configured_backend(existing: dict, backend: str, persona_home: str | None = None, *,
+                       vault: str | None = None, wiki_dir: str | None = None) -> dict:
     config = dict(existing)
     if backend == "obsidian":
-        target = resolve_persona_home({"backend": "obsidian"})
+        if vault:
+            config["vault"] = str(Path(vault).expanduser().resolve())
+        if wiki_dir:
+            config["wiki_dir"] = wiki_dir
+        target = resolve_persona_home({**config, "backend": "obsidian"})
         # A backend switch must not strand the old profile or pending observations.
         if existing:
             old = resolve_persona_home(existing)

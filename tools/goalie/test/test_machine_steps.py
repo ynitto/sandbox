@@ -654,6 +654,21 @@ transitions:
         self.assertIn("承認されていません", text)
         self.assertFalse((self.dest / "ran.txt").exists())
 
+    def test_job_block_fingerprint_matches_wizard_proposal(self):
+        # 実ジョブの経路で止まったときにブロックへ入る指紋が、ウィザードで見せる案の指紋と同じこと
+        import execution_exceptions
+
+        self.checked_machine()
+        self.policy(exceptions_enabled=True)
+        self.hand("checked")
+        (block,) = execution_exceptions.visible_blocks(self.box)
+        self.assertEqual(block["reason_code"], "unapproved")
+        self.assertTrue(block["fingerprint"])
+        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["machine"] == "checked"]
+        self.assertEqual(block["machine"], item["machine"])
+        self.assertEqual(block["target"], item["target"])
+        self.assertEqual(block["fingerprint"], execution_exceptions.proposal_fingerprint(item["proposal"]))
+
     def test_goalie_runs_the_approved_check_and_retries_with_its_output(self):
         self.checked_machine()
         self.policy()

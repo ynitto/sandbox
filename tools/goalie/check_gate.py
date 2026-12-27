@@ -30,6 +30,13 @@
 - 実行の直前の照合は写しの後にもう一度: 作業フォルダとハブの写しを一時フォルダへ写したあと、承認台帳と同じ
   排他の中で最新の承認・policy・deny・実行ファイル・固定した写しを照合し直し、違えば検査未実施にする。
 
+不変条件（長期方針）: goalie は LLM が書き込める場所のファイルを実行しない。制限の対象は goalie が
+実行時に LLM の書けるファイルを実行する経路だけであり、コーディング作業自体は制限しない。既定は厳格で、
+例外は対象を名指しした明示登録（期限・理由・版と共有/非共有の区分の固定。execution_exceptions）だけ。
+全体を緩めるスイッチ（全部許可）は作らない。例外もこの承認台帳に入り、policy ∩ deny の再評価を通る
+（二重の許可経路は作らない）。例外の承認は、取り消しの印が無く、policy に "exceptions_enabled": true が
+あるときだけ通る（承認台帳と policy を LLM が書けない環境が前提）。
+
 標準ライブラリだけで動く。
 """
 from __future__ import annotations
@@ -43,6 +50,7 @@ import stat
 import subprocess
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 POLICY_NAME = "check-policy.json"
@@ -88,7 +96,11 @@ ENV_KEEP = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP",
 
 
 class GateError(Exception):
-    """検査を実行してよいと言えない（確認待ちの理由）。"""
+    """検査を実行してよいと言えない（確認待ちの理由）。code はブロック台帳の集約に使う理由コード。"""
+
+    def __init__(self, message: str, code: str = "blocked"):
+        super().__init__(message)
+        self.code = code
 
 
 # ---------------------------------------------------------------- policy
@@ -211,12 +223,12 @@ def executor_kind(command: str, declared: "str | None") -> "tuple[str, Path]":
     exe = resolve_exe(command)
     kind = classify(command, exe)
     if kind == "runner":
-        raise GateError(f"検査の実行ファイル {command}（実体 {exe.name}）は作業先のコードを動かす実行器なので受けません")
+        raise GateError(f"検査の実行ファイル {command}（実体 {exe.name}）は作業先のコードを動かす実行器なので受けません", "executor-runner")
     if kind == "generic":
         return "generic", exe
     if declared != DEDICATED:
         raise GateError(f"検査の実行ファイル {command} は、汎用の実行器か検査専用かを決められません"
-                        f"（検査専用なら規則に \"executor\": \"{DEDICATED}\" を書きます）")
+                        f"（検査専用なら規則に \"executor\": \"{DEDICATED}\" を書きます）", "executor-unknown")
     return DEDICATED, exe
 
 
@@ -474,41 +486,156 @@ def propose(box: Path, *, machine: str, source: str, files_digest: str, target: 
     return out
 
 
-def find_approval(box: Path, source: str, files_digest: str, target: str) -> "dict | None":
+def exception_of(approval: dict) -> "dict | None":
+    """承認に付いた例外登録（期限・理由・区分・版）。通常のウィザード承認には無い。"""
+    value = approval.get("exception") if isinstance(approval, dict) else None
+    return value if isinstance(value, dict) and value.get("id") else None
+
+
+def _parse_time(value) -> "datetime | None":
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def exception_expired(approval: dict, now: "datetime | None" = None) -> bool:
+    """例外登録の期限切れ（期限が読めない例外も期限切れとして扱い、実行を許可しない）。"""
+    exception = exception_of(approval)
+    if exception is None:
+        return False
+    expires = _parse_time(exception.get("expires_at"))
+    return expires is None or expires <= (now or datetime.now(timezone.utc))
+
+
+def exception_hold(box: Path, approval: dict) -> str:
+    """例外登録の承認を実行に使えない理由のコード（使えるなら空）。
+
+    取り消しの印は承認台帳の例外の中にある（LLM が書ける控えの台帳だけには頼らない）。加えて、控えの
+    台帳が読めない・控えが無い・控えに取り消しの印があるときも実行しない（fail-closed）。
+    """
+    exception = exception_of(approval)
+    if exception is None:
+        return ""
+    if exception.get("revoke_requested_at") or exception.get("revoked_at"):
+        return "exception-revoked"
+    import execution_exceptions
+
+    return execution_exceptions.record_hold(box, approval)
+
+
+def exception_revoked(box: Path, approval: dict) -> bool:
+    """例外登録の承認を実行に使えないか（取り消しの印・控えを確かめられない場合を含む）。"""
+    return bool(exception_hold(box, approval))
+
+
+def mark_exception_revoking(box: Path, approval_id: str, exception_id: str, stamp: str) -> bool:
+    """承認台帳の例外に取り消しの印を付ける（以後、この承認では実行しない）。見つかれば True。"""
+    import runner
+
+    with runner.result_export_lock(box / LOCK_NAME, blocking=True):
+        items = load_approvals(box)
+        found = changed = False
+        for item in items:
+            exception = exception_of(item)
+            if exception is None or str(exception["id"]) != str(exception_id):
+                continue
+            if approval_id and str(item.get("id")) != str(approval_id):
+                continue
+            found = True
+            if not exception.get("revoke_requested_at"):
+                exception["revoke_requested_at"] = stamp
+                changed = True
+        if changed:
+            runner.write_export_json(box / APPROVALS_NAME, {"approvals": items})
+        return found
+
+
+def find_approval(box: Path, source: str, files_digest: str, target: str,
+                  now: "datetime | None" = None) -> "dict | None":
     for item in reversed(load_approvals(box)):
         if (item.get("source") == source and item.get("files_digest") == files_digest
-                and item.get("target") == target and item.get("approved_at")):
+                and item.get("target") == target and item.get("approved_at")
+                and not exception_expired(item, now) and not exception_revoked(box, item)):
             return item
     return None
 
 
-def effective(box: Path, approval: dict, state: str, spec: dict, target: str, workdir: Path) -> dict:
-    """実行の直前の照合（実効権限 = 承認 ∩ 最新の policy）。通れば実行条件、通らなければ GateError。"""
+def find_expired_exception(box: Path, source: str, files_digest: str, target: str,
+                           now: "datetime | None" = None) -> "dict | None":
+    """期限切れで確認待ちに戻った例外承認（理由を「期限切れ」と出すため）。"""
+    for item in reversed(load_approvals(box)):
+        if (item.get("source") == source and item.get("files_digest") == files_digest
+                and item.get("target") == target and item.get("approved_at")
+                and exception_expired(item, now)):
+            return item
+    return None
+
+
+def remove_approval(box: Path, approval_id: str) -> int:
+    """承認を台帳から取り消す（例外の取り消し用）。消した件数を返す。"""
+    import runner
+
+    with runner.result_export_lock(box / LOCK_NAME, blocking=True):
+        items = load_approvals(box)
+        kept = [item for item in items if str(item.get("id")) != str(approval_id)]
+        if len(kept) == len(items):
+            return 0
+        runner.write_export_json(box / APPROVALS_NAME, {"approvals": kept})
+        shutil.rmtree(box / BUNDLES_DIR / str(approval_id), ignore_errors=True)
+        return len(items) - len(kept)
+
+
+def effective(box: Path, approval: dict, state: str, spec: dict, target: str, workdir: Path,
+              visibility: "str | None" = None, version: "str | None" = None,
+              now: "datetime | None" = None) -> dict:
+    """実行の直前の照合（実効権限 = 承認 ∩ 最新の policy）。通れば実行条件、通らなければ GateError。
+
+    例外登録の承認は、期限・共有/非共有の区分・版もここで再照合する（不一致・期限切れは実行しない）。
+    """
+    exception = exception_of(approval)
+    if exception is not None:
+        hold = exception_hold(box, approval)
+        if hold == "exception-revoked":
+            raise GateError(f"ステート {state} の検査の例外登録は取り消されています", "exception-revoked")
+        if hold:
+            raise GateError(f"ステート {state} の検査の例外登録の控えを確かめられないので実行しません"
+                            "（ウィザードで登録し直します）", hold)
+        if exception_expired(approval, now):
+            raise GateError(f"ステート {state} の検査の例外登録は期限切れです（確認待ちに戻ります）", "exception-expired")
+        if visibility is not None and exception.get("visibility") != visibility:
+            raise GateError(f"ステート {state} の検査の共有/非共有の区分が例外登録のときと違います", "visibility-mismatch")
+        if version is not None and exception.get("version") != version:
+            raise GateError(f"ステート {state} の検査の版が例外登録のときと違います", "version-mismatch")
     approved = (approval.get("checks") or {}).get(state)
     if not isinstance(approved, dict):
-        raise GateError(f"ステート {state} の検査は承認されていません")
+        raise GateError(f"ステート {state} の検査は承認されていません", "unapproved")
     argv = [spec["command"], *[str(a) for a in spec.get("args") or []]]
     if argv != approved.get("argv") or int(spec.get("timeout_sec") or 0) != approved.get("timeout_sec"):
-        raise GateError(f"ステート {state} の検査が承認した形と違います")
+        raise GateError(f"ステート {state} の検査が承認した形と違います", "shape-changed")
     if str(workdir) != approved.get("workdir"):
-        raise GateError(f"ステート {state} の検査の作業先が承認したものと違います")
+        raise GateError(f"ステート {state} の検査の作業先が承認したものと違います", "shape-changed")
     policy = load_policy(box)
+    if exception is not None and policy.get("exceptions_enabled") is not True:
+        raise GateError(f"ステート {state} の検査は例外登録の承認ですが、この環境では例外登録を使えません"
+                        "（policy に \"exceptions_enabled\": true がありません）", "exception-disabled")
     blocked = denied(policy, argv)
     if blocked:
-        raise GateError(f"ステート {state} の検査は policy の deny（{' '.join(blocked)}）に当たります")
+        raise GateError(f"ステート {state} の検査は policy の deny（{' '.join(blocked)}）に当たります", "deny")
     hit = match_rule(policy, argv, target)
     if hit is None or hit[1]["id"] != approved.get("rule_id") or rule_hash(policy, hit[0]) != approved.get("rule_hash"):
-        raise GateError(f"ステート {state} の検査の policy の規則が承認したときと変わりました（再承認が要ります）")
+        raise GateError(f"ステート {state} の検査の policy の規則が承認したときと変わりました（再承認が要ります）", "policy-changed")
     kind, exe = executor_kind(argv[0], hit[1].get("executor"))
     if str(exe) != approved.get("exe") or _sha(exe.read_bytes()) != approved.get("exe_sha256"):
-        raise GateError(f"ステート {state} の検査の実行ファイルが承認したときと変わりました")
+        raise GateError(f"ステート {state} の検査の実行ファイルが承認したときと変わりました", "exe-changed")
     declared = list(hit[1].get("path_args") or [])
     if declared != approved.get("path_args") or file_digests(argv, workdir, declared) != approved.get("files"):
-        raise GateError(f"ステート {state} の検査のスクリプトが承認したときと変わりました")
+        raise GateError(f"ステート {state} の検査のスクリプトが承認したときと変わりました", "script-changed")
     bundle, code = approved.get("bundle"), None
     folder = script_dir(argv, workdir, kind, declared)
     if kind != approved.get("executor") or (folder is not None) != bool(bundle):
-        raise GateError(f"ステート {state} の検査の形が承認したときと違います（再承認が要ります）")
+        raise GateError(f"ステート {state} の検査の形が承認したときと違います（再承認が要ります）", "shape-changed")
     if bundle:
         if folder != bundle.get("dir") or tree_digest(workdir / bundle["dir"]) != bundle.get("digest"):
             raise GateError(f"ステート {state} の検査のフォルダ（{bundle.get('dir')}）が承認したときと変わりました")
@@ -523,7 +650,9 @@ def effective(box: Path, approval: dict, state: str, spec: dict, target: str, wo
             "files": approved.get("files") or {},
             "bundle": {"path": str(code), "dir": bundle["dir"], "digest": bundle["digest"]} if bundle else None,
             "rule_id": approved["rule_id"], "rule_hash": approved["rule_hash"],
-            "policy_version": policy_version(policy), "approval_id": approval.get("id")}
+            "policy_version": policy_version(policy), "approval_id": approval.get("id"),
+            "exception_id": exception.get("id") if exception else None,
+            "exception_expires_at": exception.get("expires_at") if exception else None}
 
 
 # ---------------------------------------------------------------- 実行
@@ -558,7 +687,8 @@ def run(condition: dict, workdir: Path, *, recheck=None, lock: "Path | None" = N
     from contextlib import nullcontext
 
     started = time.time()
-    record = {key: condition[key] for key in ("rule_id", "rule_hash", "policy_version", "approval_id")}
+    record = {key: condition.get(key) for key in
+              ("rule_id", "rule_hash", "policy_version", "approval_id", "exception_id")}
 
     def not_run(message: str) -> dict:
         return {**record, "status": "not_run", "exit": None, "output": message,
@@ -598,7 +728,8 @@ def run(condition: dict, workdir: Path, *, recheck=None, lock: "Path | None" = N
                         latest = recheck()
                     except GateError as error:
                         return not_run(f"起動の直前の照合で止めました: {error}")
-                    keys = ("argv", "timeout_sec", "path_args", "files", "bundle", "rule_id", "rule_hash", "approval_id")
+                    keys = ("argv", "timeout_sec", "path_args", "files", "bundle", "rule_id", "rule_hash", "approval_id",
+                            "exception_id")
                     if any(latest.get(key) != condition.get(key) for key in keys):
                         return not_run("起動の直前の照合で止めました: 承認か policy の規則が写している間に変わりました")
                     record["policy_version"] = latest.get("policy_version", record["policy_version"])

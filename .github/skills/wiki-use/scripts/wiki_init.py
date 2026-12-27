@@ -6,10 +6,13 @@ wiki_init.py — Wiki を初期化する
   python scripts/wiki_init.py              # 対話的に設定して初期化
   python scripts/wiki_init.py --non-interactive \
       --wiki-root ~/Documents/wiki         # 非対話モード
+  python scripts/wiki_init.py --backend obsidian \
+      --vault ~/Documents/Obsidian/Main    # Obsidian の Vault に置く
 """
 
 import argparse
 import os
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -259,6 +262,34 @@ def cmd_init_non_interactive(wiki_root_str: str) -> None:
     print("[OK] 初期化完了")
 
 
+def init_obsidian(vault: Path, wiki_dir: str) -> None:
+    """Vault 内に Wiki を作り、wiki-use の設定だけに保存先を書く（obsidian-use の設定は変えない）。"""
+    from knowledge_store import find_vault_py
+
+    vault = vault.expanduser().resolve()
+    folder = Path(wiki_dir)
+    if not vault.is_dir():
+        raise RuntimeError(f"Vault のフォルダがありません: {vault}")
+    if not folder.parts or folder.anchor or ".." in folder.parts:
+        raise RuntimeError("--wiki-dir には Vault 内の相対フォルダを指定してください")
+    result = subprocess.run(
+        [sys.executable, str(find_vault_py(None)), "init", "--vault", str(vault),
+         "--wiki-dir", folder.as_posix(), "--no-config"],
+        capture_output=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "Vault に Wiki を作れませんでした")
+    root = vault / folder
+    (sources_dir(root) / "assets").mkdir(parents=True, exist_ok=True)
+    today = date.today().isoformat()
+    for name, template in (("hot.md", HOT_TEMPLATE), ("queries.md", QUERIES_TEMPLATE)):
+        path = root / "meta" / name
+        if not path.exists():
+            path.write_text(template.format(today=today), encoding="utf-8")
+    existing = load_registry().get("skill_configs", {}).get(SKILL_NAME) or {}
+    save_config({**existing, "backend": "obsidian", "vault": str(vault), "wiki_dir": folder.as_posix()})
+    print(f"[OK] 初期化完了: {root}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Wiki を初期化する",
@@ -269,11 +300,24 @@ def main() -> None:
         action="store_true",
         help="非対話モード（--wiki-root が必須）",
     )
-    parser.add_argument("--backend", choices=["folder"], help="フォルダストアを初期化する")
+    parser.add_argument("--backend", choices=["folder", "obsidian"], help="保存先の種類")
     parser.add_argument("--store-root", type=Path, help="フォルダストアの保存ルート")
+    parser.add_argument("--vault", type=Path, help="obsidian の Vault のフォルダ")
+    parser.add_argument("--wiki-dir", help="Vault 内の Wiki のフォルダ（既定: llm-wiki）")
     parser.add_argument("--wiki-root", help="wiki のルートディレクトリ")
 
     args = parser.parse_args()
+
+    if args.backend == "obsidian":
+        if not args.vault or args.store_root or args.wiki_root:
+            parser.error("--backend obsidian と --vault を組み合わせて指定してください")
+        try:
+            init_obsidian(args.vault, args.wiki_dir or "llm-wiki")
+        except (OSError, RuntimeError) as exc:
+            parser.exit(1, f"[ERROR] {exc}\n")
+        return
+    if args.vault or args.wiki_dir:
+        parser.error("--vault と --wiki-dir は --backend obsidian と一緒に指定してください")
 
     if args.backend or args.store_root:
         if not (args.backend and args.store_root) or args.wiki_root:
