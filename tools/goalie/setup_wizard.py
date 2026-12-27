@@ -3677,6 +3677,7 @@ def remove_legacy(hub, selected):
     git = shutil.which("git")
     repo = subprocess.run([git, "-C", str(hub), "rev-parse", "--is-inside-work-tree"],
                           capture_output=True) if git else None
+    ancestor_git = any((parent / ".git").exists() for parent in (hub, *hub.parents))
     if repo is not None and repo.returncode == 0 and repo.stdout.strip() == b"true":
         ignored = subprocess.run([git, "-C", str(hub), "check-ignore", "-q", "--", str(backup)],
                                  capture_output=True)
@@ -3686,7 +3687,10 @@ def remove_legacy(hub, selected):
             print("控えの置き場所が Git で除外されていないため、控えも削除も行いません。"
                   ".goalie/ を Git 除外（.gitignore）してから再実行してください。")
             return
-    elif (hub / ".git").exists():
+    elif ancestor_git or (repo is not None and repo.returncode == 0
+                           and repo.stdout.strip() not in (b"true", b"false")):
+        # 祖先に .git があるのに確定できない、Git の出力が不明、のいずれも非Gitと推測しない。
+        # .git がどこにも無く Git 自体も無い場合だけ非Gitとして進める。
         print("Git の状態を確認できないため、控えも削除も行いません。")
         return
     folder.mkdir(parents=True, exist_ok=True)

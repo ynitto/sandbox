@@ -2400,6 +2400,20 @@ class LegacyCleanupTests(unittest.TestCase):
         self.assertNotIn("wiki", self.config.read_text())
         self.assertTrue(list(self.hub.glob(".goalie/backups/*.zip")))
 
+    def test_backup_stops_when_ancestor_git_unconfirmed(self):
+        self.config.write_text(json.dumps({"intake": {"wiki": "secret"}}))
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)   # hub の祖先が Git 管理
+        real_run = setup_wizard.subprocess.run
+        def broken(*args, **kwargs):
+            if "rev-parse" in args[0]:
+                return subprocess.CompletedProcess(args[0], 128, b"", b"fatal")
+            return real_run(*args, **kwargs)
+        with patch.object(setup_wizard.subprocess, "run", broken):
+            output = self.dialog("全部", "y")
+        self.assertIn("Git の状態を確認できない", output)
+        self.assertIn("wiki", self.config.read_text())
+        self.assertFalse((self.hub / ".goalie/backups").exists())
+
     def test_backup_failure_and_alternate_execution(self):
         old = self.root / "goalie.py"
         old.touch()
