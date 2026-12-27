@@ -1009,14 +1009,14 @@ transitions:
 
     def dedicated_exe(self, name: str = "my-check") -> Path:
         """検査専用の実行ファイルの見立て。本物のバイナリ（ELF・PE）の写しにする（検査の経路の専用の実行ファイルは
-        バイナリだけ受けるため）。POSIX は test コマンドの写し（引数の文字列が空でなければ 0 で終わる）。"""
+        バイナリだけ受けるため）。POSIX は true コマンドの写し（引数によらず 0 で終わる。argv[0] の名前で振る舞いが変わる busybox 等を避ける）。"""
         if os.name == "nt":
             path = self.bin_dir() / f"{name}.exe"
             shutil.copy2(sys.executable, path)   # Windows では照合までしか確かめない
             return path
-        found = shutil.which("test")
+        found = shutil.which("true")
         if not found or check_gate.exe_nature(Path(found).resolve()) != "binary":
-            self.skipTest("バイナリの test コマンドが無い")
+            self.skipTest("バイナリの true コマンドが無い")
         path = self.bin_dir() / name
         shutil.copy2(Path(found).resolve(), path)
         path.chmod(0o755)
@@ -1148,7 +1148,8 @@ transitions:
         spec = {"command": "my-check", "args": ["report.md"], "timeout_sec": 10}
         condition = check_gate.effective(self.box, entry, "work", spec, "app", self.dest)
         if os.name != "nt":   # Windows の .bat の起動は CI の環境に左右されるので、照合までにする
-            self.assertEqual(check_gate.run(condition, self.dest)["status"], "passed")
+            result = check_gate.run(condition, self.dest)
+            self.assertEqual(result["status"], "passed", result)
         self.policy([base])   # 宣言を外したら止まる
         with self.assertRaises(check_gate.GateError):
             check_gate.effective(self.box, entry, "work", spec, "app", self.dest)
