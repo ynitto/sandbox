@@ -254,6 +254,53 @@ class DigestTest(unittest.TestCase):
         state = json.loads(self.state_path.read_text(encoding="utf-8"))
         self.assertEqual(state["sources"]["__all__"]["reported_ids"], ["abc", "def"])
 
+    def test_rows_without_readable_runs_are_unconfirmed(self):
+        self.config["dry_run"] = False
+        self.history([{"run": "abc"}, {"dagRunId": "no-time", "status": "failed"}])
+        code, body, _ = self.invoke()
+        self.assertEqual(code, 3)
+        self.assertIn("未確認（履歴を取得できませんでした）", body)
+        self.assertIn("nightly — 履歴に 2 行ありますが、実行として読める行がありません", body)
+        self.assertNotIn("実行失敗はありません", body)
+        self.opener.assert_called_once()
+        self.assertFalse(self.state_path.exists())
+
+    def test_unreadable_status_is_unconfirmed(self):
+        self.config["dry_run"] = False
+        numeric = self.record("numeric")
+        numeric["status"] = 4
+        missing = self.record("missing", hours=2)
+        del missing["status"]
+        clean = self.record("clean", "succeeded", hours=3)
+        clean["nodes"] = [{"name": "準備", "status": "succeeded"}]
+        self.history([numeric, missing, clean])
+        code, body, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertIn("未確認（ステータスを読めない実行）", body)
+        self.assertIn("nightly — 実行 ID: numeric", body)
+        self.assertIn("nightly — 実行 ID: missing", body)
+        self.assertNotIn("実行失敗はありません", body)
+        self.opener.assert_called_once()
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(state["sources"]["nightly"]["reported_ids"], ["numeric", "missing"])
+
+        second = self.invoke()
+        self.assertEqual(second[0], 0)
+        self.assertIn("✅ Dagu の実行失敗はありません", second[1])
+        self.opener.assert_called_once()
+
+    def test_numeric_status_with_label(self):
+        run = self.record("labeled")
+        run["status"] = 4
+        run["statusLabel"] = "Failed"
+        run["nodes"] = [{"name": "収集", "status": 3, "statusLabel": "failed"},
+                        {"name": "準備", "status": 4, "statusLabel": "succeeded"}]
+        self.history([run])
+        code, body, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertIn("失敗ステップ: 収集 — 実行 ID: labeled", body)
+        self.assertNotIn("未確認", body)
+
     def test_failed_post_leaves_state_untouched(self):
         self.config["dry_run"] = False
         self.state(self.at(2), ["previous"])
