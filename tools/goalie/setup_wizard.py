@@ -2011,7 +2011,8 @@ class Wizard:
             self.note("ナレッジの整理の設定を確認できませんでした。")
             return
         if isinstance(saved, dict) and saved.get("enabled") is False:
-            self.note("ナレッジの整理は設定で無効です（knowledge_curate.enabled: false）。")
+            self.note("ナレッジの整理は設定で無効です（knowledge_curate.enabled: false。"
+                      "探索と反映は停止し、既存の共有提案の撤回・監査だけ続けます）。")
             return
         self.note("ナレッジの整理は既定で有効です。既定では 15 分ごとに少しずつ、"
                   f"{self.knowledge_wiki.as_posix()}/curate/（非共有は private/curate/）に提案ノートだけを書きます。"

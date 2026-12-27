@@ -160,7 +160,7 @@ def normalize(text: str) -> str:
 # ---------------------------------------------------------------- 設定
 
 def settings(hub: Path) -> dict:
-    """goalie.json の knowledge_curate。既定で有効（enabled が false のときだけ停止する）。
+    """goalie.json の knowledge_curate。既定で有効（enabled が false でも撤回・監査は続ける）。
 
     型が不正な項目は既定値に倒す。
     まとめて承認する種類の自動化は実績だけで決める。"""
@@ -766,8 +766,6 @@ def warning_lines(hub: Path) -> list[str]:
 
 def today_status(hub: Path) -> tuple[dict, list[str]]:
     """Today へは固定の種別名、警告 ID と現在の件数だけを渡す（対象の名前・パスは出さない）。"""
-    if not settings(hub)["enabled"]:
-        return {}, []
     try:
         ledger = load_ledger(hub)
     except ValueError:
@@ -777,7 +775,7 @@ def today_status(hub: Path) -> tuple[dict, list[str]]:
         if row.get("resolved_at") or row["count"] <= 0:
             continue
         lines.append(f"- `{key}` {WARNING_LABELS[row['kind']]}（{row['count']} 件）")
-    return ledger["counts"], lines
+    return (ledger["counts"] if settings(hub)["enabled"] else {}), lines
 
 
 def _stamp(value) -> str:
@@ -1471,7 +1469,7 @@ def run(hub: Path, *, max_pages: int | None = None, max_memories: int | None = N
         now: dt.datetime | None = None, audit_only: bool = False) -> dict:
     hub = Path(hub)
     conf = settings(hub)
-    if not conf["enabled"]:
+    if not conf["enabled"] and not audit_only:
         return {"state": "disabled"}
     paths = kd.wiki_paths(hub)
     now = now or _now()
@@ -1482,6 +1480,8 @@ def run(hub: Path, *, max_pages: int | None = None, max_memories: int | None = N
     try:
         with runner.result_export_lock(lock):
             if paths is None:
+                if not conf["enabled"]:
+                    return {"state": "no-wiki"}
                 try:
                     ledger = load_ledger(hub)
                 except ValueError:
@@ -1509,12 +1509,14 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime, audit
     stamp = now.isoformat(timespec="seconds")
     today = now.date()
     found: list[tuple[str, str]] = []
-    result = {"state": "done", "audit_only": audit_only, "pages": 0, "memories": 0, "proposals": {"public": 0, "private": 0},
+    result = {"state": "done", "audit_only": audit_only, "withdraw_only": not conf["enabled"],
+              "pages": 0, "memories": 0, "proposals": {"public": 0, "private": 0},
               "rejected": 0, "resolved": 0, "remaining": {"pages": 0, "memories": 0},
               "recheck": {"pages": 0, "memories": 0}, "failed": [],
               "missing": 0, "withdrawn": 0, "restored": 0, "hold": ""}
     if not wiki.is_dir():
-        ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=stamp)
+        if conf["enabled"]:
+            ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=stamp)
         save_ledger(hub, ledger)
         return {**result, "state": "no-wiki"}
     try:
@@ -1522,7 +1524,8 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime, audit
     except (OSError, ValueError):
         found.append(("private", "wiki"))
         # 数えられなかった回は不明にする（直前の成功計測は区別して残す）。
-        ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=stamp)
+        if conf["enabled"]:
+            ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=stamp)
         record_warnings(ledger, found, stamp, resolve=False)
         save_ledger(hub, ledger)
         return {**result, "warnings": {"private": 1}}
@@ -1564,7 +1567,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime, audit
     writer = NoteWriter(wiki, vault, ledger, stamp, conf, tokens, found, result, private_ready, blocked,
                         hub=hub, base=base)
     writer.current = {**pages, **memories}
-    writer.read_answers()
+    writer.read_answers(pages)
     if writer.release_hold and not journal_ok:
         # 保留の解除は競合を消さない。解除済みの印を付け、非共有化の監査には引き続き使う。
         journal_ok = accept_conflicts(ledger, stamp)
@@ -1586,15 +1589,17 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime, audit
                               for kind in ("pages", "memories")}}
     # 未処理＋再訪待ちの件数は、両方の層を数えきれた回だけ残す（読めなかった層を 0 件と取り違えて間隔を延ばさない）。
     if result["failed"] or not writer.visibility_ok or result.get("findings_incomplete"):
-        ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=stamp)
+        if conf["enabled"]:
+            ledger.setdefault("backlog", {}).update(unknown=True, unknown_at=stamp)
     elif not audit_only:
         record_backlog(ledger, result["remaining"], stamp, result["recheck"])
-    if not audit_only or ledger.get("backlog", {}).get("unknown"):
+    if not audit_only or (conf["enabled"] and ledger.get("backlog", {}).get("unknown")):
         rule = interval_rule(ledger["backlog"], conf, now)
         result["backlog"] = {**ledger["backlog"],
                              "fixed": conf.get("fixed_schedule") is True,
                              "interval_min": rule["every_min"], "reason": rule["reason"]}
-    mark_missing(ledger, scanned, found, result)
+    if conf["enabled"]:
+        mark_missing(ledger, scanned, found, result)
     audit_shared(hub, wiki, ledger["proposals"], pages, tokens, found, result)
     if any(kind == "withdraw_failed" for kind, _ in found):
         result["hold"] = "withdraw_failed"
@@ -2221,7 +2226,8 @@ class NoteWriter:
             # 詳細だけの変更で承認待ちを自動反映に変えない。
             pairs = sorted([t["identity"], t["version"]] for t in targets)
             for prior in self.ledger["proposals"].values():
-                if (prior["kind"] == kind and prior["state"] == "open" and prior["tier"] != "auto"
+                if (prior["kind"] == kind and prior["state"] in ("open", "resolved")
+                        and prior["tier"] != "auto"
                         and sorted(prior["targets"]) == pairs):
                     tier = prior["tier"]
                     break
@@ -2322,11 +2328,13 @@ class NoteWriter:
             raise ValueError("手書きのまとめがあります")
         return path, old
 
-    def read_answers(self):
+    def read_answers(self, pages):
         """前回の同じ区分の一覧だけを採決し、今回の新規提案には回答を引き継がない。"""
         votes = {}
         self.summaries = {}
         for visibility in SUMMARY_PATHS:
+            if not self.conf["enabled"] and not (self.wiki / SUMMARY_PATHS[visibility]).exists():
+                continue
             try:
                 path, old = self.summary(visibility)
                 # 古い共有一覧に今は非共有の名前がある場合は、台帳保存に失敗しても戻さない（漏れの検出に限る）。
@@ -2336,6 +2344,8 @@ class NoteWriter:
                     self.summaries[visibility] = path, None
                 else:
                     self.summaries[visibility] = path, old
+                if not self.conf["enabled"]:
+                    continue
                 text = "" if not old else old.lstrip("\ufeff").replace("\r\n", "\n")
                 checked = set(re.findall(r"^- \[[xX]\] (.+?)\s*$", text, re.M))
                 for key in re.findall(r"<!-- bulk (kp-[a-f0-9]{20}) -->", text):
@@ -2349,11 +2359,32 @@ class NoteWriter:
                         self.undo_ids.append(key)
             except (ValueError, OSError):
                 self.found.append(("note", visibility))
+        if not self.conf["enabled"]:
+            return
+        findings = None
+        if self.wiki_ready and any(r["state"] == "open" and r["kind"] in WIKI_KINDS
+                                   for r in self.ledger["proposals"].values()):
+            findings = current_findings(self.wiki, self.vault, pages, self.conf, dt.date.fromisoformat(self.stamp[:10]))
         for key, row in self.ledger["proposals"].items():
             if row["state"] == "manual":
                 self.settle_manual(key, row)
             if row["state"] != "open":
                 continue
+            if row["kind"] in WIKI_KINDS:
+                # 対象自体の一時的な欠落は所見の解消とせず、退避・復帰の対象に残す。
+                if any(i not in pages for i, _ in row["targets"]):
+                    self.unverified.add(key)
+                    continue
+                match = matches_finding(row, findings)
+                if match is None:
+                    self.unverified.add(key)
+                    continue
+                if not match:
+                    row.pop("approved_at", None)
+                    row.update(state="resolved", closed_at=self.stamp)
+                    self.drop_note(key, row)
+                    self.result["resolved"] += 1
+                    continue
             path = self.wiki / row["note"]
             try:
                 kd._no_links(self.wiki, path)
@@ -2457,6 +2488,10 @@ class NoteWriter:
         kind = row["kind"]
         if problems or not targets:
             return
+        if kind in WIKI_KINDS:
+            today = dt.date.fromisoformat(self.stamp[:10])
+            if not matches_finding(row, current_findings(self.wiki, self.vault, pages, self.conf, today)):
+                return
         self.tokens.update(private_tokens(pages, memories))
         if row["visibility"] == "public" and self.sensitive(kind, targets):
             self.found.append(("leak", key))
@@ -2671,7 +2706,7 @@ class NoteWriter:
             self.gone = {key for key, entry in applied.items() if all(
                 i not in self.current and not (i.startswith("wiki:") and _private_copy(self.wiki, i[5:]))
                 for i, _ in entry["targets"])}
-        if self.scan_complete and not self.result.get("hold") and not self.ledger.get("hold"):
+        if self.conf["enabled"] and self.scan_complete and not self.result.get("hold") and not self.ledger.get("hold"):
             for key, row in sorted(proposals.items(), key=lambda item: item[1]["tier"] != "auto"):
                 if (key in self.unverified or row["state"] != "open"
                         or (key not in self.approved and row["tier"] != "auto")):
@@ -2831,7 +2866,7 @@ def guard_shared(hub: Path, wiki: Path, ledger: dict, pages: dict, scanned: dict
         if row.get("withdrawn"):
             if moved:
                 row["withdrawn"]["reason"] = "private"
-            if complete and row["state"] in ("open", "rejected"):
+            if conf["enabled"] and complete and row["state"] in ("open", "rejected"):
                 restore_note(wiki, key, row, pages, tokens, found, result)
                 if row["visibility"] == "public":
                     continue
@@ -3033,9 +3068,33 @@ def daily_limit(ledger: dict, conf: dict, kind: str) -> int:
     return min(conf[f"max_{kind}"], room)
 
 
+def finding_context(wiki, vault, pages):
+    return {"wiki": wiki, "index": index_links(wiki), "tags": registered_tags(wiki), "names": vault_names(vault),
+            "titles": {normalize(n) for p in pages.values() for n in [p["title"], *p["aliases"]] if n}}
+
+
+def current_findings(wiki, vault, pages, conf, today):
+    """対象の並びを正規化して所見を照合する。計算できない回は消滅と区別する。"""
+    try:
+        ctx = finding_context(wiki, vault, pages)
+        findings = group_findings(pages)
+        for page in pages.values():
+            findings.extend(page_findings(page, ctx, conf, today))
+        return {(f["kind"], tuple(sorted(t["identity"] for t in f["targets"]))): finding_signature(f)
+                for f in findings}
+    except (OSError, ValueError):
+        return None
+
+
+def matches_finding(row, findings):
+    if findings is None or not row.get("finding"):
+        return None
+    key = row["kind"], tuple(sorted(i for i, _ in row["targets"]))
+    return findings.get(key) == row["finding"]
+
+
 def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, result) -> None:
-    ctx = {"wiki": wiki, "index": index_links(wiki), "tags": registered_tags(wiki), "names": vault_names(vault),
-           "titles": {normalize(n) for p in pages.values() for n in [p["title"], *p["aliases"]] if n}}
+    ctx = finding_context(wiki, vault, pages)
     groups = group_findings(pages)
     by_page: dict[str, list[dict]] = {}
     for finding in groups:
@@ -3377,7 +3436,9 @@ def describe(result: dict) -> str:
             if result["hold"] == "withdraw_failed":
                 message += "（要確認・共有停止未完了）"
         return message
-    if result.get("audit_only"):
+    if result.get("withdraw_only"):
+        out = ["ナレッジの整理は無効です。共有の撤回・監査のみ実施しました"]
+    elif result.get("audit_only"):
         out = ["共有境界の監査と回答処理のみ、" + counts_line(result.get("counts", {}))]
     else:
         made = result["proposals"]

@@ -263,14 +263,14 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
         specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage") or {"every_min": 15}))
     # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は少しずつ進める独立段。間隔は未処理＋再訪待ちの件数で決める
     # （多い・不明なら 15 分、少なければ 30 分、0 件が続けば 60 分→360 分→日次）。schedule.knowledge_curate を
-    # 書けば探索だけ固定する。共有の撤回と回答は安定期も 15 分ごとに確かめる。無効なら両段を省く。
+    # 書けば探索だけ固定する。共有の撤回と回答は安定期も 15 分ごとに確かめる。無効でも共有の撤回・監査は続ける。
     curate = config.get("knowledge_curate")
     if not (isinstance(curate, dict) and curate.get("enabled") is False):
         specs.append(("knowledge_curate", "knowledge_curate", [["knowledge_curate", "--dir", d, "run"]],
                       rules.get("knowledge_curate") or curate_rule(hub, config, now)))
-        specs.append(("knowledge_curate_audit", "knowledge_curate_audit",
-                      [["knowledge_curate", "--dir", d, "run", "--audit-only"]],
-                      {"every_min": 15, "reason": "共有境界の監査と回答処理の"}))
+    specs.append(("knowledge_curate_audit", "knowledge_curate_audit",
+                  [["knowledge_curate", "--dir", d, "run", "--audit-only"]],
+                  {"every_min": 15, "max_every_min": 15, "reason": "共有境界の監査の"}))
     harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else None
     if harvest is not None:
         for goal in harvest.get("goals") or [d]:
@@ -375,6 +375,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     high = max(low, int(limits.get("max_interval_min", 24 * 60)))
     if "every_min" in rule:
         every = min(max(int(_number(rule, "every_min", 0)), low), high)
+        every = min(every, max(1, int(_number(rule, "max_every_min", high))))
         last = parse_time(row.get("ended_at")) or parse_time(row.get("started_at"))
         slot = now.strftime("%Y-%m-%dT%H:%M")
         # 間隔を件数などから決めた規則は、その理由（「未処理＋再訪待ち N 件の」など）を添える。
