@@ -456,7 +456,7 @@ def describe(result: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="集約マークダウンの未処理の投稿に Copilot で担当・期限・返信待ちの印を付ける（印は台帳に持つ）")
+    parser = argparse.ArgumentParser(prog="goalie posts mark", description="集約マークダウンの未処理の投稿に Copilot で担当・期限・返信待ちの印を付ける（印は台帳に持つ）")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="結果を取り込み、未処理があれば次のバッチを置く")
@@ -487,7 +487,3 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return EXIT_ERROR
-
-
-if __name__ == "__main__":
-    sys.exit(main())

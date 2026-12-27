@@ -1018,7 +1018,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         return
     places = post_store.read_roots(hub)
     if places is None:
-        print("obsidian: フィードには集約マークダウンの置き場所（goalie.json の posts.public・posts.private）が必要です",
+        print("vault: フィードには集約マークダウンの置き場所（goalie.json の posts.public・posts.private）が必要です",
               file=sys.stderr)
         return
     roots = post_store.all_roots(places)
@@ -1026,7 +1026,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     state = load(hub)
     recurrence = load_recurrence(hub, now)
     found_items, warnings = post_store.load(hub)
-    post_store.report_warnings(warnings, "obsidian")
+    post_store.report_warnings(warnings, "vault")
     scanned = {item["identity"]: item for item in found_items}
     assign(state, scanned, recurrence, now, options["backfill_hours"],
            complete_scan=all(w.get("heartbeat_only") for w in warnings))
@@ -1053,7 +1053,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         try:
             event["note"] = create_note(base, event_id, event, members(event), now)
         except (OSError, ValueError) as exc:
-            print(f"obsidian: 出来事ノートを書けません {event_id}: {exc}", file=sys.stderr)
+            print(f"vault: 出来事ノートを書けません {event_id}: {exc}", file=sys.stderr)
             continue
         event.pop("missing_since", None)
         if recreated:
@@ -1317,7 +1317,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     try:
         write_stats_note(hub, g, base, now)
     except (OSError, ValueError) as exc:
-        print(f"obsidian: フィードの計測を書けません: {exc}", file=sys.stderr)
+        print(f"vault: フィードの計測を書けません: {exc}", file=sys.stderr)
 
 
 def prune(state: dict, now: dt.datetime) -> None:

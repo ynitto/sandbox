@@ -17,7 +17,7 @@
 | `system` | 診断・疎通・設定の保全。派生物の出典の棚卸しは `system derivatives`（`run`、`status`） |
 | `vault today` | 候補と依頼をまとめたホームの表示診断。内部の同期は `vault today-sync` |
 
-旧サブコマンド `goalie intake …`・`goalie derivatives …` と、`intake_mark.py` の直接実行は使えません（互換の入口はありません）。それぞれ `goalie posts …`・`goalie system derivatives …`・`goalie posts mark …` を使います。
+以前の入口（`goalie intake`・`goalie derivatives`・`goalie e2e` などのトップレベルのコマンドと、`posts_mark.py`・`knowledge_curate.py` などの直接実行）は使えません（互換の入口はありません）。上の表のコマンドを使います。例: `goalie posts …`・`goalie system derivatives …`・`goalie system e2e`・`goalie posts mark …`・`goalie knowledge curate`。
 
 CLI 更新時はウィザードを再実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は既存の `job` を使用する。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
 
@@ -64,7 +64,7 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
   - 旧 `intake` が残っている間は `posts check` が終了コード 1 を返し、`posts list` も標準エラーに警告を出します。ウィザードを再実行するまでは、旧 `intake` ブロックが残っていても同じ寄せ方で読みます。旧ブロックだけのときは置き場所を読みません（`sources` の上限と `me` だけは厳しい側として効きます）。
   - 旧設定の点検では、`posts` が既にあれば旧 `intake` ブロックを「旧設定のみ削除」の候補にします（選択削除・控え付き）。`posts` が無ければ削除候補にせず「旧設定 intake → posts（初期設定ウィザードを再実行）」と案内します。
   - 印の台帳は `.goalie/discovery/intake-marks.json` から `posts-marks.json` に改名しました。ウィザードを再実行すると、新しい台帳が無ければ旧台帳を移します。両方あれば消さずに点検で「新旧の印台帳を手で確認」と案内し、片方に整理するまで印付けの新しい依頼も、受け箱に残った印付けの依頼の取り出しも止めます（通常の依頼は止めません）。投稿を読むときは新旧両方の印を確認し、同じ投稿では非共有を優先します。旧台帳だけが残っている間は印付けを止め、ウィザードの再実行を案内します。
-  - 配置先に残った `intake.py`・`intake_mark.py` は旧モジュールとして点検・選択削除の対象です。DAG が旧モジュールや `goalie intake`・`goalie derivatives` を呼んでいれば、手で確認する対象として表示します。
+  - 配置先に残った `intake.py`・`intake_mark.py` は旧モジュールとして点検・選択削除の対象です。DAG が旧モジュールや、`goalie intake`・`goalie derivatives`・`goalie cycle` などの廃止したコマンドを呼んでいれば、手で確認する対象として表示します。
 - 旧既定の時刻（整理 03:30、候補収集 08:00）は今も実行時刻を固定しているので、「現行設定として使用中」の区分で表示だけします（削除候補にせず、更新未完了にも数えません）。意図した設定か確認し、新しい既定に戻すなら `schedule` から手で外してください。ただし、前の版のウィザードが書いたままの候補収集（08:00・猶予 6 時間）は、通常設定を再実行すると新しい既定（6・13・20 時）に戻ります。旧 pin と hookpack の状態フォルダも表示だけです。作法の台帳や job 印を引き続き使っている場合があります。
 - DAG は旧モジュールに加えて外部アダプター（`teams_export.py`）の参照も点検し、呼んでいれば「旧経路が稼働し得る」と表示します。スクリプト自体は削除候補にしません。
 - 配置物は旧 DAG 6 本、廃止 Python モジュールと対応キャッシュ、旧版の配布用プラグイン定義、旧参照を含むプロンプト案が対象です。DAG とモジュールは `.new`・`.番号.new` も点検します。Wiki ノート・原文・台帳・不明ファイル・現行プロンプト・インストール済みプラグインは削除しません。
@@ -72,7 +72,7 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 
 初期設定後は `goalie.py system doctor --dir <ハブ>` で設定を一括診断し、`goalie.py system e2e --dir <ハブ>` で依頼の受付から結果回収までと、集約マークダウンの読み取り・フィード・提案を確認できます。[運用ガイド](../../docs/guides/personal-agent/README.md#ローカル診断と合成-e2e)
 
-リポジトリのルートでは `python tools/goalie/goalie.py e2e` で同じ診断を実行できます。一時フォルダにハブ、Vault、投稿をまとめた集約マークダウンを作り、合成データだけで `run` と `batch` を動かします。失敗時は段階名と理由を表示します。
+リポジトリのルートでは `python tools/goalie/goalie.py system e2e` で同じ診断を実行できます。一時フォルダにハブ、Vault、投稿をまとめた集約マークダウンを作り、合成データだけで `run` と `batch` を動かします。失敗時は段階名と理由を表示します。
 
 - 期限付き依頼は「予定に入れる」、要返信は「返信案」、通常の連絡は方向性なし。見送り後の会話の続きには再発の印を付けず、繰り返す障害通知だけを「再発防止を検討」とします。
 - 振り分けと提案の回答を模擬し、出来事の `triage_level`、本人の固定、提案ノートへのリンク、学習台帳を確認します。
@@ -157,7 +157,7 @@ python goalie.py system status --dir C:/work/estimate
 
 初期状態は未判定です。`work check` で `pass`（合格）、`fail`（不合格）、`na`（対象外）を記録します。
 再判定すると最新の判定で上書きされ、履歴は `journal.jsonl` に残ります。`--note` を省略すると補足は空になります。
-`status` には全項目に対する合格数と、未判定・不合格・対象外の件数が表示されます。
+`system status` には全項目に対する合格数と、未判定・不合格・対象外の件数が表示されます。
 仕事のプロンプトには未判定・不合格の項目だけが載り、完了報告前の自己確認を促します。
 チェックリストは判定の記録と可視化に使い、仕事の完了可否には影響しません。
 
@@ -167,7 +167,7 @@ python goalie.py system status --dir C:/work/estimate
 python goalie.py work cycle --dir C:/work/estimate
 ```
 
-`cycle` は二重起動を防ぎ、出来事・期限・初回・手の空いた時間の調査の順に仕事を優先します。同順位では ID の数値順です。
+`work cycle` は二重起動を防ぎ、出来事・期限・初回・手の空いた時間の調査の順に仕事を優先します。同順位では ID の数値順です。
 仕事ごとに tick で起床を判定し、起床する場合は共有受け箱に `goalie-w1` のようなジョブラベルで依頼を渡します。
 起床しない仕事にも act を行い、遅着した提案や静穏時間明けの通知などを処理します。
 Dagu で定期実行する場合は [cycle の DAG 例](./dags/goalie-cycle.example.yaml) をワークスペースごとに 1 つ配置し、
@@ -182,12 +182,12 @@ issue は URL または `{"project":"g/p","iid":3}` 形式の JSON で指定し�
 python goalie.py work bind --dir C:/work/estimate --id w1 --issue https://gitlab.example/g/p/-/issues/3
 ```
 
-受信側の連携は `event --workspace C:/work/estimate --change <コメントの変化のJSON>` を呼びます。
+受信側の連携は `posts event --workspace C:/work/estimate --change <コメントの変化のJSON>` を呼びます。
 `kind` が `appeared` の通知で、`record.issue` またはトップレベルの `issue` に `project` と `iid` を渡すと、
 結び付けた仕事に届きます。コメント本文は `record.body` に入れます。質問・承認への返事は仕事の issue に直接書けます。
-仕事 ID が分かっている連携は `event --dir C:/work/estimate --work w1 --text "<本文>"` で直接届けることもできます。
+仕事 ID が分かっている連携は `posts event --dir C:/work/estimate --work w1 --text "<本文>"` で直接届けることもできます。
 
-送信側の連携は、`cycle` が標準出力に出すコメントファイルのパスから仕事を特定し、結び付いた issue へ投稿します。
+送信側の連携は、`work cycle` が標準出力に出すコメントファイルのパスから仕事を特定し、結び付いた issue へ投稿します。
 仕事が完了すると、結び付いた issue は索引で `close-requested` になり、実際のクローズは外部連携が行います。
 完了後の遅着コメントは仕事を再開せず、journal と索引の `unhandled` に記録します。
 `work archive --dir C:/work/estimate --id w1` で完了した仕事を保管した後も、結び付けと遅着コメントの記録は残ります。
@@ -226,7 +226,7 @@ python goalie.py work bind --dir C:/work/estimate --id w1 --issue https://gitlab
 返信が出来事として届くと、類似度順の分岐候補が依頼文に載り、エージェントが最終判定して下書きを提案します。
 通常は送信前に下書きを確認し、質問番号を添えて `q1 送る` と答えると次の `act` が送信します。
 `send_permission: "auto"` を登録時に指定した場合や、実績により自動送信へ卒業した場合は、経路が承認ポリシーに含まれていれば範囲内の返信を自動送信します。
-自動送信を決めた時点の返信文案を正規化して SHA-256 ハッシュを保存し、送信直前に照合します。一致しなければ現在の文案を下書きとして確認に回し、`approval-report` に記録を表示します。
+自動送信を決めた時点の返信文案を正規化して SHA-256 ハッシュを保存し、送信直前に照合します。一致しなければ現在の文案を下書きとして確認に回し、`policy report` に記録を表示します。
 GitLab への返信は `hub-comment.txt` を使う既存のコメント配送経路に載せます。静穏時間中の送信は保留し、
 前回の送信結果が不明な場合は再送しません。送信は仕事ごとに直列化され、前の送信が終わるまで
 新しい返信は作りません。結果不明の送信は、届いたかどうかを人が確かめてから
@@ -255,7 +255,7 @@ python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1
 仕事の `state.json` の `pattern.revisions` に残ります。集計には改訂時点の卒業・降格の対象期間を使います。
 人の判断と食い違った文案は `judgment-tests.jsonl` に残り、記録済みの分岐キーが現在も有効か、
 元の本文に現在の禁止要素が含まれるかを自動で判定します。
-`patterns rejudge` は現在の改訂番号、件数、通過件数、不合格ケースの ID・元の分岐・本文・期待値を JSON で表示します。
+`work pattern rejudge` は現在の改訂番号、件数、通過件数、不合格ケースの ID・元の分岐・本文・期待値を JSON で表示します。
 分岐の選び直しで判定が変わり得る不合格ケースの ID は `pending` に表示します。
 
 本番ではエージェントが出来事を読んで分岐を選びます。過去の文案について人が選んだ分岐を記録するには、
@@ -266,28 +266,28 @@ python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1 <ケー
 ```
 
 手動で選んだ分岐、理由、送信可否の結果は、改訂ごと・ケースごとの履歴に追記します。
-卒業・降格のゲートには自動判定の結果だけを使います。`approval-report --dir <仕事フォルダ>` で通過率を確認でき、
+卒業・降格のゲートには自動判定の結果だけを使います。`policy report --dir <仕事フォルダ>` で通過率を確認でき、
 次の `act` が同じ集計で委任を評価します。判定テストは既定で卒業・降格それぞれの対象期間に 3 件以上ある場合にゲートに効き、
 通過率が 80% 未満なら卒業を見送り、卒業後に 50% 未満なら確認ありに戻します。
 
 ### 対応パターンの候補を見る
 
-`cycle` の定期評価で、判断記録に同じ状況と対応の組が 3 件以上あると、返信パターンの候補を提案します。
+`work cycle` の定期評価で、判断記録に同じ状況と対応の組が 3 件以上あると、返信パターンの候補を提案します。
 安定した自由対応パターンには、形態の卒業候補を提案します。各コマンドに `--dir <ワークスペース>` を指定します。
 
-- `patterns list` で確認待ちの候補を一覧し、`patterns show <候補ID>` で内容と根拠を確認します。
-- 返信パターンの候補は `patterns approve <候補ID> --counterpart "<返信相手>" --reason "<理由>"` で自由対応の返信予約として登録します。
-- 形態の卒業候補は `patterns approve <候補ID> --form state-machine --reason "<理由>"` で変換の仕事を登録します。
+- `proposal list --kind pattern` で確認待ちの候補を一覧し、`proposal show <候補ID> --kind pattern` で内容と根拠を確認します。
+- 返信パターンの候補は `proposal approve <候補ID> --kind pattern --counterpart "<返信相手>" --reason "<理由>"` で自由対応の返信予約として登録します。
+- 形態の卒業候補は `proposal approve <候補ID> --kind pattern --form state-machine --reason "<理由>"` で変換の仕事を登録します。
   `--form hybrid` で混成形式も選べます。元のパターンの切り替えは変換の仕事で扱います。
-- `patterns reject <候補ID> --reason "<理由>"` で却下を記録します。却下した候補の再提示はありません。
+- `proposal reject <候補ID> --kind pattern --reason "<理由>"` で却下を記録します。却下した候補の再提示はありません。
 
 ### Phase 3 の実装範囲
 
 - 既存の目標からワークスペースへ手作業で移行する手順と、旧形式を検出したときの案内を用意しました。移行ヘルパーは用意しません。
-- `cycle` に Discovery の評価サイクルを組み込みました。承認した提案は `discovery.target_workspace` のワークスペース
+- `work cycle` に Discovery の評価サイクルを組み込みました。承認した提案は `discovery.target_workspace` のワークスペース
   （省略時は提案元）に仕事として登録し、出典が重なる仕事があれば追記します。
 - 結び付きの無い issue へのコメントをワークスペースに配送すると、その issue の仕事を登録します。
-- 判断記録から対応パターンの候補を自動で見つけ、`patterns` で採否を記録できます。自由対応パターンの形態の卒業も候補として提案します。
+- 判断記録から対応パターンの候補を自動で見つけ、`proposal --kind pattern` で採否を記録できます。自由対応パターンの形態の卒業も候補として提案します。
 
 ## 目標を作る
 
@@ -401,7 +401,7 @@ python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1 <ケー
 - `approvals.reply_auto_send_channels`：卒業済みまたは `send_permission: "auto"` のパターンで、範囲内の返信を
   自動送信できる `target.channel` の一覧。`approvals` を省略すると `["gitlab"]` が適用されます。
   空の一覧や、空白だけの文字列・文字列以外を含む不正な一覧では全経路で人の確認が入ります。
-  一覧にない経路のために確認に回した返信は、`approval-report` に件数・分岐・経路を表示します。
+  一覧にない経路のために確認に回した返信は、`policy report` に件数・分岐・経路を表示します。
 - `approvers`：承認・却下できる GitLab のユーザー名。空なら、人が書いたコメントならだれでも。
 - `approval_expire_days`：承認待ちを取り下げるまでの日数（0 なら取り下げない）。
 - `quiet_hours`：コメントを書かない時間帯（日をまたいでよい）。この間の報告・質問・承認の依頼は溜めておき、明けてから
@@ -478,7 +478,7 @@ journal から自動追従と覆しの件数を表示し、返信予約の記録
 自動実行ポリシーを見直すときは、件数と外れた決定の内容を併せて確認し、ヒット率が低い作用は `ask` を維持します。
 判断が安定している作用は、実行の影響も確認して `auto` への変更を検討します。Discovery の `auto_execute` は別の設定項目です。
 
-Discovery の `proposals approve` / `proposals reject` で人が直接決める経路は答え合わせの対象外です。
+Discovery の `proposal approve` / `proposal reject` で人が直接決める経路は答え合わせの対象外です。
 
 ## 判断基準を使う
 
@@ -523,7 +523,7 @@ python goalie.py policy criteria candidates --dir C:/work/hub --explain
 
 ## 蓄積から次の仕事を見つける（Discovery）
 
-`harvest` は許可されたソースから候補を拾い、`.goalie/discovery/` の索引に保存します。手が空いたときの
+`posts harvest` は許可されたソースから候補を拾い、`.goalie/discovery/` の索引に保存します。手が空いたときの
 `tick` で候補を評価し、`act` が受け付けた提案をキューに入れます。Phase 1 は全件が承認待ちになり、
 承認後の `act` が仕事を登録します。登録先の目標や業務係が既存のループで進め、結果は提案元の
 `.goalie/discovery/history.jsonl` に残ります。
@@ -906,8 +906,8 @@ python goalie.py posts mark run --dir C:/work/hub --me "山田 太郎" --me "@ya
 
 1. 上の 2 つの設定を足し、共有の置き場所の集約マークダウンに `needs_reply: true` の投稿を 1 件書く。
 2. `goalie.py vault sync --dir <hub>` を実行する（毎分の DAG に任せてもよい）。`today.md` の「未読の出来事（方向性あり）」に「返信案」の出来事が出る。
-3. 出来事ノートで「提案を作る」を押し、もう一度 `obsidian` を実行する。`.copilot-jobs/pending/` に依頼が置かれ、ノートの提案が「作成中」になる。
-4. ハブの Copilot 自動実行が動いた後（手で試すなら `job next`）に `obsidian` を実行すると、ノートが「できた」になり `ideas/` に提案ノートができる。採否はその提案ノートで行う。
+3. 出来事ノートで「提案を作る」を押し、もう一度 `vault sync` を実行する。`.copilot-jobs/pending/` に依頼が置かれ、ノートの提案が「作成中」になる。
+4. ハブの Copilot 自動実行が動いた後（手で試すなら `job next`）に `vault sync` を実行すると、ノートが「できた」になり `ideas/` に提案ノートができる。採否はその提案ノートで行う。
 
 #### Wiki の移行と保存先変更（Obsidian バックエンド）
 
@@ -1015,7 +1015,7 @@ python goalie.py proposal reject --dir C:/work/goals/estimate p456 --reason "既
 採否には空白以外の理由を書きます。同じ判断を再送すると最初の判断が表示されます。
 承認した提案の登録が止まっている場合は `show` で理由を確認できます。
 
-| 終了コード | harvest | proposals |
+| 終了コード | `posts harvest` | `proposal` |
 |---|---|---|
 | 0 | 収集完了、または設定で無効 | 表示または判断の記録が完了。空の一覧、同じ判断の再送も含む |
 | 1 | ソースや索引の処理に失敗。stderr と journal を確認 | ID が無い、逆の判断が記録済み、またはキューの読み書きに失敗。stderr を確認 |
@@ -1085,7 +1085,7 @@ outbox は必要に応じて作成します。inbox は既存のフォルダを�
 - `decision_id` は名前と一致させ、先頭は ASCII 英数字、以降は ASCII 英数字・ハイフン・アンダースコア・ドットで最大 128 文字です。Windows の予約名、末尾のドット、大文字・小文字だけ違う重複は拒否します。
 - `proposal_id` は `p` と 1〜128 文字の ASCII 英数字です。提案から `proposal_id` と 64 桁の小文字 16 進数の `proposal_hash` をそのまま返します。
 - `decision` は `approve` または `reject` です。`reason`（最大 4096 文字）と `decided_by`（最大 256 文字）には空白以外の文字が必要です。`decided_at` は最大 64 文字のタイムゾーン付き ISO 8601 です。
-- 採否の記録には指定の日時、`teams:` を付けた応答者、前後の空白を除いた理由を使います。承認済み提案は次の `cycle`（ワークスペース）または `act`（目標）で登録します。
+- 採否の記録には指定の日時、`teams:` を付けた応答者、前後の空白を除いた理由を使います。承認済み提案は次の `work cycle`（ワークスペース）または `goal act`（目標）で登録します。
 - 提案ハッシュの不一致、すでに記録された逆の判断、同じ採否 ID で異なる内容は衝突です。同じ判断はスキップします。衝突した採否は、提案が現れるなど条件が変われば同じ内容のまま再評価されます。`.goalie/discovery/proposal-decisions.json` は採否 ID ごとに採否 JSON 全体のハッシュと処理結果を保持します。台帳の破損時は採否の適用を止めます。取り込み済みの採否 JSON は削除しないため、必要に応じて定期的に退避してください。
 - 両コマンドは目標またはワークスペースの既存ロックを使います。提案キュー、提案・出力先・採否・台帳の各ファイルにシンボリックリンクは使えません。JSON の重複キーと非有限数は拒否します。
 
@@ -1360,7 +1360,7 @@ python C:\tools\goalie\goalie.py goal init --dir C:\work\goals\work --name 業�
 python goalie.py goal review --dir C:/work/goals/estimate
 ```
 
-業務が有効な目標で、台帳と実行記録を決定的な条件で検査します。定期実行には週 1 回の [Dagu の例](dags/goalie-review.example.yaml) を使えます。最新の報告は `.goalie/routines-review.json` にあり、`status` で日時と要見直しの件数を確認できます。
+業務が有効な目標で、台帳と実行記録を決定的な条件で検査します。定期実行には週 1 回の [Dagu の例](dags/goalie-review.example.yaml) を使えます。最新の報告は `.goalie/routines-review.json` にあり、`system status` で日時と要見直しの件数を確認できます。
 
 | 検査 | 処置 |
 |---|---|
@@ -1532,7 +1532,7 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --prompt "docs 
 | 4 | 取りかかったが時間内に終わらなかった。依頼は残っている | しない（二重になる） |
 
 待つ時間は `--timeout <秒>`（既定 3600）です。**自動実行の間隔 + 作業にかかる時間**より長くします。
-置くだけで待たないときは `--no-wait`、受け箱の様子は `status --dir <フォルダ>` で見られます。
+置くだけで待たないときは `--no-wait`、受け箱の様子は `job status --dir <フォルダ>` で見られます。
 
 Dagu から呼ぶ例は [`dags/goalie-job.example.yaml`](./dags/goalie-job.example.yaml) にあります。
 
@@ -2108,7 +2108,7 @@ goalie が別のプログラムを起動する経路の全部と、それぞれ�
 | ナレッジ系スキル（`persona-use`・`ltm-use`・`wiki-use`）と `next_state.py` | 固定のスクリプト名。置き場は `profile.json` の `agent_home`（無ければ `~/.copilot`）の `skills` | 固定名・設置済み前提。実行の直前にスキルのフォルダ一式のリンク・読めないフォルダと実体の置き場所を確かめ、置き場（`skills` の実体）が登録した全ての作業先・ハブ・受け箱の中にある・それらを含む・確かめられない（`targets.json` が読めないなど）なら動かさない（`next_state.py` は起動先の `workflow.yaml` のフォルダが置き場と重なるときも）。環境変数は最小（`PYTHONPATH` などは継承せず、探し先はスクリプトのフォルダだけ、`PATH` は固定） | 作業先の外にあるスキルの置き場自体と、引き継ぐ HOME の設定・認証は人が管理する（置き場の権限で守る） |
 | 業務の試運転（`run_machine.py --dry-run`） | 固定のスクリプト名（policy の業務係のスキルの置き場）。渡す `workflow.yaml` はエージェントの下書き | 固定名・設置済み前提。下書きはデータとして渡す。置き場やスキルのフォルダ一式にリンク・読めないフォルダがある・スクリプトの実体が置き場の外・下書きや登録した全ての作業先・ハブ・受け箱と重なる（確かめられないときも）なら動かさない。環境変数は上と同じ最小の形 | 下書きの扱いは statemachine-use の dry-run に依存 |
 | `agent-herd`（判定 AI）・`obsidian`・`dagu`・クリップボード（`pbcopy`・`clip`） | PATH 上の固定名 | 固定名・設置済み前提（`dagu`・クリップボードはウィザードを人が対話で動かすときだけ） | PATH の前の方の置き場をエージェントが書ける環境 |
-| change-watch の導入・ウィザードからの goalie 呼び出し・`e2e` | リポジトリの固定パス・人が引数やウィザードで指定 | 人が明示して実行 | — |
+| change-watch の導入・ウィザードからの goalie 呼び出し・`system e2e` | リポジトリの固定パス・人が引数やウィザードで指定 | 人が明示して実行 | — |
 | goalie 自身（`job run`・短命トークン）・段のコマンド（固定の 4 つ） | 固定 | 固定名 | goalie の置き場をエージェントが書ける環境 |
 | Git の固定サブコマンド（変更の取り込み・Discovery・派生物・Wiki の移行など） | 引数は固定 | 固定名 | 作業先の `.git/config` 由来の補助の実行（fsmonitor など）。設定を一律に無効にすると影響が広いので、今回はコードを変えない |
 | 権限・作法フック（`.github/hooks/goalie.json`） | goalie が固定の形で書く。実行するのは Copilot | 固定の形・書き換えの検知 | 実行するのは Copilot 側 |
@@ -2301,7 +2301,7 @@ python C:/tools/goalie/goalie.py job status --dir C:/work/teams-hub --format jso
    `goalie.py system status --dir "<フォルダ>"` で引き継いだ `w1` と確認用の仕事が見え、質問や出来事の件数が合うことを確認します。
    確認用の仕事が不要なら、完了後に `goalie.py work archive --dir "<フォルダ>" --id w2` で保管できます（ID は登録時の出力を使います）。
 8. `goalie.py system hooks --dir "<フォルダ>"` を実行して Copilot のフック設定を更新し、Dagu と Copilot 自動実行を
-   ワークスペース単位の `cycle` に切り替えます。[cycle の DAG 例](./dags/goalie-cycle.example.yaml) を参照してください。
+   ワークスペース単位の `work cycle` に切り替えます。[cycle の DAG 例](./dags/goalie-cycle.example.yaml) を参照してください。
    旧配置を `listen` の配送対象から外します。進行中の仕事ごとに issue を開き、
    `goalie.py work bind --dir "<フォルダ>" --id w1 --issue "<issue URL>"` で結び付けます。
    未回答の質問や承認を対応する issue に移し、配送先、共有ファイルや業務定義への参照、コマンドの作業ディレクトリ、

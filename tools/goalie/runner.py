@@ -4770,8 +4770,8 @@ def cmd_detect_stuck(args: argparse.Namespace) -> int:
     return detect_stuck(args)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Copilot のデスクトップアプリに、フォルダ越しで依頼を渡す")
+def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description="Copilot のデスクトップアプリに、フォルダ越しで依頼を渡す")
     sub = parser.add_subparsers(dest="command", required=True)
 
     def common(p: argparse.ArgumentParser) -> None:
@@ -4922,11 +4922,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: "list[str] | None" = None) -> int:
+def main(argv: "list[str] | None" = None, *, prog: "str | None" = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    args = build_parser().parse_args(argv)
+    args = build_parser(prog).parse_args(argv)
     return args.func(args)
 
 

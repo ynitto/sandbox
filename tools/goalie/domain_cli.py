@@ -124,7 +124,7 @@ def main(argv, dispatch):
         return posts_mark.main([*path, *rest])
     import posts
 
-    return posts.main([*path, action, *rest], prog="goalie posts")
+    return posts.main([*path, action, *rest])
 
 
 def fail(domain, error):

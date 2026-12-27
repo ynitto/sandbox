@@ -2469,6 +2469,13 @@ class LegacyCleanupTests(unittest.TestCase):
             ({"command": sys.executable, "args": [goalie, "system", "derivatives", "run"]}, False),
             ({"command": f"{sys.executable} -B {goalie} posts check"}, False),
             ({"command": "goalie.cmd system derivatives run"}, False),
+            ({"command": sys.executable, "args": [goalie, "cycle", "--dir", "hub"]}, True),
+            ({"command": sys.executable, "args": [goalie, "status-page"]}, True),
+            ({"command": "goalie obsidian --dir hub"}, True),
+            ({"command": sys.executable, "args": ["/opt/goalie/knowledge_curate.py", "run"]}, True),
+            ({"command": sys.executable, "args": [goalie, "work", "cycle", "--dir", "hub"]}, False),
+            ({"command": sys.executable, "args": [goalie, "job", "status", "--dir", "hub"]}, False),
+            ({"command": sys.executable, "args": ["change-watch.pyz", "get", "--agent", "goalie", "event"]}, False),
         ]
         for step, retired in cases:
             with self.subTest(step=step):

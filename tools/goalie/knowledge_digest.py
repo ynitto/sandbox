@@ -1219,10 +1219,10 @@ def describe(result: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="集約マークダウンから話題のまとめを Wiki に少しずつ書く")
+    parser = argparse.ArgumentParser(prog="goalie knowledge digest", description="集約マークダウンから話題のまとめを Wiki に少しずつ書く")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
-    go = commands.add_parser("run", help="未処理の投稿を上限まで話題ごとのまとめに反映する")
+    go = commands.add_parser("run", prog="goalie knowledge digest", help="未処理の投稿を上限まで話題ごとのまとめに反映する")
     go.add_argument("--max-topics", type=int, help=f"1 回に更新するまとめの数（既定 {MAX_TOPICS}）")
     go.add_argument("--max-posts", type=int, help=f"1 回に取り込む投稿の数（既定 {MAX_POSTS}）")
     go.add_argument("--json", action="store_true")
@@ -1238,7 +1238,3 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return EXIT_ERROR
-
-
-if __name__ == "__main__":
-    sys.exit(main())

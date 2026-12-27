@@ -399,7 +399,7 @@ class PersonalOpsTest(unittest.TestCase):
         """一時フォルダの置き場所だけを変えて、利用者と同じく CLI から合成 E2E を動かす。"""
         env = {**os.environ, "PYTHONIOENCODING": "utf-8", "TMP": str(temp), "TEMP": str(temp), "TMPDIR": str(temp)}
         result = subprocess.run(
-            [sys.executable, "-B", str(HERE / "goalie.py"), "e2e"], cwd=self.root,
+            [sys.executable, "-B", str(HERE / "goalie.py"), "system", "e2e"], cwd=self.root,
             env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=900,
         )
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)

@@ -1,6 +1,9 @@
 """Canonical operator command routes through the same stores as the legacy CLI."""
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,7 +27,7 @@ class DomainCliTests(unittest.TestCase):
         return result.stdout
 
     def test_new_domains_and_retired_commands(self):
-        for command in ("intake", "derivatives"):
+        for command in ("intake", "derivatives", "obsidian", "e2e", "harvest", "proposals", "cycle"):
             result = run(command, "--help")
             self.assertEqual(result.returncode, 2)
             self.assertIn("unknown command", result.stderr)
@@ -34,6 +37,42 @@ class DomainCliTests(unittest.TestCase):
             self.okay("posts", "--dir", hub, "mark", "preview")
             self.okay("system", "derivatives", "status", "--dir", hub)
             self.okay("system", "--dir", hub, "derivatives", "status")
+
+    def test_help_shows_the_public_command_names(self):
+        for command in (("knowledge", "curate"), ("knowledge", "digest"), ("knowledge", "undo"),
+                        ("posts", "mark", "run"), ("job", "run"), ("vault",), ("run",), ("batch",)):
+            with self.subTest(command=command):
+                name = " ".join(command)
+                self.assertRegex(self.okay(*command, "--help"), rf"^usage: goalie {name}\s")
+
+    def test_read_only_system_commands_do_not_write_bytecode(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "goalie"
+            shutil.copytree(GOALIE, tool, ignore=shutil.ignore_patterns("test", "__pycache__"))
+            subprocess.run([sys.executable, str(tool / "goalie.py"), "system", "drift", "--dir", tmp],
+                           capture_output=True, env=env, check=False)
+            self.assertFalse((tool / "__pycache__").exists())
+
+    def test_current_guides_dags_and_diagrams_do_not_call_retired_commands(self):
+        import setup_wizard
+        retired = "|".join(setup_wizard.OLD_COMMANDS)
+        # 文書・図・DAG 例の「goalie.py harvest」「goalie intake」「"goalie.py"\n- "cycle"」の形を見る。
+        call = re.compile(rf"""goalie(?:\.py)?["']?(?:\s+|,\s*|\s*\n\s*-\s*)["']?(?:{retired})(?![\w-])""")
+        docs = GOALIE.parents[1] / "docs/guides"
+        paths = [GOALIE / "README.md", *GOALIE.glob("dags/*.yaml"), *(docs / "personal-agent").glob("*.md"),
+                 *(docs / "personal-agent").glob("*.py"), *(docs / "personal-agent").glob("*.drawio"),
+                 *docs.glob("*goalie*.md")]
+        found = []
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            for match in call.finditer(text):
+                line = text.splitlines()[text.count("\n", 0, match.start())]
+                if not re.search("廃止した|旧コマンド|以前の入口", line):   # 移行の案内だけは旧名を書く
+                    found.append(f"{path}: {match[0]!r}")
+        self.assertEqual(found, [])
+        for path in GOALIE.glob("dags/*.yaml"):
+            self.assertEqual(setup_wizard.legacy_dag_text(path.read_text(encoding="utf-8")), "", path.name)
 
     def test_knowledge_and_mark_arguments(self):
         import domain_cli

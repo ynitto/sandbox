@@ -21,6 +21,8 @@
 | その他 | 変更なし | proposal/request/goal/work/policy/vault/job/run/batch はドメイン概念で切れている |
 
 - 旧サブコマンドの互換層は残さない。`goalie intake`・`goalie derivatives` は unknown になる。ウィザード・DAG例・ドキュメント・構成図・テストの全表面を追随させた。
+- ドメイン別 CLI より前のトップレベルの名前も残さない。短縮形として残っていた `goalie e2e` は `goalie system e2e` に一本化し、呼べなくなっていた内部の `obsidian` パーサーは消した。
+- `posts.py`・`posts_mark.py`・`knowledge_curate.py`・`knowledge_digest.py`・`derivatives.py` はモジュールとして使い、直接実行の入口は持たない。手で動かすときは上の表のコマンドを使う。
 - `--dir` はほかのドメインと同じく、アクションの前後どちらに書いてもよい。
 - 段（stages）のコマンドは `["goalie","posts","harvest",…]`・`["goalie","system","derivatives","run",…]`・`["goalie","knowledge","curate"|"digest"|"audit",…]` に寄せた。印付けの段は内部モジュール呼び出し（`posts_mark`）のまま。
 - 設定・ファイルの改名:
@@ -40,7 +42,7 @@
   - `allow_private_copilot` は両方 `true` のときだけ `true`
   - 旧ブロックの未知のキーは引き継がない。`sources` の未設定（キーなし）と空 `{}` の区別は保つ
 - **実行時（ウィザード未再実行）**: `posts.read_config` は旧 `intake` が残っていれば同じ寄せ方で読む。旧だけのときは置き場所を読まない（`sources` の上限と `me` だけは厳しい側として効かせる）。#1454 の feed.events / info_intake と同じ考え方。
-- **旧設定点検**: 旧 `intake` が残っていれば対象に入れる。`posts` がある（移行済み）ときだけ「旧設定のみ削除」の候補（選択削除・控え付き）。`posts` が無ければ削除候補にせず「旧設定 intake → posts（初期設定ウィザードを再実行）」と案内する。配置先の `intake.py`・`intake_mark.py` は旧モジュールとして点検・選択削除の対象。DAG が旧モジュールや `goalie intake`・`goalie derivatives` を呼んでいれば手で確認の対象にする。
+- **旧設定点検**: 旧 `intake` が残っていれば対象に入れる。`posts` がある（移行済み）ときだけ「旧設定のみ削除」の候補（選択削除・控え付き）。`posts` が無ければ削除候補にせず「旧設定 intake → posts（初期設定ウィザードを再実行）」と案内する。配置先の `intake.py`・`intake_mark.py` は旧モジュールとして点検・選択削除の対象。DAG が旧モジュール、廃止したトップレベルのコマンド（`goalie intake`・`goalie derivatives`・`goalie cycle` など。一覧は `setup_wizard.OLD_COMMANDS`）、直接実行をやめたスクリプトを呼んでいれば手で確認の対象にする。控えの復元も同じ判定を使う。
 - **印の台帳**: ウィザード再実行で `intake-marks.json` があり `posts-marks.json` が無ければ移す。両方あれば消さずに旧設定点検で案内する。実行時に旧台帳だけがある場合は印付けを止めてウィザード再実行を案内する（旧台帳の印を「印なし」として読み直すことはしない）。
 - 実環境ではウィザード再実行で DAG とプロンプトを更新する（手編集は `.new` 差分で確認）。
 
@@ -48,6 +50,7 @@
 
 - 仕事の聞き出し（state の `intake`、tag `intake`、`--intake` / `--no-intake` など）は別概念なので変えない。
 - 派生物の出典記録の保存形式キー `intake_guard` / `intake_versions` は変えない（新旧の照合を壊さないため）。関数名など保存形式でないものは posts 系に改名した。
+- 投稿の版の台帳 `.goalie/discovery/intake-versions.json` は名前を変えない（非共有の履歴を引き継ぐため）。
 - 設定ブロック `knowledge_curate` / `knowledge_digest`、段名、`schedule` のキーは内部名として維持した。
 - 旧経路点検の旧 DAG 名（`intake-mark.yaml` など）の列挙は残す。
 

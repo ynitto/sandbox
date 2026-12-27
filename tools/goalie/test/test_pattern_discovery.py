@@ -70,7 +70,7 @@ class PatternDiscoveryTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(goalie.workspace_status(self.ws), 0)
-        self.assertIn("パターン候補: 1 件（patterns コマンドで確認）", out.getvalue())
+        self.assertIn("パターン候補: 1 件（goalie proposal list --kind pattern で確認）", out.getvalue())
         self.assertEqual(len(goalie.load_index(self.ws)["works"]), 3)
 
     def test_two_matches_and_different_decision_do_not_qualify(self):

@@ -348,7 +348,7 @@ jobs:
       - name: goalie の合成 E2E（利用者と同じ呼び方）
         if: matrix.shard == 1
         timeout-minutes: 10
-        run: python tools/goalie/goalie.py e2e
+        run: python tools/goalie/goalie.py system e2e
 
   # change-watch も Windows でそのまま動かす（SQLite のロック・プロセスの生存確認・強制終了からの引き継ぎ）。
   change-watch-windows:

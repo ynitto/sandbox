@@ -3634,8 +3634,15 @@ def legacy_commands(path):
     return dag_commands(personal_ops.yaml_object(path))
 
 
-# 廃止した goalie の CLI（旧 intake・旧 derivatives）。新しい system derivatives と posts は該当しない。
-OLD_GOALIE_CLI = re.compile(r"(?:^|[/\\\s])goalie(?:\.(?:py|cmd))?\s+(?:intake|derivatives)(?:\s|$)", re.I)
+# 廃止した goalie のトップレベルのコマンド（goal・work・posts などのドメインの下へ移した）と、直接実行をやめたスクリプト。
+# 拡張子なしの goalie は先頭にあるときだけ見る（change-watch の --agent goalie などの値を拾わない）。
+OLD_COMMANDS = ("intake", "derivatives", "obsidian", "init", "event", "tick", "act", "cycle", "review", "harvest",
+                "status", "proposals", "patterns", "criteria", "approval-report", "hook", "hooks", "policy-ack",
+                "doctor", "e2e", "drift", "backup", "restore", "status-page")
+OLD_GOALIE_CLI = re.compile(
+    r"(?:(?:(?:^|[/\\\s])goalie\.(?:py|cmd)|^(?:\S*[/\\])?goalie)\s+(?:" + "|".join(OLD_COMMANDS) + r")"
+    r"|(?:^|[/\\\s])goalie\s+(?:intake|derivatives)"
+    r"|(?:^|[/\\\s])(?:posts|posts_mark|knowledge_curate|knowledge_digest|derivatives)\.py)(?:\s|$)", re.I)
 
 
 def old_cli_invocation(command, args) -> bool:

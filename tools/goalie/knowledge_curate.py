@@ -3501,10 +3501,10 @@ def failed(result: dict) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Wiki の整理と記憶の昇華の候補を確認・反映する")
+    parser = argparse.ArgumentParser(prog="goalie knowledge", description="Wiki の整理と記憶の昇華の候補を確認・反映する")
     parser.add_argument("--dir", help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
-    go = commands.add_parser("run", help="未処理のページと記憶を上限まで見て、提案ノートを書く")
+    go = commands.add_parser("run", prog="goalie knowledge curate", help="未処理のページと記憶を上限まで見て、提案ノートを書く")
     go.add_argument("--max-pages", type=int, help=f"1 回に見る Wiki のページ数（既定 {MAX_PAGES}。"
                                                   f"1 日の上限 既定 {MAX_PAGES_PER_DAY} は手動の実行でも効く）")
     go.add_argument("--max-memories", type=int, help=f"1 回に見る昇華候補の記憶の数（既定 {MAX_MEMORIES}。"
@@ -3538,7 +3538,3 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"knowledge_curate: 実行できません ({type(exc).__name__})", file=sys.stderr)
         return EXIT_ERROR
-
-
-if __name__ == "__main__":
-    sys.exit(main())

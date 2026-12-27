@@ -1754,7 +1754,7 @@ def inventory_summary(report: dict) -> str:
     return "集約マークダウンの棚卸し：" + "・".join(parts) + "（内訳は goalie posts check）"
 
 
-def main(argv: list[str] | None = None, *, prog=None) -> int:
+def main(argv: list[str] | None = None, *, prog="goalie posts") -> int:
     parser = argparse.ArgumentParser(prog=prog, description="集約マークダウンの投稿を一覧・検査する（読むだけ）")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1792,7 +1792,3 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

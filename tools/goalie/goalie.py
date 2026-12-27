@@ -17,19 +17,19 @@ goalie 本体は対話チャネルを持たず、issue とのやりとりは外�
     journal.jsonl    やったこと・捨てたことの記録（追記のみ）
     .goalie/            作業用（依頼文・送るコメント・取りかかり中の出来事・ロック）
 
-コマンド:
-    init    目標のフォルダ、または --workspace でワークスペースを作る
-    work    ワークスペースの仕事を登録・一覧表示・issue に結び付け・保管する（add / list / bind / archive）
-    event   出来事を届ける（仕事の issue またはハブの issue の変化 JSON、または文）。承認・却下・質問への返事もここで受ける
-    tick    起こすかを決め、起こすなら依頼文を .goalie/prompt.md に書いて理由を 1 行出す（起こさないなら何も出さない）
-    cycle   ワークスペースの仕事を順に tick・job run・act で進める
-    act     outbox の提案を境界と照らして片付け、承認されたものを実行し、ハブに送るコメントがあればそのファイルのパスを出す
-    harvest 許可されたソースから候補を集めて .goalie/discovery/ に保存する
-    patterns  パターン候補を見て採否を記録する（list / show / approve / reject）
-    proposals Discovery の提案を見て採否を記録する（list / show / approve / reject）
-    policy  承認履歴に候補ポリシーを当てはめる（simulate）
-    status  いまの状態を出す
-    job     runner のコマンドを実行する（job --help で一覧を表示）
+コマンド（一覧は goalie.py --help。振り分けは domain_cli.py）:
+    goal       目標・ワークスペース（init / show / tick / act / review）
+    work       ワークスペースの仕事（add / list / bind / archive / check / resolve-send / cycle / pattern）
+    posts      投稿・出来事（event / harvest / list / check / mark）
+    knowledge  ナレッジの整理とまとめ（curate / digest / audit / undo / selfcheck）
+    proposal   候補・提案の確認と採否（list / show / approve / reject / check-source / export / import-decisions）
+    request    承認済みの依頼（list / show / cancel / done）
+    policy     ポリシーと承認の見直し（simulate / report / criteria / hook / ack）
+    system     診断・設定保守（doctor / e2e / drift / backup / restore / status / status-page / hooks / derivatives）
+    vault      Vault の表示・同期
+    job        runner のコマンドを実行する（job --help で一覧を表示）
+    run        毎分の段を順に動かす
+    batch      番が来たバッチの段を 1 件動かす
 
 終了コード: 0 = できた / 1 = 収集・キュー操作の失敗 / 2 = 使い方の誤り /
 3 = ほかの処理が state.json を使っていて待ちきれなかった（やり直してよい）。
@@ -58,16 +58,15 @@ import unicodedata
 import uuid
 from collections import Counter
 from pathlib import Path
-
-import layout
 from urllib.parse import unquote, urlsplit
 
 PERSONAL_OPS = {"doctor": "doctor", "e2e": "e2e", "drift": "drift", "backup": "backup",
                 "restore": "restore", "status-page": "status_page"}
 
-if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in (*PERSONAL_OPS, "policy"):
+if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in ("system", "policy"):
     sys.dont_write_bytecode = True
 
+import layout
 import discovery
 import routines
 import check_gate
@@ -874,7 +873,7 @@ def workspace_status(ws: Path) -> int:
                                     for (label, status), count in sorted(labels.items())) or "なし"))
     print("状態別: " + ("、".join(f"{status} {count} 件" for status, count in sorted(statuses.items())) or "なし"))
     if pending:
-        print(f"パターン候補: {pending} 件（patterns コマンドで確認）")
+        print(f"パターン候補: {pending} 件（goalie proposal list --kind pattern で確認）")
     return EXIT_OK
 
 
@@ -1747,7 +1746,7 @@ def cmd_tick(a) -> int:
     d = Path(a.dir)
     ts = a.now if a.now is not None else now_ts()
     if is_workspace(d):
-        return usage_error("ワークスペースには cycle を使ってください")
+        return usage_error("ワークスペースには goalie work cycle を使ってください")
     work = d.resolve()
     if is_work_unit(work):
         _tick_work(work, ts)
@@ -2585,7 +2584,7 @@ def reply_channel_allowed(policy: dict, channel) -> bool:
     if (not isinstance(channels, list) or not all(nonblank(item) for item in channels)
             or not nonblank(channel)):
         # 設定が崩れている（文字列・オブジェクトなど）場合は確認必須に倒す。
-        # 検知は approval-report の「承認ポリシー外のため確認に回した返信」で行う。
+        # 検知は goalie policy report の「承認ポリシー外のため確認に回した返信」で行う。
         return False
     # target.channel は登録時に自由記述のため、表記ゆれ（GitLab / gitlab 等）を吸収する。
     allowed = {item.strip().lower() for item in channels}
@@ -2884,7 +2883,7 @@ def cmd_act(a) -> int:
     d = Path(a.dir)
     ts = a.now if a.now is not None else now_ts()
     if is_workspace(d):
-        return usage_error("ワークスペースには cycle を使ってください")
+        return usage_error("ワークスペースには goalie work cycle を使ってください")
     work = d.resolve()
     if is_work_unit(work):
         return _act_work(work, ts)
@@ -6386,7 +6385,7 @@ def sync_proposals(d: Path, args) -> int:
         if not raw.strip() or (not exporting and not folder.is_dir()):
             raise ValueError("同期フォルダを指定してください。inbox は既存のフォルダである必要があります")
     except (OSError, ValueError) as e:
-        print(f"proposals: {e}", file=sys.stderr)
+        print(f"proposal: {e}", file=sys.stderr)
         return EXIT_USAGE
 
     code = EXIT_OK
@@ -6405,37 +6404,38 @@ def sync_proposals(d: Path, args) -> int:
                     obsidian_frontend.reconcile(d, sys.modules[__name__])
                 except (OSError, ValueError) as e:
                     # Teams の同期は Vault に依存させない。版と提案ハッシュの照合は queue の値で続ける。
-                    print(f"proposals: 提案の版をそろえられません: {e}", file=sys.stderr)
+                    print(f"proposal: 提案の版をそろえられません: {e}", file=sys.stderr)
             if exporting:
                 config = discovery.parse_policy(load_policy(d), d)
                 export_proposals(queue, folder, report, settings=config["check"])
             else:
                 import_proposal_decisions(queue, folder, report, args.source)
     except Busy:
-        print("proposals: ほかの処理が state.json を使っています", file=sys.stderr)
+        print("proposal: ほかの処理が state.json を使っています", file=sys.stderr)
         code = EXIT_BUSY
     except (OSError, ValueError) as e:
-        print(f"proposals: {e}", file=sys.stderr)
+        print(f"proposal: {e}", file=sys.stderr)
         code = 1
     print(json.dumps(report, ensure_ascii=True))
     return code or int(bool(report["conflicts"] or report["invalid"]))
 
 
-def cmd_obsidian(args):
+def vault_sync(args):
+    """vault setup・vault sync。設定（setup のとき）と、Vault との読み書きを 1 回で行う。"""
     import obsidian_frontend
     hub = Path(args.dir).expanduser().resolve()
     try:
         if args.vault:
             result = obsidian_frontend.install(hub, Path(args.vault).expanduser().resolve())
             for name in result["updated"]:
-                print(f"obsidian: 雛形を更新しました {name}（古い内容は {name}.bak）", file=sys.stderr)
+                print(f"vault {args.phase}: 雛形を更新しました {name}（古い内容は {name}.bak）", file=sys.stderr)
             for message in result["skipped"]:
                 if message.startswith("雛形 "):
-                    print(f"obsidian: {message}", file=sys.stderr)
+                    print(f"vault {args.phase}: {message}", file=sys.stderr)
         obsidian_frontend.sync(hub, sys.modules[__name__], args.settle_sec)
         return 0
     except (ValueError, OSError) as error:
-        print(f"obsidian: {error}", file=sys.stderr)
+        print(f"vault {args.phase}: {error}", file=sys.stderr)
         return 1
 
 
@@ -6445,7 +6445,7 @@ def cmd_vault(args):
             return usage_error("vault setup には --vault が必要です")
         if args.phase == "sync" and args.vault:
             return usage_error("--vault を指定する場合は vault setup を使ってください")
-        return cmd_obsidian(args)
+        return vault_sync(args)
     if args.phase in {"today", "today-sync"}:
         import sqlite3
         from today_pilot import Pilot
@@ -6513,7 +6513,7 @@ def cmd_proposals(a) -> int:
         if desired and not a.reason.strip():
             raise ValueError("--reason に空白以外の文字を指定してください")
     except (OSError, ValueError, RuntimeError) as e:
-        print(f"proposals: {e}", file=sys.stderr)
+        print(f"proposal: {e}", file=sys.stderr)
         return EXIT_USAGE
 
     try:
@@ -6559,7 +6559,7 @@ def cmd_proposals(a) -> int:
             else:
                 raise ValueError(f'{a.id} は {row["status"]} として記録済みです')
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
-        print(f"proposals: {e}", file=sys.stderr)
+        print(f"proposal: {e}", file=sys.stderr)
         return 1
     return EXIT_OK
 
@@ -6828,7 +6828,7 @@ def cmd_patterns(a) -> int:
             save_pattern_candidates(ws, rows)
             print(f'{a.id} {row["status"]}')
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, Busy) as e:
-        print(f"patterns: {e}", file=sys.stderr)
+        print(f"pattern: {e}", file=sys.stderr)
         return 1
     return EXIT_OK
 
@@ -7112,14 +7112,9 @@ def cmd_approval_report(a) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="goalie.py", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="goalie", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("obsidian", help="Vault の運用ノートを同期する")
-    p.add_argument("--dir", required=True)
-    p.add_argument("--vault", help="初期設定するローカル Vault")
-    p.add_argument("--settle-sec", type=int)
-    p.set_defaults(func=cmd_obsidian)
     p = sub.add_parser("vault", help="Vault の運用ノートとハブの台帳をつなぐ（Vault に書くのはこの段だけ）")
     p.add_argument("phase", choices=("import", "export", "setup", "sync", "today", "today-sync"),
                    help="setup/sync: 設定・同期 / import/export: 分割同期 / today: 表示 / today-sync: 今日の同期")
@@ -7403,8 +7398,8 @@ def _route(argv) -> int:
     if argv[0] == "job":
         import runner
 
-        return runner.main(argv[1:])
-    if argv[0] in {"run", "batch", "vault", "e2e"}:
+        return runner.main(argv[1:], prog="goalie job")
+    if argv[0] in {"run", "batch", "vault"}:
         return _dispatch(argv)
     return domain_cli.fail("", f"unknown command: {argv[0]}")
 
