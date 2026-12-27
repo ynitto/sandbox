@@ -715,7 +715,7 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(report["unknown_front"], {"extra_key": 1})
         self.assertEqual(report["unknown_attributes"], {"reaction": 1})
         self.assertEqual(report["aliases"], {"post_id": 1, "date": 1})
-        self.assertEqual(report["kinds"], {"channel": 1, "meeting（非共有固定）": 2, "(なし)": 1})
+        self.assertEqual(report["kinds"], {"channel": 1, "(非共有固定)": 2, "(なし)": 1})
         self.assertEqual(report["sources"], {"teams": 3, "mail": 1})
         self.assertEqual(report["schema"], {"1": 4})
         self.assertEqual(report["shapes"], {"1ファイル1投稿": 2, "複数投稿": 1, "投稿なし": 1})
@@ -747,6 +747,50 @@ class IntakeTests(unittest.TestCase):
         text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
         for secret in ("secret_reaction", "秘密", "secret-id", "general"):
             self.assertNotIn(secret, text)
+        self.assertIn("共有側の誤配置 1 件", intake.inventory_summary(report))
+
+    def test_inventory_keeps_private_when_visibility_is_repeated_with_other_case(self):
+        # visibility: private の後に綴りの違う Visibility: public が来ても緩めず、本文を解析しない。
+        stamp = "2026-12-19T09:00:00+09:00"
+        self.write(self.public, "dup-vis.md", (
+            "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: private\nVisibility: public\n"
+            f"VISIBILITY: public\ncount: 1\n---\n\n## 見出し\nid: secret-id-1\nposted_at: {stamp}\nauthor: a\n"
+            "secret_reaction: like\n\n本文\n"))
+        report = intake.inventory(self.hub)
+        self.assertEqual(report["unknown_attributes"], {})
+        self.assertEqual(report["kinds"], {})
+        self.assertEqual(report["shapes"]["誤配置（本文は読まない）"], 1)
+        self.assertNotIn("secret_reaction", "\n".join(intake.inventory_lines(report)))
+
+    def test_inventory_counts_only_the_line_that_ends_the_attribute_run(self):
+        stamp = "2026-12-19T09:00:00+09:00"
+        self.write(self.private, "runs.md", (
+            "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: private\ncount: 3\n---\n"
+            # 1: 属性の並びを終わらせた行だけ数え、続く key: value の行（本文）は数えない
+            f"\n## a\nid: p1\nposted_at: {stamp}\nauthor: a\nreaction: like\nsecret-id-1: x\n\n本文\n"
+            # 2: 空行の後の本文の key: value は数えない
+            f"\n## b\nid: p2\nposted_at: {stamp}\nauthor: a\n\nsecret-id-2: x\nnote-secret: y\n"
+            # 3: 直後に既知の属性が来ない見出しは本文（後ろに既知のキーがあっても数えない）
+            f"\n## c\nsecret-id-3: x\nid: p3\nposted_at: {stamp}\nauthor: a\n"))
+        report = intake.inventory(self.hub)
+        self.assertEqual(report["unknown_attributes"], {"reaction": 1})
+        text = "\n".join(intake.inventory_lines(report))
+        for secret in ("secret-id", "note-secret"):
+            self.assertNotIn(secret, text)
+
+    def test_inventory_shows_only_identifier_like_values_and_kind_groups(self):
+        post_file(self.private, "a.md", id="a1", source="秘密の取得元", schema_version="版 1", kind="whiteboard-secret")
+        post_file(self.private, "b.md", id="b1", source="mail.v2", kind="ＭＡＩＬ")
+        post_file(self.private, "c.md", id="c1", source="x" * 41, kind="secret-dm-room")
+        post_file(self.private, "d.md", id="d1", kind="Email")
+        report = intake.inventory(self.hub)
+        self.assertEqual(report["sources"], {"(その他)": 2, "mail.v2": 1, "teams": 2})   # teams の 1 件は heartbeat
+        self.assertEqual(report["schema"], {"(その他)": 1, "1": 4})
+        self.assertEqual(report["kinds"], {"(未知・非共有として扱う)": 1, "mail": 1, "(非共有固定)": 1, "email": 1})
+        text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
+        for secret in ("秘密", "版", "whiteboard", "secret", "x" * 41):
+            self.assertNotIn(secret, text)
+        self.assertIn("未知の種類 1 件", intake.inventory_summary(report))
 
     def test_check_exit_code_ignores_format_drift_but_not_unknown_settings(self):
         post_file(self.public, "ok.md", id="ok", extra_key="揺れ")
@@ -807,6 +851,12 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(intake.kind_state("ミーティング"), "private")
         self.assertEqual(intake.kind_state("Announcement"), "known")
         self.assertEqual(intake.kind_state(""), "")
+        # chat・dm・meeting は既知の集合に入れず、正規化した値が一致すれば明示的に非共有。
+        for kind in ("chat", "meeting", "dm", "CHAT", "ＤＭ", " Meeting "):
+            self.assertEqual(intake.kind_state(kind), "private", kind)
+        self.assertFalse(intake.PRIVATE_KINDS & intake.KINDS)
+        for kind in ("mail", "email", "EMAIL"):
+            self.assertEqual(intake.kind_state(kind), "known", kind)
 
     def test_chat_kind_moved_to_shared_place_as_channel_stays_private(self):
         # kind: chat で非共有に置いた投稿を、同じ ID・同じ版のまま kind: channel として共有へ移しても戻さない。

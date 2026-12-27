@@ -71,9 +71,10 @@ FILE_KEYS = ("schema_version", "source", "scope", "visibility")
 FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind")
 # goalie.json の intake で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
 CONFIG_KEYS = frozenset({"public", "private", "sources", "me", "allow_private_copilot"})
-# 投稿の種類（kind）。チャット・DM・会議の種類は常に非共有。未知の値は安全側で非共有として扱う。
-KINDS = frozenset({"channel", "chat", "dm", "meeting", "mail", "thread", "post", "announcement", "task", "ticket",
-                   "document"})
+# 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。PRIVATE_KINDS（チャット・DM・会議）は既知の集合に
+# 入れず、正規化した値が一致すれば常に非共有。未知の値は安全側で非共有として扱う。
+KINDS = frozenset({"channel", "mail", "email", "thread", "post", "announcement", "task", "ticket", "document"})
+PRIVATE_KINDS = frozenset({"chat", "dm", "meeting"})
 UNRESOLVED_IDS = {"未確定", "id未確定", "unresolved", "undetermined", "unknown", "tbd", "?"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
 PRIVATE_NAME = re.compile(
@@ -164,7 +165,7 @@ def kind_state(kind: str) -> str:
     （CamelCase・区切り文字・日本語の「会議」「チャット」「ミーティング」）。"""
     if not str(kind or "").strip():
         return ""
-    if forced_private_source(kind):
+    if kind_name(kind) in PRIVATE_KINDS or forced_private_source(kind):
         return "private"
     return "known" if kind_name(kind) in KINDS else "unknown"
 
@@ -1259,7 +1260,9 @@ def describe_warning(warning: dict) -> str:
 
 # ---------------------------------------------------------------- 書式の棚卸し（読むだけ・集計だけ）
 # 実物の集約マークダウンが想定の書式とどれだけ違うかを、件数・種別・キー名だけで見せる。
-# 題・投稿 ID・書き手・scope・パス・本文は出さない。走査の規則（ドットファイル・資格情報らしい名前・
+# 題・投稿 ID・書き手・scope・パス・本文は出さない。source・schema_version は識別子の形の値だけ、kind は既知の
+# 種類の名前と区分（非共有固定・未知）の件数だけ出す。投稿の属性の未知のキーは、投稿節の属性の並びを終わらせた
+# 1 行だけを数える（空行・本文の行は数えない）。走査の規則（ドットファイル・資格情報らしい名前・
 # リンクをたどらない）は読み取りと同じ。揺れは警告にしない（intake check の終了コードを変えない）。
 
 INVENTORY_LIMIT = 20   # 名前ごとの内訳を出す上限（超えた分は「ほか N 種」）
@@ -1271,7 +1274,11 @@ SHAPES = {"single": "1ファイル1投稿", "multi": "複数投稿", "no_posts":
           "misplaced": "誤配置（本文は読まない）"}
 INVENTORY_LINE_CHARS = 64 * 1024   # 1 回に読む行の長さの上限（超える行は先頭だけで判定し、残りは読み流す）
 META_KEYS = frozenset({"id", "kind", "schema_version", "source", "scope", "channel", "visibility"})
-KIND_MARKS = {"private": "（非共有固定）", "unknown": "（未知・非共有として扱う）"}
+# kind の内訳は既知の種類だけ名前を出し、非共有固定・未知は区分の件数だけにする（生の値は出さない）。
+KIND_GROUPS = {"private": "(非共有固定)", "unknown": "(未知・非共有として扱う)"}
+# source・schema_version の値をそのまま出すのは、この形（英数字と ._- だけ・40 文字まで）のときだけ。
+SAFE_VALUE = re.compile(r"[A-Za-z0-9._-]{1,40}")
+OTHER_VALUE = "(その他)"
 
 
 def _label(value, limit: int = 40) -> str:
@@ -1305,11 +1312,25 @@ def _new_inventory() -> dict:
     return report
 
 
+def _safe_value(value) -> str:
+    """棚卸しに出す source・schema_version の値。識別子の形のものだけそのまま、それ以外（日本語の名前など）は
+    「(その他)」にまとめる（無ければ「(なし)」）。"""
+    text = str(value or "").strip()
+    if not text:
+        return "(なし)"
+    return text if SAFE_VALUE.fullmatch(text) else OTHER_VALUE
+
+
+def _kind_group(kind: str) -> str:
+    """棚卸しに出す kind の区分。既知の種類は正規化した名前、非共有固定・未知は区分名だけ（生の値は出さない）。"""
+    state = kind_state(kind)
+    if not state:
+        return "(なし)"
+    return KIND_GROUPS.get(state) or kind_name(kind)
+
+
 def _tally_kind(report: dict, kind: str, count: int = 1) -> None:
-    if not str(kind or "").strip():
-        report["kinds"]["(なし)"] += count
-        return
-    report["kinds"][_label(kind, 20) + KIND_MARKS.get(kind_state(kind), "")] += count
+    report["kinds"][_kind_group(kind)] += count
 
 
 def _stream_lines(stream, seen: dict):
@@ -1333,16 +1354,15 @@ def _stream_lines(stream, seen: dict):
 
 def _new_run() -> dict:
     from collections import Counter
-    # open: 投稿の属性（既知のキー）が続いている間。section: 見出しの直後が既知の属性＝投稿節（読み取りと同じ）。
-    return {"open": True, "section": False, "kind": {}, "known": False, "aliases": Counter(), "unknown": Counter()}
+    # 見出しの直後から続く投稿の属性（既知のキー）の並び。section: 見出しの直後が既知の属性＝投稿節（読み取りと同じ）。
+    return {"section": False, "kind": {}, "aliases": Counter(), "unknown": Counter()}
 
 
 def _finish_run(run: dict, local: dict, section_kinds, meta: dict) -> int:
-    if run["known"]:   # 属性行の続かない見出しは本文（読み取りと同じ）
-        local["aliases"].update(run["aliases"])
-        local["unknown_attributes"].update(run["unknown"])
-    if not run["section"]:
+    if not run["section"]:   # 直後に既知の属性が来ない見出しは本文（読み取りと同じ）。何も数えない
         return 0
+    local["aliases"].update(run["aliases"])
+    local["unknown_attributes"].update(run["unknown"])
     kind = next((value.strip() for value in run["kind"].values() if value.strip()), "")
     section_kinds[kind or meta.get("kind", "")] += 1
     return 1
@@ -1356,6 +1376,7 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         local["shapes"][SHAPES["no_frontmatter"]] += 1
         return 0
     keys, aliases, unknown, fields = Counter(), Counter(), Counter(), {}
+    private = False   # visibility: private を見たか（キーの大文字小文字・区切りを正規化して判定する）
     for line in lines:
         if line.strip() in ("---", "..."):
             break
@@ -1369,8 +1390,12 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         if key not in KNOWN_FRONT_KEYS:
             unknown[_label(name)] += 1
         # parse_frontmatter と同じ規則（空の値は読まない・visibility: private は後から緩めない）。集計に使う欄だけ持つ。
-        if value and key in META_KEYS and not (key == "visibility" and fields.get(name, "").strip().lower() == "private"):
-            fields[name] = _value(value)
+        # visibility は「visibility」「Visibility」など綴りの違うキーで重ねても、private を一度見たら緩めない。
+        if not value or key not in META_KEYS or (key == "visibility" and private):
+            continue
+        fields[name] = _value(value)
+        if key == "visibility" and fields[name].strip().lower() == "private":
+            private = True
     else:
         local["shapes"][SHAPES["unclosed"]] += 1
         return 0
@@ -1380,8 +1405,10 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
     local["aliases"].update(aliases)
     local["unknown_front"].update(unknown)
     meta = _normalize(fields)
-    local["schema"][_label(meta.get("schema_version", "(なし)"), 20)] += 1
-    local["sources"][_label(meta.get("source", "(なし)"))] += 1
+    if private:
+        meta["visibility"] = "private"
+    local["schema"][_safe_value(meta.get("schema_version"))] += 1
+    local["sources"][_safe_value(meta.get("source"))] += 1
     if place == "public" and misplaced_reason(meta, folder, sources):
         # 読み取りと同じく、共有区分が非共有と分かったファイルの本文（節・属性・投稿）は解析しない。
         local["shapes"][SHAPES["misplaced"]] += 1
@@ -1390,22 +1417,17 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
     run, fence = None, ""
     for line in lines:
         if run is not None:
-            if run["open"]:
-                if (pair := _attribute(line)) is None:
-                    run["open"] = False
-                else:
-                    run["section"] = True
-                    if _key(pair[0]) == "kind":
-                        run["kind"].setdefault(pair[0], pair[1])
-            if generic := GENERIC_ATTRIBUTE.match(line):
-                name = generic[1]
-                if _key(name) in POST_KEYS + VERSION_KEYS:
-                    run["known"] = True
-                else:
-                    run["unknown"][_label(name)] += 1
-                if _raw_key(name) in ALIASES:
-                    run["aliases"][_raw_key(name)] += 1
+            if (pair := _attribute(line)) is not None:
+                run["section"] = True
+                if _key(pair[0]) == "kind":
+                    run["kind"].setdefault(pair[0], pair[1])
+                if _raw_key(pair[0]) in ALIASES:
+                    run["aliases"][_raw_key(pair[0])] += 1
                 continue
+            # 属性の並びはここで終わる（読み取りと同じ）。数える未知のキーは、投稿節の属性の並びを終わらせた
+            # 「key: value の形の行」1 つだけ。空行・本文に入った後の行は数えない（本文の語をキー名として出さない）。
+            if run["section"] and (generic := GENERIC_ATTRIBUTE.match(line)):
+                run["unknown"][_label(generic[1])] += 1
             sections += _finish_run(run, local, section_kinds, meta)
             run = None
         # コードフェンスの扱いは _outside_fences と同じ（フェンスの中の見出しや属性は本文）。
@@ -1541,9 +1563,12 @@ def inventory_summary(report: dict) -> str:
     other = sum(report["other"].values())
     if other:
         parts.append(f".md 以外 {other} 件（読みません）")
-    kinds = sum(count for key, count in report["kinds"].items() if key.endswith(KIND_MARKS["unknown"]))
+    kinds = report["kinds"].get(KIND_GROUPS["unknown"], 0)
     if kinds:
         parts.append(f"未知の種類 {kinds} 件（非共有として扱います）")
+    misplaced = report["shapes"].get(SHAPES["misplaced"], 0)
+    if misplaced:
+        parts.append(f"共有側の誤配置 {misplaced} 件（本文は読みません）")
     if report["unreadable"]:
         parts.append(f"読めないファイル {report['unreadable']} 件")
     broken = sum(1 for row in report["roots"] if row["state"])
@@ -1576,7 +1601,7 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
         # 棚卸しは集計だけ。書式の揺れでは終了コードを変えない（警告・未知の設定キーは従来どおり 1）。
         try:
             report = inventory(Path(args.dir))
-        except (OSError, ValueError, RecursionError) as exc:
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
             print(f"棚卸し: 走査できません（{type(exc).__name__}）")
         else:
             for line in inventory_lines(report) if report is not None else ():
