@@ -5,7 +5,7 @@
   config/  人とウィザードが書く設定。goalie は読むだけ
   ledger/  goalie だけが書く状態（再開に要る）
   queue/   外から入る受け口。処理したら消す
-  log/     診断用の記録（消えても動きを取り戻せるものだけ。いまは対象なし）
+  log/     診断用の記録（消えても動きを取り戻せるものだけ。バッチの実行履歴 batch-runs/）
 
 ワークスペースの中核（state.json・状態ストア state-events.jsonl・works/・archive/・discovery/・routines・runs/・
 prompt.md・hook.jsonl）とロックは動かさない。どのワークスペースでも同じ形で、ほかの道具も読むため。
@@ -50,6 +50,8 @@ PLACES = {
     "feed-inbox": "queue",
     "tool-directives.jsonl": "ledger",   # ツール指示の実績の正本（診断ログではない）
     "learning.jsonl": "ledger",          # トリアージの学習台帳（learning.py）
+    # 診断用の記録（消えても動きは変わらない）
+    "batch-runs": "log",                 # バッチの実行履歴（batch-runs/YYYY-MM-DD.jsonl。stages.py）
 }
 # 新しい台帳を足すときは、読み書きを place() で引くようにしてから、ここに足す（旧の場所に書き続けると移行後に二重になる）。
 

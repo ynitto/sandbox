@@ -34,12 +34,17 @@ SCHEDULE = Path(".goalie/schedule.json")
 CONFIG = Path(".goalie/config/goalie.json")
 BATCH = Path(".goalie/batch.json")
 BATCH_LOCK = Path(".goalie/batch.lock")
+RUNS = Path(".goalie/batch-runs")   # バッチの実行履歴（日付ごとの YYYY-MM-DD.jsonl。追記のみ。layout.at で解決）
+RUNS_KEEP_DAYS = 30
 
 RUNNING, UNKNOWN = "実行中", "結果不明"
 DEFAULT_LIMITS = {"min_interval_min": 1, "max_interval_min": 24 * 60}
 DAILY_ATTEMPTS = 3          # 時刻の段を同じ予定枠で試す回数の上限
 
 OK, NOTHING, RETRY, FAILED = "成功", "対象なし", "再試行", "失敗"
+# 実行履歴の reason_code は固定の列挙だけ。理由の文（終了コード・設定の誤りの内容など）は履歴に入れない。
+REASON_CODES = {OK: "ok", NOTHING: "nothing", RETRY: "retry", FAILED: "failed"}
+CONFIG_ERROR_CODE = "config_error"
 
 
 def now_iso() -> str:
@@ -479,18 +484,20 @@ def batch(hub: Path, g, now: dt.datetime | None = None) -> int:
         raise
 
 
-def config_error(row: dict, reason: str, stamp: str) -> None:
+def config_error(row: dict, reason: str, stamp: str) -> bool:
     """規則が不正な段を「失敗」として残す。同じ理由が続く間は連続失敗を毎分は数えない（理由が変わったら数える）。
 
-    直る前の状態は before_config_error に控え、直ったら戻す（設定の誤りで段の実行の記録を上書きしたままにしない）。"""
+    直る前の状態は before_config_error に控え、直ったら戻す（設定の誤りで段の実行の記録を上書きしたままにしない）。
+    新しく数えたときだけ True（実行履歴にも同じときだけ 1 行残し、毎分の重複で埋めない）。"""
     if row.get("state") == FAILED and row.get("reason") == reason:
-        return
+        return False
     if "before_config_error" not in row:
         row["before_config_error"] = {k: row[k] for k in ("state", "reason", "failures", "next_at", "next_reason")
                                       if k in row}
     row.update(state=FAILED, reason=reason, failures=int(row.get("failures") or 0) + 1,
                config_error_at=stamp, next_reason=reason)
     row.pop("next_at", None)
+    return True
 
 
 def config_recovered(row: dict) -> None:
@@ -525,7 +532,9 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
             due, slot, next_at, reason = decide(rule, row, now, limits)
         except ValueError as error:
             # 規則が不正な段だけ失敗として残し、ほかの段の判定と実行は続ける。
-            config_error(row, f"設定不正: {error}", stamp)
+            if config_error(row, f"設定不正: {error}", stamp):
+                history(hub, now.date(), {"run_id": run_id(key, now), "stage": name, "event": "end", "at": stamp,
+                                          "state": FAILED, "reason_code": CONFIG_ERROR_CODE})
             print(f"batch: {key} {FAILED}（設定不正: {error}）", file=sys.stderr)
             continue
         config_recovered(row)
@@ -550,11 +559,12 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
     due_at = parse_time(chosen["_due"])
     if due_at:
         waited = max(0, int((now - due_at).total_seconds()))
-    row.update(state=RUNNING, stage=name, slot=slot, started_at=stamp, run_id=f"{key}-{now.strftime('%Y%m%dT%H%M%S')}",
+    row.update(state=RUNNING, stage=name, slot=slot, started_at=stamp, run_id=run_id(key, now),
                next_at=chosen["_next"], next_reason=chosen["_reason"], waited_sec=waited)
     row.pop("ended_at", None)
     data["last_kind"] = name
     save(hub, data, BATCH)   # 動かす前に「実行中」を残す。止められたら次の回が「結果不明」にする
+    history(hub, now.date(), {"run_id": row["run_id"], "stage": name, "event": "start", "at": stamp})
     print(f"batch: {key} 開始（{chosen['_reason']}" + (f"、{waited} 秒待ち" if waited else "") + "）", file=sys.stderr)
     clock = time.monotonic()
     outcome, reasons = OK, []
@@ -577,13 +587,131 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
         row.update(failures=int(row.get("failures") or 0) + 1, reason="; ".join(reasons))
     data["last_batch_at"] = ended
     save(hub, data, BATCH)
+    history(hub, now.date(), {"run_id": row["run_id"], "stage": name, "event": "end", "at": ended, "state": outcome,
+                              "seconds": seconds, "reason_code": REASON_CODES.get(outcome, "failed")})
     print(f"batch: {key} {outcome}（{seconds} 秒）" + (f" {row['reason']}" if row.get("reason") else ""),
           file=sys.stderr)
     return 1 if outcome == FAILED else 0
 
 
-def show(hub: Path) -> int:
-    """毎分の段（run）とバッチの段（batch）の前回・次回・理由を見るだけ。"""
+# ---- バッチの実行履歴（.goalie/batch-runs/YYYY-MM-DD.jsonl。移行後は .goalie/log/batch-runs/） ----
+#
+# 責務の分け方: 次の実行を決める正本は最終状態の batch.json だけ。実行履歴は「batch が何をしたか」を後から
+# 見るための記録で、番の判定・連続失敗・結果不明の判定には使わない（消えても batch の動きは変わらない）。
+# だから履歴の書き込みに失敗しても batch は止めず、stderr に 1 行出すだけにする。
+# 1 行は {run_id, stage, event: start|end, at} と、終了行の {state, seconds, reason_code}。stage は固定の段名
+# （harvest の目標ごとのキー harvest@<hash> ではなく harvest。集計も段名でまとめる）。run_id は batch.json と
+# 照合するのでキーから作る。reason_code は固定の
+# 列挙（REASON_CODES・CONFIG_ERROR_CODE）だけで、理由の文・題・パス・例外の文は書かない。
+# 開始行だけで終了行のない実行は、読み出すときに「結果不明」とする（batch.json がまだ「実行中」の同じ run_id は除く。
+# 次の batch が batch.json を「結果不明」にするのと同じ判定。履歴へは補記しない）。
+
+def run_id(key: str, now: dt.datetime) -> str:
+    return f"{key}-{now.strftime('%Y%m%dT%H%M%S')}"
+
+
+def history(hub: Path, day: dt.date, entry: dict) -> None:
+    """実行履歴に 1 行足し、保持の日数より古い日付のファイルを消す。失敗しても batch は続ける。
+
+    ファイルは実行を始めた日（day）で選ぶ。開始行と終了行が日付をまたいで別のファイルに分かれないように。"""
+    try:
+        folder = layout.at(hub, RUNS)
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / f"{day.isoformat()}.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        oldest = day - dt.timedelta(days=RUNS_KEEP_DAYS)
+        for path in folder.glob("*.jsonl"):
+            try:
+                dated = dt.date.fromisoformat(path.stem)
+            except ValueError:
+                continue   # 日付として読めないファイルには触らない
+            if path.stem != dated.isoformat():
+                continue   # 20261101 のような別の綴りも日付として読めるが、ここで書いた名前ではないので触らない
+            if dated < oldest and path.is_file():
+                path.unlink(missing_ok=True)
+    except Exception as error:   # noqa: BLE001  履歴は過去を見るための記録。書けなくても段の実行は止めない
+        print(f"batch: 実行履歴を書けませんでした（{type(error).__name__}）", file=sys.stderr)
+
+
+def _aware(value) -> dt.datetime | None:
+    moment = parse_time(value) if isinstance(value, str) else None
+    return moment if moment and moment.tzinfo else None
+
+
+def recent_runs(hub: Path, now: dt.datetime, hours: int = 24) -> list[dict]:
+    """直近 hours 時間に始まった（設定不正は記録された）実行を、時刻と run_id の順で返す。
+
+    結果は終了行の state。終了行がなければ、batch.json で同じ run_id が「実行中」なら実行中、ほかは結果不明。"""
+    since = now - dt.timedelta(hours=hours)
+    folder = layout.at(hub, RUNS)
+    runs: dict[str, dict] = {}
+    # ファイルは書いた側の地方時の日付で分かれる。読む側とタイムゾーンが違っても取りこぼさないよう前後 1 日ずつ
+    # 広く読み、範囲は各行の時刻で絞る。
+    day = since.date() - dt.timedelta(days=1)
+    while day <= now.date() + dt.timedelta(days=1):
+        try:
+            lines = (folder / f"{day.isoformat()}.jsonl").read_text(encoding="utf-8").splitlines()
+        except (OSError, ValueError):
+            lines = []
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or not isinstance(entry.get("run_id"), str) \
+                    or not isinstance(entry.get("stage"), str):
+                continue
+            run = runs.setdefault(entry["run_id"], {"run_id": entry["run_id"], "stage": entry["stage"]})
+            if entry.get("event") == "start":
+                run["at"] = entry.get("at")
+            elif entry.get("event") == "end":
+                run["end"] = entry
+        day += dt.timedelta(days=1)
+    # 壊れた値（リストなど）で show 全体を落とさないよう、文字列であることを確かめてから使う。
+    running = {row["run_id"] for row in load(hub, BATCH)["stages"].values()
+               if isinstance(row, dict) and isinstance(row.get("state"), str) and row["state"] == RUNNING
+               and isinstance(row.get("run_id"), str)}
+    result = []
+    for run in runs.values():
+        end = run.pop("end", None)
+        at = _aware(run.get("at")) or _aware(end.get("at") if end else None)
+        if at is None or not since <= at <= now:
+            continue
+        if end is None:
+            state, seconds = (RUNNING if run["run_id"] in running else UNKNOWN), None
+        else:
+            state = end.get("state")
+            if not isinstance(state, str) or state not in REASON_CODES:
+                state = UNKNOWN
+            seconds = end.get("seconds")
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+            seconds = None   # 測っていない秒数は 0 にしない
+        result.append(dict(run, at=at.isoformat(timespec="seconds"), state=state, seconds=seconds, _at=at))
+    result.sort(key=lambda run: (run.pop("_at"), run["run_id"]))
+    return result
+
+
+def show_recent(hub: Path, now: dt.datetime, limit: int = 5) -> None:
+    """直近 24 時間の段ごとの結果別の回数と、新しい順の直近数件（情報だけ。警告にはしない）。"""
+    runs = recent_runs(hub, now)
+    if not runs:
+        print("直近24時間のバッチ: 実行の記録はありません")
+        return
+    print("直近24時間のバッチ:")
+    for stage in sorted({run["stage"] for run in runs}):
+        counts = {state: 0 for state in (OK, NOTHING, RETRY, FAILED, UNKNOWN)}
+        for run in runs:
+            if run["stage"] == stage and run["state"] in counts:
+                counts[run["state"]] += 1
+        print(f"  {stage}: " + " / ".join(f"{state} {count}" for state, count in counts.items()))
+    print("  直近の実行:")
+    for run in reversed(runs[-limit:]):
+        seconds = "-" if run["seconds"] is None else f"{run['seconds']} 秒"
+        print(f"    {run['at']} {run['stage']} {run['state']} {seconds}")
+
+
+def show(hub: Path, now: dt.datetime | None = None) -> int:
+    """毎分の段（run）とバッチの段（batch）の前回・次回・理由と、バッチの直近 24 時間の実行を見るだけ。"""
     shown = False
     for label, name in (("毎分", SCHEDULE), ("バッチ", BATCH)):
         for key, row in load(hub, name)["stages"].items():
@@ -600,4 +728,5 @@ def show(hub: Path) -> int:
             shown = True
     if not shown:
         print("まだ一度も動いていません")
+    show_recent(hub, now or dt.datetime.now().astimezone())
     return 0
