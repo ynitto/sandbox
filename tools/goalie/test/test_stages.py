@@ -390,6 +390,43 @@ class SlowStageTests(unittest.TestCase):
                 self.assertEqual(row["failures"], 1)
                 self.assertNotIn("last_success_slot", row)
 
+    def test_non_object_rule_fails_only_that_stage(self):
+        tz = dt.timezone(dt.timedelta(hours=9))
+        now = dt.datetime(2026, 12, 20, 9, 0, tzinfo=tz)
+        for bad in (None, [], "", "08:00", 0):
+            with self.subTest(rule=bad):
+                layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)
+                # オブジェクトでない規則も既定に倒さず、その段だけ不正として扱う。
+                self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={},
+                               knowledge_curate={}, schedule={"harvest": bad})
+                seen = []
+                main = lambda argv: seen.append(argv[0]) or 0   # noqa: E731
+                with patch.object(stages, "call", side_effect=lambda argv, g: main(argv)):
+                    for minute in range(3):
+                        self.assertEqual(self.batch(now + dt.timedelta(minutes=minute * 20))[0], 0)
+                self.assertIn("intake_mark", seen)
+                self.assertIn("knowledge_curate", seen)
+                self.assertNotIn("goalie", seen)
+                row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+                self.assertEqual(row["state"], "失敗")
+                self.assertTrue(row["reason"].startswith("設定不正: 番の規則はオブジェクトで書いてください"),
+                                row["reason"])
+                self.assertEqual(row["failures"], 1)
+
+    def test_at_is_required_for_every_stage(self):
+        # 時刻の既定（08:00）は harvest 以外の段にも無い。every_min も at も無ければその段だけ設定不正。
+        tz = dt.timezone(dt.timedelta(hours=9))
+        now = dt.datetime(2026, 12, 20, 9, 0, tzinfo=tz)
+        self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, knowledge_curate={},
+                       schedule={"marking": {"grace_hours": 6}})
+        seen = []
+        with patch.object(stages, "call", side_effect=lambda argv, g: seen.append(argv[0]) or 0):
+            self.assertEqual(self.batch(now)[0], 0)
+        self.assertNotIn("intake_mark", seen)
+        self.assertIn("knowledge_curate", seen)
+        row = stages.load(self.ws, stages.BATCH)["stages"]["marking"]
+        self.assertTrue(row["reason"].startswith("設定不正: 番の規則 at が不正です"), row["reason"])
+
     def test_bad_rule_counts_again_when_the_reason_changes_and_recovers(self):
         tz = dt.timezone(dt.timedelta(hours=9))
         at = lambda hour, minute=0: dt.datetime(2026, 12, 20, hour, minute, tzinfo=tz)   # noqa: E731

@@ -3,12 +3,14 @@
 全体の構成図（personal-agent-diagram.py）と同じ流儀で描く。
 青=プログラム、オレンジ=保存。太枠・濃い塗りは自分で起動する Dagu と Copilot 定期実行だけ。
 矢印の色で種類を分ける: 青=呼び出し、橙=読み書き、灰=人の操作（文字の先頭に「手動」）。矢印の文字は意味で書く。
+箱の右上の「手動」の印は、全体の構成図と同じく「人の設定・操作が必要」の意味（凡例を右上に出す）。
 
 goalie の箱は責務単位で、役割はドメインで書く:
 marking=投稿の印付け、proposal=判断・提案、request=承認された意図、
 job=実行・結果、work=継続案件、policy=判断・実行の制約、
 ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定は振り分けに追随）。
 ナレッジ整理=未処理と再訪待ちに応じた間隔で自動反映・まとめて承認・個別確認。
+derivatives=派生物の出典 ID の照合（run の毎分の段が続きを進め、batch の毎日 04:30 の段が全件照合を始める）。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
 検査=実行可否の照合（承認∩policy・例外登録、設定コマンドは人の明示登録と依存一式の固定コピー、照合から起動までは同じ排他。LLM の書けるファイルは実行しない。ブロック詳細は Wiki private/ の専用ノート、「今日」は件数だけ）。
@@ -34,7 +36,11 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1350
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
+# 人の設定・操作が要る箱。右上の角に「手動」の印を付ける（全体の構成図と同じ意味・同じ凡例）。
 MANUAL = {"person", "obsidian-app", "aggregates", "dagu-cycle", "dagu-batch", "copilot", "policy-file", "automate"}
+MANUAL_MARK = "手動"
+LEGEND = "＝人の設定・操作が必要"
+LEGEND_POS = (1810, 47)  # 凡例の印の左端と、行の中央
 MODIFIED = '2026-12-27T18:00:00+09:00'
 
 GROUPS = {
@@ -57,7 +63,8 @@ BOX_SIZES = {
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
  'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
- 'feed': (210, 75), 'digest': (200, 90), 'triage': (170, 56), 'harvest': (170, 56), 'curate': (170, 62),
+ 'feed': (210, 75), 'digest': (200, 90), 'triage': (170, 56), 'harvest': (185, 56), 'curate': (170, 62),
+ 'derivatives': (150, 104),
  'search': (195, 68), 'gate': (60, 68),
 }
 
@@ -80,7 +87,9 @@ BOXES = {
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
  'marking': ('goalie', 'marking', '投稿の印付け', 670, 680, 'program'),
  'triage': ('goalie', 'feed_triage', '振り分け', 970, 866, 'program'),
- 'harvest': ('goalie', 'harvest', '候補収集 6・13・20時', 970, 928, 'program'),
+ 'harvest': ('goalie', 'harvest', '候補収集 既定6・13・20時', 970, 928, 'program'),
+ # 派生物の出典 ID の照合。続きは run の毎分の段、全件照合の開始は batch の毎日 04:30（既定）の段。
+ 'derivatives': ('goalie', 'derivatives', '出典照合\n毎分継続\n04:30 棚卸し開始', 728, 563, 'program'),
  # Wiki の整理と記憶の昇華の提案（適応間隔の独立段）。既定で有効。
  'curate': ('goalie', 'ナレッジ整理', '既定ON・適応間隔\n自動反映／承認', 970, 990, 'program'),
  'search': ('goalie', 'ナレッジ検索', 'ハブは読取専用', 1460, 790, 'program'),
@@ -116,7 +125,11 @@ EDGES = [
  ('batch-marking','batch','marking','call','',[(785,890),(785,756)],None,False),
  ('batch-triage','batch','triage','call','',[(900,906),(970,906)],None,False),
  ('batch-harvest','batch','harvest','call','',[(900,956),(970,956)],None,False),
- # 整理は適応間隔の独立段。Wiki のページと記憶は読むだけで、書くのは提案ノート（curate/）と台帳だけ。
+ # 派生物の出典照合は、run の毎分の段が続きを進め、batch の毎日 04:30 の段が全件照合を始める（呼び出しだけ）。
+ ('run-derivatives','run','derivatives','call','',[(1075,350),(900,350),(900,615),(878,615)],None,False),
+ ('batch-derivatives','batch','derivatives','call','',[(670,930),(645,930),(645,615),(728,615)],None,False),
+ # 整理は適応間隔の独立段。可逆な追加は Wiki へ自動反映し、定型の修正はまとめて承認、判断の要る案は個別に確認してから
+ # 反映する（提案ノートは curate/）。記憶・原文・digest は変えない。承認実績と取り消し用の差分は台帳に残す。
  ('batch-curate','batch','curate','call','',[(860,974),(860,1021),(970,1021)],None,False),
  ('curate-wiki','curate','wiki','file','整理',[(1000,1052),(1000,1262),(560,1262),(560,1195)],(1000,1160),True),
  ('curate-ledger','curate','ledger','file','',[(1110,1052),(1110,1133)],None,True),
@@ -124,7 +137,7 @@ EDGES = [
  ('job-gate','job','gate','call','',[(1454,764),(1454,870)],None,False),
  # まとめは振り分けと同じ番の 2 つ目。集約マークダウンから投稿を読み、Wiki の digest/・private/digest/ にだけ書く。
  ('batch-digest','batch','digest','call','',[(880,890),(880,858)],None,False),
- ('md-digest','aggregates','digest','file','投稿',[(510,900),(510,790),(860,790)],(660,790),False),
+ ('md-digest','aggregates','digest','file','投稿',[(510,900),(510,790),(860,790)],(700,790),False),
  ('digest-wiki','digest','wiki','file','まとめ',[(950,858),(950,1240),(590,1240),(590,1195)],(770,1240),False),
  ('run-vault','run','vault-cmd','call','',[(1075,313),(772,313),(772,445)],None,False),
  ('run-proposal','run','proposal','call','',[(1190,364),(1190,445)],None,False),
@@ -167,7 +180,11 @@ EDGES = [
 # vault・proposal・request が三角に結ばれ、request が job と台帳の両方に繋がるため、平面では避けられない。
 # まとめから Wiki への線は、振り分け・候補収集・整理への線を跨ぐ（Wiki が左下、まとめが batch の右上にあるため）。
 CROSSINGS = [('md-digest', 'md-marking'), ('md-digest', 'batch-marking'), ('triage-jobs', 'request-ledger'), ('triage-jobs', 'proposal-ledger'), ('triage-jobs', 'job-ledger'), ('triage-jobs', 'job-storage'), ('proposal-ledger', 'request-job'), ('digest-wiki', 'batch-triage'), ('digest-wiki', 'batch-harvest'),
-             ('digest-wiki', 'batch-curate')]
+             ('digest-wiki', 'batch-curate'),
+             # 出典照合は run（上）と batch（下）の両方から呼ばれ、vault と marking の間に置くため、
+             # run からの線は vault→proposal・request を、batch からの線は集約マークダウンからの 2 本を跨ぐ。
+             ('run-derivatives', 'vault-proposal'), ('run-derivatives', 'vault-request'),
+             ('batch-derivatives', 'md-digest'), ('batch-derivatives', 'md-marking')]
 
 MAINTENANCE = "ウィザード既定（Windows）：C:/work/hub　｜　例外登録は手動（ウィザードで確定）　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
 H += 54
@@ -346,7 +363,14 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     if bid in MANUAL:
         right = x + bw - 8
         d.rounded_rectangle((right - 46, y - 11, right, y + 11), radius=8, fill="#c0392b")
-        text_center((right - 46, y - 11, right, y + 11), "手動", 16, True, fill="white")
+        text_center((right - 46, y - 11, right, y + 11), MANUAL_MARK, 16, True, fill="white")
+
+# 凡例（全体の構成図と同じ文言）。
+legend_badge = (LEGEND_POS[0], LEGEND_POS[1] - 11, LEGEND_POS[0] + 46, LEGEND_POS[1] + 11)
+d.rounded_rectangle(legend_badge, radius=8, fill="#c0392b")
+text_center(legend_badge, MANUAL_MARK, 16, True, fill="white")
+d.text((LEGEND_POS[0] + 54, LEGEND_POS[1]), LEGEND, font=font(22), fill="#333333", anchor="lm")
+assert d.textbbox((LEGEND_POS[0] + 54, LEGEND_POS[1]), LEGEND, font=font(22), anchor="lm")[2] < W, "凡例が横にはみ出します"
 
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
 for eid, _, _, kind, _, points, _, bidirectional in EDGES:
@@ -456,7 +480,7 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     ]
     if bid in MANUAL:
         lines += [
-            f'        <mxCell id="manual-{bid}" value="手動" style="rounded=1;fillColor=#c0392b;strokeColor=none;fontColor=#ffffff;fontSize=12;" vertex="1" parent="{bid}">',
+            f'        <mxCell id="manual-{bid}" value="{MANUAL_MARK}" style="rounded=1;fillColor=#c0392b;strokeColor=none;fontColor=#ffffff;fontSize=12;" vertex="1" parent="{bid}">',
             f'          <mxGeometry x="{bw - 54}" y="-11" width="46" height="22" as="geometry" />',
             '        </mxCell>',
         ]
@@ -482,6 +506,9 @@ for eid, source, target, kind, label, points, label_pos, bidirectional in EDGES:
         lines.append('            </Array>')
     lines += ['          </mxGeometry>', '        </mxCell>']
 lines += [
+    f'        <mxCell id="legend" value="［{MANUAL_MARK}］{escape(LEGEND)}" style="text;html=1;align=left;verticalAlign=middle;fontSize=15;fontColor=#172b4d;" vertex="1" parent="1">',
+    f'          <mxGeometry x="{LEGEND_POS[0]}" y="{LEGEND_POS[1] - 20}" width="{W - 20 - LEGEND_POS[0]}" height="40" as="geometry" />',
+    '        </mxCell>',
     f'        <mxCell id="maintenance" value="{escape(MAINTENANCE)}" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">',
     f'          <mxGeometry x="0" y="{H - 54}" width="{W}" height="54" as="geometry"/>',
     '        </mxCell>',

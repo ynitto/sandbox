@@ -2302,10 +2302,21 @@ class LegacyCleanupTests(unittest.TestCase):
         old.mkdir(parents=True)
         items = self.scan()
         inert = [i for i in items if i.status == setup_wizard.INERT]
-        self.assertCountEqual([i.path for i in inert], [self.config, self.config, self.hub / "state.json",
+        self.assertCountEqual([i.path for i in inert], [self.hub / "state.json",
                                                        self.hub / runner.BOX_NAME / "kiro-command-pin.json"])
+        # 旧既定の時刻は今も実行時刻を決めている現行の設定。残骸とは区別して表示だけにする。
+        in_use = [i for i in items if i.status == setup_wizard.IN_USE]
+        self.assertEqual([i.path for i in in_use], [self.config, self.config])
+        self.assertTrue(all("実行中" in i.impact for i in in_use))
         self.assertTrue(any(i.path == old for i in items))
         self.assertFalse(any(i.selectable for i in items))
+
+    def test_legacy_schedule_list_forms_are_in_use(self):
+        self.config.write_text(json.dumps({"schedule": {
+            "knowledge_curate": {"at": ["03:30"]}, "harvest": {"at": ["08:00"]}}}))
+        items = [i for i in self.scan() if i.status == setup_wizard.IN_USE]
+        self.assertEqual(len(items), 2)
+        self.assertIn("現行設定として使用中", setup_wizard.legacy_summary(items))
 
     def test_hookpack_home_is_never_a_removal_candidate(self):
         self.config.write_text("{}")

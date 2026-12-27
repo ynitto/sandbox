@@ -89,7 +89,7 @@
         <mxCell id="marking" value="&lt;b&gt;marking&lt;/b&gt;&lt;br&gt;投稿の印付け" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="15" y="160" width="115" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="harvest" value="&lt;b&gt;harvest・候補収集&lt;/b&gt;&lt;br&gt;6・13・20 時" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="harvest" value="&lt;b&gt;harvest・候補収集&lt;/b&gt;&lt;br&gt;既定 6・13・20 時" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="15" y="231" width="150" height="54" as="geometry" />
         </mxCell>
         <mxCell id="triage" value="&lt;b&gt;feed_triage&lt;/b&gt;&lt;br&gt;振り分け→まとめ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">

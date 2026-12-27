@@ -3473,6 +3473,9 @@ DAG_SCRIPTS = OLD_SCRIPTS | {"goalie.py", "intake_mark.py", "intake.py", "teams_
 OLD_KEYS = {"intake": ("wiki", "allow", "source", "archive_shared", "teams", "mail", "meetings"),
             "": ("intake_cleanup", "raw_cleanup"), "schedule": ("intake_cleanup", "raw_cleanup", "intake")}
 ACTIVE, INERT, UNKNOWN = "旧経路が稼働し得る", "残っているだけで稼働経路は無い", "判定不能"
+# 旧版の既定値だが、今も実行時刻などを決めている現行の設定。本人の指定と区別できないので表示だけ（更新は止めない）。
+IN_USE = "現行設定として使用中"
+SETTLED = (INERT, IN_USE)   # 更新未完了に数えない区分
 OLD_REF = re.compile(r"(?<![\w-])(?:" + "|".join((*OLD_MODULES, "teams_export", *(Path(n).stem for n in OLD_DAGS))) + r")(?![\w-])")
 NEW_SUFFIX = re.compile(r"(?:\.\d+)?\.new$")
 
@@ -3493,7 +3496,7 @@ class LegacyItem:
 
 def legacy_summary(items):
     return "旧経路点検 " + "、".join(f"{status} {sum(i.status == status for i in items)} 件"
-                                   for status in (ACTIVE, INERT, UNKNOWN))
+                                   for status in (ACTIVE, INERT, IN_USE, UNKNOWN))
 
 
 def check_unlinked(path):
@@ -3787,10 +3790,11 @@ def inspect_legacy(hub):
     # 時刻は現在も有効な指定。本人の設定と区別できないため、削除候補にはしない。
     schedule = settings_json.get("schedule")
     if isinstance(schedule, dict):
-        if schedule.get("knowledge_curate") == {"at": "03:30"}:
-            issue(config, "schedule.knowledge_curate の旧既定（03:30 固定）", INERT)
-        if schedule.get("harvest") in (OLD_HARVEST_SCHEDULE, {"at": "08:00"}):
-            issue(config, "schedule.harvest の旧既定（08:00 固定）", INERT)
+        if schedule.get("knowledge_curate") in ({"at": "03:30"}, {"at": ["03:30"]}):
+            issue(config, "schedule.knowledge_curate の旧既定（毎日 03:30 に固定して実行中）", IN_USE)
+        if schedule.get("harvest") in (OLD_HARVEST_SCHEDULE, {"at": "08:00"}, {"at": ["08:00"]},
+                                       dict(OLD_HARVEST_SCHEDULE, at=["08:00"])):
+            issue(config, "schedule.harvest の旧既定（毎日 08:00 に固定して実行中）", IN_USE)
     pin = box / "kiro-command-pin.json"
     if read(pin) is not None:
         issue(pin, "旧 Kiro 固定記録", INERT)
@@ -3980,7 +3984,7 @@ def cleanup_legacy(options):
             finally:
                 items = inspect_legacy(hub)
                 print("再診断", legacy_summary(items))
-    if any(item.status != INERT for item in items):
+    if any(item.status not in SETTLED for item in items):
         print("更新未完了。登録と参照先を確認してください。")
         return 1
     return 0

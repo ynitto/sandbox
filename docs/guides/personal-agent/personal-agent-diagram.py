@@ -72,7 +72,7 @@ BOXES = {
     "batch": ("goalie", "batch", "番の段を 1 件実行", 635, 530, "program"),
     "run": ("goalie", "run", "毎分の巡回", 970, 530, "program"),
     "marking": ("goalie", "marking", "投稿の印付け", 620, 645, "program"),
-    "harvest": ("goalie", "harvest・候補収集", "6・13・20 時", 620, 716, "program"),
+    "harvest": ("goalie", "harvest・候補収集", "既定 6・13・20 時", 620, 716, "program"),
     "triage": ("goalie", "feed_triage", "振り分け→まとめ", 775, 640, "program"),
     "curate": ("goalie", "ナレッジ整理", "適応間隔・既定ON", 910, 640, "program"),
     "derivatives": ("goalie", "derivatives", "出典照合・毎分継続", 1350, 597, "program"),
