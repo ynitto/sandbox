@@ -13,7 +13,7 @@ job=実行・結果、work=継続案件、policy=判断・実行の制約、
 （既定で有効。shadow の間は Wiki のページと記憶には書き込まないので、Wiki への矢印は「提案」だけ）。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
-検査=実行可否の照合（承認∩policy・例外登録。LLM の書けるファイルは実行しない。ブロック詳細は Wiki private/ の専用ノート、「今日」は件数だけ）。
+検査=実行可否の照合（承認∩policy・例外登録、設定コマンドは人の明示登録と依存一式の固定コピー、照合から起動までは同じ排他。LLM の書けるファイルは実行しない。ブロック詳細は Wiki private/ の専用ノート、「今日」は件数だけ）。
 """
 from PIL import Image, ImageDraw, ImageFont
 from xml.sax.saxutils import escape
@@ -36,7 +36,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1350
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
-MODIFIED = '2026-12-26T18:00:00+09:00'
+MODIFIED = '2026-12-27T18:00:00+09:00'
 
 GROUPS = {
  'ms365': ('MS365', (1810, 94, 380, 257), '#eef6fc', '#7aa7c7'),
@@ -95,8 +95,8 @@ BOXES = {
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
  'change-watch': ('connectors', 'change-watch', '', 1855, 527, 'program'),
  'copilot': ('connectors', 'Copilot 定期実行', '受付・振り分け', 1855, 855, 'program'),
- 'policy-file': ('hub', 'policy.json', '権限・実行方針', 1565, 1133, 'storage'),
- 'jobs': ('hub', '.copilot-jobs/', '', 1410, 1133, 'storage'),
+ 'policy-file': ('hub', 'policy.json', '権限・設定コマンド', 1565, 1133, 'storage'),
+ 'jobs': ('hub', '.copilot-jobs/', '承認台帳・固定コピー', 1410, 1133, 'storage'),
  'session': ('connectors', 'Copilot 作業先', 'ハブ／各フォルダ', 1855, 1000, 'program'),
  'skills': ('connectors', 'スキル', 'ナレッジ・業務・補助', 1855, 1150, 'program'),
  'feed': ('vault', 'agent/feed/', '出来事＋判断結果', 85, 680, 'storage'),

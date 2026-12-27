@@ -6,8 +6,11 @@ from unittest import mock
 
 from test_goalie_d2 import Base, T0, goalie, run
 
+import sys
+
 import discovery
 import runner
+from registration import register
 
 
 class OperationsTests(Base):
@@ -169,11 +172,18 @@ class CheckTests(Base):
         self.queue = discovery.index_dir(self.d) / "proposals"
         self.queue.mkdir(parents=True)
         self.box = self.d / goalie.JOB_BOX
+        # Kiro の実体はテストでは呼ばない（kiro_call を差し替える）が、起動の前に明示登録と照合するので、
+        # 目標フォルダの外の専用のフォルダに置いた代わりの実行ファイルをウィザードと同じく登録しておく
+        stub = self.d.parent / "kiro-stub" / "kiro.py"
+        stub.parent.mkdir(exist_ok=True)
+        stub.write_text("print('{}')\n", encoding="utf-8")
         runner.write_export_json(self.box / "targets.json", {
             "engine_switch": {"stage_engines": {"proposal_evaluation": "kiro"}, "kiro": {
                 "daily_credit_limit": 100, "remaining_credit_threshold": 0, "max_credits_per_run": 10,
+                "command": [sys.executable, str(stub)],
             }}, "targets": {},
         })
+        register(self.d, "kiro:")
         self.settings = {"enabled": True}
         self.set_policy(discovery={"enabled": True, "check": self.settings})
         self.policy = goalie.load_policy(self.d)
@@ -292,7 +302,7 @@ class CheckTests(Base):
         self.policy["discovery"]["check"].update(max_share=0.2, per_day=10)
         for i in range(1, 4):
             self.proposal(f"p{i}")
-        def answer(command, cwd, timeout, *, prompt):
+        def answer(box, key, cwd, *, prompt):
             payload = json.loads(prompt.split("入力データ:\n", 1)[1])
             return json.dumps({"checks": [dict(proposal_id=p["id"], verdict="pass", findings=[])
                                           for p in payload["proposals"]]})

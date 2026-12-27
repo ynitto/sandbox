@@ -15,9 +15,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import report_ticket  # noqa: E402
 import runner as job  # noqa: E402
+from registration import register  # noqa: E402
 
 FAKE_SKILLS = {
     "persona-use/scripts/load_persona.py": "print('好み: 短く答える')\n",
@@ -64,6 +66,8 @@ class StepTest(unittest.TestCase):
         else:
             data["targets"][name]["steps"] = steps
         (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
+        if isinstance(steps, dict) and steps.get("check"):
+            register(self.hub, "steps:")   # ウィザードの「検査・設定コマンドを承認・登録する」と同じ明示登録（検査は登録した版だけ動く）
 
     def script(self, name: str, body: str) -> str:
         path = self.checks / name

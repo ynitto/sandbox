@@ -11,9 +11,11 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import goalie  # noqa: E402
 import state_store  # noqa: E402
+from registration import register  # noqa: E402
 
 
 def run(*argv: str) -> tuple[int, str]:
@@ -35,6 +37,7 @@ class ApprovalRecommendationTest(unittest.TestCase):
             "quiet_hours": "", "actions": {"hub.comment": "ask"},
             "commands": {"check": {"level": "auto", "run": [sys.executable, self.script("pass.py", "pass\n")]}},
         })
+        register(self.d)   # ウィザードの「検査・設定コマンドを承認・登録する」と同じ明示登録（コマンドは登録した版だけ承認・実行する）
 
     def script(self, name, body):
         path = self.scripts / name
@@ -187,6 +190,7 @@ class ApprovalRecommendationTest(unittest.TestCase):
             "level": "ask", "run": [sys.executable, self.script("fail.py", "raise SystemExit(1)\n")],
         }
         goalie.write_json(policy_path, policy)
+        register(self.d)   # スクリプトのフォルダが変わったので登録し直す
         self.propose(self.action(why="共有のため"),
                      {"kind": "act", "action": "run", "name": "fail", "why": "確認のため"})
         self.act()

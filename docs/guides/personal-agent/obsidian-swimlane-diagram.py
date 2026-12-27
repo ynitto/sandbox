@@ -19,7 +19,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 PERSON = "#ffffff"
-MODIFIED = "2026-12-26T18:00:00+09:00"
+MODIFIED = "2026-12-27T18:00:00+09:00"
 TITLE = "Obsidian 周りの時系列（Dagu・goalie・Copilot の連携）"
 
 # 矢印の種類ごとの色（PNG と draw.io で同じ。配線図と同じ）。
@@ -146,7 +146,7 @@ SCENARIOS = [
         ("次の毎分", [DAGU(), CALL(),
                   B("G", "vault 段", "高速レーンの条件\n400字以下\nツール指示・添付なし\nKiro の予算あり", span=4)]),
         ("", [A("V", "G", "file", "ファイル: 発言を読む")]),
-        ("", [A("G", "K", "call", "呼ぶ:\n起動・返事", bidir=True), B("K", "Kiro CLI", "判断工程（1回だけ）")]),
+        ("", [A("G", "K", "call", "呼ぶ:\n起動・返事", bidir=True), B("K", "Kiro CLI", "判断工程（1回だけ）\n明示登録した版だけ起動")]),
         ("", [A("G", "H", "file", "ファイル: 条件外・Kiro が使えなければ\n通常レーンで登録（以後は（2））\n下の転記は起きない", dashed=True),
               B("H", ".copilot-jobs 受け箱", "pending に job")]),
         ("翌分", [DAGU(), CALL(), B("G", "vault 段", "返信の転記", span=2)]),

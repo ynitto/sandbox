@@ -148,7 +148,12 @@ def load_targets(box: Path) -> dict:
 
 
 def save_targets(box: Path, data: dict) -> None:
-    write_export_json(box / TARGETS, data)
+    """targets.json を書く。設定コマンドの照合から起動の確定までと同じ共通の排他（check-gate.lock）の中で書く
+    （照合の途中で検査・Kiro の設定が変わらないように。取れなければ GateError で書かない）。"""
+    import check_gate
+
+    with check_gate.gate_lock(box):
+        write_export_json(box / TARGETS, data)
 
 
 def targets(box: Path) -> "dict[str, str]":
@@ -1879,16 +1884,79 @@ def save_steps(box: Path, job_id: str, data: dict) -> None:
 
 def llm_writable_dirs(box: Path) -> list:
     """LLM が書ける場所の一覧（受け箱・ハブ・登録した全ての振り先）。検査や Kiro の argv が
-    ここのファイルを指していたら実行しない（作業先 A の検査が作業先 B のスクリプトを実行しない）。"""
+    ここのファイルを指していたら実行しない（作業先 A の検査が作業先 B のスクリプトを実行しない）。
+
+    targets.json が無ければ受け箱とハブだけ。あるのに読めない・形が違うときは振り先を黙って落とさず
+    check_gate.GateError（targets-unreadable）にする（呼び出し側は確認待ち・登録不可に倒れる。fail-closed）。"""
     dirs = [box, box.parent]
     try:
         table = load_targets(box).get("targets") or {}
-    except (OSError, ValueError):
-        table = {}
+    except (OSError, ValueError) as error:
+        import check_gate
+
+        raise check_gate.GateError(f"振り先の表（{TARGETS}）を読めません（LLM が書ける場所を確かめられないので"
+                                   f"確認待ちにします）: {error}", "targets-unreadable") from None
     for spec in table.values():
         if isinstance(spec, dict) and isinstance(spec.get("dir"), str) and spec["dir"].strip():
             dirs.append(Path(spec["dir"]))
     return dirs
+
+CHECK_GATE_FORMAT = "registered-v1"   # steps の検査を明示登録と照合して動かす形の印（旧形式の振り分けと分ける）
+
+
+def step_check_key(folder: str, hub: bool) -> str:
+    """steps の検査の登録の対象キー（宛先のフォルダごと。ハブ自身の作業は別のキー）。"""
+    import check_gate
+
+    return check_gate.hub_steps_key(norm(folder)) if hub else check_gate.steps_key(norm(folder))
+
+
+def step_check_spec(box: Path, folder: str, config: dict) -> dict:
+    """steps の検査の、登録・照合に使う今の内容（argv・起動先・timeout・LLM が書ける場所）。"""
+    return {"argv": config["check"], "cwd": str(folder), "timeout": config["check_timeout_min"] * 60,
+            "conditions": {}, "workdir": Path(folder), "excluded": llm_writable_dirs(box)}
+
+
+def kiro_spec(box: Path, argv: list, timeout) -> dict:
+    """Kiro の command・usage_command の、登録・照合に使う今の内容（起動先は起動ごとの一時フォルダ）。"""
+    import check_gate
+
+    return {"argv": argv, "cwd": check_gate.TEMP_CWD, "timeout": timeout, "conditions": {}, "workdir": box,
+            "excluded": llm_writable_dirs(box)}
+
+
+def configured_specs(box: Path, hub: Path) -> "list[tuple[str, str, dict | None, str]]":
+    """targets.json の設定コマンドの一覧（（対象キー, 表示名, 今の内容, 登録しない理由））。ウィザードの明示登録が使う。"""
+    import check_gate
+
+    out = []
+    try:
+        data = load_targets(box)
+    except (OSError, ValueError) as error:
+        return [("targets.json", "targets.json", None, f"読めません: {error}")]
+    for name, spec in sorted((data.get("targets") or {}).items()):
+        if not (isinstance(spec, dict) and isinstance(spec.get("dir"), str) and spec["dir"].strip()):
+            continue
+        config = steps_config(box, spec["dir"])
+        if config and config.get("check"):
+            out.append((step_check_key(spec["dir"], False), f"振り先 {name} の検査（steps.check）",
+                        step_check_spec(box, spec["dir"], config), ""))
+    config = hub_steps_config(box, str(hub))
+    if config and config.get("check"):
+        out.append((step_check_key(str(hub), True), "ハブの作業の検査（hub_steps.check）",
+                    step_check_spec(box, str(hub), config), ""))
+    switch = data.get("engine_switch")
+    if isinstance(switch, dict) and "kiro" in switch:
+        commands = kiro_commands(switch.get("kiro"), box)
+        if commands is None:
+            out.append((check_gate.KIRO_COMMAND_KEY, "Kiro の command", None,
+                        "Kiro の設定が使えない形です（作業先のファイル・相対パス・実行器の形を直します）"))
+        else:
+            timeout = switch["kiro"].get("timeout_sec", 180)
+            out.append((check_gate.KIRO_COMMAND_KEY, "Kiro の command", kiro_spec(box, commands[0], timeout), ""))
+            out.append((check_gate.KIRO_USAGE_KEY, "Kiro の usage_command", kiro_spec(box, commands[1], timeout), ""))
+    return out
+
 
 def steps_config(box: Path, to: str) -> "dict | None":
     """宛先の steps 設定。登録した宛先は既定で 1 手ずつ渡す（"default": True）。
@@ -1918,10 +1986,10 @@ def steps_config(box: Path, to: str) -> "dict | None":
         if any((parent / "state.json").is_file() and (parent / "policy.json").is_file()
                for parent in (folder, *folder.parents)):
             return None
-        import check_gate
-
-        return {"check": check, "check_timeout_min": minutes, "default": "steps" not in spec,
-                "check_digests": check_gate.argv_file_digests(check) if check else {}}
+        out = {"check": check, "check_timeout_min": minutes, "default": "steps" not in spec}
+        if check:
+            out["check_gate"] = CHECK_GATE_FORMAT   # 検査は明示登録と照合して動かす（この印の無い旧形式は動かさない）
+        return out
     return None
 
 
@@ -1951,10 +2019,10 @@ def hub_steps_config(box: Path, hub: str) -> "dict | None":
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not 0 < minutes <= 240:
         return None
     # ハブの作業セッションは、読み取り専用の検索だけを許し、ナレッジに記録しない。goalie も代わりに記録しない（2 手）。
-    import check_gate
-
-    return {"check": check, "check_timeout_min": minutes, "hub": True,
-            "check_digests": check_gate.argv_file_digests(check) if check else {}}
+    out = {"check": check, "check_timeout_min": minutes, "hub": True}
+    if check:
+        out["check_gate"] = CHECK_GATE_FORMAT
+    return out
 
 
 def start_steps(box: Path, job_id: str, to: str, *, default_ok: bool = True, reply: bool = False,
@@ -2099,21 +2167,28 @@ def search_knowledge(box: Path, words: list[str], *, read_only: bool = False) ->
     return text, searches
 
 
-def run_check(command: list[str], cwd: str, minutes: float) -> "tuple[bool, str]":
+def run_check(box: Path, data: dict) -> "tuple[str, bool, str]":
+    """steps の検査を、明示登録と照合して共通の起動口（check_gate.run_configured）で動かす。（状態, 通過, 出力）。
+
+    状態は ran・timeout・not_run（登録なし・不一致・排他を取れないなど。動かしていない）。共通の排他の中で
+    targets.json を読み直し、今の検査の argv・timeout が登録と同じときだけ起動する。"""
     import check_gate
 
-    # 環境変数は最小限だけ引き継ぐ（コード探索先の注入・秘密情報の受け渡しを防ぐ）
-    env = {key: os.environ[key] for key in check_gate.ENV_KEEP if key in os.environ}
-    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
-    try:
-        done = subprocess.run(command, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=minutes * 60, stdin=subprocess.DEVNULL, env=env)
-    except subprocess.TimeoutExpired:
-        return False, f"{minutes:g} 分で打ち切りました"
-    except OSError as error:
-        return False, f"検査を起動できません: {error}"
-    output = ((done.stdout or "") + (done.stderr or "")).strip()
-    return done.returncode == 0, output[-STEP_OUTPUT_LIMIT:]
+    folder, hub = data["dir"], bool(data["config"].get("hub"))
+
+    def reload() -> dict:
+        config = hub_steps_config(box, folder) if hub else steps_config(box, folder)
+        if not config or not config.get("check"):
+            raise check_gate.GateError("検査の設定が targets.json から消えました", "removed")
+        return step_check_spec(box, folder, config)
+
+    result = check_gate.run_configured(box, step_check_key(folder, hub), reload)
+    if result["status"] == "not_run":
+        return "not_run", False, result["message"]
+    output = ((result["stdout"] or b"") + (result["stderr"] or b"")).decode("utf-8", errors="replace").strip()
+    if result["status"] == "timeout":
+        return "timeout", False, f"{result['message']}\n{output}".strip()[-STEP_OUTPUT_LIMIT:]
+    return "ran", result["exit"] == 0, output[-STEP_OUTPUT_LIMIT:]
 
 
 STEP_KINDS = {2: "work", 3: "record", 4: "record"}   # version 2: 手ごとの報告の目印の種類（4 は完了の記録のやり直し）
@@ -2295,26 +2370,23 @@ def _judge_work(data: dict, status: str, report: str, artifacts: list, box: "Pat
     if not check:
         data["outcome"] = "ok"
         return ""
-    import check_gate
-
-    extra = llm_writable_dirs(box) if box is not None else []
-    blocked = check_gate.configured_argv_problem(check, Path(data["dir"]), extra_workdirs=extra)
-    pinned = data["config"].get("check_digests")
-    current_digests = check_gate.argv_file_digests(check)
-    if not blocked and (pinned is None or "" in pinned.values() or "" in current_digests.values()
-                        or current_digests != pinned):
-        # 振り分けの時点で固定した検査のファイルが差し替わっている。固定した版ではないので実行しない
-        blocked = ("検査のファイルの指紋が固定されていないので実行しません（旧形式の報告は確認待ちにします）"
-                   if pinned is None else
-                   "検査のファイルが振り分けの時点から変わっています（固定した版ではないので実行しません）")
+    blocked = ""
+    if box is None:
+        blocked = "受け箱が分からないので登録と照合できません"
+    elif data["config"].get("check_gate") != CHECK_GATE_FORMAT:
+        # 明示登録の前の形で振り分けた依頼（旧形式。check_digests の有無によらない）は照合を飛ばさず動かさない
+        blocked = "旧形式の振り分けなので検査を実行しません（依頼を出し直します）"
+    else:
+        status, passed, output = run_check(box, data)
+        if status == "not_run":
+            blocked = output
     if blocked:
-        # 宛先（LLM の作業先）のファイルを実行する形の検査は動かさず、不合格にする（通過にしない）。
+        # ウィザードで明示登録した版と一致しない検査は動かさず、不合格にする（通過にしない）。
         # 設定の問題なので直させ直しても通らない。やり直しの回数は使わずに終える
         data["outcome"] = "failed"
-        data["check"] = f"不合格（実行せず。targets.json の検査の設定を直してください: {blocked}）"
+        data["check"] = f"不合格（実行せず。setup_wizard.py の「検査・設定コマンドを承認・登録する」で登録するか、targets.json の検査の設定を直してください: {blocked}）"
         data["check_output"] = ""
         return ""
-    passed, output = run_check(check, data["dir"], data["config"]["check_timeout_min"])
     if passed:
         data["outcome"], data["check"], data["check_output"] = "ok", "通過", ""
         return ""
@@ -2625,19 +2697,51 @@ def valid_command(command) -> bool:
             and all(isinstance(arg, str) and arg and "\x00" not in arg for arg in command))
 
 
-def kiro_call(command: list[str], cwd: str, timeout: float, *, prompt: str | None = None) -> str:
+class KiroGateError(subprocess.SubprocessError):
+    """明示登録と照合して Kiro を起動しなかった（登録なし・不一致・排他を取れない）。"""
+
+
+def kiro_reload(box: Path, key: str):
+    """共通の排他の中で targets.json を読み直し、Kiro の command か usage_command の今の内容を返す関数。"""
     import check_gate
 
-    env = {key: os.environ[key] for key in check_gate.ENV_KEEP if key in os.environ}
-    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
-    result = subprocess.run(command, input=prompt or "", capture_output=True, cwd=cwd, env=env,
-                            encoding="utf-8", errors="strict", timeout=timeout, check=True)
-    return ANSI_SEQUENCE.sub("", result.stdout).strip()
+    def reload() -> dict:
+        try:
+            switch = load_targets(box).get("engine_switch")
+        except (OSError, ValueError) as error:
+            raise check_gate.GateError(f"targets.json を読めません: {error}", "kiro-config") from None
+        config = switch.get("kiro") if isinstance(switch, dict) else None
+        commands = kiro_commands(config, box)
+        if commands is None:
+            raise check_gate.GateError("Kiro の設定が使えない形です", "kiro-config")
+        return kiro_spec(box, commands[0] if key == check_gate.KIRO_COMMAND_KEY else commands[1],
+                         config.get("timeout_sec", 180))
+    return reload
 
 
-def kiro_balance(command: list[str], cwd: str, timeout: float) -> float | None:
+def kiro_call(box: Path, key: str, cwd: str, *, prompt: str | None = None) -> str:
+    """Kiro を明示登録と照合して共通の起動口で動かす。起動しなかったら KiroGateError、時間切れは
+    TimeoutExpired、0 以外の終了は CalledProcessError（従来の subprocess.run(check=True) と同じ扱い）。"""
+    import check_gate
+
+    result = check_gate.run_configured(box, key, kiro_reload(box, key),
+                                       stdin=(prompt or "").encode("utf-8"), launch_cwd=cwd)
+    if result["status"] == "not_run":
+        raise KiroGateError(result["message"])
+    if result["status"] == "timeout":
+        raise subprocess.TimeoutExpired(key, result.get("timeout") or 0)
+    if result["exit"] != 0:
+        raise subprocess.CalledProcessError(result["exit"], key)
+    return ANSI_SEQUENCE.sub("", result["stdout"].decode("utf-8", errors="strict")).strip()
+
+
+def kiro_balance(box: Path, cwd: str) -> float | None:
+    """usage_command の出力から残量を読む。読めなければ None。明示登録と照合して起動しなかったとき
+    （KiroGateError）は残量不明に化けさせず、そのまま上げる（run_kiro が kiro_command_changed にする）。"""
+    import check_gate
+
     try:
-        output = kiro_call(command, cwd, timeout)
+        output = kiro_call(box, check_gate.KIRO_USAGE_KEY, cwd)
         matches = CREDIT_BALANCE.findall(output)
         if len(matches) == 1:
             balance = float(matches[0])
@@ -2648,6 +2752,8 @@ def kiro_balance(command: list[str], cwd: str, timeout: float) -> float | None:
             used, total = map(float, plan[0])
             balance = max(0.0, total - used) if credit_number(used) and credit_number(total) else None
         return balance if credit_number(balance) else None
+    except KiroGateError:
+        raise
     except (OSError, UnicodeError, subprocess.SubprocessError):
         return None
 
@@ -2709,7 +2815,10 @@ def kiro_commands(config, box: "Path | None" = None) -> tuple[list[str], list[st
             or not reserve or not timeout or timeout > 3600
             or not valid_command(command) or not valid_command(usage)):
         return None
-    extra = llm_writable_dirs(box) if box is not None else []
+    try:
+        extra = llm_writable_dirs(box) if box is not None else []
+    except check_gate.GateError:
+        return None   # 振り先の表を読めない（LLM が書ける場所を確かめられない）なら使えない形とみなす
     if any(check_gate.configured_argv_problem(argv, box, extra_workdirs=extra) for argv in (command, usage)):
         return None
     return command, usage
@@ -2723,27 +2832,17 @@ def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | Non
     command, usage = commands
     import check_gate
 
-    digests = {**check_gate.argv_file_digests(command), **check_gate.argv_file_digests(usage)}
-    if "" in digests.values():
-        return None, "kiro_config_invalid", None
-    pin_path = box / "kiro-command-pin.json"
-    if pin_path.exists():
+    # command と usage_command は、ウィザードで明示登録した版と一致するときだけ動かす（初回の自動固定はしない。
+    # 旧版の kiro-command-pin.json は読まない・消さない）。登録なし・不一致・指紋を作れないものは確認待ち。
+    # 起動のたびに共通の排他の中で照合し直す（kiro_call → check_gate.run_configured）
+    timeout = config.get("timeout_sec", 180)
+    for key, argv in ((check_gate.KIRO_COMMAND_KEY, command), (check_gate.KIRO_USAGE_KEY, usage)):
         try:
-            pin = json.loads(pin_path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            pin = None
-        if not isinstance(pin, dict) or not pin.get("digests"):
-            # 破損・欠落した控えを初回として再固定しない（再登録まで確認待ち）
+            problem = check_gate.configured_problem(box, key, kiro_spec(box, argv, timeout))
+        except check_gate.GateError as error:   # 振り先の表を読めないなど
+            problem = str(error)
+        if problem:
             return None, "kiro_command_changed", None
-    else:
-        pin = {}
-    if pin.get("command") == command and pin.get("usage") == usage and pin.get("digests") != digests:
-        return None, "kiro_command_changed", None
-    if pin.get("command") != command or pin.get("usage") != usage:
-        try:
-            write_export_json(pin_path, {"command": command, "usage": usage, "digests": digests})
-        except OSError:
-            return None, "kiro_config_invalid", None
     limit = config["daily_credit_limit"]
     threshold = config["remaining_credit_threshold"]
     reserve = config["max_credits_per_run"]
@@ -2807,7 +2906,10 @@ def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | Non
                     "name": "goalie-judgment", "tools": [], "allowedTools": [], "resources": [],
                     "includeMcpJson": False,
                 })
-            before = kiro_balance(usage, cwd, timeout)
+            try:
+                before = kiro_balance(box, cwd)
+            except KiroGateError:
+                return None, "kiro_command_changed", None
             if before is None:
                 return None, "kiro_usage_unreadable", None
             if before <= threshold:
@@ -2838,15 +2940,20 @@ def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | Non
         )
         answer, reason = None, ""
         try:
-            output = kiro_call(command, cwd, timeout, prompt=prompt)
+            output = kiro_call(box, check_gate.KIRO_COMMAND_KEY, cwd, prompt=prompt)
             answer = kiro_result(output, candidates, check=check is not None)
+        except KiroGateError:
+            reason = "kiro_command_changed"
         except subprocess.TimeoutExpired:
             reason = "kiro_timeout"
         except (OSError, subprocess.SubprocessError):
             reason = "kiro_failed"
         except (ValueError, RecursionError):
             reason = "kiro_result_invalid"
-        after = kiro_balance(usage, cwd, timeout)
+        try:
+            after = kiro_balance(box, cwd)
+        except KiroGateError:
+            after = None   # 残量を読めない（予約額を計上する）
         # 同じ残量表示は、表示精度や集計の遅延でも起きるため予約額を計上する。
         credits = round(before - after, 9) if after is not None and after < before else None
         record.update(charge=credits if credits is not None else reserve, credits=credits)

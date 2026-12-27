@@ -9,7 +9,7 @@
   を通る。policy に当たらない・deny・作業先コードを動かす実行器・dedicated 宣言の無い不明な実行器は、
   例外登録でも実行できるようにならない。
 - 承認の境界: 詳細ノート（Vault）のチェックは「申請」だけ。Vault は LLM が書けるので、チェックだけでは
-  承認にしない。確定はウィザードの「ステートマシンの検査を承認する」を端末で開いたときの対話だけで行い、
+  承認にしない。確定はウィザードの「検査・設定コマンドを承認・登録する」を端末で開いたときの対話だけで行い、
   人に対象・区分・コード一式の指紋・許可規則・期限・理由を同じ画面で一度だけ見せる。
   doctor・非対話・--yes・job 経由では確定しない。
 - 人に見せた内容と確定する内容を一致させる: 表示の時点で申請全体（使い切りの申請 ID・対象・区分・期限・
@@ -176,9 +176,8 @@ def _save(box: Path, ledger: dict) -> None:
 
 
 def _locked(box: Path):
-    import runner
-
-    return runner.result_export_lock(box / check_gate.LOCK_NAME, blocking=True)
+    """承認台帳と同じ共通の排他（待機の上限つき。取れなければ GateError で確認待ち）。"""
+    return check_gate.gate_lock(box)
 
 
 def _deciding(box: Path):
@@ -945,7 +944,7 @@ def render_note(box: Path, now: "datetime | None" = None) -> str:
     usable = enabled(box)
     exceptions_now = list_exceptions(box, moment)
     lines = ["---", "visibility: private", "---", "# 実行の確認待ち", "",
-             "goalie が止めた検査です。チェックは申請で、確定はウィザードの「ステートマシンの検査を承認する」で行います。",
+             "goalie が止めた検査です。チェックは申請で、確定はウィザードの「検査・設定コマンドを承認・登録する」で行います。",
              ""]
     if not usable:
         lines += ["この環境では例外登録を使えません。申請は残せますが、確定も実行もしません"
@@ -974,7 +973,7 @@ def render_note(box: Path, now: "datetime | None" = None) -> str:
         if key in ledger["requests"] and not usable:
             lines.append("- 申請済みです。この環境では確定も実行もしません。")
         elif key in ledger["requests"]:
-            lines.append("- 申請済みです。ウィザードの「ステートマシンの検査を承認する」で確定します。")
+            lines.append("- 申請済みです。ウィザードの「検査・設定コマンドを承認・登録する」で確定します。")
         elif any(_exception_matches(item, block) for item in exceptions_now):
             lines.append("- 例外として登録済みです。依頼を再開すると、実行の直前にもう一度照合します。")
         elif not fixable:
@@ -1007,7 +1006,7 @@ def render_note(box: Path, now: "datetime | None" = None) -> str:
         if item.get("revoke_ticket"):
             lines.append(f"- [ ] 取り消す <!-- goalie-revoke:{item['id']}:{item['revoke_ticket']} -->")
         else:
-            lines.append("- 取り消しはウィザードの「ステートマシンの検査を承認する」で行えます。")
+            lines.append("- 取り消しはウィザードの「検査・設定コマンドを承認・登録する」で行えます。")
         lines.append("")
     recent = ledger["executions"][-10:]
     lines += ["## 最近、例外で実行した記録", ""]

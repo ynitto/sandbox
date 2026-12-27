@@ -2,7 +2,7 @@
 
 2026-12-26 にくもじろう・もふおと合意した形:
 - 実行できるコマンドの上限はハブの policy（受け箱の check-policy.json）。人の承認はハブの承認台帳
-  （受け箱の check-approvals.json。ウィザードの「検査の承認」でだけ書く）。業務係の routine の ready とは別。
+  （受け箱の check-approvals.json。ウィザードの「検査・設定コマンドを承認・登録する」でだけ書く）。業務係の routine の ready とは別。
 - 実効権限 = 人が承認した範囲 ∩ 最新の policy。承認には、定義と参照ファイルの版、検査の実体（実行ファイル・
   作業フォルダの中のスクリプト）の版、argv、作業先、timeout、policy の規則のハッシュを固定する。
 - policy の規則のハッシュは実効的な実行条件だけ（規則 ID・argv・振り先・timeout・読み取り専用の明示・
@@ -29,6 +29,11 @@
   汎用の実行器と同じく専用のフォルダ一式をハブに固定する。deny の先頭は名前・系統・実体のどれかが同じなら当たる。
 - 実行の直前の照合は写しの後にもう一度: 作業フォルダとハブの写しを一時フォルダへ写したあと、承認台帳と同じ
   排他の中で最新の承認・policy・deny・実行ファイル・固定した写しを照合し直し、違えば検査未実施にする。
+- 設定コマンドの明示登録（2026-12-27 くもじろう最終見解）: policy.json の done_check・commands、targets.json の
+  steps.check・hub_steps.check・Kiro の command / usage_command は、ウィザードの対話で人が登録した内容（同じ承認台帳に
+  kind: "configured"。依存一式は同じ check-bundles/）だけを動かす。起動は共通の口（run_configured）で、同じ
+  check-gate.lock の中で最新の設定・登録を照合してから Popen し、起動を確定したら排他を外す。排他は待機の上限つきで、
+  取れなければ確認待ち（ステートマシンの検査も同じ）。
 
 不変条件（長期方針）: goalie は LLM が書き込める場所のファイルを実行しない。制限の対象は goalie が
 実行時に LLM の書けるファイルを実行する経路だけであり、コーディング作業自体は制限しない。既定は厳格で、
@@ -48,8 +53,10 @@ import re
 import shutil
 import stat
 import subprocess
+import threading
 import time
 import uuid
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -137,10 +144,10 @@ def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = N
     - 汎用の実行器（python・node など）で、スクリプトの引数が無い・オプションで始まる（-c・-m など）・
       スクリプトが作業フォルダの中か相対パス
     - 専用・不明の実行ファイルでも、2 番目の引数が作業フォルダの中（か相対パス）のコードのファイル（CODE_SUFFIXES）
-    許すもの: 作業フォルダの外のスクリプトを指す汎用の実行器、PATH 上の専用の実行ファイルなど。設定ファイル
-    （policy.json・targets.json）は LLM が書けない（フックの PROTECTED・受け箱）ので、そこに書かれた作業フォルダの
-    外の実行ファイルは「設定を書いた人の登録」として扱う。検査と違い承認台帳・ハブの写しは持たないので、例外登録の
-    経路も作らない。止まったら、スクリプトを作業フォルダの外に置くか、専用の実行ファイルに直すのが解消法。
+    許すもの: 作業フォルダの外のスクリプトを指す汎用の実行器、PATH 上の専用の実行ファイルなど。ここを通っても
+    それだけでは動かさない（ウィザードの明示登録と照合し、依存一式の固定コピーから動かす。configured_plan・
+    run_configured）。例外登録の経路は作らない。止まったら、スクリプトを作業フォルダの外の専用のフォルダに置くか、
+    専用の実行ファイルに直すのが解消法。
 
     extra_workdirs は workdir 以外の LLM が書ける場所（登録した全ての振り先・ハブ・受け箱など）。
     そこにあるファイルを指す argv も同じく止める（作業先 A の検査が作業先 B のスクリプトを実行しない）。
@@ -209,8 +216,23 @@ def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = N
     # sed -f <ファイル> や専用ツールの第3引数のように、後ろの引数がコードのファイルになる形がある）。
     # コードの拡張子の引数は相対・作業フォルダの中なら止め、拡張子によらず作業フォルダの中を
     # 絶対パスで指す引数も止める（データかコードかはツール次第で見分けられないため）。
+    # 専用・不明の実行ファイルは、相対の引数が起動先・LLM の書ける場所の中の既存のファイルを指していたら止める
+    # （拡張子の無い payload・./x・sub/x など。そのツールがコードとして読むかどうかは見分けられないため）。
+    # 汎用の実行器は 2 番目のスクリプトを固定コピーから動かすので、後ろのデータ引数（--flag・data.md）は見ない。
+    # オプション（- 始まり）は --x=値 の値だけ見る（Kiro の chat・--no-interactive・/usage はファイルでない限り通す）。
+    local_roots = [f for f in (base, *folders) if f is not None]
     for arg in argv[1:]:
         value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+        if (kind != "generic" and local_roots and value and not (arg.startswith("-") and "=" not in arg)
+                and not os.path.isabs(os.path.expanduser(value)) and not re.match(r"^[A-Za-z]:", value)):
+            for root in local_roots:
+                candidate = _arg_path(value, root)
+                try:
+                    present = candidate.is_symlink() or (candidate.exists() and not candidate.is_dir())
+                except (OSError, ValueError):
+                    present = True   # 確かめられないならあるとみなす（fail-closed）
+                if present and any(_inside(candidate, f) for f in local_roots):
+                    return f"引数 {value} が作業フォルダの中のファイルを指しています（作業フォルダのファイルは実行しません）"
         if value.lower().endswith((*CODE_SUFFIXES, ".sed")):
             problem = script_problem(value, "コードのファイル")
             if problem:
@@ -223,43 +245,509 @@ def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = N
 
 
 
-def argv_file_digests(argv) -> dict:
-    """argv が指す実行ファイル・コードのファイルの内容の指紋（承認・開始時点で固定し、差し替えを検知する）。
+# ---------------------------------------------------------------- 共通の排他
+_HELD = threading.local()
+GATE_LOCK_WAIT = 30.0   # 共通の排他を待つ秒数。超えたら確認待ち（実行も古い照合結果の再利用もしない）
 
-    argv[0]（PATH で探した実体）と、コードの拡張子を持つ絶対パスの引数が対象。読めないものは
-    空文字で記録する（後で読めるようになったら指紋が変わるので、固定した版とは一致しない）。
+
+@contextmanager
+def bounded_lock(path: Path, wait: "float | None" = None, what: str = "承認台帳"):
+    """path の排他を wait 秒まで待って取る。取れなければ GateError（lock-timeout）。
+
+    承認台帳・設定コマンドの登録・例外登録の更新と、検査・設定コマンドの照合から起動の確定（Popen）までが
+    同じファイル（受け箱の check-gate.lock）を使う。同じスレッドの入れ子は数えるだけにする（OS のロックは
+    開いたファイルごとなので、開き直すと自分を待って時間切れになる）。
     """
-    out = {}
-    if not (isinstance(argv, (list, tuple)) and argv and all(isinstance(a, str) for a in argv)):
-        return out
+    import runner
+
+    key = os.path.normcase(os.path.abspath(path))
+    held = _HELD.__dict__.setdefault("paths", {})
+    if held.get(key):
+        # 同じスレッドが既に持っている（照合のコールバックが例外登録の台帳を更新するときなど）。入れ子でも待たない
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
+    deadline = time.monotonic() + (GATE_LOCK_WAIT if wait is None else wait)
+    stack = ExitStack()
+    while True:
+        try:
+            stack.enter_context(runner.result_export_lock(path))
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise GateError(f"{what}の排他を取れませんでした（ほかの処理が続いています）。確認待ちにします",
+                                "lock-timeout") from None
+            time.sleep(0.1)
+    with stack:
+        held[key] = 1
+        try:
+            yield
+        finally:
+            held.pop(key, None)
+
+
+def gate_lock(box: Path, wait: "float | None" = None):
+    """受け箱の共通の排他（check-gate.lock）。"""
+    return bounded_lock(box / LOCK_NAME, wait)
+
+
+# ---------------------------------------------------------------- 設定コマンドの明示登録
+# policy.json の done_check・commands[].run、targets.json の steps.check・hub_steps.check・engine_switch.kiro の
+# command / usage_command は、人がウィザードで明示登録した内容だけを動かす（2026-12-27 くもじろう最終見解）。
+# 登録は検査の承認と同じ承認台帳（check-approvals.json）に kind: "configured" で入り、依存一式の固定コピーは
+# 同じ check-bundles/ に置く。照合から起動の確定までは同じ check-gate.lock の中で行う（run_configured）。
+# 例外登録（exception の付いた承認）は設定コマンドの許可にならない（二重の許可経路を作らない）。
+CONFIGURED = "configured"
+TEMP_CWD = "（起動ごとの一時フォルダ）"   # Kiro のように goalie がその場で作る空のフォルダで起動するもの
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def done_check_key(root: Path) -> str:
+    return f"done_check:{root}"
+
+
+def command_key(root: Path, name: str) -> str:
+    return f"command:{root}:{name}"
+
+
+def steps_key(folder: str) -> str:
+    return f"steps:{folder}"
+
+
+def hub_steps_key(folder: str) -> str:
+    return f"hub_steps:{folder}"
+
+
+KIRO_COMMAND_KEY = "kiro:command"
+KIRO_USAGE_KEY = "kiro:usage"
+
+
+def _norm(value) -> str:
+    """場所の比較用（大文字小文字・区切り・短い名前の違いをそろえる）。"""
+    if value == TEMP_CWD:
+        return value
+    try:
+        resolved = Path(str(value)).resolve()
+    except (OSError, RuntimeError, ValueError):
+        resolved = Path(os.path.abspath(str(value)))
+    return os.path.normcase(str(resolved))
+
+
+def _system_dirs() -> list:
+    """固定する PATH に足す OS の置き場（実行器が子の実行ファイルを探す最小限）。"""
+    if os.name == "nt":
+        root = os.environ.get("SYSTEMROOT") or os.environ.get("WINDIR") or r"C:\Windows"
+        return [Path(root) / "System32", Path(root), Path(root) / "System32" / "Wbem",
+                Path(root) / "System32" / "WindowsPowerShell" / "v1.0"]
+    return [Path("/usr/bin"), Path("/bin")]
+
+
+def _all_excluded(spec: dict, entry: "dict | None" = None) -> list:
+    """LLM が書ける場所の一覧（作業フォルダ・受け箱・ハブ・登録した全ての振り先）。登録に記録した受け箱
+    （ハブから振り先の policy.json を登録したときのハブの受け箱）の振り先も、実行のたびに読み直して足す。"""
+    import runner
+
+    folders = [Path(f) for f in (spec.get("workdir"), *(spec.get("excluded") or ())) if f]
+    boxes = [Path(b) for b in (entry or spec).get("boxes") or ()]
+    if spec.get("workdir"):
+        boxes.extend(_ancestor_boxes(Path(spec["workdir"])))
+    seen = set()
+    for box in boxes:
+        if _norm(box) in seen:
+            continue
+        seen.add(_norm(box))
+        folders.extend(Path(f) for f in runner.llm_writable_dirs(box))
+    return folders
+
+
+def _ancestor_boxes(workdir: Path) -> list:
+    """workdir 自身か祖先にあるハブの受け箱（.copilot-jobs/targets.json のあるもの）。振り先・目標フォルダを
+    ウィザードで直接開いて登録しても、ハブ・その受け箱・全ての振り先を LLM が書ける場所として除外に入れる。
+    ハブが祖先なら（振り先の表にこのフォルダが無くても）入れる。見つからなければ空（従来どおり）。"""
+    import runner
+
+    try:
+        start = Path(os.path.abspath(workdir))
+        chain = [start, *start.parents]
+        try:
+            real = workdir.resolve()
+            chain += [real, *real.parents]
+        except (OSError, RuntimeError):
+            pass
+    except (OSError, ValueError):
+        return []
+    found, seen = [], set()
+    for folder in chain:
+        box = folder / runner.BOX_NAME
+        key = _norm(box)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            present = (box / runner.TARGETS).exists() or (box / runner.TARGETS).is_symlink()
+        except (OSError, ValueError):
+            present = True   # 確かめられないならある（読めない）とみなす。llm_writable_dirs が確認待ちにする
+        if present:
+            found.append(box)
+    return found
+
+
+def configured_plan(*, key: str, argv, cwd, timeout, conditions: "dict | None" = None,
+                    workdir: "Path | None" = None, excluded=(), boxes=()) -> dict:
+    """設定コマンドの登録の案（ウィザードが人に見せ、承認されたら save_configured する）。登録できなければ GateError。
+
+    実行器の実体（PATH で探した場所・リンクを辿った先・SHA-256・系統）、argv・cwd・timeout・許可条件、
+    スクリプトのフォルダ一式（依存の固定コピーの元・版・argv の中の位置）、固定する PATH、HOME の扱いを持つ。
+    - 汎用の実行器（python・node など）と、専用の実行ファイルにコードのファイルの引数があるときは、そのフォルダ
+      一式を固定する。リンク・上限超過・読めない・LLM が書ける場所を含む/の中にあるフォルダは登録しない。
+    - 専用の実行ファイル単体（Kiro CLI など）は、実体を絶対パスで起動し SHA-256 を照合する。HOME の設定・認証を
+      読む前提があるので HOME は人の管理下として引き継ぐ（home: keep。README の残余リスク）。
+    - 作業先のコードを動かす実行器（make・npm・pytest など）と、スクリプトの前のオプション（-c・-m）は登録しない。
+    静的な解析で動的な読み込みをすべて見つけられるわけではない（固定するのはフォルダ一式と実行器の実体まで）。
+    """
+    if not (isinstance(argv, (list, tuple)) and argv
+            and all(isinstance(a, str) and a and "\x00" not in a for a in argv)):
+        raise GateError("コマンドは空でない文字列の配列にします", "argv-invalid")
+    argv = list(argv)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 4 * 3600:
+        raise GateError("timeout の形が違います", "argv-invalid")
+    spec = {"workdir": workdir, "excluded": list(excluded), "boxes": [str(b) for b in boxes]}
+    folders = _all_excluded(spec)
+    launch = None if cwd == TEMP_CWD else Path(cwd)
+    problem = configured_argv_problem(argv, folders[0] if folders else None, cwd=launch,
+                                      extra_workdirs=folders[1:])
+    if problem:
+        raise GateError(problem, "argv-blocked")
     head = argv[0]
-    exe = Path(os.path.expanduser(head)) if ("/" in head or "\\" in head) else _real(head)
-    if exe is None:
-        out[head] = ""   # 実体なし。指紋が無いことは照合対象が無いことではない（空文字で止める）
-    candidates = [exe] if exe is not None else []
-    for arg in argv[1:]:
-        value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
-        if value.lower().endswith((*CODE_SUFFIXES, ".sed")) and os.path.isabs(os.path.expanduser(value)):
-            candidates.append(Path(os.path.expanduser(value)))
-    for path in candidates:
+    if "/" in head or "\\" in head:
+        found = Path(os.path.expanduser(head))
+    else:
+        located = shutil.which(head)
+        if not located:
+            raise GateError(f"実行ファイル {head} が見つかりません（実体の無いものは登録しません）", "exe-missing")
+        found = Path(located)
+    found = Path(os.path.abspath(found))
+    try:
+        real = found.resolve()
+        if not real.is_file():
+            raise GateError(f"実行ファイル {head} の実体がありません", "exe-missing")
+        exe_sha = _sha(real.read_bytes())
+    except OSError as error:
+        raise GateError(f"実行ファイル {head} を読めません（指紋を作れないので登録しません）: {error}", "exe-unreadable") from None
+    if any(_inside(found, f) or _inside(real, f) for f in folders):
+        raise GateError(f"実行ファイル {head} が LLM の書ける場所にあります", "argv-blocked")
+    kind = classify(head, real)
+    if kind == "runner":
+        raise GateError(f"{head} は作業先のコードを動かす実行器なので登録しません", "executor-runner")
+    kind = kind or DEDICATED
+    code_args = []
+    for index, arg in enumerate(argv[1:], 1):
+        if arg.lower().endswith((*CODE_SUFFIXES, ".sed")):
+            code_args.append(index)
+        elif arg.startswith("-") and "=" in arg and arg.split("=", 1)[1].lower().endswith((*CODE_SUFFIXES, ".sed")):
+            raise GateError(f"コードのファイルは単独の引数で書きます（{arg}。依存一式を固定できません）", "bundle-unknown")
+    script_index = 1 if kind == "generic" else (code_args[0] if code_args else None)
+    bundle = None
+    if script_index is not None:
+        script = Path(os.path.expanduser(argv[script_index]))
+        if not script.is_absolute() or not _plain(script) or not script.is_file():
+            raise GateError(f"スクリプト {argv[script_index]} が無いか、リンクです（絶対パスの普通のファイルにします）",
+                            "bundle-unknown")
+        folder = script.parent
+        for other in folders:
+            if _inside(folder, other) or _inside(other, folder):
+                raise GateError(f"スクリプトのフォルダ {folder} が LLM の書ける場所と重なっています"
+                                "（依存一式を専用のフォルダに分けて置きます）", "argv-blocked")
+        args = {}
+        for index in sorted({script_index, *code_args}):
+            path = Path(os.path.expanduser(argv[index]))
+            if not path.is_absolute() or folder not in path.parents or not _plain(path):
+                raise GateError(f"コードのファイル {argv[index]} がスクリプトと同じフォルダ一式にありません"
+                                "（依存一式を確定できません）", "bundle-unknown")
+            args[str(index)] = path.relative_to(folder).as_posix()
         try:
-            out[str(path)] = _sha(path.read_bytes())
-        except OSError:
-            out[str(path)] = ""
-    # スクリプトのフォルダ一式（helper など依存）も固定する。大きすぎる・読めないフォルダは
-    # 空文字で記録し、固定した版と一致しなければ実行しない側に倒す
-    for path in candidates[1:] if exe is not None else candidates:
-        folder = path.parent
+            digest = tree_digest(folder)
+        except OSError as error:
+            raise GateError(f"スクリプトのフォルダ {folder} を読めません（指紋を作れないので登録しません）: {error}",
+                            "bundle-unreadable") from None
+        bundle = {"source": str(folder), "digest": digest, "args": args}
+    elif code_args:
+        raise GateError("コードのファイルの引数の依存一式を確定できません", "bundle-unknown")
+    path_dirs = []
+    for folder in (found.parent, real.parent, *_system_dirs()):
+        text = str(folder)
+        if folder.is_dir() and text not in path_dirs and not any(_inside(folder, f) for f in folders):
+            path_dirs.append(text)
+    return {"kind": CONFIGURED, "key": key, "argv": argv, "cwd": str(cwd), "timeout": timeout,
+            "conditions": dict(conditions or {}),
+            "executor": {"path": str(found), "real": str(real), "sha256": exe_sha, "kind": kind},
+            "bundle": bundle, "env_path": os.pathsep.join(path_dirs),
+            "home": "keep" if bundle is None and kind == DEDICATED else "temp",
+            "boxes": [str(b) for b in boxes]}
+
+
+def configured_snapshot(plan: dict) -> str:
+    """表示した登録の案の控え（保存の直前に作り直した案と比べる）。"""
+    return _canonical({k: v for k, v in plan.items() if k not in ("id", "approved_at")})
+
+
+def find_configured(box: Path, key: str) -> "dict | None":
+    """登録（kind: configured）の最新。例外登録の付いた承認・検査の承認は設定コマンドの許可にならない。"""
+    for item in reversed(load_approvals(box)):
+        if (item.get("kind") == CONFIGURED and item.get("key") == key and item.get("approved_at")
+                and exception_of(item) is None):
+            return item
+    return None
+
+
+def save_configured(box: Path, plan: dict, wait: "float | None" = None) -> dict:
+    """登録を承認台帳に足す（同じ対象の古い登録は置き換える）。人の明示登録（ウィザード）からだけ呼ぶ。
+
+    スクリプトのフォルダ一式は check-bundles/<id>/bundle に写し、案の版と同じか確かめる（違えば登録しない）。
+    """
+    import runner
+
+    entry = {**plan, "id": uuid.uuid4().hex,
+             "approved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    with gate_lock(box, wait):
+        bundle = entry.get("bundle")
+        if bundle:
+            target = box / BUNDLES_DIR / entry["id"] / "bundle"
+            try:
+                _copy_tree(Path(bundle["source"]), target)
+                same = tree_digest(target) == bundle["digest"]
+            except (OSError, GateError):
+                same = False
+            if not same:
+                shutil.rmtree(box / BUNDLES_DIR / entry["id"], ignore_errors=True)
+                raise GateError("スクリプトのフォルダが登録の案を作った後に変わりました（表示し直します）", "request-changed")
+        items = load_approvals(box)
+        old = [item for item in items if item.get("kind") == CONFIGURED and item.get("key") == entry["key"]]
+        runner.write_export_json(box / APPROVALS_NAME, {"approvals": [*[i for i in items if i not in old], entry]})
+        for item in old:
+            if item.get("id"):
+                shutil.rmtree(box / BUNDLES_DIR / str(item["id"]), ignore_errors=True)
+    return entry
+
+
+def _registration_problem(entry: dict) -> str:
+    """登録の記録の形が違う理由（空文字の指紋・{}・欠けた項目は通さない）。"""
+    executor = entry.get("executor")
+    if not (isinstance(entry.get("argv"), list) and entry["argv"] and isinstance(entry.get("cwd"), str)
+            and isinstance(entry.get("env_path"), str) and entry.get("home") in ("keep", "temp")
+            and isinstance(entry.get("conditions"), dict) and isinstance(entry.get("id"), str)
+            and re.fullmatch(r"[0-9a-f]{32}", entry["id"])):
+        return "登録の記録の形が違います"
+    if not (isinstance(executor, dict) and isinstance(executor.get("path"), str) and executor["path"]
+            and isinstance(executor.get("real"), str) and executor["real"]
+            and isinstance(executor.get("sha256"), str) and _HEX64.fullmatch(executor["sha256"])
+            and executor.get("kind") in ("generic", DEDICATED)):
+        return "登録の実行器の指紋がありません"
+    bundle = entry.get("bundle")
+    if bundle is not None and not (
+            isinstance(bundle, dict) and isinstance(bundle.get("source"), str) and bundle["source"]
+            and isinstance(bundle.get("digest"), str) and _HEX64.fullmatch(bundle["digest"])
+            and isinstance(bundle.get("args"), dict) and bundle["args"]
+            and all(str(i).isdigit() and isinstance(v, str) and v for i, v in bundle["args"].items())):
+        return "登録のスクリプトのフォルダの指紋がありません"
+    if not all(isinstance(a, str) and a and "\x00" not in a for a in entry["argv"]):
+        return "登録のコマンドの形が違います"
+    timeout = entry.get("timeout")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 4 * 3600:
+        return "登録の timeout の形が違います"
+    if bundle is not None:
+        for index, rel in bundle["args"].items():
+            parts = rel.split("/")
+            if (not (str(index).isascii() and 1 <= int(index) < len(entry["argv"]))
+                    or "\\" in rel or ":" in rel or "\x00" in rel
+                    or any(part in ("", ".", "..") for part in parts)):
+                return "登録のスクリプトのフォルダの中の位置が違います"
+    if executor["kind"] == "generic" and (bundle is None or "1" not in bundle["args"]):
+        return "汎用の実行器の登録にスクリプトのフォルダの固定がありません"
+    return ""
+
+
+def verify_configured(box: Path, key: str, spec: dict) -> dict:
+    """設定コマンドの今の内容（spec: argv・cwd・timeout・conditions・workdir・excluded）が登録と同じか。
+
+    同じなら登録、違えば GateError（unregistered・shape-changed・exe-changed・script-changed など）。
+    実行器は登録時に固定した PATH で探し直す（今の PATH・PYTHONPATH などは使わない）。
+    """
+    entry = find_configured(box, key)
+    if entry is None:
+        raise GateError("ウィザードで明示登録されていません（setup_wizard.py の「検査・設定コマンドを承認・登録する」で登録します）", "unregistered")
+    problem = _registration_problem(entry)
+    if problem:
+        raise GateError(f"{problem}（ウィザードで登録し直します）", "registration-invalid")
+    argv = spec.get("argv")
+    if argv != entry["argv"]:
+        raise GateError("コマンドが登録したときと違います（ウィザードで登録し直します）", "shape-changed")
+    if _norm(spec.get("cwd")) != _norm(entry["cwd"]):
+        raise GateError("起動するフォルダが登録したときと違います（ウィザードで登録し直します）", "shape-changed")
+    if spec.get("timeout") != entry.get("timeout"):
+        raise GateError("timeout が登録したときと違います（ウィザードで登録し直します）", "shape-changed")
+    if dict(spec.get("conditions") or {}) != entry["conditions"]:
+        raise GateError("許可の条件（level など）が登録したときと違います（ウィザードで登録し直します）", "shape-changed")
+    folders = _all_excluded(spec, entry)
+    launch = None if entry["cwd"] == TEMP_CWD else Path(entry["cwd"])
+    problem = configured_argv_problem(argv, folders[0] if folders else None, cwd=launch, extra_workdirs=folders[1:])
+    if problem:
+        raise GateError(problem, "argv-blocked")
+    executor = entry["executor"]
+    head = argv[0]
+    found = (Path(os.path.abspath(os.path.expanduser(head))) if ("/" in head or "\\" in head)
+             else (lambda hit: Path(os.path.abspath(hit)) if hit else None)(shutil.which(head, path=entry["env_path"])))
+    if found is None or _norm(found) != _norm(executor["path"]):
+        raise GateError(f"実行ファイル {head} の場所が登録したときと違います", "exe-changed")
+    try:
+        real = found.resolve()
+        digest = _sha(real.read_bytes())
+    except OSError:
+        raise GateError(f"実行ファイル {head} を読めません（指紋を作れないので実行しません）", "exe-unreadable") from None
+    if _norm(real) != _norm(executor["real"]) or digest != executor["sha256"]:
+        raise GateError(f"実行ファイル {head} の実体が登録したときと変わりました", "exe-changed")
+    if any(_inside(found, f) or _inside(real, f) for f in folders):
+        raise GateError(f"実行ファイル {head} が LLM の書ける場所にあります", "argv-blocked")
+    if classify(head, real) == "runner":
+        raise GateError(f"{head} は作業先のコードを動かす実行器なので実行しません", "executor-runner")
+    bundle = entry.get("bundle")
+    if bundle:
+        source = Path(bundle["source"])
+        if any(_inside(source, f) or _inside(f, source) for f in folders):
+            raise GateError(f"スクリプトのフォルダ {source} が LLM の書ける場所と重なっています", "argv-blocked")
         try:
-            files = sorted(f for f in folder.rglob("*") if f.is_file() and not f.is_symlink())
-            if len(files) > BUNDLE_MAX_FILES or sum(f.stat().st_size for f in files) > BUNDLE_MAX_BYTES:
-                out[str(folder) + "/"] = ""
-                continue
-            out[str(folder) + "/"] = _sha("".join(
-                f.relative_to(folder).as_posix() + "\0" + _sha(f.read_bytes()) + "\0" for f in files))
-        except OSError:
-            out[str(folder) + "/"] = ""
-    return out
+            same = tree_digest(source) == bundle["digest"]
+        except (OSError, GateError):
+            same = False
+        if not same:
+            raise GateError(f"スクリプトのフォルダ {source} が登録したときと変わりました（ウィザードで登録し直します）",
+                            "script-changed")
+        try:
+            kept = tree_digest(box / BUNDLES_DIR / entry["id"] / "bundle") == bundle["digest"]
+        except (OSError, GateError):
+            kept = False
+        if not kept:
+            raise GateError("固定したスクリプトのフォルダの写しが登録したときと違います（ウィザードで登録し直します）",
+                            "bundle-changed")
+    return entry
+
+
+def configured_problem(box: Path, key: str, spec: dict) -> str:
+    """登録と照合して動かせない理由（動かせるなら空）。表示・提案時点の判定用（実行は run_configured で照合し直す）。"""
+    try:
+        verify_configured(box, key, spec)
+    except GateError as error:
+        return str(error)
+    except (OSError, ValueError) as error:
+        return f"登録を確かめられません: {error}"
+    return ""
+
+
+def configured_env(entry: dict, home: Path, code: "Path | None") -> dict:
+    """最小の環境変数。PATH は登録で固定した値、HOME などは一時フォルダ（専用の実行ファイル単体は引き継ぐ）。
+
+    PYTHONPATH・NODE_PATH などコード探索先の変数は引き継がない（固定コピーがあるときだけ、そのフォルダを
+    PYTHONPATH にする。PYTHONSAFEPATH でスクリプトのフォルダ・cwd を探さないため）。"""
+    # SYSTEMDRIVE・USERNAME は Windows の起動に要る名前だけ（コードの探索先にはならない）
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "SYSTEMDRIVE", "USERNAME",
+                                            "LANG", "LC_ALL")
+           if key in os.environ}
+    env["PATH"] = entry["env_path"]
+    temp = {"TEMP": str(home), "TMP": str(home), "TMPDIR": str(home)}
+    if entry["home"] == "temp":
+        env.update(temp, HOME=str(home), USERPROFILE=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
+                   XDG_CACHE_HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
+    else:
+        env.update(temp)
+        env.update({key: os.environ[key] for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+                                                     "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
+                    if key in os.environ})
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1",
+               PYTHONDONTWRITEBYTECODE="1")
+    if code is not None:
+        env["PYTHONPATH"] = str(code)
+    return env
+
+
+def _launch_folder(entry: dict, spec: dict, launch_cwd: "str | None") -> str:
+    """実際に起動するフォルダ。登録の起動先と照合し、使えなければ GateError（launch-cwd）。共通の排他の中で呼ぶ。"""
+    if entry["cwd"] != TEMP_CWD:
+        if launch_cwd is not None and _norm(launch_cwd) != _norm(entry["cwd"]):
+            raise GateError("起動するフォルダが登録と違います（実行しません）", "launch-cwd")
+        return entry["cwd"]
+    if not isinstance(launch_cwd, str) or not launch_cwd:
+        raise GateError("起動ごとの一時フォルダが渡されていません（実行しません）", "launch-cwd")
+    folder = Path(launch_cwd)
+    try:
+        usable = folder.is_absolute() and folder.is_dir() and not folder.is_symlink()
+    except OSError:
+        usable = False
+    if not usable:
+        raise GateError("起動ごとの一時フォルダがありません（実行しません）", "launch-cwd")
+    if any(_inside(folder, f) for f in _all_excluded(spec, entry)):
+        raise GateError("起動ごとの一時フォルダが LLM の書ける場所の中にあります（実行しません）", "launch-cwd")
+    return launch_cwd
+
+
+def run_configured(box: Path, key: str, reload, *, stdin: "bytes | None" = None,
+                   launch_cwd: "str | None" = None, wait: "float | None" = None) -> dict:
+    """設定コマンドの共通の起動口。{"status": ran|not_run|timeout, "exit", "stdout", "stderr", "code", "message"}。
+
+    1. 共通の排他（check-gate.lock）を wait 秒まで待つ（取れなければ確認待ち）。
+    2. 排他の中で reload() を呼び、最新の設定（policy.json・targets.json）から今の argv・cwd・timeout・許可条件・
+       LLM が書ける場所を取り直す（deny などは reload が GateError を出す）。古い照合結果は使わない。
+    3. 承認台帳を読み直して登録と全項目を照合し、固定コピーを一時フォルダへ写して版を確かめる。
+    4. 起動先を確かめる。登録の起動先が一時フォルダ（TEMP_CWD）なら launch_cwd は実在するフォルダで、LLM が
+       書ける場所（作業先・ハブ・受け箱・全ての振り先）の中に無いこと。通常のフォルダなら launch_cwd は未指定か
+       登録と同じ場所だけ。違えば起動しない。
+    5. 最小の環境変数で、実行器を絶対パスで起動する（Popen）。起動を確定したら排他を外し、終わりを待つ。
+    壊れた登録（argv の外を指す添字など）は例外にせず確認待ち（registration-invalid）にする。
+    完全な OS の隔離ではない（cwd の読み書き・ネットワーク・絶対パスでの外部の読み書きは止めない）。
+    """
+    import tempfile
+
+    def not_run(code: str, message: str) -> dict:
+        return {"status": "not_run", "exit": None, "stdout": b"", "stderr": b"", "code": code, "message": message}
+
+    with tempfile.TemporaryDirectory(prefix="goalie-run-") as tmp:
+        home, code = Path(tmp) / "home", Path(tmp) / "code"
+        home.mkdir()
+        try:
+            with gate_lock(box, wait):
+                spec = reload()
+                entry = verify_configured(box, key, spec)
+                argv = [entry["executor"]["path"], *entry["argv"][1:]]
+                bundle = entry.get("bundle")
+                if bundle:
+                    _copy_tree(box / BUNDLES_DIR / entry["id"] / "bundle", code)
+                    if tree_digest(code) != bundle["digest"]:
+                        raise GateError("写したスクリプトのフォルダが登録したものと違います", "bundle-changed")
+                    for index, rel in bundle["args"].items():
+                        argv[int(index)] = str(code.joinpath(*rel.split("/")))
+                env = configured_env(entry, home, code if bundle else None)
+                cwd = _launch_folder(entry, spec, launch_cwd)
+                process = subprocess.Popen(argv, cwd=cwd, env=env,
+                                           stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                timeout = float(entry["timeout"])
+        except GateError as error:
+            return not_run(error.code, str(error))
+        except OSError as error:
+            return not_run("launch-failed", f"起動できません: {error}")
+        except (IndexError, KeyError, TypeError, ValueError, AttributeError) as error:
+            return not_run("registration-invalid", f"登録・設定を照合できません（実行しません。壊れた登録はウィザードで登録し直します）: {error!r}")
+        try:
+            stdout, stderr = process.communicate(stdin, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            stdout, stderr = process.communicate()
+            return {"status": "timeout", "exit": None, "stdout": stdout, "stderr": stderr, "code": "timeout",
+                    "message": f"{timeout:g} 秒で打ち切りました", "timeout": timeout}
+    return {"status": "ran", "exit": process.returncode, "stdout": stdout, "stderr": stderr, "code": "",
+            "message": "", "registration": entry["id"]}
 
 # ---------------------------------------------------------------- policy
 def _canonical(value) -> str:
@@ -588,7 +1076,7 @@ def save_approval(box: Path, entry: dict) -> None:
     """承認を台帳に足す（同じマシンと振り先の古い承認は置き換える）。人の承認（ウィザード）からだけ呼ぶ。"""
     import runner
 
-    with runner.result_export_lock(box / LOCK_NAME, blocking=True):
+    with gate_lock(box):
         old = [item for item in load_approvals(box)
                if item.get("source") == entry["source"] and item.get("target") == entry["target"]]
         for state, check in (entry.get("checks") or {}).items():
@@ -692,7 +1180,7 @@ def mark_exception_revoking(box: Path, approval_id: str, exception_id: str, stam
     """承認台帳の例外に取り消しの印を付ける（以後、この承認では実行しない）。見つかれば True。"""
     import runner
 
-    with runner.result_export_lock(box / LOCK_NAME, blocking=True):
+    with gate_lock(box):
         items = load_approvals(box)
         found = changed = False
         for item in items:
@@ -735,7 +1223,7 @@ def remove_approval(box: Path, approval_id: str) -> int:
     """承認を台帳から取り消す（例外の取り消し用）。消した件数を返す。"""
     import runner
 
-    with runner.result_export_lock(box / LOCK_NAME, blocking=True):
+    with gate_lock(box):
         items = load_approvals(box)
         kept = [item for item in items if str(item.get("id")) != str(approval_id)]
         if len(kept) == len(items):
@@ -833,7 +1321,8 @@ def _copy_workdir(workdir: Path, target: Path) -> None:
             shutil.copy2(source, target / source.relative_to(workdir))
 
 
-def run(condition: dict, workdir: Path, *, recheck=None, lock: "Path | None" = None) -> dict:
+def run(condition: dict, workdir: Path, *, recheck=None, lock: "Path | None" = None,
+        wait: "float | None" = None) -> dict:
     """検査を作業フォルダの写しで実行する。{"status": passed|failed|not_run, "exit", "output", …記録の項目}。
 
     書き込みは写しと一時フォルダに閉じる（作業フォルダの中身は変えない）。写せないときは検査未実施。
@@ -873,12 +1362,8 @@ def run(condition: dict, workdir: Path, *, recheck=None, lock: "Path | None" = N
                    HOME=str(home), USERPROFILE=str(home),
                    TEMP=str(home), TMP=str(home), TMPDIR=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
                    XDG_CACHE_HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
-        if lock is not None:
-            import runner
-
-            guard = runner.result_export_lock(lock, blocking=True)
-        else:
-            guard = nullcontext()
+        # 排他は待機の上限つき。取れなければ検査未実施（確認待ち）にし、古い照合結果で起動しない
+        guard = bounded_lock(lock, wait) if lock is not None else nullcontext()
         try:
             with guard:
                 if recheck is not None:
@@ -893,6 +1378,8 @@ def run(condition: dict, workdir: Path, *, recheck=None, lock: "Path | None" = N
                     record["policy_version"] = latest.get("policy_version", record["policy_version"])
                 process = subprocess.Popen(argv, cwd=str(sandbox), env=env, stdin=subprocess.DEVNULL,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except GateError as error:
+            return not_run(f"起動の直前の照合で止めました: {error}")
         except OSError as error:
             return not_run(f"検査を起動できません: {error}")
         try:

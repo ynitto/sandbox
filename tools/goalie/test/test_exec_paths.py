@@ -1,7 +1,8 @@
-"""検査以外の実行経路: 人が書いた設定の argv を、LLM が書ける作業フォルダのそばで実行してよいかの判定と遮断。
+"""検査以外の実行経路: 人が書いた設定の argv を、LLM が書ける作業フォルダのそばで実行してよいかの判定と、
+ウィザードでの明示登録・依存一式の固定コピーからの実行・共通の排他での照合（check_gate.run_configured）。
 
 不変条件「goalie は LLM が書き込める場所のファイルを実行しない」を、policy.json の done_check・commands[].run、
-targets.json の steps.check・Kiro の command にも当てる（check_gate.configured_argv_problem）。
+targets.json の steps.check・hub_steps.check・Kiro の command / usage_command にも当てる。
 """
 
 from __future__ import annotations
@@ -10,17 +11,22 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import check_gate  # noqa: E402
 import goalie  # noqa: E402
 import runner  # noqa: E402
+import setup_wizard  # noqa: E402
+from registration import register  # noqa: E402
 
 T0 = 1_800_000_000.0
 PY = sys.executable
@@ -130,9 +136,101 @@ class ConfiguredArgvTest(Folders):
                 self.assertTrue(self.problem(argv, None))
         self.assertEqual(self.problem(["kiro-cli", "chat"], None), "")
 
+    def test_dedicated_relative_arg_to_existing_file_in_workdir_is_blocked(self):
+        # 専用・不明の実行ファイルの相対の引数が、作業フォルダ（起動先）・LLM が書ける場所の既存のファイルを指す形
+        self.file(self.work, "payload", "x")
+        self.file(self.work, "run.ps1", "x")
+        self.file(self.work, "sub/payload", "x")
+        self.file(self.work, ".hidden", "x")
+        other = self.root / "other"
+        self.file(other, "payload", "x")
+        for argv in (["my-check", "payload"], ["my-check", "./payload"], ["my-check", "sub/payload"],
+                     ["my-check", "sub\\payload" if os.name == "nt" else "./sub/payload"], ["my-check", ".hidden"],
+                     ["my-check", "run.ps1"], ["my-check", "--input=payload"], ["my-check", "../other/payload"]):
+            with self.subTest(argv=argv):
+                self.assertTrue(check_gate.configured_argv_problem(argv, self.work, extra_workdirs=[other]))
+        # 起動先が作業フォルダと別でも、起動先の既存のファイルを指す相対の引数は止める
+        self.assertTrue(check_gate.configured_argv_problem(["my-check", "payload"], other, cwd=other))
+        # 無いファイル・フォルダ・Kiro のサブコマンドとフラグは通す
+        for argv in (["my-check", "report.md"], ["my-check", "sub"], ["kiro-cli", "chat", "--no-interactive"],
+                     ["kiro-cli", "chat", "--no-interactive", "/usage"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.problem(argv), "")
+        # 汎用の実行器 + 作業フォルダの外のスクリプトの後ろのデータ引数は、作業フォルダにあっても通す
+        script = self.file(self.outside, "check.py")
+        self.file(self.work, "data.md", "x")
+        self.assertEqual(self.problem([PY, str(script), "--flag", "data.md"]), "")
+
     def test_reason_names_only_argv(self):
         reason = self.problem([PY, "-c", "print('秘密の題名')"])
         self.assertNotIn("秘密の題名", reason)
+
+
+
+def write(path: Path, body: str = "print('x')\n") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+# 固定コピーから動いたかを確かめるスクリプト（cwd に __file__ と helper の場所を書く）
+WHERE = ("import os, sys, helper\n"
+         "open('where.json', 'w').write(__import__('json').dumps({'file': os.path.abspath(__file__), "
+         "'helper': os.path.abspath(helper.__file__), 'value': helper.VALUE}))\n")
+
+
+class PlanTest(Folders):
+    """登録の案（check_gate.configured_plan）。作れないものは登録できない（確認待ち）。"""
+
+    def plan(self, argv, **extra):
+        return check_gate.configured_plan(key="t", argv=argv, cwd=str(self.work), timeout=60,
+                                          workdir=self.work, **extra)
+
+    def test_generic_with_bundle_and_dedicated_without(self):
+        script = write(self.outside / "checks" / "check.py")
+        plan = self.plan([PY, str(script)])
+        self.assertEqual(plan["executor"]["kind"], "generic")
+        self.assertEqual(plan["bundle"]["source"], str(script.parent))
+        self.assertEqual(plan["bundle"]["args"], {"1": "check.py"})
+        self.assertEqual(plan["home"], "temp")
+        self.assertRegex(plan["executor"]["sha256"], r"^[0-9a-f]{64}$")
+        self.assertNotIn(str(self.work), plan["env_path"])
+        exe = write(self.outside / "bin" / "mytool", "#!/bin/sh\necho ok\n")
+        exe.chmod(0o755)
+        plan = self.plan([str(exe), "report.md"])
+        self.assertIsNone(plan["bundle"])
+        self.assertEqual(plan["home"], "keep")
+
+    def test_unfingerprintable_and_missing_are_not_registered(self):
+        script = write(self.outside / "checks" / "check.py")
+        write(self.outside / "checks" / "helper.py")
+        with mock.patch.object(check_gate, "BUNDLE_MAX_FILES", 1):
+            with self.assertRaises(check_gate.GateError):
+                self.plan([PY, str(script)])
+        with self.assertRaises(check_gate.GateError) as caught:
+            self.plan(["goalie-dummy-exe-not-installed-12345"])
+        self.assertEqual(caught.exception.code, "exe-missing")
+        linked = self.outside / "linked"
+        linked.mkdir()
+        self.link(linked / "helper.py", script)
+        write(linked / "main.py")
+        with self.assertRaises(check_gate.GateError):
+            self.plan([PY, str(linked / "main.py")])
+
+    def test_runner_option_and_relative_forms_are_not_registered(self):
+        for argv in (["make", "check"], [PY, "-m", "pytest"], [PY, "check.py"], [PY, "-c", "pass"]):
+            with self.subTest(argv=argv), self.assertRaises(check_gate.GateError):
+                self.plan(argv)
+
+    def test_script_folder_overlapping_llm_writable_place_is_not_registered(self):
+        # スクリプトのフォルダが作業フォルダを含む（フォルダ一式に作業フォルダが入る）形も登録しない
+        script = write(self.root / "check.py")
+        with self.assertRaises(check_gate.GateError):
+            self.plan([PY, str(script)])
+        other = self.root / "other"
+        theirs = write(other / "checks" / "check.py")
+        with self.assertRaises(check_gate.GateError):
+            self.plan([PY, str(theirs)], excluded=[other])
 
 
 class GoalBase(Folders):
@@ -158,6 +256,13 @@ class GoalBase(Folders):
         for i, prop in enumerate(props, 1):
             (self.d / "outbox" / f"{i:02d}.json").write_text(json.dumps(prop, ensure_ascii=False), encoding="utf-8")
 
+    def ledger(self) -> list:
+        return check_gate.load_approvals(self.d / goalie.JOB_BOX)
+
+    def done(self) -> str:
+        self.propose({"kind": "done", "evidence": []})
+        return self.act()
+
 
 class DoneCheckTest(GoalBase):
     def test_done_check_in_goal_folder_is_not_run_and_done_is_not_accepted(self):
@@ -165,83 +270,270 @@ class DoneCheckTest(GoalBase):
         for check in ([PY, "check.py"], [PY, "-c", "open('ran', 'w').write('1')"], ["make", "check"]):
             with self.subTest(check=check):
                 self.set_policy(done_check=check)
-                self.propose({"kind": "done", "evidence": []})
-                with mock.patch.object(goalie, "run_command") as run_command:
-                    comment = self.act()
-                run_command.assert_not_called()
+                comment = self.done()
                 self.assertIn("完了の検査を実行しませんでした", comment)
                 self.assertNotEqual(self.state()["status"], "done")
                 self.assertFalse((self.d / "ran").exists())
 
-    def test_done_check_outside_runs(self):
-        script = self.file(self.outside, "check.py", "open('ran', 'w').write('1')\n")
+    def test_unregistered_done_check_is_not_run_and_not_pinned(self):
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
         self.set_policy(done_check=[PY, str(script)])
-        self.propose({"kind": "done", "evidence": []})
-        self.assertIn("完了しました", self.act())
+        for pin in (None, {}, {"argv": [PY, str(script)], "digests": {}}, "broken"):
+            with self.subTest(pin=pin):
+                state = self.state()
+                if pin is not None:
+                    state["done_check_pin"] = pin   # 旧版の固定の控え（欠落・破損・指紋なし）は初回とみなさない
+                goalie.save_state(self.d, state)
+                comment = self.done()
+                self.assertIn("明示登録されていません", comment)
+                self.assertNotEqual(self.state()["status"], "done")
+                self.assertFalse((self.d / "ran").exists())
+                self.assertEqual(self.ledger(), [])   # 自動で登録しない
+
+    def test_registered_done_check_runs_from_bundle_copy(self):
+        script = self.file(self.outside / "checks", "check.py", WHERE)
+        self.file(self.outside / "checks", "helper.py", "VALUE = 'bundle'\n")
+        self.set_policy(done_check=[PY, str(script)])
+        register(self.d)
+        self.assertIn("完了しました", self.done())
         self.assertEqual(self.state()["status"], "done")
-        self.assertTrue((self.d / "ran").exists())   # cwd は目標フォルダのまま（スクリプトの実体だけ外に置く）
+        where = json.loads((self.d / "where.json").read_text(encoding="utf-8"))   # cwd は目標フォルダのまま
+        self.assertNotIn(str(self.outside), where["file"])
+        self.assertNotIn(str(self.outside), where["helper"])
+        self.assertEqual(Path(where["file"]).parent, Path(where["helper"]).parent)
+        self.assertEqual(where["value"], "bundle")
+
+    def assert_not_run_after(self, change):
+        script = self.file(self.outside / "checks", "check.py", "import helper\nopen('ran', 'w').write('1')\n")
+        helper = self.file(self.outside / "checks", "helper.py", "VALUE = 1\n")
+        self.set_policy(done_check=[PY, str(script)])
+        register(self.d)
+        change(script, helper)
+        comment = self.done()
+        self.assertIn("完了の検査を実行しませんでした", comment)
+        self.assertFalse((self.d / "ran").exists())
+        self.assertNotEqual(self.state()["status"], "done")
+
+    def test_helper_or_script_swapped_after_registration_is_not_run(self):
+        self.assert_not_run_after(lambda script, helper: helper.write_text("VALUE = 2\n", encoding="utf-8"))
+
+    def test_script_swapped_after_registration_is_not_run(self):
+        self.assert_not_run_after(lambda script, helper: script.write_text("open('ran', 'w').write('2')\n",
+                                                                           encoding="utf-8"))
+
+    def test_argv_changed_after_registration_is_not_run(self):
+        self.assert_not_run_after(lambda script, helper: self.set_policy(done_check=[PY, str(script), "--x"]))
+
+    def test_stored_bundle_tampered_is_not_run(self):
+        def tamper(script, helper):
+            entry = self.ledger()[-1]
+            (self.d / goalie.JOB_BOX / check_gate.BUNDLES_DIR / entry["id"] / "bundle" / "helper.py").write_text(
+                "VALUE = 3\n", encoding="utf-8")
+        self.assert_not_run_after(tamper)
+
+    def test_invalid_registration_records_are_not_accepted(self):
+        # 空文字の指紋・{}・欠けた項目の登録は互換でも通さない
+        def corrupt(value):
+            def change(script, helper):
+                items = self.ledger()
+                items[-1]["executor"] = value
+                runner.write_export_json(self.d / goalie.JOB_BOX / check_gate.APPROVALS_NAME, {"approvals": items})
+            return change
+        for value in ({}, {"path": PY, "real": PY, "sha256": "", "kind": "generic"}):
+            with self.subTest(value=value):
+                self.setUp()
+                self.assert_not_run_after(corrupt(value))
+
+    def test_exception_entry_does_not_permit_configured_path(self):
+        # 例外登録（exception の付いた承認）は設定コマンドの許可にならない（二重の許可経路を作らない）
+        def as_exception(script, helper):
+            items = self.ledger()
+            items[-1]["exception"] = {"id": "ex1", "expires_at": "2999-01-01T00:00:00+00:00"}
+            runner.write_export_json(self.d / goalie.JOB_BOX / check_gate.APPROVALS_NAME, {"approvals": items})
+        self.assert_not_run_after(as_exception)
+
+    def test_code_search_paths_and_path_swap_do_not_inject(self):
+        script = self.file(self.outside / "checks", "check.py",
+                           "import json\ntry:\n    import injected\n    hit = injected.WHO\nexcept ImportError:\n"
+                           "    hit = None\nopen('probe.json', 'w').write(json.dumps({'hit': hit}))\n")
+        evil = self.root / "evil"
+        self.file(evil, "injected.py", "WHO = 'pythonpath'\n")
+        self.file(self.d, "injected.py", "WHO = 'cwd'\n")   # 起動先（目標フォルダ）のモジュール
+        home = self.root / "home"
+        site = home / ".local" / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}" / "site-packages"
+        self.file(site, "injected.py", "WHO = 'user-site'\n")
+        self.set_policy(done_check=[PY, str(script)])
+        register(self.d)
+        with mock.patch.dict(os.environ, {"PYTHONPATH": str(evil), "HOME": str(home), "PYTHONSTARTUP": str(evil)}):
+            self.assertIn("完了しました", self.done())
+        self.assertEqual(json.loads((self.d / "probe.json").read_text(encoding="utf-8")), {"hit": None})
+
+    @unittest.skipIf(os.name == "nt", "実行できるシェルスクリプトで実行器のすり替えを作る")
+    def test_path_change_does_not_swap_registered_executor(self):
+        name = Path(PY).name
+        fake = self.root / "fakebin"
+        self.file(fake, name, "#!/bin/sh\necho swapped > swapped\n").chmod(0o755)
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        with mock.patch.dict(os.environ, {"PATH": str(Path(PY).parent) + os.pathsep + os.environ.get("PATH", "")}):
+            self.set_policy(done_check=[name, str(script)])
+            register(self.d)
+        with mock.patch.dict(os.environ, {"PATH": str(fake) + os.pathsep + os.environ.get("PATH", "")}):
+            self.assertIn("完了しました", self.done())
+        self.assertTrue((self.d / "ran").exists())
+        self.assertFalse((self.d / "swapped").exists())
+
+    def test_lock_timeout_is_not_run(self):
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.set_policy(done_check=[PY, str(script)])
+        register(self.d)
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with check_gate.gate_lock(self.d / goalie.JOB_BOX):
+                held.set()
+                release.wait(10)
+
+        thread = threading.Thread(target=hold)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(release.set)
+        held.wait(5)
+        with mock.patch.object(check_gate, "GATE_LOCK_WAIT", 0.3):
+            comment = self.done()
+        self.assertIn("排他を取れませんでした", comment)
+        self.assertFalse((self.d / "ran").exists())
+        self.assertNotEqual(self.state()["status"], "done")
 
 
 class CommandsTest(GoalBase):
     def approvals(self):
         return self.state()["approvals"]
 
-    def test_command_in_goal_folder_is_not_run(self):
+    def command(self, body="open('ran', 'w').write('1')\n", level="auto", **extra):
+        script = self.file(self.outside / "tools", "tool.py", body)
+        self.set_policy(commands={"probe": {"level": level, "run": [PY, str(script)], **extra}})
+        return script
+
+    def approve_last(self):
+        state = self.state()
+        state["approvals"][-1]["status"] = "approved"   # 人の承認（返信）の代わり
+        goalie.save_state(self.d, state)
+
+    def test_command_in_goal_folder_is_not_approved(self):
         self.file(self.d, "tool.py", "open('ran', 'w').write('1')\n")
         self.set_policy(commands={"probe": {"level": "auto", "run": [PY, "tool.py"]}})
         self.propose({"kind": "act", "action": "run", "name": "probe"})
-        comment = self.act()
-        self.assertEqual(self.approvals()[-1]["status"], "failed")
-        self.assertIn("実行しませんでした", comment)
+        self.act()
+        self.assertEqual(self.approvals(), [])
         self.assertFalse((self.d / "ran").exists())
 
-    def test_command_outside_runs(self):
-        script = self.file(self.outside, "tool.py", "open('ran', 'w').write('1')\n")
-        self.set_policy(commands={"probe": {"level": "auto", "run": [PY, str(script)]}})
+    def test_unregistered_command_is_not_approved_auto_or_ask(self):
+        for level, extra in (("auto", {}), ("ask", {"why": "確かめる"})):
+            with self.subTest(level=level):
+                self.command(level=level)
+                self.propose({"kind": "act", "action": "run", "name": "probe", **extra})
+                self.act()
+                self.assertEqual(self.approvals(), [])
+                self.assertFalse((self.d / "ran").exists())
+                self.assertEqual(self.ledger(), [])
+
+    def test_nonexistent_bare_name_gets_no_approval(self):
+        self.set_policy(commands={"probe": {"level": "auto", "run": ["goalie-dummy-exe-not-installed-12345"]}})
+        with self.assertRaises(AssertionError):
+            register(self.d)
+        self.propose({"kind": "act", "action": "run", "name": "probe"})
+        self.act()
+        self.assertEqual(self.approvals(), [])
+
+    def test_registered_auto_command_runs(self):
+        self.command()
+        register(self.d)
         self.propose({"kind": "act", "action": "run", "name": "probe"})
         self.act()
         entry = self.approvals()[-1]
         self.assertEqual(entry["status"], "done")
-        self.assertEqual(entry["approved_hash"], goalie.act_approval_hash(entry, goalie.load_policy(self.d)))
+        self.assertEqual(entry["registration_id"], self.ledger()[-1]["id"])
         self.assertTrue((self.d / "ran").exists())
 
-    def test_argv_changed_after_approval_is_not_run(self):
-        first = self.file(self.outside, "first.py", "open('first', 'w').write('1')\n")
-        second = self.file(self.outside, "second.py", "open('second', 'w').write('1')\n")
-        self.set_policy(commands={"publish": {"level": "ask", "run": [PY, str(first)]}})
-        self.propose({"kind": "act", "action": "run", "name": "publish", "why": "共有する"})
+    def test_registered_ask_command_runs_after_approval(self):
+        self.command(level="ask")
+        register(self.d)
+        self.propose({"kind": "act", "action": "run", "name": "probe", "why": "確かめる"})
         self.act()
-        state = self.state()
-        self.assertEqual(state["approvals"][-1]["status"], "pending")
-        state["approvals"][-1]["status"] = "approved"   # 人の承認（返信）の代わり
-        goalie.save_state(self.d, state)
-        self.set_policy(commands={"publish": {"level": "ask", "run": [PY, str(second)]}})
+        self.assertEqual(self.approvals()[-1]["status"], "pending")
+        self.approve_last()
+        self.act()
+        self.assertEqual(self.approvals()[-1]["status"], "done")
+        self.assertTrue((self.d / "ran").exists())
+
+    def assert_blocked_after_approval(self, change, word="実行しませんでした"):
+        script = self.command(level="ask", timeout=60)
+        helper = self.file(self.outside / "tools", "helper.py", "VALUE = 1\n")
+        register(self.d)
+        self.propose({"kind": "act", "action": "run", "name": "probe", "why": "確かめる"})
+        self.act()
+        self.approve_last()
+        change(script, helper)
         comment = self.act()
         self.assertEqual(self.approvals()[-1]["status"], "failed")
-        self.assertIn("実行しませんでした", comment)
-        self.assertFalse((self.d / "first").exists())
-        self.assertFalse((self.d / "second").exists())
-        rows = goalie.json_lines(self.d / "journal.jsonl")
-        self.assertIn("mismatch", [r.get("result") for r in rows if r["kind"] == "approval-hash"])
+        self.assertIn(word, comment)
+        self.assertFalse((self.d / "ran").exists())
 
-    def test_auto_entry_left_approved_is_rechecked_against_latest_argv(self):
-        first = self.file(self.outside, "first.py", "open('first', 'w').write('1')\n")
-        second = self.file(self.outside, "second.py", "open('second', 'w').write('1')\n")
-        self.set_policy(commands={"lint": {"level": "auto", "run": [PY, str(first)]}})
-        entry = {"id": "a9", "action": "run", "proposal": {"name": "lint"}, "status": "approved",
-                 "decided_by": "policy", "summary": "lint"}
-        entry["approved_hash"] = goalie.act_approval_hash(entry, goalie.load_policy(self.d))
-        state = self.state()
-        state["approvals"] = [entry]
-        goalie.save_state(self.d, state)
-        self.set_policy(commands={"lint": {"level": "auto", "run": [PY, str(second)]}})
-        self.act()
+    def test_deny_after_approval_is_not_run(self):
+        self.assert_blocked_after_approval(lambda s, h: self.set_policy(commands={"probe": {
+            "level": "deny", "run": [PY, str(s)], "timeout": 60}}), "deny")
+
+    def test_timeout_change_after_approval_is_not_run(self):
+        self.assert_blocked_after_approval(lambda s, h: self.set_policy(commands={"probe": {
+            "level": "ask", "run": [PY, str(s)], "timeout": 300}}))
+
+    def test_argv_change_after_approval_is_not_run(self):
+        self.assert_blocked_after_approval(lambda s, h: self.set_policy(commands={"probe": {
+            "level": "ask", "run": [PY, str(s), "--x"], "timeout": 60}}))
+
+    def test_helper_swap_after_approval_is_not_run(self):
+        self.assert_blocked_after_approval(lambda s, h: h.write_text("VALUE = 2\n", encoding="utf-8"))
+
+    def test_reregistration_after_approval_needs_new_proposal(self):
+        self.assert_blocked_after_approval(lambda s, h: register(self.d))
+
+    def test_deny_confirmed_before_launch_inside_lock_is_not_run(self):
+        # 照合（_act の前半）の後、起動の直前の再照合（共通の排他の中）までに deny が確定したら実行しない
+        script = self.command(level="auto")
+        register(self.d)
+        real = check_gate.run_configured
+
+        def deny_then_run(box, key, reload, **kwargs):
+            self.set_policy(commands={"probe": {"level": "deny", "run": [PY, str(script)]}})
+            return real(box, key, reload, **kwargs)
+
+        self.propose({"kind": "act", "action": "run", "name": "probe"})
+        with mock.patch.object(check_gate, "run_configured", side_effect=deny_then_run):
+            self.act()
         self.assertEqual(self.approvals()[-1]["status"], "failed")
-        self.assertFalse((self.d / "second").exists())
+        self.assertFalse((self.d / "ran").exists())
+
+    def test_deny_after_launch_applies_from_next_time(self):
+        # 起動を確定した後の deny は、動いているものは止めず次回から効く（排他は起動後に外れている）
+        body = ("import json, sys\nsys.path.insert(0, %r)\nimport check_gate\nfrom pathlib import Path\n"
+                "free = True\ntry:\n    with check_gate.gate_lock(Path(%r), wait=0):\n        pass\n"
+                "except check_gate.GateError:\n    free = False\n"
+                "p = Path(%r)\ndata = json.loads(p.read_text(encoding='utf-8'))\n"
+                "data['commands']['probe']['level'] = 'deny'\np.write_text(json.dumps(data), encoding='utf-8')\n"
+                "open('ran', 'a').write('1' if free else 'L')\n") % (
+            str(Path(check_gate.__file__).parent), str(self.d / goalie.JOB_BOX), str(self.d / "policy.json"))
+        self.command(body)
+        register(self.d)
+        self.propose({"kind": "act", "action": "run", "name": "probe"})
+        self.act()
+        self.assertEqual((self.d / "ran").read_text(encoding="utf-8"), "1")   # 1 回目は動き、排他は外れていた
+        self.propose({"kind": "act", "action": "run", "name": "probe"})
+        self.act()
+        self.assertEqual((self.d / "ran").read_text(encoding="utf-8"), "1")   # 2 回目は deny で承認されない
 
     def test_run_without_recorded_hash_is_not_run(self):
-        script = self.file(self.outside, "tool.py", "open('ran', 'w').write('1')\n")
-        self.set_policy(commands={"probe": {"level": "ask", "run": [PY, str(script)]}})
+        self.command(level="ask")
+        register(self.d)
         state = self.state()
         state["approvals"] = [{"id": "a9", "action": "run", "proposal": {"name": "probe"}, "status": "approved",
                                "summary": "probe"}]
@@ -251,176 +543,464 @@ class CommandsTest(GoalBase):
         self.assertFalse((self.d / "ran").exists())
 
 
-    def test_deny_and_timeout_change_after_approval_are_not_run(self):
-        # くもじろう再確認 P1: 承認後に level=deny・timeout 変更（argv 同一）でも実行しない
-        script = self.file(self.outside, "tool.py", "open('ran', 'w').write('1')\n")
-        self.set_policy(commands={"probe": {"level": "ask", "run": [PY, str(script)], "timeout": 1}})
-        self.propose({"kind": "act", "action": "run", "name": "probe", "why": "確かめる"})
-        self.act()
-        state = self.state()
-        state["approvals"][-1]["status"] = "approved"
-        goalie.save_state(self.d, state)
-        self.set_policy(commands={"probe": {"level": "deny", "run": [PY, str(script)], "timeout": 300}})
-        comment = self.act()
-        self.assertEqual(self.approvals()[-1]["status"], "failed")
-        self.assertIn("deny", comment)
-        self.assertFalse((self.d / "ran").exists())
-
-    def test_script_swapped_after_approval_is_not_run(self):
-        # argv が同一でも外部スクリプトの中身が差し替わったら、固定した版ではないので実行しない
-        script = self.file(self.outside, "tool.py", "open('ran', 'w').write('1')\n")
-        self.set_policy(commands={"probe": {"level": "ask", "run": [PY, str(script)]}})
-        self.propose({"kind": "act", "action": "run", "name": "probe", "why": "確かめる"})
-        self.act()
-        state = self.state()
-        state["approvals"][-1]["status"] = "approved"
-        goalie.save_state(self.d, state)
-        script.write_text("open('ran', 'w').write('2')\n", encoding="utf-8")
-        self.act()
-        self.assertEqual(self.approvals()[-1]["status"], "failed")
-        self.assertFalse((self.d / "ran").exists())
-
-
-    def test_helper_swapped_after_approval_is_not_run(self):
-        # スクリプト単体でなくフォルダ一式（helper などの依存）も固定する
-        script = self.file(self.outside, "tool.py", "import helper\nopen('ran', 'w').write(helper.VALUE)\n")
-        helper = self.file(self.outside, "helper.py", "VALUE = 'old'\n")
-        self.set_policy(commands={"probe": {"level": "ask", "run": [PY, str(script)]}})
-        self.propose({"kind": "act", "action": "run", "name": "probe", "why": "確かめる"})
-        self.act()
-        state = self.state()
-        state["approvals"][-1]["status"] = "approved"
-        goalie.save_state(self.d, state)
-        helper.write_text("VALUE = 'new'\n", encoding="utf-8")
-        self.act()
-        self.assertEqual(self.approvals()[-1]["status"], "failed")
-        self.assertFalse((self.d / "ran").exists())
-
-
-    def test_unfingerprintable_folder_is_not_approved(self):
-        # 指紋を作れないフォルダ（上限超過）は空文字同士の一致で通さず、承認を発行しない
-        script = self.file(self.outside, "tool.py", "import helper\nopen('ran', 'w').write('1')\n")
-        self.file(self.outside, "helper.py", "VALUE = 1\n")
-        self.set_policy(commands={"probe": {"level": "auto", "run": [PY, str(script)]}})
-        self.propose({"kind": "act", "action": "run", "name": "probe"})
-        with mock.patch.object(check_gate, "BUNDLE_MAX_FILES", 1):
-            self.act()
-        self.assertFalse((self.d / "ran").exists())
-        self.assertFalse([a for a in self.approvals() if a.get("status") == "done"])
-
-
-    def test_nonexistent_executable_is_not_approved(self):
-        self.set_policy(commands={"probe": {"level": "auto", "run": ["goalie-dummy-exe-not-installed-12345"]}})
-        self.propose({"kind": "act", "action": "run", "name": "probe"})
-        self.act()
-        self.assertFalse([a for a in self.approvals() if a.get("status") in ("approved", "done")])
-        self.assertEqual(check_gate.argv_file_digests(["goalie-dummy-exe-not-installed-12345"]),
-                         {"goalie-dummy-exe-not-installed-12345": ""})
-
-
 class StepsCheckTest(Folders):
-    def judge(self, check):
-        data = {"config": {"check": check, "check_timeout_min": 1,
-                           "check_digests": check_gate.argv_file_digests(check)},
-                "dir": str(self.work), "check_tries": 0}
-        self.assertEqual(runner._judge_work(data, "ok", "した", []), "")
+    def setUp(self):
+        super().setUp()
+        self.hub = self.root / "hub"
+        self.box = self.hub / runner.BOX_NAME
+        self.box.mkdir(parents=True)
+
+    def configure(self, check, **targets):
+        runner.save_targets(self.box, {"targets": {"app": {"dir": str(self.work), "steps": {
+            "check": check, "check_timeout_min": 1}}, **targets}})
+
+    def judge(self, config=None):
+        config = config if config is not None else runner.steps_config(self.box, str(self.work))
+        data = {"config": config, "dir": str(self.work), "check_tries": 0}
+        self.assertEqual(runner._judge_work(data, "ok", "した", [], self.box), "")
         return data
 
     def test_check_in_destination_fails_without_running(self):
         self.file(self.work, "check.py", "open('ran', 'w').write('1')\n")
         for check in ([PY, "check.py"], [PY, "-c", "open('ran', 'w').write('1')"], ["npm", "test"]):
             with self.subTest(check=check):
-                with mock.patch.object(runner, "run_check") as run_check:
-                    data = self.judge(check)
-                run_check.assert_not_called()
+                self.configure(check)
+                data = self.judge()
                 self.assertEqual(data["outcome"], "failed")
-                self.assertTrue(data["check"].startswith("不合格"))
                 self.assertIn("実行せず", data["check"])
                 self.assertFalse((self.work / "ran").exists())
 
-    def test_check_outside_runs(self):
-        script = self.file(self.outside, "check.py", "open('ran', 'w').write('1')\n")
-        data = self.judge([PY, str(script)])
+    def test_unregistered_check_fails_without_running(self):
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.configure([PY, str(script)])
+        data = self.judge()
+        self.assertEqual((data["outcome"], data["check_tries"]), ("failed", 0))
+        self.assertIn("明示登録されていません", data["check"])
+        self.assertFalse((self.work / "ran").exists())
+
+    def test_registered_check_runs_from_bundle(self):
+        script = self.file(self.outside / "checks", "check.py", WHERE)
+        self.file(self.outside / "checks", "helper.py", "VALUE = 'bundle'\n")
+        self.configure([PY, str(script)])
+        self.assertEqual(register(self.hub), [runner.step_check_key(str(self.work), False)])
+        data = self.judge()
         self.assertEqual((data["outcome"], data["check"]), ("ok", "通過"))
+        where = json.loads((self.work / "where.json").read_text(encoding="utf-8"))
+        self.assertNotIn(str(self.outside), where["file"])
+        self.assertNotIn(str(self.outside), where["helper"])
+
+    def test_old_format_steps_fail_without_running(self):
+        # 明示登録の前の形（check_digests あり・なし・空文字の指紋）は、登録があっても照合を飛ばさず動かさない
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.configure([PY, str(script)])
+        register(self.hub)
+        for config in ({"check": [PY, str(script)], "check_timeout_min": 1},
+                       {"check": [PY, str(script)], "check_timeout_min": 1, "check_digests": {}},
+                       {"check": [PY, str(script)], "check_timeout_min": 1, "check_digests": {str(script): ""}}):
+            with self.subTest(config=config):
+                data = self.judge(config)
+                self.assertEqual(data["outcome"], "failed")
+                self.assertIn("旧形式", data["check"])
+                self.assertFalse((self.work / "ran").exists())
+
+    def test_check_changed_after_registration_fails_without_running(self):
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.configure([PY, str(script)])
+        register(self.hub)
+        config = runner.steps_config(self.box, str(self.work))
+        self.configure([PY, str(script), "--x"])   # 振り分けの後で targets.json の検査を書き換えた
+        data = self.judge(config)
+        self.assertEqual(data["outcome"], "failed")
+        self.assertFalse((self.work / "ran").exists())
+        script.write_text("open('ran', 'w').write('2')\n", encoding="utf-8")
+        self.configure([PY, str(script)])
+        data = self.judge()
+        self.assertEqual(data["outcome"], "failed")
+        self.assertFalse((self.work / "ran").exists())
+
+    def test_script_in_other_registered_target_cannot_be_registered(self):
+        other = self.root / "other"
+        script = self.file(other / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.configure([PY, str(script)], b={"dir": str(other)})
+        items = setup_wizard.configured_candidates(self.hub)
+        self.assertEqual([i["status"] for i in items], ["blocked"])
+        with self.assertRaises(AssertionError):
+            register(self.hub)
+        data = self.judge()
+        self.assertEqual(data["outcome"], "failed")
+        self.assertFalse((self.work / "ran").exists())
+
+
+KIRO_STUB = """
+import json, sys
+args = sys.argv[1:]
+open(%r, 'a').write(' '.join(args) + '\\n')
+if args[-1:] == ['/usage']:
+    print('Remaining credits: 500')
+else:
+    sys.stdin.read()
+    print(json.dumps({'report': 'Kiro report'}))
+"""
+
+
+class KiroTest(Folders):
+    def setUp(self):
+        super().setUp()
+        self.hub = self.root / "hub"
+        self.box = self.hub / runner.BOX_NAME
+        self.box.mkdir(parents=True)
+        self.calls = self.root / "calls.txt"
+        self.stub = self.file(self.outside / "kiro", "kiro.py", KIRO_STUB % str(self.calls))
+        self.config = {"daily_credit_limit": 100, "remaining_credit_threshold": 20, "max_credits_per_run": 10,
+                       "timeout_sec": 10, "command": [PY, str(self.stub), "chat"]}
+        runner.save_targets(self.box, {"targets": {}, "engine_switch": {"kiro": self.config}})
+
+    def run_kiro(self):
+        return runner.run_kiro(self.box, "job1", "investigation", "調べる", None, self.config)
+
+    def test_unregistered_kiro_is_not_run_even_with_old_pin(self):
+        self.assertEqual(self.run_kiro()[1], "kiro_command_changed")
+        pin = self.box / "kiro-command-pin.json"
+        for body in ("{}", "broken", json.dumps({"command": self.config["command"], "usage": [], "digests": {}})):
+            pin.write_text(body, encoding="utf-8")
+            self.assertEqual(self.run_kiro()[1], "kiro_command_changed")
+            self.assertEqual(pin.read_text(encoding="utf-8"), body)   # 旧版の控えは読まず、消さない
+        self.assertFalse(self.calls.exists())
+        self.assertEqual(check_gate.load_approvals(self.box), [])
+
+    def test_registered_kiro_runs_and_swap_stops_it(self):
+        self.assertEqual(sorted(register(self.hub)), [check_gate.KIRO_COMMAND_KEY, check_gate.KIRO_USAGE_KEY])
+        answer, reason, _ = self.run_kiro()
+        self.assertEqual(reason, "")
+        self.assertEqual(answer["report"], "Kiro report")
+        self.assertIn("chat /usage", self.calls.read_text(encoding="utf-8"))
+        self.stub.write_text(self.stub.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
+        before = self.calls.read_text(encoding="utf-8")
+        answer, reason, _ = runner.run_kiro(self.box, "job2", "investigation", "別件", None, self.config)
+        self.assertEqual(reason, "kiro_command_changed")
+        self.assertEqual(self.calls.read_text(encoding="utf-8"), before)
+
+
+class WizardRegistrationTest(GoalBase):
+    def setUp(self):
+        super().setUp()
+        self.script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.set_policy(done_check=[PY, str(self.script)])
+
+    def wizard(self, answers, asked=True):
+        with mock.patch("builtins.input", side_effect=answers), contextlib.redirect_stdout(io.StringIO()) as out:
+            count = setup_wizard.register_configured(self.d, asked)
+        return count, out.getvalue()
+
+    def test_non_interactive_does_not_register(self):
+        count, out = self.wizard([], asked=False)
+        self.assertEqual(count, 0)
+        self.assertIn("未登録", out)
+        self.assertEqual(self.ledger(), [])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(setup_wizard.approve_checks(setup_wizard.Options(hub=str(self.d), yes=True)), 0)
+        self.assertEqual(self.ledger(), [])
+
+    def test_interactive_registers_and_done_check_runs(self):
+        count, out = self.wizard(["y"])
+        self.assertEqual(count, 1)
+        self.assertIn("依存一式", out)
+        self.assertEqual([i["key"] for i in self.ledger()], [check_gate.done_check_key(self.d.resolve())])
+        self.assertIn("完了しました", self.done())
+        count, out = self.wizard([])
+        self.assertIn("登録済み", out)
+
+    def test_change_while_waiting_redisplays_and_is_not_registered(self):
+        replies = iter(["y", "n"])
+
+        def fake_input(prompt):
+            reply = next(replies)
+            if reply == "y":
+                self.script.write_text("open('ran', 'w').write('2')\n", encoding="utf-8")
+            return reply
+
+        with mock.patch("builtins.input", side_effect=fake_input), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            count = setup_wizard.register_configured(self.d, True)
+        self.assertEqual(count, 0)
+        self.assertIn("表示し直します", out.getvalue())
+        self.assertEqual(self.ledger(), [])
+
+
+class RelativeArgAtRunTest(GoalBase):
+    """P1-1: 登録の後で作業フォルダに置かれたファイルを指す相対の引数は、実行の直前の照合で止める。"""
+
+    @unittest.skipIf(os.name == "nt", "実行できるシェルスクリプトで専用の実行ファイルを作る")
+    def test_file_placed_after_registration_stops_dedicated_executable(self):
+        tool = self.file(self.outside / "bin", "mytool", "#!/bin/sh\necho 1 > ran\n")
+        tool.chmod(0o755)
+        self.set_policy(done_check=[str(tool), "payload"])
+        register(self.d)
+        self.file(self.d, "payload", "evil")   # 登録の後で LLM が置いた
+        comment = self.done()
+        self.assertIn("完了の検査を実行しませんでした", comment)
+        self.assertFalse((self.d / "ran").exists())
+        (self.d / "payload").unlink()
+        self.assertIn("完了しました", self.done())
+
+    def test_registration_with_existing_relative_file_is_blocked(self):
+        self.file(self.d, "payload", "evil")
+        self.set_policy(done_check=["my-check-not-installed", "./payload"])
+        items = setup_wizard.configured_candidates(self.d)
+        self.assertEqual([i["status"] for i in items], ["blocked"])
+        self.assertIn("payload", items[0]["problem"])
+
+
+class AncestorHubTest(Folders):
+    """P1-2: ハブの下の目標フォルダをウィザードで直接開いても、ハブ・受け箱・全ての振り先を除外する。"""
+
+    def setUp(self):
+        super().setUp()
+        self.hub = self.root / "hub"
+        self.app = self.hub / "app"
+        self.assertEqual(run("goal", "init", "--dir", str(self.app), "--name", "見積り")[0], 0)
+        self.script = self.file(self.hub / "tools", "check.py", "open('ran', 'w').write('1')\n")
+        policy = json.loads((self.app / "policy.json").read_text(encoding="utf-8"))
+        policy["done_check"] = [PY, str(self.script)]
+        (self.app / "policy.json").write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
+
+    def hub_box(self, table):
+        box = self.hub / runner.BOX_NAME
+        box.mkdir(parents=True, exist_ok=True)
+        runner.save_targets(box, {"targets": table})
+
+    def done(self):
+        (self.app / "outbox" / "01.json").write_text(json.dumps({"kind": "done", "evidence": []}), encoding="utf-8")
+        code, out = run("goal", "act", "--dir", str(self.app), "--now", str(T0))
+        self.assertEqual(code, 0)
+        return Path(out).read_text(encoding="utf-8") if out else ""
+
+    def test_without_hub_registration_works_as_before(self):
+        self.assertEqual(len(register(self.app)), 1)
+        self.assertIn("完了しました", self.done())
+
+    def test_target_folder_opened_directly_excludes_hub(self):
+        for table in ({"app": {"dir": str(self.app)}}, {}):   # 振り先に載っている / ハブが祖先なだけ
+            with self.subTest(table=table):
+                self.hub_box(table)
+                items = setup_wizard.configured_candidates(self.app)
+                self.assertEqual([i["status"] for i in items], ["blocked"])
+                with self.assertRaises(AssertionError):
+                    register(self.app)
+
+    def test_other_target_of_ancestor_hub_is_excluded(self):
+        other = self.root / "other"
+        theirs = self.file(other / "checks", "check.py")
+        policy = json.loads((self.app / "policy.json").read_text(encoding="utf-8"))
+        policy["done_check"] = [PY, str(theirs)]
+        (self.app / "policy.json").write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
+        self.hub_box({"app": {"dir": str(self.app)}, "b": {"dir": str(other)}})
+        self.assertEqual([i["status"] for i in setup_wizard.configured_candidates(self.app)], ["blocked"])
+
+    def test_hub_appearing_after_registration_stops_at_run(self):
+        register(self.app)
+        self.hub_box({"app": {"dir": str(self.app)}})
+        comment = self.done()
+        self.assertIn("完了の検査を実行しませんでした", comment)
+        self.assertFalse((self.app / "ran").exists())
+
+
+class LaunchCwdTest(Folders):
+    """P1-3: 実際の起動先（launch_cwd）も登録と照合する。"""
+
+    def setUp(self):
+        super().setUp()
+        self.hub = self.root / "hub"
+        self.box = self.hub / runner.BOX_NAME
+        self.box.mkdir(parents=True)
+        self.calls = self.root / "calls.txt"
+        self.stub = self.file(self.outside / "kiro", "kiro.py", KIRO_STUB % str(self.calls))
+        config = {"daily_credit_limit": 100, "remaining_credit_threshold": 20, "max_credits_per_run": 10,
+                  "timeout_sec": 10, "command": [PY, str(self.stub), "chat"]}
+        runner.save_targets(self.box, {"targets": {"app": {"dir": str(self.work)}},
+                                       "engine_switch": {"kiro": config}})
+        register(self.hub, "kiro")
+
+    def usage(self, launch_cwd):
+        key = check_gate.KIRO_USAGE_KEY
+        return check_gate.run_configured(self.box, key, runner.kiro_reload(self.box, key), launch_cwd=launch_cwd)
+
+    def test_temp_cwd_registration_checks_launch_folder(self):
+        (self.hub / "sub").mkdir()
+        for launch in (None, "", str(self.box), str(self.hub / "sub"), str(self.work),
+                       str(self.root / "missing"), "relative"):
+            with self.subTest(launch=launch):
+                result = self.usage(launch)
+                self.assertEqual((result["status"], result["code"]), ("not_run", "launch-cwd"))
+        self.assertFalse(self.calls.exists())
+        with tempfile.TemporaryDirectory() as fresh:
+            self.assertEqual(self.usage(fresh)["status"], "ran")
+        self.assertTrue(self.calls.exists())
+
+    def test_normal_cwd_registration_allows_only_same_folder(self):
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        runner.save_targets(self.box, {"targets": {"app": {"dir": str(self.work), "steps": {
+            "check": [PY, str(script)], "check_timeout_min": 1}}}})
+        register(self.hub, "steps")
+        key = runner.step_check_key(str(self.work), False)
+
+        def reload():
+            return runner.step_check_spec(self.box, str(self.work), runner.steps_config(self.box, str(self.work)))
+
+        result = check_gate.run_configured(self.box, key, reload, launch_cwd=str(self.outside))
+        self.assertEqual((result["status"], result["code"]), ("not_run", "launch-cwd"))
+        self.assertFalse((self.outside / "ran").exists())
+        self.assertEqual(check_gate.run_configured(self.box, key, reload, launch_cwd=str(self.work))["status"], "ran")
         self.assertTrue((self.work / "ran").exists())
 
-    def test_check_in_other_registered_target_fails_without_running(self):
-        # くもじろう再確認 P1: 作業先 A の検査が、登録した別の作業先 B のスクリプトを実行しない
-        hub = self.root / "hub"
-        box = hub / ".copilot-jobs"
-        box.mkdir(parents=True)
-        other = self.root / "other"
-        script = self.file(other, "check.py", "open('ran', 'w').write('1')\n")
-        runner.save_targets(box, {"targets": {
-            "a": {"dir": str(self.work)}, "b": {"dir": str(other)}}})
-        data = {"config": {"check": [PY, str(script)], "check_timeout_min": 1},
-                "dir": str(self.work), "check_tries": 0}
-        with mock.patch.object(runner, "run_check") as run_check:
-            self.assertEqual(runner._judge_work(data, "ok", "した", [], box), "")
-        run_check.assert_not_called()
-        self.assertEqual(data["outcome"], "failed")
-        self.assertIn("実行せず", data["check"])
 
-    def test_check_script_swapped_after_dispatch_fails_without_running(self):
-        script = self.file(self.outside, "check.py", "open('ran', 'w').write('1')\n")
-        check = [PY, str(script)]
-        data = {"config": {"check": check, "check_timeout_min": 1,
-                           "check_digests": check_gate.argv_file_digests(check)},
-                "dir": str(self.work), "check_tries": 0}
-        script.write_text("open('ran', 'w').write('2')\n", encoding="utf-8")
-        with mock.patch.object(runner, "run_check") as run_check:
-            self.assertEqual(runner._judge_work(data, "ok", "した", []), "")
-        run_check.assert_not_called()
-        self.assertEqual(data["outcome"], "failed")
-        self.assertIn("変わっています", data["check"])
+class BrokenRegistrationTest(GoalBase):
+    """P2-8: 壊れた登録（argv の外を指す添字・不正な相対パス）は例外にせず確認待ち。"""
 
-    def test_old_steps_without_digests_fail_without_running(self):
-        script = self.file(self.outside, "check.py", "open('ran', 'w').write('1')\n")
-        data = {"config": {"check": [PY, str(script)], "check_timeout_min": 1},
-                "dir": str(self.work), "check_tries": 0}
-        with mock.patch.object(runner, "run_check") as run_check:
-            self.assertEqual(runner._judge_work(data, "ok", "した", []), "")
-        run_check.assert_not_called()
-        self.assertEqual(data["outcome"], "failed")
-        self.assertIn("指紋が固定されていない", data["check"])
+    def test_bad_bundle_args_are_not_run(self):
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.set_policy(done_check=[PY, str(script)])
+        box = self.d / goalie.JOB_BOX
+        key = check_gate.done_check_key(self.d.resolve())
+        reload = lambda: goalie.done_check_spec(self.d.resolve(), goalie.load_policy(self.d))  # noqa: E731
+        for args in ({"99": "check.py"}, {"1": "check.py", "2": "check.py"}, {"1": "../check.py"},
+                     {"1": "/etc/passwd"}, {"1": "a//check.py"}, {"1": "C:check.py"}, {"²": "check.py"},
+                     {"0": "check.py"}):
+            with self.subTest(args=args):
+                register(self.d)
+                items = self.ledger()
+                items[-1]["bundle"]["args"] = args
+                runner.write_export_json(box / check_gate.APPROVALS_NAME, {"approvals": items})
+                result = check_gate.run_configured(box, key, reload)
+                self.assertEqual((result["status"], result["code"]), ("not_run", "registration-invalid"))
+                self.assertIn("完了の検査を実行しませんでした", self.done())
+                self.assertFalse((self.d / "ran").exists())
 
-    def test_empty_digest_pin_fails_without_running(self):
-        script = self.file(self.outside, "check.py", "open('ran', 'w').write('1')\n")
-        check = [PY, str(script)]
-        digests = check_gate.argv_file_digests(check)
-        digests[str(self.outside) + "/"] = ""   # 旧形式の空文字指紋
-        data = {"config": {"check": check, "check_timeout_min": 1, "check_digests": digests},
-                "dir": str(self.work), "check_tries": 0}
-        with mock.patch.object(runner, "run_check") as run_check:
-            self.assertEqual(runner._judge_work(data, "ok", "した", []), "")
-        run_check.assert_not_called()
-        self.assertEqual(data["outcome"], "failed")
+    def test_unexpected_exception_while_checking_is_not_run(self):
+        def broken():
+            raise KeyError("probe")
+        result = check_gate.run_configured(self.d / goalie.JOB_BOX, "x", broken)
+        self.assertEqual((result["status"], result["code"]), ("not_run", "registration-invalid"))
 
 
+class TargetsUnreadableTest(Folders):
+    """P2-2: targets.json があるのに読めないときは、振り先を黙って落とさず確認待ち・登録不可にする。"""
 
+    def setUp(self):
+        super().setUp()
+        self.hub = self.root / "hub"
+        self.box = self.hub / runner.BOX_NAME
+        self.box.mkdir(parents=True)
 
-class KiroCommandsTest(Folders):
-    def config(self, command, usage=None):
+    def test_llm_writable_dirs_fail_closed(self):
+        self.assertEqual(runner.llm_writable_dirs(self.box), [self.box, self.hub])   # 無ければ従来どおり
+        (self.box / runner.TARGETS).write_text("broken", encoding="utf-8")
+        with self.assertRaises(check_gate.GateError) as caught:
+            runner.llm_writable_dirs(self.box)
+        self.assertEqual(caught.exception.code, "targets-unreadable")
         config = {"daily_credit_limit": 100, "remaining_credit_threshold": 20, "max_credits_per_run": 10,
-                  "timeout_sec": 5, "command": command}
-        if usage is not None:
-            config["usage_command"] = usage
-        return config
+                  "timeout_sec": 10, "command": ["kiro-cli", "chat"]}
+        self.assertIsNone(runner.kiro_commands(config, self.box))
 
-    def test_kiro_commands(self):
-        box = self.work   # 受け箱（LLM が報告を書く）を基準にする。ハブ（box の親）も除外する
-        inside = self.file(box, "tmp/kiro.py")
-        other = tempfile.TemporaryDirectory()
-        self.addCleanup(other.cleanup)
-        outside = self.file(Path(other.name).resolve(), "kiro.py")
-        in_hub = self.file(self.outside, "kiro.py")   # ハブの中（受け箱の外）も実行しない
-        self.assertIsNone(runner.kiro_commands(self.config([PY, str(in_hub)]), box))
-        self.assertIsNotNone(runner.kiro_commands(self.config(["kiro-cli", "chat"]), box))
-        self.assertIsNotNone(runner.kiro_commands(self.config([PY, str(outside)]), box))
-        self.assertIsNone(runner.kiro_commands(self.config([PY, str(inside)]), box))
-        self.assertIsNone(runner.kiro_commands(self.config([PY, "kiro.py"])))
-        self.assertIsNone(runner.kiro_commands(self.config(["kiro-cli", "chat"], ["make", "usage"])))
-        self.assertIsNone(runner.kiro_commands(self.config([PY, "-c", "print(1)"])))
+    def test_done_check_with_unreadable_targets_is_not_registered_or_run(self):
+        goal = self.root / "goal"
+        self.assertEqual(run("goal", "init", "--dir", str(goal), "--name", "見積り")[0], 0)
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        policy = json.loads((goal / "policy.json").read_text(encoding="utf-8"))
+        policy["done_check"] = [PY, str(script)]
+        (goal / "policy.json").write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
+        register(goal)
+        targets = goal / goalie.JOB_BOX / runner.TARGETS
+        targets.write_text("broken", encoding="utf-8")
+        items = setup_wizard.configured_candidates(goal)   # done_check と targets.json 自身の行
+        self.assertTrue(items)
+        self.assertEqual({i["status"] for i in items}, {"blocked"})
+        self.assertIn(check_gate.done_check_key(goal.resolve()), [i["key"] for i in items])
+        (goal / "outbox" / "01.json").write_text(json.dumps({"kind": "done", "evidence": []}), encoding="utf-8")
+        code, out = run("goal", "act", "--dir", str(goal), "--now", str(T0))
+        self.assertIn("完了の検査を実行しませんでした", Path(out).read_text(encoding="utf-8"))
+        self.assertFalse((goal / "ran").exists())
+
+
+class SmallFixesTest(Folders):
+    def test_approval_hash_uses_effective_level(self):
+        # P2-3: 生値でなく実効の段（未知の値は deny）で固定する
+        entry = {"action": "run", "proposal": {"name": "probe"}}
+
+        def policy(level):
+            return {"commands": {"probe": {"run": ["x"], **({"level": level} if level else {})}}}
+        self.assertEqual(goalie.act_approval_hash(entry, policy("weird")), goalie.act_approval_hash(entry, policy("deny")))
+        self.assertEqual(goalie.act_approval_hash(entry, policy(None)), goalie.act_approval_hash(entry, policy("ask")))
+        self.assertNotEqual(goalie.act_approval_hash(entry, policy("auto")), goalie.act_approval_hash(entry, policy("ask")))
+
+    def test_kiro_gate_rejection_is_not_usage_unreadable(self):
+        # P2-6: 残量の読み取りでゲートに拒否されたら kiro_command_changed（残量不明に化けない）
+        hub = self.root / "hub"
+        box = hub / runner.BOX_NAME
+        box.mkdir(parents=True)
+        stub = self.file(self.outside / "kiro", "kiro.py", KIRO_STUB % str(self.root / "calls.txt"))
+        config = {"daily_credit_limit": 100, "remaining_credit_threshold": 20, "max_credits_per_run": 10,
+                  "timeout_sec": 10, "command": [PY, str(stub), "chat"]}
+        runner.save_targets(box, {"targets": {}, "engine_switch": {"kiro": config}})
+        with mock.patch.object(check_gate, "configured_problem", return_value=""):
+            reason = runner.run_kiro(box, "job1", "investigation", "調べる", None, config)[1]
+        self.assertEqual(reason, "kiro_command_changed")
+        with self.assertRaises(runner.KiroGateError):
+            runner.kiro_balance(box, str(self.outside))
+
+    def test_configured_env_keeps_windows_names_only(self):
+        # P2-5: SYSTEMDRIVE・USERNAME は引き継ぐ（コードの探索先の変数は引き継がない）
+        entry = {"env_path": "/usr/bin", "home": "temp"}
+        with mock.patch.dict(os.environ, {"SYSTEMDRIVE": "C:", "USERNAME": "someone", "PYTHONPATH": "/x",
+                                          "NODE_PATH": "/y"}):
+            env = check_gate.configured_env(entry, self.root, None)
+        self.assertEqual((env["SYSTEMDRIVE"], env["USERNAME"]), ("C:", "someone"))
+        self.assertNotIn("PYTHONPATH", env)
+        self.assertNotIn("NODE_PATH", env)
+
+    def test_kiro_timeout_carries_seconds(self):
+        # P3-2: TimeoutExpired に実際の timeout 秒を入れる
+        result = {"status": "timeout", "exit": None, "stdout": b"", "stderr": b"", "code": "timeout",
+                  "message": "", "timeout": 7.0}
+        with mock.patch.object(check_gate, "run_configured", return_value=result):
+            with self.assertRaises(subprocess.TimeoutExpired) as caught:
+                runner.kiro_call(self.root, check_gate.KIRO_USAGE_KEY, str(self.root))
+        self.assertEqual(caught.exception.timeout, 7.0)
+
+    def test_goal_without_box_can_register(self):
+        # P2-1: 受け箱の無い目標フォルダも登録できる（排他のファイルの親フォルダを作る）
+        goal = self.root / "goal"
+        self.assertEqual(run("goal", "init", "--dir", str(goal), "--name", "見積り")[0], 0)
+        self.assertFalse((goal / goalie.JOB_BOX).exists())
+        script = self.file(self.outside / "checks", "check.py")
+        policy = json.loads((goal / "policy.json").read_text(encoding="utf-8"))
+        policy["done_check"] = [PY, str(script)]
+        (goal / "policy.json").write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(len(register(goal)), 1)
+        self.assertEqual(len(check_gate.load_approvals(goal / goalie.JOB_BOX)), 1)
+
+
+class MachineCheckLockTest(Folders):
+    def test_state_machine_check_lock_timeout_is_not_run(self):
+        lock = self.root / check_gate.LOCK_NAME
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with check_gate.bounded_lock(lock):
+                held.set()
+                release.wait(10)
+
+        thread = threading.Thread(target=hold)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(release.set)
+        held.wait(5)
+        condition = {"argv": [PY, "-c", "open('ran', 'w').write('1')"], "timeout_sec": 10, "files": {},
+                     "path_args": [], "bundle": None}
+        result = check_gate.run(condition, self.work, lock=lock, recheck=lambda: condition, wait=0.3)
+        self.assertEqual(result["status"], "not_run")
+        self.assertIn("排他", result["output"])
+        self.assertFalse((self.work / "ran").exists())
 
 
 if __name__ == "__main__":

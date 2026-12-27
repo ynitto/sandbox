@@ -24,8 +24,16 @@ class PolicySimulateTest(unittest.TestCase):
 
     def approval(self, action, **fields):
         request = {"kind": "act", "action": action, "why": "非公開の理由", **fields}
-        policy = {"actions": {"hub.comment": "ask"},
-                  "commands": {request.get("name"): {"run": ["program"]}}}
+        if action == "run":
+            # コマンドの承認は明示登録と照合して発行する（実体の無い program には発行しない）。ここでは履歴の
+            # 比較だけを見るので、handle が残すのと同じ形の承認の記録を直接作る
+            entry = {"id": goalie.next_id(self.state, "a"), "action": action, "proposal": request,
+                     "summary": f"コマンド {request.get('name')}", "created": goalie.iso(self.ts),
+                     "created_ts": self.ts, "status": "pending"}
+            self.state["approvals"].append(entry)
+            goalie.write_json(self.folder / "state.json", self.state)
+            return entry["id"]
+        policy = {"actions": {"hub.comment": "ask"}}
         result = goalie.handle(self.folder, self.state, policy, request, self.ts, [], [])
         self.assertEqual(result["result"], "asked")
         goalie.write_json(self.folder / "state.json", self.state)
