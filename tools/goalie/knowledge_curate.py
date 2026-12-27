@@ -589,6 +589,46 @@ def today_status(hub: Path) -> tuple[dict, list[str]]:
     return ledger["counts"], lines
 
 
+def _stamp(value) -> str:
+    """doctor に出す時刻。ISO 8601 として読めるものだけ（それ以外は「不明」）。"""
+    try:
+        return dt.datetime.fromisoformat(str(value)).isoformat()
+    except (TypeError, ValueError):
+        return "不明"
+
+
+def doctor_lines(hub: Path) -> list[str]:
+    """doctor に出す行。反映保留の理由と開始時刻、未解消の警告の件数と最古の検出時刻だけ（対象名・パスは出さない）。
+
+    台帳が無ければ何も出さない。無効化されていても台帳に残っていれば出す。台帳が壊れていたら警告 1 行だけ。"""
+    path = layout.at(Path(hub), LEDGER)
+    if not path.exists() and not path.is_symlink():
+        return []
+    try:
+        ledger = load_ledger(hub)
+    except ValueError as error:
+        cause = error.__cause__ or error
+        return [f"警告 ナレッジの整理 — 台帳を読めません（{type(cause).__name__}）。台帳の形式を確認してください"]
+    lines = []
+    hold = ledger.get("hold")
+    if hold:
+        reason = HOLD_LABELS.get(hold.get("reason"), "確認が必要な変更があります")
+        lines.append(f"警告 ナレッジの整理 — 反映を保留しています（{reason}。開始 {_stamp(hold.get('at'))}）。"
+                     "まとめで確認して保留を解除してください")
+    open_rows = [row for row in ledger["warnings"].values() if not row.get("resolved_at")]
+    if open_rows:
+        stamps = [_stamp(row.get("first_seen")) for row in open_rows]
+        known = [stamp for stamp in stamps if stamp != "不明"]
+        def moment(stamp):
+            value = dt.datetime.fromisoformat(stamp)
+            return value if value.tzinfo else value.replace(tzinfo=dt.timezone.utc)
+
+        oldest = min(known, key=moment) if known else "不明"
+        total = sum(row["count"] for row in open_rows)
+        lines.append(f"警告 ナレッジの整理 — 未解消の警告 {len(open_rows)} 種・計 {total} 件（最古 {oldest}）")
+    return lines
+
+
 # ---------------------------------------------------------------- 読み取り
 
 def _read(path: Path) -> tuple[str, str] | None:

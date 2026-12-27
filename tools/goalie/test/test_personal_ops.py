@@ -97,6 +97,46 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("警告 共有する取得元 — 設定を読めません", output)
         self.assertEqual(path.read_text(encoding="utf-8"), "{")
 
+    def test_doctor_shows_unknown_keys_inventory_and_curate_hold_without_changing_result(self):
+        import knowledge_curate as kc
+        public, private = self.root / "aggregated", self.root / "aggregated-private"
+        public.mkdir()
+        private.mkdir()
+        base = {"public": [str(public)], "private": [str(private)], "sources": {"teams": "public"}}
+        self.write_intake(base)
+        baseline, output = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertIn("集約マークダウンの棚卸し：ファイル 0 件・投稿 0 件", output)
+        self.assertNotIn("読まれないキー", output)
+        self.assertNotIn("ナレッジの整理", output)   # 台帳が無ければ何も出さない
+
+        # 「秘密」は doctor の点検名（outbox秘密情報）に含まれるので、伏せる対象には別の語を使う。
+        (public / "ないしょの題.md").write_text(
+            "---\nschema_version: 1\nsource: teams\nscope: ないしょの範囲\nvisibility: public\nid: naisho-id-7\n"
+            "posted_at: 2026-12-19T09:00:00+09:00\nauthor: ないしょの書き手\nextra_key: x\n---\nないしょの本文\n",
+            encoding="utf-8")
+        (public / "memo-note.txt").write_text("x", encoding="utf-8")
+        path = self.write_intake(dict(base, archive_shared=[str(public)], wiki="public"))
+        before = path.read_bytes()
+        kc.save_ledger(self.hub, {"version": kc.VERSION, "targets": {}, "proposals": {}, "warnings": {},
+                                  "hold": kc.hold_record("journal", "2026-12-25T03:30:00+09:00")})
+        code, output = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertEqual(code, baseline)
+        self.assertEqual(path.read_bytes(), before)   # 表示だけで設定は書き換えない
+        self.assertIn("警告 集約マークダウンの読み込み設定に読まれないキーがあります（archive_shared、wiki）", output)
+        self.assertIn("共有の範囲は広がりません", output)
+        line = next(text for text in output.splitlines() if "集約マークダウンの棚卸し" in text)
+        self.assertIn("ファイル 1 件・投稿 1 件・未知のキー 1 種・.md 以外 1 件", line)
+        self.assertIn(f"警告 ナレッジの整理 — 反映を保留しています（{kc.HOLD_LABELS['journal']}", output)
+        for secret in ("ないしょ", "naisho-id-7", "memo-note", str(public)):
+            self.assertNotIn(secret, output)
+
+        kc.layout.at(self.hub, kc.LEDGER).write_text("{", encoding="utf-8")
+        shutil.rmtree(public)
+        code, output = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertEqual(code, baseline)
+        self.assertIn("警告 ナレッジの整理 — 台帳を読めません", output)
+        self.assertIn("走査できない置き場所 1 か所", output)
+
     def test_doctor_and_e2e_with_wizard_generated_setup(self):
         deployment = self.root / "deployment"
         project = deployment / "project"

@@ -11,7 +11,14 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 （forced_private）は設定・宣言にかかわらず常に非共有で、共有の置き場にあれば読まずに警告する。
 
 ファイルの frontmatter（必須）: schema_version・source・scope・visibility（public か private）。
-任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count（複数投稿の形では必須）。
+任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count（複数投稿の形では必須）・
+kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind がチャット・DM・会議の種類なら、
+取得元・visibility・intake.sources にかかわらず常に非共有。未知の kind も安全側で非共有として扱う
+（どちらも共有の置き場にあれば読まずに警告する）。kind の無いファイルは従来どおり。
+kind・visibility は重複キー・大文字小文字の違うキーで重ねても、ファイルと投稿の両方にあっても、最も厳しい値
+（private・チャット/DM/会議・未知の種類）を効かせる。投稿の緩い値でファイルの値を上書きしない。
+
+check コマンドは警告の一覧の後に書式の棚卸し（inventory。件数・種別・キー名だけ）を出す。
 
 投稿は 2 つの形を読む。
 1. 1 ファイル複数投稿: コードフェンスの外の「## 見出し」の直後に属性行（key: value）が続く節が 1 投稿。
@@ -21,7 +28,7 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 
 投稿の必須: ID（id・post_id・external_id・message_id）・日時（posted_at・日時）・author・本文
 （deleted: true のときは本文なしでよい）。thread_id・channel・title はファイルの frontmatter から継ぐ。
-任意: url・visibility・deleted・assignee・due_at・needs_reply・status・title・channel・thread_rule
+任意: url・visibility・deleted・assignee・due_at・needs_reply・status・title・channel・kind・thread_rule
 （gitlab・jira・system のとき、同じ鍵で何度も来る通知として扱う）。
 
 必須が欠けたファイル・投稿、ID 未確定の投稿、共有の置き場にある非共有のファイル・投稿は読まずに警告にする
@@ -59,9 +66,17 @@ ALIASES = {
     "日時": "posted_at", "date": "posted_at", "datetime": "posted_at",
 }
 POST_KEYS = ("id", "thread_id", "posted_at", "author", "url", "visibility", "deleted", "assignee", "due_at",
-             "needs_reply", "status", "title", "channel", "thread_rule")
+             "needs_reply", "status", "title", "channel", "thread_rule", "kind")
 VERSION_KEYS = ("observed_at", "updated_at", "edited_at")
 FILE_KEYS = ("schema_version", "source", "scope", "visibility")
+# frontmatter の任意項目（必須の FILE_KEYS・投稿の属性・版の日時と合わせて「既知のキー」とする。棚卸しで使う）。
+FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind")
+# goalie.json の intake で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
+CONFIG_KEYS = frozenset({"public", "private", "sources", "me", "allow_private_copilot"})
+# 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。PRIVATE_KINDS（チャット・DM・会議）は既知の集合に
+# 入れず、正規化した値が一致すれば常に非共有。未知の値は安全側で非共有として扱う。
+KINDS = frozenset({"channel", "mail", "email", "thread", "post", "announcement", "task", "ticket", "document"})
+PRIVATE_KINDS = frozenset({"chat", "dm", "meeting"})
 UNRESOLVED_IDS = {"未確定", "id未確定", "unresolved", "undetermined", "unknown", "tbd", "?"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
 PRIVATE_NAME = re.compile(
@@ -140,6 +155,61 @@ def forced_private(source: str, *places: str) -> bool:
         if FORCED_PRIVATE_PLACES.intersection(parts):
             return True
     return False
+
+
+def kind_name(kind: str) -> str:
+    return unicodedata.normalize("NFKC", str(kind or "")).strip().casefold().replace("_", "-")
+
+
+def kind_state(kind: str) -> str:
+    """投稿の種類（kind）の扱い。"" は記載なし、known は既知、private はチャット・DM・会議（常に非共有）、
+    unknown は未知の値（安全側で非共有として扱う）。チャット・DM・会議の判定は取得元の名前と同じ規則
+    （CamelCase・区切り文字・日本語の「会議」「チャット」「ミーティング」）。"""
+    if not str(kind or "").strip():
+        return ""
+    if kind_name(kind) in PRIVATE_KINDS or forced_private_source(kind):
+        return "private"
+    return "known" if kind_name(kind) in KINDS else "unknown"
+
+
+KIND_REASONS = {"private": "種類がチャット・DM・会議", "unknown": "未知の種類（kind）のため安全側で非共有"}
+
+# 共有区分を決める宣言（visibility・kind）。重複キー・大文字小文字の違うキー・ファイルと投稿の両方にあっても、
+# 最も厳しい値を効かせる（後の緩い値で上書きしない）。前置き・投稿節・棚卸しが同じ規則を使う。
+STRICT_KEYS = ("visibility", "kind")
+_KIND_STRICTNESS = {"private": 3, "unknown": 2, "known": 1}
+
+
+def _strictness(key: str, value) -> int:
+    text = str(value or "").strip()
+    if not text:
+        return 0
+    if key == "visibility":
+        lowered = text.lower()
+        return 3 if lowered == "private" else 1 if lowered == "public" else 2   # 不正な値は読まない側へ
+    return _KIND_STRICTNESS[kind_state(text)]
+
+
+def strictest(key: str, *values) -> str:
+    """visibility・kind の宣言のうち最も厳しい値（同じ強さなら先の値。無ければ ""）。
+    visibility は private ＞ 不正な値 ＞ public、kind はチャット・DM・会議 ＞ 未知 ＞ 既知。"""
+    best = ""
+    for value in values:
+        if _strictness(key, value) > _strictness(key, best):
+            best = str(value).strip()
+    return best
+
+
+def _put(fields: dict, name: str, value: str, *, first: bool = False) -> None:
+    """属性を 1 つ貯める。visibility・kind は同じ名前で重ねても厳しい方を残し、それ以外は first なら先、
+    でなければ後の値を使う。"""
+    key = _key(name)
+    if key in STRICT_KEYS:
+        fields[name] = strictest(key, fields.get(name, ""), value) or value
+    elif first:
+        fields.setdefault(name, value)
+    else:
+        fields[name] = value
 
 
 def private_chat(source: str, channel: str) -> bool:
@@ -318,9 +388,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
         if not match or not match[2]:
             continue
         key, value = match.groups()
-        if _key(key) == "visibility" and fields.get(key, "").strip().lower() == "private":
-            continue
-        fields[key] = _value(value)
+        _put(fields, key, _value(value))   # visibility・kind は重ねても厳しい方を残す
     return {}, text
 
 
@@ -340,13 +408,15 @@ def _private(name: str) -> bool:
     return bool(PRIVATE_NAME.search(name)) or any(s.lower() in PRIVATE_SUFFIXES for s in Path(name).suffixes)
 
 
-def _files(root: Path, suffixes: tuple[str, ...] = (".md",), *, onerror=None):
+def _files(root: Path, suffixes: tuple[str, ...] | None = (".md",), *, onerror=None):
+    """置き場所のファイル。ドットファイル・資格情報らしい名前・リンクはたどらない。suffixes=None は拡張子を問わない。"""
     base = root.resolve()
     for folder, dirs, names in os.walk(root, onerror=onerror):
         dirs[:] = sorted(d for d in dirs
                          if not d.startswith(".") and not _private(d) and not Path(folder, d).is_symlink())
         for name in sorted(names):
-            if name.startswith(".") or not name.lower().endswith(suffixes) or _private(name):
+            if (name.startswith(".") or (suffixes is not None and not name.lower().endswith(suffixes))
+                    or _private(name)):
                 continue
             path = Path(folder) / name
             try:
@@ -364,12 +434,14 @@ def _key(name: str) -> str:
 
 
 def _normalize(fields: dict) -> dict:
-    """属性名を読み替える。同じ欄が別名で 2 回あれば先のものを使う。"""
+    """属性名を読み替える。同じ欄が別名で 2 回あれば先のものを使う。visibility・kind は綴り（大文字小文字・
+    区切り）の違うキーで重ねても最も厳しい値を使う。"""
     out = {}
     for name, value in fields.items():
         key = _key(name)
-        if key == "visibility" and str(value).strip().lower() == "private":
-            out[key] = "private"
+        if key in STRICT_KEYS:
+            if picked := strictest(key, out.get(key, ""), value):
+                out[key] = "private" if key == "visibility" and picked.lower() == "private" else picked
         elif key not in out and str(value).strip():
             out[key] = str(value).strip()
     return out
@@ -428,10 +500,7 @@ def _sections(body: str) -> list[tuple[str, dict, str]]:
         heading = SECTION.match(lines[start])[1]
         fields, cursor = {}, start + 1
         while cursor < end and (pair := _attribute(lines[cursor])):
-            if _key(pair[0]) == "visibility" and pair[1].strip().lower() == "private":
-                fields[pair[0]] = "private"
-            else:
-                fields.setdefault(pair[0], pair[1])
+            _put(fields, pair[0], pair[1], first=True)   # visibility・kind は重ねても厳しい方を残す
             cursor += 1
         text = "\n".join(lines[cursor:end])
         posts.append((heading, fields, text.strip("\n")))
@@ -579,22 +648,39 @@ def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
             text = "".join(header)
             if header and header[0].strip() == "---" and not closed:
                 # 上限内の完全な行だけで共有上限を判定し、投稿としては受理しない。
-                if place == "private":
-                    end = next((i for i, line in enumerate(header) if SECTION.match(line)), len(header))
-                    text = "".join(line for line in header[:end] if not BAD_TEXT.search(line))
+                # 投稿節の属性を frontmatter の値として読まないよう、最初の「## 見出し」の手前までで判定する。
+                end = next((i for i, line in enumerate(header) if SECTION.match(line)), len(header))
+                text = "".join(line for line in header[:end] if not BAD_TEXT.search(line))
                 fields, _ = parse_frontmatter(text + "\n---\n")
                 meta = _normalize(fields)
                 out.identify(meta, meta.get("id", ""))
                 if place == "private":
                     _hold_private(out, meta, chain(header, stream))
-                if place == "public" and meta.get("visibility") == "private":
-                    out.warn("misplaced", path, "共有の置き場に非共有の宣言があります")
+                else:
+                    # frontmatter が不正でも、ID が特定できる非共有の宣言（ファイル・投稿節）は共有側のコピーを止める。
+                    rest = (line for line in chain(header[end:], stream) if not BAD_TEXT.search(line))
+                    folder = _folder(path, root)
+                    if reason := misplaced_reason(meta, folder, out.sources):
+                        _warn_misplaced(path, out, meta, rest, reason)
+                    elif "id" not in meta:
+                        _hold_declared(path, out, meta, folder, rest)
+                out.identify(meta, meta.get("id", ""))
                 out.warn("frontmatter", path, "上限内に frontmatter の終端がありません")
                 return
-            if place == "private" and BAD_TEXT.search(text):
+            if BAD_TEXT.search(text):
                 clean = "".join(line for line in header if not BAD_TEXT.search(line))
                 fields, _ = parse_frontmatter(clean)
-                _hold_private(out, _normalize(fields), stream)
+                meta = _normalize(fields)
+                if place == "private":
+                    _hold_private(out, meta, stream)
+                else:
+                    rest = (line for line in stream if not BAD_TEXT.search(line))
+                    folder = _folder(path, root)
+                    out.identify(meta, meta.get("id", ""))
+                    if reason := misplaced_reason(meta, folder, out.sources):
+                        _warn_misplaced(path, out, meta, rest, reason)
+                    elif "id" not in meta:
+                        _hold_declared(path, out, meta, folder, rest)
                 raise UnicodeError
             _check_text(text)
             raw_meta, _ = parse_frontmatter(text)
@@ -620,28 +706,76 @@ def _warn_misplaced(path: Path, out: _Collector, meta: dict, stream, reason: str
         out.warn("misplaced", path, reason)
 
 
+def _folder(path: Path, root: Path) -> str:
+    """置き場所からのフォルダ（直下は ""）。"""
+    try:
+        folder = path.parent.relative_to(root).as_posix()
+    except ValueError:
+        return ""
+    return "" if folder == "." else folder
+
+
+def misplaced_reason(meta: dict, folder: str, sources: dict[str, str]) -> str:
+    """共有の置き場で、本文を解析せずにファイルごと拒否する理由（なければ ""）。読み取りと棚卸しが同じ判定を使う。
+
+    判定は frontmatter だけで行う（visibility: private・常に非共有の取得元/channel/scope/フォルダ・
+    種類がチャット・DM・会議か未知・共有の上限が非共有のソース）。"""
+    if meta.get("visibility", "").lower() == "private":
+        return "共有の置き場に非共有（visibility: private）のファイルがあります。本文は取り込みません"
+    if forced_private(meta.get("source", ""), meta.get("channel", ""), meta.get("scope", ""), folder):
+        return MISROUTED.format("Teams のチャット・会議")
+    kind = kind_state(meta.get("kind", ""))
+    if kind in KIND_REASONS:
+        # 種類の明示は取得元の登録・visibility より強い（チャット・DM・会議と未知の種類は共有の置き場から読まない）。
+        return MISROUTED.format(KIND_REASONS[kind])
+    source = _source_name(meta.get("source", ""))
+    if source in sources and sources[source] == "private":
+        return MISROUTED.format(f"共有の上限が非共有のソース {meta['source']}")
+    return ""
+
+
+def declared_private(meta: dict, post: dict, folder: str) -> str:
+    """投稿の宣言（ファイルから継ぐ visibility・kind・常に非共有の取得元/channel/scope/フォルダ）で非共有と
+    決まる理由（なければ ""）。必須欄の検証より先に使い、不完全な投稿でも非共有の宣言を効かせる。
+    読み取りと棚卸しが同じ判定を使う。"""
+    if strictest("visibility", post.get("visibility", ""), meta.get("visibility", "")).lower() == "private":
+        return "共有の置き場に非共有（visibility: private）の投稿があります。読みません"
+    channel = post.get("channel") or meta.get("channel", "")
+    if forced_private(meta.get("source", ""), channel, meta.get("scope", ""), folder):
+        return MISROUTED.format("Teams のチャット・会議")
+    # 投稿の種類はファイルの kind を継ぎ、両方あれば厳しい方を効かせる（投稿の緩い値でファイルの値を上書きしない）。
+    # チャット・DM・会議と未知の種類は、取得元の登録にかかわらず非共有。
+    kind = kind_state(strictest("kind", post.get("kind", ""), meta.get("kind", "")))
+    if kind in KIND_REASONS:
+        return MISROUTED.format(KIND_REASONS[kind])
+    return ""
+
+
+def _hold_declared(path: Path, out: _Collector, meta: dict, folder: str, lines) -> None:
+    """共有の置き場でファイルごと保留するとき（frontmatter の不正・count の不一致など）も、投稿節で非共有を
+    宣言し ID が確定している投稿は、共有側の既存のコピーと派生物を止める対象にする。ID が確定しなければ何もしない。"""
+    text = "\n".join(line.rstrip("\r\n") for line in lines if not BAD_TEXT.search(line))
+    for heading, fields, _ in _sections(text):
+        post = _normalize(fields)
+        if not (reason := declared_private(meta, post, folder)):
+            continue
+        out.identify(meta, post.get("id", ""))
+        if out.identity or out.partial_identity:
+            out.warn("misplaced", path, reason, heading)
+
+
 def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: dict, stream) -> None:
     if not raw_meta:
         if place == "private":
             _hold_private(out, {}, stream)
         out.warn("frontmatter", path, "frontmatter がありません")
+        if place == "public":
+            _hold_declared(path, out, {}, _folder(path, root), stream)
         return
     meta = _normalize(raw_meta)
     out.identify(meta, meta.get("id", ""))
-    if place == "public" and meta.get("visibility", "").lower() == "private":
-        reason = "共有の置き場に非共有（visibility: private）のファイルがあります。本文は取り込みません"
-        _warn_misplaced(path, out, meta, stream, reason)
-        return
-    try:
-        folder = path.parent.relative_to(root).as_posix()
-    except ValueError:
-        folder = ""
-    folder = "" if folder == "." else folder
-    if place == "public" and forced_private(meta.get("source", ""), meta.get("channel", ""), meta.get("scope", ""), folder):
-        _warn_misplaced(path, out, meta, stream, MISROUTED.format("Teams のチャット・会議"))
-        return
-    if place == "public" and _source_name(meta.get("source", "")) in out.sources and out.ceiling(meta["source"]) == "private":
-        reason = MISROUTED.format(f"共有の上限が非共有のソース {meta['source']}")
+    folder = _folder(path, root)
+    if place == "public" and (reason := misplaced_reason(meta, folder, out.sources)):
         _warn_misplaced(path, out, meta, stream, reason)
         return
     if "source" in meta:
@@ -651,6 +785,9 @@ def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: d
         if place == "private":
             _hold_private(out, meta, lines)
         out.warn(kind, path, reason)
+        if place == "public" and "id" not in meta:
+            # 1 ファイル 1 投稿の宣言は misplaced_reason で判定済み。複数投稿は投稿節の宣言を見る。
+            _hold_declared(path, out, meta, folder, lines)
 
     missing = [key for key in FILE_KEYS if not meta.get(key)]
     if missing:
@@ -683,7 +820,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: d
     base = {"source": meta["source"], "scope": meta["scope"], "thread_id": meta.get("thread_id", ""),
             "channel": meta.get("channel", ""), "folder": folder, "title": meta.get("title", ""),
             "visibility": visibility, "version": meta.get("observed_at") or meta.get("updated_at"),
-            "root": str(root)}
+            "root": str(root), "kind": meta.get("kind", "")}
     count = meta.get("count")
     if "id" in meta:   # 1 ファイル 1 投稿
         if count is not None and count != "1":
@@ -731,12 +868,15 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     if ident.casefold().replace(" ", "") in UNRESOLVED_IDS:
         invalid("id", "投稿の ID が未確定です。goalie は採番しません")
         return
-    visibility = (post.get("visibility") or base["visibility"]).lower()
+    # ID が確定したら、必須欄の検証より先に共有区分を決める。非共有の宣言と不完全なデータが同時に来ても、
+    # 共有側の既存のコピーと派生物を止める対象にする（欠落扱いで素通りさせない）。
+    if place == "public" and (reason := declared_private(base, post, base["folder"])):
+        out.warn("misplaced", path, reason, where)
+        return
+    # 投稿の宣言はファイルの宣言を緩めない（厳しい方を効かせる）。
+    visibility = strictest("visibility", post.get("visibility", ""), base["visibility"]).lower()
     if visibility not in VISIBILITIES:
         invalid("visibility", "visibility は public か private です")
-        return
-    if place == "public" and visibility == "private":
-        out.warn("misplaced", path, "共有の置き場に非共有（visibility: private）の投稿があります。読みません", where)
         return
     if post.get("deleted", "false").lower() not in ("true", "false"):
         invalid("deleted", "deleted は true か false です")
@@ -761,11 +901,6 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     if deleted:
         body = ""
     channel = post.get("channel") or base["channel"]
-    if forced_private(base["source"], channel, base["scope"], base["folder"]):
-        if place == "public":
-            out.warn("misplaced", path, MISROUTED.format("Teams のチャット・会議"), where)
-            return
-        visibility = "private"
     if place == "private":
         visibility = "private"
     elif out.ceiling(base["source"]) == "private":
@@ -1202,6 +1337,357 @@ def describe_warning(warning: dict) -> str:
     return f"{where}: {warning['reason']}"
 
 
+# ---------------------------------------------------------------- 書式の棚卸し（読むだけ・集計だけ）
+# 実物の集約マークダウンが想定の書式とどれだけ違うかを、件数・種別・キー名だけで見せる。
+# 題・投稿 ID・書き手・scope・パス・本文は出さない。source は登録済み（intake.sources）か teams・mail の名前だけ、
+# schema_version は読める版だけ、kind は既知の種類の名前と区分（非共有固定・未知）の件数だけ出す。未知のキー名と
+# .md 以外の拡張子は共有の置き場の分だけ名前を出し、非共有の置き場の分は区分の件数だけにする。投稿の属性の
+# 未知のキーは、投稿節の属性の並びを終わらせた 1 行だけを数える（空行・本文の行は数えない）。kind・visibility の
+# 重複は読み取りと同じく最も厳しい値で判定する。走査の規則（ドットファイル・資格情報らしい名前・
+# リンクをたどらない）は読み取りと同じ。揺れは警告にしない（intake check の終了コードを変えない）。
+
+INVENTORY_LIMIT = 20   # 名前ごとの内訳を出す上限（超えた分は「ほか N 種」）
+GENERIC_ATTRIBUTE = re.compile(r"^\s*([A-Za-z][\w-]*|日時)\s*[:：]\s*(.*?)\s*$")
+FRONT_PAIR = re.compile(r"^([\w-]+)\s*:\s*(.*?)\s*$")
+KNOWN_FRONT_KEYS = frozenset(FILE_KEYS + FILE_OPTIONAL_KEYS + POST_KEYS + VERSION_KEYS)
+SHAPES = {"single": "1ファイル1投稿", "multi": "複数投稿", "no_posts": "投稿なし",
+          "no_frontmatter": "frontmatterなし", "unclosed": "frontmatter未終端",
+          "misplaced": "誤配置（本文は読まない）"}
+INVENTORY_LINE_CHARS = 64 * 1024   # 1 回に読む行の長さの上限（超える行は先頭だけで判定し、残りは読み流す）
+META_KEYS = frozenset({"id", "kind", "schema_version", "source", "scope", "channel", "visibility"})
+# kind の内訳は既知の種類だけ名前を出し、非共有固定・未知は区分の件数だけにする（生の値は出さない）。
+KIND_GROUPS = {"private": "(非共有固定)", "unknown": "(未知・非共有として扱う)"}
+# source の名前を出すのは intake.sources に public で登録済みか、この既知の取得元のときだけ。どちらも非共有で
+# 登録したものは除く（「(非共有の取得元)」の件数）。ほかは「(未登録)」の件数。
+KNOWN_SOURCES = frozenset({"teams", "mail"})
+OTHER_VALUE = "(その他)"
+UNREGISTERED_VALUE = "(未登録)"
+PRIVATE_SOURCE_VALUE = "(非共有の取得元)"
+# 実効的に共有でないファイル（非共有の置き場・共有側の誤配置・共有と確認できないもの）と、投稿節で非共有を
+# 宣言した投稿の未知のキー名、非共有の置き場の拡張子は名前を出さず、この区分の件数だけにする。
+PRIVATE_NAMES = "(非共有・未確認の分・名前は出しません)"
+
+
+def _label(value, limit: int = 40) -> str:
+    """棚卸しに出す名前（キー名・source・kind など）。制御文字を除き、空白をまとめ、長さを制限する。"""
+    text = "".join(ch for ch in unicodedata.normalize("NFKC", str(value))
+                   if not unicodedata.category(ch).startswith("C"))
+    text = " ".join(text.split())
+    if not text:
+        return "(空)"
+    return text[:limit] + "…" if len(text) > limit else text
+
+
+def _extension(name: str) -> str:
+    suffix = Path(name).suffix.lower()
+    if not suffix:
+        return "(拡張子なし)"
+    return suffix if re.fullmatch(r"\.[0-9a-z]{1,10}", suffix) else "(その他)"
+
+
+def _raw_key(name: str) -> str:
+    key = name.strip().replace("-", "_")
+    return key if key == "日時" else key.lower()
+
+
+def _new_inventory() -> dict:
+    from collections import Counter
+    report = {"roots": [], "files": 0, "posts": 0, "bom": 0, "crlf": 0, "unreadable": 0}
+    for name in ("shapes", "schema", "sources", "kinds", "unknown_front", "unknown_attributes", "aliases",
+                 "duplicates", "other"):
+        report[name] = Counter()
+    return report
+
+
+def _schema_label(value) -> str:
+    """棚卸しに出す schema_version。読める版（SCHEMA_VERSIONS）だけそのまま、それ以外は「(その他)」（無ければ「(なし)」）。"""
+    text = str(value or "").strip()
+    if not text:
+        return "(なし)"
+    return text if text in SCHEMA_VERSIONS else OTHER_VALUE
+
+
+def _source_label(value, sources: dict[str, str]) -> str:
+    """棚卸しに出す source。共有可（intake.sources に public で登録）か既知の取得元（teams・mail）で、かつ
+    非共有で登録していないものだけ正規化した名前を出す。非共有で登録した取得元は「(非共有の取得元)」、
+    それ以外は「(未登録)」（無ければ「(なし)」）。識別子の形でも未登録の名前は出さない（秘密でない保証がない）。"""
+    if not str(value or "").strip():
+        return "(なし)"
+    name = _source_name(str(value))
+    if sources.get(name) == "private":
+        return PRIVATE_SOURCE_VALUE
+    return _label(name) if sources.get(name) == "public" or name in KNOWN_SOURCES else UNREGISTERED_VALUE
+
+
+def shared_file(meta: dict, sources: dict[str, str]) -> bool:
+    """共有の置き場のファイルが実効的に共有か（visibility: public と確認でき、取得元が public で登録済み）。
+    誤配置（misplaced_reason）の判定は呼び出し側で先に行う。未登録・visibility の不正や欠落は共有と扱わない。"""
+    return (meta.get("visibility", "").lower() == "public"
+            and sources.get(_source_name(meta.get("source", ""))) == "public")
+
+
+def _name_label(name: str, shared: bool) -> str:
+    """棚卸しに出す未知のキー名・拡張子。実効的に共有の分だけ名前を出し、非共有・誤配置・未確認の分は 1 つの区分に
+    まとめる（拡張子は frontmatter が無いので置き場所で決める）。"""
+    return _label(name) if shared else PRIVATE_NAMES
+
+
+def _kind_group(kind: str) -> str:
+    """棚卸しに出す kind の区分。既知の種類は正規化した名前、非共有固定・未知は区分名だけ（生の値は出さない）。"""
+    state = kind_state(kind)
+    if not state:
+        return "(なし)"
+    return KIND_GROUPS.get(state) or kind_name(kind)
+
+
+def _tally_kind(report: dict, kind: str, count: int = 1) -> None:
+    report["kinds"][_kind_group(kind)] += count
+
+
+def _stream_lines(stream, seen: dict):
+    """行を 1 つずつ返す（改行と行末の CR を除く）。1 行は先頭 INVENTORY_LINE_CHARS 文字だけを返し、残りは
+    読み流す（巨大な行・ファイルでも全体をメモリに載せない）。CRLF を seen に記録し、NUL は読めない扱い。"""
+    head, previous = None, ""
+    while piece := stream.readline(INVENTORY_LINE_CHARS):
+        if "\x00" in piece:
+            raise UnicodeError("NUL")
+        if piece.endswith("\r\n") or (piece == "\n" and previous.endswith("\r")):
+            seen["crlf"] = True
+        if head is None:
+            head = piece
+        previous = piece
+        if piece.endswith("\n"):
+            yield head.removesuffix("\n").removesuffix("\r")
+            head = None
+    if head is not None:
+        yield head
+
+
+def _new_run() -> dict:
+    from collections import Counter
+    # 見出しの直後から続く投稿の属性（既知のキー）の並び。section: 見出しの直後が既知の属性＝投稿節（読み取りと同じ）。
+    return {"section": False, "kind": [], "fields": {}, "aliases": Counter(), "unknown": Counter()}
+
+
+def _finish_run(run: dict, local: dict, section_kinds, meta: dict) -> int:
+    if not run["section"]:   # 直後に既知の属性が来ない見出しは本文（読み取りと同じ）。何も数えない
+        return 0
+    local["aliases"].update(run["aliases"])
+    local["unknown_attributes"].update(run["unknown"])
+    # 読み取りと同じく、投稿節の kind（重複・綴り違いを含む）とファイルの kind のうち最も厳しい値で数える。
+    section_kinds[strictest("kind", *run["kind"], meta.get("kind", ""))] += 1
+    return 1
+
+
+def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict[str, str]) -> int:
+    """行の並びから 1 ファイルを集計し、投稿の数を返す。集計は local に貯め、読み切れたときだけ呼び出し側が反映する。"""
+    from collections import Counter
+    first = next(lines, None)
+    if first is None or first.strip() != "---":
+        local["shapes"][SHAPES["no_frontmatter"]] += 1
+        return 0
+    keys, aliases, unknown, fields = Counter(), Counter(), Counter(), {}
+    for line in lines:
+        if line.strip() in ("---", "..."):
+            break
+        if not (match := FRONT_PAIR.match(line)):
+            continue
+        name, value = match.groups()
+        key = _key(name)
+        keys[key] += 1
+        if _raw_key(name) in ALIASES:
+            aliases[_raw_key(name)] += 1
+        if key not in KNOWN_FRONT_KEYS:
+            unknown[name] += 1   # 名前を出すかは共有区分が決まってから（_name_label）
+        # parse_frontmatter と同じ規則（空の値は読まない・visibility・kind は重ねても厳しい方を残す）。
+        # 綴りの違うキー（Visibility・Kind など）で重ねた分は _normalize が厳しい方にまとめる。集計に使う欄だけ持つ。
+        if value and key in META_KEYS:
+            _put(fields, name, _value(value))
+    else:
+        local["shapes"][SHAPES["unclosed"]] += 1
+        return 0
+    meta = _normalize(fields)
+    misplaced = place == "public" and bool(misplaced_reason(meta, folder, sources))
+    shared = place == "public" and not misplaced and shared_file(meta, sources)
+    for key, count in keys.items():
+        if count > 1:
+            local["duplicates"][_label(key) if key in KNOWN_FRONT_KEYS else _name_label(key, shared)] += 1
+    local["aliases"].update(aliases)
+    for name, count in unknown.items():
+        local["unknown_front"][_name_label(name, shared)] += count
+    local["schema"][_schema_label(meta.get("schema_version"))] += 1
+    local["sources"][_source_label(meta.get("source"), sources)] += 1
+    if misplaced:
+        # 読み取りと同じく、共有区分が非共有と分かったファイルの本文（節・属性・投稿）は解析しない。
+        local["shapes"][SHAPES["misplaced"]] += 1
+        return 0
+    sections, section_kinds = 0, Counter()
+    run, fence = None, ""
+    for line in lines:
+        if run is not None:
+            if (pair := _attribute(line)) is not None:
+                run["section"] = True
+                if _key(pair[0]) == "kind":
+                    run["kind"].append(pair[1])
+                if _raw_key(pair[0]) in ALIASES:
+                    run["aliases"][_raw_key(pair[0])] += 1
+                _put(run["fields"], pair[0], pair[1], first=True)
+                continue
+            # 属性の並びはここで終わる（読み取りと同じ）。数える未知のキーは、投稿節の属性の並びを終わらせた
+            # 「key: value の形の行」1 つだけ。空行・本文に入った後の行は数えない（本文の語をキー名として出さない）。
+            # 投稿節で非共有を宣言した投稿（visibility: private・チャットなどの kind）のキー名も出さない。
+            if run["section"] and (generic := GENERIC_ATTRIBUTE.match(line)):
+                post_shared = shared and not declared_private(meta, _normalize(run["fields"]), folder)
+                run["unknown"][_name_label(generic[1], post_shared)] += 1
+            sections += _finish_run(run, local, section_kinds, meta)
+            run = None
+        # コードフェンスの扱いは _outside_fences と同じ（フェンスの中の見出しや属性は本文）。
+        if fence:
+            closing = FENCE.match(line)
+            if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
+                fence = ""
+            continue
+        opening = FENCE.match(line)
+        if opening and not (opening[1][0] == "`" and "`" in opening[2]):
+            fence = opening[1]
+        elif SECTION.match(line):
+            run = _new_run()
+    if run is not None:
+        sections += _finish_run(run, local, section_kinds, meta)
+    if "id" in meta:
+        local["shapes"][SHAPES["single"]] += 1
+        _tally_kind(local, meta.get("kind", ""))
+        return 1
+    if not sections:
+        local["shapes"][SHAPES["no_posts"]] += 1
+        return 0
+    local["shapes"][SHAPES["multi"]] += 1
+    for kind, count in section_kinds.items():
+        _tally_kind(local, kind, count)
+    return sections
+
+
+def _inventory_file(path: Path, root: Path, place: str, report: dict, sources: dict[str, str]) -> int:
+    """1 ファイルを行単位で読みながら集計し、読み取れた投稿の数を返す（ファイル全体をメモリに載せない）。
+
+    途中で読めない（UTF-8 でない・NUL を含む）と分かったファイルは、BOM・CRLF のほかは何も数えない。"""
+    import io
+    from collections import Counter
+    local = {name: Counter() for name in ("shapes", "schema", "sources", "kinds", "unknown_front",
+                                          "unknown_attributes", "aliases", "duplicates")}
+    seen = {"crlf": False}
+    try:
+        with path.open("rb") as handle:
+            report["bom"] += handle.read(3) == b"\xef\xbb\xbf"
+            handle.seek(0)
+            stream = io.TextIOWrapper(handle, encoding="utf-8-sig", newline="\n")
+            lines = _stream_lines(stream, seen)
+            posts = _inventory_stream(lines, _folder(path, root), place, local, sources)
+            for _ in lines:   # 解析しない残りも、改行と文字コードだけは確かめる
+                pass
+    except (OSError, UnicodeError):
+        report["crlf"] += seen["crlf"]
+        report["unreadable"] += 1
+        return 0
+    report["crlf"] += seen["crlf"]
+    for name, counter in local.items():
+        report[name].update(counter)
+    return posts
+
+
+def inventory_places(places: dict[str, list[Path]] | None, sources: dict[str, str] | None = None) -> dict:
+    """置き場所の書式を集計する（読むだけ）。置き場所は「共有1」「非共有1」のような番号で示し、パスは持たない。
+
+    sources は read_sources の共有の上限。共有の置き場の誤配置ファイル（misplaced_reason）は本文を解析しない。"""
+    sources = sources or {}
+    report = _new_inventory()
+    for place in PLACES:
+        for number, root in enumerate((places or {}).get(place, []), 1):
+            root = Path(root)
+            row = {"label": f"{'共有' if place == 'public' else '非共有'}{number}", "files": 0, "posts": 0, "state": ""}
+            report["roots"].append(row)
+            if root.is_symlink() or not root.is_dir():
+                row["state"] = "フォルダがない、またはリンク"
+                continue
+            errors = []
+            for path in _files(root, None, onerror=errors.append):
+                if not path.name.lower().endswith(".md"):
+                    report["other"][_name_label(_extension(path.name), place == "public")] += 1
+                    continue
+                row["files"] += 1
+                row["posts"] += _inventory_file(path, root, place, report, sources)
+            if errors:
+                row["state"] = "一部を走査できない"
+            report["files"] += row["files"]
+            report["posts"] += row["posts"]
+    return report
+
+
+def inventory(hub: Path) -> dict | None:
+    """ハブの置き場所の棚卸し。置き場所が設定されていなければ None（設定の誤りは ValueError）。"""
+    places = read_roots(hub)
+    return None if places is None else inventory_places(places, read_sources(read_config(hub)))
+
+
+def unknown_config_keys(block) -> list[str]:
+    """goalie.json の intake で読まないキーの名前（旧設定の archive_shared・teams・wiki などを含む）。"""
+    if not isinstance(block, dict):
+        return []
+    return sorted(_label(key) for key in block.keys() - CONFIG_KEYS)
+
+
+def _tally(counter) -> str:
+    items = sorted(counter.items(), key=lambda pair: (-pair[1], pair[0]))
+    shown = [f"{key}={count}" for key, count in items[:INVENTORY_LIMIT]]
+    if len(items) > INVENTORY_LIMIT:
+        shown.append(f"ほか {len(items) - INVENTORY_LIMIT} 種")
+    return "、".join(shown) or "なし"
+
+
+def inventory_lines(report: dict) -> list[str]:
+    """intake check の末尾に出す棚卸し（件数・種別・キー名だけ）。"""
+    roots = "、".join(f"{row['label']} ファイル {row['files']} 件・投稿 {row['posts']} 件"
+                      + (f"（{row['state']}）" if row["state"] else "") for row in report["roots"])
+    return [
+        "棚卸し（集約マークダウンの書式。件数・種別・キー名だけを出します）",
+        f"  置き場所: {roots or 'なし'}",
+        f"  形: {_tally(report['shapes'])}",
+        f"  schema_version 別: {_tally(report['schema'])}",
+        f"  source 別: {_tally(report['sources'])}",
+        f"  kind 別（投稿数）: {_tally(report['kinds'])}",
+        f"  frontmatter の未知のキー（ファイル数。読みません）: {_tally(report['unknown_front'])}",
+        f"  投稿の属性の未知のキー（そこで属性が終わり、以降は本文として読みます）: {_tally(report['unknown_attributes'])}",
+        f"  別名の使用: {_tally(report['aliases'])}",
+        f"  frontmatter の重複キー（ファイル数）: {_tally(report['duplicates'])}",
+        f"  BOM 付き {report['bom']} 件・改行 CRLF {report['crlf']} 件",
+        f"  .md 以外のファイル（読みません）: {_tally(report['other'])}",
+        f"  読めないファイル: {report['unreadable']} 件",
+    ]
+
+
+def inventory_summary(report: dict) -> str:
+    """doctor に出す 1 行の要約。"""
+    parts = [f"ファイル {report['files']} 件", f"投稿 {report['posts']} 件"]
+    unknown = len(report["unknown_front"]) + len(report["unknown_attributes"])
+    if unknown:
+        parts.append(f"未知のキー {unknown} 種")
+    other = sum(report["other"].values())
+    if other:
+        parts.append(f".md 以外 {other} 件（読みません）")
+    kinds = report["kinds"].get(KIND_GROUPS["unknown"], 0)
+    if kinds:
+        parts.append(f"未知の種類 {kinds} 件（非共有として扱います）")
+    misplaced = report["shapes"].get(SHAPES["misplaced"], 0)
+    if misplaced:
+        parts.append(f"共有側の誤配置 {misplaced} 件（本文は読みません）")
+    if report["unreadable"]:
+        parts.append(f"読めないファイル {report['unreadable']} 件")
+    broken = sum(1 for row in report["roots"] if row["state"])
+    if broken:
+        parts.append(f"走査できない置き場所 {broken} か所")
+    return "集約マークダウンの棚卸し：" + "・".join(parts) + "（内訳は goalie intake check）"
+
+
 def main(argv: list[str] | None = None, *, prog=None) -> int:
     parser = argparse.ArgumentParser(prog=prog, description="集約マークダウンの投稿を一覧・検査する（読むだけ）")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
@@ -1220,10 +1706,17 @@ def main(argv: list[str] | None = None, *, prog=None) -> int:
             return 0
         for warning in warnings:
             print(warning["warning_id"], describe_warning(warning))
-        known = {"public", "private", "sources", "me", "allow_private_copilot"}
-        unknown = read_config(Path(args.dir)).keys() - known
+        unknown = read_config(Path(args.dir)).keys() - CONFIG_KEYS
         for key in sorted(unknown):
             print(f"goalie.json の intake に未知のキーがあります: {key!r}")
+        # 棚卸しは集計だけ。書式の揺れでは終了コードを変えない（警告・未知の設定キーは従来どおり 1）。
+        try:
+            report = inventory(Path(args.dir))
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            print(f"棚卸し: 走査できません（{type(exc).__name__}）")
+        else:
+            for line in inventory_lines(report) if report is not None else ():
+                print(line)
         return 1 if warnings or unknown else 0
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)

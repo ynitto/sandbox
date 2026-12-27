@@ -1799,6 +1799,43 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(body, "本文")
         self.assertIsNone(kc.parse_front("---\ntitle: x\n本文"))
 
+    def test_doctor_lines_show_hold_and_open_warnings_without_names(self):
+        self.assertEqual(kc.doctor_lines(self.ws), [])   # 台帳が無ければ何も出さない
+        row = {"layer": "wiki", "last_seen": "2026-12-26T03:00:00+09:00", "resolved_at": ""}
+        ledger = {"version": kc.VERSION, "targets": {}, "proposals": {}, "warnings": {
+            kc.warning_id("invalid", "wiki:atom/秘密の題.md"):
+                dict(row, kind="invalid", count=2, first_seen="2026-12-20T03:00:00+09:00"),
+            kc.warning_id("unreadable", "wiki:atom/別の題.md"):
+                dict(row, kind="unreadable", count=1, first_seen="2026-12-24T03:00:00+09:00"),
+            kc.warning_id("invalid", "wiki:atom/解消済み.md"):
+                dict(row, kind="invalid", count=1, first_seen="2026-12-01T03:00:00+09:00",
+                     resolved_at="2026-12-02T03:00:00+09:00"),
+        }, "hold": kc.hold_record("leak", "2026-12-25T03:30:00+09:00")}
+        kc.save_ledger(self.ws, ledger)
+        # 無効化されていても、台帳に保留が残っていれば出す。Today の表示は従来どおり（無効なら出さない）。
+        (self.ws / ".goalie/config/goalie.json").write_text(json.dumps({"knowledge_curate": {"enabled": False}}),
+                                                            encoding="utf-8")
+        lines = kc.doctor_lines(self.ws)
+        self.assertEqual(len(lines), 2)
+        self.assertIn(kc.HOLD_LABELS["leak"], lines[0])
+        self.assertIn("開始 2026-12-25T03:30:00+09:00", lines[0])
+        self.assertIn("未解消の警告 2 種・計 3 件（最古 2026-12-20T03:00:00+09:00）", lines[1])
+        text = "\n".join(lines)
+        for secret in ("秘密の題", "別の題", "atom", str(self.ws), str(self.vault)):
+            self.assertNotIn(secret, text)
+        self.assertEqual(kc.today_status(self.ws), ({}, []))
+
+        ledger.pop("hold")
+        for value in ledger["warnings"].values():
+            value["resolved_at"] = "2026-12-26T03:00:00+09:00"
+        kc.save_ledger(self.ws, ledger)
+        self.assertEqual(kc.doctor_lines(self.ws), [])
+
+        kc.layout.at(self.ws, kc.LEDGER).write_text("{", encoding="utf-8")
+        [line] = kc.doctor_lines(self.ws)
+        self.assertTrue(line.startswith("警告 ナレッジの整理 — 台帳を読めません"))
+        self.assertNotIn(str(self.ws), line)
+
 
 if __name__ == "__main__":
     unittest.main()
