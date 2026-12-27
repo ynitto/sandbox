@@ -75,7 +75,7 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、「業務係／業務係を使う」でワークスペースを選ぶと作成します。ダミー依頼は、「Teamsとの受け渡し／試しの依頼を1件置く」で「置く」を選ぶと同期 inbox に置きます。
-Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。印付け・朝の候補収集（harvest）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml`・`intake-teams.yaml`・`intake-crawler.yaml` は、手編集が無ければウィザードが消します。
+Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。印付け・朝の候補収集（harvest）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml`・`intake-teams.yaml`・`intake-crawler.yaml` が残っている場合、通常設定では消さず、開始メニューの「旧設定・旧経路の点検と削除」へ案内します。
 change-watch と個人用スキルはリポジトリ内の各ツールからコピーします。権限と作法のフックは Goalie の配布物に含まれます。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
 検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。

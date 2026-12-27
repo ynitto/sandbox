@@ -2124,19 +2124,10 @@ class Wizard:
             if saved_today(self.hub):
                 # 一度書いたことを残す。次に項目が無ければ、人が消したとみなして足し直さない。
                 self.settings["today_pilot"] = self.today
-            for path in old:
-                try:
-                    check_unlinked(path)
-                except (OSError, ValueError):
-                    self.note(f"リンクまたは読取不可のため保持 {path}", alert=True)
-                    continue
-                if not self.unedited(path):
-                    self.note(f"変更されたため保持 {path}", alert=True)
-                    continue
-                path.unlink(missing_ok=True)
-                self.generated.pop(str(path), None)
-                self.note(f"手編集のない {path} を消しました（agent-batch の goalie batch が引き継ぎます）。")
-            return "差分確認" if "差分確認" in statuses else "済"
+            if old:
+                self.note("旧 DAG が残っています。通常設定では消しません。開始メニューの"
+                          "「旧設定・旧経路の点検と削除」で、停止確認と控えのうえで削除してください。", alert=True)
+            return "差分確認" if "差分確認" in statuses or old else "済"
 
         matches = all(generated_matches(path, content) for path, content in contents.items()) and not old
         if self.read_only and not matches:
@@ -2153,26 +2144,18 @@ class Wizard:
         return status
 
     def old_dags(self, directory: Path) -> list[Path]:
-        """前は別の DAG だった取り込み・印付け・原文の保管・harvest。手編集の無いものだけ消す。"""
-        removable = []
+        """前は別の DAG だった取り込み・印付け・原文の保管・harvest。通常設定では消さず、専用メニューへ案内する。"""
+        found = []
         for name in OLD_DAGS:
             for folder in dict.fromkeys(f for f in (directory, self.dagu_dags, self.root / "dagu") if f):
                 path = folder / name
-                try:
-                    check_unlinked(path)
-                except (OSError, ValueError):
-                    self.note(f"リンクまたは読取不可のため保持 {path}", alert=True)
-                    continue
                 if not path.exists() and not path.is_symlink():
                     continue
-                if self.unedited(path):
-                    removable.append(path)
-                    if self.read_only:
-                        self.note(f"手編集のない {path} を消します（agent-batch の goalie batch が引き継ぎます）。")
-                else:
-                    self.note(f"{path} は手編集があるため残します。agent-batch と同じ仕事を二重に動かすので、"
-                              "開始メニューの「旧設定・旧経路の点検と削除」で確認してください。", alert=True)
-        return removable
+                found.append(path)
+                edited = "" if self.unedited(path) else "（手編集あり）"
+                self.note(f"旧 DAG {path}{edited} が残っています。agent-batch と同じ仕事を二重に動かすので、"
+                          "開始メニューの「旧設定・旧経路の点検と削除」で確認してください。", alert=True)
+        return found
 
     def places_overlap(self) -> bool:
         public, private = self.intake_places["intake_public"], self.intake_places["intake_private"]
@@ -3506,7 +3489,7 @@ def inspect_legacy(hub):
         issue(live, f"Dagu 登録先が記録 {saved} と異なります")
     references = {}
 
-    def reference(path, status, managed=True):
+    def reference(path, status, managed=False):
         if not path.is_absolute() or ".." in path.parts or "\0" in str(path):
             issue(path, "実行先を特定できません")
             return
@@ -3575,7 +3558,7 @@ def inspect_legacy(hub):
                         issue(path, "Python・実行先不明")
                     if not ok:
                         continue
-                    reference(script, route)
+                    reference(script, route, managed=script.parent == goalie.parent)
                     if not old and script.name in OLD_SCRIPTS:
                         issue(path, "旧モジュール参照を修正", route)
                 if current and not verified and status != INERT:
@@ -3618,9 +3601,6 @@ def inspect_legacy(hub):
     for path, status in references.items():
         candidate(path, "旧 Python モジュールを削除", status)
     caches = {goalie.parent / "__pycache__": set(OLD_MODULES)}
-    for path in references:
-        if path.suffix == ".py":
-            caches.setdefault(path.parent / "__pycache__", set()).add(path.stem)
     for folder, stems in caches.items():
         for path in children(folder):
             if path.name.split(".")[0] in stems and re.fullmatch(r"\w+(?:\.[\w-]+(?:\.opt-\d+)?)?\.pyc", path.name):
@@ -3688,6 +3668,21 @@ def remove_legacy(hub, selected):
         return
     folder = hub / ".goalie/backups"
     check_unlinked(folder)
+    # 控えは設定全文・実パスを含む。Git 管理下で実効的に除外されていなければ、控えも削除もしない。
+    git = shutil.which("git")
+    in_repo = any((parent / ".git").exists() for parent in (hub, *hub.parents))
+    if in_repo:
+        probe = folder / "legacy-probe.zip"
+        ignored = tracked = None
+        if git:
+            ignored = subprocess.run([git, "-C", str(hub), "check-ignore", "-q", "--", str(probe)],
+                                     capture_output=True).returncode == 0
+            tracked = bool(subprocess.run([git, "-C", str(hub), "ls-files", "--", ".goalie/backups"],
+                                          capture_output=True).stdout.strip())
+        if not ignored or tracked:
+            print("控えの置き場所が Git で除外されていないため、控えも削除も行いません。"
+                  ".goalie/ を Git 除外（.gitignore）してから再実行してください。")
+            return
     folder.mkdir(parents=True, exist_ok=True)
     backup = folder / f"legacy-{time.time_ns()}.zip"
     manifest = {}

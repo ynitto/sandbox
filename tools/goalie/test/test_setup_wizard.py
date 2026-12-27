@@ -815,7 +815,7 @@ class SetupWizardTests(unittest.TestCase):
                 self.assertEqual("毎朝 8 時" in output, proposals)
                 self.assertFalse(self.harvest.exists())
 
-    def test_old_dags_are_removed_unless_edited(self):
+    def test_old_dags_are_kept_and_guided_to_cleanup_menu(self):
         self.invoke("--yes")
         old, edited = self.dag.with_name("intake-mark.yaml"), self.harvest
         extra = [self.dag.with_name(name) for name in ("intake-teams.yaml", "intake-crawler.yaml")]
@@ -827,13 +827,12 @@ class SetupWizardTests(unittest.TestCase):
             state["generated"][str(path)] = setup_wizard.content_digest("x: 1\n")
         self.state.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         output = self.invoke("--check")
-        self.assertIn(f"手編集のない {old} を消します", output)
+        self.assertIn("旧設定・旧経路の点検と削除", output)
         self.assertTrue(old.exists())
         output = self.invoke("--yes")
-        self.assertFalse(any(path.exists() for path in [old, *extra]))
-        self.assertTrue(edited.exists())
-        self.assertIn(f"{edited} は手編集があるため残します", output)
-        self.assertNotIn(str(old), json.loads(self.state.read_text(encoding="utf-8"))["generated"])
+        # 通常設定では旧 DAG を消さない。削除は専用メニューの停止確認・控え・選択削除だけ。
+        self.assertTrue(all(path.exists() for path in [old, *extra, edited]))
+        self.assertIn("旧設定・旧経路の点検と削除", output)
 
     def test_dag_rejects_templates_without_their_steps(self):
         for name, step, render in (
@@ -2298,8 +2297,13 @@ class LegacyCleanupTests(unittest.TestCase):
                     self.assertEqual(setup_wizard.cleanup_legacy(setup_wizard.Options(**opts)), 2)
 
     def test_routes_and_drafts(self):
-        module = self.root / "intake_archive.py"
+        module = self.goalie.with_name("intake_archive.py")
         module.touch()
+        unrelated = self.root / "unrelated-project/intake_archive.py"
+        unrelated.parent.mkdir()
+        unrelated.write_text("dummy")
+        custom = self.dags / "custom.yaml"
+        custom.write_text(yaml.safe_dump({"steps": [{"with": {"command": sys.executable, "args": [str(unrelated)]}}]}))
         dag = self.dags / "intake-teams.yaml"
         dag.write_text(yaml.safe_dump({"steps": [{"with": {"command": sys.executable, "args": [str(module)]}}]}))
         draft = self.dags / "intake-crawler.yaml.2.new"
@@ -2320,8 +2324,13 @@ class LegacyCleanupTests(unittest.TestCase):
             self.assertEqual(found[path].status, setup_wizard.INERT)
         self.assertNotIn(prompt, found)
         self.assertNotIn(safe, found)
+        self.assertNotIn(unrelated, found)   # 管理外は参照されても案内のみ
         self.live.return_value = None
         self.assertTrue(any(i.path == dag and i.status == setup_wizard.UNKNOWN for i in self.scan()))
+        self.live.return_value = self.dags
+        self.dialog("全部", "y")
+        self.assertTrue(unrelated.exists())
+        self.assertTrue(custom.exists())
 
     def test_selection_stop_and_backup(self):
         import zipfile
@@ -2374,6 +2383,18 @@ class LegacyCleanupTests(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual(self.config.read_text(), "{")
         self.assertEqual(dag.read_text(), "changed")
+
+    def test_backup_requires_git_exclusion(self):
+        self.config.write_text(json.dumps({"intake": {"wiki": "secret"}}))
+        subprocess.run(["git", "init", "-q", str(self.hub)], check=True)
+        output = self.dialog("全部", "y")
+        self.assertIn("Git で除外されていない", output)
+        self.assertIn("wiki", self.config.read_text())   # 控えも削除もしない
+        self.assertFalse((self.hub / ".goalie/backups").exists())
+        (self.hub / ".gitignore").write_text("/.goalie/\n")
+        self.dialog("全部", "y")
+        self.assertNotIn("wiki", self.config.read_text())
+        self.assertTrue(list(self.hub.glob(".goalie/backups/*.zip")))
 
     def test_backup_failure_and_alternate_execution(self):
         old = self.root / "goalie.py"
