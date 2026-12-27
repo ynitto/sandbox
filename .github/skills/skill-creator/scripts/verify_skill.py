@@ -26,6 +26,7 @@ import subprocess
 import stat
 import sys
 import tempfile
+from pathlib import Path
 
 # ライセンス判定リスト
 APPROVED_LICENSES = frozenset({
@@ -92,14 +93,21 @@ def _linked(path: str) -> bool:
     try:
         info = os.lstat(path)
     except OSError:
-        return False
+        return True  # リンクでないと確認できない場合も辿らない
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
+def _unsafe_root(root: str) -> bool:
+    path = Path(root)
+    return any(_linked(str(part)) for part in [*reversed(path.parents), path])
 
 
 def _plain_inside(root: str, path: str) -> bool:
     """明示された検証ルートから対象までにリンクがないことを確かめる。"""
     try:
+        if os.pardir in Path(path).relative_to(root).parts:
+            return False  # abspath でリンクと .. が消える前に拒否する
         root, path = os.path.abspath(root), os.path.abspath(path)
         if os.path.commonpath([root, path]) != root:
             return False
@@ -226,6 +234,8 @@ def detect_license(repo_dir: str) -> tuple[str, str]:
     warn: コピーレフト系・LICENSE なし（ユーザー判断）
     ok:   MIT・Apache 等の許容ライセンス
     """
+    if _unsafe_root(repo_dir):
+        return "warn", "検証ルートがリンクまたは確認不能（未検証）"
     for fname in _LICENSE_FILENAMES:
         path = os.path.join(repo_dir, fname)
         if _linked(path) or not os.path.isfile(path):
@@ -275,6 +285,8 @@ def _identify_license(content: str) -> str:
 
 def check_skill_md(repo_dir: str, skill_root: str) -> tuple[str, str, str]:
     """(status, name, description) を返す。status: ok / fail"""
+    if _unsafe_root(repo_dir):
+        return "fail", "", "検証ルートがリンクまたは確認不能（未検証）"
     candidates: list[str] = []
 
     # skill_root 以下のサブディレクトリにある SKILL.md を探す
@@ -344,6 +356,8 @@ def _scan_patterns(
     extensions: tuple[str, ...],
 ) -> tuple[str, list[str]]:
     """ファイルを行単位で走査しパターンを検索する。ファイルごとに最初の1件のみ記録。"""
+    if _unsafe_root(repo_dir):
+        return "warn", ["検証ルートがリンクまたは確認不能（未検証）"]
     results: list[str] = []
     for dirpath, dirnames, filenames in os.walk(repo_dir):
         dirnames[:] = [d for d in dirnames if d not in (".git", "node_modules")
@@ -454,15 +468,17 @@ def check_security(repo_dir: str) -> tuple[str, list[str]]:
     """従来のリポジトリ全体の検査に加え、各 SKILL.md 配下の同梱物を確認する。"""
     compiled = [(re.compile(p), p) for p in SUSPICIOUS_PATTERNS]
     _, warnings = _scan_patterns(repo_dir, compiled, SCRIPT_EXTENSIONS)
+    if _unsafe_root(repo_dir):
+        return "warn", ["検証ルートがリンクまたは確認不能（未検証）"]
     skill_dirs = set()
     for root, dirs, files in os.walk(repo_dir):
         has_modules = "node_modules" in dirs
         # リンク先は未検証なので明示的な警告にする。ディレクトリも辿らない。
         linked = {name for name in [*dirs, *files]
-                  if name != ".git" and _linked(os.path.join(root, name))}
+                  if _linked(os.path.join(root, name))}
         for name in sorted(linked):
             relative = os.path.relpath(os.path.join(root, name), repo_dir)
-            warnings.append(f"{relative}: リンク（参照先は未検証）")
+            warnings.append(f"{relative}: リンクまたは確認不能（参照先は未検証）")
         dirs[:] = sorted(d for d in dirs if d not in (".git", "node_modules") and d not in linked)
         if "SKILL.md" not in files and root not in skill_dirs:
             continue

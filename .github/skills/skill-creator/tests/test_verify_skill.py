@@ -31,6 +31,48 @@ class VerifySecurityTests(unittest.TestCase):
         self.assertEqual(status, "warn")
         return "\n".join(warnings)
 
+    def test_linked_root_is_not_scanned(self):
+        (self.root / "LICENSE").write_text("MIT License")
+        alias = self.root / "alias"
+        try:
+            alias.symlink_to(self.root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink unavailable")
+        with patch("builtins.open", wraps=open) as opened:
+            self.assertEqual(verify_skill.detect_license(str(alias))[0], "warn")
+            self.assertEqual(verify_skill.check_skill_md(str(alias), "skills")[0], "fail")
+            self.assertEqual(verify_skill.check_security(str(alias))[0], "warn")
+            self.assertEqual(verify_skill.check_network(str(alias))[0], "warn")
+            opened.assert_not_called()
+
+    def test_parent_step_cannot_hide_link(self):
+        try:
+            (self.root / "alias").symlink_to(self.skill, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink unavailable")
+        self.assertEqual(verify_skill.check_skill_md(str(self.root), "alias/..")[0], "fail")
+
+    def test_failed_lstat_is_unverified(self):
+        original = verify_skill.os.lstat
+
+        def denied(path, *args, **kwargs):
+            if Path(path).name == "SKILL.md":
+                raise PermissionError
+            return original(path, *args, **kwargs)
+
+        with patch.object(verify_skill.os, "lstat", denied), patch("builtins.open", wraps=open) as opened:
+            self.assertEqual(verify_skill.check_skill_md(str(self.root), "skills")[0], "fail")
+            self.assertIn("未検証", self.warnings())
+            verify_skill.check_network(str(self.root))
+            opened.assert_not_called()
+
+    def test_linked_git_is_also_unverified(self):
+        try:
+            (self.root / ".git").symlink_to(self.skill, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink unavailable")
+        self.assertIn(".git", self.warnings())
+
     def test_normal_skill(self):
         self.write_skill("allowed-tools: Read, Write # Bash\n",
                          "Run tests. Changes take effect immediately.\n![image](demo.png)\n"
