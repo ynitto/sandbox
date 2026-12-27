@@ -40,6 +40,16 @@ class PersonalOpsTest(unittest.TestCase):
             code = goalie.main(list(map(str, args)))
         return code, out.getvalue() + err.getvalue()
 
+    def test_legacy_summary_is_counts_only(self):
+        self.write_intake({"wiki": "private-value"})
+        for command in ("doctor", "drift"):
+            _, output = self.cli("system", command, "--dir", self.hub)
+            lines = [line for line in output.splitlines() if line.startswith("旧経路点検")]
+            self.assertEqual(len(lines), 1)
+            self.assertIn("判定不能", lines[0])
+            self.assertNotIn(str(self.root), lines[0])
+            self.assertNotIn("private-value", lines[0])
+
     def test_doctor_and_notice_for_held_intake(self):
         for label in ("feed-draft", "intake-mark"):
             runner.submit(self.box, "旧題", label)
