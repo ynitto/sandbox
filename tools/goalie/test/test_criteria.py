@@ -130,5 +130,241 @@ class RejectedProposalTest(WorkspaceBase):
         self.assertEqual(goalie.evaluation_source_status(self.ws), "private")
 
 
+CARD = """---
+kind: judgment-criterion
+topic: 社外への返信
+visibility: public
+decision: 自分で確かめてから送る
+---
+# 納期に触れた社外への返信は確かめる
+
+## 条件
+- A社など社外宛ての返信で、納期の日付に触れている
+
+## 例外
+- 日付が合意済み
+
+## 根拠
+- 2026-12-27 の回答
+
+## 未確認
+- 社内宛てでも同じか
+"""
+
+
+class CardTest(JudgmentBase):
+    def add(self, text=CARD, *, approve=True):
+        path = self.ws / "card.md"
+        path.write_text(text, encoding="utf-8")
+        code, out, err = self.cli("import", str(path), "--dir", str(self.ws))
+        self.assertEqual(code, 0, err)
+        ident = out.split()[0]
+        if approve:
+            self.approve(ident)
+        return ident, self.ws / "criteria" / f"{ident}.md"
+
+    def approve(self, ident, ts=None):
+        with patch.object(goalie, "now_ts", return_value=self.ts if ts is None else ts):
+            code, _, err = self.cli("approve", ident, "--dir", str(self.ws), "--reason", "確かめた")
+        self.assertEqual(code, 0, err)
+
+    def status(self):
+        return self.cli("list", "--dir", str(self.ws))[1]
+
+    def shown(self, folder=None, policy=None):
+        folder = folder or self.work("A社への返信で納期を伝える")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            text = self.prompt(folder, policy)
+        return text, err.getvalue()
+
+    def test_import_is_a_hypothesis_until_approved(self):
+        ident, path = self.add(approve=False)
+        self.assertEqual(self.add(approve=False)[0], ident)
+        self.assertIn("status: hypothesis", path.read_text(encoding="utf-8"))
+        self.assertNotIn(ident, self.shown()[0])
+        self.approve(ident)
+        self.assertIn("status: approved", path.read_text(encoding="utf-8"))
+        text, _ = self.shown()
+        self.assertIn(ident, text)
+        self.assertIn("例外: - 日付が合意済み", text)
+        self.assertNotIn(ident, self.shown(self.work("料理の味付け"))[0])
+
+    def test_bad_cards_are_refused(self):
+        for old, new in (("kind: judgment-criterion", "kind: memo"), ("visibility: public\n", ""),
+                         ("visibility: public", "visibility: all"), ("decision: 自分で確かめてから送る", "decision:"),
+                         ("## 未確認\n- 社内宛てでも同じか\n", ""), ("## 例外", "## 覚え書き"),
+                         ("- 日付が合意済み", "長" * 3000)):
+            with self.subTest(new=new[:20]):
+                path = self.ws / "bad.md"
+                path.write_text(CARD.replace(old, new), encoding="utf-8")
+                self.assertEqual(self.cli("import", str(path), "--dir", str(self.ws))[0], 2)
+        self.assertFalse((self.ws / "criteria").exists())
+
+    def test_editing_an_approved_card_needs_a_new_approval(self):
+        ident, path = self.add()
+        path.write_text(path.read_text(encoding="utf-8").replace("合意済み", "未定"), encoding="utf-8")
+        self.assertNotIn(ident, self.shown()[0])
+        self.assertIn("承認した後に内容が変わりました", self.status())
+        self.approve(ident)
+        self.assertIn("日付が未定", self.shown()[0])
+
+    def test_rejected_card_is_not_shown(self):
+        ident, _ = self.add()
+        self.assertEqual(self.cli("reject", ident, "--dir", str(self.ws), "--reason", "古い")[0], 0)
+        self.assertNotIn(ident, self.shown()[0])
+
+    def test_private_cards_reach_only_private_work(self):
+        ident, _ = self.add(CARD.replace("visibility: public", "visibility: private"))
+        self.assertNotIn(ident, self.shown()[0])
+        self.assertIn(ident, self.shown(self.work("A社への返信で納期を伝える", private=True))[0])
+
+    def test_two_overridden_recommendations_stop_the_card_until_reapproved(self):
+        ident, _ = self.add()
+        folder = self.work()
+        self.judge(folder, "a1", "却下", "A社への返信", criteria=[ident], ts=self.ts + 10)
+        self.judge(folder, "a2", "承認", "A社への返信", criteria=[ident], ts=self.ts + 20)
+        self.assertIn(ident, self.shown()[0])
+        self.judge(folder, "a3", "却下", "A社への返信", criteria=[ident], ts=self.ts + 30)
+        self.assertNotIn("## 承認済みの判断基準", self.shown()[0])
+        self.assertIn("2 件覆された", self.status())
+        self.approve(ident, self.ts + 40)
+        self.assertIn("## 承認済みの判断基準", self.shown()[0])
+
+    def test_only_shown_cards_are_recorded_as_followed(self):
+        ident, _ = self.add()
+        folder = self.work("A社への返信で納期を伝える")
+        state = goalie.load_state(folder)
+        goalie.build_work_prompt(folder, state, {}, [], ["event"], self.ts)
+        self.assertEqual(state["criteria_shown"], [ident])
+        ask = {"question": "送りますか", "options": ["送る", "送らない"], "recommendation": "送る",
+               "reason": "基準どおり", "criteria": [ident, "jc-unknown", 3]}
+        self.assertEqual(goalie.handle_ask(state, ask, self.ts, [])["result"], "done")
+        self.assertEqual(state["questions"][0]["criteria"], [ident])
+        goalie.take_reply(folder, state, {}, "利用者", "q1 送らない", {}, self.ts + 1)
+        goalie.save_state(folder, state)
+        self.assertEqual(self.rows(folder)[0]["criteria"], [ident])
+        for bad in (None, ident, {"a": 1}):
+            self.assertEqual(goalie.followed_criteria(state, {"criteria": bad}), [])
+
+    def test_wake_journal_names_the_shown_cards(self):
+        ident, _ = self.add()
+        folder = self.work("A社への返信で納期を伝える")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(goalie._tick_work(folder, self.ts))
+        wake, = [row for row in goalie.json_lines(folder / "journal.jsonl") if row.get("result") == "wake"]
+        self.assertEqual(wake["criteria"], [ident])
+
+    def test_broken_files_and_settings_stop_only_the_cards(self):
+        ident, path = self.add()
+        good = path.read_text(encoding="utf-8")
+        path.write_text("壊れた", encoding="utf-8")
+        self.assertNotIn("## 承認済みの判断基準", self.shown()[0])
+        self.assertIn("読めません", self.status())
+        path.write_text(good, encoding="utf-8")
+        for setting in ("yes", {"enabled": "yes"}, {"prompt_limit": -1}, {"prompt_limit": True}, {"prompt_limit": 9}):
+            with self.subTest(setting=setting):
+                text, err = self.shown(policy={"delegation": {"criteria": setting}})
+                self.assertNotIn("## 承認済みの判断基準", text)
+                self.assertIn("判断基準", err)
+        self.assertNotIn(ident, self.shown(policy={"delegation": {"criteria": {"enabled": False}}})[0])
+        ledger = self.ws / ".goalie" / "criteria.json"
+        for broken in ("{", "[]", '{"cards": {"x": 1}}'):
+            with self.subTest(broken=broken):
+                ledger.write_text(broken, encoding="utf-8")
+                text, err = self.shown()
+                self.assertNotIn("## 承認済みの判断基準", text)
+                self.assertIn("## やり方", text)
+                self.assertIn("判断基準", err)
+                self.assertEqual(self.cli("approve", ident, "--dir", str(self.ws), "--reason", "x")[0], 2)
+                self.assertEqual(ledger.read_text(encoding="utf-8"), broken)
+
+    def test_symlinks_are_not_followed(self):
+        outside = self.ws / "outside"
+        outside.mkdir()
+        try:
+            (self.ws / "criteria").symlink_to(outside, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(str(error))
+        path = self.ws / "card.md"
+        path.write_text(CARD, encoding="utf-8")
+        self.assertEqual(self.cli("import", str(path), "--dir", str(self.ws))[0], 2)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_unknown_ids_and_paths_are_refused(self):
+        self.add()
+        for ident in ("jc-000000000000", "../card", "card"):
+            self.assertEqual(self.cli("show", ident, "--dir", str(self.ws))[0], 2)
+
+    def test_approval_levels_do_not_change(self):
+        policy = {"actions": {"hub.comment": "ask"}}
+        folder = self.work("A社への返信で納期を伝える")
+        self.add()
+        state = goalie.load_state(folder)
+        goalie.build_work_prompt(folder, state, policy, [], ["event"], self.ts)
+        prop = {"kind": "act", "action": "hub.comment", "body": "送った", "why": "基準どおり",
+                "criteria": state["criteria_shown"]}
+        self.assertEqual(goalie.level_of(policy, "hub.comment", prop), "ask")
+
+
+class SplitPairTest(JudgmentBase):
+    def pairs(self, *folders):
+        import criteria
+        return [(pair["left"]["id"], pair["right"]["id"]) for pair in criteria.split_pairs(self.rows(*folders))]
+
+    def test_similar_situations_with_opposite_decisions_are_paired(self):
+        folder = self.work()
+        self.judge(folder, "a1", "承認", "A社への返信: 担当を紹介する")
+        self.judge(folder, "a2", "却下 納期が未確定", "B社への返信: 納期を伝える")
+        self.judge(folder, "a3", "却下", "サーバーの再起動")
+        self.assertEqual(self.pairs(folder), [("a1", "a2")])
+        code, out, _ = self.cli("candidates", "--dir", str(self.ws), "--explain")
+        self.assertEqual(code, 0)
+        for part in ("類似度", "A社への返信", "B社への返信", "理由: 納期が未確定", "割れた組: 1 件"):
+            self.assertIn(part, out)
+
+    def test_pairs_need_the_same_kind_of_judgment(self):
+        public, private = self.work(), self.work(private=True)
+        self.judge(public, "a1", "承認", "A社への返信")
+        self.judge(public, "a2", "承認", "A社への返信 2")
+        self.judge(public, "a3", "却下", "A社への返信 3", action="run")
+        self.judge(private, "a4", "却下", "A社への返信 4")
+        self.judge(public, "a5", "却下", "A社への返信")
+        self.assertEqual(self.pairs(public, private), [("a2", "a5")])
+
+    def test_questions_need_the_same_options_and_one_of_them_as_the_answer(self):
+        folder = self.work()
+        state = goalie.load_state(folder)
+        state["questions"] = [
+            {"id": f"q{n}", "question": f"資料 {n} を公開しますか", "options": options, "answer": answer,
+             "answered_at": goalie.iso(self.ts), "answered_by": "利用者"}
+            for n, (options, answer) in enumerate((
+                (["公開", "保留"], "公開"), (["保留", "公開"], "保留。来週に"), (["公開", "中止"], "中止"),
+                (["公開", "保留"], "先に相談"), ([], "保留")), 1)]
+        goalie.save_state(folder, state)
+        self.assertEqual(self.pairs(folder), [("q1", "q2")])
+
+    def test_one_judgment_belongs_to_one_pair(self):
+        folder = self.work()
+        self.judge(folder, "a1", "承認", "A社への返信")
+        self.judge(folder, "a2", "却下", "A社への返信 納期")
+        self.judge(folder, "a3", "却下", "A社への返信 納期 見積もり 契約 請求")
+        self.assertEqual(self.pairs(folder), [("a1", "a2")])
+
+
+class SplitProposalTest(WorkspaceBase):
+    def test_human_decisions_on_proposals_are_compared(self):
+        for ident, title, status, by in (("p1", "設計書の索引を作る", "approved", "利用者"),
+                                         ("p2", "設計書の索引を直す", "rejected", "利用者"),
+                                         ("p3", "設計書の索引を消す", "rejected", "policy")):
+            path = self.queue(ident, status=status)
+            row = goalie.read_json(path, {})
+            row.update(title=title)
+            row["decision"]["by"] = by
+            goalie.write_json(path, row)
+        rows = goalie.comparable_judgments(self.ws)
+        self.assertEqual([(row["id"], row["decision"], row["reason"]) for row in rows],
+                         [("p1", "採用", "確認済み"), ("p2", "見送り", "確認済み")])
+
+
 if __name__ == "__main__":
     unittest.main()

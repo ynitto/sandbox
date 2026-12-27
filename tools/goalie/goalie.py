@@ -942,6 +942,8 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
                         "decision": verb, "hit": entry.get("recommendation_hit"), "by": author}
             if reason := one_line(why):
                 judgment["reason"] = reason
+            if entry.get("criteria"):
+                judgment["criteria"] = entry["criteria"]
             append_journal(d, judgment, ts)
         if verb == "承認":
             entry["status"] = "approved"      # 次の act が実行する
@@ -967,6 +969,8 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
                                    and (state.get("pattern") or {}).get("status") == "draft")
                 judgment = {"kind": "question", "id": qid, "question": q.get("question"),
                             "recommendation": q.get("recommendation"), "answer": answer, "by": author}
+                if q.get("criteria"):
+                    judgment["criteria"] = q["criteria"]
                 if q.get("answered_by") == "goalie-auto":
                     q["auto_answer"] = q["answer"]
                     q["overridden"] = True
@@ -1377,6 +1381,54 @@ def find_precedents(d: Path, state: dict, policy: dict, events: list[dict]) -> l
     return [row for _, row in candidates[:limit]]
 
 
+def add_criteria_prompt(out: list[str], d: Path, state: dict, policy: dict, events: list[dict]) -> None:
+    """承認済みの判断基準を前例の前に載せ、載せた ID を state に残す。読めなければ載せずに続ける。"""
+    import criteria
+    state.pop("criteria_shown", None)
+    ws = workspace_root(d)
+    if ws is None:
+        return
+    try:
+        enabled, limit = criteria.config(policy)
+        if not enabled or not limit or not criteria.folder(ws).is_dir():
+            return
+        judgments = collect_judgments(indexed_work_folder(ws, entry) for entry in load_index(ws)["works"].values())
+        query = "\n".join([state.get("request") or "", *(event.get("text") or "" for event in events)])
+        selected = criteria.select(ws, judgments, query, is_private_work(state), limit, PRECEDENT_MIN_SIMILARITY)
+    except (ValueError, OSError) as error:
+        criteria.warn(error)
+        return
+    if selected:
+        state["criteria_shown"] = [row["id"] for row in selected]
+        out.extend(criteria.prompt_lines(selected))
+
+
+def followed_criteria(state: dict, prop: dict) -> list[str]:
+    """提案が従ったと書いた判断基準のうち、この回の依頼文に載せたもの。"""
+    named = prop.get("criteria")
+    return [ident for ident in state.get("criteria_shown") or [] if ident in named] if isinstance(named, list) else []
+
+
+def comparable_judgments(ws: Path) -> list[dict]:
+    """割れた組を探す材料。出典を確かめられない仕事と提案、人が決めていない提案は除く。"""
+    folders = [indexed_work_folder(ws, entry) for entry in indexed_works(load_index(ws))]
+    rows = collect_judgments(folder for folder in folders
+                             if (state := load_work_state(folder)) and work_source_status(state) == "ok")
+    cache = {}
+    for row in proposal_queue(ws):
+        decision = row.get("decision") or {}
+        if row["status"] == "pending" or not decision.get("by") or decision["by"] == "policy":
+            continue
+        visibility, status = proposal_sources(ws, row, cache)
+        if status == "ok":
+            rows.append({"work": "提案", "kind": "proposal", "id": row["id"], "text": row.get("title"),
+                         "decision": "採用" if row["status"] == "approved" else "見送り",
+                         "recommendation": "", "hit": None, "at": decision.get("at"), "action": "",
+                         "reason": one_line(decision.get("reason")), "options": [],
+                         "detail": one_line(row.get("why")), "criteria": [], "visibility": visibility})
+    return rows
+
+
 def pattern_candidates_path(ws: Path) -> Path:
     return discovery.index_dir(ws) / "pattern-candidates.json"
 
@@ -1644,6 +1696,7 @@ def build_work_prompt(d: Path, state: dict, policy: dict, events: list[dict], re
             out.append(f"- [{check['id']}] {check['text']}（{status}）")
         out.extend(["完了を報告する前に、これらの項目を自分で確認してください。", ""])
     add_prompt_context(out, d, state, events)
+    add_criteria_prompt(out, d, state, policy, events)
     add_precedent_prompt(out, find_precedents(d, state, policy, events), state)
     send_status = (state.get("reply_send") or {}).get("status")
     if send_status == "unknown":
@@ -1966,8 +2019,9 @@ def _tick_work(d: Path, ts: float, *, prefix: str = "") -> bool:
         save_state(d, state)
         record_workspace_wake(workspace, state["inflight"])
         write_json(workspace_file, workspace)
+        shown = {"criteria": state["criteria_shown"]} if state.get("criteria_shown") else {}
         append_journal(d, {"kind": "tick", "result": "wake", "wake_id": wake_id,
-                           "reasons": reasons, "events": len(events)}, ts)
+                           "reasons": reasons, "events": len(events), **shown}, ts)
         print(prefix + "wake: " + ",".join(reasons), flush=True)
         return True
 
@@ -2489,6 +2543,8 @@ def handle_ask(state: dict, prop: dict, ts: float, comments: list[str]) -> dict:
         record["tag"] = tag
     if prop.get("auto_follow") is False:
         record["auto_follow"] = False
+    if followed := followed_criteria(state, prop):
+        record["criteria"] = followed
     if intake:
         state["intake"] = {"status": "asked", "question": qid}
     qs.append(record)
@@ -2686,6 +2742,8 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
                  "summary": summarize(action, prop, policy), "created": iso(ts), "created_ts": ts}
         if registration is not None:
             entry["registration_id"] = registration["id"]
+        if followed := followed_criteria(state, prop):
+            entry["criteria"] = followed
         if level == "auto" and action == "hub.comment":
             comments.append(str(prop["body"]).strip())   # 報告はその場で書く（承認の記録を作らない）
             return {"result": "done"}
@@ -6662,6 +6720,66 @@ def edit_registered_pattern(ws: Path, a) -> None:
                 rejudge_pattern(folder, state, a, ts)
 
 
+def cmd_criteria(a) -> int:
+    import criteria
+    ws = Path(a.dir).resolve()
+    if not a.dir.strip() or not is_workspace(ws):
+        return usage_error(f"ワークスペースではありません: {ws}")
+    try:
+        if a.operation == "import":
+            text = Path(a.file).read_text(encoding="utf-8")
+            with locked(ws, name="criteria.lock"):
+                ident = criteria.add(ws, text)
+            print(f"{ident} 仮説として取り込みました。使うには goalie policy criteria approve {ident} で承認します")
+            return EXIT_OK
+        if a.operation in ("approve", "reject"):
+            if not a.reason.strip():
+                return usage_error("--reason に空白以外の文字を指定してください")
+            status = "approved" if a.operation == "approve" else "retired"
+            with locked(ws, name="criteria.lock"):
+                criteria.decide(ws, a.id, status, a.reason.strip(), getpass.getuser(), iso(now_ts()))
+            print(f"{a.id} {criteria.LABELS[status]}")
+            return EXIT_OK
+        if a.operation == "candidates":
+            return show_split_pairs(ws, a, criteria)
+        if a.operation == "show":
+            path = criteria.card_path(ws, a.id)
+            if not path.is_file():
+                raise ValueError(f"判断基準がありません: {a.id}")
+            print(path.read_text(encoding="utf-8"), end="")
+            return EXIT_OK
+        rows = criteria.rows(ws, collect_judgments(
+            indexed_work_folder(ws, entry) for entry in load_index(ws)["works"].values()))
+        if a.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+            return EXIT_OK
+        for row in rows:
+            title = row["card"]["title"] if row["card"] else "（読めないカード）"
+            print(f"{row['id']} {criteria.LABELS[row['status']]} {title}" + (f"（{row['note']}）" if row["note"] else ""))
+        return EXIT_OK
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"criteria: {e}", file=sys.stderr)
+        return EXIT_USAGE
+
+
+def show_split_pairs(ws: Path, a, criteria) -> int:
+    judgments = comparable_judgments(ws)
+    pairs = criteria.split_pairs(judgments, a.limit)
+    if a.json:
+        print(json.dumps(pairs, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    for number, pair in enumerate(pairs, 1):
+        private = "（非共有）" if pair["left"]["visibility"] == "private" else ""
+        print(f"{number}. 類似度 {pair['score']:.2f}{private}")
+        for row in (pair["left"], pair["right"]):
+            print(f"   {one_line(row['decision'])} [{row['work']} {row['id']}] {one_line(row['text'])}")
+            if a.explain:
+                print(f"      内容: {row['detail'] or 'なし'}")
+                print(f"      理由: {row['reason'] or 'なし'}")
+    print(f"割れた組: {len(pairs)} 件（人の判断 {len(judgments)} 件から、上位 {a.limit} 件まで）")
+    return EXIT_OK
+
+
 def cmd_patterns(a) -> int:
     ws = Path(a.dir).resolve()
     if not a.dir.strip() or not is_workspace(ws):
@@ -7177,6 +7295,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dir", required=True, help="ハブまたは目標のフォルダ")
     p.add_argument("--candidate", required=True, help="候補ポリシーの JSON ファイル")
     p.set_defaults(func=cmd_policy_simulate)
+    p = sub.add_parser("criteria", help="判断基準の取り込み・承認と、判断が割れた組の一覧")
+    criteria = p.add_subparsers(dest="operation", required=True)
+    for operation, text in (("import", "判断基準のファイルを仮説として取り込む"), ("list", "判断基準の一覧"),
+                            ("show", "判断基準の全文"), ("approve", "いまの内容で使う"), ("reject", "使わない"),
+                            ("candidates", "似た状況で判断が割れた組（読み取り専用）")):
+        p = criteria.add_parser(operation, help=text)
+        p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
+        if operation == "import":
+            p.add_argument("file", help="判断基準の Markdown ファイル")
+        if operation in ("show", "approve", "reject"):
+            p.add_argument("id", help="判断基準の ID")
+        if operation in ("approve", "reject"):
+            p.add_argument("--reason", required=True, help="判断の理由")
+        if operation in ("list", "candidates"):
+            p.add_argument("--json", action="store_true")
+        if operation == "candidates":
+            p.add_argument("--explain", action="store_true", help="内容と理由も出す")
+            p.add_argument("--limit", type=int, choices=range(1, 101), default=20, metavar="件数", help="1〜100（既定 20）")
+        p.set_defaults(func=cmd_criteria)
     p = sub.add_parser("patterns", help="パターン候補の採否、登録済みパターンの改訂と再判定")
     patterns = p.add_subparsers(dest="operation", required=True)
     for operation in ("list", "show", "approve", "reject"):
