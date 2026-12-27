@@ -1,4 +1,15 @@
-"""Wiki の整理と長期記憶の昇華を日次で行う。
+"""Wiki の整理と長期記憶の昇華を、未処理の件数に応じた間隔（既定 15 分〜日次）で少しずつ行う。
+
+1 回に見るのは既定で Wiki 2 ページ・記憶 1 件だけ。続きは台帳（各ページの確認日時や次の読み始め）から再開する。
+1 日に新しく見る総量は既定で 20 ページ・10 件まで（台帳の daily に当日の件数を残す。手動の実行でも効く）。
+上限に達しても、回答の読み取り・退避・監査・まとめの更新は止めない。
+処理済みも永久には外さない。版が同じでも recheck_days（既定 30 日）ごとにページも記憶も再訪し（繰り返し見ると
+新しい発見がある）、周囲（index.md・SCHEMA.md・リンク先・同じ題や本文のページ、記憶なら同じ主題のページ）が変わって
+所見が変わるページは期限を待たずに再訪する。再訪で同じ案になれば提案は重複させず、確認日時だけを進める。
+各回の終わりに残りの未処理（新規・変更・周囲の変化）と再訪待ち（期限切れの再訪）の件数を台帳の backlog に残し、
+batch の番の間隔をその合計から決める（interval_rule。多い・不明なら 15 分、少なければ 30 分、0 件が続けば
+60 分→360 分→日次。日次より広げないので安定期も再訪の巡回は続く）。
+合計が backlog_busy 件以上の回は、1 回の上限を 2 倍まで広げる（1 日の上限はそのまま）。
 
 可逆な追加は自動、定型の修正はまとめて承認、判断や共有範囲の確認が必要な案は個別に扱う。
 Obsidian の提案とまとめから回答を読み、版・区分を再確認して反映する。記憶、原文、digest は変更しない。
@@ -33,18 +44,35 @@ LOCK = Path(".goalie/knowledge-curate.lock")
 CONFIG = Path(".goalie/config/goalie.json")
 FOLDER = "curate"               # 提案ノートの置き場所（Wiki の中。非共有は private/curate）
 VERSION = 1
-MAX_PAGES = 20
-MAX_MEMORIES = 10
+MAX_PAGES = 2                   # 1 回（15 分ごと）に見る Wiki のページ数
+MAX_MEMORIES = 1                # 1 回に見る昇華候補の記憶の数
+MAX_PAGES_PER_DAY = 20          # 1 日に新しく見る Wiki のページ数の上限（15 分ごとに回しても総量はこれまでの日次と同じ）
+MAX_MEMORIES_PER_DAY = 10       # 1 日に新しく見る昇華候補の記憶の数の上限
 STALE_DAYS = 180
-RECHECK_DAYS = 30               # 版が同じでも、この日数を過ぎたページは見直す（index やほかのページが変わるため）
+RECHECK_DAYS = 30               # 版が同じでも、この日数を過ぎたページ・記憶は再訪する（index やほかのページが変わるため）
 SHORT_CHARS = 100               # 本文がこれ未満なら短小（wiki_lint と同じ）
 MIN_SCORE = 4.0                 # 昇華候補にする記憶の点の下限
 MIN_MEMORY_BODY = 80            # 切り出せる本文の最低文字数
 MIN_DUPLICATE = 30              # 本文の一致を見る最低文字数（空に近いページどうしを重複にしない）
 KEEP_DAYS = 30                  # 片付いた提案を台帳に残す日数
 DRAFT_CHARS = 1200
+# 未処理の件数による番の間隔（batch の knowledge_curate 段。schedule.knowledge_curate を書けばそちらで固定）。
+BACKLOG_BUSY = 100              # 未処理がこの件数以上なら「多い」（15 分ごと・1 回の上限を 2 倍）
+SMALL_BACKLOG = 20              # 未処理がこの件数以下なら「少ない」（30 分ごと）
+INTERVAL_BUSY_MIN = 15          # 未処理が多い・不明（導入期）・少なくない
+INTERVAL_SMALL_MIN = 30         # 未処理が少ない
+INTERVAL_IDLE_MIN = 60          # 未処理 0 件になって 1 日未満
+INTERVAL_IDLE_DAY_MIN = 360     # 未処理 0 件が 1 日以上
+INTERVAL_DAILY_MIN = 1440       # 未処理 0 件が idle_days_to_daily 日以上（日次相当）
+IDLE_DAYS_TO_DAILY = 3
+BUSY_FACTOR = 2                 # 未処理が多い回の 1 回の上限の倍率（1 日の上限は変えない）
 LIMITS = {"max_pages": (MAX_PAGES, 1, 200), "max_memories": (MAX_MEMORIES, 1, 100),
-          "stale_days": (STALE_DAYS, 1, 3650), "recheck_days": (RECHECK_DAYS, 1, 365)}
+          "max_pages_per_day": (MAX_PAGES_PER_DAY, 1, 5000), "max_memories_per_day": (MAX_MEMORIES_PER_DAY, 1, 2000),
+          "stale_days": (STALE_DAYS, 1, 3650), "recheck_days": (RECHECK_DAYS, 1, 365),
+          "backlog_busy": (BACKLOG_BUSY, 1, 100000), "small_backlog": (SMALL_BACKLOG, 1, 100000),
+          "interval_busy_min": (INTERVAL_BUSY_MIN, 1, 1440), "interval_small_min": (INTERVAL_SMALL_MIN, 1, 1440),
+          "interval_idle_min": (INTERVAL_IDLE_MIN, 1, 1440), "interval_idle_day_min": (INTERVAL_IDLE_DAY_MIN, 1, 1440),
+          "interval_daily_min": (INTERVAL_DAILY_MIN, 1, 1440), "idle_days_to_daily": (IDLE_DAYS_TO_DAILY, 1, 365)}
 EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
 PAGE_DIRS = (("atom", Path("atom")), ("topic", Path("topic")),
              ("atom", Path("wiki/atoms")), ("topic", Path("wiki/topics")),
@@ -140,15 +168,134 @@ def settings(hub: Path) -> dict:
         data = {}
     except (OSError, ValueError) as exc:
         raise ValueError(f"{CONFIG} を読めません ({type(exc).__name__})") from exc
-    raw = data.get("knowledge_curate") if isinstance(data, dict) else None
+    return settings_from(data)
+
+
+def settings_from(data) -> dict:
+    """読み込んだ goalie.json（辞書）から settings と同じ形を作る（stages が渡す設定にも使う）。"""
+    data = data if isinstance(data, dict) else {}
+    raw = data.get("knowledge_curate")
     raw = raw if isinstance(raw, dict) else {}
+    schedule = data.get("schedule") if isinstance(data.get("schedule"), dict) else {}
     out = {"enabled": raw.get("enabled") is not False,
            # 非共有をモデルに渡してよいかは、集約の intake.allow_private_copilot とは別に、明示した場合だけ。
-           "allow_private_model": raw.get("allow_private_model") is True}
+           "allow_private_model": raw.get("allow_private_model") is True,
+           # 本人が schedule.knowledge_curate を書いたら、その固定の番を使う（未処理の件数で間隔を変えない）。
+           # 判定は stages.slow_stages（規則が空でなければ採用）と同じ。
+           "fixed_schedule": bool(schedule.get("knowledge_curate"))}
     for key, (default, low, high) in LIMITS.items():
         value = raw.get(key)
         out[key] = value if type(value) is int and low <= value <= high else default
     return out
+
+
+def default_settings() -> dict:
+    return settings_from({})
+
+
+# ---------------------------------------------------------------- 未処理の件数と番の間隔
+
+def record_backlog(ledger: dict, remaining: dict, stamp: str, recheck: dict | None = None) -> None:
+    """この回の終わりの未処理を台帳に残す。0 件になった時刻を zero_since に残し、0 件でなくなったら消す。
+
+    pages・memories は「未処理（新規・変更・周囲の変化）＋再訪待ち（版が同じまま recheck_days を過ぎた分）」の合計。
+    recheck にそのうちの再訪待ちの内訳を残す（番の間隔は合計で決める。安定期でも再訪が滞れば間隔が戻る）。"""
+    prior = ledger.get("backlog")
+    total = remaining["pages"] + remaining["memories"]
+    recheck = recheck or {}
+    zero = ""
+    if total == 0:
+        kept = prior.get("zero_since") if prior and prior["pages"] + prior["memories"] == 0 else ""
+        zero = kept or stamp
+    ledger["backlog"] = {"pages": remaining["pages"], "memories": remaining["memories"], "at": stamp,
+                         "zero_since": zero,
+                         "recheck": {kind: min(max(int(recheck.get(kind, 0)), 0), remaining[kind])
+                                     for kind in ("pages", "memories")}}
+
+
+def _backlog(value) -> dict | None:
+    """台帳の backlog の検証。形が違えば None（不明。間隔は導入期と同じ扱いになる）。
+
+    再訪待ちの内訳（recheck）を持たない記録（この版より前の台帳）は、再訪待ち 0 件として読む。"""
+    if not (isinstance(value, dict) and set(value) in ({"pages", "memories", "at", "zero_since"},
+                                                       {"pages", "memories", "at", "zero_since", "recheck"})
+            and all(type(value[k]) is int and value[k] >= 0 for k in ("pages", "memories"))
+            and isinstance(value["at"], str) and _stamp_ts(value["at"])
+            and isinstance(value["zero_since"], str)
+            and (value["zero_since"] == "" or _stamp_ts(value["zero_since"]))
+            and (value["zero_since"] == "") == (value["pages"] + value["memories"] > 0)):
+        return None
+    recheck = value.get("recheck", {"pages": 0, "memories": 0})
+    if not (isinstance(recheck, dict) and set(recheck) == {"pages", "memories"}
+            and all(type(recheck[k]) is int and 0 <= recheck[k] <= value[k] for k in ("pages", "memories"))):
+        return None
+    return {**value, "recheck": dict(recheck)}
+
+
+def busy(backlog: dict | None, conf: dict) -> bool:
+    """未処理＋再訪待ちが多いか（不明は多いとみなさない。1 回の上限を広げるのは数えた後だけ）。"""
+    return backlog is not None and backlog["pages"] + backlog["memories"] >= conf["backlog_busy"]
+
+
+def interval_rule(backlog: dict | None, conf: dict, now: dt.datetime, *, unreadable: bool = False) -> dict:
+    """未処理＋再訪待ちの件数から batch の番の規則を決める（決定的。モデルの判断は使わない）。
+
+    返すのは {"every_min": 分, "reason": 理由}。理由は「…ため N 分ごと」の「…」の部分で、stages.decide が
+    次回の理由（batch.json の next_reason・開始のログ）に使う。0 件が続いても間隔は interval_daily_min（既定 1440 分）
+    より広げず、止めない（安定期も再訪の巡回は続け、再訪待ちが溜まれば件数に入るので間隔が戻る）。"""
+    if backlog is None:
+        why = "台帳を読めない（導入期と同じ扱い）" if unreadable else "未処理の件数がまだ分からない（導入期）"
+        return {"every_min": conf["interval_busy_min"], "reason": why}
+    total = backlog["pages"] + backlog["memories"]
+    if total >= conf["backlog_busy"]:
+        return {"every_min": conf["interval_busy_min"], "reason": f"未処理＋再訪待ち {total} 件と多い"}
+    if total > conf["small_backlog"]:
+        return {"every_min": conf["interval_busy_min"], "reason": f"未処理＋再訪待ち {total} 件の"}
+    if total > 0:
+        return {"every_min": conf["interval_small_min"], "reason": f"未処理＋再訪待ち {total} 件と少ない"}
+    try:
+        since = dt.datetime.fromisoformat(backlog["zero_since"])
+        idle = now - (since if since.tzinfo or not now.tzinfo else since.replace(tzinfo=now.tzinfo))
+    except (TypeError, ValueError):
+        idle = dt.timedelta(0)
+    days = conf["idle_days_to_daily"]
+    if idle >= dt.timedelta(days=days):
+        return {"every_min": conf["interval_daily_min"], "reason": f"未処理・再訪待ちとも 0 件が {days} 日以上続いた"}
+    if idle >= dt.timedelta(days=1):
+        return {"every_min": conf["interval_idle_day_min"], "reason": "未処理・再訪待ちとも 0 件が 1 日以上続いた"}
+    return {"every_min": conf["interval_idle_min"], "reason": "未処理・再訪待ちとも 0 件になって 1 日未満の"}
+
+
+def backlog_counts(backlog: dict) -> str:
+    """「未処理 ページ a・記憶 b、再訪待ち ページ c・記憶 d」（未処理は再訪待ちを除いた新規・変更・周囲の変化の分）。"""
+    recheck = backlog.get("recheck") or {"pages": 0, "memories": 0}
+    return (f"未処理 ページ {backlog['pages'] - recheck['pages']}・記憶 {backlog['memories'] - recheck['memories']}、"
+            f"再訪待ち ページ {recheck['pages']}・記憶 {recheck['memories']}")
+
+
+def backlog_line(backlog: dict, conf: dict, now: dt.datetime) -> str:
+    """doctor と結果の要約に出す 1 行。件数・間隔・理由だけ（対象の名前・パスは出さない）。"""
+    total = backlog["pages"] + backlog["memories"]
+    line = f"未処理＋再訪待ち {total} 件（{backlog_counts(backlog)}、{_stamp(backlog['at'])} 時点）。"
+    if conf.get("fixed_schedule"):
+        return line + "間隔は設定（schedule）で固定しています"
+    rule = interval_rule(backlog, conf, now)
+    return line + f"いまは {rule['every_min']} 分ごと（{rule['reason']}ため）"
+
+
+def schedule_rule(hub: Path, config: dict | None = None, now: dt.datetime | None = None) -> dict:
+    """batch の knowledge_curate 段の番の規則（schedule.knowledge_curate が無いとき）。
+
+    台帳が無い・読めない・壊れているときも例外を出さず、導入期と同じ間隔にする（batch のほかの段を止めない）。"""
+    now = now or _now()
+    try:
+        conf = settings_from(config) if config is not None else settings(hub)
+    except ValueError:
+        conf = default_settings()
+    try:
+        return interval_rule(load_ledger(hub).get("backlog"), conf, now)
+    except Exception:  # noqa: BLE001 - 台帳の異常は導入期と同じ扱いにして、段の判定は続ける
+        return interval_rule(None, conf, now, unreadable=True)
 
 
 def model_allowed(conf: dict, visibility: str) -> bool:
@@ -422,7 +569,8 @@ def load_ledger(hub: Path) -> dict:
     for ident, row in targets.items():
         if (not isinstance(row, dict) or not re.match(r"^(wiki|ltm):.", ident)
                 or not isinstance(row.get("hash"), str) or row.get("visibility") not in intake.VISIBILITIES
-                or not isinstance(row.get("checked_at", ""), str) or type(row.get("missing", False)) is not bool):
+                or not isinstance(row.get("checked_at", ""), str) or type(row.get("missing", False)) is not bool
+                or not isinstance(row.get("context", ""), str)):
             raise ValueError(f"{path} の対象の記録が不正です")
     for key, row in proposals.items():
         if (not isinstance(row, dict) or not re.fullmatch(r"kp-[0-9a-f]{20}", key)
@@ -465,9 +613,20 @@ def load_ledger(hub: Path) -> dict:
     hold = data.get("hold")
     if hold is not None and not (isinstance(hold, dict) and all(isinstance(v, str) for v in hold.values())):
         raise ValueError(f"{path} の反映保留の記録が不正です")
+    daily = data.get("daily", {"date": "", "pages": 0, "memories": 0})
+    if not (isinstance(daily, dict) and set(daily) == {"date", "pages", "memories"}
+            and isinstance(daily["date"], str) and (daily["date"] == "" or re.fullmatch(r"\d{4}-\d{2}-\d{2}", daily["date"]))
+            and all(type(daily[k]) is int and daily[k] >= 0 for k in ("pages", "memories"))):
+        raise ValueError(f"{path} の日次の件数の記録が不正です")
     out = {"version": VERSION, "mode": "tiered", "targets": targets, "proposals": proposals, "warnings": warnings,
            "backlog_next": data.get("backlog_next") is True,
-           "memory_backlog_next": data.get("memory_backlog_next") is True}
+           "memory_backlog_next": data.get("memory_backlog_next") is True,
+           "daily": dict(daily)}
+    # 未処理の件数は番の間隔を決めるための控え（作り直せる値）。旧台帳に無い・形が違うときは不明として外す
+    # （台帳全体を不正にしない。次の回の終わりに数え直して残す）。
+    backlog = _backlog(data.get("backlog"))
+    if backlog is not None:
+        out["backlog"] = backlog
     for row in proposals.values():
         if "tier" not in row:
             # 移行: 提案だけの旧台帳の承認待ちは、承認なしで反映しない（一度承認待ちに置く）。
@@ -597,10 +756,12 @@ def _stamp(value) -> str:
         return "不明"
 
 
-def doctor_lines(hub: Path) -> list[str]:
-    """doctor に出す行。反映保留の理由と開始時刻、未解消の警告の件数と最古の検出時刻だけ（対象名・パスは出さない）。
+def doctor_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
+    """doctor に出す行。反映保留の理由と開始時刻、未解消の警告の件数と最古の検出時刻、
+    未処理の件数といまの番の間隔・理由だけ（対象名・パスは出さない）。
 
-    台帳が無ければ何も出さない。無効化されていても台帳に残っていれば出す。台帳が壊れていたら警告 1 行だけ。"""
+    台帳が無ければ何も出さない。無効化されていても台帳に残っていれば出す。台帳が壊れていたら警告 1 行だけ。
+    未処理の件数をまだ数えていない台帳（旧台帳）では、未処理の行は出さない。"""
     path = layout.at(Path(hub), LEDGER)
     if not path.exists() and not path.is_symlink():
         return []
@@ -626,6 +787,13 @@ def doctor_lines(hub: Path) -> list[str]:
         oldest = min(known, key=moment) if known else "不明"
         total = sum(row["count"] for row in open_rows)
         lines.append(f"警告 ナレッジの整理 — 未解消の警告 {len(open_rows)} 種・計 {total} 件（最古 {oldest}）")
+    backlog = ledger.get("backlog")
+    if backlog is not None:
+        try:
+            conf = settings(hub)
+        except ValueError:
+            conf = default_settings()
+        lines.append("正常 ナレッジの整理 — " + backlog_line(backlog, conf, now or _now()))
     return lines
 
 
@@ -837,12 +1005,25 @@ def _stamp_ts(value: str) -> float:
         return 0.0
 
 
-def due(ledger: dict, target: dict, now: dt.datetime, recheck_days: int) -> bool:
+def due_kind(ledger: dict, target: dict, now: dt.datetime, recheck_days: int, context: str | None = None) -> str:
+    """対象を今回見るか。"changed"（新規・版や区分の変更・周囲の変化）、"recheck"（版が同じまま recheck_days を過ぎた
+    再訪）、""（見ない）。処理済みも永久には外さず、recheck_days ごとに見直す（繰り返し見ると新しい発見がある）。
+
+    context は周囲の状態の要約（context_signature）。台帳に前回の要約があって、今と違えば期限を待たずに見る
+    （要約を持たない旧台帳の行は、次の再訪で残すまで周囲の変化では見ない。導入時に全件が一度に戻らないように）。"""
     row = ledger["targets"].get(target["identity"])
     if (row is None or row["hash"] != target["version"] or row.get("missing")
             or row["visibility"] != target["visibility"]):     # 出典の区分が変われば版が同じでも見直す
-        return True
-    return _stamp_ts(row.get("checked_at", "")) < (now - dt.timedelta(days=recheck_days)).timestamp()
+        return "changed"
+    if context is not None and "context" in row and row["context"] != context:
+        return "changed"
+    if _stamp_ts(row.get("checked_at", "")) < (now - dt.timedelta(days=recheck_days)).timestamp():
+        return "recheck"
+    return ""
+
+
+def due(ledger: dict, target: dict, now: dt.datetime, recheck_days: int) -> bool:
+    return bool(due_kind(ledger, target, now, recheck_days))
 
 
 # ---------------------------------------------------------------- 整理の判定（決定的）
@@ -892,6 +1073,20 @@ def page_findings(page: dict, ctx: dict, conf: dict, today: dt.date) -> list[dic
     if length < SHORT_CHARS:
         out.append(_finding("short", [page], length=length))
     return out
+
+
+def context_signature(findings: list[dict]) -> str:
+    """ページの所見のうち、周囲（index.md・SCHEMA.md・リンク先・同じ題や本文のページ・出典の有無）で変わりうる部分の要約。
+
+    前回見たときと違えば、そのページの版が同じでも再訪を早める（due_kind）。決定的で、モデルは使わない。
+    所見の種類と、相手のページ・壊れたリンク・未登録タグ・欠けた出典など周囲に依存する詳細だけを使う
+    （検証期限切れの経過日数のように毎日変わる値は入れない。期限を越えたかどうかは種類の有無で表れる）。"""
+    parts = []
+    for finding in findings:
+        detail = {k: v for k, v in finding["detail"].items() if k not in ("days", "length", "keep")}
+        parts.append([finding["kind"], sorted(t["identity"] for t in finding["targets"]), detail])
+    parts.sort(key=lambda part: json.dumps(part, ensure_ascii=False, sort_keys=True))
+    return _sha(json.dumps(parts, ensure_ascii=False, sort_keys=True))[:16]
 
 
 def _body_keys(body: str, title: str) -> tuple[str, str] | None:
@@ -1227,7 +1422,9 @@ def run(hub: Path, *, max_pages: int | None = None, max_memories: int | None = N
     if paths is None:
         return {"state": "no-wiki"}
     now = now or _now()
-    conf = dict(conf, max_pages=max_pages or conf["max_pages"], max_memories=max_memories or conf["max_memories"])
+    # 1 回の上限を引数で明示した手動の実行では、未処理が多くても上限を広げない。
+    conf = dict(conf, max_pages=max_pages or conf["max_pages"], max_memories=max_memories or conf["max_memories"],
+                widen=not (max_pages or max_memories))
     lock = layout.at(hub, LOCK)
     try:
         with runner.result_export_lock(lock):
@@ -1252,8 +1449,14 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
     today = now.date()
     found: list[tuple[str, str]] = []
     result = {"state": "done", "pages": 0, "memories": 0, "proposals": {"public": 0, "private": 0},
-              "rejected": 0, "resolved": 0, "remaining": {"pages": 0, "memories": 0}, "failed": [],
+              "rejected": 0, "resolved": 0, "remaining": {"pages": 0, "memories": 0},
+              "recheck": {"pages": 0, "memories": 0}, "failed": [],
               "missing": 0, "withdrawn": 0, "restored": 0, "hold": ""}
+    if conf.get("widen") and busy(ledger.get("backlog"), conf):
+        # 未処理が多い（導入期で過去の分が多い）回は、1 回の上限を 2 倍まで広げる。1 日の上限（daily_limit）は
+        # そのまま効くので、1 日に新しく見る総量は増えない。
+        conf = dict(conf, **{key: min(conf[key] * BUSY_FACTOR, LIMITS[key][2]) for key in ("max_pages", "max_memories")})
+        result["widened"] = {"pages": conf["max_pages"], "memories": conf["max_memories"]}
     if not wiki.is_dir():
         return {**result, "state": "no-wiki"}
     try:
@@ -1265,6 +1468,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
         return {**result, "warnings": {"private": 1}}
     # 前回、ファイルを書いた後に台帳を保存できずに止まった反映は、版を照合して元に戻す。
     journal_ok = reconcile_journal(wiki, ledger, found, stamp)
+    start_day(ledger, today)
     base = copy.deepcopy(ledger)
     # 読み取りに失敗した層は処理しない（片方の失敗でもう片方は止めない）。失敗した層の対象は欠落の印も付けない。
     scanned: dict[str, dict] = {}
@@ -1307,6 +1511,17 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime) -> di
             print(f"knowledge_curate: {phase} の処理に失敗しました ({type(exc).__name__})", file=sys.stderr)
             found.append(("failed", phase))
             result["failed"].append(phase)
+    # 1 日の上限で新しい整理・昇華を止めても、回答の読み取り・退避・監査・まとめの更新は続ける。
+    result["daily"] = {"date": ledger["daily"]["date"],
+                       **{kind: {"done": ledger["daily"][kind], "limit": conf[f"max_{kind}_per_day"]}
+                          for kind in ("pages", "memories")}}
+    # 未処理＋再訪待ちの件数は、両方の層を数えきれた回だけ残す（読めなかった層を 0 件と取り違えて間隔を延ばさない）。
+    if not result["failed"]:
+        record_backlog(ledger, result["remaining"], stamp, result["recheck"])
+        rule = interval_rule(ledger["backlog"], conf, now)
+        result["backlog"] = {**result["remaining"], "recheck": dict(ledger["backlog"]["recheck"]),
+                             "fixed": conf.get("fixed_schedule") is True,
+                             "interval_min": rule["every_min"], "reason": rule["reason"]}
     mark_missing(ledger, scanned, found, result)
     audit_shared(hub, wiki, ledger["proposals"], pages, tokens, found, result)
     if any(kind == "withdraw_failed" for kind, _ in found):
@@ -2714,25 +2929,62 @@ def keeper(targets: list[dict], index: set[str]) -> str:
     return min(targets, key=order)["identity"]
 
 
+def start_day(ledger: dict, today: dt.date) -> None:
+    """日次の件数を今日のものにする（日付が変われば数え直す）。"""
+    if ledger["daily"].get("date") != today.isoformat():
+        ledger["daily"] = {"date": today.isoformat(), "pages": 0, "memories": 0}
+
+
+def daily_limit(ledger: dict, conf: dict, kind: str) -> int:
+    """この回に新しく見てよい数。1 回の上限と、1 日の上限の残りの小さい方（残りが無ければ 0）。"""
+    room = max(0, conf[f"max_{kind}_per_day"] - ledger["daily"][kind])
+    return min(conf[f"max_{kind}"], room)
+
+
 def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, result) -> None:
-    pending = [ident for ident, page in pages.items() if due(ledger, page, now, conf["recheck_days"])]
+    ctx = {"wiki": wiki, "index": index_links(wiki), "tags": registered_tags(wiki), "names": vault_names(vault),
+           "titles": {normalize(n) for p in pages.values() for n in [p["title"], *p["aliases"]] if n}}
+    groups = group_findings(pages)
+    by_page: dict[str, list[dict]] = {}
+    for finding in groups:
+        for target in finding["targets"]:
+            by_page.setdefault(target["identity"], []).append(finding)
+    # 所見は全ページについて決定的に出し（モデルは使わない）、周囲で変わりうる部分の要約を前回と比べる。
+    # index.md・SCHEMA.md・リンク先・同じ題や本文のページが変わってそのページの所見が変わるなら、版が同じでも再訪を早める。
+    findings_of: dict[str, list[dict]] = {}
+    for ident, page in pages.items():
+        try:
+            findings_of[ident] = page_findings(page, ctx, conf, today) + by_page.get(ident, [])
+        except (OSError, ValueError):
+            # 所見を出せないページは、この回は周囲の変化を判断しない（版と期限だけで決める）。選ばれたら下で
+            # もう一度出し、失敗はその層の失敗として扱う（選んだ数は 1 日の総量に数えてから）。
+            continue
+    contexts = {ident: context_signature(found) for ident, found in findings_of.items()}
+    kinds = {ident: due_kind(ledger, page, now, conf["recheck_days"], contexts.get(ident))
+             for ident, page in pages.items()}
+    pending = [ident for ident, kind in kinds.items() if kind]
     latest = {i: pages[i]["mtime"] for i in pending}
     oldest = {}
     for ident in pending:
         row = ledger["targets"].get(ident)
+        # 版が同じページ（再訪・周囲の変化）は前回見た時刻、新規・変更は更新時刻で古い順に並べる。古い順の枠が
+        # 再訪にも効くので、新規・変更が続いても再訪が永久に後回しにはならない（allocate）。
         oldest[ident] = (_stamp_ts(row.get("checked_at", "")) if row and row["hash"] == pages[ident]["version"]
                          else pages[ident]["mtime"])
-    limit = conf["max_pages"]
-    chosen = allocate(pending, latest, oldest, bonus, limit, ledger["backlog_next"])
+    limit = daily_limit(ledger, conf, "pages")
+    chosen = allocate(pending, latest, oldest, bonus, limit, ledger["backlog_next"]) if limit > 0 else []
+    ledger["daily"]["pages"] += len(chosen)   # 選んだ数を数える（失敗して次に再試行する対象も総量に入れる）
+    if pending and len(chosen) < min(conf["max_pages"], len(pending)):
+        result["daily_capped"] = True
     if limit == 1 and pending:
         ledger["backlog_next"] = not ledger["backlog_next"]
-    ctx = {"wiki": wiki, "index": index_links(wiki), "tags": registered_tags(wiki), "names": vault_names(vault),
-           "titles": {normalize(n) for p in pages.values() for n in [p["title"], *p["aliases"]] if n}}
-    groups = group_findings(pages)
+    rechecked = 0
     for ident in chosen:
         page = pages[ident]
-        findings = page_findings(page, ctx, conf, today)
-        findings += [f for f in groups if ident in {t["identity"] for t in f["targets"]}]
+        if ident not in findings_of:
+            findings_of[ident] = page_findings(page, ctx, conf, today) + by_page.get(ident, [])
+            contexts[ident] = context_signature(findings_of[ident])
+        findings = findings_of[ident]
         keys, ok = set(), ident not in writer.blocked
         for finding in findings:
             keep = ""
@@ -2749,37 +3001,58 @@ def curate_wiki(wiki, vault, pages, ledger, conf, now, today, bonus, writer, res
         if ok and writer.wiki_ready and close_stale(
                 ledger, wiki, ident, keys, writer.stamp, result, WIKI_KINDS, writer.found):
             ledger["targets"][ident] = {"hash": page["version"], "visibility": page["visibility"],
-                                        "checked_at": writer.stamp, "missing": False}
+                                        "checked_at": writer.stamp, "missing": False, "context": contexts[ident]}
             result["pages"] += 1
+            rechecked += kinds[ident] == "recheck"
     result["remaining"]["pages"] = len(pending) - result["pages"]
+    # 残りのうち、版も周囲も変わらず再訪の期限だけが過ぎたもの（再訪待ち）。番の間隔の材料として内訳を残す。
+    result.setdefault("recheck", {"pages": 0, "memories": 0})["pages"] = (
+        sum(kind == "recheck" for kind in kinds.values()) - rechecked)
 
 
 def curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, result) -> None:
-    if not writer.scan_complete:
-        return
     candidates = memory_candidates(memories, pages, today)
+    pending = []
+    partners = {}
+    kinds = {}
+    for key, memory in candidates.items():
+        page = same_subject(memory, pages)
+        partners[key] = page
+        subject = [page["identity"], page["version"]] if page else []
+        row = ledger["targets"].get(key, {})
+        # 記憶もページと同じ recheck_days で再訪する（見送った案を出し直す機会にもなる）。同じ主題のページが
+        # 現れた・変わった（subject）ときは周囲の変化として期限を待たずに見る。
+        # 再訪で同じ案になれば、propose が既存の提案（承認待ち・却下・期限切れ・反映済み）のキーを返すだけで、
+        # 提案は重複させず確認日時だけを進める。
+        kind = "changed" if row.get("subject") != subject else due_kind(ledger, memory, now, conf["recheck_days"])
+        if kind:
+            pending.append(key)
+            kinds[key] = kind
+    recheck_total = sum(kind == "recheck" for kind in kinds.values())
+    result.setdefault("recheck", {"pages": 0, "memories": 0})["memories"] = recheck_total
+    if not writer.scan_complete:
+        # 入力が欠落した回は昇華の案を出さないが、未処理の件数だけは数える（番の間隔に使う。読めないページの分
+        # 昇華済みを見落として多めに数えても、間隔が短くなるだけで安全側）。
+        result["remaining"]["memories"] = len(pending)
+        return
     # 既に昇華された記憶、無効になった記憶の案は片付ける。入力が欠落した回は判断を保留する。
     inactive = (memories.keys() - candidates.keys()) & ledger["targets"].keys()
     for ident in sorted(inactive):
         if "subject" in ledger["targets"][ident] and close_stale(
                 ledger, writer.wiki, ident, set(), writer.stamp, result, SUBLIMATE_KINDS, writer.found):
             ledger["targets"][ident].pop("subject", None)
-    pending = []
-    partners = {}
-    for key, memory in candidates.items():
-        page = same_subject(memory, pages)
-        partners[key] = page
-        subject = [page["identity"], page["version"]] if page else []
-        row = ledger["targets"].get(key, {})
-        if row.get("subject") != subject or due(ledger, memory, now, 10 ** 5):
-            pending.append(key)
     epoch = lambda day: dt.datetime.combine(day, dt.time()).timestamp() if day else 0.0  # noqa: E731
     latest = {k: max(epoch(candidates[k]["updated"]), candidates[k]["mtime"]) for k in pending}
-    oldest = {k: epoch(candidates[k]["created"]) or candidates[k]["mtime"] for k in pending}
+    # 再訪（版も主題も同じ）は前回見た時刻、それ以外は作られた日で古い順に並べる（ページと同じく古い順の枠が再訪に効く）。
+    oldest = {k: (_stamp_ts(ledger["targets"][k].get("checked_at", "")) if kinds[k] == "recheck"
+                  else epoch(candidates[k]["created"]) or candidates[k]["mtime"]) for k in pending}
     # 同点なら点の高い記憶を先に。学習の補助点（却下の履歴）は処理順だけに使う。
     order_bonus = {k: bonus.get(k, 0.0) * 100 + candidates[k]["score"] for k in pending}
-    limit = conf["max_memories"]
-    chosen = allocate(pending, latest, oldest, order_bonus, limit, ledger["memory_backlog_next"])
+    limit = daily_limit(ledger, conf, "memories")
+    chosen = allocate(pending, latest, oldest, order_bonus, limit, ledger["memory_backlog_next"]) if limit > 0 else []
+    ledger["daily"]["memories"] += len(chosen)
+    if pending and len(chosen) < min(conf["max_memories"], len(pending)):
+        result["daily_capped"] = True
     if limit == 1 and pending:
         ledger["memory_backlog_next"] = not ledger["memory_backlog_next"]
     for key in chosen:
@@ -2795,7 +3068,9 @@ def curate_memories(memories, pages, ledger, conf, now, today, bonus, writer, re
                                       "subject": [page["identity"], page["version"]] if page else [],
                                       "checked_at": writer.stamp, "missing": False}
             result["memories"] += 1
+            recheck_total -= kinds[key] == "recheck"
     result["remaining"]["memories"] = len(pending) - result["memories"]
+    result["recheck"]["memories"] = recheck_total
 
 
 def mark_missing(ledger: dict, scanned: dict, found: list, result: dict) -> None:
@@ -2949,9 +3224,10 @@ def quarantine_note(path: Path, directory: Path) -> None:
 
 
 def prune(ledger: dict, stamp: str, gone=frozenset()) -> None:
-    """片付いた提案は KEEP_DAYS で外す。却下は、対象の版が変わって効かなくなったものだけを外す。
+    """片付いた提案は KEEP_DAYS で外す。却下と期限切れは、対象の版が変わって効かなくなったものだけを外す
+    （処理済みも再訪するので、版が今のままの却下・期限切れを外すと同じ案を出し直してしまう）。
 
-    反映・判断・期限切れ・手作業待ちの履歴は HISTORY_DAYS で外す。ただし学習の連続判定に要る、
+    反映・判断・手作業待ちの履歴は HISTORY_DAYS で外す。ただし学習の連続判定に要る、
     種類・区分ごとの直近 GRADUATE_DAYS 日分と直近 PAUSE_REJECTS 件の判断は残す。
     共有側に対象の名前を書いた反映（retained）は、撤回・取り消しが済むか対象が消える（gone）まで外さない。"""
     applied = ledger["applied"]
@@ -2980,10 +3256,9 @@ def prune(ledger: dict, stamp: str, gone=frozenset()) -> None:
         elif row["state"] in ("applied", "manual") and _older(closed, stamp, HISTORY_DAYS):
             del ledger["proposals"][key]
         elif row["state"] in ("rejected", "expired"):
-            # 却下日ではなく、旧版になった日から保持期間を数える。期限切れは HISTORY_DAYS でも外す。
-            if row["state"] == "expired" and _older(closed, stamp, HISTORY_DAYS):
-                del ledger["proposals"][key]
-            elif any(current.get(i) != v for i, v in row["targets"]):
+            # 却下日ではなく、旧版になった日から保持期間を数える。期限切れも却下と同じく、対象の版が今のままなら
+            # 残す（処理済みも recheck_days ごとに再訪するので、記録を外すと同じ案を出し直してしまう）。
+            if any(current.get(i) != v for i, v in row["targets"]):
                 if _older(row.setdefault("superseded_at", stamp), stamp):
                     del ledger["proposals"][key]
             else:
@@ -3011,8 +3286,25 @@ def describe(result: dict) -> str:
            f"提案 {made['public'] + made['private']} 件（共有 {made['public']}・非共有 {made['private']}）"
            + "、" + counts_line(result.get("counts", {}))]
     rest = result["remaining"]
-    if rest["pages"] or rest["memories"]:
+    backlog = result.get("backlog")
+    if backlog:
+        # 未処理を数えきれた回は、未処理と再訪待ちの件数と次の回の目安を 1 行で出す（「残り」の行と同じことを 2 回言わない）。
+        line = backlog_counts(backlog)
+        if backlog["fixed"]:
+            line += "。次の回は設定（schedule）の間隔どおり"
+        else:
+            line += f"。次の回はおよそ {backlog['interval_min']} 分後（{backlog['reason']}ため）"
+        out.append(line)
+    elif rest["pages"] or rest["memories"]:
         out.append(f"残り ページ {rest['pages']} 件・記憶 {rest['memories']} 件は次の回に続けます")
+    if result.get("widened"):
+        widened = result["widened"]
+        out.append(f"未処理が多いので、この回の上限をページ {widened['pages']} 件・記憶 {widened['memories']} 件に"
+                   "広げました（1 日の上限は変えません）")
+    if result.get("daily_capped"):
+        daily = result["daily"]
+        out.append(f"1 日の上限（ページ {daily['pages']['limit']} 件・記憶 {daily['memories']['limit']} 件）に"
+                   "達したので、新しい整理と昇華は明日続けます")
     if result["rejected"] or result["resolved"]:
         out.append(f"却下 {result['rejected']} 件・片付いた提案 {result['resolved']} 件")
     if result.get("deferred"):
@@ -3050,8 +3342,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dir", help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="未処理のページと記憶を上限まで見て、提案ノートを書く")
-    go.add_argument("--max-pages", type=int, help=f"1 回に見る Wiki のページ数（既定 {MAX_PAGES}）")
-    go.add_argument("--max-memories", type=int, help=f"1 回に見る昇華候補の記憶の数（既定 {MAX_MEMORIES}）")
+    go.add_argument("--max-pages", type=int, help=f"1 回に見る Wiki のページ数（既定 {MAX_PAGES}。"
+                                                  f"1 日の上限 既定 {MAX_PAGES_PER_DAY} は手動の実行でも効く）")
+    go.add_argument("--max-memories", type=int, help=f"1 回に見る昇華候補の記憶の数（既定 {MAX_MEMORIES}。"
+                                                     f"1 日の上限 既定 {MAX_MEMORIES_PER_DAY} は手動の実行でも効く）")
     go.add_argument("--json", action="store_true")
     undo_cmd = commands.add_parser("undo", help="反映を取り消す")
     undo_cmd.add_argument("id")

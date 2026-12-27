@@ -168,6 +168,108 @@ class DecideTests(unittest.TestCase):
         tired = {"attempt_slot": "2026-12-20", "attempts": stages.DAILY_ATTEMPTS}
         self.assertFalse(stages.decide(rule, tired, self.at(9), self.limits)[0])
 
+    harvest = {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6}
+
+    def test_several_times_run_once_per_slot(self):
+        due, slot, next_at, reason = stages.decide(self.harvest, {}, self.at(6, 10), self.limits)
+        self.assertEqual((due, slot), (True, "2026-12-20T06:00"))
+        self.assertEqual(next_at, self.at(13).isoformat(timespec="seconds"))
+        self.assertIn("06:00・13:00・20:00", reason)
+        # 成功済みの枠は回さず、次の枠で 1 回。
+        done = {"last_success_slot": "2026-12-20T06:00"}
+        due, _, next_at, _ = stages.decide(self.harvest, done, self.at(9), self.limits)
+        self.assertFalse(due)
+        self.assertEqual(next_at, self.at(13).isoformat(timespec="seconds"))
+        self.assertEqual(stages.decide(self.harvest, done, self.at(13, 1), self.limits)[:2], (True, "2026-12-20T13:00"))
+
+    def test_several_times_skip_slots_past_grace(self):
+        # 6 時の枠は 12 時まで有効。12:30 は猶予切れで、13 時を待つ。
+        self.assertTrue(stages.decide(self.harvest, {}, self.at(12), self.limits)[0])
+        due, _, next_at, reason = stages.decide(self.harvest, {}, self.at(12, 30), self.limits)
+        self.assertFalse(due)
+        self.assertEqual(next_at, self.at(13).isoformat(timespec="seconds"))
+        self.assertIn("飛ばした", reason)
+
+    def test_several_times_cross_midnight(self):
+        # 20 時の枠は猶予 6 時間なら翌 2 時まで。日付をまたいでも前日の 20 時の枠として 1 回だけ。
+        due, slot, next_at, _ = stages.decide(self.harvest, {}, self.at(1, day=21), self.limits)
+        self.assertEqual((due, slot), (True, "2026-12-20T20:00"))
+        self.assertEqual(next_at, self.at(6, day=21).isoformat(timespec="seconds"))
+        self.assertFalse(stages.decide(self.harvest, {"last_success_slot": "2026-12-20T20:00"},
+                                       self.at(1, 30, day=21), self.limits)[0])
+        self.assertFalse(stages.decide(self.harvest, {}, self.at(2, 1, day=21), self.limits)[0])
+
+    def test_several_times_never_replay_missed_slots(self):
+        # 6 時を逃して 13:30 に起きたら、13 時の枠を 1 回だけ。済めば 6 時の枠をあとから回さない。
+        last = {"last_success_slot": "2026-12-19T20:00"}
+        due, slot, _, _ = stages.decide(self.harvest, last, self.at(13, 30), self.limits)
+        self.assertEqual((due, slot), (True, "2026-12-20T13:00"))
+        done = {"last_success_slot": "2026-12-20T13:00"}
+        for hour in (14, 18, 19):
+            self.assertFalse(stages.decide(self.harvest, done, self.at(hour, 59), self.limits)[0], hour)
+
+    def test_several_times_count_failures_per_slot(self):
+        tired = {"attempt_slot": "2026-12-20T06:00", "attempts": stages.DAILY_ATTEMPTS}
+        due, _, _, reason = stages.decide(self.harvest, tired, self.at(7), self.limits)
+        self.assertFalse(due)
+        self.assertIn("失敗", reason)
+        # 次の枠では数え直す。
+        self.assertEqual(stages.decide(self.harvest, tired, self.at(13), self.limits)[:2], (True, "2026-12-20T13:00"))
+
+    def test_single_time_in_a_list_keeps_the_date_slot(self):
+        self.assertEqual(stages.decide({"at": ["08:00"]}, {}, self.at(9), self.limits)[:2], (True, "2026-12-20"))
+
+    def test_bad_rules_raise_value_error(self):
+        bad = [{"at": []}, {"at": ["06:00", "24:00"]}, {"at": "6:60"}, {"at": "0800"}, {"at": 8},
+               {"at": ["06:00", None]}, {"at": "ab:cd"}, {"at": "06:00:00"}, {"at": "-1:00"},
+               {"every_min": "5"}, {"every_min": True}, {"every_min": None},
+               {"at": "06:00", "grace_hours": "6"}, {"at": "06:00", "grace_hours": -1}, "06:00", ["06:00"]]
+        for rule in bad:
+            with self.subTest(rule=rule):
+                with self.assertRaises(ValueError) as caught:
+                    stages.decide(rule, {}, self.at(9), self.limits)
+                self.assertIn("番の規則", str(caught.exception))
+        with self.assertRaisesRegex(ValueError, "番の規則 at が不正です: '24:00'"):
+            stages.decide({"at": ["06:00", "24:00"]}, {}, self.at(9), self.limits)
+        # 境界の正しい時刻は通る。
+        for at in ("0:00", "00:00", "23:59", "6:05"):
+            with self.subTest(at=at):
+                stages.decide({"at": at}, {}, self.at(9), self.limits)
+
+    def test_old_single_time_ledger_does_not_replay_earlier_slots(self):
+        # 旧 8 時の規則で 08:04 に成功した台帳を、6・13・20 時の規則へ変えた直後の 10 時。6 時の枠は済んだ扱い。
+        row = {"last_success_slot": "2026-12-20", "last_success_at": self.at(8, 4).isoformat()}
+        due, slot, next_at, reason = stages.decide(self.harvest, row, self.at(10), self.limits)
+        self.assertFalse(due)
+        self.assertEqual(slot, "")
+        self.assertEqual(next_at, self.at(13).isoformat(timespec="seconds"))
+        self.assertIn("済んだ", reason)
+        self.assertEqual(stages.decide(self.harvest, row, self.at(13, 1), self.limits)[:2], (True, "2026-12-20T13:00"))
+        # last_success_at が無い旧台帳は、その日の終わりまで済んだとみなす（その日の枠は回さず、翌日から）。
+        dated = {"last_success_slot": "2026-12-20"}
+        self.assertFalse(stages.decide(self.harvest, dated, self.at(13, 1), self.limits)[0])
+        self.assertFalse(stages.decide(self.harvest, dated, self.at(20, 1), self.limits)[0])
+        self.assertEqual(stages.decide(self.harvest, dated, self.at(6, 1, day=21), self.limits)[:2],
+                         (True, "2026-12-21T06:00"))
+        # 日付より前の last_success_at（記録の不整合）は使わず、その日の終わりを水位にする。
+        odd = {"last_success_slot": "2026-12-20", "last_success_at": self.at(8, day=19).isoformat()}
+        self.assertFalse(stages.decide(self.harvest, odd, self.at(13, 1), self.limits)[0])
+
+    def test_clock_moved_back_does_not_replay_earlier_slots(self):
+        done = {"last_success_slot": "2026-12-20T13:00"}
+        due, _, next_at, reason = stages.decide(self.harvest, done, self.at(10), self.limits)
+        self.assertFalse(due)
+        self.assertEqual(next_at, self.at(13).isoformat(timespec="seconds"))
+        self.assertIn("済んだ", reason)
+        # 単一時刻でも、時刻の枠の水位より前の日付の枠は回さない。
+        self.assertFalse(stages.decide({"at": "08:00"}, done, self.at(9), self.limits)[0])
+
+    def test_watermark_compares_in_local_wall_time(self):
+        # 別の時差で記録された last_success_at も now の地方時に直して比べる（08:04 JST = 前日 23:04 UTC）。
+        utc = self.at(8, 4).astimezone(dt.timezone.utc)
+        row = {"last_success_slot": "2026-12-20", "last_success_at": utc.isoformat()}
+        self.assertFalse(stages.decide(self.harvest, row, self.at(10), self.limits)[0])
+
 
 class SlowStageTests(unittest.TestCase):
     setUp = workspace.WorkspaceDiscoveryTests.setUp
@@ -205,6 +307,7 @@ class SlowStageTests(unittest.TestCase):
         self.assertEqual((code, calls), (0, [["intake", "harvest", "--dir", str(self.ws)]]))
         row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
         self.assertEqual((row["state"], row["failures"]), ("成功", 0))
+        self.assertNotIn("last_success_slot", row)   # 分ごとの規則の枠は記録しない（"T" を含んでも時刻の枠ではない）
         # 次の番まではすぐ終わる。番が来たらまた 1 件。
         self.assertEqual(self.batch(now + dt.timedelta(minutes=1)), (0, []))
         self.assertEqual(len(self.batch(now + dt.timedelta(hours=2))[1]), 1)
@@ -214,7 +317,7 @@ class SlowStageTests(unittest.TestCase):
     def test_batch_alternates_kinds_and_runs_harvest_per_goal(self):
         other = self.ws.parent / "goal-b"
         self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={"goals": [str(self.ws), str(other)]},
-                       schedule={"intake": {"every_min": 1}, "harvest": {"every_min": 60}})
+                       schedule={"marking": {"every_min": 1}, "harvest": {"every_min": 60}})
         now = dt.datetime.now().astimezone()
         seen = []
         for minute in range(4):
@@ -222,8 +325,77 @@ class SlowStageTests(unittest.TestCase):
                                                                                      else argv[-1]) or 0), \
                     patch.object(stages, "batch_stages", stages.slow_stages):
                 self.quiet(stages.batch, self.ws, goalie, now + dt.timedelta(minutes=minute * 2))
-        # 1 回 1 件、取り込みと harvest を交互に。harvest は目標ごとに 1 件。
+        # 1 回 1 件、印付けと harvest を交互に。harvest は目標ごとに 1 件。
         self.assertEqual(seen, ["intake_mark", str(self.ws), "intake_mark", str(other)])
+
+    def test_harvest_runs_once_per_slot_of_the_default_times(self):
+        self.configure(harvest={})
+        tz = dt.timezone(dt.timedelta(hours=9))
+        at = lambda hour, minute=0, day=20: dt.datetime(2026, 12, day, hour, minute, tzinfo=tz)
+        self.assertEqual(len(self.batch(at(13, 5))[1]), 1)
+        row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+        self.assertEqual((row["last_success_slot"], row["attempt_slot"]), ("2026-12-20T13:00", "2026-12-20T13:00"))
+        self.assertEqual(self.batch(at(13, 20)), (0, []))     # 済んだ枠は回さない
+        self.assertEqual(len(self.batch(at(20, 1))[1]), 1)
+        self.assertEqual(self.batch(at(1, day=21)), (0, []))  # 20 時の枠は済み
+        self.assertEqual(stages.load(self.ws, stages.BATCH)["stages"]["harvest"]["last_success_slot"],
+                         "2026-12-20T20:00")
+
+    def test_bad_rule_fails_only_that_stage(self):
+        tz = dt.timezone(dt.timedelta(hours=9))
+        now = dt.datetime(2026, 12, 20, 9, 0, tzinfo=tz)
+        for bad in ([], ["06:00", "24:00"]):
+            with self.subTest(at=bad):
+                layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)
+                # 空の at は既定に倒さず、不正として扱う。
+                self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={},
+                               knowledge_curate={}, schedule={"harvest": {"at": bad, "grace_hours": 6}})
+                seen = []
+                main = lambda argv: seen.append(argv[0]) or 0   # noqa: E731
+                with patch.object(stages, "call", side_effect=lambda argv, g: main(argv)):
+                    for minute in range(3):
+                        self.assertEqual(self.batch(now + dt.timedelta(minutes=minute * 20))[0], 0)
+                # harvest の規則が不正でも、印付けと整理は動く。
+                self.assertIn("intake_mark", seen)
+                self.assertIn("knowledge_curate", seen)
+                self.assertNotIn("goalie", seen)
+                row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+                self.assertEqual(row["state"], "失敗")
+                self.assertTrue(row["reason"].startswith("設定不正: 番の規則 at が不正です"), row["reason"])
+                # 同じ理由が続く間は連続失敗を毎分は数えない。
+                self.assertEqual(row["failures"], 1)
+                self.assertNotIn("last_success_slot", row)
+
+    def test_bad_rule_counts_again_when_the_reason_changes_and_recovers(self):
+        tz = dt.timezone(dt.timedelta(hours=9))
+        at = lambda hour, minute=0: dt.datetime(2026, 12, 20, hour, minute, tzinfo=tz)   # noqa: E731
+        self.configure(harvest={}, schedule={"harvest": {"at": "25:00"}})
+        self.assertEqual(self.batch(at(9)), (0, []))
+        self.assertEqual(self.batch(at(9, 1)), (0, []))
+        self.assertEqual(stages.load(self.ws, stages.BATCH)["stages"]["harvest"]["failures"], 1)
+        self.configure(harvest={}, schedule={"harvest": {"at": "08:00", "grace_hours": "6"}})
+        self.assertEqual(self.batch(at(9, 2)), (0, []))
+        row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+        self.assertEqual(row["failures"], 2)
+        self.assertIn("grace_hours", row["reason"])
+        # 直れば通常どおり番になり、設定不正の記録は残らない。
+        self.configure(harvest={}, schedule={"harvest": {"at": "08:00", "grace_hours": 6}})
+        self.assertEqual(len(self.batch(at(9, 3))[1]), 1)
+        row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+        self.assertEqual((row["state"], row["failures"], row["last_success_slot"]), ("成功", 0, "2026-12-20"))
+        self.assertNotIn("before_config_error", row)
+        self.assertNotIn("reason", row)
+
+    def test_every_min_wins_and_records_no_slot_when_both_are_written(self):
+        now = dt.datetime.now().astimezone()   # 終了時刻は実時刻で記録される
+        self.configure(harvest={}, schedule={"harvest": {"every_min": 60, "at": ["06:00", "13:00"], "grace_hours": 6}})
+        self.assertEqual(len(self.batch(now)[1]), 1)
+        row = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]
+        for key in ("last_success_slot", "attempt_slot", "attempts"):
+            self.assertNotIn(key, row)
+        # 分ごとに番になる（時刻の枠の「済んだ」は効かない）。
+        self.assertEqual(self.batch(now + dt.timedelta(minutes=30)), (0, []))
+        self.assertEqual(len(self.batch(now + dt.timedelta(minutes=61))[1]), 1)
 
     def test_batch_stopped_midway_becomes_unknown_on_the_next_run(self):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
@@ -255,10 +427,18 @@ class SlowStageTests(unittest.TestCase):
             self.assertEqual(self.batch(dt.datetime.now().astimezone()), (0, []))
 
     def test_intake_stage_is_only_the_marking_batch(self):
-        # 取得と集約マークダウンづくりは外の仕組み。goalie の取り込みの段は印付けだけ。
+        # 取得と集約マークダウンづくりは外の仕組み。goalie の段は印付け（marking）だけ。
         self.configure(intake={"public": ["C:/aggregated"], "private": ["C:/aggregated-private"], "me": ["にっと"]})
         (key, name, commands, rule), = stages.slow_stages(self.ws, stages.read_config(self.ws))
-        self.assertEqual((key, rule), ("intake", {"every_min": 5}))
+        self.assertEqual((key, name, rule), ("marking", "marking", {"every_min": 5}))
+        # 旧名の schedule.intake は読まない（互換層は無い）。
+        self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]},
+                       schedule={"intake": {"every_min": 1}, "marking": {"every_min": 7}})
+        (_, _, _, rule), = stages.slow_stages(self.ws, stages.read_config(self.ws))
+        self.assertEqual(rule, {"every_min": 7})
+        self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, schedule={"intake": {"every_min": 1}})
+        (_, _, _, rule), = stages.slow_stages(self.ws, stages.read_config(self.ws))
+        self.assertEqual(rule, {"every_min": 5})
         self.assertEqual(commands, [["intake_mark", "--dir", str(self.ws), "run", "--me", "にっと"]])
         # 置き場所か本人の呼び名が無ければ段を作らない。旧の取り込み設定（teams など）は読まない。
         for intake in ({"me": ["にっと"]}, {"public": ["C:/aggregated"]}, {"teams": ["C:/raw"], "me": ["にっと"]}):

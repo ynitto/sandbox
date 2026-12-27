@@ -195,8 +195,16 @@ def load_ledger(hub: Path) -> dict:
     if not all(isinstance(value, str) and value.startswith(unit.split("|", 1)[0] + "|")
                for unit, value in units.items()):
         raise ValueError(f"{path} の束ねの記録が不正です")
-    return {"version": VERSION, "posts": posts, "topics": topics, "units": units,
-            "backlog_next": data.get("backlog_next") is True}
+    out = {"version": VERSION, "posts": posts, "topics": topics, "units": units,
+           "backlog_next": data.get("backlog_next") is True}
+    # 未処理の投稿数（新規・変更でまとめに入れる分）と話題待ちの投稿数の控え（見えるようにするための作り直せる値）。
+    # 形が違えば不明として外す（台帳全体は不正にしない）。話題待ちを持たない旧形式は 0 件として読む。
+    backlog = data.get("backlog")
+    if (isinstance(backlog, dict) and set(backlog) in ({"posts", "at"}, {"posts", "waiting", "at"})
+            and all(type(backlog.get(k, 0)) is int and backlog.get(k, 0) >= 0 for k in ("posts", "waiting"))
+            and isinstance(backlog["at"], str)):
+        out["backlog"] = {"waiting": 0, **backlog}
+    return out
 
 
 def save_ledger(hub: Path, ledger: dict) -> None:
@@ -1182,6 +1190,11 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
             if limit == 1:
                 break
     result["remaining"] = sum(len(rows) for rows in groups.values()) - result["posts"]
+    # 未処理の投稿数と話題待ちの投稿数を台帳にも残す（まとめは振り分けと同じ段なので間隔は変えず、件数を見えるように
+    # するだけ）。まとめは処理済みにも時間での再訪を持たない: 本文は投稿から決定的に作るので、投稿が同じなら作り直しても
+    # 同じになる。処理済みの投稿は版・出典・フィードの要約が変われば、話題は投稿が加わる・変わると再び対象になる。
+    # 話題待ちは毎回数え直し、同じ話題の投稿が増えれば対象になる（永久に外す経路は無い）。
+    ledger["backlog"] = {"posts": result["remaining"], "waiting": result["waiting"], "at": stamp}
     save_ledger(hub, ledger)
     return result
 

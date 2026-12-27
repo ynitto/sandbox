@@ -224,7 +224,7 @@ SCENARIOS = [
     ]),
     ("（7）集約マークダウンと記録の一生 — goalie は集約マークダウンを消さず移さない。印はハブの台帳に本文のハッシュと残す。派生物には出典 ID を記録し、非共有化で止める", [
         ("番が来たら\n（既定 5 分）", [B("D", "Dagu agent-batch", "毎分 goalie batch", kind="autonomous"), CALL(),
-                   B("G", "intake 段（batch）印付け", "非共有は明示許可時のみ\n未完了で未判定・同じ本文は1回", span=3)]),
+                   B("G", "marking 段（batch）印付け", "非共有は明示許可時のみ\n未完了で未判定・同じ本文は1回", span=3)]),
         ("", [A("S", "G", "file", "ファイル: 読むだけ\n（書き換えない）"),
               B("S", "集約マークダウン", "印の無い投稿")]),
         ("", [A("G", "H", "file", "ファイル: 印付けを依頼"), B("H", ".copilot-jobs 受け箱", "pending に job")]),
@@ -354,13 +354,13 @@ SCENARIOS = [
                     B("G", "feed_triage 段（batch）", "まとめの生成は呼ばない\n（振り分けは続く）"),
                     B("H", "knowledge-digest.json", "台帳もまとめも残る\n撤回は棚卸しが続ける")]),
     ]),
-    ("（11）ナレッジの整理（既定で有効・提案のみ） — 日次の独立段で Wiki の整理と記憶の昇華の候補を少しずつ見て、提案ノートを curate/ へ。Wiki のページと記憶には書き込まない。非共有は private/curate/ だけ", [
-        ("毎日 03:30\n（猶予 6 時間）", [BATCH(), CALL(),
+    ("（11）ナレッジの整理（既定で有効・提案のみ） — 15 分ごとの独立段で Wiki の整理と記憶の昇華の候補を少しずつ見て、提案ノートを curate/ へ。Wiki のページと記憶には書き込まない。非共有は private/curate/ だけ", [
+        ("15分ごと", [BATCH(), CALL(),
                    B("G", "knowledge_curate 段（batch）", "1) Wiki の整理 2) 記憶の昇華\n（片方の失敗で止めない）\nモデルは呼ばない", span=3)]),
         ("", [A("V", "G", "file", "ファイル: 読むだけ\n（atom・topic・memory）"),
               B("V", "llm-wiki/", "sources/・digest/ は読まない")]),
         ("", [A("G", "H", "file", "ファイル: 対象の版・提案・\n却下・警告（続きから）"),
-              B("H", "knowledge-curate.json", "1 回 20 ページ・10 件まで")]),
+              B("H", "knowledge-curate.json", "1 回 2 ページ・1 件まで")]),
         ("同じ回で", [B("G", "提案ノートを書く", "決定的な候補と差分案\n書き込みは提案まで（shadow）", span=2),
                   A("G", "V", "file", "ファイル: 共有の提案"),
                   B("V", "llm-wiki/curate/", "整理の差分案")]),
