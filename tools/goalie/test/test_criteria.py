@@ -5,8 +5,10 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_patterns import goalie
+from test_discovery_workspace import WorkspaceBase
 
 
 class JudgmentBase(unittest.TestCase):
@@ -86,6 +88,46 @@ class JudgmentReasonTest(JudgmentBase):
         self.judge(self.work(private=True), "a1", "却下 極秘の理由", "A社への返信")
         self.assertNotIn("極秘の理由", self.prompt(self.work()))
         self.assertIn("極秘の理由", self.prompt(self.work(private=True)))
+
+
+class RejectedProposalTest(WorkspaceBase):
+    def reject(self, ident, title, reason, **fields):
+        path = self.queue(ident, status="rejected")
+        row = goalie.read_json(path, {})
+        row.update(title=title, why="設計", signal_ids=["old"], **fields)
+        row["decision"] = {"at": goalie.iso(self.ts), "by": "利用者", "reason": reason}
+        goalie.write_json(path, row)
+
+    def section(self):
+        return goalie.rejected_section(self.ws, self.evidence)
+
+    def test_only_similar_public_human_rejections_are_shown(self):
+        self.assertEqual(self.section(), ("", []))
+        self.reject("p1", "設計済みで未実装の plan を進める", "来期まで\n待つ")
+        self.reject("p2", "lunch menu", "関係ない理由")
+        self.reject("p3", "設計済みで未実装の plan を直す", "極秘の理由", visibility="private")
+        self.reject("p4", "設計済みで未実装の plan を消す", "出典不明の理由", origin="feed",
+                    evidence=[], source_ids=["x"], source_held={"state": "missing"})
+        text, ids = self.section()
+        self.assertEqual(ids, ["p1"])
+        self.assertIn("- 設計済みで未実装の plan を進める / 見送った理由: 来期まで 待つ", text)
+        for hidden in ("関係ない", "極秘", "出典不明"):
+            self.assertNotIn(hidden, text)
+
+    def test_at_most_five_rejections(self):
+        for number in range(7):
+            self.reject(f"p{number}", f"設計済みで未実装の plan {number}", f"理由{number}")
+        self.assertEqual(len(self.section()[1]), 5)
+
+    def test_evaluation_carries_the_reason_and_stops_when_it_turns_private(self):
+        self.reject("p1", "設計済みで未実装の plan を進める", "来期まで待つ")
+        with patch.object(goalie, "run_discovery_job"):
+            goalie.cycle_discovery(self.ws, self.policy, self.ts)
+        self.assertIn("来期まで待つ", (self.folder / "prompt.md").read_text(encoding="utf-8"))
+        self.assertEqual(goalie.evaluation_source_status(self.ws), "ok")
+        row = goalie.read_json(self.folder / "proposals" / "p1.json", {})
+        goalie.write_json(self.folder / "proposals" / "p1.json", {**row, "visibility": "private"})
+        self.assertEqual(goalie.evaluation_source_status(self.ws), "private")
 
 
 if __name__ == "__main__":

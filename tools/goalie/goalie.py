@@ -87,6 +87,7 @@ PATTERN_DISCOVERY_MIN_COUNT = 3
 MAX_RETRIES = 2                    # 提案が 1 件も無かった回を、出来事を戻してやり直す回数
 NOTE_LINES = 20                    # 依頼文に載せるメモの行数
 QUESTION_KEEP = 5                  # 依頼文に載せる、最近の質問の数
+REJECTED_PROPOSAL_LIMIT = 5        # 提案の評価に載せる、見送った提案の数
 JUDGMENT_REASON_LIMIT = 200        # 判断の理由を前例などの 1 行に載せる長さ
 APPROVAL_KEEP = 20                 # 済んだ承認の依頼を state に残す数
 LOCK_WAIT_SEC = 30
@@ -1745,9 +1746,11 @@ def _tick(d: Path, ts: float) -> int:
                     save_state(d, state)
                     return EXIT_OK
                 prompt, sources = material
+                rejected, rejected_ids = rejected_section(d, sources)
+                prompt += rejected
                 ident = "e" + uuid.uuid4().hex
-                evaluation = {"id": ident, "sources": sources, "remaining": remaining,
-                              "source_ids": evaluation_source_ids(sources)}
+                evaluation = {"id": ident, "sources": sources, "remaining": remaining, "rejected_ids": rejected_ids,
+                              "source_ids": evaluation_source_ids(sources, rejected=rejected_rows(d, rejected_ids))}
                 write_json(discovery.index_dir(d) / "evaluation.json", evaluation)
         except discovery.SOURCE_ERRORS as e:
             append_journal(d, {"kind": "tick", "result": "discovery-error",
@@ -2067,6 +2070,11 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
             if status != "ok":
                 return status
             covered.update(derivatives.work_ids(work, derivatives._proposal_reader()) or [])
+        for row in rejected_rows(ws, evaluation.get("rejected_ids", [])):
+            visibility, status = proposal_sources(ws, row, cache)
+            if visibility != "public" or status != "ok":
+                return "private" if visibility != "public" else status
+            covered.update(derivatives.proposal_ids(row) or [])
         if eval_ids and derivatives.inbox_broken(ws):
             return "missing"   # 壊れた受け口がある間は評価の受け入れを保留
         uncovered = set(eval_ids) - covered
@@ -2078,15 +2086,49 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
         return "missing"
 
 
-def evaluation_source_ids(sources: dict, works: list | None = None) -> list[str]:
-    """Discovery 評価の共通出典ID欄。資料の根拠（locations）と、一覧に載せる仕事の出典。"""
+def rejected_section(d: Path, sources: dict) -> tuple[str, list[str]]:
+    """評価の資料と似た、人が見送った提案とその理由。（依頼文に足す文, 載せた提案の ID）。"""
+    cache = {}
+    rows = []
+    for row in proposal_queue(d):
+        decision = row.get("decision") or {}
+        if (row["status"] == "rejected" and decision.get("by") != "policy" and nonblank(decision.get("reason"))
+                and proposal_sources(d, row, cache) == ("public", "ok")):
+            rows.append(row)
+    if not rows:
+        return "", []
+    selected = {source["signal_id"] for values in sources.values() for source in values}
+    signals = [" ".join([row["summary"], *row["locations"]])
+               for row in discovery.active_signals(d) if row["id"] in selected]
+    texts = [f"{row.get('title', '')} {row.get('why', '')}" for row in rows]
+    idf, _ = discovery.semantic_vectors({"kind": "", "summary": text, "locations": []} for text in signals + texts)
+    scored = [(max((discovery.semantic_similarity(text, signal, idf) for signal in signals), default=0.0), row)
+              for text, row in zip(texts, rows)]
+    scored = sorted((item for item in scored if item[0] >= PRECEDENT_MIN_SIMILARITY),
+                    key=lambda item: (-item[0], item[1]["id"]))[:REJECTED_PROPOSAL_LIMIT]
+    if not scored:
+        return "", []
+    lines = [f"- {one_line(row.get('title'))} / 見送った理由: {one_line(row['decision']['reason'])}" for _, row in scored]
+    return ("\n過去に見送った似た提案と理由です。同じ理由が今も当てはまる提案は出さないでください。"
+            "事情が変わっていれば、何が変わったかを why に書いて提案できます。\n" + "\n".join(lines) + "\n",
+            [row["id"] for _, row in scored])
+
+
+def evaluation_source_ids(sources: dict, works: list | None = None, rejected: list | None = None) -> list[str]:
+    """Discovery 評価の共通出典ID欄。資料の根拠（locations）と、一覧に載せる仕事・見送った提案の出典。"""
     import derivatives
     import intake
     rows = [source for values in sources.values() for source in values] if isinstance(sources, dict) else list(sources or [])
     ids = set(intake.proposal_identities({"evidence": rows}))
     for work in works or []:
         ids.update(derivatives.work_ids(work) or [])
+    for row in rejected or []:
+        ids.update(derivatives.proposal_ids(row) or [])
     return derivatives.stamp_ids("evaluation", ids)
+
+
+def rejected_rows(d: Path, idents: list[str]) -> list[dict]:
+    return [read_proposal(discovery.index_dir(d) / "proposals" / f"{ident}.json") for ident in idents]
 
 
 def evaluation_ready(ws: Path, snapshot: dict | None = None) -> str:
@@ -2213,14 +2255,16 @@ def cycle_discovery(ws: Path, policy: dict, ts: float) -> None:
                   "既存の仕事の一覧です。出典が重なる仕事には追記として提案してください。\n"
                   f"{works}\n\n"
                   "提案 JSON はワークスペース直下の outbox/ に 1 件 1 ファイルで置いてください。\n\n")
-        prompt = header + prompt
+        rejected, rejected_ids = rejected_section(ws, sources)
+        prompt = header + prompt + rejected
         write_json(folder / "evaluation.json", {
-            "id": ident, "sources": sources, "remaining": remaining,
+            "id": ident, "sources": sources, "remaining": remaining, "rejected_ids": rejected_ids,
             "work_ids": [entry["id"] for entry in entries],
             "prompt_hash": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
             # 評価の資料と、依頼文に一覧として載る仕事の出典（仕事の題は登録元の投稿に由来する）。
             "source_ids": evaluation_source_ids(sources, [load_work_state(indexed_work_folder(ws, entry))
-                                                          for entry in entries]),
+                                                          for entry in entries],
+                                                rejected_rows(ws, rejected_ids)),
         })
         (folder / "prompt.md").write_text(prompt, encoding="utf-8")
         (ws / "outbox").mkdir(exist_ok=True)
