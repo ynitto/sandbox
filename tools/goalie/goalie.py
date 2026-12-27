@@ -87,6 +87,7 @@ PATTERN_DISCOVERY_MIN_COUNT = 3
 MAX_RETRIES = 2                    # 提案が 1 件も無かった回を、出来事を戻してやり直す回数
 NOTE_LINES = 20                    # 依頼文に載せるメモの行数
 QUESTION_KEEP = 5                  # 依頼文に載せる、最近の質問の数
+JUDGMENT_REASON_LIMIT = 200        # 判断の理由を前例などの 1 行に載せる長さ
 APPROVAL_KEEP = 20                 # 済んだ承認の依頼を state に残す数
 LOCK_WAIT_SEC = 30
 LOCK_STALE_SEC = 120
@@ -934,10 +935,13 @@ def take_reply(d: Path, state: dict, policy: dict, author: str, text: str, base:
         entry["decided_at"] = iso(ts)
         if author != "policy":
             entry["recommendation_hit"] = verb == "承認"
-            append_journal(d, {"kind": "approval", "id": aid, "action": entry.get("action"),
-                               "summary": entry.get("summary"),
-                               "recommendation": entry.get("recommendation") or "実行する",
-                               "decision": verb, "hit": entry.get("recommendation_hit"), "by": author}, ts)
+            judgment = {"kind": "approval", "id": aid, "action": entry.get("action"),
+                        "summary": entry.get("summary"),
+                        "recommendation": entry.get("recommendation") or "実行する",
+                        "decision": verb, "hit": entry.get("recommendation_hit"), "by": author}
+            if reason := one_line(why):
+                judgment["reason"] = reason
+            append_journal(d, judgment, ts)
         if verb == "承認":
             entry["status"] = "approved"      # 次の act が実行する
             return "approved"
@@ -1289,11 +1293,35 @@ def level_of(policy: dict, action: str, prop: dict) -> str:
     return level if level in LEVELS else "deny"
 
 
+def one_line(text, limit: int = JUDGMENT_REASON_LIMIT) -> str:
+    """依頼文の 1 行に載せる形（改行で見出しや箇条書きを作らせない）。"""
+    return " ".join(str(text or "").split())[:limit]
+
+
 def collect_judgments(folders) -> list[dict]:
+    """人が決めた承認と質問の回答。journal を優先し、そこに無い項目を state で補う。"""
     judgments = {}
     for folder in folders:
         state = (state_store.rebuild(folder) or read_json(folder / "state.json", None) or {})
-        work = state.get("work_id") or folder.name
+        common = {"work": state.get("work_id") or folder.name,
+                  "visibility": "private" if is_private_work(state) else "public"}
+        saved = {("question", q.get("id")): q for q in state.get("questions") or []}
+        saved.update({("approval", entry.get("id")): entry for entry in state.get("approvals") or []})
+
+        def judgment(kind, ident, text, decision, recommendation, hit, at, row):
+            entry = saved.get((kind, ident)) or {}
+            proposal = entry.get("proposal") or {}
+            return {
+                **common, "kind": kind, "id": ident, "text": text, "decision": decision,
+                "recommendation": recommendation, "hit": hit, "at": at,
+                "action": row.get("action") or entry.get("action") or "",
+                "reason": one_line(row.get("reason") if kind == "approval" and row.get("reason")
+                                   else entry.get("note") if entry.get("status") == "rejected" else ""),
+                "options": list(entry.get("options") or []),
+                "detail": one_line(proposal.get("body") or proposal.get("input") or proposal.get("why")),
+                "criteria": list(row.get("criteria") or entry.get("criteria") or []),
+            }
+
         for row in json_lines(folder / "journal.jsonl"):
             kind = row.get("kind")
             if kind == "question" and "answer" in row and row.get("by") != "goalie-auto":
@@ -1303,28 +1331,26 @@ def collect_judgments(folders) -> list[dict]:
             else:
                 continue
             ident = row.get("id")
-            judgments[folder, kind, ident] = {
-                "work": work, "kind": kind, "id": ident, "text": text,
-                "recommendation": row.get("recommendation"), "decision": decision, "hit": row.get("hit"),
-            }
+            judgments[folder, kind, ident] = judgment(
+                kind, ident, text, decision, row.get("recommendation"), row.get("hit"), row.get("at"), row)
         for q in state.get("questions") or []:
             if "answer" in q and q.get("answered_by") != "goalie-auto":
-                ident = q["id"]
-                judgments.setdefault((folder, "question", ident), {
-                    "work": work, "kind": "question", "id": ident, "text": q.get("question"),
-                    "recommendation": q.get("recommendation"), "decision": q["answer"],
-                    "hit": q.get("recommendation_hit"),
-                })
+                judgments.setdefault((folder, "question", q["id"]), judgment(
+                    "question", q["id"], q.get("question"), q["answer"], q.get("recommendation"),
+                    q.get("recommendation_hit"), q.get("answered_at"), {}))
         for entry in state.get("approvals") or []:
             if entry.get("decided_by") and entry["decided_by"] != "policy":
-                ident = entry["id"]
-                judgments.setdefault((folder, "approval", ident), {
-                    "work": work, "kind": "approval", "id": ident, "text": entry.get("summary"),
-                    "recommendation": entry.get("recommendation") or "実行する",
-                    "decision": "却下" if entry.get("status") == "rejected" else "承認",
-                    "hit": entry.get("recommendation_hit"),
-                })
+                judgments.setdefault((folder, "approval", entry["id"]), judgment(
+                    "approval", entry["id"], entry.get("summary"),
+                    "却下" if entry.get("status") == "rejected" else "承認",
+                    entry.get("recommendation") or "実行する", entry.get("recommendation_hit"),
+                    entry.get("decided_at"), {}))
     return list(judgments.values())
+
+
+def is_private_work(state: dict) -> bool:
+    origin = state.get("discovery_origin")
+    return isinstance(origin, dict) and origin.get("visibility") == "private"
 
 
 def find_precedents(d: Path, state: dict, policy: dict, events: list[dict]) -> list[dict]:
@@ -1446,14 +1472,17 @@ def detect_form_candidates(ws: Path, ts: float) -> list[dict]:
     return add_pattern_candidates(ws, candidates)
 
 
-def add_precedent_prompt(out: list[str], precedents: list[dict]) -> None:
+def add_precedent_prompt(out: list[str], precedents: list[dict], state: dict) -> None:
     if not precedents:
         return
     out.extend(["", "## 過去の判断（前例）"])
     for row in precedents:
         match = {False: "（推奨と相違）", True: "（推奨どおり）"}.get(row["hit"], "")
+        # 理由は自由記述なので、非共有の仕事のものはほかの共有の仕事へ持ち出さない
+        shown = row["visibility"] != "private" or is_private_work(state)
+        reason = f" / 理由: {row['reason']}" if row["reason"] and shown else ""
         out.append(f"- [{row['work']} {row['id']}] {row['text']} / 推奨: {row['recommendation'] or 'なし'}"
-                   f" / 人の判断: {row['decision']}{match}")
+                   f" / 人の判断: {row['decision']}{match}{reason}")
     out.extend([
         "前例に従う場合は、前例の ID と理由を note か hub.comment に書いてください。",
         "前例と違う判断をするときは、通常どおり ask を出してください。",
@@ -1471,7 +1500,7 @@ def build_prompt(d: Path, state: dict, policy: dict, events: "list[dict]", reaso
     out.append("## 目標（goal.md）")
     out.append(goal)
     add_prompt_context(out, d, state, events)
-    add_precedent_prompt(out, find_precedents(d, state, policy, events))
+    add_precedent_prompt(out, find_precedents(d, state, policy, events), state)
     out.extend(routines.prompt_section(d, state, policy, events))
     add_proactive_prompt(out, reasons)
     add_method_prompt(out, policy, "目標", "outbox/")
@@ -1614,7 +1643,7 @@ def build_work_prompt(d: Path, state: dict, policy: dict, events: list[dict], re
             out.append(f"- [{check['id']}] {check['text']}（{status}）")
         out.extend(["完了を報告する前に、これらの項目を自分で確認してください。", ""])
     add_prompt_context(out, d, state, events)
-    add_precedent_prompt(out, find_precedents(d, state, policy, events))
+    add_precedent_prompt(out, find_precedents(d, state, policy, events), state)
     send_status = (state.get("reply_send") or {}).get("status")
     if send_status == "unknown":
         out.append("前回の返信送信の結果が確認できません。再送しないでください。")
