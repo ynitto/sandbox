@@ -648,22 +648,39 @@ def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
             text = "".join(header)
             if header and header[0].strip() == "---" and not closed:
                 # 上限内の完全な行だけで共有上限を判定し、投稿としては受理しない。
-                if place == "private":
-                    end = next((i for i, line in enumerate(header) if SECTION.match(line)), len(header))
-                    text = "".join(line for line in header[:end] if not BAD_TEXT.search(line))
+                # 投稿節の属性を frontmatter の値として読まないよう、最初の「## 見出し」の手前までで判定する。
+                end = next((i for i, line in enumerate(header) if SECTION.match(line)), len(header))
+                text = "".join(line for line in header[:end] if not BAD_TEXT.search(line))
                 fields, _ = parse_frontmatter(text + "\n---\n")
                 meta = _normalize(fields)
                 out.identify(meta, meta.get("id", ""))
                 if place == "private":
                     _hold_private(out, meta, chain(header, stream))
-                if place == "public" and meta.get("visibility") == "private":
-                    out.warn("misplaced", path, "共有の置き場に非共有の宣言があります")
+                else:
+                    # frontmatter が不正でも、ID が特定できる非共有の宣言（ファイル・投稿節）は共有側のコピーを止める。
+                    rest = (line for line in chain(header[end:], stream) if not BAD_TEXT.search(line))
+                    folder = _folder(path, root)
+                    if reason := misplaced_reason(meta, folder, out.sources):
+                        _warn_misplaced(path, out, meta, rest, reason)
+                    elif "id" not in meta:
+                        _hold_declared(path, out, meta, folder, rest)
+                out.identify(meta, meta.get("id", ""))
                 out.warn("frontmatter", path, "上限内に frontmatter の終端がありません")
                 return
-            if place == "private" and BAD_TEXT.search(text):
+            if BAD_TEXT.search(text):
                 clean = "".join(line for line in header if not BAD_TEXT.search(line))
                 fields, _ = parse_frontmatter(clean)
-                _hold_private(out, _normalize(fields), stream)
+                meta = _normalize(fields)
+                if place == "private":
+                    _hold_private(out, meta, stream)
+                else:
+                    rest = (line for line in stream if not BAD_TEXT.search(line))
+                    folder = _folder(path, root)
+                    out.identify(meta, meta.get("id", ""))
+                    if reason := misplaced_reason(meta, folder, out.sources):
+                        _warn_misplaced(path, out, meta, rest, reason)
+                    elif "id" not in meta:
+                        _hold_declared(path, out, meta, folder, rest)
                 raise UnicodeError
             _check_text(text)
             raw_meta, _ = parse_frontmatter(text)
@@ -717,11 +734,43 @@ def misplaced_reason(meta: dict, folder: str, sources: dict[str, str]) -> str:
     return ""
 
 
+def declared_private(meta: dict, post: dict, folder: str) -> str:
+    """投稿の宣言（ファイルから継ぐ visibility・kind・常に非共有の取得元/channel/scope/フォルダ）で非共有と
+    決まる理由（なければ ""）。必須欄の検証より先に使い、不完全な投稿でも非共有の宣言を効かせる。
+    読み取りと棚卸しが同じ判定を使う。"""
+    if strictest("visibility", post.get("visibility", ""), meta.get("visibility", "")).lower() == "private":
+        return "共有の置き場に非共有（visibility: private）の投稿があります。読みません"
+    channel = post.get("channel") or meta.get("channel", "")
+    if forced_private(meta.get("source", ""), channel, meta.get("scope", ""), folder):
+        return MISROUTED.format("Teams のチャット・会議")
+    # 投稿の種類はファイルの kind を継ぎ、両方あれば厳しい方を効かせる（投稿の緩い値でファイルの値を上書きしない）。
+    # チャット・DM・会議と未知の種類は、取得元の登録にかかわらず非共有。
+    kind = kind_state(strictest("kind", post.get("kind", ""), meta.get("kind", "")))
+    if kind in KIND_REASONS:
+        return MISROUTED.format(KIND_REASONS[kind])
+    return ""
+
+
+def _hold_declared(path: Path, out: _Collector, meta: dict, folder: str, lines) -> None:
+    """共有の置き場でファイルごと保留するとき（frontmatter の不正・count の不一致など）も、投稿節で非共有を
+    宣言し ID が確定している投稿は、共有側の既存のコピーと派生物を止める対象にする。ID が確定しなければ何もしない。"""
+    text = "\n".join(line.rstrip("\r\n") for line in lines if not BAD_TEXT.search(line))
+    for heading, fields, _ in _sections(text):
+        post = _normalize(fields)
+        if not (reason := declared_private(meta, post, folder)):
+            continue
+        out.identify(meta, post.get("id", ""))
+        if out.identity or out.partial_identity:
+            out.warn("misplaced", path, reason, heading)
+
+
 def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: dict, stream) -> None:
     if not raw_meta:
         if place == "private":
             _hold_private(out, {}, stream)
         out.warn("frontmatter", path, "frontmatter がありません")
+        if place == "public":
+            _hold_declared(path, out, {}, _folder(path, root), stream)
         return
     meta = _normalize(raw_meta)
     out.identify(meta, meta.get("id", ""))
@@ -736,6 +785,9 @@ def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: d
         if place == "private":
             _hold_private(out, meta, lines)
         out.warn(kind, path, reason)
+        if place == "public" and "id" not in meta:
+            # 1 ファイル 1 投稿の宣言は misplaced_reason で判定済み。複数投稿は投稿節の宣言を見る。
+            _hold_declared(path, out, meta, folder, lines)
 
     missing = [key for key in FILE_KEYS if not meta.get(key)]
     if missing:
@@ -816,13 +868,15 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     if ident.casefold().replace(" ", "") in UNRESOLVED_IDS:
         invalid("id", "投稿の ID が未確定です。goalie は採番しません")
         return
+    # ID が確定したら、必須欄の検証より先に共有区分を決める。非共有の宣言と不完全なデータが同時に来ても、
+    # 共有側の既存のコピーと派生物を止める対象にする（欠落扱いで素通りさせない）。
+    if place == "public" and (reason := declared_private(base, post, base["folder"])):
+        out.warn("misplaced", path, reason, where)
+        return
     # 投稿の宣言はファイルの宣言を緩めない（厳しい方を効かせる）。
     visibility = strictest("visibility", post.get("visibility", ""), base["visibility"]).lower()
     if visibility not in VISIBILITIES:
         invalid("visibility", "visibility は public か private です")
-        return
-    if place == "public" and visibility == "private":
-        out.warn("misplaced", path, "共有の置き場に非共有（visibility: private）の投稿があります。読みません", where)
         return
     if post.get("deleted", "false").lower() not in ("true", "false"):
         invalid("deleted", "deleted は true か false です")
@@ -847,19 +901,6 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     if deleted:
         body = ""
     channel = post.get("channel") or base["channel"]
-    if forced_private(base["source"], channel, base["scope"], base["folder"]):
-        if place == "public":
-            out.warn("misplaced", path, MISROUTED.format("Teams のチャット・会議"), where)
-            return
-        visibility = "private"
-    # 投稿の種類はファイルの kind を継ぎ、両方あれば厳しい方を効かせる（投稿の緩い値でファイルの値を上書きしない）。
-    # チャット・DM・会議と未知の種類は、取得元の登録にかかわらず非共有。
-    kind = kind_state(strictest("kind", post.get("kind", ""), base.get("kind", "")))
-    if kind in KIND_REASONS:
-        if place == "public":
-            out.warn("misplaced", path, MISROUTED.format(KIND_REASONS[kind]), where)
-            return
-        visibility = "private"
     if place == "private":
         visibility = "private"
     elif out.ceiling(base["source"]) == "private":
@@ -1316,12 +1357,15 @@ INVENTORY_LINE_CHARS = 64 * 1024   # 1 回に読む行の長さの上限（超�
 META_KEYS = frozenset({"id", "kind", "schema_version", "source", "scope", "channel", "visibility"})
 # kind の内訳は既知の種類だけ名前を出し、非共有固定・未知は区分の件数だけにする（生の値は出さない）。
 KIND_GROUPS = {"private": "(非共有固定)", "unknown": "(未知・非共有として扱う)"}
-# source の名前を出すのは intake.sources に登録済みか、この既知の取得元のときだけ（ほかは「(未登録)」の件数）。
+# source の名前を出すのは intake.sources に public で登録済みか、この既知の取得元のときだけ。どちらも非共有で
+# 登録したものは除く（「(非共有の取得元)」の件数）。ほかは「(未登録)」の件数。
 KNOWN_SOURCES = frozenset({"teams", "mail"})
 OTHER_VALUE = "(その他)"
 UNREGISTERED_VALUE = "(未登録)"
-# 非共有の置き場の未知のキー名・拡張子は名前を出さず、この区分の件数だけにする。
-PRIVATE_NAMES = "(非共有の置き場・名前は出しません)"
+PRIVATE_SOURCE_VALUE = "(非共有の取得元)"
+# 実効的に共有でないファイル（非共有の置き場・共有側の誤配置・共有と確認できないもの）と、投稿節で非共有を
+# 宣言した投稿の未知のキー名、非共有の置き場の拡張子は名前を出さず、この区分の件数だけにする。
+PRIVATE_NAMES = "(非共有・未確認の分・名前は出しません)"
 
 
 def _label(value, limit: int = 40) -> str:
@@ -1364,17 +1408,28 @@ def _schema_label(value) -> str:
 
 
 def _source_label(value, sources: dict[str, str]) -> str:
-    """棚卸しに出す source。intake.sources に登録済みか既知の取得元（teams・mail）だけ正規化した名前、
+    """棚卸しに出す source。共有可（intake.sources に public で登録）か既知の取得元（teams・mail）で、かつ
+    非共有で登録していないものだけ正規化した名前を出す。非共有で登録した取得元は「(非共有の取得元)」、
     それ以外は「(未登録)」（無ければ「(なし)」）。識別子の形でも未登録の名前は出さない（秘密でない保証がない）。"""
     if not str(value or "").strip():
         return "(なし)"
     name = _source_name(str(value))
-    return _label(name) if name in sources or name in KNOWN_SOURCES else UNREGISTERED_VALUE
+    if sources.get(name) == "private":
+        return PRIVATE_SOURCE_VALUE
+    return _label(name) if sources.get(name) == "public" or name in KNOWN_SOURCES else UNREGISTERED_VALUE
 
 
-def _name_label(name: str, place: str) -> str:
-    """棚卸しに出す未知のキー名・拡張子。共有の置き場の分だけ名前を出し、非共有の置き場の分は 1 つの区分にまとめる。"""
-    return _label(name) if place == "public" else PRIVATE_NAMES
+def shared_file(meta: dict, sources: dict[str, str]) -> bool:
+    """共有の置き場のファイルが実効的に共有か（visibility: public と確認でき、取得元が public で登録済み）。
+    誤配置（misplaced_reason）の判定は呼び出し側で先に行う。未登録・visibility の不正や欠落は共有と扱わない。"""
+    return (meta.get("visibility", "").lower() == "public"
+            and sources.get(_source_name(meta.get("source", ""))) == "public")
+
+
+def _name_label(name: str, shared: bool) -> str:
+    """棚卸しに出す未知のキー名・拡張子。実効的に共有の分だけ名前を出し、非共有・誤配置・未確認の分は 1 つの区分に
+    まとめる（拡張子は frontmatter が無いので置き場所で決める）。"""
+    return _label(name) if shared else PRIVATE_NAMES
 
 
 def _kind_group(kind: str) -> str:
@@ -1411,7 +1466,7 @@ def _stream_lines(stream, seen: dict):
 def _new_run() -> dict:
     from collections import Counter
     # 見出しの直後から続く投稿の属性（既知のキー）の並び。section: 見出しの直後が既知の属性＝投稿節（読み取りと同じ）。
-    return {"section": False, "kind": [], "aliases": Counter(), "unknown": Counter()}
+    return {"section": False, "kind": [], "fields": {}, "aliases": Counter(), "unknown": Counter()}
 
 
 def _finish_run(run: dict, local: dict, section_kinds, meta: dict) -> int:
@@ -1443,7 +1498,7 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         if _raw_key(name) in ALIASES:
             aliases[_raw_key(name)] += 1
         if key not in KNOWN_FRONT_KEYS:
-            unknown[_name_label(name, place)] += 1
+            unknown[name] += 1   # 名前を出すかは共有区分が決まってから（_name_label）
         # parse_frontmatter と同じ規則（空の値は読まない・visibility・kind は重ねても厳しい方を残す）。
         # 綴りの違うキー（Visibility・Kind など）で重ねた分は _normalize が厳しい方にまとめる。集計に使う欄だけ持つ。
         if value and key in META_KEYS:
@@ -1451,15 +1506,18 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
     else:
         local["shapes"][SHAPES["unclosed"]] += 1
         return 0
+    meta = _normalize(fields)
+    misplaced = place == "public" and bool(misplaced_reason(meta, folder, sources))
+    shared = place == "public" and not misplaced and shared_file(meta, sources)
     for key, count in keys.items():
         if count > 1:
-            local["duplicates"][_label(key) if key in KNOWN_FRONT_KEYS else _name_label(key, place)] += 1
+            local["duplicates"][_label(key) if key in KNOWN_FRONT_KEYS else _name_label(key, shared)] += 1
     local["aliases"].update(aliases)
-    local["unknown_front"].update(unknown)
-    meta = _normalize(fields)
+    for name, count in unknown.items():
+        local["unknown_front"][_name_label(name, shared)] += count
     local["schema"][_schema_label(meta.get("schema_version"))] += 1
     local["sources"][_source_label(meta.get("source"), sources)] += 1
-    if place == "public" and misplaced_reason(meta, folder, sources):
+    if misplaced:
         # 読み取りと同じく、共有区分が非共有と分かったファイルの本文（節・属性・投稿）は解析しない。
         local["shapes"][SHAPES["misplaced"]] += 1
         return 0
@@ -1473,11 +1531,14 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
                     run["kind"].append(pair[1])
                 if _raw_key(pair[0]) in ALIASES:
                     run["aliases"][_raw_key(pair[0])] += 1
+                _put(run["fields"], pair[0], pair[1], first=True)
                 continue
             # 属性の並びはここで終わる（読み取りと同じ）。数える未知のキーは、投稿節の属性の並びを終わらせた
             # 「key: value の形の行」1 つだけ。空行・本文に入った後の行は数えない（本文の語をキー名として出さない）。
+            # 投稿節で非共有を宣言した投稿（visibility: private・チャットなどの kind）のキー名も出さない。
             if run["section"] and (generic := GENERIC_ATTRIBUTE.match(line)):
-                run["unknown"][_name_label(generic[1], place)] += 1
+                post_shared = shared and not declared_private(meta, _normalize(run["fields"]), folder)
+                run["unknown"][_name_label(generic[1], post_shared)] += 1
             sections += _finish_run(run, local, section_kinds, meta)
             run = None
         # コードフェンスの扱いは _outside_fences と同じ（フェンスの中の見出しや属性は本文）。
@@ -1551,7 +1612,7 @@ def inventory_places(places: dict[str, list[Path]] | None, sources: dict[str, st
             errors = []
             for path in _files(root, None, onerror=errors.append):
                 if not path.name.lower().endswith(".md"):
-                    report["other"][_name_label(_extension(path.name), place)] += 1
+                    report["other"][_name_label(_extension(path.name), place == "public")] += 1
                     continue
                 row["files"] += 1
                 row["posts"] += _inventory_file(path, root, place, report, sources)

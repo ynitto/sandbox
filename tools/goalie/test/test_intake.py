@@ -930,6 +930,95 @@ class IntakeTests(unittest.TestCase):
         self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])
         self.assertEqual(intake.guard(self.hub, [identity]), "private")
 
+    def test_private_declaration_with_incomplete_post_still_stops_shared_copy(self):
+        # 公開で取り込んだ投稿を、同じ ID のまま kind: dm にして author を欠落させても、欠落ではなく非共有で止める。
+        at = "2026-12-19T09:00:00+09:00"
+        identity = "teams:general:sec"
+        path = thread_file(self.public, "t.md", [{"id": "sec", "posted_at": at, "author": "a", "body": "共有"}])
+        self.assertEqual(intake.guard(self.hub, [identity]), "ok")
+        thread_file(self.public, "t.md", [{"id": "sec", "posted_at": at, "kind": "dm", "body": "秘密の本文"}])
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])
+        self.assertNotIn("秘密の本文", json.dumps(warnings, ensure_ascii=False))
+        self.assertEqual(intake.guard(self.hub, [identity]), "private")
+        path.unlink()
+
+    def test_private_declaration_in_invalid_frontmatter_file_still_stops_shared_copy(self):
+        at = "2026-12-19T09:00:00+09:00"
+        cases = {
+            # frontmatter の必須欄（schema_version）欠落＋投稿節の kind: dm
+            "missing": "---\nsource: teams\nscope: general\nvisibility: public\ncount: 1\n---\n"
+                       f"\n## a\nid: {{id}}\nposted_at: {at}\nkind: dm\n\n秘密の本文\n",
+            # frontmatter の visibility が不正＋投稿節の visibility: private
+            "badvis": "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: maybe\ncount: 1\n---\n"
+                      f"\n## a\nid: {{id}}\nposted_at: {at}\nauthor: a\nvisibility: private\n\n秘密の本文\n",
+            # count の不一致＋投稿節の kind: meeting
+            "count": "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\ncount: 5\n---\n"
+                     f"\n## a\nid: {{id}}\nposted_at: {at}\nauthor: a\nkind: meeting\n\n秘密の本文\n",
+            # frontmatter の終端なし＋frontmatter の kind: dm（1 ファイル 1 投稿）
+            "unclosed": f"---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\nkind: dm\nid: {{id}}\n",
+            # frontmatter の終端なし＋投稿節の kind: chat
+            "unclosed-section": "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\n"
+                                f"\n## a\nid: {{id}}\nposted_at: {at}\nkind: chat\n\n秘密の本文\n",
+        }
+        for name, template in cases.items():
+            with self.subTest(name):
+                ident = f"sec-{name}"
+                identity = f"teams:general:{ident}"
+                path = post_file(self.public, f"{name}.md", id=ident)
+                self.assertEqual(intake.guard(self.hub, [identity]), "ok")
+                self.write(self.public, f"{name}.md", template.format(id=ident))
+                items, warnings = self.load()
+                self.assertNotIn(identity, [item["identity"] for item in items])
+                self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])
+                self.assertNotIn("秘密の本文", json.dumps(warnings, ensure_ascii=False))
+                self.assertEqual(intake.guard(self.hub, [identity]), "private")
+                path.unlink()
+
+    def test_private_declaration_without_resolved_id_only_warns(self):
+        # ID が特定できなければ従来どおり警告だけ（ほかの投稿を止めない）。
+        at = "2026-12-19T09:00:00+09:00"
+        post_file(self.public, "ok.md", id="ok")
+        self.write(self.public, "t.md", "---\nsource: teams\nscope: general\nvisibility: public\ncount: 1\n---\n"
+                                       f"\n## a\nid: 未確定\nposted_at: {at}\nkind: dm\n\n秘密の本文\n")
+        items, warnings = self.load()
+        self.assertEqual([item["external_id"] for item in items], ["ok"])
+        self.assertEqual([w for w in warnings if w["kind"] == "misplaced"], [])
+        self.assertIn("fields", [w["kind"] for w in warnings])
+        self.assertEqual(intake.guard(self.hub, ["teams:general:ok"]), "ok")
+
+    def test_inventory_uses_effective_visibility_not_the_place(self):
+        # 共有の置き場でも、実効的に共有でないファイル・投稿の未知のキー名と、非共有で登録した source 名は出さない。
+        at = "2026-12-19T09:00:00+09:00"
+        configure(self.hub, [self.public], [self.private],
+                  sources={"teams": "public", "mail": "private", "secret-src": "private", "open-src": "public"})
+        # 1: 共有の置き場の visibility: private（誤配置）
+        post_file(self.public, "misplaced.md", id="m1", visibility="private", misplacedkey="秘密の値")
+        # 2: 未登録の取得元（非共有として読む）
+        post_file(self.public, "unreg.md", id="u1", source="unknown-src", unregkey="秘密の値")
+        # 3: visibility が不正（共有と確認できない）
+        post_file(self.public, "badvis.md", id="b1", visibility="maybe", badviskey="秘密の値")
+        # 4: 非共有で登録した任意の取得元と、非共有で登録した mail
+        post_file(self.public, "s1.md", id="s1", source="secret-src")
+        post_file(self.private, "mail.md", id="s2", source="mail", visibility="private")
+        # 5: 共有のファイルでも、投稿節で非共有を宣言した投稿の未知のキー名は出さない
+        self.write(self.public, "sections.md", (
+            "---\nschema_version: 1\nsource: open-src\nscope: general\nvisibility: public\ncount: 2\n---\n"
+            f"\n## a\nid: p1\nposted_at: {at}\nauthor: a\nvisibility: private\nsectionsecretkey: x\n\n本文\n"
+            f"\n## b\nid: p2\nposted_at: {at}\nauthor: a\nshownkey: x\n\n本文\n"))
+        report = intake.inventory(self.hub)
+        self.assertEqual(report["unknown_front"], {intake.PRIVATE_NAMES: 3})
+        self.assertEqual(report["unknown_attributes"], {intake.PRIVATE_NAMES: 1, "shownkey": 1})
+        self.assertEqual(report["sources"], {"teams": 3, "open-src": 1, "(未登録)": 1,
+                                             intake.PRIVATE_SOURCE_VALUE: 2})   # teams の 1 件は heartbeat
+        text = "\n".join(intake.inventory_lines(report) + [intake.inventory_summary(report)])
+        for secret in ("misplacedkey", "unregkey", "badviskey", "sectionsecretkey", "秘密", "secret-src",
+                       "unknown-src", "mail="):
+            self.assertNotIn(secret, text)
+        for shown in ("shownkey=1", "open-src=1"):
+            self.assertIn(shown, text)
+
     def test_inventory_hides_raw_names_from_the_private_place(self):
         # 非共有の置き場の未登録の source・未知のキー・拡張子は、識別子の形でも棚卸しに名前を出さない。
         stamp = "2026-12-19T09:00:00+09:00"
