@@ -365,6 +365,21 @@ jobs:
       - name: unittest
         run: python -m unittest discover -s tools/change-watch/test
 
+  # ClipIt の更新処理は実際の Windows PowerShell とプロセス終了待ちで検証する。
+  # Electron や本物のインストーラーは実行せず、ダミーの実行ファイルのみを使う。
+  clipit-update-windows:
+    name: clipit-app (Windows update)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Windows update tests
+        working-directory: tools/clipit-app
+        run: node --test tests/update.test.js
+
   dashboard:
     name: dashboard (npm test)
     runs-on: ubuntu-latest
