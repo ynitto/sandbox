@@ -1070,8 +1070,7 @@ Goalie の権限判定フックは、作業フォルダの
 ファイルへの書き込みを policy と作業範囲に従って許可します。他の仕事の領域と状態・索引・policy などの管理ファイルへの
 書き込みは拒否します。
 
-統合プラグインの `preToolUse` は `policy.json` の `tools` と照らして、次のものを止めます。権限制御のみを使う環境では
-`goalie.py system hooks --dir <目標のフォルダ>` でプロジェクト内に配置することもできますが、統合プラグインと同時に有効にしないでください。
+フォルダのフック（`.github/hooks/goalie.json`）の `preToolUse` は `policy.json` の `tools` と照らして、次のものを止めます。
 
 | ツール | 通すもの | 足し方 |
 |---|---|---|
@@ -1098,21 +1097,48 @@ Goalie の権限判定フックは、作業フォルダの
 止めたときは、理由がエージェントに伝わります。通したもの・止めたものは `.goalie/hook.jsonl` に 1 行ずつ残ります
 （ツールの名前と理由だけ。中身は残しません）。判定に失敗したときは止めます。
 
-### 統合プラグインの導入と確認
+### フォルダのフックの導入と確認
 
-初期設定ウィザードは権限・作法をまとめた Goalie プラグインを生成し、状態フォルダのパスを
+Copilot アプリはプラグインのフックのほかに、セッションを開いたフォルダの `.github/hooks/*.json` を読みます。
+プラグインはアプリでオンにしても自動でオフに戻ることがあったため、Goalie はプラグインを使わず、
+フォルダごとに `.github/hooks/goalie.json` を置きます（`~/.copilot/hooks` の個人フックは Copilot CLI だけが読みます）。
+
+初期設定ウィザードは権限・作法のフックを、ハブ・業務係・`targets.json` の各振り先のフォルダに置き、状態フォルダのパスを
 受け箱の `targets.json` の `discipline.state_dir` に記録します。個別の hookpack は不要です。
 既存の状態フォルダ・プロファイルは移動せず再利用します。複数ハブを使う場合は全ハブの `discipline.state_dir` を
-同じ共有状態フォルダにそろえます（グローバルプラグインは1つだけにするため）。手動生成でも同じ状態フォルダを指定します。
+同じ共有状態フォルダにそろえます。
+
+書く前に次を確かめ、当てはまるフォルダには書かずに止めて理由を表示します（ウィザードは「要確認」、`system hooks --dir` は終了コード 1）。
+
+- `.github`・`hooks` フォルダかフックのファイルがリンク（Windows のジャンクションを含む）
+- Git 管理下で、フックのファイル（`.new` などの退避先を含む）が Git に追跡されている。追跡は `git rm --cached` で人が外します
+- Git 管理下で、`.git/info/exclude` に足しても実際には除外されない（`.gitignore` の否定規則など）。Git 自身（`git check-ignore`）で確かめます
+- Git の状態を確かめられない（git コマンドが無いなど）
+
+手を加えていない旧 `system hooks --dir` の生成物（権限判定だけ）と完全に一致するフックだけを作法も含む内容に更新し、
+それ以外の既存のフックは手編集として上書きせず `goalie.json.new` に保存します（`system hooks --dir` も同じ）。
+無い振り先・相対パスの振り先には置かず、`system doctor` が警告します。
+
+振り先を足したときはウィザードを再実行するか、手動で置きます。手動でも同じ状態フォルダを指定します。
 
 ```powershell
-python C:\tools\goalie\goalie.py system hooks --plugin C:\tools\goalie-plugin --state C:\work\goalie-state
+python C:\tools\goalie\goalie.py system hooks --dir C:\work\estimate --state C:\work\goalie-state
 ```
 
-アプリの Customize → Plugins → 歯車 → マーケットプレイスの追加で生成された場所を足し、`goalie` を入れます。
-旧 `hookpack-discipline` と、別の旧 Goalie プラグイン・プロジェクト内 Goalie フックを登録済みなら、新しいものを
-有効にする前に既存設定を控え、Goalie の旧登録だけを無効化してください。他のフックは消しません。
+置いた（配置済み）ことと、効いている（稼働済み）ことは別です。各フォルダで Copilot アプリのセッションを開き、
+禁止したダミー操作が断られて deny が記録されるのを確かめてください。すべてのフォルダで確かめるまでは、
+以前入れた goalie プラグインを外さないでください。確かめた後に、二重に動かないよう外します。
+
+```powershell
+copilot plugin uninstall goalie@goalie
+copilot plugin marketplace remove goalie
+```
+
+旧 `hookpack-discipline` を登録済みなら、既存設定を控えてから Goalie の旧登録だけを無効化してください。他のフックは消しません。
 旧プロファイルはそのまま再利用し、手編集された設定をウィザードで上書きしません。
+フックはそのフォルダで開いたセッションだけで効きます。ファイルを置いていないフォルダのセッションには効きません。
+管理設定の `strictPluginOnlyCustomization` に `hooks` が入っている環境では、フォルダのフックは読まれません。
+Windows の Copilot アプリが Git 管理でないフォルダのフックを読むかは、実機では未確認です。
 
 **フックが効いているかを最初に確かめてください。** ダミーの目標フォルダで、禁止したダミーファイルへの
 書き込みを頼み、断られて `.goalie/hook.jsonl` に deny が増えることを確認します。

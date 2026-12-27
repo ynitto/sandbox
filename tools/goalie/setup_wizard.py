@@ -42,7 +42,6 @@ GOALIE_MODULES = (
     "machine_steps.py", "check_gate.py", "execution_exceptions.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
-DISCIPLINE_PLUGIN = "goalie"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
 PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
@@ -574,11 +573,38 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
     return json_text(config)
 
 
-def discipline_files(python: Path, hook: Path, state: Path) -> dict[Path, str]:
-    """Goalie の単一 Copilot プラグイン一式。system hooks と共通の生成器。"""
+HOOK_FILE = Path(".github/hooks/goalie.json")
+
+
+def hook_folders(hub: Path, routines, target_dirs) -> list[Path]:
+    """Copilot アプリがセッションを開くフォルダ（ハブ・業務係・振り先）。同じフォルダは 1 つにまとめる。
+
+    相対パスの振り先は基準が決まらないので数えない（ウィザードの作業フォルダに置いてしまわないため）。
+    """
+    folders: dict[str, Path] = {}
+    for folder in (hub, routines, *target_dirs):
+        if folder and Path(folder).is_absolute():
+            folder = Path(folder)
+            folders.setdefault(os.path.normcase(os.path.abspath(folder)), folder)
+    return list(folders.values())
+
+
+def target_dirs(box: Path) -> list[str]:
+    """targets.json の振り先のフォルダ（runner.targets と同じ数え方。読めなければ空）。"""
+    try:
+        data = json.loads((box / "targets.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    table = data.get("targets") if isinstance(data, dict) else None
+    return [spec["dir"] for spec in (table.values() if isinstance(table, dict) else ())
+            if isinstance(spec, dict) and isinstance(spec.get("dir"), str) and spec["dir"].strip()]
+
+
+def discipline_files(python: Path, hook: Path, state: Path, folders) -> dict[Path, str]:
+    """各フォルダの .github/hooks/goalie.json。system hooks --dir と共通の生成器（プラグインは使わない）。"""
     import goalie
-    return {path: json_text(data) for path, data in
-            goalie.hook_plugin_files(python, hook, state, state / "plugin-marketplace").items()}
+    content = json_text(goalie.folder_hooks(python, hook, state))
+    return {Path(folder) / HOOK_FILE: content for folder in folders}
 
 
 def discipline_profile(agent_home: Path) -> dict:
@@ -995,9 +1021,11 @@ class Wizard:
 
     def existing_goalie_hooks(self) -> list[tuple[Path, Path]]:
         """ウィザードが確認できる既存のフック。手編集済みでも読み書きしない。"""
-        roots = dict.fromkeys(path for path in (self.hub, self.routine_folder) if path is not None)
-        return [(root, hook) for root in roots
-                if (hook := root / ".github/hooks/goalie.json").is_file()]
+        return [(root, hook) for root in self.hook_folders()
+                if (hook := root / HOOK_FILE).is_file()]
+
+    def hook_folders(self) -> list[Path]:
+        return hook_folders(self.hub, self.routine_folder, target_dirs(self.box))
 
     def effective_features(self, config: dict) -> dict:
         """反映した後の goalie.json で、batch が振り分けとまとめを動かすか（feed_switch と同じ判定）。"""
@@ -1095,8 +1123,8 @@ class Wizard:
             if vault is None:
                 print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
             for root, hook in self.existing_goalie_hooks():
-                print(f'  既存フック: {hook.as_posix()}（上書きしません）。実行を再開する前に内容を確認し、'
-                      f'新しい統合プラグインを有効にする前にこのファイルの Goalie フックの登録を外します。')
+                print(f'  既存フック: {hook.as_posix()}。Goalie が置いたものは新しい内容に更新し、'
+                      f'手編集したものは上書きせず .new に保存します。実行を再開する前に内容を確認します。')
             if self.dagu == self.dagu_dags and not self.read_only:
                 print(f"  Dagu が動いている場合、{item('dagu')} に置いた DAG はすぐに定期実行されます。")
             if not supports_proposal_sync(self.hub) and not self.make_workspace:
@@ -2595,23 +2623,35 @@ class Wizard:
         return old if not (state / "profile.json").is_file() and (old / "profile.json").is_file() else state
 
     def discipline(self) -> str:
+        import goalie
         hook = self.goalie_path
         state = self.discipline_state
         profile = state / "profile.json"
-        marketplace = state / "plugin-marketplace"
         targets = self.box / "targets.json"
+        folders = [folder for folder in self.hook_folders() if folder.is_dir()]
+        for folder in self.hook_folders():
+            if not folder.is_dir():
+                self.note(f"フォルダ {folder.as_posix()} が無いため、フックを置きません。作ってから再実行します。")
+        for folder in target_dirs(self.box):
+            if not Path(folder).is_absolute():
+                self.note(f"相対パスの振り先 {folder} にはフックを置きません。targets.json で絶対パスにします。")
         self.note(f"goalie policy hook を権限・作法フックの共通入口にします ({hook.as_posix()})。")
         self.note(f"状態フォルダ {state.as_posix()}（台帳・job 印・プロファイル）。{targets.as_posix()} の discipline.state_dir に記録します。")
         self.note("既存の作法フックの状態フォルダ・プロファイルはそのまま再利用し、移動しません。")
         self.note("作法の完了報告確認は最初は quiet で記録します。権限制御は別に判定します。")
         self.note(f"1 週間ほど結果の「作業の記録」を見てから、{profile.as_posix()} の packs.discipline.mode を active にすると、足りない完了報告を止めます。")
+        self.note("Copilot アプリのプラグインは使わず、ハブ・業務係・振り先の各フォルダに .github/hooks/goalie.json を置きます"
+                  "（アプリはそのフォルダで開いたセッションだけでフックを使います）。")
         self.show_steps("Goalie フック", (
-            f"Copilot アプリで Customize → Plugins → 歯車 → マーケットプレイスの追加から {marketplace.as_posix()} を足します。",
-            f"同じ画面で {DISCIPLINE_PLUGIN} を入れます（既存なら更新）。",
-            "旧 hookpack-discipline と別の Goalie フックを登録済みなら無効化し、統合した goalie を1つだけ有効にします。",
+            "置いただけでは効いているか分かりません（配置済みと稼働済みは別です）。各フォルダで Copilot アプリのセッションを開き、"
+            "禁止したダミー操作が断られて deny が記録されることを確かめます。",
+            "すべてのフォルダで deny を確かめてから、以前入れた goalie プラグインを copilot plugin uninstall goalie@goalie で外し、"
+            "copilot plugin marketplace remove goalie で登録も外します（二重に動くため）。確かめる前には外しません。",
+            f"使わなくなった {(state / 'plugin-marketplace').as_posix()} は、プラグインを外した後に消してかまいません。",
+            "振り先を足したら、このウィザードをもう一度実行してフックを置きます。",
         ))
         self.note("Copilot アプリでの開始時の注入・セッションの識別は実機では未検証です。Kiro CLI には未対応です。")
-        files = discipline_files(self.python, hook, state)
+        files = discipline_files(self.python, hook, state, folders)
 
         def state_dir_of(data: dict):
             config = data.get("discipline", {})
@@ -2629,8 +2669,22 @@ class Wizard:
                 self.note(f"既存のプロファイルを使います ({profile})。")
             statuses = []
             for path, content in files.items():
+                problem = goalie.hook_file_problem(path, fix=True)
+                if problem:
+                    self.note(f"{path} にフックを置けません: {problem}", alert=True)
+                    statuses.append("要確認")
+                    continue
                 path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    legacy = goalie.legacy_folder_hook(json.loads(path.read_text(encoding="utf-8-sig")))
+                except (OSError, ValueError):
+                    legacy = False
+                if legacy:                  # 以前の system hooks --dir が置いたまま、手を加えていないフック
+                    replace_file(path, content)
+                    self.note(f"権限判定だけだった {path} を作法フックも含む内容に更新しました。")
                 statuses.append(self.generated_file(path, content))
+                if path.is_file():
+                    self.note(f"{path} に置きました（配置済み。稼働はまだ確かめていません）。")
             with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                 data = read_object(targets)
                 current = state_dir_of(data)
@@ -2639,13 +2693,16 @@ class Wizard:
                     self.runner.save_targets(self.box, data)
                 elif Path(current) != state:
                     raise ValueError("discipline.state_dir が設定中に変更されたため再実行してください")
-            return "差分確認" if "差分確認" in statuses else "済"
+            for status in ("要確認", "差分確認"):
+                if status in statuses:
+                    return status
+            return "済"
 
         current = state_dir_of(read_object(targets, {}))
         ready = (hook.is_file() and profile.is_file() and current == str(state)
                  and all(generated_matches(path, content) for path, content in files.items()))
         status = self.configured("discipline", str(state), ready, create)
-        self.todo(f"Copilot アプリに {marketplace.as_posix()} を足し、{DISCIPLINE_PLUGIN} を入れる（旧フックは無効化）")
+        self.todo("各フォルダの Copilot セッションでフックの deny が記録されるのを確かめ、その後に旧 goalie プラグインを外す")
         return status
 
     def connectivity(self) -> str:
@@ -2657,9 +2714,6 @@ class Wizard:
         self.note(f'一括診断は {command} system doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
         self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・フィード・提案・集約マークダウンの読み取り・派生物の出典照合を確認し、終了時に削除します。')
-        for root, hook in self.existing_goalie_hooks():
-            self.note(f'既存フック {hook.as_posix()} は上書きしません。統合プラグインを有効にする前に控えを取り、'
-                      'Goalie のフック登録だけを外します（手編集した他のフックは残す）。')
         self.note(f'生成物との差分は {drift_command} system drift --dir "{self.hub}"、設定一式の控えは {command} system backup --dir "{self.hub}" で確認・作成します。')
         self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} system status-page --dir "{self.hub}" で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
         index_path = self.box / "routing-index.json"

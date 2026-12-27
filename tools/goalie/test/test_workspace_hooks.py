@@ -533,7 +533,134 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertIsNone(self.hook("view", outside / "file.txt"))
 
     def test_hooks_installs_workspace_config(self):
-        with contextlib.redirect_stdout(io.StringIO()):
+        import discipline
+        empty = self.ws.parent / "no-profile"
+        with patch.object(discipline, "default_state", return_value=empty), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(goalie.main(["system", "hooks", "--dir", str(self.ws)]), 0)
+        # 作法の状態フォルダが無ければ、権限判定だけを置く
         self.assertEqual(goalie.read_json(self.ws / ".github/hooks/goalie.json", None),
                          goalie.hooks_json(sys.executable))
+        self.assertIn("権限判定だけを置きました", out.getvalue())
+
+    def test_hooks_dir_matches_plugin_events_with_state(self):
+        state = self.ws.parent / "hook-state"
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(goalie.main(["system", "hooks", "--dir", str(self.ws), "--state", str(state)]), 0)
+        data = goalie.read_json(self.ws / ".github/hooks/goalie.json", None)
+        self.assertEqual(data, goalie.hooks_json(sys.executable, state.resolve()))
+        self.assertEqual(set(data["hooks"]), set(goalie.COPILOT_HOOK_EVENTS))
+        self.assertIn("配置済み", out.getvalue())
+        self.assertIn("確かめるまでは、以前入れた goalie プラグインを外さないでください", out.getvalue())
+
+    def test_hooks_dir_profile_in_default_state_enables_discipline(self):
+        import discipline
+        state = self.ws.parent / "default-state"
+        state.mkdir()
+        (state / "profile.json").write_text("{}", encoding="utf-8")
+        with patch.object(discipline, "default_state", return_value=state):
+            data = goalie.folder_hooks("python")
+        self.assertEqual(set(data["hooks"]), set(goalie.COPILOT_HOOK_EVENTS))
+        self.assertIn(f"--state '{state}'", data["hooks"]["postToolUse"][0]["bash"])
+
+    def git_repo(self, name="repo"):
+        if shutil.which("git") is None:
+            self.skipTest("git がありません")
+        repo = self.ws.parent / name
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        return repo
+
+    def hooks_cli(self, folder, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        if not goalie.is_workspace(folder):
+            goalie.init_workspace(folder, "振り先", goalie.now_ts())
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = goalie.main(["system", "hooks", "--dir", str(folder), "--state", str(self.ws.parent / "st"), *extra])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_hook_file_is_excluded_from_git_and_checked_by_git(self):
+        repo = self.git_repo()
+        folder = repo / "target folder"
+        code, output = self.hooks_cli(folder)
+        self.assertEqual(code, 0, output)
+        exclude = (repo / ".git/info/exclude").read_text(encoding="utf-8")
+        self.assertIn("/target\\ folder/.github/hooks/goalie.json*", exclude)
+        ignored = subprocess.run(["git", "-C", str(repo), "check-ignore", "--",
+                                  "target folder/.github/hooks/goalie.json", "target folder/.github/hooks/goalie.json.new"],
+                                 capture_output=True)
+        self.assertEqual(ignored.returncode, 0)
+        self.assertEqual(self.hooks_cli(folder)[0], 0)
+        self.assertEqual((repo / ".git/info/exclude").read_text(encoding="utf-8"), exclude)   # 二度目は足さない
+        self.assertIsNone(goalie.hook_file_problem(self.ws.parent / "outside/.github/hooks/goalie.json", fix=True))
+
+    def test_tracked_hook_file_is_not_written(self):
+        repo = self.git_repo()
+        hook = repo / ".github/hooks/goalie.json"
+        hook.parent.mkdir(parents=True)
+        hook.write_text("{}\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "-f", ".github/hooks/goalie.json"], check=True)
+        problem = goalie.hook_file_problem(hook, fix=True)
+        self.assertIn("Git で追跡されている", problem)
+        self.assertIn("git rm --cached", problem)
+        code, output = self.hooks_cli(repo)
+        self.assertEqual(code, 1)
+        self.assertEqual(hook.read_text(encoding="utf-8"), "{}\n")
+        self.assertFalse(hook.with_name("goalie.json.new").exists())
+
+    def test_negated_gitignore_stops_before_writing(self):
+        repo = self.git_repo()
+        (repo / ".gitignore").write_text("!.github/hooks/goalie.json*\n", encoding="utf-8")
+        code, output = self.hooks_cli(repo)
+        self.assertEqual(code, 1)
+        self.assertIn("除外されません", output)
+        self.assertFalse((repo / ".github/hooks/goalie.json").exists())
+
+    def test_linked_github_folder_is_refused(self):
+        folder = self.ws.parent / "linked"
+        elsewhere = self.ws.parent / "elsewhere"
+        folder.mkdir()
+        elsewhere.mkdir()
+        try:
+            (folder / ".github").symlink_to(elsewhere, target_is_directory=True)
+        except OSError:
+            self.skipTest("シンボリックリンクを作れません")
+        self.assertIn("リンク", goalie.hook_file_problem(folder / ".github/hooks/goalie.json", fix=True))
+        code, output = self.hooks_cli(folder)
+        self.assertEqual(code, 1)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
+    def test_hooks_dir_keeps_hand_edited_file(self):
+        folder = self.ws.parent / "edited"
+        hook = folder / ".github/hooks/goalie.json"
+        hook.parent.mkdir(parents=True)
+        legacy = goalie.hooks_json("C:/Python/python.exe")
+        legacy["hooks"]["preToolUse"][0]["timeoutSec"] = 99          # 旧生成物に手を加えたもの
+        hook.write_text(json.dumps(legacy), encoding="utf-8")
+        code, output = self.hooks_cli(folder)
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(hook.read_text(encoding="utf-8")), legacy)
+        self.assertIn("上書きせず", output)
+        self.assertTrue(hook.with_name("goalie.json.new").is_file())
+        # 手を加えていない旧生成物は更新する
+        hook.write_text(json.dumps(goalie.hooks_json("C:/Python/python.exe")), encoding="utf-8")
+        self.assertEqual(self.hooks_cli(folder)[0], 0)
+        self.assertEqual(set(json.loads(hook.read_text(encoding="utf-8"))["hooks"]), set(goalie.COPILOT_HOOK_EVENTS))
+
+    def test_worktree_uses_common_exclude(self):
+        main = self.ws.parent / "main-repo"
+        (main / ".git/worktrees/wt").mkdir(parents=True)
+        (main / ".git/worktrees/wt/commondir").write_text("../..\n", encoding="utf-8")
+        tree = self.ws.parent / "wt"
+        tree.mkdir()
+        (tree / ".git").write_text(f"gitdir: {main / '.git/worktrees/wt'}\n", encoding="utf-8")
+        root, exclude = goalie._git_work_tree(tree)
+        self.assertEqual((root, exclude), (tree, (main / ".git/info/exclude").resolve()))
+
+    def test_legacy_folder_hook_is_recognized(self):
+        self.assertTrue(goalie.legacy_folder_hook(goalie.hooks_json("C:/Python/python.exe")))
+        edited = goalie.hooks_json("C:/Python/python.exe")
+        edited["hooks"]["preToolUse"][0]["powershell"] += " -Verbose"
+        self.assertFalse(goalie.legacy_folder_hook(edited))
+        self.assertFalse(goalie.legacy_folder_hook(goalie.hooks_json("python", Path("/state"))))
+        self.assertFalse(goalie.legacy_folder_hook({"custom": True}))
