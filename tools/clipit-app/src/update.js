@@ -10,7 +10,7 @@
 //
 // A check runs at startup, once a day, and when the user presses "今すぐ確認". Nothing is installed
 // until the user chooses "更新する": the installer is copied next to the user's temp files, its sha256
-// is checked, and a small detached cmd waits for ClipIt (and its helper) to exit, runs the installer
+// is checked, and a hidden detached PowerShell process waits for ClipIt to exit, runs the installer
 // silently as an update (/S --updated, which keeps the user's start-at-login choice), and starts ClipIt
 // again (--force-run). Only the installed Windows build can do this: the portable exe and development
 // runs only show that a new version exists.
@@ -143,36 +143,87 @@ async function copyInstaller(source, entry, dest) {
   return dest;
 }
 
-// cmd reads a batch file in the console code page, so a user name such as 山田 written into the script
-// would come out garbled. The environment is Unicode: the paths go there and the script stays ASCII.
+// Paths stay in the Unicode environment, not in a shell command or a batch file.
 function installEnvironment({ installer, log, appExe }) {
   return { CLIPIT_UPDATE_INSTALLER: installer, CLIPIT_UPDATE_LOG: log, CLIPIT_UPDATE_APP: appExe };
 }
 
-// Waits for ClipIt to exit, runs the installer silently as an update, and leaves a log in %TEMP%.
-// --force-run starts ClipIt again after a silent install. If the installer fails, ClipIt is started anyway.
+const UPDATE_READY = "CLIPIT_UPDATE_READY";
+
+// Wait on the actual process handle, not tasklist | find in a detached console.
+// WaitForExit has a time limit even when stdin is not a console. Start-Process -Wait
+// would also wait for ClipIt restarted by the installer; wait only for the installer.
 function installScript({ pid }) {
-  return [
-    "@echo off",
-    "setlocal",
-    'set "INSTALLER=%CLIPIT_UPDATE_INSTALLER%"',
-    'set "LOG=%CLIPIT_UPDATE_LOG%"',
-    'set "APP=%CLIPIT_UPDATE_APP%"',
-    `echo [%date% %time%] waiting for pid ${pid} >> "%LOG%"`,
-    ":wait",
-    `tasklist /FI "PID eq ${pid}" 2>NUL | find " ${pid} " >NUL`,
-    "if not errorlevel 1 ( timeout /t 1 /nobreak >NUL & goto wait )",
-    "timeout /t 1 /nobreak >NUL",
-    "echo [%date% %time%] running the installer >> \"%LOG%\"",
-    "start \"\" /wait \"%INSTALLER%\" /S --updated --force-run",
-    "set CODE=%errorlevel%",
-    "echo [%date% %time%] installer exit code %CODE% >> \"%LOG%\"",
-    "del /f /q \"%INSTALLER%\" >NUL 2>&1",
-    "if not \"%CODE%\"==\"0\" if exist \"%APP%\" start \"\" \"%APP%\"",
-    "del /f /q \"%~f0\" >NUL 2>&1",
-    "exit /b %CODE%",
-    "",
-  ].join("\r\n");
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("Invalid update PID");
+  return `
+$ErrorActionPreference = 'Stop'
+function Write-Log([string]$message) {
+  Add-Content -LiteralPath $env:CLIPIT_UPDATE_LOG -Encoding UTF8 -Value ("[" + (Get-Date -Format o) + "] " + $message)
+}
+$code = 1
+$appExited = $false
+try {
+  Write-Log "waiting for pid ${pid}"
+  $target = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
+  if ($null -ne $target) { $null = $target.Handle }
+  [Console]::Out.WriteLine('${UPDATE_READY}')
+  [Console]::Out.Flush()
+  if ($null -ne $target -and -not $target.WaitForExit(60000)) {
+    throw 'ClipIt did not exit within 60 seconds; update was not installed'
+  }
+  $appExited = $true
+  Write-Log 'running the installer'
+  $setup = Start-Process -FilePath $env:CLIPIT_UPDATE_INSTALLER -ArgumentList @('/S', '--updated', '--force-run') -PassThru
+  $setup.WaitForExit()
+  $code = $setup.ExitCode
+  Write-Log ("installer exit code " + $code)
+  if ($code -eq 0) { Remove-Item -LiteralPath $env:CLIPIT_UPDATE_INSTALLER -Force -ErrorAction SilentlyContinue }
+} catch {
+  $code = 1
+  try { Write-Log $_.Exception.Message } catch {}
+}
+if ($code -ne 0 -and $appExited -and (Test-Path -LiteralPath $env:CLIPIT_UPDATE_APP -PathType Leaf)) {
+  try { Start-Process -FilePath $env:CLIPIT_UPDATE_APP } catch { try { Write-Log $_.Exception.Message } catch {} }
+}
+exit $code
+`.trim();
+}
+
+function installArgs(pid) {
+  return ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand",
+    Buffer.from(installScript({ pid }), "utf16le").toString("base64")];
+}
+
+// A successful spawn alone does not prove the script started (e.g. policy blocks
+// PowerShell). Keep ClipIt open until the updater confirms it reached the wait.
+function waitForInstallerReady(child, timeout = 10000) {
+  return new Promise((resolve, reject) => {
+    let output = "";
+    const timer = setTimeout(() => fail(new Error("更新処理の起動を確認できませんでした。")), timeout);
+    function cleanup() {
+      clearTimeout(timer);
+      child.removeListener("error", fail);
+      child.removeListener("exit", exited);
+      child.stdout?.removeListener("data", data);
+    }
+    function fail(error) {
+      cleanup();
+      child.kill?.();
+      reject(error);
+    }
+    function exited(code) { fail(new Error(`更新処理が開始前に終了しました（${code}）。`)); }
+    function data(chunk) {
+      output += chunk.toString();
+      if (!output.split(/\r?\n/).includes(UPDATE_READY)) return;
+      cleanup();
+      child.stdout.destroy();
+      child.unref();
+      resolve();
+    }
+    child.on("error", fail);
+    child.once("exit", exited);
+    child.stdout.on("data", data);
+  });
 }
 
 // Whether this run can install an update, and if not, a short reason for the settings screen.
@@ -263,12 +314,13 @@ class Updater {
     try {
       const dir = path.join(this.tmpdir, "clipit-update");
       const installer = await copyInstaller(source, entry, path.join(dir, entry.file));
-      const script = path.join(dir, `install-${this.pid}.cmd`);
-      fs.writeFileSync(script, installScript({ pid: this.pid }));
       const env = { ...process.env,
         ...installEnvironment({ installer, log: path.join(this.tmpdir, "clipit-update.log"), appExe: this.execPath }) };
-      const child = this.spawnFn("cmd.exe", ["/c", script], { detached: true, stdio: "ignore", windowsHide: true, env });
-      child?.unref?.();
+      const powershell = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+      const child = this.spawnFn(powershell, installArgs(this.pid), {
+        detached: true, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, env,
+      });
+      await waitForInstallerReady(child);
       setTimeout(() => this.quit(), 300);
       return entry.version;
     } catch (error) {
@@ -298,5 +350,5 @@ class Updater {
 
 module.exports = {
   MANIFEST, compareVersions, normalizeSource, installerEntry, newestInstaller, readSource,
-  copyInstaller, sha256Of, installScript, installEnvironment, installability, Updater,
+  copyInstaller, sha256Of, installScript, installArgs, installEnvironment, installability, Updater,
 };

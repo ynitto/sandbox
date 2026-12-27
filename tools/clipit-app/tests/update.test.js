@@ -6,9 +6,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
+const { spawn, spawnSync } = require("node:child_process");
 const {
   compareVersions, normalizeSource, installerEntry, newestInstaller, readSource, copyInstaller,
-  installScript, installEnvironment, installability, Updater,
+  installScript, installArgs, installEnvironment, installability, Updater,
 } = require("../src/update");
 const { parseArgs, publish } = require("../scripts/publish-update");
 
@@ -78,23 +81,24 @@ test("copyInstaller checks sha256 and leaves nothing behind on a mismatch", asyn
   fs.rmSync(dest, { recursive: true, force: true });
 });
 
-test("the install script waits for ClipIt, runs the installer silently as an update, and restarts on failure", () => {
+test("the install script waits on the process handle, runs NSIS as an update, and restarts on failure", () => {
   const script = installScript({ pid: 4321 });
-  assert.match(script, /PID eq 4321/);
-  assert.match(script, /\/wait "%INSTALLER%" \/S --updated --force-run/);
-  assert.match(script, /if not "%CODE%"=="0" if exist "%APP%" start "" "%APP%"/);
-  assert.ok(script.includes("\r\n"));
+  assert.match(script, /Get-Process -Id 4321/);
+  assert.match(script, /WaitForExit\(60000\)/);
+  assert.match(script, /Start-Process -FilePath \$env:CLIPIT_UPDATE_INSTALLER -ArgumentList @\('\/S', '--updated', '--force-run'\)/);
+  assert.match(script, /\$setup\.WaitForExit\(\)/);
+  assert.match(script, /\$code -ne 0 -and \$appExited/);
+  assert.doesNotMatch(script, /tasklist|\bfind\b|timeout \/t/i);
+  assert.throws(() => installScript({ pid: "1; exit" }), /Invalid update PID/);
+  assert.equal(Buffer.from(installArgs(4321).at(-1), "base64").toString("utf16le"), script);
 });
 
-test("paths reach the install script through the environment, because cmd reads a batch file in the console code page", () => {
+test("paths reach PowerShell through the environment, preserving Unicode and spaces", () => {
   const paths = { installer: "C:\\Users\\山田\\ClipIt Setup 0.22.0.exe", log: "C:\\Users\\山田\\clipit-update.log", appExe: "C:\\Users\\山田\\ClipIt.exe" };
   const script = installScript({ pid: 4321 });
-  assert.match(script, /^[\x00-\x7f]*$/);
-  const environment = installEnvironment(paths);
-  assert.deepEqual(Object.values(environment), [paths.installer, paths.log, paths.appExe]);
-  for (const [index, name] of ["INSTALLER", "LOG", "APP"].entries()) {
-    assert.ok(script.includes(`set "${name}=%${Object.keys(environment)[index]}%"`), name);
-  }
+  assert.deepEqual(Object.values(installEnvironment(paths)), [paths.installer, paths.log, paths.appExe]);
+  for (const name of ["INSTALLER", "LOG", "APP"]) assert.ok(script.includes(`$env:CLIPIT_UPDATE_${name}`));
+  for (const value of Object.values(paths)) assert.ok(!script.includes(value));
 });
 
 test("only the installed Windows build can install", () => {
@@ -117,7 +121,15 @@ function updater(dir, overrides = {}) {
     pid: 99,
     quit: () => { calls.quit += 1; },
     onChange: (status) => calls.changes.push(status),
-    spawnFn: (command, args, options) => { calls.spawn.push({ command, args, options }); return { unref() {} }; },
+    spawnFn: (command, args, options) => {
+      calls.spawn.push({ command, args, options });
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.unref = () => {};
+      child.kill = () => {};
+      process.nextTick(() => child.stdout.write("CLIPIT_UPDATE_READY\r\n"));
+      return child;
+    },
     ...overrides,
   });
   return { instance, calls };
@@ -156,15 +168,61 @@ test("install copies the installer, starts the detached script and quits", async
   await instance.check();
   assert.equal(await instance.install(), "0.22.0");
   assert.equal(fs.readFileSync(path.join(tmp, "clipit-update", "ClipIt Setup 0.22.0.exe"), "utf8"), "installer");
-  const script = path.join(tmp, "clipit-update", "install-99.cmd");
-  assert.match(fs.readFileSync(script, "utf8"), /--updated --force-run/);
-  assert.deepEqual(calls.spawn[0].args, ["/c", script]);
+  assert.match(calls.spawn[0].command, /powershell\.exe$/i);
+  assert.match(Buffer.from(calls.spawn[0].args.at(-1), "base64").toString("utf16le"), /--updated/);
   assert.equal(calls.spawn[0].options.detached, true);
+  assert.equal(calls.spawn[0].options.windowsHide, true);
+  assert.deepEqual(calls.spawn[0].options.stdio, ["ignore", "pipe", "ignore"]);
   assert.ok(Object.values(calls.spawn[0].options.env).includes(path.join(tmp, "clipit-update", "ClipIt Setup 0.22.0.exe")));
   await new Promise((resolve) => setTimeout(resolve, 350));
   assert.equal(calls.quit, 1);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("the app stays open if the updater fails before confirming readiness", async (t) => {
+  const dir = tempDir();
+  const tmp = tempDir();
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(tmp, { recursive: true, force: true }); });
+  fs.writeFileSync(path.join(dir, "ClipIt Setup 0.22.0.exe"), "installer");
+  for (const event of ["error", "exit"]) {
+    const { instance, calls } = updater(dir, { tmpdir: tmp, spawnFn: () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.kill = () => {};
+      process.nextTick(() => child.emit(event, event === "error" ? new Error("blocked") : 1));
+      return child;
+    }});
+    await instance.check();
+    await assert.rejects(instance.install(), /blocked|開始前に終了/);
+    assert.equal(instance.status().installing, false);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(calls.quit, 0);
+  }
+});
+
+test("Windows: real hidden PowerShell waits for a process and logs installer failure", { skip: process.platform !== "win32", timeout: 30000 }, (t) => {
+  const dir = tempDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Node cannot accept NSIS switches; use a local dummy executable to exercise
+  // the actual wait and launch path, without installing anything on the runner.
+  const installer = path.join(dir, "更新 dummy.exe");
+  fs.copyFileSync(process.execPath, installer);
+  const log = path.join(dir, "update.log");
+  const started = Date.now();
+  const target = spawn(process.execPath, ["-e", "setTimeout(() => {}, 3000)"], { windowsHide: true, stdio: "ignore" });
+  t.after(() => target.kill());
+  const result = spawnSync(path.win32.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    installArgs(target.pid), { env: { ...process.env, ...installEnvironment({ installer, log, appExe: path.join(dir, "missing.exe") }) },
+      windowsHide: true, encoding: "utf8", timeout: 25000 });
+  assert.match(result.stdout, /CLIPIT_UPDATE_READY/);
+  assert.ok(Date.now() - started >= 2500, "installer must not start before the target has exited");
+  assert.notEqual(result.status, 0);
+  const text = fs.readFileSync(log, "utf8");
+  assert.match(text, /waiting for pid/);
+  assert.match(text, /running the installer/);
+  assert.match(text, /installer exit code [1-9]/);
+  assert.ok(fs.existsSync(installer));
 });
 
 test("the portable build finds the update but does not install it", async () => {
