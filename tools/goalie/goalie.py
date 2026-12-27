@@ -5070,10 +5070,11 @@ def hook_file_problem(path: Path, fix: bool = False) -> "str | None":
     return _hook_git_problem(path, names, fix)
 
 
-def _read_regular_text(path: Path) -> "str | None":
-    """リンクをたどらず、通常のファイルとして開けたときだけ本文を返す。リンク・読めない・UTF-8 でないなら None。
+def _read_regular_snapshot(path: Path) -> "tuple[bytes, os.stat_result] | None":
+    """リンクをたどらず、通常のファイルとして開けたときだけ (中身, 開いた実体の stat) を返す。
 
     開く前の lstat と開いた後の fstat が同じ実体かを比べ、確かめた後に差し替えられたものは読まない。
+    stat は置き換え直前の照合（_hook_unchanged）に使う。
     """
     try:
         before = os.lstat(path)
@@ -5091,10 +5092,36 @@ def _read_regular_text(path: Path) -> "str | None":
         if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
             return None
         data = source.read()
+    return data, opened
+
+
+def _read_regular_text(path: Path) -> "str | None":
+    """リンクをたどらず、通常のファイルとして開けたときだけ本文を返す。リンク・読めない・UTF-8 でないなら None。"""
+    return _snapshot_text(_read_regular_snapshot(path))
+
+
+def _snapshot_text(snapshot: "tuple[bytes, os.stat_result] | None") -> "str | None":
+    if snapshot is None:
+        return None
     try:
-        return data.decode("utf-8-sig")
+        return snapshot[0].decode("utf-8-sig")
     except UnicodeDecodeError:
         return None
+
+
+def _hook_unchanged(path: Path, snapshot: "tuple[bytes, os.stat_result]") -> bool:
+    """path が snapshot を読んだときと同じ実体（st_dev・st_ino）で、大きさ・更新時刻・中身も変わっていないか。"""
+    data, before = snapshot
+    now = _read_regular_snapshot(path)
+    if now is None:
+        return False
+    after = now[1]
+    return (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == \
+        (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) and now[0] == data
+
+
+class HookWriteStopped(OSError):
+    """上書き・コミットのおそれがあるため、フックを書かずに止めた。"""
 
 
 def _same_text(text: "str | None", content: str) -> bool:
@@ -5146,10 +5173,24 @@ def _write_new_exclusive(path: Path, content: str) -> "tuple[int, int]":
     return identity
 
 
-def _replace_hook_file(path: Path, content: str) -> None:
-    """同じフォルダに一意な名前で排他作成し、実体を確かめてから置き換える（固定の .tmp 名は使わない）。"""
+def _replace_hook_file(path: Path, content: str, original: "tuple[bytes, os.stat_result] | None" = None) -> None:
+    """同じフォルダに一意な名前で排他作成し、実体を確かめてから置き換える（固定の .tmp 名は使わない）。
+
+    original は置き換えると判断したときに読んだ本体の (中身, stat)。省くとここで読む。os.replace の直前に
+    本体が同じ実体・同じ中身のままかを照合し、一時ファイルを作る間に人が手編集していたら上書きせず止める。
+    一時ファイルは名前を決めたら作る前に、その実名で Git の追跡・除外を確かめる（否定規則で除外されない名前で
+    作ると git status に出て、途中で止まれば機械ごとのパス入りのまま残るため）。通らなければ別の名前を探さず止める。
+    止めたときは HookWriteStopped を送出する。
+    """
+    if original is None:
+        original = _read_regular_snapshot(path)
+        if original is None:
+            raise HookWriteStopped(f"{path} を通常のファイルとして読めないため書きません")
     for _ in range(20):
         temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:16]}.tmp")
+        problem = _hook_links_problem(temporary) or _hook_git_problem(path, [temporary], fix=False)
+        if problem:                                 # 検査を通らない名前が出たら、名前を変えて迂回せず止める
+            raise HookWriteStopped(problem)
         try:
             identity = _write_new_exclusive(temporary, content)
         except FileExistsError:
@@ -5160,7 +5201,10 @@ def _replace_hook_file(path: Path, content: str) -> None:
     try:
         problem = _hook_links_problem(path)         # 書く直前にフォルダと本体のリンクを確かめ直す
         if problem:
-            raise OSError(problem)
+            raise HookWriteStopped(problem)
+        if not _hook_unchanged(path, original):     # 読んだ後（一時ファイルを作る間も含む）の手編集を上書きしない
+            raise HookWriteStopped(f"{path} が読み取った後に変更されたため上書きしません。"
+                                   "内容を確かめてから再実行してください")
         if not _is_same_file(temporary, identity):
             raise OSError(f"{temporary} が作った後に別のものに差し替えられました")
         os.replace(temporary, path)
@@ -5206,11 +5250,15 @@ def place_folder_hook(path: Path, content: str, replace=None) -> "tuple[Path | N
         regular = False
     if not regular:
         return None, f"{path} が通常のファイルではないため書きません"
-    current = _read_regular_text(path)
+    snapshot = _read_regular_snapshot(path)
+    current = _snapshot_text(snapshot)
     if _same_text(current, content):
         return path, None
     if current is not None and replace is not None and replace(current):
-        _replace_hook_file(path, content)
+        try:                                        # 判断に使った中身・実体を渡し、置き換え直前に照合する
+            _replace_hook_file(path, content, snapshot)
+        except HookWriteStopped as stopped:
+            return None, str(stopped)
         return path, None
     for spare in hook_spare_names(path):
         problem = _hook_links_problem(spare) or _hook_git_problem(path, [spare], fix=False)

@@ -771,6 +771,74 @@ class WorkspaceHooksTest(unittest.TestCase):
                 goalie._replace_hook_file(hook, "newer\n")
         self.assertEqual(sorted(p.name for p in hook.parent.iterdir()), sorted(["goalie.json", made[0].name]))
 
+    def test_hand_edit_after_the_temporary_file_is_made_is_not_overwritten(self):
+        folder = self.ws.parent / "edit-race"
+        hooks = folder / ".github/hooks"
+        hooks.mkdir(parents=True)
+        hook = hooks / "goalie.json"
+        old = json.dumps(goalie.hooks_json("C:/Python/python.exe"))        # 置き換えると判断される旧生成物
+        real = goalie._write_new_exclusive
+
+        def edit_after_the_temporary(edit):
+            def write(path, text):
+                identity = real(path, text)
+                if Path(path).name.endswith(".tmp"):           # 一時ファイルを作った直後に人が本体を手編集する
+                    edit()
+                return identity
+            return write
+
+        edited = '{"custom": "手編集"}\n'
+        saved = folder / ".github/saved-by-editor.json"
+
+        def save_as_new_file():                                # 編集ソフトが別の実体を作って差し替える（中身は同じ）
+            saved.write_text(old, encoding="utf-8")
+            os.replace(saved, hook)
+
+        cases = {   # (手編集, 残るべき本文)
+            "同じ実体のまま書き換える": (lambda: hook.write_text(edited, encoding="utf-8"), edited),
+            "別の実体で同じ中身に差し替える": (save_as_new_file, old),
+        }
+        for name, (edit, remains) in cases.items():
+            with self.subTest(name):
+                hook.write_text(old, encoding="utf-8")
+                with patch.object(goalie, "_write_new_exclusive", side_effect=edit_after_the_temporary(edit)):
+                    code, output = self.hooks_cli(folder)
+                self.assertEqual(code, 1, output)
+                self.assertIn("読み取った後に変更されたため上書きしません", output)
+                self.assertEqual(hook.read_text(encoding="utf-8"), remains)
+                self.assertEqual([p.name for p in hooks.iterdir()], ["goalie.json"])   # 一時ファイルは残さない
+        # 差し込みが無ければ同じ旧生成物は置き換わる
+        hook.write_text(old, encoding="utf-8")
+        self.assertEqual(self.hooks_cli(folder)[0], 0)
+        self.assertEqual(set(json.loads(hook.read_text(encoding="utf-8"))["hooks"]), set(goalie.COPILOT_HOOK_EVENTS))
+
+    def test_temporary_name_not_excluded_by_git_stops_before_it_is_made(self):
+        repo = self.git_repo()
+        hooks = repo / ".github/hooks"
+        hooks.mkdir(parents=True)
+        hook = hooks / "goalie.json"
+        old = json.dumps(goalie.hooks_json("C:/Python/python.exe"))        # 置き換えると判断される旧生成物
+        hook.write_text(old, encoding="utf-8")
+        (repo / ".gitignore").write_text("!/.github/hooks/goalie.json.*.tmp\n", encoding="utf-8")
+        real = goalie._write_new_exclusive
+        made = []
+
+        def record(path, text):
+            made.append(Path(path).name)
+            return real(path, text)
+
+        with patch.object(goalie, "_write_new_exclusive", side_effect=record):
+            code, output = self.hooks_cli(repo)
+        self.assertEqual(code, 1, output)
+        self.assertIn("が Git の除外設定で除外されません", output)
+        self.assertIn(".tmp", output)
+        self.assertEqual(made, [])                                       # 作る前に止め、別の名前も探さない
+        self.assertEqual(hook.read_text(encoding="utf-8"), old)
+        self.assertEqual([p.name for p in hooks.iterdir()], ["goalie.json"])
+        status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, encoding="utf-8", check=True).stdout
+        self.assertNotIn(".github/hooks", status)
+
     def test_wildcard_folder_name_is_passed_to_git_literally(self):
         repo = self.git_repo()
         other = repo / "x/.github/hooks/goalie.json"              # [x] をワイルドカードとして読むと当たる別フォルダ
