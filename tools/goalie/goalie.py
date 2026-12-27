@@ -3362,7 +3362,11 @@ def register_discovery(plan: dict, proposal: dict, ts: float) -> dict:
                 condition = ("1 回分の成果物または検証結果を示す" if proposal["suggested_route"] == "one-shot"
                              else "提案の目的を満たした成果物と、その確認結果を示す")
                 (target / "goal.md").write_text(f"# {text}\n\n## 完了の条件\n\n- {condition}\n", encoding="utf-8")
-                write_json(hook_path(target), hooks_json(sys.executable))
+                write_json(hook_path(target), folder_hooks(sys.executable))
+                try:
+                    exclude_from_git(hook_path(target))
+                except OSError:
+                    pass                    # 除外に足せなくても目標の登録は続ける
                 write_json(target / "policy.json", {**DEFAULT_POLICY, "actions": {"hub.comment": "deny", "run": "deny"},
                                                    "tools": {"shell": "allowlist"}})
                 init_goal(target, pid, ts, discovery_links={pid: details}, discovery_active=[pid])
@@ -4905,6 +4909,75 @@ def hooks_json(python: str, state=None, script=None) -> dict:
     }] for event in events}}
 
 
+def folder_hooks(python, script=None, state=None) -> dict:
+    """フォルダの .github/hooks/goalie.json。Copilot アプリはプラグインのほかにこのファイルを読む。
+
+    状態フォルダを渡さないときは既定の状態フォルダを使い、profile.json が無ければ権限判定だけにする。
+    """
+    if state is None:
+        import discipline
+        found = discipline.default_state()
+        state = found if (found / "profile.json").is_file() else None
+    return hooks_json(str(python), state, script)
+
+
+def legacy_folder_hook(data) -> bool:
+    """以前の system hooks --dir が置いた、権限判定だけの Goalie フックか。"""
+    if not isinstance(data, dict) or data.get("version") != 1 or set(data) != {"version", "hooks"}:
+        return False
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict) or set(hooks) != {"preToolUse"}:
+        return False
+    entries = hooks["preToolUse"]
+    if not (isinstance(entries, list) and len(entries) == 1 and isinstance(entries[0], dict)):
+        return False
+    bash = entries[0].get("bash")
+    return isinstance(bash, str) and bash.endswith("goalie.py' policy hook")
+
+
+def _git_exclude_file(folder: Path) -> "tuple[Path, Path] | None":
+    """folder を含む Git 作業ツリーの (根, info/exclude)。Git の外なら None。"""
+    for root in (folder, *folder.parents):
+        dot = root / ".git"
+        if dot.is_dir():
+            git_dir = dot
+        elif dot.is_file():
+            text = dot.read_text(encoding="utf-8", errors="replace").strip()
+            if not text.startswith("gitdir:"):
+                return None
+            git_dir = Path(text[len("gitdir:"):].strip())
+            git_dir = git_dir if git_dir.is_absolute() else (root / git_dir).resolve()
+        else:
+            continue
+        common = git_dir / "commondir"          # git worktree は共通の .git に exclude を持つ
+        if common.is_file():
+            shared = Path(common.read_text(encoding="utf-8", errors="replace").strip())
+            git_dir = shared if shared.is_absolute() else (git_dir / shared).resolve()
+        return root, git_dir / "info" / "exclude"
+    return None
+
+
+def exclude_from_git(path: Path) -> "Path | None":
+    """path が Git 作業ツリーの中なら info/exclude に足してコミットされないようにする。足した exclude を返す。"""
+    path = Path(path).absolute()
+    found = _git_exclude_file(path.parent)
+    if found is None:
+        return None
+    root, exclude = found
+    try:
+        relative = path.relative_to(root.absolute()).as_posix()
+    except ValueError:
+        return None
+    pattern = "/" + re.sub(r"([\\\[\]*?])", r"\\\1", relative)
+    text = exclude.read_text(encoding="utf-8", errors="replace") if exclude.is_file() else ""
+    if pattern in text.splitlines():
+        return exclude
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a", encoding="utf-8", newline="\n") as output:
+        output.write(("" if not text or text.endswith("\n") else "\n") + pattern + "\n")
+    return exclude
+
+
 def hook_plugin_files(python, script, state, root):
     """ウィザードと system hooks が同じ一式を生成する。"""
     plugin = root / "plugins" / "goalie"
@@ -4927,13 +5000,14 @@ def cmd_hooks(a) -> int:
         for path, data in hook_plugin_files(python, Path(__file__).resolve(), state, root).items():
             write_json(path, data)
         print(f"プラグインを置きました: {root}")
-        print("Copilot アプリの Customize → Plugins → 歯車 → マーケットプレイスの追加で、このフォルダを足し、goalie を入れてください。")
+        print("Copilot アプリではプラグインを有効にしても自動で無効に戻ることがあります。通常は --dir でフォルダにフックを置いてください。")
         print("旧 hookpack-discipline を入れていた場合は無効化してください。作法フックは profile.json で有効にします。")
         return EXIT_OK
-    data = hooks_json(python)
     if not a.dir:
         print("--dir か --plugin を指定してください", file=sys.stderr)
         return EXIT_USAGE
+    state = Path(a.state).expanduser().resolve() if a.state else None
+    data = folder_hooks(python, state=state)
     d = Path(a.dir)
     if not (is_workspace(d) and (d / "policy.json").is_file()):
         load_state(d)
@@ -4941,6 +5015,16 @@ def cmd_hooks(a) -> int:
         path = hook_path(d)
         write_json(path, data)
     print(f"フックを置きました: {path}")
+    try:
+        exclude = exclude_from_git(path)
+    except OSError as error:
+        print(f"Git の除外設定に足せませんでした（コミットしないでください）: {error}", file=sys.stderr)
+    else:
+        if exclude is not None:
+            print(f"Git にコミットされないよう {exclude} に足しました。")
+    if len(data["hooks"]) == 1:
+        print("作法の状態フォルダが見つからないため、権限判定だけを置きました。作法も使うときは --state を指定します。")
+    print("Copilot アプリはこのフォルダで開いたセッションだけでこのフックを使います。goalie プラグインを入れていたら外してください（二重に動きます）。")
     return EXIT_OK
 
 
@@ -6544,7 +6628,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dir", help="目標またはワークスペースのフォルダ（.github/hooks/ に置く）")
     p.add_argument("--plugin", help="Copilot アプリのプラグインとして置くフォルダ")
     p.add_argument("--python", help="フックを動かす Python（既定はこのコマンドを動かした Python）")
-    p.add_argument("--state", help="プラグインの作法フック状態フォルダ")
+    p.add_argument("--state", help="作法フックの状態フォルダ（既定は profile.json のある既定の状態フォルダ）")
     p.set_defaults(func=cmd_hooks)
 
     p = sub.add_parser("status", help="いまの状態を出す")

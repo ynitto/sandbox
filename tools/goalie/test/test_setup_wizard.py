@@ -547,7 +547,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn(f"{today}. 今日のページ: 表示のみ", screen)
         self.assertIn(f'既存フック: {hook.as_posix()}', screen)
-        self.assertIn("新しい統合プラグインを有効にする前にこのファイルの Goalie フックの登録を外します", screen)
+        self.assertIn("手編集したものは上書きせず .new に保存します", screen)
         self.assertIn("実行を再開する前", screen)
         self.assertEqual(hook.read_text(encoding="utf-8"), original_hook)
         self.assertNotIn("today_pilot", screen.split("既存フック")[0])
@@ -1250,13 +1250,14 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(profile["env"]["agent_home"], str(self.home / ".copilot"))
         targets = json.loads(self.targets.read_text(encoding="utf-8"))
         self.assertEqual(targets["discipline"], {"state_dir": str(state)})
-        plugin = state / "plugin-marketplace/plugins" / setup_wizard.DISCIPLINE_PLUGIN
-        hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        # プラグインは作らず、ハブのフォルダにフックを置く
+        self.assertFalse((state / "plugin-marketplace").exists())
+        hooks = json.loads((self.hub / ".github/hooks/goalie.json").read_text(encoding="utf-8"))["hooks"]
         self.assertEqual(set(hooks), {"sessionStart", "preToolUse", "postToolUse"})
         command = hooks["preToolUse"][0]["bash"]
         self.assertIn(str(install / "goalie.py"), command)
         self.assertIn(f"policy hook --event preToolUse --state '{state}'", command)
-        self.assertTrue((state / "plugin-marketplace/.github/plugin/marketplace.json").is_file())
+        self.assertIn("copilot plugin uninstall goalie@goalie", output)
         self.assertIn("16. 作法フック（済）", self.report.read_text(encoding="utf-8"))
         self.assertIn("packs.discipline.mode を active", output)
         self.assertIn("実機では未検証", output)
@@ -1289,9 +1290,39 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "preserve")
         targets = json.loads(self.targets.read_text(encoding="utf-8"))
         self.assertEqual(targets["discipline"]["state_dir"], str(legacy))
-        plugin = legacy / "plugin-marketplace/plugins/goalie/hooks.json"
-        self.assertTrue(plugin.is_file())
-        self.assertIn("policy hook --event preToolUse", plugin.read_text(encoding="utf-8"))
+        hook = self.hub / ".github/hooks/goalie.json"
+        self.assertIn(f"policy hook --event preToolUse --state '{legacy}'", hook.read_text(encoding="utf-8"))
+
+    def test_discipline_hooks_go_to_each_target_folder(self):
+        import goalie
+        plain, edited, repo = self.root / "振り先 a", self.root / "振り先 b", self.root / "repo"
+        target = repo / "work"
+        for folder in (plain, edited, target, repo / ".git/info"):
+            folder.mkdir(parents=True)
+        missing = self.root / "まだ無い振り先"
+        old = plain / ".github/hooks/goalie.json"
+        old.parent.mkdir(parents=True)
+        old.write_text(json.dumps(goalie.hooks_json("C:/old/python.exe")), encoding="utf-8")   # 旧 system hooks --dir
+        custom = edited / ".github/hooks/goalie.json"
+        custom.parent.mkdir(parents=True)
+        custom.write_text('{"custom": true}\n', encoding="utf-8")
+        self.box.mkdir(parents=True)
+        self.targets.write_text(json.dumps({"targets": {
+            "a": {"dir": str(plain)}, "b": {"dir": str(edited)}, "c": {"dir": str(target)},
+            "d": {"dir": str(missing)}, "e": {"dir": "relative"}}}), encoding="utf-8")
+        output = self.invoke("--yes")
+        state = self.home / ("AppData/Local/goalie" if os.name == "nt" else ".local/state/goalie")
+        for folder in (self.hub, plain, target):
+            hooks = json.loads((folder / ".github/hooks/goalie.json").read_text(encoding="utf-8"))["hooks"]
+            self.assertEqual(set(hooks), {"sessionStart", "preToolUse", "postToolUse"}, folder)
+            self.assertIn(f"--state '{state}'", hooks["sessionStart"][0]["bash"])
+        self.assertIn("権限判定だけだった", output)
+        self.assertEqual(custom.read_text(encoding="utf-8"), '{"custom": true}\n')    # 手編集は保つ
+        self.assertTrue((edited / ".github/hooks/goalie.json.new").is_file())
+        self.assertFalse((missing / ".github").exists())
+        self.assertIn("/work/.github/hooks/goalie.json", (repo / ".git/info/exclude").read_text(encoding="utf-8"))
+        self.assertIn("相対パスの振り先 relative にはフックを置きません", output)
+        self.assertIn("16. 作法フック（差分確認）", self.report.read_text(encoding="utf-8"))
 
     def test_preserves_existing_machine_store_setting(self):
         self.box.mkdir(parents=True)

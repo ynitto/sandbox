@@ -230,18 +230,28 @@ def discipline_check(box):
     require(isinstance(pack, dict) and pack.get("enabled", True) is True
             and pack.get("mode", "quiet") in ("quiet", "active"),
             "profile.json の discipline を quiet または active で有効にしてください")
-    marketplace = state / "plugin-marketplace"
-    plugin = marketplace / "plugins/goalie"
-    manifest = runner.read_export_json(marketplace / ".github/plugin/marketplace.json")
-    entries = manifest.get("plugins")
-    require(isinstance(entries, list) and any(isinstance(entry, dict)
-                and entry.get("name") == "goalie"
-                and entry.get("source") in ("./plugins/goalie", "plugins/goalie")
-                for entry in entries), "マーケットプレイスに作法フックを登録してください")
-    manifest = runner.read_export_json(plugin / "plugin.json")
-    require(manifest.get("hooks") == "hooks.json", "プラグインの hooks.json 参照を確認してください")
-    hooks = runner.read_export_json(plugin / "hooks.json").get("hooks")
-    require(isinstance(hooks, dict), "作法フックの hooks がありません")
+    hub = box.parent
+    wizard = load_wizard()
+    try:
+        settings = wizard_state(hub)[0]
+    except ValueError:
+        settings = {}
+    routines = setting_path(settings, "routines", None)
+    folders = [folder for folder in wizard.hook_folders(hub, routines, wizard.target_dirs(box)) if folder.is_dir()]
+    require(folders, "フックを置くフォルダが見つかりません")
+    installed = setup_home() / ".copilot/installed-plugins/goalie/goalie"
+    if installed.exists():
+        print(f"警告 作法フック — 旧 goalie プラグインが残っています ({installed})。"
+              "フォルダのフックと二重に動くため copilot plugin uninstall goalie@goalie で外してください。")
+    for folder in folders:
+        hook_file = folder / wizard.HOOK_FILE
+        require(hook_file.is_file(), f"{hook_file} がありません。ウィザードを再実行してフックを置いてください")
+        hooks = runner.read_export_json(hook_file).get("hooks")
+        require(isinstance(hooks, dict), f"{hook_file} に hooks がありません")
+        discipline_hook_commands(hooks, state)
+
+
+def discipline_hook_commands(hooks, state):
     from goalie import hook_command
     for event in HOOK_EVENTS:
         handlers = hooks.get(event)
@@ -626,7 +636,7 @@ def doctor(args):
     check("Copilot プロンプト鮮度",
           "記録した待機時間（または --stay の指定）で job prompt を再生成し、ファイルとアプリの自動実行を更新してください。",
           prompt_check)
-    check("作法フック", "ウィザードの作法フック手順で生成物を更新し、Copilot プラグインを確認してください。",
+    check("作法フック", "ウィザードを再実行して、各フォルダの .github/hooks/goalie.json を置き直してください。",
           lambda: discipline_check(box))
     check("実行ユーザーの権限", "Dagu の実行ユーザーでフォルダを用意し、必要な読み書き権限を付けてください。",
           permissions)
@@ -635,7 +645,7 @@ def doctor(args):
     check("Kiro クレジット台帳", "kiro-credits.json をバックアップし、形式や権限を修復してください。",
           lambda: credit_check(box))
     if not failed:
-        print("ローカル診断合格。同期・アプリへの貼り付けとプラグイン有効化は実機で確認してください。")
+        print("ローカル診断合格。同期・アプリへの貼り付けとフックの効き目は実機で確認してください。")
     return int(failed)
 
 
@@ -1689,8 +1699,10 @@ def expected_files(hub, settings, dag=None, stay=None):
                       expected_prompt(hub, settings, stay)))
     state = setting_path(settings, "discipline", None)
     if state is not None:
-        for path, content in wizard.discipline_files(python, goalie, state).items():
-            items.append((f"作法フック {path.name}", path, content))
+        folders = wizard.hook_folders(hub, setting_path(settings, "routines", None),
+                                      wizard.target_dirs(hub / runner.BOX_NAME))
+        for path, content in wizard.discipline_files(python, goalie, state, folders).items():
+            items.append((f"作法フック（{path.parents[2]}）", path, content))
     return items
 
 
@@ -1891,12 +1903,10 @@ def backup_sources(hub, settings):
     ]
     state = setting_path(settings, "discipline", None)
     if state is not None:
-        marketplace = state / "plugin-marketplace"
-        plugin = marketplace / "plugins/goalie"
-        sources += [("作法フックのプロファイル", state / "profile.json"),
-                    ("作法フック hooks.json", plugin / "hooks.json"),
-                    ("作法フック plugin.json", plugin / "plugin.json"),
-                    ("作法フックのマーケットプレイス", marketplace / ".github/plugin/marketplace.json")]
+        sources.append(("作法フックのプロファイル", state / "profile.json"))
+        wizard = load_wizard()
+        for folder in wizard.hook_folders(hub, setting_path(settings, "routines", None), wizard.target_dirs(box)):
+            sources.append((f"作法フック（{folder}）", folder / wizard.HOOK_FILE))
     routines = setting_path(settings, "routines", None)
     if routines is not None:
         sources.append(("業務係の方針", routines / "policy.json"))

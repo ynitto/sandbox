@@ -97,9 +97,9 @@ class PersonalOpsTest(unittest.TestCase):
         with zipfile.ZipFile(archive) as bundle:
             files = bundle.namelist()
             self.assertTrue(any(name.endswith("profile.json") for name in files), files)
-            self.assertTrue(any(name.endswith("hooks.json") for name in files), files)
-            manifests = [name for name in files if name.endswith("plugin.json")]
-            self.assertTrue(any(json.loads(bundle.read(name)).get("name") == "goalie" for name in manifests), files)
+            hooks = [json.loads(bundle.read(name)).get("hooks") for name in files if name.endswith("goalie.json")]
+            self.assertTrue(any(isinstance(item, dict) and "sessionStart" in item for item in hooks), files)
+            self.assertFalse(any(name.endswith("plugin.json") for name in files), files)
         code, output = self.cli("system", "e2e", "--dir", self.hub)
         self.assertEqual(code, 0, output)
         self.assertIn("合成 E2E 合格", output)
@@ -617,7 +617,7 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("一致 Dagu YAML（依頼の巡回）", output)
         self.assertIn("一致 Copilot プロンプト", output)
-        self.assertIn("一致 作法フック hooks.json", output)
+        self.assertIn(f"一致 作法フック（{self.hub}）", output)
         code, output = self.cli("system", "drift", "--dir", self.hub, "--stay", "50")
         self.assertEqual(code, 1, output)
         self.assertIn("Copilot プロンプト", output)
