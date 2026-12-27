@@ -22,6 +22,7 @@ import os
 import re
 import secrets
 import sys
+from collections import Counter
 from pathlib import Path
 
 import derivatives
@@ -1382,6 +1383,9 @@ def _median(values: list[float]) -> float | None:
 def stats(hub: Path, now: dt.datetime | None = None, days: int = STATS_DAYS) -> dict:
     """ローカルの状態だけから集計する。本文・題・方向性の文面は使わない。
 
+    - volume: 直近14日の未完了の表示レベルを推定。台帳にない本人固定・強い信号による上書きは含まない。
+      定型の件数は表示の triage_group_count と同じく未完了全体で数える。定型・影・未判定は重複し、
+      「その他」だけはどれにも該当しないものを数える。壊れた判定記録は未判定の L2 として数える。
     - 表示までの時間: 元のメモの更新から出来事ノートを作るまで（作った出来事ごと）
     - 選択率: 期間内に作った出来事のうち、提案を作る・見送る・放置の割合（方向性あり・なし別）
     - 重複: 同じ内容（本文のハッシュ）の項目が別々の出来事になった数
@@ -1392,10 +1396,37 @@ def stats(hub: Path, now: dt.datetime | None = None, days: int = STATS_DAYS) -> 
     since = now - dt.timedelta(days=days)
     state = load(Path(hub))
     recent = {}
+    volume = dict(open_14d=0, l4=0, l3=0, l2=0, low=0, l2_group3=0, l2_shadow_low=0, l2_unjudged=0, l2_other=0)
+    horizon = now - dt.timedelta(days=14)
+    open_groups = Counter(e["group"] for e in state["events"].values()
+                          if e.get("status") == OPEN and isinstance(e.get("group"), str) and e["group"])
     for event_id, event in state["events"].items():
         created = parse_time(event.get("created", ""))
         if created and created >= since:
             recent[event_id] = event
+        if event.get("status") != OPEN or not created or not horizon <= created <= now:
+            continue
+        volume["open_14d"] += 1
+        rule = event.get("triage_rule") if isinstance(event.get("triage_rule"), dict) else {}
+        valid = type(rule.get("level")) is int and 0 <= rule["level"] <= 4
+        level = rule["level"] if valid else 2
+        by = rule["by"] if valid and isinstance(rule.get("by"), str) and rule["by"] else "未判定"
+        if level > 2:
+            volume[f"l{level}"] += 1
+            continue
+        rules = state.get("rules") if isinstance(state.get("rules"), dict) else {}
+        policy = rules.get(rule.get("stratum")) if isinstance(rules.get(rule.get("stratum")), dict) else {}
+        if (level < 2 and policy.get("status") == "enabled" and by == "規則"
+                and rule.get("clear") and rule.get("rule_level") == level):
+            volume["low"] += 1
+            continue
+        group3 = isinstance(event.get("group"), str) and open_groups[event["group"]] >= 3
+        volume["l2"] += 1
+        volume["l2_group3"] += group3
+        volume["l2_shadow_low"] += level < 2
+        volume["l2_unjudged"] += by == "未判定"
+        volume["l2_other"] += not (group3 or level < 2 or by == "未判定")
+
     latency = [float(e["latency_sec"]) for e in recent.values() if isinstance(e.get("latency_sec"), (int, float))]
     groups = {}
     for name, flag in (("with_direction", True), ("without_direction", False)):
@@ -1422,7 +1453,7 @@ def stats(hub: Path, now: dt.datetime | None = None, days: int = STATS_DAYS) -> 
     median = _median(latency)
     return {"days": days, "since": stamp(since), "events": len(recent),
             "latency_median_sec": median, "latency_max_sec": max(latency) if latency else None,
-            "selection": groups, "duplicates": duplicates, "proposals": decisions}
+            "selection": groups, "duplicates": duplicates, "proposals": decisions, "volume": volume}
 
 
 def _duration(seconds: float | None) -> str:
@@ -1439,9 +1470,11 @@ def _rate(group: dict) -> str:
 
 def summary_line(data: dict) -> str:
     p = data["proposals"]
+    v = data.get("volume") or {}
     return (f"直近 {data['days']} 日: 出来事 {data['events']} 件・表示まで中央値 {_duration(data['latency_median_sec'])}"
             f"・選択率 方向性あり {_rate(data['selection']['with_direction'])} / なし {_rate(data['selection']['without_direction'])}"
-            f"・重複 {data['duplicates']} 件・承認率 {_percent(p['approved'], p['approved'] + p['rejected'])}")
+            f"・重複 {data['duplicates']} 件・承認率 {_percent(p['approved'], p['approved'] + p['rejected'])}"
+            f"・直近14日の未完了L2 {v.get('l2', 0)}件（定型{v.get('l2_group3', 0)}・影{v.get('l2_shadow_low', 0)}）")
 
 
 def describe_stats(data: dict) -> str:
@@ -1455,6 +1488,11 @@ def describe_stats(data: dict) -> str:
     out.append(f"- 同じ内容が別の出来事になった重複: {data['duplicates']} 件")
     out.append(f"- フィードから作った提案: 承認 {p['approved']}・却下 {p['rejected']}・判定待ち {p['pending']}"
                f"（承認率 {_percent(p['approved'], p['approved'] + p['rejected'])}）")
+    v = data.get("volume") or {}
+    out.append(f"- 直近 14 日の未完了: {v.get('open_14d', 0)} 件（推定 L4 {v.get('l4', 0)}・L3 {v.get('l3', 0)}・"
+               f"L2 {v.get('l2', 0)}・L1 以下 {v.get('low', 0)}）")
+    out.append(f"- L2 の内訳（重複あり）: 定型 3 件以上 {v.get('l2_group3', 0)}・影 {v.get('l2_shadow_low', 0)}・"
+               f"未判定 {v.get('l2_unjudged', 0)}・その他 {v.get('l2_other', 0)}")
     return "\n".join(out)
 
 

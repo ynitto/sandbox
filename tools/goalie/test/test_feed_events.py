@@ -814,6 +814,35 @@ class FeedTests(unittest.TestCase):
         # 期間の外の出来事は数えない。
         self.assertEqual(fe.stats(self.ws, NOW + dt.timedelta(days=8))["events"], 0)
 
+    def test_stats_volume(self):
+        self.prepare()
+        events = {}
+
+        def add(key, age=0, status=fe.OPEN, **fields):
+            events[key] = dict(identities=[key], created=(NOW - dt.timedelta(days=age)).isoformat(),
+                               status=status, **fields)
+
+        low = dict(level=1, by="規則", clear=True, rule_level=1, stratum="a")
+        add("shadow", group="g", triage_rule=dict(low, stratum="b"))
+        add("low", triage_rule=low)
+        add("missing", age=14, group="g")
+        add("old", age=15, group="g")
+        add("done", status=fe.DONE)
+        add("other", triage_rule=dict(level=2, by="規則"))
+        add("high", triage_rule=dict(level=3, by="規則"))
+        add("urgent", triage_rule=dict(level=4, by="規則"))
+        add("broken", triage_rule=None)
+        add("bad-level", triage_rule=dict(level="x", by="規則"))
+        ob.save(self.ws / fe.STATE, {"events": events, "rules": {"a": {"status": "enabled"}}})
+
+        data = fe.stats(self.ws, NOW, days=1)
+        self.assertEqual(data["volume"], {
+            "open_14d": 8, "l4": 1, "l3": 1, "l2": 5, "low": 1,
+            "l2_group3": 2, "l2_shadow_low": 1, "l2_unjudged": 3, "l2_other": 1,
+        })
+        self.assertIn("未完了L2 5件（定型2・影1）", fe.summary_line(data))
+        self.assertIn("未判定 3・その他 1", fe.describe_stats(data))
+
     def test_stats_command(self):
         self.prepare()
         import contextlib, io
