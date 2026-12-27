@@ -34,7 +34,7 @@ sandbox 内には、すでに4系統のフック実装と、フック以外の�
 |---|---|---|---|
 | moltbook-use retro フック | `.github/skills/moltbook-use/scripts/moltbook_hook.py` / `retro_install.py` / `references/retro_rules.json` | 入口5つ（start / prompt / tool / stop / end）＋裏送信（send）。出来事を控え、索引照合でヒント注入、agentStop の block で MOLTBOOK RETRO を発動 | Copilot、Kiro v2、Kiro v3 |
 | obsidian-use メモフック | `.github/skills/obsidian-use/scripts/obsidian_hook.py` / `hook_install.py` / `references/memo_rules.json` | 入口4つ（start / prompt / tool / stop）。moltbook フックと「同じ作り」で、開始時に既存メモの題を注入、終わりに OBSIDIAN NOTE を発動し `vault.py memo` で書く | Copilot、Kiro v2、Kiro v3、Claude Code |
-| goalie フック | `tools/goalie/goalie.py`（`cmd_hooks`、`hooks_json`） | `preToolUse` のみ。`.github/hooks/goalie.json` またはプラグイン（hooks.json＋plugin.json＋marketplace.json）を生成。ツールの作業範囲を目標フォルダ内に制限する**ガード型** | Copilot |
+| goalie フック | `tools/goalie/goalie.py`（`cmd_hooks`、`hooks_json`） | `system hooks --dir` で対象フォルダに `.github/hooks/goalie.json` を生成。`preToolUse` で権限を照合し、作法設定があればほかのイベントも登録。ツールの作業範囲を目標フォルダ内に制限する**ガード型** | Copilot |
 | agent-loop ターン完了フック | `tools/agent-loop/agent-hooks/`（copilot / claude / kiro） | agent-loop が起動した pane にだけセッションローカルに注入し、native イベント（agentStop / errorOccurred 等）を完了検知に変換。利用者の設定は変更しない | Copilot、Claude、Kiro（Cursor は注入方法が確認できず対象外、Kiro v3 は初期対象外） |
 | ltm-use | `.github/skills/ltm-use/scripts/`（`save_memory.py` / `recall_memory.py` / `build_index.py` 等） | **フックを持たない**。発動は下記の指示ベース経路に依存 | — |
 | 指示ベースの発動経路 | `.github/instructions/common.instructions.md`「セッション中のターン終了時の手順」 | ターン終了ごとにモデルが振り返り、ltm-use へ save、wiki-use へ ingest、moltbook-use へ publish / reply --autonomous を行う手順を常駐指示として定義。moltbook-use の SKILL.md も、自律連携の発火タイミングはこの手順を正典としている | 全般 |
@@ -85,7 +85,7 @@ DISP["hook_dispatch.py / 正規化・出来事の控え・条件判定・ヒン�
 IDX["索引 / パックごとの index.json（手元に保持）"]
 end
 subgraph AGENT["エージェント"]
-HOOKS["フック設定 / Copilot プラグイン・Kiro エージェント設定・Claude settings.json"]
+HOOKS["フック設定 / Copilot の .github/hooks/・Kiro エージェント設定・Claude settings.json"]
 LLM["エージェント本体 / block 指示を受けてスキルを発動"]
 end
 subgraph DEST["書き先（スキルのコマンド）"]
@@ -309,7 +309,7 @@ hint アクションのための軽い索引を、パックごとに作れる仕
 ### 9.2 インストーラ（印付き追記方式の一般化）
 
 - 既存2インストーラの方式をそのまま一般化する：フックのコマンドに本ツールのディスパッチャ（`hook_dispatch.py`）を含むものを「印」とし、追記・点検・除去はこの印だけを見る。何度実行しても重複しない。
-- 置き先はクライアント別アダプタが吸収する：Copilot はプラグイン（hooks.json＋plugin.json＋手元マーケットプレイス）、Kiro v2 は既定エージェントへの追記（組み込み既定なら専用エージェントを作成し `chat.defaultAgent` を切り替え、元の値を記録）、Kiro v3 はグローバルフック（`~/.kiro/hooks/`）、Claude Code は `~/.claude/settings.json` の hooks への追記。
+- 置き先はクライアント別アダプタが吸収する：Copilot は対象フォルダの `.github/hooks/`（Goalie は `goalie.json` を使用）、Kiro v2 は既定エージェントへの追記（組み込み既定なら専用エージェントを作成し `chat.defaultAgent` を切り替え、元の値を記録）、Kiro v3 はグローバルフック（`~/.kiro/hooks/`）、Claude Code は `~/.claude/settings.json` の hooks への追記。
 - ユーザー単位の `~/.copilot/hooks/` には置かない（二重に動いて出来事を二度数える事故を避ける。moltbook 設計 §9.4 の注意を継承）。
 - 置いたもの・書き換えたものは状態フォルダの `install.json` に記録し、uninstall はそれだけを戻す。利用者が後から足した設定を消さないため、控え（バックアップ）を丸ごと書き戻すことはしない。
 
@@ -395,7 +395,7 @@ tests/
 
 | 対象 | テスト |
 |---|---|
-| アダプタ生成 | 正規化定義から各クライアントの設定（Copilot の hooks.json、Kiro のエージェント JSON / グローバルフック、Claude の settings.json）を生成し、期待ファイルと一致すること。イベント対応表の欠けを検出すること |
+| アダプタ生成 | 正規化定義から各クライアントの設定（Copilot の `.github/hooks/*.json`、Kiro のエージェント JSON / グローバルフック、Claude の settings.json）を生成し、期待ファイルと一致すること。イベント対応表の欠けを検出すること |
 | インストーラ | install を2回実行しても印付きフックが重複しないこと。uninstall で印付きだけが消え、利用者の既存フックが残ること。既存フック（moltbook / obsidian の印）との二重登録を doctor が警告すること |
 | ディスパッチャ | 出来事の記録（上限・160字切り・TTL 掃除）、条件の一致／不一致、hint の上限（3行）と無出力の保証、invoke の再入防止と回数上限、quiet モードで invoke が出ないこと |
 | 失敗時の無言 | プロファイル欠落・JSON 破損・索引欠落・書き先フォルダ不在のいずれでも、出力なし・終了コード0で終えること |

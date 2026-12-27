@@ -67,7 +67,7 @@ sandbox（GitHub）の PR #1123（goalie 統合）はマージ済みで、`tools
 6. フックを生成する。`.github/hooks/goalie.json` の `preToolUse` と `policy.json` の `tools` を確認する。アプリから作業フォルダ外に検証用ファイルを作るよう依頼し、書き込みが拒否されてファイルが作られず、作業フォルダの `.goalie/hook.jsonl` に `deny` が増えることを確認する。拒否が記録されない場合は、プロジェクトのフックが読み込まれているか [goalie README](../../tools/goalie/README.md) に沿って確認してから先へ進む。
 
    ```powershell
-   python C:/tools/goalie/goalie.py hooks --dir C:/work/factory/internal-repo
+   python C:/tools/goalie/goalie.py system hooks --dir C:/work/factory/internal-repo
    ```
 
 7. 実装済みの `tools/software-factory/` を配置し、`factory.py` と同じディレクトリに下記の `factory.json` を置く。Dagu はインストール済みを前提とし、利用中の Dagu が参照する DAG の置き場へ `tools/software-factory/dags/factory-poll.example.yaml` をコピーする。Python と `factory.py` のパスを直し、`poll_interval_sec` が 300 秒なら `*/5 * * * *` にする。手動確認が終わるまではスケジュールを停止しておく。

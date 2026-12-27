@@ -5,12 +5,10 @@
 矢印の色で種類を分ける: 青=呼び出し、橙=読み書き、灰=人の操作（文字の先頭に「手動」）。矢印の文字は意味で書く。
 
 goalie の箱は責務単位で、役割はドメインで書く:
-intake=投稿の読取・印付け・派生物の出典照合（非共有化の逆引きと日次の棚卸し。派生物の各台帳に出典 ID を持たせ、
-非共有・削除になった投稿の未送信分を止め、生成や一覧が止まっていても共有のまとめと出来事を撤回する。新しい矢印は増やさず intake の責務に含める）、proposal=判断・提案、request=承認された意図、
+marking=投稿の印付け、proposal=判断・提案、request=承認された意図、
 job=実行・結果、work=継続案件、policy=判断・実行の制約、
-ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定は一覧に追随）。
-ナレッジ整理=日次の段で Wiki の整理と記憶の昇華の候補を読み、提案ノートだけを curate/（非共有は private/curate/）へ
-（既定で有効。shadow の間は Wiki のページと記憶には書き込まないので、Wiki への矢印は「提案」だけ）。
+ナレッジまとめ=集約マークダウンの話題ごとのまとめを Wiki の digest/（非共有は private/digest/）へ（既定は振り分けに追随）。
+ナレッジ整理=未処理と再訪待ちに応じた間隔で自動反映・まとめて承認・個別確認。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
 検査=実行可否の照合（承認∩policy・例外登録、設定コマンドは人の明示登録と依存一式の固定コピー、照合から起動までは同じ排他。LLM の書けるファイルは実行しない。ブロック詳細は Wiki private/ の専用ノート、「今日」は件数だけ）。
@@ -36,6 +34,7 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 TITLE = "Obsidian 周りの配線（Dagu・goalie・Copilot）"
 W, H = 2220, 1350
 AUTONOMOUS = {'copilot', 'dagu-cycle', 'dagu-batch'}
+MANUAL = {"person", "obsidian-app", "aggregates", "dagu-cycle", "dagu-batch", "copilot", "policy-file", "automate"}
 MODIFIED = '2026-12-27T18:00:00+09:00'
 
 GROUPS = {
@@ -54,7 +53,7 @@ BOX_SIZES = {
  'person': (340, 72), 'obsidian-app': (340, 82), 'today': (330, 75), 'notes': (330, 65),
  'aggregates': (220, 75), 'wiki-public': (220, 54), 'wiki-private': (230, 54), 'ledger': (300, 72),
  'run': (230, 80), 'batch': (230, 84), 'vault-cmd': (210, 70), 'proposal': (175, 70),
- 'work': (160, 70), 'policy': (190, 70), 'request': (175, 70), 'intake': (210, 76), 'job': (260, 94),
+ 'work': (160, 70), 'policy': (190, 70), 'request': (175, 70), 'marking': (210, 76), 'job': (260, 94),
  'dagu-cycle': (270, 77), 'dagu-batch': (270, 77), 'teams': (290, 70),
  'automate': (290, 70), 'sync': (290, 72), 'change-watch': (290, 72),
  'copilot': (290, 82), 'jobs': (150, 46), 'policy-file': (180, 60), 'skills': (290, 82), 'session': (290, 82),
@@ -79,13 +78,13 @@ BOXES = {
  'proposal': ('goalie', 'proposal', '判断・提案', 1100, 445, 'program'),
  'request': ('goalie', 'request', '承認された意図', 1100, 680, 'program'),
  'work': ('goalie', 'work', '継続案件', 1460, 289, 'program'),
- 'intake': ('goalie', 'intake', '投稿の読取・印付け\n派生物の出典照合', 670, 680, 'program'),
+ 'marking': ('goalie', 'marking', '投稿の印付け', 670, 680, 'program'),
  'triage': ('goalie', 'feed_triage', '振り分け', 970, 866, 'program'),
- 'harvest': ('goalie', 'harvest', '朝の候補収集', 970, 928, 'program'),
- # Wiki の整理と記憶の昇華の提案（日次の独立段）。既定で有効。
- 'curate': ('goalie', 'ナレッジ整理', '日次・提案のみ', 970, 990, 'program'),
+ 'harvest': ('goalie', 'harvest', '候補収集 6・13・20時', 970, 928, 'program'),
+ # Wiki の整理と記憶の昇華の提案（適応間隔の独立段）。既定で有効。
+ 'curate': ('goalie', 'ナレッジ整理', '既定ON・適応間隔\n自動反映／承認', 970, 990, 'program'),
  'search': ('goalie', 'ナレッジ検索', 'ハブは読取専用', 1460, 790, 'program'),
- 'gate': ('goalie', '検査', 'judge', 1450, 870, 'program'),
+ 'gate': ('goalie', '検査', '照合', 1450, 870, 'program'),
  'digest': ('goalie', 'ナレッジまとめ', '振り分けの後に同じ段\n独立実行も可', 860, 768, 'program'),
  'job': ('goalie', 'job', '実行・結果', 1430, 670, 'program'),
  'policy': ('goalie', 'policy', '判断・実行の制約', 1515, 875, 'program'),
@@ -95,9 +94,9 @@ BOXES = {
  'sync': ('connectors', 'SharePoint 同期フォルダ', '', 1855, 416, 'storage'),
  'change-watch': ('connectors', 'change-watch', '', 1855, 527, 'program'),
  'copilot': ('connectors', 'Copilot 定期実行', '受付・振り分け', 1855, 855, 'program'),
- 'policy-file': ('hub', 'policy.json', '権限・設定コマンド', 1565, 1133, 'storage'),
- 'jobs': ('hub', '.copilot-jobs/', '承認台帳・固定コピー', 1410, 1133, 'storage'),
- 'session': ('connectors', 'Copilot 作業先', 'ハブ／各フォルダ', 1855, 1000, 'program'),
+ 'policy-file': ('hub', 'policy.json', '例外の可否・権限', 1565, 1133, 'storage'),
+ 'jobs': ('hub', '.copilot-jobs/', '承認・例外登録', 1410, 1133, 'storage'),
+ 'session': ('connectors', 'Copilot 作業先', '.github/hooks/goalie.json', 1855, 1000, 'program'),
  'skills': ('connectors', 'スキル', 'ナレッジ・業務・補助', 1855, 1150, 'program'),
  'feed': ('vault', 'agent/feed/', '出来事＋判断結果', 85, 680, 'storage'),
 }
@@ -108,24 +107,24 @@ EDGES = [
  ('app-today','obsidian-app','today','person','',[(255,336),(255,445)],None,False),
  ('today-vault','today','vault-cmd','file','提案・承認・結果',[(415,480),(670,480)],(544,464),True),
  ('notes-vault','vault-cmd','notes','file','',[(670,501),(565,501),(565,590),(415,590)],None,True),
- ('md-intake','aggregates','intake','file','',[(534,934),(565,934),(565,809),(745,809),(745,756)],None,False),
+ ('md-marking','aggregates','marking','file','',[(534,934),(565,934),(565,809),(745,809),(745,756)],None,False),
  ('md-vault','aggregates','vault-cmd','file','投稿',[(424,900),(424,702),(600,702),(600,550),(720,550),(720,515)],(520,702),False),
  ('cycle-run','dagu-cycle','run','call','毎分',[(1190,199),(1190,284)],(1190,241),False),
  ('cycle-cw','dagu-cycle','change-watch','call','受付',[(1325,157),(1768,157),(1768,550),(1855,550)],(1768,402),False),
  ('batch-dagu','dagu-batch','batch','call','毎分',[(785,1105),(785,974)],(785,1038),False),
  # run・batch は起動・順序・キューだけなので、出ていく矢印に段の名前を書かない。
- ('batch-intake','batch','intake','call','',[(785,890),(785,756)],None,False),
+ ('batch-marking','batch','marking','call','',[(785,890),(785,756)],None,False),
  ('batch-triage','batch','triage','call','',[(900,906),(970,906)],None,False),
  ('batch-harvest','batch','harvest','call','',[(900,956),(970,956)],None,False),
- # 整理は日次の独立段。Wiki のページと記憶は読むだけで、書くのは提案ノート（curate/）と台帳だけ。
+ # 整理は適応間隔の独立段。Wiki のページと記憶は読むだけで、書くのは提案ノート（curate/）と台帳だけ。
  ('batch-curate','batch','curate','call','',[(860,974),(860,1021),(970,1021)],None,False),
- ('curate-wiki','curate','wiki','file','提案',[(1000,1052),(1000,1262),(560,1262),(560,1195)],(1000,1160),True),
+ ('curate-wiki','curate','wiki','file','整理',[(1000,1052),(1000,1262),(560,1262),(560,1195)],(1000,1160),True),
  ('curate-ledger','curate','ledger','file','',[(1110,1052),(1110,1133)],None,True),
  ('job-search','job','search','call','',[(1550,764),(1550,790)],None,False),
  ('job-gate','job','gate','call','',[(1454,764),(1454,870)],None,False),
- # まとめは振り分けと同じ番の 2 つ目。投稿は intake の読み手から受け取り、Wiki の digest/・private/digest/ にだけ書く。
+ # まとめは振り分けと同じ番の 2 つ目。集約マークダウンから投稿を読み、Wiki の digest/・private/digest/ にだけ書く。
  ('batch-digest','batch','digest','call','',[(880,890),(880,858)],None,False),
- ('intake-digest','intake','digest','file','投稿',[(880,735),(960,735),(960,768)],(920,735),False),
+ ('md-digest','aggregates','digest','file','投稿',[(510,900),(510,790),(860,790)],(660,790),False),
  ('digest-wiki','digest','wiki','file','まとめ',[(950,858),(950,1240),(590,1240),(590,1195)],(770,1240),False),
  ('run-vault','run','vault-cmd','call','',[(1075,313),(772,313),(772,445)],None,False),
  ('run-proposal','run','proposal','call','',[(1190,364),(1190,445)],None,False),
@@ -166,11 +165,11 @@ EDGES = [
 
 # 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
 # vault・proposal・request が三角に結ばれ、request が job と台帳の両方に繋がるため、平面では避けられない。
-# まとめから Wiki への線は、振り分け・朝の候補収集・整理への線を跨ぐ（Wiki が左下、まとめが batch の右上にあるため）。
-CROSSINGS = [('triage-jobs', 'request-ledger'), ('triage-jobs', 'proposal-ledger'), ('triage-jobs', 'job-ledger'), ('triage-jobs', 'job-storage'), ('proposal-ledger', 'request-job'), ('digest-wiki', 'batch-triage'), ('digest-wiki', 'batch-harvest'),
+# まとめから Wiki への線は、振り分け・候補収集・整理への線を跨ぐ（Wiki が左下、まとめが batch の右上にあるため）。
+CROSSINGS = [('md-digest', 'md-marking'), ('md-digest', 'batch-marking'), ('triage-jobs', 'request-ledger'), ('triage-jobs', 'proposal-ledger'), ('triage-jobs', 'job-ledger'), ('triage-jobs', 'job-storage'), ('proposal-ledger', 'request-job'), ('digest-wiki', 'batch-triage'), ('digest-wiki', 'batch-harvest'),
              ('digest-wiki', 'batch-curate')]
 
-MAINTENANCE = "更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
+MAINTENANCE = "ウィザード既定（Windows）：C:/work/hub　｜　例外登録は手動（ウィザードで確定）　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
 H += 54
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)
@@ -344,6 +343,11 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
     box_font[bid] = size
     text_center((x, y, x + bw, y + bh), "\n".join(lines), size, spacing=spacing)
 
+    if bid in MANUAL:
+        right = x + bw - 8
+        d.rounded_rectangle((right - 46, y - 11, right, y + 11), radius=8, fill="#c0392b")
+        text_center((right - 46, y - 11, right, y + 11), "手動", 16, True, fill="white")
+
 # 線を先に全部描き、ラベルを最後に重ねる（ラベルが他の線に隠れないように）。
 for eid, _, _, kind, _, points, _, bidirectional in EDGES:
     draw_arrow(points, kind, bidirectional)
@@ -450,6 +454,12 @@ for bid, (parent, line1, line2, x, y, kind) in BOXES.items():
         f'          <mxGeometry x="{x - ox}" y="{y - oy}" width="{bw}" height="{bh}" as="geometry" />',
         '        </mxCell>',
     ]
+    if bid in MANUAL:
+        lines += [
+            f'        <mxCell id="manual-{bid}" value="手動" style="rounded=1;fillColor=#c0392b;strokeColor=none;fontColor=#ffffff;fontSize=12;" vertex="1" parent="{bid}">',
+            f'          <mxGeometry x="{bw - 54}" y="-11" width="46" height="22" as="geometry" />',
+            '        </mxCell>',
+        ]
 for eid, source, target, kind, label, points, label_pos, bidirectional in EDGES:
     ex, ey = frac(points[0], source)
     nx, ny = frac(points[-1], target)

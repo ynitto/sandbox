@@ -1,5 +1,7 @@
 # 情報インテークと Discovery の接続
 
+> **旧設計**　現行は外部で集約した Markdown を読み、印付けと候補収集を行います。[情報の取り込み指針](../guides/goalie-intake-guideline.md)
+
 状態: 一部実装
 
 ルート設定、初期設定ウィザード、Markdown の書き込みと再帰走査、Discovery のコレクタ、チャネル別の取り込み DAG の雛形、

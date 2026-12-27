@@ -368,12 +368,12 @@ class SlowStageTests(unittest.TestCase):
     def test_bad_rule_fails_only_that_stage(self):
         tz = dt.timezone(dt.timedelta(hours=9))
         now = dt.datetime(2026, 12, 20, 9, 0, tzinfo=tz)
-        for bad in ([], ["06:00", "24:00"]):
+        for bad in ({}, {"grace_hours": 6}, {"at": []}, {"at": ["06:00", "24:00"]}):
             with self.subTest(at=bad):
                 layout.at(self.ws, stages.BATCH).unlink(missing_ok=True)
-                # 空の at は既定に倒さず、不正として扱う。
+                # 時刻の欠落・不正は既定に倒さず、不正として扱う。
                 self.configure(intake={"public": ["C:/aggregated"], "me": ["にっと"]}, harvest={},
-                               knowledge_curate={}, schedule={"harvest": {"at": bad, "grace_hours": 6}})
+                               knowledge_curate={}, schedule={"harvest": bad})
                 seen = []
                 main = lambda argv: seen.append(argv[0]) or 0   # noqa: E731
                 with patch.object(stages, "call", side_effect=lambda argv, g: main(argv)):

@@ -10,7 +10,7 @@
 # 必ず Python の絶対パスに置換する。他の OS でも Dagu から python を解決できなければ置換する。
 # 同期フォルダ・成果物フォルダの設定は DAG に書かず、ハブの .goalie/config/goalie.json に置く
 # （初期設定ウィザードが書く）。この DAG が goalie に渡すのはハブの場所だけ。
-# 取り込み・harvest などのバッチの段は別の DAG（agent-batch.example.yaml）が動かす。
+# 印付け・harvest などのバッチの段は別の DAG（agent-batch.example.yaml）が動かす。
 # 最初の実行前に TEAMS_BRIDGE_LEDGER の場所へ、存在しない場合だけ {} を置く。
 description: "パーソナルエージェントの毎分の DAG: ① Teams の依頼受付 → ② goalie run（バッチの段は agent-batch）"
 schedule: "* * * * *"

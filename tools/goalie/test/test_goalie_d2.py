@@ -246,11 +246,6 @@ class HookTest(Base):
         self.assertEqual((data["version"], entry["type"]), (1, "command"))
         self.assertTrue(entry["powershell"].startswith("& 'C:/Python/python.exe' "))
         self.assertTrue(entry["powershell"].endswith(" hook"))
-        plugin = self.root / "plugin"
-        self.assertEqual(run("system", "hooks", "--plugin", str(plugin))[0], 0)
-        self.assertTrue((plugin / "plugins" / "goalie" / "hooks.json").is_file())
-        market = json.loads((plugin / ".github" / "plugin" / "marketplace.json").read_text(encoding="utf-8"))
-        self.assertEqual(market["plugins"][0]["source"], "./plugins/goalie")
 
 
 if __name__ == "__main__":

@@ -276,7 +276,7 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
         for goal in harvest.get("goals") or [d]:
             key = "harvest" if goal == d else "harvest@" + hashlib.sha256(goal.encode()).hexdigest()[:8]
             specs.append((key, "harvest", [["goalie", "intake", "harvest", "--dir", goal]],
-                          rules.get("harvest") or {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6}))
+                          rules.get("harvest", {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6})))
     return specs
 
 
@@ -386,7 +386,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
         return False, "", (last + dt.timedelta(minutes=every)).isoformat(timespec="seconds"), label
     # at は "08:00" か ["06:00", "13:00", "20:00"]。予定枠は単一時刻なら日付（従来の台帳と同じ）、
     # 複数時刻なら "YYYY-MM-DDTHH:MM"。
-    times = _at_times(rule.get("at", "08:00"))
+    times = _at_times(rule.get("at"))
     multi = len(times) > 1
     hours = _number(rule, "grace_hours", 6)
     if hours > 24 * 7:
