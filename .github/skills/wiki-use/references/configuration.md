@@ -35,10 +35,26 @@ wiki-use の設定は `skill-registry.json` の `skill_configs.wiki-use` セク�
 | `wiki_root` | レガシーモードで必須 | なし | 既存 Wiki のルート。移行後も元の場所を残す。 |
 | `backend` | 任意 | Vault 設定に従う | `folder` または `obsidian`。 |
 | `store_root` | folder で必須 | なし | フォルダストアのルート。相対パスと `~/` は使用時に絶対パスへ解決する。 |
+| `vault` | 任意 | obsidian-use の `vault` | obsidian で使う Vault のフォルダ。 |
+| `wiki_dir` | 任意 | `llm-wiki` | Vault 内の Wiki のフォルダ。`vault` を省略したときの既定は obsidian-use の `wiki_dir`。 |
 
 `backend` または `store_root` が明示されている場合にストア経由モードになる。両方ない場合は既存の `wiki_root` を使う。ストア経由モードでは `backend` を優先し、省略時は wiki-use の Vault 関連設定、または同じレジストリの obsidian-use に `vault` / `vault_name` があれば `obsidian` を選ぶ。それ以外は `folder` を選ぶ。
 
-Obsidian の Wiki ルートは obsidian-use の `vault` と `wiki_dir`（既定は `llm-wiki`）から解決する。解決できない場合、ストア CLI は vault.py の既定設定を使う。index.md や hot.md などを維持する操作には、解決できる Wiki ルートが必要。
+### Obsidian に置く
+
+wiki-use の設定だけで使える。obsidian-use はスキル本体が入っていればよく、設定は要らない。
+
+```json
+{
+  "skill_configs": {
+    "wiki-use": { "backend": "obsidian", "vault": "~/Documents/Obsidian/Main" }
+  }
+}
+```
+
+新設するには `python scripts/wiki_init.py --backend obsidian --vault PATH [--wiki-dir llm-wiki]` を使う。Wiki の骨組みを作り、上の設定を書く。
+
+`vault` があれば wiki-use の `vault` と `wiki_dir` だけで Wiki ルートを決める。`vault` が無ければ obsidian-use の `vault` と `wiki_dir` を使う（`wiki_dir` だけは wiki-use 側で上書きできる）。ltm-use と persona-use も同じキーと優先順位を使う。解決できない場合、ストア CLI は vault.py の既定設定を使う。index.md や hot.md などを維持する操作には、解決できる Wiki ルートが必要。
 
 フォルダストアを新設するには `python scripts/wiki_init.py --backend folder --store-root PATH` を使う。ノートは `atom/`・`topic/` 等の kind ディレクトリに置き、目録は直下の `index.md`、付随ファイルは `meta/` に置く。
 

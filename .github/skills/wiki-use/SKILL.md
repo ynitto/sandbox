@@ -2,7 +2,7 @@
 name: wiki-use
 description: Karpathy LLM Wiki パターンに基づく知識ベース管理スキル。「wikiに取り込んで」「wikiに追加して」「このURLをwikiに追加して」「URLをwikiに保存して」でingest、「wikiを検索して」でquery、「wikiを初期化して」でinit、「wikiをチェックして」でlint。URLや論文・記事を「読んで」「まとめて」「説明して」と言われたときも自動ingest。
 metadata:
-  version: 1.10.0
+  version: 1.11.0
   tier: experimental
   category: knowledge
   config_script: scripts/wiki_init.py
@@ -25,6 +25,7 @@ Karpathy LLM Wiki パターンを Claude Code で実装する知識ベース管�
 `backend` または `store_root` を設定すると、ページの読み書きは同梱の `scripts/knowledge_store.py` を経由する。
 ストア経由の ingest では `put` に `--kind atom` または `--kind topic` とページのメタ情報・本文を渡す。
 `wiki_utils.py config` が示す backend と store_root をグローバル引数で渡し、Obsidian の Wiki ルートを指定するときは `--obsidian-wiki-root` も付ける。
+Obsidian に置くときは `python scripts/wiki_init.py --backend obsidian --vault <Vault のフォルダ>` で初期化する。obsidian-use の設定は不要（スキル本体は必要）。
 既存 Wiki の切り替えには `scripts/wiki_migrate.py` を使う。手順は設定リファレンスを参照。
 
 ## 記憶レイヤの役割分担（persona-use / ltm-use / wiki-use）

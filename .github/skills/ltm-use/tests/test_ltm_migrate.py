@@ -45,6 +45,18 @@ class LtmMigrationTests(IsolatedLtm):
         self.assertEqual(memory_utils.load_config()["backend"], "obsidian")
         self.assertNotIn("store_root", memory_utils.load_config())
 
+    def test_vault_option_is_saved_in_ltm_settings(self):
+        self.legacy(1, "Vault へ移す記憶")
+        vault = self.root / "vault"
+        _, errors = self.run_main(ltm_migrate, "--vault", str(vault), code=1)
+        self.assertIn("Vault のフォルダがありません", errors)
+        vault.mkdir()
+        self.run_main(ltm_migrate, "--vault", str(vault), "--wiki-dir", "wiki")
+        self.assertTrue((vault / "wiki/memory/Vault へ移す記憶.md").is_file())
+        config = memory_utils.load_config()
+        self.assertEqual((config["backend"], config["vault"], config["wiki_dir"]), ("obsidian", str(vault), "wiki"))
+        self.assertNotIn("obsidian-use", memory_utils.load_registry()["skill_configs"])
+
     def test_publish_removes_copies_when_config_save_fails(self):
         self.legacy(1, "認証の記憶")
         self.legacy(2, "関連記憶")

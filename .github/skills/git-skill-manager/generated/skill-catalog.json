@@ -1056,7 +1056,7 @@
     {
       "name": "ltm-use",
       "description": "セッションをまたいで知識・決定事項を継続させたいときのスキル。「覚えておいて」でsave、「思い出して」でrecall、「記憶一覧」でlist、「忘れて」でarchive、「共有して」でshare、「整理して」でcleanup、「役立った／間違ってた」でrate、「固定化して」でconsolidate。重要な知見を発見したら自律的にsaveを実行すること。",
-      "version": "5.7.1",
+      "version": "5.8.0",
       "tier": "core",
       "category": "meta",
       "tags": [
@@ -1245,7 +1245,7 @@
     {
       "name": "obsidian-use",
       "description": "「Obsidianのノートを作って」「.baseでフィルターを設定して」「キャンバスを作って」「このURLをObsidianのノートに変換して」「PDFをMarkdownに変換して」などのボルトのノート操作・変換と、フックの OBSIDIAN NOTE によるメモで発動する。",
-      "version": "1.4.0",
+      "version": "1.5.0",
       "tier": "domain",
       "category": "knowledge-management",
       "tags": [
@@ -1360,7 +1360,7 @@
     {
       "name": "persona-use",
       "description": "ユーザーのペルソナ（コミュニケーションスタイル・技術嗜好・専門領域）を蓄積・活用して応答をパーソナライズします。ペルソナのロード・初期化・リセット・一括更新を頼まれた場合や、ユーザーの好みを読み込む場合に使用してください。",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "tier": "core",
       "category": "meta",
       "tags": [
@@ -2050,7 +2050,7 @@
     {
       "name": "wiki-use",
       "description": "Karpathy LLM Wiki パターンに基づく知識ベース管理スキル。「wikiに取り込んで」「wikiに追加して」「このURLをwikiに追加して」「URLをwikiに保存して」でingest、「wikiを検索して」でquery、「wikiを初期化して」でinit、「wikiをチェックして」でlint。URLや論文・記事を「読んで」「まとめて」「説明して」と言われたときも自動ingest。",
-      "version": "1.10.0",
+      "version": "1.11.0",
       "tier": "experimental",
       "category": "knowledge",
       "tags": [

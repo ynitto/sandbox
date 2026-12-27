@@ -91,6 +91,25 @@ class PersonaObsidianTests(unittest.TestCase):
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertIn("obsidian-use", result.stderr)
 
+    def test_persona_settings_alone_are_enough(self):
+        self.registry.write_text("{}", encoding="utf-8")
+        result = self.call("init_persona.py", "--non-interactive", "--backend", "obsidian",
+                           "--vault", str(self.vault), "--wiki-dir", "own")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = self.vault / "own/private/persona"
+        self.assertTrue((target / "profile.md").is_file())
+        configs = json.loads(self.registry.read_text(encoding="utf-8"))["skill_configs"]
+        self.assertEqual(configs, {"persona-use": {"backend": "obsidian", "vault": str(self.vault),
+                                                   "wiki_dir": "own", "persona_home": str(target)}})
+        self.assertEqual(self.call("load_persona.py", "--read-only").returncode, 0)
+
+    def test_own_vault_takes_precedence(self):
+        own = self.root / "own"
+        own.mkdir()
+        self.register({"backend": "obsidian", "vault": str(own)})
+        result = self.call("persona_utils.py", "config")
+        self.assertIn(str(own / "llm-wiki/private/persona"), result.stdout, result.stderr)
+
     def test_date_cannot_escape_persona(self):
         self.persona.mkdir(parents=True)
         result = self.call("update_persona.py", "--log", "dummy", "--date", "../escape")

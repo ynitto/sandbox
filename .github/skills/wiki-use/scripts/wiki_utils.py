@@ -175,6 +175,14 @@ def store_mode(config: dict) -> bool:
     return "backend" in config or "store_root" in config
 
 
+def obsidian_settings(config: dict, registry: dict) -> dict:
+    """自分の設定に vault があればそれだけを使い、無ければ obsidian-use の設定を借りる。"""
+    if config.get("vault"):
+        return config
+    shared = registry.get("skill_configs", {}).get("obsidian-use") or {}
+    return {**shared, "wiki_dir": config["wiki_dir"]} if config.get("wiki_dir") else shared
+
+
 def resolve_backend(config: dict, registry: dict) -> str:
     """明示設定と store_root を優先し、未指定なら Vault 設定から選ぶ。"""
     if "backend" in config:
@@ -194,7 +202,7 @@ def resolve_store_root(config: dict, registry: dict) -> Path | None:
         if not config.get("store_root"):
             raise RuntimeError("folder バックエンドには store_root が必要です")
         return Path(config["store_root"]).expanduser().resolve()
-    obsidian = registry.get("skill_configs", {}).get("obsidian-use") or {}
+    obsidian = obsidian_settings(config, registry)
     if obsidian.get("vault"):
         return (Path(obsidian["vault"]).expanduser() / (obsidian.get("wiki_dir") or "llm-wiki")).resolve()
     return None
@@ -203,7 +211,7 @@ def resolve_store_root(config: dict, registry: dict) -> Path | None:
 def require_store_root(config: dict) -> Path:
     root = resolve_store_root(config, load_registry())
     if root is None:
-        raise RuntimeError("保存先の Wiki ディレクトリを解決できません。obsidian-use の vault を設定してください")
+        raise RuntimeError("保存先の Wiki ディレクトリを解決できません。wiki-use に vault を設定してください")
     return root
 
 
