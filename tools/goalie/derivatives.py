@@ -12,7 +12,9 @@
 
 出典 ID の無い旧形式は推測せず（本文の類似から出典を探さない）、削除もせず、一度だけ保留にする（fail-closed）。
 単なる欠落は保留して待つ。明示の非共有化・削除・版違いは未送信分を止める（依頼の取り下げ・prompt.md の削除・
-提案の非共有化）。取りかかり中・振った後の依頼は結果不明なので触らず、送信済みとして保留に数える。
+提案の非共有化）。出来事は一覧が止まっていても state とノートの区分を非共有にし、ナレッジまとめは生成が
+止まっていても knowledge_digest.retract で共有側から外す。取りかかり中・振った後の依頼は結果不明なので触らず、
+送信済みとして保留に数える。
 
 既に外へ出た内容（送信済みの依頼・同期済みのノート・Git で追跡済みのファイル）は回収できない。ローカルの退避や
 取り下げで回収できたとは扱わない。状態ファイルには題・本文・ファイル名を入れない（出典 ID と派生物のキーだけ）。
@@ -24,6 +26,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sys
 import uuid
 from collections import Counter
@@ -308,6 +311,8 @@ class Context:
         self._snapshot = snapshot
         self.cache: dict = {} if snapshot is None else {"snapshot": snapshot}
         self.quarantined: dict = {}
+        self.retract_error: Exception | None = None
+        self.retract_consumed = False
 
     def snapshot(self) -> dict:
         """intake の照合用の写し。置き場所が未設定なら {}（出典のある派生物は欠落として保留）。設定が壊れて
@@ -329,6 +334,19 @@ class Context:
 
     def iso(self) -> str:
         return self.now.isoformat(timespec="seconds")
+
+    def retract_digest(self) -> dict:
+        """同じ照合の中では knowledge_digest.retract を一度だけ呼ぶ。失敗も覚えて握りつぶさない。"""
+        if self.retract_error is not None:
+            raise self.retract_error
+        if "digest_retract" not in self.cache:
+            import knowledge_digest as kd
+            try:
+                self.cache["digest_retract"] = kd.retract(self.hub, now=self.now)
+            except Exception as error:      # 呼び出し側が stop_failed として記録する
+                self.retract_error = error
+                raise
+        return self.cache["digest_retract"]
 
 
 def _goalie():
@@ -529,21 +547,96 @@ def _note_visibility(path: Path | None) -> str:
     return str(fields.get("visibility", "")).strip().strip('"').lower()
 
 
+def _event_id(rec: Record) -> str:
+    return rec.key.split(":", 1)[1]
+
+
+def _privatize_event_state(ctx: Context, rec: Record) -> str:
+    """出来事の visibility を非共有にする。ロックが取れなければ awaiting_sync。"""
+    import feed_events
+    g = _goalie()
+    event_id = _event_id(rec)
+    try:
+        with g.locked(ctx.hub, wait=0):
+            data = feed_events.load(ctx.hub)
+            event = data.get("events", {}).get(event_id)
+            if not isinstance(event, dict):
+                raise Failure("stop_failed")
+            event["visibility"] = "private"
+            feed_events.sync_source_ids(event)
+            import obsidian_frontend as ob
+            ob.save(layout.at(ctx.hub, feed_events.STATE), data)
+            rec.data = event
+            return ""
+    except g.Busy:
+        return "awaiting_sync"
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Failure("stop_failed") from error
+
+
+def _privatize_event_note(path: Path, event_id: str) -> None:
+    """出来事ノートの frontmatter の visibility だけを private にする。本文・人の欄は変えない。"""
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise Failure("stop_failed") from error
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeError as error:
+        raise Failure("stop_failed") from error
+    nl = "\r\n" if "\r\n" in text else "\n"
+    norm = text.replace("\r\n", "\n")
+    if not norm.startswith("---\n"):
+        raise Failure("stop_failed")
+    end = norm.find("\n---", 4)
+    if end < 0:
+        raise Failure("stop_failed")
+    fields, _ = intake.parse_frontmatter(norm)
+    note_type = str(fields.get("note_type", "")).strip().strip('"')
+    feed_id = str(fields.get("feed_id", "")).strip().strip('"')
+    if note_type != "goalie-feed" or feed_id != event_id:
+        raise Failure("stop_failed")
+    vis = str(fields.get("visibility", "")).strip().strip('"').lower()
+    if vis == "private":
+        return
+    head, count = re.subn(r"(?m)^visibility:\s*.*$", "visibility: private", norm[4:end], count=1)
+    if count != 1:
+        raise Failure("stop_failed")
+    new_norm = "---\n" + head + norm[end:]
+    import obsidian_frontend as ob
+    out = new_norm.replace("\n", nl).encode("utf-8")
+    try:
+        # 確認したときから変わっていたら書かない（人の編集を上書きしない）。次の回にやり直す。
+        if not ob.publish(path, (b"\xef\xbb\xbf" + out) if bom else out, raw):
+            raise Failure("stop_failed")
+    except OSError as error:
+        raise Failure("stop_failed") from error
+
+
 def check_event(ctx: Context, rec: Record) -> tuple[str, str]:
     if rec.ids is None:
         return HELD, "legacy_unknown"                 # 台帳は同期が持つので書き換えない
     if not rec.ids:
         return OK, ""
-    # 区分の更新（visibility を非共有に）と出来事ノートの書き直しは既存の同期（feed_events.sync が毎回
-    # intake.load の最厳区分で出来事の区分を決め直す）に任せ、棚卸しは反映を確かめて残存を記録する。
-    # 下書きの依頼は依頼の種類（job）が取り下げる。欠落はフィードの通常の状態（元のメモが見つからない表示）なので保留にしない。
+    # 一覧が止まっていても、非共有になった出典の出来事は state とノートの区分を自分で直す。
+    # 下書きの依頼は依頼の種類（job）が取り下げる。欠落はフィードの通常の状態なので保留にしない。
     verdict = ctx.guard(rec.ids, recorded=intake.visibility(rec.data), shared=True)
-    if verdict == "private" or rec.data.get("visibility") == "private":
-        if rec.data.get("visibility") != "private":
-            return HELD, "awaiting_sync"
-        if _note_visibility(rec.extra.get("note")) == "public":
-            return HELD, "shared_residual"
-    return OK, ""
+    note = rec.extra.get("note")
+    if verdict != "private" and rec.data.get("visibility") != "private":
+        return OK, ""
+    changed = False
+    if rec.data.get("visibility") != "private":
+        held = _privatize_event_state(ctx, rec)
+        if held:
+            return HELD, held
+        changed = True
+    if note is not None and note.is_file() and not note.is_symlink() and _note_visibility(note) == "public":
+        _privatize_event_note(note, _event_id(rec))
+        changed = True
+    if rec.data.get("visibility") != "private" or _note_visibility(note) == "public":
+        raise Failure("stop_failed")
+    return (STOPPED, "") if changed else (OK, "")
 
 
 # -- Discovery 評価（.goalie/discovery/evaluation.json）
@@ -697,29 +790,74 @@ def collect_digest(hub: Path, ctx: Context) -> Iterable[Record]:
                              sig="unreadable", extra={"shared": shared})
                 continue
             parts = kd.split_front(text)
-            if parts is None or not kd._ours(parts[0]):
-                continue                              # goalie が作ったまとめだけ
+            if parts is None:
+                continue
+            ids = digest_ids(parts[0])
+            if not kd._ours(parts[0]) and not (shared and ids):
+                continue          # 人のノートは対象外。ただし共有側で出典ID欄を持つものは撤回対象
             relative = path.relative_to(wiki).as_posix()
             stat = path.stat()
-            yield Record("digest", "digest:" + _sha(relative)[:20], path, {}, digest_ids(parts[0]),
+            yield Record("digest", "digest:" + _sha(relative)[:20], path, {}, ids,
                          sig=[stat.st_size, stat.st_mtime_ns], extra={"shared": shared})
 
 
+def _digest_residual(ctx: Context, rec: Record) -> tuple[set[str], set[str]]:
+    snap = ctx.snapshot()
+    deleted = {ident for ident, item in snap.get("items", {}).items() if item.get("deleted")}
+    missing = set(rec.ids) - set(snap.get("items", {})) if snap else set()
+    restricted = set(rec.ids) & (set(snap.get("private_ids", ())) | deleted)
+    return restricted, missing
+
+
+def _reread_digest(rec: Record) -> list[str] | None | object:
+    """撤回後のノート。実体が無いときだけ False。残っているのに確かめられないものは完了にしない。"""
+    if not os.path.lexists(rec.path):
+        return False
+    if rec.path.is_symlink() or not rec.path.is_file():
+        raise Failure("stop_failed")
+    try:
+        text = rec.path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        raise Failure("stop_failed") from error
+    import knowledge_digest as kd
+    parts = kd.split_front(text)
+    if parts is None:
+        raise Failure("stop_failed")
+    return digest_ids(parts[0])
+
+
 def check_digest(ctx: Context, rec: Record) -> tuple[str, str]:
-    # 共有面のファイルは書き換えない。非共有になった出典の除去は knowledge_digest の同期に任せ、
-    # 共有側に残っている間は保留として数える（件数だけを doctor・Today に出す）。
+    # 非共有・削除の出典は生成設定によらず knowledge_digest.retract で外す。欠落と旧形式は従来どおり保留。
     if rec.sig == "unreadable":
         raise Failure("unreadable")
     if rec.ids is None:
         return HELD, "legacy_unknown"
     if not rec.ids or not rec.extra["shared"]:
         return OK, ""
-    snap = ctx.snapshot()
-    deleted = {ident for ident, item in snap.get("items", {}).items() if item.get("deleted")}
-    missing = set(rec.ids) - set(snap.get("items", {})) if snap else set()
-    if set(rec.ids) & (set(snap.get("private_ids", ())) | deleted) or missing:
+    restricted, missing = _digest_residual(ctx, rec)
+    if not restricted and not missing:
+        return OK, ""
+    if not restricted:
         return HELD, "shared_residual"
-    return OK, ""
+    ctx.retract_consumed = True
+    try:
+        retracted = ctx.retract_digest()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Failure("stop_failed") from error
+    if retracted.get("state") == "locked":
+        return HELD, "awaiting_sync"
+    ids = _reread_digest(rec)
+    if ids is False:
+        return STOPPED, ""
+    if ids is None:
+        raise Failure("stop_failed")       # 残存を確かめられないまま完了にしない
+    rec.ids = ids
+    restricted, missing = _digest_residual(ctx, rec)
+    if restricted:
+        raise Failure("stop_failed")
+    if missing:
+        return HELD, "shared_residual"
+    return STOPPED, ""
 
 
 KINDS: dict[str, Kind] = {kind.name: kind for kind in (
@@ -730,7 +868,7 @@ KINDS: dict[str, Kind] = {kind.name: kind for kind in (
          "visibility を非共有にする（書き出し済みの取り下げ・承認の保留は既存の同期）。旧形式は source_held",
          ("goalie.receive_discovery", "feed_events.enqueue_proposal"), collect_proposals, check_proposal),
     Kind("event", ".goalie/feed-events.json の events", event_ids,
-         "区分の更新とノートの書き直しは feed_events.sync。棚卸しは反映待ち・共有側の残存を保留に数える",
+         "一覧が止まっていても state とノートの visibility を非共有にする。ロック中は反映待ち。欠落では保留しない",
          ("feed_events.assign", "feed_events.sync"), collect_events, check_event),
     Kind("evaluation", ".goalie/discovery/evaluation.json", evaluation_ids,
          "prompt.md を消す（依頼は job が取り下げる）。旧形式は source_held",
@@ -739,7 +877,7 @@ KINDS: dict[str, Kind] = {kind.name: kind for kind in (
          "仕事の prompt.md を消す（依頼は job が取り下げる）。旧形式は source_held",
          ("goalie.register_discovery_work",), collect_works, check_work),
     Kind("digest", "Wiki の digest/・private/digest/ のノートの frontmatter（source_ids）", digest_ids,
-         "書き換えない。共有側に残る間は保留に数え、除去は knowledge_digest の同期に任せる",
+         "生成が止まっていても knowledge_digest.retract で共有側から外す。欠落と旧形式は保留",
          ("knowledge_digest.render_front",), collect_digest, check_digest),
     Kind("today_candidate", ".goalie/today-pilot/catalog.json の rows（source_ids は Today の出典キー）", today_ids,
          "Today 側が表示・承認・受け渡しの直前に毎回、今の投稿と照合して止める（Pilot._current・_matches）",
@@ -769,7 +907,8 @@ def load_state(hub: Path) -> dict:
         data = {}
     data["version"] = VERSION
     defaults = {"run": None, "failures": {}, "holds": {}, "quarantined": {}, "dirty": [], "last_complete_at": "",
-                "consecutive_failures": 0, "last_result": {}, "target_version": "", "last_attempt_at": ""}
+                "consecutive_failures": 0, "last_result": {}, "target_version": "", "last_attempt_at": "",
+                "residual_fingerprint": ""}
     for key, default in defaults.items():
         value = data.get(key)
         if key == "run":
@@ -877,14 +1016,77 @@ def _parse(value) -> dt.datetime | None:
         return None
 
 
+_RETRY_HOLDS = {"shared_residual", "awaiting_sync"}
+
+
+def _residual_fingerprint(hub: Path) -> str:
+    """共有のまとめと出来事ノートの実体の指紋（題・ファイル名は入れずハッシュだけ）。
+
+    棚卸しの完走後に同期・復元で共有側が戻ったら、24 時間を待たずに次の毎分段で照合し直すため。"""
+    rows: list = []
+    try:
+        import knowledge_digest as kd
+        paths = kd.wiki_paths(Path(hub))
+    except (OSError, ValueError):
+        rows.append(["digest", "unreadable"])
+        paths = None
+    if paths is not None:
+        folder = paths[1] / kd.FOLDER
+        if folder.is_dir() and not folder.is_symlink():
+            for path in sorted(folder.glob("*.md")):
+                try:
+                    stat = path.lstat()
+                    rows.append(["digest", _sha(path.name)[:20], stat.st_size, stat.st_mtime_ns,
+                                 path.is_symlink()])
+                except OSError:
+                    rows.append(["digest", _sha(path.name)[:20], "unreadable"])
+    try:
+        path, data = _feed_state(Path(hub))
+    except Failure:
+        import feed_events
+        path, data = layout.at(Path(hub), feed_events.STATE), None
+        rows.append(["events", "unreadable"])
+    try:
+        stat = path.lstat()
+        rows.append(["events", stat.st_size, stat.st_mtime_ns])
+    except OSError:
+        rows.append(["events", "missing"])
+    events = (data or {}).get("events") if isinstance(data, dict) else None
+    if isinstance(events, dict):
+        base = _vault_base(Path(hub))
+        for event_id, event in sorted(events.items()):
+            if not isinstance(event, dict):
+                continue
+            note = (base.parent / event["note"] if base is not None
+                    and isinstance(event.get("note"), str) and event["note"] else None)
+            try:
+                stat = note.lstat() if note is not None else None
+                rows.append(["event", _sha(str(event_id))[:20], event.get("visibility", ""),
+                             stat.st_size if stat else -1, stat.st_mtime_ns if stat else -1,
+                             bool(note and note.is_symlink())])
+            except OSError:
+                rows.append(["event", _sha(str(event_id))[:20], event.get("visibility", ""), "unreadable"])
+    return _sha(json.dumps(rows, ensure_ascii=False, sort_keys=True, default=str))
+
+
 def due(data: dict, now: dt.datetime, hub: Path | None = None) -> bool:
-    """毎分の段が進めるべきか: 未完走の実行・逆引きの差分・受け口の未処理がある、または最終完了から 24 時間超。"""
+    """毎分の段が進めるべきか: 未完走の実行・逆引きの差分・受け口の未処理がある、または最終完了から 24 時間超。
+    共有側の残存・反映待ち・停止失敗が残っている間も、起動直後を含めて再照合する。"""
     if data.get("run") or data.get("dirty"):
         return True
     if hub is not None and _inbox_files(hub):
         return True
+    if any(isinstance(row, dict) and row.get("reason") in _RETRY_HOLDS
+           for row in (data.get("holds") or {}).values()):
+        return True
+    if any(isinstance(row, dict) and row.get("reason") == "stop_failed"
+           for row in (data.get("failures") or {}).values()):
+        return True
     last = _parse(data.get("last_complete_at"))
-    return last is None or now - last >= dt.timedelta(hours=DUE_HOURS)
+    if last is None or now - last >= dt.timedelta(hours=DUE_HOURS):
+        return True
+    # 完走後に共有側の実体が戻った・変わった場合も、起動直後を含めて次の毎分段で照合する。
+    return hub is not None and data.get("residual_fingerprint", "") != _residual_fingerprint(Path(hub))
 
 
 def collect(hub: Path, ctx: Context, kinds: Iterable[str] | None = None) -> tuple[dict[str, Record], dict[str, str]]:
@@ -939,6 +1141,11 @@ def run(hub: Path, *, chunk: int = CHUNK, now: dt.datetime | None = None, if_due
 def _advance(hub: Path, data: dict, chunk: int, now: dt.datetime) -> dict:
     stamp = now.isoformat(timespec="seconds")
     ctx = Context(hub, now)
+    try:
+        ctx.retract_digest()                           # ノートが無く台帳だけ残る中断も、収集の前に直す
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    fingerprint = _residual_fingerprint(hub)
     records, errors = collect(hub, ctx)
     # 指紋には出典の現在の区分・削除・版も含める。棚卸しの途中で非共有化・削除・版違いが起きたら、
     # 照合済みの派生物も差分キューに戻して照合し直す（完走扱いにしない）。
@@ -1044,6 +1251,8 @@ def _advance(hub: Path, data: dict, chunk: int, now: dt.datetime) -> dict:
     for key in [k for k in data["failures"] if k.startswith("collect:")]:
         if key not in errors:
             data["failures"].pop(key)
+    if ctx.retract_error is not None and not ctx.retract_consumed:
+        errors["digest_retract"] = "stop_failed"   # 対象ノートが無くても撤回の失敗を残す
     for key, reason in errors.items():
         _fail(data, key, reason, stamp)
         counts["failed"] += 1
@@ -1064,6 +1273,7 @@ def _advance(hub: Path, data: dict, chunk: int, now: dt.datetime) -> dict:
     data["last_attempt_at"] = stamp
     if not remaining and not run["queue"] and not errors:
         data["last_complete_at"] = stamp
+        data["residual_fingerprint"] = fingerprint
         data["consecutive_failures"] = 0
         data["last_result"] = dict(run["counts"], total=len(run["done"]), run_id=run["id"])
         data["run"] = None
@@ -1102,6 +1312,10 @@ def on_restricted(hub: Path, identities: Iterable[str], snapshot: dict | None = 
     _ACTIVE = True
     try:
         ctx = Context(hub, _now(), snapshot=snapshot)
+        try:
+            ctx.retract_digest()
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         records, _ = collect(hub, ctx)
         hits = [rec for rec in records.values() if rec.ids and restricted.intersection(rec.ids)]
         failed = []
@@ -1110,6 +1324,8 @@ def on_restricted(hub: Path, identities: Iterable[str], snapshot: dict | None = 
                 _check(ctx, rec)
             except (Failure, OSError, ValueError, KeyError, TypeError, AttributeError):
                 failed.append(rec.key)                  # 止められなかった。成功扱いにせず記録して棚卸しへ回す
+        if ctx.retract_error is not None and not ctx.retract_consumed:
+            failed.append("digest_retract")
         keys = [rec.key for rec in hits]
         if failed:
             _append_inbox(hub, {"failed": failed, "at": ctx.iso()})   # 保存できなければ例外
@@ -1139,9 +1355,14 @@ def summary(hub: Path, now: dt.datetime | None = None) -> dict:
     unverified = len({key for key in run.get("order", []) + run.get("queue", []) + data.get("dirty", [])
                       if key not in run.get("done", {})})
     inbox, inbox_broken, _read = _inbox_records(hub)
-    inbox_failed = sum(len(record.get("failed") or []) for record in inbox) + len(inbox_broken)
+    stop_keys = {key for key, row in data["failures"].items()
+                 if isinstance(row, dict) and row.get("reason") == "stop_failed"}
+    for record in inbox:
+        stop_keys.update(key for key in (record.get("failed") or []) if isinstance(key, str) and key)
     unverified += len(inbox) + len(inbox_broken)
-    reasons = Counter(row.get("reason", "missing") for row in data["holds"].values() if isinstance(row, dict))
+    hold_rows = {key: row for key, row in data["holds"].items()
+                 if isinstance(row, dict) and key not in stop_keys}
+    reasons = Counter(row.get("reason", "missing") for row in hold_rows.values())
     last = _parse(data.get("last_complete_at"))
     started = _parse(run.get("started_at")) if run else None
     overdue = bool((last and now - last > dt.timedelta(hours=ALERT_HOURS))
@@ -1149,8 +1370,7 @@ def summary(hub: Path, now: dt.datetime | None = None) -> dict:
     return {"unverified": unverified, "last_complete_at": data.get("last_complete_at") or "",
             "running": bool(run), "holds": sum(reasons.values()), "reasons": dict(sorted(reasons.items())),
             "failures": len(data["failures"]),
-            "stop_failures": sum(1 for row in data["failures"].values()
-                                 if isinstance(row, dict) and row.get("reason") == "stop_failed") + inbox_failed,
+            "stop_failures": len(stop_keys) + len(inbox_broken),
             "max_failure_count": max((int(row.get("count") or 0) for row in data["failures"].values()
                                       if isinstance(row, dict)), default=0),
             "consecutive_failures": int(data.get("consecutive_failures") or 0),

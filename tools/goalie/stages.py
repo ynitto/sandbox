@@ -147,8 +147,9 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
     table = [
         ("vault-import", [["vault", "import", "--dir", d, *settle]] if vault else None,
          "Obsidian を使っていない"),
-        # 派生物の出典 ID の棚卸し。未完走・期限超過（最終完了から 24 時間超）・逆引きの差分があるときだけ
-        # 1 区切り進める（安全機構なので設定では止めない。集約マークダウン未設定のハブでも旧形式は確かめる）。
+        # 派生物の出典 ID の棚卸し。未完走・期限超過（最終完了から 24 時間超）・逆引きの差分・
+        # 共有側の残存や反映待ち・停止失敗があるとき 1 区切り進める（安全機構なので設定では止めない。
+        # 集約マークダウン未設定のハブでも旧形式は確かめる）。
         ("derivatives", [["derivatives", "run", "--dir", d, "--if-due"]], ""),
         ("proposals", proposals or None, "提案の同期を使っていない"),
         ("cycle", [["work", "cycle", "--dir", d]] if g.is_workspace(hub) else None, "ワークスペースではない"),

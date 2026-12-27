@@ -46,8 +46,8 @@ class Base(unittest.TestCase):
         self.queue.mkdir(parents=True, exist_ok=True)
 
     # 外の仕組みの役: 投稿を共有の置き場に書く・非共有の置き場へ移す。
-    def post(self, ident, root=None, body="本文です"):
-        post_file(root or self.public, f"{ident}.md", id=ident, body=body, title=TITLE)
+    def post(self, ident, root=None, body="本文です", title=TITLE):
+        post_file(root or self.public, f"{ident}.md", id=ident, body=body, title=title)
         return intake.scoped_key("teams", "general", ident)
 
     def restrict(self, identity):
@@ -101,6 +101,46 @@ class Base(unittest.TestCase):
 
     def state(self):
         return derivatives.load_state(self.hub)
+
+    def prepare_wiki(self):
+        vault = self.base / "vault"
+        (vault / "agent" / "feed").mkdir(parents=True, exist_ok=True)
+        layout_path = goalie.layout.place(self.hub, "obsidian.json")
+        layout_path.parent.mkdir(parents=True, exist_ok=True)
+        layout_path.write_text(json.dumps({"vault": str(vault), "feed": {"intake": False}}), encoding="utf-8")
+        self.vault = vault
+        self.wiki = vault / "llm-wiki"
+        return vault
+
+    def digest_config(self, enabled=True, **extra):
+        path = self.hub / ".goalie/config/goalie.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["knowledge_digest"] = {"enabled": enabled, "min_units": 1, **extra}
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def shared_wiki_text(self):
+        if not getattr(self, "wiki", None) or not self.wiki.exists():
+            return ""
+        return "".join(p.read_text(encoding="utf-8") for p in self.wiki.rglob("*.md")
+                       if "private" not in p.relative_to(self.wiki).parts)
+
+    def backups(self):
+        found = []
+        wiki = getattr(self, "wiki", None)
+        folders = [self.hub / knowledge_digest.BACKUP]
+        if wiki is not None:
+            folders.append(wiki / "private" / "digest")
+        for folder in folders:
+            if folder.is_dir():
+                found.extend(sorted(folder.glob("*.bak")))
+        return found
+
+    def shown(self):
+        return "\n".join(derivatives.doctor_lines(self.hub, NOW) + derivatives.today_lines(self.hub, NOW))
+
+    def assert_no_secrets(self, text, *secrets):
+        for secret in secrets:
+            self.assertNotIn(secret, text)
 
 
 class RegistryTests(Base):
@@ -282,25 +322,31 @@ class RestrictionTests(Base):
         self.assertTrue((self.box / "running" / f"{job_id}.md").is_file())
         self.assertEqual(self.state()["holds"][f"job:{job_id}"]["reason"], "sent")
 
-    def test_shared_digest_with_restricted_source_is_counted_not_rewritten(self):
-        vault = self.base / "vault"
-        (vault / "llm-wiki" / "digest").mkdir(parents=True)
-        layout_path = goalie.layout.place(self.hub, "obsidian.json")
-        layout_path.parent.mkdir(parents=True, exist_ok=True)
-        layout_path.write_text(json.dumps({"vault": str(vault)}), encoding="utf-8")
-        a = self.post("a")
-        topic = {"label": "話題", "visibility": "public", "posts": ["public|" + a]}
-        front = knowledge_digest.render_front("public|x|kw:話題", topic, {"posts": {}}, "2026-12-26", {})
-        note = vault / "llm-wiki" / "digest" / "話題.md"
-        text = "---\n" + "\n".join(front) + "\n---\n" + knowledge_digest.BEGIN + "\n" + knowledge_digest.END + "\n"
-        note.write_text(text, encoding="utf-8")
-        self.restrict(a)
+    def test_shared_digest_with_restricted_source_is_retracted(self):
+        self.prepare_wiki()
+        self.digest_config(enabled=True)
+        keep = self.post("keep", body="デプロイの件", title="公開の題")
+        hidden = self.post("hide", body="デプロイの秘密の本文XYZ", title="秘密の題ABC")
+        quiet(knowledge_digest.run, self.hub, now=NOW)
+        self.digest_config(enabled=False)
+        note = next((self.wiki / "digest").glob("*.md"))
+        edited = note.read_text(encoding="utf-8").replace(knowledge_digest.END, "区切りの中の手書き\n" + knowledge_digest.END)
+        note.write_text(edited + "\n## 手書き\n残したいメモ\n", encoding="utf-8")
+        self.restrict(hidden)
         with patch.object(derivatives, "on_restricted", return_value=[]):
             quiet(intake.load, self.hub)
         self.inventory()
-        self.assertEqual(note.read_text(encoding="utf-8"), text)
-        self.assertEqual([row["reason"] for row in self.state()["holds"].values()], ["shared_residual"])
-        self.assertIn("確認待ち 1 件", "\n".join(derivatives.today_lines(self.hub, NOW)))
+        shared = self.shared_wiki_text()
+        kept = shared + "".join(path.read_text(encoding="utf-8") for path in self.backups())
+        self.assertIn("keep", shared)
+        self.assertIn("残したいメモ", kept)
+        self.assertIn("区切りの中の手書き", kept)
+        self.assert_no_secrets(shared + self.shown(), hidden, "hide.md", "秘密の題ABC", "秘密の本文XYZ")
+        self.assertFalse(any(row.get("reason") == "shared_residual" for row in self.state()["holds"].values()))
+        self.assertEqual(knowledge_digest.run(self.hub, now=NOW)["state"], "disabled")
+        self.post("fresh", body="新しい話題の本文", title="新しい題")
+        quiet(knowledge_digest.retract, self.hub, now=NOW)
+        self.assertNotIn("新しい題", self.shared_wiki_text())
 
 
 class CursorReviewTests(Base):
@@ -633,6 +679,241 @@ class DisplayTests(Base):
         self.assertTrue(derivatives.doctor_lines(self.hub, NOW)[0].startswith("警告 "))
         self.edit(last_complete_at=(NOW - dt.timedelta(hours=30)).isoformat())
         self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+
+    def test_today_does_not_double_count_same_failure(self):
+        self.inventory()
+        self.edit(holds={"digest:abc": {"kind": "digest", "reason": "shared_residual", "since": "x"}},
+                  failures={"digest:abc": {"reason": "stop_failed", "at": "x", "count": 1}})
+        line, = derivatives.today_lines(self.hub, NOW)
+        self.assertIn("停止・隔離の失敗 1 件", line)
+        self.assertNotIn("確認待ち", line)
+        derivatives.record_restricted(self.hub, ["teams:general:a"])
+        folder = derivatives.inbox_path(self.hub)
+        (folder / "fail.json").write_text(json.dumps({"failed": ["digest:abc"]}), encoding="utf-8")
+        line, = derivatives.today_lines(self.hub, NOW)
+        self.assertIn("停止・隔離の失敗 1 件", line)
+        self.assertNotIn("digest:abc", line)
+
+
+class RetractionAuditTests(Base):
+    def seed_digest(self, *posts, enabled=True):
+        self.prepare_wiki()
+        self.digest_config(enabled=True)
+        ids = [self.post(ident, body=body, title=title) for ident, body, title in posts]
+        quiet(knowledge_digest.run, self.hub, now=NOW)
+        self.digest_config(enabled=enabled)
+        notes = list((self.wiki / "digest").glob("*.md"))
+        self.assertTrue(notes)
+        return ids, notes[0]
+
+    def test_last_public_source_is_backed_up_and_idempotent(self):
+        hidden, = self.seed_digest(("only", "デプロイの件", "秘密の題ABC"), enabled=False)[0]
+        note = next((self.wiki / "digest").glob("*.md"))
+        handwritten = note.read_text(encoding="utf-8") + "\n## 手書き\n残したいメモ\n"
+        note.write_text(handwritten, encoding="utf-8")
+        self.restrict(hidden)
+        self.inventory()
+        self.assertFalse(note.exists())
+        self.assertTrue(any("残したいメモ" in path.read_text(encoding="utf-8") for path in self.backups()))
+        copies = [path.read_bytes() for path in self.backups()]
+        self.inventory(now=NOW + dt.timedelta(minutes=1))
+        self.assertEqual([path.read_bytes() for path in self.backups()], copies)
+        self.assert_no_secrets(self.shared_wiki_text() + self.shown(), hidden, "秘密の題ABC", "only.md")
+
+    def test_backup_failure_is_retried_and_today_clears(self):
+        hidden, = self.seed_digest(("only", "デプロイの件", "秘密の題ABC"), enabled=False)[0]
+        note = next((self.wiki / "digest").glob("*.md"))
+        original = note.read_text(encoding="utf-8")
+        self.restrict(hidden)
+        (self.hub / knowledge_digest.BACKUP).parent.mkdir(parents=True, exist_ok=True)
+        (self.hub / knowledge_digest.BACKUP).write_text("使えない", encoding="utf-8")
+        with patch("knowledge_digest.prepare_private", return_value="除外を確認できません"):
+            result = self.inventory()
+        self.assertEqual(result["state"], "partial")
+        self.assertEqual(note.read_text(encoding="utf-8"), original)
+        line, = derivatives.today_lines(self.hub, NOW)
+        self.assertIn("停止・隔離の失敗", line)
+        self.assert_no_secrets(line + self.shown(), hidden, "秘密の題ABC", "only")
+        (self.hub / knowledge_digest.BACKUP).unlink()
+        self.assertEqual(self.inventory(now=NOW + dt.timedelta(minutes=1))["state"], "complete")
+        self.assertFalse(note.exists())
+        self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+
+    def test_interrupt_resume_repairs_ledger_and_notes(self):
+        keep, hidden = self.seed_digest(("keep", "デプロイの件", "公開の題"),
+                                        ("hide", "デプロイの秘密の本文XYZ", "秘密の題ABC"), enabled=False)[0]
+        note = next((self.wiki / "digest").glob("*.md"))
+        original = note.read_text(encoding="utf-8") + "\n## 手書き\n残したいメモ\n"
+        note.write_text(original, encoding="utf-8")
+        ledger_path = self.hub / ".goalie/knowledge-digest.json"
+        ledger = ledger_path.read_text(encoding="utf-8")
+        self.restrict(hidden)
+        # ノートだけ消えて台帳が残る
+        note.unlink()
+        self.inventory()
+        self.assertTrue(list((self.wiki / "digest").glob("*.md")))
+        self.assert_no_secrets(self.shared_wiki_text(), hidden, "秘密の題ABC", "秘密の本文XYZ")
+        # 台帳が進んだあと旧ノートが復活する
+        quiet(knowledge_digest.retract, self.hub, now=NOW)
+        revived = self.wiki / "digest" / "復活.md"
+        revived.write_text(original, encoding="utf-8")
+        self.inventory(now=NOW + dt.timedelta(minutes=1))
+        self.assertFalse(revived.exists())
+        self.assertTrue(any("残したいメモ" in path.read_text(encoding="utf-8") for path in self.backups())
+                        or "残したいメモ" in self.shared_wiki_text())
+        # 台帳が欠落して共有ノートだけ残る
+        current = next((self.wiki / "digest").glob("*.md"))
+        current.write_text(original, encoding="utf-8")
+        ledger_path.unlink()
+        self.inventory(now=NOW + dt.timedelta(minutes=2))
+        self.assertFalse(current.exists())
+        self.assert_no_secrets(self.shared_wiki_text() + self.shown(), hidden, "秘密の題ABC", "秘密の本文XYZ")
+        # 共有ノートが欠落しても再実行で残存扱いにしない
+        for path in (self.wiki / "digest").glob("*.md"):
+            path.unlink()
+        self.assertEqual(self.inventory(now=NOW + dt.timedelta(minutes=3))["state"], "complete")
+        self.assertFalse(any(row.get("reason") == "shared_residual" for row in self.state()["holds"].values()))
+        self.assertTrue(any("keep" in path.read_text(encoding="utf-8") for path in self.backups()))
+
+    def test_missing_source_is_held_until_it_returns(self):
+        identity, = self.seed_digest(("keep", "デプロイの件", "公開の題"), enabled=False)[0]
+        note = next((self.wiki / "digest").glob("*.md"))
+        text = note.read_text(encoding="utf-8")
+        (self.public / "keep.md").unlink()
+        self.inventory()
+        self.assertEqual(note.read_text(encoding="utf-8"), text)
+        self.assertEqual([row["reason"] for row in self.state()["holds"].values()], ["shared_residual"])
+        self.post("keep", body="デプロイの件", title="公開の題")
+        self.inventory(now=NOW + dt.timedelta(minutes=1))
+        self.assertEqual(self.state()["holds"], {})
+        self.assertTrue(note.exists())
+        self.assertIn("keep", identity)
+
+    def test_feed_off_privatizes_event_state_and_note(self):
+        self.prepare_wiki()
+        hidden = self.post("hide", body="秘密の本文XYZ", title="秘密の題ABC")
+        event_id = "fe-hide1"
+        note = self.vault / "agent" / "feed" / "event.md"
+        body = "人が書いた本文\n"
+        raw = ("---\nvisibility: public\nnote_type: goalie-feed\nfeed_id: %s\ntitle: 秘密の題ABC\n"
+               "custom: 残す\n---\n%s" % (event_id, body))
+        note.write_bytes(b"\xef\xbb\xbf" + raw.replace("\n", "\r\n").encode("utf-8"))
+        state = {"version": 1, "items": {}, "keys": {}, "drafts": {}, "pruned": {},
+                 "events": {event_id: {"identities": [hidden], "source_ids": [hidden], "visibility": "public",
+                                       "note": "agent/feed/event.md", "propose": {}, "status": "未完了"}}}
+        path = goalie.layout.at(self.hub, feed_events.STATE)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        self.restrict(hidden)
+        self.inventory()
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["events"][event_id]["visibility"], "private")
+        updated = note.read_bytes()
+        self.assertTrue(updated.startswith(b"\xef\xbb\xbf"))
+        self.assertIn(b"\r\n", updated)
+        text = updated.decode("utf-8-sig").replace("\r\n", "\n")
+        self.assertIn("visibility: private", text)
+        self.assertIn("custom: 残す", text)
+        self.assertIn(body, text)
+        again = note.read_bytes()
+        self.inventory(now=NOW + dt.timedelta(minutes=1))
+        self.assertEqual(note.read_bytes(), again)
+        note.unlink()
+        saved["events"][event_id]["visibility"] = "public"
+        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        self.inventory(now=NOW + dt.timedelta(minutes=2))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["events"][event_id]["visibility"], "private")
+        self.assert_no_secrets(self.shown(), hidden, "秘密の題ABC", "秘密の本文XYZ")
+
+    def test_locks_do_not_deadlock_and_wait_for_sync(self):
+        hidden, = self.seed_digest(("only", "デプロイの件", "秘密の題ABC"), enabled=False)[0]
+        self.restrict(hidden)
+        lock = goalie.layout.at(self.hub, knowledge_digest.LOCK)
+        with runner.result_export_lock(lock):
+            result = self.inventory()
+        self.assertIn(result["state"], ("complete", "partial"))
+        self.assertTrue(any(row.get("reason") == "awaiting_sync" for row in self.state()["holds"].values())
+                        or result["failed"] or not list((self.wiki / "digest").glob("*.md")))
+        self.inventory(now=NOW + dt.timedelta(minutes=1))
+        self.assertFalse(list((self.wiki / "digest").glob("*.md")))
+
+        self.prepare_wiki()
+        event_id = "fe-lock"
+        note = self.vault / "agent" / "feed" / "lock.md"
+        note.write_text("---\nvisibility: public\nnote_type: goalie-feed\nfeed_id: %s\n---\n本文\n" % event_id,
+                        encoding="utf-8")
+        state = {"version": 1, "items": {}, "keys": {}, "drafts": {}, "pruned": {},
+                 "events": {event_id: {"identities": [hidden], "source_ids": [hidden], "visibility": "public",
+                                       "note": "agent/feed/lock.md", "propose": {}}}}
+        path = goalie.layout.at(self.hub, feed_events.STATE)
+        path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        with goalie.locked(self.hub, wait=0):
+            self.inventory(now=NOW + dt.timedelta(minutes=2))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["events"][event_id]["visibility"], "public")
+        self.assertTrue(any(row.get("reason") == "awaiting_sync" for row in self.state()["holds"].values()))
+        self.inventory(now=NOW + dt.timedelta(minutes=3))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["events"][event_id]["visibility"], "private")
+
+    def test_residual_keeps_inventory_due_until_cleared(self):
+        identity, = self.seed_digest(("keep", "デプロイの件", "公開の題"), enabled=False)[0]
+        self.inventory()
+        self.assertFalse(derivatives.due(self.state(), NOW + dt.timedelta(hours=1), self.hub))
+        (self.public / "keep.md").unlink()
+        self.inventory(now=NOW + dt.timedelta(minutes=1))
+        self.assertTrue(derivatives.due(self.state(), NOW + dt.timedelta(minutes=2), self.hub))
+        self.post("keep", body="デプロイの件", title="公開の題")
+        self.inventory(now=NOW + dt.timedelta(minutes=3))
+        self.assertFalse(derivatives.due(self.state(), NOW + dt.timedelta(hours=1), self.hub))
+        self.inventory()
+        data = self.state()
+        data["holds"] = {"job:legacy": {"kind": "job", "reason": "legacy_unknown", "since": "x"}}
+        data["last_complete_at"] = NOW.isoformat(timespec="seconds")
+        data["run"] = None
+        derivatives.save_state(self.hub, data)
+        self.assertFalse(derivatives.due(self.state(), NOW + dt.timedelta(hours=1), self.hub))
+        self.assertIn("keep", identity)
+
+    def test_revived_shared_note_is_rechecked_without_waiting_a_day(self):
+        hidden, = self.seed_digest(("only", "デプロイの件", "秘密の題ABC"), enabled=False)[0]
+        note = next((self.wiki / "digest").glob("*.md"))
+        original = note.read_text(encoding="utf-8")
+        self.restrict(hidden)
+        self.inventory()
+        self.assertFalse(note.exists())
+        self.assertFalse(derivatives.due(self.state(), NOW + dt.timedelta(hours=1), self.hub))
+        note.write_text(original, encoding="utf-8")       # 同期・復元で共有側に戻った
+        self.assertTrue(derivatives.due(self.state(), NOW + dt.timedelta(hours=1), self.hub))
+        result = quiet(derivatives.run, self.hub, if_due=True, now=NOW + dt.timedelta(hours=1))
+        self.assertEqual(result["state"], "complete")
+        self.assertFalse(note.exists())
+        self.assert_no_secrets(self.shared_wiki_text() + self.shown(), hidden, "秘密の題ABC")
+
+    def test_unverifiable_shared_note_is_not_counted_as_retracted(self):
+        hidden, = self.seed_digest(("only", "デプロイの件", "秘密の題ABC"), enabled=False)[0]
+        note = next((self.wiki / "digest").glob("*.md"))
+        self.restrict(hidden)
+        # 撤回の後に goalie のまとめでない実体に置き換わったら、完了にせず確認待ちにする。
+        real_retract = knowledge_digest.retract
+        def replace_after(hub, now=None):
+            result = real_retract(hub, now=now)
+            note.write_text("---\nvisibility: public\nsource_ids: [%s]\n---\n秘密の題ABC\n"
+                            % json.dumps(hidden), encoding="utf-8")
+            return result
+        with patch.object(knowledge_digest, "retract", side_effect=replace_after):
+            result = self.inventory()
+        self.assertEqual(result["state"], "partial")
+        self.assertTrue(note.exists())
+        line, = derivatives.today_lines(self.hub, NOW)
+        self.assertIn("停止・隔離の失敗 1 件", line)
+        self.assert_no_secrets(line, hidden, "秘密の題ABC")
+
+    def test_on_restricted_retriggers_digest_retraction(self):
+        hidden, = self.seed_digest(("only", "デプロイの件", "秘密の題ABC"), enabled=False)[0]
+        note = next((self.wiki / "digest").glob("*.md"))
+        self.restrict(hidden)
+        quiet(intake.load, self.hub)
+        self.assertFalse(note.exists())
+        self.assert_no_secrets(self.shared_wiki_text() + self.shown(), hidden, "秘密の題ABC")
 
 
 if __name__ == "__main__":

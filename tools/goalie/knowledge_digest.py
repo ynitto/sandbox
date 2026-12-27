@@ -27,6 +27,8 @@
 - 共有範囲が縮むとき（削除・非共有への切り替え）は保留より優先する。題・ファイル名を残った公開出典から導き直し、
   手書きのあるノートを消す・作り直す前に原本を非共有の退避先（Wiki の private/digest/、使えなければハブの
   .goalie/digest-backup/）に確保する。どこにも確保できない間は共有側を消さずに保留する（手書きを失わない）。
+- 生成を止めていても撤回（retract）は止めない。新規トピックや新規投稿は取り込まず、共有範囲の縮小と、台帳と
+  実体がずれた共有ノートの照合だけを行う。
 """
 from __future__ import annotations
 
@@ -837,6 +839,17 @@ def detach(ledger: dict, key: str, item: dict) -> None:
                               "posted_at": item["posted_at"], "deleted": True}
 
 
+def _locked_run(hub: Path, now: dt.datetime, call) -> dict:
+    lock = layout.at(hub, LOCK)
+    try:
+        with runner.result_export_lock(lock):
+            return call()
+    except OSError as error:
+        if isinstance(error, BlockingIOError) or error.errno in (11, 13, 33, 35):
+            return {"state": "locked"}
+        raise
+
+
 def run(hub: Path, *, max_topics: int | None = None, max_posts: int | None = None,
         now: dt.datetime | None = None) -> dict:
     hub = Path(hub)
@@ -851,17 +864,69 @@ def run(hub: Path, *, max_topics: int | None = None, max_posts: int | None = Non
     now = now or _now()
     max_topics = max_topics or conf["max_topics"]
     max_posts = max_posts or conf["max_posts"]
-    lock = layout.at(hub, LOCK)
+    return _locked_run(hub, now, lambda: _run(hub, *paths, conf, max_topics, max_posts, now))
+
+
+def retract(hub: Path, now: dt.datetime | None = None) -> dict:
+    """生成の enabled に関係なく、共有まとめから非共有・削除の出典だけを外す。新規取り込みはしない。"""
+    hub = Path(hub)
+    if intake.read_roots(hub) is None:
+        return {"state": "no-root"}
+    paths = wiki_paths(hub)
+    if paths is None:
+        return {"state": "no-wiki"}
+    # 台帳も共有のまとめも無いハブでは何も作らない（棚卸しが毎回呼んでも Wiki や台帳を生やさない）。
+    folder = paths[1] / FOLDER
+    if not layout.at(hub, LEDGER).is_file() and not (folder.is_dir() and any(folder.glob("*.md"))):
+        return {"state": "done", "topics": [], "posts": 0, "removed": 0, "waiting": 0,
+                "remaining": 0, "skipped": [], "held": []}
+    now = now or _now()
+    conf = settings(hub)
+    return _locked_run(hub, now, lambda: _run(hub, *paths, conf, 0, 0, now, retract_only=True))
+
+
+def _restricted_plain(items: list[dict], private_ids: set[str]) -> set[str]:
+    """非共有化・削除された出典の同一性（区分の接頭辞なし）。単なる欠落は含めない。"""
+    ids = set(private_ids)
+    for item in items:
+        if item.get("deleted"):
+            ids.add(item.get("source_id") or item["identity"].split("|", 1)[-1])
+    return ids
+
+
+def _note_source_ids(text: str) -> list[str] | None:
+    # generated_by が消えた復活ノートでも、出典ID欄が残っていれば撤回の対象にする。
+    parts = split_front(text)
+    if parts is None:
+        return None
+    import derivatives
+    return derivatives.digest_ids(parts[0])
+
+
+def _drop_shared_note(hub: Path, wiki: Path, path: Path, result: dict) -> bool:
+    """台帳に無い共有ノートを、原本を確保してから共有側から外す。題・ID は出さない。"""
     try:
-        with runner.result_export_lock(lock):
-            return _run(hub, *paths, conf, max_topics, max_posts, now)
-    except OSError as error:
-        if isinstance(error, BlockingIOError) or error.errno in (11, 13, 33, 35):
-            return {"state": "locked"}
-        raise
+        _no_links(wiki, path)
+        raw = path.read_bytes()
+        if not secure_copy(hub, wiki, raw):
+            result["held"].append("共有のまとめ")
+            result["skipped"].append("共有のまとめ: 手書きを非共有の退避先に確保できないので共有から外す処理を保留しました")
+            return False
+        _unchanged(path, raw)
+        path.unlink()
+        result["removed"] += 1
+        return True
+    except Held:
+        result["held"].append("共有のまとめ")
+        result["skipped"].append("共有のまとめ: 確認の後にファイルが変わったので共有から外す処理を保留しました")
+        return False
+    except (OSError, ValueError):
+        result["skipped"].append("共有のまとめ: 保存できませんでした（次の回にやり直します）")
+        return False
 
 
-def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_posts: int, now: dt.datetime) -> dict:
+def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_posts: int, now: dt.datetime,
+         *, retract_only: bool = False) -> dict:
     # 区分はフィードと同じ正本（最も厳しい区分）。まとめ用に別の区分判定や版の台帳は持たない。
     items, warnings, private_ids = intake.load_with_private_ids(hub)
     intake.report_warnings(warnings, "knowledge_digest")
@@ -1030,6 +1095,68 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
             result["removed"] += len(rows)
         else:
             failed.add(key)
+    restricted = _restricted_plain(items, private_ids)
+
+    def detach_restricted(draft: dict, key: str) -> None:
+        topic = draft["topics"].get(key)
+        if not topic:
+            return
+        for ident in list(topic["posts"]):
+            source_id = ident.split("|", 1)[1]
+            if source_id not in restricted:
+                continue
+            current = by_id.get(ident)
+            if current and current.get("deleted"):
+                detach(draft, key, current)
+            else:
+                detach(draft, key, {"identity": ident, "moved": True})
+
+    # 台帳の posts とファイルがずれた共有ノート（復活・途中停止）を、残った公開出典だけに直す。
+    for key, topic in sorted(ledger["topics"].items()):
+        if topic.get("visibility") != "public" or key in failed:
+            continue
+        path = wiki / topic["file"]
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            text = path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
+        except (OSError, UnicodeDecodeError):
+            continue
+        ids = _note_source_ids(text)
+        if not ids:
+            continue
+        ledger_plain = {ident.split("|", 1)[1] for ident in topic.get("posts", [])}
+        if not (set(ids) & restricted) and not ((set(ids) - ledger_plain) & restricted):
+            continue
+        draft = json.loads(json.dumps(ledger))
+        detach_restricted(draft, key)
+        if commit(draft, key, removing=True):
+            result["removed"] += 1
+        else:
+            failed.add(key)
+
+    # 台帳に無い共有ノート。非共有・削除の出典を含むものだけ外す。欠落だけでは外さない。
+    known_files = {row["file"] for row in ledger["topics"].values() if row.get("visibility") == "public"}
+    folder = wiki / FOLDER
+    if folder.is_dir() and not folder.is_symlink():
+        for path in sorted(folder.glob("*.md")):
+            relative = path.relative_to(wiki).as_posix()
+            if relative in known_files or path.is_symlink():
+                continue
+            try:
+                text = path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
+            except (OSError, UnicodeDecodeError):
+                continue
+            ids = _note_source_ids(text)
+            if ids and set(ids) & restricted:
+                _drop_shared_note(hub, wiki, path, result)
+
+    if retract_only:
+        result["waiting"] = 0
+        result["remaining"] = 0
+        save_ledger(hub, ledger)
+        return result
+
     groups = work["groups"]
     limit = min(max_topics, max_posts)
     chosen = pick_topics(groups, priorities(hub, groups, now), limit, ledger["backlog_next"])

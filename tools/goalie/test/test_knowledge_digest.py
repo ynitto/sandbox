@@ -1024,6 +1024,26 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(kd.main(["--dir", str(self.ws), "run"]), 0)
         self.assertEqual(kd.main(["--dir", str(self.ws), "run", "--max-topics", "0"]), 1)
 
+    def test_retract_runs_when_generation_is_disabled(self):
+        self.post("keep", "デプロイの件")
+        moved = self.post("hide", "デプロイの機密本文", title="機密件名")
+        self.run_digest()
+        self.configure(enabled=False)
+        self.assertEqual(self.run_digest()["state"], "disabled")
+        moved.unlink()
+        self.post("hide", "デプロイの機密本文", place="private", title="機密件名")
+        result = kd.retract(self.ws, now=NOW)
+        self.assertEqual(result["state"], "done")
+        self.assertGreaterEqual(result["removed"], 1)
+        shared = self.shared_text()
+        self.assertNotIn("機密本文", shared)
+        self.assertNotIn("機密件名", shared)
+        self.assertIn("keep", shared)
+        self.post("fresh", "新しい話題")
+        kd.retract(self.ws, now=NOW)
+        self.assertNotIn("新しい話題", self.shared_text())
+        self.assertEqual(kd.run(self.ws, now=NOW)["state"], "disabled")
+
 
 if __name__ == "__main__":
     unittest.main()
