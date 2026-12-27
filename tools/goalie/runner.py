@@ -2104,7 +2104,7 @@ def run_check(command: list[str], cwd: str, minutes: float) -> "tuple[bool, str]
 
     # 環境変数は最小限だけ引き継ぐ（コード探索先の注入・秘密情報の受け渡しを防ぐ）
     env = {key: os.environ[key] for key in check_gate.ENV_KEEP if key in os.environ}
-    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
     try:
         done = subprocess.run(command, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               timeout=minutes * 60, stdin=subprocess.DEVNULL, env=env)
@@ -2300,7 +2300,9 @@ def _judge_work(data: dict, status: str, report: str, artifacts: list, box: "Pat
     extra = llm_writable_dirs(box) if box is not None else []
     blocked = check_gate.configured_argv_problem(check, Path(data["dir"]), extra_workdirs=extra)
     pinned = data["config"].get("check_digests")
-    if not blocked and (pinned is None or check_gate.argv_file_digests(check) != pinned):
+    current_digests = check_gate.argv_file_digests(check)
+    if not blocked and (pinned is None or "" in pinned.values() or "" in current_digests.values()
+                        or current_digests != pinned):
         # 振り分けの時点で固定した検査のファイルが差し替わっている。固定した版ではないので実行しない
         blocked = ("検査のファイルの指紋が固定されていないので実行しません（旧形式の報告は確認待ちにします）"
                    if pinned is None else
@@ -2624,7 +2626,11 @@ def valid_command(command) -> bool:
 
 
 def kiro_call(command: list[str], cwd: str, timeout: float, *, prompt: str | None = None) -> str:
-    result = subprocess.run(command, input=prompt or "", capture_output=True, cwd=cwd,
+    import check_gate
+
+    env = {key: os.environ[key] for key in check_gate.ENV_KEEP if key in os.environ}
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
+    result = subprocess.run(command, input=prompt or "", capture_output=True, cwd=cwd, env=env,
                             encoding="utf-8", errors="strict", timeout=timeout, check=True)
     return ANSI_SEQUENCE.sub("", result.stdout).strip()
 
@@ -2715,6 +2721,23 @@ def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | Non
     if commands is None:
         return None, "kiro_config_invalid", None
     command, usage = commands
+    import check_gate
+
+    digests = {**check_gate.argv_file_digests(command), **check_gate.argv_file_digests(usage)}
+    if "" in digests.values():
+        return None, "kiro_config_invalid", None
+    pin_path = box / "kiro-command-pin.json"
+    try:
+        pin = json.loads(pin_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        pin = {}
+    if pin.get("command") == command and pin.get("usage") == usage and pin.get("digests") != digests:
+        return None, "kiro_command_changed", None
+    if pin.get("command") != command or pin.get("usage") != usage:
+        try:
+            write_export_json(pin_path, {"command": command, "usage": usage, "digests": digests})
+        except OSError:
+            return None, "kiro_config_invalid", None
     limit = config["daily_credit_limit"]
     threshold = config["remaining_credit_threshold"]
     reserve = config["max_credits_per_run"]

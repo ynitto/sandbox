@@ -2275,7 +2275,7 @@ def run_command(d: Path, command: "list[str]", stdin: str = "", timeout: float =
     import check_gate
 
     env = {key: os.environ[key] for key in check_gate.ENV_KEEP if key in os.environ}
-    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONNOUSERSITE="1", PYTHONSAFEPATH="1")
     try:
         proc = subprocess.run(command, cwd=str(d), input=stdin.encode("utf-8"),
                               capture_output=True, timeout=timeout, env=env)
@@ -2546,6 +2546,9 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         level = level_of(policy, action, prop)
         if level == "deny":
             return {"result": "denied", "why": f"境界で許していない: {summarize(action, prop, policy)}"}
+        if action == "run" and "" in argv_file_digests(registered_argv(policy, str(prop.get("name") or ""))).values():
+            # 指紋を作れない（上限超過・読めない・実体なし）ものは承認を発行しない。空文字同士の一致で通さない
+            return {"result": "denied", "why": "コマンドのファイルの指紋を作れないので承認できません（置き場を小さく・読める形にしてください）"}
         reason = prop.get("why")
         if isinstance(reason, str):
             reason = reason.strip()
@@ -2598,6 +2601,14 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         if check:
             root = workspace_root(d) or d
             blocked = configured_argv_problem(check, root, extra_workdirs=llm_writable_extra(root))
+            digests = argv_file_digests(check)
+            if not blocked and "" in digests.values():
+                blocked = "完了の検査のファイルの指紋を作れません（上限超過・読めない・実体なし）"
+            pin = state.get("done_check_pin") or {}
+            if not blocked and pin.get("argv") == [str(c) for c in check] and pin.get("digests") != digests:
+                blocked = "完了の検査のファイルが前回から変わっています（policy.json の done_check を書き直すと新しい版を固定します）"
+            if not blocked:
+                state["done_check_pin"] = {"argv": [str(c) for c in check], "digests": digests}
             if blocked:
                 # LLM が書けるファイルを実行する形の done_check は動かさず、完了も認めない（通過にしない）
                 comments.append("完了と報告しましたが、完了の検査を実行しませんでした（policy.json の done_check を"
@@ -2662,6 +2673,9 @@ def execute(cwd: Path, policy: dict, entry: dict, reload_policy=None) -> dict:
         if level_of(policy, "run", prop) == "deny":
             return {"code": -1, "output": "実行しませんでした（今の policy でこのコマンドは deny になっています）"}
         expected = entry.get("approved_hash")
+        digests = argv_file_digests(registered_argv(policy, str(prop.get("name") or "")))
+        if "" in digests.values():
+            return {"code": -1, "output": "実行しませんでした（コマンドのファイルの指紋を作れないので照合できません）"}
         if not expected or act_approval_hash(entry, policy) != expected:
             return {"code": -1, "output": "実行しませんでした（承認した内容と今の内容が違います。もう一度提案してください）"}
     spec = (policy.get("commands") or {}).get(str(prop.get("name") or "")) or {}

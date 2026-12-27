@@ -297,6 +297,18 @@ class CommandsTest(GoalBase):
         self.assertFalse((self.d / "ran").exists())
 
 
+    def test_unfingerprintable_folder_is_not_approved(self):
+        # 指紋を作れないフォルダ（上限超過）は空文字同士の一致で通さず、承認を発行しない
+        script = self.file(self.outside, "tool.py", "import helper\nopen('ran', 'w').write('1')\n")
+        self.file(self.outside, "helper.py", "VALUE = 1\n")
+        self.set_policy(commands={"probe": {"level": "auto", "run": [PY, str(script)]}})
+        self.propose({"kind": "act", "action": "run", "name": "probe"})
+        with mock.patch.object(check_gate, "BUNDLE_MAX_FILES", 1):
+            self.act()
+        self.assertFalse((self.d / "ran").exists())
+        self.assertFalse([a for a in self.approvals() if a.get("status") == "done"])
+
+
 class StepsCheckTest(Folders):
     def judge(self, check):
         data = {"config": {"check": check, "check_timeout_min": 1,
@@ -362,6 +374,19 @@ class StepsCheckTest(Folders):
         run_check.assert_not_called()
         self.assertEqual(data["outcome"], "failed")
         self.assertIn("指紋が固定されていない", data["check"])
+
+    def test_empty_digest_pin_fails_without_running(self):
+        script = self.file(self.outside, "check.py", "open('ran', 'w').write('1')\n")
+        check = [PY, str(script)]
+        digests = check_gate.argv_file_digests(check)
+        digests[str(self.outside) + "/"] = ""   # 旧形式の空文字指紋
+        data = {"config": {"check": check, "check_timeout_min": 1, "check_digests": digests},
+                "dir": str(self.work), "check_tries": 0}
+        with mock.patch.object(runner, "run_check") as run_check:
+            self.assertEqual(runner._judge_work(data, "ok", "した", []), "")
+        run_check.assert_not_called()
+        self.assertEqual(data["outcome"], "failed")
+
 
 
 
