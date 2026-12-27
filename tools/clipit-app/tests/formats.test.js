@@ -279,3 +279,23 @@ test("JSON string conversion preserves the whole copied text", () => {
   assert.throws(() => formatOutput("binary\0", "json-string"), /テキスト/);
   assert.throws(() => formatOutput("a".repeat(4 * 1024 * 1024 + 1), "json-string"), /大きすぎ/);
 });
+
+
+test("extract one complete Markdown code block without changing code bytes", () => {
+  assert.ok(FORMATS.some(({ id }) => id === "extract-code"));
+  const code = "  const x = 1;  \r\n\tconsole.log(x);\n\n  // 日本語";
+  const source = "説明\r\n```js\r\n" + code + "\r\n```\n次の手順";
+  assert.equal(formatOutput(source, "extract-code"), code);
+  assert.equal(formatOutput("~~~sh\n  echo \"x\"\n\n~~~~", "extract-code"), '  echo "x"\n');
+  assert.equal(formatOutput("````md\n```js\na\n```\n````", "extract-code"), "```js\na\n```");
+  assert.equal(formatOutput("before\r```\rdata\r```\rafter", "extract-code"), "data");
+  assert.equal(formatOutput(source, "raw"), source);
+});
+
+test("extract code rejects absent, multiple, empty, and incomplete fences", () => {
+  for (const text of ["`inline`", "```js\nabc", "```\n\n```", "```\na\n~~~",
+    "```\na\n```\n~~~\nb\n~~~", "```\na\n```\n```\nb", "```qq`\na\n```",
+    "````\na\n```", "```\na\n```not-a-close"]) {
+    assert.throws(() => formatOutput(text, "extract-code"), /コードブロック/, text);
+  }
+});
