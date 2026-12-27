@@ -2642,6 +2642,9 @@ class Wizard:
         self.note(f"1 週間ほど結果の「作業の記録」を見てから、{profile.as_posix()} の packs.discipline.mode を active にすると、足りない完了報告を止めます。")
         self.note("Copilot アプリのプラグインは使わず、ハブ・業務係・振り先の各フォルダに .github/hooks/goalie.json を置きます"
                   "（アプリはそのフォルダで開いたセッションだけでフックを使います）。")
+        self.note("フックを置く前に、対象フォルダの Copilot セッションを閉じ、ほかの人や別のツールによる同時の編集と"
+                  "Git の操作（pull・checkout・merge など）を止めてください。置き換える直前にも確かめますが、"
+                  "その直後のごくわずかな間の変更までは防げず、OS のアクセス権の代わりにもなりません。", alert=True)
         self.show_steps("Goalie フック", (
             "置いただけでは効いているか分かりません（配置済みと稼働済みは別です）。各フォルダで Copilot アプリのセッションを開き、"
             "禁止したダミー操作が断られて deny が記録されることを確かめます。",
