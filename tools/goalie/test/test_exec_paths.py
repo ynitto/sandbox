@@ -309,6 +309,15 @@ class CommandsTest(GoalBase):
         self.assertFalse([a for a in self.approvals() if a.get("status") == "done"])
 
 
+    def test_nonexistent_executable_is_not_approved(self):
+        self.set_policy(commands={"probe": {"level": "auto", "run": ["goalie-dummy-exe-not-installed-12345"]}})
+        self.propose({"kind": "act", "action": "run", "name": "probe"})
+        self.act()
+        self.assertFalse([a for a in self.approvals() if a.get("status") in ("approved", "done")])
+        self.assertEqual(check_gate.argv_file_digests(["goalie-dummy-exe-not-installed-12345"]),
+                         {"goalie-dummy-exe-not-installed-12345": ""})
+
+
 class StepsCheckTest(Folders):
     def judge(self, check):
         data = {"config": {"check": check, "check_timeout_min": 1,

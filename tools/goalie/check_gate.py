@@ -234,6 +234,8 @@ def argv_file_digests(argv) -> dict:
         return out
     head = argv[0]
     exe = Path(os.path.expanduser(head)) if ("/" in head or "\\" in head) else _real(head)
+    if exe is None:
+        out[head] = ""   # 実体なし。指紋が無いことは照合対象が無いことではない（空文字で止める）
     candidates = [exe] if exe is not None else []
     for arg in argv[1:]:
         value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg

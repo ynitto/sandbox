@@ -2727,9 +2727,15 @@ def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | Non
     if "" in digests.values():
         return None, "kiro_config_invalid", None
     pin_path = box / "kiro-command-pin.json"
-    try:
-        pin = json.loads(pin_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+    if pin_path.exists():
+        try:
+            pin = json.loads(pin_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            pin = None
+        if not isinstance(pin, dict) or not pin.get("digests"):
+            # 破損・欠落した控えを初回として再固定しない（再登録まで確認待ち）
+            return None, "kiro_command_changed", None
+    else:
         pin = {}
     if pin.get("command") == command and pin.get("usage") == usage and pin.get("digests") != digests:
         return None, "kiro_command_changed", None
