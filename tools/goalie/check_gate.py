@@ -34,7 +34,8 @@
 実行時に LLM の書けるファイルを実行する経路だけであり、コーディング作業自体は制限しない。既定は厳格で、
 例外は対象を名指しした明示登録（期限・理由・版と共有/非共有の区分の固定。execution_exceptions）だけ。
 全体を緩めるスイッチ（全部許可）は作らない。例外もこの承認台帳に入り、policy ∩ deny の再評価を通る
-（二重の許可経路は作らない）。
+（二重の許可経路は作らない）。例外の承認は、取り消しの印が無く、policy に "exceptions_enabled": true が
+あるときだけ通る（承認台帳と policy を LLM が書けない環境が前提）。
 
 標準ライブラリだけで動く。
 """
@@ -508,12 +509,55 @@ def exception_expired(approval: dict, now: "datetime | None" = None) -> bool:
     return expires is None or expires <= (now or datetime.now(timezone.utc))
 
 
+def exception_hold(box: Path, approval: dict) -> str:
+    """例外登録の承認を実行に使えない理由のコード（使えるなら空）。
+
+    取り消しの印は承認台帳の例外の中にある（LLM が書ける控えの台帳だけには頼らない）。加えて、控えの
+    台帳が読めない・控えが無い・控えに取り消しの印があるときも実行しない（fail-closed）。
+    """
+    exception = exception_of(approval)
+    if exception is None:
+        return ""
+    if exception.get("revoke_requested_at") or exception.get("revoked_at"):
+        return "exception-revoked"
+    import execution_exceptions
+
+    return execution_exceptions.record_hold(box, approval)
+
+
+def exception_revoked(box: Path, approval: dict) -> bool:
+    """例外登録の承認を実行に使えないか（取り消しの印・控えを確かめられない場合を含む）。"""
+    return bool(exception_hold(box, approval))
+
+
+def mark_exception_revoking(box: Path, approval_id: str, exception_id: str, stamp: str) -> bool:
+    """承認台帳の例外に取り消しの印を付ける（以後、この承認では実行しない）。見つかれば True。"""
+    import runner
+
+    with runner.result_export_lock(box / LOCK_NAME, blocking=True):
+        items = load_approvals(box)
+        found = changed = False
+        for item in items:
+            exception = exception_of(item)
+            if exception is None or str(exception["id"]) != str(exception_id):
+                continue
+            if approval_id and str(item.get("id")) != str(approval_id):
+                continue
+            found = True
+            if not exception.get("revoke_requested_at"):
+                exception["revoke_requested_at"] = stamp
+                changed = True
+        if changed:
+            runner.write_export_json(box / APPROVALS_NAME, {"approvals": items})
+        return found
+
+
 def find_approval(box: Path, source: str, files_digest: str, target: str,
                   now: "datetime | None" = None) -> "dict | None":
     for item in reversed(load_approvals(box)):
         if (item.get("source") == source and item.get("files_digest") == files_digest
                 and item.get("target") == target and item.get("approved_at")
-                and not exception_expired(item, now)):
+                and not exception_expired(item, now) and not exception_revoked(box, item)):
             return item
     return None
 
@@ -552,6 +596,12 @@ def effective(box: Path, approval: dict, state: str, spec: dict, target: str, wo
     """
     exception = exception_of(approval)
     if exception is not None:
+        hold = exception_hold(box, approval)
+        if hold == "exception-revoked":
+            raise GateError(f"ステート {state} の検査の例外登録は取り消されています", "exception-revoked")
+        if hold:
+            raise GateError(f"ステート {state} の検査の例外登録の控えを確かめられないので実行しません"
+                            "（ウィザードで登録し直します）", hold)
         if exception_expired(approval, now):
             raise GateError(f"ステート {state} の検査の例外登録は期限切れです（確認待ちに戻ります）", "exception-expired")
         if visibility is not None and exception.get("visibility") != visibility:
@@ -567,6 +617,9 @@ def effective(box: Path, approval: dict, state: str, spec: dict, target: str, wo
     if str(workdir) != approved.get("workdir"):
         raise GateError(f"ステート {state} の検査の作業先が承認したものと違います", "shape-changed")
     policy = load_policy(box)
+    if exception is not None and policy.get("exceptions_enabled") is not True:
+        raise GateError(f"ステート {state} の検査は例外登録の承認ですが、この環境では例外登録を使えません"
+                        "（policy に \"exceptions_enabled\": true がありません）", "exception-disabled")
     blocked = denied(policy, argv)
     if blocked:
         raise GateError(f"ステート {state} の検査は policy の deny（{' '.join(blocked)}）に当たります", "deny")

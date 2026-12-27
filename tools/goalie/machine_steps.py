@@ -326,15 +326,18 @@ def _check_spec(box: Path, data: dict, state: str) -> dict:
 
 
 def _exception_proposer(box: Path, data: dict):
-    """詳細ノートの例外登録用に、このマシンの承認の案を作る関数（対象が合わないブロックは None）。"""
+    """詳細ノートの例外登録用に、このマシンの承認の案を作る関数（対象が合わないブロックは None）。
+
+    ウィザード（setup_wizard.check_candidates）と同じ材料（マシン名・定義の出所と版・振り先・作業先・
+    検査のあるステート全部）で案を作るので、ブロックに入れる指紋とウィザードで見せる指紋は一致する。"""
     import check_gate
 
     cfg = data["config"]["machine"]
     target = _target_name(box, data["dir"])
 
     def proposer(block: dict):
-        if (block.get("source") != cfg["source"] or block.get("files_digest") != cfg["digest"]
-                or block.get("target") != target):
+        if (block.get("machine", cfg["name"]) != cfg["name"] or block.get("source") != cfg["source"]
+                or block.get("files_digest") != cfg["digest"] or block.get("target") != target):
             return None
         checks = {state: _check_spec(box, data, state)["check"]
                   for state in data["machine"].get("checked") or []}
@@ -346,7 +349,9 @@ def _exception_proposer(box: Path, data: dict):
 
 
 def _sync_exception_note(box: Path, data: dict) -> None:
-    """詳細ノート（非共有）のチェックを取り込む。失敗しても本来の照合は止めない。"""
+    """詳細ノート（非共有）のチェック（申請・却下・取り消し）を取り込む。ここでは例外を確定しない。
+
+    失敗しても本来の照合は止めない。"""
     try:
         import execution_exceptions
 
@@ -366,11 +371,19 @@ def _record_block(box: Path, data: dict, state: str, error: GateError) -> None:
             argv = [str(check.get("command") or ""), *[str(a) for a in check.get("args") or []]]
         except Exception:
             argv = []
+        target = _target_name(box, data["dir"])
+        try:   # 止まったときの承認の案の実効指紋（申請・確定はこれと一致するときだけ通す）
+            fingerprint = execution_exceptions.proposal_fingerprint(_exception_proposer(box, data)(
+                {"machine": cfg["name"], "source": cfg["source"], "files_digest": cfg["digest"],
+                 "target": target}))
+        except Exception:
+            fingerprint = ""
         execution_exceptions.record_block(
-            box, machine=cfg["name"], target=_target_name(box, data["dir"]), state=state,
+            box, machine=cfg["name"], target=target, state=state,
             source=cfg["source"], files_digest=cfg["digest"], argv=argv,
             reason_code=getattr(error, "code", "blocked"), reason=str(error),
-            visibility="private", job_id=data.get("job_id", ""), stopped=True, workdir=data["dir"])
+            visibility="private", job_id=data.get("job_id", ""), stopped=True, workdir=data["dir"],
+            fingerprint=fingerprint)
         execution_exceptions.write_note(box.parent, box)
     except Exception:
         pass
@@ -388,9 +401,10 @@ def _check_condition(box: Path, data: dict, state: str) -> "tuple[dict, dict]":
     if approval is None:
         if check_gate.find_expired_exception(box, cfg["source"], cfg["digest"], target):
             raise check_gate.GateError(f"ステートマシン {cfg['name']} の検査の例外登録は期限切れです"
-                                       "（確認待ちに戻ります。詳細ノートで登録し直せます）", "exception-expired")
+                                       "（確認待ちに戻ります。詳細ノートで申請し直せます）", "exception-expired")
         raise check_gate.GateError(f"ステートマシン {cfg['name']} の検査はこの版で承認されていません"
-                                   "（ウィザードの「検査の承認」か、詳細ノートの例外登録で承認します）", "unapproved")
+                                   "（ウィザードの「検査の承認」で承認するか、詳細ノートで例外登録を申請して"
+                                   "ウィザードで確定します）", "unapproved")
     # 例外登録の承認は区分（不明は非共有）と版も実行直前に再照合する。
     condition = check_gate.effective(
         box, approval, state, spec["check"], target, Path(data["dir"]), visibility="private",

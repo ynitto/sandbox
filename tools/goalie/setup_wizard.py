@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass, replace as replaced
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import json
@@ -3019,6 +3019,85 @@ def check_candidates(box: Path) -> "list[dict]":
     return out
 
 
+def review_exceptions(hub: Path, box: Path, options: Options) -> None:
+    """詳細ノート（非共有）の申請を取り込み、端末で人が確定する。登録中の例外の確認と取り消しもここ。
+
+    Vault のチェックは申請だけ。確定は端末の対話だけで行い、非対話・--yes では確定しない。
+    人には対象・コード一式の指紋・許可規則・期限・理由を同じ画面に一度だけ見せ、確定の直前に
+    案を作り直して指紋を照合し直す（違えば申請を取り下げて確認し直してもらう）。
+    通常の設定（ウィザード再実行）では例外登録を消したり増やしたりしない。
+    """
+    import check_gate
+    import execution_exceptions as ee
+    import machine_steps
+
+    cache: dict = {}
+
+    def proposals(fresh: bool = False) -> dict:
+        if fresh or "all" not in cache:
+            cache["all"] = {(c["machine"], c["target"]): c.get("proposal") for c in check_candidates(box)}
+        return cache["all"]
+
+    def proposer(block: dict, fresh: bool = False):
+        return proposals(fresh).get((block.get("machine"), block.get("target")))
+
+    synced = ee.sync_note(hub, box, proposer)
+    if synced["requested"] or synced["rejected"] or synced["revoked"]:
+        print(f"詳細ノートから取り込みました（申請 {synced['requested']} 件・"
+              f"却下 {synced['rejected']} 件・取り消し {synced['revoked']} 件）。")
+    blocks = ee.visible_blocks(box)
+    if blocks:
+        print(f"実行の確認待ち {len(blocks)} 件（詳細は専用ノート「{ee.NOTE_NAME}」）。")
+    requests = ee.pending_requests(box)
+    usable = ee.enabled(box)
+    asked = interactive() and not options.yes
+    if requests and not usable:
+        print(f"例外登録の申請が {len(requests)} 件ありますが、この環境では例外登録を使えません"
+              f"（承認台帳と policy を LLM が書けない環境で、policy に \"{ee.ENABLE_KEY}\": true を書きます）。")
+    elif requests and not asked:
+        print(f"例外登録の申請が {len(requests)} 件あります（端末で起動したときだけ確定できます）。")
+    for request in requests if usable and asked else []:
+        block = request["block"]
+        proposal = proposer(block)
+        shown = ee.proposal_fingerprint(proposal)
+        print(f"\n■ 例外登録の申請: {block.get('machine')}（振り先 {block.get('target')}・"
+              f"止まったステート {block.get('state')}）")
+        if not shown or shown != request.get("fingerprint"):
+            ee.drop_request(box, request["key"])
+            print("  申請の後に検査の内容（コード一式・規則・policy）が変わりました。詳細ノートで確認し直してください。")
+            continue
+        days = int(request.get("days") or ee.DEFAULT_DAYS)
+        until = (datetime.now(timezone.utc) + timedelta(days=days)).date().isoformat()
+        for state, check in proposal["checks"].items():
+            print(f"  対象: {state}: {' '.join(check['argv'])}（作業先 {check['workdir']}）")
+            print(f"    許可規則 {check['rule_id']}・実行ファイル {check['exe']}"
+                  + (f"・固定するフォルダ {check['bundle']['dir']}" if check.get("bundle") else ""))
+        print(f"  コード一式の指紋: {shown[:12]}（詳細ノートの表示と同じか確かめてください）")
+        print(f"  期限: {days} 日（{until} まで）")
+        print(f"  理由: {request.get('reason') or '（書かれていません）'}")
+        if input("  この申請を確定して、例外として登録しますか [y/N] > ").strip().lower() != "y":
+            print("  確定しませんでした（申請は残ります）。")
+            continue
+        try:   # 確定の直前に案を作り直し、見せた指紋と照合し直す（作れなければ confirm_request が取り下げる）
+            ee.confirm_request(box, request["key"], proposal=proposer(block, fresh=True), shown_fingerprint=shown)
+        except (OSError, check_gate.GateError, machine_steps.MachineError) as error:
+            print(f"  登録しませんでした: {error}")
+            continue
+        print("  例外として登録しました。依頼を再開すると、実行の直前にもう一度照合します。")
+    for item in ee.list_exceptions(box):
+        print(f"例外 {item['state']}: {item.get('machine')}（振り先 {item.get('target')}）"
+              f"期限 {str(item.get('expires_at'))[:10]} まで 理由: {item.get('reason')}")
+        if (item["state"] == "有効" or item["state"].startswith(("取り消し中", "確かめられません"))) and asked:
+            if input("  この例外を取り消しますか [y/N] > ").strip().lower() == "y":
+                try:
+                    ee.revoke_exception(box, item["id"])
+                except (OSError, check_gate.GateError) as error:
+                    print(f"  取り消しを終えられませんでした。もう一度取り消すと続きから終わります: {error}")
+                    continue
+                print("  取り消しました（以後は確認待ちに戻ります）。")
+    ee.write_note(hub, box)
+
+
 def approve_checks(options: Options) -> int:
     """ステートマシンの検査を goalie が実行してよい版を、人が承認する（承認台帳に書くのはここだけ）。
 
@@ -3035,36 +3114,8 @@ def approve_checks(options: Options) -> int:
     if not box.is_dir():
         print(f"{hub} に受け箱がありません。ハブのフォルダを選んでください。", file=sys.stderr)
         return 2
-    # 詳細ノート（非共有）のチェックを取り込み、登録中の例外を見せて取り消せるようにする。
-    # 通常の設定（ウィザード再実行）では例外登録を消したり増やしたりしない。ここでも明示操作だけ。
     try:
-        import execution_exceptions
-
-        note = execution_exceptions.note_path(hub)
-        checked = (note is not None and note.is_file() and not note.is_symlink()
-                   and execution_exceptions.parse_note(
-                       note.read_text(encoding="utf-8-sig"))["actions"])
-        by_key = ({(c["machine"], c["target"]): c.get("proposal") for c in check_candidates(box)}
-                  if checked else {})
-
-        def proposer(block):
-            return by_key.get((block.get("machine"), block.get("target")))
-
-        synced = execution_exceptions.sync_note(hub, box, proposer)
-        if synced["registered"] or synced["rejected"] or synced["revoked"]:
-            print(f"詳細ノートから取り込みました（例外登録 {synced['registered']} 件・"
-                  f"却下 {synced['rejected']} 件・取り消し {synced['revoked']} 件）。")
-        blocks = execution_exceptions.visible_blocks(box)
-        if blocks:
-            print(f"実行の確認待ち {len(blocks)} 件（詳細は専用ノート「{execution_exceptions.NOTE_NAME}」）。")
-        for item in execution_exceptions.list_exceptions(box):
-            print(f"例外 {item['state']}: {item.get('machine')}（振り先 {item.get('target')}）"
-                  f"期限 {str(item.get('expires_at'))[:10]} まで 理由: {item.get('reason')}")
-            if item["state"] == "有効" and interactive() and not options.yes:
-                if input("  この例外を取り消しますか [y/N] > ").strip().lower() == "y":
-                    execution_exceptions.revoke_exception(box, item["id"])
-                    execution_exceptions.write_note(hub, box)
-                    print("  取り消しました（以後は確認待ちに戻ります）。")
+        review_exceptions(hub, box, options)
     except Exception as error:
         print(f"実行の例外登録を確認できませんでした: {error}")
     candidates = check_candidates(box)
