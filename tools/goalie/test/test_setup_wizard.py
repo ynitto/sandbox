@@ -1634,7 +1634,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（変更）", screen)
         self.assertIn(f"{shared}. 共有の書き出しフォルダ: {public.as_posix()}（変更）", screen)
         intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"]
-        self.assertEqual(intake, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"]})
+        # 対話で保存を確定したので、未設定の取得元は「すべて非共有」として {} で記録される。
+        self.assertEqual(intake, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"],
+                                  "sources": {}})
         _, screen, _ = self.converse(["5", me, "0", shared, "0", "", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（前回）", screen)
         self.assertIn(f"{me}. 自分の呼び名: 未設定（印付けをしない）", screen)
