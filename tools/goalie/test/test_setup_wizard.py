@@ -57,7 +57,8 @@ class RenderGoalieConfigTests(unittest.TestCase):
                 self.assertEqual(data["run"]["outbox"], (hub / "outbox").as_posix())
                 self.assertEqual(data["run"]["stuck_threshold_sec"], 77)
                 self.assertEqual(data["run"]["extra"], 3)
-                self.assertEqual(data["schedule"]["intake"]["every_min"], 9)
+                self.assertEqual(data["schedule"]["intake"]["every_min"], 9)   # 旧名は残す（点検で消す）
+                self.assertEqual(data["schedule"]["marking"], {"every_min": 5})
                 self.assertEqual(data["schedule"]["extra"], 2)
                 self.assertIn("harvest", data["schedule"])
 
@@ -812,7 +813,8 @@ class SetupWizardTests(unittest.TestCase):
                 self.assertEqual(("ハブをワークスペースにできない" in output
                                   or "ハブをワークスペースにした後" in output), not proposals)
                 self.assertEqual("採否用 JSON を proposal-inbox に保存" in output, proposals)
-                self.assertEqual("毎朝 8 時" in output, proposals)
+                self.assertEqual("harvest は 6 時・13 時・20 時に動きます" in output, proposals)
+                self.assertNotIn("毎朝 8 時", output)
                 self.assertFalse(self.harvest.exists())
 
     def test_old_dags_are_kept_and_guided_to_cleanup_menu(self):
@@ -1547,6 +1549,21 @@ class SetupWizardTests(unittest.TestCase):
         )
         return self.hub / "policy.json"
 
+    def test_goalie_config_follows_the_new_harvest_default(self):
+        hub = self.root / "ハブ"
+        (hub / ".goalie/config").mkdir(parents=True)
+        path = hub / setup_wizard.GOALIE_CONFIG
+        new = {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6}
+        # 前の版のウィザードが書いた既定値はそのまま新しい既定へ置き換える。本人が変えた値は残す。
+        for saved, expected in (({"at": "08:00", "grace_hours": 6}, new),
+                                ({"at": "08:00", "grace_hours": 3}, {"at": "08:00", "grace_hours": 3}),
+                                ({"at": "07:00", "grace_hours": 6}, {"at": "07:00", "grace_hours": 6}),
+                                ({"every_min": 60}, dict(new, every_min=60))):
+            with self.subTest(saved=saved):
+                path.write_text(json.dumps({"schedule": {"harvest": saved}}), encoding="utf-8")
+                config = json.loads(setup_wizard.render_goalie_config(hub, self.sync, self.root / "artifacts"))
+                self.assertEqual(config["schedule"]["harvest"], expected)
+
     def test_goalie_config_renders_places_and_names(self):
         hub = self.root / "ハブ"
         hub.mkdir()
@@ -1557,8 +1574,9 @@ class SetupWizardTests(unittest.TestCase):
             names=["山田 太郎", "@yamada"]))
         self.assertEqual(config["intake"], {
             "public": [public.as_posix()], "private": [private.as_posix()], "me": ["山田 太郎", "@yamada"]})
-        self.assertEqual(set(config["schedule"]), {"intake", "harvest", "feed_triage"})   # 旧の片付けの段は無い
-        self.assertEqual(config["schedule"]["intake"], {"every_min": 5})
+        self.assertEqual(set(config["schedule"]), {"marking", "harvest", "feed_triage"})   # 旧の片付けの段は無い
+        self.assertEqual(config["schedule"]["marking"], {"every_min": 5})
+        self.assertEqual(config["schedule"]["harvest"], {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6})
         self.assertEqual(config["run"]["ledger"], (hub / ".copilot-jobs/submitted.json").as_posix())
         for old in ("intake_cleanup", "raw_cleanup"):
             self.assertNotIn(old, config)
@@ -2353,15 +2371,19 @@ class LegacyCleanupTests(unittest.TestCase):
     def test_config_and_normal_render(self):
         import zipfile
         kept = {"intake": {"sources": [], "allow_private_copilot": False}, "feed_triage": {"enabled": False},
-                "today_pilot": {"enabled": False}, "schedule": {"intake": {"enabled": False}}}
+                "today_pilot": {"enabled": False}, "schedule": {"marking": {"enabled": False}}}
         data = json.loads(json.dumps(kept))
         data["intake"].update(wiki="secret", archive_shared=True)
         data["schedule"]["raw_cleanup"] = {}
+        data["schedule"]["intake"] = {"every_min": 9}   # 印付けの段の旧名
         data["intake_cleanup"] = False
         self.config.write_text(json.dumps(data))
         rendered = json.loads(setup_wizard.render_goalie_config(self.hub, self.root, self.root))
         self.assertEqual(rendered["intake"], kept["intake"])
         self.assertIn("raw_cleanup", rendered["schedule"])
+        # 通常の設定は旧 schedule.intake を勝手に消さない。点検で旧設定として拾う。
+        self.assertEqual(rendered["schedule"]["intake"], {"every_min": 9})
+        self.assertIn("schedule.intake", {i.key for i in self.scan() if i.path == self.config})
         self.assertIn("intake_cleanup", rendered)
         self.dialog("全部", "y")
         self.assertEqual(json.loads(self.config.read_text()), kept)

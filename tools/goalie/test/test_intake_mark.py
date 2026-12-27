@@ -425,14 +425,15 @@ class IntakeMarkTests(unittest.TestCase):
             self.assertEqual(intake_mark.main(["--dir", str(missing), "run"]), intake_mark.EXIT_ERROR)
 
     def test_intake_stage_runs_the_batch_on_the_hub(self):
-        # 印付けは agent-cycle の取り込みの段（goalie worker）が呼ぶ。終了コード 3 は「再試行」として次の番に回る。
+        # 印付けは goalie batch の印付けの段（marking）が呼ぶ。終了コード 3 は「再試行」として次の番に回る。
         import stages
 
         config = {"intake": {"public": [str(self.root)], "me": ["山田"]}}
         specs = stages.slow_stages(self.hub, config)
+        self.assertEqual(specs[0][0], "marking")
         self.assertEqual(specs[0][2], [["intake_mark", "--dir", str(self.hub), "run", "--me", "山田"]])
         without_places = stages.slow_stages(self.hub, {"intake": {"me": ["山田"]}})
-        self.assertEqual([spec for spec in without_places if spec[0] == "intake"], [])   # 置き場所が無ければ動かさない
+        self.assertEqual([spec for spec in without_places if spec[0] == "marking"], [])   # 置き場所が無ければ動かさない
         self.assertEqual(stages.outcome_of(intake_mark.EXIT_LOCKED), stages.outcome_of(3))
 
 

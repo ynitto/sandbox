@@ -99,7 +99,7 @@ Git 非共有は Obsidian Sync や他のクラウド同期からの除外を意�
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。
 ウィザードが `engine_switch` を新規追加するときは `force_copilot: true` を設定します。Kiro を使う場合は下記の手順で有効にします。
 [集約マークダウン](../../../tools/goalie/README.md#情報インテーク)の置き場所は、「Teams・メールの読み込み」の「共有の書き出しフォルダ」「非共有の書き出しフォルダ」で指定します。どちらも `;` 区切りで複数指定でき、`0` で空にします。共有と非共有の置き場所は重ねられません。goalie は置き場所を読むだけで、原文を作成・変更しません。非共有の置き場所には、全件を Git から外す `.gitignore` を置きます。
-「Teams・メールの読み込み／自分の呼び名」に表示名やメンション名をカンマ区切りで入力します。書き出しフォルダと呼び名の両方があると、`goalie batch` が既定5分ごとに印付けを行います。ワークスペースまたは目標のハブに policy.json があり、呼び名があるか一覧が有効なら、収集元 `info_intake` を有効にします。手動で停止した `discovery.enabled` は保持します。
+「Teams・メールの読み込み／自分の呼び名」に表示名やメンション名をカンマ区切りで入力します。書き出しフォルダと呼び名の両方があると、`goalie batch` の印付けの段（`marking`）が既定5分ごとに印付けを行います（間隔は `schedule.marking` で変えられます）。ワークスペースまたは目標のハブに policy.json があり、呼び名があるか一覧が有効なら、収集元 `info_intake` を有効にします。手動で停止した `discovery.enabled` は保持します。
 以前の設定（情報インテークの保存先、Teams の生データ・メールのフォルダ、原文の保管、生データの退避）は引き継ぎません。置き場所を選び直してください。Teams やメールを集約マークダウンに書き出すのは、goalie の外の収集の仕組みの役目です。
 「Obsidianに出す機能／出来事の一覧」で[出来事のフィード](../../../tools/goalie/README.md#フィードで出来事を選んで提案を作る)を選びます。`1` は使い、朝の候補収集から情報インテークを外します。`0` は使いません。前回の選択がなければ `1`（使う）です。以前の「比べる」（`compare`）は「使う」として扱います。ウィザードはハブの `.goalie/obsidian.json` の `feed.intake` と `policy.json` の `discovery.collectors.info_intake.harvest` を書き、`on` では `info_intake.enabled` を `true` にし、`discovery.enabled` は未設定のときだけ `true` にします（`policy.json` が無いときも `feed.intake` は書きます）。ハブがワークスペースまたは目標の場合に限ります。出来事ノートは毎分の `goalie run` の vault の段が作り、選んだ出来事の下書きはハブを作業先とする Copilot セッションが書くため、ほかに足す DAG はありません。
 一覧を止めると振り分けも停止し、キーワードと判定台帳は残ります。`knowledge_digest.enabled` は未指定なら一覧の振り分けに追随し、`true` なら一覧が停止中でも独立して動き、`false` なら停止します。止めている間は、受け箱に残っている振り分けの依頼も取り出さず、消さずに残します（再開すると続きから扱います）。ウィザードを再実行していない古い設定でも同じです。確認画面の「まとめ」の ON・OFF は、この実際に動くかどうかを表示します。
@@ -161,10 +161,10 @@ goalie の外の収集の仕組みが書いた集約マークダウンを、goal
 
 ### ナレッジの整理
 
-Wiki（wiki-use の `atom/`・`topic/`）の整理と、長期記憶（ltm-use の `memory/`）からナレッジへ切り出せそうな記憶を、毎日少しずつ見て提案ノートにします。提案するだけで、Wiki のページ・`index.md`・記憶には書き込みません。
+Wiki（wiki-use の `atom/`・`topic/`）の整理と、長期記憶（ltm-use の `memory/`）からナレッジへ切り出せそうな記憶を、15 分ごとに少しずつ見て提案ノートにします。提案するだけで、Wiki のページ・`index.md`・記憶には書き込みません。
 
 - 既定で有効です。停止するには `.goalie/config/goalie.json` に `"knowledge_curate": {"enabled": false}` を書きます。ウィザードは案内だけを出し、再実行してもこの設定を変更しません。
-- バッチの日次の段として毎日 03:30（猶予 6 時間）に動きます。時刻は `schedule.knowledge_curate`（例 `{"at": "05:00", "grace_hours": 6}`）で変えられます。1 回に見るのは既定で Wiki 20 ページ（`max_pages`）と記憶 10 件（`max_memories`）までで、残りは次の回に続けます。
+- バッチの段として 15 分ごとに動きます。間隔は `schedule.knowledge_curate`（例 `{"every_min": 30}`）で変えられます。1 回に見るのは既定で Wiki 2 ページ（`max_pages`）と記憶 1 件（`max_memories`）までで、残りは次の回に続けます。
 - 整理で見るもの: `index.md` に載っていない、リンク切れ、題・別名の重複、`kind` と置き場所の不一致、出典パスが見つからない、`last_verified` が古い（既定 180 日、`stale_days`）、`SCHEMA.md` に無いタグ、本文が短い、本文が同じ（完全一致・空白などを除いた一致）。`sources/`（原文）とナレッジのまとめ（`digest/`）は読みません。
 - 昇華は「切り出し」の提案です。元の記憶は残します（移動・削除・アーカイブはしません）。重要度・参照回数・評価・修正回数・古さ・記憶の種別から候補を選び、Wiki に同じ題のページがあれば追記の案、無ければ新しいページの案を出します。案には出典として記憶の ID と版を書きます。
 - 提案ノートは Wiki の `curate/` に置き、Obsidian のタグ `goalie/curate` で一覧できます。要らない提案は、ノートの `curate_reject` を `true` にすると、対象が変わるまで同じ案を出しません。採用するときは、案を見て自分で反映します。
@@ -292,7 +292,7 @@ C:/Users/you/Example Org/Muse/
 - ハブの `.copilot-jobs/targets.json` をブリッジと goalie で共有する。Dagu の `TEAMS_BRIDGE_GOALIE_JOB` に `goalie.py` の絶対パス、`TEAMS_BRIDGE_LEDGER` に `submitted.json` の絶対パスを入れる。初回だけ台帳が存在しなければ `{}` を書く。提出後はブリッジが依頼 ID と job ID、受け箱のハブなどを記録する。無効な依頼は DAG の `--log` が指す `invalid.jsonl` で調べる。
 - [DAG 例](../../../tools/goalie/dags/agent-cycle.example.yaml) を Dagu の DAG ディレクトリへ `agent-cycle.yaml` として配置する。`/home/you` と `C:/...` の混在は置換前提の例なので、実行前に必ず Dagu が動く同一 OS の実パスに統一する。`check`、`submit` の `--ledger` と `.goalie/config/goalie.json` の `run.ledger` は同じ提出台帳を参照させる。`get` と `commit` の `--config` は同じ `change-watch.yaml` を参照させ、その `sources.teams-requests.folder.path` と DAG の依頼受付用 `--inbox` を同じ受信フォルダにそろえる。
 - Windows では change-watch を起動する各ステップの `command` に Python の絶対パスを、`args` の先頭に `change-watch.pyz` の絶対パスを設定する。`agent-cycle.yaml` の `run` と `agent-batch.yaml` の `batch` の `command: python` も必ず Python の絶対パスに置換する。他の OS でも Dagu から `python` を解決できなければ絶対パスに置換する。Windows では `.goalie/config/goalie.json` の `run.artifact_root` も、事前に作成した成果物フォルダの絶対パスにする。
-- 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。受付から独立した `run` は、受付の結果にかかわらず [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run) の毎分の段（vault import → 派生物の出典の棚卸し（期限が来たときだけ） → proposals → cycle → jobs → vault export）を動かし、確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。cycle の段は初期化済みのワークスペースでだけ動く。取り込みと harvest は、別の DAG の `agent-batch.yaml` が毎分 `goalie batch` を呼び、番が来たものを 1 件ずつ動かす。
+- 毎分の受付は `get → check → submit または record-invalid → commit` の順。提出が失敗した変更は commit せず再試行する。受付から独立した `run` は、受付の結果にかかわらず [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run) の毎分の段（vault import → 派生物の出典の棚卸し（期限が来たときだけ） → proposals → cycle → jobs → vault export）を動かし、確定済みの結果を回収する。同じ回に書かれた結果や提出台帳がまだ見えていなければ次の回で回収する。cycle の段は初期化済みのワークスペースでだけ動く。印付け（`marking`）や harvest などのバッチの段は、別の DAG の `agent-batch.yaml` が毎分 `goalie batch` を呼び、番が来たものを 1 件ずつ動かす。
 
 ## goalie と Copilot
 
@@ -363,7 +363,7 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 ## 自律的な発見・提案と成果物
 
-既存の goalie Discovery を使い、`agent-batch.yaml` の `goalie batch` が番を決めて（既定は毎朝 8 時、目標ごと）`harvest` を起動し、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。番の規則は `.goalie/config/goalie.json` の `schedule.harvest` で変える（[`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）。
+既存の goalie Discovery を使い、`agent-batch.yaml` の `goalie batch` が番を決めて（既定は毎日 6 時・13 時・20 時、猶予 6 時間以内なら枠ごとに 1 回、目標ごと）`harvest` を起動し、許可したソースの候補を `.goalie/discovery/` の候補索引に保存する。入力は仕事の状態、放置、失敗、期限、繰り返しなどの正規化シグナルとし、Teams やメールの収集方法に依存させない。既存の評価サイクルで候補を評価し、提案には理由、出典を含む根拠、期待する効果、完了条件、リスクを記す。番の規則は `.goalie/config/goalie.json` の `schedule.harvest` で変える（[`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）。
 
 運用記録も集める場合は、`policy.json` の `discovery.collectors.operations` を有効にし、`paths` にハブや対象ワークスペースを指定する。提案の事前チェックを使う場合は `discovery.check.enabled` を有効にし、受け箱のエンジン設定で提案評価に Kiro を割り当てる。回数・予算割合・待ち時間は goalie の設定表を参照。 [goalie の Discovery 設定](../../../tools/goalie/README.md)
 

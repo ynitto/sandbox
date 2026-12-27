@@ -55,7 +55,7 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 
 旧版からの更新は、まず端末で「旧設定・旧経路の点検と削除」を選びます。[点検・停止確認・控えの戻し方](../../docs/guides/personal-agent/README.md#初期設定ウィザード)を参照してください。doctor / drift の追加行は件数だけです。診断全体の終了コードと旧経路の確認状況は別です。
 
-- 削除できる設定は `goalie.json` の `intake` 内の `wiki / allow / source / archive_shared / teams / mail / meetings` と、トップ階層および `schedule` 内の `intake_cleanup / raw_cleanup` です。選択したキーだけを取り除き、`sources` を自動登録せず、共有上限、OFF、feed、today を維持します。
+- 削除できる設定は `goalie.json` の `intake` 内の `wiki / allow / source / archive_shared / teams / mail / meetings` と、トップ階層および `schedule` 内の `intake_cleanup / raw_cleanup`、`schedule` 内の `intake`（印付けの段の旧名。今は `schedule.marking`）です。選択したキーだけを取り除き、`sources` を自動登録せず、共有上限、OFF、feed、today を維持します。
 - 配置物は旧 DAG 6 本、廃止 Python モジュールと対応キャッシュ、旧版の配布用プラグイン定義、旧参照を含むプロンプト案が対象です。DAG とモジュールは `.new`・`.番号.new` も点検します。Wiki ノート・原文・台帳・不明ファイル・現行プロンプト・インストール済みプラグインは削除しません。
 - 通常設定は旧 DAG を消さず、専用メニューへ案内します（削除は停止確認・控え・選択削除の単一経路）。控えは Git 管理下では `.goalie/` が実効的に除外されている場合だけ作り、そうでなければ削除しません。設定の生成時には従来どおり `intake` を組み直すため旧キーが落ちますが、トップ階層と `schedule` の旧キーは残ります。手編集で再生成案だけが書かれた場合は元ファイルにも旧キーが残ります。
 
@@ -694,9 +694,9 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 ```
 
 `run` は 1 回ごとに、前のバッチの結果を取り込んで印を記録し、未処理があれば次のバッチ（既定 10 件、`--max-items` で 1〜50）をハブの受け箱に置いて終わります。
-依頼の工程は `candidate_generation` で、[実行先の設定](#判断工程の実行先を切り替える)により Copilot が判定します。結果は次の `run` で取り込むため、[毎分まとめて動かす](#毎分まとめて動かすgoalie-run)の取り込みの段（既定 5 分ごと）で回します。
+依頼の工程は `candidate_generation` で、[実行先の設定](#判断工程の実行先を切り替える)により Copilot が判定します。結果は次の `run` で取り込むため、[毎分まとめて動かす](#毎分まとめて動かすgoalie-run)の印付けの段 `marking`（既定 5 分ごと、`schedule.marking` で変更）で回します。
 `--me` には本人の呼び名（表示名・メンション名など）を渡します。省略すると「あなた」「自分」宛てを本人とみなします。
-初期設定ウィザードで置き場所（「Teams・メールの読み込み」の「共有の書き出しフォルダ」「非共有の書き出しフォルダ」）と呼び名（「Teams・メールの読み込み／自分の呼び名」）を指定すると、取り込みの段でこのバッチを動かし、`info_intake` を有効にします。
+初期設定ウィザードで置き場所（「Teams・メールの読み込み」の「共有の書き出しフォルダ」「非共有の書き出しフォルダ」）と呼び名（「Teams・メールの読み込み／自分の呼び名」）を指定すると、印付けの段でこのバッチを動かし、`info_intake` を有効にします。
 
 - Copilot は判定結果の JSON を報告に書くだけで、ファイルは書き換えません。goalie が値を検証し、`assignee: self`、`due_at`、`needs_reply: true` のうち判定されたものだけを記録します。
 - 印は `hub/.goalie/discovery/intake-marks.json` の `marks` に、投稿の同一性（`source:scope:id`）と本文のハッシュで持ちます。読むとき（フィード・「今日」・`harvest`）に、本文が同じ投稿にだけ重ねます。
@@ -805,7 +805,7 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
     ```jsonc
     "knowledge_digest": {"enabled": true, "max_topics": 5, "max_posts": 100, "min_units": 3}  // min_units: 話題にする語が出てくるスレッドの最低数
     ```
-  - **ナレッジの整理と承認。** バッチの日次の段 `knowledge_curate`（既定 毎日 03:30・猶予 6 時間、`schedule.knowledge_curate` で変更）が、Wiki の `atom/`・`topic/` の整理と、Vault の記憶（`memory/`）から Wiki へ切り出せそうな候補を見て、Wiki の `curate/`（非共有は `private/curate/`）に提案ノートと日次の `まとめ.md` を書きます。「今日」には自動反映・まとめて承認待ち・個別確認の件数を表示します。既定で有効です。`"knowledge_curate": {"enabled": false}` で停止できます。ウィザードはこの設定を変更しません。
+  - **ナレッジの整理と承認。** バッチの段 `knowledge_curate`（既定 15 分ごとに少しずつ、`schedule.knowledge_curate` で変更）が、Wiki の `atom/`・`topic/` の整理と、Vault の記憶（`memory/`）から Wiki へ切り出せそうな候補を見て、Wiki の `curate/`（非共有は `private/curate/`）に提案ノートと日次の `まとめ.md` を書きます。「今日」には自動反映・まとめて承認待ち・個別確認の件数を表示します。既定で有効です。`"knowledge_curate": {"enabled": false}` で停止できます。ウィザードはこの設定を変更しません。
 
     - 自動で、共有できるページを `index.md` に、未登録タグを `SCHEMA.md` に追記します。そのページが後で非共有になったら、追記した行を外します（同じタグを使う共有ページが残っていれば、そのタグの行は残します）。記憶からの新規ページは `private/atom/` に作り、元の記憶と既存ファイルは残します。同じ題の共有ページしかない記憶も、共有ページには追記せず非共有の新規ページにします。`private/` の下のページは index 未登録として扱いません。
     - `まとめ.md` の「全部承認する」「全部却下する」は、その一覧にある `kind` の修正、非共有ページへの記憶の追記、本文の完全一致への統合済みリンクにだけ効きます。元の本文は削除しません。統合の後で残すページが非共有になったら、もう一方に付けた統合済みリンクを外します。統合では残すページを提案のときに決め、提案ノートとまとめに書きます。記憶からの追記は、ナレッジのまとめが書き換える区切りとは別の区切りの中に書きます。
@@ -817,12 +817,12 @@ python intake_mark.py --dir C:/work/hub run --me "山田 太郎" --me "@yamada"
 
     承認待ちは共有・非共有合わせて 30 件までです。14 日で期限切れになり、却下と同じく版が変わるまで再提案しません。期限の日の承認は反映します。自動反映に失敗したものは期限切れにせず、次の回にやり直します。まとめて承認する種類は、共有・非共有それぞれで、承認だけが続いた異なる 5 日で自動反映に移り、取り消すと戻ります（同じ日に何件承認しても 1 日と数えます。既にある承認待ちは自動にしません）。移るのは、自動反映にしてはいけない形の見本（失敗見本）を判定にかけるセルフチェックに合格したときだけで、不合格ならまとめて承認のまま残し、警告を出します。セルフチェックは `knowledge_curate.py selfcheck` でも確かめられます。3 件連続却下でその種類を 90 日止め、版が変わった対象だけ先に再開します。休止や上限で見送った対象は、版が変わるか見直しの日数が来るまで選び直しません。反映・却下・期限切れの提案ノートは、手を入れていなければ消します。反映と判断の履歴は 90 日で整理します（共有側に書いた行を外すための記録は、外すか対象のページが無くなるまで残します）。`sources/` の原文と `digest/` は変更しません。
 
-    1 回に見るのは `max_pages`（1〜200、既定 20）ページと `max_memories`（1〜100、既定 10）件の記憶です。版が同じページは `recheck_days`（1〜365、既定 30）日たつまで見直しません。提案ノートの `curate_reject` を `true` にすると、対象の版が変わるまで同じ案を出しません。共有として扱うのは `visibility: public` と明示し、出典（`sources`）もすべて共有と確かめられたページだけです（出典のページは再帰的にたどり、記憶・`private/` の下・Git で除外・見つからない・解決できない出典があれば非共有）。共有の提案の対象が非共有になった・見つからなくなったときは、提案ノートを `private/curate/` へ退避して `hold` を残します。同じ版・共有のまま戻った一時的な欠落だけ共有へ戻します。非共有の提案は `private/curate/` にだけ書き、共有のノートとログには非共有の題・ID・ファイル名を出しません。混ざりそうなときは書かずに警告を出し、台帳に反映保留（`hold`）を残します。設定だけで自動採用へ進める項目はありません。
+    1 回に見るのは `max_pages`（1〜200、既定 2）ページと `max_memories`（1〜100、既定 1）件の記憶です。続きは次の回（15 分後）に台帳から再開します。版が同じページは `recheck_days`（1〜365、既定 30）日たつまで見直しません。提案ノートの `curate_reject` を `true` にすると、対象の版が変わるまで同じ案を出しません。共有として扱うのは `visibility: public` と明示し、出典（`sources`）もすべて共有と確かめられたページだけです（出典のページは再帰的にたどり、記憶・`private/` の下・Git で除外・見つからない・解決できない出典があれば非共有）。共有の提案の対象が非共有になった・見つからなくなったときは、提案ノートを `private/curate/` へ退避して `hold` を残します。同じ版・共有のまま戻った一時的な欠落だけ共有へ戻します。非共有の提案は `private/curate/` にだけ書き、共有のノートとログには非共有の題・ID・ファイル名を出しません。混ざりそうなときは書かずに警告を出し、台帳に反映保留（`hold`）を残します。設定だけで自動採用へ進める項目はありません。
 
     台帳 `.goalie/knowledge-curate.json` の破損、ページ・記憶の読み取り不能・形式不正、処理の失敗は、終了コード 1 と「今日」の「ナレッジ整理の警告」（警告 ID・種別・件数だけ）で知らせます。壊れた台帳は作り直さずに残します。
 
     ```jsonc
-    "knowledge_curate": {"max_pages": 20, "max_memories": 10, "stale_days": 180, "recheck_days": 30,
+    "knowledge_curate": {"max_pages": 2, "max_memories": 1, "stale_days": 180, "recheck_days": 30,
                          "allow_private_model": false}  // 非共有をモデルに渡す許可（intake.allow_private_copilot とは別。今の版はモデルを呼ばない）
     ```
 - 段階 2・3 の判断に使う計測を `python feed_events.py --dir C:/work/hub stats`（`--days 14`、`--json` も可）で表示します。取り込みから表示までの時間、方向性あり・なし別の選択率（提案を作る・見送る・放置）、同じ内容が別の出来事になった重複、フィードから作った提案の承認率を、ハブの状態だけから集計します。本文・題・方向性の文面は使いません。直近 7 日の 1 行要約は `feed/計測.md` に書き、`today.md` の「未読の出来事」に出します。
@@ -947,7 +947,7 @@ python goalie.py proposal reject --dir C:/work/goals/estimate p456 --reason "既
 | 2 | 引数、目標フォルダ、設定が不正 | 引数、目標フォルダ、理由の形式が不正 |
 | 3 | 目標ロックの競合 | 目標ロックの競合 |
 
-日次収集は [毎分まとめて動かす](#毎分まとめて動かすgoalie-run)の harvest の段が動かします（既定は毎朝 8 時、逃した回は 6 時間以内なら 1 回だけ、ロック競合の終了コード 3 は「再試行」）。
+日次収集は [毎分まとめて動かす](#毎分まとめて動かすgoalie-run)の harvest の段が動かします（既定は毎日 6 時・13 時・20 時、逃した枠は 6 時間以内なら直近の枠を 1 回だけ、ロック競合の終了コード 3 は「再試行」）。
 目標が複数ある場合は `.goalie/config/goalie.json` の `harvest.goals` に目標のフォルダを並べます。
 既存の tick DAG が公開済みの索引を使い、依頼を起こさなかった回も `act` が採否を取り込みます。
 
@@ -1329,14 +1329,14 @@ python goalie.py batch --dir C:/work/hub        # 番が来たバッチの段を
 python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・理由を見るだけ
 ```
 
-- `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → derivatives run --if-due → proposal import-decisions/export → work cycle → jobs → vault export → vault today-sync（有効時）` の固定の順で、1 つの段が失敗してもほかの段は動きます（`derivatives run --if-due` は派生物の出典の棚卸しで、前回の完走から 24 時間たったとき、未完走の続きがあるとき、共有側の残存・反映待ち・停止失敗が残っているときに 1 区切り進めます）。取り込みや harvest は待ちません。
+- `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → derivatives run --if-due → proposal import-decisions/export → work cycle → jobs → vault export → vault today-sync（有効時）` の固定の順で、1 つの段が失敗してもほかの段は動きます（`derivatives run --if-due` は派生物の出典の棚卸しで、前回の完走から 24 時間たったとき、未完走の続きがあるとき、共有側の残存・反映待ち・停止失敗が残っているときに 1 区切り進めます）。印付けや harvest などのバッチの段は待ちません。
 - 通常のフィード・提案ノートに書くのは vault の段です（[「今日」](../../docs/guides/personal-agent/README.md#今日)の共通ホーム `agent/today.md` では、毎分の vault today-sync が候補・承認・結果の領域を更新します）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
 - 本人は `agent/today.md` の Meta Bind 操作で、元スレッド確認後に「未対応を確認」「返信済み」「対応済み」を記録し、未対応なら更新後に OK できます。受付・実行中の「取り消す」も次の `vault today-sync` が反映します。毎分の agent-cycle の「今日」はこのコマンド一つでノートの操作、処理、表示更新まで行います。新規候補のモデル依頼だけ既定15分間隔です。ボタンを使えないとき、`goalie proposal check-source --dir HUB --kind today ID VERSION --outcome open|replied|done` は、本人が元の会話を確認したことを記録します。`goalie request --dir HUB cancel REQUEST_ID` は依頼の取消です。対象は現在「今日」の依頼に限り。`job` は受け箱の実行用、`work` はワークスペースや Issue の確認用で、依頼の操作とは別です。
-- `batch` の段は `intake`（印付け）・`feed_triage`（振り分けとナレッジのまとめ）・`knowledge_curate`（ナレッジの整理。既定で有効）・`harvest` です。片付けの段はありません。番が来た段のうち前の回と違う種類を優先し、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。harvest は目標ごとに 1 件です。
+- `batch` の段は `marking`（印付け）・`feed_triage`（振り分けとナレッジのまとめ）・`knowledge_curate`（ナレッジの整理。既定で有効）・`harvest` です。片付けの段はありません。番が来た段のうち前の回と違う種類を優先し、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。harvest は目標ごとに 1 件です。
 - 「今日」では、根拠を確認できた候補のうち、却下もジョブ化もされていないものが `today_pilot.max_unacted_offers`（既定 5、整数 0〜80）に達すると、新規候補の生成を停止し、`agent/today.md` に停止中と表示します。
   表示枠を超えた候補も数えます。停止中は 1 日の生成枠を消費せず、未対応が上限を下回ると生成を再開します。0 でこの制限を無効にできます。
 - 前の回が動いている間に来た回は Dagu が飛ばし、手で重ねて起動しても 2 つ目は何もしません。時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直します。外へ依頼を出す段（印付け）は送る前に「この ID で送る」を記録し、次の回に受け箱を照合するので、同じ依頼を二重に置きません。
-- 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: `intake` は 5 分ごと、`feed_triage` は 15 分ごと、`harvest` は毎朝 8 時、逃した朝は 6 時間以内なら 1 回だけ）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
+- 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます（既定: `marking` は 5 分ごと、`feed_triage` と `knowledge_curate` は 15 分ごと、`harvest` は毎日 `["06:00", "13:00", "20:00"]`。時刻の段は逃した枠を重ねて回さず、6 時間以内なら直近の枠を 1 回だけ）。`at` には時刻 1 つの文字列も書けます。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
 - バッチの段を足すとき（Redmine の取り込みなど）は段の表に足すだけで、agent-batch の DAG は変えません。
 - `.goalie/config/goalie.json` の `run` に、結果の書き出し先（`outbox`）、提案の採否の受け取り先（`proposal_inbox`）、提出台帳（`ledger`）、成果物（`artifact_root`）、滞留のしきい値（`stuck_threshold_sec`）を書きます。`run.settle_sec` は vault の段に渡す、ファイルの変更が落ち着くまでの待ち時間（秒）です。未指定なら `obsidian.json` の `settle_sec`（既定 10 秒）を使います。コマンドの引数で渡した値が優先です。初期設定ウィザードがこのファイルと 2 本の DAG を書きます。
 

@@ -36,6 +36,8 @@ class CurateTests(unittest.TestCase):
         (self.wiki / "atom").mkdir(parents=True)
         (self.wiki / "topic").mkdir()
         self.index(["ok-page"])
+        # 仕組みの検証は 1 回で多くを見る前提にする（既定の 2 ページ・1 件は test_default_limits_are_small で確かめる）。
+        self.configure(max_pages=20, max_memories=10)
 
     # ------------------------------------------------------------ 道具
 
@@ -115,9 +117,9 @@ class CurateTests(unittest.TestCase):
                 self.assertTrue(kc.settings(self.ws)["enabled"])
                 self.assertEqual([s[0] for s in stages.slow_stages(self.ws, config)], ["knowledge_curate"])
 
-    def test_daily_stage(self):
+    def test_stage_runs_every_15_minutes(self):
         (key, name, commands, rule), = stages.slow_stages(self.ws, {})
-        self.assertEqual((key, name, rule), ("knowledge_curate", "knowledge_curate", {"at": "03:30", "grace_hours": 6}))
+        self.assertEqual((key, name, rule), ("knowledge_curate", "knowledge_curate", {"every_min": 15}))
         self.assertEqual(commands, [["knowledge_curate", "--dir", str(self.ws), "run"]])
         self.assertIn("knowledge_curate", stages.ALLOWED)
         # 番は schedule.knowledge_curate で変えられる。振り分けの段には混ぜない。
@@ -130,17 +132,24 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(specs["knowledge_curate"][1], {"at": "05:00", "grace_hours": 2})
         self.assertNotIn("knowledge_curate", [argv[0] for argv in specs["feed_triage"][0]])
 
-    def test_daily_rule_fits_decide(self):
-        rule = {"at": "03:30", "grace_hours": 6}
-        due, slot, _, _ = stages.decide(rule, {}, NOW, stages.DEFAULT_LIMITS)
-        self.assertEqual((due, slot), (True, "2026-12-26"))
-        self.assertFalse(stages.decide(rule, {"last_success_slot": "2026-12-26"}, NOW, stages.DEFAULT_LIMITS)[0])
-        self.assertFalse(stages.decide(rule, {}, NOW.replace(hour=2), stages.DEFAULT_LIMITS)[0])
+    def test_default_rule_fits_decide(self):
+        (_, _, _, rule), = stages.slow_stages(self.ws, {})
+        self.assertTrue(stages.decide(rule, {}, NOW, stages.DEFAULT_LIMITS)[0])
+        row = {"ended_at": NOW.isoformat()}
+        self.assertFalse(stages.decide(rule, row, NOW + dt.timedelta(minutes=14), stages.DEFAULT_LIMITS)[0])
+        self.assertTrue(stages.decide(rule, row, NOW + dt.timedelta(minutes=15), stages.DEFAULT_LIMITS)[0])
+
+    def test_default_limits_are_small(self):
+        # 15 分ごとに少しずつ: 既定は 1 回 2 ページ・1 件。
+        (self.ws / kc.CONFIG).write_text(json.dumps({"knowledge_curate": {}}), encoding="utf-8")
+        conf = kc.settings(self.ws)
+        self.assertEqual((conf["max_pages"], conf["max_memories"]), (2, 1))
+        self.assertEqual((kc.MAX_PAGES, kc.MAX_MEMORIES), (2, 1))
 
     def test_settings_ignore_bad_types_and_have_no_adoption_switch(self):
         self.configure(max_pages=True, max_memories=0, stale_days="9", auto_adopt=True, allow_private_model="yes")
         conf = kc.settings(self.ws)
-        self.assertEqual((conf["max_pages"], conf["max_memories"], conf["stale_days"]), (20, 10, 180))
+        self.assertEqual((conf["max_pages"], conf["max_memories"], conf["stale_days"]), (2, 1, 180))
         self.assertFalse(conf["allow_private_model"])
         self.assertNotIn("auto_adopt", conf)
         # 非共有をモデルへ渡す許可は、集約の allow_private_copilot とは別（明示したときだけ）

@@ -1,4 +1,6 @@
-"""Wiki の整理と長期記憶の昇華を日次で行う。
+"""Wiki の整理と長期記憶の昇華を 15 分ごとに少しずつ行う。
+
+1 回に見るのは既定で Wiki 2 ページ・記憶 1 件だけ。続きは台帳（各ページの確認日時や次の読み始め）から再開する。
 
 可逆な追加は自動、定型の修正はまとめて承認、判断や共有範囲の確認が必要な案は個別に扱う。
 Obsidian の提案とまとめから回答を読み、版・区分を再確認して反映する。記憶、原文、digest は変更しない。
@@ -33,8 +35,8 @@ LOCK = Path(".goalie/knowledge-curate.lock")
 CONFIG = Path(".goalie/config/goalie.json")
 FOLDER = "curate"               # 提案ノートの置き場所（Wiki の中。非共有は private/curate）
 VERSION = 1
-MAX_PAGES = 20
-MAX_MEMORIES = 10
+MAX_PAGES = 2                   # 1 回（15 分ごと）に見る Wiki のページ数
+MAX_MEMORIES = 1                # 1 回に見る昇華候補の記憶の数
 STALE_DAYS = 180
 RECHECK_DAYS = 30               # 版が同じでも、この日数を過ぎたページは見直す（index やほかのページが変わるため）
 SHORT_CHARS = 100               # 本文がこれ未満なら短小（wiki_lint と同じ）

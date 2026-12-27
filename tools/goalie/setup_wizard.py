@@ -503,6 +503,10 @@ def today_label(mode: str, block) -> str:
     return ("Copilot配信あり" if block.get("copilot_dispatch") is True else "表示のみ") + f"（取得元 {names}、{hub}）"
 
 
+HARVEST_SCHEDULE = {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6}
+OLD_HARVEST_SCHEDULE = {"at": "08:00", "grace_hours": 6}   # 前の版のウィザードが書いた既定値
+
+
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_public=(), intake_private=(), names=(),
                          feed: str = "off", today: dict | None = None,
                          previous_triage: dict | None = None, feed_explicit: bool = False) -> str:
@@ -519,7 +523,7 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
             "ledger": (hub / ".copilot-jobs/submitted.json").as_posix(),
             "artifact_root": artifacts.as_posix(),
         },
-        "schedule": {"intake": {"every_min": 5}, "harvest": {"at": "08:00", "grace_hours": 6},
+        "schedule": {"marking": {"every_min": 5}, "harvest": dict(HARVEST_SCHEDULE, at=list(HARVEST_SCHEDULE["at"])),
                      "feed_triage": {"every_min": 15}},
     }
     try:
@@ -531,6 +535,8 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, intake_publi
     schedule = saved.get("schedule")
     if isinstance(schedule, dict):
         for name, value in schedule.items():
+            if name == "harvest" and value == OLD_HARVEST_SCHEDULE:
+                continue   # ウィザードが前に書いた既定値は新しい既定へ追随する（本人が変えた値は残す）
             if isinstance(value, dict) and name in config["schedule"]:
                 config["schedule"][name].update(value)
             else:
@@ -2001,7 +2007,7 @@ class Wizard:
         if isinstance(saved, dict) and saved.get("enabled") is False:
             self.note("ナレッジの整理は設定で無効です（knowledge_curate.enabled: false）。")
             return
-        self.note("ナレッジの整理は既定で有効です。既定では毎日 03:30 ごろ、"
+        self.note("ナレッジの整理は既定で有効です。既定では 15 分ごとに少しずつ、"
                   f"{self.knowledge_wiki.as_posix()}/curate/（非共有は private/curate/）に提案ノートだけを書きます。"
                   f"無効にするには {(self.hub / GOALIE_CONFIG).as_posix()} で knowledge_curate.enabled を false にします。")
 
@@ -2081,7 +2087,7 @@ class Wizard:
         self.note(f"Dagu YAML {dag} と {batch}。")
         self.note("Dagu はこの 2 本です。agent-cycle は毎分、依頼の受付のあとに goalie run が Vault の同期・提案の採否・"
                   "巡回・結果の回収・滞留の点検を決まった順で行います。agent-batch は毎分 goalie batch を呼び、"
-                  "取り込みや harvest などのバッチの段を、番が来たものから 1 件ずつ動かします。")
+                  "印付けや harvest などのバッチの段を、番が来たものから 1 件ずつ動かします。")
         self.note("既存環境の更新時は goalie.py、runner.py、personal_ops.py を同じ版にそろえてから DAG の変更を反映します。")
         settings = self.hub / GOALIE_CONFIG
         contents = {
@@ -2093,7 +2099,7 @@ class Wizard:
         }
         if supports_proposal_sync(self.hub):
             self.note("goalie run が承認待ちの提案を outbox に書き出し、proposal-inbox の採否を取り込みます。"
-                      "harvest は毎朝 8 時（6 時間以内に PC が起きていれば当日 1 回）に動きます。")
+                      "harvest は 6 時・13 時・20 時に動きます（猶予 6 時間以内に PC が起きていれば枠ごとに 1 回）。")
         elif self.make_workspace:
             self.note("ハブをワークスペースにした後、提案の同期と harvest を設定に入れます。")
         else:
@@ -3458,7 +3464,7 @@ OLD_SCRIPTS = {m + ".py" for m in OLD_MODULES}
 # 旧 DAG が呼ぶ現役のスクリプトと外部アダプターも参照だけ点検する。
 DAG_SCRIPTS = OLD_SCRIPTS | {"goalie.py", "intake_mark.py", "intake.py", "teams_export.py"}
 OLD_KEYS = {"intake": ("wiki", "allow", "source", "archive_shared", "teams", "mail", "meetings"),
-            "": ("intake_cleanup", "raw_cleanup"), "schedule": ("intake_cleanup", "raw_cleanup")}
+            "": ("intake_cleanup", "raw_cleanup"), "schedule": ("intake_cleanup", "raw_cleanup", "intake")}
 ACTIVE, INERT, UNKNOWN = "旧経路が稼働し得る", "残っているだけで稼働経路は無い", "判定不能"
 OLD_REF = re.compile(r"(?<![\w-])(?:" + "|".join((*OLD_MODULES, *(Path(n).stem for n in OLD_DAGS))) + r")(?![\w-])")
 NEW_SUFFIX = re.compile(r"(?:\.\d+)?\.new$")
