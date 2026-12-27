@@ -21,6 +21,8 @@
 番号（Enter: 1、q: 中止） >
 ```
 
+6 の「ステートマシンの検査を承認する」では、登録中の例外（期限・理由付きの名指し承認）の確認と取り消しもできます。goalie は LLM が書き込める場所のファイルを実行しません（制限は goalie が実行時に実行する経路だけで、コーディング作業自体は制限しません）。止まった検査は「今日」に件数だけ出て、詳細は Wiki の `private/実行の確認待ち.md` でチェックして例外登録・却下・取り消しができます。全体を緩めるスイッチはありません。
+
 本文の `.goalie/obsidian.json` と `.goalie/feed-events.json` は未移行時の例です。移行後はそれぞれ `.goalie/config/obsidian.json` と `.goalie/ledger/feed-events.json` を参照します。`.goalie/today-pilot/` は `.goalie/ledger/today-pilot/`、`.goalie/feed-inbox/` は `.goalie/queue/feed-inbox/` に移ります。
 
 4 はハブの `.goalie/` に平置きしていた Obsidian・取り込み・フィード・起動まわりのファイルを `config/`・`ledger/`・`queue/` に分けます（移した後に選ぶと元に戻します）。移す前に Dagu の agent-cycle・agent-batch と Copilot の定期実行を止めてください。詳しくは [置き場所を移す](../../../tools/goalie/README.md#ハブの-goalie-の置き場所を移す) を参照してください。

@@ -39,7 +39,7 @@ GOALIE_MODULES = (
     "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
-    "machine_steps.py", "check_gate.py",
+    "machine_steps.py", "check_gate.py", "execution_exceptions.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 DISCIPLINE_PLUGIN = "goalie"
@@ -3035,6 +3035,38 @@ def approve_checks(options: Options) -> int:
     if not box.is_dir():
         print(f"{hub} に受け箱がありません。ハブのフォルダを選んでください。", file=sys.stderr)
         return 2
+    # 詳細ノート（非共有）のチェックを取り込み、登録中の例外を見せて取り消せるようにする。
+    # 通常の設定（ウィザード再実行）では例外登録を消したり増やしたりしない。ここでも明示操作だけ。
+    try:
+        import execution_exceptions
+
+        note = execution_exceptions.note_path(hub)
+        checked = (note is not None and note.is_file() and not note.is_symlink()
+                   and execution_exceptions.parse_note(
+                       note.read_text(encoding="utf-8-sig"))["actions"])
+        by_key = ({(c["machine"], c["target"]): c.get("proposal") for c in check_candidates(box)}
+                  if checked else {})
+
+        def proposer(block):
+            return by_key.get((block.get("machine"), block.get("target")))
+
+        synced = execution_exceptions.sync_note(hub, box, proposer)
+        if synced["registered"] or synced["rejected"] or synced["revoked"]:
+            print(f"詳細ノートから取り込みました（例外登録 {synced['registered']} 件・"
+                  f"却下 {synced['rejected']} 件・取り消し {synced['revoked']} 件）。")
+        blocks = execution_exceptions.visible_blocks(box)
+        if blocks:
+            print(f"実行の確認待ち {len(blocks)} 件（詳細は専用ノート「{execution_exceptions.NOTE_NAME}」）。")
+        for item in execution_exceptions.list_exceptions(box):
+            print(f"例外 {item['state']}: {item.get('machine')}（振り先 {item.get('target')}）"
+                  f"期限 {str(item.get('expires_at'))[:10]} まで 理由: {item.get('reason')}")
+            if item["state"] == "有効" and interactive() and not options.yes:
+                if input("  この例外を取り消しますか [y/N] > ").strip().lower() == "y":
+                    execution_exceptions.revoke_exception(box, item["id"])
+                    execution_exceptions.write_note(hub, box)
+                    print("  取り消しました（以後は確認待ちに戻ります）。")
+    except Exception as error:
+        print(f"実行の例外登録を確認できませんでした: {error}")
     candidates = check_candidates(box)
     if not candidates:
         print("検査（check）のあるステートマシンはありません（statemachine-use が入っていない場合も含みます）。")

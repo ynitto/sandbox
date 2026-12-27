@@ -290,11 +290,15 @@ def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
     machine["checked"] = sorted(s["id"] for s in shape.get("states", []) if s.get("check"))
     machine["check_tries"], machine["check_runs"], machine["check_note"] = {}, [], ""
     if machine["checked"]:
-        try:   # 検査のあるマシンは、始める前に承認を確かめる（途中まで進めてから止めない）
-            for state in machine["checked"]:
+        _sync_exception_note(box, data)   # 詳細ノートのチェック（例外登録・却下・取り消し）を取り込む
+        for state in machine["checked"]:   # 検査のあるマシンは、始める前に承認を確かめる（途中まで進めてから止めない）
+            try:
                 _check_condition(box, data, state)
-        except (MachineError, GateError) as error:
-            return _stopped(box, data, "machine-check-unapproved", str(error))
+            except GateError as error:
+                _record_block(box, data, state, error)
+                return _stopped(box, data, "machine-check-unapproved", str(error))
+            except MachineError as error:
+                return _stopped(box, data, "machine-check-unapproved", str(error))
     inputs = shape.get("inputs") or []
     machine["input_decl"] = [{"key": i.get("key"), "label": i.get("label") or i.get("key"),
                               "required": i.get("required", True) is not False} for i in inputs if i.get("key")]
@@ -321,18 +325,82 @@ def _check_spec(box: Path, data: dict, state: str) -> dict:
     return spec
 
 
+def _exception_proposer(box: Path, data: dict):
+    """詳細ノートの例外登録用に、このマシンの承認の案を作る関数（対象が合わないブロックは None）。"""
+    import check_gate
+
+    cfg = data["config"]["machine"]
+    target = _target_name(box, data["dir"])
+
+    def proposer(block: dict):
+        if (block.get("source") != cfg["source"] or block.get("files_digest") != cfg["digest"]
+                or block.get("target") != target):
+            return None
+        checks = {state: _check_spec(box, data, state)["check"]
+                  for state in data["machine"].get("checked") or []}
+        return check_gate.propose(box, machine=cfg["name"], source=cfg["source"],
+                                  files_digest=cfg["digest"], target=target,
+                                  workdir=Path(data["dir"]), checks=checks)
+
+    return proposer
+
+
+def _sync_exception_note(box: Path, data: dict) -> None:
+    """詳細ノート（非共有）のチェックを取り込む。失敗しても本来の照合は止めない。"""
+    try:
+        import execution_exceptions
+
+        execution_exceptions.sync_note(box.parent, box, _exception_proposer(box, data))
+    except Exception:
+        pass
+
+
+def _record_block(box: Path, data: dict, state: str, error: GateError) -> None:
+    """実行ブロックを台帳に集約記録し、詳細ノートを更新する。失敗しても確認待ち遷移は壊さない。"""
+    try:
+        import execution_exceptions
+
+        cfg = data["config"]["machine"]
+        try:
+            check = _check_spec(box, data, state)["check"]
+            argv = [str(check.get("command") or ""), *[str(a) for a in check.get("args") or []]]
+        except Exception:
+            argv = []
+        execution_exceptions.record_block(
+            box, machine=cfg["name"], target=_target_name(box, data["dir"]), state=state,
+            source=cfg["source"], files_digest=cfg["digest"], argv=argv,
+            reason_code=getattr(error, "code", "blocked"), reason=str(error),
+            visibility="private", job_id=data.get("job_id", ""), stopped=True, workdir=data["dir"])
+        execution_exceptions.write_note(box.parent, box)
+    except Exception:
+        pass
+
+
 def _check_condition(box: Path, data: dict, state: str) -> "tuple[dict, dict]":
     """（検査の宣言, 実行条件）。承認 ∩ 最新の policy を通らなければ GateError。"""
     import check_gate
+    import execution_exceptions
 
     cfg = data["config"]["machine"]
     spec = _check_spec(box, data, state)
     target = _target_name(box, data["dir"])
     approval = check_gate.find_approval(box, cfg["source"], cfg["digest"], target)
     if approval is None:
+        if check_gate.find_expired_exception(box, cfg["source"], cfg["digest"], target):
+            raise check_gate.GateError(f"ステートマシン {cfg['name']} の検査の例外登録は期限切れです"
+                                       "（確認待ちに戻ります。詳細ノートで登録し直せます）", "exception-expired")
         raise check_gate.GateError(f"ステートマシン {cfg['name']} の検査はこの版で承認されていません"
-                                   "（ウィザードの「検査の承認」で承認します）")
-    return spec, check_gate.effective(box, approval, state, spec["check"], target, Path(data["dir"]))
+                                   "（ウィザードの「検査の承認」か、詳細ノートの例外登録で承認します）", "unapproved")
+    # 例外登録の承認は区分（不明は非共有）と版も実行直前に再照合する。
+    condition = check_gate.effective(
+        box, approval, state, spec["check"], target, Path(data["dir"]), visibility="private",
+        version=execution_exceptions.version_of(cfg["source"], cfg["digest"], target))
+    try:   # 通った対象のブロックは解消済みに（「今日」の要確認を残さない）
+        execution_exceptions.resolve_blocks(box, source=cfg["source"], files_digest=cfg["digest"],
+                                            target=target, state=state)
+    except Exception:
+        pass
+    return spec, condition
 
 
 def _enter_safely(box: Path, data: dict) -> dict:
@@ -651,14 +719,30 @@ def _run_check(box: Path, data: dict, ticket: str, parsed: dict, found, token: s
         machine.pop("check_pending", None)
         return _stop(box, data, ticket, "machine-check-unknown",
                      f"ステート {state} の検査の結果を保存する前に止まりました（成否不明。もう一度は実行しません）")
+    _sync_exception_note(box, data)   # 詳細ノートのチェック（例外登録・却下・取り消し）を取り込む
     try:
         spec, condition = _check_condition(box, data, state)   # 実行の直前にも照合する
     except GateError as error:
+        _record_block(box, data, state, error)
         return _stop(box, data, ticket, "machine-check-blocked", str(error))
     machine["check_pending"] = {"ticket": ticket, "state": state, "at": runner._now_iso()}
     runner.save_steps(box, data["job_id"], data)   # 実行の前に、動かすことを残す
     result = check_gate.run(condition, Path(data["dir"]), lock=box / check_gate.LOCK_NAME,
                             recheck=lambda: _check_condition(box, data, state)[1])   # 写した後、起動の直前にもう一度
+    if result.get("exception_id"):
+        try:   # 例外で実行した記録を台帳に残す
+            import execution_exceptions
+
+            cfg = data["config"]["machine"]
+            execution_exceptions.record_execution(
+                box, exception_id=result["exception_id"], approval_id=result.get("approval_id") or "",
+                machine=cfg["name"], target=_target_name(box, data["dir"]), state=state,
+                status=result.get("status") or "")
+            execution_exceptions.write_note(box.parent, box)
+        except Exception:
+            pass
+    if result.get("status") == "not_run":
+        _record_block(box, data, state, GateError(result.get("output") or "検査未実施", "blocked"))
     record = _record_check(machine, spec, state, ticket, result)
     machine.pop("check_pending", None)
     runner.save_steps(box, data["job_id"], data)   # 結果と扱いをこの報告の目印に固定する（1 回の保存で）

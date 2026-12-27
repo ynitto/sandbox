@@ -634,6 +634,19 @@ def doctor(args):
           lambda: engine_check(box))
     check("Kiro クレジット台帳", "kiro-credits.json をバックアップし、形式や権限を修復してください。",
           lambda: credit_check(box))
+
+    def exceptions_check():
+        # 登録中の例外（期限・理由）と実行の確認待ち件数。取り消しはウィザードの検査承認か詳細ノートで。
+        import execution_exceptions
+
+        blocks = execution_exceptions.visible_blocks(box)
+        print(f"実行の確認待ち {len(blocks)} 件（詳細は専用ノート「{execution_exceptions.NOTE_NAME}」）")
+        for item in execution_exceptions.list_exceptions(box):
+            print(f"例外 {item['state']}: {item.get('machine')}（振り先 {item.get('target')}）"
+                  f"期限 {str(item.get('expires_at'))[:10]} まで 理由: {item.get('reason')}")
+
+    check("実行の例外登録", "台帳を確認し、ウィザードの「ステートマシンの検査を承認する」で取り消してください。",
+          exceptions_check)
     if not failed:
         print("ローカル診断合格。同期・アプリへの貼り付けとプラグイン有効化は実機で確認してください。")
     return int(failed)

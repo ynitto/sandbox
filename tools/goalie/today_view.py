@@ -78,6 +78,15 @@ def render(service, requests=None):
     inactive = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in rows)
     ready = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in verified)
     text = [MARKER, "# 今日", "", "許可済みの資料のみ。今の取得範囲を確認できない候補は保留します。", ""]
+    try:   # 実行の確認待ちは件数だけ1行（題名・ID・ファイル名は共有側に出さない）
+        import execution_exceptions
+        import runner as _runner
+
+        line = execution_exceptions.today_line(service.hub / _runner.BOX_NAME)
+    except Exception:
+        line = ""
+    if line:
+        text += [line, ""]
     warnings = intake.warning_lines(service.hub)
     if warnings:
         text += ["## 集約の警告", "", *warnings, ""]

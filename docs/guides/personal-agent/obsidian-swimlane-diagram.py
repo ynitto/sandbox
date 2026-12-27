@@ -277,7 +277,7 @@ SCENARIOS = [
                  A("G", "H", "file", "ファイル: 検証した候補と版"), B("H", "today-pilot/", "catalog.json")]),
         ("", [A("G", "H", "file", "ファイル: 鮮度の証拠（不足は保留）"), B("H", "today-pilot/", "source-check.json")]),
         ("同じ回で", [B("G", "表示を更新", "照合できた候補だけ\n最大 5 件", span=2)]),
-        ("", [A("G", "V", "file", "ファイル: 候補と依頼文を書く"), B("V", "agent/today.md", "共通ホームの候補欄")]),
+        ("", [A("G", "V", "file", "ファイル: 候補と依頼文を書く"), B("V", "agent/today.md", "候補欄・実行の確認待ち件数")]),
         ("人の都合で", [B("P", "Obsidian で原文を確認", "未対応・返信済み・対応済み"), A("P", "V", "person", "人:\n押す"),
                     B("V", "agent/today.md", "確認結果をプロパティに記録", span=3)]),
         ("次の毎分", [DAGU(), CALL(), B("G", "goalie vault today-sync", "プロパティを読む")]),
