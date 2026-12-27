@@ -696,6 +696,20 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(mapping["dm.md"][0]["visibility"], "private")
         self.assertEqual(mapping["dm.md"][0]["content_hash"], signal["content_hash"])
 
+    def test_mixed_posts_settings(self):
+        for key in ("enabled", "harvest"):
+            collectors = {"info_intake": {key: False}, "posts": {"enabled": True, "harvest": True}}
+            config = discovery.parse_policy({"discovery": {"collectors": collectors}}, self.goal)
+            self.assertFalse(config["collectors"]["posts"][key])
+            self.assertTrue(collectors["posts"][key])
+
+    def test_post_hash_compatibility(self):
+        for suffix in ("assigned", "due_soon", "unanswered", "feed"):
+            old = {"identity_key": "teams:general:m1", "kind": "info_" + suffix}
+            new = dict(old, kind="post_" + suffix)
+            self.assertEqual(discovery.item_signal_id(new), discovery.item_signal_id(old))
+            self.assertEqual(discovery.signal_id(self.goal, new["kind"]), discovery.signal_id(self.goal, old["kind"]))
+
     def test_posts_signal_survives_moving_the_file(self):
         root = (self.root / "inbox").resolve()
         fixtures.configure(self.goal, public=[root])
@@ -705,6 +719,10 @@ class DiscoveryTests(unittest.TestCase):
         self.policy({"posts": {"enabled": True}, "skill_feedback": {"enabled": False}})
         self.assertEqual(self.harvest()[0], 0)
         [first] = [row for row in discovery.active_signals(self.goal) if row["kind"] == "post_assigned"]
+        old_id = discovery.item_signal_id(dict(first, kind="info_assigned"))
+        self.assertEqual(first["id"], old_id)
+        config = discovery.parse_policy({"discovery": {"enabled": True, "collectors": {"posts": {"enabled": True}}}}, self.goal)
+        self.assertIsNone(discovery.evaluation_material(self.goal, config, {old_id}, 1))
         moved = root / "archive/2026/renamed.md"
         moved.parent.mkdir(parents=True)
         path.rename(moved)

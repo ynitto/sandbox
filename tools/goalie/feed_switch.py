@@ -31,6 +31,12 @@ def effective_from(feed_on: bool, config: dict) -> dict:
     return {"feed": bool(feed_on), "triage": triage, "digest": digest}
 
 
+def events_enabled(section: object) -> bool:
+    """移行中は新旧の両方が明示的に true のときだけ動かす。"""
+    return (isinstance(section, dict) and section.get("events") is True
+            and section.get("intake", True) is True)
+
+
 def feed_on(hub: Path) -> bool:
     """obsidian.json の feed.events が true か。無い・読めない・形が違うときは OFF（動かさない側に倒す）。"""
     try:
@@ -41,7 +47,7 @@ def feed_on(hub: Path) -> bool:
     except (OSError, ValueError, RecursionError, layout.Migrating):
         return False
     section = data.get("feed") if isinstance(data, dict) else None
-    return isinstance(section, dict) and section.get("events") is True
+    return events_enabled(section)
 
 
 def read_config(hub: Path) -> dict:

@@ -28,6 +28,7 @@ from pathlib import Path
 import derivatives
 import feed_levels as fl
 import feed_audit
+import feed_switch
 import layout
 import intake
 import learning
@@ -109,7 +110,7 @@ def settings(config: dict) -> dict | None:
     for key, low in (("max_drafts_per_day", 0), ("direction_days", 1), ("backfill_hours", 0)):
         if type(result[key]) is not int or result[key] < low:
             raise ValueError(f"feed.{key} は {low} 以上の整数で指定してください")
-    return result if result["events"] else None
+    return result if feed_switch.events_enabled(raw) else None
 
 
 def sha(text: str) -> str:

@@ -138,6 +138,14 @@ def parse_policy(policy: dict, goal: Path) -> dict:
         raise DiscoveryConfigError("discovery.check の回数は 0 以上、待ち時間は正の整数にしてください")
 
     settings = _object(raw.get("collectors", {}), "discovery.collectors")
+    if "info_intake" in settings and "posts" in settings:
+        settings = dict(settings)
+        old = _object(settings.pop("info_intake"), "discovery.collectors.info_intake")
+        posts = dict(_object(settings["posts"], "discovery.collectors.posts"))
+        for key in ("enabled", "harvest"):
+            if not _field(old, key, True, bool, "discovery.collectors.info_intake"):
+                posts[key] = False
+        settings["posts"] = posts
     unknown = settings.keys() - set(COLLECTOR_NAMES)
     if unknown:
         raise DiscoveryConfigError(f"未知のコレクタ: {', '.join(sorted(unknown))}")
@@ -227,14 +235,20 @@ def _hash(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+# 採否・除外・観測回数を引き継ぐため、ハッシュの入力だけは改名前の名前に固定する。
+_SIGNAL_HASH_KINDS = {f"post_{suffix}": f"info_{suffix}" for suffix in ("assigned", "due_soon", "unanswered", "feed")}
+
+
 def signal_id(source_path: Path | str, kind: str) -> str:
+    kind = _SIGNAL_HASH_KINDS.get(kind, kind)
     return _hash((path_key(Path(source_path)) + "\0" + kind).encode("utf-8"))
 
 
 def item_signal_id(item: dict) -> str:
     """identity_key を持つ候補は、ファイルを移動しても同じ ID になる。"""
     if item.get("identity_key"):
-        return _hash(("identity\0" + item["identity_key"] + "\0" + item["kind"]).encode("utf-8"))
+        kind = _SIGNAL_HASH_KINDS.get(item["kind"], item["kind"])
+        return _hash(("identity\0" + item["identity_key"] + "\0" + kind).encode("utf-8"))
     return signal_id(item["source_path"], item["kind"])
 
 

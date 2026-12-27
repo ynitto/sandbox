@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 
+import feed_switch
 import layout
 import re
 import shutil
@@ -1889,7 +1890,7 @@ def feed_drift(hub, settings):
     if obsidian.is_file():
         config = runner.read_export_json(obsidian)
         feed = config.get("feed", {})
-        enabled = isinstance(feed, dict) and feed.get("events") is True
+        enabled = feed_switch.events_enabled(feed)
         if enabled != (mode != "off"):
             findings.append((obsidian, f"feed.events が {json.dumps(enabled)} です（ウィザードの記録は「{mode}」）。"
                              "意図した変更なら、ウィザードの確認画面の 10 で選び直すと記録も合います。"))
@@ -2251,6 +2252,11 @@ def restore_backup(source, hub, confirm=None, overwrite=False, dry_run=False):
                     data, lost = carry_secrets(data, current, redacted)
                 else:
                     lost = []
+                if (destination.name in ("agent-cycle.yaml", "agent-batch.yaml")
+                        and load_wizard().OLD_REF.search(data.decode("utf-8-sig", errors="replace"))):
+                    counts["保持"] += 1
+                    print(f"保持 {label} ({destination}) — 廃止した経路への参照があります。内容を確認してください。")
+                    continue
                 if current == data:
                     counts["一致"] += 1
                     print(f"一致 {label} ({destination})")
