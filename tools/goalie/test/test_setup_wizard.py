@@ -2391,6 +2391,10 @@ class LegacyCleanupTests(unittest.TestCase):
         self.assertIn("Git で除外されていない", output)
         self.assertIn("wiki", self.config.read_text())   # 控えも削除もしない
         self.assertFalse((self.hub / ".goalie/backups").exists())
+        (self.hub / ".gitignore").write_text("/.goalie/backups/legacy-probe.zip\n")
+        self.dialog("全部", "y")   # probe だけ除外では実 zip が未除外になる
+        self.assertIn("wiki", self.config.read_text())
+        self.assertFalse((self.hub / ".goalie/backups").exists())
         (self.hub / ".gitignore").write_text("/.goalie/\n")
         self.dialog("全部", "y")
         self.assertNotIn("wiki", self.config.read_text())

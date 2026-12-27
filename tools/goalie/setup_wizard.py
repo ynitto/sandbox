@@ -3668,23 +3668,28 @@ def remove_legacy(hub, selected):
         return
     folder = hub / ".goalie/backups"
     check_unlinked(folder)
-    # 控えは設定全文・実パスを含む。Git 管理下で実効的に除外されていなければ、控えも削除もしない。
+    # 控えは設定全文・実パスを含む。最終的な控え名を先に確定し、その実パスが Git 管理下で
+    # 実効的に除外されていなければ、控えも削除もしない。衝突したら上書きせず中止する。
+    backup = folder / f"legacy-{time.time_ns()}.zip"
+    if backup.exists() or backup.is_symlink():
+        print("控えの名前が既存ファイルと衝突するため、控えも削除も行いません。再実行してください。")
+        return
     git = shutil.which("git")
-    in_repo = any((parent / ".git").exists() for parent in (hub, *hub.parents))
-    if in_repo:
-        probe = folder / "legacy-probe.zip"
-        ignored = tracked = None
-        if git:
-            ignored = subprocess.run([git, "-C", str(hub), "check-ignore", "-q", "--", str(probe)],
-                                     capture_output=True).returncode == 0
-            tracked = bool(subprocess.run([git, "-C", str(hub), "ls-files", "--", ".goalie/backups"],
-                                          capture_output=True).stdout.strip())
-        if not ignored or tracked:
+    repo = subprocess.run([git, "-C", str(hub), "rev-parse", "--is-inside-work-tree"],
+                          capture_output=True) if git else None
+    if repo is not None and repo.returncode == 0 and repo.stdout.strip() == b"true":
+        ignored = subprocess.run([git, "-C", str(hub), "check-ignore", "-q", "--", str(backup)],
+                                 capture_output=True)
+        tracked = subprocess.run([git, "-C", str(hub), "ls-files", "--", str(backup)],
+                                 capture_output=True)
+        if ignored.returncode != 0 or tracked.returncode != 0 or tracked.stdout.strip():
             print("控えの置き場所が Git で除外されていないため、控えも削除も行いません。"
                   ".goalie/ を Git 除外（.gitignore）してから再実行してください。")
             return
+    elif (hub / ".git").exists():
+        print("Git の状態を確認できないため、控えも削除も行いません。")
+        return
     folder.mkdir(parents=True, exist_ok=True)
-    backup = folder / f"legacy-{time.time_ns()}.zip"
     manifest = {}
     with os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output, \
             zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
