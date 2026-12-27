@@ -2100,9 +2100,14 @@ def search_knowledge(box: Path, words: list[str], *, read_only: bool = False) ->
 
 
 def run_check(command: list[str], cwd: str, minutes: float) -> "tuple[bool, str]":
+    import check_gate
+
+    # 環境変数は最小限だけ引き継ぐ（コード探索先の注入・秘密情報の受け渡しを防ぐ）
+    env = {key: os.environ[key] for key in check_gate.ENV_KEEP if key in os.environ}
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     try:
         done = subprocess.run(command, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=minutes * 60, stdin=subprocess.DEVNULL)
+                              timeout=minutes * 60, stdin=subprocess.DEVNULL, env=env)
     except subprocess.TimeoutExpired:
         return False, f"{minutes:g} 分で打ち切りました"
     except OSError as error:
@@ -2295,9 +2300,11 @@ def _judge_work(data: dict, status: str, report: str, artifacts: list, box: "Pat
     extra = llm_writable_dirs(box) if box is not None else []
     blocked = check_gate.configured_argv_problem(check, Path(data["dir"]), extra_workdirs=extra)
     pinned = data["config"].get("check_digests")
-    if not blocked and pinned is not None and check_gate.argv_file_digests(check) != pinned:
+    if not blocked and (pinned is None or check_gate.argv_file_digests(check) != pinned):
         # 振り分けの時点で固定した検査のファイルが差し替わっている。固定した版ではないので実行しない
-        blocked = "検査のファイルが振り分けの時点から変わっています（固定した版ではないので実行しません）"
+        blocked = ("検査のファイルの指紋が固定されていないので実行しません（旧形式の報告は確認待ちにします）"
+                   if pinned is None else
+                   "検査のファイルが振り分けの時点から変わっています（固定した版ではないので実行しません）")
     if blocked:
         # 宛先（LLM の作業先）のファイルを実行する形の検査は動かさず、不合格にする（通過にしない）。
         # 設定の問題なので直させ直しても通らない。やり直しの回数は使わずに終える

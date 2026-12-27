@@ -281,9 +281,27 @@ class CommandsTest(GoalBase):
         self.assertFalse((self.d / "ran").exists())
 
 
+    def test_helper_swapped_after_approval_is_not_run(self):
+        # スクリプト単体でなくフォルダ一式（helper などの依存）も固定する
+        script = self.file(self.outside, "tool.py", "import helper\nopen('ran', 'w').write(helper.VALUE)\n")
+        helper = self.file(self.outside, "helper.py", "VALUE = 'old'\n")
+        self.set_policy(commands={"probe": {"level": "ask", "run": [PY, str(script)]}})
+        self.propose({"kind": "act", "action": "run", "name": "probe", "why": "確かめる"})
+        self.act()
+        state = self.state()
+        state["approvals"][-1]["status"] = "approved"
+        goalie.save_state(self.d, state)
+        helper.write_text("VALUE = 'new'\n", encoding="utf-8")
+        self.act()
+        self.assertEqual(self.approvals()[-1]["status"], "failed")
+        self.assertFalse((self.d / "ran").exists())
+
+
 class StepsCheckTest(Folders):
     def judge(self, check):
-        data = {"config": {"check": check, "check_timeout_min": 1}, "dir": str(self.work), "check_tries": 0}
+        data = {"config": {"check": check, "check_timeout_min": 1,
+                           "check_digests": check_gate.argv_file_digests(check)},
+                "dir": str(self.work), "check_tries": 0}
         self.assertEqual(runner._judge_work(data, "ok", "した", []), "")
         return data
 
@@ -334,6 +352,17 @@ class StepsCheckTest(Folders):
         run_check.assert_not_called()
         self.assertEqual(data["outcome"], "failed")
         self.assertIn("変わっています", data["check"])
+
+    def test_old_steps_without_digests_fail_without_running(self):
+        script = self.file(self.outside, "check.py", "open('ran', 'w').write('1')\n")
+        data = {"config": {"check": [PY, str(script)], "check_timeout_min": 1},
+                "dir": str(self.work), "check_tries": 0}
+        with mock.patch.object(runner, "run_check") as run_check:
+            self.assertEqual(runner._judge_work(data, "ok", "した", []), "")
+        run_check.assert_not_called()
+        self.assertEqual(data["outcome"], "failed")
+        self.assertIn("指紋が固定されていない", data["check"])
+
 
 
 class KiroCommandsTest(Folders):

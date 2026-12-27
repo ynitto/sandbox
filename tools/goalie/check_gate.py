@@ -244,6 +244,19 @@ def argv_file_digests(argv) -> dict:
             out[str(path)] = _sha(path.read_bytes())
         except OSError:
             out[str(path)] = ""
+    # スクリプトのフォルダ一式（helper など依存）も固定する。大きすぎる・読めないフォルダは
+    # 空文字で記録し、固定した版と一致しなければ実行しない側に倒す
+    for path in candidates[1:] if exe is not None else candidates:
+        folder = path.parent
+        try:
+            files = sorted(f for f in folder.rglob("*") if f.is_file() and not f.is_symlink())
+            if len(files) > BUNDLE_MAX_FILES or sum(f.stat().st_size for f in files) > BUNDLE_MAX_BYTES:
+                out[str(folder) + "/"] = ""
+                continue
+            out[str(folder) + "/"] = _sha("".join(
+                f.relative_to(folder).as_posix() + "\0" + _sha(f.read_bytes()) + "\0" for f in files))
+        except OSError:
+            out[str(folder) + "/"] = ""
     return out
 
 # ---------------------------------------------------------------- policy

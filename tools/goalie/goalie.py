@@ -2270,8 +2270,12 @@ def decode_output(raw: bytes) -> str:
 
 
 def run_command(d: Path, command: "list[str]", stdin: str = "", timeout: float = 600) -> "tuple[int, str]":
-    # Python のコマンドは標準入出力を UTF-8 にする（Windows の既定のままだと日本語を書けずに落ちる）
-    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    # 環境変数は最小限だけ引き継ぐ（PYTHONPATH などコード探索先の注入や、秘密情報の受け渡しを防ぐ。
+    # ステートマシン検査の check_gate.ENV_KEEP と同じ範囲）。Python の標準入出力は UTF-8 にする
+    import check_gate
+
+    env = {key: os.environ[key] for key in check_gate.ENV_KEEP if key in os.environ}
+    env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     try:
         proc = subprocess.run(command, cwd=str(d), input=stdin.encode("utf-8"),
                               capture_output=True, timeout=timeout, env=env)
@@ -2593,7 +2597,7 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         check = policy.get("done_check") or []
         if check:
             root = workspace_root(d) or d
-            blocked = configured_argv_problem(check, root)
+            blocked = configured_argv_problem(check, root, extra_workdirs=llm_writable_extra(root))
             if blocked:
                 # LLM が書けるファイルを実行する形の done_check は動かさず、完了も認めない（通過にしない）
                 comments.append("完了と報告しましたが、完了の検査を実行しませんでした（policy.json の done_check を"
@@ -2632,18 +2636,39 @@ def trim_approvals(state: dict) -> None:
     state["approvals"] = old[-APPROVAL_KEEP:] + live
 
 
-def execute(cwd: Path, policy: dict, entry: dict) -> dict:
+
+def llm_writable_extra(root: Path) -> list:
+    """root（ワークスペース/目標フォルダ）以外で LLM が書ける場所（ハブの受け箱・登録した全ての振り先）。
+
+    done_check・commands でも steps/Kiro と同じ許可境界にする。受け箱が無ければ空。
+    """
+    box = root / JOB_BOX
+    if not box.is_dir():
+        return []
+    import runner
+
+    return runner.llm_writable_dirs(box)
+
+def execute(cwd: Path, policy: dict, entry: dict, reload_policy=None) -> dict:
     """承認された作用を 1 つ実行する（ロックの外）。"""
     prop = entry.get("proposal") or {}
     if str(entry.get("action") or "").startswith("routine."):
         return {"code": 0, "internal": True}      # 台帳の書き換えはロックの中で（act の後半）
     if entry.get("action") == "hub.comment":
         return {"code": 0, "comment": str(prop.get("body") or "").strip()}
+    if reload_policy is not None:
+        # 起動の直前に policy を読み直して照合する（照合後・ロック解放後に deny へ変わっても実行しない）
+        policy = reload_policy()
+        if level_of(policy, "run", prop) == "deny":
+            return {"code": -1, "output": "実行しませんでした（今の policy でこのコマンドは deny になっています）"}
+        expected = entry.get("approved_hash")
+        if not expected or act_approval_hash(entry, policy) != expected:
+            return {"code": -1, "output": "実行しませんでした（承認した内容と今の内容が違います。もう一度提案してください）"}
     spec = (policy.get("commands") or {}).get(str(prop.get("name") or "")) or {}
     command = spec.get("run") or []
     if not command:
         return {"code": -1, "output": "コマンドが登録されていません（policy.json から消えた）"}
-    blocked = configured_argv_problem(command, cwd)
+    blocked = configured_argv_problem(command, cwd, extra_workdirs=llm_writable_extra(cwd))
     if blocked:
         # LLM が書けるファイルを実行する形の登録は動かさない（policy.json の run を作業フォルダの外か専用の実行ファイルに直す）
         return {"code": -1, "output": f"実行しませんでした（policy.json の commands の登録を直してください）: {blocked}"}
@@ -2906,7 +2931,7 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
             entry["started_ts"] = ts
         save_state(d, state)
 
-    results = [(entry["id"], execute(ws or d, policy, entry)) for entry in to_run]
+    results = [(entry["id"], execute(ws or d, policy, entry, lambda: load_policy(d))) for entry in to_run]
 
     with locked(d):
         state = load_state(d)
