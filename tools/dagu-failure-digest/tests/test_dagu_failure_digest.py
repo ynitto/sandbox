@@ -187,7 +187,7 @@ class DigestTest(unittest.TestCase):
         saved = json.loads(self.state_path.read_text(encoding="utf-8"))
         self.assertEqual(saved["sources"]["nightly"], {
             "watermark": digest.parse_time(self.at(0.5)).isoformat(),
-            "reported_ids": ["new", "older"],
+            "reported_ids": ["new", "older"], "unconfirmed_ids": [],
         })
         self.assertEqual(second[0], 0)
         self.assertIn("✅ Dagu の実行失敗はありません", second[1])
@@ -282,12 +282,67 @@ class DigestTest(unittest.TestCase):
         self.assertNotIn("実行失敗はありません", body)
         self.opener.assert_called_once()
         state = json.loads(self.state_path.read_text(encoding="utf-8"))
-        self.assertEqual(state["sources"]["nightly"]["reported_ids"], ["numeric", "missing"])
+        self.assertEqual(state["sources"]["nightly"]["reported_ids"], [])
+        self.assertEqual(state["sources"]["nightly"]["unconfirmed_ids"], ["numeric", "missing"])
 
         second = self.invoke()
         self.assertEqual(second[0], 0)
-        self.assertIn("✅ Dagu の実行失敗はありません", second[1])
+        self.assertIn("既報の未確認実行: 2 件", second[1])
+        self.assertNotIn("実行失敗はありません", second[1])
         self.opener.assert_called_once()
+
+    def test_unconfirmed_run_later_fails_even_before_watermark(self):
+        self.config["dry_run"] = False
+        unknown = self.record("eventually-failed", hours=3)
+        unknown["status"] = 4
+        clean = self.record("newer", "succeeded", hours=1)
+        clean["nodes"] = []
+        self.history([unknown, clean])
+        code, body, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertIn("未確認（ステータスを読めない実行）", body)
+        self.assertIn("実行 ID: eventually-failed", body)
+        # A later adapter run can supply the label without altering the original finishedAt.
+        unknown["statusLabel"] = "failed"
+        self.history([unknown, clean])
+        code, body, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertIn("失敗ステップ: 収集 — 実行 ID: eventually-failed", body)
+        self.assertEqual(self.opener.call_count, 2)
+        self.invoke()
+        self.assertEqual(self.opener.call_count, 2)
+
+    def test_legacy_unconfirmed_id_is_reclassified_without_duplicate(self):
+        self.config["dry_run"] = False
+        self.state(self.at(1), ["old-unknown", "known-failed"])
+        unknown = self.record("old-unknown", hours=3)
+        unknown["status"] = 4
+        failed = self.record("known-failed", hours=2)
+        self.history([unknown, failed])
+        code, body, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertIn("既報の未確認実行: 1 件", body)
+        self.opener.assert_not_called()
+        unknown["statusLabel"] = "failed"
+        self.history([unknown, failed])
+        self.assertIn("実行 ID: old-unknown", self.invoke()[1])
+        self.opener.assert_called_once()
+
+    def test_unconfirmed_run_that_succeeds_clears_waiting(self):
+        self.config["dry_run"] = False
+        unknown = self.record("eventually-clean")
+        unknown["status"] = 4
+        unknown["nodes"] = []
+        self.history([unknown])
+        self.invoke()
+        unknown["statusLabel"] = "succeeded"
+        self.history([unknown])
+        code, body, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertNotIn("未確認", body)
+        self.opener.assert_called_once()
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        self.assertEqual(state["sources"]["nightly"]["unconfirmed_ids"], [])
 
     def test_numeric_status_with_label(self):
         run = self.record("labeled")
