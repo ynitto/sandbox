@@ -1291,7 +1291,8 @@ class SetupWizardTests(unittest.TestCase):
         targets = json.loads(self.targets.read_text(encoding="utf-8"))
         self.assertEqual(targets["discipline"]["state_dir"], str(legacy))
         hook = self.hub / ".github/hooks/goalie.json"
-        self.assertIn(f"policy hook --event preToolUse --state '{legacy}'", hook.read_text(encoding="utf-8"))
+        command = json.loads(hook.read_text(encoding="utf-8"))["hooks"]["preToolUse"][0]["bash"]
+        self.assertIn(f"policy hook --event preToolUse --state '{legacy}'", command)
 
     def test_discipline_hooks_go_to_each_target_folder(self):
         import goalie
