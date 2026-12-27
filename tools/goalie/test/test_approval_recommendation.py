@@ -28,11 +28,18 @@ class ApprovalRecommendationTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.d = Path(tmp.name) / "estimate"
+        self.scripts = Path(tmp.name) / "scripts"   # 登録するコマンドのスクリプトは目標フォルダ（LLM の作業先）の外に置く
+        self.scripts.mkdir()
         self.command("init", "--name", "見積り")
         goalie.write_json(self.d / "policy.json", {
             "quiet_hours": "", "actions": {"hub.comment": "ask"},
-            "commands": {"check": {"level": "auto", "run": [sys.executable, "-c", "pass"]}},
+            "commands": {"check": {"level": "auto", "run": [sys.executable, self.script("pass.py", "pass\n")]}},
         })
+
+    def script(self, name, body):
+        path = self.scripts / name
+        path.write_text(body, encoding="utf-8")
+        return str(path)
 
     def command(self, name, *args):
         group, action = {"event": ("intake", "event"), "approval-report": ("policy", "report")}.get(name, ("goal", name))
@@ -177,7 +184,7 @@ class ApprovalRecommendationTest(unittest.TestCase):
         policy_path = self.d / "policy.json"
         policy = json.loads(policy_path.read_text(encoding="utf-8"))
         policy["commands"]["fail"] = {
-            "level": "ask", "run": [sys.executable, "-c", "raise SystemExit(1)"],
+            "level": "ask", "run": [sys.executable, self.script("fail.py", "raise SystemExit(1)\n")],
         }
         goalie.write_json(policy_path, policy)
         self.propose(self.action(why="共有のため"),

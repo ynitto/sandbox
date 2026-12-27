@@ -219,7 +219,9 @@ class GoalieTest(unittest.TestCase):
     def test_done_check(self):
         for code, status, word in ((1, "active", "通りませんでした"), (0, "done", "完了しました")):
             policy = json.loads((self.d / "policy.json").read_text(encoding="utf-8"))
-            policy["done_check"] = [sys.executable, "-c", f"import sys; sys.exit({code})"]
+            script = self.root / f"done-check-{code}.py"   # 完了の検査は目標フォルダ（LLM の作業先）の外に置く
+            script.write_text(f"import sys; sys.exit({code})\n", encoding="utf-8")
+            policy["done_check"] = [sys.executable, str(script)]
             (self.d / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
             state = self.state()
             state["inflight"] = None

@@ -144,20 +144,22 @@ PRIVATE_REPORT
         self.assertEqual([row["decision"] for row in rows],
                          ["allow", "allow", "would_deny", "deny", "deny", "would_deny"])
 
-    def test_approval_hash_mismatch_is_audited_without_blocking_execution(self):
+    def test_approval_hash_mismatch_is_audited_and_blocks_execution(self):
+        # 承認の後で内容が変わったものは、記録に残したうえで実行しない（以前は記録だけで実行していた）
         state = self.state()
         entry = {"id": "a1", "action": "run", "proposal": {"name": "test", "input": "original"},
                  "status": "approved", "summary": "test"}
-        entry["approved_hash"] = goalie.act_approval_hash(entry)
+        entry["approved_hash"] = goalie.act_approval_hash(entry, goalie.load_policy(self.d))
         entry["proposal"]["input"] = "changed"
         state["approvals"] = [entry]
         goalie.save_state(self.d, state)
         with mock.patch.object(goalie, "execute", return_value={"code": 0}) as execute:
             self.assertEqual(run("goal", "act", "--dir", str(self.d), "--now", str(T0))[0], 0)
-            execute.assert_called_once()
-        self.assertEqual(self.state()["approvals"][0]["status"], "done")
-        events = goalie.json_lines(self.d / "journal.jsonl")
+            execute.assert_not_called()
+        self.assertEqual(self.state()["approvals"][0]["status"], "failed")
+        events = list(goalie.json_lines(self.d / "journal.jsonl"))
         self.assertIn("mismatch", [row["result"] for row in events if row["kind"] == "approval-hash"])
+        self.assertIn("blocked", [row.get("result") for row in events if row["kind"] == "run"])
 
 
 

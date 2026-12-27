@@ -103,6 +103,121 @@ class GateError(Exception):
         self.code = code
 
 
+# ---------------------------------------------------------------- 人が書いた設定の argv（検査以外の実行経路）
+def _inside(path: Path, folder: Path) -> bool:
+    """path（リンクは辿った先も）が folder の中か。folder もリンクを辿って比べる。"""
+    try:
+        base = folder.resolve()
+    except (OSError, RuntimeError):
+        return True   # 確かめられないなら中とみなす（fail-closed）
+    candidates = [Path(os.path.abspath(path))]
+    try:
+        candidates.append(path.resolve())
+    except (OSError, RuntimeError):
+        return True
+    return any(c == base or base in c.parents for c in candidates)
+
+
+def _arg_path(arg: str, cwd: Path) -> Path:
+    """引数をファイルのパスとして読んだとき、cwd を起点にした場所（~ は展開する）。"""
+    value = os.path.expanduser(arg)
+    return Path(value) if os.path.isabs(value) else cwd / value
+
+
+def configured_argv_problem(argv, workdir: "Path | None", cwd: "Path | None" = None) -> str:
+    """人が書いた設定（policy.json の done_check・commands[].run、targets.json の steps.check・Kiro の command）
+    の argv を、LLM が書き込める作業フォルダ workdir の近くで実行してよいか。実行しない理由（空なら実行してよい）。
+
+    不変条件「goalie は LLM が書き込める場所のファイルを実行しない」を検査（check）以外の経路にも当てる。
+    遮断するもの:
+    - argv が空・文字列でない・NUL を含む
+    - argv[0] が作業フォルダの中のファイル（相対パス・絶対パス・リンクの実体のどれでも）、または相対パス
+    - 作業先のコードを動かす実行器（make・npm・pytest など。呼んだ名前と PATH で探した実体の両方で分ける）
+    - 汎用の実行器（python・node など）で、スクリプトの引数が無い・オプションで始まる（-c・-m など）・
+      スクリプトが作業フォルダの中か相対パス
+    - 専用・不明の実行ファイルでも、2 番目の引数が作業フォルダの中（か相対パス）のコードのファイル（CODE_SUFFIXES）
+    許すもの: 作業フォルダの外のスクリプトを指す汎用の実行器、PATH 上の専用の実行ファイルなど。設定ファイル
+    （policy.json・targets.json）は LLM が書けない（フックの PROTECTED・受け箱）ので、そこに書かれた作業フォルダの
+    外の実行ファイルは「設定を書いた人の登録」として扱う。検査と違い承認台帳・ハブの写しは持たないので、例外登録の
+    経路も作らない。止まったら、スクリプトを作業フォルダの外に置くか、専用の実行ファイルに直すのが解消法。
+
+    workdir が None（作業フォルダが決まらない経路）でも、相対パスと実行器の形は判定する。cwd は相対パスを読む起点
+    （既定は workdir）。理由の文には argv と実行器の名前だけを入れる（作業の題名などは入れない）。
+    """
+    if not (isinstance(argv, (list, tuple)) and argv and isinstance(argv[0], str) and argv[0].strip()
+            and all(isinstance(a, str) and "\x00" not in a for a in argv)):
+        return "コマンドは先頭が空でない文字列の配列にします（NUL は使えません）"
+    argv = list(argv)
+    base = cwd if cwd is not None else workdir
+    head = argv[0]
+    has_sep = "/" in head or "\\" in head
+    if has_sep:
+        expanded = os.path.expanduser(head)
+        if not os.path.isabs(expanded) and not re.match(r"^[A-Za-z]:", expanded):
+            return f"実行ファイル {head} が相対パスです（作業フォルダのファイルを実行しません。PATH 上の名前か作業フォルダの外の絶対パスにします）"
+        exe: "Path | None" = Path(expanded)
+    else:
+        if base is not None and workdir is not None:
+            # Windows は名前だけの実行ファイルを起動先のフォルダからも探す（.exe などを補う）ので、その候補も見る
+            # PATH の相対の項目（"." など）は起動先のフォルダを起点に探されるので、それも見る
+            relative = [entry for entry in os.environ.get("PATH", "").split(os.pathsep)
+                        if not entry or not os.path.isabs(entry)]
+            for folder in {"", *relative}:
+                for name in (head, *(head + ext for ext in (".exe", ".com", ".bat", ".cmd"))):
+                    local = base / folder / name
+                    try:
+                        present = local.exists() or local.is_symlink()
+                    except (OSError, ValueError):
+                        present = True   # 確かめられないならあるとみなす（fail-closed）
+                    if present and _inside(local, workdir):
+                        return f"実行ファイル {head} が作業フォルダの中にあります（作業フォルダのファイルは実行しません）"
+        exe = _real(head)
+    if exe is not None and workdir is not None and _inside(exe, workdir):
+        return f"実行ファイル {head} が作業フォルダの中にあります（作業フォルダのファイルは実行しません）"
+    real = None
+    if exe is not None:
+        try:
+            real = exe.resolve()
+        except (OSError, RuntimeError):
+            real = exe
+    kind = classify(head, real)
+    if kind == "runner":
+        return f"{head} は作業先のコード（Makefile・package.json・テストなど）を動かす実行器なので実行しません"
+
+    def script_problem(arg: str, what: str) -> str:
+        value = os.path.expanduser(arg)
+        if not os.path.isabs(value) and not re.match(r"^[A-Za-z]:", value):
+            return f"{what} {arg} が相対パスです（作業フォルダのファイルは実行しません。作業フォルダの外の絶対パスにします）"
+        if workdir is not None and _inside(_arg_path(arg, base or workdir), workdir):
+            return f"{what} {arg} が作業フォルダの中にあります（作業フォルダのファイルは実行しません）"
+        return ""
+
+    if kind == "generic":
+        if len(argv) < 2:
+            return f"汎用の実行器 {head} を名前だけでは実行しません（作業フォルダの外のスクリプトを 2 番目に書きます）"
+        if argv[1].startswith("-"):
+            return (f"汎用の実行器 {head} のスクリプトの前のオプション（{argv[1]}）は受けません"
+                    "（作業フォルダの外のスクリプトを 2 番目に書きます）")
+        problem = script_problem(argv[1], "スクリプト")
+        if problem:
+            return problem
+    # 2 番目以降の引数も見る（env・timeout のような起動器は GENERIC で上の判定に掛かるが、
+    # sed -f <ファイル> や専用ツールの第3引数のように、後ろの引数がコードのファイルになる形がある）。
+    # コードの拡張子の引数は相対・作業フォルダの中なら止め、拡張子によらず作業フォルダの中を
+    # 絶対パスで指す引数も止める（データかコードかはツール次第で見分けられないため）。
+    for arg in argv[1:]:
+        value = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+        if value.lower().endswith((*CODE_SUFFIXES, ".sed")):
+            problem = script_problem(value, "コードのファイル")
+            if problem:
+                return problem
+        elif workdir is not None and (os.path.isabs(os.path.expanduser(value))
+                                      or re.match(r"^[A-Za-z]:[\\/]", value)) \
+                and _inside(_arg_path(value, base or workdir), workdir):
+            return f"引数 {value} が作業フォルダの中にあります（作業フォルダのファイルは実行しません）"
+    return ""
+
+
 # ---------------------------------------------------------------- policy
 def _canonical(value) -> str:
     """辞書のキー順だけをそろえる（配列の順番は意味があるので並べ替えない）。"""

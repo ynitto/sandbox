@@ -70,6 +70,7 @@ if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in (*PERSONAL_OPS, "
 
 import discovery
 import routines
+from check_gate import configured_argv_problem
 import state_store
 from discovery import WORK, meta_path, work_path
 from runner import REQUEST_ID, safe_export_id
@@ -2291,11 +2292,21 @@ def summarize(action: str, prop: dict, policy: dict) -> str:
     return action
 
 
-def act_approval_hash(entry: dict) -> str:
+def registered_argv(policy: "dict | None", name: str) -> list:
+    """policy.json の commands[name].run（承認のハッシュに固定する登録の argv）。無ければ空。"""
+    spec = ((policy or {}).get("commands") or {}).get(name)
+    run = spec.get("run") if isinstance(spec, dict) else None
+    return list(run) if isinstance(run, (list, tuple)) else []
+
+
+def act_approval_hash(entry: dict, policy: "dict | None" = None) -> str:
+    """承認の内容のハッシュ。コマンドの実行（run）は名前・入力に加えて、policy に登録された argv も固定する
+    （承認の後で policy の run が変わったら実行しない）。policy を渡さないと argv は空として固定する。"""
     proposal = entry.get("proposal") or {}
     action = entry["action"]
     if action == "run":
-        content = {"name": str(proposal.get("name") or ""), "input": str(proposal.get("input") or "")}
+        name = str(proposal.get("name") or "")
+        content = {"name": name, "input": str(proposal.get("input") or ""), "argv": registered_argv(policy, name)}
     elif action == "hub.comment":
         content = {"body": str(proposal.get("body") or "").strip()}
     else:
@@ -2537,11 +2548,12 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         if level == "auto":
             entry["status"] = "approved"
             entry["decided_by"] = "policy"
+            entry["approved_hash"] = act_approval_hash(entry, policy)   # 自動でも登録の argv をこの時点で固定する
             state["approvals"].append(entry)
             to_run.append(entry)
             return {"result": "accepted", "id": entry["id"]}
         entry["status"] = "pending"
-        entry["approved_hash"] = act_approval_hash(entry)
+        entry["approved_hash"] = act_approval_hash(entry, policy)
         entry["recommendation"] = "実行する"
         entry["recommendation_reason"] = reason
         state["approvals"].append(entry)
@@ -2573,7 +2585,14 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         evidence = [str(e) for e in (prop.get("evidence") or [])]
         check = policy.get("done_check") or []
         if check:
-            code, out = run_command(workspace_root(d) or d, [str(c) for c in check])
+            root = workspace_root(d) or d
+            blocked = configured_argv_problem(check, root)
+            if blocked:
+                # LLM が書けるファイルを実行する形の done_check は動かさず、完了も認めない（通過にしない）
+                comments.append("完了と報告しましたが、完了の検査を実行しませんでした（policy.json の done_check を"
+                                f"直してください）: {blocked}。続けます。")
+                return {"result": "denied", "why": "完了の検査を実行しない形", "check": blocked}
+            code, out = run_command(root, [str(c) for c in check])
             if code != 0:
                 comments.append("完了と報告しましたが、完了の検査が通りませんでした。続けます。\n" + out[-COMMENT_TAIL:])
                 return {"result": "denied", "why": "完了の検査が通らない", "check": out}
@@ -2614,10 +2633,15 @@ def execute(cwd: Path, policy: dict, entry: dict) -> dict:
     if entry.get("action") == "hub.comment":
         return {"code": 0, "comment": str(prop.get("body") or "").strip()}
     spec = (policy.get("commands") or {}).get(str(prop.get("name") or "")) or {}
-    command = [str(c) for c in (spec.get("run") or [])]
+    command = spec.get("run") or []
     if not command:
         return {"code": -1, "output": "コマンドが登録されていません（policy.json から消えた）"}
-    code, out = run_command(cwd, command, str(prop.get("input") or ""), float(spec.get("timeout") or 600))
+    blocked = configured_argv_problem(command, cwd)
+    if blocked:
+        # LLM が書けるファイルを実行する形の登録は動かさない（policy.json の run を作業フォルダの外か専用の実行ファイルに直す）
+        return {"code": -1, "output": f"実行しませんでした（policy.json の commands の登録を直してください）: {blocked}"}
+    code, out = run_command(cwd, [str(c) for c in command], str(prop.get("input") or ""),
+                            float(spec.get("timeout") or 600))
     return {"code": code, "output": out}
 
 
@@ -2849,11 +2873,26 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
                                      "text": f"{entry['id']}（{entry.get('summary', '')}）は実行の途中で止まったようです。結果は分かりません"}, ts)
                 comments.append(f"{entry['id']}（{entry.get('summary', '')}）は実行の途中で止まったようです。結果を確かめてください")
                 append_journal(d, {"kind": "run", "id": entry["id"], "result": "lost"}, ts)
-        for entry in to_run:
-            if expected := entry.get("approved_hash"):
-                actual = act_approval_hash(entry)
+        for entry in list(to_run):
+            expected = entry.get("approved_hash")
+            actual = act_approval_hash(entry, policy)
+            if expected:
                 append_journal(d, {"kind": "approval-hash", "id": entry["id"], "approved_hash": expected,
                                    "actual_hash": actual, "result": "match" if actual == expected else "mismatch"}, ts)
+            # 承認した内容（コマンドは policy に登録された argv も）と違えば実行しない。コマンドの実行で承認の
+            # 内容の記録が無いもの（この版より前の承認）も、何を承認したか確かめられないので実行しない（fail-closed）
+            if (expected and actual != expected) or (not expected and entry.get("action") == "run"):
+                to_run.remove(entry)
+                entry["status"] = "failed"
+                entry["finished"] = iso(ts)
+                why = ("承認した内容と今の内容（policy.json に登録されたコマンドを含む）が違う" if expected
+                       else "承認した内容の記録が無い")
+                text = f"{entry['id']}（{entry.get('summary', '')}）は{why}ので実行しませんでした。必要ならもう一度提案してください"
+                put_event(d, state, {"from": "goalie", "approval": entry["id"], "text": text}, ts)
+                comments.append(text)
+                append_journal(d, {"kind": "run", "id": entry["id"], "action": entry.get("action"),
+                                   "result": "blocked", "why": why}, ts)
+                continue
             entry["status"] = "running"
             entry["started_ts"] = ts
         save_state(d, state)

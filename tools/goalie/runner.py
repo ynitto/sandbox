@@ -2270,6 +2270,16 @@ def _judge_work(data: dict, status: str, report: str, artifacts: list) -> str:
     if not check:
         data["outcome"] = "ok"
         return ""
+    import check_gate
+
+    blocked = check_gate.configured_argv_problem(check, Path(data["dir"]))
+    if blocked:
+        # 宛先（LLM の作業先）のファイルを実行する形の検査は動かさず、不合格にする（通過にしない）。
+        # 設定の問題なので直させ直しても通らない。やり直しの回数は使わずに終える
+        data["outcome"] = "failed"
+        data["check"] = f"不合格（実行せず。targets.json の検査の設定を直してください: {blocked}）"
+        data["check_output"] = ""
+        return ""
     passed, output = run_check(check, data["dir"], data["config"]["check_timeout_min"])
     if passed:
         data["outcome"], data["check"], data["check_output"] = "ok", "通過", ""
@@ -2639,7 +2649,17 @@ def kiro_result(output: str, candidates: dict | None, *, check: bool = False) ->
     return answer
 
 
-def kiro_commands(config) -> tuple[list[str], list[str]] | None:
+def kiro_commands(config, box: "Path | None" = None) -> tuple[list[str], list[str]] | None:
+    """targets.json の engine_switch.kiro の command と usage_command（形か実行してよい形でなければ None）。
+
+    実行してよいかの判定（check_gate.configured_argv_problem）の基準のフォルダは、起動先（cwd）の一時フォルダでなく
+    受け箱 box にする。一時フォルダは goalie がその場で作る空のフォルダで LLM は書けないが、ハブで LLM が書ける
+    場所は受け箱（報告の tmp など）なので、そこにあるファイルを指す argv を止める。相対パスは起動先の一時フォルダ
+    から読まれて意味を持たないので、box が無くても（設定の確認など）相対のスクリプト・実行ファイルと、作業先の
+    コードを動かす実行器・汎用の実行器のオプション始まりは止める。
+    """
+    import check_gate
+
     if not isinstance(config, dict):
         return None
     limit, threshold, reserve = (config.get(key) for key in
@@ -2651,12 +2671,14 @@ def kiro_commands(config) -> tuple[list[str], list[str]] | None:
             or not reserve or not timeout or timeout > 3600
             or not valid_command(command) or not valid_command(usage)):
         return None
+    if any(check_gate.configured_argv_problem(argv, box) for argv in (command, usage)):
+        return None
     return command, usage
 
 
 def run_kiro(box: Path, job_id: str, stage: str, payload, candidates: dict | None, config, *, check=None) -> tuple[dict | None, str, float | None]:
     """使用量の読み取り、予約、実行、精算をハブ単位で直列化する。"""
-    commands = kiro_commands(config)
+    commands = kiro_commands(config, box)
     if commands is None:
         return None, "kiro_config_invalid", None
     command, usage = commands

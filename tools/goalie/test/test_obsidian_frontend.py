@@ -362,7 +362,9 @@ class VaultTests(unittest.TestCase):
         folder = goalie.work_dir(self.ws, "w1")
         state = goalie.load_state(folder)
         goalie.save_state(folder, dict(state, intake={"status": "done"}))
-        self.policy["done_check"] = [sys.executable, "-c", "open('checked', 'a').write('1')"]
+        check = self.root / "done-check.py"   # 完了の検査はワークスペース（LLM の作業先）の外に置く
+        check.write_text("open('checked', 'a').write('1')\n", encoding="utf-8")
+        self.policy["done_check"] = [sys.executable, str(check)]
         self.save_policy()
         goalie.write_json(folder / "outbox/01.json", dict(kind="done", evidence=["検査済み"]))
         with contextlib.redirect_stdout(io.StringIO()):
