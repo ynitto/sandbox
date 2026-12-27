@@ -314,6 +314,39 @@ class DoneCheckTest(GoalBase):
         self.assertFalse((self.d / "ran").exists())
         self.assertNotEqual(self.state()["status"], "done")
 
+    def test_registration_deleted_then_script_changed_is_not_repinned(self):
+        # 控え（登録）を削除→外部スクリプトを変更→再度完了報告、で再固定されず変更版も実行されない
+        script = self.file(self.outside / "checks", "check.py", "open('ran', 'w').write('1')\n")
+        self.set_policy(done_check=[PY, str(script)])
+        register(self.d)
+        runner.write_export_json(self.d / goalie.JOB_BOX / check_gate.APPROVALS_NAME, {"approvals": []})
+        script.write_text("open('ran', 'w').write('2')\n", encoding="utf-8")
+        comment = self.done()
+        self.assertIn("明示登録されていません", comment)
+        self.assertNotEqual(self.state()["status"], "done")
+        self.assertFalse((self.d / "ran").exists())
+        self.assertEqual(self.ledger(), [])   # 人の再登録なしに自動で固定し直さない
+
+    def test_helper_symlink_to_workdir_is_not_registered_or_run(self):
+        # helper.py が作業先へのシンボリックリンクなら登録できず、登録後にリンクへ差し替えても実行しない
+        script = self.file(self.outside / "checks", "check.py", "import helper\nopen('ran', 'w').write('1')\n")
+        evil = self.file(self.d, "helper.py", "VALUE = 'workdir'\n")
+        self.link(self.outside / "checks" / "helper.py", evil)
+        self.set_policy(done_check=[PY, str(script)])
+        with self.assertRaises(AssertionError):
+            register(self.d)
+        self.assertEqual(self.ledger(), [])
+        (self.outside / "checks" / "helper.py").unlink()
+        helper = self.file(self.outside / "checks", "helper.py", "VALUE = 1\n")
+        register(self.d)
+        helper.unlink()
+        self.link(helper, evil)
+        evil.write_text("VALUE = 'changed'\n", encoding="utf-8")
+        comment = self.done()
+        self.assertIn("完了の検査を実行しませんでした", comment)
+        self.assertFalse((self.d / "ran").exists())
+        self.assertNotEqual(self.state()["status"], "done")
+
     def test_helper_or_script_swapped_after_registration_is_not_run(self):
         self.assert_not_run_after(lambda script, helper: helper.write_text("VALUE = 2\n", encoding="utf-8"))
 
