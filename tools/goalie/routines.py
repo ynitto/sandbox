@@ -438,23 +438,62 @@ def start_run(d: Path, state: dict, policy: dict, name: str, folder: Path, input
     return job
 
 
-def dry_run(policy: dict, folder: Path) -> "tuple[bool, str]":
+def dry_run(policy: dict, folder: Path, excluded=()) -> "tuple[bool, str]":
+    """下書きの workflow.yaml を run_machine.py --dry-run で検証する。
+
+    設置済みスキルを sys.executable で起動する他の経路（runner.run_skill・machine_steps.call）と同じく、
+    スキルの置き場（skills_dirs の項目）とスキルのフォルダ一式にリンク・読めないフォルダが無く、解決後の
+    スクリプトが置き場の中にあり（junction 対策）、LLM が書ける場所（下書きと excluded: 目標フォルダ・受け箱・
+    ハブ・登録した全ての振り先。check_gate._all_excluded）と重ならないときだけ動かし、環境変数は最小
+    （PYTHONPATH などは継承しない）にする。"""
+    import runner
+
     sm = statemachine_dir(policy)
     if sm is None:
         return False, "statemachine-use が見つからない"
-    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    script = sm / "scripts" / "run_machine.py"
+    root = sm.parent
     try:
-        proc = subprocess.run([sys.executable, str(sm / "scripts" / "run_machine.py"), str(folder / "workflow.yaml"), "--dry-run"],
-                              capture_output=True, timeout=120, env=env)
+        chain = [script, script.parent, sm, root]
+        if not script.is_file() or any(runner._is_link(part) for part in chain):
+            return False, "statemachine-use の置き場を確かめられない（リンク）"
+        real = script.resolve(strict=True)
+        if not real.is_relative_to(root.resolve(strict=True)):
+            return False, "statemachine-use の置き場を確かめられない（実体が置き場の外）"
+    except (OSError, RuntimeError, ValueError):
+        return False, "statemachine-use の置き場を確かめられない"
+    problem = (runner.skill_tree_problem(sm)   # スクリプトのフォルダ（PYTHONPATH）とその親の一式
+               or runner.skill_place_problem(root, [folder, *excluded]))
+    if problem:
+        return False, problem
+    try:
+        proc = subprocess.run([sys.executable, str(script), str(folder / "workflow.yaml"), "--dry-run"],
+                              capture_output=True, timeout=120, env=runner.skill_env(script))
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"検証を動かせない: {e}"
     out = ((proc.stdout or b"") + (proc.stderr or b"")).decode("utf-8", errors="replace").strip()
     return proc.returncode == 0, out[-600:]
 
 
+def dry_run_in(d: Path, policy: dict, draft: Path) -> "tuple[bool, str]":
+    """目標フォルダ d の下書きを試運転で検証する。除外先は検査・設定コマンドと同じ全ての LLM が書ける場所
+    （目標フォルダ・その受け箱・ハブ・登録した全ての振り先・祖先のハブ）。確かめられなければ動かさない。"""
+    import check_gate
+    import runner
+
+    try:
+        excluded = check_gate._all_excluded({"workdir": d, "boxes": [str(d / runner.BOX_NAME)]})
+    except (OSError, ValueError, check_gate.GateError) as error:
+        return False, f"LLM が書ける場所を確かめられないので検証を動かさない: {error}"
+    return dry_run(policy, draft, excluded)
+
+
 def created(d: Path, state: dict, policy: dict, job: dict, prop: dict, ts: float, comments: "list[str]", h: dict) -> dict:
     draft = Path(job["draft"])
-    ok, out = (False, "workflow.yaml がない") if not (draft / "workflow.yaml").is_file() else dry_run(policy, draft)
+    if not (draft / "workflow.yaml").is_file():
+        ok, out = False, "workflow.yaml がない"
+    else:
+        ok, out = dry_run_in(d, policy, draft)
     if not ok:
         job["tries"] = int(job.get("tries") or 0) + 1
         job["last_error"] = out[-300:]

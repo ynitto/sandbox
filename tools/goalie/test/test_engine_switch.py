@@ -13,7 +13,9 @@ import unittest
 
 GOALIE = Path(__file__).resolve().parents[1] / "goalie.py"
 sys.path.insert(0, str(GOALIE.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runner
+from registration import register
 MOCK_KIRO = """
 import json
 from pathlib import Path
@@ -58,9 +60,16 @@ class EngineSwitchTest(unittest.TestCase):
         self.box.mkdir()
         # ハブ自身の作業は 1 通で渡す形（工程の切り替えを見るテスト）
         (self.box / "targets.json").write_text(json.dumps({"targets": {}, "hub_steps": False}), encoding="utf-8")
-        self.stub = self.hub / "kiro.py"
+        # Kiro の代わりの実行ファイルはハブ（LLM が書ける場所）の外の専用のフォルダに置き、ウィザードと同じく
+        # 明示登録してから使う（configure）。呼ばれた記録はさらに別のフォルダに書く（固定する一式に入れない）
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        self.outside = Path(outside.name)
+        self.stub = self.outside / "kiro" / "kiro.py"
+        self.stub.parent.mkdir()
         self.stub.write_text(MOCK_KIRO, encoding="utf-8")
-        self.calls = self.hub / "calls"
+        (self.outside / "records").mkdir()
+        self.calls = self.outside / "records" / "calls"
         self.target = self.hub / "docs"
         self.target.mkdir()
 
@@ -90,6 +99,7 @@ class EngineSwitchTest(unittest.TestCase):
             "routing": {"targets": ["docs"], "default": "docs"},
             "hub_steps": False,
         }), encoding="utf-8")
+        register(self.hub, "kiro:")
 
     def submit(self, *args, stage="investigation", approved=True):
         flags = ["--stage", stage] if stage else []

@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-26T18:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-27T18:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-swimlane" name="Obsidian 周りの時系列">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3920" pageHeight="15400" math="0" shadow="0">
       <root>
@@ -442,7 +442,7 @@
         <mxCell id="b40" value="&lt;b&gt;vault 段&lt;/b&gt;&lt;br&gt;高速レーンの条件&lt;br&gt;400字以下&lt;br&gt;ツール指示・添付なし&lt;br&gt;Kiro の予算あり" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="2699" width="290" height="342" as="geometry" />
         </mxCell>
-        <mxCell id="b41" value="&lt;b&gt;Kiro CLI&lt;/b&gt;&lt;br&gt;判断工程（1回だけ）" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=6;" vertex="1" parent="lane-K">
+        <mxCell id="b41" value="&lt;b&gt;Kiro CLI&lt;/b&gt;&lt;br&gt;判断工程（1回だけ）&lt;br&gt;明示登録した版だけ起動" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=11;spacing=6;" vertex="1" parent="lane-K">
           <mxGeometry x="90" y="2879" width="200" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b42" value="&lt;b&gt;.copilot-jobs 受け箱&lt;/b&gt;&lt;br&gt;pending に job" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">

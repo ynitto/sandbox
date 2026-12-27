@@ -11,9 +11,11 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import goalie  # noqa: E402
 import state_store  # noqa: E402
+from registration import register  # noqa: E402
 
 
 def run(*argv: str) -> tuple[int, str]:
@@ -28,11 +30,19 @@ class ApprovalRecommendationTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.d = Path(tmp.name) / "estimate"
+        self.scripts = Path(tmp.name) / "scripts"   # 登録するコマンドのスクリプトは目標フォルダ（LLM の作業先）の外に置く
+        self.scripts.mkdir()
         self.command("init", "--name", "見積り")
         goalie.write_json(self.d / "policy.json", {
             "quiet_hours": "", "actions": {"hub.comment": "ask"},
-            "commands": {"check": {"level": "auto", "run": [sys.executable, "-c", "pass"]}},
+            "commands": {"check": {"level": "auto", "run": [sys.executable, self.script("pass.py", "pass\n")]}},
         })
+        register(self.d)   # ウィザードの「検査・設定コマンドを承認・登録する」と同じ明示登録（コマンドは登録した版だけ承認・実行する）
+
+    def script(self, name, body):
+        path = self.scripts / name
+        path.write_text(body, encoding="utf-8")
+        return str(path)
 
     def command(self, name, *args):
         group, action = {"event": ("intake", "event"), "approval-report": ("policy", "report")}.get(name, ("goal", name))
@@ -177,9 +187,10 @@ class ApprovalRecommendationTest(unittest.TestCase):
         policy_path = self.d / "policy.json"
         policy = json.loads(policy_path.read_text(encoding="utf-8"))
         policy["commands"]["fail"] = {
-            "level": "ask", "run": [sys.executable, "-c", "raise SystemExit(1)"],
+            "level": "ask", "run": [sys.executable, self.script("fail.py", "raise SystemExit(1)\n")],
         }
         goalie.write_json(policy_path, policy)
+        register(self.d)   # スクリプトのフォルダが変わったので登録し直す
         self.propose(self.action(why="共有のため"),
                      {"kind": "act", "action": "run", "name": "fail", "why": "確認のため"})
         self.act()

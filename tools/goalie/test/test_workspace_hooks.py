@@ -297,6 +297,137 @@ class WorkspaceHooksTest(unittest.TestCase):
                     _, searches = runner.search_knowledge(box, ["x"], read_only=True)
                 self.assertEqual(searches["persona-use"], "検索未実施（未設定）")
 
+    def test_skill_place_inside_a_target_is_not_run(self):
+        """agent_home（スキルの置き場）が登録した作業先・ハブの中なら、リンクが無くても run_skill は動かさない。"""
+        box = self.ws / goalie.JOB_BOX
+        target = self.ws.parent / "target-for-skill"
+        target.mkdir()
+        runner.write_export_json(box / runner.TARGETS, {"targets": {"t": {"dir": str(target)}}})
+        for home in (target / "agent-home", self.ws / "agent-home"):
+            with self.subTest(home=home):
+                script = home / "skills" / "persona-use" / "scripts" / "update_persona.py"
+                script.parent.mkdir(parents=True)
+                script.write_text("open(__file__ + '.ran', 'w').close()\nprint('ran')\n", encoding="utf-8")
+                with patch.object(runner, "skill_home", lambda b: home):
+                    self.assertIsNone(runner.installed_skill(box, "persona-use/scripts/update_persona.py"))
+                    ok, why = runner.run_skill(box, "persona-use/scripts/update_persona.py", ["--log", "x"])
+                self.assertFalse(ok)
+                self.assertIn("作業先と重なる", why)
+                self.assertFalse(Path(str(script) + ".ran").exists())
+        # 振り先の表が読めない（LLM の書ける場所を確かめられない）ときも動かさない
+        outside = self.ws.parent / "agent-home-outside"
+        script = outside / "skills" / "persona-use" / "scripts" / "update_persona.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("print('ok')\n", encoding="utf-8")
+        with patch.object(runner, "skill_home", lambda b: outside):
+            self.assertEqual(runner.run_skill(box, "persona-use/scripts/update_persona.py", []), (True, "ok"))
+            (box / runner.TARGETS).write_text("{broken", encoding="utf-8")
+            self.assertIsNone(runner.installed_skill(box, "persona-use/scripts/update_persona.py"))
+
+    def test_skill_does_not_import_modules_from_pythonpath_in_a_target(self):
+        """PYTHONPATH・PYTHONSTARTUP を作業先に向けても、作業先のモジュールを読み込まない（探索先はスキルのフォルダだけ）。"""
+        box = self.ws / goalie.JOB_BOX
+        home = self.ws.parent / "agent-home-env"
+        script = home / "skills" / "ltm-use" / "scripts" / "recall_memory.py"
+        script.parent.mkdir(parents=True)
+        (script.parent / "memory_utils.py").write_text("WHERE = 'skill'\n", encoding="utf-8")
+        script.write_text("import memory_utils, json\nprint(memory_utils.WHERE)\n", encoding="utf-8")
+        planted = self.ws / "planted"
+        planted.mkdir()
+        for name in ("memory_utils", "json", "sitecustomize", "usercustomize"):
+            (planted / f"{name}.py").write_text(
+                f"open({str(planted / (name + '.ran'))!r}, 'w').close()\nWHERE = 'work'\n", encoding="utf-8")
+        with patch.object(runner, "skill_home", lambda b: home), \
+                patch.dict(os.environ, {"PYTHONPATH": str(planted), "PYTHONSTARTUP": str(planted / "json.py"),
+                                        "PATH": str(planted) + os.pathsep + os.environ.get("PATH", "")}):
+            ok, output = runner.run_skill(box, "ltm-use/scripts/recall_memory.py", [])
+            env = runner.skill_env(script)
+        self.assertEqual((ok, output), (True, "skill"))
+        self.assertEqual(sorted(p.name for p in planted.glob("*.ran")), [])
+        self.assertEqual(env["PYTHONPATH"], str(script.parent))
+        self.assertNotIn(str(planted), env["PATH"])
+        self.assertNotIn("PYTHONSTARTUP", env)
+
+    def skill_with_sibling(self, home: Path) -> Path:
+        script = home / "skills" / "ltm-use" / "scripts" / "recall_memory.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("import memory_utils\nprint(memory_utils.WHERE)\n", encoding="utf-8")
+        return script
+
+    def test_link_anywhere_in_the_skill_folder_is_not_run(self):
+        """スクリプトと同じフォルダ（PYTHONPATH）やその親のリンク先モジュールが作業先なら、動かさない。"""
+        box = self.ws / goalie.JOB_BOX
+        planted = self.ws / "memory_utils.py"
+        planted.write_text(f"open({str(self.ws / 'planted.ran')!r}, 'w').close()\nWHERE = 'work'\n", encoding="utf-8")
+        for i, where in enumerate(("scripts/memory_utils.py", "lib", "scripts/__pycache__")):
+            with self.subTest(where=where):
+                home = self.ws.parent / f"agent-home-link{i}"
+                script = self.skill_with_sibling(home)
+                link = home / "skills" / "ltm-use" / where
+                try:
+                    link.symlink_to(planted if where.endswith(".py") else self.ws, target_is_directory=not where.endswith(".py"))
+                except (OSError, NotImplementedError) as error:
+                    self.skipTest(f"リンクを作れません: {error}")
+                with patch.object(runner, "skill_home", lambda b: home):
+                    self.assertIsNone(runner.installed_skill(box, "ltm-use/scripts/recall_memory.py"))
+                    ok, why = runner.run_skill(box, "ltm-use/scripts/recall_memory.py", [])
+                self.assertFalse(ok)
+                self.assertFalse((self.ws / "planted.ran").exists())
+                self.assertTrue(script.is_file())
+        self.assertIn("リンク", runner.skill_tree_problem(self.ws.parent / "agent-home-link0" / "skills" / "ltm-use"))
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                     "読めないフォルダを chmod で作る（root では読めてしまう）")
+    def test_unreadable_folder_in_the_skill_folder_is_not_run(self):
+        box = self.ws / goalie.JOB_BOX
+        home = self.ws.parent / "agent-home-locked"
+        self.skill_with_sibling(home)
+        (home / "skills" / "ltm-use" / "scripts" / "memory_utils.py").write_text("WHERE = 'skill'\n", encoding="utf-8")
+        locked = home / "skills" / "ltm-use" / "data"
+        locked.mkdir()
+        locked.chmod(0o000)
+        self.addCleanup(locked.chmod, 0o755)
+        with patch.object(runner, "skill_home", lambda b: home):
+            self.assertIsNone(runner.installed_skill(box, "ltm-use/scripts/recall_memory.py"))
+            locked.chmod(0o755)
+            self.assertIsNotNone(runner.installed_skill(box, "ltm-use/scripts/recall_memory.py"))
+
+    @unittest.skipIf(os.name == "nt", "os.pathsep（:）を含むフォルダ名を作る")
+    def test_script_folder_with_pathsep_is_not_split_into_pythonpath(self):
+        """スクリプトのフォルダのパスに os.pathsep があれば PYTHONPATH に入れない（切れ端が相対の探索先になるため）。"""
+        box = self.ws / goalie.JOB_BOX
+        home = self.ws.parent / f"agent{os.pathsep}home"
+        script = self.skill_with_sibling(home)
+        (script.parent / "memory_utils.py").write_text("WHERE = 'skill'\n", encoding="utf-8")
+        env = runner.skill_env(script)
+        self.assertNotIn("PYTHONPATH", env)
+        self.assertNotIn("PYTHONSAFEPATH", env)   # Python 自身がスクリプトのフォルダを 1 つのパスとして足す
+        self.assertEqual(runner.skill_env(self.ws.parent / "plain" / "x.py")["PYTHONPATH"], str(self.ws.parent / "plain"))
+        with patch.object(runner, "skill_home", lambda b: home):
+            self.assertEqual(runner.run_skill(box, "ltm-use/scripts/recall_memory.py", []), (True, "skill"))
+
+    def test_next_state_is_not_run_when_the_workflow_folder_overlaps_the_skill_place(self):
+        """ステートマシンの起動先（workflow のフォルダ）がスキルの置き場の中なら next_state.py を動かさない。"""
+        import machine_steps
+
+        box = self.ws / goalie.JOB_BOX
+        home = self.ws.parent / "agent-home-machine"
+        script = home / "skills" / "statemachine-use" / "scripts" / "next_state.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("import json, pathlib\npathlib.Path(__file__ + '.ran').touch()\nprint(json.dumps({'ok': 1}))\n",
+                          encoding="utf-8")
+        inside = home / "skills" / "flows" / "workflow.yaml"
+        outside = self.ws.parent / "flows" / "workflow.yaml"
+        for path in (inside, outside):
+            path.parent.mkdir(parents=True)
+            path.write_text("name: x\n", encoding="utf-8")
+        with patch.object(runner, "skill_home", lambda b: home):
+            with self.assertRaises(machine_steps.MachineError):
+                machine_steps.call(box, inside, "--states")
+            self.assertFalse(Path(str(script) + ".ran").exists())
+            self.assertEqual(machine_steps.call(box, outside, "--states")[0], 0)
+        self.assertTrue(Path(str(script) + ".ran").exists())
+
     def test_hub_search_does_not_run_a_skill_through_a_link(self):
         box = self.ws / goalie.JOB_BOX
         home = self.ws.parent / "agent-home"

@@ -643,7 +643,7 @@ MODES = (
     ("restore", "控えの zip から復元する"),
     ("migrate", "ハブの .goalie の置き場所を移す・戻す"),
     ("wiki-migrate", "Wiki の移行・保存先変更"),
-    ("approve-checks", "ステートマシンの検査を承認する"),
+    ("approve-checks", "検査・設定コマンドを承認・登録する"),
     ("legacy", "旧設定・旧経路の点検と削除"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
@@ -2608,7 +2608,10 @@ class Wizard:
                     if path.is_symlink():
                         raise ValueError(f"policy.json は通常のファイルにしてください ({path})")
                     data["discovery"]["routine_dir"] = str(folder)
-                    self.runner.write_export_json(path, data)
+                    import check_gate
+
+                    with check_gate.gate_lock(self.box):   # 設定コマンドの照合〜起動と同じ排他の中で書く
+                        self.runner.write_export_json(path, data)
                 elif is_workspace(self.hub) and not hub_policy.is_file():
                     return "未設定"
 
@@ -3245,6 +3248,9 @@ def approve_checks(options: Options) -> int:
         return 130
     box = hub / job.BOX_NAME
     if not box.is_dir():
+        if (hub / "policy.json").is_file():   # 受け箱の無い目標のフォルダは、設定コマンドの明示登録だけ
+            register_configured(hub, interactive() and not options.yes)
+            return 0
         print(f"{hub} に受け箱がありません。ハブのフォルダを選んでください。", file=sys.stderr)
         return 2
     try:
@@ -3252,10 +3258,11 @@ def approve_checks(options: Options) -> int:
     except Exception as error:
         print(f"実行の例外登録を確認できませんでした: {error}")
     candidates = check_candidates(box)
+    asked = interactive() and not options.yes
     if not candidates:
         print("検査（check）のあるステートマシンはありません（statemachine-use が入っていない場合も含みます）。")
+        register_configured(hub, asked)
         return 0
-    asked = interactive() and not options.yes
     changed = 0
     for item in candidates:
         print(f"\n■ {item['machine']}（振り先 {item['target']}）")
@@ -3290,7 +3297,159 @@ def approve_checks(options: Options) -> int:
         changed += 1
         print("  承認しました。")
     print(f"\n承認を {changed} 件記録しました（{box / check_gate.APPROVALS_NAME}）。")
+    register_configured(hub, asked)
     return 0
+
+
+def configured_candidates(hub: Path) -> "list[dict]":
+    """ハブと各振り先の policy.json（done_check・commands）と、ハブの targets.json（steps.check・hub_steps.check・
+    engine_switch.kiro の command / usage_command）の設定コマンドの明示登録の案。
+
+    1 件ずつ {box, key, label, where, spec, plan, problem, status} を返す。plan は登録の案（check_gate.configured_plan）。
+    status は registered（登録と同じ）・changed（登録と違う）・unregistered・blocked（登録できない）。
+    """
+    import check_gate
+    import goalie
+    import runner as job
+
+    hub = hub.resolve()
+    box = hub / job.BOX_NAME
+    out = []
+
+    def add(ledger: Path, key: str, label: str, where: Path, spec, problem: str, boxes) -> None:
+        plan = None
+        if spec is not None and not problem:
+            try:
+                plan = check_gate.configured_plan(key=key, argv=spec["argv"], cwd=spec["cwd"], timeout=spec["timeout"],
+                                                  conditions=spec["conditions"], workdir=spec["workdir"],
+                                                  excluded=spec["excluded"], boxes=boxes)
+            except (OSError, check_gate.GateError) as error:
+                problem = str(error)
+        try:
+            current = check_gate.find_configured(ledger, key)
+        except check_gate.GateError as error:
+            current, problem = None, problem or str(error)
+        if plan is None:
+            status = "blocked"
+        elif current is None:
+            status = "unregistered"
+        elif (check_gate.configured_snapshot(current) == check_gate.configured_snapshot(plan)
+              and not check_gate.configured_problem(ledger, key, {**spec, "boxes": boxes})):
+            status = "registered"
+        else:
+            status = "changed"
+        out.append({"box": ledger, "key": key, "label": label, "where": where, "spec": spec, "plan": plan,
+                    "problem": problem, "status": status})
+
+    roots = [(hub, [])]
+    try:
+        folders = job.targets(box)
+    except (OSError, ValueError):
+        folders = {}
+    for _name, folder in sorted(folders.items()):
+        root = Path(folder).resolve()
+        if root != hub and (root / "policy.json").is_file():
+            roots.append((root, [box]))   # 振り先の policy.json は、ハブの振り先・受け箱も LLM が書ける場所として見る
+    for root, boxes in roots:
+        if not (root / "policy.json").is_file() or (root / "policy.json").is_symlink():
+            continue
+        policy = goalie.load_policy(root)
+        for key, label, spec, problem in goalie.configured_specs(root, policy):
+            add(root / goalie.JOB_BOX, key, label, root / "policy.json", spec, problem, boxes)
+    if (box / job.TARGETS).is_file():
+        for key, label, spec, problem in job.configured_specs(box, hub):
+            add(box, key, label, box / job.TARGETS, spec, problem, [])
+    return out
+
+
+def show_configured(item: dict) -> None:
+    """登録の案を 1 件見せる（人が確かめる内容だけ。保存するのはこの表示と同じ案）。"""
+    print(f"\n■ {item['label']}（{item['where']}）")
+    plan, spec = item["plan"], item["spec"]
+    if spec is not None:
+        print(f"  コマンド: {' '.join(spec['argv']) if isinstance(spec.get('argv'), list) else spec.get('argv')}")
+    if plan is None:
+        print(f"  × 登録できません: {item['problem']}")
+        return
+    executor = plan["executor"]
+    print(f"  起動するフォルダ: {plan['cwd']}・打ち切り {plan['timeout']:g} 秒"
+          + (f"・条件 {', '.join(f'{k}={v}' for k, v in plan['conditions'].items())}" if plan["conditions"] else ""))
+    print(f"  実行ファイル: {executor['path']}（実体 {executor['real']}・指紋 {executor['sha256'][:12]}・"
+          f"{'汎用の実行器' if executor['kind'] == 'generic' else '専用の実行ファイル'}・"
+          f"{'バイナリ' if executor.get('nature') == 'binary' else 'スクリプト'}）")
+    if plan.get("exe_bundle"):
+        print(f"  実行ファイルのフォルダ: {plan['exe_bundle']['source']} のフォルダ一式（指紋 "
+              f"{plan['exe_bundle']['digest'][:12]}）を受け箱に固定し、写しの実行ファイルを起動します")
+    if plan["bundle"]:
+        print(f"  依存一式: {plan['bundle']['source']} のフォルダ一式（指紋 {plan['bundle']['digest'][:12]}）を"
+              "受け箱に固定し、その写しから動かします")
+    print(f"  PATH: {plan['env_path']}（今の PATH は引き継ぎません）")
+    if plan["home"] == "keep":
+        print("  HOME: 今の利用者の HOME をそのまま渡します（専用の実行ファイルが設定・認証を読むため。人の管理下として扱います）")
+    else:
+        print("  HOME・一時フォルダ: 起動ごとの空の一時フォルダに向けます")
+
+
+def register_configured(hub: Path, asked: bool) -> int:
+    """設定コマンドを 1 件ずつ見せ、人が承認したものだけ明示登録する（非対話・--yes では登録しない）。
+
+    表示した案と、保存の直前に作り直した案を比べ、入力を待つ間に変わっていたら登録せず今の内容で表示し直す。
+    登録した件数を返す。"""
+    import check_gate
+
+    try:
+        items = configured_candidates(hub)
+    except (OSError, ValueError, check_gate.GateError) as error:
+        print(f"設定コマンドの登録を確かめられませんでした: {error}")
+        return 0
+    if not items:
+        return 0
+    print("\n設定コマンド（完了の検査・登録したコマンド・振り先の検査・Kiro）の明示登録:")
+
+    def fresh(item: dict) -> "dict | None":
+        return next((c for c in configured_candidates(hub) if c["box"] == item["box"] and c["key"] == item["key"]),
+                    None)
+
+    count = 0
+    for item in items:
+        for _ in range(5):   # 表示し直しは数回まで（変わり続けるなら中止）
+            show_configured(item)
+            if item["status"] == "blocked":
+                break
+            if item["status"] == "registered":
+                print("  登録済み（変更なし）")
+                break
+            print("  登録と違います（登録し直すまで動きません）" if item["status"] == "changed" else
+                  "  未登録（登録するまで動きません）")
+            if not asked:
+                print("  端末で起動したときだけ登録できます")
+                break
+            if input("  この内容を goalie が実行してよいものとして登録しますか [y/N] > ").strip().lower() != "y":
+                print("  登録しませんでした。")
+                break
+            latest = fresh(item)
+            if latest is None or latest["plan"] is None or (
+                    check_gate.configured_snapshot(latest["plan"]) != check_gate.configured_snapshot(item["plan"])):
+                print("  表示した後に内容が変わったので登録しませんでした。今の内容で表示し直します。")
+                if latest is None:
+                    break
+                item = latest
+                continue
+            try:
+                check_gate.save_configured(item["box"], item["plan"])
+            except (OSError, check_gate.GateError) as error:
+                print(f"  登録しませんでした: {error}")
+                if getattr(error, "code", "") == "request-changed" and (latest := fresh(item)) is not None:
+                    item = latest
+                    continue
+                break
+            count += 1
+            print("  登録しました。")
+            break
+        else:
+            print("  内容が変わり続けるので中止しました。")
+    print(f"\n設定コマンドの登録を {count} 件記録しました。")
+    return count
 
 
 OLD_MODULES = ("intake_adapters", "intake_archive", "intake_cleanup", "intake_import", "mail_adapter",

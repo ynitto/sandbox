@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-26T18:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-27T18:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-wiring" name="Obsidian 周りの配線">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2220" pageHeight="1404" math="0" shadow="0">
       <root>
@@ -118,10 +118,10 @@
         <mxCell id="copilot" value="&lt;b&gt;Copilot 定期実行&lt;/b&gt;&lt;br&gt;受付・振り分け" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="connectors">
           <mxGeometry x="45" y="487" width="290" height="82" as="geometry" />
         </mxCell>
-        <mxCell id="policy-file" value="&lt;b&gt;policy.json&lt;/b&gt;&lt;br&gt;権限・実行方針" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=12;spacing=7;" vertex="1" parent="hub">
+        <mxCell id="policy-file" value="&lt;b&gt;policy.json&lt;/b&gt;&lt;br&gt;権限・設定コマンド" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="545" y="43" width="180" height="60" as="geometry" />
         </mxCell>
-        <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs/&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=7;" vertex="1" parent="hub">
+        <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs/&lt;/b&gt;&lt;br&gt;承認台帳・固定コピー" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="390" y="43" width="150" height="46" as="geometry" />
         </mxCell>
         <mxCell id="session" value="&lt;b&gt;Copilot 作業先&lt;/b&gt;&lt;br&gt;ハブ／各フォルダ" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="connectors">

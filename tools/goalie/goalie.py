@@ -70,6 +70,7 @@ if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in (*PERSONAL_OPS, "
 
 import discovery
 import routines
+import check_gate
 import state_store
 from discovery import WORK, meta_path, work_path
 from runner import REQUEST_ID, safe_export_id
@@ -2268,16 +2269,62 @@ def decode_output(raw: bytes) -> str:
         return raw.decode("cp932", errors="replace")
 
 
-def run_command(d: Path, command: "list[str]", stdin: str = "", timeout: float = 600) -> "tuple[int, str]":
-    # Python のコマンドは標準入出力を UTF-8 にする（Windows の既定のままだと日本語を書けずに落ちる）
-    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+DONE_CHECK_TIMEOUT = 600   # 完了の検査の打ち切り（秒）。登録に固定する
+
+
+def configured_root(d: Path) -> Path:
+    """policy.json を持つフォルダ（ワークスペースか目標のフォルダ）。設定コマンドの登録の対象キーと起動先に使う。"""
+    return (workspace_root(d) or d).resolve()
+
+
+def done_check_spec(root: Path, policy: dict) -> "dict | None":
+    """完了の検査（policy.json の done_check）の、登録・照合に使う今の内容。無ければ None。"""
+    check = policy.get("done_check") or []
+    if not check:
+        return None
+    return {"argv": check, "cwd": str(root), "timeout": DONE_CHECK_TIMEOUT, "conditions": {},
+            "workdir": root, "excluded": llm_writable_extra(root)}
+
+
+def command_spec(root: Path, policy: dict, name: str) -> dict:
+    """登録したコマンド（policy.json の commands[name]）の今の内容。deny・登録なしは GateError。"""
+    level = level_of(policy, "run", {"name": name})
+    if level == "deny":
+        raise check_gate.GateError(f"今の policy でコマンド {name} は deny になっています", "deny")
+    spec = (policy.get("commands") or {})[name]
+    return {"argv": spec.get("run"), "cwd": str(root), "timeout": spec.get("timeout") or 600,
+            "conditions": {"level": level}, "workdir": root, "excluded": llm_writable_extra(root)}
+
+
+def configured_specs(root: Path, policy: dict) -> "list[tuple[str, str, dict | None, str]]":
+    """policy.json の設定コマンドの一覧（（対象キー, 表示名, 今の内容, 登録しない理由））。ウィザードの明示登録が使う。"""
+    out = []
     try:
-        proc = subprocess.run(command, cwd=str(d), input=stdin.encode("utf-8"),
-                              capture_output=True, timeout=timeout, env=env)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return -1, f"動かせませんでした: {e}"
-    out = (proc.stdout or b"") + (proc.stderr or b"")
-    return proc.returncode, decode_output(out).strip()[-OUTPUT_TAIL:]
+        spec = done_check_spec(root, policy)
+    except check_gate.GateError as error:   # 振り先の表を読めないなど（登録しない。fail-closed）
+        out.append((check_gate.done_check_key(root), "完了の検査（done_check）", None, str(error)))
+    else:
+        if spec is not None:
+            out.append((check_gate.done_check_key(root), "完了の検査（done_check）", spec, ""))
+    for name in sorted((policy.get("commands") or {}) if isinstance(policy.get("commands"), dict) else {}):
+        try:
+            out.append((check_gate.command_key(root, name), f"コマンド {name}", command_spec(root, policy, name), ""))
+        except (check_gate.GateError, KeyError, AttributeError) as error:
+            out.append((check_gate.command_key(root, name), f"コマンド {name}", None, str(error)))
+    return out
+
+
+def run_registered(box: Path, key: str, reload, stdin: str = "") -> "tuple[str, int, str]":
+    """明示登録した設定コマンドを、共通の起動口（check_gate.run_configured）で動かす。（状態, 終了コード, 出力）。
+
+    状態は ran（動いた）・not_run（登録なし・不一致・排他を取れないなど。動かしていない）・timeout。"""
+    result = check_gate.run_configured(box, key, reload, stdin=stdin.encode("utf-8"))
+    if result["status"] == "not_run":
+        return "not_run", -1, result["message"]
+    out = decode_output((result["stdout"] or b"") + (result["stderr"] or b"")).strip()
+    if result["status"] == "timeout":
+        return "timeout", -1, f"動かせませんでした: {result['message']}\n{out}".strip()[-OUTPUT_TAIL:]
+    return "ran", result["exit"], out[-OUTPUT_TAIL:]
 
 
 def summarize(action: str, prop: dict, policy: dict) -> str:
@@ -2291,11 +2338,30 @@ def summarize(action: str, prop: dict, policy: dict) -> str:
     return action
 
 
-def act_approval_hash(entry: dict) -> str:
+def registered_argv(policy: "dict | None", name: str) -> list:
+    """policy.json の commands[name].run（承認のハッシュに固定する登録の argv）。無ければ空。"""
+    spec = ((policy or {}).get("commands") or {}).get(name)
+    run = spec.get("run") if isinstance(spec, dict) else None
+    return list(run) if isinstance(run, (list, tuple)) else []
+
+
+def act_approval_hash(entry: dict, policy: "dict | None" = None) -> str:
+    """承認の内容のハッシュ。コマンドの実行（run）は名前・入力に加えて、policy に書かれた argv・level・timeout と、
+    承認を発行したときの明示登録（registration_id）も固定する（承認の後で policy や登録が変わったら実行しない）。
+    policy を渡さないと argv は空として固定する。"""
     proposal = entry.get("proposal") or {}
     action = entry["action"]
     if action == "run":
-        content = {"name": str(proposal.get("name") or ""), "input": str(proposal.get("input") or "")}
+        name = str(proposal.get("name") or "")
+        spec = ((policy or {}).get("commands") or {}).get(name)
+        spec = spec if isinstance(spec, dict) else {}
+        argv = registered_argv(policy, name)
+        # 実効条件（level・timeout）と明示登録も固定する。level は生値でなく実効の段（level_of。未知の値は deny）に
+        # そろえる（照合・登録の conditions と同じ基準）。実行ファイル・スクリプトの版は登録の照合
+        # （check_gate.verify_configured）が起動の直前に確かめる
+        content = {"name": name, "input": str(proposal.get("input") or ""), "argv": argv,
+                   "level": level_of(policy or {}, "run", proposal), "timeout": spec.get("timeout", 600),
+                   "registration": str(entry.get("registration_id") or "")}
     elif action == "hub.comment":
         content = {"body": str(proposal.get("body") or "").strip()}
     else:
@@ -2524,6 +2590,20 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         level = level_of(policy, action, prop)
         if level == "deny":
             return {"result": "denied", "why": f"境界で許していない: {summarize(action, prop, policy)}"}
+        registration = None
+        if action == "run":
+            # ウィザードで明示登録した内容と今の policy・実行ファイル・スクリプトが一致するものだけ承認を発行する
+            # （auto も同じ）。登録なし・不一致・実体なし・指紋を作れないものは承認を作らない
+            root = configured_root(d)
+            name = str(prop.get("name") or "")
+            key = check_gate.command_key(root, name)
+            try:
+                problem = check_gate.configured_problem(root / JOB_BOX, key, command_spec(root, policy, name))
+            except check_gate.GateError as error:   # 振り先の表を読めないなど（承認を作らない。fail-closed）
+                problem = str(error)
+            if problem:
+                return {"result": "denied", "why": f"コマンド {name} は実行できる形で登録されていません: {problem}"}
+            registration = check_gate.find_configured(root / JOB_BOX, key)
         reason = prop.get("why")
         if isinstance(reason, str):
             reason = reason.strip()
@@ -2531,17 +2611,20 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
             return {"result": "denied", "why": "承認を頼む提案には理由（why）を付けてください"}
         entry = {"id": next_id(state, "a"), "action": action, "proposal": prop,
                  "summary": summarize(action, prop, policy), "created": iso(ts), "created_ts": ts}
+        if registration is not None:
+            entry["registration_id"] = registration["id"]
         if level == "auto" and action == "hub.comment":
             comments.append(str(prop["body"]).strip())   # 報告はその場で書く（承認の記録を作らない）
             return {"result": "done"}
         if level == "auto":
             entry["status"] = "approved"
             entry["decided_by"] = "policy"
+            entry["approved_hash"] = act_approval_hash(entry, policy)   # 自動でも登録の argv をこの時点で固定する
             state["approvals"].append(entry)
             to_run.append(entry)
             return {"result": "accepted", "id": entry["id"]}
         entry["status"] = "pending"
-        entry["approved_hash"] = act_approval_hash(entry)
+        entry["approved_hash"] = act_approval_hash(entry, policy)
         entry["recommendation"] = "実行する"
         entry["recommendation_reason"] = reason
         state["approvals"].append(entry)
@@ -2573,7 +2656,21 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
         evidence = [str(e) for e in (prop.get("evidence") or [])]
         check = policy.get("done_check") or []
         if check:
-            code, out = run_command(workspace_root(d) or d, [str(c) for c in check])
+            root = configured_root(d)
+
+            def reload() -> dict:   # 共通の排他の中で最新の policy.json を読み直す
+                spec = done_check_spec(root, load_policy(d))
+                if spec is None:
+                    raise check_gate.GateError("完了の検査が policy.json から消えました", "removed")
+                return spec
+
+            # ウィザードで明示登録した版だけを固定コピーから動かす。登録なし・不一致・指紋を作れないものは
+            # 動かさず、完了も認めない（通過にしない）。旧版の state の done_check_pin は使わない（自動固定しない）
+            status, code, out = run_registered(root / JOB_BOX, check_gate.done_check_key(root), reload)
+            if status == "not_run":
+                comments.append("完了と報告しましたが、完了の検査を実行しませんでした（setup_wizard.py の"
+                                f"「検査・設定コマンドを承認・登録する」で登録するか、policy.json の done_check を直してください）: {out}。続けます。")
+                return {"result": "denied", "why": "完了の検査を実行しない形", "check": out}
             if code != 0:
                 comments.append("完了と報告しましたが、完了の検査が通りませんでした。続けます。\n" + out[-COMMENT_TAIL:])
                 return {"result": "denied", "why": "完了の検査が通らない", "check": out}
@@ -2606,18 +2703,49 @@ def trim_approvals(state: dict) -> None:
     state["approvals"] = old[-APPROVAL_KEEP:] + live
 
 
-def execute(cwd: Path, policy: dict, entry: dict) -> dict:
-    """承認された作用を 1 つ実行する（ロックの外）。"""
+
+def llm_writable_extra(root: Path) -> list:
+    """root（ワークスペース/目標フォルダ）以外で LLM が書ける場所（ハブの受け箱・登録した全ての振り先）。
+
+    done_check・commands でも steps/Kiro と同じ許可境界にする。受け箱が無ければ空。
+    """
+    box = root / JOB_BOX
+    if not box.is_dir():
+        return []
+    import runner
+
+    return runner.llm_writable_dirs(box)
+
+def execute(cwd: Path, policy: dict, entry: dict, reload_policy=None) -> dict:
+    """承認された作用を 1 つ実行する（state のロックの外）。
+
+    コマンドは共通の起動口（check_gate.run_configured）で動かす。共通の排他の中で最新の policy を読み直し、
+    deny・承認の内容（argv・level・timeout・登録）・明示登録との一致を照合してから起動を確定する。"""
     prop = entry.get("proposal") or {}
     if str(entry.get("action") or "").startswith("routine."):
         return {"code": 0, "internal": True}      # 台帳の書き換えはロックの中で（act の後半）
     if entry.get("action") == "hub.comment":
         return {"code": 0, "comment": str(prop.get("body") or "").strip()}
-    spec = (policy.get("commands") or {}).get(str(prop.get("name") or "")) or {}
-    command = [str(c) for c in (spec.get("run") or [])]
-    if not command:
-        return {"code": -1, "output": "コマンドが登録されていません（policy.json から消えた）"}
-    code, out = run_command(cwd, command, str(prop.get("input") or ""), float(spec.get("timeout") or 600))
+    name = str(prop.get("name") or "")
+    root = configured_root(cwd)
+    box = root / JOB_BOX
+    key = check_gate.command_key(root, name)
+    expected = entry.get("approved_hash")
+
+    def reload() -> dict:
+        latest = reload_policy() if reload_policy is not None else policy
+        if level_of(latest, "run", prop) == "deny":
+            raise check_gate.GateError("今の policy でこのコマンドは deny になっています", "deny")
+        if not expected or act_approval_hash(entry, latest) != expected:
+            raise check_gate.GateError("承認した内容と今の内容が違います。もう一度提案してください", "approval-changed")
+        current = check_gate.find_configured(box, key)
+        if current is None or current.get("id") != entry.get("registration_id"):
+            raise check_gate.GateError("承認した後に明示登録が変わりました。もう一度提案してください", "registration-changed")
+        return command_spec(root, latest, name)
+
+    status, code, out = run_registered(box, key, reload, str(prop.get("input") or ""))
+    if status == "not_run":
+        return {"code": -1, "output": f"実行しませんでした（{out}）"}
     return {"code": code, "output": out}
 
 
@@ -2849,16 +2977,33 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
                                      "text": f"{entry['id']}（{entry.get('summary', '')}）は実行の途中で止まったようです。結果は分かりません"}, ts)
                 comments.append(f"{entry['id']}（{entry.get('summary', '')}）は実行の途中で止まったようです。結果を確かめてください")
                 append_journal(d, {"kind": "run", "id": entry["id"], "result": "lost"}, ts)
-        for entry in to_run:
-            if expected := entry.get("approved_hash"):
-                actual = act_approval_hash(entry)
+        for entry in list(to_run):
+            expected = entry.get("approved_hash")
+            actual = act_approval_hash(entry, policy)
+            if expected:
                 append_journal(d, {"kind": "approval-hash", "id": entry["id"], "approved_hash": expected,
                                    "actual_hash": actual, "result": "match" if actual == expected else "mismatch"}, ts)
+            # 承認した内容（コマンドは policy に登録された argv も）と違えば実行しない。コマンドの実行で承認の
+            # 内容の記録が無いもの（この版より前の承認）も、何を承認したか確かめられないので実行しない（fail-closed）
+            denied_now = entry.get("action") == "run" and level_of(policy, "run", entry.get("proposal") or {}) == "deny"
+            if denied_now or (expected and actual != expected) or (not expected and entry.get("action") == "run"):
+                to_run.remove(entry)
+                entry["status"] = "failed"
+                entry["finished"] = iso(ts)
+                why = ("今の policy でこのコマンドは deny になっている" if denied_now else
+                       "承認した内容と今の内容（policy.json に登録されたコマンド・level・timeout・スクリプトの版を含む）が違う"
+                       if expected else "承認した内容の記録が無い")
+                text = f"{entry['id']}（{entry.get('summary', '')}）は{why}ので実行しませんでした。必要ならもう一度提案してください"
+                put_event(d, state, {"from": "goalie", "approval": entry["id"], "text": text}, ts)
+                comments.append(text)
+                append_journal(d, {"kind": "run", "id": entry["id"], "action": entry.get("action"),
+                                   "result": "blocked", "why": why}, ts)
+                continue
             entry["status"] = "running"
             entry["started_ts"] = ts
         save_state(d, state)
 
-    results = [(entry["id"], execute(ws or d, policy, entry)) for entry in to_run]
+    results = [(entry["id"], execute(ws or d, policy, entry, lambda: load_policy(d))) for entry in to_run]
 
     with locked(d):
         state = load_state(d)
@@ -3442,6 +3587,7 @@ def register_discovery_routine(target: Path, state: dict, plan: dict,
     if result["result"] == "asked" and result.get("id"):
         approval = find_approval(state, result["id"])
         approval["proposal"]["discovery_id"] = pid
+        approval["approved_hash"] = act_approval_hash(approval, policy)   # 人の承認の前の内部の付与なので固定し直す
         state["held"].extend(comments)
         save_state(target, state)
         raise ValueError("既存マシンの版の承認を待っています")

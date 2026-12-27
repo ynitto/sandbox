@@ -28,7 +28,7 @@ def configure(hub: Path, public=(), private=(), me=None, sources=None) -> Path:
     block["sources"] = dict(SHARED_SOURCES if sources is None else sources)
     data["intake"] = block
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="")
     return path
 
 
@@ -64,7 +64,7 @@ def post_file(root: Path, relative: str, *, id: str, body: str = "本文です",
     path.parent.mkdir(parents=True, exist_ok=True)
     fields = {"schema_version": "1", "source": source, "scope": scope, "visibility": visibility,
               "id": id, "posted_at": posted_at, "author": author, **attrs}
-    path.write_bytes((front(fields) + body + ("\n" if body else "")).encode("utf-8"))  # Windowsでも改行を変換しない
+    path.write_text(front(fields) + body + ("\n" if body else ""), encoding="utf-8", newline="")  # Windowsでも改行を変換しない
     return path
 
 
@@ -84,11 +84,11 @@ def thread_file(root: Path, relative: str, posts: list[dict], *, source: str = "
         heading = post.pop("heading", None) or f"{post.get('posted_at', '')} {post.get('author', '')}".strip()
         parts.append(f"\n## {heading}\n" + "".join(f"{key}: {value}\n" for key, value in post.items() if value not in (None, ""))
                      + ("\n" + body + "\n" if body else ""))
-    path.write_bytes("".join(parts).encode("utf-8"))  # Windowsでも改行を変換しない
+    path.write_text("".join(parts), encoding="utf-8", newline="")  # Windowsでも改行を変換しない
     return path
 
 def revise(path: Path, text: str) -> None:
     """外部の集約側が編集内容と版の日時を一緒に更新する。"""
     stamp = dt.datetime.now(dt.timezone.utc).isoformat()
     path.write_text(re.sub(r"(?m)^updated_at: .*?$", _line("updated_at", stamp), text, count=1),
-                    encoding="utf-8")
+                    encoding="utf-8", newline="")

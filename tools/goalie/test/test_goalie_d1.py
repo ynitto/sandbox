@@ -12,8 +12,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import goalie  # noqa: E402
+from registration import register  # noqa: E402
 
 T0 = 1_800_000_000.0
 
@@ -37,7 +39,8 @@ class D1Test(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.d = self.root / "estimate"
         self.assertEqual(run("goal", "init", "--dir", str(self.d), "--name", "見積り")[0], 0)
-        self.script = self.root / "publish.py"
+        self.script = self.root / "scripts" / "publish.py"   # 目標フォルダの外の専用のフォルダ
+        self.script.parent.mkdir()
         self.script.write_text(
             "import sys\n"
             "data = sys.stdin.buffer.read().decode('utf-8')\n"
@@ -49,6 +52,7 @@ class D1Test(unittest.TestCase):
             "lint": {"run": [sys.executable, str(self.script)], "level": "auto", "description": "検査"},
             "nuke": {"run": [sys.executable, "-c", "print(1)"], "level": "deny"},
         })
+        register(self.d)   # ウィザードの「検査・設定コマンドを承認・登録する」と同じ明示登録（deny の nuke は登録しない）
         self.assertTrue(self.tick().startswith("wake:"))
 
     def tearDown(self):
@@ -262,7 +266,17 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(goalie.decode_output("置きました".encode("cp932")), "置きました")
 
     def test_command_writes_japanese_in_utf8(self):
+        import check_gate
+
         with tempfile.TemporaryDirectory() as tmp:
             # 子の Python は PYTHONIOENCODING を見る。Windows の既定（cp1252 など）でも日本語を書ける
-            code, out = goalie.run_command(Path(tmp), [sys.executable, "-c", "print('置きました')"])
-        self.assertEqual((code, out), (0, "置きました"))
+            root = Path(tmp).resolve()
+            script = root / "scripts" / "say.py"
+            script.parent.mkdir()
+            script.write_text("print('置きました')\n", encoding="utf-8")
+            (root / "work").mkdir()
+            spec = {"argv": [sys.executable, str(script)], "cwd": str(root / "work"), "timeout": 60,
+                    "conditions": {}, "workdir": root / "work", "excluded": []}
+            check_gate.save_configured(root / "box", check_gate.configured_plan(key="say", **spec))
+            result = goalie.run_registered(root / "box", "say", lambda: spec)
+        self.assertEqual(result, ("ran", 0, "置きました"))

@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-26T18:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-27T18:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1784" math="0" shadow="0">
       <root>
@@ -116,10 +116,10 @@
         <mxCell id="config" value="&lt;b&gt;.goalie/&lt;/b&gt;&lt;br&gt;config・ledger・queue・中核" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="20" y="55" width="430" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="policy-file" value="&lt;b&gt;policy.json&lt;/b&gt;&lt;br&gt;権限・実行方針" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
+        <mxCell id="policy-file" value="&lt;b&gt;policy.json［手動］&lt;/b&gt;&lt;br&gt;権限・設定コマンド" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="20" y="435" width="240" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs/&lt;/b&gt;&lt;br&gt;依頼・結果・振り先" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
+        <mxCell id="jobs" value="&lt;b&gt;.copilot-jobs/&lt;/b&gt;&lt;br&gt;依頼・結果・振り先・承認台帳" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="hub">
           <mxGeometry x="20" y="285" width="430" height="84" as="geometry" />
         </mxCell>
         <mxCell id="copilot" value="&lt;b&gt;GitHub Copilot 定期実行［手動］&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;strokeWidth=3;" vertex="1" parent="local">

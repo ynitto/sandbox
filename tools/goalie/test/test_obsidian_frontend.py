@@ -16,6 +16,7 @@ import goalie
 import runner
 import obsidian_frontend as ob
 import tool_directives as tools
+from registration import register
 
 
 class VaultTests(unittest.TestCase):
@@ -362,8 +363,12 @@ class VaultTests(unittest.TestCase):
         folder = goalie.work_dir(self.ws, "w1")
         state = goalie.load_state(folder)
         goalie.save_state(folder, dict(state, intake={"status": "done"}))
-        self.policy["done_check"] = [sys.executable, "-c", "open('checked', 'a').write('1')"]
+        check = self.root / "checks" / "done_check.py"   # 完了の検査はワークスペースの外の専用のフォルダに置く
+        check.parent.mkdir(exist_ok=True)
+        check.write_text("open('checked', 'a').write('1')\n", encoding="utf-8")
+        self.policy["done_check"] = [sys.executable, str(check)]
         self.save_policy()
+        register(self.ws)   # ウィザードの「検査・設定コマンドを承認・登録する」と同じ明示登録
         goalie.write_json(folder / "outbox/01.json", dict(kind="done", evidence=["検査済み"]))
         with contextlib.redirect_stdout(io.StringIO()):
             for _ in range(2):

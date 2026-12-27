@@ -14,12 +14,14 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-26T18:00:00+09:00"
+MODIFIED = "2026-12-27T18:00:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
 # 人の設定・操作が要る箱。右上の角に「手動」の印を付ける。
-MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "operator"}
+# policy-file は設定コマンド（完了の検査・コマンド・検査・Kiro）を人がウィザードで明示登録するまで動かさないので手動。
+MANUAL = {"automate", "sharepoint", "obsidian-app", "dagu-cycle", "dagu-batch", "exports", "copilot", "operator",
+          "policy-file"}
 MANUAL_MARK = "手動"
 LEGEND = "＝人の設定・操作が必要"
 LEGEND_POS = (1780, 60)  # 凡例の印の左端と、行の中央
@@ -83,8 +85,9 @@ BOXES = {
     "job": ("goalie", "job", "", 1550, 850, "program"),
     "policy": ("goalie", "policy", "権限・作法", 1550, 1000, "program"),
     "config": ("hub", ".goalie/", "config・ledger・queue・中核", 1870, 620, "storage"),
-    "policy-file": ("hub", "policy.json", "権限・実行方針", 1870, 1000, "storage"),
-    "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先", 1870, 850, "storage"),
+    "policy-file": ("hub", "policy.json", "権限・設定コマンド", 1870, 1000, "storage"),
+    # 受け箱は承認台帳（検査の承認・設定コマンドの登録）と依存一式の固定コピーも持つ。起動は同じ排他の中で照合してから。
+    "jobs": ("hub", ".copilot-jobs/", "依頼・結果・振り先・承認台帳", 1870, 850, "storage"),
     "copilot": ("local", "GitHub Copilot 定期実行", "", 1000, 1220, "program"),
     "session": ("local", "Copilot 作業先", "ハブ／各フォルダ", 1450, 1220, "program"),
     "knowledge": ("skills", "ナレッジ系スキル", "persona / ltm / wiki", 630, 1382, "program"),

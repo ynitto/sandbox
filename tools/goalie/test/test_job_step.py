@@ -15,9 +15,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import report_ticket  # noqa: E402
 import runner as job  # noqa: E402
+from registration import register  # noqa: E402
 
 FAKE_SKILLS = {
     "persona-use/scripts/load_persona.py": "print('好み: 短く答える')\n",
@@ -52,6 +54,8 @@ class StepTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.box = self.hub / job.BOX_NAME
+        self.checks = root / "checks"   # 検査のスクリプトは宛先（LLM の作業先）の外に置く
+        self.checks.mkdir()
         self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
         self.configure({})
 
@@ -62,6 +66,13 @@ class StepTest(unittest.TestCase):
         else:
             data["targets"][name]["steps"] = steps
         (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
+        if isinstance(steps, dict) and steps.get("check"):
+            register(self.hub, "steps:")   # ウィザードの「検査・設定コマンドを承認・登録する」と同じ明示登録（検査は登録した版だけ動く）
+
+    def script(self, name: str, body: str) -> str:
+        path = self.checks / name
+        path.write_text(body, encoding="utf-8")
+        return str(path)
 
     def hand(self, **meta) -> "tuple[str, str]":
         job_id = job.submit(self.box, "README を直す", to=str(self.dest), **meta)
@@ -147,7 +158,7 @@ class StepTest(unittest.TestCase):
         self.assertNotIn("step --dir", text)
 
     def test_four_steps_run_the_skills_and_finish_ok(self):
-        self.configure({"check": [sys.executable, "-c", "print('ok')"], "check_timeout_min": 1})
+        self.configure({"check": [sys.executable, self.script("ok.py", "print('ok')\n")], "check_timeout_min": 1})
         job_id, _ = self.hand()
         code, out, _ = self.step(job_id, 1, "--words", "README 手順 -x")
         self.assertEqual(code, 0, out)
@@ -213,7 +224,7 @@ class StepTest(unittest.TestCase):
         self.assertIn("報告の書式が直りませんでした", self.result(job_id))
 
     def test_check_failures_retry_then_finish_failed(self):
-        self.configure({"check": [sys.executable, "-c", "import sys; print('E: boom'); sys.exit(1)"]})
+        self.configure({"check": [sys.executable, self.script("boom.py", "import sys; print('E: boom'); sys.exit(1)\n")]})
         job_id, _ = self.hand()
         self.step(job_id, 1, "--words", "README")
         tickets = []
@@ -237,7 +248,7 @@ class StepTest(unittest.TestCase):
         self.assertIn("記録: なし", result)
 
     def test_failed_work_skips_the_check_and_unsaved_persona_is_reported(self):
-        self.configure({"check": [sys.executable, "-c", "raise SystemExit(1)"]})
+        self.configure({"check": [sys.executable, self.script("fail.py", "raise SystemExit(1)\n")]})
         job_id, _ = self.hand()
         self.step(job_id, 1, "--words", "README")
         self.write(job_id, "work", "FAILED\n権限がない\n")

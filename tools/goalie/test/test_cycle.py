@@ -12,8 +12,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import goalie
+from registration import register
 
 
 class CycleTest(unittest.TestCase):
@@ -24,6 +26,13 @@ class CycleTest(unittest.TestCase):
         self.ts = goalie.now_ts()
         goalie.init_workspace(self.ws, "作業場", self.ts)
         self.out = self.enter_redirect()
+
+    def check_script(self, body: str) -> "list[str]":
+        """ワークスペースの外の専用のフォルダに置いたスクリプト（明示登録して動かす設定コマンド）。"""
+        path = self.ws.parent / "checks" / "check.py"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        return [sys.executable, str(path)]
 
     def enter_redirect(self):
         out = io.StringIO()
@@ -176,7 +185,9 @@ class CycleTest(unittest.TestCase):
 
     def test_approved_command_runs_in_workspace(self):
         d = self.add("--no-intake")
-        goalie.write_json(self.ws / "policy.json", {"commands": {"check": {"run": ["check"]}}})
+        goalie.write_json(self.ws / "policy.json", {"commands": {"check": {
+            "run": self.check_script("import os\nopen('ran.txt', 'w').write(os.getcwd())\n")}}})
+        register(self.ws)   # ウィザードの「検査・設定コマンドを承認・登録する」と同じ明示登録
         self.propose(d, "01", kind="act", action="run", name="check", why="結果の確認")
         goalie._act_work(d, self.ts)
         comment = (d / "hub-comment.txt").read_text(encoding="utf-8")
@@ -185,10 +196,9 @@ class CycleTest(unittest.TestCase):
         result = goalie.take_reply(d, state, goalie.load_policy(d), "user", "承認 a1", {}, self.ts)
         self.assertEqual(result, "approved")
         goalie.save_state(d, state)
-        with patch.object(goalie, "run_command", return_value=(0, "")) as run:
-            goalie._act_work(d, self.ts)
-        run.assert_called_once_with(self.ws, ["check"], "", 600)
+        goalie._act_work(d, self.ts)
         self.assertEqual(goalie.load_state(d)["approvals"][0]["status"], "done")
+        self.assertEqual(Path((self.ws / "ran.txt").read_text(encoding="utf-8")).resolve(), self.ws.resolve())
 
     def test_act_syncs_review_status_to_index(self):
         d = self.add("--no-intake")
@@ -203,10 +213,10 @@ class CycleTest(unittest.TestCase):
     def test_done_updates_index_and_requests_issue_close(self):
         d = self.add("--done", "検査が通る", "--issue", "https://gitlab.example/g/p/-/issues/3")
         self.propose(d, "01", kind="done", evidence=["検査済み"])
-        goalie.write_json(self.ws / "policy.json", {"done_check": ["check"]})
-        with patch.object(goalie, "run_command", return_value=(0, "")) as run:
-            self.assertEqual(goalie._act_work(d, self.ts), 0)
-        run.assert_called_once_with(self.ws, ["check"])
+        goalie.write_json(self.ws / "policy.json", {"done_check": self.check_script("open('checked', 'w').write('1')\n")})
+        register(self.ws)
+        self.assertEqual(goalie._act_work(d, self.ts), 0)
+        self.assertTrue((self.ws / "checked").exists())   # 起動先はワークスペース
         self.assertEqual(goalie.load_state(d)["status"], "done")
         entry = goalie.load_index(self.ws)["works"][d.name]
         self.assertEqual(entry["status"], "done")

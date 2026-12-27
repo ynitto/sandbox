@@ -715,7 +715,7 @@ def doctor(args):
         requests = execution_exceptions.pending_requests(box)
         usable = execution_exceptions.enabled(box)
         if requests and usable:
-            print(f"例外登録の確定待ち {len(requests)} 件（ウィザードの「ステートマシンの検査を承認する」を端末で開いて確定します）")
+            print(f"例外登録の確定待ち {len(requests)} 件（ウィザードの「検査・設定コマンドを承認・登録する」を端末で開いて確定します）")
         elif requests:
             print(f"例外登録の申請 {len(requests)} 件（残していますが、この環境では確定も実行もしません）")
         items = execution_exceptions.list_exceptions(box)
@@ -725,8 +725,29 @@ def doctor(args):
             print(f"例外 {item['state']}: {item.get('machine')}（振り先 {item.get('target')}）"
                   f"期限 {str(item.get('expires_at'))[:10]} まで 理由: {item.get('reason')}")
 
-    check("実行の例外登録", "台帳を確認し、ウィザードの「ステートマシンの検査を承認する」で取り消してください。",
+    check("実行の例外登録", "台帳を確認し、ウィザードの「検査・設定コマンドを承認・登録する」で取り消してください。",
           exceptions_check)
+
+    def configured_check():
+        # 診断と件数の表示だけ（登録はしない）。登録はウィザードの「検査・設定コマンドを承認・登録する」を端末で
+        import check_gate
+        import setup_wizard
+
+        counts = {}
+        try:
+            items = setup_wizard.configured_candidates(Path(hub))
+        except check_gate.GateError as error:
+            raise ValueError(str(error)) from None
+        for item in items:
+            counts[item["status"]] = counts.get(item["status"], 0) + 1
+        waiting = counts.get("unregistered", 0) + counts.get("changed", 0) + counts.get("blocked", 0)
+        if waiting:
+            print(f"設定コマンド: 登録済み {counts.get('registered', 0)} 件・未登録 {counts.get('unregistered', 0)} 件・"
+                  f"登録と違う {counts.get('changed', 0)} 件・登録できない {counts.get('blocked', 0)} 件"
+                  "（登録するまで動きません。ウィザードの「検査・設定コマンドを承認・登録する」を端末で開いて登録します）")
+
+    check("設定コマンドの登録", "ウィザードの「検査・設定コマンドを承認・登録する」を端末で開いて登録し直してください。",
+          configured_check)
     if not failed:
         print("ローカル診断合格。同期・アプリへの貼り付けとフックの効き目は実機で確認してください。")
     return int(failed)

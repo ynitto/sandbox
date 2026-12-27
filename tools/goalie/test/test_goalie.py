@@ -11,8 +11,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import goalie  # noqa: E402
+from registration import register  # noqa: E402
 
 T0 = 1_800_000_000.0
 
@@ -219,8 +221,13 @@ class GoalieTest(unittest.TestCase):
     def test_done_check(self):
         for code, status, word in ((1, "active", "通りませんでした"), (0, "done", "完了しました")):
             policy = json.loads((self.d / "policy.json").read_text(encoding="utf-8"))
-            policy["done_check"] = [sys.executable, "-c", f"import sys; sys.exit({code})"]
+            # 完了の検査は目標フォルダ（LLM の作業先）の外の専用のフォルダに置き、ウィザードと同じ明示登録をする
+            script = self.root / f"checks-{code}" / "done_check.py"
+            script.parent.mkdir(exist_ok=True)
+            script.write_text(f"import sys; sys.exit({code})\n", encoding="utf-8")
+            policy["done_check"] = [sys.executable, str(script)]
             (self.d / "policy.json").write_text(json.dumps(policy), encoding="utf-8")
+            register(self.d)
             state = self.state()
             state["inflight"] = None
             with goalie.locked(self.d):

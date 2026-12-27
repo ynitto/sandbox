@@ -6,8 +6,11 @@ from unittest import mock
 
 from test_goalie_d2 import Base, T0, goalie, run
 
+import sys
+
 import discovery
 import runner
+from registration import register
 
 
 class OperationsTests(Base):
@@ -144,20 +147,22 @@ PRIVATE_REPORT
         self.assertEqual([row["decision"] for row in rows],
                          ["allow", "allow", "would_deny", "deny", "deny", "would_deny"])
 
-    def test_approval_hash_mismatch_is_audited_without_blocking_execution(self):
+    def test_approval_hash_mismatch_is_audited_and_blocks_execution(self):
+        # 承認の後で内容が変わったものは、記録に残したうえで実行しない（以前は記録だけで実行していた）
         state = self.state()
         entry = {"id": "a1", "action": "run", "proposal": {"name": "test", "input": "original"},
                  "status": "approved", "summary": "test"}
-        entry["approved_hash"] = goalie.act_approval_hash(entry)
+        entry["approved_hash"] = goalie.act_approval_hash(entry, goalie.load_policy(self.d))
         entry["proposal"]["input"] = "changed"
         state["approvals"] = [entry]
         goalie.save_state(self.d, state)
         with mock.patch.object(goalie, "execute", return_value={"code": 0}) as execute:
             self.assertEqual(run("goal", "act", "--dir", str(self.d), "--now", str(T0))[0], 0)
-            execute.assert_called_once()
-        self.assertEqual(self.state()["approvals"][0]["status"], "done")
-        events = goalie.json_lines(self.d / "journal.jsonl")
+            execute.assert_not_called()
+        self.assertEqual(self.state()["approvals"][0]["status"], "failed")
+        events = list(goalie.json_lines(self.d / "journal.jsonl"))
         self.assertIn("mismatch", [row["result"] for row in events if row["kind"] == "approval-hash"])
+        self.assertIn("blocked", [row.get("result") for row in events if row["kind"] == "run"])
 
 
 
@@ -167,11 +172,18 @@ class CheckTests(Base):
         self.queue = discovery.index_dir(self.d) / "proposals"
         self.queue.mkdir(parents=True)
         self.box = self.d / goalie.JOB_BOX
+        # Kiro の実体はテストでは呼ばない（kiro_call を差し替える）が、起動の前に明示登録と照合するので、
+        # 目標フォルダの外の専用のフォルダに置いた代わりの実行ファイルをウィザードと同じく登録しておく
+        stub = self.d.parent / "kiro-stub" / "kiro.py"
+        stub.parent.mkdir(exist_ok=True)
+        stub.write_text("print('{}')\n", encoding="utf-8")
         runner.write_export_json(self.box / "targets.json", {
             "engine_switch": {"stage_engines": {"proposal_evaluation": "kiro"}, "kiro": {
                 "daily_credit_limit": 100, "remaining_credit_threshold": 0, "max_credits_per_run": 10,
+                "command": [sys.executable, str(stub)],
             }}, "targets": {},
         })
+        register(self.d, "kiro:")
         self.settings = {"enabled": True}
         self.set_policy(discovery={"enabled": True, "check": self.settings})
         self.policy = goalie.load_policy(self.d)
@@ -290,7 +302,7 @@ class CheckTests(Base):
         self.policy["discovery"]["check"].update(max_share=0.2, per_day=10)
         for i in range(1, 4):
             self.proposal(f"p{i}")
-        def answer(command, cwd, timeout, *, prompt):
+        def answer(box, key, cwd, *, prompt):
             payload = json.loads(prompt.split("入力データ:\n", 1)[1])
             return json.dumps({"checks": [dict(proposal_id=p["id"], verdict="pass", findings=[])
                                           for p in payload["proposals"]]})
