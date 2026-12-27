@@ -94,6 +94,28 @@ class WikiMigrationTests(unittest.TestCase):
         self.assertFalse(wm.active(self.hub))
         self.assertTrue(list((self.hub / ".goalie/backups").glob("wiki-migration-*.json")))
 
+    def test_skill_own_vault_is_source_and_cleared_after_switch(self):
+        own = self.base / "own-vault"
+        self.text(own / "w/atom/自前.md", "---\ntitle: 自前\nkind: atom\nsummary: 概要\n---\n本文\n")
+        self.text(own / "p/private/persona/profile.md", "プロファイル")
+        self.text(own / "m/memory/記憶.md", "---\ntitle: 記憶\nkind: memory\nid: mem-20261201-001\n"
+                                          "status: active\nsummary: 概要\n---\n本文\n")
+        registry = self.json(self.registry)
+        registry["skill_configs"].update({
+            "wiki-use": {"backend": "obsidian", "vault": str(own), "wiki_dir": "w"},
+            "persona-use": {"backend": "obsidian", "vault": str(own), "wiki_dir": "p"},
+            "ltm-use": {"backend": "obsidian", "vault": str(own), "wiki_dir": "m"}})
+        self.write(self.registry, registry)
+        ctx, target = self.context()
+        wm.migrate(ctx, target, share=True)
+        for name in ("atom/自前.md", "private/persona/profile.md", "memory/記憶.md"):
+            self.assertTrue((target / name).is_file(), name)
+        configs = self.json(self.registry)["skill_configs"]
+        self.assertEqual(configs["wiki-use"], {"backend": "obsidian"})
+        self.assertEqual(configs["ltm-use"], {"backend": "obsidian"})
+        self.assertEqual(configs["persona-use"], {"backend": "obsidian",
+                                                  "persona_home": str(target / "private/persona")})
+
     @unittest.skipUnless(shutil.which("git"), "Git が必要")
     def test_git_exclusion_and_shared_policy(self):
         subprocess.run(["git", "init", "-q", str(self.vault)], check=True)

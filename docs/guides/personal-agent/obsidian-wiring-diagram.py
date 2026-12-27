@@ -13,6 +13,7 @@ job=実行・結果、work=継続案件、policy=判断・実行の制約、
 （既定で有効。shadow の間は Wiki のページと記憶には書き込まないので、Wiki への矢印は「提案」だけ）。
 vault は Obsidian との入出力・投影だけ（採用チェックを読んでドメインに渡し、結果を書き戻す）。
 run・batch は Dagu からの起動・順序・キューだけ。
+検査=実行可否の照合（承認∩policy・例外登録。LLM の書けるファイルは実行しない。ブロック詳細は Wiki private/ の専用ノート、「今日」は件数だけ）。
 """
 from PIL import Image, ImageDraw, ImageFont
 from xml.sax.saxutils import escape

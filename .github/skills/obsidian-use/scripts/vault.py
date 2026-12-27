@@ -605,7 +605,8 @@ SCHEMA = """# このボルトの wiki の決まり
 """
 
 
-def init(vault: str, wiki_dir: str, vault_name: str) -> tuple[Path, Path]:
+def create_wiki(vault: str, wiki_dir: str) -> tuple[Path, Path]:
+    """設定には触らず、wiki の骨組みだけを作る。(ボルト, wiki)"""
     vpath = Path(os.path.expanduser(vault)).resolve()
     root = vpath / wiki_dir
     for d in ("knowledge", "projects", "envs", "memory", "meta"):
@@ -615,6 +616,11 @@ def init(vault: str, wiki_dir: str, vault_name: str) -> tuple[Path, Path]:
         p = root / name
         if not p.exists():
             p.write_text(text, encoding="utf-8")
+    return vpath, root
+
+
+def init(vault: str, wiki_dir: str, vault_name: str) -> tuple[Path, Path]:
+    vpath, root = create_wiki(vault, wiki_dir)
     reg = save_config(str(vpath), vault_name or vpath.name, wiki_dir)
     return root, reg
 
@@ -866,6 +872,7 @@ def main(argv=None) -> int:
     p.add_argument("--vault", required=True)
     p.add_argument("--wiki-dir", default=DEFAULT_WIKI_DIR)
     p.add_argument("--vault-name", default="")
+    p.add_argument("--no-config", action="store_true", help="設定を書かない（他のスキルが保存先を持つとき）")
     p = sub.add_parser("search", help="Obsidian の検索で探す")
     p.add_argument("query")
     p.add_argument("--scope", choices=sorted(SCOPES), default="")
@@ -932,6 +939,9 @@ def main(argv=None) -> int:
         if a.kind != "memory" and a.type not in (None, "", *KNOWLEDGE_TYPES, "memo"):
             ap.error("--type が不正です")
 
+    if a.cmd == "init" and a.no_config:
+        print(f"OK wiki: {create_wiki(a.vault, a.wiki_dir)[1]}")
+        return 0
     if a.cmd == "init":
         root, reg = init(a.vault, a.wiki_dir, a.vault_name)
         print(f"OK wiki: {root}\n   設定: {reg}")
@@ -953,7 +963,10 @@ def main(argv=None) -> int:
         cfg = load_config()
         configured_vault = cfg.get("vault")
         if not configured_vault or not root.is_relative_to(configured_vault.resolve()):
-            cfg.update(vault=root, vault_name=root.name, wiki_dir="")
+            # 呼び出し側のスキルだけに設定があるとき。.obsidian のあるフォルダをボルトとみなす
+            vault = next((d for d in (root, *root.parents) if (d / ".obsidian").is_dir()), root)
+            cfg.update(vault=vault, vault_name=vault.name,
+                       wiki_dir="" if vault == root else root.relative_to(vault).as_posix())
         else:
             cfg["vault"] = cfg["vault"].resolve()
         cfg["wiki_root"] = root
@@ -966,7 +979,8 @@ def main(argv=None) -> int:
         print(json.dumps(migrate_kind(cfg, a.dry_run), ensure_ascii=False))
         return 0
     if a.cmd == "search":
-        limit = max(a.limit, len(_wiki_notes(cfg))) if a.kind else a.limit
+        # kind は検索の後で絞る。SCHEMA.md や目録も検索に当たるので、wiki の全ファイル数を上限にする
+        limit = max(a.limit, sum(1 for _ in wiki_root(cfg).rglob("*.md"))) if a.kind else a.limit
         res = search(cfg, a.query, a.scope, limit)
         if a.kind:
             res["paths"] = [path for path in res["paths"]

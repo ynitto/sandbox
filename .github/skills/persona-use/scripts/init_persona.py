@@ -6,6 +6,8 @@ init_persona.py — ペルソナフォルダを初期化する
   python scripts/init_persona.py                              # 対話モード
   python scripts/init_persona.py --non-interactive \
       --persona-home ~/.claude/persona                        # 非対話モード
+  python scripts/init_persona.py --backend obsidian \
+      --vault ~/Documents/Obsidian/Main                       # Obsidian の Vault に置く
   python scripts/init_persona.py --reset                      # 既存ファイルを上書きリセット
 """
 
@@ -132,6 +134,8 @@ def main() -> None:
     parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument("--persona-home", default=None)
     parser.add_argument("--backend", choices=("folder", "obsidian"))
+    parser.add_argument("--vault", help="obsidian の Vault のフォルダ（省略時は obsidian-use の設定）")
+    parser.add_argument("--wiki-dir", help="Vault 内の Wiki のフォルダ（既定: llm-wiki）")
     parser.add_argument("--reset", action="store_true", help="既存ファイルを上書きリセット")
     args = parser.parse_args()
 
@@ -141,14 +145,16 @@ def main() -> None:
         existing = {}
     backend = args.backend or ("folder" if args.persona_home else existing.get("backend", "folder"))
     if backend == "obsidian" and args.persona_home:
-        parser.error("obsidian backend では --persona-home ではなく obsidian-use を設定します")
+        parser.error("obsidian backend では --persona-home ではなく --vault を指定します")
+    if backend != "obsidian" and (args.vault or args.wiki_dir):
+        parser.error("--vault と --wiki-dir は --backend obsidian と一緒に指定してください")
     value = args.persona_home
     if backend == "folder" and not args.non_interactive and not value:
         current = existing.get("persona_home", DEFAULT_PERSONA_HOME)
         print("=== persona-use 初期化 ===")
         value = input(f"persona_home [{current}]: ").strip() or current
     try:
-        config = configured_backend(existing, backend, value)
+        config = configured_backend(existing, backend, value, vault=args.vault, wiki_dir=args.wiki_dir)
         persona_home = prepare_persona_home(config)
         save_config(config)
     except (OSError, RuntimeError, ValueError) as error:

@@ -3362,7 +3362,9 @@ def register_discovery(plan: dict, proposal: dict, ts: float) -> dict:
                 condition = ("1 回分の成果物または検証結果を示す" if proposal["suggested_route"] == "one-shot"
                              else "提案の目的を満たした成果物と、その確認結果を示す")
                 (target / "goal.md").write_text(f"# {text}\n\n## 完了の条件\n\n- {condition}\n", encoding="utf-8")
-                write_json(hook_path(target), hooks_json(sys.executable))
+                if hook_file_problem(hook_path(target), fix=True) is None:
+                    write_json(hook_path(target), folder_hooks(sys.executable))
+                # 書けない（Git で追跡済み・リンクなど）ときはフックを置かずに目標の登録を続ける
                 write_json(target / "policy.json", {**DEFAULT_POLICY, "actions": {"hub.comment": "deny", "run": "deny"},
                                                    "tools": {"shell": "allowlist"}})
                 init_goal(target, pid, ts, discovery_links={pid: details}, discovery_active=[pid])
@@ -4905,6 +4907,133 @@ def hooks_json(python: str, state=None, script=None) -> dict:
     }] for event in events}}
 
 
+def folder_hooks(python, script=None, state=None) -> dict:
+    """フォルダの .github/hooks/goalie.json。Copilot アプリはプラグインのほかにこのファイルを読む。
+
+    状態フォルダを渡さないときは既定の状態フォルダを使い、profile.json が無ければ権限判定だけにする。
+    """
+    if state is None:
+        import discipline
+        found = discipline.default_state()
+        state = found if (found / "profile.json").is_file() else None
+    return hooks_json(str(python), state, script)
+
+
+def legacy_folder_hook(data) -> bool:
+    """以前の system hooks --dir が置いた、権限判定だけの Goalie フックそのもの（手を加えていない）か。
+
+    コマンドから Python と goalie.py を読み取り、旧生成物を作り直して完全に一致するときだけ真にする。
+    PowerShell 側や timeoutSec を変えたものは手編集として扱う。
+    """
+    if not isinstance(data, dict):
+        return False
+    try:
+        import shlex
+        parts = shlex.split(data["hooks"]["preToolUse"][0]["bash"])
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        return False
+    if len(parts) != 4 or parts[2:] != ["policy", "hook"] or Path(parts[1]).name != "goalie.py":
+        return False
+    return data == hooks_json(parts[0], None, parts[1])
+
+
+_REPARSE_LINKS = (0xA0000003, 0xA000000C)       # Windows のジャンクションとシンボリックリンク
+
+
+def _is_link(path: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) in _REPARSE_LINKS
+
+
+def _git_work_tree(folder: Path) -> "tuple[Path, Path] | None":
+    """folder を含む Git 作業ツリーの (根, info/exclude)。Git の外なら None。"""
+    for root in (folder, *folder.parents):
+        dot = root / ".git"
+        if dot.is_dir():
+            git_dir = dot
+        elif dot.is_file():
+            text = dot.read_text(encoding="utf-8", errors="replace").strip()
+            if not text.startswith("gitdir:"):
+                raise ValueError(f"{dot} の形式を読めません")
+            git_dir = Path(text[len("gitdir:"):].strip())
+            git_dir = git_dir if git_dir.is_absolute() else (root / git_dir).resolve()
+        else:
+            continue
+        common = git_dir / "commondir"          # git worktree は共通の .git に exclude を持つ
+        if common.is_file():
+            shared = Path(common.read_text(encoding="utf-8", errors="replace").strip())
+            git_dir = shared if shared.is_absolute() else (git_dir / shared).resolve()
+        return root, git_dir / "info" / "exclude"
+    return None
+
+
+def _git(root: Path, *args: str) -> "subprocess.CompletedProcess":
+    import shutil
+    git = shutil.which("git")
+    if git is None:
+        raise ValueError("git コマンドが見つかりません")
+    return subprocess.run([git, "-C", str(root), *args], capture_output=True, encoding="utf-8",
+                          errors="replace", timeout=30)
+
+
+HOOK_SPARE_SUFFIXES = (".new", ".2.new")          # ウィザードが手編集を残すときの退避先（代表）
+
+
+def hook_file_problem(path: Path, fix: bool = False) -> "str | None":
+    """フックのファイル（と .new などの退避先）を書いてよいか。書けないときは理由を返す。
+
+    .github・hooks フォルダとファイルがリンク（ジャンクションを含む）なら止める。Git 作業ツリーの中なら、
+    fix のときは info/exclude に足し、追跡されていないことと除外が実際に効くことを Git 自身で確かめる。
+    追跡済み・否定規則などで除外が効かない・確かめられないときは止める（追跡の解除は人が行う）。
+    """
+    path = Path(path).absolute()
+    folder = path.parent.parent.parent
+    for item in (folder / ".github", folder / ".github" / "hooks", path):
+        if _is_link(item):
+            return f"{item} がリンク（ジャンクションを含む）のため書きません。通常のフォルダ・ファイルにしてください"
+    try:
+        found = _git_work_tree(folder)
+    except (OSError, ValueError) as error:
+        return f"Git の作業ツリーを確かめられないため書きません（{error}）"
+    if found is None:
+        return None
+    root, exclude = found
+    try:
+        relative = path.relative_to(root.absolute()).as_posix()
+    except ValueError:
+        return f"{path} の Git 作業ツリー {root} の中での位置を決められないため書きません"
+    names = [relative] + [relative + suffix for suffix in HOOK_SPARE_SUFFIXES]
+    try:
+        tracked = _git(root, "ls-files", "--", *names)
+        if tracked.returncode != 0:
+            return f"Git で追跡状態を確かめられないため書きません（{tracked.stderr.strip()}）"
+        if tracked.stdout.strip():
+            first = tracked.stdout.splitlines()[0]
+            return (f"{root / first} は Git で追跡されているため、機械ごとのパスが入るフックを書きません。"
+                    "git rm --cached で追跡を外してから再実行してください")
+        if fix:
+            pattern = "/" + re.sub(r"([\\\[\]*?!# ])", r"\\\1", relative) + "*"
+            text = exclude.read_text(encoding="utf-8", errors="replace") if exclude.is_file() else ""
+            if pattern not in text.splitlines():
+                exclude.parent.mkdir(parents=True, exist_ok=True)
+                with exclude.open("a", encoding="utf-8", newline="\n") as output:
+                    output.write(("" if not text or text.endswith("\n") else "\n") + pattern + "\n")
+        ignored = _git(root, "check-ignore", "--", *names)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        return f"Git の追跡と除外を確かめられないため書きません（{error}）"
+    if ignored.returncode not in (0, 1):
+        return f"Git の除外を確かめられないため書きません（{ignored.stderr.strip()}）"
+    listed = set(ignored.stdout.splitlines())
+    missing = [name for name in names if name not in listed]
+    if missing:
+        return (f"{root / missing[0]} が Git の除外設定で除外されません（.gitignore の否定規則など）。"
+                "コミットされないよう除外を直してから再実行してください")
+    return None
+
+
 def hook_plugin_files(python, script, state, root):
     """ウィザードと system hooks が同じ一式を生成する。"""
     plugin = root / "plugins" / "goalie"
@@ -4927,20 +5056,40 @@ def cmd_hooks(a) -> int:
         for path, data in hook_plugin_files(python, Path(__file__).resolve(), state, root).items():
             write_json(path, data)
         print(f"プラグインを置きました: {root}")
-        print("Copilot アプリの Customize → Plugins → 歯車 → マーケットプレイスの追加で、このフォルダを足し、goalie を入れてください。")
+        print("Copilot アプリではプラグインを有効にしても自動で無効に戻ることがあります。通常は --dir でフォルダにフックを置いてください。")
         print("旧 hookpack-discipline を入れていた場合は無効化してください。作法フックは profile.json で有効にします。")
         return EXIT_OK
-    data = hooks_json(python)
     if not a.dir:
         print("--dir か --plugin を指定してください", file=sys.stderr)
         return EXIT_USAGE
+    state = Path(a.state).expanduser().resolve() if a.state else None
+    data = folder_hooks(python, state=state)
     d = Path(a.dir)
     if not (is_workspace(d) and (d / "policy.json").is_file()):
         load_state(d)
     with locked(d):
         path = hook_path(d)
+        problem = hook_file_problem(path, fix=True)
+        if problem:
+            print(f"フックを置けません: {problem}", file=sys.stderr)
+            return 1
+        try:
+            current = read_json(path, None)
+        except (OSError, ValueError):
+            current = False                     # 読めないものは手編集として扱う
+        if current is not None and current != data and not legacy_folder_hook(current):
+            spare = path.with_name(path.name + ".new")
+            write_json(spare, data)
+            print(f"既存の {path} は手編集されているため上書きせず、{spare} に保存しました。"
+                  "内容を見比べて統合してください。", file=sys.stderr)
+            return 1
         write_json(path, data)
-    print(f"フックを置きました: {path}")
+    print(f"フックを置きました（配置済み）: {path}")
+    if len(data["hooks"]) == 1:
+        print("作法の状態フォルダが見つからないため、権限判定だけを置きました。作法も使うときは --state を指定します。")
+    print("効いているか（稼働済みか）はまだ分かりません。このフォルダで Copilot アプリのセッションを開き、"
+          "禁止したダミー操作が断られて deny が記録されるのを確かめてください。")
+    print("確かめるまでは、以前入れた goalie プラグインを外さないでください。確かめた後に外します（二重に動くため）。")
     return EXIT_OK
 
 
@@ -6544,7 +6693,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dir", help="目標またはワークスペースのフォルダ（.github/hooks/ に置く）")
     p.add_argument("--plugin", help="Copilot アプリのプラグインとして置くフォルダ")
     p.add_argument("--python", help="フックを動かす Python（既定はこのコマンドを動かした Python）")
-    p.add_argument("--state", help="プラグインの作法フック状態フォルダ")
+    p.add_argument("--state", help="作法フックの状態フォルダ（既定は profile.json のある既定の状態フォルダ）")
     p.set_defaults(func=cmd_hooks)
 
     p = sub.add_parser("status", help="いまの状態を出す")

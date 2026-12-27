@@ -778,7 +778,7 @@
         <mxCell id="b152" value="&lt;b&gt;表示を更新&lt;/b&gt;&lt;br&gt;照合できた候補だけ&lt;br&gt;最大 5 件" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="10239" width="290" height="162" as="geometry" />
         </mxCell>
-        <mxCell id="b153" value="&lt;b&gt;agent/today.md&lt;/b&gt;&lt;br&gt;共通ホームの候補欄" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-V">
+        <mxCell id="b153" value="&lt;b&gt;agent/today.md&lt;/b&gt;&lt;br&gt;候補欄・実行の確認待ち件数" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=11;spacing=6;" vertex="1" parent="lane-V">
           <mxGeometry x="55" y="10329" width="250" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b154" value="&lt;b&gt;Obsidian で原文を確認&lt;/b&gt;&lt;br&gt;未対応・返信済み・対応済み" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#666666;fontColor=#222222;fontSize=10;spacing=6;" vertex="1" parent="lane-P">

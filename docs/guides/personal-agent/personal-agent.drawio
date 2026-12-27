@@ -71,13 +71,13 @@
         <mxCell id="wiki-public" value="&lt;b&gt;public&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="wiki">
           <mxGeometry x="10" y="40" width="148" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="wiki-private" value="&lt;b&gt;private&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="wiki">
+        <mxCell id="wiki-private" value="&lt;b&gt;private&lt;/b&gt;&lt;br&gt;実行の確認待ち" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
           <mxGeometry x="170" y="40" width="170" height="54" as="geometry" />
         </mxCell>
         <mxCell id="feed" value="&lt;b&gt;agent/feed/&lt;/b&gt;&lt;br&gt;出来事・判断結果" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="40" y="175" width="320" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="today-note" value="&lt;b&gt;agent/today.md ほか&lt;/b&gt;&lt;br&gt;ホーム・承認・運用ノート" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
+        <mxCell id="today-note" value="&lt;b&gt;agent/today.md ほか&lt;/b&gt;&lt;br&gt;ホーム・承認・確認待ち件数" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="40" y="300" width="320" height="84" as="geometry" />
         </mxCell>
         <mxCell id="batch" value="&lt;b&gt;batch&lt;/b&gt;" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=7;" vertex="1" parent="goalie">
