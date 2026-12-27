@@ -570,6 +570,24 @@ def doctor(args):
     except (OSError, ValueError, layout.Migrating) as error:
         print(f"警告 派生物の出典照合 — 状態を読めません（{type(error).__name__}）")
 
+    # 共有する取得元の登録状態は常に 1 行出す。未設定は安全側なので合否には数えない。表示だけでは設定を書かない。
+    import intake
+    try:
+        block = intake.read_config(hub)
+        state = intake.sources_state(block)
+        line = intake.sources_line(block, doctor=True)
+    except (OSError, ValueError, TypeError) as error:
+        failed = True
+        print(f"警告 共有する取得元 — 設定を読めません（{error}）。goalie.json の読み込み設定を直してください")
+    else:
+        if state == "unset":
+            print(f"警告 {line}")
+        elif state == "invalid":
+            failed = True
+            print(f"警告 {line}")
+        else:
+            print(line)
+
     def check(label, fix, action):
         nonlocal failed
         try:

@@ -810,6 +810,70 @@ class IntakeTests(unittest.TestCase):
         items, warnings = self.load()
         self.assertEqual(([item["external_id"] for item in items], warnings), (["x"], []))   # 競合として保留しない
 
+    def unset_sources(self):
+        path = self.hub / intake.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["intake"].pop("sources", None)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def sources_unset_row(self):
+        ledger = json.loads((self.hub / ".goalie/discovery/intake-versions.json").read_text(encoding="utf-8"))
+        rows = [row for row in ledger.get("warnings", {}).values() if row.get("kind") == "sources_unset"]
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def test_sources_state_distinguishes_unset_empty_registered_and_invalid(self):
+        self.assertEqual(intake.sources_state({}), "unset")
+        self.assertEqual(intake.sources_state({"sources": {}}), "empty")
+        self.assertEqual(intake.sources_state({"sources": {"teams": "public"}}), "registered")
+        self.assertEqual(intake.sources_state({"sources": ["teams"]}), "invalid")
+        self.assertEqual(intake.sources_state("teams"), "invalid")
+        self.assertIn("未登録", intake.sources_line({}))
+        self.assertIn("登録なし", intake.sources_line({"sources": {}}))
+        self.assertIn("teams=共有可", intake.sources_line({"sources": {"teams": "public"}}))
+        self.assertIn("登録エラー", intake.sources_line({"sources": ["teams"]}))
+        # チャット・DM・会議への public 指定は登録エラー（強制非共有は緩まない）。
+        self.assertEqual(intake.sources_state({"sources": {"teams-dm": "public"}}), "invalid")
+        self.assertIn("登録エラー", intake.sources_line({"sources": {"MeetingNotes": "public"}}))
+        # doctor には保存操作が無いので、直し方はウィザードを対話で開く形で出す。
+        doctor_line = intake.sources_line({}, doctor=True)
+        self.assertIn("ウィザードを対話で開いて保存を確定", doctor_line)
+        self.assertNotIn("このまま保存を確定", doctor_line)
+
+    def test_unset_sources_warn_once_and_again_after_resolution(self):
+        self.unset_sources()
+        _, warnings = self.load()
+        warning = next(item for item in warnings if item["kind"] == "sources_unset")
+        self.assertTrue(warning.get("heartbeat_only"))
+        self.assertEqual(warning["identity"], "intake.sources")
+        self.assertEqual(self.sources_unset_row()["alerts"], 1)
+        self.load()
+        self.assertEqual(self.sources_unset_row()["alerts"], 1)
+        self.assertTrue(any("共有する取得元が未登録" in line for line in intake.warning_lines(self.hub)))
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public"})
+        _, warnings = self.load()
+        self.assertFalse(any(item["kind"] == "sources_unset" for item in warnings))
+        self.assertTrue(self.sources_unset_row()["resolved_at"])
+        self.assertFalse(any("共有する取得元が未登録" in line for line in intake.warning_lines(self.hub)))
+        self.unset_sources()
+        self.load()
+        self.assertEqual(self.sources_unset_row()["alerts"], 2)
+        self.load()
+        self.assertEqual(self.sources_unset_row()["alerts"], 2)
+
+    def test_explicit_empty_sources_do_not_warn(self):
+        configure(self.hub, [self.public], [self.private], sources={})
+        # 共有の置き場に実際の投稿があっても、明示の {} は意図した全非共有なので未登録の注意を出さない。
+        post_file(self.public, "a.md", id="a")
+        items, warnings = self.load()
+        self.assertEqual([(item["external_id"], item["visibility"]) for item in items], [("a", "private")])
+        self.assertFalse(any(item["kind"] in ("sources_unset", "unregistered") for item in warnings))
+        self.assertFalse(any("未登録" in line for line in intake.warning_lines(self.hub)))
+        # 誤配置（非共有の宣言が共有の置き場にある）は抑制しない。
+        post_file(self.public, "b.md", id="b", visibility="private")
+        _, warnings = self.load()
+        self.assertTrue(any(item["kind"] == "misplaced" for item in warnings))
+
 
 if __name__ == "__main__":
     unittest.main()

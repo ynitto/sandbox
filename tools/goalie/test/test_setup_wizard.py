@@ -1,6 +1,6 @@
 """初期設定ウィザードの動作を検証する。"""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import datetime as dt
 import io
 import json
@@ -176,6 +176,91 @@ class SetupWizardTests(unittest.TestCase):
         data = setup_wizard.read_object(path)
         self.assertNotIn("enabled", data["knowledge_digest"])
         self.assertIs(data["intake"]["allow_private_copilot"], False)
+
+    def confirm_screen(self, *options, answer="q"):
+        screen = io.StringIO()
+        with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
+                patch("builtins.input", side_effect=[answer]):
+            wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, *options)
+            confirmed = wizard.confirm_settings()
+        return confirmed, screen.getvalue(), wizard
+
+    def write_intake(self, intake):
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        data["intake"] = intake
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return path
+
+    def test_confirm_screen_shows_unset_empty_and_registered_sources(self):
+        options = ("--sync-dir", str(self.sync))
+        _, screen, wizard = self.confirm_screen(*options)
+        self.assertIn("共有する取得元：未登録", screen)
+        self.assertNotIn("共有する取得元：登録なし", screen)
+        self.assertNotIn("sources", wizard.intake_changes)
+        self.invoke("--yes", *options)
+        path = self.write_intake({"sources": {}})
+        _, screen, _ = self.confirm_screen(*options)
+        self.assertIn("共有する取得元：登録なし（すべて非共有として記録済み。共有の置き場の投稿も非共有で処理します）", screen)
+        self.assertNotIn("共有する取得元：未登録", screen)
+        self.write_intake({"sources": {"teams": "public", "mail": "private"}})
+        _, screen, _ = self.confirm_screen(*options)
+        self.assertIn("teams=共有可、mail=非共有", screen)
+        self.assertNotIn("共有する取得元：未登録", screen)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["intake"]["sources"],
+                         {"teams": "public", "mail": "private"})
+
+    def test_saving_records_empty_sources_only_after_interactive_confirm(self):
+        options = ("--sync-dir", str(self.sync))
+        self.invoke("--yes", *options)
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        intake = json.loads(path.read_text(encoding="utf-8")).get("intake") or {}
+        self.assertNotIn("sources", intake)
+        before = path.read_bytes()
+        code, _, _ = self.converse(["q"], *options)
+        self.assertEqual(code, 130)
+        self.assertEqual(path.read_bytes(), before)
+        self.converse([""], "--check", *options)
+        self.assertEqual(path.read_bytes(), before)
+        intake = json.loads(path.read_text(encoding="utf-8")).get("intake") or {}
+        self.assertNotIn("sources", intake)
+        code, _, _ = self.converse([""], *options)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["intake"]["sources"], {})
+
+    def test_confirm_does_not_overwrite_registered_or_invalid_sources(self):
+        options = ("--sync-dir", str(self.sync))
+        self.invoke("--yes", *options)
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        for sources in ({"mail": "private"}, ["teams"], "teams"):
+            with self.subTest(sources=sources):
+                self.write_intake({"sources": sources})
+                before = path.read_bytes()
+                confirmed, _, wizard = self.confirm_screen(*options, answer="")
+                self.assertTrue(confirmed)
+                self.assertNotIn("sources", wizard.intake_changes)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["intake"]["sources"], sources)
+        self.write_intake("teams")
+        confirmed, screen, wizard = self.confirm_screen(*options, answer="")
+        self.assertTrue(confirmed)
+        self.assertIn("登録エラー", screen)
+        self.assertNotIn("sources", wizard.intake_changes)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["intake"], "teams")
+        path.write_text("{", encoding="utf-8")
+        before = path.read_bytes()
+        confirmed, _, wizard = self.confirm_screen(*options, answer="")
+        self.assertTrue(confirmed)
+        self.assertNotIn("sources", wizard.intake_changes)
+        self.assertEqual(path.read_bytes(), before)
+        # 破損した設定で保存まで進んでも、例外ではなく修復の案内と非ゼロ終了で止まる。
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            code, _, _ = self.converse([""], *options)
+        self.assertEqual(code, 1)
+        self.assertIn("設定を修復してから再実行", errors.getvalue())
+        self.assertEqual(path.read_bytes(), before)
 
     def test_manual_switches_survive(self):
         policy = self.make_workspace_hub()
@@ -1627,7 +1712,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（変更）", screen)
         self.assertIn(f"{shared}. 共有の書き出しフォルダ: {public.as_posix()}（変更）", screen)
         intake = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["intake"]
-        self.assertEqual(intake, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"]})
+        # 対話で保存を確定したので、未設定の取得元は「すべて非共有」として {} で記録される。
+        self.assertEqual(intake, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"],
+                                  "sources": {}})
         _, screen, _ = self.converse(["5", me, "0", shared, "0", "", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（前回）", screen)
         self.assertIn(f"{me}. 自分の呼び名: 未設定（印付けをしない）", screen)

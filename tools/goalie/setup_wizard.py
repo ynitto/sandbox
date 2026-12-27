@@ -1039,25 +1039,24 @@ class Wizard:
         return feed_switch.effective_from(self.feed == "on", preview)
 
     def feature_rows(self) -> dict[str, str]:
+        readable = True
         try:
             config = read_object(self.hub / GOALIE_CONFIG, {})
         except (ValueError, OSError):
             self.note("管理フォルダの設定を読めません。以下は仮の値です。", alert=True)
             config = {}
+            readable = False
         section = config.get("intake", {})
         block = {**(section if isinstance(section, dict) else {}), **self.intake_changes}
-        try:
-            sources = intake.read_sources(block)
-            registered = "、".join(f"{key}={'共有可' if value == 'public' else '非共有'}"
-                                  for key, value in sources.items()) or "登録なし"
-        except (TypeError, ValueError):
-            registered = "登録エラー（共有区分を修正してください）"
+        # 設定を読めないときは未設定とは言わない（保存を確定しても記録できないため）。
+        sources_block = block if readable and ("intake" not in config or isinstance(section, dict)) else section \
+            if readable else "unreadable"
         digest = config.get("knowledge_digest")
         flag = digest.get("enabled") if isinstance(digest, dict) else None
         mode = self.digest_choice or ("2" if flag is True else "0" if flag is False else "1")
         followed = self.effective_features(config)["digest"]
         return {
-            "intake_sources": registered + "（未登録は非共有、チャット・DM・会議は非共有固定）",
+            "intake_sources": intake.sources_line(sources_block),
             "intake_copilot": "渡す" if block.get("allow_private_copilot") is True else "渡さない",
             "feed": "使う" if self.feed == "on" else "使わない",
             "digest": DIGEST_MODES[mode] + (("（ON）" if followed else "（OFF）") if mode == "1" else ""),
@@ -1135,6 +1134,8 @@ class Wizard:
                 if vault is None:
                     print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
                     continue
+                if not self.read_only:
+                    self.record_empty_sources_if_unset()
                 return True
             if answer == "q":
                 return False
@@ -1164,6 +1165,22 @@ class Wizard:
             print("チャット・DM・会議には個人の会話が含まれるため非共有に固定されています。")
             return
         self.intake_changes["sources"] = sources
+
+    def record_empty_sources_if_unset(self) -> None:
+        """保存を確定したときだけ、未設定の取得元を「すべて非共有」として記録する。表示では書かない。"""
+        if "sources" in self.intake_changes:
+            return
+        path = self.hub / GOALIE_CONFIG
+        try:
+            config = read_object(path, {})
+        except (ValueError, OSError):
+            return
+        if "intake" in config and not isinstance(config.get("intake"), dict):
+            return
+        block = config.get("intake", {})
+        if not isinstance(block, dict) or intake.sources_state(block) != "unset":
+            return
+        self.intake_changes["sources"] = {}
 
     def change(self, key: str) -> None:
         """確認画面で選んだ項目を変える。"""
@@ -2824,7 +2841,12 @@ class Wizard:
         if (self.hub / ".goalie/wiki-migration.json").exists():
             print("Wiki の移行中です。開始メニューの「Wiki の移行・保存先変更」で復元してください。", file=sys.stderr)
             return 1
-        current = read_object(self.hub / GOALIE_CONFIG, {}).get("intake", {})
+        try:
+            current = read_object(self.hub / GOALIE_CONFIG, {}).get("intake", {})
+        except (ValueError, OSError):
+            print(f"管理フォルダの設定 {(self.hub / GOALIE_CONFIG).as_posix()} を読めません。"
+                  "設定を修復してから再実行してください。ファイルは変更していません。", file=sys.stderr)
+            return 1
         old_wiki = current.get("wiki") if isinstance(current, dict) else None
         if old_wiki and self.knowledge_wiki and path_for(old_wiki) != self.knowledge_wiki and not self.read_only:
             print("設定済み Wiki の保存先変更は開始メニューの「Wiki の移行・保存先変更」を使ってください。", file=sys.stderr)
