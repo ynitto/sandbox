@@ -16,6 +16,7 @@ const FORMATS = Object.freeze([
   { id: "markdown-table", label: "Markdown表" },
   { id: "asciidoc-table", label: "AsciiDoc表" },
   { id: "markdown-code", label: "Markdownコードブロック" },
+  { id: "extract-code", label: "コードブロックの中身だけ" },
   { id: "markdown-collapsible-code", label: "折りたたみログ（GitHub）" },
 ]);
 
@@ -199,6 +200,34 @@ function markdownCode(text) {
   return `${fence}\n${text}${newline}${fence}`;
 }
 
+// A copied explanation can contain one complete fenced block. Preserve its
+// raw interior (including indentation and mixed line endings); never guess
+// which block to use in a text with alternatives. Only the delimiter newline
+// immediately before the closing fence is removed.
+function extractCode(text) {
+  const lines = text.split(/(\r\n|\r|\n)/);
+  const error = () => new Error("閉じたコードブロックが1つだけあるテキストが必要です。");
+  let marker = null, start = 0, result = null, offset = 0;
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i], ending = lines[i + 1] ?? "";
+    const match = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(line);
+    if (marker !== null) {
+      if (match && match[1][0] === marker[0] && match[1].length >= marker.length &&
+          /^[ \t]*$/.test(match[2])) {
+        result = text.slice(start, offset).replace(/(?:\r\n|\r|\n)$/, "");
+        marker = null;
+      }
+    } else if (match && !(match[1][0] === "`" && match[2].includes("`"))) {
+      if (result !== null || !ending) throw error();
+      marker = match[1];
+      start = offset + line.length + ending.length;
+    }
+    offset += line.length + ending.length;
+  }
+  if (marker !== null || result === null || !result.trim()) throw error();
+  return result;
+}
+
 // cols and header are explicit, so a cell with line breaks cannot change the column count.
 function asciidocTable(rows) {
   const escape = (value) => value.replaceAll("|", "\\|").replace(/[ \t]*(\r\n|\r|\n)/g, " +\n");
@@ -212,6 +241,7 @@ function formatOutput(text, format, command) {
   // Treat the entire copy as text, not as an existing JSON value.
   if (format === "json-string") return JSON.stringify(text).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   if (format === "markdown-code") return markdownCode(text);
+  if (format === "extract-code") return extractCode(text);
   if (format === "markdown-collapsible-code") {
     return `<details>\n\n<summary>ログ・コード</summary>\n\n${markdownCode(text)}\n\n</details>`;
   }
