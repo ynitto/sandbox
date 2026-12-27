@@ -1,0 +1,1 @@
+- goalie・statemachine-use: 登録や送信の結果が分からないときに、押し直さず止めるか、確認後にもう 1 回だけ実行するかをステートごとに指定できるようにしました。`effect_retry` に方針、`effect_verify` に結果を読み直す場所を書くと、goalie が手順に加えます。

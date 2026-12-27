@@ -51,6 +51,9 @@ class StateConfig:
     # None は未指定。true で判定 AI が無ければ、生成や Luna の自己判断へ落とさず人に回す。
     judge_required: "bool | None" = None
     judge_required_error: str = ""
+    effect_retry: str = ""
+    effect_verify: str = ""
+    effect_retry_error: str = ""
 
 
 class JudgeUndecided(Exception):
@@ -469,6 +472,19 @@ def load_workflow(path: str | Path, *, strict_references: bool = False) -> Workf
             judge_required_error = f"ステート '{state_id}' の judge_required は true か false で書きます"
             judge_required = None
 
+        effect_retry = sdef.get("effect_retry", "")
+        effect_verify = sdef.get("effect_verify", "")
+        effect_retry_error = ""
+        if "effect_retry" in sdef and effect_retry not in ("never", "once_after_verify"):
+            effect_retry_error = f"ステート '{state_id}' の effect_retry は never か once_after_verify で書きます"
+        elif "effect_verify" in sdef and not effect_retry:
+            effect_retry_error = f"ステート '{state_id}' の effect_verify は effect_retry と一緒に書きます"
+        elif not isinstance(effect_verify, str) or (effect_retry and not effect_verify.strip()) \
+                or "\n" in effect_verify:
+            effect_retry_error = f"ステート '{state_id}' の effect_verify は空でない1行の文字列で書きます"
+        if effect_retry_error:
+            effect_retry = effect_verify = ""
+
         # 決定的検査。宣言が壊れていても load では落とさず、validate_workflow が
         # 全部の理由をまとめて報告する（他のエラーと同じ扱いにする）。
         check: "dict | None" = None
@@ -520,6 +536,9 @@ def load_workflow(path: str | Path, *, strict_references: bool = False) -> Workf
             judge_error=judge_error,
             judge_required=judge_required,
             judge_required_error=judge_required_error,
+            effect_retry=effect_retry,
+            effect_verify=effect_verify.strip(),
+            effect_retry_error=effect_retry_error,
         )
 
     # トランジション（priority 順にソート）
@@ -611,6 +630,14 @@ def validate_workflow(wf: WorkflowDefinition) -> list[str]:
             errors.append(state.judge_error)
         if state.judge_required_error:
             errors.append(state.judge_required_error)
+        if state.effect_retry_error:
+            errors.append(state.effect_retry_error)
+        if state.effect_retry and (state.check_retries > 0 or (state.max_retries or 0) > 0):
+            errors.append(f"ステート '{state_id}' は effect_retry と check_retries / max_retries を"
+                          "両方持てません（検査や検証のやり直しで副作用が繰り返されます）")
+        if state.effect_retry and (state.judge or state.terminal):
+            errors.append(f"ステート '{state_id}' は judge / 終端ステートに effect_retry を持てません"
+                          "（副作用のあるアクションのステートに書きます）")
         if state.judge and state.terminal:
             errors.append(f"終端ステート '{state_id}' は judge を持てません")
         if state.judge and state.check:
