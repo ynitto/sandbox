@@ -190,6 +190,60 @@ class StepTest(unittest.TestCase):
         self.assertEqual(list((self.box / "tmp").glob(f"{job_id}.*")), [])
         self.assertEqual(self.step(job_id, 4)[1], f"この依頼は終わりました（{job_id}）。このセッションはここで終わります。\n")
 
+    def remember(self):
+        """ID を表示する ltm-use に差し替える。--ids の呼び出しは used.log に残る。"""
+        path = self.home / "skills/ltm-use/scripts/recall_memory.py"
+        path.write_text(
+            "import sys, pathlib\n"
+            "if '--ids' in sys.argv:\n"
+            "    with pathlib.Path(__file__).with_name('used.log').open('a', encoding='utf-8') as f:\n"
+            "        f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+            "else:\n"
+            "    print('[1] [home] 手順\\n    ID: mem-20261201-001\\n[2] [home] 別の手順\\n    ID: mem-20261201-002')\n",
+            encoding="utf-8")
+        return path.with_name("used.log")
+
+    def finish_with(self, work: str) -> "tuple[str, str]":
+        job_id, _ = self.hand()
+        out = self.step(job_id, 1, "--words", "README")[1]
+        self.write(job_id, "work", work)
+        self.report(job_id)
+        ticket = self.state(job_id)["ticket"]
+        self.write(job_id, "record", "なし\n")
+        self.assertEqual(self.report(job_id, ticket=ticket)[0], 0)
+        self.report(job_id, ticket=ticket)   # 送り直し
+        return out, self.result(job_id)
+
+    def test_only_the_memories_reported_as_useful_are_tracked_once(self):
+        used = self.remember()
+        out, result = self.finish_with(
+            "OK\n直した\n役に立った参考: mem-20261201-001、mem-20261201-001, mem-20991231-999\n")
+        self.assertIn("役に立った参考: <ID>", out)
+        self.assertEqual(used.read_text(encoding="utf-8").splitlines(),
+                         ["--scope all --ids mem-20261201-001"])
+        self.assertIn("参考: mem-20261201-001", result)
+        self.assertNotIn("役に立った参考", result)
+        self.assertNotIn("mem-20991231-999", result)
+
+    def test_unreported_or_unknown_memories_are_not_tracked(self):
+        used = self.remember()
+        for line in ("", "役に立った参考: なし\n", "役に立った参考: --scope\n"):
+            with self.subTest(line=line):
+                _, result = self.finish_with("OK\n直した\n" + line)
+                self.assertFalse(used.exists())
+                self.assertNotIn("役に立った参考", result)
+
+    def test_hub_work_never_tracks_memories(self):
+        self.remember()
+        for hub, expected in ((True, None), (False, ["mem-20261201-001", "mem-20261201-002"])):
+            data = {"config": {"hub": hub}}
+            self.assertEqual(job._do_search(self.box, data, "README"), "")
+            self.assertEqual(data.get("memory_ids"), expected)
+
+    def test_old_recall_output_without_ids_does_not_ask(self):
+        out, _ = self.finish_with("OK\n直した\n")
+        self.assertNotIn("役に立った参考", out)
+
     def test_repeating_or_jumping_does_not_skip_a_step(self):
         job_id, _ = self.hand()
         self.step(job_id, 1, "--words", "README")

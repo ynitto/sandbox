@@ -54,3 +54,12 @@ class RecallReadOnlyTests(IsolatedLtm):
         before = self.snapshot()
         self.run_main(recall_memory, "--no-track", "--no-hybrid", "--", "認証")
         self.assertNotEqual(self.snapshot(), before)
+
+    def test_search_shows_ids_and_ids_lookup_tracks_only_those(self):
+        used, other = self.legacy(1, "認証のローカル記憶"), self.legacy(2, "認証の別の記憶")
+        output, _ = self.run_main(recall_memory, "--no-track", "--no-hybrid", "--", "認証")
+        self.assertIn("    ID: mem-20261201-001\n", output)
+        self.assertIn("access_count: 3", used.read_text(encoding="utf-8"))
+        self.run_main(recall_memory, "--scope", "all", "--ids", "mem-20261201-001")
+        self.assertIn("access_count: 4", used.read_text(encoding="utf-8"))
+        self.assertIn("access_count: 3", other.read_text(encoding="utf-8"))
