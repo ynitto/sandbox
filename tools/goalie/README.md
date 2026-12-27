@@ -11,7 +11,7 @@
 | `request` | 受付後の依頼（`list`、`show`、`cancel`、`done`） |
 | `goal` | 目標・ワークスペース（`init`、`show`） |
 | `work` | 作業の実行・管理。パターンの改訂・再判定は `work pattern` |
-| `policy` | 判定方針 |
+| `policy` | 判定方針と、判断基準（`criteria`） |
 | `job` | Copilot などと依頼・結果をやり取りする受け箱 |
 | `system` | 診断・疎通・設定の保全 |
 | `vault today` | 候補と依頼をまとめたホームの表示診断。内部の同期は `vault today-sync` |
@@ -405,6 +405,9 @@ python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1 <ケー
   ワークスペース全体の人の判断から関連する前例を探し、推奨と異なった判断を優先します。
   前例に従うときは ID と理由を記録し、異なる判断をするときは通常どおり質問します。
   作用の承認段はこれまでどおり policy に従います。
+  却下のときに書いた理由（「却下 a1 納期が未確定」）も前例に載ります。非共有の仕事の理由は、ほかの共有の仕事には載せません。
+- `delegation.criteria`：[判断基準](#判断基準を使う)を依頼文に載せるか（`enabled`、既定 `true`）と最大件数
+  （`prompt_limit`、0〜3、既定 3）。書き方が違うときは載せず、仕事はそのまま続けます。
 - `delegation.pattern_graduation_min_count` と `delegation.pattern_graduation_min_rate`：返信予約の卒業に必要な件数とヒット率。
   `delegation.pattern_demotion_min_count` と `delegation.pattern_demotion_rate` は、卒業してからの実績で
   確認ありへ戻す件数とヒット率の境目です。
@@ -468,6 +471,33 @@ journal から自動追従と覆しの件数を表示し、返信予約の記録
 
 Discovery の `proposals approve` / `proposals reject` で人が直接決める経路は答え合わせの対象外です。
 
+## 判断基準を使う
+
+「どんなときに、どう判断するか」を 1 件 1 枚の Markdown にして、goalie に使わせます。書くのは、条件・例外・根拠・
+未確認の点です。自分で言葉にしにくいときは、`grill-with-docs` スキルに「判断基準を聞き出して」と頼むと、具体例を
+比べる質問から 1 枚を作れます。
+
+```bash
+python goalie.py policy criteria import docs/judgment/返信.md --dir C:/work/hub    # 仮説として取り込む
+python goalie.py policy criteria show jc-3f2a91c07be4 --dir C:/work/hub            # 全文を確かめる
+python goalie.py policy criteria approve jc-3f2a91c07be4 --dir C:/work/hub --reason "確かめた"
+python goalie.py policy criteria list --dir C:/work/hub
+```
+
+- 承認した基準だけを、依頼と似た順に最大 3 件、前例の前に載せます。承認の要否（`auto` / `ask` / `deny`）は変わりません。
+- 基準は `criteria/<ID>.md` に置きます。直接直せますが、承認した後に内容を変えると、承認し直すまで使いません。
+- 基準に従った推奨を 2 件覆すと、使うのを止めます。`list` に理由が出るので、直してから承認し直すか `reject` します。
+- `visibility: private` の基準は、非共有の仕事だけに載せます。
+- `criteria/` は `system backup` の対象外です。残したい基準は、ふだんのバックアップに含めてください。
+
+似た状況で判断が割れた組は、次で見られます（読み取りだけで、モデルは使いません）。基準を書く材料になります。
+
+```bash
+python goalie.py policy criteria candidates --dir C:/work/hub --explain
+```
+
+比べるのは、同じ種類の承認・選択肢が同じ質問・提案の採否です。選択肢に無い自由記述の回答と、出典を確かめられない判断は除きます。
+
 ## 手の空いた時間に調べる
 
 起こす理由が無くても、利用者とのやりとりが `proactive_idle_min` 分（既定 120）無ければ、1 日 `proactive_per_day` 回
@@ -492,6 +522,9 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 コサイン類似度を計算します。出典を確認済みの候補が 20 件を超える場合、評価資料に関連候補を
 最大 10 件追加し、類似性の高い候補を同じ行にまとめます。提案の `sources` には各出典の表記を
 個別に指定します。sqlite-vec などのベクトル永続化は後段で扱います。
+
+評価の依頼文には、似た提案を過去に見送った理由も最大 5 件載せます。事情が変わっていれば同じ提案も出せます。
+非共有の提案、出典を確かめられない提案の理由は載せません。
 
 ### 設定
 
@@ -1782,6 +1815,9 @@ sandbox フォルダのセッション
   取れた後に依頼の状態を読み直します（先に終わっていれば何も変えません）。待ちきれなければ「処理中」と出して止まり、
   送り直しに任せます。競合しただけでは確認待ちにしません。振ったまま止まった依頼を失敗にする処理も、同じ排他の中で
   状態を読み直してから結果を書きます（記録が壊れた依頼も同じ）。
+- 検索で渡した記憶には ID が付き、実際に役に立ったものだけを報告の「役に立った参考: <ID>」に書かせます。書かれた記憶だけを
+  参照済みにするので、使われている記憶が「未参照」として整理の対象になりにくくなります（ltm-use 5.9.0 以降。それより前の版と、
+  ハブ自身の作業では記録しません）。
 - 完了の記録（以前の 4 手目）を通らない `finish --status ok` は断ります。途中でやめるときは `--status failed` を使えます。
 - `check` は引数の配列で書き、シェルを通さずに実行します。落ちたら出力の末尾を渡してやり直させ、3 回落ちたら
   失敗で終えます。書かなければ、結果の「作業の記録」に「検査: なし」と残ります。

@@ -189,6 +189,12 @@ class CardTest(JudgmentBase):
         self.assertIn("例外: - 日付が合意済み", text)
         self.assertNotIn(ident, self.shown(self.work("料理の味付け"))[0])
 
+    def test_the_sample_card_of_the_elicitation_guide_can_be_imported(self):
+        guide = Path(__file__).resolve().parents[3] / ".github/skills/grill-with-docs/references/elicitation.md"
+        sample = guide.read_text(encoding="utf-8").split("```md\n", 1)[1].split("```", 1)[0]
+        ident, _ = self.add(sample, approve=False)
+        self.assertIn(ident, self.status())
+
     def test_bad_cards_are_refused(self):
         for old, new in (("kind: judgment-criterion", "kind: memo"), ("visibility: public\n", ""),
                          ("visibility: public", "visibility: all"), ("decision: 自分で確かめてから送る", "decision:"),

@@ -900,8 +900,8 @@
     },
     {
       "name": "grill-with-docs",
-      "description": "計画・設計をラウンド制の反復質問で徹底的に詰めながら、確定した用語を CONTEXT.md に、重い決定を docs/adr/ に即時記録するスキル。「設計を詰めて」「グリルして」「計画を叩いて」「用語を固めて」「ユビキタス言語を作って」「ADR を残して」「このリポジトリのドメインを文書化して」などで発動する。1 セッションで決着する規模の変更、またはドメイン文書が無いリポジトリの棚卸しに使う。",
-      "version": "1.0.0",
+      "description": "計画・設計をラウンド制の反復質問で徹底的に詰めながら、確定した用語を CONTEXT.md に、重い決定を docs/adr/ に即時記録するスキル。「設計を詰めて」「グリルして」「計画を叩いて」「用語を固めて」「ユビキタス言語を作って」「ADR を残して」「このリポジトリのドメインを文書化して」「判断基準を聞き出して」「自分の判断を言語化して」などで発動する。1 セッションで決着する規模の変更、またはドメイン文書が無いリポジトリの棚卸しに使う。本人の判断基準を具体例の比較で聞き出し、カードに残すこともできる。",
+      "version": "1.1.0",
       "tier": "stable",
       "category": "design",
       "tags": [
@@ -909,7 +909,8 @@
         "domain-modeling",
         "adr",
         "glossary",
-        "ubiquitous-language"
+        "ubiquitous-language",
+        "tacit-knowledge"
       ],
       "triggers": [
         "設計を詰めて",
@@ -918,10 +919,12 @@
         "用語を固めて",
         "ユビキタス言語を作って",
         "ADR を残して",
-        "このリポジトリのドメインを文書化して"
+        "このリポジトリのドメインを文書化して",
+        "判断基準を聞き出して",
+        "自分の判断を言語化して"
       ],
       "has_scripts": false,
-      "has_references": false
+      "has_references": true
     },
     {
       "name": "incident-responder",
@@ -1056,7 +1059,7 @@
     {
       "name": "ltm-use",
       "description": "セッションをまたいで知識・決定事項を継続させたいときのスキル。「覚えておいて」でsave、「思い出して」でrecall、「記憶一覧」でlist、「忘れて」でarchive、「共有して」でshare、「整理して」でcleanup、「役立った／間違ってた」でrate、「固定化して」でconsolidate。重要な知見を発見したら自律的にsaveを実行すること。",
-      "version": "5.8.0",
+      "version": "5.9.0",
       "tier": "core",
       "category": "meta",
       "tags": [
