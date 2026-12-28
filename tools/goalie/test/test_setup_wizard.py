@@ -177,6 +177,25 @@ class SetupWizardTests(unittest.TestCase):
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
         self.assertEqual(Path(settings["update_source"]).resolve(), clone.resolve())
 
+    def test_update_source_is_required_only_when_auto_update_is_on(self):
+        options = ("--sync-dir", str(self.sync))
+        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Git の clone ではない配布物（ZIP など）から起動した
+        with patch.object(setup_wizard, "usable_update_source", return_value=False):
+            for config in ({}, {"auto_update": {"enabled": False}}, {"auto_update": "on"}):
+                with self.subTest(config=config):
+                    path.write_text(json.dumps(config), encoding="utf-8")
+                    confirmed, screen, _ = self.confirm_screen(*options, answer="")
+                    self.assertTrue(confirmed)
+                    self.assertIn("更新元 未選択（自動更新を使うときに選択）", screen)
+                    self.assertNotIn("更新元のフォルダを", screen)
+            path.write_text(json.dumps({"auto_update": {"enabled": True}}), encoding="utf-8")
+            code, screen, _ = self.converse(["", "q"], *options)
+            self.assertEqual(code, 130)
+            self.assertIn("更新元 未選択（選んでください）", screen)
+            self.assertEqual(screen.count("更新元のフォルダを"), 3)   # 一覧 2 回と、Enter への返事
+
     def confirm_screen(self, *options, answer="q"):
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
