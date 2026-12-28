@@ -45,10 +45,13 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
+import zlib
 from itertools import chain
 from pathlib import Path, PureWindowsPath
 
@@ -457,23 +460,49 @@ def _private(name: str) -> bool:
     return bool(PRIVATE_NAME.search(name)) or any(s.lower() in PRIVATE_SUFFIXES for s in Path(name).suffixes)
 
 
-def _files(root: Path, suffixes: tuple[str, ...] | None = (".md",), *, onerror=None):
-    """置き場所のファイル。ドットファイル・資格情報らしい名前・リンクはたどらない。suffixes=None は拡張子を問わない。"""
+def _entries(root: Path, suffixes: tuple[str, ...] | None = (".md",), *, onerror=None):
+    """置き場所のファイルと stat の組。ドットファイル・資格情報らしい名前・リンクはたどらない。suffixes=None は拡張子を問わない。
+
+    ファイルごとの resolve・is_file は Windows で遅いので、フォルダを列挙した結果（DirEntry）だけで判定する。
+    実体が置き場所の中にあるか（ジャンクションなど）は、フォルダごとに 1 回確かめる。"""
     base = root.resolve()
-    for folder, dirs, names in os.walk(root, onerror=onerror):
-        dirs[:] = sorted(d for d in dirs
-                         if not d.startswith(".") and not _private(d) and not Path(folder, d).is_symlink())
-        for name in sorted(names):
-            if (name.startswith(".") or (suffixes is not None and not name.lower().endswith(suffixes))
-                    or _private(name)):
-                continue
-            path = Path(folder) / name
+    seen = set()
+    stack = [str(root)]
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as found:
+                entries = sorted(found, key=lambda entry: entry.name)
+        except OSError as exc:
+            if onerror:
+                onerror(exc)
+            continue
+        try:
+            real = Path(folder).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not real.is_relative_to(base) or real in seen:
+            continue   # 置き場所の外を指すジャンクションと、同じ実体への二度目の到達（循環）
+        seen.add(real)
+        folders = []
+        for entry in entries:
+            name = entry.name
             try:
-                real = path.resolve()
-            except (OSError, RuntimeError):
+                if name.startswith(".") or entry.is_symlink() or _private(name):
+                    continue
+                if entry.is_dir():
+                    folders.append(entry.path)
+                elif (suffixes is None or name.lower().endswith(suffixes)) and entry.is_file():
+                    yield Path(entry.path), entry.stat(follow_symlinks=False)
+            except OSError:
                 continue
-            if not path.is_symlink() and real.is_relative_to(base) and real.is_file():
-                yield path
+        stack.extend(reversed(folders))
+
+
+def _files(root: Path, suffixes: tuple[str, ...] | None = (".md",), *, onerror=None):
+    """置き場所のファイル（規則は _entries と同じ）。"""
+    for path, _ in _entries(root, suffixes, onerror=onerror):
+        yield path
 
 
 def _key(name: str) -> str:
@@ -618,20 +647,19 @@ def model_items(hub: Path) -> list[dict]:
     return [item for item in items if item["visibility"] == "public"]
 
 
-class _Collector:
-    def __init__(self, sources: dict[str, str] | None = None, *, all_private_declared: bool = False):
-        # 明示の {}（すべて非共有と記録済み）では、未登録の注意を出さない（本人の意図どおりのため）。
-        self.all_private_declared = all_private_declared
-        self.items: dict[str, tuple[tuple, dict]] = {}
-        self.warnings: list[dict] = []
-        self.beats = {}
-        self.conflicts = set()
+class _FileReader:
+    """1 ファイルの読み取り結果。ほかのファイルを見ずに決まることだけを記録する（そのまま控えに保存できる）。
+
+    ops はファイル内の順序のまま: warn（警告）・beat（稼働の印）・unregistered（未登録の注意）・item（投稿）。"""
+
+    def __init__(self, sources: dict[str, str] | None = None):
         self.sources = sources or {}
-        self.unregistered = set()
-        self.restricted = set()
-        self.partial = set()
+        self.ops: list[list] = []
+        self.restricted: list[str] = []
+        self.partial: list[tuple[str, str]] = []
         self.partial_identity = None
         self.identity = ""
+        self.failed = False   # ファイルを開けなかった（内容で決まる結果ではないので控えない）
 
     def identify(self, meta: dict, ident: str) -> None:
         self.identity = ""
@@ -644,19 +672,83 @@ class _Collector:
 
     def restrict(self) -> None:
         if self.identity:
-            self.restricted.add(self.identity)
+            self.restricted.append(self.identity)
         elif self.partial_identity:
-            self.partial.add(self.partial_identity)
+            self.partial.append(self.partial_identity)
+
+    def warning(self, kind: str, path: Path, reason: str, post: str = "", **flags) -> dict:
+        return {"path": str(path), "post": post, "reason": reason, "kind": kind, "identity": self.identity, **flags}
 
     def warn(self, kind: str, path: Path, reason: str, post: str = "", **flags) -> None:
         if kind == "misplaced":
             self.restrict()
-        self.warnings.append({"path": str(path), "post": post, "reason": reason, "kind": kind,
-                              "identity": self.identity, **flags})
+        self.ops.append(["warn", self.warning(kind, path, reason, post, **flags)])
 
     def ceiling(self, source: str) -> str:
         """ソースの共有の上限。未登録は非共有。"""
         return self.sources.get(_source_name(source), "private")
+
+    def record(self) -> dict:
+        return {"ops": self.ops, "restricted": self.restricted, "partial": self.partial}
+
+
+class _Collector:
+    """ファイルごとの結果を、走査の順に重ねる。版・競合・区分はここで毎回、全投稿について決める。"""
+
+    def __init__(self, sources: dict[str, str] | None = None, *, all_private_declared: bool = False):
+        # 明示の {}（すべて非共有と記録済み）では、未登録の注意を出さない（本人の意図どおりのため）。
+        self.all_private_declared = all_private_declared
+        self.sources = sources or {}
+        self.items: dict[str, tuple[tuple, dict]] = {}
+        self.warnings: list[dict] = []
+        self.beats = {}
+        self.conflicts = set()
+        self.unregistered = set()
+        self.restricted = set()
+        self.partial = set()
+
+    def warn(self, kind: str, path: Path, reason: str, post: str = "", *, identity: str = "", **flags) -> None:
+        self.warnings.append({"path": str(path), "post": post, "reason": reason, "kind": kind,
+                              "identity": identity, **flags})
+
+    def merge(self, path: Path, record: dict) -> None:
+        self.restricted.update(record["restricted"])
+        self.partial.update(tuple(pair) for pair in record["partial"])
+        for op, *values in record["ops"]:
+            if op == "warn":
+                self.warnings.append(values[0])
+            elif op == "beat":
+                self._beat(path, tuple(values[0]), values[1])
+            elif op == "unregistered":
+                key = tuple(values[0])
+                if not self.all_private_declared and key not in self.unregistered:
+                    self.unregistered.add(key)
+                    self.warnings.append(values[1])
+            else:
+                self._item(path, tuple(values[0]), values[1])
+
+    def _beat(self, path: Path, source: tuple, value: str) -> None:
+        beat = _moment(value)
+        previous = self.beats.get(source)
+        if not previous or (beat and (not previous[0] or beat > previous[0])):
+            self.beats[source] = (beat, path)
+
+    def _item(self, path: Path, rank: tuple, item: dict) -> None:
+        identity = item["identity"]
+        known = self.items.get(identity)
+        if known:
+            if known[1]["visibility"] == "private" or item["visibility"] == "private":
+                item["visibility"] = "private"   # 隔離を優先する
+            if rank == known[0] and item["content_hash"] != known[1]["content_hash"]:
+                self.conflicts.add(identity)
+                self.warn("conflict", path, "同じ版の内容が競合しています", identity, identity=identity,
+                          sensitive=item["visibility"] == "private")
+            if rank <= known[0]:
+                if item["visibility"] == "private":
+                    known[1]["visibility"] = "private"
+                return
+        self.conflicts.discard(identity)
+        self.items[identity] = (rank, item)
 
 
 MISROUTED = "共有の置き場に非共有（{}）があります。読みません。集約側の振り分けを直してください"
@@ -667,7 +759,7 @@ HEADER_BYTES = 64 * 1024
 BAD_TEXT = re.compile(r"[\x00\udc80-\udcff]")
 
 
-def _hold_private(out: _Collector, meta: dict, lines) -> None:
+def _hold_private(out: _FileReader, meta: dict, lines) -> None:
     ids = [meta["id"]] if "id" in meta else _section_ids(lines)
     for ident in ids:
         if not BAD_TEXT.search(ident):
@@ -675,7 +767,7 @@ def _hold_private(out: _Collector, meta: dict, lines) -> None:
             out.restrict()
 
 
-def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
+def _read_file(path: Path, root: Path, place: str, out: _FileReader) -> None:
     out.identity = ""
     try:
         # 改行を統一し、共有区分を確認するまで本文を解析しない。不正な本文でも宣言は有効。
@@ -734,7 +826,8 @@ def _read_file(path: Path, root: Path, place: str, out: _Collector) -> None:
             _check_text(text)
             raw_meta, _ = parse_frontmatter(text)
             _read_posts(path, root, place, out, raw_meta, stream)
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError) as exc:
+        out.failed = isinstance(exc, OSError)
         out.warn("encoding", path, "読めません（UTF-8 のテキストではない）")
 
 
@@ -743,7 +836,7 @@ def _check_text(text: str) -> None:
         raise UnicodeError
 
 
-def _warn_misplaced(path: Path, out: _Collector, meta: dict, stream, reason: str) -> None:
+def _warn_misplaced(path: Path, out: _FileReader, meta: dict, stream, reason: str) -> None:
     """ファイルごと拒否するときも、識別できる投稿は共有側のコピーを保留する。"""
     found = False
     if "id" not in meta:
@@ -800,7 +893,7 @@ def declared_private(meta: dict, post: dict, folder: str) -> str:
     return ""
 
 
-def _hold_declared(path: Path, out: _Collector, meta: dict, folder: str, lines) -> None:
+def _hold_declared(path: Path, out: _FileReader, meta: dict, folder: str, lines) -> None:
     """共有の置き場でファイルごと保留するとき（frontmatter の不正・count の不一致など）も、投稿節で非共有を
     宣言し ID が確定している投稿は、共有側の既存のコピーと派生物を止める対象にする。ID が確定しなければ何もしない。"""
     text = "\n".join(line.rstrip("\r\n") for line in lines if not BAD_TEXT.search(line))
@@ -813,7 +906,7 @@ def _hold_declared(path: Path, out: _Collector, meta: dict, folder: str, lines) 
             out.warn("misplaced", path, reason, heading)
 
 
-def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: dict, stream) -> None:
+def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: dict, stream) -> None:
     if not raw_meta:
         if place == "private":
             _hold_private(out, {}, stream)
@@ -856,16 +949,13 @@ def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: d
         if place == "private":
             _hold_private(out, meta, body.splitlines())
         raise
-    source = (str(root), meta["source"], meta["scope"])
     beat = _moment(meta.get("updated_at", ""))
     if beat:
         try:
             beat = beat.astimezone(dt.timezone.utc)
         except (ValueError, OSError, OverflowError):
             beat = None
-    previous = out.beats.get(source)
-    if not previous or (beat and (not previous[0] or beat > previous[0])):
-        out.beats[source] = (beat, path)
+    out.ops.append(["beat", [str(root), meta["source"], meta["scope"]], beat.isoformat() if beat else ""])
     base = {"source": meta["source"], "scope": meta["scope"], "thread_id": meta.get("thread_id", ""),
             "channel": meta.get("channel", ""), "folder": folder, "title": meta.get("title", ""),
             "visibility": visibility, "version": meta.get("observed_at") or meta.get("updated_at"),
@@ -896,7 +986,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _Collector, raw_meta: d
         _add(out, path, place, base, _normalize(fields), text, heading, heading)
 
 
-def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: str, fallback_title: str,
+def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body: str, fallback_title: str,
          label: str) -> None:
     post = {key: value for key, value in post.items() if key in POST_KEYS + VERSION_KEYS}
     version = next((post[key] for key in VERSION_KEYS if key in post), base["version"])
@@ -954,12 +1044,11 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
         visibility = "private"
     elif out.ceiling(base["source"]) == "private":
         visibility = "private"   # 共有の上限が未登録のソースは非共有として読む
-        key = (base["root"], _source_name(base["source"]))
-        if not out.all_private_declared and key not in out.unregistered:
-            out.unregistered.add(key)
-            out.warn("unregistered", path, f"ソース {base['source'][:40]} は共有の上限が未登録のため、非共有として扱います"
-                     "（goalie.json の posts.sources で登録できます）", heartbeat_only=True,
-                     identity=scoped_key(base["source"], "", ""))
+        # 注意は取得元ごとに 1 回だけ出す（重ねるときに間引く）。
+        out.ops.append(["unregistered", [base["root"], _source_name(base["source"])], out.warning(
+            "unregistered", path, f"ソース {base['source'][:40]} は共有の上限が未登録のため、非共有として扱います"
+            "（goalie.json の posts.sources で登録できます）", heartbeat_only=True)
+            | {"identity": scoped_key(base["source"], "", "")}])
     identity = scoped_key(base["source"], base["scope"], ident)
     observed = _moment(version) if version else moment
     if not observed:
@@ -984,45 +1073,168 @@ def _add(out: _Collector, path: Path, place: str, base: dict, post: dict, body: 
     except (OSError, OverflowError, ValueError):
         invalid("date", "日時が範囲外です")
         return
-    rank = (stamp, deleted)
-    known = out.items.get(identity)
-    if known:
-        if known[1]["visibility"] == "private" or item["visibility"] == "private":
-            item["visibility"] = "private"   # 隔離を優先する
-        if rank == known[0] and item["content_hash"] != known[1]["content_hash"]:
-            out.conflicts.add(identity)
-            out.warn("conflict", path, "同じ版の内容が競合しています", identity, sensitive=item["visibility"] == "private")
-        if rank <= known[0]:
-            if item["visibility"] == "private":
-                known[1]["visibility"] = "private"
+    out.ops.append(["item", [stamp, deleted], item])
+
+
+# ---------------------------------------------------------------- 解析結果の控え（変わったファイルだけ読み直す）
+
+CACHE_REREAD = 24 * 3600        # 変化が無くても、この秒数以内に必ず読み直す（更新日時に出ない変更の取りこぼし対策）
+CACHE_SETTLE_NS = 3 * 10 ** 9   # 書かれた直後のファイルは控えない（更新日時の刻みより短い間隔の書き直しを見落とさない）
+CACHE_KEEP = 30 * 86400         # 使われなくなったハブの控えを消すまでの秒数
+
+
+def _cache_dir() -> Path:
+    """控えの置き場。原文の写しを含むので、ハブ・Vault・同期・バックアップの外（この PC だけの場所）に置く。"""
+    if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+        return Path(os.environ["LOCALAPPDATA"]) / "goalie" / "posts-cache"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "goalie" / "posts-cache"
+
+
+def _cache_path(hub: Path) -> Path:
+    name = os.path.normcase(str(Path(hub).resolve())).encode("utf-8", "surrogatepass")
+    return _cache_dir() / f"{hashlib.sha256(name).hexdigest()[:32]}.db"
+
+
+def _remove(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+class _Cache:
+    """ファイルごとの読み取り結果（_FileReader.record）の控え。
+
+    控えは速くするためだけのもの。壊れている・使用中・書けないときは、控えなしで全件を読む。
+    読み取りの規則（この posts.py）か共有の上限が変わったら、全部捨てて読み直す。"""
+
+    def __init__(self, hub: Path, sources: dict[str, str]):
+        self.path = _cache_path(hub)
+        self.rows: dict[bytes, tuple] = {}
+        self.fresh: dict[bytes, tuple] = {}
+        self.used: set[bytes] = set()
+        self.reset = True
+        self.now = time.time()
+        self.stamp = _hash(json.dumps([_hash(Path(__file__).read_text(encoding="utf-8")), sorted(sources.items())]))
+        if not self.path.is_file():
             return
-    out.conflicts.discard(identity)
-    out.items[identity] = (rank, item)
+        try:
+            connection = self._connect()
+            try:
+                if connection.execute("SELECT stamp FROM meta").fetchone() == (self.stamp,):
+                    self.rows = {row[0]: row[1:] for row in connection.execute(
+                        "SELECT key, mtime, ctime, size, read_at, data FROM files")}
+                    self.reset = False
+            finally:
+                connection.close()
+        except sqlite3.OperationalError:
+            pass   # 使用中・読めない。この回は控えなしで読む
+        except sqlite3.Error:
+            _remove(self.path)
+
+    def _connect(self):
+        connection = sqlite3.connect(str(self.path), timeout=2)
+        connection.execute("PRAGMA secure_delete = ON")   # 消えた投稿の本文をファイルの空き領域に残さない
+        return connection
+
+    @staticmethod
+    def key(place: str, root: Path, path: Path) -> bytes:
+        return os.fsencode(f"{place}\0{root}\0{path}")
+
+    def get(self, key: bytes, stat) -> dict | None:
+        self.used.add(key)
+        row = self.rows.get(key)
+        if row is None or row[:3] != (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size):
+            return None
+        # 一度に全件の期限が来ないよう、ファイルごとに期限をずらす（半日〜1 日）。
+        limit = CACHE_REREAD // 2 + zlib.crc32(key) % (CACHE_REREAD // 2)
+        if not 0 <= self.now - row[3] < limit:
+            return None
+        try:
+            return json.loads(row[4])
+        except ValueError:
+            return None
+
+    def put(self, key: bytes, path: Path, stat, record: dict) -> None:
+        """読む前の stat と読んだ後の stat が同じで、書かれてから間があるファイルだけを控える。"""
+        try:
+            after = os.stat(path)
+        except OSError:
+            return
+        if ((after.st_mtime_ns, after.st_size) != (stat.st_mtime_ns, stat.st_size)
+                or time.time_ns() - stat.st_mtime_ns < CACHE_SETTLE_NS):
+            return
+        data = json.dumps(record, ensure_ascii=False).encode("utf-8", "surrogatepass")
+        self.fresh[key] = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, self.now, data)
+
+    def save(self) -> None:
+        gone = [(key,) for key in self.rows.keys() - self.used]
+        if not self.fresh and not gone and (not self.reset or not self.path.is_file()):
+            return
+        try:
+            if not self.path.is_file():
+                self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                self._sweep()
+                os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
+            connection = self._connect()
+            try:
+                with connection:
+                    connection.execute("CREATE TABLE IF NOT EXISTS meta (stamp TEXT)")
+                    connection.execute("CREATE TABLE IF NOT EXISTS files (key BLOB PRIMARY KEY, mtime INTEGER,"
+                                       " ctime INTEGER, size INTEGER, read_at REAL, data BLOB)")
+                    if connection.execute("SELECT stamp FROM meta").fetchone() != (self.stamp,):
+                        connection.execute("DELETE FROM files")
+                        connection.execute("DELETE FROM meta")
+                        connection.execute("INSERT INTO meta VALUES (?)", (self.stamp,))
+                    connection.executemany("DELETE FROM files WHERE key = ?", gone)
+                    connection.executemany("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?)",
+                                           [(key, *row) for key, row in self.fresh.items()])
+            finally:
+                connection.close()
+        except (OSError, sqlite3.OperationalError):
+            pass   # 次の回に控える
+        except sqlite3.Error:
+            _remove(self.path)
+
+    def _sweep(self) -> None:
+        for old in self.path.parent.glob("*.db"):
+            try:
+                if self.now - old.stat().st_mtime > CACHE_KEEP:
+                    old.unlink()
+            except OSError:
+                pass
 
 
 def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
                 sources: dict[str, str] | None = None,
-                all_private_declared: bool = False) -> tuple[list[dict], list[dict]]:
+                all_private_declared: bool = False, cache: _Cache | None = None) -> tuple[list[dict], list[dict]]:
     """置き場所の集約マークダウンを読み、(項目, 警告) を返す。印は重ねない。
 
     held には保留した投稿の同一性ごとに共有上限と、判明した場合は版の順位を入れる。
     sources はソースごとの共有の上限（read_sources）。
-    all_private_declared は明示の {}（すべて非共有と記録済み）で、未登録の注意だけを抑える。"""
+    all_private_declared は明示の {}（すべて非共有と記録済み）で、未登録の注意だけを抑える。
+    cache があれば、変わっていないファイルは開かずに前回の読み取り結果を使う。"""
     out = _Collector(sources, all_private_declared=all_private_declared)
     for place in PLACES:
         for root in (places or {}).get(place, []):
             root = Path(root)
-            out.identity = ""
             if root.is_symlink() or not root.is_dir():
                 out.warn("root", root, "置き場所のフォルダがありません、またはリンクです")
                 continue
             found = False
             errors = []
-            for path in _files(root, onerror=errors.append):
+            for path, stat in _entries(root, onerror=errors.append):
                 found = True
-                _read_file(path, root, place, out)
+                key = cache.key(place, root, path) if cache else b""
+                record = cache.get(key, stat) if cache else None
+                if record is None:
+                    reader = _FileReader(out.sources)
+                    _read_file(path, root, place, reader)
+                    record = reader.record()
+                    if cache and not reader.failed:
+                        cache.put(key, path, stat, record)   # 重ねると中身が変わるので、その前に控える
+                out.merge(path, record)
             if errors:
-                out.identity = ""
                 out.warn("root", root, "置き場所のフォルダを走査できません")
             elif not found:
                 out.warn("inactive", root, "集約の稼働を確認できません（ファイルなし）")
@@ -1199,12 +1411,15 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
     """項目・警告に加え、この回の版台帳で非共有と確かめた投稿 ID を返す。誤配置で取り込めなかった投稿も含む。"""
     places = read_roots(hub)
     if places is None:
+        _remove(_cache_path(hub))   # 使うのをやめたら、原文の写しも残さない
         return [], [], set()
     beats, held = {}, {}
     block = read_config(hub)
     sources = read_sources(block)
+    cache = _Cache(hub, sources)
     items, warnings = read_places(places, beats=beats, held=held, sources=sources,
-                                  all_private_declared=sources_state(block) == "empty")
+                                  all_private_declared=sources_state(block) == "empty", cache=cache)
+    cache.save()
     if sources_state(block) == "unset":
         # heartbeat_only は「走査自体は完了した」印（未登録の注意と同じ）。feed の complete_scan を壊さず、
         # 台帳の alerts が解消→再発の世代管理になる。置き場所が無い回は台帳を更新しない（既存の警告と同じ）。
