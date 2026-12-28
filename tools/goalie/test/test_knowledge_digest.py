@@ -1130,6 +1130,54 @@ class DigestTests(unittest.TestCase):
             kd.post_store._cache_path(self.ws).write_bytes(b"broken" * 1000)
             check(3)                            # 壊れていても、控えなしで同じ結果になる
 
+    def test_malformed_word_cache_is_recalculated_and_replaced(self):
+        cache = Path(self.ws).parent / "local-cache"
+        texts = {"a": "デプロイ", "b": "ライセンス"}
+        expected = kd.unit_words(None, texts)
+        with patch.object(kd.post_store, "_cache_dir", lambda: cache):
+            path = kd.post_store._cache_path(self.ws)
+            cache.mkdir()
+            path.touch()
+            self.assertEqual(kd.unit_words(self.ws, texts), expected)
+            for invalid in ('[["invalid"]]', '"not a list"', 'null', None, '{"bad": 1}'):
+                with self.subTest(invalid=invalid):
+                    connection = kd.post_store.connect_cache(path)
+                    try:
+                        with connection:
+                            self.assertEqual(connection.execute(
+                                "UPDATE words SET data = ?", (invalid,)).rowcount, 2)
+                    finally:
+                        connection.close()
+                    self.assertEqual(kd.unit_words(self.ws, texts), expected)
+                    with patch.object(kd, "keywords", side_effect=AssertionError("cache was not repaired")):
+                        self.assertEqual(kd.unit_words(self.ws, texts), expected)
+
+    def test_invalid_cached_words_do_not_block_retraction(self):
+        cache = Path(self.ws).parent / "local-cache"
+        with patch.object(kd.post_store, "_cache_dir", lambda: cache):
+            keep = self.post("keep", "デプロイの件")
+            moved = self.post("hide", "デプロイの機密本文", title="機密件名")
+            for path in (keep, moved):
+                os.utime(path, (1_700_000_000, 1_700_000_000))
+            self.assertEqual(self.run_digest()["posts"], 2)
+            self.assertIn("機密本文", self.shared_text())
+            connection = kd.post_store.connect_cache(kd.post_store._cache_path(self.ws))
+            try:
+                with connection:
+                    self.assertGreater(connection.execute(
+                        "UPDATE words SET data = ?", ('[["invalid"]]',)).rowcount, 0)
+            finally:
+                connection.close()
+
+            moved.unlink()
+            self.post("hide", "デプロイの機密本文", place="private", title="機密件名")
+            result = kd.retract(self.ws, now=NOW)
+            self.assertEqual(result["state"], "done")
+            self.assertGreater(result["removed"], 0)
+            self.assertNotIn("機密本文", self.shared_text())
+            self.assertNotIn("機密件名", self.shared_text())
+            self.assertIn("keep", self.shared_text())
+
     def test_retract_runs_when_generation_is_disabled(self):
         self.post("keep", "デプロイの件")
         moved = self.post("hide", "デプロイの機密本文", title="機密件名")

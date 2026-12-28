@@ -258,11 +258,19 @@ def unit_words(hub: Path | None, texts: dict[str, str]) -> dict[str, list[str]]:
             connection = post_store.connect_cache(path)
             try:
                 if connection.execute("SELECT stamp FROM words_meta").fetchone() == (stamp,):
-                    saved = {key: json.loads(data) for key, data in connection.execute("SELECT key, data FROM words")}
+                    # JSON として読めても、壊れた控えの型は語の集計に渡さない。
+                    # 特に撤回処理まで失敗すると、非共有化した投稿が共有側に残る。
+                    for key, data in connection.execute("SELECT key, data FROM words"):
+                        words = json.loads(data)
+                        if (not isinstance(key, bytes) or len(key) != 32
+                                or not isinstance(words, list)
+                                or not all(isinstance(word, str) for word in words)):
+                            raise ValueError("話題の語の控えが不正です")
+                        saved[key] = words
                     current = True
             finally:
                 connection.close()
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, ValueError, TypeError, RecursionError, sqlite3.Error):
         saved, current = {}, False
     found = {key: saved[key] for key in keys.values() if key in saved}
     fresh = {}
